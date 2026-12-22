@@ -49,6 +49,9 @@ battery! {
     cards_that_share_a_name
     names_of_editions_that_left
     names_only_shown
+    a_corrected_name
+    a_learned_name_and_a_new_oracle_id
+    a_learned_name_with_two_faces
     names_learned_elsewhere
     loose_names_with_two_faces
     names_shown_in_another_zone
@@ -1300,8 +1303,8 @@ fn loose_names_with_two_faces(_: &File) {
     }
 }
 
-/// O nome que uma linha exibe numa zona serve à lista em outra. Ele fica se alguma
-/// linha sem edição ainda o usa, sem tirar o lugar de outro.
+/// O nome que uma linha exibe numa zona serve à lista em outra, também depois que
+/// ela sai.
 fn names_shown_in_another_zone(_: &File) {
     let fire = |quantity, edition: &str, shown: &str| NewDeckCard {
         name: shown.to_owned(),
@@ -1339,7 +1342,7 @@ fn names_shown_in_another_zone(_: &File) {
                 side(fire(1, "y", "Feuer")),
             ],
             vec![side(loose(2, "Feuer")), loose(1, "Fuego")],
-            vec!["main 1 Fire-a", "side 1 Fire-x", "side 1 Fire-y"],
+            vec!["main 1 Fire-a", "side 2 Fire-x"],
         ),
     ];
     for (case, before, list, after) in cases {
@@ -1398,8 +1401,8 @@ fn one_printing_two_decks(file: &File) {
     assert_eq!(found, expected);
 }
 
-/// O nome que só a linha do deck exibe, sem estar na impressão, também não se
-/// perde: a linha que sai fica com uma cópia.
+/// O nome que só a linha do deck exibe, sem estar na impressão, continua valendo
+/// depois que ela sai, e não segura cópia nem proxy.
 fn names_only_shown(file: &File) {
     let mut store = file.store();
     let shown = |quantity, name: &str, edition| NewDeckCard {
@@ -1417,30 +1420,35 @@ fn names_only_shown(file: &File) {
     };
     let (one, two) = (pending("Negar"), pending("Anular"));
     let real = shown(1, "Negate", "a");
-    let cases: [Import<'_>; 3] = [
+    let cases: [Import<'_>; 4] = [
         (
             "o nome não é de outra carta",
             &before("Opt"),
             &[real.clone(), one.clone(), two.clone()],
-            &["2 a", "1 c proxy", "4 b"],
+            &["3 a", "4 b"],
         ),
         (
             "o nome é face de outra",
             &before("Negar // Gelo"),
             &[real.clone(), two.clone(), one.clone()],
-            &["2 a", "1 d proxy", "4 b"],
+            &["3 a", "4 b"],
         ),
         (
             "o nome é o de outra",
             &before("Negar"),
             &[real, one.clone(), two.clone()],
-            &["1 a", "1 d proxy", "4 b", "1 pendente"],
+            &["2 a", "4 b", "1 pendente"],
+        ),
+        (
+            "a real não cede lugar à proxy",
+            &[as_proxy(shown(1, "Negar", "a")), shown(3, "Fuego", "b")],
+            &[one.clone(), pending("Fuego")],
+            &["2 b"],
         ),
     ];
     check_imports(&cases);
 
-    // Uma cópia só não guarda os dois nomes: fica o que também é de outra carta,
-    // e ela não perde cópias.
+    // O nome que também é de outra carta fica à parte, e ela não perde cópias.
     let deck = new_deck(&mut store, "casual");
     for card in before("Negar") {
         store.add_card(&deck, &card).unwrap();
@@ -1504,6 +1512,79 @@ fn a_list_without_editions(_: &File) {
         ),
     ];
     check_imports(&cases);
+}
+
+/// Um nome aprendido por engano não prende a carta: quando o usuário diz que a
+/// linha é de outra, ele passa a valer só para a nova.
+fn a_corrected_name(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    let wrong = NewDeckCard {
+        name: "Negar".to_owned(),
+        ..card(printing("Cancel", "a"))
+    };
+    store.add_card(&deck, &wrong).unwrap();
+    let list = [times(2, pending("Negar"))];
+    store.replace_cards(&deck, &list).unwrap();
+    let change = PrintingChange {
+        card: id_of(&store, &deck, 0),
+        printing: printing("Negate", "a"),
+        name: Some("Negar".to_owned()),
+        finish: None,
+    };
+    store.set_card_printings(&[change]).unwrap();
+    store
+        .replace_cards(&deck, &[times(3, pending("Negar"))])
+        .unwrap();
+    let after = cards(&store, &deck);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(after[0].printing_id.as_deref(), Some("Negate-a"));
+    assert_eq!(after[0].quantity, 3);
+}
+
+/// O nome aprendido acompanha a carta que ganhou outro `oracle_id`.
+fn a_learned_name_and_a_new_oracle_id(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    let opt = |name: &str, oracle: &str| NewDeckCard {
+        name: name.to_owned(),
+        ..card(Printing {
+            oracle_id: oracle.to_owned(),
+            ..printing("Opt", "a")
+        })
+    };
+    store.add_card(&deck, &opt("Optar", "velho")).unwrap();
+    store.replace_cards(&deck, &[pending("Optar")]).unwrap();
+    let id = id_of(&store, &deck, 0);
+    store.remove_cards(&[id]).unwrap();
+    store.add_card(&deck, &opt("Opt", "novo")).unwrap();
+    let list = [times(2, pending("Optar"))];
+    store.replace_cards(&deck, &list).unwrap();
+    assert_eq!(lines(&store, &deck), ["2 main Opt Opt-a"]);
+}
+
+/// A pendente de duas faces, achada por um nome aprendido, sai do deck: a face
+/// continua achando a mesma carta.
+fn a_learned_name_with_two_faces(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    let ice = |name: &str| NewDeckCard {
+        name: name.to_owned(),
+        ..card(printing("Fire // Ice", "a"))
+    };
+    store.add_card(&deck, &ice("Fogo // Gelo")).unwrap();
+    let whole = pending("Fogo // Gelo");
+    store
+        .replace_cards(&deck, std::slice::from_ref(&whole))
+        .unwrap();
+    let id = id_of(&store, &deck, 0);
+    store.remove_cards(&[id]).unwrap();
+    store.add_card(&deck, &ice("Fire // Ice")).unwrap();
+    store.add_card(&deck, &as_proxy(whole)).unwrap();
+    for _ in 0..2 {
+        store.replace_cards(&deck, &[pending("Gelo")]).unwrap();
+        assert_eq!(lines(&store, &deck), ["1 main Fire // Ice Fire // Ice-a"]);
+    }
 }
 
 /// O aviso conta as mesmas linhas, qualquer que seja a gravada.
