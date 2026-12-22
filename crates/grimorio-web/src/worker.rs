@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use grimorio_core::storage::{StoreError, StoreStatus, TakeOver};
 use grimorio_store::Store;
-use js_sys::{Array, Function, Promise};
+use js_sys::{Function, Promise};
 use rusqlite::{Connection, OpenFlags};
 use sqlite_wasm_rs::WasmOsCallback;
 use sqlite_wasm_vfs::sahpool::{OpfsSAHError, OpfsSAHPoolCfgBuilder, OpfsSAHPoolUtil, install};
@@ -16,13 +16,14 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{AbortController, BroadcastChannel, DedicatedWorkerGlobalScope, MessageEvent};
 
 use crate::locks::{self, Held};
-use crate::{Notice, PROTOCOL, TAKE_OVER, calls};
+use crate::{Notice, PROTOCOL, TAKE_OVER, calls, envelope};
 
 /// A trava, o canal entre as abas, a pasta em OPFS e o VFS têm o mesmo nome.
 const NAME: &str = "grimorio";
 const FILE: &str = "grimorio.db";
-/// Antes disto, a demora é da página anterior ainda fechando, e não de outra aba.
-const PATIENCE: i32 = 1_000;
+/// Antes disto, a demora é da página anterior ainda fechando, e não de outra aba: o
+/// Chrome dá 2 s ao worker que está no meio de uma gravação.
+const PATIENCE: i32 = 3_000;
 /// O arquivo pode demorar a ficar livre depois da trava, se o dono caiu.
 const OPEN_ATTEMPTS: u32 = 30;
 const OPEN_PAUSE: i32 = 100;
@@ -101,7 +102,7 @@ impl Worker {
 
     /// Um pedido numerado, ou [`TAKE_OVER`].
     fn receive(&self, data: &JsValue) {
-        let Some(call) = data.dyn_ref::<Array>() else {
+        let Some((id, text)) = envelope::open(data) else {
             if data.as_string().as_deref() == Some(TAKE_OVER)
                 && let Turn::Waiting(_) = &*self.turn.borrow()
             {
@@ -112,15 +113,13 @@ impl Worker {
             }
             return;
         };
-        let text = call.get(1).as_string().unwrap_or_default();
         let answer = match &mut *self.turn.borrow_mut() {
             Turn::Mine(_, store) => calls::answer(store, &text),
             // A página ainda não sabia que o banco saiu daqui.
             _ => calls::refuse(StoreError::InUse),
         };
-        let message = Array::of2(&call.get(0), &answer.into());
         // A página que não recebe a resposta está fechando.
-        let _ = self.scope.post_message(&message);
+        let _ = self.scope.post_message(&envelope::wrap(id, &answer));
     }
 
     /// Com os dados do site bloqueados, o navegador nega as travas. Não há outra aba.

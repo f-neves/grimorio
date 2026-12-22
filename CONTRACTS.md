@@ -70,9 +70,11 @@ A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn
 
 - As chamadas são atendidas na ordem em que foram feitas, e toda `Reply` termina. Se o banco passa para outra aba, a que já tinha entrado volta com a resposta dela, e a que não foi gravada volta `InUse`. Se o banco cai, a que estava com ele volta `Interrupted`: pode ter entrado ou não, então a tela relê antes de repetir. A gravação nunca fica pela metade.
 - `watch` é chamado uma vez pela `App` e vale até a página fechar. Só avisa mudança, e nunca de dentro da própria chamada `watch`: o estado inicial se lê com `status()`.
-- `take_over()` pede o banco à outra aba, que termina a gravação em curso, fecha o banco e passa a mostrar o aviso. O estado vai a `Asked` e, sem resposta em 5 s (aba congelada no celular), a `NoAnswer`: a tela pede para fechar a outra aba. Pode ser chamado de novo em `NoAnswer`. Fora de `InOtherTab`, e em `Asked`, não faz nada.
+- `take_over()` pede o banco à outra aba, que termina a gravação em curso, fecha o banco e passa a mostrar o aviso. O estado vai a `Asked` e, sem resposta em 5 s (aba congelada no celular), a `NoAnswer`: a tela pede para fechar a outra aba. Enquanto a outra ainda grava, a página dela responde isso, e o estado fica em `Asked`: a tela não manda fechar. Pode ser chamado de novo em `NoAnswer`. Fora de `InOtherTab`, e em `Asked`, não faz nada.
 - `retry()` abre outro worker, passando por `Opening`. Vale em `Failed` e em `Opening`: a tela pode oferecê-lo se a abertura demorar mais que uns 10 s. As chamadas que esperavam continuam esperando.
-- A abertura que passa 120 s sem dar notícia vai a `Failed`. Desfazer uma gravação grande interrompida, com o disco ocupado, já levou 87 s.
+- A abertura que passa 120 s sem dar notícia vai a `Failed`. Enquanto o SQLite lê ou grava, o worker dá notícia a cada 10 s: desfazer uma gravação grande pode passar dos 120 s. Uma só leitura ou gravação que demore mais que isso conta como parada.
+- O aviso de outra aba aparece 3 s depois de abrir. Antes disso a demora pode ser da página anterior, que o navegador ainda encerra.
+- `is_persistent()` diz se o navegador prometeu não apagar o banco por falta de espaço. O pedido vai na primeira vez que o banco abre. `Some(false)` é a resposta comum em site pouco usado: a tela de configurações pode contar isso ao usuário. No aplicativo é sempre `None`.
 - O worker que cai é trocado por outro, até três vezes em um minuto. Na quarta, o estado vai a `Failed`.
 
 ## `grimorio-store`
@@ -105,6 +107,7 @@ Entrada do site, montada com `trunk build --release --locked` em `crates/grimori
 
 `page::open()` devolve as duas metades da ligação com o banco: `Remote`, que implementa as interfaces do núcleo, e `Link`, que implementa `StoreAccess`. Só um worker abre o SQLite, em OPFS, e só com a trava `grimorio` do Web Locks na mão. O navegador sem Web Locks ou sem OPFS dá `Unsupported`: nada é gravado em memória às escondidas. A janela anônima do Chrome tem OPFS e funciona, mas o navegador apaga tudo quando ela fecha, e não há como saber que ela é anônima.
 
+- `.cargo/config.toml` tira do SQLite do site o FTS5, o R*Tree e o `dbstat`. Consulta que precise de um deles o traz de volta ali.
 - Interface nova: uma lista `calls!` em `calls.rs`, com o nome, os argumentos, a resposta e o método do `Store` de cada chamada, e uma variante em `Call`.
 - O worker é outro binário, `store-worker`, com a feature `store`. A página é montada sem ela, para não carregar o SQLite.
 - Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed`, com o texto que manda recarregar: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.

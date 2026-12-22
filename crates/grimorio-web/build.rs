@@ -5,7 +5,13 @@
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-const SOURCES: [&str; 3] = ["../grimorio-core/src", "src/calls.rs", "src/lib.rs"];
+const SOURCES: [&str; 5] = [
+    "../grimorio-core/src",
+    "src/calls.rs",
+    "src/envelope.rs",
+    "src/lib.rs",
+    "store-worker-loader.js",
+];
 
 fn main() -> io::Result<()> {
     let mut files = Vec::new();
