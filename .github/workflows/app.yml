@@ -96,6 +96,19 @@ jobs:
       # O `beforeBuildCommand` chama o trunk com `--offline`, como no ci.yml.
       - name: Dependências
         run: cargo fetch --locked
+      # O versionCode é o número da rodada, que só cresce: o Android não instala um
+      # menor por cima. O versionName leva o commit.
+      - name: Versão
+        run: |
+          base=$(jq -er .version crates/grimorio-app/tauri.conf.json)
+          name="$base+${COMMIT:0:7}"
+          jq -n --arg name "$name" --argjson code "$CODE" \
+            '{ version: $name, bundle: { android: { versionCode: $code } } }' > "$RUNNER_TEMP/version.json"
+          echo "VERSION_NAME=$name" >> "$GITHUB_ENV"
+          echo "APK=grimorio-dev-$base-$CODE-${{ matrix.abi }}.apk" >> "$GITHUB_ENV"
+        env:
+          CODE: ${{ github.run_number }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
       # O Maven Central às vezes recusa as máquinas do CI por excesso de pedidos.
       # Só essa falha tenta de novo; o que já baixou e compilou fica.
       - name: Montagem
@@ -103,7 +116,7 @@ jobs:
         shell: bash # liga o pipefail
         run: |
           for wait in 30 90 0; do
-            cargo tauri android build --ci --apk --split-per-abi --target ${{ matrix.target }} -- --locked 2>&1 | tee "$RUNNER_TEMP/build.log" && exit 0
+            cargo tauri android build --ci --apk --split-per-abi --target ${{ matrix.target }} --config "$RUNNER_TEMP/version.json" -- --locked 2>&1 | tee "$RUNNER_TEMP/build.log" && exit 0
             grep -q 'Received status code 429' "$RUNNER_TEMP/build.log" || exit 1
             sleep $wait
           done
@@ -133,10 +146,11 @@ jobs:
           keytool -genkeypair -keystore "$key" -storepass rodada -alias rodada -keyalg RSA -keysize 2048 -validity 30 -dname CN=rodada
           mkdir out
           "$BUILD_TOOLS/zipalign" -P 16 4 "crates/grimorio-app/gen/android/app/build/outputs/apk/${{ matrix.abi }}/release/app-${{ matrix.abi }}-release-unsigned.apk" "$RUNNER_TEMP/a.apk"
-          # Chave de teste só assina o pacote de teste.
-          "$BUILD_TOOLS/aapt2" dump badging "$RUNNER_TEMP/a.apk" | grep "^package: name='com.neves.grimorio.dev'"
-          "$BUILD_TOOLS/apksigner" sign --ks "$key" --ks-pass pass:rodada --out "out/grimorio-dev-${{ matrix.abi }}.apk" "$RUNNER_TEMP/a.apk"
-          "$BUILD_TOOLS/apksigner" verify "out/grimorio-dev-${{ matrix.abi }}.apk"
+          # Chave de teste só assina o pacote de teste, e na versão desta rodada.
+          "$BUILD_TOOLS/aapt2" dump badging "$RUNNER_TEMP/a.apk" |
+            grep -F "package: name='com.neves.grimorio.dev' versionCode='${{ github.run_number }}' versionName='$VERSION_NAME' "
+          "$BUILD_TOOLS/apksigner" sign --ks "$key" --ks-pass pass:rodada --out "out/$APK" "$RUNNER_TEMP/a.apk"
+          "$BUILD_TOOLS/apksigner" verify "out/$APK"
           stat --format '%n: %s bytes' out/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
