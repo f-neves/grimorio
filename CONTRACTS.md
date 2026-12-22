@@ -19,3 +19,15 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 Os códigos gravados no banco vêm de `code()` e voltam por `from_code()`, que devolve `None` para código desconhecido, em `CardZone`, `CardFinish`, `CardCondition` e `SortMode`.
 
 Os contratos de banco, busca e sincronização entram depois das provas de arquitetura (`docs/adr/0005-provas.md`).
+
+## `grimorio-ui`
+
+Telas e componentes em Leptos, comuns ao site e ao aplicativo.
+
+| Item | O que oferece |
+|---|---|
+| `App` | o aplicativo inteiro: roteador e telas. O endereço que não existe mostra a tela de não encontrado |
+
+## `grimorio-web`
+
+Entrada do site, montada com `trunk build --release --locked` em `crates/grimorio-web`. O `dist/` usa caminhos absolutos: quem publica serve na raiz e devolve o `index.html` para endereço que não é arquivo.
