@@ -51,6 +51,9 @@ impl Repo {
         std::fs::create_dir_all(&root).unwrap();
         let repo = Self { base, root };
         repo.git(&["init", "-q", "-b", "main"]);
+        // Sem a manutenção que o git deixa rodando depois do commit: ela mexe na
+        // pasta .git enquanto o teste a compara.
+        repo.git(&["config", "maintenance.auto", "false"]);
         repo.git(&["config", "user.name", "Fulana"]);
         repo.git(&["config", "user.email", "fulana@exemplo.com"]);
         repo.write("leia.md", b"Texto limpo.\n");
