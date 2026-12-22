@@ -10,7 +10,7 @@ const MESSAGES = {
   denied: 'O Android não pergunta mais. Abra os ajustes, entre em Permissões e libere a câmera.',
 };
 
-const state = { device: {}, ready: null, frames: [], trials: [], trial: null, last: null, camera: '' };
+const state = { device: {}, ready: null, frames: [], trials: [], trial: null, last: null, camera: '', run: 0 };
 
 const median = (list) => {
   if (!list.length) return NaN;
@@ -22,13 +22,16 @@ const fixed = (n, digits = 0) => (Number.isFinite(n) ? n.toFixed(digits) : '-');
 /** Só as letras, sem acento: o leitor oscila entre "ã" e "à" na mesma carta parada. */
 const letters = (name) => (name ?? '').normalize('NFD').replace(/[^\p{L}]/gu, '').toLowerCase();
 
-/** Quadros por segundo só entre quadros vizinhos em que o texto foi lido: quadro sem carta é mais barato. */
-function rate(frames) {
+const wasRead = (frame) => frame.name !== undefined;
+const hasCard = (frame) => Boolean(frame.quad);
+
+/** Quadros por segundo só entre vizinhos que servem, sem contar o tempo com a câmera parada. */
+function rate(frames, fits) {
   let count = 0;
   let time = 0;
   for (let i = 1; i < frames.length; i++) {
     const [a, b] = [frames[i - 1], frames[i]];
-    if (a.name !== undefined && b.name !== undefined && b.seq === a.seq + 1) {
+    if (fits(a) && fits(b) && b.seq === a.seq + 1 && b.run === a.run) {
       count++;
       time += b.endMs - a.endMs;
     }
@@ -70,6 +73,7 @@ async function close() {
 }
 
 function receive(data) {
+  if (data.type === 'camera' && data.state !== 'OPEN') state.run++;
   if (data.type === 'ready') state.ready = data;
   if (data.type === 'camera') state.camera = `${data.state}${data.error ? ` erro ${data.error}` : ''}`;
   if (data.type === 'frame') onFrame(data);
@@ -77,6 +81,7 @@ function receive(data) {
 }
 
 function onFrame(frame) {
+  frame.run = state.run;
   state.frames.push(frame);
   if (state.frames.length > 6000) state.frames.shift();
   const recent = state.frames.slice(-30);
@@ -84,7 +89,7 @@ function onFrame(frame) {
   const all = recent.length > 1 ? ((recent.length - 1) * 1000) / (recent.at(-1).endMs - recent[0].endMs) : NaN;
   $('name').textContent = frame.quad ? frame.name || '(sem texto)' : 'procurando a carta';
   $('numbers').textContent =
-    `${fixed(all, 1)} quadros/s · com leitura ${fixed(rate(recent).fps, 1)}\n` +
+    `${fixed(all, 1)} quadros/s · com leitura ${fixed(rate(recent, wasRead).fps, 1)}\n` +
     `cópia ${middle('copyMs')} · contorno ${middle('findMs')} · recorte ${middle('cropMs')} · texto ${middle('ocrMs')} · total ${middle('totalMs')} ms` +
     (frame.ocrError ? `\n${frame.ocrError}` : '');
   drawQuad(frame);
@@ -156,7 +161,8 @@ function report() {
   const { device, ready, trials, frames } = state;
   const last = frames.at(-1) ?? {};
   const read = frames.filter((f) => f.name !== undefined);
-  const speed = rate(frames);
+  const searched = rate(frames, hasCard);
+  const speed = rate(frames, wasRead);
   const stage = (key) => fixed(median(read.map((f) => f[key])), 1);
   // Carta não lida ou com nome errado conta como tempo infinito, para a mediana não esconder falha.
   const times = trials.map((t) => (t.right ? t.ms : Infinity));
@@ -167,7 +173,8 @@ function report() {
     navigator.userAgent.match(/Chrome\/\S+/)?.[0] ?? '',
     `quadro ${last.width}x${last.height}`,
     `primeira leitura do modelo: ${ready?.firstReadMs} ms em ${ready?.attempts} tentativa(s)${ready?.error ? ` (${ready.error})` : ''}`,
-    `quadros por segundo com leitura: ${fixed(speed.fps, 1)} (${speed.count} quadros)`,
+    `quadros por segundo com busca do contorno, carta na mira: ${fixed(searched.fps, 1)} (${searched.count} quadros)`,
+    `quadros por segundo com leitura do nome: ${fixed(speed.fps, 1)} (${speed.count} quadros)`,
     `mediana por etapa, ms: cópia ${stage('copyMs')}, contorno ${stage('findMs')}, recorte ${stage('cropMs')}, texto ${stage('ocrMs')}, total ${stage('totalMs')}`,
     `cartas: ${trials.length}, certas: ${trials.filter((t) => t.right).length}`,
     `mediana até o nome (duas leituras iguais): ${Number.isFinite(middle) ? `${fixed(middle)} ms` : 'mais da metade falhou'}`,
