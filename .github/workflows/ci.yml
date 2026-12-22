@@ -78,10 +78,12 @@ jobs:
           persist-credentials: false
       - name: Toolchain do rust-toolchain.toml
         run: rustup toolchain install && rustup target add aarch64-linux-android
+      - name: NDK
+        run: tools/ci/android.sh >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Clippy
         run: |
-          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          bin="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang" AR_aarch64_linux_android="$bin/llvm-ar"
           cargo clippy --package grimorio-app --target aarch64-linux-android --locked -- -D warnings
 
