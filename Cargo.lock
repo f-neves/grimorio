@@ -1374,6 +1374,7 @@ dependencies = [
 name = "grimorio-core"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
  "unicode-normalization",
 ]
@@ -1403,9 +1404,20 @@ dependencies = [
 name = "grimorio-web"
 version = "0.1.0"
 dependencies = [
+ "futures-channel",
+ "grimorio-core",
+ "grimorio-store",
  "grimorio-ui",
+ "js-sys",
  "leptos",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sqlite-wasm-rs",
+ "sqlite-wasm-vfs",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
