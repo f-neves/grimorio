@@ -16,6 +16,7 @@ mkdir "$work/aar"
 unzip -q "$work/full.aar" -d "$work/aar"
 rm -r "$work/aar/jni/armeabi-v7a" "$work/aar/jni/x86" "$work/aar/prefab"
 
+llvm="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
 for abi in arm64-v8a x86_64; do
   cmake -GNinja -S "$work/src" -B "$work/$abi" \
     -DCMAKE_TOOLCHAIN_FILE="$NDK_HOME/build/cmake/android.toolchain.cmake" \
@@ -29,9 +30,10 @@ for abi in arm64-v8a x86_64; do
   grep -A6 "OpenCV modules" "$work/$abi.log"
   ninja -C "$work/$abi" opencv_java >"$work/$abi.log" || { tail -60 "$work/$abi.log"; exit 1; }
   lib=$(find "$work/$abi" -name libopencv_java4.so -print -quit)
-  "$NDK_HOME"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip --strip-unneeded \
-    -o "$work/aar/jni/$abi/libopencv_java4.so" "$lib"
-  cp "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$([ $abi = x86_64 ] && echo x86_64 || echo aarch64)-linux-android/libc++_shared.so" "$work/aar/jni/$abi/"
+  "$llvm/bin/llvm-strip" --strip-unneeded -o "$work/aar/jni/$abi/libopencv_java4.so" "$lib"
+  # A libc++ do NDK vem com símbolos de depuração: sem o strip são 8 MB a mais.
+  "$llvm/bin/llvm-strip" --strip-unneeded -o "$work/aar/jni/$abi/libc++_shared.so" \
+    "$llvm/sysroot/usr/lib/${abi/arm64-v8a/aarch64}-linux-android/libc++_shared.so"
 done
 ls -l "$work"/aar/jni/*/
 
