@@ -53,6 +53,9 @@ CREATE UNIQUE INDEX deck_cards_identity ON deck_cards
   (deck_id, zone, COALESCE(printing_id, 'nome:' || name_norm), finish, proxy)
   WHERE deleted_at IS NULL;
 
+-- Para a chave de `merged_into`, na limpeza e na junção.
+CREATE INDEX deck_cards_merged ON deck_cards (merged_into) WHERE merged_into IS NOT NULL;
+
 -- Para levar às linhas a mudança de uma impressão.
 CREATE INDEX deck_cards_printing ON deck_cards (printing_id) WHERE deleted_at IS NULL;
 
@@ -97,6 +100,8 @@ CREATE UNIQUE INDEX collection_identity ON collection
   (COALESCE(printing_id, 'nome:' || name_norm), finish, condition, proxy,
    COALESCE(location_id, ''))
   WHERE deleted_at IS NULL;
+
+CREATE INDEX collection_merged ON collection (merged_into) WHERE merged_into IS NOT NULL;
 
 CREATE INDEX collection_printing ON collection (printing_id) WHERE deleted_at IS NULL;
 

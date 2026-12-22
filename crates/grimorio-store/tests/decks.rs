@@ -44,10 +44,13 @@ battery! {
     importing_over_proxies
     one_card_many_names
     choosing_an_edition
+    cards_that_share_a_name
+    a_list_without_editions
     limit_does_not_depend_on_the_line
     a_new_oracle_id
     joined_lines_point_to_the_other
     importing_reuses_the_line
+    importing_joins_lines
     bad_printings
     schema_refuses_unknown_codes
     joining_empty_tags
@@ -898,7 +901,13 @@ fn choosing_an_edition(file: &File) {
         finish: CardFinish::Etched,
         ..card
     };
-    let cases: [Import<'_>; 6] = [
+    let cases: [Import<'_>; 7] = [
+        (
+            "a proxy que só tem nome ganha a edição da lista",
+            &[as_proxy(only(1, "Negate"))],
+            &[real(1, "a")],
+            &["1 a proxy"],
+        ),
         (
             "a comum herda o acabamento que a lista não marcou",
             &[etched(real(1, "a"))],
@@ -912,10 +921,10 @@ fn choosing_an_edition(file: &File) {
             &["2 a foil", "3 a"],
         ),
         (
-            "a linha marcada não cai sobre outra da lista",
+            "a marcada fica com a edição que o deck tem",
             &[real(1, "a")],
             &[real(2, "x"), foil(only(4, "Negate")), foil(real(3, "a"))],
-            &["2 x", "3 a foil", "4 x foil"],
+            &["2 x", "7 a foil"],
         ),
         (
             "a cópia real usa a edição da real",
@@ -937,6 +946,137 @@ fn choosing_an_edition(file: &File) {
             ],
             &[only(2, "Zelo"), only(1, "Fire")],
             &["1 a", "2 b"],
+        ),
+    ];
+    check_imports(&mut store, &cases);
+}
+
+/// Cartas diferentes com um nome ou uma face em comum: a lista só mexe na que ela
+/// cita, e o limite não as soma.
+fn cards_that_share_a_name(file: &File) {
+    let mut store = file.store();
+    let bind = |quantity| times(quantity, card(printing("Bind", "x")));
+    let split = |quantity| times(quantity, card(printing("Bind // Liberate", "y")));
+    let only = |quantity, name| times(quantity, pending(name));
+    let printed = |quantity, name| {
+        let printing = Printing {
+            printed_name: Some("Vinculo".to_owned()),
+            ..printing(name, name)
+        };
+        times(quantity, card(printing))
+    };
+    let cases: [Import<'_>; 8] = [
+        (
+            "a pendente do deck é da que tem o nome inteiro",
+            &[bind(4), split(3), only(1, "Bind")],
+            &[bind(4)],
+            &["4 x", "3 y"],
+        ),
+        (
+            "lista sem edição",
+            &[bind(4), split(3)],
+            &[only(2, "Bind")],
+            &["2 x", "3 y"],
+        ),
+        (
+            "a face que só uma tem",
+            &[bind(4), split(3)],
+            &[only(2, "Liberate")],
+            &["4 x", "2 y"],
+        ),
+        (
+            "as duas na lista, com a pendente",
+            &[bind(1), split(1)],
+            &[bind(2), split(2), only(1, "Bind")],
+            &["3 x", "2 y"],
+        ),
+        (
+            "a face, se é a única",
+            &[split(3)],
+            &[only(4, "Bind")],
+            &["4 y"],
+        ),
+        (
+            "o nome impresso é das duas",
+            &[printed(4, "Um"), printed(3, "Dois")],
+            &[only(4, "Vinculo")],
+            &["4 Um", "3 Dois", "4 pendente"],
+        ),
+        (
+            "a pendente do deck que é das duas",
+            &[printed(4, "Um"), printed(3, "Dois"), only(1, "Vinculo")],
+            &[printed(2, "Um")],
+            &["2 Um", "3 Dois", "1 pendente"],
+        ),
+        (
+            "o nome que era das duas não passa para a outra",
+            &[printed(4, "Um"), printed(3, "Dois")],
+            &[card(printing("Um", "outra")), only(4, "Vinculo")],
+            &["1 outra", "3 Dois", "4 pendente"],
+        ),
+    ];
+    check_imports(&mut store, &cases);
+
+    let deck = new_deck(&mut store, "modern");
+    for new in [bind(4), split(4), printed(4, "Um"), printed(4, "Dois")] {
+        let written = store.add_card(&deck, &new).unwrap();
+        assert_eq!(written.over_limit, [], "{}", new.name);
+    }
+    let over = |written: CardsWritten| {
+        let over = written.over_limit.into_iter();
+        over.map(|o| (o.name, o.copies)).collect::<Vec<_>>()
+    };
+    let loose = store.add_card(&deck, &only(1, "Vinculo")).unwrap();
+    assert_eq!(over(loose), []);
+    let fifth = store.add_card(&deck, &only(1, "Bind")).unwrap();
+    assert_eq!(over(fifth), [("Bind".to_owned(), 5)]);
+}
+
+/// A lista sem edição não troca o que o deck já tem.
+fn a_list_without_editions(file: &File) {
+    let mut store = file.store();
+    let opt = |quantity, edition| times(quantity, card(printing("Opt", edition)));
+    let only = |quantity| times(quantity, pending("Opt"));
+    let foil = |card| NewDeckCard {
+        finish: CardFinish::Foil,
+        ..card
+    };
+    let deck: &[NewDeckCard] = &[opt(1, "a"), opt(3, "z")];
+    let mixed: &[NewDeckCard] = &[opt(1, "a"), foil(opt(3, "a"))];
+    let cases: [Import<'_>; 9] = [
+        ("o mesmo total", deck, &[only(4)], &["1 a", "3 z"]),
+        ("menos: corta da última", deck, &[only(2)], &["1 a", "1 z"]),
+        ("só a primeira", deck, &[only(1)], &["1 a"]),
+        (
+            "mais: a edição da primeira",
+            deck,
+            &[only(6)],
+            &["3 a", "3 z"],
+        ),
+        ("comum e foil", mixed, &[only(4)], &["1 a", "3 a foil"]),
+        (
+            "a marcada escolhe antes",
+            mixed,
+            &[only(1), foil(only(2))],
+            &["1 a", "2 a foil"],
+        ),
+        (
+            "a pendente também fica",
+            &[opt(1, "a"), only(2)],
+            &[only(3)],
+            &["1 a", "2 pendente"],
+        ),
+        (
+            "a lista cita uma das duas",
+            deck,
+            &[opt(2, "a"), only(2)],
+            &["2 a", "2 z"],
+        ),
+        (
+            "e o resto fica com a citada",
+            &[opt(4, "a")],
+            &[opt(1, "a"), only(3)],
+            &["4 a"],
         ),
     ];
     check_imports(&mut store, &cases);
@@ -1068,6 +1208,53 @@ fn importing_reuses_the_line(file: &File) {
     assert_eq!(written.removed, [before[0].id.clone()]);
 }
 
+/// A linha que sai porque a lista trocou a edição aponta para a que ficou. A que a
+/// lista só reduziu a zero, não.
+fn importing_joins_lines(file: &File) {
+    type Lines<'a> = &'a [(u32, &'a str)];
+    let mut store = file.store();
+    let list = |lines: Lines<'_>| -> Vec<NewDeckCard> {
+        let line = |&(quantity, edition): &(u32, &str)| match edition {
+            "" => times(quantity, pending("Opt")),
+            _ => times(quantity, card(printing("Opt", edition))),
+        };
+        lines.iter().map(line).collect()
+    };
+    let cases: [(Lines<'_>, Lines<'_>, &[&str]); 6] = [
+        (&[(2, "a"), (2, "b")], &[(4, "a")], &["2 b > a"]),
+        (&[(2, "a"), (2, "b")], &[(4, "c")], &["2 a > c", "2 b > c"]),
+        (&[(2, "a"), (2, "b")], &[(3, "a")], &["2 b > a"]),
+        (&[(2, "a"), (2, "b")], &[(2, "a")], &["2 b"]),
+        (&[(1, "a"), (3, "z")], &[(1, "")], &["3 z"]),
+        // Só uma cópia mudou de lugar: a segunda linha não tem para onde ir.
+        (
+            &[(2, "a"), (2, "b"), (1, "c")],
+            &[(3, "a")],
+            &["2 b > a", "1 c"],
+        ),
+    ];
+    for (before, after, gone) in cases {
+        let deck = new_deck(&mut store, "casual");
+        for card in list(before) {
+            store.add_card(&deck, &card).unwrap();
+        }
+        let written = store.replace_cards(&deck, &list(after)).unwrap();
+        assert_eq!(written.removed.len(), gone.len());
+        let (next, found) = raw(store, |conn| {
+            let sql = "SELECT gone.quantity || ' ' || substr(gone.printing_id, 5)
+                         || COALESCE(' > ' || substr(kept.printing_id, 5), '')
+                       FROM deck_cards gone LEFT JOIN deck_cards kept ON kept.id = gone.merged_into
+                       WHERE gone.deck_id = ?1 AND gone.deleted_at IS NOT NULL
+                       ORDER BY gone.added_at, gone.rowid";
+            let mut select = conn.prepare(sql).unwrap();
+            let rows = select.query_map([&deck.0], |row| row.get(0)).unwrap();
+            rows.collect::<Result<Vec<String>, _>>().unwrap()
+        });
+        store = next;
+        assert_eq!(found, gone, "{before:?} com {after:?}");
+    }
+}
+
 fn bad_printings(file: &File) {
     let mut store = file.store();
     let deck = new_deck(&mut store, "casual");
@@ -1185,6 +1372,19 @@ fn joining_empty_tags(file: &File) {
         store = next;
         assert_eq!(tags.as_deref(), joined, "{main} com {side}");
     }
+
+    // A linha que a lista só reduziu a zero não passa as etiquetas adiante.
+    let deck = new_deck(&mut store, "casual");
+    for edition in ["a", "z"] {
+        let opt = card(printing("Opt", edition));
+        store.add_card(&deck, &opt).unwrap();
+    }
+    let (mut store, ()) = raw(store, |conn| {
+        let sql = "UPDATE deck_cards SET tags = json_array(printing_id) WHERE deck_id = ?1";
+        conn.execute(sql, [&deck.0]).unwrap();
+    });
+    let written = store.replace_cards(&deck, &[pending("Opt")]).unwrap();
+    assert_eq!((written.changed.len(), written.removed.len()), (0, 1));
 }
 
 /// O aparelho e o navegador têm de usar o mesmo SQLite. Ao atualizar um, este

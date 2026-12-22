@@ -88,8 +88,10 @@ pub struct DeckCard {
 pub struct CardKey {
     printing_id: Option<String>,
     oracle_id: Option<String>,
-    /// Normalizados: o exibido, o inglês e o impresso, inteiros e face a face.
+    /// Normalizados e inteiros: o exibido, o inglês e o impresso.
     names: Vec<String>,
+    /// As faces dos nomes que têm mais de uma.
+    faces: Vec<String>,
 }
 
 impl CardKey {
@@ -102,76 +104,118 @@ impl CardKey {
     ) -> Self {
         let english = printing.map(|printing| &*printing.name);
         let printed = printing.and_then(|printing| printing.printed_name.as_deref());
-        let mut names = Vec::new();
+        let (mut names, mut faces) = (Vec::new(), Vec::new());
+        let add = |to: &mut Vec<String>, name: &str| {
+            let name = normalize_name(name);
+            if !name.is_empty() && !to.contains(&name) {
+                to.push(name);
+            }
+        };
         for name in [Some(name), english, printed].into_iter().flatten() {
-            for name in std::iter::once(name).chain(name.split(" // ")) {
-                let name = normalize_name(name);
-                if !name.is_empty() && !names.contains(&name) {
-                    names.push(name);
-                }
+            add(&mut names, name);
+            if name.contains(" // ") {
+                name.split(" // ").for_each(|face| add(&mut faces, face));
             }
         }
         Self {
             printing_id: printing_id.map(str::to_owned),
             oracle_id: oracle_id.map(str::to_owned),
             names,
+            faces,
         }
     }
 
-    /// Falta a edição, e o nome ainda decide.
-    fn is_pending(&self) -> bool {
-        self.printing_id.is_none() || self.oracle_id.is_none()
+    /// Os nomes inteiros, normalizados.
+    pub fn names(&self) -> &[String] {
+        &self.names
     }
 
-    pub fn shares_name(&self, other: &Self) -> bool {
-        self.names.iter().any(|name| other.names.contains(name))
-    }
-
-    /// A carta também se chama assim?
-    pub fn has_name(&self, name: &str) -> bool {
-        self.names.contains(&normalize_name(name))
+    /// As faces, normalizadas.
+    pub fn faces(&self) -> &[String] {
+        &self.faces
     }
 }
 
 /// Separa as linhas por carta: devolve o número do grupo de cada uma.
 ///
 /// São a mesma carta as linhas com a mesma impressão ou com o mesmo `oracle_id`.
-/// O nome só decide quando um dos lados está sem edição. Uma linha que é
-/// a mesma carta que outras duas põe as três no mesmo grupo.
+/// O nome só serve para achar a carta de quem não tem `oracle_id`: primeiro por
+/// nome inteiro, depois por face. Se serve a cartas diferentes, a linha fica à
+/// parte, só com as de mesmo nome. Nunca junta duas cartas conhecidas.
 pub fn group_cards(keys: &[CardKey]) -> Vec<usize> {
-    #[derive(PartialEq, Eq, PartialOrd, Ord)]
-    enum Mark<'a> {
-        Printing(&'a str),
-        Oracle(&'a str),
-        Name(&'a str),
+    let mut groups = Groups((0..keys.len()).collect());
+    let mut owners = BTreeMap::new();
+    for (at, key) in keys.iter().enumerate() {
+        let printing = key.printing_id.as_ref().map(|id| (0, id));
+        let oracle = key.oracle_id.as_ref().map(|id| (1, id));
+        for id in printing.into_iter().chain(oracle) {
+            groups.join(at, *owners.entry(id).or_insert(at));
+        }
     }
-    fn root(parents: &[usize], mut at: usize) -> usize {
-        while parents[at] != at {
-            at = parents[at];
+    let with_oracle = (0..keys.len()).filter(|&at| keys[at].oracle_id.is_some());
+    let known: BTreeSet<usize> = with_oracle.map(|at| groups.of(at)).collect();
+    let (known, loose): (Vec<usize>, Vec<usize>) =
+        (0..keys.len()).partition(|&at| known.contains(&groups.of(at)));
+
+    // As sem carta e de mesmo nome andam juntas.
+    let mut owners = BTreeMap::new();
+    for &at in &loose {
+        for name in &keys[at].names {
+            groups.join(at, *owners.entry(name).or_insert(at));
+        }
+    }
+    let rest = groups.adopt(keys, &loose, &known, |key| &key.names);
+    let rest = groups.adopt(keys, &rest, &known, |key| &key.faces);
+    groups.adopt(keys, &rest, &rest, |key| &key.faces);
+    (0..keys.len()).map(|at| groups.of(at)).collect()
+}
+
+/// Cada linha aponta para outra do grupo, até a primeira dele.
+struct Groups(Vec<usize>);
+
+impl Groups {
+    fn of(&self, mut at: usize) -> usize {
+        while self.0[at] != at {
+            at = self.0[at];
         }
         at
     }
-    let loose: BTreeSet<&String> = keys
-        .iter()
-        .filter(|key| key.is_pending())
-        .flat_map(|key| &key.names)
-        .collect();
-    let mut parents: Vec<usize> = (0..keys.len()).collect();
-    let mut owners = BTreeMap::new();
-    for (at, key) in keys.iter().enumerate() {
-        let names = key.names.iter().filter(|name| loose.contains(name));
-        let marks = names
-            .map(|name| Mark::Name(name))
-            .chain(key.printing_id.as_deref().map(Mark::Printing))
-            .chain(key.oracle_id.as_deref().map(Mark::Oracle));
-        for mark in marks {
-            let other = root(&parents, *owners.entry(mark).or_insert(at));
-            let own = root(&parents, at);
-            // A primeira linha do grupo dá o número dele.
-            parents[own.max(other)] = own.min(other);
-        }
+
+    fn join(&mut self, one: usize, other: usize) {
+        let (one, other) = (self.of(one), self.of(other));
+        self.0[one.max(other)] = one.min(other);
     }
-    (0..keys.len()).map(|at| root(&parents, at)).collect()
+
+    /// Põe cada grupo de `loose` no único grupo de `cards` que tem o nome dele.
+    /// Devolve as linhas cujo nome não está em nenhum.
+    fn adopt(
+        &mut self,
+        keys: &[CardKey],
+        loose: &[usize],
+        cards: &[usize],
+        names: fn(&CardKey) -> &[String],
+    ) -> Vec<usize> {
+        let mut owners: BTreeMap<&String, BTreeSet<usize>> = BTreeMap::new();
+        for &at in cards {
+            for name in names(&keys[at]) {
+                owners.entry(name).or_default().insert(self.of(at));
+            }
+        }
+        let mut found: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        for &at in loose {
+            let group = found.entry(self.of(at)).or_default();
+            let cards = keys[at].names.iter().filter_map(|name| owners.get(name));
+            group.extend(cards.flatten());
+        }
+        let is_lost = |at: &usize| found[&self.of(*at)].is_empty();
+        let rest = loose.iter().copied().filter(is_lost).collect();
+        for (group, cards) in &found {
+            if let (Some(&card), 1) = (cards.first(), cards.len()) {
+                self.join(*group, card);
+            }
+        }
+        rest
+    }
 }
 
 impl DeckCard {
@@ -352,34 +396,106 @@ pub fn over_limit(
 mod tests {
     use super::{CardKey, group_cards};
 
+    /// Nomes separados por `|`: o exibido, o inglês e o impresso.
+    fn key(names: &str, printing: &str, oracle: &str) -> CardKey {
+        let mut names = names.split('|');
+        let mut key = CardKey::new(
+            names.next().unwrap(),
+            Some(printing).filter(|id| !id.is_empty()),
+            Some(oracle).filter(|id| !id.is_empty()),
+            None,
+        );
+        for name in names {
+            let other = CardKey::new(name, None, None, None);
+            key.names.extend(other.names);
+            key.faces.extend(other.faces);
+        }
+        key
+    }
+
     #[test]
     fn lines_of_one_card() {
-        let key = |name, printing, oracle| CardKey::new(name, printing, oracle, None);
-        let keys = [
-            key("Negar", Some("p1"), Some("a")),
-            key("Opt", Some("p2"), Some("b")),
-            // Liga as duas de cima à de baixo.
-            key("Negate // Negar", None, None),
-            key("Negate", Some("p3"), Some("a")),
-            // A mesma impressão, com o `oracle_id` antigo.
-            key("Outro nome", Some("p2"), Some("velho")),
-            // O mesmo nome, mas as duas são conhecidas e diferentes.
-            key("Opt", Some("p4"), Some("c")),
-            // Sem nome, não é ninguém.
-            key("", None, None),
-            key("//", None, None),
+        let cases: [(&str, &[CardKey], &[usize]); 9] = [
+            (
+                "impressão e oracle_id",
+                &[key("Opt", "a", "1"), key("X", "a", "2"), key("Y", "b", "2")],
+                &[0, 0, 0],
+            ),
+            (
+                "o nome não junta cartas conhecidas",
+                &[key("Bind", "a", "1"), key("Bind", "b", "2")],
+                &[0, 1],
+            ),
+            (
+                "nome inteiro antes da face",
+                &[
+                    key("Bind // Liberate", "a", "1"),
+                    key("bind", "", ""),
+                    key("Bind", "b", "2"),
+                    key("Liberate", "", ""),
+                ],
+                &[0, 1, 1, 0],
+            ),
+            (
+                "nome impresso",
+                &[key("Negate|Negate|Negar", "a", "1"), key("Negar", "", "")],
+                &[0, 0],
+            ),
+            (
+                "nome de duas cartas: à parte, com as de mesmo nome",
+                &[
+                    key("Um|Vinculo", "a", "1"),
+                    key("Dois|Vinculo", "b", "2"),
+                    key("Vinculo", "", ""),
+                    key("VINCULO", "", ""),
+                    // O empate não se decide pela face.
+                    key("Vinculo // Outro", "c", "3"),
+                ],
+                &[0, 1, 2, 2, 4],
+            ),
+            (
+                "face de duas cartas",
+                &[
+                    key("Fire // Ice", "a", "1"),
+                    key("Fire // Water", "b", "2"),
+                    key("Fire", "", ""),
+                ],
+                &[0, 1, 2],
+            ),
+            (
+                "só pendentes",
+                &[
+                    key("Fire", "", ""),
+                    key("Fire // Ice", "", ""),
+                    key("Ice", "", ""),
+                    key("Opt", "", ""),
+                ],
+                &[0, 0, 0, 3],
+            ),
+            (
+                "impressão sem oracle_id",
+                &[
+                    key("Opt", "a", ""),
+                    key("Opt", "", ""),
+                    key("Opt", "b", "1"),
+                ],
+                &[0, 0, 0],
+            ),
+            (
+                "sem nome",
+                &[key("", "", ""), key("", "", ""), key("//", "", "")],
+                &[0, 1, 2],
+            ),
         ];
-        let groups = group_cards(&keys);
-        assert_eq!(groups[..6], [0, 1, 0, 0, 1, 5]);
-        // A ordem das linhas não muda quem está com quem.
-        for turn in 1..keys.len() {
-            let mut turned = keys.to_vec();
-            turned.rotate_left(turn);
+        for (name, keys, groups) in cases {
+            assert_eq!(group_cards(keys), groups, "{name}");
+            // A ordem das linhas não muda quem está com quem.
+            let turned: Vec<_> = keys.iter().rev().cloned().collect();
             let mut other = group_cards(&turned);
-            other.rotate_right(turn);
+            other.reverse();
             for (a, b) in groups.iter().zip(&other) {
                 for (c, d) in groups.iter().zip(&other) {
-                    assert_eq!(a == c, b == d);
+                    assert_eq!(a == c, b == d, "{name}, ao contrário");
                 }
             }
         }

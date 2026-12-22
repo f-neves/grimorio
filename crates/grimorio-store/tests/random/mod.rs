@@ -1,7 +1,7 @@
 //! Gravações sorteadas, com semente fixa, conferidas contra um modelo simples:
 //! um mapa de linhas e, na importação, as regras do ADR 0007 escritas à parte.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
@@ -17,8 +17,14 @@ use crate::common::{card, pending, printing};
 // Poucas cartas e zonas, para as linhas se encontrarem mais.
 const ZONES: [CardZone; 2] = [CardZone::Main, CardZone::Side];
 
-/// Nome em inglês e nome impresso.
-const CARDS: [(&str, &str); 2] = [("Negate", "Negar"), ("Fire // Ice", "Fogo // Gelo")];
+/// Nome em inglês e nome impresso. As duas primeiras têm o mesmo nome impresso, e
+/// as duas últimas, uma face em comum.
+const CARDS: [(&str, &str); 4] = [
+    ("Negate", "Negar"),
+    ("Cancel", "Negar"),
+    ("Fire", "Fogo"),
+    ("Fire // Ice", "Fogo // Gelo"),
+];
 
 /// Zona, impressão ou nome, acabamento e proxy.
 type Key = (&'static str, String, &'static str, bool);
@@ -97,6 +103,7 @@ struct Row {
     printing: Option<String>,
     oracle: Option<String>,
     names: Vec<String>,
+    faces: Vec<String>,
 }
 
 impl Row {
@@ -111,17 +118,16 @@ impl Row {
         };
         let printed = printing.and_then(|p| p.printed_name.as_deref());
         let whole = [Some(name), printing.map(|p| &*p.name), printed];
-        let mut names = Vec::new();
-        for name in whole.into_iter().flatten() {
-            names.push(normalize_name(name));
-            names.extend(name.split(" // ").map(normalize_name));
-        }
+        let whole = || whole.into_iter().flatten();
+        let split = whole().filter(|name| name.contains(" // "));
+        let faces = split.flat_map(|name| name.split(" // "));
         Self {
             key: (zone.code(), line, finish.code(), proxy),
             quantity: quantity.into(),
             printing: printing.map(|p| p.id.clone()),
             oracle: printing.map(|p| p.oracle_id.clone()),
-            names,
+            names: whole().map(normalize_name).collect(),
+            faces: faces.map(normalize_name).collect(),
         }
     }
 
@@ -137,19 +143,29 @@ impl Row {
         let line = (card.zone, card.finish, card.proxy, card.quantity);
         Self::new(line, &card.name, card.printing.as_ref())
     }
+}
 
-    fn is_same_card(&self, other: &Self) -> bool {
-        if self.key.0 != other.key.0 {
-            return false;
+/// A carta de cada linha: o `oracle_id`, ou o nome da que não se sabe qual é.
+fn card_of(row: &Row, all: &[&Row]) -> String {
+    if let Some(oracle) = &row.oracle {
+        return oracle.clone();
+    }
+    let name = &row.names[0];
+    let rows = || all.iter().filter(|other| other.key.0 == row.key.0);
+    let has: [fn(&Row) -> &Vec<String>; 2] = [|row| &row.names, |row| &row.faces];
+    for names in has {
+        let known = rows().filter(|other| names(other).contains(name));
+        let cards: BTreeSet<_> = known.filter_map(|other| other.oracle.clone()).collect();
+        if !cards.is_empty() {
+            let only = cards.first().filter(|_| cards.len() == 1);
+            return only.cloned().unwrap_or_else(|| format!("nome:{name}"));
         }
-        if self.printing.is_some() && self.printing == other.printing {
-            return true;
-        }
-        if self.oracle.is_some() && self.oracle == other.oracle {
-            return true;
-        }
-        let pending = self.printing.is_none() || other.printing.is_none();
-        pending && self.names.iter().any(|name| other.names.contains(name))
+    }
+    let whole = rows().filter(|other| other.faces.contains(name));
+    let whole: BTreeSet<_> = whole.map(|other| &other.names[0]).collect();
+    match whole.first().filter(|_| whole.len() == 1) {
+        Some(whole) => format!("nome:{whole}"),
+        None => format!("nome:{name}"),
     }
 }
 
@@ -173,41 +189,35 @@ fn count(model: &Model, proxy: bool) -> u64 {
 
 /// Confere uma importação, carta por carta. Devolve o que estiver errado.
 fn check_import(before: &[Row], list: &[Row], after: &Model) -> Result<(), &'static str> {
-    let mut left_deck = before.to_vec();
-    let mut left_list = list.to_vec();
-    let mut left_after = after.clone();
-    while let Some(first) = left_list.pop() {
-        // Tudo o que se liga à carta, direto ou por outra linha.
-        let (mut asked, mut owned) = (vec![first], Vec::new());
-        loop {
-            let linked = |row: &mut Row| {
-                let mut group = asked.iter().chain(&owned);
-                group.any(|other| other.is_same_card(row))
-            };
-            let from_list: Vec<_> = left_list.extract_if(.., linked).collect();
-            let linked = |row: &mut Row| {
-                let mut group = asked.iter().chain(&owned);
-                group.any(|other| other.is_same_card(row))
-            };
-            let from_deck: Vec<_> = left_deck.extract_if(.., linked).collect();
-            if from_list.is_empty() && from_deck.is_empty() {
-                break;
+    let all: Vec<&Row> = before.iter().chain(list).collect();
+    // Nenhuma linha nova tem impressão ou nome que não estivesse antes.
+    let cards: BTreeMap<_, _> = all
+        .iter()
+        .map(|row| ((row.key.0, &row.key.1), card_of(row, &all)))
+        .collect();
+    let mut cited = BTreeMap::<_, (Vec<Row>, Vec<Row>, Model)>::new();
+    for (key, quantity) in after {
+        let card = (key.0, &cards[&(key.0, &key.1)]);
+        let now = &mut cited.entry(card).or_default().2;
+        now.insert(key.clone(), *quantity);
+    }
+    for row in list {
+        let card = (row.key.0, &cards[&(row.key.0, &row.key.1)]);
+        cited.entry(card).or_default().0.push(row.clone());
+    }
+    for row in before {
+        let card = (row.key.0, &cards[&(row.key.0, &row.key.1)]);
+        cited.entry(card).or_default().1.push(row.clone());
+    }
+    for (asked, old, now) in cited.into_values() {
+        let owned = model(&old);
+        if asked.is_empty() {
+            if now != owned {
+                return Err("mudou carta que a lista não cita");
             }
-            asked.extend(from_list);
-            owned.extend(from_deck);
+            continue;
         }
-        let (asked, owned) = (&asked, model(&owned));
-        let wanted = model(asked);
-        let editions = || asked.iter().filter_map(|row| row.printing.as_ref());
-        let is_ours = |key: &Key| {
-            let zone = key.0 == asked[0].key.0;
-            zone && (owned.contains_key(key)
-                || wanted.contains_key(key)
-                || editions().any(|id| *id == key.1)
-                || owned.keys().any(|old| old.1 == key.1))
-        };
-        let now: Model = left_after.extract_if(.., |key, _| is_ours(key)).collect();
-
+        let wanted = model(&asked);
         let total: u64 = wanted.values().sum();
         if count(&now, false) + count(&now, true) != total {
             return Err("o total não é o da lista");
@@ -223,19 +233,38 @@ fn check_import(before: &[Row], list: &[Row], after: &Model) -> Result<(), &'sta
         if count(&now, true) != room.min(count(&owned, true)) {
             return Err("número de proxies");
         }
-        let at_most = |limit: &Model, proxy: bool| {
-            let mut lines = now.iter().filter(|(key, _)| key.3 == proxy);
-            lines.all(|(key, quantity)| limit.get(key).is_some_and(|most| quantity <= most))
+        let is_listed = |(key, quantity): (&Key, &u64)| {
+            key.3 || wanted.get(key).is_some_and(|most| quantity <= most)
         };
-        if !at_most(&owned, true) {
+        // Só a proxy sem edição pode ganhar uma.
+        let more = |from: &Model, than: &Model, pending: bool| -> u64 {
+            let proxies = from.iter().filter(|(key, _)| key.3);
+            let some = proxies.filter(|(key, _)| key.1.starts_with("nome:") == pending);
+            some.map(|(key, quantity)| quantity.saturating_sub(than.get(key).copied().unwrap_or(0)))
+                .sum()
+        };
+        if more(&now, &owned, true) > 0 || more(&now, &owned, false) > more(&owned, &now, true) {
             return Err("uma proxy cresceu ou mudou de edição");
         }
-        if identified && !at_most(&wanted, false) {
+        if identified && !now.iter().all(is_listed) {
             return Err("cópia real fora das edições da lista");
         }
-    }
-    if left_after != model(&left_deck) {
-        return Err("mudou carta que a lista não cita");
+        // Lista sem edição não troca o que o deck tem: só corta do fim.
+        if asked
+            .iter()
+            .all(|row| row.printing.is_none() && row.key.2 == "nonfoil")
+        {
+            let mut left = total;
+            for row in old.iter().filter(|row| !row.key.3) {
+                let stays = left.min(row.quantity);
+                left -= stays;
+                let has = now.get(&row.key).copied().unwrap_or(0);
+                // A que só tem nome pode ganhar edição.
+                if row.printing.is_some() && has < stays {
+                    return Err("a lista sem edição trocou uma linha");
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -279,13 +308,11 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
         4 => {
             let mut changes = Vec::new();
             for card in &picked {
-                let is_it = |name: &str| {
-                    let whole = normalize_name(name);
-                    whole.contains(&normalize_name(&card.name))
-                };
-                let same = CARDS
-                    .iter()
-                    .find(|(name, other)| is_it(name) || is_it(other));
+                let shown = normalize_name(&card.name);
+                let same = CARDS.iter().find(|(name, other)| match &card.oracle_id {
+                    Some(oracle) => *oracle == format!("oracle-{name}"),
+                    None => normalize_name(&format!("{name} {other}")).contains(&shown),
+                });
                 let (name, other) = same.unwrap();
                 let printing = dice.edition(name, other).printing.unwrap();
                 let finish = dice.one_in(2).then(|| dice.finish());
