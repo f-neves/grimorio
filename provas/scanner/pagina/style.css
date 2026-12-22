@@ -1,0 +1,19 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; font: 17px/1.4 sans-serif; color: #fff; background: #16140f; }
+/* Com o scanner aberto a página fica transparente e a câmera aparece atrás. */
+html.scanning, html.scanning body { background: transparent; }
+section { min-height: 100%; padding: max(56px, env(safe-area-inset-top)) 20px max(40px, env(safe-area-inset-bottom)); }
+#scanner { position: fixed; inset: 0; display: flex; flex-direction: column; justify-content: space-between; padding-inline: 10px; }
+#outline { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#quad { fill: none; stroke: #ffd54a; stroke-width: 4; }
+.panel { position: relative; background: #000a; border-radius: 12px; padding: 10px 14px; }
+#name { font-size: 24px; font-weight: bold; }
+#numbers, #camera { font: 13px/1.5 monospace; white-space: pre-line; }
+.row { display: flex; gap: 8px; margin-top: 8px; }
+.row button { flex: 1; }
+button { font: inherit; font-weight: bold; padding: 14px; margin: 6px 0; border: 0; border-radius: 10px; background: #ffd54a; color: #16140f; }
+.row button { margin: 0; }
+button.quiet { background: #444; color: #fff; }
+textarea { width: 100%; height: 55vh; font: 12px/1.4 monospace; background: #000; color: #fff; }
+@media (orientation: landscape) { #scanner { padding-block: 24px 16px; } .panel { max-width: 60%; } }

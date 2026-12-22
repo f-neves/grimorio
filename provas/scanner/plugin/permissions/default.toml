@@ -1,0 +1,10 @@
+[default]
+description = "Todos os comandos do scanner da prova."
+permissions = [
+  "allow-open",
+  "allow-close",
+  "allow-bench",
+  "allow-check-permissions",
+  "allow-request-permissions",
+  "allow-open-app-settings",
+]

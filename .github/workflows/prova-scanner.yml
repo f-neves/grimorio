@@ -1,0 +1,62 @@
+name: Prova do scanner
+
+on:
+  push:
+    branches: [app/002]
+    paths: [provas/scanner/**, .github/workflows/prova-scanner.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prova-scanner
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    working-directory: provas/scanner/src-tauri
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustup target add aarch64-linux-android x86_64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: provas/scanner/src-tauri
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-scanner-${{ hashFiles('provas/scanner/plugin/android/build.gradle.kts') }}
+          restore-keys: gradle-scanner-
+      - run: npm install --global @tauri-apps/cli@2.13.1
+      - name: Projeto Android
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          tauri android init --ci --skip-targets-install
+      - name: APKs sem assinatura, com o modelo dentro e pelo Play Services
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          for MLKIT in bundled play; do
+            export MLKIT
+            tauri android build --ci --apk --split-per-abi --target aarch64 x86_64
+            for abi in arm64 x86_64; do
+              install -D "gen/android/app/build/outputs/apk/$abi/release/app-$abi-release-unsigned.apk" "saida/scanner-$MLKIT-$abi.apk"
+            done
+          done
+          ls -l saida | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scanner-sem-assinatura
+          path: provas/scanner/src-tauri/saida/*.apk
+          retention-days: 7
+          if-no-files-found: error

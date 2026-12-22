@@ -1,0 +1,26 @@
+[package]
+name = "prova-scanner"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Fora do workspace do repositório.
+[workspace]
+
+[lib]
+name = "prova_scanner"
+crate-type = ["cdylib", "rlib"]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[build-dependencies]
+tauri-build = "=2.8.1"
+
+[dependencies]
+tauri = "=2.13.1"
+tauri-plugin-card-scanner = { path = "../plugin" }
+
+[profile.release]
+strip = true
+lto = "thin"

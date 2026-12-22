@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Prova do scanner</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<section id="home">
+  <h1>Prova do scanner</h1>
+  <p id="message">Mede a leitura do nome da carta com a câmera atrás desta página.</p>
+  <button id="open">Abrir scanner</button>
+  <button id="settings" hidden>Abrir ajustes do Android</button>
+</section>
+<section id="scanner" hidden>
+  <svg id="outline"><polygon id="quad" points=""/></svg>
+  <div class="panel">
+    <div id="name">procurando a carta</div>
+    <div id="numbers"></div>
+    <div id="camera"></div>
+  </div>
+  <div class="panel bottom">
+    <div id="trial">Ponha a carta na mira e toque em "Carta parada".</div>
+    <div class="row">
+      <button id="still">Carta parada</button>
+      <button id="right" hidden>Nome certo</button>
+      <button id="wrong" hidden>Nome errado</button>
+    </div>
+    <div class="row">
+      <button id="report" class="quiet">Resultado</button>
+      <button id="close" class="quiet">Fechar</button>
+    </div>
+  </div>
+</section>
+<section id="result" hidden>
+  <h1>Resultado</h1>
+  <textarea id="text" readonly></textarea>
+  <button id="copy">Copiar resultado</button>
+  <button id="back" class="quiet">Voltar</button>
+</section>
+<script src="scanner.js"></script>
+</body>
+</html>
