@@ -2,15 +2,11 @@ package com.neves.cardscanner
 
 import android.Manifest
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import android.util.Size
 import android.view.ViewGroup
@@ -132,10 +128,9 @@ class CardScannerPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     /** A câmera aberta: prévia atrás do WebView e análise numa thread própria. */
-    private inner class Session(private val channel: Channel) : DisplayManager.DisplayListener {
+    private inner class Session(private val channel: Channel) {
         private val preview = PreviewView(activity)
         private val executor = Executors.newSingleThreadExecutor()
-        private val displays = activity.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
         private val reader = CardReader()
         private var provider: ProcessCameraProvider? = null
         private var analysis: ImageAnalysis? = null
@@ -147,7 +142,6 @@ class CardScannerPlugin(private val activity: Activity) : Plugin(activity) {
             parent.addView(preview, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             webView.setBackgroundColor(Color.TRANSPARENT)
             webView.keepScreenOn = true
-            displays.registerDisplayListener(this, Handler(Looper.getMainLooper()))
             thread { emit("ready", reader.warmUp(120_000)) }
 
             val future = ProcessCameraProvider.getInstance(activity)
@@ -183,7 +177,10 @@ class CardScannerPlugin(private val activity: Activity) : Plugin(activity) {
                         .build(),
                 )
                 .build()
-            analysis.setAnalyzer(executor, FrameAnalyzer(reader) { emit("frame", it) })
+            analysis.setAnalyzer(executor, FrameAnalyzer(reader) {
+                emit("frame", it)
+                activity.runOnUiThread(::followRotation)
+            })
             this.analysis = analysis
             val owner = activity as AppCompatActivity
             val camera = provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, view, analysis)
@@ -204,7 +201,6 @@ class CardScannerPlugin(private val activity: Activity) : Plugin(activity) {
         fun close() {
             if (closed) return
             closed = true
-            displays.unregisterDisplayListener(this)
             analysis?.clearAnalyzer()
             provider?.unbindAll()
             (preview.parent as? ViewGroup)?.removeView(preview)
@@ -215,15 +211,14 @@ class CardScannerPlugin(private val activity: Activity) : Plugin(activity) {
             executor.shutdown()
         }
 
-        override fun onDisplayChanged(displayId: Int) {
-            // A atividade não é recriada ao girar: a análise precisa saber a nova posição. O
-            // Display da própria View ainda traz a posição anterior neste momento.
-            displays.getDisplay(displayId)?.let { analysis?.targetRotation = it.rotation }
+        /**
+         * A atividade não é recriada ao girar, e o aviso de mudança do Android chega com a
+         * posição anterior. Por isso a posição é conferida a cada quadro.
+         */
+        private fun followRotation() {
+            val rotation = preview.display?.rotation ?: return
+            if (analysis?.targetRotation != rotation) analysis?.targetRotation = rotation
         }
-
-        override fun onDisplayAdded(displayId: Int) = Unit
-
-        override fun onDisplayRemoved(displayId: Int) = Unit
     }
 
     private companion object {
