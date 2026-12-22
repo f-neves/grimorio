@@ -128,7 +128,7 @@ O que a casca garante às telas:
 
 - **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. Nas outras telas que têm a barra `.tabs`, passa antes por Decks, tocando na aba dela. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
 - **Barras e teclado:** o WebView termina antes deles, então os `safe-area-inset` valem zero.
-- **Giro e segundo plano:** a página não recarrega. Se o Android encerrar o processo, o aplicativo reabre em `/`.
+- **Giro, segundo plano e ajustes do Android** (letra, tema, cor, idioma): a página não recarrega. Se o Android encerrar o processo, o aplicativo reabre em `/`.
 - **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
 
 Os contratos da coleção, de busca e de sincronização entram com as suas tarefas.
