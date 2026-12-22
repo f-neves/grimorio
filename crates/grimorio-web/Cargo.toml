@@ -1,0 +1,16 @@
+[package]
+name = "grimorio-web"
+description = "Entrada do site do Grimório."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+grimorio-ui.workspace = true
+leptos.workspace = true
+# Só para prender a versão: tem de ser igual à da ferramenta que o trunk usa.
+wasm-bindgen.workspace = true
+
+[lints]
+workspace = true
