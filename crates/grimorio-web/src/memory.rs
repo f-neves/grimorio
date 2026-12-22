@@ -1,0 +1,358 @@
+//! Banco de mentira, na memória da página. Só existe na montagem de
+//! desenvolvimento, até o banco de verdade entrar.
+//!
+//! Lê o que simular do `sessionStorage`, a cada chamada:
+//!
+//! - `banco-falha`: nome da próxima chamada que falha, uma vez só (`list`, `update`);
+//! - `banco-erro`: com qual erro, `NotFound`, `InUse`, `Interrupted` ou `Unsupported`. Sem ele, `Failed`;
+//! - `banco-entrou`: com `Interrupted`, a chamada que falha grava antes;
+//! - `banco-espera`: demora de cada resposta, em milissegundos;
+//! - `banco-preso`: nome da próxima chamada que nunca responde, uma vez só;
+//! - `banco-decks`: quantos decks existem ao abrir a página.
+
+use std::{
+    cell::{Cell, RefCell},
+    future::{pending, poll_fn},
+    rc::Rc,
+    task::Poll,
+    time::Duration,
+};
+
+use grimorio_core::{
+    card_meta::Color,
+    csv::CardFinish,
+    deck_import::CardZone,
+    decks::{
+        CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
+        DeckWritten, NewDeckCard, PrintingChange, over_limit,
+    },
+    storage::{Reply, StoreError},
+};
+use leptos::{
+    prelude::{set_timeout, window},
+    wasm_bindgen::JsCast,
+    web_sys::js_sys::{Object, Reflect},
+};
+
+const KRENKO: &str = "824b2d73-2151-4e5e-9f05-8f63e2bdcaa9";
+const ATRAXA: &str = "d0d33d52-3d28-4635-b985-51e126289259";
+const BOLT: &str = "7673784e-db4b-43a1-8d55-1bb9fc1e284f";
+const TALRAND: &str = "1be3ed47-072e-481a-b3d9-dc232ac4b24f";
+const MEREN: &str = "508b1442-bf2c-4ad6-9bcf-bd894e081ab6";
+const OMNATH: &str = "4e4fb50c-a81f-44d3-93c5-fa9a0b37f617";
+
+/// Nome, formato, virtual, capa, comandante, cartas e cores.
+type Sample = (
+    &'static str,
+    &'static str,
+    bool,
+    &'static str,
+    &'static str,
+    u64,
+    &'static str,
+);
+
+const SAMPLES: [Sample; 8] = [
+    (
+        "Goblins do Krenko",
+        "Commander",
+        false,
+        "",
+        KRENKO,
+        100,
+        "R",
+    ),
+    (
+        "Atraxa Superamigos",
+        "Commander",
+        false,
+        "",
+        ATRAXA,
+        100,
+        "WUBG",
+    ),
+    ("Burn", "Modern", false, BOLT, "", 75, "RW"),
+    ("Talrand", "Commander", true, "", TALRAND, 98, "U"),
+    (
+        "Cemitério da Meren, com um nome comprido que não cabe",
+        "Oathbreaker",
+        false,
+        "",
+        MEREN,
+        60,
+        "BG",
+    ),
+    ("Omnath", "Commander", false, "", OMNATH, 1, "WURG"),
+    ("Sem capa", "", false, "", "", 0, ""),
+    (
+        "Capa que não existe",
+        "Pauper",
+        false,
+        "00000000-0000-0000-0000-000000000000",
+        "",
+        60,
+        "UB",
+    ),
+];
+
+type Decks = Rc<RefCell<Vec<Deck>>>;
+
+struct MemoryStore {
+    decks: Decks,
+    created: Cell<usize>,
+}
+
+/// O banco com os decks de exemplo.
+pub(crate) fn store() -> Rc<dyn DeckStore> {
+    let count = read("banco-decks").and_then(|count| count.parse().ok());
+    let decks = (0..count.unwrap_or(SAMPLES.len())).map(sample).collect();
+    Rc::new(MemoryStore {
+        decks: Rc::new(RefCell::new(decks)),
+        created: Cell::new(0),
+    })
+}
+
+fn sample(index: usize) -> Deck {
+    let (name, format, is_virtual, cover, commander, card_count, colors) =
+        SAMPLES[index % SAMPLES.len()];
+    let some = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
+    let id = DeckId(format!("exemplo-{index}"));
+    // Quatro cópias, para o aviso de limite aparecer ao mudar o formato.
+    let card = DeckCard {
+        id: DeckCardId(format!("carta-{index}")),
+        deck_id: id.clone(),
+        zone: CardZone::Main,
+        name: "Lightning Bolt".to_owned(),
+        quantity: 4,
+        finish: CardFinish::Nonfoil,
+        proxy: false,
+        oracle_id: None,
+        printing_id: None,
+        printing: None,
+        added_at: 0,
+    };
+    let round = index / SAMPLES.len();
+    Deck {
+        summary: DeckSummary {
+            id,
+            name: if round == 0 {
+                name.to_owned()
+            } else {
+                format!("{name} {}", round + 1)
+            },
+            format: some(format),
+            is_virtual,
+            cover: some(cover),
+            commander: some(commander),
+            card_count,
+            colors: colors.chars().filter_map(Color::from_letter).collect(),
+        },
+        cards: if card_count == 0 {
+            Vec::new()
+        } else {
+            vec![card]
+        },
+    }
+}
+
+fn storage() -> Option<Object> {
+    let storage = Reflect::get(&window(), &"sessionStorage".into()).ok()?;
+    storage.dyn_into().ok()
+}
+
+fn read(key: &str) -> Option<String> {
+    Reflect::get(&storage()?.into(), &key.into())
+        .ok()?
+        .as_string()
+}
+
+/// Passa `ms` milissegundos sem segurar a página.
+async fn wait(ms: u64) {
+    let done = Rc::new(Cell::new(false));
+    let mut started = false;
+    poll_fn(move |context| {
+        if done.get() {
+            return Poll::Ready(());
+        }
+        if !started {
+            started = true;
+            let (done, waker) = (done.clone(), context.waker().clone());
+            let finish = move || {
+                done.set(true);
+                waker.wake();
+            };
+            set_timeout(finish, Duration::from_millis(ms));
+        }
+        Poll::Pending
+    })
+    .await;
+}
+
+/// O que está pedido em `key` é para esta chamada? Vale uma vez.
+fn take(key: &str, call: &str) -> bool {
+    let is_this = read(key).is_some_and(|planned| planned == call);
+    if is_this && let Some(storage) = storage() {
+        let _ = Reflect::delete_property(&storage, &key.into());
+    }
+    is_this
+}
+
+/// O erro pedido para esta chamada, se houver.
+fn planned_failure(call: &str) -> Option<StoreError> {
+    if !take("banco-falha", call) {
+        return None;
+    }
+    Some(match read("banco-erro").as_deref() {
+        Some("NotFound") => StoreError::NotFound,
+        Some("InUse") => StoreError::InUse,
+        Some("Interrupted") => StoreError::Interrupted,
+        Some("Unsupported") => StoreError::Unsupported,
+        _ => StoreError::Failed("falha pedida".to_owned()),
+    })
+}
+
+fn find<'a>(decks: &'a mut [Deck], id: &DeckId) -> Result<&'a mut Deck, StoreError> {
+    let mut decks = decks.iter_mut();
+    decks
+        .find(|deck| deck.summary.id == *id)
+        .ok_or(StoreError::NotFound)
+}
+
+impl MemoryStore {
+    fn reply<T: 'static>(
+        &self,
+        call: &'static str,
+        run: impl FnOnce(&mut Vec<Deck>) -> Result<T, StoreError> + 'static,
+    ) -> Reply<T> {
+        let decks = self.decks.clone();
+        Box::pin(async move {
+            let ms = read("banco-espera").and_then(|ms| ms.parse().ok());
+            wait(ms.unwrap_or(0)).await;
+            if take("banco-preso", call) {
+                pending::<()>().await;
+            }
+            match planned_failure(call) {
+                // O banco cai depois de gravar.
+                Some(StoreError::Interrupted) if take("banco-entrou", call) => {
+                    let _ = run(&mut decks.borrow_mut());
+                    Err(StoreError::Interrupted)
+                }
+                Some(error) => Err(error),
+                None => run(&mut decks.borrow_mut()),
+            }
+        })
+    }
+
+    /// As cartas entram com a tela do deck.
+    fn cards(&self, call: &'static str) -> Reply<CardsWritten> {
+        self.reply(call, |_| {
+            Err(StoreError::Failed("ainda não existe na memória".to_owned()))
+        })
+    }
+}
+
+impl DeckStore for MemoryStore {
+    fn list(&self) -> Reply<Vec<DeckSummary>> {
+        self.reply("list", |decks| {
+            Ok(decks.iter().map(|deck| deck.summary.clone()).collect())
+        })
+    }
+
+    fn read(&self, deck: DeckId) -> Reply<Deck> {
+        self.reply("read", move |decks| find(decks, &deck).cloned())
+    }
+
+    fn create(&self, name: String, format: Option<String>) -> Reply<DeckSummary> {
+        let number = self.created.get();
+        self.created.set(number + 1);
+        self.reply("create", move |decks| {
+            let summary = DeckSummary {
+                id: DeckId(format!("novo-{number}")),
+                name,
+                format,
+                is_virtual: false,
+                cover: None,
+                commander: None,
+                card_count: 0,
+                colors: Vec::new(),
+            };
+            let deck = Deck {
+                summary: summary.clone(),
+                cards: Vec::new(),
+            };
+            decks.insert(0, deck);
+            Ok(summary)
+        })
+    }
+
+    fn update(&self, deck: DeckId, change: DeckChange) -> Reply<DeckWritten> {
+        self.reply("update", move |decks| {
+            let Deck { summary, cards } = find(decks, &deck)?;
+            let mut over = Vec::new();
+            match change {
+                DeckChange::Name(name) => summary.name = name,
+                DeckChange::Format(format) => {
+                    over = over_limit(format.as_deref(), cards, |_| true);
+                    summary.format = format;
+                }
+                DeckChange::Cover(cover) => summary.cover = cover,
+                DeckChange::Virtual(is_virtual) => summary.is_virtual = is_virtual,
+            }
+            Ok(DeckWritten {
+                deck: summary.clone(),
+                over_limit: over,
+            })
+        })
+    }
+
+    fn reorder(&self, order: Vec<DeckId>) -> Reply<()> {
+        self.reply("reorder", move |decks| {
+            for id in &order {
+                find(decks, id)?;
+            }
+            let place = |deck: &Deck| order.iter().position(|id| *id == deck.summary.id);
+            decks.sort_by_key(|deck| place(deck).unwrap_or(usize::MAX));
+            Ok(())
+        })
+    }
+
+    fn delete(&self, deck: DeckId) -> Reply<()> {
+        self.reply("delete", move |decks| {
+            find(decks, &deck)?;
+            decks.retain(|other| other.summary.id != deck);
+            Ok(())
+        })
+    }
+
+    fn add_card(&self, _: DeckId, _: NewDeckCard) -> Reply<CardsWritten> {
+        self.cards("add_card")
+    }
+
+    fn set_quantity(&self, _: DeckCardId, _: u32) -> Reply<CardsWritten> {
+        self.cards("set_quantity")
+    }
+
+    fn remove_cards(&self, _: Vec<DeckCardId>) -> Reply<CardsWritten> {
+        self.cards("remove_cards")
+    }
+
+    fn clear(&self, _: DeckId) -> Reply<CardsWritten> {
+        self.cards("clear")
+    }
+
+    fn move_cards(&self, _: Vec<DeckCardId>, _: CardZone) -> Reply<CardsWritten> {
+        self.cards("move_cards")
+    }
+
+    fn set_proxy(&self, _: Vec<DeckCardId>, _: bool) -> Reply<CardsWritten> {
+        self.cards("set_proxy")
+    }
+
+    fn set_printings(&self, _: Vec<PrintingChange>) -> Reply<CardsWritten> {
+        self.cards("set_printings")
+    }
+
+    fn replace_cards(&self, _: DeckId, _: Vec<NewDeckCard>) -> Reply<CardsWritten> {
+        self.cards("replace_cards")
+    }
+}

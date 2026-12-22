@@ -1406,6 +1406,7 @@ dependencies = [
 name = "grimorio-ui"
 version = "0.1.0"
 dependencies = [
+ "grimorio-core",
  "leptos",
  "leptos_router",
  "serde_json",

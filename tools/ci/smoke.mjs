@@ -17,6 +17,7 @@ import { extname, join, resolve, sep } from 'node:path';
 // tem dois casos: o de um trecho passa pela rota das telas em construção.
 const PAGES = [
   ['/', 'Decks'],
+  ['/deck/qualquer', 'Deck'],
   ['/colecao', 'Coleção'],
   ['/menus', 'Menus'],
   ['/identificar', 'Identificar carta'],
@@ -34,6 +35,9 @@ const PAGES = [
   ['/desconhecido', 'Página não encontrada'],
   ['/nao/existe', 'Página não encontrada'],
 ];
+// Telas com a barra de abas: a casca do Android procura nelas a aba Decks por este
+// atributo, para o Voltar.
+const WITH_TABS = ['/colecao', '/menus'];
 // Abas ao mesmo tempo. Quase todo o tempo é a espera, e ela corre junto. 17 é o
 // maior número medido no CI, que tem quatro núcleos.
 const TABS = 17;
@@ -63,11 +67,6 @@ async function serve(dist) {
     const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
     let file = join(dist, path);
     let body = file.startsWith(dist + sep) ? await readFile(file).catch(() => null) : null;
-    if (body === null && path === '/favicon.ico') {
-      // O Chrome pede sozinho, e o site ainda não tem ícone.
-      res.writeHead(204).end();
-      return;
-    }
     if (body === null && extname(path)) {
       res.writeHead(404).end();
       return;
@@ -256,6 +255,11 @@ async function check(browser, origin, [path, title], errors) {
   const { errorText } = await send('Page.navigate', { url: origin + path });
   if (errorText) throw new Error(errorText);
   await shows('ao abrir');
+  if (WITH_TABS.includes(path)) {
+    const expression = `document.querySelectorAll('.tabs a[data-home-tab][href="/"]').length`;
+    const { value } = (await send('Runtime.evaluate', { expression })).result;
+    if (value !== 1) throw new Error(`esperava uma aba com data-home-tab, há ${value}`);
+  }
   await send('Runtime.evaluate', { expression: 'window.smokeSeen = true' });
   await send('Page.reload');
   await shows('ao recarregar');
