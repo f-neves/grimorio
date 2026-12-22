@@ -4,6 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>Grimório</title>
+    <link data-trunk rel="css" href="../grimorio-ui/style.css">
+    <link data-trunk rel="copy-dir" href="../grimorio-ui/fonts">
     <!-- As extensões do WebAssembly entram uma a uma: `all-features` gera instruções que navegadores em uso não aceitam (ADR 0002). -->
     <link data-trunk rel="rust" data-cargo-profile-release="web" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue">
   </head>
