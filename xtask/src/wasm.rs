@@ -84,6 +84,7 @@ fn ceiling(size: u64) -> u64 {
 /// extensão fora dela.
 fn check_features(wasm: &[u8]) -> Result<(), String> {
     let declared = declared_features(wasm)
+        .filter(|names| !names.is_empty())
         .ok_or("não declara as extensões que usa. O perfil `web` não pode ter `strip`")?;
     let new: Vec<&str> = declared
         .iter()
@@ -198,7 +199,10 @@ mod tests {
 
     #[test]
     fn a_forbidden_feature_is_not_a_used_one() {
-        assert_eq!(check_features(&module(&["-shared-mem"])), Ok(()));
+        assert_eq!(
+            check_features(&module(&["+sign-ext", "-shared-mem"])),
+            Ok(())
+        );
     }
 
     #[test]
@@ -206,6 +210,8 @@ mod tests {
         let whole = module(&["+sign-ext"]);
         let without_section = &whole[..8 + 3 + 200];
         assert!(check_features(without_section).is_err());
+        assert!(check_features(&module(&[])).is_err());
+        assert!(check_features(&module(&["-shared-mem"])).is_err());
         assert!(check_features(&whole[..whole.len() - 1]).is_err());
         assert!(check_features(b"<!DOCTYPE html>").is_err());
     }
