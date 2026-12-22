@@ -47,14 +47,21 @@ class MainActivity : TauriActivity() {
   /**
    * Janela aberta e rota funda são entradas do histórico da página. Na tela inicial sem
    * janela, sai do aplicativo, mesmo com histórico atrás.
+   *
+   * Quem volta é a página: o `goBack` do WebView pula entrada criada sem toque na tela,
+   * como a de uma janela que abre depois de uma espera.
    */
   private fun goBack(webView: WebView) {
-    webView.evaluateJavascript(IS_HOME) { isHome ->
-      if (isHome != "true" && webView.canGoBack()) webView.goBack() else moveTaskToBack(true)
+    if (webView.copyBackForwardList().currentIndex <= 0) {
+      moveTaskToBack(true)
+      return
     }
+    webView.evaluateJavascript(STEP_BACK) { left -> if (left == "true") moveTaskToBack(true) }
   }
 
   private companion object {
-    const val IS_HOME = "location.pathname === '/' && !document.querySelector('dialog[open]')"
+    /** Volta uma entrada, ou responde `true` se já está na tela inicial. */
+    const val STEP_BACK =
+      "(location.pathname === '/' && !document.querySelector('dialog[open]')) || void history.back()"
   }
 }
