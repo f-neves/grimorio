@@ -55,6 +55,7 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 - O nome que o aparelho só conhece de uma carta vale para ela, mesmo que exista outra com o mesmo nome que ele nunca viu.
 - O nome que só uma linha exibe passa para outra que fica no deck ou, sem outra que o receba, segura uma cópia na linha que ia sair, dentro do total da lista. Só contam os nomes que alguma linha sem edição, do deck ou da lista, ainda usa depois da importação.
 - A pendente de duas faces também é dona delas. Quando a lista a cita por uma face, a linha que fica leva o nome inteiro.
+- Exceção conhecida, a corrigir antes de a importação chegar à tela: quando uma linha proxy e uma linha real da mesma carta exibem nomes diferentes, que só existem nas linhas, e a lista cita os dois, a linha proxy é segurada pelo nome e uma cópia real sai a mais. O total da lista é respeitado.
 - Na lista importada, proxy não vira cópia real. A quantidade da lista é o total da carta na zona: ficam primeiro as cópias reais que já existem, depois as proxies que já existem, na edição delas, e só o que ainda faltar entra como cópia real. Com 1 proxy no deck, a lista com 4 deixa 1 proxy e 3 reais. Se a lista marcar proxy numa carta, vale o que ela diz para aquela carta e zona.
 - A carta gravada traz os dados da impressão, e o banco os guarda. `DeckCard::printing` só fica vazio na carta pendente ou quando a linha chegou por sincronização antes dos dados.
 
@@ -138,13 +139,18 @@ Telas e componentes em Leptos, comuns ao site e ao aplicativo.
 
 Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `/fonts/`, e distribui junto o `icons-LICENSE.txt`. O mostruário das peças fica em `/mostruario`, só na montagem de desenvolvimento.
 
+## `grimorio-calls`
+
+Os pedidos ao banco em texto, os mesmos no site e no aplicativo. `Remote` implementa as interfaces do núcleo sobre um `Transport`, que leva o texto e traz a resposta. Do lado do banco, `answer` atende um pedido e `refuse` responde com um erro. Os dois ficam atrás da feature `store`: quem só pede não carrega o SQLite.
+
+- Interface nova: uma lista `calls!`, com o nome, os argumentos, a resposta e o método do `Store` de cada chamada, e uma variante em `Call`.
+
 ## `grimorio-web`
 
 Entrada do site, montada com `trunk build --release --locked` em `crates/grimorio-web`, com o trunk 0.22.2, o wasm-bindgen 0.2.130 e o wasm-opt `version_131`, fixados no `Trunk.toml`: outra versão do trunk recusa montar. O `dist/` usa caminhos absolutos: quem publica serve na raiz, devolve o `index.html` para endereço de tela e responde 404 para arquivo ausente. Endereço de arquivo é o que termina em extensão (`.css`, `.woff2`), então endereço de tela não leva ponto no último trecho.
 
 `page::open()` devolve as duas metades da ligação com o banco: `Remote`, que implementa as interfaces do núcleo, e `Link`, que implementa `StoreAccess`. Só um worker abre o SQLite, em OPFS, e só com a trava `grimorio` do Web Locks na mão. O navegador sem Web Locks ou sem OPFS dá `Unsupported`: nada é gravado em memória às escondidas. A janela anônima do Chrome tem OPFS e funciona, mas o navegador apaga tudo quando ela fecha, e não há como saber que ela é anônima.
 
-- Interface nova: uma lista `calls!` em `calls.rs`, com o nome, os argumentos, a resposta e o método do `Store` de cada chamada, e uma variante em `Call`.
 - O worker é outro binário, `store-worker`, com a feature `store`. A página é montada sem ela, para não carregar o SQLite.
 - Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed`, com o texto que manda recarregar: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.
 
@@ -161,7 +167,7 @@ O que a casca garante às telas:
 
 - **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. Nas outras telas que têm a barra `.tabs`, passa antes por Decks, tocando na aba dela. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
 - **Barras e teclado:** o WebView termina antes deles, então os `safe-area-inset` valem zero.
-- **Giro e segundo plano:** a página não recarrega. Se o Android encerrar o processo, o aplicativo reabre em `/`.
+- **Giro, segundo plano e ajustes do Android** (letra, tema, cor, idioma): a página não recarrega. Se o Android encerrar o processo, o aplicativo reabre em `/`.
 - **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
 
 Os contratos de busca e de sincronização entram com as suas tarefas.

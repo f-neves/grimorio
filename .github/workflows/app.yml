@@ -3,12 +3,11 @@
 # No PR que toca no aplicativo, nas dependências ou nas ferramentas da montagem.
 # Mudança só nos outros crates monta no main, depois do merge: no PR, ela mais
 # que dobraria a espera, e os clippys do ci.yml já conferem esse código. A pedido:
-# gh workflow run app.yml --ref <ramo>. A rodada do main deixa o cache que os
-# PRs aproveitam: o que um PR guarda não serve a outro.
+# gh workflow run app.yml --ref <ramo>. Só o main grava cache, e os PRs leem o dele.
 #
-# Escrito para repositório público, com as regras do ci.yml: sem segredo e sem
-# escrita. A chave de assinatura nasce e morre na rodada. O APK instala, mas não
-# por cima do de outra rodada: para isso, assine de novo com uma chave fixa.
+# Escrito para repositório público, com as regras do ci.yml: a montagem não tem
+# segredo nem escrita. A chave dela nasce e morre na rodada: o APK do PR instala,
+# mas não por cima de outro. Só o do main é assinado com a chave fixa de teste.
 name: Aplicativo
 
 on:
@@ -25,6 +24,8 @@ on:
       - .cargo/config.toml
       - tools/ci/install.sh
       - tools/ci/android.sh
+      - tools/ci/sign-apk.sh
+      - tools/ci/publish-apk.sh
       - .github/workflows/app.yml
   push:
     branches: [main]
@@ -36,6 +37,8 @@ on:
       - .cargo/config.toml
       - tools/ci/install.sh
       - tools/ci/android.sh
+      - tools/ci/sign-apk.sh
+      - tools/ci/publish-apk.sh
       - .github/workflows/app.yml
   workflow_dispatch:
 
@@ -75,21 +78,42 @@ jobs:
         with:
           key: ${{ matrix.abi }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # As bibliotecas do Tauri e dos plugins dele também trazem dependências do
+      # Gradle, então a versão delas entra na chave.
+      - name: Chave do cache do Gradle
+        id: key
+        run: |
+          tauri=$(grep -A1 '^name = "tauri' Cargo.lock | sha256sum | cut -c1-16)
+          echo "key=${{ hashFiles('crates/grimorio-app/**/*.gradle*', 'crates/grimorio-app/**/gradle-wrapper.properties') }}-$tauri" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: gradle
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-app-${{ hashFiles('crates/grimorio-app/**/*.gradle*', 'crates/grimorio-app/**/gradle-wrapper.properties') }}
+          key: gradle-app-${{ steps.key.outputs.key }}
           restore-keys: |
+            gradle-partial-${{ steps.key.outputs.key }}-
             gradle-app-
-            gradle-partial-
       - name: Tauri, trunk, wasm-bindgen e wasm-opt
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" tauri trunk wasm-bindgen wasm-opt >> "$GITHUB_PATH"
       # O `beforeBuildCommand` chama o trunk com `--offline`, como no ci.yml.
       - name: Dependências
         run: cargo fetch --locked
+      # O versionCode é o número da rodada, que só cresce: o Android não instala um
+      # menor por cima. Renomear ou recriar este workflow zera a contagem, e o APK
+      # deixa de instalar por cima do anterior. O versionName leva o commit.
+      - name: Versão
+        run: |
+          base=$(jq -er .version crates/grimorio-app/tauri.conf.json)
+          name="$base+${COMMIT:0:7}"
+          jq -n --arg name "$name" --argjson code "$CODE" \
+            '{ version: $name, bundle: { android: { versionCode: $code } } }' > "$RUNNER_TEMP/version.json"
+          echo "VERSION_NAME=$name" >> "$GITHUB_ENV"
+          echo "APK=grimorio-dev-$base-$CODE-${{ matrix.abi }}.apk" >> "$GITHUB_ENV"
+        env:
+          CODE: ${{ github.run_number }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
       # O Maven Central às vezes recusa as máquinas do CI por excesso de pedidos.
       # Só essa falha tenta de novo; o que já baixou e compilou fica.
       - name: Montagem
@@ -97,7 +121,7 @@ jobs:
         shell: bash # liga o pipefail
         run: |
           for wait in 30 90 0; do
-            cargo tauri android build --ci --apk --split-per-abi --target ${{ matrix.target }} -- --locked 2>&1 | tee "$RUNNER_TEMP/build.log" && exit 0
+            cargo tauri android build --ci --apk --split-per-abi --target ${{ matrix.target }} --config "$RUNNER_TEMP/version.json" -- --locked 2>&1 | tee "$RUNNER_TEMP/build.log" && exit 0
             grep -q 'Received status code 429' "$RUNNER_TEMP/build.log" || exit 1
             sleep $wait
           done
@@ -113,24 +137,25 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ steps.gradle.outputs.cache-primary-key }}
       # Montagem que falhou guarda o que já baixou, para a próxima pedir menos ao
-      # Maven Central. Só é lido enquanto não houver um cache completo.
+      # Maven Central. Só é lido enquanto não houver o cache completo desta chave.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: failure() && steps.build.outcome == 'failure' && github.ref == 'refs/heads/main' && !startsWith(steps.gradle.outputs.cache-matched-key, 'gradle-app-')
+        if: failure() && steps.build.outcome == 'failure' && github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-partial-${{ matrix.abi }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: gradle-partial-${{ steps.key.outputs.key }}-${{ matrix.abi }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Assinatura com chave da rodada
         run: |
           key="$RUNNER_TEMP/rodada.jks"
           keytool -genkeypair -keystore "$key" -storepass rodada -alias rodada -keyalg RSA -keysize 2048 -validity 30 -dname CN=rodada
           mkdir out
           "$BUILD_TOOLS/zipalign" -P 16 4 "crates/grimorio-app/gen/android/app/build/outputs/apk/${{ matrix.abi }}/release/app-${{ matrix.abi }}-release-unsigned.apk" "$RUNNER_TEMP/a.apk"
-          # Chave de teste só assina o pacote de teste.
-          "$BUILD_TOOLS/aapt2" dump badging "$RUNNER_TEMP/a.apk" | grep "^package: name='com.neves.grimorio.dev'"
-          "$BUILD_TOOLS/apksigner" sign --ks "$key" --ks-pass pass:rodada --out "out/grimorio-dev-${{ matrix.abi }}.apk" "$RUNNER_TEMP/a.apk"
-          "$BUILD_TOOLS/apksigner" verify "out/grimorio-dev-${{ matrix.abi }}.apk"
+          # Chave de teste só assina o pacote de teste, e na versão desta rodada.
+          "$BUILD_TOOLS/aapt2" dump badging "$RUNNER_TEMP/a.apk" |
+            grep -F "package: name='com.neves.grimorio.dev' versionCode='${{ github.run_number }}' versionName='$VERSION_NAME' "
+          "$BUILD_TOOLS/apksigner" sign --ks "$key" --ks-pass pass:rodada --out "out/$APK" "$RUNNER_TEMP/a.apk"
+          "$BUILD_TOOLS/apksigner" verify "out/$APK"
           stat --format '%n: %s bytes' out/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -138,3 +163,47 @@ jobs:
           path: out/*.apk
           if-no-files-found: error
           retention-days: 7
+
+  # Assina o APK do celular com a chave fixa de teste e o põe na página de
+  # pré-lançamento. Job separado: a montagem roda código de terceiros e não vê a chave
+  # nem pode escrever no repositório.
+  publish:
+    name: APK de teste na página
+    needs: apk
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: apk-teste
+      url: https://github.com/${{ github.repository }}/releases/tag/apk-teste
+    permissions:
+      contents: write
+    concurrency:
+      group: apk-teste
+      # Todos esperam a vez. Sem isto, o mais novo na fila seria cancelado por um mais
+      # velho que chegasse depois.
+      queue: max
+    env:
+      CODE: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build-tools
+        run: tools/ci/android.sh >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk-arm64
+          path: in
+      - name: Assinatura com a chave fixa de teste
+        run: |
+          mkdir out
+          for apk in in/*.apk; do tools/ci/sign-apk.sh "$apk" "out/${apk#in/}"; done
+        env:
+          TEST_KEYSTORE: ${{ secrets.TEST_KEYSTORE }}
+          TEST_KEYSTORE_PASSWORD: ${{ secrets.TEST_KEYSTORE_PASSWORD }}
+      - name: Página de pré-lançamento
+        run: tools/ci/publish-apk.sh out/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash # liga o pipefail
+        env:
+          GH_TOKEN: ${{ github.token }}

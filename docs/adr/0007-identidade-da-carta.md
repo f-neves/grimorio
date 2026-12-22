@@ -10,7 +10,7 @@ Hoje há três respostas: no deck, nome exibido e zona; na coleção, nome em in
 
 | Onde | É a mesma linha quando coincidem |
 |---|---|
-| Coleção | impressão, acabamento, condição, proxy e local |
+| Coleção | impressão, acabamento, condição, proxy, local e marca de troca |
 | Deck | deck, zona, impressão, acabamento e proxy |
 | Coleção contra deck, e limite de cópias | a carta, em qualquer impressão |
 
@@ -28,3 +28,7 @@ Hoje há três respostas: no deck, nome exibido e zona; na coleção, nome em in
 ## Migração
 
 O banco atual não guarda o que já foi misturado: condição e proxy vêm como estão. As linhas passam para a identidade nova sem mudar quantidade, e o total por carta tem de ser igual antes e depois.
+
+## Marca de troca (22/12/2026)
+
+A marca de troca faz parte da identidade da linha da coleção: cópia marcada não se junta a cópia sem marca. Juntar as duas marcaria para troca cartas que o usuário não ofereceu, e desfazer uma mudança não voltaria ao que era. A chave única do servidor (ADR 0006) segue esta tabela, então também leva a marca.
