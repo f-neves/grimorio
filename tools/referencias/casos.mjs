@@ -152,6 +152,7 @@ const row = (name, quantity = 1, extra = {}) => ({
   name, setCode: null, collectorNumber: null, finish: 'nonfoil', quantity, condition: 'NM', scryfallId: null, proxy: false, ...extra,
 });
 const conditions = (codes) => codes.map((condition, i) => row('ABCDEFGHIJ'[i], 1, { condition }));
+const loose = [row('Opt', 3), row('Elfo', 2), row('Ilha')];
 /** O que muda no CSV: começo do arquivo, motivo, linhas novas e avisos. */
 const CSV_CHANGES = [
   ['Count,Tradelist', 'condição por extenso', [
@@ -170,8 +171,18 @@ const CSV_CHANGES = [
     [[0, 'Good'], [1, 'Played']]],
   ['Nome;Name', 'ponto e vírgula', [row('Kongming; o Dragão', 2), row('Opt')]],
   ['Quantity\tName', 'tabulação', [row('Opt, a Carta', 2, { condition: 'SP' })]],
-  ['Name,Notes', 'quebra de linha entre aspas', [row('Opt', 3), row('Elfo', 2)]],
+  ['Name,Notes,Quantity\r\n', 'quebra de linha entre aspas', [row('Opt', 3), row('Elfo', 2)]],
   ['Name,Quantity\nOpt,5', 'teto de 32 bits', [row('Opt', 4294967295)]],
+  ['Name,Quantity\n"Kongming', 'aspa só abre no começo da célula', [
+    row('Kongming, "Sleeping Dragon"'), row('Aspas sem fim,2'), row('Meio"aspas"meio', 3), row('Depois sobra', 4),
+  ]],
+  ['Name,Notes,Quantity\nOpt,regua', 'aspa só abre no começo da célula', loose],
+  ['Name;Notes', 'aspa só abre no começo da célula', loose],
+  ['Name\tNotes', 'aspa só abre no começo da célula', loose],
+  ['Name,Cond\r\n', 'condição com o acabamento junto', conditions(['SP', 'NM', 'NM', 'NM']), [[3, 'Foil']]],
+  ['sep=,', 'linha sep=', [row('Opt', 2)]],
+  ['\ufeffSEP=;', 'linha sep=', [row('Opt', 2)]],
+  ['sep=|', 'linha sep=', [row('Opt', 2)]],
 ];
 const csvCases = (texts) => {
   const used = new Set();
@@ -349,6 +360,25 @@ export const cases = {
           now('título de grupo por tipo não é carta', [1, 'Elfo'], [1, 'Opt'], [1, 'Ilha']),
         ),
         list(
+          'Commander (1)\n1 Atraxa\nCriaturas (1)\n1 Elfo\nCompanion\n1 Lurrus\nLands\n1 Ilha',
+          undefined,
+          now(
+            'título de tipo fecha a zona do comandante e a do companheiro',
+            [1, 'Atraxa', 'commander'], [1, 'Elfo'], [1, 'Lurrus', 'companion'], [1, 'Ilha'],
+          ),
+        ),
+        list(
+          'Sideboard\nCriaturas (1)\n1 Elfo\nMaybeboard\nLands (1)\n1 Ilha\nCommander\n1 Atraxa\nAceleração (1)\n1 Cultivate',
+          undefined,
+          {
+            ...now(
+              'título de tipo mantém o sideboard e o maybeboard',
+              [1, 'Elfo', 'side'], [1, 'Ilha', 'maybe'], [1, 'Atraxa', 'commander'], [1, 'Cultivate'],
+            ),
+            ...warn([9, 'UnknownSection']),
+          },
+        ),
+        list(
           'Reserva\n1 Duress\nCriaturas (1)\n1 Elfo\nAceleração (12)\n1 Cultivate\nRemoção:\n1 Opt\nElfos 10\nJakub Šlemr Bio (1999)',
           [null, null, null, null, null, ['1999', null]],
           {
@@ -399,6 +429,14 @@ export const cases = {
         'Quantity\tName\tCondition\n2\tOpt, a Carta\tLP',
         'Name,Notes,Quantity\r\nOpt,"linha um\r\n\r\nlinha ""dois""",3\r\nElfo,,2\r\n',
         'Name,Quantity\nOpt,5000000000',
+        'Name,Notes,Quantity\nOpt,regua 6",3\nElfo,borda 6",2\nIlha,,1',
+        'Name;Notes;Quantity\nOpt;regua 6";3\nElfo;borda 6";2\nIlha;;1',
+        'Name\tNotes\tQuantity\nOpt\tregua 6"\t3\nElfo\tborda 6"\t2\nIlha\t\t1',
+        'Name,Extra,Quantity\nOpt, "a, b" ,3\nElfo,"",2',
+        'Name,Cond\r\nA,Lightly Played Foil\r\nB,NM/M\r\nC,Near Mint Foil\r\nD,Foil',
+        'sep=,\nName,Quantity\nOpt,2',
+        '\ufeffSEP=;\r\nName;Quantity\r\nOpt;2\r\n',
+        'sep=|\nName|Quantity\nOpt|2',
       ]),
     },
   },

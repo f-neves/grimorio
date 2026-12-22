@@ -72,16 +72,17 @@ impl CardCondition {
         .find(|condition| condition.code() == code)
     }
 
-    /// Lê a condição como outros programas a escrevem: "LP", "Lightly Played" ou
-    /// `lightly_played`. `None` quando o nome é desconhecido ou muda de sentido
+    /// Lê a condição como outros programas a escrevem: "LP", "Lightly Played",
+    /// `lightly_played`, "NM/M" ou "Near Mint Foil". `None` quando o nome é desconhecido ou muda de sentido
     /// conforme a loja, como "Good" e "Played".
     pub fn from_text(text: &str) -> Option<Self> {
         let key: String = fold_accents(text)
             .chars()
             .filter(char::is_ascii_alphanumeric)
             .collect();
-        match key.as_str() {
-            "nm" | "nearmint" | "m" | "mint" => Some(Self::NearMint),
+        // Há loja que escreve o acabamento junto: "Lightly Played Foil".
+        match key.strip_suffix("foil").unwrap_or(&key) {
+            "nm" | "nearmint" | "m" | "mint" | "nmm" | "mnm" => Some(Self::NearMint),
             "sp" | "slightlyplayed" | "lp" | "lightlyplayed" | "lightplayed"
             | "goodlightlyplayed" => Some(Self::SlightlyPlayed),
             "mp" | "moderatelyplayed" => Some(Self::ModeratelyPlayed),
@@ -123,13 +124,29 @@ pub struct ParsedCollection {
 }
 
 /// Lê o CSV, separado por vírgula, ponto e vírgula ou tabulação, com as colunas
-/// em qualquer ordem. Sem coluna de nome, não há o que ler. Linha sem nome é
+/// em qualquer ordem. Aceita a linha `sep=;` no começo. Sem coluna de nome, não há o que ler. Linha sem nome é
 /// pulada; quantidade ausente ou inválida vale uma.
 pub fn parse_collection_csv(text: &str) -> ParsedCollection {
-    [',', ';', '\t']
+    let (text, declared) = split_separator_line(text);
+    declared
         .into_iter()
+        .chain([',', ';', '\t'])
         .find_map(|separator| parse_with(text, separator))
         .unwrap_or_default()
+}
+
+/// Separa a linha `sep=;`, que o Excel usa para dizer o separador.
+fn split_separator_line(text: &str) -> (&str, Option<char>) {
+    let (line, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let line = line.trim_start_matches(is_space).trim_end_matches('\r');
+    let mut chars = match line.split_at_checked(4) {
+        Some((key, value)) if key.eq_ignore_ascii_case("sep=") => value.chars(),
+        _ => return (text, None),
+    };
+    match (chars.next(), chars.next()) {
+        (Some(separator), None) => (rest, Some(separator)),
+        _ => (text, None),
+    }
 }
 
 /// `None` quando este separador não mostra uma coluna de nome.
@@ -200,7 +217,7 @@ fn parse_quantity(cell: &str) -> u32 {
     }
 }
 
-/// Os registros do arquivo, já em células. Registro em branco é pulado.
+/// Os registros do arquivo, já em células. Linha em branco é pulada.
 struct Records<'a> {
     text: &'a str,
     separator: char,
@@ -211,71 +228,73 @@ impl Iterator for Records<'_> {
 
     fn next(&mut self) -> Option<Vec<String>> {
         while !self.text.is_empty() {
-            let end = self.record_end();
-            let (record, rest) = self.text.split_at_checked(end)?;
-            self.text = rest.strip_prefix('\n').unwrap_or(rest);
-            let record = match rest {
-                "" => record,
-                _ => record.strip_suffix('\r').unwrap_or(record),
-            };
-            if !trim(record).is_empty() {
-                return Some(split_cells(record, self.separator));
+            let (line, rest) = self.text.split_once('\n').unwrap_or((self.text, ""));
+            if !trim(line).is_empty() {
+                return Some(self.record());
             }
+            self.text = rest;
         }
         None
     }
 }
 
 impl Records<'_> {
-    /// Onde acaba o registro: na primeira quebra de linha fora de aspas. Aspa que
-    /// ficou aberta não engole o resto do arquivo.
-    fn record_end(&self) -> usize {
-        let mut quoted = false;
-        for (at, byte) in self.text.bytes().enumerate() {
-            match byte {
-                b'"' => quoted = !quoted,
-                b'\n' if !quoted || !self.closes_later(at) => return at,
-                _ => {}
+    fn record(&mut self) -> Vec<String> {
+        let mut cells = Vec::new();
+        loop {
+            cells.push(self.cell());
+            if let Some(rest) = self.text.strip_prefix(self.separator) {
+                self.text = rest;
+            } else {
+                self.text = self.text.strip_prefix('\n').unwrap_or(self.text);
+                return cells;
             }
         }
-        self.text.len()
     }
 
-    /// A aspa aberta antes de `at` fecha mais adiante, no fim de uma célula?
-    fn closes_later(&self, at: usize) -> bool {
-        let mut rest = self.text.get(at..).unwrap_or_default();
-        while let Some((_, after)) = rest.split_once('"') {
-            match after.strip_prefix('"') {
-                Some(next) => rest = next,
-                None => {
-                    return after.is_empty()
-                        || after.starts_with([self.separator, '\n'])
-                        || after.starts_with("\r\n");
-                }
-            }
+    /// Lê uma célula e para no separador, na quebra de linha ou no fim do texto.
+    /// Aspa só abre no começo da célula: em `borda 6"` ela é texto.
+    fn cell(&mut self) -> String {
+        let start = self
+            .text
+            .trim_start_matches(|c| is_space(c) && c != self.separator && c != '\n');
+        let mut value = String::new();
+        if let Some(inside) = start.strip_prefix('"') {
+            (value, self.text) = self.quoted(inside);
         }
-        false
+        let end = self
+            .text
+            .find([self.separator, '\n'])
+            .unwrap_or(self.text.len());
+        let (plain, rest) = self.text.split_at(end);
+        self.text = rest;
+        value.push_str(plain);
+        value
     }
-}
 
-/// Separa as células. Separador entre aspas não conta, e `""` entre aspas vale
-/// uma aspa.
-fn split_cells(record: &str, separator: char) -> Vec<String> {
-    let mut cells = Vec::new();
-    let mut cell = String::new();
-    let mut quoted = false;
-    let mut chars = record.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' if quoted && chars.peek() == Some(&'"') => {
-                chars.next();
-                cell.push('"');
+    /// O que está entre aspas e o que vem depois delas; `""` vale uma aspa. Uma
+    /// quebra de linha só entra se a aspa fecha no fim de uma célula. Senão, a
+    /// aspa ficou aberta por engano e a célula vai até o fim da linha.
+    fn quoted<'a>(&self, inside: &'a str) -> (String, &'a str) {
+        let mut value = String::new();
+        let mut rest = inside;
+        while let Some((part, after)) = rest.split_once('"') {
+            value.push_str(part);
+            if let Some(next) = after.strip_prefix('"') {
+                value.push('"');
+                rest = next;
+                continue;
             }
-            '"' => quoted = !quoted,
-            _ if c == separator && !quoted => cells.push(std::mem::take(&mut cell)),
-            _ => cell.push(c),
+            let ends_cell = after.is_empty()
+                || after.starts_with([self.separator, '\n'])
+                || after.starts_with("\r\n");
+            if ends_cell || !value.contains('\n') {
+                return (value, after);
+            }
+            break;
         }
+        let (line, _) = inside.split_once('\n').unwrap_or((inside, ""));
+        let after = inside.strip_prefix(line).unwrap_or_default();
+        (line.replace("\"\"", "\""), after)
     }
-    cells.push(cell);
-    cells
 }

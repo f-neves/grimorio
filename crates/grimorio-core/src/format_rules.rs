@@ -60,6 +60,12 @@ pub fn format_profile(format: Option<&str>) -> FormatProfile {
 
 /// Limite próprio de uma carta, pelo texto de regras em inglês: "A deck can have
 /// any number of cards named" ou "A deck can have up to seven cards named".
+///
+/// O texto tem de ser o `oracle_text` do Scryfall, em inglês. O texto impresso
+/// na carta, que pode ser antigo ou de outra língua, não serve.
+///
+/// Duas cartas têm limite de uma cópia e ficam sem regra de propósito, por não
+/// serem de jogo comum: "Vazal, the Compleat" e "Once More with Feeling".
 pub fn limit_from_text(oracle_text: &str) -> Option<CopyLimit> {
     const NUMBERS: [&str; 20] = [
         "one",
@@ -126,7 +132,8 @@ pub fn limit_from_name(english_name: &str) -> Option<CopyLimit> {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CopyRules<'a> {
     pub english_name: Option<&'a str>,
-    /// Texto de regras em inglês. Quando existe, a lista de nomes não é usada.
+    /// O `oracle_text` do Scryfall, em inglês, nunca o texto impresso. Quando
+    /// existe, a lista de nomes não é usada.
     pub oracle_text: Option<&'a str>,
     pub is_basic: bool,
 }

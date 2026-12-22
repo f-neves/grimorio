@@ -9,9 +9,9 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | Módulo | O que oferece |
 |---|---|
 | `text` | `normalize_name`: a chave de busca de um nome, a mesma do índice de cartas |
-| `collation` | `CollationKey` e `compare_names`: ordem alfabética, igual à do navegador para as letras de A a Z com qualquer acento e as ligaduras comuns; as outras letras vêm depois do Z |
+| `collation` | `CollationKey` e `compare_names`: ordem alfabética, igual à do navegador para as letras de A a Z com qualquer acento e para Æ, Œ, Ø, Ł, Đ, Ð, ß, Þ, Ŋ e ı; as outras letras vêm depois do Z |
 | `card_meta` | `TypeGroup`, terreno básico, carta que se lê girando, `Color`, filtro de cores e o que o formato pede |
-| `format_rules` | `format_profile` e `copy_limit`: cópias que um deck aceita. O limite próprio de uma carta vem do texto de regras (`limit_from_text`) ou, sem ele, do nome (`limit_from_name`) |
+| `format_rules` | `format_profile` e `copy_limit`: cópias que um deck aceita. O limite próprio de uma carta vem do `oracle_text` em inglês, nunca do texto impresso (`limit_from_text`) ou, sem ele, do nome (`limit_from_name`) |
 | `card_sort` | `SortMode` e `sort_cards`: ordem das listas do deck e da coleção |
 | `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número e a linha original, mais os avisos que a tela deve mostrar |
 | `csv` | `parse_collection_csv`: CSV de coleção para `ParsedCollection`: as linhas, mais as condições que não se reconheceu e entraram como NM |

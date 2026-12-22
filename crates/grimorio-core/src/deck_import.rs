@@ -25,6 +25,16 @@ impl CardZone {
         }
     }
 
+    /// Zona depois de um título que não diz a zona. Comandante e companheiro são
+    /// poucas cartas: um título depois deles abre o deck principal. O sideboard e
+    /// o maybeboard podem ter grupos por dentro.
+    fn after_title(self) -> Self {
+        match self {
+            Self::Commander | Self::Companion => Self::Main,
+            other => other,
+        }
+    }
+
     pub fn from_code(code: &str) -> Option<Self> {
         [
             Self::Main,
@@ -57,8 +67,9 @@ pub struct ParsedEntry {
 /// O que a tela deve mostrar para o usuário conferir.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WarningKind {
-    /// Parece título de seção, mas não se sabe de qual. A linha não virou carta,
-    /// e as seguintes ficaram na zona de antes.
+    /// Parece título de seção, mas não se sabe de qual. A linha não virou carta.
+    /// As seguintes ficam na zona de antes ou, depois do comandante e do
+    /// companheiro, no deck principal.
     UnknownSection,
     /// Linha sem quantidade numa lista que usa quantidade. Entrou como uma
     /// cópia, mas pode ser um título.
@@ -118,6 +129,7 @@ pub fn parse_deck_list(text: &str) -> ParsedList {
             continue;
         }
         if is_type_title(line) {
+            zone = zone.after_title();
             continue;
         }
         let (line, line_zone) = match strip_sideboard_mark(line) {
@@ -127,6 +139,7 @@ pub fn parse_deck_list(text: &str) -> ParsedList {
         let quantity = split_quantity(line);
         if quantity.is_none() && looks_like_title(line) {
             list.warnings.push(warning(WarningKind::UnknownSection));
+            zone = zone.after_title();
             continue;
         }
         let card = clean_card(quantity.map_or(line, |(_, rest)| rest));
@@ -187,7 +200,7 @@ fn title_key(line: &str) -> String {
     normalize_name(strip_count(title).unwrap_or(title))
 }
 
-/// Título de grupo por tipo, que não muda a zona: "Criaturas (10)".
+/// Título de grupo por tipo: "Criaturas (10)".
 fn is_type_title(line: &str) -> bool {
     matches!(
         title_key(line).as_str(),
