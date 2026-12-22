@@ -2,10 +2,11 @@
 //!
 //! - `scan`: varre arquivos versionados e commits atrás do que não pode entrar
 //!   no repositório.
-//! - `size <dist>`: compara o WebAssembly do site montado com o teto de tamanho.
+//! - `wasm <dist>`: confere o tamanho e as extensões do WebAssembly do site
+//!   montado.
 
 mod scan;
-mod size;
+mod wasm;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -15,9 +16,9 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         ["scan"] => scan::run(),
-        ["size", dist] => size::run(Path::new(dist)),
+        ["wasm", dist] => wasm::run(Path::new(dist)),
         _ => {
-            eprintln!("uso: cargo xtask scan | size <dist>");
+            eprintln!("uso: cargo xtask scan | wasm <dist>");
             return ExitCode::from(2);
         }
     };

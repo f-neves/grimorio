@@ -75,7 +75,7 @@ Entrada do site, montada com `trunk build --release --locked` em `crates/grimori
 
 Conferências do site montado, as mesmas do CI:
 
-- `cargo xtask size crates/grimorio-web/dist`: falha se o WebAssembly passar do teto, que fica em `xtask/src/size.rs`.
+- `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, sem erro no console. Tela com rota nova entra na lista.
 
 Os contratos da coleção, de busca e de sincronização entram com as suas tarefas.

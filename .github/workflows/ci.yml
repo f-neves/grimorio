@@ -110,7 +110,7 @@ jobs:
           path: crates/grimorio-web/dist/
           if-no-files-found: error
           retention-days: 7
-      - name: Teto de tamanho
-        run: cargo --locked xtask size crates/grimorio-web/dist
+      - name: Tamanho e extensões do WebAssembly
+        run: cargo --locked xtask wasm crates/grimorio-web/dist
       - name: Fumaça no Chrome sem janela
         run: node tools/ci/smoke.mjs crates/grimorio-web/dist
