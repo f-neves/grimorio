@@ -43,7 +43,8 @@ const BINARY_MARKERS: &[&str] = &[
 ];
 
 /// Cartas de Magic cujo nome contém um termo proibido, como nome (em inglês e
-/// impresso em português) e como trecho de endereço do Scryfall. Passam só no conteúdo de arquivo.
+/// impresso em português) e como trecho de endereço do Scryfall. Passam só no
+/// conteúdo de arquivo.
 const CARD_NAMES: &[&str] = &[
     "codex shredder",
     "codex-shredder",
@@ -118,6 +119,7 @@ fn scan_text(place: &str, text: &str) -> Vec<Finding> {
     }
     found
 }
+
 /// Diz por que um arquivo não pode ser versionado, olhando só o nome.
 fn forbidden_file(path: &str) -> Option<&'static str> {
     let lower = path.to_lowercase();
@@ -148,6 +150,8 @@ enum Content {
     Text(String),
     /// Texto (sem byte NUL) que não é UTF-8, lido com perda.
     OtherEncoding(String),
+    /// Começa com a marca do UTF-16, mas pode ser um binário com os mesmos bytes.
+    Utf16(String),
     Binary,
 }
 
@@ -171,45 +175,55 @@ fn decode(bytes: &[u8]) -> Content {
         }
     });
     let chars = char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
-    Content::Text(chars.collect())
+    Content::Utf16(chars.collect())
 }
+
+/// Termos proibidos num texto de arquivo, onde os nomes de carta passam.
+fn text_terms(place: &str, text: &str) -> Vec<Finding> {
+    // Sem os NUL, o UTF-16 sem BOM também vira texto procurável.
+    let text = text.replace('\0', "").to_lowercase();
+    let text = CARD_NAMES
+        .iter()
+        .fold(text, |text, name| text.replace(name, " "));
+    scan_terms(place, &text)
+}
+
+/// Marcadores procurados direto nos bytes.
+fn binary_terms(place: &str, bytes: &[u8]) -> Vec<Finding> {
+    let lower = bytes.to_ascii_lowercase();
+    BINARY_MARKERS
+        .iter()
+        .filter(|m| lower.windows(m.len()).any(|w| w == m.as_bytes()))
+        .map(|m| Finding::term(place, m))
+        .collect()
+}
+
 /// Termos proibidos no conteúdo de um arquivo, em qualquer codificação.
 fn content_terms(place: &str, bytes: &[u8]) -> Vec<Finding> {
     match decode(bytes) {
-        Content::Text(text) | Content::OtherEncoding(text) => {
-            // Sem os NUL, o UTF-16 sem BOM também vira texto procurável.
-            let text = text.replace('\0', "").to_lowercase();
-            let text = CARD_NAMES
-                .iter()
-                .fold(text, |text, name| text.replace(name, " "));
-            scan_terms(place, &text)
+        Content::Text(text) | Content::OtherEncoding(text) => text_terms(place, &text),
+        Content::Utf16(text) => {
+            let mut found = text_terms(place, &text);
+            found.extend(binary_terms(place, bytes));
+            found
         }
         Content::Binary => {
-            let lower: Vec<u8> = bytes
-                .iter()
-                .filter(|b| **b != 0)
-                .map(u8::to_ascii_lowercase)
-                .collect();
-            BINARY_MARKERS
-                .iter()
-                .filter(|m| lower.windows(m.len()).any(|w| w == m.as_bytes()))
-                .map(|m| Finding::term(place, m))
-                .collect()
+            let bytes: Vec<u8> = bytes.iter().copied().filter(|b| *b != 0).collect();
+            binary_terms(place, &bytes)
         }
     }
 }
-
 /// Varre um arquivo versionado: nome e conteúdo.
 fn scan_file(path: &str, bytes: &[u8]) -> Vec<Finding> {
     let mut found = scan_text(&format!("{path} (nome)"), path);
     found.extend(forbidden_file(path).map(|why| Finding::new(path, why)));
     found.extend(content_terms(path, bytes));
     match decode(bytes) {
-        Content::Text(text) if text.contains(EM_DASH) => {
+        Content::Text(text) | Content::Utf16(text) if text.contains(EM_DASH) => {
             found.push(Finding::new(path, "travessão"));
         }
         Content::OtherEncoding(_) => found.push(Finding::new(path, "texto fora de UTF-8")),
-        Content::Text(_) | Content::Binary => {}
+        Content::Text(_) | Content::Utf16(_) | Content::Binary => {}
     }
     found
 }
@@ -409,6 +423,7 @@ pub(crate) fn run() -> Result<(), String> {
         Err(format!("{} achado(s) na varredura", report.found.len()))
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,6 +467,14 @@ mod tests {
     }
 
     #[test]
+    fn binary_that_looks_like_utf16_is_scanned_by_markers() {
+        for mark in [[0xff, 0xfe], [0xfe, 0xff]] {
+            let bytes = [&mark[..], concat!("x Open", "AI").as_bytes(), &[0]].concat();
+            assert_eq!(scan_file("a.bin", &bytes).len(), 1);
+        }
+    }
+
+    #[test]
     fn every_binary_marker_is_caught() {
         let expected = [
             concat!("Cla", "ude"),
@@ -483,7 +506,26 @@ mod tests {
 
     #[test]
     fn card_names_pass_only_whole_and_only_in_content() {
-        for name in CARD_NAMES {
+        // Escrita à parte da constante: tirar um nome de lá quebra este teste.
+        let expected = [
+            "Codex Shredder",
+            "codex-shredder",
+            "Barrin's Codex",
+            "barrins-codex",
+            "Codex de Barrin",
+            "Jodah's Codex",
+            "jodahs-codex",
+            "Codie, Ravenous Codex",
+            "codie-ravenous-codex",
+            "Codie, Vociferous Codex",
+            "codie-vociferous-codex",
+            "Gemini Engine",
+            "gemini-engine",
+            "Winter, Misanthropic Guide",
+            "winter-misanthropic-guide",
+        ];
+        assert_eq!(expected.len(), CARD_NAMES.len());
+        for name in expected {
             let upper = name.to_uppercase();
             assert_eq!(scan_file("a.json", upper.as_bytes()), [], "{name}");
             assert_eq!(scan_text("commit", name).len(), 1, "{name}");
