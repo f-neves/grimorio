@@ -1,0 +1,25 @@
+# Compilação
+target/
+dist/
+node_modules/
+**/*.rs.bk
+
+# Android: pacotes e chaves de assinatura
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties
+local.properties
+
+# Bancos e cópias de dados
+*.db
+*.db-wal
+*.db-shm
+
+# Ambiente local
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db

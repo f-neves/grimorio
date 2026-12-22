@@ -1,0 +1,15 @@
+# 0004 · Scanner em Kotlin e instalação por cima
+
+Data: 22/12/2026. Estado: aceita, sujeita às provas 1 e 2 (ADR 0005).
+
+## Decisão
+
+- **Scanner:** plugin Android em Kotlin com CameraX, ML Kit e OpenCV. A prévia da câmera fica atrás do WebView, que é transparente nessa tela. Imagem não atravessa para o Rust: só texto e medidas. Qual carta foi lida é decidido no `grimorio-core`.
+- **Instalação por cima:** o aplicativo novo usa o pacote `com.neves.grimorio`, a mesma chave de assinatura e um `versionCode` maior, para encontrar o banco que o atual deixou em `files/SQLite/mtgdecks.db`.
+- O banco antigo é copiado antes de qualquer leitura, junto com o `-wal`. O original não é alterado nem apagado pela migração.
+- A chave de assinatura fica fora do repositório e só é usada em build do `main`, nunca em build de PR.
+
+## Descartado
+
+- **Leitura de texto no WebView:** mais lenta e sem acesso ao ajuste fino da câmera.
+- **Pacote novo, lado a lado com o atual:** não enxerga o banco antigo. Fica como saída, com backup e restauração, se a prova 1 falhar.
