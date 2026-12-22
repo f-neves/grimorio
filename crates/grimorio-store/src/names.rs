@@ -50,6 +50,11 @@ pub(crate) struct Shown {
 }
 
 impl Shown {
+    /// Já normalizado.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     pub(crate) fn is_in(&self, key: &CardKey) -> bool {
         let names = if self.is_face {
             key.faces()
@@ -76,6 +81,8 @@ struct Names {
     all: [Owners; 2],
     /// Inteiros, exibidos numa linha com edição, ou o inglês dela.
     shown: Owners,
+    /// As faces das pendentes, em qualquer zona.
+    pending: Owners,
 }
 
 impl Names {
@@ -160,15 +167,26 @@ impl Cards {
                 owners.insert(cards[at]);
             }
         }
+        for ((_, face), cards) in pending {
+            names
+                .pending
+                .entry(face.to_owned())
+                .or_default()
+                .extend(cards);
+        }
         Ok(Self { cards, names })
     }
 
     /// Os nomes de `line` que a carta perderia se a linha saísse do deck.
     pub(crate) fn shown_only(&self, line: &Named<'_>, card: usize) -> Vec<Shown> {
         let key = CardKey::new(line.name, None, None, None);
-        let others = |kind: usize, name: &str| {
-            let cards = self.names.all[kind].get(name);
+        let has_other = |owners: &Owners, name: &str| {
+            let cards = owners.get(name);
             cards.is_some_and(|cards| cards.iter().any(|&other| other != card))
+        };
+        let others = |kind: usize, name: &str| {
+            has_other(&self.names.all[kind], name)
+                || kind == 1 && has_other(&self.names.pending, name)
         };
         let mut found = Vec::new();
         for (kind, names) in [key.names(), key.faces()].into_iter().enumerate() {
