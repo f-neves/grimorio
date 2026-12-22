@@ -9,6 +9,9 @@ node_modules/
 *.aab
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.pem
 keystore.properties
 local.properties
 
@@ -16,9 +19,13 @@ local.properties
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
 
 # Ambiente local
 .env
+*.env
 .env.*
 *.log
 .DS_Store

@@ -1,0 +1,6 @@
+# Em teste, unwrap, expect, panic e índice direto são livres: as lints de falha
+# explícita valem para o código que vai para o site e para o app.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
