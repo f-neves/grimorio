@@ -17,20 +17,33 @@ use crate::common::{card, pending, printing};
 // Poucas cartas e zonas, para as linhas se encontrarem mais.
 const ZONES: [CardZone; 2] = [CardZone::Main, CardZone::Side];
 
-/// Nome em inglês e nome impresso. As duas primeiras têm o mesmo nome impresso, e
-/// as duas últimas, uma face em comum.
-const CARDS: [(&str, &str); 4] = [
-    ("Negate", "Negar"),
-    ("Cancel", "Negar"),
-    ("Fire", "Fogo"),
-    ("Fire // Ice", "Fogo // Gelo"),
+/// Nome em inglês e os impressos em `pt` e `es`. As duas primeiras têm o mesmo
+/// nome impresso em `pt`, e as duas últimas, uma face em comum em cada idioma.
+const CARDS: [(&str, [&str; 2]); 4] = [
+    ("Negate", ["Negar", "Negación"]),
+    ("Cancel", ["Negar", "Anular"]),
+    ("Fire", ["Fogo", "Fuego"]),
+    ("Fire // Ice", ["Fogo // Gelo", "Fuego // Hielo"]),
+];
+
+const LOOSE: [&str; 9] = [
+    "Negate",
+    "Negar",
+    "NEGAR",
+    "Negación",
+    "Anular",
+    "Fire",
+    "Gelo",
+    "Fuego",
+    "Fire // Ice",
 ];
 
 /// Zona, impressão ou nome, acabamento e proxy.
 type Key = (&'static str, String, &'static str, bool);
 type Model = BTreeMap<Key, u64>;
 
-struct Dice(u64);
+/// O sorteio, com os nomes que as impressões já deram a cada `oracle_id`.
+struct Dice(u64, BTreeSet<(String, String)>);
 
 impl Dice {
     /// De 0 até antes de `sides`.
@@ -59,23 +72,34 @@ impl Dice {
         ])
     }
 
-    /// Edição `pt` traz o nome impresso; `x` é de quem só guardou o nome
+    /// As edições `pt` e `es` trazem o nome impresso; `x` é de quem só guardou o nome
     /// exibido, sem dizer que ele é o impresso.
     fn identified(&mut self) -> NewDeckCard {
-        let (name, other) = self.pick(&CARDS);
-        self.edition(name, other)
+        let (name, others) = self.pick(&CARDS);
+        self.edition(name, others)
     }
 
-    fn edition(&mut self, name: &str, other: &str) -> NewDeckCard {
-        let edition = self.pick(&["a", "b", "pt", "x"]);
+    fn edition(&mut self, name: &str, others: [&'static str; 2]) -> NewDeckCard {
+        let edition = self.pick(&["a", "b", "pt", "es", "x"]);
         let mut new = card(printing(name, edition));
-        if edition == "pt" {
-            new = card(Printing {
+        let other = match edition {
+            "pt" => others[0],
+            "es" => others[1],
+            _ => self.pick(&others),
+        };
+        let oracle = new.printing.as_ref().unwrap().oracle_id.clone();
+        self.1.insert((oracle, name.to_owned()));
+        let is_printed = edition == "pt" || edition == "es";
+        if is_printed {
+            let printing = Printing {
                 printed_name: Some(other.to_owned()),
                 ..printing(name, edition)
-            });
+            };
+            self.1
+                .insert((printing.oracle_id.clone(), other.to_owned()));
+            new = card(printing);
         }
-        if edition == "x" || edition == "pt" && self.one_in(2) {
+        if edition == "x" || is_printed && self.one_in(2) {
             other.clone_into(&mut new.name);
         }
         new
@@ -83,7 +107,7 @@ impl Dice {
 
     fn card(&mut self, loose: bool, proxy: bool) -> NewDeckCard {
         let mut new = if loose && self.one_in(3) {
-            pending(self.pick(&["Negate", "Negar", "NEGAR", "Fire", "Gelo", "Fire // Ice"]))
+            pending(self.pick(&LOOSE))
         } else {
             self.identified()
         };
@@ -145,28 +169,66 @@ impl Row {
     }
 }
 
+fn faces(name: &str) -> impl Iterator<Item = &str> {
+    name.split(" // ").filter(move |face| *face != name)
+}
+
+/// As cartas de um nome: nas linhas, nas impressões já vistas e, entre as
+/// pendentes da zona, as que o têm como face.
+struct Owners {
+    whole: BTreeSet<String>,
+    faces: BTreeSet<String>,
+    /// Uma linha com edição exibe o nome, ou é o inglês dela.
+    is_shown: bool,
+}
+
+fn owners(name: &str, zone: &str, all: &[&Row], dice: &Dice) -> Owners {
+    let known = || {
+        all.iter()
+            .filter_map(|row| Some((row, row.oracle.clone()?)))
+    };
+    let mut whole: BTreeSet<_> = known()
+        .filter(|(row, _)| row.names.iter().any(|other| other == name))
+        .map(|(_, oracle)| oracle)
+        .collect();
+    let mut faced: BTreeSet<_> = known()
+        .filter(|(row, _)| row.faces.iter().any(|face| face == name))
+        .map(|(_, oracle)| oracle)
+        .collect();
+    for (oracle, stored) in &dice.1 {
+        let stored = normalize_name(stored);
+        if stored == name {
+            whole.insert(oracle.clone());
+        }
+        if faces(&stored).any(|face| face == name) {
+            faced.insert(oracle.clone());
+        }
+    }
+    let pending = all
+        .iter()
+        .filter(|row| row.oracle.is_none() && row.key.0 == zone);
+    let pending = pending.filter(|row| row.faces.iter().any(|face| face == name));
+    faced.extend(pending.map(|row| card_of(row, all, dice)));
+    Owners {
+        whole,
+        faces: faced,
+        is_shown: known().any(|(row, _)| row.names[..2].iter().any(|other| other == name)),
+    }
+}
+
 /// A carta de cada linha: o `oracle_id`, ou o nome da que não se sabe qual é.
-fn card_of(row: &Row, all: &[&Row]) -> String {
+fn card_of(row: &Row, all: &[&Row], dice: &Dice) -> String {
     if let Some(oracle) = &row.oracle {
         return oracle.clone();
     }
     let name = &row.names[0];
-    let rows = || all.iter().filter(|other| other.key.0 == row.key.0);
-    let has: [fn(&Row) -> &Vec<String>; 2] = [|row| &row.names, |row| &row.faces];
-    for names in has {
-        let known = rows().filter(|other| names(other).contains(name));
-        let cards: BTreeSet<_> = known.filter_map(|other| other.oracle.clone()).collect();
-        if !cards.is_empty() {
-            let only = cards.first().filter(|_| cards.len() == 1);
-            return only.cloned().unwrap_or_else(|| format!("nome:{name}"));
-        }
+    let found = owners(name, row.key.0, all, dice);
+    let mut cards = found.whole;
+    if !found.is_shown {
+        cards.extend(found.faces);
     }
-    let whole = rows().filter(|other| other.faces.contains(name));
-    let whole: BTreeSet<_> = whole.map(|other| &other.names[0]).collect();
-    match whole.first().filter(|_| whole.len() == 1) {
-        Some(whole) => format!("nome:{whole}"),
-        None => format!("nome:{name}"),
-    }
+    let only = cards.first().filter(|_| cards.len() == 1);
+    only.cloned().unwrap_or_else(|| format!("nome:{name}"))
 }
 
 fn model(rows: &[Row]) -> Model {
@@ -188,12 +250,17 @@ fn count(model: &Model, proxy: bool) -> u64 {
 }
 
 /// Confere uma importação, carta por carta. Devolve o que estiver errado.
-fn check_import(before: &[Row], list: &[Row], after: &Model) -> Result<(), &'static str> {
+fn check_import(
+    before: &[Row],
+    list: &[Row],
+    after: &Model,
+    dice: &Dice,
+) -> Result<(), &'static str> {
     let all: Vec<&Row> = before.iter().chain(list).collect();
     // Nenhuma linha nova tem impressão ou nome que não estivesse antes.
     let cards: BTreeMap<_, _> = all
         .iter()
-        .map(|row| ((row.key.0, &row.key.1), card_of(row, &all)))
+        .map(|row| ((row.key.0, &row.key.1), card_of(row, &all, dice)))
         .collect();
     let mut cited = BTreeMap::<_, (Vec<Row>, Vec<Row>, Model)>::new();
     for (key, quantity) in after {
@@ -269,6 +336,53 @@ fn check_import(before: &[Row], list: &[Row], after: &Model) -> Result<(), &'sta
     Ok(())
 }
 
+/// A exceção do `CONTRACTS.md`: a carta ficou com menos cópias do que os nomes
+/// usados sem edição que só as linhas dela exibiam.
+fn is_short(dice: &Dice, before: &[Row], list: &[Row], after: &[Row]) -> bool {
+    let all: Vec<_> = before.iter().chain(list).collect();
+    let loose: BTreeSet<_> = all
+        .iter()
+        .filter(|row| row.oracle.is_none())
+        .map(|row| &row.names[0])
+        .collect();
+    let stored = |oracle: &String, name: &String, is_face: bool| {
+        dice.1.iter().any(|(other, stored)| {
+            let stored = normalize_name(stored);
+            let is_found = if is_face {
+                faces(&stored).any(|face| face == name)
+            } else {
+                stored == *name
+            };
+            is_found && other == oracle
+        })
+    };
+    let mut shown = BTreeMap::<_, BTreeSet<&String>>::new();
+    for row in before.iter().filter(|row| row.oracle.is_some()) {
+        let (name, oracle) = (&row.names[0], row.oracle.as_ref().unwrap());
+        // O que a própria lista exibe volta com ela.
+        let mut listed = list.iter().filter(|other| other.oracle == row.oracle);
+        if listed.any(|other| other.names[0] == *name) {
+            continue;
+        }
+        let owners = owners(name, row.key.0, &all, dice);
+        let wins = owners.whole.len() == 1 && owners.faces.iter().any(|card| card != oracle);
+        let is_kept = *name != row.names[1] && (wins || !stored(oracle, name, false));
+        let mut unsaved = faces(name)
+            .map(str::to_owned)
+            .filter(|face| !stored(oracle, face, true));
+        if is_kept && loose.contains(name) || unsaved.any(|face| loose.contains(&face)) {
+            let names = shown.entry((row.key.0, &row.oracle)).or_default();
+            names.insert(name);
+        }
+    }
+    shown.into_iter().any(|((zone, oracle), names)| {
+        let same = after.iter();
+        let same = same.filter(|row| row.key.0 == zone && row.oracle == *oracle);
+        let copies: u64 = same.map(|row| row.quantity).sum();
+        copies < u64::try_from(names.len()).unwrap()
+    })
+}
+
 /// Faz uma gravação sorteada no banco e no modelo.
 fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -> CardsWritten {
     let cards = store.read_deck(deck).unwrap().cards;
@@ -309,12 +423,14 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
             let mut changes = Vec::new();
             for card in &picked {
                 let shown = normalize_name(&card.name);
-                let same = CARDS.iter().find(|(name, other)| match &card.oracle_id {
+                let same = CARDS.iter().find(|(name, others)| match &card.oracle_id {
                     Some(oracle) => *oracle == format!("oracle-{name}"),
-                    None => normalize_name(&format!("{name} {other}")).contains(&shown),
+                    None => {
+                        normalize_name(&format!("{name} {}", others.join(" "))).contains(&shown)
+                    }
                 });
-                let (name, other) = same.unwrap();
-                let printing = dice.edition(name, other).printing.unwrap();
+                let (name, others) = same.unwrap();
+                let printing = dice.edition(name, *others).printing.unwrap();
                 let finish = dice.one_in(2).then(|| dice.finish());
                 let code = finish.unwrap_or(card.finish).code();
                 let key = (card.zone.code(), printing.id.clone(), code, card.proxy);
@@ -346,7 +462,7 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
     .unwrap()
 }
 
-/// Importa uma lista sorteada duas vezes: a segunda não muda nada.
+/// Importa uma lista sorteada duas vezes: a segunda não muda nada, fora a exceção.
 fn import(dice: &mut Dice, store: &mut Store, deck: &DeckId) -> CardsWritten {
     let (loose, proxy) = (dice.one_in(2), dice.one_in(3));
     let size = 1 + dice.roll(6);
@@ -354,7 +470,8 @@ fn import(dice: &mut Dice, store: &mut Store, deck: &DeckId) -> CardsWritten {
     let asked: Vec<_> = list.iter().map(Row::asked).collect();
     let before = rows(store, deck);
     let written = store.replace_cards(deck, &list).unwrap();
-    let after = model(&rows(store, deck));
+    let left = rows(store, deck);
+    let after = model(&left);
     let case = || {
         let list = asked
             .iter()
@@ -366,8 +483,11 @@ fn import(dice: &mut Dice, store: &mut Store, deck: &DeckId) -> CardsWritten {
         let before: Vec<_> = before.collect();
         format!("deck {before:?}\nlista {list:?}\nficou {after:?}")
     };
-    if let Err(error) = check_import(&before, &asked, &after) {
+    if let Err(error) = check_import(&before, &asked, &after, dice) {
         assert_eq!(error, "", "{}", case());
+    }
+    if is_short(dice, &before, &asked, &left) {
+        return written;
     }
     let again = store.replace_cards(deck, &list).unwrap();
     assert_eq!(again, CardsWritten::default(), "de novo: {}", case());
@@ -376,17 +496,22 @@ fn import(dice: &mut Dice, store: &mut Store, deck: &DeckId) -> CardsWritten {
 
 pub(crate) fn run() {
     for seed in 1..=40 {
-        let mut dice = Dice(0x9E37_79B9_7F4A_7C15 ^ seed);
+        let mut dice = Dice(0x9E37_79B9_7F4A_7C15 ^ seed, BTreeSet::new());
         let mut store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
         let deck = store.create_deck("Deck", Some("modern")).unwrap().id;
         let other = store.create_deck("Outro", None).unwrap().id;
         for _ in 0..5 {
             store.add_card(&other, &dice.card(true, true)).unwrap();
         }
-        let untouched = model(&rows(&store, &other));
+        let mut untouched = model(&rows(&store, &other));
         // O que uma tela teria, só com o que cada gravação devolve.
         let mut screen = BTreeMap::new();
         for step in 0..60 {
+            // O outro deck ensina nomes ao aparelho.
+            if dice.one_in(4) {
+                store.add_card(&other, &dice.card(true, true)).unwrap();
+                untouched = model(&rows(&store, &other));
+            }
             let mut lines = model(&rows(&store, &deck));
             let written = if dice.one_in(2) {
                 let written = import(&mut dice, &mut store, &deck);
@@ -400,6 +525,14 @@ pub(crate) fn run() {
             assert_eq!(found, lines, "semente {seed}, passo {step}");
             assert_eq!(found.len(), summary.cards.len(), "linha repetida");
             assert_eq!(summary.summary.card_count, lines.values().sum::<u64>());
+            // Mudou alguma linha, então vem o resumo do deck, já certo.
+            let wrote = !(written.changed.is_empty() && written.removed.is_empty());
+            let decks: &[_] = if wrote {
+                std::slice::from_ref(&summary.summary)
+            } else {
+                &[]
+            };
+            assert_eq!(written.decks, decks, "semente {seed}, passo {step}");
             for id in &written.removed {
                 screen.remove(id);
             }

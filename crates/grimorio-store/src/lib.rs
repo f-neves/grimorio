@@ -5,6 +5,7 @@
 //! assíncronas do `grimorio-core` é a casca do aplicativo ou o worker do site.
 
 mod decks;
+mod names;
 mod rows;
 mod schema;
 
