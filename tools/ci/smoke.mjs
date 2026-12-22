@@ -34,8 +34,9 @@ const PAGES = [
   ['/desconhecido', 'Página não encontrada'],
   ['/nao/existe', 'Página não encontrada'],
 ];
-// Abas ao mesmo tempo: o executor do CI tem poucos núcleos.
-const TABS = 4;
+// Abas ao mesmo tempo. Quase todo o tempo é a espera, e ela corre junto. 17 é o
+// maior número medido no CI, que tem quatro núcleos.
+const TABS = 17;
 // Prazo de cada tela e de cada pedido ao Chrome. Página presa num laço não
 // responde a pedido nenhum.
 const TIMEOUT = 20_000;
