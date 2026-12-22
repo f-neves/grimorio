@@ -74,13 +74,17 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.abi }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: gradle
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: gradle-app-${{ hashFiles('crates/grimorio-app/**/*.gradle*', 'crates/grimorio-app/**/gradle-wrapper.properties') }}
-          restore-keys: gradle-app-
+          restore-keys: |
+            gradle-app-
+            gradle-partial-
       - name: Tauri, trunk, wasm-bindgen e wasm-opt
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" tauri trunk wasm-bindgen wasm-opt >> "$GITHUB_PATH"
       # O `beforeBuildCommand` chama o trunk com `--offline`, como no ci.yml.
@@ -89,6 +93,7 @@ jobs:
       # O Maven Central às vezes recusa as máquinas do CI por excesso de pedidos.
       # Só essa falha tenta de novo; o que já baixou e compilou fica.
       - name: Montagem
+        id: build
         shell: bash # liga o pipefail
         run: |
           for wait in 30 90 0; do
@@ -98,6 +103,24 @@ jobs:
           done
           exit 1
         working-directory: crates/grimorio-app
+      # Só o main grava cache, aqui e no ci.yml: o de um PR não serve a outro, e
+      # juntos eles passam dos 10 GB, quando o GitHub apaga os menos usados.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle.outputs.cache-primary-key }}
+      # Montagem que falhou guarda o que já baixou, para a próxima pedir menos ao
+      # Maven Central. Só é lido enquanto não houver um cache completo.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: failure() && steps.build.outcome == 'failure' && github.ref == 'refs/heads/main' && !startsWith(steps.gradle.outputs.cache-matched-key, 'gradle-app-')
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-partial-${{ matrix.abi }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Assinatura com chave da rodada
         run: |
           key="$RUNNER_TEMP/rodada.jks"
