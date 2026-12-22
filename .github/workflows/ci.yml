@@ -1,0 +1,54 @@
+# Integração contínua: varredura, formatação, clippy, testes, documentação e o
+# núcleo em WebAssembly.
+#
+# Escrito para repositório público: roda código de PR de qualquer pessoa, então
+# não usa segredo, não escreve no repositório e não deixa a credencial do git
+# no disco. Nunca trocar `pull_request` por `pull_request_target` aqui.
+#
+# Actions fixadas por SHA, conferidas nas páginas de release em 22/12/2026.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  check:
+    name: Verificação
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A varredura lê todos os commits.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Toolchain do rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Varredura
+        run: cargo --locked xtask scan
+      - name: Formatação
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Testes
+        run: cargo test --workspace --locked
+      - name: Documentação
+        run: cargo doc --workspace --no-deps --document-private-items --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Núcleo em WebAssembly
+        run: cargo build --package grimorio-core --target wasm32-unknown-unknown --locked
