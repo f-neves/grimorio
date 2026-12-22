@@ -3,8 +3,7 @@
 # No PR que toca no aplicativo, nas dependências ou nas ferramentas da montagem.
 # Mudança só nos outros crates monta no main, depois do merge: no PR, ela mais
 # que dobraria a espera, e os clippys do ci.yml já conferem esse código. A pedido:
-# gh workflow run app.yml --ref <ramo>. A rodada do main deixa o cache que os
-# PRs aproveitam: o que um PR guarda não serve a outro.
+# gh workflow run app.yml --ref <ramo>. Só o main grava cache, e os PRs leem o dele.
 #
 # Escrito para repositório público, com as regras do ci.yml: sem segredo e sem
 # escrita. A chave de assinatura nasce e morre na rodada. O APK instala, mas não
@@ -75,16 +74,23 @@ jobs:
         with:
           key: ${{ matrix.abi }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # As bibliotecas do Tauri e dos plugins dele também trazem dependências do
+      # Gradle, então a versão delas entra na chave.
+      - name: Chave do cache do Gradle
+        id: key
+        run: |
+          tauri=$(grep -A1 '^name = "tauri' Cargo.lock | sha256sum | cut -c1-16)
+          echo "key=${{ hashFiles('crates/grimorio-app/**/*.gradle*', 'crates/grimorio-app/**/gradle-wrapper.properties') }}-$tauri" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: gradle
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-app-${{ hashFiles('crates/grimorio-app/**/*.gradle*', 'crates/grimorio-app/**/gradle-wrapper.properties') }}
+          key: gradle-app-${{ steps.key.outputs.key }}
           restore-keys: |
+            gradle-partial-${{ steps.key.outputs.key }}-
             gradle-app-
-            gradle-partial-
       - name: Tauri, trunk, wasm-bindgen e wasm-opt
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" tauri trunk wasm-bindgen wasm-opt >> "$GITHUB_PATH"
       # O `beforeBuildCommand` chama o trunk com `--offline`, como no ci.yml.
@@ -113,14 +119,14 @@ jobs:
             ~/.gradle/wrapper
           key: ${{ steps.gradle.outputs.cache-primary-key }}
       # Montagem que falhou guarda o que já baixou, para a próxima pedir menos ao
-      # Maven Central. Só é lido enquanto não houver um cache completo.
+      # Maven Central. Só é lido enquanto não houver o cache completo desta chave.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: failure() && steps.build.outcome == 'failure' && github.ref == 'refs/heads/main' && !startsWith(steps.gradle.outputs.cache-matched-key, 'gradle-app-')
+        if: failure() && steps.build.outcome == 'failure' && github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-partial-${{ matrix.abi }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: gradle-partial-${{ steps.key.outputs.key }}-${{ matrix.abi }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Assinatura com chave da rodada
         run: |
           key="$RUNNER_TEMP/rodada.jks"
