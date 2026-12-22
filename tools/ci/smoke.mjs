@@ -34,11 +34,16 @@ const PAGES = [
   ['/desconhecido', 'Página não encontrada'],
   ['/nao/existe', 'Página não encontrada'],
 ];
-// Abas ao mesmo tempo: o executor do CI tem poucos núcleos.
-const TABS = 4;
+// Abas ao mesmo tempo. Quase todo o tempo é a espera, e ela corre junto. 17 é o
+// maior número medido no CI, que tem quatro núcleos.
+const TABS = 17;
 // Prazo de cada tela e de cada pedido ao Chrome. Página presa num laço não
 // responde a pedido nenhum.
 const TIMEOUT = 20_000;
+// Numa máquina do CI recém-ligada, o Chrome já levou 27 s para responder.
+const START_TIMEOUT = 60_000;
+// Prazo para o Chrome sair no fim.
+const EXIT_TIMEOUT = 3_000;
 // Erro que chega logo depois de a tela aparecer ainda conta.
 const SETTLE = 2_000;
 
@@ -109,8 +114,12 @@ function launch(profile) {
   );
   const pending = new Map();
   const listeners = [];
+  // Depois do primeiro erro o Chrome não volta: o que estava pedido e o que vier
+  // recebem esse erro na hora.
+  let failure = null;
   const fail = (error) => {
-    for (const { no } of pending.values()) no(error);
+    failure ??= error;
+    for (const { no } of pending.values()) no(failure);
     pending.clear();
   };
   // Quando o Chrome nem inicia, só vem o `error`.
@@ -141,14 +150,18 @@ function launch(profile) {
   });
 
   let id = 0;
-  const send = (method, params = {}, sessionId = undefined) =>
+  const send = (method, params = {}, sessionId = undefined, timeout = TIMEOUT) =>
     new Promise((ok, no) => {
+      if (failure) {
+        no(failure);
+        return;
+      }
       id += 1;
       const call = id;
       const timer = setTimeout(() => {
         pending.delete(call);
-        no(new Error(`sem resposta a ${method} em ${TIMEOUT / 1000} s`));
-      }, TIMEOUT);
+        no(new Error(`sem resposta a ${method} em ${timeout / 1000} s`));
+      }, timeout);
       const settle = (done) => (value) => {
         clearTimeout(timer);
         done(value);
@@ -156,7 +169,19 @@ function launch(profile) {
       pending.set(id, { ok: settle(ok), no: settle(no) });
       chrome.stdio[3].write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
     });
-  return { chrome, exited, send, listen: (listener) => listeners.push(listener) };
+  /** Espera o Chrome sair, por pouco tempo, e solta o que prenderia este programa. */
+  const ended = async () => {
+    let timer;
+    const limit = new Promise((ok) => {
+      timer = setTimeout(ok, EXIT_TIMEOUT);
+    });
+    await Promise.race([exited, limit]);
+    clearTimeout(timer);
+    chrome.unref();
+    chrome.stdio[3].destroy();
+    chrome.stdio[4].destroy();
+  };
+  return { chrome, ended, send, listen: (listener) => listeners.push(listener) };
 }
 
 /** O texto do erro que a mensagem do Chrome conta, ou nada. */
@@ -244,6 +269,7 @@ const server = await serve(dist);
 let browser;
 try {
   browser = launch(profile);
+  await browser.send('Browser.getVersion', {}, undefined, START_TIMEOUT);
   const origin = `http://127.0.0.1:${server.address().port}`;
   const results = [];
   const queue = [...PAGES.entries()];
@@ -261,7 +287,7 @@ try {
 } finally {
   // Nada do perfil interessa: matar é mais rápido que pedir para fechar.
   browser?.chrome.kill('SIGKILL');
-  await browser?.exited;
+  await browser?.ended();
   server.closeAllConnections();
   server.close();
   // Sobra de perfil temporário não é falha.
