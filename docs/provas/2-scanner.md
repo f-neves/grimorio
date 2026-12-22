@@ -55,7 +55,9 @@ O emulador tinha rede. A causa da espera não foi apurada; falta medir no aparel
 | APK com o modelo dentro | 48.189.295 bytes | 32.264.047 bytes |
 | APK pelo Google Play Services | 35.736.882 bytes | 19.811.634 bytes |
 
-No emulador, as fotos dão 21 de 23 nas duas, com tempos parecidos, mas não são as mesmas: a reduzida lê a 01 e perde a 23, em que escolhe outro contorno. A causa não foi apurada. A reduzida desliga IPP e TBB; o IPP só existe em x86, então a diferença pode não aparecer no celular. **A medida do aparelho usa o OpenCV oficial**; se o reduzido for adotado, a leitura precisa ser conferida de novo em `arm64`.
+No emulador, as duas dão o mesmo nome e o mesmo contorno nas 28 fotos (commit `e969fa2`, 21 de 23 aproveitáveis certas). Uma comparação anterior tinha mostrado diferença nas fotos 01 e 23, mas não valia: junto com o OpenCV tinha mudado a forma de abrir as fotos no `bench`. Isso mostra que a foto 23 está no limite do detector: uma conversão para cinza pouco diferente já troca o contorno escolhido.
+
+Falta repetir em `arm64`. **A medida do aparelho usa o OpenCV oficial.**
 
 ## Defeitos achados e corrigidos
 
