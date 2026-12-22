@@ -318,15 +318,15 @@ struct CleanCard<'a> {
     finish: CardFinish,
 }
 
-/// Tira do fim, em qualquer ordem e uma vez cada, a marca de acabamento `*F*`
-/// ou `*E*`, a etiqueta `[Ramp]` e a cor `^Have,#37d67a^`. Depois, a edição com número
-/// `(M11) 149`.
+/// Tira do fim, em qualquer ordem, as marcas de acabamento `*F*` ou `*E*`, a
+/// etiqueta `[Ramp]` e a cor `^Have,#37d67a^`. Depois, a edição com número
+/// `(M11) 149` e as marcas de acabamento antes dela. Vale a última marca.
 fn clean_card(text: &str) -> CleanCard<'_> {
     let mut name = trim(text);
     let (mut finish, mut tag, mut color) = (None, None, false);
     loop {
-        if let Some((rest, mark)) = split_finish(name).filter(|_| finish.is_none()) {
-            (name, finish) = (rest, Some(mark));
+        if let Some((rest, mark)) = split_finish(name) {
+            (name, finish) = (rest, finish.or(mark));
         } else if let Some((rest, inside)) = split_tag(name).filter(|_| tag.is_none()) {
             (name, tag) = (rest, Some(inside));
         } else if let Some(rest) = strip_color_mark(name).filter(|_| !color) {
@@ -336,8 +336,12 @@ fn clean_card(text: &str) -> CleanCard<'_> {
         }
     }
     let edition = split_edition(name);
+    let mut name = trim(edition.map_or(name, |(name, ..)| name));
+    while let Some((rest, mark)) = split_finish(name) {
+        (name, finish) = (rest, finish.or(mark));
+    }
     CleanCard {
-        name: trim(edition.map_or(name, |(name, ..)| name)),
+        name,
         zone: tag.and_then(tag_zone),
         set_code: edition.map(|(_, set_code, _)| set_code),
         collector_number: edition.and_then(|(.., number)| number),
@@ -356,13 +360,13 @@ fn tag_zone(tag: &str) -> Option<CardZone> {
 }
 
 /// Outra letra entre asteriscos também sai do nome, mas não diz acabamento.
-fn split_finish(name: &str) -> Option<(&str, CardFinish)> {
+fn split_finish(name: &str) -> Option<(&str, Option<CardFinish>)> {
     let rest = name.strip_suffix('*')?;
     let before = rest.strip_suffix(|c: char| c.is_ascii_alphabetic())?;
     let finish = match rest.get(before.len()..)? {
-        "F" | "f" => CardFinish::Foil,
-        "E" | "e" => CardFinish::Etched,
-        _ => CardFinish::Nonfoil,
+        "F" | "f" => Some(CardFinish::Foil),
+        "E" | "e" => Some(CardFinish::Etched),
+        _ => None,
     };
     Some((trim_end(before.strip_suffix('*')?), finish))
 }

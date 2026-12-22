@@ -8,6 +8,7 @@ mod common;
 mod random;
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -48,6 +49,8 @@ battery! {
     cards_that_share_a_name
     names_of_editions_that_left
     names_only_shown
+    names_learned_elsewhere
+    one_printing_two_decks
     a_list_without_editions
     limit_does_not_depend_on_the_line
     a_new_oracle_id
@@ -798,9 +801,15 @@ fn importing_over_proxies(file: &File) {
     }
 }
 
-/// Importa cada caso num deck novo, duas vezes. A ordem das linhas não importa.
-fn check_imports(store: &mut Store, cases: &[Import<'_>]) {
+/// Um banco só na memória, que não conhece nenhuma impressão.
+fn blank() -> Store {
+    Store::new(Connection::open_in_memory().unwrap()).unwrap()
+}
+
+/// Importa cada caso num banco novo, duas vezes. A ordem das linhas não importa.
+fn check_imports(cases: &[Import<'_>]) {
     for (name, before, list, after) in cases {
+        let store = &mut blank();
         let deck = new_deck(store, "casual");
         for card in *before {
             store.add_card(&deck, card).unwrap();
@@ -827,8 +836,7 @@ fn check_imports(store: &mut Store, cases: &[Import<'_>]) {
 }
 
 /// Uma carta em português ou de duas faces é a mesma, com qualquer dos nomes.
-fn one_card_many_names(file: &File) {
-    let mut store = file.store();
+fn one_card_many_names(_: &File) {
     let en = |quantity, edition| times(quantity, card(printing("Negate", edition)));
     let pt = |quantity| {
         let printing = Printing {
@@ -905,12 +913,11 @@ fn one_card_many_names(file: &File) {
             &["1 pendente foil"],
         ),
     ];
-    check_imports(&mut store, &cases);
+    check_imports(&cases);
 }
 
 /// De onde a carta que a lista não identificou tira a edição.
-fn choosing_an_edition(file: &File) {
-    let mut store = file.store();
+fn choosing_an_edition(_: &File) {
     let real = |quantity, edition| times(quantity, card(printing("Negate", edition)));
     let only = |quantity, name| times(quantity, pending(name));
     let foil = |card| NewDeckCard {
@@ -972,7 +979,7 @@ fn choosing_an_edition(file: &File) {
             &["1 a", "2 b"],
         ),
     ];
-    check_imports(&mut store, &cases);
+    check_imports(&cases);
 }
 
 /// Cartas diferentes com um nome ou uma face em comum: a lista só mexe na que ela
@@ -1039,7 +1046,7 @@ fn cards_that_share_a_name(file: &File) {
             &["1 outra", "3 Dois", "4 pendente"],
         ),
     ];
-    check_imports(&mut store, &cases);
+    check_imports(&cases);
 
     let deck = new_deck(&mut store, "modern");
     for new in [bind(4), split(4), printed(4, "Um"), printed(4, "Dois")] {
@@ -1058,8 +1065,7 @@ fn cards_that_share_a_name(file: &File) {
 
 /// A edição que tinha o nome impresso sai, e a lista continua a achar a carta por
 /// ele. Vale também quando outra carta tem o mesmo nome: ela não perde cópias.
-fn names_of_editions_that_left(file: &File) {
-    let mut store = file.store();
+fn names_of_editions_that_left(_: &File) {
     let negate = |edition: &str, printed: Option<&str>| {
         card(Printing {
             printed_name: printed.map(str::to_owned),
@@ -1078,11 +1084,11 @@ fn names_of_editions_that_left(file: &File) {
     let cases = [
         ("Opt", ["Negar", "Anular"], vec!["3 Negate-a", "4 Opt-b"]),
         ("Opt", ["Anular", "Negar"], vec!["3 Negate-a", "4 Opt-b"]),
-        // Face de outra carta: o nome inteiro ganha.
+        // Também é face de outra carta, e nenhuma linha o exibe: fica à parte.
         (
             "Negar // Gelo",
             ["Negar", "Anular"],
-            vec!["3 Negate-a", "4 Negar // Gelo-b"],
+            vec!["1 nome:Negar", "2 Negate-a", "4 Negar // Gelo-b"],
         ),
         // Nome inteiro das duas: fica pendente, à parte.
         (
@@ -1092,6 +1098,7 @@ fn names_of_editions_that_left(file: &File) {
         ),
     ];
     for (other, [one, two], after) in cases {
+        let mut store = blank();
         let deck = new_deck(&mut store, "casual");
         for card in before(other) {
             store.add_card(&deck, &card).unwrap();
@@ -1112,6 +1119,123 @@ fn names_of_editions_that_left(file: &File) {
         let again = store.replace_cards(&deck, &list).unwrap();
         assert_eq!(again, CardsWritten::default(), "{other}, {one}");
     }
+}
+
+/// As impressões vistas em outro deck também dizem de quem é o nome. Se ele é de
+/// duas cartas, nenhuma perde cópias, mesmo que só uma esteja no deck.
+fn names_learned_elsewhere(_: &File) {
+    let edition = |quantity, name: &str, printed: Option<&str>| {
+        let edition = if printed.is_some() { "pt" } else { "a" };
+        let printing = Printing {
+            printed_name: printed.map(str::to_owned),
+            ..printing(name, edition)
+        };
+        times(quantity, card(printing))
+    };
+    let negate = || edition(4, "Negate", None);
+    let pt = |name| edition(1, name, Some("Negar"));
+    let split = || edition(4, "Fire // Ice", Some("Fogo // Gelo"));
+    let fire = || edition(4, "Fire", None);
+    let cases = [
+        (
+            "de ninguém",
+            vec![negate()],
+            vec![],
+            ("Negar", 1),
+            vec!["1 Negar", "4 Negate-a"],
+        ),
+        (
+            "só da carta do deck",
+            vec![negate()],
+            vec![pt("Negate")],
+            ("Negar", 1),
+            vec!["1 Negate-a"],
+        ),
+        (
+            "só de outra carta",
+            vec![negate()],
+            vec![pt("Cancel")],
+            ("Negar", 1),
+            vec!["1 Negar", "4 Negate-a"],
+        ),
+        (
+            "das duas, com uma no deck",
+            vec![negate()],
+            vec![pt("Cancel"), pt("Negate")],
+            ("Negar", 1),
+            vec!["1 Negar", "4 Negate-a"],
+        ),
+        (
+            "face de uma, inteiro da outra",
+            vec![fire(), split()],
+            vec![edition(1, "Fire", Some("Fogo"))],
+            ("Fogo", 2),
+            vec!["2 Fogo", "4 Fire // Ice-pt", "4 Fire-a"],
+        ),
+        (
+            "face de duas",
+            vec![split()],
+            vec![edition(1, "Zelo // Lar", Some("Gelo // Lar"))],
+            ("Gelo", 2),
+            vec!["2 Gelo", "4 Fire // Ice-pt"],
+        ),
+        (
+            "face de uma só",
+            vec![split()],
+            vec![],
+            ("Gelo", 2),
+            vec!["2 Fire // Ice-pt"],
+        ),
+    ];
+    for (case, before, learned, (name, quantity), after) in cases {
+        let mut store = blank();
+        let [deck, other] = [(); 2].map(|()| new_deck(&mut store, "casual"));
+        for new in &before {
+            store.add_card(&deck, new).unwrap();
+        }
+        for new in &learned {
+            store.add_card(&other, new).unwrap();
+        }
+        let list = [times(quantity, pending(name))];
+        store.replace_cards(&deck, &list).unwrap();
+        let line = |c: &DeckCard| c.printing_id.clone().unwrap_or_else(|| c.name.clone());
+        let found = cards(&store, &deck);
+        let found = found.iter().map(|c| format!("{} {}", c.quantity, line(c)));
+        assert_eq!(
+            found.collect::<BTreeSet<_>>(),
+            after.iter().map(|&line| line.to_owned()).collect(),
+            "{case}"
+        );
+        let again = store.replace_cards(&deck, &list).unwrap();
+        assert_eq!(again, CardsWritten::default(), "{case}");
+    }
+}
+
+/// A mesma impressão, com dados novos, para linhas de dois decks de uma vez.
+fn one_printing_two_decks(file: &File) {
+    let mut store = file.store();
+    let decks = ["a", "b"].map(|_| new_deck(&mut store, "casual"));
+    let ids = [("z", 0), ("a", 1)].map(|(edition, at): (_, usize)| {
+        let new = card(printing("Opt", edition));
+        store.add_card(&decks[at], &new).unwrap();
+        id_of(&store, &decks[at], 0)
+    });
+    let changes = ids.map(|card| PrintingChange {
+        card,
+        printing: Printing {
+            colors: vec![Color::Blue],
+            ..printing("Opt", "a")
+        },
+        name: None,
+        finish: None,
+    });
+    let written = store.set_card_printings(&changes).unwrap();
+    assert_eq!(written.changed.len(), 2);
+    let by_id = |deck: &DeckSummary| deck.id.0.clone();
+    let (mut found, mut expected) = (written.decks, store.list_decks().unwrap());
+    found.sort_by_key(by_id);
+    expected.sort_by_key(by_id);
+    assert_eq!(found, expected);
 }
 
 /// O nome que só a linha do deck exibe, sem estar na impressão, também não se
@@ -1153,7 +1277,7 @@ fn names_only_shown(file: &File) {
             &["1 a", "1 d proxy", "4 b", "1 pendente"],
         ),
     ];
-    check_imports(&mut store, &cases);
+    check_imports(&cases);
 
     // Uma cópia só não guarda os dois nomes: fica o que também é de outra carta,
     // e ela não perde cópias.
@@ -1174,8 +1298,7 @@ fn names_only_shown(file: &File) {
 }
 
 /// A lista sem edição não troca o que o deck já tem.
-fn a_list_without_editions(file: &File) {
-    let mut store = file.store();
+fn a_list_without_editions(_: &File) {
     let opt = |quantity, edition| times(quantity, card(printing("Opt", edition)));
     let only = |quantity| times(quantity, pending("Opt"));
     let foil = |card| NewDeckCard {
@@ -1220,7 +1343,7 @@ fn a_list_without_editions(file: &File) {
             &["4 a"],
         ),
     ];
-    check_imports(&mut store, &cases);
+    check_imports(&cases);
 }
 
 /// O aviso conta as mesmas linhas, qualquer que seja a gravada.
@@ -1562,8 +1685,8 @@ fn random_writes(_: &File) {
 /// Todo o conteúdo do banco, em texto.
 fn dump(conn: &Connection) -> String {
     let mut text = String::new();
-    for table in ["decks", "deck_cards", "printings"] {
-        let sql = format!("SELECT * FROM {table} ORDER BY id");
+    for table in ["decks", "deck_cards", "printings", "printing_names"] {
+        let sql = format!("SELECT * FROM {table} ORDER BY 1, 2, 3");
         let mut select = conn.prepare(&sql).unwrap();
         let columns = select.column_count();
         let mut rows = select.query([]).unwrap();
@@ -1582,7 +1705,7 @@ fn arm(conn: &Connection, at: u32) {
     let mut sql = "DROP TABLE IF EXISTS temp.fault;
                    CREATE TEMP TABLE fault (left_count INTEGER);"
         .to_owned();
-    for table in ["decks", "deck_cards", "printings"] {
+    for table in ["decks", "deck_cards", "printings", "printing_names"] {
         for action in ["INSERT", "UPDATE"] {
             write!(
                 sql,
@@ -1609,7 +1732,7 @@ const WRITES: [(&str, u32, Step); 9] = [
         let list: Vec<_> = (0..30).map(|n| numbered(n, "a")).collect();
         store.replace_cards(deck, &list).map(drop)
     }),
-    ("importar por cima", 64, |store, deck| {
+    ("importar por cima", 62, |store, deck| {
         let edition = |n| if n < 15 { "a" } else { "b" };
         let side = [0, 1].map(|n| in_zone(CardZone::Side, numbered(n, "a")));
         let list: Vec<_> = (0..30)

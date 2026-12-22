@@ -116,7 +116,7 @@ impl CardKey {
         key
     }
 
-    /// Acrescenta um nome que a carta tem em outra impressão.
+    /// Acrescenta um nome por que a carta também é achada.
     pub fn add_name(&mut self, name: &str) {
         let add = |to: &mut Vec<String>, name: &str| {
             let name = normalize_name(name);
@@ -129,6 +129,11 @@ impl CardKey {
             name.split(" // ")
                 .for_each(|face| add(&mut self.faces, face));
         }
+    }
+
+    /// Tem impressão ou carta, e não só nome.
+    pub fn is_known(&self) -> bool {
+        self.printing_id.is_some() || self.oracle_id.is_some()
     }
 
     pub fn oracle_id(&self) -> Option<&str> {

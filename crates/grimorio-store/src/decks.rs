@@ -8,13 +8,14 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
     CardKey, CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckSummary,
-    DeckWritten, NewDeckCard, Printing, PrintingChange, group_cards, over_limit,
+    DeckWritten, NewDeckCard, Printing, PrintingChange, over_limit,
 };
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::Value;
 
+use crate::names::{Cards, Named, Shown, shown_key};
 use crate::rows::{DECK_CARD, deck_card, save_printing};
 use crate::{Outcome, Store, failed};
 
@@ -290,14 +291,14 @@ impl Store {
 }
 
 /// Uma carta citada pela lista importada, numa zona.
+#[derive(Default)]
 struct Cited<'a> {
     /// As linhas da lista, na ordem dela.
     asked: Vec<Known<'a>>,
     /// As linhas que o deck já tem.
     old: Vec<Known<'a>>,
-    /// Nomes, já normalizados, das linhas sem edição da zona, na lista ou no
-    /// deck, que esta carta também tem.
-    names: Vec<String>,
+    /// Os nomes que a carta perderia se as linhas que os exibem saíssem.
+    names: BTreeSet<Shown>,
 }
 
 /// Como uma carta fica depois da importação.
@@ -331,8 +332,6 @@ impl Next<'_> {
 struct Known<'a> {
     line: Line,
     key: CardKey,
-    /// Só os nomes que a carta tem nas impressões guardadas.
-    stored: CardKey,
     printing: Option<&'a Printing>,
     /// A linha do deck, se for de lá.
     row: Option<&'a DeckCard>,
@@ -341,11 +340,9 @@ struct Known<'a> {
 impl<'a> Known<'a> {
     fn new(line: Line, printing: Option<&'a Printing>, row: Option<&'a DeckCard>) -> Self {
         let key = line.key(printing);
-        let english = printing.map_or("", |printing| &*printing.name);
         Self {
             line,
             key,
-            stored: CardKey::new(english, None, None, printing),
             printing,
             row,
         }
@@ -353,6 +350,18 @@ impl<'a> Known<'a> {
 
     fn is_identified(&self) -> bool {
         self.line.printing_id.is_some()
+    }
+
+    fn named(&self) -> Named<'_> {
+        Named {
+            zone: ZONES
+                .iter()
+                .position(|zone| *zone == self.line.zone)
+                .unwrap_or(0),
+            name: &self.line.name,
+            key: &self.key,
+            printing: self.printing,
+        }
     }
 }
 
@@ -362,86 +371,52 @@ fn cite<'a>(
     current: &'a [DeckCard],
     cards: &'a [NewDeckCard],
 ) -> Outcome<Vec<Cited<'a>>> {
-    // Só a linha sem edição precisa dos nomes.
-    let is_loose = cards.iter().any(|card| card.printing.is_none())
-        || current.iter().any(|row| row.printing_id.is_none());
-    let printed = if is_loose {
-        printed_names(conn)?
-    } else {
-        BTreeMap::new()
+    let mut lines = Vec::new();
+    // A lista vem antes do deck: a carta que ela não abriu fica de fora.
+    for card in cards {
+        lines.push(Known::new(Line::new(card)?, card.printing.as_ref(), None));
+    }
+    for row in current {
+        lines.push(Known::new(Line::of(row), row.printing.as_ref(), Some(row)));
+    }
+    let named: Vec<_> = lines.iter().map(Known::named).collect();
+    let found = Cards::find(conn, &named)?;
+    let places: Vec<_> = named.iter().map(|line| line.zone).collect();
+    let shown_by = |at: usize| match &lines[at] {
+        line if line.is_identified() => found.shown_only(&named[at], found.cards[at]),
+        _ => Vec::new(),
     };
+    // O nome que a própria lista exibe volta com ela na próxima vez.
+    let (asked, old) = (0..cards.len(), cards.len()..lines.len());
+    let listed: BTreeSet<_> = asked
+        .flat_map(|at| shown_by(at).into_iter().map(move |name| (at, name)))
+        .map(|(at, name)| (found.cards[at], name))
+        .collect();
+    let mut shown = vec![Vec::new(); lines.len()];
+    for at in old {
+        let on_row = shown_by(at).into_iter();
+        let is_listed = |name: &Shown| listed.contains(&(found.cards[at], name.clone()));
+        shown[at] = on_row.filter(|name| !is_listed(name)).collect();
+    }
+    let mut order = Vec::new();
     let mut all: BTreeMap<(usize, usize), Cited<'a>> = BTreeMap::new();
-    for (place, zone) in ZONES.into_iter().enumerate() {
-        let mut lines = Vec::new();
-        for card in cards.iter().filter(|card| card.zone == zone) {
-            lines.push(Known::new(Line::new(card)?, card.printing.as_ref(), None));
+    for (((line, card), place), names) in lines.into_iter().zip(found.cards).zip(places).zip(shown)
+    {
+        let place = (place, card);
+        if line.row.is_none() && !all.contains_key(&place) {
+            order.push(place);
+            all.insert(place, Cited::default());
         }
-        for row in current.iter().filter(|row| row.zone == zone) {
-            lines.push(Known::new(Line::of(row), row.printing.as_ref(), Some(row)));
-        }
-        for line in &mut lines {
-            let names = line.key.oracle_id().and_then(|oracle| printed.get(oracle));
-            for name in names.into_iter().flatten() {
-                line.key.add_name(name);
-                line.stored.add_name(name);
-            }
-        }
-        let keys: Vec<_> = lines.iter().map(|line| line.key.clone()).collect();
-        let loose = lines.iter().filter(|line| !line.is_identified());
-        let loose: BTreeSet<_> = loose.flat_map(|line| line.key.names()).cloned().collect();
-        let groups = group_cards(&keys);
-        // As cartas prontas que têm cada nome.
-        let mut owners = BTreeMap::<&String, BTreeSet<usize>>::new();
-        for ((key, &group), line) in keys.iter().zip(&groups).zip(&lines) {
-            if line.is_identified() {
-                for name in key.names().iter().chain(key.faces()) {
-                    owners.entry(name).or_default().insert(group);
-                }
-            }
-        }
-        for (line, group) in lines.into_iter().zip(groups) {
-            // A lista vem antes do deck: o grupo que ela não abriu fica de fora.
+        if let Some(cited) = all.get_mut(&place) {
+            cited.names.extend(names);
             if line.row.is_none() {
-                let cited = all.entry((place, group)).or_insert_with(|| Cited {
-                    asked: Vec::new(),
-                    old: Vec::new(),
-                    names: Vec::new(),
-                });
                 cited.asked.push(line);
-            } else if let Some(cited) = all.get_mut(&(place, group)) {
+            } else {
                 cited.old.push(line);
             }
         }
-        for cited in all
-            .range_mut((place, 0)..(place + 1, 0))
-            .map(|(_, cited)| cited)
-        {
-            cited.names = cited.shown_names(&loose);
-            // Perder o nome que é também de outra carta mexeria nela.
-            let is_shared = |name: &String| owners.get(name).is_some_and(|all| all.len() > 1);
-            cited.names.sort_by_key(|name| !is_shared(name));
-        }
     }
-    Ok(all.into_values().collect())
-}
-
-/// Os nomes impressos de cada carta, por `oracle_id`, em todas as impressões que o
-/// aparelho já viu. As impressões não saem do banco com a linha do deck, então o
-/// nome continua a achar a carta depois que a edição dele sai.
-fn printed_names(conn: &Connection) -> Outcome<BTreeMap<String, Vec<String>>> {
-    let mut statement = conn
-        .prepare_cached(
-            "SELECT DISTINCT oracle_id, printed_name FROM printings
-             WHERE printed_name IS NOT NULL ORDER BY oracle_id, printed_name",
-        )
-        .map_err(failed)?;
-    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)));
-    let mut names = BTreeMap::<String, Vec<String>>::new();
-    for row in rows.map_err(failed)? {
-        let (oracle, name) = row.map_err(failed)?;
-        names.entry(oracle).or_default().push(name);
-    }
-    Ok(names)
+    Ok(order.iter().filter_map(|place| all.remove(place)).collect())
 }
 
 const ZONES: [CardZone; 5] = [
@@ -510,27 +485,6 @@ impl<'a> Cited<'a> {
         }
     }
 
-    /// Os nomes, entre os de `loose`, que a carta só tem por ser o exibido numa
-    /// linha. Os das impressões guardadas não se perdem.
-    fn shown_names(&self, loose: &BTreeSet<String>) -> Vec<String> {
-        let known = || {
-            let all = self.asked.iter().chain(&self.old);
-            all.filter(|line| line.is_identified())
-        };
-        let mut names = BTreeSet::new();
-        for line in known() {
-            let shown = CardKey::new(&line.line.name, None, None, None);
-            names.extend(shown.names().iter().chain(shown.faces()).cloned());
-        }
-        for line in known() {
-            for name in line.stored.names().iter().chain(line.stored.faces()) {
-                names.remove(name);
-            }
-        }
-        names.retain(|name| loose.contains(name));
-        names.into_iter().collect()
-    }
-
     /// O nome de uma linha sem edição acha a carta por uma linha que o exibe. Se
     /// ela sai do deck, uma das que ficam passa a exibi-lo. Se nenhuma pode, a que
     /// sai fica com uma cópia, tirada de outra. Sem isso, a mesma lista daria
@@ -542,16 +496,12 @@ impl<'a> Cited<'a> {
                 .chain(&self.old)
                 .filter(|line| line.is_identified())
         };
-        let is_whole = |name: &String| all().any(|other| other.key.names().contains(name));
-        let has = |key: &CardKey, name: &String| {
-            key.names().contains(name) || !is_whole(name) && key.faces().contains(name)
-        };
-        let is_found = |lines: &[Next<'_>], names: &[&String]| {
+        let is_found = |lines: &[Next<'_>], names: &[&Shown]| {
             names.iter().all(|name| {
                 lines.iter().any(|Next { line, .. }| {
                     let mut same = all().filter(|other| other.line.printing_id == line.printing_id);
-                    same.next()
-                        .is_some_and(|other| has(&line.key(other.printing), name))
+                    let same = same.next();
+                    same.is_some_and(|other| name.is_in(&shown_key(&line.name, other.printing)))
                 })
             })
         };
@@ -564,7 +514,7 @@ impl<'a> Cited<'a> {
             let shown = all().map(|other| &other.line.name);
             let shown = shown
                 .into_iter()
-                .find(|shown| has(&CardKey::new(shown, None, None, None), name));
+                .find(|shown| name.is_in(&shown_key(shown, None)));
             let Some(shown) = shown else { continue };
             let renamed = (0..lines.len()).any(|at| {
                 if lines[at].line.printing_id.is_none() {
@@ -577,7 +527,11 @@ impl<'a> Cited<'a> {
                 }
                 is_kept
             });
-            if !renamed && !stay(lines, gone, |row| has(&row.key(), name)) {
+            if !renamed
+                && !stay(lines, gone, |row| {
+                    row.printing_id.is_some() && name.is_in(&shown_key(&row.name, None))
+                })
+            {
                 kept.pop();
             }
         }
@@ -858,7 +812,9 @@ impl Touched {
         printing: &Printing,
     ) -> Outcome<()> {
         check_printing(printing)?;
-        if save_printing(conn, printing).map_err(failed)? {
+        // A mesma impressão pode vir de novo na chamada, para outro deck.
+        let is_again = self.printings.iter().any(|(_, id)| *id == printing.id);
+        if save_printing(conn, printing).map_err(failed)? || is_again {
             self.printings.insert((deck.clone(), printing.id.clone()));
         }
         Ok(())

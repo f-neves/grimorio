@@ -413,7 +413,15 @@ export const cases = {
         list('1 Fire // Ice\n1 Fire/Ice\n1 Wear // Tear (DGM) 135', [null, null, ['DGM', '135']]),
         list('1 _____\n1 ??\n1 稲妻\n1\u3000Ilha\n1\u00a0Montanha\n１ Floresta', undefined, noQuantity(6)),
         list('1 Sol\rRing\n1 Sol\u2028Ring\n1 Opt\r', undefined, noQuantity(1, 2)),
-        list('1 Carta [Tag]\n1 Carta [Tag] [Outra]\n1 [Tag]\n1 Carta [Tag\n1 Carta *F\n1 Carta *FF*\n1 Carta *F* *E*', undefined, finishes(...Array(5).fill('nonfoil'), 'etched')),
+        list('1 Carta [Tag]\n1 Carta [Tag] [Outra]\n1 [Tag]\n1 Carta [Tag\n1 Carta *F\n1 Carta *FF*'),
+        list(
+          '1 Carta *F* *E*\n1 Sol Ring *f* (CMM) 396\n1 Sol Ring *F* (CMM) 396 *E*\n1 Opt *F* *Z*',
+          [null, ['CMM', '396'], ['CMM', '396'], null],
+          {
+            ...now('mais de uma marca, e marca antes da edição', [1, 'Carta'], [1, 'Sol Ring'], [1, 'Sol Ring'], [1, 'Opt']),
+            ...finishes('etched', 'foil', 'etched', 'foil'),
+          },
+        ),
         list(
           'Criaturas (10)\n1 Elfo\nInstantâneas\n1 Opt\nLands:\n1 Ilha',
           undefined,
