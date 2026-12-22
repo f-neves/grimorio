@@ -92,6 +92,14 @@ jobs:
             done
           done
           cp gen/android/app/build/outputs/mapping/*/mapping.txt saida/ || find gen/android/app/build/outputs/mapping
+          export MLKIT=bundled
+          for OPENCV in 4.14.0 4.14.0-min; do
+            export OPENCV
+            tauri android build --ci --apk --split-per-abi --target aarch64 x86_64 --features devtools
+            for abi in arm64 x86_64; do
+              install -D "gen/android/app/build/outputs/apk/$abi/release/app-$abi-release-unsigned.apk" "saida/comparar-$OPENCV-$abi.apk"
+            done
+          done
           ls -l saida | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

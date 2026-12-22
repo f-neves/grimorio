@@ -17,6 +17,10 @@ unsafe_code = "forbid"
 [build-dependencies]
 tauri-build = "=2.8.1"
 
+[features]
+# Só na montagem de comparação: deixa o computador ligado por cabo chamar o `bench`.
+devtools = ["tauri/devtools"]
+
 [dependencies]
 tauri = "=2.13.1"
 tauri-plugin-card-scanner = { path = "../plugin" }
