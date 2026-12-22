@@ -9,5 +9,7 @@ pub mod card_sort;
 pub mod collation;
 pub mod csv;
 pub mod deck_import;
+pub mod decks;
 pub mod format_rules;
+pub mod storage;
 pub mod text;

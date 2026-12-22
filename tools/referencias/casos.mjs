@@ -398,6 +398,11 @@ export const cases = {
           },
         ),
         list(
+          'Commander (0)\nCreatures (2)\n1 Elfo\nCompanion (0):\nLands (1)\n1 Ilha\nCommander (10)\nCreatures (1)\n1 Atraxa',
+          undefined,
+          now('zona com contagem zero já nasce fechada', [1, 'Elfo'], [1, 'Ilha'], [1, 'Atraxa', 'commander']),
+        ),
+        list(
           'Sideboard\nCriaturas (1)\n1 Elfo\nMaybeboard\nLands (1)\n1 Ilha\nCommander\n1 Atraxa\nAceleração (1)\n1 Cultivate',
           undefined,
           {
