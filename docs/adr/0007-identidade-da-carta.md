@@ -19,6 +19,7 @@ Hoje há três respostas: no deck, nome exibido e zona; na coleção, nome em in
 - Adicionar o que já existe soma na mesma linha. Diferença em qualquer campo da tabela cria outra linha.
 - Proxy nunca altera cópia real, nem o contrário. Não há mais opção de "proxy repetido".
 - Adicionar nunca tira a carta de outra zona. Mover é uma ação à parte.
+- Importar uma lista num deck muda só as cartas que ela cita, zona por zona. A quantidade da lista é o total da carta na zona: ficam primeiro as cópias reais, que passam para a edição da lista, depois as proxies que já existem, na edição delas, e só o que faltar entra como cópia real nova. Se a lista marca proxy numa carta, as linhas dela naquela zona ficam iguais às da lista.
 - O limite de cópias do formato soma todas as linhas da mesma carta nas zonas que contam.
 - Mudar edição, condição, proxy, zona ou local pode fazer a linha coincidir com outra: as duas se juntam, com as quantidades somadas, só se todos os campos da tabela coincidirem.
 
