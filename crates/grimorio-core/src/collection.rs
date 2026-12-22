@@ -121,6 +121,13 @@ pub struct Imported {
     pub written: CollectionWritten,
 }
 
+/// Parte das cópias de uma linha, para mudar de local.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SomeCopies {
+    pub card: CollectionCardId,
+    pub quantity: u32,
+}
+
 /// Mudança numa linha. `None` mantém o que ela tem.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CollectionEdit {
@@ -194,13 +201,6 @@ pub struct InDeck {
     pub quantity: u64,
 }
 
-impl InDeck {
-    /// Ocupa cópias: o deck é físico, e a carta não está no maybeboard.
-    pub fn is_use(&self) -> bool {
-        !self.is_virtual && self.zone != CardZone::Maybe
-    }
-}
-
 /// Cópias de uma carta num local.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InLocation {
@@ -229,31 +229,40 @@ impl CardUse {
         real.map(|copies| copies.quantity).sum()
     }
 
-    /// Cópias reais que os decks usam.
+    /// Cópias reais que os decks físicos usam. O maybeboard não conta.
     pub fn used(&self) -> u64 {
-        self.in_decks(false)
+        self.in_decks(|copies| !copies.proxy && !copies.is_virtual)
     }
 
-    /// Proxies que os decks usam.
+    /// Cópias que os decks virtuais pedem. Pedir não reserva: elas ficam livres para
+    /// os decks físicos.
+    pub fn requested(&self) -> u64 {
+        self.in_decks(|copies| !copies.proxy && copies.is_virtual)
+    }
+
+    /// Proxies em qualquer deck.
     pub fn proxies(&self) -> u64 {
-        self.in_decks(true)
+        self.in_decks(|copies| copies.proxy)
     }
 
-    fn in_decks(&self, proxy: bool) -> u64 {
-        let used = self.decks.iter().filter(|copies| copies.is_use());
-        used.filter(|copies| copies.proxy == proxy)
+    fn in_decks(&self, wanted: impl Fn(&InDeck) -> bool) -> u64 {
+        let counted = self.decks.iter().filter(|c| c.zone != CardZone::Maybe);
+        counted
+            .filter(|copies| wanted(copies))
             .map(|copies| copies.quantity)
             .sum()
     }
 
-    /// Cópias reais que o usuário tem: as da coleção e as que estão nos decks.
+    /// Cópias reais que o usuário tem: as da coleção e as que estão nos decks
+    /// físicos.
     pub fn owned(&self) -> u64 {
         self.in_collection() + self.shared.map_or_else(|| self.used(), u64::from)
     }
 
-    /// Cópias que faltam: as proxies dos decks e o que eles usam além do que existe.
+    /// Cópias que faltam: as proxies dos decks e o que os decks usam ou pedem além
+    /// do que existe.
     pub fn missing(&self) -> u64 {
-        self.proxies() + self.used().saturating_sub(self.owned())
+        self.proxies() + (self.used() + self.requested()).saturating_sub(self.owned())
     }
 }
 
@@ -296,11 +305,18 @@ pub trait CollectionStore {
     fn set_quantity(&self, card: CollectionCardId, quantity: u32) -> Reply<CollectionWritten>;
     fn remove_cards(&self, cards: Vec<CollectionCardId>) -> Reply<CollectionWritten>;
     fn clear(&self, place: Place) -> Reply<CollectionWritten>;
-    /// Como as três seguintes, vale para a linha inteira. As que ficarem idênticas
-    /// se juntam, e só elas.
+    /// Move linhas inteiras. Como nas quatro seguintes, as que ficarem idênticas se
+    /// juntam, e só elas.
     fn move_cards(
         &self,
         cards: Vec<CollectionCardId>,
+        location: Option<LocationId>,
+    ) -> Reply<CollectionWritten>;
+    /// Move só estas cópias. O resto da linha fica onde está. Mais cópias do que a
+    /// linha tem é `StoreError::Invalid`.
+    fn move_copies(
+        &self,
+        copies: Vec<SomeCopies>,
         location: Option<LocationId>,
     ) -> Reply<CollectionWritten>;
     fn set_proxy(&self, cards: Vec<CollectionCardId>, proxy: bool) -> Reply<CollectionWritten>;
@@ -317,8 +333,8 @@ pub trait CollectionStore {
     fn find_cards(&self, cards: Vec<CardRef>) -> Reply<Vec<CardUse>>;
     /// Uma para cada linha do deck.
     fn deck_copies(&self, deck: DeckId) -> Reply<Vec<DeckCardCopies>>;
-    /// Todas as cartas dos decks, menos terreno básico. Carta que só está em deck
-    /// virtual ou maybeboard aparece, com uso zero.
+    /// Todas as cartas dos decks, menos terreno básico. Carta que só está em
+    /// maybeboard aparece, com uso zero.
     fn usage(&self) -> Reply<Vec<CardUse>>;
     /// Marca a carta como usada em múltiplos decks, com a quantidade real. `None`
     /// desmarca.

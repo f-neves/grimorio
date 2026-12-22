@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use common::{File, arm, battery, card, dump, now_ms, pending, printing, say};
 use grimorio_core::collection::{
     CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit, CollectionWritten,
-    ImportId, ImportedLine, LocationId, NewCollectionCard, Place, Totals, Withdrawal,
+    ImportId, ImportedLine, LocationId, NewCollectionCard, Place, SomeCopies, Totals, Withdrawal,
     WithdrawnLine,
 };
 use grimorio_core::csv::{CardCondition, CardFinish};
@@ -28,6 +28,7 @@ battery! {
     line_identity
     an_edition_keeps_the_place
     moving_keeps_proxies_apart
+    moving_some_copies
     conditions_do_not_mix
     a_proxy_keeps_the_real_copies
     editing_lines
@@ -236,6 +237,73 @@ fn moving_keeps_proxies_apart(file: &File) {
     let sql = "SELECT merged_into, quantity FROM collection WHERE deleted_at IS NOT NULL";
     let gone: (String, u32) = conn.query_row(sql, [], read).unwrap();
     assert_eq!(gone, (ids[0].0.clone(), 2));
+}
+
+/// O "retirar de" do scanner: antes, desfazer perdia a cópia.
+fn moving_some_copies(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let ids = add(&mut store, &[times(3, worn(opt())), at(&case, opt())]);
+    store.set_for_trade(&ids[..1], true).unwrap();
+    let conn = store.into_connection();
+    conn.execute_batch("UPDATE collection SET tags = '[\"ramp\"]' WHERE condition = 'HP'")
+        .unwrap();
+    let mut store = Store::new(conn).unwrap();
+    let some = |card: &CollectionCardId, quantity| SomeCopies {
+        card: card.clone(),
+        quantity,
+    };
+    let moved = store.move_collection_copies(&[some(&ids[0], 1)], Some(&case));
+    let moved = moved.unwrap();
+    assert_eq!((moved.changed.len(), moved.removed.len()), (2, 0));
+    assert_eq!(moved.shelves.all.copies, 4);
+    // A parte leva a condição e a marca, e não se junta à NM.
+    let apart = [
+        "2 Opt-a HP troca",
+        "1 Opt-a NM Caixa",
+        "1 Opt-a HP troca Caixa",
+    ];
+    assert_eq!(lines(&store), apart);
+    let part = moved.changed[1].id.clone();
+
+    // A segunda soma na primeira, e para o mesmo local nada muda.
+    store
+        .move_collection_copies(&[some(&ids[0], 1)], Some(&case))
+        .unwrap();
+    assert_eq!(lines(&store)[2], "2 Opt-a HP troca Caixa");
+    let still = store.move_collection_copies(&[some(&part, 1)], Some(&case));
+    assert_eq!(still.unwrap().changed, []);
+
+    // Desfazer devolve as cópias à linha de onde saíram.
+    let back = store
+        .move_collection_copies(&[some(&part, 2)], None)
+        .unwrap();
+    assert_eq!(back.removed, [part]);
+    assert_eq!(back.changed[0].id, ids[0]);
+    assert_eq!(lines(&store), ["3 Opt-a HP troca", "1 Opt-a NM Caixa"]);
+
+    let twice = [some(&ids[0], 1), some(&ids[0], 1)];
+    let bad = [&twice[..], &[some(&ids[0], 0)], &[some(&ids[0], 4)]];
+    for copies in bad {
+        let error = store.move_collection_copies(copies, Some(&case));
+        assert!(matches!(error.unwrap_err(), StoreError::Invalid(_)));
+    }
+    let nobody = [
+        some(&ids[0], 1),
+        some(&CollectionCardId("nenhum".into()), 1),
+    ];
+    let lost = store.move_collection_copies(&nobody, Some(&case));
+    assert_eq!(lost, Err(StoreError::NotFound));
+    assert_eq!(lines(&store)[0], "3 Opt-a HP troca");
+
+    // As etiquetas vão com a parte.
+    store
+        .move_collection_copies(&[some(&ids[0], 1)], Some(&case))
+        .unwrap();
+    let conn = store.into_connection();
+    let sql = "SELECT COUNT(*) FROM collection WHERE deleted_at IS NULL AND tags = '[\"ramp\"]'";
+    let tagged: u32 = conn.query_row(sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(tagged, 2);
 }
 
 /// Antes, 1 NM mais 1 HP viravam 2 NM.
@@ -777,10 +845,17 @@ fn use_against_ownership(file: &File) {
     let names: Vec<_> = usage.iter().map(|found| &*found.card.name).collect();
     // Sem básicos, e sem a carta que nenhum deck tem.
     assert_eq!(names, ["Karn", "Opt", "Solta"]);
-    // 5 na coleção e 2 no deck; falta a que é proxy.
+    // 5 na coleção e 2 no deck, que cobrem as 2 do virtual; falta a que é proxy.
     assert_eq!(counts(&usage[1]), (7, 2, 1, 1));
-    assert_eq!(counts(&usage[0]), (0, 0, 0, 0));
-    assert!(usage[0].decks[0].is_virtual);
+    // O virtual pede a carta que não existe.
+    assert_eq!(counts(&usage[0]), (0, 0, 0, 1));
+    assert_eq!(usage[0].requested(), 1);
+    // Pedir não reserva: com 6 pedidas e 5 livres, falta mais uma, e o deck físico
+    // continua com as dele.
+    let more = copies(4, CardZone::Side, false, card(printing("Opt", "b")));
+    store.add_card(&ghost, &more).unwrap();
+    let usage = store.card_usage().unwrap();
+    assert_eq!(counts(&usage[1]), (7, 2, 1, 2));
 }
 
 fn shared_between_decks(file: &File) {
@@ -1010,6 +1085,63 @@ fn check_withdrawn(
     assert_eq!(out + line.missing, 2);
 }
 
+fn move_some(
+    store: &mut Store,
+    dice: &mut Dice,
+    model: &mut Model,
+    some: &[CollectionCard],
+    locations: &[Option<LocationId>],
+) -> CollectionWritten {
+    let to = dice.pick(locations);
+    let some: Vec<_> = some
+        .iter()
+        .map(|card| (card, 1 + u32::try_from(dice.roll(3)).unwrap()))
+        .map(|(card, wanted)| (card, wanted.min(card.quantity)))
+        .collect();
+    for (card, quantity) in &some {
+        let line = model.get_mut(&key(card)).unwrap();
+        let trade = line.1;
+        line.0 -= u64::from(*quantity);
+        model.retain(|_, line| line.0 > 0);
+        let mut key = key(card);
+        key.4.clone_from(&to);
+        put(model, key, (u64::from(*quantity), trade));
+    }
+    let copies = some.iter().map(|(card, quantity)| SomeCopies {
+        card: card.id.clone(),
+        quantity: *quantity,
+    });
+    let copies: Vec<_> = copies.collect();
+    store.move_collection_copies(&copies, to.as_ref()).unwrap()
+}
+
+fn edit_some(
+    store: &mut Store,
+    dice: &mut Dice,
+    model: &mut Model,
+    some: &[CollectionCard],
+) -> CollectionWritten {
+    let condition = dice.pick(&[CardCondition::NearMint, CardCondition::Damaged]);
+    let finish = dice.pick(&[CardFinish::Nonfoil, CardFinish::Foil]);
+    change_lines(model, some, |key, _| {
+        (key.1, key.2) = (finish.code(), condition.code());
+        key.0 = key
+            .0
+            .replace("nome:opt", "Opt-a")
+            .replace("nome:negate", "Negate-a");
+    });
+    let edits: Vec<_> = some
+        .iter()
+        .map(|card| CollectionEdit {
+            printing: (card.printing_id.is_none()).then(|| printing(&card.name, "a")),
+            finish: Some(finish),
+            condition: Some(condition),
+            ..edit(&card.id)
+        })
+        .collect();
+    store.edit_collection(&edits).unwrap()
+}
+
 fn random_run(store: &mut Store, seed: u64) {
     let mut dice = Dice(seed * 0x9E37_79B9);
     let mut locations = vec![None, Some(place(store, "Um")), Some(place(store, "Dois"))];
@@ -1025,7 +1157,7 @@ fn random_run(store: &mut Store, seed: u64) {
             cards.iter().map(|card| u64::from(card.quantity)).sum()
         };
         let mut keeps_total = true;
-        let written = match dice.roll(9) {
+        let written = match dice.roll(10) {
             0 | 1 => {
                 keeps_total = false;
                 let list: Vec<_> = (0..3).map(|_| dice.card(&locations)).collect();
@@ -1051,32 +1183,13 @@ fn random_run(store: &mut Store, seed: u64) {
                 change(&mut model, &|_, line| line.1 = trade);
                 store.set_for_trade(&ids, trade).unwrap()
             }
-            5 => {
-                let condition = dice.pick(&[CardCondition::NearMint, CardCondition::Damaged]);
-                let finish = dice.pick(&[CardFinish::Nonfoil, CardFinish::Foil]);
-                change(&mut model, &|key, _| {
-                    (key.1, key.2) = (finish.code(), condition.code());
-                    key.0 = key
-                        .0
-                        .replace("nome:opt", "Opt-a")
-                        .replace("nome:negate", "Negate-a");
-                });
-                let edits: Vec<_> = some
-                    .iter()
-                    .map(|card| CollectionEdit {
-                        printing: (card.printing_id.is_none()).then(|| printing(&card.name, "a")),
-                        finish: Some(finish),
-                        condition: Some(condition),
-                        ..edit(&card.id)
-                    })
-                    .collect();
-                store.edit_collection(&edits).unwrap()
-            }
+            5 => edit_some(store, &mut dice, &mut model, &some),
             6 => {
                 keeps_total = false;
                 change(&mut model, &|_, line| line.0 = 0);
                 store.remove_from_collection(&ids).unwrap()
             }
+            8 => move_some(store, &mut dice, &mut model, &some, &locations),
             7 if locations.len() > 1 && dice.roll(6) == 0 => {
                 let location = locations.pop().unwrap();
                 for (mut key, line) in std::mem::take(&mut model) {
@@ -1143,7 +1256,7 @@ fn location(store: &Store, at: usize) -> LocationId {
 }
 
 /// Todas as gravações, uma depois da outra, com o mínimo de passos de cada uma.
-const WRITES: [(&str, u32, Step); 15] = [
+const WRITES: [(&str, u32, Step); 17] = [
     ("criar local", 1, |store| {
         store.create_location("Um").map(drop)
     }),
@@ -1176,6 +1289,21 @@ const WRITES: [(&str, u32, Step); 15] = [
         let place = location(store, 1);
         store
             .move_collection(&first(store, 3), Some(&place))
+            .map(drop)
+    }),
+    ("mudar quantidade", 1, |store| {
+        let card = store.collection_cards(&Place::Unplaced)?.remove(0);
+        store.set_collection_quantity(&card.id, 5).map(drop)
+    }),
+    ("mover parte", 3, |store| {
+        let card = store.collection_cards(&Place::Unplaced)?.remove(0);
+        let some = SomeCopies {
+            card: card.id,
+            quantity: 2,
+        };
+        let place = location(store, 0);
+        store
+            .move_collection_copies(&[some], Some(&place))
             .map(drop)
     }),
     ("proxy", 4, |store| {

@@ -7,8 +7,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use grimorio_core::collection::{
     CollectionCard, CollectionCardId, CollectionEdit, CollectionWritten, ImportId, Imported,
-    ImportedLine, Location, LocationId, NewCollectionCard, Place, Shelves, Taken, Totals,
-    Withdrawal, Withdrawn, WithdrawnLine,
+    ImportedLine, Location, LocationId, NewCollectionCard, Place, Shelves, SomeCopies, Taken,
+    Totals, Withdrawal, Withdrawn, WithdrawnLine,
 };
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::decks::Printing;
@@ -226,6 +226,42 @@ impl Store {
             let mut touched = Touched::default();
             let cards = read_each(tx, cards)?;
             touched.rewrite(tx, cards, |line| line.location = to.cloned())?;
+            touched.finish(tx)
+        })
+    }
+
+    pub fn move_collection_copies(
+        &mut self,
+        copies: &[SomeCopies],
+        to: Option<&LocationId>,
+    ) -> Outcome<CollectionWritten> {
+        let ids: BTreeSet<_> = copies.iter().map(|some| &some.card).collect();
+        if ids.len() < copies.len() {
+            return Err(StoreError::Invalid("a mesma linha duas vezes".into()));
+        }
+        self.write(|tx| {
+            to.map_or(Ok(()), |to| check_location(tx, to))?;
+            let mut touched = Touched::default();
+            let mut whole = Vec::new();
+            for some in copies {
+                let card = read_card(tx, &some.card)?;
+                if some.quantity == 0 || some.quantity > card.quantity {
+                    let reason = "a linha não tem essa quantidade de cópias";
+                    return Err(StoreError::Invalid(reason.into()));
+                }
+                if some.quantity == card.quantity {
+                    whole.push(card);
+                } else if card.location.as_ref() != to {
+                    touched.set_quantity(tx, &card.id, card.quantity - some.quantity)?;
+                    let line = Line {
+                        location: to.cloned(),
+                        quantity: some.quantity,
+                        ..Line::of(&card)
+                    };
+                    touched.split(tx, &card.id, &line)?;
+                }
+            }
+            touched.rewrite(tx, whole, |line| line.location = to.cloned())?;
             touched.finish(tx)
         })
     }
@@ -511,14 +547,8 @@ impl Touched {
         }
         for (card, line) in edits {
             if let Some(twin) = find_line(conn, &line)? {
-                add_quantity(conn, TABLE, &twin.0, line.quantity)?;
-                merge_tags(conn, TABLE, &card.id.0, &twin.0)?;
+                join(conn, &card.id, &line, &twin)?;
                 point_to(conn, TABLE, &card.id.0, &twin.0)?;
-                if line.for_trade {
-                    conn.prepare_cached("UPDATE collection SET for_trade = 1 WHERE id = ?1")
-                        .and_then(|mut update| update.execute([&twin.0]))
-                        .map_err(failed)?;
-                }
                 self.changed(twin);
                 self.removed.push(card.id);
             } else {
@@ -526,6 +556,25 @@ impl Touched {
                 self.changed(card.id);
             }
         }
+        Ok(())
+    }
+
+    /// Põe em `line` cópias que saíram de `from`, com as marcas e etiquetas de lá.
+    fn split(&mut self, conn: &Connection, from: &CollectionCardId, line: &Line) -> Outcome<()> {
+        let id = if let Some(twin) = find_line(conn, line)? {
+            join(conn, from, line, &twin)?;
+            twin
+        } else {
+            let id = put(conn, line)?;
+            conn.prepare_cached(
+                "UPDATE collection SET tags = (SELECT tags FROM collection WHERE id = ?2)
+                 WHERE id = ?1",
+            )
+            .and_then(|mut update| update.execute([&id.0, &from.0]))
+            .map_err(failed)?;
+            id
+        };
+        self.changed(id);
         Ok(())
     }
 
@@ -545,6 +594,24 @@ impl Touched {
             removed: self.removed,
         })
     }
+}
+
+/// Soma em `twin` as cópias de `line`, que vêm de `from`, com as etiquetas e a
+/// marca de troca.
+fn join(
+    conn: &Connection,
+    from: &CollectionCardId,
+    line: &Line,
+    twin: &CollectionCardId,
+) -> Outcome<()> {
+    add_quantity(conn, TABLE, &twin.0, line.quantity)?;
+    merge_tags(conn, TABLE, &from.0, &twin.0)?;
+    if line.for_trade {
+        conn.prepare_cached("UPDATE collection SET for_trade = 1 WHERE id = ?1")
+            .and_then(|mut update| update.execute([&twin.0]))
+            .map_err(failed)?;
+    }
+    Ok(())
 }
 
 /// Põe a linha como `line`, viva.
