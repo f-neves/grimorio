@@ -45,23 +45,29 @@ class MainActivity : TauriActivity() {
   }
 
   /**
-   * Janela aberta e rota funda são entradas do histórico da página. Na tela inicial sem
-   * janela, sai do aplicativo, mesmo com histórico atrás.
+   * Janela aberta e rota funda são entradas do histórico da página. As abas não são: das
+   * outras duas, o Voltar passa por Decks, e em Decks sai do aplicativo.
    *
    * Quem volta é a página: o `goBack` do WebView pula entrada criada sem toque na tela,
    * como a de uma janela que abre depois de uma espera.
    */
   private fun goBack(webView: WebView) {
-    if (webView.copyBackForwardList().currentIndex <= 0) {
-      moveTaskToBack(true)
-      return
+    val hasPrevious = webView.copyBackForwardList().currentIndex > 0
+    webView.evaluateJavascript("($STEP_BACK)($hasPrevious)") { left ->
+      if (left == "true") moveTaskToBack(true)
     }
-    webView.evaluateJavascript(STEP_BACK) { left -> if (left == "true") moveTaskToBack(true) }
   }
 
   private companion object {
-    /** Volta uma entrada, ou responde `true` se já está na tela inicial. */
-    const val STEP_BACK =
-      "(location.pathname === '/' && !document.querySelector('dialog[open]')) || void history.back()"
+    /** Volta um passo, ou responde `true` se não há para onde voltar. */
+    const val STEP_BACK = """(hasPrevious) => {
+      if (!document.querySelector('dialog[open]')) {
+        if (location.pathname === '/') return true;
+        const decks = document.querySelector('.tabs a[href="/"]');
+        if (decks) return void decks.click();
+      }
+      if (!hasPrevious) return true;
+      history.back();
+    }"""
   }
 }
