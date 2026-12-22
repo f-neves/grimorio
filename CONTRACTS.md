@@ -90,7 +90,7 @@ Aplicativo Android, pacote `com.neves.grimorio.dev`, montado só pelo CI. O crat
 
 O que a casca garante às telas:
 
-- **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. As abas trocam a entrada do histórico em vez de criar outra, então em `/colecao` e `/menus` abertas pelas abas o Voltar também sai. Janela que não seja `<dialog>` não é vista.
+- **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. As abas trocam a entrada do histórico em vez de criar outra, então em `/colecao` e `/menus` abertas pelas abas o Voltar também sai. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
 - **Barras e teclado:** o WebView termina antes deles, então os `safe-area-inset` valem zero.
 - **Giro e segundo plano:** a página não recarrega. Se o Android encerrar o processo, o aplicativo reabre em `/`.
 - **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
