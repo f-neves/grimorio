@@ -7,11 +7,28 @@
     reason = "o arquivo só roda em teste, e as funções de apoio falham com pânico"
 )]
 
-use std::io::Write;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 const TERM: &str = concat!("cha", "tgpt");
+
+/// Um programa sem as variáveis `GIT_*` de quem chamou. Num gancho ou num
+/// `rebase --exec`, o git exporta `GIT_DIR`, e o teste gravaria no repositório
+/// de verdade.
+fn isolated(program: &str) -> Command {
+    let mut command = Command::new(program);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().to_uppercase().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+}
 
 /// Repositório temporário, apagado no fim do teste.
 struct Repo {
@@ -34,6 +51,9 @@ impl Repo {
         std::fs::create_dir_all(&root).unwrap();
         let repo = Self { base, root };
         repo.git(&["init", "-q", "-b", "main"]);
+        // Sem a manutenção que o git deixa rodando depois do commit: ela mexe na
+        // pasta .git enquanto o teste a compara.
+        repo.git(&["config", "maintenance.auto", "false"]);
         repo.git(&["config", "user.name", "Fulana"]);
         repo.git(&["config", "user.email", "fulana@exemplo.com"]);
         repo.write("leia.md", b"Texto limpo.\n");
@@ -42,7 +62,7 @@ impl Repo {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new("git");
+        let mut command = isolated("git");
         command
             .current_dir(&self.root)
             // Sem a configuração da máquina, e sem subir para o repositório de fora.
@@ -104,7 +124,7 @@ impl Repo {
 }
 
 fn scan_at(root: &Path) -> (bool, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
+    let out = isolated(env!("CARGO_BIN_EXE_xtask"))
         .arg("scan")
         .current_dir(root)
         .output()
@@ -245,4 +265,106 @@ fn shallow_clone_is_refused() {
     let (ok, output) = scan_at(&shallow);
     assert!(!ok, "{output}");
     assert!(output.contains("clone raso"), "{output}");
+}
+
+/// Todos os arquivos de uma pasta, com o conteúdo.
+fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(snapshot(&path));
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            files.insert(path, bytes);
+        }
+    }
+    files
+}
+
+#[test]
+fn inherited_git_variables_do_not_reach_the_tests() {
+    let outside = Repo::new("de-fora");
+    // Diferente do que os testes gravam: um vazamento muda o arquivo.
+    outside.git(&["config", "user.name", "Outra"]);
+    let git_dir = outside.root.join(".git");
+    let before = snapshot(&outside.root);
+    // Um teste que grava, clona e varre, chamado como um gancho chamaria.
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "shallow_clone_is_refused"])
+        .env("GIT_DIR", &git_dir)
+        .env("GIT_WORK_TREE", &outside.root)
+        .env("GIT_INDEX_FILE", git_dir.join("index"))
+        .output()
+        .unwrap();
+    let after = snapshot(&outside.root);
+    let changed: Vec<&PathBuf> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|path| before.get(*path) != after.get(*path))
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "o repositório de fora mudou: {changed:?}"
+    );
+    let output = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{output}");
+    assert!(output.contains("1 passed"), "{output}");
+}
+
+#[test]
+fn missing_object_is_an_error() {
+    let repo = Repo::new("ausente");
+    let entry = format!("100644,{},perdido.md", "12".repeat(20));
+    repo.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    repo.assert_caught(&["não foi lido"]);
+}
+
+#[test]
+fn submodule_is_an_error() {
+    let repo = Repo::new("submodulo");
+    let entry = format!("160000,{},modulo", "12".repeat(20));
+    repo.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    repo.assert_caught(&["modulo: a varredura não lê submódulo"]);
+}
+
+/// Pedidos e respostas passam, cada um, do que cabe no canal com o git (64 KiB
+/// no Linux): escrever tudo antes de ler travaria os dois lados.
+#[test]
+fn many_objects_do_not_block_the_reading() {
+    let repo = Repo::new("muitos");
+    let mut stream = String::from(
+        "commit refs/heads/main\ncommitter Fulana <fulana@exemplo.com> 0 +0000\ndata 6\nMuitos\nfrom refs/heads/main^0\n",
+    );
+    for i in 0..6000 {
+        let text = format!("Texto {i} de {TERM}\n");
+        write!(
+            stream,
+            "M 100644 inline {i}.md\ndata {}\n{text}\n",
+            text.len()
+        )
+        .unwrap();
+    }
+    repo.git_with_input(&["fast-import", "--quiet"], stream.as_bytes());
+
+    // Saída em arquivo e processo encerrado no prazo: a trava vira falha.
+    let path = repo.base.join("saida.txt");
+    let mut child = isolated(env!("CARGO_BIN_EXE_xtask"))
+        .arg("scan")
+        .current_dir(&repo.root)
+        .stdout(Stdio::null())
+        .stderr(File::create(&path).unwrap())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(30) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("a varredura travou");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = std::fs::read_to_string(&path).unwrap();
+    assert!(output.contains("6000 achado(s)"), "{output}");
 }
