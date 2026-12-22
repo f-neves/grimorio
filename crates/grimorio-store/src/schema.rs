@@ -9,9 +9,16 @@ use crate::{Outcome, failed};
 /// `user_version` que ela deixa. Migração publicada não muda mais.
 const MIGRATIONS: [&str; 1] = [include_str!("migrations/0001.sql")];
 
+/// Memória para as páginas lidas do arquivo, em KiB. Com os 2 MiB do padrão, contar
+/// uma coleção de 20 mil linhas relê o arquivo inteiro a cada gravação.
+const CACHE: i64 = 16 * 1024;
+
 /// Aplica as migrações que faltam e liga as chaves estrangeiras, cujo padrão
 /// difere entre os dois lados.
 pub(crate) fn prepare(conn: &mut Connection) -> Outcome<()> {
+    // Negativo é o jeito do SQLite de dizer KiB, e não páginas.
+    conn.pragma_update(None, "cache_size", -CACHE)
+        .map_err(failed)?;
     migrate_to(conn, &MIGRATIONS)
 }
 

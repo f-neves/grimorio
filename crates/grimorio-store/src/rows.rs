@@ -1,7 +1,8 @@
 //! Passagem entre as linhas do banco e os tipos do `grimorio-core`.
 
 use grimorio_core::card_meta::{Color, card_colors};
-use grimorio_core::csv::CardFinish;
+use grimorio_core::collection::{CollectionCard, CollectionCardId, LocationId};
+use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{CardKey, DeckCard, DeckCardId, DeckId, Printing};
 use rusqlite::types::Type;
@@ -15,6 +16,15 @@ pub(crate) const DECK_CARD: &str = "
            p.printed_name, p.type_line, p.oracle_text, p.mana_cost,
            p.mana_value, p.colors, p.color_identity, p.layout, p.has_back
     FROM deck_cards c LEFT JOIN printings p ON p.id = c.printing_id";
+
+/// Colunas lidas por [`collection_card`], na ordem dela.
+pub(crate) const COLLECTION_CARD: &str = "
+    SELECT c.id, c.location_id, c.name, c.quantity, c.finish, c.condition, c.proxy,
+           c.for_trade, c.oracle_id, c.printing_id, c.added_at,
+           p.id, p.oracle_id, p.set_code, p.collector_number, p.lang, p.name,
+           p.printed_name, p.type_line, p.oracle_text, p.mana_cost,
+           p.mana_value, p.colors, p.color_identity, p.layout, p.has_back
+    FROM collection c LEFT JOIN printings p ON p.id = c.printing_id";
 
 pub(crate) fn deck_card(row: &Row<'_>) -> Result<DeckCard> {
     Ok(DeckCard {
@@ -30,6 +40,26 @@ pub(crate) fn deck_card(row: &Row<'_>) -> Result<DeckCard> {
         added_at: row.get(9)?,
         printing: match row.get(10)? {
             Some(id) => Some(printing(row, id, 10)?),
+            None => None,
+        },
+    })
+}
+
+pub(crate) fn collection_card(row: &Row<'_>) -> Result<CollectionCard> {
+    Ok(CollectionCard {
+        id: CollectionCardId(row.get(0)?),
+        location: row.get::<_, Option<String>>(1)?.map(LocationId),
+        name: row.get(2)?,
+        quantity: row.get(3)?,
+        finish: code(row, 4, CardFinish::from_code)?,
+        condition: code(row, 5, CardCondition::from_code)?,
+        proxy: row.get(6)?,
+        for_trade: row.get(7)?,
+        oracle_id: row.get(8)?,
+        printing_id: row.get(9)?,
+        added_at: row.get(10)?,
+        printing: match row.get(11)? {
+            Some(id) => Some(printing(row, id, 11)?),
             None => None,
         },
     })
@@ -62,7 +92,7 @@ fn colors(row: &Row<'_>, column: usize) -> Result<Vec<Color>> {
 }
 
 /// Código desconhecido é erro: trocar por um padrão perderia o dado.
-fn code<T>(row: &Row<'_>, column: usize, parse: fn(&str) -> Option<T>) -> Result<T> {
+pub(crate) fn code<T>(row: &Row<'_>, column: usize, parse: fn(&str) -> Option<T>) -> Result<T> {
     let text: String = row.get(column)?;
     parse(&text).ok_or_else(|| {
         let reason = format!("código desconhecido: {text}");

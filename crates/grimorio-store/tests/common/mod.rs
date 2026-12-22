@@ -1,6 +1,7 @@
 //! O que muda entre o aparelho e o navegador, e as cartas inventadas da bateria.
 
-use grimorio_core::card_meta::Color;
+use std::fmt::Write;
+
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{NewDeckCard, Printing};
@@ -130,16 +131,6 @@ pub(crate) fn printing(name: &str, edition: &str) -> Printing {
     }
 }
 
-pub(crate) fn creature(name: &str, value: f64, colors: &[Color], identity: &[Color]) -> Printing {
-    Printing {
-        type_line: "Legendary Creature".to_owned(),
-        mana_value: value,
-        colors: colors.to_vec(),
-        color_identity: identity.to_vec(),
-        ..printing(name, "one")
-    }
-}
-
 /// Uma cópia comum no deck principal.
 pub(crate) fn card(printing: Printing) -> NewDeckCard {
     NewDeckCard {
@@ -159,4 +150,56 @@ pub(crate) fn pending(name: &str) -> NewDeckCard {
         proxy: false,
         printing: None,
     }
+}
+
+const TABLES: [&str; 8] = [
+    "decks",
+    "deck_cards",
+    "printings",
+    "printing_names",
+    "locations",
+    "collection",
+    "shared_cards",
+    "imports",
+];
+
+/// Todo o conteúdo do banco, em texto.
+pub(crate) fn dump(conn: &Connection) -> String {
+    let mut text = String::new();
+    for table in TABLES {
+        let sql = format!("SELECT * FROM {table} ORDER BY 1, 2, 3");
+        let mut select = conn.prepare(&sql).unwrap();
+        let columns = select.column_count();
+        let mut rows = select.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            for column in 0..columns {
+                write!(text, "{:?} ", row.get_ref(column).unwrap()).unwrap();
+            }
+            text.push('\n');
+        }
+    }
+    text
+}
+
+/// Faz falhar a gravação de número `at` das próximas.
+pub(crate) fn arm(conn: &Connection, at: u32) {
+    let mut sql = "DROP TABLE IF EXISTS temp.fault;
+                   CREATE TEMP TABLE fault (left_count INTEGER);"
+        .to_owned();
+    for table in TABLES {
+        for action in ["INSERT", "UPDATE"] {
+            write!(
+                sql,
+                "DROP TRIGGER IF EXISTS temp.fault_{table}_{action};
+                 CREATE TEMP TRIGGER fault_{table}_{action} BEFORE {action} ON main.{table}
+                 BEGIN
+                   UPDATE fault SET left_count = left_count - 1;
+                   SELECT RAISE(ABORT, 'falha provocada') FROM fault WHERE left_count = 0;
+                 END;"
+            )
+            .unwrap();
+        }
+    }
+    write!(sql, "INSERT INTO fault VALUES ({at});").unwrap();
+    conn.execute_batch(&sql).unwrap();
 }

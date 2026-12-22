@@ -13,19 +13,15 @@ use grimorio_core::decks::{
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde_json::Value;
 
+use crate::lines::{
+    NOW, UUID, add_quantity, check_printing, filled, merge_tags, point_to, remove, reorder, unique,
+};
 use crate::names::{Cards, Named, Shown, shown_key};
 use crate::rows::{DECK_CARD, deck_card, save_printing};
 use crate::{Outcome, Store, failed};
 
-/// Agora, em milissegundos desde 1970.
-const NOW: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
-
-/// Um uuid versão 4.
-const UUID: &str = "(SELECT lower(substr(h, 1, 8) || '-' || substr(h, 9, 4) || '-4' ||
-    substr(h, 14, 3) || '-' || substr('89AB', 1 + (random() & 3), 1) || substr(h, 18, 3) ||
-    '-' || substr(h, 21)) FROM (SELECT hex(randomblob(16)) AS h))";
+const TABLE: &str = "deck_cards";
 
 impl Store {
     pub fn list_decks(&self) -> Outcome<Vec<DeckSummary>> {
@@ -90,33 +86,8 @@ impl Store {
 
     pub fn reorder_decks(&mut self, decks: &[DeckId]) -> Outcome<()> {
         self.write(|tx| {
-            let mut rest: Vec<(DeckId, i64)> = {
-                let mut statement = tx
-                    .prepare_cached(
-                        "SELECT id, sort_order FROM decks WHERE deleted_at IS NULL
-                         ORDER BY sort_order, created_at DESC, id",
-                    )
-                    .map_err(failed)?;
-                let rows = statement.query_map([], |row| Ok((DeckId(row.get(0)?), row.get(1)?)));
-                rows.map_err(failed)?
-                    .collect::<Result<_, _>>()
-                    .map_err(failed)?
-            };
-            let mut ordered = Vec::with_capacity(rest.len());
-            for deck in unique(decks) {
-                let at = rest.iter().position(|(id, _)| id == deck);
-                ordered.push(rest.remove(at.ok_or(StoreError::NotFound)?));
-            }
-            ordered.append(&mut rest);
-            for (position, (id, current)) in (0..).zip(ordered) {
-                // Só o que mudou de lugar vira gravação, e depois subida.
-                if position != current {
-                    tx.prepare_cached("UPDATE decks SET sort_order = ?2 WHERE id = ?1")
-                        .and_then(|mut update| update.execute(params![id.0, position]))
-                        .map_err(failed)?;
-                }
-            }
-            Ok(())
+            let ids: Vec<&str> = decks.iter().map(|deck| &*deck.0).collect();
+            reorder(tx, "decks", &ids)
         })
     }
 
@@ -150,7 +121,7 @@ impl Store {
             let card = read_card(tx, card)?;
             let mut touched = Touched::default();
             if quantity == 0 {
-                remove(tx, &card.id)?;
+                remove(tx, TABLE, &card.id.0)?;
                 touched.removed(&card);
             } else {
                 let line = Line {
@@ -169,7 +140,7 @@ impl Store {
             let mut touched = Touched::default();
             for id in unique(cards) {
                 let card = read_card(tx, id)?;
-                remove(tx, &card.id)?;
+                remove(tx, TABLE, &card.id.0)?;
                 touched.removed(&card);
             }
             touched.finish(tx)
@@ -181,7 +152,7 @@ impl Store {
             summary(tx, deck)?;
             let mut touched = Touched::default();
             for card in deck_cards(tx, deck)? {
-                remove(tx, &card.id)?;
+                remove(tx, TABLE, &card.id.0)?;
                 touched.removed(&card);
             }
             touched.finish(tx)
@@ -261,7 +232,7 @@ impl Store {
             for cited in cite(tx, &current, cards)? {
                 let Plan { lines, gone } = cited.plan();
                 for (old, _) in &gone {
-                    remove(tx, &old.id)?;
+                    remove(tx, TABLE, &old.id.0)?;
                     touched.removed(old);
                 }
                 let mut ids = Vec::new();
@@ -276,7 +247,7 @@ impl Store {
                     };
                     // Trocar a edição pela lista não perde as etiquetas da carta.
                     for (old, _) in gone.iter().filter(|(old, _)| next.receives(old)) {
-                        wrote |= merge_tags(tx, &old.id, &id)?;
+                        wrote |= merge_tags(tx, TABLE, &old.id.0, &id.0)?;
                     }
                     if wrote {
                         touched.changed(id.clone());
@@ -285,7 +256,7 @@ impl Store {
                 }
                 for (old, to) in gone {
                     if let Some(to) = to {
-                        point_to(tx, &old.id, &ids[to])?;
+                        point_to(tx, TABLE, &old.id.0, &ids[to].0)?;
                     }
                 }
             }
@@ -832,16 +803,6 @@ impl Line {
     }
 }
 
-/// Sem os dois ids, cartas diferentes passariam por uma só.
-fn check_printing(printing: &Printing) -> Outcome<()> {
-    if filled(&printing.id).is_none() || filled(&printing.oracle_id).is_none() {
-        return Err(StoreError::Invalid(
-            "impressão sem id ou sem oracle_id".into(),
-        ));
-    }
-    Ok(())
-}
-
 /// Linhas mexidas por uma gravação.
 #[derive(Debug, Default)]
 struct Touched {
@@ -936,13 +897,13 @@ fn rewrite(
         .filter(|(card, line)| Line::of(card) != *line)
         .collect();
     for (card, _) in &edits {
-        remove(conn, &card.id)?;
+        remove(conn, TABLE, &card.id.0)?;
     }
     for (card, line) in edits {
         if let Some(twin) = find_line(conn, &card.deck_id, &line)? {
-            add_quantity(conn, &twin, line.quantity)?;
-            merge_tags(conn, &card.id, &twin)?;
-            point_to(conn, &card.id, &twin)?;
+            add_quantity(conn, TABLE, &twin.0, line.quantity)?;
+            merge_tags(conn, TABLE, &card.id.0, &twin.0)?;
+            point_to(conn, TABLE, &card.id.0, &twin.0)?;
             touched.changed(twin);
             touched.removed(&card);
         } else {
@@ -951,14 +912,6 @@ fn rewrite(
         }
     }
     touched.finish(conn)
-}
-
-/// Anota em `from`, que já saiu, a linha a que ela se juntou.
-fn point_to(conn: &Connection, from: &DeckCardId, to: &DeckCardId) -> Outcome<()> {
-    conn.prepare_cached("UPDATE deck_cards SET merged_into = ?2 WHERE id = ?1")
-        .and_then(|mut update| update.execute([&from.0, &to.0]))
-        .map_err(failed)?;
-    Ok(())
 }
 
 /// Põe a linha como `line`, viva.
@@ -988,7 +941,7 @@ fn place(conn: &Connection, id: &DeckCardId, line: &Line) -> Outcome<()> {
 /// Soma na linha idêntica ou cria uma.
 fn put(conn: &Connection, deck: &DeckId, line: &Line) -> Outcome<DeckCardId> {
     if let Some(id) = find_line(conn, deck, line)? {
-        add_quantity(conn, &id, line.quantity)?;
+        add_quantity(conn, TABLE, &id.0, line.quantity)?;
         return Ok(id);
     }
     conn.prepare_cached(&format!(
@@ -1038,56 +991,6 @@ fn find_line(conn: &Connection, deck: &DeckId, line: &Line) -> Outcome<Option<De
             .optional()
     })
     .map_err(failed)
-}
-
-/// Soma sem passar do que cabe em 32 bits.
-fn add_quantity(conn: &Connection, id: &DeckCardId, quantity: u32) -> Outcome<()> {
-    conn.prepare_cached(
-        "UPDATE deck_cards SET quantity = MIN(quantity + ?2, 4294967295) WHERE id = ?1",
-    )
-    .and_then(|mut update| update.execute(params![id.0, quantity]))
-    .map_err(failed)?;
-    Ok(())
-}
-
-fn remove(conn: &Connection, id: &DeckCardId) -> Outcome<()> {
-    conn.prepare_cached(&format!(
-        "UPDATE deck_cards SET deleted_at = {NOW} WHERE id = ?1"
-    ))
-    .and_then(|mut update| update.execute([&id.0]))
-    .map_err(failed)?;
-    Ok(())
-}
-
-/// Junta em `to` as etiquetas postas à mão em `from`. Diz se `to` mudou. Sem
-/// etiqueta nenhuma, vale a automática (`NULL`) se um dos lados a tinha.
-fn merge_tags(conn: &Connection, from: &DeckCardId, to: &DeckCardId) -> Outcome<bool> {
-    let read = |id: &DeckCardId| -> Outcome<Option<Vec<Value>>> {
-        let text: Option<String> = conn
-            .prepare_cached("SELECT tags FROM deck_cards WHERE id = ?1")
-            .and_then(|mut select| select.query_row([&id.0], |row| row.get(0)))
-            .map_err(failed)?;
-        text.map(|text| serde_json::from_str(&text))
-            .transpose()
-            .map_err(|error| StoreError::Failed(error.to_string()))
-    };
-    let (extra, before) = (read(from)?, read(to)?);
-    let automatic = extra.is_none() || before.is_none();
-    let mut tags = before.clone().unwrap_or_default();
-    for tag in extra.unwrap_or_default() {
-        if !tags.contains(&tag) {
-            tags.push(tag);
-        }
-    }
-    let after = Some(tags).filter(|tags| !(automatic && tags.is_empty()));
-    if before == after {
-        return Ok(false);
-    }
-    let text = after.map(|tags| Value::from(tags).to_string());
-    conn.prepare_cached("UPDATE deck_cards SET tags = ?2 WHERE id = ?1")
-        .and_then(|mut update| update.execute(params![to.0, text]))
-        .map_err(failed)?;
-    Ok(true)
 }
 
 /// Uma linha viva, de um deck vivo.
@@ -1161,15 +1064,4 @@ fn deck_summary(row: &Row<'_>) -> rusqlite::Result<DeckSummary> {
             .collect(),
         format,
     })
-}
-
-/// O texto sem espaços nas pontas, se sobrar algum.
-fn filled(text: &str) -> Option<&str> {
-    Some(text.trim()).filter(|text| !text.is_empty())
-}
-
-/// Cada id uma vez, na ordem em que veio.
-fn unique<T: Ord>(ids: &[T]) -> impl Iterator<Item = &T> {
-    let mut seen = BTreeSet::new();
-    ids.iter().filter(move |id| seen.insert(*id))
 }

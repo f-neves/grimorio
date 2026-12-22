@@ -17,6 +17,7 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `csv` | `parse_collection_csv`: CSV de coleção para `ParsedCollection`: as linhas, mais as condições que não se reconheceu e entraram como NM |
 | `storage` | `StoreError`, `Reply` e o estado do banco (`StoreStatus`, `StoreAccess`), comuns às interfaces de banco |
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
+| `collection` | `CollectionStore`, a interface da coleção e do cruzamento dela com os decks, com os tipos que ela recebe e devolve |
 | `decks` | `DeckStore`, a interface dos decks, com os tipos que ela recebe e devolve; `over_limit`, a conta do limite de cópias |
 
 Os códigos gravados no banco vêm de `code()` e voltam por `from_code()`, que devolve `None` para código desconhecido, em `CardZone`, `CardFinish`, `CardCondition` e `SortMode`.
@@ -57,6 +58,42 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 - Na lista importada, proxy não vira cópia real. A quantidade da lista é o total da carta na zona: ficam primeiro as cópias reais que já existem, depois as proxies que já existem, na edição delas, e só o que ainda faltar entra como cópia real. Com 1 proxy no deck, a lista com 4 deixa 1 proxy e 3 reais. Se a lista marcar proxy numa carta, vale o que ela diz para aquela carta e zona.
 - A carta gravada traz os dados da impressão, e o banco os guarda. `DeckCard::printing` só fica vazio na carta pendente ou quando a linha chegou por sincronização antes dos dados.
 
+### `CollectionStore`
+
+Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe mais desfaz a chamada com `NotFound`, e a resposta traz o que mudou.
+
+| Chamada | Entra | Volta |
+|---|---|---|
+| `shelves` | | `Shelves`: os locais na ordem do usuário, com capa e contagem, mais as contagens de "sem local" e do total |
+| `create_location` | nome | `Location`; entra no fim. Nome que já existe devolve o local que o tem |
+| `rename_location` | local, nome | `Location`. Nome de outro local é `Invalid` |
+| `set_location_cover` | local, impressão ou nada | `Location` |
+| `reorder_locations` | locais, na ordem nova | |
+| `delete_location` | local | `CollectionWritten`: as cartas ficam sem local |
+| `cards` | `Place`: tudo, sem local ou um local | `Vec<CollectionCard>` |
+| `pending` | | as cartas sem edição, de todos os locais |
+| `add_card` | `NewCollectionCard` | `CollectionWritten` |
+| `import` | `ImportId`, a lista já resolvida | `Imported`: o que houve com cada linha |
+| `set_quantity` | carta, quantidade; zero remove | `CollectionWritten` |
+| `remove_cards`, `clear` | cartas, `Place` | `CollectionWritten` |
+| `move_cards` | cartas, local ou nenhum | `CollectionWritten` |
+| `set_proxy`, `set_for_trade` | cartas, sim ou não | `CollectionWritten` |
+| `edit_cards` | `CollectionEdit` por carta: edição, nome, acabamento, condição | `CollectionWritten` |
+| `withdraw` | pedidos, `Place`, se vale proxy | `Withdrawn`: por pedido, o que saiu e quanto faltou |
+| `find_cards` | cartas | `CardUse` de cada uma: decks, locais e a marca de múltiplos decks |
+| `deck_copies` | deck | por linha do deck, quantas cópias reais a coleção tem |
+| `usage` | | `CardUse` de todas as cartas dos decks, menos terreno básico |
+| `set_shared` | carta, cópias ou nada | `CardUse` |
+
+- Duas linhas só se juntam quando impressão, acabamento, condição, proxy e local são iguais (ADR 0007). As etiquetas se somam, e a marca de troca fica se uma das duas a tinha.
+- As mudanças valem para a linha inteira. Para mudar só parte das cópias, a tela diminui a linha e adiciona as outras, em duas chamadas.
+- `CollectionWritten` traz todas as contagens já novas, então a tela não relê `shelves`.
+- Em `Totals`, `copies` e `cards` contam só cópias reais; proxy tem contagem à parte. Valor da coleção se calcula do mesmo jeito. `pending` conta linhas.
+- `import` soma. A linha que não serve (sem nome, quantidade zero, impressão sem id) volta como `Refused`, com o motivo, e as outras entram. Local que não existe desfaz tudo. A tela cria o `ImportId` quando o usuário confirma a lista e usa o mesmo para tentar de novo depois de um erro: se a primeira já tinha entrado, volta o resultado dela com `is_repeated`, sem somar, e a tela relê. O mesmo id com outra lista é `Invalid`. O aparelho lembra por 30 dias.
+- `withdraw` acha a carta em qualquer impressão, ou só na `printing_id` pedida. Saem primeiro as comuns, depois foil e etched, e entre iguais a mais antiga. Proxy só sai se pedida, depois das reais. `Taken` diz de que linha cada cópia saiu, com tudo o que é preciso para devolvê-la.
+- A carta sem edição é achada pelo nome como na importação de lista, contando as impressões guardadas e todas as linhas, da coleção e dos decks. Nome que serve a duas cartas não escolhe nenhuma: retirar por ele diz que faltou.
+- `CardUse` traz as linhas, e as contas saem dele. `used()` são as cópias reais em decks físicos, fora do maybeboard; `owned()` são as da coleção mais as que estão nesses decks; na carta usada em múltiplos decks, a quantidade informada entra no lugar da soma dos decks. `missing()` são as proxies dos decks mais o que eles usam além do que existe. Deck virtual aparece nas linhas e não entra nas contas.
+
 ### Estado do banco
 
 A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn DeckStore>, access: Rc<dyn StoreAccess> }`, que é do `grimorio-ui`. `StoreError` e `StoreStatus` são `Clone + PartialEq + Send + Sync`.
@@ -77,7 +114,7 @@ A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn
 
 ## `grimorio-store`
 
-`Store::new` recebe a conexão já aberta, liga as chaves estrangeiras e aplica as migrações. Os métodos são os de `DeckStore`, síncronos, com o nome dizendo a área (`list_decks`, `set_card_quantity`). `Store::into_connection` devolve a conexão, para fechar ou copiar o arquivo.
+`Store::new` recebe a conexão já aberta, liga as chaves estrangeiras e aplica as migrações. Os métodos são os das interfaces do `core`, síncronos, com o nome dizendo a área (`list_decks`, `set_card_quantity`, `set_collection_quantity`). `Store::into_connection` devolve a conexão, para fechar ou copiar o arquivo.
 
 O esquema está em `crates/grimorio-store/src/migrations/`, um arquivo por versão. As chaves estrangeiras ficam desligadas durante cada migração, e são conferidas antes de ela valer.
 
@@ -125,4 +162,4 @@ O que a casca garante às telas:
 - **Giro e segundo plano:** a página não recarrega. Se o Android encerrar o processo, o aplicativo reabre em `/`.
 - **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
 
-Os contratos da coleção, de busca e de sincronização entram com as suas tarefas.
+Os contratos de busca e de sincronização entram com as suas tarefas.
