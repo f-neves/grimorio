@@ -9,12 +9,14 @@ pub mod dialogs;
 mod failure;
 mod icons;
 pub mod modal;
+mod over_limit;
 pub mod parts;
 mod shell;
 #[cfg(debug_assertions)]
 mod showcase;
 mod sortable;
 pub mod theme;
+mod writes;
 
 use std::rc::Rc;
 
@@ -27,6 +29,7 @@ use leptos_router::{
     components::{A, Route, Router, Routes},
     path,
 };
+use over_limit::{OverLimitDialog, OverLimitNotice};
 use parts::EmptyState;
 use shell::{Menus, Pending, ScreenHeader, Sidebar, Tabs};
 
@@ -40,18 +43,19 @@ pub fn App(
     modal::listen();
     theme::Theme::provide();
     let failure = Failure::new();
+    let over_limit = OverLimitNotice::new();
     if let Some(decks) = decks {
-        provide_context(DeckList::new(decks, failure));
+        provide_context(DeckList::new(decks, failure, over_limit));
     }
     view! {
         <Router>
-            <Shell failure/>
+            <Shell failure over_limit/>
         </Router>
     }
 }
 
 #[component]
-fn Shell(failure: Failure) -> impl IntoView {
+fn Shell(failure: Failure, over_limit: OverLimitNotice) -> impl IntoView {
     modal::connect_router();
     view! {
         <div class="shell">
@@ -67,6 +71,7 @@ fn Shell(failure: Failure) -> impl IntoView {
             </main>
         </div>
         <FailureDialog failure/>
+        <OverLimitDialog notice=over_limit/>
     }
 }
 

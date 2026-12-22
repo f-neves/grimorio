@@ -4,10 +4,10 @@
 
 use grimorio_core::{
     card_meta::Color,
-    decks::{DeckId, DeckSummary, OverLimit},
+    decks::{DeckId, DeckSummary},
     storage::StoreError,
 };
-use leptos::{html, prelude::*};
+use leptos::{html, prelude::*, wasm_bindgen::JsCast, web_sys};
 use leptos_router::NavigateOptions;
 
 use crate::{
@@ -16,9 +16,10 @@ use crate::{
     failure::{can_retry, explain},
     icons,
     modal::{Modal, navigate},
-    parts::{Badge, Button, EmptyState, ErrorState, Icon, Loading, OrnamentRule},
+    parts::{Badge, EmptyState, ErrorState, Icon, Loading, OrnamentRule},
     shell::{ScreenHeader, Tabs},
     sortable::{SortableGrid, Sorter},
+    writes::Mark,
 };
 
 /// Os formatos oferecidos. Qualquer outro se escreve em "Outro".
@@ -78,18 +79,27 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
     let menu = DeckMenu::new();
     let create = Modal::new();
     let add_button = NodeRef::<html::Button>::new();
-    let created = Callback::new(|deck: DeckSummary| {
-        // Quem já foi para outra tela não é puxado de volta.
-        if window().location().pathname().as_deref() == Ok("/") {
+    let said = menu.said;
+    let sorter = Sorter::new(move |(id, to)| move_deck(list, said, &DeckId(id), to));
+    let created = Callback::new(move |deck: DeckSummary| {
+        // Quem já está fazendo outra coisa não é interrompido.
+        let is_here = window().location().pathname().as_deref() == Ok("/");
+        if is_here && !Modal::any_open() && !sorter.is_dragging() {
             navigate(&deck_href(&deck.id), NavigateOptions::default());
         }
     });
-    let deleted = Callback::new(move |()| {
-        if let Some(button) = add_button.get_untracked() {
+    let deleted = Callback::new(move |id: DeckId| {
+        // O foco sai junto com o deck, a não ser que a pessoa já o tenha levado.
+        if let Some(button) = add_button.get_untracked().filter(|_| has_focus(&id)) {
             let _ = button.focus();
         }
     });
-    let sorter = Sorter::new(move |(id, to)| list.move_to(&DeckId(id), to));
+    let keys = Memo::new(move |_| {
+        let decks = state.read();
+        let decks = decks.iter().flatten().flatten();
+        decks.map(|deck| deck.id.0.clone()).collect::<Vec<_>>()
+    });
+    Effect::new(move || sorter.follow(&keys.read()));
 
     let grid = move || match shown.get() {
         Shown::Loading => view! { <Loading/> }.into_any(),
@@ -140,6 +150,9 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
             on_confirm=move |name| list.create(name, created)
         />
         <DeckDialogs list menu deleted/>
+        <p class="unseen" role="status">
+            {said}
+        </p>
     }
 }
 
@@ -153,6 +166,28 @@ fn ReadError(list: DeckList, error: StoreError) -> impl IntoView {
     } else {
         view! { <ErrorState title text/> }.into_any()
     }
+}
+
+/// O deck com o foco é este, ou nenhum?
+fn has_focus(id: &DeckId) -> bool {
+    let Some(active) = document().active_element() else {
+        return true;
+    };
+    let tile = active.closest(&format!("[data-key=\"{}\"]", id.0));
+    active.tag_name() == "BODY" || matches!(tile, Ok(Some(_)))
+}
+
+/// Muda o deck de lugar e diz onde ficou.
+fn move_deck(list: DeckList, said: RwSignal<String>, id: &DeckId, to: usize) {
+    if list.mark(id) == Some(Mark::Deleting) {
+        return;
+    }
+    list.move_to(id, to);
+    let count = list
+        .state()
+        .with_untracked(|decks| decks.iter().flatten().flatten().count());
+    let name = untrack(|| list.find(id)).map_or_default(|deck| deck.name);
+    said.set(format!("{name}: posição {} de {count}", to + 1));
 }
 
 fn deck_href(id: &DeckId) -> String {
@@ -186,6 +221,28 @@ fn DeckTile(
     deck: DeckSummary,
 ) -> impl IntoView {
     let id = deck.id.clone();
+    let mark = {
+        let id = id.clone();
+        Memo::new(move |_| list.mark(&id))
+    };
+    // Ainda não existe, ou está de saída: não abre nem muda.
+    let is_fixed = move || matches!(mark.get(), Some(Mark::Creating | Mark::Deleting));
+    let note = move || {
+        let text = match mark.get()? {
+            Mark::Deleting => "Excluindo…",
+            Mark::Creating | Mark::Saving => "Gravando…",
+        };
+        Some(view! { <span class="deck-note">{text}</span> })
+    };
+    let key = {
+        let id = id.clone();
+        // Sem chave não se arrasta.
+        move || (mark.get() != Some(Mark::Creating)).then(|| id.0.clone())
+    };
+    let href = {
+        let id = id.clone();
+        move || (!is_fixed()).then(|| deck_href(&id))
+    };
     // Só este deck: uma mudança em outro não refaz este.
     let deck = Memo::new(move |old: Option<&DeckSummary>| {
         let found = list.find(&deck.id).or_else(|| old.cloned());
@@ -254,24 +311,29 @@ fn DeckTile(
         }
     };
     let open_menu = {
-        let id = id.clone();
-        move |_| menu.open(id.clone())
+        move |_| {
+            if !untrack(is_fixed) {
+                menu.open(id.clone());
+            }
+        }
     };
     view! {
         <li
             class="deck-tile"
             class:dragged=move || sorter.is_dragged(index.get())
             style:transform=move || sorter.transform(index.get())
-            data-key=id.0.clone()
+            data-key=key
+            aria-busy=move || mark.get().is_some().to_string()
         >
-            <a class="deck-link" href=deck_href(&id)>
-                {cover}
+            <a class="deck-link" href=href>
+                {cover} {note}
                 <span class="deck-info">{info}</span>
             </a>
             <button
                 type="button"
                 class="icon-button deck-menu"
                 aria-label=move || format!("Menu de {}", deck.read().name)
+                aria-disabled=move || is_fixed().to_string()
                 on:click=open_menu
             >
                 <Icon path=icons::DOTS/>
@@ -289,7 +351,8 @@ struct DeckMenu {
     format: Modal,
     other_format: Modal,
     delete: Modal,
-    over_limit: Modal,
+    /// O que o leitor de tela ouve quando um deck muda de lugar.
+    said: RwSignal<String>,
 }
 
 impl DeckMenu {
@@ -301,7 +364,7 @@ impl DeckMenu {
             format: Modal::new(),
             other_format: Modal::new(),
             delete: Modal::new(),
-            over_limit: Modal::new(),
+            said: RwSignal::new(String::new()),
         }
     }
 
@@ -316,21 +379,18 @@ fn focus_menu_of(id: DeckId) {
     request_animation_frame(move || {
         let selector = format!("[data-key=\"{}\"] .deck-menu", id.0);
         let button = document().query_selector(&selector).ok().flatten();
-        if let Some(button) = button.and_then(|button| {
-            use leptos::wasm_bindgen::JsCast;
-            button.dyn_into::<leptos::web_sys::HtmlElement>().ok()
-        }) {
+        let button = button.and_then(|button| button.dyn_into::<web_sys::HtmlElement>().ok());
+        if let Some(button) = button {
             let _ = button.focus();
         }
     });
 }
 
 #[component]
-fn DeckDialogs(list: DeckList, menu: DeckMenu, deleted: Callback<()>) -> impl IntoView {
+fn DeckDialogs(list: DeckList, menu: DeckMenu, deleted: Callback<DeckId>) -> impl IntoView {
     let deck = Memo::new(move |_| list.find(menu.deck.read().as_ref()?));
     let name = Signal::derive(move || deck.get().map_or_default(|deck| deck.name));
     let current = move || deck.get().and_then(|deck| deck.format);
-    let over = RwSignal::new(Vec::<OverLimit>::new());
 
     let actions = Signal::derive(move || deck_actions(list, menu));
     let rename = move |name: String| {
@@ -338,27 +398,15 @@ fn DeckDialogs(list: DeckList, menu: DeckMenu, deleted: Callback<()>) -> impl In
             list.rename(deck.id, name);
         }
     };
-    let show_over = Callback::new(move |cards: Vec<OverLimit>| {
-        if !cards.is_empty() {
-            over.set(cards);
-            menu.over_limit.open();
-        }
-    });
     let set_format = Callback::new(move |format: Option<String>| {
         if let Some(deck) = deck.get_untracked().filter(|deck| deck.format != format) {
-            list.set_format(deck.id, format, show_over);
+            list.set_format(deck.id, format);
         }
     });
     let delete = move |()| {
         if let Some(id) = menu.deck.get_untracked() {
             list.delete(id, deleted);
         }
-    };
-    let over_rows = move || {
-        let row = |card: OverLimit| {
-            view! { <li>{card.name} ": " {card.copies} " de " {card.limit}</li> }
-        };
-        over.get().into_iter().map(row).collect_view()
     };
 
     view! {
@@ -393,13 +441,6 @@ fn DeckDialogs(list: DeckList, menu: DeckMenu, deleted: Callback<()>) -> impl In
             destructive=true
             on_confirm=delete
         />
-        <Dialog modal=menu.over_limit title="Acima do limite do formato">
-            <p class="dialog-message">"Nada foi cortado. Estas cartas têm mais cópias do que o formato aceita:"</p>
-            <ul class="over-limit">{over_rows}</ul>
-            <div class="dialog-buttons">
-                <Button on_click=move || menu.over_limit.close()>"Entendi"</Button>
-            </div>
-        </Dialog>
     }
 }
 
@@ -422,7 +463,7 @@ fn deck_actions(list: DeckList, menu: DeckMenu) -> Vec<Action> {
     let move_to = |to: usize| {
         let id = id.clone();
         Callback::new(move |()| {
-            list.move_to(&id, to);
+            move_deck(list, menu.said, &id, to);
             focus_menu_of(id.clone());
         })
     };

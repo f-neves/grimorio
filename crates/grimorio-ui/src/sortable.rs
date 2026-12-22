@@ -29,7 +29,6 @@ type Point = (f64, f64);
 #[derive(Clone)]
 struct Press {
     key: String,
-    index: usize,
     at: Point,
     pointer: i32,
     /// No toque, o relógio de segurar.
@@ -169,7 +168,7 @@ impl Sorter {
         }
         self.finish(false);
         self.was_drag.set_value(false);
-        let Some((index, key)) = self.item_of(event) else {
+        let Some(key) = item_of(event) else {
             return;
         };
         let is_mouse = event.pointer_type() == "mouse";
@@ -178,26 +177,10 @@ impl Sorter {
             .flatten();
         self.press.set_value(Some(Press {
             key,
-            index,
             at: point(event),
             pointer: event.pointer_id(),
             hold,
         }));
-    }
-
-    /// O item debaixo do ponteiro. Botão dentro do item não arrasta.
-    fn item_of(self, event: &ev::PointerEvent) -> Option<(usize, String)> {
-        let target: web_sys::Element = event.target()?.dyn_into().ok()?;
-        if target.closest("button").ok()?.is_some() {
-            return None;
-        }
-        let item = target.closest("[data-key]").ok()??;
-        let children = self.grid.get_untracked()?.children();
-        let index = (0..children.length()).find(|&at| children.item(at).as_ref() == Some(&item))?;
-        Some((
-            usize::try_from(index).ok()?,
-            item.get_attribute("data-key")?,
-        ))
     }
 
     fn on_pointer_move(self, event: &ev::PointerEvent) {
@@ -233,16 +216,24 @@ impl Sorter {
         };
         let children = grid.children();
         let items = (0..children.length()).filter_map(|at| children.item(at)?.dyn_into().ok());
-        let slots = items.map(|item: web_sys::HtmlElement| {
-            (f64::from(item.offset_left()), f64::from(item.offset_top()))
-        });
+        let items: Vec<web_sys::HtmlElement> = items.collect();
+        // A lista pode ter mudado desde que o ponteiro desceu.
+        let is_pressed = |item: &web_sys::HtmlElement| {
+            item.get_attribute("data-key").as_deref() == Some(&*press.key)
+        };
+        let Some(from) = items.iter().position(is_pressed) else {
+            return;
+        };
+        let slots = items
+            .iter()
+            .map(|item| (f64::from(item.offset_left()), f64::from(item.offset_top())));
         // Sem a captura, soltar fora da janela passaria despercebido.
         let _ = grid.set_pointer_capture(press.pointer);
         self.was_drag.set_value(true);
         self.drag.set(Some(Drag {
             key: press.key,
-            from: press.index,
-            to: press.index,
+            from,
+            to: from,
             start: to_page(press.at),
             at: press.at,
             slots: slots.collect(),
@@ -274,7 +265,20 @@ impl Sorter {
         });
     }
 
-    fn is_dragging(self) -> bool {
+    /// A lista mudou. Se o item arrastado saiu do lugar, ou outro entrou ou saiu, o
+    /// arrasto não vale mais.
+    pub(crate) fn follow(self, keys: &[String]) {
+        let is_stale = self.drag.with_untracked(|drag| {
+            drag.as_ref().is_some_and(|drag| {
+                keys.get(drag.from) != Some(&drag.key) || keys.len() != drag.slots.len()
+            })
+        });
+        if is_stale {
+            self.finish(false);
+        }
+    }
+
+    pub(crate) fn is_dragging(self) -> bool {
         self.drag.with_untracked(Option::is_some)
     }
 
@@ -307,6 +311,16 @@ impl Sorter {
     }
 }
 
+/// A chave do item debaixo do ponteiro. Botão dentro do item não arrasta.
+fn item_of(event: &ev::PointerEvent) -> Option<String> {
+    let target: web_sys::Element = event.target()?.dyn_into().ok()?;
+    if target.closest("button").ok()?.is_some() {
+        return None;
+    }
+    let item = target.closest("[data-key]").ok()??;
+    item.get_attribute("data-key")
+}
+
 /// O passo da rolagem automática.
 const FRAME: Duration = Duration::from_millis(16);
 
@@ -331,9 +345,11 @@ pub(crate) fn SortableGrid(
         }
     };
     let on_click = move |event: ev::MouseEvent| {
-        if sorter.was_drag.get_value() {
+        // Clique do teclado ou do leitor de tela não vem de ponteiro: `detail` é zero.
+        if sorter.was_drag.get_value() && event.detail() != 0 {
             event.prevent_default();
         }
+        sorter.was_drag.set_value(false);
     };
     view! {
         <ul

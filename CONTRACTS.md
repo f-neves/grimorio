@@ -72,7 +72,7 @@ Telas e componentes em Leptos, comuns ao site e ao aplicativo.
 
 | Item | O que oferece |
 |---|---|
-| `App` | o aplicativo inteiro: roteador, casca, tema e telas. Recebe o `Rc<dyn DeckStore>` em `decks`; com `None`, a tela Decks diz que está em construção. Conta com respostas na ordem dos pedidos. O endereço que não existe mostra a tela de não encontrado |
+| `App` | o aplicativo inteiro: roteador, casca, tema e telas. Recebe o `Rc<dyn DeckStore>` em `decks`; com `None`, a tela Decks diz que está em construção. As gravações de uma mesma tela vão uma por vez, em fila: a tela já mostra o valor pedido, e uma falha desfaz só aquela mudança. As abas da tela Decks levam o atributo `data-home-tab`, que a casca do Android procura. O endereço que não existe mostra a tela de não encontrado |
 | `theme` | `PRESETS`, `parse_custom_palettes` e `resolve` leem o tema gravado (`preset:<nome>` ou `custom:<0 a 3>`); `Theme::set`, pelo contexto, troca as cores na hora |
 | `modal::Modal` | uma janela que abre e fecha. O voltar do navegador fecha a do topo; ação que navega ou abre outra vai em `close_then` |
 | `dialogs` | `Dialog`, `ActionMenu`, `ConfirmDialog`, `PromptDialog`. O conteúdo só existe com a janela aberta. Link dentro dela fecha a janela antes de navegar |

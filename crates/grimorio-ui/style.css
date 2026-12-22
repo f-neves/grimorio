@@ -553,6 +553,17 @@ main {
   }
 }
 
+/* Fora da vista, mas lido pelo leitor de tela. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* ---------- Decks ---------- */
 
 .deck-grid {
@@ -681,6 +692,29 @@ main {
 .pip.b { background: #1c1a1d; }
 .pip.r { background: #d3402f; }
 .pip.g { background: #2f8a4f; }
+
+/* Só aparece se a gravação demorar. */
+.deck-note {
+  position: absolute;
+  top: var(--space-md);
+  left: var(--space-md);
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: rgb(8 8 10 / 0.8);
+  color: #f3ecdc;
+  font-size: var(--text-sm);
+  animation: appear 0.15s 0.4s backwards;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+.deck-menu[aria-disabled="true"] {
+  opacity: 0.4;
+}
 
 .deck-menu {
   position: absolute;

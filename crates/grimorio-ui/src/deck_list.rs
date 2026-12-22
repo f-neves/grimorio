@@ -3,132 +3,177 @@
 use std::{rc::Rc, sync::Arc};
 
 use grimorio_core::{
-    decks::{DeckChange, DeckId, DeckStore, DeckSummary, DeckWritten, OverLimit},
+    decks::{DeckChange, DeckId, DeckStore, DeckSummary, DeckWritten},
     storage::{Reply, StoreError},
 };
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 
-use crate::failure::Failure;
+use crate::{
+    failure::Failure,
+    over_limit::OverLimitNotice,
+    writes::{Ask, Change, Mark, Settled, Write, Writes},
+};
 
-type Call<T> = Arc<dyn Fn(&dyn DeckStore) -> Reply<T> + Send + Sync>;
-/// Não é `Callback`, que some junto com a tela em que nasceu.
-type Done<T> = Arc<dyn Fn(T) + Send + Sync>;
+type Decks = Vec<DeckSummary>;
 
 /// A lista de decks. Vive com o aplicativo, e não com a tela: voltar de um deck
 /// mostra a lista na hora, enquanto a leitura nova não chega.
 #[derive(Clone, Copy)]
 pub(crate) struct DeckList {
     store: StoredValue<Rc<dyn DeckStore>, LocalStorage>,
-    /// `None` antes da primeira resposta.
-    decks: RwSignal<Option<Result<Vec<DeckSummary>, StoreError>>>,
-    /// Quantas gravações já foram pedidas. O banco atende na ordem dos pedidos:
-    /// leitura pedida antes de uma gravação chega velha.
-    writes: StoredValue<u32>,
-    failure: Failure,
+    writes: Writes<Decks>,
+    /// Quantos decks já foram pedidos, para dar um nome provisório a cada um.
+    created: StoredValue<u32>,
+    over_limit: OverLimitNotice,
 }
 
 impl DeckList {
-    pub(crate) fn new(store: Rc<dyn DeckStore>, failure: Failure) -> Self {
+    pub(crate) fn new(
+        store: Rc<dyn DeckStore>,
+        failure: Failure,
+        over_limit: OverLimitNotice,
+    ) -> Self {
+        let store = StoredValue::new_local(store);
         Self {
-            store: StoredValue::new_local(store),
-            decks: RwSignal::new(None),
-            writes: StoredValue::new(0),
-            failure,
+            store,
+            writes: Writes::new(move || store.with_value(|store| store.list()), failure),
+            created: StoredValue::new(0),
+            over_limit,
         }
     }
 
-    /// O que a última leitura trouxe, com as gravações desde então.
-    pub(crate) fn state(self) -> ReadSignal<Option<Result<Vec<DeckSummary>, StoreError>>> {
-        self.decks.read_only()
+    /// O que a tela mostra: o que está no banco, com as gravações pendentes.
+    pub(crate) fn state(self) -> Memo<Option<Result<Decks, StoreError>>> {
+        self.writes.shown()
     }
 
     /// Um deck da lista.
     pub(crate) fn find(self, id: &DeckId) -> Option<DeckSummary> {
-        self.decks.with(|decks| {
+        self.state().with(|decks| {
             let mut decks = decks.as_ref()?.as_ref().ok()?.iter();
             decks.find(|deck| deck.id == *id).cloned()
         })
     }
 
-    /// Lê a lista de novo. Depois de um erro, mostra que está lendo.
+    /// O que falta gravar deste deck.
+    pub(crate) fn mark(self, id: &DeckId) -> Option<Mark> {
+        self.writes.mark(&id.0)
+    }
+
+    /// Lê a lista de novo.
     pub(crate) fn load(self) {
-        if self
-            .decks
-            .with_untracked(|decks| matches!(decks, Some(Err(_))))
-        {
-            self.decks.set(None);
-        }
-        spawn_local(async move {
-            loop {
-                let writes = self.writes.get_value();
-                let reply = self.store.with_value(|store| store.list()).await;
-                if self.writes.get_value() == writes {
-                    self.decks.set(Some(reply));
-                    break;
-                }
-            }
-        });
+        self.writes.load();
     }
 
     /// Cria um deck sem formato e entrega o que nasceu.
     pub(crate) fn create(self, name: String, created: Callback<DeckSummary>) {
-        let call = move |store: &dyn DeckStore| store.create(name.clone(), None);
-        let done = move |deck: DeckSummary| {
-            self.change(|decks| decks.insert(0, deck.clone()));
-            let _ = created.try_run(deck);
+        self.created.update_value(|created| *created += 1);
+        let shown = DeckSummary {
+            id: DeckId(format!("criando-{}", self.created.get_value())),
+            name: name.clone(),
+            format: None,
+            is_virtual: false,
+            cover: None,
+            commander: None,
+            card_count: 0,
+            colors: Vec::new(),
         };
-        self.write("Não consegui criar o deck", Arc::new(call), Arc::new(done));
+        self.writes.push(Write {
+            title: "Não consegui criar o deck",
+            target: shown.id.0.clone(),
+            mark: Mark::Creating,
+            preview: Arc::new(move |decks: &mut Decks| decks.insert(0, shown.clone())),
+            send: self.ask(
+                move |store, _| store.create(name.clone(), None),
+                move |deck: DeckSummary| {
+                    let new = deck.clone();
+                    Settled {
+                        change: Box::new(move |decks| decks.insert(0, new)),
+                        // A tela pode já ter saído.
+                        then: Box::new(move || {
+                            let _ = created.try_run(deck);
+                        }),
+                    }
+                },
+            ),
+        });
     }
 
     pub(crate) fn rename(self, id: DeckId, name: String) {
-        let title = "Não consegui renomear o deck";
-        self.update(title, id, DeckChange::Name(name), |_: Vec<OverLimit>| {});
-    }
-
-    /// `over_limit` recebe as cartas que passam do limite do formato novo.
-    pub(crate) fn set_format(
-        self,
-        id: DeckId,
-        format: Option<String>,
-        over_limit: Callback<Vec<OverLimit>>,
-    ) {
-        let title = "Não consegui mudar o formato";
-        let done = move |over| {
-            // A tela pode já ter saído.
-            let _ = over_limit.try_run(over);
-        };
-        self.update(title, id, DeckChange::Format(format), done);
-    }
-
-    /// Põe o deck na posição `to`. A lista muda antes de o banco responder.
-    pub(crate) fn move_to(self, id: &DeckId, to: usize) {
-        self.change(|decks| {
-            if let Some(from) = decks.iter().position(|deck| deck.id == *id) {
-                let deck = decks.remove(from);
-                decks.insert(to.min(decks.len()), deck);
-            }
-        });
-        let order: Vec<DeckId> = self.decks.with_untracked(|decks| {
-            let decks = decks.iter().flatten().flatten();
-            decks.map(|deck| deck.id.clone()).collect()
-        });
-        let call = move |store: &dyn DeckStore| store.reorder(order.clone());
-        let done = move |()| self.load();
-        self.write("Não consegui mudar a ordem", Arc::new(call), Arc::new(done));
-    }
-
-    pub(crate) fn delete(self, id: DeckId, deleted: Callback<()>) {
-        let gone = id.clone();
-        let call = move |store: &dyn DeckStore| store.delete(id.clone());
-        let done = move |()| {
-            self.change(|decks| decks.retain(|deck| deck.id != gone));
-            let _ = deleted.try_run(());
-        };
-        self.write(
-            "Não consegui excluir o deck",
-            Arc::new(call),
-            Arc::new(done),
+        let shown = name.clone();
+        self.update(
+            "Não consegui renomear o deck",
+            id,
+            DeckChange::Name(name),
+            move |deck| deck.name.clone_from(&shown),
         );
+    }
+
+    /// As cartas que passam do limite do formato novo aparecem num aviso.
+    pub(crate) fn set_format(self, id: DeckId, format: Option<String>) {
+        let shown = format.clone();
+        self.update(
+            "Não consegui mudar o formato",
+            id,
+            DeckChange::Format(format),
+            move |deck| deck.format.clone_from(&shown),
+        );
+    }
+
+    /// Põe o deck na posição `to`.
+    pub(crate) fn move_to(self, id: &DeckId, to: usize) {
+        let rest: Vec<DeckId> = self.state().with_untracked(|decks| {
+            let decks = decks.iter().flatten().flatten();
+            let ids = decks.map(|deck| &deck.id);
+            ids.filter(|other| *other != id).cloned().collect()
+        });
+        let place = Place {
+            after: to.checked_sub(1).and_then(|at| rest.get(at).cloned()),
+            before: rest.get(to).cloned(),
+            index: to,
+        };
+        let moved = id.clone();
+        let preview: Change<Decks> = Arc::new(move |decks| place.put(decks, &moved));
+        let settled = preview.clone();
+        self.writes.push(Write {
+            title: "Não consegui mudar a ordem",
+            target: id.0.clone(),
+            mark: Mark::Saving,
+            preview,
+            send: self.ask(
+                |store, decks| store.reorder(decks.iter().map(|deck| deck.id.clone()).collect()),
+                move |()| {
+                    let settled = settled.clone();
+                    Settled {
+                        change: Box::new(move |decks| settled(decks)),
+                        then: Box::new(|| {}),
+                    }
+                },
+            ),
+        });
+    }
+
+    /// Exclui. O deck fica na tela, marcado, até o banco responder.
+    pub(crate) fn delete(self, id: DeckId, deleted: Callback<DeckId>) {
+        let gone = id.clone();
+        self.writes.push(Write {
+            title: "Não consegui excluir o deck",
+            target: id.0.clone(),
+            mark: Mark::Deleting,
+            preview: Arc::new(|_| {}),
+            send: self.ask(
+                move |store, _| store.delete(id.clone()),
+                move |()| {
+                    let (id, gone) = (gone.clone(), gone.clone());
+                    Settled {
+                        change: Box::new(move |decks| decks.retain(|deck| deck.id != id)),
+                        then: Box::new(move || {
+                            let _ = deleted.try_run(gone);
+                        }),
+                    }
+                },
+            ),
+        });
     }
 
     fn update(
@@ -136,41 +181,114 @@ impl DeckList {
         title: &'static str,
         id: DeckId,
         change: DeckChange,
-        done: impl Fn(Vec<OverLimit>) + Send + Sync + 'static,
+        shown: impl Fn(&mut DeckSummary) + Send + Sync + 'static,
     ) {
-        let call = move |store: &dyn DeckStore| store.update(id.clone(), change.clone());
-        let done = move |written: DeckWritten| {
-            self.change(|decks| {
-                if let Some(deck) = decks.iter_mut().find(|deck| deck.id == written.deck.id) {
-                    *deck = written.deck;
+        let target = id.clone();
+        self.writes.push(Write {
+            title,
+            target: id.0.clone(),
+            mark: Mark::Saving,
+            preview: Arc::new(move |decks| {
+                if let Some(deck) = decks.iter_mut().find(|deck| deck.id == target) {
+                    shown(deck);
                 }
-            });
-            done(written.over_limit);
+            }),
+            send: self.ask(
+                move |store, _| store.update(id.clone(), change.clone()),
+                move |written: DeckWritten| {
+                    let DeckWritten { deck, over_limit } = written;
+                    let name = deck.name.clone();
+                    Settled {
+                        change: Box::new(move |decks| {
+                            if let Some(old) = decks.iter_mut().find(|old| old.id == deck.id) {
+                                *old = deck;
+                            }
+                        }),
+                        then: Box::new(move || self.over_limit.report(name, over_limit)),
+                    }
+                },
+            ),
+        });
+    }
+
+    /// Junta o pedido ao banco e o que fazer com a resposta.
+    fn ask<T: 'static>(
+        self,
+        call: impl Fn(&dyn DeckStore, &Decks) -> Reply<T> + Send + Sync + 'static,
+        settle: impl Fn(T) -> Settled<Decks> + Clone + Send + Sync + 'static,
+    ) -> Ask<Decks> {
+        Arc::new(move |decks| {
+            let reply = self.store.with_value(|store| call(&**store, decks));
+            let settle = settle.clone();
+            Box::pin(async move { reply.await.map(settle) })
+        })
+    }
+}
+
+/// Um lugar na lista, dito pelos vizinhos: um deck criado ou excluído enquanto a
+/// mudança espera não a desvia.
+struct Place {
+    after: Option<DeckId>,
+    before: Option<DeckId>,
+    /// Vale quando nenhum dos vizinhos está mais lá.
+    index: usize,
+}
+
+impl Place {
+    fn put(&self, decks: &mut Decks, id: &DeckId) {
+        let Some(from) = decks.iter().position(|deck| deck.id == *id) else {
+            return;
         };
-        self.write(title, Arc::new(call), Arc::new(done));
+        let deck = decks.remove(from);
+        let find =
+            |id: &Option<DeckId>| decks.iter().position(|deck| Some(&deck.id) == id.as_ref());
+        let after = find(&self.after).map(|at| at + 1);
+        let at = after.or_else(|| find(&self.before));
+        decks.insert(at.unwrap_or(self.index).min(decks.len()), deck);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DeckId, DeckSummary, Place};
+
+    fn decks(ids: &[&str]) -> Vec<DeckSummary> {
+        let deck = |id: &&str| DeckSummary {
+            id: DeckId((*id).to_owned()),
+            name: String::new(),
+            format: None,
+            is_virtual: false,
+            cover: None,
+            commander: None,
+            card_count: 0,
+            colors: Vec::new(),
+        };
+        ids.iter().map(deck).collect()
     }
 
-    /// Grava. Se falhar, a lista volta ao que está no banco e a pessoa fica sabendo.
-    fn write<T: 'static>(self, title: &'static str, call: Call<T>, done: Done<T>) {
-        self.writes.update_value(|writes| *writes += 1);
-        spawn_local(async move {
-            let reply = self.store.with_value(|store| call(&**store)).await;
-            match reply {
-                Ok(value) => done(value),
-                Err(error) => {
-                    self.load();
-                    let retry = move || self.write(title, call.clone(), done.clone());
-                    self.failure.report(title, &error, Arc::new(retry));
-                }
-            }
-        });
+    fn put(ids: &[&str], moved: &str, after: Option<&str>, before: Option<&str>) -> String {
+        let id = |id: &str| DeckId(id.to_owned());
+        let place = Place {
+            after: after.map(id),
+            before: before.map(id),
+            index: 1,
+        };
+        let mut decks = decks(ids);
+        place.put(&mut decks, &id(moved));
+        decks.iter().map(|deck| &*deck.id.0).collect()
     }
 
-    fn change(self, change: impl FnOnce(&mut Vec<DeckSummary>)) {
-        self.decks.update(|decks| {
-            if let Some(Ok(decks)) = decks {
-                change(decks);
-            }
-        });
+    #[test]
+    fn place_follows_the_neighbours() {
+        assert_eq!(put(&["a", "b", "c"], "a", Some("b"), Some("c")), "bac");
+        // Entrou um deck no começo: continua entre os mesmos dois.
+        assert_eq!(
+            put(&["n", "a", "b", "c"], "a", Some("b"), Some("c")),
+            "nbac"
+        );
+        // O vizinho de cima saiu, ou era um deck que não chegou a ser criado.
+        assert_eq!(put(&["a", "b", "c"], "c", Some("x"), Some("a")), "cab");
+        assert_eq!(put(&["a", "b"], "a", Some("x"), None), "ba");
+        assert_eq!(put(&["a", "b"], "x", None, Some("a")), "ab");
     }
 }
