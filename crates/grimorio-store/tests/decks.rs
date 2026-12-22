@@ -46,6 +46,8 @@ battery! {
     one_card_many_names
     choosing_an_edition
     cards_that_share_a_name
+    names_of_editions_that_left
+    names_only_shown
     a_list_without_editions
     limit_does_not_depend_on_the_line
     a_new_oracle_id
@@ -1052,6 +1054,123 @@ fn cards_that_share_a_name(file: &File) {
     assert_eq!(over(loose), []);
     let fifth = store.add_card(&deck, &only(1, "Bind")).unwrap();
     assert_eq!(over(fifth), [("Bind".to_owned(), 5)]);
+}
+
+/// A edição que tinha o nome impresso sai, e a lista continua a achar a carta por
+/// ele. Vale também quando outra carta tem o mesmo nome: ela não perde cópias.
+fn names_of_editions_that_left(file: &File) {
+    let mut store = file.store();
+    let negate = |edition: &str, printed: Option<&str>| {
+        card(Printing {
+            printed_name: printed.map(str::to_owned),
+            ..printing("Negate", edition)
+        })
+    };
+    let before = |other: &str| {
+        [
+            times(3, negate("a", None)),
+            as_proxy(negate("pt", Some("Negar"))),
+            as_proxy(negate("es", Some("Anular"))),
+            times(4, card(printing(other, "b"))),
+        ]
+    };
+    let list = |one: &str, two: &str| [negate("a", None), pending(one), pending(two)];
+    let cases = [
+        ("Opt", ["Negar", "Anular"], vec!["3 Negate-a", "4 Opt-b"]),
+        ("Opt", ["Anular", "Negar"], vec!["3 Negate-a", "4 Opt-b"]),
+        // Face de outra carta: o nome inteiro ganha.
+        (
+            "Negar // Gelo",
+            ["Negar", "Anular"],
+            vec!["3 Negate-a", "4 Negar // Gelo-b"],
+        ),
+        // Nome inteiro das duas: fica pendente, à parte.
+        (
+            "Negar",
+            ["Negar", "Anular"],
+            vec!["1 nome:Negar", "2 Negate-a", "4 Negar-b"],
+        ),
+    ];
+    for (other, [one, two], after) in cases {
+        let deck = new_deck(&mut store, "casual");
+        for card in before(other) {
+            store.add_card(&deck, &card).unwrap();
+        }
+        let list = list(one, two);
+        store.replace_cards(&deck, &list).unwrap();
+        let found = cards(&store, &deck);
+        let mut found: Vec<_> = found
+            .iter()
+            .map(|c| {
+                let pending = || format!("nome:{}", c.name);
+                let line = c.printing_id.clone().unwrap_or_else(pending);
+                format!("{} {line}", c.quantity)
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found, after, "{other}, {one}");
+        let again = store.replace_cards(&deck, &list).unwrap();
+        assert_eq!(again, CardsWritten::default(), "{other}, {one}");
+    }
+}
+
+/// O nome que só a linha do deck exibe, sem estar na impressão, também não se
+/// perde: a linha que sai fica com uma cópia.
+fn names_only_shown(file: &File) {
+    let mut store = file.store();
+    let shown = |quantity, name: &str, edition| NewDeckCard {
+        name: name.to_owned(),
+        ..times(quantity, card(printing("Negate", edition)))
+    };
+    let other = |name| times(4, card(printing(name, "b")));
+    let before = |name| {
+        [
+            shown(3, "Negate", "a"),
+            as_proxy(shown(1, "Negar", "c")),
+            as_proxy(shown(1, "Anular", "d")),
+            other(name),
+        ]
+    };
+    let (one, two) = (pending("Negar"), pending("Anular"));
+    let real = shown(1, "Negate", "a");
+    let cases: [Import<'_>; 3] = [
+        (
+            "o nome não é de outra carta",
+            &before("Opt"),
+            &[real.clone(), one.clone(), two.clone()],
+            &["2 a", "1 c proxy", "4 b"],
+        ),
+        (
+            "o nome é face de outra",
+            &before("Negar // Gelo"),
+            &[real.clone(), two.clone(), one.clone()],
+            &["2 a", "1 d proxy", "4 b"],
+        ),
+        (
+            "o nome é o de outra",
+            &before("Negar"),
+            &[real, one.clone(), two.clone()],
+            &["1 a", "1 d proxy", "4 b", "1 pendente"],
+        ),
+    ];
+    check_imports(&mut store, &cases);
+
+    // Uma cópia só não guarda os dois nomes: fica o que também é de outra carta,
+    // e ela não perde cópias.
+    let deck = new_deck(&mut store, "casual");
+    for card in before("Negar") {
+        store.add_card(&deck, &card).unwrap();
+    }
+    for _ in 0..3 {
+        store
+            .replace_cards(&deck, &[one.clone(), two.clone()])
+            .unwrap();
+        let cards = cards(&store, &deck);
+        let same = cards
+            .iter()
+            .find(|c| c.printing_id.as_deref() == Some("Negar-b"));
+        assert_eq!(same.unwrap().quantity, 4);
+    }
 }
 
 /// A lista sem edição não troca o que o deck já tem.

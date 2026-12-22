@@ -17,20 +17,33 @@ use crate::common::{card, pending, printing};
 // Poucas cartas e zonas, para as linhas se encontrarem mais.
 const ZONES: [CardZone; 2] = [CardZone::Main, CardZone::Side];
 
-/// Nome em inglês e nome impresso. As duas primeiras têm o mesmo nome impresso, e
-/// as duas últimas, uma face em comum.
-const CARDS: [(&str, &str); 4] = [
-    ("Negate", "Negar"),
-    ("Cancel", "Negar"),
-    ("Fire", "Fogo"),
-    ("Fire // Ice", "Fogo // Gelo"),
+/// Nome em inglês e os impressos em `pt` e `es`. As duas primeiras têm o mesmo
+/// nome impresso em `pt`, e as duas últimas, uma face em comum em cada idioma.
+const CARDS: [(&str, [&str; 2]); 4] = [
+    ("Negate", ["Negar", "Negación"]),
+    ("Cancel", ["Negar", "Anular"]),
+    ("Fire", ["Fogo", "Fuego"]),
+    ("Fire // Ice", ["Fogo // Gelo", "Fuego // Hielo"]),
+];
+
+const LOOSE: [&str; 9] = [
+    "Negate",
+    "Negar",
+    "NEGAR",
+    "Negación",
+    "Anular",
+    "Fire",
+    "Gelo",
+    "Fuego",
+    "Fire // Ice",
 ];
 
 /// Zona, impressão ou nome, acabamento e proxy.
 type Key = (&'static str, String, &'static str, bool);
 type Model = BTreeMap<Key, u64>;
 
-struct Dice(u64);
+/// O sorteio, com os nomes impressos que ele já deu a cada `oracle_id`.
+struct Dice(u64, BTreeSet<(String, &'static str)>);
 
 impl Dice {
     /// De 0 até antes de `sides`.
@@ -59,31 +72,51 @@ impl Dice {
         ])
     }
 
-    /// Edição `pt` traz o nome impresso; `x` é de quem só guardou o nome
+    /// As edições `pt` e `es` trazem o nome impresso; `x` é de quem só guardou o nome
     /// exibido, sem dizer que ele é o impresso.
     fn identified(&mut self) -> NewDeckCard {
-        let (name, other) = self.pick(&CARDS);
-        self.edition(name, other)
+        let (name, others) = self.pick(&CARDS);
+        self.edition(name, others)
     }
 
-    fn edition(&mut self, name: &str, other: &str) -> NewDeckCard {
-        let edition = self.pick(&["a", "b", "pt", "x"]);
+    fn edition(&mut self, name: &str, others: [&'static str; 2]) -> NewDeckCard {
+        let edition = self.pick(&["a", "b", "pt", "es", "x"]);
         let mut new = card(printing(name, edition));
-        if edition == "pt" {
-            new = card(Printing {
+        let other = match edition {
+            "pt" => others[0],
+            "es" => others[1],
+            _ => self.pick(&others),
+        };
+        let is_printed = edition == "pt" || edition == "es";
+        if is_printed {
+            let printing = Printing {
                 printed_name: Some(other.to_owned()),
                 ..printing(name, edition)
-            });
+            };
+            self.1.insert((printing.oracle_id.clone(), other));
+            new = card(printing);
         }
-        if edition == "x" || edition == "pt" && self.one_in(2) {
+        if edition == "x" || is_printed && self.one_in(2) {
             other.clone_into(&mut new.name);
         }
         new
     }
 
+    /// Põe na linha os nomes impressos da carta, mesmo os de edição que já saiu.
+    fn with_printed(&self, mut row: Row) -> Row {
+        for (oracle, name) in &self.1 {
+            if row.oracle.as_ref() == Some(oracle) {
+                row.names.push(normalize_name(name));
+                let split = name.split(" // ").filter(|face| face != name);
+                row.faces.extend(split.map(normalize_name));
+            }
+        }
+        row
+    }
+
     fn card(&mut self, loose: bool, proxy: bool) -> NewDeckCard {
         let mut new = if loose && self.one_in(3) {
-            pending(self.pick(&["Negate", "Negar", "NEGAR", "Fire", "Gelo", "Fire // Ice"]))
+            pending(self.pick(&LOOSE))
         } else {
             self.identified()
         };
@@ -309,12 +342,14 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
             let mut changes = Vec::new();
             for card in &picked {
                 let shown = normalize_name(&card.name);
-                let same = CARDS.iter().find(|(name, other)| match &card.oracle_id {
+                let same = CARDS.iter().find(|(name, others)| match &card.oracle_id {
                     Some(oracle) => *oracle == format!("oracle-{name}"),
-                    None => normalize_name(&format!("{name} {other}")).contains(&shown),
+                    None => {
+                        normalize_name(&format!("{name} {}", others.join(" "))).contains(&shown)
+                    }
                 });
-                let (name, other) = same.unwrap();
-                let printing = dice.edition(name, other).printing.unwrap();
+                let (name, others) = same.unwrap();
+                let printing = dice.edition(name, *others).printing.unwrap();
                 let finish = dice.one_in(2).then(|| dice.finish());
                 let code = finish.unwrap_or(card.finish).code();
                 let key = (card.zone.code(), printing.id.clone(), code, card.proxy);
@@ -351,8 +386,10 @@ fn import(dice: &mut Dice, store: &mut Store, deck: &DeckId) -> CardsWritten {
     let (loose, proxy) = (dice.one_in(2), dice.one_in(3));
     let size = 1 + dice.roll(6);
     let list: Vec<_> = (0..size).map(|_| dice.card(loose, proxy)).collect();
-    let asked: Vec<_> = list.iter().map(Row::asked).collect();
-    let before = rows(store, deck);
+    let asked = list.iter().map(Row::asked);
+    let asked: Vec<_> = asked.map(|row| dice.with_printed(row)).collect();
+    let before = rows(store, deck).into_iter();
+    let before: Vec<_> = before.map(|row| dice.with_printed(row)).collect();
     let written = store.replace_cards(deck, &list).unwrap();
     let after = model(&rows(store, deck));
     let case = || {
@@ -376,7 +413,7 @@ fn import(dice: &mut Dice, store: &mut Store, deck: &DeckId) -> CardsWritten {
 
 pub(crate) fn run() {
     for seed in 1..=40 {
-        let mut dice = Dice(0x9E37_79B9_7F4A_7C15 ^ seed);
+        let mut dice = Dice(0x9E37_79B9_7F4A_7C15 ^ seed, BTreeSet::new());
         let mut store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
         let deck = store.create_deck("Deck", Some("modern")).unwrap().id;
         let other = store.create_deck("Outro", None).unwrap().id;
