@@ -39,6 +39,8 @@ jobs:
       - name: Toolchain do rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Varredura
         run: cargo --locked xtask scan
       - name: Formatação
@@ -65,11 +67,13 @@ jobs:
       - name: Toolchain do rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy
-        run: cargo clippy --package grimorio-store --package grimorio-ui --package grimorio-web --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
+        run: cargo clippy --package grimorio-app --package grimorio-store --package grimorio-ui --package grimorio-web --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
 
-  browser:
-    name: Banco no Chrome
+  clippy-android:
+    name: Clippy no Android
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -77,12 +81,53 @@ jobs:
         with:
           persist-credentials: false
       - name: Toolchain do rust-toolchain.toml
+        run: rustup toolchain install && rustup target add aarch64-linux-android
+      - name: NDK
+        run: tools/ci/android.sh >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy
+        run: |
+          bin="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang" AR_aarch64_linux_android="$bin/llvm-ar"
+          cargo clippy --package grimorio-app --target aarch64-linux-android --locked -- -D warnings
+
+  browser:
+    name: Banco no Chrome
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # Metade do tempo dos testes. As conferências de debug continuam ligadas.
+      CARGO_PROFILE_DEV_OPT_LEVEL: 1
+      # Em segundos. O padrão é 20 para a bateria inteira e 5 para o
+      # chromedriver, e as máquinas do CI às vezes passam disso.
+      WASM_BINDGEN_TEST_TIMEOUT: 120
+      WASM_BINDGEN_TEST_DRIVER_TIMEOUT: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain do rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Executor de testes do wasm-bindgen
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" wasm-bindgen >> "$GITHUB_PATH"
       - name: Bateria do banco no Chrome sem janela
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --target wasm32-unknown-unknown --locked
+      # Só no main, com os tempos no resumo do job. O `--ignored` do executor
+      # não roda os ignorados; o `--include-ignored` com o nome do teste, sim.
+      - name: Tempos do banco
+        if: github.event_name == 'push'
+        shell: bash # liga o pipefail
+        run: |
+          CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --target wasm32-unknown-unknown --locked --test decks -- --include-ignored --nocapture timings | tee "$RUNNER_TEMP/timings.txt"
+          {
+            echo "### Tempos do banco no Chrome (opt-level 1)"
+            grep -E '[0-9] ms' "$RUNNER_TEMP/timings.txt" | sed 's/^ */- /'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
   site:
     name: Site
@@ -95,6 +140,8 @@ jobs:
       - name: Toolchain do rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Trunk, wasm-bindgen e wasm-opt
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" trunk wasm-bindgen wasm-opt >> "$GITHUB_PATH"
       # `--offline` impede o trunk de baixar programa sem soma, e vale também

@@ -23,6 +23,8 @@ serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 sqlite-wasm-rs = { version = "=0.7.1", default-features = false, features = ["wasm-bindgen"] }
 sqlite-wasm-vfs = { version = "=0.3.1", features = ["sahpool"] }
+tauri = { version = "=2.13.1", default-features = false, features = ["wry", "compression"] }
+tauri-build = { version = "=2.8.1", default-features = false }
 unicode-normalization = "=0.1.26"
 # Tem de ser a mesma versão do `wasm_bindgen` em crates/grimorio-web/Trunk.toml.
 wasm-bindgen = "=0.2.130"
