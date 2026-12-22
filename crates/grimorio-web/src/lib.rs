@@ -1,0 +1,29 @@
+//! Ligação da tela com o banco: as chamadas da página viram mensagens para um
+//! worker, o único que abre o SQLite, em OPFS (ADR 0003).
+
+pub mod calls;
+pub mod desk;
+#[cfg(target_arch = "wasm32")]
+mod locks;
+#[cfg(target_arch = "wasm32")]
+pub mod page;
+#[cfg(all(target_arch = "wasm32", feature = "store"))]
+pub mod worker;
+
+use grimorio_core::storage::StoreStatus;
+use serde::{Deserialize, Serialize};
+
+/// Pedido da página para ficar com o banco que está em outra aba.
+#[cfg(target_arch = "wasm32")]
+pub(crate) const TAKE_OVER: &str = "take-over";
+
+/// O que o worker conta à página sem ela pedir.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Notice {
+    /// O worker está de pé e segura a trava com o nome dele. Quando ela se solta,
+    /// ele morreu.
+    Alive,
+    Status(StoreStatus),
+    /// Um pânico. O worker não serve mais.
+    Broken(String),
+}

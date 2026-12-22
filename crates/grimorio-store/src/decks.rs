@@ -40,7 +40,7 @@ impl Store {
     }
 
     pub fn create_deck(&mut self, name: &str, format: Option<&str>) -> Outcome<DeckSummary> {
-        let name = filled(name).ok_or(StoreError::Invalid("deck sem nome"))?;
+        let name = filled(name).ok_or_else(|| StoreError::Invalid("deck sem nome".into()))?;
         self.write(|tx| {
             let id = tx
                 .query_row(
@@ -68,7 +68,7 @@ impl Store {
             match change {
                 DeckChange::Name(name) => set(
                     "name",
-                    &filled(name).ok_or(StoreError::Invalid("deck sem nome"))?,
+                    &filled(name).ok_or_else(|| StoreError::Invalid("deck sem nome".into()))?,
                 )?,
                 DeckChange::Format(format) => set("format", &format.as_deref().and_then(filled))?,
                 DeckChange::Cover(printing) => set("cover_id", printing)?,
@@ -219,7 +219,9 @@ impl Store {
     pub fn set_card_printings(&mut self, changes: &[PrintingChange]) -> Outcome<CardsWritten> {
         let ids: BTreeSet<_> = changes.iter().map(|change| &change.card).collect();
         if ids.len() < changes.len() {
-            return Err(StoreError::Invalid("duas edições para a mesma linha"));
+            return Err(StoreError::Invalid(
+                "duas edições para a mesma linha".into(),
+            ));
         }
         self.write(|tx| {
             let mut touched = Touched::default();
@@ -230,7 +232,9 @@ impl Store {
             let edits = changes.iter().map(|change| {
                 let card = read_card(tx, &change.card)?;
                 let name = match &change.name {
-                    Some(name) => filled(name).ok_or(StoreError::Invalid("carta sem nome"))?,
+                    Some(name) => {
+                        filled(name).ok_or_else(|| StoreError::Invalid("carta sem nome".into()))?
+                    }
                     None => &card.name,
                 };
                 let line = Line {
@@ -716,9 +720,10 @@ struct Line {
 impl Line {
     fn new(card: &NewDeckCard) -> Outcome<Self> {
         if card.quantity == 0 {
-            return Err(StoreError::Invalid("carta com quantidade zero"));
+            return Err(StoreError::Invalid("carta com quantidade zero".into()));
         }
-        let name = filled(&card.name).ok_or(StoreError::Invalid("carta sem nome"))?;
+        let name =
+            filled(&card.name).ok_or_else(|| StoreError::Invalid("carta sem nome".into()))?;
         let printing = card.printing.as_ref();
         printing.map_or(Ok(()), check_printing)?;
         Ok(Self {
@@ -777,7 +782,9 @@ impl Line {
 /// Sem os dois ids, cartas diferentes passariam por uma só.
 fn check_printing(printing: &Printing) -> Outcome<()> {
     if filled(&printing.id).is_none() || filled(&printing.oracle_id).is_none() {
-        return Err(StoreError::Invalid("impressão sem id ou sem oracle_id"));
+        return Err(StoreError::Invalid(
+            "impressão sem id ou sem oracle_id".into(),
+        ));
     }
     Ok(())
 }
