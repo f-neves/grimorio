@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::card_meta::{Color, is_basic_by_type_line, is_basic_land_name};
 use crate::csv::CardFinish;
 use crate::deck_import::CardZone;
@@ -10,15 +12,15 @@ use crate::storage::Reply;
 use crate::text::normalize_name;
 
 /// Identificador de um deck, um uuid criado no aparelho.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct DeckId(pub String);
 
 /// Identificador de uma linha de deck, um uuid criado no aparelho.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct DeckCardId(pub String);
 
 /// Dados de uma impressão, vindos do Scryfall.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Printing {
     /// Id do Scryfall, que separa edição, número e idioma.
     pub id: String,
@@ -45,7 +47,7 @@ pub struct Printing {
 }
 
 /// Um deck na lista de decks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckSummary {
     pub id: DeckId,
     pub name: String,
@@ -63,7 +65,7 @@ pub struct DeckSummary {
 }
 
 /// Uma linha do deck.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeckCard {
     pub id: DeckCardId,
     pub deck_id: DeckId,
@@ -260,7 +262,7 @@ impl DeckCard {
 }
 
 /// Um deck aberto.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Deck {
     pub summary: DeckSummary,
     /// Na ordem em que entraram. A tela ordena com `card_sort`.
@@ -268,7 +270,7 @@ pub struct Deck {
 }
 
 /// Mudança nos dados de um deck.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeckChange {
     Name(String),
     /// Texto livre. Vazio é o mesmo que `None`.
@@ -279,7 +281,7 @@ pub enum DeckChange {
 }
 
 /// Carta a gravar num deck.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewDeckCard {
     pub name: String,
     pub zone: CardZone,
@@ -293,7 +295,7 @@ pub struct NewDeckCard {
 }
 
 /// Impressão nova de uma linha: troca de edição ou carta pendente identificada.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PrintingChange {
     pub card: DeckCardId,
     pub printing: Printing,
@@ -305,7 +307,7 @@ pub struct PrintingChange {
 
 /// Carta com mais cópias do que o formato aceita. Nada foi cortado: a tela
 /// decide.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverLimit {
     pub deck_id: DeckId,
     pub name: String,
@@ -315,7 +317,7 @@ pub struct OverLimit {
 }
 
 /// O que uma gravação mudou, para a tela não reler o resto.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CardsWritten {
     /// Linhas novas ou alteradas, já como ficaram. Inclui as que só ganharam dados
     /// novos da impressão.
@@ -329,7 +331,7 @@ pub struct CardsWritten {
 }
 
 /// O deck depois de uma mudança.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckWritten {
     pub deck: DeckSummary,
     /// Ao mudar o formato, todas as cartas acima do limite novo.

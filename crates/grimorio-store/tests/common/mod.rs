@@ -10,10 +10,11 @@ use rusqlite::Connection;
 /// Roda cada função da lista como teste nos dois lados. No navegador, num worker
 /// e com o arquivo em OPFS.
 macro_rules! battery {
-    ($($name:ident)*) => {
+    ($($(#[$($note:tt)*])* $name:ident)*) => {
         #[cfg(not(target_arch = "wasm32"))]
         mod native {
             $(#[test]
+            $(#[$($note)*])*
             fn $name() {
                 super::$name(&crate::common::File::new(stringify!($name)));
             })*
@@ -23,6 +24,7 @@ macro_rules! battery {
         mod browser {
             use wasm_bindgen_test::wasm_bindgen_test;
             $(#[wasm_bindgen_test]
+            $(#[$($note)*])*
             async fn $name() {
                 super::$name(&crate::common::File::new(stringify!($name)).await);
             })*

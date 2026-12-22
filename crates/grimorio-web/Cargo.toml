@@ -6,12 +6,59 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+# A página. O banco fica no outro binário, que só o worker carrega.
+[[bin]]
+name = "grimorio-web"
+path = "src/main.rs"
+
+[[bin]]
+name = "store-worker"
+path = "src/bin/store-worker.rs"
+required-features = ["store"]
+
+# O lado que abre o banco. A página é montada sem ele: o SQLite entraria nela
+# mesmo sem uso.
+[features]
+default = ["store"]
+store = [
+    "dep:grimorio-store",
+    "dep:rusqlite",
+    "dep:sqlite-wasm-rs",
+    "dep:sqlite-wasm-vfs",
+]
+
 [dependencies]
+futures-channel.workspace = true
 grimorio-core.workspace = true
+grimorio-store = { workspace = true, optional = true }
 grimorio-ui.workspace = true
 leptos.workspace = true
-# Só para prender a versão: tem de ser igual à da ferramenta que o trunk usa.
+serde.workspace = true
+serde_json.workspace = true
+# Tem de ser igual à da ferramenta que o trunk usa.
 wasm-bindgen.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true
+rusqlite = { workspace = true, optional = true }
+sqlite-wasm-rs = { workspace = true, optional = true }
+sqlite-wasm-vfs = { workspace = true, optional = true }
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = [
+    "AbortController",
+    "AbortSignal",
+    "BroadcastChannel",
+    "DedicatedWorkerGlobalScope",
+    "DomException",
+    "ErrorEvent",
+    "MessageEvent",
+    "Window",
+    "Worker",
+    "WorkerOptions",
+] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rusqlite.workspace = true
 
 [lints]
 workspace = true

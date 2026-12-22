@@ -1,5 +1,7 @@
 //! O que se lê de uma carta: grupo de tipo, terreno, cores e formato.
 
+use serde::{Deserialize, Serialize};
+
 use crate::text::{has_word, normalize_name};
 
 /// Grupo de tipo, na ordem de uma lista de deck.
@@ -161,7 +163,7 @@ pub fn uses_color_identity(format: Option<&str>) -> bool {
 }
 
 /// Cor de mana.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Color {
     White,
     Blue,

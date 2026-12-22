@@ -15,7 +15,7 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `card_sort` | `SortMode` e `sort_cards`: ordem das listas do deck e da coleção |
 | `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número, acabamento (`*F*` e `*E*`) e a linha original, mais os avisos que a tela deve mostrar |
 | `csv` | `parse_collection_csv`: CSV de coleção para `ParsedCollection`: as linhas, mais as condições que não se reconheceu e entraram como NM |
-| `storage` | `StoreError` e `Reply`, comuns às interfaces de banco |
+| `storage` | `StoreError`, `Reply` e o estado do banco (`StoreStatus`, `StoreAccess`), comuns às interfaces de banco |
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
 | `decks` | `DeckStore`, a interface dos decks, com os tipos que ela recebe e devolve; `over_limit`, a conta do limite de cópias |
 
@@ -48,13 +48,33 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 - A mesma carta, na lista e no limite de cópias, é a de mesma impressão ou mesmo `oracle_id`. A linha sem edição procura a carta pelo nome: primeiro o inteiro (exibido, inglês ou impresso), depois uma das faces. Se o nome serve a duas cartas, ela fica à parte, como pendente, só com as de mesmo nome. O limite de cópias olha só as linhas do deck; a importação, também as impressões guardadas. O nome nunca junta duas cartas conhecidas.
 - Impressão sem `id` ou sem `oracle_id` é recusada com `StoreError::Invalid`.
 - `changed` traz também as linhas do deck que só ganharam dados novos da impressão. As outras telas abertas releem.
-- `replace_cards` troca a quantidade das cartas que a lista cita, zona por zona. As outras ficam. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada. Sobram dois casos. O primeiro, a corrigir antes de a importação chegar à tela: uma pendente de duas faces que sai do deck deixa de contar como dona da face, e a segunda importação pode reduzir a outra carta com esse nome. O segundo: o nome que só linhas do deck exibem, sem estar em nenhuma impressão guardada, quando a carta fica com menos cópias do que nomes assim. A segunda importação pode criar uma pendente e, se dois desses nomes também forem de outras cartas, mexer numa delas.
+- `replace_cards` troca a quantidade das cartas que a lista cita, zona por zona. As outras ficam. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada. Sobra um caso: o nome que só linhas do deck exibem, sem estar em nenhuma impressão guardada, quando a carta fica com menos cópias do que nomes assim. A segunda importação pode criar uma pendente e, se dois desses nomes também forem de outras cartas, mexer numa delas.
 - Na importação, a linha sem edição é da única carta que tem o nome dela. Os donos de um nome são contados em todas as impressões guardadas no aparelho, mesmo as que nenhum deck usa mais, e nas linhas do deck e da lista: primeiro pelo nome inteiro (exibido, inglês ou impresso) e, sem dono, por uma das faces. Com dois donos, a linha fica à parte, mesmo que só um deles esteja no deck: uma pendente a mais não é perda, uma cópia a menos é.
 - O nome inteiro só ganha da face de outra carta se uma linha do deck ou da lista o exibe, ou se é o nome em inglês dela. Se o aparelho o conhece só pelas impressões guardadas, conta como empate. Assim, conhecer mais impressões pode levar uma linha a achar a carta que não achava, ou a ficar à parte, mas nunca de uma carta para outra.
 - O nome que o aparelho só conhece de uma carta vale para ela, mesmo que exista outra com o mesmo nome que ele nunca viu.
-- O nome que só uma linha exibe passa para outra que fica no deck ou, sem outra que o receba, segura uma cópia na linha que ia sair, dentro do total da lista.
+- O nome que só uma linha exibe passa para outra que fica no deck ou, sem outra que o receba, segura uma cópia na linha que ia sair, dentro do total da lista. Só contam os nomes que alguma linha sem edição, do deck ou da lista, ainda usa depois da importação.
+- A pendente de duas faces também é dona delas. Quando a lista a cita por uma face, a linha que fica leva o nome inteiro.
+- Exceção conhecida, a corrigir antes de a importação chegar à tela: quando uma linha proxy e uma linha real da mesma carta exibem nomes diferentes, que só existem nas linhas, e a lista cita os dois, a linha proxy é segurada pelo nome e uma cópia real sai a mais. O total da lista é respeitado.
 - Na lista importada, proxy não vira cópia real. A quantidade da lista é o total da carta na zona: ficam primeiro as cópias reais que já existem, depois as proxies que já existem, na edição delas, e só o que ainda faltar entra como cópia real. Com 1 proxy no deck, a lista com 4 deixa 1 proxy e 3 reais. Se a lista marcar proxy numa carta, vale o que ela diz para aquela carta e zona.
 - A carta gravada traz os dados da impressão, e o banco os guarda. `DeckCard::printing` só fica vazio na carta pendente ou quando a linha chegou por sincronização antes dos dados.
+
+### Estado do banco
+
+A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn DeckStore>, access: Rc<dyn StoreAccess> }`, que é do `grimorio-ui`. `StoreError` e `StoreStatus` são `Clone + PartialEq + Send + Sync`.
+
+| `StoreStatus` | As chamadas | A tela |
+|---|---|---|
+| `Opening` | esperam, na ordem | mostra carregando |
+| `Ready` | são atendidas | relê a cada vez que chega aqui: outra aba pode ter gravado |
+| `InOtherTab(TakeOver)` | voltam `InUse` | mostra aviso, nunca lista vazia. O banco abre sozinho quando a outra aba o solta |
+| `Failed(erro)` | voltam o erro | mostra o erro. `Unsupported` e `NewerSchema` não se resolvem tentando de novo |
+
+- As chamadas são atendidas na ordem em que foram feitas, e toda `Reply` termina. Se o banco passa para outra aba, a que já tinha entrado volta com a resposta dela, e a que não foi gravada volta `InUse`. Se o banco cai, a que estava com ele volta `Interrupted`: pode ter entrado ou não, então a tela relê antes de repetir. A gravação nunca fica pela metade.
+- `watch` é chamado uma vez pela `App` e vale até a página fechar. Só avisa mudança, e nunca de dentro da própria chamada `watch`: o estado inicial se lê com `status()`.
+- `take_over()` pede o banco à outra aba, que termina a gravação em curso, fecha o banco e passa a mostrar o aviso. O estado vai a `Asked` e, sem resposta em 5 s (aba congelada no celular), a `NoAnswer`: a tela pede para fechar a outra aba. Pode ser chamado de novo em `NoAnswer`. Fora de `InOtherTab`, e em `Asked`, não faz nada.
+- `retry()` abre outro worker, passando por `Opening`. Vale em `Failed` e em `Opening`: a tela pode oferecê-lo se a abertura demorar mais que uns 10 s. As chamadas que esperavam continuam esperando.
+- A abertura que passa 120 s sem dar notícia vai a `Failed`. Desfazer uma gravação grande interrompida, com o disco ocupado, já levou 87 s.
+- O worker que cai é trocado por outro, até três vezes em um minuto. Na quarta, o estado vai a `Failed`.
 
 ## `grimorio-store`
 
@@ -64,7 +84,7 @@ O esquema está em `crates/grimorio-store/src/migrations/`, um arquivo por vers�
 
 Linha que se juntou a outra, também a que sai porque a lista trocou a edição da carta, sai com `merged_into` apontando para a que ficou, e com a quantidade que tinha. O apontamento não muda depois: se a que ficou também se juntar a uma terceira, segue-se o caminho. A que o usuário apagou, ou que a lista só reduziu a zero, não aponta para ninguém.
 
-Bateria nos dois lados: `cargo test -p grimorio-store`, e o mesmo com `--target wasm32-unknown-unknown`, que abre o Chrome sem janela e grava em OPFS. O segundo precisa do `wasm-bindgen-test-runner` 0.2.130 no `PATH`, do `chromedriver` da versão do Chrome em `CHROMEDRIVER` e de um `clang` com alvo WebAssembly.
+Bateria nos dois lados: `cargo test -p grimorio-store`, e o mesmo com `--target wasm32-unknown-unknown`, que abre o Chrome sem janela e grava em OPFS. O segundo precisa do `wasm-bindgen-test-runner` 0.2.130 no `PATH`, do `chromedriver` da versão do Chrome em `CHROMEDRIVER` e de um `clang` com alvo WebAssembly. O teste `timings` só mede e fica de fora: roda com `-- --include-ignored timings`.
 
 ## `grimorio-ui`
 
@@ -83,6 +103,12 @@ Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `
 ## `grimorio-web`
 
 Entrada do site, montada com `trunk build --release --locked` em `crates/grimorio-web`, com o trunk 0.22.2, o wasm-bindgen 0.2.130 e o wasm-opt `version_131`, fixados no `Trunk.toml`: outra versão do trunk recusa montar. O `dist/` usa caminhos absolutos: quem publica serve na raiz, devolve o `index.html` para endereço de tela e responde 404 para arquivo ausente. Endereço de arquivo é o que termina em extensão (`.css`, `.woff2`), então endereço de tela não leva ponto no último trecho.
+
+`page::open()` devolve as duas metades da ligação com o banco: `Remote`, que implementa as interfaces do núcleo, e `Link`, que implementa `StoreAccess`. Só um worker abre o SQLite, em OPFS, e só com a trava `grimorio` do Web Locks na mão. O navegador sem Web Locks ou sem OPFS dá `Unsupported`: nada é gravado em memória às escondidas. A janela anônima do Chrome tem OPFS e funciona, mas o navegador apaga tudo quando ela fecha, e não há como saber que ela é anônima.
+
+- Interface nova: uma lista `calls!` em `calls.rs`, com o nome, os argumentos, a resposta e o método do `Store` de cada chamada, e uma variante em `Call`.
+- O worker é outro binário, `store-worker`, com a feature `store`. A página é montada sem ela, para não carregar o SQLite.
+- Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed`, com o texto que manda recarregar: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.
 
 Conferências do site montado, as mesmas do CI:
 
