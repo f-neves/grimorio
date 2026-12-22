@@ -12,7 +12,7 @@ use crate::{
     failure::Failure,
     over_limit::OverLimitNotice,
     waiting::Waiting,
-    writes::{Ask, Change, Mark, Settled, Write, Writes},
+    writes::{Ask, Change, Mark, Settled, Write, Writes, landed_by},
 };
 
 type Decks = Vec<DeckSummary>;
@@ -77,6 +77,7 @@ impl DeckList {
 
     /// Cria um deck sem formato e entrega o que nasceu.
     pub(crate) fn create(self, name: String, created: Callback<DeckSummary>) {
+        let wanted = name.clone();
         self.created.update_value(|created| *created += 1);
         let shown = DeckSummary {
             id: DeckId(format!("criando-{}", self.created.get_value())),
@@ -93,6 +94,11 @@ impl DeckList {
             name: name.clone(),
             target: shown.id.0.clone(),
             mark: Mark::Creating,
+            // Com o mesmo nome e que não se conhecia: é ele.
+            landed: Arc::new(move |before: &Decks, now: &Decks| {
+                let mut same = now.iter().filter(|deck| deck.name == wanted);
+                same.any(|deck| before.iter().all(|old| old.id != deck.id))
+            }),
             preview: Arc::new(move |decks: &mut Decks| decks.insert(0, shown.clone())),
             send: self.ask(
                 move |store, _| store.create(name.clone(), None),
@@ -154,6 +160,7 @@ impl DeckList {
             name: self.name_of(id),
             target: id.0.clone(),
             mark: Mark::Saving,
+            landed: landed_by(preview.clone()),
             preview,
             send: self.ask(
                 |store, decks| store.reorder(decks.iter().map(|deck| deck.id.clone()).collect()),
@@ -170,12 +177,13 @@ impl DeckList {
 
     /// Exclui. O deck fica na tela, marcado, até o banco responder.
     pub(crate) fn delete(self, id: DeckId, deleted: Callback<DeckId>) {
-        let gone = id.clone();
+        let (gone, wanted) = (id.clone(), id.clone());
         self.writes.push(Write {
             title: "Não consegui excluir o deck",
             name: self.name_of(&id),
             target: id.0.clone(),
             mark: Mark::Deleting,
+            landed: Arc::new(move |_, now| now.iter().all(|deck| deck.id != wanted)),
             preview: Arc::new(|_| {}),
             send: self.ask(
                 move |store, _| store.delete(id.clone()),
@@ -200,16 +208,18 @@ impl DeckList {
         shown: impl Fn(&mut DeckSummary) + Send + Sync + 'static,
     ) {
         let target = id.clone();
+        let preview: Change<Decks> = Arc::new(move |decks| {
+            if let Some(deck) = decks.iter_mut().find(|deck| deck.id == target) {
+                shown(deck);
+            }
+        });
         self.writes.push(Write {
             title,
             name: self.name_of(&id),
             target: id.0.clone(),
             mark: Mark::Saving,
-            preview: Arc::new(move |decks| {
-                if let Some(deck) = decks.iter_mut().find(|deck| deck.id == target) {
-                    shown(deck);
-                }
-            }),
+            landed: landed_by(preview.clone()),
+            preview,
             send: self.ask(
                 move |store, _| store.update(id.clone(), change.clone()),
                 move |written: DeckWritten| {

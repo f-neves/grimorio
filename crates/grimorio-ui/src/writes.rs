@@ -30,6 +30,19 @@ pub(crate) enum Mark {
     Deleting,
 }
 
+/// A mudança está no que o banco tem agora? Recebe o que se sabia antes de pedir e o
+/// que a leitura trouxe.
+pub(crate) type Landed<S> = Arc<dyn Fn(&S, &S) -> bool + Send + Sync>;
+
+/// Para a mudança que, feita de novo, não muda nada.
+pub(crate) fn landed_by<S: Clone + PartialEq + 'static>(preview: Change<S>) -> Landed<S> {
+    Arc::new(move |_, now| {
+        let mut again = now.clone();
+        preview(&mut again);
+        again == *now
+    })
+}
+
 /// O que fazer quando o banco confirma.
 pub(crate) struct Settled<S> {
     /// Leva ao que está gravado o que o banco respondeu.
@@ -49,6 +62,8 @@ pub(crate) struct Write<S> {
     pub(crate) preview: Change<S>,
     /// Pede ao banco. Recebe o que está gravado, já com esta mudança.
     pub(crate) send: Ask<S>,
+    /// Serve quando o banco cai antes de responder: a gravação pode ter entrado.
+    pub(crate) landed: Landed<S>,
 }
 
 impl<S> Clone for Write<S> {
@@ -60,13 +75,13 @@ impl<S> Clone for Write<S> {
             mark: self.mark,
             preview: self.preview.clone(),
             send: self.send.clone(),
+            landed: self.landed.clone(),
         }
     }
 }
 
 /// Em que pé está a conversa com o banco.
-#[derive(Clone, Copy, Default)]
-struct Progress {
+struct Progress<S> {
     /// Há uma gravação no banco.
     is_writing: bool,
     /// Uma gravação falhou: as outras esperam a leitura, mas não para sempre.
@@ -74,6 +89,8 @@ struct Progress {
     must_read: bool,
     /// A leitura em curso. As anteriores não contam mais.
     reading: Option<Wait>,
+    /// A gravação que ficou sem resposta, e o que se sabia antes dela.
+    doubtful: Option<(Write<S>, S)>,
 }
 
 /// O que uma tela lê e grava. Vive com o aplicativo: a resposta pode chegar depois
@@ -87,7 +104,7 @@ pub(crate) struct Writes<S: Send + Sync + 'static> {
     /// A primeira é a que está no banco agora.
     pending: RwSignal<Vec<(Wait, Write<S>)>>,
     shown: Memo<Option<Result<S, StoreError>>>,
-    progress: StoredValue<Progress>,
+    progress: StoredValue<Progress<S>>,
     failure: Failure,
     waiting: Waiting,
 }
@@ -127,7 +144,13 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
             error,
             pending,
             shown,
-            progress: StoredValue::new(Progress::default()),
+            progress: StoredValue::new(Progress {
+                is_writing: false,
+                is_held: false,
+                must_read: false,
+                reading: None,
+                doubtful: None,
+            }),
             failure,
             waiting,
         }
@@ -172,7 +195,9 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
 
     /// Manda a próxima ao banco, se for a hora.
     fn run(self) {
-        if self.progress.get_value().is_writing || self.progress.get_value().is_held {
+        if self.progress.with_value(|now| now.is_writing)
+            || self.progress.with_value(|now| now.is_held)
+        {
             return;
         }
         let next = self
@@ -185,7 +210,7 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
                 self.progress.update_value(|now| now.is_writing = false);
                 self.run();
             });
-        } else if self.progress.get_value().must_read {
+        } else if self.progress.with_value(|now| now.must_read) {
             self.read();
         }
     }
@@ -198,12 +223,13 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         let reply = self.read.with_value(|read| read());
         spawn_local(async move {
             let reply = reply.await;
-            if self.progress.get_value().reading != Some(wait) {
+            if self.progress.with_value(|now| now.reading) != Some(wait) {
                 return;
             }
             self.forget_reading();
             match reply {
                 Ok(state) => {
+                    self.settle_doubt(Some(&state));
                     self.saved.set(Some(state));
                     self.error.set(None);
                 }
@@ -215,7 +241,7 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
 
     /// A resposta da leitura em curso não interessa mais. Diz se havia uma.
     fn forget_reading(self) -> bool {
-        let reading = self.progress.get_value().reading;
+        let reading = self.progress.with_value(|now| now.reading);
         self.progress.update_value(|now| now.reading = None);
         if let Some(wait) = reading {
             self.waiting.end(wait);
@@ -223,14 +249,43 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         reading.is_some()
     }
 
+    /// Resolve a gravação sem resposta pelo que a leitura trouxe. Se ela entrou, não há
+    /// o que avisar. Só se sabe que repetir é seguro quando se vê que não entrou.
+    fn settle_doubt(self, now: Option<&S>) {
+        let Some((write, before)) = self
+            .progress
+            .try_update_value(|now| now.doubtful.take())
+            .flatten()
+        else {
+            return;
+        };
+        match now {
+            Some(now) if (write.landed)(&before, now) => {}
+            now => self.report(write, &StoreError::Interrupted, now.is_some()),
+        }
+    }
+
+    fn report(self, write: Write<S>, error: &StoreError, can_repeat: bool) {
+        let is_newest = self.pending.with_untracked(|pending| {
+            let mut newer = pending.iter();
+            newer.all(|(_, newer)| newer.target != write.target)
+        });
+        let again = write.clone();
+        let retry: Retry = Arc::new(move || self.push(again.clone()));
+        let retry = (is_newest && can_repeat).then_some(retry);
+        self.failure.report(write, error, retry);
+    }
+
     /// As gravações podem seguir.
     fn release(self) {
+        self.settle_doubt(None);
         self.progress.update_value(|now| now.is_held = false);
         self.run();
     }
 
     async fn write(self, write: Write<S>) {
-        let reply = match self.saved.get_untracked() {
+        let before = self.saved.get_untracked();
+        let reply = match before.clone() {
             Some(mut state) => {
                 (write.preview)(&mut state);
                 (write.send)(&state).await
@@ -238,14 +293,10 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
             // Só se grava sobre o que já se leu.
             None => Err(StoreError::Failed("gravação antes da leitura".to_owned())),
         };
-        let mut is_newest = false;
         self.pending.update(|pending| {
             for (wait, _) in pending.drain(..1) {
                 self.waiting.end(wait);
             }
-            is_newest = pending
-                .iter()
-                .all(|(_, newer)| newer.target != write.target);
         });
         // A leitura em curso pode ter saído antes desta gravação.
         if self.forget_reading() || self.error.with_untracked(Option::is_some) {
@@ -264,20 +315,22 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
                 // O que falhou pode ter falhado por o banco já não ser o que a tela
                 // pensa: a próxima gravação espera a leitura.
                 self.progress.update_value(|now| now.is_held = true);
+                match before.filter(|_| error == StoreError::Interrupted) {
+                    Some(before) => self
+                        .progress
+                        .update_value(|now| now.doubtful = Some((write, before))),
+                    None => self.report(write, &error, true),
+                }
                 self.read();
-                let held = self.progress.get_value().reading;
+                let held = self.progress.with_value(|now| now.reading);
                 set_timeout(
                     move || {
-                        if held.is_some() && self.progress.get_value().reading == held {
+                        if held.is_some() && self.progress.with_value(|now| now.reading) == held {
                             self.release();
                         }
                     },
                     PATIENCE,
                 );
-                let again = write.clone();
-                let retry: Retry = Arc::new(move || self.push(again.clone()));
-                let retry = is_newest.then_some(retry);
-                self.failure.report(write, &error, retry);
             }
         }
     }

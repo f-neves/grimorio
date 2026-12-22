@@ -5,6 +5,7 @@
 //!
 //! - `banco-falha`: nome da próxima chamada que falha, uma vez só (`list`, `update`);
 //! - `banco-erro`: com qual erro, `NotFound`, `InUse`, `Interrupted` ou `Unsupported`. Sem ele, `Failed`;
+//! - `banco-entrou`: com `Interrupted`, a chamada que falha grava antes;
 //! - `banco-espera`: demora de cada resposta, em milissegundos;
 //! - `banco-preso`: nome da próxima chamada que nunca responde, uma vez só;
 //! - `banco-decks`: quantos decks existem ao abrir a página.
@@ -231,6 +232,11 @@ impl MemoryStore {
                 pending::<()>().await;
             }
             match planned_failure(call) {
+                // O banco cai depois de gravar.
+                Some(StoreError::Interrupted) if take("banco-entrou", call) => {
+                    let _ = run(&mut decks.borrow_mut());
+                    Err(StoreError::Interrupted)
+                }
                 Some(error) => Err(error),
                 None => run(&mut decks.borrow_mut()),
             }

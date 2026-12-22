@@ -59,7 +59,7 @@ impl Failure {
             target,
             text: match error {
                 // Pode ter entrado. A tela já está relendo.
-                StoreError::Interrupted => "O banco deste aparelho caiu antes de responder. A mudança pode não ter sido gravada: confira antes de tentar de novo.".to_owned(),
+                StoreError::Interrupted => "O banco deste aparelho caiu antes de responder. A mudança pode não ter sido gravada.".to_owned(),
                 _ => format!("{} Nada foi mudado.", explain(error)),
             },
             retry: retry.filter(|_| can_retry(error)),
