@@ -54,6 +54,7 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 - O nome que o aparelho só conhece de uma carta vale para ela, mesmo que exista outra com o mesmo nome que ele nunca viu.
 - O nome que só uma linha exibe passa para outra que fica no deck ou, sem outra que o receba, segura uma cópia na linha que ia sair, dentro do total da lista. Só contam os nomes que alguma linha sem edição, do deck ou da lista, ainda usa depois da importação.
 - A pendente de duas faces também é dona delas. Quando a lista a cita por uma face, a linha que fica leva o nome inteiro.
+- Exceção conhecida, a corrigir antes de a importação chegar à tela: quando uma linha proxy e uma linha real da mesma carta exibem nomes diferentes, que só existem nas linhas, e a lista cita os dois, a linha proxy é segurada pelo nome e uma cópia real sai a mais. O total da lista é respeitado.
 - Na lista importada, proxy não vira cópia real. A quantidade da lista é o total da carta na zona: ficam primeiro as cópias reais que já existem, depois as proxies que já existem, na edição delas, e só o que ainda faltar entra como cópia real. Com 1 proxy no deck, a lista com 4 deixa 1 proxy e 3 reais. Se a lista marcar proxy numa carta, vale o que ela diz para aquela carta e zona.
 - A carta gravada traz os dados da impressão, e o banco os guarda. `DeckCard::printing` só fica vazio na carta pendente ou quando a linha chegou por sincronização antes dos dados.
 
