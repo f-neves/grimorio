@@ -16,6 +16,8 @@ O site e o aplicativo guardam os dados no aparelho e precisam das mesmas consult
 - **Banco do aplicativo atual:** a conversão do esquema antigo é código próprio, testado com um banco inventado e com uma cópia anonimizada do banco real, comparando contagens e quantidades antes e depois.
 - A mesma bateria de consultas roda nos dois lados no CI, com a versão do SQLite conferida.
 
+- **Depois da prova 4 (22/12/2026):** o mesmo código em `rusqlite` serve aos dois lados, sem o pacote em JavaScript. Toda conexão liga `PRAGMA foreign_keys`, porque o padrão difere. A busca por prefixo é por faixa, não por `LIKE`. A carga do índice usa linhas já em ordem, `cache_size` de 64 MB e nenhum índice repetido. Backup importado entra com nome provisório, passa pelo `integrity_check` e só então substitui o banco.
+
 ## Em aberto
 
 Como o índice de cartas chega aos dois lados (dentro do APK ou baixado, tamanho e atualização). Hoje é baixado, completo e depois por diferença. Decidir antes da fase 2, com o tempo de importação medido na prova 4.

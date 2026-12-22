@@ -15,9 +15,9 @@ Os dados passam a ser locais no site e no aplicativo, e o Supabase vira o ponto 
 - `updated_at` é carimbado pelo servidor e serve só para mostrar. A hora do aparelho não decide nada.
 - No aparelho, cada linha guarda a última `rev` conhecida, os valores daquela versão e quais campos mudaram desde então.
 
-**Descida:** linhas com `rev` maior que a última vista. Aplicar a mesma linha duas vezes não muda nada.
+**Descida:** linhas com `rev` maior que a última vista. Aplicar a mesma linha duas vezes não muda nada. As páginas são reunidas e aplicadas numa transação só, com `PRAGMA defer_foreign_keys = ON`, porque uma carta pode chegar antes do deck dela.
 
-**Subida:** uma função no banco, numa transação só. Ela trava as linhas, compara a `rev` conhecida, mescla e devolve a linha final, que o aparelho aplica. É `security invoker`, com `search_path` fixo, para o RLS valer dentro dela. Cada lote leva um identificador, gravado no servidor: lote repetido devolve o resultado da primeira vez, sem somar de novo.
+**Subida:** uma função no banco, numa transação só. Ela trava as linhas, compara a `rev` conhecida, mescla e devolve a linha final, que o aparelho aplica. É `security invoker`, com `search_path` fixo, para o RLS valer dentro dela. O contador, os lotes e os `id` trocados ficam em tabelas sem permissão para o usuário; só funções pequenas `security definer`, com `search_path` fixo e o usuário tirado de `auth.uid()`, mexem nelas. Cada lote leva um identificador, gravado no servidor: lote repetido devolve o resultado da primeira vez, sem somar de novo.
 
 **Conflito**
 
@@ -30,7 +30,7 @@ Os dados passam a ser locais no site e no aplicativo, e o Supabase vira o ponto 
 | pai apagado, filho editado no outro aparelho | o pai volta inteiro. Apagar um deck marca só o deck: as cartas ficam escondidas por ele, não marcadas uma a uma |
 | a mesma carta posta nos dois aparelhos | uma linha só, com as quantidades somadas |
 
-**Chave natural:** cada tabela que tem uma (carta e zona no deck, impressão física na coleção, nome do local, chave da etiqueta) ganha restrição única no servidor, só entre as linhas não apagadas. Na subida, a linha repetida se junta à que existe, e o servidor guarda que o `id` perdedor agora é o vencedor, para todos os aparelhos trocarem.
+**Chave natural:** cada tabela que tem uma (carta e zona no deck, impressão física na coleção, nome do local, chave da etiqueta) ganha restrição única no servidor, só entre as linhas não apagadas. Na subida, a linha repetida se junta à que existe, e o servidor guarda que o `id` perdedor agora é o vencedor, para todos os aparelhos trocarem. A função de subida faz essa troca também nas referências: um aparelho atrasado pode mandar cartas que ainda apontam para o `id` perdedor.
 
 **Primeira entrada na conta:** a soma não vale, porque o aparelho e a conta podem ter a mesma coleção e tudo dobraria. O usuário escolhe entre ficar com a conta, ficar com o aparelho ou juntar pela maior quantidade, com as contagens dos dois lados na tela e uma cópia do banco local antes.
 
@@ -42,7 +42,7 @@ Os dados passam a ser locais no site e no aplicativo, e o Supabase vira o ponto 
 
 ## Prova 5
 
-Um caso para cada linha da tabela de conflito, com o resultado escrito antes. Mais: relógio adiantado em um dia, queda no meio da subida, lote repetido, transação lenta durante uma descida e a primeira entrada com a mesma coleção nos dois lados.
+Um caso para cada linha da tabela de conflito, com o resultado escrito antes. Mais: relógio adiantado em um dia, queda no meio da subida, lote repetido, transação lenta durante uma descida, filho que aponta para o `id` perdedor e a primeira entrada com a mesma coleção nos dois lados.
 ## Descartado
 
 - **Última escrita vence pela hora do aparelho:** depende de relógio certo.
