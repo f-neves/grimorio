@@ -13,12 +13,10 @@ use sqlite_wasm_vfs::sahpool::{OpfsSAHError, OpfsSAHPoolCfgBuilder, OpfsSAHPoolU
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{
-    AbortController, BroadcastChannel, DedicatedWorkerGlobalScope, DomException, MessageEvent,
-};
+use web_sys::{AbortController, BroadcastChannel, DedicatedWorkerGlobalScope, MessageEvent};
 
 use crate::locks::{self, Held};
-use crate::{Notice, TAKE_OVER, calls};
+use crate::{Notice, PROTOCOL, TAKE_OVER, calls};
 
 /// A trava, o canal entre as abas, a pasta em OPFS e o VFS têm o mesmo nome.
 const NAME: &str = "grimorio";
@@ -36,6 +34,7 @@ pub fn start() {
     std::panic::set_hook(Box::new(move |info| {
         post(&panicked, &Notice::Broken(info.to_string()));
     }));
+    post(&scope, &Notice::Hello(PROTOCOL.to_owned()));
     let tabs = match BroadcastChannel::new(NAME) {
         Ok(tabs) => tabs,
         Err(error) => return post(&scope, &Notice::Status(StoreStatus::Failed(broken(&error)))),
@@ -86,10 +85,9 @@ impl Worker {
         }
         let worker = Rc::clone(self);
         // Nunca solta: é a prova de vida para a página.
-        locks::queue(&self.scope.name(), None, move |_| {
-            post(&worker.scope, &Notice::Alive);
-        })
-        .map_err(|error| broken(&error))?;
+        let denied = self.on_denied();
+        let alive = move |_| post(&worker.scope, &Notice::Alive);
+        locks::queue(&self.scope.name(), None, alive, denied).map_err(|error| broken(&error))?;
         let worker = Rc::clone(self);
         let on_ask = Closure::<dyn FnMut(MessageEvent)>::new(move |_| worker.asked_to_yield());
         self.tabs
@@ -125,18 +123,28 @@ impl Worker {
         let _ = self.scope.post_message(&message);
     }
 
+    /// Com os dados do site bloqueados, o navegador nega as travas. Não há outra aba.
+    fn on_denied(self: &Rc<Self>) -> impl FnOnce(&JsValue) + 'static {
+        let worker = Rc::clone(self);
+        move |error| {
+            *worker.turn.borrow_mut() = Turn::None;
+            worker.tell(StoreStatus::Failed(broken(error)));
+        }
+    }
+
     /// Entra na fila das abas. O banco abre quando chegar a vez.
     fn wait_turn(self: &Rc<Self>) -> Result<(), StoreError> {
         let abort = AbortController::new().map_err(|error| broken(&error))?;
         let signal = abort.signal();
         *self.turn.borrow_mut() = Turn::Waiting(abort);
         let worker = Rc::clone(self);
-        locks::queue(NAME, Some(&signal), move |held| {
+        let granted = move |held| {
             *worker.turn.borrow_mut() = Turn::Opening(held);
             worker.tell(StoreStatus::Opening);
             spawn_local(async move { worker.open().await });
-        })
-        .map_err(|error| broken(&error))?;
+        };
+        locks::queue(NAME, Some(&signal), granted, self.on_denied())
+            .map_err(|error| broken(&error))?;
         let worker = Rc::clone(self);
         self.after(PATIENCE, move || {
             if let (Turn::Waiting(_), false) = (&*worker.turn.borrow(), signal.aborted()) {
@@ -175,7 +183,9 @@ impl Worker {
             if attempt == OPEN_ATTEMPTS || !is_locked(&error) {
                 return Err(match error {
                     OpfsSAHError::NotSupported => StoreError::Unsupported,
-                    error if is_denied(&error) => StoreError::Unsupported,
+                    error if browser_error(&error).is_some_and(|name| is_refusal(&name)) => {
+                        StoreError::Unsupported
+                    }
                     error => StoreError::Failed(error.to_string()),
                 });
             }
@@ -277,7 +287,15 @@ fn has_sync_files() -> bool {
 }
 
 fn broken(error: &JsValue) -> StoreError {
-    StoreError::Failed(format!("{error:?}"))
+    match locks::error_name(error) {
+        Some(name) if is_refusal(&name) => StoreError::Unsupported,
+        _ => StoreError::Failed(format!("{error:?}")),
+    }
+}
+
+/// O navegador recusa guardar dados do site, como em algumas janelas anônimas?
+fn is_refusal(name: &str) -> bool {
+    name == "SecurityError" || name == "NotAllowedError"
 }
 
 /// O arquivo está aberto por outro worker?
@@ -285,14 +303,9 @@ fn is_locked(error: &OpfsSAHError) -> bool {
     browser_error(error).is_some_and(|name| name == "NoModificationAllowedError")
 }
 
-/// O navegador recusa guardar arquivos, como em algumas janelas anônimas?
-fn is_denied(error: &OpfsSAHError) -> bool {
-    browser_error(error).is_some_and(|name| name == "SecurityError" || name == "NotAllowedError")
-}
-
 fn browser_error(error: &OpfsSAHError) -> Option<String> {
     match error {
-        OpfsSAHError::Opfs { value, .. } => value.dyn_ref::<DomException>().map(DomException::name),
+        OpfsSAHError::Opfs { value, .. } => locks::error_name(value),
         _ => None,
     }
 }

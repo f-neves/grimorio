@@ -84,6 +84,7 @@ pub trait StoreAccess {
     /// Pede à outra aba que termine a gravação e solte o banco. Só vale em
     /// `InOtherTab`.
     fn take_over(&self);
-    /// Tenta abrir de novo. Só vale em `Failed`.
+    /// Tenta abrir de novo, com outro worker no site. Só vale em `Failed` e, se a
+    /// abertura demora, em `Opening`.
     fn retry(&self);
 }

@@ -97,6 +97,24 @@ impl Desk {
     }
 }
 
+/// As quedas do worker. Uma se conserta abrindo outro; várias seguidas, não.
+#[derive(Debug, Default)]
+pub struct Falls(Vec<f64>);
+
+impl Falls {
+    /// Quantas quedas em [`Self::WINDOW`] ainda abrem outro worker.
+    const LIMIT: usize = 3;
+    /// Em milissegundos.
+    const WINDOW: f64 = 60_000.0;
+
+    /// Anota uma queda na hora `now`, em milissegundos. Diz se vale abrir outro.
+    pub fn may_restart(&mut self, now: f64) -> bool {
+        self.0.retain(|fall| (now - fall).abs() < Self::WINDOW);
+        self.0.push(now);
+        self.0.len() <= Self::LIMIT
+    }
+}
+
 /// Quem pediu pode ter desistido de esperar.
 fn finish(sender: Sender<Answer>, answer: Answer) {
     let _ = sender.send(answer);
@@ -104,7 +122,7 @@ fn finish(sender: Sender<Answer>, answer: Answer) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, Desk};
+    use super::{Answer, Desk, Falls};
     use futures_channel::oneshot::Receiver;
     use grimorio_core::storage::{StoreError, StoreStatus, TakeOver};
 
@@ -131,6 +149,18 @@ mod tests {
         assert_eq!(got(&mut one), Some(Ok("a".to_owned())));
         assert_eq!(got(&mut two), Some(Ok("b".to_owned())));
         assert_eq!(got(&mut three), Some(Ok("c".to_owned())));
+    }
+
+    #[test]
+    fn only_falls_close_together_stop_the_restarts() {
+        let mut falls = Falls::default();
+        assert_eq!(
+            [0.0, 1.0, 2.0, 3.0].map(|at| falls.may_restart(at)),
+            [true, true, true, false]
+        );
+        assert!(falls.may_restart(60_003.0));
+        let mut falls = Falls::default();
+        assert!((0..20).all(|n| falls.may_restart(f64::from(n) * 25_000.0)));
     }
 
     #[test]

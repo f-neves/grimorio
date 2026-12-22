@@ -7,19 +7,23 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use grimorio_core::storage::{StoreAccess, StoreError, StoreStatus, TakeOver};
-use js_sys::{Array, Function};
+use js_sys::Array;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsValue};
 use web_sys::{ErrorEvent, MessageEvent, Worker, WorkerOptions};
 
 use crate::calls::{Remote, Transport};
-use crate::desk::{Desk, Numbered};
-use crate::{Notice, TAKE_OVER, locks};
+use crate::desk::{Desk, Falls, Numbered};
+use crate::locks::{self, Held};
+use crate::{Notice, PROTOCOL, TAKE_OVER};
 
 /// O arquivo que carrega o worker, na raiz do site.
 const SCRIPT: &str = "/store-worker-loader.js";
 /// Quanto esperar a outra aba, que pode estar congelada em segundo plano.
 const TAKE_OVER_WAIT: i32 = 5_000;
+/// Quanto a abertura pode ficar sem dar notícia. Desfazer uma gravação grande com o
+/// disco ocupado já levou 87 s: cortar antes só faria começar de novo.
+const OPENING_WAIT: i32 = 120_000;
 
 /// Abre o banco. As duas metades são da mesma ligação: as interfaces do núcleo e
 /// o estado do banco.
@@ -39,6 +43,11 @@ struct Inner {
     running: RefCell<Option<Running>>,
     /// Quantos workers já houve. Aviso de um anterior não vale.
     born: Cell<u32>,
+    /// O worker de agora já disse de que montagem é.
+    has_greeted: Cell<bool>,
+    /// Quantas notícias da abertura já houve.
+    news: Cell<u32>,
+    falls: RefCell<Falls>,
     watchers: RefCell<Vec<Watcher>>,
 }
 
@@ -62,9 +71,11 @@ impl Link {
     fn start(&self) {
         let born = self.0.born.get() + 1;
         self.0.born.set(born);
+        self.0.has_greeted.set(false);
         if let Err(error) = self.run(born) {
             self.fail(format!("o worker não abriu: {error:?}"));
         }
+        self.expect_the_opening();
     }
 
     fn run(&self, born: u32) -> Result<(), JsValue> {
@@ -113,12 +124,25 @@ impl Link {
             return;
         }
         let notice = data.as_string().unwrap_or_default();
-        match serde_json::from_str(&notice) {
+        let notice = serde_json::from_str(&notice);
+        let is_ours = match &notice {
+            Ok(Notice::Hello(protocol)) => protocol == PROTOCOL,
+            // O carregador só avisa que não deu.
+            Ok(Notice::Broken(_)) => true,
+            _ => self.0.has_greeted.get(),
+        };
+        if !is_ours {
+            self.fail("a página e o banco são de versões diferentes: recarregue a página".into());
+            return;
+        }
+        match notice {
+            Ok(Notice::Hello(_)) => self.0.has_greeted.set(true),
             Ok(Notice::Alive) => self.watch_life(),
             Ok(Notice::Status(status)) => self.set_status(&status),
             Ok(Notice::Broken(detail)) => self.died(self.0.born.get(), &detail),
             Err(error) => self.died(self.0.born.get(), &error.to_string()),
         }
+        self.expect_the_opening();
     }
 
     /// Entra na fila da trava do worker: só chega a vez quando ele morre, mesmo
@@ -128,17 +152,20 @@ impl Link {
         let name = self.0.running.borrow().as_ref().map(|r| r.name.clone());
         let Some(name) = name else { return };
         let link = self.clone();
-        let queued = locks::queue(&name, None, move |held| {
+        let ended = move |held: Held| {
             held.release();
             link.died(born, "o navegador encerrou o worker");
-        });
+        };
+        let link = self.clone();
+        let denied = move |error: &JsValue| link.died(born, &format!("{error:?}"));
+        let queued = locks::queue(&name, None, ended, denied);
         if let Err(error) = queued {
             self.fail(format!("travas do navegador: {error:?}"));
         }
     }
 
     /// O worker que já tinha se entendido com o banco é trocado por outro. O que
-    /// cai enquanto abre não: cairia de novo.
+    /// cai enquanto abre não, nem o que cai várias vezes seguidas: cairia de novo.
     fn died(&self, born: u32, detail: &str) {
         if self.0.born.get() != born || self.0.running.borrow().is_none() {
             return;
@@ -146,7 +173,7 @@ impl Link {
         self.stop();
         self.0.desk.borrow_mut().interrupt();
         let was_opening = *self.0.desk.borrow().status() == StoreStatus::Opening;
-        if was_opening {
+        if was_opening || !self.0.falls.borrow_mut().may_restart(js_sys::Date::now()) {
             self.fail(format!("o worker caiu: {detail}"));
         } else {
             self.restart();
@@ -201,18 +228,35 @@ impl Link {
     /// Passado o tempo, se a outra aba ainda não soltou o banco, é porque não vai.
     fn expect_the_other_tab(&self) {
         let link = self.clone();
-        let late = Closure::once_into_js(move || {
-            let is_waiting =
-                *link.0.desk.borrow().status() == StoreStatus::InOtherTab(TakeOver::Asked);
-            if is_waiting {
+        after(TAKE_OVER_WAIT, move || {
+            if link.status() == StoreStatus::InOtherTab(TakeOver::Asked) {
                 link.set_status(&StoreStatus::InOtherTab(TakeOver::NoAnswer));
             }
         });
-        let late: &Function = late.unchecked_ref();
-        if let Some(window) = web_sys::window() {
-            let _ =
-                window.set_timeout_with_callback_and_timeout_and_arguments_0(late, TAKE_OVER_WAIT);
+    }
+
+    /// Abertura que para de dar notícia não vai terminar, e há pedidos esperando por
+    /// ela.
+    fn expect_the_opening(&self) {
+        let news = self.0.news.get().wrapping_add(1);
+        self.0.news.set(news);
+        if self.status() != StoreStatus::Opening {
+            return;
         }
+        let link = self.clone();
+        after(OPENING_WAIT, move || {
+            if link.0.news.get() == news && link.status() == StoreStatus::Opening {
+                link.fail("o banco não terminou de abrir".into());
+            }
+        });
+    }
+}
+
+fn after(wait: i32, work: impl FnOnce() + 'static) {
+    let work = Closure::once_into_js(work);
+    if let Some(window) = web_sys::window() {
+        let _ = window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(work.unchecked_ref(), wait);
     }
 }
 
@@ -245,8 +289,9 @@ impl StoreAccess for Link {
     }
 
     fn retry(&self) {
-        if let StoreStatus::Failed(_) = self.status() {
+        if let StoreStatus::Failed(_) | StoreStatus::Opening = self.status() {
             self.stop();
+            self.0.falls.take();
             self.restart();
         }
     }

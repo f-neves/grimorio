@@ -70,7 +70,9 @@ A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn
 - As chamadas são atendidas na ordem em que foram feitas, e toda `Reply` termina. Se o banco passa para outra aba, a que já tinha entrado volta com a resposta dela, e a que não foi gravada volta `InUse`. Se o banco cai, a que estava com ele volta `Interrupted`: pode ter entrado ou não, então a tela relê antes de repetir. A gravação nunca fica pela metade.
 - `watch` é chamado uma vez pela `App` e vale até a página fechar. Só avisa mudança, e nunca de dentro da própria chamada `watch`: o estado inicial se lê com `status()`.
 - `take_over()` pede o banco à outra aba, que termina a gravação em curso, fecha o banco e passa a mostrar o aviso. O estado vai a `Asked` e, sem resposta em 5 s (aba congelada no celular), a `NoAnswer`: a tela pede para fechar a outra aba. Pode ser chamado de novo em `NoAnswer`. Fora de `InOtherTab`, e em `Asked`, não faz nada.
-- `retry()` só vale em `Failed`, e passa por `Opening`.
+- `retry()` abre outro worker, passando por `Opening`. Vale em `Failed` e em `Opening`: a tela pode oferecê-lo se a abertura demorar mais que uns 10 s. As chamadas que esperavam continuam esperando.
+- A abertura que passa 120 s sem dar notícia vai a `Failed`. Desfazer uma gravação grande interrompida, com o disco ocupado, já levou 87 s.
+- O worker que cai é trocado por outro, até três vezes em um minuto. Na quarta, o estado vai a `Failed`.
 
 ## `grimorio-store`
 
@@ -104,7 +106,7 @@ Entrada do site, montada com `trunk build --release --locked` em `crates/grimori
 
 - Interface nova: uma lista `calls!` em `calls.rs`, com o nome, os argumentos, a resposta e o método do `Store` de cada chamada, e uma variante em `Call`.
 - O worker é outro binário, `store-worker`, com a feature `store`. A página é montada sem ela, para não carregar o SQLite.
-- Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, a chamada volta `StoreError::Failed`.
+- Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed`, com o texto que manda recarregar: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.
 
 Conferências do site montado, as mesmas do CI:
 

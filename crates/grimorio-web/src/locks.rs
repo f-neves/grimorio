@@ -6,7 +6,7 @@
 use js_sys::{Function, Object, Promise, Reflect};
 use wasm_bindgen::prelude::{Closure, JsValue};
 use wasm_bindgen::{JsCast, intern};
-use web_sys::AbortSignal;
+use web_sys::{AbortSignal, DomException};
 
 /// Trava segurada até chamar [`Held::release`] ou o dono morrer.
 #[derive(Debug)]
@@ -31,11 +31,12 @@ fn manager() -> Option<Object> {
 }
 
 /// Entra na fila da trava `name` e chama `granted` quando chegar a vez. `signal`
-/// tira da fila.
+/// tira da fila. Se o navegador nega a trava, chama `denied`.
 pub(crate) fn queue(
     name: &str,
     signal: Option<&AbortSignal>,
     granted: impl FnOnce(Held) + 'static,
+    denied: impl FnOnce(&JsValue) + 'static,
 ) -> Result<(), JsValue> {
     let locks = manager().ok_or("sem Web Locks")?;
     let request: Function = Reflect::get(&locks, &"request".into())?.dyn_into()?;
@@ -54,9 +55,18 @@ pub(crate) fn queue(
     let request: Promise = request
         .call3(&locks, &name.into(), &options, &on_grant)?
         .dyn_into()?;
-    // Sair da fila rejeita o pedido: não é erro.
     wasm_bindgen_futures::spawn_local(async move {
-        let _ = wasm_bindgen_futures::JsFuture::from(request).await;
+        // Sair da fila também rejeita o pedido, mas não é erro.
+        if let Err(error) = wasm_bindgen_futures::JsFuture::from(request).await
+            && error_name(&error).as_deref() != Some("AbortError")
+        {
+            denied(&error);
+        }
     });
     Ok(())
+}
+
+/// O nome do erro, se é um do navegador.
+pub(crate) fn error_name(error: &JsValue) -> Option<String> {
+    error.dyn_ref().map(DomException::name)
 }

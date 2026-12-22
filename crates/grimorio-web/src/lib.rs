@@ -17,9 +17,16 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_arch = "wasm32")]
 pub(crate) const TAKE_OVER: &str = "take-over";
 
+/// A marca da montagem, feita pelo `build.rs`.
+#[cfg(target_arch = "wasm32")]
+pub(crate) const PROTOCOL: &str = env!("GRIMORIO_PROTOCOL");
+
 /// O que o worker conta à página sem ela pedir.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Notice {
+    /// Sempre a primeira: de que montagem é o worker. Página de outra montagem não
+    /// fala com ele, porque um campo que só um dos dois conhece sumiria calado.
+    Hello(String),
     /// O worker está de pé e segura a trava com o nome dele. Quando ela se solta,
     /// ele morreu.
     Alive,
