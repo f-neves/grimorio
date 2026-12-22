@@ -1,6 +1,8 @@
 # APK do aplicativo, para arm64-v8a (celular) e x86_64 (emulador).
 #
-# Só quando o PR toca no aplicativo ou nas dependências, no main depois do merge dele, ou a pedido:
+# No PR que toca no aplicativo, nas dependências ou nas ferramentas da montagem.
+# Mudança só nos outros crates monta no main, depois do merge: no PR, ela mais
+# que dobraria a espera, e os clippys do ci.yml já conferem esse código. A pedido:
 # gh workflow run app.yml --ref <ramo>. A rodada do main deixa o cache que os
 # PRs aproveitam: o que um PR guarda não serve a outro.
 #
@@ -11,21 +13,38 @@ name: Aplicativo
 
 on:
   pull_request:
-    paths: &paths
+    paths:
       - crates/grimorio-app/**
+      # O index.html do aplicativo aponta para estes.
+      - crates/grimorio-ui/style.css
+      - crates/grimorio-ui/fonts/**
+      - crates/grimorio-ui/icons-LICENSE.txt
       - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - .cargo/config.toml
+      - tools/ci/install.sh
+      - tools/ci/android.sh
       - .github/workflows/app.yml
   push:
     branches: [main]
-    paths: *paths
+    paths:
+      - crates/**
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - .cargo/config.toml
+      - tools/ci/install.sh
+      - tools/ci/android.sh
+      - .github/workflows/app.yml
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: app-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: app-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -50,7 +69,8 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add ${{ matrix.target }}-linux-android
-          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - name: NDK e build-tools
+        run: tools/ci/android.sh >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.abi }}
@@ -80,15 +100,14 @@ jobs:
         working-directory: crates/grimorio-app
       - name: Assinatura com chave da rodada
         run: |
-          tools=$(ls -d "$ANDROID_HOME"/build-tools/36.0.* | tail -1)
           key="$RUNNER_TEMP/rodada.jks"
           keytool -genkeypair -keystore "$key" -storepass rodada -alias rodada -keyalg RSA -keysize 2048 -validity 30 -dname CN=rodada
           mkdir out
-          "$tools/zipalign" -P 16 4 "crates/grimorio-app/gen/android/app/build/outputs/apk/${{ matrix.abi }}/release/app-${{ matrix.abi }}-release-unsigned.apk" "$RUNNER_TEMP/a.apk"
+          "$BUILD_TOOLS/zipalign" -P 16 4 "crates/grimorio-app/gen/android/app/build/outputs/apk/${{ matrix.abi }}/release/app-${{ matrix.abi }}-release-unsigned.apk" "$RUNNER_TEMP/a.apk"
           # Chave de teste só assina o pacote de teste.
-          "$tools/aapt2" dump badging "$RUNNER_TEMP/a.apk" | grep "^package: name='com.neves.grimorio.dev'"
-          "$tools/apksigner" sign --ks "$key" --ks-pass pass:rodada --out "out/grimorio-dev-${{ matrix.abi }}.apk" "$RUNNER_TEMP/a.apk"
-          "$tools/apksigner" verify "out/grimorio-dev-${{ matrix.abi }}.apk"
+          "$BUILD_TOOLS/aapt2" dump badging "$RUNNER_TEMP/a.apk" | grep "^package: name='com.neves.grimorio.dev'"
+          "$BUILD_TOOLS/apksigner" sign --ks "$key" --ks-pass pass:rodada --out "out/grimorio-dev-${{ matrix.abi }}.apk" "$RUNNER_TEMP/a.apk"
+          "$BUILD_TOOLS/apksigner" verify "out/grimorio-dev-${{ matrix.abi }}.apk"
           stat --format '%n: %s bytes' out/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
