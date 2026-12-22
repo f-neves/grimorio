@@ -5,9 +5,9 @@
 # que dobraria a espera, e os clippys do ci.yml já conferem esse código. A pedido:
 # gh workflow run app.yml --ref <ramo>. Só o main grava cache, e os PRs leem o dele.
 #
-# Escrito para repositório público, com as regras do ci.yml: sem segredo e sem
-# escrita. A chave de assinatura nasce e morre na rodada. O APK instala, mas não
-# por cima do de outra rodada: para isso, assine de novo com uma chave fixa.
+# Escrito para repositório público, com as regras do ci.yml: a montagem não tem
+# segredo nem escrita. A chave dela nasce e morre na rodada: o APK do PR instala,
+# mas não por cima de outro. Só o do main é assinado com a chave fixa de teste.
 name: Aplicativo
 
 on:
@@ -24,6 +24,8 @@ on:
       - .cargo/config.toml
       - tools/ci/install.sh
       - tools/ci/android.sh
+      - tools/ci/sign-apk.sh
+      - tools/ci/publish-apk.sh
       - .github/workflows/app.yml
   push:
     branches: [main]
@@ -35,6 +37,8 @@ on:
       - .cargo/config.toml
       - tools/ci/install.sh
       - tools/ci/android.sh
+      - tools/ci/sign-apk.sh
+      - tools/ci/publish-apk.sh
       - .github/workflows/app.yml
   workflow_dispatch:
 
@@ -158,3 +162,45 @@ jobs:
           path: out/*.apk
           if-no-files-found: error
           retention-days: 7
+
+  # Assina o APK do celular com a chave fixa de teste e o põe na página de
+  # pré-lançamento. Job separado: a montagem roda código de terceiros e não vê a chave
+  # nem pode escrever no repositório.
+  publish:
+    name: APK de teste na página
+    needs: apk
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: apk-teste
+      url: https://github.com/${{ github.repository }}/releases/tag/apk-teste
+    permissions:
+      contents: write
+    concurrency:
+      group: apk-teste
+      cancel-in-progress: false
+    env:
+      CODE: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build-tools
+        run: tools/ci/android.sh >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk-arm64
+          path: in
+      - name: Assinatura com a chave fixa de teste
+        run: |
+          mkdir out
+          for apk in in/*.apk; do tools/ci/sign-apk.sh "$apk" "out/${apk#in/}"; done
+        env:
+          TEST_KEYSTORE: ${{ secrets.TEST_KEYSTORE }}
+          TEST_KEYSTORE_PASSWORD: ${{ secrets.TEST_KEYSTORE_PASSWORD }}
+      - name: Página de pré-lançamento
+        run: tools/ci/publish-apk.sh out/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash # liga o pipefail
+        env:
+          GH_TOKEN: ${{ github.token }}
