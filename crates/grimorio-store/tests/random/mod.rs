@@ -302,6 +302,33 @@ fn check_import(before: &[Row], list: &[Row], after: &Model) -> Result<(), &'sta
     Ok(())
 }
 
+/// A exceção do `CONTRACTS.md`: a carta ficou com menos cópias do que os nomes
+/// usados sem edição que só as linhas dela exibiam.
+fn is_short(before: &[Row], list: &[Row], after: &[Row]) -> bool {
+    let all = || before.iter().chain(list);
+    let loose: BTreeSet<_> = all()
+        .filter(|row| row.oracle.is_none())
+        .map(|row| (row.key.0, &row.names[0]))
+        .collect();
+    let mut shown = BTreeMap::<_, BTreeSet<&String>>::new();
+    for row in all().filter(|row| row.oracle.is_some()) {
+        let name = &row.names[0];
+        let mut used = row.faces.iter().chain([name]);
+        // Depois do exibido vêm o inglês e os impressos já vistos.
+        let is_stored = row.names[1..].contains(name);
+        if !is_stored && used.any(|name| loose.contains(&(row.key.0, name))) {
+            let names = shown.entry((row.key.0, &row.oracle)).or_default();
+            names.insert(name);
+        }
+    }
+    shown.into_iter().any(|((zone, oracle), names)| {
+        let same = after.iter();
+        let same = same.filter(|row| row.key.0 == zone && row.oracle == *oracle);
+        let copies: u64 = same.map(|row| row.quantity).sum();
+        copies < u64::try_from(names.len()).unwrap()
+    })
+}
+
 /// Faz uma gravação sorteada no banco e no modelo.
 fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -> CardsWritten {
     let cards = store.read_deck(deck).unwrap().cards;
@@ -381,7 +408,7 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
     .unwrap()
 }
 
-/// Importa uma lista sorteada duas vezes: a segunda não muda nada.
+/// Importa uma lista sorteada duas vezes: a segunda não muda nada, fora a exceção.
 fn import(dice: &mut Dice, store: &mut Store, deck: &DeckId) -> CardsWritten {
     let (loose, proxy) = (dice.one_in(2), dice.one_in(3));
     let size = 1 + dice.roll(6);
@@ -391,7 +418,8 @@ fn import(dice: &mut Dice, store: &mut Store, deck: &DeckId) -> CardsWritten {
     let before = rows(store, deck).into_iter();
     let before: Vec<_> = before.map(|row| dice.with_printed(row)).collect();
     let written = store.replace_cards(deck, &list).unwrap();
-    let after = model(&rows(store, deck));
+    let left = rows(store, deck);
+    let after = model(&left);
     let case = || {
         let list = asked
             .iter()
@@ -405,6 +433,9 @@ fn import(dice: &mut Dice, store: &mut Store, deck: &DeckId) -> CardsWritten {
     };
     if let Err(error) = check_import(&before, &asked, &after) {
         assert_eq!(error, "", "{}", case());
+    }
+    if is_short(&before, &asked, &left) {
+        return written;
     }
     let again = store.replace_cards(deck, &list).unwrap();
     assert_eq!(again, CardsWritten::default(), "de novo: {}", case());
