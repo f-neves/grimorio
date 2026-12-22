@@ -292,9 +292,15 @@ fn inherited_git_variables_do_not_reach_the_tests() {
         .env("GIT_INDEX_FILE", git_dir.join("index"))
         .output()
         .unwrap();
+    let after = snapshot(&outside.root);
+    let changed: Vec<&PathBuf> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|path| before.get(*path) != after.get(*path))
+        .collect();
     assert!(
-        before == snapshot(&outside.root),
-        "o repositório de fora mudou"
+        changed.is_empty(),
+        "o repositório de fora mudou: {changed:?}"
     );
     let output = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{output}");
