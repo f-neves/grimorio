@@ -100,13 +100,18 @@ Telas e componentes em Leptos, comuns ao site e ao aplicativo.
 
 Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `/fonts/`, e distribui junto o `icons-LICENSE.txt`. O mostruário das peças fica em `/mostruario`, só na montagem de desenvolvimento.
 
+## `grimorio-calls`
+
+Os pedidos ao banco em texto, os mesmos no site e no aplicativo. `Remote` implementa as interfaces do núcleo sobre um `Transport`, que leva o texto e traz a resposta. Do lado do banco, `answer` atende um pedido e `refuse` responde com um erro. Os dois ficam atrás da feature `store`: quem só pede não carrega o SQLite.
+
+- Interface nova: uma lista `calls!`, com o nome, os argumentos, a resposta e o método do `Store` de cada chamada, e uma variante em `Call`.
+
 ## `grimorio-web`
 
 Entrada do site, montada com `trunk build --release --locked` em `crates/grimorio-web`, com o trunk 0.22.2, o wasm-bindgen 0.2.130 e o wasm-opt `version_131`, fixados no `Trunk.toml`: outra versão do trunk recusa montar. O `dist/` usa caminhos absolutos: quem publica serve na raiz, devolve o `index.html` para endereço de tela e responde 404 para arquivo ausente. Endereço de arquivo é o que termina em extensão (`.css`, `.woff2`), então endereço de tela não leva ponto no último trecho.
 
 `page::open()` devolve as duas metades da ligação com o banco: `Remote`, que implementa as interfaces do núcleo, e `Link`, que implementa `StoreAccess`. Só um worker abre o SQLite, em OPFS, e só com a trava `grimorio` do Web Locks na mão. O navegador sem Web Locks ou sem OPFS dá `Unsupported`: nada é gravado em memória às escondidas. A janela anônima do Chrome tem OPFS e funciona, mas o navegador apaga tudo quando ela fecha, e não há como saber que ela é anônima.
 
-- Interface nova: uma lista `calls!` em `calls.rs`, com o nome, os argumentos, a resposta e o método do `Store` de cada chamada, e uma variante em `Call`.
 - O worker é outro binário, `store-worker`, com a feature `store`. A página é montada sem ela, para não carregar o SQLite.
 - Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed`, com o texto que manda recarregar: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.
 

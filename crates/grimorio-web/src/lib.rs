@@ -1,7 +1,6 @@
 //! Ligação da tela com o banco: as chamadas da página viram mensagens para um
 //! worker, o único que abre o SQLite, em OPFS (ADR 0003).
 
-pub mod calls;
 pub mod desk;
 #[cfg(target_arch = "wasm32")]
 mod locks;

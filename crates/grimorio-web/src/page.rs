@@ -6,13 +6,13 @@ use std::fmt;
 use std::pin::Pin;
 use std::rc::Rc;
 
+use grimorio_calls::{Remote, Transport};
 use grimorio_core::storage::{StoreAccess, StoreError, StoreStatus, TakeOver};
 use js_sys::Array;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsValue};
 use web_sys::{ErrorEvent, MessageEvent, Worker, WorkerOptions};
 
-use crate::calls::{Remote, Transport};
 use crate::desk::{Desk, Falls, Numbered};
 use crate::locks::{self, Held};
 use crate::{Notice, PROTOCOL, TAKE_OVER};
