@@ -8,23 +8,43 @@ Os dados passam a ser locais no site e no aplicativo, e o Supabase vira o ponto 
 
 ## Proposta
 
-- Toda tabela do usuário tem `id uuid` criado no aparelho, `updated_at` e `deleted_at`. Apagar é marcar `deleted_at`.
-- `updated_at` é carimbado só pelo servidor, por gatilho. A hora do aparelho não decide nada.
-- No aparelho, cada linha guarda o `updated_at` do servidor que ela conhece e quais campos mudaram desde então. É isso que diz o que falta subir.
-- A subida manda essa versão conhecida. Se a do servidor for outra, houve conflito:
-  - campos diferentes: valem as duas mudanças;
-  - o mesmo campo: vale a que chegou por último ao servidor;
-  - editar contra apagar: a linha volta, com a edição. Perder dado é pior que apagar de novo.
-- A descida pede as linhas a partir do último `updated_at` visto, com uma folga para trás, porque uma transação lenta pode gravar uma hora anterior à já lida. Aplicar a mesma linha duas vezes não muda nada.
-- `deleted_at` vive 180 dias. Aparelho parado há mais tempo que isso baixa a conta inteira de novo, depois de subir o que tem pendente.
-- RLS em todas as tabelas, com `user_id = auth.uid()` em leitura e gravação, e teste com duas contas.
-- Ficam fora: índice de cartas, preços, imagens e preferências do aparelho (câmera, idioma da leitura).
+**Linhas**
+
+- Toda tabela do usuário tem `id uuid` criado no aparelho, `rev`, `updated_at` e `deleted_at`. Apagar é marcar `deleted_at`.
+- `rev` é um contador por usuário, guardado numa linha só dele. Toda gravação, por gatilho, trava essa linha, soma 1 e carimba o número. Como a trava dura até o fim da transação, os números ficam visíveis em ordem e nenhum aparece atrasado.
+- `updated_at` é carimbado pelo servidor e serve só para mostrar. A hora do aparelho não decide nada.
+- No aparelho, cada linha guarda a última `rev` conhecida, os valores daquela versão e quais campos mudaram desde então.
+
+**Descida:** linhas com `rev` maior que a última vista. Aplicar a mesma linha duas vezes não muda nada.
+
+**Subida:** uma função no banco, numa transação só. Ela trava as linhas, compara a `rev` conhecida, mescla e devolve a linha final, que o aparelho aplica. É `security invoker`, com `search_path` fixo, para o RLS valer dentro dela. Cada lote leva um identificador, gravado no servidor: lote repetido devolve o resultado da primeira vez, sem somar de novo.
+
+**Conflito**
+
+| Caso | Resultado |
+|---|---|
+| campos diferentes da mesma linha | valem as duas mudanças |
+| o mesmo campo | vale a que chegou por último ao servidor |
+| quantidade | sobe a diferença, não o valor: +1 e +1 dão +2; nunca fica abaixo de zero |
+| editar contra apagar | a linha volta, com a edição |
+| pai apagado, filho editado no outro aparelho | o pai volta inteiro. Apagar um deck marca só o deck: as cartas ficam escondidas por ele, não marcadas uma a uma |
+| a mesma carta posta nos dois aparelhos | uma linha só, com as quantidades somadas |
+
+**Chave natural:** cada tabela que tem uma (carta e zona no deck, impressão física na coleção, nome do local, chave da etiqueta) ganha restrição única no servidor, só entre as linhas não apagadas. Na subida, a linha repetida se junta à que existe, e o servidor guarda que o `id` perdedor agora é o vencedor, para todos os aparelhos trocarem.
+
+**Primeira entrada na conta:** a soma não vale, porque o aparelho e a conta podem ter a mesma coleção e tudo dobraria. O usuário escolhe entre ficar com a conta, ficar com o aparelho ou juntar pela maior quantidade, com as contagens dos dois lados na tela e uma cópia do banco local antes.
+
+**Limpeza:** `deleted_at` vive 180 dias. Aparelho parado há mais tempo que isso sobe o que tem pendente e baixa a conta inteira de novo.
+
+**Acesso:** RLS em todas as tabelas, com `user_id = auth.uid()` em leitura e gravação, e teste com duas contas.
+
+**Ficam fora:** índice de cartas, preços, imagens e preferências do aparelho (câmera, idioma da leitura).
 
 ## Prova 5
 
-Casos com o resultado escrito antes: mesmo deck editado nos dois lados sem rede; mesmo campo nos dois; editar contra apagar; relógio adiantado em um dia; queda no meio da subida; subida repetida.
-
+Um caso para cada linha da tabela de conflito, com o resultado escrito antes. Mais: relógio adiantado em um dia, queda no meio da subida, lote repetido, transação lenta durante uma descida e a primeira entrada com a mesma coleção nos dois lados.
 ## Descartado
 
 - **Última escrita vence pela hora do aparelho:** depende de relógio certo.
+- **Descida por `updated_at` com folga:** a folga seria um número sem justificativa, e uma transação mais lenta que ela perderia linha.
 - **Estrutura de dados de mesclagem automática (CRDT):** peso e complexidade sem ganho para uma pessoa com poucos aparelhos.

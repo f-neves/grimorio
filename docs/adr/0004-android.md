@@ -6,7 +6,7 @@ Data: 22/12/2026. Estado: aceita, sujeita às provas 1 e 2 (ADR 0005).
 
 - **Scanner:** plugin Android em Kotlin com CameraX, ML Kit e OpenCV. A prévia da câmera fica atrás do WebView, que é transparente nessa tela. Imagem não atravessa para o Rust: só texto e medidas. Qual carta foi lida é decidido no `grimorio-core`.
 - **Instalação por cima:** o aplicativo novo usa o pacote `com.neves.grimorio`, a mesma chave de assinatura e um `versionCode` maior, para encontrar o banco que o atual deixou em `files/SQLite/mtgdecks.db`.
-- O banco antigo é copiado antes de qualquer leitura, como arquivo, junto com o `-wal`, e só a cópia é aberta. O original não é alterado nem apagado pela migração. A cópia por arquivo é segura aqui porque nenhum outro processo tem o banco aberto; o `-shm` é refeito pelo SQLite.
+- O banco antigo é copiado antes de qualquer leitura, como arquivo, junto com o `-wal` (e o `-journal`, se houver), e só a cópia é aberta. O original não é alterado nem apagado pela migração. A cópia por arquivo é segura aqui porque nenhum outro processo tem o banco aberto; o `-shm` é refeito pelo SQLite.
 - O último `versionCode` publicado do aplicativo atual é 2. O novo começa em 3 ou mais.
 - O modelo do ML Kit (dentro do APK ou baixado pelo Google Play Services) é escolhido na prova 2, com o tamanho do APK medido nos dois casos.
 - A chave de assinatura fica fora do repositório e só é usada em build do `main`, nunca em build de PR.
