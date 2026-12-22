@@ -32,7 +32,7 @@ Os dados passam a ser locais no site e no aplicativo, e o Supabase vira o ponto 
 
 **Chave natural:** cada tabela que tem uma (as do ADR 0007 para deck e coleção, nome do local, chave da etiqueta) ganha restrição única no servidor, só entre as linhas não apagadas. Na subida, a linha repetida se junta à que existe, e o servidor guarda que o `id` perdedor agora é o vencedor, para todos os aparelhos trocarem. A função de subida faz essa troca também nas referências: um aparelho atrasado pode mandar cartas que ainda apontam para o `id` perdedor.
 
-**Linhas que se juntam:** mover, trocar edição ou marcar proxy pode juntar duas linhas do mesmo aparelho. A que some não é "apagada pelo usuário": ela guarda em `merged_into` o `id` da que ficou, e conserva a própria quantidade. A subida trata isso como operação, não como soma: a diferença da linha que ficou vai sem as cópias recebidas, e o servidor soma a quantidade que a outra tem lá, uma vez só. Junção repetida por outro aparelho não soma de novo. Mudança de quantidade que chega atrasada para a linha juntada vai para a que ficou.
+**Linhas que se juntam:** mover, trocar edição, marcar proxy ou importar uma lista com outra edição pode juntar duas linhas do mesmo aparelho. A que some não é "apagada pelo usuário": ela guarda em `merged_into` o `id` da que ficou, e conserva a própria quantidade. A subida trata isso como operação, não como soma: a diferença da linha que ficou vai sem as cópias recebidas, e o servidor soma a quantidade que a outra tem lá, uma vez só. Junção repetida por outro aparelho não soma de novo. Mudança de quantidade que chega atrasada para a linha juntada vai para a que ficou.
 
 **Quantidade que chega a zero** no servidor apaga a linha. No servidor a coluna é `bigint`.
 
