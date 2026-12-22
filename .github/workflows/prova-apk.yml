@@ -40,7 +40,8 @@ jobs:
           printf '\n#[unsafe(no_mangle)]\npub extern "C" fn control() {}\n' >> src/lib.rs
           if cargo check --locked --lib --target x86_64-linux-android > control.log 2>&1
           then echo "controle: passou, a regra não está valendo"; exit 1; fi
-          grep -A8 unsafe_code control.log
+          tail -n 25 control.log
+          grep -q 'unsafe.code' control.log
           echo "controle: barrado, como esperado" | tee -a "$GITHUB_STEP_SUMMARY"
 
   apk:
