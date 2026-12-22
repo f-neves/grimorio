@@ -89,9 +89,11 @@ fn OpenDialog(
             modal.close();
         }
     };
-    // O navegador pode fechar por conta própria, sem o `cancel` poder impedir.
+    // O navegador pode fechar por conta própria, sem o `cancel` poder impedir. O
+    // evento chega com atraso: se a janela já reabriu, é do fechamento anterior.
     let on_close = move |event: ev::Event| {
-        if is_own(&event) {
+        let reopened = node.get_untracked().is_some_and(|dialog| dialog.open());
+        if is_own(&event) && !reopened {
             modal.close();
         }
     };

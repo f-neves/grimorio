@@ -164,14 +164,28 @@ fn Dialogs(result: RwSignal<String>) -> impl IntoView {
 fn EdgeCases() -> impl IntoView {
     let late = Modal::new();
     let long = Modal::new();
+    let again = Modal::new();
+    let tries = RwSignal::new(0);
+    let ask_again = move |_: String| {
+        tries.update(|tries| *tries += 1);
+        if tries.get_untracked() % 2 == 1 {
+            again.open();
+        }
+    };
     let has_owner = RwSignal::new(true);
     let open_late = move || set_timeout(move || late.open(), Duration::from_millis(400));
     view! {
         <div class="showcase-row">
             <Button on_click=open_late>"Abrir atrasada"</Button>
             <Button on_click=move || long.open()>"Nome longo"</Button>
+            <Button on_click=move || again.open()>"Pedir duas vezes"</Button>
             {move || has_owner.get().then(|| view! { <Owner has_owner/> })}
         </div>
+        <PromptDialog
+            modal=again
+            title=Signal::derive(move || format!("Tentativa {}", tries.get() + 1))
+            on_confirm=ask_again
+        />
         <Dialog modal=late title="Atrasada">
             <p>"Aberta depois de 400 ms."</p>
         </Dialog>
