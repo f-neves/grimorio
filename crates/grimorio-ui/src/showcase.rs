@@ -3,8 +3,10 @@
 
 #![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
 
+use std::time::Duration;
+
 use leptos::prelude::*;
-use leptos_router::hooks::use_navigate;
+use leptos_router::{components::A, hooks::use_navigate};
 
 use crate::{
     dialogs::{Action, ActionMenu, ConfirmDialog, Dialog, Placement, PromptDialog},
@@ -25,11 +27,12 @@ const CUSTOM: &str = r##"[{"bg":"#f4efe2","surface":"#fffaf0","surfaceAlt":"#ebe
 pub(crate) fn Showcase() -> impl IntoView {
     let result = RwSignal::new("nada ainda".to_owned());
     view! {
-        <ScreenHeader title="Mostruário"/>
+        <ScreenHeader title="Mostruário" parent="/"/>
         <div class="content showcase">
             <Themes/>
             <Parts result/>
             <Dialogs result/>
+            <EdgeCases/>
             <p>"Último resultado: " <output>{move || result.get()}</output></p>
             <OrnamentRule label="Estados"/>
             <EmptyState title="Nenhum deck" text="Crie o primeiro para começar."/>
@@ -150,7 +153,46 @@ fn Dialogs(result: RwSignal<String>) -> impl IntoView {
         />
         <Dialog modal=sheet title="Caixa" placement=Placement::Sheet>
             <p class="dialog-message">"Sobe no celular e fica no meio a partir de 768 px."</p>
+            <A href="/colecao">"Link para a coleção"</A>
             <Button on_click=move || confirm.open()>"Outra por cima"</Button>
+        </Dialog>
+    }
+}
+
+/// Casos que já deram defeito.
+#[component]
+fn EdgeCases() -> impl IntoView {
+    let late = Modal::new();
+    let long = Modal::new();
+    let has_owner = RwSignal::new(true);
+    let open_late = move || set_timeout(move || late.open(), Duration::from_millis(400));
+    view! {
+        <div class="showcase-row">
+            <Button on_click=open_late>"Abrir atrasada"</Button>
+            <Button on_click=move || long.open()>"Nome longo"</Button>
+            {move || has_owner.get().then(|| view! { <Owner has_owner/> })}
+        </div>
+        <Dialog modal=late title="Atrasada">
+            <p>"Aberta depois de 400 ms."</p>
+        </Dialog>
+        <ConfirmDialog
+            modal=long
+            title="Donaudampfschifffahrtselektrizitätenhauptbetriebswerkbauunterbeamtengesellschaft"
+            message="https://exemplo.com/um-endereço-muito-longo-sem-nenhum-espaço-para-quebrar-a-linha"
+            confirm_label="Excluir"
+            on_confirm=|()| {}
+        />
+    }
+}
+
+/// Sai da página com a própria janela aberta.
+#[component]
+fn Owner(has_owner: RwSignal<bool>) -> impl IntoView {
+    let modal = Modal::new();
+    view! {
+        <Button on_click=move || modal.open()>"Dona some"</Button>
+        <Dialog modal title="Dona some">
+            <Button on_click=move || has_owner.set(false)>"Sumir"</Button>
         </Dialog>
     }
 }

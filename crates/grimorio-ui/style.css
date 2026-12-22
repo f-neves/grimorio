@@ -21,22 +21,6 @@
 
 @font-face {
   font-family: "Jost";
-  font-weight: 500;
-  font-display: swap;
-  src: url("/fonts/jost-latin-ext-500-normal.woff2") format("woff2");
-  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
-}
-
-@font-face {
-  font-family: "Jost";
-  font-weight: 500;
-  font-display: swap;
-  src: url("/fonts/jost-latin-500-normal.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-
-@font-face {
-  font-family: "Jost";
   font-weight: 600;
   font-display: swap;
   src: url("/fonts/jost-latin-ext-600-normal.woff2") format("woff2");
@@ -48,22 +32,6 @@
   font-weight: 600;
   font-display: swap;
   src: url("/fonts/jost-latin-600-normal.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-
-@font-face {
-  font-family: "Jost";
-  font-weight: 700;
-  font-display: swap;
-  src: url("/fonts/jost-latin-ext-700-normal.woff2") format("woff2");
-  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
-}
-
-@font-face {
-  font-family: "Jost";
-  font-weight: 700;
-  font-display: swap;
-  src: url("/fonts/jost-latin-700-normal.woff2") format("woff2");
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
@@ -193,13 +161,13 @@ a {
 .shell {
   display: flex;
   min-height: 100svh;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right)
-    env(safe-area-inset-bottom) env(safe-area-inset-left);
+  padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
 
 main {
   flex: 1;
   min-width: 0;
+  padding-bottom: env(safe-area-inset-bottom);
   display: flex;
   flex-direction: column;
 }
@@ -223,8 +191,10 @@ main {
   grid-template-columns: 36px 1fr 36px;
   align-items: center;
   gap: var(--space-sm);
-  min-height: 52px;
+  min-height: calc(52px + env(safe-area-inset-top));
+  /* O cabeçalho gruda no topo: é ele que passa por trás da barra de status. */
   padding: var(--space-sm);
+  padding-top: calc(var(--space-sm) + env(safe-area-inset-top));
   background: var(--color-surface);
   border-bottom: 1px solid var(--color-border);
 }
@@ -325,7 +295,8 @@ main {
     gap: 2px;
     width: 248px;
     height: 100svh;
-    padding: var(--space-lg) var(--space-md);
+    padding: calc(var(--space-lg) + env(safe-area-inset-top)) var(--space-md)
+      calc(var(--space-lg) + env(safe-area-inset-bottom));
     overflow-y: auto;
     background: var(--color-surface);
     border-right: 1px solid var(--color-border);
@@ -591,6 +562,7 @@ main {
   padding: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  overflow-wrap: anywhere;
   border: 1px solid var(--color-border-gold);
   border-radius: var(--radius-lg);
   background: var(--color-surface);

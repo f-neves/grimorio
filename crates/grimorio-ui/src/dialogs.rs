@@ -3,10 +3,11 @@
 //! São `<dialog>` abertos como modais: o navegador prende o foco na janela, deixa o
 //! resto da página inerte e devolve o foco a quem abriu.
 
-use leptos::{ev, html, prelude::*, web_sys};
+use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
+use leptos_router::NavigateOptions;
 
 use crate::{
-    modal::Modal,
+    modal::{Modal, navigate},
     parts::{Button, ButtonKind, Icon, OrnamentRule},
 };
 
@@ -25,7 +26,18 @@ fn is_own(event: &web_sys::Event) -> bool {
     event.target() == event.current_target()
 }
 
-/// A caixa de toda janela. Fecha com Esc, com o voltar e com o toque fora dela.
+/// O endereço de um link do próprio site tocado sem tecla de abrir em outra aba.
+fn followed_link(event: &ev::MouseEvent) -> Option<String> {
+    let target: web_sys::Element = event.target()?.dyn_into().ok()?;
+    let link: web_sys::HtmlAnchorElement = target.closest("a[href]").ok()??.dyn_into().ok()?;
+    let modified = event.ctrl_key() || event.meta_key() || event.shift_key() || event.alt_key();
+    let is_ours = Some(link.origin()) == window().location().origin().ok();
+    (is_ours && !modified && link.target().is_empty() && !link.has_attribute("download"))
+        .then(|| link.pathname() + &link.search() + &link.hash())
+}
+
+/// A caixa de toda janela. Fecha com Esc, com o voltar e com o toque fora dela. O
+/// conteúdo só existe enquanto ela está aberta.
 #[component]
 pub fn Dialog(
     /// Quem abre e fecha.
@@ -37,18 +49,27 @@ pub fn Dialog(
     #[prop(optional)]
     placement: Placement,
     /// O conteúdo.
-    children: Children,
+    children: ChildrenFn,
+) -> impl IntoView {
+    move || {
+        let children = children.clone();
+        modal
+            .is_open()
+            .then(move || view! { <OpenDialog modal title placement children/> })
+    }
+}
+
+#[component]
+fn OpenDialog(
+    modal: Modal,
+    title: Signal<String>,
+    placement: Placement,
+    children: ChildrenFn,
 ) -> impl IntoView {
     let node = NodeRef::<html::Dialog>::new();
     Effect::new(move || {
-        let open = modal.is_open();
-        if let Some(dialog) = node.get().filter(|dialog| dialog.open() != open) {
-            if open {
-                // Só falha se o elemento estiver fora da página.
-                let _ = dialog.show_modal();
-            } else {
-                dialog.close();
-            }
+        if let Some(dialog) = node.get() {
+            modal.show(dialog);
         }
     });
 
@@ -57,6 +78,9 @@ pub fn Dialog(
     let on_click = move |event: ev::MouseEvent| {
         if is_own(&event) && pressed_outside.get_value() {
             modal.close();
+        } else if let Some(path) = followed_link(&event) {
+            event.prevent_default();
+            modal.close_then(move || navigate(&path, NavigateOptions::default()));
         }
     };
     let on_cancel = move |event: ev::Event| {
@@ -158,8 +182,7 @@ pub fn ConfirmDialog(
     #[prop(into)]
     message: Signal<String>,
     /// O que está escrito no botão que confirma.
-    #[prop(into)]
-    confirm_label: String,
+    confirm_label: &'static str,
     /// Apaga algo: o botão fica na cor de perigo.
     #[prop(optional)]
     destructive: bool,
@@ -200,23 +223,31 @@ pub fn PromptDialog(
     initial: Signal<String>,
     /// Exemplo mostrado com o campo vazio.
     #[prop(optional, into)]
-    placeholder: String,
+    placeholder: Signal<String>,
     /// O que está escrito no botão que aceita.
-    #[prop(optional, into)]
-    confirm_label: Option<String>,
-    /// Só número.
-    #[prop(optional)]
-    numeric: bool,
+    #[prop(default = "Salvar")]
+    confirm_label: &'static str,
     /// Recebe o valor depois que a janela fecha.
     #[prop(into)]
     on_confirm: Callback<String>,
 ) -> impl IntoView {
-    let value = RwSignal::new(String::new());
-    Effect::new(move || {
-        if modal.is_open() {
-            value.set(initial.get_untracked());
-        }
-    });
+    view! {
+        <Dialog modal title>
+            <PromptForm modal title initial placeholder confirm_label on_confirm/>
+        </Dialog>
+    }
+}
+
+#[component]
+fn PromptForm(
+    modal: Modal,
+    title: Signal<String>,
+    initial: Signal<String>,
+    placeholder: Signal<String>,
+    confirm_label: &'static str,
+    on_confirm: Callback<String>,
+) -> impl IntoView {
+    let value = RwSignal::new(initial.get_untracked());
     let is_blank = move || value.read().trim().is_empty();
     let submit = move |event: ev::SubmitEvent| {
         event.prevent_default();
@@ -226,26 +257,23 @@ pub fn PromptDialog(
         }
     };
     view! {
-        <Dialog modal title>
-            <form on:submit=submit>
-                <input
-                    class="field"
-                    type=if numeric { "number" } else { "text" }
-                    placeholder=placeholder
-                    aria-label=move || title.get()
-                    autofocus
-                    prop:value=move || value.get()
-                    on:input=move |event| value.set(event_target_value(&event))
-                />
-                <div class="dialog-buttons">
-                    <Button kind=ButtonKind::Ghost on_click=move || modal.close()>
-                        "Cancelar"
-                    </Button>
-                    <button type="submit" class="button primary" disabled=is_blank>
-                        {confirm_label.unwrap_or_else(|| "Salvar".to_owned())}
-                    </button>
-                </div>
-            </form>
-        </Dialog>
+        <form on:submit=submit>
+            <input
+                class="field"
+                type="text"
+                placeholder=move || placeholder.get()
+                aria-label=move || title.get()
+                autofocus
+                bind:value=value
+            />
+            <div class="dialog-buttons">
+                <Button kind=ButtonKind::Ghost on_click=move || modal.close()>
+                    "Cancelar"
+                </Button>
+                <button type="submit" class="button primary" disabled=is_blank>
+                    {confirm_label}
+                </button>
+            </div>
+        </form>
     }
 }

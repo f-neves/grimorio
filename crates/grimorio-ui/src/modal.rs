@@ -12,7 +12,7 @@
 //! trocava a tela e deixava o endereço velho. Entregue como navegação que substitui a
 //! entrada, a volta deixa a pilha sempre terminando no endereço atual.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use leptos::{ev, prelude::*, wasm_bindgen::JsValue, web_sys};
 use leptos_router::{NavigateOptions, hooks::use_navigate};
@@ -20,16 +20,40 @@ use leptos_router::{NavigateOptions, hooks::use_navigate};
 /// Marca das entradas de janela no estado do histórico, seguida da profundidade.
 const MARK: &str = "janela:";
 
+/// Uma janela aberta.
+struct Layer {
+    open: RwSignal<bool>,
+    /// O elemento na página, depois de mostrado.
+    dialog: Option<web_sys::HtmlDialogElement>,
+}
+
 #[derive(Default)]
 struct Stack {
     /// As janelas abertas, da primeira para a do topo.
-    open: Vec<RwSignal<bool>>,
+    open: Vec<Layer>,
     /// Endereço da tela em que a primeira abriu.
     href: String,
-    /// Já pediu para o histórico voltar e espera a resposta.
-    closing: bool,
-    /// O que fazer quando a do topo fechar.
+    /// Já pediu para o histórico andar e espera a resposta.
+    moving: bool,
+    /// O que fazer quando o histórico responder.
     then: Vec<Box<dyn FnOnce()>>,
+}
+
+impl Stack {
+    fn go(&mut self, delta: i32) {
+        self.moving = true;
+        if let Some(history) = history() {
+            let _ = history.go_with_delta(delta);
+        }
+    }
+
+    /// Volta as entradas que sobraram de janelas que já não existem.
+    fn drop_dead_entries(&mut self) {
+        let dead = entry_depth().saturating_sub(self.open.len());
+        if let Some(dead) = i32::try_from(dead).ok().filter(|dead| *dead > 0) {
+            self.go(-dead);
+        }
+    }
 }
 
 type Navigate = Rc<dyn Fn(&str, NavigateOptions)>;
@@ -43,7 +67,7 @@ fn with_stack<T>(f: impl FnOnce(&mut Stack) -> T) -> T {
     STACK.with_borrow_mut(f)
 }
 
-/// Uma janela que abre e fecha.
+/// Uma janela que abre e fecha. É de quem a criou: some junto com ele.
 #[derive(Clone, Copy, Debug)]
 pub struct Modal(RwSignal<bool>);
 
@@ -57,7 +81,9 @@ impl Modal {
     /// Uma janela fechada.
     #[must_use]
     pub fn new() -> Self {
-        Self(RwSignal::new(false))
+        let open = RwSignal::new(false);
+        on_cleanup(move || forget(open));
+        Self(open)
     }
 
     /// Diz se está aberta.
@@ -65,20 +91,23 @@ impl Modal {
         self.0.get()
     }
 
-    /// Abre por cima do que estiver na tela.
+    /// Abre por cima do que estiver na tela. Se quem a criou já saiu, não faz nada.
     pub fn open(self) {
         let opened = with_stack(|stack| {
-            if stack.closing {
+            if stack.moving {
                 stack.then.push(Box::new(move || self.open()));
                 return false;
             }
-            if stack.open.contains(&self.0) {
+            if self.0.is_disposed() || stack.open.iter().any(|layer| layer.open == self.0) {
                 return false;
             }
             if stack.open.is_empty() {
                 stack.href = href();
             }
-            stack.open.push(self.0);
+            stack.open.push(Layer {
+                open: self.0,
+                dialog: None,
+            });
             push_entry(stack.open.len());
             true
         });
@@ -92,15 +121,51 @@ impl Modal {
         self.close_then(|| {});
     }
 
-    /// Fecha e depois roda `action`. Pedido repetido enquanto fecha não conta.
+    /// Fecha e depois roda `action`. Pedido repetido enquanto fecha não conta. É por
+    /// aqui que uma janela navega: navegar com ela aberta deixa uma entrada a mais.
     pub fn close_then(self, action: impl FnOnce() + 'static) {
         with_stack(|stack| {
-            if !stack.closing && stack.open.last() == Some(&self.0) {
-                stack.closing = true;
+            let is_top = stack.open.last().is_some_and(|layer| layer.open == self.0);
+            if is_top && !stack.moving {
                 stack.then.push(Box::new(action));
-                go(-1);
+                stack.go(-1);
             }
         });
+    }
+
+    /// Mostra o elemento da janela e o guarda, para fechá-lo antes de ele sair da
+    /// página: é o fechar que devolve o foco a quem abriu.
+    pub(crate) fn show(self, dialog: web_sys::HtmlDialogElement) {
+        with_stack(|stack| {
+            if let Some(layer) = stack.open.iter_mut().find(|layer| layer.open == self.0) {
+                // Só falha se o elemento estiver fora da página.
+                let _ = dialog.show_modal();
+                layer.dialog = Some(dialog);
+            }
+        });
+    }
+}
+
+/// Quem criou a janela saiu da página.
+fn forget(open: RwSignal<bool>) {
+    let was_open = with_stack(|stack| {
+        let before = stack.open.len();
+        stack.open.retain(|layer| layer.open != open);
+        stack.open.len() < before
+    });
+    if was_open {
+        // Se saiu porque a tela trocou, o endereço muda logo depois, e a entrada fica
+        // para trás: quem voltar até ela é levado adiante pelo `on_popstate`.
+        set_timeout(
+            || {
+                with_stack(|stack| {
+                    if !stack.moving && stack.href == href() {
+                        stack.drop_dead_entries();
+                    }
+                });
+            },
+            Duration::ZERO,
+        );
     }
 }
 
@@ -111,26 +176,29 @@ pub(crate) fn listen() {
     on_cleanup(move || listener.remove());
 
     // Página recarregada com janela aberta: a janela sumiu, a entrada não.
-    if let Some(depth) = i32::try_from(entry_depth()).ok().filter(|depth| *depth > 0) {
-        go(-depth);
-    }
+    with_stack(Stack::drop_dead_entries);
 }
 
 /// Guarda como trocar de tela. Tem de rodar dentro do roteador.
 pub(crate) fn connect_router() {
     let navigate = use_navigate();
-    NAVIGATE.set(Some(Rc::new(move |path, options| navigate(path, options))));
+    NAVIGATE.set(Some(Rc::new(move |path, options| {
+        navigate(path, options);
+    })));
+}
+
+/// Troca de tela pelo roteador, de fora dele.
+pub(crate) fn navigate(path: &str, options: NavigateOptions) {
+    if let Some(navigate) = NAVIGATE.with_borrow(Clone::clone) {
+        navigate(path, options);
+    }
 }
 
 /// Leva o roteador ao endereço em que o navegador já está.
-fn follow_browser(event: &web_sys::PopStateEvent) {
-    let Some(navigate) = NAVIGATE.with_borrow(Clone::clone) else {
-        return;
-    };
+fn follow_browser() {
     let location = window().location();
     let parts = [location.pathname(), location.search(), location.hash()];
     let path: String = parts.into_iter().flatten().collect();
-    event.stop_immediate_propagation();
     let options = NavigateOptions {
         replace: true,
         scroll: false,
@@ -140,35 +208,29 @@ fn follow_browser(event: &web_sys::PopStateEvent) {
 }
 
 fn on_popstate(event: &web_sys::PopStateEvent) {
+    event.stop_immediate_propagation();
     let depth = entry_depth();
-    let (closed, then, same_page, left) = with_stack(|stack| {
-        let closed = stack.open.split_off(depth.min(stack.open.len()));
-        let then = if closed.is_empty() {
-            Vec::new()
-        } else {
-            stack.closing = false;
-            std::mem::take(&mut stack.then)
-        };
-        (closed, then, stack.href == href(), stack.open.len())
+    let (closed, then, stays) = with_stack(|stack| {
+        // As janelas são da tela em que abriram: em outro endereço, fecham todas.
+        let same_page = stack.href == href();
+        let had_windows = !stack.open.is_empty();
+        let keep = if same_page { depth } else { 0 };
+        let closed = stack.open.split_off(keep.min(stack.open.len()));
+        stack.moving = false;
+        let then = std::mem::take(&mut stack.then);
+        // Entrada de janela que já fechou: o avançar do navegador leva até ela.
+        stack.drop_dead_entries();
+        (closed, then, stack.moving || (same_page && had_windows))
     });
-    if closed.is_empty() {
-        // Entrada de uma janela que já fechou: o avançar do navegador leva até ela.
-        if depth > left {
-            event.stop_immediate_propagation();
-            go(-1);
-        } else {
-            follow_browser(event);
+    for layer in closed.into_iter().rev() {
+        if let Some(dialog) = layer.dialog {
+            dialog.close();
         }
-        return;
+        // Quem a criou pode já ter saído.
+        let _ = layer.open.try_set(false);
     }
-    if same_page {
-        event.stop_immediate_propagation();
-    } else {
-        follow_browser(event);
-    }
-    for open in closed.into_iter().rev() {
-        // A tela dona da janela pode já ter saído.
-        let _ = open.try_set(false);
+    if !stays {
+        follow_browser();
     }
     for action in then {
         action();
@@ -196,11 +258,5 @@ fn push_entry(depth: usize) {
         let state = JsValue::from_str(&format!("{MARK}{depth}"));
         // Falha só se o navegador limitar entradas demais em pouco tempo.
         let _ = history.push_state_with_url(&state, "", None);
-    }
-}
-
-fn go(delta: i32) {
-    if let Some(history) = history() {
-        let _ = history.go_with_delta(delta);
     }
 }

@@ -73,10 +73,14 @@ impl Palette {
             // Escrever numa String não falha.
             let _ = write!(css, "{var}:#{color:06x};");
         }
+        // Barra de rolagem e controles do navegador acompanham o fundo.
+        let [bg, ..] = self.0;
+        let is_light = contrast(bg, 0) > contrast(bg, WHITE);
+        let scheme = if is_light { "light" } else { "dark" };
         let (text, fill) = (self.danger_text(), self.danger_fill());
         let _ = write!(
             css,
-            "--color-danger-text:#{text:06x};--color-danger-fill:#{fill:06x};"
+            "--color-danger-text:#{text:06x};--color-danger-fill:#{fill:06x};color-scheme:{scheme};"
         );
         css
     }
@@ -371,6 +375,16 @@ mod tests {
         // O cinza mais claro que se lê sobre branco.
         assert!(contrast(0x0076_7676, WHITE) >= 4.5);
         assert!(contrast(0x0077_7777, WHITE) < 4.5);
+    }
+
+    #[test]
+    fn color_scheme_follows_the_background() {
+        let mut light = DEFAULT;
+        light.0[0] = 0x00f4_efe2;
+        assert!(light.css().contains("color-scheme:light;"));
+        for preset in PRESETS {
+            assert!(preset.palette.css().contains("color-scheme:dark;"));
+        }
     }
 
     #[test]

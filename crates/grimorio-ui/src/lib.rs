@@ -53,7 +53,7 @@ fn Shell() -> impl IntoView {
 #[component]
 fn Decks() -> impl IntoView {
     view! {
-        <ScreenHeader title="Decks" is_tab=true/>
+        <ScreenHeader title="Decks"/>
         <Tabs/>
         <div class="content">
             <EmptyState title="Em construção" text="Os decks ainda não têm tela."/>
@@ -64,7 +64,7 @@ fn Decks() -> impl IntoView {
 #[component]
 fn Collection() -> impl IntoView {
     view! {
-        <ScreenHeader title="Coleção" is_tab=true/>
+        <ScreenHeader title="Coleção"/>
         <Tabs/>
         <div class="content">
             <EmptyState title="Em construção" text="A coleção ainda não tem tela."/>
@@ -75,7 +75,7 @@ fn Collection() -> impl IntoView {
 #[component]
 fn NotFound() -> impl IntoView {
     view! {
-        <ScreenHeader title="Página não encontrada" is_tab=true/>
+        <ScreenHeader title="Página não encontrada"/>
         <div class="content state">
             <p class="state-text">"Este endereço não existe no Grimório."</p>
             <A href="/" attr:class="button outline">

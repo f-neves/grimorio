@@ -2,11 +2,12 @@
 
 #![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
 
-use leptos::prelude::*;
-use leptos_router::{components::A, hooks::use_params_map};
+use leptos::{prelude::*, wasm_bindgen::JsValue, web_sys::js_sys::Reflect};
+use leptos_router::{NavigateOptions, components::A, hooks::use_params_map};
 
 use crate::{
     NotFound, icons,
+    modal::navigate,
     parts::{EmptyState, Icon, IconButton},
 };
 
@@ -203,7 +204,7 @@ pub(crate) fn Menus() -> impl IntoView {
         }
     });
     view! {
-        <ScreenHeader title="Menus" is_tab=true/>
+        <ScreenHeader title="Menus"/>
         <Tabs/>
         <div class="content">
             {groups.collect_view()}
@@ -215,27 +216,49 @@ pub(crate) fn Menus() -> impl IntoView {
     }
 }
 
+/// Volta à tela anterior. Se ela não é do Grimório, ou não existe, vai para a mãe.
+fn go_back(parent: &str) {
+    if has_previous_screen()
+        && let Ok(history) = window().history()
+    {
+        let _ = history.back();
+        return;
+    }
+    let options = NavigateOptions {
+        replace: true,
+        ..NavigateOptions::default()
+    };
+    navigate(parent, options);
+}
+
+/// Há uma entrada anterior deste site no histórico? O `history.length` conta também
+/// as de outros sites. Navegador sem a Navigation API responde que não.
+fn has_previous_screen() -> bool {
+    let get = |object: &JsValue, key: &str| Reflect::get(object, &JsValue::from_str(key)).ok();
+    get(&window(), "navigation")
+        .filter(JsValue::is_object)
+        .and_then(|navigation| get(&navigation, "canGoBack"))
+        .is_some_and(|answer| answer.is_truthy())
+}
+
 /// O cabeçalho de toda tela. Também dá o título da página.
 #[component]
 pub(crate) fn ScreenHeader(
     /// O nome da tela.
     #[prop(into)]
     title: String,
-    /// Tela de aba, sem a seta de voltar.
+    /// A tela mãe, para onde o voltar vai quando não há tela anterior. Tela de aba
+    /// não tem, nem mostra a seta.
     #[prop(optional)]
-    is_tab: bool,
+    parent: Option<&'static str>,
 ) -> impl IntoView {
     document().set_title(&format!("{title} · Grimório"));
-    let back = || {
-        if let Ok(history) = window().history() {
-            let _ = history.back();
-        }
-    };
     view! {
         <header class="screen-header">
-            {(!is_tab)
-                .then(|| {
-                    view! { <IconButton icon=icons::CHEVRON_LEFT label="Voltar" on_click=back/> }
+            {parent
+                .map(|parent| {
+                    let on_click = move || go_back(parent);
+                    view! { <IconButton icon=icons::CHEVRON_LEFT label="Voltar" on_click/> }
                 })}
             <h1>{title}</h1>
         </header>
@@ -261,7 +284,7 @@ pub(crate) fn Pending() -> impl IntoView {
             return NotFound().into_any();
         };
         view! {
-            <ScreenHeader title=destination.label/>
+            <ScreenHeader title=destination.label parent="/menus"/>
             <div class="content">
                 <EmptyState title="Em construção" text="Esta tela ainda não foi feita."/>
             </div>
