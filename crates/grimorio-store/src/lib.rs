@@ -1,0 +1,49 @@
+//! Banco local do Grimório, em SQLite. O mesmo código roda no aparelho e no
+//! navegador (ADR 0003).
+//!
+//! Aqui tudo é síncrono. Quem abre o arquivo e liga estas chamadas às interfaces
+//! assíncronas do `grimorio-core` é a casca do aplicativo ou o worker do site.
+
+mod decks;
+mod rows;
+mod schema;
+
+use grimorio_core::storage::StoreError;
+use rusqlite::{Connection, Transaction};
+
+/// O banco aberto, com o esquema em dia.
+#[derive(Debug)]
+pub struct Store {
+    conn: Connection,
+}
+
+type Outcome<T> = Result<T, StoreError>;
+
+impl Store {
+    /// Recebe a conexão já aberta, porque cada lado abre o arquivo do seu jeito,
+    /// e aplica as migrações que faltam.
+    pub fn new(mut conn: Connection) -> Outcome<Self> {
+        schema::prepare(&mut conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Devolve a conexão, para fechar ou copiar o arquivo.
+    pub fn into_connection(self) -> Connection {
+        self.conn
+    }
+
+    /// Roda `work` numa transação. Qualquer erro desfaz tudo.
+    fn write<T>(&mut self, work: impl FnOnce(&Transaction<'_>) -> Outcome<T>) -> Outcome<T> {
+        let tx = self.conn.transaction().map_err(failed)?;
+        let value = work(&tx)?;
+        tx.commit().map_err(failed)?;
+        Ok(value)
+    }
+}
+
+fn failed(error: rusqlite::Error) -> StoreError {
+    match error {
+        rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound,
+        other => StoreError::Failed(other.to_string()),
+    }
+}

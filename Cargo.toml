@@ -11,8 +11,13 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+grimorio-core = { path = "crates/grimorio-core" }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["cache"] }
 serde_json = "=1.0.157"
+sqlite-wasm-rs = { version = "=0.7.1", default-features = false, features = ["wasm-bindgen"] }
+sqlite-wasm-vfs = { version = "=0.3.1", features = ["sahpool"] }
 unicode-normalization = "=0.1.26"
+wasm-bindgen-test = "=0.3.80"
 
 # Aviso também barra: o CI roda o clippy com `-D warnings`. Quando a regra não
 # couber num ponto, `#[expect(lint, reason = "...")]` no item, com o motivo.

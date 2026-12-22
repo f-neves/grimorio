@@ -1,2 +1,6 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# Teste em WebAssembly roda no Chrome, pelo chromedriver.
+[target.wasm32-unknown-unknown]
+runner = "wasm-bindgen-test-runner"

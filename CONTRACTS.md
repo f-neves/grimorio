@@ -15,7 +15,44 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `card_sort` | `SortMode` e `sort_cards`: ordem das listas do deck e da coleção |
 | `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número e a linha original, mais os avisos que a tela deve mostrar |
 | `csv` | `parse_collection_csv`: CSV de coleção para `ParsedCollection`: as linhas, mais as condições que não se reconheceu e entraram como NM |
+| `storage` | `StoreError` e `Reply`, comuns às interfaces de banco |
+| `decks` | `DeckStore`, a interface dos decks, com os tipos que ela recebe e devolve; `over_limit`, a conta do limite de cópias |
 
 Os códigos gravados no banco vêm de `code()` e voltam por `from_code()`, que devolve `None` para código desconhecido, em `CardZone`, `CardFinish`, `CardCondition` e `SortMode`.
 
-Os contratos de banco, busca e sincronização entram depois das provas de arquitetura (`docs/adr/0005-provas.md`).
+### `DeckStore`
+
+Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStore>`. Cada chamada recebe valores próprios e devolve `Reply<T>`, uma resposta assíncrona que não empresta nada e pode ser esperada em qualquer tarefa da tela. Quem implementa é o `grimorio-web` (pedido ao worker) e o `grimorio-app` (chamada à casca).
+
+| Chamada | Entra | Volta |
+|---|---|---|
+| `list` | | `Vec<DeckSummary>`: contagem, cores e capa, na ordem do usuário |
+| `read` | deck | `Deck`: o resumo e as cartas, cada uma com os dados da impressão |
+| `create` | nome, formato | `DeckSummary`; entra no começo da lista |
+| `update` | deck, `DeckChange` (nome, formato, capa ou virtual) | `DeckWritten` |
+| `reorder` | decks, na ordem nova | |
+| `delete` | deck | |
+| `add_card` | deck, `NewDeckCard` | `CardsWritten` |
+| `set_quantity` | carta, quantidade; zero remove | `CardsWritten` |
+| `remove_cards` | cartas | `CardsWritten` |
+| `clear` | deck | `CardsWritten` |
+| `move_cards` | cartas, zona | `CardsWritten` |
+| `set_proxy` | cartas, sim ou não | `CardsWritten` |
+| `set_printings` | `PrintingChange` por carta: troca de edição ou pendente identificada | `CardsWritten` |
+| `replace_cards` | deck, a lista já resolvida | `CardsWritten` |
+
+- Cada gravação é uma transação. Com erro, o banco fica como estava; id que não existe mais desfaz a chamada inteira, com `StoreError::NotFound`.
+- `CardsWritten` traz as linhas que mudaram, já como ficaram, as que saíram e as cartas gravadas que passaram do limite de cópias. Nada é cortado: a tela decide.
+- Linhas só se juntam quando ficam idênticas (ADR 0007). As etiquetas postas à mão se somam.
+- `replace_cards` troca a quantidade das cartas que a lista cita, zona por zona. As outras ficam. Carta que a lista não identificou fica com a edição que já tinha no deck.
+- A carta gravada traz os dados da impressão, e o banco os guarda. `DeckCard::printing` só fica vazio na carta pendente ou quando a linha chegou por sincronização antes dos dados.
+
+## `grimorio-store`
+
+`Store::new` recebe a conexão já aberta, liga as chaves estrangeiras e aplica as migrações. Os métodos são os de `DeckStore`, síncronos, com o nome dizendo a área (`list_decks`, `set_card_quantity`). `Store::into_connection` devolve a conexão, para fechar ou copiar o arquivo.
+
+O esquema está em `crates/grimorio-store/src/migrations/`, um arquivo por versão.
+
+Bateria nos dois lados: `cargo test -p grimorio-store`, e o mesmo com `--target wasm32-unknown-unknown`, que abre o Chrome sem janela e grava em OPFS. O segundo precisa do `wasm-bindgen-test-runner` 0.2.130 no `PATH`, do `chromedriver` da versão do Chrome em `CHROMEDRIVER` e de um `clang` com alvo WebAssembly.
+
+Os contratos da coleção, de busca e de sincronização entram com as suas tarefas.
