@@ -9,6 +9,9 @@ set -euo pipefail
 
 TAG=apk-teste
 LATEST=grimorio-dev-arm64.apk
+# Nomes de passagem do arquivo fixo, na troca.
+NEXT=novo.apk
+PREVIOUS=anterior.apk
 KEEP=4
 
 export GH_REPO=$GITHUB_REPOSITORY
@@ -20,6 +23,15 @@ builds() {
     sed -nE 's/^grimorio-dev-.*-([0-9]+)-arm64\.apk$/\1 &/p' | sort -n
 }
 
+# O endereço do arquivo na API, ou nada.
+asset() {
+  gh release view "$TAG" --json assets --jq ".assets[] | select(.name == \"$1\") | .apiUrl"
+}
+
+rename() {
+  gh api -X PATCH "$1" -f name="$2" --silent
+}
+
 notes=$(mktemp)
 cat > "$notes" << EOF
 **Montagem $CODE**, commit [${GITHUB_SHA:0:7}]($page/commit/$GITHUB_SHA), de $(TZ=America/Sao_Paulo date '+%d/%m/%Y às %H:%M').
@@ -27,6 +39,8 @@ cat > "$notes" << EOF
 ### [Baixar o APK]($page/releases/download/$TAG/$LATEST)
 
 Aplicativo de teste, para celular de 64 bits com Android 8 ou mais novo. Instala ao lado do aplicativo atual, com dados próprios, e por cima do teste anterior.
+
+SHA-256: \`$(sha256sum < "$1" | cut -d' ' -f1)\`
 
 Para voltar a uma montagem mais velha, da lista abaixo, desinstale antes o aplicativo de teste: o Android não instala uma versão menor por cima. Os dados dele se perdem.
 EOF
@@ -42,9 +56,21 @@ if [ "${newest:-0}" -gt "$CODE" ]; then
   exit 0
 fi
 
-latest=$(mktemp -d)/$LATEST
-cp "$1" "$latest"
-gh release upload "$TAG" "$1" "$latest" --clobber
+# O arquivo fixo só sai do lugar com o novo já enviado, e volta se a troca falhar.
+next=$(mktemp -d)/$NEXT
+cp "$1" "$next"
+gh release upload "$TAG" "$1" "$next" --clobber
+current=$(asset "$LATEST")
+previous=$(asset "$PREVIOUS")
+if [ -n "$current" ]; then
+  if [ -n "$previous" ]; then gh release delete-asset "$TAG" "$PREVIOUS" --yes; fi
+  rename "$current" "$PREVIOUS"
+fi
+if ! rename "$(asset "$NEXT")" "$LATEST"; then
+  if [ -n "$current" ]; then rename "$current" "$LATEST"; fi
+  exit 1
+fi
+if [ -n "$(asset "$PREVIOUS")" ]; then gh release delete-asset "$TAG" "$PREVIOUS" --yes; fi
 gh release edit "$TAG" --notes-file "$notes"
 builds | head -n -"$KEEP" | while read -r _ old; do
   gh release delete-asset "$TAG" "$old" --yes

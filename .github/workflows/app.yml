@@ -101,7 +101,8 @@ jobs:
       - name: Dependências
         run: cargo fetch --locked
       # O versionCode é o número da rodada, que só cresce: o Android não instala um
-      # menor por cima. O versionName leva o commit.
+      # menor por cima. Renomear ou recriar este workflow zera a contagem, e o APK
+      # deixa de instalar por cima do anterior. O versionName leva o commit.
       - name: Versão
         run: |
           base=$(jq -er .version crates/grimorio-app/tauri.conf.json)
@@ -179,7 +180,9 @@ jobs:
       contents: write
     concurrency:
       group: apk-teste
-      cancel-in-progress: false
+      # Todos esperam a vez. Sem isto, o mais novo na fila seria cancelado por um mais
+      # velho que chegasse depois.
+      queue: max
     env:
       CODE: ${{ github.run_number }}
     steps:
