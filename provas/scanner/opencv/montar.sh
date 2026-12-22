@@ -22,9 +22,10 @@ for abi in arm64-v8a x86_64; do
     -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_shared \
     -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_LIST=core,imgproc,java -DBUILD_JAVA=ON -DBUILD_FAT_JAVA_LIB=ON \
-    -DBUILD_ANDROID_PROJECTS=OFF -DBUILD_ANDROID_EXAMPLES=OFF -DBUILD_KOTLIN_EXTENSIONS=OFF \
+    -DBUILD_ANDROID_PROJECTS=OFF -DANDROID_PROJECTS_BUILD_TYPE=GRADLE -DBUILD_ANDROID_EXAMPLES=OFF -DBUILD_KOTLIN_EXTENSIONS=OFF \
     -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_DOCS=OFF \
     -DWITH_OPENCL=OFF -DWITH_IPP=OFF -DWITH_TBB=OFF >"$work/$abi.log" || { tail -60 "$work/$abi.log"; exit 1; }
+  grep -A6 "OpenCV modules" "$work/$abi.log"
   ninja -C "$work/$abi" opencv_java >"$work/$abi.log" || { tail -60 "$work/$abi.log"; exit 1; }
   lib=$(find "$work/$abi" -name libopencv_java4.so -print -quit)
   "$NDK_HOME"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip --strip-unneeded \
