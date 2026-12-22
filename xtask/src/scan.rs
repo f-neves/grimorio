@@ -178,22 +178,21 @@ fn decode(bytes: &[u8]) -> Content {
     Content::Utf16(chars.collect())
 }
 
-/// Termos proibidos num texto de arquivo, onde os nomes de carta passam.
-fn text_terms(place: &str, text: &str) -> Vec<Finding> {
-    // Sem os NUL, o UTF-16 sem BOM também vira texto procurável.
+/// Prepara o conteúdo de um arquivo para a busca: minúsculas e sem os nomes de
+/// carta, que passam. Sem os NUL, o UTF-16 sem BOM também vira texto procurável.
+fn searchable(text: &str) -> String {
     let text = text.replace('\0', "").to_lowercase();
-    let text = CARD_NAMES
+    CARD_NAMES
         .iter()
-        .fold(text, |text, name| text.replace(name, " "));
-    scan_terms(place, &text)
+        .fold(text, |text, name| text.replace(name, " "))
 }
 
 /// Marcadores procurados direto nos bytes.
 fn binary_terms(place: &str, bytes: &[u8]) -> Vec<Finding> {
-    let lower = bytes.to_ascii_lowercase();
+    let text = searchable(&String::from_utf8_lossy(bytes));
     BINARY_MARKERS
         .iter()
-        .filter(|m| lower.windows(m.len()).any(|w| w == m.as_bytes()))
+        .filter(|m| text.contains(**m))
         .map(|m| Finding::term(place, m))
         .collect()
 }
@@ -201,18 +200,20 @@ fn binary_terms(place: &str, bytes: &[u8]) -> Vec<Finding> {
 /// Termos proibidos no conteúdo de um arquivo, em qualquer codificação.
 fn content_terms(place: &str, bytes: &[u8]) -> Vec<Finding> {
     match decode(bytes) {
-        Content::Text(text) | Content::OtherEncoding(text) => text_terms(place, &text),
+        Content::Text(text) | Content::OtherEncoding(text) => scan_terms(place, &searchable(&text)),
         Content::Utf16(text) => {
-            let mut found = text_terms(place, &text);
-            found.extend(binary_terms(place, bytes));
+            let mut found = scan_terms(place, &searchable(&text));
+            for finding in binary_terms(place, bytes) {
+                if !found.contains(&finding) {
+                    found.push(finding);
+                }
+            }
             found
         }
-        Content::Binary => {
-            let bytes: Vec<u8> = bytes.iter().copied().filter(|b| *b != 0).collect();
-            binary_terms(place, &bytes)
-        }
+        Content::Binary => binary_terms(place, bytes),
     }
 }
+
 /// Varre um arquivo versionado: nome e conteúdo.
 fn scan_file(path: &str, bytes: &[u8]) -> Vec<Finding> {
     let mut found = scan_text(&format!("{path} (nome)"), path);
@@ -472,6 +473,15 @@ mod tests {
             let bytes = [&mark[..], concat!("x Open", "AI").as_bytes(), &[0]].concat();
             assert_eq!(scan_file("a.bin", &bytes).len(), 1);
         }
+        // Um byte a mais desalinha o UTF-16: só os bytes sem os NUL mostram o termo.
+        let wide = |text: &str| -> Vec<u8> { text.bytes().flat_map(|b| [b, 0]).collect() };
+        let shifted = [&[0xff, 0xfe, 1][..], &wide(concat!("Open", "AI"))].concat();
+        assert_eq!(scan_file("a.bin", &shifted).len(), 1);
+        // Em UTF-16 de verdade, o termo é um achado só e o nome de carta passa.
+        let text = [&[0xff, 0xfe][..], &wide(concat!("Open", "AI"))].concat();
+        assert_eq!(scan_file("a.txt", &text).len(), 1);
+        let card = [&[0xff, 0xfe][..], &wide("Winter, Misanthropic Guide")].concat();
+        assert_eq!(scan_file("a.txt", &card), []);
     }
 
     #[test]

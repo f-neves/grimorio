@@ -285,6 +285,8 @@ fn snapshot(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 #[test]
 fn inherited_git_variables_do_not_reach_the_tests() {
     let outside = Repo::new("de-fora");
+    // Diferente do que os testes gravam: um vazamento muda o arquivo.
+    outside.git(&["config", "user.name", "Outra"]);
     let git_dir = outside.root.join(".git");
     let before = snapshot(&outside.root);
     // Um teste que grava, clona e varre, chamado como um gancho chamaria.
