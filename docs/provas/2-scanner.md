@@ -4,7 +4,7 @@ Data: 22/12/2026. Estado: **em aberto**. Funciona no emulador; os dois limites d
 
 ## Ambiente
 
-- Programa: `provas/scanner/`, no ramo `app/002`, pacote `com.neves.grimorio.prova`, montado pelo CI (execução 51085106042, commit `07d7a2c`), release com R8, assinado na máquina com uma chave de teste.
+- Programa: `provas/scanner/`, no ramo `app/002`, pacote `com.neves.grimorio.prova`, montado pelo CI em release com R8 e assinado na máquina com uma chave de teste. A montagem para o aparelho é a do commit `07d7a2c` (execução 51085106042).
 - Tauri 2.13.1, CameraX 1.7.0, OpenCV 4.14.0, ML Kit `text-recognition` 16.0.1 (modelo no APK) ou `play-services-mlkit-text-recognition` 19.0.2 (modelo baixado), `compileSdk` 37, `minSdk` 26.
 - Emulador Android 14 (API 34, `google_apis`, x86_64), WebView 113, câmera de cena virtual. As cartas são 28 fotos reais.
 
@@ -19,22 +19,34 @@ Data: 22/12/2026. Estado: **em aberto**. Funciona no emulador; os dois limites d
 | Girar a tela | a análise acompanha, depois de corrigida (abaixo) |
 | Resultado das 20 cartas em texto | mostrado; o botão de copiar responde "Copiado" |
 
-A permissão e a volta de outra câmera foram testadas em montagens anteriores da mesma prova; o resto, na final.
+Montagem de cada teste, da mais antiga para a mais nova:
+
+| Commit | O que rodou nele |
+|---|---|
+| `9400521` | permissões |
+| `12aa1bf` | câmera atrás da página, outra câmera por cima, rodada 1 das 20 cartas |
+| `8322e33` | rodada 2, larguras da faixa do nome, modelo pelo Google Play Services |
+| `07d7a2c` | giro corrigido, rodada 3, copiar o resultado, tela inicial, bloqueio, fechar e Voltar |
+| `e969fa2` | OpenCV oficial e reduzido, foto a foto |
+
+Os 2 s da ida à tela inicial vêm de 4 medidas, de 1,9 a 2,0 s. Foram seis, e a câmera foi solta em todas, mas em duas a conta do tempo saiu negativa e não vale.
 
 ### Leitura
 
-- Fotos passadas direto pela leitura: 23 têm nome em alfabeto latino, visível e de pé; 21 saíram certas. Uma saiu com letra trocada e em outra a carta não foi achada. Acento trocado contou como certo. O achado do contorno foi ajustado nessas mesmas fotos: carta nova pode ir pior.
-- 20 fotos pela câmera virtual, três rodadas:
+- Fotos passadas direto pela leitura: 23 têm nome em alfabeto latino, visível e de pé; 21 saíram certas. As duas que falham dependem da montagem: a 01 (letra trocada) e a 26 (carta não achada) até a `07d7a2c`; a 23 (contorno errado) e a 26 na `e969fa2`, que abre as fotos de outro jeito. Acento trocado contou como certo. O achado do contorno foi ajustado nessas mesmas fotos: carta nova pode ir pior.
+- 20 fotos pela câmera virtual, três rodadas. São 20 das 23 aproveitáveis, com 10 nomes diferentes: ficaram fora a 02, a 14 e a 26, e a 26 é uma das que falham na leitura direta. **A amostra é um pouco mais fácil que o conjunto.**
 
-| Rodada | Certas | Quadros/s | Até a 1ª leitura | Até duas leituras iguais |
+| Rodada | Certas | Quadros/s com leitura | Até a 1ª leitura, só cartas certas | Até duas leituras iguais, todas as cartas |
 |---|---|---|---|---|
 | 1, tela em pé | 18 | 3,0 | 733 ms | 1.192 ms |
 | 2, depois de girar, antes da correção | 0 | 2,0 | - | mais da metade falhou |
 | 3, depois de girar, corrigida | 18 | 1,8 | 1.286 ms | 1.873 ms |
 
-As duas cartas que faltam nas rodadas 1 e 3 são as mesmas, e não foram lidas; nenhum nome saiu errado. O leitor de texto gasta de 85% a 90% do tempo do quadro (213 ms de 242 na rodada 1). O emulador divide a CPU com o resto da máquina: **estes tempos não servem para aprovar nem reprovar o limite**.
+A taxa de quadros com busca do contorno, o outro número que o ADR 0005 pede, não foi registrada nas rodadas.
 
-Critério usado na página: o nome só fecha com duas leituras seguidas iguais, de quadros feitos depois do toque. Carta errada ou não lida entra na mediana como falha.
+As duas cartas que faltam nas rodadas 1 e 3 são as mesmas (fotos 01 e 27), e não foram lidas; nenhum nome saiu errado. O leitor de texto gasta de 85% a 90% do tempo do quadro (213 ms de 242 na rodada 1). O emulador divide a CPU com o resto da máquina: **estes tempos não servem para aprovar nem reprovar o limite**.
+
+Critério usado na página: o nome só fecha com duas leituras seguidas iguais, de quadros feitos depois do toque. Carta errada ou não lida entra como falha na mediana da última coluna; a da primeira leitura conta só as certas.
 
 ### Modelo no APK ou baixado
 
@@ -72,13 +84,25 @@ Falta repetir em `arm64`. **A medida do aparelho usa o OpenCV oficial.**
 ## O que veio do `card-vision`
 
 - **Serviu:** desfoque, Canny 40/120 e limiar adaptativo, ordem dos cantos, proporção 63 x 88 e a ideia de endireitar e recortar a faixa do nome.
-- **Mudou o contorno:** na versão portada, cerca de metade das fotos falhava, porque só o contorno externo contava e o tapete vencia a carta. Entraram os contornos internos, o limiar de Otsu e uma nota por proporção e preenchimento; saiu o retângulo aproximado.
+- **Mudou o contorno:** na versão portada, muitas das fotos falhavam (cerca de metade, contagem sem saída guardada), porque só o contorno externo contava e o tapete vencia a carta. Entraram os contornos internos, o limiar de Otsu e uma nota por proporção e preenchimento; saiu o retângulo aproximado.
 - **Mudou a entrada:** o plano cinza do quadro da câmera no lugar da foto de 12 MP em disco. Nenhuma imagem é gravada.
 - **Ficou de fora:** Expo, rodapé, arte e correção de reflexo.
 
 ## Falta, no aparelho do autor
 
-- [ ] Quadros por segundo com carta na mira: pelo menos 10
+- [ ] Quadros por segundo com busca do contorno, carta na mira: pelo menos 10. O resultado traz também a taxa com leitura do nome
+- [ ] Antes da medida, a página precisa pôr as duas taxas no texto copiado: hoje as duas aparecem na tela do scanner, mas o texto só leva a de leitura
 - [ ] Mediana em 20 cartas: até 1,5 s
 - [ ] Botões, giro, bloqueio e volta
 - [ ] Primeira leitura com o modelo do Google Play Services
+
+## De onde vêm os números
+
+As saídas ficam fora do repositório. As da rodada 3, do giro, do ciclo de vida, das fotos e da comparação do OpenCV foram gravadas em arquivo na hora. As destas medidas não foram, e saíram depois do registro de comandos da sessão, que guarda a saída completa:
+
+- rodadas 1 e 2, e com elas as duas cartas em comum entre a 1 e a 3;
+- primeiras leituras de 0,6 s, 2,6 s e 6,7 s do modelo no APK;
+- os 120 s de espera pelo Google Play Services;
+- as seis leituras de 10 s logo depois de ligar o emulador.
+
+Sem saída guardada: a contagem de fotos que falhavam no contorno portado do `card-vision`.
