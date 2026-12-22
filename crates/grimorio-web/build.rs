@@ -5,10 +5,12 @@
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-const SOURCES: [&str; 3] = [
+const SOURCES: [&str; 5] = [
     "../grimorio-core/src",
     "../grimorio-calls/src",
+    "src/envelope.rs",
     "src/lib.rs",
+    "store-worker-loader.js",
 ];
 
 fn main() -> io::Result<()> {

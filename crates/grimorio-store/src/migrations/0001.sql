@@ -178,3 +178,14 @@ CREATE TABLE printing_names (
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX printing_names_printing ON printing_names (printing_id);
+
+-- Nomes por que uma linha achou a carta dela numa importação, e que as impressões
+-- não trazem, ou trazem sem dizer que valem mais que a face de outra carta. Ficam
+-- depois que a linha sai, para a mesma lista dar o mesmo resultado. Só deste
+-- aparelho.
+CREATE TABLE learned_names (
+  name      TEXT NOT NULL,               -- normalizado
+  is_face   INTEGER NOT NULL CHECK (is_face IN (0, 1)),
+  oracle_id TEXT NOT NULL,
+  PRIMARY KEY (name, is_face, oracle_id)
+) STRICT, WITHOUT ROWID;

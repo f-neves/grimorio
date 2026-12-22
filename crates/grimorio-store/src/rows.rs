@@ -112,6 +112,15 @@ pub(crate) fn save_printing(conn: &Connection, new: &Printing) -> Result<bool> {
         write_printing(conn, new)?;
         save_names(conn, new)?;
     }
+    if let Some(saved) = saved
+        && saved.oracle_id != new.oracle_id
+    {
+        conn.prepare_cached(
+            "UPDATE OR REPLACE learned_names SET oracle_id = ?2 WHERE oracle_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM printings WHERE oracle_id = ?1)",
+        )?
+        .execute([&saved.oracle_id, &new.oracle_id])?;
+    }
     // O Scryfall às vezes troca o `oracle_id` de uma impressão.
     for table in ["deck_cards", "collection"] {
         changed |= conn

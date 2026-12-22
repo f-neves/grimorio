@@ -74,8 +74,9 @@ pub enum StoreStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TakeOver {
     NotAsked,
+    /// Enquanto a outra termina uma gravação, fica aqui.
     Asked,
-    /// A outra não respondeu: só resta fechá-la.
+    /// A outra não respondeu, nem para dizer que ainda grava: só resta fechá-la.
     NoAnswer,
 }
 
@@ -90,4 +91,9 @@ pub trait StoreAccess {
     /// Tenta abrir de novo, com outro worker no site. Só vale em `Failed` e, se a
     /// abertura demora, em `Opening`.
     fn retry(&self);
+    /// O navegador prometeu não apagar o banco quando faltar espaço? `None` enquanto
+    /// ele não respondeu, ou onde a pergunta não existe, como no aplicativo.
+    fn is_persistent(&self) -> Option<bool> {
+        None
+    }
 }

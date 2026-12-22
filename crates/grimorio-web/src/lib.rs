@@ -3,6 +3,8 @@
 
 pub mod desk;
 #[cfg(target_arch = "wasm32")]
+mod envelope;
+#[cfg(target_arch = "wasm32")]
 mod locks;
 #[cfg(target_arch = "wasm32")]
 pub mod page;
@@ -30,6 +32,12 @@ pub enum Notice {
     /// ele morreu.
     Alive,
     Status(StoreStatus),
+    /// O worker está lendo ou gravando, mandado pelo carregador a cada 10 s. É o que
+    /// chega durante uma abertura longa, em que o SQLite não devolve a vez.
+    Busy,
     /// Um pânico. O worker não serve mais.
     Broken(String),
+    /// O `.js` e o `.wasm` do worker são de montagens diferentes. Quem conta é o
+    /// carregador.
+    Mismatched,
 }
