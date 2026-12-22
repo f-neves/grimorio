@@ -66,7 +66,24 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Clippy
-        run: cargo clippy --package grimorio-store --package grimorio-ui --package grimorio-web --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
+        run: cargo clippy --package grimorio-app --package grimorio-store --package grimorio-ui --package grimorio-web --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
+
+  clippy-android:
+    name: Clippy no Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain do rust-toolchain.toml
+        run: rustup toolchain install && rustup target add aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Clippy
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang" AR_aarch64_linux_android="$bin/llvm-ar"
+          cargo clippy --package grimorio-app --target aarch64-linux-android --locked -- -D warnings
 
   browser:
     name: Banco no Chrome

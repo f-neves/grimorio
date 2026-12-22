@@ -1,0 +1,89 @@
+# APK do aplicativo, para arm64-v8a (celular) e x86_64 (emulador).
+#
+# Só quando o PR toca no aplicativo ou nas dependências, no main depois do merge dele, ou a pedido:
+# gh workflow run app.yml --ref <ramo>. A rodada do main deixa o cache que os
+# PRs aproveitam: o que um PR guarda não serve a outro.
+#
+# Escrito para repositório público, com as regras do ci.yml: sem segredo e sem
+# escrita. A chave de assinatura nasce e morre na rodada. O APK instala, mas não
+# por cima do de outra rodada: para isso, assine de novo com uma chave fixa.
+name: Aplicativo
+
+on:
+  pull_request:
+    paths: &paths
+      - crates/grimorio-app/**
+      - Cargo.lock
+      - .github/workflows/app.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  apk:
+    name: APK ${{ matrix.abi }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { abi: arm64, target: aarch64 }
+          - { abi: x86_64, target: x86_64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain do rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}-linux-android
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.abi }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-app-${{ hashFiles('crates/grimorio-app/**/*.gradle*', 'crates/grimorio-app/**/gradle-wrapper.properties') }}
+          restore-keys: gradle-app-
+      - name: Tauri, trunk, wasm-bindgen e wasm-opt
+        run: tools/ci/install.sh "$RUNNER_TEMP/tools" tauri trunk wasm-bindgen wasm-opt >> "$GITHUB_PATH"
+      # O `beforeBuildCommand` chama o trunk com `--offline`, como no ci.yml.
+      - name: Dependências
+        run: cargo fetch --locked
+      - name: Montagem
+        run: cargo tauri android build --ci --apk --split-per-abi --target ${{ matrix.target }} -- --locked
+        working-directory: crates/grimorio-app
+      - name: Assinatura com chave da rodada
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/36.0.* | tail -1)
+          key="$RUNNER_TEMP/rodada.jks"
+          keytool -genkeypair -keystore "$key" -storepass rodada -alias rodada -keyalg RSA -keysize 2048 -validity 30 -dname CN=rodada
+          mkdir out
+          "$tools/zipalign" -P 16 4 "crates/grimorio-app/gen/android/app/build/outputs/apk/${{ matrix.abi }}/release/app-${{ matrix.abi }}-release-unsigned.apk" "$RUNNER_TEMP/a.apk"
+          # Chave de teste só assina o pacote de teste.
+          "$tools/aapt2" dump badging "$RUNNER_TEMP/a.apk" | grep "^package: name='com.neves.grimorio.dev'"
+          "$tools/apksigner" sign --ks "$key" --ks-pass pass:rodada --out "out/grimorio-dev-${{ matrix.abi }}.apk" "$RUNNER_TEMP/a.apk"
+          "$tools/apksigner" verify "out/grimorio-dev-${{ matrix.abi }}.apk"
+          stat --format '%n: %s bytes' out/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-${{ matrix.abi }}
+          path: out/*.apk
+          if-no-files-found: error
+          retention-days: 7
