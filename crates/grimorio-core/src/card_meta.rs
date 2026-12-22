@@ -1,6 +1,6 @@
 //! O que se lê de uma carta: grupo de tipo, terreno, cores e formato.
 
-use crate::text::{fold_accents, has_word};
+use crate::text::{has_word, normalize_name};
 
 /// Grupo de tipo, na ordem de uma lista de deck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -76,26 +76,41 @@ pub fn is_basic_by_type_line(type_line: Option<&str>) -> bool {
     line.contains("basic") && line.contains("land")
 }
 
-/// Terreno básico pelo nome, em inglês ou português, para carta sem linha de
-/// tipo. Basta o nome conter a palavra: "Mountain Goat" também passa.
+/// Terreno básico pelo nome exato, em inglês ou português, para carta sem linha
+/// de tipo. Acento, caixa e espaços não contam.
 pub fn is_basic_land_name(name: Option<&str>) -> bool {
     name.is_some_and(|name| {
-        has_word(
-            &fold_accents(name),
-            &[
-                "plains",
-                "island",
-                "swamp",
-                "mountain",
-                "forest",
-                "wastes",
-                "planicie",
-                "ilha",
-                "pantano",
-                "montanha",
-                "floresta",
-                "terra devastada",
-            ],
+        matches!(
+            normalize_name(name).as_str(),
+            "plains"
+                | "island"
+                | "swamp"
+                | "mountain"
+                | "forest"
+                | "wastes"
+                | "snow-covered plains"
+                | "snow-covered island"
+                | "snow-covered swamp"
+                | "snow-covered mountain"
+                | "snow-covered forest"
+                | "snow-covered wastes"
+                | "planicie"
+                | "ilha"
+                | "pantano"
+                | "montanha"
+                | "floresta"
+                | "ermo"
+                | "planicie nevada"
+                | "ilha nevada"
+                | "pantano nevado"
+                | "montanha nevada"
+                | "floresta nevada"
+                | "ermos nevados"
+                | "planicie da neve"
+                | "ilha da neve"
+                | "pantano da neve"
+                | "montanha da neve"
+                | "floresta da neve"
         )
     })
 }

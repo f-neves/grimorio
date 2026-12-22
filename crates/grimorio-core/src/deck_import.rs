@@ -24,6 +24,18 @@ impl CardZone {
             Self::Companion => "companion",
         }
     }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        [
+            Self::Main,
+            Self::Side,
+            Self::Maybe,
+            Self::Commander,
+            Self::Companion,
+        ]
+        .into_iter()
+        .find(|zone| zone.code() == code)
+    }
 }
 
 /// Uma linha da lista.
@@ -37,23 +49,58 @@ pub struct ParsedEntry {
     pub set_code: Option<String>,
     /// Número de colecionador. Só vem junto de uma edição.
     pub collector_number: Option<String>,
-    /// A linha original.
+    /// A linha original. Quem resolve o nome tenta primeiro por ela: há carta com
+    /// parêntese no nome, como "Hazmat Suit (Used)".
     pub raw: String,
+}
+
+/// O que a tela deve mostrar para o usuário conferir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WarningKind {
+    /// Parece título de seção, mas não se sabe de qual. A linha não virou carta,
+    /// e as seguintes ficaram na zona de antes.
+    UnknownSection,
+    /// Linha sem quantidade numa lista que usa quantidade. Entrou como uma
+    /// cópia, mas pode ser um título.
+    MissingQuantity,
+}
+
+/// Aviso sobre uma linha.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListWarning {
+    /// Número da linha, a partir de 1.
+    pub line: usize,
+    pub raw: String,
+    pub kind: WarningKind,
+}
+
+/// O que se leu da lista.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedList {
+    pub entries: Vec<ParsedEntry>,
+    pub warnings: Vec<ListWarning>,
 }
 
 /// Lê a lista colada. Linha vazia e comentário são ignorados; título de seção,
 /// em inglês ou português, troca a zona; linha sem quantidade vale uma cópia.
-pub fn parse_deck_list(text: &str) -> Vec<ParsedEntry> {
-    let mut entries = Vec::new();
+pub fn parse_deck_list(text: &str) -> ParsedList {
+    let mut list = ParsedList::default();
     let mut zone = CardZone::Main;
     // Dentro do bloco "About" do Arena, tudo é pulado até o próximo título.
     let mut skipping = false;
+    let mut without_quantity = Vec::new();
+    let mut uses_quantity = false;
 
-    for raw in lines(text) {
+    for (number, raw) in (1..).zip(lines(text)) {
         let line = trim(raw);
         if line.is_empty() {
             continue;
         }
+        let warning = |kind| ListWarning {
+            line: number,
+            raw: raw.to_owned(),
+            kind,
+        };
         // Antes do comentário, para aceitar "// Sideboard".
         match header(line) {
             Some(Header::Skip) => {
@@ -70,21 +117,41 @@ pub fn parse_deck_list(text: &str) -> Vec<ParsedEntry> {
         if skipping || line.starts_with('#') || line.starts_with("//") {
             continue;
         }
-        let (quantity, rest) = split_quantity(line).unwrap_or((1, line));
-        let card = clean_card(rest);
+        if is_type_title(line) {
+            continue;
+        }
+        let (line, line_zone) = match strip_sideboard_mark(line) {
+            Some(rest) => (rest, CardZone::Side),
+            None => (line, zone),
+        };
+        let quantity = split_quantity(line);
+        if quantity.is_none() && looks_like_title(line) {
+            list.warnings.push(warning(WarningKind::UnknownSection));
+            continue;
+        }
+        let card = clean_card(quantity.map_or(line, |(_, rest)| rest));
         if card.name.is_empty() {
             continue;
         }
-        entries.push(ParsedEntry {
-            quantity,
+        if quantity.is_some() {
+            uses_quantity = true;
+        } else {
+            without_quantity.push(warning(WarningKind::MissingQuantity));
+        }
+        list.entries.push(ParsedEntry {
+            quantity: quantity.map_or(1, |(amount, _)| amount),
             name: card.name.to_owned(),
-            zone,
+            zone: card.zone.unwrap_or(line_zone),
             set_code: card.set_code.map(str::to_owned),
             collector_number: card.collector_number.map(str::to_owned),
             raw: raw.to_owned(),
         });
     }
-    entries
+    if uses_quantity {
+        list.warnings.append(&mut without_quantity);
+        list.warnings.sort_by_key(|warning| warning.line);
+    }
+    list
 }
 
 enum Header {
@@ -94,20 +161,81 @@ enum Header {
 
 /// Título de seção, com ou sem "//", ":" e contagem: "// Sideboard (15)".
 fn header(line: &str) -> Option<Header> {
+    match title_key(line).as_str() {
+        "about" => Some(Header::Skip),
+        "deck" | "mainboard" | "main" | "decklist" | "lista" => Some(Header::Zone(CardZone::Main)),
+        key => other_zone(key).map(Header::Zone),
+    }
+}
+
+/// Zona fora do deck principal, pelo nome normalizado.
+fn other_zone(key: &str) -> Option<CardZone> {
+    match key {
+        "commander" | "commanders" | "comandante" | "comandantes" => Some(CardZone::Commander),
+        "companion" | "companheiro" => Some(CardZone::Companion),
+        "sideboard" | "reserva" | "sb" => Some(CardZone::Side),
+        "maybeboard" | "maybe" | "considering" | "considerando" => Some(CardZone::Maybe),
+        _ => None,
+    }
+}
+
+/// O título normalizado, sem "//", ":" e contagem.
+fn title_key(line: &str) -> String {
     let title = trim(line.trim_start_matches(['#', '/']));
     let title = trim(title.strip_suffix([':', '：']).unwrap_or(title));
     let title = strip_count_in_parens(title).unwrap_or(title);
-    let title = strip_count(title).unwrap_or(title);
-    let zone = match normalize_name(title).as_str() {
-        "about" => return Some(Header::Skip),
-        "commander" | "commanders" | "comandante" | "comandantes" => CardZone::Commander,
-        "companion" | "companheiro" => CardZone::Companion,
-        "sideboard" | "reserva" | "sb" => CardZone::Side,
-        "maybeboard" | "maybe" | "considering" | "considerando" => CardZone::Maybe,
-        "deck" | "mainboard" | "main" | "decklist" | "lista" => CardZone::Main,
-        _ => return None,
-    };
-    Some(Header::Zone(zone))
+    normalize_name(strip_count(title).unwrap_or(title))
+}
+
+/// Título de grupo por tipo, que não muda a zona: "Criaturas (10)".
+fn is_type_title(line: &str) -> bool {
+    matches!(
+        title_key(line).as_str(),
+        "creature"
+            | "creatures"
+            | "land"
+            | "lands"
+            | "instant"
+            | "instants"
+            | "sorcery"
+            | "sorceries"
+            | "instants and sorceries"
+            | "artifact"
+            | "artifacts"
+            | "enchantment"
+            | "enchantments"
+            | "planeswalker"
+            | "planeswalkers"
+            | "battle"
+            | "battles"
+            | "spells"
+            | "other"
+            | "others"
+            | "criaturas"
+            | "terrenos"
+            | "instantaneas"
+            | "magicas instantaneas"
+            | "feiticos"
+            | "artefatos"
+            | "encantamentos"
+            | "batalhas"
+            | "magicas"
+            | "outros"
+            | "outras"
+    )
+}
+
+/// "Aceleração (12)" ou "Aceleração:". Quatro algarismos são um ano, e há carta
+/// que termina assim: "Jakub Šlemr Bio (1999)".
+fn looks_like_title(line: &str) -> bool {
+    let digits = line.chars().filter(char::is_ascii_digit).count();
+    line.ends_with([':', '：']) || (digits <= 3 && strip_count_in_parens(line).is_some())
+}
+
+/// "SB: 1 Negate" sem o "SB:".
+fn strip_sideboard_mark(line: &str) -> Option<&str> {
+    let (mark, rest) = line.split_once(':')?;
+    mark.eq_ignore_ascii_case("sb").then(|| trim(rest))
 }
 
 /// "Reserva (15)" sem o "(15)".
@@ -149,28 +277,46 @@ fn spaced_name(text: &str) -> Option<&str> {
 
 struct CleanCard<'a> {
     name: &'a str,
+    /// Zona pela categoria do Archidekt.
+    zone: Option<CardZone>,
     set_code: Option<&'a str>,
     collector_number: Option<&'a str>,
 }
 
-/// Tira do fim, nesta ordem e uma vez cada: marca de foil `*F*`, etiqueta
-/// `[Ramp]` e edição com número `(M11) 149`.
+/// Tira do fim, em qualquer ordem e uma vez cada, a marca de foil `*F*`, a
+/// etiqueta `[Ramp]` e a cor `^Have,#37d67a^`. Depois, a edição com número
+/// `(M11) 149`.
 fn clean_card(text: &str) -> CleanCard<'_> {
-    let name = trim(text);
-    let name = strip_foil(name).unwrap_or(name);
-    let name = strip_tag(name).unwrap_or(name);
-    match split_edition(name) {
-        Some((name, set_code, collector_number)) => CleanCard {
-            name: trim(name),
-            set_code: Some(set_code),
-            collector_number,
-        },
-        None => CleanCard {
-            name: trim(name),
-            set_code: None,
-            collector_number: None,
-        },
+    let mut name = trim(text);
+    let (mut foil, mut tag, mut color) = (false, None, false);
+    loop {
+        if let Some(rest) = strip_foil(name).filter(|_| !foil) {
+            (name, foil) = (rest, true);
+        } else if let Some((rest, inside)) = split_tag(name).filter(|_| tag.is_none()) {
+            (name, tag) = (rest, Some(inside));
+        } else if let Some(rest) = strip_color_mark(name).filter(|_| !color) {
+            (name, color) = (rest, true);
+        } else {
+            break;
+        }
     }
+    let edition = split_edition(name);
+    CleanCard {
+        name: trim(edition.map_or(name, |(name, ..)| name)),
+        zone: tag.and_then(tag_zone),
+        set_code: edition.map(|(_, set_code, _)| set_code),
+        collector_number: edition.and_then(|(.., number)| number),
+    }
+}
+
+/// Zona da primeira categoria do Archidekt, que é a principal:
+/// `Commander{top}` ou `Maybeboard{noDeck}{noPrice},Counter`. Categoria própria
+/// marcada `{noDeck}` está fora do deck, como o maybeboard.
+fn tag_zone(tag: &str) -> Option<CardZone> {
+    let main = tag.split(',').next()?;
+    let (name, options) = main.split_once('{').unwrap_or((main, ""));
+    let outside = options.split(['{', '}']).any(|option| option == "noDeck");
+    other_zone(&normalize_name(name)).or(outside.then_some(CardZone::Maybe))
 }
 
 fn strip_foil(name: &str) -> Option<&str> {
@@ -179,18 +325,24 @@ fn strip_foil(name: &str) -> Option<&str> {
     rest.strip_suffix('*').map(trim_end)
 }
 
-fn strip_tag(name: &str) -> Option<&str> {
+fn split_tag(name: &str) -> Option<(&str, &str)> {
     let inner = name.strip_suffix(']')?;
     // A etiqueta vai do primeiro "[" depois do último "]" até o fim.
     let from = inner.rfind(']').map_or(0, |at| at + 1);
     let at = from + inner.get(from..)?.find('[')?;
-    name.get(..at).map(trim_end)
+    Some((trim_end(name.get(..at)?), inner.get(at + 1..)?))
+}
+
+fn strip_color_mark(name: &str) -> Option<&str> {
+    let (rest, _) = name.strip_suffix('^')?.rsplit_once('^')?;
+    Some(trim_end(rest))
 }
 
 /// "Nome (M11) 149" ou "Nome (M11)". A sigla tem de 2 a 6 letras ou números,
 /// para não estragar nome que termina em parêntese longo.
 fn split_edition(name: &str) -> Option<(&str, &str, Option<&str>)> {
-    let is_number = |c: char| c.is_ascii_alphanumeric() || c == '★' || c == '-';
+    // Além de letras e números, os sinais que existem no Scryfall.
+    let is_number = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '★' | '†' | 'Φ' | '_');
     let before_number = name.trim_end_matches(is_number);
     let (rest, number) = if before_number.len() < name.len() && before_number.ends_with(is_space) {
         (trim_end(before_number), name.get(before_number.len()..))

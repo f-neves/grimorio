@@ -146,7 +146,8 @@ enum SortKey {
     /// Sem preço, vai para o fim.
     Price(Reverse<Number>, CollationKey),
     Quantity(Reverse<i64>, CollationKey),
-    Set(CollationKey, CollationKey),
+    /// Sem edição, vai para o fim.
+    Set(bool, CollationKey, CollationKey),
 }
 
 impl SortKey {
@@ -172,8 +173,10 @@ impl SortKey {
                 Self::Price(Reverse(Number::new(card.price.unwrap_or(-1.0))), name())
             }
             SortMode::Quantity => Self::Quantity(Reverse(card.quantity), name()),
-            // O "~" vem antes das letras: carta sem edição abre a lista.
-            SortMode::Set => Self::Set(CollationKey::new(card.set_code.unwrap_or("~")), name()),
+            SortMode::Set => {
+                let set_code = card.set_code.unwrap_or_default();
+                Self::Set(set_code.is_empty(), CollationKey::new(set_code), name())
+            }
         }
     }
 }
