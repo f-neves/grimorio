@@ -1,6 +1,7 @@
 //! Leitura de lista de deck em texto: Moxfield, Archidekt, Arena e texto
 //! simples.
 
+use crate::csv::CardFinish;
 use crate::text::{is_space, lines, normalize_name, trim, trim_end};
 
 /// Parte do deck em que a carta está.
@@ -59,6 +60,8 @@ pub struct ParsedEntry {
     pub set_code: Option<String>,
     /// Número de colecionador. Só vem junto de uma edição.
     pub collector_number: Option<String>,
+    /// Pela marca `*F*` ou `*E*`. `Nonfoil` quando a lista não marca nada.
+    pub finish: CardFinish,
     /// A linha original. Quem resolve o nome tenta primeiro por ela: há carta com
     /// parêntese no nome, como "Hazmat Suit (Used)".
     pub raw: String,
@@ -166,6 +169,7 @@ pub fn parse_deck_list(text: &str) -> ParsedList {
             zone: card_zone,
             set_code: card.set_code.map(str::to_owned),
             collector_number: card.collector_number.map(str::to_owned),
+            finish: card.finish,
             raw: raw.to_owned(),
         });
     }
@@ -311,17 +315,18 @@ struct CleanCard<'a> {
     zone: Option<CardZone>,
     set_code: Option<&'a str>,
     collector_number: Option<&'a str>,
+    finish: CardFinish,
 }
 
-/// Tira do fim, em qualquer ordem e uma vez cada, a marca de foil `*F*`, a
+/// Tira do fim, em qualquer ordem, as marcas de acabamento `*F*` ou `*E*`, a
 /// etiqueta `[Ramp]` e a cor `^Have,#37d67a^`. Depois, a edição com número
-/// `(M11) 149`.
+/// `(M11) 149` e as marcas de acabamento antes dela. Vale a última marca.
 fn clean_card(text: &str) -> CleanCard<'_> {
     let mut name = trim(text);
-    let (mut foil, mut tag, mut color) = (false, None, false);
+    let (mut finish, mut tag, mut color) = (None, None, false);
     loop {
-        if let Some(rest) = strip_foil(name).filter(|_| !foil) {
-            (name, foil) = (rest, true);
+        if let Some((rest, mark)) = split_finish(name) {
+            (name, finish) = (rest, finish.or(mark));
         } else if let Some((rest, inside)) = split_tag(name).filter(|_| tag.is_none()) {
             (name, tag) = (rest, Some(inside));
         } else if let Some(rest) = strip_color_mark(name).filter(|_| !color) {
@@ -331,11 +336,16 @@ fn clean_card(text: &str) -> CleanCard<'_> {
         }
     }
     let edition = split_edition(name);
+    let mut name = trim(edition.map_or(name, |(name, ..)| name));
+    while let Some((rest, mark)) = split_finish(name) {
+        (name, finish) = (rest, finish.or(mark));
+    }
     CleanCard {
-        name: trim(edition.map_or(name, |(name, ..)| name)),
+        name,
         zone: tag.and_then(tag_zone),
         set_code: edition.map(|(_, set_code, _)| set_code),
         collector_number: edition.and_then(|(.., number)| number),
+        finish: finish.unwrap_or(CardFinish::Nonfoil),
     }
 }
 
@@ -349,10 +359,16 @@ fn tag_zone(tag: &str) -> Option<CardZone> {
     other_zone(&normalize_name(name)).or(outside.then_some(CardZone::Maybe))
 }
 
-fn strip_foil(name: &str) -> Option<&str> {
+/// Outra letra entre asteriscos também sai do nome, mas não diz acabamento.
+fn split_finish(name: &str) -> Option<(&str, Option<CardFinish>)> {
     let rest = name.strip_suffix('*')?;
-    let rest = rest.strip_suffix(|c: char| c.is_ascii_alphabetic())?;
-    rest.strip_suffix('*').map(trim_end)
+    let before = rest.strip_suffix(|c: char| c.is_ascii_alphabetic())?;
+    let finish = match rest.get(before.len()..)? {
+        "F" | "f" => Some(CardFinish::Foil),
+        "E" | "e" => Some(CardFinish::Etched),
+        _ => None,
+    };
+    Some((trim_end(before.strip_suffix('*')?), finish))
 }
 
 fn split_tag(name: &str) -> Option<(&str, &str)> {

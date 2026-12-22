@@ -3,7 +3,7 @@
 use grimorio_core::card_meta::{Color, card_colors};
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
-use grimorio_core::decks::{DeckCard, DeckCardId, DeckId, Printing};
+use grimorio_core::decks::{CardKey, DeckCard, DeckCardId, DeckId, Printing};
 use rusqlite::types::Type;
 use rusqlite::{Connection, Error, OptionalExtension, Result, Row, params};
 
@@ -77,6 +77,25 @@ pub(crate) fn save_printing(conn: &Connection, new: &Printing) -> Result<bool> {
         .prepare_cached("SELECT * FROM printings WHERE id = ?1")?
         .query_row([&new.id], |row| printing(row, row.get(0)?, 0))
         .optional()?;
+    let mut changed = saved.as_ref() != Some(new);
+    if changed {
+        write_printing(conn, new)?;
+        save_names(conn, new)?;
+    }
+    // O Scryfall às vezes troca o `oracle_id` de uma impressão.
+    for table in ["deck_cards", "collection"] {
+        changed |= conn
+            .prepare_cached(&format!(
+                "UPDATE {table} SET oracle_id = ?2
+             WHERE printing_id = ?1 AND deleted_at IS NULL AND oracle_id IS NOT ?2"
+            ))?
+            .execute([&new.id, &new.oracle_id])?
+            > 0;
+    }
+    Ok(changed)
+}
+
+fn write_printing(conn: &Connection, new: &Printing) -> Result<()> {
     let letters = |colors: &[Color]| colors.iter().map(|c| c.letter()).collect::<String>();
     conn.prepare_cached(
         "INSERT OR REPLACE INTO printings
@@ -102,16 +121,21 @@ pub(crate) fn save_printing(conn: &Connection, new: &Printing) -> Result<bool> {
         new.layout,
         new.has_back,
     ])?;
-    let mut changed = saved.as_ref() != Some(new);
-    // O Scryfall às vezes troca o `oracle_id` de uma impressão.
-    for table in ["deck_cards", "collection"] {
-        changed |= conn
-            .prepare_cached(&format!(
-                "UPDATE {table} SET oracle_id = ?2
-             WHERE printing_id = ?1 AND deleted_at IS NULL AND oracle_id IS NOT ?2"
-            ))?
-            .execute([&new.id, &new.oracle_id])?
-            > 0;
+    Ok(())
+}
+
+/// Refaz os nomes por que a impressão é achada.
+fn save_names(conn: &Connection, new: &Printing) -> Result<()> {
+    conn.prepare_cached("DELETE FROM printing_names WHERE printing_id = ?1")?
+        .execute([&new.id])?;
+    let key = CardKey::new(&new.name, None, None, Some(new));
+    let mut insert = conn.prepare_cached(
+        "INSERT INTO printing_names (name, is_face, printing_id) VALUES (?1, ?2, ?3)",
+    )?;
+    for (names, is_face) in [(key.names(), false), (key.faces(), true)] {
+        for name in names {
+            insert.execute(params![name, is_face, new.id])?;
+        }
     }
-    Ok(changed)
+    Ok(())
 }

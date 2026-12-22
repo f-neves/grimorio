@@ -139,3 +139,14 @@ CREATE TABLE printings (
   layout           TEXT NOT NULL,
   has_back         INTEGER NOT NULL CHECK (has_back IN (0, 1))
 ) STRICT, WITHOUT ROWID;
+
+-- Os nomes das impressões, normalizados, para achar a carta de uma linha que só
+-- tem nome.
+CREATE TABLE printing_names (
+  name        TEXT NOT NULL,             -- em inglês ou impresso, inteiro ou uma face
+  is_face     INTEGER NOT NULL CHECK (is_face IN (0, 1)),
+  printing_id TEXT NOT NULL REFERENCES printings (id) ON DELETE CASCADE,
+  PRIMARY KEY (name, is_face, printing_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE INDEX printing_names_printing ON printing_names (printing_id);

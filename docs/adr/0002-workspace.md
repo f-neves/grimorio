@@ -10,6 +10,7 @@ Um repositório e um workspace. Os crates entram quando houver código para eles
 |---|---|---|
 | `grimorio-core` | regras sem IO, tipos e as interfaces (traits) de banco, busca e sincronização | nenhum outro crate do workspace |
 | `grimorio-store` | SQLite: esquema, migrações e consultas | `core` |
+| `grimorio-calls` | os pedidos ao banco em texto, usados pelo worker do site e pela casca do aplicativo; quem atende fica atrás da feature `store` | `core`; `store` só com a feature |
 | `grimorio-scryfall` | busca, limite de pedidos e cache | `core` |
 | `grimorio-supabase` | cliente HTTP do Supabase: sessão, consulta e gravação | nenhum outro crate do workspace |
 | `grimorio-sync` | conta e protocolo de sincronização | `core`, `supabase` |

@@ -14,30 +14,48 @@ const [site, app] = process.argv.slice(2).map((p) => resolve(p));
 if (!site || !app) throw new Error('uso: node gera.mjs <pasta do site> <pasta do aplicativo>');
 const esbuild = createRequire(join(site, 'package.json'))('esbuild');
 
+// Componentes: a regra mora na tela. Lê-se o que ela mostraria.
+const SCREEN = ['ManaCurve', 'DeckStats'];
 const PURE = ['textNormalize', 'cardMeta', 'formatRules', 'cardSort', 'deckImport', 'csv'];
 
-/** Troca banco, rede e reconhecimento por um módulo vazio: as regras daqui não os chamam. */
+/** Aceita qualquer uso: serve de tema, ícone e biblioteca de tela. */
+const ANYTHING = `
+  const any = new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => 0 : any), apply: () => any });
+  module.exports = Object.create(any);`;
+const REACT = `
+  export const jsx = (type, props, key) => ({ type, props, key });
+  export const [jsxs, Fragment] = [jsx, 'Fragment'];
+  export const useState = (first) => [typeof first === 'function' ? 1000 : first, () => {}];
+  export const useEffect = () => {};
+  export default { Fragment };`;
+
+/** Troca banco, rede, reconhecimento e tela por um módulo vazio: as regras daqui não os chamam. */
 const withoutIo = {
   name: 'sem-io',
   setup(build) {
-    build.onResolve({ filter: /^\./ }, ({ path, kind }) => {
+    build.onResolve({ filter: /.*/ }, ({ path, kind }) => {
       const name = path.split('/').at(-1);
-      return kind === 'entry-point' || PURE.includes(name) ? undefined : { path: name, namespace: 'vazio' };
+      if (kind === 'entry-point' || [...PURE, ...SCREEN].includes(name)) return undefined;
+      return { path, namespace: /^react($|\/)/.test(path) ? 'react' : 'vazio' };
     });
-    build.onLoad({ filter: /.*/, namespace: 'vazio' }, () => ({ contents: 'module.exports = {};', loader: 'js' }));
+    build.onLoad({ filter: /.*/, namespace: 'vazio' }, () => ({ contents: ANYTHING, loader: 'js' }));
+    build.onLoad({ filter: /.*/, namespace: 'react' }, () => ({ contents: REACT, loader: 'js' }));
   },
 };
 
 async function load(root) {
   const { outputFiles } = await esbuild.build({
     stdin: {
-      contents: PURE.map((m) => `export * as ${m} from './${m}';`).join('\n'),
+      contents: [...PURE, ...SCREEN.map((m) => `components/${m}`)]
+        .map((path) => `export * as ${path.split('/').at(-1)} from './${path}';`)
+        .join('\n'),
       resolveDir: join(root, 'src'),
       loader: 'ts',
     },
     bundle: true,
     write: false,
     format: 'esm',
+    jsx: 'automatic',
     logLevel: 'error',
     plugins: [withoutIo],
   });
@@ -51,7 +69,7 @@ const plain = (value) =>
 
 const outDir = join(import.meta.dirname, '../../crates/grimorio-core/tests/referencias');
 mkdirSync(outDir, { recursive: true });
-for (const module of PURE) {
+for (const module of [...PURE, ...SCREEN]) {
   const functions = {};
   let total = 0;
   let different = 0;

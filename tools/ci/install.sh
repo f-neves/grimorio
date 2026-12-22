@@ -45,6 +45,12 @@ for tool in "$@"; do
 			b5bf1f0eaf17c63ee588ff7a5954dc8f6ce2c26989051c66f24dfe9ece3e46db
 		echo "$dir/wasm-opt/binaryen-version_131/bin"
 		;;
+	tauri) # o `cargo tauri`
+		fetch tauri \
+			https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.1/cargo-tauri-x86_64-unknown-linux-gnu.tgz \
+			a7ce5f42f83c7c6d943b64497969a36d496ca7a10f5be1c4e231e4c29684a245
+		echo "$dir/tauri"
+		;;
 	*)
 		echo "install.sh: não conheço $tool" >&2
 		exit 1

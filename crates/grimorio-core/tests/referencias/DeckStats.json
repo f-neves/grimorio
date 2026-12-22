@@ -1,0 +1,15 @@
+{
+  "default": [
+    {"entrada":[],"saida":["0","\u2014"]},
+    {"entrada":[{"name":"x","type_line":"Basic Land","mana_value":0,"quantity":17}],"saida":["17","\u2014"]},
+    {"entrada":[{"name":"x","type_line":"Creature","mana_value":null,"quantity":4}],"saida":["0","\u2014"]},
+    {"entrada":[{"name":"x","type_line":"Creature","mana_value":0,"quantity":2}],"saida":["0","\u2014"]},
+    {"entrada":[{"name":"x","type_line":"Creature","mana_value":1,"quantity":4}],"saida":["0","1.00"]},
+    {"entrada":[{"name":"x","type_line":"Basic Land","mana_value":0,"quantity":17},{"name":"x","type_line":"Creature","mana_value":1,"quantity":4},{"name":"x","type_line":"Creature","mana_value":2,"quantity":8},{"name":"x","type_line":"Creature","mana_value":4,"quantity":3}],"saida":["17","2.13"]},
+    {"entrada":[{"name":"x","type_line":"Creature","mana_value":0,"quantity":1},{"name":"x","type_line":"Creature","mana_value":0.5,"quantity":1},{"name":"x","type_line":"Creature","mana_value":7,"quantity":1}],"saida":["0","2.50"]},
+    {"entrada":[{"name":"x","type_line":"Creature","mana_value":9,"quantity":2}],"saida":["0","9.00"]},
+    {"entrada":[{"name":"x","type_line":"Creature","mana_value":10,"quantity":2},{"name":"x","type_line":"Creature","mana_value":3,"quantity":1}],"saida":["0","7.67"]},
+    {"entrada":[{"name":"x","type_line":"Creature","mana_value":15,"quantity":1},{"name":"x","type_line":"Creature","mana_value":16,"quantity":2}],"saida":["0","15.67"]},
+    {"entrada":[{"name":"x","type_line":"Land Creature","mana_value":0,"quantity":1},{"name":"x","type_line":"Creature","mana_value":3,"quantity":4},{"name":"x","type_line":"Creature","mana_value":null,"quantity":2},{"name":"x","type_line":"Basic Land","mana_value":0,"quantity":17}],"saida":["18","3.00"]}
+  ]
+}

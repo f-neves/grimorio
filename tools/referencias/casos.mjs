@@ -5,6 +5,7 @@
 // - `mudanca` diz o que mudou, e `esperado` é a saída nova;
 // - `edicoes` traz edição e número de cada carta da lista, que o TypeScript joga
 //   fora, ou null;
+// - `acabamentos` traz o de cada carta da lista, se alguma tem marca;
 // - `avisos` é o que a tela deve mostrar, que o TypeScript não tem.
 
 const one = (entradas) => entradas.map((entrada) => ({ entrada }));
@@ -102,6 +103,8 @@ const list = (texto, edicoes, marks) => ({ entrada: [texto], ...(edicoes ? { edi
 const warn = (...avisos) => ({ avisos });
 const noQuantity = (...lines) => warn(...lines.map((l) => [l, 'MissingQuantity']));
 /** Cartas esperadas: [quantidade, nome, zona]. */
+const finishes = (...acabamentos) => ({ acabamentos });
+const MOXFIELD_FINISHES = finishes('foil', 'nonfoil', 'etched', 'nonfoil', 'nonfoil', 'nonfoil');
 const now = (mudanca, ...cards) => ({
   mudanca,
   esperado: cards.map(([quantity, name, zone = 'main']) => ({ quantity, name, zone })),
@@ -208,7 +211,40 @@ const csvCases = (texts) => {
   return inputs;
 };
 
+/** Elementos de uma tela, de fora para dentro. */
+const elements = (node) =>
+  Array.isArray(node)
+    ? node.flatMap(elements)
+    : node && typeof node === 'object' && node.props
+      ? [node, ...elements(node.props.children)]
+      : [];
+const texts = (node) => elements(node).map((e) => e.props.children).filter((c) => typeof c === 'string' || typeof c === 'number').map(String);
+const costs = [null, -1, 0, 0.49, 0.5, 1, 1.5, 2.5, 3, 9.4, 9.5, 10, 11, 1000000];
+const costly = (mana_value, quantity = 1, type_line = 'Creature') => ({ name: 'x', type_line, mana_value, quantity });
+const land = costly(0, 17, 'Basic Land');
+const deckNumbers = [
+  [], [land], [costly(null, 4)], [costly(0, 2)], [costly(1, 4)], [land, costly(1, 4), costly(2, 8), costly(4, 3)],
+  [costly(0, 1), costly(0.5, 1), costly(7, 1)], [costly(9, 2)], [costly(10, 2), costly(3, 1)], [costly(15, 1), costly(16, 2)],
+  [costly(0, 1, 'Land Creature'), costly(3, 4), costly(null, 2), land],
+];
+
 export const cases = {
+  ManaCurve: {
+    manaBucket: { run: (m, c) => m.manaBucket(c), inputs: one([...costs.map((c) => costly(c)), land]) },
+    // Saída: as cópias e o rótulo de cada coluna.
+    default: {
+      run: (m, cards) => elements(m.default({ cards })).filter((e) => e.key != null).map(texts),
+      inputs: one(deckNumbers),
+    },
+  },
+  DeckStats: {
+    // Saída: terrenos e custo médio, como a tela os escreve.
+    default: {
+      run: (m, cards) => elements(m.default({ cards })).map((e) => e.props.value).filter((v) => v !== undefined),
+      inputs: one(deckNumbers),
+    },
+  },
+
   textNormalize: { normalizeName: { run: (m, s) => m.normalizeName(s), inputs: one(names) } },
 
   cardMeta: {
@@ -278,7 +314,13 @@ export const cases = {
         return cards.map((c, i) => ({ ...c, i })).sort(compare).map((c) => c.i);
       },
       inputs: [
-        ...one(modes.filter((m) => m !== 'set').flatMap((mode) => [[mode, deck], [mode, [...deck].reverse()]])),
+        ...one(modes.filter((m) => m !== 'set' && m !== 'color').flatMap((mode) => [[mode, deck], [mode, [...deck].reverse()]])),
+        { entrada: ['color', deck], mudanca: 'cor desconhecida é incolor', esperado: [7, 4, 13, 1, 0, 12, 5, 6, 10, 8, 9, 2, 11, 3] },
+        {
+          entrada: ['color', [...deck].reverse()],
+          mudanca: 'cor desconhecida é incolor',
+          esperado: [6, 9, 0, 12, 13, 1, 8, 7, 3, 5, 4, 11, 2, 10],
+        },
         { entrada: ['set', deck], mudanca: 'sem edição vai para o fim', esperado: [2, 13, 4, 6, 11, 12, 0, 1, 5, 10, 3, 7, 8, 9] },
         {
           entrada: ['set', [...deck].reverse()],
@@ -307,20 +349,26 @@ export const cases = {
     parseDeckList: {
       run: (m, [text]) => m.parseDeckList(text),
       inputs: [
-        list(MOXFIELD, editions.moxfield),
-        list(MOXFIELD.replaceAll('\n', '\r\n'), editions.moxfield),
+        list(MOXFIELD, editions.moxfield, MOXFIELD_FINISHES),
+        list(MOXFIELD.replaceAll('\n', '\r\n'), editions.moxfield, MOXFIELD_FINISHES),
         list(
           ARCHIDEKT,
           [['cmm', '396'], ['2x2', '190'], ['cmm', '281'], ['m20', '69'], ['one', '276']],
-          now(
-            'marcas do Archidekt em qualquer ordem, e zona pela categoria',
-            [1, 'Sol Ring'], [1, "Atraxa, Praetors' Voice", 'commander'], [1, 'Cultivate'], [1, 'Negate', 'maybe'], [1, 'Forest'],
-          ),
+          {
+            ...now(
+              'marcas do Archidekt em qualquer ordem, e zona pela categoria',
+              [1, 'Sol Ring'], [1, "Atraxa, Praetors' Voice", 'commander'], [1, 'Cultivate'], [1, 'Negate', 'maybe'], [1, 'Forest'],
+            ),
+            ...finishes('nonfoil', 'nonfoil', 'foil', 'nonfoil', 'nonfoil'),
+          },
         ),
         list(
           '1x Opt (dmr) 60 [Ideias{noDeck}{noPrice}]\n1x Negate (m20) 69 [Sideboard,Counter]\n1x Duress (sta) 29 [Removal,Sideboard]\n1 Ilha ^Have,#37d67a^ *F* [Land{top}]',
           [['dmr', '60'], ['m20', '69'], ['sta', '29'], null],
-          now('marcas do Archidekt em qualquer ordem, e zona pela categoria', [1, 'Opt', 'maybe'], [1, 'Negate', 'side'], [1, 'Duress'], [1, 'Ilha']),
+          {
+            ...now('marcas do Archidekt em qualquer ordem, e zona pela categoria', [1, 'Opt', 'maybe'], [1, 'Negate', 'side'], [1, 'Duress'], [1, 'Ilha']),
+            ...finishes('nonfoil', 'nonfoil', 'nonfoil', 'foil'),
+          },
         ),
         list(
           '1 Army of Allah (ARN) 2†\n1 Carta (SLD) 681Φ\n1 Carta (PMPS08) a1_2007\n1 Carta (POR) 118†s',
@@ -334,8 +382,9 @@ export const cases = {
         list('4 Sol Ring (2XM)', [['2XM', null]]),
         list('4 Sol Ring (2XM) 361★', [['2XM', '361★']]),
         list('4 Sol Ring  ( 2XM ) 361'),
-        list('4 Sol Ring (2XM) 361 *F* [Ramp]', [['2XM', '361']], now('marcas em qualquer ordem', [4, 'Sol Ring'])),
-        list('4 Sol Ring (2XM) 361 [Ramp] *F*', [['2XM', '361']]),
+        list('4 Sol Ring (2XM) 361 *F* [Ramp]', [['2XM', '361']], { ...now('marcas em qualquer ordem', [4, 'Sol Ring']), ...finishes('foil') }),
+        list('4 Sol Ring (2XM) 361 [Ramp] *F*', [['2XM', '361']], finishes('foil')),
+        list('1 Carta *f*\n1 Carta *e*\n1 Carta *X*\n1 Carta', undefined, finishes('foil', 'etched', 'nonfoil', 'nonfoil')),
         list('Sol Ring (2XM) 361', [['2XM', '361']]),
         list("1 Erase (Not the Urza's Legacy One)"),
         list('1 Hazmat Suit (Used)', [['Used', null]]),
@@ -364,7 +413,15 @@ export const cases = {
         list('1 Fire // Ice\n1 Fire/Ice\n1 Wear // Tear (DGM) 135', [null, null, ['DGM', '135']]),
         list('1 _____\n1 ??\n1 稲妻\n1\u3000Ilha\n1\u00a0Montanha\n１ Floresta', undefined, noQuantity(6)),
         list('1 Sol\rRing\n1 Sol\u2028Ring\n1 Opt\r', undefined, noQuantity(1, 2)),
-        list('1 Carta [Tag]\n1 Carta [Tag] [Outra]\n1 [Tag]\n1 Carta [Tag\n1 Carta *F\n1 Carta *FF*\n1 Carta *F* *E*'),
+        list('1 Carta [Tag]\n1 Carta [Tag] [Outra]\n1 [Tag]\n1 Carta [Tag\n1 Carta *F\n1 Carta *FF*'),
+        list(
+          '1 Carta *F* *E*\n1 Sol Ring *f* (CMM) 396\n1 Sol Ring *F* (CMM) 396 *E*\n1 Opt *F* *Z*',
+          [null, ['CMM', '396'], ['CMM', '396'], null],
+          {
+            ...now('mais de uma marca, e marca antes da edição', [1, 'Carta'], [1, 'Sol Ring'], [1, 'Sol Ring'], [1, 'Opt']),
+            ...finishes('etched', 'foil', 'etched', 'foil'),
+          },
+        ),
         list(
           'Criaturas (10)\n1 Elfo\nInstantâneas\n1 Opt\nLands:\n1 Ilha',
           undefined,

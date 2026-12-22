@@ -104,25 +104,40 @@ impl CardKey {
     ) -> Self {
         let english = printing.map(|printing| &*printing.name);
         let printed = printing.and_then(|printing| printing.printed_name.as_deref());
-        let (mut names, mut faces) = (Vec::new(), Vec::new());
+        let mut key = Self {
+            printing_id: printing_id.map(str::to_owned),
+            oracle_id: oracle_id.map(str::to_owned),
+            names: Vec::new(),
+            faces: Vec::new(),
+        };
+        for name in [Some(name), english, printed].into_iter().flatten() {
+            key.add_name(name);
+        }
+        key
+    }
+
+    /// Acrescenta um nome por que a carta também é achada.
+    pub fn add_name(&mut self, name: &str) {
         let add = |to: &mut Vec<String>, name: &str| {
             let name = normalize_name(name);
             if !name.is_empty() && !to.contains(&name) {
                 to.push(name);
             }
         };
-        for name in [Some(name), english, printed].into_iter().flatten() {
-            add(&mut names, name);
-            if name.contains(" // ") {
-                name.split(" // ").for_each(|face| add(&mut faces, face));
-            }
+        add(&mut self.names, name);
+        if name.contains(" // ") {
+            name.split(" // ")
+                .for_each(|face| add(&mut self.faces, face));
         }
-        Self {
-            printing_id: printing_id.map(str::to_owned),
-            oracle_id: oracle_id.map(str::to_owned),
-            names,
-            faces,
-        }
+    }
+
+    /// Tem impressão ou carta, e não só nome.
+    pub fn is_known(&self) -> bool {
+        self.printing_id.is_some() || self.oracle_id.is_some()
+    }
+
+    pub fn oracle_id(&self) -> Option<&str> {
+        self.oracle_id.as_deref()
     }
 
     /// Os nomes inteiros, normalizados.
@@ -307,6 +322,8 @@ pub struct CardsWritten {
     pub changed: Vec<DeckCard>,
     /// Linhas que saíram, inclusive as que se juntaram a outra.
     pub removed: Vec<DeckCardId>,
+    /// Os decks dessas linhas, já com a contagem e as cores novas.
+    pub decks: Vec<DeckSummary>,
     /// Entre as cartas de `changed`, as que estão acima do limite.
     pub over_limit: Vec<OverLimit>,
 }
