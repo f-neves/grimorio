@@ -55,7 +55,7 @@ async function open() {
   try {
     state.device = await call('open', { channel });
   } catch (error) {
-    $('message').textContent = `Não abriu: ${error}`;
+    $('message').textContent = `Não abriu: ${error?.message ?? error}`;
     return;
   }
   history.pushState({ scanner: true }, '');
