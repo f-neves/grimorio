@@ -4,13 +4,14 @@
 //! Lê o que simular do `sessionStorage`, a cada chamada:
 //!
 //! - `banco-falha`: nome da próxima chamada que falha, uma vez só (`list`, `update`);
-//! - `banco-erro`: com qual erro, `NotFound` ou `InUse`. Sem ele, `Failed`;
+//! - `banco-erro`: com qual erro, `NotFound`, `InUse`, `Interrupted` ou `Unsupported`. Sem ele, `Failed`;
 //! - `banco-espera`: demora de cada resposta, em milissegundos;
+//! - `banco-preso`: nome da próxima chamada que nunca responde, uma vez só;
 //! - `banco-decks`: quantos decks existem ao abrir a página.
 
 use std::{
     cell::{Cell, RefCell},
-    future::poll_fn,
+    future::{pending, poll_fn},
     rc::Rc,
     task::Poll,
     time::Duration,
@@ -186,15 +187,25 @@ async fn wait(ms: u64) {
     .await;
 }
 
+/// O que está pedido em `key` é para esta chamada? Vale uma vez.
+fn take(key: &str, call: &str) -> bool {
+    let is_this = read(key).is_some_and(|planned| planned == call);
+    if is_this && let Some(storage) = storage() {
+        let _ = Reflect::delete_property(&storage, &key.into());
+    }
+    is_this
+}
+
 /// O erro pedido para esta chamada, se houver.
 fn planned_failure(call: &str) -> Option<StoreError> {
-    if read("banco-falha")? != call {
+    if !take("banco-falha", call) {
         return None;
     }
-    let _ = Reflect::delete_property(&storage()?, &"banco-falha".into());
     Some(match read("banco-erro").as_deref() {
         Some("NotFound") => StoreError::NotFound,
         Some("InUse") => StoreError::InUse,
+        Some("Interrupted") => StoreError::Interrupted,
+        Some("Unsupported") => StoreError::Unsupported,
         _ => StoreError::Failed("falha pedida".to_owned()),
     })
 }
@@ -216,6 +227,9 @@ impl MemoryStore {
         Box::pin(async move {
             let ms = read("banco-espera").and_then(|ms| ms.parse().ok());
             wait(ms.unwrap_or(0)).await;
+            if take("banco-preso", call) {
+                pending::<()>().await;
+            }
             match planned_failure(call) {
                 Some(error) => Err(error),
                 None => run(&mut decks.borrow_mut()),

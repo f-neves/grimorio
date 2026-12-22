@@ -11,6 +11,7 @@ use leptos::prelude::*;
 use crate::{
     failure::Failure,
     over_limit::OverLimitNotice,
+    waiting::Waiting,
     writes::{Ask, Change, Mark, Settled, Write, Writes},
 };
 
@@ -32,11 +33,16 @@ impl DeckList {
         store: Rc<dyn DeckStore>,
         failure: Failure,
         over_limit: OverLimitNotice,
+        waiting: Waiting,
     ) -> Self {
         let store = StoredValue::new_local(store);
         Self {
             store,
-            writes: Writes::new(move || store.with_value(|store| store.list()), failure),
+            writes: Writes::new(
+                move || store.with_value(|store| store.list()),
+                failure,
+                waiting,
+            ),
             created: StoredValue::new(0),
             over_limit,
         }
@@ -53,6 +59,10 @@ impl DeckList {
             let mut decks = decks.as_ref()?.as_ref().ok()?.iter();
             decks.find(|deck| deck.id == *id).cloned()
         })
+    }
+
+    fn name_of(self, id: &DeckId) -> String {
+        untrack(|| self.find(id)).map_or_default(|deck| deck.name)
     }
 
     /// O que falta gravar deste deck.
@@ -80,6 +90,7 @@ impl DeckList {
         };
         self.writes.push(Write {
             title: "Não consegui criar o deck",
+            name: name.clone(),
             target: shown.id.0.clone(),
             mark: Mark::Creating,
             preview: Arc::new(move |decks: &mut Decks| decks.insert(0, shown.clone())),
@@ -88,7 +99,10 @@ impl DeckList {
                 move |deck: DeckSummary| {
                     let new = deck.clone();
                     Settled {
-                        change: Box::new(move |decks| decks.insert(0, new)),
+                        change: Box::new(move |decks| {
+                            decks.retain(|deck| deck.id != new.id);
+                            decks.insert(0, new);
+                        }),
                         // A tela pode já ter saído.
                         then: Box::new(move || {
                             let _ = created.try_run(deck);
@@ -137,6 +151,7 @@ impl DeckList {
         let settled = preview.clone();
         self.writes.push(Write {
             title: "Não consegui mudar a ordem",
+            name: self.name_of(id),
             target: id.0.clone(),
             mark: Mark::Saving,
             preview,
@@ -158,6 +173,7 @@ impl DeckList {
         let gone = id.clone();
         self.writes.push(Write {
             title: "Não consegui excluir o deck",
+            name: self.name_of(&id),
             target: id.0.clone(),
             mark: Mark::Deleting,
             preview: Arc::new(|_| {}),
@@ -186,6 +202,7 @@ impl DeckList {
         let target = id.clone();
         self.writes.push(Write {
             title,
+            name: self.name_of(&id),
             target: id.0.clone(),
             mark: Mark::Saving,
             preview: Arc::new(move |decks| {

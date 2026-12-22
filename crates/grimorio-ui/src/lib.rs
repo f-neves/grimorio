@@ -16,6 +16,7 @@ mod shell;
 mod showcase;
 mod sortable;
 pub mod theme;
+mod waiting;
 mod writes;
 
 use std::rc::Rc;
@@ -32,6 +33,7 @@ use leptos_router::{
 use over_limit::{OverLimitDialog, OverLimitNotice};
 use parts::EmptyState;
 use shell::{Menus, Pending, ScreenHeader, Sidebar, Tabs};
+use waiting::{Waiting, WaitingNotice};
 
 /// O aplicativo inteiro: roteador, casca e telas.
 #[component]
@@ -44,18 +46,19 @@ pub fn App(
     theme::Theme::provide();
     let failure = Failure::new();
     let over_limit = OverLimitNotice::new();
+    let waiting = Waiting::new();
     if let Some(decks) = decks {
-        provide_context(DeckList::new(decks, failure, over_limit));
+        provide_context(DeckList::new(decks, failure, over_limit, waiting));
     }
     view! {
         <Router>
-            <Shell failure over_limit/>
+            <Shell failure over_limit waiting/>
         </Router>
     }
 }
 
 #[component]
-fn Shell(failure: Failure, over_limit: OverLimitNotice) -> impl IntoView {
+fn Shell(failure: Failure, over_limit: OverLimitNotice, waiting: Waiting) -> impl IntoView {
     modal::connect_router();
     view! {
         <div class="shell">
@@ -72,6 +75,7 @@ fn Shell(failure: Failure, over_limit: OverLimitNotice) -> impl IntoView {
         </div>
         <FailureDialog failure/>
         <OverLimitDialog notice=over_limit/>
+        <WaitingNotice waiting/>
     }
 }
 

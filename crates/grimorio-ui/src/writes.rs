@@ -3,13 +3,20 @@
 //! Vai uma gravação por vez ao banco. Enquanto isso a tela já mostra o que foi
 //! pedido: o que se vê é sempre o que está gravado com as pendentes aplicadas. Se uma
 //! falha, só ela sai, e as outras seguem.
+//!
+//! O banco promete responder a todo pedido, então a fila espera sem prazo e nunca
+//! repete sozinha: a gravação pode ter entrado. Quem demora aparece no aviso de
+//! [`Waiting`]. A leitura corre por fora e não segura as gravações.
 
 use std::sync::Arc;
 
 use grimorio_core::storage::{Reply, StoreError};
 use leptos::{prelude::*, task::spawn_local};
 
-use crate::failure::{Failure, Retry};
+use crate::{
+    failure::{Failure, Retry},
+    waiting::{Kind, PATIENCE, Wait, Waiting},
+};
 
 /// O que uma gravação faz com o que a tela mostra.
 pub(crate) type Change<S> = Arc<dyn Fn(&mut S) + Send + Sync>;
@@ -34,6 +41,8 @@ pub(crate) struct Settled<S> {
 pub(crate) struct Write<S> {
     /// O que dizer se falhar.
     pub(crate) title: &'static str,
+    /// De que deck ela é.
+    pub(crate) name: String,
     /// O que ela muda. Uma gravação mais nova no mesmo alvo impede repetir esta.
     pub(crate) target: String,
     pub(crate) mark: Mark,
@@ -46,6 +55,7 @@ impl<S> Clone for Write<S> {
     fn clone(&self) -> Self {
         Self {
             title: self.title,
+            name: self.name.clone(),
             target: self.target.clone(),
             mark: self.mark,
             preview: self.preview.clone(),
@@ -54,18 +64,32 @@ impl<S> Clone for Write<S> {
     }
 }
 
+/// Em que pé está a conversa com o banco.
+#[derive(Clone, Copy, Default)]
+struct Progress {
+    /// Há uma gravação no banco.
+    is_writing: bool,
+    /// Uma gravação falhou: as outras esperam a leitura, mas não para sempre.
+    is_held: bool,
+    must_read: bool,
+    /// A leitura em curso. As anteriores não contam mais.
+    reading: Option<Wait>,
+}
+
 /// O que uma tela lê e grava. Vive com o aplicativo: a resposta pode chegar depois
 /// que a pessoa mudou de tela.
 pub(crate) struct Writes<S: Send + Sync + 'static> {
     read: StoredValue<Box<dyn Fn() -> Reply<S>>, LocalStorage>,
-    /// O que está no banco. `None` antes da primeira resposta.
-    saved: RwSignal<Option<Result<S, StoreError>>>,
+    /// O que está no banco, pela última notícia. `None` antes da primeira.
+    saved: RwSignal<Option<S>>,
+    /// A última leitura falhou.
+    error: RwSignal<Option<StoreError>>,
     /// A primeira é a que está no banco agora.
-    pending: RwSignal<Vec<Write<S>>>,
+    pending: RwSignal<Vec<(Wait, Write<S>)>>,
     shown: Memo<Option<Result<S, StoreError>>>,
-    must_read: StoredValue<bool>,
-    busy: StoredValue<bool>,
+    progress: StoredValue<Progress>,
     failure: Failure,
+    waiting: Waiting,
 }
 
 impl<S: Send + Sync + 'static> Clone for Writes<S> {
@@ -77,24 +101,35 @@ impl<S: Send + Sync + 'static> Clone for Writes<S> {
 impl<S: Send + Sync + 'static> Copy for Writes<S> {}
 
 impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
-    pub(crate) fn new(read: impl Fn() -> Reply<S> + 'static, failure: Failure) -> Self {
-        let saved = RwSignal::new(None::<Result<S, StoreError>>);
-        let pending = RwSignal::new(Vec::<Write<S>>::new());
+    pub(crate) fn new(
+        read: impl Fn() -> Reply<S> + 'static,
+        failure: Failure,
+        waiting: Waiting,
+    ) -> Self {
+        let saved = RwSignal::new(None::<S>);
+        let error = RwSignal::new(None::<StoreError>);
+        let pending = RwSignal::new(Vec::<(Wait, Write<S>)>::new());
         let shown = Memo::new(move |_| {
-            let mut state = saved.get();
-            if let Some(Ok(state)) = &mut state {
-                pending.with(|pending| pending.iter().for_each(|write| (write.preview)(state)));
+            if let Some(error) = error.get() {
+                return Some(Err(error));
             }
-            state
+            let mut state = saved.get()?;
+            pending.with(|pending| {
+                for (_, write) in pending {
+                    (write.preview)(&mut state);
+                }
+            });
+            Some(Ok(state))
         });
         Self {
             read: StoredValue::new_local(Box::new(read)),
             saved,
+            error,
             pending,
             shown,
-            must_read: StoredValue::new(false),
-            busy: StoredValue::new(false),
+            progress: StoredValue::new(Progress::default()),
             failure,
+            waiting,
         }
     }
 
@@ -109,8 +144,8 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
             let marks = || {
                 pending
                     .iter()
-                    .filter(|w| w.target == target)
-                    .map(|w| w.mark)
+                    .filter(|(_, w)| w.target == target)
+                    .map(|(_, w)| w.mark)
             };
             marks()
                 .find(|mark| *mark != Mark::Saving)
@@ -118,87 +153,131 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         })
     }
 
-    /// Lê de novo, depois das gravações pendentes. Depois de um erro, mostra que está
-    /// lendo.
+    /// Lê de novo, depois das gravações pendentes.
     pub(crate) fn load(self) {
-        if self
-            .saved
-            .with_untracked(|saved| matches!(saved, Some(Err(_))))
-        {
-            self.saved.set(None);
+        if self.error.with_untracked(Option::is_some) {
+            self.error.set(None);
         }
-        self.must_read.set_value(true);
+        self.progress.update_value(|now| now.must_read = true);
         self.run();
     }
 
     /// Põe uma gravação na fila.
     pub(crate) fn push(self, write: Write<S>) {
         self.failure.outdate(&write.target);
-        self.pending.update(|pending| pending.push(write));
+        let wait = self.waiting.start(Kind::Write);
+        self.pending.update(|pending| pending.push((wait, write)));
         self.run();
     }
 
+    /// Manda a próxima ao banco, se for a hora.
     fn run(self) {
-        if self.busy.get_value() {
+        if self.progress.get_value().is_writing || self.progress.get_value().is_held {
             return;
         }
-        self.busy.set_value(true);
+        let next = self
+            .pending
+            .with_untracked(|pending| pending.first().map(|(_, write)| write.clone()));
+        if let Some(write) = next {
+            self.progress.update_value(|now| now.is_writing = true);
+            spawn_local(async move {
+                self.write(write).await;
+                self.progress.update_value(|now| now.is_writing = false);
+                self.run();
+            });
+        } else if self.progress.get_value().must_read {
+            self.read();
+        }
+    }
+
+    fn read(self) {
+        self.progress.update_value(|now| now.must_read = false);
+        self.forget_reading();
+        let wait = self.waiting.start(Kind::Read);
+        self.progress.update_value(|now| now.reading = Some(wait));
+        let reply = self.read.with_value(|read| read());
         spawn_local(async move {
-            loop {
-                let next = self
-                    .pending
-                    .with_untracked(|pending| pending.first().cloned());
-                match next {
-                    Some(write) => self.write(write).await,
-                    None if self.must_read.get_value() => self.read().await,
-                    None => break,
-                }
+            let reply = reply.await;
+            if self.progress.get_value().reading != Some(wait) {
+                return;
             }
-            self.busy.set_value(false);
+            self.forget_reading();
+            match reply {
+                Ok(state) => {
+                    self.saved.set(Some(state));
+                    self.error.set(None);
+                }
+                Err(error) => self.error.set(Some(error)),
+            }
+            self.release();
         });
     }
 
-    async fn read(self) {
-        self.must_read.set_value(false);
-        let reply = self.read.with_value(|read| read()).await;
-        self.saved.set(Some(reply));
+    /// A resposta da leitura em curso não interessa mais. Diz se havia uma.
+    fn forget_reading(self) -> bool {
+        let reading = self.progress.get_value().reading;
+        self.progress.update_value(|now| now.reading = None);
+        if let Some(wait) = reading {
+            self.waiting.end(wait);
+        }
+        reading.is_some()
+    }
+
+    /// As gravações podem seguir.
+    fn release(self) {
+        self.progress.update_value(|now| now.is_held = false);
+        self.run();
     }
 
     async fn write(self, write: Write<S>) {
-        // Sem saber o que está gravado, a mudança não tem sobre o que valer.
-        if !self
-            .saved
-            .with_untracked(|saved| matches!(saved, Some(Ok(_))))
-        {
-            self.read().await;
-        }
         let reply = match self.saved.get_untracked() {
-            Some(Ok(mut state)) => {
+            Some(mut state) => {
                 (write.preview)(&mut state);
                 (write.send)(&state).await
             }
-            Some(Err(error)) => Err(error),
-            None => return,
+            // Só se grava sobre o que já se leu.
+            None => Err(StoreError::Failed("gravação antes da leitura".to_owned())),
         };
-        let is_newest = self.pending.try_update(|pending| {
-            pending.drain(..1);
-            pending.iter().all(|newer| newer.target != write.target)
+        let mut is_newest = false;
+        self.pending.update(|pending| {
+            for (wait, _) in pending.drain(..1) {
+                self.waiting.end(wait);
+            }
+            is_newest = pending
+                .iter()
+                .all(|(_, newer)| newer.target != write.target);
         });
+        // A leitura em curso pode ter saído antes desta gravação.
+        if self.forget_reading() || self.error.with_untracked(Option::is_some) {
+            self.progress.update_value(|now| now.must_read = true);
+        }
         match reply {
             Ok(settled) => {
                 self.saved.update(|saved| {
-                    if let Some(Ok(saved)) = saved {
+                    if let Some(saved) = saved {
                         (settled.change)(saved);
                     }
                 });
                 (settled.then)();
             }
             Err(error) => {
-                self.must_read.set_value(true);
-                let (title, target) = (write.title, write.target.clone());
-                let retry: Retry = Arc::new(move || self.push(write.clone()));
-                let retry = (is_newest == Some(true)).then_some(retry);
-                self.failure.report(title, target, &error, retry);
+                // O que falhou pode ter falhado por o banco já não ser o que a tela
+                // pensa: a próxima gravação espera a leitura.
+                self.progress.update_value(|now| now.is_held = true);
+                self.read();
+                let held = self.progress.get_value().reading;
+                set_timeout(
+                    move || {
+                        if held.is_some() && self.progress.get_value().reading == held {
+                            self.release();
+                        }
+                    },
+                    PATIENCE,
+                );
+                let again = write.clone();
+                let retry: Retry = Arc::new(move || self.push(again.clone()));
+                let retry = is_newest.then_some(retry);
+                self.failure.report(write, &error, retry);
             }
         }
     }

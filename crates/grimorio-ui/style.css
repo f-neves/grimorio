@@ -564,6 +564,27 @@ main {
   white-space: nowrap;
 }
 
+/* Não cobre o botão flutuante. */
+.waiting {
+  position: fixed;
+  right: calc(96px + env(safe-area-inset-right));
+  bottom: calc(var(--space-lg) + env(safe-area-inset-bottom));
+  left: calc(var(--space-lg) + env(safe-area-inset-left));
+  z-index: 2;
+  padding: var(--space-md);
+  border: 1px solid var(--color-gold);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-alt);
+  font-size: var(--text-sm);
+}
+
+@media (min-width: 1024px) {
+  .waiting {
+    left: 264px;
+    max-width: 520px;
+  }
+}
+
 /* ---------- Decks ---------- */
 
 .deck-grid {
