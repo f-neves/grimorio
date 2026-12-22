@@ -82,6 +82,7 @@ jobs:
       # Gradle, então a versão delas entra na chave.
       - name: Chave do cache do Gradle
         id: key
+        shell: bash # liga o pipefail: sem crate do Tauri na lista, o passo falha
         run: |
           tauri=$(grep -A1 '^name = "tauri' Cargo.lock | sha256sum | cut -c1-16)
           echo "key=${{ hashFiles('crates/grimorio-app/**/*.gradle*', 'crates/grimorio-app/**/gradle-wrapper.properties') }}-$tauri" >> "$GITHUB_OUTPUT"
@@ -123,6 +124,7 @@ jobs:
           for wait in 30 90 0; do
             cargo tauri android build --ci --apk --split-per-abi --target ${{ matrix.target }} --config "$RUNNER_TEMP/version.json" -- --locked 2>&1 | tee "$RUNNER_TEMP/build.log" && exit 0
             grep -q 'Received status code 429' "$RUNNER_TEMP/build.log" || exit 1
+            echo refused=true >> "$GITHUB_OUTPUT"
             sleep $wait
           done
           exit 1
@@ -136,10 +138,10 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: ${{ steps.gradle.outputs.cache-primary-key }}
-      # Montagem que falhou guarda o que já baixou, para a próxima pedir menos ao
-      # Maven Central. Só é lido enquanto não houver o cache completo desta chave.
+      # Montagem recusada pelo Maven Central guarda o que já baixou, para a próxima
+      # pedir menos a ele. Só é lido enquanto não houver o cache completo desta chave.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: failure() && steps.build.outcome == 'failure' && github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
+        if: failure() && steps.build.outputs.refused == 'true' && github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
         with:
           path: |
             ~/.gradle/caches
