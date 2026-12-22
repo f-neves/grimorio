@@ -26,7 +26,9 @@ const CARDS: [(&str, [&str; 2]); 4] = [
     ("Fire // Ice", ["Fogo // Gelo", "Fuego // Hielo"]),
 ];
 
-const LOOSE: [&str; 9] = [
+/// Nomes sem edição. O de `Zelo` só aparece aqui: nenhuma impressão o tem, e uma
+/// das faces é o nome impresso de outra carta.
+const LOOSE: [&str; 13] = [
     "Negate",
     "Negar",
     "NEGAR",
@@ -36,6 +38,10 @@ const LOOSE: [&str; 9] = [
     "Gelo",
     "Fuego",
     "Fire // Ice",
+    "Fogo",
+    "Fogo // Gelo",
+    "Zelo",
+    "Fogo // Zelo",
 ];
 
 /// Zona, impressão ou nome, acabamento e proxy.
@@ -297,11 +303,23 @@ fn check_import(
             continue;
         }
         let room = total.saturating_sub(count(&owned, false));
-        if count(&now, true) != room.min(count(&owned, true)) {
+        // A linha que ia sair pode segurar uma cópia, por exibir um nome que a lista
+        // usa. Essa cópia sai de outra, que pode ser proxy ou não.
+        let is_held = |key: &Key| {
+            let mut same = old.iter().filter(|row| row.key == *key);
+            let is_shown = |row: &Row| row.printing.is_some() && row.names[0] != row.names[1];
+            now.get(key) == Some(&1) && same.any(is_shown)
+        };
+        let held = |proxy: bool| {
+            let rows = now.keys().filter(|key| key.3 == proxy && is_held(key));
+            u64::try_from(rows.count()).unwrap()
+        };
+        let (proxies, expected) = (count(&now, true), room.min(count(&owned, true)));
+        if proxies > expected + held(true) || proxies + held(false) < expected {
             return Err("número de proxies");
         }
         let is_listed = |(key, quantity): (&Key, &u64)| {
-            key.3 || wanted.get(key).is_some_and(|most| quantity <= most)
+            key.3 || is_held(key) || wanted.get(key).is_some_and(|most| quantity <= most)
         };
         // Só a proxy sem edição pode ganhar uma.
         let more = |from: &Model, than: &Model, pending: bool| -> u64 {
@@ -322,14 +340,19 @@ fn check_import(
             .all(|row| row.printing.is_none() && row.key.2 == "nonfoil")
         {
             let mut left = total;
+            let (mut missing, mut stayed) = (0, held(true));
             for row in old.iter().filter(|row| !row.key.3) {
                 let stays = left.min(row.quantity);
                 left -= stays;
                 let has = now.get(&row.key).copied().unwrap_or(0);
                 // A que só tem nome pode ganhar edição.
-                if row.printing.is_some() && has < stays {
-                    return Err("a lista sem edição trocou uma linha");
+                if row.printing.is_some() {
+                    missing += stays.saturating_sub(has);
+                    stayed += u64::from(stays == 0 && has == 1);
                 }
+            }
+            if missing > stayed {
+                return Err("a lista sem edição trocou uma linha");
             }
         }
     }
@@ -364,8 +387,10 @@ fn is_short(dice: &Dice, before: &[Row], list: &[Row], after: &[Row]) -> bool {
         if listed.any(|other| other.names[0] == *name) {
             continue;
         }
-        let owners = owners(name, row.key.0, &all, dice);
-        let wins = owners.whole.len() == 1 && owners.faces.iter().any(|card| card != oracle);
+        let wins = ZONES.iter().any(|zone| {
+            let owners = owners(name, zone.code(), &all, dice);
+            owners.whole.len() == 1 && owners.faces.iter().any(|card| card != oracle)
+        });
         let is_kept = *name != row.names[1] && (wins || !stored(oracle, name, false));
         let mut unsaved = faces(name)
             .map(str::to_owned)
@@ -429,7 +454,8 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
                         normalize_name(&format!("{name} {}", others.join(" "))).contains(&shown)
                     }
                 });
-                let (name, others) = same.unwrap();
+                // `Zelo` não é de nenhuma: vira a de duas faces.
+                let (name, others) = same.unwrap_or(&CARDS[3]);
                 let printing = dice.edition(name, *others).printing.unwrap();
                 let finish = dice.one_in(2).then(|| dice.finish());
                 let code = finish.unwrap_or(card.finish).code();

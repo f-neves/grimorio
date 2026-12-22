@@ -50,6 +50,8 @@ battery! {
     names_of_editions_that_left
     names_only_shown
     names_learned_elsewhere
+    loose_names_with_two_faces
+    names_shown_in_another_zone
     one_printing_two_decks
     a_list_without_editions
     limit_does_not_depend_on_the_line
@@ -65,6 +67,7 @@ battery! {
     failures_change_nothing
     through_the_interface
     random_writes
+    #[ignore = "só mede e imprime tempos: rode com --ignored"]
     timings
 }
 
@@ -1206,6 +1209,163 @@ fn names_learned_elsewhere(_: &File) {
             after.iter().map(|&line| line.to_owned()).collect(),
             "{case}"
         );
+        let again = store.replace_cards(&deck, &list).unwrap();
+        assert_eq!(again, CardsWritten::default(), "{case}");
+    }
+}
+
+/// A pendente de duas faces é dona delas: se saísse do deck, a face passaria a ser
+/// só da outra carta, e a mesma lista a reduziria na segunda vez.
+fn loose_names_with_two_faces(_: &File) {
+    let fire = |quantity, printed: Option<&str>| {
+        let printing = Printing {
+            printed_name: printed.map(str::to_owned),
+            ..printing("Fire", "a")
+        };
+        times(quantity, card(printing))
+    };
+    let (gelo, both) = (|| pending("Gelo"), || pending("Fogo // Gelo"));
+    let foil = |card| NewDeckCard {
+        finish: CardFinish::Foil,
+        ..card
+    };
+    let cases = [
+        ("a de uma face é mais antiga", vec![gelo(), both()], gelo()),
+        ("a de duas é mais antiga", vec![both(), gelo()], gelo()),
+        (
+            "só a de duas é proxy",
+            vec![gelo(), as_proxy(both())],
+            gelo(),
+        ),
+        (
+            "só a de uma é proxy",
+            vec![as_proxy(gelo()), both()],
+            gelo(),
+        ),
+        (
+            "acabamento da que sai",
+            vec![foil(gelo()), both()],
+            foil(gelo()),
+        ),
+        ("acabamento de nenhuma", vec![gelo(), both()], foil(gelo())),
+        (
+            "cópias das duas",
+            vec![times(2, gelo()), both()],
+            times(3, gelo()),
+        ),
+        (
+            "as duas são proxy, de acabamentos diferentes",
+            vec![as_proxy(foil(gelo())), as_proxy(both())],
+            gelo(),
+        ),
+    ];
+    for is_learned in [false, true] {
+        for (case, before, asked) in &cases {
+            let mut store = blank();
+            let [deck, other] = [(); 2].map(|()| new_deck(&mut store, "casual"));
+            // O nome impresso está no deck, ou só foi visto em outro.
+            let printed = Some("Fogo");
+            store
+                .add_card(&deck, &fire(4, printed.filter(|_| !is_learned)))
+                .unwrap();
+            if is_learned {
+                let mut seen = fire(1, printed);
+                "pt".clone_into(&mut seen.printing.as_mut().unwrap().id);
+                store.add_card(&other, &seen).unwrap();
+            }
+            for new in before {
+                store.add_card(&deck, new).unwrap();
+            }
+            let list = [asked.clone(), pending("Fogo")];
+            store.replace_cards(&deck, &list).unwrap();
+            let after = cards(&store, &deck);
+            let total = |name: &str| -> u32 {
+                let same = after.iter().filter(|card| card.name == name);
+                same.map(|card| card.quantity).sum()
+            };
+            assert_eq!((total("Fire"), total("Fogo")), (4, 1), "{case}: {after:?}");
+            let copies = total("Gelo") + total("Fogo // Gelo");
+            assert_eq!(copies, asked.quantity, "{case}: {after:?}");
+            assert!(total("Fogo // Gelo") > 0, "{case}: {after:?}");
+            // Proxy não muda de nome nem de acabamento.
+            let is_old = |card: &&DeckCard| {
+                let mut before = before.iter();
+                before.any(|old| (&old.name, old.finish) == (&card.name, card.finish))
+            };
+            let mut proxies = after.iter().filter(|card| card.proxy);
+            assert!(proxies.all(|card| is_old(&card)), "{case}: {after:?}");
+            let again = store.replace_cards(&deck, &list).unwrap();
+            assert_eq!(again, CardsWritten::default(), "{case}");
+        }
+    }
+}
+
+/// O nome que uma linha exibe numa zona serve à lista em outra. Ele fica se alguma
+/// linha sem edição ainda o usa, sem tirar o lugar de outro.
+fn names_shown_in_another_zone(_: &File) {
+    let fire = |quantity, edition: &str, shown: &str| NewDeckCard {
+        name: shown.to_owned(),
+        ..times(quantity, card(printing("Fire", edition)))
+    };
+    let side = |new| in_zone(CardZone::Side, new);
+    let loose = |quantity, name| times(quantity, pending(name));
+    let cases = [
+        (
+            "a face é de uma pendente",
+            vec![fire(4, "b", "Fire"), side(fire(3, "x", "Fogo"))],
+            vec![
+                loose(1, "Fogo"),
+                side(fire(3, "a", "Fire")),
+                loose(3, "Fogo // Zelo"),
+            ],
+            vec!["main 1 Fire-b", "main 3 Fogo // Zelo", "side 3 Fire-a"],
+        ),
+        (
+            "as pendentes que usavam os nomes saem com a lista",
+            vec![
+                side(fire(3, "x", "Feuer")),
+                side(fire(1, "y", "Fuego")),
+                side(loose(1, "Feuer")),
+                side(loose(1, "Fuego")),
+            ],
+            vec![side(fire(4, "a", "Fire"))],
+            vec!["side 4 Fire-a"],
+        ),
+        (
+            "dois nomes, com cópias para os dois",
+            vec![
+                fire(2, "a", "Fire"),
+                side(fire(3, "x", "Fuego")),
+                side(fire(1, "y", "Feuer")),
+            ],
+            vec![side(loose(2, "Feuer")), loose(1, "Fuego")],
+            vec!["main 1 Fire-a", "side 1 Fire-x", "side 1 Fire-y"],
+        ),
+    ];
+    for (case, before, list, after) in cases {
+        let mut store = blank();
+        // A impressão guardada faz o nome ter dono sem ninguém o exibir.
+        let other = new_deck(&mut store, "casual");
+        let printed = Printing {
+            printed_name: Some("Fogo".to_owned()),
+            ..printing("Fire", "pt")
+        };
+        store.add_card(&other, &card(printed)).unwrap();
+        let deck = new_deck(&mut store, "casual");
+        for new in &before {
+            store.add_card(&deck, new).unwrap();
+        }
+        store.replace_cards(&deck, &list).unwrap();
+        let found = cards(&store, &deck);
+        let mut found: Vec<_> = found
+            .iter()
+            .map(|c| {
+                let line = c.printing_id.as_ref().unwrap_or(&c.name);
+                format!("{} {} {line}", c.zone.code(), c.quantity)
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found, after, "{case}");
         let again = store.replace_cards(&deck, &list).unwrap();
         assert_eq!(again, CardsWritten::default(), "{case}");
     }

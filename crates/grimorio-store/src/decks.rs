@@ -400,6 +400,8 @@ fn cite<'a>(
     }
     let mut order = Vec::new();
     let mut all: BTreeMap<(usize, usize), Cited<'a>> = BTreeMap::new();
+    // Os nomes que continuam sem edição depois da importação.
+    let mut sought = BTreeSet::new();
     for (((line, card), place), names) in lines.into_iter().zip(found.cards).zip(places).zip(shown)
     {
         let place = (place, card);
@@ -414,7 +416,21 @@ fn cite<'a>(
             } else {
                 cited.old.push(line);
             }
+        } else if !line.is_identified() {
+            sought.insert(normalize_name(&line.line.name));
         }
+    }
+    for cited in all.values_mut() {
+        cited.put_faces_first();
+        let asked = cited.asked.iter().map(|asked| &asked.line);
+        let written = cited.lines_to_write();
+        let loose = asked
+            .chain(&written)
+            .filter(|line| line.printing_id.is_none());
+        sought.extend(loose.map(|line| normalize_name(&line.name)));
+    }
+    for cited in all.values_mut() {
+        cited.names.retain(|name| sought.contains(name.name()));
     }
     Ok(order.iter().filter_map(|place| all.remove(place)).collect())
 }
@@ -428,24 +444,22 @@ const ZONES: [CardZone; 5] = [
 ];
 
 impl<'a> Cited<'a> {
+    fn is_pending(&self) -> bool {
+        !self.asked.iter().chain(&self.old).any(Known::is_identified)
+    }
+
+    /// Entre pendentes, a de duas faces vem antes das que só têm uma: ela é dona das
+    /// duas, e a saída dela daria a face a outra carta.
+    fn put_faces_first(&mut self) {
+        if self.is_pending() {
+            self.old.sort_by_key(|old| old.key.faces().is_empty());
+        }
+    }
+
     fn plan(&self) -> Plan<'a> {
         let mut gone: Vec<&DeckCard> = self.old.iter().filter_map(|old| old.row).collect();
-        let mut next = self.lines_to_write();
-        // A edição não se perde se só as linhas sem ela ficarem.
-        let mut known = self.asked.iter().chain(&self.old);
-        if next.iter().all(|line| line.printing_id.is_none())
-            && let Some(known) = known.find(|other| other.is_identified())
-            && let Some(first) = next.first_mut()
-        {
-            *first = Line {
-                finish: first.finish,
-                proxy: first.proxy,
-                quantity: first.quantity,
-                ..known.line.clone()
-            };
-        }
         let mut lines = Vec::new();
-        for mut line in next {
+        for mut line in self.lines_to_write() {
             let twin = gone
                 .iter()
                 .position(|row| Line::of(row).is_same_line(&line));
@@ -485,6 +499,35 @@ impl<'a> Cited<'a> {
         }
     }
 
+    /// As linhas da carta depois da importação.
+    fn lines_to_write(&self) -> Vec<Line> {
+        let mut lines = self.quantities();
+        // A edição não se perde se só as linhas sem ela ficarem.
+        let mut known = self.asked.iter().chain(&self.old);
+        if lines.iter().all(|line| line.printing_id.is_none())
+            && let Some(known) = known.find(|other| other.is_identified())
+            && let Some(first) = lines.first_mut()
+        {
+            *first = Line {
+                finish: first.finish,
+                proxy: first.proxy,
+                quantity: first.quantity,
+                ..known.line.clone()
+            };
+        }
+        // Se a pendente de duas faces sai, por causa do acabamento ou de ser proxy,
+        // uma das que ficam passa a ter o nome dela.
+        let has_faces = |line: &Line| !shown_key(&line.name, None).faces().is_empty();
+        if self.is_pending()
+            && !lines.iter().any(has_faces)
+            && let Some(whole) = self.old.iter().find(|old| has_faces(&old.line))
+            && let Some(first) = lines.first_mut()
+        {
+            first.name.clone_from(&whole.line.name);
+        }
+        lines
+    }
+
     /// O nome de uma linha sem edição acha a carta por uma linha que o exibe. Se
     /// ela sai do deck, uma das que ficam passa a exibi-lo. Se nenhuma pode, a que
     /// sai fica com uma cópia, tirada de outra. Sem isso, a mesma lista daria
@@ -516,21 +559,31 @@ impl<'a> Cited<'a> {
                 .into_iter()
                 .find(|shown| name.is_in(&shown_key(shown, None)));
             let Some(shown) = shown else { continue };
-            let renamed = (0..lines.len()).any(|at| {
-                if lines[at].line.printing_id.is_none() {
-                    return false;
-                }
-                let before = std::mem::replace(&mut lines[at].line.name, shown.clone());
-                let is_kept = is_found(lines, &kept);
-                if !is_kept {
-                    lines[at].line.name = before;
-                }
-                is_kept
-            });
-            if !renamed
+            let ready = |lines: &[Next<'_>], name: &&Shown| is_found(lines, &[*name]);
+            let others: Vec<_> = self
+                .names
+                .iter()
+                .filter(|name| ready(lines, name))
+                .collect();
+            // Com `others`, só vale se nenhum outro nome se perder.
+            let rename = |lines: &mut [Next<'a>], others: &[&Shown]| {
+                (0..lines.len()).any(|at| {
+                    if lines[at].line.printing_id.is_none() {
+                        return false;
+                    }
+                    let before = std::mem::replace(&mut lines[at].line.name, shown.clone());
+                    let is_kept = is_found(lines, &kept) && is_found(lines, others);
+                    if !is_kept {
+                        lines[at].line.name = before;
+                    }
+                    is_kept
+                })
+            };
+            if !rename(lines, &others)
                 && !stay(lines, gone, |row| {
                     row.printing_id.is_some() && name.is_in(&shown_key(&row.name, None))
                 })
+                && !rename(lines, &[])
             {
                 kept.pop();
             }
@@ -631,7 +684,7 @@ impl<'a> Cited<'a> {
     /// primeiro as cópias reais que já existem, depois as proxies que já
     /// existem, e só o que ainda faltar entra como cópia real. Se a lista marca
     /// proxy, vale o que ela diz.
-    fn lines_to_write(&self) -> Vec<Line> {
+    fn quantities(&self) -> Vec<Line> {
         let mut lines = self.wanted();
         if lines.iter().any(|line| line.proxy) {
             return lines;
