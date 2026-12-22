@@ -3,8 +3,9 @@
 # tamanho e aberto no Chrome.
 #
 # Escrito para repositório público: roda código de PR de qualquer pessoa, então
-# não usa segredo, não escreve no repositório e não deixa a credencial do git
-# no disco. Nunca trocar `pull_request` por `pull_request_target` aqui.
+# não escreve no repositório e não deixa a credencial do git no disco. O único
+# segredo é o da prévia, num ambiente que só o main alcança. Nunca trocar
+# `pull_request` por `pull_request_target` aqui.
 #
 # Actions fixadas por SHA, conferidas nas páginas de release em 22/12/2026.
 name: CI
@@ -163,3 +164,57 @@ jobs:
           path: crates/grimorio-web/dist/
           if-no-files-found: error
           retention-days: 7
+
+  # Publica o site que o job "Site" montou nesta rodada. Só no main, e só depois de
+  # existir a variável PREVIEW_URL no repositório.
+  preview:
+    name: Prévia
+    needs: [check, clippy-wasm, clippy-android, browser, site]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PREVIEW_URL != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: previa
+      url: ${{ vars.PREVIEW_URL }}
+    concurrency:
+      group: preview
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: tools/preview/site
+      # Os pacotes não rodam script de instalação, e aqui ainda não há segredo.
+      - name: Wrangler
+        run: npm ci --ignore-scripts
+        working-directory: tools/preview
+      # Uma rodada velha que termina depois não cobre a nova.
+      - name: Ainda é o topo do main?
+        id: head
+        run: |
+          head=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" refs/heads/main | cut -f1)
+          [ -n "$head" ]
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo current=true >> "$GITHUB_OUTPUT"
+          else
+            echo "O main já está em $head: quem publica é a rodada dele." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Publicação
+        if: steps.head.outputs.current == 'true'
+        run: |
+          cp _headers site/
+          npx --no-install wrangler deploy --strict --message "$GITHUB_SHA"
+        working-directory: tools/preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Conferência no endereço publicado
+        if: steps.head.outputs.current == 'true'
+        run: |
+          rm tools/preview/site/_headers
+          node tools/preview/check.mjs "$PREVIEW_URL" tools/preview/site
+        env:
+          PREVIEW_URL: ${{ vars.PREVIEW_URL }}

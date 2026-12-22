@@ -1,0 +1,22 @@
+# Cabeçalhos da prévia no Cloudflare. O job "Prévia" copia este arquivo para dentro
+# do site. Vale para arquivo do site; as telas passam pelo worker.js.
+/*
+  X-Robots-Tag: noindex
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+
+# Sem resumo do conteúdo no nome: página e worker têm de ser da mesma montagem.
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/store-worker*
+  Cache-Control: no-cache
+
+# Com resumo no nome: nunca mudam.
+/grimorio-web-*
+  Cache-Control: public, max-age=31536000, immutable
+/style-*
+  Cache-Control: public, max-age=31536000, immutable
+/favicon-*
+  Cache-Control: public, max-age=31536000, immutable
