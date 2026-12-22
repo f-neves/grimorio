@@ -38,9 +38,9 @@ const PAGES = [
 // Telas com a barra de abas: a casca do Android procura nelas a aba Decks por este
 // atributo, para o Voltar.
 const WITH_TABS = ['/colecao', '/menus'];
-// Abas ao mesmo tempo. Quase todo o tempo é a espera, e ela corre junto. 17 é o
+// Abas ao mesmo tempo. Quase todo o tempo é a espera, e ela corre junto. 18 é o
 // maior número medido no CI, que tem quatro núcleos.
-const TABS = 17;
+const TABS = 18;
 // Prazo de cada tela e de cada pedido ao Chrome. Página presa num laço não
 // responde a pedido nenhum.
 const TIMEOUT = 20_000;
