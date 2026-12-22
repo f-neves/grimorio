@@ -14,7 +14,7 @@ Hoje há três respostas: no deck, nome exibido e zona; na coleção, nome em in
 | Deck | deck, zona, impressão, acabamento e proxy |
 | Coleção contra deck, e limite de cópias | a carta, em qualquer impressão |
 
-- **Impressão** é o id do Scryfall, que já separa set, número e idioma. **Carta** é o `oracle_id`.
+- **Impressão** é o id do Scryfall, que já separa set, número e idioma. **Carta** é o `oracle_id`; nas impressões reversíveis (`reversible_card`), que só o trazem nas faces, o da primeira face.
 - Carta ainda sem edição definida é identificada pelo nome normalizado, até ganhar uma impressão.
 - Adicionar o que já existe soma na mesma linha. Diferença em qualquer campo da tabela cria outra linha.
 - Proxy nunca altera cópia real, nem o contrário. Não há mais opção de "proxy repetido".
