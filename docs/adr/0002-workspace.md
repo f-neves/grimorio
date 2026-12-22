@@ -21,5 +21,5 @@ Um repositório e um workspace. Os crates entram quando houver código para eles
 - A `ui` só conhece as interfaces do `core`, todas assíncronas. Quem entrega as implementações é o `web` e o `app`. Assim o SQLite e o cliente HTTP não entram no pacote das telas.
 - `unsafe_code = "forbid"` e os lints do workspace desde o primeiro commit. Vale também para o `grimorio-app`: a macro de entrada do Tauri no Android compila com a regra (prova 1).
 - Versões de biblioteca fixadas com `=` em `[workspace.dependencies]`.
-- O WebAssembly tem divisão em pacotes por área e teto de tamanho no CI: a medida do próprio CI mais 2%, arredondada para cima ao milhar de bytes. Subir o teto é mudança à parte, com o motivo escrito. `wasm-opt --all-features` não é usado: gera instruções que navegadores em uso não aceitam.
+- O WebAssembly tem divisão em pacotes por área e teto de tamanho no CI: a medida do próprio CI mais 2%, arredondada para cima ao milhar de bytes. Função nova que passa do teto o sobe no mesmo PR, com a medida e o motivo no texto do PR; passar sem função nova é defeito a procurar. `wasm-opt --all-features` não é usado: gera instruções que navegadores em uso não aceitam.
 - Código de prova fica em `provas/<nome>/`, fora do workspace, no ramo de quem prova. No `main` entra só o resultado, em `docs/provas/`.

@@ -13,11 +13,29 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 
-// Endereço e o `h1` que ele mostra. Tela nova com rota funda entra aqui.
+// Endereço e o `h1` que ele mostra. Tela nova entra aqui. Endereço desconhecido
+// tem dois casos: o de um trecho passa pela rota das telas em construção.
 const PAGES = [
-  ['/', 'Grimório'],
+  ['/', 'Decks'],
+  ['/colecao', 'Coleção'],
+  ['/menus', 'Menus'],
+  ['/identificar', 'Identificar carta'],
+  ['/portfolio', 'Portfólio'],
+  ['/estatisticas', 'Estatísticas'],
+  ['/watchlist', 'Watchlist'],
+  ['/tradelist', 'Tradelist'],
+  ['/sets', 'Completar sets'],
+  ['/sem-edicao', 'Cartas sem edição'],
+  ['/uso', 'Uso nos decks'],
+  ['/importar', 'Importar lista'],
+  ['/configuracoes', 'Configurações'],
+  ['/sobre', 'Sobre'],
+  ['/conta', 'Minha conta'],
+  ['/desconhecido', 'Página não encontrada'],
   ['/nao/existe', 'Página não encontrada'],
 ];
+// Abas ao mesmo tempo: o executor do CI tem poucos núcleos.
+const TABS = 4;
 // Prazo de cada tela e de cada pedido ao Chrome. Página presa num laço não
 // responde a pedido nenhum.
 const TIMEOUT = 20_000;
@@ -216,6 +234,7 @@ async function check(browser, origin, [path, title], errors) {
   await send('Runtime.evaluate', { expression: 'window.smokeSeen = true' });
   await send('Page.reload');
   await shows('ao recarregar');
+  await browser.send('Target.closeTarget', { targetId });
 }
 
 const dist = resolve(process.argv[2] ?? 'dist');
@@ -226,7 +245,14 @@ let browser;
 try {
   browser = launch(profile);
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const results = await Promise.all(PAGES.map((page) => visit(browser, origin, page)));
+  const results = [];
+  const queue = [...PAGES.entries()];
+  const work = async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      results[next[0]] = await visit(browser, origin, next[1]);
+    }
+  };
+  await Promise.all(Array.from({ length: TABS }, work));
   for (const [index, errors] of results.entries()) {
     console.log(`${errors.length ? 'FALHOU' : 'passou'} ${PAGES[index][0]}`);
     for (const error of errors) console.log(`  ${error}`);

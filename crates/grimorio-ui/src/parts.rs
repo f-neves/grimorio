@@ -1,0 +1,181 @@
+//! Peças comuns: botões, campo, selo, ícone e os estados de uma tela.
+
+use leptos::prelude::*;
+
+use crate::icons;
+
+/// O peso de um botão.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonKind {
+    /// A ação principal.
+    #[default]
+    Primary,
+    /// Ação ao lado da principal, com borda.
+    Outline,
+    /// Desistir ou adiar, sem borda.
+    Ghost,
+    /// Apagar.
+    Danger,
+}
+
+impl ButtonKind {
+    fn class(self) -> &'static str {
+        match self {
+            Self::Primary => "button primary",
+            Self::Outline => "button outline",
+            Self::Ghost => "button ghost",
+            Self::Danger => "button danger",
+        }
+    }
+}
+
+/// Botão com texto.
+#[component]
+pub fn Button(
+    /// O peso.
+    #[prop(optional)]
+    kind: ButtonKind,
+    /// Sem ação por enquanto.
+    #[prop(optional, into)]
+    disabled: Signal<bool>,
+    /// O que faz.
+    on_click: impl Fn() + 'static,
+    /// O que está escrito.
+    children: Children,
+) -> impl IntoView {
+    view! {
+        <button type="button" class=kind.class() disabled=disabled on:click=move |_| on_click()>
+            {children()}
+        </button>
+    }
+}
+
+/// Botão só com ícone.
+#[component]
+pub fn IconButton(
+    /// O desenho.
+    icon: &'static str,
+    /// O nome lido pelo leitor de tela.
+    #[prop(into)]
+    label: String,
+    /// O que faz.
+    on_click: impl Fn() + 'static,
+) -> impl IntoView {
+    view! {
+        <button type="button" class="icon-button" aria-label=label on:click=move |_| on_click()>
+            <Icon path=icon/>
+        </button>
+    }
+}
+
+/// Ícone. É enfeite: quem o usa põe o nome no texto ou no `aria-label`.
+#[component]
+pub fn Icon(
+    /// O `d` de um `path` numa caixa de 24 por 24.
+    path: &'static str,
+) -> impl IntoView {
+    view! {
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d=path></path>
+        </svg>
+    }
+}
+
+/// Campo de texto com rótulo.
+#[component]
+pub fn TextField(
+    /// O rótulo.
+    #[prop(into)]
+    label: String,
+    /// O texto.
+    value: RwSignal<String>,
+    /// Exemplo mostrado com o campo vazio.
+    #[prop(optional, into)]
+    placeholder: String,
+) -> impl IntoView {
+    view! {
+        <label class="field-label">
+            <span>{label}</span>
+            <input class="field" type="text" placeholder=placeholder bind:value=value/>
+        </label>
+    }
+}
+
+/// Selo: uma ou duas palavras sobre um item.
+#[component]
+pub fn Badge(
+    /// O que está escrito.
+    #[prop(into)]
+    label: String,
+) -> impl IntoView {
+    view! { <span class="badge">{label}</span> }
+}
+
+/// Filete dourado com um rótulo ou um losango no meio.
+#[component]
+pub fn OrnamentRule(
+    /// O rótulo.
+    #[prop(optional, into)]
+    label: Option<String>,
+) -> impl IntoView {
+    let middle = match label {
+        Some(label) => view! { <span class="rule-label">{label}</span> }.into_any(),
+        None => view! { <span aria-hidden="true">"◆"</span> }.into_any(),
+    };
+    view! { <div class="rule">{middle}</div> }
+}
+
+/// A leitura deu certo e não há nada para mostrar.
+#[component]
+pub fn EmptyState(
+    /// O que falta.
+    #[prop(into)]
+    title: String,
+    /// O que a pessoa pode fazer.
+    #[prop(into)]
+    text: String,
+) -> impl IntoView {
+    view! {
+        <div class="state">
+            <span class="state-mark" aria-hidden="true">"✦"</span>
+            <h2 class="state-title">{title}</h2>
+            <p class="state-text">{text}</p>
+        </div>
+    }
+}
+
+/// Ainda lendo.
+#[component]
+pub fn Loading() -> impl IntoView {
+    view! {
+        <div class="state" role="status">
+            <span class="state-mark loading" aria-hidden="true">"✦"</span>
+            <p class="state-text">"Carregando…"</p>
+        </div>
+    }
+}
+
+/// A leitura falhou. Nunca use o [`EmptyState`] no lugar: "não consegui ler" e "não
+/// há nada" pedem coisas diferentes de quem está olhando.
+#[component]
+pub fn ErrorState(
+    /// O que não deu certo.
+    #[prop(into)]
+    title: String,
+    /// O motivo, e o que a pessoa pode fazer.
+    #[prop(into)]
+    text: String,
+    /// Tenta de novo.
+    on_retry: impl Fn() + 'static,
+) -> impl IntoView {
+    view! {
+        <div class="state error" role="alert">
+            <Icon path=icons::ALERT/>
+            <h2 class="state-title">{title}</h2>
+            <p class="state-text">{text}</p>
+            <Button kind=ButtonKind::Outline on_click=on_retry>
+                "Tentar de novo"
+            </Button>
+        </div>
+    }
+}
