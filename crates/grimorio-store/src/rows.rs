@@ -5,7 +5,7 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{DeckCard, DeckCardId, DeckId, Printing};
 use rusqlite::types::Type;
-use rusqlite::{Connection, Error, Result, Row, params};
+use rusqlite::{Connection, Error, OptionalExtension, Result, Row, params};
 
 /// Colunas lidas por [`deck_card`], na ordem dela.
 pub(crate) const DECK_CARD: &str = "
@@ -29,29 +29,30 @@ pub(crate) fn deck_card(row: &Row<'_>) -> Result<DeckCard> {
         printing_id: row.get(8)?,
         added_at: row.get(9)?,
         printing: match row.get(10)? {
-            Some(id) => Some(printing(row, id)?),
+            Some(id) => Some(printing(row, id, 10)?),
             None => None,
         },
     })
 }
 
-fn printing(row: &Row<'_>, id: String) -> Result<Printing> {
+/// `first` é a coluna do id; as outras vêm na ordem da tabela.
+fn printing(row: &Row<'_>, id: String, first: usize) -> Result<Printing> {
     Ok(Printing {
         id,
-        oracle_id: row.get(11)?,
-        set_code: row.get(12)?,
-        collector_number: row.get(13)?,
-        lang: row.get(14)?,
-        name: row.get(15)?,
-        printed_name: row.get(16)?,
-        type_line: row.get(17)?,
-        oracle_text: row.get(18)?,
-        mana_cost: row.get(19)?,
-        mana_value: row.get(20)?,
-        colors: colors(row, 21)?,
-        color_identity: colors(row, 22)?,
-        layout: row.get(23)?,
-        has_back: row.get(24)?,
+        oracle_id: row.get(first + 1)?,
+        set_code: row.get(first + 2)?,
+        collector_number: row.get(first + 3)?,
+        lang: row.get(first + 4)?,
+        name: row.get(first + 5)?,
+        printed_name: row.get(first + 6)?,
+        type_line: row.get(first + 7)?,
+        oracle_text: row.get(first + 8)?,
+        mana_cost: row.get(first + 9)?,
+        mana_value: row.get(first + 10)?,
+        colors: colors(row, first + 11)?,
+        color_identity: colors(row, first + 12)?,
+        layout: row.get(first + 13)?,
+        has_back: row.get(first + 14)?,
     })
 }
 
@@ -69,8 +70,13 @@ fn code<T>(row: &Row<'_>, column: usize, parse: fn(&str) -> Option<T>) -> Result
     })
 }
 
-/// Grava os dados da impressão, trocando os que houver.
-pub(crate) fn save_printing(conn: &Connection, printing: &Printing) -> Result<()> {
+/// Grava os dados da impressão e leva a carta dela às linhas que a usam. Diz se
+/// algo mudou.
+pub(crate) fn save_printing(conn: &Connection, new: &Printing) -> Result<bool> {
+    let saved = conn
+        .prepare_cached("SELECT * FROM printings WHERE id = ?1")?
+        .query_row([&new.id], |row| printing(row, row.get(0)?, 0))
+        .optional()?;
     let letters = |colors: &[Color]| colors.iter().map(|c| c.letter()).collect::<String>();
     conn.prepare_cached(
         "INSERT OR REPLACE INTO printings
@@ -80,21 +86,32 @@ pub(crate) fn save_printing(conn: &Connection, printing: &Printing) -> Result<()
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
     )?
     .execute(params![
-        printing.id,
-        printing.oracle_id,
-        printing.set_code,
-        printing.collector_number,
-        printing.lang,
-        printing.name,
-        printing.printed_name,
-        printing.type_line,
-        printing.oracle_text,
-        printing.mana_cost,
-        printing.mana_value,
-        letters(&printing.colors),
-        letters(&printing.color_identity),
-        printing.layout,
-        printing.has_back,
+        new.id,
+        new.oracle_id,
+        new.set_code,
+        new.collector_number,
+        new.lang,
+        new.name,
+        new.printed_name,
+        new.type_line,
+        new.oracle_text,
+        new.mana_cost,
+        new.mana_value,
+        letters(&new.colors),
+        letters(&new.color_identity),
+        new.layout,
+        new.has_back,
     ])?;
-    Ok(())
+    let mut changed = saved.as_ref() != Some(new);
+    // O Scryfall às vezes troca o `oracle_id` de uma impressão.
+    for table in ["deck_cards", "collection"] {
+        changed |= conn
+            .prepare_cached(&format!(
+                "UPDATE {table} SET oracle_id = ?2
+             WHERE printing_id = ?1 AND deleted_at IS NULL AND oracle_id IS NOT ?2"
+            ))?
+            .execute([&new.id, &new.oracle_id])?
+            > 0;
+    }
+    Ok(changed)
 }

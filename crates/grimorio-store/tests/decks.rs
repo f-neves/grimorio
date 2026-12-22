@@ -5,6 +5,7 @@
 )]
 
 mod common;
+mod random;
 
 use std::cell::RefCell;
 use std::fmt::Write;
@@ -41,9 +42,20 @@ battery! {
     deck_order
     importing_a_list
     importing_over_proxies
+    one_card_many_names
+    choosing_an_edition
+    limit_does_not_depend_on_the_line
+    a_new_oracle_id
+    joined_lines_point_to_the_other
+    importing_reuses_the_line
+    bad_printings
+    schema_refuses_unknown_codes
+    joining_empty_tags
+    sqlite_version
     reopening
     failures_change_nothing
     through_the_interface
+    random_writes
     timings
 }
 
@@ -625,14 +637,17 @@ fn importing_a_list(file: &File) {
             "4 main Opt Opt-dmr",
             "1 main Opt Opt-dmr proxy",
             "1 side Opt Opt-dmr",
-            "1 main Ilha Ilha-a",
             "4 main Elfo Elfo-b",
             "1 main Raio Raio-a",
+            "1 main Ilha Ilha-a",
             "1 main Nova Nova-a",
         ]
     );
     assert_eq!(written.changed.len(), 4);
-    assert_eq!(written.removed.len(), 2);
+    // Uma sai e uma entra: é a mesma linha, com outra edição.
+    assert_eq!(written.removed, []);
+    assert_eq!(id_of(&store, &deck, 3), before[3].id);
+    assert_eq!(id_of(&store, &deck, 4), before[4].id);
     assert_eq!(written.over_limit.len(), 1);
     assert_eq!(
         (written.over_limit[0].copies, written.over_limit[0].limit),
@@ -648,7 +663,7 @@ fn importing_a_list(file: &File) {
     });
     assert_eq!(
         tags,
-        r#"["Opt"] ["Opt"] ["Opt"] ["Ilha"] ["Elfo"] ["Raio"] -"#
+        r#"["Opt"] ["Opt"] ["Opt"] ["Elfo"] ["Raio"] ["Ilha"] -"#
     );
 }
 
@@ -690,7 +705,7 @@ fn importing_over_proxies(file: &File) {
             "a proxy fica na edição dela",
             &[ring(1, "a"), proxy(1, "b")],
             &[ring(3, "c")],
-            &["1 b proxy", "2 c"],
+            &["2 c", "1 b proxy"],
         ),
         (
             "a proxy cobre a cópia que seria nova",
@@ -756,6 +771,428 @@ fn importing_over_proxies(file: &File) {
     }
 }
 
+/// Importa cada caso num deck novo, duas vezes. A ordem das linhas não importa.
+fn check_imports(store: &mut Store, cases: &[Import<'_>]) {
+    for (name, before, list, after) in cases {
+        let deck = new_deck(store, "casual");
+        for card in *before {
+            store.add_card(&deck, card).unwrap();
+        }
+        store.replace_cards(&deck, list).unwrap();
+        let describe = |c: &DeckCard| {
+            let edition = c.printing.as_ref().map_or("pendente", |p| &p.set_code);
+            let foil = match c.finish {
+                CardFinish::Nonfoil => "",
+                CardFinish::Foil => " foil",
+                CardFinish::Etched => " etched",
+            };
+            let proxy = if c.proxy { " proxy" } else { "" };
+            format!("{} {edition}{foil}{proxy}", c.quantity)
+        };
+        let mut found: Vec<_> = cards(store, &deck).iter().map(describe).collect();
+        let mut after = after.to_vec();
+        found.sort_unstable();
+        after.sort_unstable();
+        assert_eq!(found, after, "{name}");
+        let again = store.replace_cards(&deck, list).unwrap();
+        assert_eq!(again, CardsWritten::default(), "{name}");
+    }
+}
+
+/// Uma carta em português ou de duas faces é a mesma, com qualquer dos nomes.
+fn one_card_many_names(file: &File) {
+    let mut store = file.store();
+    let en = |quantity, edition| times(quantity, card(printing("Negate", edition)));
+    let pt = |quantity| {
+        let printing = Printing {
+            printed_name: Some("Negar".to_owned()),
+            ..printing("Negate", "pt")
+        };
+        times(quantity, card(printing))
+    };
+    let shown = |name: &str, card| NewDeckCard {
+        name: name.to_owned(),
+        ..card
+    };
+    let only = |quantity, name| times(quantity, pending(name));
+    let foil = |card| NewDeckCard {
+        finish: CardFinish::Foil,
+        ..card
+    };
+    let split = |quantity| times(quantity, card(printing("Fire // Ice", "a")));
+    let cases: [Import<'_>; 13] = [
+        ("impresso", &[pt(4)], &[only(4, "Negar")], &["4 pt"]),
+        ("inglês", &[pt(4)], &[only(4, "negate")], &["4 pt"]),
+        ("face", &[split(4)], &[only(4, "Fire")], &["4 a"]),
+        ("outra face", &[split(4)], &[only(4, "Ice")], &["4 a"]),
+        ("lista pronta", &[only(4, "Ice")], &[split(4)], &["4 a"]),
+        (
+            "duas linhas ligadas por uma pendente",
+            &[
+                shown("Negar", en(2, "a")),
+                as_proxy(shown("Negar", en(2, "a"))),
+            ],
+            &[only(1, "Negar"), en(3, "a")],
+            &["2 a", "2 a proxy"],
+        ),
+        (
+            "a pendente usa a edição da lista",
+            &[],
+            &[only(1, "Negate"), en(1, "a")],
+            &["2 a"],
+        ),
+        (
+            "a mesma lista na outra ordem",
+            &[],
+            &[en(1, "a"), only(1, "Negate")],
+            &["2 a"],
+        ),
+        (
+            "a edição do deck, se a lista não a cita",
+            &[en(1, "b")],
+            &[only(1, "Negate"), en(1, "a")],
+            &["1 b", "1 a"],
+        ),
+        (
+            "foil marcado",
+            &[en(1, "a")],
+            &[foil(only(2, "Negate")), only(1, "Negate")],
+            &["1 a", "2 a foil"],
+        ),
+        (
+            "foil herdado",
+            &[foil(en(1, "a"))],
+            &[only(2, "Negate")],
+            &["2 a foil"],
+        ),
+        (
+            "foil marcado sobre a comum",
+            &[en(2, "a")],
+            &[foil(only(2, "Negate"))],
+            &["2 a foil"],
+        ),
+        (
+            "foil sem nada pronto",
+            &[],
+            &[foil(only(1, "Negate"))],
+            &["1 pendente foil"],
+        ),
+    ];
+    check_imports(&mut store, &cases);
+}
+
+/// De onde a carta que a lista não identificou tira a edição.
+fn choosing_an_edition(file: &File) {
+    let mut store = file.store();
+    let real = |quantity, edition| times(quantity, card(printing("Negate", edition)));
+    let only = |quantity, name| times(quantity, pending(name));
+    let foil = |card| NewDeckCard {
+        finish: CardFinish::Foil,
+        ..card
+    };
+    let shown = NewDeckCard {
+        name: "Negar".to_owned(),
+        ..real(2, "x")
+    };
+    let etched = |card| NewDeckCard {
+        finish: CardFinish::Etched,
+        ..card
+    };
+    let cases: [Import<'_>; 6] = [
+        (
+            "a comum herda o acabamento que a lista não marcou",
+            &[etched(real(1, "a"))],
+            &[foil(only(2, "Negate")), only(3, "Negate")],
+            &["2 a foil", "3 a etched"],
+        ),
+        (
+            "a comum ao lado da marcada",
+            &[foil(real(1, "a"))],
+            &[foil(only(2, "Negate")), only(3, "Negate")],
+            &["2 a foil", "3 a"],
+        ),
+        (
+            "a linha marcada não cai sobre outra da lista",
+            &[real(1, "a")],
+            &[real(2, "x"), foil(only(4, "Negate")), foil(real(3, "a"))],
+            &["2 x", "3 a foil", "4 x foil"],
+        ),
+        (
+            "a cópia real usa a edição da real",
+            &[],
+            &[as_proxy(real(1, "a")), only(1, "Negate"), real(1, "b")],
+            &["1 a proxy", "2 b"],
+        ),
+        (
+            "a proxy pronta fica antes da que só tem nome",
+            &[as_proxy(only(3, "Negar")), as_proxy(shown)],
+            &[only(2, "Negate")],
+            &["2 x proxy"],
+        ),
+        (
+            "entre duas cartas, a que tem o nome",
+            &[
+                card(printing("Fire", "a")),
+                card(printing("Zelo // Fire", "b")),
+            ],
+            &[only(2, "Zelo"), only(1, "Fire")],
+            &["1 a", "2 b"],
+        ),
+    ];
+    check_imports(&mut store, &cases);
+}
+
+/// O aviso conta as mesmas linhas, qualquer que seja a gravada.
+fn limit_does_not_depend_on_the_line(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "modern");
+    let shown = NewDeckCard {
+        name: "Negar".to_owned(),
+        ..times(2, card(printing("Negate", "a")))
+    };
+    let english = card(printing("Negate", "b"));
+    for card in [shown, times(2, pending("Negar")), english] {
+        store.add_card(&deck, &card).unwrap();
+    }
+    for line in cards(&store, &deck) {
+        let quantity = line.quantity + 1;
+        let written = store.set_card_quantity(&line.id, quantity).unwrap();
+        assert_eq!(written.over_limit[0].copies, 6, "{}", line.name);
+        store.set_card_quantity(&line.id, line.quantity).unwrap();
+    }
+}
+
+/// O Scryfall trocou o `oracle_id` de uma impressão: é a mesma carta.
+fn a_new_oracle_id(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "modern");
+    let opt = |oracle: &str| {
+        let printing = Printing {
+            oracle_id: oracle.to_owned(),
+            ..printing("Opt", "a")
+        };
+        times(4, card(printing))
+    };
+    store.add_card(&deck, &opt("velho")).unwrap();
+    let side = in_zone(CardZone::Side, opt("velho"));
+    store.add_card(&deck, &side).unwrap();
+    let (mut store, ()) = raw(store, |conn| {
+        conn.execute_batch(
+            "INSERT INTO collection (id, printing_id, oracle_id, name, name_norm, finish,
+               condition, proxy, quantity, added_at)
+             VALUES ('c', 'Opt-a', 'velho', 'Opt', 'opt', 'nonfoil', 'NM', 0, 1, 0);",
+        )
+        .unwrap();
+    });
+    let written = store.replace_cards(&deck, &[opt("novo")]).unwrap();
+    assert_eq!(
+        lines(&store, &deck),
+        ["4 main Opt Opt-a", "4 side Opt Opt-a"]
+    );
+    // A tela recebe as duas linhas: só os dados da impressão mudaram.
+    assert_eq!(written.changed, cards(&store, &deck));
+    for card in &written.changed {
+        assert_eq!(card.oracle_id.as_deref(), Some("novo"));
+    }
+    let (mut store, oracle) = raw(store, |conn| {
+        let sql = "SELECT oracle_id FROM collection";
+        conn.query_row(sql, [], |row| row.get::<_, String>(0))
+            .unwrap()
+    });
+    assert_eq!(oracle, "novo");
+
+    // O mesmo ao trocar para a edição que a linha já tem.
+    let newer = PrintingChange {
+        card: id_of(&store, &deck, 1),
+        printing: Printing {
+            oracle_text: "Compre um card.".to_owned(),
+            ..opt("novo").printing.unwrap()
+        },
+        name: None,
+        finish: None,
+    };
+    let written = store
+        .set_card_printings(std::slice::from_ref(&newer))
+        .unwrap();
+    assert_eq!(written.changed, cards(&store, &deck));
+    let same = store.set_card_printings(&[newer]).unwrap();
+    assert_eq!(same, CardsWritten::default());
+}
+
+fn joined_lines_point_to_the_other(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    let zones = [CardZone::Main, CardZone::Side, CardZone::Maybe];
+    for (zone, quantity) in zones.into_iter().zip([1, 2, 4]) {
+        let line = in_zone(zone, times(quantity, card(printing("Opt", "a"))));
+        store.add_card(&deck, &line).unwrap();
+    }
+    let ids: Vec<_> = cards(&store, &deck).into_iter().map(|c| c.id).collect();
+    store.move_cards(&ids[..1], CardZone::Side).unwrap();
+    store.move_cards(&ids[1..2], CardZone::Maybe).unwrap();
+    store.remove_cards(&ids[2..]).unwrap();
+    let (_, found) = raw(store, |conn| {
+        ids.iter()
+            .map(|DeckCardId(id)| {
+                let sql = "SELECT quantity, merged_into FROM deck_cards
+                           WHERE id = ?1 AND deleted_at IS NOT NULL";
+                conn.query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .unwrap()
+            })
+            .collect::<Vec<(u32, Option<String>)>>()
+    });
+    // Cada uma com a quantidade que tinha ao sair, e o caminho até a última. A
+    // apagada pelo usuário não aponta para ninguém.
+    let to = |line: usize| Some(ids[line].0.clone());
+    assert_eq!(found, [(1, to(1)), (3, to(2)), (7, None)]);
+}
+
+fn importing_reuses_the_line(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    let opt = |quantity, edition| times(quantity, card(printing("Opt", edition)));
+    store.add_card(&deck, &opt(2, "a")).unwrap();
+    store.add_card(&deck, &as_proxy(opt(1, "a"))).unwrap();
+    let before = cards(&store, &deck);
+    let written = store.replace_cards(&deck, &[opt(4, "b")]).unwrap();
+    assert_eq!(
+        lines(&store, &deck),
+        ["3 main Opt Opt-b", "1 main Opt Opt-a proxy"]
+    );
+    assert_eq!(id_of(&store, &deck, 0), before[0].id);
+    assert_eq!((written.changed.len(), written.removed.len()), (1, 0));
+    // Uma por duas: não se sabe qual é qual.
+    let written = store
+        .replace_cards(&deck, &[opt(2, "c"), opt(2, "d")])
+        .unwrap();
+    assert_eq!(written.removed, [before[0].id.clone()]);
+}
+
+fn bad_printings(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    store.add_card(&deck, &card(printing("Opt", "a"))).unwrap();
+    let before = store.read_deck(&deck).unwrap();
+    let opt = printing("Opt", "a");
+    let no_id = Printing {
+        id: String::new(),
+        ..opt.clone()
+    };
+    let no_oracle = Printing {
+        oracle_id: " ".to_owned(),
+        ..opt
+    };
+    for printing in [no_id, no_oracle] {
+        let new = card(printing.clone());
+        let change = PrintingChange {
+            card: before.cards[0].id.clone(),
+            printing,
+            name: None,
+            finish: None,
+        };
+        for result in [
+            store.add_card(&deck, &new),
+            store.replace_cards(&deck, &[new]),
+            store.set_card_printings(&[change]),
+        ] {
+            assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
+        }
+    }
+    assert_eq!(store.read_deck(&deck).unwrap(), before);
+}
+
+fn schema_refuses_unknown_codes(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    store.add_card(&deck, &card(printing("Opt", "a"))).unwrap();
+    raw(store, |conn| {
+        conn.execute_batch(
+            "INSERT INTO collection (id, name, name_norm, finish, condition, proxy, quantity,
+               added_at) VALUES ('c', 'Opt', 'opt', 'nonfoil', 'NM', 0, 1, 0);",
+        )
+        .unwrap();
+        let both = ["deck_cards", "collection"];
+        let run =
+            |table: &str, change: &str| conn.execute_batch(&format!("UPDATE {table} SET {change}"));
+        for change in [
+            "quantity = 0",
+            "quantity = -1, deleted_at = 1",
+            "quantity = 4294967296",
+            "finish = 'brilhante'",
+            "tags = 'azul'",
+            "tags = 'null'",
+            "tags = '{}'",
+            "base = '{'",
+            "merged_into = id, deleted_at = 1",
+            "merged_into = 'outra', deleted_at = 1",
+        ] {
+            for table in both {
+                assert!(run(table, change).is_err(), "{table}: {change}");
+            }
+        }
+        run("deck_cards", "zone = 'banco'").unwrap_err();
+        run("collection", "condition = 'nova'").unwrap_err();
+        for zone in ["main", "side", "maybe", "commander", "companion"] {
+            assert!(CardZone::from_code(zone).is_some());
+            run("deck_cards", &format!("zone = '{zone}'")).unwrap();
+        }
+        for finish in ["nonfoil", "foil", "etched"] {
+            assert!(CardFinish::from_code(finish).is_some());
+            run("deck_cards", &format!("finish = '{finish}'")).unwrap();
+        }
+        for condition in ["NM", "SP", "MP", "HP", "DMG"] {
+            run("collection", &format!("condition = '{condition}'")).unwrap();
+        }
+        for table in both {
+            run(table, "tags = '[]', base = '{}'").unwrap();
+            run(table, "quantity = 0, deleted_at = 1").unwrap();
+        }
+    });
+}
+
+/// `[]` é "sem etiqueta"; vazio (`NULL`) é a automática, e ganha.
+fn joining_empty_tags(file: &File) {
+    let mut store = file.store();
+    for (main, side, joined) in [
+        ("'[]'", "NULL", None),
+        ("NULL", "'[]'", None),
+        ("'[]'", "'[]'", Some("[]")),
+        ("NULL", "'[\"azul\"]'", Some("[\"azul\"]")),
+        ("'[\"azul\"]'", "'[]'", Some("[\"azul\"]")),
+    ] {
+        let deck = new_deck(&mut store, "casual");
+        let opt = || card(printing("Opt", "a"));
+        store.add_card(&deck, &opt()).unwrap();
+        store
+            .add_card(&deck, &in_zone(CardZone::Side, opt()))
+            .unwrap();
+        store = raw(store, |conn| {
+            conn.execute_batch(&format!(
+                "UPDATE deck_cards SET tags = IIF(zone = 'main', {main}, {side})
+                 WHERE deck_id = '{}'",
+                deck.0
+            ))
+            .unwrap();
+        })
+        .0;
+        let moved = [id_of(&store, &deck, 0)];
+        store.move_cards(&moved, CardZone::Side).unwrap();
+        let (next, tags) = raw(store, |conn| {
+            let sql = "SELECT tags FROM deck_cards WHERE deck_id = ?1 AND deleted_at IS NULL";
+            conn.query_row(sql, [&deck.0], |row| row.get::<_, Option<String>>(0))
+                .unwrap()
+        });
+        store = next;
+        assert_eq!(tags.as_deref(), joined, "{main} com {side}");
+    }
+}
+
+/// O aparelho e o navegador têm de usar o mesmo SQLite. Ao atualizar um, este
+/// teste para no outro.
+fn sqlite_version(_: &File) {
+    assert_eq!(rusqlite::version(), "3.55.0");
+}
+
 fn reopening(file: &File) {
     let mut store = file.store();
     let deck = new_deck(&mut store, "modern");
@@ -775,6 +1212,10 @@ fn reopening(file: &File) {
         supported: 1,
     };
     assert_eq!(Store::new(file.connect()).unwrap_err(), newer);
+}
+
+fn random_writes(_: &File) {
+    random::run();
 }
 
 /// Todo o conteúdo do banco, em texto.
@@ -827,7 +1268,7 @@ const WRITES: [(&str, u32, Step); 9] = [
         let list: Vec<_> = (0..30).map(|n| numbered(n, "a")).collect();
         store.replace_cards(deck, &list).map(drop)
     }),
-    ("importar por cima", 79, |store, deck| {
+    ("importar por cima", 64, |store, deck| {
         let edition = |n| if n < 15 { "a" } else { "b" };
         let side = [0, 1].map(|n| in_zone(CardZone::Side, numbered(n, "a")));
         let list: Vec<_> = (0..30)

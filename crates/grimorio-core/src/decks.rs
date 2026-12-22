@@ -1,5 +1,7 @@
 //! Decks: o que as telas pedem ao banco e o que recebem de volta.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::card_meta::{Color, is_basic_by_type_line, is_basic_land_name};
 use crate::csv::CardFinish;
 use crate::deck_import::CardZone;
@@ -80,36 +82,106 @@ pub struct DeckCard {
     pub added_at: i64,
 }
 
-/// O que diz se duas linhas são a mesma carta, em qualquer impressão.
+/// O que diz se duas linhas são a mesma carta, em qualquer impressão. Quem
+/// compara é [`group_cards`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardKey {
+    printing_id: Option<String>,
     oracle_id: Option<String>,
-    /// Nome exibido e nome em inglês, normalizados.
+    /// Normalizados: o exibido, o inglês e o impresso, inteiros e face a face.
     names: Vec<String>,
 }
 
 impl CardKey {
-    pub fn new(name: &str, oracle_id: Option<&str>, english_name: Option<&str>) -> Self {
-        let names = [Some(name), english_name].into_iter().flatten();
+    /// A linha pode ter os ids sem ter os dados da impressão.
+    pub fn new(
+        name: &str,
+        printing_id: Option<&str>,
+        oracle_id: Option<&str>,
+        printing: Option<&Printing>,
+    ) -> Self {
+        let english = printing.map(|printing| &*printing.name);
+        let printed = printing.and_then(|printing| printing.printed_name.as_deref());
+        let mut names = Vec::new();
+        for name in [Some(name), english, printed].into_iter().flatten() {
+            for name in std::iter::once(name).chain(name.split(" // ")) {
+                let name = normalize_name(name);
+                if !name.is_empty() && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
         Self {
+            printing_id: printing_id.map(str::to_owned),
             oracle_id: oracle_id.map(str::to_owned),
-            names: names.map(normalize_name).collect(),
+            names,
         }
     }
 
-    /// Sem `oracle_id` num dos lados, decide o nome, exibido ou em inglês.
-    pub fn is_same(&self, other: &Self) -> bool {
-        match (&self.oracle_id, &other.oracle_id) {
-            (Some(one), Some(two)) => one == two,
-            (None, _) | (_, None) => self.names.iter().any(|name| other.names.contains(name)),
+    /// Falta a edição, e o nome ainda decide.
+    fn is_pending(&self) -> bool {
+        self.printing_id.is_none() || self.oracle_id.is_none()
+    }
+
+    pub fn shares_name(&self, other: &Self) -> bool {
+        self.names.iter().any(|name| other.names.contains(name))
+    }
+
+    /// A carta também se chama assim?
+    pub fn has_name(&self, name: &str) -> bool {
+        self.names.contains(&normalize_name(name))
+    }
+}
+
+/// Separa as linhas por carta: devolve o número do grupo de cada uma.
+///
+/// São a mesma carta as linhas com a mesma impressão ou com o mesmo `oracle_id`.
+/// O nome só decide quando um dos lados está sem edição. Uma linha que é
+/// a mesma carta que outras duas põe as três no mesmo grupo.
+pub fn group_cards(keys: &[CardKey]) -> Vec<usize> {
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Mark<'a> {
+        Printing(&'a str),
+        Oracle(&'a str),
+        Name(&'a str),
+    }
+    fn root(parents: &[usize], mut at: usize) -> usize {
+        while parents[at] != at {
+            at = parents[at];
+        }
+        at
+    }
+    let loose: BTreeSet<&String> = keys
+        .iter()
+        .filter(|key| key.is_pending())
+        .flat_map(|key| &key.names)
+        .collect();
+    let mut parents: Vec<usize> = (0..keys.len()).collect();
+    let mut owners = BTreeMap::new();
+    for (at, key) in keys.iter().enumerate() {
+        let names = key.names.iter().filter(|name| loose.contains(name));
+        let marks = names
+            .map(|name| Mark::Name(name))
+            .chain(key.printing_id.as_deref().map(Mark::Printing))
+            .chain(key.oracle_id.as_deref().map(Mark::Oracle));
+        for mark in marks {
+            let other = root(&parents, *owners.entry(mark).or_insert(at));
+            let own = root(&parents, at);
+            // A primeira linha do grupo dá o número dele.
+            parents[own.max(other)] = own.min(other);
         }
     }
+    (0..keys.len()).map(|at| root(&parents, at)).collect()
 }
 
 impl DeckCard {
     pub fn key(&self) -> CardKey {
-        let english = self.printing.as_ref().map(|printing| &*printing.name);
-        CardKey::new(&self.name, self.oracle_id.as_deref(), english)
+        CardKey::new(
+            &self.name,
+            self.printing_id.as_deref(),
+            self.oracle_id.as_deref(),
+            self.printing.as_ref(),
+        )
     }
 
     fn copy_limit(&self, format: Option<&str>) -> CopyLimit {
@@ -153,6 +225,8 @@ pub struct NewDeckCard {
     pub name: String,
     pub zone: CardZone,
     pub quantity: u32,
+    /// Acabamento. Na lista importada, a pendente comum (`Nonfoil`) fica com o da
+    /// linha pronta.
     pub finish: CardFinish,
     pub proxy: bool,
     /// `None` grava a carta como pendente.
@@ -184,7 +258,8 @@ pub struct OverLimit {
 /// O que uma gravação mudou, para a tela não reler o resto.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CardsWritten {
-    /// Linhas novas ou alteradas, já como ficaram.
+    /// Linhas novas ou alteradas, já como ficaram. Inclui as que só ganharam dados
+    /// novos da impressão.
     pub changed: Vec<DeckCard>,
     /// Linhas que saíram, inclusive as que se juntaram a outra.
     pub removed: Vec<DeckCardId>,
@@ -215,7 +290,8 @@ pub trait DeckStore {
     fn reorder(&self, decks: Vec<DeckId>) -> Reply<()>;
     fn delete(&self, deck: DeckId) -> Reply<()>;
 
-    /// Soma na linha idêntica, se houver. Nunca mexe em outra linha.
+    /// Soma na linha idêntica, se houver, até o teto de 32 bits. Nunca mexe em
+    /// outra linha.
     fn add_card(&self, deck: DeckId, card: NewDeckCard) -> Reply<CardsWritten>;
     /// Zero remove a linha.
     fn set_quantity(&self, card: DeckCardId, quantity: u32) -> Reply<CardsWritten>;
@@ -237,21 +313,22 @@ pub fn over_limit(
     cards: &[DeckCard],
     wanted: impl Fn(&DeckCard) -> bool,
 ) -> Vec<OverLimit> {
-    let counted: Vec<(&DeckCard, CardKey)> = cards
+    let counted: Vec<&DeckCard> = cards
         .iter()
         .filter(|card| card.zone != CardZone::Maybe)
-        .map(|card| (card, card.key()))
         .collect();
-    let mut seen: Vec<&CardKey> = Vec::new();
+    let keys: Vec<CardKey> = counted.iter().map(|card| card.key()).collect();
+    let groups = group_cards(&keys);
+    let mut seen = BTreeSet::new();
     let mut over = Vec::new();
-    for (card, key) in counted.iter().filter(|(card, _)| wanted(card)) {
-        if seen.iter().any(|other| other.is_same(key)) {
+    for (&card, group) in counted.iter().zip(&groups) {
+        if !wanted(card) || !seen.insert(group) {
             continue;
         }
-        seen.push(key);
         let same = || {
-            let same = counted.iter().filter(|(_, other)| other.is_same(key));
-            same.map(|(other, _)| *other)
+            let same = counted.iter().zip(&groups);
+            same.filter(move |(_, other)| *other == group)
+                .map(|(other, _)| *other)
         };
         // Quem tem os dados da carta sabe o limite; a pendente só tem o nome.
         let known = same().find(|other| other.printing.is_some());
@@ -269,4 +346,42 @@ pub fn over_limit(
         }
     }
     over
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CardKey, group_cards};
+
+    #[test]
+    fn lines_of_one_card() {
+        let key = |name, printing, oracle| CardKey::new(name, printing, oracle, None);
+        let keys = [
+            key("Negar", Some("p1"), Some("a")),
+            key("Opt", Some("p2"), Some("b")),
+            // Liga as duas de cima à de baixo.
+            key("Negate // Negar", None, None),
+            key("Negate", Some("p3"), Some("a")),
+            // A mesma impressão, com o `oracle_id` antigo.
+            key("Outro nome", Some("p2"), Some("velho")),
+            // O mesmo nome, mas as duas são conhecidas e diferentes.
+            key("Opt", Some("p4"), Some("c")),
+            // Sem nome, não é ninguém.
+            key("", None, None),
+            key("//", None, None),
+        ];
+        let groups = group_cards(&keys);
+        assert_eq!(groups[..6], [0, 1, 0, 0, 1, 5]);
+        // A ordem das linhas não muda quem está com quem.
+        for turn in 1..keys.len() {
+            let mut turned = keys.to_vec();
+            turned.rotate_left(turn);
+            let mut other = group_cards(&turned);
+            other.rotate_right(turn);
+            for (a, b) in groups.iter().zip(&other) {
+                for (c, d) in groups.iter().zip(&other) {
+                    assert_eq!(a == c, b == d);
+                }
+            }
+        }
+    }
 }

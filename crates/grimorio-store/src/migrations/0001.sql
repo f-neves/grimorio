@@ -5,6 +5,9 @@
 --   rev         última versão vinda do servidor; vazia se a linha nunca subiu
 --   base        valores daquela versão, em JSON; vazia se a linha nunca subiu
 --   deleted_at  quando foi apagada, em milissegundos; vazia na linha viva
+--   merged_into linha a que esta se juntou, conservando a própria quantidade.
+--               Aponta para quem estava viva na hora. Se essa também se juntar
+--               a outra depois, segue-se o caminho: nada é reapontado
 --
 -- Nome e chave "normalizados" passam pelo `normalize_name` do `grimorio-core`.
 
@@ -17,26 +20,31 @@ CREATE TABLE decks (
   sort_order INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
   rev        INTEGER,
-  base       TEXT,
+  base       TEXT CHECK (base IS NULL OR json_valid(base)),
   deleted_at INTEGER
 ) STRICT;
 
 CREATE TABLE deck_cards (
   id          TEXT PRIMARY KEY NOT NULL,
   deck_id     TEXT NOT NULL REFERENCES decks (id),
-  zone        TEXT NOT NULL,
+  zone        TEXT NOT NULL
+    CHECK (zone IN ('main', 'side', 'maybe', 'commander', 'companion')),
   printing_id TEXT,                      -- vazia na carta pendente
   oracle_id   TEXT,
   name        TEXT NOT NULL,             -- como o usuário vê
   name_norm   TEXT NOT NULL,
-  finish      TEXT NOT NULL,
+  finish      TEXT NOT NULL CHECK (finish IN ('nonfoil', 'foil', 'etched')),
   proxy       INTEGER NOT NULL CHECK (proxy IN (0, 1)),
-  quantity    INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND 4294967295),
-  tags        TEXT,                      -- lista JSON; vazia vale a automática
+  quantity    INTEGER NOT NULL CHECK (quantity BETWEEN 0 AND 4294967295),
+  tags        TEXT                       -- lista JSON; vazia (NULL) vale a automática
+    CHECK (tags IS NULL OR CASE WHEN json_valid(tags) THEN json_type(tags) = 'array' ELSE 0 END),
   added_at    INTEGER NOT NULL,
   rev         INTEGER,
-  base        TEXT,
-  deleted_at  INTEGER
+  base        TEXT CHECK (base IS NULL OR json_valid(base)),
+  deleted_at  INTEGER,
+  merged_into TEXT REFERENCES deck_cards (id),
+  CHECK (quantity > 0 OR deleted_at IS NOT NULL),
+  CHECK (merged_into IS NULL OR (deleted_at IS NOT NULL AND merged_into <> id))
 ) STRICT;
 
 -- Quando duas linhas são a mesma (ADR 0007). Serve também para achar as cartas
@@ -44,6 +52,9 @@ CREATE TABLE deck_cards (
 CREATE UNIQUE INDEX deck_cards_identity ON deck_cards
   (deck_id, zone, COALESCE(printing_id, 'nome:' || name_norm), finish, proxy)
   WHERE deleted_at IS NULL;
+
+-- Para levar às linhas a mudança de uma impressão.
+CREATE INDEX deck_cards_printing ON deck_cards (printing_id) WHERE deleted_at IS NULL;
 
 CREATE TABLE locations (
   id         TEXT PRIMARY KEY NOT NULL,
@@ -53,7 +64,7 @@ CREATE TABLE locations (
   sort_order INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
   rev        INTEGER,
-  base       TEXT,
+  base       TEXT CHECK (base IS NULL OR json_valid(base)),
   deleted_at INTEGER
 ) STRICT;
 
@@ -66,22 +77,28 @@ CREATE TABLE collection (
   oracle_id   TEXT,
   name        TEXT NOT NULL,
   name_norm   TEXT NOT NULL,
-  finish      TEXT NOT NULL,
-  condition   TEXT NOT NULL,
+  finish      TEXT NOT NULL CHECK (finish IN ('nonfoil', 'foil', 'etched')),
+  condition   TEXT NOT NULL CHECK (condition IN ('NM', 'SP', 'MP', 'HP', 'DMG')),
   proxy       INTEGER NOT NULL CHECK (proxy IN (0, 1)),
-  quantity    INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND 4294967295),
+  quantity    INTEGER NOT NULL CHECK (quantity BETWEEN 0 AND 4294967295),
   for_trade   INTEGER NOT NULL DEFAULT 0 CHECK (for_trade IN (0, 1)),
-  tags        TEXT,
+  tags        TEXT                       -- lista JSON; vazia (NULL) vale a automática
+    CHECK (tags IS NULL OR CASE WHEN json_valid(tags) THEN json_type(tags) = 'array' ELSE 0 END),
   added_at    INTEGER NOT NULL,
   rev         INTEGER,
-  base        TEXT,
-  deleted_at  INTEGER
+  base        TEXT CHECK (base IS NULL OR json_valid(base)),
+  deleted_at  INTEGER,
+  merged_into TEXT REFERENCES collection (id),
+  CHECK (quantity > 0 OR deleted_at IS NOT NULL),
+  CHECK (merged_into IS NULL OR (deleted_at IS NOT NULL AND merged_into <> id))
 ) STRICT;
 
 CREATE UNIQUE INDEX collection_identity ON collection
   (COALESCE(printing_id, 'nome:' || name_norm), finish, condition, proxy,
    COALESCE(location_id, ''))
   WHERE deleted_at IS NULL;
+
+CREATE INDEX collection_printing ON collection (printing_id) WHERE deleted_at IS NULL;
 
 CREATE INDEX collection_location ON collection (location_id) WHERE deleted_at IS NULL;
 
@@ -92,7 +109,7 @@ CREATE TABLE custom_tags (
   color      TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   rev        INTEGER,
-  base       TEXT,
+  base       TEXT CHECK (base IS NULL OR json_valid(base)),
   deleted_at INTEGER
 ) STRICT;
 
