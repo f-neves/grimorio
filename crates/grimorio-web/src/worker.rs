@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use grimorio_calls::{answer, refuse};
 use grimorio_core::storage::{StoreError, StoreStatus, TakeOver};
 use grimorio_store::Store;
 use js_sys::{Array, Function, Promise};
@@ -16,7 +17,7 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{AbortController, BroadcastChannel, DedicatedWorkerGlobalScope, MessageEvent};
 
 use crate::locks::{self, Held};
-use crate::{Notice, PROTOCOL, TAKE_OVER, calls};
+use crate::{Notice, PROTOCOL, TAKE_OVER};
 
 /// A trava, o canal entre as abas, a pasta em OPFS e o VFS têm o mesmo nome.
 const NAME: &str = "grimorio";
@@ -114,9 +115,9 @@ impl Worker {
         };
         let text = call.get(1).as_string().unwrap_or_default();
         let answer = match &mut *self.turn.borrow_mut() {
-            Turn::Mine(_, store) => calls::answer(store, &text),
+            Turn::Mine(_, store) => answer(store, &text),
             // A página ainda não sabia que o banco saiu daqui.
-            _ => calls::refuse(StoreError::InUse),
+            _ => refuse(StoreError::InUse),
         };
         let message = Array::of2(&call.get(0), &answer.into());
         // A página que não recebe a resposta está fechando.

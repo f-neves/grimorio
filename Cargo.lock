@@ -1371,6 +1371,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "grimorio-calls"
+version = "0.1.0"
+dependencies = [
+ "grimorio-core",
+ "grimorio-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "grimorio-core"
 version = "0.1.0"
 dependencies = [
@@ -1405,6 +1416,7 @@ name = "grimorio-web"
 version = "0.1.0"
 dependencies = [
  "futures-channel",
+ "grimorio-calls",
  "grimorio-core",
  "grimorio-store",
  "grimorio-ui",
