@@ -1,5 +1,5 @@
-# Integração contínua: varredura, formatação, clippy, testes, documentação e o
-# núcleo em WebAssembly.
+# Integração contínua: varredura, formatação, clippy, testes, documentação, o
+# núcleo em WebAssembly e o site montado, com teto de tamanho e aberto no Chrome.
 #
 # Escrito para repositório público: roda código de PR de qualquer pessoa, então
 # não usa segredo, não escreve no repositório e não deixa a credencial do git
@@ -52,3 +52,48 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - name: Núcleo em WebAssembly
         run: cargo build --package grimorio-core --target wasm32-unknown-unknown --locked
+
+  clippy-wasm:
+    name: Clippy em WebAssembly
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain do rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Clippy
+        run: cargo clippy --package grimorio-ui --package grimorio-web --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
+
+  site:
+    name: Site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain do rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Trunk, wasm-bindgen e wasm-opt
+        run: tools/ci/install.sh "$RUNNER_TEMP/tools" trunk wasm-bindgen wasm-opt >> "$GITHUB_PATH"
+      # `--offline` impede o trunk de baixar programa sem soma, e vale também
+      # para o cargo: por isso as dependências vêm antes.
+      - name: Dependências
+        run: cargo fetch --locked
+      - name: Montagem
+        run: trunk build --release --locked --offline
+        working-directory: crates/grimorio-web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: crates/grimorio-web/dist/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Teto de tamanho
+        run: cargo --locked xtask size crates/grimorio-web/dist
+      - name: Fumaça no Chrome sem janela
+        run: node tools/ci/smoke.mjs crates/grimorio-web/dist

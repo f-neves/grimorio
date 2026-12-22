@@ -30,4 +30,9 @@ Telas e componentes em Leptos, comuns ao site e ao aplicativo.
 
 ## `grimorio-web`
 
-Entrada do site, montada com `trunk build --release --locked` em `crates/grimorio-web`. O `dist/` usa caminhos absolutos: quem publica serve na raiz e devolve o `index.html` para endereço que não é arquivo.
+Entrada do site, montada com `trunk build --release --locked` em `crates/grimorio-web`, com o trunk 0.22.2, o wasm-bindgen 0.2.130 e o wasm-opt `version_131`, fixados no `Trunk.toml`: outra versão do trunk recusa montar. O `dist/` usa caminhos absolutos: quem publica serve na raiz e devolve o `index.html` para endereço que não é arquivo.
+
+Conferências do site montado, as mesmas do CI:
+
+- `cargo xtask size crates/grimorio-web/dist`: falha se o WebAssembly passar do teto, que fica em `xtask/src/size.rs`.
+- `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, sem erro no console. Tela com rota nova entra na lista.
