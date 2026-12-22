@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A estrela do ícone do aplicativo atual. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <path android:pathData="M512,262 L555,470 L762,512 L555,555 L512,762 L470,555 L262,512 L470,470 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="512"
+                android:startY="262"
+                android:endX="512"
+                android:endY="762"
+                android:startColor="#F3E09F"
+                android:endColor="#C09B3E" />
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#40FFFFFF"
+        android:pathData="M512,437 L530,495 L587,512 L530,530 L512,587 L495,530 L437,512 L495,495 Z" />
+</vector>
