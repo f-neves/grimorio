@@ -12,6 +12,8 @@ Data: 22/12/2026. Estado: aceita, sujeita às provas 1 e 2 (ADR 0005).
 - O modelo do ML Kit (dentro do APK ou baixado pelo Google Play Services) é escolhido na prova 2, com o tamanho do APK medido nos dois casos.
 - A chave de assinatura fica fora do repositório e só é usada em build do `main`, nunca em build de PR.
 
+- **A instalação por cima não trava o projeto** (22/12/2026): os dados antigos são desejáveis, não obrigatórios. Sem a chave verdadeira, o caminho é importar o backup do aplicativo atual.
+
 ## Descartado
 
 - **Leitura de texto no WebView:** mais lenta e sem acesso ao ajuste fino da câmera.

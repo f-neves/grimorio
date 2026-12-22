@@ -13,6 +13,8 @@ Nada da arquitetura abaixo foi verificado neste projeto. Cada prova é um progra
 | 4 · Banco no navegador | SQLite em OPFS chamado do Rust, dados presentes depois de recarregar, 150 mil linhas gravadas em até 15 s e busca por prefixo em até 50 ms no computador; o tamanho do WebAssembly vira a base do primeiro teto | pacote oficial em JavaScript atrás da mesma interface |
 | 5 · Sincronização (fase 2) | os casos do ADR 0006, com dois clientes sem rede e um relógio adiantado, dão o resultado escrito antes | rever o ADR 0006 |
 
+As provas 0 e 1 no aparelho são desejáveis: se não forem feitas, vale a saída delas, o backup importado.
+
 Os limites são pontos de partida: mudar um deles exige o motivo escrito aqui.
 
 As provas 1 e 3 rodam primeiro no emulador. A 1 só termina no aparelho do autor, com backup do banco e a chave de assinatura verdadeira.
