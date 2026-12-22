@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -34,9 +35,9 @@ import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import org.opencv.android.OpenCVLoader
+import org.opencv.android.Utils
 import org.opencv.core.Mat
 import org.opencv.core.Size as CvSize
-import org.opencv.imgcodecs.Imgcodecs
 import org.opencv.imgproc.Imgproc
 import java.io.File
 import java.util.concurrent.Executors
@@ -107,8 +108,11 @@ class CardScannerPlugin(private val activity: Activity) : Plugin(activity) {
             CardReader(stripWidth).use { reader ->
                 reader.warmUp(60_000)
                 File(activity.getExternalFilesDir(null), "bench").listFiles().orEmpty().sorted().forEach { file ->
-                    val photo = Imgcodecs.imread(file.absolutePath, Imgcodecs.IMREAD_GRAYSCALE)
-                    if (!photo.empty()) {
+                    val photo = Mat()
+                    BitmapFactory.decodeFile(file.absolutePath)?.let { bitmap ->
+                        Utils.bitmapToMat(bitmap, photo)
+                        bitmap.recycle()
+                        Imgproc.cvtColor(photo, photo, Imgproc.COLOR_RGBA2GRAY)
                         val scale = FRAME.width.toDouble() / max(photo.cols(), photo.rows())
                         val frame = Mat()
                         Imgproc.resize(photo, frame, CvSize(), scale, scale, Imgproc.INTER_AREA)

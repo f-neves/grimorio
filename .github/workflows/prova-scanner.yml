@@ -20,6 +20,24 @@ defaults:
     working-directory: provas/scanner/src-tauri
 
 jobs:
+  clippy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustup target add aarch64-linux-android && rustup component add clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: provas/scanner/src-tauri
+      - name: clippy no alvo do celular
+        run: |
+          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang" AR_aarch64_linux_android="$bin/llvm-ar"
+          cargo clippy --locked --target aarch64-linux-android -p tauri-plugin-card-scanner -- -D warnings
+          cargo clippy --locked --target aarch64-linux-android -- -D warnings
+
   apk:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -38,6 +56,26 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-scanner-${{ hashFiles('provas/scanner/plugin/android/build.gradle.kts') }}
           restore-keys: gradle-scanner-
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/opencv-min
+          key: opencv-min-${{ hashFiles('provas/scanner/opencv/montar.sh') }}
+      - name: OpenCV só com os módulos usados
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          bash ../opencv/montar.sh 4.14.0 "$HOME/opencv-min"
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/opencv-min.gradle <<'FIM'
+          allprojects {
+            repositories {
+              maven {
+                url = uri("${System.getenv('HOME')}/opencv-min")
+                content { includeVersion("org.opencv", "opencv", "4.14.0-min") }
+              }
+            }
+          }
+          FIM
+          echo OPENCV=4.14.0-min >> "$GITHUB_ENV"
       - run: npm install --global @tauri-apps/cli@2.13.1
       - name: Projeto Android
         run: |

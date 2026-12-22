@@ -8,6 +8,9 @@ plugins {
 // MLKIT=play baixa o modelo pelo Google Play Services; o padrão leva o modelo no APK.
 val mlkit = providers.environmentVariable("MLKIT").getOrElse("bundled")
 
+// OPENCV=4.14.0-min usa a montagem reduzida de `opencv/montar.sh`; o padrão é a oficial.
+val opencv = providers.environmentVariable("OPENCV").getOrElse("4.14.0")
+
 android {
     namespace = "com.neves.cardscanner"
     compileSdk = 37
@@ -41,6 +44,6 @@ dependencies {
     } else {
         implementation("com.google.mlkit:text-recognition:16.0.1")
     }
-    implementation("org.opencv:opencv:4.14.0")
+    implementation("org.opencv:opencv:$opencv")
     implementation(project(":tauri-android"))
 }
