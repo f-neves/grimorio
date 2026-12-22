@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- O fundo do tema padrão, --color-bg no style.css do grimorio-ui. -->
+    <!-- O fundo do tema padrão: o color-bg do style.css do grimorio-ui. -->
     <color name="background">#0B0B0D</color>
     <color name="icon_background">#15140F</color>
 </resources>
