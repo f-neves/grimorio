@@ -18,7 +18,7 @@ import org.opencv.core.Point
 import java.util.concurrent.TimeUnit
 
 /** Uma leitura: contorno, texto da faixa do nome e o tempo de cada etapa. */
-internal class CardReader : AutoCloseable {
+internal class CardReader(private val stripWidth: Int = STRIP_WIDTH) : AutoCloseable {
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
     /** `gray` já em pé. Só o resultado sai daqui, nunca a imagem. */
@@ -34,7 +34,7 @@ internal class CardReader : AutoCloseable {
 
         out.put("quad", JSArray(quad.flatMap { listOf(it.x, it.y) }))
         out.put("area", CardFinder.polygonArea(quad) / gray.total())
-        val strip = CardFinder.nameStrip(gray, quad)
+        val strip = CardFinder.nameStrip(gray, quad, stripWidth)
         val bitmap = Bitmap.createBitmap(strip.cols(), strip.rows(), Bitmap.Config.ARGB_8888)
         Utils.matToBitmap(strip, bitmap)
         strip.release()
@@ -90,4 +90,9 @@ internal class CardReader : AutoCloseable {
     override fun close() = recognizer.close()
 
     private fun ms(nanos: Long) = nanos / 1e6
+
+    companion object {
+        /** Largura da faixa entregue ao leitor de texto: menor é mais rápido, até a letra ficar pequena. */
+        const val STRIP_WIDTH = 1010
+    }
 }

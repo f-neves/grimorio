@@ -19,7 +19,8 @@ const median = (list) => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 const fixed = (n, digits = 0) => (Number.isFinite(n) ? n.toFixed(digits) : '-');
-const plausible = (name) => (name?.match(/\p{L}/gu)?.length ?? 0) >= 3;
+/** Só as letras, sem acento: o leitor oscila entre "ã" e "à" na mesma carta parada. */
+const letters = (name) => (name ?? '').normalize('NFD').replace(/[^\p{L}]/gu, '').toLowerCase();
 
 /** Quadros por segundo só entre quadros vizinhos em que o texto foi lido: quadro sem carta é mais barato. */
 function rate(frames) {
@@ -122,10 +123,11 @@ function measure(frame) {
   if (!trial || trial.name !== undefined) return;
   const now = performance.now();
   if (now - frame.ageMs < trial.start) return;
-  const name = plausible(frame.name) ? frame.name : null;
-  if (name && trial.first === null) trial.first = now - trial.start;
-  if (name && name === trial.previous) finish(name, now - trial.start);
-  trial.previous = name;
+  const read = letters(frame.name);
+  const valid = read.length >= 3;
+  if (valid && trial.first === null) trial.first = now - trial.start;
+  if (valid && read === trial.previous) finish(frame.name, now - trial.start);
+  trial.previous = read;
 }
 
 function finish(name, ms = null) {
@@ -148,7 +150,7 @@ function record(right) {
   $('trial').textContent = progress();
 }
 
-const progress = () => `${state.trials.length} de ${GOAL} cartas. Ponha a próxima e toque em "Carta parada".`;
+const progress = () => state.trials.length >= GOAL ? 'Pronto, 20 cartas. Toque em "Resultado".' : `${state.trials.length} de ${GOAL} cartas. Ponha a próxima e toque em "Carta parada".`;
 
 function report() {
   const { device, ready, trials, frames } = state;

@@ -25,8 +25,6 @@ internal object CardFinder {
     private const val NAME_Y = -0.005
     private const val NAME_W = 0.80
     private const val NAME_H = 0.13
-    private const val STRIP_W = 1010
-    private const val STRIP_H = 229
 
     /**
      * Cantos na ordem topo-esquerda, topo-direita, base-direita, base-esquerda.
@@ -100,17 +98,17 @@ internal object CardFinder {
     }
 
     /** Endireita só a faixa do nome, já ampliada e com o contraste corrigido. */
-    fun nameStrip(gray: Mat, quad: List<Point>): Mat {
-        // Leva a carta a um plano em que a faixa do nome ocupa STRIP_W x STRIP_H.
-        val w = STRIP_W / NAME_W
-        val h = STRIP_H / NAME_H
+    fun nameStrip(gray: Mat, quad: List<Point>, width: Int): Mat {
+        // Leva a carta a um plano em que a faixa do nome tem `width` pixels de largura.
+        val w = width / NAME_W
+        val h = w / CARD_RATIO
         val x = -NAME_X * w
         val y = -NAME_Y * h
         val src = MatOfPoint2f(*quad.toTypedArray())
         val dst = MatOfPoint2f(Point(x, y), Point(x + w, y), Point(x + w, y + h), Point(x, y + h))
         val transform = Imgproc.getPerspectiveTransform(src, dst)
         val strip = Mat()
-        Imgproc.warpPerspective(gray, strip, transform, Size(STRIP_W.toDouble(), STRIP_H.toDouble()), Imgproc.INTER_CUBIC, Core.BORDER_REPLICATE)
+        Imgproc.warpPerspective(gray, strip, transform, Size(width.toDouble(), h * NAME_H), Imgproc.INTER_CUBIC, Core.BORDER_REPLICATE)
         Imgproc.createCLAHE(1.5, Size(8.0, 2.0)).apply(strip, strip)
         src.release()
         dst.release()

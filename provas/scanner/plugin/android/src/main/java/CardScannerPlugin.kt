@@ -52,6 +52,11 @@ internal class OpenArgs {
     lateinit var channel: Channel
 }
 
+@InvokeArg
+internal class BenchArgs {
+    var stripWidth: Int = CardReader.STRIP_WIDTH
+}
+
 @TauriPlugin(permissions = [Permission(strings = [Manifest.permission.CAMERA], alias = "camera")])
 class CardScannerPlugin(private val activity: Activity) : Plugin(activity) {
     private lateinit var webView: WebView
@@ -99,10 +104,11 @@ class CardScannerPlugin(private val activity: Activity) : Plugin(activity) {
      */
     @Command
     fun bench(invoke: Invoke) {
+        val stripWidth = invoke.parseArgs(BenchArgs::class.java).stripWidth
         if (!OpenCVLoader.initLocal()) return invoke.reject("o OpenCV não carregou")
         thread {
             val results = JSArray()
-            CardReader().use { reader ->
+            CardReader(stripWidth).use { reader ->
                 reader.warmUp(60_000)
                 File(activity.getExternalFilesDir(null), "bench").listFiles().orEmpty().sorted().forEach { file ->
                     val photo = Imgcodecs.imread(file.absolutePath, Imgcodecs.IMREAD_GRAYSCALE)
@@ -210,8 +216,9 @@ class CardScannerPlugin(private val activity: Activity) : Plugin(activity) {
         }
 
         override fun onDisplayChanged(displayId: Int) {
-            // A atividade não é recriada ao girar: a análise precisa saber a nova posição.
-            preview.display?.let { analysis?.targetRotation = it.rotation }
+            // A atividade não é recriada ao girar: a análise precisa saber a nova posição. O
+            // Display da própria View ainda traz a posição anterior neste momento.
+            displays.getDisplay(displayId)?.let { analysis?.targetRotation = it.rotation }
         }
 
         override fun onDisplayAdded(displayId: Int) = Unit
