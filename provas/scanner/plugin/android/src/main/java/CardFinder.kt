@@ -2,6 +2,7 @@ package com.neves.cardscanner
 
 import org.opencv.core.Core
 import org.opencv.core.Mat
+import org.opencv.core.MatOfInt
 import org.opencv.core.MatOfPoint
 import org.opencv.core.MatOfPoint2f
 import org.opencv.core.Point
@@ -16,67 +17,86 @@ import kotlin.math.min
 internal object CardFinder {
     private const val CARD_RATIO = 63.0 / 88.0
     private const val SEARCH_SIDE = 640.0
+    private const val MIN_AREA = 0.06
+    private const val MAX_RATIO_ERROR = 0.09
 
     // Faixa do nome em fração da carta, com folga para um contorno impreciso.
     private const val NAME_X = 0.03
-    private const val NAME_Y = 0.02
-    private const val NAME_W = 0.76
-    private const val NAME_H = 0.095
-    private const val STRIP_W = 960
-    private const val STRIP_H = 168
+    private const val NAME_Y = -0.005
+    private const val NAME_W = 0.80
+    private const val NAME_H = 0.13
+    private const val STRIP_W = 1010
+    private const val STRIP_H = 229
 
-    /** Cantos na ordem topo-esquerda, topo-direita, base-direita, base-esquerda. */
+    /**
+     * Cantos na ordem topo-esquerda, topo-direita, base-direita, base-esquerda.
+     *
+     * Três versões em preto e branco dão candidatos, porque nenhuma serve sozinha: a
+     * borda preta some numa mesa escura. Vale o contorno grande com cara de carta. Pode
+     * ser a borda de fora ou o miolo; a faixa do nome tem folga para os dois casos.
+     */
     fun findCard(gray: Mat): List<Point>? {
         val scale = min(1.0, SEARCH_SIDE / max(gray.cols(), gray.rows()))
         val small = Mat()
         Imgproc.resize(gray, small, Size(), scale, scale, Imgproc.INTER_AREA)
         Imgproc.GaussianBlur(small, small, Size(5.0, 5.0), 0.0)
-        val quad = largestCard(small, edges = true) ?: largestCard(small, edges = false)
+        val best = binaries(small).mapNotNull { bin -> bestCandidate(bin).also { bin.release() } }.maxByOrNull { it.score }
         small.release()
-        return quad?.map { Point(it.x / scale, it.y / scale) }
+        return best?.quad?.map { Point(it.x / scale, it.y / scale) }
     }
 
-    /**
-     * Procura pelas bordas (Canny) e, só se não achar, pelo limiar adaptativo: a
-     * borda preta some numa mesa escura, mas o miolo claro da carta aparece.
-     */
-    private fun largestCard(small: Mat, edges: Boolean): List<Point>? {
-        val bin = Mat()
-        if (edges) {
-            Imgproc.Canny(small, bin, 40.0, 120.0)
-            Imgproc.dilate(bin, bin, rect(3.0))
-        } else {
-            Imgproc.adaptiveThreshold(small, bin, 255.0, Imgproc.ADAPTIVE_THRESH_MEAN_C, Imgproc.THRESH_BINARY, 37, -5.0)
-            Imgproc.morphologyEx(bin, bin, Imgproc.MORPH_CLOSE, rect(7.0))
-        }
+    private class Candidate(val quad: List<Point>, val score: Double)
+
+    private fun binaries(small: Mat): Sequence<Mat> = sequence {
+        yield(Mat().also {
+            Imgproc.Canny(small, it, 40.0, 120.0)
+            Imgproc.dilate(it, it, square(3.0))
+        })
+        yield(Mat().also { Imgproc.threshold(small, it, 0.0, 255.0, Imgproc.THRESH_OTSU) })
+        yield(Mat().also {
+            Imgproc.adaptiveThreshold(small, it, 255.0, Imgproc.ADAPTIVE_THRESH_MEAN_C, Imgproc.THRESH_BINARY, 37, -5.0)
+            Imgproc.morphologyEx(it, it, Imgproc.MORPH_CLOSE, square(7.0))
+        })
+    }
+
+    private fun bestCandidate(bin: Mat): Candidate? {
         val contours = ArrayList<MatOfPoint>()
         val hierarchy = Mat()
-        Imgproc.findContours(bin, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-        val minArea = small.total() * 0.06
-        var best: List<Point>? = null
-        var bestArea = minArea
-        for (contour in contours) {
-            val curve = MatOfPoint2f(*contour.toArray())
-            val box = Imgproc.minAreaRect(curve)
-            if (box.size.area() > bestArea) {
-                val approx = MatOfPoint2f()
-                Imgproc.approxPolyDP(curve, approx, 0.02 * Imgproc.arcLength(curve, true), true)
-                val corners = if (approx.total() == 4L) approx.toArray() else Array(4) { Point() }.also(box::points)
-                approx.release()
-                val quad = upright(corners.toList())
-                val area = polygonArea(quad)
-                val ratio = dist(quad[0], quad[1]) / max(1.0, dist(quad[0], quad[3]))
-                if (area > bestArea && abs(ratio - CARD_RATIO) <= 0.12) {
-                    best = quad
-                    bestArea = area
-                }
-            }
-            curve.release()
-            contour.release()
-        }
+        // Lista inteira: a carta pode estar dentro do contorno da mesa.
+        Imgproc.findContours(bin, contours, hierarchy, Imgproc.RETR_LIST, Imgproc.CHAIN_APPROX_SIMPLE)
         hierarchy.release()
-        bin.release()
+        val best = contours.mapNotNull { score(it, bin.cols(), bin.rows()) }.maxByOrNull { it.score }
+        contours.forEach(Mat::release)
         return best
+    }
+
+    private fun score(contour: MatOfPoint, cols: Int, rows: Int): Candidate? {
+        val minArea = MIN_AREA * cols * rows
+        val box = Imgproc.boundingRect(contour)
+        val cut = box.x <= 1 || box.y <= 1 || box.x + box.width >= cols - 1 || box.y + box.height >= rows - 1
+        if (cut || box.area() < minArea) return null
+
+        val points = contour.toArray()
+        val indexes = MatOfInt()
+        Imgproc.convexHull(contour, indexes)
+        val hull = MatOfPoint2f(*indexes.toArray().map { points[it] }.toTypedArray())
+        val approx = MatOfPoint2f()
+        Imgproc.approxPolyDP(hull, approx, 0.02 * Imgproc.arcLength(hull, true), true)
+        val corners = if (approx.total() == 4L) approx.toArray() else Array(4) { Point() }.also { Imgproc.minAreaRect(hull).points(it) }
+        val hullArea = Imgproc.contourArea(hull)
+        indexes.release()
+        hull.release()
+        approx.release()
+
+        val quad = upright(corners.toList())
+        val area = polygonArea(quad)
+        if (area < minArea) return null
+        val ratioError = abs(dist(quad[0], quad[1]) / dist(quad[0], quad[3]) - CARD_RATIO)
+        val fill = hullArea / area
+        if (ratioError > MAX_RATIO_ERROR || fill !in 0.88..1.1) return null
+        // A área manda; proporção e preenchimento desempatam contornos parecidos.
+        val fillError = max(0.0, 1.04 - fill)
+        return Candidate(quad, area * (1 - 0.4 * ratioError / MAX_RATIO_ERROR) * (1 - 2 * fillError))
     }
 
     /** Endireita só a faixa do nome, já ampliada e com o contraste corrigido. */
@@ -98,7 +118,7 @@ internal object CardFinder {
         return strip
     }
 
-    private fun rect(side: Double) = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(side, side))
+    private fun square(side: Double) = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(side, side))
 
     private fun dist(a: Point, b: Point) = hypot(a.x - b.x, a.y - b.y)
 
