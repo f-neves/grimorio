@@ -16,7 +16,7 @@ Hoje há três respostas: no deck, nome exibido e zona; na coleção, nome em in
 
 - **Impressão** é o id do Scryfall, que já separa set, número e idioma. **Carta** é o `oracle_id`; nas impressões reversíveis (`reversible_card`), que só o trazem nas faces, o da primeira face.
 - Carta ainda sem edição definida é identificada pelo nome normalizado, até ganhar uma impressão.
-- O nome nunca junta duas cartas com `oracle_id` diferentes. A carta sem edição pertence a uma só, pelo nome inteiro (exibido, inglês ou impresso) ou, sem ele, pelo nome de uma face. Se servir a mais de uma, fica à parte.
+- O nome nunca junta duas cartas com `oracle_id` diferentes. A carta sem edição pertence a uma só, pelo nome inteiro (exibido, inglês ou impresso) ou, sem ele, pelo nome de uma face. Se servir a mais de uma, fica à parte. Contam todas as cartas que o aparelho conhece, não só as do deck: uma pendente a mais é aceitável, perder cópia não.
 - Lista sem edição não troca as edições nem os acabamentos que o deck já tem: só o que faltar escolhe edição.
 - Adicionar o que já existe soma na mesma linha. Diferença em qualquer campo da tabela cria outra linha.
 - Proxy nunca altera cópia real, nem o contrário. Não há mais opção de "proxy repetido".
