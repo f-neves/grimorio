@@ -66,8 +66,17 @@ jobs:
       # O `beforeBuildCommand` chama o trunk com `--offline`, como no ci.yml.
       - name: Dependências
         run: cargo fetch --locked
+      # O Maven Central às vezes recusa as máquinas do CI por excesso de pedidos.
+      # Só essa falha tenta de novo; o que já baixou e compilou fica.
       - name: Montagem
-        run: cargo tauri android build --ci --apk --split-per-abi --target ${{ matrix.target }} -- --locked
+        shell: bash # liga o pipefail
+        run: |
+          for wait in 30 90 0; do
+            cargo tauri android build --ci --apk --split-per-abi --target ${{ matrix.target }} -- --locked 2>&1 | tee "$RUNNER_TEMP/build.log" && exit 0
+            grep -q 'Received status code 429' "$RUNNER_TEMP/build.log" || exit 1
+            sleep $wait
+          done
+          exit 1
         working-directory: crates/grimorio-app
       - name: Assinatura com chave da rodada
         run: |
