@@ -8,16 +8,18 @@ Um repositório e um workspace. Os crates entram quando houver código para eles
 
 | Crate | Papel | Pode depender de |
 |---|---|---|
-| `grimorio-core` | regras sem IO | nenhum outro crate do workspace |
+| `grimorio-core` | regras sem IO, tipos e as interfaces (traits) de banco, busca e sincronização | nenhum outro crate do workspace |
 | `grimorio-store` | SQLite: esquema, migrações e consultas | `core` |
 | `grimorio-scryfall` | busca, limite de pedidos e cache | `core` |
-| `grimorio-sync` | conta e sincronização com o Supabase | `core`, `store` |
-| `grimorio-ui` | telas e componentes em Leptos | `core` e as interfaces dos demais |
+| `grimorio-supabase` | cliente HTTP do Supabase: sessão, consulta e gravação | nenhum outro crate do workspace |
+| `grimorio-sync` | conta e protocolo de sincronização | `core`, `supabase` |
+| `grimorio-ui` | telas e componentes em Leptos | só `core` |
 | `grimorio-web` | entrada do site e worker do banco | todos |
 | `grimorio-app` | casca Tauri e plugin Android | todos |
 | `xtask` | automação, sem dependências externas | nenhum |
 
+- A `ui` só conhece as interfaces do `core`, todas assíncronas. Quem entrega as implementações é o `web` e o `app`. Assim o SQLite e o cliente HTTP não entram no pacote das telas.
 - `unsafe_code = "forbid"` e os lints do workspace desde o primeiro commit. Se a macro de entrada do Tauri no Android exigir, só o `grimorio-app` baixa para `deny`, com a exceção escrita no ponto de uso.
 - Versões de biblioteca fixadas com `=` em `[workspace.dependencies]`.
-- O WebAssembly tem teto de tamanho no CI e divisão em pacotes por área. `wasm-opt --all-features` não é usado: gera instruções que navegadores em uso não aceitam.
+- O WebAssembly tem divisão em pacotes por área e teto de tamanho no CI: a medida do próprio CI mais 2%, arredondada para cima ao milhar de bytes. Subir o teto é mudança à parte, com o motivo escrito. `wasm-opt --all-features` não é usado: gera instruções que navegadores em uso não aceitam.
 - Código de prova fica em `provas/<nome>/`, fora do workspace, no ramo de quem prova. No `main` entra só o resultado, em `docs/provas/`.

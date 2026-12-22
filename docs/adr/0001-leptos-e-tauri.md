@@ -14,6 +14,6 @@ O site e o aplicativo de hoje são dois projetos em TypeScript, com cerca de 25 
 
 ## Descartado
 
-- **Dioxus:** num projeto anterior, a mesma tela deu 233 KB de WebAssembly com gzip, contra 106 KB do Leptos, e compilação incremental de 67 s contra 5 s.
+- **Dioxus:** numa comparação com a mesma página de prova, com canvas e `opt-level = "z"`, deu 233 KB de WebAssembly com gzip contra 106 KB do Leptos, e compilação incremental de 67 s contra 5 s (ADR 0003 do `f-neves/centelha`, 25/11/2026). O APK daquela comparação só foi compilado, nunca aberto num aparelho: ela não prova o Tauri no Android.
 - **Renderização no servidor ou site estático gerado:** os dados são locais e atrás de conta; não há página pública a indexar.
 - **Manter React Native só no aplicativo:** continuaria a duplicação que motivou a troca.
