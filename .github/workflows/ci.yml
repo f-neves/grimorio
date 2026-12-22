@@ -108,11 +108,6 @@ jobs:
       - name: Executor de testes do wasm-bindgen
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" wasm-bindgen >> "$GITHUB_PATH"
       - name: Bateria do banco no Chrome sem janela
-        env:
-          # Em segundos. O padrão é 20 para a bateria inteira e 5 para o
-          # chromedriver, e as máquinas do CI às vezes passam disso.
-          WASM_BINDGEN_TEST_TIMEOUT: 120
-          WASM_BINDGEN_TEST_DRIVER_TIMEOUT: 30
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --target wasm32-unknown-unknown --locked
       # Só no main, com os tempos no resumo do job. O `--ignored` do executor
       # não roda os ignorados; o `--include-ignored` com o nome do teste, sim.

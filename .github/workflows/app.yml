@@ -15,9 +15,14 @@ on:
   pull_request:
     paths:
       - crates/grimorio-app/**
+      # O index.html do aplicativo aponta para estes.
+      - crates/grimorio-ui/style.css
+      - crates/grimorio-ui/fonts/**
+      - crates/grimorio-ui/icons-LICENSE.txt
       - Cargo.lock
       - Cargo.toml
       - rust-toolchain.toml
+      - .cargo/config.toml
       - tools/ci/install.sh
       - tools/ci/android.sh
       - .github/workflows/app.yml
@@ -28,6 +33,7 @@ on:
       - Cargo.lock
       - Cargo.toml
       - rust-toolchain.toml
+      - .cargo/config.toml
       - tools/ci/install.sh
       - tools/ci/android.sh
       - .github/workflows/app.yml
@@ -37,8 +43,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: app-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: app-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
