@@ -44,7 +44,11 @@ Os 2 s da ida à tela inicial vêm de 4 medidas, de 1,9 a 2,0 s. Foram seis, e a
 
 A taxa de quadros com busca do contorno, o outro número que o ADR 0005 pede, não foi registrada nas rodadas.
 
-As duas cartas que faltam nas rodadas 1 e 3 são as mesmas (fotos 01 e 27), e não foram lidas; nenhum nome saiu errado. O leitor de texto gasta de 85% a 90% do tempo do quadro (213 ms de 242 na rodada 1). O emulador divide a CPU com o resto da máquina: **estes tempos não servem para aprovar nem reprovar o limite**.
+As duas cartas que faltam nas rodadas 1 e 3 são as mesmas (fotos 01 e 27), e não foram lidas; nenhum nome saiu errado nas rodadas 1 e 3.
+
+Na rodada 2, com a faixa cortada no lugar errado, 7 cartas fecharam com texto que não é o nome, cada um lido igual duas vezes: "ampo de batalha neste turno.", "M&C 2024Wanh of the C", "Prome", "ing Witherbloom for her intercollege elective.", "Dhere they acquired their", "uuaps, and so shall" e "obbie Treving". As outras 13 não foram lidas. **Duas leituras iguais não garantem o nome: o produto tem de conferir o que foi lido contra o índice de cartas.**
+
+O leitor de texto gasta de 85% a 90% do tempo do quadro (213 ms de 242 na rodada 1). O emulador divide a CPU com o resto da máquina: **estes tempos não servem para aprovar nem reprovar o limite**.
 
 Critério usado na página: o nome só fecha com duas leituras seguidas iguais, de quadros feitos depois do toque. Carta errada ou não lida entra como falha na mediana da última coluna; a da primeira leitura conta só as certas.
 
@@ -53,7 +57,7 @@ Critério usado na página: o nome só fecha com duas leituras seguidas iguais, 
 | | No APK | Pelo Google Play Services |
 |---|---|---|
 | APK `arm64-v8a` sem assinatura | 48.189.295 bytes | 35.736.882 bytes |
-| Primeira leitura, emulador | 1,5 a 2,6 s; 0,6 s com o modelo já usado; até 6,7 s com a máquina carregada | não leu: após 120 s ainda aguardava o download |
+| Primeira leitura, emulador | 1,5 a 2,6 s; 0,6 s na abertura em que as seis leituras seguintes estouraram 10 s; até 6,7 s com a máquina carregada | não leu: após 120 s ainda aguardava o download |
 
 O emulador tinha rede. A causa da espera não foi apurada; falta medir no aparelho. Até lá, a escolha segura é o modelo no APK, que lê sem internet desde a primeira vez.
 
