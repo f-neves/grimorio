@@ -40,7 +40,7 @@ const TABS = 4;
 // responde a pedido nenhum.
 const TIMEOUT = 20_000;
 // Erro que chega logo depois de a tela aparecer ainda conta.
-const SETTLE = 500;
+const SETTLE = 2_000;
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
