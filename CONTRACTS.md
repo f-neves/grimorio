@@ -77,6 +77,11 @@ Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `
 
 ## `grimorio-web`
 
-Entrada do site, montada com `trunk build --release --locked` em `crates/grimorio-web`. O `dist/` usa caminhos absolutos: quem publica serve na raiz e devolve o `index.html` para endereço que não é arquivo.
+Entrada do site, montada com `trunk build --release --locked` em `crates/grimorio-web`, com o trunk 0.22.2, o wasm-bindgen 0.2.130 e o wasm-opt `version_131`, fixados no `Trunk.toml`: outra versão do trunk recusa montar. O `dist/` usa caminhos absolutos: quem publica serve na raiz, devolve o `index.html` para endereço de tela e responde 404 para arquivo ausente. Endereço de arquivo é o que termina em extensão (`.css`, `.woff2`), então endereço de tela não leva ponto no último trecho.
+
+Conferências do site montado, as mesmas do CI:
+
+- `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
+- `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. Tela com rota nova entra na lista.
 
 Os contratos da coleção, de busca e de sincronização entram com as suas tarefas.

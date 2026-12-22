@@ -1,0 +1,234 @@
+//! O WebAssembly do site montado: teto de tamanho e extensões usadas (ADR 0002).
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+/// Soma dos `.wasm` do `dist/`, em bytes: a medida do CI mais 2%, arredondada
+/// para cima ao milhar.
+///
+/// Quem passar do teto por função nova sobe o teto no mesmo PR, com a medida e o
+/// motivo no texto do PR. Passar sem função nova é defeito a procurar.
+const MAX_BYTES: u64 = 288_000;
+
+/// Extensões que o site pode exigir do navegador: as que o compilador liga
+/// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador
+/// que não a conhece não abre o site.
+const FEATURES: &[&str] = &[
+    "bulk-memory",
+    "bulk-memory-opt",
+    "call-indirect-overlong",
+    "multivalue",
+    "mutable-globals",
+    "nontrapping-fptoint",
+    "reference-types",
+    "sign-ext",
+];
+
+/// Confere os `.wasm` do `dist/` e conta todos os problemas de uma vez.
+pub(crate) fn run(dist: &Path) -> Result<(), String> {
+    let mut files = Vec::new();
+    collect(dist, &mut files).map_err(|e| format!("{}: {e}", dist.display()))?;
+    if files.is_empty() {
+        return Err("nenhum WebAssembly no dist/".to_owned());
+    }
+    let mut size = 0;
+    let mut problems = Vec::new();
+    for path in files {
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        size += bytes.len() as u64;
+        if let Err(problem) = check_features(&bytes) {
+            problems.push(format!("{}: {problem}", path.display()));
+        }
+    }
+    println!("WebAssembly: {size} bytes, teto de {MAX_BYTES}");
+    if let Err(problem) = check_size(size, MAX_BYTES) {
+        problems.push(problem);
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\nerro: "))
+    }
+}
+
+fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            collect(&path, files)?;
+        } else if path.extension() == Some(OsStr::new("wasm")) {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn check_size(size: u64, max: u64) -> Result<(), String> {
+    if size <= max {
+        return Ok(());
+    }
+    Err(format!(
+        "o WebAssembly tem {size} bytes e passou {} do teto de {max}. Se foi função nova, o teto passa a {} em xtask/src/wasm.rs, com a medida e o motivo no PR",
+        size - max,
+        ceiling(size),
+    ))
+}
+
+/// A medida mais 2%, arredondada para cima ao milhar.
+fn ceiling(size: u64) -> u64 {
+    (size * 102).div_ceil(100_000) * 1000
+}
+
+/// Basta ler a lista declarada: o wasm-opt recusa o arquivo que usa instrução de
+/// extensão fora dela.
+fn check_features(wasm: &[u8]) -> Result<(), String> {
+    let declared = declared_features(wasm)
+        .filter(|names| !names.is_empty())
+        .ok_or("não declara as extensões que usa. O perfil `web` não pode ter `strip`")?;
+    let new: Vec<&str> = declared
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !FEATURES.contains(name))
+        .collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "extensão fora da lista aprovada em xtask/src/wasm.rs: {}",
+        new.join(", ")
+    ))
+}
+
+/// Os nomes da seção `target_features`, ou nada se ela falta ou está quebrada.
+fn declared_features(wasm: &[u8]) -> Option<Vec<String>> {
+    let mut rest = wasm.strip_prefix(b"\0asm\x01\0\0\0")?;
+    while let Some((&id, after)) = rest.split_first() {
+        rest = after;
+        let mut section = take_block(&mut rest)?;
+        // Zero é seção com nome; as outras são o programa.
+        if id != 0 || take_block(&mut section)? != b"target_features" {
+            continue;
+        }
+        let mut names = Vec::new();
+        for _ in 0..take_number(&mut section)? {
+            // O sinal antes do nome diz se a extensão é usada (`+`) ou proibida (`-`).
+            let (&sign, after) = section.split_first()?;
+            section = after;
+            let name = take_block(&mut section)?;
+            if sign != b'-' {
+                names.push(String::from_utf8_lossy(name).into_owned());
+            }
+        }
+        return Some(names);
+    }
+    None
+}
+
+/// Um trecho precedido do seu tamanho.
+fn take_block<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let len = take_number(bytes)?;
+    let (block, rest) = bytes.split_at_checked(usize::try_from(len).ok()?)?;
+    *bytes = rest;
+    Some(block)
+}
+
+/// Um `u32` em LEB128: sete bits por byte, do menos para o mais significativo.
+fn take_number(bytes: &mut &[u8]) -> Option<u32> {
+    let mut value = 0;
+    for shift in (0..32).step_by(7) {
+        let (&byte, rest) = bytes.split_first()?;
+        *bytes = rest;
+        value |= u32::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Um módulo com uma seção de programa de 200 bytes, cujo tamanho ocupa dois
+    /// bytes, e a seção de extensões com os nomes dados.
+    fn module(features: &[&str]) -> Vec<u8> {
+        let mut section = vec![15];
+        section.extend(b"target_features");
+        section.push(u8::try_from(features.len()).unwrap());
+        for feature in features {
+            section.push(feature.as_bytes()[0]);
+            section.push(u8::try_from(feature.len() - 1).unwrap());
+            section.extend(&feature.as_bytes()[1..]);
+        }
+        let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+        wasm.extend([10, 0xc8, 0x01]);
+        wasm.extend([0; 200]);
+        wasm.extend([0, u8::try_from(section.len()).unwrap()]);
+        wasm.extend(section);
+        wasm
+    }
+
+    #[test]
+    fn the_ceiling_is_two_percent_rounded_up() {
+        assert_eq!(ceiling(100_000), 102_000);
+        assert_eq!(ceiling(100_001), 103_000);
+        assert_eq!(ceiling(1), 1000);
+    }
+
+    #[test]
+    fn only_above_the_ceiling_fails_and_says_by_how_much() {
+        assert!(check_size(1000, 1000).is_ok());
+        let error = check_size(1001, 1000).unwrap_err();
+        assert!(
+            error.contains("1001 bytes e passou 1 do teto de 1000"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_new_feature_fails_and_is_named() {
+        assert_eq!(
+            check_features(&module(&["+sign-ext", "+multivalue"])),
+            Ok(())
+        );
+        let error = check_features(&module(&["+sign-ext", "+simd128"])).unwrap_err();
+        assert!(error.ends_with(": simd128"), "{error}");
+    }
+
+    #[test]
+    fn a_forbidden_feature_is_not_a_used_one() {
+        assert_eq!(
+            check_features(&module(&["+sign-ext", "-shared-mem"])),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_file_that_does_not_declare_its_features_fails() {
+        let whole = module(&["+sign-ext"]);
+        let without_section = &whole[..8 + 3 + 200];
+        assert!(check_features(without_section).is_err());
+        assert!(check_features(&module(&[])).is_err());
+        assert!(check_features(&module(&["-shared-mem"])).is_err());
+        assert!(check_features(&whole[..whole.len() - 1]).is_err());
+        assert!(check_features(b"<!DOCTYPE html>").is_err());
+    }
+
+    #[test]
+    fn every_webassembly_counts_and_nothing_else() {
+        let id = format!("wasm-{}", std::process::id());
+        let dir = std::env::temp_dir().join(id);
+        std::fs::create_dir_all(dir.join("area")).unwrap();
+        for name in ["a.wasm", "area/b.wasm", "a.js"] {
+            std::fs::write(dir.join(name), []).unwrap();
+        }
+        let mut files = Vec::new();
+        let found = collect(&dir, &mut files);
+        std::fs::remove_dir_all(&dir).unwrap();
+        found.unwrap();
+        files.sort();
+        assert_eq!(files, [dir.join("a.wasm"), dir.join("area/b.wasm")]);
+    }
+}

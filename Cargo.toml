@@ -65,9 +65,10 @@ lto = "thin"
 codegen-units = 1
 
 # Pacote do site: o tamanho pesa mais que a velocidade. Quem usa é o `trunk build --release`.
+# Sem `strip`: ele apaga a seção que diz ao wasm-bindgen e ao wasm-opt quais
+# extensões o arquivo usa. Os dois já tiram os nomes e a depuração.
 [profile.web]
 inherits = "release"
 opt-level = "z"
 lto = "fat"
 panic = "abort"
-strip = true

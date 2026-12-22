@@ -1,5 +1,6 @@
 # Integração contínua: varredura, formatação, clippy, testes, documentação, o
-# núcleo em WebAssembly e a bateria do banco no Chrome.
+# núcleo em WebAssembly, a bateria do banco no Chrome e o site montado, com teto de
+# tamanho e aberto no Chrome.
 #
 # Escrito para repositório público: roda código de PR de qualquer pessoa, então
 # não usa segredo, não escreve no repositório e não deixa a credencial do git
@@ -53,15 +54,24 @@ jobs:
       - name: Núcleo em WebAssembly
         run: cargo build --package grimorio-core --target wasm32-unknown-unknown --locked
 
+  clippy-wasm:
+    name: Clippy em WebAssembly
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain do rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Clippy
+        run: cargo clippy --package grimorio-store --package grimorio-ui --package grimorio-web --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
+
   browser:
     name: Banco no Chrome
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      # O executor dos testes tem de ser da mesma versão do wasm-bindgen que
-      # está no Cargo.lock. Soma conferida na página de release em 22/12/2026.
-      WASM_BINDGEN: 0.2.130
-      WASM_BINDGEN_SHA256: 9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,13 +80,39 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Executor de testes do wasm-bindgen
-        run: |
-          name="wasm-bindgen-$WASM_BINDGEN-x86_64-unknown-linux-musl"
-          curl -sSfL -o "$RUNNER_TEMP/wb.tar.gz" "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WASM_BINDGEN/$name.tar.gz"
-          echo "$WASM_BINDGEN_SHA256  $RUNNER_TEMP/wb.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/wb.tar.gz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
-      - name: Clippy em WebAssembly
-        run: cargo clippy --package grimorio-store --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
+        run: tools/ci/install.sh "$RUNNER_TEMP/tools" wasm-bindgen >> "$GITHUB_PATH"
       - name: Bateria do banco no Chrome sem janela
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --target wasm32-unknown-unknown --locked
+
+  site:
+    name: Site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain do rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Trunk, wasm-bindgen e wasm-opt
+        run: tools/ci/install.sh "$RUNNER_TEMP/tools" trunk wasm-bindgen wasm-opt >> "$GITHUB_PATH"
+      # `--offline` impede o trunk de baixar programa sem soma, e vale também
+      # para o cargo: por isso as dependências vêm antes.
+      - name: Dependências
+        run: cargo fetch --locked
+      - name: Montagem
+        run: trunk build --release --locked --offline
+        working-directory: crates/grimorio-web
+      - name: Tamanho e extensões do WebAssembly
+        run: cargo --locked xtask wasm crates/grimorio-web/dist
+      - name: Fumaça no Chrome sem janela
+        run: node tools/ci/smoke.mjs crates/grimorio-web/dist
+      # Por último: só guarda o site que passou nas conferências deste job. Quem
+      # publicar confere que o CI inteiro ficou verde.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: crates/grimorio-web/dist/
+          if-no-files-found: error
+          retention-days: 7
