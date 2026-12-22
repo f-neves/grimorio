@@ -15,6 +15,8 @@ Nada da arquitetura abaixo foi verificado neste projeto. Cada prova é um progra
 
 As provas 0 e 1 no aparelho são desejáveis: se não forem feitas, vale a saída delas, o backup importado.
 
+Prova 2, definido em 22/12/2026, antes de qualquer medida em aparelho: quadro analisado é o que passou pela busca do contorno da carta. O nome pode ser lido só em parte deles, porque o que o usuário sente é a mediana de 1,5 s, que não muda. O resultado diz os dois números.
+
 Os limites são pontos de partida: mudar um deles exige o motivo escrito aqui.
 
 As provas 1 e 3 rodam primeiro no emulador. A 1 só termina no aparelho do autor, com backup do banco e a chave de assinatura verdadeira.

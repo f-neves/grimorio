@@ -48,7 +48,7 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 - A mesma carta, na lista e no limite de cópias, é a de mesma impressão ou mesmo `oracle_id`. A linha sem edição procura a carta pelo nome: primeiro o inteiro (exibido, inglês ou impresso), depois uma das faces. Se o nome serve a duas cartas, ela fica à parte, como pendente, só com as de mesmo nome. O nome nunca junta duas cartas conhecidas.
 - Impressão sem `id` ou sem `oracle_id` é recusada com `StoreError::Invalid`.
 - `changed` traz também as linhas do deck que só ganharam dados novos da impressão. As outras telas abertas releem.
-- `replace_cards` troca a quantidade das cartas que a lista cita, zona por zona. As outras ficam. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada.
+- `replace_cards` troca a quantidade das cartas que a lista cita, zona por zona. As outras ficam. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada. Exceção conhecida, a corrigir antes de a importação chegar à tela: se a lista chama a mesma carta por nomes impressos de idiomas diferentes e essas edições saem do deck, a segunda importação pode criar uma pendente ou, se outra carta também tem o nome perdido, reduzir a quantidade dela.
 - Na lista importada, proxy não vira cópia real. A quantidade da lista é o total da carta na zona: ficam primeiro as cópias reais que já existem, depois as proxies que já existem, na edição delas, e só o que ainda faltar entra como cópia real. Com 1 proxy no deck, a lista com 4 deixa 1 proxy e 3 reais. Se a lista marcar proxy numa carta, vale o que ela diz para aquela carta e zona.
 - A carta gravada traz os dados da impressão, e o banco os guarda. `DeckCard::printing` só fica vazio na carta pendente ou quando a linha chegou por sincronização antes dos dados.
 
@@ -61,5 +61,17 @@ O esquema está em `crates/grimorio-store/src/migrations/`, um arquivo por vers�
 Linha que se juntou a outra, também a que sai porque a lista trocou a edição da carta, sai com `merged_into` apontando para a que ficou, e com a quantidade que tinha. O apontamento não muda depois: se a que ficou também se juntar a uma terceira, segue-se o caminho. A que o usuário apagou, ou que a lista só reduziu a zero, não aponta para ninguém.
 
 Bateria nos dois lados: `cargo test -p grimorio-store`, e o mesmo com `--target wasm32-unknown-unknown`, que abre o Chrome sem janela e grava em OPFS. O segundo precisa do `wasm-bindgen-test-runner` 0.2.130 no `PATH`, do `chromedriver` da versão do Chrome em `CHROMEDRIVER` e de um `clang` com alvo WebAssembly.
+
+## `grimorio-ui`
+
+Telas e componentes em Leptos, comuns ao site e ao aplicativo.
+
+| Item | O que oferece |
+|---|---|
+| `App` | o aplicativo inteiro: roteador e telas. O endereço que não existe mostra a tela de não encontrado |
+
+## `grimorio-web`
+
+Entrada do site, montada com `trunk build --release --locked` em `crates/grimorio-web`. O `dist/` usa caminhos absolutos: quem publica serve na raiz e devolve o `index.html` para endereço que não é arquivo.
 
 Os contratos da coleção, de busca e de sincronização entram com as suas tarefas.

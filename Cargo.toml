@@ -12,11 +12,16 @@ publish = false
 
 [workspace.dependencies]
 grimorio-core = { path = "crates/grimorio-core" }
+grimorio-ui = { path = "crates/grimorio-ui" }
+leptos = { version = "=0.8.23", features = ["csr"] }
+leptos_router = "=0.8.17"
 rusqlite = { version = "=0.44.0", default-features = false, features = ["cache"] }
 serde_json = "=1.0.157"
 sqlite-wasm-rs = { version = "=0.7.1", default-features = false, features = ["wasm-bindgen"] }
 sqlite-wasm-vfs = { version = "=0.3.1", features = ["sahpool"] }
 unicode-normalization = "=0.1.26"
+# Tem de ser a mesma versão do `wasm_bindgen` em crates/grimorio-web/Trunk.toml.
+wasm-bindgen = "=0.2.130"
 wasm-bindgen-test = "=0.3.80"
 
 # Aviso também barra: o CI roda o clippy com `-D warnings`. Quando a regra não
@@ -58,3 +63,11 @@ debug = "line-tables-only"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Pacote do site: o tamanho pesa mais que a velocidade. Quem usa é o `trunk build --release`.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+panic = "abort"
+strip = true
