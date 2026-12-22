@@ -39,6 +39,10 @@ O limite do ADR 0005 é 40 MB para `arm64-v8a`. A tela da prova é uma página H
 
 `am start -W`, `TotalTime`: 1.780 ms na primeira abertura depois de instalar; depois 714, 757, 701, 621 e 836 ms (mediana 714). Mede até a primeira janela, não até a lista aparecer. O limite de 2 s vale no aparelho.
 
+### `unsafe_code = "forbid"`
+
+Não impede a macro de entrada do Tauri: o APK acima foi montado de novo com a regra no `Cargo.toml` da prova, com os mesmos tamanhos. Controle: uma função `#[unsafe(no_mangle)]` escrita à mão no mesmo arquivo é recusada pelo compilador. A exceção prevista no ADR 0002 para o `grimorio-app` não é necessária por causa da macro.
+
 ## Observações para a migração
 
 - O índice de cartas do aplicativo atual está no mesmo arquivo do banco: num aparelho recém-instalado, com dois decks, são 137 MB entre `.db` e `-wal`. A cópia exige esse espaço livre.
