@@ -97,7 +97,8 @@ pub struct ParsedList {
 pub fn parse_deck_list(text: &str) -> ParsedList {
     let mut list = ParsedList::default();
     let mut zone = CardZone::Main;
-    // Se a zona atual já recebeu carta desde o título dela.
+    // Se a zona atual já recebeu carta desde o título dela, ou se o título diz
+    // que ela não tem nenhuma.
     let mut filled = false;
     // Dentro do bloco "About" do Arena, tudo é pulado até o próximo título.
     let mut skipping = false;
@@ -121,7 +122,7 @@ pub fn parse_deck_list(text: &str) -> ParsedList {
                 continue;
             }
             Some(Header::Zone(next)) => {
-                (zone, filled) = (next, false);
+                (zone, filled) = (next, says_empty(line));
                 skipping = false;
                 continue;
             }
@@ -206,6 +207,14 @@ fn title_key(line: &str) -> String {
     let title = trim(title.strip_suffix([':', '：']).unwrap_or(title));
     let title = strip_count_in_parens(title).unwrap_or(title);
     normalize_name(strip_count(title).unwrap_or(title))
+}
+
+/// Título com contagem zero: "Commander (0)".
+fn says_empty(title: &str) -> bool {
+    let title = trim(title.strip_suffix([':', '：']).unwrap_or(title));
+    let title = title.strip_suffix(')').unwrap_or(title);
+    let count = title.trim_end_matches('0');
+    count.len() < title.len() && !count.ends_with(|c: char| c.is_ascii_digit())
 }
 
 /// Título de grupo por tipo: "Criaturas (10)".
