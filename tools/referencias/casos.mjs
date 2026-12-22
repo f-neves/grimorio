@@ -1,8 +1,22 @@
 // Entradas das referências. Nomes e listas são inventados ou só nomes de carta.
-// `edicoes` marca a mudança pedida: edição e número que a lista traz e o
-// TypeScript joga fora, uma por carta lida, ou null.
+//
+// `saida` é sempre a do TypeScript. O que o Rust faz diferente de propósito vem
+// marcado, com o resultado escrito à mão:
+// - `mudanca` diz o que mudou, e `esperado` é a saída nova;
+// - `edicoes` traz edição e número de cada carta da lista, que o TypeScript joga
+//   fora, ou null;
+// - `avisos` é o que a tela deve mostrar, que o TypeScript não tem.
 
 const one = (entradas) => entradas.map((entrada) => ({ entrada }));
+/** Marca, entre as entradas de texto, as que mudaram de propósito. */
+const changed = (inputs, mudanca, esperados) => {
+  const marked = inputs.map((c) =>
+    typeof c.entrada === 'string' && c.entrada in esperados ? { ...c, mudanca, esperado: esperados[c.entrada] } : c,
+  );
+  const found = marked.filter((c) => c.mudanca).length;
+  if (found !== Object.keys(esperados).length) throw new Error(`mudança sem entrada: ${mudanca}`);
+  return marked;
+};
 const call = (fn) => (m, args) => m[fn](...args);
 
 const names = [
@@ -33,13 +47,14 @@ const formats = [
 const landNames = [
   'Plains', 'Island', 'Swamp', 'Mountain', 'Forest', 'Wastes', 'Planície', 'Ilha', 'Pântano', 'Montanha', 'Floresta',
   'Terra Devastada', 'Snow-Covered Island', 'Ilha Nevada', 'FOREST', 'Island Sanctuary', 'Mountain Goat', 'Karplusan Forest',
-  'Islands', 'Forest_1', 'Forest1', 'Forestry', 'Terra  Devastada', 'Sol Ring', '', null,
+  'Islands', 'Forest_1', 'Forest1', 'Forestry', 'Terra  Devastada', 'Sol Ring', '', null, 'Ermo', 'Ermos Nevados', 'Planície Nevada', 'Pântano da Neve', 'Snow-Covered Wastes',
+  '  snow-covered   FOREST ', 'Snow-Covered',
 ];
 
 const anyNumber = [
   'Relentless Rats', 'relentless rats', 'Rat Colony', 'Shadowborn Apostle', 'Persistent Petitioners', "Dragon's Approach",
   'Dragon\u2019s Approach', 'Slime Against Humanity', 'Templar Knight', 'Seven Dwarves', 'Nazgûl', 'Nazgul', 'NAZGÛL',
-  'Hare Apparent', "Cid, Timeless Artificer", 'Tempest Hawk', 'Sol Ring', 'Relentless Rats // Rat Colony', '稲妻', '', null,
+  'Hare Apparent', "Cid, Timeless Artificer", 'Tempest Hawk', "Sphinx's Approach", 'Sol Ring', 'Relentless Rats // Rat Colony', '稲妻', '', null,
 ];
 
 const colorSelections = [[], ['W'], ['R', 'G'], ['W', 'U', 'B', 'R', 'G'], ['C'], ['C', 'R'], ['X']];
@@ -82,7 +97,15 @@ const collation = [
   '1 a', '1a', '1\u00bd', '\u00bd', '\u00e6ther', 'aether', 'Aetherling', 'Ætherling', 'el-hajjâj', 'El-Hajjâj', 'el hajjaj', 'Lim-D\u00fbl', 'Lim Dul', 'Limdul',
 ];
 
-const list = (texto, edicoes) => ({ entrada: [texto], ...(edicoes ? { edicoes } : {}) });
+const list = (texto, edicoes, marks) => ({ entrada: [texto], ...(edicoes ? { edicoes } : {}), ...marks });
+/** Avisos: [linha, tipo]. */
+const warn = (...avisos) => ({ avisos });
+const noQuantity = (...lines) => warn(...lines.map((l) => [l, 'MissingQuantity']));
+/** Cartas esperadas: [quantidade, nome, zona]. */
+const now = (mudanca, ...cards) => ({
+  mudanca,
+  esperado: cards.map(([quantity, name, zone = 'main']) => ({ quantity, name, zone })),
+});
 
 const MOXFIELD = `Commander
 1 Atraxa, Praetors' Voice (2X2) 190 *F*
@@ -125,6 +148,55 @@ const editions = {
 
 const CSV_HEADER = 'Name,Set code,Collector number,Foil,Quantity,Condition,Scryfall ID,Proxy';
 
+const row = (name, quantity = 1, extra = {}) => ({
+  name, setCode: null, collectorNumber: null, finish: 'nonfoil', quantity, condition: 'NM', scryfallId: null, proxy: false, ...extra,
+});
+const conditions = (codes) => codes.map((condition, i) => row('ABCDEFGHIJ'[i], 1, { condition }));
+const loose = [row('Opt', 3), row('Elfo', 2), row('Ilha')];
+/** O que muda no CSV: começo do arquivo, motivo, linhas novas e avisos. */
+const CSV_CHANGES = [
+  ['Count,Tradelist', 'condição por extenso', [
+    row("Atraxa, Praetors' Voice", 2, { setCode: '2x2', collectorNumber: '190', finish: 'foil' }),
+    row('Opt', 1, { setCode: 'dmr', collectorNumber: '60', condition: 'SP' }),
+    row('Elf', 1, { setCode: 'cmm', collectorNumber: '1', finish: 'etched', condition: 'HP' }),
+  ]],
+  ['Name,Set code,Set name', 'condição por extenso', [
+    row('Opt', 3, { setCode: 'DMR', collectorNumber: '60', scryfallId: 'abc' }),
+    row('Elfo', 1, { setCode: 'CMM', collectorNumber: '1', finish: 'etched', scryfallId: 'def', condition: 'SP' }),
+  ]],
+  ['card name;', 'ponto e vírgula', [row('Opt', 2)]],
+  ['Name,Quantity\n"Nome em', 'quebra de linha entre aspas', [row('Nome em\nduas linhas')]],
+  ['Name,Cond\n', 'LP é SP', conditions(['NM', 'SP', 'MP', 'HP', 'DMG', 'SP', 'NM', 'SP'])],
+  ['Name,Condition\n', 'condição por extenso', conditions(['NM', 'NM', 'NM', 'SP', 'DMG', 'MP', 'HP', 'NM', 'DMG', 'SP']),
+    [[0, 'Good'], [1, 'Played']]],
+  ['Nome;Name', 'ponto e vírgula', [row('Kongming; o Dragão', 2), row('Opt')]],
+  ['Quantity\tName', 'tabulação', [row('Opt, a Carta', 2, { condition: 'SP' })]],
+  ['Name,Notes,Quantity\r\n', 'quebra de linha entre aspas', [row('Opt', 3), row('Elfo', 2)]],
+  ['Name,Quantity\nOpt,5', 'teto de 32 bits', [row('Opt', 4294967295)]],
+  ['Name,Quantity\n"Kongming', 'aspa só abre no começo da célula', [
+    row('Kongming, "Sleeping Dragon"'), row('Aspas sem fim,2'), row('Meio"aspas"meio', 3), row('Depois sobra', 4),
+  ]],
+  ['Name,Notes,Quantity\nOpt,regua', 'aspa só abre no começo da célula', loose],
+  ['Name;Notes', 'aspa só abre no começo da célula', loose],
+  ['Name\tNotes', 'aspa só abre no começo da célula', loose],
+  ['Name,Cond\r\n', 'condição com o acabamento junto', conditions(['SP', 'NM', 'NM', 'NM']), [[3, 'Foil']]],
+  ['sep=,', 'linha sep=', [row('Opt', 2)]],
+  ['\ufeffSEP=;', 'linha sep=', [row('Opt', 2)]],
+  ['sep=|', 'linha sep=', [row('Opt', 2)]],
+];
+const csvCases = (texts) => {
+  const used = new Set();
+  const inputs = texts.map((entrada) => {
+    const change = CSV_CHANGES.find(([start]) => entrada.startsWith(start));
+    if (!change) return { entrada };
+    used.add(change);
+    const [, mudanca, esperado, avisos] = change;
+    return { entrada, mudanca, esperado, ...(avisos ? { avisos } : {}) };
+  });
+  if (used.size !== CSV_CHANGES.length) throw new Error('mudança de CSV sem entrada');
+  return inputs;
+};
+
 export const cases = {
   textNormalize: { normalizeName: { run: (m, s) => m.normalizeName(s), inputs: one(names) } },
 
@@ -136,7 +208,14 @@ export const cases = {
     },
     isLand: { run: (m, type_line) => m.isLand({ type_line }), inputs: one(types) },
     isBasicByTypeLine: { run: (m, t) => m.isBasicByTypeLine(t), inputs: one(types) },
-    isBasicLandName: { run: (m, n) => m.isBasicLandName(n), inputs: one(landNames) },
+    isBasicLandName: {
+      run: (m, n) => m.isBasicLandName(n),
+      // 'Terra Devastada' é o nome de Scorched Earth. Wastes é 'Ermo'.
+      inputs: changed(one(landNames), 'terreno básico só pelo nome exato', {
+        'Terra Devastada': false, 'Island Sanctuary': false, 'Mountain Goat': false,
+        'Karplusan Forest': false, Ermo: true, 'Ermos Nevados': true,
+      }),
+    },
     isSidewaysCard: {
       run: call('isSidewaysCard'),
       inputs: one([
@@ -161,7 +240,13 @@ export const cases = {
 
   formatRules: {
     formatProfile: { run: (m, f) => m.formatProfile(f), inputs: one(formats) },
-    anyNumberLimit: { run: (m, n) => m.anyNumberLimit(n), inputs: one(anyNumber) },
+    anyNumberLimit: {
+      run: (m, n) => m.anyNumberLimit(n),
+      inputs: changed(one(anyNumber), 'cartas que faltavam na lista', {
+        'Hare Apparent': 'sem limite', 'Cid, Timeless Artificer': 'sem limite', 'Tempest Hawk': 'sem limite',
+        "Sphinx's Approach": 'sem limite',
+      }),
+    },
     copyLimit: {
       run: call('copyLimit'),
       inputs: one(
@@ -181,7 +266,15 @@ export const cases = {
         const compare = m.cardComparator(mode, (c) => c.price ?? null);
         return cards.map((c, i) => ({ ...c, i })).sort(compare).map((c) => c.i);
       },
-      inputs: one(modes.flatMap((mode) => [[mode, deck], [mode, [...deck].reverse()]])),
+      inputs: [
+        ...one(modes.filter((m) => m !== 'set').flatMap((mode) => [[mode, deck], [mode, [...deck].reverse()]])),
+        { entrada: ['set', deck], mudanca: 'sem edição vai para o fim', esperado: [2, 13, 4, 6, 11, 12, 0, 1, 5, 10, 3, 7, 8, 9] },
+        {
+          entrada: ['set', [...deck].reverse()],
+          mudanca: 'sem edição vai para o fim',
+          esperado: [11, 0, 9, 7, 2, 1, 13, 12, 8, 3, 10, 6, 5, 4],
+        },
+      ],
     },
     // Saída: os nomes em ordem, com os que empatam no mesmo grupo.
     ordemAlfabetica: {
@@ -205,14 +298,32 @@ export const cases = {
       inputs: [
         list(MOXFIELD, editions.moxfield),
         list(MOXFIELD.replaceAll('\n', '\r\n'), editions.moxfield),
-        list(ARCHIDEKT, [['cmm', '396'], ['2x2', '190'], null, ['m20', '69'], null]),
+        list(
+          ARCHIDEKT,
+          [['cmm', '396'], ['2x2', '190'], ['cmm', '281'], ['m20', '69'], ['one', '276']],
+          now(
+            'marcas do Archidekt em qualquer ordem, e zona pela categoria',
+            [1, 'Sol Ring'], [1, "Atraxa, Praetors' Voice", 'commander'], [1, 'Cultivate'], [1, 'Negate', 'maybe'], [1, 'Forest'],
+          ),
+        ),
+        list(
+          '1x Opt (dmr) 60 [Ideias{noDeck}{noPrice}]\n1x Negate (m20) 69 [Sideboard,Counter]\n1x Duress (sta) 29 [Removal,Sideboard]\n1 Ilha ^Have,#37d67a^ *F* [Land{top}]',
+          [['dmr', '60'], ['m20', '69'], ['sta', '29'], null],
+          now('marcas do Archidekt em qualquer ordem, e zona pela categoria', [1, 'Opt', 'maybe'], [1, 'Negate', 'side'], [1, 'Duress'], [1, 'Ilha']),
+        ),
+        list(
+          '1 Army of Allah (ARN) 2†\n1 Carta (SLD) 681Φ\n1 Carta (PMPS08) a1_2007\n1 Carta (POR) 118†s',
+          [['ARN', '2†'], ['SLD', '681Φ'], ['PMPS08', 'a1_2007'], ['POR', '118†s']],
+          now('sinais no número de colecionador', [1, 'Army of Allah'], [1, 'Carta'], [1, 'Carta'], [1, 'Carta']),
+        ),
+        list('5000000000 Ilha', undefined, now('teto de 32 bits', [4294967295, 'Ilha'])),
         list(ARENA, editions.arena),
         list(ARENA.replaceAll('\n', '\r\n'), editions.arena),
         list('4 Sol Ring (2XM) 361', [['2XM', '361']]),
         list('4 Sol Ring (2XM)', [['2XM', null]]),
         list('4 Sol Ring (2XM) 361★', [['2XM', '361★']]),
         list('4 Sol Ring  ( 2XM ) 361'),
-        list('4 Sol Ring (2XM) 361 *F* [Ramp]'),
+        list('4 Sol Ring (2XM) 361 *F* [Ramp]', [['2XM', '361']], now('marcas em qualquer ordem', [4, 'Sol Ring'])),
         list('4 Sol Ring (2XM) 361 [Ramp] *F*', [['2XM', '361']]),
         list('Sol Ring (2XM) 361', [['2XM', '361']]),
         list("1 Erase (Not the Urza's Legacy One)"),
@@ -223,19 +334,63 @@ export const cases = {
         list('1 (M11) 149'),
         list('1 Carta (M11) 149 sobra'),
         list('1 Carta (M11) (M12) 3', [['M12', '3']]),
-        list('Sol Ring\n4 Relâmpago\n4x Ilha\n4X Montanha\n4 x Floresta\n4xPântano\n  2   Ação  '),
-        list('Comandante\nAtraxa\nCompanheiro\nLurrus\nReserva\n2 Duress\nConsiderando\n1 Opt\nLista\n1 Sol Ring'),
+        list('Sol Ring\n4 Relâmpago\n4x Ilha\n4X Montanha\n4 x Floresta\n4xPântano\n  2   Ação  ', undefined, noQuantity(1, 6)),
+        list('Comandante\nAtraxa\nCompanheiro\nLurrus\nReserva\n2 Duress\nConsiderando\n1 Opt\nLista\n1 Sol Ring', undefined, noQuantity(2, 4)),
         list('// Sideboard (15)\n1 Duress\n# Maybeboard: \n1 Opt\nDeck 60\n1 Sol Ring\nCommander：\n1 Atraxa'),
-        list('sb\n1 Duress\nSB: 1 Negate\nmainboard\n1 Opt'),
+        list(
+          'sb\n1 Duress\nSB: 1 Negate\nmainboard\n1 Opt',
+          undefined,
+          now('carta marcada com SB', [1, 'Duress', 'side'], [1, 'Negate', 'side'], [1, 'Opt']),
+        ),
+        list(
+          '4 Opt\nSB: 1 Negate (M20) 69\nsb:2x Duress\n1 Ilha',
+          [null, ['M20', '69'], null, null],
+          now('carta marcada com SB', [4, 'Opt'], [1, 'Negate', 'side'], [2, 'Duress', 'side'], [1, 'Ilha']),
+        ),
         list('# comentário\n// outro\n1 Opt\n#1 Duress\n//1 Negate'),
         list('About\nName Lista\n1 Não Entra\nDeck\n1 Entra\nAbout\n1 Não Entra'),
-        list('0 Zero\n007 Sete\n-1 Negativo\n+2 Mace\n1.5 Meio\n1996 World Champion\n3\n3 \nx\n4x\n4 x'),
+        list('0 Zero\n007 Sete\n-1 Negativo\n+2 Mace\n1.5 Meio\n1996 World Champion\n3\n3 \nx\n4x\n4 x', undefined, noQuantity(3, 4, 5, 7, 8, 9, 10)),
         list('1 Fire // Ice\n1 Fire/Ice\n1 Wear // Tear (DGM) 135', [null, null, ['DGM', '135']]),
-        list('1 _____\n1 ??\n1 稲妻\n1\u3000Ilha\n1\u00a0Montanha\n１ Floresta'),
-        list('1 Sol\rRing\n1 Sol\u2028Ring\n1 Opt\r'),
+        list('1 _____\n1 ??\n1 稲妻\n1\u3000Ilha\n1\u00a0Montanha\n１ Floresta', undefined, noQuantity(6)),
+        list('1 Sol\rRing\n1 Sol\u2028Ring\n1 Opt\r', undefined, noQuantity(1, 2)),
         list('1 Carta [Tag]\n1 Carta [Tag] [Outra]\n1 [Tag]\n1 Carta [Tag\n1 Carta *F\n1 Carta *FF*\n1 Carta *F* *E*'),
-        list('Criaturas (10)\n1 Elfo\nInstantâneas\n1 Opt', [['10', null], null, null, null]),
-        list('1 Deck\n1 Sideboard\nDeck of Many Things\nMain Event'),
+        list(
+          'Criaturas (10)\n1 Elfo\nInstantâneas\n1 Opt\nLands:\n1 Ilha',
+          undefined,
+          now('título de grupo por tipo não é carta', [1, 'Elfo'], [1, 'Opt'], [1, 'Ilha']),
+        ),
+        list(
+          'Commander (1)\n1 Atraxa\nCriaturas (1)\n1 Elfo\nCompanion\n1 Lurrus\nLands\n1 Ilha',
+          undefined,
+          now(
+            'título de tipo fecha a zona do comandante e a do companheiro',
+            [1, 'Atraxa', 'commander'], [1, 'Elfo'], [1, 'Lurrus', 'companion'], [1, 'Ilha'],
+          ),
+        ),
+        list(
+          'Sideboard\nCriaturas (1)\n1 Elfo\nMaybeboard\nLands (1)\n1 Ilha\nCommander\n1 Atraxa\nAceleração (1)\n1 Cultivate',
+          undefined,
+          {
+            ...now(
+              'título de tipo mantém o sideboard e o maybeboard',
+              [1, 'Elfo', 'side'], [1, 'Ilha', 'maybe'], [1, 'Atraxa', 'commander'], [1, 'Cultivate'],
+            ),
+            ...warn([9, 'UnknownSection']),
+          },
+        ),
+        list(
+          'Reserva\n1 Duress\nCriaturas (1)\n1 Elfo\nAceleração (12)\n1 Cultivate\nRemoção:\n1 Opt\nElfos 10\nJakub Šlemr Bio (1999)',
+          [null, null, null, null, null, ['1999', null]],
+          {
+            ...now(
+              'título desconhecido vira aviso',
+              [1, 'Duress', 'side'], [1, 'Elfo', 'side'], [1, 'Cultivate', 'side'], [1, 'Opt', 'side'], [1, 'Elfos 10', 'side'],
+              [1, 'Jakub Šlemr Bio', 'side'],
+            ),
+            ...warn([5, 'UnknownSection'], [7, 'UnknownSection'], [9, 'MissingQuantity'], [10, 'MissingQuantity']),
+          },
+        ),
+        list('1 Deck\n1 Sideboard\nDeck of Many Things\nMain Event', undefined, noQuantity(3, 4)),
         list(''),
         list('\n\r\n  \n'),
         list('\ufeffDeck\n1 Opt'),
@@ -246,7 +401,7 @@ export const cases = {
   csv: {
     parseCollectionCsv: {
       run: (m, text) => m.parseCollectionCsv(text),
-      inputs: one([
+      inputs: csvCases([
         `${CSV_HEADER}\nSol Ring,2XM,361,foil,2,SP,00000000-0000-4000-8000-000000000001,1\nRelâmpago,M11,149,,4,,,\n`,
         `${CSV_HEADER}\r\nSol Ring,2XM,361,foil,2,SP,00000000-0000-4000-8000-000000000001,1\r\nRelâmpago,M11,149,,4,,,\r\n`,
         'Count,Tradelist Count,Name,Edition,Condition,Language,Foil,Tags,Last Modified,Collector Number\n"2","0","Atraxa, Praetors\' Voice","2x2","Near Mint","English","foil","","2026-01-02 03:04:05","190"\n"1","0","Opt","dmr","Lightly Played","English","","","","60"\n"1","0","Elf","cmm","HP","English","etched","","","1"',
@@ -269,6 +424,19 @@ export const cases = {
         'Name\n稲妻\nAção',
         'Name,Quantity',
         '',
+        'Name,Condition\nA,Good\nB,Played\nC,Near Mint\nD,"Good (Lightly Played)"\nE,Damaged\nF,Moderately Played\nG,Heavily Played\nH,M\nI,D\nJ,Slightly Played',
+        'Nome;Name;Quantity;Notes\nx;"Kongming; o Dragão";2;"a, b"\ny;Opt;1;',
+        'Quantity\tName\tCondition\n2\tOpt, a Carta\tLP',
+        'Name,Notes,Quantity\r\nOpt,"linha um\r\n\r\nlinha ""dois""",3\r\nElfo,,2\r\n',
+        'Name,Quantity\nOpt,5000000000',
+        'Name,Notes,Quantity\nOpt,regua 6",3\nElfo,borda 6",2\nIlha,,1',
+        'Name;Notes;Quantity\nOpt;regua 6";3\nElfo;borda 6";2\nIlha;;1',
+        'Name\tNotes\tQuantity\nOpt\tregua 6"\t3\nElfo\tborda 6"\t2\nIlha\t\t1',
+        'Name,Extra,Quantity\nOpt, "a, b" ,3\nElfo,"",2',
+        'Name,Cond\r\nA,Lightly Played Foil\r\nB,NM/M\r\nC,Near Mint Foil\r\nD,Foil',
+        'sep=,\nName,Quantity\nOpt,2',
+        '\ufeffSEP=;\r\nName;Quantity\r\nOpt;2\r\n',
+        'sep=|\nName|Quantity\nOpt|2',
       ]),
     },
   },

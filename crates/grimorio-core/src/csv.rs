@@ -1,7 +1,7 @@
 //! Leitura do CSV de coleção exportado por outros programas (`ManaBox`,
 //! Moxfield, Helvault).
 
-use crate::text::{is_space, lines, trim};
+use crate::text::{fold_accents, is_space, trim};
 
 /// Acabamento da carta física.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -20,6 +20,12 @@ impl CardFinish {
             Self::Foil => "foil",
             Self::Etched => "etched",
         }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        [Self::Nonfoil, Self::Foil, Self::Etched]
+            .into_iter()
+            .find(|finish| finish.code() == code)
     }
 
     fn parse(cell: &str) -> Self {
@@ -54,14 +60,35 @@ impl CardCondition {
         }
     }
 
-    /// Só reconhece os códigos daqui. O resto vira `NearMint`.
-    fn parse(cell: &str) -> Self {
-        match trim(cell).to_uppercase().as_str() {
-            "SP" => Self::SlightlyPlayed,
-            "MP" => Self::ModeratelyPlayed,
-            "HP" => Self::HeavilyPlayed,
-            "DMG" => Self::Damaged,
-            _ => Self::NearMint,
+    pub fn from_code(code: &str) -> Option<Self> {
+        [
+            Self::NearMint,
+            Self::SlightlyPlayed,
+            Self::ModeratelyPlayed,
+            Self::HeavilyPlayed,
+            Self::Damaged,
+        ]
+        .into_iter()
+        .find(|condition| condition.code() == code)
+    }
+
+    /// Lê a condição como outros programas a escrevem: "LP", "Lightly Played",
+    /// `lightly_played`, "NM/M" ou "Near Mint Foil". `None` quando o nome é desconhecido ou muda de sentido
+    /// conforme a loja, como "Good" e "Played".
+    pub fn from_text(text: &str) -> Option<Self> {
+        let key: String = fold_accents(text)
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect();
+        // Há loja que escreve o acabamento junto: "Lightly Played Foil".
+        match key.strip_suffix("foil").unwrap_or(&key) {
+            "nm" | "nearmint" | "m" | "mint" | "nmm" | "mnm" => Some(Self::NearMint),
+            "sp" | "slightlyplayed" | "lp" | "lightlyplayed" | "lightplayed"
+            | "goodlightlyplayed" => Some(Self::SlightlyPlayed),
+            "mp" | "moderatelyplayed" => Some(Self::ModeratelyPlayed),
+            "hp" | "heavilyplayed" | "heavyplayed" => Some(Self::HeavilyPlayed),
+            "dmg" | "d" | "damaged" => Some(Self::Damaged),
+            _ => None,
         }
     }
 }
@@ -79,11 +106,54 @@ pub struct CsvRow {
     pub proxy: bool,
 }
 
-/// Lê o CSV com as colunas em qualquer ordem. Sem coluna de nome, não há o que
-/// ler. Linha sem nome é pulada; quantidade ausente ou inválida vale uma.
-pub fn parse_collection_csv(text: &str) -> Vec<CsvRow> {
-    let mut rows = lines(text).filter(|line| !trim(line).is_empty());
-    let header: Vec<String> = split_line(rows.next().unwrap_or_default())
+/// Condição que não se reconheceu. A carta entra como `NearMint`, e a tela deve
+/// mostrar o aviso.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownCondition {
+    /// Posição da carta em [`ParsedCollection::rows`].
+    pub row: usize,
+    /// O que veio na célula.
+    pub text: String,
+}
+
+/// O que se leu do arquivo.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParsedCollection {
+    pub rows: Vec<CsvRow>,
+    pub unknown_conditions: Vec<UnknownCondition>,
+}
+
+/// Lê o CSV, separado por vírgula, ponto e vírgula ou tabulação, com as colunas
+/// em qualquer ordem. Aceita a linha `sep=;` no começo. Sem coluna de nome, não há o que ler. Linha sem nome é
+/// pulada; quantidade ausente ou inválida vale uma.
+pub fn parse_collection_csv(text: &str) -> ParsedCollection {
+    let (text, declared) = split_separator_line(text);
+    declared
+        .into_iter()
+        .chain([',', ';', '\t'])
+        .find_map(|separator| parse_with(text, separator))
+        .unwrap_or_default()
+}
+
+/// Separa a linha `sep=;`, que o Excel usa para dizer o separador.
+fn split_separator_line(text: &str) -> (&str, Option<char>) {
+    let (line, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let line = line.trim_start_matches(is_space).trim_end_matches('\r');
+    let mut chars = match line.split_at_checked(4) {
+        Some((key, value)) if key.eq_ignore_ascii_case("sep=") => value.chars(),
+        _ => return (text, None),
+    };
+    match (chars.next(), chars.next()) {
+        (Some(separator), None) => (rest, Some(separator)),
+        _ => (text, None),
+    }
+}
+
+/// `None` quando este separador não mostra uma coluna de nome.
+fn parse_with(text: &str, separator: char) -> Option<ParsedCollection> {
+    let mut records = Records { text, separator };
+    let header: Vec<String> = records
+        .next()?
         .iter()
         .map(|cell| cell.to_lowercase().replace(is_space, ""))
         .collect();
@@ -92,9 +162,7 @@ pub fn parse_collection_csv(text: &str) -> Vec<CsvRow> {
             .iter()
             .find_map(|name| header.iter().position(|cell| cell == name))
     };
-    let Some(name_at) = column(&["name", "cardname"]) else {
-        return Vec::new();
-    };
+    let name_at = column(&["name", "cardname"])?;
     let set_at = column(&["setcode", "set", "edition", "setname"]);
     let number_at = column(&["collectornumber", "cardnumber", "number", "collector"]);
     let finish_at = column(&["foil", "finish", "printing"]);
@@ -103,28 +171,39 @@ pub fn parse_collection_csv(text: &str) -> Vec<CsvRow> {
     let id_at = column(&["scryfallid", "scryfall"]);
     let proxy_at = column(&["proxy"]);
 
-    rows.filter_map(|line| {
-        let cells = split_line(line);
+    let mut parsed = ParsedCollection::default();
+    for cells in records {
         let cell = |at: Option<usize>| {
             at.and_then(|at| cells.get(at))
                 .map_or("", |cell| trim(cell))
         };
         let filled = |at| Some(cell(at)).filter(|c| !c.is_empty()).map(str::to_owned);
-        Some(CsvRow {
-            name: filled(Some(name_at))?,
+        let Some(name) = filled(Some(name_at)) else {
+            continue;
+        };
+        let condition = filled(condition_at);
+        let known = condition.as_deref().map(CardCondition::from_text);
+        if let (Some(text), Some(None)) = (condition, known) {
+            let row = parsed.rows.len();
+            parsed
+                .unknown_conditions
+                .push(UnknownCondition { row, text });
+        }
+        parsed.rows.push(CsvRow {
+            name,
             set_code: filled(set_at),
             collector_number: filled(number_at),
             finish: CardFinish::parse(cell(finish_at)),
             quantity: parse_quantity(cell(quantity_at)),
-            condition: CardCondition::parse(cell(condition_at)),
+            condition: known.flatten().unwrap_or_default(),
             scryfall_id: filled(id_at),
             proxy: matches!(
                 cell(proxy_at).to_ascii_lowercase().as_str(),
                 "1" | "true" | "yes"
             ),
-        })
-    })
-    .collect()
+        });
+    }
+    Some(parsed)
 }
 
 /// O número do começo da célula: "3 cópias" vale 3. Acima do que cabe em 32
@@ -138,24 +217,84 @@ fn parse_quantity(cell: &str) -> u32 {
     }
 }
 
-/// Separa as células. Vírgula entre aspas não separa, e `""` entre aspas vale
-/// uma aspa. Não junta célula com quebra de linha dentro.
-fn split_line(line: &str) -> Vec<String> {
-    let mut cells = Vec::new();
-    let mut cell = String::new();
-    let mut quoted = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' if quoted && chars.peek() == Some(&'"') => {
-                chars.next();
-                cell.push('"');
+/// Os registros do arquivo, já em células. Linha em branco é pulada.
+struct Records<'a> {
+    text: &'a str,
+    separator: char,
+}
+
+impl Iterator for Records<'_> {
+    type Item = Vec<String>;
+
+    fn next(&mut self) -> Option<Vec<String>> {
+        while !self.text.is_empty() {
+            let (line, rest) = self.text.split_once('\n').unwrap_or((self.text, ""));
+            if !trim(line).is_empty() {
+                return Some(self.record());
             }
-            '"' => quoted = !quoted,
-            ',' if !quoted => cells.push(std::mem::take(&mut cell)),
-            _ => cell.push(c),
+            self.text = rest;
+        }
+        None
+    }
+}
+
+impl Records<'_> {
+    fn record(&mut self) -> Vec<String> {
+        let mut cells = Vec::new();
+        loop {
+            cells.push(self.cell());
+            if let Some(rest) = self.text.strip_prefix(self.separator) {
+                self.text = rest;
+            } else {
+                self.text = self.text.strip_prefix('\n').unwrap_or(self.text);
+                return cells;
+            }
         }
     }
-    cells.push(cell);
-    cells
+
+    /// Lê uma célula e para no separador, na quebra de linha ou no fim do texto.
+    /// Aspa só abre no começo da célula: em `borda 6"` ela é texto.
+    fn cell(&mut self) -> String {
+        let start = self
+            .text
+            .trim_start_matches(|c| is_space(c) && c != self.separator && c != '\n');
+        let mut value = String::new();
+        if let Some(inside) = start.strip_prefix('"') {
+            (value, self.text) = self.quoted(inside);
+        }
+        let end = self
+            .text
+            .find([self.separator, '\n'])
+            .unwrap_or(self.text.len());
+        let (plain, rest) = self.text.split_at(end);
+        self.text = rest;
+        value.push_str(plain);
+        value
+    }
+
+    /// O que está entre aspas e o que vem depois delas; `""` vale uma aspa. Uma
+    /// quebra de linha só entra se a aspa fecha no fim de uma célula. Senão, a
+    /// aspa ficou aberta por engano e a célula vai até o fim da linha.
+    fn quoted<'a>(&self, inside: &'a str) -> (String, &'a str) {
+        let mut value = String::new();
+        let mut rest = inside;
+        while let Some((part, after)) = rest.split_once('"') {
+            value.push_str(part);
+            if let Some(next) = after.strip_prefix('"') {
+                value.push('"');
+                rest = next;
+                continue;
+            }
+            let ends_cell = after.is_empty()
+                || after.starts_with([self.separator, '\n'])
+                || after.starts_with("\r\n");
+            if ends_cell || !value.contains('\n') {
+                return (value, after);
+            }
+            break;
+        }
+        let (line, _) = inside.split_once('\n').unwrap_or((inside, ""));
+        let after = inside.strip_prefix(line).unwrap_or_default();
+        (line.replace("\"\"", "\""), after)
+    }
 }

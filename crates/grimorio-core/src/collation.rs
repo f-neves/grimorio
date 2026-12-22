@@ -1,9 +1,10 @@
 //! Ordem alfabética de nomes de carta.
 //!
-//! Segue a ordem padrão do Unicode, a mesma do navegador, para os alfabetos
-//! latinos: primeiro as letras, depois os acentos, depois a caixa. Assim
-//! "Âncora" fica ao lado de "Ancora", e não depois do Z. Outros alfabetos vêm
-//! depois do latino, pela ordem dos códigos.
+//! Segue a ordem padrão do Unicode, a mesma do navegador, para as letras de A a
+//! Z com qualquer acento e para Æ, Œ, Ø, Ł, Đ, Ð, ß, Þ, Ŋ e ı: primeiro as
+//! letras, depois os acentos, depois a caixa. Assim "Âncora" fica ao lado de
+//! "Ancora", e não depois do Z. As outras letras, latinas como Ħ e Ə ou de
+//! outros alfabetos, vêm depois do Z, pela ordem dos códigos.
 
 use std::cmp::Ordering;
 

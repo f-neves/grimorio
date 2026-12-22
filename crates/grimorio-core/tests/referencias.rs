@@ -13,9 +13,11 @@ use grimorio_core::card_meta::{
 };
 use grimorio_core::card_sort::{SortMode, SortableCard, color_rank, sort_cards};
 use grimorio_core::collation::compare_names;
-use grimorio_core::csv::parse_collection_csv;
-use grimorio_core::deck_import::parse_deck_list;
-use grimorio_core::format_rules::{CopyLimit, any_number_limit, copy_limit, format_profile};
+use grimorio_core::csv::{CardCondition, CardFinish, parse_collection_csv};
+use grimorio_core::deck_import::{CardZone, parse_deck_list};
+use grimorio_core::format_rules::{
+    CopyLimit, CopyRules, copy_limit, format_profile, limit_from_name, limit_from_text,
+};
 use grimorio_core::text::normalize_name;
 use serde_json::{Value, json};
 
@@ -25,8 +27,8 @@ fn check(module: &str, function: &str, actual: impl Fn(&Value) -> Value) {
     let mut different = Vec::new();
     let cases = cases(module, function);
     for case in &cases {
-        let expected = case.get("saida").unwrap_or(&case["site"]);
         let input = &case["entrada"];
+        let expected = expected(case);
         let got = actual(input);
         if got != *expected {
             different.push(format!(
@@ -40,6 +42,21 @@ fn check(module: &str, function: &str, actual: impl Fn(&Value) -> Value) {
         "{function}:\n{}",
         different.join("\n")
     );
+}
+
+/// A saída nova, se o caso mudou de propósito, ou a do TypeScript.
+fn expected(case: &Value) -> &Value {
+    let before = case.get("saida").unwrap_or(&case["site"]);
+    let Some(now) = case.get("esperado") else {
+        return before;
+    };
+    assert_ne!(now, before, "marcado como mudança, mas igual ao TypeScript");
+    now
+}
+
+/// Os avisos de um caso, vazio quando ele não marca nenhum.
+fn warnings(case: &Value) -> Value {
+    case.get("avisos").cloned().unwrap_or_else(|| json!([]))
 }
 
 fn cases(module: &str, function: &str) -> Vec<Value> {
@@ -122,14 +139,17 @@ fn format_rules() {
         json!({ "singleton": profile.singleton, "maxCopies": limit(profile.max_copies) })
     });
     check("formatRules", "anyNumberLimit", |i| {
-        any_number_limit(i.as_str()).map_or(Value::Null, limit)
+        i.as_str()
+            .and_then(limit_from_name)
+            .map_or(Value::Null, limit)
     });
     check("formatRules", "copyLimit", |i| {
-        limit(copy_limit(
-            i[0].as_str(),
-            i[1].as_str(),
-            i[2].as_bool().unwrap(),
-        ))
+        let card = CopyRules {
+            english_name: i[1].as_str(),
+            oracle_text: None,
+            is_basic: i[2].as_bool().unwrap(),
+        };
+        limit(copy_limit(i[0].as_str(), card))
     });
 }
 
@@ -200,43 +220,55 @@ fn alphabetical_order() {
     }
 }
 
+/// Cartas, edição, número e avisos de cada lista.
 #[test]
 fn deck_list() {
-    check("deckImport", "parseDeckList", |i| {
-        let entries = parse_deck_list(i[0].as_str().unwrap());
-        let plain = entries.iter().map(|e| {
-            json!({ "quantity": e.quantity, "name": e.name, "zone": e.zone.code(), "raw": e.raw })
-        });
-        plain.collect()
-    });
-}
-
-/// Mudança pedida: o TypeScript lê a edição e o número só para tirar do nome.
-#[test]
-fn deck_list_keeps_edition() {
-    let mut kept = 0;
     for case in cases("deckImport", "parseDeckList") {
-        let entries = parse_deck_list(case["entrada"][0].as_str().unwrap());
-        let found = entries.iter().map(|e| match &e.set_code {
+        let text = case["entrada"][0].as_str().unwrap();
+        let list = parse_deck_list(text);
+
+        let cards = list.entries.iter().map(|e| {
+            let card = json!({ "quantity": e.quantity, "name": e.name, "zone": e.zone.code() });
+            (card, e.raw.clone())
+        });
+        let (cards, raws): (Vec<_>, Vec<_>) = cards.unzip();
+        let mut wanted = expected(&case).as_array().unwrap().clone();
+        // A saída escrita à mão não repete a linha original.
+        for (at, card) in wanted.iter_mut().enumerate() {
+            if let Some(raw) = card.as_object_mut().unwrap().remove("raw") {
+                assert_eq!(raws.get(at).map(String::as_str), raw.as_str(), "{text:?}");
+            }
+        }
+        assert_eq!(cards, wanted, "{text:?}");
+        assert!(raws.iter().all(|raw| text.contains(raw)), "{text:?}");
+
+        let editions = list.entries.iter().map(|e| match &e.set_code {
             Some(set) => json!([set, e.collector_number]),
             None => Value::Null,
         });
-        let found: Vec<Value> = found.collect();
-        kept += found.iter().filter(|e| !e.is_null()).count();
-        let expected = match case.get("edicoes") {
+        let editions: Vec<Value> = editions.collect();
+        let wanted = match case.get("edicoes") {
             Some(list) => list.as_array().unwrap().clone(),
-            None => vec![Value::Null; found.len()],
+            None => vec![Value::Null; editions.len()],
         };
-        assert_eq!(found, expected, "{}", case["entrada"][0]);
+        assert_eq!(editions, wanted, "{text:?}");
+
+        let found = list.warnings.iter().map(|w| {
+            assert_eq!(
+                text.split('\n').nth(w.line - 1).unwrap().trim(),
+                w.raw.trim()
+            );
+            json!([w.line, format!("{:?}", w.kind)])
+        });
+        assert_eq!(found.collect::<Value>(), warnings(&case), "{text:?}");
     }
-    assert!(kept > 20, "só {kept} edições");
 }
 
 #[test]
 fn collection_csv() {
     check("csv", "parseCollectionCsv", |i| {
-        let rows = parse_collection_csv(i.as_str().unwrap());
-        let plain = rows.iter().map(|r| {
+        let parsed = parse_collection_csv(i.as_str().unwrap());
+        let plain = parsed.rows.iter().map(|r| {
             json!({
                 "name": r.name, "setCode": r.set_code, "collectorNumber": r.collector_number,
                 "finish": r.finish.code(), "quantity": r.quantity, "condition": r.condition.code(),
@@ -245,4 +277,81 @@ fn collection_csv() {
         });
         plain.collect()
     });
+    for case in cases("csv", "parseCollectionCsv") {
+        let parsed = parse_collection_csv(case["entrada"].as_str().unwrap());
+        let found = parsed
+            .unknown_conditions
+            .iter()
+            .map(|u| json!([u.row, u.text]));
+        assert_eq!(
+            found.collect::<Value>(),
+            warnings(&case),
+            "{}",
+            case["entrada"]
+        );
+    }
+}
+
+#[test]
+fn limit_from_rules_text() {
+    let rule = |amount| format!("Flying\nA deck can have {amount} cards named Nazgûl.");
+    assert_eq!(
+        limit_from_text(&rule("any number of")),
+        Some(CopyLimit::Unlimited)
+    );
+    assert_eq!(
+        limit_from_text(&rule("up to seven")),
+        Some(CopyLimit::AtMost(7))
+    );
+    assert_eq!(
+        limit_from_text(&rule("up to 12")),
+        Some(CopyLimit::AtMost(12))
+    );
+    assert_eq!(limit_from_text(&rule("up to umpteen")), None);
+    assert_eq!(
+        limit_from_text("Your deck can have any basic land cards."),
+        None
+    );
+
+    let text = rule("up to nine");
+    let new_card = CopyRules {
+        english_name: Some("Carta Nova"),
+        oracle_text: Some(&text),
+        is_basic: false,
+    };
+    assert_eq!(
+        copy_limit(Some("commander"), new_card),
+        CopyLimit::AtMost(9)
+    );
+    // O texto manda: a lista só vale sem ele.
+    let listed = CopyRules {
+        english_name: Some("Rat Colony"),
+        oracle_text: Some("Flying"),
+        is_basic: false,
+    };
+    assert_eq!(copy_limit(Some("commander"), listed), CopyLimit::AtMost(1));
+    let without_text = CopyRules {
+        oracle_text: Some(""),
+        ..listed
+    };
+    assert_eq!(
+        copy_limit(Some("commander"), without_text),
+        CopyLimit::Unlimited
+    );
+}
+
+#[test]
+fn codes_round_trip() {
+    for code in ["main", "side", "maybe", "commander", "companion"] {
+        assert_eq!(CardZone::from_code(code).unwrap().code(), code);
+    }
+    for code in ["nonfoil", "foil", "etched"] {
+        assert_eq!(CardFinish::from_code(code).unwrap().code(), code);
+    }
+    for code in ["NM", "SP", "MP", "HP", "DMG"] {
+        assert_eq!(CardCondition::from_code(code).unwrap().code(), code);
+    }
+    assert_eq!(CardZone::from_code("Main"), None);
+    assert_eq!(CardFinish::from_code(""), None);
+    assert_eq!(CardCondition::from_code("LP"), None);
 }
