@@ -1,0 +1,27 @@
+# 0007 · Quando duas linhas são a mesma carta
+
+Data: 22/12/2026. Estado: aceita.
+
+## Contexto
+
+Hoje há três respostas: no deck, nome exibido e zona; na coleção, nome em inglês, set, número, acabamento e local; entre os dois, só o nome em inglês. Daí saem perdas: uma cópia HP vira NM, um proxy transforma as cópias reais em proxy, e adicionar uma carta tira o comandante da zona dele.
+
+## Decisão
+
+| Onde | É a mesma linha quando coincidem |
+|---|---|
+| Coleção | impressão, acabamento, condição, proxy e local |
+| Deck | deck, zona, impressão, acabamento e proxy |
+| Coleção contra deck, e limite de cópias | a carta, em qualquer impressão |
+
+- **Impressão** é o id do Scryfall, que já separa set, número e idioma. **Carta** é o `oracle_id`.
+- Carta ainda sem edição definida é identificada pelo nome normalizado, até ganhar uma impressão.
+- Adicionar o que já existe soma na mesma linha. Diferença em qualquer campo da tabela cria outra linha.
+- Proxy nunca altera cópia real, nem o contrário. Não há mais opção de "proxy repetido".
+- Adicionar nunca tira a carta de outra zona. Mover é uma ação à parte.
+- O limite de cópias do formato soma todas as linhas da mesma carta nas zonas que contam.
+- Mudar edição, condição, proxy, zona ou local pode fazer a linha coincidir com outra: as duas se juntam, com as quantidades somadas, só se todos os campos da tabela coincidirem.
+
+## Migração
+
+O banco atual não guarda o que já foi misturado: condição e proxy vêm como estão. As linhas passam para a identidade nova sem mudar quantidade, e o total por carta tem de ser igual antes e depois.

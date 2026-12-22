@@ -30,7 +30,7 @@ Os dados passam a ser locais no site e no aplicativo, e o Supabase vira o ponto 
 | pai apagado, filho editado no outro aparelho | o pai volta inteiro. Apagar um deck marca só o deck: as cartas ficam escondidas por ele, não marcadas uma a uma |
 | a mesma carta posta nos dois aparelhos | uma linha só, com as quantidades somadas |
 
-**Chave natural:** cada tabela que tem uma (carta e zona no deck, impressão física na coleção, nome do local, chave da etiqueta) ganha restrição única no servidor, só entre as linhas não apagadas. Na subida, a linha repetida se junta à que existe, e o servidor guarda que o `id` perdedor agora é o vencedor, para todos os aparelhos trocarem. A função de subida faz essa troca também nas referências: um aparelho atrasado pode mandar cartas que ainda apontam para o `id` perdedor.
+**Chave natural:** cada tabela que tem uma (as do ADR 0007 para deck e coleção, nome do local, chave da etiqueta) ganha restrição única no servidor, só entre as linhas não apagadas. Na subida, a linha repetida se junta à que existe, e o servidor guarda que o `id` perdedor agora é o vencedor, para todos os aparelhos trocarem. A função de subida faz essa troca também nas referências: um aparelho atrasado pode mandar cartas que ainda apontam para o `id` perdedor.
 
 **Primeira entrada na conta:** a soma não vale, porque o aparelho e a conta podem ter a mesma coleção e tudo dobraria. O usuário escolhe entre ficar com a conta, ficar com o aparelho ou juntar pela maior quantidade, com as contagens dos dois lados na tela e uma cópia do banco local antes.
 
