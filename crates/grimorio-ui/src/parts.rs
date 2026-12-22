@@ -165,17 +165,23 @@ pub fn ErrorState(
     /// O motivo, e o que a pessoa pode fazer.
     #[prop(into)]
     text: String,
-    /// Tenta de novo.
-    on_retry: impl Fn() + 'static,
+    /// Tenta de novo. Sem ele, não há o que repetir.
+    #[prop(optional, into)]
+    on_retry: Option<Callback<()>>,
 ) -> impl IntoView {
     view! {
         <div class="state error" role="alert">
             <Icon path=icons::ALERT/>
             <h2 class="state-title">{title}</h2>
             <p class="state-text">{text}</p>
-            <Button kind=ButtonKind::Outline on_click=on_retry>
-                "Tentar de novo"
-            </Button>
+            {on_retry
+                .map(|retry| {
+                    view! {
+                        <Button kind=ButtonKind::Outline on_click=move || retry.run(())>
+                            "Tentar de novo"
+                        </Button>
+                    }
+                })}
         </div>
     }
 }

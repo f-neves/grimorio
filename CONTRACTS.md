@@ -67,7 +67,7 @@ Telas e componentes em Leptos, comuns ao site e ao aplicativo.
 
 | Item | O que oferece |
 |---|---|
-| `App` | o aplicativo inteiro: roteador, casca, tema e telas. O endereço que não existe mostra a tela de não encontrado |
+| `App` | o aplicativo inteiro: roteador, casca, tema e telas. Recebe o `Rc<dyn DeckStore>` em `decks`; com `None`, a tela Decks diz que está em construção. Conta com respostas na ordem dos pedidos. O endereço que não existe mostra a tela de não encontrado |
 | `theme` | `PRESETS`, `parse_custom_palettes` e `resolve` leem o tema gravado (`preset:<nome>` ou `custom:<0 a 3>`); `Theme::set`, pelo contexto, troca as cores na hora |
 | `modal::Modal` | uma janela que abre e fecha. O voltar do navegador fecha a do topo; ação que navega ou abre outra vai em `close_then` |
 | `dialogs` | `Dialog`, `ActionMenu`, `ConfirmDialog`, `PromptDialog`. O conteúdo só existe com a janela aberta. Link dentro dela fecha a janela antes de navegar |
@@ -83,5 +83,7 @@ Conferências do site montado, as mesmas do CI:
 
 - `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. Tela com rota nova entra na lista.
+
+Na montagem de desenvolvimento, os decks vêm de um banco na memória da página (`src/memory.rs`), que também simula falha e demora. Ele não entra na publicação.
 
 Os contratos da coleção, de busca e de sincronização entram com as suas tarefas.

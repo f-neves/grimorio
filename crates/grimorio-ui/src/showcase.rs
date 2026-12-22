@@ -40,7 +40,7 @@ pub(crate) fn Showcase() -> impl IntoView {
             <ErrorState
                 title="Não consegui ler os decks"
                 text="Confira a conexão e tente de novo."
-                on_retry=move || result.set("tentou de novo".to_owned())
+                on_retry=move |()| result.set("tentou de novo".to_owned())
             />
         </div>
     }
