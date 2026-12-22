@@ -89,4 +89,15 @@ Conferências do site montado, as mesmas do CI:
 - `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. Tela com rota nova entra na lista.
 
+## `grimorio-app`
+
+Aplicativo Android, pacote `com.neves.grimorio.dev`, montado só pelo CI. O crate tem duas entradas, com dependências separadas por alvo: a biblioteca nativa, com o Tauri, e o binário `page`, em WebAssembly, que monta a `App` do `grimorio-ui`. Fora desses dois alvos ele é vazio, então as conferências do workspace não pedem as bibliotecas do Tauri. O projeto Android fica versionado em `gen/android`.
+
+O que a casca garante às telas:
+
+- **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. As abas trocam a entrada do histórico em vez de criar outra, então em `/colecao` e `/menus` abertas pelas abas o Voltar também sai. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
+- **Barras e teclado:** o WebView termina antes deles, então os `safe-area-inset` valem zero.
+- **Giro e segundo plano:** a página não recarrega. Se o Android encerrar o processo, o aplicativo reabre em `/`.
+- **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
+
 Os contratos da coleção, de busca e de sincronização entram com as suas tarefas.
