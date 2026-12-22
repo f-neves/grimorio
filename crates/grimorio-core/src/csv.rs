@@ -73,15 +73,11 @@ impl CardCondition {
     }
 
     /// Lê a condição como outros programas a escrevem: "LP", "Lightly Played",
-    /// `lightly_played`, "NM/M" ou "Near Mint Foil". `None` quando o nome é desconhecido ou muda de sentido
-    /// conforme a loja, como "Good" e "Played".
+    /// `lightly_played`, "NM/M" ou "Near Mint Foil". `None` quando o nome é
+    /// desconhecido ou muda de sentido conforme a loja, como "Good" e "Played".
     pub fn from_text(text: &str) -> Option<Self> {
-        let key: String = fold_accents(text)
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .collect();
-        // Há loja que escreve o acabamento junto: "Lightly Played Foil".
-        match key.strip_suffix("foil").unwrap_or(&key) {
+        let key = condition_key(text);
+        match split_finish(&key).0 {
             "nm" | "nearmint" | "m" | "mint" | "nmm" | "mnm" => Some(Self::NearMint),
             "sp" | "slightlyplayed" | "lp" | "lightlyplayed" | "lightplayed"
             | "goodlightlyplayed" => Some(Self::SlightlyPlayed),
@@ -90,6 +86,25 @@ impl CardCondition {
             "dmg" | "d" | "damaged" => Some(Self::Damaged),
             _ => None,
         }
+    }
+}
+
+/// A condição sem acento, espaço nem pontuação, em minúsculas.
+fn condition_key(text: &str) -> String {
+    fold_accents(text)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect()
+}
+
+/// Há loja que escreve o acabamento junto da condição: "Lightly Played Foil".
+fn split_finish(key: &str) -> (&str, CardFinish) {
+    if let Some(rest) = key.strip_suffix("nonfoil") {
+        (rest, CardFinish::Nonfoil)
+    } else if let Some(rest) = key.strip_suffix("foil") {
+        (rest, CardFinish::Foil)
+    } else {
+        (key, CardFinish::Nonfoil)
     }
 }
 
@@ -124,8 +139,9 @@ pub struct ParsedCollection {
 }
 
 /// Lê o CSV, separado por vírgula, ponto e vírgula ou tabulação, com as colunas
-/// em qualquer ordem. Aceita a linha `sep=;` no começo. Sem coluna de nome, não há o que ler. Linha sem nome é
-/// pulada; quantidade ausente ou inválida vale uma.
+/// em qualquer ordem. Aceita a linha `sep=;` no começo. Sem coluna de nome, não
+/// há o que ler. Linha sem nome é pulada; quantidade ausente ou inválida vale
+/// uma; sem acabamento, vale o que estiver junto da condição.
 pub fn parse_collection_csv(text: &str) -> ParsedCollection {
     let (text, declared) = split_separator_line(text);
     declared
@@ -135,17 +151,21 @@ pub fn parse_collection_csv(text: &str) -> ParsedCollection {
         .unwrap_or_default()
 }
 
-/// Separa a linha `sep=;`, que o Excel usa para dizer o separador.
+/// Separa a linha `sep=;`, que o Excel usa para dizer o separador. Ela pode vir
+/// entre aspas e com separadores sobrando, como em `"sep=;",,`.
 fn split_separator_line(text: &str) -> (&str, Option<char>) {
     let (line, rest) = text.split_once('\n').unwrap_or((text, ""));
-    let line = line.trim_start_matches(is_space).trim_end_matches('\r');
+    let line = line.trim_start_matches(|c| is_space(c) || c == '"');
     let mut chars = match line.split_at_checked(4) {
         Some((key, value)) if key.eq_ignore_ascii_case("sep=") => value.chars(),
         _ => return (text, None),
     };
-    match (chars.next(), chars.next()) {
-        (Some(separator), None) => (rest, Some(separator)),
-        _ => (text, None),
+    let separator = chars.next().filter(|&c| c == '\t' || !is_space(c));
+    let is_leftover = |c| Some(c) == separator || is_space(c) || matches!(c, '"' | ',' | ';');
+    if separator.is_some() && chars.all(is_leftover) {
+        (rest, separator)
+    } else {
+        (text, None)
     }
 }
 
@@ -182,6 +202,10 @@ fn parse_with(text: &str, separator: char) -> Option<ParsedCollection> {
             continue;
         };
         let condition = filled(condition_at);
+        let finish = match filled(finish_at) {
+            Some(text) => CardFinish::parse(&text),
+            None => split_finish(&condition_key(cell(condition_at))).1,
+        };
         let known = condition.as_deref().map(CardCondition::from_text);
         if let (Some(text), Some(None)) = (condition, known) {
             let row = parsed.rows.len();
@@ -193,7 +217,7 @@ fn parse_with(text: &str, separator: char) -> Option<ParsedCollection> {
             name,
             set_code: filled(set_at),
             collector_number: filled(number_at),
-            finish: CardFinish::parse(cell(finish_at)),
+            finish,
             quantity: parse_quantity(cell(quantity_at)),
             condition: known.flatten().unwrap_or_default(),
             scryfall_id: filled(id_at),
@@ -252,12 +276,15 @@ impl Records<'_> {
         }
     }
 
+    /// Espaço que não separa célula nem linha.
+    fn is_blank(&self, c: char) -> bool {
+        is_space(c) && c != self.separator && c != '\n'
+    }
+
     /// Lê uma célula e para no separador, na quebra de linha ou no fim do texto.
     /// Aspa só abre no começo da célula: em `borda 6"` ela é texto.
     fn cell(&mut self) -> String {
-        let start = self
-            .text
-            .trim_start_matches(|c| is_space(c) && c != self.separator && c != '\n');
+        let start = self.text.trim_start_matches(|c| self.is_blank(c));
         let mut value = String::new();
         if let Some(inside) = start.strip_prefix('"') {
             (value, self.text) = self.quoted(inside);
@@ -285,9 +312,8 @@ impl Records<'_> {
                 rest = next;
                 continue;
             }
-            let ends_cell = after.is_empty()
-                || after.starts_with([self.separator, '\n'])
-                || after.starts_with("\r\n");
+            let next = after.trim_start_matches(|c| self.is_blank(c));
+            let ends_cell = next.is_empty() || next.starts_with([self.separator, '\n']);
             if ends_cell || !value.contains('\n') {
                 return (value, after);
             }
