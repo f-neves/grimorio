@@ -12,7 +12,7 @@ O site e o aplicativo guardam os dados no aparelho e precisam das mesmas consult
 - O `rusqlite` 0.44 compila para `wasm32-unknown-unknown` pelo `sqlite-wasm-rs`. A prova 4 diz se o mesmo código de consulta serve aos dois lados. Se não servir, o site usa o pacote oficial do SQLite em JavaScript atrás da mesma interface.
 - A interface do banco é por caso de uso ("decks com contagens", "aplicar lote da sincronização"), nunca linha a linha: no aplicativo cada chamada do WebView serializa JSON, e no site cada uma atravessa o worker.
 - No site só uma aba abre o banco por vez. A segunda mostra um aviso com a opção de tentar de novo, nunca um erro.
-- **Primeiro acesso ao site novo:** o site atual guarda os dados do usuário no Supabase, não no navegador. O novo baixa a conta inteira para o OPFS e confere as contagens por tabela antes de mostrar as telas como prontas.
+- **Primeiro acesso ao site novo:** o site atual guarda os dados do usuário no Supabase, não no navegador. O novo baixa a conta inteira para o OPFS, em páginas, e compara as linhas recebidas com a contagem exata do servidor, tabela por tabela (o Supabase corta em 1.000 linhas por consulta, por padrão e sem erro), antes de mostrar as telas como prontas.
 - **Banco do aplicativo atual:** a conversão do esquema antigo é código próprio, testado com um banco inventado e com uma cópia anonimizada do banco real, comparando contagens e quantidades antes e depois.
 - A mesma bateria de consultas roda nos dois lados no CI, com a versão do SQLite conferida.
 
