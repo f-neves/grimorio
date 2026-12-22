@@ -1,0 +1,28 @@
+[package]
+name = "prova-navegacao"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Tabela vazia: mantém a prova fora do workspace da raiz.
+[workspace]
+
+[dependencies]
+js-sys = "=0.3.107"
+leptos = { version = "=0.8.23", features = ["csr"] }
+leptos_router = "=0.8.17"
+serde = { version = "1", features = ["derive"] }
+serde-wasm-bindgen = "=0.6.5"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Element", "History", "HtmlElement", "Location", "Window"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
