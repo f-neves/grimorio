@@ -45,7 +45,13 @@ fn Status() -> impl IntoView {
     let read = || {
         let window = window();
         let path = window.location().pathname().unwrap_or_default();
-        (path, window.history().and_then(|history| history.length()).unwrap_or_default())
+        (
+            path,
+            window
+                .history()
+                .and_then(|history| history.length())
+                .unwrap_or_default(),
+        )
     };
     let (browser, set_browser) = signal(read());
     Effect::new(move |_| {

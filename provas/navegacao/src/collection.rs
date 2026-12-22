@@ -40,7 +40,10 @@ pub fn Collection() -> impl IntoView {
     let (viewport, set_viewport) = signal((0.0, 0.0));
     let measure = move || {
         if let Some(list) = list.get_untracked() {
-            set_viewport.set((f64::from(list.scroll_top()), f64::from(list.client_height())));
+            set_viewport.set((
+                f64::from(list.scroll_top()),
+                f64::from(list.client_height()),
+            ));
         }
     };
     Effect::new(move |_| {

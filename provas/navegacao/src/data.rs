@@ -19,7 +19,11 @@ fn tauri_internals() -> Option<JsValue> {
 }
 
 pub fn source_name() -> &'static str {
-    if tauri_internals().is_some() { "Tauri" } else { "navegador" }
+    if tauri_internals().is_some() {
+        "Tauri"
+    } else {
+        "navegador"
+    }
 }
 
 async fn invoke(internals: &JsValue, command: &str) -> Result<JsValue, JsValue> {
@@ -39,7 +43,15 @@ pub async fn list_decks() -> Result<Vec<Deck>, String> {
 }
 
 fn sample_decks() -> Vec<Deck> {
-    [(1, "Elfos de Llanowar", 60), (2, "Dragões do Caos", 100), (3, "Controle azul", 75)]
-        .map(|(id, name, cards)| Deck { id, name: name.into(), cards })
-        .into()
+    [
+        (1, "Elfos de Llanowar", 60),
+        (2, "Dragões do Caos", 100),
+        (3, "Controle azul", 75),
+    ]
+    .map(|(id, name, cards)| Deck {
+        id,
+        name: name.into(),
+        cards,
+    })
+    .into()
 }
