@@ -1,0 +1,146 @@
+# APK do aplicativo, para arm64-v8a (celular) e x86_64 (emulador).
+#
+# No PR que toca no aplicativo, nas dependências ou nas ferramentas da montagem.
+# Mudança só nos outros crates monta no main, depois do merge: no PR, ela mais
+# que dobraria a espera, e os clippys do ci.yml já conferem esse código. A pedido:
+# gh workflow run app.yml --ref <ramo>. Só o main grava cache, e os PRs leem o dele.
+#
+# Escrito para repositório público, com as regras do ci.yml: sem segredo e sem
+# escrita. A chave de assinatura nasce e morre na rodada. O APK instala, mas não
+# por cima do de outra rodada: para isso, assine de novo com uma chave fixa.
+name: Aplicativo
+
+on:
+  pull_request:
+    paths:
+      - crates/grimorio-app/**
+      # O index.html do aplicativo aponta para estes.
+      - crates/grimorio-ui/style.css
+      - crates/grimorio-ui/fonts/**
+      - crates/grimorio-ui/icons-LICENSE.txt
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - .cargo/config.toml
+      - tools/ci/install.sh
+      - tools/ci/android.sh
+      - .github/workflows/app.yml
+  push:
+    branches: [main]
+    paths:
+      - crates/**
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - .cargo/config.toml
+      - tools/ci/install.sh
+      - tools/ci/android.sh
+      - .github/workflows/app.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  apk:
+    name: APK ${{ matrix.abi }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { abi: arm64, target: aarch64 }
+          - { abi: x86_64, target: x86_64 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain do rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}-linux-android
+      - name: NDK e build-tools
+        run: tools/ci/android.sh >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.abi }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # As bibliotecas do Tauri e dos plugins dele também trazem dependências do
+      # Gradle, então a versão delas entra na chave.
+      - name: Chave do cache do Gradle
+        id: key
+        run: |
+          tauri=$(grep -A1 '^name = "tauri' Cargo.lock | sha256sum | cut -c1-16)
+          echo "key=${{ hashFiles('crates/grimorio-app/**/*.gradle*', 'crates/grimorio-app/**/gradle-wrapper.properties') }}-$tauri" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: gradle
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-app-${{ steps.key.outputs.key }}
+          restore-keys: |
+            gradle-partial-${{ steps.key.outputs.key }}-
+            gradle-app-
+      - name: Tauri, trunk, wasm-bindgen e wasm-opt
+        run: tools/ci/install.sh "$RUNNER_TEMP/tools" tauri trunk wasm-bindgen wasm-opt >> "$GITHUB_PATH"
+      # O `beforeBuildCommand` chama o trunk com `--offline`, como no ci.yml.
+      - name: Dependências
+        run: cargo fetch --locked
+      # O Maven Central às vezes recusa as máquinas do CI por excesso de pedidos.
+      # Só essa falha tenta de novo; o que já baixou e compilou fica.
+      - name: Montagem
+        id: build
+        shell: bash # liga o pipefail
+        run: |
+          for wait in 30 90 0; do
+            cargo tauri android build --ci --apk --split-per-abi --target ${{ matrix.target }} -- --locked 2>&1 | tee "$RUNNER_TEMP/build.log" && exit 0
+            grep -q 'Received status code 429' "$RUNNER_TEMP/build.log" || exit 1
+            sleep $wait
+          done
+          exit 1
+        working-directory: crates/grimorio-app
+      # Só o main grava cache, aqui e no ci.yml: o de um PR não serve a outro, e
+      # juntos eles passam dos 10 GB, quando o GitHub apaga os menos usados.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle.outputs.cache-primary-key }}
+      # Montagem que falhou guarda o que já baixou, para a próxima pedir menos ao
+      # Maven Central. Só é lido enquanto não houver o cache completo desta chave.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: failure() && steps.build.outcome == 'failure' && github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-partial-${{ steps.key.outputs.key }}-${{ matrix.abi }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Assinatura com chave da rodada
+        run: |
+          key="$RUNNER_TEMP/rodada.jks"
+          keytool -genkeypair -keystore "$key" -storepass rodada -alias rodada -keyalg RSA -keysize 2048 -validity 30 -dname CN=rodada
+          mkdir out
+          "$BUILD_TOOLS/zipalign" -P 16 4 "crates/grimorio-app/gen/android/app/build/outputs/apk/${{ matrix.abi }}/release/app-${{ matrix.abi }}-release-unsigned.apk" "$RUNNER_TEMP/a.apk"
+          # Chave de teste só assina o pacote de teste.
+          "$BUILD_TOOLS/aapt2" dump badging "$RUNNER_TEMP/a.apk" | grep "^package: name='com.neves.grimorio.dev'"
+          "$BUILD_TOOLS/apksigner" sign --ks "$key" --ks-pass pass:rodada --out "out/grimorio-dev-${{ matrix.abi }}.apk" "$RUNNER_TEMP/a.apk"
+          "$BUILD_TOOLS/apksigner" verify "out/grimorio-dev-${{ matrix.abi }}.apk"
+          stat --format '%n: %s bytes' out/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-${{ matrix.abi }}
+          path: out/*.apk
+          if-no-files-found: error
+          retention-days: 7

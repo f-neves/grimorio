@@ -222,7 +222,7 @@ fn pending_line_identity(file: &File) {
     );
     assert_eq!(
         store.add_card(&deck, &pending("  ")),
-        Err(StoreError::Invalid("carta sem nome"))
+        Err(StoreError::Invalid("carta sem nome".into()))
     );
 }
 

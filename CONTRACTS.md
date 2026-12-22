@@ -15,7 +15,7 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `card_sort` | `SortMode` e `sort_cards`: ordem das listas do deck e da coleção |
 | `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número, acabamento (`*F*` e `*E*`) e a linha original, mais os avisos que a tela deve mostrar |
 | `csv` | `parse_collection_csv`: CSV de coleção para `ParsedCollection`: as linhas, mais as condições que não se reconheceu e entraram como NM |
-| `storage` | `StoreError` e `Reply`, comuns às interfaces de banco |
+| `storage` | `StoreError`, `Reply` e o estado do banco (`StoreStatus`, `StoreAccess`), comuns às interfaces de banco |
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
 | `decks` | `DeckStore`, a interface dos decks, com os tipos que ela recebe e devolve; `over_limit`, a conta do limite de cópias |
 
@@ -54,8 +54,27 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 - O nome que o aparelho só conhece de uma carta vale para ela, mesmo que exista outra com o mesmo nome que ele nunca viu.
 - O nome que só uma linha exibe continua valendo depois que ela sai: a importação o anota no aparelho, com a carta dele, se alguma linha sem edição o usa. Ele não segura cópia nenhuma no deck. Quando o usuário diz que a linha é de outra carta (`set_printings`), a anotação da carta antiga é apagada.
 - A pendente de duas faces também é dona delas. Quando a lista a cita por uma face, a linha que fica leva o nome inteiro.
+- Exceção conhecida, a corrigir antes de a importação chegar à tela: quando uma linha proxy e uma linha real da mesma carta exibem nomes diferentes, que só existem nas linhas, e a lista cita os dois, a linha proxy é segurada pelo nome e uma cópia real sai a mais. O total da lista é respeitado.
 - Na lista importada, proxy não vira cópia real. A quantidade da lista é o total da carta na zona: ficam primeiro as cópias reais que já existem, depois as proxies que já existem, na edição delas, e só o que ainda faltar entra como cópia real. Com 1 proxy no deck, a lista com 4 deixa 1 proxy e 3 reais. Se a lista marcar proxy numa carta, vale o que ela diz para aquela carta e zona.
 - A carta gravada traz os dados da impressão, e o banco os guarda. `DeckCard::printing` só fica vazio na carta pendente ou quando a linha chegou por sincronização antes dos dados.
+
+### Estado do banco
+
+A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn DeckStore>, access: Rc<dyn StoreAccess> }`, que é do `grimorio-ui`. `StoreError` e `StoreStatus` são `Clone + PartialEq + Send + Sync`.
+
+| `StoreStatus` | As chamadas | A tela |
+|---|---|---|
+| `Opening` | esperam, na ordem | mostra carregando |
+| `Ready` | são atendidas | relê a cada vez que chega aqui: outra aba pode ter gravado |
+| `InOtherTab(TakeOver)` | voltam `InUse` | mostra aviso, nunca lista vazia. O banco abre sozinho quando a outra aba o solta |
+| `Failed(erro)` | voltam o erro | mostra o erro. `Unsupported` e `NewerSchema` não se resolvem tentando de novo |
+
+- As chamadas são atendidas na ordem em que foram feitas, e toda `Reply` termina. Se o banco passa para outra aba, a que já tinha entrado volta com a resposta dela, e a que não foi gravada volta `InUse`. Se o banco cai, a que estava com ele volta `Interrupted`: pode ter entrado ou não, então a tela relê antes de repetir. A gravação nunca fica pela metade.
+- `watch` é chamado uma vez pela `App` e vale até a página fechar. Só avisa mudança, e nunca de dentro da própria chamada `watch`: o estado inicial se lê com `status()`.
+- `take_over()` pede o banco à outra aba, que termina a gravação em curso, fecha o banco e passa a mostrar o aviso. O estado vai a `Asked` e, sem resposta em 5 s (aba congelada no celular), a `NoAnswer`: a tela pede para fechar a outra aba. Pode ser chamado de novo em `NoAnswer`. Fora de `InOtherTab`, e em `Asked`, não faz nada.
+- `retry()` abre outro worker, passando por `Opening`. Vale em `Failed` e em `Opening`: a tela pode oferecê-lo se a abertura demorar mais que uns 10 s. As chamadas que esperavam continuam esperando.
+- A abertura que passa 120 s sem dar notícia vai a `Failed`. Desfazer uma gravação grande interrompida, com o disco ocupado, já levou 87 s.
+- O worker que cai é trocado por outro, até três vezes em um minuto. Na quarta, o estado vai a `Failed`.
 
 ## `grimorio-store`
 
@@ -85,9 +104,26 @@ Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `
 
 Entrada do site, montada com `trunk build --release --locked` em `crates/grimorio-web`, com o trunk 0.22.2, o wasm-bindgen 0.2.130 e o wasm-opt `version_131`, fixados no `Trunk.toml`: outra versão do trunk recusa montar. O `dist/` usa caminhos absolutos: quem publica serve na raiz, devolve o `index.html` para endereço de tela e responde 404 para arquivo ausente. Endereço de arquivo é o que termina em extensão (`.css`, `.woff2`), então endereço de tela não leva ponto no último trecho.
 
+`page::open()` devolve as duas metades da ligação com o banco: `Remote`, que implementa as interfaces do núcleo, e `Link`, que implementa `StoreAccess`. Só um worker abre o SQLite, em OPFS, e só com a trava `grimorio` do Web Locks na mão. O navegador sem Web Locks ou sem OPFS dá `Unsupported`: nada é gravado em memória às escondidas. A janela anônima do Chrome tem OPFS e funciona, mas o navegador apaga tudo quando ela fecha, e não há como saber que ela é anônima.
+
+- Interface nova: uma lista `calls!` em `calls.rs`, com o nome, os argumentos, a resposta e o método do `Store` de cada chamada, e uma variante em `Call`.
+- O worker é outro binário, `store-worker`, com a feature `store`. A página é montada sem ela, para não carregar o SQLite.
+- Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed`, com o texto que manda recarregar: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.
+
 Conferências do site montado, as mesmas do CI:
 
 - `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. Tela com rota nova entra na lista.
+
+## `grimorio-app`
+
+Aplicativo Android, pacote `com.neves.grimorio.dev`, montado só pelo CI. O crate tem duas entradas, com dependências separadas por alvo: a biblioteca nativa, com o Tauri, e o binário `page`, em WebAssembly, que monta a `App` do `grimorio-ui`. Fora desses dois alvos ele é vazio, então as conferências do workspace não pedem as bibliotecas do Tauri. O projeto Android fica versionado em `gen/android`.
+
+O que a casca garante às telas:
+
+- **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. Nas outras telas que têm a barra `.tabs`, passa antes por Decks, tocando na aba dela. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
+- **Barras e teclado:** o WebView termina antes deles, então os `safe-area-inset` valem zero.
+- **Giro e segundo plano:** a página não recarrega. Se o Android encerrar o processo, o aplicativo reabre em `/`.
+- **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
 
 Os contratos da coleção, de busca e de sincronização entram com as suas tarefas.

@@ -1,11 +1,13 @@
 //! Leitura de lista de deck em texto: Moxfield, Archidekt, Arena e texto
 //! simples.
 
+use serde::{Deserialize, Serialize};
+
 use crate::csv::CardFinish;
 use crate::text::{is_space, lines, normalize_name, trim, trim_end};
 
 /// Parte do deck em que a carta está.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CardZone {
     Main,
     Side,

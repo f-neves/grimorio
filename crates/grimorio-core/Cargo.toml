@@ -7,6 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Os tipos das interfaces atravessam o worker do site e a casca do aplicativo.
+serde.workspace = true
 unicode-normalization.workspace = true
 
 [dev-dependencies]
