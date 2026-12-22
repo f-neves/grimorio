@@ -7,8 +7,8 @@ use grimorio_core::card_meta::{Color, uses_color_identity};
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
-    CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckSummary, DeckWritten,
-    NewDeckCard, OverLimit, PrintingChange, over_limit,
+    CardKey, CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckSummary,
+    DeckWritten, NewDeckCard, OverLimit, PrintingChange, over_limit,
 };
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
@@ -240,34 +240,15 @@ impl Store {
         self.write(|tx| {
             summary(tx, deck)?;
             let current = deck_cards(tx, deck)?;
+            for printing in cards.iter().filter_map(|card| card.printing.as_ref()) {
+                save_printing(tx, printing).map_err(failed)?;
+            }
             // As linhas que a lista cita, na mesma zona, dão lugar às dela.
             let mut replaced = BTreeMap::new();
             let mut lines: Vec<Line> = Vec::new();
-            for card in cards {
-                let mut line = Line::new(card)?;
-                if let Some(printing) = &card.printing {
-                    save_printing(tx, printing).map_err(failed)?;
-                }
-                let probe = line.as_card(deck, card);
-                let same: Vec<_> = current
-                    .iter()
-                    .filter(|old| old.zone == card.zone && old.is_same_card(&probe))
-                    .collect();
-                // Carta que a lista não identificou não apaga os dados da que já
-                // estava pronta: fica com a edição dela.
-                if line.printing_id.is_none()
-                    && let Some(ready) = same.iter().find(|old| old.printing_id.is_some())
-                {
-                    line = Line {
-                        quantity: line.quantity,
-                        ..Line::of(ready)
-                    };
-                }
-                replaced.extend(same.iter().map(|old| (old.id.clone(), *old)));
-                match lines.iter_mut().find(|other| other.is_same_line(&line)) {
-                    Some(other) => other.quantity = other.quantity.saturating_add(line.quantity),
-                    None => lines.push(line),
-                }
+            for cited in cite(&current, cards)? {
+                lines.extend(cited.lines_to_write());
+                replaced.extend(cited.old.iter().map(|old| (old.id.clone(), *old)));
             }
 
             // Linha idêntica continua a mesma, só com a quantidade da lista.
@@ -276,35 +257,162 @@ impl Store {
                 let twin = replaced
                     .values()
                     .find(|old| Line::of(old).is_same_line(line));
-                let id = twin.map(|old| old.id.clone());
-                if let Some(id) = &id {
+                let twin = twin.map(|old| (old.id.clone(), old.quantity));
+                if let Some((id, _)) = &twin {
                     replaced.remove(id);
                 }
-                kept.push(id);
+                kept.push(twin);
             }
             let mut touched = Touched::default();
             for id in replaced.keys() {
                 remove(tx, id)?;
                 touched.removed(id.clone());
             }
+            let replaced: Vec<_> = replaced.values().map(|old| (old, old.key())).collect();
             for (line, kept) in lines.iter().zip(kept) {
-                let id = if let Some(id) = kept {
-                    set_quantity(tx, &id, line.quantity)?;
-                    id
-                } else {
-                    put(tx, deck, line)?
+                let (id, mut wrote) = match kept {
+                    Some((id, quantity)) if quantity == line.quantity => (id, false),
+                    Some((id, _)) => {
+                        set_quantity(tx, &id, line.quantity)?;
+                        (id, true)
+                    }
+                    None => (put(tx, deck, line)?, true),
                 };
                 // Trocar a edição pela lista não perde as etiquetas da carta.
-                let new = read_card(tx, &id)?;
-                let same = |old: &&&DeckCard| old.zone == new.zone && old.is_same_card(&new);
-                for old in replaced.values().filter(same) {
-                    merge_tags(tx, &old.id, &id)?;
+                if !replaced.is_empty() {
+                    let key = read_card(tx, &id)?.key();
+                    let same = replaced
+                        .iter()
+                        .filter(|(old, other)| old.zone == line.zone && other.is_same(&key));
+                    for (old, _) in same {
+                        wrote |= merge_tags(tx, &old.id, &id)?;
+                    }
                 }
-                touched.changed(id);
+                if wrote {
+                    touched.changed(id);
+                }
             }
             touched.finish(tx)
         })
     }
+}
+
+/// Uma carta citada pela lista importada, numa zona.
+struct Cited<'a> {
+    /// As linhas da lista, com as idênticas somadas.
+    lines: Vec<Line>,
+    zone: CardZone,
+    /// A carta, como cada linha da lista a escreveu.
+    keys: Vec<CardKey>,
+    /// As linhas que o deck já tem.
+    old: Vec<&'a DeckCard>,
+}
+
+/// Reúne a lista por carta e zona, com o que o deck já tem de cada uma.
+fn cite<'a>(current: &'a [DeckCard], cards: &[NewDeckCard]) -> Outcome<Vec<Cited<'a>>> {
+    let mut unclaimed: Vec<_> = current.iter().map(|old| (old, old.key())).collect();
+    let mut all: Vec<Cited<'a>> = Vec::new();
+    for card in cards {
+        let line = Line::new(card)?;
+        let printing = card.printing.as_ref();
+        let key = CardKey::new(
+            &line.name,
+            line.oracle_id.as_deref(),
+            printing.map(|p| &*p.name),
+        );
+        let known = all.iter().position(|cited| {
+            cited.zone == card.zone && cited.keys.iter().any(|other| other.is_same(&key))
+        });
+        let mut cited = match known {
+            Some(at) => all.remove(at),
+            None => Cited {
+                lines: Vec::new(),
+                zone: card.zone,
+                keys: Vec::new(),
+                old: Vec::new(),
+            },
+        };
+        unclaimed.retain(|(old, other)| {
+            let same = old.zone == card.zone && other.is_same(&key);
+            if same {
+                cited.old.push(old);
+            }
+            !same
+        });
+        cited.add(line);
+        cited.keys.push(key);
+        // Volta para o mesmo lugar: a ordem da lista é a das linhas novas.
+        all.insert(known.unwrap_or(all.len()), cited);
+    }
+    Ok(all)
+}
+
+impl Cited<'_> {
+    fn add(&mut self, mut line: Line) {
+        // Carta que a lista não identificou não apaga os dados da que já estava
+        // pronta: fica com a edição dela, de preferência a de uma cópia real.
+        if line.printing_id.is_none() {
+            let ready = self.old.iter().filter(|old| old.printing_id.is_some());
+            if let Some(ready) = ready.min_by_key(|old| old.proxy != line.proxy) {
+                line = Line {
+                    quantity: line.quantity,
+                    proxy: line.proxy,
+                    ..Line::of(ready)
+                };
+            }
+        }
+        match self
+            .lines
+            .iter_mut()
+            .find(|other| other.is_same_line(&line))
+        {
+            Some(other) => other.quantity = other.quantity.saturating_add(line.quantity),
+            None => self.lines.push(line),
+        }
+    }
+
+    /// As linhas que a carta passa a ter. A quantidade da lista é o total. Ficam
+    /// primeiro as cópias reais que já existem, depois as proxies que já
+    /// existem, e só o que ainda faltar entra como cópia real. Se a lista marca
+    /// proxy, vale o que ela diz.
+    fn lines_to_write(&self) -> Vec<Line> {
+        let mut lines = self.lines.clone();
+        if lines.iter().any(|line| line.proxy) {
+            return lines;
+        }
+        let total: u64 = lines.iter().map(|line| u64::from(line.quantity)).sum();
+        let real = self.old.iter().filter(|old| !old.proxy);
+        let real: u64 = real.map(|old| u64::from(old.quantity)).sum();
+        let mut room = total.saturating_sub(real);
+        let mut proxies = Vec::new();
+        for old in self.old.iter().filter(|old| old.proxy) {
+            let quantity = take(&mut room, old.quantity);
+            proxies.push(Line {
+                quantity,
+                ..Line::of(old)
+            });
+        }
+        // O que as proxies cobrem sai primeiro das cópias que seriam novas.
+        let mut covered = proxies.iter().map(|line| u64::from(line.quantity)).sum();
+        for line in lines.iter_mut().rev() {
+            let twin = self.old.iter().find(|old| Line::of(old).is_same_line(line));
+            let owned = twin.map_or(0, |old| old.quantity);
+            line.quantity -= take(&mut covered, line.quantity.saturating_sub(owned));
+        }
+        for line in lines.iter_mut().rev() {
+            line.quantity -= take(&mut covered, line.quantity);
+        }
+        lines.extend(proxies);
+        lines.retain(|line| line.quantity > 0);
+        lines
+    }
+}
+
+/// Tira de `from` até `wanted` cópias e diz quantas tirou.
+fn take(from: &mut u64, wanted: u32) -> u32 {
+    let taken = u32::try_from(*from).unwrap_or(u32::MAX).min(wanted);
+    *from -= u64::from(taken);
+    taken
 }
 
 /// O que identifica uma linha do deck (ADR 0007), com o que se grava nela.
@@ -346,23 +454,6 @@ impl Line {
             finish: card.finish,
             proxy: card.proxy,
             quantity: card.quantity,
-        }
-    }
-
-    /// A linha como carta do deck, para comparar com as que estão lá.
-    fn as_card(&self, deck: &DeckId, source: &NewDeckCard) -> DeckCard {
-        DeckCard {
-            id: DeckCardId(String::new()),
-            deck_id: deck.clone(),
-            zone: self.zone,
-            name: self.name.clone(),
-            quantity: self.quantity,
-            finish: self.finish,
-            proxy: self.proxy,
-            oracle_id: self.oracle_id.clone(),
-            printing_id: self.printing_id.clone(),
-            printing: source.printing.clone(),
-            added_at: 0,
         }
     }
 
@@ -555,8 +646,8 @@ fn remove(conn: &Connection, id: &DeckCardId) -> Outcome<()> {
     Ok(())
 }
 
-/// Junta em `to` as etiquetas postas à mão em `from`.
-fn merge_tags(conn: &Connection, from: &DeckCardId, to: &DeckCardId) -> Outcome<()> {
+/// Junta em `to` as etiquetas postas à mão em `from`. Diz se `to` mudou.
+fn merge_tags(conn: &Connection, from: &DeckCardId, to: &DeckCardId) -> Outcome<bool> {
     let read = |id: &DeckCardId| -> Outcome<Option<Vec<String>>> {
         let text: Option<String> = conn
             .prepare_cached("SELECT tags FROM deck_cards WHERE id = ?1")
@@ -567,13 +658,17 @@ fn merge_tags(conn: &Connection, from: &DeckCardId, to: &DeckCardId) -> Outcome<
             .map_err(|error| StoreError::Failed(error.to_string()))
     };
     let Some(extra) = read(from)? else {
-        return Ok(());
+        return Ok(false);
     };
-    let mut tags = read(to)?.unwrap_or_default();
+    let before = read(to)?;
+    let mut tags = before.clone().unwrap_or_default();
     for tag in extra {
         if !tags.contains(&tag) {
             tags.push(tag);
         }
+    }
+    if before.as_ref() == Some(&tags) {
+        return Ok(false);
     }
     let text = serde_json::Value::from(tags).to_string();
     conn.execute(
@@ -581,7 +676,7 @@ fn merge_tags(conn: &Connection, from: &DeckCardId, to: &DeckCardId) -> Outcome<
         params![to.0, text],
     )
     .map_err(failed)?;
-    Ok(())
+    Ok(true)
 }
 
 /// Uma linha viva, de um deck vivo.

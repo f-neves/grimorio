@@ -80,23 +80,36 @@ pub struct DeckCard {
     pub added_at: i64,
 }
 
-impl DeckCard {
-    /// As duas linhas são a mesma carta, em qualquer impressão? Sem `oracle_id`
-    /// num dos lados, decide o nome, exibido ou em inglês.
-    pub fn is_same_card(&self, other: &Self) -> bool {
-        if let (Some(one), Some(two)) = (&self.oracle_id, &other.oracle_id) {
-            return one == two;
+/// O que diz se duas linhas são a mesma carta, em qualquer impressão.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardKey {
+    oracle_id: Option<String>,
+    /// Nome exibido e nome em inglês, normalizados.
+    names: Vec<String>,
+}
+
+impl CardKey {
+    pub fn new(name: &str, oracle_id: Option<&str>, english_name: Option<&str>) -> Self {
+        let names = [Some(name), english_name].into_iter().flatten();
+        Self {
+            oracle_id: oracle_id.map(str::to_owned),
+            names: names.map(normalize_name).collect(),
         }
-        let names: Vec<String> = other.normalized_names().collect();
-        self.normalized_names().any(|name| names.contains(&name))
     }
 
-    fn normalized_names(&self) -> impl Iterator<Item = String> {
-        let english = self.printing.as_ref().map(|printing| &printing.name);
-        [Some(&self.name), english]
-            .into_iter()
-            .flatten()
-            .map(|name| normalize_name(name))
+    /// Sem `oracle_id` num dos lados, decide o nome, exibido ou em inglês.
+    pub fn is_same(&self, other: &Self) -> bool {
+        match (&self.oracle_id, &other.oracle_id) {
+            (Some(one), Some(two)) => one == two,
+            (None, _) | (_, None) => self.names.iter().any(|name| other.names.contains(name)),
+        }
+    }
+}
+
+impl DeckCard {
+    pub fn key(&self) -> CardKey {
+        let english = self.printing.as_ref().map(|printing| &*printing.name);
+        CardKey::new(&self.name, self.oracle_id.as_deref(), english)
     }
 
     fn copy_limit(&self, format: Option<&str>) -> CopyLimit {
@@ -224,21 +237,25 @@ pub fn over_limit(
     cards: &[DeckCard],
     wanted: impl Fn(&DeckCard) -> bool,
 ) -> Vec<OverLimit> {
-    let counted: Vec<&DeckCard> = cards
+    let counted: Vec<(&DeckCard, CardKey)> = cards
         .iter()
         .filter(|card| card.zone != CardZone::Maybe)
+        .map(|card| (card, card.key()))
         .collect();
-    let mut seen: Vec<&DeckCard> = Vec::new();
+    let mut seen: Vec<&CardKey> = Vec::new();
     let mut over = Vec::new();
-    for &card in counted.iter().filter(|card| wanted(card)) {
-        if seen.iter().any(|other| other.is_same_card(card)) {
+    for (card, key) in counted.iter().filter(|(card, _)| wanted(card)) {
+        if seen.iter().any(|other| other.is_same(key)) {
             continue;
         }
-        seen.push(card);
-        let same = || counted.iter().filter(|other| other.is_same_card(card));
+        seen.push(key);
+        let same = || {
+            let same = counted.iter().filter(|(_, other)| other.is_same(key));
+            same.map(|(other, _)| *other)
+        };
         // Quem tem os dados da carta sabe o limite; a pendente só tem o nome.
         let known = same().find(|other| other.printing.is_some());
-        let CopyLimit::AtMost(limit) = known.map_or(card, |known| known).copy_limit(format) else {
+        let CopyLimit::AtMost(limit) = known.unwrap_or(card).copy_limit(format) else {
             continue;
         };
         let copies = same().map(|other| u64::from(other.quantity)).sum();

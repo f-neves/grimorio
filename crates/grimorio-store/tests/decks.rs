@@ -40,6 +40,7 @@ battery! {
     deck_list
     deck_order
     importing_a_list
+    importing_over_proxies
     reopening
     failures_change_nothing
     through_the_interface
@@ -621,7 +622,8 @@ fn importing_a_list(file: &File) {
     assert_eq!(
         lines(&store, &deck),
         [
-            "5 main Opt Opt-dmr",
+            "4 main Opt Opt-dmr",
+            "1 main Opt Opt-dmr proxy",
             "1 side Opt Opt-dmr",
             "1 main Ilha Ilha-a",
             "4 main Elfo Elfo-b",
@@ -630,7 +632,7 @@ fn importing_a_list(file: &File) {
         ]
     );
     assert_eq!(written.changed.len(), 4);
-    assert_eq!(written.removed.len(), 3);
+    assert_eq!(written.removed.len(), 2);
     assert_eq!(written.over_limit.len(), 1);
     assert_eq!(
         (written.over_limit[0].copies, written.over_limit[0].limit),
@@ -644,7 +646,114 @@ fn importing_a_list(file: &File) {
         conn.query_row(sql, [], |row| row.get::<_, String>(0))
             .unwrap()
     });
-    assert_eq!(tags, r#"["Opt"] ["Opt"] ["Ilha"] ["Elfo"] ["Raio"] -"#);
+    assert_eq!(
+        tags,
+        r#"["Opt"] ["Opt"] ["Opt"] ["Ilha"] ["Elfo"] ["Raio"] -"#
+    );
+}
+
+/// Nome do caso, o que há no deck, a lista e como o deck fica.
+type Import<'a> = (&'a str, &'a [NewDeckCard], &'a [NewDeckCard], &'a [&'a str]);
+
+/// A quantidade da lista é o total da carta na zona, e proxy não vira real.
+fn importing_over_proxies(file: &File) {
+    let mut store = file.store();
+    let ring = |quantity, edition| times(quantity, card(printing("Sol Ring", edition)));
+    let proxy = |quantity, edition| as_proxy(ring(quantity, edition));
+    let unknown = |quantity| times(quantity, pending("sol ring"));
+    let cases: [Import<'_>; 11] = [
+        (
+            "nada muda",
+            &[proxy(1, "a")],
+            &[ring(1, "a")],
+            &["1 a proxy"],
+        ),
+        (
+            "o que falta entra como real",
+            &[proxy(1, "a")],
+            &[ring(4, "a")],
+            &["1 a proxy", "3 a"],
+        ),
+        (
+            "as reais bastam",
+            &[ring(4, "a"), proxy(2, "a")],
+            &[ring(3, "a")],
+            &["3 a"],
+        ),
+        (
+            "a proxy completa",
+            &[ring(2, "a"), proxy(2, "a")],
+            &[ring(3, "a")],
+            &["2 a", "1 a proxy"],
+        ),
+        (
+            "a proxy fica na edição dela",
+            &[ring(1, "a"), proxy(1, "b")],
+            &[ring(3, "c")],
+            &["1 b proxy", "2 c"],
+        ),
+        (
+            "a proxy cobre a cópia que seria nova",
+            &[ring(1, "a"), proxy(1, "a")],
+            &[ring(1, "a"), ring(1, "b")],
+            &["1 a", "1 a proxy"],
+        ),
+        (
+            "duas proxies",
+            &[proxy(2, "a"), proxy(2, "b")],
+            &[ring(3, "a")],
+            &["2 a proxy", "1 b proxy"],
+        ),
+        (
+            "a lista marca proxy",
+            &[ring(2, "a"), proxy(1, "b")],
+            &[ring(1, "a"), proxy(3, "a")],
+            &["1 a", "3 a proxy"],
+        ),
+        (
+            "não identificada, só com proxy",
+            &[proxy(1, "a")],
+            &[unknown(3)],
+            &["1 a proxy", "2 a"],
+        ),
+        (
+            "não identificada, com a real pronta",
+            &[proxy(1, "a"), ring(1, "b")],
+            &[unknown(3)],
+            &["1 a proxy", "2 b"],
+        ),
+        (
+            "outra zona não conta",
+            &[in_zone(CardZone::Side, proxy(1, "a"))],
+            &[ring(1, "a")],
+            &["1 a proxy side", "1 a"],
+        ),
+    ];
+    for (name, before, list, after) in cases {
+        let deck = new_deck(&mut store, "casual");
+        for card in before {
+            store.add_card(&deck, card).unwrap();
+        }
+        let written = store.replace_cards(&deck, list).unwrap();
+        let describe = |c: &DeckCard| {
+            let edition = c.printing.as_ref().map_or("pendente", |p| &p.set_code);
+            let proxy = if c.proxy { " proxy" } else { "" };
+            let side = if c.zone == CardZone::Side {
+                " side"
+            } else {
+                ""
+            };
+            format!("{} {edition}{proxy}{side}", c.quantity)
+        };
+        let found: Vec<_> = cards(&store, &deck).iter().map(describe).collect();
+        assert_eq!(found, after, "{name}");
+        // Importar de novo não grava nada.
+        let again = store.replace_cards(&deck, list).unwrap();
+        assert_eq!(again, CardsWritten::default(), "{name}");
+        if name == "nada muda" {
+            assert_eq!(written, CardsWritten::default());
+        }
+    }
 }
 
 fn reopening(file: &File) {

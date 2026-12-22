@@ -45,6 +45,7 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 - `CardsWritten` traz as linhas que mudaram, já como ficaram, as que saíram e as cartas gravadas que passaram do limite de cópias. Nada é cortado: a tela decide.
 - Linhas só se juntam quando ficam idênticas (ADR 0007). As etiquetas postas à mão se somam.
 - `replace_cards` troca a quantidade das cartas que a lista cita, zona por zona. As outras ficam. Carta que a lista não identificou fica com a edição que já tinha no deck.
+- Na lista importada, proxy não vira cópia real. A quantidade da lista é o total da carta na zona: ficam primeiro as cópias reais que já existem, depois as proxies que já existem, na edição delas, e só o que ainda faltar entra como cópia real. Com 1 proxy no deck, a lista com 4 deixa 1 proxy e 3 reais. Se a lista marcar proxy numa carta, vale o que ela diz para aquela carta e zona.
 - A carta gravada traz os dados da impressão, e o banco os guarda. `DeckCard::printing` só fica vazio na carta pendente ou quando a linha chegou por sincronização antes dos dados.
 
 ## `grimorio-store`
