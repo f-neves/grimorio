@@ -29,6 +29,7 @@ battery! {
     an_edition_keeps_the_place
     moving_keeps_proxies_apart
     moving_some_copies
+    undoing_a_move
     conditions_do_not_mix
     a_proxy_keeps_the_real_copies
     editing_lines
@@ -73,6 +74,7 @@ fn loose(name: &str) -> NewCollectionCard {
         finish: CardFinish::Nonfoil,
         condition: CardCondition::NearMint,
         proxy: false,
+        for_trade: false,
         printing: None,
     }
 }
@@ -95,6 +97,13 @@ fn at(location: &LocationId, card: NewCollectionCard) -> NewCollectionCard {
 fn as_proxy(card: NewCollectionCard) -> NewCollectionCard {
     NewCollectionCard {
         proxy: true,
+        ..card
+    }
+}
+
+fn for_trade(card: NewCollectionCard) -> NewCollectionCard {
+    NewCollectionCard {
+        for_trade: true,
         ..card
     }
 }
@@ -306,6 +315,51 @@ fn moving_some_copies(file: &File) {
     assert_eq!(tagged, 2);
 }
 
+/// Mover parte das cópias e trazê-las de volta deixa tudo como estava, mesmo que no
+/// destino haja uma linha igual com outras etiquetas, ou outra marcada para troca.
+fn undoing_a_move(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    for (there, tags) in [
+        (at(&case, opt()), "'[\"ramp\"]'"),
+        (at(&case, opt()), "NULL"),
+        (at(&case, for_trade(opt())), "'[]'"),
+        (at(&case, worn(opt())), "NULL"),
+    ] {
+        store.clear_collection(&Place::Everywhere).unwrap();
+        let ids = add(&mut store, &[times(3, opt()), there]);
+        let conn = store.into_connection();
+        let sql = format!(
+            "UPDATE collection SET tags = CASE WHEN location_id IS NULL
+               THEN '[\"draw\"]' ELSE {tags} END"
+        );
+        conn.execute_batch(&sql).unwrap();
+        let alive = |conn: &Connection| -> Vec<(String, u32, bool, Option<String>)> {
+            let sql = "SELECT id, quantity, for_trade, tags FROM collection
+                       WHERE deleted_at IS NULL ORDER BY id";
+            let mut select = conn.prepare(sql).unwrap();
+            let read =
+                |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?));
+            let rows = select.query_map([], read).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        let before = alive(&conn);
+        let mut store_again = Store::new(conn).unwrap();
+        let some = |card: &CollectionCardId| SomeCopies {
+            card: card.clone(),
+            quantity: 2,
+        };
+        let moved = store_again.move_collection_copies(&[some(&ids[0])], Some(&case));
+        let moved = moved.unwrap();
+        let there = moved.changed.iter().find(|card| card.location.is_some());
+        let back = [some(&there.unwrap().id)];
+        store_again.move_collection_copies(&back, None).unwrap();
+        let conn = store_again.into_connection();
+        assert_eq!(alive(&conn), before);
+        store = Store::new(conn).unwrap();
+    }
+}
+
 /// Antes, 1 NM mais 1 HP viravam 2 NM.
 fn conditions_do_not_mix(file: &File) {
     let mut store = file.store();
@@ -370,13 +424,15 @@ fn trade_marks(file: &File) {
     let case = place(&mut store, "Caixa");
     let ids = add(&mut store, &[opt(), at(&case, opt())]);
     store.set_for_trade(&ids[..1], true).unwrap();
-    // Somar não desmarca, e a linha marcada leva a marca para onde vai.
-    add(&mut store, &[opt()]);
-    assert_eq!(lines(&store), ["2 Opt-a NM troca", "1 Opt-a NM Caixa"]);
+    // Cópia nova não entra marcada, e a marcada não marca as outras.
+    add(&mut store, &[opt(), for_trade(opt())]);
     store.move_collection(&ids[..1], Some(&case)).unwrap();
-    assert_eq!(lines(&store), ["3 Opt-a NM troca Caixa"]);
-    store.set_for_trade(&ids[1..], false).unwrap();
-    assert_eq!(lines(&store), ["3 Opt-a NM Caixa"]);
+    let apart = ["2 Opt-a NM troca Caixa", "1 Opt-a NM Caixa", "1 Opt-a NM"];
+    assert_eq!(lines(&store), apart);
+    // Só junta quando o usuário iguala as duas.
+    let written = store.set_for_trade(&ids[..1], false).unwrap();
+    assert_eq!(written.removed, ids[..1]);
+    assert_eq!(lines(&store), ["3 Opt-a NM Caixa", "1 Opt-a NM"]);
 }
 
 fn locations(file: &File) {
@@ -396,10 +452,10 @@ fn locations(file: &File) {
     assert_eq!(names(&store), ["Bolsa", "Fichário", "Caixa"]);
 
     assert_eq!(store.rename_location(&case, "CAIXA").unwrap().name, "CAIXA");
-    for bad in ["bolsa", " "] {
-        let error = store.rename_location(&case, bad).unwrap_err();
-        assert!(matches!(error, StoreError::Invalid(_)), "{bad}");
-    }
+    let taken = store.rename_location(&case, "bolsa");
+    assert_eq!(taken, Err(StoreError::NameTaken));
+    let error = store.rename_location(&case, " ").unwrap_err();
+    assert!(matches!(error, StoreError::Invalid(_)));
     assert!(matches!(
         store.create_location(" ").unwrap_err(),
         StoreError::Invalid(_)
@@ -964,11 +1020,18 @@ fn new_printing_data(file: &File) {
     );
 }
 
-/// Impressão ou nome, acabamento, condição, proxy e local.
-type Key = (String, &'static str, &'static str, bool, Option<LocationId>);
+/// Impressão ou nome, acabamento, condição, proxy, local e marca de troca.
+type Key = (
+    String,
+    &'static str,
+    &'static str,
+    bool,
+    Option<LocationId>,
+    bool,
+);
 
-/// O que o modelo sabe de uma linha: cópias e marca de troca.
-type Model = BTreeMap<Key, (u64, bool)>;
+/// As cópias de cada linha.
+type Model = BTreeMap<Key, u64>;
 
 fn key(card: &CollectionCard) -> Key {
     let printing = card.printing_id.clone();
@@ -978,6 +1041,7 @@ fn key(card: &CollectionCard) -> Key {
         card.condition.code(),
         card.proxy,
         card.location.clone(),
+        card.for_trade,
     )
 }
 
@@ -989,13 +1053,12 @@ fn new_key(card: &NewCollectionCard) -> Key {
         card.condition.code(),
         card.proxy,
         card.location.clone(),
+        card.for_trade,
     )
 }
 
-fn put(model: &mut Model, key: Key, (copies, trade): (u64, bool)) {
-    let line = model.entry(key).or_default();
-    line.0 += copies;
-    line.1 |= trade;
+fn put(model: &mut Model, key: Key, copies: u64) {
+    *model.entry(key).or_default() += copies;
 }
 
 struct Dice(u64);
@@ -1025,6 +1088,7 @@ impl Dice {
             finish: self.pick(&[CardFinish::Nonfoil, CardFinish::Foil]),
             condition: self.pick(&[CardCondition::NearMint, CardCondition::HeavilyPlayed]),
             proxy: self.roll(3) == 0,
+            for_trade: self.roll(4) == 0,
             ..base
         }
     }
@@ -1051,18 +1115,14 @@ fn random_writes(_: &File) {
 }
 
 /// As linhas mudadas saem do modelo e voltam com a chave nova.
-fn change_lines(
-    model: &mut Model,
-    cards: &[CollectionCard],
-    change: impl Fn(&mut Key, &mut (u64, bool)),
-) {
+fn change_lines(model: &mut Model, cards: &[CollectionCard], change: impl Fn(&mut Key, &mut u64)) {
     let gone: Vec<_> = cards
         .iter()
         .map(|card| (key(card), model.remove(&key(card)).unwrap()))
         .collect();
     for (mut key, mut line) in gone {
         change(&mut key, &mut line);
-        if line.0 > 0 {
+        if line > 0 {
             put(model, key, line);
         }
     }
@@ -1078,10 +1138,10 @@ fn check_withdrawn(
     for taken in &line.taken {
         assert!(proxies || !taken.card.proxy);
         assert_eq!(taken.card.location.as_ref(), from);
-        model.get_mut(&key(&taken.card)).unwrap().0 -= u64::from(taken.quantity);
+        *model.get_mut(&key(&taken.card)).unwrap() -= u64::from(taken.quantity);
         out += taken.quantity;
     }
-    model.retain(|_, line| line.0 > 0);
+    model.retain(|_, line| *line > 0);
     assert_eq!(out + line.missing, 2);
 }
 
@@ -1099,13 +1159,11 @@ fn move_some(
         .map(|(card, wanted)| (card, wanted.min(card.quantity)))
         .collect();
     for (card, quantity) in &some {
-        let line = model.get_mut(&key(card)).unwrap();
-        let trade = line.1;
-        line.0 -= u64::from(*quantity);
-        model.retain(|_, line| line.0 > 0);
+        *model.get_mut(&key(card)).unwrap() -= u64::from(*quantity);
+        model.retain(|_, line| *line > 0);
         let mut key = key(card);
         key.4.clone_from(&to);
-        put(model, key, (u64::from(*quantity), trade));
+        put(model, key, u64::from(*quantity));
     }
     let copies = some.iter().map(|(card, quantity)| SomeCopies {
         card: card.id.clone(),
@@ -1150,7 +1208,7 @@ fn random_run(store: &mut Store, seed: u64) {
         let cards = all(store);
         let some = dice.some(&cards);
         let ids: Vec<_> = some.iter().map(|card| card.id.clone()).collect();
-        let change = |model: &mut Model, change: &dyn Fn(&mut Key, &mut (u64, bool))| {
+        let change = |model: &mut Model, change: &dyn Fn(&mut Key, &mut u64)| {
             change_lines(model, &some, change);
         };
         let total = |cards: &[CollectionCard]| -> u64 {
@@ -1164,7 +1222,7 @@ fn random_run(store: &mut Store, seed: u64) {
                 let id = ImportId(format!("{step}"));
                 let done = store.import_collection(&id, &list).unwrap();
                 for card in &list {
-                    put(&mut model, new_key(card), (card.quantity.into(), false));
+                    put(&mut model, new_key(card), card.quantity.into());
                 }
                 done.written
             }
@@ -1180,13 +1238,13 @@ fn random_run(store: &mut Store, seed: u64) {
             }
             4 => {
                 let trade = dice.roll(2) == 0;
-                change(&mut model, &|_, line| line.1 = trade);
+                change(&mut model, &|key, _| key.5 = trade);
                 store.set_for_trade(&ids, trade).unwrap()
             }
             5 => edit_some(store, &mut dice, &mut model, &some),
             6 => {
                 keeps_total = false;
-                change(&mut model, &|_, line| line.0 = 0);
+                change(&mut model, &|_, line| *line = 0);
                 store.remove_from_collection(&ids).unwrap()
             }
             8 => move_some(store, &mut dice, &mut model, &some, &locations),
@@ -1216,7 +1274,7 @@ fn random_run(store: &mut Store, seed: u64) {
         }
         let found: Model = after
             .iter()
-            .map(|card| (key(card), (u64::from(card.quantity), card.for_trade)))
+            .map(|card| (key(card), u64::from(card.quantity)))
             .collect();
         assert_eq!(found, model, "semente {seed}, passo {step}");
         check_answer(store, &cards, &after, &written);

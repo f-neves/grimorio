@@ -61,7 +61,7 @@ impl Store {
         self.write(|tx| {
             check_location(tx, id)?;
             if named_location(tx, name)?.is_some_and(|found| found != *id) {
-                return Err(StoreError::Invalid("já há um local com este nome".into()));
+                return Err(StoreError::NameTaken);
             }
             tx.execute(
                 "UPDATE locations SET name = ?2, name_norm = ?3 WHERE id = ?1",
@@ -395,9 +395,8 @@ struct Line {
     finish: CardFinish,
     condition: CardCondition,
     proxy: bool,
-    quantity: u32,
-    /// Não identifica: na junção, basta uma das linhas estar marcada.
     for_trade: bool,
+    quantity: u32,
 }
 
 impl Line {
@@ -416,7 +415,7 @@ impl Line {
             condition: card.condition,
             proxy: card.proxy,
             quantity: card.quantity,
-            for_trade: false,
+            for_trade: card.for_trade,
         })
     }
 
@@ -547,7 +546,8 @@ impl Touched {
         }
         for (card, line) in edits {
             if let Some(twin) = find_line(conn, &line)? {
-                join(conn, &card.id, &line, &twin)?;
+                add_quantity(conn, TABLE, &twin.0, line.quantity)?;
+                merge_tags(conn, TABLE, &card.id.0, &twin.0)?;
                 point_to(conn, TABLE, &card.id.0, &twin.0)?;
                 self.changed(twin);
                 self.removed.push(card.id);
@@ -559,10 +559,12 @@ impl Touched {
         Ok(())
     }
 
-    /// Põe em `line` cópias que saíram de `from`, com as marcas e etiquetas de lá.
+    /// Põe em `line` cópias que saíram de `from`, que continua com o resto. Só a linha
+    /// nova leva as etiquetas: a que já existe fica com as dela, para que mover de
+    /// volta não mude nenhuma das duas.
     fn split(&mut self, conn: &Connection, from: &CollectionCardId, line: &Line) -> Outcome<()> {
         let id = if let Some(twin) = find_line(conn, line)? {
-            join(conn, from, line, &twin)?;
+            add_quantity(conn, TABLE, &twin.0, line.quantity)?;
             twin
         } else {
             let id = put(conn, line)?;
@@ -594,24 +596,6 @@ impl Touched {
             removed: self.removed,
         })
     }
-}
-
-/// Soma em `twin` as cópias de `line`, que vêm de `from`, com as etiquetas e a
-/// marca de troca.
-fn join(
-    conn: &Connection,
-    from: &CollectionCardId,
-    line: &Line,
-    twin: &CollectionCardId,
-) -> Outcome<()> {
-    add_quantity(conn, TABLE, &twin.0, line.quantity)?;
-    merge_tags(conn, TABLE, &from.0, &twin.0)?;
-    if line.for_trade {
-        conn.prepare_cached("UPDATE collection SET for_trade = 1 WHERE id = ?1")
-            .and_then(|mut update| update.execute([&twin.0]))
-            .map_err(failed)?;
-    }
-    Ok(())
 }
 
 /// Põe a linha como `line`, viva.
@@ -678,6 +662,7 @@ fn find_line(conn: &Connection, line: &Line) -> Outcome<Option<CollectionCardId>
         "SELECT id FROM collection
          WHERE COALESCE(printing_id, 'nome:' || name_norm) = ?1 AND finish = ?2
            AND condition = ?3 AND proxy = ?4 AND COALESCE(location_id, '') = COALESCE(?5, '')
+           AND for_trade = ?6
            AND deleted_at IS NULL",
     )
     .and_then(|mut select| {
@@ -689,6 +674,7 @@ fn find_line(conn: &Connection, line: &Line) -> Outcome<Option<CollectionCardId>
                     line.condition.code(),
                     line.proxy,
                     line.location(),
+                    line.for_trade,
                 ],
                 |row| row.get(0).map(CollectionCardId),
             )

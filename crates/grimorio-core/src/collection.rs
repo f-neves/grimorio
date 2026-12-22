@@ -92,6 +92,7 @@ pub struct NewCollectionCard {
     pub finish: CardFinish,
     pub condition: CardCondition,
     pub proxy: bool,
+    pub for_trade: bool,
     /// `None` grava a carta sem edição.
     pub printing: Option<Printing>,
 }
@@ -282,7 +283,7 @@ pub trait CollectionStore {
     fn shelves(&self) -> Reply<Shelves>;
     /// O local novo entra no fim. Nome que já existe devolve o local que o tem.
     fn create_location(&self, name: String) -> Reply<Location>;
-    /// Nome de outro local é recusado, com `StoreError::Invalid`.
+    /// Nome de outro local é recusado, com `StoreError::NameTaken`.
     fn rename_location(&self, location: LocationId, name: String) -> Reply<Location>;
     /// Id da impressão da capa. `None` volta à automática.
     fn set_location_cover(&self, location: LocationId, printing: Option<String>)

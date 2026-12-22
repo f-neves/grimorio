@@ -98,7 +98,7 @@ CREATE TABLE collection (
 
 CREATE UNIQUE INDEX collection_identity ON collection
   (COALESCE(printing_id, 'nome:' || name_norm), finish, condition, proxy,
-   COALESCE(location_id, ''))
+   COALESCE(location_id, ''), for_trade)
   WHERE deleted_at IS NULL;
 
 CREATE INDEX collection_merged ON collection (merged_into) WHERE merged_into IS NOT NULL;

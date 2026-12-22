@@ -28,6 +28,8 @@ pub enum StoreError {
     NewerSchema { found: u32, supported: u32 },
     /// O deck ou a carta não existe mais.
     NotFound,
+    /// Já existe outro com este nome.
+    NameTaken,
     /// O pedido não faz sentido, como uma carta sem nome.
     Invalid(Cow<'static, str>),
     /// Falha do banco ou do caminho até ele. O texto é para diagnóstico.
@@ -45,6 +47,7 @@ impl fmt::Display for StoreError {
                 "o banco é da versão {found}, e este programa conhece até a {supported}"
             ),
             Self::NotFound => write!(f, "não encontrado"),
+            Self::NameTaken => write!(f, "já existe outro com este nome"),
             Self::Invalid(reason) => write!(f, "pedido inválido: {reason}"),
             Self::Failed(detail) => write!(f, "falha no banco: {detail}"),
         }

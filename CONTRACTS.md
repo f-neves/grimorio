@@ -66,7 +66,7 @@ Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe m
 |---|---|---|
 | `shelves` | | `Shelves`: os locais na ordem do usuário, com capa e contagem, mais as contagens de "sem local" e do total |
 | `create_location` | nome | `Location`; entra no fim. Nome que já existe devolve o local que o tem |
-| `rename_location` | local, nome | `Location`. Nome de outro local é `Invalid` |
+| `rename_location` | local, nome | `Location`. Nome de outro local é `NameTaken`, e nada muda |
 | `set_location_cover` | local, impressão ou nada | `Location` |
 | `reorder_locations` | locais, na ordem nova | |
 | `delete_location` | local | `CollectionWritten`: as cartas ficam sem local |
@@ -86,12 +86,13 @@ Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe m
 | `usage` | | `CardUse` de todas as cartas dos decks, menos terreno básico |
 | `set_shared` | carta, cópias ou nada | `CardUse` |
 
-- Duas linhas só se juntam quando impressão, acabamento, condição, proxy e local são iguais (ADR 0007). As etiquetas se somam, e a marca de troca fica se uma das duas a tinha.
-- As mudanças valem para a linha inteira, menos `move_copies`, que tira só as cópias pedidas e leva junto condição, etiquetas e marca de troca. É a chamada do "retirar de" do scanner: para desfazer, a tela move as mesmas cópias de volta, a partir da linha que recebeu. Pedir mais cópias do que a linha tem é `Invalid`. Para mudar edição ou condição de só parte das cópias, a tela diminui a linha e adiciona as outras, em duas chamadas.
+- Duas linhas só se juntam quando impressão, acabamento, condição, proxy, local e marca de troca são iguais. As etiquetas se somam. Cópia que o usuário não marcou nunca aparece para troca: a carta nova entra na linha com a mesma marca que ela traz.
+- As mudanças valem para a linha inteira, menos `move_copies`, que tira só as cópias pedidas e leva junto condição, etiquetas e marca de troca. É a chamada do "retirar de" do scanner: para desfazer, a tela move as mesmas cópias de volta, a partir da linha que recebeu, e as duas linhas ficam como eram. Se a parte se soma a uma linha que já existe, valem as etiquetas dela. Mover a linha inteira para junto de uma igual soma as etiquetas, e isso não se desfaz. Pedir mais cópias do que a linha tem é `Invalid`. Para mudar edição ou condição de só parte das cópias, a tela diminui a linha e adiciona as outras, em duas chamadas.
 - `CollectionWritten` traz todas as contagens já novas, então a tela não relê `shelves`.
 - Em `Totals`, `copies` e `cards` contam só cópias reais; proxy tem contagem à parte. Valor da coleção se calcula do mesmo jeito. `pending` conta linhas.
 - `import` soma. A linha que não serve (sem nome, quantidade zero, impressão sem id) volta como `Refused`, com o motivo, e as outras entram. Local que não existe desfaz tudo. A tela cria o `ImportId` quando o usuário confirma a lista e usa o mesmo para tentar de novo depois de um erro: se a primeira já tinha entrado, volta o resultado dela com `is_repeated`, sem somar, e a tela relê. O mesmo id com outra lista é `Invalid`. O aparelho lembra por 30 dias.
-- `withdraw` acha a carta em qualquer impressão, ou só na `printing_id` pedida. Saem primeiro as comuns, depois foil e etched, e entre iguais a mais antiga. Proxy só sai se pedida, depois das reais. `Taken` diz de que linha cada cópia saiu, com tudo o que é preciso para devolvê-la.
+- `withdraw` acha a carta em qualquer impressão, ou só na `printing_id` pedida. Saem primeiro as comuns, depois foil e etched, e entre iguais a mais antiga. Proxy só sai se pedida, depois das reais. `Taken` diz de que linha cada cópia saiu, com tudo o que é preciso para devolvê-la, menos as etiquetas.
+- Tirar da coleção e pôr num deck são duas chamadas: `withdraw` e depois `add_card` do deck. Se a segunda falhar, a tela desfaz a primeira, adicionando de volta o que veio em `Taken`.
 - A carta sem edição é achada pelo nome como na importação de lista, contando as impressões guardadas e todas as linhas, da coleção e dos decks. Nome que serve a duas cartas não escolhe nenhuma: retirar por ele diz que faltou.
 - `CardUse` traz as linhas, e as contas saem dele. `used()` são as cópias reais em decks físicos, fora do maybeboard; `owned()` são as da coleção mais as que estão nesses decks; na carta usada em múltiplos decks, a quantidade informada entra no lugar da soma dos decks. O deck virtual pede cópias, em `requested()`, e não as reserva: não entra em `used()` nem em `owned()`. `missing()` são as proxies dos decks, também dos virtuais, mais o que os físicos usam e os virtuais pedem além do que existe. Com 5 livres e 6 pedidas por deck virtual, falta 1.
 

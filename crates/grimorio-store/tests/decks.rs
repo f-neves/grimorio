@@ -204,6 +204,12 @@ fn collection_line_identity(file: &File) {
     for (printing, finish, condition, proxy, location) in all {
         insert(printing, finish, condition, proxy, location).unwrap_err();
     }
+    // A marca de troca também separa.
+    let mark = "INSERT INTO collection (id, name, name_norm, finish, condition, proxy, quantity,
+                  added_at, for_trade)
+                VALUES (hex(randomblob(16)), 'Opt', 'opt', 'nonfoil', 'NM', 0, 1, 0, 1)";
+    conn.execute(mark, []).unwrap();
+    conn.execute(mark, []).unwrap_err();
     // Linha apagada não conta.
     conn.execute_batch("UPDATE collection SET deleted_at = 1")
         .unwrap();
