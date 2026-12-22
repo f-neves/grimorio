@@ -40,6 +40,8 @@ const TABS = 17;
 // Prazo de cada tela e de cada pedido ao Chrome. Página presa num laço não
 // responde a pedido nenhum.
 const TIMEOUT = 20_000;
+// Numa máquina do CI recém-ligada, o Chrome já levou 27 s para responder.
+const START_TIMEOUT = 60_000;
 // Prazo para o Chrome sair no fim.
 const EXIT_TIMEOUT = 3_000;
 // Erro que chega logo depois de a tela aparecer ainda conta.
@@ -148,7 +150,7 @@ function launch(profile) {
   });
 
   let id = 0;
-  const send = (method, params = {}, sessionId = undefined) =>
+  const send = (method, params = {}, sessionId = undefined, timeout = TIMEOUT) =>
     new Promise((ok, no) => {
       if (failure) {
         no(failure);
@@ -158,8 +160,8 @@ function launch(profile) {
       const call = id;
       const timer = setTimeout(() => {
         pending.delete(call);
-        no(new Error(`sem resposta a ${method} em ${TIMEOUT / 1000} s`));
-      }, TIMEOUT);
+        no(new Error(`sem resposta a ${method} em ${timeout / 1000} s`));
+      }, timeout);
       const settle = (done) => (value) => {
         clearTimeout(timer);
         done(value);
@@ -267,6 +269,7 @@ const server = await serve(dist);
 let browser;
 try {
   browser = launch(profile);
+  await browser.send('Browser.getVersion', {}, undefined, START_TIMEOUT);
   const origin = `http://127.0.0.1:${server.address().port}`;
   const results = [];
   const queue = [...PAGES.entries()];
