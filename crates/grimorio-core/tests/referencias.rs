@@ -15,6 +15,8 @@ use grimorio_core::card_sort::{SortMode, SortableCard, color_rank, sort_cards};
 use grimorio_core::collation::compare_names;
 use grimorio_core::csv::{CardCondition, CardFinish, parse_collection_csv};
 use grimorio_core::deck_import::{CardZone, parse_deck_list};
+use grimorio_core::deck_stats::{DeckStats, deck_stats, mana_column};
+use grimorio_core::decks::{DeckCard, DeckCardId, DeckId, Printing};
 use grimorio_core::format_rules::{
     CopyLimit, CopyRules, copy_limit, format_profile, limit_from_name, limit_from_text,
 };
@@ -153,10 +155,121 @@ fn format_rules() {
     });
 }
 
-fn sortable(card: &Value) -> SortableCard<'_> {
+fn letters(value: &Value) -> Option<Vec<Color>> {
+    let letters = value.as_str()?.chars();
+    Some(letters.filter_map(Color::from_letter).collect())
+}
+
+/// Uma linha do deck com o tipo, o custo e a quantidade do caso.
+fn deck_card(card: &Value) -> DeckCard {
+    let text = |field: &str| card[field].as_str().unwrap_or_default().to_owned();
+    let printing = card["mana_value"].as_f64().map(|mana_value| Printing {
+        id: String::new(),
+        oracle_id: String::new(),
+        set_code: String::new(),
+        collector_number: String::new(),
+        lang: String::new(),
+        name: text("name"),
+        printed_name: None,
+        type_line: text("type_line"),
+        oracle_text: String::new(),
+        mana_cost: String::new(),
+        mana_value,
+        colors: Vec::new(),
+        color_identity: Vec::new(),
+        layout: String::new(),
+        has_back: false,
+    });
+    DeckCard {
+        id: DeckCardId(String::new()),
+        deck_id: DeckId(String::new()),
+        zone: CardZone::Main,
+        name: text("name"),
+        quantity: u32::try_from(card["quantity"].as_u64().unwrap()).unwrap(),
+        finish: CardFinish::Nonfoil,
+        proxy: false,
+        oracle_id: None,
+        printing_id: None,
+        printing,
+        added_at: 0,
+    }
+}
+
+fn deck_cards(list: &Value) -> Vec<DeckCard> {
+    list.as_array().unwrap().iter().map(deck_card).collect()
+}
+
+#[test]
+fn deck_numbers() {
+    check("ManaCurve", "manaBucket", |i| {
+        json!(mana_column(&deck_card(i)))
+    });
+    // Cada coluna mostrada, com as cópias e o rótulo.
+    check("ManaCurve", "default", |i| {
+        let columns = deck_stats(&deck_cards(i)).curve.columns();
+        let shown = columns.into_iter().map(|c| {
+            let copies = if c.copies > 0 {
+                c.copies.to_string()
+            } else {
+                String::new()
+            };
+            let plus = if c.is_last { "+" } else { "" };
+            json!([copies, format!("{}{plus}", c.mana_value)])
+        });
+        shown.collect()
+    });
+    check("DeckStats", "default", |i| {
+        let stats = deck_stats(&deck_cards(i));
+        let average = stats.average_mana_value.filter(|value| *value > 0.0);
+        let average = average.map_or("\u{2014}".to_owned(), |value| format!("{value:.2}"));
+        json!([stats.lands.to_string(), average])
+    });
+}
+
+/// Só o deck principal conta, e a pendente é dita à parte.
+#[test]
+fn deck_numbers_by_zone_and_type() {
+    let card = |type_line: &str, mana_value, quantity| {
+        deck_card(&json!({
+            "name": "x", "type_line": type_line, "mana_value": mana_value, "quantity": quantity,
+        }))
+    };
+    let mut side = card("Creature", Some(1.0), 9);
+    side.zone = CardZone::Side;
+    let mut commander = side.clone();
+    commander.zone = CardZone::Commander;
+    let deck = [
+        card("Land Creature", Some(0.0), 1),
+        card("Basic Land", Some(0.0), 20),
+        card("Artifact Creature", Some(3.0), 4),
+        card("Instant", Some(1.0), 4),
+        card("Creature", Some(2.0), 2),
+        card("", None, 3),
+        side,
+        commander,
+    ];
+    let stats = deck_stats(&deck);
+    assert_eq!(stats.lands, 21);
+    assert_eq!(stats.curve.copies[..4], [0, 4, 2, 4]);
+    assert_eq!(stats.curve.left_out, 3);
+    assert_eq!(stats.average_mana_value, Some(2.0));
+    assert_eq!(
+        stats.types,
+        [
+            (TypeGroup::Creature, 7),
+            (TypeGroup::Instant, 4),
+            (TypeGroup::Land, 20),
+            (TypeGroup::Other, 3),
+        ]
+    );
+    assert_eq!(deck_stats(&deck[5..]).curve.columns(), []);
+    assert_eq!(deck_stats(&[]), DeckStats::default());
+}
+
+fn sortable<'a>(card: &'a Value, colors: Option<&'a [Color]>) -> SortableCard<'a> {
     SortableCard {
         name: card["name"].as_str().unwrap(),
-        colors: card["colors"].as_str(),
+        colors,
         type_line: card["type_line"].as_str(),
         mana_value: card["mana_value"].as_f64(),
         quantity: card["quantity"].as_i64().unwrap(),
@@ -169,16 +282,23 @@ fn sortable(card: &Value) -> SortableCard<'_> {
 #[test]
 fn card_sort() {
     check("cardSort", "colorRank", |i| {
-        json!(color_rank(i["colors"].as_str(), i["type_line"].as_str()))
+        let colors = letters(&i["colors"]);
+        json!(color_rank(colors.as_deref(), i["type_line"].as_str()))
     });
     check("cardSort", "sortTitle", |i| {
         json!(SortMode::from_code(i.as_str().unwrap()).unwrap().title())
     });
     check("cardSort", "ordena", |i| {
-        let mut cards: Vec<_> = i[1].as_array().unwrap().iter().enumerate().collect();
+        let cards = i[1].as_array().unwrap().iter();
+        let mut cards: Vec<_> = cards
+            .enumerate()
+            .map(|(at, card)| (at, card, letters(&card["colors"])))
+            .collect();
         let mode = SortMode::from_code(i[0].as_str().unwrap()).unwrap();
-        sort_cards(&mut cards, mode, |(_, card)| sortable(card));
-        json!(cards.iter().map(|(at, _)| at).collect::<Vec<_>>())
+        sort_cards(&mut cards, mode, |(_, card, colors)| {
+            sortable(card, colors.as_deref())
+        });
+        json!(cards.iter().map(|(at, ..)| at).collect::<Vec<_>>())
     });
 }
 
@@ -252,6 +372,14 @@ fn deck_list() {
             None => vec![Value::Null; editions.len()],
         };
         assert_eq!(editions, wanted, "{text:?}");
+
+        let finishes = list.entries.iter().map(|e| e.finish.code());
+        let finishes: Vec<_> = finishes.collect();
+        let wanted = match case.get("acabamentos") {
+            Some(list) => list.as_array().unwrap().clone(),
+            None => vec![json!("nonfoil"); finishes.len()],
+        };
+        assert_eq!(finishes, wanted, "{text:?}");
 
         let found = list.warnings.iter().map(|w| {
             assert_eq!(

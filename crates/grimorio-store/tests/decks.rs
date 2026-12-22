@@ -38,6 +38,7 @@ battery! {
     swapping_editions
     quantities
     unknown_ids_change_nothing
+    summaries_of_touched_decks
     deck_list
     deck_order
     importing_a_list
@@ -484,6 +485,27 @@ fn quantities(file: &File) {
     store
         .add_card(&deck, &times(0, pending("Opt")))
         .unwrap_err();
+}
+
+/// A gravação devolve o resumo novo de cada deck mexido, e só deles.
+fn summaries_of_touched_decks(file: &File) {
+    let mut store = file.store();
+    let elf = || card(creature("Elfo", 1.0, &[Color::Green], &[Color::Green]));
+    let decks = ["modern", "modern", "modern"].map(|format| new_deck(&mut store, format));
+    for deck in &decks {
+        store.add_card(deck, &times(2, elf())).unwrap();
+    }
+    let ids = [0, 2].map(|at: usize| id_of(&store, &decks[at], 0));
+    let written = store.remove_cards(&ids).unwrap();
+    let mut found = written.decks;
+    found.sort_by_key(|deck| deck.id != decks[0]);
+    let expected = [0, 2].map(|at: usize| store.read_deck(&decks[at]).unwrap().summary);
+    assert_eq!(found, expected);
+    assert_eq!((found[0].card_count, found[0].colors.len()), (0, 0));
+
+    let written = store.add_card(&decks[0], &elf()).unwrap();
+    assert_eq!(written.decks[0].colors, [Color::Green]);
+    assert_eq!(written.decks[0].card_count, 1);
 }
 
 fn unknown_ids_change_nothing(file: &File) {

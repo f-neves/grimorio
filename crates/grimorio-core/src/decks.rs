@@ -307,6 +307,8 @@ pub struct CardsWritten {
     pub changed: Vec<DeckCard>,
     /// Linhas que saíram, inclusive as que se juntaram a outra.
     pub removed: Vec<DeckCardId>,
+    /// Os decks dessas linhas, já com a contagem e as cores novas.
+    pub decks: Vec<DeckSummary>,
     /// Entre as cartas de `changed`, as que estão acima do limite.
     pub over_limit: Vec<OverLimit>,
 }

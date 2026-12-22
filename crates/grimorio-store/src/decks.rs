@@ -8,7 +8,7 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
     CardKey, CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckSummary,
-    DeckWritten, NewDeckCard, OverLimit, Printing, PrintingChange, group_cards, over_limit,
+    DeckWritten, NewDeckCard, Printing, PrintingChange, group_cards, over_limit,
 };
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
@@ -150,7 +150,7 @@ impl Store {
             let mut touched = Touched::default();
             if quantity == 0 {
                 remove(tx, &card.id)?;
-                touched.removed(card.id);
+                touched.removed(&card);
             } else {
                 let line = Line {
                     quantity,
@@ -169,7 +169,7 @@ impl Store {
             for id in unique(cards) {
                 let card = read_card(tx, id)?;
                 remove(tx, &card.id)?;
-                touched.removed(card.id);
+                touched.removed(&card);
             }
             touched.finish(tx)
         })
@@ -181,7 +181,7 @@ impl Store {
             let mut touched = Touched::default();
             for card in deck_cards(tx, deck)? {
                 remove(tx, &card.id)?;
-                touched.removed(card.id);
+                touched.removed(&card);
             }
             touched.finish(tx)
         })
@@ -257,7 +257,7 @@ impl Store {
                 let Plan { lines, gone } = cited.plan();
                 for (old, _) in &gone {
                     remove(tx, &old.id)?;
-                    touched.removed(old.id.clone());
+                    touched.removed(old);
                 }
                 let mut ids = Vec::new();
                 for next in &lines {
@@ -741,6 +741,8 @@ fn check_printing(printing: &Printing) -> Outcome<()> {
 struct Touched {
     changed: Vec<DeckCardId>,
     removed: Vec<DeckCardId>,
+    /// Os decks das que saíram.
+    decks: BTreeSet<DeckId>,
     /// Impressões com dados novos, e o deck que a gravação mexe.
     printings: BTreeSet<(DeckId, String)>,
 }
@@ -752,8 +754,9 @@ impl Touched {
         }
     }
 
-    fn removed(&mut self, id: DeckCardId) {
-        self.removed.push(id);
+    fn removed(&mut self, card: &DeckCard) {
+        self.removed.push(card.id.clone());
+        self.decks.insert(card.deck_id.clone());
     }
 
     fn save_printing(
@@ -792,22 +795,21 @@ impl Touched {
             .iter()
             .map(|id| read_card(conn, id))
             .collect::<Outcome<Vec<_>>>()?;
-        let decks: BTreeSet<_> = changed.iter().map(|card| &card.deck_id).collect();
-        let mut over: Vec<OverLimit> = Vec::new();
-        for deck in decks {
-            let format: Option<String> = conn
-                .query_row("SELECT format FROM decks WHERE id = ?1", [&deck.0], |row| {
-                    row.get(0)
-                })
-                .map_err(failed)?;
+        self.decks
+            .extend(changed.iter().map(|card| card.deck_id.clone()));
+        let (mut decks, mut over) = (Vec::new(), Vec::new());
+        for deck in &self.decks {
+            let summary = summary(conn, deck)?;
             let cards = deck_cards(conn, deck)?;
-            over.extend(over_limit(format.as_deref(), &cards, |card| {
+            over.extend(over_limit(summary.format.as_deref(), &cards, |card| {
                 self.changed.contains(&card.id)
             }));
+            decks.push(summary);
         }
         Ok(CardsWritten {
             changed,
             removed: self.removed,
+            decks,
             over_limit: over,
         })
     }
@@ -834,7 +836,7 @@ fn rewrite(
             merge_tags(conn, &card.id, &twin)?;
             point_to(conn, &card.id, &twin)?;
             touched.changed(twin);
-            touched.removed(card.id);
+            touched.removed(&card);
         } else {
             place(conn, &card.id, &line)?;
             touched.changed(card.id);

@@ -70,7 +70,8 @@ impl SortMode {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SortableCard<'a> {
     pub name: &'a str,
-    pub colors: Option<&'a str>,
+    /// `None` quando não se sabe.
+    pub colors: Option<&'a [Color]>,
     pub type_line: Option<&'a str>,
     pub mana_value: Option<f64>,
     pub quantity: i64,
@@ -82,22 +83,18 @@ pub struct SortableCard<'a> {
 
 /// Posição no eixo de cor: uma cor, na ordem WUBRG (0 a 4), multicolor (5),
 /// incolor (6) e terreno (7).
-pub fn color_rank(colors: Option<&str>, type_line: Option<&str>) -> u8 {
-    let mut found = colors
-        .unwrap_or_default()
-        .chars()
-        .filter_map(Color::from_letter);
-    match (found.next(), found.next()) {
-        (None, _) if is_land(type_line) => 7,
-        (None, _) => 6,
-        (Some(color), None) => match color {
+pub fn color_rank(colors: Option<&[Color]>, type_line: Option<&str>) -> u8 {
+    match colors.unwrap_or_default() {
+        [] if is_land(type_line) => 7,
+        [] => 6,
+        [color] => match color {
             Color::White => 0,
             Color::Blue => 1,
             Color::Black => 2,
             Color::Red => 3,
             Color::Green => 4,
         },
-        (Some(_), Some(_)) => 5,
+        _ => 5,
     }
 }
 
@@ -154,9 +151,11 @@ impl SortKey {
     fn new(mode: SortMode, card: &SortableCard<'_>) -> Self {
         let name = || CollationKey::new(card.name);
         let color = || {
+            let letters = card.colors.unwrap_or_default().iter();
+            let letters: String = letters.map(|color| color.letter()).collect();
             (
                 color_rank(card.colors, card.type_line),
-                CollationKey::new(card.colors.unwrap_or_default()),
+                CollationKey::new(&letters),
             )
         };
         match mode {

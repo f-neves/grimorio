@@ -400,6 +400,14 @@ pub(crate) fn run() {
             assert_eq!(found, lines, "semente {seed}, passo {step}");
             assert_eq!(found.len(), summary.cards.len(), "linha repetida");
             assert_eq!(summary.summary.card_count, lines.values().sum::<u64>());
+            // Mudou alguma linha, então vem o resumo do deck, já certo.
+            let wrote = !(written.changed.is_empty() && written.removed.is_empty());
+            let decks: &[_] = if wrote {
+                std::slice::from_ref(&summary.summary)
+            } else {
+                &[]
+            };
+            assert_eq!(written.decks, decks, "semente {seed}, passo {step}");
             for id in &written.removed {
                 screen.remove(id);
             }
