@@ -102,6 +102,9 @@
   --color-on-primary: #1a1505;
   --color-danger: #c0392b;
   --color-success: #6aa84f;
+  /* Derivadas da de perigo, para dar para ler. */
+  --color-danger-text: #d65446;
+  --color-danger-fill: #c0392b;
 
   --font-display: "Metamorphous", serif;
   --font-body: "Jost", sans-serif;
@@ -417,7 +420,7 @@ main {
 }
 
 .button.danger {
-  background: var(--color-danger);
+  background: var(--color-danger-fill);
   color: #fff;
 }
 
@@ -558,6 +561,13 @@ main {
   color: var(--color-danger);
 }
 
+.state.error .state-title {
+  font-family: var(--font-body);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
 .state.error .state-text {
   color: var(--color-text);
 }
@@ -661,7 +671,7 @@ main {
 
 .action.destructive,
 .action.destructive .icon {
-  color: var(--color-danger);
+  color: var(--color-danger-text);
 }
 
 /* A página de trás não rola no celular com uma janela aberta. */

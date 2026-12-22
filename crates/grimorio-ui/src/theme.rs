@@ -51,6 +51,21 @@ impl Palette {
         palette
     }
 
+    /// O vermelho de perigo para texto, sobre o fundo e sobre a superfície. Se
+    /// nenhuma claridade serve aos dois, vale a superfície, onde ficam as janelas.
+    fn danger_text(&self) -> u32 {
+        let [bg, surface, .., danger, _] = self.0;
+        readable(danger, &[bg, surface])
+            .or_else(|| readable(danger, &[surface]))
+            .unwrap_or(danger)
+    }
+
+    /// O vermelho de perigo para o fundo do botão, que tem letra branca.
+    fn danger_fill(&self) -> u32 {
+        let [.., danger, _] = self.0;
+        readable(danger, &[WHITE]).unwrap_or(danger)
+    }
+
     /// As declarações das variáveis CSS.
     fn css(&self) -> String {
         let mut css = String::new();
@@ -58,8 +73,84 @@ impl Palette {
             // Escrever numa String não falha.
             let _ = write!(css, "{var}:#{color:06x};");
         }
+        let (text, fill) = (self.danger_text(), self.danger_fill());
+        let _ = write!(
+            css,
+            "--color-danger-text:#{text:06x};--color-danger-fill:#{fill:06x};"
+        );
         css
     }
+}
+
+const WHITE: u32 = 0x00ff_ffff;
+
+/// Contraste mínimo de texto comum (WCAG 2, nível AA).
+const MIN_CONTRAST: f64 = 4.5;
+
+/// Vermelho, verde e azul, de 0 a 1.
+fn channels(color: u32) -> [f64; 3] {
+    let [_, rgb @ ..] = color.to_be_bytes();
+    rgb.map(|channel| f64::from(channel) / 255.0)
+}
+
+/// Contraste entre duas cores, de 1 a 21, pela conta da WCAG 2.
+fn contrast(one: u32, other: u32) -> f64 {
+    let luminance = |color| {
+        let [r, g, b] = channels(color).map(|channel| {
+            if channel <= 0.040_45 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let (one, other) = (luminance(one), luminance(other));
+    (one.max(other) + 0.05) / (one.min(other) + 0.05)
+}
+
+/// A cor mais próxima de `color` que se lê com todas as de `against`. Só a
+/// claridade muda; matiz e saturação (HSL) ficam. `None` se nenhuma serve.
+fn readable(color: u32, against: &[u32]) -> Option<u32> {
+    let is_readable = |color: &u32| {
+        against
+            .iter()
+            .all(|other| contrast(*color, *other) >= MIN_CONTRAST)
+    };
+    if is_readable(&color) {
+        return Some(color);
+    }
+    let rgb = channels(color);
+    let max = rgb.iter().copied().fold(0.0, f64::max);
+    let min = rgb.iter().copied().fold(1.0, f64::min);
+    let lightness = f64::midpoint(max, min);
+    // O quanto a cor pode se afastar do cinza numa claridade.
+    let room = |lightness: f64| 1.0 - (2.0 * lightness - 1.0).abs();
+    let with_lightness = |new: f64| {
+        let scale = if max > min {
+            room(new) / room(lightness)
+        } else {
+            0.0
+        };
+        rgb.iter().fold(0, |color, channel| {
+            color << 8 | to_byte(new + (channel - lightness) * scale)
+        })
+    };
+    (0..=u8::MAX)
+        .map(|step| f64::from(step) / 255.0)
+        .map(|new| ((new - lightness).abs(), with_lightness(new)))
+        .filter(|(_, color)| is_readable(color))
+        .min_by(|(one, _), (other, _)| one.total_cmp(other))
+        .map(|(_, color)| color)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "o valor fica entre 0 e 255"
+)]
+fn to_byte(channel: f64) -> u32 {
+    (channel.clamp(0.0, 1.0) * 255.0).round() as u32
 }
 
 /// Lê `#rgb` ou `#rrggbb`, com ou sem o `#`.
@@ -237,6 +328,49 @@ mod tests {
         assert_eq!(read, [first, DEFAULT, DEFAULT, DEFAULT]);
         assert_eq!(parse_custom_palettes("não é JSON"), [DEFAULT; 4]);
         assert_eq!(parse_custom_palettes("{}"), [DEFAULT; 4]);
+    }
+
+    #[test]
+    fn danger_can_be_read_in_every_preset() {
+        for Preset { id, palette, .. } in PRESETS {
+            let [bg, surface, .., danger, _] = palette.0;
+            for back in [bg, surface] {
+                assert!(contrast(palette.danger_text(), back) >= 4.5, "{id}");
+            }
+            assert!(contrast(palette.danger_fill(), WHITE) >= 4.5, "{id}");
+            // Quem já se lê não muda.
+            if contrast(danger, WHITE) >= 4.5 {
+                assert_eq!(palette.danger_fill(), danger, "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn danger_can_be_read_in_any_custom_palette() {
+        let levels = [0x00, 0x55, 0x80, 0xff];
+        let colors = || {
+            let two = levels
+                .iter()
+                .flat_map(|r| levels.iter().map(move |g| (r, g)));
+            two.flat_map(|(r, g)| levels.iter().map(move |b| r << 16 | g << 8 | b))
+        };
+        for surface in colors() {
+            for danger in colors() {
+                let mut palette = DEFAULT;
+                (palette.0[1], palette.0[12]) = (surface, danger);
+                let (text, fill) = (palette.danger_text(), palette.danger_fill());
+                assert!(contrast(text, surface) >= 4.5, "{surface:06x} {danger:06x}");
+                assert!(contrast(fill, WHITE) >= 4.5, "{danger:06x}");
+            }
+        }
+    }
+
+    #[test]
+    fn contrast_matches_known_values() {
+        assert!((contrast(0, WHITE) - 21.0).abs() < 1e-9);
+        // O cinza mais claro que se lê sobre branco.
+        assert!(contrast(0x0076_7676, WHITE) >= 4.5);
+        assert!(contrast(0x0077_7777, WHITE) < 4.5);
     }
 
     #[test]
