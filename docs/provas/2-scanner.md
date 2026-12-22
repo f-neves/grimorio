@@ -1,6 +1,6 @@
 # Prova 2 · Scanner com a câmera atrás do WebView
 
-Data: 22/12/2026. Estado: **em aberto**. Funciona no emulador; os dois limites do ADR 0005 (10 quadros por segundo e mediana de até 1,5 s) só valem num aparelho real, e ele ainda não foi testado.
+Data: 22/12/2026. Estado: **em aberto**. Funciona no emulador; os dois limites do ADR 0005 (10 quadros por segundo com busca do contorno e mediana de até 1,5 s até o nome) só valem num aparelho real, e ele ainda não foi testado.
 
 ## Ambiente
 
@@ -43,7 +43,19 @@ Critério usado na página: o nome só fecha com duas leituras seguidas iguais, 
 | APK `arm64-v8a` sem assinatura | 48.189.295 bytes | 35.736.882 bytes |
 | Primeira leitura, emulador | 1,5 a 2,6 s; 0,6 s com o modelo já usado; até 6,7 s com a máquina carregada | não leu: após 120 s ainda aguardava o download |
 
-O emulador tinha rede. A causa da espera não foi apurada; falta medir no aparelho. Até lá, a escolha segura é o modelo no APK, que lê sem internet desde a primeira vez. No `arm64`, o OpenCV ocupa 24,7 MB; montar só os módulos usados reduziria isso, o que não foi testado.
+O emulador tinha rede. A causa da espera não foi apurada; falta medir no aparelho. Até lá, a escolha segura é o modelo no APK, que lê sem internet desde a primeira vez.
+
+### OpenCV só com os módulos usados
+
+`provas/scanner/opencv/montar.sh` compila `core` e `imgproc` da mesma versão 4.14.0 e troca as bibliotecas nativas do AAR oficial (commit `fb638aa`, execução 51094843773). No CI são cerca de 7 minutos a mais, só quando o script muda.
+
+| `arm64-v8a`, sem assinatura | Oficial | Reduzido |
+|---|---|---|
+| `libopencv_java4.so` | 24.657.160 bytes | 8.585.928 bytes |
+| APK com o modelo dentro | 48.189.295 bytes | 32.264.047 bytes |
+| APK pelo Google Play Services | 35.736.882 bytes | 19.811.634 bytes |
+
+No emulador, as fotos dão 21 de 23 nas duas, com tempos parecidos, mas não são as mesmas: a reduzida lê a 01 e perde a 23, em que escolhe outro contorno. A causa não foi apurada. A reduzida desliga IPP e TBB; o IPP só existe em x86, então a diferença pode não aparecer no celular. **A medida do aparelho usa o OpenCV oficial**; se o reduzido for adotado, a leitura precisa ser conferida de novo em `arm64`.
 
 ## Defeitos achados e corrigidos
 
