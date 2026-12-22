@@ -179,8 +179,19 @@ const CSV_CHANGES = [
   ['Name,Notes,Quantity\nOpt,regua', 'aspa só abre no começo da célula', loose],
   ['Name;Notes', 'aspa só abre no começo da célula', loose],
   ['Name\tNotes', 'aspa só abre no começo da célula', loose],
-  ['Name,Cond\r\n', 'condição com o acabamento junto', conditions(['SP', 'NM', 'NM', 'NM']), [[3, 'Foil']]],
-  ['sep=,', 'linha sep=', [row('Opt', 2)]],
+  ['Name,Cond\r\n', 'condição com o acabamento junto', [
+    row('A', 1, { condition: 'SP', finish: 'foil' }), row('B'), row('C', 1, { finish: 'foil' }), row('D', 1, { finish: 'foil' }),
+  ], [[3, 'Foil']]],
+  ['Name,Finish,Condition', 'condição com o acabamento junto', [
+    row('A', 1, { finish: 'foil' }), row('B'), row('C', 1, { condition: 'SP', finish: 'etched' }), row('D'), row('E', 1, { finish: 'foil' }),
+  ], [[4, 'Good Foil']]],
+  ['Name,Notes,Quantity\nOpt,"a', 'espaço depois da aspa que fecha', loose.map((r) => (r.name === 'Elfo' ? row('Elfo') : r))],
+  ['"sep=;"\n', 'linha sep=', [row('Opt', 2)]],
+  ['sep=, ', 'linha sep=', [row('Opt', 2)]],
+  ['sep=,,', 'linha sep=', [row('Opt', 2)]],
+  ['"sep=;",', 'linha sep=', [row('Opt', 2)]],
+  ['sep=\t', 'linha sep=', [row('Opt', 2)]],
+  ['sep=,\n', 'linha sep=', [row('Opt', 2)]],
   ['\ufeffSEP=;', 'linha sep=', [row('Opt', 2)]],
   ['sep=|', 'linha sep=', [row('Opt', 2)]],
 ];
@@ -368,6 +379,25 @@ export const cases = {
           ),
         ),
         list(
+          '// Commander\n1 Atraxa\n// Creatures (2)\n1 Elfo\n# Companion\n1 Lurrus\n# Lands\n1 Ilha',
+          undefined,
+          now(
+            'título de tipo em comentário fecha a zona',
+            [1, 'Atraxa', 'commander'], [1, 'Elfo'], [1, 'Lurrus', 'companion'], [1, 'Ilha'],
+          ),
+        ),
+        list(
+          'Commander\nCreatures (1)\n1 Atraxa\nLands (1)\n1 Ilha\nCompanion\nBichos:\n1 Lurrus',
+          undefined,
+          {
+            ...now(
+              'título de tipo só fecha a zona que já recebeu carta',
+              [1, 'Atraxa', 'commander'], [1, 'Ilha'], [1, 'Lurrus', 'companion'],
+            ),
+            ...warn([7, 'UnknownSection']),
+          },
+        ),
+        list(
           'Sideboard\nCriaturas (1)\n1 Elfo\nMaybeboard\nLands (1)\n1 Ilha\nCommander\n1 Atraxa\nAceleração (1)\n1 Cultivate',
           undefined,
           {
@@ -437,6 +467,14 @@ export const cases = {
         'sep=,\nName,Quantity\nOpt,2',
         '\ufeffSEP=;\r\nName;Quantity\r\nOpt;2\r\n',
         'sep=|\nName|Quantity\nOpt|2',
+        '"sep=;"\nName;Quantity\nOpt;2',
+        'sep=, \r\nName,Quantity\r\nOpt,2',
+        'sep=,,\nName,Quantity\nOpt,2',
+        '"sep=;",,\nName;Quantity\nOpt;2',
+        'sep=\t\t\nName\tQuantity\nOpt\t2',
+        'sep=,x\nName,Quantity\nOpt,2',
+        'Name,Notes,Quantity\nOpt,"a\nb" ,3\nElfo,"c\nd" \r\nIlha,,1',
+        'Name,Finish,Condition\nA,,Near Mint Foil\nB,nonfoil,Near Mint Foil\nC,etched,LP Foil\nD,,Near Mint Non-Foil\nE,,Good Foil',
       ]),
     },
   },

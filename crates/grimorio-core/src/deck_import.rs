@@ -26,11 +26,11 @@ impl CardZone {
     }
 
     /// Zona depois de um título que não diz a zona. Comandante e companheiro são
-    /// poucas cartas: um título depois deles abre o deck principal. O sideboard e
-    /// o maybeboard podem ter grupos por dentro.
-    fn after_title(self) -> Self {
+    /// poucas cartas: um título depois da carta abre o deck principal. Antes dela,
+    /// é um grupo de dentro, como no sideboard e no maybeboard.
+    fn after_title(self, filled: bool) -> Self {
         match self {
-            Self::Commander | Self::Companion => Self::Main,
+            Self::Commander | Self::Companion if filled => Self::Main,
             other => other,
         }
     }
@@ -68,8 +68,8 @@ pub struct ParsedEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WarningKind {
     /// Parece título de seção, mas não se sabe de qual. A linha não virou carta.
-    /// As seguintes ficam na zona de antes ou, depois do comandante e do
-    /// companheiro, no deck principal.
+    /// As seguintes ficam na zona de antes ou, depois da carta do comandante ou
+    /// do companheiro, no deck principal.
     UnknownSection,
     /// Linha sem quantidade numa lista que usa quantidade. Entrou como uma
     /// cópia, mas pode ser um título.
@@ -97,6 +97,8 @@ pub struct ParsedList {
 pub fn parse_deck_list(text: &str) -> ParsedList {
     let mut list = ParsedList::default();
     let mut zone = CardZone::Main;
+    // Se a zona atual já recebeu carta desde o título dela.
+    let mut filled = false;
     // Dentro do bloco "About" do Arena, tudo é pulado até o próximo título.
     let mut skipping = false;
     let mut without_quantity = Vec::new();
@@ -119,17 +121,21 @@ pub fn parse_deck_list(text: &str) -> ParsedList {
                 continue;
             }
             Some(Header::Zone(next)) => {
-                zone = next;
+                (zone, filled) = (next, false);
                 skipping = false;
                 continue;
             }
             None => {}
         }
-        if skipping || line.starts_with('#') || line.starts_with("//") {
+        if skipping {
             continue;
         }
+        // Também antes do comentário: "// Creatures (2)".
         if is_type_title(line) {
-            zone = zone.after_title();
+            zone = zone.after_title(filled);
+            continue;
+        }
+        if line.starts_with('#') || line.starts_with("//") {
             continue;
         }
         let (line, line_zone) = match strip_sideboard_mark(line) {
@@ -139,7 +145,7 @@ pub fn parse_deck_list(text: &str) -> ParsedList {
         let quantity = split_quantity(line);
         if quantity.is_none() && looks_like_title(line) {
             list.warnings.push(warning(WarningKind::UnknownSection));
-            zone = zone.after_title();
+            zone = zone.after_title(filled);
             continue;
         }
         let card = clean_card(quantity.map_or(line, |(_, rest)| rest));
@@ -151,10 +157,12 @@ pub fn parse_deck_list(text: &str) -> ParsedList {
         } else {
             without_quantity.push(warning(WarningKind::MissingQuantity));
         }
+        let card_zone = card.zone.unwrap_or(line_zone);
+        filled |= card_zone == zone;
         list.entries.push(ParsedEntry {
             quantity: quantity.map_or(1, |(amount, _)| amount),
             name: card.name.to_owned(),
-            zone: card.zone.unwrap_or(line_zone),
+            zone: card_zone,
             set_code: card.set_code.map(str::to_owned),
             collector_number: card.collector_number.map(str::to_owned),
             raw: raw.to_owned(),
