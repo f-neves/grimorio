@@ -133,6 +133,22 @@ impl Modal {
         });
     }
 
+    /// Roda `action` cada vez que a janela fecha, por qualquer caminho.
+    pub(crate) fn on_closed(self, action: impl Fn() + 'static) {
+        Effect::new(move |was_open: Option<bool>| {
+            let is_open = self.is_open();
+            if was_open == Some(true) && !is_open {
+                action();
+            }
+            is_open
+        });
+    }
+
+    /// Há alguma janela aberta?
+    pub(crate) fn any_open() -> bool {
+        with_stack(|stack| !stack.open.is_empty())
+    }
+
     /// Mostra o elemento da janela e o guarda, para fechá-lo antes de ele sair da
     /// página: é o fechar que devolve o foco a quem abriu.
     pub(crate) fn show(self, dialog: web_sys::HtmlDialogElement) {
