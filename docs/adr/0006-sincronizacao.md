@@ -32,6 +32,11 @@ Os dados passam a ser locais no site e no aplicativo, e o Supabase vira o ponto 
 
 **Chave natural:** cada tabela que tem uma (as do ADR 0007 para deck e coleção, nome do local, chave da etiqueta) ganha restrição única no servidor, só entre as linhas não apagadas. Na subida, a linha repetida se junta à que existe, e o servidor guarda que o `id` perdedor agora é o vencedor, para todos os aparelhos trocarem. A função de subida faz essa troca também nas referências: um aparelho atrasado pode mandar cartas que ainda apontam para o `id` perdedor.
 
+**Linhas que se juntam:** mover, trocar edição ou marcar proxy pode juntar duas linhas do mesmo aparelho. A que some não é "apagada pelo usuário": ela guarda em `merged_into` o `id` da que ficou, e conserva a própria quantidade. A subida trata isso como operação, não como soma: a diferença da linha que ficou vai sem as cópias recebidas, e o servidor soma a quantidade que a outra tem lá, uma vez só. Junção repetida por outro aparelho não soma de novo. Mudança de quantidade que chega atrasada para a linha juntada vai para a que ficou.
+
+**Quantidade que chega a zero** no servidor apaga a linha. No servidor a coluna é `bigint`.
+
+**Versões diferentes do programa:** o servidor guarda a versão do formato dos dados. Aparelho com programa mais antigo que ela para de sincronizar e pede atualização, em vez de receber um código que não conhece.
 **Primeira entrada na conta:** a soma não vale, porque o aparelho e a conta podem ter a mesma coleção e tudo dobraria. O usuário escolhe entre ficar com a conta, ficar com o aparelho ou juntar pela maior quantidade, com as contagens dos dois lados na tela e uma cópia do banco local antes.
 
 **Limpeza:** `deleted_at` vive 180 dias. Aparelho parado há mais tempo que isso sobe o que tem pendente e baixa a conta inteira de novo.
@@ -42,7 +47,7 @@ Os dados passam a ser locais no site e no aplicativo, e o Supabase vira o ponto 
 
 ## Prova 5
 
-Um caso para cada linha da tabela de conflito, com o resultado escrito antes. Mais: relógio adiantado em um dia, queda no meio da subida, lote repetido, transação lenta durante uma descida, filho que aponta para o `id` perdedor e a primeira entrada com a mesma coleção nos dois lados.
+Um caso para cada linha da tabela de conflito, com o resultado escrito antes. Mais: relógio adiantado em um dia, queda no meio da subida, lote repetido, transação lenta durante uma descida, filho que aponta para o `id` perdedor, a mesma junção feita nos dois aparelhos, quantidade mudada num aparelho enquanto o outro junta a linha, e a primeira entrada com a mesma coleção nos dois lados.
 ## Descartado
 
 - **Última escrita vence pela hora do aparelho:** depende de relógio certo.

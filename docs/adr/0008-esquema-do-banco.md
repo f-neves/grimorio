@@ -12,6 +12,7 @@ Hoje cada linha do deck e da coleção repete os dados da carta (tipo, custo, co
 - **Colunas de sincronização desde a primeira versão**, em toda tabela do usuário: `id` (uuid criado no aparelho), `rev`, `base` e `deleted_at`. `base` guarda os valores da última versão vinda do servidor, vazia se a linha nunca subiu. O que mudou é a diferença entre a linha e a `base`, sem marca à parte que possa ficar errada.
 - **A identidade do ADR 0007 é garantida pelo banco**, com índice único só entre as linhas não apagadas. Carta sem impressão usa o nome normalizado.
 - **Toda gravação é uma transação** e devolve as linhas que mudaram e as que saíram, para a tela não reler o resto.
+- **O banco recusa o que o programa não sabe ler:** zona, acabamento e condição só com os códigos conhecidos, etiquetas só como lista JSON. Linha que se juntou a outra aponta para ela em `merged_into` (ADR 0006).
 - **Uma migração por versão**, numerada em `user_version`, cada uma numa transação. Banco de versão mais nova que o programa não é aberto.
 - O `grimorio-store` é síncrono. As interfaces assíncronas ficam no `core`, e quem as liga ao `store` é o worker do site e a casca do aplicativo.
 
