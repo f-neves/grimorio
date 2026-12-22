@@ -1,0 +1,21 @@
+# 0008 · Esquema do banco no aparelho
+
+Data: 22/12/2026. Estado: aceita. As colunas de sincronização dependem da prova 5 (ADR 0005).
+
+## Contexto
+
+Hoje cada linha do deck e da coleção repete os dados da carta (tipo, custo, cores, nomes), e cada tela os completa sozinha, linha por linha. As gravações não dizem o que mudou, e as telas releem tudo depois de cada toque.
+
+## Decisão
+
+- **Dados do usuário e dados da carta ficam separados.** A linha do deck e a da coleção guardam o id da impressão, o `oracle_id`, o nome e o que é do usuário (quantidade, zona, condição, etiquetas). Tipo, custo, cores, faces e nomes ficam numa tabela local de impressões, uma linha por impressão. Ela é refeita a partir do Scryfall e não sincroniza.
+- **Colunas de sincronização desde a primeira versão**, em toda tabela do usuário: `id` (uuid criado no aparelho), `rev`, `base` e `deleted_at`. `base` guarda os valores da última versão vinda do servidor, vazia se a linha nunca subiu. O que mudou é a diferença entre a linha e a `base`, sem marca à parte que possa ficar errada.
+- **A identidade do ADR 0007 é garantida pelo banco**, com índice único só entre as linhas não apagadas. Carta sem impressão usa o nome normalizado.
+- **Toda gravação é uma transação** e devolve as linhas que mudaram e as que saíram, para a tela não reler o resto.
+- **Uma migração por versão**, numerada em `user_version`, cada uma numa transação. Banco de versão mais nova que o programa não é aberto.
+- O `grimorio-store` é síncrono. As interfaces assíncronas ficam no `core`, e quem as liga ao `store` é o worker do site e a casca do aplicativo.
+
+## Descartado
+
+- **Uma tabela de operações pendentes:** guardaria a mesma informação duas vezes, e a sincronização precisa do valor final, não do caminho.
+- **Copiar o esquema 31 do aplicativo atual:** traz as repetições e a identidade antiga. O importador faz a passagem.
