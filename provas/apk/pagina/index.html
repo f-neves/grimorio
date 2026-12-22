@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prova</title>
+<style>body{font:18px sans-serif;margin:64px 20px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}</style>
+<h1>Decks do aplicativo anterior</h1>
+<ul id="decks"></ul>
+<pre id="info"></pre>
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const info = document.getElementById('info');
+  const show = (e) => { info.textContent += `${e}\n`; };
+  invoke('list_decks').then((decks) => {
+    for (const d of decks) {
+      const li = document.createElement('li');
+      li.textContent = `#${d.id} ${d.name}: ${d.cards} cartas`;
+      document.getElementById('decks').append(li);
+    }
+    show(`${decks.length} decks`);
+  }).catch((e) => show(`ERRO list_decks: ${e}`));
+  invoke('database_info').then((i) => show(JSON.stringify(i, null, 2))).catch((e) => show(`ERRO database_info: ${e}`));
+</script>
+</html>

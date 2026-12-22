@@ -1,0 +1,58 @@
+name: Prova do APK
+
+on:
+  push:
+    branches: [app/001]
+    paths: [provas/apk/**, .github/workflows/prova-apk.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prova-apk
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: provas/apk/src-tauri
+
+jobs:
+  unsafe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup target add x86_64-linux-android
+      - name: Níveis de unsafe_code com a macro de entrada
+        run: |
+          export PATH="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          export CC_x86_64_linux_android=x86_64-linux-android26-clang AR_x86_64_linux_android=llvm-ar
+          cargo check --locked --lib --target x86_64-linux-android
+          for level in deny forbid; do
+            if cargo rustc --locked --lib --target x86_64-linux-android --profile check -- --"$level" unsafe_code > "$level.log" 2>&1
+            then echo "$level: passou"; else echo "$level: falhou"; fi | tee -a "$GITHUB_STEP_SUMMARY"
+            tail -n 40 "$level.log"
+          done
+
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - run: npm install --global @tauri-apps/cli@2.13.1
+      - name: Projeto Android
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          tauri android init --ci --skip-targets-install
+      - name: APK sem assinatura
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          tauri android build --ci --apk --split-per-abi --target aarch64 armv7 x86_64
+          find gen/android -name '*.apk' -exec ls -l {} + | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-sem-assinatura
+          path: provas/apk/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          retention-days: 7
+          if-no-files-found: error

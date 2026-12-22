@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Prova Grimorio",
+  "version": "2.0.0",
+  "identifier": "com.neves.grimorio",
+  "build": { "frontendDist": "../pagina" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "title": "Prova" }],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["icons/icon.png"],
+    "android": { "minSdkVersion": 26, "versionCode": 3 }
+  }
+}
