@@ -17,6 +17,7 @@ import { extname, join, resolve, sep } from 'node:path';
 // tem dois casos: o de um trecho passa pela rota das telas em construção.
 const PAGES = [
   ['/', 'Decks'],
+  ['/deck/qualquer', 'Deck'],
   ['/colecao', 'Coleção'],
   ['/menus', 'Menus'],
   ['/identificar', 'Identificar carta'],
