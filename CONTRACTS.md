@@ -15,10 +15,51 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `card_sort` | `SortMode` e `sort_cards`: ordem das listas do deck e da coleção |
 | `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número e a linha original, mais os avisos que a tela deve mostrar |
 | `csv` | `parse_collection_csv`: CSV de coleção para `ParsedCollection`: as linhas, mais as condições que não se reconheceu e entraram como NM |
+| `storage` | `StoreError` e `Reply`, comuns às interfaces de banco |
+| `decks` | `DeckStore`, a interface dos decks, com os tipos que ela recebe e devolve; `over_limit`, a conta do limite de cópias |
 
 Os códigos gravados no banco vêm de `code()` e voltam por `from_code()`, que devolve `None` para código desconhecido, em `CardZone`, `CardFinish`, `CardCondition` e `SortMode`.
 
-Os contratos de banco, busca e sincronização entram depois das provas de arquitetura (`docs/adr/0005-provas.md`).
+### `DeckStore`
+
+Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStore>`. Cada chamada recebe valores próprios e devolve `Reply<T>`, uma resposta assíncrona que não empresta nada e pode ser esperada em qualquer tarefa da tela. Quem implementa é o `grimorio-web` (pedido ao worker) e o `grimorio-app` (chamada à casca).
+
+| Chamada | Entra | Volta |
+|---|---|---|
+| `list` | | `Vec<DeckSummary>`: contagem, cores e capa, na ordem do usuário |
+| `read` | deck | `Deck`: o resumo e as cartas, cada uma com os dados da impressão |
+| `create` | nome, formato | `DeckSummary`; entra no começo da lista |
+| `update` | deck, `DeckChange` (nome, formato, capa ou virtual) | `DeckWritten` |
+| `reorder` | decks, na ordem nova | |
+| `delete` | deck | |
+| `add_card` | deck, `NewDeckCard` | `CardsWritten` |
+| `set_quantity` | carta, quantidade; zero remove | `CardsWritten` |
+| `remove_cards` | cartas | `CardsWritten` |
+| `clear` | deck | `CardsWritten` |
+| `move_cards` | cartas, zona | `CardsWritten` |
+| `set_proxy` | cartas, sim ou não | `CardsWritten` |
+| `set_printings` | `PrintingChange` por carta: troca de edição ou pendente identificada | `CardsWritten` |
+| `replace_cards` | deck, a lista já resolvida | `CardsWritten` |
+
+- Cada gravação é uma transação. Com erro, o banco fica como estava; id que não existe mais desfaz a chamada inteira, com `StoreError::NotFound`.
+- `CardsWritten` traz as linhas que mudaram, já como ficaram, as que saíram e as cartas gravadas que passaram do limite de cópias. Nada é cortado: a tela decide.
+- Linhas só se juntam quando ficam idênticas (ADR 0007). As etiquetas postas à mão se somam; se um lado usa a automática e o outro está sem nenhuma, fica a automática. A quantidade somada para em 4 294 967 295.
+- A mesma carta, na lista e no limite de cópias, é a de mesma impressão ou mesmo `oracle_id`. A linha sem edição procura a carta pelo nome: primeiro o inteiro (exibido, inglês ou impresso), depois uma das faces. Se o nome serve a duas cartas, ela fica à parte, como pendente, só com as de mesmo nome. O nome nunca junta duas cartas conhecidas.
+- Impressão sem `id` ou sem `oracle_id` é recusada com `StoreError::Invalid`.
+- `changed` traz também as linhas do deck que só ganharam dados novos da impressão. As outras telas abertas releem.
+- `replace_cards` troca a quantidade das cartas que a lista cita, zona por zona. As outras ficam. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada. Exceção conhecida, a corrigir antes de a importação chegar à tela: se a lista chama a mesma carta por nomes impressos de idiomas diferentes e essas edições saem do deck, a segunda importação pode criar uma pendente ou, se outra carta também tem o nome perdido, reduzir a quantidade dela.
+- Na lista importada, proxy não vira cópia real. A quantidade da lista é o total da carta na zona: ficam primeiro as cópias reais que já existem, depois as proxies que já existem, na edição delas, e só o que ainda faltar entra como cópia real. Com 1 proxy no deck, a lista com 4 deixa 1 proxy e 3 reais. Se a lista marcar proxy numa carta, vale o que ela diz para aquela carta e zona.
+- A carta gravada traz os dados da impressão, e o banco os guarda. `DeckCard::printing` só fica vazio na carta pendente ou quando a linha chegou por sincronização antes dos dados.
+
+## `grimorio-store`
+
+`Store::new` recebe a conexão já aberta, liga as chaves estrangeiras e aplica as migrações. Os métodos são os de `DeckStore`, síncronos, com o nome dizendo a área (`list_decks`, `set_card_quantity`). `Store::into_connection` devolve a conexão, para fechar ou copiar o arquivo.
+
+O esquema está em `crates/grimorio-store/src/migrations/`, um arquivo por versão. As chaves estrangeiras ficam desligadas durante cada migração, e são conferidas antes de ela valer.
+
+Linha que se juntou a outra, também a que sai porque a lista trocou a edição da carta, sai com `merged_into` apontando para a que ficou, e com a quantidade que tinha. O apontamento não muda depois: se a que ficou também se juntar a uma terceira, segue-se o caminho. A que o usuário apagou, ou que a lista só reduziu a zero, não aponta para ninguém.
+
+Bateria nos dois lados: `cargo test -p grimorio-store`, e o mesmo com `--target wasm32-unknown-unknown`, que abre o Chrome sem janela e grava em OPFS. O segundo precisa do `wasm-bindgen-test-runner` 0.2.130 no `PATH`, do `chromedriver` da versão do Chrome em `CHROMEDRIVER` e de um `clang` com alvo WebAssembly.
 
 ## `grimorio-ui`
 
@@ -36,3 +77,5 @@ Conferências do site montado, as mesmas do CI:
 
 - `cargo xtask size crates/grimorio-web/dist`: falha se o WebAssembly passar do teto, que fica em `xtask/src/size.rs`.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, sem erro no console. Tela com rota nova entra na lista.
+
+Os contratos da coleção, de busca e de sincronização entram com as suas tarefas.
