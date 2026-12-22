@@ -3,3 +3,11 @@
 //! Este crate não acessa rede, disco, relógio nem banco, e não depende de
 //! nenhum outro crate do workspace. Compila igual para o aparelho e para o
 //! navegador (`wasm32-unknown-unknown`).
+
+pub mod card_meta;
+pub mod card_sort;
+pub mod collation;
+pub mod csv;
+pub mod deck_import;
+pub mod format_rules;
+pub mod text;
