@@ -1,28 +1,31 @@
 // A casca no Android: o "Tentar de novo" com a abertura do banco presa, e o que a política de
-// segurança deixa a página pedir de fora.
+// segurança deixa a página pedir de fora, e a página que não sai para outro endereço.
 //
-//   node tools/ci/app-shell.mjs <novo.apk> <pasta de saída> [abertura|rede]
+//   node tools/ci/app-shell.mjs <novo.apk> <pasta de saída> [abertura|rede|saida|cabecalhos]
 //
-// Sem a última palavra, faz as duas partes. A abertura presa é simulada na página: o primeiro
+// Sem a última palavra, faz todas as partes. A abertura presa é simulada na página: o primeiro
 // pedido dela só chega à casca quando o roteiro o solta. O segundo é de verdade.
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 
-const { ask, consoleErrors, press, prove, run, send, shot, start, stop, until } = device;
+const { ask, click, consoleErrors, dialogs, fill, path, press, prove, run, send, shot, start, stop, until } = device;
 const [apk, out, part] = process.argv.slice(2);
-if (!out || ![undefined, 'abertura', 'rede'].includes(part)) {
-  console.log('::error::uso: app-shell.mjs <novo.apk> <pasta> [abertura|rede]');
+if (!out || ![undefined, 'abertura', 'rede', 'saida', 'cabecalhos'].includes(part)) {
+  console.log('::error::uso: app-shell.mjs <novo.apk> <pasta> [abertura|rede|saida|cabecalhos]');
   process.exit(2);
 }
 
-// Entra antes de a página pedir a abertura.
+// O WebView põe o `ipc` na página ao criar o documento, talvez depois deste script. Troca-se
+// quando o documento acaba de ser lido, antes de o módulo da página rodar.
 const HOLD = `(() => {
-  const real = window.ipc;
   window.opens = 0;
-  Object.defineProperty(window, 'ipc', { configurable: true, value: { postMessage(data) {
-    if (JSON.parse(data).cmd === 'store_open' && ++window.opens === 1) window.release = () => real.postMessage(data);
-    else real.postMessage(data);
-  } } });
+  document.addEventListener('readystatechange', () => {
+    const real = window.ipc;
+    Object.defineProperty(window, 'ipc', { configurable: true, value: { postMessage(data) {
+      if (JSON.parse(data).cmd === 'store_open' && ++window.opens === 1) window.release = () => real.postMessage(data);
+      else real.postMessage(data);
+    } } });
+  }, { once: true });
 })()`;
 const text = () => run(`document.body.innerText.replace(/\\s+/g, ' ')`);
 const offers = () => run(`!!button('Tentar de novo')`);
@@ -59,21 +62,137 @@ const opening = {
   },
 };
 
+/** Faz e devolve o que a política barrou: a diretiva e o endereço de cada um. */
+async function barredBy(work) {
+  // O que é barrado escreve no console, como deve.
+  const errors = consoleErrors.length;
+  await run(`(window.barred ??= (addEventListener('securitypolicyviolation', (event) => window.barred.push(event.effectiveDirective + ' ' + event.blockedURI)), []), window.barred.length = 0, true)`);
+  await work();
+  await sleep(1_000);
+  consoleErrors.splice(errors);
+  return JSON.parse(await run('JSON.stringify(window.barred)'));
+}
+function same(found, expected) {
+  const [has, wants] = [found, expected].map((list) => [...list].sort().join('; '));
+  if (has !== wants) throw new Error(`a política devia barrar "${wants}", e barrou "${has}"`);
+}
+
 const network = {
   'a página pede ao Scryfall, e a mais ninguém': async () => {
-    const get = (url) => run(`await fetch(${JSON.stringify(url)}).then((answer) => answer.status, () => 0)`);
-    const found = await get('https://api.scryfall.com/cards/named?exact=Opt');
+    const found = await run(`await fetch('https://api.scryfall.com/cards/named?exact=Opt').then((answer) => answer.status, () => 0)`);
     if (found !== 200) throw new Error(`o Scryfall respondeu ${found || 'nada: barrado, ou sem rede'}`);
-    const before = consoleErrors.length;
-    await run(`(window.barred = [], addEventListener('securitypolicyviolation', (event) => window.barred.push(event.blockedURI)), true)`);
-    const others = ['http://api.scryfall.com/cards/named?exact=Opt', 'https://api.scryfall.com:8443/', 'https://scryfall.com/', 'https://example.com/'];
-    for (const url of others) await get(url);
-    await sleep(500);
-    const barred = await run('window.barred.length');
-    // Cada barrado escreve no console, como deve.
-    consoleErrors.splice(before);
-    if (barred !== others.length) throw new Error(`a política barrou ${barred} de ${others.length}`);
+    const fetched = ['http://api.scryfall.com/cards/named?exact=Opt', 'https://api.scryfall.com:8443/', 'https://scryfall.com/', 'https://example.com/'];
+    const barred = await barredBy(async () => {
+      for (const url of fetched) await run(`await fetch(${JSON.stringify(url)}).then(() => true, () => false)`);
+      await run(`(navigator.sendBeacon('https://example.com/aviso', 'x'), true)`);
+      await run(`(() => { try { new WebSocket('wss://example.com/ws'); } catch {} })()`);
+      await run(`(() => { try { new EventSource('https://example.com/fluxo'); } catch {} })()`);
+      await run(`(new Image().src = 'https://example.com/imagem.png', true)`);
+      await run(`(() => { for (const [tag, more] of [['base', { href: 'https://example.com/' }], ['object', { data: 'https://example.com/objeto' }], ['iframe', { src: 'https://example.com/quadro' }]]) { const element = Object.assign(document.createElement(tag), more); document.body.append(element); setTimeout(() => element.remove(), 500); } })()`);
+    });
+    same(barred, [
+      ...fetched.map((url) => `connect-src ${url}`),
+      'connect-src https://example.com/aviso',
+      'connect-src wss://example.com/ws',
+      'connect-src https://example.com/fluxo',
+      'img-src https://example.com/imagem.png',
+      'base-uri https://example.com/',
+      // Destes dois, o WebView só conta a origem.
+      'object-src https://example.com',
+      'frame-src https://example.com',
+    ]);
+    return `${barred.length} barrados, cada um pela sua diretiva`;
   },
 };
 
-await prove(out, { ...install, ...(part === 'rede' ? {} : opening), ...(part === 'abertura' ? {} : network) });
+const HEADER = 'x-requested-with';
+const headers = {
+  'o que o WebView conta de si a quem está fora': async () => {
+    await run(`await fetch('https://api.scryfall.com/cards/named?exact=Opt').then((answer) => answer.status)`);
+    await run(`await new Promise((ok, no) => { const image = new Image(); image.onload = () => ok(true); image.onerror = () => no(new Error('a imagem não veio')); image.src = 'https://cards.scryfall.io/small/front/b/b/bbc99a51-1501-4525-a3cc-f48249b64bed.jpg'; })`);
+    const found = {};
+    for (const host of ['https://api.scryfall.com/', 'https://cards.scryfall.io/']) {
+      const sent = await until(`sem os cabeçalhos de ${host}`, () => device.headersTo(host), 10_000);
+      found[host] = Object.fromEntries(Object.entries(sent).map(([name, value]) => [name.toLowerCase(), value]));
+      console.log(`  ${host} ${JSON.stringify(found[host])}`);
+    }
+    const telling = Object.entries(found).filter(([, sent]) => HEADER in sent || JSON.stringify(sent).includes(device.PACKAGE));
+    if (telling.length) throw new Error(`o nome do pacote sai para ${telling.map(([host]) => host).join(' e ')}`);
+  },
+};
+
+const OUTSIDE = 'https://example.com/';
+const WAYS = {
+  'troca de endereço': `location.assign('${OUTSIDE}')`,
+  'toque num link': `Object.assign(document.createElement('a'), { href: '${OUTSIDE}' }).click()`,
+  'link para outra janela': `(() => { const link = Object.assign(document.createElement('a'), { href: '${OUTSIDE}', target: '_blank' }); document.body.append(link); link.click(); link.remove(); })()`,
+  'janela nova': `(window.open('${OUTSIDE}'), true)`,
+  'formulário, por GET': `(() => { const form = Object.assign(document.createElement('form'), { action: '${OUTSIDE}' }); document.body.append(form); form.submit(); form.remove(); })()`,
+  'formulário, por POST': `(() => { const form = Object.assign(document.createElement('form'), { action: '${OUTSIDE}', method: 'post' }); document.body.append(form); form.submit(); form.remove(); })()`,
+};
+const leaving = {
+  'a página não sai para outro endereço': async () => {
+    // O deck entrou direto no banco: a tela só o mostra ao abrir de novo.
+    await stop();
+    await start();
+    // Some se a página for trocada, mesmo que volte.
+    await run('(window.mark = true)');
+    const left = [];
+    const barred = [];
+    for (const [way, expression] of Object.entries(WAYS)) {
+      const found = await barredBy(async () => {
+        await run(`(${expression}, true)`).catch(() => {});
+        await sleep(2_000);
+      }).catch(() => []);
+      barred.push(...found);
+      if (await run(`window.mark === true && location.origin === 'http://tauri.localhost'`).catch(() => false)) continue;
+      left.push(way);
+      await stop();
+      await start();
+      await run('(window.mark = true)');
+    }
+    if (left.length) throw new Error(`saiu por: ${left.join(', ')}`);
+    if (!(await showsDeck())) throw new Error(`a tela mudou: ${await text()}`);
+    // Os formulários, pela política. O resto, pela casca.
+    same(barred, [`form-action ${OUTSIDE}`, `form-action ${OUTSIDE}`]);
+  },
+  'as janelas com formulário, de texto e de quantidade, continuam funcionando': async () => {
+    // Enter no campo é o envio do formulário, e não o toque no botão.
+    const enter = () => run(`document.querySelector('dialog[open] form').requestSubmit()`);
+    const type = async (value) => {
+      await until('a janela não abriu com o campo', () => run(`!!document.querySelector('dialog[open] input')`), 15_000);
+      await run(`(() => { const field = document.querySelector('dialog[open] input'); field.value = ${JSON.stringify(value)}; field.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await sleep(200);
+    };
+    await press('Novo deck');
+    await fill('Pelo botão', 'Criar');
+    await until('o deck não foi gravado', async () => (await path()).startsWith('/deck/'));
+    const deck = (await path()).replace('/deck/', '');
+    const printing = { Asked: { id: 'çs', oracle_id: 'oçs', set_code: 'tst', collector_number: '1', lang: 'en', name: 'Carta', printed_name: null, type_line: 'Instant', oracle_text: '', mana_cost: '', mana_value: 1, colors: [], color_identity: [], layout: 'normal', has_back: false } };
+    await ask({ add_card: { deck, card: { name: 'Carta', zone: 'Main', quantity: 1, finish: 'Nonfoil', proxy: false, printing } } });
+    await stop();
+    await start();
+    await press('Menu de Pelo botão');
+    await press('Renomear');
+    await type('Pelo formulário');
+    await enter();
+    await until('o nome não mudou', () => run(`!!document.querySelector('[aria-label="Menu de Pelo formulário"]')`), 15_000);
+    await until('a janela não fechou', async () => !(await dialogs()));
+    await click('o deck', `document.querySelector('a[href="/deck/${deck}"]')`);
+    const quantity = async (want) => until(`a quantidade não ficou ${want}`, () => run(`row('Carta')?.querySelector('.card-quantity')?.textContent.trim() === '${want}'`), 15_000);
+    await until('a carta não apareceu', () => run(`!!row('Carta')`));
+    for (const [want, submit] of [['5', () => press('Salvar')], ['7', enter]]) {
+      await click('o menu da carta', `row('Carta')?.querySelector('.card-menu')`);
+      await press('Mudar quantidade');
+      await type(want);
+      await submit();
+      await quantity(want);
+      await until('a gravação não terminou', async () => !(await run(`!!document.querySelector('.card-row[aria-busy=true], dialog[open]')`)));
+    }
+    const [saved] = (await ask({ read: { deck } })).cards;
+    if (saved.quantity !== 7) throw new Error(`o banco tem ${saved.quantity}`);
+  },
+};
+
+const PARTS = { abertura: opening, rede: network, saida: leaving, cabecalhos: headers };
+await prove(out, Object.assign({}, install, ...(part ? [PARTS[part]] : Object.values(PARTS))));
