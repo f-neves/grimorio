@@ -466,6 +466,9 @@ pub trait DeckStore {
     /// Soma na linha idêntica, se houver, até o teto de 32 bits. Nunca mexe em
     /// outra linha.
     fn add_card(&self, deck: DeckId, card: NewDeckCard) -> Reply<CardsWritten>;
+    /// O mesmo que um `add_card` por carta, na ordem, mas tudo ou nada e com uma resposta só.
+    /// A soma que não cabe em 32 bits é erro, com o nome da carta.
+    fn add_cards(&self, deck: DeckId, cards: Vec<NewDeckCard>) -> Reply<CardsWritten>;
     /// Zero remove a linha.
     fn set_quantity(&self, card: DeckCardId, quantity: u32) -> Reply<CardsWritten>;
     fn remove_cards(&self, cards: Vec<DeckCardId>) -> Reply<CardsWritten>;

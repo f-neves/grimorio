@@ -7,7 +7,7 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
     CardsWritten, DeckCard, DeckCardId, DeckId, NewDeckCard, NewPrinting, Printing, PrintingChange,
-    edit_lines,
+    edit_lines, over_limit,
 };
 use grimorio_core::text::normalize_name;
 use grimorio_store::Store;
@@ -634,4 +634,71 @@ pub(crate) fn run() {
             .unwrap();
         assert_eq!(lost, 0);
     }
+}
+
+/// Somar uma lista de uma vez dá o mesmo que somar carta por carta.
+pub(crate) fn add_lists() {
+    let new = || Store::new(Connection::open_in_memory().unwrap()).unwrap();
+    // Os ids e as datas são de cada banco.
+    let shown = |card: &DeckCard| DeckCard {
+        id: DeckCardId(String::new()),
+        deck_id: DeckId(String::new()),
+        added_at: 0,
+        ..card.clone()
+    };
+    let (mut joined, mut over) = (0, 0);
+    for seed in 1..=300 {
+        let mut dice = Dice(seed * 7_919, BTreeSet::new(), BTreeSet::new());
+        let (mut one, mut many) = (new(), new());
+        let format = Some("modern");
+        let deck = one.create_deck("Deck", format).unwrap().id;
+        let other = many.create_deck("Deck", format).unwrap().id;
+        for round in 0..4 {
+            let at = format!("semente {seed}, lista {round}");
+            let count = 1 + dice.roll(12);
+            let list: Vec<_> = (0..count).map(|_| dice.card(true, true)).collect();
+            let written = one.add_cards(&deck, &list).unwrap();
+            let mut touched = BTreeSet::new();
+            for card in &list {
+                let step = many.add_card(&other, card).unwrap();
+                touched.extend(step.changed.into_iter().map(|card| card.id));
+            }
+
+            let (whole, steps) = (one.read_deck(&deck), many.read_deck(&other));
+            let (whole, steps) = (whole.unwrap(), steps.unwrap());
+            let cards = |cards: &[DeckCard]| cards.iter().map(shown).collect::<Vec<_>>();
+            assert_eq!(cards(&whole.cards), cards(&steps.cards), "{at}");
+            let summary = &steps.summary;
+            let expected = grimorio_core::decks::DeckSummary {
+                id: deck.clone(),
+                ..summary.clone()
+            };
+            assert_eq!(whole.summary, expected, "{at}");
+            assert_eq!(written.decks, [whole.summary.clone()], "{at}");
+
+            // As mesmas linhas mudaram, cada uma dita uma vez e já como ficou.
+            let ids: BTreeSet<_> = written.changed.iter().map(|card| &card.id).collect();
+            assert_eq!(ids.len(), written.changed.len(), "{at}");
+            let places = |cards: &[DeckCard], is_in: &dyn Fn(&DeckCardId) -> bool| -> Vec<usize> {
+                let all = cards.iter().enumerate();
+                let some = all.filter(|(_, card)| is_in(&card.id));
+                some.map(|(at, _)| at).collect()
+            };
+            assert_eq!(
+                places(&whole.cards, &|id| ids.contains(id)),
+                places(&steps.cards, &|id| touched.contains(id)),
+                "{at}"
+            );
+            for card in &written.changed {
+                assert!(whole.cards.contains(card), "{at}");
+            }
+            let warned = over_limit(format, &whole.cards, |card| ids.contains(&card.id));
+            assert_eq!(written.over_limit, warned, "{at}");
+            assert!(written.removed.is_empty(), "{at}");
+            joined += u32::from(written.changed.len() < list.len());
+            over += u32::from(!warned.is_empty());
+        }
+    }
+    // Sem isto, o sorteio poderia nunca juntar linhas nem passar do limite.
+    assert!(joined > 200 && over > 200, "{joined} {over}");
 }

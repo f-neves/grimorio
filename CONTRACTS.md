@@ -39,6 +39,7 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 | `reorder` | decks, na ordem nova | |
 | `delete` | deck | |
 | `add_card` | deck, `NewDeckCard` | `CardsWritten` |
+| `add_cards` | deck, `Vec<NewDeckCard>` | `CardsWritten` |
 | `set_quantity` | carta, quantidade; zero remove | `CardsWritten` |
 | `remove_cards` | cartas | `CardsWritten` |
 | `clear` | deck | `CardsWritten` |
@@ -53,7 +54,8 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 - A mesma carta, na lista e no limite de cópias, é a de mesma impressão ou mesmo `oracle_id`. A linha sem edição procura a carta pelo nome: primeiro o inteiro (exibido, inglês ou impresso), depois uma das faces. Se o nome serve a duas cartas, ela fica à parte, como pendente, só com as de mesmo nome. O limite de cópias olha só as linhas do deck; a importação, também as impressões guardadas. O nome nunca junta duas cartas conhecidas.
 - Impressão sem `id` ou sem `oracle_id` é recusada com `StoreError::Invalid`.
 - `changed` traz também as linhas do deck que só ganharam dados novos da impressão. As outras telas abertas releem.
-- `replace_cards` troca a quantidade das cartas que a lista cita, zona por zona. As outras ficam. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a sugerida (`NewPrinting::Suggested`) ou, sem ela, a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se só ficarem linhas sem edição, a primeira ganha a de outra linha do deck ou a sugerida. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada.
+- `add_cards` soma uma lista ao deck, tudo ou nada. O resultado é o de um `add_card` por carta, na ordem, com uma resposta só: cada linha aparece uma vez em `changed`, já somada, e cada carta acima do limite, uma vez em `over_limit`. A edição sugerida vale como a pedida, igual ao `add_card`: ela não procura a linha que o deck já tem em outra edição, e entra ao lado. Diferente dele, a soma que passaria de 4 294 967 295 é `Invalid`. O erro diz a posição e o nome da carta que o causou. Lista vazia não grava e volta vazia, sem conferir o deck. Não há limite de linhas, como na importação.
+- `replace_cards` só mexe nas cartas que a lista cita, zona por zona: não troca o deck inteiro, e as outras ficam como estão. A quantidade da lista passa a ser a da carta naquela zona. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a sugerida (`NewPrinting::Suggested`) ou, sem ela, a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se só ficarem linhas sem edição, a primeira ganha a de outra linha do deck ou a sugerida. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada.
 - Na importação, a linha sem edição é da única carta que tem o nome dela. Os donos de um nome são contados em todas as impressões guardadas no aparelho, mesmo as que nenhum deck usa mais, nas linhas do deck e da lista e nos nomes que o deck aprendeu: primeiro pelo nome inteiro (exibido, inglês ou impresso) e, sem dono, por uma das faces. Com dois donos, a linha fica à parte, mesmo que só um deles esteja no deck: uma pendente a mais não é perda, uma cópia a menos é.
 - O nome inteiro só ganha da face de outra carta se uma linha do deck ou da lista o exibe, se é o nome em inglês dela ou se o deck o aprendeu assim. Se o aparelho o conhece só pelas impressões guardadas, conta como empate. Assim, conhecer mais impressões pode levar uma linha a achar a carta que não achava, ou a ficar à parte, mas nunca de uma carta para outra.
 - O nome que o aparelho só conhece de uma carta vale para ela, mesmo que exista outra com o mesmo nome que ele nunca viu.
@@ -162,7 +164,7 @@ Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-
 - A busca lê primeiro o que está guardado, então espera o banco abrir. Enquanto ele abre, a tela mostra espera, e não lista vazia.
 - O navegador não deixa a página ler o `Retry-After`, porque o Scryfall não o libera. Sem ele, a espera depois de um 429 é de 2 s e depois 4 s.
 - **Quanto demora:** o Scryfall aceita 2 pedidos por segundo nas buscas e nas listas. Cada pedido de lista leva até 75 nomes em inglês.
-- Quem grava no deck é a tela, com `replace_cards`. A edição da `NewDeckCard` diz quem a escolheu: `NewPrinting::Asked` é a que a lista pede ou o usuário escolheu, e troca a do deck; `NewPrinting::Suggested` foi achada para uma linha sem edição, e só vale para as cópias que faltarem. Em `add_card` as duas valem o mesmo.
+- Quem grava no deck é a tela, com `replace_cards`, ou com `add_cards` para somar. A edição da `NewDeckCard` diz quem a escolheu: `NewPrinting::Asked` é a que a lista pede ou o usuário escolheu, e troca a do deck; `NewPrinting::Suggested` foi achada para uma linha sem edição, e só vale para as cópias que faltarem. Em `add_card` e `add_cards` as duas valem o mesmo.
 
 ### Índice de nomes
 

@@ -118,6 +118,22 @@ impl Store {
         })
     }
 
+    /// Soma a lista ao deck. Cada carta entra como em [`Store::add_card`], na ordem.
+    pub fn add_cards(&mut self, deck: &DeckId, cards: &[NewDeckCard]) -> Outcome<CardsWritten> {
+        if cards.is_empty() {
+            return Ok(CardsWritten::default());
+        }
+        self.write(|tx| {
+            summary(tx, deck)?;
+            let mut touched = Touched::default();
+            for (number, card) in (1..).zip(cards) {
+                add_listed(tx, deck, card, &mut touched)
+                    .map_err(|error| in_card(error, number, &card.name))?;
+            }
+            touched.finish(tx)
+        })
+    }
+
     pub fn set_card_quantity(&mut self, card: &DeckCardId, quantity: u32) -> Outcome<CardsWritten> {
         self.write(|tx| {
             let card = read_card(tx, card)?;
@@ -889,6 +905,35 @@ fn place(conn: &Connection, id: &DeckCardId, line: &Line) -> Outcome<()> {
     Ok(())
 }
 
+/// Uma carta de uma lista que se soma ao deck.
+fn add_listed(
+    conn: &Connection,
+    deck: &DeckId,
+    card: &NewDeckCard,
+    touched: &mut Touched,
+) -> Outcome<()> {
+    let line = Line::new(card)?;
+    if let Some(new) = &card.printing {
+        touched.save_printing(conn, deck, new.printing())?;
+    }
+    if let Some(twin) = find_line(conn, deck, &line)? {
+        check_sum(conn, TABLE, &twin.0, &line.name, line.quantity)?;
+    }
+    touched.changed(put(conn, deck, &line)?);
+    Ok(())
+}
+
+/// O erro, com a carta da lista em que ele aconteceu.
+fn in_card(error: StoreError, number: u32, name: &str) -> StoreError {
+    let name = filled(name).map_or_else(String::new, |name| format!(" ({name})"));
+    let at = |reason: &str| format!("carta {number} da lista{name}: {reason}");
+    match error {
+        StoreError::Invalid(reason) => StoreError::Invalid(at(&reason).into()),
+        StoreError::Failed(reason) => StoreError::Failed(at(&reason)),
+        other => other,
+    }
+}
+
 /// Soma na linha idêntica ou cria uma.
 fn put(conn: &Connection, deck: &DeckId, line: &Line) -> Outcome<DeckCardId> {
     if let Some(id) = find_line(conn, deck, line)? {
@@ -939,7 +984,7 @@ pub(crate) fn import_line(
     };
     let twin = find_line(conn, deck, &line)?;
     if let Some(twin) = &twin {
-        check_sum(conn, TABLE, &twin.0, from)?;
+        check_sum(conn, TABLE, &twin.0, &from.name, from.quantity)?;
     }
     let id = put(conn, deck, &line)?;
     keep_history(conn, TABLE, &id.0, twin.is_none(), from)

@@ -48,6 +48,8 @@ battery! {
     one_card_many_names
     choosing_an_edition
     a_suggested_edition
+    adding_a_list
+    adding_a_list_is_adding_each_card
     cards_that_share_a_name
     names_of_editions_that_left
     names_only_shown
@@ -2208,11 +2210,90 @@ fn random_writes(_: &File) {
     random::run();
 }
 
+fn adding_a_list_is_adding_each_card(_: &File) {
+    random::add_lists();
+}
+
+fn adding_a_list(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "modern");
+    let opt = |edition| card(printing("Opt", edition));
+    store.add_card(&deck, &times(2, opt("a"))).unwrap();
+    let kept = store.read_deck(&deck).unwrap();
+
+    // A repetida, a que já está no deck e a edição sugerida, que não procura outra linha.
+    let list = [
+        times(2, opt("a")),
+        opt("b"),
+        opt("a"),
+        times(3, suggested(printing("Opt", "c"))),
+        pending("Negate"),
+        in_zone(CardZone::Side, opt("a")),
+    ];
+    let written = store.add_cards(&deck, &list).unwrap();
+    let lines = |cards: &[DeckCard]| -> Vec<(CardZone, Option<String>, u32)> {
+        let line = |card: &DeckCard| (card.zone, card.printing_id.clone(), card.quantity);
+        cards.iter().map(line).collect()
+    };
+    let main = |edition: &str, quantity| {
+        let id = Some(format!("Opt-{edition}"));
+        (CardZone::Main, id, quantity)
+    };
+    let expected = [
+        main("a", 5),
+        main("b", 1),
+        main("c", 3),
+        (CardZone::Main, None, 1),
+        (CardZone::Side, Some("Opt-a".to_owned()), 1),
+    ];
+    assert_eq!(lines(&written.changed), expected);
+    assert_eq!(written.changed[0].id, kept.cards[0].id);
+    assert_eq!(written.removed, []);
+    // Um aviso por carta, com todas as edições dela.
+    let over: Vec<_> = written.over_limit.iter().map(|o| (&*o.name, o.copies));
+    assert_eq!(over.collect::<Vec<_>>(), [("Opt", 10)]);
+    let deck_now = store.read_deck(&deck).unwrap();
+    assert_eq!(written.decks, [deck_now.summary.clone()]);
+    assert_eq!(lines(&deck_now.cards), expected);
+
+    // Nada entra se uma não serve, e o erro diz qual.
+    let nameless = NewDeckCard {
+        name: " ".to_owned(),
+        ..opt("a")
+    };
+    let nothing = times(0, opt("d"));
+    let too_many = times(u32::MAX, opt("a"));
+    for (bad, reason) in [
+        (nameless, "carta 2 da lista: carta sem nome"),
+        (nothing, "carta 2 da lista (Opt): carta com quantidade zero"),
+        (
+            too_many,
+            "carta 2 da lista (Opt): a soma das cópias de Opt passa de 4.294.967.295",
+        ),
+    ] {
+        let error = store.add_cards(&deck, &[opt("novo"), bad]).unwrap_err();
+        assert_eq!(error, StoreError::Invalid(reason.into()));
+    }
+    // Também quando só não cabe com outra da própria lista.
+    let most = times(u32::MAX, opt("e"));
+    let error = store.add_cards(&deck, &[most.clone(), opt("e")]);
+    assert!(error.unwrap_err().to_string().contains("carta 2 da lista"));
+    let gone = DeckId("não há".to_owned());
+    let error = store.add_cards(&gone, &[opt("a")]).unwrap_err();
+    assert_eq!(error, StoreError::NotFound);
+    let empty = store.add_cards(&deck, &[]).unwrap();
+    assert_eq!(empty, CardsWritten::default());
+    assert_eq!(store.read_deck(&deck).unwrap(), deck_now);
+    // O máximo cabe.
+    let written = store.add_cards(&deck, &[most]).unwrap();
+    assert_eq!(written.changed[0].quantity, u32::MAX);
+}
+
 type Step = fn(&mut Store, &DeckId) -> Result<(), StoreError>;
 
 /// Gravações de várias linhas, uma depois da outra no mesmo deck, com o mínimo
 /// de passos de cada uma.
-const WRITES: [(&str, u32, Step); 9] = [
+const WRITES: [(&str, u32, Step); 10] = [
     ("importar", 60, |store, deck| {
         let list: Vec<_> = (0..30).map(|n| numbered(n, "a")).collect();
         store.replace_cards(deck, &list).map(drop)
@@ -2228,6 +2309,10 @@ const WRITES: [(&str, u32, Step); 9] = [
     }),
     ("adicionar", 2, |store, deck| {
         store.add_card(deck, &card(printing("Nova", "a"))).map(drop)
+    }),
+    ("somar uma lista", 60, |store, deck| {
+        let list: Vec<_> = (20..50).map(|n| numbered(n, "a")).collect();
+        store.add_cards(deck, &list).map(drop)
     }),
     ("mover, juntando", 8, |store, deck| {
         store
@@ -2340,6 +2425,9 @@ impl DeckStore for Local {
     fn add_card(&self, deck: DeckId, card: NewDeckCard) -> Reply<CardsWritten> {
         self.run(move |s| s.add_card(&deck, &card))
     }
+    fn add_cards(&self, deck: DeckId, cards: Vec<NewDeckCard>) -> Reply<CardsWritten> {
+        self.run(move |s| s.add_cards(&deck, &cards))
+    }
     fn set_quantity(&self, card: DeckCardId, quantity: u32) -> Reply<CardsWritten> {
         self.run(move |s| s.set_card_quantity(&card, quantity))
     }
@@ -2436,6 +2524,12 @@ fn timings(file: &File) {
             store.replace_cards(&deck, &list).unwrap();
         },
     );
+    for size in [100, 500] {
+        let list: Vec<_> = (0..size).map(|n| numbered(n, "a")).collect();
+        measure(&format!("somar {size} linhas"), &mut |store, _| {
+            store.add_cards(&deck, &list).unwrap();
+        });
+    }
     measure("adicionar uma carta", &mut |store, _| {
         store
             .add_card(&deck, &card(printing("Opt", "dmr")))
