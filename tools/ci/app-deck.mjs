@@ -212,7 +212,7 @@ await prove(out, {
     while (laps < 40 && seen.length < 3) {
       laps += 1;
       const before = pid();
-      const cutter = spawn(ADB, ['shell', `su 0 sh -s ${before} ${(laps * 7919) % 20_000}`], { stdio: ['pipe', 'ignore', 'ignore'] });
+      const cutter = spawn(ADB, ['shell', `su 0 sh -s ${before} ${(laps * 37) % 400}`], { stdio: ['pipe', 'ignore', 'ignore'] });
       cutter.stdin.end(CUTTER);
       await sleep(500);
       // Quatro regravações do deck inteiro, sem esperar a resposta: a morte cai numa delas.
