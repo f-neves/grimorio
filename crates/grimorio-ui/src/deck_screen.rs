@@ -774,11 +774,16 @@ fn PickBar(screen: Screen) -> impl IntoView {
         1 => "1 selecionada".to_owned(),
         count => format!("{count} selecionadas"),
     };
-    // O Esc de uma janela é dela, e o de um campo limpa o texto.
+    let access = expect_context::<Notices>().access;
+    // O Esc de uma janela é dela, e o de um campo limpa o texto. Segurar a tecla fecha a
+    // janela e continua chegando aqui: a repetição não conta. Com a tela coberta pelo
+    // aviso de outra aba, a seleção de baixo fica como está.
     let listener = window_event_listener(ev::keydown, move |event| {
         let active = document().active_element();
         let is_typing = active.is_some_and(|active| active.tag_name() == "INPUT");
-        if event.key() == "Escape" && !is_typing && !Modal::any_open() {
+        let is_covered = untrack(|| access.is_in_other_tab());
+        let is_ours = !event.repeat() && !is_typing && !is_covered && !Modal::any_open();
+        if event.key() == "Escape" && is_ours {
             screen.picking.close();
         }
     });
