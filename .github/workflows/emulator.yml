@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       script:
-        description: 'Roteiro. "Tudo" são os sete primeiros, da fumaça aos cabecalhos. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro; backup e seletor, com o PR 62'
+        description: 'Roteiro. "Tudo" são os sete primeiros, da fumaça aos cabecalhos. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro; backup e seletor, com o PR 62; WebView antigo, da 185'
         type: choice
         default: fumaça
         options: [fumaça, troca de versão, tela do deck, abertura presa, rede, saida, cabecalhos, tudo, busca, backup, seletor, WebView antigo, provas da página]

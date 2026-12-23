@@ -6,7 +6,7 @@
 // Os dois APKs com a mesma chave. Quem conta o que sai é o Android, desde antes de abrir. A
 // consulta de nome (DNS) sai pelo sistema, e não pelo aplicativo: essa não é contada.
 import { sleep } from './chrome.mjs';
-import { PACKAGE, ask, consoleErrors, copyDatabase, fill, install, isWhole, press, prove, requests, root, run, shell, start, stop, until } from './app-device.mjs';
+import { DATABASE, PACKAGE, ask, consoleErrors, copyDatabase, fill, install, isWhole, press, prove, remove, requests, root, run, shell, start, stop, until } from './app-device.mjs';
 
 const [fresh, old, out] = process.argv.slice(2);
 // Quanto se olha a rede com o aplicativo parado.
@@ -75,6 +75,12 @@ const cards = Array.from({ length: LINES }, (_, i) => ({
   printing: { Asked: { id: `ç${i}`, oracle_id: `o${i}`, set_code: 'tst', collector_number: `${i}`, lang: 'en', name: `Carta ${i}`, printed_name: null, type_line: 'Instant', oracle_text: '', mana_cost: '', mana_value: 1, colors: [], color_identity: [], layout: 'normal', has_back: false } },
 }));
 const COPIES = cards.reduce((sum, { quantity }) => sum + quantity, 0);
+/** Enche de cartas o primeiro deck da lista. */
+async function addCards() {
+  deck = await run(`document.querySelector('a[href^="/deck/"]').getAttribute('href').replace('/deck/', '')`);
+  await ask({ replace_cards: { deck, cards } });
+  await readsCards();
+}
 /** O que o aplicativo lê do deck com cartas. */
 async function readsCards() {
   const { cards: found } = await ask({ read: { deck } });
@@ -110,9 +116,7 @@ await prove(out, {
     await until('a ordem não mudou', async () => (await list()).split(',')[1] === first);
     await isSaved();
     order = await list();
-    deck = await run(`document.querySelector('a[href^="/deck/"]').getAttribute('href').replace('/deck/', '')`);
-    await ask({ replace_cards: { deck, cards } });
-    await readsCards();
+    await addCards();
     await stop();
     saved = holds('antigo', order);
     if (saved.tables.deck_cards.length !== LINES) throw new Error('as cartas não foram para o arquivo');
@@ -170,4 +174,33 @@ await prove(out, {
     if (version() !== after) throw new Error(`a montagem agora é a ${version()}`);
     await shows(order);
   },
-});
+  // Defeito plantado: sem ele, uma comparação que não olha nada passaria do mesmo jeito.
+  'uma quantidade trocada entre instalar por cima e abrir é acusada': async () => {
+    await stop();
+    await remove();
+    let answer = install(old);
+    if (!/Success/.test(answer)) throw new Error(answer);
+    await start();
+    await create('Alfa');
+    await addCards();
+    await stop();
+    const { tables } = holds('defeito-antes', 'Alfa');
+    answer = install('-r', fresh);
+    if (!/Success/.test(answer)) throw new Error(answer);
+    const changed = root(`sqlite3 ${DATABASE} "UPDATE deck_cards SET quantity = quantity + 1 WHERE rowid = (SELECT min(rowid) FROM deck_cards); SELECT changes();"`);
+    if (changed !== '1') throw new Error(`o defeito não foi plantado (não é do aplicativo): ${changed}`);
+    await start();
+    await shows('Alfa');
+    const seen = await readsCards().then(() => '', (error) => error.message);
+    if (!seen.includes(`e tem ${LINES} e ${COPIES + 1}`)) throw new Error(`a leitura pelo aplicativo não acusou a cópia a mais: "${seen}"`);
+    await stop();
+    const now = holds('defeito-depois', 'Alfa');
+    let accused = '';
+    try {
+      sameRows(tables, now.tables);
+    } catch (error) {
+      accused = error.message;
+    }
+    if (!accused.startsWith('em deck_cards,')) throw new Error(`a comparação não acusou a quantidade trocada: "${accused}"`);
+    return seen;
+  },});
