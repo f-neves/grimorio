@@ -33,6 +33,7 @@ battery! {
     by_whole_name
     by_the_typed_name
     an_index_without_the_playtest_mark
+    the_first_programs_read_the_new_file
     a_question_does_not_cost_the_index
     a_file_that_spoils_is_dropped
     a_folder_that_did_not_open
@@ -328,6 +329,52 @@ fn an_index_without_the_playtest_mark(file: &File) {
     assert_eq!(state(&store), Some((NEW.to_owned(), false)));
     drop(store);
     assert_eq!(state(&open(file)), Some((NEW.to_owned(), false)));
+}
+
+/// O programa de antes da marca confere só o número do formato e faz as consultas abaixo,
+/// copiadas dele. Elas não mudam enquanto o formato for 1.
+fn the_first_programs_read_the_new_file(_: &File) {
+    let bytes = index(NEW, 1);
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.deserialize_read_exact("main", &*bytes, bytes.len(), true)
+        .unwrap();
+    let text = |sql: &str| -> Vec<String> {
+        let mut select = conn.prepare(sql).unwrap();
+        let rows = select.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    assert_eq!(
+        text("SELECT name FROM sqlite_schema WHERE name = 'playtest'").len(),
+        1
+    );
+    let format: u32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(format, 1);
+    assert_eq!(text("PRAGMA quick_check(1)"), ["ok"]);
+    assert_eq!(text("SELECT updated_at FROM about"), [NEW]);
+    // As colunas de uma impressão, pedidas por todas as consultas.
+    let columns = "lower(substr(hex(p.scryfall_id), 1, 8)), lower(substr(hex(c.oracle_id), 1, 8)),
+         p.set_code, p.collector_number, p.lang, c.name, p.printed_name, c.type_line,
+         c.oracle_text, c.mana_cost, c.mana_value, c.colors, c.color_identity, p.layout,
+         p.has_back";
+    let containing = format!(
+        "SELECT c.name, {columns} FROM (
+           SELECT n.printing, n.name, length(n.name) AS size,
+                  substr(n.name, 1, length('drop')) <> 'drop' AS is_later
+           FROM names n WHERE n.is_face = 0 AND instr(n.name, 'drop') > 0
+           ORDER BY is_later, size, n.name, n.printing LIMIT 200
+         ) found
+         JOIN printings p ON p.id = found.printing JOIN cards c ON c.id = p.card
+         ORDER BY found.is_later, found.size, found.name, p.id"
+    );
+    assert_eq!(text(&containing), ["Drop of Honey"]);
+    assert!(text("SELECT name FROM names").contains(&"drop of honey".to_owned()));
+    let by_id = format!(
+        "SELECT c.name, {columns} FROM printings p JOIN cards c ON c.id = p.card WHERE p.id IN
+         (SELECT printing FROM names WHERE name = 'drop of honey')"
+    );
+    assert_eq!(text(&by_id), ["Drop of Honey"]);
 }
 
 /// Texto colado por engano não acha nada, e o índice continua lá.

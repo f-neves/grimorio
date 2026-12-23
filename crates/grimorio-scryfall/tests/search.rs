@@ -435,6 +435,85 @@ fn homonyms_from_the_web() {
     assert_eq!(describe(&found[0]), "Slivdrazi sugerida (Slivdrazi)");
 }
 
+/// Sem índice, a segunda importação dá o mesmo que a primeira: a carta de teste que perdeu
+/// não ficou guardada.
+#[test]
+fn a_playtest_card_that_lost_is_not_kept() {
+    let raw = |set: &str, promo: Value| {
+        let mut card = raw("No Way Out", 1);
+        card["set"] = set.into();
+        card["oracle_id"] = format!("oracle-{set}").into();
+        card["promo_types"] = promo;
+        card
+    };
+    let answers = || {
+        [
+            page(&[raw("ounk", json!(["playtest"]))], false),
+            page(&[raw("mid", json!([]))], false),
+        ]
+    };
+    let kept = |device: &Device| -> Vec<String> {
+        let seen = device.seen.borrow();
+        seen.iter()
+            .map(|printing| printing.set_code.clone())
+            .collect()
+    };
+    let (world, device, search) = scene();
+    world.fail(answers());
+    for _ in 0..2 {
+        let found = resolve(&world, &search, "1 No Way Out");
+        let card = ready(&found[0].resolution).printing.as_ref().unwrap();
+        assert_eq!(card.printing().set_code, "mid");
+        assert_eq!(kept(&device), ["mid"]);
+    }
+    assert_eq!(world.times().len(), 2);
+
+    // Quem pede a edição dela fica com ela.
+    let (world, device, search) = scene();
+    world.fail(answers());
+    resolve(&world, &search, "1 No Way Out (OUNK) 1");
+    assert!(kept(&device).contains(&"ounk".to_owned()));
+
+    // A pergunta pela comum falhou: não se sabe se a de teste é a resposta.
+    let (world, device, search) = scene();
+    world.fail([page(&[raw("ounk", json!(["playtest"]))], false)]);
+    world.fail([Fault::Status(400, None)]);
+    let found = resolve(&world, &search, "1 No Way Out");
+    assert!(matches!(found[0].resolution, Resolution::Unreached(_)));
+    assert_eq!(kept(&device), Vec::<String>::new());
+}
+
+/// O aparelho só viu uma carta do nome, e não sabe se ela é de teste.
+#[test]
+fn the_only_seen_card_may_be_a_playtest_one() {
+    let (world, device, search) = scene();
+    let all = [homonym("Red Herring", "cmb"), homonym("Red Herring", "mkm")];
+    let set = |line: &ResolvedEntry| {
+        let printing = ready(&line.resolution).printing.as_ref().unwrap();
+        printing.printing().set_code.clone()
+    };
+    device.seen.borrow_mut().push(all[0].clone());
+    // Sem índice, vale a vista.
+    assert_eq!(set(&resolve(&world, &search, "1 Red Herring")[0]), "cmb");
+    device.listed.borrow_mut().extend(all.clone());
+    let list = "1 Red Herring\n1 Red Herring (CMB) 1\n1 Red Herring (MKM) 1";
+    let sets: Vec<_> = resolve(&world, &search, list).iter().map(set).collect();
+    assert_eq!(sets, ["mkm", "cmb", "mkm"]);
+    // A comum que ele viu vale mais que a impressão do índice.
+    let mine = Printing {
+        oracle_id: all[1].oracle_id.clone(),
+        ..printing("Red Herring", "minha", None)
+    };
+    device.seen.replace(vec![mine]);
+    assert_eq!(set(&resolve(&world, &search, "1 Red Herring")[0]), "minha");
+    // Só há a de teste.
+    let only = homonym("Slivdrazi", "cmb");
+    device.seen.borrow_mut().push(only.clone());
+    device.listed.borrow_mut().push(only);
+    assert_eq!(set(&resolve(&world, &search, "1 Slivdrazi")[0]), "cmb");
+    assert_eq!(world.times(), Vec::<Duration>::new());
+}
+
 /// A carta que saiu depois do índice aparece quando o usuário pede a rede.
 #[test]
 fn asking_the_web_for_the_same_text() {
