@@ -1,11 +1,22 @@
 // O que as provas do site no Chrome têm em comum: servir o dist/ e falar com um
-// Chrome sem janela. Só Node 22 ou mais novo e um Chrome (`CHROME` diz outro caminho).
+// Chrome sem janela. Só Node e um Chrome (`CHROME` diz outro caminho).
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
+
+// A primeira versão com `node:sqlite` sem opção na linha de comando.
+const MIN_NODE = [22, 13];
+// A primeira com `Uint8Array.prototype.toBase64`.
+const MIN_CHROME = 140;
+
+const [major, minor] = process.versions.node.split('.').map(Number);
+if (major < MIN_NODE[0] || (major === MIN_NODE[0] && minor < MIN_NODE[1])) {
+  console.error(`Node ${process.versions.node} é velho demais: precisa do ${MIN_NODE.join('.')} ou mais novo`);
+  process.exit(1);
+}
 
 // Prazo de cada tela e de cada pedido ao Chrome. Página presa num laço não
 // responde a pedido nenhum.
@@ -176,7 +187,10 @@ export async function withChrome(dist, work, answer = () => false) {
   let browser;
   try {
     browser = launch(profile);
-    await browser.send('Browser.getVersion', {}, undefined, START_TIMEOUT);
+    const { product } = await browser.send('Browser.getVersion', {}, undefined, START_TIMEOUT);
+    if (!(Number(product.match(/\/(\d+)\./)?.[1]) >= MIN_CHROME)) {
+      throw new Error(`${product} é velho demais: precisa do Chrome ${MIN_CHROME} ou mais novo`);
+    }
     await work(browser, `http://127.0.0.1:${server.address().port}`);
   } finally {
     // Nada do perfil interessa: matar é mais rápido que pedir para fechar.
