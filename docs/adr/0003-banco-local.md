@@ -20,7 +20,7 @@ O site e o aplicativo guardam os dados no aparelho e precisam das mesmas consult
 
 ## Índice de cartas
 
-Decidido em 23/12/2026. É um arquivo SQLite pronto, em inglês e português, separado do banco do usuário. Baixa-se na primeira abertura e, depois, inteiro quando passa de 30 dias; não vai no APK nem se atualiza por diferença. Com os dados completos são 35.013 cartas, 6,9 MB para baixar e 15,6 MB no aparelho. Os detalhes estão no `CONTRACTS.md`, em "Índice de nomes". Falta medir num aparelho.
+Decidido em 23/12/2026. É um arquivo SQLite pronto, em inglês e português, separado do banco do usuário. Baixa-se na primeira abertura e, depois, inteiro quando passa de 30 dias; não vai no APK nem se atualiza por diferença. Com os dados completos são 34.709 cartas, 6,9 MB para baixar e 15,6 MB no aparelho. Os detalhes estão no `CONTRACTS.md`, em "Índice de nomes". Falta medir num aparelho.
 
 ## Descartado
 

@@ -148,7 +148,7 @@ Todas as cartas de papel, com o nome em inglês e em português, para achar sem 
 | `bytes`, `opened_bytes` | tamanho para baixar e no aparelho |
 | `sha256` | do arquivo já aberto, sem o gzip |
 
-Em 23/12/2026, com os dados completos: 35.013 cartas, 6,9 MB para baixar e 15,6 MB no aparelho.
+Em 23/12/2026, com os dados completos: 34.709 cartas, 6,9 MB para baixar e 15,6 MB no aparelho.
 
 **No aparelho:**
 
