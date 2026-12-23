@@ -257,9 +257,8 @@ fn plan(conn: &Connection, incoming: &Incoming, choice: ImportChoice) -> Outcome
         kinds.any(|kind| tables.iter().any(|table| table.code() == kind))
     };
     let decks_came = came(&[ImportTable::Decks, ImportTable::Cards]);
-    // Uma parte vazia pode ser acesso negado, e não fecha a porta: os locais sozinhos não são a
-    // coleção, e os decks que vieram sem carta nenhuma ainda as recebem.
-    let cards_came = came(&[ImportTable::Cards]);
+    // Uma tabela vazia pode ser acesso negado, e não fecha a porta: os locais sozinhos não são
+    // a coleção.
     let collection_came = came(&[ImportTable::Collection]);
     let locations_came = came(&[ImportTable::Locations]);
 
@@ -271,13 +270,15 @@ fn plan(conn: &Connection, incoming: &Incoming, choice: ImportChoice) -> Outcome
         rows.cards.clone_from(&all.cards);
         rows.shared.clone_from(&all.shared);
     } else if choice.has_decks() {
-        if !cards_came {
-            empty = empty_here(conn, &incoming.account)?;
-            let having: BTreeSet<_> = all.cards.iter().filter_map(|card| card.deck).collect();
-            empty.retain(|deck, _| having.contains(deck));
-            let is_out = |kept: Option<&Kept>| kept.is_none_or(|kept| !kept.is_in);
-            let shared = all.shared.iter();
-            let shared = shared.filter(|shared| is_out(stored.get(&place(*shared))));
+        empty = empty_here(conn, &incoming.account)?;
+        let having: BTreeSet<_> = all.cards.iter().filter_map(|card| card.deck).collect();
+        empty.retain(|deck, _| having.contains(deck));
+        let cards = ImportTable::Cards.code();
+        let mut kept = stored.iter();
+        if !kept.any(|((kind, _), kept)| kind == cards && kept.is_in) {
+            // A carta de vários decks só se acha pelas cartas deles.
+            let is_in = |shared| stored.get(&place(shared)).is_some_and(|kept| kept.is_in);
+            let shared = all.shared.iter().filter(|shared| !is_in(*shared));
             rows.shared = shared.cloned().collect();
         }
         let enters = |deck: &&RawDeck| {
@@ -307,16 +308,7 @@ fn plan(conn: &Connection, incoming: &Incoming, choice: ImportChoice) -> Outcome
         });
     }
 
-    let mut import = rows.clone().read(read_tags);
-    for deck in &mut import.content.decks {
-        deck.into = deck.from.and_then(|id| empty.remove(&id));
-    }
-    // Sem edição, a carta se reconhece só pelo nome, e o do site antigo era o em inglês.
-    for line in import.content.lines_mut() {
-        if let (None, Some(english)) = (&line.printing, &line.english) {
-            line.name.clone_from(english);
-        }
-    }
+    let import = read(&rows, &mut empty);
     let first = match (
         !decks_came && import.has(ImportChoice::Decks),
         !collection_came && import.has(ImportChoice::Collection),
@@ -361,6 +353,24 @@ fn plan(conn: &Connection, incoming: &Incoming, choice: ImportChoice) -> Outcome
         hash,
         changes,
     }))
+}
+
+/// As linhas lidas. `empty` são os decks daqui que recebem cartas.
+fn read(rows: &RawImport, empty: &mut BTreeMap<i64, DeckId>) -> Import {
+    let mut import = rows.clone().read(read_tags);
+    for deck in &mut import.content.decks {
+        deck.into = deck.from.and_then(|id| empty.remove(&id));
+    }
+    // Se nenhuma carta serve, não há o que perguntar.
+    let decks = &mut import.content.decks;
+    decks.retain(|deck| deck.into.is_none() || !deck.cards.is_empty());
+    // Sem edição, a carta se reconhece só pelo nome, e o do site antigo era o em inglês.
+    for line in import.content.lines_mut() {
+        if let (None, Some(english)) = (&line.printing, &line.english) {
+            line.name.clone_from(english);
+        }
+    }
+    import
 }
 
 fn read_tags(text: &str) -> Option<Vec<String>> {
@@ -507,14 +517,17 @@ fn deleted_here(conn: &Connection, account: &str) -> Outcome<BTreeSet<String>> {
     .map_err(failed)
 }
 
-/// Os decks que vieram desta conta e estão aqui sem carta nenhuma, pelo id de lá.
+/// Os decks que vieram desta conta sem carta nenhuma e continuam vazios aqui, pelo id de lá.
 fn empty_here(conn: &Connection, account: &str) -> Outcome<BTreeMap<i64, DeckId>> {
     conn.prepare(
         "SELECT CAST(remote_id AS INTEGER), decks.id
          FROM account_rows JOIN decks ON decks.id = local_id
          WHERE account = ?1 AND kind = 'decks' AND deleted_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM deck_cards
-                           WHERE deck_id = decks.id AND deck_cards.deleted_at IS NULL)",
+                           WHERE deck_id = decks.id AND deck_cards.deleted_at IS NULL)
+           AND CAST(remote_id AS INTEGER) NOT IN (
+             SELECT json_extract(value, '$.deck_id') FROM account_rows
+             WHERE account = ?1 AND kind = 'deck_cards' AND local_id IS NOT NULL)",
     )
     .and_then(|mut select| {
         let row = |row: &Row<'_>| Ok((row.get(0)?, DeckId(row.get(1)?)));

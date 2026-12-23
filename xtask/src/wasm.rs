@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 /// `grimorio-scryfall`, e ele vem inteiro, com a resolução de lista. Quem só abre a lista
 /// de decks baixa isso à toa, até a página ser dividida em pedaços.
 ///
-/// O worker foi de 1.652.238 a 1.791.352 com a conta do site antigo: as linhas de seis tabelas
-/// chegam da página em pedaços, são guardadas e comparadas, cada tabela com o seu tipo.
-const MAX_BYTES: [(&str, u64); 2] = [("grimorio-web", 1_303_000), ("store-worker", 1_828_000)];
+/// O worker foi de 1.652.238 a cerca de 1.775.000 com a conta do site antigo: as linhas de seis tabelas
+/// chegam da página em pedaços, são guardadas e comparadas.
+const MAX_BYTES: [(&str, u64); 2] = [("grimorio-web", 1_303_000), ("store-worker", 1_812_000)];
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador

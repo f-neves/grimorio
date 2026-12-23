@@ -43,6 +43,7 @@ battery! {
     downloading_again_never_doubles
     locations_alone_are_not_the_collection
     decks_without_cards_wait_for_them
+    each_deck_waits_for_its_own_cards
     what_is_kept_has_the_names_of_the_account
     a_deck_that_is_not_here_counts_as_deleted
     nothing_of_the_user_shows_in_debug
@@ -841,6 +842,54 @@ fn decks_without_cards_wait_for_them(file: &File) {
     store.clear_deck(&now[0].id).unwrap();
     assert_eq!(
         asks(&mut store, &account(), ImportChoice::Decks).confirmation,
+        None
+    );
+}
+
+/// Um deck novo sem cartas, vindo depois de outros completos ou de uma vez em que só se viram
+/// as cartas, também as recebe.
+fn each_deck_waits_for_its_own_cards(file: &File) {
+    let whole = account();
+    let mut first = account();
+    first.decks.remove(1);
+    first.cards.retain(|card| card.deck == Some(1));
+    let mut only_cards = account();
+    only_cards.decks.clear();
+    let mut denied = account();
+    denied.cards.clear();
+    for (before, names) in [(first, vec!["Azul"]), (only_cards, vec!["Burn", "Azul"])] {
+        let mut store = file.with(Connection::open_in_memory().unwrap());
+        upload(&mut store, "ana", &before).unwrap();
+        let answer = store.finish_account(ImportChoice::Decks, None).unwrap();
+        if let AccountAnswer::Ask(question) = answer {
+            confirm(&mut store, &question, ImportChoice::Decks);
+        }
+        let question = asks(&mut store, &denied, ImportChoice::Decks);
+        assert!(question.is_without_cards);
+        assert_eq!(question.new_decks, sample(&names));
+        confirm(&mut store, &question, ImportChoice::Decks);
+        let question = asks(&mut store, &whole, ImportChoice::Decks);
+        assert_eq!(question.filled_decks, sample(&names));
+        confirm(&mut store, &question, ImportChoice::Decks);
+        assert_eq!(
+            deck_lines(&store),
+            ["Burn: 4 Lightning Bolt", "Azul: 2 Opt"]
+        );
+        assert_eq!(
+            asks(&mut store, &whole, ImportChoice::Decks).confirmation,
+            None
+        );
+    }
+    // Carta que não serve não faz perguntar à toa.
+    let mut store = file.store();
+    let question = asks(&mut store, &denied, ImportChoice::Decks);
+    confirm(&mut store, &question, ImportChoice::Decks);
+    let mut bad = whole;
+    for card in &mut bad.cards {
+        card.line.quantity = Some(0);
+    }
+    assert_eq!(
+        asks(&mut store, &bad, ImportChoice::Decks).confirmation,
         None
     );
 }

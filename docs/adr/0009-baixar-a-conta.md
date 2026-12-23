@@ -25,6 +25,7 @@ Os valores são guardados em JSON, com os nomes das colunas da conta e sem as va
 | Na conta, desde a última vez | Aqui |
 |---|---|
 | deck que nunca veio | entra inteiro |
+| cartas de um deck que veio sem nenhuma e continua vazio aqui | entram nele |
 | qualquer outra mudança em deck, carta ou coleção | não muda nada, e o resumo diz o que mudou lá |
 
 Mesclar mudanças dos dois lados é trabalho da sincronização, com `rev`. Fazer aqui uma segunda versão das regras de conflito seria escrever e provar duas vezes a parte mais difícil.
