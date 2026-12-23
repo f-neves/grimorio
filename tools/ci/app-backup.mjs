@@ -123,24 +123,26 @@ function memory(id) {
   return { now, peak };
 }
 /** Um envio inteiro num aplicativo recém-aberto, sem importar: a memória da página, em MB. */
-async function measure({ isReloaded, isWatched, send }) {
+async function measure(isReloaded) {
   await stop();
   await start();
   if (isReloaded) {
     await upload(20);
     await reload();
   }
-  // A depuração da rede guarda o corpo dos pedidos, que aqui são os pedaços.
-  if (!isWatched) await device.send('Network.disable');
+  // A tela de verdade não é vigiada.
+  await device.send('Network.disable');
   const { página: id } = processes();
   root(`echo 5 > /proc/${id}/clear_refs`);
   const before = memory(id).now;
-  await send();
+  await uploadFromPage();
   const { now, peak } = memory(id);
   await device.send('HeapProfiler.collectGarbage');
   const kept = memory(id).now;
   await backup({ cancel: {} });
-  return `${before} antes, pico ${peak}, ${now} no fim, ${kept} depois da coleta`;
+  const note = `${before} MB antes, pico ${peak}, ${now} no fim, ${kept} depois da coleta`;
+  if (Math.max(peak - before, kept - before) > MOST_MEMORY) throw new Error(`a página segura o que já mandou: ${note}`);
+  return note;
 }
 const seconds = (since) => `${((Date.now() - since) / 1000).toFixed(1)} s`;
 
@@ -225,19 +227,8 @@ await prove(out, {
     if (grown > MOST_MEMORY) throw new Error(`a memória cresceu ${grown} MB. ${note}`);
     return note;
   },
-  'memória da página, por jeito de enviar': async () => {
-    const ways = {
-      'pela depuração': { isWatched: true, send: upload },
-      'pela depuração, recarregada': { isWatched: true, isReloaded: true, send: upload },
-      'pela depuração, sem vigiar a rede': { send: upload },
-      'como a tela fará': { send: uploadFromPage },
-      'como a tela fará, recarregada': { isReloaded: true, send: uploadFromPage },
-      'como a tela fará, com a rede vigiada': { isWatched: true, send: uploadFromPage },
-    };
-    const notes = [];
-    for (const [name, way] of Object.entries(ways)) notes.push(`${name}: ${await measure(way)}`);
-    return `\n  ${notes.join('\n  ')}`;
-  },
+  'memória da página ao enviar como a tela fará': async () =>
+    `${await measure(false)}. Recarregada: ${await measure(true)}`,
   'reaberto, os decks estão lá': async () => {
     await stop();
     await start();
