@@ -561,10 +561,22 @@ fn added(before: &[DeckCard], new: &NewDeckCard) -> Model {
             if row.oracle.is_some() {
                 return row.oracle == new.oracle;
             }
-            let name = &row.names[0];
+            // As sem carta de mesma impressão ou de mesmo nome são uma só, com todos os nomes.
+            let mut names: BTreeSet<_> = row.names.iter().collect();
+            let mut printings: BTreeSet<_> = row.printing.iter().collect();
+            for _ in &before {
+                for other in before.iter().filter(|other| other.oracle.is_none()) {
+                    if other.names.iter().any(|name| names.contains(name))
+                        || other.printing.iter().any(|id| printings.contains(id))
+                    {
+                        names.extend(&other.names);
+                        printings.extend(&other.printing);
+                    }
+                }
+            }
             let having = |all: fn(&Row) -> &[String]| -> BTreeSet<_> {
-                let some = known().filter(|other| all(other).contains(name));
-                some.map(|other| &other.oracle).collect()
+                let has = |other: &&Row| all(other).iter().any(|name| names.contains(name));
+                known().filter(has).map(|other| &other.oracle).collect()
             };
             let mut owners = having(|row| &row.names);
             if owners.is_empty() {
