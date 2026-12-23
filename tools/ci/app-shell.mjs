@@ -127,8 +127,8 @@ const WAYS = {
   'toque num link': `Object.assign(document.createElement('a'), { href: '${OUTSIDE}' }).click()`,
   'link para outra janela': `(() => { const link = Object.assign(document.createElement('a'), { href: '${OUTSIDE}', target: '_blank' }); document.body.append(link); link.click(); link.remove(); })()`,
   'janela nova': `(window.open('${OUTSIDE}'), true)`,
-  'formulário, por GET': `(() => { const form = Object.assign(document.createElement('form'), { action: '${OUTSIDE}' }); document.body.append(form); form.submit(); form.remove(); })()`,
-  'formulário, por POST': `(() => { const form = Object.assign(document.createElement('form'), { action: '${OUTSIDE}', method: 'post' }); document.body.append(form); form.submit(); form.remove(); })()`,
+  'formulário, por GET': `(() => { const form = Object.assign(document.createElement('form'), { action: '${OUTSIDE}por-get' }); document.body.append(form); form.submit(); form.remove(); })()`,
+  'formulário, por POST': `(() => { const form = Object.assign(document.createElement('form'), { action: '${OUTSIDE}por-post', method: 'post' }); document.body.append(form); form.submit(); form.remove(); })()`,
 };
 const leaving = {
   'a página não sai para outro endereço': async () => {
@@ -144,7 +144,7 @@ const leaving = {
         await run(`(${expression}, true)`).catch(() => {});
         await sleep(2_000);
       }).catch(() => []);
-      barred.push(...found);
+      barred.push(...found.map((one) => `${way}: ${one}`));
       if (await run(`window.mark === true && location.origin === 'http://tauri.localhost'`).catch(() => false)) continue;
       left.push(way);
       await stop();
@@ -154,7 +154,7 @@ const leaving = {
     if (left.length) throw new Error(`saiu por: ${left.join(', ')}`);
     if (!(await showsDeck())) throw new Error(`a tela mudou: ${await text()}`);
     // Os formulários, pela política. O resto, pela casca.
-    same(barred, [`form-action ${OUTSIDE}`, `form-action ${OUTSIDE}`]);
+    same(barred, [`formulário, por GET: form-action ${OUTSIDE}por-get`, `formulário, por POST: form-action ${OUTSIDE}por-post`]);
   },
   'as janelas com formulário, de texto e de quantidade, continuam funcionando': async () => {
     // Enter no campo é o envio do formulário, e não o toque no botão.
