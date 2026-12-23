@@ -119,8 +119,8 @@ jobs:
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" wasm-bindgen >> "$GITHUB_PATH"
       - name: Bateria do banco e da busca no Chrome sem janela
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --package grimorio-scryfall --package grimorio-supabase --target wasm32-unknown-unknown --locked
-      - name: Tabelas do Unicode do navegador iguais às do banco
-        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-ui --target wasm32-unknown-unknown --locked --test unicode
+      - name: Telas no navegador, e tabelas do Unicode iguais às do banco
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-ui --target wasm32-unknown-unknown --locked --lib --test unicode
       - name: Chave de nome sem as tabelas do Unicode falha alto
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-core --target wasm32-unknown-unknown --locked --test unicode_missing
       # Só no main, com os tempos no resumo do job. O `--ignored` do executor

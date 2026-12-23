@@ -20,6 +20,8 @@ pub enum Placement {
     Center,
     /// Sobe de baixo no celular e fica no meio a partir de 768 px.
     Sheet,
+    /// Ocupa a tela no celular, por causa do teclado, e fica no meio a partir de 768 px.
+    Full,
 }
 
 /// O evento é da própria janela, e não de algo dentro dela.
@@ -105,6 +107,7 @@ fn OpenDialog(
             node_ref=node
             class="dialog"
             class:sheet=sheet
+            class:full=placement == Placement::Full
             aria-label=move || title.get()
             on:pointerdown=move |event| pressed_outside.set_value(is_own(&event))
             on:click=on_click
@@ -115,7 +118,8 @@ fn OpenDialog(
                 {sheet.then(|| view! { <div class="sheet-handle"></div> })}
                 <h2 class="dialog-title">{move || title.get()}</h2>
                 {children()}
-                <DialogNotices/>
+                // A que ocupa a tela rola: ela os põe onde ficam sempre à vista.
+                {(placement != Placement::Full).then(|| view! { <DialogNotices/> })}
             </div>
         </dialog>
     }

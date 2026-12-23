@@ -114,6 +114,7 @@ impl DeckList {
                 same.any(|deck| before.iter().all(|old| old.id != deck.id))
             }),
             needs_answer: false,
+            fate: None,
             preview: Arc::new(move |decks: &mut Decks| decks.insert(0, shown.clone())),
             send: self.ask(
                 move |store, _| store.create(name.clone(), None),
@@ -177,6 +178,7 @@ impl DeckList {
             mark: Mark::Saving,
             landed: landed_by(preview.clone()),
             needs_answer: false,
+            fate: None,
             preview,
             send: self.ask(
                 |store, decks| store.reorder(decks.iter().map(|deck| deck.id.clone()).collect()),
@@ -201,6 +203,7 @@ impl DeckList {
             mark: Mark::Deleting,
             landed: Arc::new(move |_, now| now.iter().all(|deck| deck.id != wanted)),
             needs_answer: false,
+            fate: None,
             preview: Arc::new(|_| {}),
             send: self.ask(
                 move |store, _| store.delete(id.clone()),
@@ -238,6 +241,7 @@ impl DeckList {
             landed: landed_by(preview.clone()),
             // As cartas acima do limite vêm na resposta.
             needs_answer: matches!(change, DeckChange::Format(_)),
+            fate: None,
             preview,
             send: self.ask(
                 move |store, _| store.update(id.clone(), change.clone()),

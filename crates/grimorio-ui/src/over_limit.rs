@@ -37,8 +37,26 @@ impl OverLimitNotice {
     /// Sem carta acima do limite, não faz nada.
     pub(crate) fn report(self, deck: String, cards: Vec<OverLimit>) {
         if !cards.is_empty() {
-            self.decks.update(|decks| decks.push((deck, cards)));
+            self.decks.update(|decks| merge(decks, deck, cards));
             self.modal.open_when_free();
+        }
+    }
+}
+
+/// Um aviso por deck, com a última conta de cada carta.
+fn merge(decks: &mut Vec<(String, Vec<OverLimit>)>, name: String, cards: Vec<OverLimit>) {
+    let is_same = |(_, old): &&mut (String, Vec<OverLimit>)| {
+        old.first().map(|card| &card.deck_id) == cards.first().map(|card| &card.deck_id)
+    };
+    let Some((known, old)) = decks.iter_mut().find(is_same) else {
+        decks.push((name, cards));
+        return;
+    };
+    *known = name;
+    for card in cards {
+        match old.iter_mut().find(|old| old.name == card.name) {
+            Some(old) => *old = card,
+            None => old.push(card),
         }
     }
 }
@@ -66,5 +84,39 @@ pub(crate) fn OverLimitDialog(notice: OverLimitNotice) -> impl IntoView {
                 <Button on_click=move || modal.close()>"Entendi"</Button>
             </div>
         </Dialog>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use grimorio_core::decks::{DeckId, OverLimit};
+
+    use super::merge;
+
+    #[test]
+    fn a_deck_is_warned_about_once() {
+        let over = |deck: &str, name: &str, copies| OverLimit {
+            deck_id: DeckId(deck.to_owned()),
+            name: name.to_owned(),
+            copies,
+            limit: 4,
+        };
+        let mut decks = Vec::new();
+        for copies in 5..10 {
+            merge(
+                &mut decks,
+                "Burn".to_owned(),
+                vec![over("a", "Shock", copies)],
+            );
+        }
+        merge(&mut decks, "Burn".to_owned(), vec![over("a", "Raio", 5)]);
+        // Outro deck com o mesmo nome continua à parte.
+        merge(&mut decks, "Burn".to_owned(), vec![over("b", "Shock", 6)]);
+        let cards = vec![over("a", "Shock", 9), over("a", "Raio", 5)];
+        let expected = [
+            ("Burn".to_owned(), cards),
+            ("Burn".to_owned(), vec![over("b", "Shock", 6)]),
+        ];
+        assert_eq!(decks, expected);
     }
 }

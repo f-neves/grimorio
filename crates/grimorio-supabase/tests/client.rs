@@ -348,7 +348,7 @@ fn a_read_is_asked_again_only_when_it_may_pass() {
     assert_eq!(error.to_string(), "o servidor recusou: 400 (42703)");
     world.answer(says(429, &json!({})));
     assert_eq!(read(&supabase, &user).unwrap_err(), Error::Busy);
-    assert_eq!(world.waits.take(), [] as [u64; 0]);
+    assert_eq!(world.waits.take(), Vec::<u64>::new());
     world.asked();
 }
 

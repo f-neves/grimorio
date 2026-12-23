@@ -4,6 +4,7 @@
 //! Aqui tudo é síncrono. Quem abre o arquivo e liga estas chamadas às interfaces
 //! assíncronas do `grimorio-core` é a casca do aplicativo ou o worker do site.
 
+mod arrival;
 mod backup;
 mod cards;
 mod collection;
@@ -20,6 +21,7 @@ mod usage;
 
 use std::fmt::Write as _;
 
+pub use arrival::BackupFolder;
 pub use folder::CardFolder;
 use grimorio_core::storage::StoreError;
 use rusqlite::{Connection, Transaction};
@@ -33,6 +35,8 @@ pub struct Store {
     cards: Option<cards::Cards>,
     /// Por que a pasta do índice não abriu.
     cards_error: Option<StoreError>,
+    /// Onde o backup fica enquanto chega, ou por que não há onde.
+    backups: Result<BackupFolder, StoreError>,
     /// O backup do aplicativo antigo que está chegando.
     backup: Option<backup::Incoming>,
 }
@@ -48,6 +52,7 @@ impl Store {
             conn,
             cards: None,
             cards_error: None,
+            backups: Err(StoreError::Failed("sem pasta para o backup".to_owned())),
             backup: None,
         })
     }

@@ -621,6 +621,10 @@ fn a_set_with_more_than_one_card_of_the_name() {
     ]);
     world.0.is_down.set(true);
     assert_eq!(described(&world, &search, list), ["Offline"]);
+    // Nem se o aparelho já viu a que saiu nela.
+    let seen = variant("Everythingamajig", "ust", "147a");
+    device.seen.borrow_mut().push(seen);
+    assert_eq!(described(&world, &search, list), ["Offline"]);
     world.0.is_down.set(false);
     // Só uma saiu na edição.
     world.fail([page(&[], false)]);
