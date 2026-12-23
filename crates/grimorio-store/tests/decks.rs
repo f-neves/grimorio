@@ -2384,6 +2384,11 @@ fn adding_a_suggested_edition(_: &File) {
             ],
         ),
     ];
+    check_additions(cases);
+}
+
+/// Soma cada caso num banco novo, com uma chamada e com a outra. A ordem das linhas não importa.
+fn check_additions(cases: [Suggestion; 13]) {
     for (case, before, list, expected) in cases {
         for at_once in [false, true] {
             let mut store = blank();
