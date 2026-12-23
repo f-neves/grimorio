@@ -131,7 +131,8 @@ await prove(out, {
       await until('a busca não terminou', isIdle, 40_000);
       const text = await found();
       await shot('sem-internet');
-      if (!/Sem internet/.test(text) || /Nenhuma carta encontrada/.test(text)) throw new Error(`sem internet, a tela disse: ${text}`);
+      // O estilo põe o título em maiúsculas.
+      if (!/sem internet/i.test(text) || /nenhuma carta encontrada/i.test(text)) throw new Error(`sem internet, a tela disse: ${text}`);
       // A carta já vista continua à mão.
       await type('lightning bolt');
       await until('sem internet, a carta já vista não apareceu', () => run(`!!(${result('Lightning Bolt')})`), 20_000);
