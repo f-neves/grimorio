@@ -163,8 +163,12 @@ async function finish() {
 /** O banco lê o arquivo inteiro, com o que o roteiro pôs nele, e nada fica no aparelho. */
 async function wasRead() {
   const answer = await finish();
-  const summary = answer.Ok?.Done?.summary;
-  if (summary?.decks.length !== 2 || summary.collection_lines !== 5000) throw new Error(`o banco respondeu ${JSON.stringify(answer).slice(0, 400)}`);
+  const done = answer.Ok?.Done?.summary;
+  // Do segundo envio em diante, o banco lê o arquivo e pergunta antes de importar de novo.
+  const again = answer.Ok?.Ask?.new;
+  const [decks, lines] = done ? [done.decks.length, done.collection_lines] : [again?.decks, again?.collection_lines];
+  if (again) await run(`(__TAURI_INTERNALS__.invoke('store_call', { call: '{"Backup":{"cancel":{}}}' }))`);
+  if (decks !== 2 || lines !== 5000) throw new Error(`o banco respondeu ${JSON.stringify(answer).slice(0, 400)}`);
   if (left()) throw new Error(`ficou no aparelho: ${left()}`);
 }
 const rotate = (to) => shell(`settings put system accelerometer_rotation 0; settings put system user_rotation ${to}`);
