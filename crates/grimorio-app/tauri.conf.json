@@ -15,6 +15,7 @@
     "security": {
       "csp": {
         "default-src": "'self'",
+        "form-action": "'self'",
         "script-src": "'self' 'wasm-unsafe-eval'",
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' https://cards.scryfall.io",
