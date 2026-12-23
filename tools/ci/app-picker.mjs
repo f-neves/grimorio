@@ -303,7 +303,7 @@ await prove(out, {
     reopen();
     if (!(await isSame())) throw new Error('a página recarregou');
     await uploaded();
-    const answer = await backup({ cancel: null }).catch(() => null);
+    const answer = await backup({ cancel: {} }).catch(() => null);
     return `fora da tela, foi de ${Math.round(gone / 1e6)} a ${Math.round(later / 1e6)} MB em 5 s; de volta, terminou${answer?.Err ? `; cancelar: ${JSON.stringify(answer)}` : ''}`;
   },
   'o Voltar no meio do envio, em Decks': async () => {
