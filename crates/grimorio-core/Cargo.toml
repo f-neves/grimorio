@@ -8,7 +8,8 @@ publish.workspace = true
 
 [features]
 default = ["unicode-tables"]
-# As tabelas do Unicode. A página fica sem elas e usa as do navegador (`unicode.rs`).
+# As tabelas do Unicode, para todos menos a página, que usa as do navegador
+# (`unicode.rs`). Sem elas e sem o navegador, comparar nomes derruba o programa.
 unicode-tables = ["dep:unicode-normalization"]
 
 [dependencies]

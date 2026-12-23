@@ -9,7 +9,7 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | Módulo | O que oferece |
 |---|---|
 | `text` | `normalize_name`: a chave de busca de um nome, a mesma do índice de cartas |
-| `unicode` | de onde vêm as tabelas do Unicode: do crate, com a feature `unicode-tables` (o banco), ou de quem chama `use_decomposer` antes de comparar nomes (a página, com as do navegador). O CI compara as duas no Chrome |
+| `unicode` | de onde vêm as tabelas do Unicode: do crate, com a feature `unicode-tables`, ligada por padrão, ou de quem chama `use_decomposer` antes de comparar nomes. Só a página abre mão das tabelas (`default-features = false`) e usa as do navegador; a `App` já faz a chamada. Sem uma nem outra, calcular uma chave entra em pânico. O CI compara as duas no Chrome |
 | `collation` | `CollationKey` e `compare_names`: ordem alfabética, igual à do navegador para as letras de A a Z com qualquer acento e para Æ, Œ, Ø, Ł, Đ, Ð, ß, Þ, Ŋ e ı; as outras letras vêm depois do Z |
 | `card_meta` | `TypeGroup`, terreno básico, carta que se lê girando, `Color`, filtro de cores e o que o formato pede |
 | `format_rules` | `format_profile` e `copy_limit`: cópias que um deck aceita. O limite próprio de uma carta vem do `oracle_text` em inglês, nunca do texto impresso (`limit_from_text`) ou, sem ele, do nome (`limit_from_name`) |

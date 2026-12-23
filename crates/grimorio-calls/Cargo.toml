@@ -11,7 +11,8 @@ publish.workspace = true
 store = ["dep:grimorio-store"]
 
 [dependencies]
-grimorio-core.workspace = true
+# Sem as tabelas do Unicode, que a página não leva: ela usa as do navegador.
+grimorio-core = { path = "../grimorio-core", default-features = false }
 grimorio-store = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

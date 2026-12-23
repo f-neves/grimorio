@@ -49,6 +49,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Testes
         run: cargo test --workspace --locked
+      - name: Chave de nome sem as tabelas do Unicode falha alto
+        run: cargo test --package grimorio-core --no-default-features --lib --locked unicode
       - name: Documentação
         run: cargo doc --workspace --no-deps --document-private-items --locked
         env:

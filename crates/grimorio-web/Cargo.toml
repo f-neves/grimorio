@@ -30,7 +30,8 @@ store = [
 
 [dependencies]
 futures-channel.workspace = true
-grimorio-core.workspace = true
+# Sem as tabelas do Unicode, que a página não leva: ela usa as do navegador.
+grimorio-core = { path = "../grimorio-core", default-features = false }
 grimorio-ui.workspace = true
 leptos.workspace = true
 serde.workspace = true
