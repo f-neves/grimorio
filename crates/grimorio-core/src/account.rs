@@ -66,6 +66,12 @@ pub struct AccountQuestion {
     pub new: ImportTotals,
     /// Os nomes dos decks que entram.
     pub new_decks: Sample<String>,
+    /// Decks que tinham vindo sem carta nenhuma e agora as recebem. Só os que continuam vazios
+    /// aqui.
+    pub filled_decks: Sample<String>,
+    /// Entram decks, e a conta não mostrou carta de deck nenhuma. Pode ser acesso negado: com o
+    /// sim, eles entram vazios e recebem as cartas quando elas vierem.
+    pub is_without_cards: bool,
     /// Quanto do que entra já está no banco, venha de onde vier.
     pub is_here: ImportOverlap,
     /// O que mudou na conta desde que veio, e não entra.

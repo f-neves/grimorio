@@ -143,13 +143,14 @@ Põe no banco o que se leu da conta do site antigo (ADR 0009). Quem lê é o `gr
 | `last` | o usuário da conta | quando entrou algo dela pela última vez, se entrou |
 
 - **Decks e coleção têm cada um a sua primeira vez**, por conta. Nela, a parte entra inteira: direto, se o banco não tem nada dela, ou com a mesma trava do backup. Depois, só entram os decks que nunca vieram, e sempre com pergunta. A coleção não entra duas vezes da mesma conta.
+- **Tabela vazia pode ser acesso negado, e não fecha a porta.** A coleção só conta como vinda quando veio alguma linha dela: os locais sozinhos não bastam. Se entram decks e a conta não mostrou carta de deck nenhuma, há sempre pergunta, com `is_without_cards`, e a tela avisa que eles entram vazios. Com o sim, os que continuarem vazios aqui recebem as cartas na próxima vez em que elas vierem: estão em `filled_decks`, e não em `new_decks`.
 - **A pergunta** traz numa resposta só o que entra e o que mudou. `first` é a parte que nunca veio; `new` e `new_decks`, o que entra com o sim; `is_here`, quanto disso já está no banco. Com `confirmation` em `None` não há o que entrar: a tela mostra `changes` e não oferece o sim.
-- **A confirmação** vale para o que a pergunta mostrou. Deck que apareceu na conta depois, outra escolha, número diferente de decks ou de cópias aqui, ou outra entrada, de backup ou da conta, trazem outra pergunta.
+- **A confirmação** vale para o que a pergunta mostrou. Mudar a escolha na hora do sim traz outra pergunta. Deck que apareceu na conta depois, número diferente de decks ou de cópias aqui, ou outra entrada, de backup ou da conta, trazem outra pergunta.
 - **`changes` diz o que mudou na conta desde que veio**, e a tela usa essas palavras: a comparação é com a linha como entrou, e não com a última leitura, então a mesma mudança aparece de novo na vez seguinte. Nada disso entra. `cards` só conta os decks que estão nos dois lados. O que o site antigo completa sozinho e a ordem da tela não contam como mudança.
-- **`deleted_here`** são os decks que vieram, foram apagados aqui e continuam na conta. Não voltam.
+- **`deleted_here`** são os decks que vieram, foram apagados aqui e continuam na conta. Não voltam, e ainda não há chamada para trazê-los de novo: a tela não oferece isso.
 - **`emptied`** são tabelas que tinham linhas e vieram vazias. A tela diz que a conta não as mostrou, e não que foram apagadas: o acesso negado se parece com isso. Pelo mesmo motivo, `Empty` não prova uma conta vazia.
 - Deck de nome igual ao de um daqui entra como "Nome (2)", e `renamed_from` diz. Depois da primeira vez, vêm só as etiquetas que os decks novos usam. Se a chave já existe aqui, fica o nome e a cor daqui.
-- **O aparelho guarda uma cópia de cada linha que veio**, com o texto das anotações dos decks, na tabela `account_rows`. É ela que diz o que já veio. Fica só neste aparelho, e sair da conta ou trocar de conta não a apaga.
+- **O aparelho guarda uma cópia de cada linha que veio** na tabela `account_rows`, com os nomes das colunas da conta. Das anotações dos decks fica só a soma, e não o texto. É ela que diz o que já veio. Fica só neste aparelho, e sair da conta ou trocar de conta não a apaga.
 - Os limites são os do backup: 500 mil linhas, 5 mil decks, 5 mil locais, 5 mil etiquetas, textos de 10 mil letras e anotações de 1 MB. Um erro obriga a começar de novo, menos a escolha que a conta não tem: as linhas continuam à espera.
 
 ### `CardSearch`

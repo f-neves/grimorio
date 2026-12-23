@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use grimorio_core::collection::{CardRef, LocationId};
 use grimorio_core::decks::DeckId;
 use grimorio_core::import::{
-    Import, ImportChoice, ImportContent, ImportLine, ImportOwned, ImportPlace, ImportShared,
-    ImportSummary, ImportTable, ImportedDeck, LeftOut, LeftOutReason, LostEdition, Remarks,
+    Import, ImportChoice, ImportContent, ImportDeck, ImportLine, ImportOwned, ImportPlace,
+    ImportShared, ImportSummary, ImportTable, ImportedDeck, LeftOut, LeftOutReason, LostEdition,
+    Remarks,
 };
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -203,37 +204,30 @@ fn write_decks(
     let own = content.decks.iter().map(|deck| normalize_name(&deck.name));
     let own: BTreeSet<String> = own.collect();
     for (order, deck) in (next_order(conn, "decks")?..).zip(&content.decks) {
-        let mut name = deck.name.clone();
-        if taken.contains(&normalize_name(&name)) {
-            let number = numbers.entry(normalize_name(&name)).or_insert(2);
-            loop {
-                name = format!("{} ({number})", deck.name);
-                *number += 1;
-                let other = normalize_name(&name);
-                if !own.contains(&other) && taken.insert(other) {
-                    break;
+        let (id, name) = if let Some(id) = &deck.into {
+            let name = conn
+                .query_row("SELECT name FROM decks WHERE id = ?1", [&id.0], |row| {
+                    row.get(0)
+                })
+                .map_err(failed)?;
+            (id.clone(), name)
+        } else {
+            let mut name = deck.name.clone();
+            if taken.contains(&normalize_name(&name)) {
+                let number = numbers.entry(normalize_name(&name)).or_insert(2);
+                loop {
+                    name = format!("{} ({number})", deck.name);
+                    *number += 1;
+                    let other = normalize_name(&name);
+                    if !own.contains(&other) && taken.insert(other) {
+                        break;
+                    }
                 }
             }
-        }
-        let id = conn
-            .prepare_cached(&format!(
-                "INSERT INTO decks (id, name, format, cover_id, is_virtual, sort_order, created_at)
-                 VALUES ({UUID}, ?1, ?2, ?3, ?4, ?6, MIN(COALESCE(?5, {NOW}), {NOW}))
-                 RETURNING id"
-            ))
-            .and_then(|mut insert| {
-                let values = params![
-                    name,
-                    deck.format,
-                    deck.cover,
-                    deck.is_virtual,
-                    deck.created_at,
-                    order
-                ];
-                insert.query_row(values, |row| row.get(0).map(DeckId))
-            })
-            .map_err(failed)?;
-        note(origins, ImportTable::Decks, deck.from, &id.0);
+            let id = insert_deck(conn, deck, &name, order)?;
+            note(origins, ImportTable::Decks, deck.from, &id.0);
+            (id, name)
+        };
         let (mut lines, mut copies) = (0, 0);
         for (zone, line) in &deck.cards {
             let card = decks::import_line(conn, &id, *zone, line)?;
@@ -243,13 +237,33 @@ fn write_decks(
         }
         summary.decks.push(ImportedDeck {
             deck: id,
-            renamed_from: (name != deck.name).then(|| deck.name.clone()),
+            renamed_from: (deck.into.is_none() && name != deck.name).then(|| deck.name.clone()),
             name,
             lines,
             copies,
         });
     }
     Ok(())
+}
+
+fn insert_deck(conn: &Connection, deck: &ImportDeck, name: &str, order: i64) -> Outcome<DeckId> {
+    conn.prepare_cached(&format!(
+        "INSERT INTO decks (id, name, format, cover_id, is_virtual, sort_order, created_at)
+         VALUES ({UUID}, ?1, ?2, ?3, ?4, ?6, MIN(COALESCE(?5, {NOW}), {NOW}))
+         RETURNING id"
+    ))
+    .and_then(|mut insert| {
+        let values = params![
+            name,
+            deck.format,
+            deck.cover,
+            deck.is_virtual,
+            deck.created_at,
+            order
+        ];
+        insert.query_row(values, |row| row.get(0).map(DeckId))
+    })
+    .map_err(failed)
 }
 
 /// A etiqueta que já existe fica como está.

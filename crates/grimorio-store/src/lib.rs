@@ -21,7 +21,7 @@ mod rows;
 mod schema;
 mod usage;
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 pub use arrival::BackupFolder;
 pub use folder::CardFolder;
@@ -30,7 +30,6 @@ use rusqlite::{Connection, Transaction};
 use sha2::{Digest, Sha256};
 
 /// O banco aberto, com o esquema em dia.
-#[derive(Debug)]
 pub struct Store {
     conn: Connection,
     /// O índice de nomes, se quem abriu o banco disse onde ele fica.
@@ -43,6 +42,13 @@ pub struct Store {
     backup: Option<backup::Incoming>,
     /// As linhas da conta que estão chegando ou esperam a resposta.
     account: Option<account::Incoming>,
+}
+
+impl fmt::Debug for Store {
+    /// Sem o que está chegando, que é do usuário.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Store").finish_non_exhaustive()
+    }
 }
 
 type Outcome<T> = Result<T, StoreError>;

@@ -47,7 +47,7 @@ pub(crate) fn confirmation(conn: &Connection, content: &str) -> Outcome<ImportCo
 pub(crate) fn overlap(conn: &Connection, content: &ImportContent) -> Outcome<ImportOverlap> {
     let taken = decks::names(conn)?;
     let mut overlap = ImportOverlap::default();
-    for deck in &content.decks {
+    for deck in content.decks.iter().filter(|deck| deck.into.is_none()) {
         overlap.decks += u32::from(taken.contains(&normalize_name(&deck.name)));
     }
     let places: Vec<Option<LocationId>> = content

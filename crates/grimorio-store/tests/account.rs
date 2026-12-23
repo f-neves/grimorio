@@ -41,6 +41,12 @@ battery! {
     a_failure_writes_nothing
     random_accounts_add_up
     downloading_again_never_doubles
+    locations_alone_are_not_the_collection
+    decks_without_cards_wait_for_them
+    what_is_kept_has_the_names_of_the_account
+    a_deck_that_is_not_here_counts_as_deleted
+    nothing_of_the_user_shows_in_debug
+    denied_tables_and_failures_lose_nothing
     #[ignore = "medida: roda à parte"]
     the_size_of_what_is_kept
 }
@@ -456,8 +462,8 @@ fn decks_and_collection_have_their_own_first_time(file: &File) {
             .contains("não trouxe coleção")
     );
     // As linhas esperam outra escolha.
-    let done = clean.finish_account(ImportChoice::Decks, None).unwrap();
-    assert!(matches!(done, AccountAnswer::Done(_)));
+    let answer = clean.finish_account(ImportChoice::Decks, None).unwrap();
+    assert!(matches!(answer, AccountAnswer::Ask(question) if question.is_without_cards));
 }
 
 fn what_was_here_makes_it_ask(file: &File) {
@@ -586,8 +592,8 @@ fn a_table_that_does_not_close_is_refused(file: &File) {
     store.begin_account("ana".to_owned(), 1).unwrap();
     let most = with("é".repeat(10_000), "a".repeat(1_000_000));
     store.append_account(most).unwrap();
-    let done = store.finish_account(ALL, None).unwrap();
-    assert!(matches!(done, AccountAnswer::Done(_)));
+    let answer = store.finish_account(ALL, None).unwrap();
+    assert!(matches!(answer, AccountAnswer::Ask(_)));
 }
 
 fn a_failure_writes_nothing(file: &File) {
@@ -651,7 +657,7 @@ fn random_accounts_add_up(file: &File) {
     for seed in 1..=20 {
         let dice = &mut Dice(seed);
         let mut store = file.with(Connection::open_in_memory().unwrap());
-        let (decks, cards, lines) = (1 + dice.roll(6), dice.roll(60), 1 + dice.roll(60));
+        let (decks, cards, lines) = (1 + dice.roll(6), 1 + dice.roll(60), 1 + dice.roll(60));
         let mut rows = random(dice, decks, cards, lines);
         enters(&mut store, &rows, ALL);
         // Mais um deck, e mudanças que não entram.
@@ -740,6 +746,349 @@ fn downloading_again_never_doubles(file: &File) {
             let conn = store.into_connection();
             assert_eq!(dump(&conn), before, "sorteio {seed}, vez {turn}");
             store = file.with(conn);
+        }
+    }
+}
+
+/// O acesso negado volta como tabela vazia: os locais sozinhos não fecham a porta da coleção.
+fn locations_alone_are_not_the_collection(file: &File) {
+    let mut store = file.store();
+    let mut denied = account();
+    denied.collection.clear();
+    enters(&mut store, &denied, ALL);
+    assert_eq!(
+        (copies(&store), store.shelves().unwrap().locations.len()),
+        (0, 1)
+    );
+    // De novo sem a coleção: os locais não voltam a entrar.
+    let question = asks(&mut store, &denied, ALL);
+    assert_eq!((question.first, question.confirmation), (None, None));
+
+    let question = asks(&mut store, &account(), ALL);
+    assert_eq!(question.first, Some(ImportChoice::Collection));
+    assert_eq!(
+        question.changes,
+        grimorio_core::account::AccountChanges::default()
+    );
+    confirm(&mut store, &question, ALL);
+    assert_eq!(
+        (copies(&store), store.shelves().unwrap().locations.len()),
+        (6, 1)
+    );
+    assert_eq!(asks(&mut store, &account(), ALL).confirmation, None);
+}
+
+fn decks_without_cards_wait_for_them(file: &File) {
+    let mut store = file.store();
+    let mut denied = account();
+    denied.cards.clear();
+    // Nada entra sem perguntar, mesmo com o banco vazio.
+    let before = content(file);
+    let question = asks(&mut store, &denied, ImportChoice::Decks);
+    assert!(question.is_without_cards);
+    assert_eq!(question.new_decks, sample(&["Burn", "Azul"]));
+    assert_eq!(content(file), before);
+    confirm(&mut store, &question, ImportChoice::Decks);
+    assert_eq!(store.list_decks().unwrap().len(), 2);
+    assert_eq!(
+        asks(&mut store, &denied, ImportChoice::Decks).confirmation,
+        None
+    );
+
+    // O deck em que o usuário já pôs cartas não muda, e o apagado não volta.
+    let decks = store.list_decks().unwrap();
+    let mine = card(printing("Shock", "a"));
+    let mut other = file.with(Connection::open_in_memory().unwrap());
+    let question = asks(&mut other, &denied, ImportChoice::Decks);
+    confirm(&mut other, &question, ImportChoice::Decks);
+    let others = other.list_decks().unwrap();
+    other.add_card(&others[0].id, &mine).unwrap();
+    other.delete_deck(&others[1].id).unwrap();
+    let question = asks(&mut other, &account(), ImportChoice::Decks);
+    assert_eq!(question.confirmation, None);
+    assert_eq!(question.changes.changed_decks, sample(&["Burn"]));
+    assert_eq!(question.changes.deleted_here, sample(&["Azul"]));
+    assert_eq!(deck_lines(&other), ["Burn: 1 Shock"]);
+
+    // Os vazios recebem as cartas, no mesmo deck, e a carta de vários decks entra com elas.
+    let question = asks(&mut store, &account(), ImportChoice::Decks);
+    assert_eq!(question.filled_decks, sample(&["Burn", "Azul"]));
+    assert_eq!((question.new.decks, question.new.deck_copies), (0, 6));
+    assert_eq!(
+        (question.is_here.decks, question.is_without_cards),
+        (0, false)
+    );
+    assert_eq!(question.changes.cards, RowChanges::default());
+    let done = confirm(&mut store, &question, ImportChoice::Decks);
+    assert_eq!((done.summary.decks.len(), done.summary.shared), (2, 1));
+    assert!(
+        done.summary
+            .decks
+            .iter()
+            .all(|deck| deck.renamed_from.is_none())
+    );
+    assert_eq!(
+        deck_lines(&store),
+        ["Burn: 4 Lightning Bolt", "Azul: 2 Opt"]
+    );
+    let now = store.list_decks().unwrap();
+    let ids = |all: &[grimorio_core::decks::DeckSummary]| -> Vec<_> {
+        all.iter().map(|deck| deck.id.clone()).collect()
+    };
+    assert_eq!(ids(&now), ids(&decks));
+
+    // Agora as cartas vieram: o deck esvaziado aqui fica vazio.
+    store.clear_deck(&now[0].id).unwrap();
+    assert_eq!(
+        asks(&mut store, &account(), ImportChoice::Decks).confirmation,
+        None
+    );
+}
+
+/// O texto que fica gravado. Se este teste muda, o banco de quem já baixou a conta precisa de
+/// migração: a conta inteira pareceria ter mudado.
+fn what_is_kept_has_the_names_of_the_account(file: &File) {
+    let line = || RawLine {
+        name: text("N"),
+        english: text("E"),
+        quantity: Some(4),
+        printing: text(BOLT),
+        set_code: text("lea"),
+        number: text("7"),
+        proxy: Some(0),
+        tags: text("[]"),
+        tags_from: text("auto"),
+        added_at: Some(5),
+    };
+    let rows = RawImport {
+        decks: vec![RawDeck {
+            id: Some(1),
+            name: text("Burn"),
+            format: text("modern"),
+            notes: text("abc"),
+            cover: text("c"),
+            is_virtual: Some(0),
+            order: Some(2),
+            created_at: Some(1),
+        }],
+        cards: vec![RawCard {
+            id: Some(10),
+            deck: Some(1),
+            line: line(),
+            zone: text("main"),
+            sideboard: Some(0),
+        }],
+        collection: vec![RawOwned {
+            id: Some(20),
+            line: line(),
+            finish: text("foil"),
+            condition: text("NM"),
+            edition: text("defined"),
+            location: Some(5),
+            location_name: text("Caixa"),
+            for_trade: Some(0),
+        }],
+        locations: vec![RawLocation {
+            id: Some(5),
+            name: text("Caixa"),
+            cover: text("c"),
+            order: Some(2),
+            created_at: Some(1),
+        }],
+        tags: vec![RawTag {
+            id: Some(30),
+            key: text("u:compra"),
+            label: text("Compra"),
+            color: text("#fff"),
+        }],
+        shared: vec![RawShared {
+            key: text("opt"),
+            quantity: Some(2),
+        }],
+        ..RawImport::default()
+    };
+    let mut store = file.store();
+    enters(&mut store, &rows, ALL);
+    let conn = store.into_connection();
+    let mut select = conn
+        .prepare("SELECT kind || ' ' || value FROM account_rows ORDER BY kind")
+        .unwrap();
+    let kept = select.query_map([], |row| row.get(0)).unwrap();
+    let kept: Vec<String> = kept.collect::<Result<_, _>>().unwrap();
+    let common =
+        format!(r#""name":"N","proxy":0,"quantity":4,"scryfall_id":"{BOLT}","set_code":"lea""#);
+    assert_eq!(
+        kept,
+        [
+            format!(
+                r#"collection {{"added_at":5,"collector_number":"7","condition":"NM","edition_status":"defined","english_name":"E","finish":"foil","for_trade":0,"id":20,"location":"Caixa","location_id":5,{common},"tags":"[]","tags_src":"auto"}}"#
+            ),
+            r##"custom_tags {"color":"#fff","id":30,"key":"u:compra","label":"Compra"}"##.to_owned(),
+            format!(
+                r#"deck_cards {{"added_at":5,"collector_number":"7","deck_id":1,"english_name":"E","id":10,{common},"sideboard":0,"tags":"[]","tags_src":"auto","zone":"main"}}"#
+            ),
+            concat!(
+                r#"decks {"cover_uri":"c","created_at":1,"format":"modern","id":1,"name":"Burn","#,
+                r#""notes_sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","#,
+                r#""sort_order":2,"virtual":0}"#
+            )
+            .to_owned(),
+            r#"locations {"cover_uri":"c","created_at":1,"id":5,"name":"Caixa","sort_order":2}"#
+                .to_owned(),
+            r#"multi_deck {"match_key":"opt","real_qty":2}"#.to_owned(),
+        ]
+    );
+    drop(select);
+    // Só as anotações mudaram lá, e a soma basta para dizer.
+    let mut store = file.with(conn);
+    let mut later = rows;
+    later.decks[0].notes = text("abcd");
+    let changes = asks(&mut store, &later, ALL).changes;
+    assert_eq!(changes.changed_decks, sample(&["Burn"]));
+}
+
+/// A linha do deck pode sumir de vez, e não só ficar marcada como apagada.
+fn a_deck_that_is_not_here_counts_as_deleted(file: &File) {
+    let mut store = file.store();
+    enters(&mut store, &account(), ALL);
+    let conn = store.into_connection();
+    conn.execute_batch(
+        "DELETE FROM deck_cards WHERE deck_id = (SELECT id FROM decks WHERE name = 'Burn');
+         DELETE FROM decks WHERE name = 'Burn';",
+    )
+    .unwrap();
+    let mut store = file.with(conn);
+    let mut later = account();
+    later.cards[0].line.quantity = Some(3);
+    let question = asks(&mut store, &later, ALL);
+    assert_eq!(question.changes.deleted_here, sample(&["Burn"]));
+    assert_eq!(question.changes.cards, RowChanges::default());
+    assert_eq!(question.confirmation, None);
+}
+
+fn nothing_of_the_user_shows_in_debug(file: &File) {
+    let mut rows = account();
+    rows.decks[0].notes = text("segredo");
+    let mut store = file.store();
+    upload(&mut store, "ana", &rows).unwrap();
+    let shown = format!(
+        "{store:?} {rows:?} {:?}",
+        AccountPart::Decks(rows.decks.clone())
+    );
+    for private in [
+        "Burn",
+        "segredo",
+        "Lightning",
+        "Opt",
+        "opt",
+        "Caixa",
+        "ana",
+        BOLT,
+    ] {
+        assert!(!shown.contains(private), "{private}: {shown}");
+    }
+}
+
+/// Duas contas, com tabelas negadas em algumas descargas e a gravação falhando no meio. Quando
+/// tudo enfim aparece, está tudo aqui, uma vez só.
+fn denied_tables_and_failures_lose_nothing(file: &File) {
+    for seed in 1..=30 {
+        let dice = &mut Dice(seed);
+        let mut store = file.with(Connection::open_in_memory().unwrap());
+        let mut accounts = ["ana", "bia"].map(|user| {
+            let (cards, lines) = (1 + dice.roll(30), 1 + dice.roll(30));
+            let mut rows = random(dice, 3, cards, lines);
+            for deck in &mut rows.decks {
+                deck.name = Some(format!("{user} {}", deck.id.unwrap()));
+            }
+            (user, rows)
+        });
+        for turn in 0..8 {
+            let at = usize::try_from(dice.roll(2)).unwrap();
+            // As duas últimas vezes trazem tudo, uma de cada conta.
+            let (at, is_whole) = if turn < 6 {
+                (at, false)
+            } else {
+                (turn - 6, true)
+            };
+            let (user, rows) = &mut accounts[at];
+            let mut seen = rows.clone();
+            if !is_whole {
+                if dice.roll(2) == 0 {
+                    seen.decks.clear();
+                }
+                if dice.roll(2) == 0 {
+                    seen.cards.clear();
+                }
+                if dice.roll(2) == 0 {
+                    seen.collection.clear();
+                }
+                if dice.roll(2) == 0 {
+                    seen.locations.clear();
+                }
+            }
+            // Uma vez com falha, e outra sem.
+            for fails in [true, false] {
+                let conn = store.into_connection();
+                let before = dump(&conn);
+                arm(
+                    &conn,
+                    if fails {
+                        u32::try_from(1 + dice.roll(20)).unwrap()
+                    } else {
+                        0
+                    },
+                );
+                store = file.with(conn);
+                upload(&mut store, user, &seen).unwrap();
+                let mut result = store.finish_account(ALL, None);
+                if let Ok(AccountAnswer::Ask(question)) = &result
+                    && question.confirmation.is_some()
+                {
+                    result = store.finish_account(ALL, question.confirmation.as_ref());
+                }
+                let is_done = matches!(result, Ok(AccountAnswer::Done(_)));
+                let conn = store.into_connection();
+                if !is_done {
+                    assert_eq!(dump(&conn), before, "sorteio {seed}, vez {turn}");
+                }
+                store = file.with(conn);
+            }
+        }
+        let mut expected = BTreeMap::<String, i64>::new();
+        let mut total = 0;
+        for (user, rows) in &accounts {
+            for card in &rows.cards {
+                let name = format!("{user} {}", card.deck.unwrap());
+                *expected.entry(name).or_default() += card.line.quantity.unwrap();
+            }
+            total += rows
+                .collection
+                .iter()
+                .filter_map(|o| o.line.quantity)
+                .sum::<i64>();
+        }
+        assert_eq!(
+            copies(&store),
+            u64::try_from(total).unwrap(),
+            "sorteio {seed}"
+        );
+        let decks = store.list_decks().unwrap();
+        assert_eq!(decks.len(), 6, "sorteio {seed}");
+        let mut found = BTreeMap::<String, i64>::new();
+        for deck in decks {
+            let copies = i64::try_from(deck.card_count).unwrap();
+            if copies > 0 {
+                found.insert(deck.name, copies);
+            }
+        }
+        assert_eq!(found, expected, "sorteio {seed}");
+        for (user, rows) in &accounts {
+            upload(&mut store, user, rows).unwrap();
+            let AccountAnswer::Ask(again) = store.finish_account(ALL, None).unwrap() else {
+                panic!("entrou de novo: sorteio {seed}");
+            };
+            assert_eq!(again.confirmation, None, "sorteio {seed}");
         }
     }
 }

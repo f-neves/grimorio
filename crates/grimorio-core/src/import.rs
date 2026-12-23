@@ -9,9 +9,11 @@
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::mem::take;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::csv::{CardCondition, CardFinish};
 use crate::deck_import::CardZone;
@@ -302,22 +304,26 @@ pub struct RawImport {
     pub value_days: u32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawDeck {
     pub id: Option<i64>,
     pub name: Option<String>,
     pub format: Option<String>,
     pub notes: Option<String>,
+    #[serde(rename = "cover_uri")]
     pub cover: Option<String>,
+    #[serde(rename = "virtual")]
     pub is_virtual: Option<i64>,
+    #[serde(rename = "sort_order")]
     pub order: Option<i64>,
     pub created_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawCard {
     /// Só a linha da conta o traz, aqui e nas outras tabelas sem ordem própria.
     pub id: Option<i64>,
+    #[serde(rename = "deck_id")]
     pub deck: Option<i64>,
     pub line: RawLine,
     pub zone: Option<String>,
@@ -325,45 +331,54 @@ pub struct RawCard {
     pub sideboard: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawOwned {
     pub id: Option<i64>,
     pub line: RawLine,
     pub finish: Option<String>,
     pub condition: Option<String>,
     /// `defined` se o usuário escolheu a edição.
+    #[serde(rename = "edition_status")]
     pub edition: Option<String>,
+    #[serde(rename = "location_id")]
     pub location: Option<i64>,
     /// Antes de haver a tabela de locais.
+    #[serde(rename = "location")]
     pub location_name: Option<String>,
     pub for_trade: Option<i64>,
 }
 
 /// O que as linhas do deck e as da coleção têm em comum.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawLine {
     pub name: Option<String>,
+    #[serde(rename = "english_name")]
     pub english: Option<String>,
     pub quantity: Option<i64>,
+    #[serde(rename = "scryfall_id")]
     pub printing: Option<String>,
     pub set_code: Option<String>,
+    #[serde(rename = "collector_number")]
     pub number: Option<String>,
     pub proxy: Option<i64>,
     pub tags: Option<String>,
+    #[serde(rename = "tags_src")]
     pub tags_from: Option<String>,
     pub added_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawLocation {
     pub id: Option<i64>,
     pub name: Option<String>,
+    #[serde(rename = "cover_uri")]
     pub cover: Option<String>,
+    #[serde(rename = "sort_order")]
     pub order: Option<i64>,
     pub created_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawTag {
     pub id: Option<i64>,
     pub key: Option<String>,
@@ -371,24 +386,35 @@ pub struct RawTag {
     pub color: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawShared {
     /// O nome em inglês, normalizado.
+    #[serde(rename = "match_key")]
     pub key: Option<String>,
+    #[serde(rename = "real_qty")]
     pub quantity: Option<i64>,
 }
 
-/// Uma linha de uma tabela da origem.
-pub trait RawRow: Clone + PartialEq {
+/// O conteúdo é do usuário, e não aparece em mensagem nenhuma.
+macro_rules! private_debug {
+    ($($row:ident)*) => {$(
+        impl fmt::Debug for $row {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(stringify!($row))
+            }
+        }
+    )*};
+}
+
+private_debug! { RawDeck RawCard RawOwned RawLine RawLocation RawTag RawShared }
+
+/// Uma linha de uma tabela da origem. Em JSON, os campos têm o nome das colunas da conta, e é
+/// assim que o banco guarda o que veio dela: o nome aqui muda à vontade, o de lá não.
+pub trait RawRow: Serialize {
     const TABLE: ImportTable;
 
     /// O que a distingue das outras da tabela. Nenhuma linha da conta vem sem isto.
     fn key(&self) -> Option<String>;
-
-    /// Sem o que o aplicativo antigo completa sozinho ao abrir um deck ou um local, e sem a
-    /// ordem da tela, que muda em todas as linhas quando se arrasta uma.
-    #[must_use]
-    fn settled(self) -> Self;
 }
 
 /// As tabelas do usuário, com o nome que têm na origem em [`code`](Self::code).
@@ -425,13 +451,6 @@ impl RawRow for RawDeck {
     fn key(&self) -> Option<String> {
         id_key(self.id)
     }
-
-    fn settled(self) -> Self {
-        Self {
-            order: None,
-            ..self
-        }
-    }
 }
 
 impl RawRow for RawCard {
@@ -439,13 +458,6 @@ impl RawRow for RawCard {
 
     fn key(&self) -> Option<String> {
         id_key(self.id)
-    }
-
-    fn settled(self) -> Self {
-        Self {
-            line: self.line.settled(),
-            ..self
-        }
     }
 }
 
@@ -455,14 +467,6 @@ impl RawRow for RawOwned {
     fn key(&self) -> Option<String> {
         id_key(self.id)
     }
-
-    fn settled(self) -> Self {
-        let mut line = self.line.settled();
-        if !is_defined(self.edition.as_ref()) {
-            line.printing = None;
-        }
-        Self { line, ..self }
-    }
 }
 
 impl RawRow for RawLocation {
@@ -470,13 +474,6 @@ impl RawRow for RawLocation {
 
     fn key(&self) -> Option<String> {
         id_key(self.id)
-    }
-
-    fn settled(self) -> Self {
-        Self {
-            order: None,
-            ..self
-        }
     }
 }
 
@@ -486,10 +483,6 @@ impl RawRow for RawTag {
     fn key(&self) -> Option<String> {
         id_key(self.id)
     }
-
-    fn settled(self) -> Self {
-        self
-    }
 }
 
 impl RawRow for RawShared {
@@ -498,30 +491,35 @@ impl RawRow for RawShared {
     fn key(&self) -> Option<String> {
         self.key.clone()
     }
-
-    fn settled(self) -> Self {
-        self
-    }
 }
 
 impl RawLine {
-    fn settled(mut self) -> Self {
-        self.english = None;
-        if self.printing.as_deref().and_then(uuid).is_some() {
-            self.set_code = None;
-            self.number = None;
-        }
-        if self.hand_tags().is_none() {
-            self.tags = None;
-            self.tags_from = None;
-        }
-        self
-    }
-
     /// As etiquetas, em JSON, se foi o usuário quem as pôs.
     pub fn hand_tags(&self) -> Option<&String> {
         let is_manual = self.tags_from.as_deref() == Some("manual");
         self.tags.as_ref().filter(|_| is_manual)
+    }
+}
+
+/// Tira de uma linha da conta, com as colunas dela, o que muda lá sem o usuário mudar nada: o
+/// que o aplicativo antigo completa sozinho ao abrir um deck ou um local, e a ordem da tela,
+/// que muda em todas as linhas quando se arrasta uma.
+pub fn settle(table: ImportTable, row: &mut Map<String, Value>) {
+    fn text<'a>(row: &'a Map<String, Value>, column: &str) -> Option<&'a str> {
+        row.get(column).and_then(Value::as_str)
+    }
+    let mut extra = vec!["sort_order", "english_name"];
+    if text(row, "scryfall_id").and_then(uuid).is_some() {
+        extra.extend(["set_code", "collector_number"]);
+    }
+    if text(row, "tags").is_none() || text(row, "tags_src") != Some("manual") {
+        extra.extend(["tags", "tags_src"]);
+    }
+    if table == ImportTable::Collection && text(row, "edition_status") != Some("defined") {
+        extra.push("scryfall_id");
+    }
+    for column in extra {
+        row.remove(column);
     }
 }
 
@@ -602,6 +600,9 @@ pub struct ImportDeck {
     /// O id na origem. Fica fora da soma, como nos outros tipos.
     #[serde(skip)]
     pub from: Option<i64>,
+    /// O deck daqui que recebe as cartas, se já existe. `None` cria um.
+    #[serde(skip)]
+    pub into: Option<DeckId>,
     pub name: String,
     pub format: Option<String>,
     pub cover: Option<String>,
@@ -690,7 +691,7 @@ impl ImportContent {
         let copies = |line: &ImportLine| u64::from(line.quantity);
         let cards = self.decks.iter().flat_map(|deck| &deck.cards);
         ImportTotals {
-            decks: count(self.decks.len()),
+            decks: count(self.decks.iter().filter(|deck| deck.into.is_none()).count()),
             deck_copies: cards.map(|(_, line)| copies(line)).sum(),
             collection_lines: count(self.collection.len()),
             collection_copies: self.collection.iter().map(|o| copies(&o.line)).sum(),
@@ -815,6 +816,7 @@ impl Reader {
             }
             decks.push(ImportDeck {
                 from: deck.id,
+                into: None,
                 name: filled(deck.name.as_ref()).unwrap_or_else(|| "Sem nome".to_owned()),
                 format: filled(deck.format.as_ref()),
                 cover,
