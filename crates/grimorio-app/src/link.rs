@@ -5,6 +5,7 @@ use std::fmt;
 use std::pin::Pin;
 use std::rc::Rc;
 
+use grimorio_app::opening::{Attempt, Opening};
 use grimorio_calls::{Remote, Transport};
 use grimorio_core::storage::{StoreAccess, StoreError, StoreStatus};
 use js_sys::{Function, JSON, Object, Promise, Reflect};
@@ -16,11 +17,12 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 /// Abre o banco. As duas metades são da mesma ligação: as interfaces do núcleo e
 /// o estado do banco.
 pub(crate) fn open() -> (Remote<Link>, Link) {
+    let (opening, first) = Opening::start();
     let link = Link(Rc::new(Inner {
-        status: RefCell::new(StoreStatus::Opening),
+        opening: RefCell::new(opening),
         watchers: RefCell::default(),
     }));
-    link.start();
+    link.start(first);
     (Remote(link.clone()), link)
 }
 
@@ -29,7 +31,7 @@ pub(crate) fn open() -> (Remote<Link>, Link) {
 pub(crate) struct Link(Rc<Inner>);
 
 struct Inner {
-    status: RefCell<StoreStatus>,
+    opening: RefCell<Opening>,
     watchers: RefCell<Vec<Watcher>>,
 }
 
@@ -37,12 +39,12 @@ type Watcher = Rc<dyn Fn(StoreStatus)>;
 
 impl fmt::Debug for Link {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Link").field(&self.0.status).finish()
+        f.debug_tuple("Link").field(&self.0.opening).finish()
     }
 }
 
 impl Link {
-    fn start(&self) {
+    fn start(&self, attempt: Attempt) {
         let opened = invoke("store_open", &JsValue::UNDEFINED);
         let link = self.clone();
         spawn_local(async move {
@@ -50,25 +52,28 @@ impl Link {
                 Ok(status) => read(&status).unwrap_or_else(StoreStatus::Failed),
                 Err(error) => StoreStatus::Failed(error),
             };
-            link.set_status(&status);
+            link.change(|opening| opening.answered(attempt, status));
         });
     }
 
-    fn restart(&self) {
-        if *self.0.status.borrow() != StoreStatus::Opening {
-            self.set_status(&StoreStatus::Opening);
-            self.start();
+    fn reopen(&self) {
+        if let Some(attempt) = self.change(Opening::reopen) {
+            self.start(attempt);
         }
     }
 
-    fn set_status(&self, status: &StoreStatus) {
-        if self.0.status.replace(status.clone()) == *status {
-            return;
+    /// Mexe no estado e avisa a tela, se ele mudou.
+    fn change<T>(&self, step: impl FnOnce(&mut Opening) -> T) -> T {
+        let before = self.status();
+        let done = step(&mut self.0.opening.borrow_mut());
+        let status = self.status();
+        if status != before {
+            let watchers = self.0.watchers.borrow().clone();
+            for changed in watchers {
+                changed(status.clone());
+            }
         }
-        let watchers = self.0.watchers.borrow().clone();
-        for changed in watchers {
-            changed(status.clone());
-        }
+        done
     }
 }
 
@@ -76,7 +81,7 @@ impl Transport for Link {
     fn send(&self, call: String) -> Pin<Box<dyn Future<Output = Result<String, StoreError>>>> {
         // Quem pede de novo depois de uma falha quer outra tentativa de abrir.
         if let StoreStatus::Failed(_) = self.status() {
-            self.restart();
+            self.reopen();
         }
         let args = Object::new();
         let _ = Reflect::set(&args, &"call".into(), &call.into());
@@ -87,7 +92,7 @@ impl Transport for Link {
             let answer = answer.await;
             if answer == Err(StoreError::Interrupted) {
                 // A casca abre de novo sozinha. O estado passa por `Opening`, e a tela relê.
-                link.restart();
+                link.reopen();
             }
             answer?.as_string().ok_or_else(|| broken("sem texto"))
         })
@@ -96,7 +101,7 @@ impl Transport for Link {
 
 impl StoreAccess for Link {
     fn status(&self) -> StoreStatus {
-        self.0.status.borrow().clone()
+        self.0.opening.borrow().status().clone()
     }
 
     fn watch(&self, changed: Box<dyn Fn(StoreStatus)>) {
@@ -107,8 +112,8 @@ impl StoreAccess for Link {
     fn take_over(&self) {}
 
     fn retry(&self) {
-        if let StoreStatus::Failed(_) = self.status() {
-            self.restart();
+        if let Some(attempt) = self.change(Opening::retry) {
+            self.start(attempt);
         }
     }
 }
