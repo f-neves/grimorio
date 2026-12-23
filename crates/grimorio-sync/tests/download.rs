@@ -233,7 +233,11 @@ impl Server {
     }
 
     fn supabase(self: &Rc<Self>) -> Supabase {
-        let config = Config::new(Some("https://exemplo.invalid"), Some("chave"));
+        self.stored.take();
+        let config = Config::new(
+            Some("https://exemplo.invalid"),
+            Some("sb_publishable_inventada"),
+        );
         let device = Rc::new(Device(self.clone()));
         let supabase = Supabase::new(config.unwrap(), device.clone(), device);
         run(supabase.sign_in("ana", &Secret::new("senha"))).unwrap();
@@ -402,6 +406,29 @@ fn a_count_that_does_not_close_gives_nothing() {
         server.download().unwrap_err(),
         DownloadError::Incomplete("decks")
     );
+}
+
+/// Pela contagem, antes de ler o que passa.
+#[test]
+fn an_account_beyond_the_limits_is_refused() {
+    // Duas, uma e uma linhas nestas tabelas.
+    for (turn, table, there) in [(1, "decks", 2), (3, "locations", 1), (5, "custom_tags", 1)] {
+        for (total, is_refused) in [(5_000, false), (5_001, true)] {
+            let server = Server::new();
+            server.count.set(Some((turn, total - there)));
+            let error = server.download().err();
+            assert_eq!(error, is_refused.then_some(DownloadError::TooMany(table)));
+        }
+    }
+    // A soma: já vieram 2 decks, 3 cartas e 1 local.
+    for (total, is_refused) in [(499_994, false), (499_995, true)] {
+        let server = Server::new();
+        server.count.set(Some((4, total - 2)));
+        let error = server.download().err();
+        let expected = is_refused.then_some(DownloadError::TooMany("collection"));
+        assert_eq!(error, expected);
+        assert_eq!(server.asked.borrow().len(), if is_refused { 4 } else { 7 });
+    }
 }
 
 #[test]

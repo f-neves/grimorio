@@ -67,34 +67,48 @@ impl Supabase {
         self.stored().map(|session| session.user)
     }
 
-    /// Entra com e-mail e senha. A senha vai no pedido e não fica em lugar nenhum.
+    /// Entra com e-mail e senha. A senha vai no pedido e não fica em lugar nenhum. Com uma
+    /// sessão guardada, recusa: ela ficaria aberta no servidor, sem ninguém para encerrá-la.
     pub async fn sign_in(&self, email: &str, password: &Secret) -> Result<User, Error> {
+        if self.stored().is_some() {
+            return Err(Error::AlreadySignedIn);
+        }
         let body = json!({ "email": email.trim(), "password": password.reveal() });
         let session = self.grant("password", &body).await?;
-        if !self.save(&session) {
-            // O servidor abriu a sessão, e ninguém vai usá-la.
-            let _ = self.close(&session.access).await;
-            return Err(Error::NotSaved);
-        }
-        Ok(session.user)
+        let error = if self.stored().is_some() {
+            // Outra aba entrou durante o pedido.
+            Error::AlreadySignedIn
+        } else if !self.save(&session) {
+            Error::NotSaved
+        } else {
+            return Ok(session.user);
+        };
+        // O servidor abriu a sessão, e ninguém vai usá-la.
+        let _ = self.close(&session.access).await;
+        Err(error)
     }
 
     /// Sai só deste aparelho. A sessão some daqui de qualquer jeito: o erro diz que o servidor
-    /// não ficou sabendo.
+    /// não confirmou, e que lá ela pode continuar aberta.
     pub async fn sign_out(&self) -> Result<(), Error> {
         let stored = self.stored();
         self.storage.remove();
-        let Some(mut session) = stored else {
+        let Some(session) = stored else {
             return Ok(());
         };
-        // O servidor só encerra com um acesso que ainda valha.
-        if !session.is_fresh(self.transport.now()) {
-            session = match self.renewed(&session).await {
-                Err(error) if error.ends_session() => return Ok(()),
-                renewed => renewed?,
-            };
+        // O servidor só encerra com um acesso que ainda valha, e pode achar que venceu antes do
+        // que o aparelho contava.
+        if session.is_fresh(self.transport.now()) {
+            match self.close(&session.access).await {
+                Err(error) if error.has_code(&["bad_jwt"]) => {}
+                closed => return closed,
+            }
         }
-        self.close(&session.access).await
+        match self.renewed(&session).await {
+            Ok(session) => self.close(&session.access).await,
+            Err(error) if error.ends_session() => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     /// Lê uma página, com a sessão deste usuário. A tabela que não deixa ler volta vazia, sem
@@ -224,11 +238,15 @@ impl Supabase {
     async fn close(&self, access: &Secret) -> Result<(), Error> {
         let request = self.request(Method::Post, "/auth/v1/logout?scope=local", access);
         let response = self.send(request).await?;
-        // Nos três últimos, a sessão já não existe lá.
-        if response.is_ok() || matches!(response.status, 401 | 403 | 404) {
+        if response.is_ok() {
+            return Ok(());
+        }
+        let error = Error::of(&response);
+        // A sessão já não existe lá. Outra recusa não prova isso.
+        if error.has_code(&["session_not_found", "user_not_found"]) {
             Ok(())
         } else {
-            Err(Error::of(&response))
+            Err(error)
         }
     }
 

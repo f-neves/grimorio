@@ -11,8 +11,8 @@ use grimorio_core::backup::{
     Backup, BackupAnswer, BackupChoice, BackupConfirmation, BackupContent, BackupImported,
     BackupLine, BackupOverlap, BackupOwned, BackupPlace, BackupQuestion, BackupShared,
     BackupSummary, BackupTotals, ImportedDeck, LAST_VERSION, LeftOut, LeftOutReason, LostEdition,
-    MOST_BYTES, RawBackup, RawCard, RawDeck, RawLine, RawLocation, RawOwned, RawShared, RawTag,
-    Remarks, SameContent,
+    MOST_BYTES, MOST_NAMED, MOST_ROWS, RawBackup, RawCard, RawDeck, RawLine, RawLocation, RawOwned,
+    RawShared, RawTag, Remarks, SameContent,
 };
 use grimorio_core::collection::{CardRef, LocationId};
 use grimorio_core::decks::DeckId;
@@ -30,12 +30,8 @@ use crate::{Outcome, Store, collection, decks, failed, guard, sha256, usage};
 
 /// O começo do id, em `imports`, das linhas que são de um backup. Estas não vencem.
 pub(crate) const PREFIX: &str = "backup:";
-/// Mais linhas que isto, somadas as tabelas do usuário, não é uma coleção.
-const MOST_ROWS: u64 = 500_000;
-/// O mesmo para o catálogo de cartas que vai no arquivo.
+/// Mais linhas que isto, no catálogo de cartas que vai no arquivo, também não é coleção.
 const MOST_CATALOG: u64 = 1_000_000;
-/// E para decks, locais e etiquetas, cada um.
-const MOST_NAMED: usize = 5_000;
 /// O maior texto que se aceita num campo, em letras. Só as anotações dos decks podem ter
 /// mais: delas só se conta se existem, e lê-se um pedaço.
 const MOST_TEXT: usize = 10_000;
@@ -355,7 +351,7 @@ fn read(arrived: &Arrived) -> Outcome<Ready> {
         ),
         (content.tags.len(), "o arquivo tem mais de 5 mil etiquetas"),
     ] {
-        if len > MOST_NAMED {
+        if len as u64 > MOST_NAMED.into() {
             return Err(refused(reason));
         }
     }
@@ -606,7 +602,7 @@ fn read_rows(file: &Connection) -> Outcome<RawBackup> {
         "custom_tags",
         "multi_deck",
     ];
-    if count(file, &ours)? > MOST_ROWS {
+    if count(file, &ours)? > MOST_ROWS.into() {
         return Err(refused("o arquivo tem mais de 500 mil linhas"));
     }
     if count(file, &["card_index", "printings"])? > MOST_CATALOG {

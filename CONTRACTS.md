@@ -242,9 +242,9 @@ Cliente do Supabase: entra na conta, mantém a sessão e lê tabelas. Não grava
 
 | Item | O que é |
 |---|---|
-| `Config::new` | endereço e chave pública do projeto, vindos da montagem. `None` se falta um deles, ou se o endereço não é `https` (ou `http` no próprio computador) |
-| `Supabase::sign_in` | e-mail e senha; devolve o `User`. A senha não é guardada |
-| `Supabase::sign_out` | sai só deste aparelho. A sessão some daqui mesmo com erro, que só diz que o servidor não ficou sabendo |
+| `Config::new` | endereço e chave pública do projeto, vindos da montagem. `None` se falta um deles, se o endereço não é `https` (ou `http` no próprio computador), ou se a chave não é a pública: `sb_publishable_`, ou JWT com o papel `anon` |
+| `Supabase::sign_in` | e-mail e senha; devolve o `User`. A senha não é guardada. Com uma sessão guardada, `AlreadySignedIn`: a tela sai antes |
+| `Supabase::sign_out` | sai só deste aparelho. A sessão some daqui mesmo com erro, que diz que o servidor não confirmou: lá ela pode continuar aberta, e a tela avisa |
 | `Supabase::user` | de quem é a sessão guardada, sem perguntar ao servidor |
 | `Supabase::read` | uma página de um `Select`, com a contagem exata. Pede o usuário: se a sessão agora é de outro, recusa |
 | `Transport`, `SessionStorage` | a rede com o relógio, e o lugar da sessão. No WebAssembly são `Fetch` e `LocalStorage` |
@@ -263,9 +263,10 @@ A conta do site antigo (ADR 0009). Só lê.
 `download` devolve a `Account` inteira ou um erro, nunca uma parte: decks, cartas, coleção, locais, etiquetas e cartas usadas em vários decks, cada linha com o `id` que tem na conta e na forma `Raw...` que `grimorio-core::backup` confere.
 
 - Só pede as colunas usadas, em páginas pela chave. Se a contagem não fecha, `Incomplete`; linha de outro usuário, `NotYours`.
-- As tabelas não são lidas no mesmo instante. Carta sem o deck dela, ou coleção sem o local, faz ler tudo mais uma vez.
+- Os limites são os do backup: 500 mil linhas ao todo, e 5 mil decks, 5 mil locais e 5 mil etiquetas. Acima disso, `TooMany`, sem ler o resto.
+- As tabelas não são lidas no mesmo instante. Carta sem o deck dela, ou coleção sem o local, faz ler tudo mais uma vez. Se continuar assim na segunda leitura, a linha vai como está, e não é erro: quem grava conta essas linhas e avisa.
 - Lista vazia não prova conta vazia: a tabela que nega o acesso também volta sem linhas. A tela não pode dizer que a conta está vazia sem essa ressalva.
-- A sessão fica em `SESSION_KEY`, que não é a chave do site antigo.
+- A sessão fica em `SESSION_KEY`, que não é a chave do site antigo. Entrar aqui não tira ninguém do site antigo, a não ser que o projeto esteja com "Single session per user" ligada no painel do Supabase. A tela diz: "Se a sua conta só aceita uma sessão por vez, entrar aqui encerra a do site atual."
 
 ## `grimorio-ui`
 
@@ -301,6 +302,8 @@ Entrada do site, montada com `trunk build --release --locked` em `crates/grimori
 Conferências do site montado, as mesmas do CI. As duas em Node pedem o 22.13 (na série 23, o 23.4) e o Chrome 140, ou mais novos:
 
 - `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
+- `cargo xtask keys <dist>`: falha se algum arquivo montado, do site ou do aplicativo, tiver a chave secreta do Supabase ou um JWT com papel diferente de `anon`. Não mostra a chave.
+- `node tools/ci/account.mjs <comando>`: roda o comando com um servidor de mentira de pé, para as provas da rede da conta no Chrome: desvio para outro endereço, resposta que para no meio e `Content-Range` à vista ou não.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. Tela com rota nova entra na lista.
 - `node tools/ci/store.mjs crates/grimorio-web/dist`: pela tela Decks, o deck gravado continua lá depois de recarregar, com duas abas, com "Usar nesta aba" e com a aba morta no meio de uma gravação. Não cobre queda de energia (sem o `flush`, ou com `synchronous=OFF`, passaria do mesmo jeito), nem "Usar nesta aba" quando a outra aba está gravando ou não responde. A tela traz quatro atributos para isto: `data-decks`, com `loading`, `failed`, `empty` ou `ready`; `data-deck-name`, no nome de cada deck da grade; `data-new-deck`, no botão de deck novo; e `data-other-tab`, na cobertura de outra aba. As duas mortes no meio dependem do jeito de gravar de hoje: a pasta `.opaque` do VFS, o cabeçalho de 4096 bytes de cada arquivo, a terceira gravação no banco ao criar um deck e o corte do diário no fim. Quem mudar o VFS, o modo do diário ou o que se grava ao criar um deck revê o `store.mjs`.
 

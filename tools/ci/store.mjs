@@ -5,7 +5,7 @@
 // Sem o `flush`, ou com `synchronous=OFF`, estas provas passariam do mesmo jeito. Também
 // não cobre "Usar nesta aba" quando a outra aba está gravando ou não responde.
 //
-// As duas últimas falam com o worker sem a tela, e medem a abertura das pastas dele.
+// As três últimas falam com o worker sem a tela, e medem a abertura das pastas dele.
 //
 //   node tools/ci/store.mjs <dist>
 import { readFile } from 'node:fs/promises';
@@ -272,13 +272,13 @@ async function interrupt(browser, origin, condition, expected) {
 
 /**
  * O worker do banco sem a tela, numa página vazia, para falar direto com ele. Em `bank`:
- * `ready`, os ms até o "pronto"; `ask`, que manda um pedido e dá a resposta e a demora.
+ * `status`, o último; `ready`, os ms até o "pronto"; `ask`, que manda um pedido e dá a resposta e a demora.
  */
-async function bare(browser, origin) {
+async function bare(browser, origin, awaited = 'Ready') {
   const tab = await open(browser, `${origin}/vazia`);
   await tab.run(`new Promise((ok, fail) => {
     const start = performance.now();
-    const worker = new Worker('${LOADER}', { name: 'prova' });
+    const worker = new Worker('${LOADER}', { name: 'prova-' + Math.random() });
     const pending = new Map();
     let last = 0;
     let onTimes;
@@ -290,6 +290,7 @@ async function bare(browser, origin) {
           answer({ text, ms: Math.round(performance.now() - asked) }));
         worker.postMessage([last, JSON.stringify(call)]);
       }),
+      takeOver: () => worker.postMessage('take-over'),
       release: () => worker.postMessage('solte'),
       times: () => new Promise((answer) => {
         onTimes = answer;
@@ -304,10 +305,12 @@ async function bare(browser, origin) {
         pending.get(data[0])(data[1]);
         return pending.delete(data[0]);
       }
+      if (data.startsWith('{"Status"')) bank.status = data;
       if (data === '{"Status":"Ready"}') {
         bank.ready = Math.round(performance.now() - start);
-        ok();
-      } else if (/Failed|Broken|Mismatched/.test(data)) fail(new Error(data));
+      }
+      if (data.startsWith('{"Status"') && data.includes('${awaited}')) ok();
+      else if (/Failed|Broken|Mismatched/.test(data)) fail(new Error(data));
     };
   })`);
   return tab;
@@ -381,6 +384,13 @@ const CASES = {
     const refused = await tab.run(BEGIN);
     if (!refused.text.includes('pasta do backup: demorou a abrir') || refused.ms < 2_500)
       throw new Error(`com a pasta presa: ${JSON.stringify(refused)}`);
+    // Cada pedido tem o prazo dele, e não o do que chegou antes.
+    const second = await tab.run(`{
+      const first = ${BEGIN};
+      new Promise((ok) => setTimeout(ok, 1_500)).then(() => ${BEGIN});
+    }`);
+    if (!second.text.includes('demorou a abrir') || second.ms < 2_500)
+      throw new Error(`o segundo pedido, com a pasta presa: ${JSON.stringify(second)}`);
     // O pedido que espera é atendido assim que ela abre.
     const waited = await tab.run(`{
       const answer = ${BEGIN};
@@ -392,6 +402,39 @@ const CASES = {
     console.log(`  pronto em ${ready} ms com a pasta presa`);
     noErrors(tab);
     await tab.close();
+  },
+  // Uma aba perde o banco enquanto a pasta do backup dela ainda abre.
+  '"Usar nesta aba" com a pasta do backup ainda abrindo': async (browser, origin) => {
+    prefix = watchFolders(true);
+    const first = await bare(browser, origin);
+    prefix = watchFolders(false);
+    const second = await bare(browser, origin, 'InOtherTab');
+    // Um pedido ainda espera a pasta quando a outra aba toma o banco.
+    await first.run(`{ window.early = ${BEGIN}; null; }`);
+    await second.run('bank.takeOver()');
+    await second.until('a segunda não abriu o banco', `bank.status.includes('Ready')`);
+    const early = await first.run('window.early');
+    if (early.text !== '{"Err":"InUse"}') throw new Error(`o pedido da primeira: ${early.text}`);
+    await first.until('a primeira não avisou que perdeu o banco', `bank.status.includes('InOtherTab')`);
+    const begun = await second.run(BEGIN);
+    if (begun.text !== '{"Ok":null}') throw new Error(`a segunda não abriu a pasta: ${begun.text}`);
+    // A da primeira continua de onde parou, e não pode tomar a da segunda.
+    await first.run('bank.release()');
+    await sleep(1_000);
+    const part = await second.run(`bank.ask({ Backup: { append: { at: 0, part: 'AAAA' } } })`);
+    if (part.text !== '{"Ok":null}') throw new Error(`a segunda perdeu a pasta: ${part.text}`);
+    const decks = await second.run(`bank.ask({ Decks: { list: {} } })`);
+    if (!decks.text.includes(VICTIM)) throw new Error(`a lista de decks: ${decks.text}`);
+    noErrors(second);
+    await second.close();
+    // O banco volta para a primeira, com a pasta.
+    await first.until('a primeira não retomou o banco', `bank.status.includes('Ready')`);
+    const again = await first.run(BEGIN);
+    if (again.text !== '{"Ok":null}') throw new Error(`a primeira ficou sem a pasta: ${again.text}`);
+    noErrors(first);
+    await first.close();
+    const verdict = await integrity(browser, origin);
+    if (verdict !== 'ok') throw new Error(`banco danificado: ${verdict}`);
   },
   'quanto leva cada pasta': async (browser, origin) => {
     prefix = watchFolders(false);

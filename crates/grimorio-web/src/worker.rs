@@ -148,7 +148,7 @@ impl Worker {
             self.waiting.borrow_mut().push((id, text));
             self.open_backups();
             let worker = Rc::clone(self);
-            self.after(FOLDER_PATIENCE, move || worker.serve_waiting());
+            self.after(FOLDER_PATIENCE, move || worker.stop_waiting(id));
         } else {
             self.serve(id, &text);
         }
@@ -162,6 +162,18 @@ impl Worker {
         };
         // A página que não recebe a resposta está fechando.
         let _ = self.scope.post_message(&envelope::wrap(id, &answer));
+    }
+
+    /// O prazo deste pedido passou. Os outros ainda têm o deles.
+    fn stop_waiting(&self, id: u32) {
+        let late = self
+            .waiting
+            .borrow_mut()
+            .extract_if(.., |(it, _)| *it == id)
+            .next();
+        if let Some((id, text)) = late {
+            self.serve(id, &text);
+        }
     }
 
     /// Com a pasta do backup ou sem ela: quem responde o que falta é o banco.
