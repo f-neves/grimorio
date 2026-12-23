@@ -100,19 +100,17 @@ function memory(id) {
 const seconds = (since) => `${((Date.now() - since) / 1000).toFixed(1)} s`;
 
 await prove(out, {
-  'gera o arquivo inventado': () => {
+  'instala do zero': async () => {
     const db = new DatabaseSync(file);
     db.exec(readFileSync(SCHEMA, 'utf8'));
     db.exec(FILL);
     db.close();
     ({ size } = statSync(file));
-    if (size < 140_000_000) throw new Error(`saiu com ${size} bytes`);
-    return `${Math.round(size / 1e6)} MB`;
-  },
-  'instala do zero': async () => {
+    if (size < 140_000_000) throw new Error(`o arquivo inventado saiu com ${size} bytes`);
     const answer = device.install(apk);
     if (!/Success/.test(answer)) throw new Error(answer);
     await start();
+    return `arquivo inventado de ${Math.round(size / 1e6)} MB`;
   },
   'encerrado no meio do envio: o arquivo some ao abrir': async () => {
     await upload(20);
