@@ -60,6 +60,11 @@ impl DeckList {
         untrack(|| self.find(id)).map_or_default(|deck| deck.name)
     }
 
+    /// Falta gravar alguma coisa, ou saber se foi gravada?
+    pub(crate) fn is_writing(self) -> bool {
+        self.writes.is_writing()
+    }
+
     /// O que falta gravar deste deck.
     pub(crate) fn mark(self, id: &DeckId) -> Option<Mark> {
         self.writes.mark(&id.0)

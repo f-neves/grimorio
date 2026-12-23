@@ -58,13 +58,16 @@ async function check(browser, origin, [path, title], errors) {
   const state = `(() => {
     const h1 = document.querySelector('h1');
     const visible = h1?.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    // Só o deck aberto conta: "Carregando…" e o erro têm o mesmo título.
+    const isOpen = !location.pathname.startsWith('/deck/') || document.querySelector('.deck-layout');
     return [
       window.smokeSeen ? 'documento antigo' : 'documento novo',
       location.pathname,
       h1 ? h1.textContent + (visible ? '' : ' (escondido)') : 'sem h1',
+      isOpen ? 'aberta' : 'sem a tela do deck',
     ].join(' | ');
   })()`;
-  const expected = ['documento novo', path, title].join(' | ');
+  const expected = ['documento novo', path, title, 'aberta'].join(' | ');
   const read = async () => (await send('Runtime.evaluate', { expression: state })).result.value;
   const shows = async (step) => {
     const deadline = Date.now() + TIMEOUT;

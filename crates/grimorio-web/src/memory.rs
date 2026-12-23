@@ -35,6 +35,7 @@ use grimorio_core::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
         DeckWritten, NewDeckCard, NewLine, Printing, PrintingChange, add_lines, over_limit,
     },
+    search::CardSearch,
     storage::{Reply, StoreAccess, StoreError, StoreStatus, TakeOver},
 };
 use grimorio_ui::{Advice, Stores};
@@ -217,9 +218,13 @@ pub(crate) fn stores(advice: Advice) -> Stores {
         decks: Rc::new(RefCell::new(decks)),
         created: Cell::new(0),
     });
+    let cards = access.clone();
     Stores {
         decks,
-        cards: Rc::new(search::MemorySearch::new(access.clone())),
+        cards: Rc::new(move || {
+            let cards: Rc<dyn CardSearch> = Rc::new(search::MemorySearch::new(cards.clone()));
+            Box::pin(async move { Some(cards) })
+        }),
         access: Rc::new(Access(access)),
         advice,
     }
