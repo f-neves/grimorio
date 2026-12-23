@@ -15,7 +15,7 @@ mod shell {
 
     use grimorio_calls::answer;
     use grimorio_core::storage::StoreError;
-    use grimorio_store::{CardFolder, Store};
+    use grimorio_store::{BackupFolder, CardFolder, Store};
     use tauri::ipc::{Channel, Invoke, InvokeBody};
     use tauri::plugin::{self, PluginApi, TauriPlugin};
     use tauri::{AppHandle, Manager, Wry};
@@ -26,6 +26,8 @@ mod shell {
     const FILE: &str = "grimorio.db";
     /// A pasta do índice de nomes, que se baixa de novo se sumir.
     const CARDS: &str = "cartas";
+    /// Onde o backup do aplicativo antigo fica enquanto é importado.
+    const BACKUPS: &str = "backup-que-chega";
 
     /// Quanto a atividade que acaba espera a fila. É a thread da tela que para, e quem
     /// reabre nesse momento espera junto: passar de 5 s faria o Android acusar travamento.
@@ -91,6 +93,8 @@ mod shell {
         let folder = app.path().app_data_dir();
         let folder = folder.map_err(|error| StoreError::Failed(error.to_string()))?;
         let store = open_file(&folder.join(FILE))?;
-        Ok(store.with_cards(CardFolder::new(folder.join(CARDS))))
+        Ok(store
+            .with_cards(CardFolder::new(folder.join(CARDS)))
+            .with_backups(BackupFolder::new(folder.join(BACKUPS))))
     }
 }

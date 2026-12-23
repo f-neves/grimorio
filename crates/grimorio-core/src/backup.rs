@@ -20,7 +20,7 @@ use crate::text::{normalize_name, trim};
 /// A última versão que o aplicativo antigo gravou, no `user_version` do arquivo.
 pub const LAST_VERSION: u32 = 31;
 /// Tamanho máximo do arquivo, em bytes.
-pub const MOST_BYTES: u32 = 200 * 1024 * 1024;
+pub const MOST_BYTES: u32 = 500 * 1024 * 1024;
 /// Quantos itens uma [`Sample`] guarda.
 pub const MOST_LISTED: usize = 200;
 

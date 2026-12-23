@@ -43,6 +43,8 @@ battery! {
     decks_and_collection_enter_apart
     what_was_deleted_comes_back
     the_file_can_be_let_go
+    no_file_is_left_behind
+    a_store_without_a_backup_folder
     lost_editions_are_listed
     sums_do_not_overflow
     huge_files_are_refused
@@ -217,7 +219,7 @@ fn every_version_is_read(file: &File) {
         }
         });
         let before = Connection::open_in_memory().unwrap();
-        let mut clean = Store::new(before).unwrap();
+        let mut clean = file.with(before);
         let store = if version == LAST {
             &mut store
         } else {
@@ -614,13 +616,13 @@ fn another_backup_asks_first(file: &File) {
     // Um mês depois, com outra importação no meio, que limpa as vencidas.
     let conn = store.into_connection();
     conn.execute("UPDATE imports SET done_at = 1", []).unwrap();
-    let mut store = Store::new(conn).unwrap();
+    let mut store = file.with(conn);
     store
         .import_collection(&ImportId("outra".to_owned()), &[])
         .unwrap();
     let conn = store.into_connection();
     let before = dump(&conn);
-    let mut store = Store::new(conn).unwrap();
+    let mut store = file.with(conn);
 
     let same = question(&mut store, latest(&filled));
     let totals = BackupTotals {
@@ -655,7 +657,7 @@ fn another_backup_asks_first(file: &File) {
     let conn = store.into_connection();
     assert_eq!(dump(&conn), before);
 
-    let mut store = Store::new(conn).unwrap();
+    let mut store = file.with(conn);
     upload(&mut store, &bytes(latest(&more))).unwrap();
     confirm(&mut store, everything, &other.confirmation).unwrap();
     let mut owned = owned_lines(&store);
@@ -745,7 +747,7 @@ fn old_records_do_not_stop_the_question(file: &File) {
         let conn = store.into_connection();
         conn.execute("UPDATE imports SET lines = ?1, done_at = 1", [record])
             .unwrap();
-        store = Store::new(conn).unwrap();
+        store = file.with(conn);
         let asked = question(&mut store, latest(sql));
         assert_eq!((asked.last_at, asked.last), (Some(1), None));
         assert_eq!(asked.came_before, None);
@@ -878,6 +880,154 @@ fn the_file_can_be_let_go(file: &File) {
     assert_eq!(store.list_decks().unwrap().len(), 1);
 }
 
+/// O arquivo é dado do usuário: não fica esquecido no aparelho por nenhuma saída.
+fn no_file_is_left_behind(file: &File) {
+    let whole = bytes(latest(
+        "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);",
+    ));
+    let everything = BackupChoice::Everything;
+    let size = whole.len().try_into().unwrap();
+    let half = STANDARD.encode(&whole[..whole.len() / 2]);
+    // O que uma queda deixou some ao abrir.
+    file.leave_backup(&whole);
+    assert_eq!(file.backup_files(), 1);
+    let mut store = file.store();
+    assert_eq!(file.backup_files(), 0);
+
+    // Desistência no meio.
+    store.begin_backup(size).unwrap();
+    store.append_backup(&half).unwrap();
+    store.cancel_backup();
+    assert_eq!(file.backup_files(), 0);
+    // Pedaço errado, e pedaço a mais.
+    store.begin_backup(size).unwrap();
+    store.append_backup("%").unwrap_err();
+    assert_eq!(file.backup_files(), 0);
+    store.begin_backup(size).unwrap();
+    store.append_backup(&half).unwrap();
+    store.append_backup(&STANDARD.encode(&whole)).unwrap_err();
+    assert_eq!(file.backup_files(), 0);
+    // Cortado, de outro programa e estragado.
+    store.begin_backup(size).unwrap();
+    store.append_backup(&half).unwrap();
+    store.finish_backup(everything, None).unwrap_err();
+    assert_eq!(file.backup_files(), 0);
+    upload(&mut store, &[b'a'; 5000]).unwrap();
+    store.finish_backup(everything, None).unwrap_err();
+    assert_eq!(file.backup_files(), 0);
+    upload(&mut store, &whole[..whole.len() / 2]).unwrap();
+    store.finish_backup(everything, None).unwrap_err();
+    assert_eq!(file.backup_files(), 0);
+    // Outro começo no lugar do que chegava, e o banco fechado no meio.
+    store.begin_backup(size).unwrap();
+    store.append_backup(&half).unwrap();
+    upload(&mut store, &whole).unwrap();
+    drop(store);
+    assert_eq!(file.backup_files(), 0);
+    // Depois de entrar, e já na hora da pergunta.
+    let mut store = file.store();
+    upload(&mut store, &whole).unwrap();
+    let done = store.finish_backup(everything, None).unwrap();
+    assert!(matches!(done, BackupAnswer::Done(_)));
+    assert_eq!(file.backup_files(), 0);
+    upload(&mut store, &whole).unwrap();
+    let asked = store.finish_backup(everything, None).unwrap();
+    assert!(matches!(asked, BackupAnswer::Ask(_)));
+    assert_eq!(file.backup_files(), 0);
+}
+
+/// Sem a pasta, só não se importa backup.
+fn a_store_without_a_backup_folder(file: &File) {
+    let why = StoreError::Failed("pasta do backup: sem lugar".to_owned());
+    let mut store = file.store().without_backups(why.clone());
+    assert_eq!(store.begin_backup(1000), Err(why));
+    store.create_deck("Deck", None).unwrap();
+    assert_eq!(store.list_decks().unwrap().len(), 1);
+}
+
+/// O que é só do navegador: a queda no meio do envio e a pasta que não é a do backup.
+#[cfg(target_arch = "wasm32")]
+mod folder {
+    use grimorio_store::BackupFolder;
+    use js_sys::{Array, Function, Promise};
+    use sqlite_wasm_rs::WasmOsCallback;
+    use wasm_bindgen_futures::JsFuture;
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    use super::{BackupChoice, File, STANDARD, bytes, latest};
+    use base64::Engine as _;
+
+    /// Escreve um megabyte em cada arquivo solto da pasta, se pedido, e devolve os tamanhos.
+    const SLOTS: &str = "return (async () => {
+        const sizes = [];
+        const walk = async (dir) => {
+            for await (const entry of dir.values()) {
+                if (entry.kind === 'directory') { await walk(entry); continue; }
+                if (entry.name.includes('lock')) continue;
+                const file = await entry.createSyncAccessHandle();
+                if (fill) file.write(new Uint8Array(1 << 20).fill(7), { at: 4096 });
+                file.flush();
+                sizes.push(file.getSize());
+                file.close();
+            }
+        };
+        const root = await navigator.storage.getDirectory();
+        await walk(await root.getDirectoryHandle(folder));
+        return sizes;
+    })()";
+
+    async fn sizes(fill: bool) -> Vec<f64> {
+        let look = Function::new_with_args("folder, fill", SLOTS);
+        let sizes = look.call2(&look, &File::BACKUPS.into(), &fill.into());
+        let sizes = JsFuture::from(Promise::from(sizes.unwrap())).await;
+        let sizes = Array::from(&sizes.unwrap());
+        sizes.iter().filter_map(|size| size.as_f64()).collect()
+    }
+
+    /// O worker que cai deixa os pedaços num arquivo que ainda não tem nome.
+    #[wasm_bindgen_test]
+    async fn a_fall_in_the_middle() {
+        let file = File::new("queda").await;
+        let pool = file.backup_pool();
+        pool.pause().unwrap();
+        assert_eq!(sizes(true).await, [1_052_672.0]);
+        pool.resume().await.unwrap();
+        pool.pause().unwrap();
+        assert_eq!(sizes(false).await, [4096.0]);
+        pool.resume().await.unwrap();
+    }
+
+    /// O envio no meio não segura as outras pastas nem o banco.
+    #[wasm_bindgen_test]
+    async fn the_store_works_while_it_arrives() {
+        let file = File::new("envio").await;
+        let whole = bytes(latest(
+            "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);",
+        ));
+        let mut store = file.store().with_cards(file.folder());
+        store.begin_backup(whole.len().try_into().unwrap()).unwrap();
+        let (first, last) = whole.split_at(5000);
+        store.append_backup(&STANDARD.encode(first)).unwrap();
+        store.create_deck("Meu", None).unwrap();
+        store.append_backup(&STANDARD.encode(last)).unwrap();
+        store.finish_backup(BackupChoice::Everything, None).unwrap();
+        // Outra aba pede o banco no meio de um envio.
+        store.begin_backup(5000).unwrap();
+        store.append_backup(&STANDARD.encode(first)).unwrap();
+        drop(store);
+        file.reopen().await;
+        assert_eq!(file.store().list_decks().unwrap().len(), 1);
+    }
+
+    #[wasm_bindgen_test]
+    async fn another_folder_is_refused() {
+        for name in ["grimorio-teste", "grimorio-teste-cartas"] {
+            let refused = BackupFolder::install::<WasmOsCallback>(name).await;
+            assert!(refused.is_err(), "{name}");
+        }
+    }
+}
+
 fn lost_editions_are_listed(file: &File) {
     let mut store = file.store();
     let summary = import(
@@ -932,7 +1082,7 @@ fn sums_do_not_overflow(file: &File) {
     import(&mut store, latest(half));
     let conn = store.into_connection();
     let before = dump(&conn);
-    let mut store = Store::new(conn).unwrap();
+    let mut store = file.with(conn);
     let reason = "a soma das cópias de Opt passa de 4.294.967.295";
     assert_eq!(refusal(&mut store, &bytes(latest(half))), reason);
     let deck = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
@@ -1028,7 +1178,7 @@ fn broken_files_change_nothing(file: &File) {
     store.create_deck("Meu", None).unwrap();
     let conn = store.into_connection();
     let before = dump(&conn);
-    let mut store = Store::new(conn).unwrap();
+    let mut store = file.with(conn);
     let sql = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
                INSERT INTO deck_cards (deck_id, name) VALUES (1, 'Opt');";
     let whole = bytes(latest(sql));
@@ -1055,7 +1205,7 @@ fn broken_files_change_nothing(file: &File) {
     let huge = store.begin_backup(MOST_BYTES + 1);
     assert_eq!(
         huge,
-        Err(StoreError::Invalid("o arquivo passa de 200 MB".into()))
+        Err(StoreError::Invalid("o arquivo passa de 500 MB".into()))
     );
     assert!(store.append_backup("").is_err());
     store.begin_backup(3).unwrap();
@@ -1069,7 +1219,7 @@ fn broken_files_change_nothing(file: &File) {
 
     let conn = store.into_connection();
     assert_eq!(dump(&conn), before);
-    let mut store = Store::new(conn).unwrap();
+    let mut store = file.with(conn);
     assert_eq!(send(&mut store, &whole).unwrap().summary.decks.len(), 1);
 }
 
@@ -1102,7 +1252,8 @@ fn foreign_schemas_are_refused(file: &File) {
         ("TABLE", foreign, not_ours),
         ("VIEW", "CREATE VIEW x AS SELECT 1", not_ours),
         ("index", foreign, spoiled),
-        ("trigger", foreign, spoiled),
+        // Num arquivo em disco, este o SQLite aceita.
+        ("trigger", foreign, not_ours),
         ("table", "CREATE VIEW x AS SELECT 1", spoiled),
     ] {
         let conn = latest(deck);
@@ -1173,12 +1324,12 @@ fn flipped_bytes_change_nothing(file: &File) {
         }
         let conn = store.into_connection();
         let before = dump(&conn);
-        store = Store::new(conn).unwrap();
+        store = file.with(conn);
         if send(&mut store, &broken).is_err() {
             refused += 1;
             let conn = store.into_connection();
             assert_eq!(dump(&conn), before);
-            store = Store::new(conn).unwrap();
+            store = file.with(conn);
         }
     }
     // Boa parte cai em espaço vago ou num texto, e o arquivo entra.
@@ -1198,7 +1349,7 @@ fn a_failure_writes_nothing(file: &File) {
     let mut failures = 0;
     for at in 1.. {
         arm(&conn, at);
-        let mut store = Store::new(conn).unwrap();
+        let mut store = file.with(conn);
         let result = send(&mut store, &whole);
         conn = store.into_connection();
         if result.is_ok() {
@@ -1401,7 +1552,7 @@ fn random_backups_come_back_whole(file: &File) {
         }
         let conn = store.into_connection();
         assert_eq!(stored(&conn), expected, "rodada {turn}");
-        store = Store::new(conn).unwrap();
+        store = file.with(conn);
         expected.retain(|line, _| !is_deck(line));
         owned = expected;
         let entered = summary.decks.iter().map(|deck| deck.copies).sum::<u64>();

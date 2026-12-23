@@ -1,124 +1,103 @@
-//! Um arquivo de banco gravado em pedaços numa pasta em OPFS, sem ficar inteiro na memória.
+//! Um backup do tamanho dos de verdade, do disco ao banco: quanto demora e quanta memória
+//! ocupa. O arquivo é inventado, e feito na hora.
 #![cfg(target_arch = "wasm32")]
 #![expect(
     clippy::unwrap_used,
     reason = "num teste, o erro inesperado deve parar tudo"
 )]
 
+#[expect(dead_code, reason = "serve também aos outros testes do banco")]
+mod common;
+
 use core::arch::wasm32::memory_size;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use common::{File, now_ms, say};
+use grimorio_core::backup::{BackupAnswer, BackupChoice};
 use rsqlite_vfs::VfsFilesManager;
-use rsqlite_vfs::transfer::{DbImport, DbTransfer};
+use rsqlite_vfs::transfer::DbTransfer;
 use rusqlite::{Connection, OpenFlags};
 use sqlite_wasm_rs::WasmOsCallback;
-use sqlite_wasm_vfs::sahpool::{OpfsSAHPoolCfgBuilder, OpfsSAHPoolUtil, install};
-use wasm_bindgen_test::{console_log, wasm_bindgen_test, wasm_bindgen_test_configure};
+use sqlite_wasm_vfs::sahpool::{OpfsSAHPoolCfgBuilder, install};
+use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
 wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
-type Import = DbImport<<OpfsSAHPoolUtil as DbTransfer>::Target<'static>>;
-
-/// O que o banco guardaria entre um pedido da página e outro.
-struct Holder {
-    pool: &'static OpfsSAHPoolUtil,
-    arriving: Option<Import>,
-}
-
-async fn pool(name: &str) -> OpfsSAHPoolUtil {
-    let config = OpfsSAHPoolCfgBuilder::new()
-        .vfs_name(name)
-        .directory(name)
-        .initial_capacity(2)
-        .clear_on_init(true)
-        .build();
-    install::<WasmOsCallback>(&config, false).await.unwrap()
-}
+const SOURCE: &str = "grimorio-teste-origem";
+/// O catálogo ocupa quase tudo, como no aplicativo antigo com dois decks.
+const FILL: &str = "
+    PRAGMA user_version = 31;
+    INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1), (2, 'Dois', 1);
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
+    INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at)
+    SELECT 1 + i % 2, 'Carta ' || i, printf('%08d-0000-4000-8000-000000000000', i), 1, 5 FROM n;
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+    INSERT INTO collection (name, match_key, scryfall_id, quantity, added_at)
+    SELECT 'Carta ' || i, i, printf('%08d-0000-4000-8000-000000000000', i), 2, 5 FROM n;
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000)
+    INSERT INTO card_index (oracle_id, english_name, scryfall_id, oracle_text, updated_at)
+    SELECT printf('%08d-0000-4000-9000-000000000000', i), 'Carta ' || i,
+           printf('%08d-0000-4000-8000-000000000000', i), printf('%.1400c', 'a'), 1 FROM n;";
 
 fn megabytes() -> usize {
     memory_size(0) / 16
 }
 
 #[wasm_bindgen_test]
-async fn a_big_file_in_pieces() {
-    let source = pool("prova-origem").await;
-    let flags = OpenFlags::default();
-    let conn = Connection::open_with_flags_and_vfs("a.db", flags, "prova-origem").unwrap();
-    conn.execute_batch(
-        "PRAGMA journal_mode = DELETE; PRAGMA cache_size = -2000; CREATE TABLE t (b BLOB);",
-    )
-    .unwrap();
-    for _ in 0..150 {
-        conn.execute("INSERT INTO t VALUES (randomblob(1000000))", [])
+async fn a_backup_of_the_real_size() {
+    let config = OpfsSAHPoolCfgBuilder::new()
+        .vfs_name(SOURCE)
+        .directory(SOURCE)
+        .clear_on_init(true)
+        .build();
+    let source = install::<WasmOsCallback>(&config, false).await.unwrap();
+    let conn = Connection::open_with_flags_and_vfs("a.db", OpenFlags::default(), SOURCE).unwrap();
+    for step in include_str!("backup-antigo/esquema.sql")
+        .split("-- versão ")
+        .skip(1)
+    {
+        conn.execute_batch(step.split_once('\n').unwrap().1)
             .unwrap();
     }
+    conn.execute_batch(FILL).unwrap();
     conn.close().unwrap();
-    let mut file = source.begin_export("a.db").unwrap();
-    let size = file.size();
-    let before = megabytes();
 
-    let target = pool("prova-destino").await;
-    let mut holder = Holder {
-        pool: Box::leak(Box::new(target.clone())),
-        arriving: None,
-    };
+    let file = File::new("grande").await;
+    let mut store = file.store();
+    let mut whole = source.begin_export("a.db").unwrap();
+    let size = u32::try_from(whole.size()).unwrap();
+    assert!(size > 140_000_000, "{size}");
     let mut part = vec![0; 1024 * 1024];
-    // Largado no meio, o lugar volta vazio e a pasta se solta.
-    holder.arriving = Some(holder.pool.begin_import("b.db", size).unwrap());
-    let read = file.read(&mut part).unwrap();
-    holder
-        .arriving
-        .as_mut()
-        .unwrap()
-        .write(&part[..read])
-        .unwrap();
-    assert!(target.pause().is_err());
-    holder.arriving = None;
-    target.pause().unwrap();
-    target.resume().await.unwrap();
-    assert_eq!(target.names().unwrap(), Vec::<String>::new());
-    drop(file);
-
-    let clock = js_sys::Date::now();
-    let mut file = source.begin_export("a.db").unwrap();
-    holder.arriving = Some(holder.pool.begin_import("b.db", size).unwrap());
+    let before = megabytes();
+    let start = now_ms();
+    store.begin_backup(size).unwrap();
     loop {
-        let read = file.read(&mut part).unwrap();
+        let read = whole.read(&mut part).unwrap();
         if read == 0 {
             break;
         }
-        holder
-            .arriving
-            .as_mut()
-            .unwrap()
-            .write(&part[..read])
+        store
+            .append_backup(&STANDARD.encode(&part[..read]))
             .unwrap();
     }
-    holder.arriving.take().unwrap().finish().unwrap();
-    let written = js_sys::Date::now();
-    let conn = Connection::open_with_flags_and_vfs(
-        "b.db",
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        "prova-destino",
-    )
-    .unwrap();
-    let check: String = conn
-        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(check, "ok");
-    let rows: u32 = conn
-        .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(rows, 150);
-    conn.close().unwrap();
-    target.remove("b.db").unwrap();
+    let arrived = now_ms();
+    let answer = store.finish_backup(BackupChoice::Everything, None).unwrap();
+    let BackupAnswer::Done(done) = answer else {
+        unreachable!("o banco está vazio");
+    };
     let after = megabytes();
-    console_log!(
-        "PROVA {} MB: gravar {:.0} ms, conferir {:.0} ms, memória {before} -> {after} MB",
+    say(&format!(
+        "backup de {} MB: enviar {:.0} ms, ler e gravar {:.0} ms, memória de {before} a {after} MB",
         size / 1_000_000,
-        written - clock,
-        js_sys::Date::now() - written
-    );
-    assert!(after < before + 30, "{before} -> {after}");
-    drop(file);
+        arrived - start,
+        now_ms() - arrived
+    ));
+    assert_eq!(done.summary.decks.len(), 2);
+    assert_eq!(done.summary.collection_lines, 5000);
+    assert_eq!(done.summary.notices.without_card, 0);
+    // Uma cópia do arquivo não caberia nisto.
+    assert!(after < before + 60, "{before} -> {after}");
+    drop(whole);
     source.clear().unwrap();
 }
