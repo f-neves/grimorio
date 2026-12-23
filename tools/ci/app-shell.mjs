@@ -5,10 +5,11 @@
 //
 // Sem a última palavra, faz todas as partes. A abertura presa é simulada na página: o primeiro
 // pedido não chega à casca e falha quando o roteiro manda. O segundo é de verdade, e espera.
+import { createServer } from 'node:net';
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 
-const { ask, click, consoleErrors, dialogs, fill, path, press, prove, run, send, shot, start, stop, until } = device;
+const { adb, ask, click, consoleErrors, dialogs, fill, path, press, prove, run, send, shot, start, stop, until } = device;
 const [apk, out, part] = process.argv.slice(2);
 if (!out || ![undefined, 'abertura', 'rede', 'saida', 'cabecalhos'].includes(part)) {
   console.log('::error::uso: app-shell.mjs <novo.apk> <pasta> [abertura|rede|saida|cabecalhos]');
@@ -141,7 +142,10 @@ const headers = {
   },
 };
 
-const OUTSIDE = 'https://example.com/';
+// O endereço de fora é esta máquina: ela conta as conexões, e basta uma para ter saído. Não há
+// certificado, então a página de fora nunca abre.
+const OUTSIDE_PORT = 9443;
+const OUTSIDE = `https://localhost:${OUTSIDE_PORT}/`;
 const WAYS = {
   'troca de endereço': `location.assign('${OUTSIDE}')`,
   'toque num link': `Object.assign(document.createElement('a'), { href: '${OUTSIDE}' }).click()`,
@@ -159,18 +163,30 @@ const leaving = {
     await run('(window.mark = true)');
     const left = [];
     const barred = [];
+    let calls = 0;
+    const outside = createServer((socket) => {
+      calls += 1;
+      socket.on('error', () => {}).destroy();
+    });
+    await new Promise((ok, no) => outside.on('error', no).listen(OUTSIDE_PORT, '127.0.0.1', ok));
+    adb('reverse', `tcp:${OUTSIDE_PORT}`, `tcp:${OUTSIDE_PORT}`);
     for (const [way, expression] of Object.entries(WAYS)) {
+      calls = 0;
       const found = await barredBy(async () => {
         await run(`(${expression}, true)`).catch(() => {});
         await sleep(2_000);
       }).catch(() => []);
       barred.push(...found.map((one) => `${way}: ${one}`));
-      if (await run(`window.mark === true && location.origin === 'http://tauri.localhost'`).catch(() => false)) continue;
+      const stayed = await run(`window.mark === true && location.origin === 'http://tauri.localhost'`).catch(() => false);
+      console.log(`  ${way}: ${stayed ? 'a página ficou' : 'a página saiu'}, ${calls} conexões de fora, violação: ${found.join('; ') || 'nenhuma'}`);
+      if (stayed && !calls) continue;
       left.push(way);
       await stop();
       await start();
       await run('(window.mark = true)');
     }
+    outside.close();
+    adb('reverse', '--remove', `tcp:${OUTSIDE_PORT}`);
     if (left.length) throw new Error(`saiu por: ${left.join(', ')}`);
     if (!(await showsDeck())) throw new Error(`a tela mudou: ${await text()}`);
     // A casca não vê o POST: esse, só a política barra. O resto, até o formulário por GET, para
