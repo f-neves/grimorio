@@ -1,11 +1,16 @@
 # Índice de nomes: monta o arquivo com os dados de hoje do Scryfall, confere e mede.
-# Não publica nada: o resultado fica como artefato da rodada.
+# Não publica nada: o resultado fica como artefato da rodada, e quem publica o site leva
+# o da última rodada boa do main.
 #
-# Roda só à mão, porque baixa mais de 200 MB. Sem segredo e sem escrita no repositório.
+# Roda uma vez por semana, porque baixa mais de 200 MB, ou à mão. Sem segredo e sem
+# escrita no repositório.
 name: Índice de nomes
 
 on:
   workflow_dispatch:
+  schedule:
+    # Segunda-feira, 6h17 em Brasília. Fora da hora cheia, quando o GitHub atrasa mais.
+    - cron: '17 9 * * 1'
 
 permissions:
   contents: read
@@ -89,4 +94,5 @@ jobs:
           name: indice-de-nomes
           path: saida/
           if-no-files-found: error
-          retention-days: 7
+          # Quatro semanas seguidas de falha ainda deixam um índice para publicar.
+          retention-days: 35
