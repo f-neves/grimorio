@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       script:
-        description: 'Roteiro. "Tudo" são os quatro primeiros. Ainda não passam no main: rede e saida (esperam o PR 53), cabecalhos (PR 55) e busca (PR 51)'
+        description: 'Roteiro. "Tudo" são os quatro primeiros. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante'
         type: choice
         default: fumaça
         options: [fumaça, troca de versão, tela do deck, abertura presa, tudo, rede, saida, cabecalhos, busca, WebView antigo]
@@ -109,20 +109,6 @@ jobs:
         id: webview
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && inputs.script == 'WebView antigo' }}
         run: node tools/ci/app-webview.mjs novo.apk saida/webview
-      # Sai quando os PRs 51, 53 e 55 estiverem no main.
-      - name: O que o roteiro pede da montagem
-        if: ${{ failure() && (steps.shell.outcome == 'failure' || steps.search.outcome == 'failure') }}
-        run: |
-          case $SCRIPT in
-            rede | saida) pr=53 ;;
-            cabecalhos) pr=55 ;;
-            busca) pr=51 ;;
-            *) exit 0 ;;
-          esac
-          echo "::warning::O roteiro \"$SCRIPT\" só passa em montagem com o PR $pr. Se a montagem $BUILD não o tem, a falha é essa, e não um defeito"
-        env:
-          SCRIPT: ${{ inputs.script }}
-          BUILD: ${{ inputs.apk }}
       - name: Algum roteiro rodou
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && !contains(fromJSON('["success", "failure"]'), steps.smoke.outcome) && !contains(fromJSON('["success", "failure"]'), steps.upgrade.outcome) && !contains(fromJSON('["success", "failure"]'), steps.deck.outcome) && !contains(fromJSON('["success", "failure"]'), steps.shell.outcome) && !contains(fromJSON('["success", "failure"]'), steps.search.outcome) && !contains(fromJSON('["success", "failure"]'), steps.webview.outcome) }}
         run: |
