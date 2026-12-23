@@ -312,7 +312,7 @@ fn plan(conn: &Connection, incoming: &Incoming, choice: ImportChoice) -> Outcome
     }
 
     let mut import = read(&rows, &mut empty);
-    find_places(conn, &incoming.account, &rows, &mut import)?;
+    find_places(conn, incoming, &rows, &mut import)?;
     let first = match (
         !decks_came && import.has(ImportChoice::Decks),
         !collection_came && import.has(ImportChoice::Collection),
@@ -385,20 +385,20 @@ struct Known {
     id: LocationId,
     /// O nome de agora, aqui.
     name: String,
-    /// O que tinha na conta quando veio.
+    /// O que tinha na conta quando veio, normalizado.
     old_name: String,
 }
 
 /// Diz a cada local da conta qual é o daqui. O que já veio vai para o mesmo, com o nome que tem
-/// agora aqui. Os outros se acham pelo nome, mas nunca num que é de outro local da conta: esses
-/// entram como "Nome (2)".
+/// agora aqui. O novo com o nome que outro tem hoje na conta fica junto dele. Os demais se acham
+/// pelo nome, mas nunca num que é de outro local da conta: esses entram como "Nome (2)".
 fn find_places(
     conn: &Connection,
-    account: &str,
+    incoming: &Incoming,
     rows: &RawImport,
     import: &mut Import,
 ) -> Outcome<()> {
-    let known = known_places(conn, account)?;
+    let known = known_places(conn, &incoming.account)?;
     if known.is_empty() {
         return Ok(());
     }
@@ -407,13 +407,20 @@ fn find_places(
     *joined = joined.saturating_sub(split);
 
     let places = &mut import.content.locations;
+    let names: Vec<_> = places.iter().map(|at| normalize_name(&at.name)).collect();
+    let mut order: Vec<_> = (0..places.len()).collect();
+    order.sort_by_key(|at| places[*at].from.iter().min().copied());
     let mut taken = BTreeSet::new();
-    // De dois que aqui são um só, fica com ele o que não mudou de nome na conta.
+    // De dois que aqui são um só, fica com ele o que não mudou de nome na conta. Se os dois
+    // mudaram, o de id menor.
     for is_same_name in [true, false] {
-        for place in places.iter_mut().filter(|place| place.into.is_none()) {
-            let name = normalize_name(&place.name);
+        for at in &order {
+            let (place, name) = (&mut places[*at], &names[*at]);
+            if place.into.is_some() {
+                continue;
+            }
             let own = known.iter().find(|known| {
-                let is_same = normalize_name(&known.old_name) == name;
+                let is_same = known.old_name == *name;
                 // Sem a tabela de locais, a carta só diz o nome dele.
                 let is_it = place.from.contains(&known.from) || (place.from.is_empty() && is_same);
                 is_it && (is_same || !is_same_name) && !taken.contains(&known.id)
@@ -425,22 +432,56 @@ fn find_places(
             }
         }
     }
-    for at in 0..places.len() {
-        if places[at].into.is_some() {
-            continue;
+    *joined += join_places(&known, incoming, places, &names);
+    keep_apart(conn, &known, places)
+}
+
+/// Os locais que vêm sem a coleção vêm sem os que já estão aqui: o novo com o mesmo nome de um
+/// deles na conta se junta a ele agora. Devolve quantos juntou.
+fn join_places(
+    known: &[Known],
+    incoming: &Incoming,
+    places: &mut [ImportLocation],
+    names: &[String],
+) -> u32 {
+    let known: BTreeMap<_, _> = known.iter().map(|known| (known.from, known)).collect();
+    let mut homes = BTreeMap::new();
+    for row in &incoming.rows.locations {
+        let home = row.id.and_then(|id| known.get(&id));
+        if let (Some(home), Some(name)) = (home, &row.name) {
+            let first = homes.entry(normalize_name(name)).or_insert(home);
+            if home.from < first.from {
+                *first = home;
+            }
         }
-        let here = collection::named_location(conn, &places[at].name)?;
-        if !here.is_some_and(|id| known.iter().any(|known| known.id == id)) {
+    }
+    let mut joined = 0;
+    for (place, name) in places.iter_mut().zip(names) {
+        let is_new = !place.from.iter().any(|from| known.contains_key(from));
+        if let (true, None, Some(home)) = (is_new, &place.into, homes.get(name)) {
+            place.into = Some(home.id.clone());
+            place.name.clone_from(&home.name);
+            joined += 1;
+        }
+    }
+    joined
+}
+
+/// Dá outro nome ao local que entraria num que é de outro da conta.
+fn keep_apart(conn: &Connection, known: &[Known], places: &mut [ImportLocation]) -> Outcome<()> {
+    let known: BTreeSet<_> = known.iter().map(|known| &known.id).collect();
+    let mut names: BTreeSet<_> = places.iter().map(|at| normalize_name(&at.name)).collect();
+    for place in places.iter_mut().filter(|place| place.into.is_none()) {
+        let here = collection::named_location(conn, &place.name)?;
+        if !here.is_some_and(|id| known.contains(&id)) {
             continue;
         }
         for number in 2.. {
-            let name = format!("{} ({number})", places[at].name);
+            let name = format!("{} ({number})", place.name);
             let key = normalize_name(&name);
-            let is_free = places
-                .iter()
-                .all(|place| normalize_name(&place.name) != key);
-            if is_free && collection::named_location(conn, &name)?.is_none() {
-                places[at].name = name;
+            if !names.contains(&key) && collection::named_location(conn, &name)?.is_none() {
+                names.insert(key);
+                place.name = name;
                 break;
             }
         }
@@ -461,7 +502,7 @@ fn known_places(conn: &Connection, account: &str) -> Outcome<Vec<Known>> {
                 from: row.get(0)?,
                 id: LocationId(row.get(1)?),
                 name: row.get(2)?,
-                old_name: row.get(3)?,
+                old_name: normalize_name(&row.get::<_, String>(3)?),
             })
         };
         select.query_map([account], row)?.collect()

@@ -44,6 +44,7 @@ battery! {
     locations_alone_are_not_the_collection
     a_place_keeps_the_name_it_has_here
     places_are_followed_by_their_id
+    a_new_place_joins_its_namesake
     decks_without_cards_wait_for_them
     each_deck_waits_for_its_own_cards
     what_is_kept_has_the_names_of_the_account
@@ -837,7 +838,7 @@ type Case = (
     &'static [(&'static str, u64)],
     u32,
 );
-const PLACES: [Case; 9] = [
+const PLACES: [Case; 10] = [
     // Um tomou aqui o nome do que foi apagado.
     (
         ["A", "B", "C"],
@@ -874,6 +875,14 @@ const PLACES: [Case; 9] = [
         [Some("X"), None, None],
         ["B", "X", "C"],
         &[("C", 4), ("X", 1), ("X (2)", 2)],
+        2,
+    ),
+    // Os dois mudaram: fica o de id menor, e não o primeiro pelo nome.
+    (
+        ["A", "a", "C"],
+        AS_THEY_CAME,
+        ["Z", "B", "C"],
+        &[("A", 1), ("B", 2), ("C", 4)],
         2,
     ),
     // Trocam de nome entre si, na conta e aqui.
@@ -957,6 +966,38 @@ fn places_are_followed_by_their_id(file: &File) {
             (again.changes.others.changed, again.confirmation),
             (0, None)
         );
+    }
+}
+
+/// Um local novo com o nome que outro tem na conta fica junto dele, venha com a coleção ou antes.
+fn a_new_place_joins_its_namesake(file: &File) {
+    let rows = |names: &[(i64, &str)]| RawImport {
+        locations: names.iter().map(|(id, name)| place(*id, name)).collect(),
+        ..RawImport::default()
+    };
+    let full = |names: &[(i64, &str)]| RawImport {
+        collection: vec![
+            owned(20, Some(5), line("Lightning Bolt", BOLT, 1)),
+            owned(21, Some(8), line("Lightning Bolt", BOLT, 2)),
+        ],
+        ..rows(names)
+    };
+    for comes_before in [true, false] {
+        let mut store = file.with(Connection::open_in_memory().unwrap());
+        enters(&mut store, &rows(&[(5, "A")]), ALL);
+        let id = store.shelves().unwrap().locations[0].id.clone();
+        store.rename_location(&id, "Pasta").unwrap();
+        // O 5 mudou de nome na conta, e o 8 nasceu com o mesmo nome novo.
+        let now = [(5, "B"), (8, "b")];
+        if comes_before {
+            let question = asks(&mut store, &rows(&now), ALL);
+            let done = confirm(&mut store, &question, ALL);
+            assert_eq!(done.summary.notices.joined_places, 1);
+            assert_eq!(places(&store), [("Pasta".to_owned(), 0)]);
+        }
+        let question = asks(&mut store, &full(&now), ALL);
+        confirm(&mut store, &question, ALL);
+        assert_eq!(places(&store), [("Pasta".to_owned(), 3)], "{comes_before}");
     }
 }
 
