@@ -15,12 +15,14 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 
 const typeOf = (file) => TYPES[file.slice(file.lastIndexOf('.'))];
 const page = { file: 'index.html', status: 200, cache: NO_CACHE };
+// Sem resumo no nome, então recarregar tem de buscá-los de novo (CONTRACTS.md).
+const WORKER = ['store-worker-loader.js', 'store-worker.js', 'store-worker_bg.wasm'];
 const cases = { '/': page, '/colecao': page, '/deck/qualquer': page, '/nao/existe': page };
 for (const file of readdirSync(dist)) {
   if (file === 'index.html' || !typeOf(file)) continue;
-  const cache = file.startsWith('store-worker') ? NO_CACHE : FOREVER;
-  cases[`/${file}`] = { file, status: 200, cache };
+  cases[`/${file}`] = { file, status: 200, cache: FOREVER };
 }
+for (const file of WORKER) cases[`/${file}`] = { file, status: 200, cache: NO_CACHE };
 cases['/ausente.wasm'] = { status: 404, cache: 'no-store' };
 cases['/store-worker-ausente.js'] = { status: 404, cache: 'no-store' };
 
