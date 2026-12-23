@@ -280,17 +280,23 @@ jobs:
       - name: Cabeçalhos de segurança
         if: steps.head.outputs.current == 'true'
         run: node tools/preview/security.mjs tools/preview/site
+      - name: Nome público da conta
+        if: steps.head.outputs.current == 'true'
+        run: node tools/preview/account.mjs "$PREVIEW_URL"
+        env:
+          PREVIEW_URL: ${{ vars.PREVIEW_URL }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       # Vale o que está no repositório: o que alguém mudou pelo painel é coberto, e uma volta
       # feita à mão não trava a publicação seguinte.
       - name: Publicação
         id: deploy
         if: steps.head.outputs.current == 'true'
         timeout-minutes: 5
-        run: npx --no-install wrangler deploy --message "$GITHUB_SHA"
-        working-directory: tools/preview
+        run: node tools/preview/wrangler.mjs deploy --message "$GITHUB_SHA"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler.jsonl
       - name: Conferência no endereço publicado
         id: check
@@ -306,11 +312,10 @@ jobs:
         id: rollback
         if: ${{ !cancelled() && steps.check.outputs.verdict == 'wrong' }}
         timeout-minutes: 3
-        run: npx --no-install wrangler rollback --yes --message "A conferência de $GITHUB_SHA falhou"
-        working-directory: tools/preview
+        run: node tools/preview/wrangler.mjs rollback --yes --message "A conferência de $GITHUB_SHA falhou"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       # Também com o job cancelado ou estourado.
       - name: Aviso do que ficou no ar
         if: ${{ always() && steps.head.outputs.current == 'true' && steps.deploy.outcome != 'skipped' && steps.check.outcome != 'success' }}
