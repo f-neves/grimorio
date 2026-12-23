@@ -11,7 +11,7 @@ use grimorio_core::import::{
     RawCard, RawDeck, RawImport, RawRow, Sample, uuid,
 };
 use grimorio_core::storage::StoreError;
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Map, Value};
 
 use crate::backup::{MOST_NOTES, MOST_TEXT};
@@ -377,20 +377,19 @@ fn read(rows: &RawImport, empty: &mut BTreeMap<i64, DeckId>) -> Import {
 /// O local que já veio desta conta entra com o nome que tem agora aqui: é por ele que se acha
 /// o que as cartas ocupam. O apagado aqui volta com o da conta.
 fn name_places(conn: &Connection, account: &str, import: &mut Import) -> Outcome<()> {
-    let names: BTreeMap<i64, String> = conn
+    let mut select = conn
         .prepare(
-            "SELECT CAST(remote_id AS INTEGER), locations.name
-             FROM account_rows JOIN locations ON locations.id = local_id
-             WHERE account = ?1 AND kind = 'locations' AND deleted_at IS NULL",
+            "SELECT locations.name FROM account_rows JOIN locations ON locations.id = local_id
+             WHERE account = ?1 AND kind = 'locations' AND remote_id = ?2 AND deleted_at IS NULL",
         )
-        .and_then(|mut select| {
-            let row = |row: &Row<'_>| Ok((row.get(0)?, row.get(1)?));
-            select.query_map([account], row)?.collect()
-        })
         .map_err(failed)?;
     for place in &mut import.content.locations {
-        if let Some(name) = place.from.iter().find_map(|id| names.get(id)) {
-            place.name.clone_from(name);
+        for id in &place.from {
+            let name = select.query_row([account, &id.to_string()], |row| row.get(0));
+            if let Some(name) = name.optional().map_err(failed)? {
+                place.name = name;
+                break;
+            }
         }
     }
     Ok(())
