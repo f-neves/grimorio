@@ -152,7 +152,7 @@ impl Index {
                     printing.layout,
                     printing.has_back,
                 ])?;
-                for (text, is_face) in names(printing) {
+                for (text, is_face) in names(printing, at == 0) {
                     name.execute(params![text, is_face, printing_id])?;
                 }
             }
@@ -172,9 +172,13 @@ fn rank(card: &BulkCard) -> (bool, &str, Reverse<(&str, &str, &str)>) {
     )
 }
 
-/// Os mesmos nomes que o banco do usuário guarda de uma impressão.
-fn names(printing: &Printing) -> Vec<(String, bool)> {
-    let key = CardKey::new(&printing.name, None, None, Some(printing));
+/// Os nomes por que a impressão é achada, com a regra do banco do usuário. O inglês fica só
+/// na primeira da carta: as outras já são achadas pelo nome que mostram.
+fn names(printing: &Printing, is_first: bool) -> Vec<(String, bool)> {
+    let key = match &printing.printed_name {
+        Some(printed) if !is_first => CardKey::new(printed, None, None, None),
+        _ => CardKey::new(&printing.name, None, None, Some(printing)),
+    };
     let whole = key.names().iter().map(|name| (name.clone(), false));
     let faces = key.faces().iter().map(|face| (face.clone(), true));
     whole.chain(faces).collect()

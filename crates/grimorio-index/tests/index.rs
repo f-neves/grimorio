@@ -113,6 +113,50 @@ fn every_name_leads_to_the_printing_that_shows_it() {
     assert_eq!(version, FORMAT);
 }
 
+/// Cartas de verdade, só com os campos lidos.
+#[test]
+fn real_cards_are_read() {
+    let folder = Folder::new("reais");
+    let lines: Vec<String> = include_str!("amostra.jsonl")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let conn = Connection::open(build(&folder, "a.db", &lines)).unwrap();
+    let find = |name: &str| -> Vec<String> {
+        let mut select = conn
+            .prepare(
+                "SELECT p.set_code || ' ' || p.collector_number || ' ' || c.name FROM names n
+                 JOIN printings p ON p.id = n.printing JOIN cards c ON c.id = p.card
+                 WHERE n.name = ?1",
+            )
+            .unwrap();
+        let rows = select.query_map([name], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    for (name, expected) in [
+        ("opt", "sld 2068 Opt"),
+        ("optar", "woc 101 Opt"),
+        ("fogo // gelo", "apc 128 Fire // Ice"),
+        ("gelo", "apc 128 Fire // Ice"),
+        // A reversível só diz de que carta é nas faces.
+        ("the transporter", "sld 2747 Conjurer's Closet"),
+        ("conjurer's closet", "sld 2747 Conjurer's Closet"),
+        ("the recycler", "sld 919 Loxodon Warhammer"),
+    ] {
+        assert_eq!(find(name), [expected], "{name}");
+    }
+    // Outro idioma, ficha, carta só digital, arte e emblema.
+    for name in [
+        "optionen",
+        "goblin",
+        "potential horizon",
+        "porthos token",
+        "giant",
+    ] {
+        assert!(find(name).is_empty(), "{name}");
+    }
+}
+
 #[test]
 fn the_same_cards_give_the_same_file() {
     let folder = Folder::new("iguais");
