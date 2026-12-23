@@ -308,6 +308,6 @@ O que a casca garante às telas:
 | `Referer` | `http://tauri.localhost/` | o mesmo |
 | `Origin` | `http://tauri.localhost` | não sai |
 
-O `X-Requested-With` é posto pelo WebView, e a chamada do androidx.webkit que o desligava deixou de ter efeito.
+A tabela lista o que pode dizer algo do aparelho ou do aplicativo; `Accept`, `Accept-Encoding` e os `Sec-Fetch-*` saem como em qualquer página. O `X-Requested-With` é posto pelo WebView. Segundo a documentação do androidx.webkit, a chamada que o desligava não tem mais efeito desde a versão 1.15; não foi experimentada aqui.
 
 Os contratos de busca e de sincronização entram com as suas tarefas.
