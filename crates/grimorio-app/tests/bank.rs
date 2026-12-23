@@ -4,9 +4,9 @@
 #![allow(clippy::unwrap_used, reason = "teste")]
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, stdin};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::channel;
@@ -243,6 +243,10 @@ const CHILD: &str = "GRIMORIO_TEST_FILE";
 const STOP_AT: &str = "GRIMORIO_TEST_STOP_AT";
 /// Quanto ele grava a mais antes de parar, em bytes.
 const FILLER: &str = "GRIMORIO_TEST_FILLER";
+/// Até quanto ele conta enquanto está parado. Com zero, segue e confirma.
+const WAIT: &str = "GRIMORIO_TEST_WAIT";
+/// O que ele escreve na saída depois de confirmar.
+const CONFIRMED: &str = "gravou";
 const LINES: u32 = 2_000;
 
 /// Troca a quantidade de todas as cartas do deck, numa gravação só.
@@ -265,11 +269,12 @@ fn replace_all(bank: &Bank, quantity: u32) {
     .unwrap();
 }
 
-/// O processo que morre: para no meio da gravação, até ser encerrado. Sozinho não faz nada.
+/// O processo que morre: para no meio da gravação, ou depois de confirmar, até ser
+/// encerrado. Sozinho não faz nada.
 #[test]
 fn writer() {
     let Ok(file) = env::var(CHILD) else { return };
-    let (line, filler) = (env::var(STOP_AT).unwrap(), env::var(FILLER).unwrap());
+    let [line, filler, wait] = [STOP_AT, FILLER, WAIT].map(|name| env::var(name).unwrap());
     let bank = Bank::start(
         move || {
             let conn = Connection::open(&file).unwrap();
@@ -277,7 +282,7 @@ fn writer() {
             // não ficar para sempre se ninguém o encerrar.
             conn.execute_batch(&format!(
                 "CREATE TEMP VIEW long_wait AS
-                   WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 100000000)
+                   WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT {wait})
                    SELECT i FROM n;
                  CREATE TEMP TRIGGER stop AFTER UPDATE ON deck_cards
                  WHEN NEW.name = 'Carta {line}' BEGIN
@@ -291,12 +296,24 @@ fn writer() {
         answer,
     );
     replace_all(&bank, 2);
+    println!("{CONFIRMED}");
+    // Só espera se quem o abriu segura a entrada.
+    let _ = stdin().read_line(&mut String::new());
 }
 
-/// O Android encerra o processo sem avisar, em qualquer ponto de uma gravação.
-#[test]
-fn a_process_killed_in_the_middle_of_a_write_leaves_the_file_whole() {
-    let folder = Folder::new("encerrado");
+/// As cartas do deck: quantas são, e a menor e a maior quantidade. Mais os enchimentos.
+fn read_all(conn: &Connection) -> (u32, u32, u32, u32) {
+    conn.query_row(
+        "SELECT COUNT(*), MIN(quantity), MAX(quantity), (SELECT COUNT(*) FROM filler)
+         FROM deck_cards",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )
+    .unwrap()
+}
+
+/// Um banco com o deck gravado, na quantidade 1.
+fn with_a_deck(folder: &Folder) -> PathBuf {
     let file = folder.file();
     drop(open_file(&file).unwrap());
     let conn = Connection::open(&file).unwrap();
@@ -309,7 +326,14 @@ fn a_process_killed_in_the_middle_of_a_write_leaves_the_file_whole() {
     let bank = bank(file.clone());
     replace_all(&bank, 1);
     drop(bank);
+    file
+}
 
+/// O Android encerra o processo sem avisar, em qualquer ponto de uma gravação.
+#[test]
+fn a_process_killed_in_the_middle_of_a_write_leaves_the_file_whole() {
+    let folder = Folder::new("encerrado");
+    let file = with_a_deck(&folder);
     let journal = file.with_extension("db-journal");
     let stops = [
         (Stage::Prepared, LINES - 1),
@@ -325,21 +349,73 @@ fn a_process_killed_in_the_middle_of_a_write_leaves_the_file_whole() {
         // Abre como o aplicativo, o que desfaz a gravação interrompida.
         let conn = open_file(&file).unwrap().into_connection();
         assert!(is_whole(&conn));
-        let found: (u32, u32, u32, u32) = conn
-            .query_row(
-                "SELECT COUNT(*), MIN(quantity), MAX(quantity), (SELECT COUNT(*) FROM filler)
-                 FROM deck_cards",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(found, (LINES, 1, 1, 0), "{stage:?}, carta {line}");
+        assert_eq!(read_all(&conn), (LINES, 1, 1, 0), "{stage:?}, carta {line}");
         // O diário que não chegou a valer fica no disco até a próxima gravação.
         assert_eq!(journal.exists(), stage == Stage::Prepared);
         conn.execute("UPDATE decks SET sort_order = sort_order + 1", [])
             .unwrap();
         assert!(!journal.exists());
     }
+}
+
+/// A confirmação não tem onde parar: o processo é encerrado assim que o banco começa a ser escrito, e só
+/// conta a morte que deixou o diário valendo e o banco escrito em parte.
+#[test]
+fn a_process_killed_while_confirming_leaves_the_file_whole() {
+    let folder = Folder::new("confirmando");
+    let file = with_a_deck(&folder);
+    let journal = file.with_extension("db-journal");
+    let before = fs::read(&file).unwrap();
+    let mut cut = 0;
+    for _ in 0..30 {
+        let mut child = spawn_the_writer(&file, LINES - 1, CONFIRMING_FILLER, 0, Stdio::null());
+        while !has_new_header(&file, &before) && child.try_wait().unwrap().is_none() {
+            thread::yield_now();
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let was_cut = Stage::Writing.is_reached(&file, &before);
+
+        let conn = open_file(&file).unwrap().into_connection();
+        assert!(is_whole(&conn));
+        assert!(!journal.exists());
+        let found = read_all(&conn);
+        if was_cut {
+            assert_eq!(found, (LINES, 1, 1, 0));
+        } else {
+            // Morreu antes de escrever no banco ou depois de confirmar: tudo ou nada.
+            assert!(
+                [(LINES, 1, 1, 0), (LINES, 2, 2, 1)].contains(&found),
+                "{found:?}"
+            );
+        }
+        drop(conn);
+        cut += u32::from(was_cut);
+        if cut == 3 {
+            break;
+        }
+        // Cada tentativa parte do mesmo arquivo.
+        fs::write(&file, &before).unwrap();
+    }
+    assert_eq!(cut, 3, "mortes durante a confirmação");
+}
+
+#[test]
+fn a_confirmed_write_survives_the_process() {
+    let folder = Folder::new("confirmado");
+    let file = with_a_deck(&folder);
+    let mut child = spawn_the_writer(&file, LINES - 1, 0, 0, Stdio::piped());
+    let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
+    let is_confirmed = said.any(|line| line.unwrap().contains(CONFIRMED));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(is_confirmed, "o processo acabou sem gravar");
+
+    // Confirmada, não sobra nada para desfazer.
+    assert!(!file.with_extension("db-journal").exists());
+    let conn = open_file(&file).unwrap().into_connection();
+    assert!(is_whole(&conn));
+    assert_eq!(read_all(&conn), (LINES, 2, 2, 0));
 }
 
 /// Em que pé está a gravação.
@@ -354,15 +430,10 @@ enum Stage {
 impl Stage {
     /// `before` é o arquivo do banco antes da gravação.
     fn is_reached(self, file: &Path, before: &[u8]) -> bool {
-        let start = |path: &Path, size: usize| -> Option<Vec<u8>> {
-            let mut bytes = vec![0; size];
-            File::open(path).ok()?.read_exact(&mut bytes).ok()?;
-            Some(bytes)
-        };
-        let Some(header) = start(&file.with_extension("db-journal"), 1) else {
+        let Some(header) = start_of(&file.with_extension("db-journal"), 1) else {
             return false;
         };
-        let is_untouched = start(file, before.len()).as_deref() == Some(before);
+        let is_untouched = start_of(file, before.len()).as_deref() == Some(before);
         match self {
             Self::Prepared => header == [0] && is_untouched,
             Self::Writing => header != [0] && !is_untouched,
@@ -379,16 +450,40 @@ impl Stage {
     }
 }
 
-/// Encerra o processo quando a gravação chega a este ponto. Ele para na carta `line`.
-fn kill_the_writer(file: &Path, before: &[u8], stage: Stage, line: u32) {
-    let mut child = Command::new(env::current_exe().unwrap())
-        .args(["writer", "--exact"])
+/// Cabe na memória do `Store`: o banco só é escrito na hora de confirmar. E é bastante
+/// para a confirmação durar.
+const CONFIRMING_FILLER: u32 = 12_000_000;
+
+fn start_of(path: &Path, size: usize) -> Option<Vec<u8>> {
+    let mut bytes = vec![0; size];
+    File::open(path).ok()?.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// A primeira página já foi trocada? É a primeira que a confirmação escreve, e o contador
+/// de mudanças está nos 100 bytes do começo.
+fn has_new_header(file: &Path, before: &[u8]) -> bool {
+    start_of(file, 100).is_some_and(|header| !before.starts_with(&header))
+}
+
+/// O processo grava `filler` bytes a mais na carta `line`, e ali conta até `wait`. Com
+/// `Stdio::piped()` na entrada, ele espera depois de confirmar.
+fn spawn_the_writer(file: &Path, line: u32, filler: u32, wait: u32, stdin: Stdio) -> Child {
+    Command::new(env::current_exe().unwrap())
+        .args(["writer", "--exact", "--nocapture"])
         .env(CHILD, file)
         .env(STOP_AT, line.to_string())
-        .env(FILLER, stage.filler().to_string())
-        .stdout(Stdio::null())
+        .env(FILLER, filler.to_string())
+        .env(WAIT, wait.to_string())
+        .stdin(stdin)
+        .stdout(Stdio::piped())
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+/// Encerra o processo quando a gravação chega a este ponto. Ele para na carta `line`.
+fn kill_the_writer(file: &Path, before: &[u8], stage: Stage, line: u32) {
+    let mut child = spawn_the_writer(file, line, stage.filler(), 100_000_000, Stdio::null());
     let start = Instant::now();
     let mut is_there = false;
     while !is_there && start.elapsed() < Duration::from_secs(20) {
