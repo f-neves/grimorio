@@ -7,14 +7,14 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 
-// A primeira versão com `node:sqlite` sem opção na linha de comando.
-const MIN_NODE = [22, 13];
+// O `node:sqlite` sem opção na linha de comando veio no 22.13 e no 23.4.
+const MIN_MINOR = { 22: 13, 23: 4 };
 // A primeira com `Uint8Array.prototype.toBase64`.
 const MIN_CHROME = 140;
 
 const [major, minor] = process.versions.node.split('.').map(Number);
-if (major < MIN_NODE[0] || (major === MIN_NODE[0] && minor < MIN_NODE[1])) {
-  console.error(`Node ${process.versions.node} é velho demais: precisa do ${MIN_NODE.join('.')} ou mais novo`);
+if (major < 22 || minor < MIN_MINOR[major]) {
+  console.error(`Node ${process.versions.node} não serve: precisa do 22.13, do 23.4 ou mais novo`);
   process.exit(1);
 }
 
@@ -187,10 +187,14 @@ export async function withChrome(dist, work, answer = () => false) {
   let browser;
   try {
     browser = launch(profile);
+    const start = Date.now();
     const { product } = await browser.send('Browser.getVersion', {}, undefined, START_TIMEOUT);
     if (!(Number(product.match(/\/(\d+)\./)?.[1]) >= MIN_CHROME)) {
-      throw new Error(`${product} é velho demais: precisa do Chrome ${MIN_CHROME} ou mais novo`);
+      console.error(`${product} não serve: precisa do Chrome ${MIN_CHROME} ou mais novo`);
+      process.exitCode = 1;
+      return;
     }
+    console.log(`${product} abriu em ${((Date.now() - start) / 1000).toFixed(1)} s`);
     await work(browser, `http://127.0.0.1:${server.address().port}`);
   } finally {
     // Nada do perfil interessa: matar é mais rápido que pedir para fechar.
