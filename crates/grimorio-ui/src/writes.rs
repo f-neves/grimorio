@@ -14,6 +14,7 @@ use grimorio_core::storage::{Reply, StoreError};
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
+    Notices,
     failure::{Failure, Retry},
     waiting::{Kind, PATIENCE, Wait, Waiting},
 };
@@ -64,6 +65,9 @@ pub(crate) struct Write<S> {
     pub(crate) send: Ask<S>,
     /// Serve quando o banco cai antes de responder: a gravação pode ter entrado.
     pub(crate) landed: Landed<S>,
+    /// A resposta traz algo para a pessoa. Se a gravação entrou sem ela, pede de novo:
+    /// só para a que, repetida, não muda nada.
+    pub(crate) needs_answer: bool,
 }
 
 impl<S> Clone for Write<S> {
@@ -76,12 +80,13 @@ impl<S> Clone for Write<S> {
             preview: self.preview.clone(),
             send: self.send.clone(),
             landed: self.landed.clone(),
+            needs_answer: self.needs_answer,
         }
     }
 }
 
 /// Em que pé está a conversa com o banco.
-struct Progress<S> {
+struct Progress {
     /// Há uma gravação no banco.
     is_writing: bool,
     /// Uma gravação falhou: as outras esperam a leitura, mas não para sempre.
@@ -89,8 +94,6 @@ struct Progress<S> {
     must_read: bool,
     /// A leitura em curso. As anteriores não contam mais.
     reading: Option<Wait>,
-    /// A gravação que ficou sem resposta, e o que se sabia antes dela.
-    doubtful: Option<(Write<S>, S)>,
 }
 
 /// O que uma tela lê e grava. Vive com o aplicativo: a resposta pode chegar depois
@@ -103,10 +106,14 @@ pub(crate) struct Writes<S: Send + Sync + 'static> {
     error: RwSignal<Option<StoreError>>,
     /// A primeira é a que está no banco agora.
     pending: RwSignal<Vec<(Wait, Write<S>)>>,
+    /// A gravação que ficou sem resposta, e o que se sabia antes dela. Continua na tela
+    /// até a leitura dizer se entrou.
+    doubtful: RwSignal<Option<(Write<S>, S)>>,
+    known: Memo<Option<S>>,
     shown: Memo<Option<Result<S, StoreError>>>,
-    progress: StoredValue<Progress<S>>,
-    failure: Failure,
-    waiting: Waiting,
+    progress: StoredValue<Progress>,
+    /// Guardados à parte: a fila é copiada para todo lado.
+    notices: StoredValue<Notices>,
 }
 
 impl<S: Send + Sync + 'static> Clone for Writes<S> {
@@ -118,42 +125,53 @@ impl<S: Send + Sync + 'static> Clone for Writes<S> {
 impl<S: Send + Sync + 'static> Copy for Writes<S> {}
 
 impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
-    pub(crate) fn new(
-        read: impl Fn() -> Reply<S> + 'static,
-        failure: Failure,
-        waiting: Waiting,
-    ) -> Self {
+    pub(crate) fn new(read: impl Fn() -> Reply<S> + 'static, notices: &Notices) -> Self {
         let saved = RwSignal::new(None::<S>);
         let error = RwSignal::new(None::<StoreError>);
         let pending = RwSignal::new(Vec::<(Wait, Write<S>)>::new());
-        let shown = Memo::new(move |_| {
-            if let Some(error) = error.get() {
-                return Some(Err(error));
-            }
+        let doubtful = RwSignal::new(None::<(Write<S>, S)>);
+        let known = Memo::new(move |_| {
             let mut state = saved.get()?;
+            doubtful.with(|doubtful| {
+                if let Some((write, _)) = doubtful {
+                    (write.preview)(&mut state);
+                }
+            });
             pending.with(|pending| {
                 for (_, write) in pending {
                     (write.preview)(&mut state);
                 }
             });
-            Some(Ok(state))
+            Some(state)
+        });
+        let shown = Memo::new(move |_| match error.get() {
+            Some(error) => Some(Err(error)),
+            None => known.get().map(Ok),
         });
         Self {
             read: StoredValue::new_local(Box::new(read)),
             saved,
             error,
             pending,
+            doubtful,
+            known,
             shown,
             progress: StoredValue::new(Progress {
                 is_writing: false,
                 is_held: false,
                 must_read: false,
                 reading: None,
-                doubtful: None,
             }),
-            failure,
-            waiting,
+            notices: StoredValue::new(*notices),
         }
+    }
+
+    fn waiting(self) -> Waiting {
+        self.notices.with_value(|notices| notices.waiting)
+    }
+
+    fn failure(self) -> Failure {
+        self.notices.with_value(|notices| notices.failure)
     }
 
     /// O que a tela mostra: o gravado, com as pendentes.
@@ -161,19 +179,27 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         self.shown
     }
 
+    /// O mesmo, também quando a última leitura falhou.
+    pub(crate) fn known(self) -> Memo<Option<S>> {
+        self.known
+    }
+
+    /// Esta gravação ficou sem resposta, e a tela ainda não sabe se ela entrou?
+    pub(crate) fn is_doubtful(self, target: &str) -> bool {
+        self.doubtful
+            .with(|doubtful| matches!(doubtful, Some((write, _)) if write.target == target))
+    }
+
     /// O que está pendente neste alvo. Excluir pesa mais do que mudar.
     pub(crate) fn mark(self, target: &str) -> Option<Mark> {
-        self.pending.with(|pending| {
-            let marks = || {
-                pending
-                    .iter()
-                    .filter(|(_, w)| w.target == target)
-                    .map(|(_, w)| w.mark)
-            };
-            marks()
-                .find(|mark| *mark != Mark::Saving)
-                .or(marks().next())
-        })
+        let doubtful = self.doubtful.read();
+        let pending = self.pending.read();
+        let doubtful = doubtful.iter().map(|(write, _)| write);
+        let writes = doubtful.chain(pending.iter().map(|(_, write)| write));
+        let mut marks = writes.filter(|w| w.target == target).map(|w| w.mark);
+        let first = marks.next()?;
+        let mut all = [first].into_iter().chain(marks);
+        Some(all.find(|mark| *mark != Mark::Saving).unwrap_or(first))
     }
 
     /// Lê de novo, depois das gravações pendentes.
@@ -185,10 +211,20 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         self.run();
     }
 
+    /// O banco abriu ou falhou: o que a tela mostra pode não valer mais. Se nenhuma tela
+    /// pediu a leitura, ou se ela já espera a resposta, não faz nada.
+    pub(crate) fn reread(self) {
+        let is_used = self.saved.with_untracked(Option::is_some)
+            || self.error.with_untracked(Option::is_some);
+        if is_used && self.progress.with_value(|now| now.reading.is_none()) {
+            self.load();
+        }
+    }
+
     /// Põe uma gravação na fila.
     pub(crate) fn push(self, write: Write<S>) {
-        self.failure.outdate(&write.target);
-        let wait = self.waiting.start(Kind::Write);
+        self.failure().outdate(&write.target);
+        let wait = self.waiting().start(Kind::Write);
         self.pending.update(|pending| pending.push((wait, write)));
         self.run();
     }
@@ -218,7 +254,7 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
     fn read(self) {
         self.progress.update_value(|now| now.must_read = false);
         self.forget_reading();
-        let wait = self.waiting.start(Kind::Read);
+        let wait = self.waiting().start(Kind::Read);
         self.progress.update_value(|now| now.reading = Some(wait));
         let reply = self.read.with_value(|read| read());
         spawn_local(async move {
@@ -244,7 +280,7 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         let reading = self.progress.with_value(|now| now.reading);
         self.progress.update_value(|now| now.reading = None);
         if let Some(wait) = reading {
-            self.waiting.end(wait);
+            self.waiting().end(wait);
         }
         reading.is_some()
     }
@@ -252,28 +288,39 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
     /// Resolve a gravação sem resposta pelo que a leitura trouxe. Se ela entrou, não há
     /// o que avisar. Só se sabe que repetir é seguro quando se vê que não entrou.
     fn settle_doubt(self, now: Option<&S>) {
-        let Some((write, before)) = self
-            .progress
-            .try_update_value(|now| now.doubtful.take())
-            .flatten()
-        else {
+        if self.doubtful.with_untracked(Option::is_none) {
+            return;
+        }
+        let doubtful = self.doubtful.try_update(Option::take).flatten();
+        let Some((write, before)) = doubtful else {
             return;
         };
         match now {
-            Some(now) if (write.landed)(&before, now) => {}
+            Some(now) if (write.landed)(&before, now) => {
+                if write.needs_answer && self.is_newest(&write) {
+                    self.push(write);
+                }
+            }
             now => self.report(write, &StoreError::Interrupted, now.is_some()),
         }
     }
 
-    fn report(self, write: Write<S>, error: &StoreError, can_repeat: bool) {
-        let is_newest = self.pending.with_untracked(|pending| {
+    /// Nada na fila mexe no mesmo alvo?
+    fn is_newest(self, write: &Write<S>) -> bool {
+        self.pending.with_untracked(|pending| {
             let mut newer = pending.iter();
             newer.all(|(_, newer)| newer.target != write.target)
-        });
+        })
+    }
+
+    fn report(self, write: Write<S>, error: &StoreError, can_repeat: bool) {
         let again = write.clone();
-        let retry: Retry = Arc::new(move || self.push(again.clone()));
-        let retry = (is_newest && can_repeat).then_some(retry);
-        self.failure.report(write, error, retry);
+        let retry: Retry = Arc::new(move || {
+            self.failure().access.revive();
+            self.push(again.clone());
+        });
+        let retry = (self.is_newest(&write) && can_repeat).then_some(retry);
+        self.failure().report(write, error, retry);
     }
 
     /// As gravações podem seguir.
@@ -295,7 +342,7 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         };
         self.pending.update(|pending| {
             for (wait, _) in pending.drain(..1) {
-                self.waiting.end(wait);
+                self.waiting().end(wait);
             }
         });
         // A leitura em curso pode ter saído antes desta gravação.
@@ -316,9 +363,7 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
                 // pensa: a próxima gravação espera a leitura.
                 self.progress.update_value(|now| now.is_held = true);
                 match before.filter(|_| error == StoreError::Interrupted) {
-                    Some(before) => self
-                        .progress
-                        .update_value(|now| now.doubtful = Some((write, before))),
+                    Some(before) => self.doubtful.set(Some((write, before))),
                     None => self.report(write, &error, true),
                 }
                 self.read();

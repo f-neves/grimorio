@@ -11,9 +11,11 @@ use leptos::{html, prelude::*, wasm_bindgen::JsCast, web_sys};
 use leptos_router::NavigateOptions;
 
 use crate::{
+    Notices,
+    access::Access,
     deck_list::DeckList,
     dialogs::{Action, ActionMenu, ConfirmDialog, Dialog, Placement, PromptDialog},
-    failure::{can_retry, explain},
+    failure::can_retry,
     icons,
     modal::{Modal, navigate},
     parts::{Badge, EmptyState, ErrorState, Icon, Loading, OrnamentRule},
@@ -69,8 +71,11 @@ pub(crate) fn Decks() -> impl IntoView {
 fn DeckGrid(list: DeckList) -> impl IntoView {
     list.load();
     let state = list.state();
+    let access = expect_context::<Notices>().access;
     let shown = Memo::new(move |_| match &*state.read() {
         None => Shown::Loading,
+        // Quando abrir, a lista é lida de novo.
+        Some(Err(_)) if access.is_coming() => Shown::Loading,
         Some(Err(error)) => Shown::Failed(error.clone()),
         Some(Ok(decks)) if decks.is_empty() => Shown::Empty,
         Some(Ok(_)) => Shown::Decks,
@@ -103,7 +108,7 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
 
     let grid = move || match shown.get() {
         Shown::Loading => view! { <Loading/> }.into_any(),
-        Shown::Failed(error) => view! { <ReadError list error/> }.into_any(),
+        Shown::Failed(error) => view! { <ReadError list access error/> }.into_any(),
         Shown::Empty => view! {
             <EmptyState title="Nenhum deck" text="Toque no + para criar o primeiro."/>
         }
@@ -158,11 +163,15 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
 
 /// A leitura falhou.
 #[component]
-fn ReadError(list: DeckList, error: StoreError) -> impl IntoView {
+fn ReadError(list: DeckList, access: Access, error: StoreError) -> impl IntoView {
     let title = "Não consegui ler os decks";
-    let text = explain(&error);
+    let text = access.explain(&error);
     if can_retry(&error) {
-        view! { <ErrorState title text on_retry=move |()| list.load()/> }.into_any()
+        let on_retry = move |()| {
+            access.revive();
+            list.load();
+        };
+        view! { <ErrorState title text on_retry/> }.into_any()
     } else {
         view! { <ErrorState title text/> }.into_any()
     }
@@ -227,8 +236,13 @@ fn DeckTile(
     };
     // Ainda não existe, ou está de saída: não abre nem muda.
     let is_fixed = move || matches!(mark.get(), Some(Mark::Creating | Mark::Deleting));
+    let is_doubtful = {
+        let id = id.clone();
+        Memo::new(move |_| list.is_doubtful(&id))
+    };
     let note = move || {
         let text = match mark.get()? {
+            _ if is_doubtful.get() => "Conferindo…",
             Mark::Deleting => "Excluindo…",
             Mark::Creating | Mark::Saving => "Gravando…",
         };
@@ -388,7 +402,13 @@ fn focus_menu_of(id: DeckId) {
 
 #[component]
 fn DeckDialogs(list: DeckList, menu: DeckMenu, deleted: Callback<DeckId>) -> impl IntoView {
-    let deck = Memo::new(move |_| list.find(menu.deck.read().as_ref()?));
+    // O deck pode sair da lista com a janela dele aberta: o que a pessoa pediu ainda vai
+    // ao banco, que diz por que não deu.
+    let deck = Memo::new(move |old: Option<&Option<DeckSummary>>| {
+        let id = menu.deck.get()?;
+        let last = || old?.clone().filter(|old| old.id == id);
+        list.find(&id).or_else(last)
+    });
     let name = Signal::derive(move || deck.get().map_or_default(|deck| deck.name));
     let current = move || deck.get().and_then(|deck| deck.format);
 

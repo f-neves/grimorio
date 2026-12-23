@@ -99,7 +99,7 @@ Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe m
 
 ### Estado do banco
 
-A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn DeckStore>, access: Rc<dyn StoreAccess> }`, que é do `grimorio-ui`. `StoreError` e `StoreStatus` são `Clone + PartialEq + Send + Sync`.
+A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn DeckStore>, access: Rc<dyn StoreAccess>, advice: Advice }`, que é do `grimorio-ui`. `Advice` traz as duas frases que mudam entre o site e o aplicativo: `update`, como chegar à versão nova (`NewerSchema`), e `restart`, o que fazer se o banco continuar falhando. São frases inteiras, com ponto. `StoreError` e `StoreStatus` são `Clone + PartialEq + Send + Sync`.
 
 | `StoreStatus` | As chamadas | A tela |
 |---|---|---|
@@ -133,7 +133,7 @@ Telas e componentes em Leptos, comuns ao site e ao aplicativo.
 
 | Item | O que oferece |
 |---|---|
-| `App` | o aplicativo inteiro: roteador, casca, tema e telas. Recebe o `Rc<dyn DeckStore>` em `decks`; com `None`, a tela Decks diz que está em construção. As gravações de uma mesma tela vão uma por vez, em fila: a tela já mostra o valor pedido, e uma falha desfaz só aquela mudança. A fila não desiste nem repete sozinha: depois de 10 s sem resposta, um aviso em qualquer tela diz que as mudanças ainda não foram gravadas. Depois de um `Interrupted`, a tela relê e só avisa se a mudança não está lá. As abas da tela Decks levam o atributo `data-home-tab`, que a casca do Android procura. O endereço que não existe mostra a tela de não encontrado |
+| `App` | o aplicativo inteiro: roteador, casca, tema e telas. Recebe o banco em `stores`; com `None`, a tela Decks diz que está em construção. Com outra aba usando o banco, um aviso cobre a tela, que continua montada por baixo. As gravações de uma mesma tela vão uma por vez, em fila: a tela já mostra o valor pedido, e uma falha desfaz só aquela mudança. A fila não desiste nem repete sozinha: depois de 10 s sem resposta, um aviso em qualquer tela diz que as mudanças ainda não foram gravadas. Se o banco demora mais que isso para abrir, o aviso oferece tentar de novo. Depois de um `Interrupted`, a tela relê e só avisa se a mudança não está lá. Aviso que ninguém pediu espera a janela aberta fechar, e enquanto isso aparece dentro dela, sem tomar o foco. As abas da tela Decks levam o atributo `data-home-tab`, que a casca do Android procura. O endereço que não existe mostra a tela de não encontrado |
 | `theme` | `PRESETS`, `parse_custom_palettes` e `resolve` leem o tema gravado (`preset:<nome>` ou `custom:<0 a 3>`); `Theme::set`, pelo contexto, troca as cores na hora |
 | `modal::Modal` | uma janela que abre e fecha. O voltar do navegador fecha a do topo; ação que navega ou abre outra vai em `close_then` |
 | `dialogs` | `Dialog`, `ActionMenu`, `ConfirmDialog`, `PromptDialog`. O conteúdo só existe com a janela aberta. Link dentro dela fecha a janela antes de navegar |
@@ -162,7 +162,7 @@ Conferências do site montado, as mesmas do CI:
 - `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. Tela com rota nova entra na lista.
 
-Na montagem de desenvolvimento, os decks vêm de um banco na memória da página (`src/memory.rs`), que também simula falha e demora. Ele não entra na publicação.
+Na montagem de desenvolvimento, os decks vêm de um banco na memória da página (`src/memory.rs`), que também simula falha, demora e os estados do banco. Ele não entra na publicação, que abre o banco de verdade.
 
 ## `grimorio-app`
 
