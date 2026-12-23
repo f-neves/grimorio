@@ -272,20 +272,17 @@ jobs:
         env:
           PREVIEW_URL: ${{ vars.PREVIEW_URL }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       # Vale o que está no repositório: o que alguém mudou pelo painel é coberto, e uma volta
-      # feita à mão não trava a publicação seguinte. Com o token recusado, o wrangler escreve
-      # o nome da conta, que pode ser o e-mail do dono: o `sed` o tira do registro público.
+      # feita à mão não trava a publicação seguinte.
       - name: Publicação
         id: deploy
         if: steps.head.outputs.current == 'true'
         timeout-minutes: 5
-        shell: bash # liga o pipefail
-        run: npx --no-install wrangler deploy --message "$GITHUB_SHA" 2>&1 | sed -uE 's/[^[:space:]]+@[^[:space:]]+/(e-mail)/g'
-        working-directory: tools/preview
+        run: node tools/preview/wrangler.mjs deploy --message "$GITHUB_SHA"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler.jsonl
       - name: Conferência no endereço publicado
         id: check
@@ -301,12 +298,10 @@ jobs:
         id: rollback
         if: ${{ !cancelled() && steps.check.outputs.verdict == 'wrong' }}
         timeout-minutes: 3
-        shell: bash # liga o pipefail
-        run: npx --no-install wrangler rollback --yes --message "A conferência de $GITHUB_SHA falhou" 2>&1 | sed -uE 's/[^[:space:]]+@[^[:space:]]+/(e-mail)/g'
-        working-directory: tools/preview
+        run: node tools/preview/wrangler.mjs rollback --yes --message "A conferência de $GITHUB_SHA falhou"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       # Também com o job cancelado ou estourado.
       - name: Aviso do que ficou no ar
         if: ${{ always() && steps.head.outputs.current == 'true' && steps.deploy.outcome != 'skipped' && steps.check.outcome != 'success' }}

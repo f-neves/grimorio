@@ -18,7 +18,10 @@ function refuse(reason) {
 
 async function main() {
   if (!token) return refuse('falta o segredo CLOUDFLARE_API_TOKEN no ambiente previa');
-  if (!account) return refuse('falta a variável CLOUDFLARE_ACCOUNT_ID');
+  if (!account) return refuse('falta o segredo CLOUDFLARE_ACCOUNT_ID no ambiente previa');
+  // Espaço, quebra de linha ou letra com acento, que vieram junto ao copiar.
+  if (!/^[\x21-\x7e]+$/.test(token)) return refuse('CLOUDFLARE_API_TOKEN tem caractere inválido. Confira o token: copie de novo e troque o segredo');
+  if (!/^[0-9a-f]{32}$/.test(account)) return refuse('CLOUDFLARE_ACCOUNT_ID não tem o formato de um número de conta');
   const config = readFileSync(join(import.meta.dirname, 'wrangler.jsonc'), 'utf8');
   const worker = /^\s*"name": "([^"]+)"/m.exec(config)[1];
   let response;
