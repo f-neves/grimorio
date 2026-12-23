@@ -125,6 +125,10 @@ jobs:
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" wasm-bindgen >> "$GITHUB_PATH"
       - name: Bateria do banco e da busca no Chrome sem janela
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --package grimorio-scryfall --target wasm32-unknown-unknown --locked
+      # Já rodou na bateria, que não mostra o que o teste escreve.
+      - name: Tempo e memória de um backup grande
+        shell: bash # liga o pipefail
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --target wasm32-unknown-unknown --locked --test big_backup -- --nocapture | tee "$RUNNER_TEMP/backup.txt" && grep 'backup de' "$RUNNER_TEMP/backup.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Tabelas do Unicode do navegador iguais às do banco
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-ui --target wasm32-unknown-unknown --locked --test unicode
       - name: Chave de nome sem as tabelas do Unicode falha alto
