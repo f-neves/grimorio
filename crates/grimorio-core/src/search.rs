@@ -7,6 +7,8 @@ use std::error::Error;
 use std::fmt;
 use std::pin::Pin;
 
+use serde::{Deserialize, Serialize};
+
 use crate::csv::CardFinish;
 use crate::deck_import::ParsedEntry;
 use crate::decks::{NewDeckCard, Printing};
@@ -16,14 +18,15 @@ use crate::storage::Reply;
 /// busca: nenhum pedido novo sai, e o que estava a caminho é abandonado.
 pub type Search<T> = Pin<Box<dyn Future<Output = T>>>;
 
-/// Por que a rede não respondeu. Tentar de novo pode dar certo.
+/// Por que não houve resposta. Com `Offline` e `Busy`, vale tentar de novo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SearchError {
     /// Sem internet, ou o Scryfall não respondeu a tempo.
     Offline,
     /// O Scryfall pediu para esperar, e as novas tentativas também não passaram.
     Busy,
-    /// Resposta que não se entende. O texto é para diagnóstico.
+    /// Pedido recusado, nome com cartas demais ou resposta que não se entende: tentar de
+    /// novo dá o mesmo. O texto é para diagnóstico.
     Failed(String),
 }
 
@@ -48,13 +51,27 @@ pub struct FoundCard {
     pub printing: Printing,
 }
 
+/// De onde veio a resposta de uma busca.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Source {
+    /// Só do que o aparelho já viu: a rede não respondeu ou não foi chamada.
+    #[default]
+    Device,
+    /// Do índice de nomes, sem ir à rede. Carta que saiu depois de `updated_at` pode
+    /// faltar.
+    Index(IndexState),
+    /// Do Scryfall.
+    Web,
+}
+
 /// O que se achou enquanto o usuário digita.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FoundCards {
     /// Uma vez cada carta: primeiro as de nome igual ao digitado, depois as que
     /// começam com ele, depois as outras.
     pub cards: Vec<FoundCard>,
-    /// A rede não respondeu: `cards` só tem o que o aparelho já viu.
+    pub source: Source,
+    /// A rede não respondeu: `cards` só tem o que há no aparelho.
     pub error: Option<SearchError>,
     /// Há mais cartas do que as devolvidas. A tela pede para digitar mais.
     pub has_more: bool,
@@ -84,16 +101,18 @@ pub struct Editions {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Resolution {
     /// Pronta para gravar, com a quantidade, a zona e o acabamento da linha. A
-    /// edição é a que a lista pede ou, se ela não pede nenhuma, uma sugestão.
+    /// edição é a que a lista pede ou, se ela não pede nenhuma, uma sugestão. Sem
+    /// edição na carta que só existe nos jogos digitais: fica pendente.
     Found(Box<NewDeckCard>),
-    /// Pronta para gravar, mas a edição que a lista pede não existe ou é de outra
-    /// carta: a que vem é uma sugestão.
+    /// Pronta para gravar, mas a edição que a lista pede não existe em papel ou é de
+    /// outra carta: a que vem é uma sugestão. Sem edição, como em `Found`.
     OtherEdition(Box<NewDeckCard>),
     /// O nome é de mais de uma carta: o usuário escolhe. Vêm ao menos duas.
     Ambiguous(Vec<FoundCard>),
     /// O Scryfall respondeu que não há carta com este nome.
     NotFound,
-    /// Não se sabe se existe: a rede não respondeu.
+    /// Não se sabe se existe. Com `Offline` e `Busy`, vale tentar de novo. Com
+    /// `Failed`, o pedido foi recusado ou o nome tem cartas demais: daria o mesmo.
     Unreached(SearchError),
 }
 
@@ -117,7 +136,12 @@ pub trait CardSearch {
     /// Cartas com todas as palavras de `text` no nome, em inglês ou em português. Para usar a cada tecla:
     /// a tela larga a resposta anterior ao pedir outra, e a rede só é chamada depois
     /// de uma pausa curta.
+    ///
+    /// Se o índice de nomes acha alguma carta, a rede não é chamada, e `source` conta isso.
     fn search(&self, text: String) -> Search<FoundCards>;
+    /// O mesmo texto, também na rede, quando o usuário pede. Traz a carta que saiu depois
+    /// do índice. Não é para usar a cada tecla. Se a rede falha, vem o que há no aparelho.
+    fn search_web(&self, text: String) -> Search<FoundCards>;
     /// Acha as cartas de uma lista. Devolve uma resposta para cada linha, na mesma
     /// ordem. A rede que cai no meio não perde o que já foi achado.
     ///
@@ -130,6 +154,42 @@ pub trait CardSearch {
     /// Todas as edições físicas da carta com este `oracle_id`, em inglês e em
     /// português.
     fn editions(&self, oracle_id: String) -> Search<Editions>;
+}
+
+/// O arquivo do índice que vai chegar, como o manifesto o descreve.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexFile {
+    /// Do arquivo descomprimido, em hexadecimal.
+    pub sha256: String,
+    /// O tamanho dele descomprimido.
+    pub opened_bytes: u32,
+}
+
+/// O índice que está no aparelho.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexState {
+    /// Quando o Scryfall gerou os dados.
+    pub updated_at: String,
+    /// Já passou da hora de trocar.
+    pub is_old: bool,
+}
+
+/// O índice de nomes: todas as cartas de papel, em inglês e em português, num arquivo à
+/// parte. Só serve à busca enquanto se digita: carta que está nele não conta como carta
+/// que o aparelho já viu.
+pub trait CardIndex {
+    /// `None` se ainda não há índice neste aparelho.
+    fn state(&self) -> Reply<Option<IndexState>>;
+    /// Impressões com todas as palavras de `text` no nome, até `limit`. Vazio também
+    /// quando não há índice.
+    fn containing(&self, text: String, limit: u32) -> Reply<Vec<Printing>>;
+    /// Começa a receber um arquivo novo.
+    fn begin(&self, file: IndexFile) -> Reply<()>;
+    /// O pedaço seguinte do arquivo, como foi baixado, em base64.
+    fn append(&self, part: String) -> Reply<()>;
+    /// Confere o que chegou e troca o arquivo velho por ele. Com qualquer erro, o velho
+    /// continua valendo.
+    fn finish(&self) -> Reply<()>;
 }
 
 /// As cartas que o aparelho já viu. Quem busca trata falha daqui como "nunca vi" e

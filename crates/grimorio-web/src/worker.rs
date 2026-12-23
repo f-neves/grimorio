@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use grimorio_calls::{answer, refuse};
 use grimorio_core::storage::{StoreError, StoreStatus, TakeOver};
-use grimorio_store::Store;
+use grimorio_store::{CardFolder, Store};
 use js_sys::{Function, Promise};
 use rusqlite::{Connection, OpenFlags};
 use sqlite_wasm_rs::WasmOsCallback;
@@ -28,6 +28,9 @@ const PATIENCE: i32 = 3_000;
 /// O arquivo pode demorar a ficar livre depois da trava, se o dono caiu.
 const OPEN_ATTEMPTS: u32 = 30;
 const OPEN_PAUSE: i32 = 100;
+/// Quantos arquivos cabem na pasta: o banco com os auxiliares dele e, durante a troca, o
+/// índice de nomes velho e o novo.
+const CAPACITY: usize = 8;
 
 /// Põe o worker de pé. Quem chama é o binário `store-worker`.
 pub fn start() {
@@ -71,7 +74,7 @@ enum Turn {
     None,
     Waiting(AbortController),
     Opening(Held),
-    Mine(Held, Store),
+    Mine(Held, Box<Store>),
 }
 
 impl Worker {
@@ -161,7 +164,7 @@ impl Worker {
         };
         match store {
             Ok(store) => {
-                *self.turn.borrow_mut() = Turn::Mine(held, store);
+                *self.turn.borrow_mut() = Turn::Mine(held, Box::new(store));
                 self.tell(StoreStatus::Ready);
                 if self.must_yield.take() {
                     self.yield_store();
@@ -194,7 +197,12 @@ impl Worker {
         }
         let conn = Connection::open_with_flags_and_vfs(FILE, OpenFlags::default(), NAME)
             .map_err(|error| StoreError::Failed(error.to_string()))?;
-        Store::new(conn)
+        let store = Store::new(conn)?;
+        let pool = self.pool.borrow().clone();
+        Ok(match pool {
+            Some(pool) => store.with_cards(CardFolder::new(pool, NAME)),
+            None => store,
+        })
     }
 
     async fn open_pool(&self) -> Result<(), OpfsSAHError> {
@@ -207,6 +215,7 @@ impl Worker {
         let config = OpfsSAHPoolCfgBuilder::new()
             .vfs_name(NAME)
             .directory(NAME)
+            .initial_capacity(CAPACITY)
             .build();
         let pool = install::<WasmOsCallback>(&config, false).await?;
         *self.pool.borrow_mut() = Some(pool);

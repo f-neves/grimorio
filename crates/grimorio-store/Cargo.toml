@@ -7,8 +7,11 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
+flate2.workspace = true
 grimorio-core.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 
 # No aparelho, o SQLite vai compilado junto.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -16,11 +19,16 @@ rusqlite = { workspace = true, features = ["bundled"] }
 
 # No navegador, o mesmo rusqlite usa o SQLite do sqlite-wasm-rs.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+rsqlite-vfs.workspace = true
 rusqlite = { workspace = true, features = ["wasm-bindgen"] }
+sqlite-wasm-vfs.workspace = true
+
+# Só os testes montam um índice na memória.
+[dev-dependencies]
+rusqlite = { workspace = true, features = ["serialize"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 sqlite-wasm-rs.workspace = true
-sqlite-wasm-vfs.workspace = true
 wasm-bindgen-test.workspace = true
 
 [lints]
