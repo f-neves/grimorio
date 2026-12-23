@@ -79,9 +79,10 @@ function sameRows(then, now) {
 }
 
 /** As fichas de carta que já estavam lá são de papel: a coluna que veio no banco 5 as marca assim. */
-function areOnPaper(then, now) {
+function areOnPaper(then, now, schema) {
   if (then.printings.length < LINES) throw new Error(`o banco antigo devia ter ${LINES} fichas de carta, e tem ${then.printings.length}`);
-  if (!('is_digital' in now.printings[0])) return '';
+  if (schema < 5) return '';
+  if (!('is_digital' in now.printings[0])) throw new Error(`o banco está na versão ${schema}, e as fichas não têm is_digital`);
   const wrong = now.printings.filter((row) => row.is_digital !== 0).length;
   if (wrong) throw new Error(`${wrong} fichas antigas passaram a ser só digitais`);
   return ', nenhuma só digital';
@@ -160,7 +161,7 @@ await prove(out, {
     const now = holds('novo', order);
     if (now.schema < saved.schema) throw new Error(`o banco foi da versão ${saved.schema} para a ${now.schema}`);
     sameRows(saved.tables, now.tables);
-    const paper = areOnPaper(saved.tables, now.tables);
+    const paper = areOnPaper(saved.tables, now.tables, now.schema);
     // A regra vê mesmo o que sai: um pedido de propósito tem de ser contado.
     await start();
     const errors = consoleErrors.length;

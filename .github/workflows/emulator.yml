@@ -99,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A busca fica à parte: sem o Scryfall ela não diz nada.
+        # A busca fica à parte: sem o Scryfall ela não diz nada. A lista colada vai com ela.
         script: ${{ fromJSON(needs.page.result == 'success' && '["tudo", "busca"]' || format('["{0}"]', inputs.script)) }}
         api: ${{ fromJSON(inputs.script == 'WebView antigo' && '[28, 30, 31, 32, 33]' || format('[{0}]', inputs.api || '34')) }}
     steps:
@@ -166,7 +166,7 @@ jobs:
         run: node tools/ci/app-search.mjs novo.apk saida/busca
       - name: Lista colada
         id: list
-        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && matrix.script == 'lista' }}
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["lista", "busca"]'), matrix.script) }}
         run: node tools/ci/app-list.mjs novo.apk saida/lista
       - name: Backup
         id: backup
