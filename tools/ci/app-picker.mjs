@@ -350,9 +350,9 @@ await prove(out, {
     await run('window.upload()');
     await until('o envio não começou', async () => (await job()).sent > 5e6);
     const before = pid();
-    // O mesmo que tirar o aplicativo da lista de recentes.
+    // O mesmo que tirar o aplicativo da lista de recentes. O comando às vezes não volta.
     const task = /MainActivity t(\d+)/.exec(front())?.[1];
-    shell(`am stack remove ${task}`);
+    shell(`timeout 8 am stack remove ${task} || true`);
     await until('o aplicativo não foi encerrado', () => pid() !== before, 20_000);
     const kept = left();
     await start();
