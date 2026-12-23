@@ -46,7 +46,7 @@ await prove(out, {
     for (const wait of [0, 2_000]) {
       seen.push(await kept(wait, 4, () => {
         const task = /MainActivity t(\d+)/.exec(shell('dumpsys activity activities | grep -m1 ResumedActivity'))?.[1];
-        shell(`am stack remove ${task}`);
+        shell(`timeout 8 am stack remove ${task} || true`);
       }));
     }
     return seen.join('; ');
