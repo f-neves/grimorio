@@ -7,12 +7,11 @@ use std::{fmt, rc::Rc};
 
 use grimorio_core::{
     decks::DeckStore,
-    search::CardSearch,
     storage::{StoreAccess, StoreError, StoreStatus, TakeOver},
 };
 use leptos::{html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
-use crate::{failure::can_retry, modal::Modal, waiting::PATIENCE};
+use crate::{deck_code::LoadCards, failure::can_retry, modal::Modal, waiting::PATIENCE};
 
 /// O banco deste aparelho, com as duas metades da mesma ligação.
 #[derive(Clone)]
@@ -21,8 +20,9 @@ pub struct Stores {
     pub decks: Rc<dyn DeckStore>,
     /// Se o banco está ao alcance.
     pub access: Rc<dyn StoreAccess>,
-    /// A busca de cartas, uma só por página: é ela que conta os pedidos à rede.
-    pub cards: Rc<dyn CardSearch>,
+    /// Traz a busca de cartas. A página a chama uma vez só: é a busca que conta os
+    /// pedidos à rede.
+    pub cards: LoadCards,
     /// O que muda entre o site e o aplicativo nos avisos.
     pub advice: Advice,
 }

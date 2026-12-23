@@ -2,7 +2,9 @@
 resolver = "3"
 members = ["crates/*", "xtask"]
 # Código de prova tem workspace próprio e não entra no main (ADR 0002).
-exclude = ["provas"]
+# O `tools/split` também tem o dele: as dependências do separador não entram no Cargo.lock
+# do programa.
+exclude = ["provas", "tools/split"]
 
 [workspace.package]
 version = "0.1.0"

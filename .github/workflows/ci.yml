@@ -147,13 +147,26 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          workspaces: |
+            .
+            tools/split
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Trunk, wasm-bindgen e wasm-opt
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" trunk wasm-bindgen wasm-opt >> "$GITHUB_PATH"
       # `--offline` impede o trunk de baixar programa sem soma, e vale também
       # para o cargo: por isso as dependências vêm antes.
       - name: Dependências
-        run: cargo fetch --locked
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path tools/split/Cargo.toml
+      # À parte da montagem, para o tempo dele aparecer sozinho.
+      - name: Separador da página
+        run: |
+          cargo clippy --release --all-targets --locked --offline -- -D warnings
+          cargo fmt --check
+          cargo test --release --locked --offline
+          cargo build --release --locked --offline
+        working-directory: tools/split
       - name: Montagem
         run: trunk build --release --locked --offline
         working-directory: crates/grimorio-web

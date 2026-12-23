@@ -10,10 +10,16 @@ use std::path::{Path, PathBuf};
 /// Quem passar do teto por função nova sobe o teto no mesmo PR, com a medida e o
 /// motivo no texto do PR. Passar sem função nova é defeito a procurar.
 ///
-/// A página foi de 980.963 a 1.276.957 com a busca de cartas: é a primeira tela que usa o
-/// `grimorio-scryfall`, e ele vem inteiro, com a resolução de lista. Quem só abre a lista
-/// de decks baixa isso à toa, até a página ser dividida em pedaços.
-const MAX_BYTES: [(&str, u64); 2] = [("grimorio-web", 1_303_000), ("store-worker", 1_697_000)];
+/// O pedaço do deck vem antes da página porque o nome dele começa igual.
+const MAX_BYTES: [(&str, u64); 3] = [
+    ("grimorio-web-split-deck", 555_000),
+    ("grimorio-web", 814_000),
+    ("store-worker", 1_697_000),
+];
+
+/// O teto da página com os pedaços dela. Dividir repete código, e isso não aparece no
+/// tamanho de cada arquivo.
+const MAX_PAGE: u64 = 1_369_000;
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador
@@ -37,15 +43,23 @@ pub(crate) fn run(dist: &Path) -> Result<(), String> {
         return Err("nenhum WebAssembly no dist/".to_owned());
     }
     let mut problems = Vec::new();
+    let mut page = 0;
     for path in files {
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         if let Err(problem) = check_file(&name, bytes.len() as u64) {
             problems.push(problem);
         }
+        if name.starts_with("grimorio-web") {
+            page += bytes.len() as u64;
+        }
         if let Err(problem) = check_features(&bytes) {
             problems.push(format!("{}: {problem}", path.display()));
         }
+    }
+    println!("página com os pedaços: {page} bytes, teto de {MAX_PAGE}");
+    if let Err(problem) = check_size(page, MAX_PAGE) {
+        problems.push(format!("página com os pedaços: {problem}"));
     }
     if problems.is_empty() {
         Ok(())
@@ -201,9 +215,10 @@ mod tests {
 
     #[test]
     fn each_file_has_its_own_ceiling() {
-        assert!(check_file("grimorio-web-1a2b_bg.wasm", 1_303_000).is_ok());
-        assert!(check_file("grimorio-web-1a2b_bg.wasm", 1_303_001).is_err());
-        assert!(check_file("store-worker_bg.wasm", 1_303_001).is_ok());
+        for (start, max) in MAX_BYTES {
+            assert!(check_file(&format!("{start}-1a2b.wasm"), max).is_ok());
+            assert!(check_file(&format!("{start}-1a2b.wasm"), max + 1).is_err());
+        }
         assert!(check_file("outro_bg.wasm", 1).is_err());
     }
 

@@ -22,11 +22,14 @@ fn main() {
         use std::rc::Rc;
 
         let (decks, access) = grimorio_web::page::open();
-        let cards = grimorio_web::page::card_search(&decks);
+        let ours = decks.clone();
         Some(grimorio_ui::Stores {
             decks: Rc::new(decks),
             access: Rc::new(access),
-            cards: Rc::new(cards),
+            cards: Rc::new(move || {
+                let decks = ours.clone();
+                Box::pin(async move { grimorio_web::page::card_search(&decks).await })
+            }),
             advice: ADVICE,
         })
     };

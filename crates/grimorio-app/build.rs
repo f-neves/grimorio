@@ -7,4 +7,9 @@ fn main() {
         let _ = std::fs::create_dir_all("dist");
         tauri_build::build();
     }
+    // O `tools/split` precisa das relocações para separar a página publicada.
+    let is_wasm = std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32");
+    if is_wasm && std::env::var("PROFILE").as_deref() == Ok("release") {
+        println!("cargo::rustc-link-arg-bin=page=--emit-relocs");
+    }
 }
