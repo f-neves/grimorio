@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
-    CardsWritten, DeckCard, DeckCardId, DeckId, NewDeckCard, NewPrinting, Printing, PrintingChange,
-    edit_lines, over_limit,
+    CardsWritten, DeckCard, DeckCardId, DeckId, NewDeckCard, NewLine, NewPrinting, Printing,
+    PrintingChange, add_line, edit_lines, over_limit,
 };
 use grimorio_core::text::normalize_name;
 use grimorio_store::Store;
@@ -429,12 +429,16 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
             lines.remove(&Row::of(card).key);
         }
     }
+    let before: Vec<Row> = previewed.iter().map(Row::of).collect();
     let mut enter = |key: Key, quantity: u32| *lines.entry(key).or_default() += u64::from(quantity);
     match kind {
         0 | 1 => {
             let new = dice.card(true, true);
-            enter(Row::asked(&new).key, new.quantity);
-            store.add_card(deck, &new)
+            *lines = added(&before, &Row::asked(&new));
+            assert!(preview(&mut previewed, &new));
+            let written = store.add_card(deck, &new);
+            assert_added(store, deck, &previewed);
+            written
         }
         2 => {
             let zone = dice.pick(&ZONES);
@@ -511,6 +515,82 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
         }
     }
     .unwrap()
+}
+
+/// O deck depois de somar uma carta, pela regra escrita à parte.
+fn added(before: &[Row], new: &Row) -> Model {
+    let mut lines = model(before);
+    let mut key = new.key.clone();
+    if new.suggested.is_some() {
+        // De que carta é a linha, só pelo que o deck e a carta nova mostram.
+        let known = || {
+            before
+                .iter()
+                .chain([new])
+                .filter(|row| row.oracle.is_some())
+        };
+        let is_same = |row: &&Row| {
+            if row.oracle.is_some() {
+                return row.oracle == new.oracle;
+            }
+            let name = &row.names[0];
+            let having = |all: fn(&Row) -> &[String]| -> BTreeSet<_> {
+                let some = known().filter(|other| all(other).contains(name));
+                some.map(|other| &other.oracle).collect()
+            };
+            let mut owners = having(|row| &row.names);
+            if owners.is_empty() {
+                owners = having(|row| &row.faces);
+            }
+            owners == BTreeSet::from([&new.oracle])
+        };
+        let zone = before.iter().filter(|row| row.key.0 == key.0);
+        let same: Vec<_> = zone.filter(is_same).collect();
+        let near = same
+            .iter()
+            .filter(|row| (row.key.2, row.key.3) == (key.2, key.3));
+        let most = near.clone().map(|row| row.quantity).max();
+        if let Some(twin) = near.clone().find(|row| Some(row.quantity) == most) {
+            if same.iter().all(|row| row.printing.is_none()) {
+                lines.remove(&twin.key);
+                lines.insert(key.clone(), twin.quantity);
+            } else {
+                key = twin.key.clone();
+            }
+        }
+    }
+    *lines.entry(key).or_default() += new.quantity;
+    lines
+}
+
+/// Soma a carta nas linhas que a tela mostra. Diz se coube.
+fn preview(cards: &mut Vec<DeckCard>, new: &NewDeckCard) -> bool {
+    let line = NewLine {
+        id: DeckCardId(String::new()),
+        deck_id: DeckId(String::new()),
+        added_at: 0,
+    };
+    add_line(cards, new, line).is_some()
+}
+
+/// O deck ficou como a tela mostrou. O id e a hora das novas são do banco.
+fn assert_added(store: &Store, deck: &DeckId, previewed: &[DeckCard]) {
+    let saved = store.read_deck(deck).unwrap().cards;
+    let previewed: Vec<_> = previewed
+        .iter()
+        .zip(&saved)
+        .map(|(card, saved)| {
+            let mut card = card.clone();
+            if card.id.0.is_empty() {
+                card.id = saved.id.clone();
+                card.deck_id = saved.deck_id.clone();
+                card.added_at = saved.added_at;
+            }
+            card
+        })
+        .chain(previewed.iter().skip(saved.len()).cloned())
+        .collect();
+    assert_eq!(previewed, saved);
 }
 
 /// A tela mostra a mudança antes de o banco responder, com a mesma regra dele.
@@ -668,8 +748,11 @@ pub(crate) fn add_lists() {
                 }
                 list.push(card);
             }
-            let had = one.read_deck(&deck).unwrap().cards.len();
+            let mut previewed = one.read_deck(&deck).unwrap().cards;
+            let had = previewed.len();
             let written = one.add_cards(&deck, &list).unwrap();
+            assert!(list.iter().all(|new| preview(&mut previewed, new)), "{at}");
+            assert_added(&one, &deck, &previewed);
             let mut touched = BTreeSet::new();
             for card in &list {
                 let step = many.add_card(&other, card).unwrap();

@@ -612,7 +612,10 @@ pub fn over_limit(
 
 #[cfg(test)]
 mod tests {
-    use super::{CardKey, DeckCard, DeckCardId, DeckId, edit_lines, group_cards, put_line};
+    use super::{
+        CardKey, DeckCard, DeckCardId, DeckId, NewDeckCard, NewLine, add_line, edit_lines,
+        group_cards, put_line,
+    };
     use crate::{csv::CardFinish, deck_import::CardZone};
 
     /// Id, zona, impressão (vazia na pendente), nome, cópias e proxy.
@@ -674,6 +677,36 @@ mod tests {
             assert_eq!(put_line(&mut cards, new), last);
         }
         assert_eq!(cards.len(), 6);
+    }
+
+    #[test]
+    fn a_sum_that_does_not_fit_changes_nothing() {
+        let mut cards = vec![line("a", CardZone::Main, "opt", "Opt", 2, false)];
+        let before = cards.clone();
+        let mut new = NewDeckCard {
+            name: "Opt".to_owned(),
+            zone: CardZone::Main,
+            quantity: u32::MAX - 1,
+            finish: CardFinish::Nonfoil,
+            proxy: false,
+            printing: None,
+        };
+        let entry = || NewLine {
+            id: DeckCardId("n".to_owned()),
+            deck_id: DeckId("deck".to_owned()),
+            added_at: 7,
+        };
+        // A que só tem nome não procura a que tem edição: entra no fim, com o id dado.
+        assert_eq!(add_line(&mut cards, &new, entry()), Some(1));
+        assert_eq!((&*cards[1].id.0, cards[1].added_at), ("n", 7));
+        assert_eq!(cards[0], before[0]);
+        new.quantity = 2;
+        let full = cards.clone();
+        assert_eq!(add_line(&mut cards, &new, entry()), None);
+        assert_eq!(cards, full);
+        new.quantity = 1;
+        assert_eq!(add_line(&mut cards, &new, entry()), Some(1));
+        assert_eq!(shown(&cards), [("a", 2), ("n", u32::MAX)]);
     }
 
     #[test]
