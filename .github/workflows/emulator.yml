@@ -73,7 +73,7 @@ jobs:
       - name: Fumaça
         id: smoke
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["fumaça", "tudo"]'), inputs.script) }}
-        run: node tools/ci/app-smoke.mjs novo.apk antigo.apk saida/fumaca "$LAPS" $CARDS
+        run: node tools/ci/app-smoke.mjs novo.apk antigo.apk saida/fumaca "$LAPS" ${CARDS:+"$CARDS"}
         env:
           LAPS: ${{ inputs.laps }}
           CARDS: ${{ (inputs.cards || inputs.script == 'tudo') && '--cartas' || '' }}
