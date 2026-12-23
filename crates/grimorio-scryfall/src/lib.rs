@@ -10,7 +10,9 @@ mod client;
 mod fetch;
 mod index;
 mod list;
+mod missing;
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::rc::Rc;
@@ -19,8 +21,8 @@ use std::time::Duration;
 use grimorio_core::deck_import::ParsedEntry;
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{
-    CardIndex, CardSearch, Edition, Editions, FoundCard, FoundCards, KnownCards, Progress,
-    ResolvedEntry, Search, SearchError, Source,
+    CardIndex, CardSearch, Edition, Editions, FoundCard, FoundCards, KnownCards, MissingCards,
+    Progress, ResolvedEntry, Search, SearchError, Source,
 };
 use grimorio_core::text::{name_key as key, search_name};
 
@@ -51,6 +53,8 @@ struct Inner {
     client: Client,
     known: Rc<dyn KnownCards>,
     index: Rc<dyn CardIndex>,
+    /// Quantas vezes já se pediram as fichas que faltam. Só a última continua.
+    fetches: Cell<u32>,
 }
 
 impl fmt::Debug for Scryfall {
@@ -66,6 +70,7 @@ impl Scryfall {
             client,
             known,
             index,
+            fetches: Cell::default(),
         }))
     }
 }
@@ -73,12 +78,18 @@ impl Scryfall {
 impl CardSearch for Scryfall {
     fn search(&self, text: String) -> Search<FoundCards> {
         let inner = self.0.clone();
-        Box::pin(async move { inner.search(&text, false).await })
+        Box::pin(async move {
+            let _ahead = inner.client.ahead();
+            inner.search(&text, false).await
+        })
     }
 
     fn search_web(&self, text: String) -> Search<FoundCards> {
         let inner = self.0.clone();
-        Box::pin(async move { inner.search(&text, true).await })
+        Box::pin(async move {
+            let _ahead = inner.client.ahead();
+            inner.search(&text, true).await
+        })
     }
 
     fn resolve_list(
@@ -87,12 +98,23 @@ impl CardSearch for Scryfall {
         progress: Box<dyn Fn(Progress)>,
     ) -> Search<Vec<ResolvedEntry>> {
         let inner = self.0.clone();
-        Box::pin(async move { list::resolve(&inner, entries, &*progress).await })
+        Box::pin(async move {
+            let _ahead = inner.client.ahead();
+            list::resolve(&inner, entries, &*progress).await
+        })
     }
 
     fn editions(&self, oracle_id: String) -> Search<Editions> {
         let inner = self.0.clone();
-        Box::pin(async move { inner.editions(oracle_id).await })
+        Box::pin(async move {
+            let _ahead = inner.client.ahead();
+            inner.editions(oracle_id).await
+        })
+    }
+
+    fn fetch_missing(&self, progress: Box<dyn Fn(Progress)>) -> Search<MissingCards> {
+        let inner = self.0.clone();
+        Box::pin(async move { missing::fetch(&inner, &*progress).await })
     }
 }
 
@@ -199,6 +221,7 @@ impl Inner {
             None => Ok(Page {
                 data: Vec::new(),
                 has_more: false,
+                not_found: Vec::new(),
             }),
         }
     }

@@ -179,6 +179,10 @@ impl DeckStore for Bank {
     fn replace_cards(&self, _: DeckId, _: Vec<NewDeckCard>) -> Reply<CardsWritten> {
         unused()
     }
+
+    fn lacks_card_data(&self) -> Reply<bool> {
+        unused()
+    }
 }
 
 fn unused<T: 'static>() -> Reply<T> {

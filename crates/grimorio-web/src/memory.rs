@@ -568,6 +568,11 @@ impl MemoryStore {
 }
 
 impl DeckStore for MemoryStore {
+    /// As cartas de exemplo têm ficha.
+    fn lacks_card_data(&self) -> Reply<bool> {
+        self.reply("lacks_card_data", |_| Ok(false))
+    }
+
     fn list(&self) -> Reply<Vec<DeckSummary>> {
         self.reply("list", |decks| {
             Ok(decks.iter().map(|deck| deck.summary.clone()).collect())

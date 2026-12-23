@@ -15,6 +15,15 @@ pub(crate) struct Page {
     pub(crate) data: Vec<Card>,
     #[serde(default)]
     pub(crate) has_more: bool,
+    /// Os pedidos de uma lista que o Scryfall não reconhece, como foram.
+    #[serde(default)]
+    pub(crate) not_found: Vec<Identifier>,
+}
+
+/// Um pedido de lista. Só interessa o que foi feito pelo id.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Identifier {
+    pub(crate) id: Option<String>,
 }
 
 impl Page {
@@ -49,7 +58,7 @@ impl Page {
 #[derive(Debug, Deserialize)]
 #[expect(clippy::struct_field_names, reason = "são os nomes do Scryfall")]
 pub(crate) struct Card {
-    id: String,
+    pub(crate) id: String,
     lang: String,
     layout: String,
     set: String,
@@ -190,7 +199,8 @@ impl Card {
         self.promo_types.iter().any(|kind| kind == "playtest")
     }
 
-    fn is_digital(&self) -> bool {
+    /// Só existe nos jogos digitais.
+    pub(crate) fn is_digital(&self) -> bool {
         !self.games.is_empty() && !self.games.iter().any(|game| game == "paper")
     }
 
