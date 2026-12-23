@@ -1,3 +1,5 @@
+# Ao trocar, confira que o trunk ainda manda o evento `TrunkApplicationStarted`: sem ele, o
+# `requirements.js` põe o aviso dos 30 s em toda abertura.
 trunk-version = "=0.22.2"
 
 [build]
