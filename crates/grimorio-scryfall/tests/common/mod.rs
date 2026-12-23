@@ -10,7 +10,10 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use grimorio_core::decks::Printing;
-use grimorio_core::search::{CardIndex, IndexFile, IndexState, KnownCards, Listed, Search};
+use grimorio_core::search::{
+    CardIndex, IndexFile, IndexState, KnownCards, LearnedPrinting, Listed, MissingPrinting, Search,
+    UnknownPrinting,
+};
 use grimorio_core::storage::{Reply, StoreError};
 use grimorio_core::text::{name_key, normalize_name};
 use grimorio_scryfall::{Answer, Request, Scryfall, Unreachable, Web};
@@ -27,6 +30,8 @@ pub(crate) enum Fault {
     Status(u16, Option<u64>),
     /// Uma resposta inventada.
     Says(Value),
+    /// A de `Net::asked`, que o teste escolhe depois de ver o pedido.
+    Asked,
     /// Uma resposta que não chegou inteira.
     Cut,
 }
@@ -37,6 +42,7 @@ pub(crate) struct Net {
     now: Cell<Duration>,
     alarms: RefCell<BTreeSet<Duration>>,
     pub(crate) faults: RefCell<VecDeque<Fault>>,
+    pub(crate) asked: RefCell<Option<Fault>>,
     pub(crate) is_down: Cell<bool>,
     pub(crate) sent: RefCell<Vec<(Duration, Request)>>,
 }
@@ -116,7 +122,12 @@ impl Web for World {
                     text: text.to_string(),
                 })
             };
+            let fault = match fault {
+                Some(Fault::Asked) => world.0.asked.take(),
+                fault => fault,
+            };
             match fault.unwrap_or(Fault::None) {
+                Fault::Asked => panic!("o teste não escolheu a resposta"),
                 Fault::None => {
                     let record = recorded(&request);
                     let status = record["status"].as_u64().unwrap();
@@ -177,10 +188,12 @@ pub(crate) struct Device {
     pub(crate) listed: Rc<RefCell<Vec<Printing>>>,
     /// As coleções de teste de jogo, para o índice.
     pub(crate) playtest: &'static [&'static str],
-    /// Os ids usados nos decks e na coleção.
-    pub(crate) used: Rc<RefCell<Vec<String>>>,
-    /// Os que o Scryfall disse não conhecer.
-    pub(crate) unknown: Rc<RefCell<Vec<String>>>,
+    /// As impressões usadas nos decks e na coleção.
+    pub(crate) used: Rc<RefCell<Vec<MissingPrinting>>>,
+    /// As que ficaram sem ficha.
+    pub(crate) unknown: Rc<RefCell<Vec<UnknownPrinting>>>,
+    /// Os ids das que só existem nos jogos digitais.
+    pub(crate) digital: Rc<RefCell<BTreeSet<String>>>,
 }
 
 impl Device {
@@ -194,6 +207,17 @@ impl Device {
     }
 }
 
+impl Device {
+    /// O que serve de resposta a uma busca.
+    fn paper<T: 'static>(&self, work: impl FnOnce(&[Printing]) -> T) -> Reply<T> {
+        self.reply(|seen| {
+            let mut paper = seen.clone();
+            paper.retain(|printing| !self.digital.borrow().contains(&printing.id));
+            work(&paper)
+        })
+    }
+}
+
 fn names(printing: &Printing) -> impl Iterator<Item = String> {
     let names = [Some(&printing.name), printing.printed_name.as_ref()];
     names.into_iter().flatten().map(|name| normalize_name(name))
@@ -201,7 +225,7 @@ fn names(printing: &Printing) -> impl Iterator<Item = String> {
 
 impl KnownCards for Device {
     fn by_names(&self, wanted: Vec<String>) -> Reply<Vec<Vec<Printing>>> {
-        self.reply(|seen| {
+        self.paper(|seen| {
             let find = |name: &String| {
                 let name = normalize_name(name);
                 let whole = |p: &&Printing| names(p).any(|other| other == name);
@@ -219,7 +243,7 @@ impl KnownCards for Device {
     }
 
     fn containing(&self, text: String, limit: u32) -> Reply<Vec<Printing>> {
-        self.reply(|seen| {
+        self.paper(|seen| {
             let has = |p: &&Printing| names(p).any(|n| text.split(' ').all(|w| n.contains(w)));
             let found = seen.iter().filter(has).take(limit as usize);
             found.cloned().collect()
@@ -227,7 +251,7 @@ impl KnownCards for Device {
     }
 
     fn of_card(&self, oracle_id: String) -> Reply<Vec<Printing>> {
-        self.reply(|seen| {
+        self.paper(|seen| {
             let same = seen.iter().filter(|p| p.oracle_id == oracle_id);
             same.cloned().collect()
         })
@@ -240,25 +264,25 @@ impl KnownCards for Device {
         })
     }
 
-    fn missing(&self) -> Reply<Vec<String>> {
+    fn missing(&self) -> Reply<Vec<MissingPrinting>> {
         self.reply(|seen| {
-            let is_missing = |id: &&String| {
-                seen.iter().all(|seen| seen.id != **id) && !self.unknown.borrow().contains(id)
+            let (used, unknown) = (self.used.borrow(), self.unknown.borrow());
+            let is_missing = |used: &&MissingPrinting| {
+                let is_seen = seen.iter().any(|seen| seen.id == used.id);
+                !is_seen && !unknown.iter().any(|unknown| unknown.id == used.id)
             };
-            self.used
-                .borrow()
-                .iter()
-                .filter(is_missing)
-                .cloned()
-                .collect()
+            used.iter().filter(is_missing).cloned().collect()
         })
     }
 
-    fn learn(&self, printings: Vec<Printing>, unknown: Vec<String>) -> Reply<()> {
+    fn learn(&self, printings: Vec<LearnedPrinting>, unknown: Vec<UnknownPrinting>) -> Reply<()> {
         if !self.is_broken.get() {
             self.unknown.borrow_mut().extend(unknown);
         }
-        self.remember(printings)
+        let digital = printings.iter().filter(|new| new.is_digital);
+        let digital = digital.map(|new| new.printing.id.clone());
+        self.digital.borrow_mut().extend(digital);
+        self.remember(printings.into_iter().map(|new| new.printing).collect())
     }
 }
 

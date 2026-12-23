@@ -11,6 +11,7 @@ use common::{File, battery, card, dump, pending, printing};
 use grimorio_core::collection::{NewCollectionCard, Place};
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::decks::{NewDeckCard, Printing};
+use grimorio_core::search::{LearnedPrinting, UnknownPrinting};
 use grimorio_core::storage::StoreError;
 use grimorio_store::Store;
 
@@ -23,6 +24,8 @@ battery! {
     editions_of_a_card
     bad_data_changes_nothing
     what_is_missing
+    names_of_what_is_missing
+    digital_only_shows_its_data
     unknown_ids_wait_a_month
     only_the_card_data_changes
 }
@@ -151,6 +154,27 @@ fn forget(store: Store, file: &File) -> Store {
     file.with(conn)
 }
 
+fn learned(printing: Printing) -> LearnedPrinting {
+    LearnedPrinting {
+        printing,
+        is_digital: false,
+    }
+}
+
+fn unknown(id: &str) -> UnknownPrinting {
+    UnknownPrinting {
+        id: id.to_owned(),
+        reason: "motivo".to_owned(),
+    }
+}
+
+/// Os ids que faltam.
+fn missing(store: &Store) -> Vec<String> {
+    let missing = store.missing_printings().unwrap();
+    assert_eq!(store.lacks_card_data().unwrap(), !missing.is_empty());
+    missing.into_iter().map(|card| card.id).collect()
+}
+
 fn what_is_missing(file: &File) {
     let mut store = file.store();
     let deck = store.create_deck("Um", None).unwrap().id;
@@ -167,12 +191,63 @@ fn what_is_missing(file: &File) {
         let card = owned(Some(printing(name, "a")), name, 1);
         store.add_to_collection(&card).unwrap();
     }
-    assert_eq!(store.missing_printings().unwrap(), Vec::<String>::new());
+    assert_eq!(missing(&store), Vec::<String>::new());
     let mut store = forget(store, file);
     // Uma vez cada, e só do que se usa.
-    assert_eq!(store.missing_printings().unwrap(), ["Opt-a", "Ponder-a"]);
-    store.learn(&[printing("Opt", "a")], &[]).unwrap();
-    assert_eq!(store.missing_printings().unwrap(), ["Ponder-a"]);
+    assert_eq!(missing(&store), ["Opt-a", "Ponder-a"]);
+    store.learn(&[learned(printing("Opt", "a"))], &[]).unwrap();
+    assert_eq!(missing(&store), ["Ponder-a"]);
+}
+
+fn names_of_what_is_missing(file: &File) {
+    let mut store = file.store();
+    let deck = store.create_deck("Um", None).unwrap().id;
+    store.add_card(&deck, &card(printing("Opt", "a"))).unwrap();
+    for name in ["Optar", "Opt", "Optar"] {
+        let card = owned(Some(printing("Opt", "a")), name, 1);
+        store.add_to_collection(&card).unwrap();
+    }
+    let store = forget(store, file);
+    let found = store.missing_printings().unwrap();
+    assert_eq!(found.len(), 1);
+    // A linha da coleção fica com o nome de quando entrou.
+    assert_eq!(found[0].names, ["Opt", "Optar"]);
+}
+
+fn digital_only_shows_its_data(file: &File) {
+    let mut store = file.store();
+    let deck = store.create_deck("Um", None).unwrap().id;
+    let lotus = printing("Black Lotus", "vma");
+    store.add_card(&deck, &card(lotus.clone())).unwrap();
+    let mut store = forget(store, file);
+    let new = LearnedPrinting {
+        printing: lotus.clone(),
+        is_digital: true,
+    };
+    store.learn(&[new], &[]).unwrap();
+    let is_hidden = |store: &Store| {
+        let name = ["Black Lotus".to_owned()];
+        assert_eq!(store.known_by_names(&name).unwrap(), [vec![]]);
+        assert_eq!(store.known_containing("lotus", 9).unwrap(), []);
+        assert_eq!(store.known_of_card("oracle-Black Lotus").unwrap(), []);
+    };
+    is_hidden(&store);
+    let shown = store.read_deck(&deck).unwrap().cards;
+    assert_eq!(shown[0].printing, Some(lotus.clone()));
+    assert_eq!(missing(&store), Vec::<String>::new());
+
+    // Copiada para outro deck, com um dado a mais, continua digital.
+    let other = store.create_deck("Dois", None).unwrap().id;
+    let changed = Printing {
+        oracle_text: "Outro texto.".to_owned(),
+        ..lotus
+    };
+    store.add_card(&other, &card(changed)).unwrap();
+    is_hidden(&store);
+    // Com a de papel, só ela responde.
+    store.remember(&[printing("Black Lotus", "lea")]).unwrap();
+    let found = store.known_of_card("oracle-Black Lotus").unwrap();
+    assert_eq!(ids(&found), ["Black Lotus-lea"]);
 }
 
 fn unknown_ids_wait_a_month(file: &File) {
@@ -180,9 +255,10 @@ fn unknown_ids_wait_a_month(file: &File) {
     let card = owned(Some(printing("Opt", "a")), "Opt", 1);
     store.add_to_collection(&card).unwrap();
     let mut store = forget(store, file);
-    let id = ["Opt-a".to_owned()];
-    store.learn(&[], &id).unwrap();
-    assert_eq!(store.missing_printings().unwrap(), Vec::<String>::new());
+    let id = ["Opt-a"];
+    let gone = [unknown("Opt-a")];
+    store.learn(&[], &gone).unwrap();
+    assert_eq!(missing(&store), Vec::<String>::new());
 
     let day = 24 * 60 * 60 * 1000_i64;
     // Venceu, ainda não, e a do relógio que voltou.
@@ -194,15 +270,11 @@ fn unknown_ids_wait_a_month(file: &File) {
         )
         .unwrap();
         store = file.with(conn);
-        assert_eq!(
-            store.missing_printings().unwrap() == id,
-            is_missing,
-            "{moved}"
-        );
+        assert_eq!(missing(&store) == id, is_missing, "{moved}");
     }
     // Perguntar de novo renova a data.
-    store.learn(&[], &id).unwrap();
-    assert_eq!(store.missing_printings().unwrap(), Vec::<String>::new());
+    store.learn(&[], &gone).unwrap();
+    assert_eq!(missing(&store), Vec::<String>::new());
 
     // A ficha que chega por outro caminho tira a marca, e quem chega depois dela não a põe.
     let marks = |store: Store| -> (u32, Store) {
@@ -214,7 +286,7 @@ fn unknown_ids_wait_a_month(file: &File) {
     store.remember(&[printing("Opt", "a")]).unwrap();
     let (count, mut store) = marks(store);
     assert_eq!(count, 0);
-    store.learn(&[], &id).unwrap();
+    store.learn(&[], &gone).unwrap();
     assert_eq!(marks(store).0, 0);
 }
 
@@ -275,21 +347,21 @@ fn only_the_card_data_changes(file: &File) {
         total = copies(&store);
         (before, store) = lines(store, file);
 
-        let mut missing = store.missing_printings().unwrap();
-        let count = missing.len();
-        while !missing.is_empty() {
-            let id = missing.swap_remove(roll(missing.len()));
+        let mut ids = missing(&store);
+        let count = ids.len();
+        while !ids.is_empty() {
+            let id = ids.swap_remove(roll(ids.len()));
             let (name, set) = id.rsplit_once('-').unwrap();
             if roll(5) == 0 {
-                store.learn(&[], std::slice::from_ref(&id)).unwrap();
+                store.learn(&[], &[unknown(&id)]).unwrap();
             } else {
-                store.learn(&[printing(name, set)], &[]).unwrap();
+                store.learn(&[learned(printing(name, set))], &[]).unwrap();
             }
             let after;
             (after, store) = lines(store, file);
             assert_eq!(after, before, "sorteio {seed}");
         }
-        assert!(count > 0 && store.missing_printings().unwrap().is_empty());
+        assert!(count > 0 && missing(&store).is_empty());
         assert_eq!(copies(&store), total);
         // Quem ganhou ficha sabe de que carta é; a que só tem nome continua à parte.
         for deck in &decks {

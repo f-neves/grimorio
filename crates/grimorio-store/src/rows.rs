@@ -204,14 +204,16 @@ fn move_shared(conn: &Connection, old: &str, new: &str) -> Result<()> {
     Ok(())
 }
 
+/// A marca de digital fica como estava: quem a muda é quem recebe a ficha do Scryfall.
 fn write_printing(conn: &Connection, new: &Printing) -> Result<()> {
     let letters = |colors: &[Color]| colors.iter().map(|c| c.letter()).collect::<String>();
     conn.prepare_cached(
         "INSERT OR REPLACE INTO printings
            (id, oracle_id, set_code, collector_number, lang, name, printed_name,
             type_line, oracle_text, mana_cost, mana_value, colors,
-            color_identity, layout, has_back)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            color_identity, layout, has_back, is_digital)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+           COALESCE((SELECT is_digital FROM printings WHERE id = ?1), 0))",
     )?
     .execute(params![
         new.id,

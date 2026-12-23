@@ -12,14 +12,31 @@ use std::time::Duration;
 
 use common::{Device, Fault, World, poll, scene};
 use grimorio_core::deck_import::parse_deck_list;
-use grimorio_core::search::{CardSearch, MissingCards, Progress, Search, SearchError};
+use grimorio_core::search::{
+    CardSearch, MissingCards, MissingPrinting, Progress, Resolution, Search, SearchError,
+};
 use grimorio_scryfall::{INTERVAL, Scryfall};
 use serde_json::{Value, json};
 
 const FULL: &str = include_str!("respostas/34.json");
 
+fn used(id: &str, name: &str) -> MissingPrinting {
+    MissingPrinting {
+        id: id.to_owned(),
+        names: vec![name.to_owned()],
+    }
+}
+
 fn use_cards(device: &Device, count: usize) {
-    *device.used.borrow_mut() = (0..count).map(|at| format!("id-{at:04}")).collect();
+    let ids = (0..count).map(|at| format!("id-{at:04}"));
+    *device.used.borrow_mut() = ids.map(|id| used(&id, &id)).collect();
+}
+
+/// Os ids que ficaram sem ficha, com o motivo.
+fn without(device: &Device) -> Vec<(String, String)> {
+    let unknown = device.unknown.borrow();
+    let pairs = unknown.iter().map(|no| (no.id.clone(), no.reason.clone()));
+    pairs.collect()
 }
 
 /// Uma carta inventada, como o Scryfall a mandaria.
@@ -60,20 +77,34 @@ fn a_full_batch() {
     let ids = ids.iter().map(|id| id["id"].as_str().unwrap().to_owned());
     let ids: Vec<_> = ids.collect();
     let (world, device, search) = scene();
-    device.used.borrow_mut().clone_from(&ids);
+    let names: Vec<_> = record["body"]["data"].as_array().unwrap().iter().collect();
+    *device.used.borrow_mut() = ids
+        .iter()
+        .map(|id| {
+            let card = names.iter().find(|card| card["id"] == **id);
+            used(
+                id,
+                card.map_or("Não existe", |card| card["name"].as_str().unwrap()),
+            )
+        })
+        .collect();
     let (found, steps) = fetch(&world, &search);
     assert_eq!(found, MissingCards::default());
     assert_eq!(steps, [(0, 75), (75, 75)]);
-    assert_eq!(
-        *device.unknown.borrow(),
-        ["00000000-0000-4000-8000-000000000000"]
-    );
+    let nobody = "00000000-0000-4000-8000-000000000000";
+    let reason = "o Scryfall não conhece";
+    assert_eq!(without(&device), [(nobody.to_owned(), reason.to_owned())]);
     let seen = device.seen.borrow().clone();
     assert_eq!(seen.len(), 74);
     assert!(seen.iter().all(|card| ids.contains(&card.id)));
     assert!(seen.iter().all(|card| !card.type_line.is_empty()));
     assert!(seen.iter().any(|card| card.layout == "token"));
-    assert!(seen.iter().any(|card| card.name == "Black Lotus"));
+    let digital: Vec<_> = seen
+        .iter()
+        .filter(|card| device.digital.borrow().contains(&card.id))
+        .map(|card| &*card.name)
+        .collect();
+    assert_eq!(digital, ["Black Lotus"]);
     // Sem nenhuma faltando, não há pedido.
     assert_eq!(fetch(&world, &search), (found, vec![(0, 0)]));
     assert_eq!(world.times().len(), 1);
@@ -115,41 +146,216 @@ fn when_scryfall_asks_to_wait() {
     }
 }
 
-/// Só o que o Scryfall diz não conhecer fica anotado.
+/// A resposta que não chega inteira, ou não é de carta, não diz nada de nenhuma.
 #[test]
 fn an_answer_that_says_nothing_marks_nothing() {
     for bad in [
         Fault::Cut,
         Fault::Says(json!({})),
         Fault::Says(json!([])),
-        Fault::Status(400, None),
+        Fault::Status(403, None),
     ] {
         let (world, device, search) = scene();
         use_cards(&device, 225);
-        // Um lote assim não segura o seguinte. O segundo encerra.
-        world.fail([bad.clone(), batch(75..150), bad]);
+        world.fail([batch(0..75), bad]);
         let (found, _) = fetch(&world, &search);
         assert_eq!(found.left, 150);
         assert!(matches!(found.error, Some(SearchError::Failed(_))));
         assert_eq!(device.seen.borrow().len(), 75);
         assert!(device.unknown.borrow().is_empty());
+        assert_eq!(world.times().len(), 2);
     }
-    // A que não veio, a que ninguém pediu e a que não diz de que carta é.
+}
+
+/// A que não veio, a que ninguém pediu e as que não dizem de que carta são. Nenhuma é pedida de
+/// novo na abertura seguinte.
+#[test]
+fn a_card_without_data_is_not_asked_again() {
     let (world, device, search) = scene();
-    use_cards(&device, 3);
-    let mut nameless = raw("id-0001");
-    nameless["oracle_id"] = Value::Null;
+    use_cards(&device, 5);
+    let (mut none, mut empty) = (raw("id-0001"), raw("id-0002"));
+    none["oracle_id"] = Value::Null;
+    empty["oracle_id"] = json!("");
     world.fail([Fault::Says(json!({
-        "data": [raw("id-0000"), nameless, raw("outra")],
-        "not_found": [{ "id": "mais uma" }, { "name": "x" }],
+        "data": [raw("id-0000"), none, empty, raw("outra")],
+        "not_found": [{ "id": "id-0003" }, { "id": "mais uma" }, { "name": "x" }],
     }))]);
-    let left = MissingCards {
-        left: 2,
-        error: None,
-    };
-    assert_eq!(fetch(&world, &search).0, left);
+    assert_eq!(fetch(&world, &search).0, MissingCards::default());
     assert_eq!(device.seen.borrow().len(), 1);
+    let reasons = [
+        ("id-0001", "sem oracle_id"),
+        ("id-0002", "sem oracle_id"),
+        ("id-0003", "o Scryfall não conhece"),
+        ("id-0004", "não veio na resposta"),
+    ];
+    let reasons = reasons.map(|(id, why)| (id.to_owned(), why.to_owned()));
+    assert_eq!(without(&device), reasons);
+    fetch(&world, &search);
+    assert_eq!(world.times().len(), 1);
+}
+
+/// O que fazer com um id do lote.
+#[derive(Clone, Copy)]
+enum Bad {
+    /// O Scryfall recusa o pedido inteiro.
+    Refused,
+    /// A carta vem num formato que não se lê.
+    Odd,
+}
+
+/// Responde a cada pedido como o Scryfall, com estes ids estragados.
+fn answer_all(world: &World, search: &Scryfall, bad: &[(&str, Bad)]) -> MissingCards {
+    let mut fetching = search.fetch_missing(Box::new(|_| ()));
+    let mut answered = 0;
+    loop {
+        // O pedido só lê a resposta depois da demora: dá tempo de prepará-la.
+        let is_empty = world.0.faults.borrow().is_empty();
+        world.fail(is_empty.then_some(Fault::Asked));
+        if let Poll::Ready(found) = poll(&mut fetching) {
+            world.0.faults.borrow_mut().clear();
+            return found;
+        }
+        let sent = world.0.sent.borrow().len();
+        if sent > answered {
+            answered = sent;
+            let body = world.0.sent.borrow()[sent - 1].1.body.clone().unwrap();
+            let body: Value = serde_json::from_str(&body).unwrap();
+            let ids = body["identifiers"].as_array().unwrap().iter();
+            let ids: Vec<_> = ids.map(|id| id["id"].as_str().unwrap()).collect();
+            let of = |id: &str| bad.iter().find(|(bad, _)| *bad == id).map(|(_, how)| *how);
+            let reply = if ids.iter().any(|id| matches!(of(id), Some(Bad::Refused))) {
+                Fault::Status(400, None)
+            } else {
+                let card = |id: &&str| match of(id) {
+                    Some(_) => json!({ "id": id, "name": 7 }),
+                    None => raw(id),
+                };
+                let cards: Vec<_> = ids.iter().map(card).collect();
+                Fault::Says(json!({ "data": cards, "not_found": [] }))
+            };
+            *world.0.asked.borrow_mut() = Some(reply);
+        }
+        world.tick();
+    }
+}
+
+/// Um id que o Scryfall recusa, ou dois, ou uma carta que não se lê: as outras ganham a ficha
+/// na mesma vez, e os ruins não são pedidos de novo.
+#[test]
+fn bad_ids_do_not_hold_the_others() {
+    let cases: [&[(&str, Bad)]; 5] = [
+        &[("id-0030", Bad::Refused)],
+        &[("id-0000", Bad::Refused), ("id-0074", Bad::Refused)],
+        &[("id-0040", Bad::Refused), ("id-0041", Bad::Refused)],
+        &[("id-0012", Bad::Odd)],
+        &[("id-0012", Bad::Odd), ("id-0100", Bad::Refused)],
+    ];
+    for bad in cases {
+        let (world, device, search) = scene();
+        use_cards(&device, 150);
+        assert_eq!(answer_all(&world, &search, bad), MissingCards::default());
+        assert_eq!(device.seen.borrow().len(), 150 - bad.len());
+        let marked = without(&device);
+        assert_eq!(marked.len(), bad.len());
+        for (id, _) in bad {
+            assert!(marked.contains(&((*id).to_owned(), "pedido recusado".to_owned())));
+        }
+        let count = world.times().len();
+        assert!(count <= 2 + 14 * bad.len(), "{count} pedidos");
+        fetch(&world, &search);
+        assert_eq!(world.times().len(), count);
+    }
+    // Sozinho, sem nenhuma outra resposta.
+    let (world, device, search) = scene();
+    use_cards(&device, 1);
+    world.fail([Fault::Status(400, None)]);
+    assert_eq!(fetch(&world, &search).0, MissingCards::default());
+    assert_eq!(device.unknown.borrow().len(), 1);
+}
+
+/// Se o Scryfall recusa tudo, a culpa não é dos ids: para logo e não anota nenhum.
+#[test]
+fn a_scryfall_that_refuses_everything_marks_nothing() {
+    let (world, device, search) = scene();
+    use_cards(&device, 300);
+    world.fail(vec![Fault::Status(400, None); 100]);
+    let (found, _) = fetch(&world, &search);
+    assert_eq!(found.left, 300);
+    assert!(matches!(found.error, Some(SearchError::Failed(_))));
     assert!(device.unknown.borrow().is_empty());
+    assert!(world.times().len() < 40, "{}", world.times().len());
+}
+
+/// O id certo com a ficha de outra carta. O nome em português numa impressão em inglês não é
+/// outra carta: o aplicativo antigo trocava a edição e deixava o nome.
+#[test]
+fn the_name_tells_another_card() {
+    let named = |id: &str, name: &str, printed: Option<&str>| {
+        let mut card = raw(id);
+        card["name"] = json!(name);
+        card["printed_name"] = json!(printed);
+        card["oracle_id"] = json!(format!("oracle-{name}"));
+        card
+    };
+    let (world, device, search) = scene();
+    let read = |card: Value| {
+        let (world, device, search) = scene();
+        let id = card["id"].as_str().unwrap().to_owned();
+        let name = card["name"].as_str().unwrap().to_owned();
+        *device.used.borrow_mut() = vec![used(&id, &name)];
+        world.fail([Fault::Says(json!({ "data": [card] }))]);
+        fetch(&world, &search);
+        device.seen.borrow()[0].clone()
+    };
+    *device.listed.borrow_mut() = vec![
+        read(named("1", "Lightning Bolt", Some("Raio"))),
+        read(named("2", "Shock", Some("Choque"))),
+    ];
+    *device.used.borrow_mut() = vec![
+        used("a", "Raio"),
+        used("b", "Choque"),
+        used("c", "Nome que ninguém conhece"),
+        used("d", "Relâmpago"),
+    ];
+    world.fail([Fault::Says(json!({ "data": [
+        named("a", "Lightning Bolt", None),
+        named("b", "Lightning Bolt", None),
+        named("c", "Lightning Bolt", None),
+        named("d", "Lightning Bolt", Some("Relampago")),
+    ] }))]);
+    assert_eq!(fetch(&world, &search).0, MissingCards::default());
+    let seen = device.seen.borrow();
+    let seen: Vec<_> = seen.iter().map(|card| &*card.id).collect();
+    assert_eq!(seen, ["a", "c", "d"]);
+    let other = "a ficha é de outra carta";
+    assert_eq!(without(&device), [("b".to_owned(), other.to_owned())]);
+}
+
+/// Quem tem a Black Lotus do Magic Online vê a ficha dela, e a lista de outro deck continua a
+/// trazer a de papel.
+#[test]
+fn a_digital_card_is_never_the_answer() {
+    let (world, device, search) = scene();
+    let mut digital = raw("vma");
+    digital["name"] = json!("Black Lotus");
+    digital["games"] = json!(["mtgo"]);
+    *device.used.borrow_mut() = vec![used("vma", "Black Lotus")];
+    world.fail([Fault::Says(json!({ "data": [digital] }))]);
+    assert_eq!(fetch(&world, &search).0, MissingCards::default());
+    let mut paper = device.seen.borrow()[0].clone();
+    assert_eq!(paper.id, "vma");
+    "lea".clone_into(&mut paper.id);
+    *device.listed.borrow_mut() = vec![paper];
+
+    let lines = parse_deck_list("1 Black Lotus").entries;
+    let found = world.run(search.resolve_list(lines, Box::new(|_| ())));
+    let Resolution::Found(card) = &found[0].resolution else {
+        panic!("{found:?}");
+    };
+    assert_eq!(card.printing.as_ref().unwrap().printing().id, "lea");
+    let typed = world.run(search.search("black lotus".to_owned()));
+    let ids: Vec<_> = typed.cards.iter().map(|card| &*card.printing.id).collect();
+    assert_eq!(ids, ["lea"]);
 }
 
 #[test]
@@ -209,6 +415,27 @@ fn leaving_or_asking_again_stops_the_first() {
     assert_eq!(one.unwrap().left, 150);
     assert_eq!(two, Some(MissingCards::default()));
     assert_eq!(world.times().len(), 6);
+}
+
+/// A chamada que espera a vez e é substituída não manda o lote: quem o pede é a nova.
+#[test]
+fn the_replaced_call_sends_nothing_more() {
+    let (world, device, search) = scene();
+    use_cards(&device, 150);
+    world.fail([batch(0..75), batch(75..150)]);
+    let mut first = search.fetch_missing(Box::new(|_| ()));
+    until(&world, &mut first, 1);
+    while device.seen.borrow().is_empty() {
+        assert!(poll(&mut first).is_pending());
+        world.tick();
+    }
+    // Já espera a vez do segundo lote.
+    let mut second = search.fetch_missing(Box::new(|_| ()));
+    assert!(poll(&mut second).is_pending());
+    let stopped = world.run(first);
+    assert_eq!((stopped.left, stopped.error), (75, None));
+    assert_eq!(world.run(second), MissingCards::default());
+    assert_eq!(world.times().len(), 2);
 }
 
 /// Quando saiu cada pedido, e se foi de fichas.

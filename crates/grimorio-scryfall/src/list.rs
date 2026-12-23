@@ -137,15 +137,15 @@ impl Step {
 }
 
 /// Os lotes por perguntar, com o próximo no fim.
-struct Batches<T>(Vec<Vec<T>>);
+pub(crate) struct Batches<T>(Vec<Vec<T>>);
 
 impl<T> Batches<T> {
-    fn new(mut all: Vec<Vec<T>>) -> Self {
+    pub(crate) fn new(mut all: Vec<Vec<T>>) -> Self {
         all.reverse();
         Self(all)
     }
 
-    fn next(&mut self) -> Option<Vec<T>> {
+    pub(crate) fn next(&mut self) -> Option<Vec<T>> {
         self.0.pop()
     }
 
@@ -158,7 +158,7 @@ impl<T> Batches<T> {
 
     /// O lote recusado se divide até sobrar só quem o Scryfall não aceita, que é
     /// devolvido. Falha que não é recusa encerra a lista.
-    fn refused(
+    pub(crate) fn refused(
         &mut self,
         mut batch: Vec<T>,
         failure: Failure,

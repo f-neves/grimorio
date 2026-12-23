@@ -658,6 +658,10 @@ pub trait DeckStore {
     /// A quantidade da lista passa a ser a do deck para cada carta e zona que
     /// ela cita. O resto do deck fica como está.
     fn replace_cards(&self, deck: DeckId, cards: Vec<NewDeckCard>) -> Reply<CardsWritten>;
+
+    /// Se há carta, nos decks ou na coleção, sem os dados da impressão e que valha pedir agora.
+    /// Só lê o aparelho: a página pergunta antes de carregar a busca por causa delas.
+    fn lacks_card_data(&self) -> Reply<bool>;
 }
 
 /// Cartas do deck acima do limite do formato, uma vez cada, entre as que
