@@ -141,6 +141,9 @@ impl Import {
     }
 }
 
+/// Quantas linhas da conferência entram na página a cada quadro.
+const ROWS_PER_FRAME: usize = 40;
+
 /// A janela de importar e as perguntas dela.
 pub(crate) fn import_list(modal: Modal, deck: &OpenDeck) -> impl IntoView + use<> {
     let deck = *deck;
@@ -322,6 +325,19 @@ fn CheckList(import: Import) -> impl IntoView {
             let _ = node.focus();
         }
     });
+    // Mil linhas de uma vez travam a página de um celular por mais de meio segundo.
+    let drawn = RwSignal::new(ROWS_PER_FRAME);
+    Effect::new(move || {
+        if drawn.get() < import.order.read().len() {
+            request_animation_frame(move || {
+                let _ = drawn.try_update(|drawn| *drawn += ROWS_PER_FRAME);
+            });
+        }
+    });
+    let rows = move || {
+        let order = import.order.read();
+        order.iter().copied().take(drawn.get()).collect::<Vec<_>>()
+    };
     let titles = move || {
         let warnings = import.warnings.get();
         let rows = warnings.into_iter().map(|warning| {
@@ -369,7 +385,7 @@ fn CheckList(import: Import) -> impl IntoView {
             </Show>
             {again}
             <ul class="card-list">
-                <For each=move || import.order.get() key=|at| *at let:at>
+                <For each=rows key=|at| *at let:at>
                     <CheckRow import at/>
                 </For>
             </ul>

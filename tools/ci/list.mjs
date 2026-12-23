@@ -221,7 +221,7 @@ async function prove(browser, origin) {
   await send('Emulation.setCPUThrottlingRate', { rate: 4 });
   await run('ui.longest()');
   await paste(Array.from({ length: BIG }, (_, at) => `1 Carta de prova ${at + 1}`).join('\n'));
-  await until('a conferência assentada', `document.querySelectorAll('.check-row').length`);
+  await until('todas as linhas', `document.querySelectorAll('.check-row').length === ${BIG}`);
   await sleep(1000);
   const checking = await run('ui.longest()');
   const all = `${BIG} linhas lidas: ${BIG} entram no deck, com ${BIG} cartas.`;
@@ -232,7 +232,12 @@ async function prove(browser, origin) {
   await until('o fim da gravação', `!document.querySelector('.deck-cards .card-note')`);
   await sleep(1000);
   const adding = await run('ui.longest()');
-  console.log(`tarefa mais longa com ${BIG} linhas: ${checking} ms na conferência, ${adding} ms no somar`);
+  await run('globalThis.isOld = true');
+  await send('Page.reload');
+  await until('a lista grande no banco', `!globalThis.isOld && ${rows} === ${BIG + 5}`);
+  await sleep(1000);
+  const opening = await run('ui.longest()');
+  console.log(`tarefa mais longa com ${BIG} linhas: ${checking} ms na conferência, ${adding} ms no somar, ${opening} ms ao abrir o deck`);
   hasRun = true;
 }
 
