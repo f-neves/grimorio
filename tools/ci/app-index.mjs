@@ -225,7 +225,7 @@ async function main() {
           const times = [];
           for (let i = 0; i < 20; i += 1) {
             const begin = performance.now();
-            await __TAURI_INTERNALS__.invoke('store_call', { call: JSON.stringify({ Index: { containing: { text: ${JSON.stringify(word)}, limit: 60 } } }) });
+            await __TAURI_INTERNALS__.invoke('store_call', { call: JSON.stringify({ Index: { containing: { text: ${JSON.stringify(word)}, limit: 200 } } }) });
             times.push(performance.now() - begin);
           }
           return times;
