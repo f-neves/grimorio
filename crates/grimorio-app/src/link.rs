@@ -74,6 +74,10 @@ impl Link {
 
 impl Transport for Link {
     fn send(&self, call: String) -> Pin<Box<dyn Future<Output = Result<String, StoreError>>>> {
+        // Quem pede de novo depois de uma falha quer outra tentativa de abrir.
+        if let StoreStatus::Failed(_) = self.status() {
+            self.restart();
+        }
         let args = Object::new();
         let _ = Reflect::set(&args, &"call".into(), &call.into());
         // Sai agora, e não quando a tela esperar: a ordem é a dos pedidos.

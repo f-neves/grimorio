@@ -5,6 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, SendError, Sender, channel};
 use std::thread;
+use std::time::Duration;
 
 use grimorio_core::storage::{StoreError, StoreStatus};
 use grimorio_store::Store;
@@ -17,6 +18,8 @@ pub struct Bank(Sender<Job>);
 enum Job {
     Call(String, Reply<Result<String, StoreError>>),
     Open(Reply<StoreStatus>),
+    /// Só responde: os pedidos de antes já foram atendidos.
+    Mark(Sender<()>),
 }
 
 type Reply<T> = Box<dyn FnOnce(T) + Send>;
@@ -50,6 +53,13 @@ impl Bank {
         self.send(Job::Open(Box::new(reply)));
     }
 
+    /// Espera o que já está na fila, até `limit`. Devolve se deu tempo.
+    pub fn settle(&self, limit: Duration) -> bool {
+        let (sender, reached) = channel();
+        self.send(Job::Mark(sender));
+        reached.recv_timeout(limit).is_ok()
+    }
+
     fn send(&self, job: Job) {
         let Err(SendError(job)) = self.0.send(job) else {
             return;
@@ -58,6 +68,7 @@ impl Bank {
         match job {
             Job::Call(_, reply) => reply(Err(error)),
             Job::Open(reply) => reply(StoreStatus::Failed(error)),
+            Job::Mark(_) => {}
         }
     }
 }
@@ -97,6 +108,10 @@ fn attend<S>(
                     Ok(_) => StoreStatus::Ready,
                     Err(error) => StoreStatus::Failed(error.clone()),
                 });
+            }
+            Job::Mark(reached) => {
+                // Quem esperava pode ter desistido.
+                let _ = reached.send(());
             }
         }
     }

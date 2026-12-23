@@ -38,7 +38,7 @@ class MainActivity : TauriActivity() {
   override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
     val history = webView?.copyBackForwardList() ?: return
-    val visited = (0..history.currentIndex).mapNotNull { Uri.parse(history.getItemAtIndex(it).url).path }
+    val visited = (0..history.currentIndex).map { address(history.getItemAtIndex(it).url) }
     // Janela aberta é uma entrada com a rota da tela, e não volta.
     val routes = visited.filterIndexed { at, route -> at == 0 || route != visited[at - 1] }
     outState.putStringArrayList(ROUTES, ArrayList(routes.takeLast(MAX_ROUTES)))
@@ -51,8 +51,19 @@ class MainActivity : TauriActivity() {
    * do `super`, que avisa o Tauri. A rota já foi guardada no `onSaveInstanceState`.
    */
   override fun onDestroy() {
-    if (!isChangingConfigurations) Process.killProcess(Process.myPid())
+    if (!isChangingConfigurations) {
+      StorePlugin.settle()
+      Process.killProcess(Process.myPid())
+    }
     super.onDestroy()
+  }
+
+  /** O endereço dentro do site, como veio: codificado, com a consulta e a âncora. */
+  private fun address(url: String): String {
+    val uri = Uri.parse(url)
+    val query = uri.encodedQuery?.let { "?$it" }.orEmpty()
+    val anchor = uri.encodedFragment?.let { "#$it" }.orEmpty()
+    return uri.encodedPath + query + anchor
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -67,7 +78,7 @@ class MainActivity : TauriActivity() {
   private fun reopen(webView: WebView) {
     val routes = routes ?: return
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
-    WebViewCompat.addDocumentStartJavaScript(webView, "($REOPEN)(${JSONArray(routes)})", setOf("*"))
+    WebViewCompat.addDocumentStartJavaScript(webView, "($REOPEN)(${JSONArray(routes)})", setOf(ORIGIN))
   }
 
   /**
@@ -101,6 +112,8 @@ class MainActivity : TauriActivity() {
   }
 
   private companion object {
+    /** De onde o Tauri serve a página. */
+    const val ORIGIN = "http://tauri.localhost"
     const val ROUTES = "routes"
     const val MAX_ROUTES = 20
 

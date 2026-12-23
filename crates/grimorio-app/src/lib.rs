@@ -7,12 +7,16 @@ pub mod bank;
 
 #[cfg(target_os = "android")]
 mod shell {
-    use std::sync::OnceLock;
+    use std::collections::HashMap;
+    use std::error::Error;
+    use std::sync::Arc;
+    use std::time::Duration;
 
     use grimorio_calls::answer;
     use grimorio_core::storage::StoreError;
     use grimorio_store::Store;
-    use tauri::ipc::{Invoke, InvokeBody};
+    use tauri::ipc::{Channel, Invoke, InvokeBody};
+    use tauri::plugin::{self, PluginApi, TauriPlugin};
     use tauri::{AppHandle, Manager, Wry};
 
     use crate::bank::{Bank, open_file};
@@ -20,26 +24,48 @@ mod shell {
     /// Arquivo novo, deste pacote. O do aplicativo antigo é outro, e fica como está.
     const FILE: &str = "grimorio.db";
 
+    /// Quanto a atividade que acaba espera a fila. É a thread da tela que para, e quem
+    /// reabre nesse momento espera junto: passar de 5 s faria o Android acusar travamento.
+    const SETTLE: Duration = Duration::from_secs(2);
+
     #[tauri::mobile_entry_point]
     #[expect(clippy::expect_used, reason = "sem o Tauri não há tela para o erro")]
     fn run() {
-        let bank = OnceLock::new();
         tauri::Builder::default()
-            .invoke_handler(move |invoke| handle(&bank, invoke))
+            .plugin(store())
+            .invoke_handler(handle)
             .run(tauri::generate_context!())
             .expect("o Tauri não abriu");
     }
 
+    /// O banco, aberto antes da página. O lado em Kotlin avisa quando a atividade acaba.
+    fn store() -> TauriPlugin<Wry> {
+        plugin::Builder::new("store")
+            .setup(|app, api| connect(app, &api))
+            .build()
+    }
+
+    fn connect(app: &AppHandle, api: &PluginApi<Wry, ()>) -> Result<(), Box<dyn Error>> {
+        let handle = app.clone();
+        let bank = Arc::new(Bank::start(move || open(&handle), answer));
+        app.manage(Arc::clone(&bank));
+        // O Kotlin espera a volta da chamada, e com ela a fila.
+        let ending: Channel = Channel::new(move |_| {
+            bank.settle(SETTLE);
+            Ok(())
+        });
+        let kotlin = api.register_android_plugin("com.neves.grimorio.dev", "StorePlugin")?;
+        kotlin.run_mobile_plugin::<()>("connect", HashMap::from([("ending", ending)]))?;
+        Ok(())
+    }
+
     /// Os comandos da página. Comando `async` do Tauri viraria uma tarefa por pedido, e
     /// duas gravações seguidas poderiam trocar de ordem.
-    fn handle(bank: &OnceLock<Bank>, invoke: Invoke<Wry>) -> bool {
+    fn handle(invoke: Invoke<Wry>) -> bool {
         let Invoke {
             message, resolver, ..
         } = invoke;
-        let bank = bank.get_or_init(|| {
-            let app = message.webview_ref().app_handle().clone();
-            Bank::start(move || open(&app), answer)
-        });
+        let bank = message.webview_ref().state::<Arc<Bank>>();
         match message.command() {
             "store_open" => bank.open(move |status| resolver.resolve(status)),
             "store_call" => {

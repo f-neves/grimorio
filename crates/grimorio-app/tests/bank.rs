@@ -3,7 +3,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(clippy::unwrap_used, reason = "teste")]
 
-use std::io::{BufRead, BufReader};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::NewDeckCard;
 use grimorio_core::storage::{StoreError, StoreStatus};
+use grimorio_store::Store;
 use rusqlite::Connection;
 
 /// Uma pasta por teste, apagada no fim.
@@ -136,6 +138,33 @@ fn a_newer_file_is_refused_and_left_alone() {
 }
 
 #[test]
+fn settling_waits_for_the_queue_up_to_the_limit() {
+    let folder = Folder::new("fila");
+    let bank = bank(folder.file());
+    for number in 0..300 {
+        bank.call(create(&format!("Deck {number}")), |answer| {
+            answer.unwrap();
+        });
+    }
+    assert!(bank.settle(Duration::from_secs(30)));
+    let conn = Connection::open(folder.file()).unwrap();
+    let decks: u32 = conn
+        .query_row("SELECT COUNT(*) FROM decks", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(decks, 300);
+
+    let slow = Bank::start(
+        || Ok(()),
+        |(): &mut (), _: &str| {
+            thread::sleep(Duration::from_secs(2));
+            String::new()
+        },
+    );
+    slow.call(String::new(), |_| {});
+    assert!(!slow.settle(Duration::from_millis(100)));
+}
+
+#[test]
 fn an_older_file_is_brought_up_to_date() {
     let folder = Folder::new("antigo");
     // O esquema só tem a primeira versão: o arquivo mais velho que existe é o vazio.
@@ -216,7 +245,16 @@ const LINES: u32 = 2_000;
 #[test]
 fn writer() {
     let Ok(file) = env::var(CHILD) else { return };
-    let bank = bank(PathBuf::from(file));
+    // Com pouca memória para as páginas, o banco é escrito durante a gravação toda, e não
+    // só no instante de confirmar.
+    let bank = Bank::start(
+        move || {
+            let conn = Connection::open(&file).unwrap();
+            conn.pragma_update(None, "cache_size", 10).unwrap();
+            Store::new(conn)
+        },
+        answer,
+    );
     for round in 1_u32..10_000 {
         let cards: Vec<NewDeckCard> = (0..LINES)
             .map(|line| NewDeckCard {
@@ -252,36 +290,67 @@ fn a_process_killed_in_the_middle_of_a_write_leaves_the_file_whole() {
     .unwrap();
     drop(conn);
 
-    let mut cut = 0;
-    for _ in 0..20 {
-        let (confirmed, was_cut) = kill_the_writer(&file);
-        cut += u32::from(was_cut);
-        // Abre como o aplicativo, o que desfaz a gravação interrompida.
-        let conn = open_file(&file).unwrap().into_connection();
-        assert!(is_whole(&conn));
-        let (lines, least, most): (u32, u32, u32) = conn
-            .query_row(
-                "SELECT COUNT(*), MIN(quantity), MAX(quantity) FROM deck_cards",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .unwrap();
-        // Uma lista inteira, a última confirmada ou a seguinte, que não deu tempo de contar.
-        assert_eq!((lines, least), (LINES, most));
-        assert!(
-            least == confirmed || least == confirmed + 1,
-            "{least} {confirmed}"
-        );
-        if cut == 3 {
-            return;
+    let journal = file.with_extension("db-journal");
+    for stage in [Stage::Prepared, Stage::Writing] {
+        let mut cut = 0;
+        for _ in 0..20 {
+            let confirmed = kill_the_writer(&file, stage);
+            let was_cut = Stage::of(&journal) == Some(stage);
+            cut += u32::from(was_cut);
+            // Abre como o aplicativo, o que desfaz a gravação interrompida.
+            let conn = open_file(&file).unwrap().into_connection();
+            assert!(is_whole(&conn));
+            let (lines, least, most): (u32, u32, u32) = conn
+                .query_row(
+                    "SELECT COUNT(*), MIN(quantity), MAX(quantity) FROM deck_cards",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            // Uma lista inteira: a última confirmada, ou a seguinte, que não deu tempo de contar.
+            assert_eq!((lines, least), (LINES, most));
+            assert!(
+                least == confirmed || least == confirmed + 1,
+                "{least} {confirmed}"
+            );
+            if was_cut {
+                // O diário que não chegou a valer fica no disco até a próxima gravação.
+                assert_eq!(journal.exists(), stage == Stage::Prepared);
+                conn.execute("UPDATE decks SET sort_order = sort_order + 1", [])
+                    .unwrap();
+                assert!(!journal.exists());
+            }
+            if cut == 3 {
+                break;
+            }
         }
+        assert_eq!(cut, 3, "mortes em {stage:?}");
     }
-    panic!("nenhuma das mortes caiu no meio de uma gravação: {cut} de 3");
 }
 
-/// Encerra assim que vê o diário de uma gravação em curso. Devolve a última confirmada e se
-/// sobrou uma gravação pela metade.
-fn kill_the_writer(file: &Path) -> (u32, bool) {
+/// Em que pé está a gravação, pelo diário do SQLite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// O diário ainda não vale: o cabeçalho está zerado, e o banco não foi tocado.
+    Prepared,
+    /// O diário vale, e o banco está sendo escrito.
+    Writing,
+}
+
+impl Stage {
+    fn of(journal: &Path) -> Option<Self> {
+        let mut first = [0];
+        File::open(journal).ok()?.read_exact(&mut first).ok()?;
+        Some(if first == [0] {
+            Self::Prepared
+        } else {
+            Self::Writing
+        })
+    }
+}
+
+/// Encerra assim que vê a gravação neste ponto. Devolve a última confirmada.
+fn kill_the_writer(file: &Path, stage: Stage) -> u32 {
     let mut child = Command::new(env::current_exe().unwrap())
         .args(["writer", "--exact", "--nocapture"])
         .env(CHILD, file)
@@ -298,8 +367,7 @@ fn kill_the_writer(file: &Path) -> (u32, bool) {
         confirmed = number(&lines.next().unwrap().unwrap()).unwrap_or(confirmed);
     }
     let journal = file.with_extension("db-journal");
-    let is_writing = || fs::metadata(&journal).is_ok_and(|journal| journal.len() > 0);
-    while !is_writing() {
+    while Stage::of(&journal) != Some(stage) {
         thread::yield_now();
     }
     child.kill().unwrap();
@@ -307,5 +375,5 @@ fn kill_the_writer(file: &Path) -> (u32, bool) {
     for line in lines.map_while(Result::ok) {
         confirmed = number(&line).unwrap_or(confirmed);
     }
-    (confirmed, is_writing())
+    confirmed
 }
