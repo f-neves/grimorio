@@ -10,12 +10,7 @@ const KEY: &str = "GRIMORIO_ACCOUNT_KEY";
 
 /// Só confere.
 pub(crate) fn check() -> Result<(), String> {
-    let url = address()?;
-    println!(
-        "montagem {} a conta",
-        if url.is_some() { "com" } else { "sem" }
-    );
-    Ok(())
+    address().map(|_| ())
 }
 
 /// Confere e escreve em `out` o que a montagem do aplicativo junta à configuração `tauri`: o
@@ -35,6 +30,8 @@ fn address() -> Result<Option<String>, String> {
     let (url, key) = (read(URL)?, read(KEY)?);
     let account = published(url.as_deref(), key.as_deref());
     let account = account.map_err(|what| format!("{URL} e {KEY}: {what}"))?;
+    let with = if account.is_some() { "com" } else { "sem" };
+    println!("montagem {with} a conta");
     Ok(account.map(|(url, _)| url.to_owned()))
 }
 
@@ -66,10 +63,13 @@ mod tests {
     #[test]
     fn only_the_address_is_added() {
         let url = Some("https://exemplo.invalid");
-        let start = r#"{"app":{"security":{"csp":{"connect-src":"'self' ipc: "#;
-        let text = change(CONFIG, url).unwrap();
-        assert!(text.starts_with(start), "{text}");
-        assert!(text.ends_with(" https://exemplo.invalid\"}}}}\n"), "{text}");
+        // O texto inteiro: o que se perdesse dele tiraria a busca ou o banco do aplicativo.
+        let expected = concat!(
+            r#"{"app":{"security":{"csp":{"connect-src":"'self' ipc: http://ipc.localhost "#,
+            r#"https://api.scryfall.com https://exemplo.invalid"}}}}"#,
+            "\n"
+        );
+        assert_eq!(change(CONFIG, url).unwrap(), expected);
         assert_eq!(change(CONFIG, None).unwrap(), "{}\n");
     }
 

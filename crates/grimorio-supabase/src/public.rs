@@ -17,14 +17,9 @@ pub(crate) enum Role {
 /// O papel de um JWT, pela segunda parte dele.
 pub(crate) fn role(claims: &[u8]) -> Role {
     const NAME: &str = "\"role\":";
-    let Some(claims) = decode(claims) else {
+    let Some(claims) = text_of(claims) else {
         return Role::Unknown;
     };
-    let mut claims = String::from_utf8_lossy(&claims).into_owned();
-    claims.retain(|c| !c.is_whitespace());
-    if !claims.starts_with('{') {
-        return Role::Unknown;
-    }
     // Com escape, o nome do campo pode estar escrito de outro jeito.
     if claims.contains('\\') {
         return Role::Other;
@@ -37,6 +32,24 @@ pub(crate) fn role(claims: &[u8]) -> Role {
     } else {
         Role::Other
     }
+}
+
+/// Os campos de um JWT, sem espaços.
+fn text_of(claims: &[u8]) -> Option<String> {
+    let mut claims = String::from_utf8_lossy(&decode(claims)?).into_owned();
+    claims.retain(|c| !c.is_whitespace());
+    claims.starts_with('{').then_some(claims)
+}
+
+/// Se a chave é deste projeto. O JWT diz o dele em `ref`; a chave nova não diz de quem é.
+fn is_of(key: &str, project: &str) -> bool {
+    let Some(claims) = key.split('.').nth(1) else {
+        return true;
+    };
+    let claims = text_of(claims.as_bytes()).unwrap_or_default();
+    let project = format!("\"{project}\"");
+    let mut projects = claims.split("\"ref\":").skip(1).peekable();
+    projects.peek().is_some() && projects.all(|rest| rest.starts_with(&project))
 }
 
 /// Base64 de endereço, sem o `=` do fim.
@@ -90,26 +103,27 @@ pub(crate) fn published<'a>(
         (None, None) => Ok(None),
         (None, Some(_)) => Err("há chave da conta, mas falta o endereço"),
         (Some(_), None) => Err("há endereço da conta, mas falta a chave"),
-        (Some(url), Some(_)) if !is_address(url) => {
-            Err("o endereço da conta não é https:// mais o nome do servidor, sem barra no fim")
+        (Some(url), Some(key)) => {
+            let project = project(url).ok_or(
+                "o endereço da conta não é https://, as 20 letras do projeto e .supabase.co",
+            )?;
+            if !is_public(key) {
+                return Err("a chave da conta não é a pública");
+            }
+            if !is_of(key, project) {
+                return Err("a chave da conta não é do projeto do endereço");
+            }
+            Ok(Some((url, key)))
         }
-        (Some(_), Some(key)) if !is_public(key) => Err("a chave da conta não é a pública"),
-        (Some(url), Some(key)) => Ok(Some((url, key))),
     }
 }
 
-/// `https://` e o nome de um servidor, em minúsculas e mais nada: o mesmo texto entra na
-/// política de segurança do aplicativo.
-fn is_address(url: &str) -> bool {
-    let Some(host) = url.strip_prefix("https://") else {
-        return false;
-    };
-    let is_letter = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
-    let labels: Vec<&str> = host.split('.').collect();
-    let is_label = |label: &&str| !label.is_empty() && label.chars().all(is_letter);
-    // Terminado em número é um IP.
-    let is_name = |last: &&str| last.starts_with(|c: char| c.is_ascii_lowercase());
-    labels.len() > 1 && labels.iter().all(is_label) && labels.last().is_some_and(is_name)
+/// O projeto do endereço, que não pode ter mais nada: é para ele que a senha vai, e o mesmo
+/// texto entra na política de segurança do aplicativo.
+fn project(url: &str) -> Option<&str> {
+    let project = url.strip_prefix("https://")?.strip_suffix(".supabase.co")?;
+    let is_project = project.len() == 20 && project.chars().all(|c| c.is_ascii_lowercase());
+    is_project.then_some(project)
 }
 
 #[cfg(test)]
@@ -175,10 +189,11 @@ mod tests {
         }
     }
 
+    const KEY: &str = "sb_publishable_inventada";
+    const URL: &str = "https://projetoinventadoabcd.supabase.co";
+
     #[test]
-    fn only_a_plain_address_is_published() {
-        const KEY: &str = "sb_publishable_inventada";
-        const URL: &str = "https://conta-1.exemplo.invalid";
+    fn only_the_address_of_a_project_is_published() {
         assert_eq!(published(Some(URL), Some(KEY)), Ok(Some((URL, KEY))));
         for nothing in [None, Some("")] {
             assert_eq!(published(nothing, nothing), Ok(None));
@@ -190,28 +205,63 @@ mod tests {
             " ",
             "senha-do-banco",
             "https://",
-            "https://exemplo",
-            "http://exemplo.invalid",
+            "https://supabase.co",
+            "https://.supabase.co",
+            "http://projetoinventadoabcd.supabase.co",
             "http://localhost:54321",
             "https://127.0.0.1",
-            "https://exemplo.invalid/",
-            "https://exemplo.invalid/caminho",
-            "https://exemplo.invalid:5432",
-            "https://ana:senha@exemplo.invalid",
-            "https://exemplo.invalid?a=b",
-            "https://exemplo.invalid#a",
-            "https://*.exemplo.invalid",
-            "https://exemplo..invalid",
-            "https://exemplo.invalid.",
-            "https://Exemplo.invalid",
-            "https://exemplo.invalid; script-src *",
-            "https://exemplo.invalid https://outro.invalid",
-            "https://exemplo.invalid\"",
-            "https://exemplo.invalid'",
-            "https://exemplo.invalid\n",
+            // Letra a menos, a mais, trocada de caixa, número e sinal.
+            "https://projetoinventadoabc.supabase.co",
+            "https://projetoinventadoabcde.supabase.co",
+            "https://Projetoinventadoabcd.supabase.co",
+            "https://projetoinventadoabc1.supabase.co",
+            "https://projetoinventado-abc.supabase.co",
+            "https://*.supabase.co",
+            // Outro servidor.
+            "https://projetoinventadoabcd.supabase.com",
+            "https://projetoinventadoabcd.supabase.co.exemplo.invalid",
+            "https://projetoinventadoabcd.supabasee.co",
+            "https://projetoinventadoabcd-supabase.co",
+            "https://a.projetoinventadoabcd.supabase.co",
+            "https://exemplo.invalid/projetoinventadoabcd.supabase.co",
+            "https://exemplo.invalid#.supabase.co",
+            "https://ana:senha@projetoinventadoabcd.supabase.co",
+            "https://projetoinventadoabcd.supabase.co/",
+            "https://projetoinventadoabcd.supabase.co/rest",
+            "https://projetoinventadoabcd.supabase.co:5432",
+            "https://projetoinventadoabcd.supabase.co?a=b",
+            "https://projetoinventadoabcd.supabase.co#a",
+            "https://projetoinventadoabcd.supabase.co.",
+            "https://projetoinventadoabcd.supabase.co; script-src *",
+            "https://projetoinventadoabcd.supabase.co https://outro.invalid",
+            "https://projetoinventadoabcd.supabase.co\"",
+            "https://projetoinventadoabcd.supabase.co\n",
         ] {
             let error = published(Some(url), Some(KEY)).unwrap_err();
             assert!(url.trim().len() < 9 || !error.contains(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn the_key_is_of_the_project_of_the_address() {
+        let is_published = |claims: &str| {
+            let key = format!("{HEAD}.{claims}.assinatura");
+            assert!(is_public(&key), "{claims}");
+            published(Some(URL), Some(&key)).is_ok()
+        };
+        // {"ref":"projetoinventadoabcd","role":"anon"}
+        assert!(is_published(
+            "eyJyZWYiOiJwcm9qZXRvaW52ZW50YWRvYWJjZCIsInJvbGUiOiJhbm9uIn0"
+        ));
+        for claims in [
+            // {"ref":"outroprojetoinventad","role":"anon"}
+            "eyJyZWYiOiJvdXRyb3Byb2pldG9pbnZlbnRhZCIsInJvbGUiOiJhbm9uIn0",
+            // {"ref":"outroprojetoinventad","a":{"ref":"projetoinventadoabcd"},"role":"anon"}
+            "eyJyZWYiOiJvdXRyb3Byb2pldG9pbnZlbnRhZCIsImEiOnsicmVmIjoicHJvamV0b2ludmVudGFkb2FiY2QifSwicm9sZSI6ImFub24ifQ",
+            // Não diz de que projeto é.
+            ANON,
+        ] {
+            assert!(!is_published(claims), "{claims}");
         }
     }
 }
