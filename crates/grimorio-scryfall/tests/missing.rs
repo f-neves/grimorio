@@ -1,6 +1,6 @@
 //! As fichas que faltam, com respostas gravadas do Scryfall ou inventadas, sem rede.
 #![cfg(not(target_arch = "wasm32"))]
-#![expect(clippy::unwrap_used, reason = "teste")]
+#![expect(clippy::unwrap_used, clippy::panic, reason = "teste")]
 
 #[expect(dead_code, reason = "serve também à busca")]
 mod common;
@@ -229,7 +229,7 @@ fn typing_goes_ahead() {
         loop {
             if let Poll::Ready(found) = poll(&mut search) {
                 let _: grimorio_core::search::FoundCards = found;
-                return world.now_at() - start;
+                return world.now_at().saturating_sub(start);
             }
             let _ = poll(behind);
             world.tick();
