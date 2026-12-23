@@ -77,6 +77,31 @@ async function finish() {
   return answer.Ok.Done.summary;
 }
 
+/** Como a tela fará: a página lê cada pedaço, passa a base64, manda e espera a resposta. */
+async function uploadFromPage() {
+  await backup({ begin: { bytes: size } });
+  await run(`(window.sent = null, (async () => {
+    for (let at = 0; at < ${size}; at += ${PART}) {
+      const bytes = new Uint8Array(Math.min(${PART}, ${size} - at)).fill(at / ${PART});
+      const part = await new Promise((ok, fail) => {
+        const reader = new FileReader();
+        reader.onload = () => ok(reader.result.slice(reader.result.indexOf(',') + 1));
+        reader.onerror = () => fail(reader.error);
+        reader.readAsDataURL(new Blob([bytes]));
+      });
+      const answer = await __TAURI_INTERNALS__.invoke('store_call', { call: JSON.stringify({ Backup: { append: { at, part } } }) });
+      if (!('Ok' in JSON.parse(answer))) throw new Error(answer);
+    }
+  })().then(() => { window.sent = 'ok'; }, (error) => { window.sent = String(error); }), true)`);
+  const sent = await until('o envio não acabou', () => run('window.sent'), 300_000);
+  if (sent !== 'ok') throw new Error(`o envio falhou: ${sent}`);
+}
+async function reload() {
+  await run('window.isOld = true');
+  await device.send('Page.reload');
+  await until('a página não recarregou', async () => (await run('!window.isOld')) && (await device.isReady()));
+}
+
 const left = () => root(`ls -A ${FOLDER} 2>/dev/null || true`);
 function isClean() {
   const names = left();
@@ -96,6 +121,26 @@ function memory(id) {
   const [now, peak] = [read('VmRSS'), read('VmHWM')];
   if (!now || !peak) throw new Error(`não li a memória do processo ${id}`);
   return { now, peak };
+}
+/** Um envio inteiro num aplicativo recém-aberto, sem importar: a memória da página, em MB. */
+async function measure({ isReloaded, isWatched, send }) {
+  await stop();
+  await start();
+  if (isReloaded) {
+    await upload(20);
+    await reload();
+  }
+  // A depuração da rede guarda o corpo dos pedidos, que aqui são os pedaços.
+  if (!isWatched) await device.send('Network.disable');
+  const { página: id } = processes();
+  root(`echo 5 > /proc/${id}/clear_refs`);
+  const before = memory(id).now;
+  await send();
+  const { now, peak } = memory(id);
+  await device.send('HeapProfiler.collectGarbage');
+  const kept = memory(id).now;
+  await backup({ cancel: {} });
+  return `${before} antes, pico ${peak}, ${now} no fim, ${kept} depois da coleta`;
 }
 const seconds = (since) => `${((Date.now() - since) / 1000).toFixed(1)} s`;
 
@@ -125,9 +170,7 @@ await prove(out, {
     await upload(20);
     if (!left()) throw new Error('o envio não deixou arquivo: a prova não prova nada');
     const before = pid();
-    await run('window.isOld = true');
-    await device.send('Page.reload');
-    await until('a página não recarregou', async () => (await run('!window.isOld')) && (await device.isReady()));
+    await reload();
     // Se o aplicativo tivesse reaberto, quem limparia seria a abertura do banco.
     if (pid() !== before) throw new Error('o aplicativo não é mais o mesmo');
     isClean();
@@ -181,6 +224,19 @@ await prove(out, {
     const note = `enviar ${sent}, ler e gravar ${read}. ${notes.join('. ')}`;
     if (grown > MOST_MEMORY) throw new Error(`a memória cresceu ${grown} MB. ${note}`);
     return note;
+  },
+  'memória da página, por jeito de enviar': async () => {
+    const ways = {
+      'pela depuração': { isWatched: true, send: upload },
+      'pela depuração, recarregada': { isWatched: true, isReloaded: true, send: upload },
+      'pela depuração, sem vigiar a rede': { send: upload },
+      'como a tela fará': { send: uploadFromPage },
+      'como a tela fará, recarregada': { isReloaded: true, send: uploadFromPage },
+      'como a tela fará, com a rede vigiada': { isWatched: true, send: uploadFromPage },
+    };
+    const notes = [];
+    for (const [name, way] of Object.entries(ways)) notes.push(`${name}: ${await measure(way)}`);
+    return `\n  ${notes.join('\n  ')}`;
   },
   'reaberto, os decks estão lá': async () => {
     await stop();
