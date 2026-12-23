@@ -195,11 +195,323 @@ fn typing_with_an_index() {
     assert_eq!(found.error, Some(SearchError::Offline));
     assert_eq!(found.source, Source::Device);
     assert_ne!(world.times(), Vec::<Duration>::new());
+}
 
-    // Na importação ele não conta como carta conhecida.
-    let list = resolve(&world, &search, "1 Opt");
-    let offline = Resolution::Unreached(SearchError::Offline);
-    assert_eq!(list[0].resolution, offline);
+/// "Pó" é uma face, e há mais cartas com "po" no nome do que cabem na resposta.
+#[test]
+fn a_face_beyond_the_limit() {
+    let (world, device, search) = scene();
+    let many = (0..200).map(|at| printing(&format!("Porto {at}"), "en", None));
+    device.listed.borrow_mut().extend(many);
+    let dust = printing("Ash // Dust", "pt", Some("Cinza // Pó"));
+    device.listed.borrow_mut().push(dust);
+    let found = typed(&world, &search, "pó");
+    assert_eq!((names(&found)[0], found.has_more), ("Cinza // Pó", true));
+}
+
+/// Com o índice, a lista não vai à rede pelo que ele tem.
+#[test]
+fn a_hundred_lines_with_an_index() {
+    let (world, device, search) = scene();
+    let before = resolve(&world, &search, LIST);
+    let asked = world.times().len();
+    let mut all = device.seen.take();
+    all.retain(|printing| ["en", "pt"].contains(&&*printing.lang));
+    let is_there = |line: &&ResolvedEntry| line.resolution != Resolution::NotFound;
+    let there: Vec<_> = before.iter().filter(is_there).collect();
+    let raws: Vec<_> = there.iter().map(|line| &*line.entry.raw).collect();
+    assert_eq!((raws.len(), asked), (98, 5));
+
+    let (world, device, search) = scene();
+    world.0.is_down.set(true);
+    *device.listed.borrow_mut() = all;
+    let after = resolve(&world, &search, &raws.join("\n"));
+    assert_eq!(after.len(), 98);
+    for (after, before) in after.iter().zip(there) {
+        assert_eq!(describe(after), describe(before));
+    }
+    assert_eq!(world.times(), Vec::<Duration>::new());
+    // Estar no índice não é ter sido vista.
+    assert_eq!(*device.seen.borrow(), []);
+}
+
+#[test]
+fn a_list_with_an_index() {
+    let (world, device, search) = scene();
+    device.listed.borrow_mut().extend([
+        printing("Opt", "xln", None),
+        printing("Opt", "dmr", Some("Optar")),
+        printing("Fire // Ice", "apc", None),
+        printing("Hazmat Suit (Used)", "unf", None),
+        // Nome com um sinal que o teclado não tem.
+        printing("Non\u{2011}Human Cannonball", "unf", None),
+        printing("Cancel", "a", Some("Repetido")),
+        printing("Terror", "a", Some("Repetido")),
+    ]);
+    let list = "1 Optar\n1 opt (xln) 1\n1 Ice\n1 Fire/Ice\n1 Hazmat Suit (Used)\n\
+                1 Non-Human Cannonball\n1 Repetido";
+    let found = resolve(&world, &search, list);
+    let found: Vec<_> = found.iter().map(describe).collect();
+    assert_eq!(
+        found,
+        [
+            "Optar sugerida (Opt)",
+            "Opt pedida xln 1",
+            "Fire // Ice sugerida (Fire // Ice)",
+            "Fire // Ice sugerida (Fire // Ice)",
+            "Hazmat Suit (Used) sugerida (Hazmat Suit (Used))",
+            "Non\u{2011}Human Cannonball sugerida (Non\u{2011}Human Cannonball)",
+            "2 cartas",
+        ]
+    );
+    assert_eq!(world.times(), Vec::<Duration>::new());
+
+    // Só a edição que o índice não mostra e o nome que ele não tem vão à rede.
+    let list = "1 Opt\n1 Opt (TST) 7\n1 Ponder";
+    world.fail([
+        page(&[raw("Ponder", 1)], false),
+        page(&[raw("Opt", 7)], false),
+    ]);
+    let found = resolve(&world, &search, list);
+    let found: Vec<_> = found.iter().map(describe).collect();
+    assert_eq!(
+        found,
+        [
+            "Opt sugerida (Opt)",
+            "Opt pedida tst 7",
+            "Ponder sugerida (Ponder)"
+        ]
+    );
+    let sent = world.0.sent.take();
+    let bodies: Vec<_> = sent.into_iter().map(|(_, sent)| sent.body).collect();
+    assert_eq!(bodies.len(), 2);
+    assert!(!bodies[0].as_ref().unwrap().contains("Opt"));
+
+    // Sem rede, a edição pedida não se troca calada.
+    world.0.is_down.set(true);
+    let found = resolve(&world, &search, "1 Opt (ZZZ) 9\n1 Counterspell\n1 Opt");
+    let found: Vec<_> = found.iter().map(describe).collect();
+    assert_eq!(found, ["Offline", "Offline", "Opt sugerida (Opt)"]);
+}
+
+/// Os nomes que só um sinal ou um espaço separa. A segunda de cada par é de teste de jogo.
+const ALMOST: [[&str; 2]; 8] = [
+    ["Rampant Growth", "Rampant, Growth"],
+    ["Lava Axe", "Lava, Axe"],
+    ["Clear the Mind", "Clear, the Mind"],
+    ["Gather the Townsfolk", "Gather, the Townsfolk"],
+    ["Glimpse the Unthinkable", "Glimpse, the Unthinkable"],
+    ["Ransack the Lab", "Ransack, the Lab"],
+    ["Wasteland", "Waste Land"],
+    ["Monster Mashup", "Monster Mash-Up"],
+];
+
+#[test]
+fn names_that_differ_by_a_sign() {
+    let (world, device, search) = scene();
+    for [common, playtest] in ALMOST {
+        let both = [printing(playtest, "unk", None), printing(common, "a", None)];
+        device.listed.borrow_mut().extend(both);
+    }
+    // Os dois na mesma lista não se misturam.
+    let names: Vec<_> = ALMOST.into_iter().flatten().collect();
+    let list: Vec<_> = names.iter().map(|name| format!("1 {name}")).collect();
+    let found = resolve(&world, &search, &list.join("\n"));
+    let found: Vec<_> = found.iter().map(describe).collect();
+    let expected = names.iter().map(|name| format!("{name} sugerida ({name})"));
+    assert_eq!(found, expected.collect::<Vec<_>>());
+    // Sem nome igual, vale o que só difere nos sinais, e a comum ganha.
+    let found = resolve(&world, &search, "1 Lava-Axe\n1 wasteLAND");
+    let found: Vec<_> = found.iter().map(describe).collect();
+    let expected = [
+        "Lava Axe sugerida (Lava Axe)",
+        "Wasteland sugerida (Wasteland)",
+    ];
+    assert_eq!(found, expected);
+    assert_eq!(world.times(), Vec::<Duration>::new());
+}
+
+/// Uma impressão de outra carta com o nome desta.
+fn homonym(name: &str, edition: &str) -> Printing {
+    Printing {
+        oracle_id: format!("oracle-{name}-{edition}"),
+        ..printing(name, edition, None)
+    }
+}
+
+/// Entre cartas de mesmo nome, a de teste de jogo perde para a comum.
+#[test]
+fn homonyms_with_an_index() {
+    let (world, device, search) = scene();
+    let all = [
+        homonym("Red Herring", "cmb"),
+        homonym("Red Herring", "mkm"),
+        homonym("Start // Fire", "cmb"),
+        homonym("Fire // Ice", "dmr"),
+        homonym("Sly Spy", "ust"),
+        homonym("Sly Spy", "ulst"),
+        homonym("Banding", "unk"),
+        homonym("Banding", "cmb"),
+        homonym("Slivdrazi", "cmb"),
+    ];
+    device.listed.borrow_mut().extend(all.clone());
+    let list = "1 Red Herring\n1 Fire\n1 Sly Spy\n1 Banding\n1 Slivdrazi\n1 Red Herring (CMB) 1\n\
+                1 Red Herring (MKM) 1";
+    let expected = [
+        "Red Herring sugerida (Red Herring)",
+        "Fire // Ice sugerida (Fire // Ice)",
+        "2 cartas",
+        "2 cartas",
+        "Slivdrazi sugerida (Slivdrazi)",
+        "Red Herring pedida cmb 1",
+        "Red Herring pedida mkm 1",
+    ];
+    // O mesmo se o aparelho já viu as duas: ele não sabe qual é de teste, e o índice sabe.
+    for has_seen in [false, true] {
+        if has_seen {
+            device.seen.borrow_mut().extend(all.clone());
+        }
+        let found = resolve(&world, &search, list);
+        let set = match &found[0].resolution {
+            Resolution::Found(card) => &card.printing.as_ref().unwrap().printing().set_code,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(set, "mkm");
+        assert_eq!(found.iter().map(describe).collect::<Vec<_>>(), expected);
+    }
+    // Sem índice, as que o aparelho viu são a resposta, e o usuário separa.
+    device.listed.borrow_mut().clear();
+    let found = resolve(&world, &search, "1 Red Herring");
+    assert_eq!(describe(&found[0]), "2 cartas");
+    assert_eq!(world.times(), Vec::<Duration>::new());
+}
+
+/// O pedido de lista do Scryfall às vezes traz a carta de teste, como em "No Way Out". A
+/// pergunta seguinte traz a comum.
+#[test]
+fn homonyms_from_the_web() {
+    let raw = |name: &str, set: &str, promo: Value| {
+        let mut card = raw(name, 1);
+        card["set"] = set.into();
+        card["oracle_id"] = format!("oracle-{name}-{set}").into();
+        card["promo_types"] = promo;
+        card
+    };
+    let (world, _, search) = scene();
+    world.fail([
+        page(
+            &[
+                raw("No Way Out", "ounk", json!(["playtest"])),
+                raw("Slivdrazi", "cmb1", json!(["playtest"])),
+                raw("Opt", "dmr", json!([])),
+            ],
+            false,
+        ),
+        page(
+            &[
+                raw("No Way Out", "mid", json!([])),
+                raw("Slivdrazi", "cmb1", json!(["playtest"])),
+            ],
+            false,
+        ),
+    ]);
+    let list = "1 No Way Out\n1 Slivdrazi\n1 Opt\n1 No Way Out (OUNK) 1";
+    let found = resolve(&world, &search, list);
+    let sets: Vec<_> = found
+        .iter()
+        .map(|line| ready(&line.resolution).printing.as_ref().unwrap())
+        .map(|printing| printing.printing().set_code.clone())
+        .collect();
+    assert_eq!(sets, ["mid", "cmb1", "dmr", "ounk"]);
+    let sent = world.0.sent.borrow();
+    assert_eq!(sent.len(), 2);
+    assert!(!sent[1].1.url.contains("Opt"), "{}", sent[1].1.url);
+
+    // A comum não existe, e a segunda pergunta volta vazia.
+    let (world, _, search) = scene();
+    let first = page(&[raw("Slivdrazi", "cmb1", json!(["playtest"]))], false);
+    world.fail([first, page(&[], false)]);
+    let found = resolve(&world, &search, "1 Slivdrazi");
+    assert_eq!(describe(&found[0]), "Slivdrazi sugerida (Slivdrazi)");
+}
+
+/// Sem índice, a segunda importação dá o mesmo que a primeira: a carta de teste que perdeu
+/// não ficou guardada.
+#[test]
+fn a_playtest_card_that_lost_is_not_kept() {
+    let raw = |set: &str, promo: Value| {
+        let mut card = raw("No Way Out", 1);
+        card["set"] = set.into();
+        card["oracle_id"] = format!("oracle-{set}").into();
+        card["promo_types"] = promo;
+        card
+    };
+    let answers = || {
+        [
+            page(&[raw("ounk", json!(["playtest"]))], false),
+            page(&[raw("mid", json!([]))], false),
+        ]
+    };
+    let kept = |device: &Device| -> Vec<String> {
+        let seen = device.seen.borrow();
+        seen.iter()
+            .map(|printing| printing.set_code.clone())
+            .collect()
+    };
+    let (world, device, search) = scene();
+    world.fail(answers());
+    for _ in 0..2 {
+        let found = resolve(&world, &search, "1 No Way Out");
+        let card = ready(&found[0].resolution).printing.as_ref().unwrap();
+        assert_eq!(card.printing().set_code, "mid");
+        assert_eq!(kept(&device), ["mid"]);
+    }
+    assert_eq!(world.times().len(), 2);
+
+    // Quem pede a edição dela fica com ela.
+    let (world, device, search) = scene();
+    world.fail(answers());
+    resolve(&world, &search, "1 No Way Out (OUNK) 1");
+    assert!(kept(&device).contains(&"ounk".to_owned()));
+
+    // A pergunta pela comum falhou: não se sabe se a de teste é a resposta.
+    let (world, device, search) = scene();
+    world.fail([page(&[raw("ounk", json!(["playtest"]))], false)]);
+    world.fail([Fault::Status(400, None)]);
+    let found = resolve(&world, &search, "1 No Way Out");
+    assert!(matches!(found[0].resolution, Resolution::Unreached(_)));
+    assert_eq!(kept(&device), Vec::<String>::new());
+}
+
+/// O aparelho só viu uma carta do nome, e não sabe se ela é de teste.
+#[test]
+fn the_only_seen_card_may_be_a_playtest_one() {
+    let (world, device, search) = scene();
+    let all = [homonym("Red Herring", "cmb"), homonym("Red Herring", "mkm")];
+    let set = |line: &ResolvedEntry| {
+        let printing = ready(&line.resolution).printing.as_ref().unwrap();
+        printing.printing().set_code.clone()
+    };
+    device.seen.borrow_mut().push(all[0].clone());
+    // Sem índice, vale a vista.
+    assert_eq!(set(&resolve(&world, &search, "1 Red Herring")[0]), "cmb");
+    device.listed.borrow_mut().extend(all.clone());
+    let list = "1 Red Herring\n1 Red Herring (CMB) 1\n1 Red Herring (MKM) 1";
+    let sets: Vec<_> = resolve(&world, &search, list).iter().map(set).collect();
+    assert_eq!(sets, ["mkm", "cmb", "mkm"]);
+    // A comum que ele viu vale mais que a impressão do índice.
+    let mine = Printing {
+        oracle_id: all[1].oracle_id.clone(),
+        ..printing("Red Herring", "minha", None)
+    };
+    device.seen.replace(vec![mine]);
+    assert_eq!(set(&resolve(&world, &search, "1 Red Herring")[0]), "minha");
+    // Só há a de teste.
+    let only = homonym("Slivdrazi", "cmb");
+    device.seen.borrow_mut().push(only.clone());
+    device.listed.borrow_mut().push(only);
+    assert_eq!(set(&resolve(&world, &search, "1 Slivdrazi")[0]), "cmb");
+    assert_eq!(world.times(), Vec::<Duration>::new());
 }
 
 /// A carta que saiu depois do índice aparece quando o usuário pede a rede.

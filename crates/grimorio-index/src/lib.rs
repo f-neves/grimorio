@@ -64,6 +64,8 @@ pub struct Index {
     updated_at: String,
     /// Pelo `oracle_id`. De cada nome que a carta mostra, a melhor impressão.
     cards: BTreeMap<String, BTreeMap<Shown, BulkCard>>,
+    /// As que têm alguma impressão que não é de teste de jogo.
+    common: BTreeSet<String>,
 }
 
 impl Index {
@@ -71,6 +73,7 @@ impl Index {
         Self {
             updated_at: updated_at.to_owned(),
             cards: BTreeMap::new(),
+            common: BTreeSet::new(),
         }
     }
 
@@ -90,6 +93,9 @@ impl Index {
 
     fn add(&mut self, card: BulkCard) {
         let printing = &card.printing;
+        if !card.is_playtest {
+            self.common.insert(printing.oracle_id.clone());
+        }
         let is_english = printing.lang == "en";
         // A portuguesa sem nome impresso não acrescenta nome nenhum.
         let is_useful = is_english || (printing.lang == "pt" && printing.printed_name.is_some());
@@ -135,6 +141,7 @@ impl Index {
             tx.prepare("INSERT INTO cards VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?;
         let mut row =
             tx.prepare("INSERT INTO printings VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?;
+        let mut playtest = tx.prepare("INSERT INTO playtest VALUES (?1)")?;
         let mut name = tx.prepare("INSERT INTO names VALUES (?1, ?2, ?3)")?;
         // Pela ordem do nome, as parecidas ficam perto e comprimem melhor.
         let mut all: Vec<_> = self.cards.values().filter(|all| !all.is_empty()).collect();
@@ -158,6 +165,9 @@ impl Index {
                         letters(&printing.colors),
                         letters(&printing.color_identity),
                     ])?;
+                    if !self.common.contains(&printing.oracle_id) {
+                        playtest.execute([card_id])?;
+                    }
                 }
                 printing_id += 1;
                 row.execute(params![

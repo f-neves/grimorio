@@ -10,9 +10,9 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use grimorio_core::decks::Printing;
-use grimorio_core::search::{CardIndex, IndexFile, IndexState, KnownCards, Search};
+use grimorio_core::search::{CardIndex, IndexFile, IndexState, KnownCards, Listed, Search};
 use grimorio_core::storage::{Reply, StoreError};
-use grimorio_core::text::normalize_name;
+use grimorio_core::text::{name_key, normalize_name};
 use grimorio_scryfall::{Answer, Request, Scryfall, Unreachable, Web};
 use serde_json::Value;
 
@@ -159,6 +159,8 @@ pub(crate) struct Device {
     pub(crate) is_broken: Rc<Cell<bool>>,
     /// O índice de nomes, na ordem em que ele responde.
     pub(crate) listed: Rc<RefCell<Vec<Printing>>>,
+    /// As coleções de teste de jogo, para o índice.
+    pub(crate) playtest: &'static [&'static str],
 }
 
 impl Device {
@@ -240,6 +242,32 @@ impl CardIndex for Device {
         self.reply(|_| found)
     }
 
+    fn named(&self, text: String) -> Reply<Vec<Printing>> {
+        let listed = self.listed.borrow();
+        let is_it = |name: String| name == text || name.split(" // ").any(|face| face == text);
+        let found = listed.iter().filter(|p| names(p).any(is_it));
+        let found: Vec<_> = found.cloned().collect();
+        self.reply(|_| found)
+    }
+
+    fn by_names(&self, wanted: Vec<String>) -> Reply<Vec<Vec<Listed>>> {
+        let listed = self.listed.borrow();
+        let find = |wanted: &String| {
+            let wanted = name_key(wanted);
+            let is_it = |name: &String| {
+                name_key(name) == wanted || name.split(" // ").any(|face| name_key(face) == wanted)
+            };
+            let has = |p: &&Printing| names(p).any(|name| is_it(&name));
+            let found = listed.iter().filter(has).map(|printing| Listed {
+                printing: printing.clone(),
+                is_playtest: self.playtest.contains(&&*printing.set_code),
+            });
+            found.collect()
+        };
+        let found: Vec<_> = wanted.iter().map(find).collect();
+        self.reply(|_| found)
+    }
+
     fn begin(&self, _: IndexFile) -> Reply<()> {
         self.reply(|_| ())
     }
@@ -254,7 +282,11 @@ impl CardIndex for Device {
 }
 
 pub(crate) fn scene() -> (World, Device, Scryfall) {
-    let (world, device) = (World::default(), Device::default());
+    let device = Device {
+        playtest: &["cmb", "unk"],
+        ..Device::default()
+    };
+    let world = World::default();
     let known = Rc::new(device.clone());
     let search = Scryfall::new(Rc::new(world.clone()), known.clone(), known);
     (world, device, search)
