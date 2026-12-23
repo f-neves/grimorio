@@ -233,7 +233,7 @@ Entrada do site, montada com `trunk build --release --locked` em `crates/grimori
 - O worker é outro binário, `store-worker`, com a feature `store`. A página é montada sem ela, para não carregar o SQLite.
 - Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed(OutdatedPage)`: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.
 
-Conferências do site montado, as mesmas do CI. As duas em Node pedem o 22.13 e o Chrome 140, ou mais novos:
+Conferências do site montado, as mesmas do CI. As duas em Node pedem o 22.13 (na série 23, o 23.4) e o Chrome 140, ou mais novos:
 
 - `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. Tela com rota nova entra na lista.
