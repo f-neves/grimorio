@@ -124,8 +124,8 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
     let can_create = move || matches!(shown.get(), Shown::Empty | Shown::Decks);
     // Para as provas do CI (CONTRACTS.md).
     let state_name = move || match shown.get() {
-        Shown::Loading => "loading",
-        Shown::Failed(_) => "failed",
+        Shown::Missing(Missing::Loading) => "loading",
+        Shown::Missing(Missing::Failed(_)) => "failed",
         Shown::Empty => "empty",
         Shown::Decks => "ready",
     };
