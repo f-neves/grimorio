@@ -29,7 +29,9 @@ mod shell {
     /// Onde o backup do aplicativo antigo fica enquanto é importado.
     const BACKUPS: &str = "backup-que-chega";
 
-    /// De onde vem a página. Outro endereço tomaria o lugar das telas.
+    /// De onde o Tauri serve a página, em toda montagem que fazemos. Com `useHttpsScheme` ou com
+    /// servidor de desenvolvimento (`devUrl`), a origem é outra, e a trava recusaria a própria
+    /// página: mude as duas coisas juntas, aqui e no `MainActivity.kt`, sem tirar a trava.
     const PAGE: &str = "http://tauri.localhost";
 
     /// Quanto a atividade que acaba espera a fila. É a thread da tela que para, e quem
@@ -41,17 +43,27 @@ mod shell {
     fn run() {
         tauri::Builder::default()
             .plugin(store())
+            .plugin(stay())
             .invoke_handler(handle)
             .run(tauri::generate_context!())
             .expect("o Tauri não abriu");
     }
 
     /// O banco, aberto antes da página. O lado em Kotlin avisa quando a atividade acaba.
-    /// Vigia também a página, que não sai para outro endereço.
     fn store() -> TauriPlugin<Wry> {
         plugin::Builder::new("store")
             .setup(|app, api| connect(app, &api))
-            .on_navigation(|_, url| url.origin().ascii_serialization() == PAGE)
+            .build()
+    }
+
+    /// A página não sai do aplicativo: outro endereço tomaria o lugar das telas. A outra metade
+    /// da trava é o `form-action` da política, em `tauri.conf.json`.
+    fn stay() -> TauriPlugin<Wry> {
+        plugin::Builder::new("stay")
+            // O `blob:` tem a origem da página que o criou.
+            .on_navigation(|_, url| {
+                url.scheme() == "http" && url.origin().ascii_serialization() == PAGE
+            })
             .build()
     }
 

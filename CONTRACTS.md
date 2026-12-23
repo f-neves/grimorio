@@ -285,7 +285,7 @@ O que a casca garante às telas:
 
 - **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. Nas outras telas que têm a barra `.tabs`, passa antes por Decks, tocando na aba com `data-home-tab`. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
 - **Barras e teclado:** o WebView termina antes deles, então os `safe-area-inset` valem zero.
-- **Endereço de fora:** a página não sai do aplicativo. Link, troca de endereço e formulário para outro lugar são recusados, sem aviso. O link que tiver de abrir no navegador do celular vai precisar de um comando da casca, que ainda não existe. São duas travas, a recusa de navegação da casca e o `form-action` da política, e tirar qualquer uma reabre a saída. Medido no Android 14, WebView 113:
+- **Endereço de fora:** a página não sai do aplicativo. Link, troca de endereço e formulário para outro lugar são recusados, sem aviso. Documento feito na própria página, por `blob:`, também: a casca só aceita `http` na origem do aplicativo. O link que tiver de abrir no navegador do celular vai precisar de um comando da casca, que ainda não existe. São duas travas, a recusa de navegação da casca e o `form-action` da política, e tirar qualquer uma reabre a saída. Medido no Android 14, WebView 113:
 
   | Jeito de sair | sem trava | só a política | só a casca | as duas |
   |---|---|---|---|---|
