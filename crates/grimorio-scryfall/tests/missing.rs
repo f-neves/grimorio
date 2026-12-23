@@ -220,24 +220,35 @@ fn sent(world: &World) -> Vec<(Duration, bool)> {
         .collect()
 }
 
+/// Anda com o pedido de trás, que pode acabar antes do resto.
+fn go_on(behind: &mut Option<Search<MissingCards>>) {
+    if behind
+        .as_mut()
+        .is_some_and(|search| poll(search).is_ready())
+    {
+        *behind = None;
+    }
+}
+
 /// Quem digita não espera pelas fichas, em qualquer ponto de um lote. Enquanto a busca dura,
 /// nenhum lote sai.
 #[test]
 fn typing_goes_ahead() {
     let page = || Fault::Says(json!({ "data": [raw("Opt")], "has_more": false }));
-    let took = |world: &World, start: Duration, mut search: Search<_>, behind: &mut Search<_>| {
-        loop {
-            if let Poll::Ready(found) = poll(&mut search) {
-                let _: grimorio_core::search::FoundCards = found;
-                return world.now_at().saturating_sub(start);
+    let took =
+        |world: &World, start: Duration, mut search: Search<_>, behind: &mut Option<Search<_>>| {
+            loop {
+                if let Poll::Ready(found) = poll(&mut search) {
+                    let _: grimorio_core::search::FoundCards = found;
+                    return world.now_at().saturating_sub(start);
+                }
+                go_on(behind);
+                world.tick();
             }
-            let _ = poll(behind);
-            world.tick();
-        }
-    };
+        };
     let (world, _, search) = scene();
     world.fail([page()]);
-    let mut nothing = search.fetch_missing(Box::new(|_| ()));
+    let mut nothing = None;
     let alone = took(
         &world,
         Duration::ZERO,
@@ -251,6 +262,7 @@ fn typing_goes_ahead() {
         world.fail([batch(0..75)]);
         let mut behind = search.fetch_missing(Box::new(|_| ()));
         until(&world, &mut behind, 1);
+        let mut behind = Some(behind);
         // Um despertador neste ponto do intervalo.
         let start = world.now_at() + Duration::from_millis(ms);
         let mut alarm = world.alarm(Duration::from_millis(ms));
@@ -261,7 +273,7 @@ fn typing_goes_ahead() {
         };
         world.fail(next);
         while poll(&mut alarm).is_pending() {
-            let _ = poll(&mut behind);
+            go_on(&mut behind);
             world.tick();
         }
         world.fail([page()]);
@@ -277,10 +289,10 @@ fn typing_goes_ahead() {
 #[test]
 fn everyone_together_keeps_the_limit() {
     let (world, device, search) = scene();
-    use_cards(&device, 750);
+    use_cards(&device, 3000);
     let answer = || Fault::Says(json!({ "data": [], "not_found": [] }));
     world.fail(vec![answer(); 200]);
-    let mut behind = search.fetch_missing(Box::new(|_| ()));
+    let mut behind = Some(search.fetch_missing(Box::new(|_| ())));
     let mut seed = 7_u64;
     let mut lists = Vec::new();
     for _ in 0..12 {
@@ -289,24 +301,25 @@ fn everyone_together_keeps_the_limit() {
         seed ^= seed << 17;
         let mut alarm = world.alarm(Duration::from_millis(seed % 3000));
         while poll(&mut alarm).is_pending() {
-            let _ = poll(&mut behind);
+            go_on(&mut behind);
             world.tick();
         }
         let start = world.now_at();
         let lines = parse_deck_list("1 Opt\n1 Ponder").entries;
         let mut list = search.resolve_list(lines, Box::new(|_| ()));
         while poll(&mut list).is_pending() {
-            let _ = poll(&mut behind);
+            go_on(&mut behind);
             world.tick();
         }
         lists.push((start, world.now_at()));
     }
-    while poll(&mut behind).is_pending() {
+    while behind.is_some() {
+        go_on(&mut behind);
         world.tick();
     }
     let sent = sent(&world);
     let batches = sent.iter().filter(|(_, is_batch)| *is_batch);
-    assert_eq!(batches.clone().count(), 10);
+    assert_eq!(batches.clone().count(), 40);
     for three in sent.windows(3) {
         let time = three[2].0.saturating_sub(three[0].0);
         assert!(time >= INTERVAL * 2, "{three:?}");
