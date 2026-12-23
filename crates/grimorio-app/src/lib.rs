@@ -5,6 +5,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bank;
 pub mod opening;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod stay;
 
 #[cfg(target_os = "android")]
 mod shell {
@@ -21,6 +23,7 @@ mod shell {
     use tauri::{AppHandle, Manager, Wry};
 
     use crate::bank::{Bank, open_file};
+    use crate::stay::is_home;
 
     /// Arquivo novo, deste pacote. O do aplicativo antigo é outro, e fica como está.
     const FILE: &str = "grimorio.db";
@@ -28,11 +31,6 @@ mod shell {
     const CARDS: &str = "cartas";
     /// Onde o backup do aplicativo antigo fica enquanto é importado.
     const BACKUPS: &str = "backup-que-chega";
-
-    /// De onde o Tauri serve a página, em toda montagem que fazemos. Com `useHttpsScheme` ou com
-    /// servidor de desenvolvimento (`devUrl`), a origem é outra, e a trava recusaria a própria
-    /// página: mude as duas coisas juntas, aqui e no `MainActivity.kt`, sem tirar a trava.
-    const PAGE: &str = "http://tauri.localhost";
 
     /// Quanto a atividade que acaba espera a fila. É a thread da tela que para, e quem
     /// reabre nesse momento espera junto: passar de 5 s faria o Android acusar travamento.
@@ -56,14 +54,10 @@ mod shell {
             .build()
     }
 
-    /// A página não sai do aplicativo: outro endereço tomaria o lugar das telas. A outra metade
-    /// da trava é o `form-action` da política, em `tauri.conf.json`.
+    /// Recusa toda navegação para fora do aplicativo.
     fn stay() -> TauriPlugin<Wry> {
         plugin::Builder::new("stay")
-            // O `blob:` tem a origem da página que o criou.
-            .on_navigation(|_, url| {
-                url.scheme() == "http" && url.origin().ascii_serialization() == PAGE
-            })
+            .on_navigation(|_, url| is_home(url))
             .build()
     }
 
