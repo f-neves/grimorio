@@ -1,6 +1,6 @@
 # Índice de nomes: monta o arquivo com os dados de hoje do Scryfall, confere e mede.
-# Não publica nada: o resultado fica como artefato da rodada. O job que publicar o site,
-# que ainda não existe, vai levar o da última rodada boa do main.
+# Não publica nada: o resultado fica como artefato da rodada. O job "Prévia" do ci.yml leva
+# o da última rodada boa do main.
 #
 # Roda uma vez por semana, porque baixa mais de 200 MB, ou à mão. Sem segredo e sem
 # escrita no repositório.

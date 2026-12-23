@@ -11,6 +11,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { remove } from './app-device.mjs';
 import { errorIn, sleep } from './chrome.mjs';
 
 const PACKAGE = 'com.neves.grimorio.dev';
@@ -336,7 +337,7 @@ const STEPS = {
   },
   'instala do zero: abre em Decks, sem deck nenhum': async () => {
     await stop();
-    adb('uninstall', PACKAGE);
+    await remove();
     adb('install', newApk);
     await start();
     await until('a tela não disse que não há decks', () => page.run(`/nenhum deck/i.test(document.body.innerText)`));

@@ -983,14 +983,14 @@ fn put(conn: &Connection, deck: &DeckId, line: &Line) -> Outcome<DeckCardId> {
     .map_err(failed)
 }
 
-/// Uma linha do backup do aplicativo antigo, que não guardava o acabamento. A impressão
+/// Uma linha do aplicativo antigo, que não guardava o acabamento. A impressão
 /// entra só com o id: a ficha dela chega depois.
 pub(crate) fn import_line(
     conn: &Connection,
     deck: &DeckId,
     zone: CardZone,
     from: &ImportLine,
-) -> Outcome<()> {
+) -> Outcome<DeckCardId> {
     let line = Line {
         name: from.name.clone(),
         zone,
@@ -1005,7 +1005,8 @@ pub(crate) fn import_line(
         check_sum(conn, TABLE, &twin.0, from)?;
     }
     let id = put(conn, deck, &line)?;
-    keep_history(conn, TABLE, &id.0, twin.is_none(), from)
+    keep_history(conn, TABLE, &id.0, twin.is_none(), from)?;
+    Ok(id)
 }
 
 fn find_line(conn: &Connection, deck: &DeckId, line: &Line) -> Outcome<Option<DeckCardId>> {

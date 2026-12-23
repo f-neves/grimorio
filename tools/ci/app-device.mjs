@@ -29,6 +29,18 @@ export function install(...args) {
   return `${stdout}${stderr}`.trim();
 }
 
+/**
+ * Espera depois de sumir a tarefa do aplicativo, desinstalado ou tirado dos recentes. Um segundo
+ * depois, o Android encerra o processo que estiver nascendo com o mesmo nome, mesmo o de outra
+ * instalação, e o `am start -W` não volta mais.
+ */
+export const settle = () => sleep(2_000);
+/** Tira o aplicativo, se estiver lá. */
+export async function remove() {
+  shell(`am force-stop ${PACKAGE}`);
+  if (shell(`pm uninstall ${PACKAGE} || true`).includes('Success')) await settle();
+}
+
 /** Espera a condição dar algo. Durante a abertura, a página pode não responder. */
 export async function until(what, check, timeout = TIMEOUT) {
   const deadline = Date.now() + timeout;
@@ -202,8 +214,9 @@ export async function shot(name) {
 }
 
 /**
- * Roda os passos em ordem e para no primeiro que falha. Erro no console, pânico,
- * queda e travamento reprovam o passo em que aparecem. O texto que o passo devolve vai junto.
+ * Roda os passos em ordem, a partir do aparelho sem o aplicativo, e para no primeiro que falha.
+ * Erro no console, pânico, queda e travamento reprovam o passo em que aparecem. O texto que o
+ * passo devolve vai junto.
  */
 export async function prove(folder, steps) {
   out = folder;
@@ -214,6 +227,7 @@ export async function prove(folder, steps) {
     console.log(`::error::precisa de um emulador ligado e de mais nada: ${devices.join(' ') || 'nenhum'}`);
     process.exit(2);
   }
+  await remove();
   adb('logcat', '-b', 'events,main,system,crash', '-c');
   for (const [name, step] of Object.entries(steps)) {
     const begin = Date.now();

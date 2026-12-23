@@ -23,7 +23,7 @@ use crate::lines::{
 };
 use crate::owners::{Card, Owners};
 use crate::rows::{COLLECTION_CARD, collection_card, save_printing};
-use crate::{Outcome, Store, backup, failed};
+use crate::{Outcome, Store, account, backup, failed};
 
 const TABLE: &str = "collection";
 
@@ -157,9 +157,10 @@ impl Store {
             tx.execute(
                 &format!(
                     "DELETE FROM imports WHERE done_at < {NOW} - ?1
-                       AND substr(id, 1, length(?2)) <> ?2"
+                       AND substr(id, 1, length(?2)) <> ?2
+                       AND substr(id, 1, length(?3)) <> ?3"
                 ),
-                params![IMPORTS_KEPT, backup::PREFIX],
+                params![IMPORTS_KEPT, backup::PREFIX, account::PREFIX],
             )
             .map_err(failed)?;
             Ok(Imported {
@@ -672,20 +673,21 @@ pub(crate) fn has_line(
     Ok(find_line(conn, &as_line(owned, place))?.is_some())
 }
 
-/// Uma linha do backup do aplicativo antigo. A impressão entra só com o id: a ficha dela
+/// Uma linha do aplicativo antigo. A impressão entra só com o id: a ficha dela
 /// chega depois.
 pub(crate) fn import_line(
     conn: &Connection,
     owned: &ImportOwned,
     place: Option<&LocationId>,
-) -> Outcome<()> {
+) -> Outcome<CollectionCardId> {
     let line = as_line(owned, place);
     let twin = find_line(conn, &line)?;
     if let Some(twin) = &twin {
         check_sum(conn, TABLE, &twin.0, &owned.line)?;
     }
     let id = put(conn, &line)?;
-    keep_history(conn, TABLE, &id.0, twin.is_none(), &owned.line)
+    keep_history(conn, TABLE, &id.0, twin.is_none(), &owned.line)?;
+    Ok(id)
 }
 
 fn as_line(owned: &ImportOwned, place: Option<&LocationId>) -> Line {

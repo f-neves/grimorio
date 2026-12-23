@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 /// Quem passar do teto por função nova sobe o teto no mesmo PR, com a medida e o
 /// motivo no texto do PR. Passar sem função nova é defeito a procurar.
 ///
+/// O worker foi de 1.652.238 a cerca de 1.790.000 com a conta do site antigo e a lista somada de
+/// uma vez: as linhas de seis tabelas chegam da página em pedaços, são guardadas e comparadas.
+///
 /// O pedaço do deck vem antes da página porque o nome dele começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
@@ -18,7 +21,7 @@ const MAX_BYTES: [(&str, u64); 5] = [
     ("grimorio-web", 800_000),
     ("page-split-deck", 679_000),
     ("page", 784_000),
-    ("store-worker", 1_697_000),
+    ("store-worker", 1_812_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece

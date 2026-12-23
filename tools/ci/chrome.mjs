@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
+import { securityHeaders } from '../preview/security.mjs';
 
 // O `node:sqlite` sem opção na linha de comando veio no 22.13 e no 23.4.
 const MIN_MINOR = { 22: 13, 23: 4 };
@@ -43,11 +44,14 @@ export const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 /**
  * O dist/ servido como a publicação promete (CONTRACTS.md): na raiz, com o index.html
  * para endereço de tela e 404 para arquivo ausente. O `answer` vê cada pedido antes e
- * devolve true se já cuidou dele.
+ * devolve true se já cuidou dele. Toda resposta leva os cabeçalhos de segurança da
+ * publicação: o que eles barram aparece como erro no console.
  */
 async function serve(dist, answer) {
+  const security = securityHeaders(await readFile(join(dist, 'index.html'), 'utf8'));
   const server = createServer(async (req, res) => {
     const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    for (const [name, value] of Object.entries(security)) res.setHeader(name, value);
     if (await answer(path, res)) return;
     let file = join(dist, path);
     let body = file.startsWith(dist + sep) ? await readFile(file).catch(() => null) : null;
