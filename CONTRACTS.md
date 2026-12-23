@@ -145,6 +145,7 @@ A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn
 - `retry()` abre outro worker, passando por `Opening`. Vale em `Failed` e em `Opening`: a tela pode oferecê-lo se a abertura demorar mais que uns 10 s. As chamadas que esperavam continuam esperando.
 - A abertura que passa 120 s sem dar notícia vai a `Failed`. Enquanto o SQLite lê ou grava, o worker dá notícia a cada 10 s: desfazer uma gravação grande pode passar dos 120 s. Uma só leitura ou gravação que demore mais que isso conta como parada.
 - O aviso de outra aba aparece 3 s depois de abrir. Antes disso a demora pode ser da página anterior, que o navegador ainda encerra.
+- O aviso pode ser passageiro e não haver outra aba: quando uma aba cai, o Chrome no Linux segura o banco por cerca de 3 s, e já se viram 6,7 s. O estado vai sozinho a `Opening` e `Ready` quando o banco é solto, também depois de `NoAnswer`. A tela não chama `retry()` por isso, e relê ao chegar em `Ready`.
 - `is_persistent()` diz se o navegador prometeu não apagar o banco por falta de espaço. O pedido vai na primeira vez que o banco abre. `Some(false)` é a resposta comum em site pouco usado: a tela de configurações pode contar isso ao usuário. No aplicativo é sempre `None`.
 - O worker que cai é trocado por outro, até três vezes em um minuto. Na quarta, o estado vai a `Failed`.
 
