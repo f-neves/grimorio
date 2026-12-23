@@ -369,7 +369,7 @@ await prove(out, {
   },
   'provedor que não tem o arquivo no aparelho': async () => {
     const said = [];
-    for (const name of ['baixado.db', 'cano.db', 'cano-sem-tamanho.db']) {
+    for (const name of ['guardado.db', 'baixado.db', 'cano.db', 'cano-sem-tamanho.db']) {
       await restart();
       await openPicker();
       await pick(/^Nuvem de ensaio$/, new RegExp(`^${name.replace('.', '\\.')}$`));
@@ -394,7 +394,9 @@ await prove(out, {
           return right + ' bytes certos em ' + Math.round(performance.now() - begin) + ' ms';
         } catch (error) { return right + ' bytes certos, e depois ' + error; }
       })()`).catch((error) => error.message);
-      said.push(`${name}: chegou à página em ${wait} s, com ${JSON.stringify(found)}; ${read}`);
+      // Lido do começo ao fim, sem passar pela página, como a casca poderia fazer.
+      const direct = root(`content read --uri content://ensaio.nuvem/document/${name} | wc -c`);
+      said.push(`${name}: chegou à página em ${wait} s, com ${JSON.stringify(found)}; ${read}. Lido direto do provedor: ${direct} bytes`);
     }
     note(said.join('\n  '));
     return `aberturas no provedor: ${shell('logcat -d -s Nuvem').split('\n').filter((line) => /abriu/.test(line)).length}`;

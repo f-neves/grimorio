@@ -14,12 +14,13 @@ import java.io.IOException;
 import java.io.OutputStream;
 
 /**
- * Um provedor que não tem o arquivo no aparelho, como o de uma nuvem. Três jeitos de entregar:
- * por um cano, com o tamanho ou sem ele, e baixando antes para um arquivo.
+ * Um provedor que não tem o arquivo no aparelho, como o de uma nuvem. Quatro jeitos de entregar:
+ * por um cano, com o tamanho ou sem ele, baixando a cada abertura para um arquivo novo, e baixando
+ * uma vez só, para um arquivo que fica guardado.
  */
 public class Nuvem extends DocumentsProvider {
   static final int SIZE = 20 * 1024 * 1024;
-  static final String[] NAMES = {"cano.db", "cano-sem-tamanho.db", "baixado.db"};
+  static final String[] NAMES = {"cano.db", "cano-sem-tamanho.db", "baixado.db", "guardado.db"};
 
   @Override
   public boolean onCreate() {
@@ -84,6 +85,17 @@ public class Nuvem extends DocumentsProvider {
         File file = File.createTempFile("baixado", null, getContext().getCacheDir());
         try (FileOutputStream out = new FileOutputStream(file)) {
           send(out);
+        }
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+      }
+      if (id.equals("guardado.db")) {
+        File file = new File(getContext().getCacheDir(), id);
+        synchronized (NAMES) {
+          if (!file.exists()) {
+            try (FileOutputStream out = new FileOutputStream(file)) {
+              send(out);
+            }
+          }
         }
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
       }
