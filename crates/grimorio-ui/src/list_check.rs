@@ -99,7 +99,10 @@ impl Line {
                 }
             }
             Resolution::Ambiguous(cards) if self.card().is_some() => {
-                format!("Há {} cartas com este nome. Entra a escolhida.", cards.len())
+                format!(
+                    "Há {} cartas com este nome. Entra a escolhida.",
+                    cards.len()
+                )
             }
             Resolution::Ambiguous(cards) => format!(
                 "Há {} cartas com este nome. Sem escolher uma, a linha fica de fora.",

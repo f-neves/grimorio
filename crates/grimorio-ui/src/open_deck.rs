@@ -6,7 +6,7 @@ use grimorio_core::{
     deck_import::CardZone,
     decks::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-        DeckWritten, NewDeckCard, NewLine, add_line, edit_lines, line_key,
+        DeckWritten, NewDeckCard, NewLine, add_lines, edit_lines, line_key,
     },
     storage::Reply,
 };
@@ -541,14 +541,11 @@ fn line_target(card: &DeckCard) -> String {
     format!("{}:{}", card.deck_id.0, line_key(card))
 }
 
-/// Soma as cartas como o banco as soma. Devolve os lugares das linhas que mudaram. A soma
-/// que não cabe fica de fora: o banco a recusa.
+/// Soma as cartas como o banco as soma, todas ou nenhuma. Devolve os lugares das linhas
+/// que mudaram: nenhum, se uma soma não cabe.
 fn add_all(cards: &mut Vec<DeckCard>, adds: &[(NewDeckCard, NewLine)]) -> HashSet<usize> {
-    let mut touched = HashSet::new();
-    for (card, line) in adds {
-        touched.extend(add_line(cards, card, line.clone()));
-    }
-    touched
+    let adds = adds.iter().map(|(card, line)| (card, line.clone()));
+    add_lines(cards, adds).map_or_else(|_| HashSet::new(), HashSet::from_iter)
 }
 
 /// As linhas destas cartas já têm as cópias que se pediu para somar? O banco grava todas
@@ -556,6 +553,9 @@ fn add_all(cards: &mut Vec<DeckCard>, adds: &[(NewDeckCard, NewLine)]) -> HashSe
 fn have_landed(before: &Deck, now: &Deck, adds: &[(NewDeckCard, NewLine)]) -> Option<bool> {
     let mut after = before.cards.clone();
     let touched = add_all(&mut after, adds);
+    if touched.is_empty() {
+        return Some(false);
+    }
     let copies = |lines: &[DeckCard], key: &str| {
         let mut lines = lines.iter().filter(|line| line_key(line) == key);
         lines.next().map_or(0, |line| line.quantity)

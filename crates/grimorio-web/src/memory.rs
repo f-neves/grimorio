@@ -712,7 +712,7 @@ impl DeckStore for MemoryStore {
                     deck_id: deck.clone(),
                     added_at: 100 + i64::try_from(number).unwrap_or_default(),
                 };
-                let _ = add_line(cards, &new, line);
+                let _ = add_lines(cards, [(&new, line)]);
             }
             cards.retain(|card| card.quantity > 0);
             summary.card_count = count(cards);

@@ -692,8 +692,8 @@ pub fn over_limit(
 #[cfg(test)]
 mod tests {
     use super::{
-        CardKey, DeckCard, DeckCardId, DeckId, NewDeckCard, NewLine, NewPrinting, Printing, add_line,
-        edit_lines, group_cards,
+        CardKey, DeckCard, DeckCardId, DeckId, NewDeckCard, NewLine, NewPrinting, Printing,
+        add_line, edit_lines, group_cards,
     };
     use crate::{csv::CardFinish, deck_import::CardZone};
 
