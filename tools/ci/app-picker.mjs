@@ -154,12 +154,18 @@ async function uploaded(timeout = 180_000) {
   return end;
 }
 const left = () => root(`ls -A ${FOLDER} 2>/dev/null || true`);
-const backup = async (what) => JSON.parse(await run(`await __TAURI_INTERNALS__.invoke('store_call', { call: ${JSON.stringify(JSON.stringify({ Backup: what }))} })`));
 /** O banco confere e lê o arquivo: se chegou cortado ou trocado, recusa. */
 async function finish() {
   const text = JSON.stringify(JSON.stringify({ Backup: { finish: { choice: 'Everything', confirmation: null } } }));
   await run(`(window.finished = null, __TAURI_INTERNALS__.invoke('store_call', { call: ${text} }).then((answer) => { window.finished = answer; }, (error) => { window.finished = JSON.stringify({ Err: String(error) }); }), true)`);
   return JSON.parse(await until('o banco não acabou de ler', () => run('window.finished'), 120_000));
+}
+/** O banco lê o arquivo inteiro, com o que o roteiro pôs nele, e nada fica no aparelho. */
+async function wasRead() {
+  const answer = await finish();
+  const summary = answer.Ok?.Done?.summary;
+  if (summary?.decks.length !== 2 || summary.collection_lines !== 5000) throw new Error(`o banco respondeu ${JSON.stringify(answer).slice(0, 400)}`);
+  if (left()) throw new Error(`ficou no aparelho: ${left()}`);
 }
 const rotate = (to) => shell(`settings put system accelerometer_rotation 0; settings put system user_rotation ${to}`);
 const isSame = () => run('window.mark === true');
@@ -169,13 +175,17 @@ async function restart() {
   await start();
   await plant();
 }
+/** O arquivo grande chegou à página com o nome e o tamanho dele. */
+async function isChosen() {
+  const found = await chosen();
+  if (found.name !== NAME || found.size !== size) throw new Error(`a página recebeu ${JSON.stringify(found)}, e o arquivo tem ${size} bytes`);
+  return found;
+}
 /** Escolhe o arquivo grande, de novo, na página de agora. */
 async function choose() {
   await openPicker();
   await pick(DOWNLOADS, FILE);
-  const found = await chosen();
-  if (found.name !== NAME || found.size !== size) throw new Error(`a página recebeu ${JSON.stringify(found)}, e o arquivo tem ${size} bytes`);
-  return found;
+  return isChosen();
 }
 
 await prove(out, {
@@ -204,8 +214,7 @@ await prove(out, {
     await sleep(2_000);
     await shot('seletor');
     await pick(DOWNLOADS, FILE);
-    const found = await chosen();
-    if (found.name !== NAME || found.size !== size) throw new Error(`veio ${JSON.stringify(found)}`);
+    const found = await isChosen();
     if (!(await isSame())) throw new Error('a página recarregou');
     return JSON.stringify(found);
   },
@@ -232,7 +241,7 @@ await prove(out, {
     await sleep(3_000);
     try {
       await pick(DOWNLOADS, FILE);
-      const found = await chosen();
+      const found = await isChosen();
       if (!(await isSame())) throw new Error('a página recarregou');
       return JSON.stringify(found);
     } finally {
@@ -250,7 +259,7 @@ await prove(out, {
     const isPickerOpen = !isFront();
     if (isPickerOpen) {
       await pick(DOWNLOADS, FILE);
-      await chosen();
+      await isChosen();
     }
     if (!(await isSame())) throw new Error('a página recarregou');
     const state = await run('({ chosen: window.chosen, gaveUp: window.gaveUp })');
@@ -294,10 +303,7 @@ await prove(out, {
       return `${name}: ${before[name].now} MB antes, pico ${peak}, ${now} depois`;
     });
     const grown = Object.entries(ids).map(([name, id]) => memory(id).peak - before[name].now);
-    const answer = await finish();
-    const summary = answer.Ok?.Done?.summary;
-    if (summary?.decks.length !== 2 || summary.collection_lines !== 5000) throw new Error(`o banco respondeu ${JSON.stringify(answer).slice(0, 400)}`);
-    if (left()) throw new Error(`ficou no aparelho: ${left()}`);
+    await wasRead();
     if (Math.max(...grown) > 140) throw new Error(`a memória cresceu ${grown.join(' e ')} MB: ${notes.join('. ')}`);
     return `${(sent / 1000).toFixed(1)} s, o pedaço mais demorado ${Math.round(longest)} ms. ${notes.join('. ')}`;
   },
@@ -317,8 +323,8 @@ await prove(out, {
     reopen();
     if (!(await isSame())) throw new Error('a página recarregou');
     await uploaded();
-    const answer = await backup({ cancel: {} }).catch(() => null);
-    return `fora da tela, foi de ${Math.round(gone / 1e6)} a ${Math.round(later / 1e6)} MB em 5 s; de volta, terminou${answer?.Err ? `; cancelar: ${JSON.stringify(answer)}` : ''}`;
+    await wasRead();
+    return `fora da tela, foi de ${Math.round(gone / 1e6)} a ${Math.round(later / 1e6)} MB em 5 s; de volta, terminou, e o banco leu`;
   },
   'o Voltar no meio do envio, em Decks': async () => {
     await restart();
@@ -331,7 +337,8 @@ await prove(out, {
     reopen();
     if (!(await isSame())) throw new Error('a página recarregou');
     await uploaded();
-    return isAway ? 'saiu da tela, e o envio terminou' : 'ficou na tela, e o envio terminou';
+    await wasRead();
+    return `${isAway ? 'saiu da tela' : 'ficou na tela'}, o envio terminou, e o banco leu`;
   },
   'o Android destrói a atividade no meio do envio': async () => {
     await restart();
@@ -360,7 +367,8 @@ await prove(out, {
         const now = await job();
         return (now.done || now.error) && now;
       }, 120_000);
-      said.push(`${what}: ${end.error ?? 'enviou como se nada fosse'}`);
+      if (!/NotReadableError|NotFoundError/.test(end.error)) throw new Error(`o arquivo ${what}, e o envio ${end.error ?? 'terminou como se nada fosse'}`);
+      said.push(`${what}: ${end.error}`);
     }
     size = statSync(file).size;
     adb('push', file, `/data/local/tmp/${NAME}`);
@@ -377,6 +385,7 @@ await prove(out, {
       const found = await chosen(60_000).catch((error) => ({ error: error.message }));
       const wait = ((Date.now() - begin) / 1000).toFixed(1);
       if (found.error) {
+        if (name === 'guardado.db') throw new Error(`${name}: ${found.error}`);
         said.push(`${name}: ${found.error}`);
         continue;
       }
@@ -397,6 +406,9 @@ await prove(out, {
       // Lido do começo ao fim, sem passar pela página, como a casca poderia fazer.
       const direct = root(`content read --uri content://ensaio.nuvem/document/${name} | wc -c`);
       said.push(`${name}: chegou à página em ${wait} s, com ${JSON.stringify(found)}; ${read}. Lido direto do provedor: ${direct} bytes`);
+      if (/byte trocado/.test(read)) throw new Error(said.at(-1));
+      // O que baixa uma vez e guarda é o único que tem de funcionar.
+      if (name === 'guardado.db' && (found.size !== 20_971_520 || !read.startsWith('20971520 bytes certos em '))) throw new Error(said.at(-1));
     }
     note(said.join('\n  '));
     return `aberturas no provedor: ${shell('logcat -d -s Nuvem').split('\n').filter((line) => /abriu/.test(line)).length}`;
@@ -406,13 +418,8 @@ await prove(out, {
     for (const accept of ['application/octet-stream', '.db,application/octet-stream', '.db']) {
       await restart();
       await plant(accept);
-      const before = pid();
-      const opened = await openPicker().then(() => 'abre', (error) => error.message);
-      await sleep(1_000);
-      const died = pid() !== before;
-      let found = '';
-      if (!died) found = await pick(DOWNLOADS, FILE).then(() => chosen(8_000)).then((file) => `, e entrega ${JSON.stringify(file)}`, (error) => `, e não entrega: ${error.message}`);
-      said.push(`${accept}: ${died ? 'o aplicativo caiu' : opened}${found}`);
+      const found = await choose().catch((error) => { throw new Error(`com accept "${accept}": ${error.message}`); });
+      said.push(`${accept}: entrega ${JSON.stringify(found)}`);
       note(said.at(-1));
     }
     return said.join('; ');

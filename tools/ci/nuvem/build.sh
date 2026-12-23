@@ -6,7 +6,8 @@ set -euo pipefail
 
 out=$(realpath -m "$1")
 here=$(cd "$(dirname "$0")" && pwd)
-tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+# A versão do android.sh. O app-apk.sh a instala antes, se faltar.
+tools=$ANDROID_HOME/build-tools/36.0.0
 platform=$(ls -d "$ANDROID_HOME"/platforms/android-[0-9]* | sort -V | tail -n 1)/android.jar
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
