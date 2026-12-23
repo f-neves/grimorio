@@ -18,7 +18,7 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
     CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-    DeckWritten, NewDeckCard, OverLimit, Printing, PrintingChange,
+    DeckWritten, NewDeckCard, NewPrinting, OverLimit, Printing, PrintingChange,
 };
 use grimorio_core::storage::{Reply, StoreError};
 use grimorio_store::Store;
@@ -46,6 +46,7 @@ battery! {
     importing_over_proxies
     one_card_many_names
     choosing_an_edition
+    a_suggested_edition
     cards_that_share_a_name
     names_of_editions_that_left
     names_only_shown
@@ -940,6 +941,102 @@ fn one_card_many_names(_: &File) {
     check_imports(&cases);
 }
 
+/// A mesma carta, com a edição só sugerida.
+fn suggested(printing: Printing) -> NewDeckCard {
+    NewDeckCard {
+        name: printing.name.clone(),
+        printing: Some(NewPrinting::Suggested(printing)),
+        ..pending("")
+    }
+}
+
+/// Nome do caso, o deck, a lista e como o deck fica.
+type Suggestion = (
+    &'static str,
+    Vec<NewDeckCard>,
+    Vec<NewDeckCard>,
+    &'static [&'static str],
+);
+
+/// A edição só sugerida não troca nada do que o deck tem.
+fn a_suggested_edition(_: &File) {
+    let opt = |edition| card(printing("Opt", edition));
+    let new = |quantity| times(quantity, suggested(printing("Opt", "novo")));
+    let foil = |card| NewDeckCard {
+        finish: CardFinish::Foil,
+        ..card
+    };
+    let cases: [Suggestion; 9] = [
+        (
+            "deck sem a carta",
+            vec![],
+            vec![new(4)],
+            &["4 main Opt Opt-novo"],
+        ),
+        (
+            "o deck tem todas",
+            vec![times(4, opt("a"))],
+            vec![new(4)],
+            &["4 main Opt Opt-a"],
+        ),
+        (
+            "faltam duas",
+            vec![times(2, opt("a"))],
+            vec![new(4)],
+            &["2 main Opt Opt-a", "2 main Opt Opt-novo"],
+        ),
+        (
+            "sobram duas",
+            vec![times(2, opt("a")), times(2, foil(opt("b")))],
+            vec![new(2)],
+            &["2 main Opt Opt-a"],
+        ),
+        (
+            "o acabamento do deck fica",
+            vec![times(4, foil(opt("a")))],
+            vec![new(4)],
+            &["4 main Opt Opt-a foil"],
+        ),
+        (
+            "a pendente ganha a edição",
+            vec![times(4, pending("Opt"))],
+            vec![new(4)],
+            &["4 main Opt Opt-novo"],
+        ),
+        (
+            "a proxy continua proxy",
+            vec![as_proxy(opt("a"))],
+            vec![new(3)],
+            &["1 main Opt Opt-a proxy", "2 main Opt Opt-novo"],
+        ),
+        (
+            "outra linha da lista pede edição",
+            vec![times(3, opt("a"))],
+            vec![times(2, opt("b")), new(2)],
+            &["2 main Opt Opt-a", "2 main Opt Opt-b"],
+        ),
+        (
+            "a lista marca foil",
+            vec![times(2, opt("a"))],
+            vec![foil(new(2))],
+            &["2 main Opt Opt-novo foil"],
+        ),
+    ];
+    for (case, before, list, expected) in cases {
+        let mut store = blank();
+        let deck = new_deck(&mut store, "casual");
+        for new in &before {
+            store.add_card(&deck, new).unwrap();
+        }
+        store.replace_cards(&deck, &list).unwrap();
+        let mut found = lines(&store, &deck);
+        found.sort();
+        assert_eq!(found, expected, "{case}");
+        let again = store.replace_cards(&deck, &list).unwrap();
+        assert_eq!(again, CardsWritten::default(), "{case}");
+    }
+}
+
 /// De onde a carta que a lista não identificou tira a edição.
 fn choosing_an_edition(_: &File) {
     let real = |quantity, edition| times(quantity, card(printing("Negate", edition)));
@@ -1291,7 +1388,9 @@ fn loose_names_with_two_faces(_: &File) {
                 .unwrap();
             if is_learned {
                 let mut seen = fire(1, printed);
-                "pt".clone_into(&mut seen.printing.as_mut().unwrap().id);
+                let mut printing = seen.printing.unwrap().into_printing();
+                "pt".clone_into(&mut printing.id);
+                seen.printing = Some(NewPrinting::Asked(printing));
                 store.add_card(&other, &seen).unwrap();
             }
             for new in before {
@@ -1751,7 +1850,7 @@ fn a_new_oracle_id(file: &File) {
         card: id_of(&store, &deck, 1),
         printing: Printing {
             oracle_text: "Compre um card.".to_owned(),
-            ..opt("novo").printing.unwrap()
+            ..opt("novo").printing.unwrap().into_printing()
         },
         name: None,
         finish: None,

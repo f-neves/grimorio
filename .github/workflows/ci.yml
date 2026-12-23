@@ -70,7 +70,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy
-        run: cargo clippy --package grimorio-app --package grimorio-store --package grimorio-ui --package grimorio-web --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
+        run: cargo clippy --package grimorio-app --package grimorio-scryfall --package grimorio-store --package grimorio-ui --package grimorio-web --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
 
   clippy-android:
     name: Clippy no Android
@@ -116,7 +116,7 @@ jobs:
       - name: Executor de testes do wasm-bindgen
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" wasm-bindgen >> "$GITHUB_PATH"
       - name: Bateria do banco no Chrome sem janela
-        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --target wasm32-unknown-unknown --locked
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --package grimorio-scryfall --target wasm32-unknown-unknown --locked
       # Só no main, com os tempos no resumo do job. O `--ignored` do executor
       # não roda os ignorados; o `--include-ignored` com o nome do teste, sim.
       - name: Tempos do banco

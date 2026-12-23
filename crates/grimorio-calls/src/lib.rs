@@ -12,8 +12,9 @@ use grimorio_core::collection::{
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
     CardsWritten, Deck, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary, DeckWritten,
-    NewDeckCard, PrintingChange,
+    NewDeckCard, Printing, PrintingChange,
 };
+use grimorio_core::search::KnownCards;
 use grimorio_core::storage::{Reply, StoreError};
 #[cfg(feature = "store")]
 use grimorio_store::Store;
@@ -45,6 +46,7 @@ pub fn answer(store: &mut Store, call: &str) -> String {
     match serde_json::from_str(call) {
         Ok(Call::Decks(call)) => call.answer(store),
         Ok(Call::Collection(call)) => call.answer(store),
+        Ok(Call::Known(call)) => call.answer(store),
         Err(error) => encode::<()>(&Err(unreadable(error))),
     }
 }
@@ -70,6 +72,7 @@ fn unreadable(error: impl Display) -> StoreError {
 enum Call {
     Decks(DeckCall),
     Collection(CollectionCall),
+    Known(KnownCall),
 }
 
 macro_rules! calls {
@@ -176,6 +179,17 @@ calls! {
     }
 }
 
+calls! {
+    /// Os pedidos de `KnownCards`.
+    KnownCall, KnownCards as Known {
+        fn by_names(names: Vec<String>) -> Vec<Vec<Printing>> = |s| s.known_by_names(&names);
+        fn containing(text: String, limit: u32) -> Vec<Printing> =
+            |s| s.known_containing(&text, limit);
+        fn of_card(oracle_id: String) -> Vec<Printing> = |s| s.known_of_card(&oracle_id);
+        fn remember(printings: Vec<Printing>) -> () = |s| s.remember(&printings);
+    }
+}
+
 #[cfg(all(test, feature = "store", not(target_arch = "wasm32")))]
 mod tests {
     use std::cell::RefCell;
@@ -191,8 +205,9 @@ mod tests {
     use grimorio_core::csv::{CardCondition, CardFinish};
     use grimorio_core::deck_import::CardZone;
     use grimorio_core::decks::{
-        DeckChange, DeckId, DeckStore, NewDeckCard, Printing, PrintingChange,
+        DeckChange, DeckId, DeckStore, NewDeckCard, NewPrinting, Printing, PrintingChange,
     };
+    use grimorio_core::search::KnownCards;
     use grimorio_core::storage::{Reply, StoreError, StoreStatus};
     use grimorio_store::Store;
     use rusqlite::Connection;
@@ -229,8 +244,8 @@ mod tests {
         answer
     }
 
-    fn card(edition: &str) -> NewDeckCard {
-        let printing = Printing {
+    fn printing(edition: &str) -> Printing {
+        Printing {
             id: edition.to_owned(),
             oracle_id: "opt".to_owned(),
             set_code: "dmr".to_owned(),
@@ -246,14 +261,17 @@ mod tests {
             color_identity: vec![Color::Blue],
             layout: "normal".to_owned(),
             has_back: false,
-        };
+        }
+    }
+
+    fn card(edition: &str) -> NewDeckCard {
         NewDeckCard {
             zone: CardZone::Main,
             name: "Opt".to_owned(),
             quantity: 2,
             finish: CardFinish::Etched,
             proxy: false,
-            printing: Some(printing),
+            printing: Some(NewPrinting::Asked(printing(edition))),
         }
     }
 
@@ -283,13 +301,13 @@ mod tests {
         now(remote.set_proxy(vec![line.clone()], true)).unwrap();
         let change = PrintingChange {
             card: line.clone(),
-            printing: card("b").printing.unwrap(),
+            printing: printing("b"),
             name: None,
             finish: None,
         };
         now(remote.set_printings(vec![change])).unwrap();
         let found = &read().cards[0];
-        assert_eq!(found.printing, card("b").printing);
+        assert_eq!(found.printing, Some(printing("b")));
         assert_eq!(
             (found.quantity, found.zone, found.proxy),
             (3, CardZone::Side, true)
@@ -314,8 +332,22 @@ mod tests {
             condition: CardCondition::NearMint,
             proxy: false,
             for_trade: true,
-            printing: card("a").printing,
+            printing: Some(printing("a")),
         }
+    }
+
+    #[test]
+    fn every_known_call_crosses_as_itself() {
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let remote: Rc<dyn KnownCards> = Rc::new(Remote(Wire(Rc::new(RefCell::new(store)))));
+        now(remote.remember(vec![printing("a")])).unwrap();
+        let names = vec!["Nada".to_owned(), "optar \"já\"".to_owned()];
+        let found = now(remote.by_names(names)).unwrap();
+        assert_eq!(found, [vec![], vec![printing("a")]]);
+        let found = now(remote.containing("op".to_owned(), 5)).unwrap();
+        assert_eq!(found, [printing("a")]);
+        let found = now(remote.of_card("opt".to_owned())).unwrap();
+        assert_eq!(found, [printing("a")]);
     }
 
     /// Como o de cima, com a coleção.
@@ -342,7 +374,7 @@ mod tests {
 
         let everywhere = || now(remote.cards(Place::Everywhere)).unwrap();
         let line = everywhere()[0].id.clone();
-        assert_eq!(everywhere()[0].printing, card("a").printing);
+        assert_eq!(everywhere()[0].printing, Some(printing("a")));
         now(remote.set_quantity(line.clone(), 5)).unwrap();
         now(remote.set_for_trade(vec![line.clone()], false)).unwrap();
         now(remote.set_proxy(vec![line.clone()], true)).unwrap();

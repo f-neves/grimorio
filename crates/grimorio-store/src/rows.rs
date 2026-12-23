@@ -28,6 +28,13 @@ pub(crate) const COLLECTION_CARD: &str = "
            p.mana_value, p.colors, p.color_identity, p.layout, p.has_back
     FROM collection c LEFT JOIN printings p ON p.id = c.printing_id";
 
+/// Colunas lidas por [`printing`], na ordem dela.
+pub(crate) const PRINTING: &str = "
+    SELECT p.id, p.oracle_id, p.set_code, p.collector_number, p.lang, p.name,
+           p.printed_name, p.type_line, p.oracle_text, p.mana_cost,
+           p.mana_value, p.colors, p.color_identity, p.layout, p.has_back
+    FROM printings p";
+
 pub(crate) fn deck_card(row: &Row<'_>) -> Result<DeckCard> {
     Ok(DeckCard {
         id: DeckCardId(row.get(0)?),
@@ -68,7 +75,7 @@ pub(crate) fn collection_card(row: &Row<'_>) -> Result<CollectionCard> {
 }
 
 /// `first` é a coluna do id; as outras vêm na ordem da tabela.
-fn printing(row: &Row<'_>, id: String, first: usize) -> Result<Printing> {
+pub(crate) fn printing(row: &Row<'_>, id: String, first: usize) -> Result<Printing> {
     Ok(Printing {
         id,
         oracle_id: row.get(first + 1)?,

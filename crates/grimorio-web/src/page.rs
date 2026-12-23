@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use grimorio_calls::{Remote, Transport};
 use grimorio_core::storage::{StoreAccess, StoreError, StoreStatus, TakeOver};
+use grimorio_scryfall::{Fetch, Scryfall};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -38,6 +39,11 @@ pub fn open() -> (Remote<Link>, Link) {
     link.listen_to_pages();
     link.start();
     (Remote(link.clone()), link)
+}
+
+/// A busca de cartas, que guarda no banco o que encontra. Uma só por página.
+pub fn card_search(store: &Remote<Link>) -> Scryfall {
+    Scryfall::new(Rc::new(Fetch), Rc::new(store.clone()))
 }
 
 /// A ligação da página com o worker.

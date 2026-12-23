@@ -32,7 +32,8 @@ pub struct Printing {
     pub lang: String,
     /// Nome em inglês, com as duas faces: "Fire // Ice".
     pub name: String,
-    /// Nome impresso, quando o idioma não é o inglês.
+    /// Nome impresso, quando não é o inglês: o do idioma da carta ou, em inglês, o de
+    /// sabor, como "Golbez, Clad In Darkness".
     pub printed_name: Option<String>,
     pub type_line: String,
     /// `oracle_text` em inglês, nunca o texto impresso.
@@ -291,7 +292,40 @@ pub struct NewDeckCard {
     pub finish: CardFinish,
     pub proxy: bool,
     /// `None` grava a carta como pendente.
-    pub printing: Option<Printing>,
+    pub printing: Option<NewPrinting>,
+}
+
+/// A impressão de uma carta a gravar, com quem a escolheu. Só a importação de
+/// lista faz diferença entre as duas.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum NewPrinting {
+    /// Pedida pela lista ou escolhida pelo usuário: troca a que o deck tem.
+    Asked(Printing),
+    /// Achada para uma linha que não diz edição: só vale para as cópias que
+    /// faltarem no deck.
+    Suggested(Printing),
+}
+
+impl NewPrinting {
+    pub fn printing(&self) -> &Printing {
+        match self {
+            Self::Asked(printing) | Self::Suggested(printing) => printing,
+        }
+    }
+
+    pub fn into_printing(self) -> Printing {
+        match self {
+            Self::Asked(printing) | Self::Suggested(printing) => printing,
+        }
+    }
+
+    /// A impressão, se só foi sugerida.
+    pub fn suggestion(&self) -> Option<&Printing> {
+        match self {
+            Self::Asked(_) => None,
+            Self::Suggested(printing) => Some(printing),
+        }
+    }
 }
 
 /// Impressão nova de uma linha: troca de edição ou carta pendente identificada.
