@@ -1,13 +1,19 @@
 // Provas do banco do site, pela tela Decks: o que foi gravado continua lá depois de
 // recarregar, com duas abas, e com a aba morta no meio de uma gravação.
 //
+// Não cobre queda de energia: a aba morre, mas o que ela já entregou ao sistema fica.
+// Sem o `flush`, ou com `synchronous=OFF`, estas provas passariam do mesmo jeito. Também
+// não cobre "Usar nesta aba" quando a outra aba está gravando ou não responde.
+//
 //   node tools/ci/store.mjs <dist>
 import { readFile } from 'node:fs/promises';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { TIMEOUT, errorIn, sleep, withChrome } from './chrome.mjs';
+
+// Só depois que o chrome.mjs conferiu a versão do Node.
+const { DatabaseSync } = await import('node:sqlite');
 
 const LOADER = '/store-worker-loader.js';
 // O nome do deck cuja gravação é interrompida.
@@ -268,6 +274,26 @@ const CASES = {
   // O diário já não vale, só falta cortá-lo: a gravação entrou.
   'aba morta com a gravação confirmada': (browser, origin) =>
     interrupt(browser, origin, `!isBank && op === 'truncate' && writes`, `Dois, Um, ${VICTIM}`),
+  '"Usar nesta aba" traz o banco, e a outra volta para a fila': async (browser, origin) => {
+    const first = await open(browser, origin);
+    await first.shows(`Dois, Um, ${VICTIM}`);
+    const second = await open(browser, origin);
+    await second.until('sem o aviso de outra aba', IS_IN_OTHER_TAB);
+    await second.run(`document.querySelector('[data-other-tab] button').click()`);
+    await second.shows(`Dois, Um, ${VICTIM}`);
+    if (await second.run(IS_IN_OTHER_TAB)) throw new Error('o aviso ficou na tela');
+    await first.until('a primeira não avisou que perdeu o banco', IS_IN_OTHER_TAB);
+    await second.create('Três');
+    await second.until('não gravou', IS_SAVED);
+    noErrors(second);
+    await second.close();
+    await first.shows(`Dois, Três, Um, ${VICTIM}`);
+    if (await first.run(IS_IN_OTHER_TAB)) throw new Error('o aviso ficou na primeira');
+    noErrors(first);
+    await first.close();
+    const verdict = await integrity(browser, origin);
+    if (verdict !== 'ok') throw new Error(`banco danificado: ${verdict}`);
+  },
 };
 
 dist = process.argv[2] ?? 'dist';
