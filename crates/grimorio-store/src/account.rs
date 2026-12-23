@@ -308,7 +308,8 @@ fn plan(conn: &Connection, incoming: &Incoming, choice: ImportChoice) -> Outcome
         });
     }
 
-    let import = read(&rows, &mut empty);
+    let mut import = read(&rows, &mut empty);
+    name_places(conn, &incoming.account, &mut import)?;
     let first = match (
         !decks_came && import.has(ImportChoice::Decks),
         !collection_came && import.has(ImportChoice::Collection),
@@ -371,6 +372,28 @@ fn read(rows: &RawImport, empty: &mut BTreeMap<i64, DeckId>) -> Import {
         }
     }
     import
+}
+
+/// O local que já veio desta conta entra com o nome que tem agora aqui: é por ele que se acha
+/// o que as cartas ocupam. O apagado aqui volta com o da conta.
+fn name_places(conn: &Connection, account: &str, import: &mut Import) -> Outcome<()> {
+    let names: BTreeMap<i64, String> = conn
+        .prepare(
+            "SELECT CAST(remote_id AS INTEGER), locations.name
+             FROM account_rows JOIN locations ON locations.id = local_id
+             WHERE account = ?1 AND kind = 'locations' AND deleted_at IS NULL",
+        )
+        .and_then(|mut select| {
+            let row = |row: &Row<'_>| Ok((row.get(0)?, row.get(1)?));
+            select.query_map([account], row)?.collect()
+        })
+        .map_err(failed)?;
+    for place in &mut import.content.locations {
+        if let Some(name) = place.from.iter().find_map(|id| names.get(id)) {
+            place.name.clone_from(name);
+        }
+    }
+    Ok(())
 }
 
 fn read_tags(text: &str) -> Option<Vec<String>> {

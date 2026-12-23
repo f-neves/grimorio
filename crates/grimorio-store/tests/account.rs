@@ -42,6 +42,7 @@ battery! {
     random_accounts_add_up
     downloading_again_never_doubles
     locations_alone_are_not_the_collection
+    a_place_keeps_the_name_it_has_here
     decks_without_cards_wait_for_them
     each_deck_waits_for_its_own_cards
     what_is_kept_has_the_names_of_the_account
@@ -777,6 +778,44 @@ fn locations_alone_are_not_the_collection(file: &File) {
         (6, 1)
     );
     assert_eq!(asks(&mut store, &account(), ALL).confirmation, None);
+}
+
+/// Os locais vieram antes da coleção. O que mudou de nome aqui recebe as cartas dele, mesmo que
+/// outro tenha tomado o nome antigo. O apagado volta com o nome da conta.
+fn a_place_keeps_the_name_it_has_here(file: &File) {
+    let mut denied = account();
+    denied.collection.clear();
+    let old = denied.locations[0].name.clone().unwrap();
+    let places = |store: &Store| -> Vec<(String, u64)> {
+        let places = store.shelves().unwrap().locations.into_iter();
+        places.map(|at| (at.name, at.totals.copies)).collect()
+    };
+    let enter = |store: &mut Store| {
+        let question = asks(store, &account(), ALL);
+        confirm(store, &question, ALL);
+    };
+
+    let mut store = file.store();
+    enters(&mut store, &account(), ALL);
+    let whole = places(&store);
+    assert!(whole[0].1 > 0);
+
+    let mut renamed = file.with(Connection::open_in_memory().unwrap());
+    enters(&mut renamed, &denied, ALL);
+    let id = renamed.shelves().unwrap().locations[0].id.clone();
+    renamed.rename_location(&id, "Armário").unwrap();
+    renamed.create_location(&old).unwrap();
+    enter(&mut renamed);
+    let expected = [("Armário".to_owned(), whole[0].1), (old, 0)];
+    assert_eq!(places(&renamed), expected);
+    assert_eq!(renamed.shelves().unwrap().locations[0].id, id);
+
+    let mut deleted = file.with(Connection::open_in_memory().unwrap());
+    enters(&mut deleted, &denied, ALL);
+    let id = deleted.shelves().unwrap().locations[0].id.clone();
+    deleted.delete_location(&id).unwrap();
+    enter(&mut deleted);
+    assert_eq!(places(&deleted), whole);
 }
 
 fn decks_without_cards_wait_for_them(file: &File) {
