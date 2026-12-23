@@ -2,7 +2,6 @@
 //! pronto. Fica separado do banco do usuário, que não depende dele para nada.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::io::{self, ErrorKind, Write};
 
 use base64::Engine as _;
@@ -13,11 +12,10 @@ use grimorio_core::search::{IndexFile, IndexState, Listed};
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::{fits_a_name, name_key, search_name, without_signs};
 use rusqlite::{Connection, ErrorCode, ToSql};
-use sha2::{Digest, Sha256};
 
 use crate::folder::{CardFolder, PREFIX, SUFFIX};
 use crate::known::{read, words};
-use crate::{Outcome, Store, failed};
+use crate::{Outcome, Store, failed, sha256};
 
 /// O formato que este programa lê, no `user_version` do arquivo. Quem o grava é o
 /// `grimorio-index`.
@@ -426,12 +424,7 @@ impl Incoming {
             Body::Gzip(opened) => opened.finish().map_err(|_| corrupt())?.bytes,
             Body::Plain(bytes) => bytes.bytes,
         };
-        let mut hash = String::with_capacity(64);
-        for byte in Sha256::digest(&bytes) {
-            // Escrever num texto não falha.
-            let _ = write!(hash, "{byte:02x}");
-        }
-        if hash == self.file.sha256 {
+        if sha256(&bytes) == self.file.sha256 {
             Ok(bytes)
         } else {
             Err(corrupt())

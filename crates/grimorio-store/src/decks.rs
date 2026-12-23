@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use grimorio_core::backup::BackupLine;
 use grimorio_core::card_meta::{Color, uses_color_identity};
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
@@ -15,7 +16,8 @@ use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::lines::{
-    NOW, UUID, add_quantity, check_printing, filled, merge_tags, point_to, remove, reorder, unique,
+    NOW, UUID, add_quantity, check_printing, check_sum, filled, keep_history, merge_tags, point_to,
+    remove, reorder, unique,
 };
 use crate::names::{Named, find_cards, forget, forget_name};
 use crate::rows::{DECK_CARD, deck_card, save_printing};
@@ -918,6 +920,31 @@ fn put(conn: &Connection, deck: &DeckId, line: &Line) -> Outcome<DeckCardId> {
     .map_err(failed)
 }
 
+/// Uma linha do backup do aplicativo antigo, que não guardava o acabamento. A impressão
+/// entra só com o id: a ficha dela chega depois.
+pub(crate) fn import_line(
+    conn: &Connection,
+    deck: &DeckId,
+    zone: CardZone,
+    from: &BackupLine,
+) -> Outcome<()> {
+    let line = Line {
+        name: from.name.clone(),
+        zone,
+        printing_id: from.printing.clone(),
+        oracle_id: from.oracle.clone(),
+        finish: CardFinish::Nonfoil,
+        proxy: from.proxy,
+        quantity: from.quantity,
+    };
+    let twin = find_line(conn, deck, &line)?;
+    if let Some(twin) = &twin {
+        check_sum(conn, TABLE, &twin.0, from)?;
+    }
+    let id = put(conn, deck, &line)?;
+    keep_history(conn, TABLE, &id.0, twin.is_none(), from)
+}
+
 fn find_line(conn: &Connection, deck: &DeckId, line: &Line) -> Outcome<Option<DeckCardId>> {
     conn.prepare_cached(
         "SELECT id FROM deck_cards
@@ -1013,4 +1040,13 @@ fn deck_summary(row: &Row<'_>) -> rusqlite::Result<DeckSummary> {
             .collect(),
         format,
     })
+}
+
+/// Os nomes dos decks daqui, normalizados.
+pub(crate) fn names(conn: &Connection) -> Outcome<BTreeSet<String>> {
+    let names: Vec<String> = conn
+        .prepare("SELECT name FROM decks WHERE deleted_at IS NULL")
+        .and_then(|mut select| select.query_map([], |row| row.get(0))?.collect())
+        .map_err(failed)?;
+    Ok(names.iter().map(|name| normalize_name(name)).collect())
 }

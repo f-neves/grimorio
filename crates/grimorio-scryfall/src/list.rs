@@ -328,6 +328,7 @@ impl List {
         for step in [Step::Paper, Step::Portuguese, Step::Any] {
             self.ask_printed(inner, step, report).await?;
         }
+        self.ask_variants(inner, report).await?;
         self.ask_editions(inner, report).await
     }
 
@@ -442,6 +443,44 @@ impl List {
         }
     }
 
+    /// Pergunta quais das cartas do nome saíram na coleção.
+    async fn ask_variants(
+        &mut self,
+        inner: &Inner,
+        report: &dyn Fn(&Self),
+    ) -> Result<(), SearchError> {
+        for (set, key) in self.missing_variants() {
+            let name = &self.names[&key];
+            let cards = name.cards.iter().flatten().chain(&name.others);
+            let (oracles, names): (Vec<_>, BTreeSet<_>) = cards
+                .map(|card| &card.printing)
+                .map(|p| (p.oracle_id.clone(), quoted(&p.name)))
+                .unzip();
+            let names: Vec<_> = names.into_iter().collect();
+            let query = format!(
+                "{} set:\"{}\" ({})",
+                Step::Any.filter(),
+                unquoted(&set.code),
+                names.join(" or ")
+            );
+            match inner.page(&query, "unique=cards").await {
+                Ok(page) => {
+                    let printings = page.printings();
+                    for oracle in oracles {
+                        let is_it = |p: &&Printing| set.has(p) && p.oracle_id == oracle;
+                        let found = printings.iter().find(is_it).cloned();
+                        self.fresh.extend(found.clone());
+                        self.editions.insert((set.clone(), oracle), found);
+                    }
+                }
+                Err(Failure::Refused(error)) => fail(&mut self.names, &key, error),
+                Err(Failure::Down(error)) => return Err(error),
+            }
+            report(self);
+        }
+        Ok(())
+    }
+
     async fn ask_editions(
         &mut self,
         inner: &Inner,
@@ -529,8 +568,10 @@ impl List {
     /// As edições pedidas que ainda não se viram, com o que pedir ao Scryfall.
     fn missing_editions(&self) -> Vec<((Set, String), Value)> {
         let mut missing = BTreeMap::new();
-        // Entre duas de mesmo nome, basta que uma tenha a edição.
-        let unsettled = |asked: &&Asked| self.settle(asked).is_none();
+        // Com o número, basta que uma das de mesmo nome o tenha.
+        // O nome cuja pergunta foi recusada já tem resposta: o erro.
+        let unsettled =
+            |asked: &&Asked| self.names[&asked.key].error.is_none() && self.settle(asked).is_none();
         for asked in self.asked.iter().filter(unsettled) {
             let (Some(set), Some(cards)) = (&asked.set, &self.names[&asked.key].cards) else {
                 continue;
@@ -547,6 +588,47 @@ impl List {
             }
         }
         missing.into_iter().collect()
+    }
+
+    /// As coleções pedidas sem número, para um nome que é de mais de uma carta. O pedido de
+    /// lista traria uma só delas.
+    fn missing_variants(&self) -> BTreeSet<(Set, Wanted)> {
+        let open = self.asked.iter().filter(|asked| {
+            let set = asked.set.as_ref().filter(|set| set.number.is_none());
+            let name = &self.names[&asked.key];
+            let cards = name.cards.iter().flatten().chain(&name.others);
+            set.is_some() && cards.count() > 1 && self.settle(asked).is_none()
+        });
+        open.filter_map(|asked| Some((asked.set.clone()?, asked.key.clone())))
+            .collect()
+    }
+
+    /// As cartas que saíram na edição pedida, e se ainda falta saber de alguma. Com número, a
+    /// primeira que o tem basta. Sem ele, as comuns ganham das de teste de jogo.
+    fn in_edition<'a>(
+        &'a self,
+        set: &Set,
+        cards: impl Iterator<Item = &'a FoundCard>,
+    ) -> (Vec<(&'a FoundCard, &'a Printing)>, bool) {
+        let (mut found, mut unknown) = (Vec::new(), Vec::new());
+        for card in cards {
+            match self.edition(set, card) {
+                Sought::Is(printing) => {
+                    found.push((card, printing));
+                    if set.number.is_some() {
+                        return (found, false);
+                    }
+                }
+                Sought::Unknown => unknown.push(card),
+                Sought::Missing => {}
+            }
+        }
+        let is_playtest = |card: &FoundCard| self.playtest.contains(&card.printing.oracle_id);
+        if let Some(kind) = found.iter().map(|(card, _)| is_playtest(card)).min() {
+            found.retain(|(card, _)| is_playtest(card) == kind);
+            unknown.retain(|card| is_playtest(card) == kind);
+        }
+        (found, !unknown.is_empty())
     }
 
     fn edition(&self, set: &Set, card: &FoundCard) -> Sought<'_> {
@@ -569,16 +651,13 @@ impl List {
             let found = choose(asked, cards).or_else(|| self.without_paper(asked));
             return Some(found.unwrap_or(Resolution::NotFound));
         };
-        let mut is_known = true;
-        for card in cards.iter().chain(&self.names[&asked.key].others) {
-            match self.edition(set, card) {
-                Sought::Is(printing) => return Some(listed(asked, card, printing)),
-                Sought::Missing => {}
-                Sought::Unknown => is_known = false,
-            }
-        }
-        if !is_known {
+        let cards_of_the_name = cards.iter().chain(&self.names[&asked.key].others);
+        let (found, is_open) = self.in_edition(set, cards_of_the_name);
+        if is_open {
             return None;
+        }
+        if let Some(found) = choose_listed(asked, &found) {
+            return Some(found);
         }
         Some(
             match choose(asked, cards).or_else(|| self.without_paper(asked)) {
@@ -602,10 +681,8 @@ impl List {
         let Some(set) = &asked.set else {
             return choose(asked, cards);
         };
-        cards.iter().find_map(|card| match self.edition(set, card) {
-            Sought::Is(printing) => Some(listed(asked, card, printing)),
-            Sought::Missing | Sought::Unknown => None,
-        })
+        let (found, _) = self.in_edition(set, cards.iter());
+        choose_listed(asked, &found)
     }
 }
 
@@ -618,6 +695,23 @@ fn choose(asked: &Asked, cards: &[FoundCard]) -> Option<Resolution> {
             Some(Resolution::Found(ready(asked, card, Some(printing))))
         }
         cards => Some(Resolution::Ambiguous(cards.to_vec())),
+    }
+}
+
+/// O mesmo, entre as que saíram na edição pedida.
+fn choose_listed(asked: &Asked, found: &[(&FoundCard, &Printing)]) -> Option<Resolution> {
+    match found {
+        [] => None,
+        [(card, printing)] => Some(listed(asked, card, printing)),
+        found => {
+            let in_the_set = |(card, printing): &(&FoundCard, &Printing)| FoundCard {
+                printing: (*printing).clone(),
+                ..(*card).clone()
+            };
+            Some(Resolution::Ambiguous(
+                found.iter().map(in_the_set).collect(),
+            ))
+        }
     }
 }
 
