@@ -1,5 +1,7 @@
 /* Estilo do Grimório, comum ao site e ao aplicativo.
-   Os arquivos de `fonts/` são servidos na raiz, em `/fonts/`. */
+   Os arquivos de `fonts/` são servidos na raiz, em `/fonts/`.
+   O aplicativo abre desde o WebView 97: `svh` e `dvh`, que são do 108, têm antes a
+   mesma linha com `vh`, e regra com `:has()`, do 105, só pode ser enfeite. */
 
 /* ---------- Fontes ---------- */
 
@@ -54,6 +56,8 @@
 /* ---------- Medidas e cores ---------- */
 
 :root {
+  --touch: 0px;
+  --touch-main: 0px;
   /* As cores do tema padrão, para a página não piscar antes de o tema carregar.
      Um teste do `theme.rs` confere que são as mesmas. */
   --color-bg: #0b0b0d;
@@ -71,7 +75,7 @@
   --color-danger: #c0392b;
   --color-success: #6aa84f;
   /* Derivadas da de perigo, para dar para ler. */
-  --color-danger-text: #d65446;
+  --color-danger-text: #d85e52;
   --color-danger-fill: #c0392b;
 
   --font-display: "Metamorphous", serif;
@@ -156,10 +160,25 @@ a {
 .text-xl { font-size: var(--text-xl); }
 .text-2xl { font-size: var(--text-2xl); }
 
+/* Celular com caneta diz que o ponteiro é fino: a tela estreita também conta, e o
+   aplicativo, que se marca com `data-app`, conta sempre. */
+@media (pointer: coarse), (max-width: 767px) {
+  :root {
+    --touch: 44px;
+    --touch-main: 48px;
+  }
+}
+
+:root[data-app] {
+  --touch: 44px;
+  --touch-main: 48px;
+}
+
 /* ---------- Casca ---------- */
 
 .shell {
   display: flex;
+  min-height: 100vh;
   min-height: 100svh;
   padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
@@ -188,7 +207,7 @@ main {
   top: 0;
   z-index: 1;
   display: grid;
-  grid-template-columns: 36px 1fr 36px;
+  grid-template-columns: max(36px, var(--touch)) 1fr max(36px, var(--touch));
   align-items: center;
   gap: var(--space-sm);
   min-height: calc(52px + env(safe-area-inset-top));
@@ -220,6 +239,9 @@ main {
 
 .tab {
   flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: var(--space-sm);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -294,6 +316,7 @@ main {
     flex-shrink: 0;
     gap: 2px;
     width: 248px;
+    height: 100vh;
     height: 100svh;
     padding: calc(var(--space-lg) + env(safe-area-inset-top)) var(--space-md)
       calc(var(--space-lg) + env(safe-area-inset-bottom));
@@ -435,6 +458,11 @@ main {
   background: var(--color-surface-alt);
 }
 
+select.field {
+  font: inherit;
+  color: inherit;
+}
+
 .field::placeholder {
   color: var(--color-text-dim);
   opacity: 1;
@@ -553,11 +581,661 @@ main {
   }
 }
 
+/* Fora da vista, mas lido pelo leitor de tela. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Não cobre o botão flutuante. */
+.waiting {
+  position: fixed;
+  right: calc(96px + env(safe-area-inset-right));
+  bottom: calc(var(--space-lg) + env(safe-area-inset-bottom));
+  left: calc(var(--space-lg) + env(safe-area-inset-left));
+  z-index: 2;
+  padding: var(--space-md);
+  border: 1px solid var(--color-gold);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-alt);
+  font-size: var(--text-sm);
+}
+
+.button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.waiting .button {
+  margin-top: var(--space-sm);
+}
+
+@media (min-width: 1024px) {
+  .waiting {
+    left: 264px;
+    max-width: 520px;
+  }
+}
+
+/* ---------- Decks ---------- */
+
+.deck-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: var(--space-md);
+  margin: 0;
+  /* Espaço para o botão flutuante não cobrir o último deck. */
+  padding: 0 0 84px;
+  list-style: none;
+}
+
+/* A proporção de uma carta. */
+.deck-tile {
+  position: relative;
+  width: 100%;
+  max-width: 200px;
+  aspect-ratio: 63 / 88;
+  justify-self: center;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.sorting .deck-tile {
+  transition: transform 0.15s ease;
+}
+
+.sorting .deck-tile.dragged {
+  z-index: 1;
+  opacity: 0.9;
+  transition: none;
+}
+
+.deck-link {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--color-border-gold);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-alt);
+}
+
+.deck-cover {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.deck-cover.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: 30%;
+  color: var(--color-primary);
+  font-size: var(--text-2xl);
+}
+
+/* A base é escura em todo tema, porque fica sobre a arte: as cores não mudam. */
+.deck-info {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-xs);
+  padding: 40px var(--space-md) var(--space-md);
+  background: linear-gradient(transparent, rgb(8 8 10 / 0.88) 40px, rgb(8 8 10 / 0.94));
+  color: #f3ecdc;
+}
+
+.deck-name {
+  display: -webkit-box;
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.deck-info .badge {
+  max-width: 100%;
+  border-color: currentcolor;
+  background: none;
+  color: #e6c34d;
+  overflow-wrap: anywhere;
+}
+
+.deck-numbers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.deck-virtual {
+  display: flex;
+}
+
+.deck-virtual .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.pips {
+  display: flex;
+  gap: 3px;
+}
+
+.pip {
+  width: 13px;
+  height: 13px;
+  border: 1px solid rgb(255 255 255 / 0.55);
+  border-radius: 50%;
+}
+
+.pip.w { background: #f8f3d6; }
+.pip.u { background: #2f7fc1; }
+.pip.b { background: #1c1a1d; }
+.pip.r { background: #d3402f; }
+.pip.g { background: #2f8a4f; }
+.pip.c { background: #b9b2a5; }
+
+/* Só aparece se a gravação demorar. */
+.deck-note {
+  position: absolute;
+  top: var(--space-md);
+  left: var(--space-md);
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: rgb(8 8 10 / 0.8);
+  color: #f3ecdc;
+  font-size: var(--text-sm);
+  animation: appear 0.15s 0.4s backwards;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+.deck-menu[aria-disabled="true"] {
+  opacity: 0.4;
+}
+
+.deck-menu {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 40px;
+  height: 40px;
+  background: rgb(8 8 10 / 0.65);
+  color: #f3ecdc;
+}
+
+.fab {
+  position: fixed;
+  right: calc(var(--space-xl) + env(safe-area-inset-right));
+  bottom: calc(var(--space-xl) + env(safe-area-inset-bottom));
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  box-shadow: 0 3px 8px rgb(0 0 0 / 0.4);
+  color: var(--color-on-primary);
+}
+
+.fab .icon {
+  width: 32px;
+  height: 32px;
+}
+
+.over-limit {
+  margin: 0;
+  padding-left: var(--space-lg);
+}
+
+@media (min-width: 768px) {
+  .deck-grid {
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: var(--space-lg);
+  }
+}
+
+/* ---------- Deck ---------- */
+
+.deck-layout {
+  /* Espaço para a barra de seleção não cobrir a última carta. */
+  padding-bottom: 84px;
+}
+
+.deck-panel,
+.deck-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.deck-cards {
+  flex: 1;
+  gap: var(--space-lg);
+}
+
+.deck-cards > .button {
+  align-self: center;
+}
+
+.hero {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 150px;
+  overflow: hidden;
+  border: 1px solid var(--color-border-gold);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-alt);
+}
+
+.hero-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 25%;
+}
+
+.hero .deck-name {
+  font-size: var(--text-xl);
+}
+
+.deck-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-lg);
+  color: var(--color-text-dim);
+  font-size: var(--text-sm);
+}
+
+.deck-stats strong,
+.chip strong {
+  color: var(--color-gold);
+}
+
+.deck-hint {
+  color: var(--color-text-dim);
+  font-size: var(--text-sm);
+}
+
+.curve {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-xs);
+}
+
+.curve-column {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 88px;
+  color: var(--color-text-dim);
+  font-size: var(--text-xs);
+}
+
+.curve-bar {
+  width: 100%;
+  min-height: 2px;
+  border-radius: 4px 4px 0 0;
+  background: var(--color-primary-dim);
+}
+
+.curve-column[aria-pressed="true"] {
+  color: var(--color-gold-bright);
+  font-weight: 600;
+}
+
+.curve-column[aria-pressed="true"] .curve-bar {
+  background: var(--color-gold-bright);
+}
+
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.search-row .field {
+  padding: var(--space-sm) var(--space-md);
+}
+
+.filter-button {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  color: var(--color-text-dim);
+}
+
+.filter-button[aria-pressed="true"],
+.filter-button[aria-expanded="true"],
+.filter-button.marked {
+  color: var(--color-gold);
+}
+
+.filter-button[aria-pressed="true"],
+.filter-button.marked {
+  background: var(--color-surface-alt);
+}
+
+.filters {
+  display: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-md);
+}
+
+.filters.open {
+  display: flex;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.chip {
+  min-height: 32px;
+  padding: var(--space-xs) var(--space-md);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  font-size: var(--text-sm);
+}
+
+.color-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--color-border);
+  border-radius: 50%;
+}
+
+.color-button .pip {
+  width: 18px;
+  height: 18px;
+}
+
+.chip[aria-pressed="true"],
+.color-button[aria-pressed="true"] {
+  border-color: var(--color-gold);
+  background: var(--color-surface-alt);
+  box-shadow: inset 0 0 0 1px var(--color-gold);
+}
+
+.card-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: var(--space-sm) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A linha fora da tela não é medida nem pintada. */
+.card-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding-right: var(--space-xs);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  content-visibility: auto;
+  contain-intrinsic-size: 74px;
+  contain-intrinsic-size: auto 74px;
+}
+
+.card-row.picked {
+  border-color: var(--color-gold);
+  background: var(--color-surface-alt);
+}
+
+.card-open {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  min-width: 0;
+  padding: var(--space-sm);
+  border-radius: var(--radius-md);
+  text-align: left;
+}
+
+.card-open > .icon {
+  color: var(--color-gold);
+}
+
+/* O contorno do foco fica dentro: a linha corta o que passa dela. */
+.card-open:focus-visible {
+  outline-offset: -2px;
+}
+
+.card-thumb {
+  flex-shrink: 0;
+  width: 40px;
+  height: 56px;
+  border-radius: 3px;
+  background: var(--color-surface-alt);
+  object-fit: cover;
+}
+
+.card-thumb.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-primary-dim);
+}
+
+.card-text {
+  min-width: 0;
+}
+
+.card-name {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--space-sm);
+  color: var(--color-text-dim);
+  font-size: var(--text-xs);
+}
+
+.card-finish,
+.card-proxy {
+  color: var(--color-gold-bright);
+  font-weight: 600;
+}
+
+.card-pending {
+  color: var(--color-danger-text);
+}
+
+.card-note {
+  animation: appear 0.15s 0.4s backwards;
+}
+
+.card-quantity {
+  flex-shrink: 0;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-alt);
+  color: var(--color-gold);
+  font-weight: 600;
+  line-height: 36px;
+  text-align: center;
+}
+
+.card-menu {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  color: var(--color-text-dim);
+}
+
+.card-large {
+  width: 100%;
+  aspect-ratio: 63 / 88;
+  border-radius: 4.5%;
+  background: var(--color-surface-alt);
+}
+
+.stepper {
+  display: flex;
+  gap: var(--space-sm);
+  margin-bottom: var(--space-sm);
+}
+
+.stepper .field {
+  min-width: 0;
+  text-align: center;
+}
+
+.stepper .button {
+  min-width: 48px;
+  font-size: var(--text-lg);
+}
+
+.pick-bar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-lg);
+  padding-bottom: calc(var(--space-sm) + env(safe-area-inset-bottom));
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border-gold);
+}
+
+/* O mínimo de um alvo de toque: `--touch`, e `--touch-main` no que mais se usa. Os dois
+   valem zero com mouse em tela larga. */
+.button {
+  min-height: var(--touch);
+}
+
+.icon-button {
+  min-width: var(--touch);
+  min-height: var(--touch);
+}
+
+.field,
+.tab,
+.sidebar-link {
+  min-height: var(--touch);
+}
+
+.chip {
+  min-height: max(32px, var(--touch-main));
+}
+
+.search-row .field,
+.stepper .field,
+.stepper .button,
+.pick-bar .button {
+  min-height: var(--touch-main);
+}
+
+.color-button,
+.filter-button,
+.card-menu {
+  min-width: var(--touch-main);
+  min-height: var(--touch-main);
+}
+
+.card-quantity {
+  min-width: max(36px, var(--touch-main));
+  min-height: max(36px, var(--touch-main));
+  line-height: max(36px, var(--touch-main));
+}
+
+@media (pointer: coarse), (max-width: 767px) {
+  .curve {
+    gap: 0;
+  }
+
+  .curve-column {
+    min-width: 0;
+    padding: 0 2px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .deck-layout {
+    display: grid;
+    grid-template-columns: 340px 1fr;
+    align-items: start;
+  }
+
+  .deck-panel {
+    position: sticky;
+    top: calc(52px + var(--space-lg));
+    max-height: calc(100vh - 52px - 2 * var(--space-lg));
+    max-height: calc(100svh - 52px - 2 * var(--space-lg));
+    overflow-y: auto;
+  }
+
+  .filters {
+    display: flex;
+  }
+
+  .more-filters {
+    display: none;
+  }
+
+  .pick-bar {
+    left: 248px;
+  }
+}
+
 /* ---------- Janelas ---------- */
 
 .dialog {
   width: calc(100% - 2 * var(--space-xl));
   max-width: 360px;
+  max-height: 85vh;
   max-height: 85svh;
   padding: 0;
   overflow-y: auto;
@@ -589,6 +1267,62 @@ main {
   color: var(--color-text-dim);
 }
 
+.dialog-start:focus {
+  outline: none;
+}
+
+/* Os avisos da casca, no fim da janela aberta. Vazios, não ocupam espaço, mas ficam na
+   página: é assim que o leitor de tela lê o texto que chega. */
+.dialog-notices {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.dialog-notices:not(:has(p)) {
+  margin-top: calc(-1 * var(--space-md));
+}
+
+.dialog-notices > * + :not(:empty) {
+  margin-top: var(--space-sm);
+}
+
+.dialog-notices .waiting {
+  position: static;
+  max-width: none;
+}
+
+body:has(dialog[open]) .shell-notices {
+  display: none;
+}
+
+/* Outra aba está com o banco: a tela fica por baixo, sem aceitar nada. */
+.cover {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  padding: var(--space-xl);
+  background: rgb(0 0 0 / 0.7);
+}
+
+.cover-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-md);
+  max-width: 360px;
+  padding: var(--space-lg);
+  border: 1px solid var(--color-border-gold);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.cover-panel:focus {
+  outline: none;
+}
+
 .dialog-buttons {
   display: flex;
   justify-content: flex-end;
@@ -612,6 +1346,122 @@ main {
   text-align: center;
 }
 
+/* A busca começa no alto: embaixo, o teclado do celular a cobriria. */
+.full {
+  width: 100%;
+  max-width: none;
+  height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.full .dialog-body {
+  min-height: 100%;
+  padding-top: calc(var(--space-lg) + env(safe-area-inset-top));
+  padding-bottom: calc(var(--space-lg) + env(safe-area-inset-bottom));
+}
+
+/* Com ela ficam à vista, por mais que a lista role, o que foi posto e o que falhou. */
+.search-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0 calc(-1 * var(--space-lg));
+  padding: var(--space-sm) var(--space-lg);
+  background: var(--color-surface);
+}
+
+.full .search-row .button {
+  flex-shrink: 0;
+  padding: var(--space-sm);
+}
+
+.found-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.found-cards:focus,
+.card-choice:focus {
+  outline: none;
+}
+
+.found-cards .card-list {
+  margin: 0;
+}
+
+.found-cards > .button {
+  align-self: center;
+}
+
+/* Uma linha sempre, para a lista não pular a cada tecla. */
+.found-heading {
+  min-height: 1.5em;
+  overflow: hidden;
+  color: var(--color-text-dim);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.found-cards .card-list {
+  transition: opacity 0.15s;
+}
+
+/* Quem anda pelo teclado não para atrás do cabeçalho preso. É nas linhas, e não na
+   janela: nela, o campo preso contaria como coberto e cada letra rolaria a lista. */
+.found-cards .card-open,
+.found-cards > .button {
+  scroll-margin-top: 200px;
+}
+
+/* Espera um pouco: a busca no aparelho responde antes, e a lista piscaria. */
+.found-cards.old .card-list {
+  opacity: 0.45;
+  transition-delay: 0.2s;
+}
+
+.added {
+  color: var(--color-gold-bright);
+}
+
+.added:not(:empty) {
+  margin-top: var(--space-xs);
+}
+
+.search-head .dialog-notices {
+  max-height: 35vh;
+  margin-top: 0;
+  overflow-y: auto;
+}
+
+/* Vazio, não ocupa espaço, mas fica na página: é assim que o leitor de tela lê o texto
+   que chega. */
+.card-fields > .deck-hint:empty {
+  margin-top: calc(-1 * var(--space-md));
+}
+
+.card-choice .card-large {
+  display: block;
+  width: 150px;
+  margin: 0 auto var(--space-md);
+}
+
+.card-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.card-fields .stepper {
+  margin-bottom: 0;
+}
+
 .sheet-handle {
   align-self: center;
   width: 40px;
@@ -627,6 +1477,10 @@ main {
   width: 100%;
   padding: var(--space-md) 0;
   text-align: left;
+}
+
+.action-label {
+  flex: 1;
 }
 
 .action + .action {
@@ -662,6 +1516,16 @@ main {
 
   .sheet-handle {
     display: none;
+  }
+
+  .full {
+    width: calc(100% - 2 * var(--space-xl));
+    max-width: 560px;
+    height: 85vh;
+    height: 85svh;
+    margin: auto;
+    border: 1px solid var(--color-border-gold);
+    border-radius: var(--radius-lg);
   }
 }
 

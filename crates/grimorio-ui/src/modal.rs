@@ -14,7 +14,7 @@
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use leptos::{ev, prelude::*, wasm_bindgen::JsValue, web_sys};
+use leptos::{ev, prelude::*, wasm_bindgen::JsValue, web_sys, web_sys::js_sys::Reflect};
 use leptos_router::{NavigateOptions, hooks::use_navigate};
 
 /// Marca das entradas de janela no estado do histórico, seguida da profundidade.
@@ -25,6 +25,8 @@ struct Layer {
     open: RwSignal<bool>,
     /// O elemento na página, depois de mostrado.
     dialog: Option<web_sys::HtmlDialogElement>,
+    /// Não é janela: é um modo da tela, que o voltar também desfaz.
+    is_mode: bool,
 }
 
 #[derive(Default)]
@@ -37,9 +39,15 @@ struct Stack {
     moving: bool,
     /// O que fazer quando o histórico responder.
     then: Vec<Box<dyn FnOnce()>>,
+    /// Avisos que esperam não haver janela aberta.
+    queue: Vec<Modal>,
 }
 
 impl Stack {
+    fn has_window(&self) -> bool {
+        self.open.iter().any(|layer| !layer.is_mode)
+    }
+
     fn go(&mut self, delta: i32) {
         self.moving = true;
         if let Some(history) = history() {
@@ -68,7 +76,7 @@ fn with_stack<T>(f: impl FnOnce(&mut Stack) -> T) -> T {
 }
 
 /// Uma janela que abre e fecha. É de quem a criou: some junto com ele.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Modal(RwSignal<bool>);
 
 impl Default for Modal {
@@ -93,9 +101,19 @@ impl Modal {
 
     /// Abre por cima do que estiver na tela. Se quem a criou já saiu, não faz nada.
     pub fn open(self) {
+        self.add(false);
+    }
+
+    /// Entra num modo da tela, que o voltar desfaz como fecha uma janela. A página
+    /// continua em uso: rola, e os avisos abrem por cima.
+    pub(crate) fn enter(self) {
+        self.add(true);
+    }
+
+    fn add(self, is_mode: bool) {
         let opened = with_stack(|stack| {
             if stack.moving {
-                stack.then.push(Box::new(move || self.open()));
+                stack.then.push(Box::new(move || self.add(is_mode)));
                 return false;
             }
             if self.0.is_disposed() || stack.open.iter().any(|layer| layer.open == self.0) {
@@ -107,13 +125,29 @@ impl Modal {
             stack.open.push(Layer {
                 open: self.0,
                 dialog: None,
+                is_mode,
             });
+            if is_mode {
+                restore_scroll(false);
+            }
             push_entry(stack.open.len());
             true
         });
         if opened {
             self.0.set(true);
         }
+    }
+
+    /// Abre assim que não houver outra janela. É o jeito de um aviso que ninguém pediu:
+    /// por cima, ele tomaria o foco de quem está digitando e sairia sem ser lido.
+    pub(crate) fn open_when_free(self) {
+        with_stack(|stack| {
+            let is_open = stack.open.iter().any(|layer| layer.open == self.0);
+            if (!is_open || stack.moving) && !stack.queue.contains(&self) {
+                stack.queue.push(self);
+            }
+        });
+        open_queued();
     }
 
     /// Fecha, se for a janela do topo.
@@ -133,6 +167,33 @@ impl Modal {
         });
     }
 
+    /// Roda `action` cada vez que a janela fecha, por qualquer caminho.
+    pub(crate) fn on_closed(self, action: impl Fn() + 'static) {
+        Effect::new(move |was_open: Option<bool>| {
+            let is_open = self.is_open();
+            if was_open == Some(true) && !is_open {
+                action();
+            }
+            is_open
+        });
+    }
+
+    /// Fecha a do topo, janela ou modo da tela. Diz se havia uma.
+    pub(crate) fn close_top() -> bool {
+        with_stack(|stack| {
+            let is_any = !stack.open.is_empty();
+            if is_any && !stack.moving {
+                stack.go(-1);
+            }
+            is_any
+        })
+    }
+
+    /// Há alguma janela aberta?
+    pub(crate) fn any_open() -> bool {
+        with_stack(|stack| stack.has_window())
+    }
+
     /// Mostra o elemento da janela e o guarda, para fechá-lo antes de ele sair da
     /// página: é o fechar que devolve o foco a quem abriu.
     pub(crate) fn show(self, dialog: web_sys::HtmlDialogElement) {
@@ -143,6 +204,20 @@ impl Modal {
                 layer.dialog = Some(dialog);
             }
         });
+    }
+}
+
+/// Abre o próximo aviso da fila, se não houver janela aberta nem abrindo.
+fn open_queued() {
+    let next = || {
+        with_stack(|stack| {
+            let is_free = !stack.has_window() && !stack.moving && !stack.queue.is_empty();
+            is_free.then(|| stack.queue.remove(0))
+        })
+    };
+    // O que já saiu da página não abre, e dá a vez.
+    while let Some(modal) = next() {
+        modal.open();
     }
 }
 
@@ -162,7 +237,13 @@ fn forget(open: RwSignal<bool>) {
                     if !stack.moving && stack.href == href() {
                         stack.drop_dead_entries();
                     }
+                    // Saiu por um link com um modo ligado: a tela nova herdou a rolagem
+                    // desligada.
+                    if stack.open.is_empty() {
+                        restore_scroll(true);
+                    }
                 });
+                open_queued();
             },
             Duration::ZERO,
         );
@@ -229,16 +310,29 @@ fn on_popstate(event: &web_sys::PopStateEvent) {
         // Quem a criou pode já ter saído.
         let _ = layer.open.try_set(false);
     }
+    if depth == 0 {
+        restore_scroll(true);
+    }
     if !stays {
         follow_browser();
     }
     for action in then {
         action();
     }
+    open_queued();
 }
 
 fn history() -> Option<web_sys::History> {
     window().history().ok()
+}
+
+/// Se o navegador, ao voltar a esta entrada, volta também a rolagem. Vale para a atual
+/// e para as que vierem dela. Sair de um modo da tela não pode mexer na rolagem.
+fn restore_scroll(does: bool) {
+    if let Some(history) = history() {
+        let value = if does { "auto" } else { "manual" };
+        let _ = Reflect::set(&history, &"scrollRestoration".into(), &value.into());
+    }
 }
 
 fn href() -> String {

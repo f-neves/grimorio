@@ -1,10 +1,12 @@
 //! Leitura do CSV de coleção exportado por outros programas (`ManaBox`,
 //! Moxfield, Helvault).
 
+use serde::{Deserialize, Serialize};
+
 use crate::text::{fold_accents, is_space, trim};
 
 /// Acabamento da carta física.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum CardFinish {
     #[default]
     Nonfoil,
@@ -38,7 +40,7 @@ impl CardFinish {
 }
 
 /// Estado da carta física.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum CardCondition {
     #[default]
     NearMint,

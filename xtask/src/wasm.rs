@@ -3,12 +3,23 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-/// Soma dos `.wasm` do `dist/`, em bytes: a medida do CI mais 2%, arredondada
-/// para cima ao milhar.
+/// O teto de cada `.wasm` do `dist/`, pelo começo do nome, em bytes: a medida do CI
+/// mais 2%, arredondada para cima ao milhar. São separados porque quem abre o site
+/// espera pela página, e o crescimento dela não pode se esconder no do worker.
 ///
 /// Quem passar do teto por função nova sobe o teto no mesmo PR, com a medida e o
 /// motivo no texto do PR. Passar sem função nova é defeito a procurar.
-const MAX_BYTES: u64 = 288_000;
+///
+/// O pedaço do deck vem antes da página porque o nome dele começa igual.
+const MAX_BYTES: [(&str, u64); 3] = [
+    ("grimorio-web-split-deck", 544_000),
+    ("grimorio-web", 800_000),
+    ("store-worker", 1_697_000),
+];
+
+/// O teto da página com os pedaços dela. Dividir repete código, e isso não aparece no
+/// tamanho de cada arquivo.
+const MAX_PAGE: u64 = 1_343_000;
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador
@@ -31,18 +42,24 @@ pub(crate) fn run(dist: &Path) -> Result<(), String> {
     if files.is_empty() {
         return Err("nenhum WebAssembly no dist/".to_owned());
     }
-    let mut size = 0;
     let mut problems = Vec::new();
+    let mut page = 0;
     for path in files {
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        size += bytes.len() as u64;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if let Err(problem) = check_file(&name, bytes.len() as u64) {
+            problems.push(problem);
+        }
+        if name.starts_with("grimorio-web") {
+            page += bytes.len() as u64;
+        }
         if let Err(problem) = check_features(&bytes) {
             problems.push(format!("{}: {problem}", path.display()));
         }
     }
-    println!("WebAssembly: {size} bytes, teto de {MAX_BYTES}");
-    if let Err(problem) = check_size(size, MAX_BYTES) {
-        problems.push(problem);
+    println!("página com os pedaços: {page} bytes, teto de {MAX_PAGE}");
+    if let Err(problem) = check_size(page, MAX_PAGE) {
+        problems.push(format!("página com os pedaços: {problem}"));
     }
     if problems.is_empty() {
         Ok(())
@@ -62,6 +79,15 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn check_file(name: &str, size: u64) -> Result<(), String> {
+    let max = MAX_BYTES.iter().find(|(start, _)| name.starts_with(start));
+    let Some((_, max)) = max else {
+        return Err(format!("{name}: sem teto em xtask/src/wasm.rs"));
+    };
+    println!("{name}: {size} bytes, teto de {max}");
+    check_size(size, *max).map_err(|problem| format!("{name}: {problem}"))
 }
 
 fn check_size(size: u64, max: u64) -> Result<(), String> {
@@ -185,6 +211,15 @@ mod tests {
             error.contains("1001 bytes e passou 1 do teto de 1000"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn each_file_has_its_own_ceiling() {
+        for (start, max) in MAX_BYTES {
+            assert!(check_file(&format!("{start}-1a2b.wasm"), max).is_ok());
+            assert!(check_file(&format!("{start}-1a2b.wasm"), max + 1).is_err());
+        }
+        assert!(check_file("outro_bg.wasm", 1).is_err());
     }
 
     #[test]

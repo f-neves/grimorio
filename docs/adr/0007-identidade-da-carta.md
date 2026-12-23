@@ -32,3 +32,7 @@ O banco atual não guarda o que já foi misturado: condição e proxy vêm como 
 ## Marca de troca (22/12/2026)
 
 A marca de troca faz parte da identidade da linha da coleção: cópia marcada não se junta a cópia sem marca. Juntar as duas marcaria para troca cartas que o usuário não ofereceu, e desfazer uma mudança não voltaria ao que era. A chave única do servidor (ADR 0006) segue esta tabela, então também leva a marca.
+
+## Carta somada sem edição pedida (23/12/2026)
+
+Quem soma uma carta ao deck só pelo nome não escolheu edição. A cópia vai para a linha que o deck já tem da mesma carta, na mesma zona, com o mesmo acabamento e a mesma marca de proxy, seja qual for a impressão. Havendo mais de uma, vai para a de mais cópias e, no empate, para a primeira. A edição sugerida só vira linha nova quando não há nenhuma. É a única soma que não olha a impressão: edição pedida, ou vista e aceita na tela, segue a tabela.

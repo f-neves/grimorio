@@ -1,6 +1,6 @@
 # Integração contínua: varredura, formatação, clippy, testes, documentação, o
-# núcleo em WebAssembly, a bateria do banco no Chrome e o site montado, com teto de
-# tamanho e aberto no Chrome.
+# núcleo em WebAssembly, a bateria do banco e da busca no Chrome e o site montado, com
+# teto de tamanho e aberto no Chrome.
 #
 # Escrito para repositório público: roda código de PR de qualquer pessoa, então
 # não escreve no repositório e não deixa a credencial do git no disco. O único
@@ -42,6 +42,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # O GitHub só recusa um workflow estragado depois do push, e o CI não vê.
+      - name: Workflows
+        run: |
+          bin=$(tools/ci/install.sh "$RUNNER_TEMP/tools" actionlint)
+          # O actionlint 1.7.12 ainda não conhece o `queue` do GitHub, que o app.yml usa.
+          "$bin/actionlint" -color -ignore 'unexpected key "queue" for "concurrency" section'
       - name: Varredura
         run: cargo --locked xtask scan
       - name: Formatação
@@ -50,6 +56,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Testes
         run: cargo test --workspace --locked
+      - name: Tabelas do Unicode sem ligar feature nenhuma
+        run: cargo test --package grimorio-core --lib --locked unicode
       - name: Documentação
         run: cargo doc --workspace --no-deps --document-private-items --locked
         env:
@@ -71,7 +79,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy
-        run: cargo clippy --package grimorio-app --package grimorio-store --package grimorio-ui --package grimorio-web --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
+        run: cargo clippy --package grimorio-app --package grimorio-scryfall --package grimorio-store --package grimorio-supabase --package grimorio-sync --package grimorio-ui --package grimorio-web --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
 
   clippy-android:
     name: Clippy no Android
@@ -116,15 +124,26 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Executor de testes do wasm-bindgen
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" wasm-bindgen >> "$GITHUB_PATH"
-      - name: Bateria do banco no Chrome sem janela
-        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --target wasm32-unknown-unknown --locked
+      - name: Bateria do banco e da busca no Chrome sem janela
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --package grimorio-scryfall --package grimorio-supabase --target wasm32-unknown-unknown --locked
+      # Já rodou na bateria, que não mostra o que o teste escreve.
+      - name: Tempo e memória de um backup grande
+        shell: bash # liga o pipefail
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --target wasm32-unknown-unknown --locked --test big_backup -- --nocapture | tee "$RUNNER_TEMP/backup.txt" && grep 'backup de' "$RUNNER_TEMP/backup.txt" >> "$GITHUB_STEP_SUMMARY"
+      # O que a página não vê sem um servidor do outro lado.
+      - name: Rede da conta contra um servidor de mentira
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" node tools/ci/account.mjs cargo test --package grimorio-supabase --target wasm32-unknown-unknown --locked -- --include-ignored
+      - name: Telas no navegador, e tabelas do Unicode iguais às do banco
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-ui --target wasm32-unknown-unknown --locked --lib --test unicode
+      - name: Chave de nome sem as tabelas do Unicode falha alto
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-core --target wasm32-unknown-unknown --locked --test unicode_missing
       # Só no main, com os tempos no resumo do job. O `--ignored` do executor
       # não roda os ignorados; o `--include-ignored` com o nome do teste, sim.
       - name: Tempos do banco
         if: github.event_name == 'push'
         shell: bash # liga o pipefail
         run: |
-          CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --target wasm32-unknown-unknown --locked --test decks -- --include-ignored --nocapture timings | tee "$RUNNER_TEMP/timings.txt"
+          CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --package grimorio-scryfall --target wasm32-unknown-unknown --locked --test decks -- --include-ignored --nocapture timings | tee "$RUNNER_TEMP/timings.txt"
           {
             echo "### Tempos do banco no Chrome (opt-level 1)"
             grep -E '[0-9] ms' "$RUNNER_TEMP/timings.txt" | sed 's/^ */- /'
@@ -142,20 +161,43 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          workspaces: |
+            .
+            tools/split
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Trunk, wasm-bindgen e wasm-opt
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" trunk wasm-bindgen wasm-opt >> "$GITHUB_PATH"
       # `--offline` impede o trunk de baixar programa sem soma, e vale também
       # para o cargo: por isso as dependências vêm antes.
       - name: Dependências
-        run: cargo fetch --locked
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path tools/split/Cargo.toml
+      # À parte da montagem, para o tempo dele aparecer sozinho.
+      - name: Separador da página
+        run: |
+          cargo clippy --release --all-targets --locked --offline -- -D warnings
+          cargo fmt --check
+          cargo test --release --locked --offline
+          cargo build --release --locked --offline
+        working-directory: tools/split
       - name: Montagem
         run: trunk build --release --locked --offline
         working-directory: crates/grimorio-web
       - name: Tamanho e extensões do WebAssembly
         run: cargo --locked xtask wasm crates/grimorio-web/dist
+      - name: Nenhuma chave secreta no site
+        run: cargo --locked xtask keys crates/grimorio-web/dist
+      # O da imagem do CI muda sem aviso.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
       - name: Fumaça no Chrome sem janela
         run: node tools/ci/smoke.mjs crates/grimorio-web/dist
+      - name: Pedaço do deck que não chega
+        run: node tools/ci/parts.mjs crates/grimorio-web/dist
+      - name: Banco do site no Chrome sem janela
+        run: node tools/ci/store.mjs crates/grimorio-web/dist
       # Por último: só guarda o site que passou nas conferências deste job. Quem
       # publicar confere que o CI inteiro ficou verde.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

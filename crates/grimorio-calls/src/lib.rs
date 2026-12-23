@@ -1,0 +1,557 @@
+//! As chamadas ao banco em texto. Cada interface do núcleo é declarada uma vez,
+//! e dali saem o pedido, quem o envia e quem o atende: os tipos não se separam.
+
+use std::fmt::Display;
+use std::pin::Pin;
+
+use grimorio_core::backup::{BackupAnswer, BackupStore};
+use grimorio_core::collection::{
+    CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit, CollectionStore,
+    CollectionWritten, DeckCardCopies, ImportId, Imported, Location, LocationId, NewCollectionCard,
+    Place, Shelves, SomeCopies, Withdrawal, Withdrawn,
+};
+use grimorio_core::deck_import::CardZone;
+use grimorio_core::decks::{
+    CardsWritten, Deck, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary, DeckWritten,
+    NewDeckCard, Printing, PrintingChange,
+};
+use grimorio_core::import::{ImportChoice, ImportConfirmation};
+use grimorio_core::search::{CardIndex, IndexFile, IndexState, KnownCards, Listed};
+use grimorio_core::storage::{Reply, StoreError};
+#[cfg(feature = "store")]
+use grimorio_store::Store;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+/// Leva o pedido até o banco e traz a resposta, os dois em texto.
+pub trait Transport {
+    fn send(&self, call: String) -> Pin<Box<dyn Future<Output = Result<String, StoreError>>>>;
+}
+
+/// As interfaces do núcleo sobre um [`Transport`].
+#[derive(Debug, Clone)]
+pub struct Remote<T>(pub T);
+
+impl<T: Transport> Remote<T> {
+    fn ask<R: DeserializeOwned + 'static>(&self, call: &Call) -> Reply<R> {
+        let answer = serde_json::to_string(call).map(|call| self.0.send(call));
+        Box::pin(async move {
+            let answer = answer.map_err(unreadable)?.await?;
+            serde_json::from_str::<Result<R, StoreError>>(&answer).map_err(unreadable)?
+        })
+    }
+}
+
+#[cfg(feature = "store")]
+/// Atende um pedido. A resposta é o `Result` da chamada, em texto.
+pub fn answer(store: &mut Store, call: &str) -> String {
+    match serde_json::from_str(call) {
+        Ok(Call::Decks(call)) => call.answer(store),
+        Ok(Call::Collection(call)) => call.answer(store),
+        Ok(Call::Known(call)) => call.answer(store),
+        Ok(Call::Index(call)) => call.answer(store),
+        Ok(Call::Backup(call)) => call.answer(store),
+        Err(error) => encode::<()>(&Err(unreadable(error))),
+    }
+}
+
+#[cfg(feature = "store")]
+/// Se o pedido mexe no arquivo de backup, e por isso precisa da pasta dele.
+pub fn needs_backups(call: &str) -> bool {
+    let call = serde_json::from_str(call);
+    matches!(call, Ok(Call::Backup(call)) if !matches!(call, BackupCall::last {}))
+}
+
+#[cfg(feature = "store")]
+/// A resposta a um pedido que o banco não atendeu.
+pub fn refuse(error: StoreError) -> String {
+    encode::<()>(&Err(error))
+}
+
+#[cfg(feature = "store")]
+/// O texto de uma resposta.
+fn encode<R: Serialize>(answer: &Result<R, StoreError>) -> String {
+    serde_json::to_string(answer).unwrap_or_else(|error| encode::<()>(&Err(unreadable(error))))
+}
+
+fn unreadable(error: impl Display) -> StoreError {
+    StoreError::Failed(format!("mensagem do banco: {error}"))
+}
+
+/// Um pedido a uma das interfaces.
+#[derive(Debug, Serialize, Deserialize)]
+enum Call {
+    Decks(DeckCall),
+    Collection(CollectionCall),
+    Known(KnownCall),
+    Index(IndexCall),
+    Backup(BackupCall),
+}
+
+macro_rules! calls {
+    ($(#[$doc:meta])* $call:ident, $interface:ident as $area:ident {
+        $(fn $name:ident($($arg:ident: $type:ty),*) -> $reply:ty = |$store:ident| $work:expr;)*
+    }) => {
+        $(#[$doc])*
+        #[derive(Debug, Serialize, Deserialize)]
+        #[expect(non_camel_case_types, reason = "o nome é o da chamada")]
+        enum $call {
+            $($name { $($arg: $type),* },)*
+        }
+
+        #[cfg(feature = "store")]
+        impl $call {
+            fn answer(self, store: &mut Store) -> String {
+                match self {
+                    $(Self::$name { $($arg),* } => {
+                        let $store = store;
+                        let answer: Result<$reply, StoreError> = $work;
+                        encode(&answer)
+                    })*
+                }
+            }
+        }
+
+        impl<T: Transport> $interface for Remote<T> {
+            $(fn $name(&self, $($arg: $type),*) -> Reply<$reply> {
+                self.ask(&Call::$area($call::$name { $($arg),* }))
+            })*
+        }
+    };
+}
+
+calls! {
+    /// Os pedidos de `DeckStore`.
+    #[allow(clippy::large_enum_variant, reason = "um pedido por vez, e ele já vira texto")]
+    DeckCall, DeckStore as Decks {
+        fn list() -> Vec<DeckSummary> = |s| s.list_decks();
+        fn read(deck: DeckId) -> Deck = |s| s.read_deck(&deck);
+        fn create(name: String, format: Option<String>) -> DeckSummary =
+            |s| s.create_deck(&name, format.as_deref());
+        fn update(deck: DeckId, change: DeckChange) -> DeckWritten =
+            |s| s.update_deck(&deck, &change);
+        fn reorder(decks: Vec<DeckId>) -> () = |s| s.reorder_decks(&decks);
+        fn delete(deck: DeckId) -> () = |s| s.delete_deck(&deck);
+        fn add_card(deck: DeckId, card: NewDeckCard) -> CardsWritten = |s| s.add_card(&deck, &card);
+        fn add_cards(deck: DeckId, cards: Vec<NewDeckCard>) -> CardsWritten =
+            |s| s.add_cards(&deck, &cards);
+        fn set_quantity(card: DeckCardId, quantity: u32) -> CardsWritten =
+            |s| s.set_card_quantity(&card, quantity);
+        fn remove_cards(cards: Vec<DeckCardId>) -> CardsWritten = |s| s.remove_cards(&cards);
+        fn clear(deck: DeckId) -> CardsWritten = |s| s.clear_deck(&deck);
+        fn move_cards(cards: Vec<DeckCardId>, zone: CardZone) -> CardsWritten =
+            |s| s.move_cards(&cards, zone);
+        fn set_proxy(cards: Vec<DeckCardId>, proxy: bool) -> CardsWritten =
+            |s| s.set_cards_proxy(&cards, proxy);
+        fn set_printings(changes: Vec<PrintingChange>) -> CardsWritten =
+            |s| s.set_card_printings(&changes);
+        fn replace_cards(deck: DeckId, cards: Vec<NewDeckCard>) -> CardsWritten =
+            |s| s.replace_cards(&deck, &cards);
+    }
+}
+
+calls! {
+    /// Os pedidos de `CollectionStore`.
+    #[allow(clippy::large_enum_variant, reason = "um pedido por vez, e ele já vira texto")]
+    CollectionCall, CollectionStore as Collection {
+        fn shelves() -> Shelves = |s| s.shelves();
+        fn create_location(name: String) -> Location = |s| s.create_location(&name);
+        fn rename_location(location: LocationId, name: String) -> Location =
+            |s| s.rename_location(&location, &name);
+        fn set_location_cover(location: LocationId, printing: Option<String>) -> Location =
+            |s| s.set_location_cover(&location, printing.as_deref());
+        fn reorder_locations(locations: Vec<LocationId>) -> () = |s| s.reorder_locations(&locations);
+        fn delete_location(location: LocationId) -> CollectionWritten =
+            |s| s.delete_location(&location);
+        fn cards(place: Place) -> Vec<CollectionCard> = |s| s.collection_cards(&place);
+        fn pending() -> Vec<CollectionCard> = |s| s.pending_collection();
+        fn add_card(card: NewCollectionCard) -> CollectionWritten = |s| s.add_to_collection(&card);
+        fn import(import: ImportId, cards: Vec<NewCollectionCard>) -> Imported =
+            |s| s.import_collection(&import, &cards);
+        fn set_quantity(card: CollectionCardId, quantity: u32) -> CollectionWritten =
+            |s| s.set_collection_quantity(&card, quantity);
+        fn remove_cards(cards: Vec<CollectionCardId>) -> CollectionWritten =
+            |s| s.remove_from_collection(&cards);
+        fn clear(place: Place) -> CollectionWritten = |s| s.clear_collection(&place);
+        fn move_cards(
+            cards: Vec<CollectionCardId>, location: Option<LocationId>
+        ) -> CollectionWritten = |s| s.move_collection(&cards, location.as_ref());
+        fn move_copies(copies: Vec<SomeCopies>, location: Option<LocationId>) -> CollectionWritten =
+            |s| s.move_collection_copies(&copies, location.as_ref());
+        fn set_proxy(cards: Vec<CollectionCardId>, proxy: bool) -> CollectionWritten =
+            |s| s.set_collection_proxy(&cards, proxy);
+        fn edit_cards(edits: Vec<CollectionEdit>) -> CollectionWritten =
+            |s| s.edit_collection(&edits);
+        fn set_for_trade(cards: Vec<CollectionCardId>, for_trade: bool) -> CollectionWritten =
+            |s| s.set_for_trade(&cards, for_trade);
+        fn withdraw(cards: Vec<Withdrawal>, from: Place, proxies: bool) -> Withdrawn =
+            |s| s.withdraw(&cards, &from, proxies);
+        fn find_cards(cards: Vec<CardRef>) -> Vec<CardUse> = |s| s.find_cards(&cards);
+        fn deck_copies(deck: DeckId) -> Vec<DeckCardCopies> = |s| s.deck_copies(&deck);
+        fn usage() -> Vec<CardUse> = |s| s.card_usage();
+        fn set_shared(card: CardRef, copies: Option<u32>) -> CardUse =
+            |s| s.set_shared(&card, copies);
+    }
+}
+
+calls! {
+    /// Os pedidos de `KnownCards`.
+    KnownCall, KnownCards as Known {
+        fn by_names(names: Vec<String>) -> Vec<Vec<Printing>> = |s| s.known_by_names(&names);
+        fn containing(text: String, limit: u32) -> Vec<Printing> =
+            |s| s.known_containing(&text, limit);
+        fn of_card(oracle_id: String) -> Vec<Printing> = |s| s.known_of_card(&oracle_id);
+        fn remember(printings: Vec<Printing>) -> () = |s| s.remember(&printings);
+    }
+}
+
+calls! {
+    /// Os pedidos de `CardIndex`.
+    IndexCall, CardIndex as Index {
+        fn state() -> Option<IndexState> = |s| s.index_state();
+        fn containing(text: String, limit: u32) -> Vec<Printing> =
+            |s| s.index_containing(&text, limit);
+        fn named(text: String) -> Vec<Printing> = |s| s.index_named(&text);
+        fn by_names(names: Vec<String>) -> Vec<Vec<Listed>> = |s| s.index_by_names(&names);
+        fn begin(file: IndexFile) -> () = |s| s.begin_index(&file);
+        fn append(part: String) -> () = |s| s.append_index(&part);
+        fn finish() -> () = |s| s.finish_index();
+    }
+}
+
+calls! {
+    /// Os pedidos de `BackupStore`.
+    BackupCall, BackupStore as Backup {
+        fn begin(bytes: u32) -> () = |s| s.begin_backup(bytes);
+        fn append(at: u32, part: String) -> () = |s| s.append_backup(at, &part);
+        fn finish(
+            choice: ImportChoice, confirmation: Option<ImportConfirmation>
+        ) -> BackupAnswer = |s| s.finish_backup(choice, confirmation.as_ref());
+        fn cancel() -> () = |s| { s.cancel_backup(); Ok(()) };
+        fn last() -> Option<i64> = |s| s.last_backup();
+    }
+}
+
+#[cfg(all(test, feature = "store", not(target_arch = "wasm32")))]
+mod tests {
+    use std::cell::RefCell;
+    use std::pin::Pin;
+    use std::rc::Rc;
+    use std::task::{Context, Poll, Waker};
+
+    use grimorio_core::card_meta::Color;
+    use grimorio_core::collection::{
+        CardRef, CollectionEdit, CollectionStore, ImportId, LocationId, NewCollectionCard, Place,
+        SomeCopies, Withdrawal,
+    };
+    use grimorio_core::csv::{CardCondition, CardFinish};
+    use grimorio_core::deck_import::CardZone;
+    use grimorio_core::decks::{
+        DeckChange, DeckId, DeckStore, NewDeckCard, NewPrinting, Printing, PrintingChange,
+    };
+    use grimorio_core::search::{CardIndex, IndexFile, KnownCards};
+    use grimorio_core::storage::{Reply, StoreError, StoreStatus};
+    use grimorio_store::Store;
+    use rusqlite::Connection;
+
+    use super::{Remote, Transport, answer, refuse};
+
+    /// O worker, sem worker: o texto vai e volta na mesma thread.
+    #[derive(Clone)]
+    struct Wire(Rc<RefCell<Store>>);
+
+    impl Transport for Wire {
+        fn send(&self, call: String) -> Pin<Box<dyn Future<Output = Result<String, StoreError>>>> {
+            let reply = answer(&mut self.0.borrow_mut(), &call);
+            Box::pin(async move { Ok(reply) })
+        }
+    }
+
+    /// Responde sempre o mesmo.
+    struct Fixed(Result<String, StoreError>);
+
+    impl Transport for Fixed {
+        fn send(&self, _: String) -> Pin<Box<dyn Future<Output = Result<String, StoreError>>>> {
+            let reply = self.0.clone();
+            Box::pin(async move { reply })
+        }
+    }
+
+    fn now<T>(mut reply: Reply<T>) -> Result<T, StoreError> {
+        let poll = reply.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        assert!(poll.is_ready());
+        let Poll::Ready(answer) = poll else {
+            return Err(StoreError::Interrupted);
+        };
+        answer
+    }
+
+    fn printing(edition: &str) -> Printing {
+        Printing {
+            id: edition.to_owned(),
+            oracle_id: "opt".to_owned(),
+            set_code: "dmr".to_owned(),
+            collector_number: "60".to_owned(),
+            lang: "pt".to_owned(),
+            name: "Opt".to_owned(),
+            printed_name: Some("Optar \"já\"".to_owned()),
+            type_line: "Instant".to_owned(),
+            oracle_text: "Vidência 1.\nCompre um card.".to_owned(),
+            mana_cost: "{U}".to_owned(),
+            mana_value: 1.5,
+            colors: vec![Color::Blue],
+            color_identity: vec![Color::Blue],
+            layout: "normal".to_owned(),
+            has_back: false,
+        }
+    }
+
+    fn card(edition: &str) -> NewDeckCard {
+        NewDeckCard {
+            zone: CardZone::Main,
+            name: "Opt".to_owned(),
+            quantity: 2,
+            finish: CardFinish::Etched,
+            proxy: false,
+            printing: Some(NewPrinting::Asked(printing(edition))),
+        }
+    }
+
+    /// Cada chamada passa pelo texto e faz no banco o que o nome dela diz.
+    #[test]
+    fn every_call_crosses_as_itself() {
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let store = Rc::new(RefCell::new(store));
+        let remote: Rc<dyn DeckStore> = Rc::new(Remote(Wire(store.clone())));
+
+        let one = now(remote.create("Um".into(), Some("modern".into()))).unwrap();
+        let two = now(remote.create("Dois".into(), None)).unwrap();
+        now(remote.reorder(vec![one.id.clone(), two.id.clone()])).unwrap();
+        now(remote.update(one.id.clone(), DeckChange::Name("Primeiro".into()))).unwrap();
+        let names = now(remote.list())
+            .unwrap()
+            .into_iter()
+            .map(|deck| deck.name);
+        assert_eq!(names.collect::<Vec<_>>(), ["Primeiro", "Dois"]);
+
+        let read = || now(remote.read(one.id.clone())).unwrap();
+        now(remote.add_card(one.id.clone(), card("a"))).unwrap();
+        assert_eq!(read(), store.borrow().read_deck(&one.id).unwrap());
+        let line = read().cards[0].id.clone();
+        now(remote.set_quantity(line.clone(), 3)).unwrap();
+        now(remote.move_cards(vec![line.clone()], CardZone::Side)).unwrap();
+        now(remote.set_proxy(vec![line.clone()], true)).unwrap();
+        let change = PrintingChange {
+            card: line.clone(),
+            printing: printing("b"),
+            name: None,
+            finish: None,
+        };
+        now(remote.set_printings(vec![change])).unwrap();
+        let found = &read().cards[0];
+        assert_eq!(found.printing, Some(printing("b")));
+        assert_eq!(
+            (found.quantity, found.zone, found.proxy),
+            (3, CardZone::Side, true)
+        );
+
+        now(remote.replace_cards(one.id.clone(), vec![card("c")])).unwrap();
+        assert_eq!(read().cards.len(), 2);
+        let written = now(remote.remove_cards(vec![line.clone()])).unwrap();
+        assert_eq!(written.removed, [line]);
+        now(remote.clear(one.id.clone())).unwrap();
+        assert_eq!(read().cards, []);
+        let list = vec![card("a"), card("b"), card("a")];
+        now(remote.add_cards(one.id.clone(), list)).unwrap();
+        let copies: Vec<_> = read().cards.iter().map(|card| card.quantity).collect();
+        assert_eq!(copies, [4, 2]);
+        now(remote.delete(one.id.clone())).unwrap();
+        assert_eq!(now(remote.read(one.id)), Err(StoreError::NotFound));
+    }
+
+    fn owned(location: &LocationId, quantity: u32) -> NewCollectionCard {
+        NewCollectionCard {
+            name: "Opt".to_owned(),
+            location: Some(location.clone()),
+            quantity,
+            finish: CardFinish::Foil,
+            condition: CardCondition::NearMint,
+            proxy: false,
+            for_trade: true,
+            printing: Some(printing("a")),
+        }
+    }
+
+    #[test]
+    fn every_known_call_crosses_as_itself() {
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let remote: Rc<dyn KnownCards> = Rc::new(Remote(Wire(Rc::new(RefCell::new(store)))));
+        now(remote.remember(vec![printing("a")])).unwrap();
+        let names = vec!["Nada".to_owned(), "optar \"já\"".to_owned()];
+        let found = now(remote.by_names(names)).unwrap();
+        assert_eq!(found, [vec![], vec![printing("a")]]);
+        let found = now(remote.containing("op".to_owned(), 5)).unwrap();
+        assert_eq!(found, [printing("a")]);
+        let found = now(remote.of_card("opt".to_owned())).unwrap();
+        assert_eq!(found, [printing("a")]);
+    }
+
+    /// Este banco não tem onde guardar o índice, e cada chamada volta com a resposta dela.
+    /// O arquivo de verdade é com os testes do banco.
+    #[test]
+    fn every_index_call_crosses_as_itself() {
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let remote: Rc<dyn CardIndex> = Rc::new(Remote(Wire(Rc::new(RefCell::new(store)))));
+        assert_eq!(now(remote.state()), Ok(None));
+        assert_eq!(now(remote.containing("op".to_owned(), 5)), Ok(vec![]));
+        let file = IndexFile {
+            sha256: "0".repeat(64),
+            opened_bytes: 1,
+        };
+        assert_eq!(now(remote.begin(file)), Err(StoreError::Unsupported));
+        let part = now(remote.append("AAAA".to_owned()));
+        assert_eq!(part, Err(StoreError::Unsupported));
+        assert_eq!(now(remote.finish()), Err(StoreError::Unsupported));
+    }
+
+    /// Como o de cima, com a coleção.
+    #[test]
+    fn every_collection_call_crosses_as_itself() {
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let store = Rc::new(RefCell::new(store));
+        let decks = Remote(Wire(store.clone()));
+        let remote: Rc<dyn CollectionStore> = Rc::new(Remote(Wire(store.clone())));
+
+        let one = now(remote.create_location("Um".into())).unwrap().id;
+        let two = now(remote.create_location("Dois".into())).unwrap().id;
+        now(remote.rename_location(one.clone(), "Primeiro".into())).unwrap();
+        let taken = now(remote.rename_location(one.clone(), "Dois".into()));
+        assert_eq!(taken, Err(StoreError::NameTaken));
+        now(remote.reorder_locations(vec![two.clone(), one.clone()])).unwrap();
+        now(remote.add_card(owned(&one, 3))).unwrap();
+        now(remote.set_location_cover(one.clone(), Some("a".into()))).unwrap();
+        let shelves = now(remote.shelves()).unwrap();
+        assert_eq!(shelves, store.borrow().shelves().unwrap());
+        let names = shelves.locations.iter().map(|location| &*location.name);
+        assert_eq!(names.collect::<Vec<_>>(), ["Dois", "Primeiro"]);
+        assert_eq!(shelves.locations[1].cover.as_deref(), Some("a"));
+
+        let everywhere = || now(remote.cards(Place::Everywhere)).unwrap();
+        let line = everywhere()[0].id.clone();
+        assert_eq!(everywhere()[0].printing, Some(printing("a")));
+        now(remote.set_quantity(line.clone(), 5)).unwrap();
+        now(remote.set_for_trade(vec![line.clone()], false)).unwrap();
+        now(remote.set_proxy(vec![line.clone()], true)).unwrap();
+        let edit = CollectionEdit {
+            card: line.clone(),
+            printing: None,
+            name: None,
+            finish: None,
+            condition: Some(CardCondition::HeavilyPlayed),
+        };
+        now(remote.edit_cards(vec![edit])).unwrap();
+        now(remote.move_cards(vec![line.clone()], None)).unwrap();
+        let found = &everywhere()[0];
+        assert_eq!(
+            (found.quantity, found.condition),
+            (5, CardCondition::HeavilyPlayed)
+        );
+        assert_eq!((found.for_trade, found.proxy), (false, true));
+        assert_eq!(found.location, None);
+        let part = SomeCopies {
+            card: line.clone(),
+            quantity: 2,
+        };
+        now(remote.move_copies(vec![part], Some(two.clone()))).unwrap();
+        let there = now(remote.cards(Place::Location(two.clone()))).unwrap();
+        assert_eq!(there[0].quantity, 2);
+        let written = now(remote.remove_cards(vec![line.clone()])).unwrap();
+        assert_eq!(written.removed, [line]);
+        now(remote.delete_location(two)).unwrap();
+        assert_eq!(now(remote.clear(Place::Unplaced)).unwrap().removed.len(), 1);
+
+        let loose = NewCollectionCard {
+            printing: None,
+            ..owned(&one, 1)
+        };
+        let import = ImportId("lista".into());
+        let list = vec![owned(&one, 4), loose];
+        assert!(
+            !now(remote.import(import.clone(), list.clone()))
+                .unwrap()
+                .is_repeated
+        );
+        assert!(now(remote.import(import, list)).unwrap().is_repeated);
+        assert_eq!(
+            now(remote.pending()).unwrap(),
+            store.borrow().pending_collection().unwrap()
+        );
+
+        let opt = CardRef {
+            name: "Opt".to_owned(),
+            oracle_id: Some("opt".to_owned()),
+        };
+        let deck = now(decks.create("Um".into(), None)).unwrap().id;
+        now(DeckStore::add_card(&decks, deck.clone(), card("a"))).unwrap();
+        now(remote.set_shared(opt.clone(), Some(2))).unwrap();
+        let found = now(remote.find_cards(vec![opt.clone()])).unwrap();
+        assert_eq!((found.len(), found[0].shared), (1, Some(2)));
+        assert_eq!(
+            now(remote.usage()).unwrap(),
+            store.borrow().card_usage().unwrap()
+        );
+        assert_eq!(now(remote.usage()).unwrap().len(), 1);
+        let copies = now(remote.deck_copies(deck.clone())).unwrap();
+        assert_eq!(copies, store.borrow().deck_copies(&deck).unwrap());
+        assert_eq!(copies.len(), 1);
+        let wanted = Withdrawal {
+            card: opt,
+            printing_id: Some("a".into()),
+            quantity: 6,
+        };
+        let done = now(remote.withdraw(vec![wanted], Place::Location(one), true)).unwrap();
+        assert_eq!(
+            (done.lines[0].taken[0].quantity, done.lines[0].missing),
+            (4, 2)
+        );
+    }
+
+    #[test]
+    fn errors_cross_as_they_are() {
+        for error in [
+            StoreError::InUse,
+            StoreError::NewerSchema {
+                found: 3,
+                supported: 1,
+            },
+            StoreError::OutdatedPage,
+            StoreError::NameTaken,
+            StoreError::Invalid("carta sem nome".into()),
+            StoreError::Failed("disco \"cheio\"".into()),
+        ] {
+            let remote = Remote(Fixed(Ok(refuse(error.clone()))));
+            assert_eq!(now(remote.list()), Err(error.clone()));
+            let remote = Remote(Fixed(Err(error.clone())));
+            assert_eq!(now(remote.delete(DeckId("a".into()))), Err(error));
+        }
+    }
+
+    /// Página e worker de versões diferentes não se entendem: é erro, e não pânico.
+    #[test]
+    fn text_that_does_not_fit_is_an_error() {
+        let remote = Remote(Fixed(Ok("{\"Ok\":7}".to_owned())));
+        assert!(matches!(now(remote.list()), Err(StoreError::Failed(_))));
+        let mut store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let reply = answer(&mut store, "{\"Decks\":{\"outra\":{}}}");
+        let remote = Remote(Fixed(Ok(reply)));
+        assert!(matches!(now(remote.list()), Err(StoreError::Failed(_))));
+    }
+
+    /// A tela guarda os dois em sinais do Leptos.
+    #[test]
+    fn states_cross_threads() {
+        fn check<T: Clone + PartialEq + Send + Sync>() {}
+        check::<StoreError>();
+        check::<StoreStatus>();
+    }
+}

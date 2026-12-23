@@ -4,18 +4,41 @@
 //! Aqui tudo é síncrono. Quem abre o arquivo e liga estas chamadas às interfaces
 //! assíncronas do `grimorio-core` é a casca do aplicativo ou o worker do site.
 
+mod arrival;
+mod backup;
+mod cards;
+mod collection;
 mod decks;
+mod folder;
+mod guard;
+mod known;
+mod lines;
 mod names;
+mod owners;
 mod rows;
 mod schema;
+mod usage;
 
+use std::fmt::Write as _;
+
+pub use arrival::BackupFolder;
+pub use folder::CardFolder;
 use grimorio_core::storage::StoreError;
 use rusqlite::{Connection, Transaction};
+use sha2::{Digest, Sha256};
 
 /// O banco aberto, com o esquema em dia.
 #[derive(Debug)]
 pub struct Store {
     conn: Connection,
+    /// O índice de nomes, se quem abriu o banco disse onde ele fica.
+    cards: Option<cards::Cards>,
+    /// Por que a pasta do índice não abriu.
+    cards_error: Option<StoreError>,
+    /// Onde o backup fica enquanto chega, ou por que não há onde.
+    backups: Result<BackupFolder, StoreError>,
+    /// O backup do aplicativo antigo que está chegando.
+    backup: Option<backup::Incoming>,
 }
 
 type Outcome<T> = Result<T, StoreError>;
@@ -25,7 +48,13 @@ impl Store {
     /// e aplica as migrações que faltam.
     pub fn new(mut conn: Connection) -> Outcome<Self> {
         schema::prepare(&mut conn)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            cards: None,
+            cards_error: None,
+            backups: Err(StoreError::Failed("sem pasta para o backup".to_owned())),
+            backup: None,
+        })
     }
 
     /// Devolve a conexão, para fechar ou copiar o arquivo.
@@ -40,6 +69,16 @@ impl Store {
         tx.commit().map_err(failed)?;
         Ok(value)
     }
+}
+
+/// A soma, em hexadecimal.
+fn sha256(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        // Escrever num texto não falha.
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 
 fn failed(error: rusqlite::Error) -> StoreError {

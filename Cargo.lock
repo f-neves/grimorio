@@ -921,6 +921,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "errno"
+version = "0.3.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "event-listener"
 version = "5.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1363,49 +1373,151 @@ dependencies = [
 name = "grimorio-app"
 version = "0.1.0"
 dependencies = [
+ "grimorio-calls",
+ "grimorio-core",
+ "grimorio-scryfall",
+ "grimorio-store",
  "grimorio-ui",
+ "js-sys",
  "leptos",
+ "rusqlite",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
+ "url",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "grimorio-calls"
+version = "0.1.0"
+dependencies = [
+ "grimorio-calls",
+ "grimorio-core",
+ "grimorio-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "grimorio-core"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
  "unicode-normalization",
+ "wasm-bindgen-test",
+]
+
+[[package]]
+name = "grimorio-index"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "grimorio-core",
+ "grimorio-scryfall",
+ "grimorio-store",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "grimorio-scryfall"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "grimorio-core",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
 ]
 
 [[package]]
 name = "grimorio-store"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "flate2",
  "grimorio-core",
+ "js-sys",
+ "rsqlite-vfs",
  "rusqlite",
+ "rustix",
  "serde_json",
+ "sha2 0.11.3",
  "sqlite-wasm-rs",
  "sqlite-wasm-vfs",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
+]
+
+[[package]]
+name = "grimorio-supabase"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
+]
+
+[[package]]
+name = "grimorio-sync"
+version = "0.1.0"
+dependencies = [
+ "grimorio-core",
+ "grimorio-supabase",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "grimorio-ui"
 version = "0.1.0"
 dependencies = [
+ "futures-channel",
+ "grimorio-core",
+ "js-sys",
  "leptos",
  "leptos_router",
  "serde_json",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
 ]
 
 [[package]]
 name = "grimorio-web"
 version = "0.1.0"
 dependencies = [
+ "futures-channel",
+ "grimorio-calls",
+ "grimorio-core",
+ "grimorio-scryfall",
+ "grimorio-store",
  "grimorio-ui",
+ "js-sys",
  "leptos",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sqlite-wasm-rs",
+ "sqlite-wasm-vfs",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -2104,6 +2216,12 @@ name = "link-section"
 version = "0.19.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "91d3c7928816ab9ebef4682f0ade7e64c74f0ecd50428cef4eeaa5aa62155307"
+
+[[package]]
+name = "linux-raw-sys"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "litemap"
@@ -3060,6 +3178,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rustix"
+version = "1.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51"
+dependencies = [
+ "bitflags",
+ "errno",
+ "libc",
+ "linux-raw-sys",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -4,11 +4,17 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>Grimório</title>
+    <!-- Antes de tudo: avisa quando o navegador é antigo demais para o resto. -->
+    <script data-trunk src="../grimorio-ui/requirements.js"></script>
+    <link data-trunk rel="icon" href="../grimorio-ui/favicon.svg" type="image/svg+xml">
     <link data-trunk rel="css" href="../grimorio-ui/style.css">
     <link data-trunk rel="copy-dir" href="../grimorio-ui/fonts">
     <link data-trunk rel="copy-file" href="../grimorio-ui/icons-LICENSE.txt">
     <!-- O wasm-opt usa só as extensões que o compilador declara no arquivo, e o `cargo xtask wasm` barra extensão nova. Nunca `all-features`: gera instruções que navegadores em uso não aceitam (ADR 0002). -->
-    <link data-trunk rel="rust" data-cargo-profile-release="web" data-wasm-opt="z">
+    <link data-trunk rel="rust" href="Cargo.toml" data-type="main" data-bin="grimorio-web" data-cargo-no-default-features data-cargo-profile-release="web" data-wasm-opt="z">
+    <!-- O worker do banco (ADR 0003): o trunk só gera os arquivos, e quem os carrega é o store-worker-loader.js. -->
+    <link data-trunk rel="copy-file" href="store-worker-loader.js">
+    <link data-trunk rel="rust" href="Cargo.toml" data-type="worker" data-bin="store-worker" data-cargo-profile-release="web" data-wasm-opt="z">
   </head>
   <body></body>
 </html>

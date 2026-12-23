@@ -3,62 +3,169 @@
 //! Só conhece as interfaces do `grimorio-core`. Quem entrega as implementações
 //! é quem monta a [`App`]: o `grimorio-web` ou o `grimorio-app` (ADR 0002).
 
+mod access;
+mod add_card;
+pub mod browser;
+mod deck_code;
+mod deck_list;
+mod deck_screen;
+mod deck_view;
+mod decks;
 pub mod dialogs;
+mod failure;
 mod icons;
+mod images;
 pub mod modal;
+mod open_deck;
+mod over_limit;
 pub mod parts;
 mod shell;
 #[cfg(debug_assertions)]
 mod showcase;
+mod sortable;
 pub mod theme;
+mod waiting;
+mod writes;
 
+use access::{Access, OtherTab, OtherTabCover, is_covered};
+pub use access::{Advice, Stores};
+use deck_code::DeckCode;
+pub use deck_code::LoadCards;
+use deck_list::DeckList;
+use deck_screen::DeckScreen;
+use decks::Decks;
+use failure::{Failure, FailureDialog};
 use leptos::prelude::*;
 use leptos_router::{
     components::{A, Route, Router, Routes},
     path,
 };
+use open_deck::OpenDecks;
+use over_limit::{OverLimitDialog, OverLimitNotice};
 use parts::EmptyState;
 use shell::{Menus, Pending, ScreenHeader, Sidebar, Tabs};
+use waiting::{Waiting, WaitingNotice};
+
+/// Os avisos que são da casca, e não de uma tela.
+#[derive(Clone, Copy)]
+struct Notices {
+    access: Access,
+    failure: Failure,
+    over_limit: OverLimitNotice,
+    waiting: Waiting,
+}
+
+/// Liga as telas ao banco.
+fn connect(stores: Stores) -> Notices {
+    let Stores {
+        decks,
+        access,
+        cards,
+        advice,
+    } = stores;
+    provide_context(DeckCode::new(cards));
+    let access = Access::new(access, advice);
+    let notices = Notices {
+        access,
+        failure: Failure::new(access),
+        over_limit: OverLimitNotice::new(),
+        waiting: Waiting::new(),
+    };
+    provide_context(notices);
+    let list = DeckList::new(decks.clone(), &notices);
+    provide_context(list);
+    let open = OpenDecks::new(decks, list, &notices);
+    provide_context(open);
+    access.watch(move || {
+        list.reread();
+        open.reread();
+    });
+    notices
+}
 
 /// O aplicativo inteiro: roteador, casca e telas.
 #[component]
-pub fn App() -> impl IntoView {
+pub fn App(
+    /// O banco deste aparelho. Sem ele, a tela Decks diz que está em construção.
+    stores: Option<Stores>,
+) -> impl IntoView {
+    browser::use_browser_unicode();
     modal::listen();
     theme::Theme::provide();
+    let notices = stores.map(connect);
     view! {
         <Router>
-            <Shell/>
+            <Shell notices/>
         </Router>
     }
 }
 
 #[component]
-fn Shell() -> impl IntoView {
+fn Shell(notices: Option<Notices>) -> impl IntoView {
     modal::connect_router();
+    let access = notices.map(|notices| notices.access);
     view! {
-        <div class="shell">
+        <div class="shell" inert=move || is_covered(access)>
             <Sidebar/>
             <main>
                 <Routes fallback=NotFound>
                     <Route path=path!("/") view=Decks/>
+                    <Route path=path!("/deck/:id") view=DeckScreen/>
                     <Route path=path!("/colecao") view=Collection/>
                     <Route path=path!("/menus") view=Menus/>
                     <Route path=path!("/:screen") view=Pending/>
                 </Routes>
             </main>
         </div>
+        {notices
+            .map(|notices| {
+                let Notices { access, failure, over_limit, waiting } = notices;
+                view! {
+                    <OtherTabCover access/>
+                    <FailureDialog failure/>
+                    <OverLimitDialog notice=over_limit/>
+                    <div class="shell-notices">
+                        <WaitingNotice waiting access/>
+                    </div>
+                }
+            })}
     }
 }
 
+/// Os mesmos avisos dentro da janela aberta: com ela, o resto da página não se toca
+/// nem é lido em voz alta.
 #[component]
-fn Decks() -> impl IntoView {
-    view! {
-        <ScreenHeader title="Decks"/>
-        <Tabs/>
-        <div class="content">
-            <EmptyState title="Em construção" text="Os decks ainda não têm tela."/>
-        </div>
-    }
+fn DialogNotices() -> impl IntoView {
+    use_context::<Notices>().map(|notices| {
+        let Notices {
+            access,
+            failure,
+            over_limit,
+            waiting,
+        } = notices;
+        let held = move || {
+            let held = failure.held() + &over_limit.held();
+            (!held.is_empty()).then(|| {
+                let next = if failure.can_retry_held() {
+                    "Para ver os detalhes e tentar de novo, feche esta janela."
+                } else {
+                    "Os detalhes aparecem quando esta janela fechar."
+                };
+                view! {
+                    <p class="dialog-message">
+                        {held} {next}
+                    </p>
+                }
+            })
+        };
+        view! {
+            <div class="dialog-notices">
+                <div role="alert">{held}</div>
+                <WaitingNotice waiting access/>
+                <OtherTab access/>
+            </div>
+        }
+    })
 }
 
 #[component]

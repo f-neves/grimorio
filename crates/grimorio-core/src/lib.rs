@@ -4,13 +4,18 @@
 //! nenhum outro crate do workspace. Compila igual para o aparelho e para o
 //! navegador (`wasm32-unknown-unknown`).
 
+pub mod backup;
 pub mod card_meta;
 pub mod card_sort;
 pub mod collation;
+pub mod collection;
 pub mod csv;
 pub mod deck_import;
 pub mod deck_stats;
 pub mod decks;
 pub mod format_rules;
+pub mod import;
+pub mod search;
 pub mod storage;
 pub mod text;
+pub mod unicode;

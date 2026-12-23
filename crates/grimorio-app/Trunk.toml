@@ -1,3 +1,5 @@
+# Ao trocar, confira que o trunk ainda manda o evento `TrunkApplicationStarted`: sem ele, o
+# `requirements.js` põe o aviso dos 30 s em toda abertura.
 trunk-version = "=0.22.2"
 
 [build]
@@ -11,3 +13,9 @@ public_url = "/"
 wasm_bindgen = "0.2.130"
 wasm_opt = "version_131"
 
+# Na montagem de publicação, separa o pedaço do deck (`crates/grimorio-ui/src/deck_code.rs`).
+# Na de desenvolvimento não faz nada.
+[[hooks]]
+stage = "post_build"
+command = "cargo"
+command_arguments = ["run", "--quiet", "--release", "--locked", "--offline", "--manifest-path", "../../tools/split/Cargo.toml", "--", "page"]

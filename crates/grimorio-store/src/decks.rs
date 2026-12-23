@@ -8,24 +8,23 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
     CardKey, CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckSummary,
-    DeckWritten, NewDeckCard, Printing, PrintingChange, over_limit,
+    DeckWritten, NewDeckCard, NewLine, NewPrinting, Printing, PrintingChange, add_lines,
+    over_limit,
 };
+use grimorio_core::import::ImportLine;
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde_json::Value;
 
-use crate::names::{Cards, Named, Shown, shown_key};
+use crate::lines::{
+    NOW, UUID, add_quantity, check_printing, check_sum, filled, keep_history, merge_tags, point_to,
+    remove, reorder, too_many, unique,
+};
+use crate::names::{Named, find_cards, forget, forget_name};
 use crate::rows::{DECK_CARD, deck_card, save_printing};
 use crate::{Outcome, Store, failed};
 
-/// Agora, em milissegundos desde 1970.
-const NOW: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
-
-/// Um uuid versão 4.
-const UUID: &str = "(SELECT lower(substr(h, 1, 8) || '-' || substr(h, 9, 4) || '-4' ||
-    substr(h, 14, 3) || '-' || substr('89AB', 1 + (random() & 3), 1) || substr(h, 18, 3) ||
-    '-' || substr(h, 21)) FROM (SELECT hex(randomblob(16)) AS h))";
+const TABLE: &str = "deck_cards";
 
 impl Store {
     pub fn list_decks(&self) -> Outcome<Vec<DeckSummary>> {
@@ -40,7 +39,7 @@ impl Store {
     }
 
     pub fn create_deck(&mut self, name: &str, format: Option<&str>) -> Outcome<DeckSummary> {
-        let name = filled(name).ok_or(StoreError::Invalid("deck sem nome"))?;
+        let name = filled(name).ok_or_else(|| StoreError::Invalid("deck sem nome".into()))?;
         self.write(|tx| {
             let id = tx
                 .query_row(
@@ -68,7 +67,7 @@ impl Store {
             match change {
                 DeckChange::Name(name) => set(
                     "name",
-                    &filled(name).ok_or(StoreError::Invalid("deck sem nome"))?,
+                    &filled(name).ok_or_else(|| StoreError::Invalid("deck sem nome".into()))?,
                 )?,
                 DeckChange::Format(format) => set("format", &format.as_deref().and_then(filled))?,
                 DeckChange::Cover(printing) => set("cover_id", printing)?,
@@ -90,37 +89,12 @@ impl Store {
 
     pub fn reorder_decks(&mut self, decks: &[DeckId]) -> Outcome<()> {
         self.write(|tx| {
-            let mut rest: Vec<(DeckId, i64)> = {
-                let mut statement = tx
-                    .prepare_cached(
-                        "SELECT id, sort_order FROM decks WHERE deleted_at IS NULL
-                         ORDER BY sort_order, created_at DESC, id",
-                    )
-                    .map_err(failed)?;
-                let rows = statement.query_map([], |row| Ok((DeckId(row.get(0)?), row.get(1)?)));
-                rows.map_err(failed)?
-                    .collect::<Result<_, _>>()
-                    .map_err(failed)?
-            };
-            let mut ordered = Vec::with_capacity(rest.len());
-            for deck in unique(decks) {
-                let at = rest.iter().position(|(id, _)| id == deck);
-                ordered.push(rest.remove(at.ok_or(StoreError::NotFound)?));
-            }
-            ordered.append(&mut rest);
-            for (position, (id, current)) in (0..).zip(ordered) {
-                // Só o que mudou de lugar vira gravação, e depois subida.
-                if position != current {
-                    tx.prepare_cached("UPDATE decks SET sort_order = ?2 WHERE id = ?1")
-                        .and_then(|mut update| update.execute(params![id.0, position]))
-                        .map_err(failed)?;
-                }
-            }
-            Ok(())
+            let ids: Vec<&str> = decks.iter().map(|deck| &*deck.0).collect();
+            reorder(tx, "decks", &ids)
         })
     }
 
-    /// Marca só o deck: as cartas ficam escondidas por ele (ADR 0006).
+    /// Marca só o deck: as cartas e os nomes aprendidos ficam escondidos por ele (ADR 0006).
     pub fn delete_deck(&mut self, deck: &DeckId) -> Outcome<()> {
         self.write(|tx| {
             let sql =
@@ -133,15 +107,18 @@ impl Store {
     }
 
     pub fn add_card(&mut self, deck: &DeckId, card: &NewDeckCard) -> Outcome<CardsWritten> {
-        let line = Line::new(card)?;
+        self.write(|tx| add(tx, deck, std::slice::from_ref(card), |error, _| error))
+    }
+
+    /// Soma a lista ao deck. Cada carta entra como em [`Store::add_card`], na ordem.
+    pub fn add_cards(&mut self, deck: &DeckId, cards: &[NewDeckCard]) -> Outcome<CardsWritten> {
+        if cards.is_empty() {
+            return Ok(CardsWritten::default());
+        }
         self.write(|tx| {
-            summary(tx, deck)?;
-            let mut touched = Touched::default();
-            if let Some(printing) = &card.printing {
-                touched.save_printing(tx, deck, printing)?;
-            }
-            touched.changed(put(tx, deck, &line)?);
-            touched.finish(tx)
+            add(tx, deck, cards, |error, at| {
+                in_card(error, at + 1, &cards[at].name)
+            })
         })
     }
 
@@ -150,7 +127,7 @@ impl Store {
             let card = read_card(tx, card)?;
             let mut touched = Touched::default();
             if quantity == 0 {
-                remove(tx, &card.id)?;
+                remove(tx, TABLE, &card.id.0)?;
                 touched.removed(&card);
             } else {
                 let line = Line {
@@ -169,7 +146,7 @@ impl Store {
             let mut touched = Touched::default();
             for id in unique(cards) {
                 let card = read_card(tx, id)?;
-                remove(tx, &card.id)?;
+                remove(tx, TABLE, &card.id.0)?;
                 touched.removed(&card);
             }
             touched.finish(tx)
@@ -181,7 +158,7 @@ impl Store {
             summary(tx, deck)?;
             let mut touched = Touched::default();
             for card in deck_cards(tx, deck)? {
-                remove(tx, &card.id)?;
+                remove(tx, TABLE, &card.id.0)?;
                 touched.removed(&card);
             }
             touched.finish(tx)
@@ -219,7 +196,9 @@ impl Store {
     pub fn set_card_printings(&mut self, changes: &[PrintingChange]) -> Outcome<CardsWritten> {
         let ids: BTreeSet<_> = changes.iter().map(|change| &change.card).collect();
         if ids.len() < changes.len() {
-            return Err(StoreError::Invalid("duas edições para a mesma linha"));
+            return Err(StoreError::Invalid(
+                "duas edições para a mesma linha".into(),
+            ));
         }
         self.write(|tx| {
             let mut touched = Touched::default();
@@ -230,9 +209,19 @@ impl Store {
             let edits = changes.iter().map(|change| {
                 let card = read_card(tx, &change.card)?;
                 let name = match &change.name {
-                    Some(name) => filled(name).ok_or(StoreError::Invalid("carta sem nome"))?,
+                    Some(name) => {
+                        filled(name).ok_or_else(|| StoreError::Invalid("carta sem nome".into()))?
+                    }
                     None => &card.name,
                 };
+                if let Some(old) = &card.oracle_id {
+                    if *old != change.printing.oracle_id {
+                        forget(tx, &card.deck_id, old)?;
+                    } else if normalize_name(name) != normalize_name(&card.name) {
+                        let corrected = (card.deck_id.clone(), old.clone(), card.name.clone());
+                        touched.corrected.push(corrected);
+                    }
+                }
                 let line = Line {
                     name: name.to_owned(),
                     printing_id: Some(change.printing.id.clone()),
@@ -250,14 +239,14 @@ impl Store {
         self.write(|tx| {
             summary(tx, deck)?;
             let mut touched = Touched::default();
-            for printing in cards.iter().filter_map(|card| card.printing.as_ref()) {
-                touched.save_printing(tx, deck, printing)?;
+            for new in cards.iter().filter_map(|card| card.printing.as_ref()) {
+                touched.save_printing(tx, deck, new.printing())?;
             }
             let current = deck_cards(tx, deck)?;
-            for cited in cite(tx, &current, cards)? {
+            for cited in cite(tx, deck, &current, cards)? {
                 let Plan { lines, gone } = cited.plan();
                 for (old, _) in &gone {
-                    remove(tx, &old.id)?;
+                    remove(tx, TABLE, &old.id.0)?;
                     touched.removed(old);
                 }
                 let mut ids = Vec::new();
@@ -272,7 +261,7 @@ impl Store {
                     };
                     // Trocar a edição pela lista não perde as etiquetas da carta.
                     for (old, _) in gone.iter().filter(|(old, _)| next.receives(old)) {
-                        wrote |= merge_tags(tx, &old.id, &id)?;
+                        wrote |= merge_tags(tx, TABLE, &old.id.0, &id.0)?;
                     }
                     if wrote {
                         touched.changed(id.clone());
@@ -281,7 +270,7 @@ impl Store {
                 }
                 for (old, to) in gone {
                     if let Some(to) = to {
-                        point_to(tx, &old.id, &ids[to])?;
+                        point_to(tx, TABLE, &old.id.0, &ids[to].0)?;
                     }
                 }
             }
@@ -297,8 +286,6 @@ struct Cited<'a> {
     asked: Vec<Known<'a>>,
     /// As linhas que o deck já tem.
     old: Vec<Known<'a>>,
-    /// Os nomes que a carta perderia se as linhas que os exibem saíssem.
-    names: BTreeSet<Shown>,
 }
 
 /// Como uma carta fica depois da importação.
@@ -333,19 +320,50 @@ struct Known<'a> {
     line: Line,
     key: CardKey,
     printing: Option<&'a Printing>,
+    /// A edição que a lista só sugere. A `line` fica sem ela.
+    suggestion: Option<&'a Printing>,
     /// A linha do deck, se for de lá.
     row: Option<&'a DeckCard>,
 }
 
 impl<'a> Known<'a> {
-    fn new(line: Line, printing: Option<&'a Printing>, row: Option<&'a DeckCard>) -> Self {
+    fn asked(card: &'a NewDeckCard) -> Outcome<Self> {
+        let mut line = Line::new(card)?;
+        let printing = card.printing.as_ref().map(NewPrinting::printing);
         let key = line.key(printing);
-        Self {
+        let suggestion = card.printing.as_ref().and_then(NewPrinting::suggestion);
+        if suggestion.is_some() {
+            line.printing_id = None;
+            line.oracle_id = None;
+        }
+        Ok(Self {
             line,
             key,
             printing,
-            row,
+            suggestion,
+            row: None,
+        })
+    }
+
+    fn of(row: &'a DeckCard) -> Self {
+        let line = Line::of(row);
+        let printing = row.printing.as_ref();
+        Self {
+            key: line.key(printing),
+            line,
+            printing,
+            suggestion: None,
+            row: Some(row),
         }
+    }
+
+    /// A linha na edição sugerida, se houver uma.
+    fn suggested(&self) -> Option<Line> {
+        self.suggestion.map(|printing| Line {
+            printing_id: Some(printing.id.clone()),
+            oracle_id: Some(printing.oracle_id.clone()),
+            ..self.line.clone()
+        })
     }
 
     fn is_identified(&self) -> bool {
@@ -368,53 +386,39 @@ impl<'a> Known<'a> {
 /// Reúne a lista por zona e carta, com o que o deck já tem de cada uma.
 fn cite<'a>(
     conn: &Connection,
+    deck: &DeckId,
     current: &'a [DeckCard],
     cards: &'a [NewDeckCard],
 ) -> Outcome<Vec<Cited<'a>>> {
     let mut lines = Vec::new();
     // A lista vem antes do deck: a carta que ela não abriu fica de fora.
     for card in cards {
-        lines.push(Known::new(Line::new(card)?, card.printing.as_ref(), None));
+        lines.push(Known::asked(card)?);
     }
     for row in current {
-        lines.push(Known::new(Line::of(row), row.printing.as_ref(), Some(row)));
+        lines.push(Known::of(row));
     }
     let named: Vec<_> = lines.iter().map(Known::named).collect();
-    let found = Cards::find(conn, &named)?;
+    let found = find_cards(conn, deck, &named)?;
     let places: Vec<_> = named.iter().map(|line| line.zone).collect();
-    let shown_by = |at: usize| match &lines[at] {
-        line if line.is_identified() => found.shown_only(&named[at], found.cards[at]),
-        _ => Vec::new(),
-    };
-    // O nome que a própria lista exibe volta com ela na próxima vez.
-    let (asked, old) = (0..cards.len(), cards.len()..lines.len());
-    let listed: BTreeSet<_> = asked
-        .flat_map(|at| shown_by(at).into_iter().map(move |name| (at, name)))
-        .map(|(at, name)| (found.cards[at], name))
-        .collect();
-    let mut shown = vec![Vec::new(); lines.len()];
-    for at in old {
-        let on_row = shown_by(at).into_iter();
-        let is_listed = |name: &Shown| listed.contains(&(found.cards[at], name.clone()));
-        shown[at] = on_row.filter(|name| !is_listed(name)).collect();
-    }
     let mut order = Vec::new();
     let mut all: BTreeMap<(usize, usize), Cited<'a>> = BTreeMap::new();
-    for (((line, card), place), names) in lines.into_iter().zip(found.cards).zip(places).zip(shown)
-    {
+    for ((line, card), place) in lines.into_iter().zip(found).zip(places) {
         let place = (place, card);
         if line.row.is_none() && !all.contains_key(&place) {
             order.push(place);
             all.insert(place, Cited::default());
         }
         if let Some(cited) = all.get_mut(&place) {
-            cited.names.extend(names);
             if line.row.is_none() {
                 cited.asked.push(line);
             } else {
                 cited.old.push(line);
             }
         }
+    }
+    for cited in all.values_mut() {
+        cited.put_faces_first();
     }
     Ok(order.iter().filter_map(|place| all.remove(place)).collect())
 }
@@ -428,24 +432,23 @@ const ZONES: [CardZone; 5] = [
 ];
 
 impl<'a> Cited<'a> {
+    fn is_pending(&self) -> bool {
+        let mut all = self.asked.iter().chain(&self.old);
+        !all.any(|line| line.is_identified() || line.suggestion.is_some())
+    }
+
+    /// Entre pendentes, a de duas faces vem antes das que só têm uma: ela é dona das
+    /// duas, e a saída dela daria a face a outra carta.
+    fn put_faces_first(&mut self) {
+        if self.is_pending() {
+            self.old.sort_by_key(|old| old.key.faces().is_empty());
+        }
+    }
+
     fn plan(&self) -> Plan<'a> {
         let mut gone: Vec<&DeckCard> = self.old.iter().filter_map(|old| old.row).collect();
-        let mut next = self.lines_to_write();
-        // A edição não se perde se só as linhas sem ela ficarem.
-        let mut known = self.asked.iter().chain(&self.old);
-        if next.iter().all(|line| line.printing_id.is_none())
-            && let Some(known) = known.find(|other| other.is_identified())
-            && let Some(first) = next.first_mut()
-        {
-            *first = Line {
-                finish: first.finish,
-                proxy: first.proxy,
-                quantity: first.quantity,
-                ..known.line.clone()
-            };
-        }
         let mut lines = Vec::new();
-        for mut line in next {
+        for mut line in self.lines_to_write() {
             let twin = gone
                 .iter()
                 .position(|row| Line::of(row).is_same_line(&line));
@@ -455,7 +458,6 @@ impl<'a> Cited<'a> {
             }
             lines.push(Next { line, row });
         }
-        self.keep_names(&mut lines, &mut gone);
         // Se sai uma linha e entra uma, é a mesma carta física em outra edição.
         for proxy in [false, true] {
             let mut entering = (0..lines.len())
@@ -485,61 +487,45 @@ impl<'a> Cited<'a> {
         }
     }
 
-    /// O nome de uma linha sem edição acha a carta por uma linha que o exibe. Se
-    /// ela sai do deck, uma das que ficam passa a exibi-lo. Se nenhuma pode, a que
-    /// sai fica com uma cópia, tirada de outra. Sem isso, a mesma lista daria
-    /// outro resultado da próxima vez.
-    fn keep_names(&self, lines: &mut Vec<Next<'a>>, gone: &mut Vec<&'a DeckCard>) {
-        let all = || {
-            self.asked
-                .iter()
-                .chain(&self.old)
-                .filter(|line| line.is_identified())
-        };
-        let is_found = |lines: &[Next<'_>], names: &[&Shown]| {
-            names.iter().all(|name| {
-                lines.iter().any(|Next { line, .. }| {
-                    let mut same = all().filter(|other| other.line.printing_id == line.printing_id);
-                    let same = same.next();
-                    same.is_some_and(|other| name.is_in(&shown_key(&line.name, other.printing)))
-                })
-            })
-        };
-        let mut kept = Vec::new();
-        for name in &self.names {
-            kept.push(name);
-            if is_found(lines, &kept) {
-                continue;
-            }
-            let shown = all().map(|other| &other.line.name);
-            let shown = shown
-                .into_iter()
-                .find(|shown| name.is_in(&shown_key(shown, None)));
-            let Some(shown) = shown else { continue };
-            let renamed = (0..lines.len()).any(|at| {
-                if lines[at].line.printing_id.is_none() {
-                    return false;
-                }
-                let before = std::mem::replace(&mut lines[at].line.name, shown.clone());
-                let is_kept = is_found(lines, &kept);
-                if !is_kept {
-                    lines[at].line.name = before;
-                }
-                is_kept
-            });
-            if !renamed
-                && !stay(lines, gone, |row| {
-                    row.printing_id.is_some() && name.is_in(&shown_key(&row.name, None))
-                })
-            {
-                kept.pop();
-            }
+    /// As linhas da carta depois da importação.
+    fn lines_to_write(&self) -> Vec<Line> {
+        let mut lines = self.quantities();
+        // A edição não se perde se só as linhas sem ela ficarem.
+        let mut known = self.asked.iter().chain(&self.old);
+        let known = known.find(|other| other.is_identified());
+        let known = known.map(|known| known.line.clone());
+        let suggested = || self.asked.iter().find_map(Known::suggested);
+        if lines.iter().all(|line| line.printing_id.is_none())
+            && let Some(known) = known.or_else(suggested)
+            && let Some(first) = lines.first_mut()
+        {
+            *first = Line {
+                finish: first.finish,
+                proxy: first.proxy,
+                quantity: first.quantity,
+                ..known
+            };
         }
+        // Se a pendente de duas faces sai, por causa do acabamento ou de ser proxy,
+        // uma das que ficam passa a ter o nome dela.
+        let has_faces = |line: &Line| {
+            !CardKey::new(&line.name, None, None, None)
+                .faces()
+                .is_empty()
+        };
+        if self.is_pending()
+            && !lines.iter().any(has_faces)
+            && let Some(whole) = self.old.iter().find(|old| has_faces(&old.line))
+            && let Some(first) = lines.first_mut()
+        {
+            first.name.clone_from(&whole.line.name);
+        }
+        lines
     }
 
     /// As linhas que a lista pede, com as idênticas somadas. A quantidade sem
     /// edição fica primeiro com as linhas que o deck tem, da mais antiga para a
-    /// mais nova, e só o que faltar escolhe edição. Acabamento marcado só fica
+    /// mais nova, e só o que faltar escolhe edição: a sugerida, se houver. Acabamento marcado só fica
     /// com linha do mesmo acabamento.
     fn wanted(&self) -> Vec<Line> {
         fn add(all: &mut Vec<Line>, line: Line) {
@@ -562,7 +548,8 @@ impl<'a> Cited<'a> {
             .filter(|asked| !asked.is_identified())
             .collect();
         loose.sort_by_key(|asked| !asked.line.is_marked());
-        for Known { line, .. } in loose {
+        for asked in loose {
+            let line = &asked.line;
             let mut missing = line.quantity;
             for old in left.iter_mut().filter(|old| {
                 old.proxy == line.proxy && (!line.is_marked() || old.finish == line.finish)
@@ -586,7 +573,7 @@ impl<'a> Cited<'a> {
                     Line {
                         quantity: missing,
                         proxy: line.proxy,
-                        ..self.source_for(line)
+                        ..asked.suggested().unwrap_or_else(|| self.source_for(line))
                     },
                 );
             }
@@ -594,7 +581,8 @@ impl<'a> Cited<'a> {
         all
     }
 
-    /// A edição e o acabamento das cópias que faltam de uma carta sem edição: os
+    /// A edição e o acabamento das cópias que faltam de uma carta sem edição nem
+    /// sugestão: os
     /// de uma linha do deck que a lista não cita, depois os que a própria lista
     /// traz, e por último os de qualquer linha do deck. Acabamento marcado na
     /// lista vale; sem marca, vem junto da edição, salvo se a lista também a traz
@@ -631,7 +619,7 @@ impl<'a> Cited<'a> {
     /// primeiro as cópias reais que já existem, depois as proxies que já
     /// existem, e só o que ainda faltar entra como cópia real. Se a lista marca
     /// proxy, vale o que ela diz.
-    fn lines_to_write(&self) -> Vec<Line> {
+    fn quantities(&self) -> Vec<Line> {
         let mut lines = self.wanted();
         if lines.iter().any(|line| line.proxy) {
             return lines;
@@ -666,34 +654,6 @@ impl<'a> Cited<'a> {
     }
 }
 
-/// Deixa no deck, com uma cópia, a linha que ia sair. A cópia vem de preferência
-/// de uma linha que cresceu, depois de outra igual em ser proxy. Diz se deu.
-fn stay<'a>(
-    lines: &mut Vec<Next<'a>>,
-    gone: &mut Vec<&'a DeckCard>,
-    wanted: impl Fn(&DeckCard) -> bool,
-) -> bool {
-    let Some(at) = gone.iter().position(|row| wanted(row)) else {
-        return false;
-    };
-    let donor = lines
-        .iter_mut()
-        .filter(|next| next.line.quantity > 1)
-        .max_by_key(|next| (next.growth() > 0, next.line.proxy == gone[at].proxy));
-    let Some(donor) = donor else { return false };
-    donor.line.quantity -= 1;
-    let row = gone.remove(at);
-    let line = Line {
-        quantity: 1,
-        ..Line::of(row)
-    };
-    lines.push(Next {
-        line,
-        row: Some(row),
-    });
-    true
-}
-
 /// Tira de `from` até `wanted` cópias e diz quantas tirou.
 fn take(from: &mut u64, wanted: u32) -> u32 {
     let taken = u32::try_from(*from).unwrap_or(u32::MAX).min(wanted);
@@ -716,10 +676,11 @@ struct Line {
 impl Line {
     fn new(card: &NewDeckCard) -> Outcome<Self> {
         if card.quantity == 0 {
-            return Err(StoreError::Invalid("carta com quantidade zero"));
+            return Err(StoreError::Invalid("carta com quantidade zero".into()));
         }
-        let name = filled(&card.name).ok_or(StoreError::Invalid("carta sem nome"))?;
-        let printing = card.printing.as_ref();
+        let name =
+            filled(&card.name).ok_or_else(|| StoreError::Invalid("carta sem nome".into()))?;
+        let printing = card.printing.as_ref().map(NewPrinting::printing);
         printing.map_or(Ok(()), check_printing)?;
         Ok(Self {
             name: name.to_owned(),
@@ -774,14 +735,6 @@ impl Line {
     }
 }
 
-/// Sem os dois ids, cartas diferentes passariam por uma só.
-fn check_printing(printing: &Printing) -> Outcome<()> {
-    if filled(&printing.id).is_none() || filled(&printing.oracle_id).is_none() {
-        return Err(StoreError::Invalid("impressão sem id ou sem oracle_id"));
-    }
-    Ok(())
-}
-
 /// Linhas mexidas por uma gravação.
 #[derive(Debug, Default)]
 struct Touched {
@@ -789,6 +742,10 @@ struct Touched {
     removed: Vec<DeckCardId>,
     /// Os decks das que saíram.
     decks: BTreeSet<DeckId>,
+    /// As cartas das que saíram.
+    left: BTreeSet<(DeckId, String)>,
+    /// O deck, a carta e o nome que uma linha dela exibia até o usuário corrigir.
+    corrected: Vec<(DeckId, String, String)>,
     /// Impressões com dados novos, e o deck que a gravação mexe.
     printings: BTreeSet<(DeckId, String)>,
 }
@@ -803,6 +760,9 @@ impl Touched {
     fn removed(&mut self, card: &DeckCard) {
         self.removed.push(card.id.clone());
         self.decks.insert(card.deck_id.clone());
+        if let Some(oracle) = &card.oracle_id {
+            self.left.insert((card.deck_id.clone(), oracle.clone()));
+        }
     }
 
     fn save_printing(
@@ -820,8 +780,24 @@ impl Touched {
         Ok(())
     }
 
-    /// Relê o que mudou e confere o limite de cópias.
+    /// Esquece os nomes das cartas que o deck não tem mais e os corrigidos, relê o que mudou e confere
+    /// o limite de cópias.
     fn finish(mut self, conn: &Connection) -> Outcome<CardsWritten> {
+        for (deck, oracle) in &self.left {
+            let is_there = conn
+                .prepare_cached(
+                    "SELECT 1 FROM deck_cards
+                     WHERE deck_id = ?1 AND oracle_id = ?2 AND deleted_at IS NULL",
+                )
+                .and_then(|mut select| select.exists([&deck.0, oracle]))
+                .map_err(failed)?;
+            if !is_there {
+                forget(conn, deck, oracle)?;
+            }
+        }
+        for (deck, oracle, name) in &self.corrected {
+            forget_name(conn, deck, oracle, name, &deck_cards(conn, deck)?)?;
+        }
         for (deck, printing) in std::mem::take(&mut self.printings) {
             let ids: Vec<DeckCardId> = conn
                 .prepare_cached(
@@ -876,13 +852,13 @@ fn rewrite(
         .filter(|(card, line)| Line::of(card) != *line)
         .collect();
     for (card, _) in &edits {
-        remove(conn, &card.id)?;
+        remove(conn, TABLE, &card.id.0)?;
     }
     for (card, line) in edits {
         if let Some(twin) = find_line(conn, &card.deck_id, &line)? {
-            add_quantity(conn, &twin, line.quantity)?;
-            merge_tags(conn, &card.id, &twin)?;
-            point_to(conn, &card.id, &twin)?;
+            add_quantity(conn, TABLE, &twin.0, line.quantity)?;
+            merge_tags(conn, TABLE, &card.id.0, &twin.0)?;
+            point_to(conn, TABLE, &card.id.0, &twin.0)?;
             touched.changed(twin);
             touched.removed(&card);
         } else {
@@ -891,14 +867,6 @@ fn rewrite(
         }
     }
     touched.finish(conn)
-}
-
-/// Anota em `from`, que já saiu, a linha a que ela se juntou.
-fn point_to(conn: &Connection, from: &DeckCardId, to: &DeckCardId) -> Outcome<()> {
-    conn.prepare_cached("UPDATE deck_cards SET merged_into = ?2 WHERE id = ?1")
-        .and_then(|mut update| update.execute([&from.0, &to.0]))
-        .map_err(failed)?;
-    Ok(())
 }
 
 /// Põe a linha como `line`, viva.
@@ -925,10 +893,69 @@ fn place(conn: &Connection, id: &DeckCardId, line: &Line) -> Outcome<()> {
     Ok(())
 }
 
+/// Soma as cartas ao deck, na ordem, pela regra de [`add_lines`]. O deck é lido uma vez, e
+/// cada linha é gravada uma vez, já com o total. `named` diz no erro de qual carta ele é.
+fn add(
+    conn: &Connection,
+    deck: &DeckId,
+    cards: &[NewDeckCard],
+    named: impl Fn(StoreError, usize) -> StoreError,
+) -> Outcome<CardsWritten> {
+    summary(conn, deck)?;
+    // Antes de guardar as impressões: a regra vê o deck como uma carta por vez o veria.
+    let old = deck_cards(conn, deck)?;
+    let mut touched = Touched::default();
+    let mut new = Vec::new();
+    for (at, card) in cards.iter().enumerate() {
+        let save = |new: &NewPrinting| touched.save_printing(conn, deck, new.printing());
+        let line = Line::new(card).and_then(|line| {
+            card.printing.as_ref().map_or(Ok(()), save)?;
+            Ok(line)
+        });
+        // O nome entra sem os espaços das pontas.
+        let name = line.map_err(|error| named(error, at))?.name;
+        new.push(NewDeckCard {
+            name,
+            ..card.clone()
+        });
+    }
+    let entry = || NewLine {
+        id: DeckCardId(String::new()),
+        deck_id: deck.clone(),
+        added_at: 0,
+    };
+    let mut now = old.clone();
+    let places = add_lines(&mut now, new.iter().map(|card| (card, entry())))
+        .map_err(|at| named(too_many(&new[at].name), at))?;
+    // As novas entram na ordem em que apareceram, que é a de `now`.
+    let mut seen = BTreeSet::new();
+    for at in places.into_iter().filter(|at| seen.insert(*at)) {
+        let line = Line::of(&now[at]);
+        touched.changed(if let Some(row) = old.get(at) {
+            place(conn, &row.id, &line)?;
+            row.id.clone()
+        } else {
+            put(conn, deck, &line)?
+        });
+    }
+    touched.finish(conn)
+}
+
+/// O erro, com a carta da lista em que ele aconteceu.
+fn in_card(error: StoreError, number: usize, name: &str) -> StoreError {
+    let name = filled(name).map_or_else(String::new, |name| format!(" ({name})"));
+    let at = |reason: &str| format!("carta {number} da lista{name}: {reason}");
+    match error {
+        StoreError::Invalid(reason) => StoreError::Invalid(at(&reason).into()),
+        StoreError::Failed(reason) => StoreError::Failed(at(&reason)),
+        other => other,
+    }
+}
+
 /// Soma na linha idêntica ou cria uma.
 fn put(conn: &Connection, deck: &DeckId, line: &Line) -> Outcome<DeckCardId> {
     if let Some(id) = find_line(conn, deck, line)? {
-        add_quantity(conn, &id, line.quantity)?;
+        add_quantity(conn, TABLE, &id.0, line.quantity)?;
         return Ok(id);
     }
     conn.prepare_cached(&format!(
@@ -956,6 +983,31 @@ fn put(conn: &Connection, deck: &DeckId, line: &Line) -> Outcome<DeckCardId> {
     .map_err(failed)
 }
 
+/// Uma linha do backup do aplicativo antigo, que não guardava o acabamento. A impressão
+/// entra só com o id: a ficha dela chega depois.
+pub(crate) fn import_line(
+    conn: &Connection,
+    deck: &DeckId,
+    zone: CardZone,
+    from: &ImportLine,
+) -> Outcome<()> {
+    let line = Line {
+        name: from.name.clone(),
+        zone,
+        printing_id: from.printing.clone(),
+        oracle_id: from.oracle.clone(),
+        finish: CardFinish::Nonfoil,
+        proxy: from.proxy,
+        quantity: from.quantity,
+    };
+    let twin = find_line(conn, deck, &line)?;
+    if let Some(twin) = &twin {
+        check_sum(conn, TABLE, &twin.0, from)?;
+    }
+    let id = put(conn, deck, &line)?;
+    keep_history(conn, TABLE, &id.0, twin.is_none(), from)
+}
+
 fn find_line(conn: &Connection, deck: &DeckId, line: &Line) -> Outcome<Option<DeckCardId>> {
     conn.prepare_cached(
         "SELECT id FROM deck_cards
@@ -978,56 +1030,6 @@ fn find_line(conn: &Connection, deck: &DeckId, line: &Line) -> Outcome<Option<De
             .optional()
     })
     .map_err(failed)
-}
-
-/// Soma sem passar do que cabe em 32 bits.
-fn add_quantity(conn: &Connection, id: &DeckCardId, quantity: u32) -> Outcome<()> {
-    conn.prepare_cached(
-        "UPDATE deck_cards SET quantity = MIN(quantity + ?2, 4294967295) WHERE id = ?1",
-    )
-    .and_then(|mut update| update.execute(params![id.0, quantity]))
-    .map_err(failed)?;
-    Ok(())
-}
-
-fn remove(conn: &Connection, id: &DeckCardId) -> Outcome<()> {
-    conn.prepare_cached(&format!(
-        "UPDATE deck_cards SET deleted_at = {NOW} WHERE id = ?1"
-    ))
-    .and_then(|mut update| update.execute([&id.0]))
-    .map_err(failed)?;
-    Ok(())
-}
-
-/// Junta em `to` as etiquetas postas à mão em `from`. Diz se `to` mudou. Sem
-/// etiqueta nenhuma, vale a automática (`NULL`) se um dos lados a tinha.
-fn merge_tags(conn: &Connection, from: &DeckCardId, to: &DeckCardId) -> Outcome<bool> {
-    let read = |id: &DeckCardId| -> Outcome<Option<Vec<Value>>> {
-        let text: Option<String> = conn
-            .prepare_cached("SELECT tags FROM deck_cards WHERE id = ?1")
-            .and_then(|mut select| select.query_row([&id.0], |row| row.get(0)))
-            .map_err(failed)?;
-        text.map(|text| serde_json::from_str(&text))
-            .transpose()
-            .map_err(|error| StoreError::Failed(error.to_string()))
-    };
-    let (extra, before) = (read(from)?, read(to)?);
-    let automatic = extra.is_none() || before.is_none();
-    let mut tags = before.clone().unwrap_or_default();
-    for tag in extra.unwrap_or_default() {
-        if !tags.contains(&tag) {
-            tags.push(tag);
-        }
-    }
-    let after = Some(tags).filter(|tags| !(automatic && tags.is_empty()));
-    if before == after {
-        return Ok(false);
-    }
-    let text = after.map(|tags| Value::from(tags).to_string());
-    conn.prepare_cached("UPDATE deck_cards SET tags = ?2 WHERE id = ?1")
-        .and_then(|mut update| update.execute(params![to.0, text]))
-        .map_err(failed)?;
-    Ok(true)
 }
 
 /// Uma linha viva, de um deck vivo.
@@ -1103,13 +1105,11 @@ fn deck_summary(row: &Row<'_>) -> rusqlite::Result<DeckSummary> {
     })
 }
 
-/// O texto sem espaços nas pontas, se sobrar algum.
-fn filled(text: &str) -> Option<&str> {
-    Some(text.trim()).filter(|text| !text.is_empty())
-}
-
-/// Cada id uma vez, na ordem em que veio.
-fn unique<T: Ord>(ids: &[T]) -> impl Iterator<Item = &T> {
-    let mut seen = BTreeSet::new();
-    ids.iter().filter(move |id| seen.insert(*id))
+/// Os nomes dos decks daqui, normalizados.
+pub(crate) fn names(conn: &Connection) -> Outcome<BTreeSet<String>> {
+    let names: Vec<String> = conn
+        .prepare("SELECT name FROM decks WHERE deleted_at IS NULL")
+        .and_then(|mut select| select.query_map([], |row| row.get(0))?.collect())
+        .map_err(failed)?;
+    Ok(names.iter().map(|name| normalize_name(name)).collect())
 }

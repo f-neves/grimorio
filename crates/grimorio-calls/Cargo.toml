@@ -1,0 +1,25 @@
+[package]
+name = "grimorio-calls"
+description = "Os pedidos ao banco em texto, para o site e o aplicativo."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# O lado que atende. Quem só pede fica sem ela, para não carregar o SQLite.
+[features]
+store = ["dep:grimorio-store"]
+
+[dependencies]
+grimorio-core.workspace = true
+grimorio-store = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# Os testes atendem os pedidos: sem ela, `cargo test -p grimorio-calls` não roda nenhum.
+grimorio-calls = { path = ".", features = ["store"] }
+rusqlite.workspace = true
+
+[lints]
+workspace = true

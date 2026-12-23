@@ -1,11 +1,14 @@
 //! Passagem entre as linhas do banco e os tipos do `grimorio-core`.
 
 use grimorio_core::card_meta::{Color, card_colors};
-use grimorio_core::csv::CardFinish;
+use grimorio_core::collection::{CollectionCard, CollectionCardId, LocationId};
+use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{CardKey, DeckCard, DeckCardId, DeckId, Printing};
 use rusqlite::types::Type;
 use rusqlite::{Connection, Error, OptionalExtension, Result, Row, params};
+
+use crate::lines::NOW;
 
 /// Colunas lidas por [`deck_card`], na ordem dela.
 pub(crate) const DECK_CARD: &str = "
@@ -15,6 +18,22 @@ pub(crate) const DECK_CARD: &str = "
            p.printed_name, p.type_line, p.oracle_text, p.mana_cost,
            p.mana_value, p.colors, p.color_identity, p.layout, p.has_back
     FROM deck_cards c LEFT JOIN printings p ON p.id = c.printing_id";
+
+/// Colunas lidas por [`collection_card`], na ordem dela.
+pub(crate) const COLLECTION_CARD: &str = "
+    SELECT c.id, c.location_id, c.name, c.quantity, c.finish, c.condition, c.proxy,
+           c.for_trade, c.oracle_id, c.printing_id, c.added_at,
+           p.id, p.oracle_id, p.set_code, p.collector_number, p.lang, p.name,
+           p.printed_name, p.type_line, p.oracle_text, p.mana_cost,
+           p.mana_value, p.colors, p.color_identity, p.layout, p.has_back
+    FROM collection c LEFT JOIN printings p ON p.id = c.printing_id";
+
+/// Colunas lidas por [`printing`], na ordem dela.
+pub(crate) const PRINTING: &str = "
+    SELECT p.id, p.oracle_id, p.set_code, p.collector_number, p.lang, p.name,
+           p.printed_name, p.type_line, p.oracle_text, p.mana_cost,
+           p.mana_value, p.colors, p.color_identity, p.layout, p.has_back
+    FROM printings p";
 
 pub(crate) fn deck_card(row: &Row<'_>) -> Result<DeckCard> {
     Ok(DeckCard {
@@ -35,8 +54,28 @@ pub(crate) fn deck_card(row: &Row<'_>) -> Result<DeckCard> {
     })
 }
 
+pub(crate) fn collection_card(row: &Row<'_>) -> Result<CollectionCard> {
+    Ok(CollectionCard {
+        id: CollectionCardId(row.get(0)?),
+        location: row.get::<_, Option<String>>(1)?.map(LocationId),
+        name: row.get(2)?,
+        quantity: row.get(3)?,
+        finish: code(row, 4, CardFinish::from_code)?,
+        condition: code(row, 5, CardCondition::from_code)?,
+        proxy: row.get(6)?,
+        for_trade: row.get(7)?,
+        oracle_id: row.get(8)?,
+        printing_id: row.get(9)?,
+        added_at: row.get(10)?,
+        printing: match row.get(11)? {
+            Some(id) => Some(printing(row, id, 11)?),
+            None => None,
+        },
+    })
+}
+
 /// `first` é a coluna do id; as outras vêm na ordem da tabela.
-fn printing(row: &Row<'_>, id: String, first: usize) -> Result<Printing> {
+pub(crate) fn printing(row: &Row<'_>, id: String, first: usize) -> Result<Printing> {
     Ok(Printing {
         id,
         oracle_id: row.get(first + 1)?,
@@ -62,7 +101,7 @@ fn colors(row: &Row<'_>, column: usize) -> Result<Vec<Color>> {
 }
 
 /// Código desconhecido é erro: trocar por um padrão perderia o dado.
-fn code<T>(row: &Row<'_>, column: usize, parse: fn(&str) -> Option<T>) -> Result<T> {
+pub(crate) fn code<T>(row: &Row<'_>, column: usize, parse: fn(&str) -> Option<T>) -> Result<T> {
     let text: String = row.get(column)?;
     parse(&text).ok_or_else(|| {
         let reason = format!("código desconhecido: {text}");
@@ -92,7 +131,77 @@ pub(crate) fn save_printing(conn: &Connection, new: &Printing) -> Result<bool> {
             .execute([&new.id, &new.oracle_id])?
             > 0;
     }
+    if let Some(saved) = saved
+        && saved.oracle_id != new.oracle_id
+    {
+        rename_card(conn, &saved.oracle_id, &new.oracle_id)?;
+        move_shared(conn, &saved.oracle_id, &new.oracle_id)?;
+    }
     Ok(changed)
+}
+
+/// Leva para o `oracle_id` novo os nomes que cada deck aprendeu, a não ser que ainda
+/// haja impressão com o velho e linha do próprio deck com ele.
+fn rename_card(conn: &Connection, old: &str, new: &str) -> Result<()> {
+    let moves = "oracle_id = ?1 AND deleted_at IS NULL AND NOT (
+           EXISTS (SELECT 1 FROM printings WHERE oracle_id = ?1)
+           AND EXISTS (SELECT 1 FROM deck_cards c
+                       WHERE c.deck_id = old.deck_id AND c.oracle_id = ?1
+                         AND c.deleted_at IS NULL))";
+    // O deck que já tem o nome com o novo fica com um só.
+    conn.prepare_cached(&format!(
+        "UPDATE deck_names AS old SET deleted_at = {NOW}
+         WHERE {moves} AND EXISTS (
+           SELECT 1 FROM deck_names new
+           WHERE new.deck_id = old.deck_id AND new.name = old.name
+             AND new.is_face = old.is_face AND new.oracle_id = ?2 AND new.deleted_at IS NULL)"
+    ))?
+    .execute([old, new])?;
+    conn.prepare_cached(&format!(
+        "UPDATE deck_names AS old SET oracle_id = ?2 WHERE {moves}"
+    ))?
+    .execute([old, new])?;
+    Ok(())
+}
+
+/// Leva a marca de usada em múltiplos decks para o `oracle_id` novo, a não ser que
+/// ainda haja impressão e linha com o velho. Linha de deck apagado não conta. Marcadas
+/// as duas, fica a quantidade maior.
+fn move_shared(conn: &Connection, old: &str, new: &str) -> Result<()> {
+    let is_used = conn
+        .prepare_cached(
+            "SELECT 1 WHERE EXISTS (SELECT 1 FROM printings WHERE oracle_id = ?1) AND (
+               EXISTS (SELECT 1 FROM collection WHERE oracle_id = ?1 AND deleted_at IS NULL)
+               OR EXISTS (SELECT 1 FROM deck_cards c JOIN decks d ON d.id = c.deck_id
+                          WHERE c.oracle_id = ?1 AND c.deleted_at IS NULL
+                            AND d.deleted_at IS NULL))",
+        )?
+        .exists([old])?;
+    if is_used {
+        return Ok(());
+    }
+    let live = "AND deleted_at IS NULL";
+    let is_marked = conn
+        .prepare_cached(
+            "UPDATE shared_cards SET quantity = MAX(quantity, (
+               SELECT quantity FROM shared_cards WHERE oracle_id = ?1 AND deleted_at IS NULL))
+             WHERE oracle_id = ?2 AND deleted_at IS NULL AND EXISTS (
+               SELECT 1 FROM shared_cards WHERE oracle_id = ?1 AND deleted_at IS NULL)",
+        )?
+        .execute([old, new])?
+        > 0;
+    if is_marked {
+        conn.prepare_cached(&format!(
+            "UPDATE shared_cards SET deleted_at = {NOW} WHERE oracle_id = ?1 {live}"
+        ))?
+        .execute([old])?;
+    } else {
+        conn.prepare_cached(&format!(
+            "UPDATE shared_cards SET oracle_id = ?2 WHERE oracle_id = ?1 {live}"
+        ))?
+        .execute([old, new])?;
+    }
+    Ok(())
 }
 
 fn write_printing(conn: &Connection, new: &Printing) -> Result<()> {

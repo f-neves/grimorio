@@ -7,6 +7,7 @@ use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 use leptos_router::NavigateOptions;
 
 use crate::{
+    DialogNotices,
     modal::{Modal, navigate},
     parts::{Button, ButtonKind, Icon, OrnamentRule},
 };
@@ -19,6 +20,8 @@ pub enum Placement {
     Center,
     /// Sobe de baixo no celular e fica no meio a partir de 768 px.
     Sheet,
+    /// Ocupa a tela no celular, por causa do teclado, e fica no meio a partir de 768 px.
+    Full,
 }
 
 /// O evento é da própria janela, e não de algo dentro dela.
@@ -89,9 +92,11 @@ fn OpenDialog(
             modal.close();
         }
     };
-    // O navegador pode fechar por conta própria, sem o `cancel` poder impedir.
+    // O navegador pode fechar por conta própria, sem o `cancel` poder impedir. O
+    // evento chega com atraso: se a janela já reabriu, é do fechamento anterior.
     let on_close = move |event: ev::Event| {
-        if is_own(&event) {
+        let reopened = node.get_untracked().is_some_and(|dialog| dialog.open());
+        if is_own(&event) && !reopened {
             modal.close();
         }
     };
@@ -102,6 +107,7 @@ fn OpenDialog(
             node_ref=node
             class="dialog"
             class:sheet=sheet
+            class:full=placement == Placement::Full
             aria-label=move || title.get()
             on:pointerdown=move |event| pressed_outside.set_value(is_own(&event))
             on:click=on_click
@@ -112,6 +118,8 @@ fn OpenDialog(
                 {sheet.then(|| view! { <div class="sheet-handle"></div> })}
                 <h2 class="dialog-title">{move || title.get()}</h2>
                 {children()}
+                // A que ocupa a tela rola: ela os põe onde ficam sempre à vista.
+                {(placement != Placement::Full).then(|| view! { <DialogNotices/> })}
             </div>
         </dialog>
     }

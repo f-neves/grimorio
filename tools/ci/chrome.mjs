@@ -1,0 +1,219 @@
+// O que as provas do site no Chrome têm em comum: servir o dist/ e falar com um
+// Chrome sem janela. Só Node e um Chrome (`CHROME` diz outro caminho).
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { extname, join, resolve, sep } from 'node:path';
+
+// O `node:sqlite` sem opção na linha de comando veio no 22.13 e no 23.4.
+const MIN_MINOR = { 22: 13, 23: 4 };
+// A primeira com `Uint8Array.prototype.toBase64`.
+const MIN_CHROME = 140;
+
+const [major, minor] = process.versions.node.split('.').map(Number);
+if (major < 22 || minor < MIN_MINOR[major]) {
+  console.error(`Node ${process.versions.node} não serve: precisa do 22.13, do 23.4 ou mais novo`);
+  process.exit(1);
+}
+
+// Prazo de cada tela e de cada pedido ao Chrome. Página presa num laço não
+// responde a pedido nenhum.
+export const TIMEOUT = 20_000;
+// Numa máquina do CI recém-ligada, abrir o Chrome e a primeira página já levou 43 s.
+const START_TIMEOUT = 120_000;
+// Prazo para o Chrome sair no fim.
+const EXIT_TIMEOUT = 3_000;
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.json': 'application/json',
+  '.svg': 'image/svg+xml',
+};
+
+// O manifesto do índice de nomes, que não vem no dist/: é publicado ao lado do site.
+const INDEX_MANIFEST = '/cartas-1.json';
+
+export const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+/**
+ * O dist/ servido como a publicação promete (CONTRACTS.md): na raiz, com o index.html
+ * para endereço de tela e 404 para arquivo ausente. O `answer` vê cada pedido antes e
+ * devolve true se já cuidou dele.
+ */
+async function serve(dist, answer) {
+  const server = createServer(async (req, res) => {
+    const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    if (await answer(path, res)) return;
+    let file = join(dist, path);
+    let body = file.startsWith(dist + sep) ? await readFile(file).catch(() => null) : null;
+    // Sem ele a página só avisa no console. Um 404 contaria como erro de quem o pediu, e
+    // conforme a pressa da aba. Qualquer outro arquivo ausente continua sendo erro.
+    if (body === null && path === INDEX_MANIFEST) {
+      res.writeHead(200, { 'content-type': TYPES['.json'] }).end('{}');
+      return;
+    }
+    if (body === null && extname(path)) {
+      res.writeHead(404).end();
+      return;
+    }
+    if (body === null) {
+      file = join(dist, 'index.html');
+      body = await readFile(file);
+    }
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
+    res.end(body);
+  });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  return server;
+}
+
+function findChrome() {
+  const found = [
+    process.env.CHROME,
+    '/usr/bin/google-chrome',
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  ].find((path) => path && existsSync(path));
+  if (!found) throw new Error('Chrome não encontrado: diga o caminho em CHROME');
+  return found;
+}
+
+/** Abre o Chrome e fala com ele por um cano: se este programa morrer, o Chrome fecha. */
+function launch(profile) {
+  const chrome = spawn(
+    findChrome(),
+    [
+      '--headless=new',
+      '--remote-debugging-pipe',
+      `--user-data-dir=${profile}`,
+      '--no-first-run',
+      '--disable-extensions',
+      '--disable-background-networking',
+      // As abas abrem juntas: sem isto, os relógios das que ficam atrás atrasam.
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
+      'about:blank',
+    ],
+    { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] },
+  );
+  const pending = new Map();
+  const listeners = [];
+  // Depois do primeiro erro o Chrome não volta: o que estava pedido e o que vier
+  // recebem esse erro na hora.
+  let failure = null;
+  const fail = (error) => {
+    failure ??= error;
+    for (const { no } of pending.values()) no(failure);
+    pending.clear();
+  };
+  // Quando o Chrome nem inicia, só vem o `error`.
+  const exited = new Promise((ok) => {
+    chrome.once('exit', ok);
+    chrome.once('error', ok);
+  });
+  chrome.once('error', fail);
+  chrome.once('exit', (code) => fail(new Error(`o Chrome fechou (saída ${code})`)));
+  chrome.stdio[3].on('error', fail);
+
+  let rest = '';
+  chrome.stdio[4].setEncoding('utf8');
+  chrome.stdio[4].on('data', (chunk) => {
+    const parts = (rest + chunk).split('\0');
+    rest = parts.pop();
+    for (const part of parts) {
+      const message = JSON.parse(part);
+      const call = pending.get(message.id);
+      if (call) {
+        pending.delete(message.id);
+        if (message.error) call.no(Object.assign(new Error(message.error.message), { refused: true }));
+        else call.ok(message.result);
+      } else {
+        for (const listener of listeners) listener(message);
+      }
+    }
+  });
+
+  let id = 0;
+  const send = (method, params = {}, sessionId = undefined, timeout = TIMEOUT) =>
+    new Promise((ok, no) => {
+      if (failure) {
+        no(failure);
+        return;
+      }
+      id += 1;
+      const call = id;
+      const timer = setTimeout(() => {
+        pending.delete(call);
+        no(new Error(`sem resposta a ${method} em ${timeout / 1000} s`));
+      }, timeout);
+      const settle = (done) => (value) => {
+        clearTimeout(timer);
+        done(value);
+      };
+      pending.set(id, { ok: settle(ok), no: settle(no) });
+      chrome.stdio[3].write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
+    });
+  /** Espera o Chrome sair, por pouco tempo, e solta o que prenderia este programa. */
+  const ended = async () => {
+    let timer;
+    const limit = new Promise((ok) => {
+      timer = setTimeout(ok, EXIT_TIMEOUT);
+    });
+    await Promise.race([exited, limit]);
+    clearTimeout(timer);
+    chrome.unref();
+    chrome.stdio[3].destroy();
+    chrome.stdio[4].destroy();
+  };
+  return { chrome, ended, send, listen: (listener) => listeners.push(listener) };
+}
+
+/** O texto do erro que a mensagem do Chrome conta, ou nada. */
+export function errorIn({ method, params }) {
+  if (method === 'Runtime.exceptionThrown') {
+    const { text, exception } = params.exceptionDetails;
+    return `${text} ${exception?.description ?? ''}`;
+  }
+  if (method === 'Runtime.consoleAPICalled' && ['error', 'assert'].includes(params.type)) {
+    return params.args.map((arg) => arg.value ?? arg.description ?? arg.type).join(' ');
+  }
+  if (method === 'Log.entryAdded' && params.entry.level === 'error') {
+    return `${params.entry.text} ${params.entry.url ?? ''}`;
+  }
+  return null;
+}
+
+/** Serve o dist/, abre um Chrome com perfil novo, roda o `work` e fecha tudo. */
+export async function withChrome(dist, work, answer = () => false) {
+  if (!existsSync(join(dist, 'index.html'))) throw new Error(`não há index.html em ${dist}`);
+  const profile = mkdtempSync(join(tmpdir(), 'grimorio-ci-'));
+  const server = await serve(resolve(dist), answer);
+  let browser;
+  try {
+    browser = launch(profile);
+    const start = Date.now();
+    const { product } = await browser.send('Browser.getVersion', {}, undefined, START_TIMEOUT);
+    if (!(Number(product.match(/\/(\d+)\./)?.[1]) >= MIN_CHROME)) {
+      console.error(`${product} não serve: precisa do Chrome ${MIN_CHROME} ou mais novo`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`${product} abriu em ${((Date.now() - start) / 1000).toFixed(1)} s`);
+    await work(browser, `http://127.0.0.1:${server.address().port}`);
+  } finally {
+    // Nada do perfil interessa: matar é mais rápido que pedir para fechar.
+    browser?.chrome.kill('SIGKILL');
+    await browser?.ended();
+    server.closeAllConnections();
+    server.close();
+    // Sobra de perfil temporário não é falha.
+    try {
+      rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {}
+  }
+}

@@ -4,6 +4,7 @@
     reason = "num teste, o erro inesperado deve parar tudo"
 )]
 
+#[expect(dead_code, reason = "serve também aos outros testes do banco")]
 mod common;
 mod random;
 
@@ -12,13 +13,13 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::rc::Rc;
 
-use common::{File, battery, card, creature, now_ms, pending, printing, say};
+use common::{File, arm, battery, card, dump, now_ms, pending, printing, say};
 use grimorio_core::card_meta::Color;
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
     CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-    DeckWritten, NewDeckCard, OverLimit, Printing, PrintingChange,
+    DeckWritten, NewDeckCard, NewPrinting, OverLimit, Printing, PrintingChange,
 };
 use grimorio_core::storage::{Reply, StoreError};
 use grimorio_store::Store;
@@ -46,10 +47,25 @@ battery! {
     importing_over_proxies
     one_card_many_names
     choosing_an_edition
+    a_suggested_edition
+    adding_a_list
+    adding_a_list_is_adding_each_card
+    adding_a_suggested_edition
+    adding_beside_a_line_from_a_backup
+    adding_too_many
     cards_that_share_a_name
     names_of_editions_that_left
     names_only_shown
+    a_corrected_name
+    a_name_corrected_on_the_same_card
+    a_learned_name_and_a_new_oracle_id
+    a_learned_name_with_two_oracle_ids
+    a_learned_name_with_two_faces
+    a_learned_name_stays_in_its_deck
+    a_wrong_learned_name
     names_learned_elsewhere
+    loose_names_with_two_faces
+    names_shown_in_another_zone
     one_printing_two_decks
     a_list_without_editions
     limit_does_not_depend_on_the_line
@@ -65,7 +81,18 @@ battery! {
     failures_change_nothing
     through_the_interface
     random_writes
+    #[ignore = "só mede e imprime tempos: rode com --ignored"]
     timings
+}
+
+fn creature(name: &str, value: f64, colors: &[Color], identity: &[Color]) -> Printing {
+    Printing {
+        type_line: "Legendary Creature".to_owned(),
+        mana_value: value,
+        colors: colors.to_vec(),
+        color_identity: identity.to_vec(),
+        ..printing(name, "one")
+    }
 }
 
 fn new_deck(store: &mut Store, format: &str) -> DeckId {
@@ -156,7 +183,7 @@ fn deck_line_identity(file: &File) {
     assert_eq!(lines(&store, &other), ["1 main Opt Opt-dmr"]);
 }
 
-/// A coleção ainda não tem caso de uso: confere o índice do esquema.
+/// O índice do esquema, sem passar pelos casos de uso.
 fn collection_line_identity(file: &File) {
     let conn = file.store().into_connection();
     conn.execute_batch(
@@ -191,6 +218,12 @@ fn collection_line_identity(file: &File) {
     for (printing, finish, condition, proxy, location) in all {
         insert(printing, finish, condition, proxy, location).unwrap_err();
     }
+    // A marca de troca também separa.
+    let mark = "INSERT INTO collection (id, name, name_norm, finish, condition, proxy, quantity,
+                  added_at, for_trade)
+                VALUES (hex(randomblob(16)), 'Opt', 'opt', 'nonfoil', 'NM', 0, 1, 0, 1)";
+    conn.execute(mark, []).unwrap();
+    conn.execute(mark, []).unwrap_err();
     // Linha apagada não conta.
     conn.execute_batch("UPDATE collection SET deleted_at = 1")
         .unwrap();
@@ -216,7 +249,7 @@ fn pending_line_identity(file: &File) {
     );
     assert_eq!(
         store.add_card(&deck, &pending("  ")),
-        Err(StoreError::Invalid("carta sem nome"))
+        Err(StoreError::Invalid("carta sem nome".into()))
     );
 }
 
@@ -916,6 +949,109 @@ fn one_card_many_names(_: &File) {
     check_imports(&cases);
 }
 
+/// A mesma carta, com a edição só sugerida.
+fn suggested(printing: Printing) -> NewDeckCard {
+    NewDeckCard {
+        name: printing.name.clone(),
+        printing: Some(NewPrinting::Suggested(printing)),
+        ..pending("")
+    }
+}
+
+/// Nome do caso, o deck, a lista e como o deck fica.
+type Suggestion = (
+    &'static str,
+    Vec<NewDeckCard>,
+    Vec<NewDeckCard>,
+    &'static [&'static str],
+);
+
+/// A edição só sugerida não troca nada do que o deck tem.
+fn a_suggested_edition(_: &File) {
+    let opt = |edition| card(printing("Opt", edition));
+    let new = |quantity| times(quantity, suggested(printing("Opt", "novo")));
+    let foil = |card| NewDeckCard {
+        finish: CardFinish::Foil,
+        ..card
+    };
+    let cases: [Suggestion; 10] = [
+        (
+            "deck sem a carta",
+            vec![],
+            vec![new(4)],
+            &["4 main Opt Opt-novo"],
+        ),
+        (
+            "o deck tem todas",
+            vec![times(4, opt("a"))],
+            vec![new(4)],
+            &["4 main Opt Opt-a"],
+        ),
+        (
+            "faltam duas",
+            vec![times(2, opt("a"))],
+            vec![new(4)],
+            &["2 main Opt Opt-a", "2 main Opt Opt-novo"],
+        ),
+        (
+            "sobram duas",
+            vec![times(2, opt("a")), times(2, foil(opt("b")))],
+            vec![new(2)],
+            &["2 main Opt Opt-a"],
+        ),
+        (
+            "o acabamento do deck fica",
+            vec![times(4, foil(opt("a")))],
+            vec![new(4)],
+            &["4 main Opt Opt-a foil"],
+        ),
+        (
+            "a pendente ganha a edição",
+            vec![times(4, pending("Opt"))],
+            vec![new(4)],
+            &["4 main Opt Opt-novo"],
+        ),
+        (
+            // As que já estavam pendentes ficam: a sugestão é só para as que faltam.
+            "duas pendentes, e faltam duas",
+            vec![times(2, pending("Opt"))],
+            vec![new(4)],
+            &["2 main Opt Opt-novo", "2 main Opt pendente"],
+        ),
+        (
+            "a proxy continua proxy",
+            vec![as_proxy(opt("a"))],
+            vec![new(3)],
+            &["1 main Opt Opt-a proxy", "2 main Opt Opt-novo"],
+        ),
+        (
+            "outra linha da lista pede edição",
+            vec![times(3, opt("a"))],
+            vec![times(2, opt("b")), new(2)],
+            &["2 main Opt Opt-a", "2 main Opt Opt-b"],
+        ),
+        (
+            "a lista marca foil",
+            vec![times(2, opt("a"))],
+            vec![foil(new(2))],
+            &["2 main Opt Opt-novo foil"],
+        ),
+    ];
+    for (case, before, list, expected) in cases {
+        let mut store = blank();
+        let deck = new_deck(&mut store, "casual");
+        for new in &before {
+            store.add_card(&deck, new).unwrap();
+        }
+        store.replace_cards(&deck, &list).unwrap();
+        let mut found = lines(&store, &deck);
+        found.sort();
+        assert_eq!(found, expected, "{case}");
+        let again = store.replace_cards(&deck, &list).unwrap();
+        assert_eq!(again, CardsWritten::default(), "{case}");
+    }
+}
+
 /// De onde a carta que a lista não identificou tira a edição.
 fn choosing_an_edition(_: &File) {
     let real = |quantity, edition| times(quantity, card(printing("Negate", edition)));
@@ -1211,6 +1347,165 @@ fn names_learned_elsewhere(_: &File) {
     }
 }
 
+/// A pendente de duas faces é dona delas: se saísse do deck, a face passaria a ser
+/// só da outra carta, e a mesma lista a reduziria na segunda vez.
+fn loose_names_with_two_faces(_: &File) {
+    let fire = |quantity, printed: Option<&str>| {
+        let printing = Printing {
+            printed_name: printed.map(str::to_owned),
+            ..printing("Fire", "a")
+        };
+        times(quantity, card(printing))
+    };
+    let (gelo, both) = (|| pending("Gelo"), || pending("Fogo // Gelo"));
+    let foil = |card| NewDeckCard {
+        finish: CardFinish::Foil,
+        ..card
+    };
+    let cases = [
+        ("a de uma face é mais antiga", vec![gelo(), both()], gelo()),
+        ("a de duas é mais antiga", vec![both(), gelo()], gelo()),
+        (
+            "só a de duas é proxy",
+            vec![gelo(), as_proxy(both())],
+            gelo(),
+        ),
+        (
+            "só a de uma é proxy",
+            vec![as_proxy(gelo()), both()],
+            gelo(),
+        ),
+        (
+            "acabamento da que sai",
+            vec![foil(gelo()), both()],
+            foil(gelo()),
+        ),
+        ("acabamento de nenhuma", vec![gelo(), both()], foil(gelo())),
+        (
+            "cópias das duas",
+            vec![times(2, gelo()), both()],
+            times(3, gelo()),
+        ),
+        (
+            "as duas são proxy, de acabamentos diferentes",
+            vec![as_proxy(foil(gelo())), as_proxy(both())],
+            gelo(),
+        ),
+    ];
+    for is_learned in [false, true] {
+        for (case, before, asked) in &cases {
+            let mut store = blank();
+            let [deck, other] = [(); 2].map(|()| new_deck(&mut store, "casual"));
+            // O nome impresso está no deck, ou só foi visto em outro.
+            let printed = Some("Fogo");
+            store
+                .add_card(&deck, &fire(4, printed.filter(|_| !is_learned)))
+                .unwrap();
+            if is_learned {
+                let mut seen = fire(1, printed);
+                let mut printing = seen.printing.unwrap().into_printing();
+                "pt".clone_into(&mut printing.id);
+                seen.printing = Some(NewPrinting::Asked(printing));
+                store.add_card(&other, &seen).unwrap();
+            }
+            for new in before {
+                store.add_card(&deck, new).unwrap();
+            }
+            let list = [asked.clone(), pending("Fogo")];
+            store.replace_cards(&deck, &list).unwrap();
+            let after = cards(&store, &deck);
+            let total = |name: &str| -> u32 {
+                let same = after.iter().filter(|card| card.name == name);
+                same.map(|card| card.quantity).sum()
+            };
+            assert_eq!((total("Fire"), total("Fogo")), (4, 1), "{case}: {after:?}");
+            let copies = total("Gelo") + total("Fogo // Gelo");
+            assert_eq!(copies, asked.quantity, "{case}: {after:?}");
+            assert!(total("Fogo // Gelo") > 0, "{case}: {after:?}");
+            // Proxy não muda de nome nem de acabamento.
+            let is_old = |card: &&DeckCard| {
+                let mut before = before.iter();
+                before.any(|old| (&old.name, old.finish) == (&card.name, card.finish))
+            };
+            let mut proxies = after.iter().filter(|card| card.proxy);
+            assert!(proxies.all(|card| is_old(&card)), "{case}: {after:?}");
+            let again = store.replace_cards(&deck, &list).unwrap();
+            assert_eq!(again, CardsWritten::default(), "{case}");
+        }
+    }
+}
+
+/// O nome que uma linha exibe numa zona serve à lista em outra, também depois que
+/// ela sai.
+fn names_shown_in_another_zone(_: &File) {
+    let fire = |quantity, edition: &str, shown: &str| NewDeckCard {
+        name: shown.to_owned(),
+        ..times(quantity, card(printing("Fire", edition)))
+    };
+    let side = |new| in_zone(CardZone::Side, new);
+    let loose = |quantity, name| times(quantity, pending(name));
+    let cases = [
+        (
+            "a face é de uma pendente",
+            vec![fire(4, "b", "Fire"), side(fire(3, "x", "Fogo"))],
+            vec![
+                loose(1, "Fogo"),
+                side(fire(3, "a", "Fire")),
+                loose(3, "Fogo // Zelo"),
+            ],
+            vec!["main 1 Fire-b", "main 3 Fogo // Zelo", "side 3 Fire-a"],
+        ),
+        (
+            "as pendentes que usavam os nomes saem com a lista",
+            vec![
+                side(fire(3, "x", "Feuer")),
+                side(fire(1, "y", "Fuego")),
+                side(loose(1, "Feuer")),
+                side(loose(1, "Fuego")),
+            ],
+            vec![side(fire(4, "a", "Fire"))],
+            vec!["side 4 Fire-a"],
+        ),
+        (
+            "dois nomes, com cópias para os dois",
+            vec![
+                fire(2, "a", "Fire"),
+                side(fire(3, "x", "Fuego")),
+                side(fire(1, "y", "Feuer")),
+            ],
+            vec![side(loose(2, "Feuer")), loose(1, "Fuego")],
+            vec!["main 1 Fire-a", "side 2 Fire-x"],
+        ),
+    ];
+    for (case, before, list, after) in cases {
+        let mut store = blank();
+        // A impressão guardada faz o nome ter dono sem ninguém o exibir.
+        let other = new_deck(&mut store, "casual");
+        let printed = Printing {
+            printed_name: Some("Fogo".to_owned()),
+            ..printing("Fire", "pt")
+        };
+        store.add_card(&other, &card(printed)).unwrap();
+        let deck = new_deck(&mut store, "casual");
+        for new in &before {
+            store.add_card(&deck, new).unwrap();
+        }
+        store.replace_cards(&deck, &list).unwrap();
+        let found = cards(&store, &deck);
+        let mut found: Vec<_> = found
+            .iter()
+            .map(|c| {
+                let line = c.printing_id.as_ref().unwrap_or(&c.name);
+                format!("{} {} {line}", c.zone.code(), c.quantity)
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found, after, "{case}");
+        let again = store.replace_cards(&deck, &list).unwrap();
+        assert_eq!(again, CardsWritten::default(), "{case}");
+    }
+}
+
 /// A mesma impressão, com dados novos, para linhas de dois decks de uma vez.
 fn one_printing_two_decks(file: &File) {
     let mut store = file.store();
@@ -1238,8 +1533,8 @@ fn one_printing_two_decks(file: &File) {
     assert_eq!(found, expected);
 }
 
-/// O nome que só a linha do deck exibe, sem estar na impressão, também não se
-/// perde: a linha que sai fica com uma cópia.
+/// O nome que só a linha do deck exibe, sem estar na impressão, continua valendo
+/// depois que ela sai, e não segura cópia nem proxy.
 fn names_only_shown(file: &File) {
     let mut store = file.store();
     let shown = |quantity, name: &str, edition| NewDeckCard {
@@ -1257,30 +1552,35 @@ fn names_only_shown(file: &File) {
     };
     let (one, two) = (pending("Negar"), pending("Anular"));
     let real = shown(1, "Negate", "a");
-    let cases: [Import<'_>; 3] = [
+    let cases: [Import<'_>; 4] = [
         (
             "o nome não é de outra carta",
             &before("Opt"),
             &[real.clone(), one.clone(), two.clone()],
-            &["2 a", "1 c proxy", "4 b"],
+            &["3 a", "4 b"],
         ),
         (
             "o nome é face de outra",
             &before("Negar // Gelo"),
             &[real.clone(), two.clone(), one.clone()],
-            &["2 a", "1 d proxy", "4 b"],
+            &["3 a", "4 b"],
         ),
         (
             "o nome é o de outra",
             &before("Negar"),
             &[real, one.clone(), two.clone()],
-            &["1 a", "1 d proxy", "4 b", "1 pendente"],
+            &["2 a", "4 b", "1 pendente"],
+        ),
+        (
+            "a real não cede lugar à proxy",
+            &[as_proxy(shown(1, "Negar", "a")), shown(3, "Fuego", "b")],
+            &[one.clone(), pending("Fuego")],
+            &["2 b"],
         ),
     ];
     check_imports(&cases);
 
-    // Uma cópia só não guarda os dois nomes: fica o que também é de outra carta,
-    // e ela não perde cópias.
+    // O nome que também é de outra carta fica à parte, e ela não perde cópias.
     let deck = new_deck(&mut store, "casual");
     for card in before("Negar") {
         store.add_card(&deck, &card).unwrap();
@@ -1344,6 +1644,234 @@ fn a_list_without_editions(_: &File) {
         ),
     ];
     check_imports(&cases);
+}
+
+/// Um nome aprendido por engano não prende a carta: quando o usuário diz que a
+/// linha é de outra, ele passa a valer só para a nova.
+fn a_corrected_name(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    let wrong = NewDeckCard {
+        name: "Negar".to_owned(),
+        ..card(printing("Cancel", "a"))
+    };
+    store.add_card(&deck, &wrong).unwrap();
+    let list = [times(2, pending("Negar"))];
+    store.replace_cards(&deck, &list).unwrap();
+    let change = PrintingChange {
+        card: id_of(&store, &deck, 0),
+        printing: printing("Negate", "a"),
+        name: Some("Negar".to_owned()),
+        finish: None,
+    };
+    store.set_card_printings(&[change]).unwrap();
+    store
+        .replace_cards(&deck, &[times(3, pending("Negar"))])
+        .unwrap();
+    let after = cards(&store, &deck);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(after[0].printing_id.as_deref(), Some("Negate-a"));
+    assert_eq!(after[0].quantity, 3);
+}
+
+/// O usuário corrige só o nome exibido: o antigo deixa de valer para a carta, a não ser
+/// que outra linha dela ainda o exiba.
+fn a_name_corrected_on_the_same_card(_: &File) {
+    let shown = |name: &str, printing| NewDeckCard {
+        name: name.to_owned(),
+        ..times(4, card(printing))
+    };
+    for is_shown_elsewhere in [false, true] {
+        let mut store = blank();
+        let deck = new_deck(&mut store, "casual");
+        let ice = shown("Fogo // Gelo", printing("Fire // Ice", "a"));
+        store.add_card(&deck, &ice).unwrap();
+        store
+            .add_card(&deck, &shown("Gelo", printing("Zed", "a")))
+            .unwrap();
+        if is_shown_elsewhere {
+            let other = shown("Gelo", printing("Zed", "b"));
+            store
+                .add_card(&deck, &in_zone(CardZone::Side, other))
+                .unwrap();
+        }
+        store
+            .replace_cards(&deck, &[times(4, pending("Gelo"))])
+            .unwrap();
+        let zed = cards(&store, &deck)
+            .into_iter()
+            .find(|card| card.printing_id.as_deref() == Some("Zed-a"))
+            .unwrap();
+        let change = PrintingChange {
+            card: zed.id.clone(),
+            printing: printing("Zed", "a"),
+            name: Some("Zed".to_owned()),
+            finish: None,
+        };
+        store.set_card_printings(&[change]).unwrap();
+        store.replace_cards(&deck, &[pending("Gelo")]).unwrap();
+        let after = cards(&store, &deck);
+        let zed = after.iter().find(|card| card.id == zed.id).unwrap();
+        let expected = if is_shown_elsewhere { 1 } else { 4 };
+        assert_eq!(zed.quantity, expected, "{after:?}");
+    }
+}
+
+/// O nome aprendido acompanha a carta que ganhou outro `oracle_id`.
+fn a_learned_name_and_a_new_oracle_id(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    let opt = |name: &str, oracle: &str| NewDeckCard {
+        name: name.to_owned(),
+        ..card(Printing {
+            oracle_id: oracle.to_owned(),
+            ..printing("Opt", "a")
+        })
+    };
+    store.add_card(&deck, &opt("Optar", "velho")).unwrap();
+    store.replace_cards(&deck, &[pending("Optar")]).unwrap();
+    // A linha que exibia o nome sai, e a carta fica.
+    let newer = |oracle: &str| {
+        card(Printing {
+            oracle_id: oracle.to_owned(),
+            ..printing("Opt", "b")
+        })
+    };
+    store.replace_cards(&deck, &[newer("velho")]).unwrap();
+    let other = new_deck(&mut store, "casual");
+    for card in [opt("Opt", "novo"), newer("novo")] {
+        store.add_card(&other, &card).unwrap();
+    }
+    let list = [times(2, pending("Optar"))];
+    store.replace_cards(&deck, &list).unwrap();
+    assert_eq!(lines(&store, &deck), ["2 main Opt Opt-b"]);
+}
+
+/// Outra impressão da carta ficou guardada com o `oracle_id` velho: o nome aprendido
+/// segue a linha do deck, e não fica com dois donos.
+fn a_learned_name_with_two_oracle_ids(_: &File) {
+    let opt = |name: &str, edition: &str, oracle: &str| NewDeckCard {
+        name: name.to_owned(),
+        ..card(Printing {
+            oracle_id: oracle.to_owned(),
+            ..printing("Opt", edition)
+        })
+    };
+    // A outra impressão fica num deck que a usa, e depois em nenhum.
+    for is_used in [true, false] {
+        let mut store = blank();
+        let deck = new_deck(&mut store, "casual");
+        store.add_card(&deck, &opt("Optar", "a", "velho")).unwrap();
+        store.replace_cards(&deck, &[pending("Optar")]).unwrap();
+        let other = new_deck(&mut store, "casual");
+        store.add_card(&other, &opt("Opt", "b", "velho")).unwrap();
+        if !is_used {
+            store.clear_deck(&other).unwrap();
+        }
+        let third = new_deck(&mut store, "casual");
+        store.add_card(&third, &opt("Opt", "a", "novo")).unwrap();
+        store
+            .replace_cards(&deck, &[times(3, pending("Optar"))])
+            .unwrap();
+        assert_eq!(lines(&store, &deck), ["3 main Optar Opt-a"]);
+    }
+}
+
+/// A pendente de duas faces, achada por um nome aprendido, sai do deck: a face
+/// continua achando a mesma carta.
+fn a_learned_name_with_two_faces(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    let ice = |name: &str| NewDeckCard {
+        name: name.to_owned(),
+        ..card(printing("Fire // Ice", "a"))
+    };
+    store.add_card(&deck, &ice("Fogo // Gelo")).unwrap();
+    let whole = pending("Fogo // Gelo");
+    store
+        .replace_cards(&deck, std::slice::from_ref(&whole))
+        .unwrap();
+    let newer = card(printing("Fire // Ice", "b"));
+    store.replace_cards(&deck, &[newer]).unwrap();
+    store.add_card(&deck, &as_proxy(whole)).unwrap();
+    for _ in 0..2 {
+        store.replace_cards(&deck, &[pending("Gelo")]).unwrap();
+        assert_eq!(lines(&store, &deck), ["1 main Fire // Ice Fire // Ice-b"]);
+    }
+}
+
+/// O que um deck aprendeu não muda a importação de outro.
+fn a_learned_name_stays_in_its_deck(_: &File) {
+    let shown = |quantity, name: &str, printing| NewDeckCard {
+        name: name.to_owned(),
+        ..times(quantity, card(printing))
+    };
+    let mut found = Vec::new();
+    for is_taught in [false, true] {
+        let mut store = blank();
+        let [deck, other] = [(); 2].map(|()| new_deck(&mut store, "casual"));
+        let ice = Printing {
+            printed_name: Some("Fogo // Gelo".to_owned()),
+            ..printing("Fire // Ice", "pt")
+        };
+        for card in [
+            shown(4, "Fire // Ice", ice),
+            shown(4, "Zed", printing("Zed", "a")),
+        ] {
+            store.add_card(&deck, &card).unwrap();
+        }
+        if is_taught {
+            let zed = shown(1, "Gelo", printing("Zed", "a"));
+            store.add_card(&other, &zed).unwrap();
+            store.replace_cards(&other, &[pending("Gelo")]).unwrap();
+            store.delete_deck(&other).unwrap();
+        }
+        store.replace_cards(&deck, &[pending("Gelo")]).unwrap();
+        found.push(lines(&store, &deck));
+    }
+    assert_eq!(
+        found[0],
+        ["1 main Fire // Ice Fire // Ice-pt", "4 main Zed Zed-a"]
+    );
+    assert_eq!(found[0], found[1]);
+}
+
+/// O usuário corrige a carta da linha, já com outro nome exibido, ou tira a carta do
+/// deck: o que o deck aprendeu dela não volta.
+fn a_wrong_learned_name(_: &File) {
+    let shown = |quantity, name: &str, printing| NewDeckCard {
+        name: name.to_owned(),
+        ..times(quantity, card(printing))
+    };
+    for is_removed in [false, true] {
+        let mut store = blank();
+        let deck = new_deck(&mut store, "casual");
+        store
+            .add_card(&deck, &shown(3, "Cancel", printing("Cancel", "a")))
+            .unwrap();
+        store
+            .add_card(&deck, &shown(1, "Negar", printing("Cancel", "b")))
+            .unwrap();
+        store.replace_cards(&deck, &[pending("Negar")]).unwrap();
+        assert_eq!(lines(&store, &deck), ["1 main Cancel Cancel-a"]);
+        let line = id_of(&store, &deck, 0);
+        if is_removed {
+            store.remove_cards(&[line]).unwrap();
+            let right = shown(1, "Negar", printing("Negate", "a"));
+            store.add_card(&deck, &right).unwrap();
+        } else {
+            let change = PrintingChange {
+                card: line,
+                printing: printing("Negate", "a"),
+                name: Some("Negar".to_owned()),
+                finish: None,
+            };
+            store.set_card_printings(&[change]).unwrap();
+        }
+        let list = [times(2, pending("Negar"))];
+        store.replace_cards(&deck, &list).unwrap();
+        assert_eq!(lines(&store, &deck), ["2 main Negar Negate-a"]);
+    }
 }
 
 /// O aviso conta as mesmas linhas, qualquer que seja a gravada.
@@ -1410,7 +1938,7 @@ fn a_new_oracle_id(file: &File) {
         card: id_of(&store, &deck, 1),
         printing: Printing {
             oracle_text: "Compre um card.".to_owned(),
-            ..opt("novo").printing.unwrap()
+            ..opt("novo").printing.unwrap().into_printing()
         },
         name: None,
         finish: None,
@@ -1669,11 +2197,14 @@ fn reopening(file: &File) {
     assert_eq!(store.read_deck(&deck).unwrap(), before);
     // Banco de versão mais nova não abre, e não é tocado.
     let conn = store.into_connection();
+    let supported = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
     conn.execute_batch("PRAGMA user_version = 99").unwrap();
     conn.close().unwrap();
     let newer = StoreError::NewerSchema {
         found: 99,
-        supported: 1,
+        supported,
     };
     assert_eq!(Store::new(file.connect()).unwrap_err(), newer);
 }
@@ -1682,52 +2213,246 @@ fn random_writes(_: &File) {
     random::run();
 }
 
-/// Todo o conteúdo do banco, em texto.
-fn dump(conn: &Connection) -> String {
-    let mut text = String::new();
-    for table in ["decks", "deck_cards", "printings", "printing_names"] {
-        let sql = format!("SELECT * FROM {table} ORDER BY 1, 2, 3");
-        let mut select = conn.prepare(&sql).unwrap();
-        let columns = select.column_count();
-        let mut rows = select.query([]).unwrap();
-        while let Some(row) = rows.next().unwrap() {
-            for column in 0..columns {
-                write!(text, "{:?} ", row.get_ref(column).unwrap()).unwrap();
-            }
-            text.push('\n');
-        }
-    }
-    text
+fn adding_a_list_is_adding_each_card(_: &File) {
+    random::add_lists();
 }
 
-/// Faz falhar a gravação de número `at` das próximas.
-fn arm(conn: &Connection, at: u32) {
-    let mut sql = "DROP TABLE IF EXISTS temp.fault;
-                   CREATE TEMP TABLE fault (left_count INTEGER);"
-        .to_owned();
-    for table in ["decks", "deck_cards", "printings", "printing_names"] {
-        for action in ["INSERT", "UPDATE"] {
-            write!(
-                sql,
-                "DROP TRIGGER IF EXISTS temp.fault_{table}_{action};
-                 CREATE TEMP TRIGGER fault_{table}_{action} BEFORE {action} ON main.{table}
-                 BEGIN
-                   UPDATE fault SET left_count = left_count - 1;
-                   SELECT RAISE(ABORT, 'falha provocada') FROM fault WHERE left_count = 0;
-                 END;"
-            )
-            .unwrap();
+fn adding_a_list(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "modern");
+    let opt = |edition| card(printing("Opt", edition));
+    store.add_card(&deck, &times(2, opt("a"))).unwrap();
+    let kept = store.read_deck(&deck).unwrap();
+
+    // A repetida, a que já está no deck e a sugerida, que soma à de mais cópias.
+    let list = [
+        times(2, opt("a")),
+        opt("b"),
+        opt("a"),
+        times(3, suggested(printing("Opt", "c"))),
+        pending("Negate"),
+        in_zone(CardZone::Side, opt("a")),
+    ];
+    let written = store.add_cards(&deck, &list).unwrap();
+    let lines = |cards: &[DeckCard]| -> Vec<(CardZone, Option<String>, u32)> {
+        let line = |card: &DeckCard| (card.zone, card.printing_id.clone(), card.quantity);
+        cards.iter().map(line).collect()
+    };
+    let main = |edition: &str, quantity| {
+        let id = Some(format!("Opt-{edition}"));
+        (CardZone::Main, id, quantity)
+    };
+    let expected = [
+        main("a", 8),
+        main("b", 1),
+        (CardZone::Main, None, 1),
+        (CardZone::Side, Some("Opt-a".to_owned()), 1),
+    ];
+    assert_eq!(lines(&written.changed), expected);
+    assert_eq!(written.changed[0].id, kept.cards[0].id);
+    assert_eq!(written.removed, []);
+    // Um aviso por carta, com todas as edições dela.
+    let over = written.over_limit.iter().map(|o| (&*o.name, o.copies));
+    assert_eq!(over.collect::<Vec<_>>(), [("Opt", 10)]);
+    let deck_now = store.read_deck(&deck).unwrap();
+    assert_eq!(written.decks, std::slice::from_ref(&deck_now.summary));
+    assert_eq!(lines(&deck_now.cards), expected);
+
+    // Nada entra se uma não serve, e o erro diz qual.
+    let nameless = NewDeckCard {
+        name: " ".to_owned(),
+        ..opt("a")
+    };
+    let nothing = times(0, opt("d"));
+    let too_many = times(u32::MAX, opt("a"));
+    for (bad, reason) in [
+        (nameless, "carta 2 da lista: carta sem nome"),
+        (nothing, "carta 2 da lista (Opt): carta com quantidade zero"),
+        (
+            too_many,
+            "carta 2 da lista (Opt): a soma das cópias de Opt passa de 4.294.967.295",
+        ),
+    ] {
+        let error = store.add_cards(&deck, &[opt("novo"), bad]).unwrap_err();
+        assert_eq!(error, StoreError::Invalid(reason.into()));
+    }
+    // Também quando só não cabe com outra da própria lista.
+    let most = times(u32::MAX, opt("e"));
+    let error = store.add_cards(&deck, &[most.clone(), opt("e")]);
+    assert!(error.unwrap_err().to_string().contains("carta 2 da lista"));
+    let gone = DeckId("não há".to_owned());
+    let error = store.add_cards(&gone, &[opt("a")]).unwrap_err();
+    assert_eq!(error, StoreError::NotFound);
+    let empty = store.add_cards(&deck, &[]).unwrap();
+    assert_eq!(empty, CardsWritten::default());
+    assert_eq!(store.read_deck(&deck).unwrap(), deck_now);
+    // O máximo cabe.
+    let written = store.add_cards(&deck, &[most]).unwrap();
+    assert_eq!(written.changed[0].quantity, u32::MAX);
+}
+
+/// A sugerida soma à linha que a carta já tem.
+fn adding_a_suggested_edition(_: &File) {
+    let opt = |quantity, edition| times(quantity, card(printing("Opt", edition)));
+    let loose = |quantity| times(quantity, pending("Opt"));
+    let new = || times(3, suggested(printing("Opt", "novo")));
+    let foil = |card| NewDeckCard {
+        finish: CardFinish::Foil,
+        ..card
+    };
+    let side = |card| in_zone(CardZone::Side, card);
+    let cases: [Suggestion; 13] = [
+        ("deck vazio", vec![], vec![new()], &["3 main Opt Opt-novo"]),
+        (
+            "a de outra edição",
+            vec![opt(1, "a")],
+            vec![new()],
+            &["4 main Opt Opt-a"],
+        ),
+        (
+            "a de mais cópias",
+            vec![opt(1, "a"), opt(2, "b")],
+            vec![new()],
+            &["1 main Opt Opt-a", "5 main Opt Opt-b"],
+        ),
+        (
+            "a de mais cópias, mesmo tendo a edição sugerida",
+            vec![opt(1, "novo"), opt(2, "b")],
+            vec![new()],
+            &["1 main Opt Opt-novo", "5 main Opt Opt-b"],
+        ),
+        (
+            "no empate, a primeira",
+            vec![opt(2, "b"), opt(2, "a")],
+            vec![new()],
+            &["2 main Opt Opt-a", "5 main Opt Opt-b"],
+        ),
+        (
+            "outra zona, outro acabamento e proxy não servem",
+            vec![side(opt(4, "a")), foil(opt(4, "a")), as_proxy(opt(4, "a"))],
+            vec![new()],
+            &[
+                "3 main Opt Opt-novo",
+                "4 main Opt Opt-a foil",
+                "4 main Opt Opt-a proxy",
+                "4 side Opt Opt-a",
+            ],
+        ),
+        (
+            "a proxy soma à proxy",
+            vec![opt(4, "b"), as_proxy(opt(1, "a"))],
+            vec![as_proxy(new())],
+            &["4 main Opt Opt-a proxy", "4 main Opt Opt-b"],
+        ),
+        (
+            "a pendente ganha a edição",
+            vec![loose(2)],
+            vec![new()],
+            &["5 main Opt Opt-novo"],
+        ),
+        (
+            "a pendente de mais cópias soma, e fica como está ao lado da que tem edição",
+            vec![opt(1, "a"), loose(2)],
+            vec![new()],
+            &["1 main Opt Opt-a", "5 main Opt pendente"],
+        ),
+        (
+            "a que tem edição ganha da pendente de menos cópias",
+            vec![opt(2, "a"), loose(1)],
+            vec![new()],
+            &["1 main Opt pendente", "5 main Opt Opt-a"],
+        ),
+        (
+            "a edição em outro acabamento também deixa a pendente como está",
+            vec![foil(opt(1, "a")), loose(2)],
+            vec![new()],
+            &["1 main Opt Opt-a foil", "5 main Opt pendente"],
+        ),
+        (
+            "outra carta não serve",
+            vec![times(4, card(printing("Negate", "a")))],
+            vec![new()],
+            &["3 main Opt Opt-novo", "4 main Negate Negate-a"],
+        ),
+        (
+            "a pedida fica na edição dela",
+            vec![opt(4, "a"), loose(4)],
+            vec![opt(1, "novo")],
+            &[
+                "1 main Opt Opt-novo",
+                "4 main Opt Opt-a",
+                "4 main Opt pendente",
+            ],
+        ),
+    ];
+    check_additions(cases);
+}
+
+/// Soma cada caso num banco novo, com uma chamada e com a outra. A ordem das linhas não importa.
+fn check_additions(cases: [Suggestion; 13]) {
+    for (case, before, list, expected) in cases {
+        for at_once in [false, true] {
+            let mut store = blank();
+            let deck = new_deck(&mut store, "casual");
+            store.add_cards(&deck, &before).unwrap();
+            let count = store.read_deck(&deck).unwrap().cards.len();
+            assert_eq!(count, before.len(), "{case}");
+            if at_once {
+                store.add_cards(&deck, &list).unwrap();
+            } else {
+                store.add_card(&deck, &list[0]).unwrap();
+            }
+            let mut found = lines(&store, &deck);
+            found.sort();
+            assert_eq!(found, expected, "{case}");
         }
     }
-    write!(sql, "INSERT INTO fault VALUES ({at});").unwrap();
-    conn.execute_batch(&sql).unwrap();
+}
+
+/// A linha do backup tem a impressão e não diz a carta. A sugerida a acha pelo nome, haja ou não
+/// uma pendente na zona.
+fn adding_beside_a_line_from_a_backup(_: &File) {
+    for beside in [None, Some("Negate"), Some("Opt")] {
+        let mut store = blank();
+        let deck = new_deck(&mut store, "casual");
+        let opt = times(4, card(printing("Opt", "a")));
+        store.add_card(&deck, &opt).unwrap();
+        if let Some(name) = beside {
+            store.add_card(&deck, &pending(name)).unwrap();
+        }
+        store = raw(store, |conn| {
+            conn.execute_batch("UPDATE deck_cards SET oracle_id = NULL; DELETE FROM printings;")
+                .unwrap();
+        })
+        .0;
+        let new = suggested(printing("Opt", "novo"));
+        store.add_card(&deck, &new).unwrap();
+        let found = lines(&store, &deck);
+        assert_eq!(found[0], "5 main Opt Opt-a", "{beside:?}");
+        assert_eq!(found.len(), 1 + usize::from(beside.is_some()));
+    }
+}
+
+/// Uma carta só também não perde cópias calada.
+fn adding_too_many(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    let opt = card(printing("Opt", "a"));
+    store
+        .add_card(&deck, &times(u32::MAX, opt.clone()))
+        .unwrap();
+    let before = store.read_deck(&deck).unwrap();
+    let error = store.add_card(&deck, &opt).unwrap_err();
+    let reason = "a soma das cópias de Opt passa de 4.294.967.295";
+    assert_eq!(error, StoreError::Invalid(reason.into()));
+    assert_eq!(store.read_deck(&deck).unwrap(), before);
 }
 
 type Step = fn(&mut Store, &DeckId) -> Result<(), StoreError>;
 
 /// Gravações de várias linhas, uma depois da outra no mesmo deck, com o mínimo
 /// de passos de cada uma.
-const WRITES: [(&str, u32, Step); 9] = [
+const WRITES: [(&str, u32, Step); 10] = [
     ("importar", 60, |store, deck| {
         let list: Vec<_> = (0..30).map(|n| numbered(n, "a")).collect();
         store.replace_cards(deck, &list).map(drop)
@@ -1743,6 +2468,10 @@ const WRITES: [(&str, u32, Step); 9] = [
     }),
     ("adicionar", 2, |store, deck| {
         store.add_card(deck, &card(printing("Nova", "a"))).map(drop)
+    }),
+    ("somar uma lista", 60, |store, deck| {
+        let list: Vec<_> = (20..50).map(|n| numbered(n, "a")).collect();
+        store.add_cards(deck, &list).map(drop)
     }),
     ("mover, juntando", 8, |store, deck| {
         store
@@ -1855,6 +2584,9 @@ impl DeckStore for Local {
     fn add_card(&self, deck: DeckId, card: NewDeckCard) -> Reply<CardsWritten> {
         self.run(move |s| s.add_card(&deck, &card))
     }
+    fn add_cards(&self, deck: DeckId, cards: Vec<NewDeckCard>) -> Reply<CardsWritten> {
+        self.run(move |s| s.add_cards(&deck, &cards))
+    }
     fn set_quantity(&self, card: DeckCardId, quantity: u32) -> Reply<CardsWritten> {
         self.run(move |s| s.set_card_quantity(&card, quantity))
     }
@@ -1917,6 +2649,10 @@ fn timings(file: &File) {
     }
     say(&format!("criar 100 decks: {:.0} ms", now_ms() - start));
 
+    // O pior caso: cada sugerida procura entre pendentes que não são dela.
+    let apart = new_deck(&mut store, "commander");
+    let missing: Vec<_> = (0..100).map(|n| pending(&format!("Falta {n}"))).collect();
+    store.add_cards(&apart, &missing).unwrap();
     let mut measure = |name: &str, work: &mut dyn FnMut(&mut Store, usize)| {
         let mut all: Vec<f64> = (0..20)
             .map(|turn| {
@@ -1932,7 +2668,7 @@ fn timings(file: &File) {
         ));
     };
     measure("listar decks", &mut |store, _| {
-        assert_eq!(store.list_decks().unwrap().len(), 100);
+        assert_eq!(store.list_decks().unwrap().len(), 101);
     });
     measure("abrir um deck", &mut |store, _| {
         assert_eq!(cards(store, &deck).len(), 100);
@@ -1951,6 +2687,21 @@ fn timings(file: &File) {
             store.replace_cards(&deck, &list).unwrap();
         },
     );
+    for size in [100, 500] {
+        let list: Vec<_> = (0..size).map(|n| numbered(n, "a")).collect();
+        measure(&format!("somar {size} linhas"), &mut |store, _| {
+            store.add_cards(&deck, &list).unwrap();
+        });
+    }
+    for size in [100, 500, 2_000] {
+        let list: Vec<_> = (0..size)
+            .map(|n| suggested(printing(&format!("Carta {n}"), "a")))
+            .collect();
+        let name = format!("somar {size} sugeridas com 100 pendentes");
+        measure(&name, &mut |store, _| {
+            store.add_cards(&apart, &list).unwrap();
+        });
+    }
     measure("adicionar uma carta", &mut |store, _| {
         store
             .add_card(&deck, &card(printing("Opt", "dmr")))

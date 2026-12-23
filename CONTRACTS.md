@@ -9,15 +9,20 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | Módulo | O que oferece |
 |---|---|
 | `text` | `normalize_name`: a chave de busca de um nome, a mesma do índice de cartas |
+| `unicode` | de onde vêm as tabelas do Unicode: do crate, sempre fora do WebAssembly e, nele, com a feature `unicode-tables` (o worker do banco), ou de quem chama `use_decomposer` antes de comparar nomes. A página usa as do navegador, e a `App` já faz a chamada. Sem uma nem outra, calcular uma chave entra em pânico. O CI compara as duas no Chrome numa amostra: 16 nomes e as letras de oito blocos do Unicode, menos U+209D a U+209F, que o navegador ainda sem elas põe em outro lugar da ordem (a chave de busca é a mesma) |
 | `collation` | `CollationKey` e `compare_names`: ordem alfabética, igual à do navegador para as letras de A a Z com qualquer acento e para Æ, Œ, Ø, Ł, Đ, Ð, ß, Þ, Ŋ e ı; as outras letras vêm depois do Z |
 | `card_meta` | `TypeGroup`, terreno básico, carta que se lê girando, `Color`, filtro de cores e o que o formato pede |
 | `format_rules` | `format_profile` e `copy_limit`: cópias que um deck aceita. O limite próprio de uma carta vem do `oracle_text` em inglês, nunca do texto impresso (`limit_from_text`) ou, sem ele, do nome (`limit_from_name`) |
 | `card_sort` | `SortMode` e `sort_cards`: ordem das listas do deck e da coleção |
 | `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número, acabamento (`*F*` e `*E*`) e a linha original, mais os avisos que a tela deve mostrar |
 | `csv` | `parse_collection_csv`: CSV de coleção para `ParsedCollection`: as linhas, mais as condições que não se reconheceu e entraram como NM |
-| `storage` | `StoreError` e `Reply`, comuns às interfaces de banco |
+| `backup` | `BackupStore`, a importação do backup do aplicativo antigo, com a pergunta e a resposta dela |
+| `import` | o que o backup e a conta têm em comum: `RawImport::read` leva das linhas da origem às que podem entrar; `ImportChoice`, `ImportConfirmation` e `ImportSummary` são a escolha, a confirmação e o resumo |
+| `storage` | `StoreError`, `Reply` e o estado do banco (`StoreStatus`, `StoreAccess`), comuns às interfaces de banco |
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
+| `collection` | `CollectionStore`, a interface da coleção e do cruzamento dela com os decks, com os tipos que ela recebe e devolve |
 | `decks` | `DeckStore`, a interface dos decks, com os tipos que ela recebe e devolve; `over_limit`, a conta do limite de cópias |
+| `search` | `CardSearch`, a busca de cartas; `KnownCards`, o que o aparelho já viu; `CardIndex`, o índice de nomes |
 
 Os códigos gravados no banco vêm de `code()` e voltam por `from_code()`, que devolve `None` para código desconhecido, em `CardZone`, `CardFinish`, `CardCondition` e `SortMode`.
 
@@ -34,6 +39,7 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 | `reorder` | decks, na ordem nova | |
 | `delete` | deck | |
 | `add_card` | deck, `NewDeckCard` | `CardsWritten` |
+| `add_cards` | deck, `Vec<NewDeckCard>` | `CardsWritten` |
 | `set_quantity` | carta, quantidade; zero remove | `CardsWritten` |
 | `remove_cards` | cartas | `CardsWritten` |
 | `clear` | deck | `CardsWritten` |
@@ -44,27 +50,232 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 
 - Cada gravação é uma transação. Com erro, o banco fica como estava; id que não existe mais desfaz a chamada inteira, com `StoreError::NotFound`.
 - `CardsWritten` traz as linhas que mudaram, já como ficaram, as que saíram, o resumo novo dos decks delas (vazio se nada mudou) e as cartas gravadas que passaram do limite de cópias. Nada é cortado: a tela decide.
-- Linhas só se juntam quando ficam idênticas (ADR 0007). As etiquetas postas à mão se somam; se um lado usa a automática e o outro está sem nenhuma, fica a automática. A quantidade somada para em 4 294 967 295.
+- Linhas só se juntam quando ficam idênticas (ADR 0007). As etiquetas postas à mão se somam; se um lado usa a automática e o outro está sem nenhuma, fica a automática. Quando duas linhas do deck se juntam, a quantidade para em 4 294 967 295.
 - A mesma carta, na lista e no limite de cópias, é a de mesma impressão ou mesmo `oracle_id`. A linha sem edição procura a carta pelo nome: primeiro o inteiro (exibido, inglês ou impresso), depois uma das faces. Se o nome serve a duas cartas, ela fica à parte, como pendente, só com as de mesmo nome. O limite de cópias olha só as linhas do deck; a importação, também as impressões guardadas. O nome nunca junta duas cartas conhecidas.
 - Impressão sem `id` ou sem `oracle_id` é recusada com `StoreError::Invalid`.
 - `changed` traz também as linhas do deck que só ganharam dados novos da impressão. As outras telas abertas releem.
-- `replace_cards` troca a quantidade das cartas que a lista cita, zona por zona. As outras ficam. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada. Sobram dois casos. O primeiro, a corrigir antes de a importação chegar à tela: uma pendente de duas faces que sai do deck deixa de contar como dona da face, e a segunda importação pode reduzir a outra carta com esse nome. O segundo: o nome que só linhas do deck exibem, sem estar em nenhuma impressão guardada, quando a carta fica com menos cópias do que nomes assim. A segunda importação pode criar uma pendente e, se dois desses nomes também forem de outras cartas, mexer numa delas.
-- Na importação, a linha sem edição é da única carta que tem o nome dela. Os donos de um nome são contados em todas as impressões guardadas no aparelho, mesmo as que nenhum deck usa mais, e nas linhas do deck e da lista: primeiro pelo nome inteiro (exibido, inglês ou impresso) e, sem dono, por uma das faces. Com dois donos, a linha fica à parte, mesmo que só um deles esteja no deck: uma pendente a mais não é perda, uma cópia a menos é.
-- O nome inteiro só ganha da face de outra carta se uma linha do deck ou da lista o exibe, ou se é o nome em inglês dela. Se o aparelho o conhece só pelas impressões guardadas, conta como empate. Assim, conhecer mais impressões pode levar uma linha a achar a carta que não achava, ou a ficar à parte, mas nunca de uma carta para outra.
+- `add_card` e `add_cards` seguem uma regra só, a de `decks::add_lines`. `add_line` é ela para uma carta: recebe as linhas do deck e a `NewDeckCard`, aplica a soma e devolve em que linha a carta ficou. Serve à prévia da tela; `NewLine` leva o id provisório, e a linha é nova se ficou com ele.
+  - A pedida (`NewPrinting::Asked`) e a que só tem nome ficam na linha idêntica, ou entram como linha nova. A edição que a pessoa viu e aceitou é pedida.
+  - A sugerida (`NewPrinting::Suggested`) soma à linha que a carta já tem na mesma zona, com o mesmo acabamento e a mesma marca de proxy, em qualquer edição: a de mais cópias e, no empate, a primeira do deck. Só sem nenhuma ela vira linha nova.
+  - A pendente conta como linha da carta. Se ela é a escolhida e a zona não tem a carta com edição, em nenhum acabamento, ela ganha a edição e o nome da sugerida. Se tem, a pendente soma e continua pendente.
+  - A carta da pendente é achada só pelos nomes que as linhas do deck e a carta nova mostram. Diferente da importação, não entram as impressões guardadas no aparelho nem os nomes que o deck aprendeu, que a tela não tem. No pior caso a sugerida entra ao lado da pendente, e nenhuma cópia se perde.
+  - A soma que passaria de 4 294 967 295 é `Invalid`, com o nome da carta, e nada muda.
+- `add_cards` é tudo ou nada, e o resultado é o de um `add_card` por carta, na ordem, com uma resposta só: cada linha aparece uma vez em `changed`, já somada, e cada carta acima do limite, uma vez em `over_limit`. O erro diz a posição e o nome da carta que o causou. Lista vazia não grava e volta vazia, sem conferir o deck. Não há limite de linhas, como na importação. A chamada não tem id, como o da importação da coleção: depois de `Interrupted`, a tela relê o deck antes de repetir, ou a lista que entrou soma em dobro.
+- `replace_cards` só mexe nas cartas que a lista cita, zona por zona: não troca o deck inteiro, e as outras ficam como estão. A quantidade da lista passa a ser a da carta naquela zona. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a sugerida (`NewPrinting::Suggested`) ou, sem ela, a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se só ficarem linhas sem edição, a primeira ganha a de outra linha do deck ou a sugerida. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada.
+- Na importação, a linha sem edição é da única carta que tem o nome dela. Os donos de um nome são contados em todas as impressões guardadas no aparelho, mesmo as que nenhum deck usa mais, nas linhas do deck e da lista e nos nomes que o deck aprendeu: primeiro pelo nome inteiro (exibido, inglês ou impresso) e, sem dono, por uma das faces. Com dois donos, a linha fica à parte, mesmo que só um deles esteja no deck: uma pendente a mais não é perda, uma cópia a menos é.
+- O nome inteiro só ganha da face de outra carta se uma linha do deck ou da lista o exibe, se é o nome em inglês dela ou se o deck o aprendeu assim. Se o aparelho o conhece só pelas impressões guardadas, conta como empate. Assim, conhecer mais impressões pode levar uma linha a achar a carta que não achava, ou a ficar à parte, mas nunca de uma carta para outra.
 - O nome que o aparelho só conhece de uma carta vale para ela, mesmo que exista outra com o mesmo nome que ele nunca viu.
-- O nome que só uma linha exibe passa para outra que fica no deck ou, sem outra que o receba, segura uma cópia na linha que ia sair, dentro do total da lista.
+- O nome que só uma linha exibe continua valendo depois que ela sai: a importação o anota no deck, com a carta dele, se alguma linha sem edição o usa. A anotação só vale nas importações daquele deck, some com ele e não segura cópia nenhuma. Quando o usuário diz que uma linha é de outra carta (`set_printings`), ou quando a última linha da carta sai do deck, tudo o que o deck aprendeu da carta antiga é apagado. Quando ele corrige só o nome exibido, o deck esquece o nome antigo, se nenhuma outra linha da carta o exibe.
+- A anotação é dado do usuário e vai na sincronização junto do deck. Enquanto ela não existe, um segundo aparelho pode deixar pendente uma linha que o primeiro acha.
+- A pendente de duas faces também é dona delas. Quando a lista a cita por uma face, a linha que fica leva o nome inteiro.
 - Na lista importada, proxy não vira cópia real. A quantidade da lista é o total da carta na zona: ficam primeiro as cópias reais que já existem, depois as proxies que já existem, na edição delas, e só o que ainda faltar entra como cópia real. Com 1 proxy no deck, a lista com 4 deixa 1 proxy e 3 reais. Se a lista marcar proxy numa carta, vale o que ela diz para aquela carta e zona.
 - A carta gravada traz os dados da impressão, e o banco os guarda. `DeckCard::printing` só fica vazio na carta pendente ou quando a linha chegou por sincronização antes dos dados.
 
+### `CollectionStore`
+
+Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe mais desfaz a chamada com `NotFound`, e a resposta traz o que mudou.
+
+| Chamada | Entra | Volta |
+|---|---|---|
+| `shelves` | | `Shelves`: os locais na ordem do usuário, com capa e contagem, mais as contagens de "sem local" e do total |
+| `create_location` | nome | `Location`; entra no fim. Nome que já existe devolve o local que o tem |
+| `rename_location` | local, nome | `Location`. Nome de outro local é `NameTaken`, e nada muda |
+| `set_location_cover` | local, impressão ou nada | `Location` |
+| `reorder_locations` | locais, na ordem nova | |
+| `delete_location` | local | `CollectionWritten`: as cartas ficam sem local |
+| `cards` | `Place`: tudo, sem local ou um local | `Vec<CollectionCard>` |
+| `pending` | | as cartas sem edição, de todos os locais |
+| `add_card` | `NewCollectionCard` | `CollectionWritten` |
+| `import` | `ImportId`, a lista já resolvida | `Imported`: o que houve com cada linha |
+| `set_quantity` | carta, quantidade; zero remove | `CollectionWritten` |
+| `remove_cards`, `clear` | cartas, `Place` | `CollectionWritten` |
+| `move_cards` | cartas, local ou nenhum | `CollectionWritten` |
+| `move_copies` | `SomeCopies` por carta, local ou nenhum | `CollectionWritten` |
+| `set_proxy`, `set_for_trade` | cartas, sim ou não | `CollectionWritten` |
+| `edit_cards` | `CollectionEdit` por carta: edição, nome, acabamento, condição | `CollectionWritten` |
+| `withdraw` | pedidos, `Place`, se vale proxy | `Withdrawn`: por pedido, o que saiu e quanto faltou |
+| `find_cards` | cartas | `CardUse` de cada uma: decks, locais e a marca de múltiplos decks |
+| `deck_copies` | deck | por linha do deck, quantas cópias reais a coleção tem |
+| `usage` | | `CardUse` de todas as cartas dos decks, menos terreno básico |
+| `set_shared` | carta, cópias ou nada | `CardUse` |
+
+- Duas linhas só se juntam quando impressão, acabamento, condição, proxy, local e marca de troca são iguais. As etiquetas se somam. Cópia que o usuário não marcou nunca aparece para troca: a carta nova entra na linha com a mesma marca que ela traz.
+- As mudanças valem para a linha inteira, menos `move_copies`, que tira só as cópias pedidas e leva junto condição, etiquetas e marca de troca. É a chamada do "retirar de" do scanner: para desfazer, a tela move as mesmas cópias de volta, a partir da linha que recebeu, e as duas linhas ficam como eram. Se a parte se soma a uma linha que já existe, valem as etiquetas dela. Mover a linha inteira para junto de uma igual soma as etiquetas, e isso não se desfaz. Pedir mais cópias do que a linha tem é `Invalid`. Para mudar edição ou condição de só parte das cópias, a tela diminui a linha e adiciona as outras, em duas chamadas.
+- `CollectionWritten` traz todas as contagens já novas, então a tela não relê `shelves`.
+- Em `Totals`, `copies` e `cards` contam só cópias reais; proxy tem contagem à parte. Valor da coleção se calcula do mesmo jeito. `pending` conta linhas.
+- `import` soma. A linha que não serve (sem nome, quantidade zero, impressão sem id) volta como `Refused`, com o motivo, e as outras entram. Local que não existe desfaz tudo. A tela cria o `ImportId` quando o usuário confirma a lista e usa o mesmo para tentar de novo depois de um erro: se a primeira já tinha entrado, volta o resultado dela com `is_repeated`, sem somar, e a tela relê. O mesmo id com outra lista é `Invalid`. O aparelho lembra por 30 dias.
+- `withdraw` acha a carta em qualquer impressão, ou só na `printing_id` pedida. Saem primeiro as comuns, depois foil e etched, e entre iguais a mais antiga. Proxy só sai se pedida, depois das reais. `Taken` diz de que linha cada cópia saiu, com tudo o que é preciso para devolvê-la, menos as etiquetas.
+- Tirar da coleção e pôr num deck são duas chamadas: `withdraw` e depois `add_card` do deck. Se a segunda falhar, a tela desfaz a primeira, adicionando de volta o que veio em `Taken`.
+- A carta sem edição é achada pelo nome, com a regra da importação de lista, contando as impressões guardadas e todas as linhas, da coleção e dos decks. O nome que um deck aprendeu numa importação não conta aqui. Nome que serve a duas cartas não escolhe nenhuma: retirar por ele diz que faltou.
+- `CardUse` traz as linhas, e as contas saem dele. `used()` são as cópias reais em decks físicos, fora do maybeboard; `owned()` são as da coleção mais as que estão nesses decks; na carta usada em múltiplos decks, a quantidade informada entra no lugar da soma dos decks. O deck virtual pede cópias, em `requested()`, e não as reserva: não entra em `used()` nem em `owned()`. `missing()` são as proxies dos decks, também dos virtuais, mais o que os físicos usam e os virtuais pedem além do que existe. Com 5 livres e 6 pedidas por deck virtual, falta 1.
+
+### `BackupStore`
+
+Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê das versões 1 a 31.
+
+| Chamada | Entra | Volta |
+|---|---|---|
+| `begin` | tamanho do arquivo em bytes | nada; `Invalid` se vazio ou com mais de 500 MB, ou se não há espaço livre para ele |
+| `append` | em que byte do arquivo o pedaço começa, e ele em base64 | nada; `Invalid` se não encaixa no anterior |
+| `finish` | `ImportChoice` (tudo, só os decks, só a coleção) e a confirmação, se houver | `BackupAnswer`: `Done`, com o resumo, ou `Ask`, com a pergunta |
+| `cancel` | | nada; apaga o arquivo que chegava |
+| `last` | | quando entrou o último backup, se houve |
+
+- **Não há como desfazer: a tela diz isso antes.** Tudo entra numa transação, e um erro não deixa nada pela metade. Só acrescenta: nada do que já existe é apagado.
+- **Trava.** O backup só entra direto quando o banco não tem nada do que foi escolhido (tudo, decks ou coleção). Se já houver, venha de outro backup, de uma lista, da conta ou posto à mão, `finish` sem confirmação não grava nada e devolve `Ask`: o que for igual **dobra na coleção** e se repete nos decks, com outro nome. A tela mostra a pergunta e, com o sim, chama `finish` de novo com o `confirmation` que veio nela. O arquivo fica à espera, sem ser mandado outra vez, e a escolha pode mudar nessa hora. A confirmação só vale para aquele arquivo, e até mudar o número de decks ou de cópias da coleção ou entrar outro backup: fora disso, volta outra pergunta.
+- **A pergunta** traz o que há neste arquivo (`new`), quando entrou o último backup e o que entrou com ele (`last_at`, `last`), e quanto deste se repete, em decks de mesmo nome e linhas da coleção de mesma identidade (ADR 0007): `came_before`, o que já veio em algum backup, e `is_here`, o que está no banco agora. Com `is_here` alto, a coleção vai dobrar. Com `came_before` alto e `is_here` baixo, o usuário apagou e está recuperando. `last_at` e `last` são `None` se nunca entrou backup. Com `last_at` e sem `last`, ou com `came_before` em `None`, um registro anterior não se lê: a tela não mostra esses números, nem zero no lugar deles.
+- **`same_content`** diz quando entrou um arquivo com este mesmo conteúdo, e em `entered`, o que entrou dele: tudo, só os decks ou só a coleção, somadas as vezes. A tela não diz "já entrou" só porque ele veio: diz o que entrou. Com `entered` em `None`, não se sabe. E o usuário pode ter apagado depois: quem diz o que está no banco é `is_here`.
+- **A escolha:** as cartas usadas em vários decks vão com os decks, os locais vão com a coleção, e as etiquetas do usuário, com qualquer uma. Escolher o que o arquivo não tem é `Invalid`, e ele continua à espera.
+- **`cancel`** quando o usuário desiste, no meio do envio ou na pergunta. Sem ele, o que já chegou ocupa até 500 MB do aparelho até o próximo `begin` ou até o banco abrir de novo.
+- **Deck** de nome igual ao de um que já existe entra como "Nome (2)", e `renamed_from` traz o nome do arquivo. Os decks ficam depois dos que havia, na ordem que tinham. **Local** e **etiqueta** iguais aos que existem são os mesmos. **Coleção** se soma, pela identidade da ADR 0007.
+- A linha da coleção que já existia pode mudar além da quantidade: fica com a data mais antiga das duas, e ganha as etiquetas postas à mão no aplicativo antigo.
+- `left_out` traz as linhas que não entraram e o motivo. `lost_editions`, as que entraram sem a coleção e o número que tinham no arquivo. As duas são `Sample`: os 200 primeiros, e em `more` quantas há além deles.
+- `notices` conta o que entrou mudado ou não tem lugar aqui: lista de desejos, faltantes anotados à mão, histórico de valor, anotações dos decks, capas que não dizem de que carta são, locais juntados ou sem nome e etiquetas sem chave. A tela mostra uma vez só que o acabamento das cartas de deck não era guardado e que entraram como comuns (`finish_unknown`).
+- A linha entra só com o id da impressão: a ficha (imagem, tipo, custo) chega depois, pela busca. `without_card` são as que nem se sabe de que carta são até lá. `without_edition` são as que o usuário tem de escolher: na coleção, também as que o aplicativo antigo marcava como pendentes. Elas entram com o nome em inglês, se o arquivo o tiver, porque sem edição é só o nome que junta a mesma carta.
+- O arquivo é de fora: abre só para leitura, numa pasta à parte, e o que vem escrito nele (gatilho, visão, condição, coluna calculada, índice) não roda. Arquivo cortado, estragado, de outro programa, de versão mais nova ou sem nada a importar é `Invalid`, com a frase que a tela mostra. É o caso do backup do site, que só traz o catálogo.
+- Também é `Invalid` o que passa dos limites: 500 mil linhas do usuário, 1 milhão no catálogo de cartas, 5 mil decks, 5 mil locais, 5 mil etiquetas, um texto com mais de 10 mil letras (as anotações de um deck podem ter até 1 MB). E a soma de cópias de uma carta que passaria de 4.294.967.295.
+- Um erro ao receber, ler ou gravar obriga a começar de novo. O arquivo não fica inteiro na memória: cada pedaço vai para o disco, numa pasta só dele, e é apagado assim que foi lido, no `cancel`, em qualquer erro, quando a página do aplicativo recarrega e, depois de uma queda, quando o banco abre de novo. O que fica à espera da resposta são as linhas já lidas. A tela lê e manda pedaços de 1 MB, e espera a resposta de cada um antes de ler o seguinte: assim, com um arquivo de 148 MB no emulador, a memória da página voltou ao que era depois da coleta de lixo. Quem mediu foi o código do roteiro `app-backup.mjs`, e não a tela: quando ela existir, o roteiro passa a enviar por ela.
+- A pasta é `grimorio-backup` em OPFS e, no aplicativo, `backup-que-chega`. Quem abre o banco diz onde, com `Store::with_backups(BackupFolder)`. No site, ela abre depois do banco, com `Store::set_backups`: o primeiro `begin` pode esperar por ela até 3 s. Se ela não abrir, o resto do banco funciona, `begin` devolve o motivo, e o seguinte tenta de novo.
+
+### `CardSearch`
+
+Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-scryfall`, igual no site e no aplicativo: roda na página, com o `fetch` do navegador ou do WebView.
+
+| Chamada | Entra | Volta |
+|---|---|---|
+| `search` | o texto digitado | `FoundCards`: as cartas, de onde vieram, se há mais e o erro da rede |
+| `search_web` | o mesmo texto, quando o usuário pede para procurar também na internet | `FoundCards` |
+| `resolve_list` | as `entries` do `parse_deck_list` e quem recebe o andamento | `ResolvedEntry` por linha, na mesma ordem |
+| `editions` | `oracle_id` | `Editions`, da mais nova para a mais antiga |
+
+- **Cancelar** é largar a resposta. Não sai pedido novo, e nada do que ela traria chega à tela.
+- **Nome:** só vale a carta cujo nome bate com o pedido, sem contar acento, caixa nem sinais: o inteiro em inglês, o impresso, o de sabor ou uma das faces. A de nome igual com os sinais vence a que só bate sem eles: "Waste Land" não é "Wasteland". Diferença conhecida: sem índice, "Waste Land" dá Wasteland, porque o Scryfall também ignora os sinais. A resposta certa é a do índice. Nunca o resultado mais parecido. O inglês vale primeiro, depois o português, depois os outros idiomas: "Relâmpago" é a Thunderbolt em português, e não a Lightning Bolt em espanhol. Entre cartas de mesmo nome, a de teste de jogo (*playtest*) perde para a comum, no índice e na resposta do Scryfall. Ela ainda vale para a linha que pede a edição dela. Nome que serve a duas cartas comuns é `Ambiguous`. Ficha, emblema, carta de arte (`art_series`), cartão de tema (`front_card`) e o que tem o tipo "Card", como marcador, não são resposta e não entram no índice.
+- **Cada linha da lista** volta com a entrada original e uma `Resolution`:
+
+| `Resolution` | Quer dizer | A tela |
+|---|---|---|
+| `Found` | achada, com uma `NewDeckCard` pronta. Sem edição (`printing` é `None`) se a carta só existe nos jogos digitais | mostra; sem edição, como pendente de edição |
+| `OtherEdition` | achada, mas a edição que a lista pede não existe em papel ou é de outra carta: vai uma sugerida, sempre de papel. Sem edição se a carta só existe nos jogos digitais | mostra com um aviso de que a edição mudou; sem edição, como pendente de edição, nunca "outra edição" sem dizer qual |
+| `Ambiguous` | o nome é de mais de uma carta, também dentro da coleção que a linha pede sem número, como "Sly Spy (UST)": aí as opções vêm nessa edição | deixa escolher |
+| `NotFound` | o Scryfall disse que não existe | mostra a linha para corrigir |
+| `Unreached` com `Offline` ou `Busy` | sem rede, ou o Scryfall pediu para esperar | oferece tentar de novo só essas linhas, com `resolve_list` |
+| `Unreached` com `Failed` | pedido recusado, ou nome com cartas demais: tentar de novo dá o mesmo | não oferece nova tentativa; mostra a linha para corrigir |
+
+- **Onde a lista procura:** primeiro nas cartas que o aparelho já viu, depois no índice de nomes, de qualquer idade, e só então no Scryfall. Com o índice, vão à rede o nome que ele não tem (carta nova, de outro idioma ou só digital) e a edição pedida que não é a dele. Sem índice, vai tudo o que o aparelho não viu.
+- **Carta de teste de jogo já vista:** o banco não guarda que ela é de teste, só o índice sabe. Por isso a lista pergunta ao índice também pelos nomes já vistos, numa leitura só e sem rede, e a comum ganha. Vale também para quem pôs a de teste num deck de propósito: reimportar "1 Red Herring" sem edição traz a comum, que entra ao lado dela. A tela de conferência mostra a edição de cada linha antes de gravar. A lista não guarda a de teste que perdeu, a não ser que uma linha tenha pedido a edição dela. Exceção: sem índice, se o aparelho já viu a de teste por outro caminho, ela é a resposta quando é a única vista, e o usuário escolhe quando viu as duas.
+- **Sem internet:** nome já visto ou que está no índice resolve. Linha que pede uma edição que nenhum dos dois mostra é `Unreached`, para a edição não se perder calada. O resto também é `Unreached`: a linha nunca some nem vira `NotFound`. `search` devolve o que o aparelho viu, com o erro em `error`; `editions`, só as edições vistas.
+- Falha ao ler o que está guardado no aparelho não é erro para a tela: a busca vai à rede.
+- As cartas que a busca encontra ficam guardadas no aparelho. `KnownCards` é essa parte do banco: passa pelo `grimorio-calls`, como as outras interfaces, e a tela não a usa.
+- Quem monta a busca é o `web` e o `app`: `Scryfall::new(Rc::new(Fetch), ligação, ligação)`, com a mesma ligação dos decks nos dois, como banco e como índice. Uma só por página: é ela que conta os pedidos. Junto, `keep_index_fresh` mantém o índice de nomes em dia. No site, `page::start_search` faz as duas coisas, com contador próprio. Quem a chama é o `grimorio-ui`, por `Stores::cards`, uma vez por página e só depois de o pedaço do deck chegar (ADR 0010). No aplicativo, a política de segurança do `tauri.conf.json` libera `https://api.scryfall.com`. O endereço do site, de onde vem o índice, ainda não existe. Quando existir, entra em dois lugares: no `connect-src` da política e no `FetchIndex` do aplicativo, com a barra no fim. O site libera a origem do aplicativo (CORS).
+- A busca lê primeiro o que está guardado, então espera o banco abrir. Enquanto ele abre, a tela mostra espera, e não lista vazia.
+- O navegador não deixa a página ler o `Retry-After`, porque o Scryfall não o libera. Sem ele, a espera depois de um 429 é de 2 s e depois 4 s.
+- **Quanto demora:** o Scryfall aceita 2 pedidos por segundo nas buscas e nas listas. Cada pedido de lista leva até 75 nomes em inglês.
+- Quem grava no deck é a tela, com `replace_cards`, ou com `add_cards` para somar. A edição da `NewDeckCard` diz quem a escolheu: `NewPrinting::Asked` é a que a lista pede ou o usuário escolheu, e troca a do deck; `NewPrinting::Suggested` foi achada para uma linha sem edição, e só vale para as cópias que faltarem. Em `add_card` e `add_cards`, a sugerida só vira linha nova se o deck não tem linha que a receba.
+
+### Índice de nomes
+
+Todas as cartas de papel, com o nome em inglês e em português, para achar sem rede. É um arquivo SQLite pronto, separado do `grimorio.db`, só de leitura. Quem o monta é o `grimorio-index`, no CI, a partir do `all_cards` do Scryfall (`tools/ci/card-index.sh`).
+
+**O que é publicado**, junto do site:
+
+- `cartas-<16 letras do sha256>.db.gz`: o arquivo. O nome muda com o conteúdo, então pode ficar em cache para sempre.
+- `cartas-1.json`: o manifesto, com `Cache-Control: no-cache`. O número é o do formato: programa e arquivo de formatos diferentes não se encontram.
+
+| Campo | O que é |
+|---|---|
+| `format` | o formato, igual ao `user_version` do arquivo |
+| `updated_at` | quando o Scryfall gerou os dados |
+| `file` | o nome do arquivo, na mesma pasta |
+| `bytes`, `opened_bytes` | tamanho para baixar e no aparelho |
+| `sha256` | do arquivo já aberto, sem o gzip |
+
+Em 23/12/2026, com os dados completos: 34.709 cartas, 6,9 MB para baixar e 15,6 MB no aparelho.
+
+**No aparelho:**
+
+- Baixa na primeira abertura e, depois, inteiro quando o que tem passa de 30 dias (`updated_at`). Sem rede, fica com o que tem.
+- A página baixa e entrega os bytes ao banco em pedaços, pelas chamadas de `CardIndex` (`begin`, `append`, `finish`), as mesmas no site e no aplicativo. Entre um pedaço e outro o banco atende a tela. O banco descomprime, confere o `sha256`, grava com o nome novo, abre, confere o `user_version`, passa a usá-lo e apaga o velho. Queda no meio deixa o velho valendo; arquivo pela metade nunca é usado.
+- Fica numa pasta própria: `grimorio-cartas` em OPFS e, no aplicativo, `cartas` ao lado do banco. Quem abre o banco diz onde, com `Store::with_cards(CardFolder)`. No site, a aba tem todas as pastas ou nenhuma, sob a mesma trava `grimorio`. Se a do índice não abrir em 3 s (prazo dela e da do backup, juntas), o banco abre do mesmo jeito, com `Store::without_cards`: a busca usa a rede ou o que o aparelho já viu, `CardIndex::state` devolve o motivo, que vai uma vez para o console, e a próxima abertura tenta de novo. Pasta do índice com um começo de arquivo que não se entende, como depois de uma queda de energia, é esvaziada quando a página abre, e ele se baixa de novo. Na pasta do banco nada escreve além do banco.
+- `search` procura primeiro no índice e, se ele achar alguma carta, não vai à rede. Só vai quando ele não acha nada, como com carta que saiu depois dele.
+- `CardIndex::by_names` dá, para cada nome, as impressões que o têm, inteiro ou numa face, sem contar acento, caixa nem sinais: "Non-Human" acha o nome gravado com outro hífen. Diz também quais são de teste de jogo, que o arquivo marca na tabela `playtest`: vale a etiqueta do Scryfall (`promo_types`), e só para a carta sem nenhuma outra impressão. O arquivo gerado antes dela continua servindo, sem a marca. Serve só à lista, porque lê todos os nomes. A busca usa `CardIndex::named` quando há mais cartas do que cabem na resposta (200): traz a de nome ou face igual ao digitado, contando os sinais. Fica de fora só o nome ou a face que tem outros sinais, e só nesse caso: "camp" enche a resposta e não traz "C.A.M.P.".
+- `FoundCards::source` diz de onde veio a resposta: `Index`, com a data dos dados e se já estão velhos; `Web`; ou `Device`, só o que o aparelho já viu. Com `Index`, a tela oferece "procurar também na internet", que chama `search_web`: junta as cartas da rede às do aparelho. É o caminho da carta nova cujo nome está dentro do nome de uma antiga. Sem rede, `search_web` devolve o que há no aparelho, com o erro.
+- O download não tem prazo total, só por inatividade: 30 s sem chegar nada o encerram, e a próxima abertura do banco tenta de novo, do começo. Rede lenta que não para chega ao fim.
+- O servidor pode mandar o arquivo com `Content-Encoding: gzip`: o banco aceita os bytes já descomprimidos.
+- Arquivo que não abre, ou que se estraga depois, é apagado e baixado de novo. Pergunta que falha por outro motivo não o apaga. Texto com mais de 300 letras não acha nada e não vai à rede.
+- O `grimorio.db` não participa de nada disso. Se a gravação do índice falhar no site, o banco continua gravando. A pasta do índice pode ficar fechada até a próxima abertura do banco: até lá, a busca segue sem ele, e o velho não se perde.
+- O gerador grava cada nome como a busca o procura: `search_name`, em minúsculas, sem acento e com "ae" no lugar de "æ". Nome fora dessa forma derruba o job, e no fim ele procura no arquivo pronto três nomes com acento.
+- **O índice serve à busca e à lista importada.** Estar nele não conta como carta que o aparelho conhece, nem na importação nem na coleção (ADR 0007). A carta escolhida entra no `grimorio.db` com a gravação dela, como hoje.
+- De cada nome vem a impressão que o mostra: a portuguesa para o nome em português. É só uma sugestão (`NewPrinting::Suggested`): quem tem outra edição troca na tela.
+- **A edição sugerida é a comum mais nova.** Só conta edição já lançada e com imagem, nesta ordem: (1) moldura normal, de coleção regular; (2) moldura especial, de coleção regular; (3) o resto. Em cada grupo, a mais nova. Uma normal mais velha vence uma especial mais nova. Coleção regular é expansão, básica, masters, commander, deck pronto e parecidas, sem as cartas promocionais. Secret Lair, The List, edições de luxo e brindes caem no resto. Moldura antiga em coleção nova conta como especial. Carta sem edição assim fica com a que houver. A regra vale para cada nome, então o nome em português segue as edições em português.
+
+| Carta | Sugerida | Preteridas |
+|---|---|---|
+| Opt | `tdc 158`, commander | `sld 2068`, Secret Lair, mais nova |
+| Delver of Secrets | `inr 60`, masters | `sld 2367`, Secret Lair, mais nova; `inr 457`, da mesma coleção com a moldura antiga |
+| Loxodon Warhammer | `onc 135`, commander | `sld 919`, promocional e ainda não lançada. Continua sendo a do nome de sabor "The Recycler", que só ela mostra |
+
+### Estado do banco
+
+A tela recebe dois objetos da mesma ligação e a forma de trazer a busca, juntos em `Stores { decks: Rc<dyn DeckStore>, access: Rc<dyn StoreAccess>, cards: LoadCards, advice: Advice }`, que é do `grimorio-ui`. `LoadCards` devolve a busca de cartas, ou `None` se o código dela não chegou, e aí não pode ter começado nada: a tela pede de novo. `Advice` traz as frases que mudam entre o site e o aplicativo: `update`, como chegar à versão nova (`NewerSchema` e `OutdatedPage`), `restart`, o que fazer se o banco continuar falhando, e `unreached`, o que fazer se uma parte do programa não chegar. São frases inteiras, com ponto. `StoreError` e `StoreStatus` são `Clone + PartialEq + Send + Sync`.
+
+| `StoreStatus` | As chamadas | A tela |
+|---|---|---|
+| `Opening` | esperam, na ordem | mostra carregando |
+| `Ready` | são atendidas | relê a cada vez que chega aqui: outra aba pode ter gravado |
+| `InOtherTab(TakeOver)` | voltam `InUse` | mostra aviso, nunca lista vazia. O banco abre sozinho quando a outra aba o solta |
+| `Failed(erro)` | voltam o erro | mostra o erro. `Unsupported`, `NewerSchema` e `OutdatedPage` não se resolvem tentando de novo. Com `OutdatedPage`, a tela manda recarregar a página: acontece a cada publicação, na aba que ficou aberta. No aplicativo não existe |
+
+- As chamadas são atendidas na ordem em que foram feitas, e toda `Reply` termina. Se o banco passa para outra aba, a que já tinha entrado volta com a resposta dela, e a que não foi gravada volta `InUse`. Se o banco cai, a que estava com ele volta `Interrupted`: pode ter entrado ou não, então a tela relê antes de repetir. A gravação nunca fica pela metade.
+- `watch` é chamado uma vez pela `App` e vale até a página fechar. Só avisa mudança, e nunca de dentro da própria chamada `watch`: o estado inicial se lê com `status()`.
+- `take_over()` pede o banco à outra aba, que termina a gravação em curso, fecha o banco e passa a mostrar o aviso. O estado vai a `Asked` e, sem resposta em 5 s (aba congelada no celular), a `NoAnswer`: a tela pede para fechar a outra aba. Enquanto a outra ainda grava, a página dela responde isso, e o estado fica em `Asked`: a tela não manda fechar. Pode ser chamado de novo em `NoAnswer`. Fora de `InOtherTab`, e em `Asked`, não faz nada.
+- `retry()` abre outro worker, passando por `Opening`. Vale em `Failed` e em `Opening`: a tela pode oferecê-lo se a abertura demorar mais que uns 10 s. As chamadas que esperavam continuam esperando.
+- A abertura que passa 120 s sem dar notícia vai a `Failed`. Enquanto o SQLite lê ou grava, o worker dá notícia a cada 10 s: desfazer uma gravação grande pode passar dos 120 s. Uma só leitura ou gravação que demore mais que isso conta como parada.
+- O aviso de outra aba aparece 3 s depois de abrir. Antes disso a demora pode ser da página anterior, que o navegador ainda encerra.
+- O aviso pode ser passageiro e não haver outra aba: quando uma aba cai, o Chrome no Linux segura o banco por cerca de 3 s, e já se viram 6,7 s. O estado vai sozinho a `Opening` e `Ready` quando o banco é solto, também depois de `NoAnswer`. A tela não chama `retry()` por isso, e relê ao chegar em `Ready`.
+- `is_persistent()` diz se o navegador prometeu não apagar o banco por falta de espaço. O pedido vai na primeira vez que o banco abre. `Some(false)` é a resposta comum em site pouco usado: a tela de configurações pode contar isso ao usuário. No aplicativo é sempre `None`.
+- O worker que cai é trocado por outro, até três vezes em um minuto. Na quarta, o estado vai a `Failed`.
+
 ## `grimorio-store`
 
-`Store::new` recebe a conexão já aberta, liga as chaves estrangeiras e aplica as migrações. Os métodos são os de `DeckStore`, síncronos, com o nome dizendo a área (`list_decks`, `set_card_quantity`). `Store::into_connection` devolve a conexão, para fechar ou copiar o arquivo.
+`Store::new` recebe a conexão já aberta, liga as chaves estrangeiras e aplica as migrações. Os métodos são os das interfaces do `core`, síncronos, com o nome dizendo a área (`list_decks`, `set_card_quantity`, `set_collection_quantity`). `Store::into_connection` devolve a conexão, para fechar ou copiar o arquivo.
 
 O esquema está em `crates/grimorio-store/src/migrations/`, um arquivo por versão. As chaves estrangeiras ficam desligadas durante cada migração, e são conferidas antes de ela valer.
 
 Linha que se juntou a outra, também a que sai porque a lista trocou a edição da carta, sai com `merged_into` apontando para a que ficou, e com a quantidade que tinha. O apontamento não muda depois: se a que ficou também se juntar a uma terceira, segue-se o caminho. A que o usuário apagou, ou que a lista só reduziu a zero, não aponta para ninguém.
 
-Bateria nos dois lados: `cargo test -p grimorio-store`, e o mesmo com `--target wasm32-unknown-unknown`, que abre o Chrome sem janela e grava em OPFS. O segundo precisa do `wasm-bindgen-test-runner` 0.2.130 no `PATH`, do `chromedriver` da versão do Chrome em `CHROMEDRIVER` e de um `clang` com alvo WebAssembly.
+Bateria nos dois lados: `cargo test -p grimorio-store`, e o mesmo com `--target wasm32-unknown-unknown`, que abre o Chrome sem janela e grava em OPFS. O segundo precisa do `wasm-bindgen-test-runner` 0.2.130 no `PATH`, do `chromedriver` da versão do Chrome em `CHROMEDRIVER` e de um `clang` com alvo WebAssembly. O teste `timings` só mede e fica de fora: roda com `-- --include-ignored timings`.
+
+## `grimorio-supabase`
+
+Cliente do Supabase: entra na conta, mantém a sessão e lê tabelas. Não grava em tabela nenhuma, não conhece o Grimório e não depende de outro crate daqui.
+
+| Item | O que é |
+|---|---|
+| `Config::new` | endereço e chave pública do projeto, vindos da montagem. `None` se falta um deles, se o endereço não é `https` (ou `http` no próprio computador), ou se a chave não é a pública: `sb_publishable_`, ou JWT com o papel `anon` |
+| `Supabase::sign_in` | e-mail e senha; devolve o `User`. A senha não é guardada. Com uma sessão guardada, `AlreadySignedIn`: a tela sai antes |
+| `Supabase::sign_out` | sai só deste aparelho. A sessão some daqui mesmo com erro, que diz que o servidor não confirmou: lá ela pode continuar aberta, e a tela avisa |
+| `Supabase::user` | de quem é a sessão guardada, sem perguntar ao servidor |
+| `Supabase::read` | uma página de um `Select`, com a contagem exata. Pede o usuário: se a sessão agora é de outro, recusa |
+| `Transport`, `SessionStorage` | a rede com o relógio, e o lugar da sessão. No WebAssembly são `Fetch` e `LocalStorage` |
+
+- Senha, chave, sessão, e-mail, corpo de resposta e valor de consulta não aparecem em `Debug` nem em mensagem de erro. Do servidor, só passa o código do erro, e só se tiver forma de código.
+- A sessão é renovada 90 segundos antes de vencer, contando o tempo desde que chegou, pelo relógio do aparelho: hora errada não atrapalha. Se o servidor disser antes que venceu, renova uma vez e pede de novo.
+- A sessão guardada só é apagada ao sair ou quando o servidor diz que ela acabou. Sem rede, ou com outra resposta no caminho, fica.
+- Duas abas: se a sessão guardada mudou durante a renovação, vale a guardada.
+- Uma leitura sem resposta ou com erro 5xx é pedida até três vezes. Entrar e renovar, uma só.
+- Resposta de mais de 16 MB é largada (`TooBig`), e a que passa 20 segundos parada, também (`Offline`).
+
+## `grimorio-sync`
+
+A conta do site antigo (ADR 0009). Só lê.
+
+`download` devolve a `Account` inteira ou um erro, nunca uma parte: decks, cartas, coleção, locais, etiquetas e cartas usadas em vários decks, cada linha com o `id` que tem na conta e na forma `Raw...` que `grimorio-core::backup` confere.
+
+- Só pede as colunas usadas, em páginas pela chave. Se a contagem não fecha, `Incomplete`; linha de outro usuário, `NotYours`.
+- Os limites são os do backup: 500 mil linhas ao todo, e 5 mil decks, 5 mil locais e 5 mil etiquetas. Acima disso, `TooMany`, sem ler o resto.
+- As tabelas não são lidas no mesmo instante. Carta sem o deck dela, ou coleção sem o local, faz ler tudo mais uma vez. Se continuar assim na segunda leitura, a linha vai como está, e não é erro: quem grava conta essas linhas e avisa.
+- Lista vazia não prova conta vazia: a tabela que nega o acesso também volta sem linhas. A tela não pode dizer que a conta está vazia sem essa ressalva.
+- A sessão fica em `SESSION_KEY`, que não é a chave do site antigo. Entrar aqui não tira ninguém do site antigo, a não ser que o projeto esteja com "Single session per user" ligada no painel do Supabase. A tela diz: "Se a sua conta só aceita uma sessão por vez, entrar aqui encerra a do site atual."
 
 ## `grimorio-ui`
 
@@ -72,32 +283,77 @@ Telas e componentes em Leptos, comuns ao site e ao aplicativo.
 
 | Item | O que oferece |
 |---|---|
-| `App` | o aplicativo inteiro: roteador, casca, tema e telas. O endereço que não existe mostra a tela de não encontrado |
+| `App` | o aplicativo inteiro: roteador, casca, tema e telas. Recebe o banco em `stores`; com `None`, a tela Decks diz que está em construção. Com outra aba usando o banco, um aviso cobre a tela, que continua montada por baixo. As gravações de uma mesma tela vão uma por vez, em fila: a tela já mostra o valor pedido, e uma falha desfaz só aquela mudança. A fila não desiste nem repete sozinha: depois de 10 s sem resposta, um aviso em qualquer tela diz que as mudanças ainda não foram gravadas. Se o banco demora mais que isso para abrir, o aviso oferece tentar de novo. Depois de um `Interrupted`, a tela relê e só avisa se a mudança não está lá. Aviso que ninguém pediu espera a janela aberta fechar, e enquanto isso aparece dentro dela, sem tomar o foco. Com o banco em outra aba, o aviso de falha não oferece repetir, só trazer o banco para esta. As abas da tela Decks levam o atributo `data-home-tab`, que a casca do Android procura. O endereço que não existe mostra a tela de não encontrado |
+| Tela do deck, `/deck/<id>` | cartas por zona e tipo, com busca, filtros, ordem e seleção de várias; muda quantidade, zona, proxy e capa, remove e esvazia. Contas, filtros e ordem vêm do núcleo. As miniaturas são pedidas ao Scryfall pelo navegador, só as que aparecem |
 | `theme` | `PRESETS`, `parse_custom_palettes` e `resolve` leem o tema gravado (`preset:<nome>` ou `custom:<0 a 3>`); `Theme::set`, pelo contexto, troca as cores na hora |
 | `modal::Modal` | uma janela que abre e fecha. O voltar do navegador fecha a do topo; ação que navega ou abre outra vai em `close_then` |
 | `dialogs` | `Dialog`, `ActionMenu`, `ConfirmDialog`, `PromptDialog`. O conteúdo só existe com a janela aberta. Link dentro dela fecha a janela antes de navegar |
 | `parts` | botões, campo, selo, ícone, filete e os estados `EmptyState`, `Loading` e `ErrorState` |
 
-Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `/fonts/`, e distribui junto o `icons-LICENSE.txt`. O mostruário das peças fica em `/mostruario`, só na montagem de desenvolvimento.
+Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `/fonts/`, e distribui junto o `icons-LICENSE.txt`. O `requirements.js` entra no `head` antes de tudo: num navegador ou WebView que não abre o Grimório, ele mostra o que atualizar no lugar da tela vazia. Se em 30 s a página não monta, avisa: no aplicativo, que não abriu; no site, que está demorando. Sabe que montou pelo evento `TrunkApplicationStarted`, do trunk: sem ele, o aviso aparece por cima da página aberta. Tem de continuar em JavaScript que o Chrome 69 leia. O mostruário das peças fica em `/mostruario`, só na montagem de desenvolvimento.
+
+## `grimorio-calls`
+
+Os pedidos ao banco em texto, os mesmos no site e no aplicativo. `Remote` implementa as interfaces do núcleo sobre um `Transport`, que leva o texto e traz a resposta. Do lado do banco, `answer` atende um pedido e `refuse` responde com um erro. Os dois ficam atrás da feature `store`: quem só pede não carrega o SQLite.
+
+- Interface nova: uma lista `calls!`, com o nome, os argumentos, a resposta e o método do `Store` de cada chamada, e uma variante em `Call`.
 
 ## `grimorio-web`
 
-Entrada do site, montada com `trunk build --release --locked` em `crates/grimorio-web`, com o trunk 0.22.2, o wasm-bindgen 0.2.130 e o wasm-opt `version_131`, fixados no `Trunk.toml`: outra versão do trunk recusa montar. O `dist/` usa caminhos absolutos: quem publica serve na raiz, devolve o `index.html` para endereço de tela e responde 404 para arquivo ausente. Endereço de arquivo é o que termina em extensão (`.css`, `.woff2`), então endereço de tela não leva ponto no último trecho.
+Entrada do site, montada com `trunk build --release --locked` em `crates/grimorio-web`, com o trunk 0.22.2, o wasm-bindgen 0.2.130 e o wasm-opt `version_131`, fixados no `Trunk.toml`: outra versão do trunk recusa montar. O `dist/` usa caminhos absolutos: quem publica serve na raiz, devolve o `index.html` para endereço de tela e responde 404 para arquivo ausente. Endereço de arquivo é o que termina em extensão (`.css`, `.woff2`), então endereço de tela não leva ponto no último trecho. Os `.wasm` vão com `Content-Type: application/wasm`.
 
-Conferências do site montado, as mesmas do CI:
+`page::open()` devolve as duas metades da ligação com o banco: `Remote`, que implementa as interfaces do núcleo, e `Link`, que implementa `StoreAccess`. Só um worker abre o SQLite, em OPFS, e só com a trava `grimorio` do Web Locks na mão. O navegador sem Web Locks ou sem OPFS dá `Unsupported`: nada é gravado em memória às escondidas. A janela anônima do Chrome tem OPFS e funciona, mas o navegador apaga tudo quando ela fecha, e não há como saber que ela é anônima.
+
+- `.cargo/config.toml` tira do SQLite do site o FTS5, o R*Tree e o `dbstat`. Consulta que precise de um deles o traz de volta ali.
+- O worker é outro binário, `store-worker`, com a feature `store`. A página é montada sem ela, para não carregar o SQLite.
+- Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed(OutdatedPage)`: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.
+
+Conferências do site montado, as mesmas do CI. As duas em Node pedem o 22.13 (na série 23, o 23.4) e o Chrome 140, ou mais novos:
 
 - `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
-- `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. Tela com rota nova entra na lista.
+- `cargo xtask keys <dist>`: falha se algum arquivo montado, do site ou do aplicativo, tiver a chave secreta do Supabase ou um JWT com papel diferente de `anon`. Não mostra a chave.
+- `node tools/ci/account.mjs <comando>`: roda o comando com um servidor de mentira de pé, para as provas da rede da conta no Chrome: desvio para outro endereço, resposta que para no meio e `Content-Range` à vista ou não.
+- `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. No `/deck/`, também com a tela do deck aberta, que vem no pedaço à parte. Tela com rota nova entra na lista.
+- `node tools/ci/parts.mjs crates/grimorio-web/dist`: com o pedaço do deck ausente, com a soma errada, sem fim ou parado no meio, a tela diz e "Tentar de novo" abre; devagar, abre sem erro. A busca começa uma vez só. Sem `crypto.subtle` o pedaço não é pedido, e com o carregador adulterado a página não abre.
+- `node tools/ci/store.mjs crates/grimorio-web/dist`: pela tela Decks, o deck gravado continua lá depois de recarregar, com duas abas, com "Usar nesta aba" e com a aba morta no meio de uma gravação. Não cobre queda de energia (sem o `flush`, ou com `synchronous=OFF`, passaria do mesmo jeito), nem "Usar nesta aba" quando a outra aba está gravando ou não responde. A tela traz quatro atributos para isto: `data-decks`, com `loading`, `failed`, `empty` ou `ready`; `data-deck-name`, no nome de cada deck da grade; `data-new-deck`, no botão de deck novo; e `data-other-tab`, na cobertura de outra aba. As duas mortes no meio dependem do jeito de gravar de hoje: a pasta `.opaque` do VFS, o cabeçalho de 4096 bytes de cada arquivo, a terceira gravação no banco ao criar um deck e o corte do diário no fim. Quem mudar o VFS, o modo do diário ou o que se grava ao criar um deck revê o `store.mjs`.
+
+Na montagem de desenvolvimento, os decks vêm de um banco na memória da página (`src/memory.rs`), que também simula falha, demora, os estados do banco e decks grandes. Ele não entra na publicação, que abre o banco de verdade.
 
 ## `grimorio-app`
 
-Aplicativo Android, pacote `com.neves.grimorio.dev`, montado só pelo CI. O crate tem duas entradas, com dependências separadas por alvo: a biblioteca nativa, com o Tauri, e o binário `page`, em WebAssembly, que monta a `App` do `grimorio-ui`. Fora desses dois alvos ele é vazio, então as conferências do workspace não pedem as bibliotecas do Tauri. O projeto Android fica versionado em `gen/android`.
+Aplicativo Android, pacote `com.neves.grimorio.dev`, montado só pelo CI. O crate tem duas entradas, com dependências separadas por alvo: a biblioteca nativa, com o Tauri, e o binário `page`, em WebAssembly, que monta a `App` do `grimorio-ui`. Fora desses dois alvos fica só a thread do banco, com os testes, e as conferências do workspace não pedem as bibliotecas do Tauri. O projeto Android fica versionado em `gen/android`.
+
+O workflow **Emulador** roda sozinho a cada montagem do main (a da página de teste, por cima da anterior de lá) e escreve o resultado na página, sem segurar a publicação. Pelo botão, passa `tools/ci/app-smoke.mjs` no APK `x86_64` de uma montagem do Aplicativo: instalar por cima de outra, com as cartas do deck conferidas no banco depois da troca (quantidade, nome, zona, impressão, acabamento e proxy), criar e renomear deck, fechar, ser encerrado pelo Android e reabrir. O botão escolhe também outros roteiros: `app-upgrade.mjs` repete a troca com três decks e confere a ordem, o arquivo do banco, que da abertura em diante, parado, o aplicativo não manda nada para a rede (a consulta de nome sai pelo sistema e não é contada) e que a versão antiga não volta por cima; `app-deck.mjs` é a tela do deck; `app-shell.mjs`, a casca (abertura presa, rede, saída para outro endereço e cabeçalhos que saem, cada parte uma escolha); `app-search.mjs`, a busca de cartas; `app-webview.mjs`, o aviso de WebView antigo. A fumaça procura `Novo deck` e `Menu de <nome>` nos `aria-label`, as classes `deck-menu` e `deck-link` e os textos dos botões das janelas; com a opção das cartas, também `card-row`. Não substitui a prova num aparelho: os toques são da página, e não há teclado, TalkBack nem área segura.
 
 O que a casca garante às telas:
 
-- **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. Nas outras telas que têm a barra `.tabs`, passa antes por Decks, tocando na aba dela. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
+- **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. Nas outras telas que têm a barra `.tabs`, passa antes por Decks, tocando na aba com `data-home-tab`. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
 - **Barras e teclado:** o WebView termina antes deles, então os `safe-area-inset` valem zero.
-- **Giro e segundo plano:** a página não recarrega. Se o Android encerrar o processo, o aplicativo reabre em `/`.
-- **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
+- **Cópia dos dados:** nada sai do aparelho por conta do Android, nem para a nuvem, nem na cópia direta para outro celular (`copy_rules.xml`). O `allowBackup` desligado não basta: no Android 14, sem a regra, a cópia direta levou o banco e a pasta do WebView. Os decks ficam de fora até o autor decidir. A pasta do WebView, onde fica a sessão da conta, não entra nunca. O CI (`tools/ci/check-apk.sh`) recusa o APK que não tenha a regra, aceite cópia ou tráfego sem TLS, traga `networkSecurityConfig`, seja depurável ou só de teste, ou ligue a depuração do WebView.
+- **Endereço de fora:** a página não sai do aplicativo. Link, troca de endereço e formulário para outro lugar são recusados, sem aviso. Documento feito na própria página, por `blob:`, também: a casca só aceita `http` na origem do aplicativo. O link que tiver de abrir no navegador do celular vai precisar de um comando da casca, que ainda não existe. São duas travas, a recusa de navegação da casca e o `form-action` da política, e tirar qualquer uma reabre a saída. Medido no Android 14, WebView 113:
 
-Os contratos da coleção, de busca e de sincronização entram com as suas tarefas.
+  | Jeito de sair | sem trava | só a política | só a casca | as duas |
+  |---|---|---|---|---|
+  | link, na mesma janela ou em outra | sai | sai | fica | fica |
+  | troca de endereço, janela nova | sai | sai | fica | fica |
+  | formulário por GET | sai | fica | fica | fica |
+  | formulário por POST | sai | fica | sai | fica |
+- **Giro, segundo plano e ajustes do Android** (letra, tema, cor, idioma): a página não recarrega.
+- **Aplicativo encerrado pelo Android:** reabre na tela em que estava, com o Voltar funcionando. Quem o fecha e abre de novo começa em `/`. A casca guarda só o endereço: a mudança já gravada fica, e a janela aberta com texto se perde.
+- **Banco:** o arquivo `grimorio.db`, na pasta de dados do pacote, atendido por uma thread só, na ordem dos pedidos. `link::open()` devolve as mesmas duas metades do site. Não há outra aba: `InUse`, `InOtherTab` e `Unsupported` não acontecem. Um pânico no meio de um pedido volta `Interrupted`, com a gravação desfeita, e o banco reabre sozinho: o estado passa por `Opening` e volta a `Ready`, para a tela reler. Depois de uma abertura que falhou, o próximo pedido tenta abrir de novo, então repetir a leitura basta. `retry()` em `Opening` põe outra abertura na fila: se a primeira falhar, a tela continua esperando a segunda. Uma abertura presa de verdade não é interrompida, e a outra espera por ela.
+- **Ao fechar:** quando o Android destrói a atividade, a casca espera a fila do banco por até 2 s e encerra o processo. Entra o que terminar nesse prazo, inclusive o pedido em curso. O resto se perde sem aviso, e o arquivo fica íntegro: um pedido entra inteiro ou não entra. Só a resposta do banco confirma a gravação. Processo morto de uma vez, por falta de memória ou à força, não tem essa espera.
+- **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo, as imagens de carta de `cards.scryfall.io` e, nos pedidos de dados, `https://api.scryfall.com`. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
+
+**O que sai do aparelho para o Scryfall**, em cada pedido, além do endereço pedido. Medido no emulador, Android 14, WebView 113:
+
+| Cabeçalho | Busca (`api.scryfall.com`) | Imagem (`cards.scryfall.io`) |
+|---|---|---|
+| `X-Requested-With` | o nome do pacote, `com.neves.grimorio.dev` | o mesmo |
+| `User-Agent` | versão do Android e do WebView. A casca tira o modelo do aparelho e a montagem do Android | o mesmo |
+| `Accept-Language` | o idioma do aparelho | o mesmo |
+| `Referer` | `http://tauri.localhost/` | o mesmo |
+| `Origin` | `http://tauri.localhost` | não sai |
+
+A tabela lista o que pode dizer algo do aparelho ou do aplicativo; `Accept`, `Accept-Encoding` e os `Sec-Fetch-*` saem como em qualquer página. O `X-Requested-With` é posto pelo WebView. Segundo a documentação do androidx.webkit, a chamada que o desligava não tem mais efeito desde a versão 1.15; não foi experimentada aqui.
+
+Os contratos de busca e de sincronização entram com as suas tarefas.
