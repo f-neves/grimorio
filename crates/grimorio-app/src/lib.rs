@@ -27,6 +27,9 @@ mod shell {
     /// A pasta do índice de nomes, que se baixa de novo se sumir.
     const CARDS: &str = "cartas";
 
+    /// De onde vem a página. Outro endereço tomaria o lugar das telas.
+    const PAGE: &str = "http://tauri.localhost";
+
     /// Quanto a atividade que acaba espera a fila. É a thread da tela que para, e quem
     /// reabre nesse momento espera junto: passar de 5 s faria o Android acusar travamento.
     const SETTLE: Duration = Duration::from_secs(2);
@@ -42,9 +45,11 @@ mod shell {
     }
 
     /// O banco, aberto antes da página. O lado em Kotlin avisa quando a atividade acaba.
+    /// Vigia também a página, que não sai para outro endereço.
     fn store() -> TauriPlugin<Wry> {
         plugin::Builder::new("store")
             .setup(|app, api| connect(app, &api))
+            .on_navigation(|_, url| url.origin().ascii_serialization() == PAGE)
             .build()
     }
 
