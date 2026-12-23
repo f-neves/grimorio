@@ -21,8 +21,8 @@ if (major < MIN_NODE[0] || (major === MIN_NODE[0] && minor < MIN_NODE[1])) {
 // Prazo de cada tela e de cada pedido ao Chrome. Página presa num laço não
 // responde a pedido nenhum.
 export const TIMEOUT = 20_000;
-// Numa máquina do CI recém-ligada, o Chrome já levou 27 s para responder.
-const START_TIMEOUT = 60_000;
+// Numa máquina do CI recém-ligada, abrir o Chrome e a primeira página já levou 43 s.
+const START_TIMEOUT = 120_000;
 // Prazo para o Chrome sair no fim.
 const EXIT_TIMEOUT = 3_000;
 
