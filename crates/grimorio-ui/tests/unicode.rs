@@ -28,12 +28,15 @@ const NAMES: [&str; 16] = [
     "a\u{301}\u{323} e\u{302} ệ",
 ];
 
-/// Os blocos de onde saem os nomes e os sinais das cartas.
-const BLOCKS: [std::ops::RangeInclusive<char>; 7] = [
+/// Os blocos de onde saem os nomes e os sinais das cartas. Ficam de fora U+209D a
+/// U+209F, letras subscritas que o Unicode ganhou há pouco: o navegador que ainda
+/// não as conhece as põe no fim da ordem. A chave de busca delas é a mesma.
+const BLOCKS: [std::ops::RangeInclusive<char>; 8] = [
     '\u{a0}'..='\u{24f}',
     '\u{300}'..='\u{4ff}',
     '\u{1e00}'..='\u{1fff}',
-    '\u{2000}'..='\u{2bff}',
+    '\u{2000}'..='\u{209c}',
+    '\u{20a0}'..='\u{2bff}',
     '\u{3000}'..='\u{33ff}',
     '\u{ac00}'..='\u{ad00}',
     '\u{f900}'..='\u{ffef}',
