@@ -90,7 +90,7 @@ impl File {
         format!("{}-backup", self.path).into()
     }
 
-    fn backups(&self) -> BackupFolder {
+    pub(crate) fn backups(&self) -> BackupFolder {
         BackupFolder::new(self.backup_path())
     }
 
@@ -168,7 +168,7 @@ impl File {
         }
     }
 
-    fn backups(&self) -> BackupFolder {
+    pub(crate) fn backups(&self) -> BackupFolder {
         BackupFolder::new(self.backups.0.clone(), Self::BACKUPS)
     }
 

@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use grimorio_calls::{answer, refuse};
+use grimorio_calls::{answer, needs_backups, refuse};
 use grimorio_core::storage::{StoreError, StoreStatus, TakeOver};
 use grimorio_store::{BackupFolder, CardFolder, Store};
 use js_sys::{Function, Promise};
@@ -37,9 +37,12 @@ const CARDS: &str = "grimorio-cartas";
 /// A pasta e o VFS do backup que chega. É outra pelo mesmo motivo, e porque fica ocupada
 /// enquanto ele não chega inteiro.
 const BACKUPS: &str = "grimorio-backup";
-/// O banco só avisa que abriu depois destas duas pastas. Passado isto, segue sem a que
-/// faltar. Menos que os 5 s que a aba do "Usar nesta aba" espera.
-const FOLDERS_PATIENCE: i32 = 3_000;
+/// Como ela aparece numa mensagem de erro.
+const BACKUPS_NAME: &str = "pasta do backup";
+/// O banco só avisa que abriu depois da pasta do índice, e passado isto segue sem ela. Menos
+/// que os 5 s que a aba do "Usar nesta aba" espera. É também quanto um pedido de backup
+/// espera pela pasta dele, que abre depois do banco.
+const FOLDER_PATIENCE: i32 = 3_000;
 
 /// Põe o worker de pé. Quem chama é o binário `store-worker`.
 pub fn start() {
@@ -60,6 +63,8 @@ pub fn start() {
         pool: RefCell::default(),
         cards: RefCell::default(),
         backups: RefCell::default(),
+        is_opening_backups: Cell::new(false),
+        waiting: RefCell::default(),
         must_yield: Cell::new(false),
     });
     if let Err(error) = worker.run() {
@@ -78,6 +83,9 @@ struct Worker {
     cards: RefCell<Option<OpfsSAHPoolUtil>>,
     /// A do backup, também.
     backups: RefCell<Option<OpfsSAHPoolUtil>>,
+    is_opening_backups: Cell<bool>,
+    /// Os pedidos que esperam a pasta do backup, na ordem.
+    waiting: RefCell<Vec<(u32, String)>>,
     /// Outra aba pediu o banco enquanto ele abria.
     must_yield: Cell<bool>,
 }
@@ -120,7 +128,7 @@ impl Worker {
     }
 
     /// Um pedido numerado, ou [`TAKE_OVER`].
-    fn receive(&self, data: &JsValue) {
+    fn receive(self: &Rc<Self>, data: &JsValue) {
         let Some((id, text)) = envelope::open(data) else {
             if data.as_string().as_deref() == Some(TAKE_OVER)
                 && let Turn::Waiting(_) = &*self.turn.borrow()
@@ -132,13 +140,57 @@ impl Worker {
             }
             return;
         };
+        let is_early = match &*self.turn.borrow() {
+            Turn::Mine(_, store) => !store.has_backups() && needs_backups(&text),
+            _ => false,
+        };
+        if is_early {
+            self.waiting.borrow_mut().push((id, text));
+            self.open_backups();
+            let worker = Rc::clone(self);
+            self.after(FOLDER_PATIENCE, move || worker.serve_waiting());
+        } else {
+            self.serve(id, &text);
+        }
+    }
+
+    fn serve(&self, id: u32, text: &str) {
         let answer = match &mut *self.turn.borrow_mut() {
-            Turn::Mine(_, store) => answer(store, &text),
+            Turn::Mine(_, store) => answer(store, text),
             // A página ainda não sabia que o banco saiu daqui.
             _ => refuse(StoreError::InUse),
         };
         // A página que não recebe a resposta está fechando.
         let _ = self.scope.post_message(&envelope::wrap(id, &answer));
+    }
+
+    /// Com a pasta do backup ou sem ela: quem responde o que falta é o banco.
+    fn serve_waiting(&self) {
+        for (id, text) in self.waiting.take() {
+            self.serve(id, &text);
+        }
+    }
+
+    /// Abre a pasta do backup sem ninguém esperar: o banco já está em uso. Abrir a esvazia, e
+    /// é assim que some o que uma queda deixou.
+    fn open_backups(self: &Rc<Self>) {
+        if self.is_opening_backups.replace(true) {
+            return;
+        }
+        let worker = Rc::clone(self);
+        spawn_local(async move {
+            let install = async || BackupFolder::install::<WasmOsCallback>(BACKUPS).await;
+            let opened = worker.open_folder(&worker.backups, install).await;
+            worker.is_opening_backups.set(false);
+            if let Turn::Mine(_, store) = &mut *worker.turn.borrow_mut() {
+                let folder = in_time(Some(opened), BACKUPS_NAME);
+                store.set_backups(folder.map(|pool| BackupFolder::new(pool, BACKUPS)));
+            } else if opened.is_ok_and(|pool| pool.pause().is_err()) {
+                // O banco foi para outra aba, e a pasta tem de ir junto.
+                worker.scope.close();
+            }
+            worker.serve_waiting();
+        });
     }
 
     /// Com os dados do site bloqueados, o navegador nega as travas. Não há outra aba.
@@ -181,6 +233,7 @@ impl Worker {
             Ok(store) => {
                 *self.turn.borrow_mut() = Turn::Mine(held, Box::new(store));
                 self.tell(StoreStatus::Ready);
+                self.open_backups();
                 if self.must_yield.take() {
                     self.yield_store();
                 }
@@ -214,22 +267,16 @@ impl Worker {
             .map_err(|error| StoreError::Failed(error.to_string()))?;
         let store = Store::new(conn)?;
         // Antes de avisar que o banco abriu: sem o índice à vista, a página baixaria outro.
-        let (mut cards, mut backups) = (None, None);
-        let _ = before(self.pause(FOLDERS_PATIENCE), async {
-            let install = async || CardFolder::install::<WasmOsCallback>(CARDS).await;
-            cards = Some(self.open_folder(&self.cards, install).await);
-            let install = async || BackupFolder::install::<WasmOsCallback>(BACKUPS).await;
-            backups = Some(self.open_folder(&self.backups, install).await);
-        })
-        .await;
-        let store = match in_time(cards, "pasta do índice") {
+        let install = async || CardFolder::install::<WasmOsCallback>(CARDS).await;
+        let cards = self.open_folder(&self.cards, install);
+        let cards = before(self.pause(FOLDER_PATIENCE), cards).await;
+        let mut store = match in_time(cards, "pasta do índice") {
             Ok(pool) => store.with_cards(CardFolder::new(pool, CARDS)),
             Err(why) => store.without_cards(why),
         };
-        Ok(match in_time(backups, "pasta do backup") {
-            Ok(pool) => store.with_backups(BackupFolder::new(pool, BACKUPS)),
-            Err(why) => store.without_backups(why),
-        })
+        // Enquanto ela não abre.
+        store.set_backups(Err(late(BACKUPS_NAME)));
+        Ok(store)
     }
 
     /// Abre a pasta, ou a retoma se este worker já a abriu. Insiste enquanto outro worker
@@ -296,6 +343,7 @@ impl Worker {
         };
         drop(store);
         self.close_pool();
+        self.serve_waiting();
         self.tell(StoreStatus::InOtherTab(TakeOver::NotAsked));
         held.release();
         if let Err(error) = self.wait_turn() {
@@ -304,10 +352,11 @@ impl Worker {
     }
 
     /// Solta os arquivos das três pastas. Se não der, encerra o worker, que os solta de todo jeito,
-    /// e a página abre outro.
+    /// e a página abre outro. A do backup, se ainda está abrindo, é solta por quem a abre.
     fn close_pool(&self) {
         let mut is_stuck = false;
-        for place in [&self.backups, &self.cards, &self.pool] {
+        let backups = (!self.is_opening_backups.get()).then_some(&self.backups);
+        for place in backups.into_iter().chain([&self.cards, &self.pool]) {
             let paused = place.borrow().as_ref().map(OpfsSAHPoolUtil::pause);
             is_stuck |= matches!(paused, Some(Err(_)));
         }
@@ -328,17 +377,17 @@ impl Worker {
     }
 }
 
+fn late(name: &str) -> StoreError {
+    StoreError::Failed(format!("{name}: demorou a abrir"))
+}
+
 /// `None` é a pasta que não abriu no prazo.
 fn in_time(
     folder: Option<Result<OpfsSAHPoolUtil, OpfsSAHError>>,
     name: &str,
 ) -> Result<OpfsSAHPoolUtil, StoreError> {
-    let why = match folder {
-        Some(Ok(pool)) => return Ok(pool),
-        Some(Err(error)) => error.to_string(),
-        None => "demorou a abrir".to_owned(),
-    };
-    Err(StoreError::Failed(format!("{name}: {why}")))
+    let folder = folder.ok_or_else(|| late(name))?;
+    folder.map_err(|error| StoreError::Failed(format!("{name}: {error}")))
 }
 
 fn post(scope: &DedicatedWorkerGlobalScope, notice: &Notice) {

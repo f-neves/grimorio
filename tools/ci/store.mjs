@@ -5,6 +5,8 @@
 // Sem o `flush`, ou com `synchronous=OFF`, estas provas passariam do mesmo jeito. Também
 // não cobre "Usar nesta aba" quando a outra aba está gravando ou não responde.
 //
+// As duas últimas falam com o worker sem a tela, e medem a abertura das pastas dele.
+//
 //   node tools/ci/store.mjs <dist>
 import { readFile } from 'node:fs/promises';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -51,7 +53,36 @@ const haltAt = (condition) => `{
   }
 }\n`;
 
+// Vai na frente do script do worker. Conta quanto leva cada pasta, do pedido à última
+// abertura de arquivo dela, e prende a do backup até a página mandar soltar, se pedido.
+const watchFolders = (isStuck) => `{
+  const times = {};
+  let now = null;
+  let release;
+  const released = new Promise((ok) => (release = ok));
+  addEventListener('message', ({ data }) => {
+    if (data === 'solte') release();
+    if (data === 'tempos') postMessage({ times });
+  });
+  const wrap = (kind, name, before) => {
+    const original = kind.prototype[name];
+    kind.prototype[name] = async function (...args) {
+      await before?.(...args);
+      const folder = now;
+      const done = await original.apply(this, args);
+      if (folder) folder.end = performance.now();
+      return done;
+    };
+  };
+  wrap(FileSystemDirectoryHandle, 'getDirectoryHandle', async (name) => {
+    if (name.startsWith('grimorio')) now = times[name] = { start: performance.now() };
+    if (${isStuck} && name === 'grimorio-backup') await released;
+  });
+  wrap(FileSystemFileHandle, 'createSyncAccessHandle');
+}\n`;
+
 let dist;
+let prefix = null;
 let halt = null;
 let isHalted = false;
 
@@ -66,10 +97,10 @@ async function answer(path, res) {
     res.writeHead(200, { 'content-type': 'text/html' }).end('<title>vazia</title>');
     return true;
   }
-  if (path === LOADER && halt) {
+  if (path === LOADER && (halt || prefix)) {
     const loader = await readFile(join(dist, LOADER), 'utf8');
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
-    res.end(haltAt(halt) + loader);
+    res.end((prefix ?? haltAt(halt)) + loader);
     return true;
   }
   return false;
@@ -239,6 +270,51 @@ async function interrupt(browser, origin, condition, expected) {
   if (seen !== expected) throw new Error(`esperava os decks "${expected}", há "${seen}"`);
 }
 
+/**
+ * O worker do banco sem a tela, numa página vazia, para falar direto com ele. Em `bank`:
+ * `ready`, os ms até o "pronto"; `ask`, que manda um pedido e dá a resposta e a demora.
+ */
+async function bare(browser, origin) {
+  const tab = await open(browser, `${origin}/vazia`);
+  await tab.run(`new Promise((ok, fail) => {
+    const start = performance.now();
+    const worker = new Worker('${LOADER}', { name: 'prova' });
+    const pending = new Map();
+    let last = 0;
+    let onTimes;
+    const bank = {
+      ask: (call) => new Promise((answer) => {
+        const asked = performance.now();
+        last += 1;
+        pending.set(last, (text) =>
+          answer({ text, ms: Math.round(performance.now() - asked) }));
+        worker.postMessage([last, JSON.stringify(call)]);
+      }),
+      release: () => worker.postMessage('solte'),
+      times: () => new Promise((answer) => {
+        onTimes = answer;
+        worker.postMessage('tempos');
+      }),
+    };
+    window.bank = bank;
+    worker.onerror = (event) => fail(new Error(event.message));
+    worker.onmessage = ({ data }) => {
+      if (data.times) return onTimes(data.times);
+      if (Array.isArray(data)) {
+        pending.get(data[0])(data[1]);
+        return pending.delete(data[0]);
+      }
+      if (data === '{"Status":"Ready"}') {
+        bank.ready = Math.round(performance.now() - start);
+        ok();
+      } else if (/Failed|Broken|Mismatched/.test(data)) fail(new Error(data));
+    };
+  })`);
+  return tab;
+}
+
+const BEGIN = `bank.ask({ Backup: { begin: { bytes: 1000 } } })`;
+
 // Na ordem: cada uma parte do que a anterior deixou.
 const CASES = {
   'o deck continua depois de recarregar': async (browser, origin) => {
@@ -293,6 +369,44 @@ const CASES = {
     await first.close();
     const verdict = await integrity(browser, origin);
     if (verdict !== 'ok') throw new Error(`banco danificado: ${verdict}`);
+  },
+  'pasta do backup presa não atrasa o banco': async (browser, origin) => {
+    prefix = watchFolders(true);
+    const tab = await bare(browser, origin);
+    // Quando o banco esperava por ela, eram 3 s a mais.
+    const ready = await tab.run('bank.ready');
+    if (ready >= 3_000) throw new Error(`o banco levou ${ready} ms`);
+    const decks = await tab.run(`bank.ask({ Decks: { list: {} } })`);
+    if (!decks.text.includes(VICTIM)) throw new Error(`a lista de decks: ${decks.text}`);
+    const refused = await tab.run(BEGIN);
+    if (!refused.text.includes('pasta do backup: demorou a abrir') || refused.ms < 2_500)
+      throw new Error(`com a pasta presa: ${JSON.stringify(refused)}`);
+    // O pedido que espera é atendido assim que ela abre.
+    const waited = await tab.run(`{
+      const answer = ${BEGIN};
+      setTimeout(bank.release, 300);
+      answer;
+    }`);
+    if (waited.text !== '{"Ok":null}' || waited.ms < 300 || waited.ms >= 2_500)
+      throw new Error(`com a pasta solta: ${JSON.stringify(waited)}`);
+    console.log(`  pronto em ${ready} ms com a pasta presa`);
+    noErrors(tab);
+    await tab.close();
+  },
+  'quanto leva cada pasta': async (browser, origin) => {
+    prefix = watchFolders(false);
+    for (let round = 1; round <= 3; round += 1) {
+      const tab = await bare(browser, origin);
+      const begun = await tab.run(BEGIN);
+      if (begun.text !== '{"Ok":null}') throw new Error(`o backup não começou: ${begun.text}`);
+      const times = Object.entries(await tab.run('bank.times()'));
+      if (times.length !== 3) throw new Error(`não são três pastas: ${JSON.stringify(times)}`);
+      const spent = times.map(([name, { start, end }]) => `${name} ${Math.round(end - start)} ms`);
+      console.log(`  ${spent.join(', ')}; pronto em ${await tab.run('bank.ready')} ms`);
+      noErrors(tab);
+      await tab.close();
+    }
+    prefix = null;
   },
 };
 

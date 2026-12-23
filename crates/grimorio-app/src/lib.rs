@@ -69,7 +69,11 @@ mod shell {
 
     fn connect(app: &AppHandle, api: &PluginApi<Wry, ()>) -> Result<(), Box<dyn Error>> {
         let handle = app.clone();
-        let bank = Arc::new(Bank::start(move || open(&handle), answer));
+        let bank = Arc::new(Bank::start(
+            move || open(&handle),
+            Store::cancel_backup,
+            answer,
+        ));
         app.manage(Arc::clone(&bank));
         // O Kotlin espera a volta da chamada, e com ela a fila.
         let ending: Channel = Channel::new(move |_| {
