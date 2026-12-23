@@ -11,7 +11,7 @@ use leptos::prelude::*;
 use crate::{
     Notices,
     over_limit::OverLimitNotice,
-    writes::{Ask, Change, Mark, Settled, Write, Writes, landed_by},
+    writes::{Ask, Change, Mark, Settled, Write, Writes, landed_by, one},
 };
 
 type Decks = Vec<DeckSummary>;
@@ -65,6 +65,15 @@ impl DeckList {
         self.writes.is_doubtful(&id.0)
     }
 
+    /// Atualiza um deck que a tela dele gravou.
+    pub(crate) fn amend(self, deck: DeckSummary) {
+        self.writes.amend(move |decks| {
+            if let Some(old) = decks.iter_mut().find(|old| old.id == deck.id) {
+                *old = deck;
+            }
+        });
+    }
+
     /// Lê de novo se alguma tela já leu.
     pub(crate) fn reread(self) {
         self.writes.reread();
@@ -92,7 +101,7 @@ impl DeckList {
         self.writes.push(Write {
             title: "Não consegui criar o deck",
             name: name.clone(),
-            target: shown.id.0.clone(),
+            targets: one(&shown.id.0),
             mark: Mark::Creating,
             // Com o mesmo nome e que não se conhecia: é ele.
             landed: Arc::new(move |before: &Decks, now: &Decks| {
@@ -159,7 +168,7 @@ impl DeckList {
         self.writes.push(Write {
             title: "Não consegui mudar a ordem",
             name: self.name_of(id),
-            target: id.0.clone(),
+            targets: one(&id.0),
             mark: Mark::Saving,
             landed: landed_by(preview.clone()),
             needs_answer: false,
@@ -183,7 +192,7 @@ impl DeckList {
         self.writes.push(Write {
             title: "Não consegui excluir o deck",
             name: self.name_of(&id),
-            target: id.0.clone(),
+            targets: one(&id.0),
             mark: Mark::Deleting,
             landed: Arc::new(move |_, now| now.iter().all(|deck| deck.id != wanted)),
             needs_answer: false,
@@ -219,7 +228,7 @@ impl DeckList {
         self.writes.push(Write {
             title,
             name: self.name_of(&id),
-            target: id.0.clone(),
+            targets: one(&id.0),
             mark: Mark::Saving,
             landed: landed_by(preview.clone()),
             // As cartas acima do limite vêm na resposta.

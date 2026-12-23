@@ -8,7 +8,7 @@
 //! repete sozinha: a gravação pode ter entrado. Quem demora aparece no aviso de
 //! [`Waiting`]. A leitura corre por fora e não segura as gravações.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use grimorio_core::storage::{Reply, StoreError};
 use leptos::{prelude::*, task::spawn_local};
@@ -22,6 +22,13 @@ use crate::{
 /// O que uma gravação faz com o que a tela mostra.
 pub(crate) type Change<S> = Arc<dyn Fn(&mut S) + Send + Sync>;
 pub(crate) type Ask<S> = Arc<dyn Fn(&S) -> Reply<Settled<S>> + Send + Sync>;
+
+/// O que uma gravação muda: ids de decks ou de cartas.
+pub(crate) type Targets = Arc<HashSet<String>>;
+
+pub(crate) fn one(target: &str) -> Targets {
+    Arc::new(HashSet::from([target.to_owned()]))
+}
 
 /// Como mostrar o que ainda não foi gravado.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -55,10 +62,10 @@ pub(crate) struct Settled<S> {
 pub(crate) struct Write<S> {
     /// O que dizer se falhar.
     pub(crate) title: &'static str,
-    /// De que deck ela é.
+    /// De que deck ela é, ou de que carta.
     pub(crate) name: String,
     /// O que ela muda. Uma gravação mais nova no mesmo alvo impede repetir esta.
-    pub(crate) target: String,
+    pub(crate) targets: Targets,
     pub(crate) mark: Mark,
     pub(crate) preview: Change<S>,
     /// Pede ao banco. Recebe o que está gravado, já com esta mudança.
@@ -75,7 +82,7 @@ impl<S> Clone for Write<S> {
         Self {
             title: self.title,
             name: self.name.clone(),
-            target: self.target.clone(),
+            targets: self.targets.clone(),
             mark: self.mark,
             preview: self.preview.clone(),
             send: self.send.clone(),
@@ -187,7 +194,7 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
     /// Esta gravação ficou sem resposta, e a tela ainda não sabe se ela entrou?
     pub(crate) fn is_doubtful(self, target: &str) -> bool {
         self.doubtful
-            .with(|doubtful| matches!(doubtful, Some((write, _)) if write.target == target))
+            .with(|doubtful| matches!(doubtful, Some((write, _)) if write.targets.contains(target)))
     }
 
     /// O que está pendente neste alvo. Excluir pesa mais do que mudar.
@@ -196,10 +203,35 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         let pending = self.pending.read();
         let doubtful = doubtful.iter().map(|(write, _)| write);
         let writes = doubtful.chain(pending.iter().map(|(_, write)| write));
-        let mut marks = writes.filter(|w| w.target == target).map(|w| w.mark);
+        let mut marks = writes
+            .filter(|w| w.targets.contains(target))
+            .map(|w| w.mark);
         let first = marks.next()?;
         let mut all = [first].into_iter().chain(marks);
         Some(all.find(|mark| *mark != Mark::Saving).unwrap_or(first))
+    }
+
+    /// Falta gravar alguma coisa, ou saber se foi gravada?
+    pub(crate) fn is_writing(self) -> bool {
+        !self.pending.read().is_empty() || self.doubtful.read().is_some()
+    }
+
+    /// Há leitura ou gravação em curso?
+    pub(crate) fn is_busy(self) -> bool {
+        untrack(|| self.is_writing()) || self.progress.with_value(|now| now.reading.is_some())
+    }
+
+    /// Leva ao que está gravado uma mudança que outra fila gravou. A leitura em curso
+    /// pode ter saído antes dela, e é refeita.
+    pub(crate) fn amend(self, change: impl FnOnce(&mut S)) {
+        self.saved.update(|saved| {
+            if let Some(saved) = saved {
+                change(saved);
+            }
+        });
+        if self.progress.with_value(|now| now.reading.is_some()) {
+            self.progress.update_value(|now| now.must_read = true);
+        }
     }
 
     /// Lê de novo, depois das gravações pendentes.
@@ -223,7 +255,7 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
 
     /// Põe uma gravação na fila.
     pub(crate) fn push(self, write: Write<S>) {
-        self.failure().outdate(&write.target);
+        self.failure().outdate(&write.targets);
         let wait = self.waiting().start(Kind::Write);
         self.pending.update(|pending| pending.push((wait, write)));
         self.run();
@@ -309,7 +341,7 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
     fn is_newest(self, write: &Write<S>) -> bool {
         self.pending.with_untracked(|pending| {
             let mut newer = pending.iter();
-            newer.all(|(_, newer)| newer.target != write.target)
+            newer.all(|(_, newer)| newer.targets.is_disjoint(&write.targets))
         })
     }
 

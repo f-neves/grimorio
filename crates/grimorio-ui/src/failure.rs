@@ -8,7 +8,13 @@ use std::sync::Arc;
 use grimorio_core::storage::StoreError;
 use leptos::{html, prelude::*};
 
-use crate::{access::Access, dialogs::Dialog, modal::Modal, parts::Button, writes::Write};
+use crate::{
+    access::Access,
+    dialogs::Dialog,
+    modal::Modal,
+    parts::Button,
+    writes::{Targets, Write},
+};
 
 pub(crate) type Retry = Arc<dyn Fn() + Send + Sync>;
 
@@ -16,10 +22,10 @@ pub(crate) type Retry = Arc<dyn Fn() + Send + Sync>;
 struct Report {
     number: u32,
     title: &'static str,
-    /// De que deck era a gravação.
+    /// De que deck, ou de que carta, era a gravação.
     name: String,
     /// O que a gravação mudava.
-    target: String,
+    targets: Targets,
     text: String,
     retry: Option<Retry>,
 }
@@ -49,7 +55,7 @@ impl Failure {
         let Write {
             title,
             name,
-            target,
+            targets,
             ..
         } = write;
         self.count.update_value(|count| *count += 1);
@@ -58,7 +64,7 @@ impl Failure {
             number: self.count.get_value(),
             title,
             name,
-            target,
+            targets,
             text: match error {
                 // Pode ter entrado. A tela já está relendo.
                 StoreError::Interrupted => "O banco deste aparelho caiu antes de responder. A mudança pode não ter sido gravada.".to_owned(),
@@ -70,9 +76,10 @@ impl Failure {
         self.modal.open_when_free();
     }
 
-    /// Há uma gravação mais nova neste alvo: repetir a que falhou a desfaria.
-    pub(crate) fn outdate(self, target: &str) {
-        let is_old = |report: &Report| report.target == target && report.retry.is_some();
+    /// Há uma gravação mais nova nestes alvos: repetir a que falhou a desfaria.
+    pub(crate) fn outdate(self, targets: &Targets) {
+        let is_old =
+            |report: &Report| report.retry.is_some() && !report.targets.is_disjoint(targets);
         if self
             .reports
             .with_untracked(|reports| reports.iter().any(is_old))

@@ -5,11 +5,15 @@
 
 mod access;
 mod deck_list;
+mod deck_screen;
+mod deck_view;
 mod decks;
 pub mod dialogs;
 mod failure;
 mod icons;
+mod images;
 pub mod modal;
+mod open_deck;
 mod over_limit;
 pub mod parts;
 mod shell;
@@ -23,13 +27,15 @@ mod writes;
 use access::{Access, OtherTab, OtherTabCover, is_covered};
 pub use access::{Advice, Stores};
 use deck_list::DeckList;
-use decks::{DeckScreen, Decks};
+use deck_screen::DeckScreen;
+use decks::Decks;
 use failure::{Failure, FailureDialog, FailureWaiting};
 use leptos::prelude::*;
 use leptos_router::{
     components::{A, Route, Router, Routes},
     path,
 };
+use open_deck::OpenDecks;
 use over_limit::{OverLimitDialog, OverLimitNotice};
 use parts::EmptyState;
 use shell::{Menus, Pending, ScreenHeader, Sidebar, Tabs};
@@ -59,9 +65,14 @@ fn connect(stores: Stores) -> Notices {
         waiting: Waiting::new(),
     };
     provide_context(notices);
-    let list = DeckList::new(decks, &notices);
+    let list = DeckList::new(decks.clone(), &notices);
     provide_context(list);
-    access.watch(move || list.reread());
+    let open = OpenDecks::new(decks, list, &notices);
+    provide_context(open);
+    access.watch(move || {
+        list.reread();
+        open.reread();
+    });
     notices
 }
 

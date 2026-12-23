@@ -3,7 +3,6 @@
 #![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
 
 use grimorio_core::{
-    card_meta::Color,
     decks::{DeckId, DeckSummary},
     storage::StoreError,
 };
@@ -17,8 +16,9 @@ use crate::{
     dialogs::{Action, ActionMenu, ConfirmDialog, Dialog, Placement, PromptDialog},
     failure::can_retry,
     icons,
+    images::{NORMAL, card_image},
     modal::{Modal, navigate},
-    parts::{Badge, EmptyState, ErrorState, Icon, Loading, OrnamentRule},
+    parts::{Badge, ColorPips, EmptyState, ErrorState, Icon, Loading, OrnamentRule},
     shell::{ScreenHeader, Tabs},
     sortable::{SortableGrid, Sorter},
     writes::Mark,
@@ -203,24 +203,6 @@ fn deck_href(id: &DeckId) -> String {
     format!("/deck/{}", id.0)
 }
 
-/// O endereço da imagem de uma impressão, no Scryfall.
-fn card_image(printing: &str) -> Option<String> {
-    let (first, second) = (printing.get(0..1)?, printing.get(1..2)?);
-    Some(format!(
-        "https://cards.scryfall.io/normal/front/{first}/{second}/{printing}.jpg"
-    ))
-}
-
-fn color_name(color: Color) -> &'static str {
-    match color {
-        Color::White => "branco",
-        Color::Blue => "azul",
-        Color::Black => "preto",
-        Color::Red => "vermelho",
-        Color::Green => "verde",
-    }
-}
-
 #[component]
 fn DeckTile(
     list: DeckList,
@@ -266,7 +248,7 @@ fn DeckTile(
     let image = Memo::new(move |_| {
         let deck = deck.read();
         let printing = deck.cover.as_deref().or(deck.commander.as_deref());
-        printing.and_then(card_image)
+        printing.and_then(|printing| card_image(printing, NORMAL, false))
     });
     let cover = move || match image
         .get()
@@ -291,10 +273,6 @@ fn DeckTile(
     };
     let info = move || {
         let deck = deck.get();
-        let names: Vec<_> = deck.colors.iter().copied().map(color_name).collect();
-        let pips = deck.colors.iter().map(|color| {
-            view! { <span class=format!("pip {}", color.letter().to_ascii_lowercase())></span> }
-        });
         let cards = if deck.card_count == 1 {
             "carta"
         } else {
@@ -304,14 +282,7 @@ fn DeckTile(
             <span class="deck-name">{deck.name}</span>
             {deck.format.map(|label| view! { <Badge label/> })}
             <span class="deck-numbers">
-                {(!names.is_empty())
-                    .then(|| {
-                        view! {
-                            <span class="pips" role="img" aria-label=names.join(", ")>
-                                {pips.collect_view()}
-                            </span>
-                        }
-                    })}
+                <ColorPips colors=deck.colors/>
                 {deck
                     .is_virtual
                     .then(|| {
@@ -545,31 +516,5 @@ fn FormatList(
                 Callback::new(move |()| menu.other_format.open()),
             )}
         </div>
-    }
-}
-
-/// A tela de um deck, que ainda não foi feita.
-#[component]
-pub(crate) fn DeckScreen() -> impl IntoView {
-    view! {
-        <ScreenHeader title="Deck" parent="/"/>
-        <div class="content">
-            <EmptyState title="Em construção" text="As cartas do deck ainda não têm tela."/>
-        </div>
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::card_image;
-
-    #[test]
-    fn image_address() {
-        let address = card_image("824b2d73-2151-4e5e-9f05-8f63e2bdcaa9");
-        let expected =
-            "https://cards.scryfall.io/normal/front/8/2/824b2d73-2151-4e5e-9f05-8f63e2bdcaa9.jpg";
-        assert_eq!(address.as_deref(), Some(expected));
-        assert_eq!(card_image("8"), None);
-        assert_eq!(card_image("çç"), None);
     }
 }

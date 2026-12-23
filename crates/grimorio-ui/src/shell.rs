@@ -262,13 +262,16 @@ fn has_previous_screen() -> bool {
 pub(crate) fn ScreenHeader(
     /// O nome da tela.
     #[prop(into)]
-    title: String,
+    title: Signal<String>,
     /// A tela mãe, para onde o voltar vai quando não há tela anterior. Tela de aba
     /// não tem, nem mostra a seta.
     #[prop(optional)]
     parent: Option<&'static str>,
+    /// O botão da direita.
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
-    document().set_title(&format!("{title} · Grimório"));
+    Effect::new(move || document().set_title(&format!("{} · Grimório", title.read())));
     view! {
         <header class="screen-header">
             {parent
@@ -276,7 +279,8 @@ pub(crate) fn ScreenHeader(
                     let on_click = move || go_back(parent);
                     view! { <IconButton icon=icons::CHEVRON_LEFT label="Voltar" on_click/> }
                 })}
-            <h1>{title}</h1>
+            <h1>{move || title.get()}</h1>
+            {children.map(|children| children())}
         </header>
     }
 }

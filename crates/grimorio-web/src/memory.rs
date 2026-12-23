@@ -11,7 +11,10 @@
 //! - `banco-decks`: quantos decks existem ao abrir a página;
 //! - `banco-estado`: `abrindo`, `outra-aba`, `mais-novo`, `falhou` ou, sem nada, aberto.
 //!   Lido ao abrir a página, a cada `retry` e a cada evento `banco` da janela;
-//! - `banco-outra`: com `solta`, a outra aba entrega o banco quando se pede.
+//! - `banco-outra`: com `solta`, a outra aba entrega o banco quando se pede;
+//! - `banco-cartas`: quantas linhas tem o primeiro deck.
+
+mod cards;
 
 use std::{
     cell::{Cell, RefCell},
@@ -27,7 +30,7 @@ use grimorio_core::{
     deck_import::CardZone,
     decks::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-        DeckWritten, NewDeckCard, PrintingChange, over_limit,
+        DeckWritten, NewDeckCard, Printing, PrintingChange, over_limit,
     },
     storage::{Reply, StoreAccess, StoreError, StoreStatus, TakeOver},
 };
@@ -222,20 +225,20 @@ fn sample(index: usize) -> Deck {
         SAMPLES[index % SAMPLES.len()];
     let some = |text: &str| Some(text.to_owned()).filter(|text| !text.is_empty());
     let id = DeckId(format!("exemplo-{index}"));
-    // Quatro cópias, para o aviso de limite aparecer ao mudar o formato.
-    let card = DeckCard {
-        id: DeckCardId(format!("carta-{index}")),
-        deck_id: id.clone(),
-        zone: CardZone::Main,
-        name: "Lightning Bolt".to_owned(),
-        quantity: 4,
-        finish: CardFinish::Nonfoil,
-        proxy: false,
-        oracle_id: None,
-        printing_id: None,
-        printing: None,
-        added_at: 0,
+    let mut cards = if card_count == 0 {
+        Vec::new()
+    } else {
+        sample_cards(&id, commander, index)
     };
+    if card_count == 1 {
+        cards.retain(|card| card.name == "Sol Ring");
+    }
+    // As cartas que faltam para a contagem são terrenos básicos.
+    let copies: u64 = cards.iter().map(|card| u64::from(card.quantity)).sum();
+    if let Some(card) = cards.iter_mut().find(|card| card.name == "Mountain") {
+        let missing = card_count.saturating_sub(copies);
+        card.quantity += u32::try_from(missing).unwrap_or_default();
+    }
     let round = index / SAMPLES.len();
     Deck {
         summary: DeckSummary {
@@ -249,15 +252,158 @@ fn sample(index: usize) -> Deck {
             is_virtual,
             cover: some(cover),
             commander: some(commander),
-            card_count,
+            card_count: count(&cards),
             colors: colors.chars().filter_map(Color::from_letter).collect(),
         },
-        cards: if card_count == 0 {
-            Vec::new()
-        } else {
-            vec![card]
-        },
+        cards,
     }
+}
+
+fn count(cards: &[DeckCard]) -> u64 {
+    cards.iter().map(|card| u64::from(card.quantity)).sum()
+}
+
+/// As cartas do primeiro deck passam por todos os casos. Os outros têm poucas.
+fn sample_cards(deck: &DeckId, commander: &str, index: usize) -> Vec<DeckCard> {
+    let card = |at: usize, printing: Printing| DeckCard {
+        id: DeckCardId(format!("{}-carta-{at}", deck.0)),
+        deck_id: deck.clone(),
+        zone: if printing.id == commander {
+            CardZone::Commander
+        } else {
+            CardZone::Main
+        },
+        name: printing.name.clone(),
+        quantity: 1,
+        finish: CardFinish::Nonfoil,
+        proxy: false,
+        oracle_id: Some(printing.oracle_id.clone()),
+        printing_id: Some(printing.id.clone()),
+        printing: Some(printing),
+        added_at: i64::try_from(at).unwrap_or_default(),
+    };
+    let lines = read("banco-cartas").and_then(|lines| lines.parse().ok());
+    let mut cards: Vec<DeckCard> = match lines {
+        Some(lines) if index == 0 => {
+            let printings = cards::printings();
+            let printings = printings.iter().cycle().take(lines).enumerate();
+            let numbered = printings.map(|(at, printing)| {
+                let mut printing = printing.clone();
+                let round = at / 25;
+                if round > 0 {
+                    printing.oracle_id = format!("{}-{round}", printing.oracle_id);
+                    printing.name = format!("{} {round}", printing.name);
+                }
+                card(at, printing)
+            });
+            return numbered.collect();
+        }
+        _ => {
+            let printings = cards::printings().into_iter().enumerate();
+            let wanted = |printing: &Printing| {
+                index == 0
+                    || printing.id == commander
+                    || matches!(&*printing.name, "Lightning Bolt" | "Mountain" | "Sol Ring")
+            };
+            let printings = printings.filter(|(_, printing)| {
+                wanted(printing) && (printing.id != KRENKO || commander == KRENKO)
+            });
+            printings.map(|(at, printing)| card(at, printing)).collect()
+        }
+    };
+    for card in &mut cards {
+        match &*card.name {
+            "Lightning Bolt" => card.quantity = 4,
+            _ if index > 0 => {}
+            "Dragon's Approach" => card.quantity = 9,
+            "Sol Ring" => card.finish = CardFinish::Foil,
+            "Lightning Greaves" => card.finish = CardFinish::Etched,
+            "Emrakul, the Aeons Torn" => card.proxy = true,
+            "Lurrus of the Dream-Den" => card.zone = CardZone::Companion,
+            "Shock" | "Boros Charm" => card.zone = CardZone::Side,
+            "Rite of Passage" => card.zone = CardZone::Maybe,
+            // Chegou por sincronização antes dos dados da impressão.
+            "Mind Stone" => card.printing = None,
+            _ => {}
+        }
+    }
+    if index == 0 {
+        cards.push(DeckCard {
+            id: DeckCardId(format!("{}-pendente", deck.0)),
+            deck_id: deck.clone(),
+            zone: CardZone::Main,
+            name: "Goblin que ninguém achou".to_owned(),
+            quantity: 2,
+            finish: CardFinish::Nonfoil,
+            proxy: false,
+            oracle_id: None,
+            printing_id: None,
+            printing: None,
+            added_at: 99,
+        });
+    }
+    cards
+}
+
+/// As linhas que o banco de verdade juntaria.
+fn is_same_line(one: &DeckCard, other: &DeckCard) -> bool {
+    one.zone == other.zone
+        && one.name == other.name
+        && one.finish == other.finish
+        && one.proxy == other.proxy
+        && one.printing_id == other.printing_id
+}
+
+/// Muda as cartas citadas. A que `change` deixa com zero sai do deck.
+fn edit(
+    decks: &mut [Deck],
+    ids: &[DeckCardId],
+    change: impl Fn(&mut DeckCard),
+) -> Result<CardsWritten, StoreError> {
+    let Some(first) = ids.first() else {
+        return Ok(CardsWritten::default());
+    };
+    let mut open = decks.iter_mut();
+    let deck = open
+        .find(|deck| deck.cards.iter().any(|card| card.id == *first))
+        .ok_or(StoreError::NotFound)?;
+    if !ids
+        .iter()
+        .all(|id| deck.cards.iter().any(|card| card.id == *id))
+    {
+        return Err(StoreError::NotFound);
+    }
+    let mut written = CardsWritten::default();
+    let mut touched = Vec::new();
+    for id in ids {
+        let Some(at) = deck.cards.iter().position(|card| card.id == *id) else {
+            continue;
+        };
+        let mut card = deck.cards.remove(at);
+        change(&mut card);
+        let same = deck
+            .cards
+            .iter_mut()
+            .find(|other| is_same_line(other, &card));
+        if card.quantity == 0 {
+            written.removed.push(card.id);
+        } else if let Some(same) = same {
+            same.quantity = same.quantity.saturating_add(card.quantity);
+            touched.push(same.id.clone());
+            written.removed.push(card.id);
+        } else {
+            touched.push(card.id.clone());
+            deck.cards.insert(at, card);
+        }
+    }
+    deck.summary.card_count = count(&deck.cards);
+    let changed = deck.cards.iter().filter(|card| touched.contains(&card.id));
+    written.changed = changed.cloned().collect();
+    written.over_limit = over_limit(deck.summary.format.as_deref(), &deck.cards, |card| {
+        touched.contains(&card.id)
+    });
+    written.decks = vec![deck.summary.clone()];
+    Ok(written)
 }
 
 fn storage() -> Option<Object> {
@@ -349,8 +495,8 @@ impl MemoryStore {
         })
     }
 
-    /// As cartas entram com a tela do deck.
-    fn cards(&self, call: &'static str) -> Reply<CardsWritten> {
+    /// Dependem da busca de cartas.
+    fn missing(&self, call: &'static str) -> Reply<CardsWritten> {
         self.reply(call, |_| {
             Err(StoreError::Failed("ainda não existe na memória".to_owned()))
         })
@@ -431,34 +577,46 @@ impl DeckStore for MemoryStore {
     }
 
     fn add_card(&self, _: DeckId, _: NewDeckCard) -> Reply<CardsWritten> {
-        self.cards("add_card")
+        self.missing("add_card")
     }
 
-    fn set_quantity(&self, _: DeckCardId, _: u32) -> Reply<CardsWritten> {
-        self.cards("set_quantity")
+    fn set_quantity(&self, card: DeckCardId, quantity: u32) -> Reply<CardsWritten> {
+        self.reply("set_quantity", move |decks| {
+            edit(decks, &[card], |card| card.quantity = quantity)
+        })
     }
 
-    fn remove_cards(&self, _: Vec<DeckCardId>) -> Reply<CardsWritten> {
-        self.cards("remove_cards")
+    fn remove_cards(&self, cards: Vec<DeckCardId>) -> Reply<CardsWritten> {
+        self.reply("remove_cards", move |decks| {
+            edit(decks, &cards, |card| card.quantity = 0)
+        })
     }
 
-    fn clear(&self, _: DeckId) -> Reply<CardsWritten> {
-        self.cards("clear")
+    fn clear(&self, deck: DeckId) -> Reply<CardsWritten> {
+        self.reply("clear", move |decks| {
+            let cards = &find(decks, &deck)?.cards;
+            let ids: Vec<_> = cards.iter().map(|card| card.id.clone()).collect();
+            edit(decks, &ids, |card| card.quantity = 0)
+        })
     }
 
-    fn move_cards(&self, _: Vec<DeckCardId>, _: CardZone) -> Reply<CardsWritten> {
-        self.cards("move_cards")
+    fn move_cards(&self, cards: Vec<DeckCardId>, zone: CardZone) -> Reply<CardsWritten> {
+        self.reply("move_cards", move |decks| {
+            edit(decks, &cards, |card| card.zone = zone)
+        })
     }
 
-    fn set_proxy(&self, _: Vec<DeckCardId>, _: bool) -> Reply<CardsWritten> {
-        self.cards("set_proxy")
+    fn set_proxy(&self, cards: Vec<DeckCardId>, proxy: bool) -> Reply<CardsWritten> {
+        self.reply("set_proxy", move |decks| {
+            edit(decks, &cards, |card| card.proxy = proxy)
+        })
     }
 
     fn set_printings(&self, _: Vec<PrintingChange>) -> Reply<CardsWritten> {
-        self.cards("set_printings")
+        self.missing("set_printings")
     }
 
     fn replace_cards(&self, _: DeckId, _: Vec<NewDeckCard>) -> Reply<CardsWritten> {
-        self.cards("replace_cards")
+        self.missing("replace_cards")
     }
 }
