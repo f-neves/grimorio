@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 /// A página foi de 980.963 a 1.252.813 com a busca de cartas: é a primeira tela que usa o
 /// `grimorio-scryfall`, e ele vem inteiro, com a resolução de lista. Quem só abre a lista
 /// de decks baixa isso à toa, até a página ser dividida em pedaços.
-const MAX_BYTES: [(&str, u64); 2] = [("grimorio-web", 1_278_000), ("store-worker", 1_531_000)];
+const MAX_BYTES: [(&str, u64); 2] = [("grimorio-web", 1_278_000), ("store-worker", 1_697_000)];
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador
