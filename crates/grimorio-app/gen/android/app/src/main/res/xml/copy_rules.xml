@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Nada sai do aparelho por conta do Android. O allowBackup desligado não basta: em alguns
+    aparelhos, ele não impede a cópia direta para um celular novo.
+    https://developer.android.com/identity/data/autobackup
+
+    Seção que falta copia tudo, e com um include só vai o que ele diz. Por isso cada uma tem um
+    include, de um arquivo que nunca existe: pasta nova também fica de fora sem ninguém lembrar.
+    Se os decks passarem a ir para o celular novo, entre aqui só o banco. A pasta do WebView nunca:
+    ela guarda a sessão da conta, que não pode valer em dois aparelhos.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="file" path="nada" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="nada" />
+    </device-transfer>
+    <cross-platform-transfer platform="ios">
+        <include domain="file" path="nada" />
+        <platform-specific-params bundleId="nenhum" teamId="nenhum" contentVersion="1" />
+    </cross-platform-transfer>
+</data-extraction-rules>

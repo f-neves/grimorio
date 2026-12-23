@@ -27,6 +27,7 @@ mod tests {
             "http://tauri.localhost/",
             "http://tauri.localhost/deck/1?a=b#c",
             "http://tauri.localhost:80/",
+            "HTTP://TAURI.LOCALHOST/",
         ] {
             assert!(is_home(&Url::parse(home)?), "{home}");
         }
@@ -45,6 +46,7 @@ mod tests {
             "data:text/html,fora",
             "file:///sdcard/fora.html",
             "about:blank",
+            "javascript:alert(1)",
         ] {
             assert!(!is_home(&Url::parse(outside)?), "{outside}");
         }

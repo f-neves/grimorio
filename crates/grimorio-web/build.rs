@@ -3,7 +3,7 @@
 //! a marca sem ninguém ter de lembrar.
 
 use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::{env, fs, io};
 
 const SOURCES: [&str; 5] = [
     "../grimorio-core/src",
@@ -28,6 +28,11 @@ fn main() -> io::Result<()> {
         }
     }
     println!("cargo::rustc-env=GRIMORIO_PROTOCOL={hash:016x}");
+    // O `tools/split` precisa das relocações para separar a página publicada.
+    let is_wasm = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32");
+    if is_wasm && env::var("PROFILE").as_deref() == Ok("release") {
+        println!("cargo::rustc-link-arg-bin=grimorio-web=--emit-relocs");
+    }
     Ok(())
 }
 

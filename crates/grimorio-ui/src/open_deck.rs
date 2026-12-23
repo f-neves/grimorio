@@ -489,6 +489,9 @@ fn has_landed(before: &Deck, now: &Deck, card: &DeckCard) -> bool {
     copies(now) >= copies(before).saturating_add(card.quantity)
 }
 
+#[cfg(all(test, target_arch = "wasm32"))]
+mod browser_tests;
+
 #[cfg(test)]
 mod tests {
     use grimorio_core::{

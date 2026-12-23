@@ -148,6 +148,171 @@ pub fn edit_lines(cards: &mut Vec<DeckCard>, ids: &[DeckCardId], change: impl Fn
     cards.retain(|card| card.quantity > 0);
 }
 
+/// O que a linha leva quando a carta não cabe em nenhuma do deck.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewLine {
+    pub id: DeckCardId,
+    pub deck_id: DeckId,
+    pub added_at: i64,
+}
+
+/// Soma uma carta às linhas do deck, na ordem dele, e devolve o lugar da que ficou com as
+/// cópias. `None` se a soma não cabe em 32 bits, e então nada muda. A regra está em
+/// [`add_lines`].
+pub fn add_line(cards: &mut Vec<DeckCard>, new: &NewDeckCard, line: NewLine) -> Option<usize> {
+    add_lines(cards, [(new, line)]).ok()?.pop()
+}
+
+/// Soma cartas às linhas do deck, uma depois da outra, e devolve o lugar da linha que ficou
+/// com cada uma. É a regra de `add_card` e `add_cards`. Se uma soma não cabe em 32 bits,
+/// nada muda, e o erro é o lugar da carta em `new`.
+///
+/// A carta pedida ([`NewPrinting::Asked`]) e a que só tem nome ficam na linha idêntica, ou
+/// entram no fim. A sugerida fica na linha que a carta já tem na mesma zona, com o mesmo
+/// acabamento e a mesma marca de proxy, em qualquer edição: a de mais cópias e, no empate,
+/// a primeira. Se essa for pendente e a zona não tiver a carta com edição, ela ganha a
+/// sugerida.
+///
+/// As linhas da mesma impressão ficam com os dados que a carta nova traz, como no banco.
+pub fn add_lines<'a>(
+    cards: &mut Vec<DeckCard>,
+    new: impl IntoIterator<Item = (&'a NewDeckCard, NewLine)>,
+) -> Result<Vec<usize>, usize> {
+    let mut lines = Lines::new(cards.clone());
+    let mut places = Vec::new();
+    for (at, (new, line)) in new.into_iter().enumerate() {
+        places.push(lines.add(new, line).ok_or(at)?);
+    }
+    *cards = lines.cards;
+    Ok(places)
+}
+
+/// As linhas de um deck, com um índice do que liga umas às outras. Sem ele, cada carta
+/// somada compararia os nomes do deck inteiro.
+struct Lines {
+    cards: Vec<DeckCard>,
+    keys: Vec<CardKey>,
+    /// As linhas que têm, ou já tiveram, cada impressão, carta, nome ou face.
+    places: HashMap<String, Vec<usize>>,
+}
+
+impl Lines {
+    fn new(cards: Vec<DeckCard>) -> Self {
+        let mut lines = Self {
+            keys: cards.iter().map(DeckCard::key).collect(),
+            cards,
+            places: HashMap::new(),
+        };
+        for at in 0..lines.cards.len() {
+            lines.note(at);
+        }
+        lines
+    }
+
+    fn note(&mut self, at: usize) {
+        for tie in self.keys[at].ties() {
+            let places = self.places.entry(tie).or_default();
+            if !places.contains(&at) {
+                places.push(at);
+            }
+        }
+    }
+
+    fn set_printing(&mut self, at: usize, printing: &Printing) {
+        let card = &mut self.cards[at];
+        card.oracle_id = Some(printing.oracle_id.clone());
+        card.printing_id = Some(printing.id.clone());
+        card.printing = Some(printing.clone());
+        self.keys[at] = card.key();
+        self.note(at);
+    }
+
+    /// As linhas ligadas a `key`, direta ou indiretamente, na ordem do deck. Nenhuma das
+    /// outras muda o que [`group_cards`] diz destas.
+    fn near(&self, key: &CardKey) -> Vec<usize> {
+        let mut near = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut ties = key.ties();
+        while let Some(tie) = ties.pop() {
+            for &at in self.places.get(&tie).into_iter().flatten() {
+                if near.insert(at) {
+                    ties.extend(self.keys[at].ties());
+                }
+            }
+            seen.insert(tie);
+            ties.retain(|tie| !seen.contains(tie));
+        }
+        near.into_iter().collect()
+    }
+
+    fn add(&mut self, new: &NewDeckCard, line: NewLine) -> Option<usize> {
+        let printing = new.printing.as_ref().map(NewPrinting::printing);
+        let entry = DeckCard {
+            id: line.id,
+            deck_id: line.deck_id,
+            zone: new.zone,
+            name: new.name.clone(),
+            quantity: new.quantity,
+            finish: new.finish,
+            proxy: new.proxy,
+            oracle_id: printing.map(|printing| printing.oracle_id.clone()),
+            printing_id: printing.map(|printing| printing.id.clone()),
+            printing: printing.cloned(),
+            added_at: line.added_at,
+        };
+        let key = entry.key();
+        let near = self.near(&key);
+        if let Some(printing) = printing {
+            for &at in &near {
+                if self.cards[at].printing_id.as_ref() == Some(&printing.id) {
+                    self.set_printing(at, printing);
+                }
+            }
+        }
+        let (found, is_filled) = if matches!(new.printing, Some(NewPrinting::Suggested(_))) {
+            self.suggested(&near, &entry, key)
+        } else {
+            let same = line_key(&entry);
+            let mut all = near.iter().copied();
+            (all.find(|&at| line_key(&self.cards[at]) == same), false)
+        };
+        let Some(at) = found else {
+            self.keys.push(entry.key());
+            self.cards.push(entry);
+            self.note(self.cards.len() - 1);
+            return Some(self.cards.len() - 1);
+        };
+        let card = &mut self.cards[at];
+        card.quantity = card.quantity.checked_add(entry.quantity)?;
+        if is_filled && let Some(printing) = printing {
+            card.name = entry.name;
+            self.set_printing(at, printing);
+        }
+        Some(at)
+    }
+
+    /// A linha que recebe a carta sugerida, entre as de `near`, e se ela ganha a edição.
+    fn suggested(&self, near: &[usize], entry: &DeckCard, key: CardKey) -> (Option<usize>, bool) {
+        let mut keys: Vec<_> = near.iter().map(|&at| self.keys[at].clone()).collect();
+        keys.push(key);
+        let groups = group_cards(&keys);
+        let same: Vec<_> = near
+            .iter()
+            .zip(&groups)
+            .filter(|(_, group)| groups.last() == Some(group))
+            .map(|(&at, _)| (at, &self.cards[at]))
+            .filter(|(_, card)| card.zone == entry.zone)
+            .collect();
+        // `min_by_key` fica com a primeira das iguais.
+        let found = same
+            .iter()
+            .filter(|(_, card)| card.finish == entry.finish && card.proxy == entry.proxy)
+            .min_by_key(|(_, card)| std::cmp::Reverse(card.quantity));
+        let is_pending = same.iter().all(|(_, card)| card.printing_id.is_none());
+        (found.map(|(at, _)| *at), is_pending)
+    }
+}
+
 /// Põe a carta como o banco a põe: soma na linha igual, se houver, ou entra no fim.
 /// Devolve o lugar da linha que ficou com ela.
 pub fn put_line(cards: &mut Vec<DeckCard>, card: DeckCard) -> usize {
@@ -217,6 +382,20 @@ impl CardKey {
 
     pub fn oracle_id(&self) -> Option<&str> {
         self.oracle_id.as_deref()
+    }
+
+    /// O que pode ligar a linha a outra, em [`group_cards`] ou por serem idênticas.
+    fn ties(&self) -> Vec<String> {
+        let tie = |kind: &str, text: &String| format!("{kind}:{text}");
+        let names = self.names.iter().chain(&self.faces);
+        let mut ties: Vec<_> = names.map(|name| tie("nome", name)).collect();
+        ties.extend(self.printing_id.iter().map(|id| tie("impressão", id)));
+        ties.extend(self.oracle_id.iter().map(|id| tie("carta", id)));
+        // O nome só com símbolos fica vazio.
+        if ties.is_empty() {
+            ties.push(tie("nome", &String::new()));
+        }
+        ties
     }
 
     /// Os nomes inteiros, normalizados.
@@ -371,14 +550,13 @@ pub struct NewDeckCard {
     pub printing: Option<NewPrinting>,
 }
 
-/// A impressão de uma carta a gravar, com quem a escolheu. Só a importação de
-/// lista faz diferença entre as duas.
+/// A impressão de uma carta a gravar, com quem a escolheu.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum NewPrinting {
-    /// Pedida pela lista ou escolhida pelo usuário: troca a que o deck tem.
+    /// Pedida pela lista, ou vista e aceita pelo usuário: é nela que a carta fica.
     Asked(Printing),
-    /// Achada para uma linha que não diz edição: só vale para as cópias que
-    /// faltarem no deck.
+    /// Achada para uma linha que não diz edição: só vale quando o deck não tem linha
+    /// que receba a carta.
     Suggested(Printing),
 }
 
@@ -463,9 +641,12 @@ pub trait DeckStore {
     fn reorder(&self, decks: Vec<DeckId>) -> Reply<()>;
     fn delete(&self, deck: DeckId) -> Reply<()>;
 
-    /// Soma na linha idêntica, se houver, até o teto de 32 bits. Nunca mexe em
-    /// outra linha.
+    /// Uma linha só, a que [`add_line`] diz. A soma que não cabe em 32 bits é erro, com o
+    /// nome da carta.
     fn add_card(&self, deck: DeckId, card: NewDeckCard) -> Reply<CardsWritten>;
+    /// O mesmo que um `add_card` por carta, na ordem, mas tudo ou nada e com uma resposta só.
+    /// O erro diz a posição da carta na lista e o nome dela.
+    fn add_cards(&self, deck: DeckId, cards: Vec<NewDeckCard>) -> Reply<CardsWritten>;
     /// Zero remove a linha.
     fn set_quantity(&self, card: DeckCardId, quantity: u32) -> Reply<CardsWritten>;
     fn remove_cards(&self, cards: Vec<DeckCardId>) -> Reply<CardsWritten>;
@@ -523,7 +704,10 @@ pub fn over_limit(
 
 #[cfg(test)]
 mod tests {
-    use super::{CardKey, DeckCard, DeckCardId, DeckId, edit_lines, group_cards, put_line};
+    use super::{
+        CardKey, DeckCard, DeckCardId, DeckId, NewDeckCard, NewLine, add_line, edit_lines,
+        group_cards, put_line,
+    };
     use crate::{csv::CardFinish, deck_import::CardZone};
 
     /// Id, zona, impressão (vazia na pendente), nome, cópias e proxy.
@@ -585,6 +769,36 @@ mod tests {
             assert_eq!(put_line(&mut cards, new), last);
         }
         assert_eq!(cards.len(), 6);
+    }
+
+    #[test]
+    fn a_sum_that_does_not_fit_changes_nothing() {
+        let mut cards = vec![line("a", CardZone::Main, "opt", "Opt", 2, false)];
+        let before = cards.clone();
+        let mut new = NewDeckCard {
+            name: "Opt".to_owned(),
+            zone: CardZone::Main,
+            quantity: u32::MAX - 1,
+            finish: CardFinish::Nonfoil,
+            proxy: false,
+            printing: None,
+        };
+        let entry = || NewLine {
+            id: DeckCardId("n".to_owned()),
+            deck_id: DeckId("deck".to_owned()),
+            added_at: 7,
+        };
+        // A que só tem nome não procura a que tem edição: entra no fim, com o id dado.
+        assert_eq!(add_line(&mut cards, &new, entry()), Some(1));
+        assert_eq!((&*cards[1].id.0, cards[1].added_at), ("n", 7));
+        assert_eq!(cards[0], before[0]);
+        new.quantity = 2;
+        let full = cards.clone();
+        assert_eq!(add_line(&mut cards, &new, entry()), None);
+        assert_eq!(cards, full);
+        new.quantity = 1;
+        assert_eq!(add_line(&mut cards, &new, entry()), Some(1));
+        assert_eq!(shown(&cards), [("a", 2), ("n", u32::MAX)]);
     }
 
     #[test]

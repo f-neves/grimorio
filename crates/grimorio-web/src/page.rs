@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use grimorio_calls::{Remote, Transport};
+use grimorio_core::search::CardSearch;
 use grimorio_core::storage::{StoreAccess, StoreError, StoreStatus, TakeOver};
 use grimorio_scryfall::{Fetch, FetchIndex, Scryfall, keep_index_fresh};
 use wasm_bindgen::JsCast;
@@ -42,13 +43,13 @@ pub fn open() -> (Remote<Link>, Link) {
 
 /// A busca de cartas, que guarda no banco o que encontra. Uma só por página. A partir
 /// daqui, o índice de nomes se mantém em dia.
-pub fn card_search(store: &Remote<Link>) -> Scryfall {
+pub fn start_search(store: &Remote<Link>) -> Rc<dyn CardSearch> {
     let ours = Rc::new(store.clone());
     let site = Rc::new(FetchIndex::new("/"));
     keep_index_fresh(&store.0, site, ours.clone(), |error| {
         leptos::logging::warn!("{error}");
     });
-    Scryfall::new(Rc::new(Fetch), ours.clone(), ours)
+    Rc::new(Scryfall::new(Rc::new(Fetch), ours.clone(), ours))
 }
 
 /// A ligação da página com o worker.

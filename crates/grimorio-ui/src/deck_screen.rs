@@ -2,7 +2,7 @@
 
 #![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
 
-use std::collections::HashSet;
+use std::{collections::HashSet, rc::Rc};
 
 use grimorio_core::{
     card_meta::{Color, ColorMode, TypeGroup, uses_color_identity},
@@ -11,6 +11,7 @@ use grimorio_core::{
     deck_import::CardZone,
     deck_stats::{CurveColumn, DeckStats, deck_stats},
     decks::{DeckCard, DeckCardId, DeckId},
+    search::CardSearch,
     storage::StoreError,
 };
 use leptos::{ev, prelude::*, wasm_bindgen::JsCast, web_sys};
@@ -18,8 +19,10 @@ use leptos_router::hooks::use_params_map;
 
 use crate::{
     Notices,
-    add_card::AddCard,
+    add_card::{AddCard, Cards},
     browser::decimal,
+    deck_code::{Code, CodeError, DeckCode},
+    deck_list::DeckList,
     deck_view::{Filter, Order, Section, ZONES, colors, sections, zone_label},
     dialogs::{Action, ActionMenu, ConfirmDialog, Dialog},
     failure::can_retry,
@@ -205,12 +208,22 @@ fn copies(count: u64) -> String {
 pub(crate) fn DeckScreen() -> impl IntoView {
     let params = use_params_map();
     let id = Memo::new(move |_| DeckId(params.read().get("id").unwrap_or_default()));
-    let decks = use_context::<OpenDecks>();
+    let decks = use_context::<OpenDecks>().zip(use_context::<DeckCode>());
+    if let Some((_, code)) = decks {
+        code.load();
+    }
     move || match decks {
-        Some(decks) => {
-            let deck = decks.open(&id.read());
-            view! { <OpenedDeck deck/> }.into_any()
-        }
+        Some((decks, code)) => match code.get() {
+            Code::Ready(view, cards) => view(&decks.open(&id.read()), cards),
+            Code::Loading => view! {
+                <ScreenHeader title="Deck" parent="/"/>
+                <div class="content">
+                    <Loading/>
+                </div>
+            }
+            .into_any(),
+            Code::Missing(error) => view! { <MissingCode error code/> }.into_any(),
+        },
         None => view! {
             <ScreenHeader title="Deck" parent="/"/>
             <div class="content">
@@ -219,6 +232,59 @@ pub(crate) fn DeckScreen() -> impl IntoView {
         }
         .into_any(),
     }
+}
+
+/// O código desta tela não chegou.
+#[component]
+fn MissingCode(error: CodeError, code: DeckCode) -> impl IntoView {
+    let access = expect_context::<Notices>().access;
+    let state = match error {
+        CodeError::Outdated => {
+            // Sem este código nenhum deck se abriu: só a lista pode estar gravando.
+            let list = expect_context::<DeckList>();
+            let is_writing = Memo::new(move |_| list.is_writing());
+            let wait = move || {
+                is_writing
+                    .get()
+                    .then_some("Falta gravar uma mudança. Espere um instante para recarregar.")
+            };
+            let reload = || {
+                let _ = window().location().reload();
+            };
+            view! {
+                <ErrorState
+                    title="Recarregue para abrir o deck"
+                    text=access.explain(&StoreError::OutdatedPage)
+                />
+                <Button disabled=is_writing on_click=reload>
+                    "Recarregar"
+                </Button>
+                <p class="state-text" role="status">
+                    {wait}
+                </p>
+            }
+            .into_any()
+        }
+        CodeError::Unreached => view! {
+            <ErrorState
+                title="Não consegui abrir a tela do deck"
+                text=access.advice.unreached
+                on_retry=move |()| code.load()
+            />
+        }
+        .into_any(),
+    };
+    view! {
+        <ScreenHeader title="Deck" parent="/"/>
+        <div class="content">{state}</div>
+    }
+}
+
+/// Tudo daqui para baixo vai no pedaço do deck (`deck_code.rs`).
+pub(crate) fn deck_view(deck: &OpenDeck, cards: Rc<dyn CardSearch>) -> AnyView {
+    let deck = *deck;
+    provide_context(Cards::new(cards));
+    view! { <OpenedDeck deck/> }.into_any()
 }
 
 #[component]
