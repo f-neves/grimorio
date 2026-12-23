@@ -171,10 +171,17 @@ async function prove(browser, origin) {
   await until('a linha corrigida', `ui.total() === '${five}'`);
   expect('a linha corrigida entra', five, await run('ui.total()'));
 
-  const rest = "Mágicas instantâneas: 1 Brainstorm; Mágicas instantâneas: 1 Cancel; ";
-  const side = "; Sideboard: 1 Kodama's Reach";
+  // Na mesma ordem do `ui.deck()`.
   const deck = (counter, opt) =>
-    `${rest}Mágicas instantâneas: ${counter} Contramágica; Mágicas instantâneas: ${opt} Opt${side}`;
+    [
+      'Mágicas instantâneas: 1 Brainstorm',
+      'Mágicas instantâneas: 1 Cancel',
+      `Mágicas instantâneas: ${counter} Contramágica`,
+      `Mágicas instantâneas: ${opt} Opt`,
+      "Sideboard: 1 Kodama's Reach",
+    ]
+      .sort()
+      .join('; ');
   await press('Somar ao deck');
   await saved('a lista somada', deck(2, 4));
 
