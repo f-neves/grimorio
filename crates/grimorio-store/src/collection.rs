@@ -289,11 +289,12 @@ impl Store {
         self.write(|tx| {
             let mut touched = Touched::default();
             let mut changes = Vec::with_capacity(edits.len());
+            // Todas antes de ler as linhas: a impressão de uma mudança pode trocar a carta
+            // da linha de outra.
+            for printing in edits.iter().filter_map(|edit| edit.printing.as_ref()) {
+                touched.save_printing(tx, printing)?;
+            }
             for edit in edits {
-                if let Some(printing) = &edit.printing {
-                    touched.save_printing(tx, printing)?;
-                }
-                // Lida depois da impressão, que pode mudar a carta da linha.
                 let card = read_card(tx, &edit.card)?;
                 let mut line = Line::of(&card);
                 if let Some(name) = &edit.name {

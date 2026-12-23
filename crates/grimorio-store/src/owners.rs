@@ -1,7 +1,8 @@
 //! De que carta é cada linha, para contar e cruzar a coleção com os decks
 //! (ADR 0007).
 //!
-//! A regra do nome é a mesma da importação de lista (`names`): vale a única carta
+//! A regra do nome é a da importação de lista (`names`), sem os nomes que cada deck
+//! aprendeu: vale a única carta
 //! que o aparelho conhece com aquele nome, e com mais de uma a linha fica à parte.
 //! Aqui não há zonas: contam todas as linhas, da coleção e dos decks.
 

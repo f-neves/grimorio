@@ -8,6 +8,8 @@ use grimorio_core::decks::{CardKey, DeckCard, DeckCardId, DeckId, Printing};
 use rusqlite::types::Type;
 use rusqlite::{Connection, Error, OptionalExtension, Result, Row, params};
 
+use crate::lines::NOW;
+
 /// Colunas lidas por [`deck_card`], na ordem dela.
 pub(crate) const DECK_CARD: &str = "
     SELECT c.id, c.deck_id, c.zone, c.name, c.quantity, c.finish, c.proxy,
@@ -112,15 +114,6 @@ pub(crate) fn save_printing(conn: &Connection, new: &Printing) -> Result<bool> {
         write_printing(conn, new)?;
         save_names(conn, new)?;
     }
-    if let Some(saved) = saved
-        && saved.oracle_id != new.oracle_id
-    {
-        conn.prepare_cached(
-            "UPDATE OR REPLACE learned_names SET oracle_id = ?2 WHERE oracle_id = ?1
-               AND NOT EXISTS (SELECT 1 FROM printings WHERE oracle_id = ?1)",
-        )?
-        .execute([&saved.oracle_id, &new.oracle_id])?;
-    }
     // O Scryfall às vezes troca o `oracle_id` de uma impressão.
     for table in ["deck_cards", "collection"] {
         changed |= conn
@@ -131,7 +124,75 @@ pub(crate) fn save_printing(conn: &Connection, new: &Printing) -> Result<bool> {
             .execute([&new.id, &new.oracle_id])?
             > 0;
     }
+    if let Some(saved) = saved
+        && saved.oracle_id != new.oracle_id
+    {
+        rename_card(conn, &saved.oracle_id, &new.oracle_id)?;
+        move_shared(conn, &saved.oracle_id, &new.oracle_id)?;
+    }
     Ok(changed)
+}
+
+/// Leva para o `oracle_id` novo os nomes que os decks aprenderam, se nenhuma
+/// impressão ficou com o velho.
+fn rename_card(conn: &Connection, old: &str, new: &str) -> Result<()> {
+    let is_used = conn
+        .prepare_cached("SELECT 1 FROM printings WHERE oracle_id = ?1")?
+        .exists([old])?;
+    if is_used {
+        return Ok(());
+    }
+    // O deck que já tem o nome com o novo fica com um só.
+    conn.prepare_cached(&format!(
+        "UPDATE deck_names AS old SET deleted_at = {NOW}
+         WHERE oracle_id = ?1 AND deleted_at IS NULL AND EXISTS (
+           SELECT 1 FROM deck_names new
+           WHERE new.deck_id = old.deck_id AND new.name = old.name
+             AND new.is_face = old.is_face AND new.oracle_id = ?2 AND new.deleted_at IS NULL)"
+    ))?
+    .execute([old, new])?;
+    conn.prepare_cached(
+        "UPDATE deck_names SET oracle_id = ?2 WHERE oracle_id = ?1 AND deleted_at IS NULL",
+    )?
+    .execute([old, new])?;
+    Ok(())
+}
+
+/// Leva a marca de usada em múltiplos decks para o `oracle_id` novo, a não ser que
+/// ainda haja impressão e linha com o velho. Marcadas as duas, fica a quantidade
+/// maior.
+fn move_shared(conn: &Connection, old: &str, new: &str) -> Result<()> {
+    let has = |table: &str, live: &str| {
+        conn.prepare_cached(&format!(
+            "SELECT 1 FROM {table} WHERE oracle_id = ?1 {live}"
+        ))?
+        .exists([old])
+    };
+    let live = "AND deleted_at IS NULL";
+    if has("printings", "")? && (has("deck_cards", live)? || has("collection", live)?) {
+        return Ok(());
+    }
+    let is_marked = conn
+        .prepare_cached(
+            "UPDATE shared_cards SET quantity = MAX(quantity, (
+               SELECT quantity FROM shared_cards WHERE oracle_id = ?1 AND deleted_at IS NULL))
+             WHERE oracle_id = ?2 AND deleted_at IS NULL AND EXISTS (
+               SELECT 1 FROM shared_cards WHERE oracle_id = ?1 AND deleted_at IS NULL)",
+        )?
+        .execute([old, new])?
+        > 0;
+    if is_marked {
+        conn.prepare_cached(&format!(
+            "UPDATE shared_cards SET deleted_at = {NOW} WHERE oracle_id = ?1 {live}"
+        ))?
+        .execute([old])?;
+    } else {
+        conn.prepare_cached(&format!(
+            "UPDATE shared_cards SET oracle_id = ?2 WHERE oracle_id = ?1 {live}"
+        ))?
+        .execute([old, new])?;
+    }
+    Ok(())
 }
 
 fn write_printing(conn: &Connection, new: &Printing) -> Result<()> {

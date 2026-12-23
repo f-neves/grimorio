@@ -50,6 +50,8 @@ battery! {
     a_shared_card_that_gets_known
     names_without_edition
     new_printing_data
+    a_shared_card_and_a_new_oracle_id
+    editing_with_a_new_oracle_id
     random_writes
     failures_change_nothing
     #[ignore = "só mede e imprime tempos: rode com --include-ignored"]
@@ -1018,6 +1020,68 @@ fn new_printing_data(file: &File) {
         ids.iter()
             .all(|id| written.changed.iter().any(|card| card.id == *id))
     );
+}
+
+/// O Scryfall troca o `oracle_id`: a marca de usada em múltiplos decks vai junto.
+fn a_shared_card_and_a_new_oracle_id(file: &File) {
+    let mut store = file.store();
+    let opt = |edition, oracle: &str| Printing {
+        oracle_id: oracle.to_owned(),
+        ..printing("Opt", edition)
+    };
+    let known = |oracle: &str| CardRef {
+        oracle_id: Some(oracle.to_owned()),
+        ..named("Opt")
+    };
+    let four = |printing| NewDeckCard {
+        quantity: 4,
+        ..card(printing)
+    };
+    for name in ["Um", "Dois"] {
+        deck(&mut store, name, &[four(opt("a", "velho"))]);
+    }
+    // Uma impressão que nenhuma linha usa fica com o `oracle_id` velho.
+    let other = deck(&mut store, "Três", &[card(opt("b", "velho"))]);
+    store.clear_deck(&other).unwrap();
+    let before = store.set_shared(&known("velho"), Some(4)).unwrap();
+    assert_eq!(before.shared, Some(4));
+    add(&mut store, &[new(opt("a", "novo"))]);
+    let after = store.find_cards(&[known("novo")]).unwrap().remove(0);
+    assert_eq!(after.shared, Some(4));
+    // Só a que acabou de entrar na coleção deixa de faltar.
+    assert_eq!((before.missing(), after.missing()), (4, 3));
+
+    // As duas marcadas viram uma, com a quantidade maior.
+    store.set_shared(&known("outro"), Some(7)).unwrap();
+    add(&mut store, &[new(opt("a", "outro"))]);
+    let found = store.find_cards(&[known("outro"), known("novo")]).unwrap();
+    assert_eq!([found[0].shared, found[1].shared], [Some(7), None]);
+}
+
+/// A impressão que uma mudança traz vale para as linhas das outras.
+fn editing_with_a_new_oracle_id(file: &File) {
+    let mut store = file.store();
+    let ids = add(&mut store, &[opt(), foil(opt())]);
+    let edit = |at: usize, finish, printing| CollectionEdit {
+        card: ids[at].clone(),
+        printing,
+        name: None,
+        finish: Some(finish),
+        condition: None,
+    };
+    let fresh = Printing {
+        oracle_id: "oracle-novo".to_owned(),
+        ..printing("Opt", "a")
+    };
+    let edits = [
+        edit(0, CardFinish::Etched, None),
+        edit(1, CardFinish::Foil, Some(fresh)),
+    ];
+    let written = store.edit_collection(&edits).unwrap();
+    assert_eq!(written.changed.len(), 2);
+    for card in written.changed {
+        assert_eq!(card.oracle_id.as_deref(), Some("oracle-novo"));
+    }
 }
 
 /// Impressão ou nome, acabamento, condição, proxy, local e marca de troca.
