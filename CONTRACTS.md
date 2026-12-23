@@ -16,7 +16,8 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `card_sort` | `SortMode` e `sort_cards`: ordem das listas do deck e da coleção |
 | `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número, acabamento (`*F*` e `*E*`) e a linha original, mais os avisos que a tela deve mostrar |
 | `csv` | `parse_collection_csv`: CSV de coleção para `ParsedCollection`: as linhas, mais as condições que não se reconheceu e entraram como NM |
-| `backup` | `BackupStore`, a importação do backup do aplicativo antigo, e as regras de conversão: `RawBackup::read` leva das linhas do arquivo às que podem entrar |
+| `backup` | `BackupStore`, a importação do backup do aplicativo antigo, com a pergunta e a resposta dela |
+| `import` | o que o backup e a conta têm em comum: `RawImport::read` leva das linhas da origem às que podem entrar; `ImportChoice`, `ImportConfirmation` e `ImportSummary` são a escolha, a confirmação e o resumo |
 | `storage` | `StoreError`, `Reply` e o estado do banco (`StoreStatus`, `StoreAccess`), comuns às interfaces de banco |
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
 | `collection` | `CollectionStore`, a interface da coleção e do cruzamento dela com os decks, com os tipos que ela recebe e devolve |
@@ -107,8 +108,8 @@ Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê 
 | Chamada | Entra | Volta |
 |---|---|---|
 | `begin` | tamanho do arquivo em bytes | nada; `Invalid` se vazio ou com mais de 500 MB, ou se não há espaço livre para ele |
-| `append` | o pedaço seguinte, em base64 | nada |
-| `finish` | `BackupChoice` (tudo, só os decks, só a coleção) e a confirmação, se houver | `BackupAnswer`: `Done`, com o resumo, ou `Ask`, com a pergunta |
+| `append` | em que byte do arquivo o pedaço começa, e ele em base64 | nada; `Invalid` se não encaixa no anterior |
+| `finish` | `ImportChoice` (tudo, só os decks, só a coleção) e a confirmação, se houver | `BackupAnswer`: `Done`, com o resumo, ou `Ask`, com a pergunta |
 | `cancel` | | nada; apaga o arquivo que chegava |
 | `last` | | quando entrou o último backup, se houve |
 
@@ -124,9 +125,9 @@ Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê 
 - `notices` conta o que entrou mudado ou não tem lugar aqui: lista de desejos, faltantes anotados à mão, histórico de valor, anotações dos decks, capas que não dizem de que carta são, locais juntados ou sem nome e etiquetas sem chave. A tela mostra uma vez só que o acabamento das cartas de deck não era guardado e que entraram como comuns (`finish_unknown`).
 - A linha entra só com o id da impressão: a ficha (imagem, tipo, custo) chega depois, pela busca. `without_card` são as que nem se sabe de que carta são até lá. `without_edition` são as que o usuário tem de escolher: na coleção, também as que o aplicativo antigo marcava como pendentes. Elas entram com o nome em inglês, se o arquivo o tiver, porque sem edição é só o nome que junta a mesma carta.
 - O arquivo é de fora: abre só para leitura, numa pasta à parte, e o que vem escrito nele (gatilho, visão, condição, coluna calculada, índice) não roda. Arquivo cortado, estragado, de outro programa, de versão mais nova ou sem nada a importar é `Invalid`, com a frase que a tela mostra. É o caso do backup do site, que só traz o catálogo.
-- Também é `Invalid` o que passa dos limites: 500 mil linhas do usuário, 1 milhão no catálogo de cartas, 5 mil decks, 5 mil locais, 5 mil etiquetas, ou um texto com mais de 10 mil letras. E a soma de cópias de uma carta que passaria de 4.294.967.295.
-- Um erro ao receber, ler ou gravar obriga a começar de novo. O arquivo não fica inteiro na memória: cada pedaço vai para o disco, numa pasta só dele, e é apagado assim que foi lido, no `cancel`, em qualquer erro e, depois de uma queda, quando o banco abre de novo. O que fica à espera da resposta são as linhas já lidas. Um pedaço de 1 MB é um bom tamanho.
-- A pasta é `grimorio-backup` em OPFS e, no aplicativo, `backup-que-chega`. Quem abre o banco diz onde, com `Store::with_backups(BackupFolder)`. Se ela não abrir, o resto do banco funciona, e `begin` devolve o motivo.
+- Também é `Invalid` o que passa dos limites: 500 mil linhas do usuário, 1 milhão no catálogo de cartas, 5 mil decks, 5 mil locais, 5 mil etiquetas, um texto com mais de 10 mil letras (as anotações de um deck podem ter até 1 MB). E a soma de cópias de uma carta que passaria de 4.294.967.295.
+- Um erro ao receber, ler ou gravar obriga a começar de novo. O arquivo não fica inteiro na memória: cada pedaço vai para o disco, numa pasta só dele, e é apagado assim que foi lido, no `cancel`, em qualquer erro, quando a página do aplicativo recarrega e, depois de uma queda, quando o banco abre de novo. O que fica à espera da resposta são as linhas já lidas. Um pedaço de 1 MB é um bom tamanho.
+- A pasta é `grimorio-backup` em OPFS e, no aplicativo, `backup-que-chega`. Quem abre o banco diz onde, com `Store::with_backups(BackupFolder)`. No site, ela abre depois do banco, com `Store::set_backups`: o primeiro `begin` pode esperar por ela até 3 s. Se ela não abrir, o resto do banco funciona, `begin` devolve o motivo, e o seguinte tenta de novo.
 
 ### `CardSearch`
 
@@ -242,9 +243,9 @@ Cliente do Supabase: entra na conta, mantém a sessão e lê tabelas. Não grava
 
 | Item | O que é |
 |---|---|
-| `Config::new` | endereço e chave pública do projeto, vindos da montagem. `None` se falta um deles, ou se o endereço não é `https` (ou `http` no próprio computador) |
-| `Supabase::sign_in` | e-mail e senha; devolve o `User`. A senha não é guardada |
-| `Supabase::sign_out` | sai só deste aparelho. A sessão some daqui mesmo com erro, que só diz que o servidor não ficou sabendo |
+| `Config::new` | endereço e chave pública do projeto, vindos da montagem. `None` se falta um deles, se o endereço não é `https` (ou `http` no próprio computador), ou se a chave não é a pública: `sb_publishable_`, ou JWT com o papel `anon` |
+| `Supabase::sign_in` | e-mail e senha; devolve o `User`. A senha não é guardada. Com uma sessão guardada, `AlreadySignedIn`: a tela sai antes |
+| `Supabase::sign_out` | sai só deste aparelho. A sessão some daqui mesmo com erro, que diz que o servidor não confirmou: lá ela pode continuar aberta, e a tela avisa |
 | `Supabase::user` | de quem é a sessão guardada, sem perguntar ao servidor |
 | `Supabase::read` | uma página de um `Select`, com a contagem exata. Pede o usuário: se a sessão agora é de outro, recusa |
 | `Transport`, `SessionStorage` | a rede com o relógio, e o lugar da sessão. No WebAssembly são `Fetch` e `LocalStorage` |
@@ -263,9 +264,10 @@ A conta do site antigo (ADR 0009). Só lê.
 `download` devolve a `Account` inteira ou um erro, nunca uma parte: decks, cartas, coleção, locais, etiquetas e cartas usadas em vários decks, cada linha com o `id` que tem na conta e na forma `Raw...` que `grimorio-core::backup` confere.
 
 - Só pede as colunas usadas, em páginas pela chave. Se a contagem não fecha, `Incomplete`; linha de outro usuário, `NotYours`.
-- As tabelas não são lidas no mesmo instante. Carta sem o deck dela, ou coleção sem o local, faz ler tudo mais uma vez.
+- Os limites são os do backup: 500 mil linhas ao todo, e 5 mil decks, 5 mil locais e 5 mil etiquetas. Acima disso, `TooMany`, sem ler o resto.
+- As tabelas não são lidas no mesmo instante. Carta sem o deck dela, ou coleção sem o local, faz ler tudo mais uma vez. Se continuar assim na segunda leitura, a linha vai como está, e não é erro: quem grava conta essas linhas e avisa.
 - Lista vazia não prova conta vazia: a tabela que nega o acesso também volta sem linhas. A tela não pode dizer que a conta está vazia sem essa ressalva.
-- A sessão fica em `SESSION_KEY`, que não é a chave do site antigo.
+- A sessão fica em `SESSION_KEY`, que não é a chave do site antigo. Entrar aqui não tira ninguém do site antigo, a não ser que o projeto esteja com "Single session per user" ligada no painel do Supabase. A tela diz: "Se a sua conta só aceita uma sessão por vez, entrar aqui encerra a do site atual."
 
 ## `grimorio-ui`
 
@@ -280,7 +282,7 @@ Telas e componentes em Leptos, comuns ao site e ao aplicativo.
 | `dialogs` | `Dialog`, `ActionMenu`, `ConfirmDialog`, `PromptDialog`. O conteúdo só existe com a janela aberta. Link dentro dela fecha a janela antes de navegar |
 | `parts` | botões, campo, selo, ícone, filete e os estados `EmptyState`, `Loading` e `ErrorState` |
 
-Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `/fonts/`, e distribui junto o `icons-LICENSE.txt`. O `requirements.js` entra no `head` antes de tudo: num navegador ou WebView que não abre o Grimório, ele mostra o que atualizar no lugar da tela vazia. Tem de continuar em JavaScript que o Chrome 69 leia. O mostruário das peças fica em `/mostruario`, só na montagem de desenvolvimento.
+Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `/fonts/`, e distribui junto o `icons-LICENSE.txt`. O `requirements.js` entra no `head` antes de tudo: num navegador ou WebView que não abre o Grimório, ele mostra o que atualizar no lugar da tela vazia. Se em 30 s a página não monta, avisa: no aplicativo, que não abriu; no site, que está demorando. Sabe que montou pelo evento `TrunkApplicationStarted`, do trunk: sem ele, o aviso aparece por cima da página aberta. Tem de continuar em JavaScript que o Chrome 69 leia. O mostruário das peças fica em `/mostruario`, só na montagem de desenvolvimento.
 
 ## `grimorio-calls`
 
@@ -301,6 +303,8 @@ Entrada do site, montada com `trunk build --release --locked` em `crates/grimori
 Conferências do site montado, as mesmas do CI. As duas em Node pedem o 22.13 (na série 23, o 23.4) e o Chrome 140, ou mais novos:
 
 - `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
+- `cargo xtask keys <dist>`: falha se algum arquivo montado, do site ou do aplicativo, tiver a chave secreta do Supabase ou um JWT com papel diferente de `anon`. Não mostra a chave.
+- `node tools/ci/account.mjs <comando>`: roda o comando com um servidor de mentira de pé, para as provas da rede da conta no Chrome: desvio para outro endereço, resposta que para no meio e `Content-Range` à vista ou não.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. Tela com rota nova entra na lista.
 - `node tools/ci/store.mjs crates/grimorio-web/dist`: pela tela Decks, o deck gravado continua lá depois de recarregar, com duas abas, com "Usar nesta aba" e com a aba morta no meio de uma gravação. Não cobre queda de energia (sem o `flush`, ou com `synchronous=OFF`, passaria do mesmo jeito), nem "Usar nesta aba" quando a outra aba está gravando ou não responde. A tela traz quatro atributos para isto: `data-decks`, com `loading`, `failed`, `empty` ou `ready`; `data-deck-name`, no nome de cada deck da grade; `data-new-deck`, no botão de deck novo; e `data-other-tab`, na cobertura de outra aba. As duas mortes no meio dependem do jeito de gravar de hoje: a pasta `.opaque` do VFS, o cabeçalho de 4096 bytes de cada arquivo, a terceira gravação no banco ao criar um deck e o corte do diário no fim. Quem mudar o VFS, o modo do diário ou o que se grava ao criar um deck revê o `store.mjs`.
 

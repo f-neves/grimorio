@@ -14,13 +14,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::{File, arm, battery, card, dump, pending, printing};
-use grimorio_core::backup::{
-    BackupAnswer, BackupChoice, BackupConfirmation, BackupImported, BackupOverlap, BackupPlace,
-    BackupQuestion, BackupSummary, BackupTotals, LeftOut, LeftOutReason, LostEdition, MOST_BYTES,
-    SameContent,
-};
+use grimorio_core::backup::{BackupAnswer, BackupQuestion, MOST_BYTES, SameContent};
 use grimorio_core::collection::{CardRef, ImportId, NewCollectionCard, Place};
 use grimorio_core::csv::{CardCondition, CardFinish};
+use grimorio_core::import::{
+    ImportChoice, ImportConfirmation, ImportDone, ImportOverlap, ImportPlace, ImportSummary,
+    ImportTotals, LeftOut, LeftOutReason, LostEdition,
+};
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
 use grimorio_store::Store;
@@ -98,16 +98,16 @@ fn bytes(mut conn: Connection) -> Vec<u8> {
 
 fn upload(store: &mut Store, bytes: &[u8]) -> Result<(), StoreError> {
     store.begin_backup(bytes.len().try_into().unwrap())?;
-    for part in bytes.chunks(100_000) {
-        store.append_backup(&STANDARD.encode(part))?;
+    for (at, part) in (0..).step_by(100_000).zip(bytes.chunks(100_000)) {
+        store.append_backup(at, &STANDARD.encode(part))?;
     }
     Ok(())
 }
 
 /// Manda o arquivo e importa tudo, com o sim do usuário se o banco perguntar.
-fn send(store: &mut Store, bytes: &[u8]) -> Result<BackupImported, StoreError> {
+fn send(store: &mut Store, bytes: &[u8]) -> Result<ImportDone, StoreError> {
     upload(store, bytes)?;
-    let everything = BackupChoice::Everything;
+    let everything = ImportChoice::Everything;
     let question = match store.finish_backup(everything, None)? {
         BackupAnswer::Done(done) => return Ok(done),
         BackupAnswer::Ask(question) => question,
@@ -117,9 +117,9 @@ fn send(store: &mut Store, bytes: &[u8]) -> Result<BackupImported, StoreError> {
 
 fn confirm(
     store: &mut Store,
-    choice: BackupChoice,
-    confirmation: &BackupConfirmation,
-) -> Result<BackupImported, StoreError> {
+    choice: ImportChoice,
+    confirmation: &ImportConfirmation,
+) -> Result<ImportDone, StoreError> {
     match store.finish_backup(choice, Some(confirmation))? {
         BackupAnswer::Done(done) => Ok(done),
         BackupAnswer::Ask(question) => panic!("perguntou de novo: {question:?}"),
@@ -129,13 +129,13 @@ fn confirm(
 /// A pergunta que este arquivo provoca. Ele fica à espera da resposta.
 fn question(store: &mut Store, conn: Connection) -> BackupQuestion {
     upload(store, &bytes(conn)).unwrap();
-    match store.finish_backup(BackupChoice::Everything, None).unwrap() {
+    match store.finish_backup(ImportChoice::Everything, None).unwrap() {
         BackupAnswer::Ask(question) => question,
         BackupAnswer::Done(done) => panic!("entrou sem perguntar: {done:?}"),
     }
 }
 
-fn import(store: &mut Store, conn: Connection) -> BackupSummary {
+fn import(store: &mut Store, conn: Connection) -> ImportSummary {
     send(store, &bytes(conn)).unwrap().summary
 }
 
@@ -376,13 +376,13 @@ fn lines_that_do_not_enter(file: &File) {
     );
     assert_eq!(deck_lines(&store), ["Um: 1 main Boa []"]);
     assert_eq!(owned_lines(&store), Vec::<String>::new());
-    let left = |place: &BackupPlace, name: &str, quantity, reason| LeftOut {
+    let left = |place: &ImportPlace, name: &str, quantity, reason| LeftOut {
         place: place.clone(),
         name: name.to_owned(),
         quantity,
         reason,
     };
-    let (deck, owned) = (BackupPlace::Deck("Um".to_owned()), BackupPlace::Collection);
+    let (deck, owned) = (ImportPlace::Deck("Um".to_owned()), ImportPlace::Collection);
     assert_eq!(
         summary.left_out.first,
         [
@@ -397,7 +397,7 @@ fn lines_that_do_not_enter(file: &File) {
                 LeftOutReason::UnknownZone("exile".to_owned())
             ),
             left(
-                &BackupPlace::LostDeck,
+                &ImportPlace::LostDeck,
                 "Solta",
                 Some(2),
                 LeftOutReason::NoDeck
@@ -421,7 +421,7 @@ fn lines_that_do_not_enter(file: &File) {
                 LeftOutReason::BadQuantity
             ),
             left(
-                &BackupPlace::Shared,
+                &ImportPlace::Shared,
                 "ninguem",
                 Some(2),
                 LeftOutReason::UnknownCard
@@ -625,18 +625,18 @@ fn another_backup_asks_first(file: &File) {
     let mut store = file.with(conn);
 
     let same = question(&mut store, latest(&filled));
-    let totals = BackupTotals {
+    let totals = ImportTotals {
         decks: 1,
         deck_copies: 4,
         collection_lines: 2,
         collection_copies: 5,
     };
-    let all = BackupOverlap {
+    let all = ImportOverlap {
         decks: 1,
         collection_lines: 2,
         collection_copies: 5,
     };
-    let entered = Some(BackupChoice::Everything);
+    let entered = Some(ImportChoice::Everything);
     assert_eq!(same.same_content, Some(SameContent { at: 1, entered }));
     assert_eq!((same.last_at, same.last), (Some(1), Some(totals)));
     assert_eq!(same.new, totals);
@@ -651,7 +651,7 @@ fn another_backup_asks_first(file: &File) {
         (1, 6)
     );
     // O sim dado a um arquivo não serve para outro.
-    let everything = BackupChoice::Everything;
+    let everything = ImportChoice::Everything;
     let wrong = store.finish_backup(everything, Some(&same.confirmation));
     assert_eq!(wrong, Ok(BackupAnswer::Ask(other.clone())));
     let conn = store.into_connection();
@@ -709,8 +709,8 @@ fn what_came_another_way_asks_too(file: &File) {
     let asked = question(&mut store, latest(sql));
     assert_eq!((asked.last_at, asked.last), (None, None));
     assert_eq!(asked.same_content, None);
-    assert_eq!(asked.came_before, Some(BackupOverlap::default()));
-    let here = BackupOverlap {
+    assert_eq!(asked.came_before, Some(ImportOverlap::default()));
+    let here = ImportOverlap {
         decks: 0,
         collection_lines: 1,
         collection_copies: 2,
@@ -719,20 +719,20 @@ fn what_came_another_way_asks_too(file: &File) {
 
     // A coleção mudou depois da pergunta: o que o usuário leu já não vale.
     store.add_to_collection(&opt).unwrap();
-    let answer = store.finish_backup(BackupChoice::Collection, Some(&asked.confirmation));
+    let answer = store.finish_backup(ImportChoice::Collection, Some(&asked.confirmation));
     assert!(matches!(answer, Ok(BackupAnswer::Ask(_))));
     assert_eq!(owned_lines(&store), ["4 Opt [] nonfoil NM"]);
     // Só os decks, que aqui não há, entram direto.
-    let answer = store.finish_backup(BackupChoice::Decks, None);
+    let answer = store.finish_backup(ImportChoice::Decks, None);
     assert!(matches!(answer, Ok(BackupAnswer::Done(_))));
     assert_eq!(owned_lines(&store), ["4 Opt [] nonfoil NM"]);
 
     // E um deck feito à mão faz perguntar pelos decks, mas não pela coleção.
     store.clear_collection(&Place::Everywhere).unwrap();
     upload(&mut store, &bytes(latest(sql))).unwrap();
-    let answer = store.finish_backup(BackupChoice::Decks, None);
+    let answer = store.finish_backup(ImportChoice::Decks, None);
     assert!(matches!(answer, Ok(BackupAnswer::Ask(_))));
-    let answer = store.finish_backup(BackupChoice::Collection, None);
+    let answer = store.finish_backup(ImportChoice::Collection, None);
     assert!(matches!(answer, Ok(BackupAnswer::Done(_))));
 }
 
@@ -756,7 +756,7 @@ fn old_records_do_not_stop_the_question(file: &File) {
         assert_eq!((asked.new.decks, asked.is_here.decks), (1, 1));
     }
     let asked = question(&mut store, latest(sql));
-    confirm(&mut store, BackupChoice::Everything, &asked.confirmation).unwrap();
+    confirm(&mut store, ImportChoice::Everything, &asked.confirmation).unwrap();
     // O último se lê, e o de antes ainda não.
     let asked = question(&mut store, latest(sql));
     assert_eq!(asked.last.unwrap().decks, 1);
@@ -775,14 +775,14 @@ fn a_file_that_entered_in_parts(file: &File) {
     };
     let mut store = file.store();
     upload(&mut store, &bytes(latest(sql))).unwrap();
-    store.finish_backup(BackupChoice::Decks, None).unwrap();
-    assert_eq!(entered(&mut store, sql), Some(BackupChoice::Decks));
+    store.finish_backup(ImportChoice::Decks, None).unwrap();
+    assert_eq!(entered(&mut store, sql), Some(ImportChoice::Decks));
     // Ele ainda está à espera, e aqui não há coleção.
-    store.finish_backup(BackupChoice::Collection, None).unwrap();
-    assert_eq!(entered(&mut store, sql), Some(BackupChoice::Everything));
+    store.finish_backup(ImportChoice::Collection, None).unwrap();
+    assert_eq!(entered(&mut store, sql), Some(ImportChoice::Everything));
     // Escolher tudo num arquivo que só tem decks traz só os decks.
     import(&mut store, latest(only_decks));
-    assert_eq!(entered(&mut store, only_decks), Some(BackupChoice::Decks));
+    assert_eq!(entered(&mut store, only_decks), Some(ImportChoice::Decks));
 }
 
 fn decks_and_collection_enter_apart(file: &File) {
@@ -795,7 +795,7 @@ fn decks_and_collection_enter_apart(file: &File) {
         INSERT INTO multi_deck VALUES ('shock', 2);";
     let mut store = file.store();
     upload(&mut store, &bytes(latest(both))).unwrap();
-    let Ok(BackupAnswer::Done(decks)) = store.finish_backup(BackupChoice::Decks, None) else {
+    let Ok(BackupAnswer::Done(decks)) = store.finish_backup(ImportChoice::Decks, None) else {
         panic!("a primeira importação não pergunta");
     };
     let decks = decks.summary;
@@ -813,7 +813,7 @@ fn decks_and_collection_enter_apart(file: &File) {
     assert_eq!((asked.new.decks, asked.new.collection_lines), (1, 1));
     let before = asked.came_before.unwrap();
     assert_eq!((before.decks, before.collection_lines), (1, 0));
-    let owned = confirm(&mut store, BackupChoice::Collection, &asked.confirmation);
+    let owned = confirm(&mut store, ImportChoice::Collection, &asked.confirmation);
     let owned = owned.unwrap().summary;
     assert_eq!(deck_lines(&store), ["Um: 1 main Opt []"]);
     assert_eq!(owned_lines(&store), ["1 Shock [] foil NM em Caixa"]);
@@ -827,10 +827,10 @@ fn decks_and_collection_enter_apart(file: &File) {
     let only_decks = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Dois', 1);";
     upload(&mut store, &bytes(latest(only_decks))).unwrap();
     assert_eq!(
-        store.finish_backup(BackupChoice::Collection, None),
+        store.finish_backup(ImportChoice::Collection, None),
         Err(StoreError::Invalid("o arquivo não tem coleção".into()))
     );
-    let answer = store.finish_backup(BackupChoice::Decks, None).unwrap();
+    let answer = store.finish_backup(ImportChoice::Decks, None).unwrap();
     assert!(matches!(answer, BackupAnswer::Ask(_)));
 }
 
@@ -852,8 +852,8 @@ fn what_was_deleted_comes_back(file: &File) {
     assert!(asked.same_content.is_some());
     let before = asked.came_before.unwrap();
     assert_eq!((before.decks, before.collection_lines), (1, 1));
-    assert_eq!(asked.is_here, BackupOverlap::default());
-    confirm(&mut store, BackupChoice::Everything, &asked.confirmation).unwrap();
+    assert_eq!(asked.is_here, ImportOverlap::default());
+    confirm(&mut store, ImportChoice::Everything, &asked.confirmation).unwrap();
     assert_eq!(deck_lines(&store), ["Um: 1 main Opt []"]);
     assert_eq!(owned_lines(&store), ["1 Opt [] nonfoil NM em Caixa"]);
 }
@@ -862,7 +862,7 @@ fn the_file_can_be_let_go(file: &File) {
     let sql = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);";
     let mut store = file.store();
     let not_started = Err(StoreError::Invalid("pedaço de backup sem começo".into()));
-    let everything = BackupChoice::Everything;
+    let everything = ImportChoice::Everything;
     store.cancel_backup();
     upload(&mut store, &bytes(latest(sql))).unwrap();
     store.cancel_backup();
@@ -870,7 +870,7 @@ fn the_file_can_be_let_go(file: &File) {
     import(&mut store, latest(sql));
     let asked = question(&mut store, latest(sql));
     // Depois da pergunta, não chega mais pedaço.
-    assert!(store.append_backup("").is_err());
+    assert!(store.append_backup(0, "").is_err());
     let answer = store.finish_backup(everything, Some(&asked.confirmation));
     assert_eq!(answer, not_started);
     let asked = question(&mut store, latest(sql));
@@ -885,7 +885,7 @@ fn no_file_is_left_behind(file: &File) {
     let whole = bytes(latest(
         "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);",
     ));
-    let everything = BackupChoice::Everything;
+    let everything = ImportChoice::Everything;
     let size = whole.len().try_into().unwrap();
     let half = STANDARD.encode(&whole[..whole.len() / 2]);
     // O que uma queda deixou some ao abrir.
@@ -896,20 +896,31 @@ fn no_file_is_left_behind(file: &File) {
 
     // Desistência no meio.
     store.begin_backup(size).unwrap();
-    store.append_backup(&half).unwrap();
+    store.append_backup(0, &half).unwrap();
     store.cancel_backup();
     assert_eq!(file.backup_files(), 0);
     // Pedaço errado, e pedaço a mais.
     store.begin_backup(size).unwrap();
-    store.append_backup("%").unwrap_err();
+    store.append_backup(0, "%").unwrap_err();
     assert_eq!(file.backup_files(), 0);
     store.begin_backup(size).unwrap();
-    store.append_backup(&half).unwrap();
-    store.append_backup(&STANDARD.encode(&whole)).unwrap_err();
+    store.append_backup(0, &half).unwrap();
+    let end = u32::try_from(whole.len() / 2).unwrap();
+    store
+        .append_backup(end, &STANDARD.encode(&whole))
+        .unwrap_err();
     assert_eq!(file.backup_files(), 0);
+    // Repetido, ou depois de um que faltou.
+    for at in [0, end + 1] {
+        store.begin_backup(size).unwrap();
+        store.append_backup(0, &half).unwrap();
+        let refused = StoreError::Invalid("pedaço de backup fora do lugar".into());
+        assert_eq!(store.append_backup(at, &half), Err(refused));
+        assert_eq!(file.backup_files(), 0);
+    }
     // Cortado, de outro programa e estragado.
     store.begin_backup(size).unwrap();
-    store.append_backup(&half).unwrap();
+    store.append_backup(0, &half).unwrap();
     store.finish_backup(everything, None).unwrap_err();
     assert_eq!(file.backup_files(), 0);
     upload(&mut store, &[b'a'; 5000]).unwrap();
@@ -920,7 +931,7 @@ fn no_file_is_left_behind(file: &File) {
     assert_eq!(file.backup_files(), 0);
     // Outro começo no lugar do que chegava, e o banco fechado no meio.
     store.begin_backup(size).unwrap();
-    store.append_backup(&half).unwrap();
+    store.append_backup(0, &half).unwrap();
     upload(&mut store, &whole).unwrap();
     drop(store);
     assert_eq!(file.backup_files(), 0);
@@ -939,10 +950,18 @@ fn no_file_is_left_behind(file: &File) {
 /// Sem a pasta, só não se importa backup.
 fn a_store_without_a_backup_folder(file: &File) {
     let why = StoreError::Failed("pasta do backup: sem lugar".to_owned());
-    let mut store = file.store().without_backups(why.clone());
+    let mut store = Store::new(file.connect()).unwrap();
+    store.set_backups(Err(why.clone()));
+    assert!(!store.has_backups());
     assert_eq!(store.begin_backup(1000), Err(why));
     store.create_deck("Deck", None).unwrap();
     assert_eq!(store.list_decks().unwrap().len(), 1);
+    // A pasta que abre depois do banco começa limpa.
+    file.leave_backup(b"sobra");
+    store.set_backups(Ok(file.backups()));
+    assert!(store.has_backups());
+    assert_eq!(file.backup_files(), 0);
+    store.begin_backup(1000).unwrap();
 }
 
 /// O que é só do navegador: a queda no meio do envio e a pasta que não é a do backup.
@@ -954,7 +973,7 @@ mod folder {
     use wasm_bindgen_futures::JsFuture;
     use wasm_bindgen_test::wasm_bindgen_test;
 
-    use super::{BackupChoice, File, STANDARD, bytes, latest};
+    use super::{File, ImportChoice, STANDARD, bytes, latest};
     use base64::Engine as _;
 
     /// Escreve um megabyte em cada arquivo solto da pasta, se pedido, e devolve os tamanhos.
@@ -1007,13 +1026,13 @@ mod folder {
         let mut store = file.store().with_cards(file.folder());
         store.begin_backup(whole.len().try_into().unwrap()).unwrap();
         let (first, last) = whole.split_at(5000);
-        store.append_backup(&STANDARD.encode(first)).unwrap();
+        store.append_backup(0, &STANDARD.encode(first)).unwrap();
         store.create_deck("Meu", None).unwrap();
-        store.append_backup(&STANDARD.encode(last)).unwrap();
-        store.finish_backup(BackupChoice::Everything, None).unwrap();
+        store.append_backup(5000, &STANDARD.encode(last)).unwrap();
+        store.finish_backup(ImportChoice::Everything, None).unwrap();
         // Outra aba pede o banco no meio de um envio.
         store.begin_backup(5000).unwrap();
-        store.append_backup(&STANDARD.encode(first)).unwrap();
+        store.append_backup(0, &STANDARD.encode(first)).unwrap();
         drop(store);
         file.reopen().await;
         assert_eq!(file.store().list_decks().unwrap().len(), 1);
@@ -1041,9 +1060,9 @@ fn lost_editions_are_listed(file: &File) {
              VALUES ('Opt', 'opt', '{OPT}', 'xln', '65', 'pending', 3);"
         )),
     );
-    let deck = BackupPlace::Deck("Um".to_owned());
+    let deck = ImportPlace::Deck("Um".to_owned());
     let lost =
-        |place: &BackupPlace, name: &str, set: &str, number: Option<&str>, quantity| LostEdition {
+        |place: &ImportPlace, name: &str, set: &str, number: Option<&str>, quantity| LostEdition {
             place: place.clone(),
             name: name.to_owned(),
             set_code: set.to_owned(),
@@ -1055,7 +1074,7 @@ fn lost_editions_are_listed(file: &File) {
         [
             lost(&deck, "Opt", "xln", Some("65"), 2),
             lost(&deck, "Shock", "m19", None, 1),
-            lost(&BackupPlace::Collection, "Opt", "xln", Some("65"), 3),
+            lost(&ImportPlace::Collection, "Opt", "xln", Some("65"), 3),
         ]
     );
     assert_eq!(summary.notices.without_edition, 4);
@@ -1141,6 +1160,19 @@ fn huge_files_are_refused(file: &File) {
                 .to_owned(),
             long,
         ),
+        // Um campo só, que entraria inteiro na memória. Também o que não se importa.
+        (
+            "INSERT INTO decks (id, name, notes, created_at)
+             VALUES (1, 'Um', printf('%.9000000c', 'a'), 1);"
+                .to_owned(),
+            "as anotações de um deck passam de 1 MB",
+        ),
+        (
+            "INSERT INTO decks (id, name, created_at)
+             VALUES (1, printf('%.9000000c', 'a'), 1);"
+                .to_owned(),
+            "o arquivo tem um texto grande demais",
+        ),
     ] {
         assert_eq!(refusal(&mut store, &bytes(latest(&sql))), reason);
     }
@@ -1154,7 +1186,8 @@ fn huge_files_are_refused(file: &File) {
     };
     assert_eq!(refusal(&mut store, &bytes(latest(&accents(10_001)))), long);
     import(&mut store, latest(&accents(10_000)));
-    // No limite entra, também quando todos os nomes já existem. As anotações não têm limite.
+    // No limite entra, também quando todos os nomes já existem. As anotações podem ser
+    // maiores.
     let most = format!(
         "{} UPDATE decks SET notes = printf('%.20000c', 'a') WHERE id = 1;",
         many(5_000, decks)
@@ -1207,15 +1240,15 @@ fn broken_files_change_nothing(file: &File) {
         huge,
         Err(StoreError::Invalid("o arquivo passa de 500 MB".into()))
     );
-    assert!(store.append_backup("").is_err());
+    assert!(store.append_backup(0, "").is_err());
     store.begin_backup(3).unwrap();
-    store.append_backup(&STANDARD.encode("ab")).unwrap();
-    assert!(store.finish_backup(BackupChoice::Everything, None).is_err());
+    store.append_backup(0, &STANDARD.encode("ab")).unwrap();
+    assert!(store.finish_backup(ImportChoice::Everything, None).is_err());
     store.begin_backup(3).unwrap();
-    assert!(store.append_backup(&STANDARD.encode("abcd")).is_err());
-    assert!(store.finish_backup(BackupChoice::Everything, None).is_err());
+    assert!(store.append_backup(0, &STANDARD.encode("abcd")).is_err());
+    assert!(store.finish_backup(ImportChoice::Everything, None).is_err());
     store.begin_backup(3).unwrap();
-    assert!(store.append_backup("não é base64").is_err());
+    assert!(store.append_backup(0, "não é base64").is_err());
 
     let conn = store.into_connection();
     assert_eq!(dump(&conn), before);

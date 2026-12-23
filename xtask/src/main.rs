@@ -4,7 +4,9 @@
 //!   no repositório.
 //! - `wasm <dist>`: confere o tamanho e as extensões do WebAssembly do site
 //!   montado.
+//! - `keys <dist>`: confere que o que foi montado não leva chave secreta da conta.
 
+mod keys;
 mod scan;
 mod wasm;
 
@@ -17,8 +19,9 @@ fn main() -> ExitCode {
     let result = match args[..] {
         ["scan"] => scan::run(),
         ["wasm", dist] => wasm::run(Path::new(dist)),
+        ["keys", dist] => keys::run(Path::new(dist)),
         _ => {
-            eprintln!("uso: cargo xtask scan | wasm <dist>");
+            eprintln!("uso: cargo xtask scan | wasm <dist> | keys <dist>");
             return ExitCode::from(2);
         }
     };

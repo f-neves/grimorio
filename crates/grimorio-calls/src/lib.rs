@@ -4,7 +4,7 @@
 use std::fmt::Display;
 use std::pin::Pin;
 
-use grimorio_core::backup::{BackupAnswer, BackupChoice, BackupConfirmation, BackupStore};
+use grimorio_core::backup::{BackupAnswer, BackupStore};
 use grimorio_core::collection::{
     CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit, CollectionStore,
     CollectionWritten, DeckCardCopies, ImportId, Imported, Location, LocationId, NewCollectionCard,
@@ -15,6 +15,7 @@ use grimorio_core::decks::{
     CardsWritten, Deck, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary, DeckWritten,
     NewDeckCard, Printing, PrintingChange,
 };
+use grimorio_core::import::{ImportChoice, ImportConfirmation};
 use grimorio_core::search::{CardIndex, IndexFile, IndexState, KnownCards, Listed};
 use grimorio_core::storage::{Reply, StoreError};
 #[cfg(feature = "store")]
@@ -52,6 +53,13 @@ pub fn answer(store: &mut Store, call: &str) -> String {
         Ok(Call::Backup(call)) => call.answer(store),
         Err(error) => encode::<()>(&Err(unreadable(error))),
     }
+}
+
+#[cfg(feature = "store")]
+/// Se o pedido mexe no arquivo de backup, e por isso precisa da pasta dele.
+pub fn needs_backups(call: &str) -> bool {
+    let call = serde_json::from_str(call);
+    matches!(call, Ok(Call::Backup(call)) if !matches!(call, BackupCall::last {}))
 }
 
 #[cfg(feature = "store")]
@@ -213,9 +221,9 @@ calls! {
     /// Os pedidos de `BackupStore`.
     BackupCall, BackupStore as Backup {
         fn begin(bytes: u32) -> () = |s| s.begin_backup(bytes);
-        fn append(part: String) -> () = |s| s.append_backup(&part);
+        fn append(at: u32, part: String) -> () = |s| s.append_backup(at, &part);
         fn finish(
-            choice: BackupChoice, confirmation: Option<BackupConfirmation>
+            choice: ImportChoice, confirmation: Option<ImportConfirmation>
         ) -> BackupAnswer = |s| s.finish_backup(choice, confirmation.as_ref());
         fn cancel() -> () = |s| { s.cancel_backup(); Ok(()) };
         fn last() -> Option<i64> = |s| s.last_backup();

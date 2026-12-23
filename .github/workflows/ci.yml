@@ -125,6 +125,9 @@ jobs:
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" wasm-bindgen >> "$GITHUB_PATH"
       - name: Bateria do banco e da busca no Chrome sem janela
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --package grimorio-scryfall --package grimorio-supabase --target wasm32-unknown-unknown --locked
+      # O que a página não vê sem um servidor do outro lado.
+      - name: Rede da conta contra um servidor de mentira
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" node tools/ci/account.mjs cargo test --package grimorio-supabase --target wasm32-unknown-unknown --locked -- --include-ignored
       - name: Telas no navegador, e tabelas do Unicode iguais às do banco
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-ui --target wasm32-unknown-unknown --locked --lib --test unicode
       - name: Chave de nome sem as tabelas do Unicode falha alto
@@ -178,6 +181,8 @@ jobs:
         working-directory: crates/grimorio-web
       - name: Tamanho e extensões do WebAssembly
         run: cargo --locked xtask wasm crates/grimorio-web/dist
+      - name: Nenhuma chave secreta no site
+        run: cargo --locked xtask keys crates/grimorio-web/dist
       # O da imagem do CI muda sem aviso.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

@@ -7,18 +7,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use grimorio_core::backup::{
-    Backup, BackupAnswer, BackupChoice, BackupConfirmation, BackupContent, BackupImported,
-    BackupLine, BackupOverlap, BackupOwned, BackupPlace, BackupQuestion, BackupShared,
-    BackupSummary, BackupTotals, ImportedDeck, LAST_VERSION, LeftOut, LeftOutReason, LostEdition,
-    MOST_BYTES, RawBackup, RawCard, RawDeck, RawLine, RawLocation, RawOwned, RawShared, RawTag,
-    Remarks, SameContent,
-};
+use grimorio_core::backup::{BackupAnswer, BackupQuestion, LAST_VERSION, MOST_BYTES, SameContent};
 use grimorio_core::collection::{CardRef, LocationId};
 use grimorio_core::decks::DeckId;
+use grimorio_core::import::{
+    Import, ImportChoice, ImportConfirmation, ImportContent, ImportDone, ImportLine, ImportOverlap,
+    ImportOwned, ImportPlace, ImportShared, ImportSummary, ImportTotals, ImportedDeck, LeftOut,
+    LeftOutReason, LostEdition, MOST_NAMED, MOST_ROWS, RawCard, RawDeck, RawImport, RawLine,
+    RawLocation, RawOwned, RawShared, RawTag, Remarks,
+};
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
 use rusqlite::config::DbConfig;
+use rusqlite::limits::Limit;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
@@ -29,15 +30,17 @@ use crate::{Outcome, Store, collection, decks, failed, guard, sha256, usage};
 
 /// O começo do id, em `imports`, das linhas que são de um backup. Estas não vencem.
 pub(crate) const PREFIX: &str = "backup:";
-/// Mais linhas que isto, somadas as tabelas do usuário, não é uma coleção.
-const MOST_ROWS: u64 = 500_000;
-/// O mesmo para o catálogo de cartas que vai no arquivo.
+/// Mais linhas que isto, no catálogo de cartas que vai no arquivo, também não é coleção.
 const MOST_CATALOG: u64 = 1_000_000;
-/// E para decks, locais e etiquetas, cada um.
-const MOST_NAMED: usize = 5_000;
 /// O maior texto que se aceita num campo, em letras. Só as anotações dos decks podem ter
-/// mais, e elas não entram.
+/// mais: delas só se conta se existem, e lê-se um pedaço.
 const MOST_TEXT: usize = 10_000;
+/// O maior tamanho das anotações de um deck, em bytes.
+const MOST_NOTES: u32 = 1_000_000;
+/// Bytes de um campo ou de uma linha, de qualquer tabela: um só entraria inteiro na memória.
+const MOST_FIELD: i32 = 8_000_000;
+/// Páginas do arquivo na memória, em KiB. É o padrão do SQLite, que o arquivo pode trocar.
+const CACHE: i32 = 2_000;
 const HEADER: &[u8] = b"SQLite format 3\0";
 /// Onde o cabeçalho diz se o arquivo tem um diário à parte.
 const JOURNAL: std::ops::Range<u32> = 18..20;
@@ -58,7 +61,7 @@ pub(crate) enum Incoming {
 
 #[derive(Debug)]
 pub(crate) struct Ready {
-    backup: Backup,
+    backup: Import,
     /// A soma do conteúdo.
     hash: String,
 }
@@ -66,8 +69,8 @@ pub(crate) struct Ready {
 /// O que se guarda em `imports` de cada backup: os totais, o que entrou, os nomes dos decks,
 /// normalizados, e a [`identity`] das linhas da coleção.
 type Record = (
-    BackupTotals,
-    BackupChoice,
+    ImportTotals,
+    ImportChoice,
     BTreeSet<String>,
     BTreeSet<String>,
 );
@@ -78,19 +81,19 @@ impl Store {
     #[must_use]
     pub fn with_backups(self, folder: BackupFolder) -> Self {
         Self {
-            backups: folder.sweep().map(|()| folder),
+            backups: swept(folder),
             ..self
         }
     }
 
-    /// A pasta do backup não abriu. O banco segue sem ela, e quem for importar recebe o
-    /// motivo.
-    #[must_use]
-    pub fn without_backups(self, why: StoreError) -> Self {
-        Self {
-            backups: Err(why),
-            ..self
-        }
+    /// O mesmo, com o banco já em uso, para a pasta que abre depois dele. Se ela não abriu,
+    /// quem for importar recebe o motivo.
+    pub fn set_backups(&mut self, folder: Outcome<BackupFolder>) {
+        self.backups = folder.and_then(swept);
+    }
+
+    pub fn has_backups(&self) -> bool {
+        self.backups.is_ok()
     }
 
     /// Começa a receber um backup deste tamanho. O que chegava antes é largado.
@@ -112,8 +115,9 @@ impl Store {
         Ok(())
     }
 
-    /// O pedaço seguinte, em base64. Com um erro, é preciso começar de novo.
-    pub fn append_backup(&mut self, part: &str) -> Outcome<()> {
+    /// O pedaço seguinte, em base64, e em que byte do arquivo ele começa. Com um erro, é
+    /// preciso começar de novo.
+    pub fn append_backup(&mut self, at: u32, part: &str) -> Outcome<()> {
         let Some(Incoming::Arriving {
             mut file,
             mut head,
@@ -123,6 +127,9 @@ impl Store {
         else {
             return Err(not_started());
         };
+        if at != got {
+            return Err(refused("pedaço de backup fora do lugar"));
+        }
         let mut part = STANDARD
             .decode(part)
             .map_err(|_| refused("pedaço que não é base64"))?;
@@ -158,8 +165,8 @@ impl Store {
     /// do que foi escolhido e a confirmação não é a deste arquivo, pergunta.
     pub fn finish_backup(
         &mut self,
-        choice: BackupChoice,
-        confirmation: Option<&BackupConfirmation>,
+        choice: ImportChoice,
+        confirmation: Option<&ImportConfirmation>,
     ) -> Outcome<BackupAnswer> {
         let ready = match self.backup.take().ok_or_else(not_started)? {
             Incoming::Arriving { got, size, .. } if got < size => {
@@ -173,7 +180,7 @@ impl Store {
         };
         if !ready.backup.has(choice) {
             self.backup = Some(Incoming::Read(ready));
-            return Err(refused(if choice == BackupChoice::Decks {
+            return Err(refused(if choice == ImportChoice::Decks {
                 "o arquivo não tem decks"
             } else {
                 "o arquivo não tem coleção"
@@ -202,12 +209,16 @@ impl Store {
     }
 }
 
+fn swept(folder: BackupFolder) -> Outcome<BackupFolder> {
+    folder.sweep().map(|()| folder)
+}
+
 /// A pergunta a fazer antes de gravar, se o banco já tem algo do que foi escolhido.
 fn ask(
     conn: &Connection,
     ready: &Ready,
-    choice: BackupChoice,
-    confirmation: Option<&BackupConfirmation>,
+    choice: ImportChoice,
+    confirmation: Option<&ImportConfirmation>,
 ) -> Outcome<Option<BackupQuestion>> {
     let Some(confirmation) = guard::check(conn, choice, &ready.hash, confirmation)? else {
         return Ok(None);
@@ -249,7 +260,7 @@ fn ask(
 
     let content = &ready.backup.content;
     let came_before = || {
-        let mut overlap = BackupOverlap::default();
+        let mut overlap = ImportOverlap::default();
         for deck in &content.decks {
             overlap.decks += u32::from(decks.contains(&normalize_name(&deck.name)));
         }
@@ -271,14 +282,14 @@ fn ask(
     }))
 }
 
-fn enter(conn: &Connection, ready: Ready, choice: BackupChoice) -> Outcome<BackupImported> {
+fn enter(conn: &Connection, ready: Ready, choice: ImportChoice) -> Outcome<ImportDone> {
     let entered = match (
-        choice.has_decks() && ready.backup.has(BackupChoice::Decks),
-        choice.has_collection() && ready.backup.has(BackupChoice::Collection),
+        choice.has_decks() && ready.backup.has(ImportChoice::Decks),
+        choice.has_collection() && ready.backup.has(ImportChoice::Collection),
     ) {
-        (true, false) => BackupChoice::Decks,
-        (false, true) => BackupChoice::Collection,
-        _ => BackupChoice::Everything,
+        (true, false) => ImportChoice::Decks,
+        (false, true) => ImportChoice::Collection,
+        _ => ImportChoice::Everything,
     };
     let (summary, decks, lines) = write(conn, ready.backup, choice)?;
     let record: Record = (summary.totals(), entered, decks, lines);
@@ -294,12 +305,12 @@ fn enter(conn: &Connection, ready: Ready, choice: BackupChoice) -> Outcome<Backu
             |row| row.get(0),
         )
         .map_err(failed)?;
-    Ok(BackupImported { summary, done_at })
+    Ok(ImportDone { summary, done_at })
 }
 
 /// A identidade de uma linha da coleção (ADR 0007), com o local pelo nome, encurtada para
 /// guardar.
-fn identity(content: &BackupContent, owned: &BackupOwned) -> String {
+fn identity(content: &ImportContent, owned: &ImportOwned) -> String {
     let place = owned.location.map(|at| &content.locations[at].name);
     let line = &owned.line;
     let mut hash = sha256(
@@ -326,7 +337,7 @@ fn identity(content: &BackupContent, owned: &BackupOwned) -> String {
 fn read(arrived: &Arrived) -> Outcome<Ready> {
     let file = open(arrived)?;
     let mut backup = read_rows(&file)?.read(|text| serde_json::from_str(text).ok());
-    if !backup.has(BackupChoice::Everything) {
+    if !backup.has(ImportChoice::Everything) {
         return Err(refused(
             "o arquivo não tem decks nem coleção. O backup feito no site só traz o catálogo de cartas",
         ));
@@ -340,7 +351,7 @@ fn read(arrived: &Arrived) -> Outcome<Ready> {
         ),
         (content.tags.len(), "o arquivo tem mais de 5 mil etiquetas"),
     ] {
-        if len > MOST_NAMED {
+        if len as u64 > MOST_NAMED.into() {
             return Err(refused(reason));
         }
     }
@@ -359,6 +370,8 @@ fn open(arrived: &Arrived) -> Outcome<Connection> {
     ] {
         conn.set_db_config(config, is_on).map_err(failed)?;
     }
+    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MOST_FIELD)
+        .map_err(failed)?;
     // Senão a conferência avaliaria as condições escritas nas tabelas do arquivo.
     conn.pragma_update(None, "ignore_check_constraints", true)
         .map_err(failed)?;
@@ -375,6 +388,9 @@ fn open(arrived: &Arrived) -> Outcome<Connection> {
                 .into(),
         ));
     }
+    // O cabeçalho do arquivo pode pedir um cache que não cabe na memória.
+    conn.pragma_update(None, "cache_size", -CACHE)
+        .map_err(damaged)?;
     // O aplicativo antigo nunca criou visão nem tabela virtual. Antes de qualquer outra
     // leitura: as duas rodam o que vem escrito nelas. O `type` sozinho não basta: o SQLite
     // aceita "TABLE", e o `sql` dela pode ser o de uma tabela virtual.
@@ -451,11 +467,28 @@ impl<'a> Table<'a> {
             if !asked.is_empty() {
                 asked.push_str(", ");
             }
-            asked.push_str(if self.columns.contains(*column) {
-                column
-            } else {
+            asked.push_str(if !self.columns.contains(*column) {
                 "NULL"
+            } else if *column == "notes" {
+                "substr(notes, 1, 1000)"
+            } else {
+                column
             });
+        }
+        if columns.contains(&"notes") && self.columns.contains("notes") {
+            // O `octet_length` lê só o cabeçalho da linha.
+            let sql = format!(
+                "SELECT 1 FROM main.{} NOT INDEXED WHERE octet_length(notes) > {MOST_NOTES}",
+                self.name
+            );
+            let is_long = self
+                .conn
+                .prepare(&sql)
+                .and_then(|mut select| select.exists([]))
+                .map_err(damaged)?;
+            if is_long {
+                return Err(refused("as anotações de um deck passam de 1 MB"));
+            }
         }
         // Sem os índices do arquivo, que também podem trazer contas.
         let sql = format!(
@@ -465,9 +498,9 @@ impl<'a> Table<'a> {
         let mut select = self.conn.prepare(&sql).map_err(damaged)?;
         let mut rows = select.query([]).map_err(damaged)?;
         while let Some(row) = rows.next().map_err(damaged)? {
-            for (at, column) in columns.iter().enumerate() {
+            for at in 0..columns.len() {
                 let value = row.get_ref(at).map_err(damaged)?;
-                if *column != "notes" && is_long(value) {
+                if is_long(value) {
                     return Err(refused("o arquivo tem um texto com mais de 10 mil letras"));
                 }
             }
@@ -559,8 +592,8 @@ fn count(file: &Connection, tables: &[&'static str]) -> Outcome<u64> {
     Ok(rows)
 }
 
-fn read_rows(file: &Connection) -> Outcome<RawBackup> {
-    let mut raw = RawBackup::default();
+fn read_rows(file: &Connection) -> Outcome<RawImport> {
+    let mut raw = RawImport::default();
     let ours = [
         "decks",
         "deck_cards",
@@ -569,7 +602,7 @@ fn read_rows(file: &Connection) -> Outcome<RawBackup> {
         "custom_tags",
         "multi_deck",
     ];
-    if count(file, &ours)? > MOST_ROWS {
+    if count(file, &ours)? > MOST_ROWS.into() {
         return Err(refused("o arquivo tem mais de 500 mil linhas"));
     }
     if count(file, &["card_index", "printings"])? > MOST_CATALOG {
@@ -641,7 +674,7 @@ fn read_rows(file: &Connection) -> Outcome<RawBackup> {
 }
 
 /// Os locais, as etiquetas do usuário e as cartas usadas em vários decks.
-fn read_small(file: &Connection, raw: &mut RawBackup) -> Outcome<()> {
+fn read_small(file: &Connection, raw: &mut RawImport) -> Outcome<()> {
     if let Some(table) = Table::find(file, "locations")? {
         let columns = ["id", "name", "cover_uri", "sort_order", "created_at"];
         table.read(&columns, &mut |row| {
@@ -675,7 +708,7 @@ fn read_small(file: &Connection, raw: &mut RawBackup) -> Outcome<()> {
 }
 
 /// O resumo, e as duas últimas partes de [`Record`].
-type Written = (BackupSummary, BTreeSet<String>, BTreeSet<String>);
+type Written = (ImportSummary, BTreeSet<String>, BTreeSet<String>);
 
 /// Uma impressão do catálogo do arquivo.
 struct Known {
@@ -686,7 +719,7 @@ struct Known {
 
 /// Procura no catálogo do próprio arquivo a impressão das linhas que só dizem coleção e
 /// número, e de que carta é cada uma.
-fn identify(file: &Connection, content: &mut BackupContent) -> Outcome<()> {
+fn identify(file: &Connection, content: &mut ImportContent) -> Outcome<()> {
     let ids: BTreeSet<_> = content.lines().filter_map(|l| l.printing.clone()).collect();
     let editions: BTreeSet<_> = content.lines().filter_map(edition).collect();
     let names: BTreeSet<_> = content.lines().map(english).collect();
@@ -755,17 +788,17 @@ fn identify(file: &Connection, content: &mut BackupContent) -> Outcome<()> {
 }
 
 /// A coleção e o número da linha, se servem para achar a impressão.
-fn edition(line: &BackupLine) -> Option<(String, String)> {
+fn edition(line: &ImportLine) -> Option<(String, String)> {
     let edition = line.edition.as_ref().filter(|_| !line.is_pending)?;
     Some((edition.set_code.clone(), edition.number.clone()?))
 }
 
 /// O nome por que o aplicativo antigo reconhecia a carta.
-fn english(line: &BackupLine) -> String {
+fn english(line: &ImportLine) -> String {
     normalize_name(line.english.as_ref().unwrap_or(&line.name))
 }
 
-fn write(conn: &Connection, mut backup: Backup, choice: BackupChoice) -> Outcome<Written> {
+fn write(conn: &Connection, mut backup: Import, choice: ImportChoice) -> Outcome<Written> {
     // O que este aparelho sabe da impressão vale mais que o arquivo.
     let mut oracle = conn
         .prepare("SELECT oracle_id FROM printings WHERE id = ?1")
@@ -779,10 +812,10 @@ fn write(conn: &Connection, mut backup: Backup, choice: BackupChoice) -> Outcome
     // Do arquivo inteiro, também do que não entra.
     let cards = shared_names(&backup.content);
     let (content, Remarks { left_out, notices }) = backup.choose(choice);
-    let mut summary = BackupSummary {
+    let mut summary = ImportSummary {
         left_out,
         notices,
-        ..BackupSummary::default()
+        ..ImportSummary::default()
     };
     note_editions(&content, &mut summary);
     let places = write_locations(conn, &content, &mut summary)?;
@@ -802,8 +835,8 @@ fn write(conn: &Connection, mut backup: Backup, choice: BackupChoice) -> Outcome
 }
 
 /// Conta as linhas sem edição ou sem carta conhecida, e lista as que tinham coleção.
-fn note_editions(content: &BackupContent, summary: &mut BackupSummary) {
-    let mut note = |line: &BackupLine, place: &dyn Fn() -> BackupPlace| {
+fn note_editions(content: &ImportContent, summary: &mut ImportSummary) {
+    let mut note = |line: &ImportLine, place: &dyn Fn() -> ImportPlace| {
         if line.printing.is_some() {
             summary.notices.without_card += u32::from(line.oracle.is_none());
             return;
@@ -821,11 +854,11 @@ fn note_editions(content: &BackupContent, summary: &mut BackupSummary) {
     };
     for deck in &content.decks {
         for (_, line) in &deck.cards {
-            note(line, &|| BackupPlace::Deck(deck.name.clone()));
+            note(line, &|| ImportPlace::Deck(deck.name.clone()));
         }
     }
     for owned in &content.collection {
-        note(&owned.line, &|| BackupPlace::Collection);
+        note(&owned.line, &|| ImportPlace::Collection);
     }
 }
 
@@ -838,8 +871,8 @@ fn next_order(conn: &Connection, table: &str) -> Outcome<i64> {
 
 fn write_locations(
     conn: &Connection,
-    content: &BackupContent,
-    summary: &mut BackupSummary,
+    content: &ImportContent,
+    summary: &mut ImportSummary,
 ) -> Outcome<Vec<LocationId>> {
     let mut places = Vec::with_capacity(content.locations.len());
     let mut order = next_order(conn, "locations")?;
@@ -870,8 +903,8 @@ fn write_locations(
 /// Os decks entram depois dos que já existem, na ordem que tinham entre si.
 fn write_decks(
     conn: &Connection,
-    content: &BackupContent,
-    summary: &mut BackupSummary,
+    content: &ImportContent,
+    summary: &mut ImportSummary,
 ) -> Outcome<()> {
     let mut taken = decks::names(conn)?;
     // O número a tentar primeiro em cada nome: com muitos decks iguais, não se recomeça do 2.
@@ -930,8 +963,8 @@ fn write_decks(
 /// A etiqueta que já existe fica como está.
 fn write_tags(
     conn: &Connection,
-    content: &BackupContent,
-    summary: &mut BackupSummary,
+    content: &ImportContent,
+    summary: &mut ImportSummary,
 ) -> Outcome<()> {
     let mut insert = conn
         .prepare(&format!(
@@ -950,7 +983,7 @@ fn write_tags(
 
 /// As cartas das linhas que o arquivo marca como usadas em vários decks. Ele só guarda o nome
 /// normalizado: o de mostrar vem delas.
-fn shared_names(content: &BackupContent) -> BTreeMap<String, CardRef> {
+fn shared_names(content: &ImportContent) -> BTreeMap<String, CardRef> {
     let keys: BTreeSet<_> = content.shared.iter().map(|shared| &shared.key).collect();
     let mut cards = BTreeMap::<String, CardRef>::new();
     for line in content.lines() {
@@ -969,13 +1002,13 @@ fn shared_names(content: &BackupContent) -> BTreeMap<String, CardRef> {
 
 fn write_shared(
     conn: &Connection,
-    content: &BackupContent,
+    content: &ImportContent,
     cards: &BTreeMap<String, CardRef>,
-    summary: &mut BackupSummary,
+    summary: &mut ImportSummary,
 ) -> Outcome<()> {
-    let mut leave = |shared: &BackupShared, reason| {
+    let mut leave = |shared: &ImportShared, reason| {
         summary.left_out.push(LeftOut {
-            place: BackupPlace::Shared,
+            place: ImportPlace::Shared,
             name: shared.key.clone(),
             quantity: Some(shared.quantity.into()),
             reason,
@@ -1023,6 +1056,7 @@ fn damaged(error: rusqlite::Error) -> StoreError {
     match error.sqlite_error_code() {
         Some(ErrorCode::OutOfMemory) => no_memory(),
         Some(ErrorCode::SystemIoFailure | ErrorCode::CannotOpen) => failed(error),
+        Some(ErrorCode::TooBig) => refused("o arquivo tem um texto grande demais"),
         _ => refused("o arquivo está estragado"),
     }
 }
@@ -1030,4 +1064,39 @@ fn damaged(error: rusqlite::Error) -> StoreError {
 #[expect(clippy::needless_pass_by_value, reason = "serve direto ao `map_err`")]
 fn unreadable(error: serde_json::Error) -> StoreError {
     StoreError::Failed(error.to_string())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::{BackupFolder, CACHE, open};
+
+    /// O cabeçalho guarda, no byte 48, quantas páginas o arquivo quer na memória.
+    #[test]
+    fn the_file_does_not_choose_the_cache() {
+        let mut old = Connection::open_in_memory().unwrap();
+        old.execute_batch(
+            "CREATE TABLE decks (id); CREATE TABLE deck_cards (id); PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        let mut bytes = old.serialize("main").unwrap().to_vec();
+        bytes[48..52].copy_from_slice(&1_000_000_000_u32.to_be_bytes());
+
+        let path = std::env::temp_dir().join(format!("grimorio-cache-{}", std::process::id()));
+        let mut file = BackupFolder::new(&path)
+            .begin(bytes.len().try_into().unwrap())
+            .unwrap();
+        file.write(0, &bytes).unwrap();
+        let arrived = file.finish().unwrap();
+        let cache = |conn: &Connection| -> i32 {
+            conn.query_row("PRAGMA cache_size", [], |row| row.get(0))
+                .unwrap()
+        };
+        // Sem a nossa ordem, vale a do arquivo.
+        assert_eq!(cache(&arrived.open().unwrap()), 1_000_000_000);
+        assert_eq!(cache(&open(&arrived).unwrap()), -CACHE);
+        drop(arrived);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 }

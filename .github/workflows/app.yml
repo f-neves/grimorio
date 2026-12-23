@@ -138,6 +138,9 @@ jobs:
           done
           exit 1
         working-directory: crates/grimorio-app
+      # No APK, a página vai comprimida: confere a pasta de onde ela saiu.
+      - name: Nenhuma chave secreta no aplicativo
+        run: cargo --locked xtask keys crates/grimorio-app/dist
       # Só o main grava cache, aqui e no ci.yml: o de um PR não serve a outro, e
       # juntos eles passam dos 10 GB, quando o GitHub apaga os menos usados.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use grimorio_core::backup::BackupLine;
 use grimorio_core::card_meta::{Color, uses_color_identity};
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
@@ -11,6 +10,7 @@ use grimorio_core::decks::{
     CardKey, CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckSummary,
     DeckWritten, NewDeckCard, NewPrinting, Printing, PrintingChange, over_limit,
 };
+use grimorio_core::import::ImportLine;
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -926,7 +926,7 @@ pub(crate) fn import_line(
     conn: &Connection,
     deck: &DeckId,
     zone: CardZone,
-    from: &BackupLine,
+    from: &ImportLine,
 ) -> Outcome<()> {
     let line = Line {
         name: from.name.clone(),

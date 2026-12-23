@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use grimorio_core::backup::{RawCard, RawDeck, RawLocation, RawOwned, RawShared, RawTag};
+use grimorio_core::import::{
+    MOST_NAMED, MOST_ROWS, RawCard, RawDeck, RawLocation, RawOwned, RawShared, RawTag,
+};
 use grimorio_supabase::{Error, Page, Select, Supabase, User};
 
 use crate::tables::{CardRow, DeckRow, LocationRow, OwnedRow, Row, SharedRow, Table, TagRow};
@@ -42,6 +44,8 @@ pub enum DownloadError {
     Supabase(Error),
     /// As páginas desta tabela não fecharam com a contagem do servidor.
     Incomplete(&'static str),
+    /// Com esta tabela, a conta passa dos limites que o backup também tem.
+    TooMany(&'static str),
     /// Veio nesta tabela uma linha de outro usuário.
     NotYours(&'static str),
 }
@@ -51,6 +55,7 @@ impl fmt::Display for DownloadError {
         match self {
             Self::Supabase(error) => error.fmt(f),
             Self::Incomplete(table) => write!(f, "a leitura de {table} veio incompleta"),
+            Self::TooMany(table) => write!(f, "a conta tem linhas demais em {table}"),
             Self::NotYours(table) => write!(f, "{table} trouxe dados de outro usuário"),
         }
     }
@@ -80,14 +85,15 @@ pub async fn download(supabase: &Supabase) -> Result<Account, DownloadError> {
 
 /// Os pais antes dos filhos: assim, o que se cria durante a leitura aparece como filho sem pai.
 async fn read(supabase: &Supabase, user: &User) -> Result<Account, DownloadError> {
+    let left = &mut u64::from(MOST_ROWS);
     Ok(Account {
         user: user.clone(),
-        decks: rows::<DeckRow>(supabase, user).await?,
-        cards: rows::<CardRow>(supabase, user).await?,
-        locations: rows::<LocationRow>(supabase, user).await?,
-        collection: rows::<OwnedRow>(supabase, user).await?,
-        tags: rows::<TagRow>(supabase, user).await?,
-        shared: rows::<SharedRow>(supabase, user).await?,
+        decks: rows::<DeckRow>(supabase, user, left).await?,
+        cards: rows::<CardRow>(supabase, user, left).await?,
+        locations: rows::<LocationRow>(supabase, user, left).await?,
+        collection: rows::<OwnedRow>(supabase, user, left).await?,
+        tags: rows::<TagRow>(supabase, user, left).await?,
+        shared: rows::<SharedRow>(supabase, user, left).await?,
     })
 }
 
@@ -106,8 +112,17 @@ impl Account {
 ///
 /// Cada página pede as chaves maiores que a última, e não uma posição: linha que entra ou sai no
 /// meio da leitura não desloca as outras. A contagem de cada uma diz quantas ainda havia dali em
-/// diante, e a leitura só acaba quando a página traz todas.
-async fn rows<T: Table>(supabase: &Supabase, user: &User) -> Result<Vec<T::Value>, DownloadError> {
+/// diante, e a leitura só acaba quando a página traz todas. `left` é quantas ainda cabem, com as
+/// das outras tabelas: o que passaria é recusado antes de ser lido.
+async fn rows<T: Table>(
+    supabase: &Supabase,
+    user: &User,
+    left: &mut u64,
+) -> Result<Vec<T::Value>, DownloadError> {
+    let mut named = match T::NAME {
+        DeckRow::NAME | LocationRow::NAME | TagRow::NAME => MOST_NAMED.into(),
+        _ => u64::MAX,
+    };
     let mut keys = BTreeSet::new();
     let mut all = Vec::new();
     let mut after = None;
@@ -121,6 +136,11 @@ async fn rows<T: Table>(supabase: &Supabase, user: &User) -> Result<Vec<T::Value
         if count > total || (count == 0 && total > 0) {
             return Err(DownloadError::Incomplete(T::NAME));
         }
+        if total > named.min(*left) {
+            return Err(DownloadError::TooMany(T::NAME));
+        }
+        named -= count;
+        *left -= count;
         for row in rows {
             if row.user() != user.id {
                 return Err(DownloadError::NotYours(T::NAME));

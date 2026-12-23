@@ -16,6 +16,8 @@ pub enum Error {
     EmailNotConfirmed,
     /// Não há sessão, ou ela acabou: é preciso entrar de novo.
     SignedOut,
+    /// Já há uma sessão neste aparelho: é preciso sair dela antes de entrar.
+    AlreadySignedIn,
     /// A sessão agora é de outro usuário.
     OtherUser,
     /// O aparelho não deixou guardar a sessão.
@@ -39,6 +41,7 @@ impl fmt::Display for Error {
             Self::WrongCredentials => f.write_str("e-mail ou senha errados"),
             Self::EmailNotConfirmed => f.write_str("o e-mail da conta não foi confirmado"),
             Self::SignedOut => f.write_str("não há sessão"),
+            Self::AlreadySignedIn => f.write_str("já há uma sessão neste aparelho"),
             Self::OtherUser => f.write_str("a sessão é de outro usuário"),
             Self::NotSaved => f.write_str("não foi possível guardar a sessão"),
             Self::Refused { status, code } => {
@@ -69,20 +72,21 @@ impl Error {
     /// O servidor disse que a sessão acabou. Outra recusa, como a página de um roteador no
     /// caminho, não prova isso.
     pub(crate) fn ends_session(&self) -> bool {
+        self.has_code(&[
+            "refresh_token_not_found",
+            "refresh_token_already_used",
+            "session_not_found",
+            "session_expired",
+            "user_banned",
+            "user_not_found",
+        ])
+    }
+
+    pub(crate) fn has_code(&self, codes: &[&str]) -> bool {
         let Self::Refused { code, .. } = self else {
             return false;
         };
-        matches!(
-            code.as_deref(),
-            Some(
-                "refresh_token_not_found"
-                    | "refresh_token_already_used"
-                    | "session_not_found"
-                    | "session_expired"
-                    | "user_banned"
-                    | "user_not_found"
-            )
-        )
+        code.as_deref().is_some_and(|code| codes.contains(&code))
     }
 
     /// Outra tentativa pode dar certo.

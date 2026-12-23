@@ -19,7 +19,7 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::NewDeckCard;
 use grimorio_core::storage::{StoreError, StoreStatus};
-use grimorio_store::Store;
+use grimorio_store::{BackupFolder, Store};
 use rusqlite::Connection;
 
 /// Uma pasta por teste, apagada no fim.
@@ -44,7 +44,7 @@ impl Drop for Folder {
 }
 
 fn bank(file: PathBuf) -> Bank {
-    Bank::start(move || open_file(&file), answer)
+    Bank::start(move || open_file(&file), Store::cancel_backup, answer)
 }
 
 fn status(bank: &Bank) -> StoreStatus {
@@ -120,6 +120,43 @@ fn a_file_that_does_not_open_is_told_and_can_be_retried() {
     call(&bank, &create("Gravado")).unwrap();
 }
 
+/// A página recarregou no meio do envio de um backup: o arquivo é do usuário, e ninguém vai
+/// acabar de mandá-lo.
+#[test]
+fn a_page_that_reloads_leaves_no_backup_behind() {
+    let folder = Folder::new("recarga");
+    let (file, backups) = (folder.file(), folder.0.join("backup"));
+    let place = backups.clone();
+    let open = move || Ok(open_file(&file)?.with_backups(BackupFolder::new(&place)));
+    let bank = Bank::start(open, Store::cancel_backup, answer);
+    let files = || fs::read_dir(&backups).map_or(0, Iterator::count);
+
+    assert_eq!(status(&bank), StoreStatus::Ready);
+    call(&bank, &create("Gravado")).unwrap();
+    call(&bank, r#"{"Backup":{"begin":{"bytes":5000}}}"#).unwrap();
+    call(&bank, r#"{"Backup":{"append":{"at":0,"part":"AAAA"}}}"#).unwrap();
+    assert_eq!(files(), 1);
+    assert_eq!(status(&bank), StoreStatus::Ready);
+    assert_eq!(files(), 0);
+    let decks = call(&bank, r#"{"Decks":{"list":{}}}"#).unwrap();
+    assert!(decks.contains("Gravado"), "{decks}");
+}
+
+/// Se a limpeza cair, o banco abre de novo.
+#[test]
+fn a_renewal_that_panics_opens_again() {
+    let opened = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&opened);
+    let bank = Bank::start(
+        move || Ok(count.fetch_add(1, Ordering::SeqCst)),
+        |_: &mut u32| panic!("na limpeza"),
+        |number: &mut u32, _: &str| number.to_string(),
+    );
+    assert_eq!(status(&bank), StoreStatus::Ready);
+    assert_eq!(status(&bank), StoreStatus::Ready);
+    assert_eq!(call(&bank, ""), Ok("1".to_owned()));
+}
+
 #[test]
 fn a_newer_file_is_refused_and_left_alone() {
     let folder = Folder::new("versao");
@@ -155,6 +192,7 @@ fn settling_waits_for_the_queue_up_to_the_limit() {
 
     let slow = Bank::start(
         || Ok(()),
+        |(): &mut ()| (),
         |(): &mut (), _: &str| {
             thread::sleep(Duration::from_secs(2));
             String::new()
@@ -217,6 +255,7 @@ fn a_panic_in_the_middle_of_a_write_leaves_nothing_half_done() {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(conn)
         },
+        |_: &mut Connection| {},
         |conn: &mut Connection, call: &str| {
             if call == "ler" {
                 return "lido".into();
@@ -293,6 +332,7 @@ fn writer() {
             .unwrap();
             Store::new(conn)
         },
+        Store::cancel_backup,
         answer,
     );
     replace_all(&bank, 2);
