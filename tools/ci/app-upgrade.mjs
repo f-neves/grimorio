@@ -1,4 +1,4 @@
-// Troca de versão do aplicativo: os decks, a ordem deles e o arquivo do banco continuam, nada
+// Troca de versão do aplicativo: os decks, a ordem deles e cada linha do banco continuam, nada
 // sai para a rede sozinho e a versão antiga não volta por cima.
 //
 //   node tools/ci/app-upgrade.mjs <novo.apk> <antigo.apk> <pasta de saída>
@@ -6,7 +6,7 @@
 // Os dois APKs com a mesma chave. Quem conta o que sai é o Android, desde antes de abrir. A
 // consulta de nome (DNS) sai pelo sistema, e não pelo aplicativo: essa não é contada.
 import { sleep } from './chrome.mjs';
-import { PACKAGE, consoleErrors, copyDatabase, fill, install, isWhole, press, prove, requests, root, run, shell, start, stop, until } from './app-device.mjs';
+import { PACKAGE, ask, consoleErrors, copyDatabase, fill, install, isWhole, press, prove, requests, root, run, shell, start, stop, until } from './app-device.mjs';
 
 const [fresh, old, out] = process.argv.slice(2);
 // Quanto se olha a rede com o aplicativo parado.
@@ -47,9 +47,39 @@ function holds(name, decks) {
   // Deck excluído fica no arquivo, com a data.
   const found = db.prepare('SELECT name FROM decks WHERE deleted_at IS NULL ORDER BY sort_order, rowid').all().map((row) => row.name).join();
   const { user_version: schema } = db.prepare('PRAGMA user_version').get();
+  const tables = {};
+  for (const { name: table } of db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).all()) {
+    tables[table] = db.prepare(`SELECT * FROM "${table}"`).all();
+  }
   db.close();
   if (found !== decks) throw new Error(`o arquivo tem "${found}", e a tela mostrava "${decks}"`);
-  return schema;
+  return { schema, tables };
+}
+/** Cada linha do banco de antes está no de agora, com os mesmos valores nas colunas que já havia. */
+function sameRows(then, now) {
+  for (const [table, rows] of Object.entries(then)) {
+    if (!now[table]) throw new Error(`a tabela ${table} sumiu`);
+    const columns = Object.keys(rows[0] ?? {});
+    const lines = (all) => all.map((row) => JSON.stringify(columns.map((column) => row[column]))).sort();
+    const [has, wants] = [lines(now[table]), lines(rows)];
+    const at = wants.findIndex((line, i) => line !== has[i]);
+    if (has.length !== wants.length || at >= 0) throw new Error(`em ${table}, havia ${wants.length} linhas e há ${has.length}; a primeira diferente era ${wants[at]}, e é ${has[at]}`);
+  }
+}
+
+// Zonas, acabamentos, proxies e quantidades variados. O id não vira endereço de imagem: a lista
+// de decks não pode pedir a capa ao Scryfall.
+const LINES = 120;
+const cards = Array.from({ length: LINES }, (_, i) => ({
+  name: `Carta ${i}`, zone: ['Main', 'Side', 'Maybe'][i % 3], quantity: 1 + (i % 7), finish: i % 4 ? 'Nonfoil' : 'Foil', proxy: i % 5 === 0,
+  printing: { Asked: { id: `ç${i}`, oracle_id: `o${i}`, set_code: 'tst', collector_number: `${i}`, lang: 'en', name: `Carta ${i}`, printed_name: null, type_line: 'Instant', oracle_text: '', mana_cost: '', mana_value: 1, colors: [], color_identity: [], layout: 'normal', has_back: false } },
+}));
+const COPIES = cards.reduce((sum, { quantity }) => sum + quantity, 0);
+/** O que o aplicativo lê do deck com cartas. */
+async function readsCards() {
+  const { cards: found } = await ask({ read: { deck } });
+  const copies = found.reduce((sum, { quantity }) => sum + quantity, 0);
+  if (found.length !== LINES || copies !== COPIES) throw new Error(`o deck devia ter ${LINES} linhas e ${COPIES} cópias, e tem ${found.length} e ${copies}`);
 }
 
 // Uma regra por protocolo conta os pacotes do usuário do aplicativo. Os que ficam no aparelho,
@@ -64,7 +94,8 @@ const packets = () => TABLES.map((table) => Number(root(`${table} -w -nvxL OUTPU
 let order = '';
 let before = 0;
 let after = 0;
-let schema = 0;
+let saved;
+let deck = '';
 
 await prove(out, {
   'montagem antiga: três decks, um renomeado e a ordem trocada': async () => {
@@ -79,9 +110,13 @@ await prove(out, {
     await until('a ordem não mudou', async () => (await list()).split(',')[1] === first);
     await isSaved();
     order = await list();
+    deck = await run(`document.querySelector('a[href^="/deck/"]').getAttribute('href').replace('/deck/', '')`);
+    await ask({ replace_cards: { deck, cards } });
+    await readsCards();
     await stop();
-    schema = holds('antigo', order);
-    return `montagem ${before}, "${order}", banco na versão ${schema}`;
+    saved = holds('antigo', order);
+    if (saved.tables.deck_cards.length !== LINES) throw new Error('as cartas não foram para o arquivo');
+    return `montagem ${before}, "${order}", ${LINES} linhas com ${COPIES} cópias, banco na versão ${saved.schema}`;
   },
   'instala por cima: os decks continuam, na ordem, e, da abertura em diante, parado, nada sai para a rede': async () => {
     const answer = install('-r', fresh);
@@ -99,7 +134,8 @@ await prove(out, {
     if (sent) throw new Error(`saíram ${sent} pacotes para a rede`);
     await stop();
     const now = holds('novo', order);
-    if (now < schema) throw new Error(`o banco foi da versão ${schema} para a ${now}`);
+    if (now.schema < saved.schema) throw new Error(`o banco foi da versão ${saved.schema} para a ${now.schema}`);
+    sameRows(saved.tables, now.tables);
     // A regra vê mesmo o que sai: um pedido de propósito tem de ser contado.
     await start();
     const errors = consoleErrors.length;
@@ -107,9 +143,10 @@ await prove(out, {
     // Basta ele sair: a resposta não importa, nem se o Scryfall está no ar.
     consoleErrors.splice(errors);
     if (!packets()) throw new Error('a contagem da rede não viu um pedido feito de propósito (não é defeito do aplicativo)');
+    await readsCards();
     await stop();
     requests.length = 0;
-    return `montagem ${after}, banco na versão ${now}`;
+    return `montagem ${after}, banco na versão ${now.schema}, com as mesmas linhas em ${Object.keys(saved.tables).length} tabelas`;
   },
   'cria, renomeia e exclui, e o arquivo guarda o mesmo': async () => {
     await start();

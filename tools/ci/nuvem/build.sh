@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Monta o provedor de ensaio sem Gradle, com as ferramentas que já estão na máquina do CI.
+# Monta o provedor de ensaio sem Gradle, com as ferramentas do Android nas versões daqui.
 #
 # Uso: tools/ci/nuvem/build.sh <saída.apk>
 set -euo pipefail
@@ -8,7 +8,8 @@ out=$(realpath -m "$1")
 here=$(cd "$(dirname "$0")" && pwd)
 # A versão do android.sh. O app-apk.sh a instala antes, se faltar.
 tools=$ANDROID_HOME/build-tools/36.0.0
-platform=$(ls -d "$ANDROID_HOME"/platforms/android-[0-9]* | sort -V | tail -n 1)/android.jar
+platform=$ANDROID_HOME/platforms/android-36/android.jar
+[ -f "$platform" ] || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36' > /dev/null
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
