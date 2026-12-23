@@ -2,7 +2,10 @@
 //! os pedidos da página, um por vez e na ordem.
 
 use std::cell::{Cell, RefCell};
+use std::future::poll_fn;
+use std::pin::pin;
 use std::rc::Rc;
+use std::task::Poll;
 
 use grimorio_calls::{answer, refuse};
 use grimorio_core::storage::{StoreError, StoreStatus, TakeOver};
@@ -28,9 +31,13 @@ const PATIENCE: i32 = 3_000;
 /// O arquivo pode demorar a ficar livre depois da trava, se o dono caiu.
 const OPEN_ATTEMPTS: u32 = 30;
 const OPEN_PAUSE: i32 = 100;
-/// Quantos arquivos cabem na pasta: o banco com os auxiliares dele e, durante a troca, o
-/// índice de nomes velho e o novo.
-const CAPACITY: usize = 8;
+/// Quantos arquivos cabem na pasta: o banco com os auxiliares dele.
+const CAPACITY: usize = 6;
+/// A pasta e o VFS do índice de nomes. É outra porque a falha ao gravar num lugar fecha a
+/// pasta inteira, e o índice, que se baixa de novo, não pode parar o banco.
+const CARDS: &str = "grimorio-cartas";
+/// O banco só avisa que abriu depois da pasta do índice. Passado isto, segue sem ela.
+const CARDS_PATIENCE: i32 = 1_000;
 
 /// Põe o worker de pé. Quem chama é o binário `store-worker`.
 pub fn start() {
@@ -49,6 +56,7 @@ pub fn start() {
         tabs,
         turn: RefCell::default(),
         pool: RefCell::default(),
+        cards: RefCell::default(),
         must_yield: Cell::new(false),
     });
     if let Err(error) = worker.run() {
@@ -63,6 +71,8 @@ struct Worker {
     turn: RefCell<Turn>,
     /// Fica depois de soltar o banco, para abrir de novo sem reinstalar.
     pool: RefCell<Option<OpfsSAHPoolUtil>>,
+    /// A pasta do índice, sob a mesma trava.
+    cards: RefCell<Option<OpfsSAHPoolUtil>>,
     /// Outra aba pediu o banco enquanto ele abria.
     must_yield: Cell<bool>,
 }
@@ -180,46 +190,78 @@ impl Worker {
     }
 
     async fn open_store(&self) -> Result<Store, StoreError> {
-        let mut attempt = 0;
-        while let Err(error) = self.open_pool().await {
-            attempt += 1;
-            if attempt == OPEN_ATTEMPTS || !is_locked(&error) {
-                return Err(match error {
-                    OpfsSAHError::NotSupported => StoreError::Unsupported,
-                    error if browser_error(&error).is_some_and(|name| is_refusal(&name)) => {
-                        StoreError::Unsupported
-                    }
-                    error => StoreError::Failed(error.to_string()),
-                });
+        let opened = self.open_folder(&self.pool, async || {
+            let config = OpfsSAHPoolCfgBuilder::new()
+                .vfs_name(NAME)
+                .directory(NAME)
+                .initial_capacity(CAPACITY)
+                .build();
+            install::<WasmOsCallback>(&config, false).await
+        });
+        opened.await.map_err(|error| match error {
+            OpfsSAHError::NotSupported => StoreError::Unsupported,
+            error if browser_error(&error).is_some_and(|name| is_refusal(&name)) => {
+                StoreError::Unsupported
             }
-            let pause = Promise::new(&mut |resolve, _| self.set_timeout(OPEN_PAUSE, &resolve));
-            let _ = JsFuture::from(pause).await;
-        }
+            error => StoreError::Failed(error.to_string()),
+        })?;
         let conn = Connection::open_with_flags_and_vfs(FILE, OpenFlags::default(), NAME)
             .map_err(|error| StoreError::Failed(error.to_string()))?;
         let store = Store::new(conn)?;
-        let pool = self.pool.borrow().clone();
-        Ok(match pool {
-            Some(pool) => store.with_cards(CardFolder::new(pool, NAME)),
-            None => store,
-        })
+        // Antes de avisar que o banco abriu: sem o índice à vista, a página baixaria outro.
+        let install = async || CardFolder::install::<WasmOsCallback>(CARDS).await;
+        let opened = self.in_time(CARDS_PATIENCE, self.open_folder(&self.cards, install));
+        let why = match opened.await {
+            Some(Ok(pool)) => return Ok(store.with_cards(CardFolder::new(pool, CARDS))),
+            Some(Err(error)) => error.to_string(),
+            None => "demorou a abrir".to_owned(),
+        };
+        let why = StoreError::Failed(format!("pasta do índice: {why}"));
+        Ok(store.without_cards(why))
     }
 
-    async fn open_pool(&self) -> Result<(), OpfsSAHError> {
-        let ready = self.pool.take();
-        if let Some(pool) = ready {
-            let resumed = pool.resume().await;
-            *self.pool.borrow_mut() = Some(pool);
-            return resumed;
+    /// Abre a pasta, ou a retoma se este worker já a abriu. Insiste enquanto outro worker
+    /// ainda a solta.
+    async fn open_folder(
+        &self,
+        place: &RefCell<Option<OpfsSAHPoolUtil>>,
+        install: impl AsyncFn() -> Result<OpfsSAHPoolUtil, OpfsSAHError>,
+    ) -> Result<OpfsSAHPoolUtil, OpfsSAHError> {
+        let mut attempt = 0;
+        loop {
+            let ready = place.borrow().clone();
+            let opened = if let Some(pool) = ready {
+                pool.resume().await.map(|()| pool)
+            } else {
+                install().await
+            };
+            attempt += 1;
+            match opened {
+                Ok(pool) => {
+                    *place.borrow_mut() = Some(pool.clone());
+                    return Ok(pool);
+                }
+                Err(error) if attempt == OPEN_ATTEMPTS || !is_locked(&error) => return Err(error),
+                Err(_) => {}
+            }
+            self.pause(OPEN_PAUSE).await;
         }
-        let config = OpfsSAHPoolCfgBuilder::new()
-            .vfs_name(NAME)
-            .directory(NAME)
-            .initial_capacity(CAPACITY)
-            .build();
-        let pool = install::<WasmOsCallback>(&config, false).await?;
-        *self.pool.borrow_mut() = Some(pool);
-        Ok(())
+    }
+
+    async fn pause(&self, wait: i32) {
+        let pause = Promise::new(&mut |resolve, _| self.set_timeout(wait, &resolve));
+        let _ = JsFuture::from(pause).await;
+    }
+
+    /// `None` se o trabalho não acaba no prazo. Ele é largado onde estiver.
+    async fn in_time<T>(&self, wait: i32, work: impl Future<Output = T>) -> Option<T> {
+        let mut work = pin!(work);
+        let mut late = pin!(self.pause(wait));
+        poll_fn(|cx| match work.as_mut().poll(cx) {
+            Poll::Ready(done) => Poll::Ready(Some(done)),
+            Poll::Pending => late.as_mut().poll(cx).map(|()| None),
+        })
+        .await
     }
 
     /// Outra aba pediu o banco. O pedido chega entre dois da página, nunca no meio
@@ -260,10 +302,15 @@ impl Worker {
         }
     }
 
-    /// Solta os arquivos. Se não der, encerra o worker, que os solta de todo jeito,
+    /// Solta os arquivos das duas pastas. Se não der, encerra o worker, que os solta de todo jeito,
     /// e a página abre outro.
     fn close_pool(&self) {
-        if let Some(Err(_)) = self.pool.borrow().as_ref().map(OpfsSAHPoolUtil::pause) {
+        let mut is_stuck = false;
+        for place in [&self.cards, &self.pool] {
+            let paused = place.borrow().as_ref().map(OpfsSAHPoolUtil::pause);
+            is_stuck |= matches!(paused, Some(Err(_)));
+        }
+        if is_stuck {
             self.scope.close();
         }
     }

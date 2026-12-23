@@ -25,6 +25,12 @@ pub fn search_name(name: &str) -> String {
     normalize_name(name).replace('æ', "ae")
 }
 
+/// Texto colado por engano não é nome de carta, e não vale uma pergunta. O nome mais
+/// comprido tem 141 letras.
+pub fn fits_a_name(text: &str) -> bool {
+    text.chars().count() <= 300
+}
+
 /// Tira acentos e caixa, sem mexer nos espaços.
 pub(crate) fn fold_accents(text: &str) -> String {
     let bare: String = decompose(text, Form::Canonical)

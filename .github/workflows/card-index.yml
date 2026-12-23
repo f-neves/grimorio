@@ -1,0 +1,100 @@
+# Índice de nomes: monta o arquivo com os dados de hoje do Scryfall, confere e mede.
+# Não publica nada: o resultado fica como artefato da rodada. O job que publicar o site,
+# que ainda não existe, vai levar o da última rodada boa do main.
+#
+# Roda uma vez por semana, porque baixa mais de 200 MB, ou à mão. Sem segredo e sem
+# escrita no repositório.
+name: Índice de nomes
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Segunda-feira, 6h17 em Brasília. Fora da hora cheia, quando o GitHub atrasa mais.
+    # Com 60 dias sem atividade no repositório, o GitHub desliga a agenda, e o último
+    # artefato vence 35 dias depois de criado.
+    - cron: '17 9 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: card-index
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  index:
+    name: Índice de nomes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain do rust-toolchain.toml
+        run: rustup toolchain install
+      # À parte, para o tempo do passo seguinte ser só o de baixar e montar.
+      - name: Compilação do gerador
+        run: cargo build --release --locked --package grimorio-index
+      - name: Dados do Scryfall e montagem
+        shell: bash # liga o pipefail
+        run: |
+          df -h . | tee "$RUNNER_TEMP/disco.txt"
+          /usr/bin/time -f '%e' -o "$RUNNER_TEMP/total.txt" tools/ci/card-index.sh saida | tee "$RUNNER_TEMP/saida.txt"
+          df -h . | tail -n 1 | tee -a "$RUNNER_TEMP/disco.txt"
+        env:
+          # O cargo chama o gerador por aqui: a memória medida é só a dele.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: /usr/bin/time -v -o ${{ runner.temp }}/gerador.txt
+      - name: Conferência
+        shell: bash
+        run: |
+          file=saida/$(jq -re .file saida/cartas-1.json)
+          bank=$RUNNER_TEMP/indice.db
+          gunzip -c "$file" > "$bank"
+          [ "$(sha256sum "$bank" | cut -d' ' -f1)" = "$(jq -re .sha256 saida/cartas-1.json)" ]
+          [ "$(sqlite3 "$bank" 'PRAGMA user_version')" = "$(jq -re .format saida/cartas-1.json)" ]
+          [ "$(sqlite3 "$bank" 'PRAGMA integrity_check')" = ok ]
+          # A edição sugerida muda com as coleções novas: aqui só se exige que exista.
+          sqlite3 -separator ' ' "$bank" "
+            SELECT n.name, p.set_code, p.collector_number
+            FROM names n JOIN printings p ON p.id = n.printing
+            WHERE n.name IN ('opt', 'delver of secrets', 'loxodon warhammer')
+            ORDER BY n.name" | tee "$RUNNER_TEMP/edicoes.txt"
+          grep -q '^opt ' "$RUNNER_TEMP/edicoes.txt"
+          # O nome sem acento tem de achar a carta que o mostra com acento.
+          found=$(sqlite3 "$bank" "
+            SELECT count(*) FROM names n
+            JOIN printings p ON p.id = n.printing
+            JOIN cards c ON c.id = p.card
+            WHERE n.name = 'relampago' AND n.is_face = 0
+              AND p.printed_name = 'Relâmpago' AND p.lang = 'pt' AND c.name = 'Thunderbolt'")
+          if [ "$found" = 0 ]; then
+            echo '::error::"relampago" não acha Relâmpago no índice'
+            exit 1
+          fi
+      - name: Resumo
+        shell: bash
+        run: |
+          {
+            echo '### Índice de nomes'
+            echo '```'
+            cat "$RUNNER_TEMP/saida.txt"
+            echo
+            echo "baixar e montar: $(cat "$RUNNER_TEMP/total.txt") s"
+            grep -E 'Maximum resident|Elapsed|User time' "$RUNNER_TEMP/gerador.txt"
+            echo
+            cat "$RUNNER_TEMP/disco.txt"
+            echo
+            cat "$RUNNER_TEMP/edicoes.txt"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: indice-de-nomes
+          path: saida/
+          if-no-files-found: error
+          # Quatro semanas seguidas de falha ainda deixam um índice para publicar.
+          retention-days: 35

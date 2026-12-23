@@ -39,6 +39,8 @@ fn filled(file: &File) -> Store {
         printed("Counterspell", "pt", "Contramágica"),
         printing("Kodama's Reach", "a"),
         printing("Reach of Branches", "a"),
+        printed("Aether Sting", "pt", "Ferroada do Æther"),
+        printing("Aether Sting", "a"),
     ];
     store.remember(&all).unwrap();
     // De novo, com um dado que mudou.
@@ -71,6 +73,16 @@ fn by_name(file: &File) {
             vec![],
         ]
     );
+    // "æ" e "ae" são o mesmo nome, dos dois lados.
+    for (name, id) in [
+        ("Ferroada do Aether", "Aether Sting-pt"),
+        ("Ferroada do Æther", "Aether Sting-pt"),
+    ] {
+        let found = store.known_by_names(&[name.to_owned()]).unwrap();
+        assert_eq!(ids(&found[0]), [id], "{name}");
+    }
+    let found = store.known_by_names(&["Æther Sting".to_owned()]).unwrap();
+    assert_eq!(ids(&found[0]), ["Aether Sting-a", "Aether Sting-pt"]);
 }
 
 fn by_part_of_the_name(file: &File) {
@@ -85,6 +97,9 @@ fn by_part_of_the_name(file: &File) {
     assert_eq!(find("ice", 9), ["Ice-a", "Fire // Ice-pt"]);
     assert_eq!(find("reach", 1), ["Kodama's Reach-a"]);
     assert_eq!(find("%", 9), Vec::<String>::new());
+    for text in ["ferroada aeth", "ferroada æth"] {
+        assert_eq!(find(text, 9), ["Aether Sting-pt"], "{text}");
+    }
 }
 
 fn editions_of_a_card(file: &File) {
