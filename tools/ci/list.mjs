@@ -1,0 +1,205 @@
+// Prova da lista colada, da tela ao banco de verdade: cola, confere linha a linha, corrige,
+// soma, soma de novo e troca as quantidades. Depois de cada gravação a página recarrega, e
+// o deck do banco tem de ser o que a tela mostrava. O Scryfall é de mentira: só conhece as
+// cartas das respostas gravadas do `grimorio-scryfall`, e nada sai para a internet.
+//
+//   node tools/ci/list.mjs <dist>
+import { readFile, readdir } from 'node:fs/promises';
+import { errorIn, openTab, withChrome } from './chrome.mjs';
+
+const ANSWERS = new URL('../../crates/grimorio-scryfall/tests/respostas/', import.meta.url);
+
+const LIST = `4 Opt
+2 Contramágica
+1 Cancel (zzz) 9
+1 Carta Que Nao Existe
+
+Sideboard
+1 Kodama's Reach`;
+
+/** Roda na página, no lugar do `fetch` do Scryfall. `isOffline` finge que a rede caiu. */
+function fakeScryfall(cards) {
+  const { fetch } = globalThis;
+  const same = (one, other) =>
+    Boolean(one && other) && one.localeCompare(other, 'pt', { sensitivity: 'base' }) === 0;
+  const reply = (status, body) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const collection = ({ identifiers }) => {
+    const found = identifiers.map(({ name, set, collector_number: number }) =>
+      cards.find((card) => {
+        if (set && card.set !== set) return false;
+        return number ? card.collector_number === number : card.lang === 'en' && same(card.name, name);
+      }),
+    );
+    return reply(200, {
+      data: found.filter(Boolean),
+      not_found: identifiers.filter((_, at) => !found[at]),
+    });
+  };
+  const search = (address) => {
+    const query = new URL(address).searchParams.get('q');
+    const names = [...query.matchAll(/!"([^"]+)"/g)].map(([, name]) => name);
+    const oracle = query.match(/oracleid:([\w-]+)/)?.[1];
+    const lang = query.match(/ lang:(\w+) \(/)?.[1];
+    const data = cards.filter((card) => {
+      if (oracle) return card.oracle_id === oracle;
+      const isAsked = names.some((name) => same(card.name, name) || same(card.printed_name, name));
+      return isAsked && (!lang || card.lang === lang);
+    });
+    if (data.length) return reply(200, { data, has_more: false });
+    return reply(404, { object: 'error', status: 404, code: 'not_found' });
+  };
+  globalThis.isOffline = false;
+  globalThis.fetch = async (address, init) => {
+    if (!String(address).startsWith('https://api.scryfall.com/')) return fetch(address, init);
+    if (isOffline) throw new TypeError('sem rede');
+    return init?.body ? collection(JSON.parse(init.body)) : search(address);
+  };
+}
+
+/** Roda na página: o que as provas leem e tocam na tela. */
+function tools() {
+  const text = (node) => node?.textContent.replace(/\s+/g, ' ').trim() ?? '';
+  const inDialog = (selector) => [...document.querySelectorAll(`dialog[open] ${selector}`)];
+  const type = (field, value) => {
+    field.value = value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  globalThis.ui = {
+    type,
+    button: (label) => inDialog('button').find((button) => text(button).includes(label)),
+    total: () => text(document.querySelector('.check-list .search-head p')),
+    row: (name) => inDialog('.check-row').find((row) => text(row.querySelector('.card-name')) === name),
+    names: () => inDialog('.check-row .card-name').map(text).join(', '),
+    question: () => inDialog('.dialog-message').map(text).find((line) => line.startsWith('Das cartas')),
+    // Zona, cópias e nome de cada linha do deck.
+    deck: () =>
+      [...document.querySelectorAll('.deck-cards .card-row')]
+        .map((row) => {
+          const zone = text(row.closest('section').querySelector('.rule-label')).split(' · ')[0];
+          const copies = text(row.querySelector('.card-quantity')) || '1';
+          return `${zone}: ${copies} ${text(row.querySelector('.card-name'))}`;
+        })
+        .sort()
+        .join('; '),
+  };
+}
+
+const files = (await readdir(ANSWERS)).filter((file) => file.endsWith('.json'));
+const answers = await Promise.all(
+  files.map(async (file) => JSON.parse(await readFile(new URL(file, ANSWERS), 'utf8'))),
+);
+const cards = new Map(answers.flatMap(({ body }) => body.data ?? []).map((card) => [card.id, card]));
+const script = `(${fakeScryfall})(${JSON.stringify([...cards.values()])}); (${tools})();`;
+
+const errors = [];
+let hasRun = false;
+
+async function prove(browser, origin) {
+  // As imagens das cartas são de fora, e aqui nenhuma vem.
+  browser.listen((message) => {
+    const error = errorIn(message);
+    if (error && !error.includes('cards.scryfall.io')) errors.push(error);
+  });
+  const { run, until, send } = await openTab(browser, `${origin}/`, script);
+  await send('Runtime.enable');
+  await send('Log.enable');
+  await send('Network.enable');
+  await send('Network.setBlockedURLs', { urls: ['*cards.scryfall.io*'] });
+
+  const press = async (label) => {
+    await until(`"${label}"`, `ui.button('${label}') && !ui.button('${label}').disabled`);
+    await run(`ui.button('${label}').click()`);
+  };
+  const expect = (what, wanted, found) => {
+    if (wanted !== found) throw new Error(`${what}:\n    esperava ${wanted}\n    veio     ${found}`);
+    console.log(`passou ${what}`);
+  };
+  const paste = async (list) => {
+    await until('o menu do deck', `document.querySelector('[aria-label="Menu do deck"]')`);
+    await run(`document.querySelector('[aria-label="Menu do deck"]').click()`);
+    await press('Importar lista');
+    await until('o campo', `document.querySelector('dialog[open] textarea')`);
+    await run(`ui.type(document.querySelector('dialog[open] textarea'), ${JSON.stringify(list)})`);
+    await press('Conferir');
+    await until('a conferência', 'ui.total()');
+  };
+  // Recarregada, a tela só sabe o que está no banco.
+  const saved = async (what, wanted) => {
+    await until('a janela fechada', `!document.querySelector('dialog[open]')`);
+    await until(`${what} na tela`, `ui.deck() === ${JSON.stringify(wanted)}`).catch(async (error) => {
+      throw new Error(`${error.message}, a tela tem ${await run('ui.deck()')}`);
+    });
+    await until('o fim da gravação', `!document.querySelector('.deck-cards .card-note')`);
+    await run('globalThis.isOld = true');
+    await send('Page.reload');
+    await until('o deck recarregado', '!globalThis.isOld && globalThis.ui?.deck()');
+    expect(`${what}, também no banco`, wanted, await run('ui.deck()'));
+  };
+
+  await until('a lista de decks', `document.querySelector('.fab')`);
+  await run(`document.querySelector('.fab').click()`);
+  await until('o nome do deck', `document.querySelector('dialog[open] input')`);
+  await run(`ui.type(document.querySelector('dialog[open] input'), 'Prova')`);
+  await run(`document.querySelector('dialog[open] input').form.requestSubmit()`);
+  await until('o deck aberto', `document.querySelector('.deck-layout')`);
+
+  await run('isOffline = true');
+  await paste(LIST);
+  const none = '5 linhas lidas: 0 entram no deck, com 0 cartas. 5 ficam de fora.';
+  expect('sem rede, nenhuma entra e nenhuma some', none, await run('ui.total()'));
+  expect('sem carta, não se grava', true, await run(`ui.button('Somar ao deck').disabled`));
+
+  await run('isOffline = false');
+  await press('sem resposta');
+  const four = '5 linhas lidas: 4 entram no deck, com 8 cartas. 1 fica de fora.';
+  await until('as linhas com a rede de volta', `ui.total() === '${four}'`);
+  expect(
+    'as linhas não trocam de lugar',
+    '4 Opt, 2 Contramágica, 1 Cancel, 1 Carta Que Nao Existe, 1 Kodama\'s Reach',
+    await run('ui.names()'),
+  );
+  const notice = await run(`ui.row('1 Cancel').querySelector('.check-notice').textContent`);
+  expect('a edição trocada diz a pedida', true, notice.startsWith('A lista pede a edição ZZZ 9,'));
+
+  await run(`{
+    const field = ui.row('1 Carta Que Nao Existe').querySelector('input');
+    ui.type(field, '1 Brainstorm');
+    field.form.requestSubmit();
+  }`);
+  const five = '5 linhas lidas: 5 entram no deck, com 9 cartas.';
+  await until('a linha corrigida', `ui.total() === '${five}'`);
+  expect('a linha corrigida entra', five, await run('ui.total()'));
+
+  const rest = "Mágicas instantâneas: 1 Brainstorm; Mágicas instantâneas: 1 Cancel; ";
+  const side = "; Sideboard: 1 Kodama's Reach";
+  const deck = (counter, opt) =>
+    `${rest}Mágicas instantâneas: ${counter} Contramágica; Mágicas instantâneas: ${opt} Opt${side}`;
+  await press('Somar ao deck');
+  await saved('a lista somada', deck(2, 4));
+
+  await paste('3 Opt\n1 Contramágica');
+  await press('Somar ao deck');
+  await saved('somada de novo, nas mesmas linhas', deck(3, 7));
+
+  await paste('2 Opt');
+  await press('Deixar com a quantidade da lista');
+  await until('a pergunta', 'ui.question()');
+  expect(
+    'a troca diz o que sai e o que entra',
+    'Das cartas da lista, 5 cópias saem do deck e nenhuma cópia entra. As cartas que não estão na lista ficam como estão.',
+    await run('ui.question()'),
+  );
+  await run(`[...document.querySelectorAll('dialog[open] button')].find((button) => button.textContent.trim() === 'Trocar').click()`);
+  await saved('a quantidade trocada', deck(3, 2));
+  hasRun = true;
+}
+
+try {
+  await withChrome(process.argv[2] ?? 'dist', prove);
+  if (!hasRun) throw new Error('não rodou');
+  if (errors.length) throw new Error(`erros no console: ${errors.join('; ')}`);
+} catch (error) {
+  console.log(`FALHOU ${error.message}`);
+  process.exitCode = 1;
+}

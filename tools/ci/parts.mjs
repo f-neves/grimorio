@@ -7,10 +7,12 @@
 //   node tools/ci/parts.mjs <dist>
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { TIMEOUT, sleep, withChrome } from './chrome.mjs';
+import { TIMEOUT, openTab, sleep, withChrome } from './chrome.mjs';
 
 const dist = process.argv[2] ?? 'dist';
 const PART = /^grimorio-web-split-deck-.*\.wasm$/;
+// Não existe, e a tela do deck abre do mesmo jeito.
+const DECK = '/deck/qualquer';
 const MANIFEST = '/cartas-1.json';
 // Maior que o prazo sem receber nada, que é de 15 s (tools/split/src/download.js).
 const PATIENCE = 40_000;
@@ -63,17 +65,6 @@ const CASES = [
   ['devagar, sem parar', drip, false],
 ];
 
-/** Abre um deck, ou outro endereço, numa aba nova. O `script` roda antes da página. */
-async function openDeck(browser, origin, script = '', path = '/deck/qualquer') {
-  const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
-  const send = (method, params) => browser.send(method, params, sessionId);
-  await send('Page.enable');
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: script });
-  await send('Page.navigate', { url: origin + path });
-  return async (expression) => (await send('Runtime.evaluate', { expression })).result.value;
-}
-
 /** Sem como conferir a soma, o pedaço nem é pedido, e a tela diz que não abriu. */
 async function proveNoDigest() {
   let parts = 0;
@@ -84,7 +75,7 @@ async function proveNoDigest() {
   };
   await withChrome(dist, async (browser, origin) => {
     const script = `Object.defineProperty(Crypto.prototype, 'subtle', { value: undefined })`;
-    const run = await openDeck(browser, origin, script);
+    const { run } = await openTab(browser, origin + DECK, script);
     const deadline = Date.now() + TIMEOUT;
     while (!title && Date.now() < deadline) {
       await sleep(50);
@@ -110,7 +101,7 @@ async function proveLoader() {
     return true;
   };
   await withChrome(dist, async (browser, origin) => {
-    const run = await openDeck(browser, origin);
+    const { run } = await openTab(browser, origin + DECK);
     const deadline = Date.now() + TIMEOUT;
     while (!seen && Date.now() < deadline) {
       await sleep(50);
@@ -155,15 +146,7 @@ async function proveReload() {
   }`;
   let hasRun = false;
   await withChrome(dist, async (browser, origin) => {
-    const run = await openDeck(browser, origin, script, '/');
-    const until = async (what, expression) => {
-      const deadline = Date.now() + TIMEOUT;
-      while (Date.now() < deadline) {
-        if (await run(`Boolean(${expression})`).catch(() => false)) return;
-        await sleep(50);
-      }
-      throw new Error(`esperava ${what}`);
-    };
+    const { run, until } = await openTab(browser, `${origin}/`, script);
     const click = async (selector) => {
       await until(selector, `document.querySelector('${selector}')`);
       await run(`document.querySelector('${selector}').click()`);
@@ -210,7 +193,7 @@ async function prove(first, isRefused) {
   };
   let hasRun = false;
   const work = async (browser, origin) => {
-    const run = await openDeck(browser, origin);
+    const { run } = await openTab(browser, origin + DECK);
     // `aberto` é a tela do deck, que vem no pedaço, mesmo que o deck não exista.
     const state = `document.querySelector('.deck-layout') ? 'aberto'
       : document.querySelector('.state.error') ? 'erro' : 'carregando'`;
