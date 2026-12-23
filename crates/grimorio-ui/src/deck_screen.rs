@@ -47,6 +47,8 @@ enum Shown {
 #[derive(Clone, Copy)]
 struct Screen {
     deck: OpenDeck,
+    /// As contas do deck inteiro, sem os filtros.
+    stats: Memo<DeckStats>,
     filter: RwSignal<Filter>,
     order: RwSignal<Order>,
     /// As cartas marcadas. `None` fora do modo de seleção.
@@ -66,8 +68,13 @@ struct Screen {
 
 impl Screen {
     fn new(deck: &OpenDeck) -> Self {
+        let known = deck.known();
+        let stats = move |_: Option<&DeckStats>| {
+            known.with(|deck| deck_stats(deck.as_ref().map_or(&[], |deck| &deck.cards)))
+        };
         Self {
             deck: *deck,
+            stats: Memo::new(stats),
             filter: RwSignal::new(Filter::default()),
             order: RwSignal::new(Order::default()),
             picked: RwSignal::new(None),
@@ -314,7 +321,7 @@ fn Hero(deck: OpenDeck) -> impl IntoView {
 /// Terrenos, custo médio e a curva. Tocar numa coluna filtra por ela.
 #[component]
 fn Numbers(screen: Screen) -> impl IntoView {
-    let stats = Memo::new(move |_| screen.with_cards(deck_stats));
+    let stats = screen.stats;
     let line = move || {
         let DeckStats {
             lands,
@@ -437,7 +444,7 @@ fn Filters(screen: Screen) -> impl IntoView {
     let is_open = RwSignal::new(false);
     let has_proxies =
         Memo::new(move |_| screen.with_cards(|cards| cards.iter().any(|card| card.proxy)));
-    let types = Memo::new(move |_| screen.with_cards(|cards| deck_stats(cards).types));
+    let types = Memo::new(move |_| screen.stats.read().types.clone());
     // O que muda no filtro quando se toca no botão.
     let change = move |change: fn(&mut Filter)| Callback::new(move |()| filter.update(change));
     let type_chip = move |(group, count): (TypeGroup, u64)| {
