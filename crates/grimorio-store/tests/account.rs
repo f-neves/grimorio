@@ -827,90 +827,92 @@ fn places(store: &Store) -> Vec<(String, u64)> {
     places
 }
 
+const AS_THEY_CAME: [Option<&str>; 3] = [None; 3];
+/// Os nomes na conta antes, os daqui (vazio apaga), os da conta depois, o que fica aqui e
+/// quantos mudaram na conta.
+type Case = (
+    [&'static str; 3],
+    [Option<&'static str>; 3],
+    [&'static str; 3],
+    &'static [(&'static str, u64)],
+    u32,
+);
+const PLACES: [Case; 9] = [
+    // Um tomou aqui o nome do que foi apagado.
+    (
+        ["A", "B", "C"],
+        [Some("B"), Some(""), None],
+        ["A", "B", "C"],
+        &[("B", 1), ("B (2)", 2), ("C", 4)],
+        0,
+    ),
+    // O apagado volta com o nome que tem agora na conta.
+    (
+        ["A", "B", "C"],
+        [None, Some(""), None],
+        ["A", "Z", "C"],
+        &[("A", 1), ("C", 4), ("Z", 2)],
+        1,
+    ),
+    // Dois que eram um só aqui se separam na conta, seja qual for o que mudou.
+    (
+        ["A", "a", "C"],
+        AS_THEY_CAME,
+        ["A", "B", "C"],
+        &[("A", 1), ("B", 2), ("C", 4)],
+        1,
+    ),
+    (
+        ["A", "a", "C"],
+        AS_THEY_CAME,
+        ["B", "a", "C"],
+        &[("A", 2), ("B", 1), ("C", 4)],
+        1,
+    ),
+    (
+        ["A", "a", "C"],
+        [Some("X"), None, None],
+        ["B", "X", "C"],
+        &[("C", 4), ("X", 1), ("X (2)", 2)],
+        2,
+    ),
+    // Trocam de nome entre si, na conta e aqui.
+    (
+        ["A", "B", "C"],
+        AS_THEY_CAME,
+        ["B", "A", "C"],
+        &[("A", 1), ("B", 2), ("C", 4)],
+        2,
+    ),
+    (
+        ["A", "B", "C"],
+        [Some("T"), Some("A"), None],
+        ["A", "B", "C"],
+        &[("A", 2), ("C", 4), ("T", 1)],
+        0,
+    ),
+    // Passam a ter o mesmo nome na conta, mas são dois aqui.
+    (
+        ["A", "B", "C"],
+        AS_THEY_CAME,
+        ["A", "a", "A"],
+        &[("A", 1), ("B", 2), ("C", 4)],
+        2,
+    ),
+    // "Nome (2)" já é de outro.
+    (
+        ["A", "B", "B (2)"],
+        [Some("B"), Some(""), None],
+        ["A", "B", "B (2)"],
+        &[("B", 1), ("B (2)", 4), ("B (3)", 2)],
+        0,
+    ),
+];
+
 /// Os locais vieram antes da coleção, e depois mudaram de nome aqui, na conta ou nos dois. As
 /// cartas de cada um vão para o dele: o 5 tem uma cópia, o 6 tem duas e o 7, quatro.
 fn places_are_followed_by_their_id(file: &File) {
-    const NONE: [Option<&str>; 3] = [None; 3];
-    // Os nomes na conta antes, os daqui (vazio apaga), os da conta depois e o que fica aqui.
-    type Case = (
-        [&'static str; 3],
-        [Option<&'static str>; 3],
-        [&'static str; 3],
-        &'static [(&'static str, u64)],
-        u32,
-    );
-    let cases: [Case; 9] = [
-        // Um tomou aqui o nome do que foi apagado.
-        (
-            ["A", "B", "C"],
-            [Some("B"), Some(""), None],
-            ["A", "B", "C"],
-            &[("B", 1), ("B (2)", 2), ("C", 4)],
-            0,
-        ),
-        // O apagado volta com o nome que tem agora na conta.
-        (
-            ["A", "B", "C"],
-            [None, Some(""), None],
-            ["A", "Z", "C"],
-            &[("A", 1), ("C", 4), ("Z", 2)],
-            1,
-        ),
-        // Dois que eram um só aqui se separam na conta, seja qual for o que mudou.
-        (
-            ["A", "a", "C"],
-            NONE,
-            ["A", "B", "C"],
-            &[("A", 1), ("B", 2), ("C", 4)],
-            1,
-        ),
-        (
-            ["A", "a", "C"],
-            NONE,
-            ["B", "a", "C"],
-            &[("A", 2), ("B", 1), ("C", 4)],
-            1,
-        ),
-        (
-            ["A", "a", "C"],
-            [Some("X"), None, None],
-            ["B", "X", "C"],
-            &[("C", 4), ("X", 1), ("X (2)", 2)],
-            2,
-        ),
-        // Trocam de nome entre si, na conta e aqui.
-        (
-            ["A", "B", "C"],
-            NONE,
-            ["B", "A", "C"],
-            &[("A", 1), ("B", 2), ("C", 4)],
-            2,
-        ),
-        (
-            ["A", "B", "C"],
-            [Some("T"), Some("A"), None],
-            ["A", "B", "C"],
-            &[("A", 2), ("C", 4), ("T", 1)],
-            0,
-        ),
-        // Passam a ter o mesmo nome na conta, mas são dois aqui.
-        (
-            ["A", "B", "C"],
-            NONE,
-            ["A", "a", "A"],
-            &[("A", 1), ("B", 2), ("C", 4)],
-            2,
-        ),
-        // "Nome (2)" já é de outro.
-        (
-            ["A", "B", "B (2)"],
-            [Some("B"), Some(""), None],
-            ["A", "B", "B (2)"],
-            &[("B", 1), ("B (2)", 4), ("B (3)", 2)],
-            0,
-        ),
-    ];
-    for (at, (before, here, after, expected, changed)) in cases.into_iter().enumerate() {
+    for (at, (before, here, after, expected, changed)) in PLACES.into_iter().enumerate() {
         let rows = |names: [&str; 3]| RawImport {
             locations: (5..).zip(names).map(|(id, name)| place(id, name)).collect(),
             collection: vec![
