@@ -256,10 +256,12 @@ mod tests {
         drop(Fetch.send(get("http://127.0.0.1:1/")));
     }
 
+    type Watcher = Box<dyn Fn(StoreStatus)>;
+
     /// O banco, visto da página: abre, vai para outra aba e volta.
     #[derive(Default)]
     struct Device {
-        watchers: RefCell<Vec<Box<dyn Fn(StoreStatus)>>>,
+        watchers: RefCell<Vec<Watcher>>,
         /// Quantos pedaços ainda se perdem, com o banco indo e voltando.
         to_lose: Cell<u32>,
         begun: Cell<u32>,
@@ -271,7 +273,7 @@ mod tests {
             StoreStatus::Opening
         }
 
-        fn watch(&self, changed: Box<dyn Fn(StoreStatus)>) {
+        fn watch(&self, changed: Watcher) {
             self.watchers.borrow_mut().push(changed);
         }
 

@@ -355,12 +355,9 @@ mod tests {
 
     /// 40 KB que se abrem em 40 MB param no limite, e não depois de abertos.
     #[test]
-    #[expect(clippy::unwrap_used, reason = "teste")]
     fn a_small_part_that_swells_stops_at_the_limit() {
         let mut zip = GzEncoder::new(Vec::new(), Compression::fast());
-        for _ in 0..40 {
-            zip.write_all(&[0; 1024 * 1024]).unwrap();
-        }
+        zip.write_all(&vec![0; 40 * 1024 * 1024]).unwrap();
         let zip = zip.finish().unwrap();
         let mut opened = GzDecoder::new(Capped {
             bytes: Vec::new(),
