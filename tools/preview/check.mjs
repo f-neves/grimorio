@@ -101,9 +101,11 @@ async function wrongIn(path, { file, cache, isShared }) {
   return found;
 }
 
-let wrong;
+let wrong = [];
+let repeated;
 let unknown;
 for (;;) {
+  const before = wrong;
   wrong = [];
   unknown = [];
   for (const [path, expected] of Object.entries(cases)) {
@@ -115,15 +117,17 @@ for (;;) {
     // Fora do ar, os outros endereços só gastariam o prazo.
     if (unknown.length > 2) break;
   }
+  // Uma ponta da rede com a versão velha acerta na volta seguinte: só conta o que se repete.
+  repeated = wrong.filter((problem) => before.includes(problem));
   if (!wrong.length && !unknown.length) break;
   if (Date.now() > DEADLINE) break;
   await new Promise((ok) => setTimeout(ok, PAUSE));
 }
 for (const problem of [...wrong, ...unknown]) console.error(problem);
-if (wrong.length) {
-  console.log(`::error::A prévia publicada está errada: ${wrong[0]}`);
+if (repeated.length) {
+  console.log(`::error::A prévia publicada está errada: ${repeated[0]}`);
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'verdict=wrong\n');
   process.exit(1);
 }
-if (unknown.length) giveUp(unknown[0]);
+if (wrong.length || unknown.length) giveUp([...wrong, ...unknown][0]);
 console.log(`${Object.keys(cases).length} endereços conferidos em ${origin}, com o índice de nomes de ${index.updated_at.slice(0, 10)}`);

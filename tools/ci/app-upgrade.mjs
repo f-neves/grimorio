@@ -6,7 +6,7 @@
 // Os dois APKs com a mesma chave. Quem conta o que sai é o Android, desde antes de abrir. A
 // consulta de nome (DNS) sai pelo sistema, e não pelo aplicativo: essa não é contada.
 import { sleep } from './chrome.mjs';
-import { DATABASE, PACKAGE, ask, consoleErrors, copyDatabase, fill, install, isWhole, press, prove, remove, requests, root, run, shell, start, stop, until } from './app-device.mjs';
+import { DATABASE, PACKAGE, adb, ask, at, consoleErrors, copyDatabase, fill, install, isWhole, press, prove, remove, requests, root, run, shell, start, stop, until } from './app-device.mjs';
 
 const [fresh, old, out] = process.argv.slice(2);
 // Quanto se olha a rede com o aplicativo parado.
@@ -54,6 +54,17 @@ function holds(name, decks) {
   db.close();
   if (found !== decks) throw new Error(`o arquivo tem "${found}", e a tela mostrava "${decks}"`);
   return { schema, tables };
+}
+/** Põe uma cópia a mais numa linha, no banco do aparelho. O sqlite3 do Android 13 não lê STRICT. */
+function changeQuantity() {
+  const db = copyDatabase('defeito-plantado');
+  const { changes } = db.prepare('UPDATE deck_cards SET quantity = quantity + 1 WHERE rowid = (SELECT min(rowid) FROM deck_cards)').run();
+  db.close();
+  if (changes !== 1) throw new Error('o defeito não foi plantado (não é do aplicativo)');
+  const there = '/data/local/tmp/defeito.db';
+  adb('push', at('defeito-plantado.db'), there);
+  // Pelo `cat`, o arquivo continua do aplicativo.
+  root(`cat ${there} > ${DATABASE} && rm -f ${DATABASE}-journal ${there}`);
 }
 /** Cada linha do banco de antes está no de agora, com os mesmos valores nas colunas que já havia. */
 function sameRows(then, now) {
@@ -187,8 +198,7 @@ await prove(out, {
     const { tables } = holds('defeito-antes', 'Alfa');
     answer = install('-r', fresh);
     if (!/Success/.test(answer)) throw new Error(answer);
-    const changed = root(`sqlite3 ${DATABASE} "UPDATE deck_cards SET quantity = quantity + 1 WHERE rowid = (SELECT min(rowid) FROM deck_cards); SELECT changes();"`);
-    if (changed !== '1') throw new Error(`o defeito não foi plantado (não é do aplicativo): ${changed}`);
+    changeQuantity();
     await start();
     await shows('Alfa');
     const seen = await readsCards().then(() => '', (error) => error.message);
