@@ -1,9 +1,8 @@
-# Cabeçalhos da prévia no Cloudflare. O job "Prévia" copia este arquivo para dentro
-# do site. Vale para arquivo do site; as telas passam pelo worker.js.
+# Cabeçalhos da prévia no Cloudflare. O security.mjs copia este arquivo para dentro do
+# site, com os de segurança no lugar marcado. Vale para arquivo do site; as telas passam pelo worker.js.
 /*
   X-Robots-Tag: noindex
-  X-Content-Type-Options: nosniff
-  Referrer-Policy: no-referrer
+{security}
 
 # Sem resumo do conteúdo no nome: página e worker têm de ser da mesma montagem.
 /
@@ -22,6 +21,10 @@
   Cache-Control: public, max-age=31536000, immutable
 /favicon-*
   Cache-Control: public, max-age=31536000, immutable
+
+# Sem resumo no nome, mas quase nunca mudam.
+/fonts/*
+  Cache-Control: public, max-age=604800
 
 # Índice de nomes: o aplicativo o baixa de outra origem, daí o CORS. Os dados são
 # públicos e o pedido não leva credencial, então vale para qualquer uma.
