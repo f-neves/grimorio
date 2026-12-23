@@ -21,7 +21,7 @@ on:
         description: 'Roteiro. "Tudo" são os sete primeiros, da fumaça aos cabecalhos. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro; backup e seletor, com o PR 62; WebView antigo, da 185'
         type: choice
         default: fumaça
-        options: [fumaça, troca de versão, tela do deck, abertura presa, rede, saida, cabecalhos, tudo, busca, backup, seletor, WebView antigo, provas da página]
+        options: [fumaça, troca de versão, tela do deck, abertura presa, rede, saida, cabecalhos, tudo, busca, lista, backup, seletor, WebView antigo, provas da página]
       apk:
         description: Montagem do Aplicativo (número), commit ou ramo
         default: main
@@ -164,6 +164,10 @@ jobs:
         id: search
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && matrix.script == 'busca' }}
         run: node tools/ci/app-search.mjs novo.apk saida/busca
+      - name: Lista colada
+        id: list
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && matrix.script == 'lista' }}
+        run: node tools/ci/app-list.mjs novo.apk saida/lista
       - name: Backup
         id: backup
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && matrix.script == 'backup' }}
@@ -192,7 +196,7 @@ jobs:
           exit 1
         env:
           SCRIPT: ${{ matrix.script }}
-          OUTCOMES: ${{ steps.smoke.outcome }} ${{ steps.upgrade.outcome }} ${{ steps.deck.outcome }} ${{ steps.opening.outcome }} ${{ steps.network.outcome }} ${{ steps.leaving.outcome }} ${{ steps.headers.outcome }} ${{ steps.search.outcome }} ${{ steps.webview.outcome }} ${{ steps.backup.outcome }} ${{ steps.picker.outcome }}
+          OUTCOMES: ${{ steps.smoke.outcome }} ${{ steps.upgrade.outcome }} ${{ steps.deck.outcome }} ${{ steps.opening.outcome }} ${{ steps.network.outcome }} ${{ steps.leaving.outcome }} ${{ steps.headers.outcome }} ${{ steps.search.outcome }} ${{ steps.list.outcome }} ${{ steps.webview.outcome }} ${{ steps.backup.outcome }} ${{ steps.picker.outcome }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
