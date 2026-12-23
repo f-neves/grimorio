@@ -22,13 +22,14 @@ attribute() { sed -n "s/^ *A: http[^ ]*:$1(0x[0-9a-f]*)=//p" <<< "$manifest" | h
 [[ $(attribute testOnly) != true ]] || refuse 'o APK é só de teste'
 [[ $(attribute allowBackup) == false ]] || refuse 'o manifesto aceita cópia de segurança'
 [[ $(attribute usesCleartextTraffic) == false ]] || refuse 'o manifesto aceita tráfego sem TLS'
+[ -z "$(attribute networkSecurityConfig)" ] || refuse 'o manifesto traz networkSecurityConfig, que manda no lugar do usesCleartextTraffic'
 
 # A montagem troca o nome do arquivo da regra: o caminho sai da tabela de recursos.
 id=$(attribute dataExtractionRules)
 id=${id#@}
 file=''
 if [ -n "$id" ]; then
-  file=$("$BUILD_TOOLS/aapt2" dump resources "$apk" | grep -A 1 "^ *resource $id " | sed -n 's/.*(file) \([^ ]*\).*/\1/p' | head -n 1)
+  file=$("$BUILD_TOOLS/aapt2" dump resources "$apk" | grep -A 1 "^ *resource $id " | sed -n 's/.*(file) \([^ ]*\).*/\1/p' | head -n 1 || true)
 fi
 if [ -z "$file" ]; then
   refuse 'o manifesto não tem a regra de cópia (dataExtractionRules)'
@@ -44,7 +45,8 @@ else
   done
 fi
 
-# O wry só traz esta chamada quando é montado com a depuração do WebView.
+# O wry só traz esta chamada quando é montado com a depuração do WebView. Se ele mudar o nome
+# dela, esta conferência passa a aceitar tudo: olhe main_pipe.rs ao subir a versão.
 unzip -Z1 "$apk" 'lib/*/libgrimorio_app*.so' > /dev/null || { echo '::error::não achei a biblioteca do aplicativo'; exit 1; }
 if [ "$(unzip -p "$apk" 'lib/*/libgrimorio_app*.so' | grep -c setWebContentsDebuggingEnabled || true)" != 0 ]; then
   refuse 'a biblioteca foi montada com a depuração do WebView (devtools)'
