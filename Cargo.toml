@@ -25,6 +25,8 @@ leptos_router = "=0.8.17"
 # Tem de ser a que o `sqlite-wasm-vfs` usa: as interfaces de arquivo são dela.
 rsqlite-vfs = "=0.2.0"
 rusqlite = { version = "=0.44.0", default-features = false, features = ["cache"] }
+# Reserva o espaço do backup antes de recebê-lo.
+rustix = { version = "=1.1.7", default-features = false, features = ["std", "fs"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = { version = "=0.11.3", default-features = false }

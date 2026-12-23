@@ -5,7 +5,7 @@ use std::fmt::Write;
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{NewDeckCard, NewPrinting, Printing};
-use grimorio_store::{CardFolder, Store};
+use grimorio_store::{BackupFolder, CardFolder, Store};
 use rusqlite::Connection;
 
 /// Roda cada função da lista como teste nos dois lados. No navegador, num worker
@@ -52,11 +52,18 @@ pub(crate) struct File {
     pool: Pool,
     #[cfg(target_arch = "wasm32")]
     cards: Pool,
+    #[cfg(target_arch = "wasm32")]
+    backups: Pool,
 }
 
 impl File {
     pub(crate) fn store(&self) -> Store {
-        Store::new(self.connect()).unwrap()
+        self.with(self.connect())
+    }
+
+    /// Este banco com a pasta do backup.
+    pub(crate) fn with(&self, conn: Connection) -> Store {
+        Store::new(conn).unwrap().with_backups(self.backups())
     }
 }
 
@@ -77,6 +84,25 @@ impl File {
 
     pub(crate) fn folder(&self) -> CardFolder {
         CardFolder::new(self.cards())
+    }
+
+    fn backup_path(&self) -> std::path::PathBuf {
+        format!("{}-backup", self.path).into()
+    }
+
+    fn backups(&self) -> BackupFolder {
+        BackupFolder::new(self.backup_path())
+    }
+
+    /// Quantos arquivos há na pasta do backup.
+    pub(crate) fn backup_files(&self) -> usize {
+        std::fs::read_dir(self.backup_path()).map_or(0, Iterator::count)
+    }
+
+    /// Deixa um arquivo na pasta do backup, como uma queda deixaria.
+    pub(crate) fn leave_backup(&self, bytes: &[u8]) {
+        std::fs::create_dir_all(self.backup_path()).unwrap();
+        std::fs::write(self.backup_path().join("backup.db"), bytes).unwrap();
     }
 
     /// Deixa um arquivo na pasta do índice, como sobra de outra vez.
@@ -101,6 +127,7 @@ impl Drop for File {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_dir_all(self.cards());
+        let _ = std::fs::remove_dir_all(self.backup_path());
     }
 }
 
@@ -108,6 +135,7 @@ impl Drop for File {
 impl File {
     const VFS: &str = "grimorio-teste";
     const CARDS: &str = "grimorio-teste-cartas";
+    pub(crate) const BACKUPS: &str = "grimorio-teste-backup";
 
     pub(crate) async fn new(name: &str) -> Self {
         use rsqlite_vfs::VfsFilesManager;
@@ -129,11 +157,37 @@ impl File {
         for name in cards.names().unwrap() {
             cards.remove(&name).unwrap();
         }
+        let backups = BackupFolder::install::<sqlite_wasm_rs::WasmOsCallback>(Self::BACKUPS);
+        let backups = backups.await.unwrap();
+        assert_eq!(backups.capacity(), 1);
         Self {
             path: format!("{name}.db"),
             pool: Pool(pool),
             cards: Pool(cards),
+            backups: Pool(backups),
         }
+    }
+
+    fn backups(&self) -> BackupFolder {
+        BackupFolder::new(self.backups.0.clone(), Self::BACKUPS)
+    }
+
+    /// Quantos arquivos há na pasta do backup.
+    pub(crate) fn backup_files(&self) -> usize {
+        use rsqlite_vfs::VfsFilesManager;
+        self.backups.0.len().unwrap()
+    }
+
+    /// Deixa um arquivo na pasta do backup, como uma queda deixaria.
+    pub(crate) fn leave_backup(&self, bytes: &[u8]) {
+        use rsqlite_vfs::transfer::DbTransfer;
+        let left = self.backups.0.import_db_unchecked("backup.db", bytes);
+        left.unwrap();
+    }
+
+    /// A pasta do backup, para soltar e retomar.
+    pub(crate) fn backup_pool(&self) -> &sqlite_wasm_vfs::sahpool::OpfsSAHPoolUtil {
+        &self.backups.0
     }
 
     pub(crate) fn folder(&self) -> CardFolder {
@@ -145,12 +199,12 @@ impl File {
         CardFolder::new(self.pool.0.clone(), Self::VFS)
     }
 
-    /// Solta e retoma as duas pastas, como quando o banco vai para outra aba e volta.
+    /// Solta e retoma as pastas, como quando o banco vai para outra aba e volta.
     pub(crate) async fn reopen(&self) {
-        for pool in [&self.cards, &self.pool] {
+        for pool in [&self.backups, &self.cards, &self.pool] {
             pool.0.pause().unwrap();
         }
-        for pool in [&self.pool, &self.cards] {
+        for pool in [&self.pool, &self.cards, &self.backups] {
             pool.0.resume().await.unwrap();
         }
     }
