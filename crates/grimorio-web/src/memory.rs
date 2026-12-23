@@ -12,7 +12,8 @@
 //! - `banco-estado`: `abrindo`, `outra-aba`, `mais-novo`, `pagina-velha`, `falhou` ou, sem nada, aberto.
 //!   Lido ao abrir a página, a cada `retry` e a cada evento `banco` da janela;
 //! - `banco-outra`: com `solta`, a outra aba entrega o banco quando se pede;
-//! - `banco-cartas`: quantas linhas tem o primeiro deck.
+//! - `banco-cartas`: quantas linhas tem o primeiro deck;
+//! - `banco-gemeas`: o primeiro deck tem 2 Shock no principal, 2 no side e 2 proxies no side.
 
 mod cards;
 
@@ -326,6 +327,21 @@ fn sample_cards(deck: &DeckId, commander: &str, index: usize) -> Vec<DeckCard> {
             // Chegou por sincronização antes dos dados da impressão.
             "Mind Stone" => card.printing = None,
             _ => {}
+        }
+    }
+    if index == 0 && read("banco-gemeas").is_some() {
+        let twin = |zone, proxy, card: &DeckCard| DeckCard {
+            id: DeckCardId(format!("{}-gemea-{proxy}", deck.0)),
+            zone,
+            proxy,
+            quantity: 2,
+            ..card.clone()
+        };
+        if let Some(shock) = cards.iter_mut().find(|card| card.name == "Shock") {
+            shock.quantity = 2;
+            let twins = [(CardZone::Main, false), (CardZone::Side, true)];
+            let twins = twins.map(|(zone, proxy)| twin(zone, proxy, shock));
+            cards.extend(twins);
         }
     }
     if index == 0 {

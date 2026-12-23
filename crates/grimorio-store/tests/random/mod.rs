@@ -7,6 +7,7 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
     CardsWritten, DeckCard, DeckCardId, DeckId, NewDeckCard, NewPrinting, Printing, PrintingChange,
+    edit_lines,
 };
 use grimorio_core::text::normalize_name;
 use grimorio_store::Store;
@@ -417,6 +418,7 @@ fn learn(dice: &mut Dice, rows: &[Row]) {
 /// Faz uma gravação sorteada no banco e no modelo.
 fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -> CardsWritten {
     let cards = store.read_deck(deck).unwrap().cards;
+    let mut previewed = cards.clone();
     let picked: Vec<DeckCard> = cards.into_iter().filter(|_| dice.one_in(3)).collect();
     let mut ids: Vec<DeckCardId> = picked.iter().map(|card| card.id.clone()).collect();
     // Um id repetido conta uma vez só.
@@ -440,7 +442,10 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
                 let key = Row::of(card).key;
                 enter((zone.code(), key.1, key.2, key.3), card.quantity);
             }
-            store.move_cards(&ids, zone)
+            edit_lines(&mut previewed, &ids, |card| card.zone = zone);
+            let written = store.move_cards(&ids, zone);
+            assert_previewed(store, deck, &previewed);
+            written
         }
         3 => {
             let proxy = dice.one_in(2);
@@ -448,7 +453,10 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
                 let key = Row::of(card).key;
                 enter((key.0, key.1, key.2, proxy), card.quantity);
             }
-            store.set_cards_proxy(&ids, proxy)
+            edit_lines(&mut previewed, &ids, |card| card.proxy = proxy);
+            let written = store.set_cards_proxy(&ids, proxy);
+            assert_previewed(store, deck, &previewed);
+            written
         }
         4 => {
             let mut changes = Vec::new();
@@ -503,6 +511,17 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
         }
     }
     .unwrap()
+}
+
+/// A tela mostra a mudança antes de o banco responder, com a mesma regra dele.
+fn assert_previewed(store: &Store, deck: &DeckId, previewed: &[DeckCard]) {
+    let sorted = |cards: &[DeckCard]| {
+        let mut cards = cards.to_vec();
+        cards.sort_by(|one, other| one.id.cmp(&other.id));
+        cards
+    };
+    let saved = store.read_deck(deck).unwrap().cards;
+    assert_eq!(sorted(previewed), sorted(&saved));
 }
 
 /// Importa uma lista sorteada duas vezes: a segunda não muda nada.

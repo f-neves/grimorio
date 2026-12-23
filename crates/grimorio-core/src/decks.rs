@@ -1,6 +1,6 @@
 //! Decks: o que as telas pedem ao banco e o que recebem de volta.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry};
 
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +83,73 @@ pub struct DeckCard {
     pub printing: Option<Printing>,
     /// Quando entrou, em milissegundos desde 1970, pelo relógio do aparelho.
     pub added_at: i64,
+}
+
+/// O que faz duas linhas de um deck serem uma só: o banco nunca guarda duas iguais.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct LineKey {
+    zone: CardZone,
+    finish: CardFinish,
+    proxy: bool,
+    /// A impressão ou, sem ela, o nome normalizado.
+    printing: Result<String, String>,
+}
+
+impl LineKey {
+    fn of(card: &DeckCard) -> Self {
+        let printing = card.printing_id.clone();
+        Self {
+            zone: card.zone,
+            finish: card.finish,
+            proxy: card.proxy,
+            printing: printing.ok_or_else(|| normalize_name(&card.name)),
+        }
+    }
+}
+
+/// Muda as linhas citadas como o banco as muda: a que fica com zero sai, e a que fica
+/// igual a outra soma nela e sai. É o que a tela mostra enquanto a gravação não volta.
+/// Um teste do banco confere que os dois dão o mesmo.
+pub fn edit_lines(cards: &mut Vec<DeckCard>, ids: &[DeckCardId], change: impl Fn(&mut DeckCard)) {
+    let mut turns = HashMap::new();
+    for (turn, id) in ids.iter().enumerate() {
+        turns.entry(id).or_insert(turn);
+    }
+    // Na ordem do pedido: de duas que ficam iguais, a primeira é a que fica.
+    let places = cards.iter().enumerate();
+    let mut edited: Vec<_> = places
+        .filter_map(|(at, card)| Some((*turns.get(&card.id)?, at)))
+        .collect();
+    edited.sort_unstable();
+    let mut moved = Vec::new();
+    for (_, at) in edited {
+        let before = LineKey::of(&cards[at]);
+        change(&mut cards[at]);
+        if LineKey::of(&cards[at]) != before {
+            moved.push(at);
+        }
+    }
+    if !moved.is_empty() {
+        let leaving: HashSet<_> = moved.iter().copied().collect();
+        let places = cards.iter().enumerate();
+        let mut lines: HashMap<_, _> = places
+            .filter(|(at, _)| !leaving.contains(at))
+            .map(|(at, card)| (LineKey::of(card), at))
+            .collect();
+        for at in moved {
+            match lines.entry(LineKey::of(&cards[at])) {
+                Entry::Occupied(twin) => {
+                    let quantity = std::mem::take(&mut cards[at].quantity);
+                    let twin = &mut cards[*twin.get()];
+                    twin.quantity = twin.quantity.saturating_add(quantity);
+                }
+                Entry::Vacant(free) => {
+                    free.insert(at);
+                }
+            }
+        }
+    }
+    cards.retain(|card| card.quantity > 0);
 }
 
 /// O que diz se duas linhas são a mesma carta, em qualquer impressão. Quem
@@ -447,7 +514,85 @@ pub fn over_limit(
 
 #[cfg(test)]
 mod tests {
-    use super::{CardKey, group_cards};
+    use super::{CardKey, DeckCard, DeckCardId, DeckId, edit_lines, group_cards};
+    use crate::{csv::CardFinish, deck_import::CardZone};
+
+    /// Id, zona, impressão (vazia na pendente), nome, cópias e proxy.
+    fn line(
+        id: &str,
+        zone: CardZone,
+        printing: &str,
+        name: &str,
+        quantity: u32,
+        proxy: bool,
+    ) -> DeckCard {
+        DeckCard {
+            id: DeckCardId(id.to_owned()),
+            deck_id: DeckId("deck".to_owned()),
+            zone,
+            name: name.to_owned(),
+            quantity,
+            finish: CardFinish::Nonfoil,
+            proxy,
+            oracle_id: None,
+            printing_id: Some(printing.to_owned()).filter(|id| !id.is_empty()),
+            printing: None,
+            added_at: 0,
+        }
+    }
+
+    fn shown(cards: &[DeckCard]) -> Vec<(&str, u32)> {
+        cards.iter().map(|c| (&*c.id.0, c.quantity)).collect()
+    }
+
+    fn ids<const N: usize>(ids: [&str; N]) -> [DeckCardId; N] {
+        ids.map(|id| DeckCardId(id.to_owned()))
+    }
+
+    #[test]
+    fn editing_the_twin_of_a_moved_line_keeps_every_copy() {
+        use CardZone::{Main, Side};
+        let moved = || {
+            let mut cards = vec![
+                line("a", Main, "opt", "Opt", 2, false),
+                line("b", Side, "opt", "Opt", 2, false),
+                line("c", Side, "opt", "Opt", 1, true),
+            ];
+            edit_lines(&mut cards, &ids(["a"]), |card| card.zone = Side);
+            cards
+        };
+        assert_eq!(shown(&moved()), [("b", 4), ("c", 1)]);
+        let mut five = moved();
+        edit_lines(&mut five, &ids(["b"]), |card| card.quantity = 5);
+        assert_eq!(shown(&five), [("b", 5), ("c", 1)]);
+        let mut none = moved();
+        edit_lines(&mut none, &ids(["b"]), |card| card.quantity = 0);
+        assert_eq!(shown(&none), [("c", 1)]);
+        let mut proxy = moved();
+        edit_lines(&mut proxy, &ids(["b"]), |card| card.proxy = true);
+        assert_eq!(shown(&proxy), [("c", 5)]);
+        // Feito de novo, não muda nada: é assim que se sabe que a gravação entrou.
+        edit_lines(&mut proxy, &ids(["b"]), |card| card.proxy = true);
+        assert_eq!(shown(&proxy), [("c", 5)]);
+    }
+
+    #[test]
+    fn lines_that_become_equal_join_in_the_order_asked() {
+        use CardZone::{Main, Maybe, Side};
+        let mut cards = vec![
+            line("a", Main, "", "Âncora", 1, false),
+            line("b", Side, "", "ANCORA", 2, false),
+            line("c", Maybe, "", "Ancora", 4, false),
+            line("d", Maybe, "opt", "Ancora", 8, false),
+        ];
+        edit_lines(&mut cards, &ids(["b", "a", "b"]), |card| {
+            card.zone = CardZone::Commander;
+        });
+        assert_eq!(shown(&cards), [("b", 3), ("c", 4), ("d", 8)]);
+        // A que já estava lá fica, mesmo citada.
+        edit_lines(&mut cards, &ids(["b", "c"]), |card| card.zone = Maybe);
+        assert_eq!(shown(&cards), [("c", 7), ("d", 8)]);
+    }
 
     /// Nomes separados por `|`: o exibido, o inglês e o impresso.
     fn key(names: &str, printing: &str, oracle: &str) -> CardKey {

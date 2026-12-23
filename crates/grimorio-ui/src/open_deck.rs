@@ -1,12 +1,16 @@
 //! Os decks abertos na memória da página, e as gravações sobre as cartas deles.
 
-use std::{collections::HashSet, rc::Rc, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 use grimorio_core::{
     deck_import::CardZone,
     decks::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-        DeckWritten,
+        DeckWritten, edit_lines,
     },
     storage::Reply,
 };
@@ -16,7 +20,7 @@ use crate::{
     Notices,
     deck_list::DeckList,
     over_limit::OverLimitNotice,
-    writes::{Change, Mark, Missing, Settled, Targets, Write, Writes, landed_by, one},
+    writes::{Change, Mark, Missing, Settled, Write, Writes, landed_by, one},
 };
 
 /// Os decks abertos. Vivem com o aplicativo: uma gravação pode responder depois que
@@ -170,7 +174,7 @@ impl OpenDeck {
 
     /// Zero tira a carta do deck.
     pub(crate) fn set_quantity(self, card: DeckCardId, quantity: u32, warns: bool) {
-        let ids = HashSet::from([card.clone()]);
+        let ids = vec![card.clone()];
         self.write_cards(
             "Não consegui mudar a quantidade",
             ids,
@@ -183,7 +187,7 @@ impl OpenDeck {
     pub(crate) fn move_cards(self, cards: Vec<DeckCardId>, zone: CardZone) {
         self.write_cards(
             "Não consegui mover",
-            cards.iter().cloned().collect(),
+            cards.clone(),
             true,
             move |card| card.zone = zone,
             move |store| store.move_cards(cards.clone(), zone),
@@ -193,7 +197,7 @@ impl OpenDeck {
     pub(crate) fn set_proxy(self, cards: Vec<DeckCardId>, proxy: bool) {
         self.write_cards(
             "Não consegui mudar a marca de proxy",
-            cards.iter().cloned().collect(),
+            cards.clone(),
             false,
             move |card| card.proxy = proxy,
             move |store| store.set_proxy(cards.clone(), proxy),
@@ -203,7 +207,7 @@ impl OpenDeck {
     pub(crate) fn remove(self, cards: Vec<DeckCardId>) {
         self.write_cards(
             "Não consegui remover",
-            cards.iter().cloned().collect(),
+            cards.clone(),
             false,
             |card| card.quantity = 0,
             move |store| store.remove_cards(cards.clone()),
@@ -274,11 +278,11 @@ impl OpenDeck {
         });
     }
 
-    /// Muda as cartas citadas. As que `shown` deixa com zero saem da tela.
+    /// Muda as cartas citadas, e a tela já as mostra como o banco vai deixar.
     fn write_cards(
         self,
         title: &'static str,
-        ids: HashSet<DeckCardId>,
+        ids: Vec<DeckCardId>,
         warns: bool,
         shown: impl Fn(&mut DeckCard) + Send + Sync + 'static,
         call: impl Fn(&dyn DeckStore) -> Reply<CardsWritten> + Send + Sync + 'static,
@@ -286,20 +290,29 @@ impl OpenDeck {
         if ids.is_empty() {
             return;
         }
-        let targets: Targets = Arc::new(ids.iter().map(|id| id.0.clone()).collect());
-        let only = ids.iter().next().filter(|_| ids.len() == 1);
+        let only = ids.first().filter(|_| ids.len() == 1);
         let only = only.and_then(|id| untrack(|| self.card(id, StoredValue::new(0))));
+        // Também a linha em que outra se junta: repetir uma gravação antiga dela
+        // perderia as cópias que chegaram.
+        let mut targets: HashSet<_> = ids.iter().map(|id| id.0.clone()).collect();
+        self.known().with_untracked(|deck| {
+            let before = deck.as_ref().map_or(&[][..], |deck| &deck.cards);
+            let mut after = before.to_vec();
+            edit_lines(&mut after, &ids, &shown);
+            let before: HashMap<_, _> = before.iter().map(|c| (&c.id, c.quantity)).collect();
+            let joined = after.into_iter();
+            let joined = joined.filter(|card| before.get(&card.id) != Some(&card.quantity));
+            targets.extend(joined.map(|card| card.id.0));
+        });
         let deck = self.name();
         let name = only.map_or_else(|| deck.clone(), |card| format!("{} · {deck}", card.name));
         let preview: Change<Deck> = Arc::new(move |deck| {
-            let cards = deck.cards.iter_mut();
-            cards.filter(|card| ids.contains(&card.id)).for_each(&shown);
-            deck.cards.retain(|card| card.quantity > 0);
+            edit_lines(&mut deck.cards, &ids, &shown);
         });
         self.writes.push(Write {
             title,
             name,
-            targets,
+            targets: Arc::new(targets),
             mark: Mark::Saving,
             landed: landed_by(preview.clone()),
             // Mover pode ter juntado a carta a outra: pedir de novo não a acharia.
