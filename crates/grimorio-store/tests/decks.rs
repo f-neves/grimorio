@@ -2250,7 +2250,7 @@ fn adding_a_list(file: &File) {
     assert_eq!(written.changed[0].id, kept.cards[0].id);
     assert_eq!(written.removed, []);
     // Um aviso por carta, com todas as edições dela.
-    let over: Vec<_> = written.over_limit.iter().map(|o| (&*o.name, o.copies));
+    let over = written.over_limit.iter().map(|o| (&*o.name, o.copies));
     assert_eq!(over.collect::<Vec<_>>(), [("Opt", 10)]);
     let deck_now = store.read_deck(&deck).unwrap();
     assert_eq!(written.decks, [deck_now.summary.clone()]);
