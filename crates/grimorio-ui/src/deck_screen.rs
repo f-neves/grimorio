@@ -816,6 +816,15 @@ fn PickBar(screen: Screen) -> impl IntoView {
         1 => "1 selecionada".to_owned(),
         count => format!("{count} selecionadas"),
     };
+    // O Esc de uma janela é dela, e o de um campo limpa o texto.
+    let listener = window_event_listener(ev::keydown, move |event| {
+        let active = document().active_element();
+        let is_typing = active.is_some_and(|active| active.tag_name() == "INPUT");
+        if event.key() == "Escape" && !is_typing && !Modal::any_open() {
+            screen.picking.close();
+        }
+    });
+    on_cleanup(move || listener.remove());
     let act = move || {
         let cards = untrack(|| screen.picked_cards());
         screen.open(screen.card_menu, cards);
