@@ -92,7 +92,7 @@ Telas e componentes em Leptos, comuns ao site e ao aplicativo.
 
 | Item | O que oferece |
 |---|---|
-| `App` | o aplicativo inteiro: roteador, casca, tema e telas. O endereço que não existe mostra a tela de não encontrado |
+| `App` | o aplicativo inteiro: roteador, casca, tema e telas. Recebe o `Rc<dyn DeckStore>` em `decks`; com `None`, a tela Decks diz que está em construção. As gravações de uma mesma tela vão uma por vez, em fila: a tela já mostra o valor pedido, e uma falha desfaz só aquela mudança. A fila não desiste nem repete sozinha: depois de 10 s sem resposta, um aviso em qualquer tela diz que as mudanças ainda não foram gravadas. Depois de um `Interrupted`, a tela relê e só avisa se a mudança não está lá. As abas da tela Decks levam o atributo `data-home-tab`, que a casca do Android procura. O endereço que não existe mostra a tela de não encontrado |
 | `theme` | `PRESETS`, `parse_custom_palettes` e `resolve` leem o tema gravado (`preset:<nome>` ou `custom:<0 a 3>`); `Theme::set`, pelo contexto, troca as cores na hora |
 | `modal::Modal` | uma janela que abre e fecha. O voltar do navegador fecha a do topo; ação que navega ou abre outra vai em `close_then` |
 | `dialogs` | `Dialog`, `ActionMenu`, `ConfirmDialog`, `PromptDialog`. O conteúdo só existe com a janela aberta. Link dentro dela fecha a janela antes de navegar |
@@ -100,13 +100,18 @@ Telas e componentes em Leptos, comuns ao site e ao aplicativo.
 
 Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `/fonts/`, e distribui junto o `icons-LICENSE.txt`. O mostruário das peças fica em `/mostruario`, só na montagem de desenvolvimento.
 
+## `grimorio-calls`
+
+Os pedidos ao banco em texto, os mesmos no site e no aplicativo. `Remote` implementa as interfaces do núcleo sobre um `Transport`, que leva o texto e traz a resposta. Do lado do banco, `answer` atende um pedido e `refuse` responde com um erro. Os dois ficam atrás da feature `store`: quem só pede não carrega o SQLite.
+
+- Interface nova: uma lista `calls!`, com o nome, os argumentos, a resposta e o método do `Store` de cada chamada, e uma variante em `Call`.
+
 ## `grimorio-web`
 
 Entrada do site, montada com `trunk build --release --locked` em `crates/grimorio-web`, com o trunk 0.22.2, o wasm-bindgen 0.2.130 e o wasm-opt `version_131`, fixados no `Trunk.toml`: outra versão do trunk recusa montar. O `dist/` usa caminhos absolutos: quem publica serve na raiz, devolve o `index.html` para endereço de tela e responde 404 para arquivo ausente. Endereço de arquivo é o que termina em extensão (`.css`, `.woff2`), então endereço de tela não leva ponto no último trecho.
 
 `page::open()` devolve as duas metades da ligação com o banco: `Remote`, que implementa as interfaces do núcleo, e `Link`, que implementa `StoreAccess`. Só um worker abre o SQLite, em OPFS, e só com a trava `grimorio` do Web Locks na mão. O navegador sem Web Locks ou sem OPFS dá `Unsupported`: nada é gravado em memória às escondidas. A janela anônima do Chrome tem OPFS e funciona, mas o navegador apaga tudo quando ela fecha, e não há como saber que ela é anônima.
 
-- Interface nova: uma lista `calls!` em `calls.rs`, com o nome, os argumentos, a resposta e o método do `Store` de cada chamada, e uma variante em `Call`.
 - O worker é outro binário, `store-worker`, com a feature `store`. A página é montada sem ela, para não carregar o SQLite.
 - Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed`, com o texto que manda recarregar: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.
 
@@ -115,15 +120,20 @@ Conferências do site montado, as mesmas do CI:
 - `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. Tela com rota nova entra na lista.
 
+Na montagem de desenvolvimento, os decks vêm de um banco na memória da página (`src/memory.rs`), que também simula falha e demora. Ele não entra na publicação.
+
 ## `grimorio-app`
 
-Aplicativo Android, pacote `com.neves.grimorio.dev`, montado só pelo CI. O crate tem duas entradas, com dependências separadas por alvo: a biblioteca nativa, com o Tauri, e o binário `page`, em WebAssembly, que monta a `App` do `grimorio-ui`. Fora desses dois alvos ele é vazio, então as conferências do workspace não pedem as bibliotecas do Tauri. O projeto Android fica versionado em `gen/android`.
+Aplicativo Android, pacote `com.neves.grimorio.dev`, montado só pelo CI. O crate tem duas entradas, com dependências separadas por alvo: a biblioteca nativa, com o Tauri, e o binário `page`, em WebAssembly, que monta a `App` do `grimorio-ui`. Fora desses dois alvos fica só a thread do banco, com os testes, e as conferências do workspace não pedem as bibliotecas do Tauri. O projeto Android fica versionado em `gen/android`.
 
 O que a casca garante às telas:
 
-- **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. Nas outras telas que têm a barra `.tabs`, passa antes por Decks, tocando na aba dela. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
+- **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. Nas outras telas que têm a barra `.tabs`, passa antes por Decks, tocando na aba com `data-home-tab`. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
 - **Barras e teclado:** o WebView termina antes deles, então os `safe-area-inset` valem zero.
-- **Giro e segundo plano:** a página não recarrega. Se o Android encerrar o processo, o aplicativo reabre em `/`.
+- **Giro, segundo plano e ajustes do Android** (letra, tema, cor, idioma): a página não recarrega.
+- **Aplicativo encerrado pelo Android:** reabre na tela em que estava, com o Voltar funcionando. Quem o fecha e abre de novo começa em `/`. A casca guarda só o endereço: a mudança já gravada fica, e a janela aberta com texto se perde.
+- **Banco:** o arquivo `grimorio.db`, na pasta de dados do pacote, atendido por uma thread só, na ordem dos pedidos. `link::open()` devolve as mesmas duas metades do site. Não há outra aba: `InUse`, `InOtherTab` e `Unsupported` não acontecem. Um pânico no meio de um pedido volta `Interrupted`, com a gravação desfeita, e o banco reabre sozinho: o estado passa por `Opening` e volta a `Ready`, para a tela reler. Depois de uma abertura que falhou, o próximo pedido tenta abrir de novo, então repetir a leitura basta.
+- **Ao fechar:** quando o Android destrói a atividade, a casca espera a fila do banco por até 2 s e encerra o processo. Entra o que terminar nesse prazo, inclusive o pedido em curso. O resto se perde sem aviso, e o arquivo fica íntegro: um pedido entra inteiro ou não entra. Só a resposta do banco confirma a gravação. Processo morto de uma vez, por falta de memória ou à força, não tem essa espera.
 - **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
 
 Os contratos da coleção, de busca e de sincronização entram com as suas tarefas.

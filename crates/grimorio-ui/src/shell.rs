@@ -131,12 +131,22 @@ const GROUPS: [(&str, &[Destination]); 4] = [
     ),
 ];
 
+/// A marca da aba Decks. A casca do Android a procura para o Voltar.
+fn home_tab(href: &str) -> Option<&'static str> {
+    (href == DECKS.href).then_some("")
+}
+
 /// Barra lateral, só a partir de 1024 px.
 #[component]
 pub(crate) fn Sidebar() -> impl IntoView {
     let link = |destination: &'static Destination| {
         view! {
-            <A href=destination.href exact=true attr:class="sidebar-link">
+            <A
+                href=destination.href
+                exact=true
+                attr:class="sidebar-link"
+                attr:data-home-tab=home_tab(destination.href)
+            >
                 <Icon path=destination.icon/>
                 <span>{destination.label}</span>
             </A>
@@ -167,7 +177,13 @@ pub(crate) fn Sidebar() -> impl IntoView {
 pub(crate) fn Tabs() -> impl IntoView {
     let tab = |href: &'static str, label: &'static str| {
         view! {
-            <A href=href exact=true attr:class="tab" prop:replace=true>
+            <A
+                href=href
+                exact=true
+                attr:class="tab"
+                attr:data-home-tab=home_tab(href)
+                prop:replace=true
+            >
                 {label}
             </A>
         }

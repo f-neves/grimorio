@@ -22,6 +22,7 @@ required-features = ["store"]
 default = ["store"]
 store = [
     "dep:grimorio-store",
+    "grimorio-calls/store",
     "dep:rusqlite",
     "dep:sqlite-wasm-rs",
     "dep:sqlite-wasm-vfs",
@@ -30,7 +31,6 @@ store = [
 [dependencies]
 futures-channel.workspace = true
 grimorio-core.workspace = true
-grimorio-store = { workspace = true, optional = true }
 grimorio-ui.workspace = true
 leptos.workspace = true
 serde.workspace = true
@@ -39,6 +39,8 @@ serde_json.workspace = true
 wasm-bindgen.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+grimorio-calls.workspace = true
+grimorio-store = { workspace = true, optional = true }
 js-sys.workspace = true
 rusqlite = { workspace = true, optional = true }
 sqlite-wasm-rs = { workspace = true, optional = true }
@@ -56,9 +58,6 @@ web-sys = { workspace = true, features = [
     "Worker",
     "WorkerOptions",
 ] }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-rusqlite.workspace = true
 
 [lints]
 workspace = true

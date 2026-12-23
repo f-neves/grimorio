@@ -553,6 +553,233 @@ main {
   }
 }
 
+/* Fora da vista, mas lido pelo leitor de tela. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Não cobre o botão flutuante. */
+.waiting {
+  position: fixed;
+  right: calc(96px + env(safe-area-inset-right));
+  bottom: calc(var(--space-lg) + env(safe-area-inset-bottom));
+  left: calc(var(--space-lg) + env(safe-area-inset-left));
+  z-index: 2;
+  padding: var(--space-md);
+  border: 1px solid var(--color-gold);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-alt);
+  font-size: var(--text-sm);
+}
+
+@media (min-width: 1024px) {
+  .waiting {
+    left: 264px;
+    max-width: 520px;
+  }
+}
+
+/* ---------- Decks ---------- */
+
+.deck-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: var(--space-md);
+  margin: 0;
+  /* Espaço para o botão flutuante não cobrir o último deck. */
+  padding: 0 0 84px;
+  list-style: none;
+}
+
+/* A proporção de uma carta. */
+.deck-tile {
+  position: relative;
+  width: 100%;
+  max-width: 200px;
+  aspect-ratio: 63 / 88;
+  justify-self: center;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.sorting .deck-tile {
+  transition: transform 0.15s ease;
+}
+
+.sorting .deck-tile.dragged {
+  z-index: 1;
+  opacity: 0.9;
+  transition: none;
+}
+
+.deck-link {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--color-border-gold);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-alt);
+}
+
+.deck-cover {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.deck-cover.empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-bottom: 30%;
+  color: var(--color-primary);
+  font-size: var(--text-2xl);
+}
+
+/* A base é escura em todo tema, porque fica sobre a arte: as cores não mudam. */
+.deck-info {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-xs);
+  padding: 40px var(--space-md) var(--space-md);
+  background: linear-gradient(transparent, rgb(8 8 10 / 0.88) 40px, rgb(8 8 10 / 0.94));
+  color: #f3ecdc;
+}
+
+.deck-name {
+  display: -webkit-box;
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.deck-info .badge {
+  max-width: 100%;
+  border-color: currentcolor;
+  background: none;
+  color: #e6c34d;
+  overflow-wrap: anywhere;
+}
+
+.deck-numbers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs) var(--space-sm);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.deck-virtual {
+  display: flex;
+}
+
+.deck-virtual .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.pips {
+  display: flex;
+  gap: 3px;
+}
+
+.pip {
+  width: 13px;
+  height: 13px;
+  border: 1px solid rgb(255 255 255 / 0.55);
+  border-radius: 50%;
+}
+
+.pip.w { background: #f8f3d6; }
+.pip.u { background: #2f7fc1; }
+.pip.b { background: #1c1a1d; }
+.pip.r { background: #d3402f; }
+.pip.g { background: #2f8a4f; }
+
+/* Só aparece se a gravação demorar. */
+.deck-note {
+  position: absolute;
+  top: var(--space-md);
+  left: var(--space-md);
+  padding: 2px var(--space-sm);
+  border-radius: var(--radius-sm);
+  background: rgb(8 8 10 / 0.8);
+  color: #f3ecdc;
+  font-size: var(--text-sm);
+  animation: appear 0.15s 0.4s backwards;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+.deck-menu[aria-disabled="true"] {
+  opacity: 0.4;
+}
+
+.deck-menu {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 40px;
+  height: 40px;
+  background: rgb(8 8 10 / 0.65);
+  color: #f3ecdc;
+}
+
+.fab {
+  position: fixed;
+  right: calc(var(--space-xl) + env(safe-area-inset-right));
+  bottom: calc(var(--space-xl) + env(safe-area-inset-bottom));
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  box-shadow: 0 3px 8px rgb(0 0 0 / 0.4);
+  color: var(--color-on-primary);
+}
+
+.fab .icon {
+  width: 32px;
+  height: 32px;
+}
+
+.over-limit {
+  margin: 0;
+  padding-left: var(--space-lg);
+}
+
+@media (min-width: 768px) {
+  .deck-grid {
+    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    gap: var(--space-lg);
+  }
+}
+
 /* ---------- Janelas ---------- */
 
 .dialog {
@@ -627,6 +854,10 @@ main {
   width: 100%;
   padding: var(--space-md) 0;
   text-align: left;
+}
+
+.action-label {
+  flex: 1;
 }
 
 .action + .action {

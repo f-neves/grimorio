@@ -9,9 +9,15 @@
         android:label="@string/app_name"
         android:theme="@style/Theme.Grimorio"
         android:usesCleartextTraffic="${usesCleartextTraffic}">
-        <!-- configChanges: girar ou mudar a letra não recria a atividade, e a rota continua. -->
+        <!--
+            configChanges: a lista inteira. Mudança fora dela recria a atividade, e a página
+            recomeça na tela inicial. O assetsPaths chega logo depois de ligar o aparelho e
+            quando a cor do sistema muda.
+            O resourcesUnused fica de fora: ele vale para qualquer mudança, também a que o Android
+            criar depois e ninguém conferiu, e é para atividade sem recurso nenhum. Esta tem tema.
+        -->
         <activity
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|layoutDirection|smallestScreenSize|screenLayout|uiMode|density|fontScale|navigation"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density|layoutDirection|colorMode|grammaticalGender|fontScale|fontWeightAdjustment|assetsPaths"
             android:launchMode="singleTask"
             android:name=".MainActivity"
             android:exported="true"
