@@ -9,6 +9,11 @@ name: Emulador
 on:
   workflow_dispatch:
     inputs:
+      script:
+        description: Roteiro. Os do meio vêm um depois do outro em "tudo"
+        type: choice
+        default: fumaça
+        options: [fumaça, troca de versão, tela do deck, casca, tudo, WebView antigo]
       apk:
         description: Montagem do Aplicativo (número), commit ou ramo
         default: main
@@ -16,15 +21,15 @@ on:
       previous:
         description: Montagem antiga, para instalar por cima. Vazio é a última do main antes da outra
       api:
-        description: Nível da API. As imagens até a 32 vêm com um WebView antigo demais para o aplicativo
+        description: Nível da API. No roteiro "WebView antigo" não vale: ele passa por 28, 30, 31, 32 e 33
         type: choice
         default: '34'
         options: ['33', '34', '35']
       laps:
-        description: Quantas vezes o Android encerra o aplicativo com um deck aberto, de 1 em diante
+        description: Fumaça, quantas vezes o Android encerra o aplicativo com um deck aberto, de 1 em diante
         default: '1'
       cards:
-        description: Conferir a tela do deck com carta e imagem
+        description: Fumaça, conferir a tela do deck com carta e imagem
         type: boolean
         default: false
 
@@ -34,9 +39,13 @@ permissions:
 
 jobs:
   smoke:
-    name: Android API ${{ inputs.api }}
+    name: ${{ inputs.script }} · Android API ${{ matrix.api }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ${{ fromJSON(inputs.script == 'WebView antigo' && '[28, 30, 31, 32, 33]' || format('[{0}]', inputs.api)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,19 +67,36 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - name: Emulador
         id: emulator
-        run: tools/ci/emulator.sh ${{ inputs.api }} "$RUNNER_TEMP/emulador.txt"
+        run: tools/ci/emulator.sh ${{ matrix.api }} "$RUNNER_TEMP/emulador.txt"
+      # Cada roteiro começa sem o aplicativo, e um que falha não esconde os outros.
       - name: Fumaça
-        run: node tools/ci/app-smoke.mjs novo.apk antigo.apk saida "$LAPS" $CARDS
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["fumaça", "tudo"]'), inputs.script) }}
+        run: node tools/ci/app-smoke.mjs novo.apk antigo.apk saida/fumaca "$LAPS" $CARDS
         env:
           LAPS: ${{ inputs.laps }}
-          CARDS: ${{ inputs.cards && '--cartas' || '' }}
-      - name: Troca de versão, com o arquivo do banco e a rede
-        if: ${{ !cancelled() && steps.emulator.outcome == 'success' }}
-        run: node tools/ci/app-upgrade.mjs novo.apk antigo.apk saida/troca
+          CARDS: ${{ (inputs.cards || inputs.script == 'tudo') && '--cartas' || '' }}
+      - name: Troca de versão
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["troca de versão", "tudo"]'), inputs.script) }}
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
+          node tools/ci/app-upgrade.mjs novo.apk antigo.apk saida/troca
+      - name: Tela do deck
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["tela do deck", "tudo"]'), inputs.script) }}
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
+          node tools/ci/app-deck.mjs novo.apk saida/deck
+      - name: Casca
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["casca", "tudo"]'), inputs.script) }}
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
+          node tools/ci/app-shell.mjs novo.apk saida/casca
+      - name: Aviso de WebView antigo
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && inputs.script == 'WebView antigo' }}
+        run: node tools/ci/app-webview.mjs novo.apk saida/webview
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: telas-api-${{ inputs.api }}
+          name: telas-api-${{ matrix.api }}
           path: |
             saida/
             ${{ runner.temp }}/emulador.txt
