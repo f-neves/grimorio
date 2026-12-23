@@ -63,6 +63,9 @@ const airplane = async (isOn) => {
 /** Outro processo segura o banco por mais tempo do que a gravação espera. */
 const holdBank = () => spawn(ADB, ['shell', `su 0 sh -c '(echo "BEGIN EXCLUSIVE;"; sleep 14) | sqlite3 ${DATABASE}'`], { stdio: 'ignore' });
 
+/** Encerra o aplicativo um instante depois de o diário do banco passar a valer, como no `app-deck.mjs`. */
+const CUTTER = `n=0; while [ $n -lt 3000000 ]; do n=$((n+1)); if [ -s ${DATABASE}-journal ]; then b=x; read -r -N 1 b < ${DATABASE}-journal 2>/dev/null; if [ -n "$b" ] && [ "$b" != x ]; then i=0; while [ $i -lt $2 ]; do i=$((i+1)); done; kill -9 $1; exit; fi; fi; done`;
+
 await prove(out, {
   'instala do zero e cria um deck': async () => {
     const answer = device.install(apk);
@@ -180,37 +183,43 @@ await prove(out, {
     const expected = consoleErrors.splice(errors);
     return expected.length ? `no console, da falha: ${expected.join(' | ')}` : '';
   },
-  'encerrado durante a adição, a carta entra inteira ou não entra': async () => {
+  'morto durante a adição, a carta entra inteira ou não entra': async () => {
     const seen = [];
+    const count = (what) => seen.filter((one) => one === what).length;
     let copies = 1;
-    // Do toque à morte: do pedido que não chegou ao banco até o já gravado.
-    for (const wait of [0, 20, 40, 60, 90, 120, 200, 400]) {
+    // A morte cai com o diário já valendo, e depois disso conforme a espera: antes ou depois do fim.
+    const waits = [0, 200, 0, 1_000, 0, 5_000, 50, 20_000, 0, 100, 0, 500, 0, 0];
+    while (waits.length && (count('não entrou') < 2 || !count('entrou'))) {
+      const wait = waits.shift();
       await enter();
       await search('counterspell');
       await choose('Counterspell');
+      // As cartas vistas também se gravam: a mira só entra depois.
+      await sleep(1_000);
       const before = pid();
-      // O encerramento parte do aparelho: pelo adb, chegaria sempre depois.
-      const killer = spawn(ADB, ['shell', `su 0 sh -c 'while [ ! -e /data/local/tmp/agora ]; do :; done; kill -9 ${before}'`], { stdio: 'ignore' });
-      await sleep(300);
-      const pressed = run(`(button('Adicionar').click(), true)`).catch(() => {});
-      await sleep(wait);
-      root('touch /data/local/tmp/agora');
-      await until('o aplicativo não morreu (não é defeito dele)', () => pid() !== before, 20_000);
-      await pressed;
-      killer.kill();
-      root('rm -f /data/local/tmp/agora');
+      const cutter = spawn(ADB, ['shell', `su 0 sh -s ${before} ${wait}`], { stdio: ['pipe', 'ignore', 'ignore'] });
+      cutter.stdin.end(CUTTER);
+      await sleep(500);
+      if (pid() !== before) throw new Error('morreu antes do toque (não é defeito do aplicativo)');
+      await run(`(button('Adicionar').click(), true)`).catch(() => {});
+      const died = await until('ninguém morreu', () => pid() !== before, 10_000).catch(() => false);
+      cutter.kill();
       await stop();
-      const db = device.copyDatabase(`adicao-${wait}`);
+      // A cópia, aberta aqui com o diário, diz como o banco tem de ficar.
+      const db = device.copyDatabase(`adicao-${seen.length}`);
       device.isWhole(db);
+      const right = db.prepare("SELECT quantity FROM deck_cards WHERE deck_id = ? AND name = 'Counterspell'").all(deck).map(({ quantity }) => quantity).join();
       db.close();
       await start();
-      const cards = (await ask({ read: { deck } })).cards.filter(({ name }) => name === 'Counterspell');
-      const now = cards[0]?.quantity;
-      if (cards.length !== 1 || (now !== copies && now !== copies + 1)) throw new Error(`eram ${copies}, e depois da morte a ${wait} ms há ${JSON.stringify(cards.map(({ quantity }) => quantity))}`);
-      seen.push(now === copies ? 'não entrou' : 'entrou');
-      copies = now;
+      const now = (await ask({ read: { deck } })).cards.filter(({ name }) => name === 'Counterspell').map(({ quantity }) => quantity).join();
+      if (now !== right) throw new Error(`o banco recuperado tem ${right}, e o aplicativo abriu com ${now}`);
+      if (now !== `${copies}` && now !== `${copies + 1}`) throw new Error(`eram ${copies}, e depois da morte há ${now}`);
+      if (!died && now !== `${copies + 1}`) throw new Error('ninguém morreu, e a carta não entrou');
+      seen.push(!died ? 'sem morte' : now === `${copies}` ? 'não entrou' : 'entrou');
+      copies = Number(now);
     }
-    await has(`${copies} Counterspell, 1 Lightning Bolt`.split(', ').sort().join(', '));
+    await has(`${copies} Counterspell, 1 Lightning Bolt`);
+    if (count('não entrou') < 2) throw new Error(`nenhuma ou só uma morte caiu antes do fim da gravação: ${seen.join(', ')} (não é defeito do aplicativo)`);
     return seen.join(', ');
   },
 });
