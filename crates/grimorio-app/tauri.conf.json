@@ -17,7 +17,7 @@
         "default-src": "'self'",
         "script-src": "'self' 'wasm-unsafe-eval'",
         "style-src": "'self' 'unsafe-inline'",
-        "connect-src": "'self' ipc: http://ipc.localhost"
+        "connect-src": "'self' ipc: http://ipc.localhost https://api.scryfall.com"
       },
       "dangerousDisableAssetCspModification": ["style-src"]
     }
