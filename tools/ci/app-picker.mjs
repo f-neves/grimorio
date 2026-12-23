@@ -107,9 +107,15 @@ function screen() {
     return { text: read('text'), label: read('content-desc'), x: (left + right) >> 1, y: (top + bottom) >> 1 };
   });
 }
-const see = (pattern) => screen().find(({ text, label }) => pattern.test(text) || pattern.test(label));
+const see = (pattern) => screen().findLast(({ text, label }) => pattern.test(text) || pattern.test(label));
 async function tap(pattern, timeout = 30_000) {
-  const node = await until(`o seletor não mostra ${pattern}`, () => see(pattern), timeout).catch((error) => {
+  let tries = 0;
+  const node = await until(`o seletor não mostra ${pattern}`, () => {
+    const found = see(pattern);
+    // Com a tela deitada, o arquivo fica abaixo do que se vê.
+    if (!found && (tries += 1) % 3 === 0) shell('input swipe 900 800 900 300 300');
+    return found;
+  }, timeout).catch((error) => {
     note(`na tela: ${screen().map(({ text, label }) => text || label).filter(Boolean).join(' | ')}`);
     throw error;
   });
@@ -118,6 +124,7 @@ async function tap(pattern, timeout = 30_000) {
 }
 /** Vai à raiz pedida pelo menu e toca no arquivo. */
 async function pick(rootName, name) {
+  await sleep(1_500);
   await tap(/^(Show roots|Mostrar raízes)$/i);
   await tap(rootName);
   await tap(name);
@@ -253,6 +260,8 @@ await prove(out, {
   'o Android encerra o aplicativo durante a escolha': async () => {
     await plant();
     await openPicker();
+    // O Android só guarda o estado da tela depois de o seletor a cobrir.
+    await sleep(3_000);
     const before = pid();
     root(`kill -9 ${before}`);
     await sleep(1_500);
@@ -330,13 +339,10 @@ await prove(out, {
     await run('window.upload()');
     await until('o envio não começou', async () => (await job()).sent > 5e6);
     const before = pid();
-    shell('settings put global always_finish_activities 1');
-    try {
-      shell('input keyevent HOME');
-      await until('o aplicativo não foi encerrado', () => pid() !== before, 20_000);
-    } finally {
-      shell('settings put global always_finish_activities 0');
-    }
+    // O mesmo que tirar o aplicativo da lista de recentes.
+    const task = /MainActivity t(\d+)/.exec(front())?.[1];
+    shell(`am stack remove ${task}`);
+    await until('o aplicativo não foi encerrado', () => pid() !== before, 20_000);
     const kept = left();
     await start();
     if (left()) throw new Error(`reaberto, ficou no aparelho: ${left()}`);
@@ -356,6 +362,9 @@ await prove(out, {
       }, 120_000);
       said.push(`${what}: ${end.error ?? 'enviou como se nada fosse'}`);
     }
+    size = statSync(file).size;
+    adb('push', file, `/data/local/tmp/${NAME}`);
+    shell(`cp /data/local/tmp/${NAME} /sdcard/Download/${NAME}`);
     return said.join('; ');
   },
   'provedor que não tem o arquivo no aparelho': async () => {
@@ -399,7 +408,9 @@ await prove(out, {
       const opened = await openPicker().then(() => 'abre', (error) => error.message);
       await sleep(1_000);
       const died = pid() !== before;
-      said.push(`${accept}: ${died ? 'o aplicativo caiu' : opened}`);
+      let found = '';
+      if (!died) found = await pick(DOWNLOADS, FILE).then(() => chosen(8_000)).then((file) => `, e entrega ${JSON.stringify(file)}`, (error) => `, e não entrega: ${error.message}`);
+      said.push(`${accept}: ${died ? 'o aplicativo caiu' : opened}${found}`);
       note(said.at(-1));
     }
     return said.join('; ');
