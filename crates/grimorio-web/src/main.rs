@@ -11,6 +11,7 @@ use leptos::prelude::*;
 const ADVICE: Advice = Advice {
     update: "Recarregue a página para atualizar.",
     restart: "Se continuar assim, feche as outras abas do Grimório e recarregue esta.",
+    unreached: "Confira a internet e tente de novo.",
 };
 
 fn main() {

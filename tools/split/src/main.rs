@@ -17,6 +17,8 @@ use sha2::{Digest as _, Sha256, Sha384};
 
 /// O que carrega os pedaços. Quem dá o nome é o separador.
 const LOADER: &str = "__wasm_split.js";
+/// Vai no fim dele: baixa um pedaço com prazo e confere a soma.
+const DOWNLOAD: &str = include_str!("download.js");
 
 fn main() -> Result<()> {
     let program = env::args().nth(1).wrap_err("uso: split <programa>")?;
@@ -217,6 +219,14 @@ fn integrity(bytes: &[u8]) -> String {
     format!("sha384-{}", STANDARD.encode(Sha384::digest(bytes)))
 }
 
+/// Como um script cita outro arquivo.
+struct Citation {
+    old: String,
+    new: String,
+    sum: String,
+    size: usize,
+}
+
 /// Os arquivos com o nome de publicação. Eles se citam em círculo e só valem juntos, por
 /// isso levam todos o mesmo resumo, tirado do conjunto.
 fn publish(work: &Path, name: &str) -> Result<Vec<File>> {
@@ -242,7 +252,12 @@ fn publish(work: &Path, name: &str) -> Result<Vec<File>> {
         .collect();
     let citations: Vec<_> = files
         .iter()
-        .map(|file| (file.from.clone(), file.name.clone(), file.integrity()))
+        .map(|file| Citation {
+            old: file.from.clone(),
+            new: file.name.clone(),
+            sum: file.integrity(),
+            size: file.bytes.len(),
+        })
         .collect();
     for file in files.iter_mut().filter(|file| is(&file.from, "js")) {
         let text = String::from_utf8(std::mem::take(&mut file.bytes))?;
@@ -265,10 +280,16 @@ fn published(from: &str, name: &str, sum: &str) -> String {
 
 /// Troca, num script, os endereços dos outros arquivos. O nome do módulo que o
 /// WebAssembly importa é o mesmo texto e não pode mudar: só mudam o `from` e o `new URL`.
-/// O pedaço é baixado com a soma dele.
-fn cite(text: &str, from: &str, files: &[(String, String, String)]) -> Result<String> {
+/// O pedaço é baixado pelo [`DOWNLOAD`], com a soma e o tamanho dele.
+fn cite(text: &str, from: &str, files: &[Citation]) -> Result<String> {
     let mut text = text.to_owned();
-    for (old, new, sum) in files {
+    for Citation {
+        old,
+        new,
+        sum,
+        size,
+    } in files
+    {
         for dot in ["", "./"] {
             for quote in ['"', '\''] {
                 for (before, after) in [("from ", ""), ("new URL(", ", import.meta.url)")] {
@@ -281,17 +302,16 @@ fn cite(text: &str, from: &str, files: &[(String, String, String)]) -> Result<St
         }
         if from == LOADER && is(old, "wasm") {
             let plain = format!("fetch(new URL(\"./{new}\", import.meta.url))");
-            let checked =
-                format!("fetch(new URL(\"./{new}\", import.meta.url), {{ integrity: \"{sum}\" }})");
+            let checked = format!("download(new URL(\"./{new}\", import.meta.url), \"{sum}\", {size})");
             text = text.replace(&plain, &checked);
         }
     }
     if from == LOADER {
-        let loads = text.matches("fetch(").count();
         ensure!(
-            loads > 0 && loads == text.matches("{ integrity: \"").count(),
+            text.contains("download(") && !text.contains("fetch("),
             "um pedaço ficou sem a soma: o separador mudou o carregador"
         );
+        text.push_str(DOWNLOAD);
     }
     Ok(text)
 }
@@ -330,7 +350,7 @@ fn rewrite(html: &str, page: &Page, files: &[File]) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{File, Page, cite, integrity, published, rewrite, setting};
+    use super::{Citation, DOWNLOAD, File, Page, cite, integrity, published, rewrite, setting};
 
     const HTML: &str = r#"<head><script type="module">
 import init from '/grimorio-web-0a.js';
@@ -374,13 +394,18 @@ init({ module_or_path: '/grimorio-web-0b_bg.wasm' });</script>
             ("grimorio-web.js", "grimorio-web-ff.js"),
             ("split_deck.wasm", "grimorio-web-split-deck-ff.wasm"),
         ]
-        .map(|(old, new)| (old.to_owned(), new.to_owned(), sum.clone()));
+        .map(|(old, new)| Citation {
+            old: old.to_owned(),
+            new: new.to_owned(),
+            sum: sum.clone(),
+            size: 6,
+        });
         let loader = "import { initSync } from \"./grimorio-web.js\";\nconst src = fetch(new URL(\"./split_deck.wasm\", import.meta.url));";
         let text = cite(loader, "__wasm_split.js", &files).unwrap();
         assert_eq!(
             text,
             format!(
-                "import {{ initSync }} from \"./grimorio-web-ff.js\";\nconst src = fetch(new URL(\"./grimorio-web-split-deck-ff.wasm\", import.meta.url), {{ integrity: \"{sum}\" }});"
+                "import {{ initSync }} from \"./grimorio-web-ff.js\";\nconst src = download(new URL(\"./grimorio-web-split-deck-ff.wasm\", import.meta.url), \"{sum}\", 6);{DOWNLOAD}"
             )
         );
         // O separador mudou a forma de baixar: a montagem para.

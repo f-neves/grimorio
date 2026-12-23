@@ -13,6 +13,7 @@ leptos.workspace = true
 leptos_router.workspace = true
 serde_json.workspace = true
 wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = ["AbortController", "AbortSignal", "RequestInit"] }
 
 # O teste no Chrome compara as tabelas do crate com as do navegador.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

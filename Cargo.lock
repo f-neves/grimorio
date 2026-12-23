@@ -1495,6 +1495,7 @@ dependencies = [
  "serde_json",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
+ "web-sys",
 ]
 
 [[package]]

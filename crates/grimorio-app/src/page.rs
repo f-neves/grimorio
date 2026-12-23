@@ -27,6 +27,7 @@ fn main() {
         advice: Advice {
             update: "Atualize o aplicativo.",
             restart: "Se continuar assim, feche o aplicativo e abra de novo.",
+            unreached: "Tente de novo. Se continuar assim, feche o aplicativo e abra de novo.",
         },
     };
     mount_to_body(move || view! { <grimorio_ui::App stores=Some(stores)/> });

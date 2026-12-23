@@ -2,7 +2,7 @@
 //! publicação ele é outro arquivo, que o `tools/split` separa do principal e a página
 //! pede logo depois da lista de decks.
 
-use std::{pin::Pin, rc::Rc};
+use std::{pin::Pin, rc::Rc, time::Duration};
 
 use grimorio_core::search::CardSearch;
 #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
@@ -17,6 +17,9 @@ use crate::{deck_screen::deck_view, open_deck::OpenDeck};
 /// Traz a busca de cartas, uma só por página. `None` quando o pedaço não chega: vale
 /// pedir de novo.
 pub type LoadCards = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Rc<dyn CardSearch>>>>>>;
+
+/// Prazo do `index.html`, que é pequeno. O do pedaço está em `tools/split`.
+const PAGE_WAIT: Duration = Duration::from_secs(10);
 
 /// Desenha um deck aberto.
 pub(crate) type DeckView = fn(&OpenDeck, Rc<dyn CardSearch>) -> AnyView;
@@ -82,10 +85,16 @@ impl DeckCode {
         }
         let cards = self.cards.get_value();
         spawn_local(async move {
-            let code = match (view_code().await, cards().await) {
-                (Ok(view), Some(cards)) => Code::Ready(view, cards),
-                _ if is_outdated().await => Code::Missing(CodeError::Outdated),
-                _ => Code::Missing(CodeError::Unreached),
+            // Um depois do outro: a busca que começa e não é usada continuaria baixando o
+            // índice, junto com a da nova tentativa.
+            let code = match view_code().await {
+                Ok(view) => cards().await.map(|cards| Code::Ready(view, cards)),
+                Err(_) => None,
+            };
+            let code = match code {
+                Some(code) => code,
+                None if is_outdated().await => Code::Missing(CodeError::Outdated),
+                None => Code::Missing(CodeError::Unreached),
             };
             self.is_asked.set_value(matches!(code, Code::Ready(..)));
             self.code.set(code);
@@ -104,9 +113,19 @@ async fn is_outdated() -> bool {
 }
 
 async fn current_page() -> Option<String> {
+    let abort = web_sys::AbortController::new().ok()?;
+    let init = web_sys::RequestInit::new();
+    init.set_signal(Some(&abort.signal()));
+    let timer = set_timeout_with_handle(move || abort.abort(), PAGE_WAIT).ok()?;
+    let page = fetch_page(&init).await;
+    timer.clear();
+    page
+}
+
+async fn fetch_page(init: &web_sys::RequestInit) -> Option<String> {
     // O endereço nunca pedido passa por fora do que o navegador guardou.
     let address = format!("/?{}", js_sys::Date::now());
-    let reply = JsFuture::from(window().fetch_with_str(&address)).await;
+    let reply = JsFuture::from(window().fetch_with_str_and_init(&address, init)).await;
     let reply: web_sys::Response = reply.ok()?.dyn_into().ok()?;
     let text = JsFuture::from(reply.text().ok()?).await.ok()?;
     text.as_string().filter(|_| reply.ok())
