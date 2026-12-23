@@ -1,6 +1,6 @@
 # Índice de nomes: monta o arquivo com os dados de hoje do Scryfall, confere e mede.
-# Não publica nada: o resultado fica como artefato da rodada, e quem publica o site leva
-# o da última rodada boa do main.
+# Não publica nada: o resultado fica como artefato da rodada. O job que publicar o site,
+# que ainda não existe, vai levar o da última rodada boa do main.
 #
 # Roda uma vez por semana, porque baixa mais de 200 MB, ou à mão. Sem segredo e sem
 # escrita no repositório.
@@ -10,6 +10,8 @@ on:
   workflow_dispatch:
   schedule:
     # Segunda-feira, 6h17 em Brasília. Fora da hora cheia, quando o GitHub atrasa mais.
+    # Com 60 dias sem atividade no repositório, o GitHub desliga a agenda, e o último
+    # artefato vence 35 dias depois de criado.
     - cron: '17 9 * * 1'
 
 permissions:
