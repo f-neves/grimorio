@@ -29,6 +29,8 @@ function serve() {
   createServer(async (request, response) => {
     const name = request.url.slice(1);
     const { folder, rate, stall, cut, off } = mode;
+    // Cada espera pela rede deixa um ouvinte.
+    response.setMaxListeners(0);
     const say = (what, sent = 0) => parentPort.postMessage({ what, name, sent, at: Date.now() });
     say('pedido');
     response.setHeader('Access-Control-Allow-Origin', '*');
