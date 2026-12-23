@@ -51,11 +51,12 @@ impl Palette {
         palette
     }
 
-    /// O vermelho de perigo para texto, sobre o fundo e sobre a superfície. Se
-    /// nenhuma claridade serve aos dois, vale a superfície, onde ficam as janelas.
+    /// O vermelho de perigo para texto, sobre o fundo, a superfície e a linha marcada.
+    /// Se nenhuma claridade serve a todos, vale a superfície, onde ficam as janelas.
     fn danger_text(&self) -> u32 {
-        let [bg, surface, .., danger, _] = self.0;
-        readable(danger, &[bg, surface])
+        let [bg, surface, marked, .., danger, _] = self.0;
+        readable(danger, &[bg, surface, marked])
+            .or_else(|| readable(danger, &[bg, surface]))
             .or_else(|| readable(danger, &[surface]))
             .unwrap_or(danger)
     }
@@ -337,8 +338,8 @@ mod tests {
     #[test]
     fn danger_can_be_read_in_every_preset() {
         for Preset { id, palette, .. } in PRESETS {
-            let [bg, surface, .., danger, _] = palette.0;
-            for back in [bg, surface] {
+            let [bg, surface, marked, .., danger, _] = palette.0;
+            for back in [bg, surface, marked] {
                 assert!(contrast(palette.danger_text(), back) >= 4.5, "{id}");
             }
             assert!(contrast(palette.danger_fill(), WHITE) >= 4.5, "{id}");

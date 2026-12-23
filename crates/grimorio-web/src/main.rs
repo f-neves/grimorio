@@ -8,7 +8,7 @@ use leptos::prelude::*;
 
 const ADVICE: Advice = Advice {
     update: "Recarregue a página para atualizar.",
-    restart: "Se continuar assim, recarregue a página.",
+    restart: "Se continuar assim, feche as outras abas do Grimório e recarregue esta.",
 };
 
 fn main() {

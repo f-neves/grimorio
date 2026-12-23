@@ -3,7 +3,6 @@
 #![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
 
 use grimorio_core::{
-    card_meta::Color,
     decks::{DeckId, DeckSummary},
     storage::StoreError,
 };
@@ -12,16 +11,16 @@ use leptos_router::NavigateOptions;
 
 use crate::{
     Notices,
-    access::Access,
     deck_list::DeckList,
     dialogs::{Action, ActionMenu, ConfirmDialog, Dialog, Placement, PromptDialog},
     failure::can_retry,
     icons,
+    images::{NORMAL, card_image},
     modal::{Modal, navigate},
-    parts::{Badge, EmptyState, ErrorState, Icon, Loading, OrnamentRule},
+    parts::{Badge, ColorPips, EmptyState, ErrorState, Icon, Loading, OrnamentRule},
     shell::{ScreenHeader, Tabs},
     sortable::{SortableGrid, Sorter},
-    writes::Mark,
+    writes::{Mark, Missing},
 };
 
 /// Os formatos oferecidos. Qualquer outro se escreve em "Outro".
@@ -42,8 +41,7 @@ const FORMATS: [&str; 11] = [
 /// O que a grade mostra.
 #[derive(Clone, PartialEq)]
 enum Shown {
-    Loading,
-    Failed(StoreError),
+    Missing(Missing),
     Empty,
     Decks,
 }
@@ -70,15 +68,11 @@ pub(crate) fn Decks() -> impl IntoView {
 #[component]
 fn DeckGrid(list: DeckList) -> impl IntoView {
     list.load();
-    let state = list.state();
-    let access = expect_context::<Notices>().access;
-    let shown = Memo::new(move |_| match &*state.read() {
-        None => Shown::Loading,
-        // Quando abrir, a lista é lida de novo.
-        Some(Err(_)) if access.is_coming() => Shown::Loading,
-        Some(Err(error)) => Shown::Failed(error.clone()),
-        Some(Ok(decks)) if decks.is_empty() => Shown::Empty,
-        Some(Ok(_)) => Shown::Decks,
+    let decks = list.decks();
+    let shown = Memo::new(move |_| match list.missing() {
+        Some(missing) => Shown::Missing(missing),
+        None if decks.read().iter().flatten().next().is_none() => Shown::Empty,
+        None => Shown::Decks,
     });
 
     let menu = DeckMenu::new();
@@ -100,21 +94,21 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
         }
     });
     let keys = Memo::new(move |_| {
-        let decks = state.read();
-        let decks = decks.iter().flatten().flatten();
+        let decks = decks.read();
+        let decks = decks.iter().flatten();
         decks.map(|deck| deck.id.0.clone()).collect::<Vec<_>>()
     });
     Effect::new(move || sorter.follow(&keys.read()));
 
     let grid = move || match shown.get() {
-        Shown::Loading => view! { <Loading/> }.into_any(),
-        Shown::Failed(error) => view! { <ReadError list access error/> }.into_any(),
+        Shown::Missing(Missing::Loading) => view! { <Loading/> }.into_any(),
+        Shown::Missing(Missing::Failed(error)) => view! { <ReadError list error/> }.into_any(),
         Shown::Empty => view! {
             <EmptyState title="Nenhum deck" text="Toque no + para criar o primeiro."/>
         }
         .into_any(),
         Shown::Decks => {
-            let each = move || state.get().and_then(Result::ok).unwrap_or_default();
+            let each = move || decks.get().unwrap_or_default();
             view! {
                 <SortableGrid sorter class="deck-grid">
                     <ForEnumerate
@@ -130,8 +124,8 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
     let can_create = move || matches!(shown.get(), Shown::Empty | Shown::Decks);
     // Para as provas do CI (CONTRACTS.md).
     let state_name = move || match shown.get() {
-        Shown::Loading => "loading",
-        Shown::Failed(_) => "failed",
+        Shown::Missing(Missing::Loading) => "loading",
+        Shown::Missing(Missing::Failed(_)) => "failed",
         Shown::Empty => "empty",
         Shown::Decks => "ready",
     };
@@ -171,7 +165,8 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
 
 /// A leitura falhou.
 #[component]
-fn ReadError(list: DeckList, access: Access, error: StoreError) -> impl IntoView {
+fn ReadError(list: DeckList, error: StoreError) -> impl IntoView {
+    let access = expect_context::<Notices>().access;
     let title = "Não consegui ler os decks";
     let text = access.explain(&error);
     if can_retry(&error) {
@@ -201,32 +196,14 @@ fn move_deck(list: DeckList, said: RwSignal<String>, id: &DeckId, to: usize) {
     }
     list.move_to(id, to);
     let count = list
-        .state()
-        .with_untracked(|decks| decks.iter().flatten().flatten().count());
+        .decks()
+        .with_untracked(|decks| decks.iter().flatten().count());
     let name = untrack(|| list.find(id)).map_or_default(|deck| deck.name);
     said.set(format!("{name}: posição {} de {count}", to + 1));
 }
 
 fn deck_href(id: &DeckId) -> String {
     format!("/deck/{}", id.0)
-}
-
-/// O endereço da imagem de uma impressão, no Scryfall.
-fn card_image(printing: &str) -> Option<String> {
-    let (first, second) = (printing.get(0..1)?, printing.get(1..2)?);
-    Some(format!(
-        "https://cards.scryfall.io/normal/front/{first}/{second}/{printing}.jpg"
-    ))
-}
-
-fn color_name(color: Color) -> &'static str {
-    match color {
-        Color::White => "branco",
-        Color::Blue => "azul",
-        Color::Black => "preto",
-        Color::Red => "vermelho",
-        Color::Green => "verde",
-    }
 }
 
 #[component]
@@ -274,7 +251,7 @@ fn DeckTile(
     let image = Memo::new(move |_| {
         let deck = deck.read();
         let printing = deck.cover.as_deref().or(deck.commander.as_deref());
-        printing.and_then(card_image)
+        printing.and_then(|printing| card_image(printing, NORMAL, false))
     });
     let cover = move || match image
         .get()
@@ -299,10 +276,6 @@ fn DeckTile(
     };
     let info = move || {
         let deck = deck.get();
-        let names: Vec<_> = deck.colors.iter().copied().map(color_name).collect();
-        let pips = deck.colors.iter().map(|color| {
-            view! { <span class=format!("pip {}", color.letter().to_ascii_lowercase())></span> }
-        });
         let cards = if deck.card_count == 1 {
             "carta"
         } else {
@@ -312,14 +285,7 @@ fn DeckTile(
             <span class="deck-name" data-deck-name="">{deck.name}</span>
             {deck.format.map(|label| view! { <Badge label/> })}
             <span class="deck-numbers">
-                {(!names.is_empty())
-                    .then(|| {
-                        view! {
-                            <span class="pips" role="img" aria-label=names.join(", ")>
-                                {pips.collect_view()}
-                            </span>
-                        }
-                    })}
+                <ColorPips colors=deck.colors/>
                 {deck
                     .is_virtual
                     .then(|| {
@@ -476,8 +442,8 @@ fn deck_actions(list: DeckList, menu: DeckMenu) -> Vec<Action> {
     let Some(id) = menu.deck.get() else {
         return Vec::new();
     };
-    let (index, count) = list.state().with(|decks| {
-        let decks = decks.iter().flatten().flatten();
+    let (index, count) = list.decks().with(|decks| {
+        let decks = decks.iter().flatten();
         let index = decks.clone().position(|deck| deck.id == id);
         (index.unwrap_or_default(), decks.count())
     });
@@ -553,31 +519,5 @@ fn FormatList(
                 Callback::new(move |()| menu.other_format.open()),
             )}
         </div>
-    }
-}
-
-/// A tela de um deck, que ainda não foi feita.
-#[component]
-pub(crate) fn DeckScreen() -> impl IntoView {
-    view! {
-        <ScreenHeader title="Deck" parent="/"/>
-        <div class="content">
-            <EmptyState title="Em construção" text="As cartas do deck ainda não têm tela."/>
-        </div>
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::card_image;
-
-    #[test]
-    fn image_address() {
-        let address = card_image("824b2d73-2151-4e5e-9f05-8f63e2bdcaa9");
-        let expected =
-            "https://cards.scryfall.io/normal/front/8/2/824b2d73-2151-4e5e-9f05-8f63e2bdcaa9.jpg";
-        assert_eq!(address.as_deref(), Some(expected));
-        assert_eq!(card_image("8"), None);
-        assert_eq!(card_image("çç"), None);
     }
 }
