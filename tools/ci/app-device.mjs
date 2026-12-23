@@ -52,6 +52,8 @@ export const requests = [];
 /** Os cabeçalhos com que cada pedido saiu de fato, com os que o WebView acrescenta. */
 export const sentHeaders = new Map();
 const urls = new Map();
+/** Quem ouve os eventos da depuração do WebView. */
+export const listeners = new Set();
 const pids = new Set();
 let page = null;
 
@@ -84,6 +86,7 @@ async function connect() {
       urls.set(message.params.requestId, message.params.request.url);
     }
     if (message.method === 'Network.requestWillBeSentExtraInfo') sentHeaders.set(message.params.requestId, message.params.headers);
+    for (const listener of listeners) listener(message);
     pending.get(message.id)?.(message);
     pending.delete(message.id);
   };
