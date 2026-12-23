@@ -1,0 +1,1 @@
+{"request":{"url":"https://api.scryfall.com/cards/search?q=game%3Apaper%20lang%3Apt%20%28%21%22Goblin%22%20or%20%21%22Soldier%22%29&include_multilingual=true&unique=cards","body":null},"status":404,"body":{}}

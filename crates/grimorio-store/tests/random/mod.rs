@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
-    CardsWritten, DeckCard, DeckCardId, DeckId, NewDeckCard, Printing, PrintingChange,
+    CardsWritten, DeckCard, DeckCardId, DeckId, NewDeckCard, NewPrinting, Printing, PrintingChange,
 };
 use grimorio_core::text::normalize_name;
 use grimorio_store::Store;
@@ -100,7 +100,7 @@ impl Dice {
             "es" => others[1],
             _ => self.pick(&others),
         };
-        let oracle = new.printing.as_ref().unwrap().oracle_id.clone();
+        let oracle = new.printing.as_ref().unwrap().printing().oracle_id.clone();
         self.1.insert((oracle, name.to_owned()));
         let is_printed = edition == "pt" || edition == "es";
         if is_printed {
@@ -122,7 +122,12 @@ impl Dice {
         let mut new = if loose && self.one_in(3) {
             pending(self.pick(&LOOSE))
         } else {
-            self.identified()
+            let mut new = self.identified();
+            if loose && self.one_in(2) {
+                let printing = new.printing.map(NewPrinting::into_printing);
+                new.printing = printing.map(NewPrinting::Suggested);
+            }
+            new
         };
         new.zone = self.pick(&ZONES);
         new.finish = self.finish();
@@ -137,7 +142,10 @@ impl Dice {
 struct Row {
     key: Key,
     quantity: u64,
+    /// Vazia também na que só é sugerida.
     printing: Option<String>,
+    /// A edição sugerida.
+    suggested: Option<String>,
     oracle: Option<String>,
     names: Vec<String>,
     faces: Vec<String>,
@@ -162,6 +170,7 @@ impl Row {
             key: (zone.code(), line, finish.code(), proxy),
             quantity: quantity.into(),
             printing: printing.map(|p| p.id.clone()),
+            suggested: None,
             oracle: printing.map(|p| p.oracle_id.clone()),
             names: whole().map(normalize_name).collect(),
             faces: faces.map(normalize_name).collect(),
@@ -178,7 +187,17 @@ impl Row {
 
     fn asked(card: &NewDeckCard) -> Self {
         let line = (card.zone, card.finish, card.proxy, card.quantity);
-        Self::new(line, &card.name, card.printing.as_ref())
+        let printing = card.printing.as_ref();
+        let row = Self::new(line, &card.name, printing.map(NewPrinting::printing));
+        match printing.and_then(NewPrinting::suggestion) {
+            // A chave continua a da impressão: diz de que carta ela é.
+            Some(suggested) => Self {
+                printing: None,
+                suggested: Some(suggested.id.clone()),
+                ..row
+            },
+            None => row,
+        }
     }
 }
 
@@ -355,6 +374,23 @@ fn check_import(
             if missing > 0 {
                 return Err("a lista sem edição trocou uma linha");
             }
+            // Com sugestão em todas, a cópia que falta não vai para outra edição.
+            let suggested: Option<BTreeSet<_>> =
+                asked.iter().map(|row| row.suggested.as_ref()).collect();
+            let grew = |(key, quantity): (&Key, &u64)| {
+                !key.3 && *quantity > owned.get(key).copied().unwrap_or(0)
+            };
+            // A que só tinha nome também pode ir para a edição de outra linha do deck.
+            let named = old.iter().any(|row| row.printing.is_none());
+            let had =
+                |id: &String| named && old.iter().any(|row| row.printing.as_ref() == Some(id));
+            let is_out = |all: BTreeSet<&String>| {
+                let mut grown = now.iter().filter(|line| grew(*line));
+                grown.any(|(key, _)| !all.contains(&key.1) && !had(&key.1))
+            };
+            if suggested.is_some_and(is_out) {
+                return Err("cópia nova fora da edição sugerida");
+            }
         }
     }
     Ok(())
@@ -437,6 +473,7 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
                     dice.2.retain(|(_, _, of)| of != old);
                 }
                 let printing = dice.edition(name, others).printing.unwrap();
+                let printing = printing.into_printing();
                 let finish = dice.one_in(2).then(|| dice.finish());
                 let code = finish.unwrap_or(card.finish).code();
                 let key = (card.zone.code(), printing.id.clone(), code, card.proxy);

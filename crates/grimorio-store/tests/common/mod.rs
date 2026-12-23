@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
-use grimorio_core::decks::{NewDeckCard, Printing};
+use grimorio_core::decks::{NewDeckCard, NewPrinting, Printing};
 use grimorio_store::Store;
 use rusqlite::Connection;
 
@@ -135,7 +135,7 @@ pub(crate) fn printing(name: &str, edition: &str) -> Printing {
 pub(crate) fn card(printing: Printing) -> NewDeckCard {
     NewDeckCard {
         name: printing.name.clone(),
-        printing: Some(printing),
+        printing: Some(NewPrinting::Asked(printing)),
         ..pending("")
     }
 }
