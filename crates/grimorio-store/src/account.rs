@@ -8,7 +8,7 @@ use grimorio_core::account::{
 use grimorio_core::decks::DeckId;
 use grimorio_core::import::{
     Import, ImportChoice, ImportConfirmation, ImportDone, ImportTable, MOST_NAMED, MOST_ROWS,
-    RawCard, RawDeck, RawImport, RawRow, Sample, settle,
+    RawCard, RawDeck, RawImport, RawRow, Sample, uuid,
 };
 use grimorio_core::storage::StoreError;
 use rusqlite::{Connection, Row, params};
@@ -533,6 +533,28 @@ fn last(conn: &Connection, account: &str) -> Outcome<Option<i64>> {
 /// Onde a linha está em [`Stored`].
 fn place<T: RawRow>(row: &T) -> (String, String) {
     (T::TABLE.code().to_owned(), row.key().unwrap_or_default())
+}
+
+/// Tira de uma linha da conta, com as colunas dela, o que muda lá sem o usuário mudar nada: o
+/// que o aplicativo antigo completa sozinho ao abrir um deck ou um local, e a ordem da tela,
+/// que muda em todas as linhas quando se arrasta uma.
+fn settle(table: ImportTable, row: &mut Columns) {
+    fn text<'a>(row: &'a Columns, column: &str) -> Option<&'a str> {
+        row.get(column).and_then(Value::as_str)
+    }
+    let mut extra = vec!["sort_order", "english_name"];
+    if text(row, "scryfall_id").and_then(uuid).is_some() {
+        extra.extend(["set_code", "collector_number"]);
+    }
+    if text(row, "tags").is_none() || text(row, "tags_src") != Some("manual") {
+        extra.extend(["tags", "tags_src"]);
+    }
+    if table == ImportTable::Collection && text(row, "edition_status") != Some("defined") {
+        extra.push("scryfall_id");
+    }
+    for column in extra {
+        row.remove(column);
+    }
 }
 
 /// O que houve na conta com uma linha.

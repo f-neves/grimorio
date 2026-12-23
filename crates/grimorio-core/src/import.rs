@@ -13,7 +13,6 @@ use std::fmt;
 use std::mem::take;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
 use crate::csv::{CardCondition, CardFinish};
 use crate::deck_import::CardZone;
@@ -498,28 +497,6 @@ impl RawLine {
     pub fn hand_tags(&self) -> Option<&String> {
         let is_manual = self.tags_from.as_deref() == Some("manual");
         self.tags.as_ref().filter(|_| is_manual)
-    }
-}
-
-/// Tira de uma linha da conta, com as colunas dela, o que muda lá sem o usuário mudar nada: o
-/// que o aplicativo antigo completa sozinho ao abrir um deck ou um local, e a ordem da tela,
-/// que muda em todas as linhas quando se arrasta uma.
-pub fn settle(table: ImportTable, row: &mut Map<String, Value>) {
-    fn text<'a>(row: &'a Map<String, Value>, column: &str) -> Option<&'a str> {
-        row.get(column).and_then(Value::as_str)
-    }
-    let mut extra = vec!["sort_order", "english_name"];
-    if text(row, "scryfall_id").and_then(uuid).is_some() {
-        extra.extend(["set_code", "collector_number"]);
-    }
-    if text(row, "tags").is_none() || text(row, "tags_src") != Some("manual") {
-        extra.extend(["tags", "tags_src"]);
-    }
-    if table == ImportTable::Collection && text(row, "edition_status") != Some("defined") {
-        extra.push("scryfall_id");
-    }
-    for column in extra {
-        row.remove(column);
     }
 }
 
@@ -1030,7 +1007,8 @@ fn date(ms: Option<i64>) -> Option<i64> {
     ms.filter(|ms| *ms > 0)
 }
 
-fn uuid(text: &str) -> Option<String> {
+/// O id de uma impressão, em minúsculas, se o texto tem a forma de um.
+pub fn uuid(text: &str) -> Option<String> {
     let is_dash = |at: usize| matches!(at, 8 | 13 | 18 | 23);
     let mut letters = text.bytes().enumerate();
     let is_uuid = text.len() == 36
