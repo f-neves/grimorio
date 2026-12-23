@@ -3,6 +3,7 @@
 //
 //   node tools/ci/app-deck.mjs <novo.apk> <pasta de saída>
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
@@ -51,8 +52,8 @@ async function leftSelection(deck) {
 const quantities = () => run(`[...document.querySelectorAll('.card-row')].map((r) => r.querySelector('.card-quantity')?.textContent.trim() ?? '1').join()`);
 const isWritten = () => until('a gravação não terminou', async () => !(await run(`!!document.querySelector('.card-row[aria-busy=true], dialog[open]')`)));
 
-/** Encerra o aplicativo assim que o diário do banco passa a valer: no meio da gravação. */
-const CUTTER = `n=0; while [ $n -lt 3000000 ]; do n=$((n+1)); if [ -s ${DATABASE}-journal ]; then b=x; read -r -N 1 b < ${DATABASE}-journal 2>/dev/null; [ -n "$b" ] && [ "$b" != x ] && { kill -9 $1; exit; }; fi; done`;
+/** Encerra o aplicativo um instante depois de o diário do banco passar a valer: `$1` é o processo, `$2` a espera. */
+const CUTTER = `n=0; while [ $n -lt 3000000 ]; do n=$((n+1)); if [ -s ${DATABASE}-journal ]; then b=x; read -r -N 1 b < ${DATABASE}-journal 2>/dev/null; if [ -n "$b" ] && [ "$b" != x ]; then i=0; while [ $i -lt $2 ]; do i=$((i+1)); done; kill -9 $1; exit; fi; fi; done`;
 const ADB = join(process.env.ANDROID_HOME, 'platform-tools/adb');
 
 await prove(out, {
@@ -199,36 +200,42 @@ await prove(out, {
     const saved = (await ask({ read: { deck: decks.twins } })).cards.map(({ name, zone, quantity }) => `${quantity} ${name} em ${zone}`).join();
     if (saved !== '3 Relâmpago em Main') throw new Error(`o banco tem ${saved}`);
   },
-  'morto no meio de uma gravação, abre com as 40 cartas e o banco inteiro': async () => {
+  'morto no meio de uma gravação, abre com o que valia antes dela': async () => {
+    // O SQLite muda este contador na primeira página ao gravar, e a volta atrás o devolve.
+    const counter = (bytes) => bytes.readUInt32BE(24);
     const seen = [];
-    for (let lap = 1; lap <= 12 && seen.length < 3; lap += 1) {
+    let deaths = 0;
+    for (let lap = 1; lap <= 40 && seen.length < 3; lap += 1) {
       await enter(decks.write);
       const before = pid();
       const [{ id }] = (await ask({ read: { deck: decks.write } })).cards;
-      const cutter = spawn(ADB, ['shell', `su 0 sh -s ${before}`], { stdio: ['pipe', 'ignore', 'ignore'] });
+      const cutter = spawn(ADB, ['shell', `su 0 sh -s ${before} ${(lap * 7919) % 20_000}`], { stdio: ['pipe', 'ignore', 'ignore'] });
       cutter.stdin.end(CUTTER);
       await sleep(500);
       // Sessenta quantidades seguidas, sem esperar a resposta: a morte cai numa delas.
-      const base = lap * 100;
-      const known = (await ask({ read: { deck: decks.write } })).cards.find((found) => found.id === id).quantity;
+      const base = (lap % 9) * 100 + 100;
       await run(`(() => { for (let quantity = ${base}; quantity < ${base + 60}; quantity += 1) __TAURI_INTERNALS__.invoke('store_call', { call: JSON.stringify({ Decks: { set_quantity: { card: ${JSON.stringify(id)}, quantity } } }) }); })()`).catch(() => {});
       const died = await until('ninguém morreu', () => pid() !== before, 20_000).catch(() => false);
       cutter.kill();
       if (!died) continue;
       await stop();
-      const first = root(`head -c 1 ${DATABASE}-journal 2>/dev/null | od -An -tx1`).trim();
-      const inside = first !== '' && first !== '00';
+      deaths += 1;
+      const torn = counter(device.adb('exec-out', `su 0 head -c 28 ${DATABASE}`));
+      // A cópia, aberta aqui com o diário, diz como o banco tem de ficar.
       const db = device.copyDatabase(`morte-${lap}`);
       device.isWhole(db);
+      const { quantity: right } = db.prepare('SELECT quantity FROM deck_cards WHERE id = ?').get(id);
       db.close();
+      const isTorn = counter(readFileSync(device.at(`morte-${lap}.db`))) !== torn;
       await start();
-      const cards = (await ask({ read: { deck: decks.write } })).cards;
+      const { cards } = await ask({ read: { deck: decks.write } });
       const kept = cards.find((found) => found.id === id)?.quantity;
+      if (kept !== right) throw new Error(`volta ${lap}: a quantidade devia ser ${right}, e o aplicativo abriu com ${kept}`);
       if (cards.length !== 40 || cards.some((found) => found.id !== id && found.quantity !== 1)) throw new Error(`volta ${lap}: as outras cartas mudaram, são ${cards.length}`);
-      if (kept !== known && !(kept >= base && kept < base + 60)) throw new Error(`volta ${lap}: a quantidade era ${known} e ficou ${kept}`);
-      if (inside) seen.push(kept);
+      // Só conta a morte que deixou o arquivo escrito em parte.
+      if (isTorn) seen.push(`volta ${lap}, ${kept}`);
     }
-    if (seen.length < 3) throw new Error(`só ${seen.length} de 3 mortes caíram no meio da gravação (não é defeito do aplicativo)`);
-    return `quantidade depois de cada morte: ${seen.join(', ')}`;
+    if (seen.length < 3) throw new Error(`em ${deaths} mortes, só ${seen.length} de 3 deixaram o banco escrito em parte (não é defeito do aplicativo)`);
+    return `${deaths} mortes; com o banco escrito em parte: ${seen.join('; ')}`;
   },
 });

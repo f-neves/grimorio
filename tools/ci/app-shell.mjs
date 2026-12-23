@@ -15,14 +15,17 @@ if (!out || ![undefined, 'abertura', 'rede'].includes(part)) {
   process.exit(2);
 }
 
-// Entra antes de a página pedir a abertura.
+// O WebView põe o `ipc` na página ao criar o documento, talvez depois deste script. Troca-se
+// quando o documento acaba de ser lido, antes de o módulo da página rodar.
 const HOLD = `(() => {
-  const real = window.ipc;
   window.opens = 0;
-  Object.defineProperty(window, 'ipc', { configurable: true, value: { postMessage(data) {
-    if (JSON.parse(data).cmd === 'store_open' && ++window.opens === 1) window.release = () => real.postMessage(data);
-    else real.postMessage(data);
-  } } });
+  document.addEventListener('readystatechange', () => {
+    const real = window.ipc;
+    Object.defineProperty(window, 'ipc', { configurable: true, value: { postMessage(data) {
+      if (JSON.parse(data).cmd === 'store_open' && ++window.opens === 1) window.release = () => real.postMessage(data);
+      else real.postMessage(data);
+    } } });
+  }, { once: true });
 })()`;
 const text = () => run(`document.body.innerText.replace(/\\s+/g, ' ')`);
 const offers = () => run(`!!button('Tentar de novo')`);
