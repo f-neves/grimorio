@@ -10,10 +10,10 @@ on:
   workflow_dispatch:
     inputs:
       script:
-        description: Roteiro. Os do meio vêm um depois do outro em "tudo"
+        description: Roteiro. "Tudo" são os quatro primeiros, um depois do outro
         type: choice
         default: fumaça
-        options: [fumaça, troca de versão, tela do deck, casca, tudo, WebView antigo]
+        options: [fumaça, troca de versão, tela do deck, abertura presa, tudo, rede, saida, cabecalhos, WebView antigo]
       apk:
         description: Montagem do Aplicativo (número), commit ou ramo
         default: main
@@ -86,10 +86,12 @@ jobs:
           "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
           node tools/ci/app-deck.mjs novo.apk saida/deck
       - name: Casca
-        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["casca", "tudo"]'), inputs.script) }}
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["abertura presa", "tudo", "rede", "saida", "cabecalhos"]'), inputs.script) }}
         run: |
           "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
-          node tools/ci/app-shell.mjs novo.apk saida/casca
+          node tools/ci/app-shell.mjs novo.apk saida/casca "$PART"
+        env:
+          PART: ${{ contains(fromJSON('["rede", "saida", "cabecalhos"]'), inputs.script) && inputs.script || 'abertura' }}
       - name: Aviso de WebView antigo
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && inputs.script == 'WebView antigo' }}
         run: node tools/ci/app-webview.mjs novo.apk saida/webview
