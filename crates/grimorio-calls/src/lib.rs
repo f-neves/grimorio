@@ -4,7 +4,7 @@
 use std::fmt::Display;
 use std::pin::Pin;
 
-use grimorio_core::backup::{BackupAnswer, BackupChoice, BackupConfirmation, BackupStore};
+use grimorio_core::backup::{BackupAnswer, BackupStore};
 use grimorio_core::collection::{
     CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit, CollectionStore,
     CollectionWritten, DeckCardCopies, ImportId, Imported, Location, LocationId, NewCollectionCard,
@@ -15,6 +15,7 @@ use grimorio_core::decks::{
     CardsWritten, Deck, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary, DeckWritten,
     NewDeckCard, Printing, PrintingChange,
 };
+use grimorio_core::import::{ImportChoice, ImportConfirmation};
 use grimorio_core::search::{CardIndex, IndexFile, IndexState, KnownCards, Listed};
 use grimorio_core::storage::{Reply, StoreError};
 #[cfg(feature = "store")]
@@ -222,7 +223,7 @@ calls! {
         fn begin(bytes: u32) -> () = |s| s.begin_backup(bytes);
         fn append(at: u32, part: String) -> () = |s| s.append_backup(at, &part);
         fn finish(
-            choice: BackupChoice, confirmation: Option<BackupConfirmation>
+            choice: ImportChoice, confirmation: Option<ImportConfirmation>
         ) -> BackupAnswer = |s| s.finish_backup(choice, confirmation.as_ref());
         fn cancel() -> () = |s| { s.cancel_backup(); Ok(()) };
         fn last() -> Option<i64> = |s| s.last_backup();
