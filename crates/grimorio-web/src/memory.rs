@@ -13,9 +13,11 @@
 //!   Lido ao abrir a página, a cada `retry` e a cada evento `banco` da janela;
 //! - `banco-outra`: com `solta`, a outra aba entrega o banco quando se pede;
 //! - `banco-cartas`: quantas linhas tem o primeiro deck;
+//! - `busca-*`: o que simular na busca de cartas, em `memory/search.rs`;
 //! - `banco-gemeas`: o primeiro deck tem 2 Shock no principal, 2 no side e 2 proxies no side.
 
 mod cards;
+mod search;
 
 use std::{
     cell::{Cell, RefCell},
@@ -31,7 +33,7 @@ use grimorio_core::{
     deck_import::CardZone,
     decks::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-        DeckWritten, NewDeckCard, Printing, PrintingChange, over_limit,
+        DeckWritten, NewDeckCard, NewPrinting, Printing, PrintingChange, over_limit, put_line,
     },
     storage::{Reply, StoreAccess, StoreError, StoreStatus, TakeOver},
 };
@@ -217,6 +219,7 @@ pub(crate) fn stores(advice: Advice) -> Stores {
     });
     Stores {
         decks,
+        cards: Rc::new(search::MemorySearch::new(access.clone())),
         access: Rc::new(Access(access)),
         advice,
     }
@@ -593,8 +596,37 @@ impl DeckStore for MemoryStore {
         })
     }
 
-    fn add_card(&self, _: DeckId, _: NewDeckCard) -> Reply<CardsWritten> {
-        self.missing("add_card")
+    fn add_card(&self, deck: DeckId, new: NewDeckCard) -> Reply<CardsWritten> {
+        let number = self.created.get();
+        self.created.set(number + 1);
+        self.reply("add_card", move |decks| {
+            let Deck { summary, cards } = find(decks, &deck)?;
+            let printing = new.printing.map(NewPrinting::into_printing);
+            let card = DeckCard {
+                id: DeckCardId(format!("posta-{number}")),
+                deck_id: deck,
+                zone: new.zone,
+                name: new.name,
+                quantity: new.quantity,
+                finish: new.finish,
+                proxy: new.proxy,
+                oracle_id: printing.as_ref().map(|printing| printing.oracle_id.clone()),
+                printing_id: printing.as_ref().map(|printing| printing.id.clone()),
+                printing,
+                added_at: 100 + i64::try_from(number).unwrap_or_default(),
+            };
+            let at = put_line(cards, card);
+            let changed = cards[at].clone();
+            summary.card_count = count(cards);
+            Ok(CardsWritten {
+                over_limit: over_limit(summary.format.as_deref(), cards, |card| {
+                    card.id == changed.id
+                }),
+                changed: vec![changed],
+                decks: vec![summary.clone()],
+                ..CardsWritten::default()
+            })
+        })
     }
 
     fn set_quantity(&self, card: DeckCardId, quantity: u32) -> Reply<CardsWritten> {

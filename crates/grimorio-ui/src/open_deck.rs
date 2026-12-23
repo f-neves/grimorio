@@ -6,7 +6,7 @@ use grimorio_core::{
     deck_import::CardZone,
     decks::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-        DeckWritten, edit_lines,
+        DeckWritten, NewDeckCard, NewPrinting, edit_lines, put_line,
     },
     storage::Reply,
 };
@@ -81,6 +81,9 @@ impl OpenDecks {
     }
 }
 
+/// Começo do id da carta que ainda não existe no banco.
+const NEW: &str = "nova-";
+
 #[derive(Clone, Copy)]
 pub(crate) struct OpenDeck {
     id: StoredValue<DeckId>,
@@ -88,6 +91,8 @@ pub(crate) struct OpenDeck {
     writes: Writes<Deck>,
     list: DeckList,
     over_limit: OverLimitNotice,
+    /// Quantas cartas já se pediu para pôr.
+    added: StoredValue<u32>,
 }
 
 impl OpenDeck {
@@ -100,6 +105,7 @@ impl OpenDeck {
             writes: Writes::new(read, &shared.notices),
             list: shared.list,
             over_limit: shared.notices.over_limit,
+            added: StoredValue::new(0),
         }
     }
 
@@ -166,6 +172,55 @@ impl OpenDeck {
     /// Lê o deck de novo.
     pub(crate) fn load(self) {
         self.writes.load();
+    }
+
+    /// A carta está na tela, mas o banco ainda não respondeu com o id dela?
+    pub(crate) fn is_new(card: &DeckCardId) -> bool {
+        card.0.starts_with(NEW)
+    }
+
+    /// Põe uma carta. Devolve com quantas fica a linha que a recebe.
+    pub(crate) fn add_card(self, card: NewDeckCard) -> u32 {
+        self.added.update_value(|added| *added += 1);
+        let printing = card.printing.as_ref().map(NewPrinting::printing);
+        let shown = DeckCard {
+            id: DeckCardId(format!("{NEW}{}", self.added.get_value())),
+            deck_id: self.id.get_value(),
+            zone: card.zone,
+            name: card.name.clone(),
+            quantity: card.quantity,
+            finish: card.finish,
+            proxy: card.proxy,
+            oracle_id: printing.map(|printing| printing.oracle_id.clone()),
+            printing_id: printing.map(|printing| printing.id.clone()),
+            printing: printing.cloned(),
+            // A mais nova de todas, até o banco dizer a hora.
+            added_at: i64::MAX,
+        };
+        let mut cards = self
+            .known()
+            .with_untracked(|deck| deck.as_ref().map_or_default(|deck| deck.cards.clone()));
+        let at = put_line(&mut cards, shown.clone());
+        let (target, total) = (cards[at].id.0.clone(), cards[at].quantity);
+        let id = self.id.get_value();
+        let wanted = shown.clone();
+        self.writes.push(Write {
+            title: "Não consegui adicionar a carta",
+            name: format!("{} · {}", card.name, self.name()),
+            targets: one(&target),
+            mark: Mark::Saving,
+            landed: Arc::new(move |before: &Deck, now: &Deck| has_landed(before, now, &wanted)),
+            needs_answer: false,
+            preview: Arc::new(move |deck| {
+                put_line(&mut deck.cards, shown.clone());
+            }),
+            send: Arc::new(move |_| {
+                let call = |store: &Rc<dyn DeckStore>| store.add_card(id.clone(), card.clone());
+                let reply = self.store.with_value(call);
+                Box::pin(async move { reply.await.map(|written| self.settle(written, true)) })
+            }),
+        });
+        total
     }
 
     /// Zero tira a carta do deck.
@@ -357,5 +412,75 @@ impl OpenDeck {
                 }
             }),
         }
+    }
+}
+
+/// A linha da carta já tem as cópias que se pediu para somar?
+fn has_landed(before: &Deck, now: &Deck, card: &DeckCard) -> bool {
+    let copies = |deck: &Deck| {
+        let mut cards = deck.cards.clone();
+        let line = DeckCard {
+            quantity: 0,
+            ..card.clone()
+        };
+        let at = put_line(&mut cards, line);
+        cards[at].quantity
+    };
+    copies(now) >= copies(before).saturating_add(card.quantity)
+}
+
+#[cfg(test)]
+mod tests {
+    use grimorio_core::{
+        csv::CardFinish,
+        deck_import::CardZone,
+        decks::{Deck, DeckCard, DeckCardId, DeckId, DeckSummary},
+    };
+
+    use super::has_landed;
+
+    fn card(quantity: u32, zone: CardZone) -> DeckCard {
+        DeckCard {
+            id: DeckCardId(format!("{quantity}-{zone:?}")),
+            deck_id: DeckId("deck".to_owned()),
+            zone,
+            name: "Shock".to_owned(),
+            quantity,
+            finish: CardFinish::Nonfoil,
+            proxy: false,
+            oracle_id: None,
+            printing_id: Some("shock".to_owned()),
+            printing: None,
+            added_at: 0,
+        }
+    }
+
+    fn deck(cards: Vec<DeckCard>) -> Deck {
+        Deck {
+            summary: DeckSummary {
+                id: DeckId("deck".to_owned()),
+                name: String::new(),
+                format: None,
+                is_virtual: false,
+                cover: None,
+                commander: None,
+                card_count: 0,
+                colors: Vec::new(),
+            },
+            cards,
+        }
+    }
+
+    #[test]
+    fn an_added_card_is_told_from_the_copies_that_were_there() {
+        let new = card(2, CardZone::Main);
+        let had = |quantity| deck(vec![card(quantity, CardZone::Main)]);
+        assert!(has_landed(&deck(Vec::new()), &had(2), &new));
+        assert!(has_landed(&had(1), &had(3), &new));
+        assert!(!has_landed(&had(1), &had(1), &new));
+        assert!(!has_landed(&had(2), &had(2), &new));
+        assert!(!has_landed(&deck(Vec::new()), &deck(Vec::new()), &new));
+        let elsewhere = deck(vec![card(2, CardZone::Side)]);
+        assert!(!has_landed(&deck(Vec::new()), &elsewhere, &new));
     }
 }

@@ -148,6 +148,19 @@ pub fn edit_lines(cards: &mut Vec<DeckCard>, ids: &[DeckCardId], change: impl Fn
     cards.retain(|card| card.quantity > 0);
 }
 
+/// Põe a carta como o banco a põe: soma na linha igual, se houver, ou entra no fim.
+/// Devolve o lugar da linha que ficou com ela.
+pub fn put_line(cards: &mut Vec<DeckCard>, card: DeckCard) -> usize {
+    let key = line_key(&card);
+    let same = cards.iter().position(|other| line_key(other) == key);
+    if let Some(at) = same {
+        cards[at].quantity = cards[at].quantity.saturating_add(card.quantity);
+        return at;
+    }
+    cards.push(card);
+    cards.len() - 1
+}
+
 /// O que diz se duas linhas são a mesma carta, em qualquer impressão. Quem
 /// compara é [`group_cards`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -510,7 +523,7 @@ pub fn over_limit(
 
 #[cfg(test)]
 mod tests {
-    use super::{CardKey, DeckCard, DeckCardId, DeckId, edit_lines, group_cards};
+    use super::{CardKey, DeckCard, DeckCardId, DeckId, edit_lines, group_cards, put_line};
     use crate::{csv::CardFinish, deck_import::CardZone};
 
     /// Id, zona, impressão (vazia na pendente), nome, cópias e proxy.
@@ -543,6 +556,35 @@ mod tests {
 
     fn ids<const N: usize>(ids: [&str; N]) -> [DeckCardId; N] {
         ids.map(|id| DeckCardId(id.to_owned()))
+    }
+
+    #[test]
+    fn a_new_card_joins_only_the_same_line() {
+        use CardZone::{Main, Side};
+        let mut cards = vec![
+            line("a", Main, "opt", "Opt", 2, false),
+            line("b", Main, "", "Fogo", 1, false),
+        ];
+        assert_eq!(
+            put_line(&mut cards, line("n", Main, "opt", "Opt", 3, false)),
+            0
+        );
+        assert_eq!(
+            put_line(&mut cards, line("n", Main, "", "FOGO", 1, false)),
+            1
+        );
+        assert_eq!(shown(&cards), [("a", 5), ("b", 2)]);
+        // Outra zona, outra edição, proxy, e a pendente de mesmo nome: linha nova.
+        for new in [
+            line("c", Side, "opt", "Opt", 1, false),
+            line("d", Main, "opt-2", "Opt", 1, false),
+            line("e", Main, "opt", "Opt", 1, true),
+            line("f", Main, "", "Opt", 1, false),
+        ] {
+            let last = cards.len();
+            assert_eq!(put_line(&mut cards, new), last);
+        }
+        assert_eq!(cards.len(), 6);
     }
 
     #[test]

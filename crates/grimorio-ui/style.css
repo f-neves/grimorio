@@ -1,5 +1,7 @@
 /* Estilo do Grimório, comum ao site e ao aplicativo.
-   Os arquivos de `fonts/` são servidos na raiz, em `/fonts/`. */
+   Os arquivos de `fonts/` são servidos na raiz, em `/fonts/`.
+   O aplicativo abre desde o WebView 97: `svh` e `dvh`, que são do 108, têm antes a
+   mesma linha com `vh`, e regra com `:has()`, do 105, só pode ser enfeite. */
 
 /* ---------- Fontes ---------- */
 
@@ -54,6 +56,8 @@
 /* ---------- Medidas e cores ---------- */
 
 :root {
+  --touch: 0px;
+  --touch-main: 0px;
   /* As cores do tema padrão, para a página não piscar antes de o tema carregar.
      Um teste do `theme.rs` confere que são as mesmas. */
   --color-bg: #0b0b0d;
@@ -156,10 +160,25 @@ a {
 .text-xl { font-size: var(--text-xl); }
 .text-2xl { font-size: var(--text-2xl); }
 
+/* Celular com caneta diz que o ponteiro é fino: a tela estreita também conta, e o
+   aplicativo, que se marca com `data-app`, conta sempre. */
+@media (pointer: coarse), (max-width: 767px) {
+  :root {
+    --touch: 44px;
+    --touch-main: 48px;
+  }
+}
+
+:root[data-app] {
+  --touch: 44px;
+  --touch-main: 48px;
+}
+
 /* ---------- Casca ---------- */
 
 .shell {
   display: flex;
+  min-height: 100vh;
   min-height: 100svh;
   padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
@@ -188,7 +207,7 @@ main {
   top: 0;
   z-index: 1;
   display: grid;
-  grid-template-columns: 36px 1fr 36px;
+  grid-template-columns: max(36px, var(--touch)) 1fr max(36px, var(--touch));
   align-items: center;
   gap: var(--space-sm);
   min-height: calc(52px + env(safe-area-inset-top));
@@ -220,6 +239,9 @@ main {
 
 .tab {
   flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: var(--space-sm);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -294,6 +316,7 @@ main {
     flex-shrink: 0;
     gap: 2px;
     width: 248px;
+    height: 100vh;
     height: 100svh;
     padding: calc(var(--space-lg) + env(safe-area-inset-top)) var(--space-md)
       calc(var(--space-lg) + env(safe-area-inset-bottom));
@@ -433,6 +456,11 @@ main {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface-alt);
+}
+
+select.field {
+  font: inherit;
+  color: inherit;
 }
 
 .field::placeholder {
@@ -986,6 +1014,7 @@ main {
   border-radius: var(--radius-md);
   background: var(--color-surface);
   content-visibility: auto;
+  contain-intrinsic-size: 74px;
   contain-intrinsic-size: auto 74px;
 }
 
@@ -1121,38 +1150,48 @@ main {
   border-top: 1px solid var(--color-border-gold);
 }
 
-/* No toque, 44 px no mínimo, e 48 no que mais se usa. */
-@media (pointer: coarse) {
-  .button,
-  .chip {
-    min-height: 44px;
-  }
+/* O mínimo de um alvo de toque: `--touch`, e `--touch-main` no que mais se usa. Os dois
+   valem zero com mouse em tela larga. */
+.button {
+  min-height: var(--touch);
+}
 
-  .icon-button,
-  .color-button {
-    width: 44px;
-    height: 44px;
-  }
+.icon-button {
+  min-width: var(--touch);
+  min-height: var(--touch);
+}
 
-  .search-row .field,
-  .stepper .field,
-  .stepper .button,
-  .pick-bar .button {
-    min-height: 48px;
-  }
+.field,
+.tab,
+.sidebar-link {
+  min-height: var(--touch);
+}
 
-  .filter-button,
-  .card-menu {
-    width: 48px;
-    height: 48px;
-  }
+.chip {
+  min-height: max(32px, var(--touch-main));
+}
 
-  .card-quantity {
-    min-width: 48px;
-    min-height: 48px;
-    line-height: 48px;
-  }
+.search-row .field,
+.stepper .field,
+.stepper .button,
+.pick-bar .button {
+  min-height: var(--touch-main);
+}
 
+.color-button,
+.filter-button,
+.card-menu {
+  min-width: var(--touch-main);
+  min-height: var(--touch-main);
+}
+
+.card-quantity {
+  min-width: max(36px, var(--touch-main));
+  min-height: max(36px, var(--touch-main));
+  line-height: max(36px, var(--touch-main));
+}
+
+@media (pointer: coarse), (max-width: 767px) {
   .curve {
     gap: 0;
   }
@@ -1173,6 +1212,7 @@ main {
   .deck-panel {
     position: sticky;
     top: calc(52px + var(--space-lg));
+    max-height: calc(100vh - 52px - 2 * var(--space-lg));
     max-height: calc(100svh - 52px - 2 * var(--space-lg));
     overflow-y: auto;
   }
@@ -1195,6 +1235,7 @@ main {
 .dialog {
   width: calc(100% - 2 * var(--space-xl));
   max-width: 360px;
+  max-height: 85vh;
   max-height: 85svh;
   padding: 0;
   overflow-y: auto;
@@ -1305,6 +1346,82 @@ body:has(dialog[open]) .shell-notices {
   text-align: center;
 }
 
+/* A busca começa no alto: embaixo, o teclado do celular a cobriria. */
+.full {
+  width: 100%;
+  max-width: none;
+  height: 100vh;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.full .dialog-body {
+  min-height: 100%;
+  padding-top: calc(var(--space-lg) + env(safe-area-inset-top));
+  padding-bottom: calc(var(--space-lg) + env(safe-area-inset-bottom));
+}
+
+.full .search-row {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0 calc(-1 * var(--space-lg));
+  padding: var(--space-sm) var(--space-lg);
+  background: var(--color-surface);
+}
+
+.full .search-row .button {
+  flex-shrink: 0;
+  padding: var(--space-sm);
+}
+
+.found-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.found-cards:focus,
+.card-choice:focus {
+  outline: none;
+}
+
+.found-cards .card-list {
+  margin: 0;
+}
+
+.found-cards > .button {
+  align-self: center;
+}
+
+.added {
+  color: var(--color-gold-bright);
+}
+
+.added:empty,
+.card-fields > .deck-hint:empty {
+  display: none;
+}
+
+.card-choice .card-large {
+  display: block;
+  width: 150px;
+  margin: 0 auto var(--space-md);
+}
+
+.card-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.card-fields .stepper {
+  margin-bottom: 0;
+}
+
 .sheet-handle {
   align-self: center;
   width: 40px;
@@ -1359,6 +1476,16 @@ body:has(dialog[open]) .shell-notices {
 
   .sheet-handle {
     display: none;
+  }
+
+  .full {
+    width: calc(100% - 2 * var(--space-xl));
+    max-width: 560px;
+    height: 85vh;
+    height: 85svh;
+    margin: auto;
+    border: 1px solid var(--color-border-gold);
+    border-radius: var(--radius-lg);
   }
 }
 

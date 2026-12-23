@@ -18,6 +18,7 @@ use leptos_router::hooks::use_params_map;
 
 use crate::{
     Notices,
+    add_card::AddCard,
     browser::decimal,
     deck_view::{Filter, Order, Section, ZONES, colors, sections, zone_label},
     dialogs::{Action, ActionMenu, ConfirmDialog, Dialog},
@@ -28,7 +29,7 @@ use crate::{
     open_deck::{OpenDeck, OpenDecks},
     parts::{
         Badge, Button, ButtonKind, ColorPips, EmptyState, ErrorState, Icon, IconButton, Loading,
-        color_name, pip_class,
+        Stepper, color_name, pip_class, typed_quantity,
     },
     shell::ScreenHeader,
     writes::Missing,
@@ -58,6 +59,7 @@ struct Screen {
     picking: Modal,
     /// As cartas de que tratam as janelas abaixo.
     targets: RwSignal<Vec<DeckCardId>>,
+    add: Modal,
     deck_menu: Modal,
     sort_menu: Modal,
     card_menu: Modal,
@@ -83,6 +85,7 @@ impl Screen {
             picked: RwSignal::new(None),
             picking: Modal::new(),
             targets: RwSignal::new(Vec::new()),
+            add: Modal::new(),
             deck_menu: Modal::new(),
             sort_menu: Modal::new(),
             card_menu: Modal::new(),
@@ -259,7 +262,7 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
         Shown::Missing(Missing::Loading) => view! { <Loading/> }.into_any(),
         Shown::Missing(Missing::Failed(error)) => view! { <ReadError deck error/> }.into_any(),
         Shown::Empty => view! {
-            <EmptyState title="Grimório vazio" text="Este deck ainda não tem cartas."/>
+            <EmptyState title="Grimório vazio" text="Toque no + para pôr a primeira carta."/>
         }
         .into_any(),
         Shown::NothingFound => view! {
@@ -295,6 +298,22 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
             </div>
             <div class="deck-cards">{list}</div>
         </div>
+        {move || {
+            (is_read.get() && screen.picked.read().is_none())
+                .then(|| {
+                    view! {
+                        <button
+                            type="button"
+                            class="fab"
+                            aria-label="Adicionar carta"
+                            on:click=move |_| screen.add.open()
+                        >
+                            <Icon path=icons::PLUS/>
+                        </button>
+                    }
+                })
+        }}
+        <AddCard modal=screen.add add=move |card| deck.add_card(card)/>
         <DeckDialogs screen name/>
         <CardDialogs screen/>
         <p class="unseen" role="status">
@@ -637,6 +656,8 @@ fn CardRow(screen: Screen, id: DeckCardId) -> impl IntoView {
         id.with_value(|id| picked.as_ref().is_some_and(|picked| picked.contains(id)))
     });
     let is_saving = Memo::new(move |_| id.with_value(|id| screen.deck.is_saving(id)));
+    // Ainda não existe no banco: não se mexe nela.
+    let is_new = id.with_value(OpenDeck::is_new);
     let name = move || {
         card.read()
             .as_ref()
@@ -685,7 +706,7 @@ fn CardRow(screen: Screen, id: DeckCardId) -> impl IntoView {
     };
     let buttons = move || {
         let count = quantity.get();
-        if is_picking.get() {
+        if is_picking.get() || is_new {
             return view! { <span class="card-quantity">{count}</span> }.into_any();
         }
         let change = move |_| screen.open(screen.quantity, vec![id.get_value()]);
@@ -735,6 +756,7 @@ fn CardRow(screen: Screen, id: DeckCardId) -> impl IntoView {
             <button
                 type="button"
                 class="card-open"
+                disabled=is_new
                 aria-pressed=move || is_picking.get().then(|| is_picked.get().to_string())
                 on:click=open
             >
@@ -1019,22 +1041,12 @@ fn CardDialogs(screen: Screen) -> impl IntoView {
     }
 }
 
-/// O máximo que se escreve no campo de quantidade.
-const MAX_QUANTITY: u32 = 9_999;
-
 #[component]
 fn QuantityForm(screen: Screen) -> impl IntoView {
     let card = untrack(|| screen.target_cards()).into_iter().next();
     let before = card.as_ref().map_or(0, |card| card.quantity);
     let value = RwSignal::new(before.to_string());
-    let typed = move || {
-        let typed = value.read().trim().parse::<u32>().ok();
-        typed.filter(|quantity| *quantity <= MAX_QUANTITY)
-    };
-    let step = move |change: fn(u32) -> u32| {
-        let quantity = untrack(typed).unwrap_or(before);
-        value.set(change(quantity).min(MAX_QUANTITY).to_string());
-    };
+    let typed = move || typed_quantity(&value.read());
     let submit = move |event: ev::SubmitEvent| {
         event.prevent_default();
         let (Some(quantity), Some(card)) = (untrack(typed), card.clone()) else {
@@ -1052,32 +1064,7 @@ fn QuantityForm(screen: Screen) -> impl IntoView {
     };
     view! {
         <form on:submit=submit>
-            <div class="stepper">
-                <button
-                    type="button"
-                    class="button outline"
-                    aria-label="Uma a menos"
-                    on:click=move |_| step(|quantity| quantity.saturating_sub(1))
-                >
-                    "−"
-                </button>
-                <input
-                    class="field"
-                    type="text"
-                    inputmode="numeric"
-                    aria-label="Quantidade"
-                    autofocus
-                    bind:value=value
-                />
-                <button
-                    type="button"
-                    class="button outline"
-                    aria-label="Uma a mais"
-                    on:click=move |_| step(|quantity| quantity.saturating_add(1))
-                >
-                    "+"
-                </button>
-            </div>
+            <Stepper value before autofocus=true/>
             <p class="deck-hint">"Com zero, a carta sai do deck."</p>
             <div class="dialog-buttons">
                 <Button kind=ButtonKind::Ghost on_click=move || screen.quantity.close()>
