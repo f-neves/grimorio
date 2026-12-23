@@ -6,10 +6,6 @@
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 
-// Os mesmos de `grimorio-supabase/src/fetch.rs`.
-const PORT = 54390;
-const OTHER_PORT = 54391;
-
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
@@ -32,7 +28,7 @@ const ROUTES = {
   '/rest/v1/coisas': (res) =>
     res.writeHead(206, { ...JSON_TYPE, ...EXPOSED, 'content-range': '0-0/7' }).end('[{"id":1}]'),
   '/sem-expor': (res) => res.writeHead(206, { ...JSON_TYPE, 'content-range': '0-0/7' }).end('[]'),
-  '/desvio': (res) => res.writeHead(307, { location: `http://127.0.0.1:${OTHER_PORT}/desviado` }).end(),
+  '/desvio': (res) => res.writeHead(307, { location: `${address(other)}/desviado` }).end(),
   '/desviados': (res) => {
     res.writeHead(200, JSON_TYPE).end(JSON.stringify(strays));
     strays = [];
@@ -74,16 +70,21 @@ const other = createServer((req, res) => {
   });
 });
 
-const listen = (one, port) =>
-  new Promise((ok, fail) => one.once('error', fail).listen(port, '127.0.0.1', ok));
-await Promise.all([listen(server, PORT), listen(other, OTHER_PORT)]);
+// Porta livre, dada pelo sistema.
+const listen = (one) => new Promise((ok, fail) => one.once('error', fail).listen(0, '127.0.0.1', ok));
+const address = (one) => `http://127.0.0.1:${one.address().port}`;
+await Promise.all([listen(server), listen(other)]);
 
 const [command, ...args] = process.argv.slice(2);
 if (!command) {
   console.error('uso: account.mjs <comando>');
   process.exit(2);
 }
-const child = spawn(command, args, { stdio: 'inherit' });
+const child = spawn(command, args, {
+  stdio: 'inherit',
+  // Os que `grimorio-supabase/src/fetch.rs` lê.
+  env: { ...process.env, GRIMORIO_FAKE_ACCOUNT: address(server), GRIMORIO_FAKE_OTHER: address(other) },
+});
 child.on('error', (error) => {
   console.error(error.message);
   process.exit(1);

@@ -247,6 +247,7 @@ Cliente do Supabase: entra na conta, mantém a sessão e lê tabelas. Não grava
 | `Supabase::sign_in` | e-mail e senha; devolve o `User`. A senha não é guardada. Com uma sessão guardada, `AlreadySignedIn`: a tela sai antes |
 | `Supabase::sign_out` | sai só deste aparelho. A sessão some daqui mesmo com erro, que diz que o servidor não confirmou: lá ela pode continuar aberta, e a tela avisa |
 | `Supabase::user` | de quem é a sessão guardada, sem perguntar ao servidor |
+| `Config::built_in` | a conta com que o programa foi montado, ou `None` se foi sem ela: a tela da conta não aparece |
 | `Supabase::read` | uma página de um `Select`, com a contagem exata. Pede o usuário: se a sessão agora é de outro, recusa |
 | `Transport`, `SessionStorage` | a rede com o relógio, e o lugar da sessão. No WebAssembly são `Fetch` e `LocalStorage` |
 
@@ -303,6 +304,7 @@ Entrada do site, montada com `trunk build --release --locked` em `crates/grimori
 Conferências do site montado, as mesmas do CI. As duas em Node pedem o 22.13 (na série 23, o 23.4) e o Chrome 140, ou mais novos:
 
 - `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
+- `cargo xtask account`: confere, antes da montagem, `GRIMORIO_ACCOUNT_URL` e `GRIMORIO_ACCOUNT_KEY`: os dois ou nenhum, a chave pública e `https://` mais o nome do servidor. Falha sem mostrar o valor. Com `<tauri.conf.json> <saída>`, escreve também o que a montagem do aplicativo junta à configuração: o mesmo endereço no fim do `connect-src`. Sem a conta, um objeto vazio.
 - `cargo xtask keys <dist>`: falha se algum arquivo montado, do site ou do aplicativo, tiver a chave secreta do Supabase ou um JWT com papel diferente de `anon`. Não mostra a chave.
 - `node tools/ci/account.mjs <comando>`: roda o comando com um servidor de mentira de pé, para as provas da rede da conta no Chrome: desvio para outro endereço, resposta que para no meio e `Content-Range` à vista ou não.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. No `/deck/`, também com a tela do deck aberta, que vem no pedaço à parte. Tela com rota nova entra na lista.
