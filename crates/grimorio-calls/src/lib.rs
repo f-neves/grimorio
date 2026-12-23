@@ -55,6 +55,13 @@ pub fn answer(store: &mut Store, call: &str) -> String {
 }
 
 #[cfg(feature = "store")]
+/// Se o pedido mexe no arquivo de backup, e por isso precisa da pasta dele.
+pub fn needs_backups(call: &str) -> bool {
+    let call = serde_json::from_str(call);
+    matches!(call, Ok(Call::Backup(call)) if !matches!(call, BackupCall::last {}))
+}
+
+#[cfg(feature = "store")]
 /// A resposta a um pedido que o banco não atendeu.
 pub fn refuse(error: StoreError) -> String {
     encode::<()>(&Err(error))
@@ -213,7 +220,7 @@ calls! {
     /// Os pedidos de `BackupStore`.
     BackupCall, BackupStore as Backup {
         fn begin(bytes: u32) -> () = |s| s.begin_backup(bytes);
-        fn append(part: String) -> () = |s| s.append_backup(&part);
+        fn append(at: u32, part: String) -> () = |s| s.append_backup(at, &part);
         fn finish(
             choice: BackupChoice, confirmation: Option<BackupConfirmation>
         ) -> BackupAnswer = |s| s.finish_backup(choice, confirmation.as_ref());

@@ -276,13 +276,20 @@ mod browser {
     }
 
     fn broken(error: &OpfsSAHError) -> StoreError {
-        if let OpfsSAHError::Opfs { value, .. } = error {
-            let name = Reflect::get(value, &"name".into()).ok();
-            let name = name.and_then(|name| name.as_string());
-            if name.as_deref() == Some("QuotaExceededError") {
-                return no_space();
+        let is_full = match error {
+            OpfsSAHError::Opfs { value, .. } => {
+                let name = Reflect::get(value, &"name".into()).ok();
+                name.and_then(|name| name.as_string()).as_deref() == Some("QuotaExceededError")
             }
+            // Gravou menos do que se pediu: foi o que coube.
+            OpfsSAHError::ShortIo { operation, .. } => *operation == "write file",
+            OpfsSAHError::Cleanup { error, .. } => return broken(error),
+            _ => false,
+        };
+        if is_full {
+            no_space()
+        } else {
+            StoreError::Failed(format!("pasta do backup: {error}"))
         }
-        StoreError::Failed(format!("pasta do backup: {error}"))
     }
 }
