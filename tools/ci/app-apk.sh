@@ -3,9 +3,11 @@
 # O x86_64 sai de cada rodada com uma chave que morre com ela, também no main: sem
 # assinar de novo, um não instala por cima do outro.
 #
-# Uso: tools/ci/app-apk.sh <montagem | ramo | antes:montagem> <chave.jks> <saida.apk>
-# "antes:80" é a última do main antes da montagem 80. A senha da chave é "provisoria".
-# Imprime o número da montagem. Pede GH_TOKEN e GITHUB_REPOSITORY.
+# Uso: tools/ci/app-apk.sh <montagem | commit | ramo | antes:montagem> <chave.jks> <saida.apk>
+# "antes:80" é a última boa do main antes da montagem 80. Nos outros casos, se a montagem
+# pedida, ou a mais nova do ramo, ainda roda ou falhou, recusa. A senha da chave é
+# "provisoria". Imprime o número da montagem, e no resumo da rodada, de onde veio o APK.
+# Pede GH_TOKEN e GITHUB_REPOSITORY.
 set -euo pipefail
 
 ref=$1
@@ -19,18 +21,42 @@ fail() {
   exit 1
 }
 
-# Um ramo de fora do repositório pode ter o mesmo nome.
-pick='.workflow_runs[] | select(.conclusion == "success" and .head_repository.full_name == env.GITHUB_REPOSITORY)'
+query=''
+before=0
+number=0
+tip=''
 case $ref in
-  antes:*) query='branch=main'; pick="$pick | select(.run_number < ${ref#antes:})" ;;
-  *[!0-9]*) query="branch=$(jq -rn --arg ref "$ref" '$ref | @uri')" ;;
-  *) query=''; pick="$pick | select(.run_number == $ref)" ;;
+  antes:*)
+    before=${ref#antes:}
+    [[ $before =~ ^[1-9][0-9]*$ ]] || fail "\"$ref\" não diz antes de qual montagem"
+    query='branch=main&status=success'
+    ;;
+  *)
+    if [[ $ref =~ ^[0-9]{1,6}$ ]]; then
+      number=$ref
+    else
+      name=$(jq -rn --arg ref "$ref" '$ref | @uri')
+      tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/$name" --jq .sha 2> /dev/null) || fail "Não há ramo nem commit \"$ref\""
+      if [[ $ref =~ ^[0-9a-f]{7,40}$ ]]; then query="head_sha=$tip"; else query="branch=$name"; fi
+    fi
+    ;;
 esac
-# "<execução> <montagem> <commit>", da mais nova para a mais velha.
-found=$(gh api "$runs?per_page=100&$query" | jq -r "[$pick][0] | select(.) | \"\(.id) \(.run_number) \(.head_sha[0:7])\"")
-[ -n "$found" ] || fail "Não há montagem boa do Aplicativo para \"$ref\""
-read -r run number commit <<< "$found"
-
+# Da mais nova para a mais velha. Um ramo de fora do repositório pode ter o mesmo nome.
+found=$(gh api "$runs?per_page=100&$query" | jq -c --argjson number "$number" --argjson before "$before" '
+  [.workflow_runs[]
+    | select(.head_repository.full_name == env.GITHUB_REPOSITORY)
+    | select($number == 0 or .run_number == $number)
+    | select($before == 0 or (.run_number < $before and .event != "pull_request"))][0]')
+[ "$found" != null ] || fail "Não há montagem do Aplicativo para \"$ref\" entre as 100 mais novas"
+get() { jq -r "$1" <<< "$found"; }
+run=$(get .id)
+number=$(get .run_number)
+commit=$(get .head_sha)
+case $(get '"\(.status) \(.conclusion)"') in
+  'completed success') ;;
+  completed*) fail "A montagem $number, de \"$ref\", não deu certo: $(get .html_url)" ;;
+  *) fail "A montagem $number, de \"$ref\", ainda não terminou: $(get .html_url)" ;;
+esac
 folder=$(mktemp -d)
 trap 'rm -rf "$folder"' EXIT
 gh run download "$run" --repo "$GITHUB_REPOSITORY" --name apk-x86_64 --dir "$folder" >&2 ||
@@ -40,5 +66,13 @@ gh run download "$run" --repo "$GITHUB_REPOSITORY" --name apk-x86_64 --dir "$fol
 package=$("$tools/aapt2" dump badging "$folder"/*.apk | grep '^package: ')
 [[ $package == "package: name='com.neves.grimorio.dev' "* ]] || fail "Não é o pacote de teste: $package"
 "$tools/apksigner" sign --v4-signing-enabled false --ks "$key" --ks-pass pass:provisoria --out "$out" "$folder"/*.apk
-echo "montagem $number, commit $commit" >&2
+{
+  echo "- **$(basename "$out")**: montagem $number, commit $commit ($(get .head_branch)), da execução $(get .html_url)"
+  if [ "$(get .event)" = pull_request ]; then
+    echo "  - É montagem de PR: o APK é a junção desse commit com o main daquela hora, e não o commit sozinho."
+  fi
+  if [ -n "$tip" ] && [ "$tip" != "$commit" ]; then
+    echo "  - A ponta de \"$ref\" é $tip, sem montagem: ou não mexeu no aplicativo, ou ela ainda não começou."
+  fi
+} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" >&2
 echo "$number"

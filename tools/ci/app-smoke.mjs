@@ -20,7 +20,11 @@ const TIMEOUT = 60_000;
 // Resposta do adb e da página.
 const ANSWER_TIMEOUT = 30_000;
 
-const [newApk, oldApk, out, laps = '1', option] = process.argv.slice(2);
+const [newApk, oldApk, out, laps = '1', ...options] = process.argv.slice(2);
+if (!out || !/^[1-9]\d*$/.test(laps) || options.some((option) => option !== '--cartas')) {
+  console.log(`::error::uso: app-smoke.mjs <novo.apk> <antigo.apk> <pasta> [voltas, de 1 em diante] [--cartas]; recebi ${JSON.stringify(process.argv.slice(2))}`);
+  process.exit(2);
+}
 mkdirSync(out, { recursive: true });
 
 const adb = (...args) =>
@@ -177,6 +181,7 @@ async function shot(name) {
 function crashes() {
   const log = adb('logcat', '-d', '-v', 'threadtime', '-b', 'events,main,system,crash').toString();
   writeFileSync(join(out, 'logcat.txt'), log);
+  if (!log.includes(PACKAGE)) throw new Error('o registro do Android veio sem o aplicativo');
   return log.split('\n').filter((line) => {
     if (line.includes(`ANR in ${PACKAGE}`) || line.includes(`Process: ${PACKAGE}`)) return true;
     // Dia, hora, processo.
@@ -207,14 +212,57 @@ const OPT = {
   has_back: false,
 };
 
-/** Põe a carta pela ligação da página com o banco: ainda não há tela que faça isso. */
-async function addCard(deck) {
-  const card = { name: 'Opt', zone: 'Main', quantity: 2, finish: 'Nonfoil', proxy: false, printing: { Asked: OPT } };
-  const call = JSON.stringify({ Decks: { add_card: { deck, card } } });
-  const answer = await page.run(`__TAURI_INTERNALS__.invoke('store_call', { call: ${JSON.stringify(call)} })`);
-  if (!JSON.parse(answer).Ok) throw new Error(`o banco recusou a carta: ${answer}`);
+const DELVER = {
+  id: '6904ea20-e504-47da-95a0-08739fdde260',
+  oracle_id: 'edd531b9-f615-4399-8c8c-1c5e18c4acbf',
+  set_code: 'inr',
+  collector_number: '60',
+  lang: 'en',
+  name: 'Delver of Secrets // Insectile Aberration',
+  printed_name: null,
+  type_line: 'Creature // Creature',
+  oracle_text: 'Flying',
+  mana_cost: '{U}',
+  mana_value: 1,
+  colors: ['Blue'],
+  color_identity: ['Blue'],
+  layout: 'transform',
+  has_back: true,
+};
+
+/** Um pedido de decks pela ligação da página com o banco. */
+async function ask(call) {
+  const text = JSON.stringify(JSON.stringify({ Decks: call }));
+  return JSON.parse(await page.run(`__TAURI_INTERNALS__.invoke('store_call', { call: ${text} })`));
 }
 
+/** Põe a carta direto no banco: ainda não há tela que faça isso. */
+async function addCard(deck, printing, zone, quantity) {
+  const card = { name: printing.name, zone, quantity, finish: 'Nonfoil', proxy: false };
+  let answer;
+  // A montagem 62 ainda recebia a impressão sem o `Asked`.
+  for (const form of [{ Asked: printing }, printing]) {
+    answer = await ask({ add_card: { deck, card: { ...card, printing: form } } });
+    if (answer.Ok) return;
+  }
+  throw new Error(`o banco recusou a carta: ${JSON.stringify(answer)}`);
+}
+
+/** Confere no banco as cartas do deck: quantidade, nome, zona e impressão. */
+async function hasCards(deck, expected) {
+  const answer = await ask({ read: { deck } });
+  if (!answer.Ok) throw new Error(`o banco não leu o deck: ${JSON.stringify(answer)}`);
+  const line = (quantity, name, zone, id) => `${quantity} ${name} em ${zone} (${id})`;
+  const found = answer.Ok.cards.map((card) => line(card.quantity, card.name, card.zone, card.printing_id)).sort().join('; ');
+  const wanted = expected.map(([card, zone, quantity]) => line(quantity, card.name, zone, card.id)).sort().join('; ');
+  if (found !== wanted) throw new Error(`esperava as cartas "${wanted}", há "${found}"`);
+}
+
+const OLD_CARDS = [
+  [OPT, 'Main', 4],
+  [DELVER, 'Side', 2],
+];
+let oldDeck = '';
 async function killedAndBack() {
   await press('o deck', `document.querySelector('.deck-link[href]')`);
   await until('o deck não abriu', () => page.run(`location.pathname.startsWith('/deck/')`));
@@ -259,20 +307,24 @@ async function killedAndBack() {
 }
 
 const STEPS = {
-  'montagem antiga: instala, abre e cria um deck': async () => {
+  'montagem antiga: instala, abre e cria um deck com cartas': async () => {
     adb('install', oldApk);
     await start();
     await create('Antigo');
+    oldDeck = await page.run(`location.pathname.replace('/deck/', '')`);
+    for (const card of OLD_CARDS) await addCard(oldDeck, ...card);
+    await hasCards(oldDeck, OLD_CARDS);
     await shot('antiga');
     await stop();
     // Erro da montagem antiga não é desta.
     consoleErrors.length = 0;
     adb('logcat', '-b', 'events,main,system,crash', '-c');
   },
-  'instala por cima: o deck continua': async () => {
+  'instala por cima: o deck e as cartas continuam': async () => {
     adb('install', '-r', newApk);
     await start();
     await shows('Antigo');
+    await hasCards(oldDeck, OLD_CARDS);
     await shot('por-cima');
     noErrors();
   },
@@ -297,6 +349,7 @@ const STEPS = {
     // O nome aparece antes de gravar; só depois o deck deixa de estar ocupado.
     await until('o nome não foi gravado', () => page.run(`!document.querySelector('[aria-busy=true]')`));
     await shot('renomeado');
+    noErrors();
   },
   'fechado à força, reabre com o deck': async () => {
     await stop();
@@ -318,11 +371,11 @@ const STEPS = {
   },
 };
 
-if (option === '--cartas') {
+if (options.length) {
   STEPS['a tela do deck mostra a carta e a imagem dela'] = async () => {
     const link = `document.querySelector('.deck-link')`;
     const deck = await page.run(`${link}.getAttribute('href').replace('/deck/', '')`);
-    await addCard(deck);
+    await addCard(deck, OPT, 'Main', 2);
     await stop();
     await start();
     await shows('Segundo');

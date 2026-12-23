@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       apk:
-        description: Montagem do Aplicativo (número) ou ramo
+        description: Montagem do Aplicativo (número), commit ou ramo
         default: main
         required: true
       previous:
@@ -21,7 +21,7 @@ on:
         default: '34'
         options: ['33', '34', '35']
       laps:
-        description: Quantas vezes o Android encerra o aplicativo com um deck aberto
+        description: Quantas vezes o Android encerra o aplicativo com um deck aberto, de 1 em diante
         default: '1'
       cards:
         description: Conferir a tela do deck com carta e imagem
@@ -51,7 +51,7 @@ jobs:
           keytool -genkeypair -keystore "$key" -storepass provisoria -alias prova -keyalg RSA -keysize 2048 -validity 2 -dname CN=prova
           number=$(tools/ci/app-apk.sh "$APK" "$key" novo.apk)
           before=$(tools/ci/app-apk.sh "${PREVIOUS:-antes:$number}" "$key" antigo.apk)
-          echo "Montagem $number, por cima da $before" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Montagem $number, por cima da $before"
         env:
           APK: ${{ inputs.apk }}
           PREVIOUS: ${{ inputs.previous }}
