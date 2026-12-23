@@ -514,6 +514,53 @@ fn the_only_seen_card_may_be_a_playtest_one() {
     assert_eq!(world.times(), Vec::<Duration>::new());
 }
 
+/// O aparelho só viu uma das cartas de mesmo nome, e a linha pede a edição de outra.
+#[test]
+fn asking_the_edition_of_another_variant() {
+    let variant = |name: &str, set: &str, number: &str| Printing {
+        set_code: set.to_owned(),
+        collector_number: number.to_owned(),
+        ..homonym(name, number)
+    };
+    let (world, device, search) = scene();
+    let all = [
+        variant("Sly Spy", "ust", "67a"),
+        variant("Sly Spy", "ust", "67b"),
+        variant("Scavenger Hunt", "unf", "188a"),
+        variant("Scavenger Hunt", "unf", "188b"),
+        variant("Everythingamajig", "ust", "147a"),
+        // Desta, o índice tem outra edição.
+        variant("Everythingamajig", "ulst", "61"),
+    ];
+    let seen = all.iter().step_by(2).cloned();
+    device.seen.borrow_mut().extend(seen);
+    device.listed.borrow_mut().extend(all);
+    let list = "1 Sly Spy (UST) 67b\n1 Scavenger Hunt (UNF) 188b\n1 Sly Spy (UST) 67a\n1 Sly Spy";
+    let found = resolve(&world, &search, list);
+    assert_eq!(
+        found.iter().map(describe).collect::<Vec<_>>(),
+        [
+            "Sly Spy pedida ust 67b",
+            "Scavenger Hunt pedida unf 188b",
+            "Sly Spy pedida ust 67a",
+            // Sem edição pedida, vale a que ele já viu.
+            "Sly Spy sugerida (Sly Spy)",
+        ]
+    );
+    let card = ready(&found[3].resolution).printing.as_ref().unwrap();
+    assert_eq!(card.printing().collector_number, "67a");
+    assert_eq!(world.times(), Vec::<Duration>::new());
+
+    let mut asked = raw("Everythingamajig", 1);
+    asked["set"] = "ust".into();
+    asked["collector_number"] = "147b".into();
+    asked["oracle_id"] = "oracle-Everythingamajig-61".into();
+    world.fail([page(&[asked], false)]);
+    let found = resolve(&world, &search, "1 Everythingamajig (UST) 147b");
+    assert_eq!(describe(&found[0]), "Everythingamajig pedida ust 147b");
+    assert_eq!(world.times().len(), 1);
+}
+
 /// A carta que saiu depois do índice aparece quando o usuário pede a rede.
 #[test]
 fn asking_the_web_for_the_same_text() {
