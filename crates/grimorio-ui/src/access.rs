@@ -241,6 +241,7 @@ pub(crate) fn OtherTabCover(access: Access) -> impl IntoView {
                         class="cover-panel"
                         tabindex="-1"
                         aria-label="Aberto em outra aba"
+                        data-other-tab=""
                     >
                         <h2 class="dialog-title">"Aberto em outra aba"</h2>
                         <OtherTab access/>

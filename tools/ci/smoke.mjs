@@ -2,16 +2,7 @@
 // título certo, recarrega, e nada sai como erro no console.
 //
 //   node tools/ci/smoke.mjs <dist>
-//
-// Só Node 22 ou mais novo e um Chrome (`CHROME` diz outro caminho). O dist/ é
-// servido como a publicação promete (CONTRACTS.md): na raiz, com o index.html para
-// endereço de tela e 404 para arquivo ausente.
-import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { extname, join, resolve, sep } from 'node:path';
+import { TIMEOUT, errorIn, sleep, withChrome } from './chrome.mjs';
 
 // Endereço e o `h1` que ele mostra. Tela nova entra aqui. Endereço desconhecido
 // tem dois casos: o de um trecho passa pela rota das telas em construção.
@@ -41,162 +32,8 @@ const WITH_TABS = ['/colecao', '/menus'];
 // Abas ao mesmo tempo. Quase todo o tempo é a espera, e ela corre junto. 18 é o
 // maior número medido no CI, que tem quatro núcleos.
 const TABS = 18;
-// Prazo de cada tela e de cada pedido ao Chrome. Página presa num laço não
-// responde a pedido nenhum.
-const TIMEOUT = 20_000;
-// Numa máquina do CI recém-ligada, o Chrome já levou 27 s para responder.
-const START_TIMEOUT = 60_000;
-// Prazo para o Chrome sair no fim.
-const EXIT_TIMEOUT = 3_000;
 // Erro que chega logo depois de a tela aparecer ainda conta.
 const SETTLE = 2_000;
-
-const TYPES = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.json': 'application/json',
-  '.svg': 'image/svg+xml',
-};
-
-const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
-
-async function serve(dist) {
-  const server = createServer(async (req, res) => {
-    const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-    let file = join(dist, path);
-    let body = file.startsWith(dist + sep) ? await readFile(file).catch(() => null) : null;
-    if (body === null && extname(path)) {
-      res.writeHead(404).end();
-      return;
-    }
-    if (body === null) {
-      file = join(dist, 'index.html');
-      body = await readFile(file);
-    }
-    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
-    res.end(body);
-  });
-  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
-  return server;
-}
-
-function findChrome() {
-  const found = [
-    process.env.CHROME,
-    '/usr/bin/google-chrome',
-    'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  ].find((path) => path && existsSync(path));
-  if (!found) throw new Error('Chrome não encontrado: diga o caminho em CHROME');
-  return found;
-}
-
-/** Abre o Chrome e fala com ele por um cano: se este programa morrer, o Chrome fecha. */
-function launch(profile) {
-  const chrome = spawn(
-    findChrome(),
-    [
-      '--headless=new',
-      '--remote-debugging-pipe',
-      `--user-data-dir=${profile}`,
-      '--no-first-run',
-      '--disable-extensions',
-      '--disable-background-networking',
-      // As abas abrem juntas: sem isto, os relógios das que ficam atrás atrasam.
-      '--disable-background-timer-throttling',
-      '--disable-backgrounding-occluded-windows',
-      '--disable-renderer-backgrounding',
-      'about:blank',
-    ],
-    { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] },
-  );
-  const pending = new Map();
-  const listeners = [];
-  // Depois do primeiro erro o Chrome não volta: o que estava pedido e o que vier
-  // recebem esse erro na hora.
-  let failure = null;
-  const fail = (error) => {
-    failure ??= error;
-    for (const { no } of pending.values()) no(failure);
-    pending.clear();
-  };
-  // Quando o Chrome nem inicia, só vem o `error`.
-  const exited = new Promise((ok) => {
-    chrome.once('exit', ok);
-    chrome.once('error', ok);
-  });
-  chrome.once('error', fail);
-  chrome.once('exit', (code) => fail(new Error(`o Chrome fechou (saída ${code})`)));
-  chrome.stdio[3].on('error', fail);
-
-  let rest = '';
-  chrome.stdio[4].setEncoding('utf8');
-  chrome.stdio[4].on('data', (chunk) => {
-    const parts = (rest + chunk).split('\0');
-    rest = parts.pop();
-    for (const part of parts) {
-      const message = JSON.parse(part);
-      const call = pending.get(message.id);
-      if (call) {
-        pending.delete(message.id);
-        if (message.error) call.no(Object.assign(new Error(message.error.message), { refused: true }));
-        else call.ok(message.result);
-      } else {
-        for (const listener of listeners) listener(message);
-      }
-    }
-  });
-
-  let id = 0;
-  const send = (method, params = {}, sessionId = undefined, timeout = TIMEOUT) =>
-    new Promise((ok, no) => {
-      if (failure) {
-        no(failure);
-        return;
-      }
-      id += 1;
-      const call = id;
-      const timer = setTimeout(() => {
-        pending.delete(call);
-        no(new Error(`sem resposta a ${method} em ${timeout / 1000} s`));
-      }, timeout);
-      const settle = (done) => (value) => {
-        clearTimeout(timer);
-        done(value);
-      };
-      pending.set(id, { ok: settle(ok), no: settle(no) });
-      chrome.stdio[3].write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
-    });
-  /** Espera o Chrome sair, por pouco tempo, e solta o que prenderia este programa. */
-  const ended = async () => {
-    let timer;
-    const limit = new Promise((ok) => {
-      timer = setTimeout(ok, EXIT_TIMEOUT);
-    });
-    await Promise.race([exited, limit]);
-    clearTimeout(timer);
-    chrome.unref();
-    chrome.stdio[3].destroy();
-    chrome.stdio[4].destroy();
-  };
-  return { chrome, ended, send, listen: (listener) => listeners.push(listener) };
-}
-
-/** O texto do erro que a mensagem do Chrome conta, ou nada. */
-function errorIn({ method, params }) {
-  if (method === 'Runtime.exceptionThrown') {
-    const { text, exception } = params.exceptionDetails;
-    return `${text} ${exception?.description ?? ''}`;
-  }
-  if (method === 'Runtime.consoleAPICalled' && ['error', 'assert'].includes(params.type)) {
-    return params.args.map((arg) => arg.value ?? arg.description ?? arg.type).join(' ');
-  }
-  if (method === 'Log.entryAdded' && params.entry.level === 'error') {
-    return `${params.entry.text} ${params.entry.url ?? ''}`;
-  }
-  return null;
-}
 
 /** Abre e recarrega um endereço. Devolve os erros. */
 async function visit(browser, origin, page) {
@@ -266,15 +103,7 @@ async function check(browser, origin, [path, title], errors) {
   await browser.send('Target.closeTarget', { targetId });
 }
 
-const dist = resolve(process.argv[2] ?? 'dist');
-if (!existsSync(join(dist, 'index.html'))) throw new Error(`não há index.html em ${dist}`);
-const profile = mkdtempSync(join(tmpdir(), 'smoke-'));
-const server = await serve(dist);
-let browser;
-try {
-  browser = launch(profile);
-  await browser.send('Browser.getVersion', {}, undefined, START_TIMEOUT);
-  const origin = `http://127.0.0.1:${server.address().port}`;
+await withChrome(process.argv[2] ?? 'dist', async (browser, origin) => {
   const results = [];
   const queue = [...PAGES.entries()];
   const work = async () => {
@@ -288,14 +117,4 @@ try {
     for (const error of errors) console.log(`  ${error}`);
     if (errors.length) process.exitCode = 1;
   }
-} finally {
-  // Nada do perfil interessa: matar é mais rápido que pedir para fechar.
-  browser?.chrome.kill('SIGKILL');
-  await browser?.ended();
-  server.closeAllConnections();
-  server.close();
-  // Sobra de perfil temporário não é falha.
-  try {
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  } catch {}
-}
+});

@@ -122,6 +122,13 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
         }
     };
     let can_create = move || matches!(shown.get(), Shown::Empty | Shown::Decks);
+    // Para as provas do CI (CONTRACTS.md).
+    let state_name = move || match shown.get() {
+        Shown::Loading => "loading",
+        Shown::Failed(_) => "failed",
+        Shown::Empty => "empty",
+        Shown::Decks => "ready",
+    };
 
     view! {
         {grid}
@@ -133,6 +140,7 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
                             node_ref=add_button
                             type="button"
                             class="fab"
+                            data-new-deck=""
                             aria-label="Novo deck"
                             on:click=move |_| create.open()
                         >
@@ -149,7 +157,7 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
             on_confirm=move |name| list.create(name, created)
         />
         <DeckDialogs list menu deleted/>
-        <p class="unseen" role="status">
+        <p class="unseen" role="status" data-decks=state_name>
             {said}
         </p>
     }
@@ -274,7 +282,7 @@ fn DeckTile(
             "cartas"
         };
         view! {
-            <span class="deck-name">{deck.name}</span>
+            <span class="deck-name" data-deck-name="">{deck.name}</span>
             {deck.format.map(|label| view! { <Badge label/> })}
             <span class="deck-numbers">
                 <ColorPips colors=deck.colors/>

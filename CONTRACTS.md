@@ -163,6 +163,7 @@ Conferências do site montado, as mesmas do CI:
 
 - `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. Tela com rota nova entra na lista.
+- `node tools/ci/store.mjs crates/grimorio-web/dist`: pela tela Decks, o deck gravado continua lá depois de recarregar, com duas abas e com a aba morta no meio de uma gravação. A tela traz quatro atributos para isto: `data-decks`, com `loading`, `failed`, `empty` ou `ready`; `data-deck-name`, no nome de cada deck da grade; `data-new-deck`, no botão de deck novo; e `data-other-tab`, no aviso de outra aba.
 
 Na montagem de desenvolvimento, os decks vêm de um banco na memória da página (`src/memory.rs`), que também simula falha, demora, os estados do banco e decks grandes. Ele não entra na publicação, que abre o banco de verdade.
 

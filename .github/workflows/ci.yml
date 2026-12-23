@@ -157,6 +157,8 @@ jobs:
         run: cargo --locked xtask wasm crates/grimorio-web/dist
       - name: Fumaça no Chrome sem janela
         run: node tools/ci/smoke.mjs crates/grimorio-web/dist
+      - name: Banco do site no Chrome sem janela
+        run: node tools/ci/store.mjs crates/grimorio-web/dist
       # Por último: só guarda o site que passou nas conferências deste job. Quem
       # publicar confere que o CI inteiro ficou verde.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
