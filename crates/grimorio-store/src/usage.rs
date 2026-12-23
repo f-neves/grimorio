@@ -274,18 +274,20 @@ pub(crate) fn insert_shared(
     card: &Card,
     name: &str,
     copies: u32,
-) -> Outcome<()> {
+) -> Outcome<String> {
     let oracle = match card {
         Card::Known(oracle) => Some(oracle),
         Card::Named(_) => None,
     };
     conn.prepare_cached(&format!(
         "INSERT INTO shared_cards (id, oracle_id, name, name_norm, quantity)
-         VALUES ({UUID}, ?1, ?2, ?3, ?4)"
+         VALUES ({UUID}, ?1, ?2, ?3, ?4) RETURNING id"
     ))
-    .and_then(|mut insert| insert.execute(params![oracle, name, normalize_name(name), copies]))
-    .map_err(failed)?;
-    Ok(())
+    .and_then(|mut insert| {
+        let values = params![oracle, name, normalize_name(name), copies];
+        insert.query_row(values, |row| row.get(0))
+    })
+    .map_err(failed)
 }
 
 /// As cartas usadas em múltiplos decks: a carta, o id, o nome e as cópias. As de

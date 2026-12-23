@@ -1,12 +1,12 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use grimorio_core::import::{
-    MOST_NAMED, MOST_ROWS, RawCard, RawDeck, RawLocation, RawOwned, RawShared, RawTag,
-};
+use grimorio_core::account::{AccountPart, AccountStore};
+use grimorio_core::import::{MOST_NAMED, MOST_ROWS, RawImport};
+use grimorio_core::storage::StoreError;
 use grimorio_supabase::{Error, Page, Select, Supabase, User};
 
-use crate::tables::{CardRow, DeckRow, LocationRow, OwnedRow, Row, SharedRow, Table, TagRow};
+use crate::tables::{CardRow, DeckRow, LocationRow, OwnedRow, SharedRow, Table, TagRow};
 
 /// Linhas por página. O servidor corta em mil; se cortar antes, a leitura segue da última.
 const PAGE: u32 = 1000;
@@ -16,24 +16,19 @@ const PAGE: u32 = 1000;
 #[derive(Clone)]
 pub struct Account {
     pub user: User,
-    pub decks: Vec<Row<RawDeck>>,
-    pub cards: Vec<Row<RawCard>>,
-    pub collection: Vec<Row<RawOwned>>,
-    pub locations: Vec<Row<RawLocation>>,
-    pub tags: Vec<Row<RawTag>>,
-    pub shared: Vec<RawShared>,
+    pub rows: RawImport,
 }
 
 /// Só as contagens.
 impl fmt::Debug for Account {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Account")
-            .field("decks", &self.decks.len())
-            .field("cards", &self.cards.len())
-            .field("collection", &self.collection.len())
-            .field("locations", &self.locations.len())
-            .field("tags", &self.tags.len())
-            .field("shared", &self.shared.len())
+            .field("decks", &self.rows.decks.len())
+            .field("cards", &self.rows.cards.len())
+            .field("collection", &self.rows.collection.len())
+            .field("locations", &self.rows.locations.len())
+            .field("tags", &self.rows.tags.len())
+            .field("shared", &self.rows.shared.len())
             .finish_non_exhaustive()
     }
 }
@@ -83,28 +78,70 @@ pub async fn download(supabase: &Supabase) -> Result<Account, DownloadError> {
     read(supabase, &user).await
 }
 
+/// Manda a conta ao banco daqui, em partes. Depois dela, a tela chama `finish`.
+pub async fn hand_over(account: Account, store: &dyn AccountStore) -> Result<(), StoreError> {
+    let Account { user, rows } = account;
+    let parts: Vec<(u32, AccountPart)> = [
+        parts(rows.decks, AccountPart::Decks),
+        parts(rows.cards, AccountPart::Cards),
+        parts(rows.collection, AccountPart::Collection),
+        parts(rows.locations, AccountPart::Locations),
+        parts(rows.tags, AccountPart::Tags),
+        parts(rows.shared, AccountPart::Shared),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let count = parts.iter().map(|(count, _)| count).sum();
+    store.begin(user.id, count).await?;
+    for (_, part) in parts {
+        store.append(part).await?;
+    }
+    Ok(())
+}
+
+/// Pedaços de até [`PAGE`] linhas, com quantas há em cada um.
+fn parts<T>(rows: Vec<T>, make: fn(Vec<T>) -> AccountPart) -> Vec<(u32, AccountPart)> {
+    let mut rows = rows.into_iter();
+    let mut parts = Vec::new();
+    loop {
+        let part: Vec<T> = rows.by_ref().take(PAGE as usize).collect();
+        if part.is_empty() {
+            return parts;
+        }
+        let count = u32::try_from(part.len()).unwrap_or(PAGE);
+        parts.push((count, make(part)));
+    }
+}
+
 /// Os pais antes dos filhos: assim, o que se cria durante a leitura aparece como filho sem pai.
 async fn read(supabase: &Supabase, user: &User) -> Result<Account, DownloadError> {
     let left = &mut u64::from(MOST_ROWS);
-    Ok(Account {
-        user: user.clone(),
+    let rows = RawImport {
         decks: rows::<DeckRow>(supabase, user, left).await?,
         cards: rows::<CardRow>(supabase, user, left).await?,
         locations: rows::<LocationRow>(supabase, user, left).await?,
         collection: rows::<OwnedRow>(supabase, user, left).await?,
         tags: rows::<TagRow>(supabase, user, left).await?,
         shared: rows::<SharedRow>(supabase, user, left).await?,
+        ..RawImport::default()
+    };
+    Ok(Account {
+        user: user.clone(),
+        rows,
     })
 }
 
 impl Account {
     /// Se todo filho veio com o pai.
     fn is_whole(&self) -> bool {
-        let decks: BTreeSet<_> = self.decks.iter().map(|deck| deck.id).collect();
-        let places: BTreeSet<_> = self.locations.iter().map(|place| place.id).collect();
-        let mut cards = self.cards.iter().filter_map(|card| card.value.deck);
-        let mut owned = self.collection.iter().filter_map(|it| it.value.location);
-        cards.all(|deck| decks.contains(&deck)) && owned.all(|place| places.contains(&place))
+        let rows = &self.rows;
+        let decks: BTreeSet<_> = rows.decks.iter().map(|deck| deck.id).collect();
+        let places: BTreeSet<_> = rows.locations.iter().map(|place| place.id).collect();
+        let mut cards = rows.cards.iter().filter(|card| card.deck.is_some());
+        let mut owned = rows.collection.iter().filter(|it| it.location.is_some());
+        cards.all(|card| decks.contains(&card.deck))
+            && owned.all(|it| places.contains(&it.location))
     }
 }
 
