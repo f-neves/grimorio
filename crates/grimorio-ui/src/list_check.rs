@@ -98,6 +98,9 @@ impl Line {
                     ),
                 }
             }
+            Resolution::Ambiguous(cards) if self.card().is_some() => {
+                format!("Há {} cartas com este nome. Entra a escolhida.", cards.len())
+            }
             Resolution::Ambiguous(cards) => format!(
                 "Há {} cartas com este nome. Sem escolher uma, a linha fica de fora.",
                 cards.len()
@@ -199,13 +202,12 @@ impl Totals {
         let read = plural(self.lines, "linha lida", "linhas lidas");
         let copies = plural(self.copies, "carta", "cartas");
         let enter = if self.ready == 1 { "entra" } else { "entram" };
-        let mut text = format!("{read}: {} {enter} no deck, com {copies}.", self.ready);
+        let text = format!("{read}: {} {enter} no deck, com {copies}.", self.ready);
         match self.out() {
-            0 => {}
-            1 => text.push_str(" 1 fica de fora."),
-            out => text.push_str(&format!(" {out} ficam de fora.")),
+            0 => text,
+            1 => format!("{text} 1 fica de fora."),
+            out => format!("{text} {out} ficam de fora."),
         }
-        text
     }
 }
 
@@ -357,8 +359,10 @@ mod tests {
         let both = Resolution::Ambiguous(vec![found("um"), found("dois")]);
         let mut line = line("2 Nome", both);
         assert_eq!((line.need(), line.card()), (Need::Pick, None));
+        assert!(line.notice().ends_with("a linha fica de fora."));
         line.picked = Some(1);
         assert_eq!(line.need(), Need::Nothing);
+        assert!(line.notice().ends_with("Entra a escolhida."));
         let card = line.card().unwrap();
         assert_eq!((&*card.name, card.quantity), ("dois", 2));
         assert!(matches!(card.printing, Some(NewPrinting::Suggested(_))));

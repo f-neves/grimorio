@@ -3,8 +3,6 @@
 //! O que se conferiu vive na tela do deck, e não na janela: fechá-la por qualquer
 //! caminho, também o voltar do navegador, ainda deixa voltar à lista.
 
-#![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
-
 use grimorio_core::{
     deck_import::{ListWarning, ParsedEntry, WarningKind, parse_deck_list},
     decks::{NewDeckCard, NewPrinting},
@@ -144,8 +142,13 @@ impl Import {
 }
 
 /// A janela de importar e as perguntas dela.
+pub(crate) fn import_list(modal: Modal, deck: &OpenDeck) -> impl IntoView + use<> {
+    let deck = *deck;
+    view! { <ImportList modal deck/> }
+}
+
 #[component]
-pub(crate) fn ImportList(modal: Modal, deck: OpenDeck) -> impl IntoView {
+fn ImportList(modal: Modal, deck: OpenDeck) -> impl IntoView {
     let import = Import {
         deck,
         cards: expect_context::<Cards>(),
@@ -209,9 +212,8 @@ pub(crate) fn ImportList(modal: Modal, deck: OpenDeck) -> impl IntoView {
         }
     };
     let losing = move || {
-        let ready = Totals::new(&import.lines.read()).ready;
-        let ready = plural(ready, "linha conferida", "linhas conferidas");
-        format!("A lista tem {ready} e ainda não foi gravada.")
+        let lines = plural(import.lines.read().len(), "linha", "linhas");
+        format!("A lista tem {lines} e ainda não foi gravada.")
     };
     let discard = move || {
         import.forget();
@@ -549,12 +551,15 @@ fn ReplaceQuestion(import: Import) -> impl IntoView {
             .deck
             .known()
             .with(|deck| exchange(deck.as_ref().map_or(&[], |deck| &deck.cards), &list));
-        let leave = if out == 1 { "sai" } else { "saem" };
-        let enter = if into == 1 { "entra" } else { "entram" };
+        let copies = |count, one: &str, many: &str| match count {
+            0 => format!("nenhuma cópia {one}"),
+            1 => format!("1 cópia {one}"),
+            _ => format!("{count} cópias {many}"),
+        };
         format!(
-            "Das cartas da lista, {} {leave} do deck e {} {enter}. As cartas que não estão na lista ficam como estão.",
-            plural(out, "cópia", "cópias"),
-            plural(into, "cópia", "cópias"),
+            "Das cartas da lista, {} do deck e {}. As cartas que não estão na lista ficam como estão.",
+            copies(out, "sai", "saem"),
+            copies(into, "entra", "entram"),
         )
     };
     let confirm = move || {
@@ -571,7 +576,7 @@ fn ReplaceQuestion(import: Import) -> impl IntoView {
             <Button kind=ButtonKind::Ghost on_click=move || import.replacing.close()>
                 "Cancelar"
             </Button>
-            <Button on_click=confirm>"Trocar as quantidades"</Button>
+            <Button on_click=confirm>"Trocar"</Button>
         </div>
     }
 }

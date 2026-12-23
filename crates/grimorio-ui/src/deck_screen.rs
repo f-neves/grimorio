@@ -28,7 +28,7 @@ use crate::{
     failure::can_retry,
     icons,
     images::{ART, LARGE, SMALL, card_image},
-    import_list::ImportList,
+    import_list::import_list,
     modal::Modal,
     open_deck::{OpenDeck, OpenDecks},
     parts::{
@@ -383,7 +383,7 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
                 })
         }}
         <AddCard modal=screen.add add=move |card| deck.add_card(card)/>
-        <ImportList modal=screen.import deck/>
+        {import_list(screen.import, &deck)}
         <DeckDialogs screen name/>
         <CardDialogs screen/>
         <p class="unseen" role="status">
@@ -926,7 +926,7 @@ fn DeckDialogs(screen: Screen, name: Memo<String>) -> impl IntoView {
             "Marcar como virtual"
         };
         let import = action("Importar lista", icons::TRAY_DOWN, move || {
-            screen.import.open()
+            screen.import.open();
         });
         let toggle = action(label, icons::GHOST, move || deck.set_virtual(!is_virtual));
         if screen.with_cards(<[DeckCard]>::is_empty) {

@@ -1459,8 +1459,10 @@ body:has(dialog[open]) .shell-notices {
   gap: var(--space-sm);
 }
 
+/* Ao receber o foco, o título da janela continua à vista. */
 .searching:focus,
 .check-list:focus {
+  scroll-margin-top: 100px;
   outline: none;
 }
 
