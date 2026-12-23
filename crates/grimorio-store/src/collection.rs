@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use grimorio_core::backup::BackupOwned;
 use grimorio_core::collection::{
     CollectionCard, CollectionCardId, CollectionEdit, CollectionWritten, ImportId, Imported,
     ImportedLine, Location, LocationId, NewCollectionCard, Place, Shelves, SomeCopies, Taken,
@@ -17,11 +18,12 @@ use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::lines::{
-    NOW, UUID, add_quantity, check_printing, filled, merge_tags, point_to, remove, reorder, unique,
+    NOW, UUID, add_quantity, check_printing, filled, keep_history, merge_tags, point_to, remove,
+    reorder, unique,
 };
 use crate::owners::{Card, Owners};
 use crate::rows::{COLLECTION_CARD, collection_card, save_printing};
-use crate::{Outcome, Store, failed};
+use crate::{Outcome, Store, backup, failed};
 
 const TABLE: &str = "collection";
 
@@ -153,8 +155,11 @@ impl Store {
             )
             .map_err(failed)?;
             tx.execute(
-                &format!("DELETE FROM imports WHERE done_at < {NOW} - ?1"),
-                [IMPORTS_KEPT],
+                &format!(
+                    "DELETE FROM imports WHERE done_at < {NOW} - ?1
+                       AND substr(id, 1, length(?2)) <> ?2"
+                ),
+                params![IMPORTS_KEPT, backup::PREFIX],
             )
             .map_err(failed)?;
             Ok(Imported {
@@ -658,6 +663,29 @@ fn put(conn: &Connection, line: &Line) -> Outcome<CollectionCardId> {
     .map_err(failed)
 }
 
+/// Uma linha do backup do aplicativo antigo. A impressão entra só com o id: a ficha dela
+/// chega depois.
+pub(crate) fn import_line(
+    conn: &Connection,
+    owned: &BackupOwned,
+    place: Option<&LocationId>,
+) -> Outcome<()> {
+    let line = Line {
+        name: owned.line.name.clone(),
+        location: place.cloned(),
+        printing_id: owned.line.printing.clone(),
+        oracle_id: owned.line.oracle.clone(),
+        finish: owned.finish,
+        condition: owned.condition,
+        proxy: owned.line.proxy,
+        for_trade: owned.for_trade,
+        quantity: owned.line.quantity,
+    };
+    let is_new = find_line(conn, &line)?.is_none();
+    let id = put(conn, &line)?;
+    keep_history(conn, TABLE, &id.0, is_new, &owned.line)
+}
+
 fn find_line(conn: &Connection, line: &Line) -> Outcome<Option<CollectionCardId>> {
     conn.prepare_cached(
         "SELECT id FROM collection
@@ -740,7 +768,7 @@ fn location_name(name: &str) -> Outcome<&str> {
     filled(name).ok_or_else(|| StoreError::Invalid("local sem nome".into()))
 }
 
-fn named_location(conn: &Connection, name: &str) -> Outcome<Option<LocationId>> {
+pub(crate) fn named_location(conn: &Connection, name: &str) -> Outcome<Option<LocationId>> {
     conn.query_row(
         "SELECT id FROM locations WHERE name_norm = ?1 AND deleted_at IS NULL",
         [normalize_name(name)],

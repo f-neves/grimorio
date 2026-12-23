@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use grimorio_core::backup::BackupLine;
 use grimorio_core::decks::Printing;
 use grimorio_core::storage::StoreError;
 use rusqlite::{Connection, params};
@@ -50,16 +51,18 @@ pub(crate) fn remove(conn: &Connection, table: &str, id: &str) -> Outcome<()> {
 /// Junta em `to` as etiquetas postas à mão em `from`. Diz se `to` mudou. Sem
 /// etiqueta nenhuma, vale a automática (`NULL`) se um dos lados a tinha.
 pub(crate) fn merge_tags(conn: &Connection, table: &str, from: &str, to: &str) -> Outcome<bool> {
-    let read = |id: &str| -> Outcome<Option<Vec<Value>>> {
-        let text: Option<String> = conn
-            .prepare_cached(&format!("SELECT tags FROM {table} WHERE id = ?1"))
-            .and_then(|mut select| select.query_row([id], |row| row.get(0)))
-            .map_err(failed)?;
-        text.map(|text| serde_json::from_str(&text))
-            .transpose()
-            .map_err(|error| StoreError::Failed(error.to_string()))
-    };
-    let (extra, before) = (read(from)?, read(to)?);
+    let extra = read_tags(conn, table, from)?;
+    add_tags(conn, table, to, extra)
+}
+
+/// Junta `extra` às etiquetas de `to`, com a regra de [`merge_tags`].
+pub(crate) fn add_tags(
+    conn: &Connection,
+    table: &str,
+    to: &str,
+    extra: Option<Vec<Value>>,
+) -> Outcome<bool> {
+    let before = read_tags(conn, table, to)?;
     let automatic = extra.is_none() || before.is_none();
     let mut tags = before.clone().unwrap_or_default();
     for tag in extra.unwrap_or_default() {
@@ -76,6 +79,52 @@ pub(crate) fn merge_tags(conn: &Connection, table: &str, from: &str, to: &str) -
         .and_then(|mut update| update.execute(params![to, text]))
         .map_err(failed)?;
     Ok(true)
+}
+
+fn read_tags(conn: &Connection, table: &str, id: &str) -> Outcome<Option<Vec<Value>>> {
+    let text: Option<String> = conn
+        .prepare_cached(&format!("SELECT tags FROM {table} WHERE id = ?1"))
+        .and_then(|mut select| select.query_row([id], |row| row.get(0)))
+        .map_err(failed)?;
+    text.map(|text| serde_json::from_str(&text))
+        .transpose()
+        .map_err(|error| StoreError::Failed(error.to_string()))
+}
+
+/// Põe na linha que acabou de entrar a data e as etiquetas que ela tinha no backup. Se ela
+/// se somou a outra, fica a data mais antiga e as etiquetas se juntam.
+pub(crate) fn keep_history(
+    conn: &Connection,
+    table: &str,
+    id: &str,
+    is_new: bool,
+    line: &BackupLine,
+) -> Outcome<()> {
+    if let Some(added_at) = line.added_at {
+        conn.prepare_cached(&format!(
+            "UPDATE {table} SET added_at = ?2 WHERE id = ?1 AND added_at > ?2"
+        ))
+        .and_then(|mut update| update.execute(params![id, added_at]))
+        .map_err(failed)?;
+    }
+    let Some(tags) = &line.tags else {
+        return Ok(());
+    };
+    let mut unique = Vec::new();
+    for tag in tags {
+        let tag = Value::from(tag.as_str());
+        if !unique.contains(&tag) {
+            unique.push(tag);
+        }
+    }
+    if is_new {
+        // Vazia também vale: o usuário tirou todas.
+        conn.prepare_cached(&format!("UPDATE {table} SET tags = ?2 WHERE id = ?1"))
+            .and_then(|mut update| update.execute(params![id, Value::from(unique).to_string()]))
+            .map_err(failed)?;
+        return Ok(());
+    }
+    add_tags(conn, table, id, Some(unique)).map(|_| ())
 }
 
 /// Anota em `from`, que já saiu, a linha a que ela se juntou.
