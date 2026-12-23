@@ -18,7 +18,10 @@ const LIST = `4 Opt
 Sideboard
 1 Kodama's Reach`;
 
-/** Roda na página, no lugar do `fetch` do Scryfall. `isOffline` finge que a rede caiu. */
+/**
+ * Roda na página, no lugar do `fetch` do Scryfall. `isOffline` finge que a rede caiu, e
+ * `held` é uma promessa que segura as respostas.
+ */
 function fakeScryfall(cards) {
   const { fetch } = globalThis;
   const same = (one, other) =>
@@ -61,6 +64,7 @@ function fakeScryfall(cards) {
   globalThis.fetch = async (address, init) => {
     if (!String(address).startsWith('https://api.scryfall.com/')) return fetch(address, init);
     if (isOffline) throw new TypeError('sem rede');
+    await globalThis.held;
     return init?.body ? collection(JSON.parse(init.body)) : search(address);
   };
 }
@@ -107,6 +111,13 @@ const answers = await Promise.all(
   files.map(async (file) => JSON.parse(await readFile(new URL(file, ANSWERS), 'utf8'))),
 );
 const cards = new Map(answers.flatMap(({ body }) => body.data ?? []).map((card) => [card.id, card]));
+// Duas cartas com o mesmo nome em português: a tela pede para escolher.
+const twin = [...cards.values()].find((card) => card.lang === 'pt' && card.printed_name);
+for (const [at, name] of ['Dupla Um', 'Dupla Dois'].entries()) {
+  const id = (start) => `${start}0000000-0000-4000-8000-00000000000${at}`;
+  const card = { ...twin, name, printed_name: 'Carta dupla', id: id('c'), oracle_id: id('d') };
+  cards.set(card.id, card);
+}
 const script = `(${fakeScryfall})(${JSON.stringify([...cards.values()])}); (${tools})();`;
 
 const errors = [];
@@ -116,7 +127,9 @@ async function prove(browser, origin) {
   // As imagens das cartas são de fora, e aqui nenhuma vem.
   browser.listen((message) => {
     const error = errorIn(message);
-    if (error && !error.includes('cards.scryfall.io')) errors.push(error);
+    // A recusa de propósito também vai ao console.
+    const isKnown = error?.includes('cards.scryfall.io') || error?.includes('somar a lista ao deck');
+    if (error && !isKnown) errors.push(error);
   });
   const { run, until, send } = await openTab(browser, `${origin}/`, script);
   await send('Runtime.enable');
@@ -142,8 +155,10 @@ async function prove(browser, origin) {
     await until('a conferência', 'ui.total()');
   };
   // Recarregada, a tela só sabe o que está no banco.
-  const saved = async (what, wanted) => {
+  const saved = async (what, wanted, said) => {
     await until('a janela fechada', `!document.querySelector('dialog[open]')`);
+    await until('o aviso de que gravou', `document.querySelector('.deck-done').textContent.trim()`);
+    expect(`${what}: diz que gravou`, said, await run(`document.querySelector('.deck-done').textContent.trim()`));
     await until(`${what} na tela`, `ui.deck() === ${JSON.stringify(wanted)}`).catch(async (error) => {
       throw new Error(`${error.message}, a tela tem ${await run('ui.deck()')}`);
     });
@@ -152,6 +167,80 @@ async function prove(browser, origin) {
     await send('Page.reload');
     await until('o deck recarregado', '!globalThis.isOld && globalThis.ui?.deck()');
     expect(`${what}, também no banco`, wanted, await run('ui.deck()'));
+  };
+
+  // Na mesma ordem do `ui.deck()`.
+  const deck = (counter, opt) =>
+    [
+      'Mágicas instantâneas: 1 Brainstorm',
+      'Mágicas instantâneas: 1 Cancel',
+      `Mágicas instantâneas: ${counter} Contramágica`,
+      `Mágicas instantâneas: ${opt} Opt`,
+      "Sideboard: 1 Kodama's Reach",
+    ]
+      .sort()
+      .join('; ');
+  // A resposta de uma linha chega enquanto se digita noutra.
+  const editTwo = async () => {
+    const known = Array.from({ length: 45 }, (_, at) => `1 Carta de prova ${at + 1}`);
+    await paste(['# minha lista', '1 Errada um', '1 Errada dois', '1 Carta dupla', ...known].join('\n'));
+    await until('todas as linhas', `document.querySelectorAll('.check-row').length === 48`);
+    const ignored = `document.querySelector('.check-ignored').textContent.replace(/\\s+/g, ' ').trim()`;
+    expect(
+      'a linha ignorada é dita',
+      '1 linha não é carta e ficou de foraLinha 1: "# minha lista"',
+      await run(ignored),
+    );
+    await run(`{
+      document.querySelector('.check-list').isSame = true;
+      globalThis.held = new Promise((ok) => { globalThis.release = ok; });
+      const first = ui.row('1 Errada um').querySelector('input');
+      ui.type(first, '1 Brainstorm');
+      first.form.requestSubmit();
+      const second = ui.row('1 Errada dois').querySelector('input');
+      second.focus();
+      ui.type(second, '1 Pela meta');
+    }`);
+    await until('a linha à espera', `ui.row('1 Errada um').textContent.includes('Procurando')`);
+    await run('release()');
+    await until('a linha corrigida', `ui.row('1 Brainstorm')`);
+    const kept = `JSON.stringify([
+      document.querySelector('.check-list').isSame,
+      document.activeElement === ui.row('1 Errada dois').querySelector('input'),
+      document.activeElement.value,
+    ])`;
+    expect('o que se digita noutra linha fica, com o foco', '[true,true,"1 Pela meta"]', await run(kept));
+    await run(`{
+      const select = ui.row('1 Carta dupla').querySelector('select');
+      select.focus();
+      select.selectedIndex = 1;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }`);
+    await until('a carta escolhida', `ui.total().includes('47 entram')`);
+    const picked = `document.querySelector('.check-list').isSame && document.activeElement.matches('.check-row select')`;
+    expect('escolher entre cartas de mesmo nome não tira o foco', true, await run(picked));
+    await press('Voltar ao texto');
+  };
+
+  // Mais cópias do que cabem numa linha: o banco recusa, e a conferência continua ali.
+  const failToAdd = async () => {
+    await until('o texto', `document.querySelector('dialog[open] textarea')`);
+    await run(`ui.type(document.querySelector('dialog[open] textarea'), '4294967295 Opt')`);
+    await press('Conferir');
+    await until('a conferência', 'ui.total()');
+    await press('Somar ao deck');
+    await until('o aviso de falha', `document.querySelector('.check-failed').textContent.trim()`);
+    const after = `JSON.stringify([ui.names(), document.querySelector('.check-failed').textContent.trim()])`;
+    expect(
+      'a soma que não cabe devolve a conferência',
+      '["4294967295 Opt","A lista não foi gravada. O que você conferiu continua aqui."]',
+      await run(after),
+    );
+    await press('Voltar ao texto');
+    await press('Cancelar');
+    await press('Fechar');
+    await until('as janelas fechadas', `!document.querySelector('dialog[open]')`);
+    expect('e não muda o deck', deck(3, 2), await run('ui.deck()'));
   };
 
   await until('a lista de decks', `document.querySelector('.fab')`);
@@ -188,23 +277,13 @@ async function prove(browser, origin) {
   await until('a linha corrigida', `ui.total() === '${five}'`);
   expect('a linha corrigida entra', five, await run('ui.total()'));
 
-  // Na mesma ordem do `ui.deck()`.
-  const deck = (counter, opt) =>
-    [
-      'Mágicas instantâneas: 1 Brainstorm',
-      'Mágicas instantâneas: 1 Cancel',
-      `Mágicas instantâneas: ${counter} Contramágica`,
-      `Mágicas instantâneas: ${opt} Opt`,
-      "Sideboard: 1 Kodama's Reach",
-    ]
-      .sort()
-      .join('; ');
   await press('Somar ao deck');
-  await saved('a lista somada', deck(2, 4));
+  await saved('a lista somada', deck(2, 4), 'Lista somada ao deck. O deck tem agora 9 cartas.');
 
   await paste('3 Opt\n1 Contramágica');
   await press('Somar ao deck');
-  await saved('somada de novo, nas mesmas linhas', deck(3, 7));
+  const more = 'Lista somada ao deck. O deck tem agora 13 cartas.';
+  await saved('somada de novo, nas mesmas linhas', deck(3, 7), more);
 
   await paste('2 Opt');
   await press('Deixar com a quantidade da lista');
@@ -214,8 +293,26 @@ async function prove(browser, origin) {
     'Das cartas da lista, 5 cópias saem do deck e nenhuma cópia entra. As cartas que não estão na lista ficam como estão.',
     await run('ui.question()'),
   );
-  await run(`[...document.querySelectorAll('dialog[open] button')].find((button) => button.textContent.trim() === 'Trocar').click()`);
-  await saved('a quantidade trocada', deck(3, 2));
+  const confirm = `[...document.querySelectorAll('dialog[open] button')].find((button) => button.textContent.trim() === 'Trocar').click()`;
+  await run(confirm);
+  const less = 'Quantidades trocadas pelas da lista. O deck tem agora 8 cartas.';
+  await saved('a quantidade trocada', deck(3, 2), less);
+
+  await paste('2 Opt (XLN) 65');
+  await press('Deixar com a quantidade da lista');
+  await until('a pergunta', 'ui.question()');
+  expect(
+    'a troca de edição é dita',
+    'Das cartas da lista, nenhuma cópia sai do deck e nenhuma cópia entra. 2 cópias mudam de edição ou de acabamento. As cartas que não estão na lista ficam como estão.',
+    await run('ui.question()'),
+  );
+  await run(confirm);
+  await saved('a edição trocada', deck(3, 2), less);
+  const meta = `[...document.querySelectorAll('.deck-cards .card-row')].find((row) => row.textContent.includes('Opt')).querySelector('.card-meta').textContent`;
+  expect('a edição é a da lista', true, (await run(meta)).includes('XLN'));
+
+  await editTwo();
+  await failToAdd();
 
   // A lista de uma coleção, com o processador quatro vezes mais lento, como o de um celular.
   await send('Emulation.setCPUThrottlingRate', { rate: 4 });

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use grimorio_core::{
     csv::CardFinish,
-    deck_import::{CardZone, ParsedEntry, parse_deck_list},
+    deck_import::{CardZone, ParsedEntry, has_quantity, parse_deck_list},
     decks::{CardKey, DeckCard, NewDeckCard, NewPrinting, Printing, group_cards},
     search::{FoundCard, Resolution, ResolvedEntry, SearchError},
     text::search_name,
@@ -147,7 +147,8 @@ pub(crate) fn edition(printing: &Printing) -> String {
 }
 
 /// A linha corrigida à mão. `None` se o que se escreveu não é uma carta só. Fica na zona
-/// de antes, a não ser que se escreva outra.
+/// de antes, a não ser que se escreva outra. O acabamento é o escrito: o campo já traz a
+/// marca que a linha tinha, e tirá-la é uma correção.
 pub(crate) fn corrected(text: &str, before: &ParsedEntry) -> Option<ParsedEntry> {
     let mut entries = parse_deck_list(text).entries.into_iter();
     let (Some(mut entry), None) = (entries.next(), entries.next()) else {
@@ -157,15 +158,8 @@ pub(crate) fn corrected(text: &str, before: &ParsedEntry) -> Option<ParsedEntry>
         entry.zone = before.zone;
     }
     // Quem só reescreve o nome não quer perder as cópias.
-    let has_quantity = entry
-        .raw
-        .trim_start()
-        .starts_with(|c: char| c.is_ascii_digit());
-    if !has_quantity {
+    if !has_quantity(&entry.raw) {
         entry.quantity = before.quantity;
-    }
-    if entry.finish == CardFinish::Nonfoil {
-        entry.finish = before.finish;
     }
     Some(entry)
 }
@@ -234,9 +228,62 @@ impl From<usize> for Count {
     }
 }
 
-/// Quantas cópias saem e quantas entram se cada carta da lista ficar com a quantidade da
-/// lista, zona por zona. As cartas que ela não cita não contam.
-pub(crate) fn exchange(deck: &[DeckCard], list: &[NewDeckCard]) -> (u64, u64) {
+/// O que muda no deck se cada carta da lista ficar com a quantidade da lista, em cópias.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Exchange {
+    pub(crate) out: u64,
+    pub(crate) into: u64,
+    /// As que ficam no deck em outra edição ou em outro acabamento.
+    pub(crate) swapped: u64,
+}
+
+/// As cópias de uma carta numa zona: as do deck e as que a lista pede.
+#[derive(Default)]
+struct Copies<'a> {
+    /// Edição, acabamento e quantas, sem as proxies.
+    real: Vec<(Option<&'a str>, CardFinish, u64)>,
+    proxies: u64,
+    /// A edição só está aqui quando a lista a pede.
+    wants: Vec<(Option<&'a str>, CardFinish, u64)>,
+}
+
+impl Copies<'_> {
+    /// Segue o que o contrato diz de `replace_cards`: a edição pedida troca a do deck; sem
+    /// ela, valem primeiro as cópias que o deck tem, e o acabamento marcado só fica com as
+    /// do mesmo. Proxy que ainda cabe continua.
+    fn exchange(mut self) -> Exchange {
+        let sum = |copies: &[(_, _, u64)]| copies.iter().map(|(.., count)| count).sum::<u64>();
+        let (real, wanted) = (sum(&self.real), sum(&self.wants));
+        let had = real + self.proxies;
+        // As que pedem mais escolhem antes: edição, depois acabamento, depois qualquer uma.
+        self.wants.sort_by_key(|(printing, finish, _)| {
+            (printing.is_none(), *finish == CardFinish::Nonfoil)
+        });
+        let mut kept = self.proxies.min(wanted.saturating_sub(real));
+        for (printing, finish, mut missing) in self.wants {
+            for (old, old_finish, left) in &mut self.real {
+                let is_same = match printing {
+                    Some(_) => printing == *old && finish == *old_finish,
+                    None => finish == CardFinish::Nonfoil || finish == *old_finish,
+                };
+                if is_same {
+                    let taken = missing.min(*left);
+                    missing -= taken;
+                    *left -= taken;
+                    kept += taken;
+                }
+            }
+        }
+        Exchange {
+            out: had.saturating_sub(wanted),
+            into: wanted.saturating_sub(had),
+            swapped: had.min(wanted).saturating_sub(kept),
+        }
+    }
+}
+
+/// Carta por carta e zona por zona. As cartas que a lista não cita não contam.
+pub(crate) fn exchange(deck: &[DeckCard], list: &[NewDeckCard]) -> Exchange {
     let mut keys: Vec<CardKey> = deck.iter().map(DeckCard::key).collect();
     keys.extend(list.iter().map(|card| {
         let printing = card.printing.as_ref().map(NewPrinting::printing);
@@ -249,21 +296,34 @@ pub(crate) fn exchange(deck: &[DeckCard], list: &[NewDeckCard]) -> (u64, u64) {
     }));
     let groups = group_cards(&keys);
     let (old, new) = groups.split_at(deck.len());
-    let mut copies: HashMap<_, (u64, u64)> = HashMap::new();
+    let mut all: HashMap<_, Copies<'_>> = HashMap::new();
     for (card, group) in list.iter().zip(new) {
-        copies.entry((group, card.zone)).or_default().1 += u64::from(card.quantity);
+        let printing = match &card.printing {
+            Some(NewPrinting::Asked(printing)) => Some(&*printing.id),
+            _ => None,
+        };
+        let copies = all.entry((group, card.zone)).or_default();
+        let wants = (printing, card.finish, u64::from(card.quantity));
+        copies.wants.push(wants);
     }
     for (card, group) in deck.iter().zip(old) {
-        if let Some((had, _)) = copies.get_mut(&(group, card.zone)) {
-            *had += u64::from(card.quantity);
+        if let Some(copies) = all.get_mut(&(group, card.zone)) {
+            let quantity = u64::from(card.quantity);
+            if card.proxy {
+                copies.proxies += quantity;
+            } else {
+                let printing = card.printing_id.as_deref();
+                copies.real.push((printing, card.finish, quantity));
+            }
         }
     }
-    copies.values().fold((0, 0), |(out, into), (had, wants)| {
-        (
-            out + had.saturating_sub(*wants),
-            into + wants.saturating_sub(*had),
-        )
-    })
+    all.into_values()
+        .map(Copies::exchange)
+        .fold(Exchange::default(), |all, one| Exchange {
+            out: all.out + one.out,
+            into: all.into + one.into,
+            swapped: all.swapped + one.swapped,
+        })
 }
 
 #[cfg(test)]
@@ -275,7 +335,7 @@ mod tests {
         search::{FoundCard, Resolution, SearchError},
     };
 
-    use super::{Line, Need, Totals, corrected, exchange};
+    use super::{Exchange, Line, Need, Totals, corrected, exchange};
 
     fn printing(oracle: &str, set: &str) -> Printing {
         Printing {
@@ -418,8 +478,18 @@ mod tests {
         before.zone = CardZone::Side;
         let now = corrected("Raio", &before).unwrap();
         assert_eq!((&*now.name, now.quantity), ("Raio", 4));
-        assert_eq!((now.zone, now.finish), (CardZone::Side, CardFinish::Foil));
-        assert_eq!(corrected("2 Raio", &before).unwrap().quantity, 2);
+        assert_eq!(
+            (now.zone, now.finish),
+            (CardZone::Side, CardFinish::Nonfoil)
+        );
+        assert_eq!(
+            corrected("4 Raio *F*", &before).unwrap().finish,
+            CardFinish::Foil
+        );
+        for text in ["2 Raio", "SB: 2 Raio"] {
+            assert_eq!(corrected(text, &before).unwrap().quantity, 2, "{text}");
+        }
+        assert_eq!(corrected("SB: Raio", &before).unwrap().quantity, 4);
         assert_eq!(corrected("", &before), None);
         assert_eq!(corrected("1 Raio\n1 Choque", &before), None);
     }
@@ -452,14 +522,28 @@ mod tests {
             let printing = NewPrinting::Suggested(printing(oracle, "c"));
             new(oracle, quantity, Some(printing))
         };
-        assert_eq!(
-            exchange(&deck, &[wants("raio", 1), wants("choque", 2)]),
-            (3, 2)
-        );
-        assert_eq!(
-            exchange(&deck, &[wants("raio", 2), wants("raio", 2)]),
-            (0, 0)
-        );
-        assert_eq!(exchange(&deck, &[]), (0, 0));
+        let count = |list: &[NewDeckCard]| {
+            let Exchange { out, into, swapped } = exchange(&deck, list);
+            (out, into, swapped)
+        };
+        assert_eq!(count(&[wants("raio", 1), wants("choque", 2)]), (3, 2, 0));
+        assert_eq!(count(&[wants("raio", 2), wants("raio", 2)]), (0, 0, 0));
+        assert_eq!(count(&[]), (0, 0, 0));
+        // O deck tem 3 na edição "a" e 1 na "b".
+        let asks = |set: &str, quantity| {
+            let printing = NewPrinting::Asked(printing("raio", set));
+            new("raio", quantity, Some(printing))
+        };
+        assert_eq!(count(&[asks("c", 4)]), (0, 0, 4));
+        assert_eq!(count(&[asks("a", 4)]), (0, 0, 1));
+        assert_eq!(count(&[asks("b", 2), wants("raio", 3)]), (0, 1, 0));
+        let mut foil = wants("raio", 4);
+        foil.finish = CardFinish::Foil;
+        assert_eq!(count(&[foil]), (0, 0, 4));
+        // As proxies que ainda cabem ficam.
+        let mut proxy = deck.clone();
+        proxy[0].proxy = true;
+        let Exchange { out, into, swapped } = exchange(&proxy, &[wants("raio", 3)]);
+        assert_eq!((out, into, swapped), (1, 0, 0));
     }
 }

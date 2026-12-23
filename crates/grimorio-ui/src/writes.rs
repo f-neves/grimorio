@@ -36,7 +36,10 @@ pub(crate) enum Fate {
     /// Na fila, no banco ou sem resposta: ainda não se sabe.
     Waiting,
     Saved,
+    /// Não entrou.
     Failed,
+    /// O banco caiu, e não dá para dizer se entrou.
+    Unknown,
 }
 
 /// Como mostrar o que ainda não foi gravado.
@@ -377,7 +380,11 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
     }
 
     fn report(self, write: Write<S>, error: &StoreError, can_repeat: bool) {
-        write.tell(Fate::Failed);
+        write.tell(if can_repeat {
+            Fate::Failed
+        } else {
+            Fate::Unknown
+        });
         let again = write.clone();
         let retry: Retry = Arc::new(move || {
             self.failure().access.revive();

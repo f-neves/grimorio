@@ -1,10 +1,11 @@
 //! Importar uma lista colada: ler, procurar as cartas, conferir linha a linha e gravar.
 //!
 //! O que se conferiu vive na tela do deck, e não na janela: fechá-la por qualquer
-//! caminho, também o voltar do navegador, ainda deixa voltar à lista.
+//! caminho, também o voltar do navegador, ainda deixa voltar à lista. Ela só sai quando o
+//! banco confirma a gravação.
 
 use grimorio_core::{
-    deck_import::{ListWarning, ParsedEntry, WarningKind, parse_deck_list},
+    deck_import::{IgnoredLine, ListWarning, ParsedEntry, WarningKind, parse_deck_list},
     decks::{NewDeckCard, NewPrinting},
     search::{Progress, Resolution, ResolvedEntry},
 };
@@ -15,10 +16,11 @@ use crate::{
     add_card::{Cards, ask, finish_label, focus_on, thumb},
     deck_view::zone_label,
     dialogs::{Dialog, Placement},
-    list_check::{Line, Need, Totals, corrected, edition, exchange, plural},
+    list_check::{Exchange, Line, Need, Totals, corrected, edition, exchange, plural},
     modal::Modal,
-    open_deck::OpenDeck,
+    open_deck::{Imported, OpenDeck},
     parts::{Button, ButtonKind},
+    writes::Fate,
 };
 
 /// Linhas a perguntar. Com `at`, só elas, e as respostas vão para esses lugares.
@@ -26,6 +28,21 @@ use crate::{
 struct Job {
     entries: Vec<ParsedEntry>,
     at: Option<Vec<usize>>,
+}
+
+/// O que a janela mostra.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Paste,
+    Search,
+    Check,
+}
+
+/// Uma gravação que se pediu, e o que dizer quando ela entrar.
+#[derive(Clone)]
+struct Saving {
+    what: &'static str,
+    imported: Imported,
 }
 
 #[derive(Clone, Copy)]
@@ -48,11 +65,33 @@ struct Import {
     /// linha não fugir de quem está nela.
     order: RwSignal<Vec<usize>>,
     warnings: RwSignal<Vec<ListWarning>>,
+    ignored: RwSignal<Vec<IgnoredLine>>,
+    has_loose_part: RwSignal<bool>,
+    /// A última gravação desta lista. A falha a deixa aqui, com tudo o que se conferiu.
+    saving: RwSignal<Option<Saving>>,
+    /// O que a tela do deck diz depois que a janela fecha.
+    done: RwSignal<String>,
 }
 
 impl Import {
-    fn is_checking(self) -> bool {
-        !self.lines.read().is_empty()
+    fn step(self) -> Step {
+        if !self.lines.read().is_empty() {
+            Step::Check
+        } else if self.is_searching() {
+            Step::Search
+        } else {
+            Step::Paste
+        }
+    }
+
+    fn fate(self) -> Option<Fate> {
+        let saving = self.saving.read();
+        saving.as_ref().map(|saving| saving.imported.fate.get())
+    }
+
+    /// O banco ainda não respondeu.
+    fn is_saving(self) -> bool {
+        self.fate() == Some(Fate::Waiting)
     }
 
     fn is_searching(self) -> bool {
@@ -71,6 +110,9 @@ impl Import {
         self.is_blank.set(list.entries.is_empty());
         if !list.entries.is_empty() {
             self.warnings.set(list.warnings);
+            self.ignored.set(list.ignored);
+            self.has_loose_part.set(list.has_loose_part);
+            self.saving.set(None);
             self.search(list.entries, None);
         }
     }
@@ -96,6 +138,8 @@ impl Import {
     fn place(self, at: Option<Vec<usize>>, found: Vec<ResolvedEntry>) {
         let found = found.into_iter().map(Line::from);
         if let Some(at) = at {
+            // Só depois de "Procurar de novo": a linha corrigida à mão não sai do lugar.
+            let is_group = at.len() > 1;
             self.lines.update(|lines| {
                 for (at, line) in at.into_iter().zip(found) {
                     if let Some(old) = lines.get_mut(at) {
@@ -103,14 +147,27 @@ impl Import {
                     }
                 }
             });
+            // Mudar a linha de lugar tira o foco de quem digita nela.
+            if is_group && !is_typing() {
+                self.sort();
+            }
             return;
         }
-        let lines: Vec<Line> = found.collect();
-        let mut order: Vec<usize> = (0..lines.len()).collect();
-        order
-            .sort_by_key(|at| lines[*at].need() == Need::Nothing && lines[*at].notice().is_empty());
-        self.order.set(order);
-        self.lines.set(lines);
+        self.lines.set(found.collect());
+        self.sort();
+    }
+
+    /// Põe primeiro as linhas que pedem algo.
+    fn sort(self) {
+        let order = self.lines.with_untracked(|lines| {
+            let is_quiet = |line: &Line| line.need() == Need::Nothing && line.notice().is_empty();
+            let mut order: Vec<usize> = (0..lines.len()).collect();
+            order.sort_by_key(|at| is_quiet(&lines[*at]));
+            order
+        });
+        if *self.order.read_untracked() != order {
+            self.order.set(order);
+        }
     }
 
     fn new_cards(self) -> Vec<NewDeckCard> {
@@ -123,35 +180,68 @@ impl Import {
         self.lines.set(Vec::new());
         self.order.set(Vec::new());
         self.warnings.set(Vec::new());
+        self.ignored.set(Vec::new());
+        self.has_loose_part.set(false);
     }
 
     /// Volta ao texto, sem perder o que se colou.
     fn rewrite(self) {
+        self.saving.set(None);
         self.forget();
     }
 
-    /// Entrega as cartas à fila de gravações do deck. A falha tem o aviso dela, com o
-    /// "Tentar de novo".
-    fn save(self, write: fn(OpenDeck, Vec<NewDeckCard>)) {
-        let cards = self.new_cards();
+    /// Entrega as cartas à fila de gravações do deck. O que se conferiu só sai quando o
+    /// banco confirma.
+    fn save(self, what: &'static str, write: fn(OpenDeck, Vec<NewDeckCard>) -> Imported) {
+        // O botão tocado se desliga.
+        focus_on(".check-list");
+        self.done.set(String::new());
+        let imported = write(self.deck, self.new_cards());
+        self.saving.set(Some(Saving { what, imported }));
+    }
+
+    /// O banco confirmou: a lista sai, e a tela do deck diz o que entrou.
+    fn finish(self, Saving { what, imported }: Saving) {
+        let total = imported.total.get_untracked();
+        let total = total.map_or_default(|total| {
+            let cards = plural(total, "carta", "cartas");
+            format!(" O deck tem agora {cards}.")
+        });
+        self.saving.set(None);
         self.forget();
         self.text.set(String::new());
-        let deck = self.deck;
-        self.modal.close_then(move || write(deck, cards));
+        let say = move || self.done.set(format!("{what}{total}"));
+        // Com a janela aberta, o leitor de tela não lê o resto da página.
+        if self.modal.is_open() {
+            self.modal.close_then(say);
+        } else {
+            say();
+        }
     }
+}
+
+/// O foco está num campo da conferência?
+fn is_typing() -> bool {
+    let active = document().active_element();
+    active.is_some_and(|active| active.closest(".check-row").is_ok_and(|row| row.is_some()))
 }
 
 /// Quantas linhas da conferência entram na página a cada quadro.
 const ROWS_PER_FRAME: usize = 40;
 
 /// A janela de importar e as perguntas dela.
-pub(crate) fn import_list(modal: Modal, deck: &OpenDeck) -> impl IntoView + use<> {
+/// Em `done` fica o que dizer na tela do deck quando a lista entra.
+pub(crate) fn import_list(
+    modal: Modal,
+    deck: &OpenDeck,
+    done: RwSignal<String>,
+) -> impl IntoView + use<> {
     let deck = *deck;
-    view! { <ImportList modal deck/> }
+    view! { <ImportList modal deck done/> }
 }
 
 #[component]
-fn ImportList(modal: Modal, deck: OpenDeck) -> impl IntoView {
+fn ImportList(modal: Modal, deck: OpenDeck, done: RwSignal<String>) -> impl IntoView {
     let import = Import {
         deck,
         cards: expect_context::<Cards>(),
@@ -165,6 +255,10 @@ fn ImportList(modal: Modal, deck: OpenDeck) -> impl IntoView {
         lines: RwSignal::new(Vec::new()),
         order: RwSignal::new(Vec::new()),
         warnings: RwSignal::new(Vec::new()),
+        ignored: RwSignal::new(Vec::new()),
+        has_loose_part: RwSignal::new(false),
+        saving: RwSignal::new(None),
+        done,
     };
     // Trocar ou tirar o pedido larga o anterior: é assim que ele se cancela.
     Effect::new(move || {
@@ -182,12 +276,21 @@ fn ImportList(modal: Modal, deck: OpenDeck) -> impl IntoView {
             },
         );
     });
+    Effect::new(move || {
+        if import.fate() == Some(Fate::Saved)
+            && let Some(saving) = import.saving.get_untracked()
+        {
+            untrack(|| import.finish(saving));
+        }
+    });
     modal.on_closed(move || {
         if import.lines.with_untracked(Vec::is_empty) {
             import.job.set(None);
-        } else {
+        } else if untrack(|| import.fate()).is_none() {
             import.leaving.open();
         }
+        // Com a gravação a caminho, ou depois de uma falha, não há o que perguntar: o
+        // conferido continua aqui, e a janela reabre nele.
     });
     // Só a resposta "descartar" larga a lista: fechar a pergunta volta a ela.
     import.leaving.on_closed(move || {
@@ -195,20 +298,20 @@ fn ImportList(modal: Modal, deck: OpenDeck) -> impl IntoView {
             import.modal.open();
         }
     });
-    let body = move || {
-        if import.is_checking() {
-            view! { <CheckList import/> }.into_any()
-        } else if import.is_searching() {
-            view! { <SearchProgress import/> }.into_any()
-        } else {
-            view! { <PasteForm import/> }.into_any()
-        }
+    // Um Memo: cada linha corrigida muda a lista, e não pode refazer a conferência.
+    let step = Memo::new(move |_| import.step());
+    let body = move || match step.get() {
+        Step::Check => view! { <CheckList import/> }.into_any(),
+        Step::Search => view! { <SearchProgress import/> }.into_any(),
+        Step::Paste => view! { <PasteForm import/> }.into_any(),
     };
     // A mudança de passo troca o que está na janela, e o leitor de tela precisa saber.
     let said = move || {
         if import.is_searching() {
             "Procurando as cartas…".to_owned()
-        } else if import.is_checking() {
+        } else if import.is_saving() {
+            "Gravando…".to_owned()
+        } else if step.get() == Step::Check {
             Totals::new(&import.lines.read()).text()
         } else {
             String::new()
@@ -219,6 +322,7 @@ fn ImportList(modal: Modal, deck: OpenDeck) -> impl IntoView {
         format!("A lista tem {lines} e ainda não foi gravada.")
     };
     let discard = move || {
+        import.saving.set(None);
         import.forget();
         import.leaving.close();
     };
@@ -257,7 +361,7 @@ fn PasteForm(import: Import) -> impl IntoView {
             <textarea
                 class="field"
                 aria-label="Lista de cartas"
-                placeholder="4 Lightning Bolt\n2 Counterspell (CLU) 85\n\nSideboard\n3 Negate"
+                placeholder="4 Lightning Bolt (CLU) 141\n2 Counterspell\n\nSideboard\n3 Negate"
                 autocomplete="off"
                 autocapitalize="off"
                 spellcheck="false"
@@ -291,7 +395,6 @@ fn PasteForm(import: Import) -> impl IntoView {
 
 #[component]
 fn SearchProgress(import: Import) -> impl IntoView {
-    let now = move || import.progress.get();
     // O campo do texto saiu da página com o foco.
     let node = NodeRef::<html::Div>::new();
     Effect::new(move || {
@@ -301,12 +404,7 @@ fn SearchProgress(import: Import) -> impl IntoView {
     });
     view! {
         <div class="searching" node_ref=node tabindex="-1">
-            <p>{move || format!("Procurando as cartas: {} de {}", now().done, now().total)}</p>
-            <progress
-                aria-label="Linhas já procuradas"
-                max=move || now().total.to_string()
-                prop:value=move || now().done.to_string()
-            ></progress>
+            <SearchBar import/>
             <DialogNotices/>
             <Button kind=ButtonKind::Outline on_click=move || import.job.set(None)>
                 "Cancelar"
@@ -316,9 +414,24 @@ fn SearchProgress(import: Import) -> impl IntoView {
 }
 
 #[component]
+fn SearchBar(import: Import) -> impl IntoView {
+    let now = move || import.progress.get();
+    view! {
+        <p>{move || format!("Procurando as cartas: {} de {}", now().done, now().total)}</p>
+        <progress
+            aria-label="Linhas já procuradas"
+            max=move || now().total.to_string()
+            prop:value=move || now().done.to_string()
+        ></progress>
+    }
+}
+
+#[component]
 fn CheckList(import: Import) -> impl IntoView {
     let totals = Memo::new(move |_| Totals::new(&import.lines.read()));
-    let cannot_save = Signal::derive(move || import.is_searching() || totals.get().ready == 0);
+    let cannot_save = Signal::derive(move || {
+        import.is_searching() || import.is_saving() || totals.get().ready == 0
+    });
     let node = NodeRef::<html::Div>::new();
     Effect::new(move || {
         if let Some(node) = node.get() {
@@ -351,7 +464,55 @@ fn CheckList(import: Import) -> impl IntoView {
         rows.collect_view()
     };
     let has_warnings = move || !import.warnings.read().is_empty();
+    let ignored = move || {
+        let lines = import.ignored.get();
+        (!lines.is_empty()).then(|| {
+            let count = plural(
+                lines.len(),
+                "linha não é carta e ficou",
+                "linhas não são cartas e ficaram",
+            );
+            let rows = lines.into_iter().map(|IgnoredLine { line, raw }| {
+                view! { <li>{format!("Linha {line}: \"{}\"", raw.trim())}</li> }
+            });
+            view! {
+                <details class="check-ignored">
+                    <summary>{count} " de fora"</summary>
+                    <ul class="check-warnings">{rows.collect_view()}</ul>
+                </details>
+            }
+        })
+    };
+    let failed = move || match import.fate() {
+        Some(Fate::Failed) => "A lista não foi gravada. O que você conferiu continua aqui.",
+        Some(Fate::Unknown) => {
+            "Não dá para saber se a lista entrou. Olhe o deck antes de gravar de novo."
+        }
+        _ => "",
+    };
+    // A procura de uma linha só se vê nela mesma.
+    let is_long = Memo::new(move |_| {
+        let job = import.job.read();
+        job.as_ref().is_some_and(|job| job.entries.len() > 1)
+    });
     let again = move || {
+        if is_long.get() {
+            let cancel = move || {
+                focus_on(".check-list");
+                import.job.set(None);
+            };
+            return Some(
+                view! {
+                    <div class="searching">
+                        <SearchBar import/>
+                        <Button kind=ButtonKind::Outline on_click=cancel>
+                            "Cancelar"
+                        </Button>
+                    </div>
+                }
+                .into_any(),
+            );
+        }
         let count = totals.get().unreached;
         (count > 0).then(|| {
             let label = if count == 1 {
@@ -366,32 +527,52 @@ fn CheckList(import: Import) -> impl IntoView {
             view! {
                 <Button
                     kind=ButtonKind::Outline
-                    disabled=Signal::derive(move || import.is_searching())
+                    disabled=Signal::derive(move || import.is_searching() || import.is_saving())
                     on_click=run
                 >
                     {label}
                 </Button>
             }
+            .into_any()
         })
     };
     view! {
         <div class="check-list" node_ref=node tabindex="-1" role="group" aria-label="Conferência da lista">
             <div class="search-head">
                 <p>{move || totals.get().text()}</p>
+                <p class="check-failed" role="alert">
+                    {failed}
+                </p>
                 <DialogNotices/>
             </div>
+            <Show when=move || import.has_loose_part.get()>
+                <p class="deck-hint">
+                    "A lista tem uma parte separada por linha em branco, sem título, e tudo foi para o deck principal. Se ela era o sideboard, volte ao texto e escreva \"Sideboard\" antes dela."
+                </p>
+            </Show>
             <Show when=has_warnings>
                 <ul class="check-warnings">{titles}</ul>
             </Show>
+            {ignored}
             {again}
-            <ul class="card-list">
+            <Button
+                kind=ButtonKind::Ghost
+                disabled=Signal::derive(move || import.is_saving())
+                on_click=move || import.rewrite()
+            >
+                "Voltar ao texto"
+            </Button>
+            <ul class="card-list" inert=move || import.is_saving()>
                 <For each=rows key=|at| *at let:at>
                     <CheckRow import at/>
                 </For>
             </ul>
             <div class="check-foot">
-                <Button disabled=cannot_save on_click=move || import.save(OpenDeck::add_cards)>
-                    "Somar ao deck"
+                <Button
+                    disabled=cannot_save
+                    on_click=move || import.save("Lista somada ao deck.", OpenDeck::add_cards)
+                >
+                    {move || if import.is_saving() { "Gravando…" } else { "Somar ao deck" }}
                 </Button>
                 <Button
                     kind=ButtonKind::Outline
@@ -399,9 +580,6 @@ fn CheckList(import: Import) -> impl IntoView {
                     on_click=move || import.replacing.open()
                 >
                     "Deixar com a quantidade da lista"
-                </Button>
-                <Button kind=ButtonKind::Ghost on_click=move || import.rewrite()>
-                    "Voltar ao texto"
                 </Button>
             </div>
         </div>
@@ -453,7 +631,12 @@ fn CheckRow(import: Import, at: usize) -> impl IntoView {
         matches!(resolution, Some(Resolution::Ambiguous(_)))
     });
     view! {
-        <li class="card-row check-row" class:pending=move || need.get() != Need::Nothing>
+        <li
+            class="card-row check-row"
+            class:pending=move || need.get() != Need::Nothing
+            data-line=at
+            tabindex="-1"
+        >
             {image}
             <div class="card-text">
                 <span class="card-name">{name}</span>
@@ -528,7 +711,7 @@ fn FixLine(import: Import, at: usize, line: Memo<Option<Line>>) -> impl IntoView
         is_wrong.set(entry.is_none());
         if let Some(entry) = entry {
             // A linha achada perde o campo, e o foco não pode ir com ele.
-            focus_on(".check-list");
+            focus_on(&format!("[data-line=\"{at}\"]"));
             import.search(vec![entry], Some(vec![at]));
         }
     };
@@ -563,7 +746,7 @@ fn ReplaceQuestion(import: Import) -> impl IntoView {
     let message = move || {
         import.lines.track();
         let list = import.new_cards();
-        let (out, into) = import
+        let Exchange { out, into, swapped } = import
             .deck
             .known()
             .with(|deck| exchange(deck.as_ref().map_or(&[], |deck| &deck.cards), &list));
@@ -572,16 +755,24 @@ fn ReplaceQuestion(import: Import) -> impl IntoView {
             1 => format!("1 cópia {one}"),
             _ => format!("{count} cópias {many}"),
         };
+        let swapped = match swapped {
+            0 => String::new(),
+            1 => " 1 cópia muda de edição ou de acabamento.".to_owned(),
+            _ => format!(" {swapped} cópias mudam de edição ou de acabamento."),
+        };
         format!(
-            "Das cartas da lista, {} do deck e {}. As cartas que não estão na lista ficam como estão.",
+            "Das cartas da lista, {} do deck e {}.{swapped} As cartas que não estão na lista ficam como estão.",
             copies(out, "sai", "saem"),
             copies(into, "entra", "entram"),
         )
     };
     let confirm = move || {
-        import
-            .replacing
-            .close_then(move || import.save(OpenDeck::replace_cards));
+        import.replacing.close_then(move || {
+            import.save(
+                "Quantidades trocadas pelas da lista.",
+                OpenDeck::replace_cards,
+            );
+        });
     };
     view! {
         <p class="dialog-message">{message}</p>

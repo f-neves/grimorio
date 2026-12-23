@@ -226,7 +226,7 @@ fn said(name: &str, zone: CardZone, fate: Fate, total: Option<u32>) -> String {
         (Fate::Waiting, _) => format!("Adicionando {name}…"),
         (Fate::Saved, Some(total)) => format!("{name} adicionada. {}: {total}.", zone_label(zone)),
         (Fate::Saved, None) => format!("{name} adicionada."),
-        (Fate::Failed, _) => String::new(),
+        (Fate::Failed | Fate::Unknown, _) => String::new(),
     }
 }
 

@@ -327,6 +327,9 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
         }
     });
 
+    // O que a lista colada deixou no deck.
+    let imported = RwSignal::new(String::new());
+
     let list = move || match shown.get() {
         Shown::Missing(Missing::Loading) => view! { <Loading/> }.into_any(),
         Shown::Missing(Missing::Failed(error)) => view! { <ReadError deck error/> }.into_any(),
@@ -365,7 +368,12 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
                 {move || is_known.get().then(|| view! { <Hero deck/> })}
                 {move || has_cards.get().then(|| view! { <Numbers screen/> <Filters screen/> })}
             </div>
-            <div class="deck-cards">{list}</div>
+            <div class="deck-cards">
+                <p class="deck-hint deck-done" role="status">
+                    {imported}
+                </p>
+                {list}
+            </div>
         </div>
         {move || {
             (is_read.get() && screen.picked.read().is_none())
@@ -383,7 +391,7 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
                 })
         }}
         <AddCard modal=screen.add add=move |card| deck.add_card(card)/>
-        {import_list(screen.import, &deck)}
+        {import_list(screen.import, &deck, imported)}
         <DeckDialogs screen name/>
         <CardDialogs screen/>
         <p class="unseen" role="status">

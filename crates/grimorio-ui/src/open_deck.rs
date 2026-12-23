@@ -92,6 +92,29 @@ pub(crate) struct Added {
     pub(crate) total: ArcRwSignal<Option<u32>>,
 }
 
+/// Uma lista que se pediu para gravar.
+#[derive(Clone)]
+pub(crate) struct Imported {
+    pub(crate) fate: ArcRwSignal<Fate>,
+    /// Com quantas cartas o deck ficou, pela resposta do banco.
+    pub(crate) total: ArcRwSignal<Option<u64>>,
+}
+
+impl Imported {
+    fn new() -> Self {
+        Self {
+            fate: ArcRwSignal::new(Fate::Waiting),
+            total: ArcRwSignal::new(None),
+        }
+    }
+
+    /// O banco respondeu.
+    fn answered(&self, written: &CardsWritten) {
+        self.total
+            .set(written.decks.first().map(|deck| deck.card_count));
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct OpenDeck {
     id: StoredValue<DeckId>,
@@ -256,7 +279,9 @@ impl OpenDeck {
     }
 
     /// Soma as cartas de uma lista ao deck, todas ou nenhuma.
-    pub(crate) fn add_cards(self, cards: Vec<NewDeckCard>) {
+    pub(crate) fn add_cards(self, cards: Vec<NewDeckCard>) -> Imported {
+        let imported = Imported::new();
+        let answer = imported.clone();
         let adds: Vec<_> = cards
             .iter()
             .map(|card| (card.clone(), self.new_line()))
@@ -271,22 +296,30 @@ impl OpenDeck {
             mark: Mark::Saving,
             landed: Arc::new(move |before: &Deck, now: &Deck| have_landed(before, now, &wanted)),
             needs_answer: false,
-            fate: None,
+            fate: Some(imported.fate.clone()),
             preview: Arc::new(move |deck| {
                 add_all(&mut deck.cards, &adds);
             }),
             send: Arc::new(move |_| {
                 let call = |store: &Rc<dyn DeckStore>| store.add_cards(id.clone(), cards.clone());
                 let reply = self.store.with_value(call);
-                Box::pin(async move { reply.await.map(|written| self.settle(written, true)) })
+                let answer = answer.clone();
+                Box::pin(async move {
+                    let written = reply.await?;
+                    answer.answered(&written);
+                    Ok(self.settle(written, true))
+                })
             }),
         });
+        imported
     }
 
     /// Deixa as cartas da lista com a quantidade da lista. As outras ficam como estão.
     ///
     /// A tela só muda com a resposta: em que edição fica cada cópia é o banco que decide.
-    pub(crate) fn replace_cards(self, cards: Vec<NewDeckCard>) {
+    pub(crate) fn replace_cards(self, cards: Vec<NewDeckCard>) -> Imported {
+        let imported = Imported::new();
+        let answer = imported.clone();
         // Pode mexer em qualquer linha do deck.
         let mut targets: HashSet<String> = self.known().with_untracked(|deck| {
             let cards = deck.iter().flat_map(|deck| &deck.cards);
@@ -308,15 +341,21 @@ impl OpenDeck {
             // Repetir não muda nada se já entrou, então vale oferecer.
             landed: Arc::new(|_, _| Some(false)),
             needs_answer: false,
-            fate: None,
+            fate: Some(imported.fate.clone()),
             preview: Arc::new(|_| {}),
             send: Arc::new(move |_| {
                 let call =
                     |store: &Rc<dyn DeckStore>| store.replace_cards(id.clone(), cards.clone());
                 let reply = self.store.with_value(call);
-                Box::pin(async move { reply.await.map(|written| self.settle(written, true)) })
+                let answer = answer.clone();
+                Box::pin(async move {
+                    let written = reply.await?;
+                    answer.answered(&written);
+                    Ok(self.settle(written, true))
+                })
             }),
         });
+        imported
     }
 
     /// Zero tira a carta do deck.

@@ -90,14 +90,28 @@ pub struct ListWarning {
     pub kind: WarningKind,
 }
 
+/// Uma linha que não virou carta nem trocou a zona.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoredLine {
+    /// Número da linha, a partir de 1.
+    pub line: usize,
+    pub raw: String,
+}
+
 /// O que se leu da lista.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedList {
     pub entries: Vec<ParsedEntry>,
     pub warnings: Vec<ListWarning>,
+    /// Comentário, bloco "About", título de grupo por tipo e linha sem nome. As vazias e
+    /// as que têm aviso não estão aqui.
+    pub ignored: Vec<IgnoredLine>,
+    /// Há linha em branco entre as cartas e nada que diga a zona: se a segunda parte era o
+    /// sideboard, foi para o deck principal.
+    pub has_loose_part: bool,
 }
 
-/// Lê a lista colada. Linha vazia e comentário são ignorados; título de seção,
+/// Lê a lista colada. Linha vazia e comentário não viram carta; título de seção,
 /// em inglês ou português, troca a zona; linha sem quantidade vale uma cópia.
 pub fn parse_deck_list(text: &str) -> ParsedList {
     let mut list = ParsedList::default();
@@ -109,12 +123,19 @@ pub fn parse_deck_list(text: &str) -> ParsedList {
     let mut skipping = false;
     let mut without_quantity = Vec::new();
     let mut uses_quantity = false;
+    // Para a parte solta: algo já disse a zona, e há linha em branco desde a última carta.
+    let (mut has_zones, mut has_gap, mut has_parts) = (false, false, false);
 
     for (number, raw) in (1..).zip(lines(text)) {
         let line = trim(raw);
         if line.is_empty() {
+            has_gap = true;
             continue;
         }
+        let ignored = IgnoredLine {
+            line: number,
+            raw: raw.to_owned(),
+        };
         let warning = |kind| ListWarning {
             line: number,
             raw: raw.to_owned(),
@@ -124,24 +145,31 @@ pub fn parse_deck_list(text: &str) -> ParsedList {
         match header(line) {
             Some(Header::Skip) => {
                 skipping = true;
+                list.ignored.push(ignored);
                 continue;
             }
             Some(Header::Zone(next)) => {
                 (zone, filled) = (next, says_empty(line));
                 skipping = false;
+                has_zones = true;
                 continue;
             }
             None => {}
         }
         if skipping {
+            list.ignored.push(ignored);
             continue;
         }
         // Também antes do comentário: "// Creatures (2)".
         if is_type_title(line) {
             zone = zone.after_title(filled);
+            has_zones = true;
+            list.ignored.push(ignored);
             continue;
         }
         if line.starts_with('#') || line.starts_with("//") {
+            has_zones = true;
+            list.ignored.push(ignored);
             continue;
         }
         let (line, line_zone) = match strip_sideboard_mark(line) {
@@ -152,10 +180,12 @@ pub fn parse_deck_list(text: &str) -> ParsedList {
         if quantity.is_none() && looks_like_title(line) {
             list.warnings.push(warning(WarningKind::UnknownSection));
             zone = zone.after_title(filled);
+            has_zones = true;
             continue;
         }
         let card = clean_card(quantity.map_or(line, |(_, rest)| rest));
         if card.name.is_empty() {
+            list.ignored.push(ignored);
             continue;
         }
         if quantity.is_some() {
@@ -165,6 +195,9 @@ pub fn parse_deck_list(text: &str) -> ParsedList {
         }
         let card_zone = card.zone.unwrap_or(line_zone);
         filled |= card_zone == zone;
+        has_zones |= card_zone != zone;
+        has_parts |= has_gap && !list.entries.is_empty();
+        has_gap = false;
         list.entries.push(ParsedEntry {
             quantity: quantity.map_or(1, |(amount, _)| amount),
             name: card.name.to_owned(),
@@ -179,7 +212,14 @@ pub fn parse_deck_list(text: &str) -> ParsedList {
         list.warnings.append(&mut without_quantity);
         list.warnings.sort_by_key(|warning| warning.line);
     }
+    list.has_loose_part = has_parts && !has_zones;
     list
+}
+
+/// A linha diz quantas cópias?
+pub fn has_quantity(raw: &str) -> bool {
+    let line = trim(raw);
+    split_quantity(strip_sideboard_mark(line).unwrap_or(line)).is_some()
 }
 
 enum Header {

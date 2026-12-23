@@ -119,8 +119,21 @@ impl DeckStore for Bank {
         })
     }
 
-    fn add_cards(&self, _: DeckId, _: Vec<NewDeckCard>) -> Reply<CardsWritten> {
-        unused()
+    fn add_cards(&self, id: DeckId, new: Vec<NewDeckCard>) -> Reply<CardsWritten> {
+        let is_it = move |deck: &Deck| deck.summary.id == id;
+        self.reply("add_cards", is_it, move |deck| {
+            for new in &new {
+                let line = NewLine {
+                    id: DeckCardId(format!("{}-{}", deck.summary.id.0, new.name)),
+                    deck_id: deck.summary.id.clone(),
+                    added_at: 0,
+                };
+                let _ = add_line(&mut deck.cards, new, line);
+            }
+            let copies = deck.cards.iter().map(|card| u64::from(card.quantity));
+            deck.summary.card_count = copies.sum();
+            written(deck, deck.cards.clone(), Vec::new())
+        })
     }
 
     fn set_quantity(&self, id: DeckCardId, quantity: u32) -> Reply<CardsWritten> {
@@ -284,15 +297,19 @@ async fn settle() {
     }
 }
 
-fn add(deck: &OpenDeck, name: &str) -> Added {
-    deck.add_card(NewDeckCard {
+fn card(name: &str, quantity: u32) -> NewDeckCard {
+    NewDeckCard {
         name: name.to_owned(),
         zone: CardZone::Main,
-        quantity: 1,
+        quantity,
         finish: CardFinish::Nonfoil,
         proxy: false,
         printing: None,
-    })
+    }
+}
+
+fn add(deck: &OpenDeck, name: &str) -> Added {
+    deck.add_card(card(name, 1))
 }
 
 /// O que a tela mostra.
@@ -394,4 +411,63 @@ async fn the_same_card_in_another_deck_does_not_take_the_retry_away() {
     let reports = scene.reports();
     assert!(matches!(reports[..], [(_, Some(_))]));
     assert_eq!(shown(&b), [line("nova", 1)]);
+}
+
+#[wasm_bindgen_test]
+async fn a_list_that_failed_can_be_added_again_and_says_the_total_of_the_bank() {
+    let scene = Scene::new();
+    let deck = scene.open("a").await;
+    let imported = deck.add_cards(vec![card("um", 1), card("dois", 2)]);
+    settle().await;
+    scene.answer("add_cards", Verdict::Fall).await;
+    assert_eq!(imported.fate.get_untracked(), Fate::Failed);
+    assert_eq!(imported.total.get_untracked(), None);
+    let retry = scene.reports().pop().and_then(|(_, retry)| retry);
+    assert!(retry.is_some());
+    if let Some(retry) = retry {
+        retry();
+    }
+    settle().await;
+    assert_eq!(imported.fate.get_untracked(), Fate::Waiting);
+    scene.answer("add_cards", Verdict::Save).await;
+    assert_eq!(imported.fate.get_untracked(), Fate::Saved);
+    assert_eq!(imported.total.get_untracked(), Some(3));
+    assert_eq!(scene.bank.lines("a"), [line("um", 1), line("dois", 2)]);
+}
+
+#[wasm_bindgen_test]
+async fn a_list_found_in_part_is_not_said_to_have_failed() {
+    let scene = Scene::new();
+    let deck = scene.open("a").await;
+    add(&deck, "um");
+    settle().await;
+    scene.answer("add_card", Verdict::Save).await;
+    let imported = deck.add_cards(vec![card("um", 1), card("dois", 2)]);
+    settle().await;
+    // Outra aba mexeu numa das linhas antes de esta reler.
+    for deck in scene.bank.decks.borrow_mut().iter_mut() {
+        deck.cards.iter_mut().for_each(|card| card.quantity = 2);
+    }
+    scene.answer("add_cards", Verdict::Fall).await;
+    assert_eq!(imported.fate.get_untracked(), Fate::Unknown);
+    let reports = scene.reports();
+    assert!(matches!(
+        reports[..],
+        [("Não consegui somar a lista ao deck", None)]
+    ));
+}
+
+#[wasm_bindgen_test]
+async fn a_sum_that_does_not_fit_fails_and_changes_nothing() {
+    let scene = Scene::new();
+    let deck = scene.open("a").await;
+    add(&deck, "um");
+    settle().await;
+    scene.answer("add_card", Verdict::Save).await;
+    let imported = deck.add_cards(vec![card("um", u32::MAX), card("dois", 1)]);
+    settle().await;
+    assert_eq!(shown(&deck), [line("um", 1)]);
+    scene.answer("add_cards", Verdict::Refuse).await;
+    assert_eq!(imported.fate.get_untracked(), Fate::Failed);
+    assert_eq!(shown(&deck), [line("um", 1)]);
 }
