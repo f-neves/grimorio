@@ -7,6 +7,9 @@
   // Com a política, compilar também exige que o motor a entenda.
   var PROBE = [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 1, 111, 0];
 
+  // Carga que não termina nem dá erro também deixaria a página vazia.
+  var LIMIT = 30000;
+
   var isApp = location.hostname === 'tauri.localhost';
   var isDone = false;
   var hasStarted = false;
@@ -21,9 +24,16 @@
     }
   }
 
-  function outdated() {
+  function unsupported() {
     var found = /Chrom(?:e|ium)\/(\d+)/.exec(navigator.userAgent);
     var version = found ? Number(found[1]) : 0;
+    if (version >= MINIMUM) {
+      return [
+        'O Grimório não abriu',
+        'O WebAssembly está desligado neste navegador, e o Grimório precisa dele.',
+        'Ligue-o nas configurações de segurança ' + (isApp ? 'do aparelho' : 'do navegador') + ' e abra de novo.'
+      ];
+    }
     if (isApp) {
       return [
         'Atualize o WebView',
@@ -73,7 +83,7 @@
   }
 
   if (!compiles()) {
-    stop(outdated());
+    stop(unsupported());
     return;
   }
 
@@ -86,7 +96,9 @@
   }
   window.addEventListener('error', onError, true);
   window.addEventListener('unhandledrejection', onError);
+  var timer = setTimeout(function () { stop(failed()); }, LIMIT);
   window.addEventListener('TrunkApplicationStarted', function () {
+    clearTimeout(timer);
     isDone = true;
     hasStarted = true;
     // O erro era de fora, de uma extensão do navegador por exemplo, e a página abriu.

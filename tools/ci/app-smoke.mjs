@@ -237,8 +237,8 @@ async function ask(call) {
 }
 
 /** Põe a carta direto no banco: ainda não há tela que faça isso. */
-async function addCard(deck, printing, zone, quantity) {
-  const card = { name: printing.name, zone, quantity, finish: 'Nonfoil', proxy: false };
+async function addCard(deck, printing, zone, quantity, finish = 'Nonfoil', proxy = false) {
+  const card = { name: printing.name, zone, quantity, finish, proxy };
   let answer;
   // A montagem 62 ainda recebia a impressão sem o `Asked`.
   for (const form of [{ Asked: printing }, printing]) {
@@ -248,19 +248,25 @@ async function addCard(deck, printing, zone, quantity) {
   throw new Error(`o banco recusou a carta: ${JSON.stringify(answer)}`);
 }
 
-/** Confere no banco as cartas do deck: quantidade, nome, zona e impressão. */
+/** Confere no banco as cartas do deck, com tudo o que `addCard` gravou. */
 async function hasCards(deck, expected) {
   const answer = await ask({ read: { deck } });
   if (!answer.Ok) throw new Error(`o banco não leu o deck: ${JSON.stringify(answer)}`);
-  const line = (quantity, name, zone, id) => `${quantity} ${name} em ${zone} (${id})`;
-  const found = answer.Ok.cards.map((card) => line(card.quantity, card.name, card.zone, card.printing_id)).sort().join('; ');
-  const wanted = expected.map(([card, zone, quantity]) => line(quantity, card.name, zone, card.id)).sort().join('; ');
-  if (found !== wanted) throw new Error(`esperava as cartas "${wanted}", há "${found}"`);
+  const line = (quantity, name, zone, id, finish, proxy) =>
+    `${quantity} ${name} em ${zone} (${id}, ${finish}${proxy ? ', proxy' : ''})`;
+  const found = answer.Ok.cards.map((card) =>
+    line(card.quantity, card.name, card.zone, card.printing_id, card.finish, card.proxy),
+  );
+  const wanted = expected.map(([card, zone, quantity, finish, proxy]) =>
+    line(quantity, card.name, zone, card.id, finish, proxy),
+  );
+  const [has, wants] = [found, wanted].map((lines) => lines.sort().join('; '));
+  if (has !== wants) throw new Error(`esperava as cartas "${wants}", há "${has}"`);
 }
 
 const OLD_CARDS = [
-  [OPT, 'Main', 4],
-  [DELVER, 'Side', 2],
+  [OPT, 'Main', 4, 'Nonfoil', true],
+  [DELVER, 'Side', 2, 'Foil', false],
 ];
 let oldDeck = '';
 async function killedAndBack() {

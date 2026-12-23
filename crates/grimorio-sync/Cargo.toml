@@ -1,0 +1,20 @@
+[package]
+name = "grimorio-sync"
+description = "Os dados do usuário na conta: por enquanto, só a leitura."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+grimorio-core.workspace = true
+grimorio-supabase.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+# Sem elas, o núcleo não compila os testes daqui fora da página.
+grimorio-core = { workspace = true, features = ["unicode-tables"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

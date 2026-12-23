@@ -236,6 +236,37 @@ Linha que se juntou a outra, também a que sai porque a lista trocou a edição 
 
 Bateria nos dois lados: `cargo test -p grimorio-store`, e o mesmo com `--target wasm32-unknown-unknown`, que abre o Chrome sem janela e grava em OPFS. O segundo precisa do `wasm-bindgen-test-runner` 0.2.130 no `PATH`, do `chromedriver` da versão do Chrome em `CHROMEDRIVER` e de um `clang` com alvo WebAssembly. O teste `timings` só mede e fica de fora: roda com `-- --include-ignored timings`.
 
+## `grimorio-supabase`
+
+Cliente do Supabase: entra na conta, mantém a sessão e lê tabelas. Não grava em tabela nenhuma, não conhece o Grimório e não depende de outro crate daqui.
+
+| Item | O que é |
+|---|---|
+| `Config::new` | endereço e chave pública do projeto, vindos da montagem. `None` se falta um deles, ou se o endereço não é `https` (ou `http` no próprio computador) |
+| `Supabase::sign_in` | e-mail e senha; devolve o `User`. A senha não é guardada |
+| `Supabase::sign_out` | sai só deste aparelho. A sessão some daqui mesmo com erro, que só diz que o servidor não ficou sabendo |
+| `Supabase::user` | de quem é a sessão guardada, sem perguntar ao servidor |
+| `Supabase::read` | uma página de um `Select`, com a contagem exata. Pede o usuário: se a sessão agora é de outro, recusa |
+| `Transport`, `SessionStorage` | a rede com o relógio, e o lugar da sessão. No WebAssembly são `Fetch` e `LocalStorage` |
+
+- Senha, chave, sessão, e-mail, corpo de resposta e valor de consulta não aparecem em `Debug` nem em mensagem de erro. Do servidor, só passa o código do erro, e só se tiver forma de código.
+- A sessão é renovada 90 segundos antes de vencer, contando o tempo desde que chegou, pelo relógio do aparelho: hora errada não atrapalha. Se o servidor disser antes que venceu, renova uma vez e pede de novo.
+- A sessão guardada só é apagada ao sair ou quando o servidor diz que ela acabou. Sem rede, ou com outra resposta no caminho, fica.
+- Duas abas: se a sessão guardada mudou durante a renovação, vale a guardada.
+- Uma leitura sem resposta ou com erro 5xx é pedida até três vezes. Entrar e renovar, uma só.
+- Resposta de mais de 16 MB é largada (`TooBig`), e a que passa 20 segundos parada, também (`Offline`).
+
+## `grimorio-sync`
+
+A conta do site antigo (ADR 0009). Só lê.
+
+`download` devolve a `Account` inteira ou um erro, nunca uma parte: decks, cartas, coleção, locais, etiquetas e cartas usadas em vários decks, cada linha com o `id` que tem na conta e na forma `Raw...` que `grimorio-core::backup` confere.
+
+- Só pede as colunas usadas, em páginas pela chave. Se a contagem não fecha, `Incomplete`; linha de outro usuário, `NotYours`.
+- As tabelas não são lidas no mesmo instante. Carta sem o deck dela, ou coleção sem o local, faz ler tudo mais uma vez.
+- Lista vazia não prova conta vazia: a tabela que nega o acesso também volta sem linhas. A tela não pode dizer que a conta está vazia sem essa ressalva.
+- A sessão fica em `SESSION_KEY`, que não é a chave do site antigo.
+
 ## `grimorio-ui`
 
 Telas e componentes em Leptos, comuns ao site e ao aplicativo.
@@ -279,13 +310,13 @@ Na montagem de desenvolvimento, os decks vêm de um banco na memória da página
 
 Aplicativo Android, pacote `com.neves.grimorio.dev`, montado só pelo CI. O crate tem duas entradas, com dependências separadas por alvo: a biblioteca nativa, com o Tauri, e o binário `page`, em WebAssembly, que monta a `App` do `grimorio-ui`. Fora desses dois alvos fica só a thread do banco, com os testes, e as conferências do workspace não pedem as bibliotecas do Tauri. O projeto Android fica versionado em `gen/android`.
 
-O workflow **Emulador**, pelo botão, passa `tools/ci/app-smoke.mjs` no APK `x86_64` de uma montagem do Aplicativo: instalar por cima de outra, criar e renomear deck, fechar, ser encerrado pelo Android e reabrir. O roteiro procura `Novo deck` e `Menu de <nome>` nos `aria-label`, as classes `deck-menu` e `deck-link` e os textos dos botões das janelas; com a opção das cartas, também `card-row`. Não substitui a prova num aparelho: os toques são da página, e não há teclado, TalkBack nem área segura.
+O workflow **Emulador**, pelo botão, passa `tools/ci/app-smoke.mjs` no APK `x86_64` de uma montagem do Aplicativo: instalar por cima de outra, com as cartas do deck conferidas no banco depois da troca (quantidade, nome, zona, impressão, acabamento e proxy), criar e renomear deck, fechar, ser encerrado pelo Android e reabrir. O botão escolhe também outros roteiros: `app-upgrade.mjs` repete a troca com três decks e confere a ordem, o arquivo do banco, que da abertura em diante, parado, o aplicativo não manda nada para a rede (a consulta de nome sai pelo sistema e não é contada) e que a versão antiga não volta por cima; `app-deck.mjs` é a tela do deck; `app-shell.mjs`, a casca (abertura presa, rede, saída para outro endereço e cabeçalhos que saem, cada parte uma escolha); `app-search.mjs`, a busca de cartas; `app-webview.mjs`, o aviso de WebView antigo. A fumaça procura `Novo deck` e `Menu de <nome>` nos `aria-label`, as classes `deck-menu` e `deck-link` e os textos dos botões das janelas; com a opção das cartas, também `card-row`. Não substitui a prova num aparelho: os toques são da página, e não há teclado, TalkBack nem área segura.
 
 O que a casca garante às telas:
 
 - **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. Nas outras telas que têm a barra `.tabs`, passa antes por Decks, tocando na aba com `data-home-tab`. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
 - **Barras e teclado:** o WebView termina antes deles, então os `safe-area-inset` valem zero.
-- **Endereço de fora:** a página não sai do aplicativo. Link, troca de endereço e formulário para outro lugar são recusados, sem aviso. O link que tiver de abrir no navegador do celular vai precisar de um comando da casca, que ainda não existe. São duas travas, a recusa de navegação da casca e o `form-action` da política, e tirar qualquer uma reabre a saída. Medido no Android 14, WebView 113:
+- **Endereço de fora:** a página não sai do aplicativo. Link, troca de endereço e formulário para outro lugar são recusados, sem aviso. Documento feito na própria página, por `blob:`, também: a casca só aceita `http` na origem do aplicativo. O link que tiver de abrir no navegador do celular vai precisar de um comando da casca, que ainda não existe. São duas travas, a recusa de navegação da casca e o `form-action` da política, e tirar qualquer uma reabre a saída. Medido no Android 14, WebView 113:
 
   | Jeito de sair | sem trava | só a política | só a casca | as duas |
   |---|---|---|---|---|
