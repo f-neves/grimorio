@@ -18,14 +18,15 @@ use crate::storage::Reply;
 /// busca: nenhum pedido novo sai, e o que estava a caminho é abandonado.
 pub type Search<T> = Pin<Box<dyn Future<Output = T>>>;
 
-/// Por que a rede não respondeu. Tentar de novo pode dar certo.
+/// Por que não houve resposta. Com `Offline` e `Busy`, vale tentar de novo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SearchError {
     /// Sem internet, ou o Scryfall não respondeu a tempo.
     Offline,
     /// O Scryfall pediu para esperar, e as novas tentativas também não passaram.
     Busy,
-    /// Resposta que não se entende. O texto é para diagnóstico.
+    /// Pedido recusado, nome com cartas demais ou resposta que não se entende: tentar de
+    /// novo dá o mesmo. O texto é para diagnóstico.
     Failed(String),
 }
 

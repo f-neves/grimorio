@@ -22,7 +22,7 @@ use grimorio_core::search::{
     CardIndex, CardSearch, Edition, Editions, FoundCard, FoundCards, KnownCards, Progress,
     ResolvedEntry, Search, SearchError, Source,
 };
-use grimorio_core::text::normalize_name;
+use grimorio_core::text::search_name;
 
 pub use card::BulkCard;
 use card::{Page, best, can_be_asked, found, goes_in_a_deck, key, matches};
@@ -99,7 +99,7 @@ impl CardSearch for Scryfall {
 impl Inner {
     /// `asks_web` é o pedido do usuário para procurar também na rede.
     async fn search(&self, text: &str, asks_web: bool) -> FoundCards {
-        let text = normalize_name(text).replace('æ', "ae");
+        let text = search_name(text);
         if text.is_empty() {
             return FoundCards::default();
         }

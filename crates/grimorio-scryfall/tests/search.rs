@@ -711,6 +711,26 @@ fn blanks_and_tokens_are_other_names() {
     assert_eq!(names(&typed(&world, &search, "soldier")), [""; 0]);
 }
 
+/// O cartão de tema, o marcador e a ficha que o Scryfall mostra como cartas.
+#[test]
+fn what_does_not_go_in_a_deck_is_not_an_answer() {
+    for (name, layout, kind) in [
+        ("Goblins", "front_card", "Card"),
+        ("Experience", "normal", "Card"),
+        ("Monster // Sorcerer", "flip", "Token Enchantment"),
+    ] {
+        let mut extra = raw(name, 1);
+        extra["layout"] = layout.into();
+        extra["type_line"] = kind.into();
+        let all = page(&[extra], false);
+        let (world, device, search) = scene();
+        world.fail([all.clone(), page(&[], false), all]);
+        let found = described(&world, &search, &format!("1 {name}"));
+        assert_eq!(found, ["não existe"], "{name}");
+        assert_eq!(*device.seen.borrow(), []);
+    }
+}
+
 /// A recusa vale só para a linha que o Scryfall não aceita.
 #[test]
 fn a_refused_line_does_not_stop_the_others() {

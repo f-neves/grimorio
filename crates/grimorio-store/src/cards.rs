@@ -2,7 +2,7 @@
 //! pronto. Fica separado do banco do usuário, que não depende dele para nada.
 
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{self, ErrorKind, Write};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -10,11 +10,12 @@ use flate2::write::GzDecoder;
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{IndexFile, IndexState};
 use grimorio_core::storage::StoreError;
-use rusqlite::{Connection, ToSql};
+use grimorio_core::text::search_name;
+use rusqlite::{Connection, ErrorCode, ToSql};
 use sha2::{Digest, Sha256};
 
 use crate::folder::{CardFolder, PREFIX, SUFFIX};
-use crate::known::{read, words};
+use crate::known::{fits_a_name, read, words};
 use crate::{Outcome, Store, failed};
 
 /// O formato que este programa lê, no `user_version` do arquivo. Quem o grava é o
@@ -55,9 +56,31 @@ struct Incoming {
 #[derive(Debug)]
 enum Body {
     Empty,
-    Gzip(Box<GzDecoder<Vec<u8>>>),
+    Gzip(Box<GzDecoder<Capped>>),
     /// O navegador já descomprimiu, porque o servidor disse que era `gzip`.
-    Plain(Vec<u8>),
+    Plain(Capped),
+}
+
+/// Bytes até um limite. O que passa dele é erro, antes de ocupar a memória: um pedaço
+/// pequeno pode se abrir em centenas de megabytes.
+#[derive(Debug)]
+struct Capped {
+    bytes: Vec<u8>,
+    most: usize,
+}
+
+impl Write for Capped {
+    fn write(&mut self, part: &[u8]) -> io::Result<usize> {
+        if part.len() > self.most - self.bytes.len() {
+            return Err(ErrorKind::FileTooLarge.into());
+        }
+        self.bytes.extend_from_slice(part);
+        Ok(part.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl Store {
@@ -87,8 +110,8 @@ impl Store {
             return Ok(Vec::new());
         };
         let found = current.containing(text, limit);
-        if found.is_err() {
-            // O arquivo se estragou. Sem ele, a próxima abertura baixa outro.
+        if found.is_err() && current.is_broken() {
+            // Sem ele, a próxima abertura baixa outro.
             cards.discard();
         }
         found
@@ -220,8 +243,24 @@ impl Current {
         })
     }
 
+    /// O arquivo se estragou? A leitura que falhou por outro motivo não conta.
+    fn is_broken(&self) -> bool {
+        let sql = "PRAGMA quick_check(1)";
+        let answer = self.conn.query_row(sql, [], |row| row.get::<_, String>(0));
+        match answer {
+            Ok(answer) => answer != "ok",
+            Err(error) => matches!(
+                error.sqlite_error_code(),
+                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+            ),
+        }
+    }
+
     fn containing(&self, text: &str, limit: u32) -> Outcome<Vec<Printing>> {
-        let (text, words) = words(text);
+        let (text, words) = words(&search_name(text));
+        if !fits_a_name(&text) {
+            return Ok(Vec::new());
+        }
         let has = " AND instr(n.name, ?) > 0".repeat(words.len());
         let sql = format!(
             "SELECT {}, {}, p.set_code, p.collector_number, p.lang, c.name,
@@ -258,36 +297,30 @@ impl Incoming {
             .decode(part)
             .map_err(|_| StoreError::Invalid("pedaço que não é base64".into()))?;
         if let Body::Empty = self.body {
+            let bytes = Capped {
+                bytes: Vec::new(),
+                most: usize::try_from(self.file.opened_bytes).unwrap_or(usize::MAX),
+            };
             self.body = if part.starts_with(&GZIP) {
-                Body::Gzip(Box::new(GzDecoder::new(Vec::new())))
+                Body::Gzip(Box::new(GzDecoder::new(bytes)))
             } else {
-                Body::Plain(Vec::new())
+                Body::Plain(bytes)
             };
         }
-        let size = match &mut self.body {
-            Body::Empty => 0,
-            Body::Gzip(opened) => {
-                opened.write_all(&part).map_err(|_| corrupt())?;
-                opened.get_ref().len()
-            }
-            Body::Plain(bytes) => {
-                bytes.extend_from_slice(&part);
-                bytes.len()
-            }
+        let written = match &mut self.body {
+            Body::Empty => Ok(()),
+            Body::Gzip(opened) => opened.write_all(&part),
+            Body::Plain(bytes) => bytes.write_all(&part),
         };
-        if u32::try_from(size).is_ok_and(|size| size <= self.file.opened_bytes) {
-            Ok(self)
-        } else {
-            Err(corrupt())
-        }
+        written.map(|()| self).map_err(|_| corrupt())
     }
 
     /// O arquivo aberto, se é mesmo o anunciado.
     fn finish(self) -> Outcome<Vec<u8>> {
         let bytes = match self.body {
             Body::Empty => Vec::new(),
-            Body::Gzip(opened) => opened.finish().map_err(|_| corrupt())?,
-            Body::Plain(bytes) => bytes,
+            Body::Gzip(opened) => opened.finish().map_err(|_| corrupt())?.bytes,
+            Body::Plain(bytes) => bytes.bytes,
         };
         let mut hash = String::with_capacity(64);
         for byte in Sha256::digest(&bytes) {
@@ -309,4 +342,31 @@ fn corrupt() -> StoreError {
 /// O banco trocou de aba ou caiu no meio, e o que tinha chegado se perdeu.
 fn not_started() -> StoreError {
     StoreError::Invalid("pedaço de índice sem começo".into())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::io::Write as _;
+
+    use flate2::Compression;
+    use flate2::write::{GzDecoder, GzEncoder};
+
+    use super::Capped;
+
+    /// 40 KB que se abrem em 40 MB param no limite, e não depois de abertos.
+    #[test]
+    #[expect(clippy::unwrap_used, reason = "teste")]
+    fn a_small_part_that_swells_stops_at_the_limit() {
+        let mut zip = GzEncoder::new(Vec::new(), Compression::fast());
+        for _ in 0..40 {
+            zip.write_all(&[0; 1024 * 1024]).unwrap();
+        }
+        let zip = zip.finish().unwrap();
+        let mut opened = GzDecoder::new(Capped {
+            bytes: Vec::new(),
+            most: 100_000,
+        });
+        opened.write_all(&zip).unwrap_err();
+        assert!(opened.get_ref().bytes.capacity() < 300_000);
+    }
 }

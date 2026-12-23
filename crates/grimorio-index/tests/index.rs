@@ -9,7 +9,7 @@ use std::{env, fs, process};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use grimorio_core::search::IndexFile;
-use grimorio_index::{FORMAT, Index};
+use grimorio_index::{FORMAT, Index, IndexError, check};
 use grimorio_store::{CardFolder, Store};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -150,6 +150,8 @@ fn real_cards_are_read() {
         ("conjurer's closet", "drc 126 Conjurer's Closet"),
         ("the recycler", "sld 919 Loxodon Warhammer"),
         ("loxodon warhammer", "onc 135 Loxodon Warhammer"),
+        ("relampago", "avr 159 Thunderbolt"),
+        ("lim-dul's vault", "c13 197 Lim-Dûl's Vault"),
         (
             "delver of secrets // insectile aberration",
             "inr 60 Delver of Secrets // Insectile Aberration",
@@ -157,8 +159,12 @@ fn real_cards_are_read() {
     ] {
         assert_eq!(find(name), [expected], "{name}");
     }
-    // Outro idioma, ficha, carta só digital, arte e emblema.
+    // Outro idioma, ficha, carta só digital, arte, emblema, cartão de tema e marcador.
     for name in [
+        "goblins",
+        "acorn stash",
+        "monster // sorcerer",
+        "sorcerer",
         "optionen",
         "goblin",
         "potential horizon",
@@ -264,6 +270,45 @@ fn the_common_edition_is_suggested() {
             .unwrap();
         assert_eq!(chosen, "9", "sem a comum, caso {at}");
     }
+}
+
+#[test]
+fn accented_names_are_looked_up_at_the_end() {
+    let folder = Folder::new("acentos");
+    let lines: Vec<String> = include_str!("amostra.jsonl")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    check(&build(&folder, "a.db", &lines)).unwrap();
+    let without = check(&build(&folder, "b.db", &cards()));
+    assert!(
+        matches!(without, Err(IndexError::Missing("relampago"))),
+        "{without:?}"
+    );
+}
+
+/// "æ" e "ae" são o mesmo nome, no índice e na busca.
+#[test]
+fn ligatures_are_written_as_the_search_asks() {
+    let folder = Folder::new("ligaduras");
+    let shown = |name: &str| json!({"name": "Aether Sting", "printed_name": name, "lang": "pt"});
+    let lines = [
+        printing(
+            1,
+            1,
+            json!({"name": "Aether Sting", "flavor_name": "Æther Sting"}),
+        ),
+        printing(1, 2, shown("Ferroada do Æther")),
+        printing(2, 3, shown("Tempestade do Æter")),
+    ];
+    let conn = Connection::open(build(&folder, "a.db", &lines)).unwrap();
+    let mut select = conn.prepare("SELECT name FROM names ORDER BY 1").unwrap();
+    let names = select.query_map([], |row| row.get(0)).unwrap();
+    let names: Vec<String> = names.map(Result::unwrap).collect();
+    for name in ["aether sting", "ferroada do aether", "tempestade do aeter"] {
+        assert!(names.iter().any(|found| found == name), "{name}: {names:?}");
+    }
+    assert!(!names.iter().any(|name| name.contains('æ')), "{names:?}");
 }
 
 #[test]

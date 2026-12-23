@@ -30,6 +30,8 @@ battery! {
     leftovers_are_swept
     a_store_without_a_folder
     by_part_of_the_name
+    a_question_does_not_cost_the_index
+    a_file_that_spoils_is_dropped
 }
 
 const OLD: &str = "2020-01-01T00:00:00+00:00";
@@ -51,6 +53,11 @@ fn index(updated_at: &str, format: u32) -> Vec<u8> {
         ("Ice Storm", None, "ice storm"),
         ("Drop of Honey", None, "drop of honey"),
         ("Adopt", None, "adopt"),
+        (
+            "Aether Sting",
+            Some("Ferroada do Æther"),
+            "ferroada do aether",
+        ),
     ];
     for (at, (name, printed, key)) in (1_u8..).zip(cards) {
         // As duas primeiras são a mesma carta.
@@ -223,4 +230,37 @@ fn by_part_of_the_name(file: &File) {
     assert_eq!(card.oracle_id, "02020202-0202-0202-0202-020202020202");
     assert_eq!((&*card.name, &*card.lang), ("Opt", "pt"));
     assert_eq!((card.colors.len(), card.color_identity.len()), (1, 2));
+}
+
+/// Texto colado por engano não acha nada, e o índice continua lá.
+fn a_question_does_not_cost_the_index(file: &File) {
+    let mut store = open(file);
+    let bytes = index(NEW, 1);
+    send(&mut store, &announced(&bytes), &zipped(&bytes)).unwrap();
+    for text in [
+        "opt ".repeat(1000),
+        "a ".repeat(1000),
+        "opt".repeat(100_000),
+    ] {
+        assert_eq!(store.index_containing(&text, 9), Ok(vec![]));
+        assert_eq!(store.known_containing(&text, 9), Ok(vec![]));
+    }
+    assert_eq!(state(&store), Some((NEW.to_owned(), false)));
+    for text in ["ferroada do Æther", "FERROADA DO AETHER", "æth"] {
+        assert_eq!(store.index_containing(text, 9).unwrap().len(), 1, "{text}");
+    }
+}
+
+/// O arquivo que se estraga depois de aberto sai, e a próxima abertura baixa outro.
+fn a_file_that_spoils_is_dropped(file: &File) {
+    let mut bytes = index(NEW, 1);
+    // A última página é a dos nomes, que só a busca lê.
+    let names = bytes.len() - 4096;
+    bytes[names..].fill(7);
+    file.leave("cartas-aaaa.db", &bytes);
+    let mut store = open(file);
+    assert_eq!(state(&store), Some((NEW.to_owned(), false)));
+    store.index_containing("opt", 9).unwrap_err();
+    assert_eq!(state(&store), None);
+    assert_eq!(file.index_files(), Vec::<String>::new());
 }

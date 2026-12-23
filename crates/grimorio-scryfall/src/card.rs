@@ -4,7 +4,7 @@ use grimorio_core::card_meta::Color;
 use grimorio_core::csv::CardFinish;
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{Edition, FoundCard, SearchError};
-use grimorio_core::text::normalize_name;
+use grimorio_core::text::search_name;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -92,10 +92,19 @@ struct Face {
 }
 
 /// O que o Scryfall também chama de carta, e não vai num deck.
-const NOT_CARDS: [&str; 4] = ["token", "double_faced_token", "emblem", "art_series"];
+const NOT_CARDS: [&str; 5] = [
+    "token",
+    "double_faced_token",
+    "emblem",
+    "art_series",
+    "front_card",
+];
 
+/// Marcador, cartão de tema e ficha também vêm com o leiaute de uma carta comum: esses só o
+/// tipo separa.
 pub(crate) fn goes_in_a_deck(printing: &Printing) -> bool {
-    !NOT_CARDS.contains(&&*printing.layout)
+    let kind = &*printing.type_line;
+    !NOT_CARDS.contains(&&*printing.layout) && kind != "Card" && !kind.starts_with("Token")
 }
 
 /// Coleções que se compram em pacote ou em deck pronto. Ficam de fora Secret Lair, promoções,
@@ -301,7 +310,7 @@ pub(crate) fn is_shown(printing: &Printing) -> bool {
 /// valem iguais o apóstrofo reto e o curvo, e "Fire/Ice" e "Fire // Ice". O sublinhado
 /// conta: "_____ Goblin" não é "Goblin".
 pub(crate) fn key(name: &str) -> String {
-    let name = normalize_name(name).replace('æ', "ae");
+    let name = search_name(name);
     let bare: String = name
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '_')

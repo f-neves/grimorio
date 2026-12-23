@@ -28,7 +28,10 @@ impl Store {
     /// De cada carta, uma impressão por nome. Os nomes mais curtos primeiro, que são
     /// os mais próximos do texto.
     pub fn known_containing(&self, text: &str, limit: u32) -> Outcome<Vec<Printing>> {
-        let (_, words) = words(text);
+        let (text, words) = words(text);
+        if !fits_a_name(&text) {
+            return Ok(Vec::new());
+        }
         let has = " AND instr(n.name, ?) > 0".repeat(words.len());
         let sql = format!(
             "{PRINTING} JOIN (
@@ -58,6 +61,12 @@ impl Store {
             Ok(())
         })
     }
+}
+
+/// Texto colado por engano não é nome de carta, e o SQLite recusa a pergunta com palavras
+/// demais. O nome mais comprido tem 141 letras.
+pub(crate) fn fits_a_name(text: &str) -> bool {
+    text.chars().count() <= 300
 }
 
 /// O texto digitado como os nomes são guardados, e as palavras dele. Sem letra nem número,

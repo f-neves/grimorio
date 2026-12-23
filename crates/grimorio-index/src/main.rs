@@ -8,7 +8,7 @@ use std::io::{BufRead, stdin};
 use std::path::Path;
 use std::process::ExitCode;
 
-use grimorio_index::Index;
+use grimorio_index::{Index, check};
 
 /// Menos cartas que isto é dado cortado no meio. Em 22/12/2026 eram cerca de 34 mil.
 const LEAST: usize = 30_000;
@@ -43,5 +43,6 @@ fn run(path: &Path, updated_at: &str) -> Result<usize, Box<dyn Error>> {
         return Err(format!("só {} cartas: os dados vieram cortados", index.len()).into());
     }
     index.write(path)?;
+    check(path)?;
     Ok(index.len())
 }

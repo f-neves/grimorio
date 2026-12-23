@@ -167,7 +167,9 @@ async fn download(url: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// Confere o índice de nomes cada vez que o banco abre, sem ninguém esperar por isso.
+/// Confere o índice de nomes cada vez que o banco abre, sem ninguém esperar por isso. Se o
+/// banco foi para outra aba e voltou durante um download, o que tinha chegado se perdeu:
+/// quando esse download falha, começa outro.
 /// `failed` recebe o motivo de não ter trocado, para o console.
 pub fn keep_index_fresh(
     access: &dyn StoreAccess,
@@ -177,15 +179,28 @@ pub fn keep_index_fresh(
 ) {
     let failed = Rc::new(failed);
     let is_running = Rc::new(Cell::new(false));
+    let has_reopened = Rc::new(Cell::new(false));
     let check = move |status: StoreStatus| {
-        if status != StoreStatus::Ready || is_running.replace(true) {
+        if status != StoreStatus::Ready {
+            return;
+        }
+        if is_running.replace(true) {
+            has_reopened.set(true);
             return;
         }
         let (site, index) = (site.clone(), index.clone());
         let (failed, is_running) = (failed.clone(), is_running.clone());
+        let has_reopened = has_reopened.clone();
         spawn_local(async move {
-            if let Err(error) = refresh_index(&*site, &*index).await {
+            loop {
+                has_reopened.set(false);
+                let Err(error) = refresh_index(&*site, &*index).await else {
+                    break;
+                };
                 failed(error);
+                if !has_reopened.get() {
+                    break;
+                }
             }
             is_running.set(false);
         });
@@ -196,11 +211,16 @@ pub fn keep_index_fresh(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
     use std::time::Duration;
 
+    use grimorio_core::decks::Printing;
+    use grimorio_core::search::{CardIndex, IndexFile, IndexState, Search};
+    use grimorio_core::storage::{Reply, StoreAccess, StoreError, StoreStatus};
     use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
-    use super::{Fetch, FetchIndex};
+    use super::{Fetch, FetchIndex, keep_index_fresh};
     use crate::client::{Request, Unreachable, Web};
     use crate::index::IndexSite;
 
@@ -234,6 +254,108 @@ mod tests {
         assert_eq!(answer, Err(Unreachable));
         // Largada no meio.
         drop(Fetch.send(get("http://127.0.0.1:1/")));
+    }
+
+    /// O banco, visto da página: abre, vai para outra aba e volta.
+    #[derive(Default)]
+    struct Device {
+        watchers: RefCell<Vec<Box<dyn Fn(StoreStatus)>>>,
+        /// Quantos pedaços ainda se perdem, com o banco indo e voltando.
+        to_lose: Cell<u32>,
+        begun: Cell<u32>,
+        is_finished: Cell<bool>,
+    }
+
+    impl StoreAccess for Device {
+        fn status(&self) -> StoreStatus {
+            StoreStatus::Opening
+        }
+
+        fn watch(&self, changed: Box<dyn Fn(StoreStatus)>) {
+            self.watchers.borrow_mut().push(changed);
+        }
+
+        fn take_over(&self) {}
+
+        fn retry(&self) {}
+    }
+
+    impl Device {
+        fn opens(&self) {
+            for changed in &*self.watchers.borrow() {
+                changed(StoreStatus::Ready);
+            }
+        }
+    }
+
+    impl CardIndex for Device {
+        fn state(&self) -> Reply<Option<IndexState>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn containing(&self, _: String, _: u32) -> Reply<Vec<Printing>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn begin(&self, _: IndexFile) -> Reply<()> {
+            self.begun.set(self.begun.get() + 1);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn append(&self, _: String) -> Reply<()> {
+            let left = self.to_lose.get();
+            if left == 0 {
+                return Box::pin(async { Ok(()) });
+            }
+            self.to_lose.set(left - 1);
+            self.opens();
+            Box::pin(async { Err(StoreError::InUse) })
+        }
+
+        fn finish(&self) -> Reply<()> {
+            self.is_finished.set(true);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct Site;
+
+    impl IndexSite for Site {
+        fn download(&self, _: &str) -> Search<Result<Vec<u8>, Unreachable>> {
+            let manifest = br#"{"format": 1, "updated_at": "2026-12-22", "sha256": "01",
+                "file": "cartas-01.db.gz", "opened_bytes": 9}"#;
+            Box::pin(async move { Ok(manifest.to_vec()) })
+        }
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_store_that_comes_back_gets_the_index() {
+        let device = Rc::new(Device::default());
+        device.to_lose.set(2);
+        let failures = Rc::new(Cell::new(0));
+        let count = failures.clone();
+        keep_index_fresh(&*device, Rc::new(Site), device.clone(), move |_| {
+            count.set(count.get() + 1);
+        });
+        Fetch.wait(Duration::from_millis(20)).await;
+        assert_eq!(device.begun.get(), 0);
+
+        device.opens();
+        Fetch.wait(Duration::from_millis(100)).await;
+        assert!(device.is_finished.get());
+        assert_eq!((device.begun.get(), failures.get()), (3, 2));
+
+        // O que falha com o banco parado no lugar espera a próxima abertura.
+        let nowhere = Rc::new(FetchIndex::new("http://127.0.0.1:1/"));
+        let count = Rc::new(Cell::new(0));
+        let failures = count.clone();
+        let device = Rc::new(Device::default());
+        keep_index_fresh(&*device, nowhere, device.clone(), move |_| {
+            count.set(count.get() + 1);
+        });
+        device.opens();
+        Fetch.wait(Duration::from_millis(500)).await;
+        assert_eq!(failures.get(), 1);
     }
 
     #[wasm_bindgen_test]

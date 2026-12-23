@@ -4,13 +4,14 @@
 //! O mesmo conjunto de cartas dá sempre o mesmo arquivo: tudo é gravado em ordem.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 use std::path::Path;
 
 use grimorio_core::card_meta::Color;
 use grimorio_core::decks::{CardKey, Printing};
+use grimorio_core::text::search_name;
 use grimorio_scryfall::BulkCard;
 use rusqlite::{Connection, Transaction, params};
 
@@ -23,6 +24,10 @@ const SCHEMA: &str = include_str!("schema.sql");
 pub enum IndexError {
     /// Uma linha dos dados que não se entende.
     Line(String),
+    /// Um nome que a busca não acharia, por estar gravado de outro jeito.
+    Name(String),
+    /// O arquivo pronto não acha um nome que tem de estar nele.
+    Missing(&'static str),
     /// O arquivo não pôde ser gravado.
     File(rusqlite::Error),
 }
@@ -31,6 +36,11 @@ impl fmt::Display for IndexError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Line(detail) => write!(f, "linha que não se entende: {detail}"),
+            Self::Name(name) => write!(
+                f,
+                "nome fora da forma da busca (minúsculas, sem acento): \"{name}\""
+            ),
+            Self::Missing(name) => write!(f, "o arquivo não acha \"{name}\""),
             Self::File(error) => write!(f, "arquivo do índice: {error}"),
         }
     }
@@ -162,6 +172,9 @@ impl Index {
                     printing.has_back,
                 ])?;
                 for (text, is_face) in names(printing, at == 0) {
+                    if !is_searchable(&text) {
+                        return Err(IndexError::Name(text));
+                    }
                     name.execute(params![text, is_face, printing_id])?;
                 }
             }
@@ -193,14 +206,50 @@ fn rank<'a>(card: &'a BulkCard, today: &str) -> Rank<'a> {
 
 /// Os nomes por que a impressão é achada, com a regra do banco do usuário. O inglês fica só
 /// na primeira da carta: as outras já são achadas pelo nome que mostram.
-fn names(printing: &Printing, is_first: bool) -> Vec<(String, bool)> {
+fn names(printing: &Printing, is_first: bool) -> BTreeSet<(String, bool)> {
     let key = match &printing.printed_name {
         Some(printed) if !is_first => CardKey::new(printed, None, None, None),
         _ => CardKey::new(&printing.name, None, None, Some(printing)),
     };
-    let whole = key.names().iter().map(|name| (name.clone(), false));
-    let faces = key.faces().iter().map(|face| (face.clone(), true));
+    let whole = key.names().iter().map(|name| (search_name(name), false));
+    let faces = key.faces().iter().map(|face| (search_name(face), true));
     whole.chain(faces).collect()
+}
+
+/// As letras latinas de U+00C0 a U+017F que não são outra letra com acento.
+const WHOLE: &str = "×ðøþß÷đħıĳĸŀŉŋœŧſł";
+
+/// Está na forma em que a busca procura? Não usa as tabelas do Unicode de propósito: se elas
+/// faltarem na montagem do programa, o nome sai com acento e é aqui que se percebe.
+fn is_searchable(name: &str) -> bool {
+    !name.chars().any(|c| {
+        let is_upper = !c.to_lowercase().eq([c]);
+        let is_mark = matches!(c, '\u{300}'..='\u{36f}');
+        let is_accented = matches!(c, '\u{c0}'..='\u{17f}' | '\u{1e00}'..='\u{1eff}');
+        is_upper || is_mark || (is_accented && !WHOLE.contains(c))
+    })
+}
+
+/// Nomes que não saem do jogo, e como a busca os procura.
+const KNOWN: [(&str, &str); 3] = [
+    ("relampago", "Relâmpago"),
+    ("lim-dul's vault", "Lim-Dûl's Vault"),
+    ("jotun grunt", "Jötun Grunt"),
+];
+
+/// Procura no arquivo pronto alguns nomes com acento.
+pub fn check(path: &Path) -> Result<(), IndexError> {
+    let conn = Connection::open(path)?;
+    let mut find = conn.prepare(
+        "SELECT 1 FROM names n JOIN printings p ON p.id = n.printing JOIN cards c ON c.id = p.card
+         WHERE n.name = ?1 AND n.is_face = 0 AND COALESCE(p.printed_name, c.name) = ?2",
+    )?;
+    for (name, shown) in KNOWN {
+        if !find.exists([name, shown])? {
+            return Err(IndexError::Missing(name));
+        }
+    }
+    Ok(())
 }
 
 fn letters(colors: &[Color]) -> String {
@@ -221,4 +270,34 @@ fn uuid(text: &str) -> Result<Vec<u8>, IndexError> {
             .collect()
     });
     bytes.ok_or_else(|| IndexError::Line(format!("uuid inválido: {text}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_searchable;
+
+    /// Não depende de o programa saber tirar acento: os nomes entram como sairiam se ele
+    /// não soubesse.
+    #[test]
+    fn a_name_the_search_would_miss_is_refused() {
+        for name in [
+            "relâmpago",
+            "relampago\u{301}",
+            "Relampago",
+            "ferroada do æther",
+            "jötun grunt",
+            "ệ",
+        ] {
+            assert!(!is_searchable(name), "{name}");
+        }
+        for name in [
+            "relampago",
+            "lim-dul's vault",
+            "_____",
+            "søren ® ×2",
+            "稲妻",
+        ] {
+            assert!(is_searchable(name), "{name}");
+        }
+    }
 }
