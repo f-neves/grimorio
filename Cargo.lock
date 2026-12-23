@@ -1453,6 +1453,7 @@ dependencies = [
  "leptos",
  "leptos_router",
  "serde_json",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
 ]
 

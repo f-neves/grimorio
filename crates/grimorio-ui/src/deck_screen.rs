@@ -13,14 +13,12 @@ use grimorio_core::{
     decks::{DeckCard, DeckCardId, DeckId},
     storage::StoreError,
 };
-use leptos::{
-    ev,
-    prelude::*,
-    wasm_bindgen::JsCast,
-    wasm_split::{SplitLoaderError, wasm_split},
-    web_sys,
-};
+#[cfg(feature = "split")]
+use leptos::wasm_split::wasm_split;
+use leptos::{ev, prelude::*, wasm_bindgen::JsCast, wasm_split::SplitLoaderError, web_sys};
 use leptos_router::hooks::use_params_map;
+#[cfg(feature = "split")]
+use wasm_bindgen_futures::JsFuture;
 
 use crate::{
     Notices,
@@ -207,10 +205,64 @@ fn copies(count: u64) -> String {
 /// Desenha um deck aberto.
 type DeckView = fn(OpenDeck) -> AnyView;
 
-/// O código desta tela, que só é baixado quando um deck abre.
-#[wasm_split(deck, wasm_split_path = leptos::wasm_split, fallible)]
+/// O código desta tela. Com a feature `split` ele fica num arquivo à parte, e chamar esta
+/// função o baixa antes; o `trunk` sozinho não separa os arquivos (`provas/divisao`).
+#[allow(clippy::unnecessary_wraps, reason = "só a baixada falha")]
+#[cfg_attr(
+    feature = "split",
+    wasm_split(
+        deck,
+        wasm_split_path = leptos::wasm_split,
+        preload(load_deck_code),
+        fallible
+    )
+)]
 fn deck_view_code() -> Result<DeckView, SplitLoaderError> {
     Ok(|deck| view! { <OpenedDeck deck/> }.into_any())
+}
+
+/// Por que o código da tela não veio.
+#[derive(Clone, Copy)]
+enum CodeError {
+    Unreached,
+    /// O site já é de outra montagem, e o pedaço desta saiu de lá.
+    #[cfg_attr(
+        not(feature = "split"),
+        expect(dead_code, reason = "só a baixada envelhece")
+    )]
+    Outdated,
+}
+
+/// O site publicado já aponta para outra montagem? Os nomes dos arquivos levam o resumo
+/// dela, então basta procurar no `index.html` de agora o nome do programa desta página.
+#[cfg(feature = "split")]
+async fn is_outdated() -> bool {
+    let program = document()
+        .query_selector("link[rel=modulepreload]")
+        .ok()
+        .flatten();
+    let program = program.and_then(|link| link.get_attribute("href"));
+    let page = async {
+        // O endereço nunca pedido passa por fora do que o navegador guardou.
+        let address = format!("/?{}", js_sys::Date::now());
+        let reply = JsFuture::from(window().fetch_with_str(&address)).await;
+        let reply: web_sys::Response = reply.ok()?.dyn_into().ok()?;
+        let text = JsFuture::from(reply.text().ok()?).await.ok()?;
+        text.as_string().filter(|_| reply.ok())
+    };
+    match (program, page.await) {
+        (Some(program), Some(page)) => page.contains("modulepreload") && !page.contains(&program),
+        _ => false,
+    }
+}
+
+/// Baixa o código desta tela antes de alguém abrir um deck. Se falhar, a tela tenta de
+/// novo quando abrir.
+pub(crate) fn prefetch() {
+    #[cfg(feature = "split")]
+    leptos::task::spawn_local(async {
+        let _ = load_deck_code().await;
+    });
 }
 
 #[component]
@@ -221,9 +273,16 @@ pub(crate) fn DeckScreen() -> impl IntoView {
     let code = RwSignal::new(None);
     let load = move || {
         code.set(None);
+        #[cfg(not(feature = "split"))]
+        code.set(Some(deck_view_code().map_err(|_| CodeError::Unreached)));
+        #[cfg(feature = "split")]
         leptos::task::spawn_local(async move {
-            let loaded = deck_view_code().await;
-            code.try_set(Some(loaded.map_err(drop)));
+            let loaded = match deck_view_code().await {
+                Ok(deck_view) => Ok(deck_view),
+                Err(_) if is_outdated().await => Err(CodeError::Outdated),
+                Err(_) => Err(CodeError::Unreached),
+            };
+            code.try_set(Some(loaded));
         });
     };
     load();
@@ -232,7 +291,20 @@ pub(crate) fn DeckScreen() -> impl IntoView {
             let deck = decks.open(&id.read());
             deck_view(deck)
         }
-        (Some(_), Some(Err(()))) => view! {
+        (Some(_), Some(Err(CodeError::Outdated))) => view! {
+            <ScreenHeader title="Deck" parent="/"/>
+            <div class="content">
+                <ErrorState
+                    title="Recarregue para abrir o deck"
+                    text=expect_context::<Notices>().access.explain(&StoreError::OutdatedPage)
+                />
+                <Button on_click=move || {
+                    let _ = window().location().reload();
+                }>"Recarregar"</Button>
+            </div>
+        }
+        .into_any(),
+        (Some(_), Some(Err(CodeError::Unreached))) => view! {
             <ScreenHeader title="Deck" parent="/"/>
             <div class="content">
                 <ErrorState

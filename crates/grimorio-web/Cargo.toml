@@ -20,6 +20,7 @@ required-features = ["store"]
 # mesmo sem uso.
 [features]
 default = ["store"]
+split = ["grimorio-ui/split"]
 store = [
     "dep:grimorio-store",
     "grimorio-calls/store",

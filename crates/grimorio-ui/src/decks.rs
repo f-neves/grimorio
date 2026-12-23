@@ -12,6 +12,7 @@ use leptos_router::NavigateOptions;
 use crate::{
     Notices,
     deck_list::DeckList,
+    deck_screen,
     dialogs::{Action, ActionMenu, ConfirmDialog, Dialog, Placement, PromptDialog},
     failure::can_retry,
     icons,
@@ -73,6 +74,12 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
         Some(missing) => Shown::Missing(missing),
         None if decks.read().iter().flatten().next().is_none() => Shown::Empty,
         None => Shown::Decks,
+    });
+    // Com a lista na tela, a rede está livre, e o próximo passo costuma ser abrir um deck.
+    Effect::new(move || {
+        if !matches!(*shown.read(), Shown::Missing(_)) {
+            deck_screen::prefetch();
+        }
     });
 
     let menu = DeckMenu::new();

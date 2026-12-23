@@ -6,12 +6,17 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# A tela do deck num arquivo à parte. Só para quem separa os arquivos depois de compilar.
+split = ["dep:wasm-bindgen-futures"]
+
 [dependencies]
 grimorio-core.workspace = true
 js-sys.workspace = true
 leptos.workspace = true
 leptos_router.workspace = true
 serde_json.workspace = true
+wasm-bindgen-futures = { workspace = true, optional = true }
 
 # O teste no Chrome compara as tabelas do crate com as do navegador.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
