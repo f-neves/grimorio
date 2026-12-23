@@ -8,19 +8,25 @@ use std::rc::Rc;
 
 use grimorio_calls::{Remote, Transport};
 use grimorio_core::storage::{StoreAccess, StoreError, StoreStatus, TakeOver};
-use js_sys::Array;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsValue};
-use web_sys::{ErrorEvent, MessageEvent, Worker, WorkerOptions};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{BroadcastChannel, ErrorEvent, MessageEvent, Worker, WorkerOptions};
 
 use crate::desk::{Desk, Falls, Numbered};
 use crate::locks::{self, Held};
-use crate::{Notice, PROTOCOL, TAKE_OVER};
+use crate::{Notice, PROTOCOL, TAKE_OVER, envelope};
 
 /// O arquivo que carrega o worker, na raiz do site.
 const SCRIPT: &str = "/store-worker-loader.js";
 /// Quanto esperar a outra aba, que pode estar congelada em segundo plano.
 const TAKE_OVER_WAIT: i32 = 5_000;
+/// Por onde as páginas falam entre si: o worker no meio de uma gravação não responde.
+const PAGES: &str = "grimorio-pages";
+/// A pergunta de quem pediu o banco, e a resposta de quem ainda grava.
+const ARE_YOU_BUSY: &str = "are-you-busy";
+const BUSY: &str = "busy";
+const OTHER_BUILD: &str = "a página e o banco são de versões diferentes: recarregue a página";
 /// Quanto a abertura pode ficar sem dar notícia. Desfazer uma gravação grande com o
 /// disco ocupado já levou 87 s: cortar antes só faria começar de novo.
 const OPENING_WAIT: i32 = 120_000;
@@ -29,6 +35,7 @@ const OPENING_WAIT: i32 = 120_000;
 /// o estado do banco.
 pub fn open() -> (Remote<Link>, Link) {
     let link = Link(Rc::new(Inner::default()));
+    link.listen_to_pages();
     link.start();
     (Remote(link.clone()), link)
 }
@@ -49,6 +56,12 @@ struct Inner {
     news: Cell<u32>,
     falls: RefCell<Falls>,
     watchers: RefCell<Vec<Watcher>>,
+    pages: RefCell<Option<BroadcastChannel>>,
+    /// Outra aba disse que ainda grava, desde a última pergunta.
+    is_other_busy: Cell<bool>,
+    /// O navegador já respondeu se guarda os dados mesmo com pouco espaço?
+    is_persistent: Cell<Option<bool>>,
+    has_asked_to_persist: Cell<bool>,
 }
 
 type Watcher = Rc<dyn Fn(StoreStatus)>;
@@ -117,10 +130,8 @@ impl Link {
 
     /// Mensagem do worker: a resposta de um pedido ou um [`Notice`].
     fn receive(&self, data: &JsValue) {
-        if let Some(answer) = data.dyn_ref::<Array>() {
-            if let (Some(id), Some(text)) = (number(&answer.get(0)), answer.get(1).as_string()) {
-                self.0.desk.borrow_mut().answer(id, text);
-            }
+        if let Some((id, text)) = envelope::open(data) {
+            self.0.desk.borrow_mut().answer(id, text);
             return;
         }
         let notice = data.as_string().unwrap_or_default();
@@ -128,17 +139,25 @@ impl Link {
         let is_ours = match &notice {
             Ok(Notice::Hello(protocol)) => protocol == PROTOCOL,
             // O carregador só avisa que não deu.
-            Ok(Notice::Broken(_)) => true,
+            Ok(Notice::Broken(_) | Notice::Busy) => true,
+            Ok(Notice::Mismatched) => false,
             _ => self.0.has_greeted.get(),
         };
         if !is_ours {
-            self.fail("a página e o banco são de versões diferentes: recarregue a página".into());
+            self.fail(OTHER_BUILD.into());
             return;
         }
         match notice {
             Ok(Notice::Hello(_)) => self.0.has_greeted.set(true),
             Ok(Notice::Alive) => self.watch_life(),
-            Ok(Notice::Status(status)) => self.set_status(&status),
+            Ok(Notice::Status(status)) => {
+                if status == StoreStatus::Ready {
+                    self.ask_to_persist();
+                }
+                self.set_status(&status);
+            }
+            // Só recomeça a contar o prazo da abertura.
+            Ok(Notice::Busy | Notice::Mismatched) => {}
             Ok(Notice::Broken(detail)) => self.died(self.0.born.get(), &detail),
             Err(error) => self.died(self.0.born.get(), &error.to_string()),
         }
@@ -171,7 +190,6 @@ impl Link {
             return;
         }
         self.stop();
-        self.0.desk.borrow_mut().interrupt();
         let was_opening = *self.0.desk.borrow().status() == StoreStatus::Opening;
         if was_opening || !self.0.falls.borrow_mut().may_restart(js_sys::Date::now()) {
             self.fail(format!("o worker caiu: {detail}"));
@@ -190,10 +208,12 @@ impl Link {
         self.set_status(&StoreStatus::Failed(StoreError::Failed(detail)));
     }
 
+    /// Encerra o worker. O que já estava com ele não vai ter resposta.
     fn stop(&self) {
         if let Some(running) = self.0.running.borrow_mut().take() {
             running.worker.terminate();
         }
+        self.0.desk.borrow_mut().interrupt();
     }
 
     fn set_status(&self, status: &StoreStatus) {
@@ -214,8 +234,7 @@ impl Link {
     }
 
     fn post(&self, (id, call): Numbered) {
-        let message = Array::of2(&id.into(), &call.into());
-        self.tell(&message);
+        self.tell(&envelope::wrap(id, &call));
     }
 
     fn tell(&self, message: &JsValue) {
@@ -225,12 +244,63 @@ impl Link {
         }
     }
 
-    /// Passado o tempo, se a outra aba ainda não soltou o banco, é porque não vai.
+    /// Responde às outras abas se esta ainda grava. Sem o canal, a que pediu o banco
+    /// só não fica sabendo.
+    fn listen_to_pages(&self) {
+        let Ok(pages) = BroadcastChannel::new(PAGES) else {
+            return;
+        };
+        let link = self.clone();
+        let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+            match event.data().as_string().as_deref() {
+                Some(ARE_YOU_BUSY) if link.0.desk.borrow().is_busy() => link.tell_pages(BUSY),
+                Some(BUSY) => link.0.is_other_busy.set(true),
+                _ => {}
+            }
+        });
+        pages.set_onmessage(Some(on_message.into_js_value().unchecked_ref()));
+        *self.0.pages.borrow_mut() = Some(pages);
+    }
+
+    fn tell_pages(&self, message: &str) {
+        if let Some(pages) = &*self.0.pages.borrow() {
+            let _ = pages.post_message(&message.into());
+        }
+    }
+
+    /// Passado o tempo, se a outra aba ainda não soltou o banco nem diz que está
+    /// gravando, é porque não vai.
     fn expect_the_other_tab(&self) {
+        self.0.is_other_busy.set(false);
+        self.tell_pages(ARE_YOU_BUSY);
         let link = self.clone();
         after(TAKE_OVER_WAIT, move || {
-            if link.status() == StoreStatus::InOtherTab(TakeOver::Asked) {
+            if link.status() != StoreStatus::InOtherTab(TakeOver::Asked) {
+                return;
+            }
+            if link.0.is_other_busy.get() {
+                link.expect_the_other_tab();
+            } else {
                 link.set_status(&StoreStatus::InOtherTab(TakeOver::NoAnswer));
+            }
+        });
+    }
+
+    /// Sem isto, o navegador pode apagar o banco quando falta espaço no aparelho.
+    fn ask_to_persist(&self) {
+        if self.0.has_asked_to_persist.replace(true) {
+            return;
+        }
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let Ok(asked) = window.navigator().storage().persist() else {
+            return;
+        };
+        let link = self.clone();
+        spawn_local(async move {
+            if let Ok(answer) = JsFuture::from(asked).await {
+                link.0.is_persistent.set(answer.as_bool());
             }
         });
     }
@@ -288,6 +358,10 @@ impl StoreAccess for Link {
         }
     }
 
+    fn is_persistent(&self) -> Option<bool> {
+        self.0.is_persistent.get()
+    }
+
     fn retry(&self) {
         if let StoreStatus::Failed(_) | StoreStatus::Opening = self.status() {
             self.stop();
@@ -295,11 +369,4 @@ impl StoreAccess for Link {
             self.restart();
         }
     }
-}
-
-fn number(value: &JsValue) -> Option<u32> {
-    // O número saiu daqui mesmo, de um `u32`.
-    value
-        .as_f64()
-        .and_then(|value| format!("{value}").parse().ok())
 }

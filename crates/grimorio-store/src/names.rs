@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use grimorio_core::decks::{CardKey, DeckId, Printing, group_cards};
 use rusqlite::Connection;
 
-use crate::decks::{NOW, UUID};
+use crate::lines::{NOW, UUID};
 use crate::{Outcome, failed};
 
 /// Uma linha, como a busca pela carta a vê.
@@ -28,12 +28,12 @@ pub(crate) struct Named<'a> {
 
 impl Named<'_> {
     /// O exibido e o inglês. O impresso não entra: a edição dele pode sair do deck.
-    pub(crate) fn shown(&self) -> CardKey {
+    fn shown(&self) -> CardKey {
         shown_key(self.name, self.printing)
     }
 }
 
-pub(crate) fn shown_key(name: &str, printing: Option<&Printing>) -> CardKey {
+fn shown_key(name: &str, printing: Option<&Printing>) -> CardKey {
     let mut key = CardKey::new(name, None, None, None);
     if let Some(printing) = printing {
         key.add_name(&printing.name);
@@ -169,7 +169,7 @@ impl Numbers {
 }
 
 /// O `oracle_id` das cartas que têm o nome, em qualquer impressão guardada.
-fn stored(conn: &Connection, name: &str, is_face: bool) -> Outcome<Vec<String>> {
+pub(crate) fn stored(conn: &Connection, name: &str, is_face: bool) -> Outcome<Vec<String>> {
     conn.prepare_cached(
         "SELECT DISTINCT p.oracle_id FROM printing_names n
          JOIN printings p ON p.id = n.printing_id

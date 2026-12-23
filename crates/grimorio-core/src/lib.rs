@@ -7,6 +7,7 @@
 pub mod card_meta;
 pub mod card_sort;
 pub mod collation;
+pub mod collection;
 pub mod csv;
 pub mod deck_import;
 pub mod deck_stats;

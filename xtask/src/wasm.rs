@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 ///
 /// Quem passar do teto por função nova sobe o teto no mesmo PR, com a medida e o
 /// motivo no texto do PR. Passar sem função nova é defeito a procurar.
-const MAX_BYTES: [(&str, u64); 2] = [("grimorio-web", 540_000), ("store-worker", 1_367_000)];
+const MAX_BYTES: [(&str, u64); 2] = [("grimorio-web", 540_000), ("store-worker", 1_432_000)];
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador

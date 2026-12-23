@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::rc::Rc;
 
-use common::{File, battery, card, creature, now_ms, pending, printing, say};
+use common::{File, arm, battery, card, dump, now_ms, pending, printing, say};
 use grimorio_core::card_meta::Color;
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
@@ -74,6 +74,16 @@ battery! {
     random_writes
     #[ignore = "só mede e imprime tempos: rode com --ignored"]
     timings
+}
+
+fn creature(name: &str, value: f64, colors: &[Color], identity: &[Color]) -> Printing {
+    Printing {
+        type_line: "Legendary Creature".to_owned(),
+        mana_value: value,
+        colors: colors.to_vec(),
+        color_identity: identity.to_vec(),
+        ..printing(name, "one")
+    }
 }
 
 fn new_deck(store: &mut Store, format: &str) -> DeckId {
@@ -164,7 +174,7 @@ fn deck_line_identity(file: &File) {
     assert_eq!(lines(&store, &other), ["1 main Opt Opt-dmr"]);
 }
 
-/// A coleção ainda não tem caso de uso: confere o índice do esquema.
+/// O índice do esquema, sem passar pelos casos de uso.
 fn collection_line_identity(file: &File) {
     let conn = file.store().into_connection();
     conn.execute_batch(
@@ -199,6 +209,12 @@ fn collection_line_identity(file: &File) {
     for (printing, finish, condition, proxy, location) in all {
         insert(printing, finish, condition, proxy, location).unwrap_err();
     }
+    // A marca de troca também separa.
+    let mark = "INSERT INTO collection (id, name, name_norm, finish, condition, proxy, quantity,
+                  added_at, for_trade)
+                VALUES (hex(randomblob(16)), 'Opt', 'opt', 'nonfoil', 'NM', 0, 1, 0, 1)";
+    conn.execute(mark, []).unwrap();
+    conn.execute(mark, []).unwrap_err();
     // Linha apagada não conta.
     conn.execute_batch("UPDATE collection SET deleted_at = 1")
         .unwrap();
@@ -2008,47 +2024,6 @@ fn reopening(file: &File) {
 
 fn random_writes(_: &File) {
     random::run();
-}
-
-/// Todo o conteúdo do banco, em texto.
-fn dump(conn: &Connection) -> String {
-    let mut text = String::new();
-    for table in ["decks", "deck_cards", "printings", "printing_names"] {
-        let sql = format!("SELECT * FROM {table} ORDER BY 1, 2, 3");
-        let mut select = conn.prepare(&sql).unwrap();
-        let columns = select.column_count();
-        let mut rows = select.query([]).unwrap();
-        while let Some(row) = rows.next().unwrap() {
-            for column in 0..columns {
-                write!(text, "{:?} ", row.get_ref(column).unwrap()).unwrap();
-            }
-            text.push('\n');
-        }
-    }
-    text
-}
-
-/// Faz falhar a gravação de número `at` das próximas.
-fn arm(conn: &Connection, at: u32) {
-    let mut sql = "DROP TABLE IF EXISTS temp.fault;
-                   CREATE TEMP TABLE fault (left_count INTEGER);"
-        .to_owned();
-    for table in ["decks", "deck_cards", "printings", "printing_names"] {
-        for action in ["INSERT", "UPDATE"] {
-            write!(
-                sql,
-                "DROP TRIGGER IF EXISTS temp.fault_{table}_{action};
-                 CREATE TEMP TRIGGER fault_{table}_{action} BEFORE {action} ON main.{table}
-                 BEGIN
-                   UPDATE fault SET left_count = left_count - 1;
-                   SELECT RAISE(ABORT, 'falha provocada') FROM fault WHERE left_count = 0;
-                 END;"
-            )
-            .unwrap();
-        }
-    }
-    write!(sql, "INSERT INTO fault VALUES ({at});").unwrap();
-    conn.execute_batch(&sql).unwrap();
 }
 
 type Step = fn(&mut Store, &DeckId) -> Result<(), StoreError>;

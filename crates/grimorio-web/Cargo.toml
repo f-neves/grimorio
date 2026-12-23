@@ -54,6 +54,8 @@ web-sys = { workspace = true, features = [
     "DomException",
     "ErrorEvent",
     "MessageEvent",
+    "Navigator",
+    "StorageManager",
     "Window",
     "Worker",
     "WorkerOptions",

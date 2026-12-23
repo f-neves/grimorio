@@ -7,14 +7,22 @@ use crate::{Outcome, failed};
 
 /// Uma migração por versão. A posição na lista, a partir de 1, é o
 /// `user_version` que ela deixa. Migração publicada não muda mais.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     include_str!("migrations/0001.sql"),
     include_str!("migrations/0002.sql"),
+    include_str!("migrations/0003.sql"),
 ];
+
+/// Memória para as páginas lidas do arquivo, em KiB. Com os 2 MiB do padrão, contar
+/// uma coleção de 20 mil linhas relê o arquivo inteiro a cada gravação.
+const CACHE: i64 = 16 * 1024;
 
 /// Aplica as migrações que faltam e liga as chaves estrangeiras, cujo padrão
 /// difere entre os dois lados.
 pub(crate) fn prepare(conn: &mut Connection) -> Outcome<()> {
+    // Negativo é o jeito do SQLite de dizer KiB, e não páginas.
+    conn.pragma_update(None, "cache_size", -CACHE)
+        .map_err(failed)?;
     migrate_to(conn, &MIGRATIONS)
 }
 
@@ -73,7 +81,10 @@ mod tests {
 
     /// O que entra no banco de cada versão antes de subir: linhas vivas, apagadas,
     /// juntadas a outra e já sincronizadas, em todas as tabelas dela.
-    const DATA: [&str; 1] = [include_str!("migrations/dados/0001.sql")];
+    const DATA: [&str; 2] = [
+        include_str!("migrations/dados/0001.sql"),
+        include_str!("migrations/dados/0002.sql"),
+    ];
 
     const REBUILD: &str = "
         CREATE TABLE new_decks (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL) STRICT;

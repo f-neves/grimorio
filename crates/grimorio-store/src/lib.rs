@@ -4,10 +4,14 @@
 //! Aqui tudo é síncrono. Quem abre o arquivo e liga estas chamadas às interfaces
 //! assíncronas do `grimorio-core` é a casca do aplicativo ou o worker do site.
 
+mod collection;
 mod decks;
+mod lines;
 mod names;
+mod owners;
 mod rows;
 mod schema;
+mod usage;
 
 use grimorio_core::storage::StoreError;
 use rusqlite::{Connection, Transaction};

@@ -4,6 +4,11 @@
 use std::fmt::Display;
 use std::pin::Pin;
 
+use grimorio_core::collection::{
+    CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit, CollectionStore,
+    CollectionWritten, DeckCardCopies, ImportId, Imported, Location, LocationId, NewCollectionCard,
+    Place, Shelves, SomeCopies, Withdrawal, Withdrawn,
+};
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
     CardsWritten, Deck, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary, DeckWritten,
@@ -39,6 +44,7 @@ impl<T: Transport> Remote<T> {
 pub fn answer(store: &mut Store, call: &str) -> String {
     match serde_json::from_str(call) {
         Ok(Call::Decks(call)) => call.answer(store),
+        Ok(Call::Collection(call)) => call.answer(store),
         Err(error) => encode::<()>(&Err(unreadable(error))),
     }
 }
@@ -63,6 +69,7 @@ fn unreadable(error: impl Display) -> StoreError {
 #[derive(Debug, Serialize, Deserialize)]
 enum Call {
     Decks(DeckCall),
+    Collection(CollectionCall),
 }
 
 macro_rules! calls {
@@ -125,6 +132,50 @@ calls! {
     }
 }
 
+calls! {
+    /// Os pedidos de `CollectionStore`.
+    #[allow(clippy::large_enum_variant, reason = "um pedido por vez, e ele já vira texto")]
+    CollectionCall, CollectionStore as Collection {
+        fn shelves() -> Shelves = |s| s.shelves();
+        fn create_location(name: String) -> Location = |s| s.create_location(&name);
+        fn rename_location(location: LocationId, name: String) -> Location =
+            |s| s.rename_location(&location, &name);
+        fn set_location_cover(location: LocationId, printing: Option<String>) -> Location =
+            |s| s.set_location_cover(&location, printing.as_deref());
+        fn reorder_locations(locations: Vec<LocationId>) -> () = |s| s.reorder_locations(&locations);
+        fn delete_location(location: LocationId) -> CollectionWritten =
+            |s| s.delete_location(&location);
+        fn cards(place: Place) -> Vec<CollectionCard> = |s| s.collection_cards(&place);
+        fn pending() -> Vec<CollectionCard> = |s| s.pending_collection();
+        fn add_card(card: NewCollectionCard) -> CollectionWritten = |s| s.add_to_collection(&card);
+        fn import(import: ImportId, cards: Vec<NewCollectionCard>) -> Imported =
+            |s| s.import_collection(&import, &cards);
+        fn set_quantity(card: CollectionCardId, quantity: u32) -> CollectionWritten =
+            |s| s.set_collection_quantity(&card, quantity);
+        fn remove_cards(cards: Vec<CollectionCardId>) -> CollectionWritten =
+            |s| s.remove_from_collection(&cards);
+        fn clear(place: Place) -> CollectionWritten = |s| s.clear_collection(&place);
+        fn move_cards(
+            cards: Vec<CollectionCardId>, location: Option<LocationId>
+        ) -> CollectionWritten = |s| s.move_collection(&cards, location.as_ref());
+        fn move_copies(copies: Vec<SomeCopies>, location: Option<LocationId>) -> CollectionWritten =
+            |s| s.move_collection_copies(&copies, location.as_ref());
+        fn set_proxy(cards: Vec<CollectionCardId>, proxy: bool) -> CollectionWritten =
+            |s| s.set_collection_proxy(&cards, proxy);
+        fn edit_cards(edits: Vec<CollectionEdit>) -> CollectionWritten =
+            |s| s.edit_collection(&edits);
+        fn set_for_trade(cards: Vec<CollectionCardId>, for_trade: bool) -> CollectionWritten =
+            |s| s.set_for_trade(&cards, for_trade);
+        fn withdraw(cards: Vec<Withdrawal>, from: Place, proxies: bool) -> Withdrawn =
+            |s| s.withdraw(&cards, &from, proxies);
+        fn find_cards(cards: Vec<CardRef>) -> Vec<CardUse> = |s| s.find_cards(&cards);
+        fn deck_copies(deck: DeckId) -> Vec<DeckCardCopies> = |s| s.deck_copies(&deck);
+        fn usage() -> Vec<CardUse> = |s| s.card_usage();
+        fn set_shared(card: CardRef, copies: Option<u32>) -> CardUse =
+            |s| s.set_shared(&card, copies);
+    }
+}
+
 #[cfg(all(test, feature = "store", not(target_arch = "wasm32")))]
 mod tests {
     use std::cell::RefCell;
@@ -133,7 +184,11 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use grimorio_core::card_meta::Color;
-    use grimorio_core::csv::CardFinish;
+    use grimorio_core::collection::{
+        CardRef, CollectionEdit, CollectionStore, ImportId, LocationId, NewCollectionCard, Place,
+        SomeCopies, Withdrawal,
+    };
+    use grimorio_core::csv::{CardCondition, CardFinish};
     use grimorio_core::deck_import::CardZone;
     use grimorio_core::decks::{
         DeckChange, DeckId, DeckStore, NewDeckCard, Printing, PrintingChange,
@@ -250,6 +305,121 @@ mod tests {
         assert_eq!(now(remote.read(one.id)), Err(StoreError::NotFound));
     }
 
+    fn owned(location: &LocationId, quantity: u32) -> NewCollectionCard {
+        NewCollectionCard {
+            name: "Opt".to_owned(),
+            location: Some(location.clone()),
+            quantity,
+            finish: CardFinish::Foil,
+            condition: CardCondition::NearMint,
+            proxy: false,
+            for_trade: true,
+            printing: card("a").printing,
+        }
+    }
+
+    /// Como o de cima, com a coleção.
+    #[test]
+    fn every_collection_call_crosses_as_itself() {
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let store = Rc::new(RefCell::new(store));
+        let decks = Remote(Wire(store.clone()));
+        let remote: Rc<dyn CollectionStore> = Rc::new(Remote(Wire(store.clone())));
+
+        let one = now(remote.create_location("Um".into())).unwrap().id;
+        let two = now(remote.create_location("Dois".into())).unwrap().id;
+        now(remote.rename_location(one.clone(), "Primeiro".into())).unwrap();
+        let taken = now(remote.rename_location(one.clone(), "Dois".into()));
+        assert_eq!(taken, Err(StoreError::NameTaken));
+        now(remote.reorder_locations(vec![two.clone(), one.clone()])).unwrap();
+        now(remote.add_card(owned(&one, 3))).unwrap();
+        now(remote.set_location_cover(one.clone(), Some("a".into()))).unwrap();
+        let shelves = now(remote.shelves()).unwrap();
+        assert_eq!(shelves, store.borrow().shelves().unwrap());
+        let names = shelves.locations.iter().map(|location| &*location.name);
+        assert_eq!(names.collect::<Vec<_>>(), ["Dois", "Primeiro"]);
+        assert_eq!(shelves.locations[1].cover.as_deref(), Some("a"));
+
+        let everywhere = || now(remote.cards(Place::Everywhere)).unwrap();
+        let line = everywhere()[0].id.clone();
+        assert_eq!(everywhere()[0].printing, card("a").printing);
+        now(remote.set_quantity(line.clone(), 5)).unwrap();
+        now(remote.set_for_trade(vec![line.clone()], false)).unwrap();
+        now(remote.set_proxy(vec![line.clone()], true)).unwrap();
+        let edit = CollectionEdit {
+            card: line.clone(),
+            printing: None,
+            name: None,
+            finish: None,
+            condition: Some(CardCondition::HeavilyPlayed),
+        };
+        now(remote.edit_cards(vec![edit])).unwrap();
+        now(remote.move_cards(vec![line.clone()], None)).unwrap();
+        let found = &everywhere()[0];
+        assert_eq!(
+            (found.quantity, found.condition),
+            (5, CardCondition::HeavilyPlayed)
+        );
+        assert_eq!((found.for_trade, found.proxy), (false, true));
+        assert_eq!(found.location, None);
+        let part = SomeCopies {
+            card: line.clone(),
+            quantity: 2,
+        };
+        now(remote.move_copies(vec![part], Some(two.clone()))).unwrap();
+        let there = now(remote.cards(Place::Location(two.clone()))).unwrap();
+        assert_eq!(there[0].quantity, 2);
+        let written = now(remote.remove_cards(vec![line.clone()])).unwrap();
+        assert_eq!(written.removed, [line]);
+        now(remote.delete_location(two)).unwrap();
+        assert_eq!(now(remote.clear(Place::Unplaced)).unwrap().removed.len(), 1);
+
+        let loose = NewCollectionCard {
+            printing: None,
+            ..owned(&one, 1)
+        };
+        let import = ImportId("lista".into());
+        let list = vec![owned(&one, 4), loose];
+        assert!(
+            !now(remote.import(import.clone(), list.clone()))
+                .unwrap()
+                .is_repeated
+        );
+        assert!(now(remote.import(import, list)).unwrap().is_repeated);
+        assert_eq!(
+            now(remote.pending()).unwrap(),
+            store.borrow().pending_collection().unwrap()
+        );
+
+        let opt = CardRef {
+            name: "Opt".to_owned(),
+            oracle_id: Some("opt".to_owned()),
+        };
+        let deck = now(decks.create("Um".into(), None)).unwrap().id;
+        now(DeckStore::add_card(&decks, deck.clone(), card("a"))).unwrap();
+        now(remote.set_shared(opt.clone(), Some(2))).unwrap();
+        let found = now(remote.find_cards(vec![opt.clone()])).unwrap();
+        assert_eq!((found.len(), found[0].shared), (1, Some(2)));
+        assert_eq!(
+            now(remote.usage()).unwrap(),
+            store.borrow().card_usage().unwrap()
+        );
+        assert_eq!(now(remote.usage()).unwrap().len(), 1);
+        let copies = now(remote.deck_copies(deck.clone())).unwrap();
+        assert_eq!(copies, store.borrow().deck_copies(&deck).unwrap());
+        assert_eq!(copies.len(), 1);
+        let wanted = Withdrawal {
+            card: opt,
+            printing_id: Some("a".into()),
+            quantity: 6,
+        };
+        let done = now(remote.withdraw(vec![wanted], Place::Location(one), true)).unwrap();
+        assert_eq!(
+            (done.lines[0].taken[0].quantity, done.lines[0].missing),
+            (4, 2)
+        );
+    }
+
     #[test]
     fn errors_cross_as_they_are() {
         for error in [
@@ -258,6 +428,7 @@ mod tests {
                 found: 3,
                 supported: 1,
             },
+            StoreError::NameTaken,
             StoreError::Invalid("carta sem nome".into()),
             StoreError::Failed("disco \"cheio\"".into()),
         ] {
