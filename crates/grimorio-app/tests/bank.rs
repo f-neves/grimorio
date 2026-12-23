@@ -358,17 +358,20 @@ fn a_process_killed_in_the_middle_of_a_write_leaves_the_file_whole() {
     }
 }
 
-/// A confirmação não tem onde parar: o processo é encerrado assim que o banco começa a ser escrito, e só
-/// conta a morte que deixou o diário valendo e o banco escrito em parte.
+/// A confirmação não tem onde parar: o processo é encerrado assim que o banco começa a
+/// ser escrito, e só conta a morte que deixou o diário valendo e o banco escrito em parte.
 #[test]
 fn a_process_killed_while_confirming_leaves_the_file_whole() {
     let folder = Folder::new("confirmando");
     let file = with_a_deck(&folder);
     let journal = file.with_extension("db-journal");
     let before = fs::read(&file).unwrap();
-    let mut cut = 0;
-    for _ in 0..30 {
-        let mut child = spawn_the_writer(&file, LINES - 1, CONFIRMING_FILLER, 0, Stdio::null());
+    let (mut cut, mut tries) = (0, 0);
+    while cut < 3 && tries < 30 {
+        tries += 1;
+        // Cada tentativa parte do mesmo arquivo.
+        fs::write(&file, &before).unwrap();
+        let mut child = spawn_the_writer(&file, LINES - 1, CONFIRMING_FILLER, 0, Stdio::null);
         while !has_new_header(&file, &before) && child.try_wait().unwrap().is_none() {
             thread::yield_now();
         }
@@ -379,32 +382,27 @@ fn a_process_killed_while_confirming_leaves_the_file_whole() {
         let conn = open_file(&file).unwrap().into_connection();
         assert!(is_whole(&conn));
         assert!(!journal.exists());
-        let found = read_all(&conn);
-        if was_cut {
-            assert_eq!(found, (LINES, 1, 1, 0));
+        // Sem corte, a confirmação chegou ao fim antes da morte: vale a lista nova.
+        let expected = if was_cut {
+            (LINES, 1, 1, 0)
         } else {
-            // Morreu antes de escrever no banco ou depois de confirmar: tudo ou nada.
-            assert!(
-                [(LINES, 1, 1, 0), (LINES, 2, 2, 1)].contains(&found),
-                "{found:?}"
-            );
-        }
-        drop(conn);
+            (LINES, 2, 2, 1)
+        };
+        assert_eq!(read_all(&conn), expected);
         cut += u32::from(was_cut);
-        if cut == 3 {
-            break;
-        }
-        // Cada tentativa parte do mesmo arquivo.
-        fs::write(&file, &before).unwrap();
     }
-    assert_eq!(cut, 3, "mortes durante a confirmação");
+    println!("{cut} mortes durante a confirmação em {tries} tentativas");
+    assert_eq!(cut, 3, "mortes durante a confirmação em {tries} tentativas");
 }
 
+/// É a morte do processo, e não a queda de energia: o que o sistema ainda tem na memória
+/// chega ao disco. A gravação é grande para a confirmação demorar, e a resposta que saísse
+/// antes dela ser pega aqui.
 #[test]
 fn a_confirmed_write_survives_the_process() {
     let folder = Folder::new("confirmado");
     let file = with_a_deck(&folder);
-    let mut child = spawn_the_writer(&file, LINES - 1, 0, 0, Stdio::piped());
+    let mut child = spawn_the_writer(&file, LINES - 1, CONFIRMING_FILLER, 0, Stdio::piped);
     let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
     let is_confirmed = said.any(|line| line.unwrap().contains(CONFIRMED));
     child.kill().unwrap();
@@ -415,7 +413,7 @@ fn a_confirmed_write_survives_the_process() {
     assert!(!file.with_extension("db-journal").exists());
     let conn = open_file(&file).unwrap().into_connection();
     assert!(is_whole(&conn));
-    assert_eq!(read_all(&conn), (LINES, 2, 2, 0));
+    assert_eq!(read_all(&conn), (LINES, 2, 2, 1));
 }
 
 /// Em que pé está a gravação.
@@ -467,23 +465,23 @@ fn has_new_header(file: &Path, before: &[u8]) -> bool {
 }
 
 /// O processo grava `filler` bytes a mais na carta `line`, e ali conta até `wait`. Com
-/// `Stdio::piped()` na entrada, ele espera depois de confirmar.
-fn spawn_the_writer(file: &Path, line: u32, filler: u32, wait: u32, stdin: Stdio) -> Child {
+/// `Stdio::piped`, ele espera depois de confirmar, e dá para ler o que diz.
+fn spawn_the_writer(file: &Path, line: u32, filler: u32, wait: u32, stdio: fn() -> Stdio) -> Child {
     Command::new(env::current_exe().unwrap())
         .args(["writer", "--exact", "--nocapture"])
         .env(CHILD, file)
         .env(STOP_AT, line.to_string())
         .env(FILLER, filler.to_string())
         .env(WAIT, wait.to_string())
-        .stdin(stdin)
-        .stdout(Stdio::piped())
+        .stdin(stdio())
+        .stdout(stdio())
         .spawn()
         .unwrap()
 }
 
 /// Encerra o processo quando a gravação chega a este ponto. Ele para na carta `line`.
 fn kill_the_writer(file: &Path, before: &[u8], stage: Stage, line: u32) {
-    let mut child = spawn_the_writer(file, line, stage.filler(), 100_000_000, Stdio::null());
+    let mut child = spawn_the_writer(file, line, stage.filler(), 100_000_000, Stdio::null);
     let start = Instant::now();
     let mut is_there = false;
     while !is_there && start.elapsed() < Duration::from_secs(20) {
