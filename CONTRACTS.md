@@ -263,4 +263,16 @@ O que a casca garante às telas:
 - **Ao fechar:** quando o Android destrói a atividade, a casca espera a fila do banco por até 2 s e encerra o processo. Entra o que terminar nesse prazo, inclusive o pedido em curso. O resto se perde sem aviso, e o arquivo fica íntegro: um pedido entra inteiro ou não entra. Só a resposta do banco confirma a gravação. Processo morto de uma vez, por falta de memória ou à força, não tem essa espera.
 - **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo, as imagens de carta de `cards.scryfall.io` e, nos pedidos de dados, `https://api.scryfall.com`. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
 
+**O que sai do aparelho para o Scryfall**, em cada pedido, além do endereço pedido. Medido no emulador, Android 14, WebView 113:
+
+| Cabeçalho | Busca (`api.scryfall.com`) | Imagem (`cards.scryfall.io`) |
+|---|---|---|
+| `X-Requested-With` | o nome do pacote, `com.neves.grimorio.dev` | o mesmo |
+| `User-Agent` | versão do Android e do WebView. A casca tira o modelo do aparelho e a montagem do Android | o mesmo |
+| `Accept-Language` | o idioma do aparelho | o mesmo |
+| `Referer` | `http://tauri.localhost/` | o mesmo |
+| `Origin` | `http://tauri.localhost` | não sai |
+
+O `X-Requested-With` é posto pelo WebView, e a chamada do androidx.webkit que o desligava deixou de ter efeito.
+
 Os contratos de busca e de sincronização entram com as suas tarefas.

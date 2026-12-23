@@ -68,10 +68,20 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     this.webView = webView
+    hideDevice(webView)
     reopen(webView)
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() = goBack(webView)
     })
+  }
+
+  /**
+   * O `User-Agent` vai em todo pedido de imagem e de busca. Sai dele o modelo do aparelho e a
+   * montagem do Android. Ficam as versões do Android e do WebView, que o `requirements.js` lê.
+   */
+  private fun hideDevice(webView: WebView) {
+    val settings = webView.settings
+    settings.userAgentString = settings.userAgentString.replace(DEVICE, "$1; wv)")
   }
 
   /** Refaz o histórico antes de a página começar: ela já abre na rota, e o Voltar funciona. */
@@ -116,6 +126,9 @@ class MainActivity : TauriActivity() {
     const val ORIGIN = "http://tauri.localhost"
     const val ROUTES = "routes"
     const val MAX_ROUTES = 20
+
+    /** `(Linux; Android 14; <modelo> Build/<montagem>; wv)`: o sistema fica no grupo. */
+    val DEVICE = Regex("(\\(Linux; (?:U; )?Android [^;)]+);.*?; wv\\)")
 
     /** Só na primeira página: recarregar mantém o histórico que já existe. */
     const val REOPEN = """([first, ...others]) => {
