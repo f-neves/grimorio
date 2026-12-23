@@ -1,5 +1,9 @@
 # Fumaça do aplicativo num emulador Android, com o APK x86_64 que o workflow
-# "Aplicativo" já montou. Só pelo botão. Sem segredo e sem escrita no repositório.
+# "Aplicativo" já montou. Pelo botão, ou sozinho a cada montagem do main: aí confere a que
+# está na página de teste, por cima da anterior de lá, e escreve o resultado na página.
+#
+# Não segura a publicação do APK. O job que roda o aplicativo não tem segredo nem escrita;
+# quem escreve na página é outro, que só lê os nomes e os resultados dos passos.
 #
 # Os dois APKs são assinados aqui com uma chave que nasce e morre na rodada, a mesma
 # para os dois. Isso prova que os dados sobrevivem à troca de versão, e não que a chave
@@ -7,13 +11,17 @@
 name: Emulador
 
 on:
+  workflow_run:
+    workflows: [Aplicativo]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       script:
-        description: 'Roteiro. "Tudo" são os quatro primeiros. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro'
+        description: 'Roteiro. "Tudo" são os sete primeiros, da fumaça aos cabecalhos. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro; backup, com o PR 62'
         type: choice
         default: fumaça
-        options: [fumaça, troca de versão, tela do deck, abertura presa, tudo, rede, saida, cabecalhos, busca, WebView antigo]
+        options: [fumaça, troca de versão, tela do deck, abertura presa, rede, saida, cabecalhos, tudo, busca, backup, WebView antigo, provas da página]
       apk:
         description: Montagem do Aplicativo (número), commit ou ramo
         default: main
@@ -37,15 +45,63 @@ permissions:
   contents: read
   actions: read # para baixar o APK de outra rodada
 
+# As provas da página rodam uma por vez, e a mais nova cancela a que estiver rodando. O ramo
+# de um PR de fora também pode se chamar main: esse não entra na fila nem roda.
+concurrency:
+  group: emulador-${{ (inputs.script == 'provas da página' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')) && 'pagina' || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
+  # Qual montagem está na página. A que disparou a rodada pode já não ser a mais nova.
+  page:
+    name: Montagem da página
+    if: inputs.script == 'provas da página' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      number: ${{ steps.builds.outputs.number }}
+      previous: ${{ steps.builds.outputs.previous }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: builds
+        run: tools/ci/page-proof.sh builds >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  started:
+    name: Página, em andamento
+    needs: page
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    # A mesma fila de quem publica o APK: os dois escrevem no mesmo texto.
+    concurrency:
+      group: apk-teste
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/ci/page-proof.sh started "$NUMBER"
+        env:
+          NUMBER: ${{ needs.page.outputs.number }}
+          GH_TOKEN: ${{ github.token }}
+
   smoke:
-    name: ${{ inputs.script }} · Android API ${{ matrix.api }}
+    name: ${{ matrix.script }} · Android API ${{ matrix.api }}
+    needs: page
+    if: ${{ !cancelled() && (needs.page.result == 'success' || github.event_name == 'workflow_dispatch' && needs.page.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        api: ${{ fromJSON(inputs.script == 'WebView antigo' && '[28, 30, 31, 32, 33]' || format('[{0}]', inputs.api)) }}
+        # A busca fica à parte: sem o Scryfall ela não diz nada.
+        script: ${{ fromJSON(needs.page.result == 'success' && '["tudo", "busca"]' || format('["{0}"]', inputs.script)) }}
+        api: ${{ fromJSON(inputs.script == 'WebView antigo' && '[28, 30, 31, 32, 33]' || format('[{0}]', inputs.api || '34')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,66 +118,123 @@ jobs:
           before=$(tools/ci/app-apk.sh "${PREVIOUS:-antes:$number}" "$key" antigo.apk)
           echo "Montagem $number, por cima da $before"
         env:
-          APK: ${{ inputs.apk }}
-          PREVIOUS: ${{ inputs.previous }}
+          APK: ${{ needs.page.outputs.number || inputs.apk }}
+          PREVIOUS: ${{ needs.page.outputs.previous || inputs.previous }}
           GH_TOKEN: ${{ github.token }}
       - name: Emulador
         id: emulator
         run: tools/ci/emulator.sh ${{ matrix.api }} "$RUNNER_TEMP/emulador.txt"
+      - name: O Scryfall antes dos roteiros
+        id: scryfall
+        run: tools/ci/scryfall-up.sh || echo down=true >> "$GITHUB_OUTPUT"
       # Cada roteiro começa sem o aplicativo, e um que falha não esconde os outros. Fecha antes
       # de desinstalar: com a tela aberta, o Android às vezes mata a instalação seguinte.
       - name: Fumaça
         id: smoke
-        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["fumaça", "tudo"]'), inputs.script) }}
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["fumaça", "tudo"]'), matrix.script) }}
         run: node tools/ci/app-smoke.mjs novo.apk antigo.apk saida/fumaca "$LAPS" ${CARDS:+"$CARDS"}
         env:
-          LAPS: ${{ inputs.laps }}
-          CARDS: ${{ (inputs.cards || inputs.script == 'tudo') && '--cartas' || '' }}
+          LAPS: ${{ inputs.laps || '1' }}
+          CARDS: ${{ (inputs.cards || matrix.script == 'tudo') && '--cartas' || '' }}
       - name: Troca de versão
         id: upgrade
-        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["troca de versão", "tudo"]'), inputs.script) }}
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["troca de versão", "tudo"]'), matrix.script) }}
         run: |
           "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
           "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
           node tools/ci/app-upgrade.mjs novo.apk antigo.apk saida/troca
       - name: Tela do deck
         id: deck
-        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["tela do deck", "tudo"]'), inputs.script) }}
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["tela do deck", "tudo"]'), matrix.script) }}
         run: |
           "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
           "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
           node tools/ci/app-deck.mjs novo.apk saida/deck
-      - name: Casca
-        id: shell
-        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["abertura presa", "tudo", "rede", "saida", "cabecalhos"]'), inputs.script) }}
+      - name: Abertura presa
+        id: opening
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["abertura presa", "tudo"]'), matrix.script) }}
         run: |
           "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
           "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
-          node tools/ci/app-shell.mjs novo.apk saida/casca "$PART"
-        env:
-          PART: ${{ contains(fromJSON('["rede", "saida", "cabecalhos"]'), inputs.script) && inputs.script || 'abertura' }}
+          node tools/ci/app-shell.mjs novo.apk saida/abertura abertura
+      - name: Rede
+        id: network
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["rede", "tudo"]'), matrix.script) }}
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
+          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
+          node tools/ci/app-shell.mjs novo.apk saida/rede rede
+      - name: Saída
+        id: leaving
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["saida", "tudo"]'), matrix.script) }}
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
+          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
+          node tools/ci/app-shell.mjs novo.apk saida/saida saida
+      - name: Cabeçalhos
+        id: headers
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["cabecalhos", "tudo"]'), matrix.script) }}
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
+          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
+          node tools/ci/app-shell.mjs novo.apk saida/cabecalhos cabecalhos
       # Pede cartas ao Scryfall de verdade.
       - name: Busca
         id: search
-        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && inputs.script == 'busca' }}
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && matrix.script == 'busca' }}
         run: node tools/ci/app-search.mjs novo.apk saida/busca
+      - name: Backup
+        id: backup
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && matrix.script == 'backup' }}
+        run: node tools/ci/app-backup.mjs novo.apk saida/backup
       - name: Aviso de WebView antigo
         id: webview
-        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && inputs.script == 'WebView antigo' }}
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && matrix.script == 'WebView antigo' }}
         run: node tools/ci/app-webview.mjs novo.apk saida/webview
+      # Alguns roteiros pedem cartas de verdade. Se ele esteve fora, a falha não diz nada do
+      # aplicativo. O nome deste passo é lido pelo page-proof.sh.
+      - name: O Scryfall respondeu
+        if: ${{ failure() && steps.emulator.outcome == 'success' }}
+        run: '[ "$DOWN" != true ] && tools/ci/scryfall-up.sh'
+        env:
+          DOWN: ${{ steps.scryfall.outputs.down }}
       - name: Algum roteiro rodou
-        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && !contains(fromJSON('["success", "failure"]'), steps.smoke.outcome) && !contains(fromJSON('["success", "failure"]'), steps.upgrade.outcome) && !contains(fromJSON('["success", "failure"]'), steps.deck.outcome) && !contains(fromJSON('["success", "failure"]'), steps.shell.outcome) && !contains(fromJSON('["success", "failure"]'), steps.search.outcome) && !contains(fromJSON('["success", "failure"]'), steps.webview.outcome) }}
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' }}
         run: |
+          case " $OUTCOMES " in *' success '* | *' failure '*) exit 0 ;; esac
           echo "::error::Nenhum passo atende ao roteiro \"$SCRIPT\""
           exit 1
         env:
-          SCRIPT: ${{ inputs.script }}
+          SCRIPT: ${{ matrix.script }}
+          OUTCOMES: ${{ steps.smoke.outcome }} ${{ steps.upgrade.outcome }} ${{ steps.deck.outcome }} ${{ steps.opening.outcome }} ${{ steps.network.outcome }} ${{ steps.leaving.outcome }} ${{ steps.headers.outcome }} ${{ steps.search.outcome }} ${{ steps.webview.outcome }} ${{ steps.backup.outcome }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: telas-api-${{ matrix.api }}
+          name: telas-${{ matrix.script }}-api-${{ matrix.api }}
           path: |
             saida/
             ${{ runner.temp }}/emulador.txt
           if-no-files-found: ignore
           retention-days: 7
+
+  finished:
+    name: Página, resultado
+    needs: [page, started, smoke]
+    # Também quando a rodada é cancelada: a página não pode ficar em andamento.
+    if: ${{ always() && needs.page.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: apk-teste
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/ci/page-proof.sh finished "$NUMBER"
+        env:
+          NUMBER: ${{ needs.page.outputs.number }}
+          GH_TOKEN: ${{ github.token }}

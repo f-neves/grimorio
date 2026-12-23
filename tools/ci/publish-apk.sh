@@ -40,6 +40,8 @@ cat > "$notes" << EOF
 
 Aplicativo de teste, para celular de 64 bits com Android 8 ou mais novo. Instala ao lado do aplicativo atual, com dados próprios, e por cima do teste anterior.
 
+Provas no emulador: ainda não começaram.
+
 SHA-256: \`$(sha256sum < "$1" | cut -d' ' -f1)\`
 
 Para voltar a uma montagem mais velha, da lista abaixo, desinstale antes o aplicativo de teste: o Android não instala uma versão menor por cima. Os dados dele se perdem.
