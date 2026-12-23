@@ -23,8 +23,12 @@ const DATA = `/data/data/${PACKAGE}`;
 const FOLDER = `${DATA}/backup-que-chega`;
 const FILLER = '/data/local/tmp/enchimento';
 const PART = 1024 * 1024;
-/** Uma cópia do arquivo não caberia nisto, em MB. */
+/** Quanto o aplicativo pode crescer ao importar, em MB. Uma cópia do arquivo não caberia nisto. */
 const MOST_MEMORY = 100;
+/** Quanto a página pode ficar acima da recém-aberta depois da coleta. O medido foi de 0 a 2. */
+const MOST_KEPT = 30;
+/** E no pico, com o lixo ainda por coletar, que varia de rodada para rodada. O medido foi de até 102. */
+const MOST_PEAK = 200;
 
 const work = mkdtempSync(join(tmpdir(), 'backup-'));
 process.on('exit', () => rmSync(work, { recursive: true, force: true }));
@@ -69,15 +73,56 @@ async function upload(most = Infinity) {
   }
 }
 /** O `finish` pode demorar mais do que uma chamada à página espera: consulta até acabar. */
-async function finish() {
+async function answer() {
   const what = call({ Backup: { finish: { choice: 'Everything', confirmation: null } } });
   await run(`(window.finished = null, ${what}.then((answer) => { window.finished = answer; }, (error) => { window.finished = JSON.stringify({ Err: String(error) }); }), true)`);
-  const answer = JSON.parse(await until('o banco não acabou de ler o backup', () => run('window.finished'), 300_000));
-  if (!answer.Ok?.Done) throw new Error(`o backup não entrou: ${JSON.stringify(answer).slice(0, 500)}`);
-  return answer.Ok.Done.summary;
+  return JSON.parse(await until('o banco não acabou de ler o backup', () => run('window.finished'), 300_000));
+}
+async function finish() {
+  const found = await answer();
+  if (!found.Ok?.Done) throw new Error(`o backup não entrou: ${JSON.stringify(found).slice(0, 500)}`);
+  return found.Ok.Done.summary;
 }
 
-/** Como a tela fará: a página lê cada pedaço, passa a base64, manda e espera a resposta. */
+// Cada carta dos decks e da coleção, no arquivo mandado e no banco do aplicativo.
+const SENT = `
+  SELECT 'deck ' || d.name || ' main ' || c.name || ' ' || c.scryfall_id || ' x' || c.quantity
+    FROM deck_cards c JOIN decks d ON d.id = c.deck_id
+  UNION ALL SELECT 'coleção ' || name || ' ' || scryfall_id || ' x' || quantity FROM collection`;
+const KEPT = `
+  SELECT 'deck ' || d.name || ' ' || c.zone || ' ' || c.name || ' ' || c.printing_id || ' x' || c.quantity
+    FROM deck_cards c JOIN decks d ON d.id = c.deck_id WHERE c.deleted_at IS NULL AND d.deleted_at IS NULL
+  UNION ALL SELECT 'coleção ' || name || ' ' || printing_id || ' x' || quantity
+    FROM collection WHERE deleted_at IS NULL`;
+const lines = (db, sql) => db.prepare(sql).all().map((row) => String(Object.values(row)[0])).sort();
+
+/** O banco do aplicativo, linha a linha, contra o arquivo mandado. Deixa o aplicativo parado. */
+async function checkContent(name) {
+  await stop();
+  const [sent, bank] = [new DatabaseSync(file), device.copyDatabase(name)];
+  try {
+    device.isWhole(bank);
+    const [expected, found] = [lines(sent, SENT), lines(bank, KEPT)];
+    if (expected.length !== 5100) throw new Error(`o arquivo inventado tem ${expected.length} linhas`);
+    const [before, after] = [new Set(expected), new Set(found)];
+    const lost = expected.filter((line) => !after.has(line));
+    const extra = found.filter((line) => !before.has(line));
+    if (lost.length || extra.length || found.length !== expected.length) {
+      const [first] = [...lost, ...extra];
+      throw new Error(`o banco tem ${found.length} linhas de ${expected.length}: faltam ${lost.length}, sobram ${extra.length}. Uma: ${first}`);
+    }
+    const { entered } = bank.prepare(`SELECT count(*) AS entered FROM imports WHERE id LIKE 'backup:%'`).get();
+    if (entered !== 1) throw new Error(`o banco anotou ${entered} backups`);
+  } finally {
+    sent.close();
+    bank.close();
+  }
+}
+
+/**
+ * Como o contrato pede à tela: a página faz cada pedaço, passa a base64, manda e espera a
+ * resposta. O código é deste roteiro, e não o da tela: quando ela existir, o envio passa por ela.
+ */
 async function uploadFromPage() {
   await backup({ begin: { bytes: size } });
   await run(`(window.sent = null, (async () => {
@@ -140,9 +185,7 @@ async function measure(isReloaded) {
   await device.send('HeapProfiler.collectGarbage');
   const kept = memory(id).now;
   await backup({ cancel: {} });
-  const note = `${before} MB antes, pico ${peak}, ${now} no fim, ${kept} depois da coleta`;
-  if (Math.max(peak - before, kept - before) > MOST_MEMORY) throw new Error(`a página segura o que já mandou: ${note}`);
-  return note;
+  return { before, peak, kept, note: `${before} MB antes, pico ${peak}, ${now} no fim, ${kept} depois da coleta` };
 }
 const seconds = (since) => `${((Date.now() - since) / 1000).toFixed(1)} s`;
 
@@ -225,15 +268,38 @@ await prove(out, {
     const grown = memory(ids.aplicativo).peak - before.aplicativo.now;
     const note = `enviar ${sent}, ler e gravar ${read}. ${notes.join('. ')}`;
     if (grown > MOST_MEMORY) throw new Error(`a memória cresceu ${grown} MB. ${note}`);
+    await checkContent('primeira');
     return note;
   },
-  'memória da página ao enviar como a tela fará': async () =>
-    `${await measure(false)}. Recarregada: ${await measure(true)}`,
-  'reaberto, os decks estão lá': async () => {
+  'de novo: pergunta, e sem o sim não grava': async () => {
+    await start();
+    await upload();
+    const found = await answer();
+    const { new: sent, is_here: here } = found.Ok?.Ask ?? {};
+    if (sent?.decks !== 2 || here?.decks !== 2 || here.collection_lines !== 5000)
+      throw new Error(`não perguntou: ${JSON.stringify(found).slice(0, 500)}`);
+    await backup({ cancel: {} });
+    isClean();
+    await checkContent('segunda');
+  },
+  // Com o código deste roteiro: não prova a tela, que ainda não existe.
+  'memória da página ao enviar em pedaços': async () => {
+    const fresh = await measure(false);
+    const reloaded = await measure(true);
+    const note = `${fresh.note}. Recarregada: ${reloaded.note}`;
+    // As duas contra a página nova: a recarregada começa com o lixo da anterior.
+    for (const { peak, kept } of [fresh, reloaded]) {
+      if (kept - fresh.before > MOST_KEPT) throw new Error(`a página segura o que já mandou: ${note}`);
+      if (peak - fresh.before > MOST_PEAK) throw new Error(`o pico da página passou do limite: ${note}`);
+    }
+    return note;
+  },
+  'reaberto, está tudo lá': async () => {
     await stop();
     await start();
     const names = (await device.ask({ list: {} })).map(({ name }) => name).sort().join(', ');
     if (names !== 'Dois, Um') throw new Error(`o banco tem "${names}"`);
     isClean();
+    await checkContent('reaberto');
   },
 });
