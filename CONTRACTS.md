@@ -218,7 +218,7 @@ Telas e componentes em Leptos, comuns ao site e ao aplicativo.
 | `dialogs` | `Dialog`, `ActionMenu`, `ConfirmDialog`, `PromptDialog`. O conteúdo só existe com a janela aberta. Link dentro dela fecha a janela antes de navegar |
 | `parts` | botões, campo, selo, ícone, filete e os estados `EmptyState`, `Loading` e `ErrorState` |
 
-Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `/fonts/`, e distribui junto o `icons-LICENSE.txt`. O mostruário das peças fica em `/mostruario`, só na montagem de desenvolvimento.
+Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `/fonts/`, e distribui junto o `icons-LICENSE.txt`. O `requirements.js` entra no `head` antes de tudo: num navegador ou WebView que não abre o Grimório, ele mostra o que atualizar no lugar da tela vazia. Tem de continuar em JavaScript que o Chrome 69 leia. O mostruário das peças fica em `/mostruario`, só na montagem de desenvolvimento.
 
 ## `grimorio-calls`
 
