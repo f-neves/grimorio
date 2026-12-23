@@ -84,16 +84,20 @@ mod browser {
     use std::fmt;
 
     use grimorio_core::storage::StoreError;
-    use rsqlite_vfs::VfsFilesManager;
     use rsqlite_vfs::transfer::DbTransfer;
+    use rsqlite_vfs::{OsCallback, VfsFilesManager};
     use rusqlite::Connection;
-    use sqlite_wasm_vfs::sahpool::{OpfsSAHError, OpfsSAHPoolUtil};
+    use sqlite_wasm_vfs::sahpool::{OpfsSAHError, OpfsSAHPoolCfgBuilder, OpfsSAHPoolUtil, install};
 
     use super::{PREFIX, read_only};
     use crate::{Outcome, failed};
 
-    /// A pasta em OPFS, a mesma do banco. Quem a instala deixa lugar para dois arquivos a
-    /// mais: o índice velho e o novo.
+    /// Lugar para o índice velho e, durante a troca, o novo.
+    const CAPACITY: usize = 2;
+
+    /// Uma pasta em OPFS só para o índice.
+    /// Não pode ser a do banco: a falha ao gravar o nome de um arquivo fecha a pasta
+    /// inteira.
     #[derive(Clone)]
     pub struct CardFolder {
         pool: OpfsSAHPoolUtil,
@@ -107,6 +111,28 @@ mod browser {
     }
 
     impl CardFolder {
+        /// Instala a pasta e o VFS dela, os dois com este nome. Se o que está gravado nela
+        /// não se entende, como depois de uma queda de energia, ela é esvaziada: o índice
+        /// se baixa de novo.
+        pub async fn install<C: OsCallback + Default + 'static>(
+            name: &str,
+        ) -> Result<OpfsSAHPoolUtil, OpfsSAHError> {
+            let folder = |is_new| {
+                OpfsSAHPoolCfgBuilder::new()
+                    .vfs_name(name)
+                    .directory(name)
+                    .initial_capacity(CAPACITY)
+                    .clear_on_init(is_new)
+                    .build()
+            };
+            match install::<C>(&folder(false), false).await {
+                Err(OpfsSAHError::InvalidHeader { .. } | OpfsSAHError::DuplicateFilename(_)) => {
+                    install::<C>(&folder(true), false).await
+                }
+                installed => installed,
+            }
+        }
+
         /// `vfs` é o nome com que a pasta foi instalada.
         pub fn new(pool: OpfsSAHPoolUtil, vfs: &str) -> Self {
             Self {

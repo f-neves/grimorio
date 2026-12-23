@@ -26,6 +26,8 @@ pub struct Store {
     conn: Connection,
     /// O índice de nomes, se quem abriu o banco disse onde ele fica.
     cards: Option<cards::Cards>,
+    /// Por que a pasta do índice não abriu.
+    cards_error: Option<StoreError>,
 }
 
 type Outcome<T> = Result<T, StoreError>;
@@ -35,7 +37,11 @@ impl Store {
     /// e aplica as migrações que faltam.
     pub fn new(mut conn: Connection) -> Outcome<Self> {
         schema::prepare(&mut conn)?;
-        Ok(Self { conn, cards: None })
+        Ok(Self {
+            conn,
+            cards: None,
+            cards_error: None,
+        })
     }
 
     /// Devolve a conexão, para fechar ou copiar o arquivo.
