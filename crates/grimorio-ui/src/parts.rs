@@ -102,6 +102,60 @@ pub fn TextField(
     }
 }
 
+/// O máximo que se escreve num campo de quantidade.
+const MAX_QUANTITY: u32 = 9_999;
+
+/// O que está escrito num campo de quantidade, se for um número que vale.
+pub(crate) fn typed_quantity(typed: &str) -> Option<u32> {
+    let typed = typed.trim().parse().ok();
+    typed.filter(|quantity| *quantity <= MAX_QUANTITY)
+}
+
+/// Quantidade, com um botão de cada lado.
+#[component]
+pub fn Stepper(
+    /// O que está escrito. Quem usa o lê com `typed_quantity`.
+    value: RwSignal<String>,
+    /// De onde os botões partem quando o que está escrito não é um número.
+    before: u32,
+    /// Já abre com o campo pronto para escrever.
+    #[prop(optional)]
+    autofocus: bool,
+) -> impl IntoView {
+    let step = move |change: fn(u32) -> u32| {
+        let quantity = typed_quantity(&value.read_untracked()).unwrap_or(before);
+        value.set(change(quantity).min(MAX_QUANTITY).to_string());
+    };
+    view! {
+        <div class="stepper">
+            <button
+                type="button"
+                class="button outline"
+                aria-label="Uma a menos"
+                on:click=move |_| step(|quantity| quantity.saturating_sub(1))
+            >
+                "−"
+            </button>
+            <input
+                class="field"
+                type="text"
+                inputmode="numeric"
+                aria-label="Quantidade"
+                autofocus=autofocus
+                bind:value=value
+            />
+            <button
+                type="button"
+                class="button outline"
+                aria-label="Uma a mais"
+                on:click=move |_| step(|quantity| quantity.saturating_add(1))
+            >
+                "+"
+            </button>
+        </div>
+    }
+}
+
 /// Selo: uma ou duas palavras sobre um item.
 #[component]
 pub fn Badge(

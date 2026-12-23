@@ -1375,6 +1375,7 @@ version = "0.1.0"
 dependencies = [
  "grimorio-calls",
  "grimorio-core",
+ "grimorio-scryfall",
  "grimorio-store",
  "grimorio-ui",
  "js-sys",
