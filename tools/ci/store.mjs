@@ -272,9 +272,9 @@ async function interrupt(browser, origin, condition, expected) {
 
 /**
  * O worker do banco sem a tela, numa página vazia, para falar direto com ele. Em `bank`:
- * `ready`, os ms até o "pronto"; `ask`, que manda um pedido e dá a resposta e a demora.
+ * `status`, o último; `ready`, os ms até o "pronto"; `ask`, que manda um pedido e dá a resposta e a demora.
  */
-async function bare(browser, origin, { takesOver = false } = {}) {
+async function bare(browser, origin, awaited = 'Ready') {
   const tab = await open(browser, `${origin}/vazia`);
   await tab.run(`new Promise((ok, fail) => {
     const start = performance.now();
@@ -290,6 +290,7 @@ async function bare(browser, origin, { takesOver = false } = {}) {
           answer({ text, ms: Math.round(performance.now() - asked) }));
         worker.postMessage([last, JSON.stringify(call)]);
       }),
+      takeOver: () => worker.postMessage('take-over'),
       release: () => worker.postMessage('solte'),
       times: () => new Promise((answer) => {
         onTimes = answer;
@@ -304,12 +305,12 @@ async function bare(browser, origin, { takesOver = false } = {}) {
         pending.get(data[0])(data[1]);
         return pending.delete(data[0]);
       }
-      if (${takesOver} && data.includes('InOtherTab')) worker.postMessage('take-over');
       if (data.startsWith('{"Status"')) bank.status = data;
       if (data === '{"Status":"Ready"}') {
         bank.ready = Math.round(performance.now() - start);
-        ok();
-      } else if (/Failed|Broken|Mismatched/.test(data)) fail(new Error(data));
+      }
+      if (data.startsWith('{"Status"') && data.includes('${awaited}')) ok();
+      else if (/Failed|Broken|Mismatched/.test(data)) fail(new Error(data));
     };
   })`);
   return tab;
@@ -406,9 +407,12 @@ const CASES = {
   '"Usar nesta aba" com a pasta do backup ainda abrindo': async (browser, origin) => {
     prefix = watchFolders(true);
     const first = await bare(browser, origin);
-    await first.run(`{ window.early = ${BEGIN}; null; }`);
     prefix = watchFolders(false);
-    const second = await bare(browser, origin, { takesOver: true });
+    const second = await bare(browser, origin, 'InOtherTab');
+    // Um pedido ainda espera a pasta quando a outra aba toma o banco.
+    await first.run(`{ window.early = ${BEGIN}; null; }`);
+    await second.run('bank.takeOver()');
+    await second.until('a segunda não abriu o banco', `bank.status.includes('Ready')`);
     const early = await first.run('window.early');
     if (early.text !== '{"Err":"InUse"}') throw new Error(`o pedido da primeira: ${early.text}`);
     await first.until('a primeira não avisou que perdeu o banco', `bank.status.includes('InOtherTab')`);
