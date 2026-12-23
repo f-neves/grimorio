@@ -233,12 +233,12 @@ mod tests {
         assert!(Fetch.now().as_secs() > 1_767_225_600);
     }
 
-    // Daqui em diante, contra o `tools/ci/account.mjs`, que tem os mesmos endereços.
-    const SERVER: &str = "http://127.0.0.1:54390";
-    const OTHER: &str = "http://127.0.0.1:54391/direto";
+    // Daqui em diante, contra o `tools/ci/account.mjs`, que diz os endereços na montagem.
+    const SERVER: Option<&str> = option_env!("GRIMORIO_FAKE_ACCOUNT");
+    const OTHER: Option<&str> = option_env!("GRIMORIO_FAKE_OTHER");
 
     fn at(path: &str) -> Request {
-        get(&format!("{SERVER}{path}"))
+        get(&format!("{}{path}", SERVER.unwrap()))
     }
 
     async fn ask(request: Request) -> Response {
@@ -262,7 +262,7 @@ mod tests {
         }
         assert_eq!(strays().await, Vec::<String>::new());
         // O outro endereço está de pé e anota o que chega.
-        let mut request = get(OTHER);
+        let mut request = get(&format!("{}/direto", OTHER.unwrap()));
         request.headers.clear();
         ask(request).await;
         assert_eq!(strays().await, ["GET /direto "]);
@@ -290,7 +290,7 @@ mod tests {
     #[wasm_bindgen_test]
     #[ignore = "precisa do servidor de mentira"]
     async fn the_browser_lets_the_account_through() {
-        let config = Config::new(Some(SERVER), Some("sb_publishable_inventada")).unwrap();
+        let config = Config::new(SERVER, Some("sb_publishable_inventada")).unwrap();
         let storage = LocalStorage("prova-conta");
         storage.remove();
         let supabase = Supabase::new(config, Rc::new(Fetch), Rc::new(storage));

@@ -11,6 +11,7 @@ mod error;
 #[cfg(target_arch = "wasm32")]
 mod fetch;
 mod http;
+mod public;
 mod query;
 mod secret;
 mod session;

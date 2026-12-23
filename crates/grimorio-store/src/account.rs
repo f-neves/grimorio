@@ -5,19 +5,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use grimorio_core::account::{
     AccountAnswer, AccountChanges, AccountPart, AccountQuestion, RowChanges,
 };
+use grimorio_core::collection::LocationId;
 use grimorio_core::decks::DeckId;
 use grimorio_core::import::{
-    Import, ImportChoice, ImportConfirmation, ImportDone, ImportTable, MOST_NAMED, MOST_ROWS,
-    RawCard, RawDeck, RawImport, RawRow, Sample, uuid,
+    Import, ImportChoice, ImportConfirmation, ImportContent, ImportDone, ImportLocation,
+    ImportTable, MOST_NAMED, MOST_ROWS, RawCard, RawDeck, RawImport, RawLocation, RawRow, Sample,
+    uuid,
 };
 use grimorio_core::storage::StoreError;
+use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, Row, params};
 use serde_json::{Map, Value};
 
 use crate::backup::{MOST_NOTES, MOST_TEXT};
 use crate::enter::{self, Origins, Written};
 use crate::lines::{NOW, UUID};
-use crate::{Outcome, Store, failed, guard, sha256};
+use crate::{Outcome, Store, collection, failed, guard, sha256};
 
 /// O começo do id, em `imports`, das entradas da conta. Estas não vencem.
 pub(crate) const PREFIX: &str = "conta:";
@@ -308,7 +311,8 @@ fn plan(conn: &Connection, incoming: &Incoming, choice: ImportChoice) -> Outcome
         });
     }
 
-    let import = read(&rows, &mut empty);
+    let mut import = read(&rows, &mut empty);
+    find_places(conn, &incoming.account, &rows, &mut import)?;
     let first = match (
         !decks_came && import.has(ImportChoice::Decks),
         !collection_came && import.has(ImportChoice::Collection),
@@ -320,15 +324,16 @@ fn plan(conn: &Connection, incoming: &Incoming, choice: ImportChoice) -> Outcome
     };
     let compares_decks = choice.has_decks() && decks_came;
     let compares_collection = choice.has_collection() && collection_came;
-    let compares_locations =
-        choice.has_collection() && locations_came && (collection_came || !has_collection);
+    let compares_locations = choice.has_collection() && locations_came;
     let has_come = compares_decks || compares_collection || compares_locations;
     if first.is_none() && !has_come {
         return Ok(None);
     }
     let ids = import.content.decks.iter();
     let ids: Vec<_> = ids.map(|deck| (deck.from, &deck.into)).collect();
-    let text = serde_json::to_vec(&(&incoming.account, ids, &import.content));
+    let places = import.content.locations.iter();
+    let places: Vec<_> = places.map(|place| (&place.from, &place.into)).collect();
+    let text = serde_json::to_vec(&(&incoming.account, ids, places, &import.content));
     let hash = sha256(&text.map_err(unreadable)?);
     let mut changes = AccountChanges::default();
     if compares_decks {
@@ -340,7 +345,8 @@ fn plan(conn: &Connection, incoming: &Incoming, choice: ImportChoice) -> Outcome
         compare_collection(&stored, all, &mut changes)?;
     }
     if compares_locations {
-        compare_others(&stored, &all.locations, &mut changes)?;
+        let are_entering = !collection_came && has_collection;
+        compare_locations(&stored, &all.locations, are_entering, &mut changes)?;
     }
     if has_come {
         compare_others(&stored, &all.tags, &mut changes)?;
@@ -371,6 +377,134 @@ fn read(rows: &RawImport, empty: &mut BTreeMap<i64, DeckId>) -> Import {
         }
     }
     import
+}
+
+/// Um local que já veio desta conta e continua aqui.
+struct Known {
+    from: i64,
+    id: LocationId,
+    /// O nome de agora, aqui.
+    name: String,
+    /// O que tinha na conta quando veio.
+    old_name: String,
+}
+
+/// Diz a cada local da conta qual é o daqui. O que já veio vai para o mesmo, com o nome que tem
+/// agora aqui. Os outros se acham pelo nome, mas nunca num que é de outro local da conta: esses
+/// entram como "Nome (2)".
+fn find_places(
+    conn: &Connection,
+    account: &str,
+    rows: &RawImport,
+    import: &mut Import,
+) -> Outcome<()> {
+    let known = known_places(conn, account)?;
+    if known.is_empty() {
+        return Ok(());
+    }
+    let split = split_places(&known, rows, &mut import.content);
+    let joined = &mut import.collection.notices.joined_places;
+    *joined = joined.saturating_sub(split);
+
+    let places = &mut import.content.locations;
+    let mut taken = BTreeSet::new();
+    // De dois que aqui são um só, fica com ele o que não mudou de nome na conta.
+    for is_same_name in [true, false] {
+        for place in places.iter_mut().filter(|place| place.into.is_none()) {
+            let name = normalize_name(&place.name);
+            let own = known.iter().find(|known| {
+                let is_same = normalize_name(&known.old_name) == name;
+                // Sem a tabela de locais, a carta só diz o nome dele.
+                let is_it = place.from.contains(&known.from) || (place.from.is_empty() && is_same);
+                is_it && (is_same || !is_same_name) && !taken.contains(&known.id)
+            });
+            if let Some(own) = own {
+                taken.insert(&own.id);
+                place.into = Some(own.id.clone());
+                place.name.clone_from(&own.name);
+            }
+        }
+    }
+    for at in 0..places.len() {
+        if places[at].into.is_some() {
+            continue;
+        }
+        let here = collection::named_location(conn, &places[at].name)?;
+        if !here.is_some_and(|id| known.iter().any(|known| known.id == id)) {
+            continue;
+        }
+        for number in 2.. {
+            let name = format!("{} ({number})", places[at].name);
+            let key = normalize_name(&name);
+            let is_free = places
+                .iter()
+                .all(|place| normalize_name(&place.name) != key);
+            if is_free && collection::named_location(conn, &name)?.is_none() {
+                places[at].name = name;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn known_places(conn: &Connection, account: &str) -> Outcome<Vec<Known>> {
+    conn.prepare(
+        "SELECT CAST(remote_id AS INTEGER), locations.id, locations.name,
+                COALESCE(json_extract(value, '$.name'), '')
+         FROM account_rows JOIN locations ON locations.id = local_id
+         WHERE account = ?1 AND kind = 'locations' AND deleted_at IS NULL ORDER BY 1",
+    )
+    .and_then(|mut select| {
+        let row = |row: &Row<'_>| {
+            Ok(Known {
+                from: row.get(0)?,
+                id: LocationId(row.get(1)?),
+                name: row.get(2)?,
+                old_name: row.get(3)?,
+            })
+        };
+        select.query_map([account], row)?.collect()
+    })
+    .map_err(failed)
+}
+
+/// Separa os locais que na conta passaram a ter o mesmo nome, mas são dois aqui. Devolve quantos
+/// separou.
+fn split_places(known: &[Known], rows: &RawImport, content: &mut ImportContent) -> u32 {
+    let home = |from: i64| known.iter().find(|known| known.from == from);
+    let mut split = 0;
+    for at in 0..content.locations.len() {
+        loop {
+            let place = &mut content.locations[at];
+            let mut homes = place.from.iter().filter_map(|from| home(*from));
+            let first = homes.next().map(|known| &known.id);
+            let Some(other) = homes.map(|known| &known.id).find(|id| Some(*id) != first) else {
+                break;
+            };
+            let is_other = |from: &i64| home(*from).is_some_and(|known| known.id == *other);
+            let (from, rest) = place.from.iter().partition(|from| is_other(from));
+            place.from = rest;
+            let new = ImportLocation {
+                from,
+                cover: None,
+                ..place.clone()
+            };
+            let owned = rows.collection.iter();
+            let owned =
+                owned.filter(|owned| owned.location.is_some_and(|at| new.from.contains(&at)));
+            let lines: BTreeSet<_> = owned.filter_map(|owned| owned.id).collect();
+            let last = content.locations.len();
+            for owned in &mut content.collection {
+                if owned.line.from.is_some_and(|id| lines.contains(&id)) {
+                    owned.location = Some(last);
+                }
+            }
+            content.locations.push(new);
+            split += 1;
+        }
+    }
+    split
 }
 
 fn read_tags(text: &str) -> Option<Vec<String>> {
@@ -718,6 +852,21 @@ fn compare_collection(
         count(collection, fate);
         collection_names.push(name(owned));
     })
+}
+
+/// Os locais novos que entram agora, com a coleção, não são só notícia.
+fn compare_locations(
+    stored: &Stored,
+    now: &[RawLocation],
+    are_entering: bool,
+    changes: &mut AccountChanges,
+) -> Outcome<()> {
+    let new = changes.others.new;
+    compare_others(stored, now, changes)?;
+    if are_entering {
+        changes.others.new = new;
+    }
+    Ok(())
 }
 
 fn compare_others<T: RawRow>(

@@ -4,9 +4,15 @@
 //!   no repositório.
 //! - `wasm <dist>`: confere o tamanho e as extensões do WebAssembly do site
 //!   montado.
+//! - `account`: confere, antes da montagem, o endereço e a chave da conta que entram nela.
+//! - `account <tauri.conf.json> <saída>`: o mesmo, e escreve o que muda na política de
+//!   segurança do aplicativo.
 //! - `keys <dist>`: confere que o que foi montado não leva chave secreta da conta.
 
+mod account;
 mod keys;
+#[path = "../../crates/grimorio-supabase/src/public.rs"]
+mod public;
 mod scan;
 mod wasm;
 
@@ -19,9 +25,13 @@ fn main() -> ExitCode {
     let result = match args[..] {
         ["scan"] => scan::run(),
         ["wasm", dist] => wasm::run(Path::new(dist)),
+        ["account"] => account::check(),
+        ["account", tauri, out] => account::policy(Path::new(tauri), Path::new(out)),
         ["keys", dist] => keys::run(Path::new(dist)),
         _ => {
-            eprintln!("uso: cargo xtask scan | wasm <dist> | keys <dist>");
+            eprintln!(
+                "uso: cargo xtask scan | wasm <dist> | account [<tauri.conf.json> <saída>] | keys <dist>"
+            );
             return ExitCode::from(2);
         }
     };
