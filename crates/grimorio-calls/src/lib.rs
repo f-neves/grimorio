@@ -205,6 +205,9 @@ calls! {
             |s| s.known_containing(&text, limit);
         fn of_card(oracle_id: String) -> Vec<Printing> = |s| s.known_of_card(&oracle_id);
         fn remember(printings: Vec<Printing>) -> () = |s| s.remember(&printings);
+        fn missing() -> Vec<String> = |s| s.missing_printings();
+        fn learn(printings: Vec<Printing>, unknown: Vec<String>) -> () =
+            |s| s.learn(&printings, &unknown);
     }
 }
 
@@ -410,6 +413,10 @@ mod tests {
         assert_eq!(found, [printing("a")]);
         let found = now(remote.of_card("opt".to_owned())).unwrap();
         assert_eq!(found, [printing("a")]);
+        assert_eq!(now(remote.missing()), Ok(vec![]));
+        now(remote.learn(vec![printing("b")], vec!["c".to_owned()])).unwrap();
+        let found = now(remote.of_card("opt".to_owned())).unwrap();
+        assert_eq!(found, [printing("a"), printing("b")]);
     }
 
     /// Este banco não tem onde guardar o índice, e cada chamada volta com a resposta dela.

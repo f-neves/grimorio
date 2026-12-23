@@ -4,9 +4,13 @@ use grimorio_core::decks::Printing;
 use grimorio_core::text::{fits_a_name, normalize_name, search_name};
 use rusqlite::{Connection, ToSql};
 
-use crate::lines::check_printing;
+use crate::lines::{NOW, check_printing};
 use crate::rows::{PRINTING, printing, save_printing};
 use crate::{Outcome, Store, failed};
+
+/// Quanto esperar para perguntar de novo por uma impressão que o Scryfall não conhece, em
+/// milissegundos: 30 dias.
+const ASK_AGAIN: i64 = 30 * 24 * 60 * 60 * 1000;
 
 impl Store {
     pub fn known_by_names(&self, names: &[String]) -> Outcome<Vec<Vec<Printing>>> {
@@ -62,10 +66,44 @@ impl Store {
     }
 
     pub fn remember(&mut self, printings: &[Printing]) -> Outcome<()> {
+        self.learn(printings, &[])
+    }
+
+    pub fn missing_printings(&self) -> Outcome<Vec<String>> {
+        // A marca com data no futuro é de um relógio que voltou: também venceu.
+        let sql = format!(
+            "SELECT id FROM (
+               SELECT c.printing_id AS id FROM deck_cards c JOIN decks d ON d.id = c.deck_id
+               WHERE c.deleted_at IS NULL AND d.deleted_at IS NULL
+               UNION
+               SELECT printing_id FROM collection WHERE deleted_at IS NULL
+             ) used
+             WHERE id IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM printings p WHERE p.id = used.id)
+               AND NOT EXISTS (SELECT 1 FROM unknown_printings u WHERE u.id = used.id
+                                 AND u.asked_at BETWEEN {NOW} - {ASK_AGAIN} AND {NOW})
+             ORDER BY id"
+        );
+        self.conn
+            .prepare_cached(&sql)
+            .and_then(|mut select| select.query_map([], |row| row.get(0))?.collect())
+            .map_err(failed)
+    }
+
+    pub fn learn(&mut self, printings: &[Printing], unknown: &[String]) -> Outcome<()> {
         self.write(|tx| {
             for printing in printings {
                 check_printing(printing)?;
                 save_printing(tx, printing).map_err(failed)?;
+            }
+            for id in unknown {
+                // A ficha pode ter chegado por outro caminho enquanto se perguntava.
+                tx.prepare_cached(&format!(
+                    "INSERT OR REPLACE INTO unknown_printings (id, asked_at)
+                     SELECT ?1, {NOW} WHERE NOT EXISTS (SELECT 1 FROM printings WHERE id = ?1)"
+                ))
+                .and_then(|mut insert| insert.execute([id]))
+                .map_err(failed)?;
             }
             Ok(())
         })

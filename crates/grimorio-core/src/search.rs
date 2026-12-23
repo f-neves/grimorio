@@ -131,6 +131,15 @@ pub struct Progress {
     pub total: usize,
 }
 
+/// Como ficou o pedido das fichas que faltam.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MissingCards {
+    /// Quantas impressões continuam sem ficha e vale pedir de novo.
+    pub left: usize,
+    /// Por que parou antes do fim, ou por que alguma ficou sem resposta.
+    pub error: Option<SearchError>,
+}
+
 /// Busca de cartas.
 pub trait CardSearch {
     /// Cartas com todas as palavras de `text` no nome, em inglês ou em português. Para usar a cada tecla:
@@ -154,6 +163,13 @@ pub trait CardSearch {
     /// Todas as edições físicas da carta com este `oracle_id`, em inglês e em
     /// português.
     fn editions(&self, oracle_id: String) -> Search<Editions>;
+    /// Pede as fichas das cartas dos decks e da coleção que o aparelho não tem, atrás de toda
+    /// outra busca. Cada lote é gravado ao chegar: largar a resposta não perde o que já veio.
+    /// Sem nenhuma faltando, não vai à rede.
+    ///
+    /// `progress` conta impressões: é chamado no começo, com zero, e a cada lote. Uma chamada
+    /// nova encerra a anterior.
+    fn fetch_missing(&self, progress: Box<dyn Fn(Progress)>) -> Search<MissingCards>;
 }
 
 /// O arquivo do índice que vai chegar, como o manifesto o descreve.
@@ -218,4 +234,9 @@ pub trait KnownCards {
     fn of_card(&self, oracle_id: String) -> Reply<Vec<Printing>>;
     /// Guarda impressões, para achá-las sem rede.
     fn remember(&self, printings: Vec<Printing>) -> Reply<()>;
+    /// Os ids das impressões usadas nos decks e na coleção que não têm ficha, uma vez cada.
+    /// Ficam de fora as que o Scryfall disse há pouco não conhecer.
+    fn missing(&self) -> Reply<Vec<String>>;
+    /// Guarda as fichas e anota os ids que o Scryfall disse não conhecer.
+    fn learn(&self, printings: Vec<Printing>, unknown: Vec<String>) -> Reply<()>;
 }

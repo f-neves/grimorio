@@ -27,6 +27,8 @@ pub(crate) enum Fault {
     Status(u16, Option<u64>),
     /// Uma resposta inventada.
     Says(Value),
+    /// Uma resposta que não chegou inteira.
+    Cut,
 }
 
 /// Rede e relógio. O tempo só anda quando todos esperam.
@@ -74,6 +76,15 @@ impl World {
         next.is_some()
     }
 
+    pub(crate) fn now_at(&self) -> Duration {
+        self.0.now.get()
+    }
+
+    /// Fica pronto depois de `time`.
+    pub(crate) fn alarm(&self, time: Duration) -> Search<()> {
+        self.sleep(time)
+    }
+
     pub(crate) fn times(&self) -> Vec<Duration> {
         self.0.sent.borrow().iter().map(|(at, _)| *at).collect()
     }
@@ -118,6 +129,11 @@ impl Web for World {
                     text: String::new(),
                 }),
                 Fault::Says(body) => says(200, &body),
+                Fault::Cut => Ok(Answer {
+                    status: 200,
+                    retry_after: None,
+                    text: r#"{"not_found":[{"id":"0"}],"data":[{"id""#.to_owned(),
+                }),
             }
         })
     }
@@ -161,6 +177,10 @@ pub(crate) struct Device {
     pub(crate) listed: Rc<RefCell<Vec<Printing>>>,
     /// As coleções de teste de jogo, para o índice.
     pub(crate) playtest: &'static [&'static str],
+    /// Os ids usados nos decks e na coleção.
+    pub(crate) used: Rc<RefCell<Vec<String>>>,
+    /// Os que o Scryfall disse não conhecer.
+    pub(crate) unknown: Rc<RefCell<Vec<String>>>,
 }
 
 impl Device {
@@ -218,6 +238,27 @@ impl KnownCards for Device {
             seen.retain(|old| printings.iter().all(|new| new.id != old.id));
             seen.extend(printings);
         })
+    }
+
+    fn missing(&self) -> Reply<Vec<String>> {
+        self.reply(|seen| {
+            let is_missing = |id: &&String| {
+                seen.iter().all(|seen| seen.id != **id) && !self.unknown.borrow().contains(id)
+            };
+            self.used
+                .borrow()
+                .iter()
+                .filter(is_missing)
+                .cloned()
+                .collect()
+        })
+    }
+
+    fn learn(&self, printings: Vec<Printing>, unknown: Vec<String>) -> Reply<()> {
+        if !self.is_broken.get() {
+            self.unknown.borrow_mut().extend(unknown);
+        }
+        self.remember(printings)
     }
 }
 

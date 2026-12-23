@@ -230,6 +230,8 @@ fn write_printing(conn: &Connection, new: &Printing) -> Result<()> {
         new.layout,
         new.has_back,
     ])?;
+    conn.prepare_cached("DELETE FROM unknown_printings WHERE id = ?1")?
+        .execute([&new.id])?;
     Ok(())
 }
 
