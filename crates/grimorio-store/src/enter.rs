@@ -167,7 +167,11 @@ fn write_locations(
             }
             places.push(id);
         };
-        if let Some(id) = collection::named_location(conn, &place.name)? {
+        let id = match &place.into {
+            Some(id) => Some(id.clone()),
+            None => collection::named_location(conn, &place.name)?,
+        };
+        if let Some(id) = id {
             keep(id);
             continue;
         }
