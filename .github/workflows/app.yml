@@ -26,6 +26,7 @@ on:
       - .cargo/config.toml
       - tools/ci/install.sh
       - tools/ci/android.sh
+      - tools/ci/check-apk.sh
       - tools/ci/sign-apk.sh
       - tools/ci/publish-apk.sh
       - .github/workflows/app.yml
@@ -39,6 +40,7 @@ on:
       - .cargo/config.toml
       - tools/ci/install.sh
       - tools/ci/android.sh
+      - tools/ci/check-apk.sh
       - tools/ci/sign-apk.sh
       - tools/ci/publish-apk.sh
       - .github/workflows/app.yml
@@ -164,6 +166,9 @@ jobs:
           "$BUILD_TOOLS/apksigner" sign --ks "$key" --ks-pass pass:rodada --out "out/$APK" "$RUNNER_TEMP/a.apk"
           "$BUILD_TOOLS/apksigner" verify "out/$APK"
           stat --format '%n: %s bytes' out/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
+      # Antes de guardar: o APK recusado não vira artefato nem chega à página de versões.
+      - name: APK sem depuração nem cópia dos dados
+        run: tools/ci/check-apk.sh "out/$APK"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: apk-${{ matrix.abi }}
