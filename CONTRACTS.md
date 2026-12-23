@@ -16,7 +16,8 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `card_sort` | `SortMode` e `sort_cards`: ordem das listas do deck e da coleção |
 | `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número, acabamento (`*F*` e `*E*`) e a linha original, mais os avisos que a tela deve mostrar |
 | `csv` | `parse_collection_csv`: CSV de coleção para `ParsedCollection`: as linhas, mais as condições que não se reconheceu e entraram como NM |
-| `backup` | `BackupStore`, a importação do backup do aplicativo antigo, e as regras de conversão: `RawBackup::read` leva das linhas do arquivo às que podem entrar |
+| `backup` | `BackupStore`, a importação do backup do aplicativo antigo, com a pergunta e a resposta dela |
+| `import` | o que o backup e a conta têm em comum: `RawImport::read` leva das linhas da origem às que podem entrar; `ImportChoice`, `ImportConfirmation` e `ImportSummary` são a escolha, a confirmação e o resumo |
 | `storage` | `StoreError`, `Reply` e o estado do banco (`StoreStatus`, `StoreAccess`), comuns às interfaces de banco |
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
 | `collection` | `CollectionStore`, a interface da coleção e do cruzamento dela com os decks, com os tipos que ela recebe e devolve |
@@ -108,7 +109,7 @@ Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê 
 |---|---|---|
 | `begin` | tamanho do arquivo em bytes | nada; `Invalid` se vazio ou com mais de 500 MB, ou se não há espaço livre para ele |
 | `append` | em que byte do arquivo o pedaço começa, e ele em base64 | nada; `Invalid` se não encaixa no anterior |
-| `finish` | `BackupChoice` (tudo, só os decks, só a coleção) e a confirmação, se houver | `BackupAnswer`: `Done`, com o resumo, ou `Ask`, com a pergunta |
+| `finish` | `ImportChoice` (tudo, só os decks, só a coleção) e a confirmação, se houver | `BackupAnswer`: `Done`, com o resumo, ou `Ask`, com a pergunta |
 | `cancel` | | nada; apaga o arquivo que chegava |
 | `last` | | quando entrou o último backup, se houve |
 
@@ -281,7 +282,7 @@ Telas e componentes em Leptos, comuns ao site e ao aplicativo.
 | `dialogs` | `Dialog`, `ActionMenu`, `ConfirmDialog`, `PromptDialog`. O conteúdo só existe com a janela aberta. Link dentro dela fecha a janela antes de navegar |
 | `parts` | botões, campo, selo, ícone, filete e os estados `EmptyState`, `Loading` e `ErrorState` |
 
-Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `/fonts/`, e distribui junto o `icons-LICENSE.txt`. O `requirements.js` entra no `head` antes de tudo: num navegador ou WebView que não abre o Grimório, ele mostra o que atualizar no lugar da tela vazia. Tem de continuar em JavaScript que o Chrome 69 leia. O mostruário das peças fica em `/mostruario`, só na montagem de desenvolvimento.
+Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `/fonts/`, e distribui junto o `icons-LICENSE.txt`. O `requirements.js` entra no `head` antes de tudo: num navegador ou WebView que não abre o Grimório, ele mostra o que atualizar no lugar da tela vazia. Se em 30 s a página não monta, avisa: no aplicativo, que não abriu; no site, que está demorando. Sabe que montou pelo evento `TrunkApplicationStarted`, do trunk: sem ele, o aviso aparece por cima da página aberta. Tem de continuar em JavaScript que o Chrome 69 leia. O mostruário das peças fica em `/mostruario`, só na montagem de desenvolvimento.
 
 ## `grimorio-calls`
 
@@ -313,7 +314,7 @@ Na montagem de desenvolvimento, os decks vêm de um banco na memória da página
 
 Aplicativo Android, pacote `com.neves.grimorio.dev`, montado só pelo CI. O crate tem duas entradas, com dependências separadas por alvo: a biblioteca nativa, com o Tauri, e o binário `page`, em WebAssembly, que monta a `App` do `grimorio-ui`. Fora desses dois alvos fica só a thread do banco, com os testes, e as conferências do workspace não pedem as bibliotecas do Tauri. O projeto Android fica versionado em `gen/android`.
 
-O workflow **Emulador**, pelo botão, passa `tools/ci/app-smoke.mjs` no APK `x86_64` de uma montagem do Aplicativo: instalar por cima de outra, com as cartas do deck conferidas no banco depois da troca (quantidade, nome, zona, impressão, acabamento e proxy), criar e renomear deck, fechar, ser encerrado pelo Android e reabrir. O botão escolhe também outros roteiros: `app-upgrade.mjs` repete a troca com três decks e confere a ordem, o arquivo do banco, que da abertura em diante, parado, o aplicativo não manda nada para a rede (a consulta de nome sai pelo sistema e não é contada) e que a versão antiga não volta por cima; `app-deck.mjs` é a tela do deck; `app-shell.mjs`, a casca (abertura presa, rede, saída para outro endereço e cabeçalhos que saem, cada parte uma escolha); `app-search.mjs`, a busca de cartas; `app-webview.mjs`, o aviso de WebView antigo. A fumaça procura `Novo deck` e `Menu de <nome>` nos `aria-label`, as classes `deck-menu` e `deck-link` e os textos dos botões das janelas; com a opção das cartas, também `card-row`. Não substitui a prova num aparelho: os toques são da página, e não há teclado, TalkBack nem área segura.
+O workflow **Emulador** roda sozinho a cada montagem do main (a da página de teste, por cima da anterior de lá) e escreve o resultado na página, sem segurar a publicação. Pelo botão, passa `tools/ci/app-smoke.mjs` no APK `x86_64` de uma montagem do Aplicativo: instalar por cima de outra, com as cartas do deck conferidas no banco depois da troca (quantidade, nome, zona, impressão, acabamento e proxy), criar e renomear deck, fechar, ser encerrado pelo Android e reabrir. O botão escolhe também outros roteiros: `app-upgrade.mjs` repete a troca com três decks e confere a ordem, o arquivo do banco, que da abertura em diante, parado, o aplicativo não manda nada para a rede (a consulta de nome sai pelo sistema e não é contada) e que a versão antiga não volta por cima; `app-deck.mjs` é a tela do deck; `app-shell.mjs`, a casca (abertura presa, rede, saída para outro endereço e cabeçalhos que saem, cada parte uma escolha); `app-search.mjs`, a busca de cartas; `app-webview.mjs`, o aviso de WebView antigo. A fumaça procura `Novo deck` e `Menu de <nome>` nos `aria-label`, as classes `deck-menu` e `deck-link` e os textos dos botões das janelas; com a opção das cartas, também `card-row`. Não substitui a prova num aparelho: os toques são da página, e não há teclado, TalkBack nem área segura.
 
 O que a casca garante às telas:
 

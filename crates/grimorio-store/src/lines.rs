@@ -3,8 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use grimorio_core::backup::BackupLine;
 use grimorio_core::decks::Printing;
+use grimorio_core::import::ImportLine;
 use grimorio_core::storage::StoreError;
 use rusqlite::{Connection, params};
 use serde_json::Value;
@@ -44,7 +44,7 @@ pub(crate) fn check_sum(
     conn: &Connection,
     table: &str,
     id: &str,
-    line: &BackupLine,
+    line: &ImportLine,
 ) -> Outcome<()> {
     let fits: bool = conn
         .prepare_cached(&format!(
@@ -118,7 +118,7 @@ pub(crate) fn keep_history(
     table: &str,
     id: &str,
     is_new: bool,
-    line: &BackupLine,
+    line: &ImportLine,
 ) -> Outcome<()> {
     if let Some(added_at) = line.added_at {
         conn.prepare_cached(&format!(

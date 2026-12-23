@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use grimorio_core::backup::BackupOwned;
 use grimorio_core::collection::{
     CollectionCard, CollectionCardId, CollectionEdit, CollectionWritten, ImportId, Imported,
     ImportedLine, Location, LocationId, NewCollectionCard, Place, Shelves, SomeCopies, Taken,
@@ -13,6 +12,7 @@ use grimorio_core::collection::{
 };
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::decks::Printing;
+use grimorio_core::import::ImportOwned;
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -666,20 +666,20 @@ fn put(conn: &Connection, line: &Line) -> Outcome<CollectionCardId> {
 /// Se a coleção já tem a linha em que esta entraria.
 pub(crate) fn has_line(
     conn: &Connection,
-    owned: &BackupOwned,
+    owned: &ImportOwned,
     place: Option<&LocationId>,
 ) -> Outcome<bool> {
-    Ok(find_line(conn, &backup_line(owned, place))?.is_some())
+    Ok(find_line(conn, &as_line(owned, place))?.is_some())
 }
 
 /// Uma linha do backup do aplicativo antigo. A impressão entra só com o id: a ficha dela
 /// chega depois.
 pub(crate) fn import_line(
     conn: &Connection,
-    owned: &BackupOwned,
+    owned: &ImportOwned,
     place: Option<&LocationId>,
 ) -> Outcome<()> {
-    let line = backup_line(owned, place);
+    let line = as_line(owned, place);
     let twin = find_line(conn, &line)?;
     if let Some(twin) = &twin {
         check_sum(conn, TABLE, &twin.0, &owned.line)?;
@@ -688,7 +688,7 @@ pub(crate) fn import_line(
     keep_history(conn, TABLE, &id.0, twin.is_none(), &owned.line)
 }
 
-fn backup_line(owned: &BackupOwned, place: Option<&LocationId>) -> Line {
+fn as_line(owned: &ImportOwned, place: Option<&LocationId>) -> Line {
     Line {
         name: owned.line.name.clone(),
         location: place.cloned(),

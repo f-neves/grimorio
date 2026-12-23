@@ -20,7 +20,8 @@ use core::arch::wasm32::memory_size;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::{File, now_ms, say};
-use grimorio_core::backup::{BackupAnswer, BackupChoice};
+use grimorio_core::backup::BackupAnswer;
+use grimorio_core::import::ImportChoice;
 use rsqlite_vfs::VfsFilesManager;
 use rsqlite_vfs::transfer::DbTransfer;
 use rusqlite::{Connection, OpenFlags};
@@ -90,7 +91,7 @@ async fn a_backup_of_the_real_size() {
         at += u32::try_from(read).unwrap();
     }
     let arrived = now_ms();
-    let answer = store.finish_backup(BackupChoice::Everything, None);
+    let answer = store.finish_backup(ImportChoice::Everything, None);
     let done = match answer.unwrap() {
         BackupAnswer::Done(done) => done,
         BackupAnswer::Ask(question) => panic!("o banco está vazio: {question:?}"),

@@ -1,8 +1,8 @@
 //! A trava de quem traz decks e coleção de fora. O que vem se soma ao que há: se o banco já
 //! tem as mesmas cartas, por qualquer caminho, a coleção dobraria sem o usuário saber.
 
-use grimorio_core::backup::{BackupChoice, BackupConfirmation, BackupContent, BackupOverlap};
 use grimorio_core::collection::LocationId;
+use grimorio_core::import::{ImportChoice, ImportConfirmation, ImportContent, ImportOverlap};
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -16,10 +16,10 @@ use crate::{Outcome, collection, decks, failed};
 /// backup: a pergunta que o usuário leu já não diz a verdade.
 pub(crate) fn check(
     conn: &Connection,
-    choice: BackupChoice,
+    choice: ImportChoice,
     content: &str,
-    confirmation: Option<&BackupConfirmation>,
-) -> Outcome<Option<BackupConfirmation>> {
+    confirmation: Option<&ImportConfirmation>,
+) -> Outcome<Option<ImportConfirmation>> {
     let sql = "SELECT (SELECT count(*) FROM decks WHERE deleted_at IS NULL), count(*),
                       total(quantity) FROM collection WHERE deleted_at IS NULL";
     let (decks, lines, copies): (u32, u32, f64) = conn
@@ -39,14 +39,14 @@ pub(crate) fn check(
         .optional()
         .map_err(failed)?;
     let last = last.unwrap_or_default();
-    let right = BackupConfirmation::new(content, &format!("{decks} {lines} {copies} {last}"));
+    let right = ImportConfirmation::new(content, &format!("{decks} {lines} {copies} {last}"));
     Ok((confirmation != Some(&right)).then_some(right))
 }
 
 /// Quanto do que vem já está no banco, venha de onde vier.
-pub(crate) fn overlap(conn: &Connection, content: &BackupContent) -> Outcome<BackupOverlap> {
+pub(crate) fn overlap(conn: &Connection, content: &ImportContent) -> Outcome<ImportOverlap> {
     let taken = decks::names(conn)?;
-    let mut overlap = BackupOverlap::default();
+    let mut overlap = ImportOverlap::default();
     for deck in &content.decks {
         overlap.decks += u32::from(taken.contains(&normalize_name(&deck.name)));
     }

@@ -7,15 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use grimorio_core::backup::{
-    Backup, BackupAnswer, BackupChoice, BackupConfirmation, BackupContent, BackupImported,
-    BackupLine, BackupOverlap, BackupOwned, BackupPlace, BackupQuestion, BackupShared,
-    BackupSummary, BackupTotals, ImportedDeck, LAST_VERSION, LeftOut, LeftOutReason, LostEdition,
-    MOST_BYTES, MOST_NAMED, MOST_ROWS, RawBackup, RawCard, RawDeck, RawLine, RawLocation, RawOwned,
-    RawShared, RawTag, Remarks, SameContent,
-};
+use grimorio_core::backup::{BackupAnswer, BackupQuestion, LAST_VERSION, MOST_BYTES, SameContent};
 use grimorio_core::collection::{CardRef, LocationId};
 use grimorio_core::decks::DeckId;
+use grimorio_core::import::{
+    Import, ImportChoice, ImportConfirmation, ImportContent, ImportDone, ImportLine, ImportOverlap,
+    ImportOwned, ImportPlace, ImportShared, ImportSummary, ImportTotals, ImportedDeck, LeftOut,
+    LeftOutReason, LostEdition, MOST_NAMED, MOST_ROWS, RawCard, RawDeck, RawImport, RawLine,
+    RawLocation, RawOwned, RawShared, RawTag, Remarks,
+};
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
 use rusqlite::config::DbConfig;
@@ -61,7 +61,7 @@ pub(crate) enum Incoming {
 
 #[derive(Debug)]
 pub(crate) struct Ready {
-    backup: Backup,
+    backup: Import,
     /// A soma do conteúdo.
     hash: String,
 }
@@ -69,8 +69,8 @@ pub(crate) struct Ready {
 /// O que se guarda em `imports` de cada backup: os totais, o que entrou, os nomes dos decks,
 /// normalizados, e a [`identity`] das linhas da coleção.
 type Record = (
-    BackupTotals,
-    BackupChoice,
+    ImportTotals,
+    ImportChoice,
     BTreeSet<String>,
     BTreeSet<String>,
 );
@@ -165,8 +165,8 @@ impl Store {
     /// do que foi escolhido e a confirmação não é a deste arquivo, pergunta.
     pub fn finish_backup(
         &mut self,
-        choice: BackupChoice,
-        confirmation: Option<&BackupConfirmation>,
+        choice: ImportChoice,
+        confirmation: Option<&ImportConfirmation>,
     ) -> Outcome<BackupAnswer> {
         let ready = match self.backup.take().ok_or_else(not_started)? {
             Incoming::Arriving { got, size, .. } if got < size => {
@@ -180,7 +180,7 @@ impl Store {
         };
         if !ready.backup.has(choice) {
             self.backup = Some(Incoming::Read(ready));
-            return Err(refused(if choice == BackupChoice::Decks {
+            return Err(refused(if choice == ImportChoice::Decks {
                 "o arquivo não tem decks"
             } else {
                 "o arquivo não tem coleção"
@@ -217,8 +217,8 @@ fn swept(folder: BackupFolder) -> Outcome<BackupFolder> {
 fn ask(
     conn: &Connection,
     ready: &Ready,
-    choice: BackupChoice,
-    confirmation: Option<&BackupConfirmation>,
+    choice: ImportChoice,
+    confirmation: Option<&ImportConfirmation>,
 ) -> Outcome<Option<BackupQuestion>> {
     let Some(confirmation) = guard::check(conn, choice, &ready.hash, confirmation)? else {
         return Ok(None);
@@ -260,7 +260,7 @@ fn ask(
 
     let content = &ready.backup.content;
     let came_before = || {
-        let mut overlap = BackupOverlap::default();
+        let mut overlap = ImportOverlap::default();
         for deck in &content.decks {
             overlap.decks += u32::from(decks.contains(&normalize_name(&deck.name)));
         }
@@ -282,14 +282,14 @@ fn ask(
     }))
 }
 
-fn enter(conn: &Connection, ready: Ready, choice: BackupChoice) -> Outcome<BackupImported> {
+fn enter(conn: &Connection, ready: Ready, choice: ImportChoice) -> Outcome<ImportDone> {
     let entered = match (
-        choice.has_decks() && ready.backup.has(BackupChoice::Decks),
-        choice.has_collection() && ready.backup.has(BackupChoice::Collection),
+        choice.has_decks() && ready.backup.has(ImportChoice::Decks),
+        choice.has_collection() && ready.backup.has(ImportChoice::Collection),
     ) {
-        (true, false) => BackupChoice::Decks,
-        (false, true) => BackupChoice::Collection,
-        _ => BackupChoice::Everything,
+        (true, false) => ImportChoice::Decks,
+        (false, true) => ImportChoice::Collection,
+        _ => ImportChoice::Everything,
     };
     let (summary, decks, lines) = write(conn, ready.backup, choice)?;
     let record: Record = (summary.totals(), entered, decks, lines);
@@ -305,12 +305,12 @@ fn enter(conn: &Connection, ready: Ready, choice: BackupChoice) -> Outcome<Backu
             |row| row.get(0),
         )
         .map_err(failed)?;
-    Ok(BackupImported { summary, done_at })
+    Ok(ImportDone { summary, done_at })
 }
 
 /// A identidade de uma linha da coleção (ADR 0007), com o local pelo nome, encurtada para
 /// guardar.
-fn identity(content: &BackupContent, owned: &BackupOwned) -> String {
+fn identity(content: &ImportContent, owned: &ImportOwned) -> String {
     let place = owned.location.map(|at| &content.locations[at].name);
     let line = &owned.line;
     let mut hash = sha256(
@@ -337,7 +337,7 @@ fn identity(content: &BackupContent, owned: &BackupOwned) -> String {
 fn read(arrived: &Arrived) -> Outcome<Ready> {
     let file = open(arrived)?;
     let mut backup = read_rows(&file)?.read(|text| serde_json::from_str(text).ok());
-    if !backup.has(BackupChoice::Everything) {
+    if !backup.has(ImportChoice::Everything) {
         return Err(refused(
             "o arquivo não tem decks nem coleção. O backup feito no site só traz o catálogo de cartas",
         ));
@@ -592,8 +592,8 @@ fn count(file: &Connection, tables: &[&'static str]) -> Outcome<u64> {
     Ok(rows)
 }
 
-fn read_rows(file: &Connection) -> Outcome<RawBackup> {
-    let mut raw = RawBackup::default();
+fn read_rows(file: &Connection) -> Outcome<RawImport> {
+    let mut raw = RawImport::default();
     let ours = [
         "decks",
         "deck_cards",
@@ -674,7 +674,7 @@ fn read_rows(file: &Connection) -> Outcome<RawBackup> {
 }
 
 /// Os locais, as etiquetas do usuário e as cartas usadas em vários decks.
-fn read_small(file: &Connection, raw: &mut RawBackup) -> Outcome<()> {
+fn read_small(file: &Connection, raw: &mut RawImport) -> Outcome<()> {
     if let Some(table) = Table::find(file, "locations")? {
         let columns = ["id", "name", "cover_uri", "sort_order", "created_at"];
         table.read(&columns, &mut |row| {
@@ -708,7 +708,7 @@ fn read_small(file: &Connection, raw: &mut RawBackup) -> Outcome<()> {
 }
 
 /// O resumo, e as duas últimas partes de [`Record`].
-type Written = (BackupSummary, BTreeSet<String>, BTreeSet<String>);
+type Written = (ImportSummary, BTreeSet<String>, BTreeSet<String>);
 
 /// Uma impressão do catálogo do arquivo.
 struct Known {
@@ -719,7 +719,7 @@ struct Known {
 
 /// Procura no catálogo do próprio arquivo a impressão das linhas que só dizem coleção e
 /// número, e de que carta é cada uma.
-fn identify(file: &Connection, content: &mut BackupContent) -> Outcome<()> {
+fn identify(file: &Connection, content: &mut ImportContent) -> Outcome<()> {
     let ids: BTreeSet<_> = content.lines().filter_map(|l| l.printing.clone()).collect();
     let editions: BTreeSet<_> = content.lines().filter_map(edition).collect();
     let names: BTreeSet<_> = content.lines().map(english).collect();
@@ -788,17 +788,17 @@ fn identify(file: &Connection, content: &mut BackupContent) -> Outcome<()> {
 }
 
 /// A coleção e o número da linha, se servem para achar a impressão.
-fn edition(line: &BackupLine) -> Option<(String, String)> {
+fn edition(line: &ImportLine) -> Option<(String, String)> {
     let edition = line.edition.as_ref().filter(|_| !line.is_pending)?;
     Some((edition.set_code.clone(), edition.number.clone()?))
 }
 
 /// O nome por que o aplicativo antigo reconhecia a carta.
-fn english(line: &BackupLine) -> String {
+fn english(line: &ImportLine) -> String {
     normalize_name(line.english.as_ref().unwrap_or(&line.name))
 }
 
-fn write(conn: &Connection, mut backup: Backup, choice: BackupChoice) -> Outcome<Written> {
+fn write(conn: &Connection, mut backup: Import, choice: ImportChoice) -> Outcome<Written> {
     // O que este aparelho sabe da impressão vale mais que o arquivo.
     let mut oracle = conn
         .prepare("SELECT oracle_id FROM printings WHERE id = ?1")
@@ -812,10 +812,10 @@ fn write(conn: &Connection, mut backup: Backup, choice: BackupChoice) -> Outcome
     // Do arquivo inteiro, também do que não entra.
     let cards = shared_names(&backup.content);
     let (content, Remarks { left_out, notices }) = backup.choose(choice);
-    let mut summary = BackupSummary {
+    let mut summary = ImportSummary {
         left_out,
         notices,
-        ..BackupSummary::default()
+        ..ImportSummary::default()
     };
     note_editions(&content, &mut summary);
     let places = write_locations(conn, &content, &mut summary)?;
@@ -835,8 +835,8 @@ fn write(conn: &Connection, mut backup: Backup, choice: BackupChoice) -> Outcome
 }
 
 /// Conta as linhas sem edição ou sem carta conhecida, e lista as que tinham coleção.
-fn note_editions(content: &BackupContent, summary: &mut BackupSummary) {
-    let mut note = |line: &BackupLine, place: &dyn Fn() -> BackupPlace| {
+fn note_editions(content: &ImportContent, summary: &mut ImportSummary) {
+    let mut note = |line: &ImportLine, place: &dyn Fn() -> ImportPlace| {
         if line.printing.is_some() {
             summary.notices.without_card += u32::from(line.oracle.is_none());
             return;
@@ -854,11 +854,11 @@ fn note_editions(content: &BackupContent, summary: &mut BackupSummary) {
     };
     for deck in &content.decks {
         for (_, line) in &deck.cards {
-            note(line, &|| BackupPlace::Deck(deck.name.clone()));
+            note(line, &|| ImportPlace::Deck(deck.name.clone()));
         }
     }
     for owned in &content.collection {
-        note(&owned.line, &|| BackupPlace::Collection);
+        note(&owned.line, &|| ImportPlace::Collection);
     }
 }
 
@@ -871,8 +871,8 @@ fn next_order(conn: &Connection, table: &str) -> Outcome<i64> {
 
 fn write_locations(
     conn: &Connection,
-    content: &BackupContent,
-    summary: &mut BackupSummary,
+    content: &ImportContent,
+    summary: &mut ImportSummary,
 ) -> Outcome<Vec<LocationId>> {
     let mut places = Vec::with_capacity(content.locations.len());
     let mut order = next_order(conn, "locations")?;
@@ -903,8 +903,8 @@ fn write_locations(
 /// Os decks entram depois dos que já existem, na ordem que tinham entre si.
 fn write_decks(
     conn: &Connection,
-    content: &BackupContent,
-    summary: &mut BackupSummary,
+    content: &ImportContent,
+    summary: &mut ImportSummary,
 ) -> Outcome<()> {
     let mut taken = decks::names(conn)?;
     // O número a tentar primeiro em cada nome: com muitos decks iguais, não se recomeça do 2.
@@ -963,8 +963,8 @@ fn write_decks(
 /// A etiqueta que já existe fica como está.
 fn write_tags(
     conn: &Connection,
-    content: &BackupContent,
-    summary: &mut BackupSummary,
+    content: &ImportContent,
+    summary: &mut ImportSummary,
 ) -> Outcome<()> {
     let mut insert = conn
         .prepare(&format!(
@@ -983,7 +983,7 @@ fn write_tags(
 
 /// As cartas das linhas que o arquivo marca como usadas em vários decks. Ele só guarda o nome
 /// normalizado: o de mostrar vem delas.
-fn shared_names(content: &BackupContent) -> BTreeMap<String, CardRef> {
+fn shared_names(content: &ImportContent) -> BTreeMap<String, CardRef> {
     let keys: BTreeSet<_> = content.shared.iter().map(|shared| &shared.key).collect();
     let mut cards = BTreeMap::<String, CardRef>::new();
     for line in content.lines() {
@@ -1002,13 +1002,13 @@ fn shared_names(content: &BackupContent) -> BTreeMap<String, CardRef> {
 
 fn write_shared(
     conn: &Connection,
-    content: &BackupContent,
+    content: &ImportContent,
     cards: &BTreeMap<String, CardRef>,
-    summary: &mut BackupSummary,
+    summary: &mut ImportSummary,
 ) -> Outcome<()> {
-    let mut leave = |shared: &BackupShared, reason| {
+    let mut leave = |shared: &ImportShared, reason| {
         summary.left_out.push(LeftOut {
-            place: BackupPlace::Shared,
+            place: ImportPlace::Shared,
             name: shared.key.clone(),
             quantity: Some(shared.quantity.into()),
             reason,
