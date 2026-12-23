@@ -1,0 +1,11 @@
+// Prévia do site no Cloudflare Workers. Quem publica é o job "Prévia" do ci.yml.
+{
+  "name": "grimorio-previa",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  // Sem endereço próprio para cada versão publicada.
+  "preview_urls": false,
+  "send_metrics": false,
+  "assets": { "directory": "site", "binding": "ASSETS" }
+}

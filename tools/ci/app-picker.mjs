@@ -350,10 +350,16 @@ await prove(out, {
     await run('window.upload()');
     await until('o envio não começou', async () => (await job()).sent > 5e6);
     const before = pid();
-    // O mesmo que tirar o aplicativo da lista de recentes. O comando às vezes não volta.
+    // O mesmo que tirar o aplicativo da lista de recentes. O comando às vezes não volta, ou não tira.
     const task = /MainActivity t(\d+)/.exec(front())?.[1];
-    shell(`timeout 8 am stack remove ${task} || true`);
-    await until('o aplicativo não foi encerrado', () => pid() !== before, 20_000);
+    if (!task) throw new Error('não achei a tarefa do aplicativo');
+    const hasTask = () => shell('dumpsys activity activities').includes(`${PACKAGE}/.MainActivity t${task}`);
+    await until('o Android não encerrou o aplicativo tirado dos recentes (não é defeito dele)', async () => {
+      if (hasTask()) shell(`timeout 8 am stack remove ${task} || true`);
+      await sleep(1_000);
+      return pid() !== before;
+    }, 40_000);
+    await device.settle();
     const kept = left();
     await start();
     if (left()) throw new Error(`reaberto, ficou no aparelho: ${left()}`);

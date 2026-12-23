@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       script:
-        description: 'Roteiro. "Tudo" são os sete primeiros, da fumaça aos cabecalhos. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro; backup e seletor, com o PR 62'
+        description: 'Roteiro. "Tudo" são os sete primeiros, da fumaça aos cabecalhos. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro; backup e seletor, com o PR 62; WebView antigo, da 185'
         type: choice
         default: fumaça
         options: [fumaça, troca de versão, tela do deck, abertura presa, rede, saida, cabecalhos, tudo, busca, backup, seletor, WebView antigo, provas da página]
@@ -127,8 +127,7 @@ jobs:
       - name: O Scryfall antes dos roteiros
         id: scryfall
         run: tools/ci/scryfall-up.sh || echo down=true >> "$GITHUB_OUTPUT"
-      # Cada roteiro começa sem o aplicativo, e um que falha não esconde os outros. Fecha antes
-      # de desinstalar: com a tela aberta, o Android às vezes mata a instalação seguinte.
+      # Cada roteiro tira antes o aplicativo que achar, e um que falha não esconde os outros.
       - name: Fumaça
         id: smoke
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["fumaça", "tudo"]'), matrix.script) }}
@@ -139,45 +138,27 @@ jobs:
       - name: Troca de versão
         id: upgrade
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["troca de versão", "tudo"]'), matrix.script) }}
-        run: |
-          "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
-          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
-          node tools/ci/app-upgrade.mjs novo.apk antigo.apk saida/troca
+        run: node tools/ci/app-upgrade.mjs novo.apk antigo.apk saida/troca
       - name: Tela do deck
         id: deck
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["tela do deck", "tudo"]'), matrix.script) }}
-        run: |
-          "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
-          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
-          node tools/ci/app-deck.mjs novo.apk saida/deck
+        run: node tools/ci/app-deck.mjs novo.apk saida/deck
       - name: Abertura presa
         id: opening
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["abertura presa", "tudo"]'), matrix.script) }}
-        run: |
-          "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
-          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
-          node tools/ci/app-shell.mjs novo.apk saida/abertura abertura
+        run: node tools/ci/app-shell.mjs novo.apk saida/abertura abertura
       - name: Rede
         id: network
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["rede", "tudo"]'), matrix.script) }}
-        run: |
-          "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
-          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
-          node tools/ci/app-shell.mjs novo.apk saida/rede rede
+        run: node tools/ci/app-shell.mjs novo.apk saida/rede rede
       - name: Saída
         id: leaving
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["saida", "tudo"]'), matrix.script) }}
-        run: |
-          "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
-          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
-          node tools/ci/app-shell.mjs novo.apk saida/saida saida
+        run: node tools/ci/app-shell.mjs novo.apk saida/saida saida
       - name: Cabeçalhos
         id: headers
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["cabecalhos", "tudo"]'), matrix.script) }}
-        run: |
-          "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
-          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
-          node tools/ci/app-shell.mjs novo.apk saida/cabecalhos cabecalhos
+        run: node tools/ci/app-shell.mjs novo.apk saida/cabecalhos cabecalhos
       # Pede cartas ao Scryfall de verdade.
       - name: Busca
         id: search
