@@ -11,6 +11,8 @@ set -euo pipefail
 
 TAG=apk-teste
 LINE='Provas no emulador: '
+# O celular instala o APK arm64, e o emulador, o x86_64.
+WHERE='Versão para emulador desta montagem, Android 14'
 export GH_REPO=$GITHUB_REPOSITORY
 run=https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
 
@@ -25,24 +27,25 @@ write() { # montagem, resultado
     echo "::error::A página não tem a linha das provas"
     exit 1
   fi
-  LINE=$LINE TEXT="$2 ([rodada]($run))." awk 'index($0, ENVIRON["LINE"]) == 1 { print ENVIRON["LINE"] ENVIRON["TEXT"]; next } { print }' <<< "$body" |
+  LINE=$LINE TEXT="$2. $WHERE ([rodada]($run))." awk 'index($0, ENVIRON["LINE"]) == 1 { print ENVIRON["LINE"] ENVIRON["TEXT"]; next } { print }' <<< "$body" |
     gh release edit "$TAG" --notes-file - > /dev/null
   echo "$LINE$2"
 }
 
-# Dos passos de cada roteiro: o que falhou, o que o Scryfall estragou e o que nem rodou.
+# Dos passos de cada roteiro: o que falhou, o que o Scryfall estragou e o que nem rodou. Só
+# tem desculpa o roteiro que pede cartas a ele.
 result() {
   gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" | jq -r '
-    ["Fumaça", "Troca de versão", "Tela do deck", "Abertura presa", "Rede", "Saída", "Cabeçalhos", "Busca"] as $scripts
+    ["Fumaça", "Rede", "Cabeçalhos", "Busca"] as $online
+    | ["Troca de versão", "Tela do deck", "Abertura presa", "Saída"] as $offline
     | [.jobs[] | select(.name | test(" · Android API "))] as $jobs
-    | [$jobs[]
+    | [$jobs[] | select(.conclusion != "success")
         | (.name | split(" · ")[0]) as $name
         | [.steps[]? | select(.conclusion == "failure") | .name] as $bad
-        | [$bad[] | select(IN($scripts[]))] as $failed
-        | if .conclusion == "success" then empty
-          elif $failed != [] and any($bad[]; . == "O Scryfall respondeu") then { kind: "scryfall", what: ($failed | join(", ")) }
-          elif $failed != [] then { kind: "failed", what: ($failed | join(", ")) }
-          else { kind: "missing", what: $name } end] as $all
+        | any($bad[]; . == "O Scryfall respondeu") as $down
+        | [$bad[] | select(IN($online[], $offline[]))] as $failed
+        | if $failed == [] then { kind: "missing", what: $name }
+          else $failed[] | { kind: (if $down and IN($online[]) then "scryfall" else "failed" end), what: . } end] as $all
     | def of($kind): [$all[] | select(.kind == $kind) | .what] | join(", ");
       if $jobs == [] then "não rodaram"
       elif $all == [] then "**passou**"
@@ -60,6 +63,10 @@ case $1 in
       { read -r number && read -r previous && printf 'number=%s\nprevious=%s\n' "$number" "$previous"; }
     ;;
   started) write "$2" 'em andamento' ;;
-  finished) write "$2" "$(result)" ;;
+  finished)
+    # À parte: dentro do write, uma consulta que falha passaria por resultado vazio.
+    text=$(result)
+    write "$2" "$text"
+    ;;
   *) exit 2 ;;
 esac

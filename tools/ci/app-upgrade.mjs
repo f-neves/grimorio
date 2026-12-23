@@ -6,7 +6,7 @@
 // Os dois APKs com a mesma chave. Quem conta o que sai é o Android, desde antes de abrir. A
 // consulta de nome (DNS) sai pelo sistema, e não pelo aplicativo: essa não é contada.
 import { sleep } from './chrome.mjs';
-import { PACKAGE, copyDatabase, fill, install, isWhole, press, prove, requests, root, run, shell, start, stop, until } from './app-device.mjs';
+import { PACKAGE, consoleErrors, copyDatabase, fill, install, isWhole, press, prove, requests, root, run, shell, start, stop, until } from './app-device.mjs';
 
 const [fresh, old, out] = process.argv.slice(2);
 // Quanto se olha a rede com o aplicativo parado.
@@ -102,7 +102,10 @@ await prove(out, {
     if (now < schema) throw new Error(`o banco foi da versão ${schema} para a ${now}`);
     // A regra vê mesmo o que sai: um pedido de propósito tem de ser contado.
     await start();
+    const errors = consoleErrors.length;
     await run(`await fetch('https://api.scryfall.com/cards/named?exact=Opt').then(() => true, () => false)`);
+    // Basta ele sair: a resposta não importa, nem se o Scryfall está no ar.
+    consoleErrors.splice(errors);
     if (!packets()) throw new Error('a contagem da rede não viu um pedido feito de propósito (não é defeito do aplicativo)');
     await stop();
     requests.length = 0;
