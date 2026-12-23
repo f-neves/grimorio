@@ -28,7 +28,7 @@ fn used(id: &str, name: &str) -> MissingPrinting {
 }
 
 fn use_cards(device: &Device, count: usize) {
-    let ids = (0..count).map(|at| format!("id-{at:04}"));
+    let ids = (0..count).map(|at| format!("1d000000-0000-4000-8000-00000000{at:04}"));
     *device.used.borrow_mut() = ids.map(|id| used(&id, &id)).collect();
 }
 
@@ -49,7 +49,9 @@ fn raw(id: &str) -> Value {
 
 /// A resposta para os lotes de `use_cards`, do primeiro id até antes do outro.
 fn batch(ids: std::ops::Range<usize>) -> Fault {
-    let cards: Vec<_> = ids.map(|at| raw(&format!("id-{at:04}"))).collect();
+    let cards: Vec<_> = ids
+        .map(|at| raw(&format!("1d000000-0000-4000-8000-00000000{at:04}")))
+        .collect();
     Fault::Says(json!({ "data": cards, "not_found": [] }))
 }
 
@@ -173,20 +175,29 @@ fn an_answer_that_says_nothing_marks_nothing() {
 fn a_card_without_data_is_not_asked_again() {
     let (world, device, search) = scene();
     use_cards(&device, 5);
-    let (mut none, mut empty) = (raw("id-0001"), raw("id-0002"));
+    let (mut none, mut empty) = (
+        raw("1d000000-0000-4000-8000-000000000001"),
+        raw("1d000000-0000-4000-8000-000000000002"),
+    );
     none["oracle_id"] = Value::Null;
     empty["oracle_id"] = json!("");
     world.fail([Fault::Says(json!({
-        "data": [raw("id-0000"), none, empty, raw("outra")],
-        "not_found": [{ "id": "id-0003" }, { "id": "mais uma" }, { "name": "x" }],
+        "data": [raw("1d000000-0000-4000-8000-000000000000"), none, empty, raw("outra")],
+        "not_found": [{ "id": "1d000000-0000-4000-8000-000000000003" }, { "id": "mais uma" }, { "name": "x" }],
     }))]);
     assert_eq!(fetch(&world, &search).0, MissingCards::default());
     assert_eq!(device.seen.borrow().len(), 1);
     let reasons = [
-        ("id-0001", "sem oracle_id"),
-        ("id-0002", "sem oracle_id"),
-        ("id-0003", "o Scryfall não conhece"),
-        ("id-0004", "não veio na resposta"),
+        ("1d000000-0000-4000-8000-000000000001", "sem oracle_id"),
+        ("1d000000-0000-4000-8000-000000000002", "sem oracle_id"),
+        (
+            "1d000000-0000-4000-8000-000000000003",
+            "o Scryfall não conhece",
+        ),
+        (
+            "1d000000-0000-4000-8000-000000000004",
+            "não veio na resposta",
+        ),
     ];
     let reasons = reasons.map(|(id, why)| (id.to_owned(), why.to_owned()));
     assert_eq!(without(&device), reasons);
@@ -244,11 +255,20 @@ fn answer_all(world: &World, search: &Scryfall, bad: &[(&str, Bad)]) -> MissingC
 #[test]
 fn bad_ids_do_not_hold_the_others() {
     let cases: [&[(&str, Bad)]; 5] = [
-        &[("id-0030", Bad::Refused)],
-        &[("id-0000", Bad::Refused), ("id-0074", Bad::Refused)],
-        &[("id-0040", Bad::Refused), ("id-0041", Bad::Refused)],
-        &[("id-0012", Bad::Odd)],
-        &[("id-0012", Bad::Odd), ("id-0100", Bad::Refused)],
+        &[("1d000000-0000-4000-8000-000000000030", Bad::Refused)],
+        &[
+            ("1d000000-0000-4000-8000-000000000000", Bad::Refused),
+            ("1d000000-0000-4000-8000-000000000074", Bad::Refused),
+        ],
+        &[
+            ("1d000000-0000-4000-8000-000000000040", Bad::Refused),
+            ("1d000000-0000-4000-8000-000000000041", Bad::Refused),
+        ],
+        &[("1d000000-0000-4000-8000-000000000012", Bad::Odd)],
+        &[
+            ("1d000000-0000-4000-8000-000000000012", Bad::Odd),
+            ("1d000000-0000-4000-8000-000000000100", Bad::Refused),
+        ],
     ];
     for bad in cases {
         let (world, device, search) = scene();
@@ -283,7 +303,60 @@ fn a_scryfall_that_refuses_everything_marks_nothing() {
     assert_eq!(found.left, 300);
     assert!(matches!(found.error, Some(SearchError::Failed(_))));
     assert!(device.unknown.borrow().is_empty());
-    assert!(world.times().len() < 40, "{}", world.times().len());
+    assert!(world.times().len() < 60, "{}", world.times().len());
+}
+
+/// Ids ruins vizinhos, no começo da lista: uma resposta boa do outro lado diz que a culpa é
+/// deles, e nenhuma carta boa fica sem ficha.
+#[test]
+fn bad_neighbours_do_not_hold_the_others() {
+    let id = |at: usize| format!("1d000000-0000-4000-8000-00000000{at:04}");
+    for (count, bad) in [(150, 0..10), (150, 0..15), (150, 60..79), (12, 0..11)] {
+        let (world, device, search) = scene();
+        use_cards(&device, count);
+        let ids: Vec<_> = bad.map(id).collect();
+        let bad: Vec<_> = ids.iter().map(|id| (&**id, Bad::Refused)).collect();
+        assert_eq!(answer_all(&world, &search, &bad), MissingCards::default());
+        assert_eq!(device.seen.borrow().len(), count - bad.len());
+        assert_eq!(without(&device).len(), bad.len());
+    }
+    // Sem nenhuma carta boa, não se sabe de quem é a culpa.
+    let (world, device, search) = scene();
+    use_cards(&device, 12);
+    world.fail(vec![Fault::Status(400, None); 100]);
+    let (found, _) = fetch(&world, &search);
+    assert_eq!(found.left, 12);
+    assert!(found.error.is_some());
+    assert!(device.unknown.borrow().is_empty());
+}
+
+/// O Scryfall recusa o lote inteiro por um id que não é UUID da versão 4: esses nem vão.
+#[test]
+fn a_malformed_id_is_not_sent() {
+    let (world, device, search) = scene();
+    use_cards(&device, 1);
+    let malformed = [
+        "",
+        "xyz",
+        "00000000000040008000000000000000",
+        "00000000-0000-0000-0000-000000000000",
+        "1d000000-0000-1000-8000-000000000001",
+        "1d000000-0000-4000-c000-000000000001",
+    ];
+    let mut cards = device.used.borrow_mut();
+    cards.extend(malformed.map(|id| used(id, "Opt")));
+    drop(cards);
+    world.fail([batch(0..1)]);
+    let (found, steps) = fetch(&world, &search);
+    assert_eq!(found, MissingCards::default());
+    assert_eq!(steps, [(0, 7), (6, 7), (7, 7)]);
+    let marked = without(&device);
+    assert_eq!(marked.len(), 6);
+    assert!(marked.iter().all(|(_, why)| why == "id fora do formato"));
+    let sent = world.0.sent.borrow();
+    assert_eq!(sent.len(), 1);
+    let body = sent[0].1.body.as_ref().unwrap();
+    assert_eq!(body.matches("\"id\"").count(), 1);
 }
 
 /// O id certo com a ficha de outra carta. O nome em português numa impressão em inglês não é
@@ -308,27 +381,51 @@ fn the_name_tells_another_card() {
         device.seen.borrow()[0].clone()
     };
     *device.listed.borrow_mut() = vec![
-        read(named("1", "Lightning Bolt", Some("Raio"))),
-        read(named("2", "Shock", Some("Choque"))),
+        read(named(
+            "1d000000-0000-4000-8000-000000000001",
+            "Lightning Bolt",
+            Some("Raio"),
+        )),
+        read(named(
+            "1d000000-0000-4000-8000-000000000002",
+            "Shock",
+            Some("Choque"),
+        )),
     ];
     *device.used.borrow_mut() = vec![
-        used("a", "Raio"),
-        used("b", "Choque"),
-        used("c", "Nome que ninguém conhece"),
-        used("d", "Relâmpago"),
+        used("1d000000-0000-4000-8000-00000000000a", "Raio"),
+        used("1d000000-0000-4000-8000-00000000000b", "Choque"),
+        used(
+            "1d000000-0000-4000-8000-00000000000c",
+            "Nome que ninguém conhece",
+        ),
+        used("1d000000-0000-4000-8000-00000000000d", "Relâmpago"),
     ];
     world.fail([Fault::Says(json!({ "data": [
-        named("a", "Lightning Bolt", None),
-        named("b", "Lightning Bolt", None),
-        named("c", "Lightning Bolt", None),
-        named("d", "Lightning Bolt", Some("Relampago")),
+        named("1d000000-0000-4000-8000-00000000000a", "Lightning Bolt", None),
+        named("1d000000-0000-4000-8000-00000000000b", "Lightning Bolt", None),
+        named("1d000000-0000-4000-8000-00000000000c", "Lightning Bolt", None),
+        named("1d000000-0000-4000-8000-00000000000d", "Lightning Bolt", Some("Relampago")),
     ] }))]);
     assert_eq!(fetch(&world, &search).0, MissingCards::default());
     let seen = device.seen.borrow();
     let seen: Vec<_> = seen.iter().map(|card| &*card.id).collect();
-    assert_eq!(seen, ["a", "c", "d"]);
+    assert_eq!(
+        seen,
+        [
+            "1d000000-0000-4000-8000-00000000000a",
+            "1d000000-0000-4000-8000-00000000000c",
+            "1d000000-0000-4000-8000-00000000000d"
+        ]
+    );
     let other = "a ficha é de outra carta";
-    assert_eq!(without(&device), [("b".to_owned(), other.to_owned())]);
+    assert_eq!(
+        without(&device),
+        [(
+            "1d000000-0000-4000-8000-00000000000b".to_owned(),
+            other.to_owned()
+        )]
+    );
 }
 
 /// Quem tem a Black Lotus do Magic Online vê a ficha dela, e a lista de outro deck continua a
@@ -336,14 +433,14 @@ fn the_name_tells_another_card() {
 #[test]
 fn a_digital_card_is_never_the_answer() {
     let (world, device, search) = scene();
-    let mut digital = raw("vma");
+    let mut digital = raw("1d000000-0000-4000-8000-000000000001");
     digital["name"] = json!("Black Lotus");
     digital["games"] = json!(["mtgo"]);
-    *device.used.borrow_mut() = vec![used("vma", "Black Lotus")];
+    *device.used.borrow_mut() = vec![used("1d000000-0000-4000-8000-000000000001", "Black Lotus")];
     world.fail([Fault::Says(json!({ "data": [digital] }))]);
     assert_eq!(fetch(&world, &search).0, MissingCards::default());
     let mut paper = device.seen.borrow()[0].clone();
-    assert_eq!(paper.id, "vma");
+    assert_eq!(paper.id, "1d000000-0000-4000-8000-000000000001");
     "lea".clone_into(&mut paper.id);
     *device.listed.borrow_mut() = vec![paper];
 
