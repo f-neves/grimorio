@@ -9,9 +9,8 @@ use grimorio_core::{
 use leptos::prelude::*;
 
 use crate::{
-    failure::Failure,
+    Notices,
     over_limit::OverLimitNotice,
-    waiting::Waiting,
     writes::{Ask, Change, Mark, Settled, Write, Writes, landed_by},
 };
 
@@ -29,22 +28,13 @@ pub(crate) struct DeckList {
 }
 
 impl DeckList {
-    pub(crate) fn new(
-        store: Rc<dyn DeckStore>,
-        failure: Failure,
-        over_limit: OverLimitNotice,
-        waiting: Waiting,
-    ) -> Self {
+    pub(crate) fn new(store: Rc<dyn DeckStore>, notices: &Notices) -> Self {
         let store = StoredValue::new_local(store);
         Self {
             store,
-            writes: Writes::new(
-                move || store.with_value(|store| store.list()),
-                failure,
-                waiting,
-            ),
+            writes: Writes::new(move || store.with_value(|store| store.list()), notices),
             created: StoredValue::new(0),
-            over_limit,
+            over_limit: notices.over_limit,
         }
     }
 
@@ -53,10 +43,10 @@ impl DeckList {
         self.writes.shown()
     }
 
-    /// Um deck da lista.
+    /// Um deck da lista, também quando a última leitura falhou.
     pub(crate) fn find(self, id: &DeckId) -> Option<DeckSummary> {
-        self.state().with(|decks| {
-            let mut decks = decks.as_ref()?.as_ref().ok()?.iter();
+        self.writes.known().with(|decks| {
+            let mut decks = decks.as_ref()?.iter();
             decks.find(|deck| deck.id == *id).cloned()
         })
     }
@@ -68,6 +58,16 @@ impl DeckList {
     /// O que falta gravar deste deck.
     pub(crate) fn mark(self, id: &DeckId) -> Option<Mark> {
         self.writes.mark(&id.0)
+    }
+
+    /// O banco caiu no meio de uma gravação deste deck, e falta saber se ela entrou.
+    pub(crate) fn is_doubtful(self, id: &DeckId) -> bool {
+        self.writes.is_doubtful(&id.0)
+    }
+
+    /// Lê de novo se alguma tela já leu.
+    pub(crate) fn reread(self) {
+        self.writes.reread();
     }
 
     /// Lê a lista de novo.
@@ -99,6 +99,7 @@ impl DeckList {
                 let mut same = now.iter().filter(|deck| deck.name == wanted);
                 same.any(|deck| before.iter().all(|old| old.id != deck.id))
             }),
+            needs_answer: false,
             preview: Arc::new(move |decks: &mut Decks| decks.insert(0, shown.clone())),
             send: self.ask(
                 move |store, _| store.create(name.clone(), None),
@@ -161,6 +162,7 @@ impl DeckList {
             target: id.0.clone(),
             mark: Mark::Saving,
             landed: landed_by(preview.clone()),
+            needs_answer: false,
             preview,
             send: self.ask(
                 |store, decks| store.reorder(decks.iter().map(|deck| deck.id.clone()).collect()),
@@ -184,6 +186,7 @@ impl DeckList {
             target: id.0.clone(),
             mark: Mark::Deleting,
             landed: Arc::new(move |_, now| now.iter().all(|deck| deck.id != wanted)),
+            needs_answer: false,
             preview: Arc::new(|_| {}),
             send: self.ask(
                 move |store, _| store.delete(id.clone()),
@@ -219,6 +222,8 @@ impl DeckList {
             target: id.0.clone(),
             mark: Mark::Saving,
             landed: landed_by(preview.clone()),
+            // As cartas acima do limite vêm na resposta.
+            needs_answer: matches!(change, DeckChange::Format(_)),
             preview,
             send: self.ask(
                 move |store, _| store.update(id.clone(), change.clone()),

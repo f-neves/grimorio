@@ -8,7 +8,10 @@
 //! - `banco-entrou`: com `Interrupted`, a chamada que falha grava antes;
 //! - `banco-espera`: demora de cada resposta, em milissegundos;
 //! - `banco-preso`: nome da próxima chamada que nunca responde, uma vez só;
-//! - `banco-decks`: quantos decks existem ao abrir a página.
+//! - `banco-decks`: quantos decks existem ao abrir a página;
+//! - `banco-estado`: `abrindo`, `outra-aba`, `mais-novo`, `falhou` ou, sem nada, aberto.
+//!   Lido ao abrir a página, a cada `retry` e a cada evento `banco` da janela;
+//! - `banco-outra`: com `solta`, a outra aba entrega o banco quando se pede.
 
 use std::{
     cell::{Cell, RefCell},
@@ -26,12 +29,17 @@ use grimorio_core::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
         DeckWritten, NewDeckCard, PrintingChange, over_limit,
     },
-    storage::{Reply, StoreError},
+    storage::{Reply, StoreAccess, StoreError, StoreStatus, TakeOver},
 };
+use grimorio_ui::{Advice, Stores};
 use leptos::{
-    prelude::{set_timeout, window},
+    ev::Custom,
+    prelude::{set_timeout, window, window_event_listener},
     wasm_bindgen::JsCast,
-    web_sys::js_sys::{Object, Reflect},
+    web_sys::{
+        Event,
+        js_sys::{Object, Reflect},
+    },
 };
 
 const KRENKO: &str = "824b2d73-2151-4e5e-9f05-8f63e2bdcaa9";
@@ -98,18 +106,115 @@ const SAMPLES: [Sample; 8] = [
 type Decks = Rc<RefCell<Vec<Deck>>>;
 
 struct MemoryStore {
+    access: Rc<MemoryAccess>,
     decks: Decks,
     created: Cell<usize>,
 }
 
+type Watcher = Box<dyn Fn(StoreStatus)>;
+
+/// O estado de mentira do banco.
+struct MemoryAccess {
+    status: RefCell<StoreStatus>,
+    watcher: RefCell<Option<Watcher>>,
+}
+
+impl MemoryAccess {
+    fn planned() -> StoreStatus {
+        match read("banco-estado").as_deref() {
+            Some("abrindo") => StoreStatus::Opening,
+            Some("outra-aba") => StoreStatus::InOtherTab(TakeOver::NotAsked),
+            Some("mais-novo") => StoreStatus::Failed(StoreError::NewerSchema {
+                found: 2,
+                supported: 1,
+            }),
+            Some("falhou") => StoreStatus::Failed(StoreError::Failed("pedido".to_owned())),
+            _ => StoreStatus::Ready,
+        }
+    }
+
+    fn set(&self, status: StoreStatus) {
+        if *self.status.borrow() == status {
+            return;
+        }
+        self.status.replace(status.clone());
+        if let Some(watcher) = &*self.watcher.borrow() {
+            watcher(status);
+        }
+    }
+
+    /// Espera o banco abrir. Sem ele aberto, dá o erro que a chamada recebe.
+    async fn opened(&self) -> Result<(), StoreError> {
+        loop {
+            let status = self.status.borrow().clone();
+            match status {
+                StoreStatus::Opening => wait(20).await,
+                StoreStatus::Ready => return Ok(()),
+                StoreStatus::InOtherTab(_) => return Err(StoreError::InUse),
+                StoreStatus::Failed(error) => return Err(error),
+            }
+        }
+    }
+}
+
+/// A metade que a tela acompanha.
+struct Access(Rc<MemoryAccess>);
+
+impl StoreAccess for Access {
+    fn status(&self) -> StoreStatus {
+        self.0.status.borrow().clone()
+    }
+
+    fn watch(&self, changed: Box<dyn Fn(StoreStatus)>) {
+        self.0.watcher.replace(Some(changed));
+    }
+
+    fn take_over(&self) {
+        self.0.set(StoreStatus::InOtherTab(TakeOver::Asked));
+        let access = self.0.clone();
+        let answer = move || {
+            access.set(if read("banco-outra").as_deref() == Some("solta") {
+                StoreStatus::Ready
+            } else {
+                StoreStatus::InOtherTab(TakeOver::NoAnswer)
+            });
+        };
+        set_timeout(answer, Duration::from_secs(1));
+    }
+
+    fn retry(&self) {
+        self.0.set(StoreStatus::Opening);
+        let access = self.0.clone();
+        set_timeout(
+            move || access.set(MemoryAccess::planned()),
+            Duration::from_millis(300),
+        );
+    }
+}
+
 /// O banco com os decks de exemplo.
-pub(crate) fn store() -> Rc<dyn DeckStore> {
+pub(crate) fn stores(advice: Advice) -> Stores {
+    let access = Rc::new(MemoryAccess {
+        status: RefCell::new(MemoryAccess::planned()),
+        watcher: RefCell::default(),
+    });
+    let changed = access.clone();
+    // Vale até a página fechar.
+    let _ = window_event_listener(Custom::<Event>::new("banco"), move |_| {
+        changed.set(MemoryAccess::planned());
+    });
     let count = read("banco-decks").and_then(|count| count.parse().ok());
     let decks = (0..count.unwrap_or(SAMPLES.len())).map(sample).collect();
-    Rc::new(MemoryStore {
+    let decks = Rc::new(MemoryStore {
+        access: access.clone(),
         decks: Rc::new(RefCell::new(decks)),
         created: Cell::new(0),
-    })
+    });
+    Stores {
+        decks,
+        access: Rc::new(Access(access)),
+        advice,
+    }
 }
 
 fn sample(index: usize) -> Deck {
@@ -224,8 +329,9 @@ impl MemoryStore {
         call: &'static str,
         run: impl FnOnce(&mut Vec<Deck>) -> Result<T, StoreError> + 'static,
     ) -> Reply<T> {
-        let decks = self.decks.clone();
+        let (access, decks) = (self.access.clone(), self.decks.clone());
         Box::pin(async move {
+            access.opened().await?;
             let ms = read("banco-espera").and_then(|ms| ms.parse().ok());
             wait(ms.unwrap_or(0)).await;
             if take("banco-preso", call) {

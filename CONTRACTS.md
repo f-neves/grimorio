@@ -130,7 +130,7 @@ Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-
 
 ### Estado do banco
 
-A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn DeckStore>, access: Rc<dyn StoreAccess> }`, que é do `grimorio-ui`. `StoreError` e `StoreStatus` são `Clone + PartialEq + Send + Sync`.
+A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn DeckStore>, access: Rc<dyn StoreAccess>, advice: Advice }`, que é do `grimorio-ui`. `Advice` traz as duas frases que mudam entre o site e o aplicativo: `update`, como chegar à versão nova (`NewerSchema`), e `restart`, o que fazer se o banco continuar falhando. São frases inteiras, com ponto. `StoreError` e `StoreStatus` são `Clone + PartialEq + Send + Sync`.
 
 | `StoreStatus` | As chamadas | A tela |
 |---|---|---|
@@ -165,7 +165,7 @@ Telas e componentes em Leptos, comuns ao site e ao aplicativo.
 
 | Item | O que oferece |
 |---|---|
-| `App` | o aplicativo inteiro: roteador, casca, tema e telas. Recebe o `Rc<dyn DeckStore>` em `decks`; com `None`, a tela Decks diz que está em construção. As gravações de uma mesma tela vão uma por vez, em fila: a tela já mostra o valor pedido, e uma falha desfaz só aquela mudança. A fila não desiste nem repete sozinha: depois de 10 s sem resposta, um aviso em qualquer tela diz que as mudanças ainda não foram gravadas. Depois de um `Interrupted`, a tela relê e só avisa se a mudança não está lá. As abas da tela Decks levam o atributo `data-home-tab`, que a casca do Android procura. O endereço que não existe mostra a tela de não encontrado |
+| `App` | o aplicativo inteiro: roteador, casca, tema e telas. Recebe o banco em `stores`; com `None`, a tela Decks diz que está em construção. Com outra aba usando o banco, um aviso cobre a tela, que continua montada por baixo. As gravações de uma mesma tela vão uma por vez, em fila: a tela já mostra o valor pedido, e uma falha desfaz só aquela mudança. A fila não desiste nem repete sozinha: depois de 10 s sem resposta, um aviso em qualquer tela diz que as mudanças ainda não foram gravadas. Se o banco demora mais que isso para abrir, o aviso oferece tentar de novo. Depois de um `Interrupted`, a tela relê e só avisa se a mudança não está lá. Aviso que ninguém pediu espera a janela aberta fechar, e enquanto isso aparece dentro dela, sem tomar o foco. As abas da tela Decks levam o atributo `data-home-tab`, que a casca do Android procura. O endereço que não existe mostra a tela de não encontrado |
 | `theme` | `PRESETS`, `parse_custom_palettes` e `resolve` leem o tema gravado (`preset:<nome>` ou `custom:<0 a 3>`); `Theme::set`, pelo contexto, troca as cores na hora |
 | `modal::Modal` | uma janela que abre e fecha. O voltar do navegador fecha a do topo; ação que navega ou abre outra vai em `close_then` |
 | `dialogs` | `Dialog`, `ActionMenu`, `ConfirmDialog`, `PromptDialog`. O conteúdo só existe com a janela aberta. Link dentro dela fecha a janela antes de navegar |
@@ -194,17 +194,20 @@ Conferências do site montado, as mesmas do CI:
 - `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. Tela com rota nova entra na lista.
 
-Na montagem de desenvolvimento, os decks vêm de um banco na memória da página (`src/memory.rs`), que também simula falha e demora. Ele não entra na publicação.
+Na montagem de desenvolvimento, os decks vêm de um banco na memória da página (`src/memory.rs`), que também simula falha, demora e os estados do banco. Ele não entra na publicação, que abre o banco de verdade.
 
 ## `grimorio-app`
 
-Aplicativo Android, pacote `com.neves.grimorio.dev`, montado só pelo CI. O crate tem duas entradas, com dependências separadas por alvo: a biblioteca nativa, com o Tauri, e o binário `page`, em WebAssembly, que monta a `App` do `grimorio-ui`. Fora desses dois alvos ele é vazio, então as conferências do workspace não pedem as bibliotecas do Tauri. O projeto Android fica versionado em `gen/android`.
+Aplicativo Android, pacote `com.neves.grimorio.dev`, montado só pelo CI. O crate tem duas entradas, com dependências separadas por alvo: a biblioteca nativa, com o Tauri, e o binário `page`, em WebAssembly, que monta a `App` do `grimorio-ui`. Fora desses dois alvos fica só a thread do banco, com os testes, e as conferências do workspace não pedem as bibliotecas do Tauri. O projeto Android fica versionado em `gen/android`.
 
 O que a casca garante às telas:
 
-- **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. Nas outras telas que têm a barra `.tabs`, passa antes por Decks, tocando na aba dela. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
+- **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. Nas outras telas que têm a barra `.tabs`, passa antes por Decks, tocando na aba com `data-home-tab`. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
 - **Barras e teclado:** o WebView termina antes deles, então os `safe-area-inset` valem zero.
-- **Giro, segundo plano e ajustes do Android** (letra, tema, cor, idioma): a página não recarrega. Se o Android encerrar o processo, o aplicativo reabre em `/`.
+- **Giro, segundo plano e ajustes do Android** (letra, tema, cor, idioma): a página não recarrega.
+- **Aplicativo encerrado pelo Android:** reabre na tela em que estava, com o Voltar funcionando. Quem o fecha e abre de novo começa em `/`. A casca guarda só o endereço: a mudança já gravada fica, e a janela aberta com texto se perde.
+- **Banco:** o arquivo `grimorio.db`, na pasta de dados do pacote, atendido por uma thread só, na ordem dos pedidos. `link::open()` devolve as mesmas duas metades do site. Não há outra aba: `InUse`, `InOtherTab` e `Unsupported` não acontecem. Um pânico no meio de um pedido volta `Interrupted`, com a gravação desfeita, e o banco reabre sozinho: o estado passa por `Opening` e volta a `Ready`, para a tela reler. Depois de uma abertura que falhou, o próximo pedido tenta abrir de novo, então repetir a leitura basta.
+- **Ao fechar:** quando o Android destrói a atividade, a casca espera a fila do banco por até 2 s e encerra o processo. Entra o que terminar nesse prazo, inclusive o pedido em curso. O resto se perde sem aviso, e o arquivo fica íntegro: um pedido entra inteiro ou não entra. Só a resposta do banco confirma a gravação. Processo morto de uma vez, por falta de memória ou à força, não tem essa espera.
 - **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
 
 Os contratos de busca e de sincronização entram com as suas tarefas.

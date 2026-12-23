@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 
+use crate::{access::Access, parts::Button};
+
 /// Quanto se espera antes de avisar.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -67,21 +69,35 @@ impl Waiting {
 }
 
 #[component]
-pub(crate) fn WaitingNotice(waiting: Waiting) -> impl IntoView {
-    let text = move || {
+pub(crate) fn WaitingNotice(waiting: Waiting, access: Access) -> impl IntoView {
+    let text = Memo::new(move |_| {
         let late = waiting.late.read();
-        let last = late
-            .iter()
-            .map(|(_, kind)| *kind)
-            .max_by_key(|kind| *kind == Kind::Write)?;
-        let text = match last {
-            Kind::Read => "O banco deste aparelho está demorando para responder.",
-            Kind::Write => {
-                "O banco deste aparelho está demorando. As últimas mudanças ainda não foram gravadas: recarregar ou fechar a página agora as perde."
-            }
-        };
-        Some(view! { <p class="waiting">{text}</p> })
+        if late.iter().any(|(_, kind)| *kind == Kind::Write) {
+            Some(
+                "O banco deste aparelho está demorando. As últimas mudanças ainda não foram gravadas: fechar ou recarregar agora as perde.",
+            )
+        } else if access.is_slow() {
+            Some("O banco deste aparelho está demorando para abrir.")
+        } else if late.is_empty() {
+            None
+        } else {
+            Some("O banco deste aparelho está demorando para responder.")
+        }
+    });
+    let retry = move || {
+        access.is_slow().then(|| {
+            view! { <Button on_click=move || access.retry()>"Tentar de novo"</Button> }
+        })
+    };
+    let notice = move || {
+        let text = text.get()?;
+        Some(view! {
+            <div class="waiting">
+                <p>{text}</p>
+                {retry}
+            </div>
+        })
     };
     // Já está na página quando o texto chega: é assim que o leitor de tela o lê.
-    view! { <div role="status">{text}</div> }
+    view! { <div role="status">{notice}</div> }
 }

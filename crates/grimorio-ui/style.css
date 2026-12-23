@@ -578,6 +578,15 @@ main {
   font-size: var(--text-sm);
 }
 
+.button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.waiting .button {
+  margin-top: var(--space-sm);
+}
+
 @media (min-width: 1024px) {
   .waiting {
     left: 264px;
@@ -814,6 +823,62 @@ main {
 
 .dialog-message {
   color: var(--color-text-dim);
+}
+
+.dialog-start:focus {
+  outline: none;
+}
+
+/* Os avisos da casca, no fim da janela aberta. Vazios, não ocupam espaço, mas ficam na
+   página: é assim que o leitor de tela lê o texto que chega. */
+.dialog-notices {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.dialog-notices:not(:has(p)) {
+  margin-top: calc(-1 * var(--space-md));
+}
+
+.dialog-notices > * + :not(:empty) {
+  margin-top: var(--space-sm);
+}
+
+.dialog-notices .waiting {
+  position: static;
+  max-width: none;
+}
+
+body:has(dialog[open]) .shell-notices {
+  display: none;
+}
+
+/* Outra aba está com o banco: a tela fica por baixo, sem aceitar nada. */
+.cover {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  padding: var(--space-xl);
+  background: rgb(0 0 0 / 0.7);
+}
+
+.cover-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-md);
+  max-width: 360px;
+  padding: var(--space-lg);
+  border: 1px solid var(--color-border-gold);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.cover-panel:focus {
+  outline: none;
 }
 
 .dialog-buttons {
