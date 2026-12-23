@@ -175,16 +175,21 @@ impl Index {
 
 /// A edição a sugerir é a que compara maior: a comum mais fácil de ter na mão. O resto só
 /// desempata, para a escolha não depender da ordem dos dados.
-type Rank<'a> = ([bool; 3], &'a str, bool, Reverse<[&'a str; 3]>);
+type Rank<'a> = ([bool; 4], &'a str, Reverse<[&'a str; 3]>);
 
 fn rank<'a>(card: &'a BulkCard, today: &str) -> Rank<'a> {
     let printing = &card.printing;
     // A coleção anunciada já tem cartas nos dados antes de sair.
     let is_out = card.has_image && card.released_at.as_str() <= today;
+    let is_regular = is_out && card.is_regular;
     (
-        [is_out && card.is_regular, is_out, card.has_image],
+        [
+            is_regular && card.is_plain,
+            is_regular,
+            is_out,
+            card.has_image,
+        ],
         &card.released_at,
-        card.is_plain,
         Reverse([&printing.set_code, &printing.collector_number, &printing.id]),
     )
 }

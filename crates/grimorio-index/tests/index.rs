@@ -177,7 +177,7 @@ fn the_same_cards_give_the_same_file() {
     assert_eq!(fs::read(one).unwrap(), fs::read(other).unwrap());
 }
 
-/// Uma regra por vez: a segunda impressão, mais nova ou de número menor, perde para a primeira.
+/// Uma regra por vez: a segunda impressão perde para a primeira, mesmo mais nova.
 #[test]
 fn the_common_edition_is_suggested() {
     let folder = Folder::new("edicao");
@@ -191,12 +191,12 @@ fn the_common_edition_is_suggested() {
         json!({"released_at": newer, "image_uris": null}),
         json!({"released_at": "2027-04-02"}),
         json!({"released_at": "2019-12-31"}),
-        json!({"border_color": "borderless"}),
-        json!({"full_art": true}),
-        json!({"textless": true}),
-        json!({"frame": "1997"}),
-        json!({"frame_effects": ["extendedart"]}),
-        json!({"promo_types": ["boosterfun"]}),
+        json!({"released_at": newer, "border_color": "borderless"}),
+        json!({"released_at": newer, "full_art": true}),
+        json!({"released_at": newer, "textless": true}),
+        json!({"released_at": newer, "frame": "1997"}),
+        json!({"released_at": newer, "frame_effects": ["extendedart"]}),
+        json!({"released_at": newer, "promo_types": ["boosterfun"]}),
     ];
     for (at, change) in worse.into_iter().enumerate() {
         let lines = [printing(1, 9, json!({})), printing(1, 1, change.clone())];
@@ -208,17 +208,23 @@ fn the_common_edition_is_suggested() {
             .unwrap();
         assert_eq!(chosen, "9", "{change}");
     }
-    // Sem a comum, vale a mais nova.
-    let only = json!({"set_type": "box"});
-    let other = json!({"set_type": "box", "released_at": newer});
-    let lines = [printing(1, 1, only), printing(1, 2, other)];
-    let conn = Connection::open(build(&folder, "so.db", &lines)).unwrap();
-    let chosen: String = conn
-        .query_row("SELECT collector_number FROM printings", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(chosen, "2");
+    // Sem a comum, a especial de coleção regular, e só depois as de fora.
+    let special = json!({"border_color": "borderless"});
+    let outside = |date: &str| json!({"set_type": "box", "released_at": date});
+    let first = [printing(1, 9, special), printing(1, 1, outside(newer))];
+    let second = [
+        printing(1, 9, outside(newer)),
+        printing(1, 1, outside("2020-01-01")),
+    ];
+    for (at, lines) in [first, second].iter().enumerate() {
+        let conn = Connection::open(build(&folder, &format!("so-{at}.db"), lines)).unwrap();
+        let chosen: String = conn
+            .query_row("SELECT collector_number FROM printings", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(chosen, "9", "sem a comum, caso {at}");
+    }
 }
 
 #[test]

@@ -152,7 +152,7 @@ Todas as cartas de papel, com o nome em inglês e em português, para achar sem 
 - Arquivo que não abre é apagado e baixado de novo. O `grimorio.db` não participa de nada disso.
 - **O índice só serve à busca.** Ele não conta como carta que o aparelho conhece na importação nem na coleção (ADR 0007). A carta escolhida entra no `grimorio.db` com a gravação dela, como hoje.
 - De cada nome vem a impressão que o mostra: a portuguesa para o nome em português. É só uma sugestão (`NewPrinting::Suggested`): quem tem outra edição troca na tela.
-- **A edição sugerida é a comum mais nova:** já lançada, com imagem, de coleção regular (expansão, básica, masters, commander, deck pronto e parecidas) e não promocional. Secret Lair, The List, edições de luxo e brindes não contam. Na mesma data, a moldura comum passa na frente da especial. Se a carta só existe fora disso, vale a mais nova com imagem. A regra vale para cada nome, então o nome em português segue as edições em português.
+- **A edição sugerida é a comum mais nova.** Só conta edição já lançada e com imagem, nesta ordem: (1) moldura normal, de coleção regular; (2) moldura especial, de coleção regular; (3) o resto. Em cada grupo, a mais nova. Uma normal mais velha vence uma especial mais nova. Coleção regular é expansão, básica, masters, commander, deck pronto e parecidas, sem as cartas promocionais. Secret Lair, The List, edições de luxo e brindes caem no resto. Moldura antiga em coleção nova conta como especial. Carta sem edição assim fica com a que houver. A regra vale para cada nome, então o nome em português segue as edições em português.
 
 | Carta | Sugerida | Preteridas |
 |---|---|---|
