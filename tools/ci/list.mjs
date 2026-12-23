@@ -5,10 +5,11 @@
 //
 //   node tools/ci/list.mjs <dist>
 import { readFile, readdir } from 'node:fs/promises';
-import { errorIn, openTab, withChrome } from './chrome.mjs';
+import { errorIn, openTab, sleep, withChrome } from './chrome.mjs';
 
 const ANSWERS = new URL('../../crates/grimorio-scryfall/tests/respostas/', import.meta.url);
 
+const BIG = 1000;
 const LIST = `4 Opt
 2 Contramágica
 1 Cancel (zzz) 9
@@ -24,9 +25,16 @@ function fakeScryfall(cards) {
     Boolean(one && other) && one.localeCompare(other, 'pt', { sensitivity: 'base' }) === 0;
   const reply = (status, body) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  // As da lista grande não existem: cada nome vira uma carta.
+  const invented = (name) => {
+    const number = name?.match(/^Carta de prova (\d+)$/)?.[1].padStart(12, '0');
+    const id = (start) => `${start}0000000-0000-4000-8000-${number}`;
+    const card = cards.find((card) => card.name === 'Opt' && card.lang === 'en');
+    return number && { ...card, name, id: id('a'), oracle_id: id('b') };
+  };
   const collection = ({ identifiers }) => {
     const found = identifiers.map(({ name, set, collector_number: number }) =>
-      cards.find((card) => {
+      invented(name) ?? cards.find((card) => {
         if (set && card.set !== set) return false;
         return number ? card.collector_number === number : card.lang === 'en' && same(card.name, name);
       }),
@@ -65,7 +73,16 @@ function tools() {
     field.value = value;
     field.dispatchEvent(new Event('input', { bubbles: true }));
   };
+  // A tarefa mais longa desde a última pergunta: enquanto ela dura, a página não responde.
+  let tasks = [];
+  const observer = new PerformanceObserver((list) => tasks.push(...list.getEntries()));
+  observer.observe({ type: 'longtask' });
   globalThis.ui = {
+    longest: () => {
+      const durations = [...tasks, ...observer.takeRecords()].map((task) => Math.round(task.duration));
+      tasks = [];
+      return Math.max(0, ...durations);
+    },
     type,
     button: (label) => inDialog('button').find((button) => text(button).includes(label)),
     total: () => text(document.querySelector('.check-list .search-head p')),
@@ -199,6 +216,23 @@ async function prove(browser, origin) {
   );
   await run(`[...document.querySelectorAll('dialog[open] button')].find((button) => button.textContent.trim() === 'Trocar').click()`);
   await saved('a quantidade trocada', deck(3, 2));
+
+  // A lista de uma coleção, com o processador quatro vezes mais lento, como o de um celular.
+  await send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  await run('ui.longest()');
+  await paste(Array.from({ length: BIG }, (_, at) => `1 Carta de prova ${at + 1}`).join('\n'));
+  await until('a conferência assentada', `document.querySelectorAll('.check-row').length`);
+  await sleep(1000);
+  const checking = await run('ui.longest()');
+  const all = `${BIG} linhas lidas: ${BIG} entram no deck, com ${BIG} cartas.`;
+  expect('a lista grande entra inteira', all, await run('ui.total()'));
+  await press('Somar ao deck');
+  const rows = `document.querySelectorAll('.deck-cards .card-row').length`;
+  await until('a lista grande no deck', `${rows} === ${BIG + 5}`);
+  await until('o fim da gravação', `!document.querySelector('.deck-cards .card-note')`);
+  await sleep(1000);
+  const adding = await run('ui.longest()');
+  console.log(`tarefa mais longa com ${BIG} linhas: ${checking} ms na conferência, ${adding} ms no somar`);
   hasRun = true;
 }
 
