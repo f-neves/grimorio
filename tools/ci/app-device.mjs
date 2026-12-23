@@ -186,6 +186,7 @@ export function isWhole(db) {
 function crashes() {
   const log = adb('logcat', '-d', '-v', 'threadtime', '-b', 'events,main,system,crash').toString();
   writeFileSync(at('logcat.txt'), log);
+  if (!log.includes(PACKAGE)) throw new Error('o registro do Android veio sem o aplicativo');
   return log.split('\n').filter((line) => {
     if (line.includes(`ANR in ${PACKAGE}`) || line.includes(`Process: ${PACKAGE}`)) return true;
     return pids.has(line.trim().split(/\s+/)[2]) && /panicked at|Fatal signal|FATAL EXCEPTION/.test(line);

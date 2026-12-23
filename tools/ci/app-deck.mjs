@@ -11,6 +11,8 @@ import * as device from './app-device.mjs';
 const { DATABASE, PACKAGE, ask, back, click, dialogs, fill, path, pid, press, prove, root, run, shell, shot, start, stop, until } = device;
 const [apk, out] = process.argv.slice(2);
 const decks = {};
+// Cartas do deck que é regravado inteiro: quanto maior a gravação, mais fácil a morte cair nela.
+const BIG = 1500;
 
 const card = (name, id, more = {}) => ({
   name, zone: 'Main', quantity: 1, finish: 'Nonfoil', proxy: false, ...more,
@@ -63,7 +65,7 @@ await prove(out, {
     await start();
     decks.hundred = await make('Cem', many(100));
     decks.twins = await make('Gêmeas', [card('Relâmpago', 'çg', { quantity: 2 }), card('Relâmpago', 'çg', { quantity: 2, zone: 'Side' })]);
-    decks.write = await make('Gravação', many(40));
+    decks.write = await make('Gravação', many(BIG));
     // Decks bastantes para a lista rolar.
     for (let n = 1; n <= 12; n += 1) await make(`Outro ${n}`, []);
     await stop();
@@ -201,41 +203,42 @@ await prove(out, {
     if (saved !== '3 Relâmpago em Main') throw new Error(`o banco tem ${saved}`);
   },
   'morto no meio de uma gravação, abre com o que valia antes dela': async () => {
-    // O SQLite muda este contador na primeira página ao gravar, e a volta atrás o devolve.
-    const counter = (bytes) => bytes.readUInt32BE(24);
+    // As cartas mudam todas juntas: quantas são e as quantidades que há entre elas.
+    const read = (cards) => `${cards.length} cartas com ${[...new Set(cards.map(({ quantity }) => quantity))].join(' e ')}`;
     const seen = [];
     let deaths = 0;
-    for (let lap = 1; lap <= 40 && seen.length < 3; lap += 1) {
-      await enter(decks.write);
+    let laps = 0;
+    await home();
+    while (laps < 40 && seen.length < 3) {
+      laps += 1;
       const before = pid();
-      const [{ id }] = (await ask({ read: { deck: decks.write } })).cards;
-      const cutter = spawn(ADB, ['shell', `su 0 sh -s ${before} ${(lap * 7919) % 20_000}`], { stdio: ['pipe', 'ignore', 'ignore'] });
+      const cutter = spawn(ADB, ['shell', `su 0 sh -s ${before} ${(laps * 7919) % 20_000}`], { stdio: ['pipe', 'ignore', 'ignore'] });
       cutter.stdin.end(CUTTER);
       await sleep(500);
-      // Sessenta quantidades seguidas, sem esperar a resposta: a morte cai numa delas.
-      const base = (lap % 9) * 100 + 100;
-      await run(`(() => { for (let quantity = ${base}; quantity < ${base + 60}; quantity += 1) __TAURI_INTERNALS__.invoke('store_call', { call: JSON.stringify({ Decks: { set_quantity: { card: ${JSON.stringify(id)}, quantity } } }) }); })()`).catch(() => {});
+      // Quatro regravações do deck inteiro, sem esperar a resposta: a morte cai numa delas.
+      const base = (laps % 9) * 100 + 100;
+      await run(`(() => { const cards = ${JSON.stringify(many(BIG))}; for (let quantity = ${base}; quantity < ${base + 4}; quantity += 1) __TAURI_INTERNALS__.invoke('store_call', { call: JSON.stringify({ Decks: { replace_cards: { deck: ${JSON.stringify(decks.write)}, cards: cards.map((card) => ({ ...card, quantity })) } } }) }); })()`).catch(() => {});
       const died = await until('ninguém morreu', () => pid() !== before, 20_000).catch(() => false);
       cutter.kill();
       if (!died) continue;
       await stop();
       deaths += 1;
-      const torn = counter(device.adb('exec-out', `su 0 head -c 28 ${DATABASE}`));
-      // A cópia, aberta aqui com o diário, diz como o banco tem de ficar.
-      const db = device.copyDatabase(`morte-${lap}`);
+      // A cópia, aberta aqui com o diário, diz como o banco tem de ficar. Se abri-la muda o
+      // arquivo, a morte o deixou escrito em parte: só essa conta.
+      const db = device.copyDatabase(`morte-${laps}`);
+      const file = device.at(`morte-${laps}.db`);
+      const torn = readFileSync(file);
       device.isWhole(db);
-      const { quantity: right } = db.prepare('SELECT quantity FROM deck_cards WHERE id = ?').get(id);
+      const right = read(db.prepare('SELECT quantity FROM deck_cards WHERE deck_id = ?').all(decks.write));
       db.close();
-      const isTorn = counter(readFileSync(device.at(`morte-${lap}.db`))) !== torn;
+      const isTorn = !torn.equals(readFileSync(file));
       await start();
-      const { cards } = await ask({ read: { deck: decks.write } });
-      const kept = cards.find((found) => found.id === id)?.quantity;
-      if (kept !== right) throw new Error(`volta ${lap}: a quantidade devia ser ${right}, e o aplicativo abriu com ${kept}`);
-      if (cards.length !== 40 || cards.some((found) => found.id !== id && found.quantity !== 1)) throw new Error(`volta ${lap}: as outras cartas mudaram, são ${cards.length}`);
-      // Só conta a morte que deixou o arquivo escrito em parte.
-      if (isTorn) seen.push(`volta ${lap}, ${kept}`);
+      const kept = read((await ask({ read: { deck: decks.write } })).cards);
+      if (kept !== right) throw new Error(`volta ${laps}: devia abrir com ${right}, e abriu com ${kept}`);
+      if (!new RegExp(`^${BIG} cartas com \\d+$`).test(kept)) throw new Error(`volta ${laps}: a gravação ficou pela metade, ${kept}`);
+      if (isTorn) seen.push(`volta ${laps}, ${kept}`);
     }
     if (seen.length < 3) throw new Error(`em ${deaths} mortes, só ${seen.length} de 3 deixaram o banco escrito em parte (não é defeito do aplicativo)`);
-    return `${deaths} mortes; com o banco escrito em parte: ${seen.join('; ')}`;
+    return `${deaths} mortes em ${laps} voltas; com o banco escrito em parte: ${seen.join('; ')}`;
   },
 });
