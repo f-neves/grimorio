@@ -1,13 +1,27 @@
 //! Entrada das telas no `WebView` do aplicativo, montada pelo trunk.
 
 #[cfg(target_arch = "wasm32")]
+mod link;
+
+#[cfg(target_arch = "wasm32")]
 fn main() {
+    use std::rc::Rc;
+
+    use grimorio_ui::{Advice, Stores};
     use leptos::prelude::*;
 
     // Sem isto, um pânico aparece no console só como "unreachable".
     std::panic::set_hook(Box::new(|info| leptos::logging::error!("{info}")));
-    // O banco do aplicativo ainda não está ligado às telas.
-    mount_to_body(|| view! { <grimorio_ui::App stores=None/> });
+    let (decks, access) = link::open();
+    let stores = Stores {
+        decks: Rc::new(decks),
+        access: Rc::new(access),
+        advice: Advice {
+            update: "Atualize o aplicativo.",
+            restart: "Se continuar assim, feche o aplicativo e abra de novo.",
+        },
+    };
+    mount_to_body(move || view! { <grimorio_ui::App stores=Some(stores)/> });
 }
 
 #[cfg(not(target_arch = "wasm32"))]
