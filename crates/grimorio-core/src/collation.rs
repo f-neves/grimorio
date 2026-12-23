@@ -8,7 +8,7 @@
 
 use std::cmp::Ordering;
 
-use unicode_normalization::UnicodeNormalization;
+use crate::unicode::{Form, decompose};
 
 /// Espaços e sinais, na ordem em que vêm antes dos números e das letras.
 const SYMBOLS: &str = "\u{9}\u{a}\u{b}\u{c}\u{d}\u{85}\u{2028}\u{2029} _-\u{2010}\u{2012}\u{2013}\u{2014}\u{2015},;:!¡?¿\u{203d}.·'\u{2039}\u{203a}\"«»()[]{}\u{2016}§¶@*/\\&#%\u{2030}\u{2031}†‡•\u{2023}\u{2027}\u{2043}\u{2032}\u{2035}\u{2038}※\u{203f}\u{2040}\u{2041}\u{2042}`´^¯¨¸°©®+±÷×<=>¬|¦~\u{2044}∞★☆♭♮♯¤¢$£¥€";
@@ -46,7 +46,7 @@ pub struct CollationKey {
 impl CollationKey {
     pub fn new(text: &str) -> Self {
         let mut key = Self::default();
-        for c in text.nfd() {
+        for c in decompose(text, Form::Canonical).chars() {
             key.push(c, PLAIN);
         }
         key
@@ -106,9 +106,10 @@ impl CollationKey {
     }
 
     fn push_other(&mut self, c: char, case: u8) {
-        let mut parts = std::iter::once(c).nfkd().peekable();
-        if parts.peek() != Some(&c) {
-            for part in parts {
+        let mut buffer = [0; 4];
+        let parts = decompose(c.encode_utf8(&mut buffer), Form::Compatibility);
+        if !parts.starts_with(c) {
+            for part in parts.chars() {
                 self.push(part, COMPATIBILITY);
             }
         } else if c.is_alphanumeric() {

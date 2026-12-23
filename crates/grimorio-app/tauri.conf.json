@@ -17,6 +17,7 @@
         "default-src": "'self'",
         "script-src": "'self' 'wasm-unsafe-eval'",
         "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' https://cards.scryfall.io",
         "connect-src": "'self' ipc: http://ipc.localhost"
       },
       "dangerousDisableAssetCspModification": ["style-src"]
