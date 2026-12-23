@@ -15,6 +15,8 @@
     "security": {
       "csp": {
         "default-src": "'self'",
+        "object-src": "'none'",
+        "base-uri": "'self'",
         "form-action": "'self'",
         "script-src": "'self' 'wasm-unsafe-eval'",
         "style-src": "'self' 'unsafe-inline'",
