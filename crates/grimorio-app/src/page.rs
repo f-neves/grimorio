@@ -14,8 +14,7 @@ fn main() {
     // Sem isto, um pânico aparece no console só como "unreachable".
     std::panic::set_hook(Box::new(|info| leptos::logging::error!("{info}")));
     let (decks, access) = link::open();
-    // Enquanto a política do `tauri.conf.json` não libera a rede, só acha o que o
-    // aparelho já viu, e o índice de nomes não se baixa.
+    // O índice de nomes não se baixa ainda: vem do endereço do site, que não existe.
     let ours = Rc::new(decks.clone());
     let cards = Scryfall::new(Rc::new(Fetch), ours.clone(), ours);
     let stores = Stores {
