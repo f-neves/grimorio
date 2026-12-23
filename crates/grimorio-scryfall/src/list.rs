@@ -54,11 +54,11 @@ enum Sought<'a> {
 #[derive(Default)]
 struct Name {
     text: String,
-    /// O que o aparelho sabe. Só vale sem rede.
+    /// O que o aparelho sabe.
     known: Vec<FoundCard>,
-    /// O aparelho conhece mais de uma carta com este nome em inglês. Elas são a resposta, se
-    /// o índice não souber separá-las.
-    is_tied: bool,
+    /// O aparelho conhece este nome em inglês, e não vai à rede por ele. Sem isto, `known` só
+    /// vale sem rede.
+    is_seen: bool,
     /// `None` enquanto não se sabe; vazio quando não existe em papel.
     cards: Option<Vec<FoundCard>>,
     /// As cartas do nome que o Scryfall mostrou numa edição só digital.
@@ -88,6 +88,19 @@ impl Name {
             if !playtest.is_empty() {
                 self.playtest = cards(playtest);
             }
+        }
+    }
+
+    /// Entre a resposta do índice e o que o aparelho já viu. A carta vista vale mais, a não
+    /// ser que seja de teste de jogo e haja uma comum. Entre várias vistas, o índice separa.
+    fn prefer_seen(&mut self) {
+        let lost = |card: &FoundCard| {
+            let mut playtest = self.playtest.iter();
+            playtest.any(|other| other.printing.oracle_id == card.printing.oracle_id)
+        };
+        let is_kept = matches!(&*self.known, [card] if !lost(card));
+        if self.is_seen && (is_kept || self.is_open()) {
+            self.cards = Some(self.known.clone());
         }
     }
 
@@ -194,11 +207,10 @@ pub(crate) async fn resolve(
     list.look_in_the_index(inner).await;
     report(&list);
     let error = list.look_in_the_web(inner, &report).await.err();
-    inner.remember(&list.fresh).await;
     let error_of_all =
         error.unwrap_or_else(|| SearchError::Failed("linha sem resposta".to_owned()));
     let asked = std::mem::take(&mut list.asked);
-    asked
+    let resolved: Vec<_> = asked
         .into_iter()
         .map(|asked| {
             let known = || list.settle_offline(&asked);
@@ -210,7 +222,10 @@ pub(crate) async fn resolve(
                 entry: asked.entry,
             }
         })
-        .collect()
+        .collect();
+    list.forget_playtest(&resolved);
+    inner.remember(&list.fresh).await;
+    resolved
 }
 
 impl List {
@@ -232,8 +247,9 @@ impl List {
         list
     }
 
-    /// O nome em inglês que o aparelho conhece já basta. Os outros podem ser também
-    /// de uma carta que ele nunca viu: perguntam ao índice e à rede.
+    /// O nome em inglês que o aparelho conhece não vai à rede. Só o índice ainda pode dizer
+    /// que a carta vista é de teste de jogo, porque o banco não guarda isso. Os outros nomes
+    /// podem ser também de uma carta que ele nunca viu: perguntam ao índice e à rede.
     async fn look_in_the_device(&mut self, inner: &Inner) {
         let names = || self.names.values().chain(self.wholes.values());
         let texts: Vec<String> = names().map(|name| name.text.clone()).collect();
@@ -248,17 +264,10 @@ impl List {
                 let is_english = matches!(found.how, Match::English { is_face: false });
                 is_english && is_shown(&found.card.printing)
             };
-            let is_sure = cards.first().is_some_and(is_sure);
-            let cards: Vec<_> = cards.into_iter().map(|found| found.card).collect();
-            name.is_tied = is_sure && cards.len() > 1;
-            if is_sure && !name.is_tied {
-                name.cards = Some(cards);
-            } else {
-                name.known = cards;
-            }
+            name.is_seen = cards.first().is_some_and(is_sure);
+            name.known = cards.into_iter().map(|found| found.card).collect();
             self.seen.extend(printings);
         }
-        self.prefer_wholes();
     }
 
     /// O índice tem todas as cartas de papel: o nome que ele acha, de qualquer tipo, já tem
@@ -266,9 +275,7 @@ impl List {
     async fn look_in_the_index(&mut self, inner: &Inner) {
         self.ask_the_index(inner).await;
         for name in self.names.values_mut().chain(self.wholes.values_mut()) {
-            if name.is_tied && name.is_open() {
-                name.cards = Some(name.known.clone());
-            }
+            name.prefer_seen();
         }
         self.prefer_wholes();
     }
@@ -468,6 +475,29 @@ impl List {
         self.seen.extend(printings.iter().cloned());
         self.fresh.extend(printings.iter().cloned());
         printings
+    }
+
+    /// A carta de teste de jogo que não foi resposta de nenhuma linha não fica guardada. Na
+    /// lista seguinte, sem índice, ela empataria com a comum.
+    fn forget_playtest(&mut self, resolved: &[ResolvedEntry]) {
+        let mut answers = BTreeSet::new();
+        for line in resolved {
+            match &line.resolution {
+                Resolution::Found(card) | Resolution::OtherEdition(card) => {
+                    let printing = card.printing.as_ref().map(NewPrinting::printing);
+                    answers.extend(printing.map(|printing| &printing.oracle_id));
+                }
+                Resolution::Ambiguous(cards) => {
+                    answers.extend(cards.iter().map(|card| &card.printing.oracle_id));
+                }
+                Resolution::NotFound | Resolution::Unreached(_) => {}
+            }
+        }
+        let playtest = &self.playtest;
+        self.fresh.retain(|printing| {
+            let oracle = &printing.oracle_id;
+            !playtest.contains(oracle) || answers.contains(oracle)
+        });
     }
 
     /// A linha cujo parêntese é do nome, e não uma edição, passa a pedir só o nome.
