@@ -1,10 +1,6 @@
 //! Os decks abertos na memória da página, e as gravações sobre as cartas deles.
 
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use grimorio_core::{
     deck_import::CardZone,
@@ -299,10 +295,14 @@ impl OpenDeck {
             let before = deck.as_ref().map_or(&[][..], |deck| &deck.cards);
             let mut after = before.to_vec();
             edit_lines(&mut after, &ids, &shown);
-            let before: HashMap<_, _> = before.iter().map(|c| (&c.id, c.quantity)).collect();
-            let joined = after.into_iter();
-            let joined = joined.filter(|card| before.get(&card.id) != Some(&card.quantity));
-            targets.extend(joined.map(|card| card.id.0));
+            // Quem fica está na mesma ordem de antes.
+            let mut before = before.iter();
+            for card in after {
+                let old = before.find(|old| old.id == card.id);
+                if old.is_some_and(|old| old.quantity != card.quantity) {
+                    targets.insert(card.id.0);
+                }
+            }
         });
         let deck = self.name();
         let name = only.map_or_else(|| deck.clone(), |card| format!("{} · {deck}", card.name));

@@ -1,6 +1,6 @@
 //! Decks: o que as telas pedem ao banco e o que recebem de volta.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, hash_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -85,26 +85,23 @@ pub struct DeckCard {
     pub added_at: i64,
 }
 
-/// O que faz duas linhas de um deck serem uma só: o banco nunca guarda duas iguais.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct LineKey {
-    zone: CardZone,
-    finish: CardFinish,
-    proxy: bool,
-    /// A impressão ou, sem ela, o nome normalizado.
-    printing: Result<String, String>,
-}
-
-impl LineKey {
-    fn of(card: &DeckCard) -> Self {
-        let printing = card.printing_id.clone();
-        Self {
-            zone: card.zone,
-            finish: card.finish,
-            proxy: card.proxy,
-            printing: printing.ok_or_else(|| normalize_name(&card.name)),
-        }
-    }
+/// O que faz duas linhas de um deck serem uma só: a zona, o acabamento, a marca de proxy
+/// e a impressão ou, sem ela, o nome. O banco nunca guarda duas iguais. É um texto só
+/// para não pesar na página: cada tipo novo de chave traz outra cópia do mapa.
+fn line_key(card: &DeckCard) -> String {
+    let (kind, printing) = match &card.printing_id {
+        Some(id) => ("id", id.clone()),
+        None => ("nome", normalize_name(&card.name)),
+    };
+    let proxy = if card.proxy { "proxy" } else { "" };
+    [
+        card.zone.code(),
+        card.finish.code(),
+        proxy,
+        kind,
+        &*printing,
+    ]
+    .join(":")
 }
 
 /// Muda as linhas citadas como o banco as muda: a que fica com zero sai, e a que fica
@@ -113,39 +110,38 @@ impl LineKey {
 pub fn edit_lines(cards: &mut Vec<DeckCard>, ids: &[DeckCardId], change: impl Fn(&mut DeckCard)) {
     let mut turns = HashMap::new();
     for (turn, id) in ids.iter().enumerate() {
-        turns.entry(id).or_insert(turn);
+        turns.entry(id.0.clone()).or_insert(turn);
     }
     // Na ordem do pedido: de duas que ficam iguais, a primeira é a que fica.
-    let places = cards.iter().enumerate();
-    let mut edited: Vec<_> = places
-        .filter_map(|(at, card)| Some((*turns.get(&card.id)?, at)))
-        .collect();
-    edited.sort_unstable();
+    let mut places = vec![None; ids.len()];
+    for (at, card) in cards.iter().enumerate() {
+        if let Some(turn) = turns.get(&card.id.0) {
+            places[*turn] = Some(at);
+        }
+    }
     let mut moved = Vec::new();
-    for (_, at) in edited {
-        let before = LineKey::of(&cards[at]);
+    let mut is_leaving = vec![false; cards.len()];
+    for at in places.into_iter().flatten() {
+        let before = line_key(&cards[at]);
         change(&mut cards[at]);
-        if LineKey::of(&cards[at]) != before {
+        if line_key(&cards[at]) != before {
             moved.push(at);
+            is_leaving[at] = true;
         }
     }
     if !moved.is_empty() {
-        let leaving: HashSet<_> = moved.iter().copied().collect();
-        let places = cards.iter().enumerate();
-        let mut lines: HashMap<_, _> = places
-            .filter(|(at, _)| !leaving.contains(at))
-            .map(|(at, card)| (LineKey::of(card), at))
-            .collect();
+        let mut lines = HashMap::new();
+        for (at, card) in cards.iter().enumerate() {
+            if !is_leaving[at] {
+                lines.insert(line_key(card), at);
+            }
+        }
         for at in moved {
-            match lines.entry(LineKey::of(&cards[at])) {
-                Entry::Occupied(twin) => {
-                    let quantity = std::mem::take(&mut cards[at].quantity);
-                    let twin = &mut cards[*twin.get()];
-                    twin.quantity = twin.quantity.saturating_add(quantity);
-                }
-                Entry::Vacant(free) => {
-                    free.insert(at);
-                }
+            let twin = *lines.entry(line_key(&cards[at])).or_insert(at);
+            if twin != at {
+                let quantity = std::mem::take(&mut cards[at].quantity);
+                let twin = &mut cards[twin];
+                twin.quantity = twin.quantity.saturating_add(quantity);
             }
         }
     }
