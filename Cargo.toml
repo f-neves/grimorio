@@ -18,6 +18,7 @@ grimorio-calls = { path = "crates/grimorio-calls" }
 grimorio-core = { path = "crates/grimorio-core", default-features = false }
 grimorio-scryfall = { path = "crates/grimorio-scryfall" }
 grimorio-store = { path = "crates/grimorio-store" }
+grimorio-supabase = { path = "crates/grimorio-supabase" }
 grimorio-ui = { path = "crates/grimorio-ui" }
 js-sys = "=0.3.107"
 leptos = { version = "=0.8.23", features = ["csr"] }
