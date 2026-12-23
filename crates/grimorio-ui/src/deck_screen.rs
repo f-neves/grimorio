@@ -296,7 +296,7 @@ pub(crate) fn DeckScreen() -> impl IntoView {
             <div class="content">
                 <ErrorState
                     title="Recarregue para abrir o deck"
-                    text=expect_context::<Notices>().access.explain(&StoreError::OutdatedPage)
+                    text={expect_context::<Notices>().access.explain(&StoreError::OutdatedPage)}
                 />
                 <Button on_click=move || {
                     let _ = window().location().reload();
