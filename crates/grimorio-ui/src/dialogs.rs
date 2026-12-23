@@ -118,7 +118,8 @@ fn OpenDialog(
                 {sheet.then(|| view! { <div class="sheet-handle"></div> })}
                 <h2 class="dialog-title">{move || title.get()}</h2>
                 {children()}
-                <DialogNotices/>
+                // A que ocupa a tela rola: ela os põe onde ficam sempre à vista.
+                {(placement != Placement::Full).then(|| view! { <DialogNotices/> })}
             </div>
         </dialog>
     }

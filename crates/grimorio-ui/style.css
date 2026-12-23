@@ -1364,7 +1364,8 @@ body:has(dialog[open]) .shell-notices {
   padding-bottom: calc(var(--space-lg) + env(safe-area-inset-bottom));
 }
 
-.full .search-row {
+/* Com ela ficam à vista, por mais que a lista role, o que foi posto e o que falhou. */
+.search-head {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -1397,13 +1398,45 @@ body:has(dialog[open]) .shell-notices {
   align-self: center;
 }
 
+/* Uma linha sempre, para a lista não pular a cada tecla. */
+.found-heading {
+  min-height: 1.5em;
+  overflow: hidden;
+  color: var(--color-text-dim);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.found-cards .card-list {
+  transition: opacity 0.15s;
+}
+
+/* Espera um pouco: a busca no aparelho responde antes, e a lista piscaria. */
+.found-cards.old .card-list {
+  opacity: 0.45;
+  transition-delay: 0.2s;
+}
+
 .added {
   color: var(--color-gold-bright);
 }
 
-.added:empty,
+.added:not(:empty) {
+  margin-top: var(--space-xs);
+}
+
+.search-head .dialog-notices {
+  max-height: 35vh;
+  margin-top: 0;
+  overflow-y: auto;
+}
+
+/* Vazio, não ocupa espaço, mas fica na página: é assim que o leitor de tela lê o texto
+   que chega. */
 .card-fields > .deck-hint:empty {
-  display: none;
+  margin-top: calc(-1 * var(--space-md));
 }
 
 .card-choice .card-large {

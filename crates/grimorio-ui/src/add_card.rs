@@ -16,11 +16,14 @@ use leptos::{
 };
 
 use crate::{
+    DialogNotices,
     deck_view::{ZONES, zone_label},
     dialogs::{Dialog, Placement},
     images::{NORMAL, SMALL, card_image},
     modal::Modal,
+    open_deck::Added,
     parts::{Button, ButtonKind, EmptyState, Loading, Stepper, typed_quantity},
+    writes::Fate,
 };
 
 /// A busca de cartas, uma só por página.
@@ -163,22 +166,22 @@ fn count(cards: usize) -> String {
 /// O que é desta visita à tela do deck.
 #[derive(Clone, Copy)]
 struct Adding {
-    /// Põe a carta no deck e devolve com quantas fica a linha que a recebe.
-    add: Callback<NewDeckCard, u32>,
+    /// Põe a carta no deck.
+    add: Callback<NewDeckCard, Added>,
     cards: Cards,
     choice: Modal,
     card: RwSignal<Option<FoundCard>>,
     /// Quem põe várias cartas costuma pô-las na mesma zona.
     zone: RwSignal<CardZone>,
-    /// A última carta posta.
-    said: RwSignal<String>,
+    /// O nome e a zona da última carta posta, e em que pé está.
+    last: RwSignal<Option<(String, CardZone, Added)>>,
 }
 
 /// A janela da busca e, por cima dela, a da carta escolhida.
 #[component]
 pub(crate) fn AddCard(
     modal: Modal,
-    #[prop(into)] add: Callback<NewDeckCard, u32>,
+    #[prop(into)] add: Callback<NewDeckCard, Added>,
 ) -> impl IntoView {
     let adding = Adding {
         add,
@@ -186,9 +189,9 @@ pub(crate) fn AddCard(
         choice: Modal::new(),
         card: RwSignal::new(None),
         zone: RwSignal::new(CardZone::Main),
-        said: RwSignal::new(String::new()),
+        last: RwSignal::new(None),
     };
-    modal.on_closed(move || adding.said.set(String::new()));
+    modal.on_closed(move || adding.last.set(None));
     let title = Signal::derive(move || {
         let card = adding.card.read();
         card.as_ref().map_or_default(|card| card.name.clone())
@@ -200,6 +203,30 @@ pub(crate) fn AddCard(
         <Dialog modal=adding.choice title placement=Placement::Sheet>
             <CardChoice adding/>
         </Dialog>
+    }
+}
+
+/// O que se diz da carta posta. Só afirma o que o banco respondeu. A falha tem o seu
+/// aviso, logo abaixo.
+fn said(name: &str, zone: CardZone, fate: Fate, total: Option<u32>) -> String {
+    match (fate, total) {
+        (Fate::Waiting, _) => format!("Adicionando {name}…"),
+        (Fate::Saved, Some(total)) => format!("{name} adicionada. {}: {total}.", zone_label(zone)),
+        (Fate::Saved, None) => format!("{name} adicionada."),
+        (Fate::Failed, _) => String::new(),
+    }
+}
+
+/// A linha acima das cartas: quantas são ou, enquanto se procura, de que texto ainda é o
+/// que está na tela.
+fn heading(cards: usize, searching: Option<&str>, shown: &str) -> String {
+    match (searching, cards) {
+        (None, 0) => String::new(),
+        (None, cards) => count(cards),
+        (Some(_), 0) => "Procurando…".to_owned(),
+        // Só a internet se procura de novo com o mesmo texto.
+        (Some(text), _) if text == shown => "Procurando na internet…".to_owned(),
+        (Some(_), _) => format!("Procurando… Abaixo ainda está o resultado de \"{shown}\"."),
     }
 }
 
@@ -218,6 +245,8 @@ fn CardFinder(adding: Adding, modal: Modal) -> impl IntoView {
     let asks_web = RwSignal::new(false);
     let turn = RwSignal::new(0_u32);
     let found = RwSignal::new(None::<FoundCards>);
+    // O texto de que ele é.
+    let shown = RwSignal::new(String::new());
     let is_searching = RwSignal::new(false);
     let query = Memo::new(move |_| Query::new(&typed.read()));
     // A busca já espera a pausa entre as teclas, e a abertura do banco.
@@ -226,7 +255,8 @@ fn CardFinder(adding: Adding, modal: Modal) -> impl IntoView {
         let asks_web = asks_web.get();
         if let Query::Text(text) = query.get() {
             is_searching.set(true);
-            ask(adding.cards.search(text, asks_web), move |reply| {
+            ask(adding.cards.search(text.clone(), asks_web), move |reply| {
+                shown.set(text);
                 found.set(Some(reply));
                 is_searching.set(false);
             });
@@ -300,6 +330,21 @@ fn CardFinder(adding: Adding, modal: Modal) -> impl IntoView {
             {button}
         })
     };
+    let heading = move || {
+        let cards = found.read().as_ref().map_or(0, |found| found.cards.len());
+        let query = query.read();
+        let searching = match &*query {
+            Query::Text(text) if is_searching.get() => Some(&**text),
+            _ => None,
+        };
+        heading(cards, searching, &shown.read())
+    };
+    let said = move || {
+        let last = adding.last.get();
+        last.map_or_default(|(name, zone, added)| {
+            said(&name, zone, added.fate.get(), added.total.get())
+        })
+    };
     let status = move || {
         if is_searching.get() {
             return "Procurando…".to_owned();
@@ -318,6 +363,7 @@ fn CardFinder(adding: Adding, modal: Modal) -> impl IntoView {
         focus_on(".found-cards");
     };
     view! {
+        <div class="search-head">
         <form class="search-row" on:submit=submit>
             <input
                 class="field"
@@ -340,11 +386,18 @@ fn CardFinder(adding: Adding, modal: Modal) -> impl IntoView {
                 "Fechar"
             </Button>
         </form>
-        <p class="added" role="status">
-            {adding.said}
+        // O leitor de tela ouve o mesmo no fim, com o que o resultado não mostra.
+        <p class="found-heading" aria-hidden="true">
+            {heading}
         </p>
+        <p class="added" role="status">
+            {said}
+        </p>
+        <DialogNotices/>
+        </div>
         <div
             class="found-cards"
+            class:old=is_searching
             role="group"
             aria-label="Cartas encontradas"
             tabindex="-1"
@@ -433,6 +486,18 @@ fn finishes(edition: &Edition) -> Vec<CardFinish> {
     }
 }
 
+/// Por que o acabamento pode não ser o que se vê. Vazio quando se sabe em quais a edição
+/// existe.
+fn finish_doubt(is_known: bool, is_searching: bool) -> &'static str {
+    match (is_known, is_searching) {
+        (true, _) => "",
+        (false, true) => "Conferindo em que acabamentos esta edição existe…",
+        (false, false) => {
+            "Não consegui conferir em que acabamentos esta edição existe. Veja na carta antes de escolher."
+        }
+    }
+}
+
 fn finish_label(finish: CardFinish) -> &'static str {
     match finish {
         CardFinish::Nonfoil => "Comum",
@@ -510,6 +575,15 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
     });
     let finishes =
         Memo::new(move |_| choices.with(|choices| choices.get(at.get()).map_or_default(finishes)));
+    let is_finish_known = Memo::new(move |_| {
+        choices.with(|choices| {
+            choices
+                .get(at.get())
+                .is_some_and(|edition| !edition.finishes.is_empty())
+        })
+    });
+    // Há edição só em foil: pôr antes de saber gravaria uma carta que não existe.
+    let must_wait = move || is_searching.get() && !is_finish_known.get();
     let wanted = RwSignal::new(CardFinish::Nonfoil);
     let finish_at = Memo::new(move |_| {
         let wanted = wanted.get();
@@ -601,6 +675,9 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
     };
     let submit = move |event: ev::SubmitEvent| {
         event.prevent_default();
+        if untrack(must_wait) {
+            return;
+        }
         let choice = choices.with_untracked(|choices| choices.get(at.get_untracked()).cloned());
         let (Some(quantity), Some(choice)) = (untrack(copies), choice) else {
             return;
@@ -622,11 +699,8 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
             }),
         };
         adding.choice.close_then(move || {
-            let total = adding.add.run(card);
-            let zone = zone_label(zone);
-            adding
-                .said
-                .set(format!("{name} adicionada. {zone}: {total}."));
+            let added = adding.add.run(card);
+            adding.last.set(Some((name, zone, added)));
         });
     };
     view! {
@@ -639,6 +713,9 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
                 </p>
                 {retry}
                 {finish_picker}
+                <p class="deck-hint" role="status">
+                    {move || finish_doubt(is_finish_known.get(), is_searching.get())}
+                </p>
                 {zone_picker}
                 <Stepper value=quantity before=1/>
             </div>
@@ -646,7 +723,11 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
                 <Button kind=ButtonKind::Ghost on_click=move || adding.choice.close()>
                     "Cancelar"
                 </Button>
-                <button type="submit" class="button primary" disabled=move || copies().is_none()>
+                <button
+                    type="submit"
+                    class="button primary"
+                    disabled=move || copies().is_none() || must_wait()
+                >
                     "Adicionar"
                 </button>
             </div>
@@ -658,11 +739,15 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
 mod tests {
     use grimorio_core::{
         csv::CardFinish,
+        deck_import::CardZone,
         decks::Printing,
         search::{Edition, Editions, FoundCard, FoundCards, IndexState, SearchError, Source},
     };
 
-    use super::{Offer, Query, choices, day, edition_label, finishes, note, nothing};
+    use super::{
+        Fate, Offer, Query, choices, day, edition_label, finish_doubt, finishes, heading, note,
+        nothing, said,
+    };
 
     fn card(id: &str) -> FoundCard {
         FoundCard {
@@ -748,6 +833,34 @@ mod tests {
         assert_eq!(nothing(&empty(offline, false)).0, "Sem internet");
         assert_eq!(nothing(&empty(None, true)).0, "Escreva mais");
         assert_eq!(nothing(&empty(None, false)).0, "Nenhuma carta encontrada");
+    }
+
+    #[test]
+    fn only_what_the_store_confirmed_reads_as_added() {
+        let said = |fate, total| said("Raio", CardZone::Side, fate, total);
+        assert_eq!(said(Fate::Waiting, None), "Adicionando Raio…");
+        // Repetida depois de uma falha: o total antigo não vale.
+        assert_eq!(said(Fate::Waiting, Some(4)), "Adicionando Raio…");
+        assert_eq!(said(Fate::Saved, Some(4)), "Raio adicionada. Sideboard: 4.");
+        assert_eq!(said(Fate::Saved, None), "Raio adicionada.");
+        assert_eq!(said(Fate::Failed, Some(4)), "");
+    }
+
+    #[test]
+    fn an_old_result_says_whose_it_is() {
+        assert_eq!(heading(0, None, ""), "");
+        assert_eq!(heading(2, None, "raio"), "2 cartas encontradas");
+        assert_eq!(heading(0, Some("raio"), ""), "Procurando…");
+        assert_eq!(heading(2, Some("raio"), "raio"), "Procurando na internet…");
+        assert!(heading(2, Some("raios"), "raio").ends_with("resultado de \"raio\"."));
+    }
+
+    #[test]
+    fn an_unknown_finish_is_never_silent() {
+        assert_eq!(finish_doubt(true, true), "");
+        assert_eq!(finish_doubt(true, false), "");
+        assert!(finish_doubt(false, true).starts_with("Conferindo"));
+        assert!(finish_doubt(false, false).starts_with("Não consegui"));
     }
 
     #[test]

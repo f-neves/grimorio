@@ -30,6 +30,15 @@ pub(crate) fn one(target: &str) -> Targets {
     Arc::new(HashSet::from([target.to_owned()]))
 }
 
+/// O que se sabe de uma gravação.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Fate {
+    /// Na fila, no banco ou sem resposta: ainda não se sabe.
+    Waiting,
+    Saved,
+    Failed,
+}
+
 /// Como mostrar o que ainda não foi gravado.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mark {
@@ -75,6 +84,16 @@ pub(crate) struct Write<S> {
     /// A resposta traz algo para a pessoa. Se a gravação entrou sem ela, pede de novo:
     /// só para a que, repetida, não muda nada.
     pub(crate) needs_answer: bool,
+    /// Para quem pediu acompanhar. As outras só avisam quando falham.
+    pub(crate) fate: Option<ArcRwSignal<Fate>>,
+}
+
+impl<S> Write<S> {
+    fn tell(&self, now: Fate) {
+        if let Some(fate) = &self.fate {
+            fate.set(now);
+        }
+    }
 }
 
 impl<S> Clone for Write<S> {
@@ -88,6 +107,7 @@ impl<S> Clone for Write<S> {
             send: self.send.clone(),
             landed: self.landed.clone(),
             needs_answer: self.needs_answer,
+            fate: self.fate.clone(),
         }
     }
 }
@@ -264,6 +284,7 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
     /// Põe uma gravação na fila.
     pub(crate) fn push(self, write: Write<S>) {
         self.failure().outdate(&write.targets);
+        write.tell(Fate::Waiting);
         let wait = self.waiting().start(Kind::Write);
         self.pending.update(|pending| pending.push((wait, write)));
         self.run();
@@ -338,6 +359,7 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         };
         match now {
             Some(now) if (write.landed)(&before, now) => {
+                write.tell(Fate::Saved);
                 if write.needs_answer && self.is_newest(&write) {
                     self.push(write);
                 }
@@ -355,6 +377,7 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
     }
 
     fn report(self, write: Write<S>, error: &StoreError, can_repeat: bool) {
+        write.tell(Fate::Failed);
         let again = write.clone();
         let retry: Retry = Arc::new(move || {
             self.failure().access.revive();
@@ -397,6 +420,7 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
                         (settled.change)(saved);
                     }
                 });
+                write.tell(Fate::Saved);
                 (settled.then)();
             }
             Err(error) => {

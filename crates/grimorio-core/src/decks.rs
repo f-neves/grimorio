@@ -88,7 +88,7 @@ pub struct DeckCard {
 /// O que faz duas linhas de um deck serem uma só: a zona, o acabamento, a marca de proxy
 /// e a impressão ou, sem ela, o nome. O banco nunca guarda duas iguais. É um texto só
 /// para não pesar na página: cada tipo novo de chave traz outra cópia do mapa.
-fn line_key(card: &DeckCard) -> String {
+pub fn line_key(card: &DeckCard) -> String {
     let (kind, printing) = match &card.printing_id {
         Some(id) => ("id", id.clone()),
         None => ("nome", normalize_name(&card.name)),
