@@ -51,9 +51,14 @@ async function has(expected) {
   const now = await saved();
   if (now !== expected) throw new Error(`o banco devia ter "${expected}", e tem "${now}"`);
 }
+/** O `navigator.onLine` do WebView não acompanha o modo avião: quem responde é o Android. */
 const airplane = async (isOn) => {
   root(`cmd connectivity airplane-mode ${isOn ? 'enable' : 'disable'}`);
-  await until(`o modo avião não ${isOn ? 'ligou' : 'desligou'} (não é defeito do aplicativo)`, () => run(`navigator.onLine === ${!isOn}`), 60_000);
+  await until(`o modo avião não ${isOn ? 'ligou' : 'desligou'} (não é defeito do aplicativo)`, () => {
+    const network = /Active default network: (\S+)/.exec(shell('dumpsys connectivity'))?.[1];
+    if (!network) throw new Error('o Android não disse qual é a rede');
+    return (network === 'none') === isOn;
+  }, 60_000);
 };
 /** Outro processo segura o banco por mais tempo do que a gravação espera. */
 const holdBank = () => spawn(ADB, ['shell', `su 0 sh -c '(echo "BEGIN EXCLUSIVE;"; sleep 14) | sqlite3 ${DATABASE}'`], { stdio: 'ignore' });
