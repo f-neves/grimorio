@@ -108,16 +108,23 @@ Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê 
 |---|---|---|
 | `begin` | tamanho do arquivo em bytes | nada; `Invalid` se vazio ou com mais de 200 MB |
 | `append` | o pedaço seguinte, em base64 | nada |
-| `finish` | | `BackupImported`, com o resumo |
+| `finish` | `BackupChoice` (tudo, só os decks, só a coleção) e a confirmação, se houver | `BackupAnswer`: `Done`, com o resumo, ou `Ask`, com a pergunta |
+| `cancel` | | nada; larga o arquivo e libera a memória dele |
 | `last` | | quando entrou o último backup, se houve |
 
-- **Só acrescenta.** Tudo entra numa transação: um erro não deixa nada pela metade. Nada do que já existe é apagado nem trocado.
+- **Não há como desfazer: a tela diz isso antes.** Tudo entra numa transação, e um erro não deixa nada pela metade. Só acrescenta: nada do que já existe é apagado.
+- **Trava.** O primeiro backup entra direto. Depois dele, `finish` sem confirmação não grava nada e devolve `Ask`: outro backup do mesmo aparelho repete os decks com outro nome e **dobra a coleção**, e o aplicativo antigo guarda um a cada seis horas. A tela mostra a pergunta e, com o sim, chama `finish` de novo com o `confirmation` que veio nela. O arquivo fica à espera, sem ser mandado outra vez, e a escolha pode mudar nessa hora. A confirmação só vale para aquele arquivo e até entrar outro: fora disso, volta outra pergunta.
+- **A pergunta** traz o que entrou da última vez e o que há neste arquivo (`last`, `new`), e quanto dele se repete, em decks de mesmo nome e linhas da coleção de mesma identidade (ADR 0007): `came_before`, o que já veio em algum backup, e `is_here`, o que está no banco agora. Com `is_here` alto, a coleção vai dobrar. Com `came_before` alto e `is_here` baixo, o usuário apagou e está recuperando. `same_content_at` diz quando entrou um arquivo com este mesmo conteúdo.
+- **A escolha:** as cartas usadas em vários decks vão com os decks, os locais vão com a coleção, e as etiquetas do usuário, com qualquer uma. Escolher o que o arquivo não tem é `Invalid`, e ele continua à espera.
+- **`cancel`** quando o usuário desiste, no meio do envio ou na pergunta. Sem ele, até 200 MB ficam presos até o próximo `begin`.
 - **Deck** de nome igual ao de um que já existe entra como "Nome (2)", e `renamed_from` traz o nome do arquivo. Os decks ficam depois dos que havia, na ordem que tinham. **Local** e **etiqueta** iguais aos que existem são os mesmos. **Coleção** se soma, pela identidade da ADR 0007.
-- **Antes de importar, a tela pergunta `last`.** O mesmo conteúdo não entra duas vezes: volta o resumo daquela vez, com `is_repeated`, e isso não vence. Mas o backup de outro dia do mesmo aparelho é outro conteúdo: repete os decks com outro nome e **soma a coleção inteira de novo**. A tela avisa disso.
-- `left_out` traz cada linha que não entrou e o motivo. `notices` conta o que entrou mudado ou não tem lugar aqui: lista de desejos, faltantes anotados à mão, histórico de valor, anotações dos decks e capas que não dizem de que carta são. A tela mostra uma vez só que o acabamento das cartas de deck não era guardado e que entraram como comuns (`finish_unknown`).
+- A linha da coleção que já existia pode mudar além da quantidade: fica com a data mais antiga das duas, e ganha as etiquetas postas à mão no aplicativo antigo.
+- `left_out` traz as linhas que não entraram e o motivo. `lost_editions`, as que entraram sem a coleção e o número que tinham no arquivo. As duas são `Sample`: os 200 primeiros, e em `more` quantas há além deles.
+- `notices` conta o que entrou mudado ou não tem lugar aqui: lista de desejos, faltantes anotados à mão, histórico de valor, anotações dos decks, capas que não dizem de que carta são, locais juntados ou sem nome e etiquetas sem chave. A tela mostra uma vez só que o acabamento das cartas de deck não era guardado e que entraram como comuns (`finish_unknown`).
 - A linha entra só com o id da impressão: a ficha (imagem, tipo, custo) chega depois, pela busca. `without_card` são as que nem se sabe de que carta são até lá. `without_edition` são as que o usuário tem de escolher: na coleção, também as que o aplicativo antigo marcava como pendentes. Elas entram com o nome em inglês, se o arquivo o tiver, porque sem edição é só o nome que junta a mesma carta.
 - O arquivo é de fora: abre só para leitura, na memória, e o que vem escrito nele (gatilho, visão, condição, coluna calculada, índice) não roda. Arquivo cortado, estragado, de outro programa, de versão mais nova ou sem nada a importar é `Invalid`, com a frase que a tela mostra. É o caso do backup do site, que só traz o catálogo.
-- Um pedaço com erro obriga a começar de novo. Ao abrir, ficam na memória o arquivo e uma cópia dele: até 400 MB no maior caso.
+- Também é `Invalid` o que passa dos limites: 500 mil linhas do usuário, 1 milhão no catálogo de cartas, 5 mil decks, 5 mil locais, 5 mil etiquetas, ou um texto com mais de 10 mil letras. E a soma de cópias de uma carta que passaria de 4.294.967.295.
+- Um erro ao receber, ler ou gravar obriga a começar de novo. Ao abrir, ficam na memória o arquivo e uma cópia dele: até 400 MB no maior caso.
 
 ### `CardSearch`
 

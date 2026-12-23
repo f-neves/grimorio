@@ -9,17 +9,17 @@
 #[expect(dead_code, reason = "serve também aos outros testes do banco")]
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::{File, arm, battery, card, dump, pending, printing};
 use grimorio_core::backup::{
-    BackupImported, BackupPlace, BackupSummary, LeftOut, LeftOutReason, MOST_BYTES,
+    BackupAnswer, BackupChoice, BackupConfirmation, BackupImported, BackupOverlap, BackupPlace,
+    BackupQuestion, BackupSummary, BackupTotals, LeftOut, LeftOutReason, LostEdition, MOST_BYTES,
 };
 use grimorio_core::collection::{CardRef, ImportId, NewCollectionCard, Place};
 use grimorio_core::csv::{CardCondition, CardFinish};
-use grimorio_core::decks::DeckChange;
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
 use grimorio_store::Store;
@@ -35,7 +35,13 @@ battery! {
     the_catalog_says_which_card
     tags_keep_who_wrote_them
     shared_cards_find_their_names
-    the_same_content_enters_once
+    another_backup_asks_first
+    decks_and_collection_enter_apart
+    what_was_deleted_comes_back
+    the_file_can_be_let_go
+    lost_editions_are_listed
+    sums_do_not_overflow
+    huge_files_are_refused
     broken_files_change_nothing
     foreign_schemas_are_refused
     flipped_bytes_change_nothing
@@ -82,18 +88,47 @@ fn bytes(mut conn: Connection) -> Vec<u8> {
     bytes
 }
 
-fn send(store: &mut Store, bytes: &[u8]) -> Result<BackupImported, StoreError> {
+fn upload(store: &mut Store, bytes: &[u8]) -> Result<(), StoreError> {
     store.begin_backup(bytes.len().try_into().unwrap())?;
     for part in bytes.chunks(100_000) {
         store.append_backup(&STANDARD.encode(part))?;
     }
-    store.finish_backup()
+    Ok(())
+}
+
+/// Manda o arquivo e importa tudo, com o sim do usuário se o banco perguntar.
+fn send(store: &mut Store, bytes: &[u8]) -> Result<BackupImported, StoreError> {
+    upload(store, bytes)?;
+    let everything = BackupChoice::Everything;
+    let question = match store.finish_backup(everything, None)? {
+        BackupAnswer::Done(done) => return Ok(done),
+        BackupAnswer::Ask(question) => question,
+    };
+    confirm(store, everything, &question.confirmation)
+}
+
+fn confirm(
+    store: &mut Store,
+    choice: BackupChoice,
+    confirmation: &BackupConfirmation,
+) -> Result<BackupImported, StoreError> {
+    match store.finish_backup(choice, Some(confirmation))? {
+        BackupAnswer::Done(done) => Ok(done),
+        BackupAnswer::Ask(question) => panic!("perguntou de novo: {question:?}"),
+    }
+}
+
+/// A pergunta que este arquivo provoca. Ele fica à espera da resposta.
+fn question(store: &mut Store, conn: Connection) -> BackupQuestion {
+    upload(store, &bytes(conn)).unwrap();
+    match store.finish_backup(BackupChoice::Everything, None).unwrap() {
+        BackupAnswer::Ask(question) => question,
+        BackupAnswer::Done(done) => panic!("entrou sem perguntar: {done:?}"),
+    }
 }
 
 fn import(store: &mut Store, conn: Connection) -> BackupSummary {
-    let done = send(store, &bytes(conn)).unwrap();
-    assert!(!done.is_repeated);
-    done.summary
+    send(store, &bytes(conn)).unwrap().summary
 }
 
 /// "Burn: 4 main Lightning Bolt [b0170000]", uma por linha de deck.
@@ -183,7 +218,7 @@ fn every_version_is_read(file: &File) {
             &mut clean
         };
         let summary = import(store, conn);
-        assert_eq!(summary.left_out, [], "versão {version}");
+        assert!(summary.left_out.is_empty(), "versão {version}");
         assert_eq!(
             deck_lines(store),
             [
@@ -242,7 +277,9 @@ fn what_is_there_stays(file: &File) {
              INSERT INTO deck_cards (deck_id, name, quantity, zone, proxy, added_at)
              VALUES (7, 'Opt', 1, 'commander', 1, 1650000000000), (7, 'Opt', 2, 'commander', 1, 1640000000000);
              INSERT INTO locations (id, name, created_at, cover_uri) VALUES
-               (3, 'fichario', 1, 'content://nada'), (4, 'Caixa', 1600000000000, NULL);
+               (3, 'fichario', 1, 'content://nada'), (4, 'Caixa', 1600000000000, NULL),
+               (5, 'CAIXA', 1, NULL), (6, ' ', 1, NULL);
+             INSERT INTO custom_tags (key, label, color) VALUES ('', 'Nada', '#111');
              INSERT INTO collection (name, match_key, quantity, edition_status, location_id, for_trade, added_at)
              VALUES ('opt', 'opt', 2, 'pending', 3, 0, 1600000000000),
                     ('Opt', 'opt', 1, 'pending', 4, 1, 1600000000000),
@@ -289,7 +326,10 @@ fn what_is_there_stays(file: &File) {
         (summary.collection_lines, summary.collection_copies),
         (3, 4)
     );
-    assert_eq!((summary.new_locations, summary.left_out.len()), (1, 0));
+    assert_eq!(
+        (summary.new_locations, summary.left_out.is_empty()),
+        (1, true)
+    );
     let notices = summary.notices;
     assert_eq!(
         (notices.wishlist, notices.missing, notices.value_days),
@@ -300,6 +340,14 @@ fn what_is_there_stays(file: &File) {
         (1, 1, 1)
     );
     assert_eq!((notices.finish_unknown, notices.without_edition), (2, 5));
+    assert_eq!(
+        (
+            notices.joined_places,
+            notices.nameless_places,
+            notices.keyless_tags
+        ),
+        (1, 1, 1)
+    );
 }
 
 fn lines_that_do_not_enter(file: &File) {
@@ -328,7 +376,7 @@ fn lines_that_do_not_enter(file: &File) {
     };
     let (deck, owned) = (BackupPlace::Deck("Um".to_owned()), BackupPlace::Collection);
     assert_eq!(
-        summary.left_out,
+        summary.left_out.first,
         [
             left(&deck, "", Some(1), LeftOutReason::NoName),
             left(&deck, "Zero", Some(0), LeftOutReason::BadQuantity),
@@ -498,8 +546,11 @@ fn shared_cards_find_their_names(file: &File) {
         ),
     );
     assert_eq!(summary.shared, 1);
-    assert_eq!(summary.left_out.len(), 1);
-    assert_eq!(summary.left_out[0].reason, LeftOutReason::AlreadyShared);
+    assert_eq!(summary.left_out.first.len(), 1);
+    assert_eq!(
+        summary.left_out.first[0].reason,
+        LeftOutReason::AlreadyShared
+    );
     let tower = CardRef {
         name: "Command Tower".to_owned(),
         oracle_id: None,
@@ -518,40 +569,333 @@ fn shared_cards_find_their_names(file: &File) {
     );
 }
 
-fn the_same_content_enters_once(file: &File) {
-    let sql = "INSERT INTO collection (name, match_key, quantity) VALUES ('Opt', 'opt', 2);";
+/// O aplicativo antigo guarda um backup a cada seis horas e, nesse meio, completa sozinho
+/// uns campos: importar dois do mesmo dia não pode dobrar tudo sem o usuário saber.
+fn another_backup_asks_first(file: &File) {
+    let sql = format!(
+        "INSERT INTO decks (id, name, created_at) VALUES (1, 'Burn', 1);
+         INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at)
+         VALUES (1, 'Raio', '{BOLT}', 4, 5);
+         INSERT INTO locations (id, name, created_at) VALUES (1, 'Caixa', 1);
+         INSERT INTO collection (name, match_key, scryfall_id, edition_status, quantity, location_id, added_at)
+         VALUES ('Opt', 'opt', '{OPT}', 'defined', 2, 1, 5), ('Shock', 'shock', NULL, 'pending', 3, NULL, 5);"
+    );
+    let filled = format!(
+        "{sql} UPDATE deck_cards SET english_name = 'Lightning Bolt', set_code = 'lea', collector_number = '161';
+         UPDATE collection SET set_code = 'xln', collector_number = '65', english_name = 'Opt' WHERE name = 'Opt';
+         INSERT INTO app_settings VALUES ('last_backup', '123');"
+    );
+    let more = format!(
+        "{filled} INSERT INTO decks (id, name, created_at) VALUES (2, 'Novo', 1);
+         INSERT INTO collection (name, match_key, quantity, added_at) VALUES ('Duress', 'duress', 1, 5);"
+    );
     let mut store = file.store();
     assert_eq!(store.last_backup(), Ok(None));
-    let first = send(&mut store, &bytes(latest(sql))).unwrap();
+    let first = send(&mut store, &bytes(latest(&sql))).unwrap();
     assert_eq!(store.last_backup(), Ok(Some(first.done_at)));
-    let before = store.into_connection();
-    let content = dump(&before);
+    // Uma linha igual a outra do arquivo, mas posta à mão: está aqui, e não veio de backup.
+    let mine = NewCollectionCard {
+        name: "Duress".to_owned(),
+        location: None,
+        quantity: 1,
+        finish: CardFinish::Nonfoil,
+        condition: CardCondition::NearMint,
+        proxy: false,
+        for_trade: false,
+        printing: None,
+    };
+    store.add_to_collection(&mine).unwrap();
     // Um mês depois, com outra importação no meio, que limpa as vencidas.
-    before
-        .execute("UPDATE imports SET done_at = 1", [])
-        .unwrap();
-    let mut store = Store::new(before).unwrap();
+    let conn = store.into_connection();
+    conn.execute("UPDATE imports SET done_at = 1", []).unwrap();
+    let mut store = Store::new(conn).unwrap();
     store
         .import_collection(&ImportId("outra".to_owned()), &[])
         .unwrap();
-    // O aplicativo antigo anota no banco a hora de cada backup: o arquivo muda.
-    let noted = latest(&format!(
-        "{sql} INSERT INTO app_settings VALUES ('last_backup', '123');"
-    ));
-    let again = send(&mut store, &bytes(noted)).unwrap();
-    assert!(again.is_repeated);
-    assert_eq!((again.done_at, &again.summary), (1, &first.summary));
     let conn = store.into_connection();
-    conn.execute("DELETE FROM imports WHERE id = 'outra'", [])
-        .unwrap();
-    conn.execute("UPDATE imports SET done_at = ?1", [first.done_at])
-        .unwrap();
-    assert_eq!(dump(&conn), content);
-    // Com uma carta a mais, é outro.
+    let before = dump(&conn);
     let mut store = Store::new(conn).unwrap();
-    let more = format!("{sql} INSERT INTO collection (name, match_key) VALUES ('Shock', 'shock');");
-    assert!(!send(&mut store, &bytes(latest(&more))).unwrap().is_repeated);
-    assert_eq!(owned_lines(&store)[0], "4 Opt [] nonfoil NM");
+
+    let same = question(&mut store, latest(&filled));
+    let totals = BackupTotals {
+        decks: 1,
+        deck_copies: 4,
+        collection_lines: 2,
+        collection_copies: 5,
+    };
+    let all = BackupOverlap {
+        decks: 1,
+        collection_lines: 2,
+        collection_copies: 5,
+    };
+    assert_eq!((same.last_at, same.same_content_at), (1, Some(1)));
+    assert_eq!((same.last, same.new), (totals, totals));
+    assert_eq!((same.came_before, same.is_here), (all, all));
+
+    let other = question(&mut store, latest(&more));
+    assert_eq!(other.same_content_at, None);
+    assert_eq!((other.new.decks, other.new.collection_copies), (2, 6));
+    assert_eq!(other.came_before, all);
+    assert_eq!(
+        (other.is_here.decks, other.is_here.collection_copies),
+        (1, 6)
+    );
+    // O sim dado a um arquivo não serve para outro.
+    let everything = BackupChoice::Everything;
+    let wrong = store.finish_backup(everything, Some(&same.confirmation));
+    assert_eq!(wrong, Ok(BackupAnswer::Ask(other.clone())));
+    let conn = store.into_connection();
+    assert_eq!(dump(&conn), before);
+
+    let mut store = Store::new(conn).unwrap();
+    upload(&mut store, &bytes(latest(&more))).unwrap();
+    confirm(&mut store, everything, &other.confirmation).unwrap();
+    let mut owned = owned_lines(&store);
+    owned.sort();
+    assert_eq!(
+        owned,
+        [
+            "2 Duress [] nonfoil NM",
+            "4 Opt [09700000] nonfoil NM em Caixa",
+            "6 Shock [] nonfoil NM",
+        ]
+    );
+    assert_eq!(
+        deck_lines(&store),
+        [
+            "Burn: 4 main Raio [b0170000]",
+            "Burn (2): 4 main Raio [b0170000]"
+        ]
+    );
+    // Nem serve para o mesmo arquivo depois que ele entrou.
+    upload(&mut store, &bytes(latest(&more))).unwrap();
+    let again = store.finish_backup(everything, Some(&other.confirmation));
+    let Ok(BackupAnswer::Ask(again)) = again else {
+        panic!("{again:?}");
+    };
+    assert_eq!(again.same_content_at, Some(again.last_at));
+    assert_eq!((again.last.decks, again.came_before.decks), (2, 2));
+}
+
+fn decks_and_collection_enter_apart(file: &File) {
+    let both = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
+        INSERT INTO deck_cards (deck_id, name) VALUES (1, 'Opt'), (1, ' ');
+        INSERT INTO locations (id, name, created_at) VALUES (1, 'Caixa', 1);
+        INSERT INTO collection (name, match_key, location_id, finish)
+        VALUES ('Shock', 'shock', 1, 'foil'), ('Shock', 'shock', 1, 'glossy');
+        INSERT INTO custom_tags (key, label, color) VALUES ('u:a', 'A', '#111');
+        INSERT INTO multi_deck VALUES ('shock', 2);";
+    let mut store = file.store();
+    upload(&mut store, &bytes(latest(both))).unwrap();
+    let Ok(BackupAnswer::Done(decks)) = store.finish_backup(BackupChoice::Decks, None) else {
+        panic!("a primeira importação não pergunta");
+    };
+    let decks = decks.summary;
+    assert_eq!(deck_lines(&store), ["Um: 1 main Opt []"]);
+    assert!(owned_lines(&store).is_empty() && store.shelves().unwrap().locations.is_empty());
+    // O nome da carta vem da coleção, mesmo sem ela entrar.
+    assert_eq!((decks.shared, decks.new_tags), (1, 1));
+    assert_eq!(decks.left_out.first.len(), 1);
+    assert_eq!(decks.left_out.first[0].reason, LeftOutReason::NoName);
+    assert_eq!(decks.notices.without_edition, 1);
+
+    let asked = question(&mut store, latest(both));
+    assert_eq!((asked.last.decks, asked.last.collection_lines), (1, 0));
+    assert_eq!((asked.new.decks, asked.new.collection_lines), (1, 1));
+    let overlap = (asked.came_before.decks, asked.came_before.collection_lines);
+    assert_eq!(overlap, (1, 0));
+    let owned = confirm(&mut store, BackupChoice::Collection, &asked.confirmation);
+    let owned = owned.unwrap().summary;
+    assert_eq!(deck_lines(&store), ["Um: 1 main Opt []"]);
+    assert_eq!(owned_lines(&store), ["1 Shock [] foil NM em Caixa"]);
+    assert_eq!((owned.shared, owned.new_tags, owned.decks.len()), (0, 0, 0));
+    assert_eq!(
+        owned.left_out.first[0].reason,
+        LeftOutReason::UnknownFinish("glossy".to_owned())
+    );
+
+    // A escolha que o arquivo não tem é recusada, e ele continua à espera.
+    let only_decks = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Dois', 1);";
+    upload(&mut store, &bytes(latest(only_decks))).unwrap();
+    assert_eq!(
+        store.finish_backup(BackupChoice::Collection, None),
+        Err(StoreError::Invalid("o arquivo não tem coleção".into()))
+    );
+    let answer = store.finish_backup(BackupChoice::Decks, None).unwrap();
+    assert!(matches!(answer, BackupAnswer::Ask(_)));
+}
+
+/// Quem apaga por engano recupera do mesmo arquivo.
+fn what_was_deleted_comes_back(file: &File) {
+    let sql = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
+        INSERT INTO deck_cards (deck_id, name) VALUES (1, 'Opt');
+        INSERT INTO locations (id, name, created_at) VALUES (1, 'Caixa', 1);
+        INSERT INTO collection (name, match_key, location_id) VALUES ('Opt', 'opt', 1);";
+    let mut store = file.store();
+    let summary = import(&mut store, latest(sql));
+    store.delete_deck(&summary.decks[0].deck).unwrap();
+    store.clear_collection(&Place::Everywhere).unwrap();
+    let place = store.shelves().unwrap().locations[0].id.clone();
+    store.delete_location(&place).unwrap();
+
+    let asked = question(&mut store, latest(sql));
+    assert!(asked.same_content_at.is_some());
+    let overlap = (asked.came_before.decks, asked.came_before.collection_lines);
+    assert_eq!(overlap, (1, 1));
+    assert_eq!(asked.is_here, BackupOverlap::default());
+    confirm(&mut store, BackupChoice::Everything, &asked.confirmation).unwrap();
+    assert_eq!(deck_lines(&store), ["Um: 1 main Opt []"]);
+    assert_eq!(owned_lines(&store), ["1 Opt [] nonfoil NM em Caixa"]);
+}
+
+fn the_file_can_be_let_go(file: &File) {
+    let sql = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);";
+    let mut store = file.store();
+    let not_started = Err(StoreError::Invalid("pedaço de backup sem começo".into()));
+    let everything = BackupChoice::Everything;
+    store.cancel_backup();
+    upload(&mut store, &bytes(latest(sql))).unwrap();
+    store.cancel_backup();
+    assert_eq!(store.finish_backup(everything, None), not_started);
+    import(&mut store, latest(sql));
+    let asked = question(&mut store, latest(sql));
+    // Depois da pergunta, não chega mais pedaço.
+    assert!(store.append_backup("").is_err());
+    let answer = store.finish_backup(everything, Some(&asked.confirmation));
+    assert_eq!(answer, not_started);
+    let asked = question(&mut store, latest(sql));
+    store.cancel_backup();
+    let answer = store.finish_backup(everything, Some(&asked.confirmation));
+    assert_eq!(answer, not_started);
+    assert_eq!(store.list_decks().unwrap().len(), 1);
+}
+
+fn lost_editions_are_listed(file: &File) {
+    let mut store = file.store();
+    let summary = import(
+        &mut store,
+        latest(&format!(
+            "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
+             INSERT INTO deck_cards (deck_id, name, scryfall_id, set_code, collector_number, quantity)
+             VALUES (1, 'Opt', NULL, 'XLN', '65', 2), (1, 'Shock', NULL, 'm19', NULL, 1),
+                    (1, 'Raio', '{BOLT}', 'lea', '161', 1), (1, 'Duress', NULL, NULL, '7', 1);
+             INSERT INTO collection (name, match_key, scryfall_id, set_code, collector_number, edition_status, quantity)
+             VALUES ('Opt', 'opt', '{OPT}', 'xln', '65', 'pending', 3);"
+        )),
+    );
+    let deck = BackupPlace::Deck("Um".to_owned());
+    let lost =
+        |place: &BackupPlace, name: &str, set: &str, number: Option<&str>, quantity| LostEdition {
+            place: place.clone(),
+            name: name.to_owned(),
+            set_code: set.to_owned(),
+            number: number.map(str::to_owned),
+            quantity,
+        };
+    assert_eq!(
+        summary.lost_editions.first,
+        [
+            lost(&deck, "Opt", "xln", Some("65"), 2),
+            lost(&deck, "Shock", "m19", None, 1),
+            lost(&BackupPlace::Collection, "Opt", "xln", Some("65"), 3),
+        ]
+    );
+    assert_eq!(summary.notices.without_edition, 4);
+
+    // A lista tem fim, e o resto é contado.
+    let many = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Dois', 1);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 230)
+        INSERT INTO deck_cards (deck_id, name, set_code, collector_number, quantity)
+        SELECT 1, 'Carta ' || i, 'xln', i, i % 2 FROM n;
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 230)
+        INSERT INTO collection (name, match_key, set_code, collector_number, quantity)
+        SELECT 'Carta ' || i, i, 'xln', i, i % 2 FROM n;";
+    let summary = import(&mut store, latest(many));
+    let lost = &summary.lost_editions;
+    assert_eq!((lost.first.len(), lost.more), (200, 30));
+    let left = &summary.left_out;
+    assert_eq!((left.first.len(), left.more), (200, 30));
+}
+
+fn sums_do_not_overflow(file: &File) {
+    let mut store = file.store();
+    let half =
+        "INSERT INTO collection (name, match_key, quantity) VALUES ('Opt', 'opt', 3000000000);";
+    import(&mut store, latest(half));
+    let conn = store.into_connection();
+    let before = dump(&conn);
+    let mut store = Store::new(conn).unwrap();
+    let reason = "a soma das cópias de Opt passa de 4.294.967.295";
+    assert_eq!(refusal(&mut store, &bytes(latest(half))), reason);
+    let deck = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
+        INSERT INTO deck_cards (deck_id, name, quantity)
+        VALUES (1, 'Opt', 3000000000), (1, 'OPT', 3000000000);";
+    let reason = "a soma das cópias de OPT passa de 4.294.967.295";
+    assert_eq!(refusal(&mut store, &bytes(latest(deck))), reason);
+    assert_eq!(dump(&store.into_connection()), before);
+}
+
+fn huge_files_are_refused(file: &File) {
+    let mut store = file.store();
+    let many = |limit: u32, insert: &str| {
+        format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {limit})
+             INSERT INTO {insert} FROM n;"
+        )
+    };
+    let decks = "decks (id, name, created_at) SELECT i, 'Deck', 1";
+    let long = "o arquivo tem um texto com mais de 10 mil letras";
+    for (sql, reason) in [
+        (
+            many(500_001, "multi_deck SELECT i, 1"),
+            "o arquivo tem mais de 500 mil linhas",
+        ),
+        (many(5_001, decks), "o arquivo tem mais de 5 mil decks"),
+        (
+            many(
+                5_001,
+                "locations (id, name, created_at) SELECT i, 'L' || i, 1",
+            ),
+            "o arquivo tem mais de 5 mil locais",
+        ),
+        // Antes de haver a tabela de locais, eles vinham escritos em cada linha.
+        (
+            many(
+                5_001,
+                "collection (name, match_key, location) SELECT 'A', i, 'L' || i",
+            ),
+            "o arquivo tem mais de 5 mil locais",
+        ),
+        (
+            many(5_001, "custom_tags (key, label, color) SELECT i, i, ''")
+                + "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);",
+            "o arquivo tem mais de 5 mil etiquetas",
+        ),
+        (
+            "INSERT INTO decks (id, name, created_at) VALUES (1, printf('%.10001c', 'a'), 1);"
+                .to_owned(),
+            long,
+        ),
+        (
+            "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
+             INSERT INTO card_index (oracle_id, english_name, updated_at)
+             VALUES ('a', printf('%.10001c', 'a'), 1);"
+                .to_owned(),
+            long,
+        ),
+    ] {
+        assert_eq!(refusal(&mut store, &bytes(latest(&sql))), reason);
+    }
+    assert_eq!(store.list_decks(), Ok(Vec::new()));
+    // No limite entra, também quando todos os nomes já existem. As anotações não têm limite.
+    let most = format!(
+        "{} UPDATE decks SET notes = printf('%.20000c', 'a') WHERE id = 1;",
+        many(5_000, decks)
+    );
+    assert_eq!(import(&mut store, latest(&most)).notices.notes, 1);
+    let again = import(&mut store, latest(&most));
+    assert_eq!(again.decks[4_999].name, "Deck (5001)");
+    assert_eq!(store.list_decks().unwrap().len(), 10_000);
 }
 
 /// O texto da recusa, que a tela mostra.
@@ -599,10 +943,10 @@ fn broken_files_change_nothing(file: &File) {
     assert!(store.append_backup("").is_err());
     store.begin_backup(3).unwrap();
     store.append_backup(&STANDARD.encode("ab")).unwrap();
-    assert!(store.finish_backup().is_err());
+    assert!(store.finish_backup(BackupChoice::Everything, None).is_err());
     store.begin_backup(3).unwrap();
     assert!(store.append_backup(&STANDARD.encode("abcd")).is_err());
-    assert!(store.finish_backup().is_err());
+    assert!(store.finish_backup(BackupChoice::Everything, None).is_err());
     store.begin_backup(3).unwrap();
     assert!(store.append_backup("não é base64").is_err());
 
@@ -632,6 +976,30 @@ fn foreign_schemas_are_refused(file: &File) {
         .unwrap();
     let reason = refusal(&mut store, &bytes(other));
     assert_eq!(reason, "o arquivo não é um backup do Grimório");
+    // Com o tipo trocado, ou o SQLite recusa o esquema, ou a conferência daqui.
+    let not_ours = "o arquivo não é um backup do Grimório";
+    let spoiled = "o arquivo está estragado";
+    let foreign = "CREATE VIRTUAL TABLE x USING fts5(a)";
+    for (kind, sql, expected) in [
+        ("table", foreign, not_ours),
+        ("TABLE", foreign, not_ours),
+        ("VIEW", "CREATE VIEW x AS SELECT 1", not_ours),
+        ("index", foreign, spoiled),
+        ("trigger", foreign, spoiled),
+        ("table", "CREATE VIEW x AS SELECT 1", spoiled),
+    ] {
+        let conn = latest(deck);
+        conn.pragma_update(None, "writable_schema", true).unwrap();
+        conn.execute(
+            "INSERT INTO sqlite_schema (type, name, tbl_name, rootpage, sql)
+             VALUES (?1, 'x', 'x', 0, ?2)",
+            [kind, sql],
+        )
+        .unwrap();
+        conn.pragma_update(None, "writable_schema", false).unwrap();
+        let reason = refusal(&mut store, &bytes(conn));
+        assert_eq!(reason, expected, "{kind} {sql}");
+    }
     // Condição que falharia ou chamaria uma função desconhecida: não é avaliada.
     let checked = latest(deck);
     checked
@@ -728,23 +1096,68 @@ fn a_failure_writes_nothing(file: &File) {
 
 /// Deck, zona, impressão ou nome, e proxy; e na coleção local, impressão ou nome,
 /// acabamento, condição, proxy e troca.
-type Model = BTreeMap<String, u64>;
+type Model = BTreeMap<String, Sum>;
+
+/// O que uma linha do banco novo juntou.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Sum {
+    copies: u64,
+    /// Da mais antiga.
+    added_at: i64,
+    tags: BTreeSet<String>,
+}
+
+fn join(model: &mut Model, line: String, new: Sum) {
+    let sum = model.entry(line).or_insert_with(|| Sum {
+        added_at: new.added_at,
+        ..Sum::default()
+    });
+    sum.copies += new.copies;
+    sum.added_at = sum.added_at.min(new.added_at);
+    sum.tags.extend(new.tags);
+}
+
+/// Os decks, os locais e o catálogo do arquivo sorteado.
+fn before_the_dice() -> Connection {
+    latest(&format!(
+        "INSERT INTO decks (id, name, created_at) VALUES (1, 'Zero', 3), (2, 'Um', 2), (3, 'Dois', 1);
+         INSERT INTO locations (id, name, created_at) VALUES (1, 'Caixa', 1), (2, 'Pasta', 1);
+         INSERT INTO printings (set_code, number, oracle_id, english_name, scryfall_id)
+         VALUES ('xln', '65', 'opt', 'Opt', '{OPT}');
+         DROP INDEX collection_print_uniq;"
+    ))
+}
 
 /// Um arquivo sorteado e as linhas que o banco novo deve ter.
 fn random_backup(dice: &mut Dice) -> (Connection, Model) {
-    let conn = latest(
-        "INSERT INTO decks (id, name, created_at) VALUES (1, 'Zero', 3), (2, 'Um', 2), (3, 'Dois', 1);
-         INSERT INTO locations (id, name, created_at) VALUES (1, 'Caixa', 1), (2, 'Pasta', 1);
-         DROP INDEX collection_print_uniq;",
-    );
+    let conn = before_the_dice();
     let mut model = Model::new();
     let names = ["Opt", "ópt", "Raio", "Swamp", "Fire // Ice"];
-    let key = |name: &str, id: Option<&str>| id.map_or_else(|| normalize_name(name), str::to_owned);
     for _ in 0..80 {
         let name = dice.pick(&names);
-        let id = dice.pick(&[None, Some(BOLT), Some(OPT), Some(SWAMP)]);
+        let english = dice.pick(&[None, Some("Opt"), Some("Lightning Bolt")]);
+        let mut id = dice.pick(&[None, Some(BOLT), Some(OPT), Some(SWAMP)]);
+        let number = dice.pick(&[None, Some("65"), Some("999")]);
         let quantity = u32::try_from(dice.roll(6)).unwrap();
         let proxy = dice.roll(2) == 1;
+        let added_at = 1 + i64::try_from(dice.roll(1000)).unwrap();
+        let tag = dice.pick(&[None, Some("ramp"), Some("u:minha")]);
+        let tags = tag.map(|tag| format!("[\"{tag}\"]"));
+        let writer = dice.pick(&["manual", "scryfall"]);
+        let known = normalize_name(english.unwrap_or(name));
+        let find = |id: Option<&'static str>| {
+            // Sem id, o catálogo do arquivo acha a impressão, se o nome é o dela.
+            id.or((number == Some("65") && known == "opt").then_some(OPT))
+        };
+        let sum = Sum {
+            copies: quantity.into(),
+            added_at,
+            tags: tag
+                .filter(|_| writer == "manual")
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
+        };
         if dice.roll(2) == 0 {
             let deck = dice.pick(&["Zero", "Um", "Dois", "Nenhum"]);
             let id_of_deck = match deck {
@@ -755,14 +1168,19 @@ fn random_backup(dice: &mut Dice) -> (Connection, Model) {
             };
             let zone = dice.pick(&["main", "side", "maybe", "commander", "companion", "limbo"]);
             conn.execute(
-                "INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, zone, proxy)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id_of_deck, name, id, quantity, zone, proxy],
+                "INSERT INTO deck_cards (deck_id, name, english_name, scryfall_id, set_code,
+                   collector_number, quantity, zone, proxy, added_at, tags, tags_src)
+                 VALUES (?1, ?2, ?3, ?4, 'xln', ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    id_of_deck, name, english, id, number, quantity, zone, proxy, added_at, tags,
+                    writer
+                ],
             )
             .unwrap();
             if quantity > 0 && deck != "Nenhum" && zone != "limbo" {
-                let line = format!("{deck} {zone} {} {}", key(name, id), u8::from(proxy));
-                *model.entry(line).or_default() += u64::from(quantity);
+                let key = find(id).unwrap_or(&known);
+                let line = format!("{deck} {zone} {key} {}", u8::from(proxy));
+                join(&mut model, line, sum);
             }
         } else {
             let status = dice.pick(&["defined", "pending"]);
@@ -776,31 +1194,37 @@ fn random_backup(dice: &mut Dice) -> (Connection, Model) {
             };
             let trade = dice.roll(2) == 1;
             conn.execute(
-                "INSERT INTO collection (name, match_key, scryfall_id, quantity, edition_status,
-                   finish, condition, location_id, for_trade, proxy)
-                 VALUES (?1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO collection (name, match_key, english_name, scryfall_id, set_code,
+                   collector_number, quantity, edition_status, finish, condition, location_id,
+                   for_trade, proxy, added_at, tags, tags_src)
+                 VALUES (?1, ?1, ?2, ?3, 'xln', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     name,
+                    english,
                     id,
+                    number,
                     quantity,
                     status,
                     finish,
                     condition,
                     id_of_place,
                     trade,
-                    proxy
+                    proxy,
+                    added_at,
+                    tags,
+                    writer
                 ],
             )
             .unwrap();
             if quantity > 0 {
-                let id = id.filter(|_| status == "defined");
+                id = if status == "defined" { find(id) } else { None };
                 let line = format!(
                     "{place} {} {finish} {condition} {} {}",
-                    key(name, id),
+                    id.unwrap_or(&known),
                     u8::from(proxy),
                     u8::from(trade)
                 );
-                *model.entry(line).or_default() += u64::from(quantity);
+                join(&mut model, line, sum);
             }
         }
     }
@@ -808,35 +1232,32 @@ fn random_backup(dice: &mut Dice) -> (Connection, Model) {
 }
 
 /// O mesmo, lido do banco novo.
-fn stored(store: &Store) -> Model {
+fn stored(conn: &Connection) -> Model {
     let mut model = Model::new();
-    let key = |name: &str, id: &Option<String>| id.clone().unwrap_or_else(|| normalize_name(name));
-    for deck in store.list_decks().unwrap() {
-        for card in store.read_deck(&deck.id).unwrap().cards {
-            let line = format!(
-                "{} {} {} {}",
-                deck.name,
-                card.zone.code(),
-                key(&card.name, &card.printing_id),
-                u8::from(card.proxy)
-            );
-            assert_eq!(model.insert(line, card.quantity.into()), None);
-        }
-    }
-    let shelves = store.shelves().unwrap();
-    for card in store.collection_cards(&Place::Everywhere).unwrap() {
-        let mut places = shelves.locations.iter();
-        let place = places.find(|place| Some(&place.id) == card.location.as_ref());
-        let line = format!(
-            "{} {} {} {} {} {}",
-            place.map_or("", |place| &*place.name),
-            key(&card.name, &card.printing_id),
-            card.finish.code(),
-            card.condition.code(),
-            u8::from(card.proxy),
-            u8::from(card.for_trade)
-        );
-        assert_eq!(model.insert(line, card.quantity.into()), None);
+    let mut select = conn
+        .prepare(
+            "SELECT d.name || ' ' || c.zone || ' ' || COALESCE(printing_id, name_norm) || ' ' ||
+                    proxy, quantity, added_at, tags
+             FROM deck_cards c JOIN decks d ON d.id = deck_id
+             WHERE c.deleted_at IS NULL AND d.deleted_at IS NULL
+             UNION ALL
+             SELECT COALESCE(l.name, '') || ' ' || COALESCE(printing_id, c.name_norm) || ' ' ||
+                    finish || ' ' || condition || ' ' || proxy || ' ' || for_trade,
+                    quantity, added_at, tags
+             FROM collection c LEFT JOIN locations l ON l.id = location_id
+             WHERE c.deleted_at IS NULL",
+        )
+        .unwrap();
+    let mut rows = select.query([]).unwrap();
+    while let Some(row) = rows.next().unwrap() {
+        let tags: Option<String> = row.get(3).unwrap();
+        let tags = tags.map(|tags| serde_json::from_str(&tags).unwrap());
+        let sum = Sum {
+            copies: u64::from(row.get::<_, u32>(1).unwrap()),
+            added_at: row.get(2).unwrap(),
+            tags: tags.unwrap_or_default(),
+        };
+        assert_eq!(model.insert(row.get(0).unwrap(), sum), None);
     }
     model
 }
@@ -847,9 +1268,6 @@ fn random_backups_come_back_whole(file: &File) {
     let mut owned = Model::new();
     for turn in 0..12 {
         for deck in store.list_decks().unwrap() {
-            store
-                .update_deck(&deck.id, &DeckChange::Virtual(true))
-                .unwrap();
             store.delete_deck(&deck.id).unwrap();
         }
         let (conn, model) = random_backup(&mut dice);
@@ -861,16 +1279,18 @@ fn random_backups_come_back_whole(file: &File) {
                 .any(|d| line.starts_with(d))
         };
         let mut expected = owned.clone();
-        for (line, quantity) in &model {
-            *expected.entry(line.clone()).or_default() += quantity;
+        for (line, sum) in &model {
+            join(&mut expected, line.clone(), sum.clone());
         }
-        assert_eq!(stored(&store), expected, "rodada {turn}");
+        let conn = store.into_connection();
+        assert_eq!(stored(&conn), expected, "rodada {turn}");
+        store = Store::new(conn).unwrap();
         expected.retain(|line, _| !is_deck(line));
         owned = expected;
         let entered = summary.decks.iter().map(|deck| deck.copies).sum::<u64>();
         assert_eq!(
             entered + summary.collection_copies,
-            model.values().sum::<u64>(),
+            model.values().map(|sum| sum.copies).sum::<u64>(),
             "rodada {turn}"
         );
     }

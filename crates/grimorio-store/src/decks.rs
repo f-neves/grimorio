@@ -16,8 +16,8 @@ use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::lines::{
-    NOW, UUID, add_quantity, check_printing, filled, keep_history, merge_tags, point_to, remove,
-    reorder, unique,
+    NOW, UUID, add_quantity, check_printing, check_sum, filled, keep_history, merge_tags, point_to,
+    remove, reorder, unique,
 };
 use crate::names::{Named, find_cards, forget, forget_name};
 use crate::rows::{DECK_CARD, deck_card, save_printing};
@@ -937,9 +937,12 @@ pub(crate) fn import_line(
         proxy: from.proxy,
         quantity: from.quantity,
     };
-    let is_new = find_line(conn, deck, &line)?.is_none();
+    let twin = find_line(conn, deck, &line)?;
+    if let Some(twin) = &twin {
+        check_sum(conn, TABLE, &twin.0, from)?;
+    }
     let id = put(conn, deck, &line)?;
-    keep_history(conn, TABLE, &id.0, is_new, from)
+    keep_history(conn, TABLE, &id.0, twin.is_none(), from)
 }
 
 fn find_line(conn: &Connection, deck: &DeckId, line: &Line) -> Outcome<Option<DeckCardId>> {

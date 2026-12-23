@@ -262,8 +262,6 @@ impl Uses {
 
 type Shared = (Card, String, (String, u32));
 
-/// As cartas usadas em múltiplos decks: a carta, o id, o nome e as cópias. As de
-/// carta conhecida vêm primeiro.
 /// As cartas que já têm número de cópias reais.
 pub(crate) fn shared_cards(conn: &Connection, owners: &Owners) -> Outcome<BTreeSet<Card>> {
     let all = shared(conn, owners)?.into_iter();
@@ -290,6 +288,8 @@ pub(crate) fn insert_shared(
     Ok(())
 }
 
+/// As cartas usadas em múltiplos decks: a carta, o id, o nome e as cópias. As de
+/// carta conhecida vêm primeiro.
 fn shared(conn: &Connection, owners: &Owners) -> Outcome<Vec<Shared>> {
     let mut all = Vec::new();
     let sql = "SELECT oracle_id, name_norm, id, name, quantity FROM shared_cards

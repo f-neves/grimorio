@@ -7,6 +7,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::mem::take;
 
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +21,8 @@ use crate::text::{normalize_name, trim};
 pub const LAST_VERSION: u32 = 31;
 /// Tamanho máximo do arquivo, em bytes.
 pub const MOST_BYTES: u32 = 200 * 1024 * 1024;
+/// Quantos itens uma [`Sample`] guarda.
+pub const MOST_LISTED: usize = 200;
 
 /// Importa o backup do aplicativo antigo. O arquivo vai em pedaços, na ordem.
 pub trait BackupStore {
@@ -27,22 +30,140 @@ pub trait BackupStore {
     fn begin(&self, bytes: u32) -> Reply<()>;
     /// O pedaço seguinte, em base64.
     fn append(&self, part: String) -> Reply<()>;
-    /// Lê o que chegou e grava tudo numa transação só. Não apaga nem troca nada do que já
-    /// existe.
-    fn finish(&self) -> Reply<BackupImported>;
-    /// Quando entrou o último backup, em milissegundos desde 1970. Outro backup do mesmo
-    /// aparelho soma a coleção de novo: a tela avisa antes.
+    /// Lê o que chegou e grava o que foi escolhido, numa transação só. Não apaga nem troca
+    /// nada do que já existe.
+    ///
+    /// Se já entrou algum backup, só grava com a confirmação que vem na pergunta. Depois da
+    /// pergunta, o arquivo lido espera a resposta: não é preciso mandá-lo de novo.
+    fn finish(
+        &self,
+        choice: BackupChoice,
+        confirmation: Option<BackupConfirmation>,
+    ) -> Reply<BackupAnswer>;
+    /// Larga o arquivo e libera a memória dele.
+    fn cancel(&self) -> Reply<()>;
+    /// Quando entrou o último backup, em milissegundos desde 1970.
     fn last(&self) -> Reply<Option<i64>>;
 }
 
-/// O resultado da importação.
+/// O que do arquivo entra. As etiquetas do usuário vão com qualquer um.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackupChoice {
+    Everything,
+    /// Os decks e as cartas marcadas como usadas em vários.
+    Decks,
+    /// A coleção e os locais.
+    Collection,
+}
+
+impl BackupChoice {
+    pub fn has_decks(self) -> bool {
+        self != Self::Collection
+    }
+
+    pub fn has_collection(self) -> bool {
+        self != Self::Decks
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackupAnswer {
+    Done(BackupImported),
+    /// Nada foi gravado.
+    Ask(BackupQuestion),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupImported {
     pub summary: BackupSummary,
     pub done_at: i64,
-    /// Este conteúdo já tinha entrado, em `done_at`. Nada foi gravado agora, e o resumo é o
-    /// daquela vez.
-    pub is_repeated: bool,
+}
+
+/// Já entrou um backup antes, e outro do mesmo aparelho repetiria os decks e dobraria a
+/// coleção.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupQuestion {
+    /// Quando entrou o último, e o que entrou.
+    pub last_at: i64,
+    pub last: BackupTotals,
+    /// O que há neste arquivo inteiro, seja qual for a escolha.
+    pub new: BackupTotals,
+    /// Quando entrou um arquivo com este mesmo conteúdo.
+    pub same_content_at: Option<i64>,
+    /// O que deste arquivo já tinha vindo em backups anteriores.
+    pub came_before: BackupOverlap,
+    /// O que deste arquivo está no banco agora, venha de onde vier.
+    pub is_here: BackupOverlap,
+    /// Vai de volta em `finish` se o usuário confirmar.
+    pub confirmation: BackupConfirmation,
+}
+
+/// Vale para um arquivo e só até entrar outro backup. Quem a faz é o banco: a tela a recebe
+/// numa [`BackupQuestion`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupConfirmation(String);
+
+impl BackupConfirmation {
+    /// `content` é a soma do conteúdo do arquivo, e `last`, o id da última importação.
+    pub fn new(content: &str, last: &str) -> Self {
+        Self(format!("{content} {last}"))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupTotals {
+    pub decks: u32,
+    pub deck_copies: u64,
+    pub collection_lines: u32,
+    pub collection_copies: u64,
+}
+
+/// Quanto do arquivo se repete.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupOverlap {
+    /// Decks de mesmo nome.
+    pub decks: u32,
+    /// Linhas da coleção com a mesma identidade (ADR 0007), e as cópias delas no arquivo.
+    pub collection_lines: u32,
+    pub collection_copies: u64,
+}
+
+/// Os primeiros de uma lista que pode ser enorme.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sample<T> {
+    pub first: Vec<T>,
+    /// Quantos há além destes.
+    pub more: u32,
+}
+
+impl<T> Default for Sample<T> {
+    fn default() -> Self {
+        Self {
+            first: Vec::new(),
+            more: 0,
+        }
+    }
+}
+
+impl<T> Sample<T> {
+    pub fn push(&mut self, item: T) {
+        if self.first.len() < MOST_LISTED {
+            self.first.push(item);
+        } else {
+            self.more += 1;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.first.is_empty()
+    }
+
+    fn append(&mut self, other: Self) {
+        for item in other.first {
+            self.push(item);
+        }
+        self.more += other.more;
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,8 +178,21 @@ pub struct BackupSummary {
     pub new_tags: u32,
     /// Cartas marcadas como usadas em vários decks.
     pub shared: u32,
-    pub left_out: Vec<LeftOut>,
+    pub left_out: Sample<LeftOut>,
+    /// Linhas que entraram sem a edição que tinham no arquivo.
+    pub lost_editions: Sample<LostEdition>,
     pub notices: BackupNotices,
+}
+
+impl BackupSummary {
+    pub fn totals(&self) -> BackupTotals {
+        BackupTotals {
+            decks: count(self.decks.len()),
+            deck_copies: self.decks.iter().map(|deck| deck.copies).sum(),
+            collection_lines: self.collection_lines,
+            collection_copies: self.collection_copies,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +213,17 @@ pub struct LeftOut {
     pub name: String,
     pub quantity: Option<i64>,
     pub reason: LeftOutReason,
+}
+
+/// Uma linha com coleção no arquivo, e às vezes número, que entrou sem edição: não se achou
+/// a impressão, ou o aplicativo antigo a tinha como pendente.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LostEdition {
+    pub place: BackupPlace,
+    pub name: String,
+    pub set_code: String,
+    pub number: Option<String>,
+    pub quantity: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,12 +269,51 @@ pub struct BackupNotices {
     pub tags: u32,
     /// Linhas da coleção num local que não está no arquivo: entram sem local.
     pub lost_places: u32,
+    /// Locais que se juntaram a outro do arquivo, por só diferirem em acento ou caixa.
+    pub joined_places: u32,
+    /// Locais sem nome. Não entram, e as cartas deles entram sem local.
+    pub nameless_places: u32,
+    /// Etiquetas do usuário sem chave. Não entram.
+    pub keyless_tags: u32,
     /// Lista de desejos.
     pub wishlist: u32,
     /// Faltantes anotados à mão.
     pub missing: u32,
     /// Dias do histórico de valor.
     pub value_days: u32,
+}
+
+impl BackupNotices {
+    fn append(&mut self, other: &Self) {
+        let Self {
+            finish_unknown,
+            without_edition,
+            without_card,
+            covers,
+            notes,
+            tags,
+            lost_places,
+            joined_places,
+            nameless_places,
+            keyless_tags,
+            wishlist,
+            missing,
+            value_days,
+        } = other;
+        self.finish_unknown += *finish_unknown;
+        self.without_edition += *without_edition;
+        self.without_card += *without_card;
+        self.covers += *covers;
+        self.notes += *notes;
+        self.tags += *tags;
+        self.lost_places += *lost_places;
+        self.joined_places += *joined_places;
+        self.nameless_places += *nameless_places;
+        self.keyless_tags += *keyless_tags;
+        self.wishlist += *wishlist;
+        self.missing += *missing;
+        self.value_days += *value_days;
+    }
 }
 
 /// As linhas como estão no arquivo. Coluna que a versão dele não tem é `None`.
@@ -222,12 +406,59 @@ pub struct RawShared {
 #[derive(Debug, Clone, Default)]
 pub struct Backup {
     pub content: BackupContent,
-    pub left_out: Vec<LeftOut>,
+    /// O que vale para qualquer escolha.
+    pub general: Remarks,
+    pub decks: Remarks,
+    pub collection: Remarks,
+}
+
+/// O que há a dizer de uma parte do arquivo.
+#[derive(Debug, Clone, Default)]
+pub struct Remarks {
+    pub left_out: Sample<LeftOut>,
     pub notices: BackupNotices,
 }
 
-/// Os dados do usuário. A soma deste conteúdo, em JSON, é o que reconhece o backup
-/// repetido: mudar os campos faz o programa aceitar de novo um que já entrou.
+impl Remarks {
+    fn append(&mut self, other: Self) {
+        self.left_out.append(other.left_out);
+        self.notices.append(&other.notices);
+    }
+}
+
+impl Backup {
+    /// Se o arquivo tem algo desta escolha, mesmo que nada possa entrar.
+    pub fn has(&self, choice: BackupChoice) -> bool {
+        let content = &self.content;
+        let has_decks = !content.decks.is_empty() || !self.decks.left_out.is_empty();
+        let has_collection = !content.collection.is_empty()
+            || !content.locations.is_empty()
+            || !self.collection.left_out.is_empty();
+        (choice.has_decks() && has_decks) || (choice.has_collection() && has_collection)
+    }
+
+    /// Só o que foi escolhido, com o que há a dizer dele.
+    pub fn choose(self, choice: BackupChoice) -> (BackupContent, Remarks) {
+        let (mut content, mut remarks) = (self.content, self.general);
+        if choice.has_decks() {
+            remarks.append(self.decks);
+        } else {
+            content.decks.clear();
+            content.shared.clear();
+        }
+        if choice.has_collection() {
+            remarks.append(self.collection);
+        } else {
+            content.collection.clear();
+            content.locations.clear();
+        }
+        (content, remarks)
+    }
+}
+
+/// Os dados do usuário. A soma deste conteúdo, em JSON, é o que reconhece o mesmo arquivo:
+/// ficam fora dela os campos que o aplicativo antigo completa sozinho ao abrir um deck ou
+/// um local.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct BackupContent {
     /// Na ordem da tela.
@@ -261,12 +492,18 @@ pub struct BackupOwned {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BackupLine {
     pub name: String,
+    #[serde(skip)]
     pub english: Option<String>,
     pub quantity: u32,
     /// O id do Scryfall.
     pub printing: Option<String>,
     /// Coleção e número, para achar a impressão da linha sem id.
-    pub edition: Option<(String, String)>,
+    #[serde(skip)]
+    pub edition: Option<BackupEdition>,
+    /// A mesma, na linha sem id: nessa o aplicativo antigo não mexe.
+    pub typed_edition: Option<BackupEdition>,
+    /// O usuário ainda não escolheu a edição.
+    pub is_pending: bool,
     /// De que carta é. Não vem na linha: quem abre o arquivo procura no catálogo dele.
     #[serde(skip)]
     pub oracle: Option<String>,
@@ -274,6 +511,12 @@ pub struct BackupLine {
     /// Só as postas à mão. `None` deixa valer a automática.
     pub tags: Option<Vec<String>>,
     pub added_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackupEdition {
+    pub set_code: String,
+    pub number: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -302,12 +545,15 @@ const GRAY: &str = "#888888";
 const NO_ORDER: i64 = 999_999;
 
 impl BackupContent {
-    pub fn is_empty(&self) -> bool {
-        self.decks.is_empty()
-            && self.collection.is_empty()
-            && self.locations.is_empty()
-            && self.tags.is_empty()
-            && self.shared.is_empty()
+    pub fn totals(&self) -> BackupTotals {
+        let copies = |line: &BackupLine| u64::from(line.quantity);
+        let cards = self.decks.iter().flat_map(|deck| &deck.cards);
+        BackupTotals {
+            decks: count(self.decks.len()),
+            deck_copies: cards.map(|(_, line)| copies(line)).sum(),
+            collection_lines: count(self.collection.len()),
+            collection_copies: self.collection.iter().map(|o| copies(&o.line)).sum(),
+        }
     }
 
     /// As linhas dos decks e as da coleção.
@@ -328,28 +574,38 @@ impl RawBackup {
     /// `read_tags` lê uma lista de textos em JSON.
     pub fn read(self, read_tags: fn(&str) -> Option<Vec<String>>) -> Backup {
         let mut out = Reader {
-            backup: Backup::default(),
+            content: BackupContent::default(),
+            remarks: Remarks::default(),
             read_tags,
         };
-        let notices = &mut out.backup.notices;
-        notices.wishlist = self.wishlist;
-        notices.missing = self.missing;
-        notices.value_days = self.value_days;
         let places = out.locations(self.locations);
-        out.decks(self.decks, self.cards);
         out.collection(self.collection, places);
-        for tag in self.tags {
-            out.tag(&tag);
-        }
+        let collection = take(&mut out.remarks);
+        out.decks(self.decks, self.cards);
         for shared in self.shared {
             out.shared(&shared);
         }
-        out.backup
+        let decks = take(&mut out.remarks);
+        for tag in self.tags {
+            out.tag(&tag);
+        }
+        let mut general = out.remarks;
+        general.notices.wishlist = self.wishlist;
+        general.notices.missing = self.missing;
+        general.notices.value_days = self.value_days;
+        Backup {
+            content: out.content,
+            general,
+            decks,
+            collection,
+        }
     }
 }
 
 struct Reader {
-    backup: Backup,
+    content: BackupContent,
+    /// Da parte que está sendo lida.
+    remarks: Remarks,
     read_tags: fn(&str) -> Option<Vec<String>>,
 }
 
@@ -369,11 +625,14 @@ impl Reader {
         let mut places = Places::default();
         for place in all {
             let Some(name) = filled(place.name.as_ref()) else {
+                self.remarks.notices.nameless_places += 1;
                 continue;
             };
+            let before = self.content.locations.len();
             let at = self.place(&mut places, &name, place.created_at);
+            self.remarks.notices.joined_places += u32::from(at < before);
             let cover = self.cover(place.cover.as_ref());
-            let new = &mut self.backup.content.locations[at];
+            let new = &mut self.content.locations[at];
             new.cover = new.cover.take().or(cover);
             if let Some(id) = place.id {
                 places.by_id.insert(id, at);
@@ -384,7 +643,7 @@ impl Reader {
 
     /// O local deste nome. Os que só diferem em acento ou caixa são um só no banco novo.
     fn place(&mut self, places: &mut Places, name: &str, created_at: Option<i64>) -> usize {
-        let locations = &mut self.backup.content.locations;
+        let locations = &mut self.content.locations;
         let at = places.by_name.entry(normalize_name(name));
         *at.or_insert_with(|| {
             locations.push(BackupLocation {
@@ -404,10 +663,10 @@ impl Reader {
         let mut places = BTreeMap::new();
         for deck in decks {
             if filled(deck.notes.as_ref()).is_some() {
-                self.backup.notices.notes += 1;
+                self.remarks.notices.notes += 1;
             }
             let cover = self.cover(deck.cover.as_ref());
-            let decks = &mut self.backup.content.decks;
+            let decks = &mut self.content.decks;
             if let Some(id) = deck.id {
                 places.insert(id, decks.len());
             }
@@ -426,11 +685,11 @@ impl Reader {
                 Some(_) => zone(&card).and_then(|zone| Ok((zone, self.line(&card.line)?))),
                 None => Err(LeftOutReason::NoDeck),
             };
-            let decks = &mut self.backup.content.decks;
+            let decks = &mut self.content.decks;
             match (read, deck) {
                 (Ok(card), Some(deck)) => {
                     decks[deck].cards.push(card);
-                    self.backup.notices.finish_unknown += 1;
+                    self.remarks.notices.finish_unknown += 1;
                 }
                 (Err(reason), Some(deck)) => {
                     let place = BackupPlace::Deck(decks[deck].name.clone());
@@ -446,7 +705,7 @@ impl Reader {
     fn collection(&mut self, all: Vec<RawOwned>, mut places: Places) {
         for owned in all {
             match self.owned(&owned, &mut places) {
-                Ok(owned) => self.backup.content.collection.push(owned),
+                Ok(owned) => self.content.collection.push(owned),
                 Err(reason) => self.leave(BackupPlace::Collection, &owned.line, reason),
             }
         }
@@ -471,12 +730,12 @@ impl Reader {
         // Sem a escolha do usuário, o id é só o da carta que a busca mostrou.
         if owned.edition.as_deref() != Some("defined") {
             line.printing = None;
-            line.edition = None;
+            line.is_pending = true;
         }
         let location = match (owned.location, filled(owned.location_name.as_ref())) {
             (Some(id), _) => {
                 let found = places.by_id.get(&id).copied();
-                self.backup.notices.lost_places += u32::from(found.is_none());
+                self.remarks.notices.lost_places += u32::from(found.is_none());
                 found
             }
             // Com a tabela de locais, o texto é sobra de antes dela.
@@ -499,14 +758,20 @@ impl Reader {
         let is_manual = line.tags_from.as_deref() == Some("manual");
         let tags = line.tags.as_ref().filter(|_| is_manual);
         let read = tags.and_then(|tags| (self.read_tags)(tags));
-        self.backup.notices.tags += u32::from(tags.is_some() && read.is_none());
-        let set = filled(line.set_code.as_ref()).map(|set| set.to_lowercase());
+        self.remarks.notices.tags += u32::from(tags.is_some() && read.is_none());
+        let printing = line.printing.as_deref().and_then(uuid);
+        let edition = filled(line.set_code.as_ref()).map(|set| BackupEdition {
+            set_code: set.to_lowercase(),
+            number: filled(line.number.as_ref()),
+        });
         Ok(BackupLine {
             name,
             english: filled(line.english.as_ref()),
             quantity,
-            printing: line.printing.as_deref().and_then(uuid),
-            edition: set.zip(filled(line.number.as_ref())),
+            typed_edition: edition.clone().filter(|_| printing.is_none()),
+            printing,
+            edition,
+            is_pending: false,
             oracle: None,
             proxy: is_on(line.proxy),
             tags: read,
@@ -520,17 +785,18 @@ impl Reader {
         let address = filled(address)?;
         let file = address.rsplit(['/', '\\']).next().unwrap_or_default();
         let id = file.get(..36).and_then(uuid);
-        self.backup.notices.covers += u32::from(id.is_none());
+        self.remarks.notices.covers += u32::from(id.is_none());
         id
     }
 
     fn tag(&mut self, tag: &RawTag) {
         let Some(key) = filled(tag.key.as_ref()) else {
+            self.remarks.notices.keyless_tags += 1;
             return;
         };
         let label = filled(tag.label.as_ref());
         let label = label.unwrap_or_else(|| key.trim_start_matches("u:").to_owned());
-        self.backup.content.tags.push(BackupTag {
+        self.content.tags.push(BackupTag {
             key,
             label,
             color: filled(tag.color.as_ref()).unwrap_or_else(|| GRAY.to_owned()),
@@ -542,13 +808,13 @@ impl Reader {
         let reason = match (key.clone(), quantity(shared.quantity)) {
             (Some(key), Some(quantity)) => {
                 let shared = BackupShared { key, quantity };
-                self.backup.content.shared.push(shared);
+                self.content.shared.push(shared);
                 return;
             }
             (None, _) => LeftOutReason::NoName,
             (_, None) => LeftOutReason::BadQuantity,
         };
-        self.backup.left_out.push(LeftOut {
+        self.remarks.left_out.push(LeftOut {
             place: BackupPlace::Shared,
             name: key.unwrap_or_default(),
             quantity: shared.quantity,
@@ -557,7 +823,7 @@ impl Reader {
     }
 
     fn leave(&mut self, place: BackupPlace, line: &RawLine, reason: LeftOutReason) {
-        self.backup.left_out.push(LeftOut {
+        self.remarks.left_out.push(LeftOut {
             place,
             name: filled(line.name.as_ref()).unwrap_or_default(),
             quantity: line.quantity,
@@ -596,6 +862,11 @@ fn filled(text: Option<&String>) -> Option<String> {
 
 fn quantity(number: Option<i64>) -> Option<u32> {
     number.and_then(|number| u32::try_from(number).ok())
+}
+
+/// O arquivo tem limite de linhas, muito abaixo deste máximo.
+fn count(items: usize) -> u32 {
+    u32::try_from(items).unwrap_or(u32::MAX)
 }
 
 fn is_on(flag: Option<i64>) -> bool {

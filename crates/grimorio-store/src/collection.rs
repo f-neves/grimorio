@@ -18,8 +18,8 @@ use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::lines::{
-    NOW, UUID, add_quantity, check_printing, filled, keep_history, merge_tags, point_to, remove,
-    reorder, unique,
+    NOW, UUID, add_quantity, check_printing, check_sum, filled, keep_history, merge_tags, point_to,
+    remove, reorder, unique,
 };
 use crate::owners::{Card, Owners};
 use crate::rows::{COLLECTION_CARD, collection_card, save_printing};
@@ -663,6 +663,15 @@ fn put(conn: &Connection, line: &Line) -> Outcome<CollectionCardId> {
     .map_err(failed)
 }
 
+/// Se a coleção já tem a linha em que esta entraria.
+pub(crate) fn has_line(
+    conn: &Connection,
+    owned: &BackupOwned,
+    place: Option<&LocationId>,
+) -> Outcome<bool> {
+    Ok(find_line(conn, &backup_line(owned, place))?.is_some())
+}
+
 /// Uma linha do backup do aplicativo antigo. A impressão entra só com o id: a ficha dela
 /// chega depois.
 pub(crate) fn import_line(
@@ -670,7 +679,17 @@ pub(crate) fn import_line(
     owned: &BackupOwned,
     place: Option<&LocationId>,
 ) -> Outcome<()> {
-    let line = Line {
+    let line = backup_line(owned, place);
+    let twin = find_line(conn, &line)?;
+    if let Some(twin) = &twin {
+        check_sum(conn, TABLE, &twin.0, &owned.line)?;
+    }
+    let id = put(conn, &line)?;
+    keep_history(conn, TABLE, &id.0, twin.is_none(), &owned.line)
+}
+
+fn backup_line(owned: &BackupOwned, place: Option<&LocationId>) -> Line {
+    Line {
         name: owned.line.name.clone(),
         location: place.cloned(),
         printing_id: owned.line.printing.clone(),
@@ -680,10 +699,7 @@ pub(crate) fn import_line(
         proxy: owned.line.proxy,
         for_trade: owned.for_trade,
         quantity: owned.line.quantity,
-    };
-    let is_new = find_line(conn, &line)?.is_none();
-    let id = put(conn, &line)?;
-    keep_history(conn, TABLE, &id.0, is_new, &owned.line)
+    }
 }
 
 fn find_line(conn: &Connection, line: &Line) -> Outcome<Option<CollectionCardId>> {

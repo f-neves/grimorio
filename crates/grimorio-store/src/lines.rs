@@ -39,6 +39,26 @@ pub(crate) fn add_quantity(conn: &Connection, table: &str, id: &str, quantity: u
     Ok(())
 }
 
+/// Na importação, a soma que não cabe é erro: ninguém veria as cópias que faltam.
+pub(crate) fn check_sum(
+    conn: &Connection,
+    table: &str,
+    id: &str,
+    line: &BackupLine,
+) -> Outcome<()> {
+    let fits: bool = conn
+        .prepare_cached(&format!(
+            "SELECT quantity + ?2 <= 4294967295 FROM {table} WHERE id = ?1"
+        ))
+        .and_then(|mut select| select.query_row(params![id, line.quantity], |row| row.get(0)))
+        .map_err(failed)?;
+    if fits {
+        return Ok(());
+    }
+    let reason = format!("a soma das cópias de {} passa de 4.294.967.295", line.name);
+    Err(StoreError::Invalid(reason.into()))
+}
+
 pub(crate) fn remove(conn: &Connection, table: &str, id: &str) -> Outcome<()> {
     conn.prepare_cached(&format!(
         "UPDATE {table} SET deleted_at = {NOW} WHERE id = ?1"
