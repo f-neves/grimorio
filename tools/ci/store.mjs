@@ -1,5 +1,5 @@
 // Provas do banco do site, pela tela Decks: o que foi gravado continua lá depois de
-// recarregar, com duas abas, e com a aba morta no meio de uma gravação.
+// recarregar, com duas abas, com "Usar nesta aba" e com a aba morta no meio de uma gravação.
 //
 // Não cobre queda de energia: a aba morre, mas o que ela já entregou ao sistema fica.
 // Sem o `flush`, ou com `synchronous=OFF`, estas provas passariam do mesmo jeito. Também

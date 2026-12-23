@@ -4,7 +4,7 @@ use grimorio_core::card_meta::Color;
 use grimorio_core::csv::CardFinish;
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{Edition, FoundCard, SearchError};
-use grimorio_core::text::search_name;
+use grimorio_core::text::{fits_a_name, search_name};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -319,10 +319,12 @@ pub(crate) fn key(name: &str) -> String {
 }
 
 /// O Scryfall não conta os sinais: perguntar por "-----" traz todas as cartas. Só o
-/// sublinhado ele conta, e há carta que se chama "_____".
+/// sublinhado ele conta, e há carta que se chama "_____". Texto comprido demais também não
+/// é nome.
 pub(crate) fn can_be_asked(name: &str) -> bool {
     let name = name.trim();
-    name.chars().any(char::is_alphanumeric) || (!name.is_empty() && name.chars().all(|c| c == '_'))
+    let is_blank = !name.is_empty() && name.chars().all(|c| c == '_');
+    fits_a_name(name) && (is_blank || name.chars().any(char::is_alphanumeric))
 }
 
 /// Como um nome serve a uma carta, do melhor para o pior.

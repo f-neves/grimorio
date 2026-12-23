@@ -576,6 +576,18 @@ fn a_line_of_signs_is_not_a_question() {
     assert_eq!(world.0.sent.borrow().len(), 2);
 }
 
+/// Um texto inteiro colado na busca, ou numa linha da lista.
+#[test]
+fn a_long_text_is_not_a_question() {
+    let (world, _, search) = scene();
+    let text = "opt ".repeat(76);
+    let found = typed(&world, &search, &text);
+    assert_eq!((names(&found), &found.error), (vec![], &None));
+    let found = described(&world, &search, &format!("1 {text}"));
+    assert_eq!(found, ["não existe"]);
+    assert_eq!(world.0.sent.borrow().len(), 0);
+}
+
 /// Resposta que não coube numa página não prova que a carta não existe, e o que veio sem
 /// ninguém pedir não fica no aparelho.
 #[test]
