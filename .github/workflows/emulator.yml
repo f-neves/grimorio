@@ -10,10 +10,10 @@ on:
   workflow_dispatch:
     inputs:
       script:
-        description: 'Roteiro. "Tudo" são os quatro primeiros. Ainda não passam no main: rede e saida (esperam o PR 53), cabecalhos (PR 55) e busca (PR 51)'
+        description: 'Roteiro. "Tudo" são os quatro primeiros. Ainda não passam no main: rede e saida (esperam o PR 53), cabecalhos (PR 55), busca (PR 51) e backup (PR 58)'
         type: choice
         default: fumaça
-        options: [fumaça, troca de versão, tela do deck, abertura presa, tudo, rede, saida, cabecalhos, busca, WebView antigo]
+        options: [fumaça, troca de versão, tela do deck, abertura presa, tudo, rede, saida, cabecalhos, busca, backup, WebView antigo]
       apk:
         description: Montagem do Aplicativo (número), commit ou ramo
         default: main
@@ -105,6 +105,10 @@ jobs:
         id: search
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && inputs.script == 'busca' }}
         run: node tools/ci/app-search.mjs novo.apk saida/busca
+      - name: Backup
+        id: backup
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && inputs.script == 'backup' }}
+        run: node tools/ci/app-backup.mjs novo.apk saida/backup
       - name: Aviso de WebView antigo
         id: webview
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && inputs.script == 'WebView antigo' }}
@@ -124,7 +128,7 @@ jobs:
           SCRIPT: ${{ inputs.script }}
           BUILD: ${{ inputs.apk }}
       - name: Algum roteiro rodou
-        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && !contains(fromJSON('["success", "failure"]'), steps.smoke.outcome) && !contains(fromJSON('["success", "failure"]'), steps.upgrade.outcome) && !contains(fromJSON('["success", "failure"]'), steps.deck.outcome) && !contains(fromJSON('["success", "failure"]'), steps.shell.outcome) && !contains(fromJSON('["success", "failure"]'), steps.search.outcome) && !contains(fromJSON('["success", "failure"]'), steps.webview.outcome) }}
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && !contains(fromJSON('["success", "failure"]'), steps.smoke.outcome) && !contains(fromJSON('["success", "failure"]'), steps.upgrade.outcome) && !contains(fromJSON('["success", "failure"]'), steps.deck.outcome) && !contains(fromJSON('["success", "failure"]'), steps.shell.outcome) && !contains(fromJSON('["success", "failure"]'), steps.search.outcome) && !contains(fromJSON('["success", "failure"]'), steps.backup.outcome) && !contains(fromJSON('["success", "failure"]'), steps.webview.outcome) }}
         run: |
           echo "::error::Nenhum passo atende ao roteiro \"$SCRIPT\""
           exit 1
