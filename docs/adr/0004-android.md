@@ -14,6 +14,8 @@ Data: 22/12/2026. Estado: aceita, sujeita às provas 1 e 2 (ADR 0005).
 
 - **A instalação por cima não trava o projeto** (22/12/2026): os dados antigos são desejáveis, não obrigatórios. Sem a chave verdadeira, o caminho é importar o backup do aplicativo atual.
 
+- **WebView mínimo: 97** (23/12/2026). Abaixo dele a política de segurança barra o WebAssembly, porque o motor não entende `'wasm-unsafe-eval'`, e o aplicativo ficava numa tela vazia. No lugar dela, o `requirements.js` avisa e ensina a atualizar pela Play Store. Usar `'unsafe-eval'` alcançaria só mais uma versão e afrouxaria a política em todos os aparelhos. Visto em emulador: 66, 83, 91 e 95 mostram o aviso, 101 e 113 abrem. Do 97 ao 100 vale a tabela de compatibilidade, sem prova.
+
 ## Descartado
 
 - **Leitura de texto no WebView:** mais lenta e sem acesso ao ajuste fino da câmera.
