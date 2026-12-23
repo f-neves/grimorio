@@ -1,0 +1,77 @@
+//! As cartas que o aparelho já viu, para achá-las sem rede.
+
+use grimorio_core::decks::Printing;
+use grimorio_core::text::normalize_name;
+use rusqlite::{Connection, ToSql};
+
+use crate::lines::check_printing;
+use crate::rows::{PRINTING, printing, save_printing};
+use crate::{Outcome, Store, failed};
+
+impl Store {
+    pub fn known_by_names(&self, names: &[String]) -> Outcome<Vec<Vec<Printing>>> {
+        let sql = format!(
+            "{PRINTING} JOIN printing_names n ON n.printing_id = p.id
+             WHERE n.name = ?1 AND n.is_face = ?2 ORDER BY p.id"
+        );
+        let find = |name: &String| {
+            let name = normalize_name(&name.replace('’', "'"));
+            let whole = read(&self.conn, &sql, &[&name, &false])?;
+            if whole.is_empty() {
+                return read(&self.conn, &sql, &[&name, &true]);
+            }
+            Ok(whole)
+        };
+        names.iter().map(find).collect()
+    }
+
+    /// De cada carta, uma impressão por nome. Os nomes mais curtos primeiro, que são
+    /// os mais próximos do texto.
+    pub fn known_containing(&self, text: &str, limit: u32) -> Outcome<Vec<Printing>> {
+        let text = normalize_name(text);
+        let words = text.split(|c: char| !c.is_alphanumeric());
+        let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+        let words = if words.is_empty() {
+            vec![&*text]
+        } else {
+            words
+        };
+        let has = " AND instr(n.name, ?) > 0".repeat(words.len());
+        let sql = format!(
+            "{PRINTING} JOIN (
+               SELECT MIN(n.printing_id) AS id, MIN(length(n.name)) AS size
+               FROM printing_names n JOIN printings p ON p.id = n.printing_id
+               WHERE n.is_face = 0{has}
+               GROUP BY p.oracle_id, n.name
+             ) found ON found.id = p.id
+             GROUP BY p.id ORDER BY MIN(found.size), p.name, p.id LIMIT ?"
+        );
+        let mut values: Vec<&dyn ToSql> = words.iter().map(|word| -> &dyn ToSql { word }).collect();
+        values.push(&limit);
+        read(&self.conn, &sql, &values)
+    }
+
+    pub fn known_of_card(&self, oracle_id: &str) -> Outcome<Vec<Printing>> {
+        let sql = format!("{PRINTING} WHERE p.oracle_id = ?1 ORDER BY p.id");
+        read(&self.conn, &sql, &[&oracle_id])
+    }
+
+    pub fn remember(&mut self, printings: &[Printing]) -> Outcome<()> {
+        self.write(|tx| {
+            for printing in printings {
+                check_printing(printing)?;
+                save_printing(tx, printing).map_err(failed)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+fn read(conn: &Connection, sql: &str, values: &[&dyn ToSql]) -> Outcome<Vec<Printing>> {
+    conn.prepare_cached(sql)
+        .and_then(|mut select| {
+            let rows = select.query_map(values, |row| printing(row, row.get(0)?, 0))?;
+            rows.collect()
+        })
+        .map_err(failed)
+}

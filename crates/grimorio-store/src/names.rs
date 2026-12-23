@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use grimorio_core::decks::{CardKey, DeckId, Printing, group_cards};
+use grimorio_core::decks::{CardKey, DeckCard, DeckId, Printing, group_cards};
 use rusqlite::Connection;
 
 use crate::lines::{NOW, UUID};
@@ -214,5 +214,45 @@ pub(crate) fn forget(conn: &Connection, deck: &DeckId, oracle: &str) -> Outcome<
     ))
     .and_then(|mut update| update.execute([&deck.0, oracle]))
     .map_err(failed)?;
+    Ok(())
+}
+
+/// O usuário corrigiu o nome de uma linha da carta: o que nenhuma linha dela em `cards`,
+/// as do deck, ainda exibe não vale mais.
+pub(crate) fn forget_name(
+    conn: &Connection,
+    deck: &DeckId,
+    oracle: &str,
+    name: &str,
+    cards: &[DeckCard],
+) -> Outcome<()> {
+    let old = CardKey::new(name, None, None, None);
+    let (mut names, mut faces) = (BTreeSet::new(), BTreeSet::new());
+    for card in cards {
+        if card.oracle_id.as_deref() == Some(oracle) {
+            let printing = card.printing.as_ref();
+            names.extend(shown_key(&card.name, printing).names().iter().cloned());
+            let whole = CardKey::new(&card.name, None, None, printing);
+            faces.extend(whole.faces().iter().cloned());
+        }
+    }
+    let gone = |all: &[String], kept: &BTreeSet<String>| -> Vec<String> {
+        let gone = all.iter().filter(|name| !kept.contains(*name));
+        gone.cloned().collect()
+    };
+    for (is_face, gone) in [
+        (false, gone(old.names(), &names)),
+        (true, gone(old.faces(), &faces)),
+    ] {
+        for name in gone {
+            conn.prepare_cached(&format!(
+                "UPDATE deck_names SET deleted_at = {NOW}
+                 WHERE deck_id = ?1 AND oracle_id = ?2 AND name = ?3 AND is_face = ?4
+                   AND deleted_at IS NULL"
+            ))
+            .and_then(|mut update| update.execute((&deck.0, oracle, name, is_face)))
+            .map_err(failed)?;
+        }
+    }
     Ok(())
 }
