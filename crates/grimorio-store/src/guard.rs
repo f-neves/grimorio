@@ -6,41 +6,41 @@ use grimorio_core::import::{ImportChoice, ImportConfirmation, ImportContent, Imp
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::backup::PREFIX;
-use crate::{Outcome, collection, decks, failed};
+use crate::{Outcome, account, backup, collection, decks, failed};
 
-/// `None` se pode entrar: não há aqui nada do que foi escolhido, ou o usuário já disse que
-/// sim a este conteúdo. Senão, a confirmação que vai na pergunta.
+/// Se o banco já tem algo desta escolha.
+pub(crate) fn has_any(conn: &Connection, choice: ImportChoice) -> Outcome<bool> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM decks WHERE deleted_at IS NULL),
+                      EXISTS (SELECT 1 FROM collection WHERE deleted_at IS NULL)";
+    let (decks, lines): (bool, bool) = conn
+        .query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(failed)?;
+    Ok((choice.has_decks() && decks) || (choice.has_collection() && lines))
+}
+
+/// O sim a este conteúdo, com o banco como está agora.
 ///
-/// O sim deixa de valer quando muda o número de decks ou de cópias da coleção, ou entra outro
-/// backup: a pergunta que o usuário leu já não diz a verdade.
-pub(crate) fn check(
-    conn: &Connection,
-    choice: ImportChoice,
-    content: &str,
-    confirmation: Option<&ImportConfirmation>,
-) -> Outcome<Option<ImportConfirmation>> {
+/// Deixa de valer quando muda o número de decks ou de cópias da coleção, ou entra algo de um
+/// backup ou da conta: a pergunta que o usuário leu já não diz a verdade.
+pub(crate) fn confirmation(conn: &Connection, content: &str) -> Outcome<ImportConfirmation> {
     let sql = "SELECT (SELECT count(*) FROM decks WHERE deleted_at IS NULL), count(*),
                       total(quantity) FROM collection WHERE deleted_at IS NULL";
     let (decks, lines, copies): (u32, u32, f64) = conn
         .query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .map_err(failed)?;
-    let has_any = (choice.has_decks() && decks > 0) || (choice.has_collection() && lines > 0);
-    if !has_any {
-        return Ok(None);
-    }
     let last: Option<String> = conn
         .query_row(
-            "SELECT id FROM imports WHERE substr(id, 1, length(?1)) = ?1
+            "SELECT id FROM imports
+             WHERE substr(id, 1, length(?1)) = ?1 OR substr(id, 1, length(?2)) = ?2
              ORDER BY done_at DESC, rowid DESC LIMIT 1",
-            [PREFIX],
+            [backup::PREFIX, account::PREFIX],
             |row| row.get(0),
         )
         .optional()
         .map_err(failed)?;
     let last = last.unwrap_or_default();
-    let right = ImportConfirmation::new(content, &format!("{decks} {lines} {copies} {last}"));
-    Ok((confirmation != Some(&right)).then_some(right))
+    let state = format!("{decks} {lines} {copies} {last}");
+    Ok(ImportConfirmation::new(content, &state))
 }
 
 /// Quanto do que vem já está no banco, venha de onde vier.

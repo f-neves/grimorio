@@ -302,7 +302,7 @@ pub struct RawImport {
     pub value_days: u32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawDeck {
     pub id: Option<i64>,
     pub name: Option<String>,
@@ -314,8 +314,10 @@ pub struct RawDeck {
     pub created_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawCard {
+    /// Só a linha da conta o traz, aqui e nas outras tabelas sem ordem própria.
+    pub id: Option<i64>,
     pub deck: Option<i64>,
     pub line: RawLine,
     pub zone: Option<String>,
@@ -323,8 +325,9 @@ pub struct RawCard {
     pub sideboard: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawOwned {
+    pub id: Option<i64>,
     pub line: RawLine,
     pub finish: Option<String>,
     pub condition: Option<String>,
@@ -337,7 +340,7 @@ pub struct RawOwned {
 }
 
 /// O que as linhas do deck e as da coleção têm em comum.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawLine {
     pub name: Option<String>,
     pub english: Option<String>,
@@ -351,7 +354,7 @@ pub struct RawLine {
     pub added_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawLocation {
     pub id: Option<i64>,
     pub name: Option<String>,
@@ -360,18 +363,171 @@ pub struct RawLocation {
     pub created_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawTag {
+    pub id: Option<i64>,
     pub key: Option<String>,
     pub label: Option<String>,
     pub color: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawShared {
     /// O nome em inglês, normalizado.
     pub key: Option<String>,
     pub quantity: Option<i64>,
+}
+
+/// Uma linha de uma tabela da origem.
+pub trait RawRow: Clone + PartialEq {
+    const TABLE: ImportTable;
+
+    /// O que a distingue das outras da tabela. Nenhuma linha da conta vem sem isto.
+    fn key(&self) -> Option<String>;
+
+    /// Sem o que o aplicativo antigo completa sozinho ao abrir um deck ou um local, e sem a
+    /// ordem da tela, que muda em todas as linhas quando se arrasta uma.
+    #[must_use]
+    fn settled(self) -> Self;
+}
+
+/// As tabelas do usuário, com o nome que têm na origem em [`code`](Self::code).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ImportTable {
+    Decks,
+    Cards,
+    Collection,
+    Locations,
+    Tags,
+    Shared,
+}
+
+impl ImportTable {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Decks => "decks",
+            Self::Cards => "deck_cards",
+            Self::Collection => "collection",
+            Self::Locations => "locations",
+            Self::Tags => "custom_tags",
+            Self::Shared => "multi_deck",
+        }
+    }
+}
+
+fn id_key(id: Option<i64>) -> Option<String> {
+    id.map(|id| id.to_string())
+}
+
+impl RawRow for RawDeck {
+    const TABLE: ImportTable = ImportTable::Decks;
+
+    fn key(&self) -> Option<String> {
+        id_key(self.id)
+    }
+
+    fn settled(self) -> Self {
+        Self {
+            order: None,
+            ..self
+        }
+    }
+}
+
+impl RawRow for RawCard {
+    const TABLE: ImportTable = ImportTable::Cards;
+
+    fn key(&self) -> Option<String> {
+        id_key(self.id)
+    }
+
+    fn settled(self) -> Self {
+        Self {
+            line: self.line.settled(),
+            ..self
+        }
+    }
+}
+
+impl RawRow for RawOwned {
+    const TABLE: ImportTable = ImportTable::Collection;
+
+    fn key(&self) -> Option<String> {
+        id_key(self.id)
+    }
+
+    fn settled(self) -> Self {
+        let mut line = self.line.settled();
+        if !is_defined(self.edition.as_ref()) {
+            line.printing = None;
+        }
+        Self { line, ..self }
+    }
+}
+
+impl RawRow for RawLocation {
+    const TABLE: ImportTable = ImportTable::Locations;
+
+    fn key(&self) -> Option<String> {
+        id_key(self.id)
+    }
+
+    fn settled(self) -> Self {
+        Self {
+            order: None,
+            ..self
+        }
+    }
+}
+
+impl RawRow for RawTag {
+    const TABLE: ImportTable = ImportTable::Tags;
+
+    fn key(&self) -> Option<String> {
+        id_key(self.id)
+    }
+
+    fn settled(self) -> Self {
+        self
+    }
+}
+
+impl RawRow for RawShared {
+    const TABLE: ImportTable = ImportTable::Shared;
+
+    fn key(&self) -> Option<String> {
+        self.key.clone()
+    }
+
+    fn settled(self) -> Self {
+        self
+    }
+}
+
+impl RawLine {
+    fn settled(mut self) -> Self {
+        self.english = None;
+        if self.printing.as_deref().and_then(uuid).is_some() {
+            self.set_code = None;
+            self.number = None;
+        }
+        if self.hand_tags().is_none() {
+            self.tags = None;
+            self.tags_from = None;
+        }
+        self
+    }
+
+    /// As etiquetas, em JSON, se foi o usuário quem as pôs.
+    pub fn hand_tags(&self) -> Option<&String> {
+        let is_manual = self.tags_from.as_deref() == Some("manual");
+        self.tags.as_ref().filter(|_| is_manual)
+    }
+}
+
+/// Se o usuário escolheu a edição da linha da coleção.
+fn is_defined(edition: Option<&String>) -> bool {
+    edition.is_some_and(|edition| edition == "defined")
 }
 
 /// O que entra no banco novo.
@@ -443,6 +599,9 @@ pub struct ImportContent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ImportDeck {
+    /// O id na origem. Fica fora da soma, como nos outros tipos.
+    #[serde(skip)]
+    pub from: Option<i64>,
     pub name: String,
     pub format: Option<String>,
     pub cover: Option<String>,
@@ -463,6 +622,8 @@ pub struct ImportOwned {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ImportLine {
+    #[serde(skip)]
+    pub from: Option<i64>,
     pub name: String,
     #[serde(skip)]
     pub english: Option<String>,
@@ -493,6 +654,9 @@ pub struct ImportEdition {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ImportLocation {
+    /// Os que se juntaram neste.
+    #[serde(skip)]
+    pub from: Vec<i64>,
     pub name: String,
     pub cover: Option<String>,
     pub created_at: Option<i64>,
@@ -500,6 +664,8 @@ pub struct ImportLocation {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ImportTag {
+    #[serde(skip)]
+    pub from: Option<i64>,
     pub key: String,
     pub label: String,
     pub color: String,
@@ -507,6 +673,9 @@ pub struct ImportTag {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ImportShared {
+    /// A chave como está na origem, que não tem outro id.
+    #[serde(skip)]
+    pub from: Option<String>,
     pub key: String,
     pub quantity: u32,
 }
@@ -606,6 +775,7 @@ impl Reader {
             let cover = self.cover(place.cover.as_ref());
             let new = &mut self.content.locations[at];
             new.cover = new.cover.take().or(cover);
+            new.from.extend(place.id);
             if let Some(id) = place.id {
                 places.by_id.insert(id, at);
             }
@@ -619,6 +789,7 @@ impl Reader {
         let at = places.by_name.entry(normalize_name(name));
         *at.or_insert_with(|| {
             locations.push(ImportLocation {
+                from: Vec::new(),
                 name: name.to_owned(),
                 cover: None,
                 created_at: date(created_at),
@@ -643,6 +814,7 @@ impl Reader {
                 places.insert(id, decks.len());
             }
             decks.push(ImportDeck {
+                from: deck.id,
                 name: filled(deck.name.as_ref()).unwrap_or_else(|| "Sem nome".to_owned()),
                 format: filled(deck.format.as_ref()),
                 cover,
@@ -654,7 +826,7 @@ impl Reader {
         for card in cards {
             let deck = card.deck.and_then(|id| places.get(&id).copied());
             let read = match deck {
-                Some(_) => zone(&card).and_then(|zone| Ok((zone, self.line(&card.line)?))),
+                Some(_) => zone(&card).and_then(|zone| Ok((zone, self.line(card.id, &card.line)?))),
                 None => Err(LeftOutReason::NoDeck),
             };
             let decks = &mut self.content.decks;
@@ -698,9 +870,9 @@ impl Reader {
             CardCondition::from_code,
             LeftOutReason::UnknownCondition,
         )?;
-        let mut line = self.line(&owned.line)?;
+        let mut line = self.line(owned.id, &owned.line)?;
         // Sem a escolha do usuário, o id é só o da carta que a busca mostrou.
-        if owned.edition.as_deref() != Some("defined") {
+        if !is_defined(owned.edition.as_ref()) {
             line.printing = None;
             line.is_pending = true;
         }
@@ -723,12 +895,11 @@ impl Reader {
         })
     }
 
-    fn line(&mut self, line: &RawLine) -> Result<ImportLine, LeftOutReason> {
+    fn line(&mut self, from: Option<i64>, line: &RawLine) -> Result<ImportLine, LeftOutReason> {
         let name = filled(line.name.as_ref()).ok_or(LeftOutReason::NoName)?;
         let quantity = quantity(line.quantity).filter(|quantity| *quantity > 0);
         let quantity = quantity.ok_or(LeftOutReason::BadQuantity)?;
-        let is_manual = line.tags_from.as_deref() == Some("manual");
-        let tags = line.tags.as_ref().filter(|_| is_manual);
+        let tags = line.hand_tags();
         let read = tags.and_then(|tags| (self.read_tags)(tags));
         self.remarks.notices.tags += u32::from(tags.is_some() && read.is_none());
         let printing = line.printing.as_deref().and_then(uuid);
@@ -737,6 +908,7 @@ impl Reader {
             number: filled(line.number.as_ref()),
         });
         Ok(ImportLine {
+            from,
             name,
             english: filled(line.english.as_ref()),
             quantity,
@@ -769,6 +941,7 @@ impl Reader {
         let label = filled(tag.label.as_ref());
         let label = label.unwrap_or_else(|| key.trim_start_matches("u:").to_owned());
         self.content.tags.push(ImportTag {
+            from: tag.id,
             key,
             label,
             color: filled(tag.color.as_ref()).unwrap_or_else(|| GRAY.to_owned()),
@@ -779,7 +952,12 @@ impl Reader {
         let key = filled(shared.key.as_ref());
         let reason = match (key.clone(), quantity(shared.quantity)) {
             (Some(key), Some(quantity)) => {
-                let shared = ImportShared { key, quantity };
+                let from = shared.key.clone();
+                let shared = ImportShared {
+                    from,
+                    key,
+                    quantity,
+                };
                 self.content.shared.push(shared);
                 return;
             }

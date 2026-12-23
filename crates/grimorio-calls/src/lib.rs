@@ -4,6 +4,7 @@
 use std::fmt::Display;
 use std::pin::Pin;
 
+use grimorio_core::account::{AccountAnswer, AccountPart, AccountStore};
 use grimorio_core::backup::{BackupAnswer, BackupStore};
 use grimorio_core::collection::{
     CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit, CollectionStore,
@@ -51,6 +52,7 @@ pub fn answer(store: &mut Store, call: &str) -> String {
         Ok(Call::Known(call)) => call.answer(store),
         Ok(Call::Index(call)) => call.answer(store),
         Ok(Call::Backup(call)) => call.answer(store),
+        Ok(Call::Account(call)) => call.answer(store),
         Err(error) => encode::<()>(&Err(unreadable(error))),
     }
 }
@@ -86,6 +88,7 @@ enum Call {
     Known(KnownCall),
     Index(IndexCall),
     Backup(BackupCall),
+    Account(AccountCall),
 }
 
 macro_rules! calls {
@@ -227,6 +230,19 @@ calls! {
         ) -> BackupAnswer = |s| s.finish_backup(choice, confirmation.as_ref());
         fn cancel() -> () = |s| { s.cancel_backup(); Ok(()) };
         fn last() -> Option<i64> = |s| s.last_backup();
+    }
+}
+
+calls! {
+    /// Os pedidos de `AccountStore`.
+    AccountCall, AccountStore as Account {
+        fn begin(account: String, rows: u32) -> () = |s| s.begin_account(account, rows);
+        fn append(part: AccountPart) -> () = |s| s.append_account(part);
+        fn finish(
+            choice: ImportChoice, confirmation: Option<ImportConfirmation>
+        ) -> AccountAnswer = |s| s.finish_account(choice, confirmation.as_ref());
+        fn cancel() -> () = |s| { s.cancel_account(); Ok(()) };
+        fn last(account: String) -> Option<i64> = |s| s.last_account(&account);
     }
 }
 

@@ -4,11 +4,13 @@
 //! Aqui tudo é síncrono. Quem abre o arquivo e liga estas chamadas às interfaces
 //! assíncronas do `grimorio-core` é a casca do aplicativo ou o worker do site.
 
+mod account;
 mod arrival;
 mod backup;
 mod cards;
 mod collection;
 mod decks;
+mod enter;
 mod folder;
 mod guard;
 mod known;
@@ -39,6 +41,8 @@ pub struct Store {
     backups: Result<BackupFolder, StoreError>,
     /// O backup do aplicativo antigo que está chegando.
     backup: Option<backup::Incoming>,
+    /// As linhas da conta que estão chegando ou esperam a resposta.
+    account: Option<account::Incoming>,
 }
 
 type Outcome<T> = Result<T, StoreError>;
@@ -54,6 +58,7 @@ impl Store {
             cards_error: None,
             backups: Err(StoreError::Failed("sem pasta para o backup".to_owned())),
             backup: None,
+            account: None,
         })
     }
 

@@ -4,6 +4,7 @@
 //! nenhum outro crate do workspace. Compila igual para o aparelho e para o
 //! navegador (`wasm32-unknown-unknown`).
 
+pub mod account;
 pub mod backup;
 pub mod card_meta;
 pub mod card_sort;

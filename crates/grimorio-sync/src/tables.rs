@@ -1,27 +1,9 @@
 //! As tabelas da conta, só com as colunas que se usam, e a ida de cada linha para a forma em
 //! que o núcleo a confere.
 
-use std::fmt;
-
 use grimorio_core::import::{RawCard, RawDeck, RawLine, RawLocation, RawOwned, RawShared, RawTag};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-
-/// Uma linha, com o `id` que ela tem na conta.
-#[derive(Clone)]
-pub struct Row<T> {
-    pub id: i64,
-    pub value: T,
-}
-
-/// Sem o valor, que é dado do usuário.
-impl<T> fmt::Debug for Row<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Row")
-            .field("id", &self.id)
-            .finish_non_exhaustive()
-    }
-}
 
 /// Uma tabela da conta e o tipo da linha dela.
 pub(crate) trait Table: DeserializeOwned {
@@ -81,18 +63,15 @@ table! {
         is_virtual: Option<i64> = "virtual",
         order: Option<i64> = "sort_order",
         created_at: Option<i64> = "created_at",
-    } -> Row<RawDeck> = |row| Row {
-        id: row.id,
-        value: RawDeck {
-            id: Some(row.id),
-            name: row.name,
-            format: row.format,
-            notes: row.notes,
-            cover: row.cover,
-            is_virtual: row.is_virtual,
-            order: row.order,
-            created_at: row.created_at,
-        },
+    } -> RawDeck = |row| RawDeck {
+        id: Some(row.id),
+        name: row.name,
+        format: row.format,
+        notes: row.notes,
+        cover: row.cover,
+        is_virtual: row.is_virtual,
+        order: row.order,
+        created_at: row.created_at,
     }
 }
 
@@ -112,25 +91,23 @@ table! {
         added_at: Option<i64> = "added_at",
         zone: Option<String> = "zone",
         sideboard: Option<i64> = "sideboard",
-    } -> Row<RawCard> = |row| Row {
-        id: row.id,
-        value: RawCard {
-            deck: row.deck,
-            line: RawLine {
-                name: row.name,
-                english: row.english,
-                quantity: row.quantity,
-                printing: row.printing,
-                set_code: row.set_code,
-                number: row.number,
-                proxy: row.proxy,
-                tags: row.tags,
-                tags_from: row.tags_from,
-                added_at: row.added_at,
-            },
-            zone: row.zone,
-            sideboard: row.sideboard,
+    } -> RawCard = |row| RawCard {
+        id: Some(row.id),
+        deck: row.deck,
+        line: RawLine {
+            name: row.name,
+            english: row.english,
+            quantity: row.quantity,
+            printing: row.printing,
+            set_code: row.set_code,
+            number: row.number,
+            proxy: row.proxy,
+            tags: row.tags,
+            tags_from: row.tags_from,
+            added_at: row.added_at,
         },
+        zone: row.zone,
+        sideboard: row.sideboard,
     }
 }
 
@@ -153,28 +130,26 @@ table! {
         location: Option<i64> = "location_id",
         location_name: Option<String> = "location",
         for_trade: Option<i64> = "for_trade",
-    } -> Row<RawOwned> = |row| Row {
-        id: row.id,
-        value: RawOwned {
-            line: RawLine {
-                name: row.name,
-                english: row.english,
-                quantity: row.quantity,
-                printing: row.printing,
-                set_code: row.set_code,
-                number: row.number,
-                proxy: row.proxy,
-                tags: row.tags,
-                tags_from: row.tags_from,
-                added_at: row.added_at,
-            },
-            finish: row.finish,
-            condition: row.condition,
-            edition: row.edition,
-            location: row.location,
-            location_name: row.location_name,
-            for_trade: row.for_trade,
+    } -> RawOwned = |row| RawOwned {
+        id: Some(row.id),
+        line: RawLine {
+            name: row.name,
+            english: row.english,
+            quantity: row.quantity,
+            printing: row.printing,
+            set_code: row.set_code,
+            number: row.number,
+            proxy: row.proxy,
+            tags: row.tags,
+            tags_from: row.tags_from,
+            added_at: row.added_at,
         },
+        finish: row.finish,
+        condition: row.condition,
+        edition: row.edition,
+        location: row.location,
+        location_name: row.location_name,
+        for_trade: row.for_trade,
     }
 }
 
@@ -185,15 +160,12 @@ table! {
         cover: Option<String> = "cover_uri",
         order: Option<i64> = "sort_order",
         created_at: Option<i64> = "created_at",
-    } -> Row<RawLocation> = |row| Row {
-        id: row.id,
-        value: RawLocation {
-            id: Some(row.id),
-            name: row.name,
-            cover: row.cover,
-            order: row.order,
-            created_at: row.created_at,
-        },
+    } -> RawLocation = |row| RawLocation {
+        id: Some(row.id),
+        name: row.name,
+        cover: row.cover,
+        order: row.order,
+        created_at: row.created_at,
     }
 }
 
@@ -203,13 +175,11 @@ table! {
         key: Option<String> = "key",
         label: Option<String> = "label",
         color: Option<String> = "color",
-    } -> Row<RawTag> = |row| Row {
-        id: row.id,
-        value: RawTag {
-            key: row.key,
-            label: row.label,
-            color: row.color,
-        },
+    } -> RawTag = |row| RawTag {
+        id: Some(row.id),
+        key: row.key,
+        label: row.label,
+        color: row.color,
     }
 }
 
