@@ -151,7 +151,10 @@ pub(crate) fn corrected(text: &str, before: &ParsedEntry) -> Option<ParsedEntry>
         entry.zone = before.zone;
     }
     // Quem só reescreve o nome não quer perder as cópias.
-    let has_quantity = entry.raw.trim_start().starts_with(|c: char| c.is_ascii_digit());
+    let has_quantity = entry
+        .raw
+        .trim_start()
+        .starts_with(|c: char| c.is_ascii_digit());
     if !has_quantity {
         entry.quantity = before.quantity;
     }
@@ -314,7 +317,11 @@ mod tests {
 
     #[test]
     fn a_found_card_enters_and_says_nothing() {
-        let card = new("Raio", 4, Some(NewPrinting::Suggested(printing("Raio", "clu"))));
+        let card = new(
+            "Raio",
+            4,
+            Some(NewPrinting::Suggested(printing("Raio", "clu"))),
+        );
         let line = line("4 Raio", Resolution::Found(Box::new(card.clone())));
         assert_eq!(line.need(), Need::Nothing);
         assert_eq!(line.card(), Some(card));
@@ -333,7 +340,10 @@ mod tests {
         let suggested = Some(NewPrinting::Suggested(printing("Raio", "clu")));
         let other = |printing| Resolution::OtherEdition(Box::new(new("Raio", 1, printing)));
         let notice = line("1 Raio (abc) 12", other(suggested)).notice();
-        assert!(notice.contains("ABC 12") && notice.contains("CLU 7"), "{notice}");
+        assert!(
+            notice.contains("ABC 12") && notice.contains("CLU 7"),
+            "{notice}"
+        );
         let notice = line("1 Raio (abc)", other(None)).notice();
         assert!(notice.contains("ABC,") && notice.ends_with("Entra sem edição."));
     }
@@ -435,8 +445,14 @@ mod tests {
             let printing = NewPrinting::Suggested(printing(oracle, "c"));
             new(oracle, quantity, Some(printing))
         };
-        assert_eq!(exchange(&deck, &[wants("raio", 1), wants("choque", 2)]), (3, 2));
-        assert_eq!(exchange(&deck, &[wants("raio", 2), wants("raio", 2)]), (0, 0));
+        assert_eq!(
+            exchange(&deck, &[wants("raio", 1), wants("choque", 2)]),
+            (3, 2)
+        );
+        assert_eq!(
+            exchange(&deck, &[wants("raio", 2), wants("raio", 2)]),
+            (0, 0)
+        );
         assert_eq!(exchange(&deck, &[]), (0, 0));
     }
 }

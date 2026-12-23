@@ -925,7 +925,9 @@ fn DeckDialogs(screen: Screen, name: Memo<String>) -> impl IntoView {
         } else {
             "Marcar como virtual"
         };
-        let import = action("Importar lista", icons::TRAY_DOWN, move || screen.import.open());
+        let import = action("Importar lista", icons::TRAY_DOWN, move || {
+            screen.import.open()
+        });
         let toggle = action(label, icons::GHOST, move || deck.set_virtual(!is_virtual));
         if screen.with_cards(<[DeckCard]>::is_empty) {
             return vec![import, toggle];

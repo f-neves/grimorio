@@ -683,7 +683,10 @@ mod tests {
         assert_eq!(has_landed(&had(1), &had(3)), Some(true));
         assert_eq!(has_landed(&had(1), &had(1)), Some(false));
         assert_eq!(has_landed(&had(2), &had(2)), Some(false));
-        assert_eq!(has_landed(&deck(Vec::new()), &deck(Vec::new())), Some(false));
+        assert_eq!(
+            has_landed(&deck(Vec::new()), &deck(Vec::new())),
+            Some(false)
+        );
         let elsewhere = deck(vec![card(2, CardZone::Side)]);
         assert_eq!(has_landed(&deck(Vec::new()), &elsewhere), Some(false));
     }
@@ -692,7 +695,10 @@ mod tests {
     fn a_list_half_there_is_not_known_to_have_landed() {
         let (main, side) = (card(2, CardZone::Main), card(1, CardZone::Side));
         let to_side = add(1, CardZone::Side, "a", NewPrinting::Asked);
-        let list = [add(2, CardZone::Main, "a", NewPrinting::Asked), to_side.clone()];
+        let list = [
+            add(2, CardZone::Main, "a", NewPrinting::Asked),
+            to_side.clone(),
+        ];
         let empty = deck(Vec::new());
         let landed = |now: Vec<DeckCard>| have_landed(&empty, &deck(now), &list);
         assert_eq!(landed(vec![main.clone(), side.clone()]), Some(true));

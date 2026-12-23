@@ -109,7 +109,8 @@ impl Import {
         }
         let lines: Vec<Line> = found.collect();
         let mut order: Vec<usize> = (0..lines.len()).collect();
-        order.sort_by_key(|at| lines[*at].need() == Need::Nothing && lines[*at].notice().is_empty());
+        order
+            .sort_by_key(|at| lines[*at].need() == Need::Nothing && lines[*at].notice().is_empty());
         self.order.set(order);
         self.lines.set(lines);
     }
@@ -167,10 +168,13 @@ pub(crate) fn ImportList(modal: Modal, deck: OpenDeck) -> impl IntoView {
         let progress = move |now| {
             let _ = import.progress.try_set(now);
         };
-        ask(import.cards.resolve_list(entries, Box::new(progress)), move |found| {
-            import.place(at, found);
-            import.job.set(None);
-        });
+        ask(
+            import.cards.resolve_list(entries, Box::new(progress)),
+            move |found| {
+                import.place(at, found);
+                import.job.set(None);
+            },
+        );
     });
     modal.on_closed(move || {
         if import.lines.with_untracked(Vec::is_empty) {
@@ -399,7 +403,9 @@ fn CheckRow(import: Import, at: usize) -> impl IntoView {
     let name = move || {
         let line = line.read();
         let line = line.as_ref()?;
-        let name = card.get().map_or_else(|| line.entry.name.clone(), |card| card.name);
+        let name = card
+            .get()
+            .map_or_else(|| line.entry.name.clone(), |card| card.name);
         Some(format!("{} {name}", line.entry.quantity))
     };
     let details = move || {
@@ -464,7 +470,9 @@ fn PickCard(import: Import, at: usize, line: Memo<Option<Line>>) -> impl IntoVie
     let picked = move || line.read().as_ref().and_then(|line| line.picked);
     let pick = move |index: i32| {
         // A primeira opção é "Escolha a carta".
-        let picked = usize::try_from(index).ok().and_then(|index| index.checked_sub(1));
+        let picked = usize::try_from(index)
+            .ok()
+            .and_then(|index| index.checked_sub(1));
         import.lines.update(|lines| {
             if let Some(line) = lines.get_mut(at) {
                 line.picked = picked;
@@ -497,9 +505,8 @@ fn FixLine(import: Import, at: usize, line: Memo<Option<Line>>) -> impl IntoView
     let is_wrong = RwSignal::new(false);
     let submit = move |event: ev::SubmitEvent| {
         event.prevent_default();
-        let entry = line.with_untracked(|line| {
-            corrected(&text.read_untracked(), &line.as_ref()?.entry)
-        });
+        let entry =
+            line.with_untracked(|line| corrected(&text.read_untracked(), &line.as_ref()?.entry));
         is_wrong.set(entry.is_none());
         if let Some(entry) = entry {
             // A linha achada perde o campo, e o foco não pode ir com ele.
@@ -538,9 +545,10 @@ fn ReplaceQuestion(import: Import) -> impl IntoView {
     let message = move || {
         import.lines.track();
         let list = import.new_cards();
-        let (out, into) = import.deck.known().with(|deck| {
-            exchange(deck.as_ref().map_or(&[], |deck| &deck.cards), &list)
-        });
+        let (out, into) = import
+            .deck
+            .known()
+            .with(|deck| exchange(deck.as_ref().map_or(&[], |deck| &deck.cards), &list));
         let leave = if out == 1 { "sai" } else { "saem" };
         let enter = if into == 1 { "entra" } else { "entram" };
         format!(
