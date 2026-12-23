@@ -32,7 +32,7 @@ fn retrying_a_stuck_opening_opens_again() {
     let (release, held) = channel::<Result<(), StoreError>>();
     let held = Mutex::new(held);
     let open = move || held.lock().unwrap().recv().unwrap();
-    let bank = Bank::start(open, |(): &mut (), _: &str| String::new());
+    let bank = Bank::start(open, |(): &mut ()| (), |(): &mut (), _: &str| String::new());
 
     let (mut opening, first) = Opening::start();
     let first = ask(&bank, first);

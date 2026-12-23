@@ -98,8 +98,8 @@ fn bytes(mut conn: Connection) -> Vec<u8> {
 
 fn upload(store: &mut Store, bytes: &[u8]) -> Result<(), StoreError> {
     store.begin_backup(bytes.len().try_into().unwrap())?;
-    for part in bytes.chunks(100_000) {
-        store.append_backup(&STANDARD.encode(part))?;
+    for (at, part) in (0..).step_by(100_000).zip(bytes.chunks(100_000)) {
+        store.append_backup(at, &STANDARD.encode(part))?;
     }
     Ok(())
 }
@@ -870,7 +870,7 @@ fn the_file_can_be_let_go(file: &File) {
     import(&mut store, latest(sql));
     let asked = question(&mut store, latest(sql));
     // Depois da pergunta, não chega mais pedaço.
-    assert!(store.append_backup("").is_err());
+    assert!(store.append_backup(0, "").is_err());
     let answer = store.finish_backup(everything, Some(&asked.confirmation));
     assert_eq!(answer, not_started);
     let asked = question(&mut store, latest(sql));
@@ -896,20 +896,31 @@ fn no_file_is_left_behind(file: &File) {
 
     // Desistência no meio.
     store.begin_backup(size).unwrap();
-    store.append_backup(&half).unwrap();
+    store.append_backup(0, &half).unwrap();
     store.cancel_backup();
     assert_eq!(file.backup_files(), 0);
     // Pedaço errado, e pedaço a mais.
     store.begin_backup(size).unwrap();
-    store.append_backup("%").unwrap_err();
+    store.append_backup(0, "%").unwrap_err();
     assert_eq!(file.backup_files(), 0);
     store.begin_backup(size).unwrap();
-    store.append_backup(&half).unwrap();
-    store.append_backup(&STANDARD.encode(&whole)).unwrap_err();
+    store.append_backup(0, &half).unwrap();
+    let end = u32::try_from(whole.len() / 2).unwrap();
+    store
+        .append_backup(end, &STANDARD.encode(&whole))
+        .unwrap_err();
     assert_eq!(file.backup_files(), 0);
+    // Repetido, ou depois de um que faltou.
+    for at in [0, end + 1] {
+        store.begin_backup(size).unwrap();
+        store.append_backup(0, &half).unwrap();
+        let refused = StoreError::Invalid("pedaço de backup fora do lugar".into());
+        assert_eq!(store.append_backup(at, &half), Err(refused));
+        assert_eq!(file.backup_files(), 0);
+    }
     // Cortado, de outro programa e estragado.
     store.begin_backup(size).unwrap();
-    store.append_backup(&half).unwrap();
+    store.append_backup(0, &half).unwrap();
     store.finish_backup(everything, None).unwrap_err();
     assert_eq!(file.backup_files(), 0);
     upload(&mut store, &[b'a'; 5000]).unwrap();
@@ -920,7 +931,7 @@ fn no_file_is_left_behind(file: &File) {
     assert_eq!(file.backup_files(), 0);
     // Outro começo no lugar do que chegava, e o banco fechado no meio.
     store.begin_backup(size).unwrap();
-    store.append_backup(&half).unwrap();
+    store.append_backup(0, &half).unwrap();
     upload(&mut store, &whole).unwrap();
     drop(store);
     assert_eq!(file.backup_files(), 0);
@@ -939,10 +950,18 @@ fn no_file_is_left_behind(file: &File) {
 /// Sem a pasta, só não se importa backup.
 fn a_store_without_a_backup_folder(file: &File) {
     let why = StoreError::Failed("pasta do backup: sem lugar".to_owned());
-    let mut store = file.store().without_backups(why.clone());
+    let mut store = Store::new(file.connect()).unwrap();
+    store.set_backups(Err(why.clone()));
+    assert!(!store.has_backups());
     assert_eq!(store.begin_backup(1000), Err(why));
     store.create_deck("Deck", None).unwrap();
     assert_eq!(store.list_decks().unwrap().len(), 1);
+    // A pasta que abre depois do banco começa limpa.
+    file.leave_backup(b"sobra");
+    store.set_backups(Ok(file.backups()));
+    assert!(store.has_backups());
+    assert_eq!(file.backup_files(), 0);
+    store.begin_backup(1000).unwrap();
 }
 
 /// O que é só do navegador: a queda no meio do envio e a pasta que não é a do backup.
@@ -1007,13 +1026,13 @@ mod folder {
         let mut store = file.store().with_cards(file.folder());
         store.begin_backup(whole.len().try_into().unwrap()).unwrap();
         let (first, last) = whole.split_at(5000);
-        store.append_backup(&STANDARD.encode(first)).unwrap();
+        store.append_backup(0, &STANDARD.encode(first)).unwrap();
         store.create_deck("Meu", None).unwrap();
-        store.append_backup(&STANDARD.encode(last)).unwrap();
+        store.append_backup(5000, &STANDARD.encode(last)).unwrap();
         store.finish_backup(BackupChoice::Everything, None).unwrap();
         // Outra aba pede o banco no meio de um envio.
         store.begin_backup(5000).unwrap();
-        store.append_backup(&STANDARD.encode(first)).unwrap();
+        store.append_backup(0, &STANDARD.encode(first)).unwrap();
         drop(store);
         file.reopen().await;
         assert_eq!(file.store().list_decks().unwrap().len(), 1);
@@ -1141,6 +1160,19 @@ fn huge_files_are_refused(file: &File) {
                 .to_owned(),
             long,
         ),
+        // Um campo só, que entraria inteiro na memória. Também o que não se importa.
+        (
+            "INSERT INTO decks (id, name, notes, created_at)
+             VALUES (1, 'Um', printf('%.9000000c', 'a'), 1);"
+                .to_owned(),
+            "as anotações de um deck passam de 1 MB",
+        ),
+        (
+            "INSERT INTO decks (id, name, created_at)
+             VALUES (1, printf('%.9000000c', 'a'), 1);"
+                .to_owned(),
+            "o arquivo tem um texto grande demais",
+        ),
     ] {
         assert_eq!(refusal(&mut store, &bytes(latest(&sql))), reason);
     }
@@ -1154,7 +1186,8 @@ fn huge_files_are_refused(file: &File) {
     };
     assert_eq!(refusal(&mut store, &bytes(latest(&accents(10_001)))), long);
     import(&mut store, latest(&accents(10_000)));
-    // No limite entra, também quando todos os nomes já existem. As anotações não têm limite.
+    // No limite entra, também quando todos os nomes já existem. As anotações podem ser
+    // maiores.
     let most = format!(
         "{} UPDATE decks SET notes = printf('%.20000c', 'a') WHERE id = 1;",
         many(5_000, decks)
@@ -1207,15 +1240,15 @@ fn broken_files_change_nothing(file: &File) {
         huge,
         Err(StoreError::Invalid("o arquivo passa de 500 MB".into()))
     );
-    assert!(store.append_backup("").is_err());
+    assert!(store.append_backup(0, "").is_err());
     store.begin_backup(3).unwrap();
-    store.append_backup(&STANDARD.encode("ab")).unwrap();
+    store.append_backup(0, &STANDARD.encode("ab")).unwrap();
     assert!(store.finish_backup(BackupChoice::Everything, None).is_err());
     store.begin_backup(3).unwrap();
-    assert!(store.append_backup(&STANDARD.encode("abcd")).is_err());
+    assert!(store.append_backup(0, &STANDARD.encode("abcd")).is_err());
     assert!(store.finish_backup(BackupChoice::Everything, None).is_err());
     store.begin_backup(3).unwrap();
-    assert!(store.append_backup("não é base64").is_err());
+    assert!(store.append_backup(0, "não é base64").is_err());
 
     let conn = store.into_connection();
     assert_eq!(dump(&conn), before);

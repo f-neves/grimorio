@@ -19,6 +19,7 @@ use grimorio_core::decks::DeckId;
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
 use rusqlite::config::DbConfig;
+use rusqlite::limits::Limit;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
@@ -36,8 +37,14 @@ const MOST_CATALOG: u64 = 1_000_000;
 /// E para decks, locais e etiquetas, cada um.
 const MOST_NAMED: usize = 5_000;
 /// O maior texto que se aceita num campo, em letras. Só as anotações dos decks podem ter
-/// mais, e elas não entram.
+/// mais: delas só se conta se existem, e lê-se um pedaço.
 const MOST_TEXT: usize = 10_000;
+/// O maior tamanho das anotações de um deck, em bytes.
+const MOST_NOTES: u32 = 1_000_000;
+/// Bytes de um campo ou de uma linha, de qualquer tabela: um só entraria inteiro na memória.
+const MOST_FIELD: i32 = 8_000_000;
+/// Páginas do arquivo na memória, em KiB. É o padrão do SQLite, que o arquivo pode trocar.
+const CACHE: i32 = 2_000;
 const HEADER: &[u8] = b"SQLite format 3\0";
 /// Onde o cabeçalho diz se o arquivo tem um diário à parte.
 const JOURNAL: std::ops::Range<u32> = 18..20;
@@ -78,19 +85,19 @@ impl Store {
     #[must_use]
     pub fn with_backups(self, folder: BackupFolder) -> Self {
         Self {
-            backups: folder.sweep().map(|()| folder),
+            backups: swept(folder),
             ..self
         }
     }
 
-    /// A pasta do backup não abriu. O banco segue sem ela, e quem for importar recebe o
-    /// motivo.
-    #[must_use]
-    pub fn without_backups(self, why: StoreError) -> Self {
-        Self {
-            backups: Err(why),
-            ..self
-        }
+    /// O mesmo, com o banco já em uso, para a pasta que abre depois dele. Se ela não abriu,
+    /// quem for importar recebe o motivo.
+    pub fn set_backups(&mut self, folder: Outcome<BackupFolder>) {
+        self.backups = folder.and_then(swept);
+    }
+
+    pub fn has_backups(&self) -> bool {
+        self.backups.is_ok()
     }
 
     /// Começa a receber um backup deste tamanho. O que chegava antes é largado.
@@ -112,8 +119,9 @@ impl Store {
         Ok(())
     }
 
-    /// O pedaço seguinte, em base64. Com um erro, é preciso começar de novo.
-    pub fn append_backup(&mut self, part: &str) -> Outcome<()> {
+    /// O pedaço seguinte, em base64, e em que byte do arquivo ele começa. Com um erro, é
+    /// preciso começar de novo.
+    pub fn append_backup(&mut self, at: u32, part: &str) -> Outcome<()> {
         let Some(Incoming::Arriving {
             mut file,
             mut head,
@@ -123,6 +131,9 @@ impl Store {
         else {
             return Err(not_started());
         };
+        if at != got {
+            return Err(refused("pedaço de backup fora do lugar"));
+        }
         let mut part = STANDARD
             .decode(part)
             .map_err(|_| refused("pedaço que não é base64"))?;
@@ -200,6 +211,10 @@ impl Store {
         let last = self.conn.query_row(sql, [PREFIX], |row| row.get(0));
         last.map_err(failed)
     }
+}
+
+fn swept(folder: BackupFolder) -> Outcome<BackupFolder> {
+    folder.sweep().map(|()| folder)
 }
 
 /// A pergunta a fazer antes de gravar, se o banco já tem algo do que foi escolhido.
@@ -359,6 +374,8 @@ fn open(arrived: &Arrived) -> Outcome<Connection> {
     ] {
         conn.set_db_config(config, is_on).map_err(failed)?;
     }
+    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MOST_FIELD)
+        .map_err(failed)?;
     // Senão a conferência avaliaria as condições escritas nas tabelas do arquivo.
     conn.pragma_update(None, "ignore_check_constraints", true)
         .map_err(failed)?;
@@ -375,6 +392,9 @@ fn open(arrived: &Arrived) -> Outcome<Connection> {
                 .into(),
         ));
     }
+    // O cabeçalho do arquivo pode pedir um cache que não cabe na memória.
+    conn.pragma_update(None, "cache_size", -CACHE)
+        .map_err(damaged)?;
     // O aplicativo antigo nunca criou visão nem tabela virtual. Antes de qualquer outra
     // leitura: as duas rodam o que vem escrito nelas. O `type` sozinho não basta: o SQLite
     // aceita "TABLE", e o `sql` dela pode ser o de uma tabela virtual.
@@ -451,11 +471,28 @@ impl<'a> Table<'a> {
             if !asked.is_empty() {
                 asked.push_str(", ");
             }
-            asked.push_str(if self.columns.contains(*column) {
-                column
-            } else {
+            asked.push_str(if !self.columns.contains(*column) {
                 "NULL"
+            } else if *column == "notes" {
+                "substr(notes, 1, 1000)"
+            } else {
+                column
             });
+        }
+        if columns.contains(&"notes") && self.columns.contains("notes") {
+            // O `octet_length` lê só o cabeçalho da linha.
+            let sql = format!(
+                "SELECT 1 FROM main.{} NOT INDEXED WHERE octet_length(notes) > {MOST_NOTES}",
+                self.name
+            );
+            let is_long = self
+                .conn
+                .prepare(&sql)
+                .and_then(|mut select| select.exists([]))
+                .map_err(damaged)?;
+            if is_long {
+                return Err(refused("as anotações de um deck passam de 1 MB"));
+            }
         }
         // Sem os índices do arquivo, que também podem trazer contas.
         let sql = format!(
@@ -465,9 +502,9 @@ impl<'a> Table<'a> {
         let mut select = self.conn.prepare(&sql).map_err(damaged)?;
         let mut rows = select.query([]).map_err(damaged)?;
         while let Some(row) = rows.next().map_err(damaged)? {
-            for (at, column) in columns.iter().enumerate() {
+            for at in 0..columns.len() {
                 let value = row.get_ref(at).map_err(damaged)?;
-                if *column != "notes" && is_long(value) {
+                if is_long(value) {
                     return Err(refused("o arquivo tem um texto com mais de 10 mil letras"));
                 }
             }
@@ -1023,6 +1060,7 @@ fn damaged(error: rusqlite::Error) -> StoreError {
     match error.sqlite_error_code() {
         Some(ErrorCode::OutOfMemory) => no_memory(),
         Some(ErrorCode::SystemIoFailure | ErrorCode::CannotOpen) => failed(error),
+        Some(ErrorCode::TooBig) => refused("o arquivo tem um texto grande demais"),
         _ => refused("o arquivo está estragado"),
     }
 }
@@ -1030,4 +1068,39 @@ fn damaged(error: rusqlite::Error) -> StoreError {
 #[expect(clippy::needless_pass_by_value, reason = "serve direto ao `map_err`")]
 fn unreadable(error: serde_json::Error) -> StoreError {
     StoreError::Failed(error.to_string())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::{BackupFolder, CACHE, open};
+
+    /// O cabeçalho guarda, no byte 48, quantas páginas o arquivo quer na memória.
+    #[test]
+    fn the_file_does_not_choose_the_cache() {
+        let mut old = Connection::open_in_memory().unwrap();
+        old.execute_batch(
+            "CREATE TABLE decks (id); CREATE TABLE deck_cards (id); PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        let mut bytes = old.serialize("main").unwrap().to_vec();
+        bytes[48..52].copy_from_slice(&1_000_000_000_u32.to_be_bytes());
+
+        let path = std::env::temp_dir().join(format!("grimorio-cache-{}", std::process::id()));
+        let mut file = BackupFolder::new(&path)
+            .begin(bytes.len().try_into().unwrap())
+            .unwrap();
+        file.write(0, &bytes).unwrap();
+        let arrived = file.finish().unwrap();
+        let cache = |conn: &Connection| -> i32 {
+            conn.query_row("PRAGMA cache_size", [], |row| row.get(0))
+                .unwrap()
+        };
+        // Sem a nossa ordem, vale a do arquivo.
+        assert_eq!(cache(&arrived.open().unwrap()), 1_000_000_000);
+        assert_eq!(cache(&open(&arrived).unwrap()), -CACHE);
+        drop(arrived);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 }

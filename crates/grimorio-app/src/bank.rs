@@ -26,16 +26,18 @@ type Reply<T> = Box<dyn FnOnce(T) + Send>;
 
 impl Bank {
     /// `open` abre o banco, e `serve` atende um pedido em texto. Nada é aberto antes
-    /// do primeiro pedido.
+    /// do primeiro pedido. `renew` recebe o banco já aberto quando uma página pede para
+    /// abrir: ela acabou de carregar, e o que a anterior deixou no meio não continua.
     pub fn start<S>(
         open: impl Fn() -> Result<S, StoreError> + Send + 'static,
+        renew: impl Fn(&mut S) + Send + 'static,
         serve: impl Fn(&mut S, &str) -> String + Send + 'static,
     ) -> Self {
         let (sender, jobs) = channel();
         // Sem a thread, a fila fecha e cada pedido volta com erro.
         let _ = thread::Builder::new()
             .name("grimorio-banco".into())
-            .spawn(move || attend(&jobs, open, serve));
+            .spawn(move || attend(&jobs, open, renew, serve));
         Self(sender)
     }
 
@@ -82,6 +84,7 @@ pub fn open_file(path: &Path) -> Result<Store, StoreError> {
 fn attend<S>(
     jobs: &Receiver<Job>,
     open: impl Fn() -> Result<S, StoreError>,
+    renew: impl Fn(&mut S),
     serve: impl Fn(&mut S, &str) -> String,
 ) {
     let open = || {
@@ -104,6 +107,11 @@ fn attend<S>(
             }
             Job::Open(reply) => {
                 store = store.filter(Result::is_ok);
+                if let Some(Ok(open)) = &mut store
+                    && caught(|| renew(open)).is_none()
+                {
+                    store = None;
+                }
                 reply(match store.get_or_insert_with(open) {
                     Ok(_) => StoreStatus::Ready,
                     Err(error) => StoreStatus::Failed(error.clone()),
