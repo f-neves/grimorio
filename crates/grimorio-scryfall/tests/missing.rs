@@ -266,7 +266,8 @@ fn typing_goes_ahead() {
         // Um despertador neste ponto do intervalo.
         let start = world.now_at() + Duration::from_millis(ms);
         let mut alarm = world.alarm(Duration::from_millis(ms));
-        let next = if ms >= 1000 {
+        // O segundo lote sai um segundo depois do primeiro, que saiu no zero.
+        let next = if start > INTERVAL * 2 {
             vec![batch(75..150)]
         } else {
             vec![]
