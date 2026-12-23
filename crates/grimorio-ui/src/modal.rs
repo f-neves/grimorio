@@ -37,6 +37,8 @@ struct Stack {
     moving: bool,
     /// O que fazer quando o histórico responder.
     then: Vec<Box<dyn FnOnce()>>,
+    /// Avisos que esperam não haver janela aberta.
+    queue: Vec<Modal>,
 }
 
 impl Stack {
@@ -68,7 +70,7 @@ fn with_stack<T>(f: impl FnOnce(&mut Stack) -> T) -> T {
 }
 
 /// Uma janela que abre e fecha. É de quem a criou: some junto com ele.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Modal(RwSignal<bool>);
 
 impl Default for Modal {
@@ -114,6 +116,18 @@ impl Modal {
         if opened {
             self.0.set(true);
         }
+    }
+
+    /// Abre assim que não houver outra janela. É o jeito de um aviso que ninguém pediu:
+    /// por cima, ele tomaria o foco de quem está digitando e sairia sem ser lido.
+    pub(crate) fn open_when_free(self) {
+        with_stack(|stack| {
+            let is_open = stack.open.iter().any(|layer| layer.open == self.0);
+            if (!is_open || stack.moving) && !stack.queue.contains(&self) {
+                stack.queue.push(self);
+            }
+        });
+        open_queued();
     }
 
     /// Fecha, se for a janela do topo.
@@ -162,6 +176,20 @@ impl Modal {
     }
 }
 
+/// Abre o próximo aviso da fila, se não houver janela aberta nem abrindo.
+fn open_queued() {
+    let next = || {
+        with_stack(|stack| {
+            let is_free = stack.open.is_empty() && !stack.moving && !stack.queue.is_empty();
+            is_free.then(|| stack.queue.remove(0))
+        })
+    };
+    // O que já saiu da página não abre, e dá a vez.
+    while let Some(modal) = next() {
+        modal.open();
+    }
+}
+
 /// Quem criou a janela saiu da página.
 fn forget(open: RwSignal<bool>) {
     let was_open = with_stack(|stack| {
@@ -179,6 +207,7 @@ fn forget(open: RwSignal<bool>) {
                         stack.drop_dead_entries();
                     }
                 });
+                open_queued();
             },
             Duration::ZERO,
         );
@@ -251,6 +280,7 @@ fn on_popstate(event: &web_sys::PopStateEvent) {
     for action in then {
         action();
     }
+    open_queued();
 }
 
 fn history() -> Option<web_sys::History> {

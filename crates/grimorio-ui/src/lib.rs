@@ -3,6 +3,7 @@
 //! Só conhece as interfaces do `grimorio-core`. Quem entrega as implementações
 //! é quem monta a [`App`]: o `grimorio-web` ou o `grimorio-app` (ADR 0002).
 
+mod access;
 mod deck_list;
 mod decks;
 pub mod dialogs;
@@ -19,12 +20,11 @@ pub mod theme;
 mod waiting;
 mod writes;
 
-use std::rc::Rc;
-
+use access::{Access, OtherTab, OtherTabCover, is_covered};
+pub use access::{Advice, Stores};
 use deck_list::DeckList;
 use decks::{DeckScreen, Decks};
-use failure::{Failure, FailureDialog};
-use grimorio_core::decks::DeckStore;
+use failure::{Failure, FailureDialog, FailureWaiting};
 use leptos::prelude::*;
 use leptos_router::{
     components::{A, Route, Router, Routes},
@@ -35,33 +35,58 @@ use parts::EmptyState;
 use shell::{Menus, Pending, ScreenHeader, Sidebar, Tabs};
 use waiting::{Waiting, WaitingNotice};
 
+/// Os avisos que são da casca, e não de uma tela.
+#[derive(Clone, Copy)]
+struct Notices {
+    access: Access,
+    failure: Failure,
+    over_limit: OverLimitNotice,
+    waiting: Waiting,
+}
+
+/// Liga as telas ao banco.
+fn connect(stores: Stores) -> Notices {
+    let Stores {
+        decks,
+        access,
+        advice,
+    } = stores;
+    let access = Access::new(access, advice);
+    let notices = Notices {
+        access,
+        failure: Failure::new(access),
+        over_limit: OverLimitNotice::new(),
+        waiting: Waiting::new(),
+    };
+    provide_context(notices);
+    let list = DeckList::new(decks, &notices);
+    provide_context(list);
+    access.watch(move || list.reread());
+    notices
+}
+
 /// O aplicativo inteiro: roteador, casca e telas.
 #[component]
 pub fn App(
-    /// Onde os decks estão guardados. Sem ele, a tela Decks diz que está em
-    /// construção.
-    decks: Option<Rc<dyn DeckStore>>,
+    /// O banco deste aparelho. Sem ele, a tela Decks diz que está em construção.
+    stores: Option<Stores>,
 ) -> impl IntoView {
     modal::listen();
     theme::Theme::provide();
-    let failure = Failure::new();
-    let over_limit = OverLimitNotice::new();
-    let waiting = Waiting::new();
-    if let Some(decks) = decks {
-        provide_context(DeckList::new(decks, failure, over_limit, waiting));
-    }
+    let notices = stores.map(connect);
     view! {
         <Router>
-            <Shell failure over_limit waiting/>
+            <Shell notices/>
         </Router>
     }
 }
 
 #[component]
-fn Shell(failure: Failure, over_limit: OverLimitNotice, waiting: Waiting) -> impl IntoView {
+fn Shell(notices: Option<Notices>) -> impl IntoView {
     modal::connect_router();
+    let access = notices.map(|notices| notices.access);
     view! {
-        <div class="shell">
+        <div class="shell" inert=move || is_covered(access)>
             <Sidebar/>
             <main>
                 <Routes fallback=NotFound>
@@ -73,10 +98,40 @@ fn Shell(failure: Failure, over_limit: OverLimitNotice, waiting: Waiting) -> imp
                 </Routes>
             </main>
         </div>
-        <FailureDialog failure/>
-        <OverLimitDialog notice=over_limit/>
-        <WaitingNotice waiting/>
+        {notices
+            .map(|notices| {
+                let Notices { access, failure, over_limit, waiting } = notices;
+                view! {
+                    <OtherTabCover access/>
+                    <FailureDialog failure/>
+                    <OverLimitDialog notice=over_limit/>
+                    <div class="shell-notices">
+                        <WaitingNotice waiting access/>
+                    </div>
+                }
+            })}
     }
+}
+
+/// Os mesmos avisos dentro da janela aberta: com ela, o resto da página não se toca
+/// nem é lido em voz alta.
+#[component]
+fn DialogNotices() -> impl IntoView {
+    use_context::<Notices>().map(|notices| {
+        let Notices {
+            access,
+            failure,
+            waiting,
+            ..
+        } = notices;
+        view! {
+            <div class="dialog-notices">
+                <FailureWaiting failure/>
+                <WaitingNotice waiting access/>
+                <OtherTab access/>
+            </div>
+        }
+    })
 }
 
 #[component]

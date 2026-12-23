@@ -27,7 +27,7 @@ impl OverLimitNotice {
     pub(crate) fn report(self, deck: String, cards: Vec<OverLimit>) {
         if !cards.is_empty() {
             self.decks.update(|decks| decks.push((deck, cards)));
-            self.modal.open();
+            self.modal.open_when_free();
         }
     }
 }

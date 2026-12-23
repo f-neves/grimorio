@@ -8,7 +8,7 @@ use std::sync::Arc;
 use grimorio_core::storage::StoreError;
 use leptos::{html, prelude::*};
 
-use crate::{dialogs::Dialog, modal::Modal, parts::Button, writes::Write};
+use crate::{access::Access, dialogs::Dialog, modal::Modal, parts::Button, writes::Write};
 
 pub(crate) type Retry = Arc<dyn Fn() + Send + Sync>;
 
@@ -26,6 +26,7 @@ struct Report {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Failure {
+    pub(crate) access: Access,
     modal: Modal,
     /// As que a pessoa ainda não viu, da mais velha para a mais nova.
     reports: RwSignal<Vec<Report>>,
@@ -34,8 +35,9 @@ pub(crate) struct Failure {
 }
 
 impl Failure {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(access: Access) -> Self {
         Self {
+            access,
             modal: Modal::new(),
             reports: RwSignal::new(Vec::new()),
             count: StoredValue::new(0),
@@ -60,12 +62,12 @@ impl Failure {
             text: match error {
                 // Pode ter entrado. A tela já está relendo.
                 StoreError::Interrupted => "O banco deste aparelho caiu antes de responder. A mudança pode não ter sido gravada.".to_owned(),
-                _ => format!("{} Nada foi mudado.", explain(error)),
+                _ => format!("Nada foi mudado. {}", self.access.explain(error)),
             },
             retry: retry.filter(|_| can_retry(error)),
         };
         self.reports.update(|reports| reports.push(report));
-        self.modal.open();
+        self.modal.open_when_free();
     }
 
     /// Há uma gravação mais nova neste alvo: repetir a que falhou a desfaria.
@@ -91,25 +93,29 @@ pub(crate) fn can_retry(error: &StoreError) -> bool {
     )
 }
 
-const GENERIC: &str = "O banco deste aparelho não respondeu como devia.";
-
-/// O erro do banco, para quem usa o programa.
-pub(crate) fn explain(error: &StoreError) -> String {
-    match error {
-        StoreError::InUse => "O Grimório está aberto em outra aba. Feche a outra aba.".to_owned(),
-        StoreError::NewerSchema { .. } => {
-            "Os dados deste aparelho são de uma versão mais nova do Grimório. Recarregue a página para atualizar."
-                .to_owned()
-        }
-        StoreError::NotFound => "Ele não existe mais.".to_owned(),
-        StoreError::Invalid(reason) => format!("O pedido não foi aceito: {reason}."),
-        StoreError::Unsupported => {
-            "Este navegador não deixa o Grimório guardar dados no aparelho. Atualize o navegador ou abra em outro, fora da janela anônima."
-                .to_owned()
-        }
-        // `Failed`, `Interrupted` e o que vier depois.
-        _ => GENERIC.to_owned(),
+/// A linha que diz de que deck é a falha.
+fn heading(report: &Report) -> String {
+    let Report { title, name, .. } = report;
+    if name.is_empty() {
+        format!("{title}. ")
+    } else {
+        format!("\"{name}\": {title}. ")
     }
+}
+
+/// Dentro de outra janela, só diz que há um aviso esperando por ela.
+#[component]
+pub(crate) fn FailureWaiting(failure: Failure) -> impl IntoView {
+    let text = move || {
+        let reports = failure.reports.read();
+        if reports.is_empty() || failure.modal.is_open() {
+            return None;
+        }
+        let headings: String = reports.iter().map(heading).collect();
+        let text = format!("{headings}Os detalhes aparecem quando esta janela fechar.");
+        Some(view! { <p class="dialog-message">{text}</p> })
+    };
+    view! { <div role="alert">{text}</div> }
 }
 
 #[component]
@@ -159,18 +165,20 @@ pub(crate) fn FailureDialog(failure: Failure) -> impl IntoView {
     };
     // Uma linha que já está na janela não é refeita quando chega outra: o foco fica.
     let row = move |report: Report| {
+        let several = heading(&report);
         let Report {
-            number,
-            title,
-            name,
-            text,
-            ..
+            number, name, text, ..
         } = report;
-        let heading = format!("\"{name}\": {title}. ");
+        // Sozinha, o título da janela já diz o que não deu certo.
+        let one = if name.is_empty() {
+            name
+        } else {
+            format!("\"{name}\". ")
+        };
         view! {
             <div>
                 <p class="dialog-message" role="alert">
-                    {move || (!is_one()).then(|| view! { <strong>{heading.clone()}</strong> })}
+                    <strong>{move || if is_one() { one.clone() } else { several.clone() }}</strong>
                     {text}
                 </p>
                 {retry(number)}
@@ -179,13 +187,16 @@ pub(crate) fn FailureDialog(failure: Failure) -> impl IntoView {
     };
     view! {
         <Dialog modal title>
-            <For each=move || reports.get() key=|report| report.number children=row/>
+            // O foco começa no texto, e não num botão: quem abre a janela é o banco, e a
+            // tecla que a pessoa já ia apertar a fecharia.
+            <div class="dialog-start" tabindex="-1" autofocus>
+                <For each=move || reports.get() key=|report| report.number children=row/>
+            </div>
             <div class="dialog-buttons">
                 <button
                     node_ref=close
                     type="button"
                     class="button ghost"
-                    autofocus
                     on:click=move |_| modal.close()
                 >
                     "Fechar"

@@ -7,6 +7,7 @@ use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 use leptos_router::NavigateOptions;
 
 use crate::{
+    DialogNotices,
     modal::{Modal, navigate},
     parts::{Button, ButtonKind, Icon, OrnamentRule},
 };
@@ -114,6 +115,7 @@ fn OpenDialog(
                 {sheet.then(|| view! { <div class="sheet-handle"></div> })}
                 <h2 class="dialog-title">{move || title.get()}</h2>
                 {children()}
+                <DialogNotices/>
             </div>
         </dialog>
     }
