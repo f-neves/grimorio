@@ -466,6 +466,11 @@ pub trait DeckStore {
     /// Soma na linha idêntica, se houver, até o teto de 32 bits. Nunca mexe em
     /// outra linha.
     fn add_card(&self, deck: DeckId, card: NewDeckCard) -> Reply<CardsWritten>;
+    /// O mesmo com cada carta da lista, numa gravação só: ou entram todas, ou nenhuma.
+    fn add_cards(&self, deck: DeckId, cards: Vec<NewDeckCard>) -> Reply<CardsWritten> {
+        let _ = (deck, cards);
+        Box::pin(async { Err(StoreError::Unsupported) })
+    }
     /// Zero remove a linha.
     fn set_quantity(&self, card: DeckCardId, quantity: u32) -> Reply<CardsWritten>;
     fn remove_cards(&self, cards: Vec<DeckCardId>) -> Reply<CardsWritten>;

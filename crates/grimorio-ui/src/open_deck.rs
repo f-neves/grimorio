@@ -195,10 +195,10 @@ impl OpenDeck {
         DeckCardId(format!("{NEW}{}-{}", deck.0, self.added.get_value()))
     }
 
-    /// Põe uma carta.
-    pub(crate) fn add_card(self, card: NewDeckCard) -> Added {
+    /// A carta como a tela a mostra até o banco responder.
+    fn shown(self, card: &NewDeckCard) -> DeckCard {
         let printing = card.printing.as_ref().map(NewPrinting::printing);
-        let shown = DeckCard {
+        DeckCard {
             id: self.new_id(),
             deck_id: self.id.get_value(),
             zone: card.zone,
@@ -211,7 +211,12 @@ impl OpenDeck {
             printing: printing.cloned(),
             // A mais nova de todas, até o banco dizer a hora.
             added_at: i64::MAX,
-        };
+        }
+    }
+
+    /// Põe uma carta.
+    pub(crate) fn add_card(self, card: NewDeckCard) -> Added {
+        let shown = self.shown(&card);
         let mut cards = self
             .known()
             .with_untracked(|deck| deck.as_ref().map_or_default(|deck| deck.cards.clone()));
@@ -231,7 +236,9 @@ impl OpenDeck {
             name: format!("{} · {}", card.name, self.name()),
             targets: Arc::new(targets),
             mark: Mark::Saving,
-            landed: Arc::new(move |before: &Deck, now: &Deck| has_landed(before, now, &wanted)),
+            landed: Arc::new(move |before: &Deck, now: &Deck| {
+                have_landed(before, now, std::slice::from_ref(&wanted))
+            }),
             needs_answer: false,
             fate: Some(added.fate.clone()),
             preview: Arc::new(move |deck| {
@@ -251,6 +258,72 @@ impl OpenDeck {
             }),
         });
         added
+    }
+
+    /// Soma as cartas de uma lista ao deck, todas ou nenhuma.
+    pub(crate) fn add_cards(self, cards: Vec<NewDeckCard>) {
+        let shown: Vec<DeckCard> = cards.iter().map(|card| self.shown(card)).collect();
+        let mut after = self
+            .known()
+            .with_untracked(|deck| deck.as_ref().map_or_default(|deck| deck.cards.clone()));
+        let mut targets = HashSet::new();
+        for card in &shown {
+            let at = put_line(&mut after, card.clone());
+            targets.extend([after[at].id.0.clone(), line_target(card)]);
+        }
+        let id = self.id.get_value();
+        let wanted = shown.clone();
+        self.writes.push(Write {
+            title: "Não consegui somar a lista ao deck",
+            name: self.name(),
+            targets: Arc::new(targets),
+            mark: Mark::Saving,
+            landed: Arc::new(move |before: &Deck, now: &Deck| have_landed(before, now, &wanted)),
+            needs_answer: false,
+            fate: None,
+            preview: Arc::new(move |deck| {
+                for card in &shown {
+                    put_line(&mut deck.cards, card.clone());
+                }
+            }),
+            send: Arc::new(move |_| {
+                let call = |store: &Rc<dyn DeckStore>| store.add_cards(id.clone(), cards.clone());
+                let reply = self.store.with_value(call);
+                Box::pin(async move { reply.await.map(|written| self.settle(written, true)) })
+            }),
+        });
+    }
+
+    /// Deixa as cartas da lista com a quantidade da lista. As outras ficam como estão.
+    ///
+    /// A tela só muda com a resposta: em que edição fica cada cópia é o banco que decide.
+    pub(crate) fn replace_cards(self, cards: Vec<NewDeckCard>) {
+        // Pode mexer em qualquer linha do deck.
+        let mut targets: HashSet<String> = self.known().with_untracked(|deck| {
+            let cards = deck.iter().flat_map(|deck| &deck.cards);
+            cards
+                .flat_map(|card| [card.id.0.clone(), line_target(card)])
+                .collect()
+        });
+        targets.extend(cards.iter().map(|card| line_target(&self.shown(card))));
+        let id = self.id.get_value();
+        self.writes.push(Write {
+            title: "Não consegui trocar as quantidades pelas da lista",
+            name: self.name(),
+            targets: Arc::new(targets),
+            mark: Mark::Saving,
+            // Repetir não muda nada se já entrou, então vale oferecer.
+            landed: Arc::new(|_, _| Some(false)),
+            needs_answer: false,
+            fate: None,
+            preview: Arc::new(|_| {}),
+            send: Arc::new(move |_| {
+                let call =
+                    |store: &Rc<dyn DeckStore>| store.replace_cards(id.clone(), cards.clone());
+                let reply = self.store.with_value(call);
+                Box::pin(async move { reply.await.map(|written| self.settle(written, true)) })
+            }),
+        });
     }
 
     /// Zero tira a carta do deck.
@@ -313,7 +386,7 @@ impl OpenDeck {
             targets: Arc::new(targets),
             mark: Mark::Saving,
             // Pelas cartas, e não pelos ids: a que ainda se grava vai trocar o seu.
-            landed: Arc::new(|_, now: &Deck| now.cards.is_empty()),
+            landed: Arc::new(|_, now: &Deck| Some(now.cards.is_empty())),
             needs_answer: false,
             fate: None,
             preview: Arc::new(|deck| deck.cards.clear()),
@@ -475,18 +548,25 @@ fn line_target(card: &DeckCard) -> String {
     format!("{}:{}", card.deck_id.0, line_key(card))
 }
 
-/// A linha da carta já tem as cópias que se pediu para somar?
-fn has_landed(before: &Deck, now: &Deck, card: &DeckCard) -> bool {
-    let copies = |deck: &Deck| {
-        let mut cards = deck.cards.clone();
-        let line = DeckCard {
-            quantity: 0,
-            ..card.clone()
-        };
-        let at = put_line(&mut cards, line);
-        cards[at].quantity
+/// As linhas destas cartas já têm as cópias que se pediu para somar? O banco grava todas
+/// ou nenhuma: se só uma parte aparece, outra coisa mexeu nelas, e não dá para dizer.
+fn have_landed(before: &Deck, now: &Deck, cards: &[DeckCard]) -> Option<bool> {
+    let mut after = before.cards.clone();
+    for card in cards {
+        put_line(&mut after, card.clone());
+    }
+    let copies = |lines: &[DeckCard], key: &str| {
+        let mut lines = lines.iter().filter(|line| line_key(line) == key);
+        lines.next().map_or(0, |line| line.quantity)
     };
-    copies(now) >= copies(before).saturating_add(card.quantity)
+    let keys: HashSet<String> = cards.iter().map(line_key).collect();
+    let has = |key: &String| copies(&now.cards, key) >= copies(&after, key);
+    let has_none = |key: &String| copies(&now.cards, key) <= copies(&before.cards, key);
+    if keys.iter().all(has) {
+        Some(true)
+    } else {
+        keys.iter().all(has_none).then_some(false)
+    }
 }
 
 #[cfg(all(test, target_arch = "wasm32"))]
@@ -500,7 +580,7 @@ mod tests {
         decks::{Deck, DeckCard, DeckCardId, DeckId, DeckSummary},
     };
 
-    use super::{has_landed, line_target};
+    use super::{have_landed, line_target};
 
     fn card(quantity: u32, zone: CardZone) -> DeckCard {
         DeckCard {
@@ -555,12 +635,26 @@ mod tests {
     fn an_added_card_is_told_from_the_copies_that_were_there() {
         let new = card(2, CardZone::Main);
         let had = |quantity| deck(vec![card(quantity, CardZone::Main)]);
-        assert!(has_landed(&deck(Vec::new()), &had(2), &new));
-        assert!(has_landed(&had(1), &had(3), &new));
-        assert!(!has_landed(&had(1), &had(1), &new));
-        assert!(!has_landed(&had(2), &had(2), &new));
-        assert!(!has_landed(&deck(Vec::new()), &deck(Vec::new()), &new));
+        let has_landed = |before: &Deck, now: &Deck| have_landed(before, now, &[new.clone()]);
+        assert_eq!(has_landed(&deck(Vec::new()), &had(2)), Some(true));
+        assert_eq!(has_landed(&had(1), &had(3)), Some(true));
+        assert_eq!(has_landed(&had(1), &had(1)), Some(false));
+        assert_eq!(has_landed(&had(2), &had(2)), Some(false));
+        assert_eq!(has_landed(&deck(Vec::new()), &deck(Vec::new())), Some(false));
         let elsewhere = deck(vec![card(2, CardZone::Side)]);
-        assert!(!has_landed(&deck(Vec::new()), &elsewhere, &new));
+        assert_eq!(has_landed(&deck(Vec::new()), &elsewhere), Some(false));
+    }
+    #[test]
+    fn a_list_half_there_is_not_known_to_have_landed() {
+        let (main, side) = (card(2, CardZone::Main), card(1, CardZone::Side));
+        let list = [main.clone(), side.clone()];
+        let empty = deck(Vec::new());
+        let landed = |now: Vec<DeckCard>| have_landed(&empty, &deck(now), &list);
+        assert_eq!(landed(list.to_vec()), Some(true));
+        assert_eq!(landed(Vec::new()), Some(false));
+        assert_eq!(landed(vec![main]), None);
+        // A mesma linha duas vezes na lista soma as duas.
+        let twice = [side.clone(), side.clone()];
+        assert_eq!(have_landed(&empty, &deck(vec![side]), &twice), None);
     }
 }

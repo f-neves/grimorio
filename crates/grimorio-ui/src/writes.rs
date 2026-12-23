@@ -48,15 +48,15 @@ pub(crate) enum Mark {
 }
 
 /// A mudança está no que o banco tem agora? Recebe o que se sabia antes de pedir e o
-/// que a leitura trouxe.
-pub(crate) type Landed<S> = Arc<dyn Fn(&S, &S) -> bool + Send + Sync>;
+/// que a leitura trouxe. `None` quando não dá para dizer: aí não se oferece repetir.
+pub(crate) type Landed<S> = Arc<dyn Fn(&S, &S) -> Option<bool> + Send + Sync>;
 
 /// Para a mudança que, feita de novo, não muda nada.
 pub(crate) fn landed_by<S: Clone + PartialEq + 'static>(preview: Change<S>) -> Landed<S> {
     Arc::new(move |_, now| {
         let mut again = now.clone();
         preview(&mut again);
-        again == *now
+        Some(again == *now)
     })
 }
 
@@ -357,14 +357,14 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         let Some((write, before)) = doubtful else {
             return;
         };
-        match now {
-            Some(now) if (write.landed)(&before, now) => {
+        match now.and_then(|now| (write.landed)(&before, now)) {
+            Some(true) => {
                 write.tell(Fate::Saved);
                 if write.needs_answer && self.is_newest(&write) {
                     self.push(write);
                 }
             }
-            now => self.report(write, &StoreError::Interrupted, now.is_some()),
+            landed => self.report(write, &StoreError::Interrupted, landed.is_some()),
         }
     }
 

@@ -6,9 +6,12 @@ use std::rc::Rc;
 
 use grimorio_core::{
     csv::CardFinish,
-    deck_import::CardZone,
+    deck_import::{CardZone, ParsedEntry},
     decks::{NewDeckCard, NewPrinting},
-    search::{CardSearch, Edition, Editions, FoundCard, FoundCards, Search, SearchError, Source},
+    search::{
+        CardSearch, Edition, Editions, FoundCard, FoundCards, Progress, ResolvedEntry, Search,
+        SearchError, Source,
+    },
     text::{fits_a_name, search_name},
 };
 use leptos::{
@@ -49,11 +52,20 @@ impl Cards {
     fn editions(self, oracle_id: String) -> Search<Editions> {
         self.0.with_value(|cards| cards.editions(oracle_id))
     }
+
+    pub(crate) fn resolve_list(
+        self,
+        entries: Vec<ParsedEntry>,
+        progress: Box<dyn Fn(Progress)>,
+    ) -> Search<Vec<ResolvedEntry>> {
+        self.0
+            .with_value(|cards| cards.resolve_list(entries, progress))
+    }
 }
 
 /// Entrega a resposta. Quando o efeito que pediu roda de novo ou sai da página, larga o
 /// pedido, e é assim que ele se cancela.
-fn ask<T: 'static>(reply: Search<T>, done: impl FnOnce(T) + 'static) {
+pub(crate) fn ask<T: 'static>(reply: Search<T>, done: impl FnOnce(T) + 'static) {
     spawn_local_scoped_with_cancellation(async move { done(reply.await) });
 }
 
@@ -233,7 +245,7 @@ fn heading(cards: usize, searching: Option<&str>, asks_web: bool, shown: &str) -
 
 /// Leva o foco a quem não sai da página quando o botão tocado some. No campo, ele
 /// abriria o teclado do celular.
-fn focus_on(selector: &str) {
+pub(crate) fn focus_on(selector: &str) {
     let found = document().query_selector(selector).ok().flatten();
     if let Some(found) = found.and_then(|found| found.dyn_into::<web_sys::HtmlElement>().ok()) {
         let _ = found.focus();
@@ -413,7 +425,7 @@ fn CardFinder(adding: Adding, modal: Modal) -> impl IntoView {
     }
 }
 
-fn thumb(printing: &str) -> AnyView {
+pub(crate) fn thumb(printing: &str) -> AnyView {
     match card_image(printing, SMALL, false) {
         Some(src) => view! {
             <img class="card-thumb" src=src alt="" loading="lazy" decoding="async" draggable="false"/>
@@ -499,7 +511,7 @@ fn finish_doubt(is_known: bool, must_wait: bool) -> &'static str {
     }
 }
 
-fn finish_label(finish: CardFinish) -> &'static str {
+pub(crate) fn finish_label(finish: CardFinish) -> &'static str {
     match finish {
         CardFinish::Nonfoil => "Comum",
         CardFinish::Foil => "Foil",
