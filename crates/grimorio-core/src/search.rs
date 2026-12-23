@@ -100,16 +100,18 @@ pub struct Editions {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Resolution {
     /// Pronta para gravar, com a quantidade, a zona e o acabamento da linha. A
-    /// edição é a que a lista pede ou, se ela não pede nenhuma, uma sugestão.
+    /// edição é a que a lista pede ou, se ela não pede nenhuma, uma sugestão. Sem
+    /// edição na carta que só existe nos jogos digitais: fica pendente.
     Found(Box<NewDeckCard>),
-    /// Pronta para gravar, mas a edição que a lista pede não existe ou é de outra
-    /// carta: a que vem é uma sugestão.
+    /// Pronta para gravar, mas a edição que a lista pede não existe em papel ou é de
+    /// outra carta: a que vem é uma sugestão. Sem edição, como em `Found`.
     OtherEdition(Box<NewDeckCard>),
     /// O nome é de mais de uma carta: o usuário escolhe. Vêm ao menos duas.
     Ambiguous(Vec<FoundCard>),
     /// O Scryfall respondeu que não há carta com este nome.
     NotFound,
-    /// Não se sabe se existe: a rede não respondeu.
+    /// Não se sabe se existe. Com `Offline` e `Busy`, vale tentar de novo. Com
+    /// `Failed`, o pedido foi recusado ou o nome tem cartas demais: daria o mesmo.
     Unreached(SearchError),
 }
 

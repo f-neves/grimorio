@@ -618,6 +618,19 @@ fn a_digital_edition_is_not_suggested() {
     assert_eq!(printing.set_code, "2ed");
     let seen = device.seen.borrow();
     assert!(seen.iter().all(|printing| printing.set_code != "vma"));
+    drop(seen);
+
+    // Pedida na lista, a digital também não entra, e a troca vem marcada.
+    let found = resolve(&world, &search, "1 Black Lotus (VMA) 4");
+    assert_eq!(
+        describe(&found[0]),
+        "outra edição: Black Lotus sugerida (Black Lotus)"
+    );
+    let card = ready(&found[0].resolution);
+    let printing = card.printing.as_ref().unwrap().printing();
+    assert_eq!(printing.set_code, "2ed");
+    let seen = device.seen.borrow();
+    assert!(seen.iter().all(|printing| printing.set_code != "vma"));
 }
 
 #[test]

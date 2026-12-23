@@ -110,16 +110,17 @@ Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-
 | `editions` | `oracle_id` | `Editions`, da mais nova para a mais antiga |
 
 - **Cancelar** é largar a resposta. Não sai pedido novo, e nada do que ela traria chega à tela.
-- **Nome:** só vale a carta cujo nome bate com o pedido, sem contar acento nem caixa: o inteiro em inglês, o impresso, o de sabor ou uma das faces. Nunca o resultado mais parecido. O inglês vale primeiro, depois o português, depois os outros idiomas: "Relâmpago" é a Thunderbolt em português, e não a Lightning Bolt em espanhol. Nome que ainda serve a duas cartas é `Ambiguous`.
+- **Nome:** só vale a carta cujo nome bate com o pedido, sem contar acento nem caixa: o inteiro em inglês, o impresso, o de sabor ou uma das faces. Nunca o resultado mais parecido. O inglês vale primeiro, depois o português, depois os outros idiomas: "Relâmpago" é a Thunderbolt em português, e não a Lightning Bolt em espanhol. Nome que ainda serve a duas cartas é `Ambiguous`. Ficha, emblema e carta de arte (`art_series`) não são resposta.
 - **Cada linha da lista** volta com a entrada original e uma `Resolution`:
 
 | `Resolution` | Quer dizer | A tela |
 |---|---|---|
-| `Found` | achada, com uma `NewDeckCard` pronta | mostra |
-| `OtherEdition` | achada, mas a edição que a lista pede não existe ou é de outra carta: vai uma sugerida | mostra com um aviso |
+| `Found` | achada, com uma `NewDeckCard` pronta. Sem edição (`printing` é `None`) se a carta só existe nos jogos digitais | mostra; sem edição, como pendente de edição |
+| `OtherEdition` | achada, mas a edição que a lista pede não existe em papel ou é de outra carta: vai uma sugerida, sempre de papel. Sem edição se a carta só existe nos jogos digitais | mostra com um aviso de que a edição mudou; sem edição, como pendente de edição, nunca "outra edição" sem dizer qual |
 | `Ambiguous` | o nome é de mais de uma carta | deixa escolher |
 | `NotFound` | o Scryfall disse que não existe | mostra a linha para corrigir |
-| `Unreached` | sem rede, ou o Scryfall pediu para esperar | oferece tentar de novo só essas linhas, com `resolve_list` |
+| `Unreached` com `Offline` ou `Busy` | sem rede, ou o Scryfall pediu para esperar | oferece tentar de novo só essas linhas, com `resolve_list` |
+| `Unreached` com `Failed` | pedido recusado, ou nome com cartas demais: tentar de novo dá o mesmo | não oferece nova tentativa; mostra a linha para corrigir |
 
 - **Sem internet:** nome já visto resolve. Linha que pede uma edição que o aparelho não viu é `Unreached`, para a edição não se perder calada. O resto também é `Unreached`: a linha nunca some nem vira `NotFound`. `search` devolve o que o aparelho viu, com o erro em `error`; `editions`, só as edições vistas.
 - Falha ao ler o que está guardado no aparelho não é erro para a tela: a busca vai à rede.
