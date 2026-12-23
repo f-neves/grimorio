@@ -3,9 +3,10 @@
 //
 //   node tools/ci/app-upgrade.mjs <novo.apk> <antigo.apk> <pasta de saída>
 //
-// Os dois APKs com a mesma chave. A rede é a da página: a do lado nativo não é vista.
+// Os dois APKs com a mesma chave. Quem conta o que sai é o Android, desde antes de abrir. A
+// consulta de nome (DNS) sai pelo sistema, e não pelo aplicativo: essa não é contada.
 import { sleep } from './chrome.mjs';
-import { PACKAGE, copyDatabase, fill, install, isWhole, press, prove, requests, run, shell, start, stop, until } from './app-device.mjs';
+import { PACKAGE, copyDatabase, fill, install, isWhole, press, prove, requests, root, run, shell, start, stop, until } from './app-device.mjs';
 
 const [fresh, old, out] = process.argv.slice(2);
 // Quanto se olha a rede com o aplicativo parado.
@@ -51,6 +52,15 @@ function holds(name, decks) {
   return schema;
 }
 
+// Uma regra por protocolo conta os pacotes do usuário do aplicativo. Os que ficam no aparelho,
+// como os da depuração, não contam.
+const TABLES = ['iptables', 'ip6tables'];
+function countPackets() {
+  const uid = shell(`dumpsys package ${PACKAGE} | grep -m1 -oE '(appId|userId)=[0-9]+'`).split('=')[1];
+  for (const table of TABLES) root(`${table} -w -I OUTPUT 1 ! -o lo -m owner --uid-owner ${uid}`);
+}
+const packets = () => TABLES.map((table) => Number(root(`${table} -w -nvxL OUTPUT 1`).trim().split(/\s+/)[0])).reduce((sum, one) => sum + one);
+
 let order = '';
 let before = 0;
 let after = 0;
@@ -73,20 +83,29 @@ await prove(out, {
     schema = holds('antigo', order);
     return `montagem ${before}, "${order}", banco na versão ${schema}`;
   },
-  'instala por cima: os decks continuam, na ordem, e a página parada não pede nada de fora': async () => {
+  'instala por cima: os decks continuam, na ordem, e, da abertura em diante, parado, nada sai para a rede': async () => {
     const answer = install('-r', fresh);
     if (!/Success/.test(answer)) throw new Error(answer);
     after = version();
     if (after <= before) throw new Error(`a montagem foi de ${before} para ${after}`);
     requests.length = 0;
+    countPackets();
     await start();
     await shows(order);
     await sleep(QUIET);
     const outside = requests.filter((url) => !/^(http:\/\/(tauri|ipc)\.localhost\/|data:|blob:|ipc:)/.test(url));
     if (outside.length) throw new Error(`pediu ${outside.join(' ')}`);
+    const sent = packets();
+    if (sent) throw new Error(`saíram ${sent} pacotes para a rede`);
     await stop();
     const now = holds('novo', order);
     if (now < schema) throw new Error(`o banco foi da versão ${schema} para a ${now}`);
+    // A regra vê mesmo o que sai: um pedido de propósito tem de ser contado.
+    await start();
+    await run(`await fetch('https://api.scryfall.com/').then(() => true, () => false)`);
+    if (!packets()) throw new Error('a contagem da rede não viu um pedido feito de propósito (não é defeito do aplicativo)');
+    await stop();
+    requests.length = 0;
     return `montagem ${after}, banco na versão ${now}`;
   },
   'cria, renomeia e exclui, e o arquivo guarda o mesmo': async () => {

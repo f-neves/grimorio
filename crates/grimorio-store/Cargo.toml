@@ -16,17 +16,13 @@ sha2.workspace = true
 
 # No aparelho, o SQLite vai compilado junto.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rusqlite = { workspace = true, features = ["bundled"] }
+rusqlite = { workspace = true, features = ["bundled", "serialize"] }
 
 # No navegador, o mesmo rusqlite usa o SQLite do sqlite-wasm-rs.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 rsqlite-vfs.workspace = true
-rusqlite = { workspace = true, features = ["wasm-bindgen"] }
+rusqlite = { workspace = true, features = ["wasm-bindgen", "serialize"] }
 sqlite-wasm-vfs.workspace = true
-
-# Só os testes montam um índice na memória.
-[dev-dependencies]
-rusqlite = { workspace = true, features = ["serialize"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 js-sys.workspace = true

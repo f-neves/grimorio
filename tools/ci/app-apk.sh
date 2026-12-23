@@ -72,7 +72,9 @@ package=$("$tools/aapt2" dump badging "$folder"/*.apk | grep '^package: ')
     echo "  - É montagem de PR: o APK é a junção desse commit com o main daquela hora, e não o commit sozinho."
   fi
   if [ -n "$tip" ] && [ "$tip" != "$commit" ]; then
-    echo "  - A ponta de \"$ref\" é $tip, sem montagem: ou não mexeu no aplicativo, ou ela ainda não começou."
+    stale="A ponta de \"$ref\" é $tip, sem montagem: vai a $number, de $commit. Ou a ponta não mexeu no aplicativo, ou a montagem dela ainda não começou"
+    echo "  - $stale."
+    echo "::warning::$stale" >&2
   fi
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" >&2
 echo "$number"

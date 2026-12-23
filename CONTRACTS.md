@@ -16,6 +16,7 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `card_sort` | `SortMode` e `sort_cards`: ordem das listas do deck e da coleção |
 | `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número, acabamento (`*F*` e `*E*`) e a linha original, mais os avisos que a tela deve mostrar |
 | `csv` | `parse_collection_csv`: CSV de coleção para `ParsedCollection`: as linhas, mais as condições que não se reconheceu e entraram como NM |
+| `backup` | `BackupStore`, a importação do backup do aplicativo antigo, e as regras de conversão: `RawBackup::read` leva das linhas do arquivo às que podem entrar |
 | `storage` | `StoreError`, `Reply` e o estado do banco (`StoreStatus`, `StoreAccess`), comuns às interfaces de banco |
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
 | `collection` | `CollectionStore`, a interface da coleção e do cruzamento dela com os decks, com os tipos que ela recebe e devolve |
@@ -99,6 +100,33 @@ Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe m
 - A carta sem edição é achada pelo nome, com a regra da importação de lista, contando as impressões guardadas e todas as linhas, da coleção e dos decks. O nome que um deck aprendeu numa importação não conta aqui. Nome que serve a duas cartas não escolhe nenhuma: retirar por ele diz que faltou.
 - `CardUse` traz as linhas, e as contas saem dele. `used()` são as cópias reais em decks físicos, fora do maybeboard; `owned()` são as da coleção mais as que estão nesses decks; na carta usada em múltiplos decks, a quantidade informada entra no lugar da soma dos decks. O deck virtual pede cópias, em `requested()`, e não as reserva: não entra em `used()` nem em `owned()`. `missing()` são as proxies dos decks, também dos virtuais, mais o que os físicos usam e os virtuais pedem além do que existe. Com 5 livres e 6 pedidas por deck virtual, falta 1.
 
+### `BackupStore`
+
+Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê das versões 1 a 31.
+
+| Chamada | Entra | Volta |
+|---|---|---|
+| `begin` | tamanho do arquivo em bytes | nada; `Invalid` se vazio ou com mais de 200 MB |
+| `append` | o pedaço seguinte, em base64 | nada |
+| `finish` | `BackupChoice` (tudo, só os decks, só a coleção) e a confirmação, se houver | `BackupAnswer`: `Done`, com o resumo, ou `Ask`, com a pergunta |
+| `cancel` | | nada; larga o arquivo e libera a memória dele |
+| `last` | | quando entrou o último backup, se houve |
+
+- **Não há como desfazer: a tela diz isso antes.** Tudo entra numa transação, e um erro não deixa nada pela metade. Só acrescenta: nada do que já existe é apagado.
+- **Trava.** O backup só entra direto quando o banco não tem nada do que foi escolhido (tudo, decks ou coleção). Se já houver, venha de outro backup, de uma lista, da conta ou posto à mão, `finish` sem confirmação não grava nada e devolve `Ask`: o que for igual **dobra na coleção** e se repete nos decks, com outro nome. A tela mostra a pergunta e, com o sim, chama `finish` de novo com o `confirmation` que veio nela. O arquivo fica à espera, sem ser mandado outra vez, e a escolha pode mudar nessa hora. A confirmação só vale para aquele arquivo, e até mudar o número de decks ou de cópias da coleção ou entrar outro backup: fora disso, volta outra pergunta.
+- **A pergunta** traz o que há neste arquivo (`new`), quando entrou o último backup e o que entrou com ele (`last_at`, `last`), e quanto deste se repete, em decks de mesmo nome e linhas da coleção de mesma identidade (ADR 0007): `came_before`, o que já veio em algum backup, e `is_here`, o que está no banco agora. Com `is_here` alto, a coleção vai dobrar. Com `came_before` alto e `is_here` baixo, o usuário apagou e está recuperando. `last_at` e `last` são `None` se nunca entrou backup. Com `last_at` e sem `last`, ou com `came_before` em `None`, um registro anterior não se lê: a tela não mostra esses números, nem zero no lugar deles.
+- **`same_content`** diz quando entrou um arquivo com este mesmo conteúdo, e em `entered`, o que entrou dele: tudo, só os decks ou só a coleção, somadas as vezes. A tela não diz "já entrou" só porque ele veio: diz o que entrou. Com `entered` em `None`, não se sabe. E o usuário pode ter apagado depois: quem diz o que está no banco é `is_here`.
+- **A escolha:** as cartas usadas em vários decks vão com os decks, os locais vão com a coleção, e as etiquetas do usuário, com qualquer uma. Escolher o que o arquivo não tem é `Invalid`, e ele continua à espera.
+- **`cancel`** quando o usuário desiste, no meio do envio ou na pergunta. Sem ele, até 200 MB ficam presos até o próximo `begin`.
+- **Deck** de nome igual ao de um que já existe entra como "Nome (2)", e `renamed_from` traz o nome do arquivo. Os decks ficam depois dos que havia, na ordem que tinham. **Local** e **etiqueta** iguais aos que existem são os mesmos. **Coleção** se soma, pela identidade da ADR 0007.
+- A linha da coleção que já existia pode mudar além da quantidade: fica com a data mais antiga das duas, e ganha as etiquetas postas à mão no aplicativo antigo.
+- `left_out` traz as linhas que não entraram e o motivo. `lost_editions`, as que entraram sem a coleção e o número que tinham no arquivo. As duas são `Sample`: os 200 primeiros, e em `more` quantas há além deles.
+- `notices` conta o que entrou mudado ou não tem lugar aqui: lista de desejos, faltantes anotados à mão, histórico de valor, anotações dos decks, capas que não dizem de que carta são, locais juntados ou sem nome e etiquetas sem chave. A tela mostra uma vez só que o acabamento das cartas de deck não era guardado e que entraram como comuns (`finish_unknown`).
+- A linha entra só com o id da impressão: a ficha (imagem, tipo, custo) chega depois, pela busca. `without_card` são as que nem se sabe de que carta são até lá. `without_edition` são as que o usuário tem de escolher: na coleção, também as que o aplicativo antigo marcava como pendentes. Elas entram com o nome em inglês, se o arquivo o tiver, porque sem edição é só o nome que junta a mesma carta.
+- O arquivo é de fora: abre só para leitura, na memória, e o que vem escrito nele (gatilho, visão, condição, coluna calculada, índice) não roda. Arquivo cortado, estragado, de outro programa, de versão mais nova ou sem nada a importar é `Invalid`, com a frase que a tela mostra. É o caso do backup do site, que só traz o catálogo.
+- Também é `Invalid` o que passa dos limites: 500 mil linhas do usuário, 1 milhão no catálogo de cartas, 5 mil decks, 5 mil locais, 5 mil etiquetas, ou um texto com mais de 10 mil letras. E a soma de cópias de uma carta que passaria de 4.294.967.295.
+- Um erro ao receber, ler ou gravar obriga a começar de novo. Ao abrir, ficam na memória o arquivo e uma cópia dele: até 400 MB no maior caso.
+
 ### `CardSearch`
 
 Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-scryfall`, igual no site e no aplicativo: roda na página, com o `fetch` do navegador ou do WebView.
@@ -118,7 +146,7 @@ Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-
 |---|---|---|
 | `Found` | achada, com uma `NewDeckCard` pronta. Sem edição (`printing` é `None`) se a carta só existe nos jogos digitais | mostra; sem edição, como pendente de edição |
 | `OtherEdition` | achada, mas a edição que a lista pede não existe em papel ou é de outra carta: vai uma sugerida, sempre de papel. Sem edição se a carta só existe nos jogos digitais | mostra com um aviso de que a edição mudou; sem edição, como pendente de edição, nunca "outra edição" sem dizer qual |
-| `Ambiguous` | o nome é de mais de uma carta | deixa escolher |
+| `Ambiguous` | o nome é de mais de uma carta, também dentro da coleção que a linha pede sem número, como "Sly Spy (UST)": aí as opções vêm nessa edição | deixa escolher |
 | `NotFound` | o Scryfall disse que não existe | mostra a linha para corrigir |
 | `Unreached` com `Offline` ou `Busy` | sem rede, ou o Scryfall pediu para esperar | oferece tentar de novo só essas linhas, com `resolve_list` |
 | `Unreached` com `Failed` | pedido recusado, ou nome com cartas demais: tentar de novo dá o mesmo | não oferece nova tentativa; mostra a linha para corrigir |
@@ -250,7 +278,7 @@ Na montagem de desenvolvimento, os decks vêm de um banco na memória da página
 
 Aplicativo Android, pacote `com.neves.grimorio.dev`, montado só pelo CI. O crate tem duas entradas, com dependências separadas por alvo: a biblioteca nativa, com o Tauri, e o binário `page`, em WebAssembly, que monta a `App` do `grimorio-ui`. Fora desses dois alvos fica só a thread do banco, com os testes, e as conferências do workspace não pedem as bibliotecas do Tauri. O projeto Android fica versionado em `gen/android`.
 
-O workflow **Emulador**, pelo botão, passa `tools/ci/app-smoke.mjs` no APK `x86_64` de uma montagem do Aplicativo: instalar por cima de outra, criar e renomear deck, fechar, ser encerrado pelo Android e reabrir. O roteiro procura `Novo deck` e `Menu de <nome>` nos `aria-label`, as classes `deck-menu` e `deck-link` e os textos dos botões das janelas; com a opção das cartas, também `card-row`. Não substitui a prova num aparelho: os toques são da página, e não há teclado, TalkBack nem área segura.
+O workflow **Emulador**, pelo botão, passa `tools/ci/app-smoke.mjs` no APK `x86_64` de uma montagem do Aplicativo: instalar por cima de outra, com as cartas do deck conferidas no banco depois da troca (quantidade, nome, zona, impressão, acabamento e proxy), criar e renomear deck, fechar, ser encerrado pelo Android e reabrir. O botão escolhe também outros roteiros: `app-upgrade.mjs` repete a troca com três decks e confere a ordem, o arquivo do banco, que da abertura em diante, parado, o aplicativo não manda nada para a rede (a consulta de nome sai pelo sistema e não é contada) e que a versão antiga não volta por cima; `app-deck.mjs` é a tela do deck; `app-shell.mjs`, a casca (abertura presa, rede, saída para outro endereço e cabeçalhos que saem, cada parte uma escolha); `app-search.mjs`, a busca de cartas; `app-webview.mjs`, o aviso de WebView antigo. A fumaça procura `Novo deck` e `Menu de <nome>` nos `aria-label`, as classes `deck-menu` e `deck-link` e os textos dos botões das janelas; com a opção das cartas, também `card-row`. Não substitui a prova num aparelho: os toques são da página, e não há teclado, TalkBack nem área segura.
 
 O que a casca garante às telas:
 
