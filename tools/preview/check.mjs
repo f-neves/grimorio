@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
 const [origin, dist] = process.argv.slice(2);
+// Sem página segura, o navegador não dá o crypto.subtle, e o deck não abre.
+if (!/^(https:\/\/|http:\/\/(127\.0\.0\.1|localhost)[:/])/.test(`${origin}/`)) throw new Error(`o endereço não é https: ${origin}`);
 // A rede do Cloudflare leva alguns segundos para trocar de versão.
 const DEADLINE = Date.now() + 60_000;
 
@@ -27,6 +29,7 @@ for (const file of readdirSync(dist)) {
 }
 for (const file of WORKER) cases[`/${file}`] = { file, status: 200, cache: NO_CACHE };
 const index = JSON.parse(readFileSync(join(dist, MANIFEST), 'utf8'));
+if (index.format !== 1) throw new Error(`o índice é do formato ${index.format}`);
 cases[`/${MANIFEST}`] = { file: MANIFEST, status: 200, cache: NO_CACHE, isShared: true };
 cases[`/${index.file}`] = { file: index.file, status: 200, cache: FOREVER, isShared: true };
 cases['/ausente.wasm'] = { status: 404, cache: 'no-store' };

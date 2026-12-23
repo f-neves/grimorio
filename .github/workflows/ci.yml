@@ -252,7 +252,16 @@ jobs:
         run: node tools/preview/index.mjs tools/preview/site
         env:
           GH_TOKEN: ${{ github.token }}
+      # Sai quando existir a tela da conta. Até lá, o endereço dela não vai a público.
+      - name: Nenhum endereço de conta no site
+        if: steps.head.outputs.current == 'true'
+        run: |
+          if grep -rlaE 'supabase\.(co|in|net)' tools/preview/site; then
+            echo '::error::O site leva o endereço de uma conta do Supabase'
+            exit 1
+          fi
       - name: Publicação
+        id: deploy
         if: steps.head.outputs.current == 'true'
         run: |
           cp _headers site/
@@ -262,9 +271,19 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       - name: Conferência no endereço publicado
+        id: check
         if: steps.head.outputs.current == 'true'
         run: |
           rm tools/preview/site/_headers
           node tools/preview/check.mjs "$PREVIEW_URL" tools/preview/site
         env:
           PREVIEW_URL: ${{ vars.PREVIEW_URL }}
+      # A primeira publicação não tem anterior: aí este passo também falha. À mão, volta-se
+      # pelo painel do Cloudflare, em Deployments, para qualquer uma das últimas 100.
+      - name: Volta à versão anterior
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' && steps.check.outcome == 'failure' }}
+        run: npx --no-install wrangler rollback --yes --message "A conferência de $GITHUB_SHA falhou"
+        working-directory: tools/preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
