@@ -5,6 +5,8 @@
     <!-- allowBackup desligado: a cópia dos dados é decisão do aplicativo, não do Android. -->
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/copy_rules"
+        android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.Grimorio"

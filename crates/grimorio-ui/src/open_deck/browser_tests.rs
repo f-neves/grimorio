@@ -119,6 +119,10 @@ impl DeckStore for Bank {
         })
     }
 
+    fn add_cards(&self, _: DeckId, _: Vec<NewDeckCard>) -> Reply<CardsWritten> {
+        unused()
+    }
+
     fn set_quantity(&self, id: DeckCardId, quantity: u32) -> Reply<CardsWritten> {
         let wanted = id.clone();
         let is_it = move |deck: &Deck| deck.cards.iter().any(|card| card.id == wanted);

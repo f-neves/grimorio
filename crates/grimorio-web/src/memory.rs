@@ -33,7 +33,7 @@ use grimorio_core::{
     deck_import::CardZone,
     decks::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-        DeckWritten, NewDeckCard, NewLine, Printing, PrintingChange, add_line, over_limit,
+        DeckWritten, NewDeckCard, NewLine, Printing, PrintingChange, add_lines, over_limit,
     },
     search::CardSearch,
     storage::{Reply, StoreAccess, StoreError, StoreStatus, TakeOver},
@@ -525,19 +525,29 @@ impl MemoryStore {
         self.created.set(first + new.len());
         self.reply(call, move |decks| {
             let Deck { summary, cards } = find(decks, &deck)?;
-            let mut ids = Vec::new();
-            for (number, new) in (first..).zip(new) {
+            // Tudo ou nada, como no banco.
+            let refused = |at: usize, reason: &str| {
+                let (number, name) = (at + 1, &new[at].name);
+                StoreError::Invalid(format!("carta {number} da lista ({name}): {reason}").into())
+            };
+            for (at, card) in new.iter().enumerate() {
+                if card.name.trim().is_empty() {
+                    return Err(refused(at, "carta sem nome"));
+                }
+                if card.quantity == 0 {
+                    return Err(refused(at, "carta com quantidade zero"));
+                }
+            }
+            let entries = (first..).zip(&new).map(|(number, new)| {
                 let line = NewLine {
                     id: DeckCardId(format!("posta-{number}")),
                     deck_id: deck.clone(),
                     added_at: 100 + i64::try_from(number).unwrap_or_default(),
                 };
-                let at = add_line(cards, &new, line)
-                    .ok_or_else(|| StoreError::Invalid("cópias demais".into()))?;
-                if !ids.contains(&cards[at].id) {
-                    ids.push(cards[at].id.clone());
-                }
-            }
+                (new, line)
+            });
+            let places = add_lines(cards, entries).map_err(|at| refused(at, "cópias demais"))?;
+            let ids: Vec<_> = places.iter().map(|&at| cards[at].id.clone()).collect();
             summary.card_count = count(cards);
             let is_new = |card: &&DeckCard| ids.contains(&card.id);
             Ok(CardsWritten {
