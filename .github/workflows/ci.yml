@@ -43,7 +43,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # O GitHub só recusa um workflow estragado depois do push, e o CI não vê.
       - name: Workflows
-        run: "$(tools/ci/install.sh "$RUNNER_TEMP/tools" actionlint)/actionlint" -color
+        run: |
+          bin=$(tools/ci/install.sh "$RUNNER_TEMP/tools" actionlint)
+          # O actionlint 1.7.12 ainda não conhece o `queue` do GitHub, que o app.yml usa.
+          "$bin/actionlint" -color -ignore 'unexpected key "queue" for "concurrency" section'
       - name: Varredura
         run: cargo --locked xtask scan
       - name: Formatação
