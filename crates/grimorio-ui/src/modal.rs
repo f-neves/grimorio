@@ -178,6 +178,17 @@ impl Modal {
         });
     }
 
+    /// Fecha a do topo, janela ou modo da tela. Diz se havia uma.
+    pub(crate) fn close_top() -> bool {
+        with_stack(|stack| {
+            let is_any = !stack.open.is_empty();
+            if is_any && !stack.moving {
+                stack.go(-1);
+            }
+            is_any
+        })
+    }
+
     /// Há alguma janela aberta?
     pub(crate) fn any_open() -> bool {
         with_stack(|stack| stack.has_window())
@@ -225,6 +236,11 @@ fn forget(open: RwSignal<bool>) {
                 with_stack(|stack| {
                     if !stack.moving && stack.href == href() {
                         stack.drop_dead_entries();
+                    }
+                    // Saiu por um link com um modo ligado: a tela nova herdou a rolagem
+                    // desligada.
+                    if stack.open.is_empty() {
+                        restore_scroll(true);
                     }
                 });
                 open_queued();

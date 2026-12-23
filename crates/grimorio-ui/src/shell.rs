@@ -7,7 +7,7 @@ use leptos_router::{NavigateOptions, components::A, hooks::use_params_map};
 
 use crate::{
     NotFound, icons,
-    modal::navigate,
+    modal::{Modal, navigate},
     parts::{EmptyState, Icon, IconButton},
 };
 
@@ -232,8 +232,12 @@ pub(crate) fn Menus() -> impl IntoView {
     }
 }
 
-/// Volta à tela anterior. Se ela não é do Grimório, ou não existe, vai para a mãe.
+/// Sai do modo da tela, se houver um, ou volta à tela anterior. Se ela não é do
+/// Grimório, ou não existe, vai para a mãe.
 fn go_back(parent: &str) {
+    if Modal::close_top() {
+        return;
+    }
     if has_previous_screen()
         && let Ok(history) = window().history()
     {
