@@ -63,9 +63,9 @@ struct Name {
     cards: Option<Vec<FoundCard>>,
     /// As cartas do nome que o Scryfall mostrou numa edição só digital.
     digital: Vec<FoundCard>,
-    /// As de teste de jogo, que perdem para uma comum. Ainda valem para quem pede a edição
-    /// delas, ou se não houver comum.
-    playtest: Vec<FoundCard>,
+    /// As que perderam: a de teste de jogo para uma comum, e as que o índice trouxe para a que
+    /// o aparelho já viu. Ainda valem para quem pede a edição delas.
+    others: Vec<FoundCard>,
     /// O pedido deste nome não teve resposta, e os outros seguiram.
     error: Option<SearchError>,
 }
@@ -86,7 +86,7 @@ impl Name {
         } else {
             self.cards = Some(cards(common));
             if !playtest.is_empty() {
-                self.playtest = cards(playtest);
+                self.others = cards(playtest);
             }
         }
     }
@@ -95,17 +95,23 @@ impl Name {
     /// ser que seja de teste de jogo e haja uma comum. Entre várias vistas, o índice separa.
     fn prefer_seen(&mut self) {
         let lost = |card: &FoundCard| {
-            let mut playtest = self.playtest.iter();
-            playtest.any(|other| other.printing.oracle_id == card.printing.oracle_id)
+            let mut others = self.others.iter();
+            others.any(|other| other.printing.oracle_id == card.printing.oracle_id)
         };
         let is_kept = matches!(&*self.known, [card] if !lost(card));
         if self.is_seen && (is_kept || self.is_open()) {
-            self.cards = Some(self.known.clone());
+            let listed = self.cards.replace(self.known.clone());
+            let is_new = |card: &FoundCard| {
+                let mut known = self.known.iter();
+                known.all(|seen| seen.printing.oracle_id != card.printing.oracle_id)
+            };
+            self.others
+                .extend(listed.into_iter().flatten().filter(is_new));
         }
     }
 
     fn has(&self, oracle: &str) -> bool {
-        let mut cards = self.cards.iter().flatten().chain(&self.playtest);
+        let mut cards = self.cards.iter().flatten().chain(&self.others);
         cards.any(|card| card.printing.oracle_id == oracle)
     }
 }
@@ -380,7 +386,7 @@ impl List {
         if step == Step::Paper {
             keys.retain(|key| {
                 let name = &self.names[key];
-                !(name.digital.is_empty() && name.playtest.is_empty())
+                !(name.digital.is_empty() && name.others.is_empty())
             });
         }
         let mut left = Batches::new(queries(&self.names, keys));
@@ -409,8 +415,8 @@ impl List {
         if step == Step::Paper {
             // Não há carta comum com o nome.
             for name in self.names.values_mut().filter(|name| name.is_open()) {
-                if !name.playtest.is_empty() {
-                    name.cards = Some(std::mem::take(&mut name.playtest));
+                if !name.others.is_empty() {
+                    name.cards = Some(std::mem::take(&mut name.others));
                 }
             }
         }
@@ -529,7 +535,7 @@ impl List {
             let (Some(set), Some(cards)) = (&asked.set, &self.names[&asked.key].cards) else {
                 continue;
             };
-            for card in cards.iter().chain(&self.names[&asked.key].playtest) {
+            for card in cards.iter().chain(&self.names[&asked.key].others) {
                 if !matches!(self.edition(set, card), Sought::Unknown) {
                     continue;
                 }
@@ -564,7 +570,7 @@ impl List {
             return Some(found.unwrap_or(Resolution::NotFound));
         };
         let mut is_known = true;
-        for card in cards.iter().chain(&self.names[&asked.key].playtest) {
+        for card in cards.iter().chain(&self.names[&asked.key].others) {
             match self.edition(set, card) {
                 Sought::Is(printing) => return Some(listed(asked, card, printing)),
                 Sought::Missing => {}
@@ -677,7 +683,7 @@ fn doubt_playtest(names: &mut Names, keys: &[Wanted], playtest: &BTreeSet<String
         };
         let is_playtest = |card: &FoundCard| playtest.contains(&card.printing.oracle_id);
         if let Some(cards) = name.cards.take_if(|cards| cards.iter().any(is_playtest)) {
-            name.playtest = cards;
+            name.others = cards;
         }
     }
 }
