@@ -21,7 +21,7 @@ on:
       previous:
         description: Montagem antiga, para instalar por cima. Vazio é a última do main antes da outra
       api:
-        description: 'Nível da API. No roteiro "WebView antigo" não vale, ele passa por 28, 30, 31, 32 e 33'
+        description: Nível da API. No roteiro "WebView antigo" não vale: ele passa por 28, 30, 31, 32 e 33
         type: choice
         default: '34'
         options: ['33', '34', '35']
