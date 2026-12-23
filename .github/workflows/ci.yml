@@ -173,6 +173,9 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.PREVIEW_URL != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # para baixar o índice de outra rodada
     environment:
       name: previa
       url: ${{ vars.PREVIEW_URL }}
@@ -202,6 +205,11 @@ jobs:
           else
             echo "O main já está em $head: quem publica é a rodada dele." >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Índice de nomes da última rodada boa
+        if: steps.head.outputs.current == 'true'
+        run: node tools/preview/index.mjs tools/preview/site
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Publicação
         if: steps.head.outputs.current == 'true'
         run: |

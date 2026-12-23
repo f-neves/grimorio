@@ -2,7 +2,7 @@
 // responde com o código e os cabeçalhos certos.
 //
 //   node tools/preview/check.mjs <endereço> <dist>
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 
@@ -26,11 +26,9 @@ for (const file of readdirSync(dist)) {
   cases[`/${file}`] = { file, status: 200, cache: FOREVER };
 }
 for (const file of WORKER) cases[`/${file}`] = { file, status: 200, cache: NO_CACHE };
-if (existsSync(join(dist, MANIFEST))) {
-  const { file } = JSON.parse(readFileSync(join(dist, MANIFEST), 'utf8'));
-  cases[`/${MANIFEST}`] = { file: MANIFEST, status: 200, cache: NO_CACHE, isShared: true };
-  cases[`/${file}`] = { file, status: 200, cache: FOREVER, isShared: true };
-}
+const index = JSON.parse(readFileSync(join(dist, MANIFEST), 'utf8'));
+cases[`/${MANIFEST}`] = { file: MANIFEST, status: 200, cache: NO_CACHE, isShared: true };
+cases[`/${index.file}`] = { file: index.file, status: 200, cache: FOREVER, isShared: true };
 cases['/ausente.wasm'] = { status: 404, cache: 'no-store' };
 cases['/store-worker-ausente.js'] = { status: 404, cache: 'no-store' };
 
@@ -65,4 +63,4 @@ do {
 } while (Date.now() < DEADLINE);
 for (const problem of found) console.error(problem);
 if (found.length) process.exit(1);
-console.log(`${Object.keys(cases).length} endereços conferidos em ${origin}`);
+console.log(`${Object.keys(cases).length} endereços conferidos em ${origin}, com o índice de nomes de ${index.updated_at.slice(0, 10)}`);
