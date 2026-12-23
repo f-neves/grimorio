@@ -160,11 +160,19 @@ await prove(out, {
     await choose('Counterspell');
     const errors = consoleErrors.length;
     const holder = holdBank();
+    const freed = new Promise((ok) => holder.on('exit', ok));
     await sleep(1_200);
     await press('Adicionar');
-    await until('o aviso da falha não abriu', () => run(`!!document.querySelector('dialog[open] [role=alert]')`), 30_000);
+    // Com a busca aberta, a falha é uma linha nela. O botão vem quando a busca fecha.
+    const warns = () => run(`/não consegui adicionar a carta/i.test([...document.querySelectorAll('dialog[open]')].map((d) => d.textContent).join(' '))`);
+    await until('a falha não apareceu na busca', warns, 30_000);
+    if (await run(`/adicionada/i.test(document.querySelector('.added')?.textContent ?? '')`)) throw new Error('a tela diz que adicionou a carta que falhou');
+    await shot('falha-na-busca');
+    await freed;
+    await has('1 Lightning Bolt');
+    await press('Fechar');
+    await until('a janela da falha não abriu', async () => (await warns()) && (await run(`!!button('Tentar de novo')`)), 15_000);
     await shot('falha-na-adicao');
-    await new Promise((ok) => holder.on('exit', ok));
     await press('Tentar de novo');
     await until('a repetição não gravou', async () => (await saved()).includes('Counterspell'), 20_000);
     await sleep(1_000);
