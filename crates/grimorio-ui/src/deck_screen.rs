@@ -18,6 +18,7 @@ use leptos_router::hooks::use_params_map;
 
 use crate::{
     Notices,
+    browser::decimal,
     deck_view::{Filter, Order, Section, ZONES, colors, sections, zone_label},
     dialogs::{Action, ActionMenu, ConfirmDialog, Dialog},
     failure::can_retry,
@@ -328,7 +329,7 @@ fn Numbers(screen: Screen) -> impl IntoView {
             average_mana_value,
             ..
         } = stats.get();
-        let average = average_mana_value.map(|value| format!("{value:.2}").replace('.', ","));
+        let average = average_mana_value.map(|value| decimal(value, 2));
         view! {
             <p class="deck-stats">
                 <span>"Terrenos " <strong>{lands}</strong></span>
@@ -341,7 +342,7 @@ fn Numbers(screen: Screen) -> impl IntoView {
         let curve = &stats.read().curve;
         let columns = curve.columns();
         let highest = columns.iter().map(|column| column.copies).max();
-        let highest = u32::try_from(highest.unwrap_or(1).max(1)).unwrap_or(u32::MAX);
+        let highest = highest.unwrap_or(1).max(1);
         let bar = |column: CurveColumn| {
             let CurveColumn {
                 mana_value,
@@ -351,7 +352,7 @@ fn Numbers(screen: Screen) -> impl IntoView {
             let filter = screen.filter;
             let is_on = Signal::derive(move || filter.read().columns.contains(&mana_value));
             let toggle = move |()| filter.update(|filter| flip(&mut filter.columns, mana_value));
-            let height = f64::from(u32::try_from(count).unwrap_or(u32::MAX)) / f64::from(highest);
+            let height = format!("calc(48px * {count} / {highest})");
             let label = if is_last {
                 format!("{mana_value}+")
             } else {
@@ -360,7 +361,7 @@ fn Numbers(screen: Screen) -> impl IntoView {
             let spoken = format!("Custo {label}: {}", copies(count));
             let content = view! {
                 <span>{count}</span>
-                <span class="curve-bar" style:height=format!("{:.0}px", height * 48.0)></span>
+                <span class="curve-bar" style:height=height></span>
                 <span>{label}</span>
             };
             mark_button(

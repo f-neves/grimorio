@@ -15,3 +15,4 @@ pub mod decks;
 pub mod format_rules;
 pub mod storage;
 pub mod text;
+pub mod unicode;

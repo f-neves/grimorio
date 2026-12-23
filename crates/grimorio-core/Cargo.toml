@@ -6,10 +6,15 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+default = ["unicode-tables"]
+# As tabelas do Unicode. A página fica sem elas e usa as do navegador (`unicode.rs`).
+unicode-tables = ["dep:unicode-normalization"]
+
 [dependencies]
 # Os tipos das interfaces atravessam o worker do site e a casca do aplicativo.
 serde.workspace = true
-unicode-normalization.workspace = true
+unicode-normalization = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

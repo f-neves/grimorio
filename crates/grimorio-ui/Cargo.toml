@@ -8,9 +8,19 @@ publish.workspace = true
 
 [dependencies]
 grimorio-core.workspace = true
+js-sys.workspace = true
 leptos.workspace = true
 leptos_router.workspace = true
 serde_json.workspace = true
+
+# Fora do navegador não há de onde tirar as tabelas do Unicode.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+grimorio-core = { workspace = true, features = ["unicode-tables"] }
+
+# O teste no Chrome compara as tabelas do crate com as do navegador.
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+grimorio-core = { workspace = true, features = ["unicode-tables"] }
+wasm-bindgen-test.workspace = true
 
 [lints]
 workspace = true

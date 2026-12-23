@@ -4,6 +4,7 @@
 //! é quem monta a [`App`]: o `grimorio-web` ou o `grimorio-app` (ADR 0002).
 
 mod access;
+pub mod browser;
 mod deck_list;
 mod deck_screen;
 mod deck_view;
@@ -82,6 +83,7 @@ pub fn App(
     /// O banco deste aparelho. Sem ele, a tela Decks diz que está em construção.
     stores: Option<Stores>,
 ) -> impl IntoView {
+    browser::use_browser_unicode();
     modal::listen();
     theme::Theme::provide();
     let notices = stores.map(connect);

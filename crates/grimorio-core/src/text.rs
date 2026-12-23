@@ -1,7 +1,7 @@
 //! Texto: normalização de nomes e as definições de espaço e de palavra que as
 //! regras usam.
 
-use unicode_normalization::UnicodeNormalization;
+use crate::unicode::{Form, decompose};
 
 /// Tira acentos, caixa e espaços repetidos, para comparar nomes de carta.
 ///
@@ -21,8 +21,8 @@ pub fn normalize_name(name: &str) -> String {
 
 /// Tira acentos e caixa, sem mexer nos espaços.
 pub(crate) fn fold_accents(text: &str) -> String {
-    let bare: String = text
-        .nfd()
+    let bare: String = decompose(text, Form::Canonical)
+        .chars()
         .filter(|c| !matches!(c, '\u{300}'..='\u{36f}'))
         .collect();
     bare.to_lowercase()
