@@ -8,6 +8,8 @@ mod envelope;
 mod locks;
 #[cfg(target_arch = "wasm32")]
 pub mod page;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "store")))]
+mod patience;
 #[cfg(all(target_arch = "wasm32", feature = "store"))]
 pub mod worker;
 

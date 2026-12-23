@@ -14,7 +14,7 @@ use grimorio_core::decks::{
     CardsWritten, Deck, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary, DeckWritten,
     NewDeckCard, Printing, PrintingChange,
 };
-use grimorio_core::search::{CardIndex, IndexFile, IndexState, KnownCards};
+use grimorio_core::search::{CardIndex, IndexFile, IndexState, KnownCards, Listed};
 use grimorio_core::storage::{Reply, StoreError};
 #[cfg(feature = "store")]
 use grimorio_store::Store;
@@ -198,6 +198,8 @@ calls! {
         fn state() -> Option<IndexState> = |s| s.index_state();
         fn containing(text: String, limit: u32) -> Vec<Printing> =
             |s| s.index_containing(&text, limit);
+        fn named(text: String) -> Vec<Printing> = |s| s.index_named(&text);
+        fn by_names(names: Vec<String>) -> Vec<Vec<Listed>> = |s| s.index_by_names(&names);
         fn begin(file: IndexFile) -> () = |s| s.begin_index(&file);
         fn append(part: String) -> () = |s| s.append_index(&part);
         fn finish() -> () = |s| s.finish_index();

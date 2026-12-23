@@ -272,6 +272,27 @@ fn the_common_edition_is_suggested() {
     }
 }
 
+/// A carta comum também pode ter saído uma vez como teste de jogo, e continua comum.
+#[test]
+fn playtest_cards_are_marked() {
+    let folder = Folder::new("teste-de-jogo");
+    let playtest = json!({"set": "cmb2", "promo_types": ["playtest"]});
+    let lines = [
+        printing(1, 1, json!({})),
+        printing(2, 2, playtest.clone()),
+        printing(3, 3, playtest),
+        printing(3, 4, json!({"name": "Counterspell"})),
+        printing(4, 5, json!({"promo_types": ["boosterfun"]})),
+    ];
+    let conn = Connection::open(build(&folder, "a.db", &lines)).unwrap();
+    let mut select = conn
+        .prepare("SELECT hex(oracle_id) FROM cards WHERE id IN (SELECT card FROM playtest)")
+        .unwrap();
+    let marked = select.query_map([], |row| row.get(0)).unwrap();
+    let marked: Vec<String> = marked.map(Result::unwrap).collect();
+    assert_eq!(marked, ["00000000000000000000000000000102"]);
+}
+
 #[test]
 fn accented_names_are_looked_up_at_the_end() {
     let folder = Folder::new("acentos");

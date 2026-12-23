@@ -22,10 +22,10 @@ use grimorio_core::search::{
     CardIndex, CardSearch, Edition, Editions, FoundCard, FoundCards, KnownCards, Progress,
     ResolvedEntry, Search, SearchError, Source,
 };
-use grimorio_core::text::search_name;
+use grimorio_core::text::{name_key as key, search_name};
 
 pub use card::BulkCard;
-use card::{Page, best, can_be_asked, found, goes_in_a_deck, key, matches};
+use card::{Page, Wanted, best, can_be_asked, found, goes_in_a_deck, matches};
 pub use client::{Answer, INTERVAL, Request, Unreachable, Web};
 use client::{Client, Failure, encode};
 #[cfg(target_arch = "wasm32")]
@@ -112,8 +112,14 @@ impl Inner {
         // O índice tem todas as cartas, menos as que saíram depois dele: o que ele não
         // acha, a rede procura.
         let listed = self.index.containing(text.clone(), INDEX_LIMIT).await;
-        let listed = listed.unwrap_or_default();
-        let is_full = listed.len() >= INDEX_LIMIT as usize || known.len() >= KNOWN_LIMIT as usize;
+        let mut listed = listed.unwrap_or_default();
+        let is_cut = listed.len() >= INDEX_LIMIT as usize;
+        if is_cut {
+            // A face que se chama assim, como "Pó", pode ter ficado de fora do limite.
+            let same = self.index.named(text.clone()).await;
+            listed.extend(same.unwrap_or_default());
+        }
+        let is_full = is_cut || known.len() >= KNOWN_LIMIT as usize;
         let mut source = Source::Device;
         if !listed.is_empty()
             && let Ok(Some(state)) = self.index.state().await
@@ -178,7 +184,7 @@ impl Inner {
         let page = self.page(&query, "unique=cards&order=name").await?;
         seen.extend(page.printings());
         // Vem por ordem de nome: a de nome igual pode ter ficado para outra página.
-        let wanted = key(text);
+        let wanted = Wanted::new(text);
         if page.has_more && !seen.iter().any(|card| matches(card, &wanted).is_some()) {
             seen.extend(self.page(&exact, "unique=cards").await?.printings());
         }
@@ -247,11 +253,10 @@ impl Inner {
 
 /// Uma vez cada carta: as de nome igual, as que começam com o texto e as outras.
 fn in_order(text: &str, seen: Vec<Printing>, known: Vec<Printing>) -> Vec<FoundCard> {
-    let wanted = key(text);
-    let mut cards: Vec<FoundCard> = best(seen.iter().chain(&known), &wanted)
-        .into_iter()
-        .map(|(_, card)| card)
-        .collect();
+    let wanted = Wanted::new(text);
+    // Na tela aparecem todas, e a de teste de jogo é tão escolha quanto as outras.
+    let exact = best(seen.iter().chain(&known), &wanted, &BTreeSet::new());
+    let mut cards: Vec<FoundCard> = exact.into_iter().map(|found| found.card).collect();
     let mut has: BTreeSet<String> = cards.iter().map(|c| c.printing.oracle_id.clone()).collect();
     let exact = cards.len();
     for printing in seen.into_iter().chain(known) {
@@ -259,7 +264,7 @@ fn in_order(text: &str, seen: Vec<Printing>, known: Vec<Printing>) -> Vec<FoundC
             cards.push(found(printing));
         }
     }
-    let starts = |name: &str| key(name).starts_with(&wanted);
+    let starts = |name: &str| key(name).starts_with(wanted.key());
     cards[exact..].sort_by_cached_key(|card| !(starts(&card.name) || starts(&card.printing.name)));
     cards
 }
