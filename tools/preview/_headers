@@ -1,0 +1,36 @@
+# Cabeçalhos da prévia no Cloudflare. O security.mjs copia este arquivo para dentro do
+# site, com os de segurança no lugar marcado. Vale para arquivo do site; as telas passam pelo worker.js.
+/*
+  X-Robots-Tag: noindex
+{security}
+
+# Sem resumo do conteúdo no nome: página e worker têm de ser da mesma montagem.
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/store-worker*
+  Cache-Control: no-cache
+
+# Com resumo no nome: nunca mudam.
+/grimorio-web-*
+  Cache-Control: public, max-age=31536000, immutable
+/style-*
+  Cache-Control: public, max-age=31536000, immutable
+/requirements-*
+  Cache-Control: public, max-age=31536000, immutable
+/favicon-*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Sem resumo no nome, mas quase nunca mudam.
+/fonts/*
+  Cache-Control: public, max-age=604800
+
+# Índice de nomes: o aplicativo o baixa de outra origem, daí o CORS. Os dados são
+# públicos e o pedido não leva credencial, então vale para qualquer uma.
+/cartas-1.json
+  Access-Control-Allow-Origin: *
+  Cache-Control: no-cache
+/cartas-*.db.gz
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=31536000, immutable
