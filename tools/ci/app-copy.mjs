@@ -30,7 +30,9 @@ async function prepare(file) {
   await until('o deck não foi gravado', async () => (await path()).startsWith('/deck/'));
   await run(`(localStorage.setItem('ensaio', 'sessao-inventada'), true)`);
   await sleep(4_000);
-  await stop();
+  // Sem o force-stop: o Android não copia aplicativo parado à força.
+  shell('input keyevent HOME');
+  await sleep(2_000);
   if (!root(`ls ${DATABASE}`)) throw new Error('não há banco para copiar');
 }
 /** Pede a cópia ao Android e diz quais arquivos foram. */
