@@ -23,6 +23,7 @@ default = ["store"]
 store = [
     "dep:grimorio-store",
     "grimorio-calls/store",
+    "dep:rsqlite-vfs",
     "dep:rusqlite",
     "dep:sqlite-wasm-rs",
     "dep:sqlite-wasm-vfs",
@@ -43,6 +44,7 @@ grimorio-calls.workspace = true
 grimorio-scryfall.workspace = true
 grimorio-store = { workspace = true, optional = true }
 js-sys.workspace = true
+rsqlite-vfs = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true }
 sqlite-wasm-rs = { workspace = true, optional = true }
 sqlite-wasm-vfs = { workspace = true, optional = true }

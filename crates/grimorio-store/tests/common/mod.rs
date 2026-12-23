@@ -50,6 +50,8 @@ pub(crate) struct File {
     path: String,
     #[cfg(target_arch = "wasm32")]
     pool: Pool,
+    #[cfg(target_arch = "wasm32")]
+    cards: Pool,
 }
 
 impl File {
@@ -105,45 +107,64 @@ impl Drop for File {
 #[cfg(target_arch = "wasm32")]
 impl File {
     const VFS: &str = "grimorio-teste";
+    const CARDS: &str = "grimorio-teste-cartas";
 
     pub(crate) async fn new(name: &str) -> Self {
         use rsqlite_vfs::VfsFilesManager;
-        use sqlite_wasm_vfs::sahpool::{OpfsSAHPoolCfgBuilder, install};
-        let config = OpfsSAHPoolCfgBuilder::new()
-            .vfs_name(Self::VFS)
-            .directory(Self::VFS)
-            .clear_on_init(true)
-            .build();
-        let pool = install::<sqlite_wasm_rs::WasmOsCallback>(&config, false)
-            .await
-            .unwrap();
         // Dois arquivos por teste: o banco e o diário dele.
-        pool.ensure_capacity(64).await.unwrap();
+        let pool = Self::open(Self::VFS, 64).await;
         // A pasta é a mesma para todos, e o índice não leva o nome do teste.
-        for name in pool.names().unwrap() {
-            if name.starts_with("cartas-") {
-                pool.remove(&name).unwrap();
-            }
+        let cards = Self::open(Self::CARDS, 6).await;
+        for name in cards.names().unwrap() {
+            cards.remove(&name).unwrap();
         }
         Self {
             path: format!("{name}.db"),
             pool: Pool(pool),
+            cards: Pool(cards),
         }
     }
 
+    async fn open(name: &str, capacity: usize) -> sqlite_wasm_vfs::sahpool::OpfsSAHPoolUtil {
+        use sqlite_wasm_vfs::sahpool::{OpfsSAHPoolCfgBuilder, install};
+        let config = OpfsSAHPoolCfgBuilder::new()
+            .vfs_name(name)
+            .directory(name)
+            .clear_on_init(true)
+            .build();
+        let pool = install::<sqlite_wasm_rs::WasmOsCallback>(&config, false);
+        let pool = pool.await.unwrap();
+        pool.ensure_capacity(capacity).await.unwrap();
+        pool
+    }
+
     pub(crate) fn folder(&self) -> CardFolder {
+        CardFolder::new(self.cards.0.clone(), Self::CARDS)
+    }
+
+    /// A pasta do banco, onde o índice não deve ficar.
+    pub(crate) fn wrong_folder(&self) -> CardFolder {
         CardFolder::new(self.pool.0.clone(), Self::VFS)
+    }
+
+    /// Solta e retoma as duas pastas, como quando o banco vai para outra aba e volta.
+    pub(crate) async fn reopen(&self) {
+        for pool in [&self.cards, &self.pool] {
+            pool.0.pause().unwrap();
+        }
+        for pool in [&self.pool, &self.cards] {
+            pool.0.resume().await.unwrap();
+        }
     }
 
     pub(crate) fn leave(&self, name: &str, bytes: &[u8]) {
         use rsqlite_vfs::transfer::DbTransfer;
-        self.pool.0.import_db_unchecked(name, bytes).unwrap();
+        self.cards.0.import_db_unchecked(name, bytes).unwrap();
     }
 
     pub(crate) fn index_files(&self) -> Vec<String> {
         use rsqlite_vfs::VfsFilesManager;
-        let names = self.pool.0.names().unwrap().into_iter();
-        names.filter(|name| name.starts_with("cartas-")).collect()
+        self.cards.0.names().unwrap()
     }
 
     pub(crate) fn connect(&self) -> Connection {

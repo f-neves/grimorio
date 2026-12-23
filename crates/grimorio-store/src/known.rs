@@ -1,7 +1,7 @@
 //! As cartas que o aparelho já viu, para achá-las sem rede.
 
 use grimorio_core::decks::Printing;
-use grimorio_core::text::normalize_name;
+use grimorio_core::text::{fits_a_name, normalize_name, search_name};
 use rusqlite::{Connection, ToSql};
 
 use crate::lines::check_printing;
@@ -15,12 +15,21 @@ impl Store {
              WHERE n.name = ?1 AND n.is_face = ?2 ORDER BY p.id"
         );
         let find = |name: &String| {
-            let name = normalize_name(&name.replace('’', "'"));
-            let whole = read(&self.conn, &sql, &[&name, &false])?;
-            if whole.is_empty() {
-                return read(&self.conn, &sql, &[&name, &true]);
+            let name = name.replace('’', "'");
+            // Os nomes estão guardados com "æ" ou com "ae", como a carta os mostra.
+            let folded = search_name(&name);
+            let joined = folded.replace("ae", "æ");
+            let mut ways = vec![normalize_name(&name), folded, joined];
+            ways.dedup();
+            for is_face in [false, true] {
+                for name in &ways {
+                    let found = read(&self.conn, &sql, &[name, &is_face])?;
+                    if !found.is_empty() {
+                        return Ok(found);
+                    }
+                }
             }
-            Ok(whole)
+            Ok(Vec::new())
         };
         names.iter().map(find).collect()
     }
@@ -28,11 +37,11 @@ impl Store {
     /// De cada carta, uma impressão por nome. Os nomes mais curtos primeiro, que são
     /// os mais próximos do texto.
     pub fn known_containing(&self, text: &str, limit: u32) -> Outcome<Vec<Printing>> {
-        let (text, words) = words(text);
+        let (text, words) = words(&search_name(text));
         if !fits_a_name(&text) {
             return Ok(Vec::new());
         }
-        let has = " AND instr(n.name, ?) > 0".repeat(words.len());
+        let has = " AND instr(replace(n.name, 'æ', 'ae'), ?) > 0".repeat(words.len());
         let sql = format!(
             "{PRINTING} JOIN (
                SELECT MIN(n.printing_id) AS id, MIN(length(n.name)) AS size
@@ -61,12 +70,6 @@ impl Store {
             Ok(())
         })
     }
-}
-
-/// Texto colado por engano não é nome de carta, e o SQLite recusa a pergunta com palavras
-/// demais. O nome mais comprido tem 141 letras.
-pub(crate) fn fits_a_name(text: &str) -> bool {
-    text.chars().count() <= 300
 }
 
 /// O texto digitado como os nomes são guardados, e as palavras dele. Sem letra nem número,

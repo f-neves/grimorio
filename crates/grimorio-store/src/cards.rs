@@ -10,12 +10,12 @@ use flate2::write::GzDecoder;
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{IndexFile, IndexState};
 use grimorio_core::storage::StoreError;
-use grimorio_core::text::search_name;
+use grimorio_core::text::{fits_a_name, search_name};
 use rusqlite::{Connection, ErrorCode, ToSql};
 use sha2::{Digest, Sha256};
 
 use crate::folder::{CardFolder, PREFIX, SUFFIX};
-use crate::known::{fits_a_name, read, words};
+use crate::known::{read, words};
 use crate::{Outcome, Store, failed};
 
 /// O formato que este programa lê, no `user_version` do arquivo. Quem o grava é o
@@ -94,8 +94,21 @@ impl Store {
         }
     }
 
+    /// A pasta do índice não abriu. O banco segue sem ele, e quem for mantê-lo em dia
+    /// recebe o motivo em vez de baixar um arquivo que não teria onde ficar.
+    #[must_use]
+    pub fn without_cards(self, why: StoreError) -> Self {
+        Self {
+            cards_error: Some(why),
+            ..self
+        }
+    }
+
     /// `None` se não há índice no aparelho.
     pub fn index_state(&self) -> Outcome<Option<IndexState>> {
+        if let Some(why) = &self.cards_error {
+            return Err(why.clone());
+        }
         let current = self.cards.as_ref().and_then(|cards| cards.current.as_ref());
         current.map(Current::state).transpose()
     }

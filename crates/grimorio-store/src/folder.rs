@@ -92,8 +92,9 @@ mod browser {
     use super::{PREFIX, read_only};
     use crate::{Outcome, failed};
 
-    /// A pasta em OPFS, a mesma do banco. Quem a instala deixa lugar para dois arquivos a
-    /// mais: o índice velho e o novo.
+    /// Uma pasta em OPFS só para o índice, com lugar para dois arquivos: o velho e o novo.
+    /// Não pode ser a do banco: a falha ao gravar o nome de um arquivo fecha a pasta
+    /// inteira.
     #[derive(Clone)]
     pub struct CardFolder {
         pool: OpfsSAHPoolUtil,

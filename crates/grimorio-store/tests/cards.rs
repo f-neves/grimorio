@@ -32,6 +32,7 @@ battery! {
     by_part_of_the_name
     a_question_does_not_cost_the_index
     a_file_that_spoils_is_dropped
+    a_folder_that_did_not_open
 }
 
 const OLD: &str = "2020-01-01T00:00:00+00:00";
@@ -263,4 +264,86 @@ fn a_file_that_spoils_is_dropped(file: &File) {
     store.index_containing("opt", 9).unwrap_err();
     assert_eq!(state(&store), None);
     assert_eq!(file.index_files(), Vec::<String>::new());
+}
+
+/// A pasta que não abriu diz por quê antes de alguém baixar o arquivo.
+fn a_folder_that_did_not_open(file: &File) {
+    let why = StoreError::Failed("pasta do índice: sem lugar".to_owned());
+    let mut store = file.store().without_cards(why.clone());
+    assert_eq!(store.index_state(), Err(why));
+    assert_eq!(store.index_containing("opt", 9), Ok(vec![]));
+    store.create_deck("Deck", None).unwrap();
+}
+
+/// A falha do navegador ao gravar o índice, com o banco aberto ao lado.
+#[cfg(target_arch = "wasm32")]
+mod planted {
+    use grimorio_store::{CardFolder, Store};
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    use super::common::File;
+    use super::{NEW, OLD, announced, index, send, state, zipped};
+
+    /// Daqui em diante, nenhum arquivo ganha nome: é o começo dele, na posição 0.
+    const BREAK: &str = "(() => {
+        const files = FileSystemSyncAccessHandle.prototype;
+        const write = files.write;
+        files.write = function (bytes, options) {
+            if (options?.at === 0) throw new DOMException('falha provocada', 'QuotaExceededError');
+            return write.call(this, bytes, options);
+        };
+        globalThis.mend = () => { files.write = write; };
+    })()";
+
+    fn run(script: &str) {
+        js_sys::eval(script).unwrap();
+    }
+
+    /// O banco com um índice velho, depois de falhar a gravação do novo.
+    fn after_the_failure(file: &File, folder: CardFolder) -> Store {
+        let mut store = file.store().with_cards(folder);
+        store.create_deck("Antes", None).unwrap();
+        let old = index(OLD, 1);
+        send(&mut store, &announced(&old), &zipped(&old)).unwrap();
+        let new = index(NEW, 1);
+        run(BREAK);
+        let sent = send(&mut store, &announced(&new), &zipped(&new));
+        run("mend()");
+        sent.unwrap_err();
+        store
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_failure_in_the_index_does_not_stop_the_store() {
+        let file = File::new("falha-no-indice").await;
+        let mut store = after_the_failure(&file, file.folder());
+        store.create_deck("Depois", None).unwrap();
+        // A pasta do índice se fechou inteira: até a próxima abertura, a busca fica sem ele.
+        store.index_containing("adopt", 9).unwrap_err();
+        store.create_deck("Mais um", None).unwrap();
+        drop(store);
+
+        // O velho não foi apagado, e o novo entra.
+        file.reopen().await;
+        let mut store = file.store().with_cards(file.folder());
+        assert_eq!(state(&store), Some((OLD.to_owned(), true)));
+        assert_eq!(store.index_containing("adopt", 9).unwrap().len(), 1);
+        assert_eq!(store.list_decks().unwrap().len(), 3);
+        let new = index(NEW, 1);
+        send(&mut store, &announced(&new), &zipped(&new)).unwrap();
+        assert_eq!(state(&store), Some((NEW.to_owned(), false)));
+    }
+
+    /// Por que a pasta é outra: na do banco, a mesma falha para as gravações.
+    #[wasm_bindgen_test]
+    async fn in_the_folder_of_the_store_it_would() {
+        let file = File::new("pasta-dividida").await;
+        let mut store = after_the_failure(&file, file.wrong_folder());
+        store.create_deck("Depois", None).unwrap_err();
+        drop(store);
+        // Devolve a pasta aos outros testes.
+        file.reopen().await;
+        let store = file.store().with_cards(file.wrong_folder());
+        assert_eq!(store.list_decks().unwrap().len(), 1);
+    }
 }
