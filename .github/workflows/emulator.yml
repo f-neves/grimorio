@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       script:
-        description: 'Roteiro. "Tudo" são os quatro primeiros. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante, e saida espera o PR 57'
+        description: 'Roteiro. "Tudo" são os quatro primeiros. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro'
         type: choice
         default: fumaça
         options: [fumaça, troca de versão, tela do deck, abertura presa, tudo, rede, saida, cabecalhos, busca, WebView antigo]
