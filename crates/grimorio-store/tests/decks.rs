@@ -2619,6 +2619,10 @@ fn timings(file: &File) {
     }
     say(&format!("criar 100 decks: {:.0} ms", now_ms() - start));
 
+    // O pior caso: cada sugerida procura entre pendentes que não são dela.
+    let apart = new_deck(&mut store, "commander");
+    let missing: Vec<_> = (0..100).map(|n| pending(&format!("Falta {n}"))).collect();
+    store.add_cards(&apart, &missing).unwrap();
     let mut measure = |name: &str, work: &mut dyn FnMut(&mut Store, usize)| {
         let mut all: Vec<f64> = (0..20)
             .map(|turn| {
@@ -2634,7 +2638,7 @@ fn timings(file: &File) {
         ));
     };
     measure("listar decks", &mut |store, _| {
-        assert_eq!(store.list_decks().unwrap().len(), 100);
+        assert_eq!(store.list_decks().unwrap().len(), 101);
     });
     measure("abrir um deck", &mut |store, _| {
         assert_eq!(cards(store, &deck).len(), 100);
@@ -2659,10 +2663,6 @@ fn timings(file: &File) {
             store.add_cards(&deck, &list).unwrap();
         });
     }
-    // O pior caso: cada sugerida procura entre pendentes que não são dela.
-    let apart = new_deck(&mut store, "commander");
-    let missing: Vec<_> = (0..100).map(|n| pending(&format!("Falta {n}"))).collect();
-    store.add_cards(&apart, &missing).unwrap();
     for size in [100, 500] {
         let list: Vec<_> = (0..size)
             .map(|n| suggested(printing(&format!("Carta {n}"), "a")))
