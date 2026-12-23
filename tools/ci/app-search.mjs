@@ -1,0 +1,207 @@
+// Adicionar carta pela busca, no Android: com o Scryfall de verdade, sem internet, o Voltar com
+// as duas janelas e o aplicativo encerrado ou o banco ocupado durante a adição.
+//
+//   node tools/ci/app-search.mjs <novo.apk> <pasta de saída>
+//
+// Faz poucos pedidos ao Scryfall, um de cada vez. Liga o modo avião do emulador e o desliga no fim.
+import { spawn } from 'node:child_process';
+import { join } from 'node:path';
+import { sleep } from './chrome.mjs';
+import * as device from './app-device.mjs';
+
+const { DATABASE, ask, back, click, consoleErrors, dialogs, fill, path, pid, press, prove, root, run, send, shell, shot, start, stop, until } = device;
+const [apk, out] = process.argv.slice(2);
+const ADB = join(process.env.ANDROID_HOME, 'platform-tools/adb');
+let deck = '';
+
+const home = async () => {
+  if ((await path()) === '/') return;
+  await stop();
+  await start();
+};
+async function enter() {
+  await home();
+  await click('o deck', `document.querySelector('a[href="/deck/${deck}"]')`);
+  await until('o deck não abriu', async () => (await path()) === `/deck/${deck}` && (await run(`!!document.querySelector('[aria-label="Adicionar carta"]')`)));
+}
+async function type(text) {
+  await until('a busca não abriu', () => run(`!!document.querySelector('dialog[open] input[aria-label="Nome da carta"]')`), 15_000);
+  await run(`(() => { const field = document.querySelector('dialog[open] input[aria-label="Nome da carta"]'); field.value = ${JSON.stringify(text)}; field.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+}
+const found = () => run(`document.querySelector('.found-cards')?.innerText.replace(/\\s+/g, ' ').trim() ?? ''`);
+const isIdle = () => run(`document.querySelector('.found-cards')?.getAttribute('aria-busy') === 'false'`);
+const result = (name) => `[...document.querySelectorAll('.found-cards .card-row')].find((r) => r.innerText.includes(${JSON.stringify(name)}))?.querySelector('.card-open')`;
+async function search(text) {
+  await press('Adicionar carta');
+  await type(text);
+}
+/** Abre a carta achada e espera as edições. */
+async function choose(name) {
+  await until(`"${name}" não foi achada`, () => run(`!!(${result(name)})`), 30_000);
+  await click(name, result(name));
+  await until('a janela da carta não abriu', async () => (await dialogs()) === 2);
+  await until('as edições não chegaram', () => run(`!/Procurando/.test(document.querySelector('.card-choice [role=status]')?.innerText ?? 'Procurando')`), 30_000);
+}
+/** O que o banco tem no deck, por nome. */
+async function saved() {
+  const { cards } = await ask({ read: { deck } });
+  return cards.map(({ name, quantity }) => `${quantity} ${name}`).sort().join(', ');
+}
+async function has(expected) {
+  const now = await saved();
+  if (now !== expected) throw new Error(`o banco devia ter "${expected}", e tem "${now}"`);
+}
+/** O `navigator.onLine` do WebView não acompanha o modo avião: quem responde é o Android. */
+const airplane = async (isOn) => {
+  root(`cmd connectivity airplane-mode ${isOn ? 'enable' : 'disable'}`);
+  await until(`o modo avião não ${isOn ? 'ligou' : 'desligou'} (não é defeito do aplicativo)`, () => {
+    const network = /Active default network: (\S+)/.exec(shell('dumpsys connectivity'))?.[1];
+    if (!network) throw new Error('o Android não disse qual é a rede');
+    return (network === 'none') === isOn;
+  }, 60_000);
+};
+/** Outro processo segura o banco por mais tempo do que a gravação espera. */
+const holdBank = () => spawn(ADB, ['shell', `su 0 sh -c '(echo "BEGIN EXCLUSIVE;"; sleep 14) | sqlite3 ${DATABASE}'`], { stdio: 'ignore' });
+
+await prove(out, {
+  'instala do zero e cria um deck': async () => {
+    const answer = device.install(apk);
+    if (!/Success/.test(answer)) throw new Error(answer);
+    await start();
+    await press('Novo deck');
+    await fill('Busca', 'Criar');
+    await until('o deck não foi gravado', async () => (await path()).startsWith('/deck/'));
+    deck = (await path()).replace('/deck/', '');
+  },
+  'procura no Scryfall, adiciona, e a carta continua depois de reabrir': async () => {
+    device.requests.length = 0;
+    await search('lightning bolt');
+    await choose('Lightning Bolt');
+    if (!device.requests.some((url) => url.startsWith('https://api.scryfall.com/'))) throw new Error('a carta apareceu sem pedido ao Scryfall');
+    await shot('carta-escolhida');
+    const editions = await run(`document.querySelector('.card-choice select').options.length`);
+    await press('Adicionar');
+    await until('a tela não disse que adicionou', () => run(`/adicionada/.test(document.querySelector('.added')?.innerText ?? '')`), 15_000);
+    await until('a janela da carta não fechou', async () => (await dialogs()) === 1);
+    await press('Fechar');
+    await until('a carta não está no deck', () => run(`!!row('Lightning Bolt')`), 15_000);
+    await until('a gravação não terminou', async () => (await saved()) !== '', 15_000);
+    await has('1 Lightning Bolt');
+    await stop();
+    await start();
+    await enter();
+    await until('reaberto, a carta não está no deck', () => run(`!!row('Lightning Bolt')`), 15_000);
+    await has('1 Lightning Bolt');
+    return `${editions} edições para escolher`;
+  },
+  'o Voltar fecha uma janela de cada vez': async () => {
+    await enter();
+    await search('lightning bolt');
+    await choose('Lightning Bolt');
+    for (const [left, what] of [[1, 'só a da carta'], [0, 'a da busca']]) {
+      back();
+      await until(`o Voltar não fechou ${what}`, async () => (await dialogs()) === left, 10_000);
+      await sleep(700);
+      if ((await dialogs()) !== left || (await path()) !== `/deck/${deck}`) throw new Error(`depois de fechar ${what}: ${await dialogs()} janelas em ${await path()}`);
+    }
+    back();
+    await until('não foi para Decks', async () => (await path()) === '/');
+    await has('1 Lightning Bolt');
+  },
+  'a internet cai no meio da busca: diz "Sem internet", e tentar de novo acha': async () => {
+    await enter();
+    const errors = consoleErrors.length;
+    // O pedido fica parado no WebView até o modo avião ligar.
+    const paused = new Promise((ok) => {
+      const hear = ({ method, params }) => {
+        if (method !== 'Fetch.requestPaused') return;
+        device.listeners.delete(hear);
+        ok(params.requestId);
+      };
+      device.listeners.add(hear);
+    });
+    await send('Fetch.enable', { patterns: [{ urlPattern: 'https://api.scryfall.com/*' }] });
+    try {
+      await search('counterspell');
+      const requestId = await Promise.race([paused, sleep(20_000)]);
+      if (!requestId) throw new Error('a busca não pediu nada ao Scryfall');
+      await airplane(true);
+      await send('Fetch.continueRequest', { requestId });
+      await send('Fetch.disable');
+      await until('a busca não terminou', isIdle, 40_000);
+      const text = await found();
+      await shot('sem-internet');
+      if (!/Sem internet/.test(text) || /Nenhuma carta encontrada/.test(text)) throw new Error(`sem internet, a tela disse: ${text}`);
+      // A carta já vista continua à mão.
+      await type('lightning bolt');
+      await until('sem internet, a carta já vista não apareceu', () => run(`!!(${result('Lightning Bolt')})`), 20_000);
+      await type('counterspell');
+      await until('"Tentar de novo" não apareceu', () => run(`!!button('Tentar de novo')`), 40_000);
+    } finally {
+      await airplane(false);
+    }
+    // A rede do emulador demora um pouco a servir depois de voltar.
+    await until('de volta a internet, a carta não foi achada', async () => {
+      if (await run(`!!(${result('Counterspell')})`)) return true;
+      if (await run(`!!button('Tentar de novo')`)) await press('Tentar de novo');
+      await sleep(3_000);
+      return false;
+    }, 60_000);
+    // O WebView escreve no console cada pedido que a rede derrubou.
+    const expected = consoleErrors.splice(errors);
+    const strange = expected.filter((error) => !/ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|ERR_NETWORK_CHANGED|ERR_ADDRESS_UNREACHABLE/.test(error));
+    if (strange.length) throw new Error(`no console: ${strange.join(' | ')}`);
+    await has('1 Lightning Bolt');
+  },
+  'com o banco ocupado, a adição falha com aviso, e a repetição põe a carta uma vez só': async () => {
+    await enter();
+    await search('counterspell');
+    await choose('Counterspell');
+    const errors = consoleErrors.length;
+    const holder = holdBank();
+    await sleep(1_200);
+    await press('Adicionar');
+    await until('o aviso da falha não abriu', () => run(`!!document.querySelector('dialog[open] [role=alert]')`), 30_000);
+    await shot('falha-na-adicao');
+    await new Promise((ok) => holder.on('exit', ok));
+    await press('Tentar de novo');
+    await until('a repetição não gravou', async () => (await saved()).includes('Counterspell'), 20_000);
+    await sleep(1_000);
+    await has('1 Counterspell, 1 Lightning Bolt');
+    const expected = consoleErrors.splice(errors);
+    return expected.length ? `no console, da falha: ${expected.join(' | ')}` : '';
+  },
+  'encerrado durante a adição, a carta entra inteira ou não entra': async () => {
+    const seen = [];
+    let copies = 1;
+    // Do toque à morte: do pedido que não chegou ao banco até o já gravado.
+    for (const wait of [0, 20, 40, 60, 90, 120, 200, 400]) {
+      await enter();
+      await search('counterspell');
+      await choose('Counterspell');
+      const before = pid();
+      // O encerramento parte do aparelho: pelo adb, chegaria sempre depois.
+      const killer = spawn(ADB, ['shell', `su 0 sh -c 'while [ ! -e /data/local/tmp/agora ]; do :; done; kill -9 ${before}'`], { stdio: 'ignore' });
+      await sleep(300);
+      const pressed = run(`(button('Adicionar').click(), true)`).catch(() => {});
+      await sleep(wait);
+      root('touch /data/local/tmp/agora');
+      await until('o aplicativo não morreu (não é defeito dele)', () => pid() !== before, 20_000);
+      await pressed;
+      killer.kill();
+      root('rm -f /data/local/tmp/agora');
+      await stop();
+      const db = device.copyDatabase(`adicao-${wait}`);
+      device.isWhole(db);
+      db.close();
+      await start();
+      const cards = (await ask({ read: { deck } })).cards.filter(({ name }) => name === 'Counterspell');
+      const now = cards[0]?.quantity;
+      if (cards.length !== 1 || (now !== copies && now !== copies + 1)) throw new Error(`eram ${copies}, e depois da morte a ${wait} ms há ${JSON.stringify(cards.map(({ quantity }) => quantity))}`);
+      seen.push(now === copies ? 'não entrou' : 'entrou');
+      copies = now;
+    }
+    await has(`${copies} Counterspell, 1 Lightning Bolt`.split(', ').sort().join(', '));
+    return seen.join(', ');
+  },
+});
