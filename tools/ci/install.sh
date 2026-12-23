@@ -51,6 +51,12 @@ for tool in "$@"; do
 			a7ce5f42f83c7c6d943b64497969a36d496ca7a10f5be1c4e231e4c29684a245
 		echo "$dir/tauri"
 		;;
+	actionlint)
+		fetch actionlint \
+			https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+			8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+		echo "$dir/actionlint"
+		;;
 	*)
 		echo "install.sh: não conheço $tool" >&2
 		exit 1

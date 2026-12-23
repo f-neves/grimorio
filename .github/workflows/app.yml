@@ -15,6 +15,7 @@ on:
     paths:
       - crates/grimorio-app/**
       # O index.html do aplicativo aponta para estes.
+      - crates/grimorio-ui/requirements.js
       - crates/grimorio-ui/style.css
       - crates/grimorio-ui/favicon.svg
       - crates/grimorio-ui/fonts/**
