@@ -144,10 +144,6 @@ impl DeckStore for Bank {
         })
     }
 
-    fn add_cards(&self, _: DeckId, _: Vec<NewDeckCard>) -> Reply<CardsWritten> {
-        unused()
-    }
-
     fn create(&self, _: String, _: Option<String>) -> Reply<DeckSummary> {
         unused()
     }

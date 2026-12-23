@@ -313,19 +313,6 @@ impl Lines {
     }
 }
 
-/// Põe a carta como o banco a põe: soma na linha igual, se houver, ou entra no fim.
-/// Devolve o lugar da linha que ficou com ela.
-pub fn put_line(cards: &mut Vec<DeckCard>, card: DeckCard) -> usize {
-    let key = line_key(&card);
-    let same = cards.iter().position(|other| line_key(other) == key);
-    if let Some(at) = same {
-        cards[at].quantity = cards[at].quantity.saturating_add(card.quantity);
-        return at;
-    }
-    cards.push(card);
-    cards.len() - 1
-}
-
 /// O que diz se duas linhas são a mesma carta, em qualquer impressão. Quem
 /// compara é [`group_cards`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -705,8 +692,8 @@ pub fn over_limit(
 #[cfg(test)]
 mod tests {
     use super::{
-        CardKey, DeckCard, DeckCardId, DeckId, NewDeckCard, NewLine, add_line, edit_lines,
-        group_cards, put_line,
+        CardKey, DeckCard, DeckCardId, DeckId, NewDeckCard, NewLine, NewPrinting, Printing, add_line,
+        edit_lines, group_cards,
     };
     use crate::{csv::CardFinish, deck_import::CardZone};
 
@@ -734,6 +721,43 @@ mod tests {
         }
     }
 
+    /// Soma a carta desta linha, com a edição pedida.
+    fn put(cards: &mut Vec<DeckCard>, line: DeckCard) -> Option<usize> {
+        let printing = line.printing_id.map(|id| {
+            NewPrinting::Asked(Printing {
+                id,
+                oracle_id: "opt".to_owned(),
+                set_code: String::new(),
+                collector_number: String::new(),
+                lang: "en".to_owned(),
+                name: line.name.clone(),
+                printed_name: None,
+                type_line: String::new(),
+                oracle_text: String::new(),
+                mana_cost: String::new(),
+                mana_value: 1.0,
+                colors: Vec::new(),
+                color_identity: Vec::new(),
+                layout: String::new(),
+                has_back: false,
+            })
+        });
+        let new = NewDeckCard {
+            name: line.name,
+            zone: line.zone,
+            quantity: line.quantity,
+            finish: line.finish,
+            proxy: line.proxy,
+            printing,
+        };
+        let line = NewLine {
+            id: line.id,
+            deck_id: line.deck_id,
+            added_at: line.added_at,
+        };
+        add_line(cards, &new, line)
+    }
+
     fn shown(cards: &[DeckCard]) -> Vec<(&str, u32)> {
         cards.iter().map(|c| (&*c.id.0, c.quantity)).collect()
     }
@@ -750,12 +774,12 @@ mod tests {
             line("b", Main, "", "Fogo", 1, false),
         ];
         assert_eq!(
-            put_line(&mut cards, line("n", Main, "opt", "Opt", 3, false)),
-            0
+            put(&mut cards, line("n", Main, "opt", "Opt", 3, false)),
+            Some(0)
         );
         assert_eq!(
-            put_line(&mut cards, line("n", Main, "", "FOGO", 1, false)),
-            1
+            put(&mut cards, line("n", Main, "", "FOGO", 1, false)),
+            Some(1)
         );
         assert_eq!(shown(&cards), [("a", 5), ("b", 2)]);
         // Outra zona, outra edição, proxy, e a pendente de mesmo nome: linha nova.
@@ -766,7 +790,7 @@ mod tests {
             line("f", Main, "", "Opt", 1, false),
         ] {
             let last = cards.len();
-            assert_eq!(put_line(&mut cards, new), last);
+            assert_eq!(put(&mut cards, new), Some(last));
         }
         assert_eq!(cards.len(), 6);
     }
