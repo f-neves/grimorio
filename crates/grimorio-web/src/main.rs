@@ -1,5 +1,7 @@
 //! Entrada do site: monta as telas do `grimorio-ui` na página.
 
+#[cfg(all(not(debug_assertions), target_arch = "wasm32"))]
+mod cards;
 #[cfg(debug_assertions)]
 mod memory;
 
@@ -9,6 +11,7 @@ use leptos::prelude::*;
 const ADVICE: Advice = Advice {
     update: "Recarregue a página para atualizar.",
     restart: "Se continuar assim, feche as outras abas do Grimório e recarregue esta.",
+    unreached: "Confira a internet e tente de novo.",
 };
 
 fn main() {
@@ -22,11 +25,14 @@ fn main() {
         use std::rc::Rc;
 
         let (decks, access) = grimorio_web::page::open();
-        let cards = grimorio_web::page::card_search(&decks);
+        let ours = decks.clone();
         Some(grimorio_ui::Stores {
             decks: Rc::new(decks),
             access: Rc::new(access),
-            cards: Rc::new(cards),
+            cards: Rc::new(move || {
+                let decks = ours.clone();
+                Box::pin(async move { cards::card_search(&decks).await })
+            }),
             advice: ADVICE,
         })
     };

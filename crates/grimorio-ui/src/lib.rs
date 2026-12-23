@@ -6,6 +6,7 @@
 mod access;
 mod add_card;
 pub mod browser;
+mod deck_code;
 mod deck_list;
 mod deck_screen;
 mod deck_view;
@@ -28,7 +29,8 @@ mod writes;
 
 use access::{Access, OtherTab, OtherTabCover, is_covered};
 pub use access::{Advice, Stores};
-use add_card::Cards;
+use deck_code::DeckCode;
+pub use deck_code::LoadCards;
 use deck_list::DeckList;
 use deck_screen::DeckScreen;
 use decks::Decks;
@@ -61,7 +63,7 @@ fn connect(stores: Stores) -> Notices {
         cards,
         advice,
     } = stores;
-    provide_context(Cards::new(cards));
+    provide_context(DeckCode::new(cards));
     let access = Access::new(access, advice);
     let notices = Notices {
         access,
@@ -144,9 +146,14 @@ fn DialogNotices() -> impl IntoView {
         let held = move || {
             let held = failure.held() + &over_limit.held();
             (!held.is_empty()).then(|| {
+                let next = if failure.can_retry_held() {
+                    "Para ver os detalhes e tentar de novo, feche esta janela."
+                } else {
+                    "Os detalhes aparecem quando esta janela fechar."
+                };
                 view! {
                     <p class="dialog-message">
-                        {held} "Os detalhes aparecem quando esta janela fechar."
+                        {held} {next}
                     </p>
                 }
             })

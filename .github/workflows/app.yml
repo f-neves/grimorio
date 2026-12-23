@@ -24,6 +24,7 @@ on:
       - Cargo.toml
       - rust-toolchain.toml
       - .cargo/config.toml
+      - tools/split/**
       - tools/ci/install.sh
       - tools/ci/android.sh
       - tools/ci/check-apk.sh
@@ -38,6 +39,7 @@ on:
       - Cargo.toml
       - rust-toolchain.toml
       - .cargo/config.toml
+      - tools/split/**
       - tools/ci/install.sh
       - tools/ci/android.sh
       - tools/ci/check-apk.sh
@@ -81,6 +83,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.abi }}
+          workspaces: |
+            .
+            tools/split
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # As bibliotecas do Tauri e dos plugins dele também trazem dependências do
       # Gradle, então a versão delas entra na chave.
@@ -104,7 +109,9 @@ jobs:
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" tauri trunk wasm-bindgen wasm-opt >> "$GITHUB_PATH"
       # O `beforeBuildCommand` chama o trunk com `--offline`, como no ci.yml.
       - name: Dependências
-        run: cargo fetch --locked
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path tools/split/Cargo.toml
       # O versionCode é o número da rodada, que só cresce: o Android não instala um
       # menor por cima. Renomear ou recriar este workflow zera a contagem, e o APK
       # deixa de instalar por cima do anterior. O versionName leva o commit.
