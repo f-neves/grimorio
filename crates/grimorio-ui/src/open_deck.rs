@@ -6,7 +6,7 @@ use grimorio_core::{
     deck_import::CardZone,
     decks::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-        DeckWritten, edit_lines,
+        DeckWritten, NewDeckCard, NewPrinting, edit_lines, line_key, put_line,
     },
     storage::Reply,
 };
@@ -16,7 +16,7 @@ use crate::{
     Notices,
     deck_list::DeckList,
     over_limit::OverLimitNotice,
-    writes::{Change, Mark, Missing, Settled, Write, Writes, landed_by, one},
+    writes::{Change, Fate, Mark, Missing, Settled, Write, Writes, landed_by, one},
 };
 
 /// Os decks abertos. Vivem com o aplicativo: uma gravação pode responder depois que
@@ -81,6 +81,17 @@ impl OpenDecks {
     }
 }
 
+/// Começo do id da carta que ainda não existe no banco.
+const NEW: &str = "nova-";
+
+/// Uma carta que se pediu para pôr.
+#[derive(Clone)]
+pub(crate) struct Added {
+    pub(crate) fate: ArcRwSignal<Fate>,
+    /// Com quantas a linha ficou, pela resposta do banco.
+    pub(crate) total: ArcRwSignal<Option<u32>>,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct OpenDeck {
     id: StoredValue<DeckId>,
@@ -88,6 +99,8 @@ pub(crate) struct OpenDeck {
     writes: Writes<Deck>,
     list: DeckList,
     over_limit: OverLimitNotice,
+    /// Quantas cartas já se pediu para pôr.
+    added: StoredValue<u32>,
 }
 
 impl OpenDeck {
@@ -100,6 +113,7 @@ impl OpenDeck {
             writes: Writes::new(read, &shared.notices),
             list: shared.list,
             over_limit: shared.notices.over_limit,
+            added: StoredValue::new(0),
         }
     }
 
@@ -168,6 +182,77 @@ impl OpenDeck {
         self.writes.load();
     }
 
+    /// A carta está na tela, mas o banco ainda não respondeu com o id dela?
+    pub(crate) fn is_new(card: &DeckCardId) -> bool {
+        card.0.starts_with(NEW)
+    }
+
+    /// O id de uma carta até o banco responder. Traz o do deck: dois decks abertos
+    /// podem ter cada um a sua primeira carta nova.
+    fn new_id(self) -> DeckCardId {
+        self.added.update_value(|added| *added += 1);
+        let deck = self.id.get_value();
+        DeckCardId(format!("{NEW}{}-{}", deck.0, self.added.get_value()))
+    }
+
+    /// Põe uma carta.
+    pub(crate) fn add_card(self, card: NewDeckCard) -> Added {
+        let printing = card.printing.as_ref().map(NewPrinting::printing);
+        let shown = DeckCard {
+            id: self.new_id(),
+            deck_id: self.id.get_value(),
+            zone: card.zone,
+            name: card.name.clone(),
+            quantity: card.quantity,
+            finish: card.finish,
+            proxy: card.proxy,
+            oracle_id: printing.map(|printing| printing.oracle_id.clone()),
+            printing_id: printing.map(|printing| printing.id.clone()),
+            printing: printing.cloned(),
+            // A mais nova de todas, até o banco dizer a hora.
+            added_at: i64::MAX,
+        };
+        let mut cards = self
+            .known()
+            .with_untracked(|deck| deck.as_ref().map_or_default(|deck| deck.cards.clone()));
+        let at = put_line(&mut cards, shown.clone());
+        // A linha pode trocar de id quando o banco responder. A chave dela, não.
+        let line = line_key(&shown);
+        let targets = HashSet::from([cards[at].id.0.clone(), line_target(&shown)]);
+        let added = Added {
+            fate: ArcRwSignal::new(Fate::Waiting),
+            total: ArcRwSignal::new(None),
+        };
+        let total = added.total.clone();
+        let id = self.id.get_value();
+        let wanted = shown.clone();
+        self.writes.push(Write {
+            title: "Não consegui adicionar a carta",
+            name: format!("{} · {}", card.name, self.name()),
+            targets: Arc::new(targets),
+            mark: Mark::Saving,
+            landed: Arc::new(move |before: &Deck, now: &Deck| has_landed(before, now, &wanted)),
+            needs_answer: false,
+            fate: Some(added.fate.clone()),
+            preview: Arc::new(move |deck| {
+                put_line(&mut deck.cards, shown.clone());
+            }),
+            send: Arc::new(move |_| {
+                let call = |store: &Rc<dyn DeckStore>| store.add_card(id.clone(), card.clone());
+                let reply = self.store.with_value(call);
+                let (line, total) = (line.clone(), total.clone());
+                Box::pin(async move {
+                    let written = reply.await?;
+                    let mut changed = written.changed.iter();
+                    let put = changed.find(|card| line_key(card) == line);
+                    total.set(put.map(|card| card.quantity));
+                    Ok(self.settle(written, true))
+                })
+            }),
+        });
+        added
+    }
+
     /// Zero tira a carta do deck.
     pub(crate) fn set_quantity(self, card: DeckCardId, quantity: u32, warns: bool) {
         let ids = vec![card.clone()];
@@ -213,16 +298,30 @@ impl OpenDeck {
     pub(crate) fn clear(self) {
         let ids = self.known().with_untracked(|deck| {
             let cards = deck.iter().flat_map(|deck| &deck.cards);
-            cards.map(|card| card.id.clone()).collect()
+            cards
+                .flat_map(|card| [card.id.0.clone(), line_target(card)])
+                .collect()
         });
+        let targets: HashSet<_> = ids;
+        if targets.is_empty() {
+            return;
+        }
         let id = self.id.get_value();
-        self.write_cards(
-            "Não consegui esvaziar o deck",
-            ids,
-            false,
-            |card| card.quantity = 0,
-            move |store| store.clear(id.clone()),
-        );
+        self.writes.push(Write {
+            title: "Não consegui esvaziar o deck",
+            name: self.name(),
+            targets: Arc::new(targets),
+            mark: Mark::Saving,
+            // Pelas cartas, e não pelos ids: a que ainda se grava vai trocar o seu.
+            landed: Arc::new(|_, now: &Deck| now.cards.is_empty()),
+            needs_answer: false,
+            fate: None,
+            preview: Arc::new(|deck| deck.cards.clear()),
+            send: Arc::new(move |_| {
+                let reply = self.store.with_value(|store| store.clear(id.clone()));
+                Box::pin(async move { reply.await.map(|written| self.settle(written, false)) })
+            }),
+        });
     }
 
     pub(crate) fn set_virtual(self, is_virtual: bool) {
@@ -257,6 +356,7 @@ impl OpenDeck {
             mark: Mark::Saving,
             landed: landed_by(preview.clone()),
             needs_answer: false,
+            fate: None,
             preview,
             send: Arc::new(move |_| {
                 let call = |store: &Rc<dyn DeckStore>| store.update(id.clone(), change.clone());
@@ -289,21 +389,29 @@ impl OpenDeck {
         let only = ids.first().filter(|_| ids.len() == 1);
         let only = only.and_then(|id| untrack(|| self.card(id, StoredValue::new(0))));
         // Também a linha em que outra se junta: repetir uma gravação antiga dela
-        // perderia as cópias que chegaram.
+        // perderia as cópias que chegaram. E a chave de cada linha, antes e depois: a
+        // carta recém-posta troca de id.
         let mut targets: HashSet<_> = ids.iter().map(|id| id.0.clone()).collect();
+        let mut lines = Vec::new();
         self.known().with_untracked(|deck| {
             let before = deck.as_ref().map_or(&[][..], |deck| &deck.cards);
+            let is_cited = |card: &&DeckCard| targets.contains(&card.id.0);
+            lines.extend(before.iter().filter(is_cited).map(line_target));
             let mut after = before.to_vec();
             edit_lines(&mut after, &ids, &shown);
             // Quem fica está na mesma ordem de antes.
             let mut before = before.iter();
             for card in after {
                 let old = before.find(|old| old.id == card.id);
-                if old.is_some_and(|old| old.quantity != card.quantity) {
+                if old.is_some_and(|old| old.quantity != card.quantity)
+                    || targets.contains(&card.id.0)
+                {
+                    lines.push(line_target(&card));
                     targets.insert(card.id.0);
                 }
             }
         });
+        targets.extend(lines);
         let deck = self.name();
         let name = only.map_or_else(|| deck.clone(), |card| format!("{} · {deck}", card.name));
         let preview: Change<Deck> = Arc::new(move |deck| {
@@ -317,6 +425,7 @@ impl OpenDeck {
             landed: landed_by(preview.clone()),
             // Mover pode ter juntado a carta a outra: pedir de novo não a acharia.
             needs_answer: false,
+            fate: None,
             preview,
             send: Arc::new(move |_| {
                 let reply = self.store.with_value(|store| call(&**store));
@@ -357,5 +466,98 @@ impl OpenDeck {
                 }
             }),
         }
+    }
+}
+
+/// O alvo que diz a linha da carta, mesmo quando ela troca de id. O aviso de falha é um
+/// só para todos os decks: sem o deck na chave, a mesma carta em outro o alcançaria.
+fn line_target(card: &DeckCard) -> String {
+    format!("{}:{}", card.deck_id.0, line_key(card))
+}
+
+/// A linha da carta já tem as cópias que se pediu para somar?
+fn has_landed(before: &Deck, now: &Deck, card: &DeckCard) -> bool {
+    let copies = |deck: &Deck| {
+        let mut cards = deck.cards.clone();
+        let line = DeckCard {
+            quantity: 0,
+            ..card.clone()
+        };
+        let at = put_line(&mut cards, line);
+        cards[at].quantity
+    };
+    copies(now) >= copies(before).saturating_add(card.quantity)
+}
+
+#[cfg(test)]
+mod tests {
+    use grimorio_core::{
+        csv::CardFinish,
+        deck_import::CardZone,
+        decks::{Deck, DeckCard, DeckCardId, DeckId, DeckSummary},
+    };
+
+    use super::{has_landed, line_target};
+
+    fn card(quantity: u32, zone: CardZone) -> DeckCard {
+        DeckCard {
+            id: DeckCardId(format!("{quantity}-{zone:?}")),
+            deck_id: DeckId("deck".to_owned()),
+            zone,
+            name: "Shock".to_owned(),
+            quantity,
+            finish: CardFinish::Nonfoil,
+            proxy: false,
+            oracle_id: None,
+            printing_id: Some("shock".to_owned()),
+            printing: None,
+            added_at: 0,
+        }
+    }
+
+    fn deck(cards: Vec<DeckCard>) -> Deck {
+        Deck {
+            summary: DeckSummary {
+                id: DeckId("deck".to_owned()),
+                name: String::new(),
+                format: None,
+                is_virtual: false,
+                cover: None,
+                commander: None,
+                card_count: 0,
+                colors: Vec::new(),
+            },
+            cards,
+        }
+    }
+
+    #[test]
+    fn a_line_is_known_by_its_deck_and_not_by_its_id() {
+        let new = card(1, CardZone::Main);
+        let saved = DeckCard {
+            id: DeckCardId("outro".to_owned()),
+            quantity: 4,
+            ..new.clone()
+        };
+        assert_eq!(line_target(&new), line_target(&saved));
+        let elsewhere = DeckCard {
+            deck_id: DeckId("outro".to_owned()),
+            ..new.clone()
+        };
+        assert_ne!(line_target(&new), line_target(&elsewhere));
+        assert_ne!(line_target(&new), line_target(&card(1, CardZone::Side)));
+    }
+
+    #[test]
+    fn an_added_card_is_told_from_the_copies_that_were_there() {
+        let new = card(2, CardZone::Main);
+        let had = |quantity| deck(vec![card(quantity, CardZone::Main)]);
+        assert!(has_landed(&deck(Vec::new()), &had(2), &new));
+        assert!(has_landed(&had(1), &had(3), &new));
+        assert!(!has_landed(&had(1), &had(1), &new));
+        assert!(!has_landed(&had(2), &had(2), &new));
+        assert!(!has_landed(&deck(Vec::new()), &deck(Vec::new()), &new));
+        let elsewhere = deck(vec![card(2, CardZone::Side)]);
+        assert!(!has_landed(&deck(Vec::new()), &elsewhere, &new));
     }
 }

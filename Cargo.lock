@@ -1375,6 +1375,7 @@ version = "0.1.0"
 dependencies = [
  "grimorio-calls",
  "grimorio-core",
+ "grimorio-scryfall",
  "grimorio-store",
  "grimorio-ui",
  "js-sys",
@@ -1455,6 +1456,29 @@ dependencies = [
  "sqlite-wasm-vfs",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
+]
+
+[[package]]
+name = "grimorio-supabase"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
+]
+
+[[package]]
+name = "grimorio-sync"
+version = "0.1.0"
+dependencies = [
+ "grimorio-core",
+ "grimorio-supabase",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

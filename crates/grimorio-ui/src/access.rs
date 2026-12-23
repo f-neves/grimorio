@@ -7,6 +7,7 @@ use std::{fmt, rc::Rc};
 
 use grimorio_core::{
     decks::DeckStore,
+    search::CardSearch,
     storage::{StoreAccess, StoreError, StoreStatus, TakeOver},
 };
 use leptos::{html, prelude::*, wasm_bindgen::JsCast, web_sys};
@@ -20,6 +21,8 @@ pub struct Stores {
     pub decks: Rc<dyn DeckStore>,
     /// Se o banco está ao alcance.
     pub access: Rc<dyn StoreAccess>,
+    /// A busca de cartas, uma só por página: é ela que conta os pedidos à rede.
+    pub cards: Rc<dyn CardSearch>,
     /// O que muda entre o site e o aplicativo nos avisos.
     pub advice: Advice,
 }

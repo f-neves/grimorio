@@ -236,6 +236,37 @@ Linha que se juntou a outra, também a que sai porque a lista trocou a edição 
 
 Bateria nos dois lados: `cargo test -p grimorio-store`, e o mesmo com `--target wasm32-unknown-unknown`, que abre o Chrome sem janela e grava em OPFS. O segundo precisa do `wasm-bindgen-test-runner` 0.2.130 no `PATH`, do `chromedriver` da versão do Chrome em `CHROMEDRIVER` e de um `clang` com alvo WebAssembly. O teste `timings` só mede e fica de fora: roda com `-- --include-ignored timings`.
 
+## `grimorio-supabase`
+
+Cliente do Supabase: entra na conta, mantém a sessão e lê tabelas. Não grava em tabela nenhuma, não conhece o Grimório e não depende de outro crate daqui.
+
+| Item | O que é |
+|---|---|
+| `Config::new` | endereço e chave pública do projeto, vindos da montagem. `None` se falta um deles, ou se o endereço não é `https` (ou `http` no próprio computador) |
+| `Supabase::sign_in` | e-mail e senha; devolve o `User`. A senha não é guardada |
+| `Supabase::sign_out` | sai só deste aparelho. A sessão some daqui mesmo com erro, que só diz que o servidor não ficou sabendo |
+| `Supabase::user` | de quem é a sessão guardada, sem perguntar ao servidor |
+| `Supabase::read` | uma página de um `Select`, com a contagem exata. Pede o usuário: se a sessão agora é de outro, recusa |
+| `Transport`, `SessionStorage` | a rede com o relógio, e o lugar da sessão. No WebAssembly são `Fetch` e `LocalStorage` |
+
+- Senha, chave, sessão, e-mail, corpo de resposta e valor de consulta não aparecem em `Debug` nem em mensagem de erro. Do servidor, só passa o código do erro, e só se tiver forma de código.
+- A sessão é renovada 90 segundos antes de vencer, contando o tempo desde que chegou, pelo relógio do aparelho: hora errada não atrapalha. Se o servidor disser antes que venceu, renova uma vez e pede de novo.
+- A sessão guardada só é apagada ao sair ou quando o servidor diz que ela acabou. Sem rede, ou com outra resposta no caminho, fica.
+- Duas abas: se a sessão guardada mudou durante a renovação, vale a guardada.
+- Uma leitura sem resposta ou com erro 5xx é pedida até três vezes. Entrar e renovar, uma só.
+- Resposta de mais de 16 MB é largada (`TooBig`), e a que passa 20 segundos parada, também (`Offline`).
+
+## `grimorio-sync`
+
+A conta do site antigo (ADR 0009). Só lê.
+
+`download` devolve a `Account` inteira ou um erro, nunca uma parte: decks, cartas, coleção, locais, etiquetas e cartas usadas em vários decks, cada linha com o `id` que tem na conta e na forma `Raw...` que `grimorio-core::backup` confere.
+
+- Só pede as colunas usadas, em páginas pela chave. Se a contagem não fecha, `Incomplete`; linha de outro usuário, `NotYours`.
+- As tabelas não são lidas no mesmo instante. Carta sem o deck dela, ou coleção sem o local, faz ler tudo mais uma vez.
+- Lista vazia não prova conta vazia: a tabela que nega o acesso também volta sem linhas. A tela não pode dizer que a conta está vazia sem essa ressalva.
+- A sessão fica em `SESSION_KEY`, que não é a chave do site antigo.
+
 ## `grimorio-ui`
 
 Telas e componentes em Leptos, comuns ao site e ao aplicativo.
@@ -285,10 +316,30 @@ O que a casca garante às telas:
 
 - **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. Nas outras telas que têm a barra `.tabs`, passa antes por Decks, tocando na aba com `data-home-tab`. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
 - **Barras e teclado:** o WebView termina antes deles, então os `safe-area-inset` valem zero.
+- **Endereço de fora:** a página não sai do aplicativo. Link, troca de endereço e formulário para outro lugar são recusados, sem aviso. Documento feito na própria página, por `blob:`, também: a casca só aceita `http` na origem do aplicativo. O link que tiver de abrir no navegador do celular vai precisar de um comando da casca, que ainda não existe. São duas travas, a recusa de navegação da casca e o `form-action` da política, e tirar qualquer uma reabre a saída. Medido no Android 14, WebView 113:
+
+  | Jeito de sair | sem trava | só a política | só a casca | as duas |
+  |---|---|---|---|---|
+  | link, na mesma janela ou em outra | sai | sai | fica | fica |
+  | troca de endereço, janela nova | sai | sai | fica | fica |
+  | formulário por GET | sai | fica | fica | fica |
+  | formulário por POST | sai | fica | sai | fica |
 - **Giro, segundo plano e ajustes do Android** (letra, tema, cor, idioma): a página não recarrega.
 - **Aplicativo encerrado pelo Android:** reabre na tela em que estava, com o Voltar funcionando. Quem o fecha e abre de novo começa em `/`. A casca guarda só o endereço: a mudança já gravada fica, e a janela aberta com texto se perde.
 - **Banco:** o arquivo `grimorio.db`, na pasta de dados do pacote, atendido por uma thread só, na ordem dos pedidos. `link::open()` devolve as mesmas duas metades do site. Não há outra aba: `InUse`, `InOtherTab` e `Unsupported` não acontecem. Um pânico no meio de um pedido volta `Interrupted`, com a gravação desfeita, e o banco reabre sozinho: o estado passa por `Opening` e volta a `Ready`, para a tela reler. Depois de uma abertura que falhou, o próximo pedido tenta abrir de novo, então repetir a leitura basta. `retry()` em `Opening` põe outra abertura na fila: se a primeira falhar, a tela continua esperando a segunda. Uma abertura presa de verdade não é interrompida, e a outra espera por ela.
 - **Ao fechar:** quando o Android destrói a atividade, a casca espera a fila do banco por até 2 s e encerra o processo. Entra o que terminar nesse prazo, inclusive o pedido em curso. O resto se perde sem aviso, e o arquivo fica íntegro: um pedido entra inteiro ou não entra. Só a resposta do banco confirma a gravação. Processo morto de uma vez, por falta de memória ou à força, não tem essa espera.
 - **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo, as imagens de carta de `cards.scryfall.io` e, nos pedidos de dados, `https://api.scryfall.com`. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
+
+**O que sai do aparelho para o Scryfall**, em cada pedido, além do endereço pedido. Medido no emulador, Android 14, WebView 113:
+
+| Cabeçalho | Busca (`api.scryfall.com`) | Imagem (`cards.scryfall.io`) |
+|---|---|---|
+| `X-Requested-With` | o nome do pacote, `com.neves.grimorio.dev` | o mesmo |
+| `User-Agent` | versão do Android e do WebView. A casca tira o modelo do aparelho e a montagem do Android | o mesmo |
+| `Accept-Language` | o idioma do aparelho | o mesmo |
+| `Referer` | `http://tauri.localhost/` | o mesmo |
+| `Origin` | `http://tauri.localhost` | não sai |
+
+A tabela lista o que pode dizer algo do aparelho ou do aplicativo; `Accept`, `Accept-Encoding` e os `Sec-Fetch-*` saem como em qualquer página. O `X-Requested-With` é posto pelo WebView. Segundo a documentação do androidx.webkit, a chamada que o desligava não tem mais efeito desde a versão 1.15; não foi experimentada aqui.
 
 Os contratos de busca e de sincronização entram com as suas tarefas.

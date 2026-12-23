@@ -62,7 +62,7 @@ async function upload(most = Infinity) {
     for (let sent = 0; sent < most; sent += 1) {
       const read = readSync(input, part, 0, PART, null);
       if (!read) break;
-      await backup({ append: { part: part.toString('base64', 0, read) } });
+      await backup({ append: { at: sent * PART, part: part.toString('base64', 0, read) } });
     }
   } finally {
     closeSync(input);
@@ -119,6 +119,17 @@ await prove(out, {
     if (!left()) throw new Error('o envio não deixou arquivo: a prova não prova nada');
     await start();
     // A página aparece depois de o banco abrir.
+    isClean();
+  },
+  'página recarregada no meio do envio: o arquivo some': async () => {
+    await upload(20);
+    if (!left()) throw new Error('o envio não deixou arquivo: a prova não prova nada');
+    const before = pid();
+    await run('window.isOld = true');
+    await device.send('Page.reload');
+    await until('a página não recarregou', async () => (await run('!window.isOld')) && (await device.isReady()));
+    // Se o aplicativo tivesse reaberto, quem limparia seria a abertura do banco.
+    if (pid() !== before) throw new Error('o aplicativo não é mais o mesmo');
     isClean();
   },
   'a conferência acusa um arquivo esquecido': () => {

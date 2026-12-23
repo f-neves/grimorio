@@ -102,7 +102,7 @@ await prove(out, {
     if (now < schema) throw new Error(`o banco foi da versão ${schema} para a ${now}`);
     // A regra vê mesmo o que sai: um pedido de propósito tem de ser contado.
     await start();
-    await run(`await fetch('https://api.scryfall.com/').then(() => true, () => false)`);
+    await run(`await fetch('https://api.scryfall.com/cards/named?exact=Opt').then(() => true, () => false)`);
     if (!packets()) throw new Error('a contagem da rede não viu um pedido feito de propósito (não é defeito do aplicativo)');
     await stop();
     requests.length = 0;

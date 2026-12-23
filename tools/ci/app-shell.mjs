@@ -151,6 +151,12 @@ const WAYS = {
   'toque num link': `Object.assign(document.createElement('a'), { href: '${OUTSIDE}' }).click()`,
   'link para outra janela': `(() => { const link = Object.assign(document.createElement('a'), { href: '${OUTSIDE}', target: '_blank' }); document.body.append(link); link.click(); link.remove(); })()`,
   'janela nova': `(window.open('${OUTSIDE}'), true)`,
+  // O sistema dá a volta para esta máquina em todo nome que acaba em `.localhost`.
+  'nome parecido': `location.assign('https://tauri.localhost.localhost:${OUTSIDE_PORT}/')`,
+  'porta trocada': `location.assign('http://tauri.localhost:${OUTSIDE_PORT}/')`,
+  'esquema trocado': `location.assign('https://tauri.localhost/')`,
+  'outro aplicativo, por intent:': `location.assign('intent://localhost:${OUTSIDE_PORT}/#Intent;scheme=https;action=android.intent.action.VIEW;end')`,
+  'documento feito na página, por blob:': `location.assign(URL.createObjectURL(new Blob(['fora'], { type: 'text/html' })))`,
   'formulário, por GET': `(() => { const form = Object.assign(document.createElement('form'), { action: '${OUTSIDE}por-get' }); document.body.append(form); form.submit(); form.remove(); })()`,
   'formulário, por POST': `(() => { const form = Object.assign(document.createElement('form'), { action: '${OUTSIDE}por-post', method: 'post' }); document.body.append(form); form.submit(); form.remove(); })()`,
 };
@@ -177,7 +183,8 @@ const leaving = {
         await sleep(2_000);
       }).catch(() => []);
       barred.push(...found.map((one) => `${way}: ${one}`));
-      const stayed = await run(`window.mark === true && location.origin === 'http://tauri.localhost'`).catch(() => false);
+      const front = device.shell('dumpsys activity activities | grep -m1 ResumedActivity');
+      const stayed = front.includes(device.PACKAGE) && (await run(`window.mark === true && location.origin === 'http://tauri.localhost'`).catch(() => false));
       console.log(`  ${way}: ${stayed ? 'a página ficou' : 'a página saiu'}, ${calls} conexões de fora, violação: ${found.join('; ') || 'nenhuma'}`);
       if (stayed && !calls) continue;
       left.push(way);
@@ -190,7 +197,7 @@ const leaving = {
     if (left.length) throw new Error(`saiu por: ${left.join(', ')}`);
     if (!(await showsDeck())) throw new Error(`a tela mudou: ${await text()}`);
     // A casca não vê o POST: esse, só a política barra. O resto, até o formulário por GET, para
-    // antes, sem violação. Sem as travas, o roteiro sai pelos seis.
+    // antes, sem violação. Sem as travas, o roteiro sai.
     same(barred, [`formulário, por POST: form-action ${OUTSIDE}por-post`]);
   },
   'as janelas com formulário, de texto e de quantidade, continuam funcionando': async () => {

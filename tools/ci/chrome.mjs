@@ -35,6 +35,9 @@ const TYPES = {
   '.svg': 'image/svg+xml',
 };
 
+// O manifesto do índice de nomes, que não vem no dist/: é publicado ao lado do site.
+const INDEX_MANIFEST = '/cartas-1.json';
+
 export const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 /**
@@ -48,6 +51,12 @@ async function serve(dist, answer) {
     if (await answer(path, res)) return;
     let file = join(dist, path);
     let body = file.startsWith(dist + sep) ? await readFile(file).catch(() => null) : null;
+    // Sem ele a página só avisa no console. Um 404 contaria como erro de quem o pediu, e
+    // conforme a pressa da aba. Qualquer outro arquivo ausente continua sendo erro.
+    if (body === null && path === INDEX_MANIFEST) {
+      res.writeHead(200, { 'content-type': TYPES['.json'] }).end('{}');
+      return;
+    }
     if (body === null && extname(path)) {
       res.writeHead(404).end();
       return;
