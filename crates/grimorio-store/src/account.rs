@@ -9,11 +9,12 @@ use grimorio_core::collection::LocationId;
 use grimorio_core::decks::DeckId;
 use grimorio_core::import::{
     Import, ImportChoice, ImportConfirmation, ImportContent, ImportDone, ImportLocation,
-    ImportTable, MOST_NAMED, MOST_ROWS, RawCard, RawDeck, RawImport, RawRow, Sample, uuid,
+    ImportTable, MOST_NAMED, MOST_ROWS, RawCard, RawDeck, RawImport, RawLocation, RawRow, Sample,
+    uuid,
 };
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, Row, params};
 use serde_json::{Map, Value};
 
 use crate::backup::{MOST_NOTES, MOST_TEXT};
@@ -344,12 +345,8 @@ fn plan(conn: &Connection, incoming: &Incoming, choice: ImportChoice) -> Outcome
         compare_collection(&stored, all, &mut changes)?;
     }
     if compares_locations {
-        let new = changes.others.new;
-        compare_others(&stored, &all.locations, &mut changes)?;
-        // Os que entram agora com a coleção não são só notícia.
-        if !collection_came && has_collection {
-            changes.others.new = new;
-        }
+        let are_entering = !collection_came && has_collection;
+        compare_locations(&stored, &all.locations, are_entering, &mut changes)?;
     }
     if has_come {
         compare_others(&stored, &all.tags, &mut changes)?;
@@ -855,6 +852,21 @@ fn compare_collection(
         count(collection, fate);
         collection_names.push(name(owned));
     })
+}
+
+/// Os locais novos que entram agora, com a coleção, não são só notícia.
+fn compare_locations(
+    stored: &Stored,
+    now: &[RawLocation],
+    are_entering: bool,
+    changes: &mut AccountChanges,
+) -> Outcome<()> {
+    let new = changes.others.new;
+    compare_others(stored, now, changes)?;
+    if are_entering {
+        changes.others.new = new;
+    }
+    Ok(())
 }
 
 fn compare_others<T: RawRow>(
