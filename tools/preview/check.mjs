@@ -46,7 +46,7 @@ if (!isLocal && !origin?.startsWith('https://')) giveUp(`o endereço não é htt
 if (published) {
   const lines = readFileSync(published, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
   const targets = lines.find(({ type }) => type === 'deploy')?.targets ?? [];
-  if (!targets.includes(origin)) giveUp(`PREVIEW_URL é ${origin}, e o wrangler publicou em ${targets.join(', ') || 'lugar nenhum'}`);
+  if (!targets.includes(origin)) giveUp('o wrangler não publicou no endereço de PREVIEW_URL');
 }
 
 const security = securityHeaders(readFileSync(join(dist, 'index.html'), 'utf8'));

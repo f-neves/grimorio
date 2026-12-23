@@ -42,6 +42,8 @@ battery! {
     random_accounts_add_up
     downloading_again_never_doubles
     locations_alone_are_not_the_collection
+    a_place_keeps_the_name_it_has_here
+    places_are_followed_by_their_id
     decks_without_cards_wait_for_them
     each_deck_waits_for_its_own_cards
     what_is_kept_has_the_names_of_the_account
@@ -777,6 +779,185 @@ fn locations_alone_are_not_the_collection(file: &File) {
         (6, 1)
     );
     assert_eq!(asks(&mut store, &account(), ALL).confirmation, None);
+}
+
+/// Os locais vieram antes da coleção. O que mudou de nome aqui recebe as cartas dele, mesmo que
+/// outro tenha tomado o nome antigo. O apagado volta com o nome da conta.
+fn a_place_keeps_the_name_it_has_here(file: &File) {
+    let mut denied = account();
+    denied.collection.clear();
+    let old = denied.locations[0].name.clone().unwrap();
+    let places = |store: &Store| -> Vec<(String, u64)> {
+        let places = store.shelves().unwrap().locations.into_iter();
+        places.map(|at| (at.name, at.totals.copies)).collect()
+    };
+    let enter = |store: &mut Store| {
+        let question = asks(store, &account(), ALL);
+        confirm(store, &question, ALL);
+    };
+
+    let mut store = file.store();
+    enters(&mut store, &account(), ALL);
+    let whole = places(&store);
+    assert!(whole[0].1 > 0);
+
+    let mut renamed = file.with(Connection::open_in_memory().unwrap());
+    enters(&mut renamed, &denied, ALL);
+    let id = renamed.shelves().unwrap().locations[0].id.clone();
+    renamed.rename_location(&id, "Armário").unwrap();
+    renamed.create_location(&old).unwrap();
+    enter(&mut renamed);
+    let expected = [("Armário".to_owned(), whole[0].1), (old, 0)];
+    assert_eq!(places(&renamed), expected);
+    assert_eq!(renamed.shelves().unwrap().locations[0].id, id);
+
+    let mut deleted = file.with(Connection::open_in_memory().unwrap());
+    enters(&mut deleted, &denied, ALL);
+    let id = deleted.shelves().unwrap().locations[0].id.clone();
+    deleted.delete_location(&id).unwrap();
+    enter(&mut deleted);
+    assert_eq!(places(&deleted), whole);
+}
+
+/// Os locais e as cópias de cada um, na ordem do nome.
+fn places(store: &Store) -> Vec<(String, u64)> {
+    let places = store.shelves().unwrap().locations.into_iter();
+    let mut places: Vec<_> = places.map(|at| (at.name, at.totals.copies)).collect();
+    places.sort();
+    places
+}
+
+const AS_THEY_CAME: [Option<&str>; 3] = [None; 3];
+/// Os nomes na conta antes, os daqui (vazio apaga), os da conta depois, o que fica aqui e
+/// quantos mudaram na conta.
+type Case = (
+    [&'static str; 3],
+    [Option<&'static str>; 3],
+    [&'static str; 3],
+    &'static [(&'static str, u64)],
+    u32,
+);
+const PLACES: [Case; 9] = [
+    // Um tomou aqui o nome do que foi apagado.
+    (
+        ["A", "B", "C"],
+        [Some("B"), Some(""), None],
+        ["A", "B", "C"],
+        &[("B", 1), ("B (2)", 2), ("C", 4)],
+        0,
+    ),
+    // O apagado volta com o nome que tem agora na conta.
+    (
+        ["A", "B", "C"],
+        [None, Some(""), None],
+        ["A", "Z", "C"],
+        &[("A", 1), ("C", 4), ("Z", 2)],
+        1,
+    ),
+    // Dois que eram um só aqui se separam na conta, seja qual for o que mudou.
+    (
+        ["A", "a", "C"],
+        AS_THEY_CAME,
+        ["A", "B", "C"],
+        &[("A", 1), ("B", 2), ("C", 4)],
+        1,
+    ),
+    (
+        ["A", "a", "C"],
+        AS_THEY_CAME,
+        ["B", "a", "C"],
+        &[("A", 2), ("B", 1), ("C", 4)],
+        1,
+    ),
+    (
+        ["A", "a", "C"],
+        [Some("X"), None, None],
+        ["B", "X", "C"],
+        &[("C", 4), ("X", 1), ("X (2)", 2)],
+        2,
+    ),
+    // Trocam de nome entre si, na conta e aqui.
+    (
+        ["A", "B", "C"],
+        AS_THEY_CAME,
+        ["B", "A", "C"],
+        &[("A", 1), ("B", 2), ("C", 4)],
+        2,
+    ),
+    (
+        ["A", "B", "C"],
+        [Some("T"), Some("A"), None],
+        ["A", "B", "C"],
+        &[("A", 2), ("C", 4), ("T", 1)],
+        0,
+    ),
+    // Passam a ter o mesmo nome na conta, mas são dois aqui.
+    (
+        ["A", "B", "C"],
+        AS_THEY_CAME,
+        ["A", "a", "A"],
+        &[("A", 1), ("B", 2), ("C", 4)],
+        2,
+    ),
+    // "Nome (2)" já é de outro.
+    (
+        ["A", "B", "B (2)"],
+        [Some("B"), Some(""), None],
+        ["A", "B", "B (2)"],
+        &[("B", 1), ("B (2)", 4), ("B (3)", 2)],
+        0,
+    ),
+];
+
+/// Os locais vieram antes da coleção, e depois mudaram de nome aqui, na conta ou nos dois. As
+/// cartas de cada um vão para o dele: o 5 tem uma cópia, o 6 tem duas e o 7, quatro.
+fn places_are_followed_by_their_id(file: &File) {
+    for (at, (before, here, after, expected, changed)) in PLACES.into_iter().enumerate() {
+        let rows = |names: [&str; 3]| RawImport {
+            locations: (5..).zip(names).map(|(id, name)| place(id, name)).collect(),
+            collection: vec![
+                owned(20, Some(5), line("Lightning Bolt", BOLT, 1)),
+                owned(21, Some(6), line("Lightning Bolt", BOLT, 2)),
+                owned(22, Some(7), line("Lightning Bolt", BOLT, 4)),
+            ],
+            ..RawImport::default()
+        };
+        let mut store = file.with(Connection::open_in_memory().unwrap());
+        let mut denied = rows(before);
+        denied.collection.clear();
+        enters(&mut store, &denied, ALL);
+        let mine = store.shelves().unwrap().locations;
+        let id = |name: &str| {
+            let mut mine = mine.iter();
+            let found = mine.find(|at| at.name.eq_ignore_ascii_case(name));
+            found.unwrap().id.clone()
+        };
+        let here = || before.into_iter().zip(here);
+        for (old, _) in here().filter(|(_, new)| *new == Some("")) {
+            store.delete_location(&id(old)).unwrap();
+        }
+        for (old, new) in here() {
+            if let Some(new) = new.filter(|new| !new.is_empty()) {
+                store.rename_location(&id(old), new).unwrap();
+            }
+        }
+        let question = asks(&mut store, &rows(after), ALL);
+        assert_eq!(question.changes.others.changed, changed, "caso {at}");
+        assert_eq!(question.changes.others.new, 0, "caso {at}");
+        let done = confirm(&mut store, &question, ALL);
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(n, c)| ((*n).to_owned(), *c))
+            .collect();
+        assert_eq!(places(&store), expected, "caso {at}");
+        assert_eq!(done.summary.notices.joined_places, 0, "caso {at}");
+        // Entrou, e a vez seguinte não tem o que dizer.
+        let again = asks(&mut store, &rows(after), ALL);
+        assert_eq!(
+            (again.changes.others.changed, again.confirmation),
+            (0, None)
+        );
+    }
 }
 
 fn decks_without_cards_wait_for_them(file: &File) {

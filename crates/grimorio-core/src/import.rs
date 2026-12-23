@@ -14,6 +14,7 @@ use std::mem::take;
 
 use serde::{Deserialize, Serialize};
 
+use crate::collection::LocationId;
 use crate::csv::{CardCondition, CardFinish};
 use crate::deck_import::CardZone;
 use crate::decks::DeckId;
@@ -635,6 +636,9 @@ pub struct ImportLocation {
     /// Os que se juntaram neste.
     #[serde(skip)]
     pub from: Vec<i64>,
+    /// O local daqui que recebe as cartas, se já se sabe qual é. `None` procura pelo nome.
+    #[serde(skip)]
+    pub into: Option<LocationId>,
     pub name: String,
     pub cover: Option<String>,
     pub created_at: Option<i64>,
@@ -768,6 +772,7 @@ impl Reader {
         *at.or_insert_with(|| {
             locations.push(ImportLocation {
                 from: Vec::new(),
+                into: None,
                 name: name.to_owned(),
                 cover: None,
                 created_at: date(created_at),

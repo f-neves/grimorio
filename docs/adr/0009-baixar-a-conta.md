@@ -32,7 +32,7 @@ Mesclar mudanças dos dois lados é trabalho da sincronização, com `rev`. Faze
 
 **Sessão:** guardada com chave própria, sem dividir a do site atual, e sair vale só para este aparelho. A senha vai direto para o pedido: não é guardada, registrada nem passa pelo banco. Nenhuma mensagem de erro ou de depuração mostra senha, sessão ou corpo de resposta.
 
-**Endereço e chave pública do projeto** entram na montagem, por variável, sem valor no código. Sem eles o programa monta, e a tela da conta não aparece. No aplicativo, a política de segurança ganha só esse endereço, no mesmo passo.
+**Endereço e chave pública do projeto** entram na montagem, por variável, sem valor no código. Ficam nos `secrets` do GitHub, porque o log é público e mostraria um valor errado; a montagem os confere antes de compilar, e o que foi montado é conferido depois. PR de outro repositório não os recebe. Sem eles o programa monta, e a tela da conta não aparece. No aplicativo, a política de segurança ganha só esse endereço, no mesmo passo.
 
 ## O que vem estragado de lá
 
