@@ -2,12 +2,18 @@
 
 #![allow(clippy::unwrap_used, reason = "teste")]
 
+use std::fmt::Write;
 use std::path::PathBuf;
 use std::{env, fs, process};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use grimorio_core::search::IndexFile;
 use grimorio_index::{FORMAT, Index};
+use grimorio_store::{CardFolder, Store};
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 struct Folder(PathBuf);
 
@@ -161,6 +167,39 @@ fn real_cards_are_read() {
     ] {
         assert!(find(name).is_empty(), "{name}");
     }
+}
+
+/// O arquivo que sai daqui é o que o aparelho sabe ler.
+#[test]
+fn the_device_reads_the_file() {
+    let folder = Folder::new("aparelho");
+    let lines: Vec<String> = include_str!("amostra.jsonl")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let bytes = fs::read(build(&folder, "a.db", &lines)).unwrap();
+    let mut sha256 = String::new();
+    for byte in Sha256::digest(&bytes) {
+        write!(sha256, "{byte:02x}").unwrap();
+    }
+    let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+    let mut store = store.with_cards(CardFolder::new(folder.0.join("cartas")));
+    let opened_bytes = bytes.len().try_into().unwrap();
+    store
+        .begin_index(&IndexFile {
+            sha256,
+            opened_bytes,
+        })
+        .unwrap();
+    store.append_index(&STANDARD.encode(&bytes)).unwrap();
+    store.finish_index().unwrap();
+    let found = store.index_containing("optar", 9).unwrap();
+    assert_eq!(found.len(), 1);
+    let card = &found[0];
+    assert_eq!((&*card.name, &*card.lang), ("Opt", "pt"));
+    assert_eq!(card.printed_name.as_deref(), Some("Optar"));
+    assert_eq!((&*card.set_code, &*card.collector_number), ("woc", "101"));
+    assert_eq!((card.id.len(), card.oracle_id.len()), (36, 36));
 }
 
 #[test]

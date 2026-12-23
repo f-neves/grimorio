@@ -4,8 +4,10 @@
 //! Aqui tudo é síncrono. Quem abre o arquivo e liga estas chamadas às interfaces
 //! assíncronas do `grimorio-core` é a casca do aplicativo ou o worker do site.
 
+mod cards;
 mod collection;
 mod decks;
+mod folder;
 mod known;
 mod lines;
 mod names;
@@ -14,6 +16,7 @@ mod rows;
 mod schema;
 mod usage;
 
+pub use folder::CardFolder;
 use grimorio_core::storage::StoreError;
 use rusqlite::{Connection, Transaction};
 
@@ -21,6 +24,8 @@ use rusqlite::{Connection, Transaction};
 #[derive(Debug)]
 pub struct Store {
     conn: Connection,
+    /// O índice de nomes, se quem abriu o banco disse onde ele fica.
+    cards: Option<cards::Cards>,
 }
 
 type Outcome<T> = Result<T, StoreError>;
@@ -30,7 +35,7 @@ impl Store {
     /// e aplica as migrações que faltam.
     pub fn new(mut conn: Connection) -> Outcome<Self> {
         schema::prepare(&mut conn)?;
-        Ok(Self { conn })
+        Ok(Self { conn, cards: None })
     }
 
     /// Devolve a conexão, para fechar ou copiar o arquivo.

@@ -8,6 +8,7 @@ mod card;
 mod client;
 #[cfg(target_arch = "wasm32")]
 mod fetch;
+mod index;
 mod list;
 
 use std::collections::BTreeSet;
@@ -18,8 +19,8 @@ use std::time::Duration;
 use grimorio_core::deck_import::ParsedEntry;
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{
-    CardSearch, Edition, Editions, FoundCard, FoundCards, KnownCards, Progress, ResolvedEntry,
-    Search, SearchError,
+    CardIndex, CardSearch, Edition, Editions, FoundCard, FoundCards, KnownCards, Progress,
+    ResolvedEntry, Search, SearchError,
 };
 use grimorio_core::text::normalize_name;
 
@@ -28,13 +29,16 @@ use card::{Page, best, found, key, matches};
 pub use client::{Answer, INTERVAL, Request, Unreachable, Web};
 use client::{Client, encode};
 #[cfg(target_arch = "wasm32")]
-pub use fetch::Fetch;
+pub use fetch::{Fetch, FetchIndex, keep_index_fresh};
+pub use index::{IndexSite, RefreshError, refresh_index};
 
 /// Espera depois de cada tecla, antes de ir à rede.
 const TYPING: Duration = Duration::from_millis(250);
 
 /// Quantas impressões do aparelho entram numa busca.
 const KNOWN_LIMIT: u32 = 200;
+/// E quantas do índice de nomes.
+const INDEX_LIMIT: u32 = 200;
 
 /// Só cartas de papel, nos idiomas que se mostram.
 const SHOWN: &str = "game:paper (lang:en or lang:pt)";
@@ -46,6 +50,7 @@ pub struct Scryfall(Rc<Inner>);
 struct Inner {
     client: Client,
     known: Rc<dyn KnownCards>,
+    index: Rc<dyn CardIndex>,
 }
 
 impl fmt::Debug for Scryfall {
@@ -55,9 +60,13 @@ impl fmt::Debug for Scryfall {
 }
 
 impl Scryfall {
-    pub fn new(web: Rc<dyn Web>, known: Rc<dyn KnownCards>) -> Self {
+    pub fn new(web: Rc<dyn Web>, known: Rc<dyn KnownCards>, index: Rc<dyn CardIndex>) -> Self {
         let client = Client::new(web);
-        Self(Rc::new(Inner { client, known }))
+        Self(Rc::new(Inner {
+            client,
+            known,
+            index,
+        }))
     }
 }
 
@@ -91,6 +100,19 @@ impl Inner {
         self.client.wait(TYPING).await;
         let known = self.known.containing(text.clone(), KNOWN_LIMIT).await;
         let known = known.unwrap_or_default();
+        // O índice tem todas as cartas, menos as que saíram depois dele: o que ele não
+        // acha, a rede procura.
+        let listed = self.index.containing(text.clone(), INDEX_LIMIT).await;
+        let listed = listed.unwrap_or_default();
+        if !listed.is_empty() {
+            let has_more =
+                listed.len() >= INDEX_LIMIT as usize || known.len() >= KNOWN_LIMIT as usize;
+            return FoundCards {
+                cards: in_order(&text, listed, known),
+                error: None,
+                has_more,
+            };
+        }
         // Uma letra só traria metade das cartas que existem.
         if text.chars().nth(1).is_none() {
             return FoundCards {

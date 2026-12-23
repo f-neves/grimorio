@@ -19,7 +19,7 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
 | `collection` | `CollectionStore`, a interface da coleção e do cruzamento dela com os decks, com os tipos que ela recebe e devolve |
 | `decks` | `DeckStore`, a interface dos decks, com os tipos que ela recebe e devolve; `over_limit`, a conta do limite de cópias |
-| `search` | `CardSearch`, a busca de cartas, e `KnownCards`, o que o aparelho já viu |
+| `search` | `CardSearch`, a busca de cartas; `KnownCards`, o que o aparelho já viu; `CardIndex`, o índice de nomes |
 
 Os códigos gravados no banco vêm de `code()` e voltam por `from_code()`, que devolve `None` para código desconhecido, em `CardZone`, `CardFinish`, `CardCondition` e `SortMode`.
 
@@ -123,7 +123,7 @@ Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-
 - **Sem internet:** nome já visto resolve. Linha que pede uma edição que o aparelho não viu é `Unreached`, para a edição não se perder calada. O resto também é `Unreached`: a linha nunca some nem vira `NotFound`. `search` devolve o que o aparelho viu, com o erro em `error`; `editions`, só as edições vistas.
 - Falha ao ler o que está guardado no aparelho não é erro para a tela: a busca vai à rede.
 - As cartas que a busca encontra ficam guardadas no aparelho. `KnownCards` é essa parte do banco: passa pelo `grimorio-calls`, como as outras interfaces, e a tela não a usa.
-- Quem monta a busca é o `web` e o `app`: `Scryfall::new(Rc::new(Fetch), Rc::new(ligação))`, com a mesma ligação dos decks. Uma só por página: é ela que conta os pedidos. No aplicativo, a política de segurança do `tauri.conf.json` libera `https://api.scryfall.com`.
+- Quem monta a busca é o `web` e o `app`: `Scryfall::new(Rc::new(Fetch), ligação, ligação)`, com a mesma ligação dos decks nos dois, como banco e como índice. Uma só por página: é ela que conta os pedidos. Junto, `keep_index_fresh` mantém o índice de nomes em dia; no site, `page::card_search` já faz as duas coisas. No aplicativo, a política de segurança do `tauri.conf.json` libera `https://api.scryfall.com` e o endereço do site, de onde vem o índice, e o site libera a origem do aplicativo (CORS).
 - O navegador não deixa a página ler o `Retry-After`, porque o Scryfall não o libera. Sem ele, a espera depois de um 429 é de 2 s e depois 4 s.
 - **Quanto demora:** o Scryfall aceita 2 pedidos por segundo nas buscas e nas listas. Cada pedido de lista leva até 75 nomes em inglês.
 - Quem grava no deck é a tela, com `replace_cards`. A edição da `NewDeckCard` diz quem a escolheu: `NewPrinting::Asked` é a que a lista pede ou o usuário escolheu, e troca a do deck; `NewPrinting::Suggested` foi achada para uma linha sem edição, e só vale para as cópias que faltarem. Em `add_card` as duas valem o mesmo.
@@ -148,7 +148,10 @@ Todas as cartas de papel, com o nome em inglês e em português, para achar sem 
 **No aparelho:**
 
 - Baixa na primeira abertura e, depois, inteiro quando o que tem passa de 30 dias (`updated_at`). Sem rede, fica com o que tem.
-- A página baixa, descomprime e confere o `sha256`. Só então entrega os bytes ao banco, que grava com o nome novo, abre, confere o `user_version` e apaga o velho. Queda no meio deixa o velho valendo; arquivo pela metade nunca é usado.
+- A página baixa e entrega os bytes ao banco em pedaços, pelas chamadas de `CardIndex` (`begin`, `append`, `finish`), as mesmas no site e no aplicativo. Entre um pedaço e outro o banco atende a tela. O banco descomprime, confere o `sha256`, grava com o nome novo, abre, confere o `user_version`, passa a usá-lo e apaga o velho. Queda no meio deixa o velho valendo; arquivo pela metade nunca é usado.
+- Fica na pasta do banco em OPFS e, no aplicativo, na pasta `cartas` ao lado dele. Quem abre o banco diz onde, com `Store::with_cards(CardFolder)`. Se o índice falhar, o banco abre do mesmo jeito.
+- `search` procura primeiro no índice e, se ele achar alguma carta, não vai à rede. Só vai quando ele não acha nada, como com carta que saiu depois dele. Limite conhecido: a carta nova cujo nome está dentro do nome de uma antiga não aparece até o índice ser trocado.
+- O servidor pode mandar o arquivo com `Content-Encoding: gzip`: o banco aceita os bytes já descomprimidos.
 - Arquivo que não abre é apagado e baixado de novo. O `grimorio.db` não participa de nada disso.
 - **O índice só serve à busca.** Ele não conta como carta que o aparelho conhece na importação nem na coleção (ADR 0007). A carta escolhida entra no `grimorio.db` com a gravação dela, como hoje.
 - De cada nome vem a impressão que o mostra: a portuguesa para o nome em português. É só uma sugestão (`NewPrinting::Suggested`): quem tem outra edição troca na tela.

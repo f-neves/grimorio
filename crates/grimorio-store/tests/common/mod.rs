@@ -5,7 +5,7 @@ use std::fmt::Write;
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{NewDeckCard, NewPrinting, Printing};
-use grimorio_store::Store;
+use grimorio_store::{CardFolder, Store};
 use rusqlite::Connection;
 
 /// Roda cada função da lista como teste nos dois lados. No navegador, num worker
@@ -34,10 +34,22 @@ macro_rules! battery {
 }
 pub(crate) use battery;
 
+#[cfg(target_arch = "wasm32")]
+struct Pool(sqlite_wasm_vfs::sahpool::OpfsSAHPoolUtil);
+
+#[cfg(target_arch = "wasm32")]
+impl std::fmt::Debug for Pool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pool")
+    }
+}
+
 /// Um arquivo de banco vazio, só do teste.
 #[derive(Debug)]
 pub(crate) struct File {
     path: String,
+    #[cfg(target_arch = "wasm32")]
+    pool: Pool,
 }
 
 impl File {
@@ -56,6 +68,27 @@ impl File {
         }
     }
 
+    /// A pasta do índice de nomes, ao lado do banco.
+    fn cards(&self) -> String {
+        format!("{}-cartas", self.path)
+    }
+
+    pub(crate) fn folder(&self) -> CardFolder {
+        CardFolder::new(self.cards())
+    }
+
+    /// Deixa um arquivo na pasta do índice, como sobra de outra vez.
+    pub(crate) fn leave(&self, name: &str, bytes: &[u8]) {
+        std::fs::create_dir_all(self.cards()).unwrap();
+        std::fs::write(std::path::Path::new(&self.cards()).join(name), bytes).unwrap();
+    }
+
+    pub(crate) fn index_files(&self) -> Vec<String> {
+        let files = std::fs::read_dir(self.cards()).unwrap();
+        let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+        names.collect()
+    }
+
     pub(crate) fn connect(&self) -> Connection {
         Connection::open(&self.path).unwrap()
     }
@@ -65,6 +98,7 @@ impl File {
 impl Drop for File {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_dir_all(self.cards());
     }
 }
 
@@ -73,6 +107,7 @@ impl File {
     const VFS: &str = "grimorio-teste";
 
     pub(crate) async fn new(name: &str) -> Self {
+        use rsqlite_vfs::VfsFilesManager;
         use sqlite_wasm_vfs::sahpool::{OpfsSAHPoolCfgBuilder, install};
         let config = OpfsSAHPoolCfgBuilder::new()
             .vfs_name(Self::VFS)
@@ -84,9 +119,31 @@ impl File {
             .unwrap();
         // Dois arquivos por teste: o banco e o diário dele.
         pool.ensure_capacity(64).await.unwrap();
+        // A pasta é a mesma para todos, e o índice não leva o nome do teste.
+        for name in pool.names().unwrap() {
+            if name.starts_with("cartas-") {
+                pool.remove(&name).unwrap();
+            }
+        }
         Self {
             path: format!("{name}.db"),
+            pool: Pool(pool),
         }
+    }
+
+    pub(crate) fn folder(&self) -> CardFolder {
+        CardFolder::new(self.pool.0.clone(), Self::VFS)
+    }
+
+    pub(crate) fn leave(&self, name: &str, bytes: &[u8]) {
+        use rsqlite_vfs::transfer::DbTransfer;
+        self.pool.0.import_db_unchecked(name, bytes).unwrap();
+    }
+
+    pub(crate) fn index_files(&self) -> Vec<String> {
+        use rsqlite_vfs::VfsFilesManager;
+        let names = self.pool.0.names().unwrap().into_iter();
+        names.filter(|name| name.starts_with("cartas-")).collect()
     }
 
     pub(crate) fn connect(&self) -> Connection {

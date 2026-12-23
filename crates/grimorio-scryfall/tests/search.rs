@@ -168,6 +168,38 @@ fn typing_without_a_network() {
     assert_eq!(world.0.sent.borrow().len(), before);
 }
 
+/// O índice responde sem rede, também com uma letra só. O que ele não tem vai à rede.
+#[test]
+fn typing_with_an_index() {
+    let (world, device, search) = scene();
+    world.0.is_down.set(true);
+    device.listed.borrow_mut().extend([
+        printing("Opt", "en", None),
+        printing("Opt", "pt", Some("Optar")),
+        printing("Adopt", "en", None),
+    ]);
+    // A que o aparelho já viu completa o que o índice acha.
+    device
+        .seen
+        .borrow_mut()
+        .push(printing("Option", "en", None));
+    let found = typed(&world, &search, "opt");
+    assert_eq!(names(&found), ["Opt", "Option", "Adopt"]);
+    assert_eq!((&found.error, found.has_more), (&None, false));
+    assert_eq!(names(&typed(&world, &search, "optar")), ["Optar"]);
+    assert_eq!(typed(&world, &search, "o").error, None);
+    assert_eq!(world.times(), Vec::<Duration>::new());
+
+    let found = typed(&world, &search, "carta nova");
+    assert_eq!(found.error, Some(SearchError::Offline));
+    assert_ne!(world.times(), Vec::<Duration>::new());
+
+    // Na importação ele não conta como carta conhecida.
+    let list = resolve(&world, &search, "1 Opt");
+    let offline = Resolution::Unreached(SearchError::Offline);
+    assert_eq!(list[0].resolution, offline);
+}
+
 #[test]
 fn a_list_of_a_hundred_lines() {
     let (world, device, search) = scene();

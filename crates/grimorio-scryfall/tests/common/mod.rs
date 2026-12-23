@@ -10,7 +10,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use grimorio_core::decks::Printing;
-use grimorio_core::search::{KnownCards, Search};
+use grimorio_core::search::{CardIndex, IndexFile, IndexState, KnownCards, Search};
 use grimorio_core::storage::{Reply, StoreError};
 use grimorio_core::text::normalize_name;
 use grimorio_scryfall::{Answer, Request, Scryfall, Unreachable, Web};
@@ -157,6 +157,8 @@ fn recorded(request: &Request) -> Value {
 pub(crate) struct Device {
     pub(crate) seen: Rc<RefCell<Vec<Printing>>>,
     pub(crate) is_broken: Rc<Cell<bool>>,
+    /// O índice de nomes, na ordem em que ele responde.
+    pub(crate) listed: Rc<RefCell<Vec<Printing>>>,
 }
 
 impl Device {
@@ -217,8 +219,35 @@ impl KnownCards for Device {
     }
 }
 
+impl CardIndex for Device {
+    fn state(&self) -> Reply<Option<IndexState>> {
+        self.reply(|_| None)
+    }
+
+    fn containing(&self, text: String, limit: u32) -> Reply<Vec<Printing>> {
+        let listed = self.listed.borrow();
+        let has = |p: &&Printing| names(p).any(|n| text.split(' ').all(|w| n.contains(w)));
+        let found = listed.iter().filter(has).take(limit as usize);
+        let found: Vec<_> = found.cloned().collect();
+        self.reply(|_| found)
+    }
+
+    fn begin(&self, _: IndexFile) -> Reply<()> {
+        self.reply(|_| ())
+    }
+
+    fn append(&self, _: String) -> Reply<()> {
+        self.reply(|_| ())
+    }
+
+    fn finish(&self) -> Reply<()> {
+        self.reply(|_| ())
+    }
+}
+
 pub(crate) fn scene() -> (World, Device, Scryfall) {
     let (world, device) = (World::default(), Device::default());
-    let search = Scryfall::new(Rc::new(world.clone()), Rc::new(device.clone()));
+    let known = Rc::new(device.clone());
+    let search = Scryfall::new(Rc::new(world.clone()), known.clone(), known);
     (world, device, search)
 }

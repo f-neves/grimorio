@@ -12,6 +12,9 @@ grimorio-scryfall.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
 
 [dev-dependencies]
+base64.workspace = true
+grimorio-store.workspace = true
+sha2.workspace = true
 serde_json.workspace = true
 
 [lints]

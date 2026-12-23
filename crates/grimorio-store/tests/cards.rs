@@ -1,0 +1,226 @@
+//! O índice de nomes: receber, trocar, sobreviver ao que dá errado e procurar.
+#![expect(
+    clippy::unwrap_used,
+    reason = "num teste, o erro inesperado deve parar tudo"
+)]
+
+#[expect(dead_code, reason = "serve também aos outros testes do banco")]
+mod common;
+
+use std::fmt::Write as _;
+use std::io::Write as _;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use common::{File, battery};
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use grimorio_core::search::IndexFile;
+use grimorio_core::storage::StoreError;
+use grimorio_store::Store;
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+battery! {
+    a_new_index_takes_the_place_of_the_old
+    a_wrong_file_leaves_the_old
+    leftovers_are_swept
+    a_store_without_a_folder
+    by_part_of_the_name
+}
+
+const OLD: &str = "2020-01-01T00:00:00+00:00";
+/// No futuro, para o teste não envelhecer.
+const NEW: &str = "2999-01-01T00:00:00+00:00";
+
+/// Um índice pequeno, com o esquema de verdade.
+fn index(updated_at: &str, format: u32) -> Vec<u8> {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!("../../grimorio-index/src/schema.sql"))
+        .unwrap();
+    conn.pragma_update(None, "user_version", format).unwrap();
+    conn.execute("INSERT INTO about VALUES (?1)", [updated_at])
+        .unwrap();
+    let cards = [
+        ("Opt", None, "opt"),
+        ("Opt", Some("Optar"), "optar"),
+        ("Fire // Ice", None, "fire // ice"),
+        ("Ice Storm", None, "ice storm"),
+        ("Drop of Honey", None, "drop of honey"),
+        ("Adopt", None, "adopt"),
+    ];
+    for (at, (name, printed, key)) in (1_u8..).zip(cards) {
+        // As duas primeiras são a mesma carta.
+        let card = at.max(2);
+        conn.execute(
+            "INSERT OR IGNORE INTO cards
+             VALUES (?1, ?2, ?3, 'Instant', 'Scry 1.', '{U}', 1.5, 'U', 'WU')",
+            (card, vec![card; 16], name),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO printings VALUES (?1, ?2, ?3, 'abc', '7', ?4, ?5, 'normal', 0)",
+            (
+                at,
+                card,
+                vec![at + 0xa0; 16],
+                if printed.is_some() { "pt" } else { "en" },
+                printed,
+            ),
+        )
+        .unwrap();
+        conn.execute("INSERT INTO names VALUES (?1, 0, ?2)", (key, at))
+            .unwrap();
+    }
+    conn.execute("INSERT INTO names VALUES ('ice', 1, 3)", [])
+        .unwrap();
+    conn.serialize("main").unwrap().to_vec()
+}
+
+fn announced(bytes: &[u8]) -> IndexFile {
+    let mut sha256 = String::new();
+    for byte in Sha256::digest(bytes) {
+        write!(sha256, "{byte:02x}").unwrap();
+    }
+    IndexFile {
+        sha256,
+        opened_bytes: bytes.len().try_into().unwrap(),
+    }
+}
+
+fn zipped(bytes: &[u8]) -> Vec<u8> {
+    let mut zip = GzEncoder::new(Vec::new(), Compression::fast());
+    zip.write_all(bytes).unwrap();
+    zip.finish().unwrap()
+}
+
+fn send(store: &mut Store, file: &IndexFile, body: &[u8]) -> Result<(), StoreError> {
+    store.begin_index(file)?;
+    for part in body.chunks(1000) {
+        store.append_index(&STANDARD.encode(part))?;
+    }
+    store.finish_index()
+}
+
+fn open(file: &File) -> Store {
+    file.store().with_cards(file.folder())
+}
+
+/// A data do índice em uso, e se está velho.
+fn state(store: &Store) -> Option<(String, bool)> {
+    let state = store.index_state().unwrap();
+    state.map(|state| (state.updated_at, state.is_old))
+}
+
+fn a_new_index_takes_the_place_of_the_old(file: &File) {
+    let mut store = open(file);
+    assert_eq!(state(&store), None);
+    assert_eq!(store.index_containing("opt", 9), Ok(vec![]));
+
+    let old = index(OLD, 1);
+    send(&mut store, &announced(&old), &zipped(&old)).unwrap();
+    assert_eq!(state(&store), Some((OLD.to_owned(), true)));
+    // O servidor que faz o navegador descomprimir.
+    let new = index(NEW, 1);
+    send(&mut store, &announced(&new), &new).unwrap();
+    assert_eq!(state(&store), Some((NEW.to_owned(), false)));
+    assert_eq!(file.index_files().len(), 1);
+    // O mesmo outra vez não muda nada.
+    send(&mut store, &announced(&new), &zipped(&new)).unwrap();
+    drop(store);
+
+    let mut store = open(file);
+    assert_eq!(state(&store), Some((NEW.to_owned(), false)));
+    assert_eq!(store.index_containing("opt", 1).unwrap()[0].name, "Opt");
+}
+
+fn a_wrong_file_leaves_the_old(file: &File) {
+    let mut store = open(file);
+    let old = index(OLD, 1);
+    send(&mut store, &announced(&old), &zipped(&old)).unwrap();
+
+    let new = index(NEW, 1);
+    let (right, zip) = (announced(&new), zipped(&new));
+    let short = IndexFile {
+        opened_bytes: 100,
+        ..right.clone()
+    };
+    let other_format = index(NEW, 2);
+    let outside = IndexFile {
+        sha256: "../../grimorio".to_owned(),
+        ..right.clone()
+    };
+    for (what, file, body) in [
+        ("cortado", &right, &zip[..zip.len() / 2]),
+        ("vazio", &right, &[][..]),
+        ("outro conteúdo", &right, &zipped(&old)[..]),
+        ("maior que o anunciado", &short, &zip[..]),
+        ("nome de fora", &outside, &zip[..]),
+        (
+            "outro formato",
+            &announced(&other_format),
+            &zipped(&other_format)[..],
+        ),
+        ("nem banco é", &announced(b"nada"), b"nada"),
+    ] {
+        send(&mut store, file, body).unwrap_err();
+        assert_eq!(state(&store), Some((OLD.to_owned(), true)), "{what}");
+    }
+    assert_eq!(file.index_files().len(), 1);
+    // Pedaço sem começo, como depois de o banco trocar de aba.
+    store.append_index("AAAA").unwrap_err();
+    store.finish_index().unwrap_err();
+    // E o certo ainda entra.
+    send(&mut store, &right, &zip).unwrap();
+    assert_eq!(state(&store), Some((NEW.to_owned(), false)));
+}
+
+/// O que fica quando o programa morre entre gravar o novo e apagar o velho.
+fn leftovers_are_swept(file: &File) {
+    file.leave("cartas-aaaa.db", &index(OLD, 1));
+    file.leave("cartas-bbbb.db", &index(NEW, 1));
+    let mut broken = index(NEW, 1);
+    broken[100..].fill(7);
+    file.leave("cartas-cccc.db", &broken);
+    // Inteiro, mas sem ter ganhado o nome.
+    file.leave("cartas-dddd.db.parte", &index("3000-01-01", 1));
+    let store = open(file);
+    assert_eq!(state(&store), Some((NEW.to_owned(), false)));
+    assert_eq!(file.index_files(), ["cartas-bbbb.db"]);
+}
+
+fn a_store_without_a_folder(file: &File) {
+    let mut store = file.store();
+    assert_eq!(state(&store), None);
+    assert_eq!(store.index_containing("opt", 9), Ok(vec![]));
+    let begun = store.begin_index(&announced(b"nada"));
+    assert_eq!(begun, Err(StoreError::Unsupported));
+}
+
+fn by_part_of_the_name(file: &File) {
+    let mut store = open(file);
+    let bytes = index(NEW, 1);
+    send(&mut store, &announced(&bytes), &zipped(&bytes)).unwrap();
+    let mut find = |text: &str, limit| {
+        let found = store.index_containing(text, limit).unwrap();
+        let shown = found
+            .into_iter()
+            .map(|card| card.printed_name.unwrap_or(card.name));
+        shown.collect::<Vec<_>>()
+    };
+    // As que começam com o texto primeiro, e as mais curtas antes.
+    assert_eq!(find("OPT", 9), ["Opt", "Optar", "Adopt"]);
+    assert_eq!(find("opt", 2), ["Opt", "Optar"]);
+    assert_eq!(find("ice", 9), ["Ice Storm", "Fire // Ice"]);
+    assert_eq!(find("honey dr", 9), ["Drop of Honey"]);
+    assert_eq!(find("%", 9), Vec::<String>::new());
+
+    let card = &store.index_containing("optar", 9).unwrap()[0];
+    assert_eq!(card.id, "a2a2a2a2-a2a2-a2a2-a2a2-a2a2a2a2a2a2");
+    assert_eq!(card.oracle_id, "02020202-0202-0202-0202-020202020202");
+    assert_eq!((&*card.name, &*card.lang), ("Opt", "pt"));
+    assert_eq!((card.colors.len(), card.color_identity.len()), (1, 2));
+}

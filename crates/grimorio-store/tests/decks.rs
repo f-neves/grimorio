@@ -4,6 +4,7 @@
     reason = "num teste, o erro inesperado deve parar tudo"
 )]
 
+#[expect(dead_code, reason = "serve também aos outros testes do banco")]
 mod common;
 mod random;
 

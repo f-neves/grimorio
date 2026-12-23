@@ -1,0 +1,143 @@
+//! Onde ficam os arquivos do índice de nomes. Cada lado grava do seu jeito, e nos dois o
+//! arquivo só ganha o nome quando está inteiro.
+
+#[cfg(target_arch = "wasm32")]
+pub use browser::CardFolder;
+#[cfg(not(target_arch = "wasm32"))]
+pub use device::CardFolder;
+
+use rusqlite::OpenFlags;
+
+/// O começo do nome de todo arquivo do índice.
+pub(crate) const PREFIX: &str = "cartas-";
+/// O fim do nome do que está inteiro.
+pub(crate) const SUFFIX: &str = ".db";
+
+fn read_only() -> OpenFlags {
+    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod device {
+    use std::fs::{self, File};
+    use std::io::{self, ErrorKind, Write};
+    use std::path::PathBuf;
+
+    use grimorio_core::storage::StoreError;
+    use rusqlite::Connection;
+
+    use super::{PREFIX, read_only};
+    use crate::{Outcome, failed};
+
+    /// Uma pasta do aparelho, só para o índice. É criada na primeira gravação.
+    #[derive(Debug, Clone)]
+    pub struct CardFolder(PathBuf);
+
+    impl CardFolder {
+        pub fn new(path: impl Into<PathBuf>) -> Self {
+            Self(path.into())
+        }
+
+        pub(crate) fn names(&self) -> Outcome<Vec<String>> {
+            let files = match fs::read_dir(&self.0) {
+                Ok(files) => files,
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(error) => return Err(broken(&error)),
+            };
+            let names = files.filter_map(|file| file.ok()?.file_name().into_string().ok());
+            Ok(names.filter(|name| name.starts_with(PREFIX)).collect())
+        }
+
+        pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> Outcome<()> {
+            let part = self.0.join(format!("{name}.parte"));
+            let write = || {
+                fs::create_dir_all(&self.0)?;
+                let mut file = File::create(&part)?;
+                file.write_all(bytes)?;
+                // Sem isto, o nome novo poderia chegar ao disco antes do conteúdo.
+                file.sync_all()?;
+                drop(file);
+                fs::rename(&part, self.0.join(name))
+            };
+            write().map_err(|error| {
+                let _ = fs::remove_file(&part);
+                broken(&error)
+            })
+        }
+
+        pub(crate) fn open(&self, name: &str) -> Outcome<Connection> {
+            Connection::open_with_flags(self.0.join(name), read_only()).map_err(failed)
+        }
+
+        pub(crate) fn remove(&self, name: &str) -> Outcome<()> {
+            fs::remove_file(self.0.join(name)).map_err(|error| broken(&error))
+        }
+    }
+
+    fn broken(error: &io::Error) -> StoreError {
+        StoreError::Failed(format!("pasta do índice: {error}"))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod browser {
+    use std::fmt;
+
+    use grimorio_core::storage::StoreError;
+    use rsqlite_vfs::VfsFilesManager;
+    use rsqlite_vfs::transfer::DbTransfer;
+    use rusqlite::Connection;
+    use sqlite_wasm_vfs::sahpool::{OpfsSAHError, OpfsSAHPoolUtil};
+
+    use super::{PREFIX, read_only};
+    use crate::{Outcome, failed};
+
+    /// A pasta em OPFS, a mesma do banco. Quem a instala deixa lugar para dois arquivos a
+    /// mais: o índice velho e o novo.
+    #[derive(Clone)]
+    pub struct CardFolder {
+        pool: OpfsSAHPoolUtil,
+        vfs: String,
+    }
+
+    impl fmt::Debug for CardFolder {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_tuple("CardFolder").field(&self.vfs).finish()
+        }
+    }
+
+    impl CardFolder {
+        /// `vfs` é o nome com que a pasta foi instalada.
+        pub fn new(pool: OpfsSAHPoolUtil, vfs: &str) -> Self {
+            Self {
+                pool,
+                vfs: vfs.to_owned(),
+            }
+        }
+
+        pub(crate) fn names(&self) -> Outcome<Vec<String>> {
+            let names = self.pool.names().map_err(|error| broken(&error))?;
+            let ours = names.into_iter().filter(|name| name.starts_with(PREFIX));
+            Ok(ours.collect())
+        }
+
+        /// O nome só é dado depois dos bytes, com o arquivo já no disco.
+        pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> Outcome<()> {
+            let written = self.pool.import_db(name, bytes);
+            written.map_err(|error| broken(&error))
+        }
+
+        pub(crate) fn open(&self, name: &str) -> Outcome<Connection> {
+            Connection::open_with_flags_and_vfs(name, read_only(), &*self.vfs).map_err(failed)
+        }
+
+        pub(crate) fn remove(&self, name: &str) -> Outcome<()> {
+            let removed = self.pool.remove(name);
+            removed.map(|_| ()).map_err(|error| broken(&error))
+        }
+    }
+
+    fn broken(error: &OpfsSAHError) -> StoreError {
+        StoreError::Failed(format!("pasta do índice: {error}"))
+    }
+}

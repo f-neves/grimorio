@@ -7,6 +7,8 @@ use std::error::Error;
 use std::fmt;
 use std::pin::Pin;
 
+use serde::{Deserialize, Serialize};
+
 use crate::csv::CardFinish;
 use crate::deck_import::ParsedEntry;
 use crate::decks::{NewDeckCard, Printing};
@@ -130,6 +132,42 @@ pub trait CardSearch {
     /// Todas as edições físicas da carta com este `oracle_id`, em inglês e em
     /// português.
     fn editions(&self, oracle_id: String) -> Search<Editions>;
+}
+
+/// O arquivo do índice que vai chegar, como o manifesto o descreve.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexFile {
+    /// Do arquivo descomprimido, em hexadecimal.
+    pub sha256: String,
+    /// O tamanho dele descomprimido.
+    pub opened_bytes: u32,
+}
+
+/// O índice que está no aparelho.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexState {
+    /// Quando o Scryfall gerou os dados.
+    pub updated_at: String,
+    /// Já passou da hora de trocar.
+    pub is_old: bool,
+}
+
+/// O índice de nomes: todas as cartas de papel, em inglês e em português, num arquivo à
+/// parte. Só serve à busca enquanto se digita: carta que está nele não conta como carta
+/// que o aparelho já viu.
+pub trait CardIndex {
+    /// `None` se ainda não há índice neste aparelho.
+    fn state(&self) -> Reply<Option<IndexState>>;
+    /// Impressões com todas as palavras de `text` no nome, até `limit`. Vazio também
+    /// quando não há índice.
+    fn containing(&self, text: String, limit: u32) -> Reply<Vec<Printing>>;
+    /// Começa a receber um arquivo novo.
+    fn begin(&self, file: IndexFile) -> Reply<()>;
+    /// O pedaço seguinte do arquivo, como foi baixado, em base64.
+    fn append(&self, part: String) -> Reply<()>;
+    /// Confere o que chegou e troca o arquivo velho por ele. Com qualquer erro, o velho
+    /// continua valendo.
+    fn finish(&self) -> Reply<()>;
 }
 
 /// As cartas que o aparelho já viu. Quem busca trata falha daqui como "nunca vi" e
