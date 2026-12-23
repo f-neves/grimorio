@@ -17,6 +17,7 @@ use common::{File, arm, battery, card, dump, pending, printing};
 use grimorio_core::backup::{
     BackupAnswer, BackupChoice, BackupConfirmation, BackupImported, BackupOverlap, BackupPlace,
     BackupQuestion, BackupSummary, BackupTotals, LeftOut, LeftOutReason, LostEdition, MOST_BYTES,
+    SameContent,
 };
 use grimorio_core::collection::{CardRef, ImportId, NewCollectionCard, Place};
 use grimorio_core::csv::{CardCondition, CardFinish};
@@ -36,6 +37,9 @@ battery! {
     tags_keep_who_wrote_them
     shared_cards_find_their_names
     another_backup_asks_first
+    what_came_another_way_asks_too
+    old_records_do_not_stop_the_question
+    a_file_that_entered_in_parts
     decks_and_collection_enter_apart
     what_was_deleted_comes_back
     the_file_can_be_let_go
@@ -75,6 +79,8 @@ fn old(version: u32, fill: impl Fn(&Connection, u32)) -> Connection {
     conn
 }
 
+/// Dois arquivos iguais pedem `added_at` nas cartas: sem ele, o gatilho do aplicativo antigo
+/// põe a hora, e a soma muda.
 fn latest(sql: &str) -> Connection {
     let conn = old(LAST, |_, _| {});
     conn.execute_batch(sql).unwrap();
@@ -628,14 +634,16 @@ fn another_backup_asks_first(file: &File) {
         collection_lines: 2,
         collection_copies: 5,
     };
-    assert_eq!((same.last_at, same.same_content_at), (1, Some(1)));
-    assert_eq!((same.last, same.new), (totals, totals));
-    assert_eq!((same.came_before, same.is_here), (all, all));
+    let entered = Some(BackupChoice::Everything);
+    assert_eq!(same.same_content, Some(SameContent { at: 1, entered }));
+    assert_eq!((same.last_at, same.last), (Some(1), Some(totals)));
+    assert_eq!(same.new, totals);
+    assert_eq!((same.came_before, same.is_here), (Some(all), all));
 
     let other = question(&mut store, latest(&more));
-    assert_eq!(other.same_content_at, None);
+    assert_eq!(other.same_content, None);
     assert_eq!((other.new.decks, other.new.collection_copies), (2, 6));
-    assert_eq!(other.came_before, all);
+    assert_eq!(other.came_before, Some(all));
     assert_eq!(
         (other.is_here.decks, other.is_here.collection_copies),
         (1, 6)
@@ -673,8 +681,106 @@ fn another_backup_asks_first(file: &File) {
     let Ok(BackupAnswer::Ask(again)) = again else {
         panic!("{again:?}");
     };
-    assert_eq!(again.same_content_at, Some(again.last_at));
-    assert_eq!((again.last.decks, again.came_before.decks), (2, 2));
+    assert_eq!(again.same_content.map(|same| same.at), again.last_at);
+    assert_eq!(again.last.unwrap().decks, 2);
+    assert_eq!(again.came_before.unwrap().decks, 2);
+}
+
+/// O que veio de uma lista ou foi posto à mão dobraria do mesmo jeito.
+fn what_came_another_way_asks_too(file: &File) {
+    let sql = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
+        INSERT INTO collection (name, match_key, quantity) VALUES ('Opt', 'opt', 2);";
+    let opt = NewCollectionCard {
+        name: "Opt".to_owned(),
+        location: None,
+        quantity: 2,
+        finish: CardFinish::Nonfoil,
+        condition: CardCondition::NearMint,
+        proxy: false,
+        for_trade: false,
+        printing: None,
+    };
+    let mut store = file.store();
+    store
+        .import_collection(&ImportId("lista".to_owned()), std::slice::from_ref(&opt))
+        .unwrap();
+    let asked = question(&mut store, latest(sql));
+    assert_eq!((asked.last_at, asked.last), (None, None));
+    assert_eq!(asked.same_content, None);
+    assert_eq!(asked.came_before, Some(BackupOverlap::default()));
+    let here = BackupOverlap {
+        decks: 0,
+        collection_lines: 1,
+        collection_copies: 2,
+    };
+    assert_eq!(asked.is_here, here);
+
+    // A coleção mudou depois da pergunta: o que o usuário leu já não vale.
+    store.add_to_collection(&opt).unwrap();
+    let answer = store.finish_backup(BackupChoice::Collection, Some(&asked.confirmation));
+    assert!(matches!(answer, Ok(BackupAnswer::Ask(_))));
+    assert_eq!(owned_lines(&store), ["4 Opt [] nonfoil NM"]);
+    // Só os decks, que aqui não há, entram direto.
+    let answer = store.finish_backup(BackupChoice::Decks, None);
+    assert!(matches!(answer, Ok(BackupAnswer::Done(_))));
+    assert_eq!(owned_lines(&store), ["4 Opt [] nonfoil NM"]);
+
+    // E um deck feito à mão faz perguntar pelos decks, mas não pela coleção.
+    store.clear_collection(&Place::Everywhere).unwrap();
+    upload(&mut store, &bytes(latest(sql))).unwrap();
+    let answer = store.finish_backup(BackupChoice::Decks, None);
+    assert!(matches!(answer, Ok(BackupAnswer::Ask(_))));
+    let answer = store.finish_backup(BackupChoice::Collection, None);
+    assert!(matches!(answer, Ok(BackupAnswer::Done(_))));
+}
+
+fn old_records_do_not_stop_the_question(file: &File) {
+    let sql = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
+        INSERT INTO deck_cards (deck_id, name, added_at) VALUES (1, 'Opt', 5);";
+    let mut store = file.store();
+    import(&mut store, latest(sql));
+    // Como era antes de o registro dizer o que entrou, e um que nada diz.
+    let old = r#"[{"decks":[],"collection_lines":0,"collection_copies":0},["um"],[]]"#;
+    for record in [old, "7"] {
+        let conn = store.into_connection();
+        conn.execute("UPDATE imports SET lines = ?1, done_at = 1", [record])
+            .unwrap();
+        store = Store::new(conn).unwrap();
+        let asked = question(&mut store, latest(sql));
+        assert_eq!((asked.last_at, asked.last), (Some(1), None));
+        assert_eq!(asked.came_before, None);
+        let entered = None;
+        assert_eq!(asked.same_content, Some(SameContent { at: 1, entered }));
+        assert_eq!((asked.new.decks, asked.is_here.decks), (1, 1));
+    }
+    let asked = question(&mut store, latest(sql));
+    confirm(&mut store, BackupChoice::Everything, &asked.confirmation).unwrap();
+    // O último se lê, e o de antes ainda não.
+    let asked = question(&mut store, latest(sql));
+    assert_eq!(asked.last.unwrap().decks, 1);
+    assert_eq!(asked.came_before, None);
+    assert_eq!(asked.same_content.unwrap().entered, None);
+}
+
+/// Dizer "este arquivo já entrou" seria mentira se dele só vieram os decks.
+fn a_file_that_entered_in_parts(file: &File) {
+    let sql = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
+        INSERT INTO collection (name, match_key, added_at) VALUES ('Opt', 'opt', 5);";
+    let only_decks = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Dois', 1);";
+    let entered = |store: &mut Store, sql: &str| {
+        let asked = question(store, latest(sql));
+        asked.same_content.unwrap().entered
+    };
+    let mut store = file.store();
+    upload(&mut store, &bytes(latest(sql))).unwrap();
+    store.finish_backup(BackupChoice::Decks, None).unwrap();
+    assert_eq!(entered(&mut store, sql), Some(BackupChoice::Decks));
+    // Ele ainda está à espera, e aqui não há coleção.
+    store.finish_backup(BackupChoice::Collection, None).unwrap();
+    assert_eq!(entered(&mut store, sql), Some(BackupChoice::Everything));
+    // Escolher tudo num arquivo que só tem decks traz só os decks.
+    import(&mut store, latest(only_decks));
+    assert_eq!(entered(&mut store, only_decks), Some(BackupChoice::Decks));
 }
 
 fn decks_and_collection_enter_apart(file: &File) {
@@ -700,10 +806,11 @@ fn decks_and_collection_enter_apart(file: &File) {
     assert_eq!(decks.notices.without_edition, 1);
 
     let asked = question(&mut store, latest(both));
-    assert_eq!((asked.last.decks, asked.last.collection_lines), (1, 0));
+    let last = asked.last.unwrap();
+    assert_eq!((last.decks, last.collection_lines), (1, 0));
     assert_eq!((asked.new.decks, asked.new.collection_lines), (1, 1));
-    let overlap = (asked.came_before.decks, asked.came_before.collection_lines);
-    assert_eq!(overlap, (1, 0));
+    let before = asked.came_before.unwrap();
+    assert_eq!((before.decks, before.collection_lines), (1, 0));
     let owned = confirm(&mut store, BackupChoice::Collection, &asked.confirmation);
     let owned = owned.unwrap().summary;
     assert_eq!(deck_lines(&store), ["Um: 1 main Opt []"]);
@@ -728,10 +835,11 @@ fn decks_and_collection_enter_apart(file: &File) {
 /// Quem apaga por engano recupera do mesmo arquivo.
 fn what_was_deleted_comes_back(file: &File) {
     let sql = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
-        INSERT INTO deck_cards (deck_id, name) VALUES (1, 'Opt');
+        INSERT INTO deck_cards (deck_id, name, added_at) VALUES (1, 'Opt', 5);
         INSERT INTO locations (id, name, created_at) VALUES (1, 'Caixa', 1);
-        INSERT INTO collection (name, match_key, location_id) VALUES ('Opt', 'opt', 1);";
+        INSERT INTO collection (name, match_key, location_id, added_at) VALUES ('Opt', 'opt', 1, 5);";
     let mut store = file.store();
+    store.create_deck("Meu", None).unwrap();
     let summary = import(&mut store, latest(sql));
     store.delete_deck(&summary.decks[0].deck).unwrap();
     store.clear_collection(&Place::Everywhere).unwrap();
@@ -739,9 +847,9 @@ fn what_was_deleted_comes_back(file: &File) {
     store.delete_location(&place).unwrap();
 
     let asked = question(&mut store, latest(sql));
-    assert!(asked.same_content_at.is_some());
-    let overlap = (asked.came_before.decks, asked.came_before.collection_lines);
-    assert_eq!(overlap, (1, 1));
+    assert!(asked.same_content.is_some());
+    let before = asked.came_before.unwrap();
+    assert_eq!((before.decks, before.collection_lines), (1, 1));
     assert_eq!(asked.is_here, BackupOverlap::default());
     confirm(&mut store, BackupChoice::Everything, &asked.confirmation).unwrap();
     assert_eq!(deck_lines(&store), ["Um: 1 main Opt []"]);
@@ -887,6 +995,15 @@ fn huge_files_are_refused(file: &File) {
         assert_eq!(refusal(&mut store, &bytes(latest(&sql))), reason);
     }
     assert_eq!(store.list_decks(), Ok(Vec::new()));
+    // São letras, e não bytes: em português, o acento ocupa dois.
+    let accents = |letters| {
+        format!(
+            "INSERT INTO collection (name, match_key)
+             VALUES (replace(printf('%.{letters}c', 'a'), 'a', 'á'), 'a');"
+        )
+    };
+    assert_eq!(refusal(&mut store, &bytes(latest(&accents(10_001)))), long);
+    import(&mut store, latest(&accents(10_000)));
     // No limite entra, também quando todos os nomes já existem. As anotações não têm limite.
     let most = format!(
         "{} UPDATE decks SET notes = printf('%.20000c', 'a') WHERE id = 1;",
