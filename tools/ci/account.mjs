@@ -1,0 +1,91 @@
+// Um servidor de mentira para as provas da rede da conta, que rodam no Chrome. Responde às
+// páginas de outro endereço como o Supabase: qualquer origem, e o `Content-Range` à vista.
+// Fica de pé enquanto o comando roda, e sai com o resultado dele.
+//
+//   node tools/ci/account.mjs cargo test --package grimorio-supabase --target wasm32-unknown-unknown --locked -- --include-ignored
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+
+// Os mesmos de `grimorio-supabase/src/fetch.rs`.
+const PORT = 54390;
+const OTHER_PORT = 54391;
+
+const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
+};
+const EXPOSED = { 'access-control-expose-headers': 'Content-Range' };
+const JSON_TYPE = { 'content-type': 'application/json' };
+const SESSION = {
+  access_token: 'acesso',
+  refresh_token: 'renova',
+  expires_in: 3600,
+  user: { id: 'ana', email: 'ana@exemplo.invalid' },
+};
+
+/** O que chegou à outra porta: nada pode chegar por um desvio. */
+let strays = [];
+
+const ROUTES = {
+  '/auth/v1/token': (res) => res.writeHead(200, JSON_TYPE).end(JSON.stringify(SESSION)),
+  '/auth/v1/logout': (res) => res.writeHead(204).end(),
+  '/rest/v1/coisas': (res) =>
+    res.writeHead(206, { ...JSON_TYPE, ...EXPOSED, 'content-range': '0-0/7' }).end('[{"id":1}]'),
+  '/sem-expor': (res) => res.writeHead(206, { ...JSON_TYPE, 'content-range': '0-0/7' }).end('[]'),
+  '/desvio': (res) => res.writeHead(307, { location: `http://127.0.0.1:${OTHER_PORT}/desviado` }).end(),
+  '/desviados': (res) => {
+    res.writeHead(200, JSON_TYPE).end(JSON.stringify(strays));
+    strays = [];
+  },
+  '/calado': () => {},
+  '/para-no-meio': (res) => res.writeHead(200, JSON_TYPE).write('[1,'),
+  // Mais demorado, no todo, do que o prazo do teste.
+  '/devagar': (res) => {
+    res.writeHead(200, JSON_TYPE);
+    let left = 8;
+    const timer = setInterval(() => {
+      res.write('1');
+      left -= 1;
+      if (left) return;
+      clearInterval(timer);
+      res.end();
+    }, 100);
+  },
+};
+
+const server = createServer((req, res) => {
+  for (const [name, value] of Object.entries(CORS)) res.setHeader(name, value);
+  if (req.method === 'OPTIONS') {
+    const asked = req.headers['access-control-request-headers'] ?? '';
+    res.writeHead(204, { 'access-control-allow-headers': asked }).end();
+    return;
+  }
+  const route = ROUTES[new URL(req.url, 'http://x').pathname];
+  if (route) route(res);
+  else res.writeHead(404).end();
+});
+// Aceita tudo, para o desvio só não chegar aqui se o navegador não o seguir.
+const other = createServer((req, res) => {
+  let body = '';
+  req.on('data', (part) => (body += part));
+  req.on('end', () => {
+    strays.push(`${req.method} ${req.url} ${body}`);
+    res.writeHead(200, { ...CORS, 'access-control-allow-headers': '*', ...JSON_TYPE }).end('[]');
+  });
+});
+
+const listen = (one, port) =>
+  new Promise((ok, fail) => one.once('error', fail).listen(port, '127.0.0.1', ok));
+await Promise.all([listen(server, PORT), listen(other, OTHER_PORT)]);
+
+const [command, ...args] = process.argv.slice(2);
+if (!command) {
+  console.error('uso: account.mjs <comando>');
+  process.exit(2);
+}
+const child = spawn(command, args, { stdio: 'inherit' });
+child.on('error', (error) => {
+  console.error(error.message);
+  process.exit(1);
+});
+child.on('exit', (code) => process.exit(code ?? 1));
