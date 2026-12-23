@@ -20,7 +20,7 @@ use grimorio_core::deck_import::ParsedEntry;
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{
     CardIndex, CardSearch, Edition, Editions, FoundCard, FoundCards, KnownCards, Progress,
-    ResolvedEntry, Search, SearchError,
+    ResolvedEntry, Search, SearchError, Source,
 };
 use grimorio_core::text::normalize_name;
 
@@ -73,7 +73,12 @@ impl Scryfall {
 impl CardSearch for Scryfall {
     fn search(&self, text: String) -> Search<FoundCards> {
         let inner = self.0.clone();
-        Box::pin(async move { inner.search(&text).await })
+        Box::pin(async move { inner.search(&text, false).await })
+    }
+
+    fn search_web(&self, text: String) -> Search<FoundCards> {
+        let inner = self.0.clone();
+        Box::pin(async move { inner.search(&text, true).await })
     }
 
     fn resolve_list(
@@ -92,43 +97,58 @@ impl CardSearch for Scryfall {
 }
 
 impl Inner {
-    async fn search(&self, text: &str) -> FoundCards {
+    /// `asks_web` é o pedido do usuário para procurar também na rede.
+    async fn search(&self, text: &str, asks_web: bool) -> FoundCards {
         let text = normalize_name(text).replace('æ', "ae");
         if text.is_empty() {
             return FoundCards::default();
         }
-        self.client.wait(TYPING).await;
+        if !asks_web {
+            self.client.wait(TYPING).await;
+        }
         let known = self.known.containing(text.clone(), KNOWN_LIMIT).await;
-        let known = known.unwrap_or_default();
+        let mut known = known.unwrap_or_default();
         // O índice tem todas as cartas, menos as que saíram depois dele: o que ele não
         // acha, a rede procura.
         let listed = self.index.containing(text.clone(), INDEX_LIMIT).await;
         let listed = listed.unwrap_or_default();
-        if !listed.is_empty() {
-            let has_more =
-                listed.len() >= INDEX_LIMIT as usize || known.len() >= KNOWN_LIMIT as usize;
-            return FoundCards {
-                cards: in_order(&text, listed, known),
-                error: None,
-                has_more,
-            };
+        let is_full = listed.len() >= INDEX_LIMIT as usize || known.len() >= KNOWN_LIMIT as usize;
+        let mut source = Source::Device;
+        if !listed.is_empty()
+            && let Ok(Some(state)) = self.index.state().await
+        {
+            source = Source::Index(state);
+            if !asks_web {
+                return FoundCards {
+                    cards: in_order(&text, listed, known),
+                    source,
+                    error: None,
+                    has_more: is_full,
+                };
+            }
         }
+        known.splice(0..0, listed);
         // Uma letra só traria metade das cartas que existem.
         if text.chars().nth(1).is_none() {
             return FoundCards {
                 cards: in_order(&text, Vec::new(), known),
+                source,
                 error: None,
                 has_more: true,
             };
         }
         let mut seen = Vec::new();
         let (has_more, error) = match self.typed(&text, &mut seen).await {
-            Ok(has_more) => (has_more, None),
-            Err(error) => (known.len() >= KNOWN_LIMIT as usize, Some(error)),
+            Ok(has_more) => {
+                source = Source::Web;
+                (has_more, None)
+            }
+            Err(error) => (is_full, Some(error)),
         };
         self.remember(&seen).await;
         FoundCards {
             cards: in_order(&text, seen, known),
+            source,
             error,
             has_more,
         }

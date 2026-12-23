@@ -104,7 +104,8 @@ Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-
 
 | Chamada | Entra | Volta |
 |---|---|---|
-| `search` | o texto digitado | `FoundCards`: as cartas, se há mais e o erro da rede |
+| `search` | o texto digitado | `FoundCards`: as cartas, de onde vieram, se há mais e o erro da rede |
+| `search_web` | o mesmo texto, quando o usuário pede para procurar também na internet | `FoundCards` |
 | `resolve_list` | as `entries` do `parse_deck_list` e quem recebe o andamento | `ResolvedEntry` por linha, na mesma ordem |
 | `editions` | `oracle_id` | `Editions`, da mais nova para a mais antiga |
 
@@ -150,7 +151,8 @@ Todas as cartas de papel, com o nome em inglês e em português, para achar sem 
 - Baixa na primeira abertura e, depois, inteiro quando o que tem passa de 30 dias (`updated_at`). Sem rede, fica com o que tem.
 - A página baixa e entrega os bytes ao banco em pedaços, pelas chamadas de `CardIndex` (`begin`, `append`, `finish`), as mesmas no site e no aplicativo. Entre um pedaço e outro o banco atende a tela. O banco descomprime, confere o `sha256`, grava com o nome novo, abre, confere o `user_version`, passa a usá-lo e apaga o velho. Queda no meio deixa o velho valendo; arquivo pela metade nunca é usado.
 - Fica na pasta do banco em OPFS e, no aplicativo, na pasta `cartas` ao lado dele. Quem abre o banco diz onde, com `Store::with_cards(CardFolder)`. Se o índice falhar, o banco abre do mesmo jeito.
-- `search` procura primeiro no índice e, se ele achar alguma carta, não vai à rede. Só vai quando ele não acha nada, como com carta que saiu depois dele. Limite conhecido: a carta nova cujo nome está dentro do nome de uma antiga não aparece até o índice ser trocado.
+- `search` procura primeiro no índice e, se ele achar alguma carta, não vai à rede. Só vai quando ele não acha nada, como com carta que saiu depois dele. A importação de lista não consulta o índice.
+- `FoundCards::source` diz de onde veio a resposta: `Index`, com a data dos dados e se já estão velhos; `Web`; ou `Device`, só o que o aparelho já viu. Com `Index`, a tela oferece "procurar também na internet", que chama `search_web`: junta as cartas da rede às do aparelho. É o caminho da carta nova cujo nome está dentro do nome de uma antiga. Sem rede, `search_web` devolve o que há no aparelho, com o erro.
 - O servidor pode mandar o arquivo com `Content-Encoding: gzip`: o banco aceita os bytes já descomprimidos.
 - Arquivo que não abre é apagado e baixado de novo. O `grimorio.db` não participa de nada disso.
 - **O índice só serve à busca.** Ele não conta como carta que o aparelho conhece na importação nem na coleção (ADR 0007). A carta escolhida entra no `grimorio.db` com a gravação dela, como hoje.

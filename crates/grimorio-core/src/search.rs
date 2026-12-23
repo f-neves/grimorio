@@ -50,13 +50,27 @@ pub struct FoundCard {
     pub printing: Printing,
 }
 
+/// De onde veio a resposta de uma busca.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Source {
+    /// Só do que o aparelho já viu: a rede não respondeu ou não foi chamada.
+    #[default]
+    Device,
+    /// Do índice de nomes, sem ir à rede. Carta que saiu depois de `updated_at` pode
+    /// faltar.
+    Index(IndexState),
+    /// Do Scryfall.
+    Web,
+}
+
 /// O que se achou enquanto o usuário digita.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FoundCards {
     /// Uma vez cada carta: primeiro as de nome igual ao digitado, depois as que
     /// começam com ele, depois as outras.
     pub cards: Vec<FoundCard>,
-    /// A rede não respondeu: `cards` só tem o que o aparelho já viu.
+    pub source: Source,
+    /// A rede não respondeu: `cards` só tem o que há no aparelho.
     pub error: Option<SearchError>,
     /// Há mais cartas do que as devolvidas. A tela pede para digitar mais.
     pub has_more: bool,
@@ -119,7 +133,12 @@ pub trait CardSearch {
     /// Cartas com todas as palavras de `text` no nome, em inglês ou em português. Para usar a cada tecla:
     /// a tela larga a resposta anterior ao pedir outra, e a rede só é chamada depois
     /// de uma pausa curta.
+    ///
+    /// Se o índice de nomes acha alguma carta, a rede não é chamada, e `source` conta isso.
     fn search(&self, text: String) -> Search<FoundCards>;
+    /// O mesmo texto, também na rede, quando o usuário pede. Traz a carta que saiu depois
+    /// do índice. Não é para usar a cada tecla. Se a rede falha, vem o que há no aparelho.
+    fn search_web(&self, text: String) -> Search<FoundCards>;
     /// Acha as cartas de uma lista. Devolve uma resposta para cada linha, na mesma
     /// ordem. A rede que cai no meio não perde o que já foi achado.
     ///

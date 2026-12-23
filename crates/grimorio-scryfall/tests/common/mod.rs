@@ -219,9 +219,17 @@ impl KnownCards for Device {
     }
 }
 
+pub(crate) fn index_state() -> IndexState {
+    IndexState {
+        updated_at: "2026-12-22T22:20:33+00:00".to_owned(),
+        is_old: false,
+    }
+}
+
 impl CardIndex for Device {
     fn state(&self) -> Reply<Option<IndexState>> {
-        self.reply(|_| None)
+        let is_empty = self.listed.borrow().is_empty();
+        self.reply(move |_| (!is_empty).then(index_state))
     }
 
     fn containing(&self, text: String, limit: u32) -> Reply<Vec<Printing>> {
