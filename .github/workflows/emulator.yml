@@ -57,12 +57,16 @@ jobs:
           PREVIOUS: ${{ inputs.previous }}
           GH_TOKEN: ${{ github.token }}
       - name: Emulador
+        id: emulator
         run: tools/ci/emulator.sh ${{ inputs.api }} "$RUNNER_TEMP/emulador.txt"
       - name: Fumaça
         run: node tools/ci/app-smoke.mjs novo.apk antigo.apk saida "$LAPS" $CARDS
         env:
           LAPS: ${{ inputs.laps }}
           CARDS: ${{ inputs.cards && '--cartas' || '' }}
+      - name: Troca de versão, com o arquivo do banco e a rede
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' }}
+        run: node tools/ci/app-upgrade.mjs novo.apk antigo.apk saida/troca
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

@@ -2,18 +2,42 @@
 # Liga um emulador Android x86_64 sem janela e espera o sistema subir.
 #
 # Uso: tools/ci/emulator.sh <nível da API> <arquivo do registro>
+#
+# O sdkmanager só instala o emulador e a imagem mais novos. Aqui os dois vêm direto do
+# Google, na versão escrita e com a soma conferida. Para subir: o arquivo novo está em
+# https://dl.google.com/android/repository/repository2-3.xml (pacote "emulator", canal 0)
+# e em .../sys-img/android/sys-img2-3.xml (imagens "default"); baixe, confira o SHA-1 de
+# lá, escreva aqui o SHA-256 e passe o workflow Emulador dez vezes no main.
 set -euo pipefail
 
 api=$1
 log=$2
-# Sem os serviços do Google: quando eles caem, logo depois de ligar, o Android encerra
-# junto quem os usa, e a prova acusaria o aplicativo.
-image="system-images;android-$api;default;x86_64"
-tools=$ANDROID_HOME/cmdline-tools/latest/bin
+# 37.3.10
+emulator_zip=emulator-linux_x64-16970787.zip
+emulator_sum=a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26
 
 fail() {
   echo "::error::$1"
   exit 1
+}
+
+# Imagens sem os serviços do Google: quando eles caem, logo depois de ligar, o Android
+# encerra junto quem os usa, e a prova acusaria o aplicativo.
+case $api in
+  33) image_zip=x86_64-33_r02.zip image_sum=297a7384ceb7a3d050d78c98c11e166dd3985ccb72bfa6d13b56b71a4aa5bc22 ;;
+  34) image_zip=x86_64-34_r04.zip image_sum=b57f6386af25b0fe5488e77196b43c03778c6760e6f4311611d090391b9cb2b3 ;;
+  35) image_zip=x86_64-35_r02.zip image_sum=6dd7de33e63ef105cf2fabea6badda1dbe7665c96d8908e5f6e1407e63ff4556 ;;
+  *) fail "Não há imagem fixada para a API $api" ;;
+esac
+
+# Baixa, confere e abre um pacote: endereço, soma e a pasta em que entra.
+unpack() {
+  local file=$RUNNER_TEMP/${1##*/}
+  curl -sSfL --retry 3 -o "$file" "https://dl.google.com/android/repository/$1" || fail "Não consegui baixar $1"
+  echo "$2  $file" | sha256sum --check --quiet || fail "A soma de $1 não confere"
+  mkdir -p "$3"
+  unzip -q "$file" -d "$3"
+  rm "$file"
 }
 
 # Sem o KVM o emulador é lento demais para servir de prova.
@@ -25,11 +49,27 @@ if ! ldconfig -p | grep 'libpulse\.so\.0' > /dev/null; then
   sudo apt-get update -qq && sudo NEEDRESTART_SUSPEND=1 apt-get install -qq -y libpulse0 > /dev/null || fail 'Não consegui instalar a libpulse0'
 fi
 
-"$tools/sdkmanager" --install platform-tools emulator "$image" > /dev/null
-# Sem isto, quem cria e quem liga procuram o aparelho em pastas diferentes.
+rm -rf "$ANDROID_HOME/emulator" "$ANDROID_HOME/system-images/android-$api/default/x86_64"
+unpack "$emulator_zip" "$emulator_sum" "$ANDROID_HOME"
+unpack "sys-img/android/$image_zip" "$image_sum" "$ANDROID_HOME/system-images/android-$api/default"
+# O aparelho, escrito à mão: o avdmanager só aceita imagem instalada pelo sdkmanager.
 export ANDROID_AVD_HOME=$HOME/.android/avd
-mkdir -p "$ANDROID_AVD_HOME"
-echo no | "$tools/avdmanager" create avd --force --name prova --package "$image" --device pixel_5 > /dev/null
+avd=$ANDROID_AVD_HOME/prova.avd
+mkdir -p "$avd"
+printf '%s\n' "path=$avd" "target=android-$api" > "$ANDROID_AVD_HOME/prova.ini"
+cat > "$avd/config.ini" << EOF
+abi.type=x86_64
+disk.dataPartition.size=6G
+hw.cpu.arch=x86_64
+hw.cpu.ncore=4
+hw.keyboard=yes
+hw.lcd.density=440
+hw.lcd.height=2340
+hw.lcd.width=1080
+hw.mainKeys=no
+image.sysdir.1=system-images/android-$api/default/x86_64/
+tag.id=default
+EOF
 "$ANDROID_HOME/emulator/emulator" -version | sed -n 1p
 nohup "$ANDROID_HOME/emulator/emulator" -avd prova -no-window -gpu swiftshader_indirect \
   -no-snapshot -no-audio -no-boot-anim -camera-back none -camera-front none -memory 4096 \
