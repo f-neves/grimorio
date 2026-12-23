@@ -8,7 +8,8 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
     CardKey, CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckSummary,
-    DeckWritten, NewDeckCard, NewLine, NewPrinting, Printing, PrintingChange, add_line, over_limit,
+    DeckWritten, NewDeckCard, NewLine, NewPrinting, Printing, PrintingChange, add_lines,
+    over_limit,
 };
 use grimorio_core::import::ImportLine;
 use grimorio_core::storage::StoreError;
@@ -892,8 +893,8 @@ fn place(conn: &Connection, id: &DeckCardId, line: &Line) -> Outcome<()> {
     Ok(())
 }
 
-/// Soma as cartas ao deck, na ordem, pela regra de [`add_line`]. O deck é lido uma vez, e cada
-/// linha é gravada uma vez, já com o total. `named` diz no erro de qual carta ele é.
+/// Soma as cartas ao deck, na ordem, pela regra de [`add_lines`]. O deck é lido uma vez, e
+/// cada linha é gravada uma vez, já com o total. `named` diz no erro de qual carta ele é.
 fn add(
     conn: &Connection,
     deck: &DeckId,
@@ -901,34 +902,34 @@ fn add(
     named: impl Fn(StoreError, usize) -> StoreError,
 ) -> Outcome<CardsWritten> {
     summary(conn, deck)?;
+    // Antes de guardar as impressões: a regra vê o deck como uma carta por vez o veria.
+    let old = deck_cards(conn, deck)?;
     let mut touched = Touched::default();
+    let mut new = Vec::new();
     for (at, card) in cards.iter().enumerate() {
         let save = |new: &NewPrinting| touched.save_printing(conn, deck, new.printing());
-        let saved = Line::new(card).and_then(|_| card.printing.as_ref().map_or(Ok(()), save));
-        saved.map_err(|error| named(error, at))?;
-    }
-    let old = deck_cards(conn, deck)?;
-    let mut now = old.clone();
-    let mut order = Vec::new();
-    for (at, card) in cards.iter().enumerate() {
-        // O nome entra sem os espaços das pontas, como em `Line::new`.
-        let card = NewDeckCard {
-            name: card.name.trim().to_owned(),
+        let line = Line::new(card).and_then(|line| {
+            card.printing.as_ref().map_or(Ok(()), save)?;
+            Ok(line)
+        });
+        // O nome entra sem os espaços das pontas.
+        let name = line.map_err(|error| named(error, at))?.name;
+        new.push(NewDeckCard {
+            name,
             ..card.clone()
-        };
-        let entry = NewLine {
-            id: DeckCardId(String::new()),
-            deck_id: deck.clone(),
-            added_at: 0,
-        };
-        let line = add_line(&mut now, &card, entry);
-        let line = line.ok_or_else(|| named(too_many(&card.name), at))?;
-        if !order.contains(&line) {
-            order.push(line);
-        }
+        });
     }
+    let entry = || NewLine {
+        id: DeckCardId(String::new()),
+        deck_id: deck.clone(),
+        added_at: 0,
+    };
+    let mut now = old.clone();
+    let places = add_lines(&mut now, new.iter().map(|card| (card, entry())))
+        .map_err(|at| named(too_many(&new[at].name), at))?;
     // As novas entram na ordem em que apareceram, que é a de `now`.
-    for at in order {
+    let mut seen = BTreeSet::new();
+    for at in places.into_iter().filter(|at| seen.insert(*at)) {
         let line = Line::of(&now[at]);
         touched.changed(if let Some(row) = old.get(at) {
             place(conn, &row.id, &line)?;

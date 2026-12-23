@@ -51,6 +51,7 @@ battery! {
     adding_a_list
     adding_a_list_is_adding_each_card
     adding_a_suggested_edition
+    adding_beside_a_line_from_a_backup
     adding_too_many
     cards_that_share_a_name
     names_of_editions_that_left
@@ -2408,6 +2409,30 @@ fn check_additions(cases: [Suggestion; 13]) {
     }
 }
 
+/// A linha do backup tem a impressão e não diz a carta. A sugerida a acha pelo nome, haja ou não
+/// uma pendente na zona.
+fn adding_beside_a_line_from_a_backup(_: &File) {
+    for beside in [None, Some("Negate"), Some("Opt")] {
+        let mut store = blank();
+        let deck = new_deck(&mut store, "casual");
+        let opt = times(4, card(printing("Opt", "a")));
+        store.add_card(&deck, &opt).unwrap();
+        if let Some(name) = beside {
+            store.add_card(&deck, &pending(name)).unwrap();
+        }
+        store = raw(store, |conn| {
+            conn.execute_batch("UPDATE deck_cards SET oracle_id = NULL; DELETE FROM printings;")
+                .unwrap();
+        })
+        .0;
+        let new = suggested(printing("Opt", "novo"));
+        store.add_card(&deck, &new).unwrap();
+        let found = lines(&store, &deck);
+        assert_eq!(found[0], "5 main Opt Opt-a", "{beside:?}");
+        assert_eq!(found.len(), 1 + usize::from(beside.is_some()));
+    }
+}
+
 /// Uma carta só também não perde cópias calada.
 fn adding_too_many(file: &File) {
     let mut store = file.store();
@@ -2668,7 +2693,7 @@ fn timings(file: &File) {
             store.add_cards(&deck, &list).unwrap();
         });
     }
-    for size in [100, 500] {
+    for size in [100, 500, 2_000] {
         let list: Vec<_> = (0..size)
             .map(|n| suggested(printing(&format!("Carta {n}"), "a")))
             .collect();

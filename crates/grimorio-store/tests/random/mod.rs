@@ -429,12 +429,11 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
             lines.remove(&Row::of(card).key);
         }
     }
-    let before: Vec<Row> = previewed.iter().map(Row::of).collect();
     let mut enter = |key: Key, quantity: u32| *lines.entry(key).or_default() += u64::from(quantity);
     match kind {
         0 | 1 => {
             let new = dice.card(true, true);
-            *lines = added(&before, &Row::asked(&new));
+            *lines = added(&previewed, &new);
             assert!(preview(&mut previewed, &new));
             let written = store.add_card(deck, &new);
             assert_added(store, deck, &previewed);
@@ -518,15 +517,38 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
 }
 
 /// O deck depois de somar uma carta, pela regra escrita à parte.
-fn added(before: &[Row], new: &Row) -> Model {
-    let mut lines = model(before);
+fn added(before: &[DeckCard], new: &NewDeckCard) -> Model {
+    let printing = new.printing.as_ref().map(NewPrinting::printing);
+    let new = Row::asked(new);
+    let of_printing = |id: &String| {
+        let known = before.iter().filter(|card| card.oracle_id.is_some());
+        let mut same = known.filter(|card| card.printing_id.as_ref() == Some(id));
+        same.find_map(|card| card.oracle_id.clone())
+    };
+    let before: Vec<Row> = before
+        .iter()
+        .map(|card| {
+            let mut card = card.clone();
+            // A impressão que chega completa a linha que não tinha os dados.
+            if let Some(printing) = printing.filter(|p| Some(&p.id) == card.printing_id.as_ref()) {
+                card.oracle_id = Some(printing.oracle_id.clone());
+                card.printing = Some(printing.clone());
+            }
+            // E a que outra linha da mesma impressão já tem diz de que carta esta é.
+            if card.oracle_id.is_none() {
+                card.oracle_id = card.printing_id.as_ref().and_then(of_printing);
+            }
+            Row::of(&card)
+        })
+        .collect();
+    let mut lines = model(&before);
     let mut key = new.key.clone();
     if new.suggested.is_some() {
         // De que carta é a linha, só pelo que o deck e a carta nova mostram.
         let known = || {
             before
                 .iter()
-                .chain([new])
+                .chain([&new])
                 .filter(|row| row.oracle.is_some())
         };
         let is_same = |row: &&Row| {
@@ -755,8 +777,10 @@ pub(crate) fn add_lists() {
             assert_added(&one, &deck, &previewed);
             let mut touched = BTreeSet::new();
             for card in &list {
+                let expected = added(&many.read_deck(&other).unwrap().cards, card);
                 let step = many.add_card(&other, card).unwrap();
                 touched.extend(step.changed.into_iter().map(|card| card.id));
+                assert_eq!(model(&rows(&many, &other)), expected, "{at}");
             }
 
             let (whole, steps) = (one.read_deck(&deck), many.read_deck(&other));
@@ -792,8 +816,24 @@ pub(crate) fn add_lists() {
             assert!(written.removed.is_empty(), "{at}");
             joined += u32::from(whole.cards.len() < had + list.len());
             over += u32::from(!warned.is_empty());
+            // Como as que vêm do backup: com a impressão, sem os dados nem a carta dela.
+            if dice.one_in(2) {
+                (one, many) = (as_from_backup(one), as_from_backup(many));
+            }
         }
     }
     // Sem isto, o sorteio poderia nunca juntar linhas nem passar do limite.
     assert!(joined > 200 && over > 200, "{joined} {over}");
+}
+
+/// Tira de algumas linhas o que só o Scryfall diz.
+fn as_from_backup(store: Store) -> Store {
+    let conn = store.into_connection();
+    conn.execute_batch(
+        "UPDATE deck_cards SET oracle_id = NULL WHERE printing_id IS NOT NULL AND quantity % 2 = 0;
+         DELETE FROM printings WHERE id IN (
+           SELECT printing_id FROM deck_cards WHERE oracle_id IS NULL AND printing_id IS NOT NULL);",
+    )
+    .unwrap();
+    Store::new(conn).unwrap()
 }
