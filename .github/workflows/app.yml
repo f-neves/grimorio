@@ -169,7 +169,8 @@ jobs:
           name: apk-${{ matrix.abi }}
           path: out/*.apk
           if-no-files-found: error
-          retention-days: 7
+          # O do main espera a montagem seguinte, para o emulador instalar uma por cima da outra.
+          retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 7 }}
 
   # Assina o APK do celular com a chave fixa de teste e o põe na página de
   # pré-lançamento. Job separado: a montagem roda código de terceiros e não vê a chave
