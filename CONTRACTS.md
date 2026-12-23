@@ -190,11 +190,11 @@ Entrada do site, montada com `trunk build --release --locked` em `crates/grimori
 - O worker é outro binário, `store-worker`, com a feature `store`. A página é montada sem ela, para não carregar o SQLite.
 - Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed(OutdatedPage)`: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.
 
-Conferências do site montado, as mesmas do CI:
+Conferências do site montado, as mesmas do CI. As duas em Node pedem o 22.13 e o Chrome 140, ou mais novos:
 
 - `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. Tela com rota nova entra na lista.
-- `node tools/ci/store.mjs crates/grimorio-web/dist`: pela tela Decks, o deck gravado continua lá depois de recarregar, com duas abas e com a aba morta no meio de uma gravação. A tela traz quatro atributos para isto: `data-decks`, com `loading`, `failed`, `empty` ou `ready`; `data-deck-name`, no nome de cada deck da grade; `data-new-deck`, no botão de deck novo; e `data-other-tab`, no aviso de outra aba.
+- `node tools/ci/store.mjs crates/grimorio-web/dist`: pela tela Decks, o deck gravado continua lá depois de recarregar, com duas abas, com "Usar nesta aba" e com a aba morta no meio de uma gravação. Não cobre queda de energia (sem o `flush`, ou com `synchronous=OFF`, passaria do mesmo jeito), nem "Usar nesta aba" quando a outra aba está gravando ou não responde. A tela traz quatro atributos para isto: `data-decks`, com `loading`, `failed`, `empty` ou `ready`; `data-deck-name`, no nome de cada deck da grade; `data-new-deck`, no botão de deck novo; e `data-other-tab`, na cobertura de outra aba. As duas mortes no meio dependem do jeito de gravar de hoje: a pasta `.opaque` do VFS, o cabeçalho de 4096 bytes de cada arquivo, a terceira gravação no banco ao criar um deck e o corte do diário no fim. Quem mudar o VFS, o modo do diário ou o que se grava ao criar um deck revê o `store.mjs`.
 
 Na montagem de desenvolvimento, os decks vêm de um banco na memória da página (`src/memory.rs`), que também simula falha, demora e os estados do banco. Ele não entra na publicação, que abre o banco de verdade.
 
