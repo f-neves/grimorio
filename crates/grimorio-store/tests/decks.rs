@@ -2605,6 +2605,9 @@ impl DeckStore for Local {
     fn set_proxy(&self, cards: Vec<DeckCardId>, proxy: bool) -> Reply<CardsWritten> {
         self.run(move |s| s.set_cards_proxy(&cards, proxy))
     }
+    fn tag_cards(&self, cards: Vec<DeckCardId>, edit: TagEdit) -> Reply<CardsWritten> {
+        self.run(move |s| s.tag_cards(&cards, &edit))
+    }
     fn set_printings(&self, changes: Vec<PrintingChange>) -> Reply<CardsWritten> {
         self.run(move |s| s.set_card_printings(&changes))
     }

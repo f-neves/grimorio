@@ -211,6 +211,7 @@ impl OpenDeck {
             printing: printing.cloned(),
             // A mais nova de todas, até o banco dizer a hora.
             added_at: i64::MAX,
+            tags: Vec::new(),
         };
         let mut cards = self
             .known()
@@ -515,6 +516,7 @@ mod tests {
             printing_id: Some("shock".to_owned()),
             printing: None,
             added_at: 0,
+            tags: Vec::new(),
         }
     }
 

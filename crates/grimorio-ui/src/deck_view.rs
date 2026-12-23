@@ -43,6 +43,7 @@ pub(crate) fn colors(card: &DeckCard, use_identity: bool) -> &[Color] {
 fn accepts(filter: &Filter, card: &DeckCard, search: &str, use_identity: bool) -> bool {
     let printing = card.printing.as_ref();
     (!filter.only_proxy || card.proxy)
+        && filter.fits_tags(&card.tags)
         && filter.fits_data(printing, use_identity)
         && (search.is_empty() || searchable_names(&card.name, printing).contains(search))
 }
@@ -162,6 +163,7 @@ mod tests {
             printing_id: None,
             printing: (!kind.is_empty()).then_some(printing),
             added_at: 0,
+            tags: Vec::new(),
         }
     }
 

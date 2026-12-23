@@ -474,6 +474,7 @@ mod tests {
             printing_id: None,
             printing: None,
             added_at: 0,
+            tags: Vec::new(),
         }
     }
 

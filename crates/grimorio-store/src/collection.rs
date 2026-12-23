@@ -16,16 +16,18 @@ use grimorio_core::import::{
     ImportChoice, ImportConfirmation, ImportOverlap, ImportOwned, ImportTotals,
 };
 use grimorio_core::storage::StoreError;
+use grimorio_core::tags::TagEdit;
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::lines::{
-    NOW, UUID, add_quantity, check_printing, check_sum, filled, keep_history, merge_tags, point_to,
+    NOW, UUID, add_quantity, check_printing, check_sum, edit_tags, filled, keep_history, merge_tags, point_to,
     remove, reorder, unique,
 };
 use crate::owners::{Card, Owners};
 use crate::rows::{COLLECTION_CARD, collection_card, save_printing};
+use crate::tags::check_edit;
 use crate::{Outcome, Store, account, backup, failed, guard};
 
 const TABLE: &str = "collection";
@@ -273,6 +275,24 @@ impl Store {
             let mut touched = Touched::default();
             let cards = read_each(tx, cards)?;
             touched.rewrite(tx, cards, |line| line.proxy = proxy)?;
+            touched.finish(tx)
+        })
+    }
+
+    pub fn tag_collection(
+        &mut self,
+        cards: &[CollectionCardId],
+        edit: &TagEdit,
+    ) -> Outcome<CollectionWritten> {
+        self.write(|tx| {
+            check_edit(tx, edit)?;
+            let mut touched = Touched::default();
+            for id in unique(cards) {
+                read_card(tx, id)?;
+                if edit_tags(tx, TABLE, &id.0, edit)? {
+                    touched.changed.push(id.clone());
+                }
+            }
             touched.finish(tx)
         })
     }

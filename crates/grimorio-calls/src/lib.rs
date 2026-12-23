@@ -22,6 +22,7 @@ use grimorio_core::search::{
     UnknownPrinting,
 };
 use grimorio_core::storage::{Reply, StoreError};
+use grimorio_core::tags::{Tag, TagChange, TagCreated, TagEdit, TagKey, TagStore};
 #[cfg(feature = "store")]
 use grimorio_store::Store;
 use serde::de::DeserializeOwned;
@@ -52,6 +53,7 @@ pub fn answer(store: &mut Store, call: &str) -> String {
     match serde_json::from_str(call) {
         Ok(Call::Decks(call)) => call.answer(store),
         Ok(Call::Collection(call)) => call.answer(store),
+        Ok(Call::Tags(call)) => call.answer(store),
         Ok(Call::Known(call)) => call.answer(store),
         Ok(Call::Index(call)) => call.answer(store),
         Ok(Call::Backup(call)) => call.answer(store),
@@ -88,6 +90,7 @@ fn unreadable(error: impl Display) -> StoreError {
 enum Call {
     Decks(DeckCall),
     Collection(CollectionCall),
+    Tags(TagCall),
     Known(KnownCall),
     Index(IndexCall),
     Backup(BackupCall),
@@ -147,6 +150,8 @@ calls! {
         fn clear(deck: DeckId) -> CardsWritten = |s| s.clear_deck(&deck);
         fn move_cards(cards: Vec<DeckCardId>, zone: CardZone) -> CardsWritten =
             |s| s.move_cards(&cards, zone);
+        fn tag_cards(cards: Vec<DeckCardId>, edit: TagEdit) -> CardsWritten =
+            |s| s.tag_cards(&cards, &edit);
         fn set_proxy(cards: Vec<DeckCardId>, proxy: bool) -> CardsWritten =
             |s| s.set_cards_proxy(&cards, proxy);
         fn set_printings(changes: Vec<PrintingChange>) -> CardsWritten =
@@ -188,6 +193,8 @@ calls! {
         ) -> CollectionWritten = |s| s.move_collection(&cards, location.as_ref());
         fn move_copies(copies: Vec<SomeCopies>, location: Option<LocationId>) -> CollectionWritten =
             |s| s.move_collection_copies(&copies, location.as_ref());
+        fn tag_cards(cards: Vec<CollectionCardId>, edit: TagEdit) -> CollectionWritten =
+            |s| s.tag_collection(&cards, &edit);
         fn set_proxy(cards: Vec<CollectionCardId>, proxy: bool) -> CollectionWritten =
             |s| s.set_collection_proxy(&cards, proxy);
         fn edit_cards(edits: Vec<CollectionEdit>) -> CollectionWritten =
@@ -202,6 +209,17 @@ calls! {
         fn in_decks() -> Vec<CardInDecks> = |s| s.in_decks();
         fn set_shared(card: CardRef, copies: Option<u32>) -> CardUse =
             |s| s.set_shared(&card, copies);
+    }
+}
+
+calls! {
+    /// Os pedidos de `TagStore`.
+    TagCall, TagStore as Tags {
+        fn list() -> Vec<Tag> = |s| s.list_tags();
+        fn create(label: String, color: Option<String>) -> TagCreated =
+            |s| s.create_tag(&label, color.as_deref());
+        fn update(tag: TagKey, change: TagChange) -> Tag = |s| s.update_tag(&tag, &change);
+        fn delete(tag: TagKey) -> u64 = |s| s.delete_tag(&tag);
     }
 }
 
@@ -559,6 +577,36 @@ mod tests {
             (done.lines[0].taken[0].quantity, done.lines[0].missing),
             (4, 2)
         );
+    }
+
+    #[test]
+    fn tags_cross_as_they_are() {
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let remote = Rc::new(Remote(Wire(Rc::new(RefCell::new(store)))));
+        let tags: Rc<dyn TagStore> = remote.clone();
+        let made = now(tags.create("Combo".into(), None)).unwrap();
+        assert!(made.is_new);
+        let key = made.tag.key;
+        let change = TagChange::Color("#123456".into());
+        let tag = now(tags.update(key.clone(), change)).unwrap();
+        assert_eq!((&*tag.label, &*tag.color), ("Combo", "#123456"));
+        let edit = TagEdit {
+            put: vec![key.clone()],
+            take: Vec::new(),
+        };
+        let owned = now(remote.create_location("Um".into())).unwrap().id;
+        let owned = now(CollectionStore::add_card(&*remote, owned(&owned, 1))).unwrap();
+        let ids = vec![owned.changed[0].id.clone()];
+        let written = now(CollectionStore::tag_cards(&*remote, ids, edit.clone())).unwrap();
+        assert_eq!(written.changed[0].tags, edit.put);
+        let deck = now(DeckStore::create(&*remote, "Um".into(), None)).unwrap().id;
+        let added = now(DeckStore::add_card(&*remote, deck, card("a"))).unwrap();
+        let ids = vec![added.changed[0].id.clone()];
+        let written = now(DeckStore::tag_cards(&*remote, ids, edit.clone())).unwrap();
+        assert_eq!(written.changed[0].tags, edit.put);
+        let listed = now(tags.list()).unwrap();
+        assert_eq!(listed.last().map(|tag| (&tag.key, tag.lines)), Some((&key, 2)));
+        assert_eq!(now(tags.delete(key)), Ok(2));
     }
 
     #[test]

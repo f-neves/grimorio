@@ -9,6 +9,7 @@ use crate::csv::CardFinish;
 use crate::deck_import::CardZone;
 use crate::format_rules::{CopyLimit, CopyRules, copy_limit};
 use crate::storage::Reply;
+use crate::tags::{TagEdit, TagKey};
 use crate::text::normalize_name;
 
 /// Identificador de um deck, um uuid criado no aparelho.
@@ -83,6 +84,9 @@ pub struct DeckCard {
     pub printing: Option<Printing>,
     /// Quando entrou, em milissegundos desde 1970, pelo relógio do aparelho.
     pub added_at: i64,
+    /// Na ordem em que foram postas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<TagKey>,
 }
 
 /// O que faz duas linhas de um deck serem uma só: a zona, o acabamento, a marca de proxy
@@ -259,6 +263,7 @@ impl Lines {
             printing_id: printing.map(|printing| printing.id.clone()),
             printing: printing.cloned(),
             added_at: line.added_at,
+            tags: Vec::new(),
         };
         let key = entry.key();
         let near = self.near(&key);
@@ -654,6 +659,8 @@ pub trait DeckStore {
     /// Como as duas seguintes, junta só as linhas que ficarem idênticas.
     fn move_cards(&self, cards: Vec<DeckCardId>, zone: CardZone) -> Reply<CardsWritten>;
     fn set_proxy(&self, cards: Vec<DeckCardId>, proxy: bool) -> Reply<CardsWritten>;
+    /// Põe e tira etiquetas de cada linha. A que não existe mais, para pôr, é `NotFound`.
+    fn tag_cards(&self, cards: Vec<DeckCardId>, edit: TagEdit) -> Reply<CardsWritten>;
     fn set_printings(&self, changes: Vec<PrintingChange>) -> Reply<CardsWritten>;
     /// A quantidade da lista passa a ser a do deck para cada carta e zona que
     /// ela cita. O resto do deck fica como está.
@@ -735,6 +742,7 @@ mod tests {
             printing_id: Some(printing.to_owned()).filter(|id| !id.is_empty()),
             printing: None,
             added_at: 0,
+            tags: Vec::new(),
         }
     }
 

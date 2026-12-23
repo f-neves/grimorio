@@ -121,6 +121,7 @@ impl DeckStore for Bank {
                 printing_id: None,
                 printing: None,
                 added_at: 0,
+                tags: Vec::new(),
             };
             let at = put_line(&mut deck.cards, card);
             written(deck, vec![deck.cards[at].clone()], Vec::new())
@@ -177,6 +178,10 @@ impl DeckStore for Bank {
     }
 
     fn set_proxy(&self, _: Vec<DeckCardId>, _: bool) -> Reply<CardsWritten> {
+        unused()
+    }
+
+    fn tag_cards(&self, _: Vec<DeckCardId>, _: TagEdit) -> Reply<CardsWritten> {
         unused()
     }
 

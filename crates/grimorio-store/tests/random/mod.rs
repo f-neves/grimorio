@@ -609,6 +609,7 @@ fn preview(cards: &mut Vec<DeckCard>, new: &NewDeckCard) -> bool {
         id: DeckCardId(String::new()),
         deck_id: DeckId(String::new()),
         added_at: 0,
+        tags: Vec::new(),
     };
     add_line(cards, new, line).is_some()
 }
@@ -764,6 +765,7 @@ pub(crate) fn add_lists() {
         id: DeckCardId(String::new()),
         deck_id: DeckId(String::new()),
         added_at: 0,
+        tags: Vec::new(),
         ..card.clone()
     };
     let (mut joined, mut over) = (0, 0);

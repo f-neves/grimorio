@@ -5,6 +5,7 @@ use grimorio_core::collection::{CollectionCard, CollectionCardId, LocationId};
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{CardKey, DeckCard, DeckCardId, DeckId, Printing};
+use grimorio_core::tags::TagKey;
 use rusqlite::types::Type;
 use rusqlite::{Connection, Error, OptionalExtension, Result, Row, params};
 
@@ -16,7 +17,7 @@ pub(crate) const DECK_CARD: &str = "
            c.oracle_id, c.printing_id, c.added_at,
            p.id, p.oracle_id, p.set_code, p.collector_number, p.lang, p.name,
            p.printed_name, p.type_line, p.oracle_text, p.mana_cost,
-           p.mana_value, p.colors, p.color_identity, p.layout, p.has_back
+           p.mana_value, p.colors, p.color_identity, p.layout, p.has_back, c.tags
     FROM deck_cards c LEFT JOIN printings p ON p.id = c.printing_id";
 
 /// Colunas lidas por [`collection_card`], na ordem dela.
@@ -25,7 +26,7 @@ pub(crate) const COLLECTION_CARD: &str = "
            c.for_trade, c.oracle_id, c.printing_id, c.added_at,
            p.id, p.oracle_id, p.set_code, p.collector_number, p.lang, p.name,
            p.printed_name, p.type_line, p.oracle_text, p.mana_cost,
-           p.mana_value, p.colors, p.color_identity, p.layout, p.has_back
+           p.mana_value, p.colors, p.color_identity, p.layout, p.has_back, c.tags
     FROM collection c LEFT JOIN printings p ON p.id = c.printing_id";
 
 /// Colunas lidas por [`printing`], na ordem dela.
@@ -51,6 +52,7 @@ pub(crate) fn deck_card(row: &Row<'_>) -> Result<DeckCard> {
             Some(id) => Some(printing(row, id, 10)?),
             None => None,
         },
+        tags: tags(row, 25)?,
     })
 }
 
@@ -71,7 +73,16 @@ pub(crate) fn collection_card(row: &Row<'_>) -> Result<CollectionCard> {
             Some(id) => Some(printing(row, id, 11)?),
             None => None,
         },
+        tags: tags(row, 26)?,
     })
+}
+
+fn tags(row: &Row<'_>, column: usize) -> Result<Vec<TagKey>> {
+    let Some(text) = row.get_ref(column)?.as_str_or_null()? else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_str(text)
+        .map_err(|error| Error::FromSqlConversionFailure(column, Type::Text, error.into()))
 }
 
 /// `first` é a coluna do id; as outras vêm na ordem da tabela.

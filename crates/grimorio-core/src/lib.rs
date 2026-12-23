@@ -19,5 +19,6 @@ pub mod format_rules;
 pub mod import;
 pub mod search;
 pub mod storage;
+pub mod tags;
 pub mod text;
 pub mod unicode;

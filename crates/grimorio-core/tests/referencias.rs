@@ -192,6 +192,7 @@ fn deck_card(card: &Value) -> DeckCard {
         printing_id: None,
         printing,
         added_at: 0,
+        tags: Vec::new(),
     }
 }
 
