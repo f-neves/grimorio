@@ -656,7 +656,19 @@ pub(crate) fn add_lists() {
         for round in 0..4 {
             let at = format!("semente {seed}, lista {round}");
             let count = 1 + dice.roll(12);
-            let list: Vec<_> = (0..count).map(|_| dice.card(true, true)).collect();
+            let mut list: Vec<NewDeckCard> = Vec::new();
+            for _ in 0..count {
+                // Uma em quatro repete outra da lista, com outra quantidade.
+                let mut card = dice.card(true, true);
+                if !list.is_empty() && dice.one_in(4) {
+                    let at = dice.roll(u64::try_from(list.len()).unwrap());
+                    let quantity = card.quantity;
+                    card = list[usize::try_from(at).unwrap()].clone();
+                    card.quantity = quantity;
+                }
+                list.push(card);
+            }
+            let had = one.read_deck(&deck).unwrap().cards.len();
             let written = one.add_cards(&deck, &list).unwrap();
             let mut touched = BTreeSet::new();
             for card in &list {
@@ -674,7 +686,7 @@ pub(crate) fn add_lists() {
                 ..summary.clone()
             };
             assert_eq!(whole.summary, expected, "{at}");
-            assert_eq!(written.decks, [whole.summary.clone()], "{at}");
+            assert_eq!(written.decks, std::slice::from_ref(&whole.summary), "{at}");
 
             // As mesmas linhas mudaram, cada uma dita uma vez e já como ficou.
             let ids: BTreeSet<_> = written.changed.iter().map(|card| &card.id).collect();
@@ -695,7 +707,7 @@ pub(crate) fn add_lists() {
             let warned = over_limit(format, &whole.cards, |card| ids.contains(&card.id));
             assert_eq!(written.over_limit, warned, "{at}");
             assert!(written.removed.is_empty(), "{at}");
-            joined += u32::from(written.changed.len() < list.len());
+            joined += u32::from(whole.cards.len() < had + list.len());
             over += u32::from(!warned.is_empty());
         }
     }

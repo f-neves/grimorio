@@ -2253,7 +2253,7 @@ fn adding_a_list(file: &File) {
     let over = written.over_limit.iter().map(|o| (&*o.name, o.copies));
     assert_eq!(over.collect::<Vec<_>>(), [("Opt", 10)]);
     let deck_now = store.read_deck(&deck).unwrap();
-    assert_eq!(written.decks, [deck_now.summary.clone()]);
+    assert_eq!(written.decks, std::slice::from_ref(&deck_now.summary));
     assert_eq!(lines(&deck_now.cards), expected);
 
     // Nada entra se uma não serve, e o erro diz qual.
