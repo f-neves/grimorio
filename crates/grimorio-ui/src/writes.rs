@@ -299,7 +299,8 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         let reply = self.read.with_value(|read| read());
         spawn_local(async move {
             let reply = reply.await;
-            if self.progress.with_value(|now| now.reading) != Some(wait) {
+            // O deck pode já ter saído da memória, com esta leitura trocada por outra.
+            if self.progress.try_with_value(|now| now.reading) != Some(Some(wait)) {
                 return;
             }
             self.forget_reading();
@@ -410,7 +411,9 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
                 let held = self.progress.with_value(|now| now.reading);
                 set_timeout(
                     move || {
-                        if held.is_some() && self.progress.with_value(|now| now.reading) == held {
+                        // O deck pode já ter saído da memória.
+                        let reading = self.progress.try_with_value(|now| now.reading);
+                        if held.is_some() && reading == Some(held) {
                             self.release();
                         }
                     },
