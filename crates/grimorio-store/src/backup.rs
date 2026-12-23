@@ -64,7 +64,7 @@ pub(crate) struct Ready {
 }
 
 /// O que se guarda em `imports` de cada backup: os totais, o que entrou, os nomes dos decks,
-/// normalizados, e a [`identity`](enter::identity) das linhas da coleção.
+/// normalizados, e a [`identity`] das linhas da coleção.
 type Record = (
     ImportTotals,
     ImportChoice,

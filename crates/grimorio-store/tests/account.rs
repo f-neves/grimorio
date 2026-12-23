@@ -40,6 +40,7 @@ battery! {
     a_table_that_does_not_close_is_refused
     a_failure_writes_nothing
     random_accounts_add_up
+    downloading_again_never_doubles
     #[ignore = "medida: roda à parte"]
     the_size_of_what_is_kept
 }
@@ -683,6 +684,63 @@ fn random_accounts_add_up(file: &File) {
             }
         }
         assert_eq!(found, expected, "sorteio {seed}");
+    }
+}
+
+/// Baixar de novo, em qualquer ordem e com qualquer escolha, não grava nada depois que a conta
+/// entrou: nem linha repetida, nem de volta o que o usuário mudou ou apagou aqui.
+fn downloading_again_never_doubles(file: &File) {
+    fn shuffle<T>(dice: &mut Dice, rows: &mut [T]) {
+        for at in (1..rows.len()).rev() {
+            let other = dice.roll(i64::try_from(at + 1).unwrap());
+            rows.swap(at, usize::try_from(other).unwrap());
+        }
+    }
+    const CHOICES: [ImportChoice; 3] = [ALL, ImportChoice::Decks, ImportChoice::Collection];
+    for seed in 1..=20 {
+        let dice = &mut Dice(seed);
+        let mut store = file.with(Connection::open_in_memory().unwrap());
+        let (cards, lines) = (1 + dice.roll(60), 1 + dice.roll(60));
+        let mut rows = random(dice, 4, cards, lines);
+        // Metade das vezes, uma parte de cada vez.
+        if dice.roll(2) == 0 {
+            enters(&mut store, &rows, ImportChoice::Decks);
+            enters(&mut store, &rows, ImportChoice::Collection);
+        } else {
+            enters(&mut store, &rows, ALL);
+        }
+        rows.decks.push(deck(100, "Mais um"));
+        rows.cards.push(in_deck(1000, 100, line("Opt", OPT, 3)));
+        let question = asks(&mut store, &rows, ALL);
+        confirm(&mut store, &question, ALL);
+
+        // O usuário mexe no que veio.
+        let decks = store.list_decks().unwrap();
+        assert_eq!(decks.len(), 5, "sorteio {seed}");
+        store.delete_deck(&decks[0].id).unwrap();
+        store.clear_deck(&decks[1].id).unwrap();
+        let owned = store.collection_cards(&Place::Everywhere).unwrap();
+        store.set_collection_quantity(&owned[0].id, 77).unwrap();
+        let conn = store.into_connection();
+        let before = dump(&conn);
+        store = file.with(conn);
+
+        for turn in 0..6 {
+            shuffle(dice, &mut rows.decks);
+            shuffle(dice, &mut rows.cards);
+            shuffle(dice, &mut rows.collection);
+            shuffle(dice, &mut rows.locations);
+            let at = usize::try_from(dice.roll(3)).unwrap();
+            let again = asks(&mut store, &rows, CHOICES[at]);
+            assert_eq!(again.confirmation, None, "sorteio {seed}, vez {turn}");
+            assert_eq!((again.first, again.new_decks.first.len()), (None, 0));
+            // O sim da outra vez, mandado de novo, também não.
+            let old = store.finish_account(CHOICES[at], question.confirmation.as_ref());
+            assert!(!matches!(old, Ok(AccountAnswer::Done(_))), "sorteio {seed}");
+            let conn = store.into_connection();
+            assert_eq!(dump(&conn), before, "sorteio {seed}, vez {turn}");
+            store = file.with(conn);
+        }
     }
 }
 
