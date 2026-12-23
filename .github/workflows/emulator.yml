@@ -18,10 +18,10 @@ on:
   workflow_dispatch:
     inputs:
       script:
-        description: 'Roteiro. "Tudo" são os quatro primeiros. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro'
+        description: 'Roteiro. "Tudo" são os sete primeiros, da fumaça aos cabecalhos. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro'
         type: choice
         default: fumaça
-        options: [fumaça, troca de versão, tela do deck, abertura presa, tudo, rede, saida, cabecalhos, busca, WebView antigo, provas da página]
+        options: [fumaça, troca de versão, tela do deck, abertura presa, rede, saida, cabecalhos, tudo, busca, WebView antigo, provas da página]
       apk:
         description: Montagem do Aplicativo (número), commit ou ramo
         default: main
@@ -99,8 +99,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # "Tudo" já tem a tela do deck.
-        script: ${{ fromJSON(needs.page.result == 'success' && '["tudo", "busca", "saida"]' || format('["{0}"]', inputs.script)) }}
+        # A busca fica à parte: sem o Scryfall ela não diz nada.
+        script: ${{ fromJSON(needs.page.result == 'success' && '["tudo", "busca"]' || format('["{0}"]', inputs.script)) }}
         api: ${{ fromJSON(inputs.script == 'WebView antigo' && '[28, 30, 31, 32, 33]' || format('[{0}]', inputs.api || '34')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -150,15 +150,34 @@ jobs:
           "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
           "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
           node tools/ci/app-deck.mjs novo.apk saida/deck
-      - name: Casca, ${{ contains(fromJSON('["rede", "saida", "cabecalhos"]'), matrix.script) && matrix.script || 'abertura presa' }}
-        id: shell
-        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["abertura presa", "tudo", "rede", "saida", "cabecalhos"]'), matrix.script) }}
+      - name: Abertura presa
+        id: opening
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["abertura presa", "tudo"]'), matrix.script) }}
         run: |
           "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
           "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
-          node tools/ci/app-shell.mjs novo.apk saida/casca "$PART"
-        env:
-          PART: ${{ contains(fromJSON('["rede", "saida", "cabecalhos"]'), matrix.script) && matrix.script || 'abertura' }}
+          node tools/ci/app-shell.mjs novo.apk saida/abertura abertura
+      - name: Rede
+        id: network
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["rede", "tudo"]'), matrix.script) }}
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
+          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
+          node tools/ci/app-shell.mjs novo.apk saida/rede rede
+      - name: Saída
+        id: leaving
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["saida", "tudo"]'), matrix.script) }}
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
+          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
+          node tools/ci/app-shell.mjs novo.apk saida/saida saida
+      - name: Cabeçalhos
+        id: headers
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["cabecalhos", "tudo"]'), matrix.script) }}
+        run: |
+          "$ANDROID_HOME/platform-tools/adb" shell am force-stop com.neves.grimorio.dev
+          "$ANDROID_HOME/platform-tools/adb" uninstall com.neves.grimorio.dev || true
+          node tools/ci/app-shell.mjs novo.apk saida/cabecalhos cabecalhos
       # Pede cartas ao Scryfall de verdade.
       - name: Busca
         id: search
@@ -176,12 +195,14 @@ jobs:
         env:
           DOWN: ${{ steps.scryfall.outputs.down }}
       - name: Algum roteiro rodou
-        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && !contains(fromJSON('["success", "failure"]'), steps.smoke.outcome) && !contains(fromJSON('["success", "failure"]'), steps.upgrade.outcome) && !contains(fromJSON('["success", "failure"]'), steps.deck.outcome) && !contains(fromJSON('["success", "failure"]'), steps.shell.outcome) && !contains(fromJSON('["success", "failure"]'), steps.search.outcome) && !contains(fromJSON('["success", "failure"]'), steps.webview.outcome) }}
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' }}
         run: |
+          case " $OUTCOMES " in *' success '* | *' failure '*) exit 0 ;; esac
           echo "::error::Nenhum passo atende ao roteiro \"$SCRIPT\""
           exit 1
         env:
           SCRIPT: ${{ matrix.script }}
+          OUTCOMES: ${{ steps.smoke.outcome }} ${{ steps.upgrade.outcome }} ${{ steps.deck.outcome }} ${{ steps.opening.outcome }} ${{ steps.network.outcome }} ${{ steps.leaving.outcome }} ${{ steps.headers.outcome }} ${{ steps.search.outcome }} ${{ steps.webview.outcome }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

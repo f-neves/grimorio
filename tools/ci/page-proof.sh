@@ -33,15 +33,15 @@ write() { # montagem, resultado
 # Dos passos de cada roteiro: o que falhou, o que o Scryfall estragou e o que nem rodou.
 result() {
   gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" | jq -r '
-    ["Fumaça", "Troca de versão", "Tela do deck", "Casca, ", "Busca"] as $scripts
+    ["Fumaça", "Troca de versão", "Tela do deck", "Abertura presa", "Rede", "Saída", "Cabeçalhos", "Busca"] as $scripts
     | [.jobs[] | select(.name | test(" · Android API "))] as $jobs
     | [$jobs[]
         | (.name | split(" · ")[0]) as $name
         | [.steps[]? | select(.conclusion == "failure") | .name] as $bad
-        | [$bad[] | select(. as $step | any($scripts[]; . as $script | $step | startswith($script)))] as $failed
+        | [$bad[] | select(IN($scripts[]))] as $failed
         | if .conclusion == "success" then empty
-          elif any($bad[]; . == "O Scryfall respondeu") then { kind: "scryfall", what: $name }
-          elif $failed != [] then { kind: "failed", what: ($failed | map(ltrimstr("Casca, ")) | join(", ")) }
+          elif $failed != [] and any($bad[]; . == "O Scryfall respondeu") then { kind: "scryfall", what: ($failed | join(", ")) }
+          elif $failed != [] then { kind: "failed", what: ($failed | join(", ")) }
           else { kind: "missing", what: $name } end] as $all
     | def of($kind): [$all[] | select(.kind == $kind) | .what] | join(", ");
       if $jobs == [] then "não rodaram"
