@@ -389,38 +389,57 @@ mod planted {
     }
 
     /// Uma pasta com um arquivo de começo impossível, como depois de uma queda de energia.
-    const SPOIL: &str = "(async () => {
+    const SPOIL: &str = "(async (folderName) => {
         const make = { create: true };
         const root = await navigator.storage.getDirectory();
-        const folder = await root.getDirectoryHandle('estragada', make);
+        const folder = await root.getDirectoryHandle(folderName, make);
         const inside = await folder.getDirectoryHandle('.opaque', make);
         const file = await inside.getFileHandle('lixo', make);
         const access = await file.createSyncAccessHandle();
         access.write(new Uint8Array(5000).fill(7), { at: 0 });
         access.flush();
         access.close();
-    })()";
+    })";
 
-    #[wasm_bindgen_test]
-    async fn a_spoiled_folder_is_made_again() {
-        let spoiled = js_sys::eval(SPOIL).unwrap();
+    /// Estraga a pasta e confere que a biblioteca a recusa.
+    async fn spoil(name: &str) {
+        let spoiled = js_sys::eval(&format!("{SPOIL}('{name}')")).unwrap();
         JsFuture::from(Promise::resolve(&spoiled)).await.unwrap();
+        is_refused(name).await;
+    }
+
+    async fn is_refused(name: &str) {
         let config = OpfsSAHPoolCfgBuilder::new()
-            .vfs_name("estragada")
-            .directory("estragada")
+            .vfs_name(name)
+            .directory(name)
             .build();
         let refused = install::<WasmOsCallback>(&config, false).await;
         assert!(matches!(refused, Err(OpfsSAHError::InvalidHeader { .. })));
+    }
 
+    #[wasm_bindgen_test]
+    async fn a_spoiled_folder_is_made_again() {
+        let name = "estragada-cartas";
+        spoil(name).await;
         let file = File::new("pasta-estragada").await;
-        let pool = CardFolder::install::<WasmOsCallback>("estragada").await;
-        let folder = CardFolder::new(pool.unwrap(), "estragada");
+        let pool = CardFolder::install::<WasmOsCallback>(name).await;
+        let folder = CardFolder::new(pool.unwrap(), name);
         let mut store = file.store().with_cards(folder);
         for date in [OLD, NEW] {
             let bytes = index(date, 1);
             send(&mut store, &announced(&bytes), &zipped(&bytes)).unwrap();
             assert_eq!(state(&store).unwrap().0, date);
         }
+    }
+
+    /// A pasta do banco nunca se esvazia, nem estragada.
+    #[wasm_bindgen_test]
+    async fn only_the_folder_of_the_index_is_made_again() {
+        spoil("banco").await;
+        let refused = CardFolder::install::<WasmOsCallback>("banco").await;
+        assert!(matches!(refused, Err(OpfsSAHError::InvalidDirectory)));
+        // O que havia nela continua lá.
+        is_refused("banco").await;
     }
 
     /// Por que a pasta é outra: na do banco, a mesma falha para as gravações.

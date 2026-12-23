@@ -2,10 +2,7 @@
 //! os pedidos da página, um por vez e na ordem.
 
 use std::cell::{Cell, RefCell};
-use std::future::poll_fn;
-use std::pin::pin;
 use std::rc::Rc;
-use std::task::Poll;
 
 use grimorio_calls::{answer, refuse};
 use grimorio_core::storage::{StoreError, StoreStatus, TakeOver};
@@ -20,6 +17,7 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{AbortController, BroadcastChannel, DedicatedWorkerGlobalScope, MessageEvent};
 
 use crate::locks::{self, Held};
+use crate::patience::before;
 use crate::{Notice, PROTOCOL, TAKE_OVER, envelope};
 
 /// A trava, o canal entre as abas, a pasta em OPFS e o VFS têm o mesmo nome.
@@ -37,7 +35,8 @@ const CAPACITY: usize = 6;
 /// pasta inteira, e o índice, que se baixa de novo, não pode parar o banco.
 const CARDS: &str = "grimorio-cartas";
 /// O banco só avisa que abriu depois da pasta do índice. Passado isto, segue sem ela.
-const CARDS_PATIENCE: i32 = 1_000;
+/// Menos que os 5 s que a aba do "Usar nesta aba" espera.
+const CARDS_PATIENCE: i32 = 3_000;
 
 /// Põe o worker de pé. Quem chama é o binário `store-worker`.
 pub fn start() {
@@ -210,7 +209,10 @@ impl Worker {
         let store = Store::new(conn)?;
         // Antes de avisar que o banco abriu: sem o índice à vista, a página baixaria outro.
         let install = async || CardFolder::install::<WasmOsCallback>(CARDS).await;
-        let opened = self.in_time(CARDS_PATIENCE, self.open_folder(&self.cards, install));
+        let opened = before(
+            self.pause(CARDS_PATIENCE),
+            self.open_folder(&self.cards, install),
+        );
         let why = match opened.await {
             Some(Ok(pool)) => return Ok(store.with_cards(CardFolder::new(pool, CARDS))),
             Some(Err(error)) => error.to_string(),
@@ -251,17 +253,6 @@ impl Worker {
     async fn pause(&self, wait: i32) {
         let pause = Promise::new(&mut |resolve, _| self.set_timeout(wait, &resolve));
         let _ = JsFuture::from(pause).await;
-    }
-
-    /// `None` se o trabalho não acaba no prazo. Ele é largado onde estiver.
-    async fn in_time<T>(&self, wait: i32, work: impl Future<Output = T>) -> Option<T> {
-        let mut work = pin!(work);
-        let mut late = pin!(self.pause(wait));
-        poll_fn(|cx| match work.as_mut().poll(cx) {
-            Poll::Ready(done) => Poll::Ready(Some(done)),
-            Poll::Pending => late.as_mut().poll(cx).map(|()| None),
-        })
-        .await
     }
 
     /// Outra aba pediu o banco. O pedido chega entre dois da página, nunca no meio
