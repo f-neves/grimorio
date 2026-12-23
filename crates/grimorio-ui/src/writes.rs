@@ -92,6 +92,13 @@ impl<S> Clone for Write<S> {
     }
 }
 
+/// Por que a tela não tem o que mostrar.
+#[derive(Clone, PartialEq)]
+pub(crate) enum Missing {
+    Loading,
+    Failed(StoreError),
+}
+
 /// Em que pé está a conversa com o banco.
 struct Progress {
     /// Há uma gravação no banco.
@@ -117,7 +124,6 @@ pub(crate) struct Writes<S: Send + Sync + 'static> {
     /// até a leitura dizer se entrou.
     doubtful: RwSignal<Option<(Write<S>, S)>>,
     known: Memo<Option<S>>,
-    shown: Memo<Option<Result<S, StoreError>>>,
     progress: StoredValue<Progress>,
     /// Guardados à parte: a fila é copiada para todo lado.
     notices: StoredValue<Notices>,
@@ -151,10 +157,6 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
             });
             Some(state)
         });
-        let shown = Memo::new(move |_| match error.get() {
-            Some(error) => Some(Err(error)),
-            None => known.get().map(Ok),
-        });
         Self {
             read: StoredValue::new_local(Box::new(read)),
             saved,
@@ -162,7 +164,6 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
             pending,
             doubtful,
             known,
-            shown,
             progress: StoredValue::new(Progress {
                 is_writing: false,
                 is_held: false,
@@ -181,12 +182,19 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         self.notices.with_value(|notices| notices.failure)
     }
 
-    /// O que a tela mostra: o gravado, com as pendentes.
-    pub(crate) fn shown(self) -> Memo<Option<Result<S, StoreError>>> {
-        self.shown
+    /// A leitura não chegou, ou a última falhou.
+    pub(crate) fn missing(self) -> Option<Missing> {
+        let access = self.failure().access;
+        match self.error.get() {
+            // Quando o banco abrir, a leitura é refeita.
+            Some(_) if access.is_coming() => Some(Missing::Loading),
+            Some(error) => Some(Missing::Failed(error)),
+            None => self.known.with(Option::is_none).then_some(Missing::Loading),
+        }
     }
 
-    /// O mesmo, também quando a última leitura falhou.
+    /// O gravado, com as pendentes. Continua aqui quando a última leitura falha: quem
+    /// mostra uma lista confere antes o [`missing`](Self::missing).
     pub(crate) fn known(self) -> Memo<Option<S>> {
         self.known
     }

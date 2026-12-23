@@ -8,7 +8,7 @@ use grimorio_core::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
         DeckWritten,
     },
-    storage::{Reply, StoreError},
+    storage::Reply,
 };
 use leptos::prelude::*;
 
@@ -16,7 +16,7 @@ use crate::{
     Notices,
     deck_list::DeckList,
     over_limit::OverLimitNotice,
-    writes::{Change, Mark, Settled, Targets, Write, Writes, landed_by, one},
+    writes::{Change, Mark, Missing, Settled, Targets, Write, Writes, landed_by, one},
 };
 
 /// Os decks abertos. Vivem com o aplicativo: uma gravação pode responder depois que
@@ -103,14 +103,14 @@ impl OpenDeck {
         }
     }
 
-    /// O que a tela mostra: o que está no banco, com as gravações pendentes.
-    pub(crate) fn state(self) -> Memo<Option<Result<Deck, StoreError>>> {
-        self.writes.shown()
-    }
-
-    /// O mesmo, também quando a última leitura falhou.
+    /// O deck, como está no banco e com as gravações pendentes.
     pub(crate) fn known(self) -> Memo<Option<Deck>> {
         self.writes.known()
+    }
+
+    /// Por que não há deck para mostrar.
+    pub(crate) fn missing(self) -> Option<Missing> {
+        self.writes.missing()
     }
 
     /// O deck, como a lista o conhece enquanto as cartas não chegam. O nome e o

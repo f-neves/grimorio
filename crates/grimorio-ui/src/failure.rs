@@ -76,6 +76,14 @@ impl Failure {
         self.modal.open_when_free();
     }
 
+    /// As falhas que esperam a janela aberta fechar, numa linha.
+    pub(crate) fn held(self) -> String {
+        if self.modal.is_open() {
+            return String::new();
+        }
+        self.reports.read().iter().map(heading).collect()
+    }
+
     /// Há uma gravação mais nova nestes alvos: repetir a que falhou a desfaria.
     pub(crate) fn outdate(self, targets: &Targets) {
         let is_old =
@@ -110,24 +118,14 @@ fn heading(report: &Report) -> String {
     }
 }
 
-/// Dentro de outra janela, só diz que há um aviso esperando por ela.
-#[component]
-pub(crate) fn FailureWaiting(failure: Failure) -> impl IntoView {
-    let text = move || {
-        let reports = failure.reports.read();
-        if reports.is_empty() || failure.modal.is_open() {
-            return None;
-        }
-        let headings: String = reports.iter().map(heading).collect();
-        let text = format!("{headings}Os detalhes aparecem quando esta janela fechar.");
-        Some(view! { <p class="dialog-message">{text}</p> })
-    };
-    view! { <div role="alert">{text}</div> }
-}
-
 #[component]
 pub(crate) fn FailureDialog(failure: Failure) -> impl IntoView {
-    let Failure { modal, reports, .. } = failure;
+    let Failure {
+        access,
+        modal,
+        reports,
+        ..
+    } = failure;
     modal.on_closed(move || reports.set(Vec::new()));
     let is_one = move || reports.read().len() < 2;
     let title = Signal::derive(move || {
@@ -161,7 +159,7 @@ pub(crate) fn FailureDialog(failure: Failure) -> impl IntoView {
             }
         };
         move || {
-            has_retry().then(|| {
+            (has_retry() && !access.is_in_other_tab()).then(|| {
                 view! {
                     <div class="dialog-buttons">
                         <Button on_click>"Tentar de novo"</Button>

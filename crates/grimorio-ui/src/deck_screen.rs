@@ -18,7 +18,6 @@ use leptos_router::hooks::use_params_map;
 
 use crate::{
     Notices,
-    access::Access,
     deck_view::{Filter, Order, Section, ZONES, colors, sections, zone_label},
     dialogs::{Action, ActionMenu, ConfirmDialog, Dialog},
     failure::can_retry,
@@ -31,13 +30,13 @@ use crate::{
         color_name, pip_class,
     },
     shell::ScreenHeader,
+    writes::Missing,
 };
 
 /// O que a lista de cartas mostra.
 #[derive(Clone, PartialEq)]
 enum Shown {
-    Loading,
-    Failed(StoreError),
+    Missing(Missing),
     Empty,
     /// Há cartas, e os filtros escondem todas.
     NothingFound,
@@ -199,24 +198,20 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
         let use_identity = screen.use_identity();
         screen.with_cards(|cards| sections(cards, &filter, order, use_identity))
     });
-    let access = expect_context::<Notices>().access;
-    let shown = Memo::new(move |_| match &*deck.state().read() {
-        None => Shown::Loading,
-        // Quando abrir, o deck é lido de novo.
-        Some(Err(_)) if access.is_coming() => Shown::Loading,
-        Some(Err(error)) => Shown::Failed(error.clone()),
-        Some(Ok(deck)) if deck.cards.is_empty() => Shown::Empty,
-        Some(Ok(_)) if sections.read().is_empty() => Shown::NothingFound,
-        Some(Ok(_)) => Shown::Cards,
+    let shown = Memo::new(move |_| match deck.missing() {
+        Some(missing) => Shown::Missing(missing),
+        None if screen.with_cards(<[DeckCard]>::is_empty) => Shown::Empty,
+        None if sections.read().is_empty() => Shown::NothingFound,
+        None => Shown::Cards,
     });
     // Aberto pelo endereço, antes da leitura não se sabe nem o nome.
     let is_known = Memo::new(move |_| deck.summary().is_some());
-    let is_read = Memo::new(move |_| !matches!(*shown.read(), Shown::Loading | Shown::Failed(_)));
+    let is_read = Memo::new(move |_| !matches!(*shown.read(), Shown::Missing(_)));
     let has_cards = Memo::new(move |_| matches!(*shown.read(), Shown::NothingFound | Shown::Cards));
 
     let list = move || match shown.get() {
-        Shown::Loading => view! { <Loading/> }.into_any(),
-        Shown::Failed(error) => view! { <ReadError deck access error/> }.into_any(),
+        Shown::Missing(Missing::Loading) => view! { <Loading/> }.into_any(),
+        Shown::Missing(Missing::Failed(error)) => view! { <ReadError deck error/> }.into_any(),
         Shown::Empty => view! {
             <EmptyState title="Grimório vazio" text="Este deck ainda não tem cartas."/>
         }
@@ -262,7 +257,8 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
 }
 
 #[component]
-fn ReadError(deck: OpenDeck, access: Access, error: StoreError) -> impl IntoView {
+fn ReadError(deck: OpenDeck, error: StoreError) -> impl IntoView {
+    let access = expect_context::<Notices>().access;
     let title = "Não consegui ler o deck";
     let text = access.explain(&error);
     if can_retry(&error) {
@@ -345,12 +341,9 @@ fn Numbers(screen: Screen) -> impl IntoView {
                 copies: count,
                 is_last,
             } = column;
-            let is_on = move || screen.filter.read().columns.contains(&mana_value);
-            let toggle = move |_| {
-                screen
-                    .filter
-                    .update(|filter| flip(&mut filter.columns, mana_value));
-            };
+            let filter = screen.filter;
+            let is_on = Signal::derive(move || filter.read().columns.contains(&mana_value));
+            let toggle = move |()| filter.update(|filter| flip(&mut filter.columns, mana_value));
             let height = f64::from(u32::try_from(count).unwrap_or(u32::MAX)) / f64::from(highest);
             let label = if is_last {
                 format!("{mana_value}+")
@@ -358,19 +351,18 @@ fn Numbers(screen: Screen) -> impl IntoView {
                 mana_value.to_string()
             };
             let spoken = format!("Custo {label}: {}", copies(count));
-            view! {
-                <button
-                    type="button"
-                    class="curve-column"
-                    aria-label=spoken
-                    aria-pressed=move || is_on().to_string()
-                    on:click=toggle
-                >
-                    <span>{count}</span>
-                    <span class="curve-bar" style:height=format!("{:.0}px", height * 48.0)></span>
-                    <span>{label}</span>
-                </button>
-            }
+            let content = view! {
+                <span>{count}</span>
+                <span class="curve-bar" style:height=format!("{:.0}px", height * 48.0)></span>
+                <span>{label}</span>
+            };
+            mark_button(
+                "curve-column",
+                Some(spoken),
+                Some(is_on),
+                Callback::new(toggle),
+                content.into_any(),
+            )
         };
         let bars = columns.into_iter().map(bar).collect_view();
         let left_out = curve.left_out;
@@ -387,6 +379,28 @@ fn Numbers(screen: Screen) -> impl IntoView {
     view! {
         {line}
         {curve}
+    }
+}
+
+/// Um botão que marca ou desmarca algo. Função comum, e não um botão escrito em cada
+/// lugar: cada um que o Leptos monta pesa alguns KB no pacote.
+fn mark_button(
+    class: &'static str,
+    spoken: Option<String>,
+    is_on: Option<Signal<bool>>,
+    run: Callback<()>,
+    content: AnyView,
+) -> impl IntoView {
+    view! {
+        <button
+            type="button"
+            class=class
+            aria-label=spoken
+            aria-pressed=move || is_on.map(|is_on| is_on.get().to_string())
+            on:click=move |_| run.run(())
+        >
+            {content}
+        </button>
     }
 }
 
@@ -424,36 +438,65 @@ fn Filters(screen: Screen) -> impl IntoView {
     let has_proxies =
         Memo::new(move |_| screen.with_cards(|cards| cards.iter().any(|card| card.proxy)));
     let types = Memo::new(move |_| screen.with_cards(|cards| deck_stats(cards).types));
+    // O que muda no filtro quando se toca no botão.
+    let change = move |change: fn(&mut Filter)| Callback::new(move |()| filter.update(change));
     let type_chip = move |(group, count): (TypeGroup, u64)| {
-        let is_on = move || filter.read().types.contains(&group);
-        view! {
-            <button
-                type="button"
-                class="chip"
-                aria-pressed=move || is_on().to_string()
-                on:click=move |_| filter.update(|filter| flip(&mut filter.types, group))
-            >
-                {group.label()}
-                " "
-                <strong>{count}</strong>
-            </button>
-        }
+        let is_on = Signal::derive(move || filter.read().types.contains(&group));
+        let toggle = move |()| filter.update(|filter| flip(&mut filter.types, group));
+        let content = view! { {group.label()} " " <strong>{count}</strong> };
+        mark_button(
+            "chip",
+            None,
+            Some(is_on),
+            Callback::new(toggle),
+            content.into_any(),
+        )
     };
-    let color_button = move |color: Color| {
-        let is_on = move || filter.read().colors.colors.contains(&color);
-        view! {
-            <button
-                type="button"
-                class="color-button"
-                aria-label=color_name(color)
-                aria-pressed=move || is_on().to_string()
-                on:click=move |_| filter.update(|filter| flip(&mut filter.colors.colors, color))
-            >
-                <span class=pip_class(color)></span>
-            </button>
-        }
+    // `None` é o incolor.
+    let color_button = move |color: Option<Color>| {
+        let is_on = Signal::derive(move || {
+            let colors = &filter.read().colors;
+            color.map_or(colors.colorless, |color| colors.colors.contains(&color))
+        });
+        let toggle = move |()| {
+            filter.update(|filter| match color {
+                Some(color) => flip(&mut filter.colors.colors, color),
+                None => filter.colors.colorless = !filter.colors.colorless,
+            });
+        };
+        let pip = color.map_or("pip c", pip_class);
+        mark_button(
+            "color-button",
+            Some(color.map_or("incolor", color_name).to_owned()),
+            Some(is_on),
+            Callback::new(toggle),
+            view! { <span class=pip></span> }.into_any(),
+        )
     };
-    let colorless = move || filter.read().colors.colorless;
+    let proxy_button = move || {
+        (has_proxies.get() || filter.read().only_proxy).then(|| {
+            mark_button(
+                "icon-button filter-button",
+                Some("Só proxies".to_owned()),
+                Some(Signal::derive(move || filter.read().only_proxy)),
+                change(|filter| filter.only_proxy = !filter.only_proxy),
+                view! { <Icon path=icons::PROXY/> }.into_any(),
+            )
+        })
+    };
+    let mode_button = mark_button(
+        "chip",
+        None,
+        None,
+        change(|filter| filter.color_mode = next_mode(filter.color_mode)),
+        (move || mode_label(filter.read().color_mode)).into_any(),
+    );
+    let clear_button = move || {
+        (*filter.read() != Filter::default()).then(|| {
+            let clear = change(|filter| *filter = Filter::default());
+            mark_button("chip", None, None, clear, "Limpar filtros".into_any())
+        })
+    };
     view! {
         <div class="search-row">
             <input
@@ -467,24 +510,7 @@ fn Filters(screen: Screen) -> impl IntoView {
                     filter.update(|filter| filter.search = event.target().value());
                 }
             />
-            {move || {
-                (has_proxies.get() || filter.read().only_proxy)
-                    .then(|| {
-                        view! {
-                            <button
-                                type="button"
-                                class="icon-button filter-button"
-                                aria-label="Só proxies"
-                                aria-pressed=move || filter.read().only_proxy.to_string()
-                                on:click=move |_| {
-                                    filter.update(|filter| filter.only_proxy = !filter.only_proxy);
-                                }
-                            >
-                                <Icon path=icons::PROXY/>
-                            </button>
-                        }
-                    })
-            }}
+            {proxy_button}
             <button
                 type="button"
                 class="icon-button filter-button more-filters"
@@ -501,42 +527,10 @@ fn Filters(screen: Screen) -> impl IntoView {
                 {move || types.get().into_iter().map(type_chip).collect_view()}
             </div>
             <div class="chips" role="group" aria-label="Cores">
-                {Color::ALL.map(color_button).collect_view()}
-                <button
-                    type="button"
-                    class="color-button"
-                    aria-label="incolor"
-                    aria-pressed=move || colorless().to_string()
-                    on:click=move |_| {
-                        filter.update(|filter| filter.colors.colorless = !filter.colors.colorless);
-                    }
-                >
-                    <span class="pip c"></span>
-                </button>
-                <button
-                    type="button"
-                    class="chip"
-                    on:click=move |_| {
-                        filter.update(|filter| filter.color_mode = next_mode(filter.color_mode));
-                    }
-                >
-                    {move || mode_label(filter.read().color_mode)}
-                </button>
+                {Color::ALL.map(|color| color_button(Some(color))).collect_view()}
+                {color_button(None)} {mode_button}
             </div>
-            {move || {
-                (*filter.read() != Filter::default())
-                    .then(|| {
-                        view! {
-                            <button
-                                type="button"
-                                class="chip"
-                                on:click=move |_| filter.set(Filter::default())
-                            >
-                                "Limpar filtros"
-                            </button>
-                        }
-                    })
-            }}
+            {clear_button}
         </div>
     }
 }

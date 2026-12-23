@@ -72,7 +72,7 @@ impl Access {
     /// Acompanha o banco. `reread` roda quando o que a tela mostra pode não valer mais.
     pub(crate) fn watch(self, reread: impl Fn() + 'static) {
         let changed = move |status: StoreStatus| {
-            if is_in_other_tab(&status) && !self.is_in_other_tab() {
+            if is_in_other_tab(&status) && !untrack(|| self.is_in_other_tab()) {
                 let active = document().active_element();
                 self.focused
                     .set_value(active.and_then(|active| active.dyn_into().ok()));
@@ -94,8 +94,9 @@ impl Access {
             .with(|status| *status == StoreStatus::Opening || is_in_other_tab(status))
     }
 
-    fn is_in_other_tab(self) -> bool {
-        self.status.with_untracked(is_in_other_tab)
+    /// Outra aba está com o banco: repetir uma chamada só falharia de novo.
+    pub(crate) fn is_in_other_tab(self) -> bool {
+        self.status.with(is_in_other_tab)
     }
 
     /// Está demorando para abrir?
@@ -146,7 +147,7 @@ impl Access {
         let Advice { update, restart } = self.advice;
         match error {
             StoreError::InUse => {
-                "O Grimório está aberto em outra aba. Feche a outra aba.".to_owned()
+                "Os dados estão em uso em outra aba.".to_owned()
             }
             StoreError::NewerSchema { .. } => {
                 format!("Os dados deste aparelho são de uma versão mais nova do Grimório. {update}")
@@ -213,7 +214,7 @@ pub(crate) fn OtherTab(access: Access) -> impl IntoView {
 /// quando o banco volta, a pessoa está onde parou.
 #[component]
 pub(crate) fn OtherTabCover(access: Access) -> impl IntoView {
-    let is_covered = Memo::new(move |_| access.status.with(is_in_other_tab));
+    let is_covered = Memo::new(move |_| access.is_in_other_tab());
     let panel = NodeRef::<html::Section>::new();
     Effect::new(move |was_covered: Option<bool>| {
         let is_covered = is_covered.get();
@@ -251,5 +252,5 @@ pub(crate) fn OtherTabCover(access: Access) -> impl IntoView {
 
 /// Outra aba está com o banco, e a tela por baixo não aceita nada.
 pub(crate) fn is_covered(access: Option<Access>) -> bool {
-    access.is_some_and(|access| access.status.with(is_in_other_tab))
+    access.is_some_and(Access::is_in_other_tab)
 }

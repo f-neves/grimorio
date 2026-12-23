@@ -11,7 +11,6 @@ use leptos_router::NavigateOptions;
 
 use crate::{
     Notices,
-    access::Access,
     deck_list::DeckList,
     dialogs::{Action, ActionMenu, ConfirmDialog, Dialog, Placement, PromptDialog},
     failure::can_retry,
@@ -21,7 +20,7 @@ use crate::{
     parts::{Badge, ColorPips, EmptyState, ErrorState, Icon, Loading, OrnamentRule},
     shell::{ScreenHeader, Tabs},
     sortable::{SortableGrid, Sorter},
-    writes::Mark,
+    writes::{Mark, Missing},
 };
 
 /// Os formatos oferecidos. Qualquer outro se escreve em "Outro".
@@ -42,8 +41,7 @@ const FORMATS: [&str; 11] = [
 /// O que a grade mostra.
 #[derive(Clone, PartialEq)]
 enum Shown {
-    Loading,
-    Failed(StoreError),
+    Missing(Missing),
     Empty,
     Decks,
 }
@@ -70,15 +68,11 @@ pub(crate) fn Decks() -> impl IntoView {
 #[component]
 fn DeckGrid(list: DeckList) -> impl IntoView {
     list.load();
-    let state = list.state();
-    let access = expect_context::<Notices>().access;
-    let shown = Memo::new(move |_| match &*state.read() {
-        None => Shown::Loading,
-        // Quando abrir, a lista é lida de novo.
-        Some(Err(_)) if access.is_coming() => Shown::Loading,
-        Some(Err(error)) => Shown::Failed(error.clone()),
-        Some(Ok(decks)) if decks.is_empty() => Shown::Empty,
-        Some(Ok(_)) => Shown::Decks,
+    let decks = list.decks();
+    let shown = Memo::new(move |_| match list.missing() {
+        Some(missing) => Shown::Missing(missing),
+        None if decks.read().iter().flatten().next().is_none() => Shown::Empty,
+        None => Shown::Decks,
     });
 
     let menu = DeckMenu::new();
@@ -100,21 +94,21 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
         }
     });
     let keys = Memo::new(move |_| {
-        let decks = state.read();
-        let decks = decks.iter().flatten().flatten();
+        let decks = decks.read();
+        let decks = decks.iter().flatten();
         decks.map(|deck| deck.id.0.clone()).collect::<Vec<_>>()
     });
     Effect::new(move || sorter.follow(&keys.read()));
 
     let grid = move || match shown.get() {
-        Shown::Loading => view! { <Loading/> }.into_any(),
-        Shown::Failed(error) => view! { <ReadError list access error/> }.into_any(),
+        Shown::Missing(Missing::Loading) => view! { <Loading/> }.into_any(),
+        Shown::Missing(Missing::Failed(error)) => view! { <ReadError list error/> }.into_any(),
         Shown::Empty => view! {
             <EmptyState title="Nenhum deck" text="Toque no + para criar o primeiro."/>
         }
         .into_any(),
         Shown::Decks => {
-            let each = move || state.get().and_then(Result::ok).unwrap_or_default();
+            let each = move || decks.get().unwrap_or_default();
             view! {
                 <SortableGrid sorter class="deck-grid">
                     <ForEnumerate
@@ -163,7 +157,8 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
 
 /// A leitura falhou.
 #[component]
-fn ReadError(list: DeckList, access: Access, error: StoreError) -> impl IntoView {
+fn ReadError(list: DeckList, error: StoreError) -> impl IntoView {
+    let access = expect_context::<Notices>().access;
     let title = "Não consegui ler os decks";
     let text = access.explain(&error);
     if can_retry(&error) {
@@ -193,8 +188,8 @@ fn move_deck(list: DeckList, said: RwSignal<String>, id: &DeckId, to: usize) {
     }
     list.move_to(id, to);
     let count = list
-        .state()
-        .with_untracked(|decks| decks.iter().flatten().flatten().count());
+        .decks()
+        .with_untracked(|decks| decks.iter().flatten().count());
     let name = untrack(|| list.find(id)).map_or_default(|deck| deck.name);
     said.set(format!("{name}: posição {} de {count}", to + 1));
 }
@@ -439,8 +434,8 @@ fn deck_actions(list: DeckList, menu: DeckMenu) -> Vec<Action> {
     let Some(id) = menu.deck.get() else {
         return Vec::new();
     };
-    let (index, count) = list.state().with(|decks| {
-        let decks = decks.iter().flatten().flatten();
+    let (index, count) = list.decks().with(|decks| {
+        let decks = decks.iter().flatten();
         let index = decks.clone().position(|deck| deck.id == id);
         (index.unwrap_or_default(), decks.count())
     });

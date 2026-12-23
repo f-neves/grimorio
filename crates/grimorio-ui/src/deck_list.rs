@@ -4,14 +4,14 @@ use std::{rc::Rc, sync::Arc};
 
 use grimorio_core::{
     decks::{DeckChange, DeckId, DeckStore, DeckSummary, DeckWritten},
-    storage::{Reply, StoreError},
+    storage::Reply,
 };
 use leptos::prelude::*;
 
 use crate::{
     Notices,
     over_limit::OverLimitNotice,
-    writes::{Ask, Change, Mark, Settled, Write, Writes, landed_by, one},
+    writes::{Ask, Change, Mark, Missing, Settled, Write, Writes, landed_by, one},
 };
 
 type Decks = Vec<DeckSummary>;
@@ -38,14 +38,19 @@ impl DeckList {
         }
     }
 
-    /// O que a tela mostra: o que está no banco, com as gravações pendentes.
-    pub(crate) fn state(self) -> Memo<Option<Result<Decks, StoreError>>> {
-        self.writes.shown()
+    /// Os decks, como estão no banco e com as gravações pendentes.
+    pub(crate) fn decks(self) -> Memo<Option<Decks>> {
+        self.writes.known()
     }
 
-    /// Um deck da lista, também quando a última leitura falhou.
+    /// Por que não há lista para mostrar.
+    pub(crate) fn missing(self) -> Option<Missing> {
+        self.writes.missing()
+    }
+
+    /// Um deck da lista.
     pub(crate) fn find(self, id: &DeckId) -> Option<DeckSummary> {
-        self.writes.known().with(|decks| {
+        self.decks().with(|decks| {
             let mut decks = decks.as_ref()?.iter();
             decks.find(|deck| deck.id == *id).cloned()
         })
@@ -152,8 +157,8 @@ impl DeckList {
 
     /// Põe o deck na posição `to`.
     pub(crate) fn move_to(self, id: &DeckId, to: usize) {
-        let rest: Vec<DeckId> = self.state().with_untracked(|decks| {
-            let decks = decks.iter().flatten().flatten();
+        let rest: Vec<DeckId> = self.decks().with_untracked(|decks| {
+            let decks = decks.iter().flatten();
             let ids = decks.map(|deck| &deck.id);
             ids.filter(|other| *other != id).cloned().collect()
         });

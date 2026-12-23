@@ -29,7 +29,7 @@ pub use access::{Advice, Stores};
 use deck_list::DeckList;
 use deck_screen::DeckScreen;
 use decks::Decks;
-use failure::{Failure, FailureDialog, FailureWaiting};
+use failure::{Failure, FailureDialog};
 use leptos::prelude::*;
 use leptos_router::{
     components::{A, Route, Router, Routes},
@@ -132,12 +132,22 @@ fn DialogNotices() -> impl IntoView {
         let Notices {
             access,
             failure,
+            over_limit,
             waiting,
-            ..
         } = notices;
+        let held = move || {
+            let held = failure.held() + &over_limit.held();
+            (!held.is_empty()).then(|| {
+                view! {
+                    <p class="dialog-message">
+                        {held} "Os detalhes aparecem quando esta janela fechar."
+                    </p>
+                }
+            })
+        };
         view! {
             <div class="dialog-notices">
-                <FailureWaiting failure/>
+                <div role="alert">{held}</div>
                 <WaitingNotice waiting access/>
                 <OtherTab access/>
             </div>
