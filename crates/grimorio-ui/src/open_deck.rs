@@ -187,12 +187,19 @@ impl OpenDeck {
         card.0.starts_with(NEW)
     }
 
+    /// O id de uma carta até o banco responder. Traz o do deck: dois decks abertos
+    /// podem ter cada um a sua primeira carta nova.
+    fn new_id(self) -> DeckCardId {
+        self.added.update_value(|added| *added += 1);
+        let deck = self.id.get_value();
+        DeckCardId(format!("{NEW}{}-{}", deck.0, self.added.get_value()))
+    }
+
     /// Põe uma carta.
     pub(crate) fn add_card(self, card: NewDeckCard) -> Added {
-        self.added.update_value(|added| *added += 1);
         let printing = card.printing.as_ref().map(NewPrinting::printing);
         let shown = DeckCard {
-            id: DeckCardId(format!("{NEW}{}", self.added.get_value())),
+            id: self.new_id(),
             deck_id: self.id.get_value(),
             zone: card.zone,
             name: card.name.clone(),
@@ -211,7 +218,7 @@ impl OpenDeck {
         let at = put_line(&mut cards, shown.clone());
         // A linha pode trocar de id quando o banco responder. A chave dela, não.
         let line = line_key(&shown);
-        let targets = HashSet::from([cards[at].id.0.clone(), line.clone()]);
+        let targets = HashSet::from([cards[at].id.0.clone(), line_target(&shown)]);
         let added = Added {
             fate: ArcRwSignal::new(Fate::Waiting),
             total: ArcRwSignal::new(None),
@@ -292,7 +299,7 @@ impl OpenDeck {
         let ids = self.known().with_untracked(|deck| {
             let cards = deck.iter().flat_map(|deck| &deck.cards);
             cards
-                .flat_map(|card| [card.id.0.clone(), line_key(card)])
+                .flat_map(|card| [card.id.0.clone(), line_target(card)])
                 .collect()
         });
         let targets: HashSet<_> = ids;
@@ -389,7 +396,7 @@ impl OpenDeck {
         self.known().with_untracked(|deck| {
             let before = deck.as_ref().map_or(&[][..], |deck| &deck.cards);
             let is_cited = |card: &&DeckCard| targets.contains(&card.id.0);
-            lines.extend(before.iter().filter(is_cited).map(line_key));
+            lines.extend(before.iter().filter(is_cited).map(line_target));
             let mut after = before.to_vec();
             edit_lines(&mut after, &ids, &shown);
             // Quem fica está na mesma ordem de antes.
@@ -399,7 +406,7 @@ impl OpenDeck {
                 if old.is_some_and(|old| old.quantity != card.quantity)
                     || targets.contains(&card.id.0)
                 {
-                    lines.push(line_key(&card));
+                    lines.push(line_target(&card));
                     targets.insert(card.id.0);
                 }
             }
@@ -462,6 +469,12 @@ impl OpenDeck {
     }
 }
 
+/// O alvo que diz a linha da carta, mesmo quando ela troca de id. O aviso de falha é um
+/// só para todos os decks: sem o deck na chave, a mesma carta em outro o alcançaria.
+fn line_target(card: &DeckCard) -> String {
+    format!("{}:{}", card.deck_id.0, line_key(card))
+}
+
 /// A linha da carta já tem as cópias que se pediu para somar?
 fn has_landed(before: &Deck, now: &Deck, card: &DeckCard) -> bool {
     let copies = |deck: &Deck| {
@@ -484,7 +497,7 @@ mod tests {
         decks::{Deck, DeckCard, DeckCardId, DeckId, DeckSummary},
     };
 
-    use super::has_landed;
+    use super::{has_landed, line_target};
 
     fn card(quantity: u32, zone: CardZone) -> DeckCard {
         DeckCard {
@@ -516,6 +529,23 @@ mod tests {
             },
             cards,
         }
+    }
+
+    #[test]
+    fn a_line_is_known_by_its_deck_and_not_by_its_id() {
+        let new = card(1, CardZone::Main);
+        let saved = DeckCard {
+            id: DeckCardId("outro".to_owned()),
+            quantity: 4,
+            ..new.clone()
+        };
+        assert_eq!(line_target(&new), line_target(&saved));
+        let elsewhere = DeckCard {
+            deck_id: DeckId("outro".to_owned()),
+            ..new.clone()
+        };
+        assert_ne!(line_target(&new), line_target(&elsewhere));
+        assert_ne!(line_target(&new), line_target(&card(1, CardZone::Side)));
     }
 
     #[test]

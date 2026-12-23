@@ -1413,6 +1413,13 @@ body:has(dialog[open]) .shell-notices {
   transition: opacity 0.15s;
 }
 
+/* Quem anda pelo teclado não para atrás do cabeçalho preso. É nas linhas, e não na
+   janela: nela, o campo preso contaria como coberto e cada letra rolaria a lista. */
+.found-cards .card-open,
+.found-cards > .button {
+  scroll-margin-top: 200px;
+}
+
 /* Espera um pouco: a busca no aparelho responde antes, e a lista piscaria. */
 .found-cards.old .card-list {
   opacity: 0.45;

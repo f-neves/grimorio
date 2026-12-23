@@ -23,6 +23,7 @@ use crate::{
     modal::Modal,
     open_deck::Added,
     parts::{Button, ButtonKind, EmptyState, Loading, Stepper, typed_quantity},
+    waiting::PATIENCE,
     writes::Fate,
 };
 
@@ -219,13 +220,13 @@ fn said(name: &str, zone: CardZone, fate: Fate, total: Option<u32>) -> String {
 
 /// A linha acima das cartas: quantas são ou, enquanto se procura, de que texto ainda é o
 /// que está na tela.
-fn heading(cards: usize, searching: Option<&str>, shown: &str) -> String {
+fn heading(cards: usize, searching: Option<&str>, asks_web: bool, shown: &str) -> String {
     match (searching, cards) {
         (None, 0) => String::new(),
         (None, cards) => count(cards),
+        (Some(_), _) if asks_web => "Procurando na internet…".to_owned(),
         (Some(_), 0) => "Procurando…".to_owned(),
-        // Só a internet se procura de novo com o mesmo texto.
-        (Some(text), _) if text == shown => "Procurando na internet…".to_owned(),
+        (Some(text), _) if text == shown => "Procurando…".to_owned(),
         (Some(_), _) => format!("Procurando… Abaixo ainda está o resultado de \"{shown}\"."),
     }
 }
@@ -337,7 +338,7 @@ fn CardFinder(adding: Adding, modal: Modal) -> impl IntoView {
             Query::Text(text) if is_searching.get() => Some(&**text),
             _ => None,
         };
-        heading(cards, searching, &shown.read())
+        heading(cards, searching, asks_web.get(), &shown.read())
     };
     let said = move || {
         let last = adding.last.get();
@@ -488,8 +489,8 @@ fn finishes(edition: &Edition) -> Vec<CardFinish> {
 
 /// Por que o acabamento pode não ser o que se vê. Vazio quando se sabe em quais a edição
 /// existe.
-fn finish_doubt(is_known: bool, is_searching: bool) -> &'static str {
-    match (is_known, is_searching) {
+fn finish_doubt(is_known: bool, must_wait: bool) -> &'static str {
+    match (is_known, must_wait) {
         (true, _) => "",
         (false, true) => "Conferindo em que acabamentos esta edição existe…",
         (false, false) => {
@@ -553,9 +554,18 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
     let editions = RwSignal::new(None::<Editions>);
     let is_searching = RwSignal::new(true);
     let turn = RwSignal::new(0_u32);
+    // As edições demoram: quem espera já pode escolher, avisado de que não se conferiu.
+    let is_late = RwSignal::new(false);
     Effect::new(move || {
         turn.track();
         is_searching.set(true);
+        is_late.set(false);
+        let late = set_timeout_with_handle(move || is_late.set(true), PATIENCE);
+        on_cleanup(move || {
+            if let Ok(late) = late {
+                late.clear();
+            }
+        });
         let oracle_id = first.with_value(|first| first.printing.oracle_id.clone());
         ask(adding.cards.editions(oracle_id), move |reply| {
             editions.set(Some(reply));
@@ -583,7 +593,7 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
         })
     });
     // Há edição só em foil: pôr antes de saber gravaria uma carta que não existe.
-    let must_wait = move || is_searching.get() && !is_finish_known.get();
+    let must_wait = move || is_searching.get() && !is_late.get() && !is_finish_known.get();
     let wanted = RwSignal::new(CardFinish::Nonfoil);
     let finish_at = Memo::new(move |_| {
         let wanted = wanted.get();
@@ -714,7 +724,7 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
                 {retry}
                 {finish_picker}
                 <p class="deck-hint" role="status">
-                    {move || finish_doubt(is_finish_known.get(), is_searching.get())}
+                    {move || finish_doubt(is_finish_known.get(), must_wait())}
                 </p>
                 {zone_picker}
                 <Stepper value=quantity before=1/>
@@ -848,11 +858,15 @@ mod tests {
 
     #[test]
     fn an_old_result_says_whose_it_is() {
-        assert_eq!(heading(0, None, ""), "");
-        assert_eq!(heading(2, None, "raio"), "2 cartas encontradas");
-        assert_eq!(heading(0, Some("raio"), ""), "Procurando…");
-        assert_eq!(heading(2, Some("raio"), "raio"), "Procurando na internet…");
-        assert!(heading(2, Some("raios"), "raio").ends_with("resultado de \"raio\"."));
+        assert_eq!(heading(0, None, false, ""), "");
+        assert_eq!(heading(2, None, true, "raio"), "2 cartas encontradas");
+        assert_eq!(heading(0, Some("raio"), false, ""), "Procurando…");
+        // "Tentar de novo" começa pelo aparelho, como da primeira vez.
+        assert_eq!(heading(2, Some("raio"), false, "raio"), "Procurando…");
+        let web = heading(2, Some("raio"), true, "raio");
+        assert_eq!(web, "Procurando na internet…");
+        let old = heading(2, Some("raios"), false, "raio");
+        assert!(old.ends_with("resultado de \"raio\"."));
     }
 
     #[test]
