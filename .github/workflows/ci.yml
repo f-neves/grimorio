@@ -128,6 +128,7 @@ jobs:
       # Já rodou na bateria, que não mostra o que o teste escreve.
       - name: Tempo e memória de um backup grande
         shell: bash # liga o pipefail
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --target wasm32-unknown-unknown --locked --test big_backup -- --nocapture | tee "$RUNNER_TEMP/backup.txt" && grep 'backup de' "$RUNNER_TEMP/backup.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Telas no navegador, e tabelas do Unicode iguais às do banco
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-ui --target wasm32-unknown-unknown --locked --lib --test unicode
       - name: Chave de nome sem as tabelas do Unicode falha alto
