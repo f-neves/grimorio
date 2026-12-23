@@ -302,7 +302,8 @@ fn cite(text: &str, from: &str, files: &[Citation]) -> Result<String> {
         }
         if from == LOADER && is(old, "wasm") {
             let plain = format!("fetch(new URL(\"./{new}\", import.meta.url))");
-            let checked = format!("download(new URL(\"./{new}\", import.meta.url), \"{sum}\", {size})");
+            let checked =
+                format!("download(new URL(\"./{new}\", import.meta.url), \"{sum}\", {size})");
             text = text.replace(&plain, &checked);
         }
     }
