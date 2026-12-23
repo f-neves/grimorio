@@ -2,8 +2,9 @@
 //
 //   node tools/ci/app-copy.mjs <novo.apk> <antigo.apk> <pasta de saída>
 //
-// Usa o transporte de ensaio que vem no Android, no lugar do do Google. O antigo é o de antes
-// da regra, e serve de controle: se dele também não sair nada, a prova não prova.
+// Usa o transporte de ensaio que vem no Android, no lugar do do Google. Com o
+// allowBackup desligado, esse transporte recusa tudo, com regra ou sem ela. Por isso os dois APKs
+// são montados com ele LIGADO: o antigo sem a regra, que é o controle, e o novo com ela.
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 
@@ -45,6 +46,7 @@ async function copy(isTransfer) {
   const names = files.flatMap((file) => root(`tar -tf ${file} 2>/dev/null || true`).split('\n')).filter(Boolean);
   const result = /with result: (.*)/.exec(said)?.[1] ?? said.replaceAll('\n', ' ');
   console.log(`  ${transport}; resultado: ${result}; arquivos: ${names.map((name) => name.replace(`apps/${PACKAGE}/`, '')).join(', ').slice(0, 1_500) || 'nenhum'}`);
+  if (/not allowed/.test(result)) throw new Error('o Android nem tentou copiar: o APK tem de ter o allowBackup ligado');
   return names.filter((name) => !name.endsWith('_manifest'));
 }
 
