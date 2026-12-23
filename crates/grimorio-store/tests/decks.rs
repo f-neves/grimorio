@@ -2010,11 +2010,14 @@ fn reopening(file: &File) {
     assert_eq!(store.read_deck(&deck).unwrap(), before);
     // Banco de versão mais nova não abre, e não é tocado.
     let conn = store.into_connection();
+    let supported = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
     conn.execute_batch("PRAGMA user_version = 99").unwrap();
     conn.close().unwrap();
     let newer = StoreError::NewerSchema {
         found: 99,
-        supported: 1,
+        supported,
     };
     assert_eq!(Store::new(file.connect()).unwrap_err(), newer);
 }

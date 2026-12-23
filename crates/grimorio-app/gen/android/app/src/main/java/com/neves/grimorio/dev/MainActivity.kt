@@ -1,7 +1,9 @@
 package com.neves.grimorio.dev
 
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.os.Process
 import android.view.View
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
@@ -9,23 +11,74 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONArray
 
 class MainActivity : TauriActivity() {
   // O Voltar é tratado aqui: o do Tauri só anda no histórico.
   override val handleBackNavigation = false
 
+  private var webView: WebView? = null
+
+  /** As rotas de quando o Android encerrou o aplicativo, da mais antiga à que estava aberta. */
+  private var routes: ArrayList<String>? = null
+
   override fun onCreate(savedInstanceState: Bundle?) {
     // Ícones claros: os temas prontos são todos escuros.
     val bars = SystemBarStyle.dark(Color.TRANSPARENT)
     enableEdgeToEdge(bars, bars)
+    // Antes do `super`, que cria a página.
+    routes = savedInstanceState?.getStringArrayList(ROUTES)
     super.onCreate(savedInstanceState)
     keepClearOfSystemBars(findViewById(android.R.id.content))
   }
 
+  /** O Android só devolve isto quando foi ele que encerrou. Quem fecha e abre começa em Decks. */
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    val history = webView?.copyBackForwardList() ?: return
+    val visited = (0..history.currentIndex).map { address(history.getItemAtIndex(it).url) }
+    // Janela aberta é uma entrada com a rota da tela, e não volta.
+    val routes = visited.filterIndexed { at, route -> at == 0 || route != visited[at - 1] }
+    outState.putStringArrayList(ROUTES, ArrayList(routes.takeLast(MAX_ROUTES)))
+  }
+
+  /**
+   * Sem atividade, o Tauri encerra o processo com `exit`, que pode levar segundos e cair no
+   * caminho. Quem reabrisse nesse meio-tempo abriria a tela no processo que está acabando: o
+   * aplicativo fecharia, e o Android jogaria fora a rota guardada. Por isso o fim é aqui, antes
+   * do `super`, que avisa o Tauri. A rota já foi guardada no `onSaveInstanceState`.
+   */
+  override fun onDestroy() {
+    if (!isChangingConfigurations) {
+      StorePlugin.settle()
+      Process.killProcess(Process.myPid())
+    }
+    super.onDestroy()
+  }
+
+  /** O endereço dentro do site, como veio: codificado, com a consulta e a âncora. */
+  private fun address(url: String): String {
+    val uri = Uri.parse(url)
+    val query = uri.encodedQuery?.let { "?$it" }.orEmpty()
+    val anchor = uri.encodedFragment?.let { "#$it" }.orEmpty()
+    return uri.encodedPath + query + anchor
+  }
+
   override fun onWebViewCreate(webView: WebView) {
+    this.webView = webView
+    reopen(webView)
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() = goBack(webView)
     })
+  }
+
+  /** Refaz o histórico antes de a página começar: ela já abre na rota, e o Voltar funciona. */
+  private fun reopen(webView: WebView) {
+    val routes = routes ?: return
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+    WebViewCompat.addDocumentStartJavaScript(webView, "($REOPEN)(${JSONArray(routes)})", setOf(ORIGIN))
   }
 
   /**
@@ -59,11 +112,23 @@ class MainActivity : TauriActivity() {
   }
 
   private companion object {
+    /** De onde o Tauri serve a página. */
+    const val ORIGIN = "http://tauri.localhost"
+    const val ROUTES = "routes"
+    const val MAX_ROUTES = 20
+
+    /** Só na primeira página: recarregar mantém o histórico que já existe. */
+    const val REOPEN = """([first, ...others]) => {
+      if (!first || history.length > 1) return;
+      history.replaceState(null, '', first);
+      for (const route of others) history.pushState(null, '', route);
+    }"""
+
     /** Volta um passo, ou responde `true` se não há para onde voltar. */
     const val STEP_BACK = """(hasPrevious) => {
       if (!document.querySelector('dialog[open]')) {
         if (location.pathname === '/') return true;
-        const decks = document.querySelector('.tabs a[href="/"]');
+        const decks = document.querySelector('.tabs [data-home-tab]');
         if (decks) return void decks.click();
       }
       if (!hasPrevious) return true;

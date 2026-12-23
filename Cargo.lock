@@ -1363,17 +1363,26 @@ dependencies = [
 name = "grimorio-app"
 version = "0.1.0"
 dependencies = [
+ "grimorio-calls",
+ "grimorio-core",
+ "grimorio-store",
  "grimorio-ui",
+ "js-sys",
  "leptos",
+ "rusqlite",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
 name = "grimorio-calls"
 version = "0.1.0"
 dependencies = [
+ "grimorio-calls",
  "grimorio-core",
  "grimorio-store",
  "rusqlite",
