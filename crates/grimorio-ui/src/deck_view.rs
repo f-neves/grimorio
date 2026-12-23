@@ -6,7 +6,7 @@ use grimorio_core::{
     deck_import::CardZone,
     deck_stats::mana_column,
     decks::{DeckCard, DeckCardId},
-    text::normalize_name,
+    text::search_name,
 };
 
 /// As zonas, na ordem da tela.
@@ -82,7 +82,7 @@ impl Filter {
         self.colors != ColorSelection::default()
     }
 
-    /// `search` já normalizado: ele é o mesmo para todas as cartas.
+    /// `search` já na forma da busca: ele é o mesmo para todas as cartas.
     fn accepts(&self, card: &DeckCard, search: &str, use_identity: bool) -> bool {
         let printing = card.printing.as_ref();
         let named = || {
@@ -90,7 +90,7 @@ impl Filter {
             let printed = printing.and_then(|printing| printing.printed_name.as_deref());
             let names = [Some(&*card.name), english, printed];
             let mut names = names.into_iter().flatten();
-            names.any(|name| normalize_name(name).contains(search))
+            names.any(|name| search_name(name).contains(search))
         };
         (!self.only_proxy || card.proxy)
             && (self.types.is_empty() || self.types.contains(&type_group(card)))
@@ -133,7 +133,7 @@ pub(crate) fn sections(
     order: Order,
     use_identity: bool,
 ) -> Vec<Section> {
-    let search = normalize_name(&filter.search);
+    let search = search_name(&filter.search);
     let accepted = cards.iter();
     let mut accepted: Vec<&DeckCard> = accepted
         .filter(|card| filter.accepts(card, &search, use_identity))
@@ -259,6 +259,22 @@ mod tests {
         };
         let main = "Deck principal 10: Bear, Elvish Mystic, Mountain, Pendente, Shock";
         assert_eq!(shown(&Filter::default(), order)[1], main);
+    }
+
+    #[test]
+    fn the_search_folds_ae_on_both_sides() {
+        let cards = [
+            card("Æther Vial", "Artifact", 1.0, "", CardZone::Main),
+            card("Aetherflux", "Artifact", 4.0, "", CardZone::Main),
+        ];
+        for search in ["aether", "Æther", "ÆTHER"] {
+            let filter = Filter {
+                search: search.to_owned(),
+                ..Filter::default()
+            };
+            let found = sections(&cards, &filter, Order::default(), false);
+            assert_eq!(found[0].copies, 4, "{search}");
+        }
     }
 
     #[test]

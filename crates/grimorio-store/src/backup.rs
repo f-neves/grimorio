@@ -1,7 +1,7 @@
 //! A importação do backup do aplicativo antigo, que é o arquivo do banco dele inteiro.
 //!
-//! O arquivo é de fora, e não se confia nele: abre só para leitura, na memória, e nenhum
-//! SQL que venha dentro dele roda. As consultas são as daqui, com cada coluna pelo nome.
+//! O arquivo é de fora, e não se confia nele: abre só para leitura, numa pasta à parte, e
+//! nenhum SQL que venha dentro dele roda. As consultas são as daqui, com cada coluna pelo nome.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,6 +22,7 @@ use rusqlite::config::DbConfig;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
+use crate::arrival::{Arrived, Arriving, BackupFolder};
 use crate::lines::{NOW, UUID};
 use crate::owners::Owners;
 use crate::{Outcome, Store, collection, decks, failed, guard, sha256, usage};
@@ -39,14 +40,17 @@ const MOST_NAMED: usize = 5_000;
 const MOST_TEXT: usize = 10_000;
 const HEADER: &[u8] = b"SQLite format 3\0";
 /// Onde o cabeçalho diz se o arquivo tem um diário à parte.
-const JOURNAL: std::ops::Range<usize> = 18..20;
+const JOURNAL: std::ops::Range<u32> = 18..20;
 
 /// O arquivo, do `begin` até entrar.
 #[derive(Debug)]
 pub(crate) enum Incoming {
     Arriving {
-        bytes: Vec<u8>,
-        size: usize,
+        file: Arriving,
+        /// O começo do arquivo, até o tamanho de [`HEADER`].
+        head: Vec<u8>,
+        got: u32,
+        size: u32,
     },
     /// Já lido, à espera da resposta do usuário.
     Read(Box<Ready>),
@@ -69,6 +73,26 @@ type Record = (
 );
 
 impl Store {
+    /// Liga a pasta onde o backup fica enquanto chega, e apaga dela o que uma queda deixou.
+    /// Não falha: sem a pasta, só não se importa backup.
+    #[must_use]
+    pub fn with_backups(self, folder: BackupFolder) -> Self {
+        Self {
+            backups: folder.sweep().map(|()| folder),
+            ..self
+        }
+    }
+
+    /// A pasta do backup não abriu. O banco segue sem ela, e quem for importar recebe o
+    /// motivo.
+    #[must_use]
+    pub fn without_backups(self, why: StoreError) -> Self {
+        Self {
+            backups: Err(why),
+            ..self
+        }
+    }
+
     /// Começa a receber um backup deste tamanho. O que chegava antes é largado.
     pub fn begin_backup(&mut self, bytes: u32) -> Outcome<()> {
         self.backup = None;
@@ -76,28 +100,57 @@ impl Store {
             return Err(refused("o arquivo está vazio"));
         }
         if bytes > MOST_BYTES {
-            return Err(refused("o arquivo passa de 200 MB"));
+            return Err(refused("o arquivo passa de 500 MB"));
         }
-        let size = usize::try_from(bytes).map_err(|_| no_memory())?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(size).map_err(|_| no_memory())?;
-        self.backup = Some(Incoming::Arriving { bytes, size });
+        let folder = self.backups.as_ref().map_err(Clone::clone)?;
+        self.backup = Some(Incoming::Arriving {
+            file: folder.begin(bytes)?,
+            head: Vec::new(),
+            got: 0,
+            size: bytes,
+        });
         Ok(())
     }
 
     /// O pedaço seguinte, em base64. Com um erro, é preciso começar de novo.
     pub fn append_backup(&mut self, part: &str) -> Outcome<()> {
-        let Some(Incoming::Arriving { mut bytes, size }) = self.backup.take() else {
+        let Some(Incoming::Arriving {
+            mut file,
+            mut head,
+            got,
+            size,
+        }) = self.backup.take()
+        else {
             return Err(not_started());
         };
-        let part = STANDARD
+        let mut part = STANDARD
             .decode(part)
             .map_err(|_| refused("pedaço que não é base64"))?;
-        if part.len() > size - bytes.len() {
+        let end = u32::try_from(part.len())
+            .ok()
+            .and_then(|len| got.checked_add(len));
+        let Some(end) = end.filter(|end| *end <= size) else {
             return Err(refused("o arquivo é maior que o anunciado"));
+        };
+        // O aplicativo antigo junta o diário ao arquivo antes de copiar, mas a marca de que
+        // há diário fica. Com ela, o SQLite procuraria um ao lado do arquivo.
+        for (at, byte) in (got..).zip(&mut part) {
+            if at >= JOURNAL.end {
+                break;
+            }
+            if JOURNAL.contains(&at) && *byte == 2 {
+                *byte = 1;
+            }
         }
-        bytes.extend(part);
-        self.backup = Some(Incoming::Arriving { bytes, size });
+        let missing = HEADER.len().saturating_sub(head.len());
+        head.extend(part.iter().take(missing));
+        file.write(got, &part)?;
+        self.backup = Some(Incoming::Arriving {
+            file,
+            head,
+            got: end,
+            size,
+        });
         Ok(())
     }
 
@@ -109,10 +162,13 @@ impl Store {
         confirmation: Option<&BackupConfirmation>,
     ) -> Outcome<BackupAnswer> {
         let ready = match self.backup.take().ok_or_else(not_started)? {
-            Incoming::Arriving { bytes, size } if bytes.len() < size => {
+            Incoming::Arriving { got, size, .. } if got < size => {
                 return Err(refused("o arquivo chegou cortado"));
             }
-            Incoming::Arriving { bytes, .. } => Box::new(read(bytes)?),
+            Incoming::Arriving { head, size, .. } if head != HEADER || size < 512 => {
+                return Err(not_ours());
+            }
+            Incoming::Arriving { file, .. } => Box::new(read(&file.finish()?)?),
             Incoming::Read(ready) => ready,
         };
         if !ready.backup.has(choice) {
@@ -267,8 +323,8 @@ fn identity(content: &BackupContent, owned: &BackupOwned) -> String {
 
 /// O conteúdo do arquivo e a soma dele. A soma do arquivo não serve: o aplicativo antigo
 /// anota no próprio banco a hora de cada backup.
-fn read(bytes: Vec<u8>) -> Outcome<Ready> {
-    let file = open(bytes)?;
+fn read(arrived: &Arrived) -> Outcome<Ready> {
+    let file = open(arrived)?;
     let mut backup = read_rows(&file)?.read(|text| serde_json::from_str(text).ok());
     if !backup.has(BackupChoice::Everything) {
         return Err(refused(
@@ -293,16 +349,8 @@ fn read(bytes: Vec<u8>) -> Outcome<Ready> {
     Ok(Ready { backup, hash })
 }
 
-fn open(mut bytes: Vec<u8>) -> Outcome<Connection> {
-    if !bytes.starts_with(HEADER) || bytes.len() < 512 {
-        return Err(not_ours());
-    }
-    // O aplicativo antigo junta o diário ao arquivo antes de copiar, mas a marca de que há
-    // diário fica, e na memória o SQLite recusa o arquivo com ela.
-    if bytes[JOURNAL] == [2, 2] {
-        bytes[JOURNAL].fill(1);
-    }
-    let mut conn = Connection::open_in_memory().map_err(failed)?;
+fn open(arrived: &Arrived) -> Outcome<Connection> {
+    let conn = arrived.open()?;
     for (config, is_on) in [
         (DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true),
         (DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false),
@@ -314,9 +362,9 @@ fn open(mut bytes: Vec<u8>) -> Outcome<Connection> {
     // Senão a conferência avaliaria as condições escritas nas tabelas do arquivo.
     conn.pragma_update(None, "ignore_check_constraints", true)
         .map_err(failed)?;
-    conn.deserialize_read_exact("main", &*bytes, bytes.len(), true)
-        .map_err(damaged)?;
-    drop(bytes);
+    // A pasta do navegador só tem lugar para o arquivo.
+    conn.pragma_update(None, "temp_store", "MEMORY")
+        .map_err(failed)?;
 
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -970,16 +1018,12 @@ fn no_memory() -> StoreError {
     StoreError::Failed("sem memória para o backup".to_owned())
 }
 
-/// Erro ao ler o arquivo: a culpa é dele, menos na falta de memória.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "serve direto ao `map_err`, como `failed`"
-)]
+/// Erro ao ler o arquivo: a culpa é dele, menos na falta de memória e na falha do disco.
 fn damaged(error: rusqlite::Error) -> StoreError {
-    if error.sqlite_error_code() == Some(ErrorCode::OutOfMemory) {
-        no_memory()
-    } else {
-        refused("o arquivo está estragado")
+    match error.sqlite_error_code() {
+        Some(ErrorCode::OutOfMemory) => no_memory(),
+        Some(ErrorCode::SystemIoFailure | ErrorCode::CannotOpen) => failed(error),
+        _ => refused("o arquivo está estragado"),
     }
 }
 

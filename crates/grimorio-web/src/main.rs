@@ -22,9 +22,11 @@ fn main() {
         use std::rc::Rc;
 
         let (decks, access) = grimorio_web::page::open();
+        let cards = grimorio_web::page::card_search(&decks);
         Some(grimorio_ui::Stores {
             decks: Rc::new(decks),
             access: Rc::new(access),
+            cards: Rc::new(cards),
             advice: ADVICE,
         })
     };

@@ -4,6 +4,7 @@
 //! é quem monta a [`App`]: o `grimorio-web` ou o `grimorio-app` (ADR 0002).
 
 mod access;
+mod add_card;
 pub mod browser;
 mod deck_list;
 mod deck_screen;
@@ -27,6 +28,7 @@ mod writes;
 
 use access::{Access, OtherTab, OtherTabCover, is_covered};
 pub use access::{Advice, Stores};
+use add_card::Cards;
 use deck_list::DeckList;
 use deck_screen::DeckScreen;
 use decks::Decks;
@@ -56,8 +58,10 @@ fn connect(stores: Stores) -> Notices {
     let Stores {
         decks,
         access,
+        cards,
         advice,
     } = stores;
+    provide_context(Cards::new(cards));
     let access = Access::new(access, advice);
     let notices = Notices {
         access,

@@ -677,11 +677,15 @@ impl List {
     /// Sem rede, o nome já visto serve. A edição pedida que não se viu, não: a linha
     /// fica para depois, em vez de trocar de edição calada.
     fn settle_offline(&self, asked: &Asked) -> Option<Resolution> {
-        let cards = &self.names[&asked.key].known;
+        let name = &self.names[&asked.key];
         let Some(set) = &asked.set else {
-            return choose(asked, cards);
+            return choose(asked, &name.known);
         };
-        let (found, _) = self.in_edition(set, cards.iter());
+        let (found, is_open) = self.in_edition(set, name.known.iter());
+        // Sem número, a carta vista não basta se há outra do nome que pode ter saído ali.
+        if set.number.is_none() && (is_open || name.cards.is_some()) {
+            return None;
+        }
         choose_listed(asked, &found)
     }
 }

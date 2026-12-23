@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use grimorio_calls::{answer, refuse};
 use grimorio_core::storage::{StoreError, StoreStatus, TakeOver};
-use grimorio_store::{CardFolder, Store};
+use grimorio_store::{BackupFolder, CardFolder, Store};
 use js_sys::{Function, Promise};
 use rusqlite::{Connection, OpenFlags};
 use sqlite_wasm_rs::WasmOsCallback;
@@ -34,9 +34,12 @@ const CAPACITY: usize = 6;
 /// A pasta e o VFS do índice de nomes. É outra porque a falha ao gravar num lugar fecha a
 /// pasta inteira, e o índice, que se baixa de novo, não pode parar o banco.
 const CARDS: &str = "grimorio-cartas";
-/// O banco só avisa que abriu depois da pasta do índice. Passado isto, segue sem ela.
-/// Menos que os 5 s que a aba do "Usar nesta aba" espera.
-const CARDS_PATIENCE: i32 = 3_000;
+/// A pasta e o VFS do backup que chega. É outra pelo mesmo motivo, e porque fica ocupada
+/// enquanto ele não chega inteiro.
+const BACKUPS: &str = "grimorio-backup";
+/// O banco só avisa que abriu depois destas duas pastas. Passado isto, segue sem a que
+/// faltar. Menos que os 5 s que a aba do "Usar nesta aba" espera.
+const FOLDERS_PATIENCE: i32 = 3_000;
 
 /// Põe o worker de pé. Quem chama é o binário `store-worker`.
 pub fn start() {
@@ -56,6 +59,7 @@ pub fn start() {
         turn: RefCell::default(),
         pool: RefCell::default(),
         cards: RefCell::default(),
+        backups: RefCell::default(),
         must_yield: Cell::new(false),
     });
     if let Err(error) = worker.run() {
@@ -72,6 +76,8 @@ struct Worker {
     pool: RefCell<Option<OpfsSAHPoolUtil>>,
     /// A pasta do índice, sob a mesma trava.
     cards: RefCell<Option<OpfsSAHPoolUtil>>,
+    /// A do backup, também.
+    backups: RefCell<Option<OpfsSAHPoolUtil>>,
     /// Outra aba pediu o banco enquanto ele abria.
     must_yield: Cell<bool>,
 }
@@ -208,18 +214,22 @@ impl Worker {
             .map_err(|error| StoreError::Failed(error.to_string()))?;
         let store = Store::new(conn)?;
         // Antes de avisar que o banco abriu: sem o índice à vista, a página baixaria outro.
-        let install = async || CardFolder::install::<WasmOsCallback>(CARDS).await;
-        let opened = before(
-            self.pause(CARDS_PATIENCE),
-            self.open_folder(&self.cards, install),
-        );
-        let why = match opened.await {
-            Some(Ok(pool)) => return Ok(store.with_cards(CardFolder::new(pool, CARDS))),
-            Some(Err(error)) => error.to_string(),
-            None => "demorou a abrir".to_owned(),
+        let (mut cards, mut backups) = (None, None);
+        let _ = before(self.pause(FOLDERS_PATIENCE), async {
+            let install = async || CardFolder::install::<WasmOsCallback>(CARDS).await;
+            cards = Some(self.open_folder(&self.cards, install).await);
+            let install = async || BackupFolder::install::<WasmOsCallback>(BACKUPS).await;
+            backups = Some(self.open_folder(&self.backups, install).await);
+        })
+        .await;
+        let store = match in_time(cards, "pasta do índice") {
+            Ok(pool) => store.with_cards(CardFolder::new(pool, CARDS)),
+            Err(why) => store.without_cards(why),
         };
-        let why = StoreError::Failed(format!("pasta do índice: {why}"));
-        Ok(store.without_cards(why))
+        Ok(match in_time(backups, "pasta do backup") {
+            Ok(pool) => store.with_backups(BackupFolder::new(pool, BACKUPS)),
+            Err(why) => store.without_backups(why),
+        })
     }
 
     /// Abre a pasta, ou a retoma se este worker já a abriu. Insiste enquanto outro worker
@@ -293,11 +303,11 @@ impl Worker {
         }
     }
 
-    /// Solta os arquivos das duas pastas. Se não der, encerra o worker, que os solta de todo jeito,
+    /// Solta os arquivos das três pastas. Se não der, encerra o worker, que os solta de todo jeito,
     /// e a página abre outro.
     fn close_pool(&self) {
         let mut is_stuck = false;
-        for place in [&self.cards, &self.pool] {
+        for place in [&self.backups, &self.cards, &self.pool] {
             let paused = place.borrow().as_ref().map(OpfsSAHPoolUtil::pause);
             is_stuck |= matches!(paused, Some(Err(_)));
         }
@@ -316,6 +326,19 @@ impl Worker {
             .scope
             .set_timeout_with_callback_and_timeout_and_arguments_0(work, wait);
     }
+}
+
+/// `None` é a pasta que não abriu no prazo.
+fn in_time(
+    folder: Option<Result<OpfsSAHPoolUtil, OpfsSAHError>>,
+    name: &str,
+) -> Result<OpfsSAHPoolUtil, StoreError> {
+    let why = match folder {
+        Some(Ok(pool)) => return Ok(pool),
+        Some(Err(error)) => error.to_string(),
+        None => "demorou a abrir".to_owned(),
+    };
+    Err(StoreError::Failed(format!("{name}: {why}")))
 }
 
 fn post(scope: &DedicatedWorkerGlobalScope, notice: &Notice) {

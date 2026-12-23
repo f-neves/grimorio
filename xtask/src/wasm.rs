@@ -9,7 +9,11 @@ use std::path::{Path, PathBuf};
 ///
 /// Quem passar do teto por função nova sobe o teto no mesmo PR, com a medida e o
 /// motivo no texto do PR. Passar sem função nova é defeito a procurar.
-const MAX_BYTES: [(&str, u64); 2] = [("grimorio-web", 1_000_000), ("store-worker", 1_697_000)];
+///
+/// A página foi de 980.963 a 1.276.957 com a busca de cartas: é a primeira tela que usa o
+/// `grimorio-scryfall`, e ele vem inteiro, com a resolução de lista. Quem só abre a lista
+/// de decks baixa isso à toa, até a página ser dividida em pedaços.
+const MAX_BYTES: [(&str, u64); 2] = [("grimorio-web", 1_303_000), ("store-worker", 1_697_000)];
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador
@@ -197,9 +201,9 @@ mod tests {
 
     #[test]
     fn each_file_has_its_own_ceiling() {
-        assert!(check_file("grimorio-web-1a2b_bg.wasm", 1_000_000).is_ok());
-        assert!(check_file("grimorio-web-1a2b_bg.wasm", 1_000_001).is_err());
-        assert!(check_file("store-worker_bg.wasm", 1_000_001).is_ok());
+        assert!(check_file("grimorio-web-1a2b_bg.wasm", 1_303_000).is_ok());
+        assert!(check_file("grimorio-web-1a2b_bg.wasm", 1_303_001).is_err());
+        assert!(check_file("store-worker_bg.wasm", 1_303_001).is_ok());
         assert!(check_file("outro_bg.wasm", 1).is_err());
     }
 
