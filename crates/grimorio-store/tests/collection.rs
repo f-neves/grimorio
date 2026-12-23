@@ -1,6 +1,7 @@
 //! Bateria da coleção, igual no aparelho e no navegador.
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "num teste, o erro inesperado deve parar tudo"
 )]
 
@@ -10,10 +11,12 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{File, arm, battery, card, dump, now_ms, pending, printing, say};
+use grimorio_core::card_filter::{CollectionFilter, CollectionIndex, DeckFilter};
+use grimorio_core::card_meta::TypeGroup;
 use grimorio_core::collection::{
-    CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit, CollectionWritten,
-    ImportId, ImportedLine, LocationId, NewCollectionCard, Place, SomeCopies, Totals, Withdrawal,
-    WithdrawnLine,
+    CardInDecks, CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit,
+    CollectionWritten, CsvAnswer, CsvCard, DeckTotals, ImportId, ImportedLine, LocationId,
+    NewCollectionCard, Place, SomeCopies, Totals, Withdrawal, WithdrawnLine, deck_totals,
 };
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::deck_import::CardZone;
@@ -38,6 +41,11 @@ battery! {
     locations
     deleting_a_location
     totals_count_real_cards
+    the_cover_of_each_part
+    which_decks_have_each_card
+    a_doubt_is_told
+    a_csv_asks_before_it_doubles
+    a_csv_with_the_printing
     importing_tells_each_line
     importing_twice
     quantities
@@ -1106,6 +1114,230 @@ fn editing_with_a_new_oracle_id(file: &File) {
     }
 }
 
+fn the_cover_of_each_part(file: &File) {
+    let mut store = file.store();
+    let costs = |cost: f64, name: &str| Printing {
+        mana_value: cost,
+        ..printing(name, "a")
+    };
+    let case = place(&mut store, "Caixa");
+    place(&mut store, "Vazia");
+    assert_eq!(store.shelves().unwrap().all_priciest, None);
+    let cards = [
+        new(costs(3.0, "Primeira")),
+        new(costs(3.0, "Empate")),
+        new(costs(1.0, "Barata")),
+        at(&case, new(costs(2.0, "Outra"))),
+        at(&case, as_proxy(new(costs(7.0, "Cara")))),
+        loose("Sem edição"),
+    ];
+    let ids = add(&mut store, &cards);
+    let covers = |store: &Store| {
+        let shelves = store.shelves().unwrap();
+        let mut all: Vec<_> = shelves.locations.into_iter().map(|l| l.priciest).collect();
+        all.extend([shelves.unplaced_priciest, shelves.all_priciest]);
+        let all = all.into_iter().map(Option::unwrap_or_default);
+        all.collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(covers(&store), "Cara-a  Primeira-a Cara-a");
+    store
+        .remove_from_collection(&[ids[4].clone(), ids[0].clone()])
+        .unwrap();
+    assert_eq!(covers(&store), "Outra-a  Empate-a Empate-a");
+}
+
+/// "Opt: 1 Virtual virtual, 2 Um | linhas 0 1 | dúvida 2", com as linhas pela posição.
+fn describe(card: &CardInDecks, ids: &[CollectionCardId]) -> String {
+    let decks = card.decks.iter().map(|uses| {
+        let kind = if uses.is_virtual { " virtual" } else { "" };
+        let zone = if uses.zone == CardZone::Maybe {
+            " talvez"
+        } else {
+            ""
+        };
+        format!("{} {}{kind}{zone}", uses.quantity, uses.deck_name)
+    });
+    let decks: Vec<_> = decks.collect();
+    let places = |lines: &[CollectionCardId]| {
+        let at = |id| ids.iter().position(|other| other == id).unwrap();
+        let places = lines.iter().map(|id| format!(" {}", at(id)));
+        places.collect::<String>()
+    };
+    let (lines, doubts) = (places(&card.lines), places(&card.doubtful));
+    format!(
+        "{}: {} | linhas{lines} | dúvida{doubts}",
+        card.card.name,
+        decks.join(", ")
+    )
+}
+
+fn which_decks_have_each_card(file: &File) {
+    let mut store = file.store();
+    let plains = printing("Plains", "a");
+    let one = [
+        copies(2, CardZone::Main, false, card(printing("Opt", "a"))),
+        copies(9, CardZone::Main, false, card(plains.clone())),
+        copies(1, CardZone::Maybe, false, card(printing("Karn", "a"))),
+        pending("Só no deck"),
+    ];
+    deck(&mut store, "Um", &one);
+    let ghost = deck(&mut store, "Virtual", &[card(printing("Opt", "b"))]);
+    let change = DeckChange::Virtual(true);
+    store.update_deck(&ghost, &change).unwrap();
+    let cards = [
+        new(printing("Opt", "c")),
+        // Sem edição, é a mesma carta pelo nome.
+        loose("opt"),
+        new(plains),
+        new(printing("Karn", "b")),
+        new(printing("Livre", "a")),
+    ];
+    let ids = add(&mut store, &cards);
+    let found = store.in_decks().unwrap();
+    let shown: Vec<_> = found.iter().map(|card| describe(card, &ids)).collect();
+    assert_eq!(
+        shown,
+        [
+            "Karn: 1 Um talvez | linhas 3 | dúvida",
+            "Opt: 1 Virtual virtual, 2 Um | linhas 0 1 | dúvida",
+            "Plains: 9 Um | linhas 2 | dúvida",
+            "Só no deck: 1 Um | linhas | dúvida",
+        ]
+    );
+    // A do primeiro deck da lista.
+    assert_eq!(found[1].printing, Some(printing("Opt", "b")));
+    // O maybeboard e o virtual não contam.
+    let totals = |copies, cards| DeckTotals {
+        copies,
+        proxies: 0,
+        cards,
+    };
+    assert_eq!(deck_totals(&found), totals(12, 3));
+    // O total da coleção não leva as dos decks.
+    assert_eq!(store.shelves().unwrap().all.copies, 5);
+    store.set_shared(&named("Opt"), Some(1)).unwrap();
+    assert_eq!(deck_totals(&store.in_decks().unwrap()), totals(11, 3));
+}
+
+/// Um nome que serve a duas cartas não escolhe nenhuma, e também não some.
+fn a_doubt_is_told(file: &File) {
+    let mut store = file.store();
+    let named_like = |name: &str, printed: &str| Printing {
+        printed_name: Some(printed.to_owned()),
+        ..printing(name, "pt")
+    };
+    let cards = [
+        card(named_like("Thunderbolt", "Relâmpago")),
+        card(printing("Outra", "a")),
+    ];
+    deck(&mut store, "Um", &cards);
+    let ids = add(
+        &mut store,
+        &[
+            new(named_like("Lightning Bolt", "Relâmpago")),
+            loose("Relampago"),
+            new(printing("Outra", "a")),
+        ],
+    );
+    let shown = |store: &Store| -> Vec<String> {
+        let found = store.in_decks().unwrap();
+        found.iter().map(|card| describe(card, &ids)).collect()
+    };
+    assert_eq!(
+        shown(&store),
+        [
+            "Outra: 1 Um | linhas 2 | dúvida",
+            "Thunderbolt: 1 Um | linhas | dúvida 1",
+        ]
+    );
+    // Agora a dúvida é do deck: o nome dele pode ser o da carta que está na coleção.
+    deck(&mut store, "Dois", &[pending("Relâmpago")]);
+    assert_eq!(
+        shown(&store),
+        [
+            "Outra: 1 Um | linhas 2 | dúvida",
+            "Relâmpago: 1 Dois | linhas 1 | dúvida 0",
+            "Thunderbolt: 1 Um | linhas | dúvida 1",
+        ]
+    );
+}
+
+fn from_csv(card: NewCollectionCard, id: Option<&str>) -> CsvCard {
+    CsvCard {
+        card,
+        printing_id: id.map(str::to_owned),
+    }
+}
+
+fn a_csv_asks_before_it_doubles(file: &File) {
+    let mut store = file.store();
+    let list = [
+        from_csv(times(2, opt()), None),
+        from_csv(foil(opt()), None),
+        from_csv(loose(" "), None),
+    ];
+    let id = |name: &str| ImportId(name.to_owned());
+    // Vazia, entra direto. A mesma importação de novo não soma.
+    for is_repeated in [false, true] {
+        let answer = store.import_csv(&id("um"), &list, None).unwrap();
+        let CsvAnswer::Done(done) = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(done.is_repeated, is_repeated);
+        assert!(matches!(done.lines[2], ImportedLine::Refused(_)));
+        assert_eq!(lines(&store), ["2 Opt-a NM", "1 Opt-a NM foil"]);
+    }
+    let ask = |store: &mut Store, list: &[CsvCard], yes: Option<_>| {
+        let answer = store.import_csv(&id("dois"), list, yes.as_ref()).unwrap();
+        let CsvAnswer::Ask(question) = answer else {
+            panic!("{answer:?}");
+        };
+        question
+    };
+    let first = ask(&mut store, &list, None);
+    assert_eq!(
+        (first.new.collection_lines, first.new.collection_copies),
+        (2, 3)
+    );
+    assert_eq!(first.is_here.collection_copies, 3);
+    assert_eq!(lines(&store).len(), 2);
+    // O sim é para este arquivo, e para a coleção como estava.
+    let yes = Some(first.confirmation.clone());
+    ask(&mut store, &list[..1], yes.clone());
+    add(&mut store, &[new(printing("Karn", "a"))]);
+    let again = ask(&mut store, &list, yes);
+    let yes = Some(&again.confirmation);
+    let done = store.import_csv(&id("dois"), &list, yes).unwrap();
+    assert!(matches!(done, CsvAnswer::Done(_)));
+    assert_eq!(
+        lines(&store),
+        ["4 Opt-a NM", "2 Opt-a NM foil", "1 Karn-a NM"]
+    );
+}
+
+/// O id do arquivo entra sem a ficha, na linha que já tem a mesma impressão.
+fn a_csv_with_the_printing(file: &File) {
+    let mut store = file.store();
+    let list = [
+        from_csv(loose("Opt"), Some("Opt-a")),
+        from_csv(loose("Ponder"), Some("Ponder-a")),
+    ];
+    add(&mut store, &[opt()]);
+    let id = ImportId("um".to_owned());
+    let CsvAnswer::Ask(question) = store.import_csv(&id, &list, None).unwrap() else {
+        panic!("não perguntou");
+    };
+    assert_eq!(question.is_here.collection_lines, 1);
+    let yes = Some(&question.confirmation);
+    store.import_csv(&id, &list, yes).unwrap();
+    assert_eq!(lines(&store), ["2 Opt-a NM", "1 Ponder-a NM"]);
+    let cards = all(&store);
+    assert_eq!(cards[0].oracle_id.as_deref(), Some("oracle-Opt"));
+    assert_eq!((&cards[1].oracle_id, &cards[1].printing), (&None, &None));
+    store.remember(&[printing("Ponder", "a")]).unwrap();
+    assert_eq!(all(&store)[1].printing, Some(printing("Ponder", "a")));
+}
+
 /// Impressão ou nome, acabamento, condição, proxy, local e marca de troca.
 type Key = (
     String,
@@ -1513,6 +1745,66 @@ fn failures_change_nothing(file: &File) {
     }
 }
 
+fn clock(name: &str, turns: usize, work: &mut dyn FnMut(usize)) {
+    let mut all: Vec<f64> = (0..turns)
+        .map(|turn| {
+            let start = now_ms();
+            work(turn);
+            now_ms() - start
+        })
+        .collect();
+    all.sort_by(f64::total_cmp);
+    let (middle, worst) = (all[turns / 2], all[turns - 1]);
+    say(&format!(
+        "{name}: mediana {middle:.0} ms, pior {worst:.0} ms"
+    ));
+}
+
+/// O que a página paga: o texto que vem do worker, o índice e cada tecla.
+fn page_timings(name: &str, store: &Store) {
+    let cards = serde_json::to_string(&all(store)).unwrap();
+    let decks = serde_json::to_string(&store.in_decks().unwrap()).unwrap();
+    let size = |text: &str| text.len() / 1024;
+    say(&format!(
+        "{name}: mensagens de {} e {} KiB",
+        size(&cards),
+        size(&decks)
+    ));
+    clock(&format!("{name}: escrever a mensagem"), 5, &mut |_| {
+        serde_json::to_string(&all(store)).unwrap();
+    });
+    let read = || -> Vec<CollectionCard> { serde_json::from_str(&cards).unwrap() };
+    clock(&format!("{name}: ler a mensagem"), 5, &mut |_| {
+        read();
+    });
+    let (cards, decks) = (read(), serde_json::from_str::<Vec<_>>(&decks).unwrap());
+    clock(
+        &format!("{name}: montar o índice do filtro"),
+        5,
+        &mut |_| {
+            CollectionIndex::new(&cards, Some(&decks));
+        },
+    );
+    let index = CollectionIndex::new(&cards, Some(&decks));
+    let mut filter = CollectionFilter::default();
+    for search in ["c", "carta 7", "nada disto"] {
+        search.clone_into(&mut filter.card.search);
+        clock(&format!("{name}: filtrar por {search}"), 10, &mut |_| {
+            index.filter(&cards, &filter);
+        });
+    }
+    filter.card.types = vec![TypeGroup::Creature];
+    filter.decks = DeckFilter::Free;
+    "carta".clone_into(&mut filter.card.search);
+    clock(
+        &format!("{name}: filtrar com tudo marcado"),
+        10,
+        &mut |_| {
+            index.filter(&cards, &filter);
+        },
+    );
+}
+
 /// 20 mil linhas de coleção e 100 decks de 100 cartas. Só mede.
 fn timings(file: &File) {
     let mut store = file.store();
@@ -1529,20 +1821,6 @@ fn timings(file: &File) {
                 )
             })
             .collect()
-    };
-    let clock = |name: &str, turns: usize, work: &mut dyn FnMut(usize)| {
-        let mut all: Vec<f64> = (0..turns)
-            .map(|turn| {
-                let start = now_ms();
-                work(turn);
-                now_ms() - start
-            })
-            .collect();
-        all.sort_by(f64::total_cmp);
-        let (middle, worst) = (all[turns / 2], all[turns - 1]);
-        say(&format!(
-            "{name}: mediana {middle:.0} ms, pior {worst:.0} ms"
-        ));
     };
     clock("importar 1000 linhas", 20, &mut |turn| {
         let id = ImportId(format!("{turn}"));
@@ -1574,6 +1852,10 @@ fn timings(file: &File) {
         clock(&format!("{name}: uso de tudo"), 10, &mut |_| {
             store.card_usage().unwrap();
         });
+        clock(&format!("{name}: decks de cada carta"), 10, &mut |_| {
+            store.in_decks().unwrap();
+        });
+        page_timings(name, &store);
         let id = all(&store)[0].id.clone();
         clock(&format!("{name}: mudar uma quantidade"), 10, &mut |turn| {
             let quantity = u32::try_from(turn + 2).unwrap();

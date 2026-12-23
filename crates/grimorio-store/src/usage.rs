@@ -5,16 +5,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grimorio_core::card_meta::{is_basic_by_type_line, is_basic_land_name};
 use grimorio_core::collation::CollationKey;
-use grimorio_core::collection::{CardRef, CardUse, DeckCardCopies, InDeck, InLocation, LocationId};
+use grimorio_core::collection::{
+    CardInDecks, CardRef, CardUse, CollectionCardId, DeckCardCopies, InDeck, InLocation, LocationId,
+};
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{DeckCardId, DeckId};
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, Row, params};
 
+use crate::known::read;
 use crate::lines::{UUID, filled, remove};
 use crate::owners::{Card, Owners};
-use crate::rows::code;
+use crate::rows::{PRINTING, code};
 use crate::{Outcome, Store, failed};
 
 impl Store {
@@ -63,6 +66,69 @@ impl Store {
         let mut all: Vec<_> = uses.found.into_values().collect();
         all.sort_by_cached_key(|found| CollationKey::new(&found.card.name));
         Ok(all)
+    }
+
+    pub fn in_decks(&self) -> Outcome<Vec<CardInDecks>> {
+        let owners = Owners::find(&self.conn, &[])?;
+        let mut uses = Uses::default();
+        uses.read_decks(&self.conn, &owners)?;
+        uses.wanted = Some(uses.found.keys().cloned().collect());
+        uses.read_shared(&self.conn, &owners)?;
+        // Todas de uma vez, na ordem do id.
+        let sql = format!(
+            "{PRINTING} WHERE p.id IN (
+               SELECT c.printing_id FROM deck_cards c JOIN decks d ON d.id = c.deck_id
+               WHERE c.deleted_at IS NULL AND d.deleted_at IS NULL) ORDER BY p.id"
+        );
+        let printings = read(&self.conn, &sql, &[])?;
+        let (keys, mut cards): (Vec<Card>, Vec<CardInDecks>) = uses
+            .found
+            .into_iter()
+            .map(|(key, found)| {
+                let id = found.printing_id.as_ref();
+                let at = id.and_then(|id| printings.binary_search_by_key(&id, |p| &p.id).ok());
+                let card = CardInDecks {
+                    card: found.card,
+                    printing_id: found.printing_id.clone(),
+                    printing: at.map(|at| printings[at].clone()),
+                    decks: found.decks,
+                    shared: found.shared,
+                    lines: Vec::new(),
+                    doubtful: Vec::new(),
+                };
+                (key, card)
+            })
+            .unzip();
+        // As que um deck só tem pelo nome, com cada carta a que ele serve.
+        let mut open: Vec<(&Card, usize)> = Vec::new();
+        for (at, key) in keys.iter().enumerate() {
+            open.extend(owners.doubts(key).map(|card| (card, at)));
+        }
+        let sql = "SELECT oracle_id, name_norm, id FROM collection WHERE deleted_at IS NULL
+                   ORDER BY added_at, rowid";
+        each(&self.conn, sql, |row| {
+            let card = owners.card(row.get(0)?, row.get_ref(1)?.as_str()?);
+            let id = CollectionCardId(row.get(2)?);
+            let own = keys.binary_search(&card).ok();
+            // Uma vez cada carta que a linha pode ser, fora a que ela é.
+            let mut doubts = BTreeSet::new();
+            for card in std::iter::once(&card).chain(owners.doubts(&card)) {
+                doubts.extend(keys.binary_search(card));
+                let same = open.iter().filter(|(other, _)| *other == card);
+                doubts.extend(same.map(|(_, at)| *at));
+            }
+            for at in doubts {
+                if Some(at) != own {
+                    cards[at].doubtful.push(id.clone());
+                }
+            }
+            if let Some(own) = own {
+                cards[own].lines.push(id);
+            }
+            Ok(())
+        })?;
+        cards.sort_by_cached_key(|found| CollationKey::new(&found.card.name));
+        Ok(cards)
     }
 
     pub fn set_shared(&mut self, card: &CardRef, copies: Option<u32>) -> Outcome<CardUse> {

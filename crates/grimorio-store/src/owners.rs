@@ -37,7 +37,11 @@ type Found = BTreeMap<String, BTreeSet<Card>>;
 
 /// As cartas dos nomes sem `oracle_id`.
 #[derive(Debug, Default)]
-pub(crate) struct Owners(BTreeMap<String, Card>);
+pub(crate) struct Owners {
+    owners: BTreeMap<String, Card>,
+    /// As cartas a que o nome serve, quando são mais de uma.
+    open: Found,
+}
 
 impl Owners {
     /// Resolve os nomes de todas as linhas e os de `asked`.
@@ -64,7 +68,7 @@ impl Owners {
         // As de duas faces primeiro: são também donas das faces.
         let (whole, single): (Vec<_>, Vec<_>) =
             keys.iter().partition(|(_, key)| !key.faces().is_empty());
-        let mut owners = BTreeMap::new();
+        let (mut owners, mut open) = (BTreeMap::new(), Found::new());
         for (name, key) in whole.into_iter().chain(single) {
             let known = |cards: Vec<String>| cards.into_iter().map(Card::Known);
             let mut cards: BTreeSet<Card> = known(stored(conn, name, false)?).collect();
@@ -74,16 +78,19 @@ impl Owners {
                 cards.extend(known(stored(conn, name, true)?));
                 cards.extend(faces.remove(name).unwrap_or_default());
             }
-            let card = match cards.pop_first() {
-                Some(card) if cards.is_empty() => card,
-                _ => Card::Named(name.clone()),
+            let card = if cards.len() > 1 {
+                open.insert(name.clone(), std::mem::take(&mut cards));
+                None
+            } else {
+                cards.pop_first()
             };
+            let card = card.unwrap_or_else(|| Card::Named(name.clone()));
             for face in key.faces() {
                 faces.entry(face.clone()).or_default().insert(card.clone());
             }
             owners.insert(name.clone(), card);
         }
-        Ok(Self(owners))
+        Ok(Self { owners, open })
     }
 
     /// `name` já normalizado.
@@ -91,8 +98,17 @@ impl Owners {
         if let Some(oracle) = oracle {
             return Card::Known(oracle);
         }
-        let found = self.0.get(name).cloned();
+        let found = self.owners.get(name).cloned();
         found.unwrap_or_else(|| Card::Named(name.to_owned()))
+    }
+
+    /// As outras cartas que esta pode ser, quando dela só se sabe o nome.
+    pub(crate) fn doubts(&self, card: &Card) -> impl Iterator<Item = &Card> {
+        let name = match card {
+            Card::Named(name) => self.open.get(name),
+            Card::Known(_) => None,
+        };
+        name.into_iter().flatten()
     }
 
     pub(crate) fn of(&self, card: &CardRef) -> Card {

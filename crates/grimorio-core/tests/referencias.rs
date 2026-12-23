@@ -202,7 +202,7 @@ fn deck_cards(list: &Value) -> Vec<DeckCard> {
 #[test]
 fn deck_numbers() {
     check("ManaCurve", "manaBucket", |i| {
-        json!(mana_column(&deck_card(i)))
+        json!(mana_column(deck_card(i).printing.as_ref()))
     });
     // Cada coluna mostrada, com as cópias e o rótulo.
     check("ManaCurve", "default", |i| {
