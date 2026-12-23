@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use grimorio_core::decks::Printing;
-use grimorio_core::search::{CardIndex, IndexFile, IndexState, Search};
+use grimorio_core::search::{CardIndex, IndexFile, IndexState, Listed, Search};
 use grimorio_core::storage::{Reply, StoreError};
 use grimorio_scryfall::{IndexSite, RefreshError, Unreachable, refresh_index};
 use serde_json::{Value, json};
@@ -37,6 +37,14 @@ impl CardIndex for Device {
     }
 
     fn containing(&self, _: String, _: u32) -> Reply<Vec<Printing>> {
+        ready(Vec::new())
+    }
+
+    fn named(&self, _: String) -> Reply<Vec<Printing>> {
+        ready(Vec::new())
+    }
+
+    fn by_names(&self, _: Vec<String>) -> Reply<Vec<Vec<Listed>>> {
         ready(Vec::new())
     }
 

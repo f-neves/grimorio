@@ -7,7 +7,7 @@ use leptos_router::{NavigateOptions, components::A, hooks::use_params_map};
 
 use crate::{
     NotFound, icons,
-    modal::navigate,
+    modal::{Modal, navigate},
     parts::{EmptyState, Icon, IconButton},
 };
 
@@ -232,8 +232,12 @@ pub(crate) fn Menus() -> impl IntoView {
     }
 }
 
-/// Volta à tela anterior. Se ela não é do Grimório, ou não existe, vai para a mãe.
+/// Sai do modo da tela, se houver um, ou volta à tela anterior. Se ela não é do
+/// Grimório, ou não existe, vai para a mãe.
 fn go_back(parent: &str) {
+    if Modal::close_top() {
+        return;
+    }
     if has_previous_screen()
         && let Ok(history) = window().history()
     {
@@ -262,13 +266,16 @@ fn has_previous_screen() -> bool {
 pub(crate) fn ScreenHeader(
     /// O nome da tela.
     #[prop(into)]
-    title: String,
+    title: Signal<String>,
     /// A tela mãe, para onde o voltar vai quando não há tela anterior. Tela de aba
     /// não tem, nem mostra a seta.
     #[prop(optional)]
     parent: Option<&'static str>,
+    /// O botão da direita.
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
-    document().set_title(&format!("{title} · Grimório"));
+    Effect::new(move || document().set_title(&format!("{} · Grimório", title.read())));
     view! {
         <header class="screen-header">
             {parent
@@ -276,7 +283,8 @@ pub(crate) fn ScreenHeader(
                     let on_click = move || go_back(parent);
                     view! { <IconButton icon=icons::CHEVRON_LEFT label="Voltar" on_click/> }
                 })}
-            <h1>{title}</h1>
+            <h1>{move || title.get()}</h1>
+            {children.map(|children| children())}
         </header>
     }
 }

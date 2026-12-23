@@ -4,12 +4,17 @@
 //! é quem monta a [`App`]: o `grimorio-web` ou o `grimorio-app` (ADR 0002).
 
 mod access;
+pub mod browser;
 mod deck_list;
+mod deck_screen;
+mod deck_view;
 mod decks;
 pub mod dialogs;
 mod failure;
 mod icons;
+mod images;
 pub mod modal;
+mod open_deck;
 mod over_limit;
 pub mod parts;
 mod shell;
@@ -23,13 +28,15 @@ mod writes;
 use access::{Access, OtherTab, OtherTabCover, is_covered};
 pub use access::{Advice, Stores};
 use deck_list::DeckList;
-use decks::{DeckScreen, Decks};
-use failure::{Failure, FailureDialog, FailureWaiting};
+use deck_screen::DeckScreen;
+use decks::Decks;
+use failure::{Failure, FailureDialog};
 use leptos::prelude::*;
 use leptos_router::{
     components::{A, Route, Router, Routes},
     path,
 };
+use open_deck::OpenDecks;
 use over_limit::{OverLimitDialog, OverLimitNotice};
 use parts::EmptyState;
 use shell::{Menus, Pending, ScreenHeader, Sidebar, Tabs};
@@ -59,9 +66,14 @@ fn connect(stores: Stores) -> Notices {
         waiting: Waiting::new(),
     };
     provide_context(notices);
-    let list = DeckList::new(decks, &notices);
+    let list = DeckList::new(decks.clone(), &notices);
     provide_context(list);
-    access.watch(move || list.reread());
+    let open = OpenDecks::new(decks, list, &notices);
+    provide_context(open);
+    access.watch(move || {
+        list.reread();
+        open.reread();
+    });
     notices
 }
 
@@ -71,6 +83,7 @@ pub fn App(
     /// O banco deste aparelho. Sem ele, a tela Decks diz que está em construção.
     stores: Option<Stores>,
 ) -> impl IntoView {
+    browser::use_browser_unicode();
     modal::listen();
     theme::Theme::provide();
     let notices = stores.map(connect);
@@ -121,12 +134,22 @@ fn DialogNotices() -> impl IntoView {
         let Notices {
             access,
             failure,
+            over_limit,
             waiting,
-            ..
         } = notices;
+        let held = move || {
+            let held = failure.held() + &over_limit.held();
+            (!held.is_empty()).then(|| {
+                view! {
+                    <p class="dialog-message">
+                        {held} "Os detalhes aparecem quando esta janela fechar."
+                    </p>
+                }
+            })
+        };
         view! {
             <div class="dialog-notices">
-                <FailureWaiting failure/>
+                <div role="alert">{held}</div>
                 <WaitingNotice waiting access/>
                 <OtherTab access/>
             </div>

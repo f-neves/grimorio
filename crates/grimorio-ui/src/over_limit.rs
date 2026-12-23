@@ -23,6 +23,17 @@ impl OverLimitNotice {
         }
     }
 
+    /// Os avisos que esperam a janela aberta fechar, numa linha.
+    pub(crate) fn held(self) -> String {
+        if self.modal.is_open() {
+            return String::new();
+        }
+        let decks = self.decks.read();
+        let line =
+            |(name, _): &(String, _)| format!("\"{name}\": há cartas acima do limite do formato. ");
+        decks.iter().map(line).collect()
+    }
+
     /// Sem carta acima do limite, não faz nada.
     pub(crate) fn report(self, deck: String, cards: Vec<OverLimit>) {
         if !cards.is_empty() {

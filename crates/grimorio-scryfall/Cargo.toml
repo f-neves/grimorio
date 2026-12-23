@@ -28,6 +28,10 @@ web-sys = { workspace = true, features = [
     "Window",
 ] }
 
+[dev-dependencies]
+# Os testes comparam nomes com acento, e aqui não há a página para dar as tabelas.
+grimorio-core = { workspace = true, features = ["unicode-tables"] }
+
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test.workspace = true
 
