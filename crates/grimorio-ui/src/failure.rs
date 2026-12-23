@@ -84,6 +84,27 @@ impl Failure {
         self.reports.read().iter().map(heading).collect()
     }
 
+    /// Alguma das que esperam pode ser repetida?
+    pub(crate) fn can_retry_held(self) -> bool {
+        let is_held = !self.modal.is_open();
+        is_held
+            && self
+                .reports
+                .read()
+                .iter()
+                .any(|report| report.retry.is_some())
+    }
+
+    /// O título de cada falha e como repetir.
+    #[cfg(all(test, target_arch = "wasm32"))]
+    pub(crate) fn told(self) -> Vec<(&'static str, Option<Retry>)> {
+        let reports = self.reports.read_untracked();
+        let told = reports
+            .iter()
+            .map(|report| (report.title, report.retry.clone()));
+        told.collect()
+    }
+
     /// Há uma gravação mais nova nestes alvos: repetir a que falhou a desfaria.
     pub(crate) fn outdate(self, targets: &Targets) {
         let is_old =
