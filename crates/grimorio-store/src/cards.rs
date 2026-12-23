@@ -123,6 +123,12 @@ impl Store {
         Ok(found.unwrap_or_default())
     }
 
+    /// Impressões do índice com este nome, inteiro ou numa face. Contam os sinais.
+    pub fn index_named(&mut self, text: &str) -> Outcome<Vec<Printing>> {
+        let found = self.ask_index(|index| index.named(text))?;
+        Ok(found.unwrap_or_default())
+    }
+
     /// Para cada nome, as impressões do índice que o têm, inteiro ou numa face. Não contam
     /// acento, caixa nem sinais, como em [`name_key`].
     pub fn index_by_names(&mut self, names: &[String]) -> Outcome<Vec<Vec<Listed>>> {
@@ -309,6 +315,16 @@ impl Current {
         values.extend(words.iter().map(|word| -> &dyn ToSql { word }));
         values.push(&limit);
         read(&self.conn, &sql, &values)
+    }
+
+    /// Vai direto pela chave da tabela.
+    fn named(&self, text: &str) -> Outcome<Vec<Printing>> {
+        let sql = format!(
+            "SELECT {} FROM printings p JOIN cards c ON c.id = p.card
+             WHERE p.id IN (SELECT printing FROM names WHERE name = ?1) ORDER BY p.id",
+            columns()
+        );
+        read(&self.conn, &sql, &[&search_name(text)])
     }
 
     /// Lê todos os nomes uma vez, sejam quantos forem os pedidos: a coluna guarda os sinais,

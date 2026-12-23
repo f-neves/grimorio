@@ -40,6 +40,10 @@ impl CardIndex for Device {
         ready(Vec::new())
     }
 
+    fn named(&self, _: String) -> Reply<Vec<Printing>> {
+        ready(Vec::new())
+    }
+
     fn by_names(&self, _: Vec<String>) -> Reply<Vec<Vec<Listed>>> {
         ready(Vec::new())
     }

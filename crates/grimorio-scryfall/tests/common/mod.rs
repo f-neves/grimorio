@@ -242,6 +242,14 @@ impl CardIndex for Device {
         self.reply(|_| found)
     }
 
+    fn named(&self, text: String) -> Reply<Vec<Printing>> {
+        let listed = self.listed.borrow();
+        let is_it = |name: String| name == text || name.split(" // ").any(|face| face == text);
+        let found = listed.iter().filter(|p| names(p).any(is_it));
+        let found: Vec<_> = found.cloned().collect();
+        self.reply(|_| found)
+    }
+
     fn by_names(&self, wanted: Vec<String>) -> Reply<Vec<Vec<Listed>>> {
         let listed = self.listed.borrow();
         let find = |wanted: &String| {

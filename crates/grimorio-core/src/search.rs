@@ -190,6 +190,9 @@ pub trait CardIndex {
     /// Impressões com todas as palavras de `text` no nome, até `limit`. Vazio também
     /// quando não há índice.
     fn containing(&self, text: String, limit: u32) -> Reply<Vec<Printing>>;
+    /// As impressões com este nome, inteiro ou numa face. Contam os sinais, e não o acento
+    /// nem a caixa: é a pergunta de cada tecla, que não pode ler todos os nomes.
+    fn named(&self, text: String) -> Reply<Vec<Printing>>;
     /// Para cada nome, na mesma ordem, as impressões que o têm, inteiro ou numa face. Não
     /// contam acento, caixa nem sinais. Tudo vazio também quando não há índice.
     fn by_names(&self, names: Vec<String>) -> Reply<Vec<Vec<Listed>>>;

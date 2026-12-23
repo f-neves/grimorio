@@ -31,6 +31,7 @@ battery! {
     a_store_without_a_folder
     by_part_of_the_name
     by_whole_name
+    by_the_typed_name
     an_index_without_the_playtest_mark
     a_question_does_not_cost_the_index
     a_file_that_spoils_is_dropped
@@ -292,6 +293,26 @@ fn by_whole_name(file: &File) {
     );
 }
 
+/// O nome igual ao digitado, contando os sinais.
+fn by_the_typed_name(file: &File) {
+    let mut store = open(file);
+    assert_eq!(store.index_named("Ice"), Ok(vec![]));
+    let bytes = index(NEW, 1);
+    send(&mut store, &announced(&bytes), &zipped(&bytes)).unwrap();
+    for (text, expected) in [
+        ("ICE", "Fire // Ice"),
+        ("optár", "Opt"),
+        ("Ferroada do Æther", "Aether Sting"),
+        ("Fire // Ice", "Fire // Ice"),
+        ("fire/ice", ""),
+        ("Ice St", ""),
+    ] {
+        let found = store.index_named(text).unwrap();
+        let names: Vec<_> = found.iter().map(|card| &*card.name).collect();
+        assert_eq!(names.join(", "), expected, "{text}");
+    }
+}
+
 /// O arquivo gerado antes de haver a marca das cartas de teste continua servindo.
 fn an_index_without_the_playtest_mark(file: &File) {
     let mut conn = Connection::open_in_memory().unwrap();
@@ -303,6 +324,10 @@ fn an_index_without_the_playtest_mark(file: &File) {
     send(&mut store, &announced(&bytes), &zipped(&bytes)).unwrap();
     let found = store.index_by_names(&["Drop of Honey".to_owned()]).unwrap();
     assert_eq!((found[0].len(), found[0][0].is_playtest), (1, false));
+    // Não é descartado, nem agora nem na próxima abertura.
+    assert_eq!(state(&store), Some((NEW.to_owned(), false)));
+    drop(store);
+    assert_eq!(state(&open(file)), Some((NEW.to_owned(), false)));
 }
 
 /// Texto colado por engano não acha nada, e o índice continua lá.

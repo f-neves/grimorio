@@ -116,9 +116,8 @@ impl Inner {
         let is_cut = listed.len() >= INDEX_LIMIT as usize;
         if is_cut {
             // A face que se chama assim, como "Pó", pode ter ficado de fora do limite.
-            let same = self.index.by_names(vec![text.clone()]).await;
-            let same = same.unwrap_or_default().into_iter().flatten();
-            listed.extend(same.map(|found| found.printing));
+            let same = self.index.named(text.clone()).await;
+            listed.extend(same.unwrap_or_default());
         }
         let is_full = is_cut || known.len() >= KNOWN_LIMIT as usize;
         let mut source = Source::Device;

@@ -299,6 +299,10 @@ mod tests {
             Box::pin(async { Ok(Vec::new()) })
         }
 
+        fn named(&self, _: String) -> Reply<Vec<Printing>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
         fn by_names(&self, _: Vec<String>) -> Reply<Vec<Vec<Listed>>> {
             Box::pin(async { Ok(Vec::new()) })
         }
