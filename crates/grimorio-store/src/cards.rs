@@ -22,7 +22,7 @@ use crate::{Outcome, Store, failed};
 const FORMAT: u32 = 1;
 /// Com quantos dias o arquivo pede outro.
 const OLD: u32 = 30;
-/// Arquivo maior que isto não é o índice, que tem cerca de 14 MB.
+/// Arquivo maior que isto não é o índice, que tem cerca de 16 MB.
 const MOST_BYTES: u32 = 64 * 1024 * 1024;
 /// Memória para as páginas lidas, em KiB. Cabe a tabela dos nomes, que cada busca lê
 /// inteira.

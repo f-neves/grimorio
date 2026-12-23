@@ -406,7 +406,7 @@ fn a_network_that_falls_in_the_middle() {
 
     // A tela tenta de novo só essas.
     let again: Vec<_> = left.iter().map(|line| line.entry.clone()).collect();
-    world.fail([Fault::Status(400, None)]);
+    world.fail([Fault::Status(403, None)]);
     let failed = world.run(search.resolve_list(again.clone(), Box::new(|_| ())));
     let failure = |line: &ResolvedEntry| {
         matches!(
@@ -523,9 +523,208 @@ fn all_editions_of_a_card() {
     assert_eq!((found.editions.len(), found.error), (3, None));
     world.fail([page(&first, true), Fault::Drop, Fault::Drop, Fault::Drop]);
     let found = world.run(search.editions("oracle-Ilha".to_owned()));
-    assert_eq!(found.editions.len(), 3);
+    // As duas da rede, a que o aparelho já tinha e a terceira, guardada da vez anterior.
+    assert_eq!(found.editions.len(), 4);
     assert_eq!(found.editions[2].card.printing.set_code, "velha");
     assert_eq!(found.error, Some(SearchError::Offline));
+}
+
+/// As edições vistas com rede continuam lá sem ela.
+#[test]
+fn editions_stay_in_the_device() {
+    let (world, _, search) = scene();
+    world.fail([page(&[raw("Ilha", 1), raw("Ilha", 2)], false)]);
+    world.run(search.editions("oracle-Ilha".to_owned()));
+    world.0.is_down.set(true);
+    let found = world.run(search.editions("oracle-Ilha".to_owned()));
+    assert_eq!(found.error, Some(SearchError::Offline));
+    let ids: Vec<_> = found.editions.iter().map(|e| &e.card.printing.id).collect();
+    assert_eq!(ids, ["Ilha-1", "Ilha-2"]);
+}
+
+/// Como cada linha da lista ficou.
+fn described(world: &World, search: &Scryfall, list: &str) -> Vec<String> {
+    let found = resolve(world, search, list);
+    found.iter().map(describe).collect()
+}
+
+/// O Scryfall não conta os sinais: `!"-----"` traz todas as cartas em português.
+#[test]
+fn a_line_of_signs_is_not_a_question() {
+    let (world, device, search) = scene();
+    let list = "1 Raio\n1 -----\n1 Opt\n1 ***\n1 ---";
+    assert_eq!(
+        described(&world, &search, list),
+        [
+            "Raio sugerida (Lightning Bolt)",
+            "não existe",
+            "Opt sugerida (Opt)",
+            "não existe",
+            "não existe",
+        ]
+    );
+    let sent = world.0.sent.borrow().clone();
+    assert_eq!(sent.len(), 2);
+    for (_, request) in &sent {
+        let text = format!("{}{:?}", request.url, request.body);
+        assert!(!text.contains("--") && !text.contains("***"), "{text}");
+    }
+    assert_eq!(device.seen.borrow().len(), 2);
+
+    let found = typed(&world, &search, "-----");
+    assert_eq!((names(&found), &found.error), (vec![], &None));
+    assert_eq!(world.0.sent.borrow().len(), 2);
+}
+
+/// Resposta que não coube numa página não prova que a carta não existe, e o que veio sem
+/// ninguém pedir não fica no aparelho.
+#[test]
+fn an_answer_with_more_pages() {
+    let (world, device, search) = scene();
+    let other = [raw("Abandon Hope", 1), raw("Abbey Griffin", 2)];
+    world.fail([
+        page(&[], false),
+        // Em português, os dois juntos e depois um de cada vez.
+        page(&other, true),
+        page(&[raw("Alfa", 3)], true),
+        page(&other, true),
+        // Em qualquer idioma, só o que falta.
+        page(&other, true),
+    ]);
+    let found = resolve(&world, &search, "1 Alfa\n1 Beta");
+    assert_eq!(describe(&found[0]), "Alfa sugerida (Alfa)");
+    assert!(
+        matches!(
+            found[1].resolution,
+            Resolution::Unreached(SearchError::Failed(_))
+        ),
+        "{:?}",
+        found[1].resolution
+    );
+    assert_eq!(world.0.sent.borrow().len(), 5);
+    let seen = device.seen.borrow();
+    let seen: Vec<_> = seen.iter().map(|printing| &*printing.name).collect();
+    assert_eq!(seen, ["Alfa"]);
+}
+
+/// Para um deck de papel, a edição sugerida é de papel.
+#[test]
+fn a_digital_edition_is_not_suggested() {
+    let (world, device, search) = scene();
+    let found = resolve(&world, &search, "1 Black Lotus");
+    assert_eq!(describe(&found[0]), "Black Lotus sugerida (Black Lotus)");
+    let card = ready(&found[0].resolution);
+    let printing = card.printing.as_ref().unwrap().printing();
+    assert_eq!(printing.set_code, "2ed");
+    let seen = device.seen.borrow();
+    assert!(seen.iter().all(|printing| printing.set_code != "vma"));
+}
+
+#[test]
+fn a_card_without_paper_stays_pending() {
+    let mut digital = raw("Só Digital", 1);
+    digital["games"] = json!(["arena"]);
+    let nothing = || page(&[], false);
+    let (world, device, search) = scene();
+    world.fail([
+        page(&[digital.clone()], false),
+        nothing(),
+        nothing(),
+        nothing(),
+    ]);
+    let found = resolve(&world, &search, "2 Só Digital");
+    let Resolution::Found(card) = &found[0].resolution else {
+        panic!("{:?}", found[0].resolution);
+    };
+    assert_eq!((&*card.name, card.quantity), ("Só Digital", 2));
+    assert_eq!(card.printing, None);
+    assert_eq!(*device.seen.borrow(), []);
+
+    // Com a edição digital pedida, avisa que ela não serve.
+    let (world, _, search) = scene();
+    world.fail([
+        page(&[digital.clone()], false),
+        nothing(),
+        nothing(),
+        nothing(),
+    ]);
+    let found = resolve(&world, &search, "2 Só Digital (TST) 1");
+    assert!(
+        matches!(&found[0].resolution, Resolution::OtherEdition(card) if card.printing.is_none())
+    );
+
+    // Se a rede cai antes de saber, não se conclui nada.
+    let (world, _, search) = scene();
+    world.fail([
+        page(&[digital], false),
+        Fault::Drop,
+        Fault::Drop,
+        Fault::Drop,
+    ]);
+    let found = resolve(&world, &search, "2 Só Digital");
+    let offline = Resolution::Unreached(SearchError::Offline);
+    assert_eq!(found[0].resolution, offline);
+}
+
+/// O Scryfall devolve cada carta numa impressão só, e um nome escondia o outro.
+#[test]
+fn two_foreign_names_of_the_same_card() {
+    let (world, _, search) = scene();
+    let bolt = "Lightning Bolt sugerida (Lightning Bolt)";
+    let found = described(&world, &search, "1 Fulmine\n1 Blitzschlag");
+    assert_eq!(found, [bolt, bolt]);
+}
+
+/// "Goblin" não é a "_____ Goblin", nem "Soldier" a ficha "Goblin // Soldier".
+#[test]
+fn blanks_and_tokens_are_other_names() {
+    let (world, device, search) = scene();
+    let blank = printing("_____ Goblin", "unf", None);
+    let mut token = printing("Goblin // Soldier", "tgk1", None);
+    token.layout = "double_faced_token".to_owned();
+    assert_eq!(
+        described(&world, &search, "1 _____ Goblin\n1 Goblin\n1 Soldier"),
+        [
+            "_____ Goblin sugerida (_____ Goblin)",
+            "não existe",
+            "não existe"
+        ]
+    );
+    // Nem quando o aparelho já as tem.
+    world.0.is_down.set(true);
+    device.seen.borrow_mut().extend([blank, token]);
+    let found = described(&world, &search, "1 Goblin\n1 Soldier");
+    assert_eq!(found, ["Offline", "Offline"]);
+    assert_eq!(names(&typed(&world, &search, "soldier")), [""; 0]);
+}
+
+/// A recusa vale só para a linha que o Scryfall não aceita.
+#[test]
+fn a_refused_line_does_not_stop_the_others() {
+    let (world, _, search) = scene();
+    let refused = || Fault::Status(400, None);
+    world.fail([
+        refused(),
+        refused(),
+        refused(),
+        page(&[raw("Beta", 1)], false),
+        page(&[raw("Delta", 2), raw("Gama", 3)], false),
+    ]);
+    let found = resolve(&world, &search, "1 Alfa\n1 Beta\n1 Gama\n1 Delta");
+    assert!(matches!(
+        found[0].resolution,
+        Resolution::Unreached(SearchError::Failed(_))
+    ));
+    let others: Vec<_> = found[1..].iter().map(describe).collect();
+    assert_eq!(
+        others,
+        [
+            "Beta sugerida (Beta)",
+            "Gama sugerida (Gama)",
+            "Delta sugerida (Delta)"
+        ]
+    );
+    assert_eq!(world.0.sent.borrow().len(), 5);
 }
 
 /// Duas buscas ao mesmo tempo dividem o limite.

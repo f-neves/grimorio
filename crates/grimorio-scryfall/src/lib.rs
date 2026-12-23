@@ -25,9 +25,9 @@ use grimorio_core::search::{
 use grimorio_core::text::normalize_name;
 
 pub use card::BulkCard;
-use card::{Page, best, found, key, matches};
+use card::{Page, best, can_be_asked, found, goes_in_a_deck, key, matches};
 pub use client::{Answer, INTERVAL, Request, Unreachable, Web};
-use client::{Client, encode};
+use client::{Client, Failure, encode};
 #[cfg(target_arch = "wasm32")]
 pub use fetch::{Fetch, FetchIndex, keep_index_fresh};
 pub use index::{IndexSite, RefreshError, refresh_index};
@@ -108,6 +108,7 @@ impl Inner {
         }
         let known = self.known.containing(text.clone(), KNOWN_LIMIT).await;
         let mut known = known.unwrap_or_default();
+        known.retain(goes_in_a_deck);
         // O índice tem todas as cartas, menos as que saíram depois dele: o que ele não
         // acha, a rede procura.
         let listed = self.index.containing(text.clone(), INDEX_LIMIT).await;
@@ -135,6 +136,14 @@ impl Inner {
                 source,
                 error: None,
                 has_more: true,
+            };
+        }
+        if !can_be_asked(&text) {
+            return FoundCards {
+                cards: in_order(&text, Vec::new(), known),
+                source,
+                error: None,
+                has_more: false,
             };
         }
         let mut seen = Vec::new();
@@ -176,11 +185,11 @@ impl Inner {
         Ok(page.has_more)
     }
 
-    async fn page(&self, query: &str, rest: &str) -> Result<Page, SearchError> {
+    async fn page(&self, query: &str, rest: &str) -> Result<Page, Failure> {
         let query = encode(query);
         let path = format!("/cards/search?q={query}&include_multilingual=true&{rest}");
         match self.client.get(&path).await? {
-            Some(text) => Page::read(&text),
+            Some(text) => Ok(Page::read(&text)?),
             None => Ok(Page {
                 data: Vec::new(),
                 has_more: false,
@@ -202,11 +211,13 @@ impl Inner {
                     }
                 }
                 Err(failed) => {
-                    error = Some(failed);
+                    error = Some(failed.into());
                     break;
                 }
             }
         }
+        let printings = editions.iter().map(|edition| &edition.card.printing);
+        self.remember(&printings.cloned().collect::<Vec<_>>()).await;
         if error.is_some() {
             let known = self.known.of_card(oracle_id).await.unwrap_or_default();
             let has: BTreeSet<_> = editions

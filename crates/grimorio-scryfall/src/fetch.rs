@@ -6,18 +6,21 @@ use std::time::Duration;
 
 use grimorio_core::search::{CardIndex, Search};
 use grimorio_core::storage::{StoreAccess, StoreStatus};
-use js_sys::{Promise, Uint8Array};
+use js_sys::{Promise, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{AbortController, Headers, RequestInit, Response, Window};
+use web_sys::{
+    AbortController, Headers, ReadableStreamDefaultReader, RequestInit, Response, Window,
+};
 
 use crate::client::{Answer, Request, Unreachable, Web};
 use crate::index::{IndexSite, RefreshError, refresh_index};
 
 /// Tempo para a resposta inteira chegar.
 const TIMEOUT: Duration = Duration::from_secs(12);
-/// O mesmo para o índice de nomes: 5 MB numa rede de 250 kb/s.
-const INDEX_TIMEOUT: Duration = Duration::from_secs(180);
+/// No índice de nomes, que é grande, o prazo é entre um pedaço e o seguinte: a rede lenta
+/// chega ao fim, e a que parou é abandonada.
+const STALL: Duration = Duration::from_secs(30);
 
 /// O `fetch` da página.
 #[derive(Debug, Clone, Copy, Default)]
@@ -56,8 +59,9 @@ fn millis(time: Duration) -> i32 {
 struct Abort {
     controller: AbortController,
     window: Window,
+    limit: Duration,
     timer: i32,
-    _on_time: Closure<dyn FnMut()>,
+    on_time: Closure<dyn FnMut()>,
 }
 
 impl Abort {
@@ -65,19 +69,28 @@ impl Abort {
         let controller = AbortController::new().ok()?;
         let late = controller.clone();
         let on_time = Closure::<dyn FnMut()>::new(move || late.abort());
-        let timer = window
-            .set_timeout_with_callback_and_timeout_and_arguments_0(
-                on_time.as_ref().unchecked_ref(),
-                millis(limit),
-            )
-            .ok()?;
+        let timer = start(window, &on_time, limit)?;
         Some(Self {
             controller,
             window: window.clone(),
+            limit,
             timer,
-            _on_time: on_time,
+            on_time,
         })
     }
+
+    /// O prazo recomeça.
+    fn restart(&mut self) -> Option<()> {
+        self.window.clear_timeout_with_handle(self.timer);
+        self.timer = start(&self.window, &self.on_time, self.limit)?;
+        Some(())
+    }
+}
+
+fn start(window: &Window, on_time: &Closure<dyn FnMut()>, limit: Duration) -> Option<i32> {
+    let work = on_time.as_ref().unchecked_ref();
+    let timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(work, millis(limit));
+    timer.ok()
 }
 
 impl Drop for Abort {
@@ -132,7 +145,7 @@ impl IndexSite for FetchIndex {
 
 async fn download(url: &str) -> Option<Vec<u8>> {
     let window = web_sys::window()?;
-    let abort = Abort::new(&window, INDEX_TIMEOUT)?;
+    let mut abort = Abort::new(&window, STALL)?;
     let init = RequestInit::new();
     init.set_signal(Some(&abort.controller.signal()));
     let response = JsFuture::from(window.fetch_with_str_and_init(url, &init));
@@ -140,8 +153,18 @@ async fn download(url: &str) -> Option<Vec<u8>> {
     if !response.ok() {
         return None;
     }
-    let body = JsFuture::from(response.array_buffer().ok()?).await.ok()?;
-    Some(Uint8Array::new(&body).to_vec())
+    let reader = response.body()?.get_reader();
+    let reader: ReadableStreamDefaultReader = reader.dyn_into().ok()?;
+    let mut bytes = Vec::new();
+    loop {
+        abort.restart()?;
+        let part = JsFuture::from(reader.read()).await.ok()?;
+        if Reflect::get(&part, &"done".into()).ok()?.is_truthy() {
+            return Some(bytes);
+        }
+        let part: Uint8Array = Reflect::get(&part, &"value".into()).ok()?.dyn_into().ok()?;
+        bytes.extend(part.to_vec());
+    }
 }
 
 /// Confere o índice de nomes cada vez que o banco abre, sem ninguém esperar por isso.

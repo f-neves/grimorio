@@ -49,6 +49,29 @@ pub trait Web {
     fn now(&self) -> Duration;
 }
 
+/// Por que um pedido não teve resposta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// O Scryfall não aceita este pedido. Os outros podem passar.
+    Refused(SearchError),
+    /// Os outros pedidos também não vão passar agora.
+    Down(SearchError),
+}
+
+impl From<SearchError> for Failure {
+    fn from(error: SearchError) -> Self {
+        Self::Down(error)
+    }
+}
+
+impl From<Failure> for SearchError {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Refused(error) | Failure::Down(error) => error,
+        }
+    }
+}
+
 pub(crate) struct Client {
     web: Rc<dyn Web>,
     /// Quando o próximo pedido pode sair.
@@ -76,16 +99,16 @@ impl Client {
     }
 
     /// `None` quando o Scryfall responde que não achou nada.
-    pub(crate) async fn get(&self, path: &str) -> Result<Option<String>, SearchError> {
+    pub(crate) async fn get(&self, path: &str) -> Result<Option<String>, Failure> {
         self.ask(path, None).await
     }
 
-    pub(crate) async fn post(&self, path: &str, body: String) -> Result<String, SearchError> {
+    pub(crate) async fn post(&self, path: &str, body: String) -> Result<String, Failure> {
         let answer = self.ask(path, Some(body)).await?;
-        answer.ok_or_else(|| SearchError::Failed(format!("{path}: 404")))
+        answer.ok_or_else(|| SearchError::Failed(format!("{path}: 404")).into())
     }
 
-    async fn ask(&self, path: &str, body: Option<String>) -> Result<Option<String>, SearchError> {
+    async fn ask(&self, path: &str, body: Option<String>) -> Result<Option<String>, Failure> {
         let request = Request {
             url: format!("{BASE}{path}"),
             body,
@@ -106,7 +129,15 @@ impl Client {
                     SearchError::Failed(format!("{path}: {}", answer.status))
                 }
                 Ok(answer) => {
-                    return Err(SearchError::Failed(format!("{path}: {}", answer.status)));
+                    let error = SearchError::Failed(format!("{path}: {}", answer.status));
+                    // Pedido malfeito ou grande demais. O resto, como um bloqueio, vale
+                    // para todos.
+                    let is_refusal = matches!(answer.status, 400 | 413 | 414 | 422);
+                    return Err(if is_refusal {
+                        Failure::Refused(error)
+                    } else {
+                        Failure::Down(error)
+                    });
                 }
                 Err(Unreachable) => {
                     self.hold(AFTER_FAILURE * attempt);
@@ -114,7 +145,7 @@ impl Client {
                 }
             };
             if attempt == ATTEMPTS {
-                return Err(error);
+                return Err(error.into());
             }
             attempt += 1;
         }

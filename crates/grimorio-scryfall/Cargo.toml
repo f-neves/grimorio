@@ -21,6 +21,8 @@ web-sys = { workspace = true, features = [
     "AbortSignal",
     "Headers",
     "Performance",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
     "RequestInit",
     "Response",
     "Window",

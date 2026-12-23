@@ -20,8 +20,21 @@ impl Page {
         serde_json::from_str(text).map_err(|error| SearchError::Failed(error.to_string()))
     }
 
+    /// As cartas de papel.
     pub(crate) fn printings(&self) -> Vec<Printing> {
-        self.data.iter().filter_map(Card::printing).collect()
+        self.cards(false)
+    }
+
+    /// As impressões que só existem nos jogos digitais.
+    pub(crate) fn digital(&self) -> Vec<Printing> {
+        self.cards(true)
+    }
+
+    fn cards(&self, is_digital: bool) -> Vec<Printing> {
+        let cards = self.data.iter();
+        let cards = cards.filter(|card| card.is_digital() == is_digital);
+        let printings = cards.filter_map(Card::printing);
+        printings.filter(goes_in_a_deck).collect()
     }
 }
 
@@ -78,6 +91,13 @@ struct Face {
     image_uris: Option<IgnoredAny>,
 }
 
+/// O que o Scryfall também chama de carta, e não vai num deck.
+const NOT_CARDS: [&str; 4] = ["token", "double_faced_token", "emblem", "art_series"];
+
+pub(crate) fn goes_in_a_deck(printing: &Printing) -> bool {
+    !NOT_CARDS.contains(&&*printing.layout)
+}
+
 /// Coleções que se compram em pacote ou em deck pronto. Ficam de fora Secret Lair, promoções,
 /// brindes e reimpressões de luxo.
 const REGULAR_SETS: [&str; 11] = [
@@ -119,14 +139,16 @@ pub struct BulkCard {
 }
 
 impl BulkCard {
-    /// `None` na que só existe nos jogos digitais ou não diz de que carta é.
+    /// `None` na que só existe nos jogos digitais, não vai num deck ou não diz de que
+    /// carta é.
     pub fn read(json: &str) -> serde_json::Result<Option<Self>> {
         let card: Card = serde_json::from_str(json)?;
         if !card.games.iter().any(|game| game == "paper") {
             return Ok(None);
         }
         let has_image = |face: &Face| face.image_uris.is_some();
-        Ok(card.printing().map(|printing| Self {
+        let printing = card.printing().filter(goes_in_a_deck);
+        Ok(printing.map(|printing| Self {
             printing,
             released_at: card.released_at.clone().unwrap_or_default(),
             has_image: has_image(&card.whole) || card.card_faces.iter().any(has_image),
@@ -139,6 +161,10 @@ impl BulkCard {
 }
 
 impl Card {
+    fn is_digital(&self) -> bool {
+        !self.games.is_empty() && !self.games.iter().any(|game| game == "paper")
+    }
+
     fn is_plain(&self) -> bool {
         let is_retro = matches!(&*self.frame, "1993" | "1997")
             && self.released_at.as_deref() >= Some(MODERN_FRAME);
@@ -271,13 +297,23 @@ pub(crate) fn is_shown(printing: &Printing) -> bool {
     matches!(&*printing.lang, "en" | "pt")
 }
 
-/// O nome para comparar: só letras e números, sem acento nem caixa. Assim valem
-/// iguais o apóstrofo reto e o curvo, e "Fire/Ice" e "Fire // Ice".
+/// O nome para comparar: só letras, números e sublinhados, sem acento nem caixa. Assim
+/// valem iguais o apóstrofo reto e o curvo, e "Fire/Ice" e "Fire // Ice". O sublinhado
+/// conta: "_____ Goblin" não é "Goblin".
 pub(crate) fn key(name: &str) -> String {
     let name = normalize_name(name).replace('æ', "ae");
-    let bare: String = name.chars().filter(|c| c.is_alphanumeric()).collect();
-    // Há carta que se chama "_____".
+    let bare: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
     if bare.is_empty() { name } else { bare }
+}
+
+/// O Scryfall não conta os sinais: perguntar por "-----" traz todas as cartas. Só o
+/// sublinhado ele conta, e há carta que se chama "_____".
+pub(crate) fn can_be_asked(name: &str) -> bool {
+    let name = name.trim();
+    name.chars().any(char::is_alphanumeric) || (!name.is_empty() && name.chars().all(|c| c == '_'))
 }
 
 /// Como um nome serve a uma carta, do melhor para o pior.

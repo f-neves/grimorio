@@ -19,9 +19,6 @@ pub const FORMAT: u32 = 1;
 
 const SCHEMA: &str = include_str!("schema.sql");
 
-/// O que não vai num deck.
-const SKIPPED: [&str; 4] = ["token", "double_faced_token", "emblem", "art_series"];
-
 #[derive(Debug)]
 pub enum IndexError {
     /// Uma linha dos dados que não se entende.
@@ -86,7 +83,7 @@ impl Index {
         let is_english = printing.lang == "en";
         // A portuguesa sem nome impresso não acrescenta nome nenhum.
         let is_useful = is_english || (printing.lang == "pt" && printing.printed_name.is_some());
-        if !is_useful || SKIPPED.contains(&&*printing.layout) {
+        if !is_useful {
             return;
         }
         let shown = (!is_english, printing.printed_name.clone());
