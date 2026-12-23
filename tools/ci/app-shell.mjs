@@ -97,8 +97,9 @@ const network = {
       'connect-src https://example.com/fluxo',
       'img-src https://example.com/imagem.png',
       'base-uri https://example.com/',
-      'object-src https://example.com/objeto',
-      'frame-src https://example.com/quadro',
+      // Destes dois, o WebView só conta a origem.
+      'object-src https://example.com',
+      'frame-src https://example.com',
     ]);
     return `${barred.length} barrados, cada um pela sua diretiva`;
   },
@@ -131,6 +132,8 @@ const WAYS = {
 };
 const leaving = {
   'a página não sai para outro endereço': async () => {
+    // O deck entrou direto no banco: a tela só o mostra ao abrir de novo.
+    await stop();
     await start();
     // Some se a página for trocada, mesmo que volte.
     await run('(window.mark = true)');
