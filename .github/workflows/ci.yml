@@ -125,6 +125,10 @@ jobs:
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" wasm-bindgen >> "$GITHUB_PATH"
       - name: Bateria do banco e da busca no Chrome sem janela
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --package grimorio-scryfall --package grimorio-supabase --target wasm32-unknown-unknown --locked
+      # Já rodou na bateria, que não mostra o que o teste escreve.
+      - name: Tempo e memória de um backup grande
+        shell: bash # liga o pipefail
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --target wasm32-unknown-unknown --locked --test big_backup -- --nocapture | tee "$RUNNER_TEMP/backup.txt" && grep 'backup de' "$RUNNER_TEMP/backup.txt" >> "$GITHUB_STEP_SUMMARY"
       # O que a página não vê sem um servidor do outro lado.
       - name: Rede da conta contra um servidor de mentira
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" node tools/ci/account.mjs cargo test --package grimorio-supabase --target wasm32-unknown-unknown --locked -- --include-ignored
