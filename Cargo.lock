@@ -1401,9 +1401,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "grimorio-index"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "grimorio-core",
+ "grimorio-scryfall",
+ "grimorio-store",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "grimorio-scryfall"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "grimorio-core",
  "js-sys",
  "serde",
@@ -1418,9 +1432,13 @@ dependencies = [
 name = "grimorio-store"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "flate2",
  "grimorio-core",
+ "rsqlite-vfs",
  "rusqlite",
  "serde_json",
+ "sha2 0.11.3",
  "sqlite-wasm-rs",
  "sqlite-wasm-vfs",
  "wasm-bindgen-test",

@@ -11,6 +11,8 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+base64 = { version = "=0.23.1", default-features = false, features = ["alloc"] }
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 futures-channel = { version = "=0.3.34", default-features = false, features = ["alloc"] }
 grimorio-calls = { path = "crates/grimorio-calls" }
 grimorio-core = { path = "crates/grimorio-core", default-features = false }
@@ -20,9 +22,12 @@ grimorio-ui = { path = "crates/grimorio-ui" }
 js-sys = "=0.3.107"
 leptos = { version = "=0.8.23", features = ["csr"] }
 leptos_router = "=0.8.17"
+# Tem de ser a que o `sqlite-wasm-vfs` usa: as interfaces de arquivo são dela.
+rsqlite-vfs = "=0.2.0"
 rusqlite = { version = "=0.44.0", default-features = false, features = ["cache"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
+sha2 = { version = "=0.11.3", default-features = false }
 sqlite-wasm-rs = { version = "=0.7.1", default-features = false, features = ["wasm-bindgen"] }
 sqlite-wasm-vfs = { version = "=0.3.1", features = ["sahpool"] }
 tauri = { version = "=2.13.1", default-features = false, features = ["wry", "compression"] }
