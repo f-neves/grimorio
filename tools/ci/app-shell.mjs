@@ -4,11 +4,12 @@
 //   node tools/ci/app-shell.mjs <novo.apk> <pasta de saída> [abertura|rede|saida|cabecalhos]
 //
 // Sem a última palavra, faz todas as partes. A abertura presa é simulada na página: o primeiro
-// pedido dela só chega à casca quando o roteiro o solta. O segundo é de verdade.
+// pedido não chega à casca e falha quando o roteiro manda. O segundo é de verdade, e espera.
+import { createServer } from 'node:net';
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 
-const { ask, click, consoleErrors, dialogs, fill, path, press, prove, run, send, shot, start, stop, until } = device;
+const { adb, ask, click, consoleErrors, dialogs, fill, path, press, prove, run, send, shot, start, stop, until } = device;
 const [apk, out, part] = process.argv.slice(2);
 if (!out || ![undefined, 'abertura', 'rede', 'saida', 'cabecalhos'].includes(part)) {
   console.log('::error::uso: app-shell.mjs <novo.apk> <pasta> [abertura|rede|saida|cabecalhos]');
@@ -22,8 +23,16 @@ const HOLD = `(() => {
   document.addEventListener('readystatechange', () => {
     const real = window.ipc;
     Object.defineProperty(window, 'ipc', { configurable: true, value: { postMessage(data) {
-      if (JSON.parse(data).cmd === 'store_open' && ++window.opens === 1) window.release = () => real.postMessage(data);
-      else real.postMessage(data);
+      const { cmd, error } = JSON.parse(data);
+      if (cmd !== 'store_open') return real.postMessage(data);
+      window.opens += 1;
+      if (window.opens === 1) window.failFirst = () => {
+        const tauri = window.__TAURI_INTERNALS__;
+        if (!tauri.callbacks.has(error)) return false;
+        tauri.runCallback(error, 'falha do roteiro');
+        return true;
+      };
+      else window.release = () => real.postMessage(data);
     } } });
   }, { once: true });
 })()`;
@@ -44,17 +53,20 @@ const opening = {
   'com a abertura presa, "Tentar de novo" aparece e abre o banco': async () => {
     const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: HOLD });
     await send('Page.reload');
-    await until('a abertura não ficou presa (não é defeito do aplicativo)', () => run(`window.opens === 1 && !!window.release`));
+    await until('a abertura não ficou presa (não é defeito do aplicativo)', () => run(`window.opens === 1 && !!window.failFirst`));
     await until('"Tentar de novo" não apareceu', offers, 25_000);
     await shot('abertura-presa');
     await press('Tentar de novo');
     await until('o toque não pediu outra abertura', () => run('window.opens === 2'), 5_000);
+    // A primeira falha com a segunda ainda sem resposta: a tela continua esperando.
+    await sleep(500);
+    const waiting = await text();
+    if (!(await run('window.failFirst()'))) throw new Error('a primeira já tinha resposta (não é defeito do aplicativo)');
+    await sleep(1_500);
+    if ((await text()) !== waiting || (await dialogs())) throw new Error(`a falha da primeira chegou à tela: ${await text()}`);
+    await run('window.release()');
     await until('os decks não apareceram', showsDeck, 20_000);
     if (await offers()) throw new Error('o botão continua na tela');
-    // A resposta atrasada da primeira não muda nada.
-    await run('window.release()');
-    await sleep(2_000);
-    if (!(await showsDeck()) || (await offers())) throw new Error(`a primeira resposta mudou a tela: ${await text()}`);
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     await stop();
     await start();
@@ -107,7 +119,7 @@ const network = {
 
 const HEADER = 'x-requested-with';
 const headers = {
-  'o que o WebView conta de si a quem está fora': async () => {
+  'o modelo do aparelho e a montagem do Android não saem para o Scryfall': async () => {
     await run(`await fetch('https://api.scryfall.com/cards/named?exact=Opt').then((answer) => answer.status)`);
     await run(`await new Promise((ok, no) => { const image = new Image(); image.onload = () => ok(true); image.onerror = () => no(new Error('a imagem não veio')); image.src = 'https://cards.scryfall.io/small/front/b/b/bbc99a51-1501-4525-a3cc-f48249b64bed.jpg'; })`);
     const found = {};
@@ -116,12 +128,24 @@ const headers = {
       found[host] = Object.fromEntries(Object.entries(sent).map(([name, value]) => [name.toLowerCase(), value]));
       console.log(`  ${host} ${JSON.stringify(found[host])}`);
     }
-    const telling = Object.entries(found).filter(([, sent]) => HEADER in sent || JSON.stringify(sent).includes(device.PACKAGE));
-    if (telling.length) throw new Error(`o nome do pacote sai para ${telling.map(([host]) => host).join(' e ')}`);
+    const [model, build] = ['ro.product.model', 'ro.build.id'].map((name) => device.shell(`getprop ${name}`).trim());
+    if (!model || !build) throw new Error('não li o modelo e a montagem do aparelho (não é defeito do aplicativo)');
+    const page = await run('navigator.userAgent');
+    for (const [host, sent] of Object.entries(found)) {
+      const all = JSON.stringify(sent);
+      for (const [what, value] of [['o modelo do aparelho', model], ['a montagem do Android', build]]) if (all.includes(value)) throw new Error(`${what} sai para ${host}`);
+      // O aviso de WebView antigo lê a versão daqui.
+      if (sent['user-agent'] !== page || !/Chrome\/\d+/.test(page)) throw new Error(`para ${host} vai "${sent['user-agent']}", e a página lê "${page}"`);
+    }
+    // Conhecido e registrado no contrato: quem o põe é o WebView.
+    return `User-Agent: ${page}. ${HEADER}: ${Object.values(found).map((sent) => sent[HEADER] ?? 'não sai').join(' e ')}`;
   },
 };
 
-const OUTSIDE = 'https://example.com/';
+// O endereço de fora é esta máquina: ela conta as conexões, e basta uma para ter saído. Não há
+// certificado, então a página de fora nunca abre.
+const OUTSIDE_PORT = 9443;
+const OUTSIDE = `https://localhost:${OUTSIDE_PORT}/`;
 const WAYS = {
   'troca de endereço': `location.assign('${OUTSIDE}')`,
   'toque num link': `Object.assign(document.createElement('a'), { href: '${OUTSIDE}' }).click()`,
@@ -139,22 +163,35 @@ const leaving = {
     await run('(window.mark = true)');
     const left = [];
     const barred = [];
+    let calls = 0;
+    const outside = createServer((socket) => {
+      calls += 1;
+      socket.on('error', () => {}).destroy();
+    });
+    await new Promise((ok, no) => outside.on('error', no).listen(OUTSIDE_PORT, '127.0.0.1', ok));
+    adb('reverse', `tcp:${OUTSIDE_PORT}`, `tcp:${OUTSIDE_PORT}`);
     for (const [way, expression] of Object.entries(WAYS)) {
+      calls = 0;
       const found = await barredBy(async () => {
         await run(`(${expression}, true)`).catch(() => {});
         await sleep(2_000);
       }).catch(() => []);
       barred.push(...found.map((one) => `${way}: ${one}`));
-      if (await run(`window.mark === true && location.origin === 'http://tauri.localhost'`).catch(() => false)) continue;
+      const stayed = await run(`window.mark === true && location.origin === 'http://tauri.localhost'`).catch(() => false);
+      console.log(`  ${way}: ${stayed ? 'a página ficou' : 'a página saiu'}, ${calls} conexões de fora, violação: ${found.join('; ') || 'nenhuma'}`);
+      if (stayed && !calls) continue;
       left.push(way);
       await stop();
       await start();
       await run('(window.mark = true)');
     }
+    outside.close();
+    adb('reverse', '--remove', `tcp:${OUTSIDE_PORT}`);
     if (left.length) throw new Error(`saiu por: ${left.join(', ')}`);
     if (!(await showsDeck())) throw new Error(`a tela mudou: ${await text()}`);
-    // Os formulários, pela política. O resto, pela casca.
-    same(barred, [`formulário, por GET: form-action ${OUTSIDE}por-get`, `formulário, por POST: form-action ${OUTSIDE}por-post`]);
+    // A casca não vê o POST: esse, só a política barra. O resto, até o formulário por GET, para
+    // antes, sem violação. Sem as travas, o roteiro sai pelos seis.
+    same(barred, [`formulário, por POST: form-action ${OUTSIDE}por-post`]);
   },
   'as janelas com formulário, de texto e de quantidade, continuam funcionando': async () => {
     // Enter no campo é o envio do formulário, e não o toque no botão.
