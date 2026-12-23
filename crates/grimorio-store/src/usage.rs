@@ -262,6 +262,32 @@ impl Uses {
 
 type Shared = (Card, String, (String, u32));
 
+/// As cartas que já têm número de cópias reais.
+pub(crate) fn shared_cards(conn: &Connection, owners: &Owners) -> Outcome<BTreeSet<Card>> {
+    let all = shared(conn, owners)?.into_iter();
+    Ok(all.map(|(card, ..)| card).collect())
+}
+
+/// Marca uma carta que ainda não tem número.
+pub(crate) fn insert_shared(
+    conn: &Connection,
+    card: &Card,
+    name: &str,
+    copies: u32,
+) -> Outcome<()> {
+    let oracle = match card {
+        Card::Known(oracle) => Some(oracle),
+        Card::Named(_) => None,
+    };
+    conn.prepare_cached(&format!(
+        "INSERT INTO shared_cards (id, oracle_id, name, name_norm, quantity)
+         VALUES ({UUID}, ?1, ?2, ?3, ?4)"
+    ))
+    .and_then(|mut insert| insert.execute(params![oracle, name, normalize_name(name), copies]))
+    .map_err(failed)?;
+    Ok(())
+}
+
 /// As cartas usadas em múltiplos decks: a carta, o id, o nome e as cópias. As de
 /// carta conhecida vêm primeiro.
 fn shared(conn: &Connection, owners: &Owners) -> Outcome<Vec<Shared>> {
