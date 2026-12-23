@@ -30,13 +30,15 @@ export function install(...args) {
 }
 
 /**
- * Tira o aplicativo, se estiver lá. Um segundo depois de sumir a tarefa de um aplicativo, o
- * Android encerra o processo que ainda estiver nascendo com o mesmo nome, mesmo o de outra
- * instalação, e o `am start -W` não volta mais. Por isso a espera.
+ * Espera depois de sumir a tarefa do aplicativo, desinstalado ou tirado dos recentes. Um segundo
+ * depois, o Android encerra o processo que estiver nascendo com o mesmo nome, mesmo o de outra
+ * instalação, e o `am start -W` não volta mais.
  */
+export const settle = () => sleep(2_000);
+/** Tira o aplicativo, se estiver lá. */
 export async function remove() {
   shell(`am force-stop ${PACKAGE}`);
-  if (shell(`pm uninstall ${PACKAGE} || true`).includes('Success')) await sleep(2_000);
+  if (shell(`pm uninstall ${PACKAGE} || true`).includes('Success')) await settle();
 }
 
 /** Espera a condição dar algo. Durante a abertura, a página pode não responder. */
