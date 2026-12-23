@@ -1,10 +1,12 @@
 //! A carta como o Scryfall a manda, e os nomes por que ela é achada.
 
+use std::collections::BTreeSet;
+
 use grimorio_core::card_meta::Color;
 use grimorio_core::csv::CardFinish;
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{Edition, FoundCard, SearchError};
-use grimorio_core::text::{fits_a_name, search_name};
+use grimorio_core::text::{fits_a_name, search_name, without_signs};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -28,6 +30,12 @@ impl Page {
     /// As impressões que só existem nos jogos digitais.
     pub(crate) fn digital(&self) -> Vec<Printing> {
         self.cards(true)
+    }
+
+    /// O `oracle_id` das cartas de teste de jogo.
+    pub(crate) fn playtest(&self) -> impl Iterator<Item = String> {
+        let cards = self.data.iter().filter(|card| card.is_playtest());
+        cards.filter_map(|card| Some(card.printing()?.oracle_id))
     }
 
     fn cards(&self, is_digital: bool) -> Vec<Printing> {
@@ -136,6 +144,10 @@ const MODERN_FRAME: &str = "2003-07-28";
 
 /// Uma carta de papel dos dados em massa, para montar o índice de nomes.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "cada um é uma pergunta à parte"
+)]
 pub struct BulkCard {
     pub printing: Printing,
     /// `AAAA-MM-DD`, ou vazia se o Scryfall não diz.
@@ -145,6 +157,8 @@ pub struct BulkCard {
     pub is_regular: bool,
     /// Sem tratamento especial de moldura, borda ou arte.
     pub is_plain: bool,
+    /// Carta de teste de jogo.
+    pub is_playtest: bool,
 }
 
 impl BulkCard {
@@ -165,11 +179,17 @@ impl BulkCard {
                 && card.set != THE_LIST
                 && REGULAR_SETS.contains(&&*card.set_type),
             is_plain: card.is_plain(),
+            is_playtest: card.is_playtest(),
         }))
     }
 }
 
 impl Card {
+    /// O Scryfall marca a carta de teste de jogo, seja de que coleção for.
+    fn is_playtest(&self) -> bool {
+        self.promo_types.iter().any(|kind| kind == "playtest")
+    }
+
     fn is_digital(&self) -> bool {
         !self.games.is_empty() && !self.games.iter().any(|game| game == "paper")
     }
@@ -306,18 +326,6 @@ pub(crate) fn is_shown(printing: &Printing) -> bool {
     matches!(&*printing.lang, "en" | "pt")
 }
 
-/// O nome para comparar: só letras, números e sublinhados, sem acento nem caixa. Assim
-/// valem iguais o apóstrofo reto e o curvo, e "Fire/Ice" e "Fire // Ice". O sublinhado
-/// conta: "_____ Goblin" não é "Goblin".
-pub(crate) fn key(name: &str) -> String {
-    let name = search_name(name);
-    let bare: String = name
-        .chars()
-        .filter(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    if bare.is_empty() { name } else { bare }
-}
-
 /// O Scryfall não conta os sinais: perguntar por "-----" traz todas as cartas. Só o
 /// sublinhado ele conta, e há carta que se chama "_____". Texto comprido demais também não
 /// é nome.
@@ -345,48 +353,100 @@ pub(crate) enum Match {
     },
 }
 
-pub(crate) fn matches(printing: &Printing, wanted: &str) -> Option<Match> {
-    let is_face = |name: &str| {
-        if key(name) == wanted {
-            return Some(false);
+/// Um nome pedido. A ordem é a da comparação sem sinais.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Wanted {
+    key: String,
+    /// Com os sinais: "Waste Land" e "Wasteland" são cartas diferentes.
+    text: String,
+}
+
+impl Wanted {
+    pub(crate) fn new(text: &str) -> Self {
+        let text = search_name(text);
+        Self {
+            key: without_signs(&text),
+            text,
         }
-        let has = name.contains(" // ") && name.split(" // ").any(|face| key(face) == wanted);
-        has.then_some(true)
-    };
-    if let Some(is_face) = is_face(&printing.name) {
-        return Some(Match::English { is_face });
     }
-    let is_face = is_face(printing.printed_name.as_deref()?)?;
-    Some(match &*printing.lang {
+
+    pub(crate) fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// `None` se o nome é outro. Senão, se ele só bate sem contar os sinais.
+    fn differs(&self, name: &str) -> Option<bool> {
+        let name = search_name(name);
+        (without_signs(&name) == self.key).then(|| name != self.text)
+    }
+}
+
+/// Como o nome serve à carta e, entre os que servem igual, se só bate sem contar os sinais.
+pub(crate) fn matches(printing: &Printing, wanted: &Wanted) -> Option<(Match, bool)> {
+    let find = |name: &str| {
+        if let Some(differs) = wanted.differs(name) {
+            return Some((false, differs));
+        }
+        let faces = name.split(" // ").filter(|face| *face != name);
+        let differs = faces.filter_map(|face| wanted.differs(face)).min()?;
+        Some((true, differs))
+    };
+    if let Some((is_face, differs)) = find(&printing.name) {
+        return Some((Match::English { is_face }, differs));
+    }
+    let (is_face, differs) = find(printing.printed_name.as_deref()?)?;
+    let how = match &*printing.lang {
         "en" => Match::Flavor { is_face },
         "pt" => Match::Portuguese { is_face },
         _ => Match::Other { is_face },
-    })
+    };
+    Some((how, differs))
+}
+
+/// Uma carta que serve ao nome.
+pub(crate) struct Candidate {
+    pub(crate) how: Match,
+    pub(crate) card: FoundCard,
+    pub(crate) is_playtest: bool,
 }
 
 /// As cartas que melhor servem ao nome: uma impressão de cada, de preferência num
-/// idioma que se mostra.
+/// idioma que se mostra. As de teste de jogo, cujo `oracle_id` está em `playtest`, vêm no
+/// fim.
 pub(crate) fn best<'a>(
     printings: impl IntoIterator<Item = &'a Printing>,
-    wanted: &str,
-) -> Vec<(Match, FoundCard)> {
+    wanted: &Wanted,
+    playtest: &BTreeSet<String>,
+) -> Vec<Candidate> {
     let all = printings.into_iter();
     let mut all: Vec<_> = all
         .filter_map(|printing| Some((matches(printing, wanted)?, printing)))
         .collect();
-    all.sort_by_key(|(how, printing)| (*how, !is_shown(printing), printing.lang != "en"));
+    all.sort_by_key(|(how, printing)| {
+        let is_playtest = playtest.contains(&printing.oracle_id);
+        (
+            *how,
+            is_playtest,
+            !is_shown(printing),
+            printing.lang != "en",
+        )
+    });
     let first = all.first().map(|(how, _)| *how);
-    let mut out: Vec<(Match, FoundCard)> = Vec::new();
+    let mut out: Vec<Candidate> = Vec::new();
     for (how, printing) in all {
         let is_new = out
             .iter()
-            .all(|(_, card)| card.printing.oracle_id != printing.oracle_id);
+            .all(|other| other.card.printing.oracle_id != printing.oracle_id);
         if Some(how) == first && is_new {
             let mut card = found(printing.clone());
-            if matches!(how, Match::English { .. }) {
+            if matches!(how.0, Match::English { .. }) {
                 card.name.clone_from(&printing.name);
             }
-            out.push((how, card));
+            out.push(Candidate {
+                how: how.0,
+                card,
+                is_playtest: playtest.contains(&printing.oracle_id),
+            });
         }
     }
     out

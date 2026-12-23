@@ -174,15 +174,28 @@ pub struct IndexState {
     pub is_old: bool,
 }
 
+/// Uma impressão achada no índice.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Listed {
+    pub printing: Printing,
+    /// A carta só saiu como teste de jogo (*playtest*): perde para a comum de mesmo nome.
+    pub is_playtest: bool,
+}
+
 /// O índice de nomes: todas as cartas de papel, em inglês e em português, num arquivo à
-/// parte. Só serve à busca enquanto se digita: carta que está nele não conta como carta
-/// que o aparelho já viu.
+/// parte. Carta que está nele não conta como carta que o aparelho já viu.
 pub trait CardIndex {
     /// `None` se ainda não há índice neste aparelho.
     fn state(&self) -> Reply<Option<IndexState>>;
     /// Impressões com todas as palavras de `text` no nome, até `limit`. Vazio também
     /// quando não há índice.
     fn containing(&self, text: String, limit: u32) -> Reply<Vec<Printing>>;
+    /// As impressões com este nome, inteiro ou numa face. Contam os sinais, e não o acento
+    /// nem a caixa: é a pergunta de cada tecla, que não pode ler todos os nomes.
+    fn named(&self, text: String) -> Reply<Vec<Printing>>;
+    /// Para cada nome, na mesma ordem, as impressões que o têm, inteiro ou numa face. Não
+    /// contam acento, caixa nem sinais. Tudo vazio também quando não há índice.
+    fn by_names(&self, names: Vec<String>) -> Reply<Vec<Vec<Listed>>>;
     /// Começa a receber um arquivo novo.
     fn begin(&self, file: IndexFile) -> Reply<()>;
     /// O pedaço seguinte do arquivo, como foi baixado, em base64.

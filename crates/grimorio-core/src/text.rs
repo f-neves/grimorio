@@ -25,6 +25,24 @@ pub fn search_name(name: &str) -> String {
     normalize_name(name).replace('æ', "ae")
 }
 
+/// O nome para comparar: só letras, números e sublinhados, sem acento nem caixa. Assim
+/// valem iguais o apóstrofo reto e o curvo, e "Fire/Ice" e "Fire // Ice". O sublinhado
+/// conta: "_____ Goblin" não é "Goblin".
+pub fn name_key(name: &str) -> String {
+    without_signs(&search_name(name))
+}
+
+/// O mesmo de [`name_key`], para o nome que já passou por [`search_name`].
+pub fn without_signs(name: &str) -> String {
+    let is_kept = |c: &char| c.is_alphanumeric() || *c == '_';
+    let bare: String = name.chars().filter(is_kept).collect();
+    if bare.is_empty() {
+        name.to_owned()
+    } else {
+        bare
+    }
+}
+
 /// Texto colado por engano não é nome de carta, e não vale uma pergunta. O nome mais
 /// comprido tem 141 letras.
 pub fn fits_a_name(text: &str) -> bool {

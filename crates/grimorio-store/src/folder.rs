@@ -94,6 +94,8 @@ mod browser {
 
     /// Lugar para o índice velho e, durante a troca, o novo.
     const CAPACITY: usize = 2;
+    /// O fim do nome de toda pasta do índice.
+    const ENDING: &str = "-cartas";
 
     /// Uma pasta em OPFS só para o índice.
     /// Não pode ser a do banco: a falha ao gravar o nome de um arquivo fecha a pasta
@@ -114,9 +116,15 @@ mod browser {
         /// Instala a pasta e o VFS dela, os dois com este nome. Se o que está gravado nela
         /// não se entende, como depois de uma queda de energia, ela é esvaziada: o índice
         /// se baixa de novo.
+        ///
+        /// O nome tem de acabar em `-cartas`: outra pasta, como a do banco, é recusada antes
+        /// de ser tocada.
         pub async fn install<C: OsCallback + Default + 'static>(
             name: &str,
         ) -> Result<OpfsSAHPoolUtil, OpfsSAHError> {
+            if !name.ends_with(ENDING) {
+                return Err(OpfsSAHError::InvalidDirectory);
+            }
             let folder = |is_new| {
                 OpfsSAHPoolCfgBuilder::new()
                     .vfs_name(name)

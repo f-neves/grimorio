@@ -1,6 +1,7 @@
 //! O índice de nomes: todas as cartas de papel, num arquivo só de leitura que se baixa
 //! pronto. Fica separado do banco do usuário, que não depende dele para nada.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{self, ErrorKind, Write};
 
@@ -8,9 +9,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use flate2::write::GzDecoder;
 use grimorio_core::decks::Printing;
-use grimorio_core::search::{IndexFile, IndexState};
+use grimorio_core::search::{IndexFile, IndexState, Listed};
 use grimorio_core::storage::StoreError;
-use grimorio_core::text::{fits_a_name, search_name};
+use grimorio_core::text::{fits_a_name, name_key, search_name, without_signs};
 use rusqlite::{Connection, ErrorCode, ToSql};
 use sha2::{Digest, Sha256};
 
@@ -44,6 +45,8 @@ struct Current {
     name: String,
     conn: Connection,
     updated_at: String,
+    /// O arquivo gerado antes de 23/12/2026 não diz quais são as cartas de teste.
+    has_playtest: bool,
 }
 
 /// O que está chegando.
@@ -116,18 +119,37 @@ impl Store {
     /// Impressões do índice com todas as palavras de `text` no nome. Primeiro as que
     /// começam com ele, e entre elas as de nome mais curto.
     pub fn index_containing(&mut self, text: &str, limit: u32) -> Outcome<Vec<Printing>> {
+        let found = self.ask_index(|index| index.containing(text, limit))?;
+        Ok(found.unwrap_or_default())
+    }
+
+    /// Impressões do índice com este nome, inteiro ou numa face. Contam os sinais.
+    pub fn index_named(&mut self, text: &str) -> Outcome<Vec<Printing>> {
+        let found = self.ask_index(|index| index.named(text))?;
+        Ok(found.unwrap_or_default())
+    }
+
+    /// Para cada nome, as impressões do índice que o têm, inteiro ou numa face. Não contam
+    /// acento, caixa nem sinais, como em [`name_key`].
+    pub fn index_by_names(&mut self, names: &[String]) -> Outcome<Vec<Vec<Listed>>> {
+        let found = self.ask_index(|index| index.by_names(names))?;
+        Ok(found.unwrap_or_else(|| vec![Vec::new(); names.len()]))
+    }
+
+    /// `None` sem índice.
+    fn ask_index<T>(&mut self, ask: impl FnOnce(&Current) -> Outcome<T>) -> Outcome<Option<T>> {
         let Some(cards) = &mut self.cards else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         let Some(current) = &cards.current else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
-        let found = current.containing(text, limit);
+        let found = ask(current);
         if found.is_err() && current.is_broken() {
             // Sem ele, a próxima abertura baixa outro.
             cards.discard();
         }
-        found
+        found.map(Some)
     }
 
     /// Começa a receber um arquivo. O que chegava antes é largado.
@@ -237,10 +259,13 @@ impl Current {
         let updated_at = conn
             .query_row("SELECT updated_at FROM about", [], |row| row.get(0))
             .map_err(failed)?;
+        let sql = "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'playtest')";
+        let has_playtest = conn.query_row(sql, [], |row| row.get(0)).map_err(failed)?;
         Ok(Self {
             name: name.to_owned(),
             conn,
             updated_at,
+            has_playtest,
         })
     }
 
@@ -276,10 +301,7 @@ impl Current {
         }
         let has = " AND instr(n.name, ?) > 0".repeat(words.len());
         let sql = format!(
-            "SELECT {}, {}, p.set_code, p.collector_number, p.lang, c.name,
-                    p.printed_name, c.type_line, c.oracle_text, c.mana_cost,
-                    c.mana_value, c.colors, c.color_identity, p.layout, p.has_back
-             FROM (
+            "SELECT {} FROM (
                SELECT n.printing, n.name, length(n.name) AS size,
                       substr(n.name, 1, length(?1)) <> ?1 AS is_later
                FROM names n WHERE n.is_face = 0{has}
@@ -287,14 +309,83 @@ impl Current {
              ) found
              JOIN printings p ON p.id = found.printing JOIN cards c ON c.id = p.card
              ORDER BY found.is_later, found.size, found.name, p.id",
-            uuid("p.scryfall_id"),
-            uuid("c.oracle_id")
+            columns()
         );
         let mut values: Vec<&dyn ToSql> = vec![&text];
         values.extend(words.iter().map(|word| -> &dyn ToSql { word }));
         values.push(&limit);
         read(&self.conn, &sql, &values)
     }
+
+    /// Vai direto pela chave da tabela.
+    fn named(&self, text: &str) -> Outcome<Vec<Printing>> {
+        let sql = format!(
+            "SELECT {} FROM printings p JOIN cards c ON c.id = p.card
+             WHERE p.id IN (SELECT printing FROM names WHERE name = ?1) ORDER BY p.id",
+            columns()
+        );
+        read(&self.conn, &sql, &[&search_name(text)])
+    }
+
+    /// Lê todos os nomes uma vez, sejam quantos forem os pedidos: a coluna guarda os sinais,
+    /// e com eles não dá para ir direto ao nome.
+    fn by_names(&self, names: &[String]) -> Outcome<Vec<Vec<Listed>>> {
+        let keys: Vec<String> = names.iter().map(|name| name_key(name)).collect();
+        let mut found: BTreeMap<&str, BTreeSet<i64>> = BTreeMap::new();
+        for key in &keys {
+            found.entry(key).or_default();
+        }
+        let mut select = self
+            .conn
+            .prepare_cached("SELECT name, printing FROM names")
+            .map_err(failed)?;
+        let mut rows = select.query([]).map_err(failed)?;
+        while let Some(row) = rows.next().map_err(failed)? {
+            let name: String = row.get(0).map_err(failed)?;
+            if let Some(printings) = found.get_mut(&*without_signs(&name)) {
+                printings.insert(row.get(1).map_err(failed)?);
+            }
+        }
+        let sql = format!(
+            "SELECT {} FROM printings p JOIN cards c ON c.id = p.card WHERE p.id = ?1",
+            columns()
+        );
+        let read_all = |key: &String| {
+            let mut all = Vec::new();
+            for id in &found[&**key] {
+                let is_playtest = self.is_playtest(*id)?;
+                let found = read(&self.conn, &sql, &[id])?.into_iter();
+                all.extend(found.map(|printing| Listed {
+                    printing,
+                    is_playtest,
+                }));
+            }
+            Ok(all)
+        };
+        keys.iter().map(read_all).collect()
+    }
+
+    fn is_playtest(&self, printing: i64) -> Outcome<bool> {
+        if !self.has_playtest {
+            return Ok(false);
+        }
+        let sql = "SELECT 1 FROM printings p JOIN playtest t ON t.card = p.card WHERE p.id = ?1";
+        let found = self.conn.prepare_cached(sql);
+        found
+            .and_then(|mut select| select.exists([printing]))
+            .map_err(failed)
+    }
+}
+
+/// As colunas de uma impressão, na ordem em que `read` as espera.
+fn columns() -> String {
+    format!(
+        "{}, {}, p.set_code, p.collector_number, p.lang, c.name, p.printed_name, c.type_line,
+         c.oracle_text, c.mana_cost, c.mana_value, c.colors, c.color_identity, p.layout,
+         p.has_back",
+        uuid("p.scryfall_id"),
+        uuid("c.oracle_id")
+    )
 }
 
 /// O uuid por extenso, a partir dos 16 bytes da coluna.
