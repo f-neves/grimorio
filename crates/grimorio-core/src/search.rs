@@ -131,6 +131,15 @@ pub struct Progress {
     pub total: usize,
 }
 
+/// Como ficou o pedido das fichas que faltam.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MissingCards {
+    /// Quantas impressões continuam sem ficha e vale pedir de novo.
+    pub left: usize,
+    /// Por que parou antes do fim, ou por que alguma ficou sem resposta.
+    pub error: Option<SearchError>,
+}
+
 /// Busca de cartas.
 pub trait CardSearch {
     /// Cartas com todas as palavras de `text` no nome, em inglês ou em português. Para usar a cada tecla:
@@ -154,6 +163,13 @@ pub trait CardSearch {
     /// Todas as edições físicas da carta com este `oracle_id`, em inglês e em
     /// português.
     fn editions(&self, oracle_id: String) -> Search<Editions>;
+    /// Pede as fichas das cartas dos decks e da coleção que o aparelho não tem, atrás de toda
+    /// outra busca. Cada lote é gravado ao chegar: largar a resposta não perde o que já veio.
+    /// Sem nenhuma faltando, não vai à rede.
+    ///
+    /// `progress` conta impressões: é chamado no começo, com zero, e a cada lote. Uma chamada
+    /// nova encerra a anterior.
+    fn fetch_missing(&self, progress: Box<dyn Fn(Progress)>) -> Search<MissingCards>;
 }
 
 /// O arquivo do índice que vai chegar, como o manifesto o descreve.
@@ -205,6 +221,30 @@ pub trait CardIndex {
     fn finish(&self) -> Reply<()>;
 }
 
+/// Uma impressão em uso de que só se sabe o id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingPrinting {
+    pub id: String,
+    /// Os nomes que as linhas dão a ela.
+    pub names: Vec<String>,
+}
+
+/// Uma ficha pedida pelo id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LearnedPrinting {
+    pub printing: Printing,
+    /// Só existe nos jogos digitais: não serve de resposta a uma busca.
+    pub is_digital: bool,
+}
+
+/// Um id que não tem ficha a guardar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnknownPrinting {
+    pub id: String,
+    /// Só para diagnóstico: nenhuma regra o lê.
+    pub reason: String,
+}
+
 /// As cartas que o aparelho já viu. Quem busca trata falha daqui como "nunca vi" e
 /// vai à rede.
 pub trait KnownCards {
@@ -218,4 +258,9 @@ pub trait KnownCards {
     fn of_card(&self, oracle_id: String) -> Reply<Vec<Printing>>;
     /// Guarda impressões, para achá-las sem rede.
     fn remember(&self, printings: Vec<Printing>) -> Reply<()>;
+    /// As impressões usadas nos decks e na coleção que não têm ficha, uma vez cada. Ficam de
+    /// fora as que há pouco ficaram sem resposta que sirva.
+    fn missing(&self) -> Reply<Vec<MissingPrinting>>;
+    /// Guarda as fichas e anota as impressões que não têm uma.
+    fn learn(&self, printings: Vec<LearnedPrinting>, unknown: Vec<UnknownPrinting>) -> Reply<()>;
 }

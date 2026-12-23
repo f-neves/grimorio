@@ -282,7 +282,7 @@ pub(crate) fn pending(name: &str) -> NewDeckCard {
     }
 }
 
-const TABLES: [&str; 10] = [
+const TABLES: [&str; 11] = [
     "decks",
     "deck_cards",
     "printings",
@@ -293,13 +293,18 @@ const TABLES: [&str; 10] = [
     "imports",
     "custom_tags",
     "account_rows",
+    "unknown_printings",
 ];
 
 /// Todo o conteúdo do banco, em texto.
 pub(crate) fn dump(conn: &Connection) -> String {
     let mut text = String::new();
     for table in TABLES {
-        let sql = format!("SELECT * FROM {table} ORDER BY 1, 2, 3");
+        let order = match table {
+            "unknown_printings" => "1",
+            _ => "1, 2, 3",
+        };
+        let sql = format!("SELECT * FROM {table} ORDER BY {order}");
         let mut select = conn.prepare(&sql).unwrap();
         let columns = select.column_count();
         let mut rows = select.query([]).unwrap();

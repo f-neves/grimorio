@@ -14,8 +14,8 @@ use grimorio_core::{
     deck_import::ParsedEntry,
     decks::Printing,
     search::{
-        CardSearch, Edition, Editions, FoundCard, FoundCards, IndexState, Progress, Resolution,
-        ResolvedEntry, Search, SearchError, Source,
+        CardSearch, Edition, Editions, FoundCard, FoundCards, IndexState, MissingCards, Progress,
+        Resolution, ResolvedEntry, Search, SearchError, Source,
     },
     text::search_name,
 };
@@ -192,5 +192,10 @@ impl CardSearch for MemorySearch {
 
     fn editions(&self, oracle_id: String) -> Search<Editions> {
         self.reply(move || editions(&oracle_id))
+    }
+
+    /// As cartas de exemplo têm ficha.
+    fn fetch_missing(&self, _: Box<dyn Fn(Progress)>) -> Search<MissingCards> {
+        self.reply(MissingCards::default)
     }
 }

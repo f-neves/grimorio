@@ -2563,6 +2563,9 @@ impl Local {
 }
 
 impl DeckStore for Local {
+    fn lacks_card_data(&self) -> Reply<bool> {
+        self.run(|s| s.lacks_card_data())
+    }
     fn list(&self) -> Reply<Vec<DeckSummary>> {
         self.run(|s| s.list_decks())
     }

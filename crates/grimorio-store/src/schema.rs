@@ -7,11 +7,12 @@ use crate::{Outcome, failed};
 
 /// Uma migração por versão. A posição na lista, a partir de 1, é o
 /// `user_version` que ela deixa. Migração publicada não muda mais.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     include_str!("migrations/0001.sql"),
     include_str!("migrations/0002.sql"),
     include_str!("migrations/0003.sql"),
     include_str!("migrations/0004.sql"),
+    include_str!("migrations/0005.sql"),
 ];
 
 /// Memória para as páginas lidas do arquivo, em KiB. Com os 2 MiB do padrão, contar
@@ -82,10 +83,11 @@ mod tests {
 
     /// O que entra no banco de cada versão antes de subir: linhas vivas, apagadas,
     /// juntadas a outra e já sincronizadas, em todas as tabelas dela.
-    const DATA: [&str; 3] = [
+    const DATA: [&str; 4] = [
         include_str!("migrations/dados/0001.sql"),
         include_str!("migrations/dados/0002.sql"),
         include_str!("migrations/dados/0003.sql"),
+        include_str!("migrations/dados/0004.sql"),
     ];
 
     const REBUILD: &str = "
@@ -124,17 +126,27 @@ mod tests {
         conn.execute("DELETE FROM decks", []).unwrap_err();
     }
 
-    /// Tudo o que há nas tabelas, uma linha de texto por registro.
-    fn rows(conn: &Connection, tables: &[String]) -> Vec<String> {
-        let mut all = Vec::new();
-        for table in tables {
-            let columns: Vec<String> = conn
-                .prepare("SELECT name FROM pragma_table_info(?1)")
-                .unwrap()
-                .query_map([table], |row| row.get(0))
-                .unwrap()
-                .collect::<Result<_, _>>()
+    /// As tabelas, com as colunas de cada uma.
+    fn tables(conn: &Connection) -> Vec<(String, Vec<String>)> {
+        let list = |sql: &str, table: &[&str]| -> Vec<String> {
+            let mut select = conn.prepare(sql).unwrap();
+            let names = select
+                .query_map(rusqlite::params_from_iter(table), |row| row.get(0))
                 .unwrap();
+            names.collect::<Result<_, _>>().unwrap()
+        };
+        let all = "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name";
+        let columns = |table: String| {
+            let columns = list("SELECT name FROM pragma_table_info(?1)", &[&table]);
+            (table, columns)
+        };
+        list(all, &[]).into_iter().map(columns).collect()
+    }
+
+    /// Tudo o que há nestas colunas, uma linha de texto por registro.
+    fn rows(conn: &Connection, tables: &[(String, Vec<String>)]) -> Vec<String> {
+        let mut all = Vec::new();
+        for (table, columns) in tables {
             let quoted: Vec<_> = columns.iter().map(|c| format!("quote({c})")).collect();
             let sql = format!(
                 "SELECT {} FROM {table} ORDER BY 1",
@@ -160,13 +172,7 @@ mod tests {
                 migrate_to(&mut conn, &MIGRATIONS[..=at]).unwrap();
                 conn.execute_batch(data).unwrap();
             }
-            let tables: Vec<String> = conn
-                .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
-                .unwrap()
-                .query_map([], |row| row.get(0))
-                .unwrap()
-                .collect::<Result<_, _>>()
-                .unwrap();
+            let tables = tables(&conn);
             let before = rows(&conn, &tables);
 
             let store = Store::new(conn).unwrap();
@@ -180,6 +186,9 @@ mod tests {
             assert_eq!(rows(&conn, &tables), before, "da versão {version}");
             let read = |sql| conn.query_row(sql, [], |row| row.get::<_, String>(0));
             assert_eq!(read("PRAGMA integrity_check").unwrap(), "ok");
+            // As impressões que já estavam são de papel.
+            let paper = "SELECT count(*) || ' ' || sum(is_digital) FROM printings";
+            assert_eq!(read(paper).unwrap(), "2 0", "da versão {version}");
             let broken = conn
                 .prepare("PRAGMA foreign_key_check")
                 .unwrap()

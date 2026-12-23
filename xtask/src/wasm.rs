@@ -13,16 +13,19 @@ use std::path::{Path, PathBuf};
 /// O worker foi de 1.652.238 a cerca de 1.790.000 com a conta do site antigo e a lista somada de
 /// uma vez: as linhas de seis tabelas chegam da página em pedaços, são guardadas e comparadas.
 ///
+/// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que fica atrás de
+/// quem digita, a divisão do lote recusado e a conferência do nome.
+///
 /// O pedaço do deck vem antes da página porque o nome dele começa igual.
 const MAX_BYTES: [(&str, u64); 3] = [
-    ("grimorio-web-split-deck", 544_000),
+    ("grimorio-web-split-deck", 563_000),
     ("grimorio-web", 800_000),
-    ("store-worker", 1_812_000),
+    ("store-worker", 1_852_000),
 ];
 
 /// O teto da página com os pedaços dela. Dividir repete código, e isso não aparece no
 /// tamanho de cada arquivo.
-const MAX_PAGE: u64 = 1_343_000;
+const MAX_PAGE: u64 = 1_373_000;
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador

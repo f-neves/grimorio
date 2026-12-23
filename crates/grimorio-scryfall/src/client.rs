@@ -14,6 +14,8 @@ const BASE: &str = "https://api.scryfall.com";
 pub const INTERVAL: Duration = Duration::from_millis(500);
 
 const ATTEMPTS: u32 = 3;
+/// Quem pede atrás dos outros insiste menos: cada 429 faz todos esperarem.
+const ATTEMPTS_BEHIND: u32 = 2;
 /// Espera depois de uma falha, vezes o número da tentativa.
 const AFTER_FAILURE: Duration = Duration::from_millis(300);
 /// O mesmo depois de um 429 que não diz quanto esperar.
@@ -76,6 +78,22 @@ pub(crate) struct Client {
     web: Rc<dyn Web>,
     /// Quando o próximo pedido pode sair.
     next: Cell<Duration>,
+    /// Até quando vale a vez do último pedido de trás. Quem está na frente não a espera: paga
+    /// por ela no intervalo seguinte.
+    lent: Cell<Duration>,
+    /// Quando o próximo pedido de trás pode sair, depois de uma falha dele.
+    rest: Cell<Duration>,
+    /// Quantas buscas estão na frente agora, também entre um pedido e outro.
+    ahead: Cell<u32>,
+}
+
+/// Uma busca de quem espera na tela. Enquanto ela existe, nada sai de trás.
+pub(crate) struct Ahead<'a>(&'a Cell<u32>);
+
+impl Drop for Ahead<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().saturating_sub(1));
+    }
 }
 
 impl fmt::Debug for Client {
@@ -91,7 +109,16 @@ impl Client {
         Self {
             web,
             next: Cell::default(),
+            lent: Cell::default(),
+            rest: Cell::default(),
+            ahead: Cell::default(),
         }
+    }
+
+    /// Passa na frente dos pedidos de trás até largar o que volta.
+    pub(crate) fn ahead(&self) -> Ahead<'_> {
+        self.ahead.set(self.ahead.get() + 1);
+        Ahead(&self.ahead)
     }
 
     pub(crate) async fn wait(&self, time: Duration) {
@@ -100,32 +127,59 @@ impl Client {
 
     /// `None` quando o Scryfall responde que não achou nada.
     pub(crate) async fn get(&self, path: &str) -> Result<Option<String>, Failure> {
-        self.ask(path, None).await
+        self.ask(path, None, None).await
     }
 
     pub(crate) async fn post(&self, path: &str, body: String) -> Result<String, Failure> {
-        let answer = self.ask(path, Some(body)).await?;
+        let answer = self.ask(path, Some(body), None).await?;
         answer.ok_or_else(|| SearchError::Failed(format!("{path}: 404")).into())
     }
 
-    async fn ask(&self, path: &str, body: Option<String>) -> Result<Option<String>, Failure> {
+    /// O mesmo, atrás de todos os outros. Quando a vez chega, só sai se `is_wanted` ainda diz
+    /// que sim.
+    pub(crate) async fn post_behind(
+        &self,
+        path: &str,
+        body: String,
+        is_wanted: &dyn Fn() -> bool,
+    ) -> Result<String, Failure> {
+        let answer = self.ask(path, Some(body), Some(is_wanted)).await?;
+        answer.ok_or_else(|| SearchError::Failed(format!("{path}: 404")).into())
+    }
+
+    async fn ask(
+        &self,
+        path: &str,
+        body: Option<String>,
+        behind: Option<&dyn Fn() -> bool>,
+    ) -> Result<Option<String>, Failure> {
         let request = Request {
             url: format!("{BASE}{path}"),
             body,
         };
+        let attempts = behind.map_or(ATTEMPTS, |_| ATTEMPTS_BEHIND);
+        // A falha de quem está atrás não atrasa a tela.
+        let hold = |pause| {
+            let of = behind.map_or(&self.next, |_| &self.rest);
+            self.hold(of, pause);
+        };
         let mut attempt = 1;
         loop {
-            self.turn().await?;
+            match behind {
+                Some(is_wanted) => self.turn_behind(is_wanted).await?,
+                None => self.turn().await?,
+            }
             let error = match self.web.send(request.clone()).await {
                 Ok(answer) if answer.status == 200 => return Ok(Some(answer.text)),
                 Ok(answer) if answer.status == 404 => return Ok(None),
                 Ok(answer) if answer.status == 429 => {
                     let pause = answer.retry_after.unwrap_or(AFTER_LIMIT * attempt);
-                    self.hold(pause);
+                    // Este o Scryfall cobra de todos.
+                    self.hold(&self.next, pause);
                     SearchError::Busy
                 }
                 Ok(answer) if answer.status >= 500 => {
-                    self.hold(AFTER_FAILURE * attempt);
+                    hold(AFTER_FAILURE * attempt);
                     SearchError::Failed(format!("{path}: {}", answer.status))
                 }
                 Ok(answer) => {
@@ -140,20 +194,20 @@ impl Client {
                     });
                 }
                 Err(Unreachable) => {
-                    self.hold(AFTER_FAILURE * attempt);
+                    hold(AFTER_FAILURE * attempt);
                     SearchError::Offline
                 }
             };
-            if attempt == ATTEMPTS {
+            if attempt == attempts {
                 return Err(error.into());
             }
             attempt += 1;
         }
     }
 
-    /// Ninguém pede nada antes de passar `pause`.
-    fn hold(&self, pause: Duration) {
-        self.next.set(self.next.get().max(self.web.now() + pause));
+    /// Nada sai antes de passar `pause`.
+    fn hold(&self, until: &Cell<Duration>, pause: Duration) {
+        until.set(until.get().max(self.web.now() + pause));
     }
 
     /// Espera a vez. Quem desiste enquanto espera não gasta a vez dos outros.
@@ -162,13 +216,39 @@ impl Client {
             let now = self.web.now();
             let left = self.next.get().saturating_sub(now);
             if left.is_zero() {
-                self.next.set(now + INTERVAL);
+                self.next.set(now.max(self.lent.get()) + INTERVAL);
                 return Ok(());
             }
             if left > PATIENCE {
                 return Err(SearchError::Busy);
             }
             self.web.wait(left).await;
+        }
+    }
+
+    /// Espera não haver ninguém na frente. Entre este pedido e o anterior, de quem for, passam
+    /// dois intervalos: sobra a vez de quem chegar logo depois, sem passar do limite.
+    async fn turn_behind(&self, is_wanted: &dyn Fn() -> bool) -> Result<(), SearchError> {
+        loop {
+            if !is_wanted() {
+                return Err(SearchError::Busy);
+            }
+            let now = self.web.now();
+            let last = self.next.get().max(self.lent.get());
+            let free = if last.is_zero() {
+                last
+            } else {
+                last + INTERVAL
+            };
+            let left = free.max(self.rest.get()).saturating_sub(now);
+            if left > PATIENCE {
+                return Err(SearchError::Busy);
+            }
+            if left.is_zero() && self.ahead.get() == 0 {
+                self.lent.set(now + INTERVAL);
+                return Ok(());
+            }
+            self.web.wait(left.max(INTERVAL / 2)).await;
         }
     }
 }
