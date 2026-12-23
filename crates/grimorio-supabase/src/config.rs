@@ -1,8 +1,5 @@
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde::Deserialize;
-
 use crate::Secret;
+use crate::public::{is_public, published};
 
 /// O endereço do projeto e a chave pública. Chegam de quem monta o programa, nunca do código.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,6 +9,14 @@ pub struct Config {
 }
 
 impl Config {
+    /// O que entrou na montagem, em `GRIMORIO_ACCOUNT_URL` e `GRIMORIO_ACCOUNT_KEY`. `None` se
+    /// ela foi feita sem a conta. O `cargo xtask account` já recusou antes o que não serve.
+    pub fn built_in() -> Option<Self> {
+        let url = option_env!("GRIMORIO_ACCOUNT_URL");
+        let (url, key) = published(url, option_env!("GRIMORIO_ACCOUNT_KEY")).ok()??;
+        Self::new(Some(url), Some(key))
+    }
+
     /// `None` se falta uma das partes ou se o endereço não serve: a senha vai para ele, e por
     /// isso só vale `https`. `http` é aceito para um servidor no próprio computador. `None`
     /// também se a chave não é a pública: a de serviço abre a conta de todos, e aqui sairia
@@ -41,25 +46,6 @@ impl Config {
     pub(crate) fn at(&self, path: &str) -> String {
         format!("{}{path}", self.url)
     }
-}
-
-/// A chave pública nova, ou a antiga, que é um JWT com o papel `anon`.
-fn is_public(key: &str) -> bool {
-    #[derive(Deserialize)]
-    struct Claims {
-        role: String,
-    }
-    if let Some(rest) = key.strip_prefix("sb_publishable_") {
-        return !rest.is_empty();
-    }
-    let mut parts = key.split('.');
-    let (Some(_), Some(claims), Some(_), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return false;
-    };
-    let claims = URL_SAFE_NO_PAD.decode(claims).unwrap_or_default();
-    serde_json::from_slice(&claims).is_ok_and(|claims: Claims| claims.role == "anon")
 }
 
 #[cfg(test)]

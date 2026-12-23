@@ -6,8 +6,9 @@
 # gh workflow run app.yml --ref <ramo>. Só o main grava cache, e os PRs leem o dele.
 #
 # Escrito para repositório público, com as regras do ci.yml: a montagem não tem
-# segredo nem escrita. A chave dela nasce e morre na rodada: o APK do PR instala,
-# mas não por cima de outro. Só o do main é assinado com a chave fixa de teste.
+# escrita, e de segredo só o endereço e a chave pública da conta. A chave que assina
+# nasce e morre na rodada: o APK do PR instala, mas não por cima de outro. Só o do main
+# é assinado com a chave fixa de teste.
 name: Aplicativo
 
 on:
@@ -126,6 +127,12 @@ jobs:
         env:
           CODE: ${{ github.run_number }}
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      # O endereço da conta entra também na política de segurança, no fim do `connect-src`.
+      - name: Conta que entra na montagem
+        run: cargo --locked xtask account crates/grimorio-app/tauri.conf.json "$RUNNER_TEMP/account.json"
+        env:
+          GRIMORIO_ACCOUNT_URL: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GRIMORIO_ACCOUNT_URL || '' }}
+          GRIMORIO_ACCOUNT_KEY: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GRIMORIO_ACCOUNT_KEY || '' }}
       # O Maven Central às vezes recusa as máquinas do CI por excesso de pedidos.
       # Só essa falha tenta de novo; o que já baixou e compilou fica.
       - name: Montagem
@@ -133,13 +140,16 @@ jobs:
         shell: bash # liga o pipefail
         run: |
           for wait in 30 90 0; do
-            cargo tauri android build --ci --apk --split-per-abi --target ${{ matrix.target }} --config "$RUNNER_TEMP/version.json" -- --locked 2>&1 | tee "$RUNNER_TEMP/build.log" && exit 0
+            cargo tauri android build --ci --apk --split-per-abi --target ${{ matrix.target }} --config "$RUNNER_TEMP/version.json" --config "$RUNNER_TEMP/account.json" -- --locked 2>&1 | tee "$RUNNER_TEMP/build.log" && exit 0
             grep -q 'Received status code 429' "$RUNNER_TEMP/build.log" || exit 1
             echo refused=true >> "$GITHUB_OUTPUT"
             sleep $wait
           done
           exit 1
         working-directory: crates/grimorio-app
+        env:
+          GRIMORIO_ACCOUNT_URL: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GRIMORIO_ACCOUNT_URL || '' }}
+          GRIMORIO_ACCOUNT_KEY: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GRIMORIO_ACCOUNT_KEY || '' }}
       # No APK, a página vai comprimida: confere a pasta de onde ela saiu.
       - name: Nenhuma chave secreta no aplicativo
         run: cargo --locked xtask keys crates/grimorio-app/dist
