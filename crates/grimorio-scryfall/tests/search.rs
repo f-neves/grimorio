@@ -561,6 +561,104 @@ fn asking_the_edition_of_another_variant() {
     assert_eq!(world.times().len(), 1);
 }
 
+/// "(UST)" sem número não diz qual das cartas de mesmo nome é.
+#[test]
+fn a_set_with_more_than_one_card_of_the_name() {
+    let variant = |name: &str, set: &str, number: &str| Printing {
+        set_code: set.to_owned(),
+        collector_number: number.to_owned(),
+        ..homonym(name, number)
+    };
+    let (world, device, search) = scene();
+    device.listed.borrow_mut().extend([
+        variant("Sly Spy", "ust", "67a"),
+        variant("Sly Spy", "ust", "67b"),
+        variant("Everythingamajig", "ust", "147a"),
+        variant("Everythingamajig", "ulst", "61"),
+        variant("Everythingamajig", "ulst", "62"),
+    ]);
+    let numbers = |line: &ResolvedEntry| match &line.resolution {
+        Resolution::Ambiguous(cards) => cards
+            .iter()
+            .map(|card| {
+                format!(
+                    "{} {}",
+                    card.printing.set_code, card.printing.collector_number
+                )
+            })
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    // O índice tem as duas na edição: não vai à rede.
+    let found = resolve(&world, &search, "1 Sly Spy (UST)");
+    assert_eq!(numbers(&found[0]), ["ust 67a", "ust 67b"]);
+    // Também se o aparelho já viu uma delas.
+    let seen = variant("Sly Spy", "ust", "67a");
+    device.seen.borrow_mut().push(seen);
+    let found = resolve(&world, &search, "1 Sly Spy (UST)\n1 Sly Spy (UST) 67b");
+    assert_eq!(numbers(&found[0]), ["ust 67a", "ust 67b"]);
+    assert_eq!(describe(&found[1]), "Sly Spy pedida ust 67b");
+    assert_eq!(world.times(), Vec::<Duration>::new());
+
+    // Das que ele tem em outra edição, pergunta quais saíram nesta.
+    let raw_variant = |oracle: &str, number: &str| {
+        let mut card = raw("Everythingamajig", 1);
+        card["set"] = "ust".into();
+        card["collector_number"] = number.into();
+        card["oracle_id"] = format!("oracle-Everythingamajig-{oracle}").into();
+        card
+    };
+    world.fail([page(&[raw_variant("61", "147b")], false)]);
+    let list = "1 Everythingamajig (UST)";
+    let found = resolve(&world, &search, list);
+    assert_eq!(numbers(&found[0]), ["ust 147a", "ust 147b"]);
+    assert_eq!(world.times().len(), 1);
+    // Sem resposta, não escolhe calada.
+    let (world, device, search) = scene();
+    device.listed.borrow_mut().extend([
+        variant("Everythingamajig", "ust", "147a"),
+        variant("Everythingamajig", "ulst", "61"),
+    ]);
+    world.0.is_down.set(true);
+    assert_eq!(described(&world, &search, list), ["Offline"]);
+    // Nem se o aparelho já viu a que saiu nela.
+    let seen = variant("Everythingamajig", "ust", "147a");
+    device.seen.borrow_mut().push(seen);
+    assert_eq!(described(&world, &search, list), ["Offline"]);
+    world.0.is_down.set(false);
+    // Só uma saiu na edição.
+    world.fail([page(&[], false)]);
+    assert_eq!(
+        described(&world, &search, list),
+        ["Everythingamajig pedida ust 147a"]
+    );
+}
+
+/// A edição que nenhuma das cartas do nome tem.
+#[test]
+fn an_edition_no_variant_has() {
+    let variant = |number: &str| Printing {
+        set_code: "ust".to_owned(),
+        collector_number: number.to_owned(),
+        ..homonym("Sly Spy", number)
+    };
+    let (world, device, search) = scene();
+    device
+        .listed
+        .borrow_mut()
+        .extend([variant("67a"), variant("67b")]);
+    let list = "1 Sly Spy (UST) 99";
+    world.fail([page(&[], false)]);
+    assert_eq!(described(&world, &search, list), ["2 cartas"]);
+    // Com uma já vista, ela é a sugestão, e a tela avisa que a edição mudou.
+    device.seen.borrow_mut().push(variant("67a"));
+    world.fail([page(&[], false)]);
+    assert_eq!(
+        described(&world, &search, list),
+        ["outra edição: Sly Spy sugerida (Sly Spy)"]
+    );
+}
+
 /// A carta que saiu depois do índice aparece quando o usuário pede a rede.
 #[test]
 fn asking_the_web_for_the_same_text() {

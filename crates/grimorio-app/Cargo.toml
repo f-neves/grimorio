@@ -30,6 +30,7 @@ tauri.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 grimorio-calls.workspace = true
 grimorio-core.workspace = true
+grimorio-scryfall.workspace = true
 grimorio-ui.workspace = true
 js-sys.workspace = true
 leptos.workspace = true

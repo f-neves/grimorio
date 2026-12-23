@@ -13,7 +13,7 @@ pub(crate) const PREFIX: &str = "cartas-";
 /// O fim do nome do que está inteiro.
 pub(crate) const SUFFIX: &str = ".db";
 
-fn read_only() -> OpenFlags {
+pub(crate) fn read_only() -> OpenFlags {
     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
 }
 

@@ -1,7 +1,7 @@
 //! A importação do backup do aplicativo antigo, que é o arquivo do banco dele inteiro.
 //!
-//! O arquivo é de fora, e não se confia nele: abre só para leitura, na memória, e nenhum
-//! SQL que venha dentro dele roda. As consultas são as daqui, com cada coluna pelo nome.
+//! O arquivo é de fora, e não se confia nele: abre só para leitura, numa pasta à parte, e
+//! nenhum SQL que venha dentro dele roda. As consultas são as daqui, com cada coluna pelo nome.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,8 +10,9 @@ use base64::engine::general_purpose::STANDARD;
 use grimorio_core::backup::{
     Backup, BackupAnswer, BackupChoice, BackupConfirmation, BackupContent, BackupImported,
     BackupLine, BackupOverlap, BackupOwned, BackupPlace, BackupQuestion, BackupShared,
-    BackupSummary, ImportedDeck, LAST_VERSION, LeftOut, LeftOutReason, LostEdition, MOST_BYTES,
-    RawBackup, RawCard, RawDeck, RawLine, RawLocation, RawOwned, RawShared, RawTag, Remarks,
+    BackupSummary, BackupTotals, ImportedDeck, LAST_VERSION, LeftOut, LeftOutReason, LostEdition,
+    MOST_BYTES, RawBackup, RawCard, RawDeck, RawLine, RawLocation, RawOwned, RawShared, RawTag,
+    Remarks, SameContent,
 };
 use grimorio_core::collection::{CardRef, LocationId};
 use grimorio_core::decks::DeckId;
@@ -21,9 +22,10 @@ use rusqlite::config::DbConfig;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
+use crate::arrival::{Arrived, Arriving, BackupFolder};
 use crate::lines::{NOW, UUID};
 use crate::owners::Owners;
-use crate::{Outcome, Store, collection, decks, failed, sha256, usage};
+use crate::{Outcome, Store, collection, decks, failed, guard, sha256, usage};
 
 /// O começo do id, em `imports`, das linhas que são de um backup. Estas não vencem.
 pub(crate) const PREFIX: &str = "backup:";
@@ -33,19 +35,22 @@ const MOST_ROWS: u64 = 500_000;
 const MOST_CATALOG: u64 = 1_000_000;
 /// E para decks, locais e etiquetas, cada um.
 const MOST_NAMED: usize = 5_000;
-/// O maior texto que se aceita num campo, em bytes. Só as anotações dos decks podem ter
+/// O maior texto que se aceita num campo, em letras. Só as anotações dos decks podem ter
 /// mais, e elas não entram.
 const MOST_TEXT: usize = 10_000;
 const HEADER: &[u8] = b"SQLite format 3\0";
 /// Onde o cabeçalho diz se o arquivo tem um diário à parte.
-const JOURNAL: std::ops::Range<usize> = 18..20;
+const JOURNAL: std::ops::Range<u32> = 18..20;
 
 /// O arquivo, do `begin` até entrar.
 #[derive(Debug)]
 pub(crate) enum Incoming {
     Arriving {
-        bytes: Vec<u8>,
-        size: usize,
+        file: Arriving,
+        /// O começo do arquivo, até o tamanho de [`HEADER`].
+        head: Vec<u8>,
+        got: u32,
+        size: u32,
     },
     /// Já lido, à espera da resposta do usuário.
     Read(Box<Ready>),
@@ -58,11 +63,36 @@ pub(crate) struct Ready {
     hash: String,
 }
 
-/// O que se guarda em `imports` de cada backup: o resumo, os nomes dos decks, normalizados, e
-/// a [`identity`] das linhas da coleção.
-type Record = (BackupSummary, BTreeSet<String>, BTreeSet<String>);
+/// O que se guarda em `imports` de cada backup: os totais, o que entrou, os nomes dos decks,
+/// normalizados, e a [`identity`] das linhas da coleção.
+type Record = (
+    BackupTotals,
+    BackupChoice,
+    BTreeSet<String>,
+    BTreeSet<String>,
+);
 
 impl Store {
+    /// Liga a pasta onde o backup fica enquanto chega, e apaga dela o que uma queda deixou.
+    /// Não falha: sem a pasta, só não se importa backup.
+    #[must_use]
+    pub fn with_backups(self, folder: BackupFolder) -> Self {
+        Self {
+            backups: folder.sweep().map(|()| folder),
+            ..self
+        }
+    }
+
+    /// A pasta do backup não abriu. O banco segue sem ela, e quem for importar recebe o
+    /// motivo.
+    #[must_use]
+    pub fn without_backups(self, why: StoreError) -> Self {
+        Self {
+            backups: Err(why),
+            ..self
+        }
+    }
+
     /// Começa a receber um backup deste tamanho. O que chegava antes é largado.
     pub fn begin_backup(&mut self, bytes: u32) -> Outcome<()> {
         self.backup = None;
@@ -70,43 +100,75 @@ impl Store {
             return Err(refused("o arquivo está vazio"));
         }
         if bytes > MOST_BYTES {
-            return Err(refused("o arquivo passa de 200 MB"));
+            return Err(refused("o arquivo passa de 500 MB"));
         }
-        let size = usize::try_from(bytes).map_err(|_| no_memory())?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(size).map_err(|_| no_memory())?;
-        self.backup = Some(Incoming::Arriving { bytes, size });
+        let folder = self.backups.as_ref().map_err(Clone::clone)?;
+        self.backup = Some(Incoming::Arriving {
+            file: folder.begin(bytes)?,
+            head: Vec::new(),
+            got: 0,
+            size: bytes,
+        });
         Ok(())
     }
 
     /// O pedaço seguinte, em base64. Com um erro, é preciso começar de novo.
     pub fn append_backup(&mut self, part: &str) -> Outcome<()> {
-        let Some(Incoming::Arriving { mut bytes, size }) = self.backup.take() else {
+        let Some(Incoming::Arriving {
+            mut file,
+            mut head,
+            got,
+            size,
+        }) = self.backup.take()
+        else {
             return Err(not_started());
         };
-        let part = STANDARD
+        let mut part = STANDARD
             .decode(part)
             .map_err(|_| refused("pedaço que não é base64"))?;
-        if part.len() > size - bytes.len() {
+        let end = u32::try_from(part.len())
+            .ok()
+            .and_then(|len| got.checked_add(len));
+        let Some(end) = end.filter(|end| *end <= size) else {
             return Err(refused("o arquivo é maior que o anunciado"));
+        };
+        // O aplicativo antigo junta o diário ao arquivo antes de copiar, mas a marca de que
+        // há diário fica. Com ela, o SQLite procuraria um ao lado do arquivo.
+        for (at, byte) in (got..).zip(&mut part) {
+            if at >= JOURNAL.end {
+                break;
+            }
+            if JOURNAL.contains(&at) && *byte == 2 {
+                *byte = 1;
+            }
         }
-        bytes.extend(part);
-        self.backup = Some(Incoming::Arriving { bytes, size });
+        let missing = HEADER.len().saturating_sub(head.len());
+        head.extend(part.iter().take(missing));
+        file.write(got, &part)?;
+        self.backup = Some(Incoming::Arriving {
+            file,
+            head,
+            got: end,
+            size,
+        });
         Ok(())
     }
 
-    /// Lê o arquivo que chegou e grava o que foi escolhido, ou nada. Se já entrou algum
-    /// backup e a confirmação não é a deste arquivo, pergunta.
+    /// Lê o arquivo que chegou e grava o que foi escolhido, ou nada. Se o banco já tem algo
+    /// do que foi escolhido e a confirmação não é a deste arquivo, pergunta.
     pub fn finish_backup(
         &mut self,
         choice: BackupChoice,
         confirmation: Option<&BackupConfirmation>,
     ) -> Outcome<BackupAnswer> {
         let ready = match self.backup.take().ok_or_else(not_started)? {
-            Incoming::Arriving { bytes, size } if bytes.len() < size => {
+            Incoming::Arriving { got, size, .. } if got < size => {
                 return Err(refused("o arquivo chegou cortado"));
             }
-            Incoming::Arriving { bytes, .. } => Box::new(read(bytes)?),
+            Incoming::Arriving { head, size, .. } if head != HEADER || size < 512 => {
+                return Err(not_ours());
+            }
+            Incoming::Arriving { file, .. } => Box::new(read(&file.finish()?)?),
             Incoming::Read(ready) => ready,
         };
         if !ready.backup.has(choice) {
@@ -118,7 +180,7 @@ impl Store {
             }));
         }
         let (answer, waiting) = self.write(|tx| {
-            if let Some(question) = ask(tx, &ready, confirmation)? {
+            if let Some(question) = ask(tx, &ready, choice, confirmation)? {
                 return Ok((BackupAnswer::Ask(question), Some(ready)));
             }
             Ok((BackupAnswer::Done(enter(tx, *ready, choice)?), None))
@@ -140,12 +202,16 @@ impl Store {
     }
 }
 
-/// A pergunta a fazer antes de gravar, se já entrou algum backup.
+/// A pergunta a fazer antes de gravar, se o banco já tem algo do que foi escolhido.
 fn ask(
     conn: &Connection,
     ready: &Ready,
+    choice: BackupChoice,
     confirmation: Option<&BackupConfirmation>,
 ) -> Outcome<Option<BackupQuestion>> {
+    let Some(confirmation) = guard::check(conn, choice, &ready.hash, confirmation)? else {
+        return Ok(None);
+    };
     let imports: Vec<(String, String, i64)> = conn
         .prepare(
             "SELECT id, lines, done_at FROM imports
@@ -156,66 +222,66 @@ fn ask(
             select.query_map([PREFIX], row)?.collect()
         })
         .map_err(failed)?;
-    let Some((last_id, _, last_at)) = imports.last() else {
-        return Ok(None);
-    };
-    let right = BackupConfirmation::new(&ready.hash, last_id);
-    if confirmation == Some(&right) {
-        return Ok(None);
-    }
-    let mut last = BackupSummary::default();
+    let (mut last_at, mut last) = (None, None);
+    let mut same_content: Option<SameContent> = None;
     let (mut decks, mut lines) = (BTreeSet::new(), BTreeSet::new());
-    let mut same_content_at = None;
-    for (id, record, done_at) in &imports {
-        let record: Record = serde_json::from_str(record).map_err(unreadable)?;
-        last = record.0;
-        decks.extend(record.1);
-        lines.extend(record.2);
+    let mut is_readable = true;
+    for (id, record, at) in imports {
+        // O registro de outra versão do programa pode não se ler. A pergunta sai sem ele.
+        let record: Option<Record> = serde_json::from_str(&record).ok();
+        last_at = Some(at);
+        last = record.as_ref().map(|record| record.0);
+        let entered = record.as_ref().map(|record| record.1);
         if id[PREFIX.len()..].starts_with(&ready.hash) {
-            same_content_at = Some(*done_at);
+            let entered = match same_content {
+                Some(before) => before.entered.zip(entered).map(|(a, b)| a.and(b)),
+                None => entered,
+            };
+            same_content = Some(SameContent { at, entered });
+        }
+        if let Some((_, _, more_decks, more_lines)) = record {
+            decks.extend(more_decks);
+            lines.extend(more_lines);
+        } else {
+            is_readable = false;
         }
     }
 
     let content = &ready.backup.content;
-    let (mut came_before, mut is_here) = (BackupOverlap::default(), BackupOverlap::default());
-    let taken = deck_names(conn)?;
-    for deck in &content.decks {
-        let name = normalize_name(&deck.name);
-        came_before.decks += u32::from(decks.contains(&name));
-        is_here.decks += u32::from(taken.contains(&name));
-    }
-    let places: Vec<Option<LocationId>> = content
-        .locations
-        .iter()
-        .map(|place| collection::named_location(conn, &place.name))
-        .collect::<Outcome<_>>()?;
-    let add = |overlap: &mut BackupOverlap, owned: &BackupOwned| {
-        overlap.collection_lines += 1;
-        overlap.collection_copies += u64::from(owned.line.quantity);
+    let came_before = || {
+        let mut overlap = BackupOverlap::default();
+        for deck in &content.decks {
+            overlap.decks += u32::from(decks.contains(&normalize_name(&deck.name)));
+        }
+        for owned in &content.collection {
+            if lines.contains(&identity(content, owned)) {
+                overlap.add(owned);
+            }
+        }
+        overlap
     };
-    for owned in &content.collection {
-        if lines.contains(&identity(content, owned)) {
-            add(&mut came_before, owned);
-        }
-        let place = owned.location.map(|at| places[at].as_ref());
-        // Num local que não existe aqui não há linha nenhuma.
-        if place != Some(None) && collection::has_line(conn, owned, place.flatten())? {
-            add(&mut is_here, owned);
-        }
-    }
     Ok(Some(BackupQuestion {
-        last_at: *last_at,
-        last: last.totals(),
+        last_at,
+        last,
         new: content.totals(),
-        same_content_at,
-        came_before,
-        is_here,
-        confirmation: right,
+        same_content,
+        came_before: is_readable.then(came_before),
+        is_here: guard::overlap(conn, content)?,
+        confirmation,
     }))
 }
 
 fn enter(conn: &Connection, ready: Ready, choice: BackupChoice) -> Outcome<BackupImported> {
-    let record = write(conn, ready.backup, choice)?;
+    let entered = match (
+        choice.has_decks() && ready.backup.has(BackupChoice::Decks),
+        choice.has_collection() && ready.backup.has(BackupChoice::Collection),
+    ) {
+        (true, false) => BackupChoice::Decks,
+        (false, true) => BackupChoice::Collection,
+        _ => BackupChoice::Everything,
+    };
+    let (summary, decks, lines) = write(conn, ready.backup, choice)?;
+    let record: Record = (summary.totals(), entered, decks, lines);
     let text = serde_json::to_string(&record).map_err(unreadable)?;
     // O mesmo conteúdo pode entrar mais de uma vez: o id leva um sorteio no fim.
     let done_at = conn
@@ -228,10 +294,7 @@ fn enter(conn: &Connection, ready: Ready, choice: BackupChoice) -> Outcome<Backu
             |row| row.get(0),
         )
         .map_err(failed)?;
-    Ok(BackupImported {
-        summary: record.0,
-        done_at,
-    })
+    Ok(BackupImported { summary, done_at })
 }
 
 /// A identidade de uma linha da coleção (ADR 0007), com o local pelo nome, encurtada para
@@ -260,8 +323,8 @@ fn identity(content: &BackupContent, owned: &BackupOwned) -> String {
 
 /// O conteúdo do arquivo e a soma dele. A soma do arquivo não serve: o aplicativo antigo
 /// anota no próprio banco a hora de cada backup.
-fn read(bytes: Vec<u8>) -> Outcome<Ready> {
-    let file = open(bytes)?;
+fn read(arrived: &Arrived) -> Outcome<Ready> {
+    let file = open(arrived)?;
     let mut backup = read_rows(&file)?.read(|text| serde_json::from_str(text).ok());
     if !backup.has(BackupChoice::Everything) {
         return Err(refused(
@@ -286,16 +349,8 @@ fn read(bytes: Vec<u8>) -> Outcome<Ready> {
     Ok(Ready { backup, hash })
 }
 
-fn open(mut bytes: Vec<u8>) -> Outcome<Connection> {
-    if !bytes.starts_with(HEADER) || bytes.len() < 512 {
-        return Err(not_ours());
-    }
-    // O aplicativo antigo junta o diário ao arquivo antes de copiar, mas a marca de que há
-    // diário fica, e na memória o SQLite recusa o arquivo com ela.
-    if bytes[JOURNAL] == [2, 2] {
-        bytes[JOURNAL].fill(1);
-    }
-    let mut conn = Connection::open_in_memory().map_err(failed)?;
+fn open(arrived: &Arrived) -> Outcome<Connection> {
+    let conn = arrived.open()?;
     for (config, is_on) in [
         (DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true),
         (DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false),
@@ -307,9 +362,9 @@ fn open(mut bytes: Vec<u8>) -> Outcome<Connection> {
     // Senão a conferência avaliaria as condições escritas nas tabelas do arquivo.
     conn.pragma_update(None, "ignore_check_constraints", true)
         .map_err(failed)?;
-    conn.deserialize_read_exact("main", &*bytes, bytes.len(), true)
-        .map_err(damaged)?;
-    drop(bytes);
+    // A pasta do navegador só tem lugar para o arquivo.
+    conn.pragma_update(None, "temp_store", "MEMORY")
+        .map_err(failed)?;
 
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -412,8 +467,7 @@ impl<'a> Table<'a> {
         while let Some(row) = rows.next().map_err(damaged)? {
             for (at, column) in columns.iter().enumerate() {
                 let value = row.get_ref(at).map_err(damaged)?;
-                let is_long = value.as_bytes().is_ok_and(|bytes| bytes.len() > MOST_TEXT);
-                if is_long && *column != "notes" {
+                if *column != "notes" && is_long(value) {
                     return Err(refused("o arquivo tem um texto com mais de 10 mil letras"));
                 }
             }
@@ -428,6 +482,19 @@ impl<'a> Table<'a> {
             .query_row(&sql, [], |row| row.get(0))
             .map_err(damaged)
     }
+}
+
+fn is_long(value: ValueRef<'_>) -> bool {
+    let Ok(bytes) = value.as_bytes() else {
+        return false;
+    };
+    // O texto acentuado tem mais bytes que letras. O que não é texto conta em bytes.
+    let letters = || {
+        value
+            .as_str()
+            .map_or(bytes.len(), |text| text.chars().count())
+    };
+    bytes.len() > MOST_TEXT && letters() > MOST_TEXT
 }
 
 /// Uma linha do arquivo. As tabelas antigas aceitam qualquer tipo em qualquer coluna: o que
@@ -607,6 +674,9 @@ fn read_small(file: &Connection, raw: &mut RawBackup) -> Outcome<()> {
     Ok(())
 }
 
+/// O resumo, e as duas últimas partes de [`Record`].
+type Written = (BackupSummary, BTreeSet<String>, BTreeSet<String>);
+
 /// Uma impressão do catálogo do arquivo.
 struct Known {
     printing: Option<String>,
@@ -695,7 +765,7 @@ fn english(line: &BackupLine) -> String {
     normalize_name(line.english.as_ref().unwrap_or(&line.name))
 }
 
-fn write(conn: &Connection, mut backup: Backup, choice: BackupChoice) -> Outcome<Record> {
+fn write(conn: &Connection, mut backup: Backup, choice: BackupChoice) -> Outcome<Written> {
     // O que este aparelho sabe da impressão vale mais que o arquivo.
     let mut oracle = conn
         .prepare("SELECT oracle_id FROM printings WHERE id = ?1")
@@ -766,15 +836,6 @@ fn next_order(conn: &Connection, table: &str) -> Outcome<i64> {
     conn.query_row(&sql, [], |row| row.get(0)).map_err(failed)
 }
 
-/// Os nomes dos decks daqui, normalizados.
-fn deck_names(conn: &Connection) -> Outcome<BTreeSet<String>> {
-    let names: Vec<String> = conn
-        .prepare("SELECT name FROM decks WHERE deleted_at IS NULL")
-        .and_then(|mut select| select.query_map([], |row| row.get(0))?.collect())
-        .map_err(failed)?;
-    Ok(names.iter().map(|name| normalize_name(name)).collect())
-}
-
 fn write_locations(
     conn: &Connection,
     content: &BackupContent,
@@ -812,7 +873,7 @@ fn write_decks(
     content: &BackupContent,
     summary: &mut BackupSummary,
 ) -> Outcome<()> {
-    let mut taken = deck_names(conn)?;
+    let mut taken = decks::names(conn)?;
     // O número a tentar primeiro em cada nome: com muitos decks iguais, não se recomeça do 2.
     let mut numbers = BTreeMap::<String, u32>::new();
     // Dois decks de mesmo nome no arquivo continuam assim.
@@ -957,16 +1018,12 @@ fn no_memory() -> StoreError {
     StoreError::Failed("sem memória para o backup".to_owned())
 }
 
-/// Erro ao ler o arquivo: a culpa é dele, menos na falta de memória.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "serve direto ao `map_err`, como `failed`"
-)]
+/// Erro ao ler o arquivo: a culpa é dele, menos na falta de memória e na falha do disco.
 fn damaged(error: rusqlite::Error) -> StoreError {
-    if error.sqlite_error_code() == Some(ErrorCode::OutOfMemory) {
-        no_memory()
-    } else {
-        refused("o arquivo está estragado")
+    match error.sqlite_error_code() {
+        Some(ErrorCode::OutOfMemory) => no_memory(),
+        Some(ErrorCode::SystemIoFailure | ErrorCode::CannotOpen) => failed(error),
+        _ => refused("o arquivo está estragado"),
     }
 }
 
