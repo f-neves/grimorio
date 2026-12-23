@@ -245,6 +245,8 @@ Na montagem de desenvolvimento, os decks vêm de um banco na memória da página
 
 Aplicativo Android, pacote `com.neves.grimorio.dev`, montado só pelo CI. O crate tem duas entradas, com dependências separadas por alvo: a biblioteca nativa, com o Tauri, e o binário `page`, em WebAssembly, que monta a `App` do `grimorio-ui`. Fora desses dois alvos fica só a thread do banco, com os testes, e as conferências do workspace não pedem as bibliotecas do Tauri. O projeto Android fica versionado em `gen/android`.
 
+O workflow **Emulador**, pelo botão, passa `tools/ci/app-smoke.mjs` no APK `x86_64` de uma montagem do Aplicativo: instalar por cima de outra, criar e renomear deck, fechar, ser encerrado pelo Android e reabrir. O roteiro procura `Novo deck` e `Menu de <nome>` nos `aria-label`, as classes `deck-menu` e `deck-link` e os textos dos botões das janelas; com a opção das cartas, também `card-row`. Não substitui a prova num aparelho: os toques são da página, e não há teclado, TalkBack nem área segura.
+
 O que a casca garante às telas:
 
 - **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. Nas outras telas que têm a barra `.tabs`, passa antes por Decks, tocando na aba com `data-home-tab`. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.

@@ -1,0 +1,74 @@
+# Fumaça do aplicativo num emulador Android, com o APK x86_64 que o workflow
+# "Aplicativo" já montou. Só pelo botão. Sem segredo e sem escrita no repositório.
+#
+# Os dois APKs são assinados aqui com uma chave que nasce e morre na rodada, a mesma
+# para os dois. Isso prova que os dados sobrevivem à troca de versão, e não que a chave
+# do celular é a certa: disso cuida o sign-apk.sh.
+name: Emulador
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk:
+        description: Montagem do Aplicativo (número) ou ramo
+        default: main
+        required: true
+      previous:
+        description: Montagem antiga, para instalar por cima. Vazio é a última do main antes da outra
+      api:
+        description: Nível da API. As imagens até a 32 vêm com um WebView antigo demais para o aplicativo
+        type: choice
+        default: '34'
+        options: ['33', '34', '35']
+      laps:
+        description: Quantas vezes o Android encerra o aplicativo com um deck aberto
+        default: '1'
+      cards:
+        description: Conferir a tela do deck com carta e imagem
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read # para baixar o APK de outra rodada
+
+jobs:
+  smoke:
+    name: Android API ${{ inputs.api }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+      - name: APKs, com a mesma chave
+        shell: bash
+        run: |
+          key=$RUNNER_TEMP/prova.jks
+          keytool -genkeypair -keystore "$key" -storepass provisoria -alias prova -keyalg RSA -keysize 2048 -validity 2 -dname CN=prova
+          number=$(tools/ci/app-apk.sh "$APK" "$key" novo.apk)
+          before=$(tools/ci/app-apk.sh "${PREVIOUS:-antes:$number}" "$key" antigo.apk)
+          echo "Montagem $number, por cima da $before" | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          APK: ${{ inputs.apk }}
+          PREVIOUS: ${{ inputs.previous }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Emulador
+        run: tools/ci/emulator.sh ${{ inputs.api }} "$RUNNER_TEMP/emulador.txt"
+      - name: Fumaça
+        run: node tools/ci/app-smoke.mjs novo.apk antigo.apk saida "$LAPS" $CARDS
+        env:
+          LAPS: ${{ inputs.laps }}
+          CARDS: ${{ inputs.cards && '--cartas' || '' }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: telas-api-${{ inputs.api }}
+          path: |
+            saida/
+            ${{ runner.temp }}/emulador.txt
+          if-no-files-found: ignore
+          retention-days: 7
