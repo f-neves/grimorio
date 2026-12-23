@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use flate2::write::GzDecoder;
 use grimorio_core::decks::Printing;
-use grimorio_core::search::{IndexFile, IndexState};
+use grimorio_core::search::{IndexFile, IndexState, Listed};
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::{fits_a_name, name_key, search_name, without_signs};
 use rusqlite::{Connection, ErrorCode, ToSql};
@@ -45,6 +45,8 @@ struct Current {
     name: String,
     conn: Connection,
     updated_at: String,
+    /// O arquivo gerado antes de 23/12/2026 não diz quais são as cartas de teste.
+    has_playtest: bool,
 }
 
 /// O que está chegando.
@@ -123,7 +125,7 @@ impl Store {
 
     /// Para cada nome, as impressões do índice que o têm, inteiro ou numa face. Não contam
     /// acento, caixa nem sinais, como em [`name_key`].
-    pub fn index_by_names(&mut self, names: &[String]) -> Outcome<Vec<Vec<Printing>>> {
+    pub fn index_by_names(&mut self, names: &[String]) -> Outcome<Vec<Vec<Listed>>> {
         let found = self.ask_index(|index| index.by_names(names))?;
         Ok(found.unwrap_or_else(|| vec![Vec::new(); names.len()]))
     }
@@ -251,10 +253,13 @@ impl Current {
         let updated_at = conn
             .query_row("SELECT updated_at FROM about", [], |row| row.get(0))
             .map_err(failed)?;
+        let sql = "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'playtest')";
+        let has_playtest = conn.query_row(sql, [], |row| row.get(0)).map_err(failed)?;
         Ok(Self {
             name: name.to_owned(),
             conn,
             updated_at,
+            has_playtest,
         })
     }
 
@@ -308,7 +313,7 @@ impl Current {
 
     /// Lê todos os nomes uma vez, sejam quantos forem os pedidos: a coluna guarda os sinais,
     /// e com eles não dá para ir direto ao nome.
-    fn by_names(&self, names: &[String]) -> Outcome<Vec<Vec<Printing>>> {
+    fn by_names(&self, names: &[String]) -> Outcome<Vec<Vec<Listed>>> {
         let keys: Vec<String> = names.iter().map(|name| name_key(name)).collect();
         let mut found: BTreeMap<&str, BTreeSet<i64>> = BTreeMap::new();
         for key in &keys {
@@ -332,11 +337,27 @@ impl Current {
         let read_all = |key: &String| {
             let mut all = Vec::new();
             for id in &found[&**key] {
-                all.extend(read(&self.conn, &sql, &[id])?);
+                let is_playtest = self.is_playtest(*id)?;
+                let found = read(&self.conn, &sql, &[id])?.into_iter();
+                all.extend(found.map(|printing| Listed {
+                    printing,
+                    is_playtest,
+                }));
             }
             Ok(all)
         };
         keys.iter().map(read_all).collect()
+    }
+
+    fn is_playtest(&self, printing: i64) -> Outcome<bool> {
+        if !self.has_playtest {
+            return Ok(false);
+        }
+        let sql = "SELECT 1 FROM printings p JOIN playtest t ON t.card = p.card WHERE p.id = ?1";
+        let found = self.conn.prepare_cached(sql);
+        found
+            .and_then(|mut select| select.exists([printing]))
+            .map_err(failed)
     }
 }
 

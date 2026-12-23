@@ -5,10 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use grimorio_core::deck_import::ParsedEntry;
 use grimorio_core::decks::{NewDeckCard, NewPrinting, Printing};
 use grimorio_core::search::{FoundCard, Progress, Resolution, ResolvedEntry, SearchError};
-use grimorio_core::text::{name_key as key, normalize_name};
+use grimorio_core::text::normalize_name;
 use serde_json::{Value, json};
 
-use crate::card::{Match, Page, best, can_be_asked, goes_in_a_deck, is_shown, matches};
+use crate::card::{
+    Candidate, Match, Page, Wanted, best, can_be_asked, goes_in_a_deck, is_shown, matches,
+};
 use crate::client::Failure;
 use crate::{Inner, unquoted};
 
@@ -21,10 +23,10 @@ const QUERY_CHARS: usize = 800;
 /// Uma linha e o nome por que ela é procurada.
 struct Asked {
     entry: ParsedEntry,
-    key: String,
+    key: Wanted,
     /// O nome com o parêntese que o leitor da lista tomou por edição, como em
     /// "Hazmat Suit (Used)".
-    whole: Option<String>,
+    whole: Option<Wanted>,
     set: Option<Set>,
 }
 
@@ -54,10 +56,16 @@ struct Name {
     text: String,
     /// O que o aparelho sabe. Só vale sem rede.
     known: Vec<FoundCard>,
+    /// O aparelho conhece mais de uma carta com este nome em inglês. Elas são a resposta, se
+    /// o índice não souber separá-las.
+    is_tied: bool,
     /// `None` enquanto não se sabe; vazio quando não existe em papel.
     cards: Option<Vec<FoundCard>>,
     /// As cartas do nome que o Scryfall mostrou numa edição só digital.
     digital: Vec<FoundCard>,
+    /// As de teste de jogo, que perdem para uma comum. Ainda valem para quem pede a edição
+    /// delas, ou se não houver comum.
+    playtest: Vec<FoundCard>,
     /// O pedido deste nome não teve resposta, e os outros seguiram.
     error: Option<SearchError>,
 }
@@ -68,8 +76,23 @@ impl Name {
         self.cards.is_none() && self.error.is_none()
     }
 
+    /// Fica com as comuns ou, sem nenhuma, com as de teste de jogo.
+    fn answer(&mut self, found: Vec<Candidate>) {
+        let (playtest, common): (Vec<_>, Vec<_>) =
+            found.into_iter().partition(|found| found.is_playtest);
+        let cards = |all: Vec<Candidate>| all.into_iter().map(|found| found.card).collect();
+        if common.is_empty() {
+            self.cards = Some(cards(playtest));
+        } else {
+            self.cards = Some(cards(common));
+            if !playtest.is_empty() {
+                self.playtest = cards(playtest);
+            }
+        }
+    }
+
     fn has(&self, oracle: &str) -> bool {
-        let mut cards = self.cards.iter().flatten();
+        let mut cards = self.cards.iter().flatten().chain(&self.playtest);
         cards.any(|card| card.printing.oracle_id == oracle)
     }
 }
@@ -77,7 +100,8 @@ impl Name {
 /// Os passos da busca pelo nome impresso.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
-    /// A edição de papel, em inglês, das cartas que vieram numa digital.
+    /// A edição de papel, em inglês, das cartas que vieram numa digital, e a carta comum das
+    /// que vieram numa de teste de jogo.
     Paper,
     Portuguese,
     Any,
@@ -131,7 +155,7 @@ impl<T> Batches<T> {
     }
 }
 
-type Names = BTreeMap<String, Name>;
+type Names = BTreeMap<Wanted, Name>;
 /// Pela edição e pela carta. `None` quando ela não existe.
 type Editions = BTreeMap<(Set, String), Option<Printing>>;
 
@@ -146,6 +170,8 @@ struct List {
     seen: Vec<Printing>,
     /// As que vieram da rede.
     fresh: Vec<Printing>,
+    /// O `oracle_id` das cartas de teste de jogo, pelo que o índice e a rede disseram.
+    playtest: BTreeSet<String>,
 }
 
 pub(crate) async fn resolve(
@@ -217,13 +243,15 @@ impl List {
         let names = self.names.iter_mut().chain(&mut self.wholes);
         for ((key, name), mut printings) in names.zip(found) {
             printings.retain(goes_in_a_deck);
-            let cards = best(&printings, key);
-            let is_sure = |(how, card): &(Match, FoundCard)| {
-                matches!(how, Match::English { is_face: false }) && is_shown(&card.printing)
+            let cards = best(&printings, key, &self.playtest);
+            let is_sure = |found: &Candidate| {
+                let is_english = matches!(found.how, Match::English { is_face: false });
+                is_english && is_shown(&found.card.printing)
             };
             let is_sure = cards.first().is_some_and(is_sure);
-            let cards: Vec<_> = cards.into_iter().map(|(_, card)| card).collect();
-            if is_sure {
+            let cards: Vec<_> = cards.into_iter().map(|found| found.card).collect();
+            name.is_tied = is_sure && cards.len() > 1;
+            if is_sure && !name.is_tied {
                 name.cards = Some(cards);
             } else {
                 name.known = cards;
@@ -236,6 +264,16 @@ impl List {
     /// O índice tem todas as cartas de papel: o nome que ele acha, de qualquer tipo, já tem
     /// resposta. O que ele não tem pode ser de carta nova, de outro idioma ou só digital.
     async fn look_in_the_index(&mut self, inner: &Inner) {
+        self.ask_the_index(inner).await;
+        for name in self.names.values_mut().chain(self.wholes.values_mut()) {
+            if name.is_tied && name.is_open() {
+                name.cards = Some(name.known.clone());
+            }
+        }
+        self.prefer_wholes();
+    }
+
+    async fn ask_the_index(&mut self, inner: &Inner) {
         let names = || self.names.iter().chain(&self.wholes);
         let open = names().filter(|(_, name)| name.is_open());
         let (keys, texts): (Vec<_>, Vec<_>) = open
@@ -247,14 +285,17 @@ impl List {
         let Ok(found) = inner.index.by_names(texts).await else {
             return;
         };
-        for (key, printings) in keys.into_iter().zip(found) {
+        for (key, found) in keys.into_iter().zip(found) {
+            let playtest = found.iter().filter(|found| found.is_playtest);
+            let playtest = playtest.map(|found| found.printing.oracle_id.clone());
+            self.playtest.extend(playtest);
+            let printings: Vec<_> = found.into_iter().map(|found| found.printing).collect();
             let key = [key];
-            answer(&mut self.names, &key, &printings);
-            answer(&mut self.wholes, &key, &printings);
+            answer(&mut self.names, &key, &printings, &self.playtest);
+            answer(&mut self.wholes, &key, &printings, &self.playtest);
             // Não entram nas que se guardam: o aparelho não viu estas cartas.
             self.seen.extend(printings);
         }
-        self.prefer_wholes();
     }
 
     async fn look_in_the_web(
@@ -281,7 +322,7 @@ impl List {
     async fn ask_english(
         &mut self,
         inner: &Inner,
-        keys: Vec<String>,
+        keys: Vec<Wanted>,
         is_whole: bool,
         report: &dyn Fn(&Self),
     ) -> Result<(), SearchError> {
@@ -290,7 +331,7 @@ impl List {
             let names = if is_whole { &self.wholes } else { &self.names };
             let answered = collection(inner, &by_name(names, &keys)).await;
             let printings = match &answered {
-                Ok(page) => self.keep(page.printings(), &keys),
+                Ok(page) => self.keep(page, &keys),
                 Err(_) => Vec::new(),
             };
             let names = if is_whole {
@@ -300,8 +341,11 @@ impl List {
             };
             match answered {
                 Ok(page) => {
-                    answer(names, &keys, &printings);
+                    answer(names, &keys, &printings, &self.playtest);
                     note_digital(names, &keys, &page.digital());
+                    if !is_whole {
+                        doubt_playtest(names, &keys, &self.playtest);
+                    }
                 }
                 Err(failure) => {
                     if let Some((key, error)) = left.refused(keys, failure)? {
@@ -327,7 +371,10 @@ impl List {
     ) -> Result<(), SearchError> {
         let mut keys = unanswered(&self.names);
         if step == Step::Paper {
-            keys.retain(|key| !self.names[key].digital.is_empty());
+            keys.retain(|key| {
+                let name = &self.names[key];
+                !(name.digital.is_empty() && name.playtest.is_empty())
+            });
         }
         let mut left = Batches::new(queries(&self.names, keys));
         while let Some(keys) = left.next() {
@@ -338,8 +385,8 @@ impl List {
                 // A resposta não coube numa página: pode faltar carta de qualquer um.
                 Ok(page) if page.has_more && keys.len() > 1 => left.split(keys),
                 Ok(page) => {
-                    let printings = self.keep(page.printings(), &keys);
-                    answer(&mut self.names, &keys, &printings);
+                    let printings = self.keep(&page, &keys);
+                    answer(&mut self.names, &keys, &printings, &self.playtest);
                     if step == Step::Any {
                         self.conclude(&keys, &page, &mut left);
                     }
@@ -352,13 +399,21 @@ impl List {
             }
             report(self);
         }
+        if step == Step::Paper {
+            // Não há carta comum com o nome.
+            for name in self.names.values_mut().filter(|name| name.is_open()) {
+                if !name.playtest.is_empty() {
+                    name.cards = Some(std::mem::take(&mut name.playtest));
+                }
+            }
+        }
         Ok(())
     }
 
     /// Os nomes sem carta não existem, se a resposta dá essa certeza. Cada carta vem numa
     /// impressão só: a que veio por um nome pode ter escondido a de outro, que é
     /// perguntado de novo sozinho.
-    fn conclude(&mut self, keys: &[String], page: &Page, left: &mut Batches<String>) {
+    fn conclude(&mut self, keys: &[Wanted], page: &Page, left: &mut Batches<Wanted>) {
         for key in keys.iter().rev() {
             let Some(name) = self.names.get_mut(key).filter(|name| name.is_open()) else {
                 continue;
@@ -406,7 +461,9 @@ impl List {
     }
 
     /// Guarda as impressões que servem a um dos nomes pedidos. As outras ninguém pediu.
-    fn keep(&mut self, mut printings: Vec<Printing>, keys: &[String]) -> Vec<Printing> {
+    fn keep(&mut self, page: &Page, keys: &[Wanted]) -> Vec<Printing> {
+        self.playtest.extend(page.playtest());
+        let mut printings = page.printings();
         printings.retain(|printing| keys.iter().any(|key| matches(printing, key).is_some()));
         self.seen.extend(printings.iter().cloned());
         self.fresh.extend(printings.iter().cloned());
@@ -436,11 +493,13 @@ impl List {
     /// As edições pedidas que ainda não se viram, com o que pedir ao Scryfall.
     fn missing_editions(&self) -> Vec<((Set, String), Value)> {
         let mut missing = BTreeMap::new();
-        for asked in &self.asked {
+        // Entre duas de mesmo nome, basta que uma tenha a edição.
+        let unsettled = |asked: &&Asked| self.settle(asked).is_none();
+        for asked in self.asked.iter().filter(unsettled) {
             let (Some(set), Some(cards)) = (&asked.set, &self.names[&asked.key].cards) else {
                 continue;
             };
-            for card in cards {
+            for card in cards.iter().chain(&self.names[&asked.key].playtest) {
                 if !matches!(self.edition(set, card), Sought::Unknown) {
                     continue;
                 }
@@ -475,7 +534,7 @@ impl List {
             return Some(found.unwrap_or(Resolution::NotFound));
         };
         let mut is_known = true;
-        for card in cards {
+        for card in cards.iter().chain(&self.names[&asked.key].playtest) {
             match self.edition(set, card) {
                 Sought::Is(printing) => return Some(listed(asked, card, printing)),
                 Sought::Missing => {}
@@ -542,8 +601,8 @@ fn ready(asked: &Asked, card: &FoundCard, printing: Option<NewPrinting>) -> Box<
     })
 }
 
-fn enter(names: &mut Names, text: &str) -> String {
-    let key = key(text);
+fn enter(names: &mut Names, text: &str) -> Wanted {
+    let key = Wanted::new(text);
     let name = names.entry(key.clone()).or_default();
     if name.text.is_empty() {
         text.clone_into(&mut name.text);
@@ -562,33 +621,47 @@ fn whole_name(entry: &ParsedEntry) -> Option<String> {
     (is_there && entry.collector_number.is_none()).then_some(whole)
 }
 
-fn unanswered(names: &Names) -> Vec<String> {
+fn unanswered(names: &Names) -> Vec<Wanted> {
     let missing = names.iter().filter(|(_, name)| name.is_open());
     missing.map(|(key, _)| key.clone()).collect()
 }
 
 /// Anota as cartas achadas.
-fn answer(names: &mut Names, keys: &[String], printings: &[Printing]) {
+fn answer(names: &mut Names, keys: &[Wanted], printings: &[Printing], playtest: &BTreeSet<String>) {
     for key in keys {
-        let cards = best(printings, key);
+        let cards = best(printings, key, playtest);
         if let Some(name) = names.get_mut(key)
             && !cards.is_empty()
         {
-            name.cards = Some(cards.into_iter().map(|(_, card)| card).collect());
+            name.answer(cards);
         }
     }
 }
 
-fn note_digital(names: &mut Names, keys: &[String], printings: &[Printing]) {
+/// O pedido de lista traz uma carta por nome, e às vezes a de teste de jogo no lugar da comum.
+/// Antes de ficar com ela, pergunta-se pela outra.
+fn doubt_playtest(names: &mut Names, keys: &[Wanted], playtest: &BTreeSet<String>) {
+    for key in keys {
+        let Some(name) = names.get_mut(key) else {
+            continue;
+        };
+        let is_playtest = |card: &FoundCard| playtest.contains(&card.printing.oracle_id);
+        if let Some(cards) = name.cards.take_if(|cards| cards.iter().any(is_playtest)) {
+            name.playtest = cards;
+        }
+    }
+}
+
+fn note_digital(names: &mut Names, keys: &[Wanted], printings: &[Printing]) {
     for key in keys {
         if let Some(name) = names.get_mut(key) {
-            let cards = best(printings, key).into_iter();
-            name.digital = cards.map(|(_, card)| card).collect();
+            let cards = best(printings, key, &BTreeSet::new()).into_iter();
+            name.digital = cards.map(|found| found.card).collect();
         }
     }
 }
 
-fn fail(names: &mut Names, key: &str, error: SearchError) {
+fn fail(names: &mut Names, key: &Wanted, error: SearchError) {
     if let Some(name) = names.get_mut(key) {
         name.error = Some(error);
     }
@@ -599,8 +672,8 @@ fn batches<T: Clone>(all: &[T]) -> Vec<Vec<T>> {
 }
 
 /// Os nomes em perguntas que cabem no limite de tamanho.
-fn queries(names: &Names, keys: Vec<String>) -> Vec<Vec<String>> {
-    let mut all: Vec<Vec<String>> = Vec::new();
+fn queries(names: &Names, keys: Vec<Wanted>) -> Vec<Vec<Wanted>> {
+    let mut all: Vec<Vec<Wanted>> = Vec::new();
     let mut size = 0;
     for key in keys {
         let more = quoted(&names[&key].text).chars().count() + " or ".len();
@@ -626,7 +699,7 @@ fn first_face(name: &str) -> &str {
     if first.is_empty() { name } else { first }
 }
 
-fn by_name(names: &Names, keys: &[String]) -> Vec<Value> {
+fn by_name(names: &Names, keys: &[Wanted]) -> Vec<Value> {
     let texts = keys.iter().map(|key| &*names[key].text);
     texts
         .map(|text| json!({"name": first_face(text)}))

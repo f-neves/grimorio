@@ -15,8 +15,7 @@ use base64::engine::general_purpose::STANDARD;
 use common::{File, battery};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use grimorio_core::decks::Printing;
-use grimorio_core::search::IndexFile;
+use grimorio_core::search::{IndexFile, Listed};
 use grimorio_core::storage::StoreError;
 use grimorio_store::Store;
 use rusqlite::Connection;
@@ -32,6 +31,7 @@ battery! {
     a_store_without_a_folder
     by_part_of_the_name
     by_whole_name
+    an_index_without_the_playtest_mark
     a_question_does_not_cost_the_index
     a_file_that_spoils_is_dropped
     a_folder_that_did_not_open
@@ -87,6 +87,8 @@ fn index(updated_at: &str, format: u32) -> Vec<u8> {
         conn.execute("INSERT INTO names VALUES (?1, 0, ?2)", (key, at))
             .unwrap();
     }
+    // "Drop of Honey" faz de carta de teste de jogo.
+    conn.execute("INSERT INTO playtest VALUES (5)", []).unwrap();
     conn.execute("INSERT INTO names VALUES ('ice', 1, 3)", [])
         .unwrap();
     conn.serialize("main").unwrap().to_vec()
@@ -255,6 +257,7 @@ fn by_whole_name(file: &File) {
         "Nada",
         "Opt",
         "%",
+        "drop-of-honey",
     ];
     let names = names.map(str::to_owned);
     let mut store = open(file);
@@ -262,7 +265,12 @@ fn by_whole_name(file: &File) {
     let bytes = index(NEW, 1);
     send(&mut store, &announced(&bytes), &zipped(&bytes)).unwrap();
     let found = store.index_by_names(&names).unwrap();
-    let shown = |card: &Printing| card.printed_name.clone().unwrap_or(card.name.clone());
+    let shown = |found: &Listed| {
+        let card = &found.printing;
+        let name = card.printed_name.as_ref().unwrap_or(&card.name);
+        let mark = if found.is_playtest { " (teste)" } else { "" };
+        format!("{name}{mark}")
+    };
     let found: Vec<Vec<_>> = found
         .iter()
         .map(|all| all.iter().map(shown).collect())
@@ -279,8 +287,22 @@ fn by_whole_name(file: &File) {
             vec![],
             vec!["Opt"],
             vec![],
+            vec!["Drop of Honey (teste)"],
         ]
     );
+}
+
+/// O arquivo gerado antes de haver a marca das cartas de teste continua servindo.
+fn an_index_without_the_playtest_mark(file: &File) {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.deserialize_read_exact("main", &*index(NEW, 1), index(NEW, 1).len(), false)
+        .unwrap();
+    conn.execute_batch("DROP TABLE playtest").unwrap();
+    let bytes = conn.serialize("main").unwrap().to_vec();
+    let mut store = open(file);
+    send(&mut store, &announced(&bytes), &zipped(&bytes)).unwrap();
+    let found = store.index_by_names(&["Drop of Honey".to_owned()]).unwrap();
+    assert_eq!((found[0].len(), found[0][0].is_playtest), (1, false));
 }
 
 /// Texto colado por engano não acha nada, e o índice continua lá.

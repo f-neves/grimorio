@@ -1,5 +1,6 @@
 -- O índice de nomes: um arquivo à parte, só de leitura no aparelho. Mudança aqui muda o
--- `FORMAT`, e o programa antigo deixa de baixar o arquivo novo.
+-- `FORMAT`, e o programa antigo deixa de baixar o arquivo novo. Tabela a mais, que o
+-- programa antigo não lê e o novo aceita não achar, não muda.
 
 CREATE TABLE about (
   updated_at TEXT NOT NULL               -- quando o Scryfall gerou os dados
@@ -15,6 +16,11 @@ CREATE TABLE cards (
   mana_value     REAL NOT NULL,
   colors         TEXT NOT NULL,          -- letras WUBRG
   color_identity TEXT NOT NULL
+) STRICT;
+
+-- As que só saíram como teste de jogo: perdem para a comum de mesmo nome.
+CREATE TABLE playtest (
+  card INTEGER PRIMARY KEY REFERENCES cards (id)
 ) STRICT;
 
 -- De cada carta, uma impressão por nome que ela mostra: a inglesa, a portuguesa e as de

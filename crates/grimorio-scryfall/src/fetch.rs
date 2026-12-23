@@ -216,7 +216,7 @@ mod tests {
     use std::time::Duration;
 
     use grimorio_core::decks::Printing;
-    use grimorio_core::search::{CardIndex, IndexFile, IndexState, Search};
+    use grimorio_core::search::{CardIndex, IndexFile, IndexState, Listed, Search};
     use grimorio_core::storage::{Reply, StoreAccess, StoreError, StoreStatus};
     use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
@@ -299,7 +299,7 @@ mod tests {
             Box::pin(async { Ok(Vec::new()) })
         }
 
-        fn by_names(&self, _: Vec<String>) -> Reply<Vec<Vec<Printing>>> {
+        fn by_names(&self, _: Vec<String>) -> Reply<Vec<Vec<Listed>>> {
             Box::pin(async { Ok(Vec::new()) })
         }
 
