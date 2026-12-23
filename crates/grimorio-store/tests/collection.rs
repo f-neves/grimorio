@@ -1,0 +1,1577 @@
+//! Bateria da coleção, igual no aparelho e no navegador.
+#![expect(
+    clippy::unwrap_used,
+    reason = "num teste, o erro inesperado deve parar tudo"
+)]
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::{File, arm, battery, card, dump, now_ms, pending, printing, say};
+use grimorio_core::collection::{
+    CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit, CollectionWritten,
+    ImportId, ImportedLine, LocationId, NewCollectionCard, Place, SomeCopies, Totals, Withdrawal,
+    WithdrawnLine,
+};
+use grimorio_core::csv::{CardCondition, CardFinish};
+use grimorio_core::deck_import::CardZone;
+use grimorio_core::decks::{DeckChange, DeckId, NewDeckCard, Printing};
+use grimorio_core::storage::StoreError;
+use grimorio_store::Store;
+use rusqlite::Connection;
+
+#[cfg(target_arch = "wasm32")]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
+
+battery! {
+    line_identity
+    an_edition_keeps_the_place
+    moving_keeps_proxies_apart
+    moving_some_copies
+    undoing_a_move
+    conditions_do_not_mix
+    a_proxy_keeps_the_real_copies
+    editing_lines
+    trade_marks
+    locations
+    deleting_a_location
+    totals_count_real_cards
+    importing_tells_each_line
+    importing_twice
+    quantities
+    unknown_ids_change_nothing
+    withdrawing
+    withdrawing_by_name
+    where_cards_are
+    copies_for_a_deck
+    use_against_ownership
+    shared_between_decks
+    a_shared_card_that_gets_known
+    names_without_edition
+    new_printing_data
+    a_shared_card_and_a_new_oracle_id
+    editing_with_a_new_oracle_id
+    random_writes
+    failures_change_nothing
+    #[ignore = "só mede e imprime tempos: rode com --include-ignored"]
+    timings
+}
+
+/// Uma cópia comum, sem local.
+fn new(printing: Printing) -> NewCollectionCard {
+    NewCollectionCard {
+        name: printing.name.clone(),
+        printing: Some(printing),
+        ..loose("")
+    }
+}
+
+/// Uma cópia sem edição.
+fn loose(name: &str) -> NewCollectionCard {
+    NewCollectionCard {
+        name: name.to_owned(),
+        location: None,
+        quantity: 1,
+        finish: CardFinish::Nonfoil,
+        condition: CardCondition::NearMint,
+        proxy: false,
+        for_trade: false,
+        printing: None,
+    }
+}
+
+fn opt() -> NewCollectionCard {
+    new(printing("Opt", "a"))
+}
+
+fn times(quantity: u32, card: NewCollectionCard) -> NewCollectionCard {
+    NewCollectionCard { quantity, ..card }
+}
+
+fn at(location: &LocationId, card: NewCollectionCard) -> NewCollectionCard {
+    NewCollectionCard {
+        location: Some(location.clone()),
+        ..card
+    }
+}
+
+fn as_proxy(card: NewCollectionCard) -> NewCollectionCard {
+    NewCollectionCard {
+        proxy: true,
+        ..card
+    }
+}
+
+fn for_trade(card: NewCollectionCard) -> NewCollectionCard {
+    NewCollectionCard {
+        for_trade: true,
+        ..card
+    }
+}
+
+fn worn(card: NewCollectionCard) -> NewCollectionCard {
+    NewCollectionCard {
+        condition: CardCondition::HeavilyPlayed,
+        ..card
+    }
+}
+
+fn foil(card: NewCollectionCard) -> NewCollectionCard {
+    NewCollectionCard {
+        finish: CardFinish::Foil,
+        ..card
+    }
+}
+
+/// Grava as cartas e devolve o id de cada uma.
+fn add(store: &mut Store, cards: &[NewCollectionCard]) -> Vec<CollectionCardId> {
+    let id = |written: CollectionWritten| written.changed[0].id.clone();
+    cards
+        .iter()
+        .map(|card| id(store.add_to_collection(card).unwrap()))
+        .collect()
+}
+
+fn place(store: &mut Store, name: &str) -> LocationId {
+    store.create_location(name).unwrap().id
+}
+
+fn all(store: &Store) -> Vec<CollectionCard> {
+    store.collection_cards(&Place::Everywhere).unwrap()
+}
+
+/// "2 Opt-a NM Caixa", uma por linha da coleção.
+fn lines(store: &Store) -> Vec<String> {
+    let locations = store.shelves().unwrap().locations;
+    let describe = |c: CollectionCard| {
+        let printing = c.printing_id.unwrap_or(format!("{} pendente", c.name));
+        let mut line = format!("{} {printing} {}", c.quantity, c.condition.code());
+        if c.finish != CardFinish::Nonfoil {
+            line = format!("{line} {}", c.finish.code());
+        }
+        if c.proxy {
+            line.push_str(" proxy");
+        }
+        if c.for_trade {
+            line.push_str(" troca");
+        }
+        if let Some(id) = c.location {
+            let location = locations.iter().find(|location| location.id == id);
+            line = format!("{line} {}", location.unwrap().name);
+        }
+        line
+    };
+    all(store).into_iter().map(describe).collect()
+}
+
+fn named(name: &str) -> CardRef {
+    CardRef {
+        name: name.to_owned(),
+        oracle_id: None,
+    }
+}
+
+fn edit(card: &CollectionCardId) -> CollectionEdit {
+    CollectionEdit {
+        card: card.clone(),
+        printing: None,
+        name: None,
+        finish: None,
+        condition: None,
+    }
+}
+
+fn line_identity(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    add(&mut store, &[opt()]);
+    let written = store.add_to_collection(&times(2, opt())).unwrap();
+    assert_eq!(written.changed.len(), 1);
+    assert_eq!(written.changed[0].quantity, 3);
+    assert_eq!(written.changed[0].printing, Some(printing("Opt", "a")));
+    // Cada campo diferente abre outra linha.
+    let others = [
+        new(printing("Opt", "b")),
+        foil(opt()),
+        worn(opt()),
+        as_proxy(opt()),
+        at(&case, opt()),
+        loose("Opt"),
+    ];
+    for _ in 0..2 {
+        add(&mut store, &others);
+    }
+    assert_eq!(
+        lines(&store),
+        [
+            "3 Opt-a NM",
+            "2 Opt-b NM",
+            "2 Opt-a NM foil",
+            "2 Opt-a HP",
+            "2 Opt-a NM proxy",
+            "2 Opt-a NM Caixa",
+            "2 Opt pendente NM",
+        ]
+    );
+}
+
+/// Antes, a carta passava para o fichário que já tinha aquela edição.
+fn an_edition_keeps_the_place(file: &File) {
+    let mut store = file.store();
+    let (binder, case) = (place(&mut store, "Fichário"), place(&mut store, "Caixa"));
+    let ids = add(&mut store, &[at(&binder, opt()), at(&case, loose("Opt"))]);
+    let change = CollectionEdit {
+        printing: Some(printing("Opt", "a")),
+        ..edit(&ids[1])
+    };
+    let written = store.edit_collection(&[change]).unwrap();
+    assert_eq!(written.removed, []);
+    assert_eq!(lines(&store), ["1 Opt-a NM Fichário", "1 Opt-a NM Caixa"]);
+}
+
+/// Antes, uma real movida para junto de uma proxy virava proxy.
+fn moving_keeps_proxies_apart(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let cards = [as_proxy(at(&case, opt())), opt(), times(2, as_proxy(opt()))];
+    let ids = add(&mut store, &cards);
+    let written = store.move_collection(&ids[1..], Some(&case)).unwrap();
+    assert_eq!(
+        lines(&store),
+        ["3 Opt-a NM proxy Caixa", "1 Opt-a NM Caixa"]
+    );
+    assert_eq!(written.removed, [ids[2].clone()]);
+    // A que se juntou aponta para a que ficou, com a quantidade que tinha.
+    let conn = store.into_connection();
+    let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+    let sql = "SELECT merged_into, quantity FROM collection WHERE deleted_at IS NOT NULL";
+    let gone: (String, u32) = conn.query_row(sql, [], read).unwrap();
+    assert_eq!(gone, (ids[0].0.clone(), 2));
+}
+
+/// O "retirar de" do scanner: antes, desfazer perdia a cópia.
+fn moving_some_copies(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let ids = add(&mut store, &[times(3, worn(opt())), at(&case, opt())]);
+    store.set_for_trade(&ids[..1], true).unwrap();
+    let conn = store.into_connection();
+    conn.execute_batch("UPDATE collection SET tags = '[\"ramp\"]' WHERE condition = 'HP'")
+        .unwrap();
+    let mut store = Store::new(conn).unwrap();
+    let some = |card: &CollectionCardId, quantity| SomeCopies {
+        card: card.clone(),
+        quantity,
+    };
+    let moved = store.move_collection_copies(&[some(&ids[0], 1)], Some(&case));
+    let moved = moved.unwrap();
+    assert_eq!((moved.changed.len(), moved.removed.len()), (2, 0));
+    assert_eq!(moved.shelves.all.copies, 4);
+    // A parte leva a condição e a marca, e não se junta à NM.
+    let apart = [
+        "2 Opt-a HP troca",
+        "1 Opt-a NM Caixa",
+        "1 Opt-a HP troca Caixa",
+    ];
+    assert_eq!(lines(&store), apart);
+    let part = moved.changed[1].id.clone();
+
+    // A segunda soma na primeira, e para o mesmo local nada muda.
+    store
+        .move_collection_copies(&[some(&ids[0], 1)], Some(&case))
+        .unwrap();
+    assert_eq!(lines(&store)[2], "2 Opt-a HP troca Caixa");
+    let still = store.move_collection_copies(&[some(&part, 1)], Some(&case));
+    assert_eq!(still.unwrap().changed, []);
+
+    // Desfazer devolve as cópias à linha de onde saíram.
+    let back = store
+        .move_collection_copies(&[some(&part, 2)], None)
+        .unwrap();
+    assert_eq!(back.removed, [part]);
+    assert_eq!(back.changed[0].id, ids[0]);
+    assert_eq!(lines(&store), ["3 Opt-a HP troca", "1 Opt-a NM Caixa"]);
+
+    let twice = [some(&ids[0], 1), some(&ids[0], 1)];
+    let bad = [&twice[..], &[some(&ids[0], 0)], &[some(&ids[0], 4)]];
+    for copies in bad {
+        let error = store.move_collection_copies(copies, Some(&case));
+        assert!(matches!(error.unwrap_err(), StoreError::Invalid(_)));
+    }
+    let nobody = [
+        some(&ids[0], 1),
+        some(&CollectionCardId("nenhum".into()), 1),
+    ];
+    let lost = store.move_collection_copies(&nobody, Some(&case));
+    assert_eq!(lost, Err(StoreError::NotFound));
+    assert_eq!(lines(&store)[0], "3 Opt-a HP troca");
+
+    // As etiquetas vão com a parte.
+    store
+        .move_collection_copies(&[some(&ids[0], 1)], Some(&case))
+        .unwrap();
+    let conn = store.into_connection();
+    let sql = "SELECT COUNT(*) FROM collection WHERE deleted_at IS NULL AND tags = '[\"ramp\"]'";
+    let tagged: u32 = conn.query_row(sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(tagged, 2);
+}
+
+/// Mover parte das cópias e trazê-las de volta deixa tudo como estava, mesmo que no
+/// destino haja uma linha igual com outras etiquetas, ou outra marcada para troca.
+fn undoing_a_move(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    for (there, tags) in [
+        (at(&case, opt()), "'[\"ramp\"]'"),
+        (at(&case, opt()), "NULL"),
+        (at(&case, for_trade(opt())), "'[]'"),
+        (at(&case, worn(opt())), "NULL"),
+    ] {
+        store.clear_collection(&Place::Everywhere).unwrap();
+        let ids = add(&mut store, &[times(3, opt()), there]);
+        let conn = store.into_connection();
+        let sql = format!(
+            "UPDATE collection SET tags = CASE WHEN location_id IS NULL
+               THEN '[\"draw\"]' ELSE {tags} END"
+        );
+        conn.execute_batch(&sql).unwrap();
+        let alive = |conn: &Connection| -> Vec<(String, u32, bool, Option<String>)> {
+            let sql = "SELECT id, quantity, for_trade, tags FROM collection
+                       WHERE deleted_at IS NULL ORDER BY id";
+            let mut select = conn.prepare(sql).unwrap();
+            let read =
+                |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?));
+            let rows = select.query_map([], read).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        let before = alive(&conn);
+        let mut store_again = Store::new(conn).unwrap();
+        let some = |card: &CollectionCardId| SomeCopies {
+            card: card.clone(),
+            quantity: 2,
+        };
+        let moved = store_again.move_collection_copies(&[some(&ids[0])], Some(&case));
+        let moved = moved.unwrap();
+        let there = moved.changed.iter().find(|card| card.location.is_some());
+        let back = [some(&there.unwrap().id)];
+        store_again.move_collection_copies(&back, None).unwrap();
+        let conn = store_again.into_connection();
+        assert_eq!(alive(&conn), before);
+        store = Store::new(conn).unwrap();
+    }
+}
+
+/// Antes, 1 NM mais 1 HP viravam 2 NM.
+fn conditions_do_not_mix(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let ids = add(&mut store, &[opt(), worn(opt()), worn(loose("Opt"))]);
+    let change = CollectionEdit {
+        printing: Some(printing("Opt", "a")),
+        ..edit(&ids[2])
+    };
+    store.edit_collection(&[change]).unwrap();
+    store.move_collection(&ids[..2], Some(&case)).unwrap();
+    assert_eq!(lines(&store), ["1 Opt-a NM Caixa", "2 Opt-a HP Caixa"]);
+}
+
+/// Antes, 4 reais mais 1 proxy viravam 5 proxies.
+fn a_proxy_keeps_the_real_copies(file: &File) {
+    let mut store = file.store();
+    let ids = add(&mut store, &[times(4, opt()), as_proxy(opt())]);
+    assert_eq!(lines(&store), ["4 Opt-a NM", "1 Opt-a NM proxy"]);
+    // Só junta quando o usuário marca.
+    let written = store.set_collection_proxy(&ids[..1], true).unwrap();
+    assert_eq!(lines(&store), ["5 Opt-a NM proxy"]);
+    assert_eq!(written.changed[0].id, ids[1]);
+    assert_eq!(written.removed, [ids[0].clone()]);
+}
+
+fn editing_lines(file: &File) {
+    let mut store = file.store();
+    let ids = add(&mut store, &[opt(), times(2, new(printing("Opt", "b")))]);
+    // Trocar as edições entre si não mistura as linhas.
+    let swap = [("b", &ids[0]), ("a", &ids[1])].map(|(edition, id)| CollectionEdit {
+        printing: Some(printing("Opt", edition)),
+        ..edit(id)
+    });
+    let written = store.edit_collection(&swap).unwrap();
+    assert_eq!(written.removed, []);
+    assert_eq!(lines(&store), ["1 Opt-b NM", "2 Opt-a NM"]);
+
+    let change = CollectionEdit {
+        name: Some(" Optar ".to_owned()),
+        finish: Some(CardFinish::Etched),
+        condition: Some(CardCondition::Damaged),
+        ..edit(&ids[0])
+    };
+    let written = store.edit_collection(&[change]).unwrap();
+    assert_eq!(written.changed[0].name, "Optar");
+    assert_eq!(lines(&store), ["1 Opt-b DMG etched", "2 Opt-a NM"]);
+
+    let twice = [edit(&ids[0]), edit(&ids[0])];
+    let error = store.edit_collection(&twice).unwrap_err();
+    assert!(matches!(error, StoreError::Invalid(_)));
+    let nameless = CollectionEdit {
+        name: Some(" ".to_owned()),
+        ..edit(&ids[0])
+    };
+    let error = store.edit_collection(&[nameless]).unwrap_err();
+    assert!(matches!(error, StoreError::Invalid(_)));
+}
+
+fn trade_marks(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let ids = add(&mut store, &[opt(), at(&case, opt())]);
+    store.set_for_trade(&ids[..1], true).unwrap();
+    // Cópia nova não entra marcada, e a marcada não marca as outras.
+    add(&mut store, &[opt(), for_trade(opt())]);
+    store.move_collection(&ids[..1], Some(&case)).unwrap();
+    let apart = ["2 Opt-a NM troca Caixa", "1 Opt-a NM Caixa", "1 Opt-a NM"];
+    assert_eq!(lines(&store), apart);
+    // Só junta quando o usuário iguala as duas.
+    let written = store.set_for_trade(&ids[..1], false).unwrap();
+    assert_eq!(written.removed, ids[..1]);
+    assert_eq!(lines(&store), ["3 Opt-a NM Caixa", "1 Opt-a NM"]);
+}
+
+fn locations(file: &File) {
+    let mut store = file.store();
+    let names = |store: &Store| -> Vec<String> {
+        let locations = store.shelves().unwrap().locations.into_iter();
+        locations.map(|location| location.name).collect()
+    };
+    let case = place(&mut store, " Caixa ");
+    let binder = place(&mut store, "Fichário");
+    assert_eq!(place(&mut store, "FICHARIO"), binder);
+    let bag = place(&mut store, "Bolsa");
+    assert_eq!(names(&store), ["Caixa", "Fichário", "Bolsa"]);
+    store
+        .reorder_locations(&[bag.clone(), binder.clone()])
+        .unwrap();
+    assert_eq!(names(&store), ["Bolsa", "Fichário", "Caixa"]);
+
+    assert_eq!(store.rename_location(&case, "CAIXA").unwrap().name, "CAIXA");
+    let taken = store.rename_location(&case, "bolsa");
+    assert_eq!(taken, Err(StoreError::NameTaken));
+    let error = store.rename_location(&case, " ").unwrap_err();
+    assert!(matches!(error, StoreError::Invalid(_)));
+    assert!(matches!(
+        store.create_location(" ").unwrap_err(),
+        StoreError::Invalid(_)
+    ));
+
+    // Sem capa escolhida, vale a impressão mais cara do local.
+    let costly = Printing {
+        mana_value: 7.0,
+        ..printing("Karn", "a")
+    };
+    add(&mut store, &[at(&case, opt()), at(&case, new(costly))]);
+    let written = store.set_location_cover(&case, Some("Opt-a")).unwrap();
+    assert_eq!(written.cover.as_deref(), Some("Opt-a"));
+    assert_eq!(written.priciest.as_deref(), Some("Karn-a"));
+    assert_eq!(written.totals.copies, 2);
+    assert_eq!(store.set_location_cover(&case, None).unwrap().cover, None);
+}
+
+fn deleting_a_location(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let cards = [
+        opt(),
+        at(&case, times(2, opt())),
+        at(&case, worn(opt())),
+        at(&case, as_proxy(opt())),
+    ];
+    let ids = add(&mut store, &cards);
+    let written = store.delete_location(&case).unwrap();
+    assert_eq!(written.removed, [ids[1].clone()]);
+    assert_eq!(written.shelves.locations, []);
+    assert_eq!(
+        lines(&store),
+        ["3 Opt-a NM", "1 Opt-a HP", "1 Opt-a NM proxy"]
+    );
+    assert_eq!(store.delete_location(&case), Err(StoreError::NotFound));
+    // O nome fica livre, e é outro local.
+    assert_ne!(place(&mut store, "Caixa"), case);
+}
+
+/// Antes, o valor da coleção somava as proxies.
+fn totals_count_real_cards(file: &File) {
+    let mut store = file.store();
+    let (case, empty) = (place(&mut store, "Caixa"), place(&mut store, "Vazia"));
+    let cards = [
+        times(3, opt()),
+        at(&case, times(2, new(printing("Opt", "b")))),
+        at(&case, new(printing("Negate", "a"))),
+        at(&case, as_proxy(times(9, new(printing("Karn", "a"))))),
+        // Sem edição, mas é a mesma carta.
+        loose("opt"),
+        loose("Não sei qual"),
+    ];
+    add(&mut store, &cards);
+    let shelves = store.shelves().unwrap();
+    let totals = |copies, proxies, cards, pending| Totals {
+        copies,
+        proxies,
+        cards,
+        pending,
+    };
+    assert_eq!(shelves.unplaced, totals(5, 0, 2, 2));
+    assert_eq!(shelves.locations[0].totals, totals(3, 9, 2, 0));
+    assert_eq!(shelves.locations[1].id, empty);
+    assert_eq!(shelves.locations[1].totals, Totals::default());
+    assert_eq!(shelves.all, totals(8, 9, 3, 2));
+
+    let pending = store.pending_collection().unwrap();
+    assert_eq!(pending.len(), 2);
+    let count = |place: &Place| store.collection_cards(place).unwrap().len();
+    assert_eq!(count(&Place::Unplaced), 3);
+    assert_eq!(count(&Place::Location(case)), 3);
+}
+
+/// Antes, a tela dizia que tudo tinha entrado.
+fn importing_tells_each_line(file: &File) {
+    let mut store = file.store();
+    let bad = Printing {
+        oracle_id: String::new(),
+        ..printing("Ruim", "a")
+    };
+    let list = [
+        opt(),
+        times(0, opt()),
+        times(2, opt()),
+        loose(" "),
+        new(bad),
+        loose("Negate"),
+    ];
+    let done = store
+        .import_collection(&ImportId("um".into()), &list)
+        .unwrap();
+    let result = |line: &ImportedLine| match line {
+        ImportedLine::Added(id) => {
+            let card = done.written.changed.iter().find(|card| card.id == *id);
+            card.unwrap().name.clone()
+        }
+        ImportedLine::Refused(reason) => reason.clone().into_owned(),
+    };
+    assert_eq!(
+        done.lines.iter().map(result).collect::<Vec<_>>(),
+        [
+            "Opt",
+            "carta com quantidade zero",
+            "Opt",
+            "carta sem nome",
+            "impressão sem id ou sem oracle_id",
+            "Negate",
+        ]
+    );
+    assert!(!done.is_repeated);
+    assert_eq!(done.written.shelves.all.pending, 1);
+    assert_eq!(lines(&store), ["3 Opt-a NM", "1 Negate pendente NM"]);
+
+    // Local que não existe não é defeito da linha: nada entra.
+    let nowhere = [opt(), at(&LocationId("nenhum".into()), opt())];
+    let result = store.import_collection(&ImportId("dois".into()), &nowhere);
+    assert_eq!(result.unwrap_err(), StoreError::NotFound);
+    assert_eq!(lines(&store)[0], "3 Opt-a NM");
+}
+
+/// Antes, tentar de novo depois de um erro somava tudo outra vez.
+fn importing_twice(file: &File) {
+    let mut store = file.store();
+    let (id, list) = (ImportId("um".into()), [opt(), loose(" ")]);
+    let first = store.import_collection(&id, &list).unwrap();
+    // A resposta pode ter se perdido com o banco caído: vale para outra abertura.
+    drop(store);
+    let mut store = file.store();
+    let again = store.import_collection(&id, &list).unwrap();
+    assert!(again.is_repeated);
+    assert_eq!(again.lines, first.lines);
+    assert_eq!(again.written.changed, []);
+    assert_eq!(lines(&store), ["1 Opt-a NM"]);
+
+    // A mesma lista confirmada outra vez pelo usuário soma.
+    let other = ImportId("dois".into());
+    store.import_collection(&other, &list).unwrap();
+    assert_eq!(lines(&store), ["2 Opt-a NM"]);
+    // O id não serve para outra lista: ela ficaria de fora sem aviso.
+    for (id, list) in [
+        (&id, vec![loose("Negate")]),
+        (&ImportId(" ".into()), vec![]),
+    ] {
+        let error = store.import_collection(id, &list).unwrap_err();
+        assert!(matches!(error, StoreError::Invalid(_)));
+    }
+    assert_eq!(lines(&store), ["2 Opt-a NM"]);
+}
+
+fn quantities(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let cards = [opt(), foil(opt()), at(&case, opt()), at(&case, worn(opt()))];
+    let ids = add(&mut store, &cards);
+    let written = store.set_collection_quantity(&ids[0], 7).unwrap();
+    assert_eq!(written.changed[0].quantity, 7);
+    assert_eq!(written.shelves.all.copies, 10);
+    let written = store.set_collection_quantity(&ids[0], 0).unwrap();
+    assert_eq!(
+        (written.changed, written.removed),
+        (vec![], ids[..1].to_vec())
+    );
+    let written = store.remove_from_collection(&[ids[1].clone(), ids[1].clone()]);
+    assert_eq!(written.unwrap().removed, ids[1..2]);
+
+    add(&mut store, &[opt()]);
+    let written = store.clear_collection(&Place::Location(case)).unwrap();
+    assert_eq!(written.removed.len(), 2);
+    assert_eq!(lines(&store), ["1 Opt-a NM"]);
+    assert_eq!(written.shelves.locations.len(), 1);
+    store.clear_collection(&Place::Unplaced).unwrap();
+    assert_eq!(lines(&store), [""; 0]);
+    add(&mut store, &[opt()]);
+    let written = store.clear_collection(&Place::Everywhere).unwrap();
+    assert_eq!(written.shelves.all, Totals::default());
+
+    for bad in [times(0, opt()), loose(" ")] {
+        let error = store.add_to_collection(&bad).unwrap_err();
+        assert!(matches!(error, StoreError::Invalid(_)));
+    }
+}
+
+fn unknown_ids_change_nothing(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let known = add(&mut store, &[opt()]).remove(0);
+    let ids = [known, CollectionCardId("nenhum".into())];
+    let nowhere = LocationId("nenhum".into());
+    let before = lines(&store);
+    let results = [
+        store.move_collection(&ids, Some(&case)),
+        store.move_collection(&ids[..1], Some(&nowhere)),
+        store.set_collection_proxy(&ids, true),
+        store.set_for_trade(&ids, true),
+        store.remove_from_collection(&ids),
+        store.set_collection_quantity(&ids[1], 1),
+        store.edit_collection(&[edit(&ids[1])]),
+        store.add_to_collection(&at(&nowhere, opt())),
+        store.clear_collection(&Place::Location(nowhere.clone())),
+        store.delete_location(&nowhere),
+    ];
+    for result in results {
+        assert_eq!(result, Err(StoreError::NotFound));
+    }
+    let place = Place::Location(nowhere.clone());
+    assert_eq!(store.collection_cards(&place), Err(StoreError::NotFound));
+    let withdrawn = store.withdraw(&[], &place, false);
+    assert_eq!(withdrawn, Err(StoreError::NotFound));
+    let renamed = store.rename_location(&nowhere, "Outro");
+    assert_eq!(renamed, Err(StoreError::NotFound));
+    let covered = store.set_location_cover(&nowhere, None);
+    assert_eq!(covered, Err(StoreError::NotFound));
+    let ordered = store.reorder_locations(&[nowhere]);
+    assert_eq!(ordered, Err(StoreError::NotFound));
+    assert_eq!(lines(&store), before);
+}
+
+fn take(name: &str, quantity: u32) -> Withdrawal {
+    Withdrawal {
+        card: named(name),
+        printing_id: None,
+        quantity,
+    }
+}
+
+fn withdrawing(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let cards = [
+        as_proxy(times(5, opt())),
+        foil(opt()),
+        times(2, opt()),
+        at(&case, new(printing("Opt", "b"))),
+    ];
+    let ids = add(&mut store, &cards);
+    // A lista pode citar a carta duas vezes: a segunda acha o que a primeira deixou.
+    let asked = [take("opt", 1), take("Opt", 2), take("Negate", 3)];
+    let done = store.withdraw(&asked, &Place::Unplaced, false).unwrap();
+    let summary: Vec<_> = done
+        .lines
+        .iter()
+        .map(|line| {
+            let taken = line.taken.iter();
+            let taken = taken.map(|taken| (&taken.card.id, taken.quantity));
+            (taken.collect::<Vec<_>>(), line.missing)
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            (vec![(&ids[2], 1)], 0),
+            (vec![(&ids[2], 1), (&ids[1], 1)], 0),
+            (vec![], 3),
+        ]
+    );
+    assert_eq!(done.written.changed, []);
+    assert_eq!(done.written.removed, [ids[2].clone(), ids[1].clone()]);
+    assert_eq!(lines(&store), ["5 Opt-a NM proxy", "1 Opt-b NM Caixa"]);
+
+    // Só a impressão pedida.
+    let only = Withdrawal {
+        printing_id: Some("Opt-a".to_owned()),
+        ..take("Opt", 1)
+    };
+    let done = store.withdraw(&[only], &Place::Everywhere, false).unwrap();
+    assert_eq!(done.lines[0].missing, 1);
+    // De todos os locais; as proxies só se pedidas, e depois das reais.
+    let done = store
+        .withdraw(&[take("Opt", 9)], &Place::Everywhere, false)
+        .unwrap();
+    assert_eq!((done.lines[0].taken.len(), done.lines[0].missing), (1, 8));
+    add(&mut store, &[opt()]);
+    let done = store
+        .withdraw(&[take("Opt", 3)], &Place::Everywhere, true)
+        .unwrap();
+    assert!(!done.lines[0].taken[0].card.proxy);
+    assert_eq!(done.lines[0].missing, 0);
+    assert_eq!(lines(&store), ["3 Opt-a NM proxy"]);
+}
+
+/// Duas cartas com o mesmo nome impresso: tirar pelo nome não escolhe uma.
+fn withdrawing_by_name(file: &File) {
+    let mut store = file.store();
+    let printed = |name: &str| Printing {
+        printed_name: Some("Negar".to_owned()),
+        ..printing(name, "pt")
+    };
+    add(
+        &mut store,
+        &[new(printed("Negate")), new(printed("Cancel"))],
+    );
+    let done = store
+        .withdraw(&[take("Negar", 1)], &Place::Everywhere, false)
+        .unwrap();
+    assert_eq!(done.lines[0].missing, 1);
+    let sure = Withdrawal {
+        card: CardRef {
+            name: "Negar".to_owned(),
+            oracle_id: Some("oracle-Cancel".to_owned()),
+        },
+        ..take("", 1)
+    };
+    store.withdraw(&[sure], &Place::Everywhere, false).unwrap();
+    assert_eq!(lines(&store), ["1 Negate-pt NM"]);
+    // Pelo nome em inglês não há dúvida.
+    store
+        .withdraw(&[take("Negate", 1)], &Place::Everywhere, false)
+        .unwrap();
+    assert_eq!(lines(&store), [""; 0]);
+}
+
+/// Um deck com estas cartas.
+fn deck(store: &mut Store, name: &str, cards: &[NewDeckCard]) -> DeckId {
+    let deck = store.create_deck(name, None).unwrap().id;
+    for card in cards {
+        store.add_card(&deck, card).unwrap();
+    }
+    deck
+}
+
+fn copies(quantity: u32, zone: CardZone, proxy: bool, card: NewDeckCard) -> NewDeckCard {
+    NewDeckCard {
+        quantity,
+        zone,
+        proxy,
+        ..card
+    }
+}
+
+fn where_cards_are(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let other = || card(printing("Opt", "b"));
+    let cards = [
+        card(printing("Opt", "a")),
+        copies(2, CardZone::Main, false, other()),
+        copies(1, CardZone::Side, true, other()),
+        card(printing("Negate", "a")),
+    ];
+    let one = deck(&mut store, "Um", &cards);
+    let gone = deck(&mut store, "Apagado", &cards);
+    store.delete_deck(&gone).unwrap();
+    let mine = [
+        opt(),
+        at(&case, opt()),
+        at(&case, new(printing("Opt", "b"))),
+    ];
+    add(&mut store, &mine);
+
+    let found = store.find_cards(&[named("Karn"), named("opt")]).unwrap();
+    assert_eq!(found[0].card, named("Karn"));
+    assert_eq!(
+        (&found[0].decks[..], &found[0].locations[..]),
+        (&[][..], &[][..])
+    );
+    let opt = &found[1];
+    let decks: Vec<_> = opt
+        .decks
+        .iter()
+        .map(|it| (&it.deck, it.zone, it.proxy, it.quantity))
+        .collect();
+    assert_eq!(
+        decks,
+        [
+            (&one, CardZone::Main, false, 3),
+            (&one, CardZone::Side, true, 1)
+        ]
+    );
+    let locations: Vec<_> = opt
+        .locations
+        .iter()
+        .map(|it| (it.location.as_ref(), it.proxy, it.quantity))
+        .collect();
+    assert_eq!(locations, [(None, false, 1), (Some(&case), false, 2)]);
+}
+
+fn copies_for_a_deck(file: &File) {
+    let mut store = file.store();
+    let cards = [
+        card(printing("Opt", "a")),
+        copies(1, CardZone::Side, false, card(printing("Opt", "b"))),
+        card(printing("Negate", "a")),
+        pending("opt"),
+    ];
+    let id = deck(&mut store, "Um", &cards);
+    let mine = [
+        times(3, new(printing("Opt", "c"))),
+        as_proxy(times(9, new(printing("Negate", "a")))),
+        new(printing("Karn", "a")),
+    ];
+    add(&mut store, &mine);
+    let copies = store.deck_copies(&id).unwrap();
+    let lines = store.read_deck(&id).unwrap().cards;
+    let ids = |found: &[_]| found.len();
+    assert_eq!(ids(&copies), lines.len());
+    assert!(
+        copies
+            .iter()
+            .zip(&lines)
+            .all(|(one, line)| one.card == line.id)
+    );
+    let counts: Vec<u64> = copies.iter().map(|one| one.copies).collect();
+    assert_eq!(counts, [3, 3, 0, 3]);
+    let nowhere = store.deck_copies(&DeckId("nenhum".into()));
+    assert_eq!(nowhere, Err(StoreError::NotFound));
+}
+
+fn counts(found: &CardUse) -> (u64, u64, u64, u64) {
+    (
+        found.owned(),
+        found.used(),
+        found.proxies(),
+        found.missing(),
+    )
+}
+
+fn use_against_ownership(file: &File) {
+    let mut store = file.store();
+    let plains = Printing {
+        type_line: "Basic Land".to_owned(),
+        ..printing("Plains", "a")
+    };
+    let cards = [
+        copies(2, CardZone::Main, false, card(printing("Opt", "a"))),
+        copies(1, CardZone::Side, true, card(printing("Opt", "a"))),
+        copies(4, CardZone::Maybe, false, card(printing("Opt", "b"))),
+        copies(9, CardZone::Main, false, card(plains)),
+        pending("Ilha"),
+        pending("Solta"),
+    ];
+    deck(&mut store, "Um", &cards);
+    let ghost = deck(&mut store, "Virtual", &cards[..1]);
+    let only = card(printing("Karn", "a"));
+    store.add_card(&ghost, &only).unwrap();
+    store
+        .update_deck(&ghost, &DeckChange::Virtual(true))
+        .unwrap();
+    add(&mut store, &[times(5, opt()), as_proxy(times(9, opt()))]);
+    add(&mut store, &[new(printing("Negate", "a"))]);
+
+    let usage = store.card_usage().unwrap();
+    let names: Vec<_> = usage.iter().map(|found| &*found.card.name).collect();
+    // Sem básicos, e sem a carta que nenhum deck tem.
+    assert_eq!(names, ["Karn", "Opt", "Solta"]);
+    // 5 na coleção e 2 no deck, que cobrem as 2 do virtual; falta a que é proxy.
+    assert_eq!(counts(&usage[1]), (7, 2, 1, 1));
+    // O virtual pede a carta que não existe.
+    assert_eq!(counts(&usage[0]), (0, 0, 0, 1));
+    assert_eq!(usage[0].requested(), 1);
+    // Pedir não reserva: com 6 pedidas e 5 livres, falta mais uma, e o deck físico
+    // continua com as dele.
+    let more = copies(4, CardZone::Side, false, card(printing("Opt", "b")));
+    store.add_card(&ghost, &more).unwrap();
+    let usage = store.card_usage().unwrap();
+    assert_eq!(counts(&usage[1]), (7, 2, 1, 2));
+}
+
+fn shared_between_decks(file: &File) {
+    let mut store = file.store();
+    for name in ["Um", "Dois", "Três"] {
+        deck(&mut store, name, &[card(printing("Opt", "a"))]);
+    }
+    let usage = |store: &Store| counts(&store.card_usage().unwrap()[0]);
+    assert_eq!(usage(&store), (3, 3, 0, 0));
+    // A mesma cópia serve aos três.
+    let found = store.set_shared(&named("Opt"), Some(1)).unwrap();
+    assert_eq!((found.shared, counts(&found)), (Some(1), (1, 3, 0, 2)));
+    add(&mut store, &[opt()]);
+    assert_eq!(usage(&store), (2, 3, 0, 1));
+    store.set_shared(&named("OPT"), Some(4)).unwrap();
+    assert_eq!(usage(&store), (5, 3, 0, 0));
+    let conn = store.into_connection();
+    let sql = "SELECT COUNT(*) FROM shared_cards";
+    let rows: u32 = conn.query_row(sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(rows, 1, "a mesma linha muda");
+    let mut store = Store::new(conn).unwrap();
+    assert_eq!(store.set_shared(&named("Opt"), None).unwrap().shared, None);
+    assert_eq!(usage(&store), (4, 3, 0, 0));
+    let error = store.set_shared(&named(" "), Some(1)).unwrap_err();
+    assert!(matches!(error, StoreError::Invalid(_)));
+}
+
+/// A carta marcada só pelo nome é a mesma depois de ganhar edição.
+fn a_shared_card_that_gets_known(file: &File) {
+    let mut store = file.store();
+    let id = deck(&mut store, "Um", &[pending("Opt")]);
+    store.set_shared(&named("Opt"), Some(2)).unwrap();
+    store.add_card(&id, &card(printing("Opt", "a"))).unwrap();
+    let usage = store.card_usage().unwrap();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0].shared, Some(2));
+    let known = CardRef {
+        oracle_id: Some("oracle-Opt".to_owned()),
+        ..named("Opt")
+    };
+    store.set_shared(&known, Some(3)).unwrap();
+    let conn = store.into_connection();
+    let sql = "SELECT oracle_id, quantity FROM shared_cards WHERE deleted_at IS NULL";
+    let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+    let rows: (String, u32) = conn.query_row(sql, [], read).unwrap();
+    assert_eq!(rows, ("oracle-Opt".to_owned(), 3));
+}
+
+/// O nome acha a carta como na importação de lista.
+fn names_without_edition(file: &File) {
+    let mut store = file.store();
+    let two_faces = Printing {
+        printed_name: Some("Fogo // Gelo".to_owned()),
+        ..printing("Fire // Ice", "pt")
+    };
+    let copies = |store: &Store, name: &str| {
+        let found = store.find_cards(&[named(name)]).unwrap();
+        found[0].in_collection()
+    };
+    let cards = [
+        new(two_faces),
+        loose("Ice"),
+        loose("Fogo // Gelo"),
+        loose("Zelo"),
+    ];
+    add(&mut store, &cards);
+    for (name, wanted) in [("Fire // Ice", 3), ("Fogo", 3), ("Zelo", 1), ("Nada", 0)] {
+        assert_eq!(copies(&store, name), wanted, "{name}");
+    }
+    assert_eq!(store.shelves().unwrap().all.cards, 2);
+    // O nome inteiro em inglês de uma linha ganha da face.
+    let shown = NewCollectionCard {
+        name: "Gelado".to_owned(),
+        ..new(printing("Ice", "a"))
+    };
+    add(&mut store, &[shown]);
+    assert_eq!(copies(&store, "Ice"), 2);
+    assert_eq!(copies(&store, "Fire // Ice"), 2);
+    // A face de uma carta sem edição também serve.
+    add(&mut store, &[loose("Vida // Morte"), loose("Morte")]);
+    assert_eq!(copies(&store, "Vida // Morte"), 2);
+    // Com duas donas, fica à parte.
+    add(&mut store, &[new(printing("Morte // Fim", "a"))]);
+    assert_eq!(copies(&store, "Morte"), 1);
+    assert_eq!(copies(&store, "Vida // Morte"), 1);
+}
+
+/// Os dados novos de uma impressão chegam às linhas que já a usavam.
+fn new_printing_data(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let ids = add(&mut store, &[opt(), at(&case, opt())]);
+    let fresh = Printing {
+        oracle_id: "oracle-novo".to_owned(),
+        ..printing("Opt", "a")
+    };
+    let written = store.add_to_collection(&foil(new(fresh.clone()))).unwrap();
+    assert_eq!(written.changed.len(), 3);
+    for card in &written.changed {
+        assert_eq!(card.printing.as_ref(), Some(&fresh));
+        assert_eq!(card.oracle_id.as_deref(), Some("oracle-novo"));
+    }
+    assert!(
+        ids.iter()
+            .all(|id| written.changed.iter().any(|card| card.id == *id))
+    );
+}
+
+/// O Scryfall troca o `oracle_id`: a marca de usada em múltiplos decks vai junto.
+fn a_shared_card_and_a_new_oracle_id(file: &File) {
+    let mut store = file.store();
+    let opt = |edition, oracle: &str| Printing {
+        oracle_id: oracle.to_owned(),
+        ..printing("Opt", edition)
+    };
+    let known = |oracle: &str| CardRef {
+        oracle_id: Some(oracle.to_owned()),
+        ..named("Opt")
+    };
+    let four = |printing| NewDeckCard {
+        quantity: 4,
+        ..card(printing)
+    };
+    for name in ["Um", "Dois"] {
+        deck(&mut store, name, &[four(opt("a", "velho"))]);
+    }
+    // Uma impressão que nenhuma linha usa fica com o `oracle_id` velho.
+    let other = deck(&mut store, "Três", &[card(opt("b", "velho"))]);
+    store.clear_deck(&other).unwrap();
+    let before = store.set_shared(&known("velho"), Some(4)).unwrap();
+    assert_eq!(before.shared, Some(4));
+    add(&mut store, &[new(opt("a", "novo"))]);
+    let after = store.find_cards(&[known("novo")]).unwrap().remove(0);
+    assert_eq!(after.shared, Some(4));
+    // Só a que acabou de entrar na coleção deixa de faltar.
+    assert_eq!((before.missing(), after.missing()), (4, 3));
+
+    // As duas marcadas viram uma, com a quantidade maior.
+    store.set_shared(&known("outro"), Some(7)).unwrap();
+    add(&mut store, &[new(opt("a", "outro"))]);
+    let found = store.find_cards(&[known("outro"), known("novo")]).unwrap();
+    assert_eq!([found[0].shared, found[1].shared], [Some(7), None]);
+}
+
+/// A impressão que uma mudança traz vale para as linhas das outras.
+fn editing_with_a_new_oracle_id(file: &File) {
+    let mut store = file.store();
+    let ids = add(&mut store, &[opt(), foil(opt())]);
+    let edit = |at: usize, finish, printing| CollectionEdit {
+        card: ids[at].clone(),
+        printing,
+        name: None,
+        finish: Some(finish),
+        condition: None,
+    };
+    let fresh = Printing {
+        oracle_id: "oracle-novo".to_owned(),
+        ..printing("Opt", "a")
+    };
+    let edits = [
+        edit(0, CardFinish::Etched, None),
+        edit(1, CardFinish::Foil, Some(fresh)),
+    ];
+    let written = store.edit_collection(&edits).unwrap();
+    assert_eq!(written.changed.len(), 2);
+    for card in written.changed {
+        assert_eq!(card.oracle_id.as_deref(), Some("oracle-novo"));
+    }
+}
+
+/// Impressão ou nome, acabamento, condição, proxy, local e marca de troca.
+type Key = (
+    String,
+    &'static str,
+    &'static str,
+    bool,
+    Option<LocationId>,
+    bool,
+);
+
+/// As cópias de cada linha.
+type Model = BTreeMap<Key, u64>;
+
+fn key(card: &CollectionCard) -> Key {
+    let printing = card.printing_id.clone();
+    (
+        printing.unwrap_or_else(|| format!("nome:{}", card.name.to_lowercase())),
+        card.finish.code(),
+        card.condition.code(),
+        card.proxy,
+        card.location.clone(),
+        card.for_trade,
+    )
+}
+
+fn new_key(card: &NewCollectionCard) -> Key {
+    let printing = card.printing.as_ref().map(|printing| printing.id.clone());
+    (
+        printing.unwrap_or_else(|| format!("nome:{}", card.name.to_lowercase())),
+        card.finish.code(),
+        card.condition.code(),
+        card.proxy,
+        card.location.clone(),
+        card.for_trade,
+    )
+}
+
+fn put(model: &mut Model, key: Key, copies: u64) {
+    *model.entry(key).or_default() += copies;
+}
+
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % u64::try_from(sides).unwrap()).unwrap()
+    }
+
+    fn pick<T: Clone>(&mut self, from: &[T]) -> T {
+        from[self.roll(from.len())].clone()
+    }
+
+    fn card(&mut self, locations: &[Option<LocationId>]) -> NewCollectionCard {
+        let name = self.pick(&["Opt", "Negate"]);
+        let base = match self.roll(4) {
+            0 => loose(name),
+            1 => new(printing(name, "b")),
+            _ => new(printing(name, "a")),
+        };
+        NewCollectionCard {
+            location: self.pick(locations),
+            quantity: u32::try_from(1 + self.roll(4)).unwrap(),
+            finish: self.pick(&[CardFinish::Nonfoil, CardFinish::Foil]),
+            condition: self.pick(&[CardCondition::NearMint, CardCondition::HeavilyPlayed]),
+            proxy: self.roll(3) == 0,
+            for_trade: self.roll(4) == 0,
+            ..base
+        }
+    }
+
+    /// De nenhuma a três linhas.
+    fn some(&mut self, cards: &[CollectionCard]) -> Vec<CollectionCard> {
+        let count = self.roll(4).min(cards.len());
+        let first = self.roll(cards.len().max(1));
+        cards
+            .iter()
+            .cycle()
+            .skip(first)
+            .take(count)
+            .cloned()
+            .collect()
+    }
+}
+
+fn random_writes(_: &File) {
+    for seed in 1..=20 {
+        let mut store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        random_run(&mut store, seed);
+    }
+}
+
+/// As linhas mudadas saem do modelo e voltam com a chave nova.
+fn change_lines(model: &mut Model, cards: &[CollectionCard], change: impl Fn(&mut Key, &mut u64)) {
+    let gone: Vec<_> = cards
+        .iter()
+        .map(|card| (key(card), model.remove(&key(card)).unwrap()))
+        .collect();
+    for (mut key, mut line) in gone {
+        change(&mut key, &mut line);
+        if line > 0 {
+            put(model, key, line);
+        }
+    }
+}
+
+fn check_withdrawn(
+    model: &mut Model,
+    line: &WithdrawnLine,
+    from: Option<&LocationId>,
+    proxies: bool,
+) {
+    let mut out = 0;
+    for taken in &line.taken {
+        assert!(proxies || !taken.card.proxy);
+        assert_eq!(taken.card.location.as_ref(), from);
+        *model.get_mut(&key(&taken.card)).unwrap() -= u64::from(taken.quantity);
+        out += taken.quantity;
+    }
+    model.retain(|_, line| *line > 0);
+    assert_eq!(out + line.missing, 2);
+}
+
+fn move_some(
+    store: &mut Store,
+    dice: &mut Dice,
+    model: &mut Model,
+    some: &[CollectionCard],
+    locations: &[Option<LocationId>],
+) -> CollectionWritten {
+    let to = dice.pick(locations);
+    let some: Vec<_> = some
+        .iter()
+        .map(|card| (card, 1 + u32::try_from(dice.roll(3)).unwrap()))
+        .map(|(card, wanted)| (card, wanted.min(card.quantity)))
+        .collect();
+    for (card, quantity) in &some {
+        *model.get_mut(&key(card)).unwrap() -= u64::from(*quantity);
+        model.retain(|_, line| *line > 0);
+        let mut key = key(card);
+        key.4.clone_from(&to);
+        put(model, key, u64::from(*quantity));
+    }
+    let copies = some.iter().map(|(card, quantity)| SomeCopies {
+        card: card.id.clone(),
+        quantity: *quantity,
+    });
+    let copies: Vec<_> = copies.collect();
+    store.move_collection_copies(&copies, to.as_ref()).unwrap()
+}
+
+fn edit_some(
+    store: &mut Store,
+    dice: &mut Dice,
+    model: &mut Model,
+    some: &[CollectionCard],
+) -> CollectionWritten {
+    let condition = dice.pick(&[CardCondition::NearMint, CardCondition::Damaged]);
+    let finish = dice.pick(&[CardFinish::Nonfoil, CardFinish::Foil]);
+    change_lines(model, some, |key, _| {
+        (key.1, key.2) = (finish.code(), condition.code());
+        key.0 = key
+            .0
+            .replace("nome:opt", "Opt-a")
+            .replace("nome:negate", "Negate-a");
+    });
+    let edits: Vec<_> = some
+        .iter()
+        .map(|card| CollectionEdit {
+            printing: (card.printing_id.is_none()).then(|| printing(&card.name, "a")),
+            finish: Some(finish),
+            condition: Some(condition),
+            ..edit(&card.id)
+        })
+        .collect();
+    store.edit_collection(&edits).unwrap()
+}
+
+fn random_run(store: &mut Store, seed: u64) {
+    let mut dice = Dice(seed * 0x9E37_79B9);
+    let mut locations = vec![None, Some(place(store, "Um")), Some(place(store, "Dois"))];
+    let mut model = Model::new();
+    for step in 0..60 {
+        let cards = all(store);
+        let some = dice.some(&cards);
+        let ids: Vec<_> = some.iter().map(|card| card.id.clone()).collect();
+        let change = |model: &mut Model, change: &dyn Fn(&mut Key, &mut u64)| {
+            change_lines(model, &some, change);
+        };
+        let total = |cards: &[CollectionCard]| -> u64 {
+            cards.iter().map(|card| u64::from(card.quantity)).sum()
+        };
+        let mut keeps_total = true;
+        let written = match dice.roll(10) {
+            0 | 1 => {
+                keeps_total = false;
+                let list: Vec<_> = (0..3).map(|_| dice.card(&locations)).collect();
+                let id = ImportId(format!("{step}"));
+                let done = store.import_collection(&id, &list).unwrap();
+                for card in &list {
+                    put(&mut model, new_key(card), card.quantity.into());
+                }
+                done.written
+            }
+            2 => {
+                let to = dice.pick(&locations);
+                change(&mut model, &|key, _| key.4.clone_from(&to));
+                store.move_collection(&ids, to.as_ref()).unwrap()
+            }
+            3 => {
+                let proxy = dice.roll(2) == 0;
+                change(&mut model, &|key, _| key.3 = proxy);
+                store.set_collection_proxy(&ids, proxy).unwrap()
+            }
+            4 => {
+                let trade = dice.roll(2) == 0;
+                change(&mut model, &|key, _| key.5 = trade);
+                store.set_for_trade(&ids, trade).unwrap()
+            }
+            5 => edit_some(store, &mut dice, &mut model, &some),
+            6 => {
+                keeps_total = false;
+                change(&mut model, &|_, line| *line = 0);
+                store.remove_from_collection(&ids).unwrap()
+            }
+            8 => move_some(store, &mut dice, &mut model, &some, &locations),
+            7 if locations.len() > 1 && dice.roll(6) == 0 => {
+                let location = locations.pop().unwrap();
+                for (mut key, line) in std::mem::take(&mut model) {
+                    if key.4 == location {
+                        key.4 = None;
+                    }
+                    put(&mut model, key, line);
+                }
+                store.delete_location(&location.unwrap()).unwrap()
+            }
+            _ => {
+                keeps_total = false;
+                let (from, proxies) = (dice.pick(&locations), dice.roll(2) == 0);
+                let place = from.clone().map_or(Place::Unplaced, Place::Location);
+                let asked = take(dice.pick(&["Opt", "Negate"]), 2);
+                let done = store.withdraw(&[asked], &place, proxies).unwrap();
+                check_withdrawn(&mut model, &done.lines[0], from.as_ref(), proxies);
+                done.written
+            }
+        };
+        let after = all(store);
+        if keeps_total {
+            assert_eq!(total(&cards), total(&after), "semente {seed}, passo {step}");
+        }
+        let found: Model = after
+            .iter()
+            .map(|card| (key(card), u64::from(card.quantity)))
+            .collect();
+        assert_eq!(found, model, "semente {seed}, passo {step}");
+        check_answer(store, &cards, &after, &written);
+    }
+}
+
+/// A tela que aplica a resposta fica igual à que relê.
+fn check_answer(
+    store: &Store,
+    before: &[CollectionCard],
+    after: &[CollectionCard],
+    written: &CollectionWritten,
+) {
+    let by_id = |cards: &[CollectionCard]| -> BTreeMap<_, _> {
+        let pairs = cards.iter().map(|card| (card.id.clone(), card.clone()));
+        pairs.collect()
+    };
+    let mut screen = by_id(before);
+    screen.retain(|id, _| !written.removed.contains(id));
+    screen.extend(by_id(&written.changed));
+    assert_eq!(screen, by_id(after));
+    assert_eq!(written.shelves, store.shelves().unwrap());
+    let real = after.iter().filter(|card| !card.proxy);
+    let real: u64 = real.map(|card| u64::from(card.quantity)).sum();
+    assert_eq!(written.shelves.all.copies, real);
+}
+
+type Step = fn(&mut Store) -> Result<(), StoreError>;
+
+fn first(store: &Store, count: usize) -> Vec<CollectionCardId> {
+    let some = all(store).into_iter().take(count);
+    some.map(|card| card.id).collect()
+}
+
+fn location(store: &Store, at: usize) -> LocationId {
+    store.shelves().unwrap().locations[at].id.clone()
+}
+
+/// Todas as gravações, uma depois da outra, com o mínimo de passos de cada uma.
+const WRITES: [(&str, u32, Step); 17] = [
+    ("criar local", 1, |store| {
+        store.create_location("Um").map(drop)
+    }),
+    ("criar outro", 1, |store| {
+        store.create_location("Dois").map(drop)
+    }),
+    ("importar", 60, |store| {
+        let place = location(store, 0);
+        let card = |n: usize| new(printing(&format!("Carta {n}"), "a"));
+        let list: Vec<_> = (0..20)
+            .flat_map(|n| [card(n), at(&place, card(n)), as_proxy(card(n))])
+            .collect();
+        let id = ImportId("um".into());
+        store.import_collection(&id, &list).map(drop)
+    }),
+    ("adicionar", 2, |store| {
+        store.add_to_collection(&opt()).map(drop)
+    }),
+    ("renomear", 1, |store| {
+        store.rename_location(&location(store, 0), "Três").map(drop)
+    }),
+    ("capa", 1, |store| {
+        let place = location(store, 0);
+        store.set_location_cover(&place, Some("Opt-a")).map(drop)
+    }),
+    ("reordenar", 2, |store| {
+        store.reorder_locations(&[location(store, 1)])
+    }),
+    ("mover, juntando", 5, |store| {
+        let place = location(store, 1);
+        store
+            .move_collection(&first(store, 3), Some(&place))
+            .map(drop)
+    }),
+    ("mudar quantidade", 1, |store| {
+        let card = store.collection_cards(&Place::Unplaced)?.remove(0);
+        store.set_collection_quantity(&card.id, 5).map(drop)
+    }),
+    ("mover parte", 3, |store| {
+        let card = store.collection_cards(&Place::Unplaced)?.remove(0);
+        let some = SomeCopies {
+            card: card.id,
+            quantity: 2,
+        };
+        let place = location(store, 0);
+        store
+            .move_collection_copies(&[some], Some(&place))
+            .map(drop)
+    }),
+    ("proxy", 4, |store| {
+        store.set_collection_proxy(&first(store, 3), true).map(drop)
+    }),
+    ("troca", 4, |store| {
+        store.set_for_trade(&first(store, 2), true).map(drop)
+    }),
+    ("editar", 6, |store| {
+        let change = |card: &CollectionCardId| CollectionEdit {
+            printing: Some(printing("Outra", "z")),
+            condition: Some(CardCondition::Damaged),
+            ..edit(card)
+        };
+        let changes: Vec<_> = first(store, 2).iter().map(change).collect();
+        store.edit_collection(&changes).map(drop)
+    }),
+    ("retirar", 4, |store| {
+        let asked: Vec<_> = (5..9).map(|n| take(&format!("Carta {n}"), 1)).collect();
+        store.withdraw(&asked, &Place::Everywhere, false).map(drop)
+    }),
+    ("múltiplos decks", 1, |store| {
+        store.set_shared(&named("Opt"), Some(1)).map(drop)
+    }),
+    ("excluir local", 20, |store| {
+        store.delete_location(&location(store, 1)).map(drop)
+    }),
+    ("esvaziar", 20, |store| {
+        store.clear_collection(&Place::Everywhere).map(drop)
+    }),
+];
+
+/// Cada gravação é interrompida em cada um dos seus passos, do primeiro ao
+/// último, e só depois entra inteira.
+fn failures_change_nothing(file: &File) {
+    let mut store = file.store();
+    for (name, at_least, write) in WRITES {
+        let mut failures = 0;
+        loop {
+            let conn = store.into_connection();
+            arm(&conn, failures + 1);
+            let before = dump(&conn);
+            let mut armed = Store::new(conn).unwrap();
+            let result = write(&mut armed);
+            let conn = armed.into_connection();
+            let after = dump(&conn);
+            store = Store::new(conn).unwrap();
+            if result.is_ok() {
+                assert!(before != after, "{name}: não gravou nada");
+                break;
+            }
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("falha provocada"), "{name}: {error}");
+            assert!(
+                before == after,
+                "{name}: sobrou algo do passo {}",
+                failures + 1
+            );
+            failures += 1;
+        }
+        say(&format!("{name}: {failures} passos"));
+        assert!(failures >= at_least, "{name}: só {failures} passos");
+    }
+}
+
+/// 20 mil linhas de coleção e 100 decks de 100 cartas. Só mede.
+fn timings(file: &File) {
+    let mut store = file.store();
+    let places: Vec<_> = (0..20)
+        .map(|n| place(&mut store, &format!("Local {n}")))
+        .collect();
+    let name = |n: usize| format!("Carta {n}");
+    let list = |from: usize, count: usize| -> Vec<_> {
+        (from..from + count)
+            .map(|n| {
+                at(
+                    &places[n % 20],
+                    new(printing(&name(n % 8000), &format!("{}", n / 8000))),
+                )
+            })
+            .collect()
+    };
+    let clock = |name: &str, turns: usize, work: &mut dyn FnMut(usize)| {
+        let mut all: Vec<f64> = (0..turns)
+            .map(|turn| {
+                let start = now_ms();
+                work(turn);
+                now_ms() - start
+            })
+            .collect();
+        all.sort_by(f64::total_cmp);
+        let (middle, worst) = (all[turns / 2], all[turns - 1]);
+        say(&format!(
+            "{name}: mediana {middle:.0} ms, pior {worst:.0} ms"
+        ));
+    };
+    clock("importar 1000 linhas", 20, &mut |turn| {
+        let id = ImportId(format!("{turn}"));
+        store
+            .import_collection(&id, &list(turn * 1000, 1000))
+            .unwrap();
+    });
+    let mut deck = DeckId(String::new());
+    for number in 0..100 {
+        deck = store.create_deck("Deck", None).unwrap().id;
+        let cards: Vec<_> = (0..100)
+            .map(|n| card(printing(&name(number * 50 + n), "0")))
+            .collect();
+        store.replace_cards(&deck, &cards).unwrap();
+    }
+    let mut measure = |name: &str| {
+        clock(&format!("{name}: abrir tudo"), 10, &mut |_| {
+            assert!(all(&store).len() >= 20_000);
+        });
+        clock(&format!("{name}: totais"), 10, &mut |_| {
+            store.shelves().unwrap();
+        });
+        clock(&format!("{name}: cópias para um deck"), 10, &mut |_| {
+            assert_eq!(store.deck_copies(&deck).unwrap().len(), 100);
+        });
+        clock(&format!("{name}: onde está uma carta"), 10, &mut |_| {
+            store.find_cards(&[named("Carta 7")]).unwrap();
+        });
+        clock(&format!("{name}: uso de tudo"), 10, &mut |_| {
+            store.card_usage().unwrap();
+        });
+        let id = all(&store)[0].id.clone();
+        clock(&format!("{name}: mudar uma quantidade"), 10, &mut |turn| {
+            let quantity = u32::try_from(turn + 2).unwrap();
+            store.set_collection_quantity(&id, quantity).unwrap();
+        });
+        let loose: Vec<_> = (0..500).map(|n| loose(&format!("Carta {n}"))).collect();
+        let id = ImportId("soltas".into());
+        store.import_collection(&id, &loose).unwrap();
+    };
+    measure("tudo com edição");
+    measure("com 500 sem edição");
+    clock("mover 1000", 2, &mut |turn| {
+        let ids = first(&store, 1000);
+        store.move_collection(&ids, Some(&places[turn])).unwrap();
+    });
+    clock("retirar 100", 5, &mut |turn| {
+        let asked: Vec<_> = (0..100).map(|n| take(&name(turn * 100 + n), 1)).collect();
+        store.withdraw(&asked, &Place::Everywhere, false).unwrap();
+    });
+    clock("esvaziar", 1, &mut |_| {
+        store.clear_collection(&Place::Everywhere).unwrap();
+    });
+}

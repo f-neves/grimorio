@@ -40,7 +40,7 @@ impl CardFinish {
 }
 
 /// Estado da carta física.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum CardCondition {
     #[default]
     NearMint,

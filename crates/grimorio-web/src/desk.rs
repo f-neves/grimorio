@@ -87,6 +87,11 @@ impl Desk {
         }
     }
 
+    /// O worker está abrindo o banco ou tem pedido por responder?
+    pub fn is_busy(&self) -> bool {
+        self.status == StoreStatus::Opening || !self.sent.is_empty()
+    }
+
     /// Por que o banco não atende agora.
     fn refusal(&self) -> Option<StoreError> {
         match &self.status {
@@ -195,10 +200,14 @@ mod tests {
     #[test]
     fn a_sent_call_still_gets_the_answer_after_the_store_leaves() {
         let mut desk = Desk::default();
+        assert!(desk.is_busy());
         desk.set_status(StoreStatus::Ready);
+        assert!(!desk.is_busy());
         let (mut sent, _) = desk.ask(String::new());
         desk.set_status(StoreStatus::InOtherTab(TakeOver::NotAsked));
+        assert!(desk.is_busy());
         desk.answer(0, "feito".into());
+        assert!(!desk.is_busy());
         assert_eq!(got(&mut sent), Some(Ok("feito".to_owned())));
     }
 }

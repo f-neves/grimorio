@@ -17,6 +17,7 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `csv` | `parse_collection_csv`: CSV de coleção para `ParsedCollection`: as linhas, mais as condições que não se reconheceu e entraram como NM |
 | `storage` | `StoreError`, `Reply` e o estado do banco (`StoreStatus`, `StoreAccess`), comuns às interfaces de banco |
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
+| `collection` | `CollectionStore`, a interface da coleção e do cruzamento dela com os decks, com os tipos que ela recebe e devolve |
 | `decks` | `DeckStore`, a interface dos decks, com os tipos que ela recebe e devolve; `over_limit`, a conta do limite de cópias |
 
 Os códigos gravados no banco vêm de `code()` e voltam por `from_code()`, que devolve `None` para código desconhecido, em `CardZone`, `CardFinish`, `CardCondition` e `SortMode`.
@@ -48,15 +49,53 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 - A mesma carta, na lista e no limite de cópias, é a de mesma impressão ou mesmo `oracle_id`. A linha sem edição procura a carta pelo nome: primeiro o inteiro (exibido, inglês ou impresso), depois uma das faces. Se o nome serve a duas cartas, ela fica à parte, como pendente, só com as de mesmo nome. O limite de cópias olha só as linhas do deck; a importação, também as impressões guardadas. O nome nunca junta duas cartas conhecidas.
 - Impressão sem `id` ou sem `oracle_id` é recusada com `StoreError::Invalid`.
 - `changed` traz também as linhas do deck que só ganharam dados novos da impressão. As outras telas abertas releem.
-- `replace_cards` troca a quantidade das cartas que a lista cita, zona por zona. As outras ficam. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada. Sobra um caso: o nome que só linhas do deck exibem, sem estar em nenhuma impressão guardada, quando a carta fica com menos cópias do que nomes assim. A segunda importação pode criar uma pendente e, se dois desses nomes também forem de outras cartas, mexer numa delas.
-- Na importação, a linha sem edição é da única carta que tem o nome dela. Os donos de um nome são contados em todas as impressões guardadas no aparelho, mesmo as que nenhum deck usa mais, e nas linhas do deck e da lista: primeiro pelo nome inteiro (exibido, inglês ou impresso) e, sem dono, por uma das faces. Com dois donos, a linha fica à parte, mesmo que só um deles esteja no deck: uma pendente a mais não é perda, uma cópia a menos é.
-- O nome inteiro só ganha da face de outra carta se uma linha do deck ou da lista o exibe, ou se é o nome em inglês dela. Se o aparelho o conhece só pelas impressões guardadas, conta como empate. Assim, conhecer mais impressões pode levar uma linha a achar a carta que não achava, ou a ficar à parte, mas nunca de uma carta para outra.
+- `replace_cards` troca a quantidade das cartas que a lista cita, zona por zona. As outras ficam. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada.
+- Na importação, a linha sem edição é da única carta que tem o nome dela. Os donos de um nome são contados em todas as impressões guardadas no aparelho, mesmo as que nenhum deck usa mais, nas linhas do deck e da lista e nos nomes que o deck aprendeu: primeiro pelo nome inteiro (exibido, inglês ou impresso) e, sem dono, por uma das faces. Com dois donos, a linha fica à parte, mesmo que só um deles esteja no deck: uma pendente a mais não é perda, uma cópia a menos é.
+- O nome inteiro só ganha da face de outra carta se uma linha do deck ou da lista o exibe, se é o nome em inglês dela ou se o deck o aprendeu assim. Se o aparelho o conhece só pelas impressões guardadas, conta como empate. Assim, conhecer mais impressões pode levar uma linha a achar a carta que não achava, ou a ficar à parte, mas nunca de uma carta para outra.
 - O nome que o aparelho só conhece de uma carta vale para ela, mesmo que exista outra com o mesmo nome que ele nunca viu.
-- O nome que só uma linha exibe passa para outra que fica no deck ou, sem outra que o receba, segura uma cópia na linha que ia sair, dentro do total da lista. Só contam os nomes que alguma linha sem edição, do deck ou da lista, ainda usa depois da importação.
+- O nome que só uma linha exibe continua valendo depois que ela sai: a importação o anota no deck, com a carta dele, se alguma linha sem edição o usa. A anotação só vale nas importações daquele deck, some com ele e não segura cópia nenhuma. Quando o usuário diz que uma linha é de outra carta (`set_printings`), ou quando a última linha da carta sai do deck, tudo o que o deck aprendeu da carta antiga é apagado.
+- A anotação é dado do usuário e vai na sincronização junto do deck. Enquanto ela não existe, um segundo aparelho pode deixar pendente uma linha que o primeiro acha.
 - A pendente de duas faces também é dona delas. Quando a lista a cita por uma face, a linha que fica leva o nome inteiro.
-- Exceção conhecida, a corrigir antes de a importação chegar à tela: quando uma linha proxy e uma linha real da mesma carta exibem nomes diferentes, que só existem nas linhas, e a lista cita os dois, a linha proxy é segurada pelo nome e uma cópia real sai a mais. O total da lista é respeitado.
 - Na lista importada, proxy não vira cópia real. A quantidade da lista é o total da carta na zona: ficam primeiro as cópias reais que já existem, depois as proxies que já existem, na edição delas, e só o que ainda faltar entra como cópia real. Com 1 proxy no deck, a lista com 4 deixa 1 proxy e 3 reais. Se a lista marcar proxy numa carta, vale o que ela diz para aquela carta e zona.
 - A carta gravada traz os dados da impressão, e o banco os guarda. `DeckCard::printing` só fica vazio na carta pendente ou quando a linha chegou por sincronização antes dos dados.
+
+### `CollectionStore`
+
+Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe mais desfaz a chamada com `NotFound`, e a resposta traz o que mudou.
+
+| Chamada | Entra | Volta |
+|---|---|---|
+| `shelves` | | `Shelves`: os locais na ordem do usuário, com capa e contagem, mais as contagens de "sem local" e do total |
+| `create_location` | nome | `Location`; entra no fim. Nome que já existe devolve o local que o tem |
+| `rename_location` | local, nome | `Location`. Nome de outro local é `NameTaken`, e nada muda |
+| `set_location_cover` | local, impressão ou nada | `Location` |
+| `reorder_locations` | locais, na ordem nova | |
+| `delete_location` | local | `CollectionWritten`: as cartas ficam sem local |
+| `cards` | `Place`: tudo, sem local ou um local | `Vec<CollectionCard>` |
+| `pending` | | as cartas sem edição, de todos os locais |
+| `add_card` | `NewCollectionCard` | `CollectionWritten` |
+| `import` | `ImportId`, a lista já resolvida | `Imported`: o que houve com cada linha |
+| `set_quantity` | carta, quantidade; zero remove | `CollectionWritten` |
+| `remove_cards`, `clear` | cartas, `Place` | `CollectionWritten` |
+| `move_cards` | cartas, local ou nenhum | `CollectionWritten` |
+| `move_copies` | `SomeCopies` por carta, local ou nenhum | `CollectionWritten` |
+| `set_proxy`, `set_for_trade` | cartas, sim ou não | `CollectionWritten` |
+| `edit_cards` | `CollectionEdit` por carta: edição, nome, acabamento, condição | `CollectionWritten` |
+| `withdraw` | pedidos, `Place`, se vale proxy | `Withdrawn`: por pedido, o que saiu e quanto faltou |
+| `find_cards` | cartas | `CardUse` de cada uma: decks, locais e a marca de múltiplos decks |
+| `deck_copies` | deck | por linha do deck, quantas cópias reais a coleção tem |
+| `usage` | | `CardUse` de todas as cartas dos decks, menos terreno básico |
+| `set_shared` | carta, cópias ou nada | `CardUse` |
+
+- Duas linhas só se juntam quando impressão, acabamento, condição, proxy, local e marca de troca são iguais. As etiquetas se somam. Cópia que o usuário não marcou nunca aparece para troca: a carta nova entra na linha com a mesma marca que ela traz.
+- As mudanças valem para a linha inteira, menos `move_copies`, que tira só as cópias pedidas e leva junto condição, etiquetas e marca de troca. É a chamada do "retirar de" do scanner: para desfazer, a tela move as mesmas cópias de volta, a partir da linha que recebeu, e as duas linhas ficam como eram. Se a parte se soma a uma linha que já existe, valem as etiquetas dela. Mover a linha inteira para junto de uma igual soma as etiquetas, e isso não se desfaz. Pedir mais cópias do que a linha tem é `Invalid`. Para mudar edição ou condição de só parte das cópias, a tela diminui a linha e adiciona as outras, em duas chamadas.
+- `CollectionWritten` traz todas as contagens já novas, então a tela não relê `shelves`.
+- Em `Totals`, `copies` e `cards` contam só cópias reais; proxy tem contagem à parte. Valor da coleção se calcula do mesmo jeito. `pending` conta linhas.
+- `import` soma. A linha que não serve (sem nome, quantidade zero, impressão sem id) volta como `Refused`, com o motivo, e as outras entram. Local que não existe desfaz tudo. A tela cria o `ImportId` quando o usuário confirma a lista e usa o mesmo para tentar de novo depois de um erro: se a primeira já tinha entrado, volta o resultado dela com `is_repeated`, sem somar, e a tela relê. O mesmo id com outra lista é `Invalid`. O aparelho lembra por 30 dias.
+- `withdraw` acha a carta em qualquer impressão, ou só na `printing_id` pedida. Saem primeiro as comuns, depois foil e etched, e entre iguais a mais antiga. Proxy só sai se pedida, depois das reais. `Taken` diz de que linha cada cópia saiu, com tudo o que é preciso para devolvê-la, menos as etiquetas.
+- Tirar da coleção e pôr num deck são duas chamadas: `withdraw` e depois `add_card` do deck. Se a segunda falhar, a tela desfaz a primeira, adicionando de volta o que veio em `Taken`.
+- A carta sem edição é achada pelo nome, com a regra da importação de lista, contando as impressões guardadas e todas as linhas, da coleção e dos decks. O nome que um deck aprendeu numa importação não conta aqui. Nome que serve a duas cartas não escolhe nenhuma: retirar por ele diz que faltou.
+- `CardUse` traz as linhas, e as contas saem dele. `used()` são as cópias reais em decks físicos, fora do maybeboard; `owned()` são as da coleção mais as que estão nesses decks; na carta usada em múltiplos decks, a quantidade informada entra no lugar da soma dos decks. O deck virtual pede cópias, em `requested()`, e não as reserva: não entra em `used()` nem em `owned()`. `missing()` são as proxies dos decks, também dos virtuais, mais o que os físicos usam e os virtuais pedem além do que existe. Com 5 livres e 6 pedidas por deck virtual, falta 1.
 
 ### Estado do banco
 
@@ -71,14 +110,16 @@ A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn
 
 - As chamadas são atendidas na ordem em que foram feitas, e toda `Reply` termina. Se o banco passa para outra aba, a que já tinha entrado volta com a resposta dela, e a que não foi gravada volta `InUse`. Se o banco cai, a que estava com ele volta `Interrupted`: pode ter entrado ou não, então a tela relê antes de repetir. A gravação nunca fica pela metade.
 - `watch` é chamado uma vez pela `App` e vale até a página fechar. Só avisa mudança, e nunca de dentro da própria chamada `watch`: o estado inicial se lê com `status()`.
-- `take_over()` pede o banco à outra aba, que termina a gravação em curso, fecha o banco e passa a mostrar o aviso. O estado vai a `Asked` e, sem resposta em 5 s (aba congelada no celular), a `NoAnswer`: a tela pede para fechar a outra aba. Pode ser chamado de novo em `NoAnswer`. Fora de `InOtherTab`, e em `Asked`, não faz nada.
+- `take_over()` pede o banco à outra aba, que termina a gravação em curso, fecha o banco e passa a mostrar o aviso. O estado vai a `Asked` e, sem resposta em 5 s (aba congelada no celular), a `NoAnswer`: a tela pede para fechar a outra aba. Enquanto a outra ainda grava, a página dela responde isso, e o estado fica em `Asked`: a tela não manda fechar. Pode ser chamado de novo em `NoAnswer`. Fora de `InOtherTab`, e em `Asked`, não faz nada.
 - `retry()` abre outro worker, passando por `Opening`. Vale em `Failed` e em `Opening`: a tela pode oferecê-lo se a abertura demorar mais que uns 10 s. As chamadas que esperavam continuam esperando.
-- A abertura que passa 120 s sem dar notícia vai a `Failed`. Desfazer uma gravação grande interrompida, com o disco ocupado, já levou 87 s.
+- A abertura que passa 120 s sem dar notícia vai a `Failed`. Enquanto o SQLite lê ou grava, o worker dá notícia a cada 10 s: desfazer uma gravação grande pode passar dos 120 s. Uma só leitura ou gravação que demore mais que isso conta como parada.
+- O aviso de outra aba aparece 3 s depois de abrir. Antes disso a demora pode ser da página anterior, que o navegador ainda encerra.
+- `is_persistent()` diz se o navegador prometeu não apagar o banco por falta de espaço. O pedido vai na primeira vez que o banco abre. `Some(false)` é a resposta comum em site pouco usado: a tela de configurações pode contar isso ao usuário. No aplicativo é sempre `None`.
 - O worker que cai é trocado por outro, até três vezes em um minuto. Na quarta, o estado vai a `Failed`.
 
 ## `grimorio-store`
 
-`Store::new` recebe a conexão já aberta, liga as chaves estrangeiras e aplica as migrações. Os métodos são os de `DeckStore`, síncronos, com o nome dizendo a área (`list_decks`, `set_card_quantity`). `Store::into_connection` devolve a conexão, para fechar ou copiar o arquivo.
+`Store::new` recebe a conexão já aberta, liga as chaves estrangeiras e aplica as migrações. Os métodos são os das interfaces do `core`, síncronos, com o nome dizendo a área (`list_decks`, `set_card_quantity`, `set_collection_quantity`). `Store::into_connection` devolve a conexão, para fechar ou copiar o arquivo.
 
 O esquema está em `crates/grimorio-store/src/migrations/`, um arquivo por versão. As chaves estrangeiras ficam desligadas durante cada migração, e são conferidas antes de ela valer.
 
@@ -112,6 +153,7 @@ Entrada do site, montada com `trunk build --release --locked` em `crates/grimori
 
 `page::open()` devolve as duas metades da ligação com o banco: `Remote`, que implementa as interfaces do núcleo, e `Link`, que implementa `StoreAccess`. Só um worker abre o SQLite, em OPFS, e só com a trava `grimorio` do Web Locks na mão. O navegador sem Web Locks ou sem OPFS dá `Unsupported`: nada é gravado em memória às escondidas. A janela anônima do Chrome tem OPFS e funciona, mas o navegador apaga tudo quando ela fecha, e não há como saber que ela é anônima.
 
+- `.cargo/config.toml` tira do SQLite do site o FTS5, o R*Tree e o `dbstat`. Consulta que precise de um deles o traz de volta ali.
 - O worker é outro binário, `store-worker`, com a feature `store`. A página é montada sem ela, para não carregar o SQLite.
 - Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed`, com o texto que manda recarregar: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.
 
@@ -136,4 +178,4 @@ O que a casca garante às telas:
 - **Ao fechar:** quando o Android destrói a atividade, a casca espera a fila do banco por até 2 s e encerra o processo. Entra o que terminar nesse prazo, inclusive o pedido em curso. O resto se perde sem aviso, e o arquivo fica íntegro: um pedido entra inteiro ou não entra. Só a resposta do banco confirma a gravação. Processo morto de uma vez, por falta de memória ou à força, não tem essa espera.
 - **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
 
-Os contratos da coleção, de busca e de sincronização entram com as suas tarefas.
+Os contratos de busca e de sincronização entram com as suas tarefas.

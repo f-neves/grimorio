@@ -1,0 +1,343 @@
+//! Coleção: o que as telas pedem ao banco e o que recebem de volta.
+
+use std::borrow::Cow;
+
+use serde::{Deserialize, Serialize};
+
+use crate::csv::{CardCondition, CardFinish};
+use crate::deck_import::CardZone;
+use crate::decks::{DeckCardId, DeckId, Printing};
+use crate::storage::Reply;
+
+/// Identificador de um local, um uuid criado no aparelho.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct LocationId(pub String);
+
+/// Identificador de uma linha da coleção, um uuid criado no aparelho.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct CollectionCardId(pub String);
+
+/// Que parte da coleção uma chamada olha.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Place {
+    Everywhere,
+    /// As cartas sem local.
+    Unplaced,
+    Location(LocationId),
+}
+
+/// Contagem de uma parte da coleção.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Totals {
+    /// Cópias reais. Proxy não entra.
+    pub copies: u64,
+    pub proxies: u64,
+    /// Cartas distintas com ao menos uma cópia real, em qualquer impressão.
+    pub cards: u64,
+    /// Linhas sem edição, reais ou proxies.
+    pub pending: u64,
+}
+
+/// Um local, como uma caixa ou um fichário.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Location {
+    pub id: LocationId,
+    pub name: String,
+    /// Impressão escolhida como capa.
+    pub cover: Option<String>,
+    /// Impressão de maior custo do local, para quando não há capa escolhida.
+    pub priciest: Option<String>,
+    pub totals: Totals,
+}
+
+/// Os locais e as contagens, sem as linhas.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shelves {
+    /// Na ordem do usuário.
+    pub locations: Vec<Location>,
+    /// O que está sem local.
+    pub unplaced: Totals,
+    /// A coleção inteira. `cards` não é a soma dos locais: a mesma carta pode estar
+    /// em vários.
+    pub all: Totals,
+}
+
+/// Uma linha da coleção.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CollectionCard {
+    pub id: CollectionCardId,
+    pub location: Option<LocationId>,
+    /// Nome como o usuário o vê.
+    pub name: String,
+    pub quantity: u32,
+    pub finish: CardFinish,
+    pub condition: CardCondition,
+    pub proxy: bool,
+    pub for_trade: bool,
+    pub oracle_id: Option<String>,
+    /// `None` na carta sem edição, que só tem nome.
+    pub printing_id: Option<String>,
+    /// `None` na carta sem edição e enquanto os dados não chegaram do Scryfall.
+    pub printing: Option<Printing>,
+    /// Quando entrou, em milissegundos desde 1970, pelo relógio do aparelho.
+    pub added_at: i64,
+}
+
+/// Carta a gravar na coleção.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewCollectionCard {
+    pub name: String,
+    pub location: Option<LocationId>,
+    pub quantity: u32,
+    pub finish: CardFinish,
+    pub condition: CardCondition,
+    pub proxy: bool,
+    pub for_trade: bool,
+    /// `None` grava a carta sem edição.
+    pub printing: Option<Printing>,
+}
+
+/// Identifica uma importação, para a repetida não somar de novo. A tela cria um
+/// uuid quando o usuário confirma a lista e o mantém ao tentar outra vez.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportId(pub String);
+
+/// O que aconteceu com uma linha da lista importada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImportedLine {
+    /// Entrou, somada a esta linha da coleção.
+    Added(CollectionCardId),
+    /// Ficou de fora, por este motivo.
+    Refused(Cow<'static, str>),
+}
+
+/// O resultado de uma importação.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Imported {
+    /// Uma para cada linha da lista, na mesma ordem.
+    pub lines: Vec<ImportedLine>,
+    /// Esta importação já tinha entrado antes, e nada foi somado agora. `lines` é o
+    /// resultado daquela vez.
+    pub is_repeated: bool,
+    pub written: CollectionWritten,
+}
+
+/// Parte das cópias de uma linha, para mudar de local.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SomeCopies {
+    pub card: CollectionCardId,
+    pub quantity: u32,
+}
+
+/// Mudança numa linha. `None` mantém o que ela tem.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CollectionEdit {
+    pub card: CollectionCardId,
+    pub printing: Option<Printing>,
+    pub name: Option<String>,
+    pub finish: Option<CardFinish>,
+    pub condition: Option<CardCondition>,
+}
+
+/// O que uma gravação mudou, para a tela não reler o resto.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CollectionWritten {
+    /// Linhas novas ou alteradas, já como ficaram. Inclui as que só ganharam dados
+    /// novos da impressão.
+    pub changed: Vec<CollectionCard>,
+    /// Linhas que saíram, inclusive as que se juntaram a outra.
+    pub removed: Vec<CollectionCardId>,
+    /// Todas as contagens, já novas.
+    pub shelves: Shelves,
+}
+
+/// Uma carta, em qualquer impressão. Sem `oracle_id`, é achada pelo nome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardRef {
+    pub name: String,
+    pub oracle_id: Option<String>,
+}
+
+/// Cópias a retirar da coleção.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Withdrawal {
+    pub card: CardRef,
+    /// Só desta impressão. `None` aceita qualquer uma.
+    pub printing_id: Option<String>,
+    pub quantity: u32,
+}
+
+/// Cópias que saíram de uma linha.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Taken {
+    /// A linha como era antes. Tem o que é preciso para desfazer.
+    pub card: CollectionCard,
+    pub quantity: u32,
+}
+
+/// O que se achou para um pedido de retirada.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WithdrawnLine {
+    pub taken: Vec<Taken>,
+    /// Quantas cópias faltaram.
+    pub missing: u32,
+}
+
+/// O resultado de uma retirada.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Withdrawn {
+    /// Uma para cada pedido, na mesma ordem.
+    pub lines: Vec<WithdrawnLine>,
+    pub written: CollectionWritten,
+}
+
+/// Cópias de uma carta numa zona de um deck.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InDeck {
+    pub deck: DeckId,
+    pub deck_name: String,
+    pub is_virtual: bool,
+    pub zone: CardZone,
+    pub proxy: bool,
+    pub quantity: u64,
+}
+
+/// Cópias de uma carta num local.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InLocation {
+    pub location: Option<LocationId>,
+    pub proxy: bool,
+    pub quantity: u64,
+}
+
+/// Onde está uma carta, em qualquer impressão.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardUse {
+    pub card: CardRef,
+    /// Uma impressão da carta, para a imagem.
+    pub printing_id: Option<String>,
+    pub decks: Vec<InDeck>,
+    pub locations: Vec<InLocation>,
+    /// Usada em múltiplos decks: quantas cópias reais o usuário diz ter para todos
+    /// eles, no lugar da soma dos decks.
+    pub shared: Option<u32>,
+}
+
+impl CardUse {
+    /// Cópias reais na coleção.
+    pub fn in_collection(&self) -> u64 {
+        let real = self.locations.iter().filter(|copies| !copies.proxy);
+        real.map(|copies| copies.quantity).sum()
+    }
+
+    /// Cópias reais que os decks físicos usam. O maybeboard não conta.
+    pub fn used(&self) -> u64 {
+        self.in_decks(|copies| !copies.proxy && !copies.is_virtual)
+    }
+
+    /// Cópias que os decks virtuais pedem. Pedir não reserva: elas ficam livres para
+    /// os decks físicos.
+    pub fn requested(&self) -> u64 {
+        self.in_decks(|copies| !copies.proxy && copies.is_virtual)
+    }
+
+    /// Proxies em qualquer deck.
+    pub fn proxies(&self) -> u64 {
+        self.in_decks(|copies| copies.proxy)
+    }
+
+    fn in_decks(&self, wanted: impl Fn(&InDeck) -> bool) -> u64 {
+        let counted = self.decks.iter().filter(|c| c.zone != CardZone::Maybe);
+        counted
+            .filter(|copies| wanted(copies))
+            .map(|copies| copies.quantity)
+            .sum()
+    }
+
+    /// Cópias reais que o usuário tem: as da coleção e as que estão nos decks
+    /// físicos.
+    pub fn owned(&self) -> u64 {
+        self.in_collection() + self.shared.map_or_else(|| self.used(), u64::from)
+    }
+
+    /// Cópias que faltam: as proxies dos decks e o que os decks usam ou pedem além
+    /// do que existe.
+    pub fn missing(&self) -> u64 {
+        self.proxies() + (self.used() + self.requested()).saturating_sub(self.owned())
+    }
+}
+
+/// Quantas cópias reais da carta de uma linha do deck a coleção tem.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeckCardCopies {
+    pub card: DeckCardId,
+    pub copies: u64,
+}
+
+/// Coleção guardada no aparelho.
+///
+/// Cada gravação é uma transação: ou entra inteira, ou nada muda. Um id que não
+/// existe mais desfaz a chamada toda, com `StoreError::NotFound`.
+pub trait CollectionStore {
+    /// Os locais e todas as contagens.
+    fn shelves(&self) -> Reply<Shelves>;
+    /// O local novo entra no fim. Nome que já existe devolve o local que o tem.
+    fn create_location(&self, name: String) -> Reply<Location>;
+    /// Nome de outro local é recusado, com `StoreError::NameTaken`.
+    fn rename_location(&self, location: LocationId, name: String) -> Reply<Location>;
+    /// Id da impressão da capa. `None` volta à automática.
+    fn set_location_cover(&self, location: LocationId, printing: Option<String>)
+    -> Reply<Location>;
+    /// Os locais citados vão para o começo, nesta ordem.
+    fn reorder_locations(&self, locations: Vec<LocationId>) -> Reply<()>;
+    /// As cartas do local ficam sem local.
+    fn delete_location(&self, location: LocationId) -> Reply<CollectionWritten>;
+
+    /// Na ordem em que entraram. A tela ordena com `card_sort`.
+    fn cards(&self, place: Place) -> Reply<Vec<CollectionCard>>;
+    /// As cartas sem edição, de todos os locais.
+    fn pending(&self) -> Reply<Vec<CollectionCard>>;
+    /// Soma na linha idêntica, se houver. Nunca mexe em outra linha.
+    fn add_card(&self, card: NewCollectionCard) -> Reply<CollectionWritten>;
+    /// Soma a lista à coleção, numa gravação só. Linha que não serve fica de fora e
+    /// é apontada no resultado, sem impedir as outras.
+    fn import(&self, import: ImportId, cards: Vec<NewCollectionCard>) -> Reply<Imported>;
+    /// Zero remove a linha.
+    fn set_quantity(&self, card: CollectionCardId, quantity: u32) -> Reply<CollectionWritten>;
+    fn remove_cards(&self, cards: Vec<CollectionCardId>) -> Reply<CollectionWritten>;
+    fn clear(&self, place: Place) -> Reply<CollectionWritten>;
+    /// Move linhas inteiras. Como nas quatro seguintes, as que ficarem idênticas se
+    /// juntam, e só elas.
+    fn move_cards(
+        &self,
+        cards: Vec<CollectionCardId>,
+        location: Option<LocationId>,
+    ) -> Reply<CollectionWritten>;
+    /// Move só estas cópias. O resto da linha fica onde está. Mais cópias do que a
+    /// linha tem é `StoreError::Invalid`.
+    fn move_copies(
+        &self,
+        copies: Vec<SomeCopies>,
+        location: Option<LocationId>,
+    ) -> Reply<CollectionWritten>;
+    fn set_proxy(&self, cards: Vec<CollectionCardId>, proxy: bool) -> Reply<CollectionWritten>;
+    fn edit_cards(&self, edits: Vec<CollectionEdit>) -> Reply<CollectionWritten>;
+    fn set_for_trade(
+        &self,
+        cards: Vec<CollectionCardId>,
+        for_trade: bool,
+    ) -> Reply<CollectionWritten>;
+    /// Retira cópias reais. Com `proxies`, também as proxies, depois das reais.
+    fn withdraw(&self, cards: Vec<Withdrawal>, from: Place, proxies: bool) -> Reply<Withdrawn>;
+
+    /// Onde está cada carta pedida, na mesma ordem.
+    fn find_cards(&self, cards: Vec<CardRef>) -> Reply<Vec<CardUse>>;
+    /// Uma para cada linha do deck.
+    fn deck_copies(&self, deck: DeckId) -> Reply<Vec<DeckCardCopies>>;
+    /// Todas as cartas dos decks, menos terreno básico. Carta que só está em
+    /// maybeboard aparece, com uso zero.
+    fn usage(&self) -> Reply<Vec<CardUse>>;
+    /// Marca a carta como usada em múltiplos decks, com a quantidade real. `None`
+    /// desmarca.
+    fn set_shared(&self, card: CardRef, copies: Option<u32>) -> Reply<CardUse>;
+}

@@ -4,3 +4,7 @@ xtask = "run --quiet --package xtask --"
 # Teste em WebAssembly roda no Chrome, pelo chromedriver.
 [target.wasm32-unknown-unknown]
 runner = "wasm-bindgen-test-runner"
+
+# Extensões do SQLite que o banco não usa. Sem elas o worker fica menor.
+[env]
+SQLITE_WASM_RS_FLAGS = "-USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB"
