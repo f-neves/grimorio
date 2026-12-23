@@ -13,7 +13,13 @@ use grimorio_core::{
     decks::{DeckCard, DeckCardId, DeckId},
     storage::StoreError,
 };
-use leptos::{ev, prelude::*, wasm_bindgen::JsCast, web_sys};
+use leptos::{
+    ev,
+    prelude::*,
+    wasm_bindgen::JsCast,
+    wasm_split::{SplitLoaderError, wasm_split},
+    web_sys,
+};
 use leptos_router::hooks::use_params_map;
 
 use crate::{
@@ -173,17 +179,53 @@ fn copies(count: u64) -> String {
     format!("{count} {noun}")
 }
 
+/// Desenha um deck aberto.
+type DeckView = fn(OpenDeck) -> AnyView;
+
+/// O código desta tela, que só é baixado quando um deck abre.
+#[wasm_split(deck, wasm_split_path = leptos::wasm_split, fallible)]
+fn deck_view_code() -> Result<DeckView, SplitLoaderError> {
+    Ok(|deck| view! { <OpenedDeck deck/> }.into_any())
+}
+
 #[component]
 pub(crate) fn DeckScreen() -> impl IntoView {
     let params = use_params_map();
     let id = Memo::new(move |_| DeckId(params.read().get("id").unwrap_or_default()));
     let decks = use_context::<OpenDecks>();
-    move || match decks {
-        Some(decks) => {
+    let code = RwSignal::new(None);
+    let load = move || {
+        code.set(None);
+        leptos::task::spawn_local(async move {
+            let loaded = deck_view_code().await;
+            code.try_set(Some(loaded.map_err(drop)));
+        });
+    };
+    load();
+    move || match (decks, code.get()) {
+        (Some(decks), Some(Ok(deck_view))) => {
             let deck = decks.open(&id.read());
-            view! { <OpenedDeck deck/> }.into_any()
+            deck_view(deck)
         }
-        None => view! {
+        (Some(_), Some(Err(()))) => view! {
+            <ScreenHeader title="Deck" parent="/"/>
+            <div class="content">
+                <ErrorState
+                    title="Não consegui abrir a tela do deck"
+                    text="Confira a internet e tente de novo."
+                    on_retry=move |()| load()
+                />
+            </div>
+        }
+        .into_any(),
+        (Some(_), None) => view! {
+            <ScreenHeader title="Deck" parent="/"/>
+            <div class="content">
+                <Loading/>
+            </div>
+        }
+        .into_any(),
+        (None, _) => view! {
             <ScreenHeader title="Deck" parent="/"/>
             <div class="content">
                 <EmptyState title="Em construção" text="Os decks ainda não têm banco."/>

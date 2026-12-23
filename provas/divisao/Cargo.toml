@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "divisao"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+eyre = "=0.6.14"
+wasm_split_cli_support = "=0.2.5"
