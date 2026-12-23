@@ -12,14 +12,14 @@ use std::path::{Path, PathBuf};
 ///
 /// O pedaço do deck vem antes da página porque o nome dele começa igual.
 const MAX_BYTES: [(&str, u64); 3] = [
-    ("grimorio-web-split-deck", 555_000),
-    ("grimorio-web", 814_000),
+    ("grimorio-web-split-deck", 544_000),
+    ("grimorio-web", 800_000),
     ("store-worker", 1_697_000),
 ];
 
 /// O teto da página com os pedaços dela. Dividir repete código, e isso não aparece no
 /// tamanho de cada arquivo.
-const MAX_PAGE: u64 = 1_369_000;
+const MAX_PAGE: u64 = 1_343_000;
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador

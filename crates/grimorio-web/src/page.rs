@@ -10,7 +10,6 @@ use grimorio_calls::{Remote, Transport};
 use grimorio_core::search::CardSearch;
 use grimorio_core::storage::{StoreAccess, StoreError, StoreStatus, TakeOver};
 use grimorio_scryfall::{Fetch, FetchIndex, Scryfall, keep_index_fresh};
-use leptos::wasm_split::SplitLoaderError;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -44,29 +43,7 @@ pub fn open() -> (Remote<Link>, Link) {
 
 /// A busca de cartas, que guarda no banco o que encontra. Uma só por página. A partir
 /// daqui, o índice de nomes se mantém em dia.
-///
-/// O código dela vem no pedaço do deck (`grimorio-ui`, `deck_code.rs`). `None` se ele não
-/// chegar.
-pub async fn card_search(store: &Remote<Link>) -> Option<Rc<dyn CardSearch>> {
-    let start = search_code().await.ok()?;
-    Some(start(store))
-}
-
-type StartSearch = fn(&Remote<Link>) -> Rc<dyn CardSearch>;
-
-#[cfg(not(debug_assertions))]
-#[leptos::wasm_split::wasm_split(deck, wasm_split_path = leptos::wasm_split, fallible)]
-fn search_code() -> Result<StartSearch, SplitLoaderError> {
-    Ok(start_search)
-}
-
-#[cfg(debug_assertions)]
-#[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
-async fn search_code() -> Result<StartSearch, SplitLoaderError> {
-    Ok(start_search)
-}
-
-fn start_search(store: &Remote<Link>) -> Rc<dyn CardSearch> {
+pub fn start_search(store: &Remote<Link>) -> Rc<dyn CardSearch> {
     let ours = Rc::new(store.clone());
     let site = Rc::new(FetchIndex::new("/"));
     keep_index_fresh(&store.0, site, ours.clone(), |error| {

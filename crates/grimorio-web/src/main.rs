@@ -1,5 +1,7 @@
 //! Entrada do site: monta as telas do `grimorio-ui` na página.
 
+#[cfg(all(not(debug_assertions), target_arch = "wasm32"))]
+mod cards;
 #[cfg(debug_assertions)]
 mod memory;
 
@@ -28,7 +30,7 @@ fn main() {
             access: Rc::new(access),
             cards: Rc::new(move || {
                 let decks = ours.clone();
-                Box::pin(async move { grimorio_web::page::card_search(&decks).await })
+                Box::pin(async move { cards::card_search(&decks).await })
             }),
             advice: ADVICE,
         })
