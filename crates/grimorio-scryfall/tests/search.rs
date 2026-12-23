@@ -195,11 +195,103 @@ fn typing_with_an_index() {
     assert_eq!(found.error, Some(SearchError::Offline));
     assert_eq!(found.source, Source::Device);
     assert_ne!(world.times(), Vec::<Duration>::new());
+}
 
-    // Na importação ele não conta como carta conhecida.
-    let list = resolve(&world, &search, "1 Opt");
-    let offline = Resolution::Unreached(SearchError::Offline);
-    assert_eq!(list[0].resolution, offline);
+/// "Pó" é uma face, e há mais cartas com "po" no nome do que cabem na resposta.
+#[test]
+fn a_face_beyond_the_limit() {
+    let (world, device, search) = scene();
+    let many = (0..200).map(|at| printing(&format!("Porto {at}"), "en", None));
+    device.listed.borrow_mut().extend(many);
+    let dust = printing("Ash // Dust", "pt", Some("Cinza // Pó"));
+    device.listed.borrow_mut().push(dust);
+    let found = typed(&world, &search, "pó");
+    assert_eq!((names(&found)[0], found.has_more), ("Cinza // Pó", true));
+}
+
+/// Com o índice, a lista não vai à rede pelo que ele tem.
+#[test]
+fn a_hundred_lines_with_an_index() {
+    let (world, device, search) = scene();
+    let before = resolve(&world, &search, LIST);
+    let asked = world.times().len();
+    let mut all = device.seen.take();
+    all.retain(|printing| ["en", "pt"].contains(&&*printing.lang));
+    let is_there = |line: &&ResolvedEntry| line.resolution != Resolution::NotFound;
+    let there: Vec<_> = before.iter().filter(is_there).collect();
+    let raws: Vec<_> = there.iter().map(|line| &*line.entry.raw).collect();
+    assert_eq!((raws.len(), asked), (98, 5));
+
+    let (world, device, search) = scene();
+    world.0.is_down.set(true);
+    *device.listed.borrow_mut() = all;
+    let after = resolve(&world, &search, &raws.join("\n"));
+    assert_eq!(after.len(), 98);
+    for (after, before) in after.iter().zip(there) {
+        assert_eq!(describe(after), describe(before));
+    }
+    assert_eq!(world.times(), Vec::<Duration>::new());
+    // Estar no índice não é ter sido vista.
+    assert_eq!(*device.seen.borrow(), []);
+}
+
+#[test]
+fn a_list_with_an_index() {
+    let (world, device, search) = scene();
+    device.listed.borrow_mut().extend([
+        printing("Opt", "xln", None),
+        printing("Opt", "dmr", Some("Optar")),
+        printing("Fire // Ice", "apc", None),
+        printing("Hazmat Suit (Used)", "unf", None),
+        // Nome com um sinal que o teclado não tem.
+        printing("Non\u{2011}Human Cannonball", "unf", None),
+        printing("Cancel", "a", Some("Repetido")),
+        printing("Terror", "a", Some("Repetido")),
+    ]);
+    let list = "1 Optar\n1 opt (xln) 1\n1 Ice\n1 Fire/Ice\n1 Hazmat Suit (Used)\n\
+                1 Non-Human Cannonball\n1 Repetido";
+    let found = resolve(&world, &search, list);
+    let found: Vec<_> = found.iter().map(describe).collect();
+    assert_eq!(
+        found,
+        [
+            "Optar sugerida (Opt)",
+            "Opt pedida xln 1",
+            "Fire // Ice sugerida (Fire // Ice)",
+            "Fire // Ice sugerida (Fire // Ice)",
+            "Hazmat Suit (Used) sugerida (Hazmat Suit (Used))",
+            "Non\u{2011}Human Cannonball sugerida (Non\u{2011}Human Cannonball)",
+            "2 cartas",
+        ]
+    );
+    assert_eq!(world.times(), Vec::<Duration>::new());
+
+    // Só a edição que o índice não mostra e o nome que ele não tem vão à rede.
+    let list = "1 Opt\n1 Opt (TST) 7\n1 Ponder";
+    world.fail([
+        page(&[raw("Ponder", 1)], false),
+        page(&[raw("Opt", 7)], false),
+    ]);
+    let found = resolve(&world, &search, list);
+    let found: Vec<_> = found.iter().map(describe).collect();
+    assert_eq!(
+        found,
+        [
+            "Opt sugerida (Opt)",
+            "Opt pedida tst 7",
+            "Ponder sugerida (Ponder)"
+        ]
+    );
+    let sent = world.0.sent.take();
+    let bodies: Vec<_> = sent.into_iter().map(|(_, sent)| sent.body).collect();
+    assert_eq!(bodies.len(), 2);
+    assert!(!bodies[0].as_ref().unwrap().contains("Opt"));
+
+    // Sem rede, a edição pedida não se troca calada.
+    world.0.is_down.set(true);
+    let found = resolve(&world, &search, "1 Opt (ZZZ) 9\n1 Counterspell\n1 Opt");
+    let found: Vec<_> = found.iter().map(describe).collect();
+    assert_eq!(found, ["Offline", "Offline", "Opt sugerida (Opt)"]);
 }
 
 /// A carta que saiu depois do índice aparece quando o usuário pede a rede.

@@ -299,6 +299,10 @@ mod tests {
             Box::pin(async { Ok(Vec::new()) })
         }
 
+        fn by_names(&self, _: Vec<String>) -> Reply<Vec<Vec<Printing>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
         fn begin(&self, _: IndexFile) -> Reply<()> {
             self.begun.set(self.begun.get() + 1);
             Box::pin(async { Ok(()) })

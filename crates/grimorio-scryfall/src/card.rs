@@ -4,7 +4,7 @@ use grimorio_core::card_meta::Color;
 use grimorio_core::csv::CardFinish;
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{Edition, FoundCard, SearchError};
-use grimorio_core::text::{fits_a_name, search_name};
+use grimorio_core::text::{fits_a_name, name_key as key};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -304,18 +304,6 @@ pub(crate) fn found(printing: Printing) -> FoundCard {
 /// Nos idiomas que o aplicativo mostra.
 pub(crate) fn is_shown(printing: &Printing) -> bool {
     matches!(&*printing.lang, "en" | "pt")
-}
-
-/// O nome para comparar: só letras, números e sublinhados, sem acento nem caixa. Assim
-/// valem iguais o apóstrofo reto e o curvo, e "Fire/Ice" e "Fire // Ice". O sublinhado
-/// conta: "_____ Goblin" não é "Goblin".
-pub(crate) fn key(name: &str) -> String {
-    let name = search_name(name);
-    let bare: String = name
-        .chars()
-        .filter(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    if bare.is_empty() { name } else { bare }
 }
 
 /// O Scryfall não conta os sinais: perguntar por "-----" traz todas as cartas. Só o

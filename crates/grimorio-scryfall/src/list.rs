@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use grimorio_core::deck_import::ParsedEntry;
 use grimorio_core::decks::{NewDeckCard, NewPrinting, Printing};
 use grimorio_core::search::{FoundCard, Progress, Resolution, ResolvedEntry, SearchError};
-use grimorio_core::text::normalize_name;
+use grimorio_core::text::{name_key as key, normalize_name};
 use serde_json::{Value, json};
 
-use crate::card::{Match, Page, best, can_be_asked, goes_in_a_deck, is_shown, key, matches};
+use crate::card::{Match, Page, best, can_be_asked, goes_in_a_deck, is_shown, matches};
 use crate::client::Failure;
 use crate::{Inner, unquoted};
 
@@ -142,7 +142,7 @@ struct List {
     /// Os nomes com parêntese.
     wholes: Names,
     editions: Editions,
-    /// Todas as impressões vistas, do aparelho e da rede.
+    /// Todas as impressões vistas, do aparelho, do índice e da rede.
     seen: Vec<Printing>,
     /// As que vieram da rede.
     fresh: Vec<Printing>,
@@ -165,6 +165,7 @@ pub(crate) async fn resolve(
     progress(Progress { done: 0, total });
     let mut list = List::new(entries);
     list.look_in_the_device(inner).await;
+    list.look_in_the_index(inner).await;
     report(&list);
     let error = list.look_in_the_web(inner, &report).await.err();
     inner.remember(&list.fresh).await;
@@ -206,7 +207,7 @@ impl List {
     }
 
     /// O nome em inglês que o aparelho conhece já basta. Os outros podem ser também
-    /// de uma carta que ele nunca viu: perguntam à rede.
+    /// de uma carta que ele nunca viu: perguntam ao índice e à rede.
     async fn look_in_the_device(&mut self, inner: &Inner) {
         let names = || self.names.values().chain(self.wholes.values());
         let texts: Vec<String> = names().map(|name| name.text.clone()).collect();
@@ -227,6 +228,30 @@ impl List {
             } else {
                 name.known = cards;
             }
+            self.seen.extend(printings);
+        }
+        self.prefer_wholes();
+    }
+
+    /// O índice tem todas as cartas de papel: o nome que ele acha, de qualquer tipo, já tem
+    /// resposta. O que ele não tem pode ser de carta nova, de outro idioma ou só digital.
+    async fn look_in_the_index(&mut self, inner: &Inner) {
+        let names = || self.names.iter().chain(&self.wholes);
+        let open = names().filter(|(_, name)| name.is_open());
+        let (keys, texts): (Vec<_>, Vec<_>) = open
+            .map(|(key, name)| (key.clone(), name.text.clone()))
+            .unzip();
+        if keys.is_empty() {
+            return;
+        }
+        let Ok(found) = inner.index.by_names(texts).await else {
+            return;
+        };
+        for (key, printings) in keys.into_iter().zip(found) {
+            let key = [key];
+            answer(&mut self.names, &key, &printings);
+            answer(&mut self.wholes, &key, &printings);
+            // Não entram nas que se guardam: o aparelho não viu estas cartas.
             self.seen.extend(printings);
         }
         self.prefer_wholes();

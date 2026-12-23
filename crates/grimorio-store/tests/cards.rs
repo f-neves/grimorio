@@ -15,6 +15,7 @@ use base64::engine::general_purpose::STANDARD;
 use common::{File, battery};
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use grimorio_core::decks::Printing;
 use grimorio_core::search::IndexFile;
 use grimorio_core::storage::StoreError;
 use grimorio_store::Store;
@@ -30,6 +31,7 @@ battery! {
     leftovers_are_swept
     a_store_without_a_folder
     by_part_of_the_name
+    by_whole_name
     a_question_does_not_cost_the_index
     a_file_that_spoils_is_dropped
     a_folder_that_did_not_open
@@ -59,6 +61,8 @@ fn index(updated_at: &str, format: u32) -> Vec<u8> {
             Some("Ferroada do Æther"),
             "ferroada do aether",
         ),
+        // Sinais que o teclado não tem.
+        ("Non\u{2011}Human Ice®", None, "non\u{2011}human ice®"),
     ];
     for (at, (name, printed, key)) in (1_u8..).zip(cards) {
         // As duas primeiras são a mesma carta.
@@ -222,7 +226,8 @@ fn by_part_of_the_name(file: &File) {
     // As que começam com o texto primeiro, e as mais curtas antes.
     assert_eq!(find("OPT", 9), ["Opt", "Optar", "Adopt"]);
     assert_eq!(find("opt", 2), ["Opt", "Optar"]);
-    assert_eq!(find("ice", 9), ["Ice Storm", "Fire // Ice"]);
+    let ice = ["Ice Storm", "Fire // Ice", "Non\u{2011}Human Ice®"];
+    assert_eq!(find("ice", 9), ice);
     assert_eq!(find("honey dr", 9), ["Drop of Honey"]);
     assert_eq!(find("%", 9), Vec::<String>::new());
 
@@ -231,6 +236,45 @@ fn by_part_of_the_name(file: &File) {
     assert_eq!(card.oracle_id, "02020202-0202-0202-0202-020202020202");
     assert_eq!((&*card.name, &*card.lang), ("Opt", "pt"));
     assert_eq!((card.colors.len(), card.color_identity.len()), (1, 2));
+}
+
+fn by_whole_name(file: &File) {
+    let names = [
+        "OPT",
+        "optár",
+        "Ice",
+        "Fire/Ice",
+        "Ferroada do Æther",
+        "Non-Human Ice",
+        "Nada",
+        "Opt",
+        "%",
+    ];
+    let names = names.map(str::to_owned);
+    let mut store = open(file);
+    assert_eq!(store.index_by_names(&names), Ok(vec![vec![]; names.len()]));
+    let bytes = index(NEW, 1);
+    send(&mut store, &announced(&bytes), &zipped(&bytes)).unwrap();
+    let found = store.index_by_names(&names).unwrap();
+    let shown = |card: &Printing| card.printed_name.clone().unwrap_or(card.name.clone());
+    let found: Vec<Vec<_>> = found
+        .iter()
+        .map(|all| all.iter().map(shown).collect())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            vec!["Opt"],
+            vec!["Optar"],
+            vec!["Fire // Ice"],
+            vec!["Fire // Ice"],
+            vec!["Ferroada do Æther"],
+            vec!["Non\u{2011}Human Ice®"],
+            vec![],
+            vec!["Opt"],
+            vec![],
+        ]
+    );
 }
 
 /// Texto colado por engano não acha nada, e o índice continua lá.

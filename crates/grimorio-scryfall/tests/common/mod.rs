@@ -12,7 +12,7 @@ use std::time::Duration;
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{CardIndex, IndexFile, IndexState, KnownCards, Search};
 use grimorio_core::storage::{Reply, StoreError};
-use grimorio_core::text::normalize_name;
+use grimorio_core::text::{name_key, normalize_name};
 use grimorio_scryfall::{Answer, Request, Scryfall, Unreachable, Web};
 use serde_json::Value;
 
@@ -237,6 +237,20 @@ impl CardIndex for Device {
         let has = |p: &&Printing| names(p).any(|n| text.split(' ').all(|w| n.contains(w)));
         let found = listed.iter().filter(has).take(limit as usize);
         let found: Vec<_> = found.cloned().collect();
+        self.reply(|_| found)
+    }
+
+    fn by_names(&self, wanted: Vec<String>) -> Reply<Vec<Vec<Printing>>> {
+        let listed = self.listed.borrow();
+        let find = |wanted: &String| {
+            let wanted = name_key(wanted);
+            let is_it = |name: &String| {
+                name_key(name) == wanted || name.split(" // ").any(|face| name_key(face) == wanted)
+            };
+            let has = |p: &&Printing| names(p).any(|name| is_it(&name));
+            listed.iter().filter(has).cloned().collect()
+        };
+        let found: Vec<_> = wanted.iter().map(find).collect();
         self.reply(|_| found)
     }
 

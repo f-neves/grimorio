@@ -40,6 +40,10 @@ impl CardIndex for Device {
         ready(Vec::new())
     }
 
+    fn by_names(&self, _: Vec<String>) -> Reply<Vec<Vec<Printing>>> {
+        ready(Vec::new())
+    }
+
     fn begin(&self, file: IndexFile) -> Reply<()> {
         if self.refuses {
             return Box::pin(async { Err(StoreError::Unsupported) });

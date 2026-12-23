@@ -22,10 +22,10 @@ use grimorio_core::search::{
     CardIndex, CardSearch, Edition, Editions, FoundCard, FoundCards, KnownCards, Progress,
     ResolvedEntry, Search, SearchError, Source,
 };
-use grimorio_core::text::search_name;
+use grimorio_core::text::{name_key as key, search_name};
 
 pub use card::BulkCard;
-use card::{Page, best, can_be_asked, found, goes_in_a_deck, key, matches};
+use card::{Page, best, can_be_asked, found, goes_in_a_deck, matches};
 pub use client::{Answer, INTERVAL, Request, Unreachable, Web};
 use client::{Client, Failure, encode};
 #[cfg(target_arch = "wasm32")]
@@ -112,8 +112,14 @@ impl Inner {
         // O índice tem todas as cartas, menos as que saíram depois dele: o que ele não
         // acha, a rede procura.
         let listed = self.index.containing(text.clone(), INDEX_LIMIT).await;
-        let listed = listed.unwrap_or_default();
-        let is_full = listed.len() >= INDEX_LIMIT as usize || known.len() >= KNOWN_LIMIT as usize;
+        let mut listed = listed.unwrap_or_default();
+        let is_cut = listed.len() >= INDEX_LIMIT as usize;
+        if is_cut {
+            // A face que se chama assim, como "Pó", pode ter ficado de fora do limite.
+            let same = self.index.by_names(vec![text.clone()]).await;
+            listed.extend(same.unwrap_or_default().into_iter().flatten());
+        }
+        let is_full = is_cut || known.len() >= KNOWN_LIMIT as usize;
         let mut source = Source::Device;
         if !listed.is_empty()
             && let Ok(Some(state)) = self.index.state().await

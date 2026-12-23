@@ -198,6 +198,7 @@ calls! {
         fn state() -> Option<IndexState> = |s| s.index_state();
         fn containing(text: String, limit: u32) -> Vec<Printing> =
             |s| s.index_containing(&text, limit);
+        fn by_names(names: Vec<String>) -> Vec<Vec<Printing>> = |s| s.index_by_names(&names);
         fn begin(file: IndexFile) -> () = |s| s.begin_index(&file);
         fn append(part: String) -> () = |s| s.append_index(&part);
         fn finish() -> () = |s| s.finish_index();
