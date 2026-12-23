@@ -3,7 +3,7 @@
 //! - `scan`: varre arquivos versionados e commits atrás do que não pode entrar
 //!   no repositório.
 //! - `wasm <dist>`: confere o tamanho e as extensões do WebAssembly do site
-//!   montado.
+//!   ou do aplicativo montado.
 //! - `keys <dist>`: confere que o que foi montado não leva chave secreta da conta.
 
 mod keys;

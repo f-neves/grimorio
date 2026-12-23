@@ -310,7 +310,7 @@ Entrada do site, montada com `trunk build --release --locked` em `crates/grimori
 
 Conferências do site montado, as mesmas do CI. As em Node pedem o 22.13 (na série 23, o 23.4) e o Chrome 140, ou mais novos:
 
-- `cargo xtask wasm crates/grimorio-web/dist`: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
+- `cargo xtask wasm <dist>`, do site ou do aplicativo: falha se o WebAssembly passar do teto de tamanho ou usar extensão fora da lista aprovada. Os dois ficam em `xtask/src/wasm.rs`.
 - `cargo xtask keys <dist>`: falha se algum arquivo montado, do site ou do aplicativo, tiver a chave secreta do Supabase ou um JWT com papel diferente de `anon`. Não mostra a chave.
 - `node tools/ci/account.mjs <comando>`: roda o comando com um servidor de mentira de pé, para as provas da rede da conta no Chrome: desvio para outro endereço, resposta que para no meio e `Content-Range` à vista ou não.
 - `node tools/ci/smoke.mjs crates/grimorio-web/dist`: cada endereço da lista do arquivo abre e recarrega no Chrome sem janela, com o título visível, sem arquivo ausente nem erro no console. No `/deck/`, também com a tela do deck aberta, que vem no pedaço à parte. Tela com rota nova entra na lista.
