@@ -9,11 +9,14 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+use grimorio_core::account::{AccountAnswer, AccountPart, AccountStore};
+use grimorio_core::import::{ImportChoice, ImportConfirmation};
+use grimorio_core::storage::Reply;
 use grimorio_supabase::{
     Config, Error, Pending, Request, Response, Secret, SessionStorage, Supabase, Transport,
     Unanswered,
 };
-use grimorio_sync::{Account, DownloadError, download};
+use grimorio_sync::{Account, DownloadError, download, hand_over};
 use serde_json::{Value, json};
 
 type Change = Box<dyn Fn(&Server, u32)>;
@@ -253,9 +256,8 @@ impl Server {
 fn every_used_column_arrives() {
     let account = Server::new().download().unwrap();
     assert_eq!(account.user.id, "ana");
-    let deck = &account.decks[1];
-    assert_eq!((deck.id, deck.value.id), (2, Some(2)));
-    let deck = &deck.value;
+    let deck = &account.rows.decks[1];
+    assert_eq!(deck.id, Some(2));
     assert_eq!(deck.name.as_deref(), Some("Deck 2"));
     assert_eq!(deck.format.as_deref(), Some("commander"));
     assert_eq!(deck.notes.as_deref(), Some("Anotação"));
@@ -265,13 +267,13 @@ fn every_used_column_arrives() {
         (Some(1_700_000_000_000), &None)
     );
 
-    let card = &account.cards[1];
+    let card = &account.rows.cards[1];
     assert_eq!(
-        (card.id, card.value.deck, card.value.sideboard),
-        (11, Some(2), Some(0))
+        (card.id, card.deck, card.sideboard),
+        (Some(11), Some(2), Some(0))
     );
-    assert_eq!(card.value.zone.as_deref(), Some("side"));
-    let line = &card.value.line;
+    assert_eq!(card.zone.as_deref(), Some("side"));
+    let line = &card.line;
     assert_eq!(
         (line.name.as_deref(), line.english.as_deref()),
         (Some("Optar"), Some("Opt"))
@@ -288,12 +290,11 @@ fn every_used_column_arrives() {
     assert_eq!(line.tags.as_deref(), Some("[\"compra\"]"));
     assert_eq!(line.tags_from.as_deref(), Some("manual"));
 
-    let owned = &account.collection[0];
+    let owned = &account.rows.collection[0];
     assert_eq!(
-        (owned.id, owned.value.location, owned.value.for_trade),
-        (20, Some(5), Some(1))
+        (owned.id, owned.location, owned.for_trade),
+        (Some(20), Some(5), Some(1))
     );
-    let owned = &owned.value;
     assert_eq!(
         (owned.finish.as_deref(), owned.condition.as_deref()),
         (Some("foil"), Some("SP"))
@@ -318,20 +319,20 @@ fn every_used_column_arrives() {
         (Some(0), Some(6), &None)
     );
 
-    let place = &account.locations[0].value;
+    let place = &account.rows.locations[0];
     assert_eq!((place.id, place.name.as_deref()), (Some(5), Some("Pasta")));
     assert_eq!(
         (place.cover.as_deref(), place.created_at),
         (Some("capa"), Some(1))
     );
-    let tag = &account.tags[0].value;
+    let tag = &account.rows.tags[0];
     assert_eq!(
         (tag.key.as_deref(), tag.label.as_deref()),
         (Some("k"), Some("Compra"))
     );
     assert_eq!(tag.color.as_deref(), Some("#fff"));
-    assert_eq!(account.shared[0].key.as_deref(), Some("arcane signet"));
-    assert_eq!(account.shared[0].quantity, Some(2));
+    assert_eq!(account.rows.shared[0].key.as_deref(), Some("arcane signet"));
+    assert_eq!(account.rows.shared[0].quantity, Some(2));
 }
 
 #[test]
@@ -339,13 +340,16 @@ fn a_server_that_cuts_pages_gives_everything() {
     let server = Server::new();
     server.most.set(1);
     let account = server.download().unwrap();
-    assert_eq!((account.decks.len(), account.cards.len()), (2, 3));
-    assert_eq!((account.collection.len(), account.shared.len()), (2, 3));
+    assert_eq!((account.rows.decks.len(), account.rows.cards.len()), (2, 3));
+    assert_eq!(
+        (account.rows.collection.len(), account.rows.shared.len()),
+        (2, 3)
+    );
 
     server.put("collection", (100..2600).map(|id| owned(id, None)));
     for most in [1000, 700] {
         server.most.set(most);
-        assert_eq!(server.download().unwrap().collection.len(), 2502);
+        assert_eq!(server.download().unwrap().rows.collection.len(), 2502);
     }
     // Pede sempre dali em diante.
     let asked = server.asked.borrow();
@@ -375,7 +379,12 @@ fn lines_that_come_and_go_during_the_read() {
         }
     })));
     let account = server.download().unwrap();
-    let ids: Vec<i64> = account.collection.iter().map(|row| row.id).collect();
+    let ids: Vec<i64> = account
+        .rows
+        .collection
+        .iter()
+        .filter_map(|row| row.id)
+        .collect();
     assert_eq!(ids, [1, 2, 3, 5, 6, 7]);
 }
 
@@ -500,21 +509,21 @@ fn a_child_without_its_parent_reads_again() {
         }
     })));
     let account = server.download().unwrap();
-    assert_eq!((account.decks.len(), account.cards.len()), (3, 4));
+    assert_eq!((account.rows.decks.len(), account.rows.cards.len()), (3, 4));
     assert_eq!(server.asked.borrow().len(), 12);
 
     // Um local que nunca aparece: lê só mais uma vez, e a linha vai como está.
     let server = Server::new();
     server.put("collection", [owned(22, Some(99))]);
     let account = server.download().unwrap();
-    assert_eq!(account.collection[2].value.location, Some(99));
+    assert_eq!(account.rows.collection[2].location, Some(99));
     assert_eq!(server.asked.borrow().len(), 12);
 }
 
 #[test]
 fn an_empty_account_and_a_value_of_another_kind() {
     let account = Server::empty().download().unwrap();
-    assert!(account.decks.is_empty() && account.collection.is_empty());
+    assert!(account.rows.decks.is_empty() && account.rows.collection.is_empty());
 
     let server = Server::new();
     server.tables.borrow_mut().get_mut("deck_cards").unwrap()[0]["quantity"] = json!("três");
@@ -528,7 +537,7 @@ fn an_empty_account_and_a_value_of_another_kind() {
 #[test]
 fn the_account_does_not_show_its_data() {
     let account = Server::new().download().unwrap();
-    let shown = format!("{account:?} {:?}", account.decks);
+    let shown = format!("{account:?}");
     for hidden in ["Deck", "Optar", "ana", "Anota"] {
         assert!(
             !shown.replace("Account", "").contains(hidden),
@@ -537,4 +546,60 @@ fn the_account_does_not_show_its_data() {
     }
     let error = DownloadError::NotYours("decks");
     assert_eq!(error.to_string(), "decks trouxe dados de outro usuário");
+}
+
+/// Anota o que chega ao banco.
+#[derive(Default)]
+struct Bank(RefCell<Vec<(&'static str, usize)>>);
+
+impl AccountStore for Bank {
+    fn begin(&self, account: String, rows: u32) -> Reply<()> {
+        assert_eq!(account, "ana");
+        self.0.borrow_mut().push(("início", rows as usize));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn append(&self, part: AccountPart) -> Reply<()> {
+        self.0.borrow_mut().push(match part {
+            AccountPart::Decks(rows) => ("decks", rows.len()),
+            AccountPart::Cards(rows) => ("deck_cards", rows.len()),
+            AccountPart::Collection(rows) => ("collection", rows.len()),
+            AccountPart::Locations(rows) => ("locations", rows.len()),
+            AccountPart::Tags(rows) => ("custom_tags", rows.len()),
+            AccountPart::Shared(rows) => ("multi_deck", rows.len()),
+        });
+        Box::pin(async { Ok(()) })
+    }
+
+    fn finish(&self, _: ImportChoice, _: Option<ImportConfirmation>) -> Reply<AccountAnswer> {
+        panic!("quem termina é a tela");
+    }
+
+    fn cancel(&self) -> Reply<()> {
+        panic!("quem desiste é a tela");
+    }
+
+    fn last(&self, _: String) -> Reply<Option<i64>> {
+        panic!("ninguém perguntou");
+    }
+}
+
+#[test]
+fn the_account_goes_to_the_store_in_parts() {
+    let server = Server::new();
+    server.put("collection", (100..2600).map(|id| owned(id, None)));
+    let bank = Bank::default();
+    run(hand_over(server.download().unwrap(), &bank)).unwrap();
+    let expected = [
+        ("início", 2512),
+        ("decks", 2),
+        ("deck_cards", 3),
+        ("collection", 1000),
+        ("collection", 1000),
+        ("collection", 502),
+        ("locations", 1),
+        ("custom_tags", 1),
+        ("multi_deck", 3),
+    ];
+    assert_eq!(*bank.0.borrow(), expected);
 }

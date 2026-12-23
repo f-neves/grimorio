@@ -17,6 +17,7 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número, acabamento (`*F*` e `*E*`) e a linha original, mais os avisos que a tela deve mostrar |
 | `csv` | `parse_collection_csv`: CSV de coleção para `ParsedCollection`: as linhas, mais as condições que não se reconheceu e entraram como NM |
 | `backup` | `BackupStore`, a importação do backup do aplicativo antigo, com a pergunta e a resposta dela |
+| `account` | `AccountStore`, a entrada do que se leu da conta do site antigo, com a pergunta e a resposta dela |
 | `import` | o que o backup e a conta têm em comum: `RawImport::read` leva das linhas da origem às que podem entrar; `ImportChoice`, `ImportConfirmation` e `ImportSummary` são a escolha, a confirmação e o resumo |
 | `storage` | `StoreError`, `Reply` e o estado do banco (`StoreStatus`, `StoreAccess`), comuns às interfaces de banco |
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
@@ -39,6 +40,7 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 | `reorder` | decks, na ordem nova | |
 | `delete` | deck | |
 | `add_card` | deck, `NewDeckCard` | `CardsWritten` |
+| `add_cards` | deck, `Vec<NewDeckCard>` | `CardsWritten` |
 | `set_quantity` | carta, quantidade; zero remove | `CardsWritten` |
 | `remove_cards` | cartas | `CardsWritten` |
 | `clear` | deck | `CardsWritten` |
@@ -49,11 +51,18 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 
 - Cada gravação é uma transação. Com erro, o banco fica como estava; id que não existe mais desfaz a chamada inteira, com `StoreError::NotFound`.
 - `CardsWritten` traz as linhas que mudaram, já como ficaram, as que saíram, o resumo novo dos decks delas (vazio se nada mudou) e as cartas gravadas que passaram do limite de cópias. Nada é cortado: a tela decide.
-- Linhas só se juntam quando ficam idênticas (ADR 0007). As etiquetas postas à mão se somam; se um lado usa a automática e o outro está sem nenhuma, fica a automática. A quantidade somada para em 4 294 967 295.
+- Linhas só se juntam quando ficam idênticas (ADR 0007). As etiquetas postas à mão se somam; se um lado usa a automática e o outro está sem nenhuma, fica a automática. Quando duas linhas do deck se juntam, a quantidade para em 4 294 967 295.
 - A mesma carta, na lista e no limite de cópias, é a de mesma impressão ou mesmo `oracle_id`. A linha sem edição procura a carta pelo nome: primeiro o inteiro (exibido, inglês ou impresso), depois uma das faces. Se o nome serve a duas cartas, ela fica à parte, como pendente, só com as de mesmo nome. O limite de cópias olha só as linhas do deck; a importação, também as impressões guardadas. O nome nunca junta duas cartas conhecidas.
 - Impressão sem `id` ou sem `oracle_id` é recusada com `StoreError::Invalid`.
 - `changed` traz também as linhas do deck que só ganharam dados novos da impressão. As outras telas abertas releem.
-- `replace_cards` troca a quantidade das cartas que a lista cita, zona por zona. As outras ficam. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a sugerida (`NewPrinting::Suggested`) ou, sem ela, a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se só ficarem linhas sem edição, a primeira ganha a de outra linha do deck ou a sugerida. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada.
+- `add_card` e `add_cards` seguem uma regra só, a de `decks::add_lines`. `add_line` é ela para uma carta: recebe as linhas do deck e a `NewDeckCard`, aplica a soma e devolve em que linha a carta ficou. Serve à prévia da tela; `NewLine` leva o id provisório, e a linha é nova se ficou com ele.
+  - A pedida (`NewPrinting::Asked`) e a que só tem nome ficam na linha idêntica, ou entram como linha nova. A edição que a pessoa viu e aceitou é pedida.
+  - A sugerida (`NewPrinting::Suggested`) soma à linha que a carta já tem na mesma zona, com o mesmo acabamento e a mesma marca de proxy, em qualquer edição: a de mais cópias e, no empate, a primeira do deck. Só sem nenhuma ela vira linha nova.
+  - A pendente conta como linha da carta. Se ela é a escolhida e a zona não tem a carta com edição, em nenhum acabamento, ela ganha a edição e o nome da sugerida. Se tem, a pendente soma e continua pendente.
+  - A carta da pendente é achada só pelos nomes que as linhas do deck e a carta nova mostram. Diferente da importação, não entram as impressões guardadas no aparelho nem os nomes que o deck aprendeu, que a tela não tem. No pior caso a sugerida entra ao lado da pendente, e nenhuma cópia se perde.
+  - A soma que passaria de 4 294 967 295 é `Invalid`, com o nome da carta, e nada muda.
+- `add_cards` é tudo ou nada, e o resultado é o de um `add_card` por carta, na ordem, com uma resposta só: cada linha aparece uma vez em `changed`, já somada, e cada carta acima do limite, uma vez em `over_limit`. O erro diz a posição e o nome da carta que o causou. Lista vazia não grava e volta vazia, sem conferir o deck. Não há limite de linhas, como na importação. A chamada não tem id, como o da importação da coleção: depois de `Interrupted`, a tela relê o deck antes de repetir, ou a lista que entrou soma em dobro.
+- `replace_cards` só mexe nas cartas que a lista cita, zona por zona: não troca o deck inteiro, e as outras ficam como estão. A quantidade da lista passa a ser a da carta naquela zona. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a sugerida (`NewPrinting::Suggested`) ou, sem ela, a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se só ficarem linhas sem edição, a primeira ganha a de outra linha do deck ou a sugerida. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada.
 - Na importação, a linha sem edição é da única carta que tem o nome dela. Os donos de um nome são contados em todas as impressões guardadas no aparelho, mesmo as que nenhum deck usa mais, nas linhas do deck e da lista e nos nomes que o deck aprendeu: primeiro pelo nome inteiro (exibido, inglês ou impresso) e, sem dono, por uma das faces. Com dois donos, a linha fica à parte, mesmo que só um deles esteja no deck: uma pendente a mais não é perda, uma cópia a menos é.
 - O nome inteiro só ganha da face de outra carta se uma linha do deck ou da lista o exibe, se é o nome em inglês dela ou se o deck o aprendeu assim. Se o aparelho o conhece só pelas impressões guardadas, conta como empate. Assim, conhecer mais impressões pode levar uma linha a achar a carta que não achava, ou a ficar à parte, mas nunca de uma carta para outra.
 - O nome que o aparelho só conhece de uma carta vale para ela, mesmo que exista outra com o mesmo nome que ele nunca viu.
@@ -114,7 +123,7 @@ Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê 
 | `last` | | quando entrou o último backup, se houve |
 
 - **Não há como desfazer: a tela diz isso antes.** Tudo entra numa transação, e um erro não deixa nada pela metade. Só acrescenta: nada do que já existe é apagado.
-- **Trava.** O backup só entra direto quando o banco não tem nada do que foi escolhido (tudo, decks ou coleção). Se já houver, venha de outro backup, de uma lista, da conta ou posto à mão, `finish` sem confirmação não grava nada e devolve `Ask`: o que for igual **dobra na coleção** e se repete nos decks, com outro nome. A tela mostra a pergunta e, com o sim, chama `finish` de novo com o `confirmation` que veio nela. O arquivo fica à espera, sem ser mandado outra vez, e a escolha pode mudar nessa hora. A confirmação só vale para aquele arquivo, e até mudar o número de decks ou de cópias da coleção ou entrar outro backup: fora disso, volta outra pergunta.
+- **Trava.** O backup só entra direto quando o banco não tem nada do que foi escolhido (tudo, decks ou coleção). Se já houver, venha de outro backup, de uma lista, da conta ou posto à mão, `finish` sem confirmação não grava nada e devolve `Ask`: o que for igual **dobra na coleção** e se repete nos decks, com outro nome. A tela mostra a pergunta e, com o sim, chama `finish` de novo com o `confirmation` que veio nela. O arquivo fica à espera, sem ser mandado outra vez, e a escolha pode mudar nessa hora. A confirmação só vale para aquele arquivo, e até mudar o número de decks ou de cópias da coleção ou entrar algo de outro backup ou da conta: fora disso, volta outra pergunta.
 - **A pergunta** traz o que há neste arquivo (`new`), quando entrou o último backup e o que entrou com ele (`last_at`, `last`), e quanto deste se repete, em decks de mesmo nome e linhas da coleção de mesma identidade (ADR 0007): `came_before`, o que já veio em algum backup, e `is_here`, o que está no banco agora. Com `is_here` alto, a coleção vai dobrar. Com `came_before` alto e `is_here` baixo, o usuário apagou e está recuperando. `last_at` e `last` são `None` se nunca entrou backup. Com `last_at` e sem `last`, ou com `came_before` em `None`, um registro anterior não se lê: a tela não mostra esses números, nem zero no lugar deles.
 - **`same_content`** diz quando entrou um arquivo com este mesmo conteúdo, e em `entered`, o que entrou dele: tudo, só os decks ou só a coleção, somadas as vezes. A tela não diz "já entrou" só porque ele veio: diz o que entrou. Com `entered` em `None`, não se sabe. E o usuário pode ter apagado depois: quem diz o que está no banco é `is_here`.
 - **A escolha:** as cartas usadas em vários decks vão com os decks, os locais vão com a coleção, e as etiquetas do usuário, com qualquer uma. Escolher o que o arquivo não tem é `Invalid`, e ele continua à espera.
@@ -128,6 +137,29 @@ Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê 
 - Também é `Invalid` o que passa dos limites: 500 mil linhas do usuário, 1 milhão no catálogo de cartas, 5 mil decks, 5 mil locais, 5 mil etiquetas, um texto com mais de 10 mil letras (as anotações de um deck podem ter até 1 MB). E a soma de cópias de uma carta que passaria de 4.294.967.295.
 - Um erro ao receber, ler ou gravar obriga a começar de novo. O arquivo não fica inteiro na memória: cada pedaço vai para o disco, numa pasta só dele, e é apagado assim que foi lido, no `cancel`, em qualquer erro, quando a página do aplicativo recarrega e, depois de uma queda, quando o banco abre de novo. O que fica à espera da resposta são as linhas já lidas. A tela lê e manda pedaços de 1 MB, e espera a resposta de cada um antes de ler o seguinte: assim, com um arquivo de 148 MB no emulador, a memória da página voltou ao que era depois da coleta de lixo. Quem mediu foi o código do roteiro `app-backup.mjs`, e não a tela: quando ela existir, o roteiro passa a enviar por ela.
 - A pasta é `grimorio-backup` em OPFS e, no aplicativo, `backup-que-chega`. Quem abre o banco diz onde, com `Store::with_backups(BackupFolder)`. No site, ela abre depois do banco, com `Store::set_backups`: o primeiro `begin` pode esperar por ela até 3 s. Se ela não abrir, o resto do banco funciona, `begin` devolve o motivo, e o seguinte tenta de novo.
+
+### `AccountStore`
+
+Põe no banco o que se leu da conta do site antigo (ADR 0009). Quem lê é o `grimorio-sync`, na página: `download` traz a conta e `hand_over` a manda para cá, com `begin` e `append`. A tela chama `finish`, `cancel` e `last`. Nada disto grava na conta.
+
+| Chamada | Entra | Volta |
+|---|---|---|
+| `begin` | o usuário da conta e quantas linhas vêm ao todo | nada; larga o que chegava antes |
+| `append` | linhas de uma tabela, em qualquer ordem | nada; `Invalid` se passa dos limites ou se uma linha se repete |
+| `finish` | `ImportChoice` e a confirmação, se houver | `AccountAnswer`: `Empty`, `Ask`, com a pergunta, ou `Done`, com o mesmo resumo do backup |
+| `cancel` | | nada; larga o que chegou |
+| `last` | o usuário da conta | quando entrou algo dela pela última vez, se entrou |
+
+- **Decks e coleção têm cada um a sua primeira vez**, por conta. Nela, a parte entra inteira: direto, se o banco não tem nada dela, ou com a mesma trava do backup. Depois, só entram os decks que nunca vieram, e sempre com pergunta. A coleção não entra duas vezes da mesma conta.
+- **Tabela vazia pode ser acesso negado, e não fecha a porta.** A coleção só conta como vinda quando veio alguma linha dela: os locais sozinhos não bastam. Se entram decks e a conta não mostrou carta de deck nenhuma, há sempre pergunta, com `is_without_cards`, e a tela avisa que eles entram vazios. Com o sim, os que continuarem vazios aqui recebem as cartas na próxima vez em que elas vierem: estão em `filled_decks`, e não em `new_decks`.
+- **A pergunta** traz numa resposta só o que entra e o que mudou. `first` é a parte que nunca veio; `new` e `new_decks`, o que entra com o sim; `is_here`, quanto disso já está no banco. Com `confirmation` em `None` não há o que entrar: a tela mostra `changes` e não oferece o sim.
+- **A confirmação** vale para o que a pergunta mostrou. Mudar a escolha na hora do sim traz outra pergunta. Deck que apareceu na conta depois, número diferente de decks ou de cópias aqui, ou outra entrada, de backup ou da conta, trazem outra pergunta.
+- **`changes` diz o que mudou na conta desde que veio**, e a tela usa essas palavras: a comparação é com a linha como entrou, e não com a última leitura, então a mesma mudança aparece de novo na vez seguinte. Nada disso entra. `cards` só conta os decks que estão nos dois lados. O que o site antigo completa sozinho e a ordem da tela não contam como mudança.
+- **`deleted_here`** são os decks que vieram, foram apagados aqui e continuam na conta. Não voltam, e ainda não há chamada para trazê-los de novo: a tela não oferece isso.
+- **`emptied`** são tabelas que tinham linhas e vieram vazias. A tela diz que a conta não as mostrou, e não que foram apagadas: o acesso negado se parece com isso. Pelo mesmo motivo, `Empty` não prova uma conta vazia.
+- Deck de nome igual ao de um daqui entra como "Nome (2)", e `renamed_from` diz. Depois da primeira vez, vêm só as etiquetas que os decks novos usam. Se a chave já existe aqui, fica o nome e a cor daqui.
+- **O aparelho guarda uma cópia de cada linha que veio** na tabela `account_rows`, com os nomes das colunas da conta. Das anotações dos decks fica só a soma, e não o texto. É ela que diz o que já veio. Fica só neste aparelho, e sair da conta ou trocar de conta não a apaga.
+- Os limites são os do backup: 500 mil linhas, 5 mil decks, 5 mil locais, 5 mil etiquetas, textos de 10 mil letras e anotações de 1 MB. Um erro obriga a começar de novo, menos a escolha que a conta não tem: as linhas continuam à espera.
 
 ### `CardSearch`
 
@@ -162,7 +194,7 @@ Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-
 - A busca lê primeiro o que está guardado, então espera o banco abrir. Enquanto ele abre, a tela mostra espera, e não lista vazia.
 - O navegador não deixa a página ler o `Retry-After`, porque o Scryfall não o libera. Sem ele, a espera depois de um 429 é de 2 s e depois 4 s.
 - **Quanto demora:** o Scryfall aceita 2 pedidos por segundo nas buscas e nas listas. Cada pedido de lista leva até 75 nomes em inglês.
-- Quem grava no deck é a tela, com `replace_cards`. A edição da `NewDeckCard` diz quem a escolheu: `NewPrinting::Asked` é a que a lista pede ou o usuário escolheu, e troca a do deck; `NewPrinting::Suggested` foi achada para uma linha sem edição, e só vale para as cópias que faltarem. Em `add_card` as duas valem o mesmo.
+- Quem grava no deck é a tela, com `replace_cards`, ou com `add_cards` para somar. A edição da `NewDeckCard` diz quem a escolheu: `NewPrinting::Asked` é a que a lista pede ou o usuário escolheu, e troca a do deck; `NewPrinting::Suggested` foi achada para uma linha sem edição, e só vale para as cópias que faltarem. Em `add_card` e `add_cards`, a sugerida só vira linha nova se o deck não tem linha que a receba.
 
 ### Índice de nomes
 
@@ -260,9 +292,11 @@ Cliente do Supabase: entra na conta, mantém a sessão e lê tabelas. Não grava
 
 ## `grimorio-sync`
 
-A conta do site antigo (ADR 0009). Só lê.
+A conta do site antigo (ADR 0009). Dela, só lê.
 
-`download` devolve a `Account` inteira ou um erro, nunca uma parte: decks, cartas, coleção, locais, etiquetas e cartas usadas em vários decks, cada linha com o `id` que tem na conta e na forma `Raw...` que `grimorio-core::backup` confere.
+`hand_over` manda a `Account` ao `AccountStore`, em partes de até mil linhas. Depois, a tela chama `finish`.
+
+`download` devolve a `Account` inteira ou um erro, nunca uma parte: decks, cartas, coleção, locais, etiquetas e cartas usadas em vários decks, cada linha com o `id` que tem na conta e na forma `Raw...` que `grimorio-core::import` confere.
 
 - Só pede as colunas usadas, em páginas pela chave. Se a contagem não fecha, `Incomplete`; linha de outro usuário, `NotYours`.
 - Os limites são os do backup: 500 mil linhas ao todo, e 5 mil decks, 5 mil locais e 5 mil etiquetas. Acima disso, `TooMany`, sem ler o resto.

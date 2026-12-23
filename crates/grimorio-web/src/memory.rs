@@ -33,7 +33,7 @@ use grimorio_core::{
     deck_import::CardZone,
     decks::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-        DeckWritten, NewDeckCard, NewPrinting, Printing, PrintingChange, over_limit, put_line,
+        DeckWritten, NewDeckCard, NewLine, Printing, PrintingChange, add_lines, over_limit,
     },
     search::CardSearch,
     storage::{Reply, StoreAccess, StoreError, StoreStatus, TakeOver},
@@ -520,6 +520,45 @@ impl MemoryStore {
         })
     }
 
+    fn add(&self, call: &'static str, deck: DeckId, new: Vec<NewDeckCard>) -> Reply<CardsWritten> {
+        let first = self.created.get();
+        self.created.set(first + new.len());
+        self.reply(call, move |decks| {
+            let Deck { summary, cards } = find(decks, &deck)?;
+            // Tudo ou nada, como no banco.
+            let refused = |at: usize, reason: &str| {
+                let (number, name) = (at + 1, &new[at].name);
+                StoreError::Invalid(format!("carta {number} da lista ({name}): {reason}").into())
+            };
+            for (at, card) in new.iter().enumerate() {
+                if card.name.trim().is_empty() {
+                    return Err(refused(at, "carta sem nome"));
+                }
+                if card.quantity == 0 {
+                    return Err(refused(at, "carta com quantidade zero"));
+                }
+            }
+            let entries = (first..).zip(&new).map(|(number, new)| {
+                let line = NewLine {
+                    id: DeckCardId(format!("posta-{number}")),
+                    deck_id: deck.clone(),
+                    added_at: 100 + i64::try_from(number).unwrap_or_default(),
+                };
+                (new, line)
+            });
+            let places = add_lines(cards, entries).map_err(|at| refused(at, "cópias demais"))?;
+            let ids: Vec<_> = places.iter().map(|&at| cards[at].id.clone()).collect();
+            summary.card_count = count(cards);
+            let is_new = |card: &&DeckCard| ids.contains(&card.id);
+            Ok(CardsWritten {
+                over_limit: over_limit(summary.format.as_deref(), cards, |card| is_new(&card)),
+                changed: cards.iter().filter(is_new).cloned().collect(),
+                decks: vec![summary.clone()],
+                ..CardsWritten::default()
+            })
+        })
+    }
+
     /// Dependem da busca de cartas.
     fn missing(&self, call: &'static str) -> Reply<CardsWritten> {
         self.reply(call, |_| {
@@ -602,36 +641,11 @@ impl DeckStore for MemoryStore {
     }
 
     fn add_card(&self, deck: DeckId, new: NewDeckCard) -> Reply<CardsWritten> {
-        let number = self.created.get();
-        self.created.set(number + 1);
-        self.reply("add_card", move |decks| {
-            let Deck { summary, cards } = find(decks, &deck)?;
-            let printing = new.printing.map(NewPrinting::into_printing);
-            let card = DeckCard {
-                id: DeckCardId(format!("posta-{number}")),
-                deck_id: deck,
-                zone: new.zone,
-                name: new.name,
-                quantity: new.quantity,
-                finish: new.finish,
-                proxy: new.proxy,
-                oracle_id: printing.as_ref().map(|printing| printing.oracle_id.clone()),
-                printing_id: printing.as_ref().map(|printing| printing.id.clone()),
-                printing,
-                added_at: 100 + i64::try_from(number).unwrap_or_default(),
-            };
-            let at = put_line(cards, card);
-            let changed = cards[at].clone();
-            summary.card_count = count(cards);
-            Ok(CardsWritten {
-                over_limit: over_limit(summary.format.as_deref(), cards, |card| {
-                    card.id == changed.id
-                }),
-                changed: vec![changed],
-                decks: vec![summary.clone()],
-                ..CardsWritten::default()
-            })
-        })
+        self.add("add_card", deck, vec![new])
+    }
+
+    fn add_cards(&self, deck: DeckId, cards: Vec<NewDeckCard>) -> Reply<CardsWritten> {
+        self.add("add_cards", deck, cards)
     }
 
     fn set_quantity(&self, card: DeckCardId, quantity: u32) -> Reply<CardsWritten> {

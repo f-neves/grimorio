@@ -7,10 +7,11 @@ use crate::{Outcome, failed};
 
 /// Uma migração por versão. A posição na lista, a partir de 1, é o
 /// `user_version` que ela deixa. Migração publicada não muda mais.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("migrations/0001.sql"),
     include_str!("migrations/0002.sql"),
     include_str!("migrations/0003.sql"),
+    include_str!("migrations/0004.sql"),
 ];
 
 /// Memória para as páginas lidas do arquivo, em KiB. Com os 2 MiB do padrão, contar
@@ -81,9 +82,10 @@ mod tests {
 
     /// O que entra no banco de cada versão antes de subir: linhas vivas, apagadas,
     /// juntadas a outra e já sincronizadas, em todas as tabelas dela.
-    const DATA: [&str; 2] = [
+    const DATA: [&str; 3] = [
         include_str!("migrations/dados/0001.sql"),
         include_str!("migrations/dados/0002.sql"),
+        include_str!("migrations/dados/0003.sql"),
     ];
 
     const REBUILD: &str = "

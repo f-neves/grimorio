@@ -4,6 +4,7 @@
 use std::fmt::Display;
 use std::pin::Pin;
 
+use grimorio_core::account::{AccountAnswer, AccountPart, AccountStore};
 use grimorio_core::backup::{BackupAnswer, BackupStore};
 use grimorio_core::collection::{
     CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit, CollectionStore,
@@ -51,6 +52,7 @@ pub fn answer(store: &mut Store, call: &str) -> String {
         Ok(Call::Known(call)) => call.answer(store),
         Ok(Call::Index(call)) => call.answer(store),
         Ok(Call::Backup(call)) => call.answer(store),
+        Ok(Call::Account(call)) => call.answer(store),
         Err(error) => encode::<()>(&Err(unreadable(error))),
     }
 }
@@ -86,6 +88,7 @@ enum Call {
     Known(KnownCall),
     Index(IndexCall),
     Backup(BackupCall),
+    Account(AccountCall),
 }
 
 macro_rules! calls {
@@ -133,6 +136,8 @@ calls! {
         fn reorder(decks: Vec<DeckId>) -> () = |s| s.reorder_decks(&decks);
         fn delete(deck: DeckId) -> () = |s| s.delete_deck(&deck);
         fn add_card(deck: DeckId, card: NewDeckCard) -> CardsWritten = |s| s.add_card(&deck, &card);
+        fn add_cards(deck: DeckId, cards: Vec<NewDeckCard>) -> CardsWritten =
+            |s| s.add_cards(&deck, &cards);
         fn set_quantity(card: DeckCardId, quantity: u32) -> CardsWritten =
             |s| s.set_card_quantity(&card, quantity);
         fn remove_cards(cards: Vec<DeckCardId>) -> CardsWritten = |s| s.remove_cards(&cards);
@@ -227,6 +232,19 @@ calls! {
         ) -> BackupAnswer = |s| s.finish_backup(choice, confirmation.as_ref());
         fn cancel() -> () = |s| { s.cancel_backup(); Ok(()) };
         fn last() -> Option<i64> = |s| s.last_backup();
+    }
+}
+
+calls! {
+    /// Os pedidos de `AccountStore`.
+    AccountCall, AccountStore as Account {
+        fn begin(account: String, rows: u32) -> () = |s| s.begin_account(account, rows);
+        fn append(part: AccountPart) -> () = |s| s.append_account(part);
+        fn finish(
+            choice: ImportChoice, confirmation: Option<ImportConfirmation>
+        ) -> AccountAnswer = |s| s.finish_account(choice, confirmation.as_ref());
+        fn cancel() -> () = |s| { s.cancel_account(); Ok(()) };
+        fn last(account: String) -> Option<i64> = |s| s.last_account(&account);
     }
 }
 
@@ -359,6 +377,10 @@ mod tests {
         assert_eq!(written.removed, [line]);
         now(remote.clear(one.id.clone())).unwrap();
         assert_eq!(read().cards, []);
+        let list = vec![card("a"), card("b"), card("a")];
+        now(remote.add_cards(one.id.clone(), list)).unwrap();
+        let copies: Vec<_> = read().cards.iter().map(|card| card.quantity).collect();
+        assert_eq!(copies, [4, 2]);
         now(remote.delete(one.id.clone())).unwrap();
         assert_eq!(now(remote.read(one.id)), Err(StoreError::NotFound));
     }

@@ -1,6 +1,6 @@
 [package]
 name = "grimorio-sync"
-description = "Os dados do usuário na conta: por enquanto, só a leitura."
+description = "Os dados do usuário na conta: a leitura, e a entrega ao banco daqui."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
