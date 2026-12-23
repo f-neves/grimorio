@@ -120,9 +120,9 @@ mod tests {
     const HEAD: &str = "eyJhbGciOiJIUzI1NiJ9";
     const ANON: &str = "eyJyb2xlIjoiYW5vbiJ9";
     const SERVICE: &str = "eyJyb2xlIjoic2VydmljZV9yb2xlIn0";
-    /// {"role":"service_role","a":{"role":"anon"}}
+    /// `{"role":"service_role","a":{"role":"anon"}}`
     const BOTH: &str = "eyJyb2xlIjoic2VydmljZV9yb2xlIiwiYSI6eyJyb2xlIjoiYW5vbiJ9fQ";
-    /// {"r\u006fle":"service_role","role":"anon"}
+    /// `{"r\u006fle":"service_role","role":"anon"}`
     const ESCAPED: &str = "eyJyXHUwMDZmbGUiOiJzZXJ2aWNlX3JvbGUiLCJyb2xlIjoiYW5vbiJ9";
 
     #[test]
