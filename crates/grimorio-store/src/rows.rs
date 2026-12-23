@@ -7,6 +7,8 @@ use grimorio_core::decks::{CardKey, DeckCard, DeckCardId, DeckId, Printing};
 use rusqlite::types::Type;
 use rusqlite::{Connection, Error, OptionalExtension, Result, Row, params};
 
+use crate::decks::NOW;
+
 /// Colunas lidas por [`deck_card`], na ordem dela.
 pub(crate) const DECK_CARD: &str = "
     SELECT c.id, c.deck_id, c.zone, c.name, c.quantity, c.finish, c.proxy,
@@ -82,6 +84,11 @@ pub(crate) fn save_printing(conn: &Connection, new: &Printing) -> Result<bool> {
         write_printing(conn, new)?;
         save_names(conn, new)?;
     }
+    if let Some(saved) = saved
+        && saved.oracle_id != new.oracle_id
+    {
+        rename_card(conn, &saved.oracle_id, &new.oracle_id)?;
+    }
     // O Scryfall às vezes troca o `oracle_id` de uma impressão.
     for table in ["deck_cards", "collection"] {
         changed |= conn
@@ -93,6 +100,31 @@ pub(crate) fn save_printing(conn: &Connection, new: &Printing) -> Result<bool> {
             > 0;
     }
     Ok(changed)
+}
+
+/// Leva para o `oracle_id` novo os nomes que os decks aprenderam, se nenhuma
+/// impressão ficou com o velho.
+fn rename_card(conn: &Connection, old: &str, new: &str) -> Result<()> {
+    let is_used = conn
+        .prepare_cached("SELECT 1 FROM printings WHERE oracle_id = ?1")?
+        .exists([old])?;
+    if is_used {
+        return Ok(());
+    }
+    // O deck que já tem o nome com o novo fica com um só.
+    conn.prepare_cached(&format!(
+        "UPDATE deck_names AS old SET deleted_at = {NOW}
+         WHERE oracle_id = ?1 AND deleted_at IS NULL AND EXISTS (
+           SELECT 1 FROM deck_names new
+           WHERE new.deck_id = old.deck_id AND new.name = old.name
+             AND new.is_face = old.is_face AND new.oracle_id = ?2 AND new.deleted_at IS NULL)"
+    ))?
+    .execute([old, new])?;
+    conn.prepare_cached(
+        "UPDATE deck_names SET oracle_id = ?2 WHERE oracle_id = ?1 AND deleted_at IS NULL",
+    )?
+    .execute([old, new])?;
+    Ok(())
 }
 
 fn write_printing(conn: &Connection, new: &Printing) -> Result<()> {

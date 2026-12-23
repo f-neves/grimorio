@@ -8,7 +8,7 @@ Hoje cada linha do deck e da coleção repete os dados da carta (tipo, custo, co
 
 ## Decisão
 
-- **Dados do usuário e dados da carta ficam separados.** A linha do deck e a da coleção guardam o id da impressão, o `oracle_id`, o nome e o que é do usuário (quantidade, zona, condição, etiquetas). Tipo, custo, cores, faces e nomes ficam numa tabela local de impressões, uma linha por impressão. Ela é refeita a partir do Scryfall e não sincroniza.
+- **Dados do usuário e dados da carta ficam separados.** A linha do deck e a da coleção guardam o id da impressão, o `oracle_id`, o nome e o que é do usuário (quantidade, zona, condição, etiquetas). Tipo, custo, cores, faces e nomes ficam numa tabela local de impressões, uma linha por impressão. Ela é refeita a partir do Scryfall e não sincroniza. Os nomes que um deck aprendeu numa importação são do usuário: ficam por deck, em `deck_names`, e sincronizam com ele.
 - **Colunas de sincronização desde a primeira versão**, em toda tabela do usuário: `id` (uuid criado no aparelho), `rev`, `base` e `deleted_at`. `base` guarda os valores da última versão vinda do servidor, vazia se a linha nunca subiu. O que mudou é a diferença entre a linha e a `base`, sem marca à parte que possa ficar errada.
 - **A identidade do ADR 0007 é garantida pelo banco**, com índice único só entre as linhas não apagadas. Carta sem impressão usa o nome normalizado.
 - **Toda gravação é uma transação** e devolve as linhas que mudaram e as que saíram, para a tela não reler o resto.
@@ -24,3 +24,5 @@ Hoje cada linha do deck e da coleção repete os dados da carta (tipo, custo, co
 ## Quando a primeira migração fecha (22/12/2026)
 
 A migração 0001 pode mudar enquanto nenhum banco criado por ela estiver fora das máquinas de desenvolvimento. Ela fecha no merge do primeiro APK com banco que vai para a página de teste, ou na primeira prévia pública do site, o que vier antes. Daí em diante, toda mudança de esquema é migração nova, com teste de subida a partir da anterior e com dados.
+
+**Fechou em 22/12/2026**, no merge do PR 27 (`dc41a1a`). O teste de subida parte de cada versão, com os dados de `migrations/dados`, e confere que nenhuma linha muda, além de `integrity_check` e `foreign_key_check`. Cada merge no `main` publica um APK de teste, então uma migração fecha no merge do PR que a traz.

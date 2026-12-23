@@ -49,6 +49,11 @@ battery! {
     cards_that_share_a_name
     names_of_editions_that_left
     names_only_shown
+    a_corrected_name
+    a_learned_name_and_a_new_oracle_id
+    a_learned_name_with_two_faces
+    a_learned_name_stays_in_its_deck
+    a_wrong_learned_name
     names_learned_elsewhere
     loose_names_with_two_faces
     names_shown_in_another_zone
@@ -1300,8 +1305,8 @@ fn loose_names_with_two_faces(_: &File) {
     }
 }
 
-/// O nome que uma linha exibe numa zona serve à lista em outra. Ele fica se alguma
-/// linha sem edição ainda o usa, sem tirar o lugar de outro.
+/// O nome que uma linha exibe numa zona serve à lista em outra, também depois que
+/// ela sai.
 fn names_shown_in_another_zone(_: &File) {
     let fire = |quantity, edition: &str, shown: &str| NewDeckCard {
         name: shown.to_owned(),
@@ -1339,7 +1344,7 @@ fn names_shown_in_another_zone(_: &File) {
                 side(fire(1, "y", "Feuer")),
             ],
             vec![side(loose(2, "Feuer")), loose(1, "Fuego")],
-            vec!["main 1 Fire-a", "side 1 Fire-x", "side 1 Fire-y"],
+            vec!["main 1 Fire-a", "side 2 Fire-x"],
         ),
     ];
     for (case, before, list, after) in cases {
@@ -1398,8 +1403,8 @@ fn one_printing_two_decks(file: &File) {
     assert_eq!(found, expected);
 }
 
-/// O nome que só a linha do deck exibe, sem estar na impressão, também não se
-/// perde: a linha que sai fica com uma cópia.
+/// O nome que só a linha do deck exibe, sem estar na impressão, continua valendo
+/// depois que ela sai, e não segura cópia nem proxy.
 fn names_only_shown(file: &File) {
     let mut store = file.store();
     let shown = |quantity, name: &str, edition| NewDeckCard {
@@ -1417,30 +1422,35 @@ fn names_only_shown(file: &File) {
     };
     let (one, two) = (pending("Negar"), pending("Anular"));
     let real = shown(1, "Negate", "a");
-    let cases: [Import<'_>; 3] = [
+    let cases: [Import<'_>; 4] = [
         (
             "o nome não é de outra carta",
             &before("Opt"),
             &[real.clone(), one.clone(), two.clone()],
-            &["2 a", "1 c proxy", "4 b"],
+            &["3 a", "4 b"],
         ),
         (
             "o nome é face de outra",
             &before("Negar // Gelo"),
             &[real.clone(), two.clone(), one.clone()],
-            &["2 a", "1 d proxy", "4 b"],
+            &["3 a", "4 b"],
         ),
         (
             "o nome é o de outra",
             &before("Negar"),
             &[real, one.clone(), two.clone()],
-            &["1 a", "1 d proxy", "4 b", "1 pendente"],
+            &["2 a", "4 b", "1 pendente"],
+        ),
+        (
+            "a real não cede lugar à proxy",
+            &[as_proxy(shown(1, "Negar", "a")), shown(3, "Fuego", "b")],
+            &[one.clone(), pending("Fuego")],
+            &["2 b"],
         ),
     ];
     check_imports(&cases);
 
-    // Uma cópia só não guarda os dois nomes: fica o que também é de outra carta,
-    // e ela não perde cópias.
+    // O nome que também é de outra carta fica à parte, e ela não perde cópias.
     let deck = new_deck(&mut store, "casual");
     for card in before("Negar") {
         store.add_card(&deck, &card).unwrap();
@@ -1504,6 +1514,161 @@ fn a_list_without_editions(_: &File) {
         ),
     ];
     check_imports(&cases);
+}
+
+/// Um nome aprendido por engano não prende a carta: quando o usuário diz que a
+/// linha é de outra, ele passa a valer só para a nova.
+fn a_corrected_name(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    let wrong = NewDeckCard {
+        name: "Negar".to_owned(),
+        ..card(printing("Cancel", "a"))
+    };
+    store.add_card(&deck, &wrong).unwrap();
+    let list = [times(2, pending("Negar"))];
+    store.replace_cards(&deck, &list).unwrap();
+    let change = PrintingChange {
+        card: id_of(&store, &deck, 0),
+        printing: printing("Negate", "a"),
+        name: Some("Negar".to_owned()),
+        finish: None,
+    };
+    store.set_card_printings(&[change]).unwrap();
+    store
+        .replace_cards(&deck, &[times(3, pending("Negar"))])
+        .unwrap();
+    let after = cards(&store, &deck);
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(after[0].printing_id.as_deref(), Some("Negate-a"));
+    assert_eq!(after[0].quantity, 3);
+}
+
+/// O nome aprendido acompanha a carta que ganhou outro `oracle_id`.
+fn a_learned_name_and_a_new_oracle_id(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    let opt = |name: &str, oracle: &str| NewDeckCard {
+        name: name.to_owned(),
+        ..card(Printing {
+            oracle_id: oracle.to_owned(),
+            ..printing("Opt", "a")
+        })
+    };
+    store.add_card(&deck, &opt("Optar", "velho")).unwrap();
+    store.replace_cards(&deck, &[pending("Optar")]).unwrap();
+    // A linha que exibia o nome sai, e a carta fica.
+    let newer = |oracle: &str| {
+        card(Printing {
+            oracle_id: oracle.to_owned(),
+            ..printing("Opt", "b")
+        })
+    };
+    store.replace_cards(&deck, &[newer("velho")]).unwrap();
+    let other = new_deck(&mut store, "casual");
+    for card in [opt("Opt", "novo"), newer("novo")] {
+        store.add_card(&other, &card).unwrap();
+    }
+    let list = [times(2, pending("Optar"))];
+    store.replace_cards(&deck, &list).unwrap();
+    assert_eq!(lines(&store, &deck), ["2 main Opt Opt-b"]);
+}
+
+/// A pendente de duas faces, achada por um nome aprendido, sai do deck: a face
+/// continua achando a mesma carta.
+fn a_learned_name_with_two_faces(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    let ice = |name: &str| NewDeckCard {
+        name: name.to_owned(),
+        ..card(printing("Fire // Ice", "a"))
+    };
+    store.add_card(&deck, &ice("Fogo // Gelo")).unwrap();
+    let whole = pending("Fogo // Gelo");
+    store
+        .replace_cards(&deck, std::slice::from_ref(&whole))
+        .unwrap();
+    let newer = card(printing("Fire // Ice", "b"));
+    store.replace_cards(&deck, &[newer]).unwrap();
+    store.add_card(&deck, &as_proxy(whole)).unwrap();
+    for _ in 0..2 {
+        store.replace_cards(&deck, &[pending("Gelo")]).unwrap();
+        assert_eq!(lines(&store, &deck), ["1 main Fire // Ice Fire // Ice-b"]);
+    }
+}
+
+/// O que um deck aprendeu não muda a importação de outro.
+fn a_learned_name_stays_in_its_deck(_: &File) {
+    let shown = |quantity, name: &str, printing| NewDeckCard {
+        name: name.to_owned(),
+        ..times(quantity, card(printing))
+    };
+    let mut found = Vec::new();
+    for is_taught in [false, true] {
+        let mut store = blank();
+        let [deck, other] = [(); 2].map(|()| new_deck(&mut store, "casual"));
+        let ice = Printing {
+            printed_name: Some("Fogo // Gelo".to_owned()),
+            ..printing("Fire // Ice", "pt")
+        };
+        for card in [
+            shown(4, "Fire // Ice", ice),
+            shown(4, "Zed", printing("Zed", "a")),
+        ] {
+            store.add_card(&deck, &card).unwrap();
+        }
+        if is_taught {
+            let zed = shown(1, "Gelo", printing("Zed", "a"));
+            store.add_card(&other, &zed).unwrap();
+            store.replace_cards(&other, &[pending("Gelo")]).unwrap();
+            store.delete_deck(&other).unwrap();
+        }
+        store.replace_cards(&deck, &[pending("Gelo")]).unwrap();
+        found.push(lines(&store, &deck));
+    }
+    assert_eq!(
+        found[0],
+        ["1 main Fire // Ice Fire // Ice-pt", "4 main Zed Zed-a"]
+    );
+    assert_eq!(found[0], found[1]);
+}
+
+/// O usuário corrige a carta da linha, já com outro nome exibido, ou tira a carta do
+/// deck: o que o deck aprendeu dela não volta.
+fn a_wrong_learned_name(_: &File) {
+    let shown = |quantity, name: &str, printing| NewDeckCard {
+        name: name.to_owned(),
+        ..times(quantity, card(printing))
+    };
+    for is_removed in [false, true] {
+        let mut store = blank();
+        let deck = new_deck(&mut store, "casual");
+        store
+            .add_card(&deck, &shown(3, "Cancel", printing("Cancel", "a")))
+            .unwrap();
+        store
+            .add_card(&deck, &shown(1, "Negar", printing("Cancel", "b")))
+            .unwrap();
+        store.replace_cards(&deck, &[pending("Negar")]).unwrap();
+        assert_eq!(lines(&store, &deck), ["1 main Cancel Cancel-a"]);
+        let line = id_of(&store, &deck, 0);
+        if is_removed {
+            store.remove_cards(&[line]).unwrap();
+            let right = shown(1, "Negar", printing("Negate", "a"));
+            store.add_card(&deck, &right).unwrap();
+        } else {
+            let change = PrintingChange {
+                card: line,
+                printing: printing("Negate", "a"),
+                name: Some("Negar".to_owned()),
+                finish: None,
+            };
+            store.set_card_printings(&[change]).unwrap();
+        }
+        let list = [times(2, pending("Negar"))];
+        store.replace_cards(&deck, &list).unwrap();
+        assert_eq!(lines(&store, &deck), ["2 main Negar Negate-a"]);
+    }
 }
 
 /// O aviso conta as mesmas linhas, qualquer que seja a gravada.
@@ -1829,11 +1994,14 @@ fn reopening(file: &File) {
     assert_eq!(store.read_deck(&deck).unwrap(), before);
     // Banco de versão mais nova não abre, e não é tocado.
     let conn = store.into_connection();
+    let supported = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
     conn.execute_batch("PRAGMA user_version = 99").unwrap();
     conn.close().unwrap();
     let newer = StoreError::NewerSchema {
         found: 99,
-        supported: 1,
+        supported,
     };
     assert_eq!(Store::new(file.connect()).unwrap_err(), newer);
 }

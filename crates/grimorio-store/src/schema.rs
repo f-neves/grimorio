@@ -7,7 +7,10 @@ use crate::{Outcome, failed};
 
 /// Uma migração por versão. A posição na lista, a partir de 1, é o
 /// `user_version` que ela deixa. Migração publicada não muda mais.
-const MIGRATIONS: [&str; 1] = [include_str!("migrations/0001.sql")];
+const MIGRATIONS: [&str; 2] = [
+    include_str!("migrations/0001.sql"),
+    include_str!("migrations/0002.sql"),
+];
 
 /// Aplica as migrações que faltam e liga as chaves estrangeiras, cujo padrão
 /// difere entre os dois lados.
@@ -66,6 +69,11 @@ mod tests {
     use rusqlite::Connection;
 
     use super::{MIGRATIONS, migrate_to};
+    use crate::Store;
+
+    /// O que entra no banco de cada versão antes de subir: linhas vivas, apagadas,
+    /// juntadas a outra e já sincronizadas, em todas as tabelas dela.
+    const DATA: [&str; 1] = [include_str!("migrations/dados/0001.sql")];
 
     const REBUILD: &str = "
         CREATE TABLE new_decks (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL) STRICT;
@@ -76,7 +84,7 @@ mod tests {
     #[test]
     fn a_migration_can_rebuild_a_table() {
         let mut conn = Connection::open_in_memory().unwrap();
-        migrate_to(&mut conn, &MIGRATIONS).unwrap();
+        migrate_to(&mut conn, &MIGRATIONS[..1]).unwrap();
         conn.execute_batch(
             "INSERT INTO decks (id, name, sort_order, created_at) VALUES ('d', 'Deck', 0, 0);
              INSERT INTO deck_cards (id, deck_id, zone, name, name_norm, finish, proxy, quantity,
@@ -101,5 +109,72 @@ mod tests {
         migrate_to(&mut conn, &[MIGRATIONS[0], REBUILD]).unwrap();
         assert_eq!(version(&conn), (2, 1, 1));
         conn.execute("DELETE FROM decks", []).unwrap_err();
+    }
+
+    /// Tudo o que há nas tabelas, uma linha de texto por registro.
+    fn rows(conn: &Connection, tables: &[String]) -> Vec<String> {
+        let mut all = Vec::new();
+        for table in tables {
+            let columns: Vec<String> = conn
+                .prepare("SELECT name FROM pragma_table_info(?1)")
+                .unwrap()
+                .query_map([table], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let quoted: Vec<_> = columns.iter().map(|c| format!("quote({c})")).collect();
+            let sql = format!(
+                "SELECT {} FROM {table} ORDER BY 1",
+                quoted.join(" || ',' || ")
+            );
+            let mut select = conn.prepare(&sql).unwrap();
+            let found = select.query_map([], |row| row.get::<_, String>(0)).unwrap();
+            let found: Vec<_> = found
+                .map(|row| format!("{table}: {}", row.unwrap()))
+                .collect();
+            assert!(!found.is_empty(), "{table} sem dados");
+            all.extend(found);
+        }
+        all
+    }
+
+    #[test]
+    fn every_version_goes_up_with_its_data() {
+        assert_eq!(DATA.len() + 1, MIGRATIONS.len());
+        for version in 1..MIGRATIONS.len() {
+            let mut conn = Connection::open_in_memory().unwrap();
+            for (at, data) in DATA[..version].iter().enumerate() {
+                migrate_to(&mut conn, &MIGRATIONS[..=at]).unwrap();
+                conn.execute_batch(data).unwrap();
+            }
+            let tables: Vec<String> = conn
+                .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let before = rows(&conn, &tables);
+
+            let store = Store::new(conn).unwrap();
+            let decks = store.list_decks().unwrap();
+            assert_eq!(decks.len(), 2);
+            let deck = store.read_deck(&decks[0].id).unwrap();
+            let cards: Vec<_> = deck.cards.iter().map(|c| (&*c.name, c.quantity)).collect();
+            assert_eq!(cards, [("Optar", 4), ("Sem edição", 2)]);
+
+            let conn = store.into_connection();
+            assert_eq!(rows(&conn, &tables), before, "da versão {version}");
+            let read = |sql| conn.query_row(sql, [], |row| row.get::<_, String>(0));
+            assert_eq!(read("PRAGMA integrity_check").unwrap(), "ok");
+            let broken = conn
+                .prepare("PRAGMA foreign_key_check")
+                .unwrap()
+                .exists([])
+                .unwrap();
+            assert!(!broken);
+            let now = read("SELECT user_version || '' FROM pragma_user_version").unwrap();
+            assert_eq!(now, MIGRATIONS.len().to_string());
+        }
     }
 }

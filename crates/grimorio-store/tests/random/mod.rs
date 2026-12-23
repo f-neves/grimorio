@@ -48,8 +48,15 @@ const LOOSE: [&str; 13] = [
 type Key = (&'static str, String, &'static str, bool);
 type Model = BTreeMap<Key, u64>;
 
-/// O sorteio, com os nomes que as impressões já deram a cada `oracle_id`.
-struct Dice(u64, BTreeSet<(String, String)>);
+/// O sorteio, com os nomes que as impressões já deram a cada `oracle_id`, e os que
+/// as linhas do deck ou da lista deram nas importações: nome, se é face, e carta.
+///
+/// O terceiro é do deck da vez: cada um tem o seu.
+struct Dice(
+    u64,
+    BTreeSet<(String, String)>,
+    BTreeSet<(String, bool, String)>,
+);
 
 impl Dice {
     /// De 0 até antes de `sides`.
@@ -210,6 +217,12 @@ fn owners(name: &str, zone: &str, all: &[&Row], dice: &Dice) -> Owners {
             faced.insert(oracle.clone());
         }
     }
+    let mut was_shown = false;
+    for (_, is_face, oracle) in dice.2.iter().filter(|(other, ..)| other == name) {
+        was_shown |= !is_face;
+        let to = if *is_face { &mut faced } else { &mut whole };
+        to.insert(oracle.clone());
+    }
     let pending = all
         .iter()
         .filter(|row| row.oracle.is_none() && row.key.0 == zone);
@@ -218,7 +231,8 @@ fn owners(name: &str, zone: &str, all: &[&Row], dice: &Dice) -> Owners {
     Owners {
         whole,
         faces: faced,
-        is_shown: known().any(|(row, _)| row.names[..2].iter().any(|other| other == name)),
+        is_shown: was_shown
+            || known().any(|(row, _)| row.names[..2].iter().any(|other| other == name)),
     }
 }
 
@@ -303,23 +317,11 @@ fn check_import(
             continue;
         }
         let room = total.saturating_sub(count(&owned, false));
-        // A linha que ia sair pode segurar uma cópia, por exibir um nome que a lista
-        // usa. Essa cópia sai de outra, que pode ser proxy ou não.
-        let is_held = |key: &Key| {
-            let mut same = old.iter().filter(|row| row.key == *key);
-            let is_shown = |row: &Row| row.printing.is_some() && row.names[0] != row.names[1];
-            now.get(key) == Some(&1) && same.any(is_shown)
-        };
-        let held = |proxy: bool| {
-            let rows = now.keys().filter(|key| key.3 == proxy && is_held(key));
-            u64::try_from(rows.count()).unwrap()
-        };
-        let (proxies, expected) = (count(&now, true), room.min(count(&owned, true)));
-        if proxies > expected + held(true) || proxies + held(false) < expected {
+        if count(&now, true) != room.min(count(&owned, true)) {
             return Err("número de proxies");
         }
         let is_listed = |(key, quantity): (&Key, &u64)| {
-            key.3 || is_held(key) || wanted.get(key).is_some_and(|most| quantity <= most)
+            key.3 || wanted.get(key).is_some_and(|most| quantity <= most)
         };
         // Só a proxy sem edição pode ganhar uma.
         let more = |from: &Model, than: &Model, pending: bool| -> u64 {
@@ -340,7 +342,7 @@ fn check_import(
             .all(|row| row.printing.is_none() && row.key.2 == "nonfoil")
         {
             let mut left = total;
-            let (mut missing, mut stayed) = (0, held(true));
+            let mut missing = 0;
             for row in old.iter().filter(|row| !row.key.3) {
                 let stays = left.min(row.quantity);
                 left -= stays;
@@ -348,10 +350,9 @@ fn check_import(
                 // A que só tem nome pode ganhar edição.
                 if row.printing.is_some() {
                     missing += stays.saturating_sub(has);
-                    stayed += u64::from(stays == 0 && has == 1);
                 }
             }
-            if missing > stayed {
+            if missing > 0 {
                 return Err("a lista sem edição trocou uma linha");
             }
         }
@@ -359,53 +360,22 @@ fn check_import(
     Ok(())
 }
 
-/// A exceção do `CONTRACTS.md`: a carta ficou com menos cópias do que os nomes
-/// usados sem edição que só as linhas dela exibiam.
-fn is_short(dice: &Dice, before: &[Row], list: &[Row], after: &[Row]) -> bool {
-    let all: Vec<_> = before.iter().chain(list).collect();
-    let loose: BTreeSet<_> = all
-        .iter()
-        .filter(|row| row.oracle.is_none())
-        .map(|row| &row.names[0])
-        .collect();
-    let stored = |oracle: &String, name: &String, is_face: bool| {
-        dice.1.iter().any(|(other, stored)| {
-            let stored = normalize_name(stored);
-            let is_found = if is_face {
-                faces(&stored).any(|face| face == name)
-            } else {
-                stored == *name
-            };
-            is_found && other == oracle
-        })
-    };
-    let mut shown = BTreeMap::<_, BTreeSet<&String>>::new();
-    for row in before.iter().filter(|row| row.oracle.is_some()) {
-        let (name, oracle) = (&row.names[0], row.oracle.as_ref().unwrap());
-        // O que a própria lista exibe volta com ela.
-        let mut listed = list.iter().filter(|other| other.oracle == row.oracle);
-        if listed.any(|other| other.names[0] == *name) {
-            continue;
+/// Anota os nomes sem edição que as linhas conhecidas têm.
+fn learn(dice: &mut Dice, rows: &[Row]) {
+    let loose = rows.iter().filter(|row| row.oracle.is_none());
+    let loose: BTreeSet<_> = loose.map(|row| &row.names[0]).collect();
+    for row in rows {
+        let Some(oracle) = &row.oracle else { continue };
+        let whole = row.names[..2].iter().filter(|name| loose.contains(name));
+        let whole: Vec<_> = whole.collect();
+        let is_known = |face: &&String| !whole.is_empty() || loose.contains(face);
+        for face in row.faces.iter().filter(is_known) {
+            dice.2.insert((face.clone(), true, oracle.clone()));
         }
-        let wins = ZONES.iter().any(|zone| {
-            let owners = owners(name, zone.code(), &all, dice);
-            owners.whole.len() == 1 && owners.faces.iter().any(|card| card != oracle)
-        });
-        let is_kept = *name != row.names[1] && (wins || !stored(oracle, name, false));
-        let mut unsaved = faces(name)
-            .map(str::to_owned)
-            .filter(|face| !stored(oracle, face, true));
-        if is_kept && loose.contains(name) || unsaved.any(|face| loose.contains(&face)) {
-            let names = shown.entry((row.key.0, &row.oracle)).or_default();
-            names.insert(name);
+        for name in whole {
+            dice.2.insert((name.clone(), false, oracle.clone()));
         }
     }
-    shown.into_iter().any(|((zone, oracle), names)| {
-        let same = after.iter();
-        let same = same.filter(|row| row.key.0 == zone && row.oracle == *oracle);
-        let copies: u64 = same.map(|row| row.quantity).sum();
-        copies < u64::try_from(names.len()).unwrap()
-    })
 }
 
 /// Faz uma gravação sorteada no banco e no modelo.
@@ -456,7 +426,17 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
                 });
                 // `Zelo` não é de nenhuma: vira a de duas faces.
                 let (name, others) = same.unwrap_or(&CARDS[3]);
-                let printing = dice.edition(name, *others).printing.unwrap();
+                // Às vezes o usuário diz que a linha é de outra carta.
+                let (name, others) = if dice.one_in(4) {
+                    dice.pick(&CARDS)
+                } else {
+                    (*name, *others)
+                };
+                let oracle = format!("oracle-{name}");
+                if let Some(old) = card.oracle_id.as_ref().filter(|old| **old != oracle) {
+                    dice.2.retain(|(_, _, of)| of != old);
+                }
+                let printing = dice.edition(name, others).printing.unwrap();
                 let finish = dice.one_in(2).then(|| dice.finish());
                 let code = finish.unwrap_or(card.finish).code();
                 let key = (card.zone.code(), printing.id.clone(), code, card.proxy);
@@ -488,7 +468,7 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
     .unwrap()
 }
 
-/// Importa uma lista sorteada duas vezes: a segunda não muda nada, fora a exceção.
+/// Importa uma lista sorteada duas vezes: a segunda não muda nada.
 fn import(dice: &mut Dice, store: &mut Store, deck: &DeckId) -> CardsWritten {
     let (loose, proxy) = (dice.one_in(2), dice.one_in(3));
     let size = 1 + dice.roll(6);
@@ -496,8 +476,7 @@ fn import(dice: &mut Dice, store: &mut Store, deck: &DeckId) -> CardsWritten {
     let asked: Vec<_> = list.iter().map(Row::asked).collect();
     let before = rows(store, deck);
     let written = store.replace_cards(deck, &list).unwrap();
-    let left = rows(store, deck);
-    let after = model(&left);
+    let after = model(&rows(store, deck));
     let case = || {
         let list = asked
             .iter()
@@ -512,45 +491,59 @@ fn import(dice: &mut Dice, store: &mut Store, deck: &DeckId) -> CardsWritten {
     if let Err(error) = check_import(&before, &asked, &after, dice) {
         assert_eq!(error, "", "{}", case());
     }
-    if is_short(dice, &before, &asked, &left) {
-        return written;
-    }
     let again = store.replace_cards(deck, &list).unwrap();
     assert_eq!(again, CardsWritten::default(), "de novo: {}", case());
+    learn(dice, &[before, asked].concat());
     written
 }
 
 pub(crate) fn run() {
     for seed in 1..=40 {
-        let mut dice = Dice(0x9E37_79B9_7F4A_7C15 ^ seed, BTreeSet::new());
+        let mut dice = Dice(
+            0x9E37_79B9_7F4A_7C15 ^ seed,
+            BTreeSet::new(),
+            BTreeSet::new(),
+        );
         let mut store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
-        let deck = store.create_deck("Deck", Some("modern")).unwrap().id;
-        let other = store.create_deck("Outro", None).unwrap().id;
-        for _ in 0..5 {
-            store.add_card(&other, &dice.card(true, true)).unwrap();
-        }
-        let mut untouched = model(&rows(&store, &other));
-        // O que uma tela teria, só com o que cada gravação devolve.
-        let mut screen = BTreeMap::new();
-        for step in 0..60 {
-            // O outro deck ensina nomes ao aparelho.
-            if dice.one_in(4) {
-                store.add_card(&other, &dice.card(true, true)).unwrap();
-                untouched = model(&rows(&store, &other));
+        let decks = ["Um", "Dois"].map(|name| {
+            let deck = store.create_deck(name, Some("modern")).unwrap().id;
+            for _ in 0..3 {
+                store.add_card(&deck, &dice.card(true, true)).unwrap();
             }
-            let mut lines = model(&rows(&store, &deck));
+            deck
+        });
+        let mut learned = [BTreeSet::new(), BTreeSet::new()];
+        // O que uma tela teria, só com o que cada gravação devolve.
+        let mut screens = decks.each_ref().map(|deck| {
+            let cards = store.read_deck(deck).unwrap().cards.into_iter();
+            cards.map(|c| (c.id.clone(), c)).collect::<BTreeMap<_, _>>()
+        });
+        for step in 0..60 {
+            let at = usize::from(dice.one_in(3));
+            let (deck, other) = (&decks[at], &decks[1 - at]);
+            std::mem::swap(&mut dice.2, &mut learned[at]);
+            let untouched = model(&rows(&store, other));
+            let before = rows(&store, deck);
+            let mut lines = model(&before);
             let written = if dice.one_in(2) {
-                let written = import(&mut dice, &mut store, &deck);
-                lines = model(&rows(&store, &deck));
+                let written = import(&mut dice, &mut store, deck);
+                lines = model(&rows(&store, deck));
                 written
             } else {
-                write(&mut dice, &mut store, &deck, &mut lines)
+                write(&mut dice, &mut store, deck, &mut lines)
             };
-            let summary = store.read_deck(&deck).unwrap();
-            let found = model(&summary.cards.iter().map(Row::of).collect::<Vec<_>>());
+            let summary = store.read_deck(deck).unwrap();
+            let after: Vec<_> = summary.cards.iter().map(Row::of).collect();
+            let found = model(&after);
             assert_eq!(found, lines, "semente {seed}, passo {step}");
             assert_eq!(found.len(), summary.cards.len(), "linha repetida");
             assert_eq!(summary.summary.card_count, lines.values().sum::<u64>());
+            // A carta que saiu do deck leva os nomes que ele aprendeu dela.
+            for row in &before {
+                if after.iter().all(|now| now.oracle != row.oracle) {
+                    dice.2.retain(|(_, _, of)| Some(of) != row.oracle.as_ref());
+                }
+            }
             // Mudou alguma linha, então vem o resumo do deck, já certo.
             let wrote = !(written.changed.is_empty() && written.removed.is_empty());
             let decks: &[_] = if wrote {
@@ -559,14 +552,16 @@ pub(crate) fn run() {
                 &[]
             };
             assert_eq!(written.decks, decks, "semente {seed}, passo {step}");
+            let screen = &mut screens[at];
             for id in &written.removed {
                 screen.remove(id);
             }
             screen.extend(written.changed.into_iter().map(|c| (c.id.clone(), c)));
             let cards = summary.cards.into_iter().map(|c| (c.id.clone(), c));
-            assert_eq!(screen, cards.collect(), "semente {seed}, passo {step}");
+            assert_eq!(*screen, cards.collect(), "semente {seed}, passo {step}");
+            assert_eq!(model(&rows(&store, other)), untouched);
+            std::mem::swap(&mut dice.2, &mut learned[at]);
         }
-        assert_eq!(model(&rows(&store, &other)), untouched);
         // Toda junção leva, pelo caminho, a uma linha que não se juntou a outra.
         let lost: u32 = store
             .into_connection()
