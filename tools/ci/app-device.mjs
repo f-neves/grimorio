@@ -49,6 +49,9 @@ export async function until(what, check, timeout = TIMEOUT) {
 export const consoleErrors = [];
 /** Endereços pedidos pela página desde a última vez em que a lista foi esvaziada. */
 export const requests = [];
+/** Os cabeçalhos com que cada pedido saiu de fato, com os que o WebView acrescenta. */
+export const sentHeaders = new Map();
+const urls = new Map();
 const pids = new Set();
 let page = null;
 
@@ -76,7 +79,11 @@ async function connect() {
     const message = JSON.parse(data);
     const error = errorIn(message);
     if (error) consoleErrors.push(error);
-    if (message.method === 'Network.requestWillBeSent') requests.push(message.params.request.url);
+    if (message.method === 'Network.requestWillBeSent') {
+      requests.push(message.params.request.url);
+      urls.set(message.params.requestId, message.params.request.url);
+    }
+    if (message.method === 'Network.requestWillBeSentExtraInfo') sentHeaders.set(message.params.requestId, message.params.headers);
     pending.get(message.id)?.(message);
     pending.delete(message.id);
   };
@@ -99,6 +106,9 @@ async function connect() {
   for (const domain of ['Runtime', 'Log', 'Network', 'Page']) await send(`${domain}.enable`);
   return { send, close: () => socket.close() };
 }
+
+/** Os cabeçalhos do último pedido a um endereço que começa assim. */
+export const headersTo = (start) => sentHeaders.get([...urls].findLast(([id, url]) => url.startsWith(start) && sentHeaders.has(id))?.[0]);
 
 /** Calcula na página, com os `HELPERS`. */
 export async function run(expression) {

@@ -1,17 +1,17 @@
 // A casca no Android: o "Tentar de novo" com a abertura do banco presa, e o que a política de
 // segurança deixa a página pedir de fora, e a página que não sai para outro endereço.
 //
-//   node tools/ci/app-shell.mjs <novo.apk> <pasta de saída> [abertura|rede|saida]
+//   node tools/ci/app-shell.mjs <novo.apk> <pasta de saída> [abertura|rede|saida|cabecalhos]
 //
-// Sem a última palavra, faz as três partes. A abertura presa é simulada na página: o primeiro
+// Sem a última palavra, faz todas as partes. A abertura presa é simulada na página: o primeiro
 // pedido dela só chega à casca quando o roteiro o solta. O segundo é de verdade.
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 
 const { ask, click, consoleErrors, dialogs, fill, path, press, prove, run, send, shot, start, stop, until } = device;
 const [apk, out, part] = process.argv.slice(2);
-if (!out || ![undefined, 'abertura', 'rede', 'saida'].includes(part)) {
-  console.log('::error::uso: app-shell.mjs <novo.apk> <pasta> [abertura|rede|saida]');
+if (!out || ![undefined, 'abertura', 'rede', 'saida', 'cabecalhos'].includes(part)) {
+  console.log('::error::uso: app-shell.mjs <novo.apk> <pasta> [abertura|rede|saida|cabecalhos]');
   process.exit(2);
 }
 
@@ -62,20 +62,61 @@ const opening = {
   },
 };
 
+/** Faz e devolve o que a política barrou: a diretiva e o endereço de cada um. */
+async function barredBy(work) {
+  // O que é barrado escreve no console, como deve.
+  const errors = consoleErrors.length;
+  await run(`(window.barred ??= (addEventListener('securitypolicyviolation', (event) => window.barred.push(event.effectiveDirective + ' ' + event.blockedURI)), []), window.barred.length = 0, true)`);
+  await work();
+  await sleep(1_000);
+  consoleErrors.splice(errors);
+  return JSON.parse(await run('JSON.stringify(window.barred)'));
+}
+function same(found, expected) {
+  const [has, wants] = [found, expected].map((list) => [...list].sort().join('; '));
+  if (has !== wants) throw new Error(`a política devia barrar "${wants}", e barrou "${has}"`);
+}
+
 const network = {
   'a página pede ao Scryfall, e a mais ninguém': async () => {
-    const get = (url) => run(`await fetch(${JSON.stringify(url)}).then((answer) => answer.status, () => 0)`);
-    const found = await get('https://api.scryfall.com/cards/named?exact=Opt');
+    const found = await run(`await fetch('https://api.scryfall.com/cards/named?exact=Opt').then((answer) => answer.status, () => 0)`);
     if (found !== 200) throw new Error(`o Scryfall respondeu ${found || 'nada: barrado, ou sem rede'}`);
-    const before = consoleErrors.length;
-    await run(`(window.barred = [], addEventListener('securitypolicyviolation', (event) => window.barred.push(event.blockedURI)), true)`);
-    const others = ['http://api.scryfall.com/cards/named?exact=Opt', 'https://api.scryfall.com:8443/', 'https://scryfall.com/', 'https://example.com/'];
-    for (const url of others) await get(url);
-    await sleep(500);
-    const barred = await run('window.barred.length');
-    // Cada barrado escreve no console, como deve.
-    consoleErrors.splice(before);
-    if (barred !== others.length) throw new Error(`a política barrou ${barred} de ${others.length}`);
+    const fetched = ['http://api.scryfall.com/cards/named?exact=Opt', 'https://api.scryfall.com:8443/', 'https://scryfall.com/', 'https://example.com/'];
+    const barred = await barredBy(async () => {
+      for (const url of fetched) await run(`await fetch(${JSON.stringify(url)}).then(() => true, () => false)`);
+      await run(`(navigator.sendBeacon('https://example.com/aviso', 'x'), true)`);
+      await run(`(() => { try { new WebSocket('wss://example.com/ws'); } catch {} })()`);
+      await run(`(() => { try { new EventSource('https://example.com/fluxo'); } catch {} })()`);
+      await run(`(new Image().src = 'https://example.com/imagem.png', true)`);
+      await run(`(() => { for (const [tag, more] of [['base', { href: 'https://example.com/' }], ['object', { data: 'https://example.com/objeto' }], ['iframe', { src: 'https://example.com/quadro' }]]) { const element = Object.assign(document.createElement(tag), more); document.body.append(element); setTimeout(() => element.remove(), 500); } })()`);
+    });
+    same(barred, [
+      ...fetched.map((url) => `connect-src ${url}`),
+      'connect-src https://example.com/aviso',
+      'connect-src wss://example.com/ws',
+      'connect-src https://example.com/fluxo',
+      'img-src https://example.com/imagem.png',
+      'base-uri https://example.com/',
+      'object-src https://example.com/objeto',
+      'frame-src https://example.com/quadro',
+    ]);
+    return `${barred.length} barrados, cada um pela sua diretiva`;
+  },
+};
+
+const HEADER = 'x-requested-with';
+const headers = {
+  'o que o WebView conta de si a quem está fora': async () => {
+    await run(`await fetch('https://api.scryfall.com/cards/named?exact=Opt').then((answer) => answer.status)`);
+    await run(`await new Promise((ok, no) => { const image = new Image(); image.onload = () => ok(true); image.onerror = () => no(new Error('a imagem não veio')); image.src = 'https://cards.scryfall.io/small/front/b/b/bbc99a51-1501-4525-a3cc-f48249b64bed.jpg'; })`);
+    const found = {};
+    for (const host of ['https://api.scryfall.com/', 'https://cards.scryfall.io/']) {
+      const sent = await until(`sem os cabeçalhos de ${host}`, () => device.headersTo(host), 10_000);
+      found[host] = Object.fromEntries(Object.entries(sent).map(([name, value]) => [name.toLowerCase(), value]));
+      console.log(`  ${host} ${JSON.stringify(found[host])}`);
+    }
+    const telling = Object.entries(found).filter(([, sent]) => HEADER in sent || JSON.stringify(sent).includes(device.PACKAGE));
+    if (telling.length) throw new Error(`o nome do pacote sai para ${telling.map(([host]) => host).join(' e ')}`);
   },
 };
 
@@ -91,23 +132,26 @@ const WAYS = {
 const leaving = {
   'a página não sai para outro endereço': async () => {
     await start();
-    const errors = consoleErrors.length;
     // Some se a página for trocada, mesmo que volte.
     await run('(window.mark = true)');
     const left = [];
+    const barred = [];
     for (const [way, expression] of Object.entries(WAYS)) {
-      await run(`(${expression}, true)`).catch(() => {});
-      await sleep(3_000);
+      const found = await barredBy(async () => {
+        await run(`(${expression}, true)`).catch(() => {});
+        await sleep(2_000);
+      }).catch(() => []);
+      barred.push(...found);
       if (await run(`window.mark === true && location.origin === 'http://tauri.localhost'`).catch(() => false)) continue;
       left.push(way);
       await stop();
       await start();
       await run('(window.mark = true)');
     }
-    // A política escreve no console o formulário que barrou, como deve.
-    consoleErrors.splice(errors);
     if (left.length) throw new Error(`saiu por: ${left.join(', ')}`);
     if (!(await showsDeck())) throw new Error(`a tela mudou: ${await text()}`);
+    // Os formulários, pela política. O resto, pela casca.
+    same(barred, [`form-action ${OUTSIDE}`, `form-action ${OUTSIDE}`]);
   },
   'as janelas com formulário, de texto e de quantidade, continuam funcionando': async () => {
     // Enter no campo é o envio do formulário, e não o toque no botão.
@@ -147,5 +191,5 @@ const leaving = {
   },
 };
 
-const PARTS = { abertura: opening, rede: network, saida: leaving };
+const PARTS = { abertura: opening, rede: network, saida: leaving, cabecalhos: headers };
 await prove(out, Object.assign({}, install, ...(part ? [PARTS[part]] : Object.values(PARTS))));
