@@ -13,7 +13,7 @@ publish = false
 [workspace.dependencies]
 futures-channel = { version = "=0.3.34", default-features = false, features = ["alloc"] }
 grimorio-calls = { path = "crates/grimorio-calls" }
-grimorio-core = { path = "crates/grimorio-core" }
+grimorio-core = { path = "crates/grimorio-core", default-features = false }
 grimorio-scryfall = { path = "crates/grimorio-scryfall" }
 grimorio-store = { path = "crates/grimorio-store" }
 grimorio-ui = { path = "crates/grimorio-ui" }

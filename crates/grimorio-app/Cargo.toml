@@ -29,8 +29,7 @@ tauri.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 grimorio-calls.workspace = true
-# Sem as tabelas do Unicode, que a página não leva: ela usa as do navegador.
-grimorio-core = { path = "../grimorio-core", default-features = false }
+grimorio-core.workspace = true
 grimorio-ui.workspace = true
 js-sys.workspace = true
 leptos.workspace = true

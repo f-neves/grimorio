@@ -7,18 +7,25 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-default = ["unicode-tables"]
-# As tabelas do Unicode, para todos menos a página, que usa as do navegador
-# (`unicode.rs`). Sem elas e sem o navegador, comparar nomes derruba o programa.
+# As tabelas do Unicode em WebAssembly, para o worker do banco. A página fica sem elas
+# e usa as do navegador (`unicode.rs`). Fora do WebAssembly elas vêm sempre.
 unicode-tables = ["dep:unicode-normalization"]
 
 [dependencies]
 # Os tipos das interfaces atravessam o worker do site e a casca do aplicativo.
 serde.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+unicode-normalization.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 unicode-normalization = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test.workspace = true
 
 [lints]
 workspace = true
