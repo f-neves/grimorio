@@ -25,8 +25,8 @@ fn main() -> Result<()> {
     }
     let source = PathBuf::from(env::var("TRUNK_SOURCE_DIR")?);
     let dist = PathBuf::from(env::var("TRUNK_STAGING_DIR")?);
-    let target = env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| source.join("../../target"), PathBuf::from);
+    let target =
+        env::var_os("CARGO_TARGET_DIR").map_or_else(|| source.join("../../target"), PathBuf::from);
     let tools = Tools::find(&fs::read_to_string(source.join("Trunk.toml"))?)?;
 
     let index = dist.join("index.html");
@@ -80,7 +80,8 @@ fn tool(name: &str, version: &str, folder: &str) -> Result<PathBuf> {
     let output = Command::new(name).arg("--version").output();
     let is_wanted = output.is_ok_and(|output| {
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        text.split_whitespace().any(|word| word == number || word == version)
+        text.split_whitespace()
+            .any(|word| word == number || word == version)
     });
     if is_wanted {
         return Ok(name.into());
@@ -93,7 +94,12 @@ fn tool(name: &str, version: &str, folder: &str) -> Result<PathBuf> {
     caches
         .into_iter()
         .flatten()
-        .map(|cache| cache.join(format!("{name}-{version}")).join(folder).join(&file))
+        .map(|cache| {
+            cache
+                .join(format!("{name}-{version}"))
+                .join(folder)
+                .join(&file)
+        })
         .find(|path| path.is_file())
         .wrap_err_with(|| format!("não achei o {name} {version}"))
 }
@@ -110,7 +116,9 @@ impl Page {
     fn read(html: &str) -> Result<Self> {
         let script = linked(html, "modulepreload")?;
         let wasm = linked(html, "preload")?;
-        let (name, _) = script.rsplit_once('-').wrap_err("programa sem resumo no nome")?;
+        let (name, _) = script
+            .rsplit_once('-')
+            .wrap_err("programa sem resumo no nome")?;
         Ok(Self {
             name: name.to_owned(),
             script,
@@ -144,9 +152,17 @@ fn split(input: &Path, work: &Path, name: &str, tools: &Tools) -> Result<()> {
     options.main_out_path = &main;
     options.main_module = &module;
     let parts = wasm_split_cli_support::transform(options)?;
-    ensure!(!parts.prefetch_map.is_empty(), "nada saiu do arquivo principal");
+    ensure!(
+        !parts.prefetch_map.is_empty(),
+        "nada saiu do arquivo principal"
+    );
     run(Command::new(&tools.bindgen)
-        .args(["--target=web", "--no-typescript", "--keep-lld-exports", "--no-demangle"])
+        .args([
+            "--target=web",
+            "--no-typescript",
+            "--keep-lld-exports",
+            "--no-demangle",
+        ])
         .arg(format!("--out-name={name}"))
         .arg("--out-dir")
         .arg(work)
@@ -154,7 +170,11 @@ fn split(input: &Path, work: &Path, name: &str, tools: &Tools) -> Result<()> {
     fs::remove_file(main)?;
     for file in names(work)?.iter().filter(|name| is(name, "wasm")) {
         let file = work.join(file);
-        run(Command::new(&tools.opt).arg("-Oz").arg(&file).arg("-o").arg(&file))?;
+        run(Command::new(&tools.opt)
+            .arg("-Oz")
+            .arg(&file)
+            .arg("-o")
+            .arg(&file))?;
     }
     Ok(())
 }
@@ -175,7 +195,9 @@ fn names(folder: &Path) -> Result<Vec<String>> {
 }
 
 fn is(name: &str, extension: &str) -> bool {
-    Path::new(name).extension().is_some_and(|found| found == extension)
+    Path::new(name)
+        .extension()
+        .is_some_and(|found| found == extension)
 }
 
 struct File {
@@ -233,7 +255,9 @@ fn publish(work: &Path, name: &str) -> Result<Vec<File>> {
 fn published(from: &str, name: &str, sum: &str) -> String {
     let rest = from.strip_prefix(name).unwrap_or(from);
     let (stem, extension) = rest.rsplit_once('.').unwrap_or((rest, ""));
-    let (part, bindgen) = stem.strip_suffix("_bg").map_or((stem, ""), |part| (part, "_bg"));
+    let (part, bindgen) = stem
+        .strip_suffix("_bg")
+        .map_or((stem, ""), |part| (part, "_bg"));
     let part = part.trim_start_matches('_').replace('_', "-");
     let dash = if part.is_empty() { "" } else { "-" };
     format!("{name}{dash}{part}-{sum}{bindgen}.{extension}")
@@ -297,7 +321,10 @@ fn rewrite(html: &str, page: &Page, files: &[File]) -> Result<String> {
         loader.name,
         loader.integrity(),
     );
-    ensure!(html.matches("</head>").count() == 1, "index.html sem </head>");
+    ensure!(
+        html.matches("</head>").count() == 1,
+        "index.html sem </head>"
+    );
     Ok(html.replace("</head>", &link))
 }
 
