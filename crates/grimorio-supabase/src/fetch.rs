@@ -25,7 +25,7 @@ pub struct Fetch;
 
 impl Transport for Fetch {
     fn send(&self, request: Request) -> Pending<Result<Response, Unanswered>> {
-        Box::pin(send(request, MOST_BYTES))
+        Box::pin(send(request, MOST_BYTES, STALL))
     }
 
     fn wait(&self, time: Duration) -> Pending<()> {
@@ -53,19 +53,21 @@ fn millis(time: Duration) -> i32 {
 struct Abort {
     controller: AbortController,
     window: Window,
+    stall: Duration,
     timer: i32,
     on_time: Closure<dyn FnMut()>,
 }
 
 impl Abort {
-    fn new(window: &Window) -> Option<Self> {
+    fn new(window: &Window, stall: Duration) -> Option<Self> {
         let controller = AbortController::new().ok()?;
         let late = controller.clone();
         let on_time = Closure::<dyn FnMut()>::new(move || late.abort());
-        let timer = start(window, &on_time)?;
+        let timer = start(window, stall, &on_time)?;
         Some(Self {
             controller,
             window: window.clone(),
+            stall,
             timer,
             on_time,
         })
@@ -74,14 +76,14 @@ impl Abort {
     /// O prazo recomeça.
     fn restart(&mut self) -> Option<()> {
         self.window.clear_timeout_with_handle(self.timer);
-        self.timer = start(&self.window, &self.on_time)?;
+        self.timer = start(&self.window, self.stall, &self.on_time)?;
         Some(())
     }
 }
 
-fn start(window: &Window, on_time: &Closure<dyn FnMut()>) -> Option<i32> {
+fn start(window: &Window, stall: Duration, on_time: &Closure<dyn FnMut()>) -> Option<i32> {
     let work = on_time.as_ref().unchecked_ref();
-    let timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(work, millis(STALL));
+    let timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(work, millis(stall));
     timer.ok()
 }
 
@@ -92,15 +94,15 @@ impl Drop for Abort {
     }
 }
 
-async fn send(request: Request, most: usize) -> Result<Response, Unanswered> {
-    let answer = receive(request, most).await;
+async fn send(request: Request, most: usize, stall: Duration) -> Result<Response, Unanswered> {
+    let answer = receive(request, most, stall).await;
     answer.ok_or(Unanswered::Offline)?.ok_or(Unanswered::TooBig)
 }
 
 /// `None` por fora, sem resposta; por dentro, grande demais.
-async fn receive(request: Request, most: usize) -> Option<Option<Response>> {
+async fn receive(request: Request, most: usize, stall: Duration) -> Option<Option<Response>> {
     let window = web_sys::window()?;
-    let mut abort = Abort::new(&window)?;
+    let mut abort = Abort::new(&window, stall)?;
     let headers = Headers::new().ok()?;
     for (name, value) in &request.headers {
         headers.set(name, value).ok()?;
@@ -175,10 +177,17 @@ impl SessionStorage for LocalStorage {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use serde_json::Value;
     use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
-    use super::{Fetch, LocalStorage, send};
-    use crate::{Method, Request, SessionStorage, Transport, Unanswered};
+    use super::{Fetch, LocalStorage, MOST_BYTES, STALL, send};
+    use crate::{
+        Config, Error, Method, Request, Response, Secret, Select, SessionStorage, Supabase,
+        Transport, Unanswered,
+    };
 
     wasm_bindgen_test_configure!(run_in_browser);
 
@@ -194,10 +203,10 @@ mod tests {
     #[wasm_bindgen_test]
     async fn an_answer_arrives_up_to_the_limit() {
         let request = get("data:application/json,[1,2]");
-        let answer = send(request.clone(), 5).await;
+        let answer = send(request.clone(), 5, STALL).await;
         let answer = answer.map(|answer| (answer.status, answer.body, answer.content_range));
         assert_eq!(answer, Ok((200, b"[1,2]".to_vec(), None)));
-        assert_eq!(send(request, 4).await, Err(Unanswered::TooBig));
+        assert_eq!(send(request, 4, STALL).await, Err(Unanswered::TooBig));
     }
 
     #[wasm_bindgen_test]
@@ -222,5 +231,80 @@ mod tests {
     fn the_clock_counts_from_1970() {
         // 2026 em diante.
         assert!(Fetch.now().as_secs() > 1_767_225_600);
+    }
+
+    // Daqui em diante, contra o `tools/ci/account.mjs`, que tem os mesmos endereços.
+    const SERVER: &str = "http://127.0.0.1:54390";
+    const OTHER: &str = "http://127.0.0.1:54391/direto";
+
+    fn at(path: &str) -> Request {
+        get(&format!("{SERVER}{path}"))
+    }
+
+    async fn ask(request: Request) -> Response {
+        Fetch.send(request).await.unwrap()
+    }
+
+    /// Os pedidos que chegaram ao outro endereço desde a última vez.
+    async fn strays() -> Vec<String> {
+        serde_json::from_slice(&ask(at("/desviados")).await.body).unwrap()
+    }
+
+    #[wasm_bindgen_test]
+    #[ignore = "precisa do servidor de mentira"]
+    async fn a_detour_is_not_followed() {
+        strays().await;
+        let mut request = at("/desvio");
+        request.method = Method::Post;
+        request.body = Some("senha-inventada".to_owned());
+        for request in [request, at("/desvio")] {
+            assert_eq!(Fetch.send(request).await, Err(Unanswered::Offline));
+        }
+        assert_eq!(strays().await, Vec::<String>::new());
+        // O outro endereço está de pé e anota o que chega.
+        let mut request = get(OTHER);
+        request.headers.clear();
+        ask(request).await;
+        assert_eq!(strays().await, ["GET /direto "]);
+    }
+
+    #[wasm_bindgen_test]
+    #[ignore = "precisa do servidor de mentira"]
+    async fn an_answer_that_stops_is_dropped() {
+        let stall = Duration::from_millis(400);
+        for path in ["/calado", "/para-no-meio"] {
+            let start = Fetch.now();
+            let answer = send(at(path), MOST_BYTES, stall).await;
+            assert_eq!(answer, Err(Unanswered::Offline), "{path}");
+            let spent = Fetch.now().saturating_sub(start);
+            assert!(spent + Duration::from_millis(50) >= stall, "{path}");
+            assert!(spent < STALL / 2, "{path}");
+        }
+        // A que demora mais que isso, mas não para, chega.
+        let answer = send(at("/devagar"), MOST_BYTES, stall).await;
+        assert_eq!(answer.map(|answer| answer.body), Ok(b"11111111".to_vec()));
+    }
+
+    /// Entra, lê e sai pela rede de verdade: o navegador deixa passar os cabeçalhos que vão, e
+    /// a contagem que volta, se o servidor a expõe.
+    #[wasm_bindgen_test]
+    #[ignore = "precisa do servidor de mentira"]
+    async fn the_browser_lets_the_account_through() {
+        let config = Config::new(Some(SERVER), Some("sb_publishable_inventada")).unwrap();
+        let storage = LocalStorage("prova-conta");
+        storage.remove();
+        let supabase = Supabase::new(config, Rc::new(Fetch), Rc::new(storage));
+        let password = Secret::new("senha-inventada");
+        let user = supabase.sign_in("ana", &password).await.unwrap();
+        let select = Select::new("coisas", vec!["id"], "id", 1000);
+        let page = supabase.read::<Value>(&user, &select).await.unwrap();
+        assert_eq!((page.rows.len(), page.total), (1, 7));
+        let again = supabase.sign_in("ana", &password).await;
+        assert_eq!(again, Err(Error::AlreadySignedIn));
+        assert_eq!(supabase.sign_out().await, Ok(()));
+        assert_eq!(storage.get(), None);
+
+        let hidden = ask(at("/sem-expor")).await;
+        assert_eq!((hidden.status, hidden.content_range), (206, None));
     }
 }

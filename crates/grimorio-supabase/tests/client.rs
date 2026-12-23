@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 const HOUR: Duration = Duration::from_secs(3600);
 const MINUTE: Duration = Duration::from_secs(60);
 const PASSWORD: &str = "senha-inventada";
+const KEY: &str = "sb_publishable_inventada";
 
 type Answer = Result<Response, Unanswered>;
 type Meanwhile = Box<dyn FnOnce(&World)>;
@@ -121,6 +122,13 @@ fn session(who: &str, n: u32) -> Value {
     })
 }
 
+fn refused(status: u16, code: Option<&str>) -> Error {
+    Error::Refused {
+        status,
+        code: code.map(str::to_owned),
+    }
+}
+
 fn ended() -> Answer {
     says(
         400,
@@ -132,7 +140,7 @@ impl World {
     fn new() -> (Rc<Self>, Supabase) {
         let world = Rc::new(Self::default());
         world.now.set(HOUR * 500_000);
-        let config = Config::new(Some("https://exemplo.invalid"), Some("chave-publica"));
+        let config = Config::new(Some("https://exemplo.invalid"), Some(KEY));
         let device = Rc::new(Device(world.clone()));
         let supabase = Supabase::new(config.unwrap(), device.clone(), device);
         (world, supabase)
@@ -187,7 +195,7 @@ fn header<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
 }
 
 fn access(request: &Request) -> String {
-    assert_eq!(header(request, "apikey"), Some("chave-publica"));
+    assert_eq!(header(request, "apikey"), Some(KEY));
     let bearer = header(request, "Authorization").unwrap();
     bearer.strip_prefix("Bearer ").unwrap().to_owned()
 }
@@ -236,10 +244,6 @@ fn why_signing_in_fails() {
         content_range: None,
         body: b"<html>rede do hotel</html>".to_vec(),
     });
-    let refused = |status, code: Option<&str>| Error::Refused {
-        status,
-        code: code.map(str::to_owned),
-    };
     for (answer, error) in [
         (code(400, "invalid_credentials"), Error::WrongCredentials),
         (code(400, "email_not_confirmed"), Error::EmailNotConfirmed),
@@ -289,6 +293,29 @@ fn a_session_that_cannot_be_kept_is_closed() {
     let result = run(supabase.sign_in("ana", &Secret::new(PASSWORD)));
     assert_eq!(result, Err(Error::NotSaved));
     assert_eq!(world.asked()[1], pair(LEAVE, "acesso-1"));
+}
+
+#[test]
+fn a_session_is_not_replaced_by_another() {
+    let (world, supabase, _) = World::signed_in();
+    world.asked();
+    let kept = world.stored();
+    let again = run(supabase.sign_in("bia", &Secret::new(PASSWORD)));
+    assert_eq!(again, Err(Error::AlreadySignedIn));
+    assert_eq!(world.asked(), []);
+    assert_eq!(world.stored(), kept);
+
+    // Outra aba entrou durante o pedido: a daqui é encerrada.
+    let (world, supabase) = World::new();
+    let other = kept.clone();
+    world.answer_while(says(200, &session("bia", 2)), move |world| {
+        world.stored.replace(Some(other));
+    });
+    world.answer(says(204, &json!("")));
+    let result = run(supabase.sign_in("bia", &Secret::new(PASSWORD)));
+    assert_eq!(result, Err(Error::AlreadySignedIn));
+    assert_eq!(world.asked()[1], pair(LEAVE, "acesso-2"));
+    assert_eq!(world.stored(), kept);
 }
 
 #[test]
@@ -365,10 +392,7 @@ fn the_session_is_renewed_before_it_ends() {
         sent.body.as_deref(),
         Some(r#"{"refresh_token":"renova-1"}"#)
     );
-    assert_eq!(
-        world.asked(),
-        [pair(RENEW, "chave-publica"), pair(READ, "acesso-2")]
-    );
+    assert_eq!(world.asked(), [pair(RENEW, KEY), pair(READ, "acesso-2")]);
     // A nova ficou guardada.
     world.answer(rows("*/0", &json!([])));
     assert!(read(&supabase, &user).is_ok());
@@ -398,7 +422,7 @@ fn a_wrong_clock_does_not_matter() {
             assert!(read(&supabase, &user).is_ok());
         }
         let expected = [
-            pair(RENEW, "chave-publica"),
+            pair(RENEW, KEY),
             pair(READ, "acesso-2"),
             pair(READ, "acesso-2"),
         ];
@@ -414,7 +438,7 @@ fn a_wrong_clock_does_not_matter() {
     assert!(read(&supabase, &user).is_ok());
     let expected = [
         pair(READ, "acesso-1"),
-        pair(RENEW, "chave-publica"),
+        pair(RENEW, KEY),
         pair(READ, "acesso-2"),
     ];
     assert_eq!(world.asked(), expected);
@@ -465,7 +489,7 @@ fn another_tab_changes_the_session_during_a_renewal() {
         let (world, _) = World::new();
         world.answer(says(200, &session(who, n)));
         let device = Rc::new(Device(world.clone()));
-        let config = Config::new(Some("https://exemplo.invalid"), Some("chave-publica"));
+        let config = Config::new(Some("https://exemplo.invalid"), Some(KEY));
         let supabase = Supabase::new(config.unwrap(), device.clone(), device);
         run(supabase.sign_in(who, &Secret::new(PASSWORD))).unwrap();
         world.stored()
@@ -538,12 +562,41 @@ fn leaving_always_clears_this_device() {
     let missing = json!({ "error_code": "session_not_found" });
     for (answer, result) in [
         (says(403, &missing), Ok(())),
-        (says(401, &json!({})), Ok(())),
+        (says(404, &json!({ "code": "user_not_found" })), Ok(())),
+        // Quem recusou pode nem ser o servidor da conta: não prova que ela acabou.
+        (says(401, &json!({})), Err(refused(401, None))),
+        (says(403, &json!("x")), Err(refused(403, None))),
+        (says(404, &json!("x")), Err(refused(404, None))),
+        (
+            says(403, &json!({ "error_code": "no_authorization" })),
+            Err(refused(403, Some("no_authorization"))),
+        ),
         (Err(Unanswered::Offline), Err(Error::Offline)),
     ] {
         let (world, supabase, _) = World::signed_in();
         world.answer(answer);
         assert_eq!(run(supabase.sign_out()), result);
+        assert_eq!(world.stored(), "");
+        assert_eq!(world.asked().len(), 2);
+    }
+    // O acesso venceu no servidor antes do que se contava: renova uma vez e repete.
+    let bad = json!({ "error_code": "bad_jwt" });
+    for (answer, result) in [
+        (says(204, &json!("")), Ok(())),
+        (says(403, &bad), Err(refused(403, Some("bad_jwt")))),
+    ] {
+        let (world, supabase, _) = World::signed_in();
+        world.asked();
+        world.answer(says(403, &bad));
+        world.answer(says(200, &session("ana", 2)));
+        world.answer(answer);
+        assert_eq!(run(supabase.sign_out()), result);
+        let expected = [
+            pair(LEAVE, "acesso-1"),
+            pair(RENEW, KEY),
+            pair(LEAVE, "acesso-2"),
+        ];
+        assert_eq!(world.asked(), expected);
         assert_eq!(world.stored(), "");
     }
     // Vencida: renova só para poder encerrar, e não guarda a nova.
@@ -553,10 +606,7 @@ fn leaving_always_clears_this_device() {
     world.answer(says(200, &session("ana", 2)));
     world.answer(says(204, &json!("")));
     assert_eq!(run(supabase.sign_out()), Ok(()));
-    assert_eq!(
-        world.asked(),
-        [pair(RENEW, "chave-publica"), pair(LEAVE, "acesso-2")]
-    );
+    assert_eq!(world.asked(), [pair(RENEW, KEY), pair(LEAVE, "acesso-2")]);
     assert_eq!(world.stored(), "");
     // Vencida e já encerrada lá, ou sem rede.
     for (answer, result) in [
@@ -590,7 +640,7 @@ fn nothing_shows_the_secrets() {
     let page = run(supabase.read::<Value>(&user, &after)).unwrap();
     let secret = Secret::new(PASSWORD);
     let answer = says(200, &session("ana", 1)).unwrap();
-    let config = Config::new(Some("https://exemplo.invalid"), Some("chave-publica"));
+    let config = Config::new(Some("https://exemplo.invalid"), Some(KEY));
     let mut shown =
         format!("{secret:?} {supabase:?} {user:?} {page:?} {after:?} {answer:?} {config:?}");
     let _ = write!(shown, "{:?}", world.sent.borrow());
@@ -599,6 +649,7 @@ fn nothing_shows_the_secrets() {
     // O que o servidor escreve num erro também não passa.
     let leak = format!("{PASSWORD} acesso-1 Meu deck");
     let body = json!({ "code": leak, "error_code": leak, "message": leak, "msg": leak });
+    world.stored.take();
     for status in [200, 400, 401, 403, 404, 422] {
         world.answer(says(status, &body));
         let error = run(supabase.sign_in("ana", &secret)).unwrap_err();
@@ -608,7 +659,7 @@ fn nothing_shows_the_secrets() {
         PASSWORD,
         "acesso-",
         "renova-",
-        "chave-publica",
+        "publishable",
         "alguem@",
         "\"ana",
         "Meu",

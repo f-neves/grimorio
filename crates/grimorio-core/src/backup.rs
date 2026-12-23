@@ -21,6 +21,11 @@ use crate::text::{normalize_name, trim};
 pub const LAST_VERSION: u32 = 31;
 /// Tamanho máximo do arquivo, em bytes.
 pub const MOST_BYTES: u32 = 500 * 1024 * 1024;
+/// Mais linhas que isto, somadas as tabelas do usuário, não é uma coleção. Vale também para a
+/// conta.
+pub const MOST_ROWS: u32 = 500_000;
+/// E mais decks, locais ou etiquetas que isto, de cada um.
+pub const MOST_NAMED: u32 = 5_000;
 /// Quantos itens uma [`Sample`] guarda.
 pub const MOST_LISTED: usize = 200;
 
@@ -28,8 +33,9 @@ pub const MOST_LISTED: usize = 200;
 pub trait BackupStore {
     /// Começa a receber um arquivo deste tamanho. O que chegava antes é largado.
     fn begin(&self, bytes: u32) -> Reply<()>;
-    /// O pedaço seguinte, em base64.
-    fn append(&self, part: String) -> Reply<()>;
+    /// O pedaço seguinte, em base64. `at` é o byte do arquivo em que ele começa: o que não
+    /// encaixa no anterior é recusado.
+    fn append(&self, at: u32, part: String) -> Reply<()>;
     /// Lê o que chegou e grava o que foi escolhido, numa transação só. Não apaga nem troca
     /// nada do que já existe.
     ///
