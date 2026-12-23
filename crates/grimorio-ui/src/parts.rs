@@ -1,5 +1,6 @@
 //! Peças comuns: botões, campo, selo, ícone e os estados de uma tela.
 
+use grimorio_core::card_meta::Color;
 use leptos::prelude::*;
 
 use crate::icons;
@@ -109,6 +110,45 @@ pub fn Badge(
     label: String,
 ) -> impl IntoView {
     view! { <span class="badge">{label}</span> }
+}
+
+/// O nome de uma cor de mana.
+pub fn color_name(color: Color) -> &'static str {
+    match color {
+        Color::White => "branco",
+        Color::Blue => "azul",
+        Color::Black => "preto",
+        Color::Red => "vermelho",
+        Color::Green => "verde",
+    }
+}
+
+/// A classe da bolinha de uma cor.
+pub(crate) fn pip_class(color: Color) -> &'static str {
+    match color {
+        Color::White => "pip w",
+        Color::Blue => "pip u",
+        Color::Black => "pip b",
+        Color::Red => "pip r",
+        Color::Green => "pip g",
+    }
+}
+
+/// As cores de uma carta ou de um deck. Sem cor, não mostra nada.
+#[component]
+pub fn ColorPips(
+    /// Na ordem em que aparecem.
+    colors: Vec<Color>,
+) -> impl IntoView {
+    (!colors.is_empty()).then(|| {
+        let names: Vec<_> = colors.iter().copied().map(color_name).collect();
+        let pip = |color| view! { <span class=pip_class(color)></span> };
+        view! {
+            <span class="pips" role="img" aria-label=names.join(", ")>
+                {colors.into_iter().map(pip).collect_view()}
+            </span>
+        }
+    })
 }
 
 /// Filete dourado com um rótulo ou um losango no meio.

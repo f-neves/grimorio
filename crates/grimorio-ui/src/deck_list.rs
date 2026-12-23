@@ -4,14 +4,14 @@ use std::{rc::Rc, sync::Arc};
 
 use grimorio_core::{
     decks::{DeckChange, DeckId, DeckStore, DeckSummary, DeckWritten},
-    storage::{Reply, StoreError},
+    storage::Reply,
 };
 use leptos::prelude::*;
 
 use crate::{
     Notices,
     over_limit::OverLimitNotice,
-    writes::{Ask, Change, Mark, Settled, Write, Writes, landed_by},
+    writes::{Ask, Change, Mark, Missing, Settled, Write, Writes, landed_by, one},
 };
 
 type Decks = Vec<DeckSummary>;
@@ -38,14 +38,19 @@ impl DeckList {
         }
     }
 
-    /// O que a tela mostra: o que está no banco, com as gravações pendentes.
-    pub(crate) fn state(self) -> Memo<Option<Result<Decks, StoreError>>> {
-        self.writes.shown()
+    /// Os decks, como estão no banco e com as gravações pendentes.
+    pub(crate) fn decks(self) -> Memo<Option<Decks>> {
+        self.writes.known()
     }
 
-    /// Um deck da lista, também quando a última leitura falhou.
+    /// Por que não há lista para mostrar.
+    pub(crate) fn missing(self) -> Option<Missing> {
+        self.writes.missing()
+    }
+
+    /// Um deck da lista.
     pub(crate) fn find(self, id: &DeckId) -> Option<DeckSummary> {
-        self.writes.known().with(|decks| {
+        self.decks().with(|decks| {
             let mut decks = decks.as_ref()?.iter();
             decks.find(|deck| deck.id == *id).cloned()
         })
@@ -63,6 +68,15 @@ impl DeckList {
     /// O banco caiu no meio de uma gravação deste deck, e falta saber se ela entrou.
     pub(crate) fn is_doubtful(self, id: &DeckId) -> bool {
         self.writes.is_doubtful(&id.0)
+    }
+
+    /// Atualiza um deck que a tela dele gravou.
+    pub(crate) fn amend(self, deck: DeckSummary) {
+        self.writes.amend(move |decks| {
+            if let Some(old) = decks.iter_mut().find(|old| old.id == deck.id) {
+                *old = deck;
+            }
+        });
     }
 
     /// Lê de novo se alguma tela já leu.
@@ -92,7 +106,7 @@ impl DeckList {
         self.writes.push(Write {
             title: "Não consegui criar o deck",
             name: name.clone(),
-            target: shown.id.0.clone(),
+            targets: one(&shown.id.0),
             mark: Mark::Creating,
             // Com o mesmo nome e que não se conhecia: é ele.
             landed: Arc::new(move |before: &Decks, now: &Decks| {
@@ -143,8 +157,8 @@ impl DeckList {
 
     /// Põe o deck na posição `to`.
     pub(crate) fn move_to(self, id: &DeckId, to: usize) {
-        let rest: Vec<DeckId> = self.state().with_untracked(|decks| {
-            let decks = decks.iter().flatten().flatten();
+        let rest: Vec<DeckId> = self.decks().with_untracked(|decks| {
+            let decks = decks.iter().flatten();
             let ids = decks.map(|deck| &deck.id);
             ids.filter(|other| *other != id).cloned().collect()
         });
@@ -159,7 +173,7 @@ impl DeckList {
         self.writes.push(Write {
             title: "Não consegui mudar a ordem",
             name: self.name_of(id),
-            target: id.0.clone(),
+            targets: one(&id.0),
             mark: Mark::Saving,
             landed: landed_by(preview.clone()),
             needs_answer: false,
@@ -183,7 +197,7 @@ impl DeckList {
         self.writes.push(Write {
             title: "Não consegui excluir o deck",
             name: self.name_of(&id),
-            target: id.0.clone(),
+            targets: one(&id.0),
             mark: Mark::Deleting,
             landed: Arc::new(move |_, now| now.iter().all(|deck| deck.id != wanted)),
             needs_answer: false,
@@ -219,7 +233,7 @@ impl DeckList {
         self.writes.push(Write {
             title,
             name: self.name_of(&id),
-            target: id.0.clone(),
+            targets: one(&id.0),
             mark: Mark::Saving,
             landed: landed_by(preview.clone()),
             // As cartas acima do limite vêm na resposta.
