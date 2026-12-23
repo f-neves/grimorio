@@ -28,14 +28,10 @@ impl Store {
     /// De cada carta, uma impressão por nome. Os nomes mais curtos primeiro, que são
     /// os mais próximos do texto.
     pub fn known_containing(&self, text: &str, limit: u32) -> Outcome<Vec<Printing>> {
-        let text = normalize_name(text);
-        let words = text.split(|c: char| !c.is_alphanumeric());
-        let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
-        let words = if words.is_empty() {
-            vec![&*text]
-        } else {
-            words
-        };
+        let (text, words) = words(text);
+        if !fits_a_name(&text) {
+            return Ok(Vec::new());
+        }
         let has = " AND instr(n.name, ?) > 0".repeat(words.len());
         let sql = format!(
             "{PRINTING} JOIN (
@@ -67,7 +63,30 @@ impl Store {
     }
 }
 
-fn read(conn: &Connection, sql: &str, values: &[&dyn ToSql]) -> Outcome<Vec<Printing>> {
+/// Texto colado por engano não é nome de carta, e o SQLite recusa a pergunta com palavras
+/// demais. O nome mais comprido tem 141 letras.
+pub(crate) fn fits_a_name(text: &str) -> bool {
+    text.chars().count() <= 300
+}
+
+/// O texto digitado como os nomes são guardados, e as palavras dele. Sem letra nem número,
+/// ele mesmo é a única palavra: há carta que se chama "_____".
+pub(crate) fn words(text: &str) -> (String, Vec<String>) {
+    let text = normalize_name(text);
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<_> = words
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let words = if words.is_empty() {
+        vec![text.clone()]
+    } else {
+        words
+    };
+    (text, words)
+}
+
+pub(crate) fn read(conn: &Connection, sql: &str, values: &[&dyn ToSql]) -> Outcome<Vec<Printing>> {
     conn.prepare_cached(sql)
         .and_then(|mut select| {
             let rows = select.query_map(values, |row| printing(row, row.get(0)?, 0))?;

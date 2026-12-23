@@ -7,8 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-# Sem as tabelas do Unicode, que a página não leva: ela usa as do navegador.
-grimorio-core = { path = "../grimorio-core", default-features = false }
+base64.workspace = true
+grimorio-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
@@ -21,6 +21,8 @@ web-sys = { workspace = true, features = [
     "AbortSignal",
     "Headers",
     "Performance",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
     "RequestInit",
     "Response",
     "Window",
@@ -28,7 +30,7 @@ web-sys = { workspace = true, features = [
 
 [dev-dependencies]
 # Os testes comparam nomes com acento, e aqui não há a página para dar as tabelas.
-grimorio-core.workspace = true
+grimorio-core = { workspace = true, features = ["unicode-tables"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test.workspace = true

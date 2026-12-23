@@ -14,7 +14,7 @@ use grimorio_core::decks::{
     CardsWritten, Deck, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary, DeckWritten,
     NewDeckCard, Printing, PrintingChange,
 };
-use grimorio_core::search::KnownCards;
+use grimorio_core::search::{CardIndex, IndexFile, IndexState, KnownCards};
 use grimorio_core::storage::{Reply, StoreError};
 #[cfg(feature = "store")]
 use grimorio_store::Store;
@@ -47,6 +47,7 @@ pub fn answer(store: &mut Store, call: &str) -> String {
         Ok(Call::Decks(call)) => call.answer(store),
         Ok(Call::Collection(call)) => call.answer(store),
         Ok(Call::Known(call)) => call.answer(store),
+        Ok(Call::Index(call)) => call.answer(store),
         Err(error) => encode::<()>(&Err(unreadable(error))),
     }
 }
@@ -73,6 +74,7 @@ enum Call {
     Decks(DeckCall),
     Collection(CollectionCall),
     Known(KnownCall),
+    Index(IndexCall),
 }
 
 macro_rules! calls {
@@ -190,6 +192,18 @@ calls! {
     }
 }
 
+calls! {
+    /// Os pedidos de `CardIndex`.
+    IndexCall, CardIndex as Index {
+        fn state() -> Option<IndexState> = |s| s.index_state();
+        fn containing(text: String, limit: u32) -> Vec<Printing> =
+            |s| s.index_containing(&text, limit);
+        fn begin(file: IndexFile) -> () = |s| s.begin_index(&file);
+        fn append(part: String) -> () = |s| s.append_index(&part);
+        fn finish() -> () = |s| s.finish_index();
+    }
+}
+
 #[cfg(all(test, feature = "store", not(target_arch = "wasm32")))]
 mod tests {
     use std::cell::RefCell;
@@ -207,7 +221,7 @@ mod tests {
     use grimorio_core::decks::{
         DeckChange, DeckId, DeckStore, NewDeckCard, NewPrinting, Printing, PrintingChange,
     };
-    use grimorio_core::search::KnownCards;
+    use grimorio_core::search::{CardIndex, IndexFile, KnownCards};
     use grimorio_core::storage::{Reply, StoreError, StoreStatus};
     use grimorio_store::Store;
     use rusqlite::Connection;
@@ -348,6 +362,24 @@ mod tests {
         assert_eq!(found, [printing("a")]);
         let found = now(remote.of_card("opt".to_owned())).unwrap();
         assert_eq!(found, [printing("a")]);
+    }
+
+    /// Este banco não tem onde guardar o índice, e cada chamada volta com a resposta dela.
+    /// O arquivo de verdade é com os testes do banco.
+    #[test]
+    fn every_index_call_crosses_as_itself() {
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let remote: Rc<dyn CardIndex> = Rc::new(Remote(Wire(Rc::new(RefCell::new(store)))));
+        assert_eq!(now(remote.state()), Ok(None));
+        assert_eq!(now(remote.containing("op".to_owned(), 5)), Ok(vec![]));
+        let file = IndexFile {
+            sha256: "0".repeat(64),
+            opened_bytes: 1,
+        };
+        assert_eq!(now(remote.begin(file)), Err(StoreError::Unsupported));
+        let part = now(remote.append("AAAA".to_owned()));
+        assert_eq!(part, Err(StoreError::Unsupported));
+        assert_eq!(now(remote.finish()), Err(StoreError::Unsupported));
     }
 
     /// Como o de cima, com a coleção.

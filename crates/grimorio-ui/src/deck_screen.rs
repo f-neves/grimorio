@@ -60,6 +60,8 @@ struct Screen {
     order: RwSignal<Order>,
     /// As cartas marcadas. `None` fora do modo de seleção.
     picked: RwSignal<Option<HashSet<DeckCardId>>>,
+    /// O modo de seleção, para o voltar sair dele antes de sair da tela.
+    picking: Modal,
     /// As cartas de que tratam as janelas abaixo.
     targets: RwSignal<Vec<DeckCardId>>,
     deck_menu: Modal,
@@ -85,6 +87,7 @@ impl Screen {
             filter: RwSignal::new(Filter::default()),
             order: RwSignal::new(Order::default()),
             picked: RwSignal::new(None),
+            picking: Modal::new(),
             targets: RwSignal::new(Vec::new()),
             deck_menu: Modal::new(),
             sort_menu: Modal::new(),
@@ -145,9 +148,21 @@ impl Screen {
             .is_some_and(|deck| uses_color_identity(deck.format.as_deref()))
     }
 
+    fn start_picking(self) {
+        self.picked.set(Some(HashSet::new()));
+        self.picking.enter();
+    }
+
     /// Diz o que mudou, sai da seleção e devolve o foco que tiver saído com a carta.
     fn done(self, what: String, card: Option<DeckCardId>) {
         self.said.set(what);
+        self.stop_picking(card);
+        self.picking.close();
+    }
+
+    /// Tira as marcas. O foco que estava na barra ou na carta que saiu vai para a carta
+    /// dada ou para o menu do deck.
+    fn stop_picking(self, card: Option<DeckCardId>) {
         self.picked.set(None);
         request_animation_frame(move || {
             let page = document();
@@ -163,6 +178,16 @@ impl Screen {
                 let _ = button.focus();
             }
         });
+    }
+}
+
+/// Tira os filtros. O botão que faz isso some, e o foco vai para o grupo da busca: no
+/// campo, ele abriria o teclado do celular.
+fn clear_filters(filter: RwSignal<Filter>) {
+    filter.set(Filter::default());
+    let group = document().query_selector(".search-row").ok().flatten();
+    if let Some(group) = group.and_then(|group| group.dyn_into::<web_sys::HtmlElement>().ok()) {
+        let _ = group.focus();
     }
 }
 
@@ -239,6 +264,7 @@ pub(crate) fn DeckScreen() -> impl IntoView {
 fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
     deck.load();
     let screen = Screen::new(&deck);
+    screen.picking.on_closed(move || screen.stop_picking(None));
     let name = Memo::new(move |_| {
         let summary = deck.summary();
         summary.map_or_else(|| "Deck".to_owned(), |deck| deck.name)
@@ -259,6 +285,18 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
     let is_read = Memo::new(move |_| !matches!(*shown.read(), Shown::Missing(_)));
     let has_cards = Memo::new(move |_| matches!(*shown.read(), Shown::NothingFound | Shown::Cards));
 
+    // As seções já mostram quantas são; quem não as vê ouve o resultado do filtro.
+    let found = Memo::new(move |_| {
+        if !has_cards.get() || *screen.filter.read() == Filter::default() {
+            return String::new();
+        }
+        match sections.read().iter().map(|section| section.copies).sum() {
+            0 => "Nenhuma carta encontrada".to_owned(),
+            1 => "1 carta encontrada".to_owned(),
+            count => format!("{count} cartas encontradas"),
+        }
+    });
+
     let list = move || match shown.get() {
         Shown::Missing(Missing::Loading) => view! { <Loading/> }.into_any(),
         Shown::Missing(Missing::Failed(error)) => view! { <ReadError deck error/> }.into_any(),
@@ -270,7 +308,7 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
             <EmptyState title="Nada encontrado" text="Nenhuma carta do deck passa pelos filtros."/>
             <Button
                 kind=ButtonKind::Outline
-                on_click=move || screen.filter.set(Filter::default())
+                on_click=move || clear_filters(screen.filter)
             >
                 "Limpar filtros"
             </Button>
@@ -290,6 +328,8 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
                     })
             }}
         </ScreenHeader>
+        // Fica embaixo na tela, e antes das cartas para quem anda pelo teclado.
+        {move || screen.picked.read().is_some().then(|| view! { <PickBar screen/> })}
         <div class="content deck-layout">
             <div class="deck-panel">
                 {move || is_known.get().then(|| view! { <Hero deck/> })}
@@ -297,11 +337,13 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
             </div>
             <div class="deck-cards">{list}</div>
         </div>
-        {move || screen.picked.read().is_some().then(|| view! { <PickBar screen/> })}
         <DeckDialogs screen name/>
         <CardDialogs screen/>
         <p class="unseen" role="status">
             {screen.said}
+        </p>
+        <p class="unseen found" role="status">
+            {found}
         </p>
     }
 }
@@ -543,12 +585,12 @@ fn Filters(screen: Screen) -> impl IntoView {
     );
     let clear_button = move || {
         (*filter.read() != Filter::default()).then(|| {
-            let clear = change(|filter| *filter = Filter::default());
+            let clear = Callback::new(move |()| clear_filters(filter));
             mark_button("chip", None, None, clear, "Limpar filtros".into_any())
         })
     };
     view! {
-        <div class="search-row">
+        <div class="search-row" role="group" aria-label="Busca e filtros" tabindex="-1">
             <input
                 class="field"
                 type="search"
@@ -780,7 +822,7 @@ fn PickBar(screen: Screen) -> impl IntoView {
     };
     view! {
         <div class="pick-bar" role="toolbar" aria-label="Seleção">
-            <Button kind=ButtonKind::Ghost on_click=move || screen.picked.set(None)>
+            <Button kind=ButtonKind::Ghost on_click=move || screen.picking.close()>
                 "Cancelar"
             </Button>
             <span role="status">{label}</span>
@@ -825,7 +867,7 @@ fn DeckDialogs(screen: Screen, name: Memo<String>) -> impl IntoView {
         }
         vec![
             action("Selecionar várias", icons::SELECT_ALL, move || {
-                screen.picked.set(Some(HashSet::new()));
+                screen.start_picking();
             }),
             action("Ordenar", icons::SORT, move || screen.sort_menu.open()),
             toggle,

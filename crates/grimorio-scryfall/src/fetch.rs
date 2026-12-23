@@ -1,17 +1,26 @@
 //! A rede e o relógio da página, no navegador e no `WebView` do aplicativo.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
-use grimorio_core::search::Search;
-use js_sys::Promise;
+use grimorio_core::search::{CardIndex, Search};
+use grimorio_core::storage::{StoreAccess, StoreStatus};
+use js_sys::{Promise, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::JsFuture;
-use web_sys::{AbortController, Headers, RequestInit, Response, Window};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{
+    AbortController, Headers, ReadableStreamDefaultReader, RequestInit, Response, Window,
+};
 
 use crate::client::{Answer, Request, Unreachable, Web};
+use crate::index::{IndexSite, RefreshError, refresh_index};
 
 /// Tempo para a resposta inteira chegar.
 const TIMEOUT: Duration = Duration::from_secs(12);
+/// No índice de nomes, que é grande, o prazo é entre um pedaço e o seguinte: a rede lenta
+/// chega ao fim, e a que parou é abandonada.
+const STALL: Duration = Duration::from_secs(30);
 
 /// O `fetch` da página.
 #[derive(Debug, Clone, Copy, Default)]
@@ -50,28 +59,38 @@ fn millis(time: Duration) -> i32 {
 struct Abort {
     controller: AbortController,
     window: Window,
+    limit: Duration,
     timer: i32,
-    _on_time: Closure<dyn FnMut()>,
+    on_time: Closure<dyn FnMut()>,
 }
 
 impl Abort {
-    fn new(window: &Window) -> Option<Self> {
+    fn new(window: &Window, limit: Duration) -> Option<Self> {
         let controller = AbortController::new().ok()?;
         let late = controller.clone();
         let on_time = Closure::<dyn FnMut()>::new(move || late.abort());
-        let timer = window
-            .set_timeout_with_callback_and_timeout_and_arguments_0(
-                on_time.as_ref().unchecked_ref(),
-                millis(TIMEOUT),
-            )
-            .ok()?;
+        let timer = start(window, &on_time, limit)?;
         Some(Self {
             controller,
             window: window.clone(),
+            limit,
             timer,
-            _on_time: on_time,
+            on_time,
         })
     }
+
+    /// O prazo recomeça.
+    fn restart(&mut self) -> Option<()> {
+        self.window.clear_timeout_with_handle(self.timer);
+        self.timer = start(&self.window, &self.on_time, self.limit)?;
+        Some(())
+    }
+}
+
+fn start(window: &Window, on_time: &Closure<dyn FnMut()>, limit: Duration) -> Option<i32> {
+    let work = on_time.as_ref().unchecked_ref();
+    let timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(work, millis(limit));
+    timer.ok()
 }
 
 impl Drop for Abort {
@@ -83,7 +102,7 @@ impl Drop for Abort {
 
 async fn send(request: Request) -> Option<Answer> {
     let window = web_sys::window()?;
-    let abort = Abort::new(&window)?;
+    let abort = Abort::new(&window, TIMEOUT)?;
     let headers = Headers::new().ok()?;
     headers.set("Accept", "application/json").ok()?;
     let init = RequestInit::new();
@@ -106,14 +125,104 @@ async fn send(request: Request) -> Option<Answer> {
     })
 }
 
+/// O índice de nomes publicado numa pasta do site.
+#[derive(Debug, Clone)]
+pub struct FetchIndex(String);
+
+impl FetchIndex {
+    /// O endereço da pasta, com a barra no fim.
+    pub fn new(folder: &str) -> Self {
+        Self(folder.to_owned())
+    }
+}
+
+impl IndexSite for FetchIndex {
+    fn download(&self, name: &str) -> Search<Result<Vec<u8>, Unreachable>> {
+        let url = format!("{}{name}", self.0);
+        Box::pin(async move { download(&url).await.ok_or(Unreachable) })
+    }
+}
+
+async fn download(url: &str) -> Option<Vec<u8>> {
+    let window = web_sys::window()?;
+    let mut abort = Abort::new(&window, STALL)?;
+    let init = RequestInit::new();
+    init.set_signal(Some(&abort.controller.signal()));
+    let response = JsFuture::from(window.fetch_with_str_and_init(url, &init));
+    let response: Response = response.await.ok()?.dyn_into().ok()?;
+    if !response.ok() {
+        return None;
+    }
+    let reader = response.body()?.get_reader();
+    let reader: ReadableStreamDefaultReader = reader.dyn_into().ok()?;
+    let mut bytes = Vec::new();
+    loop {
+        abort.restart()?;
+        let part = JsFuture::from(reader.read()).await.ok()?;
+        if Reflect::get(&part, &"done".into()).ok()?.is_truthy() {
+            return Some(bytes);
+        }
+        let part: Uint8Array = Reflect::get(&part, &"value".into()).ok()?.dyn_into().ok()?;
+        bytes.extend(part.to_vec());
+    }
+}
+
+/// Confere o índice de nomes cada vez que o banco abre, sem ninguém esperar por isso. Se o
+/// banco foi para outra aba e voltou durante um download, o que tinha chegado se perdeu:
+/// quando esse download falha, começa outro.
+/// `failed` recebe o motivo de não ter trocado, para o console.
+pub fn keep_index_fresh(
+    access: &dyn StoreAccess,
+    site: Rc<dyn IndexSite>,
+    index: Rc<dyn CardIndex>,
+    failed: impl Fn(RefreshError) + 'static,
+) {
+    let failed = Rc::new(failed);
+    let is_running = Rc::new(Cell::new(false));
+    let has_reopened = Rc::new(Cell::new(false));
+    let check = move |status: StoreStatus| {
+        if status != StoreStatus::Ready {
+            return;
+        }
+        if is_running.replace(true) {
+            has_reopened.set(true);
+            return;
+        }
+        let (site, index) = (site.clone(), index.clone());
+        let (failed, is_running) = (failed.clone(), is_running.clone());
+        let has_reopened = has_reopened.clone();
+        spawn_local(async move {
+            loop {
+                has_reopened.set(false);
+                let Err(error) = refresh_index(&*site, &*index).await else {
+                    break;
+                };
+                failed(error);
+                if !has_reopened.get() {
+                    break;
+                }
+            }
+            is_running.set(false);
+        });
+    };
+    check(access.status());
+    access.watch(Box::new(check));
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
     use std::time::Duration;
 
+    use grimorio_core::decks::Printing;
+    use grimorio_core::search::{CardIndex, IndexFile, IndexState, Search};
+    use grimorio_core::storage::{Reply, StoreAccess, StoreError, StoreStatus};
     use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
-    use super::Fetch;
+    use super::{Fetch, FetchIndex, keep_index_fresh};
     use crate::client::{Request, Unreachable, Web};
+    use crate::index::IndexSite;
 
     wasm_bindgen_test_configure!(run_in_browser);
 
@@ -132,11 +241,123 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
+    async fn a_file_arrives_in_bytes() {
+        let site = FetchIndex::new("data:application/octet-stream;base64,");
+        assert_eq!(site.download("AP8Q").await, Ok(vec![0, 255, 16]));
+        let nowhere = FetchIndex::new("http://127.0.0.1:1/");
+        assert_eq!(nowhere.download("cartas-1.json").await, Err(Unreachable));
+    }
+
+    #[wasm_bindgen_test]
     async fn nobody_answers() {
         let answer = Fetch.send(get("http://127.0.0.1:1/")).await;
         assert_eq!(answer, Err(Unreachable));
         // Largada no meio.
         drop(Fetch.send(get("http://127.0.0.1:1/")));
+    }
+
+    type Watcher = Box<dyn Fn(StoreStatus)>;
+
+    /// O banco, visto da página: abre, vai para outra aba e volta.
+    #[derive(Default)]
+    struct Device {
+        watchers: RefCell<Vec<Watcher>>,
+        /// Quantos pedaços ainda se perdem, com o banco indo e voltando.
+        to_lose: Cell<u32>,
+        begun: Cell<u32>,
+        is_finished: Cell<bool>,
+    }
+
+    impl StoreAccess for Device {
+        fn status(&self) -> StoreStatus {
+            StoreStatus::Opening
+        }
+
+        fn watch(&self, changed: Watcher) {
+            self.watchers.borrow_mut().push(changed);
+        }
+
+        fn take_over(&self) {}
+
+        fn retry(&self) {}
+    }
+
+    impl Device {
+        fn opens(&self) {
+            for changed in &*self.watchers.borrow() {
+                changed(StoreStatus::Ready);
+            }
+        }
+    }
+
+    impl CardIndex for Device {
+        fn state(&self) -> Reply<Option<IndexState>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn containing(&self, _: String, _: u32) -> Reply<Vec<Printing>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn begin(&self, _: IndexFile) -> Reply<()> {
+            self.begun.set(self.begun.get() + 1);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn append(&self, _: String) -> Reply<()> {
+            let left = self.to_lose.get();
+            if left == 0 {
+                return Box::pin(async { Ok(()) });
+            }
+            self.to_lose.set(left - 1);
+            self.opens();
+            Box::pin(async { Err(StoreError::InUse) })
+        }
+
+        fn finish(&self) -> Reply<()> {
+            self.is_finished.set(true);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct Site;
+
+    impl IndexSite for Site {
+        fn download(&self, _: &str) -> Search<Result<Vec<u8>, Unreachable>> {
+            let manifest = br#"{"format": 1, "updated_at": "2026-12-22", "sha256": "01",
+                "file": "cartas-01.db.gz", "opened_bytes": 9}"#;
+            Box::pin(async move { Ok(manifest.to_vec()) })
+        }
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_store_that_comes_back_gets_the_index() {
+        let device = Rc::new(Device::default());
+        device.to_lose.set(2);
+        let failures = Rc::new(Cell::new(0));
+        let count = failures.clone();
+        keep_index_fresh(&*device, Rc::new(Site), device.clone(), move |_| {
+            count.set(count.get() + 1);
+        });
+        Fetch.wait(Duration::from_millis(20)).await;
+        assert_eq!(device.begun.get(), 0);
+
+        device.opens();
+        Fetch.wait(Duration::from_millis(100)).await;
+        assert!(device.is_finished.get());
+        assert_eq!((device.begun.get(), failures.get()), (3, 2));
+
+        // O que falha com o banco parado no lugar espera a próxima abertura.
+        let nowhere = Rc::new(FetchIndex::new("http://127.0.0.1:1/"));
+        let count = Rc::new(Cell::new(0));
+        let failures = count.clone();
+        let device = Rc::new(Device::default());
+        keep_index_fresh(&*device, nowhere, device.clone(), move |_| {
+            count.set(count.get() + 1);
+        });
+        device.opens();
+        Fetch.wait(Duration::from_millis(500)).await;
+        assert_eq!(failures.get(), 1);
     }
 
     #[wasm_bindgen_test]

@@ -19,6 +19,12 @@ pub fn normalize_name(name: &str) -> String {
     out
 }
 
+/// O nome como o índice o grava e a busca o procura: o de [`normalize_name`], com "ae" no
+/// lugar de "æ", que não se separa como um acento.
+pub fn search_name(name: &str) -> String {
+    normalize_name(name).replace('æ', "ae")
+}
+
 /// Tira acentos e caixa, sem mexer nos espaços.
 pub(crate) fn fold_accents(text: &str) -> String {
     let bare: String = decompose(text, Form::Canonical)

@@ -9,7 +9,7 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | Módulo | O que oferece |
 |---|---|
 | `text` | `normalize_name`: a chave de busca de um nome, a mesma do índice de cartas |
-| `unicode` | de onde vêm as tabelas do Unicode: do crate, com a feature `unicode-tables`, ligada por padrão, ou de quem chama `use_decomposer` antes de comparar nomes. Só a página abre mão das tabelas (`default-features = false`) e usa as do navegador; a `App` já faz a chamada. Sem uma nem outra, calcular uma chave entra em pânico. O CI compara as duas no Chrome |
+| `unicode` | de onde vêm as tabelas do Unicode: do crate, sempre fora do WebAssembly e, nele, com a feature `unicode-tables` (o worker do banco), ou de quem chama `use_decomposer` antes de comparar nomes. A página usa as do navegador, e a `App` já faz a chamada. Sem uma nem outra, calcular uma chave entra em pânico. O CI compara as duas no Chrome numa amostra: 16 nomes e as letras de oito blocos do Unicode, menos U+209D a U+209F, que o navegador ainda sem elas põe em outro lugar da ordem (a chave de busca é a mesma) |
 | `collation` | `CollationKey` e `compare_names`: ordem alfabética, igual à do navegador para as letras de A a Z com qualquer acento e para Æ, Œ, Ø, Ł, Đ, Ð, ß, Þ, Ŋ e ı; as outras letras vêm depois do Z |
 | `card_meta` | `TypeGroup`, terreno básico, carta que se lê girando, `Color`, filtro de cores e o que o formato pede |
 | `format_rules` | `format_profile` e `copy_limit`: cópias que um deck aceita. O limite próprio de uma carta vem do `oracle_text` em inglês, nunca do texto impresso (`limit_from_text`) ou, sem ele, do nome (`limit_from_name`) |
@@ -20,7 +20,7 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
 | `collection` | `CollectionStore`, a interface da coleção e do cruzamento dela com os decks, com os tipos que ela recebe e devolve |
 | `decks` | `DeckStore`, a interface dos decks, com os tipos que ela recebe e devolve; `over_limit`, a conta do limite de cópias |
-| `search` | `CardSearch`, a busca de cartas, e `KnownCards`, o que o aparelho já viu |
+| `search` | `CardSearch`, a busca de cartas; `KnownCards`, o que o aparelho já viu; `CardIndex`, o índice de nomes |
 
 Os códigos gravados no banco vêm de `code()` e voltam por `from_code()`, que devolve `None` para código desconhecido, em `CardZone`, `CardFinish`, `CardCondition` e `SortMode`.
 
@@ -105,30 +105,73 @@ Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-
 
 | Chamada | Entra | Volta |
 |---|---|---|
-| `search` | o texto digitado | `FoundCards`: as cartas, se há mais e o erro da rede |
+| `search` | o texto digitado | `FoundCards`: as cartas, de onde vieram, se há mais e o erro da rede |
+| `search_web` | o mesmo texto, quando o usuário pede para procurar também na internet | `FoundCards` |
 | `resolve_list` | as `entries` do `parse_deck_list` e quem recebe o andamento | `ResolvedEntry` por linha, na mesma ordem |
 | `editions` | `oracle_id` | `Editions`, da mais nova para a mais antiga |
 
 - **Cancelar** é largar a resposta. Não sai pedido novo, e nada do que ela traria chega à tela.
-- **Nome:** só vale a carta cujo nome bate com o pedido, sem contar acento nem caixa: o inteiro em inglês, o impresso, o de sabor ou uma das faces. Nunca o resultado mais parecido. O inglês vale primeiro, depois o português, depois os outros idiomas: "Relâmpago" é a Thunderbolt em português, e não a Lightning Bolt em espanhol. Nome que ainda serve a duas cartas é `Ambiguous`.
+- **Nome:** só vale a carta cujo nome bate com o pedido, sem contar acento nem caixa: o inteiro em inglês, o impresso, o de sabor ou uma das faces. Nunca o resultado mais parecido. O inglês vale primeiro, depois o português, depois os outros idiomas: "Relâmpago" é a Thunderbolt em português, e não a Lightning Bolt em espanhol. Nome que ainda serve a duas cartas é `Ambiguous`. Ficha, emblema, carta de arte (`art_series`), cartão de tema (`front_card`) e o que tem o tipo "Card", como marcador, não são resposta e não entram no índice.
 - **Cada linha da lista** volta com a entrada original e uma `Resolution`:
 
 | `Resolution` | Quer dizer | A tela |
 |---|---|---|
-| `Found` | achada, com uma `NewDeckCard` pronta | mostra |
-| `OtherEdition` | achada, mas a edição que a lista pede não existe ou é de outra carta: vai uma sugerida | mostra com um aviso |
+| `Found` | achada, com uma `NewDeckCard` pronta. Sem edição (`printing` é `None`) se a carta só existe nos jogos digitais | mostra; sem edição, como pendente de edição |
+| `OtherEdition` | achada, mas a edição que a lista pede não existe em papel ou é de outra carta: vai uma sugerida, sempre de papel. Sem edição se a carta só existe nos jogos digitais | mostra com um aviso de que a edição mudou; sem edição, como pendente de edição, nunca "outra edição" sem dizer qual |
 | `Ambiguous` | o nome é de mais de uma carta | deixa escolher |
 | `NotFound` | o Scryfall disse que não existe | mostra a linha para corrigir |
-| `Unreached` | sem rede, ou o Scryfall pediu para esperar | oferece tentar de novo só essas linhas, com `resolve_list` |
+| `Unreached` com `Offline` ou `Busy` | sem rede, ou o Scryfall pediu para esperar | oferece tentar de novo só essas linhas, com `resolve_list` |
+| `Unreached` com `Failed` | pedido recusado, ou nome com cartas demais: tentar de novo dá o mesmo | não oferece nova tentativa; mostra a linha para corrigir |
 
 - **Sem internet:** nome já visto resolve. Linha que pede uma edição que o aparelho não viu é `Unreached`, para a edição não se perder calada. O resto também é `Unreached`: a linha nunca some nem vira `NotFound`. `search` devolve o que o aparelho viu, com o erro em `error`; `editions`, só as edições vistas.
 - Falha ao ler o que está guardado no aparelho não é erro para a tela: a busca vai à rede.
 - As cartas que a busca encontra ficam guardadas no aparelho. `KnownCards` é essa parte do banco: passa pelo `grimorio-calls`, como as outras interfaces, e a tela não a usa.
-- Quem monta a busca é o `web` e o `app`: `Scryfall::new(Rc::new(Fetch), Rc::new(ligação))`, com a mesma ligação dos decks. Uma só por página: é ela que conta os pedidos. `page::card_search` cria essa busca, com contador próprio: a página a chama uma vez e reparte o mesmo valor. No aplicativo, a política de segurança do `tauri.conf.json` ainda não libera `https://api.scryfall.com`: a liberar pelo App.
+- Quem monta a busca é o `web` e o `app`: `Scryfall::new(Rc::new(Fetch), ligação, ligação)`, com a mesma ligação dos decks nos dois, como banco e como índice. Uma só por página: é ela que conta os pedidos. Junto, `keep_index_fresh` mantém o índice de nomes em dia. No site, `page::card_search` faz as duas coisas, com contador próprio: a página a chama uma vez e reparte o mesmo valor. No aplicativo, a política de segurança do `tauri.conf.json` ainda não libera `https://api.scryfall.com` nem o endereço do site, de onde vem o índice: a liberar pelo App. O site libera a origem do aplicativo (CORS).
 - A busca lê primeiro o que está guardado, então espera o banco abrir. Enquanto ele abre, a tela mostra espera, e não lista vazia.
 - O navegador não deixa a página ler o `Retry-After`, porque o Scryfall não o libera. Sem ele, a espera depois de um 429 é de 2 s e depois 4 s.
 - **Quanto demora:** o Scryfall aceita 2 pedidos por segundo nas buscas e nas listas. Cada pedido de lista leva até 75 nomes em inglês.
 - Quem grava no deck é a tela, com `replace_cards`. A edição da `NewDeckCard` diz quem a escolheu: `NewPrinting::Asked` é a que a lista pede ou o usuário escolheu, e troca a do deck; `NewPrinting::Suggested` foi achada para uma linha sem edição, e só vale para as cópias que faltarem. Em `add_card` as duas valem o mesmo.
+
+### Índice de nomes
+
+Todas as cartas de papel, com o nome em inglês e em português, para achar sem rede. É um arquivo SQLite pronto, separado do `grimorio.db`, só de leitura. Quem o monta é o `grimorio-index`, no CI, a partir do `all_cards` do Scryfall (`tools/ci/card-index.sh`).
+
+**O que é publicado**, junto do site:
+
+- `cartas-<16 letras do sha256>.db.gz`: o arquivo. O nome muda com o conteúdo, então pode ficar em cache para sempre.
+- `cartas-1.json`: o manifesto, com `Cache-Control: no-cache`. O número é o do formato: programa e arquivo de formatos diferentes não se encontram.
+
+| Campo | O que é |
+|---|---|
+| `format` | o formato, igual ao `user_version` do arquivo |
+| `updated_at` | quando o Scryfall gerou os dados |
+| `file` | o nome do arquivo, na mesma pasta |
+| `bytes`, `opened_bytes` | tamanho para baixar e no aparelho |
+| `sha256` | do arquivo já aberto, sem o gzip |
+
+Em 23/12/2026, com os dados completos: 34.709 cartas, 6,9 MB para baixar e 15,6 MB no aparelho.
+
+**No aparelho:**
+
+- Baixa na primeira abertura e, depois, inteiro quando o que tem passa de 30 dias (`updated_at`). Sem rede, fica com o que tem.
+- A página baixa e entrega os bytes ao banco em pedaços, pelas chamadas de `CardIndex` (`begin`, `append`, `finish`), as mesmas no site e no aplicativo. Entre um pedaço e outro o banco atende a tela. O banco descomprime, confere o `sha256`, grava com o nome novo, abre, confere o `user_version`, passa a usá-lo e apaga o velho. Queda no meio deixa o velho valendo; arquivo pela metade nunca é usado.
+- Fica na pasta do banco em OPFS e, no aplicativo, na pasta `cartas` ao lado dele. Quem abre o banco diz onde, com `Store::with_cards(CardFolder)`. Se o índice falhar, o banco abre do mesmo jeito.
+- `search` procura primeiro no índice e, se ele achar alguma carta, não vai à rede. Só vai quando ele não acha nada, como com carta que saiu depois dele. A importação de lista não consulta o índice.
+- `FoundCards::source` diz de onde veio a resposta: `Index`, com a data dos dados e se já estão velhos; `Web`; ou `Device`, só o que o aparelho já viu. Com `Index`, a tela oferece "procurar também na internet", que chama `search_web`: junta as cartas da rede às do aparelho. É o caminho da carta nova cujo nome está dentro do nome de uma antiga. Sem rede, `search_web` devolve o que há no aparelho, com o erro.
+- O download não tem prazo total, só por inatividade: 30 s sem chegar nada o encerram, e a próxima abertura do banco tenta de novo, do começo. Rede lenta que não para chega ao fim.
+- O servidor pode mandar o arquivo com `Content-Encoding: gzip`: o banco aceita os bytes já descomprimidos.
+- Arquivo que não abre, ou que se estraga depois, é apagado e baixado de novo. Pergunta que falha por outro motivo não o apaga. Texto com mais de 300 letras não acha nada.
+- O conteúdo do `grimorio.db` não participa de nada disso. No site, porém, os dois dividem a mesma pasta em OPFS. Se falhar a gravação do cabeçalho de um lugar dela, a biblioteca se recusa a abrir arquivos até a pasta ser reaberta, e o diário do banco é um deles: as gravações do usuário falham até recarregar. Nada do que já estava gravado se perde.
+- O gerador grava cada nome como a busca o procura: `search_name`, em minúsculas, sem acento e com "ae" no lugar de "æ". Nome fora dessa forma derruba o job, e no fim ele procura no arquivo pronto três nomes com acento.
+- **O índice só serve à busca.** Ele não conta como carta que o aparelho conhece na importação nem na coleção (ADR 0007). A carta escolhida entra no `grimorio.db` com a gravação dela, como hoje.
+- De cada nome vem a impressão que o mostra: a portuguesa para o nome em português. É só uma sugestão (`NewPrinting::Suggested`): quem tem outra edição troca na tela.
+- **A edição sugerida é a comum mais nova.** Só conta edição já lançada e com imagem, nesta ordem: (1) moldura normal, de coleção regular; (2) moldura especial, de coleção regular; (3) o resto. Em cada grupo, a mais nova. Uma normal mais velha vence uma especial mais nova. Coleção regular é expansão, básica, masters, commander, deck pronto e parecidas, sem as cartas promocionais. Secret Lair, The List, edições de luxo e brindes caem no resto. Moldura antiga em coleção nova conta como especial. Carta sem edição assim fica com a que houver. A regra vale para cada nome, então o nome em português segue as edições em português.
+
+| Carta | Sugerida | Preteridas |
+|---|---|---|
+| Opt | `tdc 158`, commander | `sld 2068`, Secret Lair, mais nova |
+| Delver of Secrets | `inr 60`, masters | `sld 2367`, Secret Lair, mais nova; `inr 457`, da mesma coleção com a moldura antiga |
+| Loxodon Warhammer | `onc 135`, commander | `sld 919`, promocional e ainda não lançada. Continua sendo a do nome de sabor "The Recycler", que só ela mostra |
 
 ### Estado do banco
 

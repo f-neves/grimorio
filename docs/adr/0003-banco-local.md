@@ -18,9 +18,9 @@ O site e o aplicativo guardam os dados no aparelho e precisam das mesmas consult
 
 - **Depois da prova 4 (22/12/2026):** o mesmo código em `rusqlite` serve aos dois lados, sem o pacote em JavaScript. Toda conexão liga `PRAGMA foreign_keys`, porque o padrão difere. A busca por prefixo é por faixa, não por `LIKE`. A carga do índice usa linhas já em ordem, `cache_size` de 64 MB e nenhum índice repetido. Backup importado entra com nome provisório, passa pelo `integrity_check` e só então substitui o banco.
 
-## Em aberto
+## Índice de cartas
 
-Como o índice de cartas chega aos dois lados (dentro do APK ou baixado, tamanho e atualização). Hoje é baixado, completo e depois por diferença. Decidir antes da fase 2, com o tempo de importação medido na prova 4.
+Decidido em 23/12/2026. É um arquivo SQLite pronto, em inglês e português, separado do banco do usuário. Baixa-se na primeira abertura e, depois, inteiro quando passa de 30 dias; não vai no APK nem se atualiza por diferença. Com os dados completos são 34.709 cartas, 6,9 MB para baixar e 15,6 MB no aparelho. Os detalhes estão no `CONTRACTS.md`, em "Índice de nomes". Falta medir num aparelho.
 
 ## Descartado
 

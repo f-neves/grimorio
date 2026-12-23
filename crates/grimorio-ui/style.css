@@ -71,7 +71,7 @@
   --color-danger: #c0392b;
   --color-success: #6aa84f;
   /* Derivadas da de perigo, para dar para ler. */
-  --color-danger-text: #d65446;
+  --color-danger-text: #d85e52;
   --color-danger-fill: #c0392b;
 
   --font-display: "Metamorphous", serif;
@@ -1119,6 +1119,48 @@ main {
   padding-bottom: calc(var(--space-sm) + env(safe-area-inset-bottom));
   background: var(--color-surface);
   border-top: 1px solid var(--color-border-gold);
+}
+
+/* No toque, 44 px no mínimo, e 48 no que mais se usa. */
+@media (pointer: coarse) {
+  .button,
+  .chip {
+    min-height: 44px;
+  }
+
+  .icon-button,
+  .color-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .search-row .field,
+  .stepper .field,
+  .stepper .button,
+  .pick-bar .button {
+    min-height: 48px;
+  }
+
+  .filter-button,
+  .card-menu {
+    width: 48px;
+    height: 48px;
+  }
+
+  .card-quantity {
+    min-width: 48px;
+    min-height: 48px;
+    line-height: 48px;
+  }
+
+  .curve {
+    gap: 0;
+  }
+
+  .curve-column {
+    min-width: 0;
+    padding: 0 2px;
+  }
 }
 
 @media (min-width: 1024px) {

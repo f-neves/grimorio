@@ -13,12 +13,12 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
-use common::{DELAY, Device, Fault, World, poll, scene};
+use common::{DELAY, Device, Fault, World, index_state, poll, scene};
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::{ParsedEntry, parse_deck_list};
 use grimorio_core::decks::{NewDeckCard, NewPrinting, Printing};
 use grimorio_core::search::{
-    CardSearch, FoundCards, Progress, Resolution, ResolvedEntry, SearchError,
+    CardSearch, FoundCards, Progress, Resolution, ResolvedEntry, SearchError, Source,
 };
 use grimorio_scryfall::{INTERVAL, Scryfall};
 use serde_json::{Value, json};
@@ -166,6 +166,63 @@ fn typing_without_a_network() {
     let found = typed(&world, &search, "o");
     assert_eq!((found.error, found.has_more), (None, true));
     assert_eq!(world.0.sent.borrow().len(), before);
+}
+
+/// O índice responde sem rede, também com uma letra só. O que ele não tem vai à rede.
+#[test]
+fn typing_with_an_index() {
+    let (world, device, search) = scene();
+    world.0.is_down.set(true);
+    device.listed.borrow_mut().extend([
+        printing("Opt", "en", None),
+        printing("Opt", "pt", Some("Optar")),
+        printing("Adopt", "en", None),
+    ]);
+    // A que o aparelho já viu completa o que o índice acha.
+    device
+        .seen
+        .borrow_mut()
+        .push(printing("Option", "en", None));
+    let found = typed(&world, &search, "opt");
+    assert_eq!(names(&found), ["Opt", "Option", "Adopt"]);
+    assert_eq!((&found.error, found.has_more), (&None, false));
+    assert_eq!(found.source, Source::Index(index_state()));
+    assert_eq!(names(&typed(&world, &search, "optar")), ["Optar"]);
+    assert_eq!(typed(&world, &search, "o").error, None);
+    assert_eq!(world.times(), Vec::<Duration>::new());
+
+    let found = typed(&world, &search, "carta nova");
+    assert_eq!(found.error, Some(SearchError::Offline));
+    assert_eq!(found.source, Source::Device);
+    assert_ne!(world.times(), Vec::<Duration>::new());
+
+    // Na importação ele não conta como carta conhecida.
+    let list = resolve(&world, &search, "1 Opt");
+    let offline = Resolution::Unreached(SearchError::Offline);
+    assert_eq!(list[0].resolution, offline);
+}
+
+/// A carta que saiu depois do índice aparece quando o usuário pede a rede.
+#[test]
+fn asking_the_web_for_the_same_text() {
+    let (world, device, search) = scene();
+    let listed = printing("Adopt", "en", None);
+    device.listed.borrow_mut().push(listed);
+    assert_eq!(names(&typed(&world, &search, "opt")), ["Adopt"]);
+    assert_eq!(world.times(), Vec::<Duration>::new());
+
+    world.fail([page(&[raw("Opt", 1)], false)]);
+    let found = world.run(search.search_web("opt".to_owned()));
+    assert_eq!(names(&found), ["Opt", "Adopt"]);
+    assert_eq!((found.source, found.error), (Source::Web, None));
+    assert_eq!(world.times().len(), 1);
+
+    // Sem rede, o que há no aparelho continua na tela, com o erro.
+    world.0.is_down.set(true);
+    let found = world.run(search.search_web("adopt".to_owned()));
+    assert_eq!(names(&found), ["Adopt"]);
+    assert_eq!(found.source, Source::Index(index_state()));
+    assert_eq!(found.error, Some(SearchError::Offline));
 }
 
 #[test]
@@ -561,6 +618,19 @@ fn a_digital_edition_is_not_suggested() {
     assert_eq!(printing.set_code, "2ed");
     let seen = device.seen.borrow();
     assert!(seen.iter().all(|printing| printing.set_code != "vma"));
+    drop(seen);
+
+    // Pedida na lista, a digital também não entra, e a troca vem marcada.
+    let found = resolve(&world, &search, "1 Black Lotus (VMA) 4");
+    assert_eq!(
+        describe(&found[0]),
+        "outra edição: Black Lotus sugerida (Black Lotus)"
+    );
+    let card = ready(&found[0].resolution);
+    let printing = card.printing.as_ref().unwrap().printing();
+    assert_eq!(printing.set_code, "2ed");
+    let seen = device.seen.borrow();
+    assert!(seen.iter().all(|printing| printing.set_code != "vma"));
 }
 
 #[test]
@@ -639,6 +709,26 @@ fn blanks_and_tokens_are_other_names() {
     let found = described(&world, &search, "1 Goblin\n1 Soldier");
     assert_eq!(found, ["Offline", "Offline"]);
     assert_eq!(names(&typed(&world, &search, "soldier")), [""; 0]);
+}
+
+/// O cartão de tema, o marcador e a ficha que o Scryfall mostra como cartas.
+#[test]
+fn what_does_not_go_in_a_deck_is_not_an_answer() {
+    for (name, layout, kind) in [
+        ("Goblins", "front_card", "Card"),
+        ("Experience", "normal", "Card"),
+        ("Monster // Sorcerer", "flip", "Token Enchantment"),
+    ] {
+        let mut extra = raw(name, 1);
+        extra["layout"] = layout.into();
+        extra["type_line"] = kind.into();
+        let all = page(&[extra], false);
+        let (world, device, search) = scene();
+        world.fail([all.clone(), page(&[], false), all]);
+        let found = described(&world, &search, &format!("1 {name}"));
+        assert_eq!(found, ["não existe"], "{name}");
+        assert_eq!(*device.seen.borrow(), []);
+    }
 }
 
 /// A recusa vale só para a linha que o Scryfall não aceita.

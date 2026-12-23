@@ -1,8 +1,9 @@
 //! Separação das letras em base e acentos.
 //!
-//! As tabelas do Unicode pesam perto de 100 KB, e o navegador já as tem. Com a
-//! feature `unicode-tables`, ligada por padrão, elas vêm com o crate. Só a página é
-//! montada sem ela, e quem a abre entrega a forma do navegador em [`use_decomposer`].
+//! As tabelas do Unicode pesam perto de 100 KB, e o navegador já as tem. Fora do
+//! WebAssembly elas vêm sempre com o crate; nele, só com a feature `unicode-tables`,
+//! que é a do worker do banco. A página é montada sem ela, e quem a abre entrega a
+//! forma do navegador em [`use_decomposer`].
 
 use std::{borrow::Cow, sync::OnceLock};
 
@@ -37,7 +38,7 @@ pub(crate) fn decompose(text: &str, form: Form) -> Cow<'_, str> {
     }
 }
 
-#[cfg(feature = "unicode-tables")]
+#[cfg(any(feature = "unicode-tables", not(target_arch = "wasm32")))]
 fn from_tables(text: &str, form: Form) -> Cow<'_, str> {
     use unicode_normalization::UnicodeNormalization;
 
@@ -50,7 +51,7 @@ fn from_tables(text: &str, form: Form) -> Cow<'_, str> {
     })
 }
 
-#[cfg(not(feature = "unicode-tables"))]
+#[cfg(not(any(feature = "unicode-tables", not(target_arch = "wasm32"))))]
 #[expect(
     clippy::panic,
     reason = "uma chave errada se grava calada e some da busca"
@@ -61,20 +62,14 @@ fn from_tables(_: &str, _: Form) -> Cow<'_, str> {
     )
 }
 
-// Só roda sozinho, sem a feature: `cargo test -p grimorio-core --no-default-features --lib unicode`.
-#[cfg(all(test, not(feature = "unicode-tables")))]
+#[cfg(test)]
 mod tests {
-    use crate::{collation::CollationKey, text::normalize_name};
-
+    /// Fora do WebAssembly não há feature a ligar: ninguém precisa lembrar dela.
     #[test]
-    #[should_panic(expected = "sem as tabelas do Unicode")]
-    fn a_search_key_without_tables_panics() {
-        normalize_name("Relampago");
-    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn native_builds_always_have_the_tables() {
+        use crate::text::normalize_name;
 
-    #[test]
-    #[should_panic(expected = "sem as tabelas do Unicode")]
-    fn an_order_key_without_tables_panics() {
-        CollationKey::new("Relâmpago");
+        assert_eq!(normalize_name("Âncora do Éter"), "ancora do eter");
     }
 }

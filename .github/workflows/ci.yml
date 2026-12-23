@@ -49,8 +49,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Testes
         run: cargo test --workspace --locked
-      - name: Chave de nome sem as tabelas do Unicode falha alto
-        run: cargo test --package grimorio-core --no-default-features --lib --locked unicode
+      - name: Tabelas do Unicode sem ligar feature nenhuma
+        run: cargo test --package grimorio-core --lib --locked unicode
       - name: Documentação
         run: cargo doc --workspace --no-deps --document-private-items --locked
         env:
@@ -121,6 +121,8 @@ jobs:
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --package grimorio-scryfall --target wasm32-unknown-unknown --locked
       - name: Tabelas do Unicode do navegador iguais às do banco
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-ui --target wasm32-unknown-unknown --locked --test unicode
+      - name: Chave de nome sem as tabelas do Unicode falha alto
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-core --target wasm32-unknown-unknown --locked --test unicode_missing
       # Só no main, com os tempos no resumo do job. O `--ignored` do executor
       # não roda os ignorados; o `--include-ignored` com o nome do teste, sim.
       - name: Tempos do banco

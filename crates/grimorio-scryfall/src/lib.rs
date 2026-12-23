@@ -8,6 +8,7 @@ mod card;
 mod client;
 #[cfg(target_arch = "wasm32")]
 mod fetch;
+mod index;
 mod list;
 
 use std::collections::BTreeSet;
@@ -18,22 +19,26 @@ use std::time::Duration;
 use grimorio_core::deck_import::ParsedEntry;
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{
-    CardSearch, Edition, Editions, FoundCard, FoundCards, KnownCards, Progress, ResolvedEntry,
-    Search, SearchError,
+    CardIndex, CardSearch, Edition, Editions, FoundCard, FoundCards, KnownCards, Progress,
+    ResolvedEntry, Search, SearchError, Source,
 };
-use grimorio_core::text::normalize_name;
+use grimorio_core::text::search_name;
 
+pub use card::BulkCard;
 use card::{Page, best, can_be_asked, found, goes_in_a_deck, key, matches};
 pub use client::{Answer, INTERVAL, Request, Unreachable, Web};
 use client::{Client, Failure, encode};
 #[cfg(target_arch = "wasm32")]
-pub use fetch::Fetch;
+pub use fetch::{Fetch, FetchIndex, keep_index_fresh};
+pub use index::{IndexSite, RefreshError, refresh_index};
 
 /// Espera depois de cada tecla, antes de ir à rede.
 const TYPING: Duration = Duration::from_millis(250);
 
 /// Quantas impressões do aparelho entram numa busca.
 const KNOWN_LIMIT: u32 = 200;
+/// E quantas do índice de nomes.
+const INDEX_LIMIT: u32 = 200;
 
 /// Só cartas de papel, nos idiomas que se mostram.
 const SHOWN: &str = "game:paper (lang:en or lang:pt)";
@@ -45,6 +50,7 @@ pub struct Scryfall(Rc<Inner>);
 struct Inner {
     client: Client,
     known: Rc<dyn KnownCards>,
+    index: Rc<dyn CardIndex>,
 }
 
 impl fmt::Debug for Scryfall {
@@ -54,16 +60,25 @@ impl fmt::Debug for Scryfall {
 }
 
 impl Scryfall {
-    pub fn new(web: Rc<dyn Web>, known: Rc<dyn KnownCards>) -> Self {
+    pub fn new(web: Rc<dyn Web>, known: Rc<dyn KnownCards>, index: Rc<dyn CardIndex>) -> Self {
         let client = Client::new(web);
-        Self(Rc::new(Inner { client, known }))
+        Self(Rc::new(Inner {
+            client,
+            known,
+            index,
+        }))
     }
 }
 
 impl CardSearch for Scryfall {
     fn search(&self, text: String) -> Search<FoundCards> {
         let inner = self.0.clone();
-        Box::pin(async move { inner.search(&text).await })
+        Box::pin(async move { inner.search(&text, false).await })
+    }
+
+    fn search_web(&self, text: String) -> Search<FoundCards> {
+        let inner = self.0.clone();
+        Box::pin(async move { inner.search(&text, true).await })
     }
 
     fn resolve_list(
@@ -82,19 +97,43 @@ impl CardSearch for Scryfall {
 }
 
 impl Inner {
-    async fn search(&self, text: &str) -> FoundCards {
-        let text = normalize_name(text).replace('æ', "ae");
+    /// `asks_web` é o pedido do usuário para procurar também na rede.
+    async fn search(&self, text: &str, asks_web: bool) -> FoundCards {
+        let text = search_name(text);
         if text.is_empty() {
             return FoundCards::default();
         }
-        self.client.wait(TYPING).await;
+        if !asks_web {
+            self.client.wait(TYPING).await;
+        }
         let known = self.known.containing(text.clone(), KNOWN_LIMIT).await;
         let mut known = known.unwrap_or_default();
         known.retain(goes_in_a_deck);
+        // O índice tem todas as cartas, menos as que saíram depois dele: o que ele não
+        // acha, a rede procura.
+        let listed = self.index.containing(text.clone(), INDEX_LIMIT).await;
+        let listed = listed.unwrap_or_default();
+        let is_full = listed.len() >= INDEX_LIMIT as usize || known.len() >= KNOWN_LIMIT as usize;
+        let mut source = Source::Device;
+        if !listed.is_empty()
+            && let Ok(Some(state)) = self.index.state().await
+        {
+            source = Source::Index(state);
+            if !asks_web {
+                return FoundCards {
+                    cards: in_order(&text, listed, known),
+                    source,
+                    error: None,
+                    has_more: is_full,
+                };
+            }
+        }
+        known.splice(0..0, listed);
         // Uma letra só traria metade das cartas que existem.
         if text.chars().nth(1).is_none() {
             return FoundCards {
                 cards: in_order(&text, Vec::new(), known),
+                source,
                 error: None,
                 has_more: true,
             };
@@ -102,18 +141,23 @@ impl Inner {
         if !can_be_asked(&text) {
             return FoundCards {
                 cards: in_order(&text, Vec::new(), known),
+                source,
                 error: None,
                 has_more: false,
             };
         }
         let mut seen = Vec::new();
         let (has_more, error) = match self.typed(&text, &mut seen).await {
-            Ok(has_more) => (has_more, None),
-            Err(error) => (known.len() >= KNOWN_LIMIT as usize, Some(error)),
+            Ok(has_more) => {
+                source = Source::Web;
+                (has_more, None)
+            }
+            Err(error) => (is_full, Some(error)),
         };
         self.remember(&seen).await;
         FoundCards {
             cards: in_order(&text, seen, known),
+            source,
             error,
             has_more,
         }
