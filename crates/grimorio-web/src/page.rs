@@ -27,7 +27,6 @@ const PAGES: &str = "grimorio-pages";
 /// A pergunta de quem pediu o banco, e a resposta de quem ainda grava.
 const ARE_YOU_BUSY: &str = "are-you-busy";
 const BUSY: &str = "busy";
-const OTHER_BUILD: &str = "a página e o banco são de versões diferentes: recarregue a página";
 /// Quanto a abertura pode ficar sem dar notícia. Desfazer uma gravação grande com o
 /// disco ocupado já levou 87 s: cortar antes só faria começar de novo.
 const OPENING_WAIT: i32 = 120_000;
@@ -92,7 +91,7 @@ impl Link {
         self.0.born.set(born);
         self.0.has_greeted.set(false);
         if let Err(error) = self.run(born) {
-            self.fail(format!("o worker não abriu: {error:?}"));
+            self.fail(StoreError::Failed(format!("o worker não abriu: {error:?}")));
         }
         self.expect_the_opening();
     }
@@ -150,7 +149,7 @@ impl Link {
             _ => self.0.has_greeted.get(),
         };
         if !is_ours {
-            self.fail(OTHER_BUILD.into());
+            self.fail(StoreError::OutdatedPage);
             return;
         }
         match notice {
@@ -185,7 +184,9 @@ impl Link {
         let denied = move |error: &JsValue| link.died(born, &format!("{error:?}"));
         let queued = locks::queue(&name, None, ended, denied);
         if let Err(error) = queued {
-            self.fail(format!("travas do navegador: {error:?}"));
+            self.fail(StoreError::Failed(format!(
+                "travas do navegador: {error:?}"
+            )));
         }
     }
 
@@ -198,7 +199,7 @@ impl Link {
         self.stop();
         let was_opening = *self.0.desk.borrow().status() == StoreStatus::Opening;
         if was_opening || !self.0.falls.borrow_mut().may_restart(js_sys::Date::now()) {
-            self.fail(format!("o worker caiu: {detail}"));
+            self.fail(StoreError::Failed(format!("o worker caiu: {detail}")));
         } else {
             self.restart();
         }
@@ -209,9 +210,9 @@ impl Link {
         self.start();
     }
 
-    fn fail(&self, detail: String) {
+    fn fail(&self, error: StoreError) {
         self.stop();
-        self.set_status(&StoreStatus::Failed(StoreError::Failed(detail)));
+        self.set_status(&StoreStatus::Failed(error));
     }
 
     /// Encerra o worker. O que já estava com ele não vai ter resposta.
@@ -322,7 +323,7 @@ impl Link {
         let link = self.clone();
         after(OPENING_WAIT, move || {
             if link.0.news.get() == news && link.status() == StoreStatus::Opening {
-                link.fail("o banco não terminou de abrir".into());
+                link.fail(StoreError::Failed("o banco não terminou de abrir".into()));
             }
         });
     }

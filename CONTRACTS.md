@@ -54,7 +54,7 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 - Na importação, a linha sem edição é da única carta que tem o nome dela. Os donos de um nome são contados em todas as impressões guardadas no aparelho, mesmo as que nenhum deck usa mais, nas linhas do deck e da lista e nos nomes que o deck aprendeu: primeiro pelo nome inteiro (exibido, inglês ou impresso) e, sem dono, por uma das faces. Com dois donos, a linha fica à parte, mesmo que só um deles esteja no deck: uma pendente a mais não é perda, uma cópia a menos é.
 - O nome inteiro só ganha da face de outra carta se uma linha do deck ou da lista o exibe, se é o nome em inglês dela ou se o deck o aprendeu assim. Se o aparelho o conhece só pelas impressões guardadas, conta como empate. Assim, conhecer mais impressões pode levar uma linha a achar a carta que não achava, ou a ficar à parte, mas nunca de uma carta para outra.
 - O nome que o aparelho só conhece de uma carta vale para ela, mesmo que exista outra com o mesmo nome que ele nunca viu.
-- O nome que só uma linha exibe continua valendo depois que ela sai: a importação o anota no deck, com a carta dele, se alguma linha sem edição o usa. A anotação só vale nas importações daquele deck, some com ele e não segura cópia nenhuma. Quando o usuário diz que uma linha é de outra carta (`set_printings`), ou quando a última linha da carta sai do deck, tudo o que o deck aprendeu da carta antiga é apagado.
+- O nome que só uma linha exibe continua valendo depois que ela sai: a importação o anota no deck, com a carta dele, se alguma linha sem edição o usa. A anotação só vale nas importações daquele deck, some com ele e não segura cópia nenhuma. Quando o usuário diz que uma linha é de outra carta (`set_printings`), ou quando a última linha da carta sai do deck, tudo o que o deck aprendeu da carta antiga é apagado. Quando ele corrige só o nome exibido, o deck esquece o nome antigo, se nenhuma outra linha da carta o exibe.
 - A anotação é dado do usuário e vai na sincronização junto do deck. Enquanto ela não existe, um segundo aparelho pode deixar pendente uma linha que o primeiro acha.
 - A pendente de duas faces também é dona delas. Quando a lista a cita por uma face, a linha que fica leva o nome inteiro.
 - Na lista importada, proxy não vira cópia real. A quantidade da lista é o total da carta na zona: ficam primeiro as cópias reais que já existem, depois as proxies que já existem, na edição delas, e só o que ainda faltar entra como cópia real. Com 1 proxy no deck, a lista com 4 deixa 1 proxy e 3 reais. Se a lista marcar proxy numa carta, vale o que ela diz para aquela carta e zona.
@@ -137,7 +137,7 @@ A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn
 | `Opening` | esperam, na ordem | mostra carregando |
 | `Ready` | são atendidas | relê a cada vez que chega aqui: outra aba pode ter gravado |
 | `InOtherTab(TakeOver)` | voltam `InUse` | mostra aviso, nunca lista vazia. O banco abre sozinho quando a outra aba o solta |
-| `Failed(erro)` | voltam o erro | mostra o erro. `Unsupported` e `NewerSchema` não se resolvem tentando de novo |
+| `Failed(erro)` | voltam o erro | mostra o erro. `Unsupported`, `NewerSchema` e `OutdatedPage` não se resolvem tentando de novo. Com `OutdatedPage`, a tela manda recarregar a página: acontece a cada publicação, na aba que ficou aberta. No aplicativo não existe |
 
 - As chamadas são atendidas na ordem em que foram feitas, e toda `Reply` termina. Se o banco passa para outra aba, a que já tinha entrado volta com a resposta dela, e a que não foi gravada volta `InUse`. Se o banco cai, a que estava com ele volta `Interrupted`: pode ter entrado ou não, então a tela relê antes de repetir. A gravação nunca fica pela metade.
 - `watch` é chamado uma vez pela `App` e vale até a página fechar. Só avisa mudança, e nunca de dentro da própria chamada `watch`: o estado inicial se lê com `status()`.
@@ -187,7 +187,7 @@ Entrada do site, montada com `trunk build --release --locked` em `crates/grimori
 
 - `.cargo/config.toml` tira do SQLite do site o FTS5, o R*Tree e o `dbstat`. Consulta que precise de um deles o traz de volta ali.
 - O worker é outro binário, `store-worker`, com a feature `store`. A página é montada sem ela, para não carregar o SQLite.
-- Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed`, com o texto que manda recarregar: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.
+- Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed(OutdatedPage)`: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.
 
 Conferências do site montado, as mesmas do CI:
 

@@ -26,6 +26,9 @@ pub enum StoreError {
     Interrupted,
     /// O banco foi gravado por uma versão mais nova do programa.
     NewerSchema { found: u32, supported: u32 },
+    /// A página e o banco são de versões diferentes do programa, como na aba que ficou
+    /// aberta durante uma publicação. Só recarregar a página resolve.
+    OutdatedPage,
     /// O deck ou a carta não existe mais.
     NotFound,
     /// Já existe outro com este nome.
@@ -46,6 +49,9 @@ impl fmt::Display for StoreError {
                 f,
                 "o banco é da versão {found}, e este programa conhece até a {supported}"
             ),
+            Self::OutdatedPage => {
+                write!(f, "a página e o banco são de versões diferentes")
+            }
             Self::NotFound => write!(f, "não encontrado"),
             Self::NameTaken => write!(f, "já existe outro com este nome"),
             Self::Invalid(reason) => write!(f, "pedido inválido: {reason}"),

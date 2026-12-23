@@ -460,6 +460,7 @@ mod tests {
                 found: 3,
                 supported: 1,
             },
+            StoreError::OutdatedPage,
             StoreError::NameTaken,
             StoreError::Invalid("carta sem nome".into()),
             StoreError::Failed("disco \"cheio\"".into()),

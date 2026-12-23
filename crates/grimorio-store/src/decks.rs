@@ -17,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::lines::{
     NOW, UUID, add_quantity, check_printing, filled, merge_tags, point_to, remove, reorder, unique,
 };
-use crate::names::{Named, find_cards, forget};
+use crate::names::{Named, find_cards, forget, forget_name};
 use crate::rows::{DECK_CARD, deck_card, save_printing};
 use crate::{Outcome, Store, failed};
 
@@ -202,17 +202,20 @@ impl Store {
             }
             let edits = changes.iter().map(|change| {
                 let card = read_card(tx, &change.card)?;
-                if let Some(old) = &card.oracle_id
-                    && *old != change.printing.oracle_id
-                {
-                    forget(tx, &card.deck_id, old)?;
-                }
                 let name = match &change.name {
                     Some(name) => {
                         filled(name).ok_or_else(|| StoreError::Invalid("carta sem nome".into()))?
                     }
                     None => &card.name,
                 };
+                if let Some(old) = &card.oracle_id {
+                    if *old != change.printing.oracle_id {
+                        forget(tx, &card.deck_id, old)?;
+                    } else if normalize_name(name) != normalize_name(&card.name) {
+                        let corrected = (card.deck_id.clone(), old.clone(), card.name.clone());
+                        touched.corrected.push(corrected);
+                    }
+                }
                 let line = Line {
                     name: name.to_owned(),
                     printing_id: Some(change.printing.id.clone()),
@@ -735,6 +738,8 @@ struct Touched {
     decks: BTreeSet<DeckId>,
     /// As cartas das que saíram.
     left: BTreeSet<(DeckId, String)>,
+    /// O deck, a carta e o nome que uma linha dela exibia até o usuário corrigir.
+    corrected: Vec<(DeckId, String, String)>,
     /// Impressões com dados novos, e o deck que a gravação mexe.
     printings: BTreeSet<(DeckId, String)>,
 }
@@ -769,7 +774,7 @@ impl Touched {
         Ok(())
     }
 
-    /// Esquece os nomes das cartas que o deck não tem mais, relê o que mudou e confere
+    /// Esquece os nomes das cartas que o deck não tem mais e os corrigidos, relê o que mudou e confere
     /// o limite de cópias.
     fn finish(mut self, conn: &Connection) -> Outcome<CardsWritten> {
         for (deck, oracle) in &self.left {
@@ -783,6 +788,9 @@ impl Touched {
             if !is_there {
                 forget(conn, deck, oracle)?;
             }
+        }
+        for (deck, oracle, name) in &self.corrected {
+            forget_name(conn, deck, oracle, name, &deck_cards(conn, deck)?)?;
         }
         for (deck, printing) in std::mem::take(&mut self.printings) {
             let ids: Vec<DeckCardId> = conn

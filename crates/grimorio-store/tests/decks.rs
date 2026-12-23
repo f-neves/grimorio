@@ -51,7 +51,9 @@ battery! {
     names_of_editions_that_left
     names_only_shown
     a_corrected_name
+    a_name_corrected_on_the_same_card
     a_learned_name_and_a_new_oracle_id
+    a_learned_name_with_two_oracle_ids
     a_learned_name_with_two_faces
     a_learned_name_stays_in_its_deck
     a_wrong_learned_name
@@ -1659,6 +1661,49 @@ fn a_corrected_name(file: &File) {
     assert_eq!(after[0].quantity, 3);
 }
 
+/// O usuário corrige só o nome exibido: o antigo deixa de valer para a carta, a não ser
+/// que outra linha dela ainda o exiba.
+fn a_name_corrected_on_the_same_card(_: &File) {
+    let shown = |name: &str, printing| NewDeckCard {
+        name: name.to_owned(),
+        ..times(4, card(printing))
+    };
+    for is_shown_elsewhere in [false, true] {
+        let mut store = blank();
+        let deck = new_deck(&mut store, "casual");
+        let ice = shown("Fogo // Gelo", printing("Fire // Ice", "a"));
+        store.add_card(&deck, &ice).unwrap();
+        store
+            .add_card(&deck, &shown("Gelo", printing("Zed", "a")))
+            .unwrap();
+        if is_shown_elsewhere {
+            let other = shown("Gelo", printing("Zed", "b"));
+            store
+                .add_card(&deck, &in_zone(CardZone::Side, other))
+                .unwrap();
+        }
+        store
+            .replace_cards(&deck, &[times(4, pending("Gelo"))])
+            .unwrap();
+        let zed = cards(&store, &deck)
+            .into_iter()
+            .find(|card| card.printing_id.as_deref() == Some("Zed-a"))
+            .unwrap();
+        let change = PrintingChange {
+            card: zed.id.clone(),
+            printing: printing("Zed", "a"),
+            name: Some("Zed".to_owned()),
+            finish: None,
+        };
+        store.set_card_printings(&[change]).unwrap();
+        store.replace_cards(&deck, &[pending("Gelo")]).unwrap();
+        let after = cards(&store, &deck);
+        let zed = after.iter().find(|card| card.id == zed.id).unwrap();
+        let expected = if is_shown_elsewhere { 1 } else { 4 };
+        assert_eq!(zed.quantity, expected, "{after:?}");
+    }
+}
+
 /// O nome aprendido acompanha a carta que ganhou outro `oracle_id`.
 fn a_learned_name_and_a_new_oracle_id(file: &File) {
     let mut store = file.store();
@@ -1687,6 +1732,36 @@ fn a_learned_name_and_a_new_oracle_id(file: &File) {
     let list = [times(2, pending("Optar"))];
     store.replace_cards(&deck, &list).unwrap();
     assert_eq!(lines(&store, &deck), ["2 main Opt Opt-b"]);
+}
+
+/// Outra impressão da carta ficou guardada com o `oracle_id` velho: o nome aprendido
+/// segue a linha do deck, e não fica com dois donos.
+fn a_learned_name_with_two_oracle_ids(_: &File) {
+    let opt = |name: &str, edition: &str, oracle: &str| NewDeckCard {
+        name: name.to_owned(),
+        ..card(Printing {
+            oracle_id: oracle.to_owned(),
+            ..printing("Opt", edition)
+        })
+    };
+    // A outra impressão fica num deck que a usa, e depois em nenhum.
+    for is_used in [true, false] {
+        let mut store = blank();
+        let deck = new_deck(&mut store, "casual");
+        store.add_card(&deck, &opt("Optar", "a", "velho")).unwrap();
+        store.replace_cards(&deck, &[pending("Optar")]).unwrap();
+        let other = new_deck(&mut store, "casual");
+        store.add_card(&other, &opt("Opt", "b", "velho")).unwrap();
+        if !is_used {
+            store.clear_deck(&other).unwrap();
+        }
+        let third = new_deck(&mut store, "casual");
+        store.add_card(&third, &opt("Opt", "a", "novo")).unwrap();
+        store
+            .replace_cards(&deck, &[times(3, pending("Optar"))])
+            .unwrap();
+        assert_eq!(lines(&store, &deck), ["3 main Optar Opt-a"]);
+    }
 }
 
 /// A pendente de duas faces, achada por um nome aprendido, sai do deck: a face

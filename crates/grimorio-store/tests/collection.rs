@@ -51,6 +51,7 @@ battery! {
     names_without_edition
     new_printing_data
     a_shared_card_and_a_new_oracle_id
+    a_shared_card_and_a_deleted_deck
     editing_with_a_new_oracle_id
     random_writes
     failures_change_nothing
@@ -1056,6 +1057,26 @@ fn a_shared_card_and_a_new_oracle_id(file: &File) {
     add(&mut store, &[new(opt("a", "outro"))]);
     let found = store.find_cards(&[known("outro"), known("novo")]).unwrap();
     assert_eq!([found[0].shared, found[1].shared], [Some(7), None]);
+}
+
+/// A linha de um deck apagado não segura a marca no `oracle_id` velho.
+fn a_shared_card_and_a_deleted_deck(file: &File) {
+    let mut store = file.store();
+    let opt = |edition, oracle: &str| Printing {
+        oracle_id: oracle.to_owned(),
+        ..printing("Opt", edition)
+    };
+    let known = |oracle: &str| CardRef {
+        oracle_id: Some(oracle.to_owned()),
+        ..named("Opt")
+    };
+    deck(&mut store, "Um", &[card(opt("a", "velho"))]);
+    let gone = deck(&mut store, "Dois", &[card(opt("b", "velho"))]);
+    store.delete_deck(&gone).unwrap();
+    store.set_shared(&known("velho"), Some(4)).unwrap();
+    add(&mut store, &[new(opt("a", "novo"))]);
+    let found = store.find_cards(&[known("velho"), known("novo")]).unwrap();
+    assert_eq!([found[0].shared, found[1].shared], [None, Some(4)]);
 }
 
 /// A impressão que uma mudança traz vale para as linhas das outras.
