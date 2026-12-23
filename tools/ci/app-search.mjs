@@ -218,7 +218,7 @@ await prove(out, {
       seen.push(!died ? 'sem morte' : now === `${copies}` ? 'não entrou' : 'entrou');
       copies = Number(now);
     }
-    await has(`${copies} Counterspell, 1 Lightning Bolt`);
+    await has([`${copies} Counterspell`, '1 Lightning Bolt'].sort().join(', '));
     if (count('não entrou') < 2) throw new Error(`nenhuma ou só uma morte caiu antes do fim da gravação: ${seen.join(', ')} (não é defeito do aplicativo)`);
     return seen.join(', ');
   },
