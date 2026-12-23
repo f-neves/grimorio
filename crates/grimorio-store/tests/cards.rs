@@ -15,7 +15,7 @@ use base64::engine::general_purpose::STANDARD;
 use common::{File, battery};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use grimorio_core::search::IndexFile;
+use grimorio_core::search::{IndexFile, Listed};
 use grimorio_core::storage::StoreError;
 use grimorio_store::Store;
 use rusqlite::Connection;
@@ -30,6 +30,10 @@ battery! {
     leftovers_are_swept
     a_store_without_a_folder
     by_part_of_the_name
+    by_whole_name
+    by_the_typed_name
+    an_index_without_the_playtest_mark
+    the_first_programs_read_the_new_file
     a_question_does_not_cost_the_index
     a_file_that_spoils_is_dropped
     a_folder_that_did_not_open
@@ -59,6 +63,8 @@ fn index(updated_at: &str, format: u32) -> Vec<u8> {
             Some("Ferroada do Æther"),
             "ferroada do aether",
         ),
+        // Sinais que o teclado não tem.
+        ("Non\u{2011}Human Ice®", None, "non\u{2011}human ice®"),
     ];
     for (at, (name, printed, key)) in (1_u8..).zip(cards) {
         // As duas primeiras são a mesma carta.
@@ -83,6 +89,8 @@ fn index(updated_at: &str, format: u32) -> Vec<u8> {
         conn.execute("INSERT INTO names VALUES (?1, 0, ?2)", (key, at))
             .unwrap();
     }
+    // "Drop of Honey" faz de carta de teste de jogo.
+    conn.execute("INSERT INTO playtest VALUES (5)", []).unwrap();
     conn.execute("INSERT INTO names VALUES ('ice', 1, 3)", [])
         .unwrap();
     conn.serialize("main").unwrap().to_vec()
@@ -228,7 +236,8 @@ fn by_part_of_the_name(file: &File) {
     // As que começam com o texto primeiro, e as mais curtas antes.
     assert_eq!(find("OPT", 9), ["Opt", "Optar", "Adopt"]);
     assert_eq!(find("opt", 2), ["Opt", "Optar"]);
-    assert_eq!(find("ice", 9), ["Ice Storm", "Fire // Ice"]);
+    let ice = ["Ice Storm", "Fire // Ice", "Non\u{2011}Human Ice®"];
+    assert_eq!(find("ice", 9), ice);
     assert_eq!(find("honey dr", 9), ["Drop of Honey"]);
     assert_eq!(find("%", 9), Vec::<String>::new());
 
@@ -237,6 +246,135 @@ fn by_part_of_the_name(file: &File) {
     assert_eq!(card.oracle_id, "02020202-0202-0202-0202-020202020202");
     assert_eq!((&*card.name, &*card.lang), ("Opt", "pt"));
     assert_eq!((card.colors.len(), card.color_identity.len()), (1, 2));
+}
+
+fn by_whole_name(file: &File) {
+    let names = [
+        "OPT",
+        "optár",
+        "Ice",
+        "Fire/Ice",
+        "Ferroada do Æther",
+        "Non-Human Ice",
+        "Nada",
+        "Opt",
+        "%",
+        "drop-of-honey",
+    ];
+    let names = names.map(str::to_owned);
+    let mut store = open(file);
+    assert_eq!(store.index_by_names(&names), Ok(vec![vec![]; names.len()]));
+    let bytes = index(NEW, 1);
+    send(&mut store, &announced(&bytes), &zipped(&bytes)).unwrap();
+    let found = store.index_by_names(&names).unwrap();
+    let shown = |found: &Listed| {
+        let card = &found.printing;
+        let name = card.printed_name.as_ref().unwrap_or(&card.name);
+        let mark = if found.is_playtest { " (teste)" } else { "" };
+        format!("{name}{mark}")
+    };
+    let found: Vec<Vec<_>> = found
+        .iter()
+        .map(|all| all.iter().map(shown).collect())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            vec!["Opt"],
+            vec!["Optar"],
+            vec!["Fire // Ice"],
+            vec!["Fire // Ice"],
+            vec!["Ferroada do Æther"],
+            vec!["Non\u{2011}Human Ice®"],
+            vec![],
+            vec!["Opt"],
+            vec![],
+            vec!["Drop of Honey (teste)"],
+        ]
+    );
+}
+
+/// O nome igual ao digitado, contando os sinais.
+fn by_the_typed_name(file: &File) {
+    let mut store = open(file);
+    assert_eq!(store.index_named("Ice"), Ok(vec![]));
+    let bytes = index(NEW, 1);
+    send(&mut store, &announced(&bytes), &zipped(&bytes)).unwrap();
+    for (text, expected) in [
+        ("ICE", "Fire // Ice"),
+        ("optár", "Opt"),
+        ("Ferroada do Æther", "Aether Sting"),
+        ("Fire // Ice", "Fire // Ice"),
+        ("fire/ice", ""),
+        ("Ice St", ""),
+    ] {
+        let found = store.index_named(text).unwrap();
+        let names: Vec<_> = found.iter().map(|card| &*card.name).collect();
+        assert_eq!(names.join(", "), expected, "{text}");
+    }
+}
+
+/// O arquivo gerado antes de haver a marca das cartas de teste continua servindo.
+fn an_index_without_the_playtest_mark(file: &File) {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.deserialize_read_exact("main", &*index(NEW, 1), index(NEW, 1).len(), false)
+        .unwrap();
+    conn.execute_batch("DROP TABLE playtest").unwrap();
+    let bytes = conn.serialize("main").unwrap().to_vec();
+    let mut store = open(file);
+    send(&mut store, &announced(&bytes), &zipped(&bytes)).unwrap();
+    let found = store.index_by_names(&["Drop of Honey".to_owned()]).unwrap();
+    assert_eq!((found[0].len(), found[0][0].is_playtest), (1, false));
+    // Não é descartado, nem agora nem na próxima abertura.
+    assert_eq!(state(&store), Some((NEW.to_owned(), false)));
+    drop(store);
+    assert_eq!(state(&open(file)), Some((NEW.to_owned(), false)));
+}
+
+/// O programa de antes da marca confere só o número do formato e faz as consultas abaixo,
+/// copiadas dele. Elas não mudam enquanto o formato for 1.
+fn the_first_programs_read_the_new_file(_: &File) {
+    let bytes = index(NEW, 1);
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.deserialize_read_exact("main", &*bytes, bytes.len(), true)
+        .unwrap();
+    let text = |sql: &str| -> Vec<String> {
+        let mut select = conn.prepare(sql).unwrap();
+        let rows = select.query_map([], |row| row.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    assert_eq!(
+        text("SELECT name FROM sqlite_schema WHERE name = 'playtest'").len(),
+        1
+    );
+    let format: u32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(format, 1);
+    assert_eq!(text("PRAGMA quick_check(1)"), ["ok"]);
+    assert_eq!(text("SELECT updated_at FROM about"), [NEW]);
+    // As colunas de uma impressão, pedidas por todas as consultas.
+    let columns = "lower(substr(hex(p.scryfall_id), 1, 8)), lower(substr(hex(c.oracle_id), 1, 8)),
+         p.set_code, p.collector_number, p.lang, c.name, p.printed_name, c.type_line,
+         c.oracle_text, c.mana_cost, c.mana_value, c.colors, c.color_identity, p.layout,
+         p.has_back";
+    let containing = format!(
+        "SELECT c.name, {columns} FROM (
+           SELECT n.printing, n.name, length(n.name) AS size,
+                  substr(n.name, 1, length('drop')) <> 'drop' AS is_later
+           FROM names n WHERE n.is_face = 0 AND instr(n.name, 'drop') > 0
+           ORDER BY is_later, size, n.name, n.printing LIMIT 200
+         ) found
+         JOIN printings p ON p.id = found.printing JOIN cards c ON c.id = p.card
+         ORDER BY found.is_later, found.size, found.name, p.id"
+    );
+    assert_eq!(text(&containing), ["Drop of Honey"]);
+    assert!(text("SELECT name FROM names").contains(&"drop of honey".to_owned()));
+    let by_id = format!(
+        "SELECT c.name, {columns} FROM printings p JOIN cards c ON c.id = p.card WHERE p.id IN
+         (SELECT printing FROM names WHERE name = 'drop of honey')"
+    );
+    assert_eq!(text(&by_id), ["Drop of Honey"]);
 }
 
 /// Texto colado por engano não acha nada, e o índice continua lá.
@@ -345,38 +483,57 @@ mod planted {
     }
 
     /// Uma pasta com um arquivo de começo impossível, como depois de uma queda de energia.
-    const SPOIL: &str = "(async () => {
+    const SPOIL: &str = "(async (folderName) => {
         const make = { create: true };
         const root = await navigator.storage.getDirectory();
-        const folder = await root.getDirectoryHandle('estragada', make);
+        const folder = await root.getDirectoryHandle(folderName, make);
         const inside = await folder.getDirectoryHandle('.opaque', make);
         const file = await inside.getFileHandle('lixo', make);
         const access = await file.createSyncAccessHandle();
         access.write(new Uint8Array(5000).fill(7), { at: 0 });
         access.flush();
         access.close();
-    })()";
+    })";
 
-    #[wasm_bindgen_test]
-    async fn a_spoiled_folder_is_made_again() {
-        let spoiled = js_sys::eval(SPOIL).unwrap();
+    /// Estraga a pasta e confere que a biblioteca a recusa.
+    async fn spoil(name: &str) {
+        let spoiled = js_sys::eval(&format!("{SPOIL}('{name}')")).unwrap();
         JsFuture::from(Promise::resolve(&spoiled)).await.unwrap();
+        is_refused(name).await;
+    }
+
+    async fn is_refused(name: &str) {
         let config = OpfsSAHPoolCfgBuilder::new()
-            .vfs_name("estragada")
-            .directory("estragada")
+            .vfs_name(name)
+            .directory(name)
             .build();
         let refused = install::<WasmOsCallback>(&config, false).await;
         assert!(matches!(refused, Err(OpfsSAHError::InvalidHeader { .. })));
+    }
 
+    #[wasm_bindgen_test]
+    async fn a_spoiled_folder_is_made_again() {
+        let name = "estragada-cartas";
+        spoil(name).await;
         let file = File::new("pasta-estragada").await;
-        let pool = CardFolder::install::<WasmOsCallback>("estragada").await;
-        let folder = CardFolder::new(pool.unwrap(), "estragada");
+        let pool = CardFolder::install::<WasmOsCallback>(name).await;
+        let folder = CardFolder::new(pool.unwrap(), name);
         let mut store = file.store().with_cards(folder);
         for date in [OLD, NEW] {
             let bytes = index(date, 1);
             send(&mut store, &announced(&bytes), &zipped(&bytes)).unwrap();
             assert_eq!(state(&store).unwrap().0, date);
         }
+    }
+
+    /// A pasta do banco nunca se esvazia, nem estragada.
+    #[wasm_bindgen_test]
+    async fn only_the_folder_of_the_index_is_made_again() {
+        spoil("banco").await;
+        let refused = CardFolder::install::<WasmOsCallback>("banco").await;
+        assert!(matches!(refused, Err(OpfsSAHError::InvalidDirectory)));
+        // O que havia nela continua lá.
+        is_refused("banco").await;
     }
 
     /// Por que a pasta é outra: na do banco, a mesma falha para as gravações.

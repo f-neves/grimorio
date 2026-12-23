@@ -16,3 +16,4 @@ pub mod format_rules;
 pub mod search;
 pub mod storage;
 pub mod text;
+pub mod unicode;
