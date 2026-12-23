@@ -968,7 +968,7 @@ fn a_suggested_edition(_: &File) {
         finish: CardFinish::Foil,
         ..card
     };
-    let cases: [Suggestion; 9] = [
+    let cases: [Suggestion; 10] = [
         (
             "deck sem a carta",
             vec![],
@@ -1004,6 +1004,13 @@ fn a_suggested_edition(_: &File) {
             vec![times(4, pending("Opt"))],
             vec![new(4)],
             &["4 main Opt Opt-novo"],
+        ),
+        (
+            // As que já estavam pendentes ficam: a sugestão é só para as que faltam.
+            "duas pendentes, e faltam duas",
+            vec![times(2, pending("Opt"))],
+            vec![new(4)],
+            &["2 main Opt Opt-novo", "2 main Opt pendente"],
         ),
         (
             "a proxy continua proxy",
