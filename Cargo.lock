@@ -1459,6 +1459,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "grimorio-supabase"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
+]
+
+[[package]]
+name = "grimorio-sync"
+version = "0.1.0"
+dependencies = [
+ "grimorio-core",
+ "grimorio-supabase",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "grimorio-ui"
 version = "0.1.0"
 dependencies = [
