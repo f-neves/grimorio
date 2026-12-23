@@ -17,6 +17,7 @@ Um repositório e um workspace. Os crates entram quando houver código para eles
 | `grimorio-ui` | telas e componentes em Leptos | só `core` |
 | `grimorio-web` | entrada do site e worker do banco | todos |
 | `grimorio-app` | casca Tauri e plugin Android | todos |
+| `grimorio-index` | gerador do índice de nomes, a partir dos dados em massa do Scryfall; ferramenta do CI, fora dos pacotes do site e do aplicativo | `core` |
 | `xtask` | automação, sem dependências externas | nenhum |
 
 - A `ui` só conhece as interfaces do `core`, todas assíncronas. Quem entrega as implementações é o `web` e o `app`. Assim o SQLite e o cliente HTTP não entram no pacote das telas.
