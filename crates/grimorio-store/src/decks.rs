@@ -1041,3 +1041,12 @@ fn deck_summary(row: &Row<'_>) -> rusqlite::Result<DeckSummary> {
         format,
     })
 }
+
+/// Os nomes dos decks daqui, normalizados.
+pub(crate) fn names(conn: &Connection) -> Outcome<BTreeSet<String>> {
+    let names: Vec<String> = conn
+        .prepare("SELECT name FROM decks WHERE deleted_at IS NULL")
+        .and_then(|mut select| select.query_map([], |row| row.get(0))?.collect())
+        .map_err(failed)?;
+    Ok(names.iter().map(|name| normalize_name(name)).collect())
+}

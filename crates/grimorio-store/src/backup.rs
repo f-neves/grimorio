@@ -10,8 +10,9 @@ use base64::engine::general_purpose::STANDARD;
 use grimorio_core::backup::{
     Backup, BackupAnswer, BackupChoice, BackupConfirmation, BackupContent, BackupImported,
     BackupLine, BackupOverlap, BackupOwned, BackupPlace, BackupQuestion, BackupShared,
-    BackupSummary, ImportedDeck, LAST_VERSION, LeftOut, LeftOutReason, LostEdition, MOST_BYTES,
-    RawBackup, RawCard, RawDeck, RawLine, RawLocation, RawOwned, RawShared, RawTag, Remarks,
+    BackupSummary, BackupTotals, ImportedDeck, LAST_VERSION, LeftOut, LeftOutReason, LostEdition,
+    MOST_BYTES, RawBackup, RawCard, RawDeck, RawLine, RawLocation, RawOwned, RawShared, RawTag,
+    Remarks, SameContent,
 };
 use grimorio_core::collection::{CardRef, LocationId};
 use grimorio_core::decks::DeckId;
@@ -23,7 +24,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, params};
 
 use crate::lines::{NOW, UUID};
 use crate::owners::Owners;
-use crate::{Outcome, Store, collection, decks, failed, sha256, usage};
+use crate::{Outcome, Store, collection, decks, failed, guard, sha256, usage};
 
 /// O começo do id, em `imports`, das linhas que são de um backup. Estas não vencem.
 pub(crate) const PREFIX: &str = "backup:";
@@ -33,7 +34,7 @@ const MOST_ROWS: u64 = 500_000;
 const MOST_CATALOG: u64 = 1_000_000;
 /// E para decks, locais e etiquetas, cada um.
 const MOST_NAMED: usize = 5_000;
-/// O maior texto que se aceita num campo, em bytes. Só as anotações dos decks podem ter
+/// O maior texto que se aceita num campo, em letras. Só as anotações dos decks podem ter
 /// mais, e elas não entram.
 const MOST_TEXT: usize = 10_000;
 const HEADER: &[u8] = b"SQLite format 3\0";
@@ -58,9 +59,14 @@ pub(crate) struct Ready {
     hash: String,
 }
 
-/// O que se guarda em `imports` de cada backup: o resumo, os nomes dos decks, normalizados, e
-/// a [`identity`] das linhas da coleção.
-type Record = (BackupSummary, BTreeSet<String>, BTreeSet<String>);
+/// O que se guarda em `imports` de cada backup: os totais, o que entrou, os nomes dos decks,
+/// normalizados, e a [`identity`] das linhas da coleção.
+type Record = (
+    BackupTotals,
+    BackupChoice,
+    BTreeSet<String>,
+    BTreeSet<String>,
+);
 
 impl Store {
     /// Começa a receber um backup deste tamanho. O que chegava antes é largado.
@@ -95,8 +101,8 @@ impl Store {
         Ok(())
     }
 
-    /// Lê o arquivo que chegou e grava o que foi escolhido, ou nada. Se já entrou algum
-    /// backup e a confirmação não é a deste arquivo, pergunta.
+    /// Lê o arquivo que chegou e grava o que foi escolhido, ou nada. Se o banco já tem algo
+    /// do que foi escolhido e a confirmação não é a deste arquivo, pergunta.
     pub fn finish_backup(
         &mut self,
         choice: BackupChoice,
@@ -118,7 +124,7 @@ impl Store {
             }));
         }
         let (answer, waiting) = self.write(|tx| {
-            if let Some(question) = ask(tx, &ready, confirmation)? {
+            if let Some(question) = ask(tx, &ready, choice, confirmation)? {
                 return Ok((BackupAnswer::Ask(question), Some(ready)));
             }
             Ok((BackupAnswer::Done(enter(tx, *ready, choice)?), None))
@@ -140,12 +146,16 @@ impl Store {
     }
 }
 
-/// A pergunta a fazer antes de gravar, se já entrou algum backup.
+/// A pergunta a fazer antes de gravar, se o banco já tem algo do que foi escolhido.
 fn ask(
     conn: &Connection,
     ready: &Ready,
+    choice: BackupChoice,
     confirmation: Option<&BackupConfirmation>,
 ) -> Outcome<Option<BackupQuestion>> {
+    let Some(confirmation) = guard::check(conn, choice, &ready.hash, confirmation)? else {
+        return Ok(None);
+    };
     let imports: Vec<(String, String, i64)> = conn
         .prepare(
             "SELECT id, lines, done_at FROM imports
@@ -156,66 +166,66 @@ fn ask(
             select.query_map([PREFIX], row)?.collect()
         })
         .map_err(failed)?;
-    let Some((last_id, _, last_at)) = imports.last() else {
-        return Ok(None);
-    };
-    let right = BackupConfirmation::new(&ready.hash, last_id);
-    if confirmation == Some(&right) {
-        return Ok(None);
-    }
-    let mut last = BackupSummary::default();
+    let (mut last_at, mut last) = (None, None);
+    let mut same_content: Option<SameContent> = None;
     let (mut decks, mut lines) = (BTreeSet::new(), BTreeSet::new());
-    let mut same_content_at = None;
-    for (id, record, done_at) in &imports {
-        let record: Record = serde_json::from_str(record).map_err(unreadable)?;
-        last = record.0;
-        decks.extend(record.1);
-        lines.extend(record.2);
+    let mut is_readable = true;
+    for (id, record, at) in imports {
+        // O registro de outra versão do programa pode não se ler. A pergunta sai sem ele.
+        let record: Option<Record> = serde_json::from_str(&record).ok();
+        last_at = Some(at);
+        last = record.as_ref().map(|record| record.0);
+        let entered = record.as_ref().map(|record| record.1);
         if id[PREFIX.len()..].starts_with(&ready.hash) {
-            same_content_at = Some(*done_at);
+            let entered = match same_content {
+                Some(before) => before.entered.zip(entered).map(|(a, b)| a.and(b)),
+                None => entered,
+            };
+            same_content = Some(SameContent { at, entered });
+        }
+        if let Some((_, _, more_decks, more_lines)) = record {
+            decks.extend(more_decks);
+            lines.extend(more_lines);
+        } else {
+            is_readable = false;
         }
     }
 
     let content = &ready.backup.content;
-    let (mut came_before, mut is_here) = (BackupOverlap::default(), BackupOverlap::default());
-    let taken = deck_names(conn)?;
-    for deck in &content.decks {
-        let name = normalize_name(&deck.name);
-        came_before.decks += u32::from(decks.contains(&name));
-        is_here.decks += u32::from(taken.contains(&name));
-    }
-    let places: Vec<Option<LocationId>> = content
-        .locations
-        .iter()
-        .map(|place| collection::named_location(conn, &place.name))
-        .collect::<Outcome<_>>()?;
-    let add = |overlap: &mut BackupOverlap, owned: &BackupOwned| {
-        overlap.collection_lines += 1;
-        overlap.collection_copies += u64::from(owned.line.quantity);
+    let came_before = || {
+        let mut overlap = BackupOverlap::default();
+        for deck in &content.decks {
+            overlap.decks += u32::from(decks.contains(&normalize_name(&deck.name)));
+        }
+        for owned in &content.collection {
+            if lines.contains(&identity(content, owned)) {
+                overlap.add(owned);
+            }
+        }
+        overlap
     };
-    for owned in &content.collection {
-        if lines.contains(&identity(content, owned)) {
-            add(&mut came_before, owned);
-        }
-        let place = owned.location.map(|at| places[at].as_ref());
-        // Num local que não existe aqui não há linha nenhuma.
-        if place != Some(None) && collection::has_line(conn, owned, place.flatten())? {
-            add(&mut is_here, owned);
-        }
-    }
     Ok(Some(BackupQuestion {
-        last_at: *last_at,
-        last: last.totals(),
+        last_at,
+        last,
         new: content.totals(),
-        same_content_at,
-        came_before,
-        is_here,
-        confirmation: right,
+        same_content,
+        came_before: is_readable.then(came_before),
+        is_here: guard::overlap(conn, content)?,
+        confirmation,
     }))
 }
 
 fn enter(conn: &Connection, ready: Ready, choice: BackupChoice) -> Outcome<BackupImported> {
-    let record = write(conn, ready.backup, choice)?;
+    let entered = match (
+        choice.has_decks() && ready.backup.has(BackupChoice::Decks),
+        choice.has_collection() && ready.backup.has(BackupChoice::Collection),
+    ) {
+        (true, false) => BackupChoice::Decks,
+        (false, true) => BackupChoice::Collection,
+        _ => BackupChoice::Everything,
+    };
+    let (summary, decks, lines) = write(conn, ready.backup, choice)?;
+    let record: Record = (summary.totals(), entered, decks, lines);
     let text = serde_json::to_string(&record).map_err(unreadable)?;
     // O mesmo conteúdo pode entrar mais de uma vez: o id leva um sorteio no fim.
     let done_at = conn
@@ -228,10 +238,7 @@ fn enter(conn: &Connection, ready: Ready, choice: BackupChoice) -> Outcome<Backu
             |row| row.get(0),
         )
         .map_err(failed)?;
-    Ok(BackupImported {
-        summary: record.0,
-        done_at,
-    })
+    Ok(BackupImported { summary, done_at })
 }
 
 /// A identidade de uma linha da coleção (ADR 0007), com o local pelo nome, encurtada para
@@ -412,8 +419,7 @@ impl<'a> Table<'a> {
         while let Some(row) = rows.next().map_err(damaged)? {
             for (at, column) in columns.iter().enumerate() {
                 let value = row.get_ref(at).map_err(damaged)?;
-                let is_long = value.as_bytes().is_ok_and(|bytes| bytes.len() > MOST_TEXT);
-                if is_long && *column != "notes" {
+                if *column != "notes" && is_long(value) {
                     return Err(refused("o arquivo tem um texto com mais de 10 mil letras"));
                 }
             }
@@ -428,6 +434,19 @@ impl<'a> Table<'a> {
             .query_row(&sql, [], |row| row.get(0))
             .map_err(damaged)
     }
+}
+
+fn is_long(value: ValueRef<'_>) -> bool {
+    let Ok(bytes) = value.as_bytes() else {
+        return false;
+    };
+    // O texto acentuado tem mais bytes que letras. O que não é texto conta em bytes.
+    let letters = || {
+        value
+            .as_str()
+            .map_or(bytes.len(), |text| text.chars().count())
+    };
+    bytes.len() > MOST_TEXT && letters() > MOST_TEXT
 }
 
 /// Uma linha do arquivo. As tabelas antigas aceitam qualquer tipo em qualquer coluna: o que
@@ -607,6 +626,9 @@ fn read_small(file: &Connection, raw: &mut RawBackup) -> Outcome<()> {
     Ok(())
 }
 
+/// O resumo, e as duas últimas partes de [`Record`].
+type Written = (BackupSummary, BTreeSet<String>, BTreeSet<String>);
+
 /// Uma impressão do catálogo do arquivo.
 struct Known {
     printing: Option<String>,
@@ -695,7 +717,7 @@ fn english(line: &BackupLine) -> String {
     normalize_name(line.english.as_ref().unwrap_or(&line.name))
 }
 
-fn write(conn: &Connection, mut backup: Backup, choice: BackupChoice) -> Outcome<Record> {
+fn write(conn: &Connection, mut backup: Backup, choice: BackupChoice) -> Outcome<Written> {
     // O que este aparelho sabe da impressão vale mais que o arquivo.
     let mut oracle = conn
         .prepare("SELECT oracle_id FROM printings WHERE id = ?1")
@@ -766,15 +788,6 @@ fn next_order(conn: &Connection, table: &str) -> Outcome<i64> {
     conn.query_row(&sql, [], |row| row.get(0)).map_err(failed)
 }
 
-/// Os nomes dos decks daqui, normalizados.
-fn deck_names(conn: &Connection) -> Outcome<BTreeSet<String>> {
-    let names: Vec<String> = conn
-        .prepare("SELECT name FROM decks WHERE deleted_at IS NULL")
-        .and_then(|mut select| select.query_map([], |row| row.get(0))?.collect())
-        .map_err(failed)?;
-    Ok(names.iter().map(|name| normalize_name(name)).collect())
-}
-
 fn write_locations(
     conn: &Connection,
     content: &BackupContent,
@@ -812,7 +825,7 @@ fn write_decks(
     content: &BackupContent,
     summary: &mut BackupSummary,
 ) -> Outcome<()> {
-    let mut taken = deck_names(conn)?;
+    let mut taken = decks::names(conn)?;
     // O número a tentar primeiro em cada nome: com muitos decks iguais, não se recomeça do 2.
     let mut numbers = BTreeMap::<String, u32>::new();
     // Dois decks de mesmo nome no arquivo continuam assim.

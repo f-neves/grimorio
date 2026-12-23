@@ -9,6 +9,7 @@ mod cards;
 mod collection;
 mod decks;
 mod folder;
+mod guard;
 mod known;
 mod lines;
 mod names;

@@ -33,8 +33,9 @@ pub trait BackupStore {
     /// Lê o que chegou e grava o que foi escolhido, numa transação só. Não apaga nem troca
     /// nada do que já existe.
     ///
-    /// Se já entrou algum backup, só grava com a confirmação que vem na pergunta. Depois da
-    /// pergunta, o arquivo lido espera a resposta: não é preciso mandá-lo de novo.
+    /// Se o banco já tem decks ou coleção, do que foi escolhido, só grava com a confirmação
+    /// que vem na pergunta. Depois da pergunta, o arquivo lido espera a resposta: não é
+    /// preciso mandá-lo de novo.
     fn finish(
         &self,
         choice: BackupChoice,
@@ -64,6 +65,16 @@ impl BackupChoice {
     pub fn has_collection(self) -> bool {
         self != Self::Decks
     }
+
+    /// O que uma e outra trazem, juntas.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        if self == other {
+            self
+        } else {
+            Self::Everything
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,34 +90,45 @@ pub struct BackupImported {
     pub done_at: i64,
 }
 
-/// Já entrou um backup antes, e outro do mesmo aparelho repetiria os decks e dobraria a
-/// coleção.
+/// O banco já tem decks ou coleção, de outro backup, de uma lista, da conta ou postos à mão.
+/// Se forem os mesmos do arquivo, os decks se repetiriam e a coleção dobraria.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupQuestion {
-    /// Quando entrou o último, e o que entrou.
-    pub last_at: i64,
-    pub last: BackupTotals,
+    /// Quando entrou o último backup, se houve.
+    pub last_at: Option<i64>,
+    /// O que entrou com ele. `None` também quando o registro dele não se lê.
+    pub last: Option<BackupTotals>,
     /// O que há neste arquivo inteiro, seja qual for a escolha.
     pub new: BackupTotals,
-    /// Quando entrou um arquivo com este mesmo conteúdo.
-    pub same_content_at: Option<i64>,
-    /// O que deste arquivo já tinha vindo em backups anteriores.
-    pub came_before: BackupOverlap,
+    /// Se já entrou um arquivo com este mesmo conteúdo.
+    pub same_content: Option<SameContent>,
+    /// O que deste arquivo já tinha vindo em backups anteriores. `None` se o registro de
+    /// algum deles não se lê: não se sabe.
+    pub came_before: Option<BackupOverlap>,
     /// O que deste arquivo está no banco agora, venha de onde vier.
     pub is_here: BackupOverlap,
     /// Vai de volta em `finish` se o usuário confirmar.
     pub confirmation: BackupConfirmation,
 }
 
-/// Vale para um arquivo e só até entrar outro backup. Quem a faz é o banco: a tela a recebe
-/// numa [`BackupQuestion`].
+/// O arquivo de mesmo conteúdo que já entrou, inteiro ou em parte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SameContent {
+    /// Quando, na última vez.
+    pub at: i64,
+    /// O que entrou dele, somadas as vezes. `None` se o registro de alguma não se lê.
+    pub entered: Option<BackupChoice>,
+}
+
+/// Vale para um arquivo e só enquanto o banco está como na pergunta. Quem a faz é o banco: a
+/// tela a recebe numa [`BackupQuestion`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupConfirmation(String);
 
 impl BackupConfirmation {
-    /// `content` é a soma do conteúdo do arquivo, e `last`, o id da última importação.
-    pub fn new(content: &str, last: &str) -> Self {
-        Self(format!("{content} {last}"))
+    /// `content` é a soma do conteúdo do arquivo, e `state`, o que o banco tinha.
+    pub fn new(content: &str, state: &str) -> Self {
+        Self(format!("{content} {state}"))
     }
 }
 
@@ -126,6 +148,14 @@ pub struct BackupOverlap {
     /// Linhas da coleção com a mesma identidade (ADR 0007), e as cópias delas no arquivo.
     pub collection_lines: u32,
     pub collection_copies: u64,
+}
+
+impl BackupOverlap {
+    /// Conta uma linha da coleção.
+    pub fn add(&mut self, owned: &BackupOwned) {
+        self.collection_lines += 1;
+        self.collection_copies += u64::from(owned.line.quantity);
+    }
 }
 
 /// Os primeiros de uma lista que pode ser enorme.
