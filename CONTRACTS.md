@@ -20,6 +20,7 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
 | `collection` | `CollectionStore`, a interface da coleção e do cruzamento dela com os decks, com os tipos que ela recebe e devolve |
 | `decks` | `DeckStore`, a interface dos decks, com os tipos que ela recebe e devolve; `over_limit`, a conta do limite de cópias |
+| `search` | `CardSearch`, a busca de cartas, e `KnownCards`, o que o aparelho já viu |
 
 Os códigos gravados no banco vêm de `code()` e voltam por `from_code()`, que devolve `None` para código desconhecido, em `CardZone`, `CardFinish`, `CardCondition` e `SortMode`.
 
@@ -50,11 +51,11 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 - A mesma carta, na lista e no limite de cópias, é a de mesma impressão ou mesmo `oracle_id`. A linha sem edição procura a carta pelo nome: primeiro o inteiro (exibido, inglês ou impresso), depois uma das faces. Se o nome serve a duas cartas, ela fica à parte, como pendente, só com as de mesmo nome. O limite de cópias olha só as linhas do deck; a importação, também as impressões guardadas. O nome nunca junta duas cartas conhecidas.
 - Impressão sem `id` ou sem `oracle_id` é recusada com `StoreError::Invalid`.
 - `changed` traz também as linhas do deck que só ganharam dados novos da impressão. As outras telas abertas releem.
-- `replace_cards` troca a quantidade das cartas que a lista cita, zona por zona. As outras ficam. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada.
+- `replace_cards` troca a quantidade das cartas que a lista cita, zona por zona. As outras ficam. A quantidade que veio sem edição fica primeiro com as linhas que o deck já tem, da mais antiga para a mais nova, cada uma na sua edição e acabamento. Só o que faltar escolhe edição: a sugerida (`NewPrinting::Suggested`) ou, sem ela, a de uma linha do deck que a lista não cita, depois a que a lista traz para a mesma carta. Se só ficarem linhas sem edição, a primeira ganha a de outra linha do deck ou a sugerida. Se a lista marca foil ou etched, vale a marca. Importar de novo a mesma lista não muda nada.
 - Na importação, a linha sem edição é da única carta que tem o nome dela. Os donos de um nome são contados em todas as impressões guardadas no aparelho, mesmo as que nenhum deck usa mais, nas linhas do deck e da lista e nos nomes que o deck aprendeu: primeiro pelo nome inteiro (exibido, inglês ou impresso) e, sem dono, por uma das faces. Com dois donos, a linha fica à parte, mesmo que só um deles esteja no deck: uma pendente a mais não é perda, uma cópia a menos é.
 - O nome inteiro só ganha da face de outra carta se uma linha do deck ou da lista o exibe, se é o nome em inglês dela ou se o deck o aprendeu assim. Se o aparelho o conhece só pelas impressões guardadas, conta como empate. Assim, conhecer mais impressões pode levar uma linha a achar a carta que não achava, ou a ficar à parte, mas nunca de uma carta para outra.
 - O nome que o aparelho só conhece de uma carta vale para ela, mesmo que exista outra com o mesmo nome que ele nunca viu.
-- O nome que só uma linha exibe continua valendo depois que ela sai: a importação o anota no deck, com a carta dele, se alguma linha sem edição o usa. A anotação só vale nas importações daquele deck, some com ele e não segura cópia nenhuma. Quando o usuário diz que uma linha é de outra carta (`set_printings`), ou quando a última linha da carta sai do deck, tudo o que o deck aprendeu da carta antiga é apagado.
+- O nome que só uma linha exibe continua valendo depois que ela sai: a importação o anota no deck, com a carta dele, se alguma linha sem edição o usa. A anotação só vale nas importações daquele deck, some com ele e não segura cópia nenhuma. Quando o usuário diz que uma linha é de outra carta (`set_printings`), ou quando a última linha da carta sai do deck, tudo o que o deck aprendeu da carta antiga é apagado. Quando ele corrige só o nome exibido, o deck esquece o nome antigo, se nenhuma outra linha da carta o exibe.
 - A anotação é dado do usuário e vai na sincronização junto do deck. Enquanto ela não existe, um segundo aparelho pode deixar pendente uma linha que o primeiro acha.
 - A pendente de duas faces também é dona delas. Quando a lista a cita por uma face, a linha que fica leva o nome inteiro.
 - Na lista importada, proxy não vira cópia real. A quantidade da lista é o total da carta na zona: ficam primeiro as cópias reais que já existem, depois as proxies que já existem, na edição delas, e só o que ainda faltar entra como cópia real. Com 1 proxy no deck, a lista com 4 deixa 1 proxy e 3 reais. Se a lista marcar proxy numa carta, vale o que ela diz para aquela carta e zona.
@@ -98,16 +99,47 @@ Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe m
 - A carta sem edição é achada pelo nome, com a regra da importação de lista, contando as impressões guardadas e todas as linhas, da coleção e dos decks. O nome que um deck aprendeu numa importação não conta aqui. Nome que serve a duas cartas não escolhe nenhuma: retirar por ele diz que faltou.
 - `CardUse` traz as linhas, e as contas saem dele. `used()` são as cópias reais em decks físicos, fora do maybeboard; `owned()` são as da coleção mais as que estão nesses decks; na carta usada em múltiplos decks, a quantidade informada entra no lugar da soma dos decks. O deck virtual pede cópias, em `requested()`, e não as reserva: não entra em `used()` nem em `owned()`. `missing()` são as proxies dos decks, também dos virtuais, mais o que os físicos usam e os virtuais pedem além do que existe. Com 5 livres e 6 pedidas por deck virtual, falta 1.
 
+### `CardSearch`
+
+Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-scryfall`, igual no site e no aplicativo: roda na página, com o `fetch` do navegador ou do WebView.
+
+| Chamada | Entra | Volta |
+|---|---|---|
+| `search` | o texto digitado | `FoundCards`: as cartas, se há mais e o erro da rede |
+| `resolve_list` | as `entries` do `parse_deck_list` e quem recebe o andamento | `ResolvedEntry` por linha, na mesma ordem |
+| `editions` | `oracle_id` | `Editions`, da mais nova para a mais antiga |
+
+- **Cancelar** é largar a resposta. Não sai pedido novo, e nada do que ela traria chega à tela.
+- **Nome:** só vale a carta cujo nome bate com o pedido, sem contar acento nem caixa: o inteiro em inglês, o impresso, o de sabor ou uma das faces. Nunca o resultado mais parecido. O inglês vale primeiro, depois o português, depois os outros idiomas: "Relâmpago" é a Thunderbolt em português, e não a Lightning Bolt em espanhol. Nome que ainda serve a duas cartas é `Ambiguous`.
+- **Cada linha da lista** volta com a entrada original e uma `Resolution`:
+
+| `Resolution` | Quer dizer | A tela |
+|---|---|---|
+| `Found` | achada, com uma `NewDeckCard` pronta | mostra |
+| `OtherEdition` | achada, mas a edição que a lista pede não existe ou é de outra carta: vai uma sugerida | mostra com um aviso |
+| `Ambiguous` | o nome é de mais de uma carta | deixa escolher |
+| `NotFound` | o Scryfall disse que não existe | mostra a linha para corrigir |
+| `Unreached` | sem rede, ou o Scryfall pediu para esperar | oferece tentar de novo só essas linhas, com `resolve_list` |
+
+- **Sem internet:** nome já visto resolve. Linha que pede uma edição que o aparelho não viu é `Unreached`, para a edição não se perder calada. O resto também é `Unreached`: a linha nunca some nem vira `NotFound`. `search` devolve o que o aparelho viu, com o erro em `error`; `editions`, só as edições vistas.
+- Falha ao ler o que está guardado no aparelho não é erro para a tela: a busca vai à rede.
+- As cartas que a busca encontra ficam guardadas no aparelho. `KnownCards` é essa parte do banco: passa pelo `grimorio-calls`, como as outras interfaces, e a tela não a usa.
+- Quem monta a busca é o `web` e o `app`: `Scryfall::new(Rc::new(Fetch), Rc::new(ligação))`, com a mesma ligação dos decks. Uma só por página: é ela que conta os pedidos. `page::card_search` cria essa busca, com contador próprio: a página a chama uma vez e reparte o mesmo valor. No aplicativo, a política de segurança do `tauri.conf.json` ainda não libera `https://api.scryfall.com`: a liberar pelo App.
+- A busca lê primeiro o que está guardado, então espera o banco abrir. Enquanto ele abre, a tela mostra espera, e não lista vazia.
+- O navegador não deixa a página ler o `Retry-After`, porque o Scryfall não o libera. Sem ele, a espera depois de um 429 é de 2 s e depois 4 s.
+- **Quanto demora:** o Scryfall aceita 2 pedidos por segundo nas buscas e nas listas. Cada pedido de lista leva até 75 nomes em inglês.
+- Quem grava no deck é a tela, com `replace_cards`. A edição da `NewDeckCard` diz quem a escolheu: `NewPrinting::Asked` é a que a lista pede ou o usuário escolheu, e troca a do deck; `NewPrinting::Suggested` foi achada para uma linha sem edição, e só vale para as cópias que faltarem. Em `add_card` as duas valem o mesmo.
+
 ### Estado do banco
 
-A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn DeckStore>, access: Rc<dyn StoreAccess>, advice: Advice }`, que é do `grimorio-ui`. `Advice` traz as duas frases que mudam entre o site e o aplicativo: `update`, como chegar à versão nova (`NewerSchema`), e `restart`, o que fazer se o banco continuar falhando. São frases inteiras, com ponto. `StoreError` e `StoreStatus` são `Clone + PartialEq + Send + Sync`.
+A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn DeckStore>, access: Rc<dyn StoreAccess>, advice: Advice }`, que é do `grimorio-ui`. `Advice` traz as duas frases que mudam entre o site e o aplicativo: `update`, como chegar à versão nova (`NewerSchema` e `OutdatedPage`), e `restart`, o que fazer se o banco continuar falhando. São frases inteiras, com ponto. `StoreError` e `StoreStatus` são `Clone + PartialEq + Send + Sync`.
 
 | `StoreStatus` | As chamadas | A tela |
 |---|---|---|
 | `Opening` | esperam, na ordem | mostra carregando |
 | `Ready` | são atendidas | relê a cada vez que chega aqui: outra aba pode ter gravado |
 | `InOtherTab(TakeOver)` | voltam `InUse` | mostra aviso, nunca lista vazia. O banco abre sozinho quando a outra aba o solta |
-| `Failed(erro)` | voltam o erro | mostra o erro. `Unsupported` e `NewerSchema` não se resolvem tentando de novo |
+| `Failed(erro)` | voltam o erro | mostra o erro. `Unsupported`, `NewerSchema` e `OutdatedPage` não se resolvem tentando de novo. Com `OutdatedPage`, a tela manda recarregar a página: acontece a cada publicação, na aba que ficou aberta. No aplicativo não existe |
 
 - As chamadas são atendidas na ordem em que foram feitas, e toda `Reply` termina. Se o banco passa para outra aba, a que já tinha entrado volta com a resposta dela, e a que não foi gravada volta `InUse`. Se o banco cai, a que estava com ele volta `Interrupted`: pode ter entrado ou não, então a tela relê antes de repetir. A gravação nunca fica pela metade.
 - `watch` é chamado uma vez pela `App` e vale até a página fechar. Só avisa mudança, e nunca de dentro da própria chamada `watch`: o estado inicial se lê com `status()`.
@@ -115,6 +147,7 @@ A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn
 - `retry()` abre outro worker, passando por `Opening`. Vale em `Failed` e em `Opening`: a tela pode oferecê-lo se a abertura demorar mais que uns 10 s. As chamadas que esperavam continuam esperando.
 - A abertura que passa 120 s sem dar notícia vai a `Failed`. Enquanto o SQLite lê ou grava, o worker dá notícia a cada 10 s: desfazer uma gravação grande pode passar dos 120 s. Uma só leitura ou gravação que demore mais que isso conta como parada.
 - O aviso de outra aba aparece 3 s depois de abrir. Antes disso a demora pode ser da página anterior, que o navegador ainda encerra.
+- O aviso pode ser passageiro e não haver outra aba: quando uma aba cai, o Chrome no Linux segura o banco por cerca de 3 s, e já se viram 6,7 s. O estado vai sozinho a `Opening` e `Ready` quando o banco é solto, também depois de `NoAnswer`. A tela não chama `retry()` por isso, e relê ao chegar em `Ready`.
 - `is_persistent()` diz se o navegador prometeu não apagar o banco por falta de espaço. O pedido vai na primeira vez que o banco abre. `Some(false)` é a resposta comum em site pouco usado: a tela de configurações pode contar isso ao usuário. No aplicativo é sempre `None`.
 - O worker que cai é trocado por outro, até três vezes em um minuto. Na quarta, o estado vai a `Failed`.
 
@@ -157,7 +190,7 @@ Entrada do site, montada com `trunk build --release --locked` em `crates/grimori
 
 - `.cargo/config.toml` tira do SQLite do site o FTS5, o R*Tree e o `dbstat`. Consulta que precise de um deles o traz de volta ali.
 - O worker é outro binário, `store-worker`, com a feature `store`. A página é montada sem ela, para não carregar o SQLite.
-- Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed`, com o texto que manda recarregar: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.
+- Quem publica: `store-worker-loader.js`, `store-worker.js` e `store-worker_bg.wasm` não têm resumo do conteúdo no nome. Vão com `Cache-Control: no-cache`, para página e worker serem sempre da mesma montagem. Se não forem, o estado vai a `Failed(OutdatedPage)`: os dois levam a marca da montagem, um resumo dos tipos das mensagens feito pelo `build.rs`.
 
 Conferências do site montado, as mesmas do CI:
 

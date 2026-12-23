@@ -1,6 +1,6 @@
 # Integração contínua: varredura, formatação, clippy, testes, documentação, o
-# núcleo em WebAssembly, a bateria do banco no Chrome e o site montado, com teto de
-# tamanho e aberto no Chrome.
+# núcleo em WebAssembly, a bateria do banco e da busca no Chrome e o site montado, com
+# teto de tamanho e aberto no Chrome.
 #
 # Escrito para repositório público: roda código de PR de qualquer pessoa, então
 # não usa segredo, não escreve no repositório e não deixa a credencial do git
@@ -70,7 +70,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy
-        run: cargo clippy --package grimorio-app --package grimorio-store --package grimorio-ui --package grimorio-web --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
+        run: cargo clippy --package grimorio-app --package grimorio-scryfall --package grimorio-store --package grimorio-ui --package grimorio-web --all-targets --target wasm32-unknown-unknown --locked -- -D warnings
 
   clippy-android:
     name: Clippy no Android
@@ -115,8 +115,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Executor de testes do wasm-bindgen
         run: tools/ci/install.sh "$RUNNER_TEMP/tools" wasm-bindgen >> "$GITHUB_PATH"
-      - name: Bateria do banco no Chrome sem janela
-        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --target wasm32-unknown-unknown --locked
+      - name: Bateria do banco e da busca no Chrome sem janela
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --package grimorio-scryfall --target wasm32-unknown-unknown --locked
       - name: Tabelas do Unicode do navegador iguais às do banco
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-ui --target wasm32-unknown-unknown --locked --test unicode
       # Só no main, com os tempos no resumo do job. O `--ignored` do executor
@@ -125,7 +125,7 @@ jobs:
         if: github.event_name == 'push'
         shell: bash # liga o pipefail
         run: |
-          CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --target wasm32-unknown-unknown --locked --test decks -- --include-ignored --nocapture timings | tee "$RUNNER_TEMP/timings.txt"
+          CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --package grimorio-scryfall --target wasm32-unknown-unknown --locked --test decks -- --include-ignored --nocapture timings | tee "$RUNNER_TEMP/timings.txt"
           {
             echo "### Tempos do banco no Chrome (opt-level 1)"
             grep -E '[0-9] ms' "$RUNNER_TEMP/timings.txt" | sed 's/^ */- /'

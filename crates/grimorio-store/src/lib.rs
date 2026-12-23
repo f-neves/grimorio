@@ -6,6 +6,7 @@
 
 mod collection;
 mod decks;
+mod known;
 mod lines;
 mod names;
 mod owners;

@@ -1400,6 +1400,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "grimorio-scryfall"
+version = "0.1.0"
+dependencies = [
+ "grimorio-core",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
+]
+
+[[package]]
 name = "grimorio-store"
 version = "0.1.0"
 dependencies = [
@@ -1430,6 +1444,7 @@ dependencies = [
  "futures-channel",
  "grimorio-calls",
  "grimorio-core",
+ "grimorio-scryfall",
  "grimorio-store",
  "grimorio-ui",
  "js-sys",

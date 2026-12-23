@@ -152,6 +152,9 @@ impl Access {
             StoreError::NewerSchema { .. } => {
                 format!("Os dados deste aparelho são de uma versão mais nova do Grimório. {update}")
             }
+            StoreError::OutdatedPage => {
+                format!("Saiu uma versão nova do Grimório. {update}")
+            }
             StoreError::NotFound => "Ele não existe mais.".to_owned(),
             StoreError::NameTaken => "Já existe outro com este nome.".to_owned(),
             StoreError::Invalid(reason) => format!("O pedido não foi aceito: {reason}."),

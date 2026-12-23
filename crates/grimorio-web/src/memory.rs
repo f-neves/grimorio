@@ -9,7 +9,7 @@
 //! - `banco-espera`: demora de cada resposta, em milissegundos;
 //! - `banco-preso`: nome da próxima chamada que nunca responde, uma vez só;
 //! - `banco-decks`: quantos decks existem ao abrir a página;
-//! - `banco-estado`: `abrindo`, `outra-aba`, `mais-novo`, `falhou` ou, sem nada, aberto.
+//! - `banco-estado`: `abrindo`, `outra-aba`, `mais-novo`, `pagina-velha`, `falhou` ou, sem nada, aberto.
 //!   Lido ao abrir a página, a cada `retry` e a cada evento `banco` da janela;
 //! - `banco-outra`: com `solta`, a outra aba entrega o banco quando se pede;
 //! - `banco-cartas`: quantas linhas tem o primeiro deck.
@@ -131,6 +131,7 @@ impl MemoryAccess {
                 found: 2,
                 supported: 1,
             }),
+            Some("pagina-velha") => StoreStatus::Failed(StoreError::OutdatedPage),
             Some("falhou") => StoreStatus::Failed(StoreError::Failed("pedido".to_owned())),
             _ => StoreStatus::Ready,
         }

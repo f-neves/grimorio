@@ -1,0 +1,615 @@
+//! A lista importada: de cada linha para a carta dela.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use grimorio_core::deck_import::ParsedEntry;
+use grimorio_core::decks::{NewDeckCard, NewPrinting, Printing};
+use grimorio_core::search::{FoundCard, Progress, Resolution, ResolvedEntry, SearchError};
+use grimorio_core::text::normalize_name;
+use serde_json::{Value, json};
+
+use crate::card::{Match, Page, best, can_be_asked, goes_in_a_deck, is_shown, key, matches};
+use crate::client::Failure;
+use crate::{Inner, unquoted};
+
+/// Quantos nomes cabem num pedido de lista.
+const BATCH: usize = 75;
+/// Quantos numa pergunta de busca, e o tamanho dela.
+const QUERY_NAMES: usize = 20;
+const QUERY_CHARS: usize = 800;
+
+/// Uma linha e o nome por que ela é procurada.
+struct Asked {
+    entry: ParsedEntry,
+    key: String,
+    /// O nome com o parêntese que o leitor da lista tomou por edição, como em
+    /// "Hazmat Suit (Used)".
+    whole: Option<String>,
+    set: Option<Set>,
+}
+
+/// A edição que a linha pede.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Set {
+    code: String,
+    number: Option<String>,
+}
+
+impl Set {
+    fn has(&self, printing: &Printing) -> bool {
+        let same = |number: &String| number.eq_ignore_ascii_case(&printing.collector_number);
+        self.code == printing.set_code && self.number.as_ref().is_none_or(same)
+    }
+}
+
+/// O que se sabe de uma carta na edição pedida.
+enum Sought<'a> {
+    Unknown,
+    Missing,
+    Is(&'a Printing),
+}
+
+#[derive(Default)]
+struct Name {
+    text: String,
+    /// O que o aparelho sabe. Só vale sem rede.
+    known: Vec<FoundCard>,
+    /// `None` enquanto não se sabe; vazio quando não existe em papel.
+    cards: Option<Vec<FoundCard>>,
+    /// As cartas do nome que o Scryfall mostrou numa edição só digital.
+    digital: Vec<FoundCard>,
+    /// O pedido deste nome não teve resposta, e os outros seguiram.
+    error: Option<SearchError>,
+}
+
+impl Name {
+    /// Ainda falta perguntar?
+    fn is_open(&self) -> bool {
+        self.cards.is_none() && self.error.is_none()
+    }
+
+    fn has(&self, oracle: &str) -> bool {
+        let mut cards = self.cards.iter().flatten();
+        cards.any(|card| card.printing.oracle_id == oracle)
+    }
+}
+
+/// Os passos da busca pelo nome impresso.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// A edição de papel, em inglês, das cartas que vieram numa digital.
+    Paper,
+    Portuguese,
+    Any,
+}
+
+impl Step {
+    fn filter(self) -> &'static str {
+        match self {
+            Self::Paper => "game:paper lang:en",
+            Self::Portuguese => "game:paper lang:pt",
+            Self::Any => "game:paper",
+        }
+    }
+}
+
+/// Os lotes por perguntar, com o próximo no fim.
+struct Batches<T>(Vec<Vec<T>>);
+
+impl<T> Batches<T> {
+    fn new(mut all: Vec<Vec<T>>) -> Self {
+        all.reverse();
+        Self(all)
+    }
+
+    fn next(&mut self) -> Option<Vec<T>> {
+        self.0.pop()
+    }
+
+    /// Em duas metades, para perguntar de novo.
+    fn split(&mut self, mut batch: Vec<T>) {
+        let second = batch.split_off(batch.len() / 2);
+        self.0.push(second);
+        self.0.push(batch);
+    }
+
+    /// O lote recusado se divide até sobrar só quem o Scryfall não aceita, que é
+    /// devolvido. Falha que não é recusa encerra a lista.
+    fn refused(
+        &mut self,
+        mut batch: Vec<T>,
+        failure: Failure,
+    ) -> Result<Option<(T, SearchError)>, SearchError> {
+        match failure {
+            Failure::Down(error) => Err(error),
+            Failure::Refused(_) if batch.len() > 1 => {
+                self.split(batch);
+                Ok(None)
+            }
+            Failure::Refused(error) => Ok(batch.pop().map(|one| (one, error))),
+        }
+    }
+}
+
+type Names = BTreeMap<String, Name>;
+/// Pela edição e pela carta. `None` quando ela não existe.
+type Editions = BTreeMap<(Set, String), Option<Printing>>;
+
+#[derive(Default)]
+struct List {
+    asked: Vec<Asked>,
+    names: Names,
+    /// Os nomes com parêntese.
+    wholes: Names,
+    editions: Editions,
+    /// Todas as impressões vistas, do aparelho e da rede.
+    seen: Vec<Printing>,
+    /// As que vieram da rede.
+    fresh: Vec<Printing>,
+}
+
+pub(crate) async fn resolve(
+    inner: &Inner,
+    entries: Vec<ParsedEntry>,
+    progress: &dyn Fn(Progress),
+) -> Vec<ResolvedEntry> {
+    let total = entries.len();
+    let report = |list: &List| {
+        let done = list
+            .asked
+            .iter()
+            .filter(|asked| list.settle(asked).is_some());
+        let done = done.count();
+        progress(Progress { done, total });
+    };
+    progress(Progress { done: 0, total });
+    let mut list = List::new(entries);
+    list.look_in_the_device(inner).await;
+    report(&list);
+    let error = list.look_in_the_web(inner, &report).await.err();
+    inner.remember(&list.fresh).await;
+    let error_of_all =
+        error.unwrap_or_else(|| SearchError::Failed("linha sem resposta".to_owned()));
+    let asked = std::mem::take(&mut list.asked);
+    asked
+        .into_iter()
+        .map(|asked| {
+            let known = || list.settle_offline(&asked);
+            let resolution = list.settle(&asked).or_else(known);
+            let error = || list.names[&asked.key].error.clone();
+            let error = || Resolution::Unreached(error().unwrap_or_else(|| error_of_all.clone()));
+            ResolvedEntry {
+                resolution: resolution.unwrap_or_else(error),
+                entry: asked.entry,
+            }
+        })
+        .collect()
+}
+
+impl List {
+    fn new(entries: Vec<ParsedEntry>) -> Self {
+        let mut list = Self::default();
+        for entry in entries {
+            let whole = whole_name(&entry);
+            let asked = Asked {
+                key: enter(&mut list.names, &entry.name),
+                whole: whole.map(|whole| enter(&mut list.wholes, &whole)),
+                set: entry.set_code.as_ref().map(|code| Set {
+                    code: code.to_lowercase(),
+                    number: entry.collector_number.clone(),
+                }),
+                entry,
+            };
+            list.asked.push(asked);
+        }
+        list
+    }
+
+    /// O nome em inglês que o aparelho conhece já basta. Os outros podem ser também
+    /// de uma carta que ele nunca viu: perguntam à rede.
+    async fn look_in_the_device(&mut self, inner: &Inner) {
+        let names = || self.names.values().chain(self.wholes.values());
+        let texts: Vec<String> = names().map(|name| name.text.clone()).collect();
+        let Ok(found) = inner.known.by_names(texts).await else {
+            return;
+        };
+        let names = self.names.iter_mut().chain(&mut self.wholes);
+        for ((key, name), mut printings) in names.zip(found) {
+            printings.retain(goes_in_a_deck);
+            let cards = best(&printings, key);
+            let is_sure = |(how, card): &(Match, FoundCard)| {
+                matches!(how, Match::English { is_face: false }) && is_shown(&card.printing)
+            };
+            let is_sure = cards.first().is_some_and(is_sure);
+            let cards: Vec<_> = cards.into_iter().map(|(_, card)| card).collect();
+            if is_sure {
+                name.cards = Some(cards);
+            } else {
+                name.known = cards;
+            }
+            self.seen.extend(printings);
+        }
+        self.prefer_wholes();
+    }
+
+    async fn look_in_the_web(
+        &mut self,
+        inner: &Inner,
+        report: &dyn Fn(&Self),
+    ) -> Result<(), SearchError> {
+        // Os nomes em inglês, inclusive de uma face.
+        let names = unanswered(&self.names);
+        self.ask_english(inner, names, false, report).await?;
+        let missing = |asked: &&Asked| self.names[&asked.key].is_open();
+        let wholes = self.asked.iter().filter(missing);
+        let mut wholes: Vec<_> = wholes.filter_map(|asked| asked.whole.clone()).collect();
+        wholes.sort();
+        wholes.dedup();
+        self.ask_english(inner, wholes, true, report).await?;
+        for step in [Step::Paper, Step::Portuguese, Step::Any] {
+            self.ask_printed(inner, step, report).await?;
+        }
+        self.ask_editions(inner, report).await
+    }
+
+    /// Pergunta pelos nomes em inglês, ou por aqueles com o parêntese.
+    async fn ask_english(
+        &mut self,
+        inner: &Inner,
+        keys: Vec<String>,
+        is_whole: bool,
+        report: &dyn Fn(&Self),
+    ) -> Result<(), SearchError> {
+        let mut left = Batches::new(batches(&keys));
+        while let Some(keys) = left.next() {
+            let names = if is_whole { &self.wholes } else { &self.names };
+            let answered = collection(inner, &by_name(names, &keys)).await;
+            let printings = match &answered {
+                Ok(page) => self.keep(page.printings(), &keys),
+                Err(_) => Vec::new(),
+            };
+            let names = if is_whole {
+                &mut self.wholes
+            } else {
+                &mut self.names
+            };
+            match answered {
+                Ok(page) => {
+                    answer(names, &keys, &printings);
+                    note_digital(names, &keys, &page.digital());
+                }
+                Err(failure) => {
+                    if let Some((key, error)) = left.refused(keys, failure)? {
+                        fail(names, &key, error);
+                    }
+                }
+            }
+            if is_whole {
+                self.prefer_wholes();
+            }
+            report(self);
+        }
+        Ok(())
+    }
+
+    /// Pergunta pelos nomes impressos, em papel. No último passo, o nome que ninguém tem
+    /// não existe.
+    async fn ask_printed(
+        &mut self,
+        inner: &Inner,
+        step: Step,
+        report: &dyn Fn(&Self),
+    ) -> Result<(), SearchError> {
+        let mut keys = unanswered(&self.names);
+        if step == Step::Paper {
+            keys.retain(|key| !self.names[key].digital.is_empty());
+        }
+        let mut left = Batches::new(queries(&self.names, keys));
+        while let Some(keys) = left.next() {
+            let names = keys.iter().map(|key| &self.names[key].text);
+            let names: Vec<_> = names.map(|name| quoted(name)).collect();
+            let query = format!("{} ({})", step.filter(), names.join(" or "));
+            match inner.page(&query, "unique=cards").await {
+                // A resposta não coube numa página: pode faltar carta de qualquer um.
+                Ok(page) if page.has_more && keys.len() > 1 => left.split(keys),
+                Ok(page) => {
+                    let printings = self.keep(page.printings(), &keys);
+                    answer(&mut self.names, &keys, &printings);
+                    if step == Step::Any {
+                        self.conclude(&keys, &page, &mut left);
+                    }
+                }
+                Err(failure) => {
+                    if let Some((key, error)) = left.refused(keys, failure)? {
+                        fail(&mut self.names, &key, error);
+                    }
+                }
+            }
+            report(self);
+        }
+        Ok(())
+    }
+
+    /// Os nomes sem carta não existem, se a resposta dá essa certeza. Cada carta vem numa
+    /// impressão só: a que veio por um nome pode ter escondido a de outro, que é
+    /// perguntado de novo sozinho.
+    fn conclude(&mut self, keys: &[String], page: &Page, left: &mut Batches<String>) {
+        for key in keys.iter().rev() {
+            let Some(name) = self.names.get_mut(key).filter(|name| name.is_open()) else {
+                continue;
+            };
+            if page.has_more {
+                let error = SearchError::Failed(format!("cartas demais para {}", name.text));
+                name.error = Some(error);
+            } else if keys.len() == 1 || page.data.is_empty() {
+                name.cards = Some(Vec::new());
+            } else {
+                left.0.push(vec![key.clone()]);
+            }
+        }
+    }
+
+    async fn ask_editions(
+        &mut self,
+        inner: &Inner,
+        report: &dyn Fn(&Self),
+    ) -> Result<(), SearchError> {
+        let mut left = Batches::new(batches(&self.missing_editions()));
+        while let Some(wanted) = left.next() {
+            let ids: Vec<Value> = wanted.iter().map(|(_, id)| id.clone()).collect();
+            match collection(inner, &ids).await {
+                Ok(page) => {
+                    let printings = page.printings();
+                    for ((set, oracle), _) in wanted {
+                        let is_it = |p: &&Printing| set.has(p) && p.oracle_id == oracle;
+                        let found = printings.iter().find(is_it).cloned();
+                        self.fresh.extend(found.clone());
+                        self.editions.insert((set, oracle), found);
+                    }
+                }
+                Err(failure) => {
+                    if let Some((((_, oracle), _), error)) = left.refused(wanted, failure)? {
+                        for name in self.names.values_mut().filter(|name| name.has(&oracle)) {
+                            name.error = Some(error.clone());
+                        }
+                    }
+                }
+            }
+            report(self);
+        }
+        Ok(())
+    }
+
+    /// Guarda as impressões que servem a um dos nomes pedidos. As outras ninguém pediu.
+    fn keep(&mut self, mut printings: Vec<Printing>, keys: &[String]) -> Vec<Printing> {
+        printings.retain(|printing| keys.iter().any(|key| matches(printing, key).is_some()));
+        self.seen.extend(printings.iter().cloned());
+        self.fresh.extend(printings.iter().cloned());
+        printings
+    }
+
+    /// A linha cujo parêntese é do nome, e não uma edição, passa a pedir só o nome.
+    fn prefer_wholes(&mut self) {
+        for asked in &mut self.asked {
+            let name = asked.whole.as_ref().and_then(|key| self.wholes.get(key));
+            let Some(cards) = name.and_then(|name| name.cards.clone()) else {
+                continue;
+            };
+            let Some(key) = asked.whole.take() else {
+                continue;
+            };
+            let name = self.names.entry(key.clone()).or_default();
+            name.cards = Some(cards);
+            asked.key = key;
+            asked.set = None;
+        }
+        // O nome sem o parêntese, se ninguém mais o usa, não precisa de resposta.
+        let used: BTreeSet<_> = self.asked.iter().map(|asked| &asked.key).collect();
+        self.names.retain(|key, _| used.contains(key));
+    }
+
+    /// As edições pedidas que ainda não se viram, com o que pedir ao Scryfall.
+    fn missing_editions(&self) -> Vec<((Set, String), Value)> {
+        let mut missing = BTreeMap::new();
+        for asked in &self.asked {
+            let (Some(set), Some(cards)) = (&asked.set, &self.names[&asked.key].cards) else {
+                continue;
+            };
+            for card in cards {
+                if !matches!(self.edition(set, card), Sought::Unknown) {
+                    continue;
+                }
+                let id = match &set.number {
+                    Some(number) => json!({"set": set.code, "collector_number": number}),
+                    None => json!({"set": set.code, "name": first_face(&card.printing.name)}),
+                };
+                missing.insert((set.clone(), card.printing.oracle_id.clone()), id);
+            }
+        }
+        missing.into_iter().collect()
+    }
+
+    fn edition(&self, set: &Set, card: &FoundCard) -> Sought<'_> {
+        let oracle = &card.printing.oracle_id;
+        let is_it = |p: &&Printing| set.has(p) && p.oracle_id == *oracle && is_shown(p);
+        if let Some(seen) = self.seen.iter().find(is_it) {
+            return Sought::Is(seen);
+        }
+        match self.editions.get(&(set.clone(), oracle.clone())) {
+            Some(Some(printing)) => Sought::Is(printing),
+            Some(None) => Sought::Missing,
+            None => Sought::Unknown,
+        }
+    }
+
+    /// A resposta da linha, se já se sabe.
+    fn settle(&self, asked: &Asked) -> Option<Resolution> {
+        let cards = self.names[&asked.key].cards.as_ref()?;
+        let Some(set) = &asked.set else {
+            let found = choose(asked, cards).or_else(|| self.without_paper(asked));
+            return Some(found.unwrap_or(Resolution::NotFound));
+        };
+        let mut is_known = true;
+        for card in cards {
+            match self.edition(set, card) {
+                Sought::Is(printing) => return Some(listed(asked, card, printing)),
+                Sought::Missing => {}
+                Sought::Unknown => is_known = false,
+            }
+        }
+        if !is_known {
+            return None;
+        }
+        Some(
+            match choose(asked, cards).or_else(|| self.without_paper(asked)) {
+                Some(Resolution::Found(card)) => Resolution::OtherEdition(card),
+                Some(other) => other,
+                None => Resolution::NotFound,
+            },
+        )
+    }
+
+    /// A carta que só existe nos jogos digitais entra só com o nome, como pendente.
+    fn without_paper(&self, asked: &Asked) -> Option<Resolution> {
+        let card = self.names[&asked.key].digital.first()?;
+        Some(Resolution::Found(ready(asked, card, None)))
+    }
+
+    /// Sem rede, o nome já visto serve. A edição pedida que não se viu, não: a linha
+    /// fica para depois, em vez de trocar de edição calada.
+    fn settle_offline(&self, asked: &Asked) -> Option<Resolution> {
+        let cards = &self.names[&asked.key].known;
+        let Some(set) = &asked.set else {
+            return choose(asked, cards);
+        };
+        cards.iter().find_map(|card| match self.edition(set, card) {
+            Sought::Is(printing) => Some(listed(asked, card, printing)),
+            Sought::Missing | Sought::Unknown => None,
+        })
+    }
+}
+
+/// A única carta do nome, ou as que o usuário tem de separar.
+fn choose(asked: &Asked, cards: &[FoundCard]) -> Option<Resolution> {
+    match cards {
+        [] => None,
+        [card] => {
+            let printing = NewPrinting::Suggested(card.printing.clone());
+            Some(Resolution::Found(ready(asked, card, Some(printing))))
+        }
+        cards => Some(Resolution::Ambiguous(cards.to_vec())),
+    }
+}
+
+fn listed(asked: &Asked, card: &FoundCard, printing: &Printing) -> Resolution {
+    let printing = NewPrinting::Asked(printing.clone());
+    Resolution::Found(ready(asked, card, Some(printing)))
+}
+
+fn ready(asked: &Asked, card: &FoundCard, printing: Option<NewPrinting>) -> Box<NewDeckCard> {
+    Box::new(NewDeckCard {
+        name: card.name.clone(),
+        zone: asked.entry.zone,
+        quantity: asked.entry.quantity,
+        finish: asked.entry.finish,
+        proxy: false,
+        printing,
+    })
+}
+
+fn enter(names: &mut Names, text: &str) -> String {
+    let key = key(text);
+    let name = names.entry(key.clone()).or_default();
+    if name.text.is_empty() {
+        text.clone_into(&mut name.text);
+        // Uma linha de separação não é carta, e não vale um pedido.
+        if !can_be_asked(text) {
+            name.cards = Some(Vec::new());
+        }
+    }
+    key
+}
+
+fn whole_name(entry: &ParsedEntry) -> Option<String> {
+    let code = entry.set_code.as_ref()?;
+    let whole = format!("{} ({code})", entry.name);
+    let is_there = normalize_name(&entry.raw).contains(&normalize_name(&whole));
+    (is_there && entry.collector_number.is_none()).then_some(whole)
+}
+
+fn unanswered(names: &Names) -> Vec<String> {
+    let missing = names.iter().filter(|(_, name)| name.is_open());
+    missing.map(|(key, _)| key.clone()).collect()
+}
+
+/// Anota as cartas achadas.
+fn answer(names: &mut Names, keys: &[String], printings: &[Printing]) {
+    for key in keys {
+        let cards = best(printings, key);
+        if let Some(name) = names.get_mut(key)
+            && !cards.is_empty()
+        {
+            name.cards = Some(cards.into_iter().map(|(_, card)| card).collect());
+        }
+    }
+}
+
+fn note_digital(names: &mut Names, keys: &[String], printings: &[Printing]) {
+    for key in keys {
+        if let Some(name) = names.get_mut(key) {
+            let cards = best(printings, key).into_iter();
+            name.digital = cards.map(|(_, card)| card).collect();
+        }
+    }
+}
+
+fn fail(names: &mut Names, key: &str, error: SearchError) {
+    if let Some(name) = names.get_mut(key) {
+        name.error = Some(error);
+    }
+}
+
+fn batches<T: Clone>(all: &[T]) -> Vec<Vec<T>> {
+    all.chunks(BATCH).map(<[T]>::to_vec).collect()
+}
+
+/// Os nomes em perguntas que cabem no limite de tamanho.
+fn queries(names: &Names, keys: Vec<String>) -> Vec<Vec<String>> {
+    let mut all: Vec<Vec<String>> = Vec::new();
+    let mut size = 0;
+    for key in keys {
+        let more = quoted(&names[&key].text).chars().count() + " or ".len();
+        size += more;
+        match all.last_mut() {
+            Some(last) if last.len() < QUERY_NAMES && size <= QUERY_CHARS => last.push(key),
+            _ => {
+                all.push(vec![key]);
+                size = more;
+            }
+        }
+    }
+    all
+}
+
+fn quoted(name: &str) -> String {
+    format!("!\"{}\"", unquoted(name))
+}
+
+/// O pedido de lista só acha a carta de duas faces pela primeira.
+fn first_face(name: &str) -> &str {
+    let first = name.split('/').next().unwrap_or(name).trim();
+    if first.is_empty() { name } else { first }
+}
+
+fn by_name(names: &Names, keys: &[String]) -> Vec<Value> {
+    let texts = keys.iter().map(|key| &*names[key].text);
+    texts
+        .map(|text| json!({"name": first_face(text)}))
+        .collect()
+}
+
+async fn collection(inner: &Inner, ids: &[Value]) -> Result<Page, Failure> {
+    let body = json!({ "identifiers": ids }).to_string();
+    let text = inner.client.post("/cards/collection", body).await?;
+    Ok(Page::read(&text)?)
+}

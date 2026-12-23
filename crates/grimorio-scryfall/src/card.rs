@@ -1,0 +1,292 @@
+//! A carta como o Scryfall a manda, e os nomes por que ela é achada.
+
+use grimorio_core::card_meta::Color;
+use grimorio_core::csv::CardFinish;
+use grimorio_core::decks::Printing;
+use grimorio_core::search::{Edition, FoundCard, SearchError};
+use grimorio_core::text::normalize_name;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Page {
+    pub(crate) data: Vec<Card>,
+    #[serde(default)]
+    pub(crate) has_more: bool,
+}
+
+impl Page {
+    pub(crate) fn read(text: &str) -> Result<Self, SearchError> {
+        serde_json::from_str(text).map_err(|error| SearchError::Failed(error.to_string()))
+    }
+
+    /// As cartas de papel.
+    pub(crate) fn printings(&self) -> Vec<Printing> {
+        self.cards(false)
+    }
+
+    /// As impressões que só existem nos jogos digitais.
+    pub(crate) fn digital(&self) -> Vec<Printing> {
+        self.cards(true)
+    }
+
+    fn cards(&self, is_digital: bool) -> Vec<Printing> {
+        let cards = self.data.iter();
+        let cards = cards.filter(|card| card.is_digital() == is_digital);
+        let printings = cards.filter_map(Card::printing);
+        printings.filter(goes_in_a_deck).collect()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[expect(clippy::struct_field_names, reason = "são os nomes do Scryfall")]
+pub(crate) struct Card {
+    id: String,
+    lang: String,
+    layout: String,
+    set: String,
+    set_name: Option<String>,
+    collector_number: String,
+    released_at: Option<String>,
+    #[serde(default)]
+    finishes: Vec<String>,
+    #[serde(default)]
+    games: Vec<String>,
+    #[serde(default)]
+    color_identity: Vec<String>,
+    #[serde(default)]
+    card_faces: Vec<Face>,
+    #[serde(flatten)]
+    whole: Face,
+}
+
+/// O que tanto a carta quanto cada face podem trazer.
+#[derive(Debug, Deserialize)]
+struct Face {
+    name: String,
+    oracle_id: Option<String>,
+    printed_name: Option<String>,
+    flavor_name: Option<String>,
+    cmc: Option<f64>,
+    type_line: Option<String>,
+    oracle_text: Option<String>,
+    mana_cost: Option<String>,
+    colors: Option<Vec<String>>,
+    image_uris: Option<IgnoredAny>,
+}
+
+/// O que o Scryfall também chama de carta, e não vai num deck.
+const NOT_CARDS: [&str; 4] = ["token", "double_faced_token", "emblem", "art_series"];
+
+pub(crate) fn goes_in_a_deck(printing: &Printing) -> bool {
+    !NOT_CARDS.contains(&&*printing.layout)
+}
+
+impl Card {
+    fn is_digital(&self) -> bool {
+        !self.games.is_empty() && !self.games.iter().any(|game| game == "paper")
+    }
+
+    /// `None` na que não diz de que carta é: não há como guardá-la.
+    pub(crate) fn printing(&self) -> Option<Printing> {
+        let whole = &self.whole;
+        // A reversível é a mesma carta dos dois lados: vale a primeira face.
+        let twice = self.layout == "reversible_card"
+            && self
+                .card_faces
+                .iter()
+                .all(|face| face.name == self.card_faces[0].name);
+        let faces = match self.card_faces.first() {
+            Some(first) if twice => std::slice::from_ref(first),
+            _ => &self.card_faces,
+        };
+        let name = match faces.first() {
+            Some(first) if twice => &first.name,
+            _ => &whole.name,
+        };
+        let join = |field: fn(&Face) -> Option<&String>, between: &str| {
+            let of_faces = || {
+                let all = faces
+                    .iter()
+                    .filter_map(field)
+                    .filter(|text| !text.is_empty());
+                all.map(String::as_str).collect::<Vec<_>>().join(between)
+            };
+            field(whole).cloned().unwrap_or_else(of_faces)
+        };
+        // Face sem nome próprio nesta impressão fica com o inglês.
+        let named = |field: fn(&Face) -> Option<&String>| {
+            let of_faces = || {
+                faces.iter().any(|face| field(face).is_some()).then(|| {
+                    let all = faces
+                        .iter()
+                        .map(|face| field(face).unwrap_or(&face.name).as_str());
+                    all.collect::<Vec<_>>().join(" // ")
+                })
+            };
+            field(whole).cloned().or_else(of_faces)
+        };
+        let printed = named(|face| face.printed_name.as_ref());
+        let flavor = named(|face| face.flavor_name.as_ref());
+        let printed_name = if self.lang == "en" {
+            flavor.or(printed)
+        } else {
+            printed.or(flavor)
+        };
+        let has_color = |color: &Color| {
+            let is_it = |colors: &Vec<String>| colors.iter().any(|c| letter(c) == Some(*color));
+            match &whole.colors {
+                Some(colors) => is_it(colors),
+                None => faces
+                    .iter()
+                    .filter_map(|face| face.colors.as_ref())
+                    .any(is_it),
+            }
+        };
+        let in_identity = |color: &Color| {
+            self.color_identity
+                .iter()
+                .any(|c| letter(c) == Some(*color))
+        };
+        let first_face = |face: &Face| face.oracle_id.clone();
+        Some(Printing {
+            id: self.id.clone(),
+            oracle_id: first_face(whole).or_else(|| faces.iter().find_map(first_face))?,
+            set_code: self.set.clone(),
+            collector_number: self.collector_number.clone(),
+            lang: self.lang.clone(),
+            name: name.clone(),
+            printed_name: printed_name.filter(|printed| printed != name),
+            type_line: join(|face| face.type_line.as_ref(), " // "),
+            oracle_text: join(|face| face.oracle_text.as_ref(), "\n//\n"),
+            mana_cost: join(|face| face.mana_cost.as_ref(), " // "),
+            mana_value: whole
+                .cmc
+                .or_else(|| faces.iter().find_map(|face| face.cmc))
+                .unwrap_or(0.0),
+            colors: Color::ALL.into_iter().filter(has_color).collect(),
+            color_identity: Color::ALL.into_iter().filter(in_identity).collect(),
+            layout: self.layout.clone(),
+            has_back: self
+                .card_faces
+                .get(1)
+                .is_some_and(|back| back.image_uris.is_some()),
+        })
+    }
+
+    pub(crate) fn edition(&self) -> Option<Edition> {
+        let finish = |code: &String| CardFinish::from_code(code);
+        Some(Edition {
+            card: found(self.printing()?),
+            set_name: self.set_name.clone(),
+            released_at: self.released_at.clone(),
+            finishes: self.finishes.iter().filter_map(finish).collect(),
+        })
+    }
+}
+
+fn letter(code: &str) -> Option<Color> {
+    code.chars().next().and_then(Color::from_letter)
+}
+
+/// O nome a mostrar: o impresso em português ou, em inglês, o de sabor. Carta em
+/// outro idioma aparece com o nome em inglês.
+pub(crate) fn found(printing: Printing) -> FoundCard {
+    let printed = printing
+        .printed_name
+        .as_ref()
+        .filter(|_| is_shown(&printing));
+    FoundCard {
+        name: printed.unwrap_or(&printing.name).clone(),
+        printing,
+    }
+}
+
+/// Nos idiomas que o aplicativo mostra.
+pub(crate) fn is_shown(printing: &Printing) -> bool {
+    matches!(&*printing.lang, "en" | "pt")
+}
+
+/// O nome para comparar: só letras, números e sublinhados, sem acento nem caixa. Assim
+/// valem iguais o apóstrofo reto e o curvo, e "Fire/Ice" e "Fire // Ice". O sublinhado
+/// conta: "_____ Goblin" não é "Goblin".
+pub(crate) fn key(name: &str) -> String {
+    let name = normalize_name(name).replace('æ', "ae");
+    let bare: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    if bare.is_empty() { name } else { bare }
+}
+
+/// O Scryfall não conta os sinais: perguntar por "-----" traz todas as cartas. Só o
+/// sublinhado ele conta, e há carta que se chama "_____".
+pub(crate) fn can_be_asked(name: &str) -> bool {
+    let name = name.trim();
+    name.chars().any(char::is_alphanumeric) || (!name.is_empty() && name.chars().all(|c| c == '_'))
+}
+
+/// Como um nome serve a uma carta, do melhor para o pior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Match {
+    English {
+        is_face: bool,
+    },
+    /// Nome de sabor, numa impressão em inglês.
+    Flavor {
+        is_face: bool,
+    },
+    Portuguese {
+        is_face: bool,
+    },
+    Other {
+        is_face: bool,
+    },
+}
+
+pub(crate) fn matches(printing: &Printing, wanted: &str) -> Option<Match> {
+    let is_face = |name: &str| {
+        if key(name) == wanted {
+            return Some(false);
+        }
+        let has = name.contains(" // ") && name.split(" // ").any(|face| key(face) == wanted);
+        has.then_some(true)
+    };
+    if let Some(is_face) = is_face(&printing.name) {
+        return Some(Match::English { is_face });
+    }
+    let is_face = is_face(printing.printed_name.as_deref()?)?;
+    Some(match &*printing.lang {
+        "en" => Match::Flavor { is_face },
+        "pt" => Match::Portuguese { is_face },
+        _ => Match::Other { is_face },
+    })
+}
+
+/// As cartas que melhor servem ao nome: uma impressão de cada, de preferência num
+/// idioma que se mostra.
+pub(crate) fn best<'a>(
+    printings: impl IntoIterator<Item = &'a Printing>,
+    wanted: &str,
+) -> Vec<(Match, FoundCard)> {
+    let all = printings.into_iter();
+    let mut all: Vec<_> = all
+        .filter_map(|printing| Some((matches(printing, wanted)?, printing)))
+        .collect();
+    all.sort_by_key(|(how, printing)| (*how, !is_shown(printing), printing.lang != "en"));
+    let first = all.first().map(|(how, _)| *how);
+    let mut out: Vec<(Match, FoundCard)> = Vec::new();
+    for (how, printing) in all {
+        let is_new = out
+            .iter()
+            .all(|(_, card)| card.printing.oracle_id != printing.oracle_id);
+        if Some(how) == first && is_new {
+            let mut card = found(printing.clone());
+            if matches!(how, Match::English { .. }) {
+                card.name.clone_from(&printing.name);
+            }
+            out.push((how, card));
+        }
+    }
+    out
+}

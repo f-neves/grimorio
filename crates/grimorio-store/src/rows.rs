@@ -28,6 +28,13 @@ pub(crate) const COLLECTION_CARD: &str = "
            p.mana_value, p.colors, p.color_identity, p.layout, p.has_back
     FROM collection c LEFT JOIN printings p ON p.id = c.printing_id";
 
+/// Colunas lidas por [`printing`], na ordem dela.
+pub(crate) const PRINTING: &str = "
+    SELECT p.id, p.oracle_id, p.set_code, p.collector_number, p.lang, p.name,
+           p.printed_name, p.type_line, p.oracle_text, p.mana_cost,
+           p.mana_value, p.colors, p.color_identity, p.layout, p.has_back
+    FROM printings p";
+
 pub(crate) fn deck_card(row: &Row<'_>) -> Result<DeckCard> {
     Ok(DeckCard {
         id: DeckCardId(row.get(0)?),
@@ -68,7 +75,7 @@ pub(crate) fn collection_card(row: &Row<'_>) -> Result<CollectionCard> {
 }
 
 /// `first` é a coluna do id; as outras vêm na ordem da tabela.
-fn printing(row: &Row<'_>, id: String, first: usize) -> Result<Printing> {
+pub(crate) fn printing(row: &Row<'_>, id: String, first: usize) -> Result<Printing> {
     Ok(Printing {
         id,
         oracle_id: row.get(first + 1)?,
@@ -133,45 +140,47 @@ pub(crate) fn save_printing(conn: &Connection, new: &Printing) -> Result<bool> {
     Ok(changed)
 }
 
-/// Leva para o `oracle_id` novo os nomes que os decks aprenderam, se nenhuma
-/// impressão ficou com o velho.
+/// Leva para o `oracle_id` novo os nomes que cada deck aprendeu, a não ser que ainda
+/// haja impressão com o velho e linha do próprio deck com ele.
 fn rename_card(conn: &Connection, old: &str, new: &str) -> Result<()> {
-    let is_used = conn
-        .prepare_cached("SELECT 1 FROM printings WHERE oracle_id = ?1")?
-        .exists([old])?;
-    if is_used {
-        return Ok(());
-    }
+    let moves = "oracle_id = ?1 AND deleted_at IS NULL AND NOT (
+           EXISTS (SELECT 1 FROM printings WHERE oracle_id = ?1)
+           AND EXISTS (SELECT 1 FROM deck_cards c
+                       WHERE c.deck_id = old.deck_id AND c.oracle_id = ?1
+                         AND c.deleted_at IS NULL))";
     // O deck que já tem o nome com o novo fica com um só.
     conn.prepare_cached(&format!(
         "UPDATE deck_names AS old SET deleted_at = {NOW}
-         WHERE oracle_id = ?1 AND deleted_at IS NULL AND EXISTS (
+         WHERE {moves} AND EXISTS (
            SELECT 1 FROM deck_names new
            WHERE new.deck_id = old.deck_id AND new.name = old.name
              AND new.is_face = old.is_face AND new.oracle_id = ?2 AND new.deleted_at IS NULL)"
     ))?
     .execute([old, new])?;
-    conn.prepare_cached(
-        "UPDATE deck_names SET oracle_id = ?2 WHERE oracle_id = ?1 AND deleted_at IS NULL",
-    )?
+    conn.prepare_cached(&format!(
+        "UPDATE deck_names AS old SET oracle_id = ?2 WHERE {moves}"
+    ))?
     .execute([old, new])?;
     Ok(())
 }
 
 /// Leva a marca de usada em múltiplos decks para o `oracle_id` novo, a não ser que
-/// ainda haja impressão e linha com o velho. Marcadas as duas, fica a quantidade
-/// maior.
+/// ainda haja impressão e linha com o velho. Linha de deck apagado não conta. Marcadas
+/// as duas, fica a quantidade maior.
 fn move_shared(conn: &Connection, old: &str, new: &str) -> Result<()> {
-    let has = |table: &str, live: &str| {
-        conn.prepare_cached(&format!(
-            "SELECT 1 FROM {table} WHERE oracle_id = ?1 {live}"
-        ))?
-        .exists([old])
-    };
-    let live = "AND deleted_at IS NULL";
-    if has("printings", "")? && (has("deck_cards", live)? || has("collection", live)?) {
+    let is_used = conn
+        .prepare_cached(
+            "SELECT 1 WHERE EXISTS (SELECT 1 FROM printings WHERE oracle_id = ?1) AND (
+               EXISTS (SELECT 1 FROM collection WHERE oracle_id = ?1 AND deleted_at IS NULL)
+               OR EXISTS (SELECT 1 FROM deck_cards c JOIN decks d ON d.id = c.deck_id
+                          WHERE c.oracle_id = ?1 AND c.deleted_at IS NULL
+                            AND d.deleted_at IS NULL))",
+        )?
+        .exists([old])?;
+    if is_used {
         return Ok(());
     }
+    let live = "AND deleted_at IS NULL";
     let is_marked = conn
         .prepare_cached(
             "UPDATE shared_cards SET quantity = MAX(quantity, (

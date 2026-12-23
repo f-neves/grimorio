@@ -8,7 +8,7 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
     CardKey, CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckSummary,
-    DeckWritten, NewDeckCard, Printing, PrintingChange, over_limit,
+    DeckWritten, NewDeckCard, NewPrinting, Printing, PrintingChange, over_limit,
 };
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
@@ -17,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::lines::{
     NOW, UUID, add_quantity, check_printing, filled, merge_tags, point_to, remove, reorder, unique,
 };
-use crate::names::{Named, find_cards, forget};
+use crate::names::{Named, find_cards, forget, forget_name};
 use crate::rows::{DECK_CARD, deck_card, save_printing};
 use crate::{Outcome, Store, failed};
 
@@ -108,8 +108,8 @@ impl Store {
         self.write(|tx| {
             summary(tx, deck)?;
             let mut touched = Touched::default();
-            if let Some(printing) = &card.printing {
-                touched.save_printing(tx, deck, printing)?;
+            if let Some(new) = &card.printing {
+                touched.save_printing(tx, deck, new.printing())?;
             }
             touched.changed(put(tx, deck, &line)?);
             touched.finish(tx)
@@ -202,17 +202,20 @@ impl Store {
             }
             let edits = changes.iter().map(|change| {
                 let card = read_card(tx, &change.card)?;
-                if let Some(old) = &card.oracle_id
-                    && *old != change.printing.oracle_id
-                {
-                    forget(tx, &card.deck_id, old)?;
-                }
                 let name = match &change.name {
                     Some(name) => {
                         filled(name).ok_or_else(|| StoreError::Invalid("carta sem nome".into()))?
                     }
                     None => &card.name,
                 };
+                if let Some(old) = &card.oracle_id {
+                    if *old != change.printing.oracle_id {
+                        forget(tx, &card.deck_id, old)?;
+                    } else if normalize_name(name) != normalize_name(&card.name) {
+                        let corrected = (card.deck_id.clone(), old.clone(), card.name.clone());
+                        touched.corrected.push(corrected);
+                    }
+                }
                 let line = Line {
                     name: name.to_owned(),
                     printing_id: Some(change.printing.id.clone()),
@@ -230,8 +233,8 @@ impl Store {
         self.write(|tx| {
             summary(tx, deck)?;
             let mut touched = Touched::default();
-            for printing in cards.iter().filter_map(|card| card.printing.as_ref()) {
-                touched.save_printing(tx, deck, printing)?;
+            for new in cards.iter().filter_map(|card| card.printing.as_ref()) {
+                touched.save_printing(tx, deck, new.printing())?;
             }
             let current = deck_cards(tx, deck)?;
             for cited in cite(tx, deck, &current, cards)? {
@@ -311,19 +314,50 @@ struct Known<'a> {
     line: Line,
     key: CardKey,
     printing: Option<&'a Printing>,
+    /// A edição que a lista só sugere. A `line` fica sem ela.
+    suggestion: Option<&'a Printing>,
     /// A linha do deck, se for de lá.
     row: Option<&'a DeckCard>,
 }
 
 impl<'a> Known<'a> {
-    fn new(line: Line, printing: Option<&'a Printing>, row: Option<&'a DeckCard>) -> Self {
+    fn asked(card: &'a NewDeckCard) -> Outcome<Self> {
+        let mut line = Line::new(card)?;
+        let printing = card.printing.as_ref().map(NewPrinting::printing);
         let key = line.key(printing);
-        Self {
+        let suggestion = card.printing.as_ref().and_then(NewPrinting::suggestion);
+        if suggestion.is_some() {
+            line.printing_id = None;
+            line.oracle_id = None;
+        }
+        Ok(Self {
             line,
             key,
             printing,
-            row,
+            suggestion,
+            row: None,
+        })
+    }
+
+    fn of(row: &'a DeckCard) -> Self {
+        let line = Line::of(row);
+        let printing = row.printing.as_ref();
+        Self {
+            key: line.key(printing),
+            line,
+            printing,
+            suggestion: None,
+            row: Some(row),
         }
+    }
+
+    /// A linha na edição sugerida, se houver uma.
+    fn suggested(&self) -> Option<Line> {
+        self.suggestion.map(|printing| Line {
+            printing_id: Some(printing.id.clone()),
+            oracle_id: Some(printing.oracle_id.clone()),
+            ..self.line.clone()
+        })
     }
 
     fn is_identified(&self) -> bool {
@@ -353,10 +387,10 @@ fn cite<'a>(
     let mut lines = Vec::new();
     // A lista vem antes do deck: a carta que ela não abriu fica de fora.
     for card in cards {
-        lines.push(Known::new(Line::new(card)?, card.printing.as_ref(), None));
+        lines.push(Known::asked(card)?);
     }
     for row in current {
-        lines.push(Known::new(Line::of(row), row.printing.as_ref(), Some(row)));
+        lines.push(Known::of(row));
     }
     let named: Vec<_> = lines.iter().map(Known::named).collect();
     let found = find_cards(conn, deck, &named)?;
@@ -393,7 +427,8 @@ const ZONES: [CardZone; 5] = [
 
 impl<'a> Cited<'a> {
     fn is_pending(&self) -> bool {
-        !self.asked.iter().chain(&self.old).any(Known::is_identified)
+        let mut all = self.asked.iter().chain(&self.old);
+        !all.any(|line| line.is_identified() || line.suggestion.is_some())
     }
 
     /// Entre pendentes, a de duas faces vem antes das que só têm uma: ela é dona das
@@ -451,15 +486,18 @@ impl<'a> Cited<'a> {
         let mut lines = self.quantities();
         // A edição não se perde se só as linhas sem ela ficarem.
         let mut known = self.asked.iter().chain(&self.old);
+        let known = known.find(|other| other.is_identified());
+        let known = known.map(|known| known.line.clone());
+        let suggested = || self.asked.iter().find_map(Known::suggested);
         if lines.iter().all(|line| line.printing_id.is_none())
-            && let Some(known) = known.find(|other| other.is_identified())
+            && let Some(known) = known.or_else(suggested)
             && let Some(first) = lines.first_mut()
         {
             *first = Line {
                 finish: first.finish,
                 proxy: first.proxy,
                 quantity: first.quantity,
-                ..known.line.clone()
+                ..known
             };
         }
         // Se a pendente de duas faces sai, por causa do acabamento ou de ser proxy,
@@ -481,7 +519,7 @@ impl<'a> Cited<'a> {
 
     /// As linhas que a lista pede, com as idênticas somadas. A quantidade sem
     /// edição fica primeiro com as linhas que o deck tem, da mais antiga para a
-    /// mais nova, e só o que faltar escolhe edição. Acabamento marcado só fica
+    /// mais nova, e só o que faltar escolhe edição: a sugerida, se houver. Acabamento marcado só fica
     /// com linha do mesmo acabamento.
     fn wanted(&self) -> Vec<Line> {
         fn add(all: &mut Vec<Line>, line: Line) {
@@ -504,7 +542,8 @@ impl<'a> Cited<'a> {
             .filter(|asked| !asked.is_identified())
             .collect();
         loose.sort_by_key(|asked| !asked.line.is_marked());
-        for Known { line, .. } in loose {
+        for asked in loose {
+            let line = &asked.line;
             let mut missing = line.quantity;
             for old in left.iter_mut().filter(|old| {
                 old.proxy == line.proxy && (!line.is_marked() || old.finish == line.finish)
@@ -528,7 +567,7 @@ impl<'a> Cited<'a> {
                     Line {
                         quantity: missing,
                         proxy: line.proxy,
-                        ..self.source_for(line)
+                        ..asked.suggested().unwrap_or_else(|| self.source_for(line))
                     },
                 );
             }
@@ -536,7 +575,8 @@ impl<'a> Cited<'a> {
         all
     }
 
-    /// A edição e o acabamento das cópias que faltam de uma carta sem edição: os
+    /// A edição e o acabamento das cópias que faltam de uma carta sem edição nem
+    /// sugestão: os
     /// de uma linha do deck que a lista não cita, depois os que a própria lista
     /// traz, e por último os de qualquer linha do deck. Acabamento marcado na
     /// lista vale; sem marca, vem junto da edição, salvo se a lista também a traz
@@ -634,7 +674,7 @@ impl Line {
         }
         let name =
             filled(&card.name).ok_or_else(|| StoreError::Invalid("carta sem nome".into()))?;
-        let printing = card.printing.as_ref();
+        let printing = card.printing.as_ref().map(NewPrinting::printing);
         printing.map_or(Ok(()), check_printing)?;
         Ok(Self {
             name: name.to_owned(),
@@ -698,6 +738,8 @@ struct Touched {
     decks: BTreeSet<DeckId>,
     /// As cartas das que saíram.
     left: BTreeSet<(DeckId, String)>,
+    /// O deck, a carta e o nome que uma linha dela exibia até o usuário corrigir.
+    corrected: Vec<(DeckId, String, String)>,
     /// Impressões com dados novos, e o deck que a gravação mexe.
     printings: BTreeSet<(DeckId, String)>,
 }
@@ -732,7 +774,7 @@ impl Touched {
         Ok(())
     }
 
-    /// Esquece os nomes das cartas que o deck não tem mais, relê o que mudou e confere
+    /// Esquece os nomes das cartas que o deck não tem mais e os corrigidos, relê o que mudou e confere
     /// o limite de cópias.
     fn finish(mut self, conn: &Connection) -> Outcome<CardsWritten> {
         for (deck, oracle) in &self.left {
@@ -746,6 +788,9 @@ impl Touched {
             if !is_there {
                 forget(conn, deck, oracle)?;
             }
+        }
+        for (deck, oracle, name) in &self.corrected {
+            forget_name(conn, deck, oracle, name, &deck_cards(conn, deck)?)?;
         }
         for (deck, printing) in std::mem::take(&mut self.printings) {
             let ids: Vec<DeckCardId> = conn
