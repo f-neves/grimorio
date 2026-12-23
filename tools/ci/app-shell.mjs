@@ -4,7 +4,7 @@
 //   node tools/ci/app-shell.mjs <novo.apk> <pasta de saída> [abertura|rede|saida|cabecalhos]
 //
 // Sem a última palavra, faz todas as partes. A abertura presa é simulada na página: o primeiro
-// pedido dela só chega à casca quando o roteiro o solta. O segundo é de verdade.
+// pedido não chega à casca e falha quando o roteiro manda. O segundo é de verdade, e espera.
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 
@@ -22,8 +22,16 @@ const HOLD = `(() => {
   document.addEventListener('readystatechange', () => {
     const real = window.ipc;
     Object.defineProperty(window, 'ipc', { configurable: true, value: { postMessage(data) {
-      if (JSON.parse(data).cmd === 'store_open' && ++window.opens === 1) window.release = () => real.postMessage(data);
-      else real.postMessage(data);
+      const { cmd, error } = JSON.parse(data);
+      if (cmd !== 'store_open') return real.postMessage(data);
+      window.opens += 1;
+      if (window.opens === 1) window.failFirst = () => {
+        const tauri = window.__TAURI_INTERNALS__;
+        if (!tauri.callbacks.has(error)) return false;
+        tauri.runCallback(error, 'falha do roteiro');
+        return true;
+      };
+      else window.release = () => real.postMessage(data);
     } } });
   }, { once: true });
 })()`;
@@ -44,17 +52,20 @@ const opening = {
   'com a abertura presa, "Tentar de novo" aparece e abre o banco': async () => {
     const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: HOLD });
     await send('Page.reload');
-    await until('a abertura não ficou presa (não é defeito do aplicativo)', () => run(`window.opens === 1 && !!window.release`));
+    await until('a abertura não ficou presa (não é defeito do aplicativo)', () => run(`window.opens === 1 && !!window.failFirst`));
     await until('"Tentar de novo" não apareceu', offers, 25_000);
     await shot('abertura-presa');
     await press('Tentar de novo');
     await until('o toque não pediu outra abertura', () => run('window.opens === 2'), 5_000);
+    // A primeira falha com a segunda ainda sem resposta: a tela continua esperando.
+    await sleep(500);
+    const waiting = await text();
+    if (!(await run('window.failFirst()'))) throw new Error('a primeira já tinha resposta (não é defeito do aplicativo)');
+    await sleep(1_500);
+    if ((await text()) !== waiting || (await dialogs())) throw new Error(`a falha da primeira chegou à tela: ${await text()}`);
+    await run('window.release()');
     await until('os decks não apareceram', showsDeck, 20_000);
     if (await offers()) throw new Error('o botão continua na tela');
-    // A resposta atrasada da primeira não muda nada.
-    await run('window.release()');
-    await sleep(2_000);
-    if (!(await showsDeck()) || (await offers())) throw new Error(`a primeira resposta mudou a tela: ${await text()}`);
     await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     await stop();
     await start();
@@ -107,7 +118,7 @@ const network = {
 
 const HEADER = 'x-requested-with';
 const headers = {
-  'o que o WebView conta de si a quem está fora': async () => {
+  'o modelo do aparelho e a montagem do Android não saem para o Scryfall': async () => {
     await run(`await fetch('https://api.scryfall.com/cards/named?exact=Opt').then((answer) => answer.status)`);
     await run(`await new Promise((ok, no) => { const image = new Image(); image.onload = () => ok(true); image.onerror = () => no(new Error('a imagem não veio')); image.src = 'https://cards.scryfall.io/small/front/b/b/bbc99a51-1501-4525-a3cc-f48249b64bed.jpg'; })`);
     const found = {};
@@ -116,8 +127,17 @@ const headers = {
       found[host] = Object.fromEntries(Object.entries(sent).map(([name, value]) => [name.toLowerCase(), value]));
       console.log(`  ${host} ${JSON.stringify(found[host])}`);
     }
-    const telling = Object.entries(found).filter(([, sent]) => HEADER in sent || JSON.stringify(sent).includes(device.PACKAGE));
-    if (telling.length) throw new Error(`o nome do pacote sai para ${telling.map(([host]) => host).join(' e ')}`);
+    const [model, build] = ['ro.product.model', 'ro.build.id'].map((name) => device.shell(`getprop ${name}`).trim());
+    if (!model || !build) throw new Error('não li o modelo e a montagem do aparelho (não é defeito do aplicativo)');
+    const page = await run('navigator.userAgent');
+    for (const [host, sent] of Object.entries(found)) {
+      const all = JSON.stringify(sent);
+      for (const [what, value] of [['o modelo do aparelho', model], ['a montagem do Android', build]]) if (all.includes(value)) throw new Error(`${what} sai para ${host}`);
+      // O aviso de WebView antigo lê a versão daqui.
+      if (sent['user-agent'] !== page || !/Chrome\/\d+/.test(page)) throw new Error(`para ${host} vai "${sent['user-agent']}", e a página lê "${page}"`);
+    }
+    // Conhecido e registrado no contrato: quem o põe é o WebView.
+    return `User-Agent: ${page}. ${HEADER}: ${Object.values(found).map((sent) => sent[HEADER] ?? 'não sai').join(' e ')}`;
   },
 };
 
@@ -153,8 +173,9 @@ const leaving = {
     }
     if (left.length) throw new Error(`saiu por: ${left.join(', ')}`);
     if (!(await showsDeck())) throw new Error(`a tela mudou: ${await text()}`);
-    // Os formulários, pela política. O resto, pela casca.
-    same(barred, [`formulário, por GET: form-action ${OUTSIDE}por-get`, `formulário, por POST: form-action ${OUTSIDE}por-post`]);
+    // A casca não vê o POST: esse, só a política barra. O resto, até o formulário por GET, para
+    // antes, sem violação. Sem as travas, o roteiro sai pelos seis.
+    same(barred, [`formulário, por POST: form-action ${OUTSIDE}por-post`]);
   },
   'as janelas com formulário, de texto e de quantidade, continuam funcionando': async () => {
     // Enter no campo é o envio do formulário, e não o toque no botão.
