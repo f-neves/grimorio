@@ -78,12 +78,21 @@ function sameRows(then, now) {
   }
 }
 
-// Zonas, acabamentos, proxies e quantidades variados. O id não vira endereço de imagem: a lista
-// de decks não pode pedir a capa ao Scryfall.
+/** As fichas de carta que já estavam lá são de papel: a coluna que veio no banco 5 as marca assim. */
+function areOnPaper(then, now) {
+  if (then.printings.length < LINES) throw new Error(`o banco antigo devia ter ${LINES} fichas de carta, e tem ${then.printings.length}`);
+  if (!('is_digital' in now.printings[0])) return '';
+  const wrong = now.printings.filter((row) => row.is_digital !== 0).length;
+  if (wrong) throw new Error(`${wrong} fichas antigas passaram a ser só digitais`);
+  return ', nenhuma só digital';
+}
+
+// Zonas, acabamentos, proxies, quantidades e fichas variados. O id não vira endereço de
+// imagem: a lista de decks não pode pedir a capa ao Scryfall.
 const LINES = 120;
 const cards = Array.from({ length: LINES }, (_, i) => ({
   name: `Carta ${i}`, zone: ['Main', 'Side', 'Maybe'][i % 3], quantity: 1 + (i % 7), finish: i % 4 ? 'Nonfoil' : 'Foil', proxy: i % 5 === 0,
-  printing: { Asked: { id: `ç${i}`, oracle_id: `o${i}`, set_code: 'tst', collector_number: `${i}`, lang: 'en', name: `Carta ${i}`, printed_name: null, type_line: 'Instant', oracle_text: '', mana_cost: '', mana_value: 1, colors: [], color_identity: [], layout: 'normal', has_back: false } },
+  printing: { Asked: { id: `ç${i}`, oracle_id: `o${i}`, set_code: 'tst', collector_number: `${i}`, lang: 'en', name: `Carta ${i}`, printed_name: i % 3 ? null : `Ação "${i}"`, type_line: i % 2 ? 'Instant' : 'Sorcery // Land', oracle_text: `Linha 1\nAether's ${i}`, mana_cost: '{1}{G}', mana_value: (i % 9) + 0.5, colors: ['Green'], color_identity: i % 2 ? ['Green'] : ['White', 'Green'], layout: i % 8 ? 'normal' : 'transform', has_back: i % 8 === 0 } },
 }));
 const COPIES = cards.reduce((sum, { quantity }) => sum + quantity, 0);
 /** Enche de cartas o primeiro deck da lista. */
@@ -151,6 +160,7 @@ await prove(out, {
     const now = holds('novo', order);
     if (now.schema < saved.schema) throw new Error(`o banco foi da versão ${saved.schema} para a ${now.schema}`);
     sameRows(saved.tables, now.tables);
+    const paper = areOnPaper(saved.tables, now.tables);
     // A regra vê mesmo o que sai: um pedido de propósito tem de ser contado.
     await start();
     const errors = consoleErrors.length;
@@ -161,7 +171,7 @@ await prove(out, {
     await readsCards();
     await stop();
     requests.length = 0;
-    return `montagem ${after}, banco na versão ${now.schema}, com as mesmas linhas em ${Object.keys(saved.tables).length} tabelas`;
+    return `montagem ${after}, banco na versão ${now.schema}, com as mesmas linhas em ${Object.keys(saved.tables).length} tabelas e ${saved.tables.printings.length} fichas${paper}`;
   },
   'cria, renomeia e exclui, e o arquivo guarda o mesmo': async () => {
     await start();

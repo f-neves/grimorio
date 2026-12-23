@@ -17,7 +17,10 @@ use grimorio_core::decks::{
     NewDeckCard, Printing, PrintingChange,
 };
 use grimorio_core::import::{ImportChoice, ImportConfirmation};
-use grimorio_core::search::{CardIndex, IndexFile, IndexState, KnownCards, Listed};
+use grimorio_core::search::{
+    CardIndex, IndexFile, IndexState, KnownCards, LearnedPrinting, Listed, MissingPrinting,
+    UnknownPrinting,
+};
 use grimorio_core::storage::{Reply, StoreError};
 #[cfg(feature = "store")]
 use grimorio_store::Store;
@@ -150,6 +153,7 @@ calls! {
             |s| s.set_card_printings(&changes);
         fn replace_cards(deck: DeckId, cards: Vec<NewDeckCard>) -> CardsWritten =
             |s| s.replace_cards(&deck, &cards);
+        fn lacks_card_data() -> bool = |s| s.lacks_card_data();
     }
 }
 
@@ -209,6 +213,9 @@ calls! {
             |s| s.known_containing(&text, limit);
         fn of_card(oracle_id: String) -> Vec<Printing> = |s| s.known_of_card(&oracle_id);
         fn remember(printings: Vec<Printing>) -> () = |s| s.remember(&printings);
+        fn missing() -> Vec<MissingPrinting> = |s| s.missing_printings();
+        fn learn(printings: Vec<LearnedPrinting>, unknown: Vec<UnknownPrinting>) -> () =
+            |s| s.learn(&printings, &unknown);
     }
 }
 
@@ -269,7 +276,9 @@ mod tests {
     use grimorio_core::decks::{
         DeckChange, DeckId, DeckStore, NewDeckCard, NewPrinting, Printing, PrintingChange,
     };
-    use grimorio_core::search::{CardIndex, IndexFile, KnownCards};
+    use grimorio_core::search::{
+        CardIndex, IndexFile, KnownCards, LearnedPrinting, UnknownPrinting,
+    };
     use grimorio_core::storage::{Reply, StoreError, StoreStatus};
     use grimorio_store::Store;
     use rusqlite::Connection;
@@ -385,6 +394,7 @@ mod tests {
         now(remote.add_cards(one.id.clone(), list)).unwrap();
         let copies: Vec<_> = read().cards.iter().map(|card| card.quantity).collect();
         assert_eq!(copies, [4, 2]);
+        assert_eq!(now(remote.lacks_card_data()), Ok(false));
         now(remote.delete(one.id.clone())).unwrap();
         assert_eq!(now(remote.read(one.id)), Err(StoreError::NotFound));
     }
@@ -414,6 +424,18 @@ mod tests {
         assert_eq!(found, [printing("a")]);
         let found = now(remote.of_card("opt".to_owned())).unwrap();
         assert_eq!(found, [printing("a")]);
+        assert_eq!(now(remote.missing()), Ok(vec![]));
+        let learned = LearnedPrinting {
+            printing: printing("b"),
+            is_digital: false,
+        };
+        let unknown = UnknownPrinting {
+            id: "c".to_owned(),
+            reason: "motivo".to_owned(),
+        };
+        now(remote.learn(vec![learned], vec![unknown])).unwrap();
+        let found = now(remote.of_card("opt".to_owned())).unwrap();
+        assert_eq!(found, [printing("a"), printing("b")]);
     }
 
     /// Este banco não tem onde guardar o índice, e cada chamada volta com a resposta dela.
