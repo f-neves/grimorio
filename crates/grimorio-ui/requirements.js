@@ -58,7 +58,17 @@
       : ['O Grimório não abriu', 'Confira a conexão e recarregue a página.'];
   }
 
+  function slow() {
+    return ['Está demorando', 'O Grimório ainda está carregando. Com a conexão lenta, leva mais tempo: ele abre sozinho quando terminar.'];
+  }
+
+  function clear() {
+    if (box) box.parentNode.removeChild(box);
+    box = null;
+  }
+
   function show(lines) {
+    clear();
     box = document.createElement('main');
     box.setAttribute('role', 'alert');
     box.style.cssText = 'max-width:480px;margin:0 auto;padding:48px 24px;color:#ece4d0;font:16px/1.5 Jost,sans-serif';
@@ -96,13 +106,17 @@
   }
   window.addEventListener('error', onError, true);
   window.addEventListener('unhandledrejection', onError);
-  var timer = setTimeout(function () { stop(failed()); }, LIMIT);
+  // No site, a carga pode só estar lenta, e recarregar a faria começar de novo.
+  var timer = setTimeout(function () {
+    if (isApp) stop(failed());
+    else if (!isDone) show(slow());
+  }, LIMIT);
   window.addEventListener('TrunkApplicationStarted', function () {
     clearTimeout(timer);
     isDone = true;
     hasStarted = true;
     // O erro era de fora, de uma extensão do navegador por exemplo, e a página abriu.
-    if (box) box.parentNode.removeChild(box);
+    clear();
     window.removeEventListener('error', onError, true);
     window.removeEventListener('unhandledrejection', onError);
   });
