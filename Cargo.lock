@@ -1400,6 +1400,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "grimorio-index"
+version = "0.1.0"
+dependencies = [
+ "grimorio-core",
+ "grimorio-scryfall",
+ "rusqlite",
+ "serde_json",
+]
+
+[[package]]
 name = "grimorio-scryfall"
 version = "0.1.0"
 dependencies = [

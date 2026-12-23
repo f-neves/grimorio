@@ -38,6 +38,8 @@ pub(crate) struct Card {
     #[serde(default)]
     finishes: Vec<String>,
     #[serde(default)]
+    games: Vec<String>,
+    #[serde(default)]
     color_identity: Vec<String>,
     #[serde(default)]
     card_faces: Vec<Face>,
@@ -58,6 +60,31 @@ struct Face {
     mana_cost: Option<String>,
     colors: Option<Vec<String>>,
     image_uris: Option<IgnoredAny>,
+}
+
+/// Uma carta dos dados em massa, para montar o índice de nomes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BulkCard {
+    pub printing: Printing,
+    /// `AAAA-MM-DD`, ou vazia se o Scryfall não diz.
+    pub released_at: String,
+    /// Existe em papel, e não só nos jogos digitais.
+    pub is_paper: bool,
+    pub has_image: bool,
+}
+
+impl BulkCard {
+    /// `None` na que não diz de que carta é.
+    pub fn read(json: &str) -> serde_json::Result<Option<Self>> {
+        let card: Card = serde_json::from_str(json)?;
+        let has_image = |face: &Face| face.image_uris.is_some();
+        Ok(card.printing().map(|printing| Self {
+            printing,
+            released_at: card.released_at.clone().unwrap_or_default(),
+            is_paper: card.games.iter().any(|game| game == "paper"),
+            has_image: has_image(&card.whole) || card.card_faces.iter().any(has_image),
+        }))
+    }
 }
 
 impl Card {

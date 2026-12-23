@@ -1,0 +1,135 @@
+//! O arquivo do índice, montado de cartas inventadas.
+
+#![allow(clippy::unwrap_used, reason = "teste")]
+
+use std::path::PathBuf;
+use std::{env, fs, process};
+
+use grimorio_index::{FORMAT, Index};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let path = env::temp_dir().join(format!("grimorio-indice-{name}-{}", process::id()));
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Uma impressão. `number` a separa das outras, e `card` diz de que carta ela é.
+fn printing(card: u8, number: u8, change: Value) -> String {
+    let mut all = json!({
+        "id": format!("00000000-0000-0000-0000-0000000000{number:02x}"),
+        "oracle_id": format!("00000000-0000-0000-0000-0000000001{card:02x}"),
+        "name": "Opt", "lang": "en", "layout": "normal", "set": "abc",
+        "collector_number": number.to_string(), "released_at": "2020-01-01",
+        "games": ["paper"], "color_identity": ["U"], "colors": ["U"], "cmc": 1.0,
+        "type_line": "Instant", "oracle_text": "Scry 1.", "mana_cost": "{U}", "image_uris": {},
+    });
+    if let (Value::Object(all), Value::Object(change)) = (&mut all, change) {
+        all.extend(change);
+    }
+    all.to_string()
+}
+
+fn cards() -> Vec<String> {
+    let ice = json!({"name": "Fire // Ice", "layout": "split", "card_faces": [
+        {"name": "Fire", "mana_cost": "{1}{R}"}, {"name": "Ice", "mana_cost": "{1}{U}"}]});
+    let mut fogo = ice.clone();
+    fogo["lang"] = "pt".into();
+    fogo["card_faces"][0]["printed_name"] = "Fogo".into();
+    fogo["card_faces"][1]["printed_name"] = "Gelo".into();
+    vec![
+        printing(1, 1, json!({})),
+        printing(1, 2, json!({"released_at": "2024-01-01"})),
+        printing(
+            1,
+            3,
+            json!({"released_at": "2026-01-01", "games": ["mtgo"]}),
+        ),
+        printing(1, 4, json!({"lang": "pt", "printed_name": "Optar"})),
+        printing(1, 5, json!({"lang": "de", "printed_name": "Wahl"})),
+        printing(1, 6, json!({"flavor_name": "Escolha de Golbez"})),
+        printing(2, 7, ice),
+        printing(2, 8, fogo),
+        printing(3, 9, json!({"name": "Goblin", "layout": "token"})),
+    ]
+}
+
+fn build(folder: &Folder, name: &str, lines: &[String]) -> PathBuf {
+    let mut index = Index::default();
+    for line in lines {
+        index.read_line(line).unwrap();
+    }
+    let path = folder.0.join(name);
+    index.write(&path, "2026-12-22").unwrap();
+    path
+}
+
+#[test]
+fn every_name_leads_to_the_printing_that_shows_it() {
+    let folder = Folder::new("nomes");
+    let conn = Connection::open(build(&folder, "a.db", &cards())).unwrap();
+    let mut select = conn
+        .prepare(
+            "SELECT n.name || ' ' || n.is_face || ' ' || p.collector_number || ' ' || c.name
+             FROM names n JOIN printings p ON p.id = n.printing JOIN cards c ON c.id = p.card
+             ORDER BY 1",
+        )
+        .unwrap();
+    let found: Vec<String> = select
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    for expected in [
+        "opt 0 2 Opt",
+        "optar 0 4 Opt",
+        "escolha de golbez 0 6 Opt",
+        "fire // ice 0 7 Fire // Ice",
+        "fogo // gelo 0 8 Fire // Ice",
+        "gelo 1 8 Fire // Ice",
+        "ice 1 7 Fire // Ice",
+    ] {
+        assert!(
+            found.iter().any(|name| name == expected),
+            "{expected}: {found:?}"
+        );
+    }
+    let is_there = |name: &str| found.iter().any(|found| found.starts_with(name));
+    assert!(!is_there("wahl") && !is_there("goblin"), "{found:?}");
+    let version: u32 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, FORMAT);
+}
+
+#[test]
+fn the_same_cards_give_the_same_file() {
+    let folder = Folder::new("iguais");
+    let mut lines = cards();
+    let one = build(&folder, "a.db", &lines);
+    lines.reverse();
+    // Como lista JSON, com vírgulas e colchetes.
+    let mut list: Vec<String> = lines.iter().map(|line| format!("{line},")).collect();
+    list.insert(0, "[".into());
+    list.push("]".into());
+    let other = build(&folder, "b.db", &list);
+    assert_eq!(fs::read(one).unwrap(), fs::read(other).unwrap());
+}
+
+#[test]
+fn a_cut_line_is_an_error() {
+    let line = printing(1, 1, json!({}));
+    let cut = &line[..line.len() / 2];
+    Index::default().read_line(cut).unwrap_err();
+}

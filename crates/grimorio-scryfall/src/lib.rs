@@ -23,6 +23,7 @@ use grimorio_core::search::{
 };
 use grimorio_core::text::normalize_name;
 
+pub use card::BulkCard;
 use card::{Page, best, found, key, matches};
 pub use client::{Answer, INTERVAL, Request, Unreachable, Web};
 use client::{Client, encode};

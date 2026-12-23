@@ -128,6 +128,31 @@ Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-
 - **Quanto demora:** o Scryfall aceita 2 pedidos por segundo nas buscas e nas listas. Cada pedido de lista leva até 75 nomes em inglês.
 - Quem grava no deck é a tela, com `replace_cards`. A edição da `NewDeckCard` diz quem a escolheu: `NewPrinting::Asked` é a que a lista pede ou o usuário escolheu, e troca a do deck; `NewPrinting::Suggested` foi achada para uma linha sem edição, e só vale para as cópias que faltarem. Em `add_card` as duas valem o mesmo.
 
+### Índice de nomes
+
+Todas as cartas de papel, com o nome em inglês e em português, para achar sem rede. É um arquivo SQLite pronto, separado do `grimorio.db`, só de leitura. Quem o monta é o `grimorio-index`, no CI, a partir do `all_cards` do Scryfall (`tools/ci/card-index.sh`).
+
+**O que é publicado**, junto do site:
+
+- `cartas-<16 letras do sha256>.db.gz`: o arquivo. O nome muda com o conteúdo, então pode ficar em cache para sempre.
+- `cartas-1.json`: o manifesto, com `Cache-Control: no-cache`. O número é o do formato: programa e arquivo de formatos diferentes não se encontram.
+
+| Campo | O que é |
+|---|---|
+| `format` | o formato, igual ao `user_version` do arquivo |
+| `updated_at` | quando o Scryfall gerou os dados |
+| `file` | o nome do arquivo, na mesma pasta |
+| `bytes`, `opened_bytes` | tamanho para baixar e no aparelho |
+| `sha256` | do arquivo já aberto, sem o gzip |
+
+**No aparelho:**
+
+- Baixa na primeira abertura e, depois, inteiro quando o que tem passa de 30 dias (`updated_at`). Sem rede, fica com o que tem.
+- A página baixa, descomprime e confere o `sha256`. Só então entrega os bytes ao banco, que grava com o nome novo, abre, confere o `user_version` e apaga o velho. Queda no meio deixa o velho valendo; arquivo pela metade nunca é usado.
+- Arquivo que não abre é apagado e baixado de novo. O `grimorio.db` não participa de nada disso.
+- **O índice só serve à busca.** Ele não conta como carta que o aparelho conhece na importação nem na coleção (ADR 0007). A carta escolhida entra no `grimorio.db` com a gravação dela, como hoje.
+- De cada nome vem a impressão que o mostra: a portuguesa para o nome em português. É uma edição qualquer da carta, e por isso entra como sugestão (`NewPrinting::Suggested`).
+
 ### Estado do banco
 
 A tela recebe dois objetos da mesma ligação, juntos em `Stores { decks: Rc<dyn DeckStore>, access: Rc<dyn StoreAccess>, advice: Advice }`, que é do `grimorio-ui`. `Advice` traz as duas frases que mudam entre o site e o aplicativo: `update`, como chegar à versão nova (`NewerSchema`), e `restart`, o que fazer se o banco continuar falhando. São frases inteiras, com ponto. `StoreError` e `StoreStatus` são `Clone + PartialEq + Send + Sync`.

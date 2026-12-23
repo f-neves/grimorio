@@ -1,0 +1,201 @@
+//! O índice de nomes: todas as cartas de papel, com o nome em inglês e em português, num
+//! arquivo `SQLite` pronto para o aparelho abrir.
+//!
+//! O mesmo conjunto de cartas dá sempre o mesmo arquivo: tudo é gravado em ordem.
+
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt;
+use std::path::Path;
+
+use grimorio_core::card_meta::Color;
+use grimorio_core::decks::{CardKey, Printing};
+use grimorio_scryfall::BulkCard;
+use rusqlite::{Connection, Transaction, params};
+
+/// A versão do formato, em `user_version` e no nome do arquivo.
+pub const FORMAT: u32 = 1;
+
+const SCHEMA: &str = include_str!("schema.sql");
+
+/// O que não vai num deck.
+const SKIPPED: [&str; 4] = ["token", "double_faced_token", "emblem", "art_series"];
+
+#[derive(Debug)]
+pub enum IndexError {
+    /// Uma linha dos dados que não se entende.
+    Line(String),
+    /// O arquivo não pôde ser gravado.
+    File(rusqlite::Error),
+}
+
+impl fmt::Display for IndexError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Line(detail) => write!(f, "linha que não se entende: {detail}"),
+            Self::File(error) => write!(f, "arquivo do índice: {error}"),
+        }
+    }
+}
+
+impl Error for IndexError {}
+
+impl From<rusqlite::Error> for IndexError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::File(error)
+    }
+}
+
+/// O idioma, com o inglês na frente, e o nome impresso, se não é o inglês.
+type Shown = (bool, Option<String>);
+
+/// As cartas lidas até agora.
+#[derive(Debug, Default)]
+pub struct Index {
+    /// Pelo `oracle_id`. De cada nome que a carta mostra, a melhor impressão.
+    cards: BTreeMap<String, BTreeMap<Shown, BulkCard>>,
+}
+
+impl Index {
+    /// Lê uma linha dos dados em massa, que traz uma carta. O arquivo pode vir como lista
+    /// JSON, com colchetes e vírgulas nas pontas.
+    pub fn read_line(&mut self, line: &str) -> Result<(), IndexError> {
+        let line = line.trim().trim_end_matches(',');
+        if matches!(line, "" | "[" | "]") {
+            return Ok(());
+        }
+        let card = BulkCard::read(line).map_err(|error| IndexError::Line(error.to_string()))?;
+        if let Some(card) = card {
+            self.add(card);
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, card: BulkCard) {
+        let printing = &card.printing;
+        let is_english = printing.lang == "en";
+        // A portuguesa sem nome impresso não acrescenta nome nenhum.
+        let is_useful = is_english || (printing.lang == "pt" && printing.printed_name.is_some());
+        if !card.is_paper || !is_useful || SKIPPED.contains(&&*printing.layout) {
+            return;
+        }
+        let shown = (!is_english, printing.printed_name.clone());
+        let all = self.cards.entry(printing.oracle_id.clone()).or_default();
+        if all.get(&shown).is_none_or(|old| rank(old) < rank(&card)) {
+            all.insert(shown, card);
+        }
+    }
+
+    /// Quantas cartas há.
+    pub fn len(&self) -> usize {
+        self.cards.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cards.is_empty()
+    }
+
+    /// Grava o arquivo, que não pode existir ainda. `updated_at` é a data que o Scryfall
+    /// dá aos dados.
+    pub fn write(&self, path: &Path, updated_at: &str) -> Result<(), IndexError> {
+        let mut conn = Connection::open(path)?;
+        conn.pragma_update(None, "page_size", 4096)?;
+        conn.pragma_update(None, "user_version", FORMAT)?;
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA)?;
+        tx.execute("INSERT INTO about VALUES (?1)", [updated_at])?;
+        self.write_cards(&tx)?;
+        tx.commit()?;
+        conn.execute_batch("VACUUM")?;
+        Ok(())
+    }
+
+    fn write_cards(&self, tx: &Transaction<'_>) -> Result<(), IndexError> {
+        let mut card =
+            tx.prepare("INSERT INTO cards VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?;
+        let mut row =
+            tx.prepare("INSERT INTO printings VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?;
+        let mut name = tx.prepare("INSERT INTO names VALUES (?1, ?2, ?3)")?;
+        // Pela ordem do nome, as parecidas ficam perto e comprimem melhor.
+        let mut all: Vec<_> = self.cards.values().filter(|all| !all.is_empty()).collect();
+        let first = |all: &BTreeMap<Shown, BulkCard>| {
+            let first = all.values().next().map(|card| &card.printing);
+            first.map(|printing| (printing.name.clone(), printing.oracle_id.clone()))
+        };
+        all.sort_by_cached_key(|all| first(all));
+        let mut printing_id = 0_i64;
+        for (card_id, all) in (1_i64..).zip(all) {
+            for (at, BulkCard { printing, .. }) in all.values().enumerate() {
+                if at == 0 {
+                    card.execute(params![
+                        card_id,
+                        uuid(&printing.oracle_id)?,
+                        printing.name,
+                        printing.type_line,
+                        printing.oracle_text,
+                        printing.mana_cost,
+                        printing.mana_value,
+                        letters(&printing.colors),
+                        letters(&printing.color_identity),
+                    ])?;
+                }
+                printing_id += 1;
+                row.execute(params![
+                    printing_id,
+                    card_id,
+                    uuid(&printing.id)?,
+                    printing.set_code,
+                    printing.collector_number,
+                    printing.lang,
+                    printing.printed_name,
+                    printing.layout,
+                    printing.has_back,
+                ])?;
+                for (text, is_face) in names(printing) {
+                    name.execute(params![text, is_face, printing_id])?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A que tem imagem, depois a mais nova. O resto só desempata, para a escolha não depender
+/// da ordem dos dados.
+fn rank(card: &BulkCard) -> (bool, &str, Reverse<(&str, &str, &str)>) {
+    let printing = &card.printing;
+    (
+        card.has_image,
+        &card.released_at,
+        Reverse((&printing.set_code, &printing.collector_number, &printing.id)),
+    )
+}
+
+/// Os mesmos nomes que o banco do usuário guarda de uma impressão.
+fn names(printing: &Printing) -> Vec<(String, bool)> {
+    let key = CardKey::new(&printing.name, None, None, Some(printing));
+    let whole = key.names().iter().map(|name| (name.clone(), false));
+    let faces = key.faces().iter().map(|face| (face.clone(), true));
+    whole.chain(faces).collect()
+}
+
+fn letters(colors: &[Color]) -> String {
+    colors.iter().map(|color| color.letter()).collect()
+}
+
+/// Os 16 bytes de um uuid.
+fn uuid(text: &str) -> Result<Vec<u8>, IndexError> {
+    let digits: Option<Vec<u32>> = text
+        .chars()
+        .filter(|c| *c != '-')
+        .map(|c| c.to_digit(16))
+        .collect();
+    let bytes: Option<Vec<u8>> = digits.filter(|digits| digits.len() == 32).map(|digits| {
+        let pairs = digits.chunks(2);
+        pairs
+            .filter_map(|pair| u8::try_from(pair[0] * 16 + pair[1]).ok())
+            .collect()
+    });
+    bytes.ok_or_else(|| IndexError::Line(format!("uuid inválido: {text}")))
+}
