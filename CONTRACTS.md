@@ -130,7 +130,7 @@ O que a casca garante às telas:
 
 - **Voltar:** com um `<dialog>` aberto ou fora de `/`, volta uma entrada do histórico. Em `/` sem janela, sai do aplicativo, mesmo com histórico atrás. Nas outras telas que têm a barra `.tabs`, passa antes por Decks, tocando na aba com `data-home-tab`. Só a janela aberta pelo `Modal` entra no histórico: outro `<dialog>` aberto, ou janela que não seja `<dialog>`, o Voltar não fecha.
 - **Barras e teclado:** o WebView termina antes deles, então os `safe-area-inset` valem zero.
-- **Giro, segundo plano e ajustes do Android** (letra, tema, cor): a página não recarrega.
+- **Giro, segundo plano e ajustes do Android** (letra, tema, cor, idioma): a página não recarrega.
 - **Aplicativo encerrado pelo Android:** reabre na tela em que estava, com o Voltar funcionando. Quem o fecha e abre de novo começa em `/`. A casca guarda só o endereço: a mudança já gravada fica, e a janela aberta com texto se perde.
 - **Banco:** o arquivo `grimorio.db`, na pasta de dados do pacote, atendido por uma thread só, na ordem dos pedidos. `link::open()` devolve as mesmas duas metades do site. Não há outra aba: `InUse`, `InOtherTab` e `Unsupported` não acontecem. Um pânico no meio de um pedido volta `Interrupted`, com a gravação desfeita, e o banco reabre sozinho: o estado passa por `Opening` e volta a `Ready`, para a tela reler.
 - **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
