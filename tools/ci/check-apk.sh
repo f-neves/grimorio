@@ -18,9 +18,12 @@ manifest=$("$BUILD_TOOLS/aapt2" dump xmltree --file AndroidManifest.xml "$apk")
 # O valor de um atributo do Android, ou nada.
 attribute() { sed -n "s/^ *A: http[^ ]*:$1(0x[0-9a-f]*)=//p" <<< "$manifest" | head -n 1; }
 
-[[ $(attribute debuggable) != true ]] || refuse 'o APK é depurável: um computador ligado por USB leria os dados'
-[[ $(attribute testOnly) != true ]] || refuse 'o APK é só de teste'
+is_off() { [[ $(attribute "$1") =~ ^(false)?$ ]]; }
+
+is_off debuggable || refuse 'o APK é depurável: um computador ligado por USB leria os dados'
+is_off testOnly || refuse 'o APK é só de teste'
 [[ $(attribute allowBackup) == false ]] || refuse 'o manifesto aceita cópia de segurança'
+[[ $(attribute fullBackupContent) == false ]] || refuse 'falta o fullBackupContent desligado, que vale do Android 8 ao 11'
 [[ $(attribute usesCleartextTraffic) == false ]] || refuse 'o manifesto aceita tráfego sem TLS'
 [ -z "$(attribute networkSecurityConfig)" ] || refuse 'o manifesto traz networkSecurityConfig, que manda no lugar do usesCleartextTraffic'
 
@@ -45,12 +48,13 @@ else
   done
 fi
 
+debugs() { unzip -p "$apk" "$1" | grep -c setWebContentsDebuggingEnabled || true; }
+[ "$(debugs 'classes*.dex')" = 0 ] || refuse 'o código Java ou Kotlin mexe na depuração do WebView'
 # O wry só traz esta chamada quando é montado com a depuração do WebView. Se ele mudar o nome
 # dela, esta conferência passa a aceitar tudo: olhe main_pipe.rs ao subir a versão.
+unzip -Z1 "$apk" 'classes*.dex' > /dev/null || { echo '::error::não achei o classes.dex'; exit 1; }
 unzip -Z1 "$apk" 'lib/*/libgrimorio_app*.so' > /dev/null || { echo '::error::não achei a biblioteca do aplicativo'; exit 1; }
-if [ "$(unzip -p "$apk" 'lib/*/libgrimorio_app*.so' | grep -c setWebContentsDebuggingEnabled || true)" != 0 ]; then
-  refuse 'a biblioteca foi montada com a depuração do WebView (devtools)'
-fi
+[ "$(debugs 'lib/*/libgrimorio_app*.so')" = 0 ] || refuse 'a biblioteca foi montada com a depuração do WebView (devtools)'
 
 [ $failed = 0 ] || exit 1
 echo 'APK fechado: sem depuração, sem cópia e sem tráfego aberto'
