@@ -44,20 +44,23 @@ pub(crate) fn check_sum(
     conn: &Connection,
     table: &str,
     id: &str,
-    name: &str,
-    quantity: u32,
+    line: &ImportLine,
 ) -> Outcome<()> {
     let fits: bool = conn
         .prepare_cached(&format!(
             "SELECT quantity + ?2 <= 4294967295 FROM {table} WHERE id = ?1"
         ))
-        .and_then(|mut select| select.query_row(params![id, quantity], |row| row.get(0)))
+        .and_then(|mut select| select.query_row(params![id, line.quantity], |row| row.get(0)))
         .map_err(failed)?;
     if fits {
         return Ok(());
     }
+    Err(too_many(&line.name))
+}
+
+pub(crate) fn too_many(name: &str) -> StoreError {
     let reason = format!("a soma das cópias de {name} passa de 4.294.967.295");
-    Err(StoreError::Invalid(reason.into()))
+    StoreError::Invalid(reason.into())
 }
 
 pub(crate) fn remove(conn: &Connection, table: &str, id: &str) -> Outcome<()> {

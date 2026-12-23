@@ -33,7 +33,7 @@ use grimorio_core::{
     deck_import::CardZone,
     decks::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-        DeckWritten, NewDeckCard, NewPrinting, Printing, PrintingChange, over_limit, put_line,
+        DeckWritten, NewDeckCard, NewLine, Printing, PrintingChange, add_line, over_limit,
     },
     storage::{Reply, StoreAccess, StoreError, StoreStatus, TakeOver},
 };
@@ -522,21 +522,13 @@ impl MemoryStore {
             let Deck { summary, cards } = find(decks, &deck)?;
             let mut ids = Vec::new();
             for (number, new) in (first..).zip(new) {
-                let printing = new.printing.map(NewPrinting::into_printing);
-                let card = DeckCard {
+                let line = NewLine {
                     id: DeckCardId(format!("posta-{number}")),
                     deck_id: deck.clone(),
-                    zone: new.zone,
-                    name: new.name,
-                    quantity: new.quantity,
-                    finish: new.finish,
-                    proxy: new.proxy,
-                    oracle_id: printing.as_ref().map(|printing| printing.oracle_id.clone()),
-                    printing_id: printing.as_ref().map(|printing| printing.id.clone()),
-                    printing,
                     added_at: 100 + i64::try_from(number).unwrap_or_default(),
                 };
-                let at = put_line(cards, card);
+                let at = add_line(cards, &new, line)
+                    .ok_or_else(|| StoreError::Invalid("cópias demais".into()))?;
                 if !ids.contains(&cards[at].id) {
                     ids.push(cards[at].id.clone());
                 }

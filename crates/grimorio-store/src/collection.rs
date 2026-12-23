@@ -682,7 +682,7 @@ pub(crate) fn import_line(
     let line = as_line(owned, place);
     let twin = find_line(conn, &line)?;
     if let Some(twin) = &twin {
-        check_sum(conn, TABLE, &twin.0, &owned.line.name, owned.line.quantity)?;
+        check_sum(conn, TABLE, &twin.0, &owned.line)?;
     }
     let id = put(conn, &line)?;
     keep_history(conn, TABLE, &id.0, twin.is_none(), &owned.line)
