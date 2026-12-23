@@ -132,7 +132,7 @@ fn owned(printing: Option<Printing>, name: &str, quantity: u32) -> NewCollection
         location: None,
         quantity,
         finish: CardFinish::Nonfoil,
-        condition: CardCondition::Nm,
+        condition: CardCondition::NearMint,
         proxy: false,
         for_trade: false,
         printing,

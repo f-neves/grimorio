@@ -15,6 +15,15 @@ pub(crate) struct Page {
     pub(crate) data: Vec<Card>,
     #[serde(default)]
     pub(crate) has_more: bool,
+    /// Os pedidos de uma lista que o Scryfall não reconhece, como foram.
+    #[serde(default)]
+    pub(crate) not_found: Vec<Identifier>,
+}
+
+/// Um pedido de lista. Só interessa o que foi feito pelo id.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Identifier {
+    pub(crate) id: Option<String>,
 }
 
 impl Page {

@@ -221,6 +221,7 @@ impl Inner {
             None => Ok(Page {
                 data: Vec::new(),
                 has_more: false,
+                not_found: Vec::new(),
             }),
         }
     }
