@@ -111,10 +111,21 @@ impl File {
 
     pub(crate) async fn new(name: &str) -> Self {
         use rsqlite_vfs::VfsFilesManager;
+        use sqlite_wasm_vfs::sahpool::{OpfsSAHPoolCfgBuilder, install};
         // Dois arquivos por teste: o banco e o diário dele.
-        let pool = Self::open(Self::VFS, 64).await;
+        let config = OpfsSAHPoolCfgBuilder::new()
+            .vfs_name(Self::VFS)
+            .directory(Self::VFS)
+            .clear_on_init(true)
+            .build();
+        let pool = install::<sqlite_wasm_rs::WasmOsCallback>(&config, false);
+        let pool = pool.await.unwrap();
+        pool.ensure_capacity(64).await.unwrap();
         // A pasta é a mesma para todos, e o índice não leva o nome do teste.
-        let cards = Self::open(Self::CARDS, 6).await;
+        let cards = CardFolder::install::<sqlite_wasm_rs::WasmOsCallback>(Self::CARDS);
+        let cards = cards.await.unwrap();
+        // Como no site: o velho e o novo, e nada mais.
+        assert_eq!(cards.capacity(), 2);
         for name in cards.names().unwrap() {
             cards.remove(&name).unwrap();
         }
@@ -123,19 +134,6 @@ impl File {
             pool: Pool(pool),
             cards: Pool(cards),
         }
-    }
-
-    async fn open(name: &str, capacity: usize) -> sqlite_wasm_vfs::sahpool::OpfsSAHPoolUtil {
-        use sqlite_wasm_vfs::sahpool::{OpfsSAHPoolCfgBuilder, install};
-        let config = OpfsSAHPoolCfgBuilder::new()
-            .vfs_name(name)
-            .directory(name)
-            .clear_on_init(true)
-            .build();
-        let pool = install::<sqlite_wasm_rs::WasmOsCallback>(&config, false);
-        let pool = pool.await.unwrap();
-        pool.ensure_capacity(capacity).await.unwrap();
-        pool
     }
 
     pub(crate) fn folder(&self) -> CardFolder {
