@@ -109,11 +109,14 @@ async function proveLoader() {
   };
   await withChrome(dist, async (browser, origin) => {
     const run = await openDeck(browser, origin);
-    // Tempo de sobra: a página inteira abre em menos de um segundo.
-    await sleep(8_000);
-    seen = await run(`globalThis.forged ? 'rodou' : document.querySelector('h1') ? 'abriu' : 'recusado'`);
+    const deadline = Date.now() + TIMEOUT;
+    while (!seen && Date.now() < deadline) {
+      await sleep(50);
+      // Recusado, quem fala é o requirements.js.
+      seen = await run(`globalThis.forged ? 'rodou' : document.querySelector('h1')?.textContent`).catch(() => null);
+    }
   }, answer);
-  if (!served || seen !== 'recusado') throw new Error(`carregador servido ${served} vezes: ${seen}`);
+  if (!served || seen !== 'O Grimório não abriu') throw new Error(`carregador servido ${served} vezes: ${seen}`);
 }
 
 async function prove(first, isRefused) {
