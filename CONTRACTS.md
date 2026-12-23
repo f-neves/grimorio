@@ -220,7 +220,7 @@ Telas e componentes em Leptos, comuns ao site e ao aplicativo.
 | `dialogs` | `Dialog`, `ActionMenu`, `ConfirmDialog`, `PromptDialog`. O conteúdo só existe com a janela aberta. Link dentro dela fecha a janela antes de navegar |
 | `parts` | botões, campo, selo, ícone, filete e os estados `EmptyState`, `Loading` e `ErrorState` |
 
-Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `/fonts/`, e distribui junto o `icons-LICENSE.txt`. O mostruário das peças fica em `/mostruario`, só na montagem de desenvolvimento.
+Quem monta a `App` serve `style.css` na página e a pasta `fonts/` na raiz, em `/fonts/`, e distribui junto o `icons-LICENSE.txt`. O `requirements.js` entra no `head` antes de tudo: num navegador ou WebView que não abre o Grimório, ele mostra o que atualizar no lugar da tela vazia. Tem de continuar em JavaScript que o Chrome 69 leia. O mostruário das peças fica em `/mostruario`, só na montagem de desenvolvimento.
 
 ## `grimorio-calls`
 
@@ -259,7 +259,7 @@ O que a casca garante às telas:
 - **Endereço de fora:** a página não sai do aplicativo. Link, troca de endereço e formulário para outro lugar são recusados, sem aviso. O link que tiver de abrir no navegador do celular vai precisar de um comando da casca, que ainda não existe.
 - **Giro, segundo plano e ajustes do Android** (letra, tema, cor, idioma): a página não recarrega.
 - **Aplicativo encerrado pelo Android:** reabre na tela em que estava, com o Voltar funcionando. Quem o fecha e abre de novo começa em `/`. A casca guarda só o endereço: a mudança já gravada fica, e a janela aberta com texto se perde.
-- **Banco:** o arquivo `grimorio.db`, na pasta de dados do pacote, atendido por uma thread só, na ordem dos pedidos. `link::open()` devolve as mesmas duas metades do site. Não há outra aba: `InUse`, `InOtherTab` e `Unsupported` não acontecem. Um pânico no meio de um pedido volta `Interrupted`, com a gravação desfeita, e o banco reabre sozinho: o estado passa por `Opening` e volta a `Ready`, para a tela reler. Depois de uma abertura que falhou, o próximo pedido tenta abrir de novo, então repetir a leitura basta.
+- **Banco:** o arquivo `grimorio.db`, na pasta de dados do pacote, atendido por uma thread só, na ordem dos pedidos. `link::open()` devolve as mesmas duas metades do site. Não há outra aba: `InUse`, `InOtherTab` e `Unsupported` não acontecem. Um pânico no meio de um pedido volta `Interrupted`, com a gravação desfeita, e o banco reabre sozinho: o estado passa por `Opening` e volta a `Ready`, para a tela reler. Depois de uma abertura que falhou, o próximo pedido tenta abrir de novo, então repetir a leitura basta. `retry()` em `Opening` põe outra abertura na fila: se a primeira falhar, a tela continua esperando a segunda. Uma abertura presa de verdade não é interrompida, e a outra espera por ela.
 - **Ao fechar:** quando o Android destrói a atividade, a casca espera a fila do banco por até 2 s e encerra o processo. Entra o que terminar nesse prazo, inclusive o pedido em curso. O resto se perde sem aviso, e o arquivo fica íntegro: um pedido entra inteiro ou não entra. Só a resposta do banco confirma a gravação. Processo morto de uma vez, por falta de memória ou à força, não tem essa espera.
 - **Rede:** a política de segurança em `tauri.conf.json` só libera o próprio aplicativo, as imagens de carta de `cards.scryfall.io` e, nos pedidos de dados, `https://api.scryfall.com`. Tela que busque dado ou imagem de fora acrescenta o endereço ali.
 
