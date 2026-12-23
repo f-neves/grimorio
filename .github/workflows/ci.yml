@@ -139,7 +139,6 @@ jobs:
       # Só no main, com os tempos no resumo do job. O `--ignored` do executor
       # não roda os ignorados; o `--include-ignored` com o nome do teste, sim.
       - name: Tempos do banco
-        if: github.event_name == 'push'
         shell: bash # liga o pipefail
         run: |
           CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-store --package grimorio-scryfall --target wasm32-unknown-unknown --locked --test decks -- --include-ignored --nocapture timings | tee "$RUNNER_TEMP/timings.txt"
