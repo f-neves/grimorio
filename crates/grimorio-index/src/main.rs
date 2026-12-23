@@ -35,13 +35,13 @@ fn run(path: &Path, updated_at: &str) -> Result<usize, Box<dyn Error>> {
     if path.exists() {
         return Err("o arquivo já existe".into());
     }
-    let mut index = Index::default();
+    let mut index = Index::new(updated_at);
     for line in stdin().lock().lines() {
         index.read_line(&line?)?;
     }
     if index.len() < LEAST {
         return Err(format!("só {} cartas: os dados vieram cortados", index.len()).into());
     }
-    index.write(path, updated_at)?;
+    index.write(path)?;
     Ok(index.len())
 }

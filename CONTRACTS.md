@@ -151,7 +151,14 @@ Todas as cartas de papel, com o nome em inglês e em português, para achar sem 
 - A página baixa, descomprime e confere o `sha256`. Só então entrega os bytes ao banco, que grava com o nome novo, abre, confere o `user_version` e apaga o velho. Queda no meio deixa o velho valendo; arquivo pela metade nunca é usado.
 - Arquivo que não abre é apagado e baixado de novo. O `grimorio.db` não participa de nada disso.
 - **O índice só serve à busca.** Ele não conta como carta que o aparelho conhece na importação nem na coleção (ADR 0007). A carta escolhida entra no `grimorio.db` com a gravação dela, como hoje.
-- De cada nome vem a impressão que o mostra: a portuguesa para o nome em português. É uma edição qualquer da carta, e por isso entra como sugestão (`NewPrinting::Suggested`).
+- De cada nome vem a impressão que o mostra: a portuguesa para o nome em português. É só uma sugestão (`NewPrinting::Suggested`): quem tem outra edição troca na tela.
+- **A edição sugerida é a comum mais nova:** já lançada, com imagem, de coleção regular (expansão, básica, masters, commander, deck pronto e parecidas) e não promocional. Secret Lair, The List, edições de luxo e brindes não contam. Na mesma data, a moldura comum passa na frente da especial. Se a carta só existe fora disso, vale a mais nova com imagem. A regra vale para cada nome, então o nome em português segue as edições em português.
+
+| Carta | Sugerida | Preteridas |
+|---|---|---|
+| Opt | `tdc 158`, commander | `sld 2068`, Secret Lair, mais nova |
+| Delver of Secrets | `inr 60`, masters | `sld 2367`, Secret Lair, mais nova; `inr 457`, da mesma coleção com a moldura antiga |
+| Loxodon Warhammer | `onc 135`, commander | `sld 919`, promocional e ainda não lançada. Continua sendo a do nome de sabor "The Recycler", que só ela mostra |
 
 ### Estado do banco
 

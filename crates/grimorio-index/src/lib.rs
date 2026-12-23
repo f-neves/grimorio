@@ -51,13 +51,22 @@ impl From<rusqlite::Error> for IndexError {
 type Shown = (bool, Option<String>);
 
 /// As cartas lidas até agora.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Index {
+    /// Quando o Scryfall gerou os dados.
+    updated_at: String,
     /// Pelo `oracle_id`. De cada nome que a carta mostra, a melhor impressão.
     cards: BTreeMap<String, BTreeMap<Shown, BulkCard>>,
 }
 
 impl Index {
+    pub fn new(updated_at: &str) -> Self {
+        Self {
+            updated_at: updated_at.to_owned(),
+            cards: BTreeMap::new(),
+        }
+    }
+
     /// Lê uma linha dos dados em massa, que traz uma carta. O arquivo pode vir como lista
     /// JSON, com colchetes e vírgulas nas pontas.
     pub fn read_line(&mut self, line: &str) -> Result<(), IndexError> {
@@ -77,12 +86,16 @@ impl Index {
         let is_english = printing.lang == "en";
         // A portuguesa sem nome impresso não acrescenta nome nenhum.
         let is_useful = is_english || (printing.lang == "pt" && printing.printed_name.is_some());
-        if !card.is_paper || !is_useful || SKIPPED.contains(&&*printing.layout) {
+        if !is_useful || SKIPPED.contains(&&*printing.layout) {
             return;
         }
         let shown = (!is_english, printing.printed_name.clone());
         let all = self.cards.entry(printing.oracle_id.clone()).or_default();
-        if all.get(&shown).is_none_or(|old| rank(old) < rank(&card)) {
+        let today = self.updated_at.get(..10).unwrap_or_default();
+        if all
+            .get(&shown)
+            .is_none_or(|old| rank(old, today) < rank(&card, today))
+        {
             all.insert(shown, card);
         }
     }
@@ -96,15 +109,14 @@ impl Index {
         self.cards.is_empty()
     }
 
-    /// Grava o arquivo, que não pode existir ainda. `updated_at` é a data que o Scryfall
-    /// dá aos dados.
-    pub fn write(&self, path: &Path, updated_at: &str) -> Result<(), IndexError> {
+    /// Grava o arquivo, que não pode existir ainda.
+    pub fn write(&self, path: &Path) -> Result<(), IndexError> {
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "page_size", 4096)?;
         conn.pragma_update(None, "user_version", FORMAT)?;
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA)?;
-        tx.execute("INSERT INTO about VALUES (?1)", [updated_at])?;
+        tx.execute("INSERT INTO about VALUES (?1)", [&self.updated_at])?;
         self.write_cards(&tx)?;
         tx.commit()?;
         conn.execute_batch("VACUUM")?;
@@ -161,14 +173,19 @@ impl Index {
     }
 }
 
-/// A que tem imagem, depois a mais nova. O resto só desempata, para a escolha não depender
-/// da ordem dos dados.
-fn rank(card: &BulkCard) -> (bool, &str, Reverse<(&str, &str, &str)>) {
+/// A edição a sugerir é a que compara maior: a comum mais fácil de ter na mão. O resto só
+/// desempata, para a escolha não depender da ordem dos dados.
+type Rank<'a> = ([bool; 3], &'a str, bool, Reverse<[&'a str; 3]>);
+
+fn rank<'a>(card: &'a BulkCard, today: &str) -> Rank<'a> {
     let printing = &card.printing;
+    // A coleção anunciada já tem cartas nos dados antes de sair.
+    let is_out = card.has_image && card.released_at.as_str() <= today;
     (
-        card.has_image,
+        [is_out && card.is_regular, is_out, card.has_image],
         &card.released_at,
-        Reverse((&printing.set_code, &printing.collector_number, &printing.id)),
+        card.is_plain,
+        Reverse([&printing.set_code, &printing.collector_number, &printing.id]),
     )
 }
 

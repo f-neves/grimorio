@@ -40,6 +40,22 @@ pub(crate) struct Card {
     #[serde(default)]
     games: Vec<String>,
     #[serde(default)]
+    set_type: String,
+    #[serde(default)]
+    promo: bool,
+    #[serde(default)]
+    promo_types: Vec<String>,
+    #[serde(default)]
+    frame: String,
+    #[serde(default)]
+    frame_effects: Vec<String>,
+    #[serde(default)]
+    border_color: String,
+    #[serde(default)]
+    full_art: bool,
+    #[serde(default)]
+    textless: bool,
+    #[serde(default)]
     color_identity: Vec<String>,
     #[serde(default)]
     card_faces: Vec<Face>,
@@ -62,32 +78,79 @@ struct Face {
     image_uris: Option<IgnoredAny>,
 }
 
-/// Uma carta dos dados em massa, para montar o índice de nomes.
+/// Coleções que se compram em pacote ou em deck pronto. Ficam de fora Secret Lair, promoções,
+/// brindes e reimpressões de luxo.
+const REGULAR_SETS: [&str; 11] = [
+    "expansion",
+    "core",
+    "masters",
+    "commander",
+    "draft_innovation",
+    "eternal",
+    "starter",
+    "duel_deck",
+    "planechase",
+    "archenemy",
+    "premium_deck",
+];
+/// A The List vem como `masters`, mas repete cartas de outras coleções com o número delas.
+const THE_LIST: &str = "plst";
+const SPECIAL_FRAMES: [&str; 5] = [
+    "showcase",
+    "extendedart",
+    "inverted",
+    "etched",
+    "shatteredglass",
+];
+/// Quando a moldura moderna chegou. Depois disso, a antiga é tratamento especial.
+const MODERN_FRAME: &str = "2003-07-28";
+
+/// Uma carta de papel dos dados em massa, para montar o índice de nomes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BulkCard {
     pub printing: Printing,
     /// `AAAA-MM-DD`, ou vazia se o Scryfall não diz.
     pub released_at: String,
-    /// Existe em papel, e não só nos jogos digitais.
-    pub is_paper: bool,
     pub has_image: bool,
+    /// De uma coleção regular, e não promocional.
+    pub is_regular: bool,
+    /// Sem tratamento especial de moldura, borda ou arte.
+    pub is_plain: bool,
 }
 
 impl BulkCard {
-    /// `None` na que não diz de que carta é.
+    /// `None` na que só existe nos jogos digitais ou não diz de que carta é.
     pub fn read(json: &str) -> serde_json::Result<Option<Self>> {
         let card: Card = serde_json::from_str(json)?;
+        if !card.games.iter().any(|game| game == "paper") {
+            return Ok(None);
+        }
         let has_image = |face: &Face| face.image_uris.is_some();
         Ok(card.printing().map(|printing| Self {
             printing,
             released_at: card.released_at.clone().unwrap_or_default(),
-            is_paper: card.games.iter().any(|game| game == "paper"),
             has_image: has_image(&card.whole) || card.card_faces.iter().any(has_image),
+            is_regular: !card.promo
+                && card.set != THE_LIST
+                && REGULAR_SETS.contains(&&*card.set_type),
+            is_plain: card.is_plain(),
         }))
     }
 }
 
 impl Card {
+    fn is_plain(&self) -> bool {
+        let is_retro = matches!(&*self.frame, "1993" | "1997")
+            && self.released_at.as_deref() >= Some(MODERN_FRAME);
+        let is_special = |effect: &String| SPECIAL_FRAMES.contains(&&**effect);
+        !(is_retro
+            || self.full_art
+            || self.textless
+            || self.border_color == "borderless"
+            || self.frame_effects.iter().any(is_special)
+            || self.promo_types.iter().any(|kind| kind == "boosterfun"))
+    }
+
     /// `None` na que não diz de que carta é: não há como guardá-la.
     pub(crate) fn printing(&self) -> Option<Printing> {
         let whole = &self.whole;

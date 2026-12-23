@@ -33,6 +33,7 @@ fn printing(card: u8, number: u8, change: Value) -> String {
         "name": "Opt", "lang": "en", "layout": "normal", "set": "abc",
         "collector_number": number.to_string(), "released_at": "2020-01-01",
         "games": ["paper"], "color_identity": ["U"], "colors": ["U"], "cmc": 1.0,
+        "set_type": "expansion", "frame": "2015", "border_color": "black",
         "type_line": "Instant", "oracle_text": "Scry 1.", "mana_cost": "{U}", "image_uris": {},
     });
     if let (Value::Object(all), Value::Object(change)) = (&mut all, change) {
@@ -66,12 +67,12 @@ fn cards() -> Vec<String> {
 }
 
 fn build(folder: &Folder, name: &str, lines: &[String]) -> PathBuf {
-    let mut index = Index::default();
+    let mut index = Index::new("2026-12-22T22:20:33+00:00");
     for line in lines {
         index.read_line(line).unwrap();
     }
     let path = folder.0.join(name);
-    index.write(&path, "2026-12-22").unwrap();
+    index.write(&path).unwrap();
     path
 }
 
@@ -134,14 +135,19 @@ fn real_cards_are_read() {
         rows.map(Result::unwrap).collect()
     };
     for (name, expected) in [
-        ("opt", "sld 2068 Opt"),
+        ("opt", "tdc 158 Opt"),
         ("optar", "woc 101 Opt"),
         ("fogo // gelo", "apc 128 Fire // Ice"),
         ("gelo", "apc 128 Fire // Ice"),
         // A reversível só diz de que carta é nas faces.
         ("the transporter", "sld 2747 Conjurer's Closet"),
-        ("conjurer's closet", "sld 2747 Conjurer's Closet"),
+        ("conjurer's closet", "drc 126 Conjurer's Closet"),
         ("the recycler", "sld 919 Loxodon Warhammer"),
+        ("loxodon warhammer", "onc 135 Loxodon Warhammer"),
+        (
+            "delver of secrets // insectile aberration",
+            "inr 60 Delver of Secrets // Insectile Aberration",
+        ),
     ] {
         assert_eq!(find(name), [expected], "{name}");
     }
@@ -171,9 +177,53 @@ fn the_same_cards_give_the_same_file() {
     assert_eq!(fs::read(one).unwrap(), fs::read(other).unwrap());
 }
 
+/// Uma regra por vez: a segunda impressão, mais nova ou de número menor, perde para a primeira.
+#[test]
+fn the_common_edition_is_suggested() {
+    let folder = Folder::new("edicao");
+    let newer = "2024-01-01";
+    let worse = [
+        json!({"released_at": newer, "set_type": "box"}),
+        json!({"released_at": newer, "set_type": "promo"}),
+        json!({"released_at": newer, "promo": true}),
+        json!({"released_at": newer, "set": "plst", "set_type": "masters"}),
+        json!({"released_at": newer, "games": ["arena"]}),
+        json!({"released_at": newer, "image_uris": null}),
+        json!({"released_at": "2027-04-02"}),
+        json!({"released_at": "2019-12-31"}),
+        json!({"border_color": "borderless"}),
+        json!({"full_art": true}),
+        json!({"textless": true}),
+        json!({"frame": "1997"}),
+        json!({"frame_effects": ["extendedart"]}),
+        json!({"promo_types": ["boosterfun"]}),
+    ];
+    for (at, change) in worse.into_iter().enumerate() {
+        let lines = [printing(1, 9, json!({})), printing(1, 1, change.clone())];
+        let conn = Connection::open(build(&folder, &format!("{at}.db"), &lines)).unwrap();
+        let chosen: String = conn
+            .query_row("SELECT collector_number FROM printings", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(chosen, "9", "{change}");
+    }
+    // Sem a comum, vale a mais nova.
+    let only = json!({"set_type": "box"});
+    let other = json!({"set_type": "box", "released_at": newer});
+    let lines = [printing(1, 1, only), printing(1, 2, other)];
+    let conn = Connection::open(build(&folder, "so.db", &lines)).unwrap();
+    let chosen: String = conn
+        .query_row("SELECT collector_number FROM printings", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(chosen, "2");
+}
+
 #[test]
 fn a_cut_line_is_an_error() {
     let line = printing(1, 1, json!({}));
     let cut = &line[..line.len() / 2];
-    Index::default().read_line(cut).unwrap_err();
+    Index::new("2026-12-22").read_line(cut).unwrap_err();
 }
