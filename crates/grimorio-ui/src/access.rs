@@ -43,6 +43,8 @@ pub struct Advice {
     pub update: &'static str,
     /// O que fazer se tentar de novo não resolver.
     pub restart: &'static str,
+    /// O que fazer se uma parte do programa não chegar.
+    pub unreached: &'static str,
 }
 
 #[derive(Clone, Copy)]
@@ -147,7 +149,9 @@ impl Access {
 
     /// O erro do banco, para quem usa o programa.
     pub(crate) fn explain(self, error: &StoreError) -> String {
-        let Advice { update, restart } = self.advice;
+        let Advice {
+            update, restart, ..
+        } = self.advice;
         match error {
             StoreError::InUse => {
                 "Os dados estão em uso em outra aba.".to_owned()

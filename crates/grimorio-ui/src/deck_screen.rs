@@ -22,6 +22,7 @@ use crate::{
     add_card::{AddCard, Cards},
     browser::decimal,
     deck_code::{Code, CodeError, DeckCode},
+    deck_list::DeckList,
     deck_view::{Filter, Order, Section, ZONES, colors, sections, zone_label},
     dialogs::{Action, ActionMenu, ConfirmDialog, Dialog},
     failure::can_retry,
@@ -239,25 +240,38 @@ pub(crate) fn DeckScreen() -> impl IntoView {
 /// O código desta tela não chegou.
 #[component]
 fn MissingCode(error: CodeError, code: DeckCode) -> impl IntoView {
+    let access = expect_context::<Notices>().access;
     let state = match error {
         CodeError::Outdated => {
-            let advice = expect_context::<Notices>().access;
+            // Sem este código nenhum deck se abriu: só a lista pode estar gravando.
+            let list = expect_context::<DeckList>();
+            let is_writing = Memo::new(move |_| list.is_writing());
+            let wait = move || {
+                is_writing
+                    .get()
+                    .then_some("Falta gravar uma mudança. Espere um instante para recarregar.")
+            };
             let reload = || {
                 let _ = window().location().reload();
             };
             view! {
                 <ErrorState
                     title="Recarregue para abrir o deck"
-                    text=advice.explain(&StoreError::OutdatedPage)
+                    text=access.explain(&StoreError::OutdatedPage)
                 />
-                <Button on_click=reload>"Recarregar"</Button>
+                <Button disabled=is_writing on_click=reload>
+                    "Recarregar"
+                </Button>
+                <p class="state-text" role="status">
+                    {wait}
+                </p>
             }
             .into_any()
         }
         CodeError::Unreached => view! {
             <ErrorState
                 title="Não consegui abrir a tela do deck"
-                text="Confira a internet e tente de novo."
+                text=access.advice.unreached
                 on_retry=move |()| code.load()
             />
         }

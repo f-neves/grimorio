@@ -706,7 +706,6 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
         };
         let finish = finishes.with_untracked(|all| all.get(finish_at.get_untracked()).copied());
         let FoundCard { name, printing } = choice.card;
-        let is_first = first.with_value(|first| first.printing.id == printing.id);
         let zone = zone.get_untracked();
         let card = NewDeckCard {
             name: name.clone(),
@@ -714,11 +713,8 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
             quantity,
             finish: finish.unwrap_or_default(),
             proxy: false,
-            printing: Some(if is_first {
-                NewPrinting::Suggested(printing)
-            } else {
-                NewPrinting::Asked(printing)
-            }),
+            // A edição está na tela, com a imagem: quem adiciona a escolheu.
+            printing: Some(NewPrinting::Asked(printing)),
         };
         adding.choice.close_then(move || {
             let added = adding.add.run(card);
