@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use grimorio_core::backup::{RawCard, RawDeck, RawLine, RawLocation, RawOwned, RawShared, RawTag};
+use grimorio_core::import::{RawCard, RawDeck, RawLine, RawLocation, RawOwned, RawShared, RawTag};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 

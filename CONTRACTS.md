@@ -16,7 +16,8 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `card_sort` | `SortMode` e `sort_cards`: ordem das listas do deck e da coleção |
 | `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número, acabamento (`*F*` e `*E*`) e a linha original, mais os avisos que a tela deve mostrar |
 | `csv` | `parse_collection_csv`: CSV de coleção para `ParsedCollection`: as linhas, mais as condições que não se reconheceu e entraram como NM |
-| `backup` | `BackupStore`, a importação do backup do aplicativo antigo, e as regras de conversão: `RawBackup::read` leva das linhas do arquivo às que podem entrar |
+| `backup` | `BackupStore`, a importação do backup do aplicativo antigo, com a pergunta e a resposta dela |
+| `import` | o que o backup e a conta têm em comum: `RawImport::read` leva das linhas da origem às que podem entrar; `ImportChoice`, `ImportConfirmation` e `ImportSummary` são a escolha, a confirmação e o resumo |
 | `storage` | `StoreError`, `Reply` e o estado do banco (`StoreStatus`, `StoreAccess`), comuns às interfaces de banco |
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
 | `collection` | `CollectionStore`, a interface da coleção e do cruzamento dela com os decks, com os tipos que ela recebe e devolve |
@@ -108,7 +109,7 @@ Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê 
 |---|---|---|
 | `begin` | tamanho do arquivo em bytes | nada; `Invalid` se vazio ou com mais de 500 MB, ou se não há espaço livre para ele |
 | `append` | em que byte do arquivo o pedaço começa, e ele em base64 | nada; `Invalid` se não encaixa no anterior |
-| `finish` | `BackupChoice` (tudo, só os decks, só a coleção) e a confirmação, se houver | `BackupAnswer`: `Done`, com o resumo, ou `Ask`, com a pergunta |
+| `finish` | `ImportChoice` (tudo, só os decks, só a coleção) e a confirmação, se houver | `BackupAnswer`: `Done`, com o resumo, ou `Ask`, com a pergunta |
 | `cancel` | | nada; apaga o arquivo que chegava |
 | `last` | | quando entrou o último backup, se houve |
 
