@@ -14,7 +14,9 @@ Os decks e a coleção do site atual estão numa conta do Supabase. A sincroniza
 
 **De onde veio cada linha:** tabela local `account_rows`, com usuário da conta, tabela, `id` de lá, `id` daqui e os valores lidos. As colunas `rev` e `base` ficam vazias: elas querem dizer "versão vinda do servidor da sincronização", e preenchê-las faria a sincronização futura achar que a linha já subiu. É migração nova (ADR 0008).
 
-**Leitura inteira ou nada.** Cada tabela é lida em páginas, pela chave, com a contagem exata. Só se grava depois de todas fecharem. Linha de outro usuário faz recusar tudo. Acesso negado volta como lista vazia, sem erro: conta vazia nunca é tratada como "apagou tudo".
+Os valores são guardados em JSON, com os nomes das colunas da conta e sem as vazias. Esse texto é contrato gravado: mudar um nome exige migração, e um teste confere o texto exato de uma linha de cada tabela. Das anotações dos decks fica só a soma, que basta para dizer que mudaram.
+
+**Leitura inteira ou nada.** Cada tabela é lida em páginas, pela chave, com a contagem exata. Só se grava depois de todas fecharem. Linha de outro usuário faz recusar tudo. Acesso negado volta como lista vazia, sem erro: conta vazia nunca é tratada como "apagou tudo", nem como primeira vez feita: a coleção só conta como vinda se veio alguma carta dela, e os decks que entraram sem carta nenhuma ainda podem recebê-las.
 
 **Primeira vez:** com o banco daqui vazio, entra direto. Havendo decks ou coleção, nada é gravado sem confirmação, com a mesma trava da importação de backup: o usuário vê a comparação e escolhe tudo, só os decks ou só a coleção.
 
@@ -23,6 +25,7 @@ Os decks e a coleção do site atual estão numa conta do Supabase. A sincroniza
 | Na conta, desde a última vez | Aqui |
 |---|---|
 | deck que nunca veio | entra inteiro |
+| cartas de um deck que veio sem nenhuma e continua vazio aqui | entram nele |
 | qualquer outra mudança em deck, carta ou coleção | não muda nada, e o resumo diz o que mudou lá |
 
 Mesclar mudanças dos dois lados é trabalho da sincronização, com `rev`. Fazer aqui uma segunda versão das regras de conflito seria escrever e provar duas vezes a parte mais difícil.

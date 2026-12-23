@@ -11,6 +11,7 @@ base64.workspace = true
 flate2.workspace = true
 # O worker compara nomes sem o navegador para dar as tabelas.
 grimorio-core = { workspace = true, features = ["unicode-tables"] }
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 

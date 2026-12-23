@@ -65,7 +65,7 @@ mod shell {
         let handle = app.clone();
         let bank = Arc::new(Bank::start(
             move || open(&handle),
-            Store::cancel_backup,
+            Store::cancel_imports,
             answer,
         ));
         app.manage(Arc::clone(&bank));
