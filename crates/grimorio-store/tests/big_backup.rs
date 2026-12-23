@@ -3,10 +3,16 @@
 #![cfg(target_arch = "wasm32")]
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "num teste, o erro inesperado deve parar tudo"
 )]
 
-#[expect(dead_code, reason = "serve também aos outros testes do banco")]
+#[expect(
+    dead_code,
+    unused_macros,
+    unused_imports,
+    reason = "serve também aos outros testes do banco"
+)]
 mod common;
 
 use core::arch::wasm32::memory_size;
@@ -82,9 +88,10 @@ async fn a_backup_of_the_real_size() {
             .unwrap();
     }
     let arrived = now_ms();
-    let answer = store.finish_backup(BackupChoice::Everything, None).unwrap();
-    let BackupAnswer::Done(done) = answer else {
-        unreachable!("o banco está vazio");
+    let answer = store.finish_backup(BackupChoice::Everything, None);
+    let done = match answer.unwrap() {
+        BackupAnswer::Done(done) => done,
+        BackupAnswer::Ask(question) => panic!("o banco está vazio: {question:?}"),
     };
     let after = megabytes();
     say(&format!(

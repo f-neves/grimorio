@@ -222,11 +222,11 @@ impl Worker {
             backups = Some(self.open_folder(&self.backups, install).await);
         })
         .await;
-        let store = match opened(cards, "pasta do índice") {
+        let store = match in_time(cards, "pasta do índice") {
             Ok(pool) => store.with_cards(CardFolder::new(pool, CARDS)),
             Err(why) => store.without_cards(why),
         };
-        Ok(match opened(backups, "pasta do backup") {
+        Ok(match in_time(backups, "pasta do backup") {
             Ok(pool) => store.with_backups(BackupFolder::new(pool, BACKUPS)),
             Err(why) => store.without_backups(why),
         })
@@ -329,7 +329,7 @@ impl Worker {
 }
 
 /// `None` é a pasta que não abriu no prazo.
-fn opened(
+fn in_time(
     folder: Option<Result<OpfsSAHPoolUtil, OpfsSAHError>>,
     name: &str,
 ) -> Result<OpfsSAHPoolUtil, StoreError> {
