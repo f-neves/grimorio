@@ -57,7 +57,7 @@ fn stopped(left: usize, error: SearchError) -> MissingCards {
 fn a_full_batch() {
     let record: Value = serde_json::from_str(FULL).unwrap();
     let ids = record["request"]["body"]["identifiers"].as_array().unwrap();
-    let ids: Vec<_> = ids.iter().map(|id| id["id"].as_str().unwrap().to_owned());
+    let ids = ids.iter().map(|id| id["id"].as_str().unwrap().to_owned());
     let ids: Vec<_> = ids.collect();
     let (world, device, search) = scene();
     device.used.borrow_mut().clone_from(&ids);

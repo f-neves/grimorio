@@ -6,6 +6,7 @@
     reason = "num teste, o erro inesperado deve parar tudo"
 )]
 
+#[expect(dead_code, reason = "serve também às fichas que faltam")]
 mod common;
 
 use std::cell::RefCell;

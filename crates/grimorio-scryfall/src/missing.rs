@@ -1,7 +1,5 @@
 //! As fichas que faltam: as cartas do backup e da conta trazem a impressão, e quase nada dela.
 
-use std::collections::BTreeSet;
-
 use grimorio_core::search::{MissingCards, Progress, SearchError};
 use serde_json::json;
 
@@ -56,14 +54,14 @@ async fn ask(inner: &Inner, ids: &[String]) -> Result<usize, Failure> {
     let text = inner.client.post_behind(path, body).await?;
     // Resposta cortada não diz nada de carta nenhuma.
     let found = Page::read(&text).map_err(Failure::Refused)?;
-    let asked: BTreeSet<&String> = ids.iter().collect();
     // Também a digital e a ficha de criatura: se o usuário a tem, ela precisa dos dados.
     let mut printings: Vec<_> = found.data.iter().filter_map(Card::printing).collect();
-    printings.retain(|printing| asked.contains(&printing.id));
+    printings.retain(|printing| ids.contains(&printing.id));
     let unknown = found.not_found.into_iter().filter_map(|unknown| unknown.id);
-    let unknown: Vec<_> = unknown.filter(|id| asked.contains(id)).collect();
-    let answered: BTreeSet<_> = printings.iter().map(|p| &p.id).chain(&unknown).collect();
-    let answered = answered.len();
+    let unknown: Vec<_> = unknown.filter(|id| ids.contains(id)).collect();
+    let is_answered =
+        |id: &&String| unknown.contains(id) || printings.iter().any(|new| new.id == **id);
+    let answered = ids.iter().filter(is_answered).count();
     let saved = inner.known.learn(printings, unknown).await;
     saved.map_err(|error| Failure::Down(SearchError::Failed(error.to_string())))?;
     Ok(answered)
