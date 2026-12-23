@@ -47,6 +47,8 @@ const isFront = () => front().includes(PACKAGE);
 
 /** Põe o campo na página, e o que manda o arquivo ao banco, 1 MB por vez. */
 async function plant(accept = '') {
+  // A depuração da rede guardaria os pedaços na página, e a memória medida seria a dela.
+  await send('Network.disable');
   await run(`(() => {
     document.querySelector('#ensaio')?.remove();
     const input = Object.assign(document.createElement('input'), { type: 'file', id: 'ensaio' });
@@ -176,7 +178,10 @@ await prove(out, {
     db.exec(FILL);
     db.close();
     ({ size } = statSync(file));
-    adb('push', file, `/sdcard/Download/${NAME}`);
+    // Logo depois de ligar, o Android ainda não deixa escrever em Downloads.
+    adb('push', file, `/data/local/tmp/${NAME}`);
+    await until('não consegui pôr o arquivo em Downloads', () => shell(`cp /data/local/tmp/${NAME} /sdcard/Download/${NAME} 2>&1 && echo feito`).endsWith('feito'), 90_000);
+    shell(`rm /data/local/tmp/${NAME}`);
     shell(`content call --uri content://media --method scan_volume --arg external_primary`);
     execFileSync('bash', ['tools/ci/nuvem/build.sh', join(work, 'nuvem.apk')], { stdio: 'inherit' });
     for (const path of [apk, join(work, 'nuvem.apk')]) {
