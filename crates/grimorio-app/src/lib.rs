@@ -4,6 +4,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bank;
+pub mod opening;
 
 #[cfg(target_os = "android")]
 mod shell {
