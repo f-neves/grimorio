@@ -20,10 +20,10 @@ use crate::rows::{DECK_CARD, deck_card, save_printing};
 use crate::{Outcome, Store, failed};
 
 /// Agora, em milissegundos desde 1970.
-const NOW: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+pub(crate) const NOW: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 
 /// Um uuid versão 4.
-const UUID: &str = "(SELECT lower(substr(h, 1, 8) || '-' || substr(h, 9, 4) || '-4' ||
+pub(crate) const UUID: &str = "(SELECT lower(substr(h, 1, 8) || '-' || substr(h, 9, 4) || '-4' ||
     substr(h, 14, 3) || '-' || substr('89AB', 1 + (random() & 3), 1) || substr(h, 18, 3) ||
     '-' || substr(h, 21)) FROM (SELECT hex(randomblob(16)) AS h))";
 
@@ -120,7 +120,7 @@ impl Store {
         })
     }
 
-    /// Marca só o deck: as cartas ficam escondidas por ele (ADR 0006).
+    /// Marca só o deck: as cartas e os nomes aprendidos ficam escondidos por ele (ADR 0006).
     pub fn delete_deck(&mut self, deck: &DeckId) -> Outcome<()> {
         self.write(|tx| {
             let sql =
@@ -234,7 +234,7 @@ impl Store {
                 if let Some(old) = &card.oracle_id
                     && *old != change.printing.oracle_id
                 {
-                    forget(tx, &card.name, old)?;
+                    forget(tx, &card.deck_id, old)?;
                 }
                 let name = match &change.name {
                     Some(name) => {
@@ -263,7 +263,7 @@ impl Store {
                 touched.save_printing(tx, deck, printing)?;
             }
             let current = deck_cards(tx, deck)?;
-            for cited in cite(tx, &current, cards)? {
+            for cited in cite(tx, deck, &current, cards)? {
                 let Plan { lines, gone } = cited.plan();
                 for (old, _) in &gone {
                     remove(tx, &old.id)?;
@@ -375,6 +375,7 @@ impl<'a> Known<'a> {
 /// Reúne a lista por zona e carta, com o que o deck já tem de cada uma.
 fn cite<'a>(
     conn: &Connection,
+    deck: &DeckId,
     current: &'a [DeckCard],
     cards: &'a [NewDeckCard],
 ) -> Outcome<Vec<Cited<'a>>> {
@@ -387,7 +388,7 @@ fn cite<'a>(
         lines.push(Known::new(Line::of(row), row.printing.as_ref(), Some(row)));
     }
     let named: Vec<_> = lines.iter().map(Known::named).collect();
-    let found = find_cards(conn, &named)?;
+    let found = find_cards(conn, deck, &named)?;
     let places: Vec<_> = named.iter().map(|line| line.zone).collect();
     let mut order = Vec::new();
     let mut all: BTreeMap<(usize, usize), Cited<'a>> = BTreeMap::new();
@@ -734,6 +735,8 @@ struct Touched {
     removed: Vec<DeckCardId>,
     /// Os decks das que saíram.
     decks: BTreeSet<DeckId>,
+    /// As cartas das que saíram.
+    left: BTreeSet<(DeckId, String)>,
     /// Impressões com dados novos, e o deck que a gravação mexe.
     printings: BTreeSet<(DeckId, String)>,
 }
@@ -748,6 +751,9 @@ impl Touched {
     fn removed(&mut self, card: &DeckCard) {
         self.removed.push(card.id.clone());
         self.decks.insert(card.deck_id.clone());
+        if let Some(oracle) = &card.oracle_id {
+            self.left.insert((card.deck_id.clone(), oracle.clone()));
+        }
     }
 
     fn save_printing(
@@ -765,8 +771,21 @@ impl Touched {
         Ok(())
     }
 
-    /// Relê o que mudou e confere o limite de cópias.
+    /// Esquece os nomes das cartas que o deck não tem mais, relê o que mudou e confere
+    /// o limite de cópias.
     fn finish(mut self, conn: &Connection) -> Outcome<CardsWritten> {
+        for (deck, oracle) in &self.left {
+            let is_there = conn
+                .prepare_cached(
+                    "SELECT 1 FROM deck_cards
+                     WHERE deck_id = ?1 AND oracle_id = ?2 AND deleted_at IS NULL",
+                )
+                .and_then(|mut select| select.exists([&deck.0, oracle]))
+                .map_err(failed)?;
+            if !is_there {
+                forget(conn, deck, oracle)?;
+            }
+        }
         for (deck, printing) in std::mem::take(&mut self.printings) {
             let ids: Vec<DeckCardId> = conn
                 .prepare_cached(

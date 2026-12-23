@@ -50,6 +50,8 @@ type Model = BTreeMap<Key, u64>;
 
 /// O sorteio, com os nomes que as impressões já deram a cada `oracle_id`, e os que
 /// as linhas do deck ou da lista deram nas importações: nome, se é face, e carta.
+///
+/// O terceiro é do deck da vez: cada um tem o seu.
 struct Dice(
     u64,
     BTreeSet<(String, String)>,
@@ -424,7 +426,17 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
                 });
                 // `Zelo` não é de nenhuma: vira a de duas faces.
                 let (name, others) = same.unwrap_or(&CARDS[3]);
-                let printing = dice.edition(name, *others).printing.unwrap();
+                // Às vezes o usuário diz que a linha é de outra carta.
+                let (name, others) = if dice.one_in(4) {
+                    dice.pick(&CARDS)
+                } else {
+                    (*name, *others)
+                };
+                let oracle = format!("oracle-{name}");
+                if let Some(old) = card.oracle_id.as_ref().filter(|old| **old != oracle) {
+                    dice.2.retain(|(_, _, of)| of != old);
+                }
+                let printing = dice.edition(name, others).printing.unwrap();
                 let finish = dice.one_in(2).then(|| dice.finish());
                 let code = finish.unwrap_or(card.finish).code();
                 let key = (card.zone.code(), printing.id.clone(), code, card.proxy);
@@ -493,33 +505,45 @@ pub(crate) fn run() {
             BTreeSet::new(),
         );
         let mut store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
-        let deck = store.create_deck("Deck", Some("modern")).unwrap().id;
-        let other = store.create_deck("Outro", None).unwrap().id;
-        for _ in 0..5 {
-            store.add_card(&other, &dice.card(true, true)).unwrap();
-        }
-        let mut untouched = model(&rows(&store, &other));
-        // O que uma tela teria, só com o que cada gravação devolve.
-        let mut screen = BTreeMap::new();
-        for step in 0..60 {
-            // O outro deck ensina nomes ao aparelho.
-            if dice.one_in(4) {
-                store.add_card(&other, &dice.card(true, true)).unwrap();
-                untouched = model(&rows(&store, &other));
+        let decks = ["Um", "Dois"].map(|name| {
+            let deck = store.create_deck(name, Some("modern")).unwrap().id;
+            for _ in 0..3 {
+                store.add_card(&deck, &dice.card(true, true)).unwrap();
             }
-            let mut lines = model(&rows(&store, &deck));
+            deck
+        });
+        let mut learned = [BTreeSet::new(), BTreeSet::new()];
+        // O que uma tela teria, só com o que cada gravação devolve.
+        let mut screens = decks.each_ref().map(|deck| {
+            let cards = store.read_deck(deck).unwrap().cards.into_iter();
+            cards.map(|c| (c.id.clone(), c)).collect::<BTreeMap<_, _>>()
+        });
+        for step in 0..60 {
+            let at = usize::from(dice.one_in(3));
+            let (deck, other) = (&decks[at], &decks[1 - at]);
+            std::mem::swap(&mut dice.2, &mut learned[at]);
+            let untouched = model(&rows(&store, other));
+            let before = rows(&store, deck);
+            let mut lines = model(&before);
             let written = if dice.one_in(2) {
-                let written = import(&mut dice, &mut store, &deck);
-                lines = model(&rows(&store, &deck));
+                let written = import(&mut dice, &mut store, deck);
+                lines = model(&rows(&store, deck));
                 written
             } else {
-                write(&mut dice, &mut store, &deck, &mut lines)
+                write(&mut dice, &mut store, deck, &mut lines)
             };
-            let summary = store.read_deck(&deck).unwrap();
-            let found = model(&summary.cards.iter().map(Row::of).collect::<Vec<_>>());
+            let summary = store.read_deck(deck).unwrap();
+            let after: Vec<_> = summary.cards.iter().map(Row::of).collect();
+            let found = model(&after);
             assert_eq!(found, lines, "semente {seed}, passo {step}");
             assert_eq!(found.len(), summary.cards.len(), "linha repetida");
             assert_eq!(summary.summary.card_count, lines.values().sum::<u64>());
+            // A carta que saiu do deck leva os nomes que ele aprendeu dela.
+            for row in &before {
+                if after.iter().all(|now| now.oracle != row.oracle) {
+                    dice.2.retain(|(_, _, of)| Some(of) != row.oracle.as_ref());
+                }
+            }
             // Mudou alguma linha, então vem o resumo do deck, já certo.
             let wrote = !(written.changed.is_empty() && written.removed.is_empty());
             let decks: &[_] = if wrote {
@@ -528,14 +552,16 @@ pub(crate) fn run() {
                 &[]
             };
             assert_eq!(written.decks, decks, "semente {seed}, passo {step}");
+            let screen = &mut screens[at];
             for id in &written.removed {
                 screen.remove(id);
             }
             screen.extend(written.changed.into_iter().map(|c| (c.id.clone(), c)));
             let cards = summary.cards.into_iter().map(|c| (c.id.clone(), c));
-            assert_eq!(screen, cards.collect(), "semente {seed}, passo {step}");
+            assert_eq!(*screen, cards.collect(), "semente {seed}, passo {step}");
+            assert_eq!(model(&rows(&store, other)), untouched);
+            std::mem::swap(&mut dice.2, &mut learned[at]);
         }
-        assert_eq!(model(&rows(&store, &other)), untouched);
         // Toda junção leva, pelo caminho, a uma linha que não se juntou a outra.
         let lost: u32 = store
             .into_connection()

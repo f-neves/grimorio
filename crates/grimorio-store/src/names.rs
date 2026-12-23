@@ -1,8 +1,8 @@
 //! De que carta é cada linha de uma importação (ADR 0007).
 //!
 //! A linha com edição sabe a carta dela. A que só tem nome é da única carta que o
-//! aparelho conhece com aquele nome, em todas as impressões guardadas e nas linhas
-//! do deck e da lista. Com mais de uma, fica à parte.
+//! aparelho conhece com aquele nome, em todas as impressões guardadas, nas linhas
+//! do deck e da lista e no que o deck aprendeu. Com mais de uma, fica à parte.
 //!
 //! Conhecer mais impressões pode levar uma linha a ficar à parte ou a achar a
 //! carta que não achava, mas nunca de uma carta para outra: por isso o nome
@@ -11,9 +11,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use grimorio_core::decks::{CardKey, Printing, group_cards};
+use grimorio_core::decks::{CardKey, DeckId, Printing, group_cards};
 use rusqlite::Connection;
 
+use crate::decks::{NOW, UUID};
 use crate::{Outcome, failed};
 
 /// Uma linha, como a busca pela carta a vê.
@@ -67,9 +68,13 @@ impl Names {
 }
 
 /// A carta de cada linha de `lines`, em números que só servem para comparar. Anota
-/// o que as linhas ensinam, para a próxima importação achar as mesmas cartas mesmo
+/// no deck o que as linhas ensinam, para a próxima importação nele achar as mesmas cartas mesmo
 /// que elas saiam do deck.
-pub(crate) fn find_cards(conn: &Connection, lines: &[Named<'_>]) -> Outcome<Vec<usize>> {
+pub(crate) fn find_cards(
+    conn: &Connection,
+    deck: &DeckId,
+    lines: &[Named<'_>],
+) -> Outcome<Vec<usize>> {
     let (known, loose): (Vec<usize>, Vec<usize>) =
         (0..lines.len()).partition(|&at| lines[at].key.is_known());
     // A linha que só tem nome tem um nome só.
@@ -81,13 +86,13 @@ pub(crate) fn find_cards(conn: &Connection, lines: &[Named<'_>]) -> Outcome<Vec<
             let shown = lines[at].shown();
             let mut has_whole = false;
             for name in shown.names().iter().filter(is_wanted) {
-                learn(conn, name, false, oracle)?;
+                learn(conn, deck, name, false, oracle)?;
                 has_whole = true;
             }
             // Com o nome inteiro vão as faces: a pendente que o tem é dona delas.
             for face in lines[at].key.faces() {
                 if has_whole || is_wanted(&face) {
-                    learn(conn, face, true, oracle)?;
+                    learn(conn, deck, face, true, oracle)?;
                 }
             }
         }
@@ -106,14 +111,14 @@ pub(crate) fn find_cards(conn: &Connection, lines: &[Named<'_>]) -> Outcome<Vec<
     let mut names = Names::default();
     let mut number = |oracle| *oracles.entry(oracle).or_insert_with(|| numbers.next());
     for &name in &wanted {
-        let shown = learned(conn, name, false)?;
+        let shown = learned(conn, deck, name, false)?;
         if !shown.is_empty() {
             let shown = shown.iter().cloned().map(&mut number).collect();
             names.shown.insert(name.to_owned(), shown);
         }
         for kind in [0, 1] {
             let mut found = stored(conn, name, kind == 1)?;
-            found.extend(learned(conn, name, kind == 1)?);
+            found.extend(learned(conn, deck, name, kind == 1)?);
             if !found.is_empty() {
                 let found = found.into_iter().map(&mut number).collect();
                 names.all[kind].insert(name.to_owned(), found);
@@ -177,33 +182,37 @@ fn stored(conn: &Connection, name: &str, is_face: bool) -> Outcome<Vec<String>> 
     .map_err(failed)
 }
 
-/// O `oracle_id` das cartas que alguma linha já exibiu com o nome.
-fn learned(conn: &Connection, name: &str, is_face: bool) -> Outcome<Vec<String>> {
-    conn.prepare_cached("SELECT oracle_id FROM learned_names WHERE name = ?1 AND is_face = ?2")
-        .and_then(|mut select| {
-            let rows = select.query_map((name, is_face), |row| row.get(0))?;
-            rows.collect()
-        })
-        .map_err(failed)
+/// O `oracle_id` das cartas que alguma linha do deck já exibiu com o nome.
+fn learned(conn: &Connection, deck: &DeckId, name: &str, is_face: bool) -> Outcome<Vec<String>> {
+    conn.prepare_cached(
+        "SELECT oracle_id FROM deck_names
+         WHERE deck_id = ?1 AND name = ?2 AND is_face = ?3 AND deleted_at IS NULL",
+    )
+    .and_then(|mut select| {
+        let rows = select.query_map((&deck.0, name, is_face), |row| row.get(0))?;
+        rows.collect()
+    })
+    .map_err(failed)
 }
 
-fn learn(conn: &Connection, name: &str, is_face: bool, oracle: &str) -> Outcome<()> {
-    conn.prepare_cached(
-        "INSERT INTO learned_names (name, is_face, oracle_id) VALUES (?1, ?2, ?3)
-         ON CONFLICT DO NOTHING",
-    )
-    .and_then(|mut insert| insert.execute((name, is_face, oracle)))
+fn learn(conn: &Connection, deck: &DeckId, name: &str, is_face: bool, oracle: &str) -> Outcome<()> {
+    conn.prepare_cached(&format!(
+        "INSERT INTO deck_names (id, deck_id, name, is_face, oracle_id)
+         VALUES ({UUID}, ?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING"
+    ))
+    .and_then(|mut insert| insert.execute((&deck.0, name, is_face, oracle)))
     .map_err(failed)?;
     Ok(())
 }
 
-/// O usuário disse que a linha é de outra carta: o que ela ensinou não vale mais.
-pub(crate) fn forget(conn: &Connection, name: &str, oracle: &str) -> Outcome<()> {
-    let key = CardKey::new(name, None, None, None);
-    for name in key.names().iter().chain(key.faces()) {
-        conn.prepare_cached("DELETE FROM learned_names WHERE name = ?1 AND oracle_id = ?2")
-            .and_then(|mut delete| delete.execute((name, oracle)))
-            .map_err(failed)?;
-    }
+/// O deck não tem mais a carta, ou o usuário disse que a linha era de outra: o que
+/// ele aprendeu dela não vale mais.
+pub(crate) fn forget(conn: &Connection, deck: &DeckId, oracle: &str) -> Outcome<()> {
+    conn.prepare_cached(&format!(
+        "UPDATE deck_names SET deleted_at = {NOW}
+         WHERE deck_id = ?1 AND oracle_id = ?2 AND deleted_at IS NULL"
+    ))
+    .and_then(|mut update| update.execute([&deck.0, oracle]))
+    .map_err(failed)?;
     Ok(())
 }

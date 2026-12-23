@@ -8,7 +8,7 @@ Hoje cada linha do deck e da coleção repete os dados da carta (tipo, custo, co
 
 ## Decisão
 
-- **Dados do usuário e dados da carta ficam separados.** A linha do deck e a da coleção guardam o id da impressão, o `oracle_id`, o nome e o que é do usuário (quantidade, zona, condição, etiquetas). Tipo, custo, cores, faces e nomes ficam numa tabela local de impressões, uma linha por impressão. Ela é refeita a partir do Scryfall e não sincroniza.
+- **Dados do usuário e dados da carta ficam separados.** A linha do deck e a da coleção guardam o id da impressão, o `oracle_id`, o nome e o que é do usuário (quantidade, zona, condição, etiquetas). Tipo, custo, cores, faces e nomes ficam numa tabela local de impressões, uma linha por impressão. Ela é refeita a partir do Scryfall e não sincroniza. Os nomes que um deck aprendeu numa importação são do usuário: ficam por deck, em `deck_names`, e sincronizam com ele.
 - **Colunas de sincronização desde a primeira versão**, em toda tabela do usuário: `id` (uuid criado no aparelho), `rev`, `base` e `deleted_at`. `base` guarda os valores da última versão vinda do servidor, vazia se a linha nunca subiu. O que mudou é a diferença entre a linha e a `base`, sem marca à parte que possa ficar errada.
 - **A identidade do ADR 0007 é garantida pelo banco**, com índice único só entre as linhas não apagadas. Carta sem impressão usa o nome normalizado.
 - **Toda gravação é uma transação** e devolve as linhas que mudaram e as que saíram, para a tela não reler o resto.
