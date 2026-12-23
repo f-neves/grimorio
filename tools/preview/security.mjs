@@ -29,6 +29,7 @@ export function securityHeaders(html) {
   };
   return {
     'Content-Security-Policy': Object.entries(policy).map((rule) => rule.join(' ')).join('; '),
+    // O scanner é do aplicativo Android. Se um dia houver um no site, `camera=()` o barra.
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',

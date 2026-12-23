@@ -44,13 +44,14 @@ export const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 /**
  * O dist/ servido como a publicação promete (CONTRACTS.md): na raiz, com o index.html
  * para endereço de tela e 404 para arquivo ausente. O `answer` vê cada pedido antes e
- * devolve true se já cuidou dele. Com os cabeçalhos de segurança da publicação: o que eles
- * barram aparece como erro no console.
+ * devolve true se já cuidou dele. Toda resposta leva os cabeçalhos de segurança da
+ * publicação: o que eles barram aparece como erro no console.
  */
 async function serve(dist, answer) {
   const security = securityHeaders(await readFile(join(dist, 'index.html'), 'utf8'));
   const server = createServer(async (req, res) => {
     const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    for (const [name, value] of Object.entries(security)) res.setHeader(name, value);
     if (await answer(path, res)) return;
     let file = join(dist, path);
     let body = file.startsWith(dist + sep) ? await readFile(file).catch(() => null) : null;
@@ -68,7 +69,7 @@ async function serve(dist, answer) {
       file = join(dist, 'index.html');
       body = await readFile(file);
     }
-    res.writeHead(200, { ...security, 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
     res.end(body);
   });
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
