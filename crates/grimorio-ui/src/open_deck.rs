@@ -6,7 +6,7 @@ use grimorio_core::{
     deck_import::CardZone,
     decks::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-        DeckWritten, NewDeckCard, NewPrinting, edit_lines, line_key, put_line,
+        DeckWritten, NewDeckCard, NewLine, add_line, edit_lines, line_key,
     },
     storage::Reply,
 };
@@ -195,64 +195,59 @@ impl OpenDeck {
         DeckCardId(format!("{NEW}{}-{}", deck.0, self.added.get_value()))
     }
 
-    /// A carta como a tela a mostra até o banco responder.
-    fn shown(self, card: &NewDeckCard) -> DeckCard {
-        let printing = card.printing.as_ref().map(NewPrinting::printing);
-        DeckCard {
+    /// O que a linha leva, se for nova, até o banco responder.
+    fn new_line(self) -> NewLine {
+        NewLine {
             id: self.new_id(),
             deck_id: self.id.get_value(),
-            zone: card.zone,
-            name: card.name.clone(),
-            quantity: card.quantity,
-            finish: card.finish,
-            proxy: card.proxy,
-            oracle_id: printing.map(|printing| printing.oracle_id.clone()),
-            printing_id: printing.map(|printing| printing.id.clone()),
-            printing: printing.cloned(),
             // A mais nova de todas, até o banco dizer a hora.
             added_at: i64::MAX,
         }
     }
 
-    /// Põe uma carta.
-    pub(crate) fn add_card(self, card: NewDeckCard) -> Added {
-        let shown = self.shown(&card);
+    /// Os alvos de somar estas cartas ao que a tela mostra agora.
+    fn targets_of(self, adds: &[(NewDeckCard, NewLine)]) -> HashSet<String> {
         let mut cards = self
             .known()
             .with_untracked(|deck| deck.as_ref().map_or_default(|deck| deck.cards.clone()));
-        let at = put_line(&mut cards, shown.clone());
+        let touched = add_all(&mut cards, adds);
         // A linha pode trocar de id quando o banco responder. A chave dela, não.
-        let line = line_key(&shown);
-        let targets = HashSet::from([cards[at].id.0.clone(), line_target(&shown)]);
+        let targets = touched.iter().map(|&at| &cards[at]);
+        targets
+            .flat_map(|card| [card.id.0.clone(), line_target(card)])
+            .collect()
+    }
+
+    /// Põe uma carta.
+    pub(crate) fn add_card(self, card: NewDeckCard) -> Added {
+        let adds = [(card.clone(), self.new_line())];
+        let targets = self.targets_of(&adds);
         let added = Added {
             fate: ArcRwSignal::new(Fate::Waiting),
             total: ArcRwSignal::new(None),
         };
         let total = added.total.clone();
         let id = self.id.get_value();
-        let wanted = shown.clone();
+        let wanted = adds.clone();
         self.writes.push(Write {
             title: "Não consegui adicionar a carta",
             name: format!("{} · {}", card.name, self.name()),
             targets: Arc::new(targets),
             mark: Mark::Saving,
-            landed: Arc::new(move |before: &Deck, now: &Deck| {
-                have_landed(before, now, std::slice::from_ref(&wanted))
-            }),
+            landed: Arc::new(move |before: &Deck, now: &Deck| have_landed(before, now, &wanted)),
             needs_answer: false,
             fate: Some(added.fate.clone()),
             preview: Arc::new(move |deck| {
-                put_line(&mut deck.cards, shown.clone());
+                add_all(&mut deck.cards, &adds);
             }),
             send: Arc::new(move |_| {
                 let call = |store: &Rc<dyn DeckStore>| store.add_card(id.clone(), card.clone());
                 let reply = self.store.with_value(call);
-                let (line, total) = (line.clone(), total.clone());
+                let total = total.clone();
                 Box::pin(async move {
                     let written = reply.await?;
-                    let mut changed = written.changed.iter();
-                    let put = changed.find(|card| line_key(card) == line);
-                    total.set(put.map(|card| card.quantity));
+                    // Uma carta soma numa linha só.
+                    total.set(written.changed.first().map(|card| card.quantity));
                     Ok(self.settle(written, true))
                 })
             }),
@@ -262,17 +257,13 @@ impl OpenDeck {
 
     /// Soma as cartas de uma lista ao deck, todas ou nenhuma.
     pub(crate) fn add_cards(self, cards: Vec<NewDeckCard>) {
-        let shown: Vec<DeckCard> = cards.iter().map(|card| self.shown(card)).collect();
-        let mut after = self
-            .known()
-            .with_untracked(|deck| deck.as_ref().map_or_default(|deck| deck.cards.clone()));
-        let mut targets = HashSet::new();
-        for card in &shown {
-            let at = put_line(&mut after, card.clone());
-            targets.extend([after[at].id.0.clone(), line_target(card)]);
-        }
+        let adds: Vec<_> = cards
+            .iter()
+            .map(|card| (card.clone(), self.new_line()))
+            .collect();
+        let targets = self.targets_of(&adds);
         let id = self.id.get_value();
-        let wanted = shown.clone();
+        let wanted = adds.clone();
         self.writes.push(Write {
             title: "Não consegui somar a lista ao deck",
             name: self.name(),
@@ -282,9 +273,7 @@ impl OpenDeck {
             needs_answer: false,
             fate: None,
             preview: Arc::new(move |deck| {
-                for card in &shown {
-                    put_line(&mut deck.cards, card.clone());
-                }
+                add_all(&mut deck.cards, &adds);
             }),
             send: Arc::new(move |_| {
                 let call = |store: &Rc<dyn DeckStore>| store.add_cards(id.clone(), cards.clone());
@@ -305,7 +294,11 @@ impl OpenDeck {
                 .flat_map(|card| [card.id.0.clone(), line_target(card)])
                 .collect()
         });
-        targets.extend(cards.iter().map(|card| line_target(&self.shown(card))));
+        let adds: Vec<_> = cards
+            .iter()
+            .map(|card| (card.clone(), self.new_line()))
+            .collect();
+        targets.extend(self.targets_of(&adds));
         let id = self.id.get_value();
         self.writes.push(Write {
             title: "Não consegui trocar as quantidades pelas da lista",
@@ -548,18 +541,26 @@ fn line_target(card: &DeckCard) -> String {
     format!("{}:{}", card.deck_id.0, line_key(card))
 }
 
+/// Soma as cartas como o banco as soma. Devolve os lugares das linhas que mudaram. A soma
+/// que não cabe fica de fora: o banco a recusa.
+fn add_all(cards: &mut Vec<DeckCard>, adds: &[(NewDeckCard, NewLine)]) -> HashSet<usize> {
+    let mut touched = HashSet::new();
+    for (card, line) in adds {
+        touched.extend(add_line(cards, card, line.clone()));
+    }
+    touched
+}
+
 /// As linhas destas cartas já têm as cópias que se pediu para somar? O banco grava todas
 /// ou nenhuma: se só uma parte aparece, outra coisa mexeu nelas, e não dá para dizer.
-fn have_landed(before: &Deck, now: &Deck, cards: &[DeckCard]) -> Option<bool> {
+fn have_landed(before: &Deck, now: &Deck, adds: &[(NewDeckCard, NewLine)]) -> Option<bool> {
     let mut after = before.cards.clone();
-    for card in cards {
-        put_line(&mut after, card.clone());
-    }
+    let touched = add_all(&mut after, adds);
     let copies = |lines: &[DeckCard], key: &str| {
         let mut lines = lines.iter().filter(|line| line_key(line) == key);
         lines.next().map_or(0, |line| line.quantity)
     };
-    let keys: HashSet<String> = cards.iter().map(line_key).collect();
+    let keys: HashSet<String> = touched.iter().map(|&at| line_key(&after[at])).collect();
     let has = |key: &String| copies(&now.cards, key) >= copies(&after, key);
     let has_none = |key: &String| copies(&now.cards, key) <= copies(&before.cards, key);
     if keys.iter().all(has) {
@@ -577,7 +578,10 @@ mod tests {
     use grimorio_core::{
         csv::CardFinish,
         deck_import::CardZone,
-        decks::{Deck, DeckCard, DeckCardId, DeckId, DeckSummary},
+        decks::{
+            Deck, DeckCard, DeckCardId, DeckId, DeckSummary, NewDeckCard, NewLine, NewPrinting,
+            Printing,
+        },
     };
 
     use super::{have_landed, line_target};
@@ -591,11 +595,50 @@ mod tests {
             quantity,
             finish: CardFinish::Nonfoil,
             proxy: false,
-            oracle_id: None,
-            printing_id: Some("shock".to_owned()),
+            oracle_id: Some("shock".to_owned()),
+            printing_id: Some("shock-a".to_owned()),
             printing: None,
             added_at: 0,
         }
+    }
+
+    fn add(
+        quantity: u32,
+        zone: CardZone,
+        edition: &str,
+        choice: fn(Printing) -> NewPrinting,
+    ) -> (NewDeckCard, NewLine) {
+        let printing = Printing {
+            id: format!("shock-{edition}"),
+            oracle_id: "shock".to_owned(),
+            set_code: edition.to_owned(),
+            collector_number: "1".to_owned(),
+            lang: "en".to_owned(),
+            name: "Shock".to_owned(),
+            printed_name: None,
+            type_line: "Instant".to_owned(),
+            oracle_text: String::new(),
+            mana_cost: "{R}".to_owned(),
+            mana_value: 1.0,
+            colors: Vec::new(),
+            color_identity: Vec::new(),
+            layout: "normal".to_owned(),
+            has_back: false,
+        };
+        let new = NewDeckCard {
+            name: "Shock".to_owned(),
+            zone,
+            quantity,
+            finish: CardFinish::Nonfoil,
+            proxy: false,
+            printing: Some(choice(printing)),
+        };
+        let line = NewLine {
+            id: DeckCardId(format!("nova-{edition}-{zone:?}")),
+            deck_id: DeckId("deck".to_owned()),
+            added_at: i64::MAX,
+        };
+        (new, line)
     }
 
     fn deck(cards: Vec<DeckCard>) -> Deck {
@@ -633,9 +676,9 @@ mod tests {
 
     #[test]
     fn an_added_card_is_told_from_the_copies_that_were_there() {
-        let new = card(2, CardZone::Main);
+        let new = [add(2, CardZone::Main, "a", NewPrinting::Asked)];
         let had = |quantity| deck(vec![card(quantity, CardZone::Main)]);
-        let has_landed = |before: &Deck, now: &Deck| have_landed(before, now, &[new.clone()]);
+        let has_landed = |before: &Deck, now: &Deck| have_landed(before, now, &new);
         assert_eq!(has_landed(&deck(Vec::new()), &had(2)), Some(true));
         assert_eq!(has_landed(&had(1), &had(3)), Some(true));
         assert_eq!(has_landed(&had(1), &had(1)), Some(false));
@@ -644,17 +687,29 @@ mod tests {
         let elsewhere = deck(vec![card(2, CardZone::Side)]);
         assert_eq!(has_landed(&deck(Vec::new()), &elsewhere), Some(false));
     }
+
     #[test]
     fn a_list_half_there_is_not_known_to_have_landed() {
         let (main, side) = (card(2, CardZone::Main), card(1, CardZone::Side));
-        let list = [main.clone(), side.clone()];
+        let to_side = add(1, CardZone::Side, "a", NewPrinting::Asked);
+        let list = [add(2, CardZone::Main, "a", NewPrinting::Asked), to_side.clone()];
         let empty = deck(Vec::new());
         let landed = |now: Vec<DeckCard>| have_landed(&empty, &deck(now), &list);
-        assert_eq!(landed(list.to_vec()), Some(true));
+        assert_eq!(landed(vec![main.clone(), side.clone()]), Some(true));
         assert_eq!(landed(Vec::new()), Some(false));
         assert_eq!(landed(vec![main]), None);
         // A mesma linha duas vezes na lista soma as duas.
-        let twice = [side.clone(), side.clone()];
+        let twice = [to_side.clone(), to_side];
         assert_eq!(have_landed(&empty, &deck(vec![side]), &twice), None);
+    }
+
+    #[test]
+    fn a_suggested_edition_is_looked_for_in_the_line_that_took_it() {
+        let had = |quantity| deck(vec![card(quantity, CardZone::Main)]);
+        let new = [add(2, CardZone::Main, "b", NewPrinting::Suggested)];
+        assert_eq!(have_landed(&had(1), &had(3), &new), Some(true));
+        assert_eq!(have_landed(&had(1), &had(1), &new), Some(false));
+        let asked = [add(2, CardZone::Main, "b", NewPrinting::Asked)];
+        assert_eq!(have_landed(&had(1), &had(3), &asked), Some(false));
     }
 }

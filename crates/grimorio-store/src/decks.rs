@@ -8,7 +8,7 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
     CardKey, CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckSummary,
-    DeckWritten, NewDeckCard, NewPrinting, Printing, PrintingChange, over_limit,
+    DeckWritten, NewDeckCard, NewLine, NewPrinting, Printing, PrintingChange, add_line, over_limit,
 };
 use grimorio_core::import::ImportLine;
 use grimorio_core::storage::StoreError;
@@ -17,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::lines::{
     NOW, UUID, add_quantity, check_printing, check_sum, filled, keep_history, merge_tags, point_to,
-    remove, reorder, unique,
+    remove, reorder, too_many, unique,
 };
 use crate::names::{Named, find_cards, forget, forget_name};
 use crate::rows::{DECK_CARD, deck_card, save_printing};
@@ -106,15 +106,18 @@ impl Store {
     }
 
     pub fn add_card(&mut self, deck: &DeckId, card: &NewDeckCard) -> Outcome<CardsWritten> {
-        let line = Line::new(card)?;
+        self.write(|tx| add(tx, deck, std::slice::from_ref(card), |error, _| error))
+    }
+
+    /// Soma a lista ao deck. Cada carta entra como em [`Store::add_card`], na ordem.
+    pub fn add_cards(&mut self, deck: &DeckId, cards: &[NewDeckCard]) -> Outcome<CardsWritten> {
+        if cards.is_empty() {
+            return Ok(CardsWritten::default());
+        }
         self.write(|tx| {
-            summary(tx, deck)?;
-            let mut touched = Touched::default();
-            if let Some(new) = &card.printing {
-                touched.save_printing(tx, deck, new.printing())?;
-            }
-            touched.changed(put(tx, deck, &line)?);
-            touched.finish(tx)
+            add(tx, deck, cards, |error, at| {
+                in_card(error, at + 1, &cards[at].name)
+            })
         })
     }
 
@@ -887,6 +890,65 @@ fn place(conn: &Connection, id: &DeckCardId, line: &Line) -> Outcome<()> {
     })
     .map_err(failed)?;
     Ok(())
+}
+
+/// Soma as cartas ao deck, na ordem, pela regra de [`add_line`]. O deck é lido uma vez, e cada
+/// linha é gravada uma vez, já com o total. `named` diz no erro de qual carta ele é.
+fn add(
+    conn: &Connection,
+    deck: &DeckId,
+    cards: &[NewDeckCard],
+    named: impl Fn(StoreError, usize) -> StoreError,
+) -> Outcome<CardsWritten> {
+    summary(conn, deck)?;
+    let mut touched = Touched::default();
+    for (at, card) in cards.iter().enumerate() {
+        let save = |new: &NewPrinting| touched.save_printing(conn, deck, new.printing());
+        let saved = Line::new(card).and_then(|_| card.printing.as_ref().map_or(Ok(()), save));
+        saved.map_err(|error| named(error, at))?;
+    }
+    let old = deck_cards(conn, deck)?;
+    let mut now = old.clone();
+    let mut order = Vec::new();
+    for (at, card) in cards.iter().enumerate() {
+        // O nome entra sem os espaços das pontas, como em `Line::new`.
+        let card = NewDeckCard {
+            name: card.name.trim().to_owned(),
+            ..card.clone()
+        };
+        let entry = NewLine {
+            id: DeckCardId(String::new()),
+            deck_id: deck.clone(),
+            added_at: 0,
+        };
+        let line = add_line(&mut now, &card, entry);
+        let line = line.ok_or_else(|| named(too_many(&card.name), at))?;
+        if !order.contains(&line) {
+            order.push(line);
+        }
+    }
+    // As novas entram na ordem em que apareceram, que é a de `now`.
+    for at in order {
+        let line = Line::of(&now[at]);
+        touched.changed(if let Some(row) = old.get(at) {
+            place(conn, &row.id, &line)?;
+            row.id.clone()
+        } else {
+            put(conn, deck, &line)?
+        });
+    }
+    touched.finish(conn)
+}
+
+/// O erro, com a carta da lista em que ele aconteceu.
+fn in_card(error: StoreError, number: usize, name: &str) -> StoreError {
+    let name = filled(name).map_or_else(String::new, |name| format!(" ({name})"));
+    let at = |reason: &str| format!("carta {number} da lista{name}: {reason}");
+    match error {
+        StoreError::Invalid(reason) => StoreError::Invalid(at(&reason).into()),
+        StoreError::Failed(reason) => StoreError::Failed(at(&reason)),
+        other => other,
+    }
 }
 
 /// Soma na linha idêntica ou cria uma.

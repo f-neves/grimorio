@@ -55,8 +55,12 @@ pub(crate) fn check_sum(
     if fits {
         return Ok(());
     }
-    let reason = format!("a soma das cópias de {} passa de 4.294.967.295", line.name);
-    Err(StoreError::Invalid(reason.into()))
+    Err(too_many(&line.name))
+}
+
+pub(crate) fn too_many(name: &str) -> StoreError {
+    let reason = format!("a soma das cópias de {name} passa de 4.294.967.295");
+    StoreError::Invalid(reason.into())
 }
 
 pub(crate) fn remove(conn: &Connection, table: &str, id: &str) -> Outcome<()> {

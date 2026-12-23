@@ -48,6 +48,10 @@ battery! {
     one_card_many_names
     choosing_an_edition
     a_suggested_edition
+    adding_a_list
+    adding_a_list_is_adding_each_card
+    adding_a_suggested_edition
+    adding_too_many
     cards_that_share_a_name
     names_of_editions_that_left
     names_only_shown
@@ -2208,11 +2212,217 @@ fn random_writes(_: &File) {
     random::run();
 }
 
+fn adding_a_list_is_adding_each_card(_: &File) {
+    random::add_lists();
+}
+
+fn adding_a_list(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "modern");
+    let opt = |edition| card(printing("Opt", edition));
+    store.add_card(&deck, &times(2, opt("a"))).unwrap();
+    let kept = store.read_deck(&deck).unwrap();
+
+    // A repetida, a que já está no deck e a sugerida, que soma à de mais cópias.
+    let list = [
+        times(2, opt("a")),
+        opt("b"),
+        opt("a"),
+        times(3, suggested(printing("Opt", "c"))),
+        pending("Negate"),
+        in_zone(CardZone::Side, opt("a")),
+    ];
+    let written = store.add_cards(&deck, &list).unwrap();
+    let lines = |cards: &[DeckCard]| -> Vec<(CardZone, Option<String>, u32)> {
+        let line = |card: &DeckCard| (card.zone, card.printing_id.clone(), card.quantity);
+        cards.iter().map(line).collect()
+    };
+    let main = |edition: &str, quantity| {
+        let id = Some(format!("Opt-{edition}"));
+        (CardZone::Main, id, quantity)
+    };
+    let expected = [
+        main("a", 8),
+        main("b", 1),
+        (CardZone::Main, None, 1),
+        (CardZone::Side, Some("Opt-a".to_owned()), 1),
+    ];
+    assert_eq!(lines(&written.changed), expected);
+    assert_eq!(written.changed[0].id, kept.cards[0].id);
+    assert_eq!(written.removed, []);
+    // Um aviso por carta, com todas as edições dela.
+    let over = written.over_limit.iter().map(|o| (&*o.name, o.copies));
+    assert_eq!(over.collect::<Vec<_>>(), [("Opt", 10)]);
+    let deck_now = store.read_deck(&deck).unwrap();
+    assert_eq!(written.decks, std::slice::from_ref(&deck_now.summary));
+    assert_eq!(lines(&deck_now.cards), expected);
+
+    // Nada entra se uma não serve, e o erro diz qual.
+    let nameless = NewDeckCard {
+        name: " ".to_owned(),
+        ..opt("a")
+    };
+    let nothing = times(0, opt("d"));
+    let too_many = times(u32::MAX, opt("a"));
+    for (bad, reason) in [
+        (nameless, "carta 2 da lista: carta sem nome"),
+        (nothing, "carta 2 da lista (Opt): carta com quantidade zero"),
+        (
+            too_many,
+            "carta 2 da lista (Opt): a soma das cópias de Opt passa de 4.294.967.295",
+        ),
+    ] {
+        let error = store.add_cards(&deck, &[opt("novo"), bad]).unwrap_err();
+        assert_eq!(error, StoreError::Invalid(reason.into()));
+    }
+    // Também quando só não cabe com outra da própria lista.
+    let most = times(u32::MAX, opt("e"));
+    let error = store.add_cards(&deck, &[most.clone(), opt("e")]);
+    assert!(error.unwrap_err().to_string().contains("carta 2 da lista"));
+    let gone = DeckId("não há".to_owned());
+    let error = store.add_cards(&gone, &[opt("a")]).unwrap_err();
+    assert_eq!(error, StoreError::NotFound);
+    let empty = store.add_cards(&deck, &[]).unwrap();
+    assert_eq!(empty, CardsWritten::default());
+    assert_eq!(store.read_deck(&deck).unwrap(), deck_now);
+    // O máximo cabe.
+    let written = store.add_cards(&deck, &[most]).unwrap();
+    assert_eq!(written.changed[0].quantity, u32::MAX);
+}
+
+/// A sugerida soma à linha que a carta já tem.
+fn adding_a_suggested_edition(_: &File) {
+    let opt = |quantity, edition| times(quantity, card(printing("Opt", edition)));
+    let loose = |quantity| times(quantity, pending("Opt"));
+    let new = || times(3, suggested(printing("Opt", "novo")));
+    let foil = |card| NewDeckCard {
+        finish: CardFinish::Foil,
+        ..card
+    };
+    let side = |card| in_zone(CardZone::Side, card);
+    let cases: [Suggestion; 13] = [
+        ("deck vazio", vec![], vec![new()], &["3 main Opt Opt-novo"]),
+        (
+            "a de outra edição",
+            vec![opt(1, "a")],
+            vec![new()],
+            &["4 main Opt Opt-a"],
+        ),
+        (
+            "a de mais cópias",
+            vec![opt(1, "a"), opt(2, "b")],
+            vec![new()],
+            &["1 main Opt Opt-a", "5 main Opt Opt-b"],
+        ),
+        (
+            "a de mais cópias, mesmo tendo a edição sugerida",
+            vec![opt(1, "novo"), opt(2, "b")],
+            vec![new()],
+            &["1 main Opt Opt-novo", "5 main Opt Opt-b"],
+        ),
+        (
+            "no empate, a primeira",
+            vec![opt(2, "b"), opt(2, "a")],
+            vec![new()],
+            &["2 main Opt Opt-a", "5 main Opt Opt-b"],
+        ),
+        (
+            "outra zona, outro acabamento e proxy não servem",
+            vec![side(opt(4, "a")), foil(opt(4, "a")), as_proxy(opt(4, "a"))],
+            vec![new()],
+            &[
+                "3 main Opt Opt-novo",
+                "4 main Opt Opt-a foil",
+                "4 main Opt Opt-a proxy",
+                "4 side Opt Opt-a",
+            ],
+        ),
+        (
+            "a proxy soma à proxy",
+            vec![opt(4, "b"), as_proxy(opt(1, "a"))],
+            vec![as_proxy(new())],
+            &["4 main Opt Opt-a proxy", "4 main Opt Opt-b"],
+        ),
+        (
+            "a pendente ganha a edição",
+            vec![loose(2)],
+            vec![new()],
+            &["5 main Opt Opt-novo"],
+        ),
+        (
+            "a pendente de mais cópias soma, e fica como está ao lado da que tem edição",
+            vec![opt(1, "a"), loose(2)],
+            vec![new()],
+            &["1 main Opt Opt-a", "5 main Opt pendente"],
+        ),
+        (
+            "a que tem edição ganha da pendente de menos cópias",
+            vec![opt(2, "a"), loose(1)],
+            vec![new()],
+            &["1 main Opt pendente", "5 main Opt Opt-a"],
+        ),
+        (
+            "a edição em outro acabamento também deixa a pendente como está",
+            vec![foil(opt(1, "a")), loose(2)],
+            vec![new()],
+            &["1 main Opt Opt-a foil", "5 main Opt pendente"],
+        ),
+        (
+            "outra carta não serve",
+            vec![times(4, card(printing("Negate", "a")))],
+            vec![new()],
+            &["3 main Opt Opt-novo", "4 main Negate Negate-a"],
+        ),
+        (
+            "a pedida fica na edição dela",
+            vec![opt(4, "a"), loose(4)],
+            vec![opt(1, "novo")],
+            &[
+                "1 main Opt Opt-novo",
+                "4 main Opt Opt-a",
+                "4 main Opt pendente",
+            ],
+        ),
+    ];
+    for (case, before, list, expected) in cases {
+        for at_once in [false, true] {
+            let mut store = blank();
+            let deck = new_deck(&mut store, "casual");
+            store.add_cards(&deck, &before).unwrap();
+            let count = store.read_deck(&deck).unwrap().cards.len();
+            assert_eq!(count, before.len(), "{case}");
+            if at_once {
+                store.add_cards(&deck, &list).unwrap();
+            } else {
+                store.add_card(&deck, &list[0]).unwrap();
+            }
+            let mut found = lines(&store, &deck);
+            found.sort();
+            assert_eq!(found, expected, "{case}");
+        }
+    }
+}
+
+/// Uma carta só também não perde cópias calada.
+fn adding_too_many(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "casual");
+    let opt = card(printing("Opt", "a"));
+    store
+        .add_card(&deck, &times(u32::MAX, opt.clone()))
+        .unwrap();
+    let before = store.read_deck(&deck).unwrap();
+    let error = store.add_card(&deck, &opt).unwrap_err();
+    let reason = "a soma das cópias de Opt passa de 4.294.967.295";
+    assert_eq!(error, StoreError::Invalid(reason.into()));
+    assert_eq!(store.read_deck(&deck).unwrap(), before);
+}
+
 type Step = fn(&mut Store, &DeckId) -> Result<(), StoreError>;
 
 /// Gravações de várias linhas, uma depois da outra no mesmo deck, com o mínimo
 /// de passos de cada uma.
-const WRITES: [(&str, u32, Step); 9] = [
+const WRITES: [(&str, u32, Step); 10] = [
     ("importar", 60, |store, deck| {
         let list: Vec<_> = (0..30).map(|n| numbered(n, "a")).collect();
         store.replace_cards(deck, &list).map(drop)
@@ -2228,6 +2438,10 @@ const WRITES: [(&str, u32, Step); 9] = [
     }),
     ("adicionar", 2, |store, deck| {
         store.add_card(deck, &card(printing("Nova", "a"))).map(drop)
+    }),
+    ("somar uma lista", 60, |store, deck| {
+        let list: Vec<_> = (20..50).map(|n| numbered(n, "a")).collect();
+        store.add_cards(deck, &list).map(drop)
     }),
     ("mover, juntando", 8, |store, deck| {
         store
@@ -2340,6 +2554,9 @@ impl DeckStore for Local {
     fn add_card(&self, deck: DeckId, card: NewDeckCard) -> Reply<CardsWritten> {
         self.run(move |s| s.add_card(&deck, &card))
     }
+    fn add_cards(&self, deck: DeckId, cards: Vec<NewDeckCard>) -> Reply<CardsWritten> {
+        self.run(move |s| s.add_cards(&deck, &cards))
+    }
     fn set_quantity(&self, card: DeckCardId, quantity: u32) -> Reply<CardsWritten> {
         self.run(move |s| s.set_card_quantity(&card, quantity))
     }
@@ -2402,6 +2619,10 @@ fn timings(file: &File) {
     }
     say(&format!("criar 100 decks: {:.0} ms", now_ms() - start));
 
+    // O pior caso: cada sugerida procura entre pendentes que não são dela.
+    let apart = new_deck(&mut store, "commander");
+    let missing: Vec<_> = (0..100).map(|n| pending(&format!("Falta {n}"))).collect();
+    store.add_cards(&apart, &missing).unwrap();
     let mut measure = |name: &str, work: &mut dyn FnMut(&mut Store, usize)| {
         let mut all: Vec<f64> = (0..20)
             .map(|turn| {
@@ -2417,7 +2638,7 @@ fn timings(file: &File) {
         ));
     };
     measure("listar decks", &mut |store, _| {
-        assert_eq!(store.list_decks().unwrap().len(), 100);
+        assert_eq!(store.list_decks().unwrap().len(), 101);
     });
     measure("abrir um deck", &mut |store, _| {
         assert_eq!(cards(store, &deck).len(), 100);
@@ -2436,6 +2657,21 @@ fn timings(file: &File) {
             store.replace_cards(&deck, &list).unwrap();
         },
     );
+    for size in [100, 500] {
+        let list: Vec<_> = (0..size).map(|n| numbered(n, "a")).collect();
+        measure(&format!("somar {size} linhas"), &mut |store, _| {
+            store.add_cards(&deck, &list).unwrap();
+        });
+    }
+    for size in [100, 500] {
+        let list: Vec<_> = (0..size)
+            .map(|n| suggested(printing(&format!("Carta {n}"), "a")))
+            .collect();
+        let name = format!("somar {size} sugeridas com 100 pendentes");
+        measure(&name, &mut |store, _| {
+            store.add_cards(&apart, &list).unwrap();
+        });
+    }
     measure("adicionar uma carta", &mut |store, _| {
         store
             .add_card(&deck, &card(printing("Opt", "dmr")))

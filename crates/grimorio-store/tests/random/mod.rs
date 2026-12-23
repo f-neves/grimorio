@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
-    CardsWritten, DeckCard, DeckCardId, DeckId, NewDeckCard, NewPrinting, Printing, PrintingChange,
-    edit_lines,
+    CardsWritten, DeckCard, DeckCardId, DeckId, NewDeckCard, NewLine, NewPrinting, Printing,
+    PrintingChange, add_line, edit_lines, over_limit,
 };
 use grimorio_core::text::normalize_name;
 use grimorio_store::Store;
@@ -429,12 +429,16 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
             lines.remove(&Row::of(card).key);
         }
     }
+    let before: Vec<Row> = previewed.iter().map(Row::of).collect();
     let mut enter = |key: Key, quantity: u32| *lines.entry(key).or_default() += u64::from(quantity);
     match kind {
         0 | 1 => {
             let new = dice.card(true, true);
-            enter(Row::asked(&new).key, new.quantity);
-            store.add_card(deck, &new)
+            *lines = added(&before, &Row::asked(&new));
+            assert!(preview(&mut previewed, &new));
+            let written = store.add_card(deck, &new);
+            assert_added(store, deck, &previewed);
+            written
         }
         2 => {
             let zone = dice.pick(&ZONES);
@@ -511,6 +515,82 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
         }
     }
     .unwrap()
+}
+
+/// O deck depois de somar uma carta, pela regra escrita à parte.
+fn added(before: &[Row], new: &Row) -> Model {
+    let mut lines = model(before);
+    let mut key = new.key.clone();
+    if new.suggested.is_some() {
+        // De que carta é a linha, só pelo que o deck e a carta nova mostram.
+        let known = || {
+            before
+                .iter()
+                .chain([new])
+                .filter(|row| row.oracle.is_some())
+        };
+        let is_same = |row: &&Row| {
+            if row.oracle.is_some() {
+                return row.oracle == new.oracle;
+            }
+            let name = &row.names[0];
+            let having = |all: fn(&Row) -> &[String]| -> BTreeSet<_> {
+                let some = known().filter(|other| all(other).contains(name));
+                some.map(|other| &other.oracle).collect()
+            };
+            let mut owners = having(|row| &row.names);
+            if owners.is_empty() {
+                owners = having(|row| &row.faces);
+            }
+            owners == BTreeSet::from([&new.oracle])
+        };
+        let zone = before.iter().filter(|row| row.key.0 == key.0);
+        let same: Vec<_> = zone.filter(is_same).collect();
+        let near = same
+            .iter()
+            .filter(|row| (row.key.2, row.key.3) == (key.2, key.3));
+        let most = near.clone().map(|row| row.quantity).max();
+        if let Some(twin) = near.clone().find(|row| Some(row.quantity) == most) {
+            if same.iter().all(|row| row.printing.is_none()) {
+                lines.remove(&twin.key);
+                lines.insert(key.clone(), twin.quantity);
+            } else {
+                key = twin.key.clone();
+            }
+        }
+    }
+    *lines.entry(key).or_default() += new.quantity;
+    lines
+}
+
+/// Soma a carta nas linhas que a tela mostra. Diz se coube.
+fn preview(cards: &mut Vec<DeckCard>, new: &NewDeckCard) -> bool {
+    let line = NewLine {
+        id: DeckCardId(String::new()),
+        deck_id: DeckId(String::new()),
+        added_at: 0,
+    };
+    add_line(cards, new, line).is_some()
+}
+
+/// O deck ficou como a tela mostrou. O id e a hora das novas são do banco.
+fn assert_added(store: &Store, deck: &DeckId, previewed: &[DeckCard]) {
+    let saved = store.read_deck(deck).unwrap().cards;
+    let previewed: Vec<_> = previewed
+        .iter()
+        .zip(&saved)
+        .map(|(card, saved)| {
+            let mut card = card.clone();
+            if card.id.0.is_empty() {
+                card.id = saved.id.clone();
+                card.deck_id = saved.deck_id.clone();
+                card.added_at = saved.added_at;
+            }
+            card
+        })
+        .chain(previewed.iter().skip(saved.len()).cloned())
+        .collect();
+    assert_eq!(previewed, saved);
 }
 
 /// A tela mostra a mudança antes de o banco responder, com a mesma regra dele.
@@ -634,4 +714,86 @@ pub(crate) fn run() {
             .unwrap();
         assert_eq!(lost, 0);
     }
+}
+
+/// Somar uma lista de uma vez dá o mesmo que somar carta por carta.
+pub(crate) fn add_lists() {
+    let new = || Store::new(Connection::open_in_memory().unwrap()).unwrap();
+    // Os ids e as datas são de cada banco.
+    let shown = |card: &DeckCard| DeckCard {
+        id: DeckCardId(String::new()),
+        deck_id: DeckId(String::new()),
+        added_at: 0,
+        ..card.clone()
+    };
+    let (mut joined, mut over) = (0, 0);
+    for seed in 1..=300 {
+        let mut dice = Dice(seed * 7_919, BTreeSet::new(), BTreeSet::new());
+        let (mut one, mut many) = (new(), new());
+        let format = Some("modern");
+        let deck = one.create_deck("Deck", format).unwrap().id;
+        let other = many.create_deck("Deck", format).unwrap().id;
+        for round in 0..4 {
+            let at = format!("semente {seed}, lista {round}");
+            let count = 1 + dice.roll(12);
+            let mut list: Vec<NewDeckCard> = Vec::new();
+            for _ in 0..count {
+                // Uma em quatro repete outra da lista, com outra quantidade.
+                let mut card = dice.card(true, true);
+                if !list.is_empty() && dice.one_in(4) {
+                    let at = dice.roll(u64::try_from(list.len()).unwrap());
+                    let quantity = card.quantity;
+                    card = list[usize::try_from(at).unwrap()].clone();
+                    card.quantity = quantity;
+                }
+                list.push(card);
+            }
+            let mut previewed = one.read_deck(&deck).unwrap().cards;
+            let had = previewed.len();
+            let written = one.add_cards(&deck, &list).unwrap();
+            assert!(list.iter().all(|new| preview(&mut previewed, new)), "{at}");
+            assert_added(&one, &deck, &previewed);
+            let mut touched = BTreeSet::new();
+            for card in &list {
+                let step = many.add_card(&other, card).unwrap();
+                touched.extend(step.changed.into_iter().map(|card| card.id));
+            }
+
+            let (whole, steps) = (one.read_deck(&deck), many.read_deck(&other));
+            let (whole, steps) = (whole.unwrap(), steps.unwrap());
+            let cards = |cards: &[DeckCard]| cards.iter().map(shown).collect::<Vec<_>>();
+            assert_eq!(cards(&whole.cards), cards(&steps.cards), "{at}");
+            let summary = &steps.summary;
+            let expected = grimorio_core::decks::DeckSummary {
+                id: deck.clone(),
+                ..summary.clone()
+            };
+            assert_eq!(whole.summary, expected, "{at}");
+            assert_eq!(written.decks, std::slice::from_ref(&whole.summary), "{at}");
+
+            // As mesmas linhas mudaram, cada uma dita uma vez e já como ficou.
+            let ids: BTreeSet<_> = written.changed.iter().map(|card| &card.id).collect();
+            assert_eq!(ids.len(), written.changed.len(), "{at}");
+            let places = |cards: &[DeckCard], is_in: &dyn Fn(&DeckCardId) -> bool| -> Vec<usize> {
+                let all = cards.iter().enumerate();
+                let some = all.filter(|(_, card)| is_in(&card.id));
+                some.map(|(at, _)| at).collect()
+            };
+            assert_eq!(
+                places(&whole.cards, &|id| ids.contains(id)),
+                places(&steps.cards, &|id| touched.contains(id)),
+                "{at}"
+            );
+            for card in &written.changed {
+                assert!(whole.cards.contains(card), "{at}");
+            }
+            let warned = over_limit(format, &whole.cards, |card| ids.contains(&card.id));
+            assert_eq!(written.over_limit, warned, "{at}");
+            assert!(written.removed.is_empty(), "{at}");
+            joined += u32::from(whole.cards.len() < had + list.len());
+            over += u32::from(!warned.is_empty());
+        }
+    }
+    // Sem isto, o sorteio poderia nunca juntar linhas nem passar do limite.
+    assert!(joined > 200 && over > 200, "{joined} {over}");
 }

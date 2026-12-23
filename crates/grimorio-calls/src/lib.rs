@@ -133,6 +133,8 @@ calls! {
         fn reorder(decks: Vec<DeckId>) -> () = |s| s.reorder_decks(&decks);
         fn delete(deck: DeckId) -> () = |s| s.delete_deck(&deck);
         fn add_card(deck: DeckId, card: NewDeckCard) -> CardsWritten = |s| s.add_card(&deck, &card);
+        fn add_cards(deck: DeckId, cards: Vec<NewDeckCard>) -> CardsWritten =
+            |s| s.add_cards(&deck, &cards);
         fn set_quantity(card: DeckCardId, quantity: u32) -> CardsWritten =
             |s| s.set_card_quantity(&card, quantity);
         fn remove_cards(cards: Vec<DeckCardId>) -> CardsWritten = |s| s.remove_cards(&cards);
@@ -359,6 +361,10 @@ mod tests {
         assert_eq!(written.removed, [line]);
         now(remote.clear(one.id.clone())).unwrap();
         assert_eq!(read().cards, []);
+        let list = vec![card("a"), card("b"), card("a")];
+        now(remote.add_cards(one.id.clone(), list)).unwrap();
+        let copies: Vec<_> = read().cards.iter().map(|card| card.quantity).collect();
+        assert_eq!(copies, [4, 2]);
         now(remote.delete(one.id.clone())).unwrap();
         assert_eq!(now(remote.read(one.id)), Err(StoreError::NotFound));
     }

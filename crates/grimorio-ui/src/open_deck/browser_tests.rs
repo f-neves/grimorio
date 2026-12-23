@@ -9,7 +9,7 @@ use grimorio_core::{
     deck_import::CardZone,
     decks::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-        DeckWritten, NewDeckCard, PrintingChange, put_line,
+        DeckWritten, NewDeckCard, NewLine, PrintingChange, add_line,
     },
     storage::{Reply, StoreAccess, StoreError, StoreStatus},
 };
@@ -109,21 +109,13 @@ impl DeckStore for Bank {
     fn add_card(&self, id: DeckId, new: NewDeckCard) -> Reply<CardsWritten> {
         let is_it = move |deck: &Deck| deck.summary.id == id;
         self.reply("add_card", is_it, move |deck| {
-            let card = DeckCard {
+            let line = NewLine {
                 id: DeckCardId(format!("{}-{}", deck.summary.id.0, new.name)),
                 deck_id: deck.summary.id.clone(),
-                zone: new.zone,
-                name: new.name,
-                quantity: new.quantity,
-                finish: new.finish,
-                proxy: new.proxy,
-                oracle_id: None,
-                printing_id: None,
-                printing: None,
                 added_at: 0,
             };
-            let at = put_line(&mut deck.cards, card);
-            written(deck, vec![deck.cards[at].clone()], Vec::new())
+            let changed = add_line(&mut deck.cards, &new, line).map(|at| deck.cards[at].clone());
+            written(deck, changed.into_iter().collect(), Vec::new())
         })
     }
 
@@ -146,6 +138,10 @@ impl DeckStore for Bank {
             let removed = deck.cards.drain(..).map(|card| card.id).collect();
             written(deck, Vec::new(), removed)
         })
+    }
+
+    fn add_cards(&self, _: DeckId, _: Vec<NewDeckCard>) -> Reply<CardsWritten> {
+        unused()
     }
 
     fn create(&self, _: String, _: Option<String>) -> Reply<DeckSummary> {
