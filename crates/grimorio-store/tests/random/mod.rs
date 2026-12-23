@@ -180,9 +180,15 @@ impl Row {
 
     fn of(card: &DeckCard) -> Self {
         let line = (card.zone, card.finish, card.proxy, card.quantity);
+        let mut row = Self::new(line, &card.name, card.printing.as_ref());
+        // A linha pode ter a impressão sem os dados dela.
+        if let Some(printing) = &card.printing_id {
+            row.key.1.clone_from(printing);
+        }
         Self {
             oracle: card.oracle_id.clone(),
-            ..Self::new(line, &card.name, card.printing.as_ref())
+            printing: card.printing_id.clone(),
+            ..row
         }
     }
 
