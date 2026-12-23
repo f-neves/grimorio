@@ -20,3 +20,12 @@
   Cache-Control: public, max-age=31536000, immutable
 /favicon-*
   Cache-Control: public, max-age=31536000, immutable
+
+# Índice de nomes: o aplicativo o baixa de outra origem, daí o CORS. Os dados são
+# públicos e o pedido não leva credencial, então vale para qualquer uma.
+/cartas-1.json
+  Access-Control-Allow-Origin: *
+  Cache-Control: no-cache
+/cartas-*.db.gz
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=31536000, immutable
