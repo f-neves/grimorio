@@ -1,0 +1,22 @@
+# Só nesta rama de diagnóstico, que não entra no main.
+name: Ensaio da espera
+on: pull_request
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: diag-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  trava:
+    name: Ensaio
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+      - run: node tools/ensaio/ensaio.mjs "$PWD/tools/ensaio/chrome.mjs" tools/ensaio/dist
