@@ -6,9 +6,12 @@ use leptos::{prelude::*, wasm_bindgen::JsValue, web_sys::js_sys::Reflect};
 use leptos_router::{NavigateOptions, components::A, hooks::use_params_map};
 
 use crate::{
-    NotFound, icons,
+    NotFound,
+    deck_code::BackupCode,
+    icons,
     modal::{Modal, navigate},
     parts::{EmptyState, Icon, IconButton},
+    settings::settings,
 };
 
 /// Um destino da navegação.
@@ -57,12 +60,6 @@ const GROUPS: [(&str, &[Destination]); 4] = [
     (
         "Coleção",
         &[
-            to(
-                "/portfolio",
-                "Portfólio",
-                "Valor da coleção e mais valiosas",
-                icons::WALLET,
-            ),
             to(
                 "/estatisticas",
                 "Estatísticas",
@@ -118,7 +115,7 @@ const GROUPS: [(&str, &[Destination]); 4] = [
             to(
                 "/configuracoes",
                 "Configurações",
-                "Aparência, preços, cache",
+                "Trazer seus dados",
                 icons::COG,
             ),
             to(
@@ -298,6 +295,11 @@ pub(crate) fn Pending() -> impl IntoView {
         #[cfg(debug_assertions)]
         if path == "/mostruario" {
             return crate::showcase::Showcase().into_any();
+        }
+        if path == "/configuracoes"
+            && let Some(code) = BackupCode::new()
+        {
+            return settings(code);
         }
         let destination = GROUPS
             .iter()

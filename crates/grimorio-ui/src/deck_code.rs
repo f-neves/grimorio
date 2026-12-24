@@ -8,7 +8,7 @@
 
 use std::{pin::Pin, rc::Rc, time::Duration};
 
-use grimorio_core::search::CardSearch;
+use grimorio_core::{backup::BackupStore, search::CardSearch};
 #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
 use leptos::wasm_split::wasm_split;
 use leptos::{
@@ -17,6 +17,7 @@ use leptos::{
 use wasm_bindgen_futures::JsFuture;
 
 use crate::{
+    backup::{BackupView, import_backup},
     deck_screen::deck_view,
     import_list::{ImportSlots, import_list},
     open_deck::OpenDeck,
@@ -25,6 +26,10 @@ use crate::{
 /// Traz a busca de cartas, uma só por página. `None` quando o pedaço não chega: vale
 /// pedir de novo.
 pub type LoadCards = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Rc<dyn CardSearch>>>>>>;
+
+/// Traz os pedidos do backup ao banco, que vêm no pedaço de "Trazer meus dados". `None` como
+/// na busca.
+pub type LoadBackups = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Rc<dyn BackupStore>>>>>>;
 
 /// Prazo do `index.html`, que é pequeno. O do pedaço está em `tools/split`.
 const PAGE_WAIT: Duration = Duration::from_secs(10);
@@ -61,6 +66,18 @@ async fn list_code() -> Result<ListView, SplitLoaderError> {
     Ok(import_list)
 }
 
+#[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+#[wasm_split(data, wasm_split_path = leptos::wasm_split, fallible)]
+fn backup_code() -> Result<BackupView, SplitLoaderError> {
+    Ok(import_backup)
+}
+
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+#[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
+async fn backup_code() -> Result<BackupView, SplitLoaderError> {
+    Ok(import_backup)
+}
+
 /// Por que o pedaço não veio.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum CodeError {
@@ -95,6 +112,14 @@ impl<T: Clone> Part<T> {
         Self {
             code: RwSignal::new_local(Code::Loading),
             is_asked: StoredValue::new(false),
+        }
+    }
+
+    /// Por que não veio. `None` também enquanto está a caminho.
+    fn error(self) -> Option<CodeError> {
+        match *self.code.read() {
+            Code::Missing(error) => Some(error),
+            _ => None,
         }
     }
 
@@ -165,8 +190,49 @@ impl ListCode {
         self.0.code.get()
     }
 
+    pub(crate) fn error(self) -> Option<CodeError> {
+        self.0.error()
+    }
+
     pub(crate) fn load(self) {
         self.0.load(async { list_code().await.ok() });
+    }
+}
+
+/// Quem traz os pedidos do backup, para as telas do aplicativo inteiro.
+#[derive(Clone, Copy)]
+struct Backups(StoredValue<LoadBackups, LocalStorage>);
+
+pub(crate) fn provide_backups(load: LoadBackups) {
+    provide_context(Backups(StoredValue::new_local(load)));
+}
+
+/// A importação do backup, no mesmo pedaço, com o banco dela.
+#[derive(Clone, Copy)]
+pub(crate) struct BackupCode {
+    backups: Backups,
+    part: Part<(BackupView, Rc<dyn BackupStore>)>,
+}
+
+impl BackupCode {
+    /// `None` sem banco.
+    pub(crate) fn new() -> Option<Self> {
+        Some(Self {
+            backups: use_context()?,
+            part: Part::new(),
+        })
+    }
+
+    pub(crate) fn get(self) -> Code<(BackupView, Rc<dyn BackupStore>)> {
+        self.part.code.get()
+    }
+
+    pub(crate) fn load(self) {
+        let backups = self.backups.0.get_value();
+        self.part.load(async move {
+            let view = backup_code().await.ok()?;
+            Some((view, backups().await?))
+        });
     }
 }
 

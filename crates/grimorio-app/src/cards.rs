@@ -1,10 +1,10 @@
-//! A busca de cartas do aplicativo. O código dela vem no pedaço do deck, como no site
-//! (`grimorio-ui`, `deck_code.rs`).
+//! A busca de cartas do aplicativo e os pedidos do backup. O código vem nos pedaços, como no
+//! site (`grimorio-ui`, `deck_code.rs`).
 
 use std::rc::Rc;
 
 use grimorio_calls::Remote;
-use grimorio_core::search::CardSearch;
+use grimorio_core::{backup::BackupStore, search::CardSearch};
 use grimorio_scryfall::{Fetch, Scryfall};
 use leptos::wasm_split::SplitLoaderError;
 
@@ -34,4 +34,28 @@ fn start_search(store: &Remote<Link>) -> Rc<dyn CardSearch> {
     // O índice de nomes não se baixa ainda: vem do endereço do site, que não existe.
     let ours = Rc::new(store.clone());
     Rc::new(Scryfall::new(Rc::new(Fetch), ours.clone(), ours))
+}
+
+type StartBackups = fn(&Remote<Link>) -> Rc<dyn BackupStore>;
+
+/// Os pedidos do backup, no pedaço de "Trazer meus dados". `None` se ele não chegar.
+pub(crate) async fn backup_store(store: &Remote<Link>) -> Option<Rc<dyn BackupStore>> {
+    let start = backup_requests().await.ok()?;
+    Some(start(store))
+}
+
+#[cfg(not(debug_assertions))]
+#[leptos::wasm_split::wasm_split(data, wasm_split_path = leptos::wasm_split, fallible)]
+fn backup_requests() -> Result<StartBackups, SplitLoaderError> {
+    Ok(start_backups)
+}
+
+#[cfg(debug_assertions)]
+#[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
+async fn backup_requests() -> Result<StartBackups, SplitLoaderError> {
+    Ok(start_backups)
+}
+
+fn start_backups(store: &Remote<Link>) -> Rc<dyn BackupStore> {
+    Rc::new(store.clone())
 }

@@ -1,0 +1,76 @@
+//! A tela Configurações. Por enquanto, só a entrada de "Trazer meus dados".
+
+use leptos::prelude::*;
+
+use crate::{
+    deck_code::{BackupCode, Code},
+    icons,
+    modal::Modal,
+    open_deck::OpenDecks,
+    part_window::MissingCode,
+    parts::{Icon, Loading},
+    shell::ScreenHeader,
+};
+
+pub(crate) fn settings(code: BackupCode) -> AnyView {
+    view! {
+        <ScreenHeader title="Configurações" parent="/menus"/>
+        <div class="content">
+            <Bring code/>
+        </div>
+    }
+    .into_any()
+}
+
+/// O botão de trazer os dados do Grimório atual. A janela vem no pedaço, pedido no primeiro
+/// toque, e se abre ao chegar.
+#[component]
+fn Bring(code: BackupCode) -> impl IntoView {
+    let modal = Modal::new();
+    let is_asked = RwSignal::new(false);
+    let press = move |_| {
+        if is_asked.get_untracked() {
+            modal.open();
+        } else {
+            is_asked.set(true);
+        }
+        code.load();
+    };
+    let rest = move || {
+        if !is_asked.get() {
+            return None;
+        }
+        Some(match code.get() {
+            Code::Ready((view, store)) => view(modal, store),
+            Code::Loading => view! { <Loading/> }.into_any(),
+            Code::Missing(error) => {
+                let decks = expect_context::<OpenDecks>();
+                let is_writing = Signal::derive(move || decks.is_writing());
+                view! {
+                    <MissingCode
+                        error
+                        what="a importação"
+                        is_writing
+                        on_retry=move |()| code.load()
+                    />
+                }
+                .into_any()
+            }
+        })
+    };
+    view! {
+        <section class="menu-group">
+            <h2 class="group-title">"Seus dados"</h2>
+            <button type="button" class="menu-row" on:click=press>
+                <Icon path=icons::TRAY_DOWN/>
+                <span class="menu-label">
+                    "Trazer meus dados" <small>"Do backup do Grimório atual"</small>
+                </span>
+                <Icon path=icons::CHEVRON_RIGHT/>
+            </button>
+        </section>
+        <div class="part-wait">
+            {rest}
+        </div>
+    }
+}
