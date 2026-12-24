@@ -17,15 +17,20 @@ use std::path::{Path, PathBuf};
 ///
 /// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que
 /// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome. A lista
-/// colada o levou a 738.544.
+/// colada o levou a 738.544, e saiu dele: vem no `split-data`, o de "Trazer meus dados". O que
+/// os dois usam fica no `chunk`, que o carregador pede junto.
 ///
-/// O pedaço do deck vem antes da página porque o nome dele começa igual. `page` é a
+/// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
-const MAX_BYTES: [(&str, u64); 5] = [
-    ("grimorio-web-split-deck", 770_000),
+const MAX_BYTES: [(&str, u64); 9] = [
+    ("grimorio-web-chunk", 83_000),
+    ("grimorio-web-split-data", 168_000),
+    ("grimorio-web-split-deck", 540_000),
     ("grimorio-web", 800_000),
-    ("page-split-deck", 745_000),
+    ("page-chunk", 83_000),
+    ("page-split-data", 168_000),
+    ("page-split-deck", 516_000),
     ("page", 784_000),
     ("store-worker", 1_852_000),
 ];

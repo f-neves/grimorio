@@ -26,6 +26,23 @@ Com a tela do deck e a de adicionar carta, a página passou de 1,27 MB de WebAss
 
 A 1,6 Mbit/s, num computador, a primeira tela foi de 3,8 s para 2,9 s. O site leva 3 s a mais para montar, e o separador, meio minuto quando não está em cache. No aplicativo os dois arquivos são locais, e o ganho é pequeno.
 
+## Acréscimo: "Trazer meus dados" (24/12/2026, PR 85)
+
+A janela que importa a lista colada saiu do pedaço do deck. A do backup e a da conta virão para o mesmo arquivo. São agora quatro: o inicial, o do deck, o de "Trazer meus dados" e um comum aos dois últimos.
+
+- **O arquivo dos dados só é pedido quando a janela abre.** Quem não importa não o baixa. No site, a primeira abertura da janela pede internet, mesmo com o deck aberto. No aplicativo ele vem no APK, e a janela abre em modo avião.
+- **O comum é pedido junto com o primeiro que precisa dele, uma vez só**, e nada começa antes de os dois chegarem. Todos levam a soma SHA-384 no carregador, e a montagem para se faltar alguma.
+- **A falta do arquivo dos dados é dita na janela**, com o deck aberto por baixo. "Recarregar" espera as gravações de todos os decks abertos, e não só as do que está na tela.
+- **Não muda o que foi descartado:** não é um arquivo por tela. É um para o que se usa poucas vezes e pesa.
+
+| Site, em bytes | Antes | Depois |
+|---|---|---|
+| Inicial | 781.338 | 782.552 |
+| Pedaço do deck | 750.165 | 528.864 |
+| Comum | | 80.640 |
+| Trazer meus dados | | 164.582 |
+
+Abrir o deck pelo endereço, a 1,6 Mbit/s e com o processador 4 vezes mais lento, foi de 9,2 s para 8,5 s. O servidor da medida não comprime; com compressão o ganho deve ser menor, por volta de 0,3 s, pela conta. Com a rede livre, empate.
 ## Descartado
 
 - **Um pedaço por tela:** mais arquivos e mais falhas possíveis para telas que se abrem uma depois da outra.

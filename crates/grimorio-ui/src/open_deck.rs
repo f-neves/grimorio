@@ -56,6 +56,14 @@ impl OpenDecks {
         }
     }
 
+    /// Falta gravar algo, em qualquer deck ou na lista deles? Recarregar agora o perderia.
+    pub(crate) fn is_writing(self) -> bool {
+        self.0.with_value(|shared| {
+            let mut open = shared.open.iter();
+            shared.list.is_writing() || open.any(|(_, deck)| deck.is_writing())
+        })
+    }
+
     /// O deck, já aberto antes ou não. O que ficou na memória aparece na hora.
     pub(crate) fn open(self, id: &DeckId) -> OpenDeck {
         let is_this = |deck: &OpenDeck| deck.id.with_value(|open| open == id);
