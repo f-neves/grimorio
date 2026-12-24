@@ -19,9 +19,12 @@ manifest=$("$BUILD_TOOLS/aapt2" dump xmltree --file AndroidManifest.xml "$apk")
 [[ $badging == "package: name='com.neves.grimorio.prova' "* ]] || refuse 'não é o pacote da prova'
 
 # A segunda é uma permissão do próprio pacote, que o androidx cria para fechar avisos internos.
-allowed='android.permission.CAMERA
+allowed='android.permission.ACCESS_LOCAL_NETWORK
+android.permission.ACCESS_NETWORK_STATE
+android.permission.CAMERA
+android.permission.INTERNET
 com.neves.grimorio.prova.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
-found=$(sed -n "s/^uses-permission[^:]*: name='\([^']*\)'.*/\1/p" <<< "$badging" | sort -u)
+found=$(sed -n "s/^uses-permission[^:]*: name='\([^']*\)'.*/\1/p" <<< "$badging" | LC_ALL=C sort -u)
 [ "$found" = "$allowed" ] || refuse "permissões do APK: $(tr '\n' ' ' <<< "$found")"
 
 attribute() { sed -n "s/^ *A: http[^ ]*:$1(0x[0-9a-f]*)=//p" <<< "$manifest" | head -n 1; }
@@ -30,7 +33,12 @@ attribute() { sed -n "s/^ *A: http[^ ]*:$1(0x[0-9a-f]*)=//p" <<< "$manifest" | h
 [ "$(attribute fullBackupContent)" = false ] || refuse 'falta o fullBackupContent desligado'
 [ -n "$(attribute dataExtractionRules)" ] || refuse 'falta a regra de cópia'
 
+[ "$(attribute usesCleartextTraffic)" = false ] || refuse 'o APK aceita conexão sem cifra'
+
+# Quem, dentro do APK, sabe abrir uma conexão: só o envio.
+python3 "$(dirname "$0")/conexoes.py" "$apk" "$BUILD_TOOLS/dexdump" || refuse 'há outro código que abre conexão'
+
 [ $failed = 0 ] || exit 1
-echo "APK fechado: só a câmera, sem rede, sem depuração e sem cópia"
+echo "APK fechado: a câmera e o envio pelo Wi-Fi, sem depuração e sem cópia"
 grep -E "^(package|sdkVersion|targetSdkVersion|native-code)" <<< "$badging"
 stat --format '%n: %s bytes' "$apk"

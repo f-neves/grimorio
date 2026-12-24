@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.StatFs
 import android.provider.DocumentsContract
@@ -63,6 +64,11 @@ class MainActivity : ComponentActivity() {
         val condition = packing
         packing = null
         if (place != null && condition != null) pack(condition, place)
+    }
+
+    private val askNetwork = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) tell("Pode enviar", "Toque de novo em Enviar pelo Wi-Fi.")
+        else tell("Sem permissão", "O Android só deixa falar com o seu computador se você permitir. Sem isso, copie pelo cabo.")
     }
 
     /** Pede à tela de arquivos só os lugares deste aparelho. É um pedido: quem confere é o `isLocal`. */
@@ -122,12 +128,13 @@ class MainActivity : ComponentActivity() {
         session = null
         show(START) {
             title("Prova Captura")
-            text("Grava fotos das suas cartas para comparar, no computador, os jeitos de reconhecê-las. O aplicativo não tem acesso à internet: as fotos só saem daqui quando você as copia para uma pasta deste celular.")
+            text("Grava fotos das suas cartas para comparar, no computador, os jeitos de reconhecê-las. As fotos só saem daqui quando você as copia para uma pasta deste celular ou toca em Enviar pelo Wi-Fi.")
             for (which in Round.entries) {
                 heading("${which.title}: ${which.cards} cartas")
                 text(if (which == Round.PILOT) "Uns 5 minutos. Faça primeiro, copie para o computador e espere o ok." else "Duas metades de uns 20 minutos. Dá para parar e continuar outro dia.")
                 button("Abrir o ${which.title.lowercase()}", isMain = which == Round.PILOT) { open(which) }
             }
+            text("O aplicativo tem permissão de rede, que o Android não limita à sua casa. Ele só a usa quando você toca em Enviar, e só para o computador que você escolher.")
             text("As fotos do ensaio e do teste ficam separadas. Não desinstale este aplicativo antes de copiar: desinstalar apaga as fotos.")
         }
     }
@@ -239,7 +246,10 @@ class MainActivity : ComponentActivity() {
             text("ATENÇÃO: cartas com problema na foto: ${half.damaged.joinToString()}.")
             button("Refazer as cartas com problema") { repair(session, condition, half.damaged) }
         }
-        if (half.count > 0) button("Preparar para copiar") { choosePlace(session, condition) }
+        if (half.count > 0) {
+            button("Enviar pelo Wi-Fi") { chooseComputer(session, condition) }
+            button("Preparar para copiar") { choosePlace(session, condition) }
+        }
         if (half.finished.isNotEmpty()) button("Rever as fotos") { choosePile(session, condition, half.finished) }
         // Pela metade não se apaga sozinha: as cartas que faltam contariam como feitas.
         if (session.round.halves > 1 && half.isDone && half.count > 0 && half.damaged.isEmpty()) {
@@ -653,6 +663,97 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---------- enviar ----------
+
+    /** A câmera procura o QR que o programa do computador mostra. */
+    private fun chooseComputer(session: Session, condition: Condition) {
+        // Do Android 17 em diante, falar com a rede de casa pede licença.
+        if (Build.VERSION.SDK_INT >= 37 && checkSelfPermission(LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
+            return askNetwork.launch(LOCAL_NETWORK)
+        }
+        val wifi = HomeNetwork(this)
+        work({
+            wifi.find()
+            session.damaged(condition)
+        }, onError = { tell("Não dá para enviar agora", it.message ?: it.toString()) }) { damaged ->
+            if (damaged.isEmpty()) scan(session, condition, wifi) else repair(session, condition, damaged)
+        }
+    }
+
+    private fun scan(session: Session, condition: Condition, wifi: HomeNetwork) {
+        closeCamera()
+        val preview = PreviewView(this)
+        lateinit var status: TextView
+        show("scan") {
+            title("Aponte para o computador")
+            text("No computador, abra o Receber fotos. Aponte a câmera para o quadrado que aparece lá, de perto, até ele ocupar metade da imagem.")
+            view(preview, 380)
+            status = text("Abrindo a câmera...")
+            button("Voltar") { home() }
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val mine = screen
+        val rig = CameraRig(this, preview).also { this.rig = it }
+        isBusy = true
+        work({
+            rig.open()
+            QrReader()
+        }, onError = {
+            isBusy = false
+            home()
+            failed(it)
+        }) { reader ->
+            isBusy = false
+            if (mine != screen) return@work
+            status.text = "Procurando o quadrado..."
+            rig.watch { image ->
+                val text = reader.read(image) ?: return@watch
+                val invite = runCatching { Invite.read(text) }
+                runOnUiThread {
+                    // Dois quadros podem ler o mesmo QR: o primeiro troca a tela, e o segundo não vale.
+                    if (mine == screen) invite.fold({ send(session, condition, wifi, it) }) { status.text = it.message }
+                }
+            }
+        }
+    }
+
+    private fun send(session: Session, condition: Condition, wifi: HomeNetwork, invite: Invite) {
+        closeCamera()
+        lateinit var status: TextView
+        show("sending") {
+            title("Enviando")
+            status = text("Ligando para o computador ${invite.address.hostAddress}...")
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        isBusy = true
+        work({
+            val total = session.bytes(condition).coerceAtLeast(1)
+            var shown = -1L
+            val name = Sender(invite) { wifi.connect(invite) }.send(total) { out ->
+                session.pack(condition, out) { done ->
+                    val percent = (done * 100 / total).coerceAtMost(100)
+                    if (percent != shown) runOnUiThread { status.text = if (percent < 100) "Enviando: $percent%. Não feche o aplicativo." else "O computador está conferindo as fotos. Não feche o aplicativo." }
+                    shown = percent
+                }
+            }
+            // Chegou e foi conferida no computador. Só daqui em diante ela conta como copiada.
+            Copied(name, runCatching { session.setCopied(condition) }.exceptionOrNull()?.let { it.message ?: it.toString() })
+        }, onError = { error ->
+            isBusy = false
+            home()
+            tell("O envio não terminou", "${error.message ?: error}. As fotos continuam no aplicativo. Para tentar de novo, toque em Enviar pelo Wi-Fi e aponte para o quadrado que está agora no computador.")
+        }) { sent ->
+            isBusy = false
+            show("sent") {
+                title("As fotos chegaram ao computador")
+                text("Ele conferiu tudo e guardou com o nome:")
+                heading(sent.name)
+                if (sent.trouble != null) text("O envio está bom, mas o aplicativo não conseguiu anotar que ele foi feito (${sent.trouble}). Ele vai continuar dizendo que falta copiar.")
+                button("Voltar", isMain = true) { home() }
+            }
+        }
+    }
+
     /** O nome que o arquivo recebeu: com outro igual na pasta, o Android acrescenta um número. */
     private fun nameOf(place: Uri): String =
         contentResolver.query(place, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -731,6 +832,7 @@ class MainActivity : ComponentActivity() {
         const val BROKEN = "broken"
         const val ROUND = "round"
         const val PACKING = "packing"
+        const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
         const val NEWEST = "o prova-captura mais novo da pasta"
 
         const val SETTLE_MS = 1_000L

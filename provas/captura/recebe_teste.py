@@ -1,0 +1,174 @@
+"""O receptor diante de um celular que mente, corta ou cai. O envio certo, com o cliente do
+aplicativo, está no SendTest.kt.
+
+    python -m unittest recebe_teste    (nesta pasta)
+"""
+
+import collections
+import errno
+import hashlib
+import io
+import queue
+import socket
+import ssl
+import struct
+import tempfile
+import threading
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+import recebe
+
+BASE = "teste-20261224-100000"
+
+
+def packed(names=(f"{BASE}/sessao.json", f"{BASE}/001-boa/captura.json", f"{BASE}/001-boa/foto.jpg", f"{BASE}/002-boa.pulada")):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as copy:
+        for name in names:
+            copy.writestr(name, name.encode() * 5000)
+    return out.getvalue()
+
+
+class ReceiverTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.events = queue.Queue()
+        self.receiver = recebe.Receiver(self.folder, "127.0.0.1", tell=lambda *event: self.events.put(event))
+        self.thread = threading.Thread(target=self.receiver.run, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.thread.join, 10)
+        self.addCleanup(setattr, self.receiver, "is_closed", True)
+
+    def event(self, kind):
+        while True:
+            found, text = self.events.get(timeout=15)
+            if found == kind:
+                return text
+
+    def send(self, invite, data, code=None, size=None, claimed=None, digest=None, stop=None):
+        """Um envio, com a mentira que o teste quiser. Devolve as respostas do computador."""
+        _, _, address, port, _, right = invite.split(":")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+        with socket.create_connection((address, int(port)), timeout=15) as plain, context.wrap_socket(plain) as connection:
+            self.assertEqual("TLSv1.3", connection.version())
+            answers = connection.makefile("rb")
+            connection.sendall(f"GRIMORIO1 {code or right} {size or len(data)}\n".encode())
+            first = answers.readline().decode().strip()
+            if first != "OK":
+                return [first]
+            for at in range(0, len(data), 50_000):
+                if stop is not None and at >= stop:
+                    return [first]
+                part = data[at:at + 50_000]
+                connection.sendall(struct.pack(">I", len(part)) + part)
+            total = len(data) if claimed is None else claimed
+            connection.sendall(struct.pack(">IQ", 0, total) + (digest or hashlib.sha256(data).digest()))
+            return [first, answers.readline().decode().strip()]
+
+    def assert_empty(self):
+        self.assertEqual([], list(self.folder.iterdir()))
+
+    def refused(self, reason, data, **lie):
+        answers = self.send(self.event("CONVITE"), data, **lie)
+        self.assertIn(reason, answers[-1])
+        self.assertTrue(answers[-1].startswith("NO "))
+        self.event("CONVITE")
+        self.assert_empty()
+
+    def test_whole(self):
+        data = packed()
+        answers = self.send(self.event("CONVITE"), data)
+        name = self.event("GUARDADO")
+        self.assertEqual(["OK", f"OK {name}"], answers)
+        self.assertEqual([name], [file.name for file in self.folder.iterdir()])
+        self.assertEqual(data, (self.folder / name).read_bytes())
+        self.thread.join(5)
+        self.assertFalse(self.thread.is_alive(), "devia parar depois de um envio")
+
+    def test_wrong_code_does_not_spend_the_right_one(self):
+        invite = self.event("CONVITE")
+        self.assertEqual(["NO o código não é o deste QR"], self.send(invite, packed(), code="A" * 22))
+        self.assert_empty()
+        self.assertEqual(2, len(self.send(invite, packed())))
+
+    def test_code_works_once(self):
+        invite = self.event("CONVITE")
+        self.send(invite, packed(), stop=0)
+        self.assertNotEqual(invite, self.event("CONVITE"))
+        with self.assertRaises(OSError):
+            self.send(invite, packed())
+        self.assert_empty()
+
+    def test_drop_in_the_middle(self):
+        self.send(self.event("CONVITE"), packed(), stop=100_000)
+        self.assertIn("parou no meio", self.event("RECUSADO"))
+        self.assertEqual(2, len(self.send(self.event("CONVITE"), packed())))
+
+    def test_cut_file(self):
+        self.refused("estragado", packed()[:-30])
+
+    def test_wrong_sum(self):
+        self.refused("não é igual", packed(), digest=bytes(32))
+
+    def test_wrong_total(self):
+        self.refused("não é igual", packed(), claimed=5)
+
+    def test_bad_names(self):
+        for name in (f"{BASE}/../../fora.txt", "C:/fora.txt", f"{BASE}\\fora.txt", "/fora.txt", f"{BASE}/001-boa/../x", f"{BASE}/001-boa/.x", f"{BASE}/sessao.json\n"):
+            with self.subTest(name=name), self.assertRaises(recebe.Refused):
+                file = self.folder / "mau.zip"
+                file.write_bytes(packed([f"{BASE}/sessao.json", name]))
+                recebe.check_zip(file)
+        (self.folder / "mau.zip").unlink()
+        self.refused("não é do Prova Captura", packed([f"{BASE}/sessao.json", f"{BASE}/../../fora.txt"]))
+
+    def test_broken_photo(self):
+        data = bytearray(packed())
+        data[data.index(b"foto.jpg") + 100] ^= 1
+        self.refused("estragada", bytes(data))
+
+    def test_too_big(self):
+        self.refused("4 GB", packed(), size=recebe.LIMIT + 1)
+
+    def test_bigger_than_it_said(self):
+        with mock.patch.object(recebe, "LIMIT", 100_000):
+            self.refused("limite", packed(), size=10)
+
+    def test_no_space(self):
+        usage = collections.namedtuple("usage", "total used free")(1, 1, 1000)
+        with mock.patch.object(recebe.shutil, "disk_usage", return_value=usage):
+            self.refused("falta espaço", packed())
+
+    def test_disk_fills_up(self):
+        with mock.patch.object(recebe.os, "fsync", side_effect=OSError(errno.ENOSPC, "disco cheio")):
+            self.refused("disco cheio", packed())
+
+    def test_never_replaces(self):
+        with mock.patch.object(recebe.os, "link", side_effect=FileExistsError(errno.EEXIST, "já existe")):
+            self.refused("já existe", packed())
+
+    def test_expires(self):
+        events = queue.Queue()
+        receiver = recebe.Receiver(self.folder, "127.0.0.1", minutes=0, tell=lambda *event: events.put(event))
+        threading.Thread(target=receiver.run, daemon=True).start()
+        (_, first), (_, second) = events.get(timeout=15), events.get(timeout=15)
+        receiver.is_closed = True
+        self.assertNotEqual(first, second)
+        with self.assertRaises(OSError):
+            self.send(first, packed())
+
+    def test_home_addresses(self):
+        for address in ("10.0.0.1", "172.16.0.1", "172.31.255.1", "192.168.1.9"):
+            self.assertTrue(recebe.is_home(address))
+        for address in ("8.8.8.8", "172.32.0.1", "192.169.0.1", "100.64.0.1", "169.254.1.1", "127.0.0.1"):
+            self.assertFalse(recebe.is_home(address))
+
+
+if __name__ == "__main__":
+    unittest.main()

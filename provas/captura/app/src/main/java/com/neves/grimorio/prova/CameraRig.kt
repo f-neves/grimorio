@@ -126,6 +126,11 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
         return frames.submit<Int> { count }.get(10, TimeUnit.SECONDS)
     }
 
+    /** Entrega cada quadro de 1280×960 a `work`, até a câmera fechar. */
+    fun watch(work: (ImageProxy) -> Unit) {
+        everyFrame = work
+    }
+
     fun shoot(recipe: Recipe): Shot {
         val times = JSONObject()
         fun <T> timed(name: String, work: () -> T): T {
@@ -168,6 +173,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
     /** Na thread da tela. */
     fun release() {
         wanted = null
+        everyFrame = null
         if (::provider.isInitialized) provider.unbindAll()
         frames.shutdown()
     }

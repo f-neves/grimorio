@@ -1,12 +1,13 @@
 """Usa o Prova Captura como uma pessoa usaria, num emulador já ligado, e confere o que ficou no disco.
 
-    python prova.py <captura-8.apk> <captura-8-seguinte.apk> <nuvem.apk> <pasta de saída> <gravar|apagar|medir>
+    python prova.py <captura-8.apk> <captura-8-seguinte.apk> <nuvem.apk> <pasta de saída> <gravar|apagar|medir|enviar>
 
 As partes são independentes, e cada uma vai num emulador, para acabarem mais cedo.
 
 A montagem é a de 8 cartas. As fotos são da cena do emulador.
 """
 
+import hashlib
 import json
 import re
 import subprocess
@@ -20,6 +21,8 @@ PACKAGE = "com.neves.grimorio.prova"
 ROOT = f"/data/data/{PACKAGE}/files/capturas/teste"
 PILOT = ROOT.replace("teste", "ensaio")
 CARDS = 8
+# As paredes de papel em volta da câmera do emulador (cena.sh).
+SIDES = [f"lado{at}" for at in range(8)]
 SMALL_KINDS = ["live"] * 3 + ["high"] * 2 + ["photo"]
 FULL_KINDS = ["live"] * 5 + ["high"] * 3 + ["photo"]
 ADB = str(Path(__import__("os").environ["ANDROID_HOME"]) / "platform-tools" / "adb")
@@ -669,6 +672,77 @@ def engines_agree():
     return f"maior diferença {worst:.2e}, menor cosseno {cosine:.6f}, normas de {min(norms):.6f} a {max(norms):.6f}, em 2 vetores de 256"
 
 
+def traffic():
+    """Quantos bytes o aplicativo mandou pela rede, na conta do Android."""
+    uid = re.search(r"(?:userId|appId)=(\d+)", shell(f"dumpsys package {PACKAGE}"))[1]
+    root("cmd netstats force-update 2>/dev/null; dumpsys netstats --poll >/dev/null 2>&1", check=False)
+    stats = root("dumpsys netstats detail")
+    need("UID stats" in stats, f"não achei a conta de rede: {stats[:300]}")
+    found, is_mine = 0, False
+    for line in stats[stats.index("UID stats"):].splitlines():
+        if "uid=" in line:
+            is_mine = f"uid={uid} " in line
+        elif line.startswith("UID tag stats") or line.startswith("Xt stats"):
+            break
+        elif is_mine and (sent := re.search(r"\btb=(\d+)", line)):
+            found += int(sent[1])
+    return found
+
+
+def sends():
+    """O QR na parede da cena, lido pela câmera do aplicativo, e as fotos no computador."""
+    inbox = out / "chegada"
+    inbox.mkdir()
+    server = subprocess.Popen([sys.executable, "provas/captura/recebe.py", str(inbox), "--ip", "127.0.0.1", "--anuncia", "10.0.2.2", "--linhas"], stdout=subprocess.PIPE, text=True)
+    try:
+        invite = server.stdout.readline().removeprefix("CONVITE ").strip()
+        wall = Path(__import__("tempfile").gettempdir()) / "qr.png"
+        __import__("segno").make(invite, error="m", micro=False).save(str(wall), scale=16, border=4)
+        for side in SIDES:
+            print("cena", side, adb("emu", "virtualscene-image", side, str(wall), check=False))
+        tap("Enviar pelo Wi-Fi")
+        wait("Aponte para o computador")
+        time.sleep(6)
+        shot("20-qr")
+        wait(r"As fotos chegaram ao computador|O envio não terminou", timeout=180)
+        shot("21-chegou")
+        need(find("As fotos chegaram ao computador"), f"não enviou: {words()}")
+        need(server.wait(10) == 0, "o programa não fechou")
+    finally:
+        server.kill()
+    arrived = list(inbox.iterdir())
+    need(len(arrived) == 1 and find(re.escape(arrived[0].name)), f"chegou {arrived}, e a tela diz {words()}")
+    folder = session_folder()
+    with zipfile.ZipFile(arrived[0]) as copy:
+        need(copy.testzip() is None, "chegou estragado")
+        files = {name.split("/", 1)[1]: hashlib.md5(copy.read(name)).hexdigest() for name in copy.namelist() if not name.endswith("sessao.json")}
+    here = root(f"cd {folder} && md5sum 001-boa/*").split()
+    here = dict(zip(here[1::2], here[::2]))
+    need(here and all(files.get(name) == digest for name, digest in here.items()), f"as fotos não são iguais: {here} e {files}")
+    size = arrived[0].stat().st_size
+    arrived[0].unlink()
+    tap("Voltar")
+    wait(r".* Já copiada\.")
+    sent = traffic()
+    need(sent >= size, f"a conta de rede do Android não viu o envio: {sent} bytes, e chegaram {size}")
+    return f"{len(files)} arquivos, {size} bytes, e o Android contou {sent}"
+
+
+def only_wifi():
+    """Sem Wi-Fi, com os dados móveis ligados: não envia, e diz."""
+    before = traffic()
+    shell("svc wifi disable")
+    time.sleep(5)
+    need("CELLULAR" in shell("dumpsys connectivity"), "o emulador está sem dados móveis: a prova não valeria")
+    tap("Enviar pelo Wi-Fi")
+    wait("Não dá para enviar agora")
+    shot("22-sem-wifi")
+    need(find(r"O Wi-Fi está desligado .*"), f"disse outra coisa: {words()}")
+    tap("Entendi")
+    need(traffic() == before, "saiu alguma coisa pelos dados móveis")
+    shell("svc wifi enable")
+
+
 def quiet():
     """Nenhuma queda, e nada das fotos no registro do Android."""
     log = adb("logcat", "-d", "-b", "main,system,crash", check=False)
@@ -679,9 +753,10 @@ def quiet():
     need(pid, "o aplicativo não está aberto")
     groups = root(f"grep Groups /proc/{pid}/status")
     need(groups.startswith("Groups:"), f"não li os grupos do processo: {groups!r}")
-    # O grupo 3003 é o que deixa um processo abrir rede.
-    need("3003" not in groups.split(), f"o processo pode abrir rede: {groups}")
-    return groups
+    # Fora do envio, o aplicativo não abre conexão nenhuma: o Android conta os bytes de cada um.
+    sent = traffic()
+    need(part == "enviar" or sent == 0, f"saíram {sent} bytes pela rede")
+    return f"{sent} bytes pela rede"
 
 
 STEPS = {
@@ -697,7 +772,7 @@ STEPS = {
         ("termina a metade", half),
         ("prepara para copiar", pack),
         ("registro e tamanho", measures),
-        ("sem queda e sem rede", quiet),
+        ("sem queda, e a rede", quiet),
     ],
     "medir": [
         ("instala e abre", installs),
@@ -707,7 +782,15 @@ STEPS = {
         ("os dois motores nos 256 números", engines_agree),
         ("ensaio, troca de APK e teste separados", pilot),
         ("registro estragado não vira começo", broken_session),
-        ("sem queda e sem rede", quiet),
+        ("sem queda, e a rede", quiet),
+    ],
+    "enviar": [
+        ("instala e abre", installs),
+        ("primeira metade, curta", quick_first),
+        ("volta ao começo", lambda: tap("Parar por agora")),
+        ("envia pelo Wi-Fi, com o QR lido pela câmera", sends),
+        ("sem Wi-Fi não envia", only_wifi),
+        ("sem queda, e a rede", quiet),
     ],
     "apagar": [
         ("instala e abre", installs),
@@ -722,7 +805,7 @@ STEPS = {
         ("segunda metade, curta", second_half),
         ("apaga tudo", erases_all),
         ("versão menor, só sem espaço", small_version),
-        ("sem queda e sem rede", quiet),
+        ("sem queda, e a rede", quiet),
     ],
 }
 
