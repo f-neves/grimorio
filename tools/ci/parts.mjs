@@ -252,6 +252,8 @@ async function prove(first, isRefused, { path: name, bytes: part } = deck) {
       await sleep(100);
     }
     await shows('aberto', isRefused ? TIMEOUT : PATIENCE);
+    // O índice só começa depois do banco, que numa máquina carregada demora.
+    for (const deadline = Date.now() + TIMEOUT; !manifests && Date.now() < deadline; ) await sleep(50);
     await sleep(2_000);
     expect('pedidos do pedaço', isRefused ? 2 : 1, parts);
     expect('índices começados', 1, manifests);
