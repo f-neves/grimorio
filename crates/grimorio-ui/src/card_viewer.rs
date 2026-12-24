@@ -63,6 +63,8 @@ pub(crate) struct Viewer {
     is_back: RwSignal<bool>,
     /// Por que a carta em que se está não tem imagem. Vazio, ela tem.
     missing: RwSignal<String>,
+    /// Os endereços que não vieram. Cada um sai quando a imagem chega.
+    failed: RwSignal<Vec<String>>,
 }
 
 impl Viewer {
@@ -78,6 +80,7 @@ impl Viewer {
             rest: RwSignal::new(String::new()),
             is_back: RwSignal::new(false),
             missing: RwSignal::new(String::new()),
+            failed: RwSignal::new(Vec::new()),
         }
     }
 
@@ -437,27 +440,37 @@ fn frame(viewer: Viewer, frame: usize) -> AnyView {
         };
         src.filter(|src| old.and_then(Option::as_ref) == Some(src) || is_near())
     });
-    // O endereço que não veio.
-    let failed = RwSignal::new(None::<String>);
-    // Pedida de novo, ela pode chegar.
-    Effect::new(move || {
-        asked.track();
-        failed.set(None);
-    });
-    // De volta à carta, também: o endereço é o mesmo, e o navegador só tenta de novo se mandado.
+    let has_failed = move |src: &str| viewer.failed.read().iter().any(|failed| failed == src);
+    // De volta à carta, a que falhou é pedida de novo: o endereço é o mesmo, e o navegador só
+    // tenta se mandado. O aviso fica até ela chegar.
     let image = NodeRef::<html::Img>::new();
     Effect::new(move || {
-        if frame_side(frame, at.get()) != 0 || failed.read_untracked().is_none() {
+        if frame_side(frame, at.get()) != 0 {
             return;
         }
-        failed.set(None);
-        if let (Some(image), Some(src)) = (image.get_untracked(), asked.get_untracked()) {
+        let src = asked.get_untracked();
+        let src = src.filter(|src| untrack(|| has_failed(src)));
+        if let (Some(image), Some(src)) = (image.get_untracked(), src) {
             image.set_src(&src);
         }
     });
+    let on_error = move |_| {
+        let src = asked.get_untracked();
+        if let Some(src) = src.filter(|src| untrack(|| !has_failed(src))) {
+            viewer.failed.update(|failed| failed.push(src));
+        }
+    };
+    let on_load = move |_| {
+        let src = asked.get_untracked();
+        if let Some(src) = src.filter(|src| untrack(|| has_failed(src))) {
+            viewer
+                .failed
+                .update(|failed| failed.retain(|other| *other != src));
+        }
+    };
     let missing = move || match src.get() {
         None => "Sem imagem desta carta.",
-        src if src == failed.get() => "A imagem não chegou.",
+        Some(src) if has_failed(&src) => "A imagem não chegou.",
         Some(_) => "",
     };
     // Quem ouve a tela ouve também isto, só da carta em que está.
@@ -505,7 +518,8 @@ fn frame(viewer: Viewer, frame: usize) -> AnyView {
                 src=asked
                 alt=""
                 draggable="false"
-                on:error=move |_| failed.set(asked.get_untracked())
+                on:error=on_error
+                on:load=on_load
             />
         </div>
     }

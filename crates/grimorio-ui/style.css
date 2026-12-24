@@ -1150,10 +1150,12 @@ select.field {
   min-height: 2lh;
 }
 
-/* Com o celular deitado, a carta fica ao lado do resto: embaixo dela não haveria altura. */
-@media (orientation: landscape) and (max-height: 480px) {
+/* Em janela larga e baixa, como a do celular deitado, a carta fica ao lado do resto: embaixo
+   dela haveria menos altura. 326px é a largura cheia, a da carta em cima dos botões, e 298px
+   é o que há na janela além dela. Os limites são onde as duas formas dão o mesmo tamanho. */
+@media (min-width: 520px) and (max-height: 640px), (min-width: 624px) and (max-height: 812px) {
   .dialog.viewer {
-    max-width: 560px;
+    max-width: 576px;
   }
 
   .viewer .dialog-body {
@@ -1170,8 +1172,8 @@ select.field {
   .viewer .card-stage {
     grid-row: 1 / span 4;
     grid-column: 1;
-    width: calc((85vh - 2 * var(--space-lg) - 2px) * 63 / 88);
-    width: calc((85svh - 2 * var(--space-lg) - 2px) * 63 / 88);
+    width: min(326px, 100vw - 298px, (85vh - 2 * var(--space-lg) - 2px) * 63 / 88);
+    width: min(326px, 100vw - 298px, (85svh - 2 * var(--space-lg) - 2px) * 63 / 88);
   }
 }
 
