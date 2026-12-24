@@ -689,7 +689,8 @@ class MainActivity : ComponentActivity() {
             text("No computador, abra o Receber fotos. Aponte a câmera para o quadrado que aparece lá, de perto, até ele ocupar metade da imagem.")
             view(preview, 380)
             status = text("Abrindo a câmera...")
-            button("Voltar") { home() }
+            // Sair com a câmera ainda abrindo a deixaria ligada, sem dono.
+            button("Voltar") { if (!isBusy) home() }
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val mine = screen

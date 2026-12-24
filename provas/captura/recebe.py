@@ -11,7 +11,7 @@ Pede `cryptography` e `segno`. O envio:
     celular:    GRIMORIO1 <código> <tamanho aproximado>\\n
     computador: OK\\n, ou NO <motivo>\\n. Antes do OK não vai um byte de foto.
     celular:    pedaços [4 bytes de tamanho][conteúdo], um tamanho 0, o total (8 bytes) e o SHA-256
-    computador: OK <nome do arquivo>\\n, só depois de conferir tudo e guardar
+    computador: OK <SHA-256 do que recebeu> <nome do arquivo>\\n, só depois de conferir tudo e guardar
 """
 
 import argparse
@@ -35,6 +35,9 @@ from base64 import urlsafe_b64encode
 from pathlib import Path
 
 LIMIT = 4_000_000_000  # o índice do zip do aplicativo não passa disso
+INDEX_LIMIT = 5_000_000  # o de 120 cartas tem uns 150 kB
+KNOCK_S = 15  # quanto uma conexão pode levar até mostrar o código
+SEND_S = 3600
 CHUNK = 1 << 20
 SPARE = 500_000_000
 HOME = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
@@ -126,6 +129,14 @@ def read_line(connection):
 def check_zip(file):
     """O arquivo abre inteiro e só tem o que o aplicativo põe nele."""
     try:
+        # O Python lê o índice inteiro para a memória: antes, olha o tamanho que o fim do arquivo diz.
+        with open(file, "rb") as raw:
+            raw.seek(max(0, os.path.getsize(file) - 22))
+            end = raw.read()
+        if len(end) < 22 or end[:4] != b"PK\x05\x06":
+            raise Refused("o arquivo chegou estragado")
+        if struct.unpack_from("<I", end, 12)[0] > INDEX_LIMIT:
+            raise Refused("há arquivos demais no envio")
         with zipfile.ZipFile(file) as copy:
             entries = copy.infolist()
             found = [ENTRY.fullmatch(entry.filename) for entry in entries]
@@ -171,18 +182,32 @@ class Receiver:
                 if not (is_home(peer) or ipaddress.ip_address(peer).is_loopback):
                     continue
                 plain.settimeout(10)
-                try:
-                    connection = invite.context.wrap_socket(plain, server_side=True)
-                except (OSError, ValueError):
-                    self.tell("RECUSADO", "uma conexão que não começou certo")
-                    continue
-                with connection:
-                    is_used, name = self.serve(invite, connection)
+                with invite.context.wrap_socket(plain, server_side=True, do_handshake_on_connect=False) as connection:
+                    # O prazo de cada leitura não basta: um byte por vez prenderia a porta.
+                    knock = threading.Timer(KNOCK_S, self.hang_up, [connection])
+                    knock.daemon = True
+                    knock.start()
+                    try:
+                        connection.do_handshake()
+                        is_used, name = self.serve(invite, connection, knock)
+                    except (OSError, ValueError):
+                        self.tell("RECUSADO", "uma conexão que não começou certo")
+                        continue
+                    finally:
+                        knock.cancel()
                 if is_used:
                     return name
         return None
 
-    def serve(self, invite, connection):
+    @staticmethod
+    def hang_up(connection):
+        try:
+            # O corte é na conexão de baixo: o TLS é da outra thread.
+            socket.socket.shutdown(connection, socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def serve(self, invite, connection, knock):
         """Um pedido. Devolve se o código foi gasto e o nome do que ficou guardado."""
         is_used, name = False, None
         try:
@@ -192,6 +217,7 @@ class Receiver:
             if not hmac.compare_digest(words[1].encode(), invite.code.encode()):
                 raise Refused("o código não é o deste QR")
             is_used = True
+            knock.cancel()
             size = int(words[2])
             if size > LIMIT:
                 raise Refused("o envio passa do limite de 4 GB")
@@ -199,8 +225,8 @@ class Receiver:
                 raise Refused("falta espaço no computador")
             connection.sendall(b"OK\n")
             self.tell("RECEBENDO", "0")
-            name = self.store(connection, size)
-            connection.sendall(f"OK {name}\n".encode())
+            name, digest = self.store(connection, size)
+            connection.sendall(f"OK {digest} {name}\n".encode())
         except Refused as error:
             self.tell("RECUSADO", str(error))
             self.refuse(connection, str(error))
@@ -225,13 +251,18 @@ class Receiver:
     def store(self, connection, expected):
         """Grava com nome provisório, e só dá o nome definitivo ao que está inteiro."""
         connection.settimeout(30)
+        # O celular diz o tamanho das fotos; o arquivo tem ainda os nomes e o índice.
+        ceiling = min(LIMIT, expected + expected // 50 + 10_000_000)
+        end = time.monotonic() + SEND_S
         draft = self.folder / f".recebendo-{secrets.token_hex(8)}.parte"
         try:
             with open(draft, "xb") as file:
                 digest, total, shown = hashlib.sha256(), 0, 0
                 while length := struct.unpack(">I", read(connection, 4))[0]:
-                    if length > CHUNK or total + length > LIMIT:
-                        raise Refused("o envio passa do limite")
+                    if length > CHUNK or total + length > ceiling:
+                        raise Refused("o envio passa do tamanho que o celular disse")
+                    if time.monotonic() > end:
+                        raise Refused("o envio passou de uma hora")
                     data = read(connection, length)
                     file.write(data)
                     digest.update(data)
@@ -250,7 +281,7 @@ class Receiver:
             name = f"prova-captura-wifi-{datetime.datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(3)}.zip"
             # O link falha se o nome já existir: nada na pasta é substituído.
             os.link(draft, self.folder / name)
-            return name
+            return name, digest.hexdigest()
         except OSError as error:
             if isinstance(error, (TimeoutError, ConnectionError, ssl.SSLError)):
                 raise

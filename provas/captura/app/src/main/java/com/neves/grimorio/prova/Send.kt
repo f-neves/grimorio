@@ -52,43 +52,57 @@ class Invite(val address: InetAddress, val port: Int, val seal: ByteArray, val c
  * tem de aceitar o código antes de sair o primeiro byte de foto.
  */
 class Sender(private val invite: Invite, private val connect: () -> Socket) {
-    @Volatile private var lastMove = 0L
+    /** Quando desistir, se nada andar até lá. Nenhuma leitura ou escrita passa disto. */
+    @Volatile private var closeAt = 0L
+
+    private fun allow(seconds: Long) {
+        closeAt = System.nanoTime() + seconds * 1_000_000_000
+    }
 
     /** Devolve o nome que o computador deu ao arquivo, depois de ele conferir tudo. */
     fun send(expected: Long, write: (OutputStream) -> Unit): String = connect().use { plain ->
+        allow(30)
+        val watch = Timer(true)
+        watch.schedule(1_000, 1_000) { if (System.nanoTime() - closeAt > 0) runCatching { plain.close() } }
+        try {
+            send(secure(plain), expected, write)
+        } finally {
+            watch.cancel()
+        }
+    }
+
+    private fun secure(plain: Socket): SSLSocket {
         val context = SSLContext.getInstance("TLSv1.3").apply { init(null, arrayOf(Seal(invite.seal)), null) }
         val socket = context.socketFactory.createSocket(plain, invite.address.hostAddress, invite.port, true) as SSLSocket
         socket.enabledProtocols = arrayOf("TLSv1.3")
-        socket.soTimeout = 20_000
         try {
             socket.startHandshake()
         } catch (e: SSLException) {
             throw IOException("quem respondeu não é o computador do QR. Nada foi enviado", e)
         }
+        return socket
+    }
+
+    private fun send(socket: SSLSocket, expected: Long, write: (OutputStream) -> Unit): String {
         val out = socket.outputStream
         out.write("GRIMORIO1 ${invite.code} $expected\n".toByteArray())
         out.flush()
-        answer(socket.inputStream)
-
-        // Uma escrita presa não tem prazo próprio: sem andar por 30 s, a conexão se fecha.
-        lastMove = System.nanoTime()
-        val watch = Timer(true)
-        watch.schedule(5_000, 5_000) { if (System.nanoTime() - lastMove > STUCK_NS) runCatching { plain.close() } }
-        try {
+        if (answer(socket.inputStream) != "OK") throw IOException("não entendi a resposta do computador")
+        val sum = try {
             val parts = Parts(out)
             write(parts)
             parts.finish()
         } catch (e: IOException) {
             // O computador pode ter dito por que parou.
-            socket.soTimeout = 3_000
+            allow(5)
             val reason = runCatching { answer(socket.inputStream) }.exceptionOrNull()
             throw if (reason is Refused) reason else IOException("a conexão com o computador caiu", e)
-        } finally {
-            watch.cancel()
         }
-        // Ele ainda confere foto por foto.
-        socket.soTimeout = 600_000
-        answer(socket.inputStream).removePrefix("OK").trim()
+        // Ele ainda confere foto por foto. A resposta que vale traz a soma do que ele recebeu.
+        allow(600)
+        val name = answer(socket.inputStream).removePrefix("OK $sum ")
+        if (!NAME.matches(name)) throw IOException("o computador não confirmou o que recebeu")
+        return name
     }
 
     class Refused(reason: String) : IOException(reason)
@@ -138,13 +152,16 @@ class Sender(private val invite: Invite, private val connect: () -> Socket) {
             out.write(buffer.array(), 0, 4 + length)
             total += length
             buffer.position(4)
-            lastMove = System.nanoTime()
+            allow(30)
         }
 
-        fun finish() {
+        /** Fecha o envio e devolve a soma do que saiu. */
+        fun finish(): String {
             push()
-            out.write(ByteBuffer.allocate(4 + 8 + 32).putInt(0).putLong(total).put(digest.digest()).array())
+            val sum = digest.digest()
+            out.write(ByteBuffer.allocate(4 + 8 + 32).putInt(0).putLong(total).put(sum).array())
             out.flush()
+            return sum.joinToString("") { "%02x".format(it) }
         }
     }
 
@@ -161,7 +178,7 @@ class Sender(private val invite: Invite, private val connect: () -> Socket) {
     }
 
     private companion object {
-        const val STUCK_NS = 30_000_000_000L
+        val NAME = Regex("""prova-captura-wifi-[\w-]+\.zip""")
     }
 }
 
@@ -184,7 +201,9 @@ class HomeNetwork(context: Context) {
     fun connect(invite: Invite): Socket {
         val network = find()
         val routes = manager.getLinkProperties(network)?.routes.orEmpty()
-        val isNear = routes.any { route -> route.gateway.let { it == null || it.isAnyLocalAddress } && !route.isDefaultRoute && route.matches(invite.address) }
+        // A rota mais estreita é a que o Android usa. Ela tem de ser direta.
+        val route = routes.filter { it.matches(invite.address) }.maxByOrNull { it.destination.prefixLength }
+        val isNear = route != null && !route.isDefaultRoute && route.gateway.let { it == null || it.isAnyLocalAddress }
         check(isNear) { "O computador do QR não está na mesma rede Wi-Fi deste celular." }
         val socket = network.socketFactory.createSocket()
         try {

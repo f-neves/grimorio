@@ -85,7 +85,7 @@ class ReceiverTest(unittest.TestCase):
         data = packed()
         answers = self.send(self.event("CONVITE"), data)
         name = self.event("GUARDADO")
-        self.assertEqual(["OK", f"OK {name}"], answers)
+        self.assertEqual(["OK", f"OK {hashlib.sha256(data).hexdigest()} {name}"], answers)
         self.assertEqual([name], [file.name for file in self.folder.iterdir()])
         self.assertEqual(data, (self.folder / name).read_bytes())
         self.thread.join(5)
@@ -137,8 +137,19 @@ class ReceiverTest(unittest.TestCase):
         self.refused("4 GB", packed(), size=recebe.LIMIT + 1)
 
     def test_bigger_than_it_said(self):
-        with mock.patch.object(recebe, "LIMIT", 100_000):
-            self.refused("limite", packed(), size=10)
+        self.refused("tamanho que o celular disse", bytes(11_000_000), size=10)
+
+    def test_too_many_entries(self):
+        with mock.patch.object(recebe, "INDEX_LIMIT", 100):
+            self.refused("arquivos demais", packed())
+
+    def test_slow_knock_does_not_hold_the_door(self):
+        with mock.patch.object(recebe, "KNOCK_S", 1):
+            invite = self.event("CONVITE")
+            _, _, address, port, _, _ = invite.split(":")
+            with socket.create_connection((address, int(port))):
+                self.assertIn("não começou certo", self.event("RECUSADO"))
+        self.assertEqual(2, len(self.send(invite, packed())))
 
     def test_no_space(self):
         usage = collections.namedtuple("usage", "total used free")(1, 1, 1000)
