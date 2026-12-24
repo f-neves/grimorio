@@ -98,9 +98,10 @@ const LETTERS: [usize; 2] = [18_710, 6_906];
 
 impl Check {
     fn add(&mut self, values: &[f32], width: usize) {
+        // Ao quadrado: as notas do leitor somam 1 em cada passo, e a soma simples daria sempre igual.
         self.sum += values
             .iter()
-            .map(|&value| f64::from(value.abs()))
+            .map(|&value| f64::from(value).powi(2))
             .sum::<f64>();
         let row = LETTERS
             .into_iter()

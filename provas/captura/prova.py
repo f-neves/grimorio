@@ -452,8 +452,24 @@ def erases_all():
     need(not left, f"sobrou {left}")
 
 
+def with_text(path):
+    """Uma carta de mentira com texto nas faixas que o leitor lê, deitada como o sensor a entrega."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    card = Image.new("RGB", (960, 1280), "white")
+    draw = ImageDraw.Draw(card)
+    for text, top, size in (("Lightning Bolt", 0.045, 60), ("U 0079", 0.925, 26), ("SOS EN 2026", 0.945, 26)):
+        draw.text((0.05 * 960, top * 1280), text, fill="black", font=ImageFont.load_default(size))
+    card.transpose(Image.ROTATE_90).save(path, quality=95)
+
+
 def times():
     """Mede os tempos. Aqui só se prova que cada passo roda: o relógio do emulador não vale."""
+    # A sala do emulador não tem texto, e dois motores que não leem nada concordam sempre.
+    with_text(out / "texto.jpg")
+    adb("push", str(out / "texto.jpg"), "/data/local/tmp/texto.jpg")
+    for name in ("ao-vivo-1", "alta-1"):
+        root(f"cat /data/local/tmp/texto.jpg > {session_folder()}/001-boa/{name}.jpg")
     tap("Medir tempos")
     wait("Medindo")
     wait("Copiar resultado", timeout=400)
@@ -468,6 +484,7 @@ def times():
         # Os dois motores no mesmo arquivo: as mesmas letras escolhidas, e a mesma soma a menos de 0,01%.
         peaks = set(re.findall(re.escape(name) + r".* picos=(\w+)", result))
         need(len(peaks) == 1, f"{name}: os motores não concordam: {peaks}")
+        need(peaks != {"0" * 16}, f"{name}: não leu letra nenhuma, e a comparação não vale")
         sums = [float(s) for s in re.findall(re.escape(name) + r".* soma=([\d.]+)", result)]
         need(len(sums) == 6 and max(sums) - min(sums) <= 1e-4 * max(sums), f"{name}: somas diferentes: {sums}")
     need("capturas usadas: 001-boa" in result, "não disse que capturas usou")
