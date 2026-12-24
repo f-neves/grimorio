@@ -371,6 +371,15 @@ class SessionTest {
     }
 
     @Test
+    fun `sobra com registro que nao se le espera a pessoa`() {
+        take(1, "refeita")
+        half("sobra-1-001-boa", "de antes")
+        File(folder, "sobra-1-001-boa/captura.json").writeText("{")
+        assertEquals(listOf(1), reopen().damaged(good))
+        assertEquals("de antes", File(folder, "sobra-1-001-boa/foto.jpg").readText())
+    }
+
+    @Test
     fun `pasta que nao se le interrompe a copia`() {
         take(1, "foto")
         for (name in listOf(folder.name, "001-boa")) {
