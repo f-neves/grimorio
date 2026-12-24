@@ -1215,6 +1215,33 @@ select.field {
   min-height: 2lh;
 }
 
+/* Em janela larga e baixa, como a do celular deitado, a carta fica ao lado do resto: embaixo
+   dela haveria menos altura. 326px é a largura cheia, a da carta em cima dos botões, e 298px
+   é o que há na janela além dela. Os limites são onde as duas formas dão o mesmo tamanho. */
+@media (min-width: 520px) and (max-height: 640px), (min-width: 624px) and (max-height: 812px) {
+  .dialog.viewer {
+    max-width: 576px;
+  }
+
+  .viewer .dialog-body {
+    display: grid;
+    grid-template-rows: auto 1fr auto auto;
+    grid-template-columns: auto 1fr;
+    column-gap: var(--space-lg);
+  }
+
+  .viewer .dialog-body > * {
+    grid-column: 2;
+  }
+
+  .viewer .card-stage {
+    grid-row: 1 / span 4;
+    grid-column: 1;
+    width: min(326px, 100vw - 298px, (85vh - 2 * var(--space-lg) - 2px) * 63 / 88);
+    width: min(326px, 100vw - 298px, (85svh - 2 * var(--space-lg) - 2px) * 63 / 88);
+  }
+}
+
 .card-frame {
   --side: 0;
   position: absolute;

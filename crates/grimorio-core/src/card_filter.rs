@@ -125,6 +125,9 @@ pub struct CollectionFilter {
     /// Qualquer um destes.
     pub finishes: Vec<CardFinish>,
     pub only_for_trade: bool,
+    /// Só as sem edição, as mesmas de [`Totals::pending`](crate::collection::Totals::pending).
+    /// A que tem edição e espera a ficha não é uma delas.
+    pub only_pending: bool,
     pub decks: DeckFilter,
 }
 
@@ -136,6 +139,7 @@ impl Default for CollectionFilter {
             sets: Vec::new(),
             finishes: Vec::new(),
             only_for_trade: false,
+            only_pending: false,
             decks: DeckFilter::Any,
         }
     }
@@ -268,6 +272,7 @@ impl CollectionIndex {
             let is_kept = is_here
                 && (!filter.card.only_proxy || card.proxy)
                 && (!filter.only_for_trade || card.for_trade)
+                && (!filter.only_pending || card.printing_id.is_none())
                 && filter.card.fits_tags(&card.tags)
                 && (filter.finishes.is_empty() || filter.finishes.contains(&card.finish));
             if !is_kept {
@@ -377,7 +382,7 @@ mod tests {
             proxy: false,
             for_trade: false,
             oracle_id: None,
-            printing_id: None,
+            printing_id: (!kind.is_empty()).then(|| name.to_owned()),
             printing: (!kind.is_empty()).then_some(printing),
             added_at: 0,
             tags: Vec::new(),
@@ -548,5 +553,23 @@ mod tests {
         assert_eq!(told(DeckFilter::Any), [""; 0]);
         // Antes de os decks chegarem, não se diz que ela é livre.
         assert_eq!(find(None, DeckFilter::Free), " | Shock Bear Pendente Karn");
+    }
+
+    /// A que tem edição e só espera a ficha não é pendente.
+    #[test]
+    fn only_the_pending_ones() {
+        let mut cards = cards();
+        cards[3].printing = None;
+        let index = CollectionIndex::new(&cards, None);
+        let mut filter = CollectionFilter {
+            only_pending: true,
+            ..CollectionFilter::default()
+        };
+        let found = index.filter(&cards, &filter);
+        assert_eq!((found.cards, found.unsure), (vec![2], vec![]));
+        // Com outro filtro, vale o que ele diz: a cor dela não se sabe.
+        filter.card.colors.colors = vec![Color::Red];
+        let found = index.filter(&cards, &filter);
+        assert_eq!((found.cards, found.unsure), (vec![], vec![2]));
     }
 }
