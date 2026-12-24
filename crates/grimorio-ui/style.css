@@ -1166,6 +1166,11 @@ select.field {
   height: 100%;
 }
 
+/* Sem endereço, o navegador desenha uma moldura fina no lugar da imagem. */
+.card-frame:has(.card-blank) .card-large {
+  visibility: hidden;
+}
+
 .card-blank {
   position: absolute;
   inset: 0;
