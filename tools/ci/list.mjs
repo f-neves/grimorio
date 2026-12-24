@@ -205,7 +205,8 @@ async function prove(browser, origin) {
       document.querySelector('.check-list').isSame = true;
       globalThis.held = new Promise((ok) => { globalThis.release = ok; });
       const first = ui.row('1 Errada um').querySelector('input');
-      ui.type(first, '1 Brainstorm');
+      // Uma que o aparelho ainda não viu: a conhecida não vai à rede, e não esperaria.
+      ui.type(first, '1 Cast Down');
       first.form.requestSubmit();
       const second = ui.row('1 Errada dois').querySelector('input');
       second.focus();
@@ -213,7 +214,7 @@ async function prove(browser, origin) {
     }`);
     await until('a linha à espera', `ui.row('1 Errada um').textContent.includes('Procurando')`);
     await run('release()');
-    await until('a linha corrigida', `ui.row('1 Brainstorm')`);
+    await until('a linha corrigida', `ui.row('1 Cast Down')`);
     const kept = `JSON.stringify([
       document.querySelector('.check-list').isSame,
       document.activeElement === ui.row('1 Errada dois').querySelector('input'),

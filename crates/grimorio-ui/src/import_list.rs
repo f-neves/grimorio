@@ -215,6 +215,10 @@ impl Import {
     /// Entrega as cartas à fila de gravações do deck. O que se conferiu só sai quando o
     /// banco confirma.
     fn save(self, what: &'static str, write: fn(OpenDeck, Vec<NewDeckCard>) -> Imported) {
+        // O botão só se desliga depois: um segundo clique na mesma hora poria tudo em dobro.
+        if untrack(|| self.is_saving() || self.is_searching()) {
+            return;
+        }
         // O botão tocado se desliga.
         focus_on(".check-list");
         self.done.set(String::new());
