@@ -257,7 +257,6 @@ async function prove(browser, origin) {
   await says(
     'o resumo da primeira entrada',
     'Seus dados estão aqui: 2 decks (8 cartas) e 3 cartas da coleção.',
-    'A coleção está guardada',
     '1 linha tinha etiquetas automáticas',
     '1 etiqueta sua não tinha o nome no arquivo',
     '1 linha está sem edição, para você escolher depois.',

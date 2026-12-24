@@ -4,8 +4,9 @@
 use std::rc::Rc;
 
 use grimorio_calls::Remote;
-use grimorio_core::{backup::BackupStore, collection::CollectionStore, search::CardSearch};
+use grimorio_core::{backup::BackupStore, search::CardSearch};
 use grimorio_scryfall::{Fetch, Scryfall};
+use grimorio_ui::CollectionStores;
 use leptos::wasm_split::SplitLoaderError;
 
 use crate::link::Link;
@@ -60,10 +61,10 @@ fn start_backups(store: &Remote<Link>) -> Rc<dyn BackupStore> {
     Rc::new(store.clone())
 }
 
-type StartCollection = fn(&Remote<Link>) -> Rc<dyn CollectionStore>;
+type StartCollection = fn(&Remote<Link>) -> CollectionStores;
 
 /// Os pedidos da coleção, no pedaço dela. `None` se ele não chegar.
-pub(crate) async fn collection_store(store: &Remote<Link>) -> Option<Rc<dyn CollectionStore>> {
+pub(crate) async fn collection_store(store: &Remote<Link>) -> Option<CollectionStores> {
     let start = collection_requests().await.ok()?;
     Some(start(store))
 }
@@ -80,6 +81,9 @@ async fn collection_requests() -> Result<StartCollection, SplitLoaderError> {
     Ok(start_collection)
 }
 
-fn start_collection(store: &Remote<Link>) -> Rc<dyn CollectionStore> {
-    Rc::new(store.clone())
+fn start_collection(store: &Remote<Link>) -> CollectionStores {
+    CollectionStores {
+        cards: Rc::new(store.clone()),
+        tags: Rc::new(store.clone()),
+    }
 }

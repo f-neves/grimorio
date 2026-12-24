@@ -31,6 +31,7 @@ use crate::{
     },
     browser::decimal,
     card_data::CardData,
+    deck_code::CollectionCode,
     deck_list::DeckList,
     dialogs::{Dialog, Placement},
     modal::{Modal, navigate},
@@ -122,6 +123,7 @@ struct Backup {
     access: Access,
     list: DeckList,
     decks: OpenDecks,
+    collection: CollectionCode,
     data: CardData,
     modal: Modal,
     /// A pergunta antes de largar o arquivo.
@@ -331,6 +333,7 @@ impl Backup {
             if step != Step::Ask {
                 self.list.reread();
                 self.decks.reread();
+                self.collection.reread();
             }
             if !matches!(step, Step::Ask | Step::Pick) {
                 self.data.check();
@@ -444,6 +447,7 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
         access: expect_context::<Notices>().access,
         list: expect_context::<DeckList>(),
         decks: expect_context::<OpenDecks>(),
+        collection: expect_context::<CollectionCode>(),
         data: expect_context::<CardData>(),
         modal,
         leaving: Modal::new(),
@@ -768,14 +772,14 @@ fn without_summary(backup: &Backup, title: &'static str) -> AnyView {
     let entered = backup.entered.get_untracked();
     let is_new = backup.step.get_untracked() == Step::Entered;
     let totals = entered.and_then(|entered| entered.totals);
-    let has_decks = totals.is_some_and(|totals| totals.decks > 0);
+    let has = totals.map_or_default(|totals| (totals.decks > 0, totals.collection_lines > 0));
     let when = entered.map_or_default(|entered| day(entered.at));
     page(
         title,
         vec![
             say("", &entered_before(totals.as_ref(), is_new, &when)),
             notices_here(),
-            end_buttons(&backup, has_decks),
+            end_buttons(&backup, has),
         ],
     )
 }
@@ -783,7 +787,7 @@ fn without_summary(backup: &Backup, title: &'static str) -> AnyView {
 fn summary(backup: &Backup) -> AnyView {
     let backup = *backup;
     let mut parts = Vec::new();
-    let mut has_decks = false;
+    let mut has = (false, false);
     // Sem nada a dizer, a parte não aparece.
     let mut add = |title: &'static str, hint: &'static str, lines: Vec<String>, more: u32| {
         if lines.is_empty() {
@@ -802,7 +806,7 @@ fn summary(backup: &Backup) -> AnyView {
         if let Some(ImportDone { summary, .. }) = done {
             let lost = &summary.lost_editions;
             let left = &summary.left_out;
-            has_decks = !summary.decks.is_empty();
+            has = (!summary.decks.is_empty(), summary.collection_copies > 0);
             add("O que entrou", "", entered(summary), 0);
             let new_names = renamed(summary);
             // Antes das listas, que podem ser compridas.
@@ -831,32 +835,46 @@ fn summary(backup: &Backup) -> AnyView {
             "As imagens que faltam chegam aos poucos, pela internet. Você já pode usar tudo.",
         ),
         notices_here(),
-        end_buttons(&backup, has_decks),
+        end_buttons(&backup, has),
     ]);
     page("Dados trazidos", parts)
 }
 
-/// Sem deck nenhum a ver, a tela deles diria que não veio nada.
-fn end_buttons(backup: &Backup, has_decks: bool) -> AnyView {
+/// O que veio, decks e coleção, dá para ver dali. Sem nada, a tela deles diria que não veio.
+fn end_buttons(backup: &Backup, (has_decks, has_collection): (bool, bool)) -> AnyView {
     let backup = *backup;
-    let (label, end) = if has_decks {
-        let see = move |()| {
+    let see = move |kind, label: &str, address: &'static str| {
+        let go = move |()| {
             backup
                 .modal
-                .close_then(|| navigate("/", NavigateOptions::default()));
+                .close_then(move || navigate(address, NavigateOptions::default()));
         };
-        ("Ver meus decks", Callback::new(see))
-    } else {
-        ("Fechar", Callback::new(move |()| backup.modal.close()))
+        button(kind, label.to_owned(), Callback::new(go))
     };
-    row(vec![
-        button(
-            ButtonKind::Ghost,
-            "Trazer outro".to_owned(),
-            Callback::new(move |()| backup.restart()),
-        ),
-        button(ButtonKind::Primary, label.to_owned(), end),
-    ])
+    let mut buttons = vec![button(
+        ButtonKind::Ghost,
+        "Trazer outro".to_owned(),
+        Callback::new(move |()| backup.restart()),
+    )];
+    if has_collection {
+        let kind = if has_decks {
+            ButtonKind::Outline
+        } else {
+            ButtonKind::Primary
+        };
+        buttons.push(see(kind, "Ver minha coleção", "/colecao"));
+    }
+    if has_decks {
+        buttons.push(see(ButtonKind::Primary, "Ver meus decks", "/"));
+    }
+    if buttons.len() == 1 {
+        buttons.push(button(
+            ButtonKind::Primary,
+            "Fechar".to_owned(),
+            Callback::new(move |()| backup.modal.close()),
+        ));
+    }
+    row(buttons)
 }
 
 #[cfg(test)]

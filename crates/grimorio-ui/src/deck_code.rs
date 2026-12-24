@@ -13,6 +13,7 @@ use grimorio_core::{
     backup::BackupStore,
     collection::{CollectionStore, Place},
     search::CardSearch,
+    tags::TagStore,
 };
 #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
 use leptos::wasm_split::wasm_split;
@@ -38,8 +39,19 @@ pub type LoadCards = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Rc<dyn Ca
 pub type LoadBackups = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Rc<dyn BackupStore>>>>>>;
 
 /// Traz os pedidos da coleção ao banco, que vêm no pedaço dela. `None` como na busca.
-pub type LoadCollection =
-    Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Rc<dyn CollectionStore>>>>>>;
+pub type LoadCollection = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<CollectionStores>>>>>;
+
+/// O que a tela da coleção pede ao banco.
+#[derive(Clone)]
+#[expect(
+    missing_debug_implementations,
+    reason = "as interfaces não se escrevem"
+)]
+pub struct CollectionStores {
+    pub cards: Rc<dyn CollectionStore>,
+    /// Só para os nomes das etiquetas.
+    pub tags: Rc<dyn TagStore>,
+}
 
 /// Prazo do `index.html`, que é pequeno. O do pedaço está em `tools/split`.
 const PAGE_WAIT: Duration = Duration::from_secs(10);
@@ -90,8 +102,7 @@ async fn backup_code() -> Result<BackupView, SplitLoaderError> {
 
 /// Desenha a coleção: os locais, ou as cartas de um lugar. O número muda quando é preciso ler
 /// de novo.
-pub(crate) type CollectionView =
-    fn(Option<Place>, Rc<dyn CollectionStore>, RwSignal<u32>) -> AnyView;
+pub(crate) type CollectionView = fn(Option<Place>, CollectionStores, RwSignal<u32>) -> AnyView;
 
 #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
 #[wasm_split(collection, wasm_split_path = leptos::wasm_split, fallible)]
@@ -267,7 +278,7 @@ impl BackupCode {
 #[derive(Clone, Copy)]
 pub(crate) struct CollectionCode {
     store: StoredValue<LoadCollection, LocalStorage>,
-    part: Part<(CollectionView, Rc<dyn CollectionStore>)>,
+    part: Part<(CollectionView, CollectionStores)>,
     /// Quantas vezes o que está na tela pode ter deixado de valer.
     pub(crate) changes: RwSignal<u32>,
 }
@@ -281,7 +292,7 @@ impl CollectionCode {
         }
     }
 
-    pub(crate) fn get(self) -> Code<(CollectionView, Rc<dyn CollectionStore>)> {
+    pub(crate) fn get(self) -> Code<(CollectionView, CollectionStores)> {
         self.part.code.get()
     }
 

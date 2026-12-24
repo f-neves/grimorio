@@ -35,7 +35,6 @@ use std::{
 use grimorio_core::{
     backup::BackupStore,
     card_meta::Color,
-    collection::CollectionStore,
     csv::CardFinish,
     deck_import::CardZone,
     decks::{
@@ -46,7 +45,7 @@ use grimorio_core::{
     storage::{Reply, StoreAccess, StoreError, StoreStatus, TakeOver},
     tags::TagEdit,
 };
-use grimorio_ui::{Advice, Stores};
+use grimorio_ui::{Advice, CollectionStores, Stores};
 use leptos::{
     ev::Custom,
     prelude::{set_timeout, window, window_event_listener},
@@ -232,8 +231,10 @@ pub(crate) fn stores(advice: Advice) -> Stores {
     Stores {
         decks: Rc::new(decks),
         collection: {
-            let store: Rc<dyn CollectionStore> =
-                Rc::new(collection::MemoryCollection(access.clone()));
+            let store = CollectionStores {
+                cards: Rc::new(collection::MemoryCollection(access.clone())),
+                tags: Rc::new(collection::MemoryTags),
+            };
             Rc::new(move || {
                 let store = store.clone();
                 Box::pin(async move { Some(store) })

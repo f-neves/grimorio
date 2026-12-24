@@ -1023,50 +1023,83 @@ select.field {
 
 /* A lista da coleção: só as linhas à vista estão na página, e a altura de todas é a mesma. */
 .lines {
-  --line: 5.5rem;
   position: relative;
   margin: var(--space-sm) 0 0;
   padding: 0;
   list-style: none;
 }
 
-.line {
+/* A altura vem da `.line-sample`, uma linha inteira que não se vê. */
+.line,
+.line-sample {
   position: absolute;
   right: 0;
   left: 0;
-  height: calc(var(--line) - var(--space-sm));
+  padding-bottom: var(--space-sm);
+}
+
+.line-sample {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.collection-cards {
+  position: relative;
+  /* Quem segura a posição quando a lista muda é a tela. */
+  overflow-anchor: none;
+}
+
+:is(.line, .line-sample) .card-open {
+  width: 100%;
+  height: 100%;
   overflow: hidden;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
   background: var(--color-surface);
 }
 
-.line .card-open {
-  width: 100%;
-  height: 100%;
-}
-
-.line .card-text {
+:is(.line, .line-sample) .card-text {
   flex: 1;
 }
 
-.line .card-name,
-.line .card-meta,
-.line-tags {
+:is(.line, .line-sample) :is(.card-name, .card-meta, .line-tags) {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.line .card-meta > *,
-.line-tag {
+:is(.line, .line-sample) .card-meta > *,
+.line-tag,
+.line-place:not(:empty) {
   margin-right: var(--space-sm);
 }
 
 .line-tags {
   color: var(--color-text-dim);
   font-size: var(--text-xs);
+}
+
+.line-place {
+  color: var(--color-text);
+}
+
+.unsure {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  width: 100%;
+  min-height: 44px;
+  color: var(--color-text-dim);
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+.unsure .icon {
+  flex-shrink: 0;
+}
+
+.unsure[aria-expanded="true"] .icon {
+  transform: rotate(90deg);
 }
 
 /* A linha fora da tela não é medida nem pintada. */
@@ -1510,6 +1543,7 @@ body:has(dialog[open]) .shell-notices {
 
 .dialog-buttons {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-sm);
   margin-top: var(--space-md);

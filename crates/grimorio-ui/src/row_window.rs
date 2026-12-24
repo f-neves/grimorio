@@ -1,53 +1,137 @@
-//! Uma lista em que só as linhas à vista estão na página. Todas têm a mesma altura, a de
-//! `--line` no CSS: é o que deixa a lista ter o tamanho certo sem desenhar cada uma.
+//! Uma lista em que só as linhas à vista estão na página. Todas têm a mesma altura, medida na
+//! tela: é o que deixa a lista ter o tamanho certo sem desenhar cada uma.
 
 use std::ops::Range;
 
-use leptos::{ev, html, prelude::*};
+use leptos::{
+    ev, html,
+    prelude::*,
+    wasm_bindgen::{JsCast, closure::Closure},
+    web_sys,
+};
 
 /// Quantas linhas a mais, para cada lado: as setas e a rolagem chegam nelas já desenhadas.
 const MARGIN: f64 = 10.0;
+
+/// Até onde o navegador conta a altura da página, em pontos do aparelho. O que passa daí não
+/// se alcança: medido no WebView, em 113 e 124.
+const TALLEST: f64 = 33_554_432.0;
+
+/// Quantas linhas de altura `line` cabem na página, com folga para o resto da tela.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "é uma conta de tela, sempre positiva"
+)]
+pub(crate) fn most_lines(line: f64, density: f64) -> usize {
+    (TALLEST / density.max(0.1) * 0.95 / line.max(1.0)) as usize
+}
+
+/// A altura que a linha ocupa de fato em pontos inteiros do aparelho: sem isto as bordas saem
+/// ora grossas, ora finas.
+fn whole(height: f64, density: f64) -> f64 {
+    (height * density - 0.01).ceil() / density
+}
 
 /// As linhas à vista, de `count`, com a lista a `top` do alto da janela.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
     reason = "são contas de tela, e o que passa das pontas é cortado"
 )]
-fn in_sight(top: f64, height: f64, window: f64, count: usize) -> Range<usize> {
-    if count == 0 || height <= 0.0 {
-        return 0..0;
-    }
-    let line = height / count as f64;
+fn in_sight(top: f64, line: f64, window: f64, count: usize) -> Range<usize> {
     let first = (-top / line).floor() - MARGIN;
     let last = ((window - top) / line).ceil() + MARGIN;
     let end = (last.max(0.0) as usize).min(count);
     (first.max(0.0) as usize).min(end)..end
 }
 
-/// A lista. `row` desenha a linha de uma chave, e `keys` diz as chaves na ordem da tela.
-/// `moved` muda quando algo acima dela pode ter mudado de altura.
+/// Onde a linha `place` começa, a partir do alto da lista.
+#[expect(clippy::cast_precision_loss, reason = "é uma conta de tela")]
+pub(crate) fn top_of(place: usize, line: f64) -> f64 {
+    place as f64 * line
+}
+
+pub(crate) fn density() -> f64 {
+    window().device_pixel_ratio()
+}
+
+pub(crate) fn window_height() -> f64 {
+    let height = window().inner_height().ok();
+    height
+        .and_then(|height| height.as_f64())
+        .unwrap_or_default()
+}
+
+/// Mantém em `line` a altura de `sample`, uma linha inteira que não se vê. Ela muda com a letra
+/// do sistema, que aumenta o texto e não o `rem`.
+pub(crate) fn measure(sample: NodeRef<html::Div>, line: RwSignal<f64>) {
+    let look = move || {
+        let Some(sample) = sample.try_get_untracked().flatten() else {
+            return;
+        };
+        let height = whole(sample.get_bounding_client_rect().height(), density());
+        if height > 0.0 && line.try_get_untracked().is_some_and(|now| now != height) {
+            line.set(height);
+        }
+    };
+    let changed = Closure::<dyn Fn()>::new(look);
+    let observer = web_sys::ResizeObserver::new(changed.as_ref().unchecked_ref()).ok();
+    let observer = StoredValue::new_local((observer, changed));
+    Effect::new(move || {
+        if let Some(sample) = sample.get() {
+            look();
+            observer.with_value(|(observer, _)| {
+                if let Some(observer) = observer {
+                    observer.observe(&sample);
+                }
+            });
+        }
+    });
+    // O zoom muda os pontos do aparelho, e nem sempre o tamanho da linha.
+    let on_resize = window_event_listener(ev::resize, move |_| look());
+    on_cleanup(move || {
+        on_resize.remove();
+        let _ = observer.try_with_value(|(observer, _)| {
+            if let Some(observer) = observer {
+                observer.disconnect();
+            }
+        });
+    });
+}
+
+/// A linha à vista: o lugar dela na lista e a chave.
+#[derive(Clone, PartialEq)]
+struct Row {
+    place: usize,
+    key: String,
+}
+
+/// A lista. `keys` diz, dos lugares pedidos, as chaves; `find`, o lugar de uma chave; e `row`
+/// desenha a linha dela. `moved` muda quando algo acima da lista pode ter mudado de altura.
 pub(crate) fn row_window(
-    keys: Memo<Vec<usize>>,
+    name: &'static str,
+    count: Memo<usize>,
+    line: RwSignal<f64>,
+    keys: impl Fn(Range<usize>) -> Vec<String> + Send + Sync + 'static,
+    find: impl Fn(&str) -> Option<usize> + Send + Sync + 'static,
     moved: impl Fn() + 'static,
-    row: impl Fn(usize) -> AnyView + Copy + Send + 'static,
+    row: impl Fn(String) -> AnyView + Copy + Send + 'static,
 ) -> AnyView {
     let node = NodeRef::<html::Ul>::new();
     let sight = RwSignal::new(0..0);
+    // A linha com o foco fica na página mesmo longe da vista: sem ela, o foco se perderia.
+    let held = RwSignal::new(None::<String>);
     let look = move || {
         let Some(list) = node.try_get_untracked().flatten() else {
             return;
         };
-        let bounds = list.get_bounding_client_rect();
-        let window = window().inner_height().ok();
-        let window = window.and_then(|height| height.as_f64());
-        let count = keys.read_untracked().len();
+        let top = list.get_bounding_client_rect().top();
         let now = in_sight(
-            bounds.top(),
-            bounds.height(),
-            window.unwrap_or_default(),
-            count,
+            top,
+            line.get_untracked(),
+            window_height(),
+            count.get_untracked(),
         );
         if *sight.read_untracked() != now {
             sight.set(now);
@@ -61,30 +145,49 @@ pub(crate) fn row_window(
     });
     Effect::new(move || {
         node.track();
-        keys.track();
+        count.track();
+        line.track();
         moved();
         request_animation_frame(look);
     });
     let shown = Memo::new(move |_| {
-        let (keys, sight) = (keys.read(), sight.read());
-        let keys = keys.iter().copied().enumerate();
-        keys.skip(sight.start).take(sight.len()).collect::<Vec<_>>()
+        let sight = sight.get();
+        let end = sight.end.min(count.get());
+        let start = sight.start.min(end);
+        let rows = (start..).zip(keys(start..end));
+        let mut rows: Vec<Row> = rows.map(|(place, key)| Row { place, key }).collect();
+        if let Some(key) = held.get()
+            && rows.iter().all(|row| row.key != key)
+            && let Some(place) = find(&key)
+        {
+            let row = Row { place, key };
+            if place < start {
+                rows.insert(0, row);
+            } else {
+                rows.push(row);
+            }
+        }
+        rows
     });
-    let line = move |(_, key): (usize, usize)| {
+    let item = move |Row { place: first, key }: Row| {
+        let mine = key.clone();
         let place = Memo::new(move |old: Option<&usize>| {
             let shown = shown.read();
-            let found = shown.iter().find(|(_, other)| *other == key);
-            found
-                .map(|(place, _)| *place)
-                .or(old.copied())
-                .unwrap_or_default()
+            let found = shown.iter().find(|row| row.key == mine);
+            found.map(|row| row.place).or(old.copied()).unwrap_or(first)
         });
+        let hold = key.clone();
+        let id = key.clone();
         view! {
             <li
                 class="line"
-                style:top=move || format!("calc(var(--line) * {})", place.get())
+                data-key=id
+                style:height=move || format!("{}px", line.get())
+                style:top=move || format!("{}px", top_of(place.get(), line.get()))
                 aria-posinset=move || place.get() + 1
-                aria-setsize=move || keys.read().len()
+                aria-setsize=count
+                on:focusin=move |_| held.set(Some(hold.clone()))
+                on:focusout=move |_| held.set(None)
             >
                 {row(key)}
             </li>
@@ -94,9 +197,10 @@ pub(crate) fn row_window(
         <ul
             node_ref=node
             class="lines"
-            style:height=move || format!("calc(var(--line) * {})", keys.read().len())
+            data-list=name
+            style:height=move || format!("{}px", top_of(count.get(), line.get()))
         >
-            <For each=move || shown.get() key=|(_, key)| *key children=line/>
+            <For each=move || shown.get() key=|row| row.key.clone() children=item/>
         </ul>
     }
     .into_any()
@@ -104,17 +208,33 @@ pub(crate) fn row_window(
 
 #[cfg(test)]
 mod tests {
-    use super::in_sight;
+    use super::{in_sight, most_lines, whole};
 
     #[test]
     fn only_the_rows_near_the_window() {
         // Mil linhas de 80, numa janela de 800.
-        assert_eq!(in_sight(100.0, 80_000.0, 800.0, 1000), 0..19);
-        assert_eq!(in_sight(-40_000.0, 80_000.0, 800.0, 1000), 490..520);
-        assert_eq!(in_sight(-79_500.0, 80_000.0, 800.0, 1000), 983..1000);
+        assert_eq!(in_sight(100.0, 80.0, 800.0, 1000), 0..19);
+        assert_eq!(in_sight(-40_000.0, 80.0, 800.0, 1000), 490..520);
+        assert_eq!(in_sight(-79_500.0, 80.0, 800.0, 1000), 983..1000);
         // Longe da janela, acima e abaixo.
-        assert_eq!(in_sight(5_000.0, 80_000.0, 800.0, 1000), 0..0);
-        assert_eq!(in_sight(-90_000.0, 80_000.0, 800.0, 1000), 1000..1000);
-        assert_eq!(in_sight(0.0, 0.0, 800.0, 0), 0..0);
+        assert_eq!(in_sight(5_000.0, 80.0, 800.0, 1000), 0..0);
+        assert_eq!(in_sight(-90_000.0, 80.0, 800.0, 1000), 1000..1000);
+        assert_eq!(in_sight(0.0, 80.0, 800.0, 0), 0..0);
+    }
+
+    #[test]
+    fn the_list_stops_where_the_page_does() {
+        // Medido: com densidade 4 a página para em 8.388.607, menos do que 100 mil linhas de 88.
+        assert_eq!(most_lines(88.0, 4.0), 90_558);
+        assert!(most_lines(88.0, 2.75) > 100_000);
+        // A letra maior aumenta a linha.
+        assert!(most_lines(160.0, 4.0) < 50_000);
+    }
+
+    #[test]
+    fn a_line_has_whole_device_pixels() {
+        assert!((whole(88.0, 2.75) - 88.0).abs() < 1e-9);
+        assert!((whole(87.2, 2.75) * 2.75 - 240.0).abs() < 1e-9);
+        assert!((whole(80.4, 1.0) - 81.0).abs() < 1e-9);
     }
 }

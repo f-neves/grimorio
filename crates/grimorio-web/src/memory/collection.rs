@@ -17,7 +17,7 @@ use grimorio_core::{
     decks::DeckId,
     import::ImportConfirmation,
     storage::{Reply, StoreError},
-    tags::{TagEdit, TagKey},
+    tags::{Tag, TagChange, TagCreated, TagEdit, TagKey, TagKind, TagStore, fixed_tags},
 };
 
 use super::{MemoryAccess, cards::printings, count_down, planned_failure, read, wait};
@@ -79,7 +79,7 @@ fn lines() -> Vec<CollectionCard> {
             printing: (!is_pending).then(|| printing.clone()),
             added_at: i64::try_from(at).unwrap_or_default(),
             tags: if at % 6 == 0 {
-                vec![TagKey("combo".to_owned())]
+                vec![TagKey("u:combo".to_owned()), TagKey("ramp".to_owned())]
             } else {
                 Vec::new()
             },
@@ -258,6 +258,35 @@ impl CollectionStore for MemoryCollection {
     }
 
     fn set_shared(&self, _: CardRef, _: Option<u32>) -> Reply<CardUse> {
+        refused()
+    }
+}
+
+/// Só o nome da etiqueta de quem usa.
+pub(super) struct MemoryTags;
+
+impl TagStore for MemoryTags {
+    fn list(&self) -> Reply<Vec<Tag>> {
+        let mut tags: Vec<Tag> = fixed_tags().collect();
+        tags.push(Tag {
+            key: TagKey("u:combo".to_owned()),
+            label: "Meu combo".to_owned(),
+            color: "#2f8f5b".to_owned(),
+            kind: TagKind::User,
+            lines: 1,
+        });
+        Box::pin(async { Ok(tags) })
+    }
+
+    fn create(&self, _: String, _: Option<String>) -> Reply<TagCreated> {
+        refused()
+    }
+
+    fn update(&self, _: TagKey, _: TagChange) -> Reply<Tag> {
+        refused()
+    }
+
+    fn delete(&self, _: TagKey) -> Reply<u64> {
         refused()
     }
 }

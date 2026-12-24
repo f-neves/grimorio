@@ -1,5 +1,6 @@
 //! O que a tela do backup diz: o que há no arquivo, a pergunta antes de gravar e o resumo.
 
+use crate::browser::grouped;
 use grimorio_core::{
     backup::BackupQuestion,
     import::{
@@ -7,19 +8,6 @@ use grimorio_core::{
         LeftOutReason, LostEdition,
     },
 };
-
-/// O número com ponto de milhar.
-fn grouped(number: u64) -> String {
-    let digits = number.to_string();
-    let mut text = String::new();
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            text.push('.');
-        }
-        text.push(digit);
-    }
-    text
-}
 
 fn count(number: impl Into<u64>, one: &str, many: &str) -> String {
     let number = number.into();
@@ -258,9 +246,6 @@ pub(crate) fn entered(summary: &ImportSummary) -> Vec<String> {
     } else {
         format!("Seus dados estão aqui: {text}.")
     });
-    if summary.collection_copies > 0 {
-        lines.push("A coleção está guardada, mas a tela dela ainda está em construção.".to_owned());
-    }
     let mut add = |number: u32, one: &str, many: &str| {
         if number > 0 {
             lines.push(format!("{}.", count(number, one, many)));
@@ -452,8 +437,8 @@ mod tests {
     };
 
     use super::{
-        Question, bring, choices, entered, entered_before, found, grouped, left_out, lost_edition,
-        notices, question, renamed,
+        Question, bring, choices, entered, entered_before, found, left_out, lost_edition, notices,
+        question, renamed,
     };
 
     const NEW: ImportTotals = ImportTotals {
@@ -485,12 +470,6 @@ mod tests {
             collection_lines: lines,
             collection_copies: copies,
         }
-    }
-
-    #[test]
-    fn thousands_have_a_dot() {
-        let texts = [0, 12, 999, 1_000, 34_567, 1_234_567].map(grouped);
-        assert_eq!(texts, ["0", "12", "999", "1.000", "34.567", "1.234.567"]);
     }
 
     #[test]
