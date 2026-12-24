@@ -3,7 +3,8 @@
 use grimorio_core::{
     backup::BackupQuestion,
     import::{
-        ImportChoice, ImportPlace, ImportSummary, ImportTotals, LeftOut, LeftOutReason, LostEdition,
+        ImportChoice, ImportOverlap, ImportPlace, ImportSummary, ImportTotals, LeftOut,
+        LeftOutReason, LostEdition,
     },
 };
 
@@ -56,6 +57,26 @@ fn totals_text(totals: &ImportTotals, choice: ImportChoice) -> String {
         ..
     } = *totals;
     contents(decks, Some(deck_copies), collection_copies, choice)
+}
+
+/// O que deste arquivo já tinha vindo. O número da coleção é o de cópias neste arquivo, e não o
+/// das que vieram antes.
+fn came(before: &ImportOverlap, choice: ImportChoice) -> String {
+    let mut parts = Vec::new();
+    if choice.has_decks() && before.decks > 0 {
+        parts.push(count(
+            before.decks,
+            "deck deste arquivo",
+            "decks deste arquivo",
+        ));
+    }
+    if choice.has_collection() && before.collection_copies > 0 {
+        let copies = count(before.collection_copies, "cópia", "cópias");
+        parts.push(format!(
+            "cartas da coleção que, neste arquivo, somam {copies}"
+        ));
+    }
+    join(&parts)
 }
 
 /// O que dá para escolher: o que o arquivo não tem é recusado.
@@ -184,15 +205,15 @@ pub(crate) fn question(
     match came_before {
         None => facts.push("Não se sabe quanto deste arquivo já tinha vindo em outros.".to_owned()),
         Some(before) => {
-            let before = contents(before.decks, None, before.collection_copies, choice);
+            let before = came(before, choice);
             if before.is_empty() {
                 facts.push("Nada deste arquivo tinha vindo em outros backups.".to_owned());
             } else if here.is_empty() {
                 facts.push(format!(
-                    "Já tinham vindo em outros backups: {before}. Como não estão mais aqui, trazer de novo os recupera."
+                    "De outros backups já tinham vindo: {before}. Nada disso está mais aqui, e trazer de novo recupera."
                 ));
             } else {
-                facts.push(format!("Já tinham vindo em outros backups: {before}."));
+                facts.push(format!("De outros backups já tinham vindo: {before}."));
             }
         }
     }
@@ -574,7 +595,7 @@ mod tests {
             facts[2..],
             [
                 "O último backup entrou em dia 7, com 12 decks (1.200 cartas) e 3.400 cartas da coleção.",
-                "Já tinham vindo em outros backups: 12 decks e 3.400 cartas da coleção. Como não estão mais aqui, trazer de novo os recupera.",
+                "De outros backups já tinham vindo: 12 decks deste arquivo e cartas da coleção que, neste arquivo, somam 3.400 cópias. Nada disso está mais aqui, e trazer de novo recupera.",
             ]
         );
     }

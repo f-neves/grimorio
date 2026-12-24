@@ -278,7 +278,11 @@ impl BackupStore for MemoryBackup {
 
     fn last(&self) -> Reply<Option<i64>> {
         let arriving = self.arriving.clone();
-        self.store
-            .reply("last", move |_| Ok(arriving.borrow().last))
+        self.store.reply("last", move |_| {
+            if read("backup-sem-data").is_some() {
+                return Err(StoreError::Failed("falha pedida".to_owned()));
+            }
+            Ok(arriving.borrow().last)
+        })
     }
 }
