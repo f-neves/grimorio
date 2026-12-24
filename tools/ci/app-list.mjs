@@ -5,6 +5,7 @@
 //
 // Os casos da tela, com um Scryfall de mentira, são do list.mjs. Aqui se prova o que só o aparelho
 // tem: o Voltar, o aplicativo encerrado e o arquivo do banco. Faz poucos pedidos ao Scryfall.
+import { readFileSync } from 'node:fs';
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 
@@ -21,6 +22,8 @@ Sideboard
 const MISSING = 'Carta Que Nao Existe';
 let deck = '';
 let printings = '';
+/** As linhas do último arquivo conferido. */
+let held = [];
 
 async function enter() {
   if ((await path()) !== '/') {
@@ -50,22 +53,26 @@ async function add() {
   await until('a janela não fechou', async () => (await dialogs()) === 0, 15_000);
   await until('a gravação não terminou', () => run(`!!document.querySelector('.card-row') && !document.querySelector('.deck-cards .card-note')`), 20_000);
 }
-/** As linhas do deck, direto do arquivo, com o aplicativo parado. A impressão vai à parte. */
-function fileHas(name, expected) {
-  const db = device.copyDatabase(name);
-  device.isWhole(db);
-  const rows = db
+/** As linhas do deck num arquivo do banco, com o id e a edição da impressão. */
+const rowsOf = (db) =>
+  db
     .prepare(
       `SELECT c.zone, c.quantity, c.name, c.finish, c.proxy, p.id, p.set_code, p.collector_number
          FROM deck_cards c LEFT JOIN printings p ON p.id = c.printing_id
         WHERE c.deck_id = ? AND c.deleted_at IS NULL ORDER BY c.name`,
     )
     .all(deck);
+/** As linhas do deck, direto do arquivo, com o aplicativo parado. A edição vai à parte. */
+function fileHas(name, expected) {
+  const db = device.copyDatabase(name);
+  device.isWhole(db);
+  const rows = rowsOf(db);
   db.close();
   const seen = rows.map(({ zone, quantity, name, finish, proxy }) => `${zone} ${quantity} ${name} ${finish} ${proxy}`).join(', ');
   if (seen !== expected) throw new Error(`o arquivo devia ter "${expected}", e tem "${seen}"`);
   const bare = rows.filter(({ id }) => !id).map(({ name }) => name);
   if (bare.length) throw new Error(`sem edição: ${bare.join(', ')}`);
+  held = rows;
   return rows.map(({ name, set_code: set, collector_number: number }) => `${name} ${set} ${number}`).join(', ');
 }
 /** Reaberto, o aplicativo lê o mesmo, e as cartas estão na tela. */
@@ -158,13 +165,16 @@ await prove(out, {
   },
   'morto durante a soma, a lista entra inteira ou não entra': async () => {
     const seen = [];
+    let torn = 0;
     const count = (what) => seen.filter((one) => one === what).length;
-    const line = (cards) => cards.map(({ name, quantity }) => `${quantity} ${name}`).sort().join(', ');
-    // As quatro cartas ganham uma cópia cada: a soma pela metade aparece.
-    const has = (laps) => `${2 + laps} Cancel, ${4 + laps} Counterspell, ${5 + laps} Lightning Bolt, ${3 + laps} Negate`.split(', ').sort().join(', ');
-    let sums = 0;
-    // A morte cai com o diário já valendo, e depois disso conforme a espera: antes ou depois do fim.
-    const waits = [0, 200, 0, 1_000, 0, 5_000, 50, 20_000, 0, 100, 0, 500, 0, 0];
+    // Tudo que faz a linha: a soma não pode trocar zona, acabamento, proxy nem edição.
+    const text = (rows, more = 0) =>
+      rows.map(({ zone, quantity, name, finish, proxy, id }) => [zone, quantity + more, name, finish, Number(proxy), id].join(' ').toLowerCase()).sort().join(', ');
+    let rows = held;
+    // Todas já estão no deck, e o aparelho não precisa perguntar por elas.
+    device.requests.length = 0;
+    // A morte cai com o diário já valendo. Sem espera, antes do fim da gravação; com ela, depois.
+    const waits = [0, 5_000, 0, 20_000, 0, 50_000, 0, 100_000];
     while (waits.length && (count('não entrou') < 2 || !count('entrou'))) {
       await paste('1 Lightning Bolt\n1 Counterspell\n1 Cancel\n\nSideboard\n1 Negate *F*', '4 linhas lidas: 4 entram no deck, com 4 cartas.');
       // As cartas vistas também se gravam: a mira só entra depois.
@@ -177,22 +187,29 @@ await prove(out, {
       const died = await until('ninguém morreu', () => pid() !== before, 10_000).catch(() => false);
       cutter.kill();
       await stop();
-      // A cópia, aberta aqui com o diário, diz como o banco tem de ficar.
+      // A cópia, aberta aqui com o diário, diz como o banco tem de ficar. Se abri-la muda o
+      // arquivo, a morte o deixou escrito em parte.
       const db = device.copyDatabase(`soma-${seen.length}`);
+      const file = device.at(`soma-${seen.length}.db`);
+      const found = readFileSync(file);
       device.isWhole(db);
-      const right = line(db.prepare('SELECT name, quantity FROM deck_cards WHERE deck_id = ? AND deleted_at IS NULL').all(deck));
+      const now = rowsOf(db);
       db.close();
-      if (right !== has(sums) && right !== has(sums + 1)) throw new Error(`a lista entrou pela metade: havia "${has(sums)}", e há "${right}"`);
+      if (!found.equals(readFileSync(file))) torn += 1;
+      const entered = text(now) === text(rows, 1);
+      if (!entered && text(now) !== text(rows)) throw new Error(`a lista entrou pela metade ou mudou uma linha: havia "${text(rows)}", e há "${text(now)}"`);
       await start();
       await enter();
-      const now = line((await ask({ read: { deck } })).cards);
-      if (now !== right) throw new Error(`o banco recuperado tem "${right}", e o aplicativo abriu com "${now}"`);
-      const entered = right === has(sums + 1);
+      const { cards } = await ask({ read: { deck } });
+      const read = text(cards.map((card) => ({ ...card, id: card.printing_id })));
+      if (read !== text(now)) throw new Error(`o banco recuperado tem "${text(now)}", e o aplicativo abriu com "${read}"`);
       if (!died && !entered) throw new Error('ninguém morreu, e a lista não entrou');
       seen.push(!died ? 'sem morte' : entered ? 'entrou' : 'não entrou');
-      if (entered) sums += 1;
+      rows = now;
     }
-    if (count('não entrou') < 2) throw new Error(`nenhuma ou só uma morte caiu antes do fim da gravação: ${seen.join(', ')} (não é defeito do aplicativo)`);
-    return seen.join(', ');
+    const asked = device.requests.filter((url) => url.startsWith('https://api.scryfall.com/'));
+    if (asked.length) throw new Error(`pediu ao Scryfall cartas que o aparelho já tinha: ${asked.join(' ')}`);
+    if (count('não entrou') < 2 || !count('entrou')) throw new Error(`faltou morte antes ou depois do fim da gravação: ${seen.join(', ')} (não é defeito do aplicativo)`);
+    return `${seen.join(', ')}; com o arquivo escrito em parte: ${torn}`;
   },
 });
