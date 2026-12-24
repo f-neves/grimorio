@@ -62,7 +62,7 @@ pub(crate) struct Card {
     lang: String,
     layout: String,
     set: String,
-    set_name: Option<String>,
+    pub(crate) set_name: Option<String>,
     collector_number: String,
     released_at: Option<String>,
     #[serde(default)]

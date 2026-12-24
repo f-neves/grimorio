@@ -6,6 +6,7 @@
 
 pub mod account;
 pub mod backup;
+pub mod card_filter;
 pub mod card_meta;
 pub mod card_sort;
 pub mod collation;

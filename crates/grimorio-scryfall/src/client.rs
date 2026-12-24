@@ -14,7 +14,7 @@ const BASE: &str = "https://api.scryfall.com";
 pub const INTERVAL: Duration = Duration::from_millis(500);
 
 const ATTEMPTS: u32 = 3;
-/// Quem pede atrás dos outros insiste menos: cada 429 faz todos esperarem.
+/// As fichas que faltam insistem menos, porque voltam a ser pedidas: cada 429 faz todos esperarem.
 const ATTEMPTS_BEHIND: u32 = 2;
 /// Espera depois de uma falha, vezes o número da tentativa.
 const AFTER_FAILURE: Duration = Duration::from_millis(300);
@@ -87,6 +87,20 @@ pub(crate) struct Client {
     ahead: Cell<u32>,
 }
 
+/// Como se comporta quem pede atrás dos outros.
+#[derive(Clone, Copy)]
+struct Behind<'a> {
+    is_wanted: &'a dyn Fn() -> bool,
+    attempts: u32,
+    after_failure: Duration,
+}
+
+const PATIENT: Behind<'static> = Behind {
+    is_wanted: &|| true,
+    attempts: ATTEMPTS,
+    after_failure: AFTER_LIMIT,
+};
+
 /// Uma busca de quem espera na tela. Enquanto ela existe, nada sai de trás.
 pub(crate) struct Ahead<'a>(&'a Cell<u32>);
 
@@ -143,7 +157,23 @@ impl Client {
         body: String,
         is_wanted: &dyn Fn() -> bool,
     ) -> Result<String, Failure> {
-        let answer = self.ask(path, Some(body), Some(is_wanted)).await?;
+        let behind = Behind {
+            is_wanted,
+            attempts: ATTEMPTS_BEHIND,
+            after_failure: AFTER_FAILURE,
+        };
+        let answer = self.ask(path, Some(body), Some(behind)).await?;
+        answer.ok_or_else(|| SearchError::Failed(format!("{path}: 404")).into())
+    }
+
+    /// Como [`Self::get`], atrás de todos os outros, mas com paciência: o usuário espera por
+    /// tudo, e uma falha de passagem não pode parar a importação no meio.
+    pub(crate) async fn get_patiently(&self, path: &str) -> Result<Option<String>, Failure> {
+        self.ask(path, None, Some(PATIENT)).await
+    }
+
+    pub(crate) async fn post_patiently(&self, path: &str, body: String) -> Result<String, Failure> {
+        let answer = self.ask(path, Some(body), Some(PATIENT)).await?;
         answer.ok_or_else(|| SearchError::Failed(format!("{path}: 404")).into())
     }
 
@@ -151,13 +181,14 @@ impl Client {
         &self,
         path: &str,
         body: Option<String>,
-        behind: Option<&dyn Fn() -> bool>,
+        behind: Option<Behind<'_>>,
     ) -> Result<Option<String>, Failure> {
         let request = Request {
             url: format!("{BASE}{path}"),
             body,
         };
-        let attempts = behind.map_or(ATTEMPTS, |_| ATTEMPTS_BEHIND);
+        let attempts = behind.map_or(ATTEMPTS, |behind| behind.attempts);
+        let after_failure = behind.map_or(AFTER_FAILURE, |behind| behind.after_failure);
         // A falha de quem está atrás não atrasa a tela.
         let hold = |pause| {
             let of = behind.map_or(&self.next, |_| &self.rest);
@@ -166,7 +197,7 @@ impl Client {
         let mut attempt = 1;
         loop {
             match behind {
-                Some(is_wanted) => self.turn_behind(is_wanted).await?,
+                Some(behind) => self.turn_behind(behind.is_wanted).await?,
                 None => self.turn().await?,
             }
             let error = match self.web.send(request.clone()).await {
@@ -179,7 +210,7 @@ impl Client {
                     SearchError::Busy
                 }
                 Ok(answer) if answer.status >= 500 => {
-                    hold(AFTER_FAILURE * attempt);
+                    hold(after_failure * attempt);
                     SearchError::Failed(format!("{path}: {}", answer.status))
                 }
                 Ok(answer) => {
@@ -194,7 +225,7 @@ impl Client {
                     });
                 }
                 Err(Unreachable) => {
-                    hold(AFTER_FAILURE * attempt);
+                    hold(after_failure * attempt);
                     SearchError::Offline
                 }
             };

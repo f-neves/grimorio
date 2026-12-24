@@ -988,8 +988,12 @@ fn no_file_is_left_behind(file: &File) {
     upload(&mut store, &whole).unwrap();
     drop(store);
     assert_eq!(file.backup_files(), 0);
-    // Depois de entrar, e já na hora da pergunta.
+    // Assim que foi lido, sem `finish`.
     let mut store = file.store();
+    upload(&mut store, &whole).unwrap();
+    store.read_backup().unwrap();
+    assert_eq!(file.backup_files(), 0);
+    // Depois de entrar, e já na hora da pergunta.
     upload(&mut store, &whole).unwrap();
     let done = store.finish_backup(everything, None).unwrap();
     assert!(matches!(done, BackupAnswer::Done(_)));

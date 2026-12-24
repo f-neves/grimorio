@@ -330,6 +330,37 @@ fn bad_neighbours_do_not_hold_the_others() {
     assert!(device.unknown.borrow().is_empty());
 }
 
+/// Com uma ficha no aparelho, um pedido por ela diz que a culpa é dos ids, quantos forem e
+/// onde estiverem.
+#[test]
+fn a_known_card_tells_whose_fault_it_is() {
+    let id = |at: usize| format!("1d000000-0000-4000-8000-00000000{at:04}");
+    for bad in [140..150, 0..45, 100..150, 0..150] {
+        let (world, device, search) = scene();
+        use_cards(&device, 1);
+        assert_eq!(answer_all(&world, &search, &[]), MissingCards::default());
+        let ids: Vec<_> = (1000..1150).map(id).collect();
+        *device.used.borrow_mut() = ids.iter().map(|id| used(id, id)).collect();
+        let count = bad.len();
+        let bad: Vec<_> = ids[bad].iter().map(|id| (&**id, Bad::Refused)).collect();
+        assert_eq!(answer_all(&world, &search, &bad), MissingCards::default());
+        assert_eq!(device.seen.borrow().len(), 151 - count);
+        assert_eq!(without(&device).len(), count);
+    }
+    // Recusa também a que já veio: a culpa não é dos ids.
+    let (world, device, search) = scene();
+    use_cards(&device, 1);
+    assert_eq!(answer_all(&world, &search, &[]), MissingCards::default());
+    use_cards(&device, 100);
+    let before = world.times().len();
+    world.fail(vec![Fault::Status(400, None); 300]);
+    let (found, _) = fetch(&world, &search);
+    assert_eq!(found.left, 99);
+    assert!(found.error.is_some());
+    assert!(device.unknown.borrow().is_empty());
+    assert!(world.times().len() - before < 50);
+}
+
 /// O Scryfall recusa o lote inteiro por um id que não é UUID da versão 4: esses nem vão.
 #[test]
 fn a_malformed_id_is_not_sent() {

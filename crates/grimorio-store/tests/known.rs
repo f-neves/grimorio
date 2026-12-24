@@ -27,6 +27,7 @@ battery! {
     names_of_what_is_missing
     digital_only_shows_its_data
     unknown_ids_wait_a_month
+    cards_to_ask_again
     only_the_card_data_changes
 }
 
@@ -197,6 +198,23 @@ fn what_is_missing(file: &File) {
     assert_eq!(missing(&store), ["Opt-a", "Ponder-a"]);
     store.learn(&[learned(printing("Opt", "a"))], &[]).unwrap();
     assert_eq!(missing(&store), ["Ponder-a"]);
+}
+
+/// Só ids que o Scryfall aceita, e só de quem tem ficha.
+fn cards_to_ask_again(file: &File) {
+    let mut store = file.store();
+    let with_id = |id: &str| Printing {
+        id: id.to_owned(),
+        ..printing("Opt", "a")
+    };
+    let good = ["1", "2", "3"].map(|n| format!("0a1b2c3d-0000-4000-8000-00000000000{n}"));
+    let bad = ["x", "0a1b2c3d-0000-1000-8000-000000000001"];
+    let ids = good.iter().map(|id| &**id).chain(bad);
+    store
+        .remember(&ids.map(with_id).collect::<Vec<_>>())
+        .unwrap();
+    assert_eq!(store.printings_with_data(9).unwrap(), good);
+    assert_eq!(store.printings_with_data(2).unwrap(), good[..2]);
 }
 
 fn names_of_what_is_missing(file: &File) {

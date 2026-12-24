@@ -1,7 +1,7 @@
 //! As fichas que faltam: as cartas do backup e da conta trazem a impressão, e quase nada dela.
 
 use grimorio_core::decks::Printing;
-use grimorio_core::import::uuid;
+use grimorio_core::import::is_scryfall_id;
 use grimorio_core::search::{
     LearnedPrinting, Listed, MissingCards, MissingPrinting, Progress, SearchError, UnknownPrinting,
 };
@@ -18,10 +18,10 @@ use crate::list::Batches;
 /// O Scryfall aceita até 75 por pedido.
 const BATCH: usize = 75;
 /// Isolar um id recusado custa uns 14 pedidos. Depois de tantos seguidos, sem nenhuma resposta
-/// boa entre eles, a pergunta segue pelo outro lado da lista: ids ruins podem ser vizinhos.
+/// boa entre eles, um pedido com cartas que o aparelho já tem diz de quem é a culpa.
 const MANY_REFUSED: usize = 10;
-/// Também do outro lado, é defeito do pedido ou mudança no Scryfall, e não dos ids.
-const MOST_REFUSED: usize = 2 * MANY_REFUSED;
+/// Quantas dessas cartas pedir: uma delas pode ter saído do Scryfall.
+const CONTROLS: u32 = 3;
 
 /// Um id pedido e, se a carta veio, se ela é só digital e a ficha que se leu.
 type Found<'a> = (&'a MissingPrinting, Option<(bool, Option<Printing>)>);
@@ -45,22 +45,21 @@ pub(crate) async fn fetch(inner: &Inner, progress: &dyn Fn(Progress)) -> Missing
     let mut error = None;
     progress(Progress { done: 0, total });
     // O Scryfall recusaria o lote inteiro por causa deles.
-    let (missing, malformed): (Vec<_>, Vec<_>) =
-        missing.into_iter().partition(|card| is_accepted(&card.id));
+    let (missing, malformed): (Vec<_>, Vec<_>) = missing
+        .into_iter()
+        .partition(|card| is_scryfall_id(&card.id));
     if !malformed.is_empty() {
-        let answered = malformed.len();
         let malformed = malformed.iter();
         let malformed = malformed.map(|card| unknown(card, "id fora do formato"));
-        match inner.known.learn(Vec::new(), malformed.collect()).await {
+        match mark(inner, malformed.collect(), &mut left).await {
             Ok(()) => {
-                left -= answered;
                 let done = total - left;
                 progress(Progress { done, total });
             }
             Err(why) => {
                 return MissingCards {
                     left,
-                    error: Some(broken(&why)),
+                    error: Some(why),
                 };
             }
         }
@@ -85,10 +84,29 @@ pub(crate) async fn fetch(inner: &Inner, progress: &dyn Fn(Progress)) -> Missing
                 Ok(Some((card, why))) => {
                     refused.push(unknown(&card, "pedido recusado"));
                     last = Some(why);
-                    match refused.len() {
-                        MANY_REFUSED => batches.turn(),
-                        MOST_REFUSED => break,
-                        _ => {}
+                    if !refused.len().is_multiple_of(MANY_REFUSED) {
+                        continue;
+                    }
+                    match is_answering(inner, &is_last).await {
+                        // A culpa é dos ids.
+                        Ok(Some(true)) => {
+                            let bad = std::mem::take(&mut refused);
+                            if let Err(why) = mark(inner, bad, &mut left).await {
+                                error = Some(why);
+                                break;
+                            }
+                            let done = total - left;
+                            progress(Progress { done, total });
+                        }
+                        // Aparelho sem ficha nenhuma: uma resposta boa, se houver, está do
+                        // outro lado da lista. Ids ruins podem ser vizinhos.
+                        Ok(None) if refused.len() == MANY_REFUSED => batches.turn(),
+                        Ok(_) => break,
+                        Err(_) if !is_last() => break,
+                        Err(why) => {
+                            error = Some(why);
+                            break;
+                        }
                     }
                 }
                 Err(why) => {
@@ -102,17 +120,53 @@ pub(crate) async fn fetch(inner: &Inner, progress: &dyn Fn(Progress)) -> Missing
         // Nenhuma resposta boa diz que a culpa é dos ids.
         error = error.or(last);
     } else if !refused.is_empty() {
-        let answered = refused.len();
-        match inner.known.learn(Vec::new(), refused).await {
+        match mark(inner, refused, &mut left).await {
             Ok(()) => {
-                left -= answered;
                 let done = total - left;
                 progress(Progress { done, total });
             }
-            Err(why) => error = Some(broken(&why)),
+            Err(why) => error = Some(why),
         }
     }
     MissingCards { left, error }
+}
+
+/// Anota estes sem ficha e desconta de `left`.
+async fn mark(
+    inner: &Inner,
+    without: Vec<UnknownPrinting>,
+    left: &mut usize,
+) -> Result<(), SearchError> {
+    let answered = without.len();
+    let saved = inner.known.learn(Vec::new(), without).await;
+    saved.map_err(|error| broken(&error))?;
+    *left -= answered;
+    Ok(())
+}
+
+/// O Scryfall ainda manda as cartas que o aparelho já tem? `None` se ele não tem nenhuma. A
+/// recusa e a carta que não se lê dizem que o defeito é do pedido, ou que o Scryfall mudou.
+async fn is_answering(
+    inner: &Inner,
+    is_wanted: &dyn Fn() -> bool,
+) -> Result<Option<bool>, SearchError> {
+    let ids = inner.known.with_data(CONTROLS).await;
+    let ids = ids.map_err(|error| broken(&error))?;
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let ids: Vec<_> = ids.iter().map(|id| json!({ "id": id })).collect();
+    let body = json!({ "identifiers": ids }).to_string();
+    let path = "/cards/collection";
+    match inner.client.post_behind(path, body, is_wanted).await {
+        Ok(text) => {
+            let page = Page::read(&text);
+            let is_read = |page: Page| page.data.iter().any(|card| card.printing().is_some());
+            Ok(Some(page.is_ok_and(is_read)))
+        }
+        Err(Failure::Refused(_)) => Ok(Some(false)),
+        Err(Failure::Down(error)) => Err(error),
+    }
 }
 
 /// Pede um lote e grava a resposta, com os `refused` de antes. Diz quantos ids gravou, com ficha
@@ -207,12 +261,6 @@ async fn others(inner: &Inner, found: &[Found<'_>]) -> Vec<String> {
         !listed.is_empty() && !listed.iter().any(is_same)
     });
     asked.into_iter().map(|(card, _)| card.id.clone()).collect()
-}
-
-/// O Scryfall só aceita UUID da versão 4, e recusa o pedido inteiro por causa de um que não é.
-fn is_accepted(id: &str) -> bool {
-    let has = |at: usize, wanted: &[u8]| id.as_bytes().get(at).is_some_and(|b| wanted.contains(b));
-    uuid(id).is_some() && has(14, b"4") && has(19, b"89abAB")
 }
 
 /// A resposta de uma lista, sem olhar as cartas.
