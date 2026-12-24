@@ -5,6 +5,7 @@
 //! - `busca-espera`: demora de cada resposta, em milissegundos;
 //! - `busca-pedidos` e `busca-largadas`: ela conta aqui os pedidos e os cancelados.
 //!
+//! Na lista colada, "Carta gêmea" serve a duas cartas e "Só digital" não tem edição.
 //! Só a internet tem a "Goblin Lackey". A "Shock" tem três edições, uma só em foil.
 
 use std::rc::Rc;
@@ -12,7 +13,7 @@ use std::rc::Rc;
 use grimorio_core::{
     csv::CardFinish,
     deck_import::ParsedEntry,
-    decks::Printing,
+    decks::{NewDeckCard, NewPrinting, Printing},
     search::{
         CardSearch, Edition, Editions, FoundCard, FoundCards, IndexState, MissingCards, Progress,
         Resolution, ResolvedEntry, Search, SearchError, Source,
@@ -147,6 +148,41 @@ fn editions(oracle_id: &str) -> Editions {
     }
 }
 
+/// O nome tem de ser inteiro. O erro pedido só vale para o que o aparelho não conhece.
+fn resolve(entry: &ParsedEntry) -> Resolution {
+    let ready = |name: &str, printing| {
+        Box::new(NewDeckCard {
+            name: name.to_owned(),
+            zone: entry.zone,
+            quantity: entry.quantity,
+            finish: entry.finish,
+            proxy: false,
+            printing,
+        })
+    };
+    let name = search_name(&entry.name);
+    let printings = cards::printings();
+    if name == "so digital" {
+        return Resolution::Found(ready(&entry.name, None));
+    }
+    if name == "carta gemea" {
+        let twins = printings.into_iter().take(2).map(found);
+        return Resolution::Ambiguous(twins.collect());
+    }
+    let mut known = printings.into_iter();
+    let Some(printing) = known.find(|printing| search_name(&printing.name) == name) else {
+        return error().map_or(Resolution::NotFound, Resolution::Unreached);
+    };
+    let name = printing.name.clone();
+    match &entry.set_code {
+        Some(set) if !set.eq_ignore_ascii_case(&printing.set_code) => {
+            Resolution::OtherEdition(ready(&name, Some(NewPrinting::Suggested(printing))))
+        }
+        Some(_) => Resolution::Found(ready(&name, Some(NewPrinting::Asked(printing)))),
+        None => Resolution::Found(ready(&name, Some(NewPrinting::Suggested(printing)))),
+    }
+}
+
 impl MemorySearch {
     pub(super) fn new(access: Rc<MemoryAccess>) -> Self {
         Self(access)
@@ -175,18 +211,28 @@ impl CardSearch for MemorySearch {
         self.reply(move || containing(&text, true))
     }
 
-    /// Entra com a tela da lista colada.
+    /// Uma linha por vez, cada uma com a demora pedida.
     fn resolve_list(
         &self,
         entries: Vec<ParsedEntry>,
-        _: Box<dyn Fn(Progress)>,
+        progress: Box<dyn Fn(Progress)>,
     ) -> Search<Vec<ResolvedEntry>> {
-        self.reply(move || {
-            let entries = entries.into_iter().map(|entry| ResolvedEntry {
-                entry,
-                resolution: Resolution::NotFound,
-            });
-            entries.collect()
+        let access = self.0.clone();
+        let ticket = Ticket::new();
+        Box::pin(async move {
+            let _ = access.opened().await;
+            let ms = read("busca-espera").and_then(|ms| ms.parse().ok());
+            let total = entries.len();
+            let mut resolved = Vec::new();
+            for entry in entries {
+                wait(ms.unwrap_or(0)).await;
+                let resolution = resolve(&entry);
+                resolved.push(ResolvedEntry { entry, resolution });
+                let done = resolved.len();
+                progress(Progress { done, total });
+            }
+            ticket.answer();
+            resolved
         })
     }
 

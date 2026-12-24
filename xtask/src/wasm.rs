@@ -1,4 +1,4 @@
-//! O WebAssembly do site montado: teto de tamanho e extensões usadas (ADR 0002).
+//! O WebAssembly do site e do aplicativo montados: teto de tamanho e extensões usadas (ADR 0002).
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -16,18 +16,23 @@ use std::path::{Path, PathBuf};
 /// marca de digital.
 ///
 /// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que
-/// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome.
+/// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome. A lista
+/// colada o levou a 738.544.
 ///
-/// O pedaço do deck vem antes da página porque o nome dele começa igual.
-const MAX_BYTES: [(&str, u64); 3] = [
-    ("grimorio-web-split-deck", 563_000),
+/// O pedaço do deck vem antes da página porque o nome dele começa igual. `page` é a
+/// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
+/// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
+const MAX_BYTES: [(&str, u64); 5] = [
+    ("grimorio-web-split-deck", 754_000),
     ("grimorio-web", 800_000),
+    ("page-split-deck", 728_000),
+    ("page", 784_000),
     ("store-worker", 1_852_000),
 ];
 
-/// O teto da página com os pedaços dela. Dividir repete código, e isso não aparece no
-/// tamanho de cada arquivo.
-const MAX_PAGE: u64 = 1_373_000;
+/// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
+/// no tamanho de cada arquivo.
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 1_567_000), ("page", 1_515_000)];
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador
@@ -51,23 +56,27 @@ pub(crate) fn run(dist: &Path) -> Result<(), String> {
         return Err("nenhum WebAssembly no dist/".to_owned());
     }
     let mut problems = Vec::new();
-    let mut page = 0;
+    let mut pages = MAX_PAGES.map(|(name, max)| (name, max, 0));
     for path in files {
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         if let Err(problem) = check_file(&name, bytes.len() as u64) {
             problems.push(problem);
         }
-        if name.starts_with("grimorio-web") {
-            page += bytes.len() as u64;
+        for (page, _, size) in &mut pages {
+            if name.starts_with(*page) {
+                *size += bytes.len() as u64;
+            }
         }
         if let Err(problem) = check_features(&bytes) {
             problems.push(format!("{}: {problem}", path.display()));
         }
     }
-    println!("página com os pedaços: {page} bytes, teto de {MAX_PAGE}");
-    if let Err(problem) = check_size(page, MAX_PAGE) {
-        problems.push(format!("página com os pedaços: {problem}"));
+    for (page, max, size) in pages.into_iter().filter(|(.., size)| *size > 0) {
+        println!("{page} com os pedaços: {size} bytes, teto de {max}");
+        if let Err(problem) = check_size(size, max) {
+            problems.push(format!("{page} com os pedaços: {problem}"));
+        }
     }
     if problems.is_empty() {
         Ok(())

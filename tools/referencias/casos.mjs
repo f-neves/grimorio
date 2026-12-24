@@ -180,7 +180,10 @@ const CSV_CHANGES = [
   ['Quantity,Name\n3,Opt', 'quantidade ilegível, a linha não entra', [
     row('Opt', 3), row('Elfo'), row('Floresta', 3), row('Planície', 4), row('Anjo', 5),
   ], [], [4, 5, 7, 9, 10]],
-  ['Name,Quantity,Foil\nOpt', 'linha cortada ou sem nome não entra', [row('Ilha', 1, { finish: 'foil' })], [], [2, 3, 5, 6]],
+  ['Name,Quantity,Foil\nOpt', 'linha sem nome, ou sem chegar à quantidade, não entra', [
+    row('Elfo', 2), row('Ilha', 1, { finish: 'foil' }),
+  ], [], [2, 5, 6]],
+  ['Carta,Quantidade', 'títulos em português', [row('Opt')]],
   ['Name,Quantity\n"Kongming', 'aspa só abre no começo da célula', [
     row('Kongming, "Sleeping Dragon"'), row('Meio"aspas"meio', 3), row('Depois sobra', 4),
   ], [], [3]],

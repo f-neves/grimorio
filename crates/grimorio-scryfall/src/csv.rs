@@ -1,0 +1,431 @@
+//! O CSV da coleção: de cada linha para a impressão que ela diz.
+//!
+//! A edição é a carta física que a pessoa tem. Ao contrário da lista de um deck, aqui nada se
+//! sugere: ou a impressão é a que o arquivo diz, ou a linha fica pendente.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use grimorio_core::csv::{CsvFound, CsvLanguage, CsvRow};
+use grimorio_core::decks::Printing;
+use grimorio_core::search::{Progress, SearchError};
+use grimorio_core::text::search_name;
+use serde_json::json;
+
+use crate::Inner;
+use crate::card::{Card, Match, Page, Wanted, found, matches};
+use crate::client::Failure;
+use crate::list::{BATCH, Batches, QUERY_CHARS, QUERY_NAMES, collection, quoted};
+
+/// A edição que se procura. Iguais, perguntam-se uma vez.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Edition {
+    set: String,
+    by: By,
+    lang: &'static str,
+    /// O arquivo diz o idioma. Senão, o inglês é suposto, e serve a carta que só saiu em outro.
+    is_said: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum By {
+    /// O número, como está no arquivo: o pedido de lista distingue maiúsculas ("DD1-33").
+    Number(String),
+    /// O nome, dobrado para a busca.
+    Name(String),
+}
+
+impl Edition {
+    fn has(&self, card: &Card, printing: &Printing) -> bool {
+        let is_it = match &self.by {
+            By::Number(number) => printing.collector_number.to_lowercase() == number.to_lowercase(),
+            By::Name(_) => true,
+        };
+        let speaks = printing.lang == self.lang || (!self.is_said && self.is_by_number());
+        is_it && speaks && printing.set_code == self.set && !card.is_digital()
+    }
+
+    fn is_by_number(&self) -> bool {
+        matches!(self.by, By::Number(_))
+    }
+
+    /// O pedido de lista não diz idioma: vem a carta em inglês.
+    fn is_listed(&self) -> bool {
+        self.is_by_number() && self.lang == "en"
+    }
+}
+
+/// As cartas de um nome, pelo que o índice sabe.
+#[derive(Default)]
+struct Cards {
+    oracles: BTreeSet<String>,
+    /// Os nomes delas em inglês.
+    english: BTreeSet<String>,
+    /// O nome só é de carta em português.
+    is_portuguese: bool,
+}
+
+struct File<'a> {
+    rows: &'a [CsvRow],
+    answers: Vec<Option<CsvFound>>,
+    /// Pelo nome dobrado.
+    names: BTreeMap<String, Cards>,
+    fresh: Vec<Printing>,
+}
+
+pub(crate) async fn resolve(
+    inner: &Inner,
+    rows: &[CsvRow],
+    progress: &dyn Fn(Progress),
+) -> Vec<CsvFound> {
+    let mut file = File {
+        rows,
+        answers: rows.iter().map(at_once).collect(),
+        names: BTreeMap::new(),
+        fresh: Vec::new(),
+    };
+    file.look_in_the_device(inner).await;
+    file.report(progress);
+    let error = file.look_in_the_web(inner, progress).await.err();
+    let error = error.unwrap_or_else(|| SearchError::Failed("linha sem resposta".to_owned()));
+    let answers = file.answers.into_iter();
+    answers
+        .map(|answer| answer.unwrap_or_else(|| CsvFound::Unreached(error.clone())))
+        .collect()
+}
+
+/// O que não precisa de rede.
+fn at_once(row: &CsvRow) -> Option<CsvFound> {
+    if !row.has_edition() {
+        return Some(CsvFound::NoEdition);
+    }
+    if row.printing_id().is_some() {
+        return row.set_code.is_none().then_some(CsvFound::Id);
+    }
+    // Só o número, só o idioma ou um id que não serve não dizem a impressão. E o Scryfall
+    // recusaria o lote por uma sigla que não é uma.
+    let is_set = |set: &String| {
+        (2..=8).contains(&set.len()) && set.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let is_number = |number: &String| {
+        let is_bad = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\');
+        number.chars().count() <= 12 && !number.contains(is_bad)
+    };
+    let is_asked = row.set_code.as_ref().is_some_and(is_set)
+        && row.collector_number.as_ref().is_none_or(is_number)
+        && row.language() != CsvLanguage::Unknown;
+    (!is_asked).then_some(CsvFound::Lost)
+}
+
+impl File<'_> {
+    fn report(&self, progress: &dyn Fn(Progress)) {
+        let done = self.answers.iter().flatten().count();
+        let total = self.rows.len();
+        progress(Progress { done, total });
+    }
+
+    /// As linhas sem resposta.
+    fn open(&self) -> impl Iterator<Item = (usize, &CsvRow)> {
+        let all = self.rows.iter().zip(&self.answers).enumerate();
+        all.filter(|(_, (_, answer))| answer.is_none())
+            .map(|(at, (row, _))| (at, row))
+    }
+
+    async fn look_in_the_device(&mut self, inner: &Inner) {
+        let names: BTreeSet<String> = self.open().map(|(_, row)| search_name(&row.name)).collect();
+        let names: Vec<String> = names.into_iter().collect();
+        if names.is_empty() {
+            return;
+        }
+        let listed = inner.index.by_names(names.clone()).await;
+        for (name, listed) in names.iter().zip(listed.unwrap_or_default()) {
+            let wanted = Wanted::new(name);
+            let mut cards = Cards {
+                is_portuguese: !listed.is_empty(),
+                ..Cards::default()
+            };
+            for printing in listed.into_iter().map(|listed| listed.printing) {
+                let how = matches(&printing, &wanted);
+                cards.is_portuguese &= matches!(how, Some((Match::Portuguese { .. }, _)));
+                cards.oracles.insert(printing.oracle_id);
+                cards.english.insert(printing.name);
+            }
+            self.names.insert(name.clone(), cards);
+        }
+
+        let known = inner.known.by_names(names).await.unwrap_or_default();
+        let mut by_id = BTreeMap::new();
+        let mut by_number = BTreeMap::new();
+        for printing in known.into_iter().flatten() {
+            let number = printing.collector_number.to_lowercase();
+            let key = (printing.set_code.clone(), number, printing.lang.clone());
+            by_number.insert(key, printing.clone());
+            by_id.insert(printing.id.clone(), printing);
+        }
+        for at in 0..self.rows.len() {
+            if self.answers[at].is_some() {
+                continue;
+            }
+            let row = &self.rows[at];
+            let known = match row.printing_id() {
+                Some(id) => by_id.get(&id),
+                None => match self.edition(row) {
+                    Some(Edition {
+                        set,
+                        by: By::Number(number),
+                        lang,
+                        ..
+                    }) => by_number.get(&(set, number.to_lowercase(), lang.to_owned())),
+                    _ => None,
+                },
+            };
+            if let Some(printing) = known.filter(|printing| self.is_card(row, printing)) {
+                self.answers[at] = Some(card(printing));
+            }
+        }
+    }
+
+    /// `None` quando a linha não diz uma edição que se possa pedir.
+    fn edition(&self, row: &CsvRow) -> Option<Edition> {
+        let without_id = CsvRow {
+            scryfall_id: None,
+            ..row.clone()
+        };
+        if at_once(&without_id).is_some() {
+            return None;
+        }
+        let name = search_name(&row.name);
+        let (lang, is_said) = match row.language() {
+            CsvLanguage::Known(lang) => (lang, true),
+            // Quem escreve o nome em português tem a carta em português.
+            _ if self
+                .names
+                .get(&name)
+                .is_some_and(|cards| cards.is_portuguese) =>
+            {
+                ("pt", true)
+            }
+            _ => ("en", false),
+        };
+        let number = row.collector_number.as_ref();
+        Some(Edition {
+            set: row.set_code.as_ref()?.to_lowercase(),
+            by: number.map_or(By::Name(name), |number| By::Number(number.clone())),
+            lang,
+            is_said,
+        })
+    }
+
+    /// A impressão é da carta que a linha diz?
+    fn is_card(&self, row: &CsvRow, printing: &Printing) -> bool {
+        matches(printing, &Wanted::new(&row.name)).is_some()
+            || self.oracles(row).contains(&printing.oracle_id)
+    }
+
+    fn oracles(&self, row: &CsvRow) -> &BTreeSet<String> {
+        static NONE: BTreeSet<String> = BTreeSet::new();
+        let cards = self.names.get(&search_name(&row.name));
+        cards.map_or(&NONE, |cards| &cards.oracles)
+    }
+
+    async fn look_in_the_web(
+        &mut self,
+        inner: &Inner,
+        progress: &dyn Fn(Progress),
+    ) -> Result<(), SearchError> {
+        self.ask_ids(inner, progress).await?;
+        // A mesma edição em várias linhas pergunta-se uma vez.
+        let mut asked = BTreeMap::<Edition, Vec<usize>>::new();
+        let open: Vec<usize> = self.open().map(|(at, _)| at).collect();
+        for at in open {
+            match self.edition(&self.rows[at]) {
+                Some(edition) => asked.entry(edition).or_default().push(at),
+                None => self.answers[at] = Some(CsvFound::Lost),
+            }
+        }
+        let (listed, sought): (Vec<_>, Vec<_>) = asked
+            .into_iter()
+            .partition(|(edition, _)| edition.is_listed());
+        let mut left = Batches::new(listed.chunks(BATCH).map(<[_]>::to_vec).collect());
+        while let Some(batch) = left.next() {
+            let ids = batch.iter().map(|(edition, _)| match &edition.by {
+                By::Number(number) | By::Name(number) => {
+                    json!({ "set": edition.set, "collector_number": number })
+                }
+            });
+            let answer = collection(inner, &ids.collect::<Vec<_>>()).await;
+            self.take(inner, batch, answer, &mut left).await?;
+            self.report(progress);
+        }
+        let mut left = Batches::new(self.queries(sought));
+        while let Some(batch) = left.next() {
+            let terms = batch.iter().map(|(edition, rows)| self.term(edition, rows));
+            let query = format!(
+                "lang:{} ({})",
+                batch[0].0.lang,
+                terms.collect::<Vec<_>>().join(" or ")
+            );
+            let answer = inner
+                .page(&query, "unique=prints&include_extras=true")
+                .await;
+            self.take(inner, batch, answer, &mut left).await?;
+            self.report(progress);
+        }
+        Ok(())
+    }
+
+    /// As linhas com id. O que não vem, ou vem de outra carta, segue pela coleção e pelo número.
+    async fn ask_ids(
+        &mut self,
+        inner: &Inner,
+        progress: &dyn Fn(Progress),
+    ) -> Result<(), SearchError> {
+        let mut asked = BTreeMap::<String, Vec<usize>>::new();
+        for (at, row) in self.open() {
+            if let Some(id) = row.printing_id() {
+                asked.entry(id).or_default().push(at);
+            }
+        }
+        let asked: Vec<_> = asked.into_iter().collect();
+        let mut left = Batches::new(asked.chunks(BATCH).map(<[_]>::to_vec).collect());
+        while let Some(batch) = left.next() {
+            let ids = batch.iter().map(|(id, _)| json!({ "id": id }));
+            let page = match collection(inner, &ids.collect::<Vec<_>>()).await {
+                Ok(page) => page,
+                Err(failure) => {
+                    left.refused(batch, failure)?;
+                    continue;
+                }
+            };
+            for (id, rows) in batch {
+                let Some(found) = page.data.iter().find(|card| card.id == id) else {
+                    continue;
+                };
+                let printing = found.printing();
+                if let Some(printing) = printing.as_ref().filter(|_| !found.is_digital()) {
+                    self.fresh.push(printing.clone());
+                }
+                for at in rows {
+                    let row = &self.rows[at];
+                    // O nome que o índice não conhece não desmente o id.
+                    let is_other = |printing: &Printing| {
+                        !self.oracles(row).is_empty() && !self.is_card(row, printing)
+                    };
+                    self.answers[at] = match &printing {
+                        Some(printing) if is_other(printing) => None,
+                        Some(printing) if !found.is_digital() => Some(card(printing)),
+                        // A ficha destas se lê à parte.
+                        _ => Some(CsvFound::Id),
+                    };
+                }
+            }
+            self.keep(inner).await;
+            self.report(progress);
+        }
+        Ok(())
+    }
+
+    /// Dá a cada linha do lote a resposta dela.
+    async fn take(
+        &mut self,
+        inner: &Inner,
+        batch: Vec<(Edition, Vec<usize>)>,
+        answer: Result<Page, Failure>,
+        left: &mut Batches<(Edition, Vec<usize>)>,
+    ) -> Result<(), SearchError> {
+        let page = match answer {
+            // Pode faltar impressão de qualquer uma.
+            Ok(page) if page.has_more && batch.len() > 1 => {
+                left.split(batch);
+                return Ok(());
+            }
+            Ok(page) => page,
+            Err(failure) => {
+                if let Some(((_, rows), error)) = left.refused(batch, failure)? {
+                    for at in rows {
+                        self.answers[at] = Some(CsvFound::Unreached(error.clone()));
+                    }
+                }
+                return Ok(());
+            }
+        };
+        let cards = page.data.iter();
+        let cards: Vec<_> = cards
+            .filter_map(|card| Some((card, card.printing()?)))
+            .collect();
+        for (edition, rows) in batch {
+            let found = cards.iter().filter(|(card, p)| edition.has(card, p));
+            let found: Vec<_> = found.map(|(_, printing)| printing).collect();
+            for at in rows {
+                let row = &self.rows[at];
+                let mine = found.iter().filter(|printing| self.is_card(row, printing));
+                self.answers[at] = Some(match mine.collect::<Vec<_>>()[..] {
+                    [] => CsvFound::Lost,
+                    [printing] if edition.is_by_number() || !page.has_more => {
+                        self.fresh.push((*printing).clone());
+                        card(printing)
+                    }
+                    _ => CsvFound::Versions,
+                });
+            }
+        }
+        self.keep(inner).await;
+        Ok(())
+    }
+
+    /// Guarda as impressões que chegaram: tentar de novo não as pede outra vez.
+    async fn keep(&mut self, inner: &Inner) {
+        let mut fresh = std::mem::take(&mut self.fresh);
+        // Uma vez cada, ainda que muitas linhas sejam dela.
+        fresh.sort_by(|a, b| a.id.cmp(&b.id));
+        fresh.dedup_by(|a, b| a.id == b.id);
+        inner.remember(&fresh).await;
+    }
+
+    /// O pedaço da pergunta que acha uma edição.
+    fn term(&self, edition: &Edition, rows: &[usize]) -> String {
+        let name = match &edition.by {
+            By::Number(number) => format!("cn:\"{number}\""),
+            By::Name(name) => {
+                let english = self.names.get(name).map(|cards| &cards.english);
+                match english.filter(|english| !english.is_empty()) {
+                    Some(english) => {
+                        let names: Vec<_> = english.iter().map(|name| quoted(name)).collect();
+                        format!("({})", names.join(" or "))
+                    }
+                    None => quoted(&self.rows[rows[0]].name),
+                }
+            }
+        };
+        format!("(set:\"{}\" {name})", edition.set)
+    }
+
+    /// Em perguntas de um idioma só, que cabem no limite de tamanho.
+    fn queries(&self, asked: Vec<(Edition, Vec<usize>)>) -> Vec<Vec<(Edition, Vec<usize>)>> {
+        let mut all: Vec<Vec<(Edition, Vec<usize>)>> = Vec::new();
+        let mut size = 0;
+        let mut asked = asked;
+        asked.sort_by_key(|(edition, _)| edition.lang);
+        for one in asked {
+            let more = self.term(&one.0, &one.1).chars().count() + " or ".len();
+            size += more;
+            match all.last_mut() {
+                Some(last)
+                    if last.len() < QUERY_NAMES
+                        && size <= QUERY_CHARS
+                        && last[0].0.lang == one.0.lang =>
+                {
+                    last.push(one);
+                }
+                _ => {
+                    all.push(vec![one]);
+                    size = more;
+                }
+            }
+        }
+        all
+    }
+}
+
+fn card(printing: &Printing) -> CsvFound {
+    CsvFound::Card(Box::new(found(printing.clone())))
+}

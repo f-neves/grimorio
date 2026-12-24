@@ -1,0 +1,321 @@
+//! As edições de um CSV, com respostas inventadas do Scryfall.
+#![cfg(not(target_arch = "wasm32"))]
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "num teste, o erro inesperado deve parar tudo"
+)]
+
+#[expect(dead_code, reason = "serve também às outras buscas")]
+mod common;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use common::{Fault, World, scene};
+use grimorio_core::csv::{CsvFound, CsvRow, CsvSearch, parse_collection_csv};
+use grimorio_core::decks::Printing;
+use grimorio_core::search::SearchError;
+use grimorio_scryfall::Scryfall;
+use serde_json::{Value, json};
+
+const HEADER: &str = "Name,Set,Number,Language,Scryfall ID,Quantity";
+
+fn rows(lines: &[&str]) -> Vec<CsvRow> {
+    let text = format!("{HEADER}\n{}\n", lines.join("\n"));
+    let rows = parse_collection_csv(&text).unwrap().rows;
+    assert_eq!(rows.len(), lines.len());
+    rows
+}
+
+fn id(last: usize) -> String {
+    format!("0a1b2c3d-0000-4000-8000-{last:012}")
+}
+
+/// Uma carta como o Scryfall a manda. `last` é o fim do id.
+fn raw(last: usize, name: &str, edition: &str) -> Value {
+    let [set, number, lang] = edition.split(' ').collect::<Vec<_>>()[..] else {
+        panic!("{edition}");
+    };
+    json!({
+        "id": id(last), "oracle_id": format!("oracle-{name}"), "name": name, "lang": lang,
+        "layout": "normal", "set": set, "collector_number": number,
+    })
+}
+
+fn digital(last: usize, name: &str, edition: &str) -> Value {
+    let mut card = raw(last, name, edition);
+    card["games"] = json!(["arena"]);
+    card
+}
+
+fn page(cards: &[Value]) -> Fault {
+    Fault::Says(json!({ "data": cards }))
+}
+
+fn printing(last: usize, name: &str, edition: &str, printed: Option<&str>) -> Printing {
+    let [set, number, lang] = edition.split(' ').collect::<Vec<_>>()[..] else {
+        panic!("{edition}");
+    };
+    Printing {
+        id: id(last),
+        oracle_id: format!("oracle-{name}"),
+        set_code: set.to_owned(),
+        collector_number: number.to_owned(),
+        lang: lang.to_owned(),
+        name: name.to_owned(),
+        printed_name: printed.map(str::to_owned),
+        type_line: String::new(),
+        oracle_text: String::new(),
+        mana_cost: String::new(),
+        mana_value: 0.0,
+        colors: vec![],
+        color_identity: vec![],
+        layout: "normal".to_owned(),
+        has_back: false,
+    }
+}
+
+/// Como cada linha ficou, em texto curto.
+fn resolve(world: &World, search: &Scryfall, lines: &[&str]) -> Vec<String> {
+    let found = world.run(search.resolve_csv(rows(lines), Box::new(|_| ())));
+    let describe = |found: &CsvFound| match found {
+        CsvFound::Card(card) => {
+            let p = &card.printing;
+            format!("{} {} {}", p.set_code, p.collector_number, p.lang)
+        }
+        CsvFound::Unreached(SearchError::Offline) => "sem rede".to_owned(),
+        other => format!("{other:?}"),
+    };
+    found.iter().map(describe).collect()
+}
+
+/// O que cada pedido perguntou: a busca, ou a lista.
+fn asked(world: &World) -> Vec<String> {
+    let sent = world.0.sent.borrow();
+    let text = |(_, request): &(_, grimorio_scryfall::Request)| match &request.body {
+        Some(body) => {
+            let body: Value = serde_json::from_str(body).unwrap();
+            body["identifiers"].to_string()
+        }
+        None => request.url.clone(),
+    };
+    sent.iter().map(text).collect()
+}
+
+/// O que o arquivo não diz não se pergunta.
+#[test]
+fn what_needs_no_network() {
+    let (world, _, search) = scene();
+    let only_id = format!("Opt,,,Portuguese,{},1", id(1));
+    let found = resolve(
+        &world,
+        &search,
+        &[
+            "Opt,,,,,1",
+            "Opt,,,English,,1",
+            &only_id,
+            "Opt,,60,,,1",
+            "Opt,,,pt,,1",
+            "Opt,dmr,60,klingon,,1",
+            "Opt,não é,60,,,1",
+            "Opt,dmr,\"6 0\",,,1",
+        ],
+    );
+    let lost = ["Lost"; 5];
+    assert_eq!(found[..3], ["NoEdition", "NoEdition", "Id"]);
+    assert_eq!(found[3..], lost);
+    assert_eq!(asked(&world), [""; 0]);
+}
+
+#[test]
+fn the_language_is_part_of_the_edition() {
+    let (world, _, search) = scene();
+    world.fail([
+        // A lista não diz idioma: a de inglês declarado que vem em outro não serve.
+        page(&[raw(1, "Opt", "dmr 60 en"), raw(2, "Liliana", "war 97 ja")]),
+        page(&[raw(3, "Karn", "dom 1 ja")]),
+        page(&[raw(4, "Opt", "dmr 60 pt")]),
+    ]);
+    let found = resolve(
+        &world,
+        &search,
+        &[
+            "Opt,DMR,60,,,1",
+            "Opt,DMR,60,Portuguese,,1",
+            "Karn,dom,1,Japanese,,1",
+            "Karn,dom,1,pt,,1",
+            "Liliana,war,97,,,1",
+            "Liliana,war,97,English,,1",
+        ],
+    );
+    let expected = [
+        "dmr 60 en",
+        "dmr 60 pt",
+        "dom 1 ja",
+        "Lost",
+        "war 97 ja",
+        "Lost",
+    ];
+    assert_eq!(found, expected);
+    let asked = asked(&world);
+    assert_eq!(asked.len(), 3);
+    assert!(asked[1].contains("lang%3Aja"), "{}", asked[1]);
+    assert!(asked[2].contains("lang%3Apt"), "{}", asked[2]);
+}
+
+/// A coleção sem número só vale se a carta tem uma versão nela.
+#[test]
+fn a_set_without_a_number() {
+    let (world, device, search) = scene();
+    // O índice sabe o nome em inglês, que é o da pergunta, e que a carta é a em português.
+    let listed = printing(9, "Ponder", "lrw 79 pt", Some("Ponderar"));
+    device.listed.borrow_mut().push(listed);
+    world.fail([
+        page(&[
+            raw(1, "Forest", "m11 246 en"),
+            raw(2, "Forest", "m11 247 en"),
+            raw(3, "Opt", "dmr 60 en"),
+        ]),
+        page(&[raw(4, "Ponder", "lrw 79 pt")]),
+    ]);
+    let found = resolve(
+        &world,
+        &search,
+        &[
+            "Forest,m11,,,,1",
+            "Opt,dmr,,,,1",
+            "Karn,dom,,,,1",
+            "Ponderar,lrw,,,,1",
+        ],
+    );
+    assert_eq!(found, ["Versions", "dmr 60 en", "Lost", "lrw 79 pt"]);
+    let asked = asked(&world);
+    assert!(asked[1].contains("Ponder") && !asked[1].contains("Ponderar"));
+}
+
+/// O id que não serve não leva junto a coleção e o número.
+#[test]
+fn an_unknown_id_leaves_the_edition() {
+    let (world, _, search) = scene();
+    let line = |rest: &str, last| format!("{rest},,{},1", id(last));
+    let lines = [
+        line("Opt,dmr,60", 1),
+        line("Karn,dom,1", 2),
+        line("Negate,m11,68", 3),
+        line("Digital,sta,1", 4),
+        line("Perdida,zzz,1", 5),
+    ];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    world.fail([
+        page(&[
+            raw(1, "Opt", "dmr 60 pt"),
+            digital(4, "Digital", "sta 1 en"),
+        ]),
+        page(&[raw(7, "Karn", "dom 1 en"), raw(8, "Negate", "m11 68 en")]),
+    ]);
+    let found = resolve(&world, &search, &lines);
+    assert_eq!(found, ["dmr 60 pt", "dom 1 en", "m11 68 en", "Id", "Lost"]);
+    assert_eq!(asked(&world).len(), 2);
+}
+
+/// O número de outra carta não é a carta que a linha diz.
+#[test]
+fn the_name_must_agree() {
+    let (world, device, search) = scene();
+    device
+        .listed
+        .borrow_mut()
+        .push(printing(9, "Opt", "dmr 60 en", None));
+    world.fail([
+        page(&[raw(1, "Karn", "dmr 1 en")]),
+        page(&[raw(2, "Negate", "dmr 60 en")]),
+    ]);
+    let with_id = format!("Opt,dmr,60,,{},1", id(1));
+    assert_eq!(resolve(&world, &search, &[&with_id]), ["Lost"]);
+}
+
+/// O que o aparelho já viu não vai à rede, e o que chega fica nele.
+#[test]
+fn the_device_answers_first() {
+    let (world, device, search) = scene();
+    let seen = [
+        printing(1, "Opt", "dmr 60 en", None),
+        printing(2, "Opt", "dmr 60 pt", Some("Optar")),
+        printing(3, "Negate", "plst DD1-33 en", None),
+    ];
+    device.seen.borrow_mut().extend(seen);
+    let by_id = format!("Opt,xln,1,,{},1", id(2));
+    let lines = [
+        "Opt,dmr,60,,,1",
+        "Opt,dmr,60,pt,,1",
+        &*by_id,
+        "Negate,PLST,DD1-33,,,1",
+    ];
+    let expected = ["dmr 60 en", "dmr 60 pt", "dmr 60 pt", "plst DD1-33 en"];
+    assert_eq!(resolve(&world, &search, &lines), expected);
+    assert_eq!(asked(&world), [""; 0]);
+
+    world.fail([page(&[raw(4, "Karn", "plst DD1-34 en")])]);
+    for _ in 0..2 {
+        let found = resolve(&world, &search, &["Karn,PLST,DD1-34,,,1"]);
+        assert_eq!(found, ["plst DD1-34 en"]);
+    }
+    // O pedido leva o número como está no arquivo: ele distingue maiúsculas.
+    assert_eq!(
+        asked(&world),
+        [r#"[{"collector_number":"DD1-34","set":"plst"}]"#]
+    );
+}
+
+#[test]
+fn a_network_that_falls_keeps_what_was_found() {
+    let (world, device, search) = scene();
+    // Linhas iguais são uma pergunta só.
+    let lines: Vec<String> = (0..200)
+        .map(|n| format!("Carta {0},tst,{0},,,1", n % 100))
+        .collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    // As edições vão na ordem do número em texto.
+    let mut numbers: Vec<String> = (0..100).map(|n| n.to_string()).collect();
+    numbers.sort();
+    let cards: Vec<Value> = numbers[..75]
+        .iter()
+        .map(|n| {
+            raw(
+                n.parse().unwrap(),
+                &format!("Carta {n}"),
+                &format!("tst {n} en"),
+            )
+        })
+        .collect();
+    world.fail([page(&cards), Fault::Drop, Fault::Drop, Fault::Drop]);
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    let seen = steps.clone();
+    let progress = Box::new(move |p: grimorio_core::search::Progress| {
+        seen.borrow_mut().push((p.done, p.total));
+    });
+    let found = world.run(search.resolve_csv(rows(&lines), progress));
+    let count = |wanted: fn(&CsvFound) -> bool| found.iter().filter(|f| wanted(f)).count();
+    assert_eq!(count(|f| matches!(f, CsvFound::Card(_))), 150);
+    assert_eq!(
+        count(|f| matches!(f, CsvFound::Unreached(SearchError::Offline))),
+        50
+    );
+    assert_eq!(*steps.borrow(), [(0, 200), (150, 200)]);
+    assert_eq!(device.seen.borrow().len(), 75);
+}
+
+/// O pedido que o Scryfall recusa não leva junto as outras linhas.
+#[test]
+fn a_refused_line_does_not_stop_the_others() {
+    let (world, _, search) = scene();
+    world.fail([
+        Fault::Status(400, None),
+        page(&[raw(1, "Karn", "dom 1 en")]),
+        Fault::Status(400, None),
+    ]);
+    let found = resolve(&world, &search, &["Karn,dom,1,,,1", "Opt,xx1,1,,,1"]);
+    assert_eq!(found[0], "dom 1 en");
+    assert!(found[1].starts_with("Unreached(Failed"), "{}", found[1]);
+}

@@ -210,6 +210,8 @@ jobs:
         run: node tools/ci/smoke.mjs crates/grimorio-web/dist
       - name: Pedaço do deck que não chega
         run: node tools/ci/parts.mjs crates/grimorio-web/dist
+      - name: Lista colada, da tela ao banco
+        run: node tools/ci/list.mjs crates/grimorio-web/dist
       - name: Banco do site no Chrome sem janela
         run: node tools/ci/store.mjs crates/grimorio-web/dist
       # Por último: só guarda o site que passou nas conferências deste job. Quem

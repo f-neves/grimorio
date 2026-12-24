@@ -116,7 +116,7 @@ impl DeckList {
             // Com o mesmo nome e que não se conhecia: é ele.
             landed: Arc::new(move |before: &Decks, now: &Decks| {
                 let mut same = now.iter().filter(|deck| deck.name == wanted);
-                same.any(|deck| before.iter().all(|old| old.id != deck.id))
+                Some(same.any(|deck| before.iter().all(|old| old.id != deck.id)))
             }),
             needs_answer: false,
             fate: None,
@@ -206,7 +206,7 @@ impl DeckList {
             name: self.name_of(&id),
             targets: one(&id.0),
             mark: Mark::Deleting,
-            landed: Arc::new(move |_, now| now.iter().all(|deck| deck.id != wanted)),
+            landed: Arc::new(move |_, now| Some(now.iter().all(|deck| deck.id != wanted))),
             needs_answer: false,
             fate: None,
             preview: Arc::new(|_| {}),
