@@ -444,6 +444,17 @@ fn frame(viewer: Viewer, frame: usize) -> AnyView {
         asked.track();
         failed.set(None);
     });
+    // De volta à carta, também: o endereço é o mesmo, e o navegador só tenta de novo se mandado.
+    let image = NodeRef::<html::Img>::new();
+    Effect::new(move || {
+        if frame_side(frame, at.get()) != 0 || failed.read_untracked().is_none() {
+            return;
+        }
+        failed.set(None);
+        if let (Some(image), Some(src)) = (image.get_untracked(), asked.get_untracked()) {
+            image.set_src(&src);
+        }
+    });
     let missing = move || match src.get() {
         None => "Sem imagem desta carta.",
         src if src == failed.get() => "A imagem não chegou.",
@@ -471,6 +482,8 @@ fn frame(viewer: Viewer, frame: usize) -> AnyView {
     };
     let before = AtomicUsize::new(at.get_untracked());
     let class = move || {
+        // Parada a pessoa, o salto acabou, e o arrasto volta a deslizar.
+        viewer.rest.track();
         let at = at.get();
         let is_smooth = slides(frame, before.swap(at, Ordering::Relaxed), at);
         match (frame_side(frame, at), is_smooth) {
@@ -487,6 +500,7 @@ fn frame(viewer: Viewer, frame: usize) -> AnyView {
             // Antes da imagem: é por vir depois dele que o CSS a esconde.
             {blank}
             <img
+                node_ref=image
                 class="card-large"
                 src=asked
                 alt=""

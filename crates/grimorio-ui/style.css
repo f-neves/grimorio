@@ -1150,6 +1150,31 @@ select.field {
   min-height: 2lh;
 }
 
+/* Com o celular deitado, a carta fica ao lado do resto: embaixo dela não haveria altura. */
+@media (orientation: landscape) and (max-height: 480px) {
+  .dialog.viewer {
+    max-width: 560px;
+  }
+
+  .viewer .dialog-body {
+    display: grid;
+    grid-template-rows: auto 1fr auto auto;
+    grid-template-columns: auto 1fr;
+    column-gap: var(--space-lg);
+  }
+
+  .viewer .dialog-body > * {
+    grid-column: 2;
+  }
+
+  .viewer .card-stage {
+    grid-row: 1 / span 4;
+    grid-column: 1;
+    width: calc((85vh - 2 * var(--space-lg) - 2px) * 63 / 88);
+    width: calc((85svh - 2 * var(--space-lg) - 2px) * 63 / 88);
+  }
+}
+
 .card-frame {
   --side: 0;
   position: absolute;
