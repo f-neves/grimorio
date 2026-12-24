@@ -57,8 +57,8 @@ struct Import {
     /// A pergunta antes de trocar as quantidades.
     replacing: Modal,
     text: RwSignal<String>,
-    /// Nada para importar no que se colou.
-    is_blank: RwSignal<bool>,
+    /// Por que não há nada para importar no que se colou.
+    blank: RwSignal<&'static str>,
     job: RwSignal<Option<Job>>,
     progress: RwSignal<Progress>,
     /// Vazia antes de a busca responder.
@@ -91,9 +91,18 @@ impl Import {
         saving.as_ref().map(|saving| saving.imported.fate.get())
     }
 
-    /// O banco ainda não respondeu.
+    /// O banco ainda não respondeu, ou acabou de confirmar e a lista está saindo.
     fn is_saving(self) -> bool {
-        self.fate() == Some(Fate::Waiting)
+        matches!(self.fate(), Some(Fate::Waiting | Fate::Saved))
+    }
+
+    /// O que se conferiu vai mudar: a gravação que falhou não pode mais ser repetida, porque
+    /// poria a lista antiga e levaria a nova.
+    fn outdate(self) {
+        let saving = self.saving.read_untracked();
+        if let Some(saving) = &*saving {
+            self.deck.drop_retry(&saving.imported);
+        }
     }
 
     fn is_searching(self) -> bool {
@@ -109,7 +118,13 @@ impl Import {
 
     fn read_list(self) {
         let list = parse_deck_list(&self.text.read_untracked());
-        self.is_blank.set(list.entries.is_empty());
+        self.blank.set(if list.is_only_about {
+            "Tudo ficou no bloco \"About\", que não é lido. Escreva \"Deck\" numa linha antes das cartas."
+        } else if list.entries.is_empty() {
+            "Não achei nenhuma carta neste texto."
+        } else {
+            ""
+        });
         if !list.entries.is_empty() {
             self.warnings.set(list.warnings);
             self.ignored.set(list.ignored);
@@ -120,6 +135,7 @@ impl Import {
     }
 
     fn search(self, entries: Vec<ParsedEntry>, at: Option<Vec<usize>>, is_again: bool) {
+        self.outdate();
         self.progress.set(Progress {
             done: 0,
             total: entries.len(),
@@ -153,7 +169,7 @@ impl Import {
                     }
                 }
             });
-            if is_again && !is_in_row() {
+            if is_again && !is_in(".check-row") {
                 self.sort();
             }
             return;
@@ -191,6 +207,7 @@ impl Import {
 
     /// Volta ao texto, sem perder o que se colou.
     fn rewrite(self) {
+        self.outdate();
         self.saving.set(None);
         self.forget();
     }
@@ -225,10 +242,10 @@ impl Import {
     }
 }
 
-/// O foco está numa linha da conferência?
-fn is_in_row() -> bool {
+/// O foco está dentro de um destes?
+fn is_in(selector: &str) -> bool {
     let active = document().active_element();
-    active.is_some_and(|active| active.closest(".check-row").is_ok_and(|row| row.is_some()))
+    active.is_some_and(|active| active.closest(selector).is_ok_and(|row| row.is_some()))
 }
 
 /// Quantas linhas da conferência entram na página a cada quadro.
@@ -254,7 +271,7 @@ fn ImportList(modal: Modal, deck: OpenDeck, done: RwSignal<String>) -> impl Into
         leaving: Modal::new(),
         replacing: Modal::new(),
         text: RwSignal::new(String::new()),
-        is_blank: RwSignal::new(false),
+        blank: RwSignal::new(""),
         job: RwSignal::new(None),
         progress: RwSignal::new(Progress::default()),
         lines: RwSignal::new(Vec::new()),
@@ -287,10 +304,13 @@ fn ImportList(modal: Modal, deck: OpenDeck, done: RwSignal<String>) -> impl Into
         );
     });
     Effect::new(move || {
-        if import.fate() == Some(Fate::Saved)
-            && let Some(saving) = import.saving.get_untracked()
-        {
-            untrack(|| import.finish(saving));
+        if import.fate() == Some(Fate::Saved) {
+            // Num quadro depois do deck: tirar mil linhas e pôr outras mil de uma vez trava.
+            request_animation_frame(move || {
+                if let Some(saving) = import.saving.try_get_untracked().flatten() {
+                    untrack(|| import.finish(saving));
+                }
+            });
         }
     });
     modal.on_closed(move || {
@@ -382,9 +402,7 @@ fn PasteForm(import: Import) -> impl IntoView {
                 "Uma carta por linha, como o Moxfield, o Archidekt e o Arena exportam."
             </p>
             <p class="deck-hint" role="alert">
-                {move || {
-                    import.is_blank.get().then_some("Não achei nenhuma carta neste texto.")
-                }}
+                {import.blank}
             </p>
             <DialogNotices/>
             <div class="dialog-buttons">
@@ -460,6 +478,13 @@ fn CheckList(import: Import) -> impl IntoView {
     let rows = move || {
         let order = import.order.read();
         order.iter().copied().take(drawn.get()).collect::<Vec<_>>()
+    };
+    // Um quadro depois: a barra que volta não pode ficar debaixo do dedo que ainda toca.
+    let is_typing = RwSignal::new(false);
+    let look = move |_: ev::FocusEvent| {
+        request_animation_frame(move || {
+            let _ = is_typing.try_set(is_in(".check-row .search-row"));
+        });
     };
     let titles = move || {
         let warnings = import.warnings.get();
@@ -572,12 +597,12 @@ fn CheckList(import: Import) -> impl IntoView {
             >
                 "Voltar ao texto"
             </Button>
-            <ul class="card-list" inert=move || import.is_saving()>
+            <ul class="card-list" on:focusin=look on:focusout=look>
                 <For each=rows key=|at| *at let:at>
                     <CheckRow import at/>
                 </For>
             </ul>
-            <div class="check-foot">
+            <div class="check-foot" class:typing=is_typing>
                 <Button
                     disabled=cannot_save
                     on_click=move || import.save("Lista somada ao deck.", OpenDeck::add_cards)
@@ -684,6 +709,7 @@ fn PickCard(import: Import, at: usize, line: Memo<Option<Line>>) -> impl IntoVie
         let picked = usize::try_from(index)
             .ok()
             .and_then(|index| index.checked_sub(1));
+        import.outdate();
         import.lines.update(|lines| {
             if let Some(line) = lines.get_mut(at) {
                 line.picked = picked;
@@ -697,6 +723,7 @@ fn PickCard(import: Import, at: usize, line: Memo<Option<Line>>) -> impl IntoVie
         <select
             class="field"
             aria-label="Escolha a carta"
+            disabled=move || import.is_saving()
             on:change:target=move |event| pick(event.target().selected_index())
         >
             <option prop:selected=move || picked().is_none()>"Escolha a carta"</option>
@@ -734,12 +761,15 @@ fn FixLine(import: Import, at: usize, line: Memo<Option<Line>>) -> impl IntoView
                 autocomplete="off"
                 autocapitalize="off"
                 spellcheck="false"
+                disabled=move || import.is_saving()
                 bind:value=text
             />
             <button
                 type="submit"
                 class="button outline"
-                disabled=move || import.is_searching() || text.read().trim().is_empty()
+                disabled=move || {
+                    import.is_searching() || import.is_saving() || text.read().trim().is_empty()
+                }
             >
                 "Procurar"
             </button>

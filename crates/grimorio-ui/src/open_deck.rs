@@ -145,6 +145,11 @@ impl OpenDeck {
         self.writes.known()
     }
 
+    /// A lista que não entrou mudou: repetir a gravação dela poria a antiga.
+    pub(crate) fn drop_retry(self, imported: &Imported) {
+        self.writes.drop_retry(&imported.fate);
+    }
+
     /// Por que não há deck para mostrar.
     pub(crate) fn missing(self) -> Option<Missing> {
         self.writes.missing()

@@ -429,8 +429,25 @@ fn a_blank_line_alone_does_not_say_the_zone() {
         ("4 Opt\n\nSideboard\n2 Negate", false),
         ("4 Opt\n\nSB: 2 Negate", false),
         ("// Compra\n4 Opt\n\n// Resposta\n2 Negate", false),
+        ("# Meu deck\n4 Opt\n\n2 Negate", true),
     ] {
         assert_eq!(parse_deck_list(text).has_loose_part, is_loose, "{text:?}");
+    }
+}
+
+#[test]
+fn a_list_without_a_title_after_about_says_so() {
+    for (text, is_only_about) in [
+        ("About\nName Prova\n\n4 Opt", true),
+        ("About\nName Prova\n\nDeck\n4 Opt", false),
+        ("4 Opt\nAbout\nName Prova", false),
+        ("# só comentário", false),
+    ] {
+        assert_eq!(
+            parse_deck_list(text).is_only_about,
+            is_only_about,
+            "{text:?}"
+        );
     }
 }
 

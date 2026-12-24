@@ -109,6 +109,8 @@ pub struct ParsedList {
     /// Há linha em branco entre as cartas e nada que diga a zona: se a segunda parte era o
     /// sideboard, foi para o deck principal.
     pub has_loose_part: bool,
+    /// Nenhuma carta, e a lista termina dentro do bloco "About": falta o título depois dele.
+    pub is_only_about: bool,
 }
 
 /// Lê a lista colada. Linha vazia e comentário não viram carta; título de seção,
@@ -168,7 +170,8 @@ pub fn parse_deck_list(text: &str) -> ParsedList {
             continue;
         }
         if line.starts_with('#') || line.starts_with("//") {
-            has_zones = true;
+            // No alto, é o nome da lista. Entre as cartas, separa grupos.
+            has_zones |= !list.entries.is_empty();
             list.ignored.push(ignored);
             continue;
         }
@@ -213,6 +216,7 @@ pub fn parse_deck_list(text: &str) -> ParsedList {
         list.warnings.sort_by_key(|warning| warning.line);
     }
     list.has_loose_part = has_parts && !has_zones;
+    list.is_only_about = skipping && list.entries.is_empty();
     list
 }
 

@@ -19,8 +19,8 @@ Sideboard
 1 Kodama's Reach`;
 
 /**
- * Roda na página, no lugar do `fetch` do Scryfall. `isOffline` finge que a rede caiu, e
- * `held` é uma promessa que segura as respostas.
+ * Roda na página, no lugar do `fetch` do Scryfall. `isOffline` finge que a rede caiu,
+ * `held` é uma promessa que segura as respostas, e com `falls` o banco cai no próximo pedido.
  */
 function fakeScryfall(cards) {
   const { fetch } = globalThis;
@@ -61,6 +61,13 @@ function fakeScryfall(cards) {
     return reply(404, { object: 'error', status: 404, code: 'not_found' });
   };
   globalThis.isOffline = false;
+  globalThis.falls = false;
+  const { postMessage } = Worker.prototype;
+  Worker.prototype.postMessage = function (...args) {
+    if (!falls) return postMessage.apply(this, args);
+    globalThis.falls = false;
+    setTimeout(() => this.dispatchEvent(new ErrorEvent('error', { message: 'queda de prova' })));
+  };
   globalThis.fetch = async (address, init) => {
     if (!String(address).startsWith('https://api.scryfall.com/')) return fetch(address, init);
     if (isOffline) throw new TypeError('sem rede');
@@ -295,6 +302,55 @@ async function prove(browser, origin) {
     expect('e não muda o deck', deck(3, 2), await run('ui.deck()'));
   };
 
+  // Depois da falha, "Tentar de novo" só existe enquanto a lista é a que falhou.
+  const changeAfterFailing = async () => {
+    const fail = async () => {
+      await run('falls = true');
+      await press('Somar ao deck');
+      await until('o aviso de falha', `document.querySelector('.check-failed').textContent.trim()`);
+    };
+    // Fechada a janela da lista, aparece a da falha.
+    const close = async () => {
+      await run(`document.querySelector('dialog[open]').dispatchEvent(new Event('cancel', { cancelable: true }))`);
+      await until('a janela da falha', `ui.button('Fechar')`);
+    };
+    const canRetry = `Boolean(ui.button('Tentar de novo'))`;
+
+    await paste('1 Opt\n1 Errada um');
+    await fail();
+    await run(`{
+      const field = ui.row('1 Errada um').querySelector('input');
+      ui.type(field, '1 Brainstorm');
+      field.form.requestSubmit();
+    }`);
+    await until('a linha corrigida', `ui.total().includes('2 entram')`);
+    await close();
+    expect('corrigida depois da falha, a lista antiga não se repete', false, await run(canRetry));
+    await press('Fechar');
+    await until('as janelas fechadas', `!document.querySelector('dialog[open]')`);
+    expect('e o deck não mudou', deck(3, 2), await run('ui.deck()'));
+
+    await run(`document.querySelector('[aria-label="Menu do deck"]').click()`);
+    await press('Importar lista');
+    await until('a conferência', 'ui.total()');
+    expect('a lista corrigida continua lá', '1 Brainstorm, 1 Opt', await run('ui.names()'));
+    await fail();
+    await close();
+    await press('Tentar de novo');
+    const both = deck(3, 3).replace('1 Brainstorm', '2 Brainstorm');
+    await saved('repetida sem mudança', both, 'Lista somada ao deck. O deck tem agora 10 cartas.');
+
+    await paste('1 Opt');
+    await fail();
+    await press('Voltar ao texto');
+    await press('Cancelar');
+    await until('a janela da falha', `ui.button('Fechar')`);
+    expect('de volta ao texto, a lista antiga não se repete', false, await run(canRetry));
+    await press('Fechar');
+    await until('as janelas fechadas', `!document.querySelector('dialog[open]')`);
+    expect('e o deck continua igual', both, await run('ui.deck()'));
+  };
+
   await until('a lista de decks', `document.querySelector('.fab')`);
   await run(`document.querySelector('.fab').click()`);
   await until('o nome do deck', `document.querySelector('dialog[open] input')`);
@@ -366,6 +422,7 @@ async function prove(browser, origin) {
   await editTwo();
   await searchAgain();
   await failToAdd();
+  await changeAfterFailing();
 
   // A lista de uma coleção, com o processador quatro vezes mais lento, como o de um celular.
   await send('Emulation.setCPUThrottlingRate', { rate: 4 });

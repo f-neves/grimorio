@@ -14,7 +14,7 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `card_meta` | `TypeGroup`, terreno básico, carta que se lê girando, `Color`, filtro de cores e o que o formato pede |
 | `format_rules` | `format_profile` e `copy_limit`: cópias que um deck aceita. O limite próprio de uma carta vem do `oracle_text` em inglês, nunca do texto impresso (`limit_from_text`) ou, sem ele, do nome (`limit_from_name`) |
 | `card_sort` | `SortMode` e `sort_cards`: ordem das listas do deck e da coleção |
-| `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número, acabamento (`*F*` e `*E*`) e a linha original, mais os avisos que a tela deve mostrar, as linhas que não viraram carta (`ignored`) e se há uma parte separada só por linha em branco (`has_loose_part`). `has_quantity` diz se a linha traz quantidade |
+| `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número, acabamento (`*F*` e `*E*`) e a linha original, mais os avisos que a tela deve mostrar, as linhas que não viraram carta (`ignored`) e se há uma parte separada só por linha em branco (`has_loose_part`) ou se tudo ficou no bloco "About" (`is_only_about`). `has_quantity` diz se a linha traz quantidade |
 | `csv` | `parse_collection_csv`: CSV de coleção para `ParsedCollection`: as linhas, mais as condições que não se reconheceu e entraram como NM |
 | `backup` | `BackupStore`, a importação do backup do aplicativo antigo, com a pergunta e a resposta dela |
 | `account` | `AccountStore`, a entrada do que se leu da conta do site antigo, com a pergunta e a resposta dela |

@@ -1468,6 +1468,13 @@ body:has(dialog[open]) .shell-notices {
   background: var(--color-surface);
 }
 
+/* Com o teclado do celular aberto, ela espremeria a linha em que se digita. */
+@media (pointer: coarse) {
+  .check-foot.typing {
+    display: none;
+  }
+}
+
 /* Ao receber o foco, o título da janela continua à vista. */
 .searching:focus,
 .check-list:focus {

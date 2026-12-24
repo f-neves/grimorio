@@ -205,6 +205,11 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         self.notices.with_value(|notices| notices.failure)
     }
 
+    /// Tira o "Tentar de novo" da gravação que falhou: repetida, gravaria o que já mudou.
+    pub(crate) fn drop_retry(self, fate: &ArcRwSignal<Fate>) {
+        self.failure().drop_retry(fate);
+    }
+
     /// A leitura não chegou, ou a última falhou.
     pub(crate) fn missing(self) -> Option<Missing> {
         let access = self.failure().access;
