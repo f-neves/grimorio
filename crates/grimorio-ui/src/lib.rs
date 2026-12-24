@@ -10,6 +10,8 @@ mod backup_text;
 pub mod browser;
 mod card_data;
 mod card_viewer;
+mod collection;
+mod collection_view;
 mod deck_code;
 mod deck_list;
 mod deck_screen;
@@ -26,6 +28,7 @@ mod open_deck;
 mod over_limit;
 mod part_window;
 pub mod parts;
+mod row_window;
 mod settings;
 mod shell;
 #[cfg(debug_assertions)]
@@ -38,8 +41,9 @@ mod writes;
 use access::{Access, OtherTab, OtherTabCover, is_covered};
 pub use access::{Advice, Stores};
 use card_data::CardData;
-use deck_code::{DeckCode, provide_backups};
-pub use deck_code::{LoadBackups, LoadCards};
+use collection::Collection;
+use deck_code::{CollectionCode, DeckCode, provide_backups};
+pub use deck_code::{LoadBackups, LoadCards, LoadCollection};
 use deck_list::DeckList;
 use deck_screen::DeckScreen;
 use decks::Decks;
@@ -51,8 +55,7 @@ use leptos_router::{
 };
 use open_deck::OpenDecks;
 use over_limit::{OverLimitDialog, OverLimitNotice};
-use parts::EmptyState;
-use shell::{Menus, Pending, ScreenHeader, Sidebar, Tabs};
+use shell::{Menus, Pending, ScreenHeader, Sidebar};
 use waiting::{Waiting, WaitingNotice};
 
 /// Os avisos que são da casca, e não de uma tela.
@@ -71,11 +74,14 @@ fn connect(stores: Stores) -> Notices {
         access,
         cards,
         backups,
+        collection,
         advice,
     } = stores;
     let code = DeckCode::new(cards);
     provide_context(code);
     provide_backups(backups);
+    let collection = CollectionCode::new(collection);
+    provide_context(collection);
     let access = Access::new(access, advice);
     let notices = Notices {
         access,
@@ -92,6 +98,7 @@ fn connect(stores: Stores) -> Notices {
     access.watch(move || {
         list.reread();
         open.reread();
+        collection.reread();
     });
     notices
 }
@@ -125,6 +132,7 @@ fn Shell(notices: Option<Notices>) -> impl IntoView {
                     <Route path=path!("/") view=Decks/>
                     <Route path=path!("/deck/:id") view=DeckScreen/>
                     <Route path=path!("/colecao") view=Collection/>
+                    <Route path=path!("/colecao/:place") view=Collection/>
                     <Route path=path!("/menus") view=Menus/>
                     <Route path=path!("/:screen") view=Pending/>
                 </Routes>
@@ -179,17 +187,6 @@ fn DialogNotices() -> impl IntoView {
             </div>
         }
     })
-}
-
-#[component]
-fn Collection() -> impl IntoView {
-    view! {
-        <ScreenHeader title="Coleção"/>
-        <Tabs/>
-        <div class="content">
-            <EmptyState title="Em construção" text="A coleção ainda não tem tela."/>
-        </div>
-    }
 }
 
 #[component]

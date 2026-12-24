@@ -3,12 +3,17 @@
 //!
 //! - `deck`, com a tela do deck e a busca de cartas, pedido logo depois da lista de decks;
 //! - `data`, com "Trazer meus dados", pedido só quando a pessoa abre a janela;
-//! - o que os dois usam, num terceiro arquivo, que o carregador pede junto com qualquer um
+//! - `collection`, com as telas da coleção, pedido na primeira visita;
+//! - o que mais de um usa, num terceiro arquivo, que o carregador pede junto com qualquer um
 //!   deles e só uma vez.
 
 use std::{pin::Pin, rc::Rc, time::Duration};
 
-use grimorio_core::{backup::BackupStore, search::CardSearch};
+use grimorio_core::{
+    backup::BackupStore,
+    collection::{CollectionStore, Place},
+    search::CardSearch,
+};
 #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
 use leptos::wasm_split::wasm_split;
 use leptos::{
@@ -18,6 +23,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::{
     backup::{BackupView, import_backup},
+    collection_view::collection_view,
     deck_screen::deck_view,
     import_list::{ImportSlots, import_list},
     open_deck::OpenDeck,
@@ -30,6 +36,10 @@ pub type LoadCards = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Rc<dyn Ca
 /// Traz os pedidos do backup ao banco, que vêm no pedaço de "Trazer meus dados". `None` como
 /// na busca.
 pub type LoadBackups = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Rc<dyn BackupStore>>>>>>;
+
+/// Traz os pedidos da coleção ao banco, que vêm no pedaço dela. `None` como na busca.
+pub type LoadCollection =
+    Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Rc<dyn CollectionStore>>>>>>;
 
 /// Prazo do `index.html`, que é pequeno. O do pedaço está em `tools/split`.
 const PAGE_WAIT: Duration = Duration::from_secs(10);
@@ -76,6 +86,23 @@ fn backup_code() -> Result<BackupView, SplitLoaderError> {
 #[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
 async fn backup_code() -> Result<BackupView, SplitLoaderError> {
     Ok(import_backup)
+}
+
+/// Desenha a coleção: os locais, ou as cartas de um lugar. O número muda quando é preciso ler
+/// de novo.
+pub(crate) type CollectionView =
+    fn(Option<Place>, Rc<dyn CollectionStore>, RwSignal<u32>) -> AnyView;
+
+#[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+#[wasm_split(collection, wasm_split_path = leptos::wasm_split, fallible)]
+fn collection_code() -> Result<CollectionView, SplitLoaderError> {
+    Ok(collection_view)
+}
+
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+#[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
+async fn collection_code() -> Result<CollectionView, SplitLoaderError> {
+    Ok(collection_view)
 }
 
 /// Por que o pedaço não veio.
@@ -233,6 +260,41 @@ impl BackupCode {
             let view = backup_code().await.ok()?;
             Some((view, backups().await?))
         });
+    }
+}
+
+/// O pedaço da coleção: um por página.
+#[derive(Clone, Copy)]
+pub(crate) struct CollectionCode {
+    store: StoredValue<LoadCollection, LocalStorage>,
+    part: Part<(CollectionView, Rc<dyn CollectionStore>)>,
+    /// Quantas vezes o que está na tela pode ter deixado de valer.
+    pub(crate) changes: RwSignal<u32>,
+}
+
+impl CollectionCode {
+    pub(crate) fn new(store: LoadCollection) -> Self {
+        Self {
+            store: StoredValue::new_local(store),
+            part: Part::new(),
+            changes: RwSignal::new(0),
+        }
+    }
+
+    pub(crate) fn get(self) -> Code<(CollectionView, Rc<dyn CollectionStore>)> {
+        self.part.code.get()
+    }
+
+    pub(crate) fn load(self) {
+        let store = self.store.get_value();
+        self.part.load(async move {
+            let view = collection_code().await.ok()?;
+            Some((view, store().await?))
+        });
+    }
+
+    pub(crate) fn reread(self) {
+        self.changes.update(|changes| *changes += 1);
     }
 }
 

@@ -12,7 +12,7 @@ use grimorio_core::{
 use leptos::{html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
 use crate::{
-    deck_code::{LoadBackups, LoadCards},
+    deck_code::{LoadBackups, LoadCards, LoadCollection},
     failure::can_retry,
     modal::Modal,
     waiting::PATIENCE,
@@ -30,6 +30,8 @@ pub struct Stores {
     pub cards: LoadCards,
     /// Traz os pedidos do backup, com o pedaço da importação.
     pub backups: LoadBackups,
+    /// Traz os pedidos da coleção.
+    pub collection: LoadCollection,
     /// O que muda entre o site e o aplicativo nos avisos.
     pub advice: Advice,
 }

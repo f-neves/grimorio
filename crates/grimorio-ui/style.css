@@ -1021,6 +1021,54 @@ select.field {
   list-style: none;
 }
 
+/* A lista da coleção: só as linhas à vista estão na página, e a altura de todas é a mesma. */
+.lines {
+  --line: 5.5rem;
+  position: relative;
+  margin: var(--space-sm) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.line {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: calc(var(--line) - var(--space-sm));
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.line .card-open {
+  width: 100%;
+  height: 100%;
+}
+
+.line .card-text {
+  flex: 1;
+}
+
+.line .card-name,
+.line .card-meta,
+.line-tags {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.line .card-meta > *,
+.line-tag {
+  margin-right: var(--space-sm);
+}
+
+.line-tags {
+  color: var(--color-text-dim);
+  font-size: var(--text-xs);
+}
+
 /* A linha fora da tela não é medida nem pintada. */
 .card-row {
   display: flex;

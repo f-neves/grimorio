@@ -1,5 +1,6 @@
 //! O que o site liga ao banco e vem à parte (`grimorio-ui`, `deck_code.rs`): a busca de
-//! cartas, no pedaço do deck, e os pedidos do backup, no de "Trazer meus dados".
+//! cartas, no pedaço do deck, os pedidos do backup, no de "Trazer meus dados", e os da
+//! coleção, no dela.
 //!
 //! Ficam no binário da página, e não na biblioteca: a função separada é sempre exportada, e
 //! o worker, que usa a mesma biblioteca, levaria a busca inteira junto.
@@ -7,7 +8,7 @@
 use std::rc::Rc;
 
 use grimorio_calls::Remote;
-use grimorio_core::{backup::BackupStore, search::CardSearch};
+use grimorio_core::{backup::BackupStore, collection::CollectionStore, search::CardSearch};
 use grimorio_web::page::{Link, start_search};
 use leptos::wasm_split::{SplitLoaderError, wasm_split};
 
@@ -38,5 +39,22 @@ fn backup_requests() -> Result<StartBackups, SplitLoaderError> {
 }
 
 fn start_backups(store: &Remote<Link>) -> Rc<dyn BackupStore> {
+    Rc::new(store.clone())
+}
+
+type StartCollection = fn(&Remote<Link>) -> Rc<dyn CollectionStore>;
+
+/// Os pedidos da coleção, no pedaço dela. `None` se ele não chegar.
+pub(crate) async fn collection_store(store: &Remote<Link>) -> Option<Rc<dyn CollectionStore>> {
+    let start = collection_requests().await.ok()?;
+    Some(start(store))
+}
+
+#[wasm_split(collection, wasm_split_path = leptos::wasm_split, fallible)]
+fn collection_requests() -> Result<StartCollection, SplitLoaderError> {
+    Ok(start_collection)
+}
+
+fn start_collection(store: &Remote<Link>) -> Rc<dyn CollectionStore> {
     Rc::new(store.clone())
 }
