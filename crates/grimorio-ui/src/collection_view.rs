@@ -58,7 +58,7 @@ const MOST_TAGS: usize = 3;
 type Store = StoredValue<Rc<dyn CollectionStore>, LocalStorage>;
 
 /// Uma leitura do banco.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Found<T> {
     Loading,
     Ready(Arc<T>),
@@ -198,7 +198,9 @@ fn tag_label(labels: Labels, key: &str) -> String {
 }
 
 fn shelves_screen(shelves: RwSignal<Found<Shelves>>, tries: RwSignal<u32>) -> AnyView {
-    let inside = move || match shelves.get() {
+    // Reler e achar o mesmo não refaz os blocos: o foco sairia do lugar.
+    let shown = Memo::new(move |_| shelves.get());
+    let inside = move || match shown.get() {
         Found::Loading => view! { <Loading/> }.into_any(),
         Found::Failed(error) => read_error(&error, tries),
         Found::Ready(shelves)
