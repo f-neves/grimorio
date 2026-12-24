@@ -26,7 +26,8 @@ mod with_rten {
                 .0
                 .run_one(Value::from_shape(shape, pixels)?.into(), None)?;
             let output = output.into_tensor::<f32>().ok_or("saída estranha")?;
-            Ok(output.iter().filter(|value| value.is_finite()).count())
+            let values = output.into_data();
+            Ok(values.iter().filter(|value| value.is_finite()).count())
         }
     }
 }
