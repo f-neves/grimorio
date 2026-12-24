@@ -335,10 +335,7 @@ fn build_prints(folder: &Folder, name: &str, lines: &[String]) -> PathBuf {
     path
 }
 
-/// O índice de impressões, lido pelo aparelho junto com o de nomes.
-#[test]
-fn the_camera_finds_every_print_with_the_same_footer() {
-    let folder = Folder::new("impressoes");
+fn lines_with_shared_footers() -> Vec<String> {
     let set = |set: &str, number: &str, more: Value| {
         let mut all = json!({"set": set, "collector_number": number, "set_name": "Edição",
             "finishes": ["nonfoil"]});
@@ -348,7 +345,7 @@ fn the_camera_finds_every_print_with_the_same_footer() {
         all
     };
     let promo = |code: &str, number: &str| set(code, number, json!({"set_type": "promo"}));
-    let lines = [
+    vec![
         printing(
             1,
             1,
@@ -394,7 +391,14 @@ fn the_camera_finds_every_print_with_the_same_footer() {
         printing(2, 9, set("neo", "11", json!({"name": "Goblin King"}))),
         printing(3, 10, set("neo", "12", json!({"games": ["arena"]}))),
         printing(3, 11, set("neo", "13", json!({"layout": "token"}))),
-    ];
+    ]
+}
+
+/// O índice de impressões, lido pelo aparelho junto com o de nomes.
+#[test]
+fn the_camera_finds_every_print_with_the_same_footer() {
+    let folder = Folder::new("impressoes");
+    let lines = lines_with_shared_footers();
     let prints = build_prints(&folder, "impressoes.db", &lines);
     let names = folder.0.join("cartas");
     let none = PrintFile::open(&prints, &CardFolder::new(&names));
