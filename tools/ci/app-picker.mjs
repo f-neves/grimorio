@@ -56,18 +56,6 @@ await prove(out, {
     await cancel();
     return JSON.stringify(found);
   },
-  'desistir no seletor volta à mesma janela, e dá para escolher de novo': async () => {
-    await bring();
-    await openPicker();
-    const taps = await giveUp();
-    await isStill();
-    await canPick();
-    if ((await run('!!window.file')) || (await files.problem())) throw new Error(`veio arquivo, ou a tela diz: ${await step()}`);
-    await choose(NAME);
-    await sending(0);
-    await cancel();
-    return `${taps} toques`;
-  },
   'girar durante a escolha': async () => {
     await bring();
     await openPicker();
@@ -236,5 +224,17 @@ await prove(out, {
       if (/byte trocado/.test(read) || (name === 'guardado.db' && read !== '20971520 bytes certos')) throw new Error(said.at(-1));
     }
     return said.join('\n  ');
+  },
+  'desistir no seletor volta à mesma janela, e dá para escolher de novo': async () => {
+    await restart();
+    await openPicker();
+    const taps = await giveUp();
+    await isStill();
+    await canPick();
+    if ((await run('!!window.file')) || (await files.problem())) throw new Error(`veio arquivo, ou a tela diz: ${await step()}`);
+    await choose(NAME);
+    await sending(0);
+    await cancel();
+    return `${taps} toques`;
   },
 });

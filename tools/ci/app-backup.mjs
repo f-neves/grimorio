@@ -219,10 +219,12 @@ await prove(out, {
     await restart();
     const free = Number(root('df -k /data').split('\n').at(-1).trim().split(/\s+/)[3]);
     try {
-      await files.openPicker();
-      // Deixa 100 MB, menos do que o arquivo pede. Só no fim: com tão pouco, não se lê a tela do seletor.
-      await files.pick(big, undefined, () => root(`fallocate -l ${(free - 100 * 1024) * 1024} ${FILLER}`));
-      await files.isChosen(big);
+      // A tela só recebe o arquivo com o aparelho já cheio: sem espaço, o seletor do Android cai.
+      await run('window.isHeld = true');
+      await choose(big);
+      // Deixa 100 MB, menos do que o arquivo pede.
+      root(`fallocate -l ${(free - 100 * 1024) * 1024} ${FILLER}`);
+      await run('(window.release(), true)');
       const { why, text } = await outcome();
       if (!/não há espaço livre/i.test(why)) throw new Error(`a tela diz: ${why ?? text}`);
       await isClean();
@@ -325,5 +327,25 @@ await prove(out, {
     if (names !== 6 || left()) throw new Error(`o banco tem ${names} decks, e no aparelho ficou "${left()}"`);
     await stop();
     checkBank('reaberto');
+  }),
+  'só a coleção, com o banco vazio: nenhum deck entra': offline(async () => {
+    device.shell(`pm clear ${device.PACKAGE}`);
+    await device.settle();
+    [kept, imports] = [new Map(), 0];
+    await start();
+    await bring();
+    await choose(small);
+    await shows(SMALL);
+    await click('"Só a coleção"', `[...document.querySelectorAll('dialog[open] .backup-choice')].find((choice) => choice.innerText.trim() === 'Só a coleção')`);
+    await press('Trazer 3 cartas da coleção');
+    await offers(END);
+    const text = await step();
+    if (!text.includes('3 cartas da coleção') || /deck/i.test(text.split('\n').find((line) => line.includes('3 cartas da coleção')))) throw new Error(`o resumo diz: ${text}`);
+    await shot('so-a-colecao');
+    await isClean();
+    await stop();
+    kept = new Map([...plus(small)].filter(([line]) => line.startsWith('coleção ')));
+    imports = 1;
+    checkBank('so-a-colecao');
   }),
 });

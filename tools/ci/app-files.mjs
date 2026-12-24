@@ -95,7 +95,15 @@ export async function bring() {
     window.mark = true;
     window.file = null;
     // O que o seletor entregou, antes de a tela o pegar.
-    addEventListener('change', ({ target }) => { if (target.type === 'file') window.file = target.files[0] ?? null; }, true);
+    addEventListener('change', (event) => {
+      const { target } = event;
+      if (target.type !== 'file') return;
+      window.file = target.files[0] ?? null;
+      if (!window.isHeld) return;
+      event.stopImmediatePropagation();
+      window.isHeld = false;
+      window.release = () => target.dispatchEvent(new Event('change', { bubbles: true }));
+    }, true);
   })()`);
   if ((await device.path()) !== '/configuracoes') {
     await click('a aba Menus', `document.querySelector('.tabs a[href="/menus"]')`);
@@ -168,7 +176,7 @@ function screen() {
     return { text: read('text'), label: read('content-desc'), x: (left + right) >> 1, y: (top + bottom) >> 1 };
   });
 }
-async function tap(pattern, before) {
+async function tap(pattern) {
   let tries = 0;
   const node = await until(`o seletor não mostra ${pattern}`, () => {
     const found = screen().findLast(({ text, label }) => pattern.test(text) || pattern.test(label));
@@ -179,20 +187,16 @@ async function tap(pattern, before) {
     console.log(`  na tela: ${screen().map(({ text, label }) => text || label).filter(Boolean).join(' | ')}`);
     throw error;
   });
-  before?.();
   shell(`input tap ${node.x} ${node.y}`);
   await sleep(700);
 }
-/**
- * Vai pelo menu ao lugar pedido e toca no arquivo, que pode aparecer sem o final do nome.
- * `before` roda logo antes desse toque.
- */
-export async function pick(name, place = /^Downloads?$/, before) {
+/** Vai pelo menu ao lugar pedido e toca no arquivo, que pode aparecer sem o final do nome. */
+export async function pick(name, place = /^Downloads?$/) {
   await sleep(1_500);
   await tap(/^(Show roots|Mostrar raízes)$/i);
   await tap(place);
   const [start, end] = name.split('.');
-  await tap(new RegExp(`^${start}(\\.${end})?$`), before);
+  await tap(new RegExp(`^${start}(\\.${end})?$`));
 }
 /** O arquivo que a página recebeu é o escolhido, inteiro. */
 export async function isChosen(name) {
