@@ -655,7 +655,12 @@ fn by_footer(
     } else {
         Why::NoFooter
     };
-    let is_final = matches!(why, Why::TwinPrintings | Why::SeveralCards) && its.len() == 1;
+    // O T e o total que já se leram não se desfazem: outro quadro também pergunta.
+    let is_settled = matches!(
+        why,
+        Why::TwinPrintings | Why::SeveralCards | Why::TokenFooter | Why::TotalDiffers
+    );
+    let is_final = is_settled && its.len() == 1;
 
     let mut list = List {
         limits,

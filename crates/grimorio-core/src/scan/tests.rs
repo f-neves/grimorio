@@ -405,7 +405,7 @@ mod review {
         // Sem o T, o total.
         let decision = decide_with(&[("Alarma", "0010/025\nNEO • EN")], &no_promos(), &[]);
         assert_eq!(decision.why, Why::TotalDiffers);
-        assert!(!has_entered(&decision) && decision.maybe_token);
+        assert!(!has_entered(&decision) && decision.maybe_token && decision.is_final);
         let right = ("Alarma", "0010/302 R\nNEO • EN");
         assert!(has_entered(&decide_with(&[right], &no_promos(), &[])));
         // Um quadro bom não apaga o que o outro leu.
