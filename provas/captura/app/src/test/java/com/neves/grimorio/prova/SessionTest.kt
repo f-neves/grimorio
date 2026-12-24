@@ -320,12 +320,16 @@ class SessionTest {
     }
 
     @Test
-    fun `queda entre a foto refeita entrar e a limpeza nao pede outra foto`() {
+    fun `queda entre a foto refeita entrar e a limpeza nao apaga sobra sozinha`() {
         take(1, "nova")
         half("trocando-001-boa", "uma")
         half("sobra-1-001-boa", "outra")
-        assertEquals(emptyList<Int>(), reopen().damaged(good))
+        assertEquals(listOf(1), reopen().damaged(good))
         assertEquals("nova", photo(session, 1))
+        assertEquals("outra", File(folder, "sobra-1-001-boa/foto.jpg").readText())
+        take(1, "de novo")
+        assertEquals(emptyList<Int>(), reopen().damaged(good))
+        assertEquals("de novo", photo(session, 1))
         assertEquals(setOf("001-boa", "sessao.json"), folder.list()!!.toSet())
     }
 

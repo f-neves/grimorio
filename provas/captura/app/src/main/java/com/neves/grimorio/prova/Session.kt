@@ -216,13 +216,6 @@ class Session private constructor(private val folder: File, private var info: JS
         files.any { it.getString("name") == PHOTO } && files.all { File(place, it.getString("name")).length() == it.getLong("bytes") }
     }.getOrDefault(false)
 
-    /** Com certeza incompleta: sem registro, ou com um arquivo diferente do anotado. Não conseguir ler não é certeza. */
-    private fun isBroken(place: File): Boolean {
-        if (!File(place, RECORD).exists()) return true
-        val files = runCatching { filesIn(record(place)) }.getOrNull() ?: return false
-        return files.any { File(place, it.getString("name")).length() != it.getLong("bytes") }
-    }
-
     /** A lista da pasta mostra tudo o que a carta anotou: é por ela que se copia. Só serve para avisar, nunca para apagar. */
     private fun isListed(place: File) = runCatching {
         val names = list(place).map { it.name }
@@ -323,11 +316,7 @@ class Session private constructor(private val folder: File, private var info: JS
         File(folder, DRAFT).deleteRecursively()
         // Se uma não voltar agora, ela fica guardada para a próxima vez.
         folder.listFiles().orEmpty().filter { it.name.startsWith(OLD) }.forEach { runCatching { bringBack(it) } }
-        // A foto refeita entrou, e faltou só limpar. Sobra inteira, ou com registro que não se lê, espera a pessoa.
-        for (left in folder.listFiles().orEmpty().filter { it.name.startsWith(LEFT) }) {
-            val place = File(folder, left.name.removePrefix(LEFT).substringAfter('-'))
-            if (isWhole(place) && isBroken(left)) disk.remove(left)
-        }
+        // As sobras não se apagam aqui, nem as que parecem incompletas: a carta conta como problema, e a foto refeita as tira.
         eraseMarked()
     }
 
