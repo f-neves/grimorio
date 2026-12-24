@@ -87,7 +87,7 @@ class MainActivity : ComponentActivity() {
             if (isBusy) return@addCallback
             when (frame.tag) {
                 START -> finish()
-                HOME -> start()
+                HOME, BROKEN -> start()
                 else -> home()
             }
         }
@@ -144,7 +144,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Há fotos, e o registro delas não abre. Começar por cima esconderia as fotos, então não se oferece. */
-    private fun broken(which: Round, error: Throwable) = show("broken") {
+    private fun broken(which: Round, error: Throwable) = show(BROKEN) {
         title("O ${which.title.lowercase()} não abriu")
         text("As fotos continuam guardadas, mas o registro delas não abre. Não apague nem desinstale nada: mande esta frase para quem fez o aplicativo.")
         text(error.message ?: error.toString())
@@ -162,6 +162,8 @@ class MainActivity : ComponentActivity() {
         val isDone = session.isDone(condition)
         val finished = session.finished(condition)
         val left = session.cards - count - skipped.size
+        val damaged = session.damaged(condition)
+        val hasLeftovers = session.hasLeftovers(condition)
     }
 
     private fun home() {
@@ -176,9 +178,20 @@ class MainActivity : ComponentActivity() {
 
     private fun beginning() = show(HOME) {
         title("${round.title}: ${round.cards} cartas")
-        space(Recipe.SMALL, round.cards)
-        button("Começar", isMain = true) { begin(Recipe.SMALL) }
-        if (round == Round.TEST) button("Começar na versão completa (${size(Recipe.FULL.bytes * round.cards)} por metade)") { begin(Recipe.FULL) }
+        // O teste guarda tudo: o que não for gravado agora não se recupera depois.
+        val recipe = if (round == Round.PILOT) Recipe.SMALL else Recipe.FULL
+        space(recipe, round.cards)
+        val small = Recipe.SMALL.bytes * round.cards
+        if (recipe == Recipe.FULL && lack(Recipe.FULL.bytes * round.cards) > 0 && lack(small) <= 0) {
+            text("ATENÇÃO: para guardar as fotos inteiras faltam ${size(lack(Recipe.FULL.bytes * round.cards))}. Se puder, libere e toque em Começar.")
+            text("Sem liberar, só cabe a versão menor (${size(small)}). Ela não guarda a foto original, e algumas comparações não vão poder ser feitas.")
+            button("Começar", isMain = true) { begin(Recipe.FULL) }
+            button("Começar na versão menor") {
+                ask("Gravar na versão menor?", "A foto original de cada carta não fica guardada, e isso não se conserta depois.", "Versão menor") { begin(Recipe.SMALL) }
+            }
+        } else {
+            button("Começar", isMain = true) { begin(recipe) }
+        }
         button("Voltar ao começo") { start() }
     }
 
@@ -211,24 +224,32 @@ class MainActivity : ComponentActivity() {
     private fun Column.half(session: Session, half: Half) {
         val condition = half.condition
         heading(condition.title)
+        if (half.hasLeftovers) {
+            text("ATENÇÃO: você mandou apagar esta metade, e sobraram fotos no celular.")
+            button("Apagar o que sobrou") { work({ session.erase(condition) }) { home() } }
+            return
+        }
         if (half.isErased) {
             text(if (half.isCopied) "Feita, copiada e apagada deste celular." else "Feita e apagada deste celular, sem cópia.")
             return
         }
-        if (half.count == 0) {
-            text("Nada gravado ainda.")
-            return
-        }
         val skipped = if (half.skipped.isEmpty()) "" else " Puladas: ${half.skipped.joinToString()}."
-        text("${half.count} cartas gravadas, ${size(half.bytes)}." + skipped + if (half.isCopied) " Já copiada." else "")
-        button("Preparar para copiar") { choosePlace(session, condition) }
+        text((if (half.count == 0) "Nada gravado ainda." else "${half.count} cartas gravadas, ${size(half.bytes)}.") + skipped + if (half.isCopied) " Já copiada." else "")
+        if (half.damaged.isNotEmpty()) {
+            text("ATENÇÃO: cartas com problema na foto: ${half.damaged.joinToString()}.")
+            button("Refazer as cartas com problema") { repair(session, condition, half.damaged) }
+        }
+        if (half.count > 0) button("Preparar para copiar") { choosePlace(session, condition) }
         if (half.finished.isNotEmpty()) button("Rever as fotos") { choosePile(session, condition, half.finished) }
         // Pela metade não se apaga sozinha: as cartas que faltam contariam como feitas.
-        if (session.round.halves > 1 && half.isDone) {
+        if (session.round.halves > 1 && half.isDone && half.count > 0 && half.damaged.isEmpty()) {
             button("Apagar esta metade") {
                 val warning = if (half.isCopied) "Confira antes se o arquivo abre no computador." else "ATENÇÃO: esta metade ainda não foi copiada. As fotos se perdem."
                 ask("Apagar esta metade?", warning, "Apagar") {
-                    work({ session.erase(condition) }, onError = { failed(it) }) { home() }
+                    work({ session.erase(condition) }, onError = {
+                        home()
+                        failed(it)
+                    }) { home() }
                 }
             }
         }
@@ -318,7 +339,7 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("ClickableViewAccessibility")
     private fun capture(session: Session, condition: Condition, first: Int, isRedo: Boolean) {
         closeCamera()
-        var card = first
+        val desk = Desk(first)
         val preview = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FIT_CENTER }
         val rig = CameraRig(this, preview).also { this.rig = it }
         val screen = CaptureScreen(this, preview)
@@ -326,13 +347,16 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         fun label() {
+            val card = desk.card
             val (pile, at) = session.place(card)
             screen.counter.text = "Carta $card de ${session.cards}"
             screen.pile.text = "${pile.title}, $at de ${pile.size} · ${condition.title}"
         }
 
-        fun ready(message: String) {
+        fun ready(message: String, card: Int = desk.card) {
             isBusy = false
+            desk.release(card)
+            label()
             val wasSkipped = condition != Condition.GOOD && session.isSkipped(card, Condition.GOOD)
             screen.status.text = if (wasSkipped) "$message A carta $card foi pulada na primeira metade: pule também." else message
             screen.shoot.isEnabled = true
@@ -346,8 +370,15 @@ class MainActivity : ComponentActivity() {
             for (button in listOf(screen.shoot, screen.skip, screen.back)) button.isEnabled = false
         }
 
+        /** Um toque num dos três botões: leva a carta da tela, e trava os outros até acabar. */
+        fun onTap(button: android.view.View, message: String, act: (Int) -> Unit) = button.setOnClickListener {
+            val card = desk.take() ?: return@setOnClickListener
+            wait(message)
+            act(card)
+        }
+
         /** A próxima carta, ou a revisão, se a pilha acabou. */
-        fun advance(message: String) {
+        fun advance(card: Int, message: String) {
             val pile = session.place(card).first
             val next = session.next(condition)
             if (isRedo || next == null || session.place(next).first !== pile) {
@@ -355,9 +386,7 @@ class MainActivity : ComponentActivity() {
                 review(session, condition, pile)
                 return
             }
-            card = next
-            label()
-            ready(message)
+            ready(message, next)
         }
 
         label()
@@ -370,29 +399,30 @@ class MainActivity : ComponentActivity() {
             if (event.action == MotionEvent.ACTION_UP && !isBusy) rig.focus(event.x, event.y)
             true
         }
-        screen.shoot.setOnClickListener {
-            if (free() < RESERVE) return@setOnClickListener full(session, condition)
-            wait("Gravando. Não mexa na carta.")
+        onTap(screen.shoot, "Gravando. Não mexa na carta.") { card ->
+            if (free() < RESERVE) {
+                isBusy = false
+                return@onTap full(session, condition)
+            }
             work({
                 val shot = rig.shoot(session.recipe)
-                val pile = session.place(card).first
-                session.record(card, condition) { folder -> ShotWriter(session.recipe).write(folder, card, pile, condition, shot) }
+                session.record(card, condition) { folder -> ShotWriter(session.recipe).write(folder, card, session.place(card).first, condition, shot) }
             }, onError = { ready("Não gravou a carta $card: ${it.message}. Deixe a mesma carta e tente de novo.") }) {
                 screen.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                advance("Gravada. Pode trocar a carta.")
+                advance(card, "Gravada. Pode trocar a carta.")
             }
         }
-        screen.skip.setOnClickListener {
-            if (session.isTaken(card, condition)) return@setOnClickListener advance("A carta $card ficou como estava.")
-            work({ session.setSkipped(card, condition) }) { advance("Carta $card pulada. Se foi sem querer, toque em Voltar uma.") }
+        onTap(screen.skip, "Pulando...") { card ->
+            if (session.isTaken(card, condition)) return@onTap advance(card, "A carta $card ficou como estava.")
+            work({ session.setSkipped(card, condition) }, onError = { ready("Não pulou a carta $card: ${it.message}") }) {
+                advance(card, "Carta $card pulada. Se foi sem querer, toque em Voltar uma.")
+            }
         }
-        screen.back.setOnClickListener {
+        onTap(screen.back, "Voltando...") { card ->
             val before = card - 1
             val wasSkipped = session.isSkipped(before, condition)
-            work({ if (wasSkipped) session.unskip(before, condition) }) {
-                card = before
-                label()
-                ready(if (wasSkipped) "A carta $card não está mais pulada." else "Para refazer a carta $card, toque em Capturar. Para deixar como está, toque em Pular.")
+            work({ if (wasSkipped) session.unskip(before, condition) }, onError = { ready("Não voltou: ${it.message}") }) {
+                ready(if (wasSkipped) "A carta $before não está mais pulada." else "Para refazer a carta $before, toque em Capturar. Para deixar como está, toque em Pular.", before)
             }
         }
     }
@@ -468,9 +498,8 @@ class MainActivity : ComponentActivity() {
     private fun halfDone(session: Session, condition: Condition) = show("half") {
         val isPilot = session.round == Round.PILOT
         title(if (isPilot) "Ensaio pronto" else if (condition == Condition.GOOD) "Primeira metade pronta" else "Segunda metade pronta")
-        text(if (isPilot) "Primeiro meça os tempos, depois copie para o computador. Espere o ok antes de fazer o teste." else "Agora copie para o computador. Depois de copiar, você pode apagar esta metade e ganhar o espaço de volta.")
-        val isMeasured = session.timings.exists()
-        val measures = !isMeasured && (isPilot || condition != Condition.GOOD)
+        text("Primeiro meça os tempos, depois copie para o computador. " + if (isPilot) "Espere o ok antes de fazer o teste." else "Depois de copiar, você pode apagar esta metade e ganhar o espaço de volta.")
+        val measures = !session.timings.exists()
         if (measures) button("Medir tempos", isMain = true) { measure(session) }
         button("Preparar para copiar", isMain = !measures) { choosePlace(session, condition) }
         if (!isPilot && condition == Condition.GOOD) button("Seguir para a segunda metade") { resume() }
@@ -604,7 +633,7 @@ class MainActivity : ComponentActivity() {
                 Session.verify(FileInputStream(file.fileDescriptor).channel, list) { progress("Conferindo", it) }
             }
             // A cópia está boa daqui em diante. Se só a anotação falhar, ela fica.
-            Copied(nameOf(place), runCatching { session.setCopied(condition) }.exceptionOrNull()?.let { it.message ?: it.toString() })
+            Copied(runCatching { nameOf(place) }.getOrDefault(NEWEST), runCatching { session.setCopied(condition) }.exceptionOrNull()?.let { it.message ?: it.toString() })
         }, onError = { error ->
             isBusy = false
             // Cópia pela metade engana: melhor não deixar nenhuma.
@@ -627,7 +656,7 @@ class MainActivity : ComponentActivity() {
     /** O nome que o arquivo recebeu: com outro igual na pasta, o Android acrescenta um número. */
     private fun nameOf(place: Uri): String =
         contentResolver.query(place, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { row -> if (row.moveToFirst()) row.getString(0) else null } ?: "o mais novo, prova-captura-${round.key}"
+            ?.use { row -> if (row.moveToFirst()) row.getString(0) else null } ?: NEWEST
 
     // ---------- apoio ----------
 
@@ -664,8 +693,11 @@ class MainActivity : ComponentActivity() {
 
     private fun free() = StatFs(filesDir.path).availableBytes
 
+    /** Quanto falta liberar para gravar isto e ainda sobrar a folga. */
+    private fun lack(need: Long) = need + RESERVE - free()
+
     private fun hasSpace(need: Long): Boolean {
-        val lack = need + RESERVE - free()
+        val lack = lack(need)
         if (lack <= 0) return true
         tell("Falta espaço", "Preciso de ${size(need)} para o que falta, mais ${size(RESERVE)} de folga. Libere ${size(lack)} e tente de novo.")
         return false
@@ -693,8 +725,10 @@ class MainActivity : ComponentActivity() {
 
         const val START = "start"
         const val HOME = "home"
+        const val BROKEN = "broken"
         const val ROUND = "round"
         const val PACKING = "packing"
+        const val NEWEST = "o prova-captura mais novo da pasta"
 
         /** O que o teste nunca ocupa, para o celular não ficar sem espaço. */
         const val RESERVE = 1_000_000_000L

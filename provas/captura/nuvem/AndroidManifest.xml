@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Uma nuvem de mentira, só para o emulador do CI: finge que a pessoa escolheu um lugar fora do aparelho. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ensaio.nuvem">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+    <application android:label="Nuvem de mentira">
+        <provider android:name=".Nuvem" android:authorities="ensaio.nuvem" android:exported="true" android:grantUriPermissions="true" />
+        <activity android:name=".Nuvem$Escolha" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.CREATE_DOCUMENT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.OPENABLE" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -23,6 +23,10 @@ class SessionTest {
         /** Recusa as trocas de nome em que isto dá verdadeiro. */
         var refuses: (File, File) -> Boolean = { _, _ -> false }
 
+        /** Recusa apagar o que isto disser. */
+        var keeps: (File) -> Boolean = { false }
+
+        override fun remove(file: File) = !keeps(file) && super.remove(file)
         override fun move(from: File, to: File) = !refuses(from, to) && super.move(from, to)
     }
 
@@ -195,6 +199,76 @@ class SessionTest {
             val piles = names.filter { it.endsWith(condition.key) }.map { test.place(it.take(3).toInt()).first.key }.toSet()
             assertEquals("pilhas em ${condition.key}", test.piles.map { it.key }.toSet(), piles)
         }
+    }
+
+    @Test
+    fun `dois toques seguidos nao trocam a carta da foto`() {
+        val desk = Desk(1)
+        assertNull("a câmera ainda abre", desk.take())
+        desk.release(2)
+        // Voltar uma, com a carta 2 na tela, e Capturar antes de a volta acabar.
+        val back = desk.take()
+        assertEquals(2, back)
+        assertNull("Capturar não vale enquanto Voltar não acaba", desk.take())
+        desk.release(back!! - 1)
+        // O toque leva a carta que estava na tela, e o que mudar depois não a alcança.
+        val shot = desk.take()
+        assertEquals(1, shot)
+        assertNull(desk.take())
+        take(1, "foto da 1")
+        take(2, "foto da 2")
+        take(shot!!, "nova da 1")
+        assertEquals("nova da 1", photo(session, 1))
+        assertEquals("foto da 2", photo(session, 2))
+    }
+
+    @Test
+    fun `foto fora do lugar conta como problema e impede apagar`() {
+        for (card in 1..session.cards) take(card, "foto $card")
+        session.piles.forEach { session.setReviewed(it, good) }
+        assertTrue(session.isDone(good))
+        disk.refuses = { _, to -> to.name == "001-boa" }
+        assertThrows(IllegalStateException::class.java) { take(1, "nova") }
+        for (now in listOf(session, reopen())) {
+            assertEquals(listOf(1), now.damaged(good))
+            assertFalse(now.isDone(good))
+            assertThrows(IllegalStateException::class.java) { now.erase(good) }
+        }
+        assertEquals("foto 1", File(folder, "trocando-001-boa/foto.jpg").readText())
+        disk.refuses = { _, _ -> false }
+        File(folder, "002-boa/captura.json").delete()
+        assertEquals(listOf(2), reopen().damaged(good))
+        take(2, "refeita")
+        assertEquals(emptyList<Int>(), session.damaged(good))
+    }
+
+    @Test
+    fun `gravada vale mais que pulada`() {
+        take(1, "foto")
+        File(folder, "001-boa.pulada").createNewFile()
+        assertTrue(session.isTaken(1, good) && !session.isSkipped(1, good))
+        session.erase(good)
+        assertFalse(session.isSkipped(1, good))
+    }
+
+    @Test
+    fun `apagar que deixa sobra diz que sobrou, tambem ao reabrir`() {
+        take(1, "foto")
+        disk.keeps = { it.name == "001-boa" }
+        assertThrows(IllegalStateException::class.java) { session.erase(good) }
+        assertTrue(session.hasLeftovers(good) && reopen().hasLeftovers(good))
+        disk.keeps = { false }
+        session.erase(good)
+        assertFalse(session.hasLeftovers(good))
+    }
+
+    @Test
+    fun `tempos que nao se apagam seguram a troca`() {
+        take(1, "antiga")
+        session.timings.writeText("medidos")
+        disk.keeps = { it.name == "tempos.txt" }
+        assertThrows(IllegalStateException::class.java) { take(1, "nova") }
+        assertEquals("antiga", photo(session, 1))
     }
 
     @Test

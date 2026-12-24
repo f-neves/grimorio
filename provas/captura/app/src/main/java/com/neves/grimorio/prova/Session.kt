@@ -22,6 +22,9 @@ import java.util.zip.ZipOutputStream
 open class Disk {
     open fun move(from: File, to: File) = from.renameTo(to)
 
+    /** Apaga e confere. */
+    open fun remove(file: File) = file.deleteRecursively() && !file.exists()
+
     /** Grava ao lado, espera chegar ao disco e troca de nome: nunca fica um arquivo pela metade. */
     open fun save(file: File, content: JSONObject) {
         val draft = File(file.path + ".novo")
@@ -81,7 +84,9 @@ class Session private constructor(private val folder: File, private var info: JS
     private fun skip(card: Int, condition: Condition) = File(folder, name(card, condition) + SKIPPED)
 
     fun isTaken(card: Int, condition: Condition) = File(taken(card, condition), RECORD).exists()
-    fun isSkipped(card: Int, condition: Condition) = skip(card, condition).exists()
+
+    /** A foto vale mais que a marca: se as duas existem, a carta está gravada. */
+    fun isSkipped(card: Int, condition: Condition) = !isTaken(card, condition) && skip(card, condition).exists()
     fun wasErased(condition: Condition) = condition.key in strings("erased")
     fun wasCopied(condition: Condition) = condition.key in strings("copied")
 
@@ -91,7 +96,20 @@ class Session private constructor(private val folder: File, private var info: JS
         return (1..cards).firstOrNull { !isTaken(it, condition) && !isSkipped(it, condition) }
     }
 
-    fun isDone(condition: Condition) = wasErased(condition) || (next(condition) == null && pendingReview(condition) == null)
+    fun isDone(condition: Condition) =
+        wasErased(condition) || (next(condition) == null && pendingReview(condition) == null && stuck(condition).isEmpty())
+
+    /** Cartas com foto guardada fora do lugar, ou no lugar e sem registro: contam como problema até serem refeitas. */
+    fun stuck(condition: Condition) = (1..cards).filter { card ->
+        val place = taken(card, condition)
+        File(folder, OLD + place.name).exists() || (place.exists() && !isTaken(card, condition))
+    }
+
+    /** Fotos de uma metade que se mandou apagar e continuam no aparelho. */
+    fun hasLeftovers(condition: Condition) = wasErased(condition) && photosOf(condition).isNotEmpty()
+
+    private fun photosOf(condition: Condition) =
+        folder.listFiles().orEmpty().filter { it.isDirectory && it.name.endsWith("-${condition.key}") }
 
     fun countTaken(condition: Condition) = (1..cards).count { isTaken(it, condition) }
 
@@ -143,7 +161,7 @@ class Session private constructor(private val folder: File, private var info: JS
         try {
             disk.save(File(draft, RECORD), write(draft))
             // Tempos e cópia são das fotos de antes: param de valer antes da troca, e não depois.
-            timings.delete()
+            check(!timings.exists() || disk.remove(timings)) { "não consegui descartar os tempos antigos; a captura anterior continua valendo" }
             if (wasCopied(condition)) change { put("copied", JSONArray(strings("copied") - condition.key)) }
             if (place.exists()) check(disk.move(place, old)) { "não consegui trocar a captura; a anterior continua valendo" }
             if (!disk.move(draft, place)) {
@@ -161,6 +179,8 @@ class Session private constructor(private val folder: File, private var info: JS
     private fun bringBack(old: File) {
         if (!old.exists()) return
         val place = File(folder, old.name.removePrefix(OLD))
+        // Pasta sem registro não é captura: não pode barrar a volta da que é.
+        if (place.exists() && !File(place, RECORD).exists()) disk.remove(place)
         if (File(place, RECORD).exists()) old.deleteRecursively() else check(disk.move(old, place)) { "a captura anterior está guardada, mas não voltou ao lugar" }
     }
 
@@ -174,10 +194,12 @@ class Session private constructor(private val folder: File, private var info: JS
     fun rotation(card: Int, condition: Condition) =
         filesIn(record(taken(card, condition))).first { it.getString("name") == PHOTO }.getInt("rotation")
 
-    /** As cartas com registro ilegível, arquivo faltando ou de tamanho diferente do anotado. */
-    fun damaged(condition: Condition) = (1..cards).filter { isTaken(it, condition) }.filterNot { card ->
+    /** As cartas fora do lugar, com registro ilegível, arquivo faltando ou de tamanho diferente do anotado. */
+    fun damaged(condition: Condition) = (stuck(condition) + (1..cards).filter { isTaken(it, condition) }.filterNot { card -> isWhole(card, condition) }).distinct().sorted()
+
+    private fun isWhole(card: Int, condition: Condition): Boolean {
         val place = taken(card, condition)
-        runCatching {
+        return runCatching {
             val files = filesIn(record(place))
             files.any { it.getString("name") == PHOTO } && files.all { File(place, it.getString("name")).length() == it.getLong("bytes") }
         }.getOrDefault(false)
@@ -233,9 +255,13 @@ class Session private constructor(private val folder: File, private var info: JS
 
     /** Apaga as fotos de uma metade, e lembra que ela foi feita. As marcas de pulada ficam: a outra metade as mostra. */
     fun erase(condition: Condition) {
+        val stuck = stuck(condition)
+        check(wasErased(condition) || stuck.isEmpty()) { "refaça antes as cartas com problema: ${stuck.joinToString()}" }
+        // Gravada depois de pulada: sem a foto, a marca velha a faria parecer pulada.
+        for (card in 1..cards) if (isTaken(card, condition)) skip(card, condition).delete()
         // Antes de apagar: se fechar no meio, a metade não volta pela metade.
         change { put("erased", JSONArray((strings("erased") + condition.key).distinct())) }
-        check(eraseMarked()) { "sobraram fotos desta metade. Feche o aplicativo, abra e veja se elas somem" }
+        check(eraseMarked()) { "sobraram fotos desta metade" }
     }
 
     fun eraseAll() {
@@ -247,9 +273,8 @@ class Session private constructor(private val folder: File, private var info: JS
     }
 
     private fun eraseMarked(): Boolean {
-        val marked = folder.listFiles().orEmpty().filter { entry -> entry.isDirectory && strings("erased").any { entry.name.endsWith("-$it") } }
-        marked.forEach { it.deleteRecursively() }
-        return marked.none { it.exists() }
+        val marked = strings("erased").flatMap { photosOf(Condition.of(it)) }
+        return marked.map(disk::remove).all { it }
     }
 
     /** Termina o que ficou pelo meio quando o aplicativo fechou. */

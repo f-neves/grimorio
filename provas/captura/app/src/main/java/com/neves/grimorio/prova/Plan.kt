@@ -44,6 +44,24 @@ class Pile(val key: String, val title: String, val hint: String, private val sha
     }
 }
 
+/**
+ * De quem é a vez na tela da câmera. O toque leva a carta que estava na tela, e até a operação dele
+ * acabar nenhum outro toque vale: a foto nunca vai para a carta que aparecer depois.
+ */
+class Desk(first: Int) {
+    var card = first
+        private set
+    private var isFree = false
+
+    /** A carta deste toque, ou nada se outro ainda não acabou. */
+    fun take(): Int? = if (isFree) card.also { isFree = false } else null
+
+    fun release(next: Int = card) {
+        card = next
+        isFree = true
+    }
+}
+
 /** Onde as cartas passam. A primeira metade é sempre a de luz boa; a segunda, a pessoa escolhe. */
 enum class Condition(val key: String, val title: String) {
     GOOD("boa", "Luz boa, carta na mesa"),

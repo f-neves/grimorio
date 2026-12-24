@@ -56,10 +56,12 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
     @Volatile private var isLive = false
     @Volatile private var sensor = Sensor()
     @Volatile private var everyFrame: ((ImageProxy) -> Unit)? = null
+    @Volatile private var streamTrouble: Throwable? = null
 
     private class Wanted(val count: Int, val everyMs: Long) {
         val frames = ArrayList<Frame>()
         val done = CountDownLatch(1)
+        @Volatile var trouble: Throwable? = null
         // O primeiro a chegar pode ser de antes do toque.
         var skip = 1
         var last = 0L
@@ -112,12 +114,14 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
     /** Entrega cada quadro de 1280×960 a `work` durante um tempo, e conta quantos passaram. */
     fun stream(forMs: Long, work: (ImageProxy) -> Unit): Int {
         var count = 0
+        streamTrouble = null
         everyFrame = { image ->
             work(image)
             count++
         }
         Thread.sleep(forMs)
         everyFrame = null
+        streamTrouble?.let { throw IllegalStateException("a câmera falhou durante a medida: ${it.message ?: it}", it) }
         // A conta é da thread dos quadros: espera o último dela.
         return frames.submit<Int> { count }.get(10, TimeUnit.SECONDS)
     }
@@ -130,8 +134,13 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
         }
         // A volta da captura anterior pode ter falhado.
         if (!isLive) bindLive()
-        val live = timed("liveMs") { grab(recipe.liveFrames, recipe.liveEveryMs) }
-        val photo = timed("photoMs", ::takePhoto)
+        val (live, photo) = try {
+            timed("liveMs") { grab(recipe.liveFrames, recipe.liveEveryMs) } to timed("photoMs", ::takePhoto)
+        } catch (e: Exception) {
+            // Câmera que travou não destrava sozinha: o próximo Capturar a religa.
+            isLive = false
+            throw e
+        }
         // Daqui em diante o principal já existe: nada que falhe joga fora os quadros e a foto.
         var highError: String? = null
         val high = try {
@@ -200,7 +209,16 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
             )
             .build()
         val capture = makePhoto()
-        analysis.setAnalyzer(frames) { image -> image.use { receive(it, numbers) } }
+        // Um quadro que não se converte falha a captura, e não o aplicativo.
+        analysis.setAnalyzer(frames) { image ->
+            runCatching { image.use { receive(it, numbers) } }.onFailure { error ->
+                streamTrouble = error
+                wanted?.let {
+                    it.trouble = error
+                    it.done.countDown()
+                }
+            }
+        }
         provider.unbindAll()
         sensor = numbers
         preview.surfaceProvider = view.surfaceProvider
@@ -225,6 +243,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
         wanted = request
         check(request.done.await(FRAMES_TIMEOUT_MS, TimeUnit.MILLISECONDS)) { "a câmera parou de mandar imagem" }
         wanted = null
+        request.trouble?.let { throw IllegalStateException("o quadro da câmera não se converteu: ${it.message ?: it}", it) }
         return request.frames
     }
 

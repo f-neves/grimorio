@@ -1,6 +1,6 @@
 """Usa o Prova Captura como uma pessoa usaria, num emulador já ligado, e confere o que ficou no disco.
 
-    python prova.py <captura-8.apk> <captura-8-seguinte.apk> <pasta de saída> <gravar|apagar|medir>
+    python prova.py <captura-8.apk> <captura-8-seguinte.apk> <nuvem.apk> <pasta de saída> <gravar|apagar|medir>
 
 As partes são independentes, e cada uma vai num emulador, para acabarem mais cedo.
 
@@ -20,8 +20,10 @@ PACKAGE = "com.neves.grimorio.prova"
 ROOT = f"/data/data/{PACKAGE}/files/capturas/teste"
 PILOT = ROOT.replace("teste", "ensaio")
 CARDS = 8
+SMALL_KINDS = ["live"] * 3 + ["high"] * 2 + ["photo"]
+FULL_KINDS = ["live"] * 5 + ["high"] * 3 + ["photo"]
 ADB = str(Path(__import__("os").environ["ANDROID_HOME"]) / "platform-tools" / "adb")
-apk, newer, out, part = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+apk, newer, cloud, out, part = *map(Path, sys.argv[1:5]), sys.argv[5]
 out.mkdir(parents=True, exist_ok=True)
 
 
@@ -256,6 +258,33 @@ def camera_users():
     return found.group(1).strip() if found else "sem a lista no dumpsys"
 
 
+def quick_taps():
+    """Voltar uma e Capturar quase juntos: nenhuma foto vai parar na carta errada."""
+    tap("Abrir a câmera")
+    wait("Capturar")
+    folder = session_folder()
+    before = {card: root(f"md5sum {folder}/00{card}-boa/captura.json") for card in (1, 2, 3, 4)}
+    left, top, right, bottom = map(int, re.findall(r"\d+", find("Voltar uma")["bounds"]))
+    back = f"{(left + right) // 2} {(top + bottom) // 2}"
+    left, top, right, bottom = map(int, re.findall(r"\d+", find("Capturar")["bounds"]))
+    shell(f"input tap {back} & sleep 0.05; input tap {(left + right) // 2} {(top + bottom) // 2}; wait")
+    wait(r"Capturar|.*pilha pronta", timeout=60)
+    time.sleep(2)
+    for card in (1, 2, 3, 4):
+        need(root(f"md5sum {folder}/00{card}-boa/captura.json") == before[card], f"a carta {card} mudou")
+    for entry in folders():
+        if re.fullmatch(r"\d{3}-boa", entry):
+            card = json.loads(root(f"cat {folder}/{entry}/captura.json"))["card"]
+            need(card == int(entry[:3]), f"a pasta {entry} tem a carta {card}")
+    # Qualquer dos toques pode ter valido primeiro. A etapa seguinte parte da carta 5 pulada e da 6 por gravar.
+    shell(f"am force-stop {PACKAGE}")
+    root(f"rm -rf {folder}/005-boa {folder}/006-boa && touch {folder}/005-boa.pulada")
+    launch()
+    tap("Abrir o teste")
+    tap("Continuar")
+    wait(r"Pilha 5 de .*")
+
+
 def background():
     """Sair e voltar pela tela inicial do celular: a câmera volta."""
     tap("Abrir a câmera")
@@ -360,10 +389,14 @@ def measures():
         for name in sorted(n for n in copy.namelist() if n.endswith("/captura.json")):
             record = json.loads(copy.read(name))
             kinds = [f["kind"] for f in record["files"]]
-            need(kinds == ["live"] * 3 + ["high"] * 2 + ["photo"], f"{name}: {kinds} {record['highError']}")
+            need([k for k in kinds if "raw" not in k] == FULL_KINDS and kinds.count("live-raw") == (record["card"] % 10 == 1), f"{name}: {kinds} {record['highError']}")
             for file in record["files"]:
                 data = copy.read(name.replace("captura.json", file["name"]))
                 need(len(data) == file["bytes"], f"{name}: {file['name']} com outro tamanho")
+                need(file["crop"][:2] == [0, 0], "a versão completa recortou")
+                if "raw" in file["kind"]:
+                    need(len(data) == file["sourceWidth"] * file["sourceHeight"] * 3 // 2, f"o quadro cru tem {len(data)} bytes")
+                    continue
                 left, top, right, bottom = file["crop"]
                 need(jpeg_size(data) == (right - left, bottom - top), f"{file['name']}: {jpeg_size(data)} e recorte {file['crop']}")
             totals.append(sum(f["bytes"] for f in record["files"]))
@@ -504,6 +537,8 @@ def pilot():
     tap("Começar")
     quick_half("boa")
     shot("16-ensaio")
+    pilot_kinds = [f["kind"] for f in json.loads(root(f"cat {PILOT}/*/001-boa/captura.json"))["files"]]
+    need(pilot_kinds == SMALL_KINDS, f"o ensaio gravou {pilot_kinds}")
     tap("Preparar para copiar")
     tap("save")
     wait("Cópia pronta e conferida", timeout=120)
@@ -536,18 +571,96 @@ def pilot():
     return f"{len(before.splitlines())} arquivos do teste iguais no fim"
 
 
-def full_version():
-    """A versão completa: mais quadros, a foto original e os quadros sem compressão."""
-    tap(r"Começar na versão completa.*")
+def small_version():
+    """No teste, a versão menor só aparece quando a completa não cabe, e com aviso."""
+    need(not find(r"Começar na versão menor"), "a versão menor apareceu com espaço de sobra")
+    blocks, size = map(int, shell("stat -f -c '%a %S' /data").split())
+    # Cabem 8 cartas de 7 MB, e não de 14, com 1 GB de folga.
+    root(f"fallocate -l {blocks * size - 1_085_000_000} /data/local/tmp/cheio")
+    try:
+        shell("input keyevent BACK")
+        tap("Abrir o teste")
+        wait(r"ATENÇÃO: para guardar as fotos inteiras faltam .*")
+        shot("17-versao-menor")
+        tap("Começar na versão menor")
+        tap("Versão menor")
+        wait("Abrir a câmera")
+    finally:
+        root("rm -f /data/local/tmp/cheio")
     capture(1)
     record = json.loads(root(f"cat {session_folder()}/001-boa/captura.json"))
     kinds = [f["kind"] for f in record["files"]]
-    need(kinds == ["live", "live-raw", "live", "live", "live", "live", "high", "high-raw", "high", "high", "photo"], f"gravou {kinds}")
-    raw = record["files"][1]
-    need(raw["bytes"] == raw["sourceWidth"] * raw["sourceHeight"] * 3 // 2, f"o quadro cru tem {raw['bytes']} bytes")
-    need(all(f["crop"][:2] == [0, 0] for f in record["files"]), "a versão completa recortou")
-    lost = [f["name"] for f in record["files"] if not f["sensor"]]
-    return f"{sum(f['bytes'] for f in record['files'])} bytes; sem número do sensor: {lost or 'nenhum'}"
+    need(kinds == SMALL_KINDS and record["files"][-1]["crop"][:2] != [0, 0], f"gravou {kinds}")
+    return f"{sum(f['bytes'] for f in record['files'])} bytes"
+
+
+def broken_session():
+    """Registro estragado: nem o Voltar do Android leva a um Começar por cima das fotos."""
+    shell(f"am force-stop {PACKAGE}")
+    file = f"{session_folder()}/sessao.json"
+    root(f"cp {file} /data/local/tmp/sessao.json && truncate -s 5 {file}")
+    launch()
+    tap("Abrir o teste")
+    wait("O teste não abriu")
+    shot("18-nao-abriu")
+    shell("input keyevent BACK")
+    wait("Abrir o teste")
+    need(not find("Começar"), "ofereceu começar por cima")
+    root(f"cat /data/local/tmp/sessao.json > {file}")
+    tap("Abrir o teste")
+    wait("Continuar")
+
+
+def refuses_cloud():
+    """O seletor devolve um lugar que não é do aparelho: nada é escrito nele."""
+    # A tela de arquivos do Android sai de cena, e uma nuvem de mentira responde no lugar dela.
+    screens = [p for p in shell("pm list packages documentsui").replace("package:", "").split() if p]
+    need(screens, "não achei a tela de arquivos do Android")
+    need("Success" in adb("install", str(cloud)), "não instalou a nuvem de mentira")
+    for package in screens:
+        root(f"pm disable-user --user 0 {package}")
+    try:
+        tap("Preparar para copiar")
+        wait("Escolha uma pasta deste celular", timeout=60)
+        shot("19-nuvem")
+        log = adb("logcat", "-d", "-s", "ensaio.nuvem")
+        need("ESCOLHIDA" in log, f"a nuvem de mentira não foi a escolhida: {log}")
+        need("ABERTA" not in log, f"o aplicativo abriu o arquivo na nuvem: {log}")
+        size = root("cat /data/data/ensaio.nuvem/files/bytes 2>/dev/null | wc -c", check=False)
+        need(size.strip() == "0", f"a nuvem recebeu {size} bytes")
+        tap("Entendi")
+        need(not find(r".* Já copiada\."), "a tela diz que copiou")
+    finally:
+        for package in screens:
+            root(f"pm enable {package}")
+
+
+def engines_agree():
+    """Os dois motores, nos 256 números da rede da arte: a régua do relatório 009."""
+    import random
+    import struct
+
+    with zipfile.ZipFile(apk) as packed:
+        for name in ("assets/modelos/arte.onnx", "lib/x86_64/libmedidor.so", "lib/x86_64/libmedidor_tract.so"):
+            (out / Path(name).name).write_bytes(packed.read(name))
+    rng = random.Random(7)
+    smooth = bytes(min(255, max(0, int(128 + 90 * ((x // 40 + y // 56 + c) % 3 - 1) + rng.gauss(0, 12)))) for c in range(3) for y in range(448) for x in range(320))
+    (out / "entradas.bin").write_bytes(smooth + rng.randbytes(3 * 448 * 320))
+    place = "/data/local/tmp/motores"
+    shell(f"rm -rf {place} && mkdir {place}")
+    for name in ("arte.onnx", "libmedidor.so", "libmedidor_tract.so", "entradas.bin"):
+        adb("push", str(out / name), f"{place}/{name}")
+        (out / name).unlink()
+    values = []
+    for engine in ("libmedidor.so", "libmedidor_tract.so"):
+        shell(f"cd {place} && chmod 755 {engine} && MEDIDOR_VALORES={engine}.f32 ./{engine} rede arte.onnx entradas.bin 448 320 2")
+        data = adb("exec-out", f"cat {place}/{engine}.f32", binary=True)
+        need(len(data) == 2 * 256 * 4, f"{engine} deu {len(data)} bytes, e não dois vetores de 256")
+        values.append(struct.unpack("<512f", data))
+    worst = max(abs(a - b) for a, b in zip(*values))
+    cosine = min(sum(a * b for a, b in zip(values[0][i:i + 256], values[1][i:i + 256])) for i in (0, 256))
+    need(worst <= 1e-3 and cosine >= 0.9999, f"diferença {worst}, cosseno {cosine}")
+    return f"maior diferença {worst:.2e}, menor cosseno {cosine:.6f}, em 2 vetores de 256"
 
 
 def quiet():
@@ -574,6 +687,7 @@ STEPS = {
         ("fechado durante a gravação", killed),
         ("fechado entre as trocas de nome", between_names),
         ("regrava e pula", skips_and_redoes),
+        ("dois toques quase juntos", quick_taps),
         ("sai e volta com a câmera aberta", background),
         ("termina a metade", half),
         ("prepara para copiar", pack),
@@ -585,7 +699,9 @@ STEPS = {
         ("primeira metade, curta", quick_first),
         ("volta ao começo", lambda: tap("Parar por agora")),
         ("mede os tempos", times),
+        ("os dois motores nos 256 números", engines_agree),
         ("ensaio, troca de APK e teste separados", pilot),
+        ("registro estragado não vira começo", broken_session),
         ("sem queda e sem rede", quiet),
     ],
     "apagar": [
@@ -593,13 +709,14 @@ STEPS = {
         ("primeira metade, curta", quick_first),
         ("volta ao começo", lambda: tap("Parar por agora")),
         ("foto estragada não se copia", refuses_broken),
+        ("nuvem recusada, sem um byte", refuses_cloud),
         ("prepara para copiar, com a tela acesa", quick_pack),
         ("sem espaço para começar", no_space),
         ("o espaço acaba no meio", full_during),
         ("apaga a metade copiada", erases_half),
         ("segunda metade, curta", second_half),
         ("apaga tudo", erases_all),
-        ("versão completa", full_version),
+        ("versão menor, só sem espaço", small_version),
         ("sem queda e sem rede", quiet),
     ],
 }

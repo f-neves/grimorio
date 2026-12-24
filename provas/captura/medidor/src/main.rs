@@ -9,6 +9,7 @@
 
 use std::error::Error;
 use std::hint::black_box;
+use std::io::Write;
 use std::time::Instant;
 
 use engine::Engine;
@@ -51,6 +52,10 @@ fn net(
     // Todos os recortes contam, mesmo quando são mais que as voltas pedidas.
     let laps = laps.max(crops.len());
     let mut check = Check::default();
+    // Só o CI pede: os números da rede, inteiros, para comparar um motor com o outro.
+    let mut dump = std::env::var_os("MEDIDOR_VALORES")
+        .map(std::fs::File::create)
+        .transpose()?;
     let mut first = 0.0;
     let mut times = Vec::with_capacity(laps);
     for lap in 0..=laps {
@@ -75,6 +80,11 @@ fn net(
         }
         if lap < crops.len() {
             check.add(&values, width);
+            if let Some(dump) = &mut dump {
+                for value in &values {
+                    dump.write_all(&value.to_le_bytes())?;
+                }
+            }
         }
     }
     let Check { sum, peaks } = check;
