@@ -32,7 +32,10 @@ class SessionTest {
         /** O que acontece com uma pasta logo depois de trocar de nome. */
         var afterMove: (File) -> Unit = {}
 
-        override fun list(folder: File) = if (hides(folder)) null else super.list(folder)
+        /** O que acontece com uma pasta logo depois de listada. */
+        var afterList: (File) -> Unit = {}
+
+        override fun list(folder: File) = if (hides(folder)) null else super.list(folder).also { afterList(folder) }
         override fun remove(file: File) = !keeps(file) && super.remove(file)
         override fun move(from: File, to: File) = !refuses(from, to) && super.move(from, to).also { afterMove(to) }
     }
@@ -374,6 +377,13 @@ class SessionTest {
             disk.hides = { it.name == name }
             assertThrows(IllegalStateException::class.java) { session.pack(good, java.io.ByteArrayOutputStream()) {} }
         }
+    }
+
+    @Test
+    fun `foto que some depois de listada interrompe a copia`() {
+        take(1, "foto")
+        disk.afterList = { if (it.name == "001-boa") assertTrue(File(it, "foto.jpg").delete()) }
+        assertThrows(java.io.IOException::class.java) { session.pack(good, java.io.ByteArrayOutputStream()) {} }
     }
 
     @Test
