@@ -1,5 +1,5 @@
 # Só nesta rama de diagnóstico, que não entra no main.
-name: Ensaio da espera
+name: Diagnóstico da trava
 on: pull_request
 permissions:
   contents: read
@@ -9,14 +9,27 @@ concurrency:
   cancel-in-progress: true
 jobs:
   trava:
-    name: Ensaio
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    name: Trava
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
+        system: [windows-latest, ubuntu-22.04]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: dist
+          run-id: 51539511151
+          github-token: ${{ github.token }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.24.0
-      - run: node tools/ensaio/ensaio.mjs "$PWD/tools/ensaio/chrome.mjs" tools/ensaio/dist
+      - if: runner.os == 'Linux'
+        run: which gdb || (sudo apt-get update -q && sudo apt-get install -yq gdb) > /dev/null
+      - run: node tools/ci/backup.mjs dist 15 inteiro

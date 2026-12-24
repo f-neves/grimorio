@@ -105,6 +105,7 @@ function tools() {
 const script = `(${fakeScryfall})(${JSON.stringify(cards)}); (${tools})();`;
 const errors = [];
 let hasRun = false;
+const skips = (part) => (process.env.DIAG_SEM ?? '').includes(part);
 
 async function prove(browser, origin) {
   browser.listen((message) => {
@@ -171,6 +172,7 @@ async function prove(browser, origin) {
   await until('a recusa', 'ui.problem()');
   console.log(`passou o arquivo que não é backup: "${await run('ui.problem()')}"`);
 
+  if (!skips('largado')) {
   await choose(big);
   const bar = `document.querySelector('dialog[open] progress')`;
   await wait('o envio no meio', `${bar}?.value > 5e6`);
@@ -189,11 +191,13 @@ async function prove(browser, origin) {
   await until('a lista vazia', `document.querySelector('[data-decks=empty]')`);
   console.log('passou nada do largado entrou');
 
+  }
   await open('/configuracoes');
   await bring();
   await choose(file);
   const bringAll = `ui.button('Trazer 2 decks e 3 cartas da coleção')`;
   await until('o arquivo lido', bringAll);
+  if (!skips('aba')) {
   const other = await openTab(browser, `${origin}/`, script);
   await other.until('o aviso de outra aba', `document.querySelector('[data-other-tab] button')`);
   await other.run(`document.querySelector('[data-other-tab] button').click()`);
@@ -203,7 +207,8 @@ async function prove(browser, origin) {
   await run(`${bringAll}.click()`);
   await until('o aviso de que se perdeu', 'ui.problem()');
   expect('perdido para outra aba', 'O arquivo se perdeu no caminho. Escolha de novo.', await run('ui.problem()'));
-  await choose(file);
+  }
+  if (!skips('aba')) await choose(file);
   await press('Trazer 2 decks e 3 cartas da coleção');
   await until('o resumo', `ui.button('Ver meus decks')`);
   await says(

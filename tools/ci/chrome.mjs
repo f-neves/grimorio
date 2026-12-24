@@ -1,9 +1,11 @@
 // O que as provas do site no Chrome têm em comum: servir o dist/ e falar com um
 // Chrome sem janela. Só Node e um Chrome (`CHROME` diz outro caminho).
-import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { securityHeaders } from '../preview/security.mjs';
@@ -47,7 +49,7 @@ export const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
  * devolve true se já cuidou dele. Toda resposta leva os cabeçalhos de segurança da
  * publicação: o que eles barram aparece como erro no console.
  */
-async function serve(dist, answer) {
+export async function serve(dist, answer) {
   const security = securityHeaders(await readFile(join(dist, 'index.html'), 'utf8'));
   const server = createServer(async (req, res) => {
     const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
@@ -87,7 +89,7 @@ function findChrome() {
 }
 
 /** Abre o Chrome e fala com ele por um cano: se este programa morrer, o Chrome fecha. */
-function launch(profile) {
+export function launch(profile) {
   const chrome = spawn(
     findChrome(),
     [
@@ -219,6 +221,93 @@ export async function openTab(browser, url, script = '') {
     if (what) past.push(`${Date.now() - start} ms: ${what}`);
     if (past.length > 40) past.shift();
   });
+  /** Quanto cada thread dos processos do Chrome gastou num segundo, e onde está parada. */
+  const threads = async () => {
+    if (process.platform !== 'linux') return 'só no Linux';
+    const look = () => {
+      const all = new Map();
+      for (const pid of readdirSync('/proc').filter((name) => /^\d+$/.test(name))) {
+        try {
+          const line = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+          if (!line.includes('--type=renderer')) continue;
+          for (const tid of readdirSync(`/proc/${pid}/task`)) {
+            const stat = readFileSync(`/proc/${pid}/task/${tid}/stat`, 'utf8');
+            const name = stat.slice(stat.indexOf('(') + 1, stat.lastIndexOf(')'));
+            const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+            all.set(`${pid}/${tid} ${name}`, { ticks: Number(rest[11]) + Number(rest[12]), state: rest[0], born: rest[19] });
+          }
+        } catch {}
+      }
+      return all;
+    };
+    const before = look();
+    await sleep(1_000);
+    const lines = [];
+    const pids = new Set();
+    for (const [key, { ticks, state, born }] of look()) {
+      const spent = ticks - (before.get(key)?.ticks ?? ticks);
+      const [pid, tid] = key.split(' ')[0].split('/');
+      if (spent > 2 || pid === tid || key.includes('Dedicated')) {
+        lines.push(`${key}: ${spent * 10} ms de processador em 1 s, estado ${state}, nascida em ${born}`);
+        if (spent > 2 || key.includes('Dedicated')) pids.add(pid);
+      }
+    }
+    const shell = (command) => {
+      const { stdout, stderr } = spawnSync('sudo', ['sh', '-c', command], { encoding: 'utf8', timeout: 90_000 });
+      return `${stdout ?? ''}${stderr ?? ''}`.trim();
+    };
+    lines.push(shell('uname -r; cat /etc/os-release | head -1; free -m | head -2; dmesg | tail -15'));
+    for (const pid of pids) {
+      lines.push(shell(`for t in /proc/${pid}/task/*; do echo "== $t $(cat $t/comm) $(grep State $t/status) wchan=$(cat $t/wchan) syscall=$(cat $t/syscall)"; case "$(grep State $t/status)" in *I*|*D*) cat $t/stack;; esac; done`));
+      lines.push(shell(`timeout 60 gdb -p ${pid} -batch -ex 'set pagination off' -ex 'thread apply all bt 20' 2>&1 | grep -E '^(Thread|#)' | cut -c1-200 | head -260`));
+    }
+    return lines.join('\n    ');
+  };
+  let paused = null;
+  browser.listen((message) => {
+    if (message.sessionId === sessionId && message.method === 'Debugger.paused') paused = message.params;
+  });
+  /** Laço ou trava? As métricas o Chrome responde mesmo no meio de um laço da página. */
+  const freeze = async () => {
+    const metrics = async () => {
+      const answer = await send('Performance.getMetrics', {}, 3_000).catch((error) => error.message);
+      if (typeof answer === 'string') return answer;
+      const kept = ['Timestamp', 'TaskDuration', 'ScriptDuration', 'V8CompileDuration', 'JSHeapUsedSize'];
+      return answer.metrics.filter(({ name }) => kept.includes(name)).map(({ name, value }) => `${name}=${value}`).join(' ');
+    };
+    const { targetInfos = [] } = await browser.send('Target.getTargets', {}, undefined, 5_000).catch(() => ({}));
+    const workers = [];
+    for (const { targetId: id, type } of targetInfos) {
+      if (type !== 'worker') continue;
+      const ask = async () => {
+        const { sessionId: at } = await browser.send('Target.attachToTarget', { targetId: id, flatten: true }, undefined, 3_000);
+        const expression = "self.name + ' vivo há ' + Math.round(performance.now()) + ' ms'";
+        const { result } = await browser.send('Runtime.evaluate', { expression }, at, 3_000);
+        return result.value;
+      };
+      workers.push(await ask().catch((error) => error.message));
+    }
+    const out = [`workers: ${workers.join(' | ')}`, `métricas: ${await metrics()}`, `threads:\n    ${await threads()}`, `métricas: ${await metrics()}`];
+    for (let round = 0; process.env.DIAG_DEBUGGER && round < 3; round += 1) {
+      paused = null;
+      await send('Debugger.pause', {}, 3_000).catch((error) => out.push(`pausa: ${error.message}`));
+      await sleep(500);
+      const frames = paused?.callFrames ?? [];
+      out.push(`parada ${round}: ${frames.slice(0, 40).map(({ functionName, url, location }) => `${functionName}@${url.split('/').at(-1)}:${location.lineNumber}:${location.columnNumber}`).join(' < ') || 'não parou'}`);
+      await send('Debugger.resume', {}, 3_000).catch(() => {});
+      await sleep(300);
+    }
+    const start = Date.now();
+    const limit = Number(process.env.DIAG_LIMIT ?? 60) * 1000;
+    let back = `não voltou em ${limit / 1000} s`;
+    while (Date.now() - start < limit) {
+      if (await send('Runtime.evaluate', { expression: '1' }, 5_000).then(() => true, () => false)) {
+        back = `voltou a responder ${Date.now() - start} ms depois`;
+        break;
+      }
+    }
+    return [...out, back].join('\n  ');
+  };
   /** A tela, o que o navegador responde e os últimos acontecimentos. */
   const describe = async () => {
     const asked = Date.now();
@@ -246,10 +335,12 @@ export async function openTab(browser, url, script = '') {
       `página: ${page}`,
       `banco: ${disk}`,
       `abertos: ${tabs.join(', ')}`,
+      await freeze(),
       ...past,
     ].join('\n  ');
   };
   await send('Page.enable');
+  if (process.env.DIAG_DEBUGGER) await send('Debugger.enable');
   await send('Page.addScriptToEvaluateOnNewDocument', { source: script });
   await send('Page.navigate', { url });
   const run = async (expression) => (await send('Runtime.evaluate', { expression })).result.value;
@@ -262,7 +353,7 @@ export async function openTab(browser, url, script = '') {
     }
     throw new Error(`esperava ${what}\n  ${await describe()}`);
   };
-  return { send, run, until };
+  return { send, run, until, describe };
 }
 
 /** Serve o dist/, abre um Chrome com perfil novo, roda o `work` e fecha tudo. */
@@ -271,6 +362,56 @@ export async function withChrome(dist, work, answer = () => false) {
   const profile = mkdtempSync(join(tmpdir(), 'grimorio-ci-'));
   const server = await serve(resolve(dist), answer);
   let browser;
+  /** Mata o Chrome, reabre o perfil sem o aplicativo e confere o arquivo do banco. */
+  const inspect = async (what) => {
+    browser?.chrome.kill('SIGKILL');
+    await browser?.ended();
+    await sleep(2_000);
+    browser = launch(profile);
+    // Um endereço da mesma origem que não abre o aplicativo nem o banco.
+    const tab = await openTab(browser, `http://127.0.0.1:${server.address().port}/cartas-1.json`);
+    await sleep(1_000);
+    const read = `(async () => {
+      const out = [];
+      const walk = async (folder, at) => {
+        for await (const entry of folder.values()) {
+          if (entry.kind !== 'file') { await walk(entry, at + '/' + entry.name); continue; }
+          const file = await entry.getFile();
+          const head = new Uint8Array(await file.slice(0, 512).arrayBuffer());
+          const name = new TextDecoder().decode(head.subarray(0, Math.max(0, head.indexOf(0))));
+          if (!name.includes('grimorio.db')) continue;
+          const bytes = new Uint8Array(await file.slice(4096).arrayBuffer());
+          let text = '';
+          for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768));
+          out.push({ at, name, data: btoa(text) });
+        }
+      };
+      await walk(await navigator.storage.getDirectory(), '');
+      return JSON.stringify(out);
+    })()`;
+    const { result, exceptionDetails } = await tab.send('Runtime.evaluate', { expression: read, awaitPromise: true }, 60_000);
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? 'leitura');
+    const files = JSON.parse(result.value);
+    const folder = mkdtempSync(join(tmpdir(), 'banco-'));
+    mkdirSync(folder, { recursive: true });
+    for (const { name, data } of files) writeFileSync(join(folder, name.split('/').at(-1)), Buffer.from(data, 'base64'));
+    const seen = files.map(({ at, name, data }) => `${at} ${name} ${data.length}`).join(', ');
+    const db = new DatabaseSync(join(folder, 'grimorio.db'));
+    const check = db.prepare('PRAGMA integrity_check').all().map((row) => Object.values(row)[0]).join('; ');
+    const keys = db.prepare('PRAGMA foreign_key_check').all().length;
+    const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map(({ name }) => name);
+    const counts = [];
+    for (const table of tables) {
+      const { n } = db.prepare(`SELECT count(*) AS n FROM "${table}"`).get();
+      if (!n) continue;
+      const has = db.prepare(`PRAGMA table_info("${table}")`).all().some(({ name }) => name === 'quantity');
+      const sum = has ? ` (soma ${db.prepare(`SELECT sum(quantity) AS n FROM "${table}"`).get().n})` : '';
+      counts.push(`${table} ${n}${sum}`);
+    }
+    db.close();
+    rmSync(folder, { recursive: true, force: true });
+    console.log(`BANCO ${what}: integridade ${check}; chaves soltas ${keys}; ${counts.join(', ')}; arquivos: ${seen}`);
+  };
   try {
     browser = launch(profile);
     const start = Date.now();
@@ -282,6 +423,10 @@ export async function withChrome(dist, work, answer = () => false) {
     }
     console.log(`${product} abriu em ${((Date.now() - start) / 1000).toFixed(1)} s`);
     await work(browser, `http://127.0.0.1:${server.address().port}`);
+    if (process.env.DIAG_READ) await inspect('sem trava');
+  } catch (error) {
+    await inspect('depois da falha').catch((failure) => console.log(`BANCO FALHOU ${failure.message.slice(0, 500)}`));
+    throw error;
   } finally {
     // Nada do perfil interessa: matar é mais rápido que pedir para fechar.
     browser?.chrome.kill('SIGKILL');
