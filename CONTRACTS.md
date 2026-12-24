@@ -87,7 +87,7 @@ Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe m
 | `set_location_cover` | local, impressão ou nada | `Location` |
 | `reorder_locations` | locais, na ordem nova | |
 | `delete_location` | local | `CollectionWritten`: as cartas ficam sem local |
-| `cards` | `Place`: tudo, sem local ou um local | `Vec<CollectionCard>` |
+| `cards` | `Place`: tudo, sem local ou um local | `CollectionRead`: as linhas, e `is_outdated` se algo mudou enquanto elas vinham |
 | `pending` | | as cartas sem edição, de todos os locais |
 | `add_card` | `NewCollectionCard` | `CollectionWritten` |
 | `import` | `ImportId`, a lista já resolvida | `Imported`: o que houve com cada linha |
@@ -106,6 +106,8 @@ Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe m
 | `in_decks` | | `CardInDecks` de todas as cartas dos decks, com terreno básico: os decks de cada uma e as linhas da coleção que são dela |
 | `set_shared` | carta, cópias ou nada | `CardUse` |
 
+- **`cards` com `is_outdated`: a tela é obrigada a ler de novo.** A resposta vem em partes de 5 mil linhas, todas de uma leitura só, e uma gravação pode ser atendida entre duas delas. A lista é então a de antes da gravação, inteira e sem mistura, e chega depois da resposta dela. Conta qualquer mudança numa linha da coleção, também de outro local, e a ficha nova ou mudada de uma impressão que alguma linha usa, porque cada linha traz a ficha: enquanto `fetch_missing` grava, o aviso é comum, e a tela mostra a lista e lê outra vez quando ele acaba. O programa não repete sozinho: com gravações seguidas, não acabaria nunca. A coleção que cabe numa parte vem num pedido só, e aí `is_outdated` é sempre falso.
+- Desistir de `cards`, largando a espera, faz o banco soltar o que faltava mandar. Ele guarda até 4 leituras ao mesmo tempo; a quinta larga a que está parada há mais tempo sem pedir uma parte, e essa volta `ReadDropped`. A tela da coleção trata esse erro antes de chamar `explain`: lê do começo, sem mostrar mensagem.
 - Duas linhas só se juntam quando impressão, acabamento, condição, proxy, local e marca de troca são iguais. As etiquetas se somam. Cópia que o usuário não marcou nunca aparece para troca: a carta nova entra na linha com a mesma marca que ela traz.
 - As mudanças valem para a linha inteira, menos `move_copies`, que tira só as cópias pedidas e leva junto condição, etiquetas e marca de troca. É a chamada do "retirar de" do scanner: para desfazer, a tela move as mesmas cópias de volta, a partir da linha que recebeu, e as duas linhas ficam como eram. Se a parte se soma a uma linha que já existe, valem as etiquetas dela. Mover a linha inteira para junto de uma igual soma as etiquetas, e isso não se desfaz. Pedir mais cópias do que a linha tem é `Invalid`. Para mudar edição ou condição de só parte das cópias, a tela diminui a linha e adiciona as outras, em duas chamadas.
 - `CollectionWritten` traz todas as contagens já novas, então a tela não relê `shelves`.
