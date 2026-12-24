@@ -113,6 +113,49 @@ async function closedAt(what, place) {
   const focused = await run(`[...document.querySelectorAll('.card-row')].indexOf(document.activeElement?.closest('.card-row')) + 1`);
   if (focused !== place) throw new Error(`${what}: o foco devia estar na linha ${place}, e está na ${focused}`);
 }
+/** Um toque no meio da tela diz onde a página está nela. Ele não aperta nada. */
+async function calibrate(isLying) {
+  const [short, long] = shell('wm size').match(/(\d+)x(\d+)/).slice(1).map(Number);
+  screen = isLying ? { width: long, height: short } : { width: short, height: long };
+  const middle = [screen.width / 2, screen.height / 2];
+  await run(`addEventListener('click', (event) => { event.stopImmediatePropagation(); event.preventDefault(); }, { capture: true, once: true })`);
+  await touches();
+  shell(`input tap ${middle.join(' ')}`);
+  const { x, y } = await until('a página não viu o toque', () => run(`touches.find(({ type }) => type === 'pointerdown')`), 5_000);
+  const scale = await run('devicePixelRatio');
+  toScreen = (px, py) => [middle[0] + (px - x) * scale, middle[1] + (py - y) * scale];
+  await sleep(500);
+  const { left, width } = await stage();
+  return `a carta tem ${Math.round(width)} px de ${Math.round(screen.width / scale)}, a ${Math.round(toScreen(left, 0)[0] / scale)} da borda`;
+}
+const turn = (to) => shell(`settings put system accelerometer_rotation 0; settings put system user_rotation ${to}`);
+/** Gira a tela para outra posição: 0 é em pé, e 1 e 3 são deitada, para um lado e para o outro. */
+async function rotate(to) {
+  const before = await run('screen.orientation.angle');
+  turn(to);
+  await until('a tela não girou (não é defeito do aplicativo)', () => run(`screen.orientation.angle !== ${before} && (innerWidth > innerHeight) === ${to !== 0}`), 20_000);
+  // Os gestos do Android e a carta se ajeitam.
+  let last = '';
+  await until('a carta não parou no lugar depois do giro', async () => {
+    await sleep(500);
+    const now = JSON.stringify(await stage());
+    const isStill = now === last;
+    last = now;
+    return isStill;
+  }, 10_000);
+  return calibrate(to !== 0);
+}
+/** O gesto de voltar a partir de uma borda da tela. Devolve o que a página viu dele. */
+async function backFrom(side) {
+  const place = await spot();
+  const { top, height } = await stage();
+  const y = toScreen(0, top + height / 2)[1];
+  await run('places.splice(0)');
+  await touches();
+  shell(swipe([side === 'esquerda' ? 1 : screen.width - 2, y], [screen.width / 2, y], 200));
+  await closedAt(`da borda ${side}`, place);
+  return (await touches()).map(({ type }) => type).join(', ') || 'nada';
+}
 /** A imagem vem da rede, e aqui só se prova o dedo. */
 const forgetImages = () => {
   const strange = consoleErrors.splice(0).filter((error) => !error.includes('https://cards.scryfall.io/'));
@@ -136,19 +179,10 @@ await prove(out, {
     await until('o deck não abriu', async () => (await run(`document.querySelectorAll('.card-row').length`)) === LAST);
     names = await run(`[...document.querySelectorAll('.card-row .card-name')].map((e) => e.textContent)`);
     await open(1);
-    // Um toque no meio da tela diz onde a página está nela.
-    const [width, height] = shell('wm size').match(/(\d+)x(\d+)/).slice(1).map(Number);
-    screen = { width, height };
-    const middle = [width / 2, height / 2];
-    await touches();
-    shell(`input tap ${middle.join(' ')}`);
-    const { x, y } = await until('a página não viu o toque', () => run(`touches.find(({ type }) => type === 'pointerdown')`), 5_000);
-    const scale = await run('devicePixelRatio');
-    toScreen = (px, py) => [middle[0] + (px - x) * scale, middle[1] + (py - y) * scale];
+    const note = await calibrate(false);
     await shot('ampliada');
-    const { left, width: wide } = await stage();
     forgetImages();
-    return `a carta tem ${Math.round(wide)} px de ${Math.round(width / scale)}, a ${Math.round(left)} da borda`;
+    return note;
   },
   'arrastar para a esquerda vai à próxima e para a direita volta, sem dar a volta nas pontas': async () => {
     await passes('na primeira, para a direita', finger(0.4, 0, 400));
@@ -240,20 +274,35 @@ await prove(out, {
   },
   'o gesto de voltar, das duas bordas da tela, fecha a carta sem trocar, e o foco fica na linha dela': async () => {
     const notes = [];
-    for (const [side, from] of [['esquerda', 1], ['direita', screen.width - 2]]) {
-      const place = await spot();
-      const { top, height } = await stage();
-      const y = toScreen(0, top + height / 2)[1];
-      await run('places.splice(0)');
-      await touches();
-      shell(swipe([from, y], [screen.width / 2, y], 200));
-      await closedAt(`da borda ${side}`, place);
-      notes.push(`${side}: a página viu ${(await touches()).map(({ type }) => type).join(', ') || 'nada'}`);
+    for (const side of ['esquerda', 'direita']) {
+      notes.push(`${side}: a página viu ${await backFrom(side)}`);
       await shot(`voltou-${side}`);
       await open(3);
     }
     forgetImages();
     return notes.join('; ');
+  },
+  'com o celular deitado, arrastar da beira da carta troca, e o gesto de voltar fecha': async () => {
+    const notes = [];
+    try {
+      for (const to of [1, 3]) {
+        const place = await rotate(to);
+        await shot(`deitada-${to}`);
+        const { width } = await stage();
+        const inside = 4 / width;
+        await passes('deitado, da beira esquerda', finger(0.6, 0, 300, [inside, 0.5]), 2);
+        await passes('deitado, da beira direita', finger(-0.6, 0, 300, [1 - inside, 0.5]), 3);
+        notes.push(`${place}, e no gesto de voltar a página viu ${await backFrom('esquerda')}`);
+        await open(3);
+      }
+    } catch (error) {
+      // Só gira: medir aqui esconderia o erro.
+      turn(0);
+      throw error;
+    }
+    await rotate(0);
+    forgetImages();
+    return notes.join('; para o outro lado, ');
   },
   'a tecla de voltar fecha a carta, e o seguinte sai do deck': async () => {
     // Um arrasto antes: o foco tem de ir para a carta em que se parou, e não para a que se abriu.
