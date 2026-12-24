@@ -419,8 +419,13 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
     // desiste dela.
     let field = NodeRef::<html::Input>::new();
     let picked = move |_: ev::Event| {
-        let files = field.get_untracked().and_then(|field| field.files());
-        if let Some(file) = files.and_then(|files| files.get(0)) {
+        let Some(field) = field.get_untracked() else {
+            return;
+        };
+        let file = field.files().and_then(|files| files.get(0));
+        // Sem isto, escolher de novo o mesmo arquivo não avisa ninguém.
+        field.set_value("");
+        if let Some(file) = file {
             if !modal.is_open() {
                 modal.open();
             }
@@ -556,8 +561,6 @@ fn pick(backup: &Backup, field: NodeRef<html::Input>) -> AnyView {
     let backup = *backup;
     let choose = move |_: ev::MouseEvent| {
         if let Some(field) = field.get_untracked() {
-            // Sem isto, escolher de novo o mesmo arquivo não avisa ninguém.
-            field.set_value("");
             field.click();
         }
     };
