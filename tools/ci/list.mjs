@@ -62,8 +62,11 @@ function fakeScryfall(cards) {
   };
   globalThis.isOffline = false;
   globalThis.falls = false;
+  // Quantas gravações de lista foram ao banco.
+  globalThis.writes = 0;
   const { postMessage } = Worker.prototype;
   Worker.prototype.postMessage = function (...args) {
+    if (/add_cards|replace_cards/.test(JSON.stringify(args[0]))) globalThis.writes += 1;
     if (!falls) return postMessage.apply(this, args);
     globalThis.falls = false;
     setTimeout(() => this.dispatchEvent(new ErrorEvent('error', { message: 'queda de prova' })));
@@ -389,7 +392,12 @@ async function prove(browser, origin) {
   await saved('a lista somada', deck(2, 4), 'Lista somada ao deck. O deck tem agora 9 cartas.');
 
   await paste('3 Opt\n1 Contramágica');
-  await press('Somar ao deck');
+  const isDone = `writes && !document.querySelector('dialog[open], .deck-cards .card-note')
+    && document.querySelector('.deck-done').textContent.trim()`;
+  // Dois cliques na mesma hora, antes de o botão se desligar.
+  await run(`{ const add = ui.button('Somar ao deck'); writes = 0; add.click(); add.click(); }`);
+  await until('a janela fechada, sem nada por gravar', isDone);
+  expect('dois cliques seguidos somam uma vez', 1, await run('writes'));
   const more = 'Lista somada ao deck. O deck tem agora 13 cartas.';
   await saved('somada de novo, nas mesmas linhas', deck(3, 7), more);
 
@@ -401,8 +409,10 @@ async function prove(browser, origin) {
     'Das cartas da lista, 5 cópias saem do deck e nenhuma cópia entra. As cartas que não estão na lista ficam como estão.',
     await run('ui.question()'),
   );
-  const confirm = `[...document.querySelectorAll('dialog[open] button')].find((button) => button.textContent.trim() === 'Trocar').click()`;
-  await run(confirm);
+  const confirm = `[...document.querySelectorAll('dialog[open] button')].find((button) => button.textContent.trim() === 'Trocar')`;
+  await run(`{ const swap = ${confirm}; writes = 0; swap.click(); swap.click(); }`);
+  await until('a janela fechada, sem nada por gravar', isDone);
+  expect('dois cliques seguidos trocam uma vez', 1, await run('writes'));
   const less = 'Quantidades trocadas pelas da lista. O deck tem agora 8 cartas.';
   await saved('a quantidade trocada', deck(3, 2), less);
 
@@ -414,7 +424,7 @@ async function prove(browser, origin) {
     'Das cartas da lista, nenhuma cópia sai do deck e nenhuma cópia entra. 2 cópias mudam de edição ou de acabamento. As cartas que não estão na lista ficam como estão.',
     await run('ui.question()'),
   );
-  await run(confirm);
+  await run(`${confirm}.click()`);
   await saved('a edição trocada', deck(3, 2), less);
   const meta = `[...document.querySelectorAll('.deck-cards .card-row')].find((row) => row.textContent.includes('Opt')).querySelector('.card-meta').textContent`;
   expect('a edição é a da lista', true, (await run(meta)).includes('XLN'));
