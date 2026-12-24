@@ -845,7 +845,7 @@ fn by_name(names: &Names, keys: &[Wanted]) -> Vec<Value> {
         .collect()
 }
 
-pub(crate) async fn collection(inner: &Inner, ids: &[Value]) -> Result<Page, Failure> {
+async fn collection(inner: &Inner, ids: &[Value]) -> Result<Page, Failure> {
     let body = json!({ "identifiers": ids }).to_string();
     let text = inner.client.post("/cards/collection", body).await?;
     Ok(Page::read(&text)?)

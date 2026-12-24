@@ -63,8 +63,6 @@ const airplane = async (isOn) => {
 /** Outro processo segura o banco por mais tempo do que a gravação espera. */
 const holdBank = () => spawn(ADB, ['shell', `su 0 sh -c '(echo "BEGIN EXCLUSIVE;"; sleep 14) | sqlite3 ${DATABASE}'`], { stdio: 'ignore' });
 
-/** Encerra o aplicativo um instante depois de o diário do banco passar a valer, como no `app-deck.mjs`. */
-const CUTTER = `n=0; while [ $n -lt 3000000 ]; do n=$((n+1)); if [ -s ${DATABASE}-journal ]; then b=x; read -r -N 1 b < ${DATABASE}-journal 2>/dev/null; if [ -n "$b" ] && [ "$b" != x ]; then i=0; while [ $i -lt $2 ]; do i=$((i+1)); done; kill -9 $1; exit; fi; fi; done`;
 
 await prove(out, {
   'instala do zero e cria um deck': async () => {
@@ -197,8 +195,7 @@ await prove(out, {
       // As cartas vistas também se gravam: a mira só entra depois.
       await sleep(1_000);
       const before = pid();
-      const cutter = spawn(ADB, ['shell', `su 0 sh -s ${before} ${wait}`], { stdio: ['pipe', 'ignore', 'ignore'] });
-      cutter.stdin.end(CUTTER);
+      const cutter = device.cutDuringWrite(wait);
       await sleep(500);
       if (pid() !== before) throw new Error('morreu antes do toque (não é defeito do aplicativo)');
       await run(`(button('Adicionar').click(), true)`).catch(() => {});

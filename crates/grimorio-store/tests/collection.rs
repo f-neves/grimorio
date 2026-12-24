@@ -1939,4 +1939,27 @@ fn timings(file: &File) {
     clock("esvaziar", 1, &mut |_| {
         store.clear_collection(&Place::Everywhere).unwrap();
     });
+    // O arquivo só com nome e id, antes das fichas: 5 mil das impressões estão nos decks.
+    let list: Vec<_> = (0..20_000)
+        .map(|n| {
+            let id = format!("Carta {n}-0");
+            from_csv(loose(&format!("Outra {n}")), Some(&id))
+        })
+        .collect();
+    clock("importar 20 mil sem ficha", 1, &mut |_| {
+        let id = ImportId("sem ficha".into());
+        store.import_csv(&id, &list, None).unwrap();
+    });
+    clock("20 mil sem ficha: cópias para um deck", 5, &mut |_| {
+        store.deck_copies(&deck).unwrap();
+    });
+    clock("20 mil sem ficha: onde está uma carta", 5, &mut |_| {
+        store.find_cards(&[named("Carta 7")]).unwrap();
+    });
+    clock("20 mil sem ficha: decks de cada carta", 5, &mut |_| {
+        store.in_decks().unwrap();
+    });
+    clock("20 mil sem ficha: totais", 5, &mut |_| {
+        store.shelves().unwrap();
+    });
 }

@@ -54,8 +54,6 @@ async function leftSelection(deck) {
 const quantities = () => run(`[...document.querySelectorAll('.card-row')].map((r) => r.querySelector('.card-quantity')?.textContent.trim() ?? '1').join()`);
 const isWritten = () => until('a gravação não terminou', async () => !(await run(`!!document.querySelector('.card-row[aria-busy=true], dialog[open]')`)));
 
-/** Encerra o aplicativo um instante depois de o diário do banco passar a valer: `$1` é o processo, `$2` a espera. */
-const CUTTER = `n=0; while [ $n -lt 3000000 ]; do n=$((n+1)); if [ -s ${DATABASE}-journal ]; then b=x; read -r -N 1 b < ${DATABASE}-journal 2>/dev/null; if [ -n "$b" ] && [ "$b" != x ]; then i=0; while [ $i -lt $2 ]; do i=$((i+1)); done; kill -9 $1; exit; fi; fi; done`;
 const ADB = join(process.env.ANDROID_HOME, 'platform-tools/adb');
 
 await prove(out, {
@@ -212,8 +210,7 @@ await prove(out, {
     while (laps < 60 && seen.length < 3) {
       laps += 1;
       const before = pid();
-      const cutter = spawn(ADB, ['shell', `su 0 sh -s ${before} ${100 + ((laps * 37) % 300)}`], { stdio: ['pipe', 'ignore', 'ignore'] });
-      cutter.stdin.end(CUTTER);
+      const cutter = device.cutDuringWrite(100 + ((laps * 37) % 300));
       await sleep(500);
       // Quatro regravações do deck inteiro, sem esperar a resposta: a morte cai numa delas.
       const base = (laps % 9) * 100 + 100;

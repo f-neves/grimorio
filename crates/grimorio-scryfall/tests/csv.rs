@@ -11,11 +11,12 @@ mod common;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
-use common::{Fault, World, scene};
+use common::{Fault, World, poll, scene};
 use grimorio_core::csv::{CsvFound, CsvRow, CsvSearch, parse_collection_csv};
 use grimorio_core::decks::Printing;
-use grimorio_core::search::SearchError;
+use grimorio_core::search::{CardSearch, SearchError};
 use grimorio_scryfall::Scryfall;
 use serde_json::{Value, json};
 
@@ -85,6 +86,11 @@ fn resolve(world: &World, search: &Scryfall, lines: &[&str]) -> Vec<String> {
             format!("{} {} {}", p.set_code, p.collector_number, p.lang)
         }
         CsvFound::Unreached(SearchError::Offline) => "sem rede".to_owned(),
+        CsvFound::Unreached(SearchError::Busy) => "espera".to_owned(),
+        CsvFound::Versions(Some(card)) => {
+            let p = &card.printing;
+            format!("escolher: {} {} {}", p.set_code, p.collector_number, p.lang)
+        }
         other => format!("{other:?}"),
     };
     found.iter().map(describe).collect()
@@ -107,7 +113,7 @@ fn asked(world: &World) -> Vec<String> {
 #[test]
 fn what_needs_no_network() {
     let (world, _, search) = scene();
-    let only_id = format!("Opt,,,Portuguese,{},1", id(1));
+    let only_id = format!("Opt,,,,{},1", id(1));
     let found = resolve(
         &world,
         &search,
@@ -189,7 +195,7 @@ fn a_set_without_a_number() {
             "Ponderar,lrw,,,,1",
         ],
     );
-    assert_eq!(found, ["Versions", "dmr 60 en", "Lost", "lrw 79 pt"]);
+    assert_eq!(found, ["Versions(None)", "dmr 60 en", "Lost", "lrw 79 pt"]);
     let asked = asked(&world);
     assert!(asked[1].contains("Ponder") && !asked[1].contains("Ponderar"));
 }
@@ -232,7 +238,8 @@ fn the_name_must_agree() {
         page(&[raw(2, "Negate", "dmr 60 en")]),
     ]);
     let with_id = format!("Opt,dmr,60,,{},1", id(1));
-    assert_eq!(resolve(&world, &search, &[&with_id]), ["Lost"]);
+    let found = resolve(&world, &search, &[&with_id]);
+    assert_eq!(found, ["escolher: dmr 1 en"]);
 }
 
 /// O que o aparelho já viu não vai à rede, e o que chega fica nele.
@@ -245,7 +252,7 @@ fn the_device_answers_first() {
         printing(3, "Negate", "plst DD1-33 en", None),
     ];
     device.seen.borrow_mut().extend(seen);
-    let by_id = format!("Opt,xln,1,,{},1", id(2));
+    let by_id = format!("Opt,dmr,60,,{},1", id(2));
     let lines = [
         "Opt,dmr,60,,,1",
         "Opt,dmr,60,pt,,1",
@@ -318,4 +325,134 @@ fn a_refused_line_does_not_stop_the_others() {
     let found = resolve(&world, &search, &["Karn,dom,1,,,1", "Opt,xx1,1,,,1"]);
     assert_eq!(found[0], "dom 1 en");
     assert!(found[1].starts_with("Unreached(Failed"), "{}", found[1]);
+}
+
+/// O que o arquivo escreve vale mais que o id. Não se achando, o usuário vê as duas edições.
+#[test]
+fn the_written_edition_wins_over_the_id() {
+    let (world, device, search) = scene();
+    let line = |rest: &str, last| format!("{rest},{},1", id(last));
+    // Os ids são todos de impressões em inglês.
+    let lines = [
+        line("Opt,dmr,60,Portuguese", 1),
+        line("Karn,,,pt", 2),
+        line("Negate,m11,68,klingon", 3),
+        line("Ponder,lrw,79,", 4),
+        line("Shock,,,English", 5),
+        line("Duress,m11,,", 6),
+    ];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    world.fail([
+        page(&[
+            raw(1, "Opt", "dmr 60 en"),
+            raw(2, "Karn", "dom 1 en"),
+            raw(3, "Negate", "m11 68 en"),
+            raw(4, "Ponder", "m10 68 en"),
+            raw(5, "Shock", "m21 159 en"),
+            raw(6, "Duress", "m11 91 en"),
+        ]),
+        page(&[]),
+        page(&[raw(7, "Opt", "dmr 60 pt")]),
+    ]);
+    let expected = [
+        "dmr 60 pt",
+        "escolher: dom 1 en",
+        "escolher: m11 68 en",
+        "escolher: m10 68 en",
+        "m21 159 en",
+        "m11 91 en",
+    ];
+    assert_eq!(resolve(&world, &search, &lines), expected);
+    // O id em português é a mesma coleção e o mesmo número.
+    let sent = asked(&world);
+    assert!(
+        sent[2].contains("dom") && sent[2].contains("lang%3Apt"),
+        "{}",
+        sent[2]
+    );
+
+    // Com a impressão do id no aparelho é igual, e a escrita por inteiro nem pergunta dele.
+    let seen = printing(8, "Island", "m11 234 pt", Some("Ilha"));
+    device.seen.borrow_mut().push(seen);
+    let whole = line("Island,m11,234,pt", 9);
+    assert_eq!(
+        resolve(&world, &search, &[lines[0], &whole]),
+        ["dmr 60 pt", "m11 234 pt"]
+    );
+    assert_eq!(asked(&world).len(), 3);
+}
+
+/// Largar a resposta não manda mais nada, e o que já chegou fica no aparelho.
+#[test]
+fn leaving_in_the_middle_sends_nothing_more() {
+    let (world, device, search) = scene();
+    let lines: Vec<String> = (0..200).map(|n| format!("Carta {n},tst,{n},,,1")).collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    world.fail([page(&[raw(0, "Carta 0", "tst 0 en")]), page(&[])]);
+    let mut found = search.resolve_csv(rows(&lines), Box::new(|_| ()));
+    while world.times().len() < 2 {
+        assert!(poll(&mut found).is_pending());
+        world.tick();
+    }
+    drop(found);
+    while world.tick() {}
+    assert_eq!((world.times().len(), device.seen.borrow().len()), (2, 1));
+}
+
+/// O 429 passa se a espera é curta. Se é longa, a tela sabe logo.
+#[test]
+fn when_scryfall_asks_to_wait() {
+    let (world, _, search) = scene();
+    world.fail([
+        Fault::Status(429, Some(3)),
+        page(&[raw(1, "Karn", "dom 1 en")]),
+    ]);
+    assert_eq!(resolve(&world, &search, &["Karn,dom,1,,,1"]), ["dom 1 en"]);
+    let times = world.times();
+    assert!(times[1].saturating_sub(times[0]) >= Duration::from_secs(3));
+    world.fail([Fault::Status(429, Some(60))]);
+    assert_eq!(resolve(&world, &search, &["Opt,dmr,60,,,1"]), ["espera"]);
+    assert_eq!(world.times().len(), 3);
+}
+
+/// A resposta que não cabe numa página se pergunta em partes.
+#[test]
+fn an_answer_with_more_pages_is_split() {
+    let (world, _, search) = scene();
+    let more = |cards: &[Value]| Fault::Says(json!({ "data": cards, "has_more": true }));
+    // Os idiomas vão em ordem: o inglês primeiro.
+    world.fail([
+        // Sozinha e com mais páginas: não se sabe se é a única versão.
+        more(&[raw(3, "Forest", "m11 246 en")]),
+        more(&[raw(1, "Karn", "dom 1 pt")]),
+        page(&[raw(2, "Opt", "dmr 60 pt")]),
+        page(&[raw(1, "Karn", "dom 1 pt")]),
+    ]);
+    let lines = ["Karn,dom,1,pt,,1", "Opt,dmr,60,pt,,1", "Forest,m11,,en,,1"];
+    let found = resolve(&world, &search, &lines);
+    assert_eq!(found, ["dom 1 pt", "dmr 60 pt", "Versions(None)"]);
+    assert_eq!(asked(&world).len(), 4);
+}
+
+/// Quem digita passa na frente da importação.
+#[test]
+fn typing_goes_ahead() {
+    let (world, _, search) = scene();
+    let lines: Vec<String> = (0..300).map(|n| format!("Carta {n},tst,{n},,,1")).collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    world.fail((0..6).map(|_| page(&[])));
+    let mut import = search.resolve_csv(rows(&lines), Box::new(|_| ()));
+    while world.times().is_empty() {
+        assert!(poll(&mut import).is_pending());
+        world.tick();
+    }
+    let mut typed = search.search("opt".to_owned());
+    while poll(&mut typed).is_pending() {
+        assert!(poll(&mut import).is_pending());
+        world.tick();
+    }
+    let sent = asked(&world);
+    assert!(sent[1].starts_with("http"), "{sent:?}");
+    drop(typed);
+    world.run(import);
 }
