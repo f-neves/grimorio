@@ -132,25 +132,29 @@ await prove(out, {
   },
   'dois toques seguidos em "Somar ao deck" somam uma vez só': async () => {
     await paste('1 Cancel', '1 linha lida: 1 entra no deck, com 1 carta.');
-    // Cada toque é um evento à parte, como os do dedo: o seguinte vem logo, no quadro seguinte e 100 ms depois.
-    const taps = await run(`await (async () => {
-      const tap = () => { const found = button('Somar ao deck'); found?.click(); return found ? 1 : 0; };
-      let taps = tap();
+    // Cada toque é um evento à parte, como os do dedo: o seguinte vem logo, no quadro seguinte e
+    // 100 ms depois. Todos no mesmo botão, que muda de texto enquanto grava.
+    const seen = await run(`await (async () => {
+      const target = button('Somar ao deck');
+      const seen = [];
+      const tap = () => { if (target.isConnected) seen.push(target.innerText + (target.disabled ? ' (desligado)' : '')); target.click(); };
+      tap();
       await new Promise((ok) => setTimeout(ok));
-      taps += tap();
+      tap();
       await new Promise(requestAnimationFrame);
-      taps += tap();
+      tap();
       await new Promise((ok) => setTimeout(ok, 100));
-      return taps + tap();
+      tap();
+      return seen;
     })()`);
-    if (taps < 2) throw new Error('o segundo toque não achou o botão (não é defeito do aplicativo)');
+    if (seen.length < 2) throw new Error('o botão saiu antes do segundo toque (não é defeito do aplicativo)');
     await until('a janela não fechou', async () => (await dialogs()) === 0, 15_000);
     // Tempo para uma segunda gravação, se houver.
     await sleep(2_000);
     await stop();
     fileHas('dois-toques', 'main 2 Cancel nonfoil 0, main 4 Counterspell nonfoil 0, main 5 Lightning Bolt nonfoil 0, side 3 Negate foil 0');
     await readsBack('Main 2 Cancel Nonfoil, Main 4 Counterspell Nonfoil, Main 5 Lightning Bolt Nonfoil, Side 3 Negate Foil');
-    return `${taps} toques no botão`;
+    return `em cada toque, o botão era: ${seen.join(", ")}`;
   },
   'morto durante a soma, a lista entra inteira ou não entra': async () => {
     const seen = [];
