@@ -1,0 +1,408 @@
+"""Usa o Prova Captura como uma pessoa usaria, num emulador já ligado, e confere o que ficou no disco.
+
+    python prova.py <captura-8.apk> <pasta de saída>
+
+A montagem é a de 8 cartas. As fotos são da cena do emulador.
+"""
+
+import json
+import re
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+PACKAGE = "com.neves.grimorio.prova"
+ROOT = f"/sdcard/Android/data/{PACKAGE}/files/capturas"
+CARDS = 8
+ADB = str(Path(__import__("os").environ["ANDROID_HOME"]) / "platform-tools" / "adb")
+apk, out = Path(sys.argv[1]), Path(sys.argv[2])
+out.mkdir(parents=True, exist_ok=True)
+
+
+def adb(*args, check=True, binary=False):
+    done = subprocess.run([ADB, *args], capture_output=True, timeout=600)
+    if check and done.returncode:
+        raise RuntimeError(f"adb {' '.join(args)}: {done.stderr.decode()}{done.stdout.decode()}")
+    return done.stdout if binary else done.stdout.decode(errors="replace").strip()
+
+
+def shell(command, check=True):
+    return adb("shell", command, check=check)
+
+
+def root(command, check=True):
+    return shell(f"su 0 sh -c '{command}'", check=check)
+
+
+def nodes():
+    for _ in range(5):
+        text = adb("exec-out", "uiautomator", "dump", "/dev/tty", check=False)
+        start, end = text.find("<?xml"), text.rfind("</hierarchy>")
+        if start >= 0 and end > 0:
+            return [node.attrib for node in ET.fromstring(text[start:end + 12]).iter("node")]
+        time.sleep(1)
+    raise RuntimeError(f"a tela não respondeu: {text[:200]}")
+
+
+def words():
+    return " | ".join(filter(None, (n["text"] or n["content-desc"] for n in nodes())))
+
+
+def find(pattern, is_ready=True):
+    for node in nodes():
+        label = node["text"] or node["content-desc"]
+        if re.fullmatch(pattern, label, re.S) and (node["enabled"] == "true" or not is_ready):
+            return node
+    return None
+
+
+def wait(pattern, timeout=40, is_ready=True):
+    limit = time.time() + timeout
+    while time.time() < limit:
+        node = find(pattern, is_ready)
+        if node:
+            return node
+        time.sleep(0.4)
+    raise RuntimeError(f"não apareceu {pattern!r}. Na tela: {words()}")
+
+
+def touch(node):
+    left, top, right, bottom = map(int, re.findall(r"\d+", node["bounds"]))
+    shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+
+
+def tap(pattern, timeout=40):
+    """Toca no texto, rolando a tela se ele estiver mais embaixo."""
+    limit = time.time() + timeout
+    while time.time() < limit:
+        node = find(pattern)
+        if node:
+            touch(node)
+            time.sleep(0.6)
+            return
+        shell("input swipe 540 1700 540 900 200")
+        time.sleep(0.6)
+    raise RuntimeError(f"não achei {pattern!r}. Na tela: {words()}")
+
+
+def shot(name):
+    (out / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p", binary=True))
+
+
+def need(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def launch():
+    shell(f"am start -W -n {PACKAGE}/.MainActivity")
+
+
+def folders():
+    session = root(f"ls {ROOT}", check=False).split()
+    return root(f"ls {ROOT}/{session[0]}").split() if session else []
+
+
+def session_folder():
+    found = root(f"ls {ROOT}").split()
+    need(len(found) == 1, f"esperava uma sessão, e há {found}")
+    return f"{ROOT}/{found[0]}"
+
+
+def capture(card):
+    """Uma captura, com a abertura da pilha se for a primeira dela."""
+    limit = time.time() + 40
+    while not find(rf"Carta {card} de {CARDS}"):
+        need(time.time() < limit, f"a carta {card} não chegou. Na tela: {words()}")
+        for button in ("Próxima pilha", "Abrir a câmera"):
+            node = find(button)
+            if node:
+                touch(node)
+                time.sleep(1)
+                break
+    wait("Capturar")
+    start = time.time()
+    tap("Capturar")
+    # Acabou quando o botão volta, ou quando a pilha fecha.
+    wait(r"Capturar|.*pilha pronta", timeout=60)
+    need(not find(r"Não gravou.*"), f"não gravou: {words()}")
+    return time.time() - start
+
+
+def installs():
+    adb("uninstall", PACKAGE, check=False)
+    need("Success" in adb("install", str(apk)), "não instalou")
+    shell("logcat -c", check=False)
+    launch()
+    wait("Prova Captura")
+    shot("01-comeco")
+
+
+def denied():
+    tap("Começar")
+    tap(r"Don.t allow", timeout=20)
+    wait("Sem a câmera não dá para gravar")
+    shot("02-sem-permissao")
+    shell(f"pm grant {PACKAGE} android.permission.CAMERA")
+    # Dar a permissão pelo adb não fecha o aplicativo; tirar fecharia.
+    tap("Tentar de novo")
+    wait("Abrir a câmera")
+    shot("03-pilha")
+
+
+def first():
+    tap("Abrir a câmera")
+    wait("Capturar")
+    time.sleep(2)
+    shot("04-camera")
+    took = [capture(1)]
+    shot("05-gravada")
+    took.append(capture(2))
+    wait(r".*pilha pronta")
+    shot("06-revisao")
+    return f"{took[0]:.1f} s e {took[1]:.1f} s por captura, do toque ao botão de volta"
+
+
+def killed():
+    """Fechado no meio de uma gravação, não deixa captura pela metade, e continua na mesma carta."""
+    tap("Próxima pilha")
+    tap("Abrir a câmera")
+    wait("Capturar")
+    tap("Capturar")
+    shell(f"am force-stop {PACKAGE}")
+    before = folders()
+    launch()
+    wait("Prova Captura")
+    left = wait(r"Primeira metade: faltam \d+ cartas\.")["text"]
+    after = folders()
+    need(sorted(after) == ["001-boa", "002-boa", "sessao.json"], f"sobrou no disco: {after}")
+    need("faltam 6" in left, left)
+    shot("07-retomada")
+    tap("Continuar")
+    capture(3)
+    return f"no instante da queda havia {before}"
+
+
+def between_names():
+    """Fechado entre as duas trocas de nome da regravação: a captura antiga volta."""
+    shell(f"am force-stop {PACKAGE}")
+    folder = session_folder()
+    root(f"mv {folder}/002-boa {folder}/trocando")
+    root(f"mkdir {folder}/gravando")
+    launch()
+    wait("Continuar")
+    need("002-boa" in folders() and "trocando" not in folders() and "gravando" not in folders(), f"ficou {folders()}")
+
+
+def skips_and_redoes():
+    tap("Continuar")
+    capture(4)
+    wait(r".*pilha pronta")
+    tap("Carta 4")
+    tap("Regravar")
+    before = root(f"stat -c %Y {session_folder()}/004-boa/captura.json")
+    wait("Capturar")
+    tap("Capturar")
+    wait(r".*pilha pronta", timeout=60)
+    need(root(f"stat -c %Y {session_folder()}/004-boa/captura.json") != before, "não regravou")
+    tap("Próxima pilha")
+    tap("Abrir a câmera")
+    wait("Pular")
+    tap("Pular")
+    wait(r".*pilha pronta")
+    need("005-boa.pulada" in folders(), f"não pulou: {folders()}")
+    tap("Próxima pilha")
+
+
+def background():
+    """Sair e voltar pela tela inicial do celular: a câmera volta."""
+    tap("Abrir a câmera")
+    wait("Capturar")
+    shell("input keyevent HOME")
+    time.sleep(3)
+    in_use = "Client package: " + PACKAGE in shell("dumpsys media.camera", check=False)
+    need(not in_use, "a câmera continuou presa com o aplicativo atrás")
+    launch()
+    wait("Capturar")
+    time.sleep(2)
+    capture(6)
+
+
+def half():
+    for card in (7, 8):
+        capture(card)
+    tap("Terminar esta metade")
+    wait("Primeira metade pronta")
+    shot("08-metade")
+
+
+def pack():
+    tap("Preparar para copiar")
+    wait(r"(?i)save", timeout=60)
+    shot("09-pasta")
+    tap(r"(?i)save")
+    wait("Cópia pronta e conferida", timeout=120)
+    shot("10-copiada")
+    place = root("find /sdcard -name prova-captura-boa.zip").splitlines()
+    need(len(place) == 1, f"achei {place}")
+    root(f"cp {place[0]} /data/local/tmp/copia.zip && chmod 644 /data/local/tmp/copia.zip")
+    adb("pull", "/data/local/tmp/copia.zip", str(out / "copia.zip"))
+    with zipfile.ZipFile(out / "copia.zip") as copy:
+        need(copy.testzip() is None, "o arquivo está estragado")
+        names = copy.namelist()
+        records = [json.loads(copy.read(n)) for n in names if n.endswith("/captura.json")]
+    need(len(records) == 7, f"vieram {len(records)} capturas")
+    need(any(n.endswith("/sessao.json") for n in names), "faltou o registro da sessão")
+    tap("Voltar ao começo")
+    return f"{len(names)} arquivos"
+
+
+def measures():
+    """O registro bate com os arquivos, e quanto pesa cada captura."""
+    lines, totals = [], []
+    with zipfile.ZipFile(out / "copia.zip") as copy:
+        folder = copy.namelist()[0].split("/")[0]
+        info = json.loads(copy.read(f"{folder}/sessao.json"))
+        for name in sorted(n for n in copy.namelist() if n.endswith("/captura.json")):
+            record = json.loads(copy.read(name))
+            kinds = [f["kind"] for f in record["files"]]
+            need(kinds == ["live"] * 3 + ["high"] * 2 + ["photo"], f"{name}: {kinds} {record['highError']}")
+            for file in record["files"]:
+                data = copy.read(name.replace("captura.json", file["name"]))
+                need(len(data) == file["bytes"], f"{name}: {file['name']} com outro tamanho")
+                left, top, right, bottom = file["crop"]
+                need(jpeg_size(data) == (right - left, bottom - top), f"{file['name']}: {jpeg_size(data)} e recorte {file['crop']}")
+            totals.append(sum(f["bytes"] for f in record["files"]))
+            if len(totals) == 1:
+                (out / "captura-exemplo.json").write_text(json.dumps(record, indent=1), encoding="utf-8")
+                for file in record["files"]:
+                    lines.append(f"    {file['name']}: {file['sourceWidth']}x{file['sourceHeight']}, recorte {file['crop']}, giro {file['rotation']}, {file['bytes']} bytes, nitidez {file.get('sharpness', 0):.0f}")
+                (out / "exemplo.jpg").write_bytes(copy.read(name.replace("captura.json", "ao-vivo-1.jpg")))
+                (out / "exemplo-foto.jpg").write_bytes(copy.read(name.replace("captura.json", "foto.jpg")))
+            lines.append(f"    carta {record['card']}: tempos {record['times']}")
+    lines.append(f"    por captura: {min(totals)} a {max(totals)} bytes, média {sum(totals) // len(totals)}")
+    lines.append(f"    câmera: {info['camera']}")
+    return "\n" + "\n".join(lines)
+
+
+def jpeg_size(data):
+    at = 2
+    while True:
+        need(data[at] == 0xFF, "JPEG estranho")
+        kind, length = data[at + 1], int.from_bytes(data[at + 2:at + 4])
+        if kind in (0xC0, 0xC1, 0xC2):
+            return int.from_bytes(data[at + 7:at + 9]), int.from_bytes(data[at + 5:at + 7])
+        at += 2 + length
+
+
+def no_space():
+    """Com o disco quase cheio, não começa a metade e diz quanto falta."""
+    free = int(shell("stat -f -c '%a %S' /data").split()[0]) * int(shell("stat -f -c '%a %S' /data").split()[1])
+    root(f"fallocate -l {free - 700_000_000} /data/local/tmp/cheio")
+    try:
+        tap("Continuar")
+        tap("Luz fraca, carta na mesa")
+        wait("Falta espaço")
+        shot("11-sem-espaco")
+        message = wait(r"Preciso de .*")["text"]
+        tap("Entendi")
+    finally:
+        root("rm -f /data/local/tmp/cheio")
+    return message
+
+
+def full_during():
+    """O disco enche com a câmera aberta: para na carta e guarda o que há."""
+    shell("input keyevent BACK")
+    wait("Prova Captura")
+    tap("Continuar")
+    tap("Abrir a câmera")
+    wait("Capturar")
+    blocks, size = map(int, shell("stat -f -c '%a %S' /data").split())
+    root(f"fallocate -l {blocks * size - 700_000_000} /data/local/tmp/cheio")
+    try:
+        tap("Capturar")
+        wait("Pouco espaço no celular")
+        shot("12-encheu")
+    finally:
+        root("rm -f /data/local/tmp/cheio")
+    tap("Voltar ao começo")
+
+
+def erases_half():
+    tap("Apagar esta metade")
+    wait("Apagar esta metade\\?")
+    tap("Apagar")
+    wait("Feita, copiada e apagada deste celular.")
+    need(not [f for f in folders() if "-boa" in f], f"sobrou {folders()}")
+    need(find(r"Segunda metade: faltam 8 cartas\."), f"perdeu o andamento: {words()}")
+    shot("13-apagada")
+
+
+def second_half():
+    tap("Continuar")
+    for card in range(1, CARDS + 1):
+        capture(card)
+    tap("Terminar esta metade")
+    wait("Segunda metade pronta")
+    tap("Parar por agora")
+    wait("As duas metades estão prontas.*")
+    shot("14-pronto")
+
+
+def erases_all():
+    tap("Apagar tudo e recomeçar")
+    wait("Apagar tudo\\?")
+    tap("Apagar tudo")
+    wait("Começar")
+    left = root(f"find {ROOT} -type f")
+    need(left == f"{ROOT}/.nomedia", f"sobrou {left}")
+
+
+def quiet():
+    """Nenhuma queda, e nada das fotos no registro do Android."""
+    log = adb("logcat", "-d", "-b", "main,system,crash", check=False)
+    (out / "logcat.txt").write_text(log, encoding="utf-8")
+    for sign in (f"Process: {PACKAGE}", f"ANR in {PACKAGE}"):
+        need(sign not in log, f"o Android registrou {sign}")
+    pid = shell(f"pidof {PACKAGE}", check=False)
+    sockets = root(f"cat /proc/{pid}/net/tcp /proc/{pid}/net/tcp6 | wc -l", check=False) if pid else "?"
+    uid = re.search(r"userId=(\d+)", shell(f"dumpsys package {PACKAGE}")).group(1)
+    groups = root(f"grep Groups /proc/{pid}/status") if pid else ""
+    # O grupo 3003 é o que deixa um processo abrir rede.
+    need("3003" not in groups.split(), f"o processo pode abrir rede: {groups}")
+    return f"uid {uid}, {groups!r}, {sockets} linhas de tcp do aparelho"
+
+
+STEPS = [
+    ("instala e abre", installs),
+    ("sem permissão, explica; com ela, segue", denied),
+    ("grava a primeira pilha", first),
+    ("fechado durante a gravação", killed),
+    ("fechado entre as trocas de nome", between_names),
+    ("regrava e pula", skips_and_redoes),
+    ("sai e volta com a câmera aberta", background),
+    ("termina a metade", half),
+    ("prepara para copiar", pack),
+    ("registro e tamanho", measures),
+    ("sem espaço para começar", no_space),
+    ("o espaço acaba no meio", full_during),
+    ("apaga a metade copiada", erases_half),
+    ("segunda metade", second_half),
+    ("apaga tudo", erases_all),
+    ("sem queda e sem rede", quiet),
+]
+
+for name, step in STEPS:
+    begin = time.time()
+    try:
+        note = step()
+        print(f"passou {name} ({time.time() - begin:.0f} s){f': {note}' if note else ''}", flush=True)
+    except Exception as error:
+        print(f"::error::FALHOU {name}: {error}", flush=True)
+        shot("falha")
+        (out / "logcat.txt").write_text(adb("logcat", "-d", "-b", "main,system,crash", check=False), encoding="utf-8")
+        sys.exit(1)

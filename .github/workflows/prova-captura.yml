@@ -1,0 +1,74 @@
+# O Prova Captura: monta o APK de teste da câmera e o usa num emulador.
+# Só neste ramo, que não vai ao main. Sem segredo, sem escrita e sem cache.
+#
+# As telas guardadas mostram a cena de mentira do emulador. O APK sai sem assinatura.
+name: Prova Captura
+
+on:
+  push:
+    branches: [prova/captura]
+    paths:
+      - provas/captura/**
+      - .github/workflows/prova-captura.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prova-captura
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: APK e emulador
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build-tools
+        run: tools/ci/android.sh >> "$GITHUB_ENV"
+      - name: Montagem de 120 cartas e a de 8, para o roteiro
+        working-directory: provas/captura
+        run: |
+          mkdir -p "$RUNNER_TEMP/apk"
+          for cards in 120 8; do
+            bash gradlew --no-daemon --quiet -Pcards=$cards :app:assembleRelease
+            cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/apk/captura-$cards-sem-assinatura.apk"
+          done
+      - name: Permissões do APK pronto
+        run: |
+          for cards in 120 8; do
+            bash provas/captura/confere.sh "$RUNNER_TEMP/apk/captura-$cards-sem-assinatura.apk"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prova-captura-sem-assinatura
+          path: ${{ runner.temp }}/apk/captura-120-sem-assinatura.apk
+          retention-days: 7
+      # A chave nasce e morre na rodada.
+      - name: Assinatura da rodada
+        run: |
+          key=$RUNNER_TEMP/rodada.jks
+          keytool -genkeypair -keystore "$key" -storepass rodada -alias rodada -keyalg RSA -keysize 2048 -validity 2 -dname CN=rodada
+          "$BUILD_TOOLS/zipalign" -P 16 4 "$RUNNER_TEMP/apk/captura-8-sem-assinatura.apk" "$RUNNER_TEMP/a.apk"
+          "$BUILD_TOOLS/apksigner" sign --ks "$key" --ks-pass pass:rodada --out "$RUNNER_TEMP/captura-8.apk" "$RUNNER_TEMP/a.apk"
+      # O emulador dos outros roteiros não tem câmera. Este usa a cena virtual.
+      - name: Emulador com câmera
+        run: |
+          sed 's/-camera-back none/-camera-back virtualscene/' tools/ci/emulator.sh > "$RUNNER_TEMP/emulador.sh"
+          grep -q 'camera-back virtualscene' "$RUNNER_TEMP/emulador.sh"
+          bash "$RUNNER_TEMP/emulador.sh" 34 "$RUNNER_TEMP/emulador.txt"
+      - name: Roteiro
+        run: python3 provas/captura/prova.py "$RUNNER_TEMP/captura-8.apk" saida
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: telas
+          path: |
+            saida/
+            !saida/copia.zip
+            ${{ runner.temp }}/emulador.txt
+          if-no-files-found: ignore
+          retention-days: 3
