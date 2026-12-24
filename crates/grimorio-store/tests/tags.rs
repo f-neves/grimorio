@@ -184,7 +184,7 @@ fn put_and_take(file: &File) {
     let first = store
         .tag_collection(&ids[..1], &edit(&[&ramp], &[]))
         .unwrap();
-    assert_eq!(first.changed[0].tags, [ramp.clone()]);
+    assert_eq!(first.changed[0].tags, std::slice::from_ref(&ramp));
     // Só voltam as linhas que mudaram. A ordem é a de quem pôs.
     let both = edit(&[&ramp, &combo], &[]);
     let written = store.tag_collection(&ids, &both).unwrap();
@@ -371,9 +371,9 @@ fn random_edits(_: &File) {
                     let gone = keys.remove(2 + roll(keys.len() - 2));
                     let had = model.values().filter(|tags| tags.contains(&gone)).count();
                     assert_eq!(store.delete_tag(&gone), Ok(had as u64));
-                    model
-                        .values_mut()
-                        .for_each(|tags| tags.retain(|tag| *tag != gone));
+                    for tags in model.values_mut() {
+                        tags.retain(|tag| *tag != gone);
+                    }
                 }
                 2 if keys.len() > 2 => {
                     let at = 2 + roll(keys.len() - 2);

@@ -325,7 +325,7 @@ mod tests {
         CardIndex, IndexFile, KnownCards, LearnedPrinting, UnknownPrinting,
     };
     use grimorio_core::storage::{Reply, StoreError, StoreStatus};
-    use grimorio_core::tags::{TagChange, TagEdit, TagStore};
+    use grimorio_core::tags::{TagChange, TagEdit};
     use grimorio_store::{BackupFolder, Store};
     use rusqlite::Connection;
 
@@ -805,7 +805,7 @@ mod tests {
     fn tags_cross_as_they_are() {
         let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
         let remote = Rc::new(Remote(Wire(Rc::new(RefCell::new(store)))));
-        let tags: Rc<dyn TagStore> = remote.clone();
+        let tags: Rc<dyn grimorio_core::tags::TagStore> = remote.clone();
         let made = now(tags.create("Combo".into(), None)).unwrap();
         assert!(made.is_new);
         let key = made.tag.key;
@@ -816,9 +816,9 @@ mod tests {
             put: vec![key.clone()],
             take: Vec::new(),
         };
-        let owned = now(remote.create_location("Um".into())).unwrap().id;
-        let owned = now(CollectionStore::add_card(&*remote, owned(&owned, 1))).unwrap();
-        let ids = vec![owned.changed[0].id.clone()];
+        let place = now(remote.create_location("Um".into())).unwrap().id;
+        let added = now(CollectionStore::add_card(&*remote, owned(&place, 1))).unwrap();
+        let ids = vec![added.changed[0].id.clone()];
         let written = now(CollectionStore::tag_cards(&*remote, ids, edit.clone())).unwrap();
         assert_eq!(written.changed[0].tags, edit.put);
         let deck = now(DeckStore::create(&*remote, "Um".into(), None))
