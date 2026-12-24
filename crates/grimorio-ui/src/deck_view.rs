@@ -2,7 +2,7 @@
 
 use grimorio_core::{
     card_filter::{printing_colors, searchable_names},
-    card_meta::{Color, TypeGroup},
+    card_meta::{Color, TypeGroup, is_land},
     card_sort::{SortMode, SortableCard, sort_cards},
     deck_import::CardZone,
     decks::{DeckCard, DeckCardId},
@@ -31,8 +31,7 @@ pub(crate) fn zone_label(zone: CardZone) -> &'static str {
 }
 
 pub(crate) fn type_group(card: &DeckCard) -> TypeGroup {
-    let printing = card.printing.as_ref();
-    TypeGroup::of(printing.map(|printing| &*printing.type_line))
+    TypeGroup::of(card.printing.as_ref())
 }
 
 pub(crate) fn colors(card: &DeckCard, use_identity: bool) -> &[Color] {
@@ -90,7 +89,7 @@ pub(crate) fn sections(
         SortableCard {
             name: &card.name,
             colors: printing.map(|_| colors(card, use_identity)),
-            type_line: printing.map(|printing| &*printing.type_line),
+            is_land: is_land(printing),
             mana_value: printing.map(|printing| printing.mana_value),
             quantity: card.quantity.into(),
             set_code: printing.map(|printing| &*printing.set_code),

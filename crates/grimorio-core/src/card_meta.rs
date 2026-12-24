@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::decks::Printing;
 use crate::text::{has_word, normalize_name};
 
 /// Grupo de tipo, na ordem de uma lista de deck.
@@ -31,10 +32,10 @@ impl TypeGroup {
         Self::Other,
     ];
 
-    /// Grupo a partir da linha de tipo do Scryfall. Criatura vence artefato e
-    /// encantamento, e terreno vence artefato. Sem linha de tipo, `Other`.
-    pub fn of(type_line: Option<&str>) -> Self {
-        let line = type_line.unwrap_or_default().to_lowercase();
+    /// Grupo da carta fora do campo. Criatura vence artefato e encantamento, e terreno vence
+    /// artefato. Sem os dados, `Other`.
+    pub fn of(printing: Option<&Printing>) -> Self {
+        let line = own_types(printing).to_lowercase();
         [
             ("creature", Self::Creature),
             ("planeswalker", Self::Planeswalker),
@@ -65,11 +66,28 @@ impl TypeGroup {
     }
 }
 
-pub fn is_land(type_line: Option<&str>) -> bool {
-    type_line
-        .unwrap_or_default()
-        .to_lowercase()
-        .contains("land")
+/// Os tipos que a carta tem fora do campo. A de duas faces é a da frente: a Saga que vira
+/// criatura é encantamento, e a mágica com terreno atrás é mágica. A de duas metades, como
+/// "Fire // Ice", é as duas.
+fn own_types(printing: Option<&Printing>) -> &str {
+    let Some(printing) = printing else {
+        return "";
+    };
+    let line = &*printing.type_line;
+    match line.split_once(" // ") {
+        Some((front, _)) if printing.layout != "split" => front,
+        _ => line,
+    }
+}
+
+/// Terreno fora do campo.
+pub fn is_land(printing: Option<&Printing>) -> bool {
+    own_types(printing).to_lowercase().contains("land")
+}
+
+/// Terreno só no verso: "Sorcery // Land".
+pub fn is_back_land(printing: &Printing) -> bool {
+    !is_land(Some(printing)) && printing.type_line.to_lowercase().contains("land")
 }
 
 /// Terreno básico pela linha de tipo do Scryfall.

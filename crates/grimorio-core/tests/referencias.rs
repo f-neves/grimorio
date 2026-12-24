@@ -98,7 +98,10 @@ fn card_meta() {
     let by_text = |function: &str, rule: &dyn Fn(Option<&str>) -> bool| {
         check("cardMeta", function, |i| json!(rule(i.as_str())));
     };
-    by_text("isLand", &card_meta::is_land);
+    let of_type = |i: &Value| Some(printing(&json!({"type_line": i}), 0.0));
+    check("cardMeta", "isLand", |i| {
+        json!(card_meta::is_land(of_type(i).as_ref()))
+    });
     by_text("isBasicByTypeLine", &card_meta::is_basic_by_type_line);
     by_text("isBasicLandName", &card_meta::is_basic_land_name);
     by_text("isSingletonFormat", &card_meta::is_singleton_format);
@@ -109,7 +112,7 @@ fn card_meta() {
         known => format!("{known:?}"),
     };
     check("cardMeta", "typeGroup", |i| {
-        json!(group_name(TypeGroup::of(i.as_str())))
+        json!(group_name(TypeGroup::of(of_type(i).as_ref())))
     });
     check("cardMeta", "groupLabel", |i| {
         let mut all = TypeGroup::ALL.into_iter();
@@ -162,10 +165,10 @@ fn letters(value: &Value) -> Option<Vec<Color>> {
     Some(letters.filter_map(Color::from_letter).collect())
 }
 
-/// Uma linha do deck com o tipo, o custo e a quantidade do caso.
-fn deck_card(card: &Value) -> DeckCard {
+/// A impressão com o nome, o tipo e o leiaute do caso.
+fn printing(card: &Value, mana_value: f64) -> Printing {
     let text = |field: &str| card[field].as_str().unwrap_or_default().to_owned();
-    let printing = card["mana_value"].as_f64().map(|mana_value| Printing {
+    Printing {
         id: String::new(),
         oracle_id: String::new(),
         set_code: String::new(),
@@ -179,20 +182,25 @@ fn deck_card(card: &Value) -> DeckCard {
         mana_value,
         colors: Vec::new(),
         color_identity: Vec::new(),
-        layout: String::new(),
+        layout: text("layout"),
         has_back: false,
-    });
+    }
+}
+
+/// Uma linha do deck com o tipo, o custo e a quantidade do caso.
+fn deck_card(card: &Value) -> DeckCard {
+    let mana_value = card["mana_value"].as_f64();
     DeckCard {
         id: DeckCardId(String::new()),
         deck_id: DeckId(String::new()),
         zone: CardZone::Main,
-        name: text("name"),
+        name: card["name"].as_str().unwrap_or_default().to_owned(),
         quantity: u32::try_from(card["quantity"].as_u64().unwrap()).unwrap(),
         finish: CardFinish::Nonfoil,
         proxy: false,
         oracle_id: None,
         printing_id: None,
-        printing,
+        printing: mana_value.map(|mana_value| printing(card, mana_value)),
         added_at: 0,
         tags: Vec::new(),
     }
@@ -269,11 +277,78 @@ fn deck_numbers_by_zone_and_type() {
     assert_eq!(deck_stats(&[]), DeckStats::default());
 }
 
+/// A carta de duas faces conta pela da frente, e a de duas metades pelas duas. O tipo, o leiaute
+/// e o custo são os do Scryfall.
+#[test]
+fn two_faced_cards() {
+    use TypeGroup::{Artifact, Battle, Creature, Enchantment, Instant, Land, Sorcery};
+    let cases = [
+        // Fable of the Mirror-Breaker, Westvale Abbey, Search for Azcanta, Bala Ged Recovery.
+        (
+            "transform",
+            "Enchantment // Enchantment Creature",
+            3,
+            Enchantment,
+            "curva",
+        ),
+        (
+            "transform",
+            "Land // Legendary Creature",
+            0,
+            Land,
+            "terreno",
+        ),
+        (
+            "transform",
+            "Legendary Enchantment // Legendary Land",
+            2,
+            Enchantment,
+            "verso",
+        ),
+        ("modal_dfc", "Sorcery // Land", 3, Sorcery, "verso"),
+        // Riverglide Pathway, Dowsing Dagger, Invasion of Ikoria.
+        ("modal_dfc", "Land // Land", 0, Land, "terreno"),
+        ("transform", "Artifact // Land", 2, Artifact, "verso"),
+        (
+            "transform",
+            "Battle // Legendary Creature",
+            2,
+            Battle,
+            "curva",
+        ),
+        // Bonecrusher Giant, Akki Lavarunner.
+        ("adventure", "Creature // Instant", 3, Creature, "curva"),
+        (
+            "flip",
+            "Creature // Legendary Creature",
+            4,
+            Creature,
+            "curva",
+        ),
+        // Fire // Ice, Consecrate // Consume e a mesma ao contrário, que não existe.
+        ("split", "Instant // Instant", 4, Instant, "curva"),
+        ("split", "Instant // Sorcery", 6, Instant, "curva"),
+        ("split", "Sorcery // Instant", 6, Instant, "curva"),
+    ];
+    for (layout, type_line, mana_value, group, place) in cases {
+        let card = deck_card(&json!({
+            "type_line": type_line, "layout": layout, "mana_value": mana_value, "quantity": 4,
+        }));
+        let stats = deck_stats(&[card]);
+        assert_eq!(stats.types, [(group, 4)], "{type_line}");
+        let count = |is_it: bool| if is_it { 4 } else { 0 };
+        let curve: u64 = stats.curve.copies.iter().sum();
+        assert_eq!(stats.lands, count(place == "terreno"), "{type_line}");
+        assert_eq!(stats.back_lands, count(place == "verso"), "{type_line}");
+        assert_eq!(curve, count(place != "terreno"), "{type_line}");
+    }
+}
+
 fn sortable<'a>(card: &'a Value, colors: Option<&'a [Color]>) -> SortableCard<'a> {
     SortableCard {
         name: card["name"].as_str().unwrap(),
         colors,
-        type_line: card["type_line"].as_str(),
+        is_land: card_meta::is_land(Some(&printing(card, 0.0))),
         mana_value: card["mana_value"].as_f64(),
         quantity: card["quantity"].as_i64().unwrap(),
         set_code: card["set_code"].as_str(),
@@ -285,7 +360,8 @@ fn sortable<'a>(card: &'a Value, colors: Option<&'a [Color]>) -> SortableCard<'a
 fn card_sort() {
     check("cardSort", "colorRank", |i| {
         let colors = letters(&i["colors"]);
-        json!(color_rank(colors.as_deref(), i["type_line"].as_str()))
+        let is_land = card_meta::is_land(Some(&printing(i, 0.0)));
+        json!(color_rank(colors.as_deref(), is_land))
     });
     check("cardSort", "sortTitle", |i| {
         json!(SortMode::from_code(i.as_str().unwrap()).map(SortMode::title))

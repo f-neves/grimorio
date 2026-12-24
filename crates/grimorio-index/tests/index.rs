@@ -208,6 +208,120 @@ fn the_device_reads_the_file() {
     assert_eq!((card.id.len(), card.oracle_id.len()), (36, 36));
 }
 
+/// Esika e Westvale Abbey, com as faces do Scryfall.
+fn two_faced_cards() -> [String; 2] {
+    let two_faces = |card, name: &str, layout: &str, faces: Value| {
+        let mut line: Value = serde_json::from_str(&printing(
+            card,
+            card,
+            json!({"name": name, "layout": layout}),
+        ))
+        .unwrap();
+        let fields = line.as_object_mut().unwrap();
+        for of_the_face in [
+            "colors",
+            "mana_cost",
+            "type_line",
+            "oracle_text",
+            "image_uris",
+        ] {
+            fields.remove(of_the_face);
+        }
+        fields.insert("card_faces".into(), faces);
+        line.to_string()
+    };
+    let face = |name: &str, cost: &str, colors: &[&str], kind: &str| {
+        json!({"name": name, "mana_cost": cost, "colors": colors, "type_line": kind,
+               "oracle_text": "", "image_uris": {}})
+    };
+    let all = ["B", "G", "R", "U", "W"];
+    [
+        two_faces(
+            1,
+            "Esika, God of the Tree // The Prismatic Bridge",
+            "modal_dfc",
+            json!([
+                face(
+                    "Esika, God of the Tree",
+                    "{1}{G}{G}",
+                    &["G"],
+                    "Legendary Creature"
+                ),
+                face(
+                    "The Prismatic Bridge",
+                    "{W}{U}{B}{R}{G}",
+                    &all,
+                    "Legendary Enchantment"
+                ),
+            ]),
+        ),
+        two_faces(
+            2,
+            "Westvale Abbey // Ormendahl, Profane Prince",
+            "transform",
+            json!([
+                face("Westvale Abbey", "", &[], "Land"),
+                face(
+                    "Ormendahl, Profane Prince",
+                    "",
+                    &["B"],
+                    "Legendary Creature"
+                ),
+            ]),
+        ),
+    ]
+}
+
+/// O custo que a migração 0006 lê é o que o leitor das cartas grava.
+#[test]
+fn the_migration_reads_the_cost_as_it_is_written() {
+    let folder = Folder::new("cores");
+    let index = Connection::open(build(&folder, "a.db", &two_faced_cards())).unwrap();
+    // As fichas, do jeito que o leitor as faz, num banco da versão 5 com as cores somadas.
+    let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+    let conn = store.into_connection();
+    let mut select = index
+        .prepare(
+            "SELECT hex(p.scryfall_id), hex(c.oracle_id), c.name, c.type_line, c.mana_cost,
+                    c.colors, p.layout
+             FROM printings p JOIN cards c ON c.id = p.card ORDER BY c.name",
+        )
+        .unwrap();
+    let mut rows = select.query([]).unwrap();
+    let mut right = Vec::new();
+    while let Some(row) = rows.next().unwrap() {
+        let field = |at: usize| row.get::<_, String>(at).unwrap();
+        right.push(field(5));
+        let sum = if field(2).starts_with("Esika") {
+            "WUBRG"
+        } else {
+            "B"
+        };
+        conn.execute(
+            "INSERT INTO printings VALUES
+               (?1, ?2, 'tst', '1', 'en', ?3, NULL, ?4, '', ?5, 0, ?6, 'WUBRG', ?7, 1, 0)",
+            [
+                field(0),
+                field(1),
+                field(2),
+                field(3),
+                field(4),
+                sum.to_owned(),
+                field(6),
+            ],
+        )
+        .unwrap();
+    }
+    assert_eq!(right, ["G", ""]);
+    conn.pragma_update(None, "user_version", 5).unwrap();
+    let conn = Store::new(conn).unwrap().into_connection();
+    let mut select = conn
+        .prepare("SELECT colors FROM printings ORDER BY name")
+        .unwrap();
+    let after = select.query_map([], |row| row.get::<_, String>(0)).unwrap();
+    assert_eq!(after.map(Result::unwrap).collect::<Vec<_>>(), right);
+}
+
 #[test]
 fn the_same_cards_give_the_same_file() {
     let folder = Folder::new("iguais");

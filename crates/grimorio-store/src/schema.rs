@@ -7,12 +7,13 @@ use crate::{Outcome, failed};
 
 /// Uma migração por versão. A posição na lista, a partir de 1, é o
 /// `user_version` que ela deixa. Migração publicada não muda mais.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("migrations/0001.sql"),
     include_str!("migrations/0002.sql"),
     include_str!("migrations/0003.sql"),
     include_str!("migrations/0004.sql"),
     include_str!("migrations/0005.sql"),
+    include_str!("migrations/0006.sql"),
 ];
 
 /// Memória para as páginas lidas do arquivo, em KiB. Com os 2 MiB do padrão, contar
@@ -83,11 +84,12 @@ mod tests {
 
     /// O que entra no banco de cada versão antes de subir: linhas vivas, apagadas,
     /// juntadas a outra e já sincronizadas, em todas as tabelas dela.
-    const DATA: [&str; 4] = [
+    const DATA: [&str; 5] = [
         include_str!("migrations/dados/0001.sql"),
         include_str!("migrations/dados/0002.sql"),
         include_str!("migrations/dados/0003.sql"),
         include_str!("migrations/dados/0004.sql"),
+        include_str!("migrations/dados/0005.sql"),
     ];
 
     const REBUILD: &str = "
@@ -163,15 +165,91 @@ mod tests {
         all
     }
 
+    /// Um banco desta versão, com os dados dela.
+    fn filled(version: usize) -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for (at, data) in DATA[..version].iter().enumerate() {
+            migrate_to(&mut conn, &MIGRATIONS[..=at]).unwrap();
+            conn.execute_batch(data).unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn two_faced_cards_keep_the_colors_of_the_front() {
+        // O leiaute, o custo, as cores gravadas e as que ficam.
+        let cases = [
+            // Esika, Westvale Abbey e Search for Azcanta.
+            ("modal_dfc", "{1}{G}{G} // {W}{U}{B}{R}{G}", "WUBRG", "G"),
+            ("transform", "", "B", ""),
+            ("transform", "{1}{U}", "U", "U"),
+            // Híbrido e phyrexiano, certos e com a cor do verso.
+            ("transform", "{2}{G/W}", "WG", "WG"),
+            ("modal_dfc", "{B/R}{2/U} // {G}", "UBRG", "UBR"),
+            ("transform", "{1}{R/P}", "RG", "R"),
+            ("transform", "{3}", "", ""),
+            // Nas outras a cor já era a da carta, esteja ou não no custo.
+            ("split", "{1}{R} // {1}{U}", "UR", "UR"),
+            ("adventure", "{2}{R} // {1}{R}", "R", "R"),
+            ("reversible_card", "", "WUBRG", "WUBRG"),
+            ("normal", "", "G", "G"),
+        ];
+        let mut conn = filled(5);
+        let insert = "INSERT INTO printings VALUES
+            (?1, 'o', 's', '1', 'en', 'A // B', NULL, 'Land // Land', '', ?3, 2, ?4, 'WUBRG', ?2, 1, 0)";
+        for (at, (layout, cost, colors, _)) in cases.iter().enumerate() {
+            let id = format!("caso-{at:02}");
+            conn.execute(insert, (id, layout, cost, colors)).unwrap();
+        }
+        // Custo desconhecido não existe: a coluna não aceita.
+        let no_cost = ("sem-custo", "transform", None::<&str>, "B");
+        conn.execute(insert, no_cost).unwrap_err();
+
+        let tables = tables(&conn);
+        let before = rows(&conn, &tables);
+        // Interrompida depois de escrever, volta inteira à 5.
+        let mut broken = MIGRATIONS;
+        let half = format!("{} SELECT queda();", MIGRATIONS[5]);
+        broken[5] = &half;
+        migrate_to(&mut conn, &broken).unwrap_err();
+        let version = |conn: &Connection| -> u32 {
+            let read = conn.query_row("PRAGMA user_version", [], |row| row.get(0));
+            read.unwrap()
+        };
+        assert_eq!(version(&conn), 5);
+        assert_eq!(rows(&conn, &tables), before);
+
+        migrate_to(&mut conn, &MIGRATIONS).unwrap();
+        assert_eq!(version(&conn), 6);
+        let colors: Vec<String> = conn
+            .prepare("SELECT colors FROM printings WHERE id LIKE 'caso-%' ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(colors, cases.map(|(.., expected)| expected));
+        let after = rows(&conn, &tables);
+
+        // Repetida, não muda nada.
+        conn.pragma_update(None, "user_version", 5).unwrap();
+        migrate_to(&mut conn, &MIGRATIONS).unwrap();
+        assert_eq!(rows(&conn, &tables), after);
+
+        // Com as cores de antes de volta, o banco é o mesmo: nada mais mudou.
+        for (at, (_, _, colors, _)) in cases.iter().enumerate() {
+            let back = "UPDATE printings SET colors = ?2 WHERE id = ?1";
+            let id = format!("caso-{at:02}");
+            conn.execute(back, (id, colors)).unwrap();
+        }
+        assert_eq!(rows(&conn, &tables), before);
+    }
+
     #[test]
     fn every_version_goes_up_with_its_data() {
         assert_eq!(DATA.len() + 1, MIGRATIONS.len());
         for version in 1..MIGRATIONS.len() {
-            let mut conn = Connection::open_in_memory().unwrap();
-            for (at, data) in DATA[..version].iter().enumerate() {
-                migrate_to(&mut conn, &MIGRATIONS[..=at]).unwrap();
-                conn.execute_batch(data).unwrap();
-            }
+            let conn = filled(version);
             let tables = tables(&conn);
             let before = rows(&conn, &tables);
 
