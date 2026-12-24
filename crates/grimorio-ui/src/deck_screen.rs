@@ -21,13 +21,14 @@ use crate::{
     DialogNotices, Notices,
     add_card::{AddCard, Cards, focus_on},
     browser::decimal,
+    card_viewer::{CardViewer, ViewedCard, Viewer},
     deck_code::{Code, CodeError, DeckCode, ListCode},
     deck_list::DeckList,
     deck_view::{Filter, Order, Section, ZONES, colors, sections, zone_label},
     dialogs::{Action, ActionMenu, ConfirmDialog, Dialog, Placement},
     failure::can_retry,
     icons,
-    images::{ART, LARGE, SMALL, card_image},
+    images::{ART, SMALL, card_image},
     import_list::ImportSlots,
     modal::Modal,
     open_deck::{OpenDeck, OpenDecks},
@@ -71,7 +72,6 @@ struct Screen {
     quantity: Modal,
     remove: Modal,
     clear: Modal,
-    image: Modal,
     /// O que o leitor de tela ouve quando uma carta muda.
     said: RwSignal<String>,
 }
@@ -98,7 +98,6 @@ impl Screen {
             quantity: Modal::new(),
             remove: Modal::new(),
             clear: Modal::new(),
-            image: Modal::new(),
             said: RwSignal::new(String::new()),
         }
     }
@@ -375,6 +374,23 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
         let use_identity = screen.use_identity();
         screen.with_cards(|cards| sections(cards, &filter, order, use_identity))
     });
+    let order = Memo::new(move |_| {
+        let sections = sections.read();
+        let ids = sections.iter().flat_map(|section| &section.cards);
+        ids.map(|id| id.0.clone()).collect::<Vec<_>>()
+    });
+    let viewer = Viewer::new(order, move |key| {
+        screen.with_cards(|cards| {
+            let card = cards.iter().find(|card| card.id.0 == key)?;
+            let printing = card.printing.as_ref();
+            Some(ViewedCard {
+                name: card.name.clone(),
+                printing: card.printing_id.clone(),
+                has_back: printing.is_some_and(|printing| printing.has_back),
+            })
+        })
+    });
+    viewer.on_closed(|key| focus_row(&key));
     let shown = Memo::new(move |_| match deck.missing() {
         Some(missing) => Shown::Missing(missing),
         None if screen.with_cards(<[DeckCard]>::is_empty) => Shown::Empty,
@@ -418,7 +434,7 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
             </Button>
         }
         .into_any(),
-        Shown::Cards => view! { <CardList screen sections/> }.into_any(),
+        Shown::Cards => view! { <CardList screen sections viewer/> }.into_any(),
     };
 
     view! {
@@ -439,7 +455,7 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
                 {move || is_known.get().then(|| view! { <Hero deck/> })}
                 {move || has_cards.get().then(|| view! { <Numbers screen/> <Filters screen/> })}
             </div>
-            <div class="deck-cards">
+            <div class="deck-cards" on:keydown=move |event| step_rows(&event)>
                 <p class="deck-hint deck-done" role="status">
                     {imported}
                 </p>
@@ -465,6 +481,7 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
         <ImportWindow modal=screen.import deck done=imported/>
         <DeckDialogs screen name/>
         <CardDialogs screen/>
+        <CardViewer viewer/>
         <p class="unseen" role="status">
             {screen.said}
         </p>
@@ -536,13 +553,16 @@ fn Numbers(screen: Screen) -> impl IntoView {
     let line = move || {
         let DeckStats {
             lands,
+            back_lands,
             average_mana_value,
             ..
         } = stats.get();
         let average = average_mana_value.map(|value| decimal(value, 2));
+        // Contam como a carta da frente, e são uma saída a mais para quem precisa de terreno.
+        let back = (back_lands > 0).then(|| format!(", mais {back_lands} no verso"));
         view! {
             <p class="deck-stats">
-                <span>"Terrenos " <strong>{lands}</strong></span>
+                <span>"Terrenos " <strong>{lands}</strong> {back}</span>
                 {average
                     .map(|average| view! { <span>"Custo médio " <strong>{average}</strong></span> })}
             </p>
@@ -753,8 +773,77 @@ fn Filters(screen: Screen) -> impl IntoView {
     }
 }
 
+/// A linha de baixo ou a de cima, também na seção ao lado.
+fn next_row(row: &web_sys::Element, is_down: bool) -> Option<web_sys::Element> {
+    let beside = |element: &web_sys::Element| {
+        if is_down {
+            element.next_element_sibling()
+        } else {
+            element.previous_element_sibling()
+        }
+    };
+    beside(row).or_else(|| {
+        let section = beside(&row.closest("section").ok()??)?;
+        let edge = if is_down {
+            ".card-row"
+        } else {
+            ".card-row:last-child"
+        };
+        section.query_selector(edge).ok()?
+    })
+}
+
+/// O botão que abre a carta da linha. A que ainda não existe no banco o tem desligado.
+fn open_button(row: &web_sys::Element) -> Option<web_sys::Element> {
+    row.query_selector(".card-open:enabled").ok()?
+}
+
+/// O botão da primeira linha que se abre, daqui para baixo ou para cima.
+fn next_button(row: &web_sys::Element, is_down: bool) -> Option<web_sys::Element> {
+    let mut rows = std::iter::successors(next_row(row, is_down), |row| next_row(row, is_down));
+    rows.find_map(|row| open_button(&row))
+}
+
+/// Leva o foco à linha da carta. Se ela não o aceita, à vizinha; se saiu do deck, ao menu.
+fn focus_row(key: &str) {
+    let row = document().query_selector(&format!("[data-key=\"{key}\"]"));
+    let button = row.ok().flatten().and_then(|row| {
+        let near = || next_button(&row, true).or_else(|| next_button(&row, false));
+        open_button(&row).or_else(near)
+    });
+    match button.and_then(|button| button.dyn_into::<web_sys::HtmlElement>().ok()) {
+        Some(button) => {
+            let _ = button.focus();
+        }
+        None => focus_on(".screen-header .icon-button:last-child"),
+    }
+}
+
+/// As setas para cima e para baixo passam o foco de carta em carta.
+fn step_rows(event: &ev::KeyboardEvent) {
+    let is_down = match &*event.key() {
+        "ArrowDown" => true,
+        "ArrowUp" => false,
+        _ => return,
+    };
+    if event.ctrl_key() || event.alt_key() || event.meta_key() || event.shift_key() {
+        return;
+    }
+    let target = event.target().and_then(|target| target.dyn_into().ok());
+    let row = target.and_then(|target: web_sys::Element| target.closest(".card-row").ok()?);
+    let Some(row) = row else {
+        return;
+    };
+    // Na ponta a tela não rola: o foco sairia de vista.
+    event.prevent_default();
+    let button = next_button(&row, is_down);
+    if let Some(button) = button.and_then(|b| b.dyn_into::<web_sys::HtmlElement>().ok()) {
+        let _ = button.focus();
+    }
+}
+
 #[component]
-fn CardList(screen: Screen, sections: Memo<Vec<Section>>) -> impl IntoView {
+fn CardList(screen: Screen, sections: Memo<Vec<Section>>, viewer: Viewer) -> impl IntoView {
     let titles = move || {
         let sections = sections.read();
         sections
@@ -781,7 +870,7 @@ fn CardList(screen: Screen, sections: Memo<Vec<Section>>) -> impl IntoView {
                     <For
                         each=ids
                         key=|id| id.0.clone()
-                        children=move |id| view! { <CardRow screen id/> }
+                        children=move |id| view! { <CardRow screen viewer id/> }
                     />
                 </ul>
             </section>
@@ -791,7 +880,7 @@ fn CardList(screen: Screen, sections: Memo<Vec<Section>>) -> impl IntoView {
 }
 
 #[component]
-fn CardRow(screen: Screen, id: DeckCardId) -> impl IntoView {
+fn CardRow(screen: Screen, viewer: Viewer, id: DeckCardId) -> impl IntoView {
     let id = StoredValue::new(id);
     let at = StoredValue::new(0);
     // Só esta carta: uma mudança em outra não refaz esta. Na saída, vale a última.
@@ -848,7 +937,7 @@ fn CardRow(screen: Screen, id: DeckCardId) -> impl IntoView {
         if is_picking.get_untracked() {
             screen.toggle(&id);
         } else if image.read_untracked().is_some() {
-            screen.open(screen.image, vec![id]);
+            viewer.open(id.0);
         } else {
             screen.open(screen.card_menu, vec![id]);
         }
@@ -1184,9 +1273,6 @@ fn CardDialogs(screen: Screen) -> impl IntoView {
             destructive=true
             on_confirm=remove
         />
-        <Dialog modal=screen.image title>
-            <CardImage screen/>
-        </Dialog>
     }
 }
 
@@ -1224,34 +1310,5 @@ fn QuantityForm(screen: Screen) -> impl IntoView {
                 </button>
             </div>
         </form>
-    }
-}
-
-/// A carta ampliada, com o verso, se houver.
-#[component]
-fn CardImage(screen: Screen) -> impl IntoView {
-    let is_back = RwSignal::new(false);
-    let card = untrack(|| screen.target_cards()).into_iter().next();
-    let printing = card.as_ref().and_then(|card| card.printing_id.clone());
-    let has_back = card
-        .and_then(|card| card.printing)
-        .is_some_and(|printing| printing.has_back);
-    let src = move || card_image(printing.as_ref()?, LARGE, is_back.get());
-    view! {
-        <img class="card-large" src=src alt=""/>
-        <div class="dialog-buttons">
-            {has_back
-                .then(|| {
-                    let turn = move || is_back.update(|is_back| *is_back = !*is_back);
-                    view! {
-                        <Button kind=ButtonKind::Outline on_click=turn>
-                            "Virar"
-                        </Button>
-                    }
-                })}
-            <Button kind=ButtonKind::Ghost on_click=move || screen.image.close()>
-                "Fechar"
-            </Button>
-        </div>
     }
 }

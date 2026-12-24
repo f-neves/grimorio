@@ -22,6 +22,9 @@ pub enum Placement {
     Sheet,
     /// Ocupa a tela no celular, por causa do teclado, e fica no meio a partir de 768 px.
     Full,
+    /// No meio da tela, com lugar para um título de duas linhas: ele muda com a janela
+    /// aberta, e o que está abaixo não pode andar.
+    Card,
 }
 
 /// O evento é da própria janela, e não de algo dentro dela.
@@ -108,6 +111,7 @@ fn OpenDialog(
             class="dialog"
             class:sheet=sheet
             class:full=placement == Placement::Full
+            class:viewer=placement == Placement::Card
             aria-label=move || title.get()
             on:pointerdown=move |event| pressed_outside.set_value(is_own(&event))
             on:click=on_click

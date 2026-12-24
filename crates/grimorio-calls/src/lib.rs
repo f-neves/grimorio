@@ -598,7 +598,7 @@ mod tests {
         let line = |quantity| RawLine {
             name: text("Opt"),
             quantity: Some(quantity),
-            tags: text("[\"u:compra\"]"),
+            tags: text("[\"u:troca\"]"),
             tags_from: text("manual"),
             ..RawLine::default()
         };
@@ -631,8 +631,8 @@ mod tests {
             }]),
             AccountPart::Tags(vec![RawTag {
                 id: Some(5),
-                key: text("u:compra"),
-                label: text("Compra"),
+                key: text("u:troca"),
+                label: text("Troca"),
                 color: text("#111111"),
             }]),
             AccountPart::Shared(vec![RawShared {
@@ -868,6 +868,7 @@ mod tests {
             },
             StoreError::OutdatedPage,
             StoreError::NameTaken,
+            StoreError::TooManyTags,
             StoreError::Invalid("carta sem nome".into()),
             StoreError::Failed("disco \"cheio\"".into()),
         ] {
