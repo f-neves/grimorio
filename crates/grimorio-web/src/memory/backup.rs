@@ -2,9 +2,10 @@
 //! mandar o `sessionStorage`:
 //!
 //! - `backup-tem`: `decks`, `colecao` ou `vazio`. Sem ela, os dois;
-//! - `backup-aqui`: `igual`, `parte`, `apagado` ou `sem-registro`: o banco pergunta antes de
+//! - `backup-aqui`: `igual`, `parte`, `apagado`, `renomeado` ou `sem-registro`: o banco pergunta antes de
 //!   gravar. Sem ela, grava direto;
 //! - `backup-recusa`: `read` responde com esta frase;
+//! - `backup-nao-responde`: não se sabe se a tentativa entrou;
 //! - `backup-pedidos`: ela conta aqui as chamadas, na ordem.
 //!
 //! As falhas, a demora e a chamada presa são as do banco: `banco-falha` com `append`, por
@@ -110,6 +111,12 @@ fn question() -> Option<BackupQuestion> {
             Some(totals()),
         ),
         "apagado" => (None, Some(all), none, Some(totals())),
+        "renomeado" => (
+            same(Some(ImportChoice::Decks)),
+            Some(all),
+            none,
+            Some(totals()),
+        ),
         "sem-registro" => (same(None), None, all, None),
         _ => (None, Some(none), part, Some(totals())),
     };
@@ -293,17 +300,16 @@ impl BackupStore for MemoryBackup {
         note("entered");
         let arriving = self.arriving.clone();
         self.store.reply("entered", move |_| {
+            if read("backup-nao-responde").is_some() {
+                return Err(StoreError::Failed("falha pedida".to_owned()));
+            }
             Ok(arriving.borrow().entered.get(&attempt.0).copied())
         })
     }
 
     fn last(&self) -> Reply<Option<i64>> {
         let arriving = self.arriving.clone();
-        self.store.reply("last", move |_| {
-            if read("backup-sem-data").is_some() {
-                return Err(StoreError::Failed("falha pedida".to_owned()));
-            }
-            Ok(arriving.borrow().last)
-        })
+        self.store
+            .reply("last", move |_| Ok(arriving.borrow().last))
     }
 }

@@ -5,13 +5,14 @@
 //! arquivo, e o resumo continua lá para quem a reabre.
 
 use std::{
+    cell::RefCell,
     rc::Rc,
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
 
 use grimorio_core::{
-    backup::{BackupAnswer, BackupQuestion, BackupStore, MOST_BYTES},
+    backup::{BackupAnswer, BackupEntered, BackupQuestion, BackupStore, MOST_BYTES},
     collection::ImportId,
     import::{ImportChoice, ImportDone, ImportTotals},
     storage::StoreError,
@@ -25,8 +26,8 @@ use crate::{
     DialogNotices, Notices,
     access::Access,
     backup_text::{
-        Question, bring, choices, entered, found, left_out, lost_edition, notices, question,
-        renamed,
+        Question, bring, choices, entered, entered_before, found, left_out, lost_edition, notices,
+        question, renamed,
     },
     browser::decimal,
     card_data::CardData,
@@ -46,8 +47,20 @@ const HOLD: Duration = Duration::from_millis(600);
 
 /// Quando o banco não tem mais o arquivo, como depois de outra aba o usar.
 const LOST: &str = "O arquivo se perdeu no caminho. Escolha de novo.";
-const NO_SPACE: &str =
-    "Falta espaço neste aparelho. Libere espaço e tente de novo. Nada foi gravado.";
+const NO_SPACE: &str = "Falta espaço neste aparelho. Libere espaço e tente de novo.";
+
+/// O fim da frase, quando o banco diz que a tentativa não entrou.
+const NOTHING: &str = "Nada foi gravado.";
+/// E quando nem isso ele responde. Vale mesmo depois de abrir a página de novo: sem a tentativa,
+/// é a pergunta do banco que reconhece o arquivo.
+const UNKNOWN: &str = "Não dá para saber se os dados entraram. Escolha o mesmo arquivo de novo: se eles já entraram, o Grimório avisa antes de gravar outra vez.";
+
+thread_local! {
+    /// O último arquivo escolhido, e a tentativa dele. Ela vale até ele entrar, mesmo que a
+    /// pessoa saia da tela: é o que não deixa o mesmo arquivo entrar duas vezes quando não se
+    /// sabe se entrou.
+    static ATTEMPT: RefCell<Option<(String, ImportId)>> = const { RefCell::new(None) };
+}
 
 const FELL_AGAIN: &str = "O banco deste aparelho caiu de novo com este arquivo. Feche o Grimório, abra de novo e tente outra vez. Se ele continuar caindo, o arquivo pode ter um problema: faça outro backup no Grimório atual.";
 
@@ -84,6 +97,8 @@ enum Step {
     Save,
     /// Entrou, mas a resposta com o resumo se perdeu.
     Entered,
+    /// Já tinha entrado antes, e nada foi gravado agora.
+    Already,
     Done,
 }
 
@@ -120,6 +135,8 @@ struct Backup {
     choice: RwSignal<ImportChoice>,
     question: RwSignal<Option<BackupQuestion>>,
     done: RwSignal<Option<ImportDone>>,
+    /// O que se sabe do que entrou sem resumo.
+    entered: RwSignal<Option<BackupEntered>>,
 }
 
 impl Backup {
@@ -135,6 +152,7 @@ impl Backup {
         }
         let turn = next_turn();
         let store = self.store.get_value();
+        keep_attempt(&file);
         self.problem.set(String::new());
         self.question.set(None);
         self.sent.set((0, 0));
@@ -257,64 +275,57 @@ impl Backup {
         let turn = TURN.load(Ordering::Relaxed);
         let store = self.store.get_value();
         let choice = self.choice.get_untracked();
+        let attempt = ATTEMPT.with_borrow(|kept| kept.as_ref().map(|(_, attempt)| attempt.clone()));
+        let attempt = attempt.unwrap_or_else(new_attempt);
         let confirmation = self
             .question
             .with_untracked(|question| Some(question.as_ref()?.confirmation.clone()));
         spawn_local(async move {
-            // Quando a resposta se perde, é a data do último que diz se entrou.
-            let before = store.last().await;
-            let step = match store.finish(new_attempt(), choice, confirmation).await {
+            let answer = store.finish(attempt.clone(), choice, confirmation).await;
+            let step = match answer {
                 Ok(BackupAnswer::Done(done)) => {
                     let _ = self.done.try_set(Some(done));
                     Step::Done
                 }
-                Ok(BackupAnswer::Already(_)) => Step::Entered,
+                Ok(BackupAnswer::Already(entered)) => {
+                    let _ = self.entered.try_set(Some(entered));
+                    Step::Already
+                }
                 Ok(BackupAnswer::Ask(question)) => {
                     let _ = self.question.try_set(Some(question));
                     Step::Ask
                 }
-                Err(error) => {
-                    let after = store.last().await;
-                    let has_entered = match (&error, before, after) {
-                        // Estes vêm antes de o banco gravar.
-                        (
-                            StoreError::Invalid(_) | StoreError::ArrivalLost | StoreError::InUse,
-                            ..,
-                        ) => Some(false),
-                        (_, Ok(before), Ok(after)) => Some(before != after),
-                        // A resposta se perdeu, ou não se entendeu.
-                        (
-                            StoreError::Interrupted
-                            | StoreError::OutdatedPage
-                            | StoreError::Failed(_),
-                            ..,
-                        ) => None,
-                        _ => Some(false),
-                    };
-                    if has_entered == Some(true) {
+                // O erro não diz se entrou: a tentativa diz.
+                Err(error) => match store.entered(attempt.clone()).await {
+                    Ok(Some(entered)) => {
+                        let _ = self.entered.try_set(Some(entered));
                         Step::Entered
-                    } else {
+                    }
+                    asked => {
                         if still(turn).is_ok() {
                             let _ = store.cancel().await;
                         }
                         let why = self.explain(&error);
-                        let _ = self.problem.try_set(if has_entered.is_none() {
-                            format!("{why} Não dá para saber se os dados entraram: olhe seus decks antes de tentar de novo.")
-                        } else if why == LOST || why == NO_SPACE {
-                            why
-                        } else {
-                            format!("{why} Nada foi gravado.")
-                        });
+                        let and = if asked.is_ok() { NOTHING } else { UNKNOWN };
+                        let _ = self.problem.try_set(format!("{why} {and}"));
                         Step::Pick
                     }
-                }
+                },
             };
+            if matches!(step, Step::Done | Step::Entered | Step::Already) {
+                ATTEMPT.with_borrow_mut(|kept| {
+                    // Nesse tempo, outra janela pode ter escolhido outro arquivo.
+                    if kept.as_ref().is_some_and(|(_, other)| *other == attempt) {
+                        *kept = None;
+                    }
+                });
+            }
             // As outras telas mudam mesmo que a pessoa já tenha saído desta.
-            if matches!(step, Step::Done | Step::Entered | Step::Pick) {
+            if step != Step::Ask {
                 self.list.reread();
                 self.decks.reread();
             }
-            if matches!(step, Step::Done | Step::Entered) {
+            if !matches!(step, Step::Ask | Step::Pick) {
                 self.data.check();
             }
             // Ninguém ficou para responder à pergunta.
@@ -327,9 +338,20 @@ impl Backup {
     /// Volta ao começo, para trazer outro arquivo.
     fn restart(self) {
         self.done.set(None);
+        self.entered.set(None);
         self.question.set(None);
         self.step.set(Step::Pick);
     }
+}
+
+/// O mesmo arquivo continua na tentativa que tinha. Outro começa uma nova.
+fn keep_attempt(file: &web_sys::File) {
+    let key = format!("{} {} {}", file.size(), file.last_modified(), file.name());
+    ATTEMPT.with_borrow_mut(|kept| {
+        if kept.as_ref().is_none_or(|(other, _)| *other != key) {
+            *kept = Some((key, new_attempt()));
+        }
+    });
 }
 
 /// O identificador de uma tentativa de gravar.
@@ -410,6 +432,7 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
         choice: RwSignal::new(ImportChoice::Everything),
         question: RwSignal::new(None),
         done: RwSignal::new(None),
+        entered: RwSignal::new(None),
     };
     // Quem sai da tela no meio larga o arquivo. A gravação já pedida vai até o fim.
     on_cleanup(move || backup.drop_file());
@@ -466,20 +489,8 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
                 notices_here(),
             ],
         ),
-        Step::Entered => page(
-            "Dados trazidos",
-            vec![
-                say(
-                    "",
-                    "Seus dados entraram, mas o resumo se perdeu no caminho.",
-                ),
-                notices_here(),
-                end_buttons(&backup, {
-                    let choice = backup.choice.get_untracked();
-                    choice.has_decks() && backup.content.read_untracked().decks > 0
-                }),
-            ],
-        ),
+        Step::Entered => without_summary(&backup, "Dados trazidos"),
+        Step::Already => without_summary(&backup, "Este backup já tinha entrado"),
         Step::Done => summary(&backup),
     };
     let drop_it = move || {
@@ -726,6 +737,24 @@ fn ask(backup: &Backup) -> AnyView {
         ]),
     ]);
     page("Já há dados neste aparelho", parts)
+}
+
+/// O arquivo entrou, agora ou antes, e do que veio só se sabe o total.
+fn without_summary(backup: &Backup, title: &'static str) -> AnyView {
+    let backup = *backup;
+    let entered = backup.entered.get_untracked();
+    let is_new = backup.step.get_untracked() == Step::Entered;
+    let totals = entered.and_then(|entered| entered.totals);
+    let has_decks = totals.is_some_and(|totals| totals.decks > 0);
+    let when = entered.map(|entered| day(entered.at)).unwrap_or_default();
+    page(
+        title,
+        vec![
+            say("", &entered_before(totals.as_ref(), is_new, &when)),
+            notices_here(),
+            end_buttons(&backup, has_decks),
+        ],
+    )
 }
 
 fn summary(backup: &Backup) -> AnyView {

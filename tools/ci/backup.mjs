@@ -1,6 +1,7 @@
 // Prova de "Trazer meus dados", da tela ao banco de verdade: um arquivo que não é backup, um
-// largado no meio, um perdido para outra aba, a primeira entrada, o deck recarregado, a segunda entrada, com a pergunta, e
-// um do tamanho dos de verdade. Os backups são inventados e feitos na hora. O Scryfall é de mentira, com as respostas gravadas do
+// largado no meio, um perdido para outra aba, a gravação que cai antes, a primeira entrada, o deck recarregado, a segunda
+// entrada, com a pergunta, o mesmo arquivo com o deck renomeado, a resposta que se perde depois de gravar, a tentativa
+// repetida e um do tamanho dos de verdade. Os backups são inventados e feitos na hora. O Scryfall é de mentira, com as respostas gravadas do
 // `grimorio-scryfall`, e nada sai para a internet.
 //
 //   node tools/ci/backup.mjs <dist>
@@ -50,6 +51,9 @@ const file = backup('mtgdecks-backup-inventado.db', `
   INSERT INTO collection (name, match_key, scryfall_id, quantity, added_at) VALUES
     ('Opt', 'opt', '${idOf('Opt')}', 3, 5);
   ${catalog(2000)}`);
+const small = backup('mtgdecks-backup-pequeno.db', `
+  INSERT INTO decks (id, name, created_at) VALUES (1, 'Verde', 1);
+  INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at) VALUES (1, 'Opt', '${idOf('Opt')}', 4, 5);`);
 const big = backup('mtgdecks-backup-grande.db', `
   INSERT INTO decks (id, name, created_at) VALUES (1, 'Grande', 2), (2, 'Maior', 1);
   ${count(100, `INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at)
@@ -102,14 +106,29 @@ function tools() {
   };
 }
 
-// Com `willFall`, o próximo pedido ao banco o encontra caído.
+// O banco cai ao receber o pedido que tem o texto de `willFall`, antes de fazer nada, ou ao dar a
+// resposta que tem o de `willLose`, depois de gravar. Com `losesNext`, a resposta seguinte também
+// se perde.
 const fall = `{
   const { postMessage } = Worker.prototype;
   Worker.prototype.postMessage = function (...args) {
-    if (!globalThis.willFall) return postMessage.apply(this, args);
-    globalThis.willFall = false;
+    if (!globalThis.willFall || !JSON.stringify(args[0]).includes(willFall)) return postMessage.apply(this, args);
+    globalThis.willFall = null;
     this.terminate();
   };
+  const handler = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage');
+  Object.defineProperty(Worker.prototype, 'onmessage', {
+    ...handler,
+    set(receive) {
+      handler.set.call(this, (event) => {
+        if (!globalThis.willLose || !Array.isArray(event.data) || !event.data[1].includes(willLose)) return receive(event);
+        globalThis.willLose = null;
+        if (globalThis.losesNext) globalThis.willFall = 'entered';
+        globalThis.losesNext = false;
+        this.terminate();
+      });
+    },
+  });
 }`;
 const script = `(${fakeScryfall})(${JSON.stringify(cards)}); (${tools})(); ${fall}`;
 const errors = [];
@@ -177,10 +196,10 @@ async function prove(browser, origin) {
   await run(`document.querySelector('[data-backup-field]').dispatchEvent(new Event('cancel', { bubbles: true }))`);
   expect('desistir de escolher não fecha a janela', false, await run(`!!document.querySelector('[data-backup-field]').closest('dialog') || !ui.button('Escolher arquivo')`));
 
-  await run('globalThis.willFall = true');
+  await run(`globalThis.willFall = 'begin'`);
   await choose(file);
   await until('a primeira queda', `ui.problem()?.startsWith('O arquivo se perdeu')`);
-  await run('globalThis.willFall = true');
+  await run(`globalThis.willFall = 'begin'`);
   await choose(file);
   await until('a segunda queda seguida', `ui.problem()?.includes('caiu de novo')`);
   await says('na segunda queda, manda fechar e abrir', 'Feche o Grimório, abra de novo', 'o arquivo pode ter um problema');
@@ -216,7 +235,12 @@ async function prove(browser, origin) {
   await until('o banco de volta', `!ui.button('Usar nesta aba') && ${bringAll}`);
   await run(`${bringAll}.click()`);
   await until('o aviso de que se perdeu', 'ui.problem()');
-  expect('perdido para outra aba', 'O arquivo se perdeu no caminho. Escolha de novo.', await run('ui.problem()'));
+  expect('perdido para outra aba', 'O arquivo se perdeu no caminho. Escolha de novo. Nada foi gravado.', await run('ui.problem()'));
+  await choose(file);
+  await until('o arquivo lido', bringAll);
+  await run(`globalThis.willFall = 'finish'; ${bringAll}.click()`);
+  await until('a queda antes de gravar', `ui.problem().endsWith('Nada foi gravado.')`);
+  console.log(`passou a queda antes de gravar: "${await run('ui.problem()')}"`);
   await choose(file);
   await press('Trazer 2 decks e 3 cartas da coleção');
   await until('o resumo', `ui.button('Ver meus decks')`);
@@ -243,7 +267,9 @@ async function prove(browser, origin) {
     'a pergunta da segunda entrada',
     'A coleção pode dobrar: o arquivo soma 3 cópias',
     '2 decks do arquivo têm o nome',
-    'De outros backups já tinham vindo: 2 decks deste arquivo e cartas da coleção que, neste arquivo, somam 3 cópias.',
+    'já entrou inteiro',
+    'Trazer de novo pode repetir a coleção e os decks, mesmo os que mudaram de nome aqui.',
+    'De outros backups já tinham vindo: 2 decks com nomes iguais aos deste arquivo e cartas da coleção que, neste arquivo, somam 3 cópias.',
   );
   expect('o sim não tem o foco', false, await run(`document.activeElement === ui.button('Trazer mesmo assim')`));
   await press('Voltar');
@@ -255,16 +281,64 @@ async function prove(browser, origin) {
 
   await open('/configuracoes');
   await bring();
+  await choose(small);
+  await press('Trazer 1 deck');
+  await press('Trazer mesmo assim');
+  await until('o resumo', `ui.button('Ver meus decks')`);
+  await open('/');
+  await until('os decks', 'ui.decks()');
+  await run(`[...document.querySelectorAll('.deck-menu')].find((menu) => menu.closest('[data-key]').textContent.includes('Verde')).click()`);
+  const rename = `[...document.querySelectorAll('dialog[open] .action')].find((action) => action.textContent.includes('Renomear'))`;
+  await until('o menu do deck', rename);
+  await run(`${rename}.click()`);
+  await until('a janela de renomear', `document.querySelector('dialog[open] input')?.value === 'Verde'`);
+  await run(`{
+    const input = document.querySelector('dialog[open] input');
+    input.value = 'Musgo';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.form.requestSubmit();
+  }`);
+  await until('o deck renomeado', `ui.decks().includes('Musgo') && !document.querySelector('dialog[open]')`);
+  await open('/configuracoes');
+  await bring();
+  await choose(small);
+  await press('Trazer 1 deck');
+  await until('a pergunta', `ui.button('Trazer mesmo assim')`);
+  await says('o deck renomeado não some da pergunta', 'já entrou inteiro', 'Trazer de novo pode repetir os decks, mesmo os que mudaram de nome aqui.');
+  expect('e a tela não diz que ele saiu daqui', false, /recupera|aqui agora|mais aqui/.test(await run('ui.step()')));
+
+  // A resposta se perde depois de gravar.
+  await until('o sim', `!ui.button('Trazer mesmo assim').disabled`);
+  await run(`globalThis.willLose = '"Done"'; ui.button('Trazer mesmo assim').click()`);
+  await until('entrou sem resumo', `ui.step().includes('O resumo se perdeu no caminho.')`);
+  await says('a resposta perdida depois de gravar', 'Seus dados entraram: 1 deck (4 cartas).');
+  await press('Trazer outro');
+
+  // E o banco também não diz se entrou.
+  await choose(small);
+  await press('Trazer 1 deck');
+  await until('o sim', `ui.button('Trazer mesmo assim') && !ui.button('Trazer mesmo assim').disabled`);
+  await run(`globalThis.losesNext = true; globalThis.willLose = '"Done"'; ui.button('Trazer mesmo assim').click()`);
+  await until('não se sabe', `ui.problem().includes('Não dá para saber se os dados entraram.')`);
+  expect('e não diz que nada foi gravado', false, (await run('ui.problem()')).includes('Nada foi gravado'));
+  await choose(small);
+  await press('Trazer 1 deck');
+  await until('já tinha entrado', `ui.step().includes('Este backup já tinha entrado')`);
+  await says('a mesma tentativa não grava de novo', ': 1 deck (4 cartas). Nada foi gravado agora.');
+  await decks('os sete decks, recarregados', 'Azul, Azul (2), Musgo, Outro, Outro (2), Verde, Verde (2)');
+
+  await open('/configuracoes');
+  await bring();
   await choose(big);
   const isRead = `ui.button('Trazer 2 decks e 10.000 cartas da coleção')`;
   const sent = await wait('o arquivo grande lido', isRead);
   await run(`${isRead}.click()`);
   await until('a pergunta', `ui.button('Trazer mesmo assim')`);
-  await says('a pergunta de um backup novo', 'Nada do que ele traz está aqui agora.', 'O último backup entrou em');
+  await says('a pergunta de um backup novo', 'Este arquivo traz 2 decks', 'O último backup entrou em');
   await press('Trazer mesmo assim');
   const saved = await wait('o resumo do grande', `ui.button('Ver meus decks')`);
   await says('o resumo do grande', 'Seus dados estão aqui: 2 decks (100 cartas) e 10.000 cartas da coleção.');
-  await decks('os seis decks, recarregados', 'Azul, Azul (2), Grande, Maior, Outro, Outro (2)');
+  await decks('os nove decks, recarregados', 'Azul, Azul (2), Grande, Maior, Musgo, Outro, Outro (2), Verde, Verde (2)');
   console.log(`o arquivo grande levou ${sent} ms para chegar e ser lido, e ${saved} ms para entrar`);
   hasRun = true;
 }
