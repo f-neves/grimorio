@@ -61,12 +61,6 @@ const GROUPS: [(&str, &[Destination]); 4] = [
         "Coleção",
         &[
             to(
-                "/portfolio",
-                "Portfólio",
-                "Valor da coleção e mais valiosas",
-                icons::WALLET,
-            ),
-            to(
                 "/estatisticas",
                 "Estatísticas",
                 "Cores, curva, tipos e funções da coleção",

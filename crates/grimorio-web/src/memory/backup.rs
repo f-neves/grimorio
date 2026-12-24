@@ -152,6 +152,7 @@ fn summary(choice: ImportChoice, decks: Vec<ImportedDeck>) -> ImportSummary {
         collection_copies: if has_collection { 3_400 } else { 0 },
         new_locations: 3,
         new_tags: 5,
+        loose_tags: 2,
         shared: 2,
         left_out,
         lost_editions,

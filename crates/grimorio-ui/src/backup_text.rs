@@ -277,6 +277,11 @@ pub(crate) fn notices(summary: &ImportSummary) -> Vec<String> {
         "linhas tinham etiquetas que não se entendem, e vieram sem elas",
     );
     add(
+        summary.loose_tags,
+        "etiqueta sua não tinha o nome no arquivo: ficou com um parecido, sem acentos",
+        "etiquetas suas não tinham o nome no arquivo: ficaram com um parecido, sem acentos",
+    );
+    add(
         notices.lost_places,
         "linha da coleção estava num local que não existe mais, e entrou sem local",
         "linhas da coleção estavam num local que não existe mais, e entraram sem local",
@@ -578,6 +583,7 @@ mod tests {
         let summary = ImportSummary {
             decks: vec![deck("Burn (2)", Some("Burn")), deck("Elfos", None)],
             new_locations: 1,
+            loose_tags: 1,
             notices: ImportNotices {
                 finish_unknown: 9,
                 wishlist: 2,
@@ -594,8 +600,12 @@ mod tests {
         );
         assert_eq!(renamed(&summary), ["\"Burn\" entrou como \"Burn (2)\"."]);
         let notices = notices(&summary);
-        assert_eq!(notices.len(), 3);
-        assert_eq!(notices[2], "2 cartas da lista de desejos não vieram.");
+        assert_eq!(notices.len(), 4);
+        assert_eq!(
+            notices[2],
+            "1 etiqueta sua não tinha o nome no arquivo: ficou com um parecido, sem acentos."
+        );
+        assert_eq!(notices[3], "2 cartas da lista de desejos não vieram.");
         let automatic = notices.iter().filter(|line| line.contains("automáticas"));
         assert_eq!(automatic.count(), 1);
     }
