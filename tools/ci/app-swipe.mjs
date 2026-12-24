@@ -128,12 +128,21 @@ async function calibrate(isLying) {
   const { left, width } = await stage();
   return `a carta tem ${Math.round(width)} px de ${Math.round(screen.width / scale)}, a ${Math.round(toScreen(left, 0)[0] / scale)} da borda`;
 }
-/** Gira a tela: 0 é em pé, e 1 e 3 são deitada, para um lado e para o outro. */
+const turn = (to) => shell(`settings put system accelerometer_rotation 0; settings put system user_rotation ${to}`);
+/** Gira a tela para outra posição: 0 é em pé, e 1 e 3 são deitada, para um lado e para o outro. */
 async function rotate(to) {
-  shell(`settings put system accelerometer_rotation 0; settings put system user_rotation ${to}`);
-  await until('a tela não girou (não é defeito do aplicativo)', () => run(`(innerWidth > innerHeight) === ${to !== 0}`), 20_000);
+  const before = await run('screen.orientation.angle');
+  turn(to);
+  await until('a tela não girou (não é defeito do aplicativo)', () => run(`screen.orientation.angle !== ${before} && (innerWidth > innerHeight) === ${to !== 0}`), 20_000);
   // Os gestos do Android e a carta se ajeitam.
-  await sleep(2_000);
+  let last = '';
+  await until('a carta não parou no lugar depois do giro', async () => {
+    await sleep(500);
+    const now = JSON.stringify(await stage());
+    const isStill = now === last;
+    last = now;
+    return isStill;
+  }, 10_000);
   return calibrate(to !== 0);
 }
 /** O gesto de voltar a partir de uma borda da tela. Devolve o que a página viu dele. */
@@ -277,18 +286,21 @@ await prove(out, {
     const notes = [];
     try {
       for (const to of [1, 3]) {
-        notes.push(await rotate(to));
+        const place = await rotate(to);
         await shot(`deitada-${to}`);
         const { width } = await stage();
         const inside = 4 / width;
         await passes('deitado, da beira esquerda', finger(0.6, 0, 300, [inside, 0.5]), 2);
         await passes('deitado, da beira direita', finger(-0.6, 0, 300, [1 - inside, 0.5]), 3);
-        await backFrom('esquerda');
+        notes.push(`${place}, e no gesto de voltar a página viu ${await backFrom('esquerda')}`);
         await open(3);
       }
-    } finally {
-      await rotate(0);
+    } catch (error) {
+      // Só gira: medir aqui esconderia o erro.
+      turn(0);
+      throw error;
     }
+    await rotate(0);
     forgetImages();
     return notes.join('; para o outro lado, ');
   },
