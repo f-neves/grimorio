@@ -92,6 +92,25 @@ pub struct CollectionCard {
     pub tags: Vec<TagKey>,
 }
 
+/// As linhas de um lugar, todas de uma leitura só.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CollectionRead {
+    pub cards: Vec<CollectionCard>,
+    /// Alguma linha da coleção, ou a ficha de uma, mudou enquanto a resposta vinha. A tela
+    /// lê de novo.
+    pub is_outdated: bool,
+}
+
+/// Uma parte de um [`CollectionRead`], como o banco a manda.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CollectionPart {
+    pub cards: Vec<CollectionCard>,
+    /// O banco guarda o resto.
+    pub has_more: bool,
+    /// Só a última parte sabe.
+    pub is_outdated: bool,
+}
+
 /// Carta a gravar na coleção.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewCollectionCard {
@@ -381,7 +400,8 @@ pub trait CollectionStore {
     fn delete_location(&self, location: LocationId) -> Reply<CollectionWritten>;
 
     /// Na ordem em que entraram. A tela ordena com `card_sort`.
-    fn cards(&self, place: Place) -> Reply<Vec<CollectionCard>>;
+    /// Desistir da resposta larga o que falta chegar.
+    fn cards(&self, place: Place) -> Reply<CollectionRead>;
     /// As cartas sem edição, de todos os locais.
     fn pending(&self) -> Reply<Vec<CollectionCard>>;
     /// Soma na linha idêntica, se houver. Nunca mexe em outra linha.

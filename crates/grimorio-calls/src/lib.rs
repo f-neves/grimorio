@@ -3,13 +3,15 @@
 
 use std::fmt::Display;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use grimorio_core::account::{AccountAnswer, AccountContent, AccountPart, AccountStore};
 use grimorio_core::backup::{BackupAnswer, BackupStore};
 use grimorio_core::collection::{
     CardInDecks, CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit,
-    CollectionStore, CollectionWritten, CsvAnswer, CsvCard, DeckCardCopies, ImportId, Imported,
-    Location, LocationId, NewCollectionCard, Place, Shelves, SomeCopies, Withdrawal, Withdrawn,
+    CollectionPart, CollectionRead, CollectionStore, CollectionWritten, CsvAnswer, CsvCard,
+    DeckCardCopies, ImportId, Imported, Location, LocationId, NewCollectionCard, Place, Shelves,
+    SomeCopies, Withdrawal, Withdrawn,
 };
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
@@ -28,8 +30,12 @@ use grimorio_store::Store;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize, Serializer};
 
-/// Leva o pedido até o banco e traz a resposta, os dois em texto.
-pub trait Transport {
+/// Quantas linhas da coleção vêm em cada parte.
+const PART: u32 = 5_000;
+
+/// Leva o pedido até o banco e traz a resposta, os dois em texto. O pedido sai já, ainda que
+/// ninguém espere a resposta, e os clones são da mesma ligação.
+pub trait Transport: Clone + 'static {
     fn send(&self, call: String) -> Pin<Box<dyn Future<Output = Result<String, StoreError>>>>;
 }
 
@@ -53,6 +59,7 @@ pub fn answer(store: &mut Store, call: &str) -> String {
     match serde_json::from_str(call) {
         Ok(Call::Decks(call)) => call.answer(store),
         Ok(Call::Collection(call)) => call.answer(store),
+        Ok(Call::Parts(call)) => call.answer(store),
         Ok(Call::Tags(call)) => call.answer(store),
         Ok(Call::Known(call)) => call.answer(store),
         Ok(Call::Index(call)) => call.answer(store),
@@ -91,6 +98,7 @@ fn unreadable(error: impl Display) -> StoreError {
 enum Call {
     Decks(DeckCall),
     Collection(CollectionCall),
+    Parts(PartCall),
     Tags(TagCall),
     Known(KnownCall),
     Index(IndexCall),
@@ -108,9 +116,63 @@ impl<C: Serialize> Serialize for Asked<'_, C> {
     }
 }
 
+/// A leitura da coleção em partes. [`CollectionStore::cards`] as junta.
+trait CardParts {
+    fn begin(&self, read: u32, place: Place, most: u32) -> Reply<CollectionPart>;
+    fn next(&self, read: u32, most: u32) -> Reply<CollectionPart>;
+    fn drop(&self, read: u32) -> Reply<()>;
+}
+
+/// Uma leitura em andamento. Largada antes da última parte, manda o banco largar o resto.
+struct Reading<T: Transport> {
+    remote: Remote<T>,
+    read: u32,
+    is_over: bool,
+}
+
+impl<T: Transport> Reading<T> {
+    /// O número não se repete nesta página, nem depois de o worker ser trocado.
+    fn new(remote: &Remote<T>) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        Self {
+            remote: remote.clone(),
+            read: NEXT.fetch_add(1, Ordering::Relaxed),
+            is_over: false,
+        }
+    }
+
+    async fn join(mut self, first: Reply<CollectionPart>) -> Result<CollectionRead, StoreError> {
+        let mut answer = first.await;
+        let mut cards = Vec::new();
+        loop {
+            // A última parte e o erro não deixam nada no banco.
+            self.is_over = !matches!(&answer, Ok(part) if part.has_more);
+            let part = answer?;
+            cards.extend(part.cards);
+            if self.is_over {
+                return Ok(CollectionRead {
+                    cards,
+                    is_outdated: part.is_outdated,
+                });
+            }
+            answer = CardParts::next(&self.remote, self.read, PART).await;
+        }
+    }
+}
+
+impl<T: Transport> Drop for Reading<T> {
+    fn drop(&mut self) {
+        if !self.is_over {
+            // O pedido já saiu, e a resposta não diz nada.
+            drop(CardParts::drop(&self.remote, self.read));
+        }
+    }
+}
+
 macro_rules! calls {
     ($(#[$doc:meta])* $call:ident, $interface:ident as $area:ident {
         $(fn $name:ident($($arg:ident: $type:ty),*) -> $reply:ty = |$store:ident| $work:expr;)*
+        $(own { $($own:tt)* })?
     }) => {
         $(#[$doc])*
         #[derive(Debug, Serialize, Deserialize)]
@@ -141,6 +203,7 @@ macro_rules! calls {
                 let call = $call::$name { $($arg),* };
                 self.ask(serde_json::to_string(&Asked(stringify!($area), &call)))
             })*
+            $($($own)*)?
         }
     };
 }
@@ -191,7 +254,6 @@ calls! {
         fn reorder_locations(locations: Vec<LocationId>) -> () = |s| s.reorder_locations(&locations);
         fn delete_location(location: LocationId) -> CollectionWritten =
             |s| s.delete_location(&location);
-        fn cards(place: Place) -> Vec<CollectionCard> = |s| s.collection_cards(&place);
         fn pending() -> Vec<CollectionCard> = |s| s.pending_collection();
         fn add_card(card: NewCollectionCard) -> CollectionWritten = |s| s.add_to_collection(&card);
         fn import(import: ImportId, cards: Vec<NewCollectionCard>) -> Imported =
@@ -225,6 +287,24 @@ calls! {
         fn in_decks() -> Vec<CardInDecks> = |s| s.in_decks();
         fn set_shared(card: CardRef, copies: Option<u32>) -> CardUse =
             |s| s.set_shared(&card, copies);
+        own {
+            fn cards(&self, place: Place) -> Reply<CollectionRead> {
+                let reading = Reading::new(self);
+                // Sai agora, antes de alguém esperar: a ordem é a dos pedidos.
+                let first = CardParts::begin(self, reading.read, place, PART);
+                Box::pin(reading.join(first))
+            }
+        }
+    }
+}
+
+calls! {
+    /// Os pedidos de `CardParts`.
+    PartCall, CardParts as Parts {
+        fn begin(read: u32, place: Place, most: u32) -> CollectionPart =
+            |s| s.begin_cards(read, &place, most);
+        fn next(read: u32, most: u32) -> CollectionPart = |s| s.next_cards(read, most);
+        fn drop(read: u32) -> () = |s| { s.drop_cards(read); Ok(()) };
     }
 }
 
@@ -306,12 +386,13 @@ mod tests {
 
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
+    use futures_channel::oneshot::{Sender, channel};
     use grimorio_core::account::{AccountAnswer, AccountPart, AccountStore};
     use grimorio_core::backup::{BackupAnswer, BackupStore, LAST_VERSION};
     use grimorio_core::card_meta::Color;
     use grimorio_core::collection::{
-        CardRef, CollectionEdit, CollectionStore, CsvAnswer, CsvCard, ImportId, LocationId,
-        NewCollectionCard, Place, SomeCopies, Withdrawal,
+        CardRef, CollectionCard, CollectionEdit, CollectionStore, CsvAnswer, CsvCard, ImportId,
+        LocationId, NewCollectionCard, Place, SomeCopies, Withdrawal,
     };
     use grimorio_core::csv::{CardCondition, CardFinish};
     use grimorio_core::deck_import::CardZone;
@@ -343,6 +424,7 @@ mod tests {
     }
 
     /// Responde sempre o mesmo.
+    #[derive(Clone)]
     struct Fixed(Result<String, StoreError>);
 
     impl Transport for Fixed {
@@ -718,7 +800,7 @@ mod tests {
         assert_eq!(names.collect::<Vec<_>>(), ["Dois", "Primeiro"]);
         assert_eq!(shelves.locations[1].cover.as_deref(), Some("a"));
 
-        let everywhere = || now(remote.cards(Place::Everywhere)).unwrap();
+        let everywhere = || now(remote.cards(Place::Everywhere)).unwrap().cards;
         let line = everywhere()[0].id.clone();
         assert_eq!(everywhere()[0].printing, Some(printing("a")));
         now(remote.set_quantity(line.clone(), 5)).unwrap();
@@ -745,7 +827,9 @@ mod tests {
             quantity: 2,
         };
         now(remote.move_copies(vec![part], Some(two.clone()))).unwrap();
-        let there = now(remote.cards(Place::Location(two.clone()))).unwrap();
+        let there = now(remote.cards(Place::Location(two.clone())))
+            .unwrap()
+            .cards;
         assert_eq!(there[0].quantity, 2);
         let written = now(remote.remove_cards(vec![line.clone()])).unwrap();
         assert_eq!(written.removed, [line]);
@@ -834,6 +918,152 @@ mod tests {
             Some((&key, 2))
         );
         assert_eq!(now(tags.delete(key)), Ok(2));
+    }
+
+    /// Como o [`Wire`], mas cada resposta só chega quando o teste a solta.
+    #[derive(Clone)]
+    struct Slow {
+        store: Rc<RefCell<Store>>,
+        waiting: Rc<RefCell<Vec<Sender<Result<String, StoreError>>>>>,
+        answers: Rc<RefCell<Vec<Result<String, StoreError>>>>,
+    }
+
+    impl Slow {
+        fn new(lines: usize) -> Self {
+            let mut store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+            let place = store.create_location("Um").unwrap().id;
+            let list: Vec<_> = (0..lines)
+                .map(|n| NewCollectionCard {
+                    printing: Some(printing(&format!("{n}"))),
+                    ..owned(&place, 1)
+                })
+                .collect();
+            store
+                .import_collection(&ImportId("lista".into()), &list)
+                .unwrap();
+            Self {
+                store: Rc::new(RefCell::new(store)),
+                waiting: Rc::default(),
+                answers: Rc::default(),
+            }
+        }
+
+        /// Entrega a resposta mais antiga, com `change` no lugar dela se houver.
+        fn deliver(&self, change: Option<StoreError>) {
+            let answer = self.answers.borrow_mut().remove(0);
+            let sender = self.waiting.borrow_mut().remove(0);
+            let _ = sender.send(change.map_or(answer, Err));
+        }
+
+        fn whole(&self) -> Vec<CollectionCard> {
+            self.store
+                .borrow()
+                .collection_cards(&Place::Everywhere)
+                .unwrap()
+        }
+
+        fn held(&self) -> usize {
+            self.store.borrow().held_reads()
+        }
+    }
+
+    impl Transport for Slow {
+        fn send(&self, call: String) -> Pin<Box<dyn Future<Output = Result<String, StoreError>>>> {
+            let answer = answer(&mut self.store.borrow_mut(), &call);
+            let (sender, receiver) = channel();
+            self.answers.borrow_mut().push(Ok(answer));
+            self.waiting.borrow_mut().push(sender);
+            Box::pin(async move { receiver.await.unwrap() })
+        }
+    }
+
+    fn poll<T>(reply: &mut Reply<T>) -> Option<Result<T, StoreError>> {
+        match reply.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(answer) => Some(answer),
+            Poll::Pending => None,
+        }
+    }
+
+    /// A gravação entre duas partes não se mistura à lista, e o aviso vem com ela.
+    #[test]
+    fn a_big_collection_comes_in_parts() {
+        let slow = Slow::new(12_000);
+        let remote = Remote(slow.clone());
+        let before = slow.whole();
+        let mut one = remote.cards(Place::Everywhere);
+        let mut other = remote.cards(Place::Everywhere);
+        assert_eq!(slow.held(), 2);
+        assert!(poll(&mut one).is_none() && poll(&mut other).is_none());
+        slow.deliver(None);
+        slow.deliver(None);
+        assert!(poll(&mut one).is_none() && poll(&mut other).is_none());
+        let changed = [before[0].id.clone(), before[11_999].id.clone()];
+        slow.store
+            .borrow_mut()
+            .remove_from_collection(&changed)
+            .unwrap();
+        slow.deliver(None);
+        slow.deliver(None);
+        assert!(poll(&mut one).is_none() && poll(&mut other).is_none());
+        slow.deliver(None);
+        slow.deliver(None);
+        for reply in [&mut one, &mut other] {
+            let read = poll(reply).unwrap().unwrap();
+            assert!(read.is_outdated);
+            assert_eq!(read.cards, before);
+        }
+        drop((one, other));
+        assert!(slow.waiting.borrow().is_empty(), "nada a largar no fim");
+        assert_eq!(slow.held(), 0);
+
+        let read = now(Remote(Wire(slow.store.clone())).cards(Place::Everywhere)).unwrap();
+        assert!(!read.is_outdated);
+        assert_eq!(read.cards, slow.whole());
+    }
+
+    /// Quem desiste, antes ou depois da primeira parte, não deixa nada no banco.
+    #[test]
+    fn a_read_nobody_waits_for_is_dropped() {
+        let slow = Slow::new(5_001);
+        let remote = Remote(slow.clone());
+        let reply = remote.cards(Place::Everywhere);
+        assert_eq!(slow.held(), 1);
+        drop(reply);
+        assert_eq!(slow.held(), 0);
+        slow.deliver(None);
+        slow.deliver(None);
+
+        let line = slow.whole().remove(0).id;
+        slow.store
+            .borrow_mut()
+            .remove_from_collection(&[line])
+            .unwrap();
+        let reply = remote.cards(Place::Everywhere);
+        assert_eq!(slow.held(), 0, "coube numa parte");
+        slow.deliver(None);
+        assert_eq!(now(reply).unwrap().cards.len(), 5_000);
+        assert!(slow.waiting.borrow().is_empty(), "foi um pedido só");
+    }
+
+    #[test]
+    fn an_error_in_the_middle_ends_the_read() {
+        let slow = Slow::new(10_001);
+        let remote = Remote(slow.clone());
+        let mut reply = remote.cards(Place::Everywhere);
+        slow.deliver(None);
+        assert!(poll(&mut reply).is_none());
+        // O banco caiu, e com ele o que guardava.
+        slow.store.borrow_mut().forget_page();
+        slow.deliver(Some(StoreError::Interrupted));
+        assert_eq!(poll(&mut reply), Some(Err(StoreError::Interrupted)));
+
+        let mut reply = remote.cards(Place::Everywhere);
+        slow.store.borrow_mut().forget_page();
+        slow.deliver(None);
+        assert!(poll(&mut reply).is_none());
+        slow.deliver(None);
+        assert_eq!(poll(&mut reply), Some(Err(StoreError::ReadDropped)));
+        assert_eq!(slow.held(), 0);
     }
 
     #[test]

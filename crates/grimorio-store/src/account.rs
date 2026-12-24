@@ -137,10 +137,12 @@ impl Store {
         self.account = None;
     }
 
-    /// Larga tudo o que chegava, do backup e da conta: quem mandava se foi.
-    pub fn cancel_imports(&mut self) {
+    /// Larga tudo o que era da página que se foi: o que chegava, do backup e da conta, e o que
+    /// ela ia receber.
+    pub fn forget_page(&mut self) {
         self.cancel_backup();
         self.cancel_account();
+        self.reads = Vec::new();
     }
 
     /// Quando entrou algo desta conta pela última vez.
