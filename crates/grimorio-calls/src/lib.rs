@@ -518,7 +518,11 @@ mod tests {
         now(remote.cancel()).unwrap();
         let gone = now(remote.finish(ImportChoice::Everything, None));
         assert!(matches!(gone, Err(StoreError::Invalid(_))), "{gone:?}");
-        let part = AccountPart::Decks(vec![RawDeck::default()]);
+        let row = RawDeck {
+            id: Some(1),
+            ..RawDeck::default()
+        };
+        let part = AccountPart::Decks(vec![row]);
         assert_eq!(now(account.append(part)), Ok(()));
 
         send();
