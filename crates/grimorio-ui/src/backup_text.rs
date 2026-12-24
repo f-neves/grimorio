@@ -234,9 +234,15 @@ pub(crate) fn question(
 /// resposta se perdeu.
 pub(crate) fn entered_before(totals: Option<&ImportTotals>, is_new: bool, day: &str) -> String {
     let text = totals.map(|totals| totals_text(totals, ImportChoice::Everything));
-    let text = text.filter(|text| !text.is_empty());
-    let text = text.map_or_else(String::new, |text| format!(": {text}"));
-    if is_new {
+    let is_empty = text.as_ref().is_some_and(String::is_empty);
+    let text = match text {
+        Some(_) if is_empty => ", sem nenhum deck nem carta da coleção".to_owned(),
+        Some(text) => format!(": {text}"),
+        None => String::new(),
+    };
+    if is_new && is_empty {
+        "O arquivo entrou, mas não trouxe nenhum deck nem carta da coleção. O resumo se perdeu no caminho.".to_owned()
+    } else if is_new {
         format!("Seus dados entraram{text}. O resumo se perdeu no caminho.")
     } else {
         format!("Este backup já tinha entrado, em {day}{text}. Nada foi gravado agora.")
@@ -645,6 +651,15 @@ mod tests {
         assert_eq!(
             entered_before(None, true, "dia 5"),
             "Seus dados entraram. O resumo se perdeu no caminho."
+        );
+        let nothing = ImportTotals::default();
+        assert_eq!(
+            entered_before(Some(&nothing), true, "dia 5"),
+            "O arquivo entrou, mas não trouxe nenhum deck nem carta da coleção. O resumo se perdeu no caminho."
+        );
+        assert_eq!(
+            entered_before(Some(&nothing), false, "dia 5"),
+            "Este backup já tinha entrado, em dia 5, sem nenhum deck nem carta da coleção. Nada foi gravado agora."
         );
     }
 

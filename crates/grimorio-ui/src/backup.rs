@@ -12,7 +12,7 @@ use std::{
 };
 
 use grimorio_core::{
-    backup::{BackupAnswer, BackupEntered, BackupQuestion, BackupStore, MOST_BYTES},
+    backup::{ATTEMPT_TAKEN, BackupAnswer, BackupEntered, BackupQuestion, BackupStore, MOST_BYTES},
     collection::ImportId,
     import::{ImportChoice, ImportDone, ImportTotals},
     storage::StoreError,
@@ -56,10 +56,10 @@ const NOTHING: &str = "Nada foi gravado.";
 const UNKNOWN: &str = "Não dá para saber se os dados entraram. Escolha o mesmo arquivo de novo: se eles já entraram, o Grimório avisa antes de gravar outra vez.";
 
 thread_local! {
-    /// O último arquivo escolhido, e a tentativa dele. Ela vale até ele entrar, mesmo que a
-    /// pessoa saia da tela: é o que não deixa o mesmo arquivo entrar duas vezes quando não se
-    /// sabe se entrou.
-    static ATTEMPT: RefCell<Option<(String, ImportId)>> = const { RefCell::new(None) };
+    /// A tentativa de cada arquivo com cada escolha. Ela vale até entrar, mesmo que a pessoa
+    /// saia da tela ou escolha outro arquivo no meio: é o que não deixa o mesmo entrar duas
+    /// vezes quando não se sabe se entrou.
+    static ATTEMPTS: RefCell<Vec<(String, ImportId)>> = const { RefCell::new(Vec::new()) };
 }
 
 const FELL_AGAIN: &str = "O banco deste aparelho caiu de novo com este arquivo. Feche o Grimório, abra de novo e tente outra vez. Se ele continuar caindo, o arquivo pode ter um problema: faça outro backup no Grimório atual.";
@@ -127,6 +127,8 @@ struct Backup {
     /// A pergunta antes de largar o arquivo.
     leaving: Modal,
     step: RwSignal<Step>,
+    /// O arquivo escolhido, pelo [`mark_of`].
+    mark: StoredValue<String>,
     /// Por que é preciso escolher de novo.
     problem: RwSignal<String>,
     /// Quanto já foi, e o tamanho do arquivo.
@@ -152,7 +154,7 @@ impl Backup {
         }
         let turn = next_turn();
         let store = self.store.get_value();
-        keep_attempt(&file);
+        self.mark.set_value(mark_of(&file));
         self.problem.set(String::new());
         self.question.set(None);
         self.sent.set((0, 0));
@@ -275,13 +277,22 @@ impl Backup {
         let turn = TURN.load(Ordering::Relaxed);
         let store = self.store.get_value();
         let choice = self.choice.get_untracked();
-        let attempt = ATTEMPT.with_borrow(|kept| kept.as_ref().map(|(_, attempt)| attempt.clone()));
-        let attempt = attempt.unwrap_or_else(new_attempt);
+        let mark = self.mark.with_value(|file| format!("{choice:?} {file}"));
+        let mut attempt = attempt_of(&mark);
         let confirmation = self
             .question
             .with_untracked(|question| Some(question.as_ref()?.confirmation.clone()));
         spawn_local(async move {
-            let answer = store.finish(attempt.clone(), choice, confirmation).await;
+            let finish =
+                |attempt: &ImportId| store.finish(attempt.clone(), choice, confirmation.clone());
+            let mut answer = finish(&attempt).await;
+            // Outro arquivo de mesmo nome, tamanho e data já entrou com ela. Nada foi gravado, e
+            // este continua à espera no banco.
+            if matches!(&answer, Err(StoreError::Invalid(reason)) if *reason == ATTEMPT_TAKEN) {
+                forget_attempt(&mark);
+                attempt = attempt_of(&mark);
+                answer = finish(&attempt).await;
+            }
             let step = match answer {
                 Ok(BackupAnswer::Done(done)) => {
                     let _ = self.done.try_set(Some(done));
@@ -296,7 +307,7 @@ impl Backup {
                     Step::Ask
                 }
                 // O erro não diz se entrou: a tentativa diz.
-                Err(error) => match store.entered(attempt.clone()).await {
+                Err(error) => match store.entered(attempt).await {
                     Ok(Some(entered)) => {
                         let _ = self.entered.try_set(Some(entered));
                         Step::Entered
@@ -313,12 +324,8 @@ impl Backup {
                 },
             };
             if matches!(step, Step::Done | Step::Entered | Step::Already) {
-                ATTEMPT.with_borrow_mut(|kept| {
-                    // Nesse tempo, outra janela pode ter escolhido outro arquivo.
-                    if kept.as_ref().is_some_and(|(_, other)| *other == attempt) {
-                        *kept = None;
-                    }
-                });
+                // Trazer outra vez, daqui em diante, é de propósito.
+                forget_attempt(&mark);
             }
             // As outras telas mudam mesmo que a pessoa já tenha saído desta.
             if step != Step::Ask {
@@ -344,12 +351,27 @@ impl Backup {
     }
 }
 
-/// O mesmo arquivo continua na tentativa que tinha. Outro começa uma nova.
-fn keep_attempt(file: &web_sys::File) {
-    let key = format!("{} {} {}", file.size(), file.last_modified(), file.name());
-    ATTEMPT.with_borrow_mut(|kept| {
-        if kept.as_ref().is_none_or(|(other, _)| *other != key) {
-            *kept = Some((key, new_attempt()));
+/// O que distingue um arquivo de outro sem o ler.
+fn mark_of(file: &web_sys::File) -> String {
+    format!("{} {} {}", file.size(), file.last_modified(), file.name())
+}
+
+/// A tentativa que o arquivo com esta escolha já tinha, ou uma nova.
+fn attempt_of(mark: &str) -> ImportId {
+    ATTEMPTS.with_borrow_mut(|kept| {
+        if let Some((_, attempt)) = kept.iter().find(|(other, _)| other == mark) {
+            return attempt.clone();
+        }
+        let attempt = new_attempt();
+        kept.push((mark.to_owned(), attempt.clone()));
+        attempt
+    })
+}
+
+fn forget_attempt(mark: &str) {
+    ATTEMPTS.with_borrow_mut(|kept| {
+        if let Some(at) = kept.iter().position(|(other, _)| other == mark) {
+            kept.swap_remove(at);
         }
     });
 }
@@ -426,6 +448,7 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
         modal,
         leaving: Modal::new(),
         step: RwSignal::new(Step::Pick),
+        mark: StoredValue::new(String::new()),
         problem: RwSignal::new(String::new()),
         sent: RwSignal::new((0, 0)),
         content: RwSignal::new(ImportTotals::default()),

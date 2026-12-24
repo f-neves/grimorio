@@ -5,7 +5,7 @@
 // `grimorio-scryfall`, e nada sai para a internet.
 //
 //   node tools/ci/backup.mjs <dist>
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -54,6 +54,16 @@ const file = backup('mtgdecks-backup-inventado.db', `
 const small = backup('mtgdecks-backup-pequeno.db', `
   INSERT INTO decks (id, name, created_at) VALUES (1, 'Verde', 1);
   INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at) VALUES (1, 'Opt', '${idOf('Opt')}', 4, 5);`);
+// Outro conteúdo, com o tamanho e a data do pequeno.
+const twin = backup('gemeo.db', `
+  INSERT INTO decks (id, name, created_at) VALUES (1, 'Lagoa', 1);
+  INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at) VALUES (1, 'Opt', '${idOf('Opt')}', 3, 5);`);
+for (const path of [small, twin]) utimesSync(path, 1_700_000_000, 1_700_000_000);
+if (statSync(small).size !== statSync(twin).size) throw new Error('os dois arquivos deviam ter o mesmo tamanho');
+const mixed = backup('mtgdecks-backup-misto.db', `
+  INSERT INTO decks (id, name, created_at) VALUES (1, 'Raiz', 1);
+  INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at) VALUES (1, 'Opt', '${idOf('Opt')}', 4, 5);
+  INSERT INTO collection (name, match_key, scryfall_id, quantity, added_at) VALUES ('Cancel', 'cancel', '${idOf('Cancel')}', 2, 5);`);
 const big = backup('mtgdecks-backup-grande.db', `
   INSERT INTO decks (id, name, created_at) VALUES (1, 'Grande', 2), (2, 'Maior', 1);
   ${count(100, `INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at)
@@ -327,6 +337,57 @@ async function prove(browser, origin) {
   await says('a mesma tentativa não grava de novo', ': 1 deck (4 cartas). Nada foi gravado agora.');
   await decks('os sete decks, recarregados', 'Azul, Azul (2), Musgo, Outro, Outro (2), Verde, Verde (2)');
 
+  // Cada escolha do mesmo arquivo é uma tentativa, e outro arquivo no meio não a perde.
+  const only = async (label) => {
+    const radio = `[...document.querySelectorAll('.backup-choice')].find((choice) => ui.text(choice) === '${label}')`;
+    await until(label, radio);
+    await run(`${radio}.click()`);
+  };
+  await open('/configuracoes');
+  await bring();
+  await choose(mixed);
+  await only('Só os decks');
+  await press('Trazer 1 deck');
+  await until('o sim', `ui.button('Trazer mesmo assim') && !ui.button('Trazer mesmo assim').disabled`);
+  await run(`globalThis.losesNext = true; globalThis.willLose = '"Done"'; ui.button('Trazer mesmo assim').click()`);
+  await until('não se sabe dos decks', `ui.problem().includes('Não dá para saber se os dados entraram.')`);
+  await choose(mixed);
+  await only('Só a coleção');
+  await press('Trazer 2 cartas da coleção');
+  await press('Trazer mesmo assim');
+  await until('o resumo da coleção', `ui.step().includes('O que entrou')`);
+  await says('depois dos decks, a coleção do mesmo arquivo entra', 'Seus dados estão aqui: 2 cartas da coleção.');
+  await press('Trazer outro');
+  await choose(small);
+  await press('Trazer 1 deck');
+  await until('a pergunta do arquivo errado', `ui.button('Trazer mesmo assim')`);
+  await press('Voltar');
+  await press('Cancelar');
+  await until('a janela fechada', `!document.querySelector('dialog[open]')`);
+  await bring();
+  await choose(mixed);
+  await only('Só os decks');
+  await press('Trazer 1 deck');
+  await until('já tinha entrado', `ui.step().includes('Este backup já tinha entrado')`);
+  await says('outro arquivo no meio não perde a tentativa', ': 1 deck (4 cartas). Nada foi gravado agora.');
+  await decks('e nada dobrou', 'Azul, Azul (2), Musgo, Outro, Outro (2), Raiz, Verde, Verde (2)');
+
+  // Outro arquivo com o mesmo nome, tamanho e data não passa por já entrado.
+  await open('/configuracoes');
+  await bring();
+  await choose(small);
+  await press('Trazer 1 deck');
+  await until('o sim', `ui.button('Trazer mesmo assim') && !ui.button('Trazer mesmo assim').disabled`);
+  await run(`globalThis.losesNext = true; globalThis.willLose = '"Done"'; ui.button('Trazer mesmo assim').click()`);
+  await until('não se sabe do pequeno', `ui.problem().includes('Não dá para saber se os dados entraram.')`);
+  renameSync(twin, small);
+  await choose(small);
+  await press('Trazer 1 deck');
+  await press('Trazer mesmo assim');
+  await until('o resumo do outro', `ui.step().includes('O que entrou')`);
+  await says('o arquivo que só parece o mesmo entra', 'Seus dados estão aqui: 1 deck (3 cartas).');
+  await decks('os dez decks, recarregados', 'Azul, Azul (2), Lagoa, Musgo, Outro, Outro (2), Raiz, Verde, Verde (2), Verde (3)');
+
   await open('/configuracoes');
   await bring();
   await choose(big);
@@ -338,7 +399,7 @@ async function prove(browser, origin) {
   await press('Trazer mesmo assim');
   const saved = await wait('o resumo do grande', `ui.button('Ver meus decks')`);
   await says('o resumo do grande', 'Seus dados estão aqui: 2 decks (100 cartas) e 10.000 cartas da coleção.');
-  await decks('os nove decks, recarregados', 'Azul, Azul (2), Grande, Maior, Musgo, Outro, Outro (2), Verde, Verde (2)');
+  await decks('os doze decks, recarregados', 'Azul, Azul (2), Grande, Lagoa, Maior, Musgo, Outro, Outro (2), Raiz, Verde, Verde (2), Verde (3)');
   console.log(`o arquivo grande levou ${sent} ms para chegar e ser lido, e ${saved} ms para entrar`);
   hasRun = true;
 }
