@@ -10,10 +10,10 @@ use grimorio_core::collection::{
     CsvQuestion, ImportId, Imported, ImportedLine, Location, LocationId, NewCollectionCard, Place,
     Shelves, SomeCopies, Taken, Totals, Withdrawal, Withdrawn, WithdrawnLine,
 };
-use grimorio_core::csv::{CardCondition, CardFinish};
+use grimorio_core::csv::{CardCondition, CardFinish, TooManyLines};
 use grimorio_core::decks::Printing;
 use grimorio_core::import::{
-    ImportChoice, ImportConfirmation, ImportOverlap, ImportOwned, ImportTotals,
+    ImportChoice, ImportConfirmation, ImportOverlap, ImportOwned, ImportTotals, MOST_ROWS,
 };
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
@@ -146,6 +146,9 @@ impl Store {
         confirmation: Option<&ImportConfirmation>,
     ) -> Outcome<CsvAnswer> {
         let id = import_id(import)?;
+        if cards.len() > MOST_ROWS as usize {
+            return Err(StoreError::Invalid(TooManyLines.to_string().into()));
+        }
         let list = digest(cards)?;
         self.write(|tx| {
             if let Some(repeated) = repeated(tx, id, list)? {

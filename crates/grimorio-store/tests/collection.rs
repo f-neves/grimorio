@@ -1206,6 +1206,24 @@ fn which_decks_have_each_card(file: &File) {
     );
     // A do primeiro deck da lista.
     assert_eq!(found[1].printing, Some(printing("Opt", "b")));
+    // A mesma impressão, sem ficha e com outro nome, é a mesma carta.
+    drop(store);
+    let mut store = file.store();
+    let id = printing("Opt", "a").id;
+    let list = [from_csv(loose("Optar"), Some(&id))];
+    let import = ImportId("csv".to_owned());
+    let CsvAnswer::Ask(question) = store.import_csv(&import, &list, None).unwrap() else {
+        panic!("sem pergunta");
+    };
+    let yes = Some(&question.confirmation);
+    let CsvAnswer::Done(done) = store.import_csv(&import, &list, yes).unwrap() else {
+        panic!("sem importar");
+    };
+    let new = done.written.changed[0].id.clone();
+    let found = store.in_decks().unwrap();
+    assert_eq!(found[1].lines.last(), Some(&new));
+    assert!(found.iter().all(|card| card.doubtful.is_empty()));
+    store.remove_from_collection(&[new]).unwrap();
     // O maybeboard e o virtual não contam.
     let totals = |copies, cards| DeckTotals {
         copies,
