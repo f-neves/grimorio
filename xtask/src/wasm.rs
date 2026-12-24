@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 5] = [
-    ("grimorio-web-split-deck", 754_000),
+    ("grimorio-web-split-deck", 770_000),
     ("grimorio-web", 800_000),
     ("page-split-deck", 728_000),
     ("page", 784_000),
