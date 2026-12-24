@@ -12,6 +12,7 @@ use std::{
 
 use grimorio_core::{
     backup::{BackupAnswer, BackupQuestion, BackupStore, MOST_BYTES},
+    collection::ImportId,
     import::{ImportChoice, ImportDone, ImportTotals},
     storage::StoreError,
 };
@@ -251,11 +252,12 @@ impl Backup {
         spawn_local(async move {
             // Quando a resposta se perde, é a data do último que diz se entrou.
             let before = store.last().await;
-            let step = match store.finish(choice, confirmation).await {
+            let step = match store.finish(new_attempt(), choice, confirmation).await {
                 Ok(BackupAnswer::Done(done)) => {
                     let _ = self.done.try_set(Some(done));
                     Step::Done
                 }
+                Ok(BackupAnswer::Already(_)) => Step::Entered,
                 Ok(BackupAnswer::Ask(question)) => {
                     let _ = self.question.try_set(Some(question));
                     Step::Ask
@@ -312,6 +314,15 @@ impl Backup {
         self.question.set(None);
         self.step.set(Step::Pick);
     }
+}
+
+/// O identificador de uma tentativa de gravar.
+fn new_attempt() -> ImportId {
+    ImportId(
+        window()
+            .crypto()
+            .map_or_else(|_| String::new(), |crypto| crypto.random_uuid()),
+    )
 }
 
 /// A frase do banco, com maiúscula e ponto.

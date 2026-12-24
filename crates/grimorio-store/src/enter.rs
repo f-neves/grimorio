@@ -7,7 +7,7 @@ use grimorio_core::decks::DeckId;
 use grimorio_core::import::{
     Import, ImportChoice, ImportContent, ImportDeck, ImportLine, ImportOwned, ImportPlace,
     ImportShared, ImportSummary, ImportTable, ImportedDeck, LeftOut, LeftOutReason, LostEdition,
-    Remarks,
+    Remarks, uuid,
 };
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -76,6 +76,14 @@ pub(crate) fn write(
         .prepare("SELECT oracle_id FROM printings WHERE id = ?1")
         .map_err(failed)?;
     for line in import.content.lines_mut() {
+        // O id da impressão é a identidade da linha: o que não é um juntaria cartas diferentes.
+        if line
+            .printing
+            .as_deref()
+            .is_some_and(|id| uuid(id).is_none())
+        {
+            line.printing = None;
+        }
         if let Some(id) = &line.printing {
             let known = oracle.query_row([id], |row| row.get(0)).optional();
             line.oracle = known.map_err(failed)?.or(line.oracle.take());

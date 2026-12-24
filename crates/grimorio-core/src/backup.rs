@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::collection::ImportId;
 use crate::import::{ImportChoice, ImportConfirmation, ImportDone, ImportOverlap, ImportTotals};
 use crate::storage::Reply;
 
@@ -27,14 +28,21 @@ pub trait BackupStore {
     /// Se o banco já tem decks ou coleção, do que foi escolhido, só grava com a confirmação
     /// que vem na pergunta. Depois da pergunta, o arquivo lido espera a resposta: não é
     /// preciso mandá-lo de novo.
+    ///
+    /// `attempt` é um uuid que a tela cria antes e mantém ao tentar outra vez, também com o sim.
+    /// Se ele já entrou, nada é gravado de novo, e o arquivo é largado.
     fn finish(
         &self,
+        attempt: ImportId,
         choice: ImportChoice,
         confirmation: Option<ImportConfirmation>,
     ) -> Reply<BackupAnswer>;
     /// Larga o arquivo e libera a memória dele.
     fn cancel(&self) -> Reply<()>;
-    /// Quando entrou o último backup, em milissegundos desde 1970.
+    /// Se esta tentativa entrou. É o que a tela pergunta quando a resposta do `finish` se perde.
+    fn entered(&self, attempt: ImportId) -> Reply<Option<BackupEntered>>;
+    /// Quando entrou o último backup, em milissegundos desde 1970. Só para mostrar: o relógio do
+    /// aparelho pode voltar.
     fn last(&self) -> Reply<Option<i64>>;
 }
 
@@ -43,6 +51,17 @@ pub enum BackupAnswer {
     Done(ImportDone),
     /// Nada foi gravado.
     Ask(BackupQuestion),
+    /// Esta tentativa já tinha entrado, e nada foi gravado agora.
+    Already(BackupEntered),
+}
+
+/// Uma tentativa que entrou.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupEntered {
+    /// Quando, em milissegundos desde 1970.
+    pub at: i64,
+    /// O que entrou com ela. `None` se o registro não se lê.
+    pub totals: Option<ImportTotals>,
 }
 
 /// O banco já tem decks ou coleção, de outro backup, de uma lista, da conta ou postos à mão.

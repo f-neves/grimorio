@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use grimorio_core::account::{AccountAnswer, AccountContent, AccountPart, AccountStore};
-use grimorio_core::backup::{BackupAnswer, BackupStore};
+use grimorio_core::backup::{BackupAnswer, BackupEntered, BackupStore};
 use grimorio_core::collection::{
     CardInDecks, CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit,
     CollectionPart, CollectionRead, CollectionStore, CollectionWritten, CsvAnswer, CsvCard,
@@ -356,8 +356,9 @@ calls! {
         fn append(at: u32, part: String) -> () = |s| s.append_backup(at, &part);
         fn read() -> ImportTotals = |s| s.read_backup();
         fn finish(
-            choice: ImportChoice, confirmation: Option<ImportConfirmation>
-        ) -> BackupAnswer = |s| s.finish_backup(choice, confirmation.as_ref());
+            attempt: ImportId, choice: ImportChoice, confirmation: Option<ImportConfirmation>
+        ) -> BackupAnswer = |s| s.finish_backup(&attempt, choice, confirmation.as_ref());
+        fn entered(attempt: ImportId) -> Option<BackupEntered> = |s| s.entered_backup(&attempt);
         fn cancel() -> () = |s| { s.cancel_backup(); Ok(()) };
         fn last() -> Option<i64> = |s| s.last_backup();
     }
@@ -642,10 +643,11 @@ mod tests {
         let totals = now(remote.read()).unwrap();
         assert_eq!((totals.decks, totals.collection_copies), (1, 3));
         assert_eq!(now(remote.last()), Ok(None), "ler não grava");
-        let answer = now(remote.finish(ImportChoice::Decks, None)).unwrap();
+        let attempt = |at| ImportId(format!("00000000-0000-4000-8000-{at:012}"));
+        let answer = now(remote.finish(attempt(1), ImportChoice::Decks, None)).unwrap();
         let done = match answer {
             BackupAnswer::Done(done) => Some(done),
-            BackupAnswer::Ask(_) => None,
+            _ => None,
         }
         .unwrap();
         assert_eq!(
@@ -654,17 +656,20 @@ mod tests {
             "só os decks"
         );
         assert_eq!(now(remote.last()), Ok(Some(done.done_at)));
+        let entered = now(remote.entered(attempt(1))).unwrap().unwrap();
+        assert_eq!(entered.at, done.done_at);
+        assert_eq!(now(remote.entered(attempt(2))), Ok(None));
 
         send();
-        let answer = now(remote.finish(ImportChoice::Everything, None)).unwrap();
+        let answer = now(remote.finish(attempt(2), ImportChoice::Everything, None)).unwrap();
         let question = match answer {
             BackupAnswer::Ask(question) => Some(question),
-            BackupAnswer::Done(_) => None,
+            _ => None,
         }
         .unwrap();
         assert_eq!((question.new.decks, question.is_here.decks), (1, 1));
         let yes = Some(question.confirmation);
-        let answer = now(remote.finish(ImportChoice::Everything, yes)).unwrap();
+        let answer = now(remote.finish(attempt(2), ImportChoice::Everything, yes)).unwrap();
         assert!(
             matches!(&answer, BackupAnswer::Done(done) if done.summary.collection_copies == 3),
             "{answer:?}"

@@ -125,7 +125,7 @@ pub struct NewCollectionCard {
     pub printing: Option<Printing>,
 }
 
-/// Identifica uma importação, para a repetida não somar de novo. A tela cria um
+/// Identifica uma importação, de lista ou de backup, para a repetida não somar de novo. A tela cria um
 /// uuid quando o usuário confirma a lista e o mantém ao tentar outra vez.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportId(pub String);

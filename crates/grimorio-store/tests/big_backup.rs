@@ -21,6 +21,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::{File, now_ms, say};
 use grimorio_core::backup::BackupAnswer;
+use grimorio_core::collection::ImportId;
 use grimorio_core::import::ImportChoice;
 use rsqlite_vfs::VfsFilesManager;
 use rsqlite_vfs::transfer::DbTransfer;
@@ -93,10 +94,11 @@ async fn a_backup_of_the_real_size() {
     let arrived = now_ms();
     let totals = store.read_backup().unwrap();
     let (read, held) = (now_ms(), megabytes());
-    let answer = store.finish_backup(ImportChoice::Everything, None);
+    let attempt = ImportId("a77e0000-0000-4000-8000-000000000001".to_owned());
+    let answer = store.finish_backup(&attempt, ImportChoice::Everything, None);
     let done = match answer.unwrap() {
         BackupAnswer::Done(done) => done,
-        BackupAnswer::Ask(question) => panic!("o banco está vazio: {question:?}"),
+        answer => panic!("o banco está vazio: {answer:?}"),
     };
     let after = megabytes();
     say(&format!(

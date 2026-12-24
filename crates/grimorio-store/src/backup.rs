@@ -3,26 +3,30 @@
 //! O arquivo é de fora, e não se confia nele: abre só para leitura, numa pasta à parte, e
 //! nenhum SQL que venha dentro dele roda. As consultas são as daqui, com cada coluna pelo nome.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use grimorio_core::backup::{BackupAnswer, BackupQuestion, LAST_VERSION, MOST_BYTES, SameContent};
+use grimorio_core::backup::{
+    BackupAnswer, BackupEntered, BackupQuestion, LAST_VERSION, MOST_BYTES, SameContent,
+};
+use grimorio_core::collection::ImportId;
 use grimorio_core::import::{
     Import, ImportChoice, ImportConfirmation, ImportContent, ImportDone, ImportLine, ImportOverlap,
     ImportTotals, MOST_NAMED, MOST_ROWS, RawCard, RawDeck, RawImport, RawLine, RawLocation,
-    RawOwned, RawShared, RawTag,
+    RawOwned, RawShared, RawTag, uuid,
 };
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
 use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, ErrorCode, Row};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row};
 
 use crate::arrival::{Arrived, Arriving, BackupFolder};
 use crate::enter::{self, Written, english, identity};
-use crate::lines::{NOW, UUID};
+use crate::lines::NOW;
 use crate::{Outcome, Store, failed, guard, sha256};
 
 /// O começo do id, em `imports`, das linhas que são de um backup. Estas não vencem.
@@ -59,8 +63,11 @@ pub(crate) enum Incoming {
 #[derive(Debug)]
 pub(crate) struct Ready {
     backup: Import,
-    /// A soma do conteúdo.
+    /// A soma do conteúdo, que reconhece o mesmo arquivo depois.
     hash: String,
+    /// A do conteúdo com as identidades que o catálogo do arquivo deu às linhas. É a ela que o
+    /// usuário diz sim.
+    identified: String,
 }
 
 /// O que se guarda em `imports` de cada backup: os totais, o que entrou, os nomes dos decks,
@@ -182,12 +189,20 @@ impl Store {
     }
 
     /// Lê o arquivo que chegou e grava o que foi escolhido, ou nada. Se o banco já tem algo
-    /// do que foi escolhido e a confirmação não é a deste arquivo, pergunta.
+    /// do que foi escolhido e a confirmação não é a deste arquivo, pergunta. A tentativa que já
+    /// entrou não entra de novo.
     pub fn finish_backup(
         &mut self,
+        attempt: &ImportId,
         choice: ImportChoice,
         confirmation: Option<&ImportConfirmation>,
     ) -> Outcome<BackupAnswer> {
+        // Antes do arquivo: quem repete porque a resposta se perdeu já não o tem.
+        if let Some(entered) = self.entered_backup(attempt)? {
+            self.backup = None;
+            return Ok(BackupAnswer::Already(entered));
+        }
+        let attempt = attempt_id(attempt)?;
         let ready = self.ready()?;
         if !ready.backup.has(choice) {
             self.backup = Some(Incoming::Read(ready));
@@ -201,7 +216,10 @@ impl Store {
             if let Some(question) = ask(tx, &ready, choice, confirmation)? {
                 return Ok((BackupAnswer::Ask(question), Some(ready)));
             }
-            Ok((BackupAnswer::Done(enter(tx, *ready, choice)?), None))
+            Ok((
+                BackupAnswer::Done(enter(tx, *ready, choice, &attempt)?),
+                None,
+            ))
         })?;
         self.backup = waiting.map(Incoming::Read);
         Ok(answer)
@@ -212,12 +230,39 @@ impl Store {
         self.backup = None;
     }
 
+    /// Se esta tentativa entrou, seja qual for a hora que o aparelho marca.
+    pub fn entered_backup(&self, attempt: &ImportId) -> Outcome<Option<BackupEntered>> {
+        let attempt = attempt_id(attempt)?;
+        let found: Option<(String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT lines, done_at FROM imports
+                 WHERE substr(id, 1, length(?1)) = ?1 AND substr(id, -36) = ?2",
+                [PREFIX, &attempt],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(failed)?;
+        Ok(found.map(|(record, at)| {
+            let record: Option<Record> = serde_json::from_str(&record).ok();
+            BackupEntered {
+                at,
+                totals: record.map(|record| record.0),
+            }
+        }))
+    }
+
     /// Quando entrou o último backup.
     pub fn last_backup(&self) -> Outcome<Option<i64>> {
         let sql = "SELECT MAX(done_at) FROM imports WHERE substr(id, 1, length(?1)) = ?1";
         let last = self.conn.query_row(sql, [PREFIX], |row| row.get(0));
         last.map_err(failed)
     }
+}
+
+/// O uuid da tentativa, em minúsculas. É o fim do id dela em `imports`.
+fn attempt_id(attempt: &ImportId) -> Outcome<String> {
+    uuid(&attempt.0).ok_or_else(|| refused("tentativa sem identificador"))
 }
 
 fn swept(folder: BackupFolder) -> Outcome<BackupFolder> {
@@ -234,7 +279,7 @@ fn ask(
     if !guard::has_any(conn, choice)? {
         return Ok(None);
     }
-    let right = guard::confirmation(conn, &ready.hash)?;
+    let right = guard::confirmation(conn, &ready.identified)?;
     if confirmation == Some(&right) {
         return Ok(None);
     }
@@ -297,7 +342,12 @@ fn ask(
     }))
 }
 
-fn enter(conn: &Connection, ready: Ready, choice: ImportChoice) -> Outcome<ImportDone> {
+fn enter(
+    conn: &Connection,
+    ready: Ready,
+    choice: ImportChoice,
+    attempt: &str,
+) -> Outcome<ImportDone> {
     let entered = match (
         choice.has_decks() && ready.backup.has(ImportChoice::Decks),
         choice.has_collection() && ready.backup.has(ImportChoice::Collection),
@@ -314,14 +364,14 @@ fn enter(conn: &Connection, ready: Ready, choice: ImportChoice) -> Outcome<Impor
     } = enter::write(conn, ready.backup, choice)?;
     let record: Record = (summary.totals(), entered, decks, lines);
     let text = serde_json::to_string(&record).map_err(unreadable)?;
-    // O mesmo conteúdo pode entrar mais de uma vez: o id leva um sorteio no fim.
+    // O mesmo conteúdo pode entrar mais de uma vez: o id leva a tentativa no fim.
     let done_at = conn
         .query_row(
             &format!(
                 "INSERT INTO imports (id, list, lines, done_at)
-                 VALUES (?1 || {UUID}, 0, ?2, {NOW}) RETURNING done_at"
+                 VALUES (?1, 0, ?2, {NOW}) RETURNING done_at"
             ),
-            [format!("{PREFIX}{}:", ready.hash), text],
+            [format!("{PREFIX}{}:{attempt}", ready.hash), text],
             |row| row.get(0),
         )
         .map_err(failed)?;
@@ -353,7 +403,15 @@ fn read(arrived: &Arrived) -> Outcome<Ready> {
     }
     let hash = sha256(&serde_json::to_vec(content).map_err(unreadable)?);
     identify(&file, &mut backup.content)?;
-    Ok(Ready { backup, hash })
+    let lines = backup.content.lines();
+    let ids: Vec<_> = lines.map(|l| (&l.printing, &l.oracle, &l.name)).collect();
+    let ids = serde_json::to_string(&ids).map_err(unreadable)?;
+    let identified = sha256(format!("{hash}\n{ids}").as_bytes());
+    Ok(Ready {
+        backup,
+        hash,
+        identified,
+    })
 }
 
 fn open(arrived: &Arrived) -> Outcome<Connection> {
@@ -405,6 +463,14 @@ fn open(arrived: &Arrived) -> Outcome<Connection> {
     if !is_ours || !Table::has(&conn, "decks")? || !Table::has(&conn, "deck_cards")? {
         return Err(not_ours());
     }
+    for (name, always) in ALWAYS {
+        let Some(table) = Table::find(&conn, name)? else {
+            continue;
+        };
+        if !always.iter().all(|column| table.columns.contains(*column)) {
+            return Err(not_ours());
+        }
+    }
     // Coluna calculada roda a conta escrita no arquivo, até na conferência.
     let has_computed = conn
         .prepare(
@@ -425,6 +491,38 @@ fn open(arrived: &Arrived) -> Outcome<Connection> {
         Err(refused("o arquivo está estragado"))
     }
 }
+
+/// As colunas que cada tabela tem desde a primeira versão do aplicativo antigo que a criou, e
+/// nenhuma depois tirou. Sem elas, o arquivo é de outro programa.
+const ALWAYS: [(&str, &[&str]); 6] = [
+    ("decks", &["id", "name", "format", "notes", "created_at"]),
+    (
+        "deck_cards",
+        &[
+            "id",
+            "deck_id",
+            "name",
+            "scryfall_id",
+            "quantity",
+            "sideboard",
+        ],
+    ),
+    (
+        "collection",
+        &[
+            "id",
+            "name",
+            "english_name",
+            "match_key",
+            "scryfall_id",
+            "set_code",
+            "quantity",
+        ],
+    ),
+    ("locations", &["id", "name", "created_at"]),
+    ("custom_tags", &["id", "key", "label", "color"]),
+    ("multi_deck", &["match_key", "real_qty"]),
+];
 
 /// Uma tabela do arquivo e as colunas que ela tem.
 struct Table<'a> {
@@ -642,6 +740,8 @@ fn read_rows(file: &Connection) -> Outcome<RawImport> {
         })?;
     }
     if let Some(table) = Table::find(file, "collection")? {
+        // Com a tabela de locais, o texto é sobra de antes dela: apagar o local não o limpava.
+        let has_places = Table::has(file, "locations")?;
         let more = &[
             "finish",
             "condition",
@@ -658,7 +758,7 @@ fn read_rows(file: &Connection) -> Outcome<RawImport> {
                 condition: row.text(11),
                 edition: row.text(12),
                 location: row.number(13),
-                location_name: row.text(14),
+                location_name: row.text(14).filter(|_| !has_places),
                 for_trade: row.number(15),
             });
         })?;
@@ -735,10 +835,12 @@ fn identify(file: &Connection, content: &mut ImportContent) -> Outcome<()> {
             number,
         ];
         table.read(&columns, &mut |row| {
-            let (Some(oracle), Some(name)) = (row.text(1), row.text(2)) else {
+            // Vazia, juntaria cartas diferentes.
+            let oracle = row.text(1).filter(|id| !id.trim().is_empty());
+            let (Some(oracle), Some(name)) = (oracle, row.text(2)) else {
                 return;
             };
-            let printing = row.text(0).map(|id| id.to_lowercase());
+            let printing = row.text(0).as_deref().and_then(uuid);
             let name = normalize_name(&name);
             if let Some(id) = printing.as_ref().filter(|id| ids.contains(*id)) {
                 by_id.entry(id.clone()).or_insert_with(|| oracle.clone());
@@ -750,11 +852,22 @@ fn identify(file: &Connection, content: &mut ImportContent) -> Outcome<()> {
             if let Some(edition) = row.text(3).map(|set| set.to_lowercase()).zip(row.text(4))
                 && editions.contains(&edition)
             {
-                by_edition.entry(edition).or_insert(Known {
+                let known = Known {
                     printing,
                     oracle,
                     name,
-                });
+                };
+                match by_edition.entry(edition) {
+                    Entry::Vacant(free) => {
+                        free.insert(known);
+                    }
+                    // A linha sem id que sirva não toma o lugar de uma que o tenha.
+                    Entry::Occupied(mut taken) => {
+                        if taken.get().printing.is_none() && known.printing.is_some() {
+                            taken.insert(known);
+                        }
+                    }
+                }
             }
         })?;
     }
@@ -833,7 +946,9 @@ mod tests {
     fn the_file_does_not_choose_the_cache() {
         let mut old = Connection::open_in_memory().unwrap();
         old.execute_batch(
-            "CREATE TABLE decks (id); CREATE TABLE deck_cards (id); PRAGMA user_version = 3;",
+            "CREATE TABLE decks (id, name, format, notes, created_at);
+             CREATE TABLE deck_cards (id, deck_id, name, scryfall_id, quantity, sideboard);
+             PRAGMA user_version = 3;",
         )
         .unwrap();
         let mut bytes = old.serialize("main").unwrap().to_vec();
