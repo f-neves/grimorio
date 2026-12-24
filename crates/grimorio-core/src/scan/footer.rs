@@ -378,23 +378,68 @@ fn read_set(words: &[Word<'_>], has_set: &dyn Fn(&str) -> bool, reading: &mut Fo
     }
 }
 
-/// Lê um recorte do rodapé, de uma ou mais linhas. `None` sem código, número nem marca de promo.
-/// `has_set` recebe o código em minúsculas.
-pub fn read_footer(text: &str, has_set: &dyn Fn(&str) -> bool) -> Option<FooterReading> {
-    let mut reading = FooterReading::default();
+/// Os rodapés de um recorte, de uma ou mais linhas. Quase sempre é um. `has_set` recebe o código
+/// em minúsculas.
+///
+/// Dois números seguidos antes de um código dão dois rodapés com ele: não se sabe qual é o certo,
+/// e nenhum dos dois se perde.
+pub fn read_footers(text: &str, has_set: &dyn Fn(&str) -> bool) -> Vec<FooterReading> {
+    let mut all = Vec::new();
+    let mut numbers: Vec<FooterReading> = Vec::new();
+    // O código, o idioma e as marcas do rodapé que está sendo lido.
+    let mut place = FooterReading::default();
     for text in text.lines() {
         let line = &words(text);
-        if reading.number.is_empty() {
-            read_number(text, line, &mut reading);
+        let (mut number, mut set) = (FooterReading::default(), FooterReading::default());
+        read_number(text, line, &mut number);
+        read_set(line, has_set, &mut set);
+        let is_placed = has_place(&place);
+        let has_number = !number.number.is_empty();
+        if is_placed && (has_place(&set) || (has_number && !numbers.is_empty())) {
+            close(&mut all, &mut numbers, &mut place);
         }
-        if reading.set.is_empty() && reading.lang.is_none() {
-            read_set(line, has_set, &mut reading);
+        if has_place(&set) {
+            set.is_promo |= place.is_promo;
+            place = set;
+        }
+        if has_number {
+            numbers.push(number);
         }
         let is_promo = |word: &Word<'_>| matches!(word.text, "PRM" | "PROMO" | "Promo");
-        reading.is_promo |= line.iter().any(is_promo);
+        place.is_promo |= line.iter().any(is_promo);
     }
-    let is_empty = reading.number.is_empty() && reading.set.is_empty() && !reading.is_promo;
-    (!is_empty).then_some(reading)
+    close(&mut all, &mut numbers, &mut place);
+    all
+}
+
+/// Já se leu a linha do código?
+fn has_place(reading: &FooterReading) -> bool {
+    !reading.set.is_empty() || reading.lang.is_some()
+}
+
+/// Fecha um rodapé: cada número dele com o mesmo código.
+fn close(
+    all: &mut Vec<FooterReading>,
+    numbers: &mut Vec<FooterReading>,
+    place: &mut FooterReading,
+) {
+    let place = std::mem::take(place);
+    let mut numbers = std::mem::take(numbers);
+    if numbers.is_empty() && (!place.set.is_empty() || place.is_promo) {
+        numbers.push(FooterReading::default());
+    }
+    for number in numbers {
+        let footer = FooterReading {
+            number: number.number,
+            total: number.total,
+            rarity: number.rarity,
+            is_promo: number.is_promo || place.is_promo,
+            ..place.clone()
+        };
+        if !all.contains(&footer) {
+            all.push(footer);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -406,8 +451,35 @@ mod tests {
         "hop",
     ];
 
+    fn read_all(text: &str) -> Vec<FooterReading> {
+        read_footers(text, &|set| SETS.contains(&set))
+    }
+
     fn read(text: &str) -> Option<FooterReading> {
-        read_footer(text, &|set| SETS.contains(&set))
+        let mut all = read_all(text);
+        assert!(all.len() < 2, "{text}: {all:?}");
+        all.pop()
+    }
+
+    #[test]
+    fn every_footer_of_the_crop() {
+        for (text, expected) in [
+            (
+                "U 0072\nSOA • EN\n0123/302 R\nNEO • EN",
+                vec!["soa 72 U", "neo 123 R"],
+            ),
+            ("0071\nT 0071\nSOA • EN", vec!["soa 71 -", "soa 71 T"]),
+            ("SOA • EN\nU 0072\n001/025 T", vec!["soa 72 U", "- 1 T"]),
+            ("U 0072\nSOA • EN\nNEO • EN", vec!["soa 72 U", "neo - -"]),
+            ("U 0072\nU 0072\nSOA • EN", vec!["soa 72 U"]),
+        ] {
+            let or_none = |field: Option<String>| field.unwrap_or_else(|| "-".to_owned());
+            let all = read_all(text).into_iter().map(|footer| {
+                let (set, number) = (or_none(footer.set.literal), or_none(footer.number.literal));
+                format!("{set} {number} {}", footer.rarity.unwrap_or('-'))
+            });
+            assert_eq!(all.collect::<Vec<_>>(), expected, "{text}");
+        }
     }
 
     /// Código, número, idioma e raridade, os dois primeiros só se literais.

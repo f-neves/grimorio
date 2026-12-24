@@ -23,6 +23,9 @@ pub struct NameMatch {
     pub near: BTreeMap<CardNo, u8>,
     /// As de nome curto, a uma letra. Só o rodapé lido por inteiro confirma uma destas.
     pub short: BTreeSet<CardNo>,
+    /// As que ficam a uma letra da única parecida, e não do texto: "Alarme" parece "Alarma", e a
+    /// carta pode ser "Alarmar".
+    pub beside: BTreeSet<CardNo>,
 }
 
 /// Menos que isto, o texto é símbolo de mana ou sujeira. "Ow" e "X" ficam para a busca.
@@ -60,6 +63,7 @@ impl NameBook {
         // Do nome exato, as vizinhas entram com qualquer tamanho: é o que faz perguntar.
         let is_exact = !found.exact.is_empty();
         let lengths = letters.len() - most..=letters.len() + most;
+        let mut close = Vec::new();
         for name in self.by_length.range(lengths).flat_map(|(_, names)| names) {
             let Some(changed) = distance(&letters, name, most) else {
                 continue;
@@ -67,6 +71,9 @@ impl NameBook {
             let key: String = name.iter().collect();
             if is_exact || letters.len().min(name.len()) > EXACT {
                 self.add_near(&mut found, &key, changed);
+                if changed == 1 {
+                    close.push(key);
+                }
             } else if changed == 1 {
                 found
                     .short
@@ -84,6 +91,18 @@ impl NameBook {
         for name in starts.take_while(|name| name.starts_with(&key)) {
             if is_start(name) {
                 self.add_near(&mut found, name, FARTHEST);
+            }
+        }
+        // Com mais de uma parecida já se pergunta.
+        if !is_exact && found.near.len() == 1 {
+            for name in close {
+                // O nome existe: esta busca não chega aqui de novo.
+                let around = self.find(&name);
+                let near = around.near.into_iter().filter(|(_, changed)| *changed <= 1);
+                let all = around.exact.into_iter().chain(near.map(|(card, _)| card));
+                found
+                    .beside
+                    .extend(all.filter(|card| !found.near.contains_key(card)));
             }
         }
         found
@@ -164,6 +183,10 @@ mod tests {
         assert_eq!(near("Rampani Growlh"), [(CardNo(3), 2)]);
         assert_eq!(near("Crescimento Desen"), [(CardNo(3), 2)]);
         assert_eq!(near("Crescimento"), [], "é pouco nome");
+        let found = book.find("Alarme");
+        assert_eq!(found.near, BTreeMap::from([(CardNo(1), 1)]));
+        assert_eq!(found.beside, BTreeSet::from([CardNo(2)]));
+        assert!(book.find("Alarma").beside.is_empty(), "está em `near`");
         for nothing in ["", "2", "Op", "Optar", "Monster // Sorcerer"] {
             assert_eq!(book.find(nothing), NameMatch::default(), "{nothing}");
         }

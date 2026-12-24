@@ -241,7 +241,7 @@ fn the_wait_ends() {
     // O quadro em que nada se leu não começa a contar.
     reading.push(&frame(0, "", " "), &index);
     assert!(!decide(&reading, 9_000).is_final);
-    let mut first = frame(1, "Alarmar", "U 0200\nSOA • EN");
+    let mut first = frame(1, "Quiet Harbor", "");
     first.at_ms = 1_000;
     reading.push(&first, &index);
     assert!(!decide(&reading, 999 + PATIENCE_MS).is_final);
@@ -353,12 +353,12 @@ fn only_the_name() {
         mode: ScanMode::Name,
         ..limits()
     };
-    let decide = |name: &str| decide_with(&[(name, "U 0071\nSOA • JP")], &limits, &[]);
+    let decide = |name: &str, footer| decide_with(&[(name, footer)], &limits, &[]);
     for (name, why, is_final) in [
         ("Lantern Keeper", Why::ExactName, true),
         ("Lantern Keepr", Why::NearName, false),
     ] {
-        let decision = decide(name);
+        let decision = decide(name, "U 0071\nSOA • JP");
         let Outcome::EnterCard(card) = &decision.outcome else {
             panic!("{name}: {decision:?}");
         };
@@ -371,7 +371,7 @@ fn only_the_name() {
         ("Twin Moons", Why::SeveralCards, vec![6, 7]),
         ("Lantem Keeper", Why::NearNames, vec![1]),
     ] {
-        let decision = decide(name);
+        let decision = decide(name, "");
         let Outcome::AskCard { cards, .. } = &decision.outcome else {
             panic!("{name}: {decision:?}");
         };
@@ -586,6 +586,86 @@ mod review {
             assert_eq!(prints(&decision), ["soa 71"]);
             assert!(has_entered(&decide(&[right, other, right])), "{other:?}");
         }
+    }
+
+    /// "Alarme" só parece "Alarma", e a carta é "Alarmar".
+    #[test]
+    fn the_neighbour_of_a_near_name_asks() {
+        let by_name = Limits {
+            mode: ScanMode::Name,
+            ..limits()
+        };
+        let cards = |frames: &[(&str, &str)]| {
+            let decision = decide_with(frames, &by_name, &[]);
+            let cards = match &decision.outcome {
+                Outcome::EnterCard(card) => vec![card.card.0],
+                Outcome::AskCard { cards, .. } => cards.iter().map(|card| card.card.0).collect(),
+                _ => Vec::new(),
+            };
+            (decision.why, cards)
+        };
+        let near = (Why::NearNames, vec![3, 4]);
+        assert_eq!(cards(&[("Alarme", "")]), near);
+        let other = (Why::FooterOfAnotherCard, vec![3, 4]);
+        assert_eq!(cards(&[("Alarme", "U 0200\nSOA • EN")]), other);
+        // O nome exato também, até que mais quadros leiam o rodapé dela.
+        let wrong = ("Quiet Harbor", "U 0071\nSOA • EN");
+        let right = ("Quiet Harbor", "U 0072\nSOA • EN");
+        let other = (Why::FooterOfAnotherCard, vec![2, 1]);
+        assert_eq!(cards(&[wrong]), other);
+        assert_eq!(cards(&[wrong, right]), other);
+        let entered = (Why::ExactName, vec![2]);
+        assert_eq!(cards(&[wrong, right, right]), entered);
+    }
+
+    /// Num recorte só, como em dois.
+    #[test]
+    fn no_footer_of_the_crop_is_lost() {
+        let token = "0071\nT 0071\nSOA • EN";
+        let right = ("Lantern Keeper", "U 0071\nSOA • EN");
+        for mode in [ScanMode::Printing, ScanMode::Name] {
+            let limits = Limits { mode, ..limits() };
+            let token = ("Lantern Keeper", token);
+            let decision = decide_with(&[token], &limits, &[]);
+            assert_eq!(decision.why, Why::TokenFooter, "{mode:?}");
+            assert!(!decision.is_final && !has_entered(&decision), "{mode:?}");
+            assert!(has_entered(&decide_with(&[token, right], &limits, &[])));
+        }
+    }
+
+    /// Nem a trava de edição esconde uma das duas.
+    #[test]
+    fn two_footers_of_one_frame_show_both() {
+        let mut two = frame(0, "Quiet Harbor", "U 0072\nSOA • EN");
+        let other = frame(0, "", "0123/302 R\nNEO • EN");
+        two.footers.extend(other.footers);
+        let index = index();
+        let mut reading = CardReading::default();
+        reading.push(&two, &index);
+        for set in [None, Some("neo"), Some("soa")] {
+            let limits = Limits {
+                set: set.map(str::to_owned),
+                ..limits()
+            };
+            let decision = reading.decide(1_500, &index, &limits, &[]).unwrap();
+            assert_eq!(decision.why, Why::FootersDisagree, "{set:?}");
+            assert_eq!(prints(&decision), ["neo 123", "soa 72"], "{set:?}");
+        }
+    }
+
+    /// As muitas impressões do nome não empurram a do rodapé para fora da lista.
+    #[test]
+    fn the_footer_read_stays_near_the_top() {
+        let frames = [("Endless Reprint", "U 0071\nSOA • EN")];
+        let locked = Limits {
+            set: Some("e9x".to_owned()),
+            ..limits()
+        };
+        let decision = decide(&frames);
+        assert_eq!(decision.why, Why::FooterOfAnotherCard);
+        assert_eq!(prints(&decision)[..3], ["e9x 5", "e8x 5", "soa 71"]);
+        let decision = decide_with(&frames, &locked, &[]);
+        assert_eq!(prints(&decision), ["e9x 5", "soa 71"]);
     }
 
     #[test]
