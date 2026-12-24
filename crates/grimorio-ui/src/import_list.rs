@@ -15,7 +15,7 @@ use crate::{
     DialogNotices,
     add_card::{Cards, ask, finish_label, focus_on, thumb},
     deck_view::zone_label,
-    dialogs::{Dialog, Placement},
+    dialogs::Dialog,
     list_check::{Exchange, Line, Need, Totals, corrected, edition, exchange, plural},
     modal::Modal,
     open_deck::{Imported, OpenDeck},
@@ -251,19 +251,34 @@ fn is_in(selector: &str) -> bool {
 /// Quantas linhas da conferência entram na página a cada quadro.
 const ROWS_PER_FRAME: usize = 40;
 
-/// A janela de importar e as perguntas dela.
-/// Em `done` fica o que dizer na tela do deck quando a lista entra.
-pub(crate) fn import_list(
-    modal: Modal,
-    deck: &OpenDeck,
-    done: RwSignal<String>,
-) -> impl IntoView + use<> {
-    let deck = *deck;
-    view! { <ImportList modal deck done/> }
+/// O que a tela do deck e a importação têm em comum. A janela é da tela, e o que vai dentro
+/// dela chega depois, com o pedaço: assim ela é a mesma antes e depois, com o foco e o
+/// voltar no lugar.
+#[derive(Clone, Copy)]
+pub(crate) struct ImportSlots {
+    pub(crate) deck: OpenDeck,
+    pub(crate) modal: Modal,
+    /// O que dizer na tela do deck quando a lista entra.
+    pub(crate) done: RwSignal<String>,
+    /// O conteúdo da janela.
+    pub(crate) body: RwSignal<Option<ViewFn>>,
+}
+
+/// Preenche a janela, e devolve as perguntas dela. Tudo daqui para baixo vai no pedaço de
+/// "Trazer meus dados" (`deck_code.rs`).
+pub(crate) fn import_list(slots: &ImportSlots) -> AnyView {
+    let slots = *slots;
+    view! { <ImportList slots/> }.into_any()
 }
 
 #[component]
-fn ImportList(modal: Modal, deck: OpenDeck, done: RwSignal<String>) -> impl IntoView {
+fn ImportList(slots: ImportSlots) -> impl IntoView {
+    let ImportSlots {
+        deck,
+        modal,
+        done,
+        body,
+    } = slots;
     let import = Import {
         deck,
         cards: expect_context::<Cards>(),
@@ -330,7 +345,7 @@ fn ImportList(modal: Modal, deck: OpenDeck, done: RwSignal<String>) -> impl Into
     });
     // Um Memo: cada linha corrigida muda a lista, e não pode refazer a conferência.
     let step = Memo::new(move |_| import.step());
-    let body = move || match step.get() {
+    let content = move || match step.get() {
         Step::Check => view! { <CheckList import/> }.into_any(),
         Step::Search => view! { <SearchProgress import/> }.into_any(),
         Step::Paste => view! { <PasteForm import/> }.into_any(),
@@ -356,13 +371,16 @@ fn ImportList(modal: Modal, deck: OpenDeck, done: RwSignal<String>) -> impl Into
         import.forget();
         import.leaving.close();
     };
-    view! {
-        <Dialog modal title="Importar lista" placement=Placement::Full>
-            {body}
+    let inside = move || {
+        view! {
+            {content}
             <p class="unseen" role="status">
                 {said}
             </p>
-        </Dialog>
+        }
+    };
+    body.set(Some(inside.into()));
+    view! {
         <Dialog modal=import.leaving title="Descartar a lista?">
             <p class="dialog-message">{losing}</p>
             <div class="dialog-buttons">
@@ -386,9 +404,17 @@ fn PasteForm(import: Import) -> impl IntoView {
         event.prevent_default();
         import.read_list();
     };
+    // O `autofocus` só vale quando a janela abre, e aqui ela pode já estar aberta.
+    let field = NodeRef::<html::Textarea>::new();
+    Effect::new(move || {
+        if let Some(field) = field.get() {
+            let _ = field.focus();
+        }
+    });
     view! {
         <form class="paste" on:submit=submit>
             <textarea
+                node_ref=field
                 class="field"
                 aria-label="Lista de cartas"
                 placeholder="4 Lightning Bolt (CLU) 141\n2 Counterspell\n\nSideboard\n3 Negate"

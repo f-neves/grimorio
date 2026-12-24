@@ -22,9 +22,13 @@ use std::path::{Path, PathBuf};
 /// O pedaço do deck vem antes da página porque o nome dele começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
-const MAX_BYTES: [(&str, u64); 5] = [
+const MAX_BYTES: [(&str, u64); 9] = [
+    ("grimorio-web-chunk", 82_000),
+    ("grimorio-web-split-data", 166_000),
     ("grimorio-web-split-deck", 754_000),
     ("grimorio-web", 800_000),
+    ("page-chunk", 82_000),
+    ("page-split-data", 166_000),
     ("page-split-deck", 728_000),
     ("page", 784_000),
     ("store-worker", 1_852_000),

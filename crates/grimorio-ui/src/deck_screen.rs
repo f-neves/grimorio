@@ -18,17 +18,17 @@ use leptos::{ev, prelude::*, wasm_bindgen::JsCast, web_sys};
 use leptos_router::hooks::use_params_map;
 
 use crate::{
-    Notices,
-    add_card::{AddCard, Cards},
+    DialogNotices, Notices,
+    add_card::{AddCard, Cards, focus_on},
     browser::decimal,
-    deck_code::{Code, CodeError, DeckCode},
+    deck_code::{Code, CodeError, DeckCode, ListCode},
     deck_list::DeckList,
     deck_view::{Filter, Order, Section, ZONES, colors, sections, zone_label},
-    dialogs::{Action, ActionMenu, ConfirmDialog, Dialog},
+    dialogs::{Action, ActionMenu, ConfirmDialog, Dialog, Placement},
     failure::can_retry,
     icons,
     images::{ART, LARGE, SMALL, card_image},
-    import_list::import_list,
+    import_list::ImportSlots,
     modal::Modal,
     open_deck::{OpenDeck, OpenDecks},
     parts::{
@@ -217,7 +217,7 @@ pub(crate) fn DeckScreen() -> impl IntoView {
     }
     move || match decks {
         Some((decks, code)) => match code.get() {
-            Code::Ready(view, cards) => view(&decks.open(&id.read()), cards),
+            Code::Ready((view, cards)) => view(&decks.open(&id.read()), cards),
             Code::Loading => view! {
                 <ScreenHeader title="Deck" parent="/"/>
                 <div class="content">
@@ -225,7 +225,22 @@ pub(crate) fn DeckScreen() -> impl IntoView {
                 </div>
             }
             .into_any(),
-            Code::Missing(error) => view! { <MissingCode error code/> }.into_any(),
+            Code::Missing(error) => {
+                // Sem este código nenhum deck se abriu: só a lista pode estar gravando.
+                let list = expect_context::<DeckList>();
+                view! {
+                    <ScreenHeader title="Deck" parent="/"/>
+                    <div class="content">
+                        <MissingCode
+                            error
+                            what="a tela do deck"
+                            is_writing=Signal::derive(move || list.is_writing())
+                            on_retry=move |()| code.load()
+                        />
+                    </div>
+                }
+                .into_any()
+            }
         },
         None => view! {
             <ScreenHeader title="Deck" parent="/"/>
@@ -237,15 +252,19 @@ pub(crate) fn DeckScreen() -> impl IntoView {
     }
 }
 
-/// O código desta tela não chegou.
+/// Um pedaço do código não chegou.
 #[component]
-fn MissingCode(error: CodeError, code: DeckCode) -> impl IntoView {
+fn MissingCode(
+    error: CodeError,
+    /// O que não abriu.
+    what: &'static str,
+    /// Falta gravar algo? Recarregar agora o perderia.
+    is_writing: Signal<bool>,
+    #[prop(into)] on_retry: Callback<()>,
+) -> impl IntoView {
     let access = expect_context::<Notices>().access;
-    let state = match error {
+    match error {
         CodeError::Outdated => {
-            // Sem este código nenhum deck se abriu: só a lista pode estar gravando.
-            let list = expect_context::<DeckList>();
-            let is_writing = Memo::new(move |_| list.is_writing());
             let wait = move || {
                 is_writing
                     .get()
@@ -256,7 +275,7 @@ fn MissingCode(error: CodeError, code: DeckCode) -> impl IntoView {
             };
             view! {
                 <ErrorState
-                    title="Recarregue para abrir o deck"
+                    title=format!("Recarregue para abrir {what}")
                     text=access.explain(&StoreError::OutdatedPage)
                 />
                 <Button disabled=is_writing on_click=reload>
@@ -270,16 +289,12 @@ fn MissingCode(error: CodeError, code: DeckCode) -> impl IntoView {
         }
         CodeError::Unreached => view! {
             <ErrorState
-                title="Não consegui abrir a tela do deck"
+                title=format!("Não consegui abrir {what}")
                 text=access.advice.unreached
-                on_retry=move |()| code.load()
+                on_retry
             />
         }
         .into_any(),
-    };
-    view! {
-        <ScreenHeader title="Deck" parent="/"/>
-        <div class="content">{state}</div>
     }
 }
 
@@ -288,6 +303,62 @@ pub(crate) fn deck_view(deck: &OpenDeck, cards: Rc<dyn CardSearch>) -> AnyView {
     let deck = *deck;
     provide_context(Cards::new(cards));
     view! { <OpenedDeck deck/> }.into_any()
+}
+
+/// A janela de importar uma lista. O que vai dentro dela é outro pedaço, pedido na primeira
+/// vez que ela abre. Se ele não chega, o deck continua aberto.
+#[component]
+fn ImportWindow(modal: Modal, deck: OpenDeck, done: RwSignal<String>) -> impl IntoView {
+    let code = ListCode::new();
+    let slots = ImportSlots {
+        deck,
+        modal,
+        done,
+        body: RwSignal::new(None),
+    };
+    Effect::new(move || {
+        if modal.is_open() {
+            untrack(|| code.load());
+        }
+    });
+    let list = expect_context::<DeckList>();
+    let is_writing = Signal::derive(move || deck.is_writing() || list.is_writing());
+    // O botão tocado some, e o foco iria com ele.
+    let retry = move |()| {
+        focus_on(".part-wait");
+        code.load();
+    };
+    let wait = move || match code.get() {
+        Code::Missing(error) => {
+            view! { <MissingCode error what="a importação" is_writing on_retry=retry/> }.into_any()
+        }
+        _ => view! { <Loading/> }.into_any(),
+    };
+    let inside = move || match slots.body.get() {
+        Some(body) => body.run(),
+        None => view! {
+            <div class="part-wait" tabindex="-1" autofocus>
+                {wait}
+            </div>
+            <DialogNotices/>
+            <div class="dialog-buttons">
+                <Button kind=ButtonKind::Ghost on_click=move || modal.close()>
+                    "Cancelar"
+                </Button>
+            </div>
+        }
+        .into_any(),
+    };
+    view! {
+        <Dialog modal title="Importar lista" placement=Placement::Full>
+            {inside}
+        </Dialog>
+        // As perguntas da importação, que vivem com a tela.
+        {move || match code.get() {
+            Code::Ready(view) => Some(view(&slots)),
+            _ => None,
+        }}
+    }
 }
 
 #[component]
@@ -391,7 +462,7 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
                 })
         }}
         <AddCard modal=screen.add add=move |card| deck.add_card(card)/>
-        {import_list(screen.import, &deck, imported)}
+        <ImportWindow modal=screen.import deck done=imported/>
         <DeckDialogs screen name/>
         <CardDialogs screen/>
         <p class="unseen" role="status">
