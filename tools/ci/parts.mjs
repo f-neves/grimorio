@@ -1,7 +1,7 @@
 // Provas dos pedaços do programa: o do deck, o de "Trazer meus dados" e o que os dois usam.
-// Os dois últimos são pedidos juntos, e o comum uma vez só. Depois, o que não chega: ausente, com a soma errada, sem fim, parado no
-// meio do caminho e só devagar; e do que confere a soma: sem o `crypto.subtle` e com o
-// carregador adulterado. Por último, a página de uma montagem que já saiu do site, que não
+// O comum é pedido junto com o primeiro que precisa dele, e uma vez só. Depois, os que não
+// chegam: ausentes, com a soma errada, sem fim, parados no meio do caminho e só devagar; e o
+// que confere a soma: sem o `crypto.subtle` e com o carregador adulterado. Por último, a página de uma montagem que já saiu do site, que não
 // se recarrega por cima de uma gravação sem resposta. Cada uma num Chrome próprio, porque
 // só uma aba usa o banco.
 //
