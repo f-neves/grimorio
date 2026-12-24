@@ -116,6 +116,10 @@ macro_rules! calls {
             $($name { $($arg: $type),* },)*
         }
 
+        // A área vai no texto pelo nome, e aqui o compilador confere que ela é a deste pedido.
+        #[cfg(feature = "store")]
+        const _: fn($call) -> Call = Call::$area;
+
         #[cfg(feature = "store")]
         impl $call {
             fn answer(self, store: &mut Store) -> String {
@@ -274,6 +278,10 @@ mod tests {
     use std::rc::Rc;
     use std::task::{Context, Poll, Waker};
 
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use grimorio_core::account::{AccountAnswer, AccountPart, AccountStore};
+    use grimorio_core::backup::{BackupAnswer, BackupStore, LAST_VERSION};
     use grimorio_core::card_meta::Color;
     use grimorio_core::collection::{
         CardRef, CollectionEdit, CollectionStore, ImportId, LocationId, NewCollectionCard, Place,
@@ -284,11 +292,14 @@ mod tests {
     use grimorio_core::decks::{
         DeckChange, DeckId, DeckStore, NewDeckCard, NewPrinting, Printing, PrintingChange,
     };
+    use grimorio_core::import::{
+        ImportChoice, RawCard, RawDeck, RawLine, RawLocation, RawOwned, RawShared, RawTag,
+    };
     use grimorio_core::search::{
         CardIndex, IndexFile, KnownCards, LearnedPrinting, UnknownPrinting,
     };
     use grimorio_core::storage::{Reply, StoreError, StoreStatus};
-    use grimorio_store::Store;
+    use grimorio_store::{BackupFolder, Store};
     use rusqlite::Connection;
 
     use super::{Remote, Transport, answer, refuse};
@@ -454,6 +465,8 @@ mod tests {
         let remote: Rc<dyn CardIndex> = Rc::new(Remote(Wire(Rc::new(RefCell::new(store)))));
         assert_eq!(now(remote.state()), Ok(None));
         assert_eq!(now(remote.containing("op".to_owned(), 5)), Ok(vec![]));
+        let names = vec!["Opt".to_owned(), "Nada".to_owned()];
+        assert_eq!(now(remote.by_names(names)), Ok(vec![vec![], vec![]]));
         let file = IndexFile {
             sha256: "0".repeat(64),
             opened_bytes: 1,
@@ -464,7 +477,186 @@ mod tests {
         assert_eq!(now(remote.finish()), Err(StoreError::Unsupported));
     }
 
-    /// Como o de cima, com a coleção.
+    /// O banco do aplicativo antigo, com um deck e uma linha da coleção inventados.
+    fn old_backup(path: &std::path::Path) -> Vec<u8> {
+        let schema = include_str!("../../grimorio-store/tests/backup-antigo/esquema.sql");
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(schema).unwrap();
+        conn.execute_batch(
+            "INSERT INTO decks (id, name, created_at) VALUES (1, 'Burn', 1600000000000);
+             INSERT INTO deck_cards (deck_id, name, quantity) VALUES (1, 'Opt', 4);
+             INSERT INTO collection (name, match_key, quantity) VALUES ('Opt', 'opt', 3);",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", LAST_VERSION)
+            .unwrap();
+        drop(conn);
+        std::fs::read(path).unwrap()
+    }
+
+    #[test]
+    fn every_backup_call_crosses_as_itself() {
+        let folder =
+            std::env::temp_dir().join(format!("grimorio-calls-backup-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = old_backup(&folder.join("antigo.db"));
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let store = store.with_backups(BackupFolder::new(folder.join("chega")));
+        let wire = Remote(Wire(Rc::new(RefCell::new(store))));
+        let remote: Rc<dyn BackupStore> = Rc::new(wire.clone());
+        let account: Rc<dyn AccountStore> = Rc::new(wire);
+        let send = || {
+            now(remote.begin(file.len().try_into().unwrap())).unwrap();
+            let (first, second) = file.split_at(5_000);
+            now(remote.append(0, STANDARD.encode(first))).unwrap();
+            now(remote.append(5_000, STANDARD.encode(second))).unwrap();
+        };
+
+        assert_eq!(now(remote.last()), Ok(None));
+        // Largar o backup não larga a conta que chegava.
+        now(account.begin("ana".to_owned(), 1)).unwrap();
+        send();
+        now(remote.cancel()).unwrap();
+        let gone = now(remote.finish(ImportChoice::Everything, None));
+        assert!(matches!(gone, Err(StoreError::Invalid(_))), "{gone:?}");
+        let part = AccountPart::Decks(vec![RawDeck::default()]);
+        assert_eq!(now(account.append(part)), Ok(()));
+
+        send();
+        let answer = now(remote.finish(ImportChoice::Decks, None)).unwrap();
+        let done = match answer {
+            BackupAnswer::Done(done) => Some(done),
+            BackupAnswer::Ask(_) => None,
+        }
+        .unwrap();
+        assert_eq!(
+            (done.summary.decks.len(), done.summary.collection_copies),
+            (1, 0),
+            "só os decks"
+        );
+        assert_eq!(now(remote.last()), Ok(Some(done.done_at)));
+
+        send();
+        let answer = now(remote.finish(ImportChoice::Everything, None)).unwrap();
+        let question = match answer {
+            BackupAnswer::Ask(question) => Some(question),
+            BackupAnswer::Done(_) => None,
+        }
+        .unwrap();
+        assert_eq!((question.new.decks, question.is_here.decks), (1, 1));
+        let yes = Some(question.confirmation);
+        let answer = now(remote.finish(ImportChoice::Everything, yes)).unwrap();
+        assert!(
+            matches!(&answer, BackupAnswer::Done(done) if done.summary.collection_copies == 3),
+            "{answer:?}"
+        );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn every_account_call_crosses_as_itself() {
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let store = Rc::new(RefCell::new(store));
+        let remote: Rc<dyn AccountStore> = Rc::new(Remote(Wire(store.clone())));
+        let text = |text: &str| Some(text.to_owned());
+        let line = |quantity| RawLine {
+            name: text("Opt"),
+            quantity: Some(quantity),
+            tags: text("[\"u:compra\"]"),
+            tags_from: text("manual"),
+            ..RawLine::default()
+        };
+        // Uma linha de cada tabela.
+        let parts = [
+            AccountPart::Decks(vec![RawDeck {
+                id: Some(1),
+                name: text("Burn"),
+                ..RawDeck::default()
+            }]),
+            AccountPart::Cards(vec![RawCard {
+                id: Some(2),
+                deck: Some(1),
+                line: line(4),
+                zone: text("side"),
+                sideboard: None,
+            }]),
+            AccountPart::Collection(vec![RawOwned {
+                id: Some(3),
+                line: line(3),
+                finish: text("foil"),
+                condition: text("NM"),
+                location: Some(4),
+                ..RawOwned::default()
+            }]),
+            AccountPart::Locations(vec![RawLocation {
+                id: Some(4),
+                name: text("Caixa"),
+                ..RawLocation::default()
+            }]),
+            AccountPart::Tags(vec![RawTag {
+                id: Some(5),
+                key: text("u:compra"),
+                label: text("Compra"),
+                color: text("#111111"),
+            }]),
+            AccountPart::Shared(vec![RawShared {
+                key: text("opt"),
+                quantity: Some(2),
+            }]),
+        ];
+        let send = || {
+            now(remote.begin("ana".to_owned(), 6)).unwrap();
+            for part in parts.clone() {
+                now(remote.append(part)).unwrap();
+            }
+        };
+
+        send();
+        now(remote.cancel()).unwrap();
+        let gone = now(remote.finish(ImportChoice::Everything, None));
+        assert!(matches!(gone, Err(StoreError::Invalid(_))), "{gone:?}");
+
+        send();
+        let answer = now(remote.finish(ImportChoice::Everything, None)).unwrap();
+        let done = match answer {
+            AccountAnswer::Done(done) => Some(done),
+            _ => None,
+        }
+        .unwrap();
+        let summary = &done.summary;
+        assert_eq!((summary.decks.len(), summary.collection_copies), (1, 3));
+        assert_eq!((summary.new_locations, summary.new_tags), (1, 1));
+        assert_eq!(summary.shared, 1);
+        assert_eq!(now(remote.last("ana".to_owned())), Ok(Some(done.done_at)));
+        assert_eq!(now(remote.last("bia".to_owned())), Ok(None));
+        let deck = store.borrow().list_decks().unwrap().remove(0).id;
+        let card = &store.borrow().read_deck(&deck).unwrap().cards[0];
+        assert_eq!((card.quantity, card.zone), (4, CardZone::Side));
+
+        // Um deck a mais na conta: o banco pergunta, e o sim o traz.
+        now(remote.begin("ana".to_owned(), 7)).unwrap();
+        let another = AccountPart::Decks(vec![RawDeck {
+            id: Some(6),
+            name: text("Azul"),
+            ..RawDeck::default()
+        }]);
+        for part in parts.iter().cloned().chain([another]) {
+            now(remote.append(part)).unwrap();
+        }
+        let answer = now(remote.finish(ImportChoice::Everything, None)).unwrap();
+        let question = match answer {
+            AccountAnswer::Ask(question) => Some(question),
+            _ => None,
+        }
+        .unwrap();
+        assert_eq!(question.new.decks, 1);
+        assert!(question.confirmation.is_some());
+        let answer = now(remote.finish(ImportChoice::Everything, question.confirmation)).unwrap();
+        assert!(matches!(answer, AccountAnswer::Done(_)), "{answer:?}");
+        assert_eq!(store.borrow().list_decks().unwrap().len(), 2);
+    }
+
+    /// Como o dos decks, com a coleção.
     #[test]
     fn every_collection_call_crosses_as_itself() {
         let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
