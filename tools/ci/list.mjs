@@ -160,8 +160,10 @@ async function prove(browser, origin) {
   // As imagens das cartas são de fora, e aqui nenhuma vem.
   browser.listen((message) => {
     const error = errorIn(message);
-    // A recusa de propósito também vai ao console.
-    const isKnown = error?.includes('cards.scryfall.io') || error?.includes('somar a lista ao deck');
+    // A recusa de propósito também vai ao console, e o arquivo que saiu do site de propósito.
+    const isKnown = error?.includes('cards.scryfall.io')
+      || error?.includes('somar a lista ao deck')
+      || (hasMoved && error?.includes('/grimorio-web-split-data-'));
     if (error && !isKnown) errors.push(error);
   });
   const { run, until, send } = await openTab(browser, `${origin}/`, script);
