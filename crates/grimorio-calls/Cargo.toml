@@ -18,6 +18,7 @@ serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 base64.workspace = true
+futures-channel.workspace = true
 # Os testes atendem os pedidos: sem ela, `cargo test -p grimorio-calls` não roda nenhum.
 grimorio-calls = { path = ".", features = ["store"] }
 rusqlite.workspace = true
