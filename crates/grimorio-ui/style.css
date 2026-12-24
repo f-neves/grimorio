@@ -1129,10 +1129,10 @@ select.field {
   position: relative;
   flex-shrink: 0;
   align-self: center;
-  /* Numa tela baixa a carta encolhe, para o "Fechar" ficar à vista: 210px é o que há na
+  /* Numa tela baixa a carta encolhe, para o "Fechar" ficar à vista: 236px é o que há na
      janela além dela. */
-  width: min(100%, max(140px, (85vh - 210px) * 63 / 88));
-  width: min(100%, max(140px, (85svh - 210px) * 63 / 88));
+  width: min(100%, max(140px, (85vh - 236px) * 63 / 88));
+  width: min(100%, max(140px, (85svh - 236px) * 63 / 88));
   overflow: hidden;
   aspect-ratio: 63 / 88;
   touch-action: pan-y pinch-zoom;

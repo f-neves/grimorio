@@ -266,7 +266,7 @@ fn open_cards(viewer: Viewer, name: Memo<String>) -> AnyView {
         <div class="card-steps">
             {step_button(viewer, "Carta anterior", icons::CHEVRON_LEFT, -1)}
             <p role="status" aria-atomic="true">
-                <span class="unseen">{name} ", " {viewer.missing} " "</span>
+                <span class="unseen">{name} ", " {viewer.missing}</span>
                 {spot}
             </p>
             {step_button(viewer, "Próxima carta", icons::CHEVRON_RIGHT, 1)}
@@ -452,7 +452,11 @@ fn frame(viewer: Viewer, frame: usize) -> AnyView {
     // Quem ouve a tela ouve também isto, só da carta em que está.
     Effect::new(move || {
         if frame_side(frame, at.get()) == 0 {
-            viewer.missing.set(missing().to_owned());
+            let mut text = missing().to_owned();
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            viewer.missing.set(text);
         }
     });
     let blank = move || {
