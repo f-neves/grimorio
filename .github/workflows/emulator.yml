@@ -18,10 +18,10 @@ on:
   workflow_dispatch:
     inputs:
       script:
-        description: 'Roteiro. "Tudo" são os sete primeiros, da fumaça aos cabecalhos. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro; lista e busca, com o PR 76; passar cartas, com o PR 93; backup e seletor, com o PR 62; WebView antigo, da 185'
+        description: 'Roteiro. "Tudo" são os oito primeiros, da fumaça a passar cartas. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro; lista e busca, com o PR 76; passar cartas, com o PR 93; backup e seletor, com o PR 62; WebView antigo, da 185'
         type: choice
         default: fumaça
-        options: [fumaça, troca de versão, tela do deck, abertura presa, rede, saida, cabecalhos, tudo, busca, lista, passar cartas, backup, seletor, WebView antigo, provas da página]
+        options: [fumaça, troca de versão, tela do deck, abertura presa, rede, saida, cabecalhos, passar cartas, tudo, busca, lista, backup, seletor, WebView antigo, provas da página]
       apk:
         description: Montagem do Aplicativo (número), commit ou ramo
         default: main
@@ -159,6 +159,11 @@ jobs:
         id: headers
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["cabecalhos", "tudo"]'), matrix.script) }}
         run: node tools/ci/app-shell.mjs novo.apk saida/cabecalhos cabecalhos
+      # Por último: liga a navegação por gestos, e o aparelho fica com ela.
+      - name: Passar cartas
+        id: swipe
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["passar cartas", "tudo"]'), matrix.script) }}
+        run: node tools/ci/app-swipe.mjs novo.apk saida/passar
       # Pede cartas ao Scryfall de verdade.
       - name: Busca
         id: search
@@ -168,10 +173,6 @@ jobs:
         id: list
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && contains(fromJSON('["lista", "busca"]'), matrix.script) }}
         run: node tools/ci/app-list.mjs novo.apk saida/lista
-      - name: Passar cartas
-        id: swipe
-        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && matrix.script == 'passar cartas' }}
-        run: node tools/ci/app-swipe.mjs novo.apk saida/passar
       - name: Backup
         id: backup
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && matrix.script == 'backup' }}
