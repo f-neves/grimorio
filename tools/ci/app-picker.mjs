@@ -72,25 +72,6 @@ await prove(out, {
       await sleep(2_000);
     }
   },
-  'ir para a tela inicial durante a escolha, e voltar pelo ícone': async () => {
-    await bring();
-    await openPicker();
-    shell('input keyevent HOME');
-    await sleep(2_000);
-    reopen();
-    await sleep(2_000);
-    const isPickerOpen = !isFront();
-    await isStill();
-    if (isPickerOpen) {
-      await pick(NAME);
-      await isChosen(NAME);
-    } else {
-      await choose(NAME);
-    }
-    await sending(0);
-    await cancel();
-    return isPickerOpen ? 'o seletor continuava aberto' : 'o seletor fechou, e a janela continuava lá';
-  },
   'encerrado pelo Android durante a escolha: reabre sem o arquivo, e a escolha seguinte funciona': async () => {
     await bring();
     await openPicker();
@@ -224,6 +205,25 @@ await prove(out, {
       if (/byte trocado/.test(read) || (name === 'guardado.db' && read !== '20971520 bytes certos')) throw new Error(said.at(-1));
     }
     return said.join('\n  ');
+  },
+  'ir para a tela inicial durante a escolha, e voltar pelo ícone': async () => {
+    await restart();
+    await openPicker();
+    shell('input keyevent HOME');
+    await sleep(2_000);
+    reopen();
+    await sleep(2_000);
+    const isPickerOpen = !isFront();
+    await isStill();
+    if (isPickerOpen) {
+      await pick(NAME);
+      await isChosen(NAME);
+    } else {
+      await choose(NAME);
+    }
+    await sending(0);
+    await cancel();
+    return isPickerOpen ? 'o seletor continuava aberto' : 'o seletor fechou, e a janela continuava lá';
   },
   'desistir no seletor volta à mesma janela, e dá para escolher de novo': async () => {
     await restart();

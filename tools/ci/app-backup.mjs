@@ -84,7 +84,8 @@ async function says(...lines) {
   const missing = lines.filter((line) => !text.includes(line));
   if (missing.length) throw new Error(`na tela falta "${missing.join('" e "')}". Ela diz: ${text}`);
 }
-const has = (label) => run(`!!button(${JSON.stringify(label)})`);
+// O sim da pergunta nasce desligado, contra o segundo toque.
+const has = (label) => run(`button(${JSON.stringify(label)})?.disabled === false`);
 const offers = (label, timeout) => until(`a tela não oferece "${label}"`, () => has(label), timeout);
 /** Os decks da lista, na tela. */
 async function decksAre(expected) {
@@ -189,7 +190,7 @@ await prove(out, {
     await shows(SMALL);
     await press(BRING_SMALL);
     await offers(YES);
-    await says('A coleção vai dobrar: 3 cartas', '2 decks do arquivo têm o nome', 'já entrou inteiro', 'Não há como desfazer.');
+    await says('A coleção pode dobrar: o arquivo soma 3 cópias', '2 decks do arquivo têm o nome', 'já entrou inteiro', 'Não há como desfazer.');
     if (await run(`document.activeElement === button(${JSON.stringify(YES)})`)) throw new Error('o foco está no sim');
     await shot('pergunta');
     await press('Voltar');
@@ -338,7 +339,8 @@ await prove(out, {
     await shows(SMALL);
     await click('"Só a coleção"', `[...document.querySelectorAll('dialog[open] .backup-choice')].find((choice) => choice.innerText.trim() === 'Só a coleção')`);
     await press('Trazer 3 cartas da coleção');
-    await offers(END);
+    await offers('Fechar');
+    if (await run(`!!button(${JSON.stringify(END)})`)) throw new Error('oferece ver os decks, e nenhum entrou');
     const text = await step();
     if (!text.includes('3 cartas da coleção') || /deck/i.test(text.split('\n').find((line) => line.includes('3 cartas da coleção')))) throw new Error(`o resumo diz: ${text}`);
     await shot('so-a-colecao');
