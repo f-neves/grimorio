@@ -122,15 +122,8 @@ async function prove(browser, origin) {
     if (wanted !== found) throw new Error(`${what}:\n    esperava ${wanted}\n    veio     ${found}`);
     console.log(`passou ${what}`);
   };
-  /** O `until` desiste em 20 s, e o arquivo grande demora mais. */
-  const wait = async (what, expression, most = 180_000) => {
-    const start = Date.now();
-    while (!(await run(`Boolean(${expression})`))) {
-      if (Date.now() - start > most) throw new Error(`esperava ${what}: ${await run('ui.step()')}`);
-      await sleep(50);
-    }
-    return Date.now() - start;
-  };
+  /** Sem prazo, o `until` desiste em 20 s, e o arquivo grande demora mais. */
+  const wait = (what, expression) => until(what, expression, 180_000);
   const arriving = async () => {
     const { result } = await send('Runtime.evaluate', { expression: 'ui.arriving()', awaitPromise: true });
     return result.value;
