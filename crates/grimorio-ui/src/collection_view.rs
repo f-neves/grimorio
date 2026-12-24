@@ -133,8 +133,13 @@ pub(crate) fn collection_view(
         changes.track();
         tries.track();
     };
+    // As contas de cada lugar também mudaram, se a lista chegou velha.
+    let late = RwSignal::new(0);
     let shelves = reading(
-        again,
+        move || {
+            again();
+            late.track();
+        },
         move || {
             let reply = store.with_value(|store| store.shelves());
             Box::pin(async move { reply.await.map(|shelves| (shelves, false)) })
@@ -145,7 +150,7 @@ pub(crate) fn collection_view(
         None => shelves_screen(shelves, tries),
         Some(place) => {
             let labels = tag_labels(again, stores);
-            place_screen(place, store, labels, shelves, again, tries)
+            place_screen(place, store, labels, shelves, again, tries, late)
         }
     }
 }
@@ -455,6 +460,18 @@ fn first_line() -> Option<(String, f64)> {
     })
 }
 
+/// Quantas linhas cabem na página. O zoom muda.
+fn room(line: RwSignal<f64>) -> Memo<usize> {
+    let points = RwSignal::new(density());
+    let on_resize = window_event_listener(ev::resize, move |_| {
+        if points.get_untracked().to_bits() != density().to_bits() {
+            points.set(density());
+        }
+    });
+    on_cleanup(move || on_resize.remove());
+    Memo::new(move |_| most_lines(line.get(), points.get()))
+}
+
 fn place_screen(
     place: Place,
     store: Store,
@@ -462,6 +479,7 @@ fn place_screen(
     shelves: RwSignal<Found<Shelves>>,
     again: impl Fn() + 'static,
     tries: RwSignal<u32>,
+    late: RwSignal<u32>,
 ) -> AnyView {
     let says_place = place == Place::Everywhere;
     let wanted = place.clone();
@@ -480,12 +498,18 @@ fn place_screen(
             }
         });
     };
+    // Também depois da leitura boa que segue uma velha: algo pode ter mudado entre as duas.
+    let was_late = StoredValue::new(false);
     let read = reading(
         again,
         move || {
             let reply = store.with_value(|store| store.cards(wanted.clone()));
             Box::pin(async move {
                 let read = reply.await?;
+                if read.is_outdated || was_late.get_value() {
+                    late.update(|late| *late += 1);
+                }
+                was_late.set_value(read.is_outdated);
                 Ok((Cards::new(read.cards), read.is_outdated))
             })
         },
@@ -514,14 +538,7 @@ fn place_screen(
         }
         None => Vec::new(),
     });
-    let points = RwSignal::new(density());
-    let on_resize = window_event_listener(ev::resize, move |_| {
-        if points.get_untracked().to_bits() != density().to_bits() {
-            points.set(density());
-        }
-    });
-    on_cleanup(move || on_resize.remove());
-    let most = Memo::new(move |_| most_lines(line.get(), points.get()));
+    let most = room(line);
     let list = Memo::new(move |_| {
         let found = found.get();
         // Só as incertas: não há outra coisa a mostrar.

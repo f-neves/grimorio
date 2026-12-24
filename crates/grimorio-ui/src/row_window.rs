@@ -134,6 +134,34 @@ fn refocus(key: &str) {
     }
 }
 
+/// A linha com o foco, que fica na página mesmo longe da vista: sem ela, o foco se perderia.
+fn held_line(node: NodeRef<html::Ul>) -> RwSignal<Option<String>> {
+    let held = RwSignal::new(None::<String>);
+    // Fica até o foco ir para outra coisa, ou um toque fora dela. O "focusout" não diz: ele vem
+    // também quando a linha só muda de lugar na página.
+    let leave = move |target: Option<web_sys::EventTarget>| {
+        let key = line_of(target).filter(|line| {
+            let list = node.try_get_untracked().flatten();
+            list.is_some_and(|list| list.contains(Some(line)))
+        });
+        let key = key.and_then(|line| line.get_attribute("data-key"));
+        if held.try_get_untracked().is_some_and(|held| held != key) {
+            held.set(key);
+        }
+    };
+    let on_focus = window_event_listener(ev::focusin, move |event| leave(event.target()));
+    let on_press = window_event_listener(ev::pointerdown, move |event| {
+        if held.try_get_untracked().flatten().is_some() {
+            leave(event.target());
+        }
+    });
+    on_cleanup(move || {
+        on_focus.remove();
+        on_press.remove();
+    });
+    held
+}
+
 /// A linha à vista: o lugar dela na lista e a chave.
 #[derive(Clone, PartialEq)]
 struct Row {
@@ -154,26 +182,7 @@ pub(crate) fn row_window(
 ) -> AnyView {
     let node = NodeRef::<html::Ul>::new();
     let sight = RwSignal::new(0..0);
-    // A linha com o foco fica na página mesmo longe da vista: sem ela, o foco se perderia.
-    let held = RwSignal::new(None::<String>);
-    // Fica até o foco ir para outra coisa, ou um toque fora dela. O "focusout" não diz: ele vem
-    // também quando a linha só muda de lugar na página.
-    let leave = move |target: Option<web_sys::EventTarget>| {
-        let key = line_of(target).filter(|line| {
-            let list = node.try_get_untracked().flatten();
-            list.is_some_and(|list| list.contains(Some(line)))
-        });
-        let key = key.and_then(|line| line.get_attribute("data-key"));
-        if held.try_get_untracked().is_some_and(|held| held != key) {
-            held.set(key);
-        }
-    };
-    let on_focus = window_event_listener(ev::focusin, move |event| leave(event.target()));
-    let on_press = window_event_listener(ev::pointerdown, move |event| {
-        if held.try_get_untracked().flatten().is_some() {
-            leave(event.target());
-        }
-    });
+    let held = held_line(node);
     let look = move || {
         let Some(list) = node.try_get_untracked().flatten() else {
             return;
@@ -194,8 +203,6 @@ pub(crate) fn row_window(
     on_cleanup(move || {
         on_scroll.remove();
         on_resize.remove();
-        on_focus.remove();
-        on_press.remove();
     });
     Effect::new(move || {
         node.track();
