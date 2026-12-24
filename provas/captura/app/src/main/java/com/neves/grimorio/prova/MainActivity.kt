@@ -413,15 +413,15 @@ class MainActivity : ComponentActivity() {
             }
         }
         onTap(screen.skip, "Pulando...") { card ->
-            if (session.isTaken(card, condition)) return@onTap advance(card, "A carta $card ficou como estava.")
-            work({ session.setSkipped(card, condition) }, onError = { ready("Não pulou a carta $card: ${it.message}") }) {
-                advance(card, "Carta $card pulada. Se foi sem querer, toque em Voltar uma.")
+            val wasTaken = session.isTaken(card, condition)
+            work({ session.setSkipped(card, condition); settle() }, onError = { ready("Não pulou a carta $card: ${it.message}") }) {
+                advance(card, if (wasTaken) "A carta $card ficou como estava." else "Carta $card pulada. Se foi sem querer, toque em Voltar uma.")
             }
         }
         onTap(screen.back, "Voltando...") { card ->
             val before = card - 1
             val wasSkipped = session.isSkipped(before, condition)
-            work({ if (wasSkipped) session.unskip(before, condition) }, onError = { ready("Não voltou: ${it.message}") }) {
+            work({ if (wasSkipped) session.unskip(before, condition); settle() }, onError = { ready("Não voltou: ${it.message}") }) {
                 ready(if (wasSkipped) "A carta $before não está mais pulada." else "Para refazer a carta $before, toque em Capturar. Para deixar como está, toque em Pular.", before)
             }
         }
@@ -691,6 +691,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** A carta da tela vai mudar: um toque dado antes de a pessoa ver o número novo não pode valer para ele. */
+    private fun settle() = Thread.sleep(SETTLE_MS)
+
     private fun free() = StatFs(filesDir.path).availableBytes
 
     /** Quanto falta liberar para gravar isto e ainda sobrar a folga. */
@@ -729,6 +732,8 @@ class MainActivity : ComponentActivity() {
         const val ROUND = "round"
         const val PACKING = "packing"
         const val NEWEST = "o prova-captura mais novo da pasta"
+
+        const val SETTLE_MS = 1_000L
 
         /** O que o teste nunca ocupa, para o celular não ficar sem espaço. */
         const val RESERVE = 1_000_000_000L

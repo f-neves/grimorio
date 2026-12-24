@@ -165,6 +165,34 @@ def denied():
     shot("03-pilha")
 
 
+def taps(one, other):
+    """Dois toques separados por menos tempo do que a pessoa leva para ver a tela mudar."""
+    points = []
+    for text in (one, other):
+        left, top, right, bottom = map(int, re.findall(r"\d+", find(text)["bounds"]))
+        points.append(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+    shell(f"{points[0]} & sleep 0.3; {points[1]}; wait")
+
+
+def quick_taps():
+    """Na carta 2, com a 1 gravada: o segundo de dois toques seguidos não vale para a carta que aparece."""
+    sums = f"cd {session_folder()} && md5sum 001-boa/*"
+    before = root(sums)
+    need("001-boa/foto.jpg" in before, f"a carta 1 não está gravada: {before}")
+    taps("Voltar uma", "Capturar")
+    wait(r"Para refazer a carta 1, .*", timeout=60)
+    # Se o Capturar valesse, a foto estaria a caminho: espera mais do que uma captura leva aqui.
+    time.sleep(25)
+    need(find(r"Para refazer a carta 1, .*"), f"o Capturar valeu. Na tela: {words()}")
+    taps("Pular", "Pular")
+    wait(r"A carta 1 ficou como estava\.")
+    time.sleep(3)
+    need(find(r"A carta 1 ficou como estava\."), f"o segundo Pular valeu. Na tela: {words()}")
+    need(not [f for f in folders() if f.startswith("002")], f"mexeu na carta 2: {folders()}")
+    after = root(sums)
+    need(after == before, f"a foto gravada mudou:\n{before}\n{after}")
+
+
 def first():
     tap("Abrir a câmera")
     wait("Capturar")
@@ -172,6 +200,7 @@ def first():
     shot("04-camera")
     took = [capture(1)]
     shot("05-gravada")
+    quick_taps()
     took.append(capture(2))
     wait(r".*pilha pronta")
     shot("06-revisao")
@@ -256,33 +285,6 @@ def camera_users():
     """Quem está com a câmera agora, segundo o Android."""
     found = re.search(r"Active Camera Clients:(.*?)Allowed user", shell("dumpsys media.camera"), re.S)
     return found.group(1).strip() if found else "sem a lista no dumpsys"
-
-
-def quick_taps():
-    """Voltar uma e Capturar quase juntos: nenhuma foto vai parar na carta errada."""
-    tap("Abrir a câmera")
-    wait("Capturar")
-    folder = session_folder()
-    before = {card: root(f"md5sum {folder}/00{card}-boa/captura.json") for card in (1, 2, 3, 4)}
-    left, top, right, bottom = map(int, re.findall(r"\d+", find("Voltar uma")["bounds"]))
-    back = f"{(left + right) // 2} {(top + bottom) // 2}"
-    left, top, right, bottom = map(int, re.findall(r"\d+", find("Capturar")["bounds"]))
-    shell(f"input tap {back} & sleep 0.05; input tap {(left + right) // 2} {(top + bottom) // 2}; wait")
-    wait(r"Capturar|.*pilha pronta", timeout=60)
-    time.sleep(2)
-    for card in (1, 2, 3, 4):
-        need(root(f"md5sum {folder}/00{card}-boa/captura.json") == before[card], f"a carta {card} mudou")
-    for entry in folders():
-        if re.fullmatch(r"\d{3}-boa", entry):
-            card = json.loads(root(f"cat {folder}/{entry}/captura.json"))["card"]
-            need(card == int(entry[:3]), f"a pasta {entry} tem a carta {card}")
-    # Qualquer dos toques pode ter valido primeiro. A etapa seguinte parte da carta 5 pulada e da 6 por gravar.
-    shell(f"am force-stop {PACKAGE}")
-    root(f"rm -rf {folder}/005-boa {folder}/006-boa && touch {folder}/005-boa.pulada")
-    launch()
-    tap("Abrir o teste")
-    tap("Continuar")
-    wait(r"Pilha 5 de .*")
 
 
 def background():
@@ -637,6 +639,7 @@ def refuses_cloud():
 
 def engines_agree():
     """Os dois motores, nos 256 números da rede da arte: a régua do relatório 009."""
+    import math
     import random
     import struct
 
@@ -658,9 +661,12 @@ def engines_agree():
         need(len(data) == 2 * 256 * 4, f"{engine} deu {len(data)} bytes, e não dois vetores de 256")
         values.append(struct.unpack("<512f", data))
     worst = max(abs(a - b) for a, b in zip(*values))
-    cosine = min(sum(a * b for a, b in zip(values[0][i:i + 256], values[1][i:i + 256])) for i in (0, 256))
+    pairs = [(values[0][i:i + 256], values[1][i:i + 256]) for i in (0, 256)]
+    norms = [math.hypot(*vector) for pair in pairs for vector in pair]
+    need(all(abs(norm - 1) <= 1e-3 for norm in norms), f"a rede devia dar vetores de norma 1, e deu {norms}")
+    cosine = min(sum(x * y for x, y in zip(a, b)) / (math.hypot(*a) * math.hypot(*b)) for a, b in pairs)
     need(worst <= 1e-3 and cosine >= 0.9999, f"diferença {worst}, cosseno {cosine}")
-    return f"maior diferença {worst:.2e}, menor cosseno {cosine:.6f}, em 2 vetores de 256"
+    return f"maior diferença {worst:.2e}, menor cosseno {cosine:.6f}, normas de {min(norms):.6f} a {max(norms):.6f}, em 2 vetores de 256"
 
 
 def quiet():
@@ -687,7 +693,6 @@ STEPS = {
         ("fechado durante a gravação", killed),
         ("fechado entre as trocas de nome", between_names),
         ("regrava e pula", skips_and_redoes),
-        ("dois toques quase juntos", quick_taps),
         ("sai e volta com a câmera aberta", background),
         ("termina a metade", half),
         ("prepara para copiar", pack),

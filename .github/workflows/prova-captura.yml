@@ -46,7 +46,7 @@ jobs:
         if: matrix.cards == 8
         working-directory: provas/captura
         run: |
-          bash gradlew --no-daemon --quiet -Pcards=8 -Pabi=x86_64 -Pcode=4 :app:assembleRelease
+          bash gradlew --no-daemon --quiet -Pcards=8 -Pabi=x86_64 -Pcode=5 :app:assembleRelease
           cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/captura-8-seguinte.apk"
       - name: Permissões do APK pronto
         run: bash provas/captura/confere.sh "$RUNNER_TEMP/captura-${{ matrix.cards }}.apk"

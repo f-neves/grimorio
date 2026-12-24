@@ -242,6 +242,80 @@ class SessionTest {
         assertEquals(emptyList<Int>(), session.damaged(good))
     }
 
+    /** Uma captura que ficou pela metade: tem a foto, e não tem o registro. */
+    private fun half(name: String, content: String) = File(folder, name).run {
+        mkdirs()
+        File(this, "foto.jpg").writeText(content)
+    }
+
+    @Test
+    fun `duas pela metade ficam as duas ate a nova entrar`() {
+        take(2, "outra")
+        half("trocando-001-boa", "da antiga")
+        half("001-boa", "do lugar")
+        repeat(2) {
+            assertEquals(listOf(1), reopen().damaged(good))
+            assertEquals("da antiga", File(folder, "trocando-001-boa/foto.jpg").readText())
+            assertEquals("do lugar", File(folder, "001-boa/foto.jpg").readText())
+        }
+        disk.refuses = { from, _ -> from.name == "gravando" }
+        assertThrows(IllegalStateException::class.java) { take(1, "nova") }
+        assertEquals("da antiga", File(folder, "trocando-001-boa/foto.jpg").readText())
+        assertEquals("do lugar", File(folder, "001-boa/foto.jpg").readText())
+        disk.refuses = { _, _ -> false }
+        take(1, "nova")
+        assertEquals("nova", photo(reopen(), 1))
+        assertEquals(setOf("001-boa", "002-boa", "sessao.json"), folder.list()!!.toSet())
+    }
+
+    @Test
+    fun `antiga inteira e a do lugar sem registro ficam as duas`() {
+        take(1, "antiga")
+        assertTrue(File(folder, "001-boa").renameTo(File(folder, "trocando-001-boa")))
+        half("001-boa", "do lugar")
+        repeat(2) {
+            assertEquals(listOf(1), reopen().damaged(good))
+            assertEquals("antiga", File(folder, "trocando-001-boa/foto.jpg").readText())
+            assertEquals("do lugar", File(folder, "001-boa/foto.jpg").readText())
+        }
+    }
+
+    @Test
+    fun `anterior que nao se apaga nao volta por cima da ultima`() {
+        take(1, "primeira")
+        disk.keeps = { it.name == "trocando-001-boa" }
+        take(1, "segunda")
+        // A terceira não entra: numa queda no meio, a primeira tomaria o lugar da segunda.
+        assertThrows(IllegalStateException::class.java) { take(1, "terceira") }
+        assertEquals("segunda", photo(session, 1))
+        assertEquals("segunda", photo(reopen(), 1))
+        disk.keeps = { false }
+        take(1, "terceira")
+        assertEquals("terceira", photo(reopen(), 1))
+        assertEquals(setOf("001-boa", "sessao.json"), folder.list()!!.toSet())
+    }
+
+    @Test
+    fun `tres pela metade ainda se refazem`() {
+        take(2, "outra")
+        for (name in listOf("trocando-001-boa", "sobra-1-001-boa", "001-boa")) half(name, name)
+        assertEquals(listOf(1), reopen().damaged(good))
+        take(1, "nova")
+        assertEquals("nova", photo(reopen(), 1))
+        assertEquals(emptyList<Int>(), reopen().damaged(good))
+        assertEquals(setOf("001-boa", "002-boa", "sessao.json"), folder.list()!!.toSet())
+    }
+
+    @Test
+    fun `marca de pulada que nao se apaga segura o apagar`() {
+        take(1, "foto")
+        File(folder, "001-boa.pulada").createNewFile()
+        disk.keeps = { it.name == "001-boa.pulada" }
+        assertThrows(IllegalStateException::class.java) { session.erase(good) }
+        assertFalse(session.wasErased(good))
+        assertEquals("foto", photo(session, 1))
+    }
+
     @Test
     fun `gravada vale mais que pulada`() {
         take(1, "foto")
