@@ -124,7 +124,7 @@ export function writeBody({ top, builds }, page, tag) {
 
 const sumOf = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
-/** `gh` recebe os argumentos e devolve o que o programa escreveu. */
+/** `gh` recebe os argumentos e devolve o que o programa escreveu. `say` com `true` não entra na saída do passo. */
 export function apkPage({ gh, env, say = console.log, now = new Date() }) {
   const repo = env.GITHUB_REPOSITORY;
   const tag = env.APK_PAGE_TAG || 'apk-teste';
@@ -190,15 +190,19 @@ export function apkPage({ gh, env, say = console.log, now = new Date() }) {
       rmSync(folder, { recursive: true, force: true });
     }
   }
-  /** O texto acompanha o arquivo fixo, se uma troca parou no meio. Devolve se os dois combinam. */
-  function align(state) {
+  /**
+   * O texto acompanha o arquivo fixo, se uma troca parou no meio. Só uma montagem aprovada pode
+   * estar lá. Devolve se os dois combinam. Com `isFresh`, relê o CI dela.
+   */
+  function align(state, isFresh = false) {
     const sum = fixedSum();
     if (!sum || sum === state.top?.sha256) return true;
     const build = state.builds.find(({ sha256, commit }) => commit && sha256 === sum);
-    if (!build) return false;
+    if (build?.ci && isFresh) build.ci = ciOf(build);
+    if (!build?.ci || verdict(build) !== 'aprovada') return false;
     const { file, ...top } = build;
     state.top = top;
-    say(`O arquivo do "Baixar o APK" já era o da montagem ${build.number}: acertei o texto`);
+    say(`O arquivo do "Baixar o APK" já era o da montagem ${build.number}: acertei o texto`, true);
     return true;
   }
   /** O que faltou desfazer numa troca parada entre as duas renomeações. */
@@ -207,6 +211,8 @@ export function apkPage({ gh, env, say = console.log, now = new Date() }) {
     const kept = now.find(({ name }) => name === PREVIOUS);
     if (kept && !now.some(({ name }) => name === LATEST)) gh(['api', '-X', 'PATCH', kept.apiUrl, '-f', `name=${LATEST}`, '--silent']);
   }
+
+  const ciOf = ({ commit }) => runResult(lastRun('ci.yml', commit, ({ event }) => event === 'push'));
 
   /** A montagem ainda tem o APK x86_64, que o GitHub apaga depois de 90 dias. */
   const hasFile = (run) => run && api(`actions/runs/${run.id}/artifacts?name=apk-x86_64`).artifacts.some(({ expired }) => !expired);
@@ -229,15 +235,17 @@ export function apkPage({ gh, env, say = console.log, now = new Date() }) {
 
   function promote(state) {
     restore();
-    if (!align(state)) throw new Error('o arquivo do "Baixar o APK" não é o que a página diz, nem o de nenhuma montagem da lista. Confira a página à mão');
+    if (!align(state, true)) throw new Error('o arquivo do "Baixar o APK" não é o que a página diz, nem o de uma montagem aprovada da lista. Confira a página à mão');
     // Da mais nova para a mais velha: a que já ficou para trás não volta ao arquivo fixo.
     const isAhead = ({ number, sha256, commit }) =>
       commit && (!state.top || number > state.top.number || (number === state.top.number && sha256 !== state.top.sha256));
     const waiting = state.builds.filter((build) => build.ci && isAhead(build));
-    for (const build of waiting) build.ci = runResult(lastRun('ci.yml', build.commit, ({ event }) => event === 'push'));
+    for (const build of waiting) build.ci = ciOf(build);
     const best = waiting.find((build) => verdict(build) === 'aprovada'
       && runResult(lastRun('app.yml', build.commit, (run) => run.run_number === build.number)).state === 'passed');
     if (best) {
+      // Se a troca parar no meio, a página já diz que esta foi aprovada.
+      save(state);
       swap(best);
       const { file, ...top } = best;
       state.top = top;
