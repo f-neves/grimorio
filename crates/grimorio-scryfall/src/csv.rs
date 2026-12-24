@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use grimorio_core::csv::{CsvFound, CsvLanguage, CsvRow};
+use grimorio_core::csv::{CsvFound, CsvLanguage, CsvRow, is_set_code};
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{Progress, SearchError};
 use grimorio_core::text::search_name;
@@ -65,8 +65,8 @@ struct Cards {
     is_portuguese: bool,
 }
 
-struct File<'a> {
-    rows: &'a [CsvRow],
+struct File {
+    rows: Vec<CsvRow>,
     answers: Vec<Option<CsvFound>>,
     /// Pelo nome dobrado.
     names: BTreeMap<String, Cards>,
@@ -81,11 +81,11 @@ pub(crate) async fn resolve(
     progress: &dyn Fn(Progress),
 ) -> Vec<CsvFound> {
     let mut file = File {
-        rows,
         answers: rows.iter().map(at_once).collect(),
         names: BTreeMap::new(),
         by_id: BTreeMap::new(),
         fresh: Vec::new(),
+        rows: rows.to_vec(),
     };
     file.look_in_the_device(inner).await;
     file.report(progress);
@@ -110,14 +110,11 @@ fn at_once(row: &CsvRow) -> Option<CsvFound> {
     }
     // Só o número, só o idioma ou um id que não serve não dizem a impressão. E o Scryfall
     // recusaria o lote por uma sigla que não é uma.
-    let is_set = |set: &String| {
-        (2..=8).contains(&set.len()) && set.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    };
     let is_number = |number: &String| {
         let is_bad = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\');
         number.chars().count() <= 12 && !number.contains(is_bad)
     };
-    let is_asked = row.set_code.as_ref().is_some_and(is_set)
+    let is_asked = row.set_code.as_deref().is_some_and(is_set_code)
         && row.collector_number.as_ref().is_none_or(is_number)
         && row.language() != CsvLanguage::Unknown;
     (!is_asked).then_some(CsvFound::Lost)
@@ -125,11 +122,8 @@ fn at_once(row: &CsvRow) -> Option<CsvFound> {
 
 /// O que a linha escreve da edição é o que a impressão é?
 fn agrees(row: &CsvRow, printing: &Printing) -> bool {
-    let is_set = |set: &String| set.to_lowercase() == printing.set_code;
-    let is_number =
-        |number: &String| number.to_lowercase() == printing.collector_number.to_lowercase();
-    row.set_code.as_ref().is_none_or(is_set)
-        && row.collector_number.as_ref().is_none_or(is_number)
+    has_same_set(row, printing)
+        && has_same_number(row, printing)
         && match row.language() {
             CsvLanguage::Unsaid => true,
             CsvLanguage::Known(lang) => lang == printing.lang,
@@ -137,14 +131,25 @@ fn agrees(row: &CsvRow, printing: &Printing) -> bool {
         }
 }
 
+fn has_same_set(row: &CsvRow, printing: &Printing) -> bool {
+    let set = row.set_code.as_ref();
+    set.is_none_or(|set| set.to_lowercase() == printing.set_code)
+}
+
+fn has_same_number(row: &CsvRow, printing: &Printing) -> bool {
+    let number = row.collector_number.as_ref();
+    let its = printing.collector_number.to_lowercase();
+    number.is_none_or(|number| number.to_lowercase() == its)
+}
+
 async fn collection(inner: &Inner, ids: &[Value]) -> Result<Page, Failure> {
     let body = json!({ "identifiers": ids }).to_string();
     let path = "/cards/collection";
-    let text = inner.client.post_behind(path, body, &|| true).await?;
+    let text = inner.client.post_patiently(path, body).await?;
     Ok(Page::read(&text)?)
 }
 
-impl File<'_> {
+impl File {
     fn report(&self, progress: &dyn Fn(Progress)) {
         let done = self.answers.iter().flatten().count();
         let total = self.rows.len();
@@ -200,7 +205,11 @@ impl File<'_> {
                     self.answers[at] = Some(card(printing));
                     continue;
                 }
-                self.by_id.insert(at, printing.clone());
+                // O que parece sigla pode ser o nome da coleção ("Mirage"), que o aparelho não
+                // guarda: pergunta-se pelo id.
+                if has_same_set(row, printing) {
+                    self.by_id.insert(at, printing.clone());
+                }
             }
             // A edição escrita por inteiro vale mais que o id, e não precisa dele.
             let is_whole = row.set_code.is_some()
@@ -225,11 +234,16 @@ impl File<'_> {
     }
 
     /// A edição que a linha escreve. O que ela não escreve vem da impressão do id: "o id, em
-    /// português" é a mesma coleção e o mesmo número. `None` quando não dá para pedir.
+    /// português" é a mesma coleção e o mesmo número, e "o id, número 61" é o mesmo idioma.
+    /// `None` quando não dá para pedir, ou quando a coleção seria de um e o número do outro.
     fn edition(&self, at: usize) -> Option<Edition> {
         let mut row = self.rows[at].clone();
         row.scryfall_id = None;
         if let Some(printing) = self.by_id.get(&at) {
+            row.language.get_or_insert_with(|| printing.lang.clone());
+            if row.set_code.is_none() && !has_same_number(&row, printing) {
+                return None;
+            }
             let set = row
                 .set_code
                 .get_or_insert_with(|| printing.set_code.clone());
@@ -364,7 +378,12 @@ impl File<'_> {
                 if !found.is_digital() {
                     self.fresh.push(printing.clone());
                 }
+                let set_name = found.set_name.as_deref().map(search_name);
                 for at in rows {
+                    let set = &mut self.rows[at].set_code;
+                    if set.is_some() && set.as_deref().map(search_name) == set_name {
+                        *set = Some(printing.set_code.clone());
+                    }
                     let row = &self.rows[at];
                     // O nome que o índice não conhece não desmente o id.
                     let is_other = !self.oracles(row).is_empty() && !self.is_card(row, &printing);

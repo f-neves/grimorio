@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use grimorio_core::account::{
-    AccountAnswer, AccountChanges, AccountPart, AccountQuestion, RowChanges,
+    AccountAnswer, AccountChanges, AccountContent, AccountPart, AccountQuestion, RowChanges,
 };
 use grimorio_core::collection::LocationId;
 use grimorio_core::decks::DeckId;
@@ -33,6 +33,8 @@ pub(crate) struct Incoming {
     rows: RawImport,
     /// As que já chegaram: uma repetida entraria duas vezes.
     seen: BTreeSet<(ImportTable, String)>,
+    /// O que há nelas, depois de contado.
+    content: Option<AccountContent>,
 }
 
 /// As linhas que já vieram de uma conta, pela tabela e pela chave.
@@ -63,6 +65,7 @@ impl Store {
             left: rows,
             rows: RawImport::default(),
             seen: BTreeSet::new(),
+            content: None,
         });
         Ok(())
     }
@@ -75,6 +78,26 @@ impl Store {
         Ok(())
     }
 
+    /// Diz o que a conta trouxe, sem gravar nada. As linhas ficam à espera do `finish`.
+    pub fn read_account(&mut self) -> Outcome<AccountContent> {
+        let mut incoming = self.arrived()?;
+        let content = incoming
+            .content
+            .unwrap_or_else(|| what_came(&incoming.rows));
+        incoming.content = Some(content);
+        self.account = Some(incoming);
+        Ok(content)
+    }
+
+    /// As linhas, se chegaram todas. Com um erro, é preciso começar de novo.
+    fn arrived(&mut self) -> Outcome<Incoming> {
+        let incoming = self.account.take().ok_or_else(not_started)?;
+        if incoming.left > 0 {
+            return Err(refused("a conta chegou cortada"));
+        }
+        Ok(incoming)
+    }
+
     /// Grava o que foi escolhido, ou pergunta. Só entra sem perguntar o que nunca veio desta
     /// conta, e num banco que não tem nada da escolha.
     pub fn finish_account(
@@ -82,10 +105,7 @@ impl Store {
         choice: ImportChoice,
         confirmation: Option<&ImportConfirmation>,
     ) -> Outcome<AccountAnswer> {
-        let incoming = self.account.take().ok_or_else(not_started)?;
-        if incoming.left > 0 {
-            return Err(refused("a conta chegou cortada"));
-        }
+        let incoming = self.arrived()?;
         if incoming.seen.is_empty() {
             return Ok(AccountAnswer::Empty);
         }
@@ -377,6 +397,23 @@ fn read(rows: &RawImport, empty: &mut BTreeMap<i64, DeckId>) -> Import {
         }
     }
     import
+}
+
+/// O que serve destas linhas, por tabela que trouxe alguma.
+fn what_came(rows: &RawImport) -> AccountContent {
+    let totals = read(rows, &mut BTreeMap::new()).content.totals();
+    let has_decks = !rows.decks.is_empty();
+    // Cartas que não são de nenhum destes decks não dizem quantas eles têm.
+    let ids: BTreeSet<_> = rows.decks.iter().filter_map(|deck| deck.id).collect();
+    let mut cards = rows.cards.iter().filter_map(|card| card.deck);
+    let has_cards = cards.any(|deck| ids.contains(&deck));
+    let has_collection = !rows.collection.is_empty();
+    AccountContent {
+        decks: has_decks.then_some(totals.decks),
+        deck_copies: has_cards.then_some(totals.deck_copies),
+        collection_lines: has_collection.then_some(totals.collection_lines),
+        collection_copies: has_collection.then_some(totals.collection_copies),
+    }
 }
 
 /// Um local que já veio desta conta e continua aqui.

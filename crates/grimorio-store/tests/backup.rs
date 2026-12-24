@@ -43,6 +43,7 @@ battery! {
     decks_and_collection_enter_apart
     what_was_deleted_comes_back
     the_file_can_be_let_go
+    reading_first_writes_nothing
     no_file_is_left_behind
     a_store_without_a_backup_folder
     lost_editions_are_listed
@@ -881,6 +882,58 @@ fn the_file_can_be_let_go(file: &File) {
     assert_eq!(store.list_decks().unwrap().len(), 1);
 }
 
+/// Ler antes diz o que vai entrar e não muda nada: nem o banco, nem o que o `finish` responde.
+fn reading_first_writes_nothing(file: &File) {
+    let sql = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1), (2, 'Dois', 1);
+        INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at)
+        VALUES (1, 'Opt', NULL, 4, 5), (2, 'Opt', NULL, 0, 5);
+        INSERT INTO collection (name, match_key, scryfall_id, quantity, added_at)
+        VALUES ('Opt', 'opt', NULL, 3, 5), ('Karn', 'karn', NULL, 2, 5);";
+    let everything = ImportChoice::Everything;
+    let mut store = file.store();
+    let not_started = StoreError::Invalid("pedaço de backup sem começo".into());
+    assert_eq!(store.read_backup(), Err(not_started.clone()));
+
+    let old = bytes(latest(sql));
+    // Com o banco vazio e, depois, com o que entrou.
+    for is_first in [true, false] {
+        let before = dump(&file.connect());
+        upload(&mut store, &old).unwrap();
+        let totals = store.read_backup().unwrap();
+        assert_eq!(store.read_backup().unwrap(), totals);
+        assert_eq!((totals.decks, totals.deck_copies), (2, 4));
+        assert_eq!((totals.collection_lines, totals.collection_copies), (2, 5));
+        assert_eq!(dump(&file.connect()), before);
+        let done = match store.finish_backup(everything, None).unwrap() {
+            BackupAnswer::Done(done) => {
+                assert!(is_first);
+                done
+            }
+            BackupAnswer::Ask(question) => {
+                assert!(!is_first);
+                assert_eq!(question.new, totals);
+                assert_eq!(store.read_backup().unwrap(), totals);
+                confirm(&mut store, everything, &question.confirmation).unwrap()
+            }
+        };
+        assert_eq!(done.summary.totals(), totals);
+        assert_eq!(store.read_backup(), Err(not_started.clone()));
+    }
+
+    upload(&mut store, &old).unwrap();
+    store.read_backup().unwrap();
+    store.cancel_backup();
+    assert_eq!(store.read_backup(), Err(not_started.clone()));
+    let size = u32::try_from(old.len()).unwrap();
+    store.begin_backup(size).unwrap();
+    store
+        .append_backup(0, &STANDARD.encode(&old[..old.len() / 2]))
+        .unwrap();
+    let cut = StoreError::Invalid("o arquivo chegou cortado".into());
+    assert_eq!(store.read_backup(), Err(cut));
+    assert_eq!(store.read_backup(), Err(not_started));
+}
+
 /// O arquivo é dado do usuário: não fica esquecido no aparelho por nenhuma saída.
 fn no_file_is_left_behind(file: &File) {
     let whole = bytes(latest(
@@ -936,8 +989,12 @@ fn no_file_is_left_behind(file: &File) {
     upload(&mut store, &whole).unwrap();
     drop(store);
     assert_eq!(file.backup_files(), 0);
-    // Depois de entrar, e já na hora da pergunta.
+    // Assim que foi lido, sem `finish`.
     let mut store = file.store();
+    upload(&mut store, &whole).unwrap();
+    store.read_backup().unwrap();
+    assert_eq!(file.backup_files(), 0);
+    // Depois de entrar, e já na hora da pergunta.
     upload(&mut store, &whole).unwrap();
     let done = store.finish_backup(everything, None).unwrap();
     assert!(matches!(done, BackupAnswer::Done(_)));
@@ -1104,12 +1161,12 @@ fn sums_do_not_overflow(file: &File) {
     let before = dump(&conn);
     let mut store = file.with(conn);
     let reason = "a soma das cópias de Opt passa de 4.294.967.295";
-    assert_eq!(refusal(&mut store, &bytes(latest(half))), reason);
+    assert_eq!(refusal_to_enter(&mut store, &bytes(latest(half))), reason);
     let deck = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
         INSERT INTO deck_cards (deck_id, name, quantity)
         VALUES (1, 'Opt', 3000000000), (1, 'OPT', 3000000000);";
     let reason = "a soma das cópias de OPT passa de 4.294.967.295";
-    assert_eq!(refusal(&mut store, &bytes(latest(deck))), reason);
+    assert_eq!(refusal_to_enter(&mut store, &bytes(latest(deck))), reason);
     assert_eq!(dump(&store.into_connection()), before);
 }
 
@@ -1201,6 +1258,15 @@ fn huge_files_are_refused(file: &File) {
 
 /// O texto da recusa, que a tela mostra.
 fn refusal(store: &mut Store, bytes: &[u8]) -> String {
+    // Ler antes recusa com a mesma frase.
+    let read = upload(store, bytes).and_then(|()| store.read_backup().map(|_| ()));
+    let reason = refusal_to_enter(store, bytes);
+    assert_eq!(read, Err(StoreError::Invalid(reason.clone().into())));
+    reason
+}
+
+/// Por que o arquivo não entra, mesmo que se leia.
+fn refusal_to_enter(store: &mut Store, bytes: &[u8]) -> String {
     match send(store, bytes) {
         Err(StoreError::Invalid(reason)) => reason.into_owned(),
         other => panic!("{other:?}"),
@@ -1573,7 +1639,11 @@ fn random_backups_come_back_whole(file: &File) {
             store.delete_deck(&deck.id).unwrap();
         }
         let (conn, model) = random_backup(&mut dice);
-        let summary = import(&mut store, conn);
+        let old = bytes(conn);
+        upload(&mut store, &old).unwrap();
+        let totals = store.read_backup().unwrap();
+        let summary = send(&mut store, &old).unwrap().summary;
+        assert_eq!(summary.totals(), totals, "rodada {turn}");
         // A coleção soma à das rodadas de antes; os decks, apagados, são só os desta.
         let is_deck = |line: &str| {
             ["Zero ", "Um ", "Dois "]

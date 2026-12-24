@@ -473,8 +473,10 @@ fn collection_csv() {
     check("csv", "parseCollectionCsv", |i| {
         let parsed = read_csv(i);
         let plain = parsed.rows.iter().map(|r| {
+            // O antigo guardava o nome da coleção como se fosse a sigla.
+            let set = r.set_code.as_ref().or(r.set_name.as_ref());
             json!({
-                "name": r.name, "setCode": r.set_code, "collectorNumber": r.collector_number,
+                "name": r.name, "setCode": set, "collectorNumber": r.collector_number,
                 "finish": r.finish.code(), "quantity": r.quantity, "condition": r.condition.code(),
                 "scryfallId": r.scryfall_id, "proxy": r.proxy,
             })

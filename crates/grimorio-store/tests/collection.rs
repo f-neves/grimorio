@@ -1962,4 +1962,5 @@ fn timings(file: &File) {
     clock("20 mil sem ficha: totais", 5, &mut |_| {
         store.shelves().unwrap();
     });
+    page_timings("20 mil sem ficha", &store);
 }

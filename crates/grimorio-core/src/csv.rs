@@ -121,6 +121,9 @@ fn split_finish(key: &str) -> (&str, CardFinish) {
 pub struct CsvRow {
     pub name: String,
     pub set_code: Option<String>,
+    /// O que está na coluna da coleção, quando ela traz nomes e não siglas: serve para mostrar, e
+    /// não para achar a impressão.
+    pub set_name: Option<String>,
     pub collector_number: Option<String>,
     pub finish: CardFinish,
     pub quantity: u32,
@@ -214,7 +217,12 @@ impl CsvRow {
     /// O arquivo diz que carta física é, e não só o nome dela? O inglês sozinho não diz: há
     /// programa que o põe em todas.
     pub fn has_edition(&self) -> bool {
-        let cells = [&self.set_code, &self.collector_number, &self.scryfall_id];
+        let cells = [
+            &self.set_code,
+            &self.set_name,
+            &self.collector_number,
+            &self.scryfall_id,
+        ];
         let is_foreign = !matches!(
             self.language(),
             CsvLanguage::Unsaid | CsvLanguage::Known("en")
@@ -246,6 +254,11 @@ impl CsvRow {
             printing_id: None,
         }
     }
+}
+
+/// Tem forma de sigla de coleção do Scryfall?
+pub fn is_set_code(text: &str) -> bool {
+    (2..=8).contains(&text.len()) && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// O que se soube da edição de uma linha.
@@ -292,6 +305,9 @@ pub struct CsvCards {
     pub versions: Vec<CsvVersion>,
     /// Ficaram de fora, porque não se soube a resposta. A tela oferece tentar de novo só estas.
     pub left: Vec<CsvLeft>,
+    /// Quantas entraram pelo id sem que nada escrito o confirme: o arquivo só traz o nome da
+    /// coleção, que não se confere. A tela diz.
+    pub unchecked_sets: u32,
 }
 
 /// Uma linha de que o usuário confere a versão.
@@ -323,6 +339,11 @@ pub fn csv_cards(rows: &[CsvRow], answers: &[CsvFound], location: Option<&Locati
             None => None,
             Some(answer) => {
                 let location = location.cloned();
+                let is_unchecked = row.set_name.is_some()
+                    && row.collector_number.is_none()
+                    && row.language() == CsvLanguage::Unsaid
+                    && matches!(answer, CsvFound::Card(_) | CsvFound::Id);
+                all.unchecked_sets += u32::from(is_unchecked);
                 all.cards.push(match answer {
                     CsvFound::Card(found) => row.with(Some(&**found), location),
                     CsvFound::Id => row.unchecked(location),
@@ -423,7 +444,7 @@ pub struct CsvText<'a> {
 
 /// Lê os bytes de um arquivo: UTF-8, UTF-16 com a marca ou, se não é nenhum, Windows-1252, em
 /// que o Excel grava o CSV no Windows em português. É UTF-8 com defeito, e não outra
-/// codificação, o que tem a marca dele ou mais acentos em UTF-8 do que bytes ruins.
+/// codificação, o que tem a marca dele ou pelo menos tantos acentos em UTF-8 quantos bytes ruins.
 pub fn csv_text(bytes: &[u8]) -> CsvText<'_> {
     let is_marked = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
     let text = match bytes {
@@ -521,6 +542,8 @@ struct Columns {
     id: Option<usize>,
     proxy: Option<usize>,
     count: usize,
+    /// O título da coluna da coleção já diz que ela traz nomes.
+    has_set_names: bool,
     /// É a lista do Grimório antigo, que tem os títulos dela entre as cartas.
     has_titles: bool,
 }
@@ -552,9 +575,11 @@ impl Columns {
             "numero",
         ];
         let quantity = column(&quantity);
+        let set = column(&["setcode", "set", "edition", "edicao", "setname"]);
         Some(Self {
             name: column(&["name", "cardname", "carta"])?,
-            set: column(&["setcode", "set", "edition", "edicao", "setname"]),
+            set,
+            has_set_names: set.is_some_and(|at| header[at] == "setname"),
             number: column(&number),
             finish: column(&["foil", "finish", "printing", "acabamento"]),
             quantity,
@@ -659,6 +684,7 @@ fn parse_with(
         parsed.rows.push(CsvRow {
             name: cell(Some(columns.name)).to_owned(),
             set_code: filled(columns.set),
+            set_name: None,
             collector_number: filled(columns.number),
             finish,
             quantity,
@@ -670,6 +696,13 @@ fn parse_with(
                 "1" | "true" | "yes"
             ),
         });
+    }
+    // Pela coluna, e não pela linha: "Mirage" parece sigla, e ao lado de "Ice Age" é nome.
+    let mut sets = parsed.rows.iter().filter_map(|row| row.set_code.as_deref());
+    if columns.has_set_names || !sets.all(is_set_code) {
+        for row in &mut parsed.rows {
+            row.set_name = row.set_code.take();
+        }
     }
     Some(Ok(parsed))
 }
@@ -1165,6 +1198,37 @@ mod tests {
     }
 
     #[test]
+    fn a_column_of_set_names_has_no_codes() {
+        let sets = |text: &str| -> Vec<_> {
+            let rows = rows(text).into_iter();
+            rows.map(|row| (row.set_code, row.set_name)).collect()
+        };
+        let text = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            sets("Name,Edition\nA,Mirage\nB,\nC,Ice Age"),
+            [
+                (None, text("Mirage")),
+                (None, None),
+                (None, text("Ice Age"))
+            ]
+        );
+        assert_eq!(sets("Name,Set Name\nA,Mirage"), [(None, text("Mirage"))]);
+        assert_eq!(
+            sets("Name,Set Name,Set Code\nA,Ice Age,ice\nB,X,CON_"),
+            [(text("ice"), None), (text("CON_"), None)]
+        );
+        // O nome conta como edição escrita, e a que só ele diz entra pelo id sem conferir.
+        let text = format!("Name,Edition,Number,Scryfall ID\nA,Ice Age,,{ID}\nB,Mirage,9,{ID}");
+        let rows = rows(&text);
+        assert!(rows.iter().all(CsvRow::has_edition));
+        let answers = [CsvFound::Id, CsvFound::Id];
+        assert_eq!(csv_cards(&rows, &answers, None).unchecked_sets, 1);
+        let answers = [CsvFound::Lost, CsvFound::Lost];
+        let all = csv_cards(&rows, &answers, None);
+        assert_eq!((all.unchecked_sets, all.lost_editions), (0, rows));
+    }
+
+    #[test]
     fn a_file_has_a_limit() {
         let most = MOST_ROWS as usize;
         let text = format!("Name\n{}", "A\n".repeat(most));
@@ -1195,6 +1259,8 @@ mod tests {
             read(b"\xc3\xa1 \xc3\xa7\nb\xe2\nc"),
             ("á ç\nb\u{fffd}\nc".to_owned(), vec![2])
         );
+        // Um de cada ainda é UTF-8.
+        assert_eq!(read(b"\xc3\xa1 \xe2").0, "á \u{fffd}");
         let units = || "\u{feff}Ação\n🔥".encode_utf16();
         let little: Vec<u8> = units().flat_map(u16::to_le_bytes).collect();
         let big: Vec<u8> = units().flat_map(u16::to_be_bytes).collect();
