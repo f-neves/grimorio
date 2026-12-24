@@ -1,6 +1,6 @@
-// Prova de "Trazer meus dados", da tela ao banco de verdade: um arquivo que não é backup, a
-// primeira entrada, o deck recarregado e a segunda entrada, com a pergunta. O backup é
-// inventado e feito na hora. O Scryfall é de mentira, com as respostas gravadas do
+// Prova de "Trazer meus dados", da tela ao banco de verdade: um arquivo que não é backup, um
+// largado no meio, a primeira entrada, o deck recarregado, a segunda entrada, com a pergunta, e
+// um do tamanho dos de verdade. Os backups são inventados e feitos na hora. O Scryfall é de mentira, com as respostas gravadas do
 // `grimorio-scryfall`, e nada sai para a internet.
 //
 //   node tools/ci/backup.mjs <dist>
@@ -9,7 +9,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { errorIn, openTab, withChrome } from './chrome.mjs';
+import { errorIn, openTab, sleep, withChrome } from './chrome.mjs';
 
 const ANSWERS = new URL('../../crates/grimorio-scryfall/tests/respostas/', import.meta.url);
 const SCHEMA = new URL('../../crates/grimorio-store/tests/backup-antigo/esquema.sql', import.meta.url);
@@ -25,12 +25,22 @@ const work = mkdtempSync(join(tmpdir(), 'backup-'));
 process.on('exit', () => rmSync(work, { recursive: true, force: true }));
 const wrong = join(work, 'lista.txt');
 writeFileSync(wrong, '4 Opt\n');
-const file = join(work, 'mtgdecks-backup-inventado.db');
-const db = new DatabaseSync(file);
-db.exec(readFileSync(SCHEMA, 'utf8'));
-// O catálogo, que não entra, faz o arquivo ir em vários pedaços.
-db.exec(`
-  PRAGMA user_version = 31;
+/** Um backup inventado, com as linhas dadas. */
+function backup(name, rows) {
+  const path = join(work, name);
+  const db = new DatabaseSync(path);
+  db.exec(readFileSync(SCHEMA, 'utf8'));
+  db.exec(`PRAGMA user_version = 31; ${rows}`);
+  db.close();
+  console.log(`${name}: ${(statSync(path).size / 1024 / 1024).toFixed(1)} MB`);
+  return path;
+}
+const count = (most, sql) =>
+  `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${most}) ${sql} FROM n;`;
+// O catálogo não entra, e no aplicativo antigo ocupa quase tudo.
+const catalog = (most) => count(most, `INSERT INTO card_index (oracle_id, english_name, oracle_text, updated_at)
+  SELECT 'o' || i, 'Carta ' || i, printf('%.1400c', 'a'), 1`);
+const file = backup('mtgdecks-backup-inventado.db', `
   INSERT INTO decks (id, name, created_at) VALUES (1, 'Azul', 2), (2, 'Outro', 1);
   INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at, tags, tags_src) VALUES
     (1, 'Opt', '${idOf('Opt')}', 4, 5, '["u:minha-remocao"]', 'manual'),
@@ -39,10 +49,14 @@ db.exec(`
     (2, 'Opt', '${idOf('Opt')}', 1, 5, NULL, NULL);
   INSERT INTO collection (name, match_key, scryfall_id, quantity, added_at) VALUES
     ('Opt', 'opt', '${idOf('Opt')}', 3, 5);
-  WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
-    INSERT INTO card_index (oracle_id, english_name, oracle_text, updated_at)
-    SELECT 'o' || i, 'Carta ' || i, printf('%.1400c', 'a'), 1 FROM n;`);
-db.close();
+  ${catalog(2000)}`);
+const big = backup('mtgdecks-backup-grande.db', `
+  INSERT INTO decks (id, name, created_at) VALUES (1, 'Grande', 2), (2, 'Maior', 1);
+  ${count(100, `INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at)
+    SELECT 1 + i % 2, 'Carta ' || i, printf('%08d-0000-4000-8000-000000000000', i), 1, 5`)}
+  ${count(5000, `INSERT INTO collection (name, match_key, scryfall_id, quantity, added_at)
+    SELECT 'Carta ' || i, i, printf('%08d-0000-4000-8000-000000000000', i), 2, 5`)}
+  ${catalog(70_000)}`);
 
 /** Roda na página, no lugar do `fetch` do Scryfall: só conhece as cartas gravadas, pelo id. */
 function fakeScryfall(cards) {
@@ -95,6 +109,15 @@ async function prove(browser, origin) {
     if (wanted !== found) throw new Error(`${what}:\n    esperava ${wanted}\n    veio     ${found}`);
     console.log(`passou ${what}`);
   };
+  /** O `until` desiste em 20 s, e o arquivo grande demora mais. */
+  const wait = async (what, expression, most = 180_000) => {
+    const start = Date.now();
+    while (!(await run(`Boolean(${expression})`))) {
+      if (Date.now() - start > most) throw new Error(`esperava ${what}: ${await run('ui.step()')}`);
+      await sleep(50);
+    }
+    return Date.now() - start;
+  };
   const says = async (what, ...lines) => {
     const step = await run('ui.step()');
     const missing = lines.filter((line) => !step.includes(line));
@@ -131,6 +154,18 @@ async function prove(browser, origin) {
   await until('a recusa', 'ui.problem()');
   console.log(`passou o arquivo que não é backup: "${await run('ui.problem()')}"`);
 
+  await choose(big);
+  const bar = `document.querySelector('dialog[open] progress')`;
+  await wait('o envio no meio', `${bar}?.value > 5e6`);
+  expect('largado no meio', true, await run(`${bar}.value < ${bar}.max`));
+  await run(`ui.button('Cancelar').click()`);
+  await until('a janela fechada', `!document.querySelector('dialog[open]')`);
+  await open('/');
+  await until('a lista vazia', `document.querySelector('[data-decks=empty]')`);
+  console.log('passou nada do largado entrou');
+
+  await open('/configuracoes');
+  await bring();
   await choose(file);
   await press('Trazer 2 decks e 3 cartas da coleção');
   await until('o resumo', `ui.button('Ver meus decks')`);
@@ -159,10 +194,23 @@ async function prove(browser, origin) {
   await until('o resumo', `ui.button('Ver meus decks')`);
   await says('os nomes trocados', '"Azul" entrou como "Azul (2)".', '"Outro" entrou como "Outro (2)".');
   await decks('os quatro decks, recarregados', 'Azul, Azul (2), Outro, Outro (2)');
+
+  await open('/configuracoes');
+  await bring();
+  await choose(big);
+  const isRead = `ui.button('Trazer 2 decks e 10.000 cartas da coleção')`;
+  const sent = await wait('o arquivo grande lido', isRead);
+  await run(`${isRead}.click()`);
+  await until('a pergunta', `ui.button('Trazer mesmo assim')`);
+  await says('a pergunta de um backup novo', 'Nada do que ele traz está aqui agora.', 'O último backup entrou em');
+  await press('Trazer mesmo assim');
+  const saved = await wait('o resumo do grande', `ui.button('Ver meus decks')`);
+  await says('o resumo do grande', 'Seus dados estão aqui: 2 decks (100 cartas) e 10.000 cartas da coleção.');
+  await decks('os seis decks, recarregados', 'Azul, Azul (2), Grande, Maior, Outro, Outro (2)');
+  console.log(`o arquivo grande levou ${sent} ms para chegar e ser lido, e ${saved} ms para entrar`);
   hasRun = true;
 }
 
-console.log(`backup inventado de ${statSync(file).size} bytes`);
 try {
   await withChrome(process.argv[2] ?? 'dist', prove);
   if (!hasRun) throw new Error('não rodou');
