@@ -111,7 +111,7 @@ function launch(profile) {
   // recebem esse erro na hora.
   let failure = null;
   const fail = (error) => {
-    failure ??= error;
+    failure ??= Object.assign(error, { isGone: true });
     for (const { no } of pending.values()) no(failure);
     pending.clear();
   };
@@ -192,6 +192,13 @@ export function errorIn({ method, params }) {
   return null;
 }
 
+/** O erro que a expressão perguntada à página lançou, ou nada. */
+function thrown({ exceptionDetails }) {
+  if (!exceptionDetails) return null;
+  const { text, exception } = exceptionDetails;
+  return exception?.description ?? `${text} ${exception?.value ?? ''}`.trim();
+}
+
 /** Abre um endereço numa aba nova. O `script` roda antes de cada página dela. */
 export async function openTab(browser, url, script = '') {
   const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
@@ -225,20 +232,16 @@ export async function openTab(browser, url, script = '') {
     const look = `JSON.stringify({ url: location.href, estado: document.readyState, visivel: document.visibilityState,
       desde: Math.round(performance.now()), velha: !!globalThis.isOld, ui: !!globalThis.ui,
       titulo: document.querySelector('h1')?.textContent, texto: document.body?.innerText.slice(0, 600) })`;
-    const page = await send('Runtime.evaluate', { expression: look }, 5_000).then(
-      ({ result }) => result.value,
-      (error) => error.message,
-    );
+    const seen = (answer) => thrown(answer) ?? answer.result.value;
+    const page = await send('Runtime.evaluate', { expression: look }, 5_000).then(seen, (error) => error.message);
     const store = `(async () => {
       const locks = await navigator.locks.query();
       const { usage, quota } = await navigator.storage.estimate();
       const name = ({ name, mode }) => name + ' ' + mode;
       return JSON.stringify({ travas: locks.held.map(name), fila: locks.pending.map(name), usage, quota });
     })()`;
-    const disk = await send('Runtime.evaluate', { expression: store, awaitPromise: true }, 5_000).then(
-      ({ result }) => result.value ?? result.description,
-      (error) => error.message,
-    );
+    const ask = { expression: store, awaitPromise: true };
+    const disk = await send('Runtime.evaluate', ask, 5_000).then(seen, (error) => error.message);
     const { targetInfos } = await browser.send('Target.getTargets', {}, undefined, 5_000).catch(() => ({ targetInfos: [] }));
     const tabs = targetInfos.map(({ type, url }) => `${type} ${url}`);
     return [
@@ -253,20 +256,26 @@ export async function openTab(browser, url, script = '') {
   await send('Page.addScriptToEvaluateOnNewDocument', { source: script });
   await send('Page.navigate', { url });
   const run = async (expression) => (await send('Runtime.evaluate', { expression })).result.value;
-  /** Espera a expressão valer. No meio da navegação a consulta falha: ainda não vale. */
-  const until = async (what, expression) => {
-    const deadline = Date.now() + TIMEOUT;
-    let refusal = null;
-    while (Date.now() < deadline) {
-      refusal = null;
-      const isThere = await run(`Boolean(${expression})`).catch((error) => {
-        refusal = error.message;
-        return false;
-      });
-      if (isThere) return;
-      await sleep(50);
+  /**
+   * Espera a expressão valer e diz em quantos ms valeu. No meio da navegação a consulta falha:
+   * ainda não vale. Com o Chrome fechado, desiste na hora.
+   */
+  const until = async (what, expression, most = TIMEOUT) => {
+    const start = Date.now();
+    let why = 'nada se perguntou';
+    let isGone = false;
+    while (!isGone && Date.now() - start < most) {
+      try {
+        const answer = await send('Runtime.evaluate', { expression: `Boolean(${expression})` });
+        if (answer.result.value === true) return Date.now() - start;
+        const error = thrown(answer);
+        why = error ? `a página respondeu com um erro: ${error}` : 'a página respondeu, e não era a esperada';
+      } catch (error) {
+        isGone = Boolean(error.isGone);
+        why = `o Chrome ${error.refused ? 'recusou a pergunta' : 'não respondeu'}: ${error.message}`;
+      }
+      if (!isGone) await sleep(50);
     }
-    const why = refusal ? `o Chrome não respondeu: ${refusal}` : 'a página respondeu, e não era a esperada';
     throw new Error(`esperava ${what}: ${why}\n  ${await describe()}`);
   };
   return { send, run, until };

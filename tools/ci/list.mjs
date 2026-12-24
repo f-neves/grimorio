@@ -195,7 +195,8 @@ async function prove(browser, origin) {
     await until('o aviso de que gravou', `document.querySelector('.deck-done').textContent.trim()`);
     expect(`${what}: diz que gravou`, said, await run(`document.querySelector('.deck-done').textContent.trim()`));
     await until(`${what} na tela`, `ui.deck() === ${JSON.stringify(wanted)}`).catch(async (error) => {
-      throw new Error(`${error.message}, a tela tem ${await run('ui.deck()')}`);
+      const seen = await run('ui.deck()').catch(() => 'nada: ela não respondeu');
+      throw new Error(`${error.message}\n  a tela tem ${seen}`);
     });
     await until('o fim da gravação', `!document.querySelector('.deck-cards .card-note')`);
     await run('globalThis.isOld = true');
