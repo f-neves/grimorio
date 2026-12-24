@@ -62,11 +62,11 @@ function fakeScryfall(cards) {
   };
   globalThis.isOffline = false;
   globalThis.falls = false;
-  // Quantas gravações de lista foram ao banco.
+  // Quantas vezes se pediu ao banco para pôr cartas.
   globalThis.writes = 0;
   const { postMessage } = Worker.prototype;
   Worker.prototype.postMessage = function (...args) {
-    if (/add_cards|replace_cards/.test(JSON.stringify(args[0]))) globalThis.writes += 1;
+    if (/add_card|replace_cards/.test(JSON.stringify(args[0]))) globalThis.writes += 1;
     if (!falls) return postMessage.apply(this, args);
     globalThis.falls = false;
     setTimeout(() => this.dispatchEvent(new ErrorEvent('error', { message: 'queda de prova' })));
@@ -307,6 +307,31 @@ async function prove(browser, origin) {
   };
 
   // Depois da falha, "Tentar de novo" só existe enquanto a lista é a que falhou.
+  // A carta da busca, com dois cliques na mesma hora.
+  const addTwice = async () => {
+    const copies = `[...document.querySelectorAll('.deck-cards .card-row')]
+      .filter((row) => row.querySelector('.card-name').textContent.trim() === 'Opt')
+      .reduce((sum, row) => sum + Number(row.querySelector('.card-quantity')?.textContent.match(/\\d+/)?.[0] ?? 1), 0)`;
+    const before = await run(copies);
+    await run(`document.querySelector('[aria-label="Adicionar carta"]').click()`);
+    const field = `document.querySelector('dialog[open] input[aria-label="Nome da carta"]')`;
+    await until('o campo da busca', field);
+    await run(`ui.type(${field}, 'Opt')`);
+    const found = `[...document.querySelectorAll('dialog[open] .found-cards .card-open')]
+      .find((card) => card.querySelector('.card-name').textContent.trim() === 'Opt')`;
+    await until('a carta achada', found);
+    await run(`${found}.click()`);
+    const add = `document.querySelector('.card-choice button[type="submit"]')`;
+    await until('"Adicionar"', `${add} && !${add}.disabled`);
+    await run(`{ const add = ${add}; writes = 0; add.click(); add.click(); }`);
+    await until('a carta gravada', `writes && !document.querySelector('.card-choice')
+      && !document.querySelector('.deck-cards .card-note')`);
+    expect('dois cliques seguidos põem a carta da busca uma vez', 1, await run('writes'));
+    await run('globalThis.isOld = true');
+    await send('Page.reload');
+    await until('o deck recarregado', `!globalThis.isOld && globalThis.ui?.deck()`);
+    expect('e no banco há uma cópia a mais', before + 1, await run(copies));
+  };
   const changeAfterFailing = async () => {
     const fail = async () => {
       await run('falls = true');
@@ -456,6 +481,8 @@ async function prove(browser, origin) {
   await sleep(1000);
   const opening = await run('ui.longest()');
   console.log(`tarefa mais longa com ${BIG} linhas: ${checking} ms na conferência, ${adding} ms no somar, ${opening} ms ao abrir o deck`);
+  await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  await addTwice();
   hasRun = true;
 }
 
