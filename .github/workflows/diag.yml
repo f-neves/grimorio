@@ -30,4 +30,4 @@ jobs:
         with:
           node-version: 24.24.0
       - run: which gdb || (sudo apt-get update -q && sudo apt-get install -yq gdb) > /dev/null
-      - run: node tools/ci/trava.mjs dist 14
+      - run: node tools/ci/backup.mjs dist 14

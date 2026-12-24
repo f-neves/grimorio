@@ -321,7 +321,6 @@ export async function openTab(browser, url, script = '') {
     ].join('\n  ');
   };
   await send('Page.enable');
-  await send('Performance.enable');
   if (process.env.DIAG_DEBUGGER) await send('Debugger.enable');
   await send('Page.addScriptToEvaluateOnNewDocument', { source: script });
   await send('Page.navigate', { url });
@@ -355,6 +354,23 @@ export async function withChrome(dist, work, answer = () => false) {
     }
     console.log(`${product} abriu em ${((Date.now() - start) / 1000).toFixed(1)} s`);
     await work(browser, `http://127.0.0.1:${server.address().port}`);
+  } catch (error) {
+    // Depois de matar o Chrome: o que o banco diz, aberto de novo no mesmo perfil.
+    browser?.chrome.kill('SIGKILL');
+    await browser?.ended();
+    await sleep(1_000);
+    browser = launch(profile);
+    const look = async () => {
+      const tab = await openTab(browser, `http://127.0.0.1:${server.address().port}/`);
+      const names = `[...document.querySelectorAll('[data-deck-name]')].map((node) => node.textContent.trim()).sort().join(', ')`;
+      await tab.until('os decks depois de reabrir', names);
+      const decks = await tab.run(names);
+      await tab.send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/colecao` });
+      await sleep(4_000);
+      return `${decks} | ${await tab.run(`document.body.innerText.replace(/\\s+/g, ' ').slice(0, 300)`)}`;
+    };
+    console.log(`BANCO ${await look().catch((failure) => `FALHOU ${failure.message.slice(0, 800)}`)}`);
+    throw error;
   } finally {
     // Nada do perfil interessa: matar é mais rápido que pedir para fechar.
     browser?.chrome.kill('SIGKILL');

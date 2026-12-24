@@ -1,18 +1,20 @@
-// Só para o diagnóstico: o roteiro muitas vezes, metade delas com o depurador ligado.
+// Só para o diagnóstico: o roteiro muitas vezes, inteiro e com partes tiradas.
 import { spawnSync } from 'node:child_process';
-const failed = [0, 0];
-const begun = Date.now();
-let round = 0;
-while (round < 30 && failed[0] + failed[1] < 6 && Date.now() - begun < 9 * 60_000) {
-  round += 1;
-  const debug = round % 2 === 0;
-  const env = { ...process.env, ...(debug ? { DIAG_DEBUGGER: '1' } : {}) };
+const [, , dist, minutes, wanted = 'inteiro,aba,largado,aba+largado'] = process.argv;
+const kinds = wanted.split(',');
+const tally = Object.fromEntries(kinds.map((kind) => [kind, { turns: 0, failed: 0 }]));
+const end = Date.now() + Number(minutes) * 60_000;
+let shown = 0;
+for (let round = 0; Date.now() < end; round += 1) {
+  const kind = kinds[round % kinds.length];
+  const env = { ...process.env, DIAG_SEM: kind === 'inteiro' ? '' : kind, DIAG_LIMIT: shown ? '10' : '180' };
   const start = Date.now();
-  const { status, stdout, stderr } = spawnSync(process.execPath, ['tools/ci/backup-uma.mjs', process.argv[2]], { encoding: 'utf8', env });
-  console.log(`DIAG ${round} ${debug ? 'depurador' : 'livre'} saída ${status} em ${Date.now() - start} ms`);
-  if (status !== 0) {
-    failed[Number(debug)] += 1;
-    console.log(stdout.split('\n').slice(-140).join('\n'), stderr);
-  }
+  const { status, stdout, stderr } = spawnSync(process.execPath, ['tools/ci/backup-uma.mjs', dist], { encoding: 'utf8', env });
+  tally[kind].turns += 1;
+  if (status === 0) continue;
+  tally[kind].failed += 1;
+  shown += 1;
+  console.log(`TRAVOU sem ${kind}, volta ${round + 1}, em ${Date.now() - start} ms`);
+  console.log(stdout.slice(-30_000), stderr);
 }
-console.log(`DIAG falhas: ${failed[0]} livres e ${failed[1]} com depurador, em ${round} voltas`);
+for (const [kind, count] of Object.entries(tally)) console.log(`DIAG ${kind === 'inteiro' ? kind : `sem ${kind}`}: ${JSON.stringify(count)}`);
