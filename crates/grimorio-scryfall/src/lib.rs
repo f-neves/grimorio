@@ -248,7 +248,7 @@ impl Inner {
     async fn page_behind(&self, query: &str, rest: &str) -> Result<Page, Failure> {
         let query = encode(query);
         let path = format!("/cards/search?q={query}&include_multilingual=true&{rest}");
-        read_page(self.client.get_behind(&path).await?)
+        read_page(self.client.get_patiently(&path).await?)
     }
 
     async fn editions(&self, oracle_id: String) -> Editions {

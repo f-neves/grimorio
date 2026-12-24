@@ -382,6 +382,87 @@ fn the_written_edition_wins_over_the_id() {
     assert_eq!(asked(&world).len(), 3);
 }
 
+/// O nome da coleção no lugar da sigla não desmente o id. O número e o idioma, sim.
+#[test]
+fn the_name_of_the_set_does_not_deny_the_id() {
+    let (world, device, search) = scene();
+    let line = |rest: &str, last| format!("{rest},{},1", id(last));
+    // "Mirage" parece sigla. As outras células dizem que a coluna é de nomes.
+    let lines = [
+        line("Opt,Dominaria Remastered,60,en", 1),
+        line("Shock,Mirage,9,", 2),
+        line("Negate,Magic 2011,69,", 3),
+        line("Ponder,Dominaria Remastered,,", 4),
+        "Karn,Mirage,1,en,,1".to_owned(),
+        line("Duress,Mirage,1,", 6),
+    ];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let all = [
+        raw(1, "Opt", "dmr 60 en"),
+        raw(2, "Shock", "mir 9 pt"),
+        raw(3, "Negate", "m11 68 en"),
+    ];
+    world.fail([page(&all)]);
+    let expected = [
+        "dmr 60 en",
+        "mir 9 pt",
+        "escolher: m11 68 en",
+        "Id",
+        "Lost",
+        "Lost",
+    ];
+    assert_eq!(resolve(&world, &search, &lines), expected);
+    assert_eq!(asked(&world).len(), 1);
+
+    // Uma coluna toda com forma de sigla se confere com o nome que o Scryfall dá à coleção.
+    device.seen.borrow_mut().clear();
+    let mut mirage = raw(2, "Shock", "mir 9 en");
+    mirage["set_name"] = json!("Mirage");
+    for _ in 0..2 {
+        world.fail([page(std::slice::from_ref(&mirage))]);
+        let line = line("Shock,MIRAGE,9,", 2);
+        assert_eq!(resolve(&world, &search, &[&line]), ["mir 9 en"]);
+    }
+    assert_eq!(asked(&world).len(), 3);
+}
+
+/// O que a linha não escreve vem do id: o idioma, sempre; a coleção, só com o número dela.
+#[test]
+fn what_is_not_written_comes_from_the_id() {
+    let (world, device, search) = scene();
+    let seen = printing(1, "Opt", "dmr 60 pt", Some("Optar"));
+    device.seen.borrow_mut().push(seen);
+    let line = |rest: &str| format!("{rest},{},1", id(1));
+    let lines = [line("Opt,dmr,61,"), line("Opt,,61,"), line("Opt,,60,en")];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    world.fail([
+        page(&[raw(2, "Opt", "dmr 60 en")]),
+        page(&[raw(3, "Opt", "dmr 61 pt")]),
+    ]);
+    let expected = ["dmr 61 pt", "escolher: dmr 60 pt", "dmr 60 en"];
+    assert_eq!(resolve(&world, &search, &lines), expected);
+    assert!(asked(&world)[1].contains("lang%3Apt"));
+}
+
+/// Uma falha de passagem não para a importação: três tentativas, com espera.
+#[test]
+fn a_passing_failure_is_tried_again() {
+    let (world, _, search) = scene();
+    world.fail([
+        Fault::Status(503, None),
+        Fault::Status(503, None),
+        page(&[raw(1, "Karn", "dom 1 en")]),
+    ]);
+    assert_eq!(resolve(&world, &search, &["Karn,dom,1,,,1"]), ["dom 1 en"]);
+    let times = world.times();
+    assert!(times[1].saturating_sub(times[0]) >= Duration::from_secs(2));
+    assert!(times[2].saturating_sub(times[1]) >= Duration::from_secs(4));
+    world.fail([(); 3].map(|()| Fault::Status(503, None)));
+    let found = resolve(&world, &search, &["Opt,dmr,60,,,1"]);
+    assert!(found[0].starts_with("Unreached"), "{}", found[0]);
+    assert_eq!(asked(&world).len(), 6);
+}
+
 /// Largar a resposta não manda mais nada, e o que já chegou fica no aparelho.
 #[test]
 fn leaving_in_the_middle_sends_nothing_more() {
