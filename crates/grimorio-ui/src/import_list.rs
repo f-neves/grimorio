@@ -28,6 +28,8 @@ use crate::{
 struct Job {
     entries: Vec<ParsedEntry>,
     at: Option<Vec<usize>>,
+    /// É a de "Procurar de novo", e não a de uma linha corrigida.
+    is_again: bool,
 }
 
 /// O que a janela mostra.
@@ -113,16 +115,20 @@ impl Import {
             self.ignored.set(list.ignored);
             self.has_loose_part.set(list.has_loose_part);
             self.saving.set(None);
-            self.search(list.entries, None);
+            self.search(list.entries, None, false);
         }
     }
 
-    fn search(self, entries: Vec<ParsedEntry>, at: Option<Vec<usize>>) {
+    fn search(self, entries: Vec<ParsedEntry>, at: Option<Vec<usize>>, is_again: bool) {
         self.progress.set(Progress {
             done: 0,
             total: entries.len(),
         });
-        self.job.set(Some(Job { entries, at }));
+        self.job.set(Some(Job {
+            entries,
+            at,
+            is_again,
+        }));
     }
 
     /// Pergunta de novo só pelas que a rede não respondeu.
@@ -132,14 +138,14 @@ impl Import {
             let unreached = lines.filter(|(_, line)| line.need() == Need::Again);
             unreached.map(|(at, line)| (at, line.entry.clone())).unzip()
         });
-        self.search(entries, Some(at));
+        self.search(entries, Some(at), true);
     }
 
-    fn place(self, at: Option<Vec<usize>>, found: Vec<ResolvedEntry>) {
+    /// As linhas só mudam de lugar quando termina a procura da lista ou a de "Procurar de
+    /// novo", e nunca com o foco numa delas: quem escolhe ou corrige não a perde de vista.
+    fn place(self, at: Option<Vec<usize>>, is_again: bool, found: Vec<ResolvedEntry>) {
         let found = found.into_iter().map(Line::from);
         if let Some(at) = at {
-            // Só depois de "Procurar de novo": a linha corrigida à mão não sai do lugar.
-            let is_group = at.len() > 1;
             self.lines.update(|lines| {
                 for (at, line) in at.into_iter().zip(found) {
                     if let Some(old) = lines.get_mut(at) {
@@ -147,8 +153,7 @@ impl Import {
                     }
                 }
             });
-            // Mudar a linha de lugar tira o foco de quem digita nela.
-            if is_group && !is_typing() {
+            if is_again && !is_in_row() {
                 self.sort();
             }
             return;
@@ -220,8 +225,8 @@ impl Import {
     }
 }
 
-/// O foco está num campo da conferência?
-fn is_typing() -> bool {
+/// O foco está numa linha da conferência?
+fn is_in_row() -> bool {
     let active = document().active_element();
     active.is_some_and(|active| active.closest(".check-row").is_ok_and(|row| row.is_some()))
 }
@@ -262,7 +267,12 @@ fn ImportList(modal: Modal, deck: OpenDeck, done: RwSignal<String>) -> impl Into
     };
     // Trocar ou tirar o pedido larga o anterior: é assim que ele se cancela.
     Effect::new(move || {
-        let Some(Job { entries, at }) = import.job.get() else {
+        let Some(Job {
+            entries,
+            at,
+            is_again,
+        }) = import.job.get()
+        else {
             return;
         };
         let progress = move |now| {
@@ -271,7 +281,7 @@ fn ImportList(modal: Modal, deck: OpenDeck, done: RwSignal<String>) -> impl Into
         ask(
             import.cards.resolve_list(entries, Box::new(progress)),
             move |found| {
-                import.place(at, found);
+                import.place(at, is_again, found);
                 import.job.set(None);
             },
         );
@@ -712,7 +722,7 @@ fn FixLine(import: Import, at: usize, line: Memo<Option<Line>>) -> impl IntoView
         if let Some(entry) = entry {
             // A linha achada perde o campo, e o foco não pode ir com ele.
             focus_on(&format!("[data-line=\"{at}\"]"));
-            import.search(vec![entry], Some(vec![at]));
+            import.search(vec![entry], Some(vec![at]), false);
         }
     };
     view! {

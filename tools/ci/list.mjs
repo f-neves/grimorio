@@ -222,6 +222,58 @@ async function prove(browser, origin) {
     await press('Voltar ao texto');
   };
 
+  // As linhas só trocam de lugar quando "Procurar de novo" termina, e sem o foco numa delas.
+  const searchAgain = async () => {
+    await until('o texto', `document.querySelector('dialog[open] textarea')`);
+    const list = ['1 Carta de prova 1', '1 Errada um', '1 Errada dois', '1 Errada quatro'].join('\n');
+    await run(`ui.type(document.querySelector('dialog[open] textarea'), ${JSON.stringify(list)})`);
+    await press('Conferir');
+    await until('a conferência', 'ui.total()');
+    // Corrigida sem rede, a linha fica à espera de "Procurar de novo".
+    const fixOffline = async (line, name) => {
+      await run('isOffline = true');
+      await run(`{
+        const field = ui.row('${line}').querySelector('input');
+        ui.type(field, '${name}');
+        field.form.requestSubmit();
+      }`);
+      await until('a linha sem resposta', `ui.button('sem resposta') && !ui.button('sem resposta').disabled`);
+      await run('isOffline = false');
+    };
+    const state = `JSON.stringify([
+      ui.names(),
+      document.activeElement === ui.row('1 Errada dois').querySelector('input'),
+      ui.row('1 Errada dois').querySelector('input').value,
+    ])`;
+
+    await fixOffline('1 Errada um', '1 Carta de prova 46');
+    await run('globalThis.held = new Promise((ok) => { globalThis.release = ok; }); 0');
+    await press('sem resposta');
+    await run(`{
+      const field = ui.row('1 Errada dois').querySelector('input');
+      field.focus();
+      ui.type(field, '1 Pela meta');
+    }`);
+    await run('release()');
+    await until('a resposta', `ui.total().includes('2 entram')`);
+    expect(
+      'com o foco numa linha, nenhuma troca de lugar',
+      '["1 Carta de prova 46, 1 Errada dois, 1 Errada quatro, 1 Carta de prova 1",true,"1 Pela meta"]',
+      await run(state),
+    );
+
+    await fixOffline('1 Errada quatro', '1 Carta de prova 47');
+    await run(`document.querySelector('.check-list').focus()`);
+    await press('sem resposta');
+    await until('a resposta', `ui.total().includes('3 entram')`);
+    expect(
+      'sem o foco, a que pede algo vem para a frente com o texto digitado',
+      '["1 Errada dois, 1 Carta de prova 1, 1 Carta de prova 46, 1 Carta de prova 47",false,"1 Pela meta"]',
+      await run(state),
+    );
+    await press('Voltar ao texto');
+  };
+
   // Mais cópias do que cabem numa linha: o banco recusa, e a conferência continua ali.
   const failToAdd = async () => {
     await until('o texto', `document.querySelector('dialog[open] textarea')`);
@@ -261,8 +313,8 @@ async function prove(browser, origin) {
   const four = '5 linhas lidas: 4 entram no deck, com 8 cartas. 1 fica de fora.';
   await until('as linhas com a rede de volta', `ui.total() === '${four}'`);
   expect(
-    'as linhas não trocam de lugar',
-    '4 Opt, 2 Contramágica, 1 Cancel, 1 Carta Que Nao Existe, 1 Kodama\'s Reach',
+    'procurar de novo traz para a frente as que pedem algo',
+    '1 Cancel, 1 Carta Que Nao Existe, 4 Opt, 2 Contramágica, 1 Kodama\'s Reach',
     await run('ui.names()'),
   );
   const notice = await run(`ui.row('1 Cancel').querySelector('.check-notice').textContent`);
@@ -312,6 +364,7 @@ async function prove(browser, origin) {
   expect('a edição é a da lista', true, (await run(meta)).includes('XLN'));
 
   await editTwo();
+  await searchAgain();
   await failToAdd();
 
   // A lista de uma coleção, com o processador quatro vezes mais lento, como o de um celular.
