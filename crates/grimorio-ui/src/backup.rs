@@ -437,8 +437,10 @@ fn Page(label: &'static str, children: Children) -> impl IntoView {
 #[component]
 fn Busy(text: &'static str) -> impl IntoView {
     view! {
+        <span class="state-mark loading" aria-hidden="true">
+            "✦"
+        </span>
         <p>{text}</p>
-        <progress aria-label=text></progress>
     }
 }
 

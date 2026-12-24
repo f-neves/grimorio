@@ -74,7 +74,7 @@ fn Bring(code: BackupCode) -> impl IntoView {
                 <Icon path=icons::CHEVRON_RIGHT/>
             </button>
         </section>
-        <div class="part-wait" role="status">
+        <div class="part-wait">
             {rest}
         </div>
     }
