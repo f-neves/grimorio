@@ -2,6 +2,7 @@
 # site, com os de segurança no lugar marcado. Vale para arquivo do site; as telas passam pelo worker.js.
 /*
   X-Robots-Tag: noindex
+  Strict-Transport-Security: max-age=31536000
 {security}
 
 # Sem resumo do conteúdo no nome: página e worker têm de ser da mesma montagem.
