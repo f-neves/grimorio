@@ -164,8 +164,17 @@ mod tests {
         assert_eq!(near("Rampani Growlh"), [(CardNo(3), 2)]);
         assert_eq!(near("Crescimento Desen"), [(CardNo(3), 2)]);
         assert_eq!(near("Crescimento"), [], "é pouco nome");
-        for nothing in ["", "2", "Op", "Op1", "Optar", "Fog0", "Monster // Sorcerer"] {
+        for nothing in ["", "2", "Op", "Optar", "Monster // Sorcerer"] {
             assert_eq!(book.find(nothing), NameMatch::default(), "{nothing}");
+        }
+        // Nome curto a uma letra não é parecido: só o rodapé o confirma.
+        for (text, card) in [("Op1", 5), ("Fog0", 4)] {
+            let short = BTreeSet::from([CardNo(card)]);
+            let expected = NameMatch {
+                short,
+                ..NameMatch::default()
+            };
+            assert_eq!(book.find(text), expected, "{text}");
         }
     }
 
