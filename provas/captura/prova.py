@@ -56,7 +56,9 @@ def words():
 def find(pattern, is_ready=True):
     for node in nodes():
         label = node["text"] or node["content-desc"]
-        if re.fullmatch(pattern, label, re.S) and (node["enabled"] == "true" or not is_ready):
+        # Os botões das janelas do Android saem em maiúsculas; os do sistema, pelo nome interno.
+        matches = re.fullmatch(pattern, label, re.S | re.I) or node["resource-id"].endswith(f":id/{pattern}")
+        if matches and (node["enabled"] == "true" or not is_ready):
             return node
     return None
 
@@ -148,7 +150,7 @@ def installs():
 
 def denied():
     tap("Começar")
-    tap(r"Don.t allow", timeout=20)
+    tap("permission_deny_button", timeout=20)
     wait("Sem a câmera não dá para gravar")
     shot("02-sem-permissao")
     shell(f"pm grant {PACKAGE} android.permission.CAMERA")
@@ -222,14 +224,20 @@ def skips_and_redoes():
     tap("Próxima pilha")
 
 
+def camera_users():
+    """Quem está com a câmera agora, segundo o Android."""
+    found = re.search(r"Active Camera Clients:(.*?)Allowed user", shell("dumpsys media.camera"), re.S)
+    return found.group(1).strip() if found else "sem a lista no dumpsys"
+
+
 def background():
     """Sair e voltar pela tela inicial do celular: a câmera volta."""
     tap("Abrir a câmera")
     wait("Capturar")
+    need(PACKAGE in camera_users(), f"não sei ler quem usa a câmera: {camera_users()}")
     shell("input keyevent HOME")
     time.sleep(3)
-    in_use = "Client package: " + PACKAGE in shell("dumpsys media.camera", check=False)
-    need(not in_use, "a câmera continuou presa com o aplicativo atrás")
+    need(PACKAGE not in camera_users(), "a câmera continuou presa com o aplicativo atrás")
     launch()
     wait("Capturar")
     time.sleep(2)
@@ -441,7 +449,7 @@ for name, step in STEPS[part]:
         note = step()
         print(f"passou {name} ({time.time() - begin:.0f} s){f': {note}' if note else ''}", flush=True)
     except Exception as error:
-        print(f"::error::FALHOU {name}: {error}", flush=True)
+        print(f"::error::FALHOU {name}: {error}".replace("\n", " "), flush=True)
         shot("falha")
         (out / "logcat.txt").write_text(adb("logcat", "-d", "-b", "main,system,crash", check=False), encoding="utf-8")
         sys.exit(1)
