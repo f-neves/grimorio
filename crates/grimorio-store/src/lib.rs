@@ -28,7 +28,7 @@ use std::fmt::{self, Write as _};
 pub use arrival::BackupFolder;
 pub use folder::CardFolder;
 use grimorio_core::storage::StoreError;
-use rusqlite::{Connection, Transaction};
+use rusqlite::{Connection, ErrorCode, Transaction};
 use sha2::{Digest, Sha256};
 
 /// O banco aberto, com o esquema em dia.
@@ -103,6 +103,8 @@ fn sha256(bytes: &[u8]) -> String {
 fn failed(error: rusqlite::Error) -> StoreError {
     match error {
         rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound,
+        // No navegador, é também a cota do site: a pasta dá este código.
+        other if other.sqlite_error_code() == Some(ErrorCode::DiskFull) => StoreError::NoSpace,
         other => StoreError::Failed(other.to_string()),
     }
 }

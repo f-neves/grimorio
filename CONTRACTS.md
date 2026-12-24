@@ -52,6 +52,7 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 | `replace_cards` | deck, a lista já resolvida | `CardsWritten` |
 | `lacks_card_data` | | se há carta, nos decks ou na coleção, sem os dados da impressão e que valha pedir agora |
 
+- Falta de espaço, em qualquer gravação de qualquer interface, é `StoreError::NoSpace`, e nada dela entrou. No navegador, vale também para a cota do site. Liberado o espaço, repetir o mesmo pedido pode dar certo.
 - Cada gravação é uma transação. Com erro, o banco fica como estava; id que não existe mais desfaz a chamada inteira, com `StoreError::NotFound`.
 - `CardsWritten` traz as linhas que mudaram, já como ficaram, as que saíram, o resumo novo dos decks delas (vazio se nada mudou) e as cartas gravadas que passaram do limite de cópias. Nada é cortado: a tela decide.
 - Linhas só se juntam quando ficam idênticas (ADR 0007). As etiquetas postas à mão se somam; se um lado usa a automática e o outro está sem nenhuma, fica a automática. Quando duas linhas do deck se juntam, a quantidade para em 4 294 967 295.
@@ -158,7 +159,7 @@ Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê 
 
 | Chamada | Entra | Volta |
 |---|---|---|
-| `begin` | tamanho do arquivo em bytes | nada; `Invalid` se vazio ou com mais de 500 MB, ou se não há espaço livre para ele |
+| `begin` | tamanho do arquivo em bytes | nada; `Invalid` se vazio ou com mais de 500 MB; `NoSpace` se ele não cabe no aparelho |
 | `append` | em que byte do arquivo o pedaço começa, e ele em base64 | nada; `Invalid` se não encaixa no anterior |
 | `read` | | `ImportTotals`: decks, cópias neles, linhas e cópias da coleção |
 | `finish` | `ImportChoice` (tudo, só os decks, só a coleção) e a confirmação, se houver | `BackupAnswer`: `Done`, com o resumo, ou `Ask`, com a pergunta |
@@ -179,6 +180,7 @@ Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê 
 - A linha entra só com o id da impressão: a ficha (imagem, tipo, custo) chega depois, pela busca. `without_card` são as que nem se sabe de que carta são até lá. `without_edition` são as que o usuário tem de escolher: na coleção, também as que o aplicativo antigo marcava como pendentes. Elas entram com o nome em inglês, se o arquivo o tiver, porque sem edição é só o nome que junta a mesma carta.
 - O arquivo é de fora: abre só para leitura, numa pasta à parte, e o que vem escrito nele (gatilho, visão, condição, coluna calculada, índice) não roda. Arquivo cortado, estragado, de outro programa, de versão mais nova ou sem nada a importar é `Invalid`, com a frase que a tela mostra. É o caso do backup do site, que só traz o catálogo.
 - Também é `Invalid` o que passa dos limites: 500 mil linhas do usuário, 1 milhão no catálogo de cartas, 5 mil decks, 5 mil locais, 5 mil etiquetas, um texto com mais de 10 mil letras (as anotações de um deck podem ter até 1 MB). E a soma de cópias de uma carta que passaria de 4.294.967.295.
+- `ArrivalLost`, em `append`, `read` e `finish`: o banco não tem mais o arquivo, porque reabriu no meio (outra aba, queda) ou porque ele foi largado. Nada entrou nesta chamada, e a tela manda o arquivo de novo. A conta responde o mesmo.
 - Um erro ao receber, ler ou gravar obriga a começar de novo. O arquivo não fica inteiro na memória: cada pedaço vai para o disco, numa pasta só dele, e é apagado assim que foi lido, no `cancel`, em qualquer erro, quando a página do aplicativo recarrega e, depois de uma queda, quando o banco abre de novo. O que fica à espera da resposta são as linhas já lidas. A tela lê e manda pedaços de 1 MB, e espera a resposta de cada um antes de ler o seguinte: assim, com um arquivo de 148 MB no emulador, a memória da página voltou ao que era depois da coleta de lixo. Quem mediu foi o código do roteiro `app-backup.mjs`, e não a tela: quando ela existir, o roteiro passa a enviar por ela.
 - A pasta é `grimorio-backup` em OPFS e, no aplicativo, `backup-que-chega`. Quem abre o banco diz onde, com `Store::with_backups(BackupFolder)`. No site, ela abre depois do banco, com `Store::set_backups`: o primeiro `begin` pode esperar por ela até 3 s. Se ela não abrir, o resto do banco funciona, `begin` devolve o motivo, e o seguinte tenta de novo.
 

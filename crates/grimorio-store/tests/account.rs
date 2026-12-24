@@ -733,8 +733,10 @@ fn an_old_yes_is_refused(file: &File) {
     };
     confirm(&mut store, &new, ALL);
     assert_eq!(store.list_decks().unwrap().len(), 5);
-    let error = store.finish_account(ALL, None).unwrap_err();
-    assert!(error.to_string().contains("sem começo"));
+    assert_eq!(
+        store.finish_account(ALL, None),
+        Err(StoreError::ArrivalLost)
+    );
 }
 
 fn a_table_that_does_not_close_is_refused(file: &File) {

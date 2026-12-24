@@ -1005,7 +1005,7 @@ fn refused(reason: &'static str) -> StoreError {
 }
 
 fn not_started() -> StoreError {
-    refused("linhas da conta sem começo")
+    StoreError::ArrivalLost
 }
 
 #[expect(clippy::needless_pass_by_value, reason = "serve direto ao `map_err`")]

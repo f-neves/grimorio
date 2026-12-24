@@ -504,6 +504,8 @@ fn planned_failure(call: &str) -> Option<StoreError> {
         Some("InUse") => StoreError::InUse,
         Some("Interrupted") => StoreError::Interrupted,
         Some("Unsupported") => StoreError::Unsupported,
+        Some("NoSpace") => StoreError::NoSpace,
+        Some("ArrivalLost") => StoreError::ArrivalLost,
         _ => StoreError::Failed("falha pedida".to_owned()),
     })
 }
