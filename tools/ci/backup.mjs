@@ -7,7 +7,7 @@ const end = Date.now() + Number(minutes) * 60_000;
 let shown = 0;
 for (let round = 0; Date.now() < end; round += 1) {
   const kind = kinds[round % kinds.length];
-  const env = { ...process.env, DIAG_SEM: kind === 'inteiro' ? '' : kind, DIAG_LIMIT: shown ? '10' : '180' };
+  const env = { ...process.env, DIAG_SEM: kind === 'inteiro' ? '' : kind, DIAG_LIMIT: '10' };
   const start = Date.now();
   const { status, stdout, stderr } = spawnSync(process.execPath, ['tools/ci/backup-uma.mjs', dist], { encoding: 'utf8', env });
   tally[kind].turns += 1;

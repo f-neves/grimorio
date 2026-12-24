@@ -208,7 +208,7 @@ async function prove(browser, origin) {
   await until('o aviso de que se perdeu', 'ui.problem()');
   expect('perdido para outra aba', 'O arquivo se perdeu no caminho. Escolha de novo.', await run('ui.problem()'));
   }
-  await choose(file);
+  if (!skips('aba')) await choose(file);
   await press('Trazer 2 decks e 3 cartas da coleção');
   await until('o resumo', `ui.button('Ver meus decks')`);
   await says(

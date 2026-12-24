@@ -249,10 +249,14 @@ export async function openTab(browser, url, script = '') {
         if (spent > 2 || key.includes('Dedicated')) pids.add(pid);
       }
     }
+    const shell = (command) => {
+      const { stdout, stderr } = spawnSync('sudo', ['sh', '-c', command], { encoding: 'utf8', timeout: 90_000 });
+      return `${stdout ?? ''}${stderr ?? ''}`.trim();
+    };
+    lines.push(shell('uname -r; cat /etc/os-release | head -1; free -m | head -2; dmesg | tail -15'));
     for (const pid of pids) {
-      const { stdout } = spawnSync('sudo', ['timeout', '60', 'gdb', '-p', pid, '-batch', '-ex', 'set pagination off', '-ex', 'thread apply all bt 14'], { encoding: 'utf8' });
-      const parts = (stdout ?? '').split(/\n(?=Thread )/).filter((part) => /Dedicated|LWP \d+\) "chrome"|CrRenderer/.test(part));
-      lines.push(...parts.map((part) => part.slice(0, 1800)));
+      lines.push(shell(`for t in /proc/${pid}/task/*; do echo "== $t $(cat $t/comm) $(grep State $t/status) wchan=$(cat $t/wchan) syscall=$(cat $t/syscall)"; case "$(grep State $t/status)" in *I*|*D*) cat $t/stack;; esac; done`));
+      lines.push(shell(`timeout 60 gdb -p ${pid} -batch -ex 'set pagination off' -ex 'thread apply all bt 20' 2>&1 | grep -E '^(Thread|#)' | cut -c1-200 | head -260`));
     }
     return lines.join('\n    ');
   };
