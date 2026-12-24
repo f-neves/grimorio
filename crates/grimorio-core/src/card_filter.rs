@@ -44,10 +44,7 @@ impl Default for CardFilter {
 impl CardFilter {
     /// Algum filtro da caixa de filtros está ligado?
     pub fn has_marks(&self) -> bool {
-        self.only_proxy
-            || !self.types.is_empty()
-            || !self.tags.is_empty()
-            || self.has_colors()
+        self.only_proxy || !self.types.is_empty() || !self.tags.is_empty() || self.has_colors()
     }
 
     pub fn has_colors(&self) -> bool {
@@ -160,6 +157,8 @@ pub struct CollectionIndex {
     lines: Vec<Line>,
     /// Os decks de cada carta: qual, e se é físico.
     decks: Option<Vec<Vec<(DeckId, bool)>>>,
+    /// As posições em `decks` das cartas de que só se sabe o nome.
+    unknown: Vec<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -168,6 +167,8 @@ struct Line {
     /// As posições em `decks` das cartas que a linha é, e das que pode ser.
     cards: Vec<usize>,
     doubts: Vec<usize>,
+    /// Sem a ficha, só se sabe o nome da linha, e a carta pode ter outro.
+    is_unknown: bool,
 }
 
 impl CollectionIndex {
@@ -177,11 +178,13 @@ impl CollectionIndex {
             names: searchable_names(&card.name, card.printing.as_ref()),
             cards: Vec::new(),
             doubts: Vec::new(),
+            is_unknown: card.printing.is_none(),
         });
         let mut lines: Vec<Line> = lines.collect();
         let mut index = Self {
             lines: Vec::new(),
             decks: None,
+            unknown: Vec::new(),
         };
         if let Some(decks) = decks {
             let places = (0..).zip(cards).map(|(at, card)| (&card.id, at));
@@ -207,6 +210,9 @@ impl CollectionIndex {
                     .collect()
             };
             index.decks = Some(decks.iter().map(uses).collect());
+            let unknown = (0..).zip(decks);
+            let unknown = unknown.filter(|(_, card)| card.card.oracle_id.is_none());
+            index.unknown = unknown.map(|(at, _)| at).collect();
         }
         index.lines = lines;
         index
@@ -230,18 +236,23 @@ impl CollectionIndex {
                 && (!filter.card.only_proxy || card.proxy)
                 && (!filter.only_for_trade || card.for_trade)
                 && filter.card.fits_tags(&card.tags)
-                && (filter.finishes.is_empty() || filter.finishes.contains(&card.finish))
-                && line.names.contains(&search);
+                && (filter.finishes.is_empty() || filter.finishes.contains(&card.finish));
             if !is_kept {
                 continue;
             }
-            match (
+            let fits_name = line.names.contains(&search);
+            let fits = [
+                (fits_name || !line.is_unknown).then_some(fits_name),
                 fits_data(card, filter),
                 self.fits_decks(line, &filter.decks),
-            ) {
-                (Some(false), _) | (_, Some(false)) => {}
-                (Some(true), Some(true)) => found.cards.push(at),
-                _ => found.unsure.push(at),
+            ];
+            if fits.contains(&Some(false)) {
+                continue;
+            }
+            if fits.contains(&None) {
+                found.unsure.push(at);
+            } else {
+                found.cards.push(at);
             }
         }
         found
@@ -253,17 +264,19 @@ impl CollectionIndex {
             return Some(true);
         }
         let decks = self.decks.as_ref()?;
-        let is_in = |cards: &[usize]| {
-            let mut uses = cards.iter().flat_map(|&at| &decks[at]);
-            uses.any(|(deck, is_real)| match filter {
-                DeckFilter::In(wanted) => deck == wanted,
-                _ => *is_real,
-            })
+        let fits = |(deck, is_real): &(DeckId, bool)| match filter {
+            DeckFilter::In(wanted) => deck == wanted,
+            _ => *is_real,
         };
+        let is_in = |cards: &[usize]| cards.iter().flat_map(|&at| &decks[at]).any(fits);
+        // De que só se sabe o nome, a linha pode ser qualquer carta dos decks, com outro nome,
+        // e a carta do deck, qualquer linha.
+        let may_be_any = line.is_unknown && line.cards.is_empty();
+        let is_open = is_in(&self.unknown) || (may_be_any && decks.iter().flatten().any(fits));
         let wanted = *filter != DeckFilter::Free;
         if is_in(&line.cards) {
             Some(wanted)
-        } else if is_in(&line.doubts) {
+        } else if is_in(&line.doubts) || is_open {
             None
         } else {
             Some(!wanted)
@@ -346,7 +359,7 @@ mod tests {
         CardInDecks {
             card: CardRef {
                 name: name.to_owned(),
-                oracle_id: None,
+                oracle_id: Some(name.to_owned()),
             },
             printing_id: None,
             printing: None,
@@ -383,13 +396,18 @@ mod tests {
         assert_eq!(find(|_| ()), "Shock Bear Pendente Karn | ");
         assert_eq!(
             find(|f| f.card.search = "AÇAO".into()),
-            "Shock Bear Karn | "
+            "Shock Bear Karn | Pendente"
         );
         assert_eq!(find(|f| f.card.search = "pend".into()), "Pendente | ");
+        // O nome que se digita pode ser outro nome da carta sem ficha.
+        assert_eq!(find(|f| f.card.search = "shock".into()), "Shock | Pendente");
         assert_eq!(find(|f| f.card.only_proxy = true), "Bear | ");
         assert_eq!(find(|f| f.only_for_trade = true), "Bear | ");
         // Todas as marcadas, e a falta de ficha não importa.
-        assert_eq!(find(|f| f.card.tags = vec![tag("ramp")]), "Bear Pendente | ");
+        assert_eq!(
+            find(|f| f.card.tags = vec![tag("ramp")]),
+            "Bear Pendente | "
+        );
         let both = |f: &mut CollectionFilter| f.card.tags = vec![tag("ramp"), tag("u:combo")];
         assert_eq!(find(both), "Bear | ");
         assert_eq!(find(|f| f.finishes = vec![CardFinish::Foil]), "Shock | ");
@@ -440,8 +458,24 @@ mod tests {
         assert_eq!(find(all, DeckFilter::Used), "Shock Karn | Pendente");
         assert_eq!(find(all, DeckFilter::Free), "Bear | Pendente");
         assert_eq!(find(all, deck("Um")), "Shock Karn | Pendente");
-        assert_eq!(find(all, deck("Virtual")), "Bear | ");
+        assert_eq!(find(all, deck("Virtual")), "Bear | Pendente");
+        // Sem ficha, a linha que não casou com nenhuma carta não é livre.
+        let shock = Some(&decks[..1]);
+        assert_eq!(find(shock, DeckFilter::Free), "Bear Karn | Pendente");
+        assert_eq!(find(shock, DeckFilter::Used), "Shock | Pendente");
+        assert_eq!(find(shock, deck("Outro")), " | ");
+        assert_eq!(
+            find(Some(&[]), DeckFilter::Free),
+            "Shock Bear Pendente Karn | "
+        );
         assert_eq!(find(all, deck("Outro")), " | ");
+        // Um deck tem uma carta de que só se sabe o nome: pode ser qualquer uma.
+        let mut decks = decks.clone();
+        decks[3].card.oracle_id = None;
+        let all = Some(&decks[..]);
+        assert_eq!(find(all, DeckFilter::Free), " | Bear Pendente");
+        assert_eq!(find(all, DeckFilter::Used), "Shock Karn | Bear Pendente");
+        assert_eq!(find(all, deck("Virtual")), "Bear | Pendente");
         // Antes de os decks chegarem, não se diz que ela é livre.
         assert_eq!(find(None, DeckFilter::Free), " | Shock Bear Pendente Karn");
     }

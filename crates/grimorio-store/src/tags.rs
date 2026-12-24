@@ -73,7 +73,10 @@ impl Store {
             match change {
                 TagChange::Label(new) => {
                     label = written_label(new)?;
-                    if all.iter().any(|tag| tag.key != *key && is_same(&tag.label, &label)) {
+                    if all
+                        .iter()
+                        .any(|tag| tag.key != *key && is_same(&tag.label, &label))
+                    {
                         return Err(StoreError::NameTaken);
                     }
                 }
@@ -126,7 +129,9 @@ impl Store {
 /// Confere um pedido antes de mexer nas linhas.
 pub(crate) fn check_edit(conn: &Connection, edit: &TagEdit) -> Outcome<()> {
     if edit.put.iter().any(|key| edit.take.contains(key)) {
-        return Err(StoreError::Invalid("a mesma etiqueta para pôr e tirar".into()));
+        return Err(StoreError::Invalid(
+            "a mesma etiqueta para pôr e tirar".into(),
+        ));
     }
     if edit.put.iter().all(is_fixed) {
         return Ok(());
@@ -148,7 +153,8 @@ fn check_changes(key: &TagKey) -> Outcome<()> {
 }
 
 fn written_label(label: &str) -> Outcome<String> {
-    let label = clean_label(label).ok_or_else(|| StoreError::Invalid("etiqueta sem nome".into()))?;
+    let label =
+        clean_label(label).ok_or_else(|| StoreError::Invalid("etiqueta sem nome".into()))?;
     if label.chars().count() > LONGEST_LABEL {
         let reason = format!("nome de etiqueta com mais de {LONGEST_LABEL} letras");
         return Err(StoreError::Invalid(reason.into()));
@@ -168,7 +174,9 @@ fn is_same(one: &str, other: &str) -> bool {
 fn named<'a>(all: &'a [Tag], label: &str) -> Option<&'a Tag> {
     let mut same = all.iter().filter(|tag| is_same(&tag.label, label));
     let first = same.next()?;
-    let known = std::iter::once(first).chain(same).find(|tag| tag.kind != TagKind::Unknown);
+    let known = std::iter::once(first)
+        .chain(same)
+        .find(|tag| tag.kind != TagKind::Unknown);
     known.or(Some(first))
 }
 
@@ -199,8 +207,8 @@ fn tags(conn: &Connection) -> Outcome<Vec<Tag>> {
         let mut select = conn.prepare_cached(&sql).map_err(failed)?;
         let mut rows = select.query([]).map_err(failed)?;
         while let Some(row) = rows.next().map_err(failed)? {
-            let count: u64 = row.get(1).map_err(failed)?;
-            *lines.entry(row.get(0).map_err(failed)?).or_default() += count;
+            let count: u32 = row.get(1).map_err(failed)?;
+            *lines.entry(row.get(0).map_err(failed)?).or_default() += u64::from(count);
         }
     }
     let mut all: Vec<Tag> = fixed_tags().collect();

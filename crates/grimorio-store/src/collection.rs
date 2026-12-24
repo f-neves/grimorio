@@ -10,10 +10,10 @@ use grimorio_core::collection::{
     CsvQuestion, ImportId, Imported, ImportedLine, Location, LocationId, NewCollectionCard, Place,
     Shelves, SomeCopies, Taken, Totals, Withdrawal, Withdrawn, WithdrawnLine,
 };
-use grimorio_core::csv::{CardCondition, CardFinish};
+use grimorio_core::csv::{CardCondition, CardFinish, TooManyLines};
 use grimorio_core::decks::Printing;
 use grimorio_core::import::{
-    ImportChoice, ImportConfirmation, ImportOverlap, ImportOwned, ImportTotals,
+    ImportChoice, ImportConfirmation, ImportOverlap, ImportOwned, ImportTotals, MOST_ROWS,
 };
 use grimorio_core::storage::StoreError;
 use grimorio_core::tags::TagEdit;
@@ -22,8 +22,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::lines::{
-    NOW, UUID, add_quantity, check_printing, check_sum, edit_tags, filled, keep_history, merge_tags, point_to,
-    remove, reorder, unique,
+    NOW, UUID, add_quantity, check_printing, check_sum, edit_tags, filled, keep_history,
+    merge_tags, point_to, remove, reorder, unique,
 };
 use crate::owners::{Card, Owners};
 use crate::rows::{COLLECTION_CARD, collection_card, save_printing};
@@ -148,6 +148,9 @@ impl Store {
         confirmation: Option<&ImportConfirmation>,
     ) -> Outcome<CsvAnswer> {
         let id = import_id(import)?;
+        if cards.len() > MOST_ROWS as usize {
+            return Err(StoreError::Invalid(TooManyLines.to_string().into()));
+        }
         let list = digest(cards)?;
         self.write(|tx| {
             if let Some(repeated) = repeated(tx, id, list)? {

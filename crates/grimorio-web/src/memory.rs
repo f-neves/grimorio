@@ -546,7 +546,6 @@ impl MemoryStore {
                     id: DeckCardId(format!("posta-{number}")),
                     deck_id: deck.clone(),
                     added_at: 100 + i64::try_from(number).unwrap_or_default(),
-                    tags: Vec::new(),
                 };
                 (new, line)
             });

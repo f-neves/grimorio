@@ -232,6 +232,7 @@ calls! {
         fn of_card(oracle_id: String) -> Vec<Printing> = |s| s.known_of_card(&oracle_id);
         fn remember(printings: Vec<Printing>) -> () = |s| s.remember(&printings);
         fn missing() -> Vec<MissingPrinting> = |s| s.missing_printings();
+        fn with_data(limit: u32) -> Vec<String> = |s| s.printings_with_data(limit);
         fn learn(printings: Vec<LearnedPrinting>, unknown: Vec<UnknownPrinting>) -> () =
             |s| s.learn(&printings, &unknown);
     }
@@ -443,6 +444,7 @@ mod tests {
         let found = now(remote.of_card("opt".to_owned())).unwrap();
         assert_eq!(found, [printing("a")]);
         assert_eq!(now(remote.missing()), Ok(vec![]));
+        assert_eq!(now(remote.with_data(3)), Ok(vec![]));
         let learned = LearnedPrinting {
             printing: printing("b"),
             is_digital: false,
@@ -599,13 +601,18 @@ mod tests {
         let ids = vec![owned.changed[0].id.clone()];
         let written = now(CollectionStore::tag_cards(&*remote, ids, edit.clone())).unwrap();
         assert_eq!(written.changed[0].tags, edit.put);
-        let deck = now(DeckStore::create(&*remote, "Um".into(), None)).unwrap().id;
+        let deck = now(DeckStore::create(&*remote, "Um".into(), None))
+            .unwrap()
+            .id;
         let added = now(DeckStore::add_card(&*remote, deck, card("a"))).unwrap();
         let ids = vec![added.changed[0].id.clone()];
         let written = now(DeckStore::tag_cards(&*remote, ids, edit.clone())).unwrap();
         assert_eq!(written.changed[0].tags, edit.put);
         let listed = now(tags.list()).unwrap();
-        assert_eq!(listed.last().map(|tag| (&tag.key, tag.lines)), Some((&key, 2)));
+        assert_eq!(
+            listed.last().map(|tag| (&tag.key, tag.lines)),
+            Some((&key, 2))
+        );
         assert_eq!(now(tags.delete(key)), Ok(2));
     }
 

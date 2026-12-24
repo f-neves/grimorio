@@ -12,6 +12,7 @@ use grimorio_core::{
         DeckWritten, NewDeckCard, PrintingChange, put_line,
     },
     storage::{Reply, StoreAccess, StoreError, StoreStatus},
+    tags::TagEdit,
 };
 use leptos::{prelude::*, task::tick};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};

@@ -22,6 +22,7 @@ use grimorio_core::decks::{
     DeckWritten, NewDeckCard, NewPrinting, OverLimit, Printing, PrintingChange,
 };
 use grimorio_core::storage::{Reply, StoreError};
+use grimorio_core::tags::TagEdit;
 use grimorio_store::Store;
 use rusqlite::Connection;
 

@@ -1,13 +1,16 @@
 //! O CSV de coleção: a leitura do que outros programas exportam (`ManaBox`,
 //! Moxfield, Helvault, o Grimório antigo) e a escrita, no formato do Grimório antigo.
 
+use std::borrow::Cow;
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::collection::{CollectionCard, CsvCard, LocationId, NewCollectionCard};
 use crate::deck_import::{CardZone, ParsedEntry};
-use crate::decks::{NewDeckCard, NewPrinting};
-use crate::import::uuid;
-use crate::search::Resolution;
+use crate::decks::{NewDeckCard, NewPrinting, Printing};
+use crate::import::{MOST_ROWS, is_scryfall_id, uuid};
+use crate::search::{Resolution, ResolvedEntry, SearchError};
 use crate::text::{fold_accents, is_space, trim};
 
 /// Acabamento da carta física.
@@ -146,33 +149,108 @@ impl CsvRow {
         })
     }
 
-    /// A linha a gravar, com a resposta de [`Self::entry`]. Sem carta certa, ou se a edição do
-    /// arquivo não existe, entra só com o nome, para o usuário escolher: nenhuma se perde, e
-    /// nenhuma muda de edição calada.
-    pub fn card(&self, found: Option<&Resolution>, location: Option<LocationId>) -> CsvCard {
-        let found: Option<&NewDeckCard> = match found {
-            Some(Resolution::Found(card)) => Some(card),
-            _ => None,
-        };
-        let printing = found.and_then(|card| card.printing.as_ref());
+    /// A linha só com o nome, pendente de edição. É o que o usuário pode escolher para as de
+    /// [`CsvCards::left`].
+    pub fn pending(&self, location: Option<LocationId>) -> CsvCard {
+        self.with_printing(None, None, location)
+    }
+
+    fn with_printing(
+        &self,
+        name: Option<&str>,
+        printing: Option<&Printing>,
+        location: Option<LocationId>,
+    ) -> CsvCard {
         CsvCard {
             card: NewCollectionCard {
-                name: found.map_or(&self.name, |card| &card.name).clone(),
+                name: name.unwrap_or(&self.name).to_owned(),
                 location,
                 quantity: self.quantity,
                 finish: self.finish,
                 condition: self.condition,
                 proxy: self.proxy,
                 for_trade: false,
-                printing: printing.map(NewPrinting::printing).cloned(),
+                printing: printing.cloned(),
             },
             printing_id: self.printing_id(),
         }
     }
 
     fn printing_id(&self) -> Option<String> {
-        self.scryfall_id.as_deref().and_then(uuid)
+        let id = self.scryfall_id.as_deref();
+        id.filter(|id| is_scryfall_id(id)).and_then(uuid)
     }
+
+    /// O arquivo diz que carta física é, e não só o nome dela?
+    fn has_edition(&self) -> bool {
+        let cells = [&self.set_code, &self.collector_number, &self.scryfall_id];
+        cells.into_iter().any(Option::is_some)
+    }
+}
+
+/// O arquivo pronto para gravar. A edição diz que carta física a pessoa tem: nenhuma é
+/// inventada, e nenhuma se perde calada.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CsvCards {
+    /// O que vai a `CollectionStore::import_csv`.
+    pub cards: Vec<CsvCard>,
+    /// Estão em `cards`, pendentes: a edição que o arquivo diz não se achou, ou o nome serve a
+    /// mais de uma carta. A tela mostra a lista, com a edição de cada uma.
+    pub lost_editions: Vec<CsvRow>,
+    /// Ficaram de fora, porque não se soube a resposta. A tela oferece tentar de novo só estas.
+    pub left: Vec<CsvLeft>,
+}
+
+/// Uma linha sem resposta do Scryfall.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CsvLeft {
+    pub row: CsvRow,
+    /// `None` se ela nem foi perguntada.
+    pub error: Option<SearchError>,
+}
+
+/// Junta as linhas às respostas de `CardSearch::resolve_list` para as que têm
+/// [`CsvRow::entry`], na mesma ordem.
+pub fn csv_cards(
+    rows: &[CsvRow],
+    answers: &[ResolvedEntry],
+    location: Option<&LocationId>,
+) -> CsvCards {
+    let mut all = CsvCards::default();
+    let mut answers = answers.iter();
+    for row in rows {
+        if row.printing_id().is_some() {
+            all.cards.push(row.pending(location.cloned()));
+            continue;
+        }
+        let found: Option<&NewDeckCard> = match answers.next().map(|answer| &answer.resolution) {
+            Some(Resolution::Found(card)) => Some(card),
+            Some(Resolution::OtherEdition(_) | Resolution::Ambiguous(_) | Resolution::NotFound) => {
+                None
+            }
+            error @ (None | Some(Resolution::Unreached(_))) => {
+                let error = match error {
+                    Some(Resolution::Unreached(error)) => Some(error.clone()),
+                    _ => None,
+                };
+                let row = row.clone();
+                all.left.push(CsvLeft { row, error });
+                continue;
+            }
+        };
+        // A edição sugerida não é a que a pessoa tem.
+        let printing = match found.and_then(|card| card.printing.as_ref()) {
+            Some(NewPrinting::Asked(printing)) => Some(printing),
+            Some(NewPrinting::Suggested(_)) | None => None,
+        };
+        if printing.is_none() && row.has_edition() {
+            all.lost_editions.push(row.clone());
+        }
+        let name = found.map(|card| &*card.name);
+        let card = row.with_printing(name, printing, location.cloned());
+        all.cards.push(card);
+    }
+    all
 }
 
 /// Condição que não se reconheceu. A carta entra como `NearMint`, e a tela deve
@@ -185,24 +263,77 @@ pub struct UnknownCondition {
     pub text: String,
 }
 
+/// Linha do arquivo que não virou carta. A tela mostra todas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedLine {
+    /// A linha do arquivo em que ela começa, a partir de 1.
+    pub line: usize,
+    /// Como está no arquivo.
+    pub text: String,
+    pub why: Skipped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skipped {
+    /// Menos células que o cabeçalho: o arquivo está cortado, ou falta um separador.
+    Short,
+    /// A quantidade não é um número de cópias.
+    Quantity,
+    NoName,
+}
+
+/// O arquivo tem linhas demais para ser uma coleção: mais que [`MOST_ROWS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooManyLines;
+
+impl fmt::Display for TooManyLines {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("o arquivo tem mais de 500 mil linhas")
+    }
+}
+
+impl std::error::Error for TooManyLines {}
+
 /// O que se leu do arquivo.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedCollection {
     pub rows: Vec<CsvRow>,
     pub unknown_conditions: Vec<UnknownCondition>,
+    pub skipped: Vec<SkippedLine>,
+}
+
+/// O texto de um arquivo: UTF-8 ou, se não for, Windows-1252, em que o Excel grava o CSV no
+/// Windows em português.
+pub fn csv_text(bytes: &[u8]) -> Cow<'_, str> {
+    /// De 0x80 a 0x9F, onde ele difere do Unicode.
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž',
+        '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '\u{2014}', '˜', '™', 'š', '›', 'œ',
+        '\u{9d}', 'ž', 'Ÿ',
+    ];
+    if let Ok(text) = str::from_utf8(bytes) {
+        return Cow::Borrowed(text);
+    }
+    let letter = |byte: &u8| match byte {
+        0x80..=0x9f => HIGH[usize::from(byte - 0x80)],
+        _ => char::from(*byte),
+    };
+    Cow::Owned(bytes.iter().map(letter).collect())
 }
 
 /// Lê o CSV, separado por vírgula, ponto e vírgula ou tabulação, com as colunas
 /// em qualquer ordem. Aceita a linha `sep=;` no começo. Sem coluna de nome, não
-/// há o que ler. Linha sem nome é pulada; quantidade ausente ou inválida vale
-/// uma; sem acabamento, vale o que estiver junto da condição.
-pub fn parse_collection_csv(text: &str) -> ParsedCollection {
+/// há o que ler. Sem coluna de quantidade, ou com a célula vazia, é uma cópia; sem
+/// acabamento, vale o que estiver junto da condição. A linha sem nome, cortada ou com
+/// quantidade ilegível não entra, e vai em [`ParsedCollection::skipped`].
+pub fn parse_collection_csv(text: &str) -> Result<ParsedCollection, TooManyLines> {
     let (text, declared) = split_separator_line(text);
+    let first = if declared.is_some() { 2 } else { 1 };
     declared
         .into_iter()
         .chain([',', ';', '\t'])
-        .find_map(|separator| parse_with(text, separator))
-        .unwrap_or_default()
+        .find_map(|separator| parse_with(text, separator, first))
+        .unwrap_or_else(|| Ok(ParsedCollection::default()))
 }
 
 /// Separa a linha `sep=;`, que o Excel usa para dizer o separador. Ela pode vir
@@ -224,10 +355,19 @@ fn split_separator_line(text: &str) -> (&str, Option<char>) {
 }
 
 /// `None` quando este separador não mostra uma coluna de nome.
-fn parse_with(text: &str, separator: char) -> Option<ParsedCollection> {
-    let mut records = Records { text, separator };
+fn parse_with(
+    text: &str,
+    separator: char,
+    line: usize,
+) -> Option<Result<ParsedCollection, TooManyLines>> {
+    let mut records = Records {
+        text,
+        separator,
+        line,
+    };
     let header: Vec<String> = records
         .next()?
+        .cells
         .iter()
         .map(|cell| cell.to_lowercase().replace(is_space, ""))
         .collect();
@@ -246,13 +386,32 @@ fn parse_with(text: &str, separator: char) -> Option<ParsedCollection> {
     let proxy_at = column(&["proxy"]);
 
     let mut parsed = ParsedCollection::default();
-    for cells in records {
+    for Record { cells, line, text } in records {
+        if parsed.rows.len() + parsed.skipped.len() >= MOST_ROWS as usize {
+            return Some(Err(TooManyLines));
+        }
         let cell = |at: Option<usize>| {
             at.and_then(|at| cells.get(at))
                 .map_or("", |cell| plain(trim(cell)))
         };
         let filled = |at| Some(cell(at)).filter(|c| !c.is_empty()).map(str::to_owned);
+        let mut skip = |why| {
+            let text = trim(text).to_owned();
+            parsed.skipped.push(SkippedLine { line, text, why });
+        };
+        if cells.iter().all(|cell| trim(cell).is_empty()) {
+            continue;
+        }
+        if cells.len() < header.len() {
+            skip(Skipped::Short);
+            continue;
+        }
         let Some(name) = filled(Some(name_at)) else {
+            skip(Skipped::NoName);
+            continue;
+        };
+        let Some(quantity) = parse_quantity(cell(quantity_at)) else {
+            skip(Skipped::Quantity);
             continue;
         };
         let condition = filled(condition_at);
@@ -272,7 +431,7 @@ fn parse_with(text: &str, separator: char) -> Option<ParsedCollection> {
             set_code: filled(set_at),
             collector_number: filled(number_at),
             finish,
-            quantity: parse_quantity(cell(quantity_at)),
+            quantity,
             condition: known.flatten().unwrap_or_default(),
             scryfall_id: filled(id_at),
             proxy: matches!(
@@ -281,7 +440,7 @@ fn parse_with(text: &str, separator: char) -> Option<ParsedCollection> {
             ),
         });
     }
-    Some(parsed)
+    Some(Ok(parsed))
 }
 
 /// Como a planilha reconhece uma fórmula.
@@ -305,12 +464,37 @@ fn cell(text: &str) -> String {
     }
 }
 
+/// O que separa as células do CSV que se escreve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CsvSeparator {
+    /// O que o Grimório antigo e os outros programas leem.
+    #[default]
+    Comma,
+    /// O que o Excel em português abre em colunas.
+    Semicolon,
+}
+
 /// O CSV da coleção, como o Grimório antigo o escreve, com o nome em inglês. A marca de
 /// ordem de bytes no começo faz a planilha ler os acentos.
-pub fn write_collection_csv<'a>(cards: impl IntoIterator<Item = &'a CollectionCard>) -> String {
-    let mut text = String::from(
-        "\u{feff}Name,Set code,Collector number,Foil,Quantity,Condition,Scryfall ID,Proxy",
-    );
+pub fn write_collection_csv<'a>(
+    cards: impl IntoIterator<Item = &'a CollectionCard>,
+    separator: CsvSeparator,
+) -> String {
+    let separator = match separator {
+        CsvSeparator::Comma => ",",
+        CsvSeparator::Semicolon => ";",
+    };
+    let header = [
+        "Name",
+        "Set code",
+        "Collector number",
+        "Foil",
+        "Quantity",
+        "Condition",
+        "Scryfall ID",
+        "Proxy",
+    ];
+    let mut text = format!("\u{feff}{}", header.join(separator));
     for card in cards {
         let printing = card.printing.as_ref();
         let finish = Some(card.finish).filter(|finish| *finish != CardFinish::Nonfoil);
@@ -326,7 +510,7 @@ pub fn write_collection_csv<'a>(cards: impl IntoIterator<Item = &'a CollectionCa
             if card.proxy { "1" } else { "" }.to_owned(),
         ];
         text.push('\n');
-        text.push_str(&cells.join(","));
+        text.push_str(&cells.join(separator));
     }
     text
 }
@@ -356,33 +540,50 @@ pub fn write_collection_text<'a>(cards: impl IntoIterator<Item = &'a CollectionC
     lines.collect::<Vec<_>>().join("\n")
 }
 
-/// O número do começo da célula: "3 cópias" vale 3. Acima do que cabe em 32
-/// bits, fica no teto.
-fn parse_quantity(cell: &str) -> u32 {
-    let text = cell.strip_prefix('+').unwrap_or(cell);
-    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
-    match text.get(..text.len() - rest.len()) {
-        None | Some("") => 1,
-        Some(digits) => digits.parse().unwrap_or(u32::MAX).max(1),
+/// O número de cópias: "3", "+3", "3x", "3.0" ou "3 cópias". Vazia, é uma. `None` se não dá para
+/// saber: "abc", "2.9", "1e3", zero, negativo ou acima do que cabe em 32 bits.
+fn parse_quantity(cell: &str) -> Option<u32> {
+    if cell.is_empty() {
+        return Some(1);
     }
+    let text = cell.strip_prefix('+').unwrap_or(cell);
+    let end = text.find(|c: char| !c.is_ascii_digit());
+    let (digits, rest) = text.split_at(end.unwrap_or(text.len()));
+    let is_number =
+        matches!(rest, "" | "x" | "X" | ".0" | ".00" | ",0" | ",00") || rest.starts_with(is_space);
+    let quantity = digits.parse().ok().filter(|_| is_number);
+    quantity.filter(|quantity| *quantity > 0)
 }
 
 /// Os registros do arquivo, já em células. Linha em branco é pulada.
 struct Records<'a> {
     text: &'a str,
     separator: char,
+    /// A linha do arquivo em que `text` começa.
+    line: usize,
 }
 
-impl Iterator for Records<'_> {
-    type Item = Vec<String>;
+struct Record<'a> {
+    cells: Vec<String>,
+    line: usize,
+    text: &'a str,
+}
 
-    fn next(&mut self) -> Option<Vec<String>> {
+impl<'a> Iterator for Records<'a> {
+    type Item = Record<'a>;
+
+    fn next(&mut self) -> Option<Record<'a>> {
         while !self.text.is_empty() {
             let (line, rest) = self.text.split_once('\n').unwrap_or((self.text, ""));
             if !trim(line).is_empty() {
-                return Some(self.record());
+                let (whole, line) = (self.text, self.line);
+                let cells = self.record();
+                let (text, _) = whole.split_at(whole.len() - self.text.len());
+                self.line += text.matches('\n').count();
+                return Some(Record { cells, line, text });
             }
             self.text = rest;
+            self.line += 1;
         }
         None
     }
@@ -455,8 +656,6 @@ impl Records<'_> {
 mod tests {
     use super::*;
     use crate::collection::CollectionCardId;
-    use crate::decks::Printing;
-    use crate::search::SearchError;
 
     const ID: &str = "0a1b2c3d-0000-4000-8000-00000000000a";
 
@@ -509,7 +708,8 @@ mod tests {
 
     #[test]
     fn the_format_is_the_old_one() {
-        let text = write_collection_csv(&[opt(), card("Lim-Dûl's Vault")]);
+        let cards = [opt(), card("Lim-Dûl's Vault")];
+        let text = write_collection_csv(&cards, CsvSeparator::Comma);
         let lines: Vec<_> = text.lines().collect();
         assert_eq!(
             lines,
@@ -519,7 +719,12 @@ mod tests {
                 "Lim-Dûl's Vault,,,,1,,,",
             ]
         );
-        assert_eq!(write_collection_csv(&[]).lines().count(), 1);
+        assert_eq!(
+            write_collection_csv(&[], CsvSeparator::Comma)
+                .lines()
+                .count(),
+            1
+        );
         let text = write_collection_text(&[opt(), card("Lim-Dûl's Vault")]);
         assert_eq!(text, "3 Opt (DMR) 60 [foil] {HP} [P]\n1 Lim-Dûl's Vault");
     }
@@ -540,51 +745,148 @@ mod tests {
             "Æther Vial",
         ];
         let cards: Vec<_> = names.iter().map(|name| card(name)).collect();
-        let text = write_collection_csv(&cards);
-        for line in text.lines().skip(1) {
-            assert!(!line.trim_start_matches('"').starts_with(FORMULA), "{line}");
+        for separator in [CsvSeparator::Comma, CsvSeparator::Semicolon] {
+            let text = write_collection_csv(&cards, separator);
+            for line in text.lines().skip(1) {
+                assert!(!line.trim_start_matches('"').starts_with(FORMULA), "{line}");
+            }
+            let read = parse_collection_csv(&text).unwrap();
+            assert_eq!(read.skipped, []);
+            let read: Vec<_> = read.rows.iter().map(|row| &*row.name).collect();
+            assert_eq!(read, names);
         }
-        let read = parse_collection_csv(&text).rows;
-        let read: Vec<_> = read.iter().map(|row| &*row.name).collect();
-        assert_eq!(read, names);
     }
 
-    #[test]
-    fn a_row_becomes_a_card() {
-        let text = write_collection_csv(&[opt()]);
-        let row = &parse_collection_csv(&text).rows[0];
-        // O id basta: não vai à rede.
-        assert_eq!(row.entry(), None);
-        let place = Some(LocationId("caixa".to_owned()));
-        let line = row.card(None, place.clone());
-        assert_eq!(line.printing_id.as_deref(), Some(ID));
-        assert_eq!((line.card.quantity, line.card.location), (3, place));
-        assert_eq!(line.card.condition, CardCondition::HeavilyPlayed);
-        assert!(line.card.proxy && line.card.printing.is_none());
+    fn rows(text: &str) -> Vec<CsvRow> {
+        parse_collection_csv(text).unwrap().rows
+    }
 
-        let row = &parse_collection_csv("Name,Set,Number,Scryfall ID\nOptar,DMR,60,x").rows[0];
-        let entry = row.entry().unwrap();
-        assert_eq!(entry.set_code.as_deref(), Some("DMR"));
-        assert_eq!(entry.collector_number.as_deref(), Some("60"));
-        let found = Box::new(NewDeckCard {
+    /// As linhas do arquivo com esta mesma resposta para cada uma que se pergunta.
+    fn answered(rows: &[CsvRow], resolution: &Resolution) -> CsvCards {
+        let entries = rows.iter().filter_map(CsvRow::entry);
+        let answers = entries.map(|entry| ResolvedEntry {
+            entry,
+            resolution: resolution.clone(),
+        });
+        let place = LocationId("caixa".to_owned());
+        csv_cards(rows, &answers.collect::<Vec<_>>(), Some(&place))
+    }
+
+    fn found(printing: Option<NewPrinting>) -> Box<NewDeckCard> {
+        Box::new(NewDeckCard {
             name: "Opt".to_owned(),
             zone: CardZone::Main,
             quantity: 1,
             finish: CardFinish::Nonfoil,
             proxy: false,
-            printing: opt().printing.map(NewPrinting::Asked),
-        });
-        let line = row.card(Some(&Resolution::Found(found.clone())), None);
-        assert_eq!((&*line.card.name, line.printing_id), ("Opt", None));
-        assert_eq!(line.card.printing, opt().printing);
-        // Outra edição não entra calada, e a que não se achou não se perde.
-        for other in [
-            Resolution::OtherEdition(found),
-            Resolution::NotFound,
-            Resolution::Unreached(SearchError::Offline),
-        ] {
-            let line = row.card(Some(&other), None);
-            assert_eq!((&*line.card.name, line.card.printing), ("Optar", None));
+            printing,
+        })
+    }
+
+    #[test]
+    fn a_row_with_the_id_is_not_asked() {
+        let rows = rows(&write_collection_csv(&[opt()], CsvSeparator::Comma));
+        assert_eq!(rows[0].entry(), None);
+        let all = answered(&rows, &Resolution::NotFound);
+        assert_eq!((all.lost_editions.len(), all.left.len()), (0, 0));
+        let line = &all.cards[0];
+        assert_eq!(line.printing_id.as_deref(), Some(ID));
+        let place = Some(LocationId("caixa".to_owned()));
+        assert_eq!((line.card.quantity, &line.card.location), (3, &place));
+        assert_eq!(line.card.condition, CardCondition::HeavilyPlayed);
+        assert!(line.card.proxy && line.card.printing.is_none());
+    }
+
+    /// O Scryfall recusaria o id: vale o nome com a edição.
+    #[test]
+    fn a_bad_id_goes_by_name() {
+        for id in ["x", "0a1b2c3d-0000-1000-8000-00000000000a"] {
+            let text = format!("Name,Set,Number,Scryfall ID\nOptar,DMR,60,{id}");
+            let rows = rows(&text);
+            let entry = rows[0].entry().unwrap();
+            assert_eq!(entry.set_code.as_deref(), Some("DMR"));
+            assert_eq!(entry.collector_number.as_deref(), Some("60"));
+            let printing = opt().printing.map(NewPrinting::Asked);
+            let all = answered(&rows, &Resolution::Found(found(printing)));
+            let line = &all.cards[0];
+            assert_eq!((&*line.card.name, &line.printing_id), ("Opt", &None));
+            assert_eq!(line.card.printing, opt().printing);
+            assert_eq!((all.lost_editions.len(), all.left.len()), (0, 0));
         }
+    }
+
+    /// A edição diz que carta física é: não se inventa, e não se perde calada.
+    #[test]
+    fn an_edition_is_not_made_up_nor_lost() {
+        let rows = rows("Name,Set,Number\nOptar,DMR,60\nOptar,,");
+        let suggested = || opt().printing.map(NewPrinting::Suggested);
+        for (other, name) in [
+            (Resolution::Found(found(suggested())), "Opt"),
+            (Resolution::Found(found(None)), "Opt"),
+            (Resolution::OtherEdition(found(suggested())), "Optar"),
+            (Resolution::Ambiguous(Vec::new()), "Optar"),
+            (Resolution::NotFound, "Optar"),
+        ] {
+            let all = answered(&rows, &other);
+            assert_eq!(all.cards.len(), 2);
+            for line in &all.cards {
+                assert_eq!((&*line.card.name, &line.card.printing), (name, &None));
+                assert_eq!(line.printing_id, None);
+            }
+            assert_eq!((&*all.lost_editions, &*all.left), (&rows[..1], &[][..]));
+        }
+        // Sem resposta, fica de fora com a edição, para tentar de novo.
+        let all = answered(&rows, &Resolution::Unreached(SearchError::Offline));
+        assert_eq!((all.cards.len(), all.lost_editions.len()), (0, 0));
+        let left = |error: &Option<SearchError>| {
+            let left = rows.iter().map(|row| CsvLeft {
+                row: row.clone(),
+                error: error.clone(),
+            });
+            left.collect::<Vec<_>>()
+        };
+        assert_eq!(all.left, left(&Some(SearchError::Offline)));
+        assert_eq!(csv_cards(&rows, &[], None).left, left(&None));
+    }
+
+    #[test]
+    fn a_line_that_does_not_enter_is_told() {
+        let text = "sep=,\nName,Quantity,Set\nOpt,2,dmr\n\nElfo,2\n\"a\nb\",x,\n,3,\n,,\nIlha,0,";
+        let parsed = parse_collection_csv(text).unwrap();
+        assert_eq!(parsed.rows.len(), 1);
+        let skipped = parsed.skipped.iter();
+        let skipped: Vec<_> = skipped.map(|s| (s.line, &*s.text, s.why)).collect();
+        assert_eq!(
+            skipped,
+            [
+                (5, "Elfo,2", Skipped::Short),
+                (6, "\"a\nb\",x,", Skipped::Quantity),
+                (8, ",3,", Skipped::NoName),
+                (10, "Ilha,0,", Skipped::Quantity),
+            ]
+        );
+        for (cell, quantity) in [
+            ("", Some(1)),
+            ("3x", Some(3)),
+            ("2.0", Some(2)),
+            ("1.000", None),
+            ("x", None),
+        ] {
+            assert_eq!(parse_quantity(cell), quantity, "{cell}");
+        }
+    }
+
+    #[test]
+    fn a_file_has_a_limit() {
+        let most = MOST_ROWS as usize;
+        let text = format!("Name\n{}", "A\n".repeat(most));
+        assert_eq!(parse_collection_csv(&text).unwrap().rows.len(), most);
+        assert_eq!(parse_collection_csv(&(text + "A")), Err(TooManyLines));
+    }
+
+    #[test]
+    fn both_encodings_are_read() {
+        assert_eq!(csv_text("Relâmpago".as_bytes()), "Relâmpago");
+        assert_eq!(csv_text(b"Rel\xe2mpago \x80 \x93\x9f"), "Relâmpago € “Ÿ");
     }
 }

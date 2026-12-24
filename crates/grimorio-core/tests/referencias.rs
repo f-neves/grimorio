@@ -396,7 +396,7 @@ fn deck_list() {
 #[test]
 fn collection_csv() {
     check("csv", "parseCollectionCsv", |i| {
-        let parsed = parse_collection_csv(i.as_str().unwrap());
+        let parsed = parse_collection_csv(i.as_str().unwrap()).unwrap();
         let plain = parsed.rows.iter().map(|r| {
             json!({
                 "name": r.name, "setCode": r.set_code, "collectorNumber": r.collector_number,
@@ -407,7 +407,10 @@ fn collection_csv() {
         plain.collect()
     });
     for case in cases("csv", "parseCollectionCsv") {
-        let parsed = parse_collection_csv(case["entrada"].as_str().unwrap());
+        let parsed = parse_collection_csv(case["entrada"].as_str().unwrap()).unwrap();
+        let out = parsed.skipped.iter().map(|s| json!(s.line));
+        let expected = case.get("fora").cloned().unwrap_or_else(|| json!([]));
+        assert_eq!(out.collect::<Value>(), expected, "{}", case["entrada"]);
         let found = parsed
             .unknown_conditions
             .iter()

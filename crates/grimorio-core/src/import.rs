@@ -18,6 +18,7 @@ use crate::collection::LocationId;
 use crate::csv::{CardCondition, CardFinish};
 use crate::deck_import::CardZone;
 use crate::decks::DeckId;
+use crate::tags::{GRAY, key_label};
 use crate::text::{normalize_name, trim};
 
 /// Mais linhas que isto, somadas as tabelas do usuário, não é uma coleção. Vale também para a
@@ -1014,6 +1015,13 @@ fn is_on(flag: Option<i64>) -> bool {
 /// Zero era o valor de quem não tinha data.
 fn date(ms: Option<i64>) -> Option<i64> {
     ms.filter(|ms| *ms > 0)
+}
+
+/// O id que o Scryfall aceita: UUID da versão 4. Por causa de um que não é, ele recusa o
+/// pedido inteiro.
+pub fn is_scryfall_id(id: &str) -> bool {
+    let has = |at: usize, wanted: &[u8]| id.as_bytes().get(at).is_some_and(|b| wanted.contains(b));
+    uuid(id).is_some() && has(14, b"4") && has(19, b"89abAB")
 }
 
 /// O id de uma impressão, em minúsculas, se o texto tem a forma de um.

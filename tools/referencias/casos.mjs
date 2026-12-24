@@ -6,7 +6,8 @@
 // - `edicoes` traz edição e número de cada carta da lista, que o TypeScript joga
 //   fora, ou null;
 // - `acabamentos` traz o de cada carta da lista, se alguma tem marca;
-// - `avisos` é o que a tela deve mostrar, que o TypeScript não tem.
+// - `avisos` é o que a tela deve mostrar, que o TypeScript não tem;
+// - `fora` são as linhas do CSV que não entram, pelo número no arquivo, e a tela mostra.
 
 const one = (entradas) => entradas.map((entrada) => ({ entrada }));
 /** Marca, entre as entradas de texto, as que mudaram de propósito. */
@@ -156,7 +157,7 @@ const row = (name, quantity = 1, extra = {}) => ({
 });
 const conditions = (codes) => codes.map((condition, i) => row('ABCDEFGHIJ'[i], 1, { condition }));
 const loose = [row('Opt', 3), row('Elfo', 2), row('Ilha')];
-/** O que muda no CSV: começo do arquivo, motivo, linhas novas e avisos. */
+/** O que muda no CSV: começo do arquivo, motivo, linhas novas, avisos e linhas fora. */
 const CSV_CHANGES = [
   ['Count,Tradelist', 'condição por extenso', [
     row("Atraxa, Praetors' Voice", 2, { setCode: '2x2', collectorNumber: '190', finish: 'foil' }),
@@ -175,10 +176,14 @@ const CSV_CHANGES = [
   ['Nome;Name', 'ponto e vírgula', [row('Kongming; o Dragão', 2), row('Opt')]],
   ['Quantity\tName', 'tabulação', [row('Opt, a Carta', 2, { condition: 'SP' })]],
   ['Name,Notes,Quantity\r\n', 'quebra de linha entre aspas', [row('Opt', 3), row('Elfo', 2)]],
-  ['Name,Quantity\nOpt,5', 'teto de 32 bits', [row('Opt', 4294967295)]],
+  ['Name,Quantity\nOpt,5', 'acima de 32 bits, a linha não entra', [], [], [2]],
+  ['Quantity,Name\n3,Opt', 'quantidade ilegível, a linha não entra', [
+    row('Opt', 3), row('Elfo'), row('Floresta', 3), row('Planície', 4), row('Anjo', 5),
+  ], [], [4, 5, 7, 9, 10]],
+  ['Name,Quantity,Foil\nOpt', 'linha cortada ou sem nome não entra', [row('Ilha', 1, { finish: 'foil' })], [], [2, 3, 5, 6]],
   ['Name,Quantity\n"Kongming', 'aspa só abre no começo da célula', [
-    row('Kongming, "Sleeping Dragon"'), row('Aspas sem fim,2'), row('Meio"aspas"meio', 3), row('Depois sobra', 4),
-  ]],
+    row('Kongming, "Sleeping Dragon"'), row('Meio"aspas"meio', 3), row('Depois sobra', 4),
+  ], [], [3]],
   ['Name,Notes,Quantity\nOpt,regua', 'aspa só abre no começo da célula', loose],
   ['Name;Notes', 'aspa só abre no começo da célula', loose],
   ['Name\tNotes', 'aspa só abre no começo da célula', loose],
@@ -188,7 +193,7 @@ const CSV_CHANGES = [
   ['Name,Finish,Condition', 'condição com o acabamento junto', [
     row('A', 1, { finish: 'foil' }), row('B'), row('C', 1, { condition: 'SP', finish: 'etched' }), row('D'), row('E', 1, { finish: 'foil' }),
   ], [[4, 'Good Foil']]],
-  ['Name,Notes,Quantity\nOpt,"a', 'espaço depois da aspa que fecha', loose.map((r) => (r.name === 'Elfo' ? row('Elfo') : r))],
+  ['Name,Notes,Quantity\nOpt,"a', 'espaço depois da aspa que fecha', loose.filter((r) => r.name !== 'Elfo'), [], [4]],
   ['"sep=;"\n', 'linha sep=', [row('Opt', 2)]],
   ['sep=, ', 'linha sep=', [row('Opt', 2)]],
   ['sep=,,', 'linha sep=', [row('Opt', 2)]],
@@ -204,8 +209,8 @@ const csvCases = (texts) => {
     const change = CSV_CHANGES.find(([start]) => entrada.startsWith(start));
     if (!change) return { entrada };
     used.add(change);
-    const [, mudanca, esperado, avisos] = change;
-    return { entrada, mudanca, esperado, ...(avisos ? { avisos } : {}) };
+    const [, mudanca, esperado, avisos, fora] = change;
+    return { entrada, mudanca, esperado, ...(avisos?.length ? { avisos } : {}), ...(fora ? { fora } : {}) };
   });
   if (used.size !== CSV_CHANGES.length) throw new Error('mudança de CSV sem entrada');
   return inputs;

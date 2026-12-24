@@ -18,8 +18,8 @@ use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::lines::{
-    NOW, UUID, add_quantity, check_printing, check_sum, edit_tags, filled, keep_history, merge_tags, point_to,
-    remove, reorder, too_many, unique,
+    NOW, UUID, add_quantity, check_printing, check_sum, edit_tags, filled, keep_history,
+    merge_tags, point_to, remove, reorder, too_many, unique,
 };
 use crate::names::{Named, find_cards, forget, forget_name};
 use crate::rows::{DECK_CARD, deck_card, save_printing};

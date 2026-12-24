@@ -99,31 +99,41 @@ impl Store {
                 (key, card)
             })
             .unzip();
+        let prints = deck_prints(&self.conn, &owners, &keys)?;
         // As que um deck só tem pelo nome, com cada carta a que ele serve.
         let mut open: Vec<(&Card, usize)> = Vec::new();
         for (at, key) in keys.iter().enumerate() {
             open.extend(owners.doubts(key).map(|card| (card, at)));
         }
-        let sql = "SELECT oracle_id, name_norm, id FROM collection WHERE deleted_at IS NULL
+        let sql =
+            "SELECT oracle_id, name_norm, id, printing_id FROM collection WHERE deleted_at IS NULL
                    ORDER BY added_at, rowid";
         each(&self.conn, sql, |row| {
             let card = owners.card(row.get(0)?, row.get_ref(1)?.as_str()?);
             let id = CollectionCardId(row.get(2)?);
-            let own = keys.binary_search(&card).ok();
+            // A mesma impressão é a mesma carta, ainda que falte a ficha e o nome seja outro.
+            let printing: Option<String> = row.get(3)?;
+            let same = printing.and_then(|id| prints.get(&id));
+            let mut own: BTreeSet<usize> = same.into_iter().flatten().copied().collect();
+            own.extend(keys.binary_search(&card));
+            // Se a impressão já diz que carta é, o nome não deixa dúvida.
+            let mut known = own.iter().map(|&at| &keys[at]);
+            let known = known.find(|key| matches!(key, Card::Known(_)));
+            let card = known.unwrap_or(&card);
             // Uma vez cada carta que a linha pode ser, fora a que ela é.
             let mut doubts = BTreeSet::new();
-            for card in std::iter::once(&card).chain(owners.doubts(&card)) {
+            for card in std::iter::once(card).chain(owners.doubts(card)) {
                 doubts.extend(keys.binary_search(card));
                 let same = open.iter().filter(|(other, _)| *other == card);
                 doubts.extend(same.map(|(_, at)| *at));
             }
             for at in doubts {
-                if Some(at) != own {
+                if !own.contains(&at) {
                     cards[at].doubtful.push(id.clone());
                 }
             }
-            if let Some(own) = own {
-                cards[own].lines.push(id);
+            for own in own {
+                cards[own].lines.push(id.clone());
             }
             Ok(())
         })?;
@@ -197,6 +207,26 @@ fn empty(card: CardRef) -> CardUse {
         locations: Vec::new(),
         shared: None,
     }
+}
+
+/// Por impressão usada em algum deck, as posições em `keys` das cartas que a usam.
+fn deck_prints(
+    conn: &Connection,
+    owners: &Owners,
+    keys: &[Card],
+) -> Outcome<BTreeMap<String, BTreeSet<usize>>> {
+    let sql = "SELECT c.oracle_id, c.name_norm, c.printing_id
+               FROM deck_cards c JOIN decks d ON d.id = c.deck_id
+               WHERE c.deleted_at IS NULL AND d.deleted_at IS NULL
+                 AND c.printing_id IS NOT NULL";
+    let mut prints = BTreeMap::<String, BTreeSet<usize>>::new();
+    each(conn, sql, |row| {
+        let card = owners.card(row.get(0)?, row.get_ref(1)?.as_str()?);
+        let print = prints.entry(row.get(2)?).or_default();
+        print.extend(keys.binary_search(&card));
+        Ok(())
+    })?;
+    Ok(prints)
 }
 
 /// Onde estão as cartas.

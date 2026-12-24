@@ -609,7 +609,6 @@ fn preview(cards: &mut Vec<DeckCard>, new: &NewDeckCard) -> bool {
         id: DeckCardId(String::new()),
         deck_id: DeckId(String::new()),
         added_at: 0,
-        tags: Vec::new(),
     };
     add_line(cards, new, line).is_some()
 }

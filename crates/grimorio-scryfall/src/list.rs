@@ -149,6 +149,11 @@ impl<T> Batches<T> {
         self.0.pop()
     }
 
+    /// O próximo passa a ser o do outro lado da lista.
+    pub(crate) fn turn(&mut self) {
+        self.0.reverse();
+    }
+
     /// Em duas metades, para perguntar de novo.
     fn split(&mut self, mut batch: Vec<T>) {
         let second = batch.split_off(batch.len() / 2);
