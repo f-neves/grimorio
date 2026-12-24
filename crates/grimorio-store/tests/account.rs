@@ -37,6 +37,7 @@ battery! {
     tags_renamed_here_are_the_same
     a_key_the_account_does_not_name
     a_key_the_account_named_before
+    two_tags_of_the_account_with_one_key
     what_changed_here_stays
     decks_and_collection_have_their_own_first_time
     what_was_here_makes_it_ask
@@ -430,6 +431,33 @@ fn a_key_the_account_named_before(file: &File) {
     assert_eq!((done.summary.new_tags, done.summary.loose_tags), (0, 0));
     let deck = store.read_deck(&done.summary.decks[0].deck).unwrap();
     assert_eq!(deck.cards[0].tags, [old]);
+}
+
+/// Duas etiquetas da conta com a mesma chave: a que está só nas linhas é a mais nova, pelo número
+/// do id, e não pelo texto dele.
+fn two_tags_of_the_account_with_one_key(file: &File) {
+    let mut store = file.store();
+    enters(&mut store, &account(), ALL);
+    let newest = store.create_tag("Nova", None).unwrap().tag.key;
+    let conn = store.into_connection();
+    conn.execute(
+        "INSERT INTO account_rows (account, kind, remote_id, local_id, value)
+         SELECT r.account, r.kind, '200', t.id, r.value FROM account_rows r, custom_tags t
+         WHERE r.kind = 'custom_tags' AND r.remote_id = '31' AND t.tag_key = ?1",
+        [&newest.0],
+    )
+    .unwrap();
+    drop(conn);
+    let mut store = file.store();
+    let mut later = account();
+    later.tags.clear();
+    later.decks.push(deck(3, "Novo"));
+    let opt = tagged(line("Opt", OPT, 1), "u:outra");
+    later.cards.push(in_deck(13, 3, opt));
+    let question = asks(&mut store, &later, ALL);
+    let done = confirm(&mut store, &question, ALL);
+    let deck = store.read_deck(&done.summary.decks[0].deck).unwrap();
+    assert_eq!(deck.cards[0].tags, [newest]);
 }
 
 /// A tabela de etiquetas da conta veio vazia, e a chave da linha é aqui de outro nome.

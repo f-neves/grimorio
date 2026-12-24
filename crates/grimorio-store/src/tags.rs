@@ -8,7 +8,7 @@ use grimorio_core::import::ImportContent;
 use grimorio_core::storage::StoreError;
 use grimorio_core::tags::{
     GRAY, LONGEST_LABEL, MOST_TAGS, PALETTE, Tag, TagChange, TagCreated, TagEdit, TagKey, TagKind,
-    clean_color, clean_label, fixed_tags, is_fixed, key_label, label_name, label_slug,
+    clean_color, clean_label, fixed_tags, is_fixed, label_name, label_slug, loose_label,
     numbered_key, tag_key,
 };
 use rusqlite::Connection;
@@ -168,6 +168,8 @@ struct Here {
     slugs: BTreeMap<String, TagKey>,
     /// O que a chave de cada uma delas diria do nome que ela tem agora.
     owned: BTreeMap<TagKey, String>,
+    /// As que nasceram de uma chave solta e continuam como nasceram, por essa chave.
+    born: BTreeMap<String, TagKey>,
     /// As que só estão em linhas.
     loose: BTreeSet<TagKey>,
     loose_names: BTreeMap<String, TagKey>,
@@ -184,13 +186,23 @@ impl Here {
                     .or_insert_with(|| tag.key.clone());
                 here.loose.insert(tag.key);
             } else {
-                here.own(tag.key, &tag.label);
+                here.own(tag.key, &tag.label, &tag.color);
             }
         }
         Ok(here)
     }
 
-    fn own(&mut self, key: TagKey, label: &str) {
+    fn own(&mut self, key: TagKey, label: &str, color: &str) {
+        // Tem a chave com número, a cor de quem não tem nenhuma e o nome que a chave diz.
+        if let Some((from, number)) = key.0.rsplit_once(' ')
+            && number.parse::<u32>().is_ok()
+            && color == GRAY
+            && label == loose_label(from)
+        {
+            self.born
+                .entry(from.to_owned())
+                .or_insert_with(|| key.clone());
+        }
         let name = label_name(label);
         self.names.entry(name).or_insert_with(|| key.clone());
         let slug = label_slug(label);
@@ -221,28 +233,15 @@ impl Here {
         }
     }
 
-    /// A que nasceu desta chave quando ela veio sem nome: tem número e ainda se chama como a
-    /// chave diz.
+    /// A que nasceu desta chave quando ela veio sem nome, se o nome de agora é o que ela diz.
     fn born_from(&self, key: &str, label: &str) -> Option<&TagKey> {
-        let slug = label_slug(label);
-        if slug != label_slug(&key_label(key)) {
-            return None;
-        }
-        let is_numbered = |own: &TagKey| {
-            let number = own
-                .0
-                .strip_prefix(key)
-                .and_then(|end| end.strip_prefix(' '));
-            number.is_some_and(|number| number.parse::<u32>().is_ok())
-        };
-        let mut all = self.owned.iter();
-        all.find(|(own, now)| **now == slug && is_numbered(own))
-            .map(|(own, _)| own)
+        let is_its = label_slug(label) == label_slug(&loose_label(key));
+        self.born.get(key).filter(|_| is_its)
     }
 
     /// De quem é a chave que só está nas linhas, pelo nome que ela diz. `None` se de ninguém.
     fn owner(&self, key: &TagKey) -> Option<&TagKey> {
-        let slug = label_slug(&key_label(&key.0));
+        let slug = label_slug(&loose_label(&key.0));
         match self.owned.get_key_value(key) {
             Some((own, now)) if *now == slug => Some(own),
             _ => self.slugs.get(&slug),
@@ -268,7 +267,7 @@ pub(crate) fn import_tags(conn: &Connection, content: &ImportContent) -> Outcome
             continue;
         }
         let own = TagKey(tag.key.clone());
-        let label = clean_label(&tag.label).unwrap_or_else(|| key_label(&tag.key));
+        let label = clean_label(&tag.label).unwrap_or_else(|| loose_label(&tag.key));
         let name = label_name(&label);
         let key = if is_fixed(&own) {
             own
@@ -283,7 +282,7 @@ pub(crate) fn import_tags(conn: &Connection, content: &ImportContent) -> Outcome
             let key = here.key_for(&tag.key, &name, &theirs);
             insert(conn, &key, &tag.label, &tag.color)?;
             out.added += 1;
-            here.own(key.clone(), &label);
+            here.own(key.clone(), &label, &tag.color);
             key
         };
         out.keys.insert(tag.key.clone(), key);
@@ -299,10 +298,10 @@ pub(crate) fn import_tags(conn: &Connection, content: &ImportContent) -> Outcome
             key.clone()
         } else if here.owned.contains_key(&own) {
             // Com linha própria, para a mesma origem a achar pelo nome da próxima vez.
-            let (key, label) = (here.numbered(&own, &theirs), key_label(text));
+            let (key, label) = (here.numbered(&own, &theirs), loose_label(text));
             insert(conn, &key, &label, GRAY)?;
             out.loose += 1;
-            here.own(key.clone(), &label);
+            here.own(key.clone(), &label, GRAY);
             key
         } else {
             out.loose += u32::from(!here.loose.contains(&own));
@@ -398,14 +397,14 @@ fn tags(conn: &Connection) -> Outcome<Vec<Tag>> {
         }
         others.push(Tag {
             lines: lines.remove(&key.0).unwrap_or_default(),
-            label: clean_label(&label).unwrap_or_else(|| key_label(&key.0)),
+            label: clean_label(&label).unwrap_or_else(|| loose_label(&key.0)),
             color: clean_color(&color).unwrap_or_else(|| GRAY.to_owned()),
             key,
             kind: TagKind::User,
         });
     }
     others.extend(lines.into_iter().map(|(key, lines)| Tag {
-        label: key_label(&key),
+        label: loose_label(&key),
         key: TagKey(key),
         color: GRAY.to_owned(),
         kind: TagKind::Unknown,

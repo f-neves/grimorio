@@ -22,7 +22,7 @@ use grimorio_core::import::{
     ImportTotals, LeftOut, LeftOutReason, LostEdition,
 };
 use grimorio_core::storage::StoreError;
-use grimorio_core::tags::{TagChange, TagKind};
+use grimorio_core::tags::{GRAY, Tag, TagChange, TagKey, TagKind};
 use grimorio_core::text::normalize_name;
 use grimorio_store::Store;
 use rusqlite::{Connection, params};
@@ -40,6 +40,8 @@ battery! {
     tags_without_a_key_are_told
     loose_keys_find_their_owner
     a_loose_key_named_later
+    a_tag_made_by_hand_is_not_a_loose_key
+    a_loose_key_with_a_hidden_sign
     keys_that_cross
     shared_cards_find_their_names
     another_backup_asks_first
@@ -680,6 +682,76 @@ fn a_loose_key_named_later(file: &File) {
     ];
     assert_eq!(tags, expected);
     assert_eq!(cards, [["u:meu-combo 2"], ["u:meu-combo 2"]]);
+}
+
+/// "meu-combo" criada à mão ganha a mesma chave com número, e não é a "Meu Combo" do arquivo. A
+/// que nasceu de uma chave solta e mudou de cor também já é do usuário.
+fn a_tag_made_by_hand_is_not_a_loose_key(file: &File) {
+    let mut store = file.store();
+    let key = store.create_tag("Meu Combo", None).unwrap().tag.key;
+    let label = TagChange::Label("Final".to_owned());
+    store.update_tag(&key, &label).unwrap();
+    let content = r#"INSERT INTO custom_tags (key, label, color) VALUES
+                       ('u:meu-combo', 'Meu Combo', '#111111');
+                     INSERT INTO collection
+                       (name, match_key, quantity, edition_status, added_at, tags, tags_src)
+                       VALUES ('A', 'a', 1, 'pending', 1, '["u:meu-combo"]', 'manual');"#;
+    let (_, loose) = content.split_once(';').unwrap();
+    for (label, color) in [
+        ("meu-combo", Some("#a3be8c")),
+        ("Meu-Combo", Some(GRAY)),
+        ("nasce da chave", None),
+    ] {
+        let own = if color.is_some() {
+            store.create_tag(label, color).unwrap().tag.key
+        } else {
+            assert_eq!(import(&mut store, latest(loose)).loose_tags, 1);
+            let tags = store.list_tags().unwrap();
+            let born = tags.into_iter().find(|tag| tag.label == "meu-combo");
+            let born = born.unwrap().key;
+            let color = TagChange::Color("#a3be8c".to_owned());
+            store.update_tag(&born, &color).unwrap().key
+        };
+        assert!(own.0.starts_with("u:meu-combo "), "{own:?}");
+        let before = store.list_tags().unwrap();
+        let summary = import(&mut store, latest(content));
+        assert_eq!((summary.new_tags, summary.loose_tags), (1, 0), "{label}");
+        let after = store.list_tags().unwrap();
+        let find = |tags: &[Tag]| tags.iter().find(|tag| tag.key == own).cloned();
+        assert_eq!(find(&after), find(&before), "{label}");
+        // Fora as duas, para o caso seguinte.
+        let new = after.iter().find(|tag| tag.label == "Meu Combo").unwrap();
+        store.delete_tag(&new.key).unwrap();
+        store.delete_tag(&own).unwrap();
+    }
+}
+
+/// O sinal escondido na chave não faz nascer outra etiqueta a cada importação.
+fn a_loose_key_with_a_hidden_sign(file: &File) {
+    let mut store = file.store();
+    let card = |name: &str| {
+        format!(
+            "INSERT INTO collection
+               (name, match_key, quantity, edition_status, added_at, tags, tags_src) VALUES
+               ('{name}', '{name}', 1, 'pending', 1, '[\"u:com\u{200b}bo\"]', 'manual');"
+        )
+    };
+    let named = "INSERT INTO custom_tags (key, label, color) VALUES
+                   ('u:com\u{200b}bo', 'Combo', '#111111');";
+    let first = import(&mut store, latest(&format!("{named}{}", card("Z"))));
+    assert_eq!((first.new_tags, first.loose_tags), (1, 0));
+    let key = TagKey("u:com\u{200b}bo".to_owned());
+    let label = TagChange::Label("Final".to_owned());
+    store.update_tag(&key, &label).unwrap();
+    for (name, loose) in [("A", 1), ("B", 0), ("C", 0)] {
+        let summary = import(&mut store, latest(&card(name)));
+        assert_eq!((summary.new_tags, summary.loose_tags), (0, loose), "{name}");
+    }
+    let (tags, cards) = shown_tags(&store);
+    let labels: Vec<_> = tags.iter().map(|(_, label)| &**label).collect();
+    assert_eq!(labels, ["combo", "Final"]);
+    let (combo, last) = (&*tags[0].0, &*tags[1].0);
+    assert_eq!(cards, [[combo], [combo], [combo], [last]]);
 }
 
 /// A chave de uma é aqui a da outra: cada linha troca uma vez só.

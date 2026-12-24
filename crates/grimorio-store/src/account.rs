@@ -443,12 +443,14 @@ fn find_tags(conn: &Connection, account: &str, import: &mut Import) -> Outcome<(
             tag.into = known.optional().map_err(failed)?;
         }
     }
-    // Pela chave de lá, para a que está nas linhas quando a tabela não veio.
+    // Pela chave de lá, para a que está nas linhas quando a tabela não veio. De duas com a mesma
+    // chave vale a mais nova, a última.
     let mut select = conn
         .prepare(
             "SELECT json_extract(r.value, '$.key'), t.tag_key
              FROM account_rows r JOIN custom_tags t ON t.id = r.local_id
-             WHERE r.account = ?1 AND r.kind = ?2 AND t.deleted_at IS NULL",
+             WHERE r.account = ?1 AND r.kind = ?2 AND t.deleted_at IS NULL
+             ORDER BY CAST(r.remote_id AS INTEGER)",
         )
         .map_err(failed)?;
     let mut rows = select

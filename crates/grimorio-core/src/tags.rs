@@ -131,6 +131,12 @@ pub fn key_label(key: &str) -> String {
     if label.is_empty() { key } else { label }.to_owned()
 }
 
+/// O mesmo, como se mostra: sem o que não se vê. Se não sobra nada, é a própria chave.
+pub fn loose_label(key: &str) -> String {
+    let label = clean_label(&key_label(key)).or_else(|| clean_label(key));
+    label.unwrap_or_else(|| key.to_owned())
+}
+
 /// A chave de uma etiqueta cuja chave própria já é de outra: a dela com um número. O espaço, que
 /// [`tag_key`] nunca deixa, a separa da etiqueta chamada "Combo 2".
 pub fn numbered_key(key: &TagKey, is_taken: impl Fn(&TagKey) -> bool) -> TagKey {
@@ -156,18 +162,29 @@ pub fn label_slug(label: &str) -> String {
     label_name(label).replace(' ', "-")
 }
 
-/// Sinais que não se veem nem compõem nada, com ou sem largura, e que fariam dois nomes iguais na
-/// tela serem etiquetas diferentes, e os de direção, que virariam o texto do avesso.
+/// Ocupa lugar, e não se vê nada nele: vale um espaço.
+fn is_blank(c: char) -> bool {
+    matches!(c, '\u{115f}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}')
+}
+
+/// Sinais que não ocupam lugar nem compõem nada, e que fariam dois nomes iguais na tela serem
+/// etiquetas diferentes, e os de direção, que virariam o texto do avesso.
 fn is_invisible(c: char) -> bool {
     matches!(c,
-        '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{2800}'
-        | '\u{3164}' | '\u{ffa0}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+        '\u{ad}' | '\u{61c}' | '\u{1160}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
         | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0001}')
 }
 
 /// Liga duas letras ou dois emoji, ou os separa.
 fn is_joiner(c: char) -> bool {
     matches!(c, '\u{200c}' | '\u{200d}')
+}
+
+/// O que separa a vogal final de uma palavra mongol.
+const VOWEL_SEPARATOR: char = '\u{180e}';
+
+fn is_mongolian(c: char) -> bool {
+    matches!(c, '\u{1800}'..='\u{18af}') && c != VOWEL_SEPARATOR
 }
 
 /// Escolhe a forma do sinal de antes: emoji, ideograma ou letra mongol.
@@ -193,6 +210,8 @@ fn visible(label: &str) -> String {
             // As letras latinas, gregas, cirílicas e hebraicas não se ligam.
             let is_linked = |c: char| c >= '\u{600}' && !is_joiner(c);
             last.is_some_and(is_linked) && next.is_some_and(|c| is_linked(c) && !is_selector(c))
+        } else if c == VOWEL_SEPARATOR {
+            last.is_some_and(is_mongolian) && next.is_some_and(is_mongolian)
         } else if is_selector(c) {
             last.is_some_and(|last| {
                 !(is_joiner(last) || is_selector(last) || last.is_ascii()) || next == Some(KEYCAP)
@@ -212,7 +231,7 @@ fn visible(label: &str) -> String {
 /// O nome numa linha só, sem sinais de controle nem outros que não se veem, e sem espaços
 /// repetidos. `None` se não sobra nada.
 pub fn clean_label(label: &str) -> Option<String> {
-    let label = visible(&label.replace(|c: char| c.is_control(), " "));
+    let label = visible(&label.replace(|c: char| c.is_control() || is_blank(c), " "));
     let words: Vec<_> = label.split_whitespace().collect();
     Some(words.join(" ")).filter(|label| !label.is_empty())
 }
@@ -241,6 +260,8 @@ mod tests {
         assert_eq!(key_label("u:meu-combo"), "meu-combo");
         assert_eq!(key_label("outra"), "outra");
         assert_eq!(key_label("u:"), "u:");
+        assert_eq!(loose_label("u:com\u{200b}bo"), "combo");
+        assert_eq!(loose_label("u:\u{200b}"), "u:");
         let combo = tag_key("Combo");
         let second = numbered_key(&combo, |_| false);
         assert_ne!(second, tag_key("Combo 2"));
@@ -257,10 +278,12 @@ mod tests {
             ("\u{202e}Combo\u{202c}", "Combo"),
             ("\u{feff}Com\u{ad}bo\u{2060}", "Combo"),
             ("Com\u{200d}bo\u{fe0f}", "Combo"),
-            (
-                "C\u{3164}o\u{2800}m\u{115f}b\u{1160}\u{ffa0}o\u{180e}",
-                "Combo",
-            ),
+            // Os que têm largura separam palavras, e o resto só some.
+            ("Meu\u{3164}Combo\u{2800}2", "Meu Combo 2"),
+            ("\u{ffa0}Meu \u{115f} Combo\u{3164}", "Meu Combo"),
+            ("Com\u{1160}b\u{180e}o", "Combo"),
+            ("ᠠ\u{180e}ᠠ", "ᠠ\u{180e}ᠠ"),
+            ("ᠠ\u{180e}", "ᠠ"),
             ("e\u{301}\u{200d}", "e\u{301}"),
             // Família, coração em chamas, bandeira da Inglaterra, tecla 1 e mão com tom de pele.
             ("👨\u{200d}👩\u{200d}👧", "👨\u{200d}👩\u{200d}👧"),
