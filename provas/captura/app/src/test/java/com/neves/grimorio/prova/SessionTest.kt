@@ -388,6 +388,14 @@ class SessionTest {
     }
 
     @Test
+    fun `registro que some interrompe a copia`() {
+        take(1, "foto")
+        take(2, "outra")
+        assertTrue(File(folder, "002-boa/captura.json").delete())
+        assertThrows(IllegalStateException::class.java) { session.pack(good, java.io.ByteArrayOutputStream()) {} }
+    }
+
+    @Test
     fun `carta com pasta que nao se le conta como problema`() {
         take(1, "foto")
         take(2, "outra")

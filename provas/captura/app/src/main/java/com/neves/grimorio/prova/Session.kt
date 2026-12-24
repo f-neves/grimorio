@@ -209,13 +209,17 @@ class Session private constructor(private val folder: File, private var info: JS
         filesIn(record(taken(card, condition))).first { it.getString("name") == PHOTO }.getInt("rotation")
 
     /** As cartas fora do lugar, com registro ilegível, arquivo faltando ou de tamanho diferente do anotado. */
-    fun damaged(condition: Condition) = (stuck(condition) + (1..cards).filter { isTaken(it, condition) }.filterNot { isWhole(taken(it, condition)) }).distinct().sorted()
+    fun damaged(condition: Condition) = (stuck(condition) + (1..cards).filter { isTaken(it, condition) }.filterNot { card -> taken(card, condition).let { isWhole(it) && isListed(it) } }).distinct().sorted()
 
     private fun isWhole(place: File) = runCatching {
         val files = filesIn(record(place))
-        // Pela lista da pasta, como a cópia faz: o que ela não mostra não se copia.
-        val sizes = list(place).associate { it.name to it.length() }
-        files.any { it.getString("name") == PHOTO } && files.all { sizes[it.getString("name")] == it.getLong("bytes") }
+        files.any { it.getString("name") == PHOTO } && files.all { File(place, it.getString("name")).length() == it.getLong("bytes") }
+    }.getOrDefault(false)
+
+    /** A lista da pasta mostra tudo o que a carta anotou: é por ela que se copia. Só serve para avisar, nunca para apagar. */
+    private fun isListed(place: File) = runCatching {
+        val names = list(place).map { it.name }
+        RECORD in names && filesIn(record(place)).all { it.getString("name") in names }
     }.getOrDefault(false)
 
     /** Até `count` capturas, uma de cada condição e pilha por vez, para nenhuma ficar de fora. */
@@ -265,9 +269,12 @@ class Session private constructor(private val folder: File, private var info: JS
         }
         // O que cada carta anotou tem de estar na cópia: a lista pode ter vindo sem uma foto.
         val sizes = packed.associate { it.name to it.size }
-        for (card in 1..cards) if (isTaken(card, condition)) {
+        for (card in 1..cards) {
             val place = taken(card, condition)
-            val isAll = filesIn(record(place)).all { sizes["${round.key}-${folder.name}/${place.name}/${it.getString("name")}"] == it.getLong("bytes") }
+            val home = "${round.key}-${folder.name}/${place.name}/"
+            // Imagem sem o registro também conta: sem ele, a carta não serve para nada.
+            if (!isTaken(card, condition) && sizes.keys.none { it.startsWith(home) }) continue
+            val isAll = home + RECORD in sizes && filesIn(record(place)).all { sizes[home + it.getString("name")] == it.getLong("bytes") }
             check(isAll) { "a carta $card não entrou inteira na cópia" }
         }
         return packed
