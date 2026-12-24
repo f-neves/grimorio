@@ -251,6 +251,19 @@ Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-
 - **Quanto demora:** o Scryfall aceita 2 pedidos por segundo nas buscas e nas listas. Cada pedido de lista leva até 75 nomes em inglês.
 - Quem grava no deck é a tela, com `replace_cards`, ou com `add_cards` para somar. A edição da `NewDeckCard` diz quem a escolheu: `NewPrinting::Asked` é a que a lista pede ou o usuário escolheu, e troca a do deck; `NewPrinting::Suggested` foi achada para uma linha sem edição, e só vale para as cópias que faltarem. Em `add_card` e `add_cards`, a sugerida só vira linha nova se o deck não tem linha que a receba.
 
+### Leitura pela câmera
+
+Módulo `scan`: que carta a câmera está vendo, pelo texto lido. Não recebe imagem, não consulta relógio nem rede. Roda no lado nativo do aplicativo; a página recebe só a `Decision`.
+
+- `CardReading::push(quadro, índice)` junta um `FrameText` (texto cru e posição das linhas da faixa do nome e de cada recorte do rodapé). Uma `CardReading` por carta: carta nova, leitura nova.
+- `CardReading::decide(agora, índice, limites, arte)` responde pelo que já se leu. `is_final` falso quer dizer que outro quadro ainda pode melhorar a resposta: a tela não pergunta ainda. Passado `Limits::patience_ms` desde o primeiro quadro, toda resposta é final, e por isso quem chama repete a chamada quando o prazo passa, mesmo sem quadro novo. Sem nenhum quadro não há prazo.
+- Só entra sem perguntar (`Outcome::Enter`) a impressão cujo código e número foram lidos sem trocar sinal, existem no índice, são da carta do nome (ou da arte) e não têm outra possível, contadas as promos e a The List em qualquer idioma. O que se lê com O por 0, I por 1 e parecidos, ou colado, só ordena a lista. Repetir a leitura não prova nada.
+- Se um sinal errado levaria a outra impressão da mesma carta, são precisos dois quadros iguais, e nenhum que leia outro rodapé da carta (`NeedsAnotherFrame`).
+- `Limits` não tem valor padrão. `no_promos` é a palavra da pessoa de que na pilha não há promo nem The List; a carta que só entrou por isso vem com `by_choice`.
+- No modo `Name` a carta entra sem edição, e um nome a uma letra de outro pergunta, mesmo exato.
+- `Why` é para o registro e para a tela escolher a frase. `maybe_foil` e o idioma são sugestões.
+- `ScanIndex` é o índice de impressões no aparelho; `CardNo` só vale para o arquivo aberto.
+
 ### Índice de nomes
 
 Todas as cartas de papel, com o nome em inglês e em português, para achar sem rede. É um arquivo SQLite pronto, separado do `grimorio.db`, só de leitura. Quem o monta é o `grimorio-index`, no CI, a partir do `all_cards` do Scryfall (`tools/ci/card-index.sh`).

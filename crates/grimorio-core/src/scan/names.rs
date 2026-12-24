@@ -1,0 +1,155 @@
+//! O nome lido contra os nomes de todas as cartas.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::CardNo;
+use crate::text::name_key;
+
+/// Os nomes das cartas, inteiros e de cada face, nos idiomas do índice. Fica na memória: o nome
+/// lido com erro se compara com todos.
+#[derive(Debug, Default)]
+pub struct NameBook {
+    by_key: BTreeMap<String, BTreeSet<CardNo>>,
+    /// As chaves pelo número de letras.
+    by_length: BTreeMap<usize, Vec<Vec<char>>>,
+}
+
+/// O que um texto pode ser.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NameMatch {
+    /// As cartas com este nome, sem contar caixa, acento nem sinais.
+    pub exact: BTreeSet<CardNo>,
+    /// As outras de nome parecido, e quantas letras mudam. O nome cortado no fim conta como 2.
+    pub near: BTreeMap<CardNo, u8>,
+}
+
+/// Menos que isto, o texto é símbolo de mana ou sujeira. "Ow" e "X" ficam para a busca.
+const SHORTEST: usize = 3;
+/// Quantas letras erradas um nome aguenta. Não foi medido.
+const FARTHEST: usize = 2;
+
+impl NameBook {
+    pub fn new<'a>(names: impl IntoIterator<Item = (&'a str, CardNo)>) -> Self {
+        let mut book = Self::default();
+        for (name, card) in names {
+            book.by_key.entry(name_key(name)).or_default().insert(card);
+        }
+        for key in book.by_key.keys() {
+            let letters: Vec<_> = key.chars().collect();
+            let same = book.by_length.entry(letters.len()).or_default();
+            same.push(letters);
+        }
+        book
+    }
+
+    pub fn find(&self, text: &str) -> NameMatch {
+        let key = name_key(text);
+        let letters: Vec<_> = key.chars().collect();
+        let mut found = NameMatch::default();
+        if letters.len() < SHORTEST {
+            return found;
+        }
+        if let Some(cards) = self.by_key.get(&key) {
+            found.exact.clone_from(cards);
+        }
+        let most = if letters.len() <= 6 { 1 } else { FARTHEST };
+        let lengths = letters.len() - most..=letters.len() + most;
+        for name in self.by_length.range(lengths).flat_map(|(_, names)| names) {
+            if let Some(changed) = distance(&letters, name, most) {
+                self.add_near(&mut found, &name.iter().collect::<String>(), changed);
+            }
+        }
+        // Três quintos do nome bastam para dizer qual é: o resto o reflexo levou.
+        let is_start =
+            |name: &String| name.starts_with(&key) && name.chars().count() * 3 <= letters.len() * 5;
+        let after = self.by_key.range(key.clone()..);
+        let starts = after.map(|(name, _)| name);
+        for name in starts.take_while(|name| name.starts_with(&key)) {
+            if is_start(name) {
+                self.add_near(&mut found, name, FARTHEST);
+            }
+        }
+        found
+    }
+
+    fn add_near(&self, found: &mut NameMatch, name: &str, changed: usize) {
+        let changed = u8::try_from(changed).unwrap_or(u8::MAX);
+        for card in self.by_key.get(name).into_iter().flatten() {
+            if !found.exact.contains(card) {
+                let least = found.near.entry(*card).or_insert(changed);
+                *least = changed.min(*least);
+            }
+        }
+    }
+}
+
+/// Quantas letras trocar, tirar ou pôr para um virar o outro. `None` se passa de `most`.
+fn distance(one: &[char], other: &[char], most: usize) -> Option<usize> {
+    let mut row: Vec<usize> = (0..=other.len()).collect();
+    for (at, a) in one.iter().enumerate() {
+        let mut left = at + 1;
+        let mut least = left;
+        // `corner` é a casa da linha de cima, uma coluna antes.
+        let mut corner = at;
+        let mut next = Vec::with_capacity(row.len());
+        next.push(left);
+        for (above, b) in row.iter().skip(1).zip(other) {
+            let here = (corner + usize::from(a != b)).min(above + 1).min(left + 1);
+            corner = *above;
+            left = here;
+            least = least.min(here);
+            next.push(here);
+        }
+        if least > most {
+            return None;
+        }
+        row = next;
+    }
+    row.last().copied().filter(|changed| *changed <= most)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_that_change() {
+        let count = |one: &str, other: &str| {
+            let letters = |text: &str| text.chars().collect::<Vec<_>>();
+            distance(&letters(one), &letters(other), 2)
+        };
+        assert_eq!(count("raio", "raio"), Some(0));
+        assert_eq!(count("rai", "raio"), Some(1));
+        assert_eq!(count("erspicaz", "perspicaz"), Some(1));
+        assert_eq!(count("gatinho", "gatihno"), Some(2));
+        assert_eq!(count("raio", "opt"), None);
+        assert_eq!(count("", "ab"), Some(2));
+        assert_eq!(count("abc", ""), None);
+    }
+
+    #[test]
+    fn names_exact_near_and_cut() {
+        let book = NameBook::new([
+            ("Alarma", CardNo(1)),
+            ("Alarmar", CardNo(2)),
+            ("Rampant Growth", CardNo(3)),
+            ("Crescimento Desenfreado", CardNo(3)),
+            ("Fogo // Gelo", CardNo(4)),
+            ("Fogo", CardNo(4)),
+            ("Opt", CardNo(5)),
+        ]);
+        let near = |text: &str| book.find(text).near.into_iter().collect::<Vec<_>>();
+        let exact = |text: &str| book.find(text).exact.into_iter().collect::<Vec<_>>();
+        assert_eq!(exact("ALARMA"), [CardNo(1)]);
+        assert_eq!(near("ALARMA"), [(CardNo(2), 1)]);
+        assert_eq!(exact("fogo"), [CardNo(4)]);
+        assert_eq!(near("fogo"), []);
+        assert_eq!(near("Rampani Growlh"), [(CardNo(3), 2)]);
+        assert_eq!(near("Crescimento Desen"), [(CardNo(3), 2)]);
+        assert_eq!(near("Crescimento"), [], "é pouco nome");
+        assert_eq!(near("Op1"), [(CardNo(5), 1)]);
+        for nothing in ["", "2", "Op", "Monster // Sorcerer"] {
+            assert_eq!(book.find(nothing), NameMatch::default(), "{nothing}");
+        }
+    }
+}
