@@ -19,19 +19,23 @@ use std::path::{Path, PathBuf};
 /// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que
 /// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome. A lista
 /// colada o levou a 738.544, e saiu dele: vem no `split-data`, o de "Trazer meus dados". O que
-/// os dois usam fica no `chunk`, que o carregador pede junto. Foi de 534.153 a 563.783 com o
+/// os dois usam fica no `chunk`, que o carregador pede junto. Foi de 534.153 a 568.248 com o
 /// passar de carta em carta: a ampliada com as vizinhas, o arrastar e as setas na lista.
+///
+/// O `split-data` foi de 163.404 a cerca de 269.700 com "Trazer meus dados": ler as respostas do
+/// banco, que são grandes, a janela dos passos e os textos do resumo e da pergunta. A tela
+/// Configurações, com o botão que o pede, fica na página.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 9] = [
-    ("grimorio-web-chunk", 83_000),
-    ("grimorio-web-split-data", 168_000),
+    ("grimorio-web-chunk", 85_000),
+    ("grimorio-web-split-data", 276_000),
     ("grimorio-web-split-deck", 575_000),
-    ("grimorio-web", 800_000),
+    ("grimorio-web", 820_000),
     ("page-chunk", 83_000),
-    ("page-split-data", 168_000),
+    ("page-split-data", 275_000),
     ("page-split-deck", 551_000),
     ("page", 784_000),
     ("store-worker", 1_927_000),
@@ -39,7 +43,7 @@ const MAX_BYTES: [(&str, u64); 9] = [
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
 /// no tamanho de cada arquivo.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 1_627_000), ("page", 1_575_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 1_758_000), ("page", 1_706_000)];
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador

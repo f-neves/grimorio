@@ -228,12 +228,16 @@ pub fn EmptyState(
     /// O que a pessoa pode fazer.
     #[prop(into)]
     text: String,
+    /// Outra saída, abaixo do texto.
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
     view! {
         <div class="state">
             <span class="state-mark" aria-hidden="true">"✦"</span>
             <h2 class="state-title">{title}</h2>
             <p class="state-text">{text}</p>
+            {children.map(|children| children())}
         </div>
     }
 }

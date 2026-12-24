@@ -15,8 +15,9 @@ use grimorio_core::card_filter::{CollectionFilter, CollectionIndex, DeckFilter};
 use grimorio_core::card_meta::TypeGroup;
 use grimorio_core::collection::{
     CardInDecks, CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit,
-    CollectionWritten, CsvAnswer, CsvCard, DeckTotals, ImportId, ImportedLine, LocationId,
-    NewCollectionCard, Place, SomeCopies, Totals, Withdrawal, WithdrawnLine, deck_totals,
+    CollectionPart, CollectionWritten, CsvAnswer, CsvCard, DeckTotals, ImportId, ImportedLine,
+    LocationId, NewCollectionCard, Place, SomeCopies, Totals, Withdrawal, WithdrawnLine,
+    deck_totals,
 };
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::deck_import::CardZone;
@@ -65,8 +66,13 @@ battery! {
     editing_with_a_new_oracle_id
     random_writes
     failures_change_nothing
+    reading_in_parts
+    a_read_tells_what_changed
+    reads_that_are_dropped
     #[ignore = "só mede e imprime tempos: rode com --include-ignored"]
     timings
+    #[ignore = "só mede e imprime tempos: rode com --include-ignored"]
+    part_timings
 }
 
 /// Uma cópia comum, sem local.
@@ -540,7 +546,29 @@ fn totals_count_real_cards(file: &File) {
     assert_eq!(pending.len(), 2);
     let count = |place: &Place| store.collection_cards(place).unwrap().len();
     assert_eq!(count(&Place::Unplaced), 3);
-    assert_eq!(count(&Place::Location(case)), 3);
+    assert_eq!(count(&Place::Location(case.clone())), 3);
+
+    // O filtro da tela conta as mesmas, em cada lugar e no total. O proxy sem edição também.
+    add(&mut store, &[at(&case, as_proxy(times(4, loose("Vale"))))]);
+    let shelves = store.shelves().unwrap();
+    let cards = store.collection_cards(&Place::Everywhere).unwrap();
+    let index = CollectionIndex::new(&cards, None);
+    for (place, pending) in [
+        (Place::Everywhere, shelves.all.pending),
+        (Place::Unplaced, shelves.unplaced.pending),
+        (Place::Location(case), shelves.locations[0].totals.pending),
+        (Place::Location(empty), shelves.locations[1].totals.pending),
+    ] {
+        let filter = CollectionFilter {
+            place: place.clone(),
+            only_pending: true,
+            ..CollectionFilter::default()
+        };
+        let found = index.filter(&cards, &filter);
+        assert_eq!(found.cards.len() as u64, pending, "{place:?}");
+        assert!(found.unsure.is_empty(), "{place:?}");
+    }
+    assert_eq!(shelves.all.pending, 3);
 }
 
 /// Antes, a tela dizia que tudo tinha entrado.
@@ -1864,6 +1892,237 @@ fn page_timings(name: &str, store: &Store) {
             index.filter(&cards, &filter);
         },
     );
+}
+
+/// `count` cartas diferentes, postas aos poucos: a importação não pode ocupar mais memória do que
+/// a leitura que se mede.
+fn fill(store: &mut Store, count: usize) {
+    let numbers: Vec<_> = (0..count).collect();
+    for part in numbers.chunks(1_000) {
+        let list: Vec<_> = part
+            .iter()
+            .map(|n| new(printing(&format!("Carta {n}"), "a")))
+            .collect();
+        let id = ImportId(format!("{count}, parte {}", part[0]));
+        store.import_collection(&id, &list).unwrap();
+    }
+}
+
+/// O resto de uma leitura, e se ela envelheceu.
+fn rest(store: &mut Store, read: u32, most: u32) -> (Vec<CollectionCard>, bool) {
+    let mut cards = Vec::new();
+    loop {
+        let part = store.next_cards(read, most).unwrap();
+        cards.extend(part.cards);
+        if !part.has_more {
+            return (cards, part.is_outdated);
+        }
+        assert!(!part.is_outdated, "só a última sabe");
+    }
+}
+
+fn reading_in_parts(file: &File) {
+    let mut store = file.store();
+    let empty = store.begin_cards(0, &Place::Everywhere, 5).unwrap();
+    assert!(empty.cards.is_empty() && !empty.has_more && !empty.is_outdated);
+    fill(&mut store, 23);
+    let whole = all(&store);
+    for most in [1, 5, 22, 23, 24] {
+        let first = store.begin_cards(7, &Place::Everywhere, most).unwrap();
+        assert_eq!(first.has_more, most < 23, "{most}");
+        assert_eq!(first.cards.len(), 23.min(most as usize));
+        let mut cards = first.cards;
+        if first.has_more {
+            let (more, is_outdated) = rest(&mut store, 7, most);
+            assert!(!is_outdated, "{most}");
+            cards.extend(more);
+        }
+        assert_eq!(cards, whole, "{most}");
+        assert_eq!(store.held_reads(), 0);
+    }
+    let nowhere = Place::Location(LocationId("nada".into()));
+    let error = store.begin_cards(8, &nowhere, 5).unwrap_err();
+    assert_eq!((error, store.held_reads()), (StoreError::NotFound, 0));
+}
+
+/// Que gravações envelhecem uma leitura. A lista dela é sempre a de antes.
+fn a_read_tells_what_changed(file: &File) {
+    let mut store = file.store();
+    fill(&mut store, 6);
+    let deck = store.create_deck("Um", None).unwrap().id;
+    let mut check = |what: &str, expected: bool, work: &dyn Fn(&mut Store)| {
+        let before = all(&store);
+        let first = store.begin_cards(1, &Place::Everywhere, 4).unwrap();
+        work(&mut store);
+        let (more, is_outdated) = rest(&mut store, 1, 4);
+        assert_eq!(is_outdated, expected, "{what}");
+        assert_eq!([first.cards, more].concat(), before, "{what}");
+    };
+    let line = |store: &Store| all(store)[0].id.clone();
+    check("nada", false, &|_| {});
+    check("quantidade", true, &|store| {
+        store.set_collection_quantity(&line(store), 9).unwrap();
+    });
+    check("carta nova", true, &|store| {
+        store
+            .add_to_collection(&new(printing("Outra", "a")))
+            .unwrap();
+    });
+    check("carta tirada", true, &|store| {
+        store.remove_from_collection(&[line(store)]).unwrap();
+    });
+    check("local novo", false, &|store| {
+        place(store, "Caixa");
+    });
+    check("mudança de local", true, &|store| {
+        let place = place(store, "Caixa");
+        store.move_collection(&[line(store)], Some(&place)).unwrap();
+    });
+    let changed = |name: &str| Printing {
+        oracle_text: "outro texto".into(),
+        ..printing(name, "a")
+    };
+    check("ficha de uma linha", true, &|store| {
+        store.remember(&[changed("Carta 3")]).unwrap();
+    });
+    check("a mesma ficha", false, &|store| {
+        store.remember(&[changed("Carta 3")]).unwrap();
+    });
+    check("ficha de fora", false, &|store| {
+        store.remember(&[changed("Ninguém")]).unwrap();
+    });
+    check("deck", false, &|store| {
+        store.add_card(&deck, &card(changed("Só no deck"))).unwrap();
+    });
+    check("gravação desfeita", false, &|store| {
+        let lines = [line(store), CollectionCardId("nada".into())];
+        store.remove_from_collection(&lines).unwrap_err();
+    });
+    check("esvaziar", true, &|store| {
+        store.clear_collection(&Place::Everywhere).unwrap();
+    });
+}
+
+fn reads_that_are_dropped(file: &File) {
+    let mut store = file.store();
+    fill(&mut store, 3_000);
+    let begin = |store: &mut Store, read| {
+        let part = store.begin_cards(read, &Place::Everywhere, 10).unwrap();
+        assert!(part.has_more);
+    };
+    for read in 1..5 {
+        begin(&mut store, read);
+    }
+    // A primeira andou, e a parada há mais tempo passou a ser a segunda: é ela que a quinta larga.
+    let whole = all(&store);
+    assert_eq!(store.next_cards(1, 10).unwrap().cards, whole[10..20]);
+    begin(&mut store, 5);
+    assert_eq!(store.held_reads(), 4);
+    assert_eq!(store.next_cards(2, 10), Err(StoreError::ReadDropped));
+    assert_eq!(store.next_cards(1, 10).unwrap().cards, whole[20..30]);
+    for read in 3..6 {
+        assert_eq!(store.next_cards(read, 10).unwrap().cards, whole[10..20]);
+    }
+    store.drop_cards(1);
+    store.drop_cards(1);
+    assert_eq!(store.next_cards(1, 10), Err(StoreError::ReadDropped));
+    assert_eq!(rest(&mut store, 3, 1_000).0, whole[20..]);
+    assert_eq!(store.held_reads(), 2);
+    store.forget_page();
+    assert_eq!(store.held_reads(), 0);
+    assert_eq!(store.next_cards(4, 10), Err(StoreError::ReadDropped));
+
+    // A memória da WebAssembly só cresce: se a largada voltasse, 40 leituras não caberiam nela.
+    let mut abandon = |turns: u32| {
+        for read in 0..turns {
+            begin(&mut store, read);
+            store.next_cards(read, 10).unwrap();
+            store.drop_cards(read);
+        }
+        memory()
+    };
+    let before = abandon(4);
+    let after = abandon(40);
+    assert!(after <= before, "de {before} a {after} MB");
+}
+
+/// Em MB. No aparelho, a conta é do sistema e não serve de prova.
+#[cfg(target_arch = "wasm32")]
+fn memory() -> usize {
+    core::arch::wasm32::memory_size(0) / 16
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn memory() -> usize {
+    0
+}
+
+/// O maior tamanho que o processo já teve, em MB, e recomeça a conta.
+#[cfg(target_os = "linux")]
+fn peak() -> usize {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status
+        .lines()
+        .find(|line| line.starts_with("VmHWM"))
+        .unwrap();
+    let size: usize = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    size / 1024
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peak() -> usize {
+    memory()
+}
+
+/// A coleção por partes de vários tamanhos: quanto o banco fica sem atender outro pedido, quanto a
+/// página fica sem responder, e a memória. Do que ocupa menos ao que ocupa mais.
+fn part_timings(file: &File) {
+    let mut store = file.store();
+    for lines in [20_000, 100_000] {
+        store.clear_collection(&Place::Everywhere).unwrap();
+        fill(&mut store, lines);
+        for most in [1_000, 5_000, 10_000, 100_000] {
+            let start = peak();
+            let mut calls = Vec::new();
+            let mut parses = Vec::new();
+            let mut longest = 0;
+            let mut read = 0;
+            let (mut has_more, mut cards) = (true, Vec::new());
+            while has_more {
+                let begun = now_ms();
+                let part = if read == 0 {
+                    store.begin_cards(1, &Place::Everywhere, most).unwrap()
+                } else {
+                    store.next_cards(1, most).unwrap()
+                };
+                let text = serde_json::to_string(&part).unwrap();
+                drop(part);
+                calls.push(now_ms() - begun);
+                longest = longest.max(text.len());
+                let begun = now_ms();
+                let part: CollectionPart = serde_json::from_str(&text).unwrap();
+                parses.push(now_ms() - begun);
+                read += part.cards.len();
+                has_more = part.has_more;
+                // A página junta em outra memória: aqui só a conta.
+                cards = part.cards;
+            }
+            drop(cards);
+            assert_eq!(read, lines);
+            let worst = |all: &[f64]| all.iter().copied().fold(0.0, f64::max);
+            say(&format!(
+                "{lines} linhas de {most} em {most}: {} partes, a primeira {:.0} ms, a pior das outras {:.0} ms, banco ao todo {:.0} ms, ler a pior {:.0} ms, mensagem de {} KiB, memória de {start} a {} MB",
+                calls.len(),
+                calls[0],
+                worst(&calls[1..]),
+                calls.iter().sum::<f64>(),
+                worst(&parses),
+                longest / 1024,
+                peak()
+            ));
+        }
+    }
 }
 
 /// 20 mil linhas de coleção e 100 decks de 100 cartas. Só mede.

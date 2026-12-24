@@ -18,20 +18,21 @@ use leptos::{ev, prelude::*, wasm_bindgen::JsCast, web_sys};
 use leptos_router::hooks::use_params_map;
 
 use crate::{
-    DialogNotices, Notices,
+    Notices,
     add_card::{AddCard, Cards, focus_on},
     browser::decimal,
     card_viewer::{CardViewer, ViewedCard, Viewer},
-    deck_code::{Code, CodeError, DeckCode, ListCode},
+    deck_code::{Code, DeckCode, ListCode},
     deck_list::DeckList,
     deck_view::{Filter, Order, Section, ZONES, colors, sections, zone_label},
-    dialogs::{Action, ActionMenu, ConfirmDialog, Dialog, Placement},
+    dialogs::{Action, ActionMenu, ConfirmDialog, Dialog},
     failure::can_retry,
     icons,
     images::{ART, SMALL, card_image},
     import_list::ImportSlots,
     modal::Modal,
     open_deck::{OpenDeck, OpenDecks},
+    part_window::{MissingCode, PartWindow},
     parts::{
         Badge, Button, ButtonKind, ColorPips, EmptyState, ErrorState, Icon, IconButton, Loading,
         Stepper, color_name, pip_class, typed_quantity,
@@ -251,52 +252,6 @@ pub(crate) fn DeckScreen() -> impl IntoView {
     }
 }
 
-/// Um pedaço do código não chegou.
-#[component]
-fn MissingCode(
-    error: CodeError,
-    /// O que não abriu.
-    what: &'static str,
-    /// Falta gravar algo? Recarregar agora o perderia.
-    is_writing: Signal<bool>,
-    #[prop(into)] on_retry: Callback<()>,
-) -> impl IntoView {
-    let access = expect_context::<Notices>().access;
-    match error {
-        CodeError::Outdated => {
-            let wait = move || {
-                is_writing
-                    .get()
-                    .then_some("Falta gravar uma mudança. Espere um instante para recarregar.")
-            };
-            let reload = || {
-                let _ = window().location().reload();
-            };
-            view! {
-                <ErrorState
-                    title=format!("Recarregue para abrir {what}")
-                    text=access.explain(&StoreError::OutdatedPage)
-                />
-                <Button disabled=is_writing on_click=reload>
-                    "Recarregar"
-                </Button>
-                <p class="state-text" role="status">
-                    {wait}
-                </p>
-            }
-            .into_any()
-        }
-        CodeError::Unreached => view! {
-            <ErrorState
-                title=format!("Não consegui abrir {what}")
-                text=access.advice.unreached
-                on_retry
-            />
-        }
-        .into_any(),
-    }
-}
-
 /// Tudo daqui para baixo vai no pedaço do deck (`deck_code.rs`).
 pub(crate) fn deck_view(deck: &OpenDeck, cards: Rc<dyn CardSearch>) -> AnyView {
     let deck = *deck;
@@ -304,8 +259,7 @@ pub(crate) fn deck_view(deck: &OpenDeck, cards: Rc<dyn CardSearch>) -> AnyView {
     view! { <OpenedDeck deck/> }.into_any()
 }
 
-/// A janela de importar uma lista. O que vai dentro dela é outro pedaço, pedido na primeira
-/// vez que ela abre. Se ele não chega, o deck continua aberto.
+/// A janela de importar uma lista, cujo conteúdo é outro pedaço.
 #[component]
 fn ImportWindow(modal: Modal, deck: OpenDeck, done: RwSignal<String>) -> impl IntoView {
     let code = ListCode::new();
@@ -315,43 +269,15 @@ fn ImportWindow(modal: Modal, deck: OpenDeck, done: RwSignal<String>) -> impl In
         done,
         body: RwSignal::new(None),
     };
-    Effect::new(move || {
-        if modal.is_open() {
-            untrack(|| code.load());
-        }
-    });
-    let decks = expect_context::<OpenDecks>();
-    let is_writing = Signal::derive(move || decks.is_writing());
-    // O botão tocado some, e o foco iria com ele.
-    let retry = move |()| {
-        focus_on(".part-wait");
-        code.load();
-    };
-    let wait = move || match code.get() {
-        Code::Missing(error) => {
-            view! { <MissingCode error what="a importação" is_writing on_retry=retry/> }.into_any()
-        }
-        _ => view! { <Loading/> }.into_any(),
-    };
-    let inside = move || match slots.body.get() {
-        Some(body) => body.run(),
-        None => view! {
-            <div class="part-wait" tabindex="-1" autofocus>
-                {wait}
-            </div>
-            <DialogNotices/>
-            <div class="dialog-buttons">
-                <Button kind=ButtonKind::Ghost on_click=move || modal.close()>
-                    "Cancelar"
-                </Button>
-            </div>
-        }
-        .into_any(),
-    };
     view! {
-        <Dialog modal title="Importar lista" placement=Placement::Full>
-            {inside}
-        </Dialog>
+        <PartWindow
+            modal
+            title="Importar lista"
+            what="a importação"
+            error=Signal::derive(move || code.error())
+            load=Callback::new(move |()| code.load())
+            body=slots.body
+        />
         // As perguntas da importação, que vivem com a tela.
         {move || match code.get() {
             Code::Ready(view) => Some(view(&slots)),

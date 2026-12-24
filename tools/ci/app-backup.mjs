@@ -285,6 +285,56 @@ await prove(out, {
     checkBank('depois-dos-cortes');
     return notes.join('; ');
   }),
+  'a página recarrega, ou o Android recria a tela, com a gravação em curso: a tela volta, e entra tudo ou nada': offline(async () => {
+    const reload = async () => {
+      await run('window.isOld = true');
+      await send('Page.reload');
+      await until('a tela não voltou', async () => (await run('!window.isOld')) && (await device.isReady()), 60_000);
+    };
+    // Com a opção "não manter atividades", o Android destrói a tela que sai da frente e guarda o processo.
+    const recreate = async () => {
+      device.shell('settings put global always_finish_activities 1');
+      try {
+        device.shell('input keyevent HOME');
+        await until('o Android não destruiu a tela (não é defeito do aplicativo)', () => !device.shell('dumpsys activity activities').includes(`${device.PACKAGE}/.MainActivity`) || /mFinishing=true|state=DESTROYED/.test(device.shell('dumpsys activity activities | grep -A40 MainActivity')), 15_000);
+        await start();
+      } finally {
+        device.shell('settings put global always_finish_activities 0');
+      }
+    };
+    const notes = [];
+    for (const [what, act] of [['recarregada', reload], ['recriada', recreate]]) {
+      await stop();
+      root(`cat ${device.DATABASE} > ${SAVED}`);
+      await start();
+      await bring();
+      await choose(big);
+      await shows(BIG);
+      await press(BRING_BIG);
+      await offers(YES);
+      const old = pid();
+      await press(YES);
+      const isWriting = () => root(`ls ${device.DATABASE}-journal 2>/dev/null || true`) !== '';
+      await until('a gravação não começou', isWriting, 30_000);
+      const begin = Date.now();
+      await act();
+      const took = seconds(begin);
+      const isSame = pid() === old;
+      const wasOpen = isWriting();
+      await until('a gravação não acabou', () => !isWriting(), 60_000);
+      await isClean();
+      // O banco responde à página nova.
+      await ask({ list: {} });
+      await stop();
+      const { content, entered } = read(`gravacao-${what}`);
+      const isIn = entered === imports + 1;
+      const wrong = difference(isIn ? plus(big) : kept, content);
+      if (wrong) throw new Error(`${what}, entrou pela metade: ${wrong}`);
+      notes.push(`${what}: a tela voltou em ${took}, ${isSame ? 'com o mesmo processo' : 'com outro processo'}, ${wasOpen ? 'ainda gravando' : 'com a gravação já acabada'}; ${isIn ? 'entrou tudo' : 'não entrou nada'}`);
+      root(`cat ${SAVED} > ${device.DATABASE}`);
+    }
+    return notes.join('. ');
+  }),
   'o arquivo grande entra inteiro, e a memória não o acompanha': offline(async () => {
     await restart();
     await send('HeapProfiler.collectGarbage');

@@ -17,6 +17,7 @@ pub mod deck_stats;
 pub mod decks;
 pub mod format_rules;
 pub mod import;
+pub mod scan;
 pub mod search;
 pub mod storage;
 pub mod tags;
