@@ -142,7 +142,9 @@ fn OpenCards(viewer: Viewer, card: Memo<Option<ViewedCard>>, name: Memo<String>)
         request_animation_frame(move || {
             let active = document().active_element();
             let is_lost = active.is_none_or(|active| active.tag_name() == "BODY");
-            if let Some(stage) = stage.get_untracked().filter(|_| is_lost) {
+            // A janela pode ter fechado neste meio-tempo.
+            let stage = stage.try_get_untracked().flatten();
+            if let Some(stage) = stage.filter(|_| is_lost) {
                 let _ = stage.focus();
             }
         });

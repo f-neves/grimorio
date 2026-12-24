@@ -1134,6 +1134,12 @@ select.field {
   user-select: none;
 }
 
+/* Lugar para um nome de duas linhas: sem ele os botões andariam ao trocar de carta. */
+.dialog:has(.card-stage) .dialog-title {
+  align-content: center;
+  min-height: 2lh;
+}
+
 .card-slide {
   position: absolute;
   inset: 0;
