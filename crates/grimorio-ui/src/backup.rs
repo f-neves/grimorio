@@ -746,7 +746,7 @@ fn without_summary(backup: &Backup, title: &'static str) -> AnyView {
     let is_new = backup.step.get_untracked() == Step::Entered;
     let totals = entered.and_then(|entered| entered.totals);
     let has_decks = totals.is_some_and(|totals| totals.decks > 0);
-    let when = entered.map(|entered| day(entered.at)).unwrap_or_default();
+    let when = entered.map_or_default(|entered| day(entered.at));
     page(
         title,
         vec![

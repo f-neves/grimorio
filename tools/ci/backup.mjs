@@ -304,7 +304,7 @@ async function prove(browser, origin) {
   await choose(small);
   await press('Trazer 1 deck');
   await until('a pergunta', `ui.button('Trazer mesmo assim')`);
-  await says('o deck renomeado não some da pergunta', 'já entrou inteiro', 'Trazer de novo pode repetir os decks, mesmo os que mudaram de nome aqui.');
+  await says('o deck renomeado não some da pergunta', 'já entraram só os decks', 'Trazer de novo pode repetir os decks, mesmo os que mudaram de nome aqui.');
   expect('e a tela não diz que ele saiu daqui', false, /recupera|aqui agora|mais aqui/.test(await run('ui.step()')));
 
   // A resposta se perde depois de gravar.
