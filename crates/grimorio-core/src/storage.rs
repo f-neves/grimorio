@@ -35,6 +35,9 @@ pub enum StoreError {
     NameTaken,
     /// O usuário já tem todas as etiquetas que cabem.
     TooManyTags,
+    /// O banco já largou esta leitura por partes, por haver outras mais novas. A tela lê do
+    /// começo.
+    ReadDropped,
     /// O pedido não faz sentido, como uma carta sem nome.
     Invalid(Cow<'static, str>),
     /// Falha do banco ou do caminho até ele. O texto é para diagnóstico.
@@ -60,6 +63,7 @@ impl fmt::Display for StoreError {
                 f,
                 "já são 5 mil etiquetas, contando as importadas, o máximo"
             ),
+            Self::ReadDropped => write!(f, "a leitura foi largada antes do fim"),
             Self::Invalid(reason) => write!(f, "pedido inválido: {reason}"),
             Self::Failed(detail) => write!(f, "falha no banco: {detail}"),
         }
