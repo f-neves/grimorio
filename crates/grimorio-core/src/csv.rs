@@ -7,7 +7,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::collection::{CollectionCard, CsvCard, LocationId, NewCollectionCard};
-use crate::import::{MOST_ROWS, is_scryfall_id, uuid};
+use crate::import::{MOST_ROWS, scryfall_id};
 use crate::search::{FoundCard, Progress, Search, SearchError};
 use crate::text::{fold_accents, is_space, trim};
 
@@ -211,7 +211,7 @@ impl CsvRow {
     /// O id da impressão, se é um que o Scryfall aceita.
     pub fn printing_id(&self) -> Option<String> {
         let id = self.scryfall_id.as_deref();
-        id.filter(|id| is_scryfall_id(id)).and_then(uuid)
+        id.and_then(scryfall_id)
     }
 
     /// O arquivo diz que carta física é, e não só o nome dela? O inglês sozinho não diz: há

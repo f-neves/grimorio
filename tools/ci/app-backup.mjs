@@ -338,7 +338,7 @@ await prove(out, {
     const sent = seconds(begin);
     await press(BRING_BIG);
     await offers(YES);
-    await says('Nada do que ele traz está aqui agora.', 'O último backup entrou em');
+    await says(`Este arquivo traz ${BIG}.`, 'O último backup entrou em');
     const writing = Date.now();
     await press(YES);
     await offers(END, 180_000);
