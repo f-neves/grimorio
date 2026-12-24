@@ -17,7 +17,8 @@ import zipfile
 from pathlib import Path
 
 PACKAGE = "com.neves.grimorio.prova"
-ROOT = f"/sdcard/Android/data/{PACKAGE}/files/capturas"
+ROOT = f"/sdcard/Android/data/{PACKAGE}/files/capturas/teste"
+PILOT = ROOT.replace("teste", "ensaio")
 CARDS = 8
 ADB = str(Path(__import__("os").environ["ANDROID_HOME"]) / "platform-tools" / "adb")
 apk, out, part = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
@@ -146,6 +147,8 @@ def installs():
     launch()
     wait("Prova Captura")
     shot("01-comeco")
+    tap("Abrir o teste")
+    wait("Começar")
 
 
 def denied():
@@ -182,7 +185,7 @@ def killed():
     shell(f"am force-stop {PACKAGE}")
     before = folders()
     launch()
-    wait("Prova Captura")
+    tap("Abrir o teste")
     left = wait(r"Primeira metade: faltam \d+ cartas\.")["text"]
     after = folders()
     need(sorted(after) == ["001-boa", "002-boa", "sessao.json"], f"sobrou no disco: {after}")
@@ -200,6 +203,7 @@ def between_names():
     root(f"mv {folder}/002-boa {folder}/trocando")
     root(f"mkdir {folder}/gravando")
     launch()
+    tap("Abrir o teste")
     wait("Continuar")
     need("002-boa" in folders() and "trocando" not in folders() and "gravando" not in folders(), f"ficou {folders()}")
 
@@ -256,15 +260,13 @@ def quick_half(condition):
     """Uma metade com uma captura só, e o resto pulado: para o que vem depois, basta."""
     capture(1)
     while True:
-        node = find(r"Próxima pilha|Abrir a câmera|Pular|Terminar esta metade")
+        node = find(r"Próxima pilha|Abrir a câmera|Pular|Terminar .*")
         if node:
             touch(node)
-            if node["text"] == "Terminar esta metade":
+            if node["text"].startswith("Terminar"):
                 break
         time.sleep(0.5)
-    wait(r".* metade pronta")
-    names = folders()
-    need(f"001-{condition}" in names and f"00{CARDS}-{condition}.pulada" in names, f"ficou {names}")
+    wait(r".* metade pronta|Ensaio pronto")
 
 
 def quick_first():
@@ -288,7 +290,7 @@ def copy_out(expected):
     tap(r"(?i)save")
     wait("Cópia pronta e conferida", timeout=120)
     shot("10-copiada")
-    place = root("find /sdcard/ -name prova-captura-boa.zip").splitlines()
+    place = root("find /sdcard/ -name prova-captura-teste-boa.zip").splitlines()
     need(len(place) == 1, f"achei {place}")
     root(f"cp {place[0]} /data/local/tmp/copia.zip && chmod 644 /data/local/tmp/copia.zip")
     adb("pull", "/data/local/tmp/copia.zip", str(out / "copia.zip"))
@@ -359,7 +361,6 @@ def no_space():
 def full_during():
     """O disco enche com a câmera aberta: para na carta e guarda o que há."""
     shell("input keyevent BACK")
-    wait("Prova Captura")
     tap("Continuar")
     tap("Abrir a câmera")
     wait("Capturar")
@@ -397,8 +398,8 @@ def erases_all():
     wait("Apagar tudo\\?")
     tap("Apagar tudo")
     wait("Começar")
-    left = root(f"find {ROOT}/ -type f").replace("//", "/")
-    need(left == f"{ROOT}/.nomedia", f"sobrou {left}")
+    left = root(f"find {ROOT} -type f")
+    need(not left, f"sobrou {left}")
 
 
 def times():
@@ -414,6 +415,37 @@ def times():
     need("medida" not in left, f"os modelos ficaram no celular: {left}")
     tap("Voltar ao começo")
     return "\n    " + result.replace("\n", "\n    ")
+
+
+def pilot():
+    """O ensaio não mexe no teste: grava, copia, recebe um APK por cima e é apagado, e o teste fica."""
+    sums = f"find {ROOT} -type f | sort | xargs md5sum"
+    before = root(sums)
+    need("captura.json" in before, "não há teste gravado para proteger")
+    shell("input keyevent BACK")
+    tap("Abrir o ensaio")
+    tap("Começar")
+    quick_half("boa")
+    shot("16-ensaio")
+    tap("Preparar para copiar")
+    tap("save")
+    wait("Cópia pronta e conferida", timeout=120)
+    need(root("find /sdcard/ -name prova-captura-ensaio.zip"), "a cópia do ensaio não está lá")
+    need("Success" in adb("install", "-r", str(apk)), "não instalou por cima")
+    launch()
+    tap("Abrir o ensaio")
+    wait("O ensaio está pronto.*")
+    need(root(sums) == before, "a troca de APK mexeu no teste")
+    tap("Apagar tudo e recomeçar")
+    wait(r"Apagar tudo\?")
+    tap("Apagar tudo")
+    wait("Começar")
+    need(not root(f"find {PILOT} -type f"), "o ensaio não foi apagado")
+    need(root(sums) == before, "apagar o ensaio mexeu no teste")
+    shell("input keyevent BACK")
+    tap("Abrir o teste")
+    wait("Preparar para copiar")
+    return f"{len(before.splitlines())} arquivos do teste iguais no fim"
 
 
 def full_version():
@@ -464,6 +496,7 @@ STEPS = {
         ("primeira metade, curta", quick_first),
         ("volta ao começo", lambda: tap("Parar por agora")),
         ("mede os tempos", times),
+        ("ensaio, troca de APK e teste separados", pilot),
         ("sem queda e sem rede", quiet),
     ],
     "apagar": [

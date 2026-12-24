@@ -23,15 +23,19 @@ import java.util.zip.ZipOutputStream
 class Session private constructor(private val folder: File, private val info: JSONObject) {
     val recipe = Recipe.of(info.getString("recipe"))
     val cards = info.getInt("cards")
-    val piles = Pile.plan(cards)
+    val round = Round.entries.first { it.key == info.getString("round") }
+    val piles = info.getJSONArray("piles").let { list ->
+        Pile.restore((0 until list.length()).map(list::getJSONObject).map { it.getString("key") to it.getInt("size") })
+    }
 
     var second: Condition?
         get() = info.optString("second").takeIf { it.isNotEmpty() }?.let(Condition::of)
         set(value) = change { put("second", value!!.key) }
 
-    /** A metade que falta terminar: a primeira, a segunda, ou nenhuma. */
+    /** A metade que falta terminar: a primeira, a segunda, ou nenhuma (2). O ensaio só tem a primeira. */
     val half: Int get() = when {
         next(Condition.GOOD) != null -> 0
+        round.halves == 1 -> 2
         second?.let { next(it) == null } ?: false -> 2
         else -> 1
     }
@@ -125,7 +129,7 @@ class Session private constructor(private val folder: File, private val info: JS
             zip.setLevel(Deflater.NO_COMPRESSION)
             val files = (listOf(File(folder, INFO), timings) + filesOf(condition).sorted()).filter { it.exists() }
             for (file in files) {
-                zip.putNextEntry(ZipEntry("${folder.name}/${file.relativeTo(folder).path}"))
+                zip.putNextEntry(ZipEntry("${round.key}-${folder.name}/${file.relativeTo(folder).path}"))
                 file.inputStream().use { it.copyTo(zip, 1 shl 16) }
                 zip.closeEntry()
                 count++
@@ -207,25 +211,26 @@ class Session private constructor(private val folder: File, private val info: JS
         private const val DRAFT = "gravando"
         private const val OLD = "trocando"
 
-        /** A sessão guardada, se houver. Só existe uma por vez. */
-        fun open(root: File): Session? {
-            val folder = root.listFiles().orEmpty().filter { File(it, INFO).exists() }.maxByOrNull { it.name } ?: return null
+        /** A gravação guardada, se houver. Só existe uma de cada por vez. */
+        fun open(root: File, round: Round): Session? {
+            val folder = File(root, round.key).listFiles().orEmpty().filter { File(it, INFO).exists() }.maxByOrNull { it.name } ?: return null
             return Session(folder, JSONObject(File(folder, INFO).readText())).also { it.sweep() }
         }
 
-        fun start(root: File, recipe: Recipe): Session {
+        fun start(root: File, round: Round, recipe: Recipe): Session {
             root.mkdirs()
             // Fora da galeria.
             File(root, ".nomedia").createNewFile()
-            val folder = File(root, SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date()))
+            val folder = File(File(root, round.key), SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date()))
             check(folder.mkdirs()) { "não consegui criar a pasta da sessão" }
             val info = JSONObject()
                 .put("app", BuildConfig.VERSION_NAME)
                 .put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
                 .put("android", Build.VERSION.SDK_INT)
-                .put("cards", BuildConfig.CARDS)
+                .put("round", round.key)
+                .put("cards", round.cards)
                 .put("recipe", recipe.key)
-                .put("piles", JSONArray(Pile.plan(BuildConfig.CARDS).map { JSONObject().put("key", it.key).put("size", it.size) }))
+                .put("piles", JSONArray(Pile.plan(round.cards).map { JSONObject().put("key", it.key).put("size", it.size) }))
             save(File(folder, INFO), info)
             return Session(folder, info)
         }

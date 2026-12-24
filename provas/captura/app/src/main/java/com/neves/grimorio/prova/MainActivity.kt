@@ -37,6 +37,7 @@ import java.util.concurrent.Executors
 class MainActivity : ComponentActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var frame: FrameLayout
+    private var round = Round.PILOT
     private var session: Session? = null
     private var rig: CameraRig? = null
 
@@ -67,19 +68,34 @@ class MainActivity : ComponentActivity() {
             WindowInsetsCompat.CONSUMED
         }
         setContentView(frame)
+        // Aberto de novo pela tela de arquivos: volta para a gravação que estava sendo copiada.
         packing = savedInstanceState?.getString(PACKING)?.let(Condition::of)
+        savedInstanceState?.getString(ROUND)?.let(Round::valueOf)?.let(::choose)
         onBackPressedDispatcher.addCallback(this) {
             if (isBusy) return@addCallback
-            if (frame.tag == HOME) finish() else home()
+            when (frame.tag) {
+                START -> finish()
+                HOME -> start()
+                else -> home()
+            }
         }
-        session = Session.open(root)
-        home()
+        if (packing == null) start() else home()
+    }
+
+    /** Passa a trabalhar no ensaio ou no teste. */
+    private fun choose(which: Round) {
+        round = which
+        session = null
+        guarded { session = Session.open(root, which) }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         // A tela de arquivos pode derrubar esta atividade enquanto a pessoa escolhe a pasta.
-        packing?.let { outState.putString(PACKING, it.key) }
+        packing?.let {
+            outState.putString(PACKING, it.key)
+            outState.putString(ROUND, round.name)
+        }
     }
 
     override fun onDestroy() {
@@ -90,23 +106,45 @@ class MainActivity : ComponentActivity() {
 
     // ---------- telas ----------
 
+    /** A primeira tela: o ensaio ou o teste. */
+    private fun start() {
+        closeCamera()
+        session = null
+        show(START) {
+            title("Prova Captura")
+            text("Grava fotos das suas cartas para comparar, no computador, os jeitos de reconhecê-las. Nada sai deste celular: o aplicativo não tem acesso à internet.")
+            for (which in Round.entries) {
+                heading("${which.title}: ${which.cards} cartas")
+                text(if (which == Round.PILOT) "Uns 3 minutos. Faça primeiro, copie para o computador e espere o ok." else "Duas metades de uns 20 minutos. Dá para parar e continuar outro dia.")
+                button("Abrir o ${which.title.lowercase()}", isMain = which == Round.PILOT) {
+                    choose(which)
+                    home()
+                }
+            }
+            text("As fotos do ensaio e do teste ficam separadas. Não desinstale este aplicativo antes de copiar: desinstalar apaga as fotos.")
+        }
+    }
+
     private fun home() {
         closeCamera()
         val session = session
         show(HOME) {
-            title("Prova Captura")
-            text("Grava fotos das suas cartas para comparar, no computador, os jeitos de reconhecê-las. Nada sai deste celular: o aplicativo não tem acesso à internet.")
+            title("${round.title}: ${round.cards} cartas")
             if (session == null) {
-                text("São ${BuildConfig.CARDS} cartas em duas metades de uns 20 minutos. Dá para parar e continuar outro dia.")
-                val small = Recipe.SMALL
-                space(small, BuildConfig.CARDS)
-                button("Começar", isMain = true) { begin(small) }
-                button("Começar na versão completa (${size(Recipe.FULL.bytes * BuildConfig.CARDS)} por metade)") { begin(Recipe.FULL) }
+                space(Recipe.SMALL, round.cards)
+                button("Começar", isMain = true) { begin(Recipe.SMALL) }
+                if (round == Round.TEST) button("Começar na versão completa (${size(Recipe.FULL.bytes * round.cards)} por metade)") { begin(Recipe.FULL) }
+                button("Voltar ao começo") { start() }
                 return@show
             }
             val half = session.half
             if (half == 2) {
-                text("As duas metades estão prontas. Falta copiar para o computador.")
+                text(if (round == Round.PILOT) "O ensaio está pronto. Copie para o computador e espere o ok antes do teste." else "As duas metades estão prontas. Falta copiar para o computador.")
+            } else if (round == Round.PILOT) {
+                val left = session.cards - (session.next(Condition.GOOD) ?: 1) + 1
+                text("Faltam $left cartas.")
+                space(session.recipe, left)
+                button("Continuar", isMain = true) { resume() }
             } else {
                 val condition = session.condition(half)
                 val left = condition?.let { c -> session.next(c)?.let { next -> session.cards - next + 1 } } ?: session.cards
@@ -117,17 +155,18 @@ class MainActivity : ComponentActivity() {
             for (condition in listOfNotNull(Condition.GOOD, session.second)) half(session, condition)
             if (session.sample(1).isNotEmpty()) {
                 heading("Tempos deste celular")
-                text(if (session.timings.exists()) "Já medidos. O resultado vai junto na cópia." else "Leva uns 3 minutos, com o celular parado na mesa. Faça antes de copiar a última metade: o resultado vai junto.")
+                text(if (session.timings.exists()) "Já medidos. O resultado vai junto na cópia." else "Leva uns 3 minutos, com o celular parado na mesa. Faça antes de copiar: o resultado vai junto.")
                 button("Medir tempos") { measure(session) }
                 if (session.timings.exists()) button("Ver o resultado") { timings(session) }
             }
             button("Apagar tudo e recomeçar") {
-                ask("Apagar tudo?", "Apaga as duas metades deste aplicativo. O que você já copiou para outra pasta continua lá.", "Apagar tudo") {
+                ask("Apagar tudo?", "Apaga só as fotos do ${round.title.lowercase()} neste aplicativo. O que você já copiou para outra pasta continua lá.", "Apagar tudo") {
                     session.eraseAll()
                     this@MainActivity.session = null
                     home()
                 }
             }
+            button("Voltar ao começo") { start() }
         }
     }
 
@@ -147,7 +186,7 @@ class MainActivity : ComponentActivity() {
         text("$count cartas gravadas, ${size(session.bytes(condition))}." + if (copied) " Já copiada." else "")
         button("Preparar para copiar") { choosePlace(session, condition) }
         // Pela metade não se apaga sozinha: as cartas que faltam contariam como feitas.
-        if (session.next(condition) == null) {
+        if (session.round.halves > 1 && session.next(condition) == null) {
             button("Apagar esta metade") {
                 val warning = if (copied) "Confira antes se o arquivo abre no computador." else "ATENÇÃO: esta metade ainda não foi copiada. As fotos se perdem."
                 ask("Apagar esta metade?", warning, "Apagar") {
@@ -164,8 +203,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun begin(recipe: Recipe) {
-        if (!hasSpace(recipe.bytes * BuildConfig.CARDS)) return
-        guarded { session = Session.start(root, recipe) }
+        if (!hasSpace(recipe.bytes * round.cards)) return
+        guarded { session = Session.start(root, round, recipe) }
         if (session != null) resume()
     }
 
@@ -312,7 +351,7 @@ class MainActivity : ComponentActivity() {
         title("${pile.title}: pilha pronta")
         text("Toque na foto que saiu fora da moldura para regravar aquela carta.")
         val next = session.next(condition)
-        button(if (next == null) "Terminar esta metade" else "Próxima pilha", isMain = true) {
+        button(if (next == null && session.round == Round.PILOT) "Terminar o ensaio" else if (next == null) "Terminar esta metade" else "Próxima pilha", isMain = true) {
             if (next == null) halfDone(session, condition) else resume()
         }
         for (row in session.cardsOf(pile).chunked(3)) {
@@ -337,10 +376,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun halfDone(session: Session, condition: Condition) = show("half") {
-        title(if (condition == Condition.GOOD) "Primeira metade pronta" else "Segunda metade pronta")
-        text("Agora copie para o computador. Depois de copiar, você pode apagar esta metade e ganhar o espaço de volta.")
+        val isPilot = session.round == Round.PILOT
+        title(if (isPilot) "Ensaio pronto" else if (condition == Condition.GOOD) "Primeira metade pronta" else "Segunda metade pronta")
+        text(if (isPilot) "Meça os tempos, copie para o computador e espere o ok antes de fazer o teste." else "Agora copie para o computador. Depois de copiar, você pode apagar esta metade e ganhar o espaço de volta.")
         button("Preparar para copiar", isMain = true) { choosePlace(session, condition) }
-        if (condition == Condition.GOOD) button("Seguir para a segunda metade") { resume() } else if (!session.timings.exists()) button("Medir tempos antes de copiar") { measure(session) }
+        if (!isPilot && condition == Condition.GOOD) button("Seguir para a segunda metade") { resume() } else if (!session.timings.exists()) button("Medir tempos antes de copiar") { measure(session) }
         button("Parar por agora") { home() }
     }
 
@@ -409,12 +449,14 @@ class MainActivity : ComponentActivity() {
             return tell("Falta espaço para a cópia", "A cópia ocupa ${size(need)}, e há ${size(free())} livres. Libere ${size(need + COPY_MARGIN - free())}.")
         }
         packing = condition
-        val name = "prova-captura-${condition.key}.zip"
-        runCatching { pickPlace.launch(name) }.onFailure {
+        runCatching { pickPlace.launch(fileName(session, condition)) }.onFailure {
             packing = null
             tell("Não abriu a tela de arquivos", it.message ?: it.toString())
         }
     }
+
+    private fun fileName(session: Session, condition: Condition) =
+        "prova-captura-${session.round.key}" + (if (session.round.halves > 1) "-${condition.key}" else "") + ".zip"
 
     private fun pack(condition: Condition, place: Uri) {
         val session = session ?: return
@@ -449,7 +491,7 @@ class MainActivity : ComponentActivity() {
             isBusy = false
             show("packed") {
                 title("Cópia pronta e conferida")
-                text("Está na pasta que você escolheu, com o nome prova-captura-${condition.key}.zip.")
+                text("Está na pasta que você escolheu, com o nome ${fileName(session, condition)}.")
                 text("Ligue o celular ao computador pelo cabo e copie esse arquivo. Depois apague o arquivo da pasta: o aplicativo não apaga por você.")
                 button("Voltar ao começo", isMain = true) { home() }
             }
@@ -509,7 +551,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
+        const val START = "start"
         const val HOME = "home"
+        const val ROUND = "round"
         const val PACKING = "packing"
 
         /** O que o teste nunca ocupa, para o celular não ficar sem espaço. */
