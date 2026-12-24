@@ -24,7 +24,7 @@ function world() {
   for (const number of [97, 98, 99, 100]) put(nameOf(number), `apk ${number}`);
   put(LATEST, 'apk 100');
   const sim = {
-    files, nameOf, runs: { ci: {}, app: { 97: 'success', 98: 'success', 99: 'success', 100: 'success' } }, expired: [], jobs: [JOB, SEARCH], failsRename: false, failsEdit: 0, said: [],
+    files, nameOf, runs: { ci: {}, app: { 97: 'success', 98: 'success', 99: 'success', 100: 'success' } }, expired: [], jobs: [JOB, SEARCH], failsRename: false, failsEdit: 0, said: [], logged: [],
     body: `**Montagem 100**, commit [aaaaaaa](https://github.com/${REPO}/commit/${shaOf(100)}), de 24/12/2026 às 17:08.\r\n\r\nSHA-256: \`${sum('apk 100')}\`\r\n`,
   };
   const option = (args, name) => args[args.indexOf(name) + 1];
@@ -68,7 +68,7 @@ function world() {
     }
   };
   // GITHUB_RUN_ID é a rodada do emulador.
-  const page = (env = {}) => apkPage({ gh, env: { GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: '7', ...env }, say: (text) => sim.said.push(text) });
+  const page = (env = {}) => apkPage({ gh, env: { GITHUB_REPOSITORY: REPO, GITHUB_RUN_ID: '7', ...env }, say: (text, isLog) => (isLog ? sim.logged : sim.said).push(text) });
   return Object.assign(sim, {
     page,
     build(number, text = `apk ${number}`) {
@@ -88,7 +88,9 @@ function world() {
     builds(chosen) {
       sim.said.length = 0;
       page().builds(chosen);
-      return Object.fromEntries(sim.said.at(-1).split('\n').map((line) => line.split('=')));
+      // É o que vai ao GITHUB_OUTPUT: só pode ter estas linhas.
+      assert.equal(sim.said.length, 1);
+      return Object.fromEntries(sim.said[0].split('\n').map((line) => line.split('=')));
     },
     fixed: () => files.get(LATEST)?.text,
     top: () => Number(/\*\*Montagem (\d+)\*\*/.exec(sim.body)[1]),
@@ -241,7 +243,7 @@ test('o APK do topo venceu: prova por cima da mais nova que ainda tem arquivo, e
   sim.expired = [97, 98, 99, 100];
   const { previous } = sim.builds();
   assert.equal(previous, '101');
-  assert.ok(sim.said.some((line) => line.startsWith('::warning::')));
+  assert.ok(sim.logged.some((line) => line.startsWith('::warning::')));
   sim.runs.ci[102] = 'success';
   sim.start(102, '7', previous);
   sim.page().finished(102);
@@ -263,15 +265,19 @@ test('o texto que não gravou depois da troca é acertado, sem perder o resultad
   sim.build(101);
   sim.runs.ci[101] = 'success';
   sim.start(101);
-  // Grava o resultado, troca o arquivo e falha ao gravar o texto do topo.
-  sim.failsEdit = 2;
+  // Grava o resultado e a aprovação, troca o arquivo e falha ao gravar o texto do topo.
+  sim.failsEdit = 3;
   assert.throws(() => sim.page().finished(101), /não gravou/);
   assert.equal(sim.fixed(), 'apk 101');
   assert.equal(sim.top(), 100);
-  assert.match(sim.line(101), /Emulador: \*\*passou\*\*/);
+  assert.match(sim.line(101), /aprovada\*\*.*Emulador: \*\*passou\*\*/);
   sim.failsEdit = 0;
+  // Quem só lê também vê a troca, e não fala no meio da saída do passo.
+  sim.build(102);
+  assert.equal(sim.builds().previous, '101');
   sim.page().promote();
   isAt(sim, 101);
+  assert.match(sim.body, /CI: \*\*passou\*\*.*\n\nSHA-256/);
 });
 
 test('a troca que não gravou o texto não deixa a montagem seguinte apagar a do topo', () => {
@@ -279,7 +285,7 @@ test('a troca que não gravou o texto não deixa a montagem seguinte apagar a do
   sim.build(101);
   sim.runs.ci[101] = 'success';
   sim.start(101);
-  sim.failsEdit = 2;
+  sim.failsEdit = 3;
   assert.throws(() => sim.page().finished(101));
   sim.failsEdit = 0;
   for (let number = 102; number < 108; number += 1) sim.build(number);
@@ -292,7 +298,7 @@ test('arquivo fixo que não é de nenhuma montagem: falha com aviso', () => {
   sim.build(101);
   const file = sim.files.get(LATEST);
   sim.files.set(LATEST, { ...file, text: 'estranho', digest: `sha256:${sum('estranho')}` });
-  assert.throws(() => sim.page().promote(), /nem o de nenhuma montagem da lista/);
+  assert.throws(() => sim.page().promote(), /nem o de uma montagem aprovada da lista/);
 });
 
 test('troca parada entre as duas renomeações: o arquivo fixo volta', () => {
@@ -344,4 +350,31 @@ test('repetição verde depois de falha vale, e a página diz que falhou antes',
   sim.prove(101, '8');
   isAt(sim, 101);
   assert.match(sim.line(101), /\*\*passou\*\*.*runs\/8.*tinha \[falhado\]\(\S*runs\/7\)/);
+});
+
+test('o arquivo fixo é de uma montagem que não foi aprovada: falha com aviso', () => {
+  for (const [ci, job] of [['success', { ...JOB, conclusion: 'cancelled' }], ['failure', JOB]]) {
+    const sim = world();
+    sim.build(101);
+    sim.runs.ci[101] = ci;
+    sim.jobs = [job, SEARCH];
+    sim.prove(101);
+    const file = sim.files.get(sim.nameOf(101));
+    sim.files.set(LATEST, { ...sim.files.get(LATEST), text: file.text, digest: file.digest });
+    assert.throws(() => sim.page().promote(), /nem o de uma montagem aprovada/);
+    assert.equal(sim.top(), 100);
+  }
+});
+
+test('ao acertar o texto, o CI é relido', () => {
+  const sim = world();
+  sim.build(101);
+  sim.prove(101);
+  // A página ainda não viu o CI, e o arquivo já é o dela.
+  sim.runs.ci[101] = 'success';
+  const file = sim.files.get(sim.nameOf(101));
+  sim.files.set(LATEST, { ...sim.files.get(LATEST), text: file.text, digest: file.digest });
+  sim.page().promote();
+  isAt(sim, 101);
+  assert.match(sim.line(101), /CI: \*\*passou\*\*/);
 });
