@@ -149,6 +149,8 @@ pub struct CollectionIndex {
     lines: Vec<Line>,
     /// Os decks de cada carta: qual, e se é físico.
     decks: Option<Vec<Vec<(DeckId, bool)>>>,
+    /// As posições em `decks` das cartas de que só se sabe o nome.
+    unknown: Vec<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -174,6 +176,7 @@ impl CollectionIndex {
         let mut index = Self {
             lines: Vec::new(),
             decks: None,
+            unknown: Vec::new(),
         };
         if let Some(decks) = decks {
             let places = (0..).zip(cards).map(|(at, card)| (&card.id, at));
@@ -199,9 +202,20 @@ impl CollectionIndex {
                     .collect()
             };
             index.decks = Some(decks.iter().map(uses).collect());
+            let unknown = (0..).zip(decks);
+            let unknown = unknown.filter(|(_, card)| card.card.oracle_id.is_none());
+            index.unknown = unknown.map(|(at, _)| at).collect();
         }
         index.lines = lines;
         index
+    }
+
+    /// Quantas cartas dos decks físicos só têm o nome, sem se saber que carta são. Enquanto há
+    /// uma, nenhuma linha da coleção é livre com certeza. A tela diz o número junto do filtro.
+    pub fn unknown_deck_cards(&self) -> usize {
+        let wanted = self.wanted_decks(&DeckFilter::Free);
+        let is_real = |at: &&usize| wanted.as_ref().is_some_and(|wanted| wanted.cards[**at]);
+        self.unknown.iter().filter(is_real).count()
     }
 
     /// `cards` são as mesmas de [`Self::new`], na mesma ordem.
@@ -211,6 +225,7 @@ impl CollectionIndex {
         filter: &CollectionFilter,
     ) -> FilteredCollection {
         let search = search_name(&filter.card.search);
+        let decks = self.wanted_decks(&filter.decks);
         let mut found = FilteredCollection::default();
         for (at, (card, line)) in cards.iter().zip(&self.lines).enumerate() {
             let is_here = match &filter.place {
@@ -229,7 +244,7 @@ impl CollectionIndex {
             let fits = [
                 (fits_name || !line.is_unknown).then_some(fits_name),
                 fits_data(card, filter),
-                self.fits_decks(line, &filter.decks),
+                fits_decks(line, &filter.decks, decks.as_ref()),
             ];
             if fits.contains(&Some(false)) {
                 continue;
@@ -243,27 +258,49 @@ impl CollectionIndex {
         found
     }
 
-    /// `None` quando não se sabe.
-    fn fits_decks(&self, line: &Line, filter: &DeckFilter) -> Option<bool> {
-        if *filter == DeckFilter::Any {
-            return Some(true);
-        }
-        let decks = self.decks.as_ref()?;
+    /// O que o filtro por deck quer, igual para todas as linhas. `None` antes de os decks
+    /// chegarem.
+    fn wanted_decks(&self, filter: &DeckFilter) -> Option<WantedDecks> {
         let fits = |(deck, is_real): &(DeckId, bool)| match filter {
             DeckFilter::In(wanted) => deck == wanted,
             _ => *is_real,
         };
-        let is_in = |cards: &[usize]| cards.iter().flat_map(|&at| &decks[at]).any(fits);
-        // A linha de que só se sabe o nome pode ser qualquer carta dos decks, com outro nome.
-        let may_be_any = line.is_unknown && line.cards.is_empty();
-        let wanted = *filter != DeckFilter::Free;
-        if is_in(&line.cards) {
-            Some(wanted)
-        } else if is_in(&line.doubts) || (may_be_any && decks.iter().flatten().any(fits)) {
-            None
-        } else {
-            Some(!wanted)
-        }
+        let decks = self.decks.as_ref()?.iter();
+        let cards: Vec<bool> = decks.map(|uses| uses.iter().any(fits)).collect();
+        Some(WantedDecks {
+            has_any: cards.contains(&true),
+            has_unknown: self.unknown.iter().any(|&at| cards[at]),
+            cards,
+        })
+    }
+}
+
+/// As cartas que estão nos decks que o filtro quer.
+struct WantedDecks {
+    /// De cada carta de `in_decks`, se está em algum deles.
+    cards: Vec<bool>,
+    has_any: bool,
+    /// De alguma só se sabe o nome.
+    has_unknown: bool,
+}
+
+/// `None` quando não se sabe.
+fn fits_decks(line: &Line, filter: &DeckFilter, decks: Option<&WantedDecks>) -> Option<bool> {
+    if *filter == DeckFilter::Any {
+        return Some(true);
+    }
+    let decks = decks?;
+    let is_in = |cards: &[usize]| cards.iter().any(|&at| decks.cards[at]);
+    // De que só se sabe o nome, a linha pode ser qualquer carta dos decks, com outro nome, e a
+    // carta do deck, qualquer linha.
+    let is_open = decks.has_unknown || (line.is_unknown && line.cards.is_empty() && decks.has_any);
+    let wanted = *filter != DeckFilter::Free;
+    if is_in(&line.cards) {
+        Some(wanted)
+    } else if is_in(&line.doubts) || is_open {
+        None
+    } else {
+        Some(!wanted)
     }
 }
 
@@ -335,7 +372,7 @@ mod tests {
         CardInDecks {
             card: CardRef {
                 name: name.to_owned(),
-                oracle_id: None,
+                oracle_id: Some(name.to_owned()),
             },
             printing_id: None,
             printing: None,
@@ -438,6 +475,14 @@ mod tests {
             "Shock Bear Pendente Karn | "
         );
         assert_eq!(find(all, deck("Outro")), " | ");
+        // Um deck tem uma carta de que só se sabe o nome: pode ser qualquer uma.
+        let mut decks = decks.clone();
+        decks[3].card.oracle_id = None;
+        let all = Some(&decks[..]);
+        assert_eq!(find(all, DeckFilter::Free), " | Bear Pendente");
+        assert_eq!(find(all, DeckFilter::Used), "Shock Karn | Bear Pendente");
+        assert_eq!(find(all, deck("Virtual")), "Bear | Pendente");
+        assert_eq!(CollectionIndex::new(&[], all).unknown_deck_cards(), 1);
         // Antes de os decks chegarem, não se diz que ela é livre.
         assert_eq!(find(None, DeckFilter::Free), " | Shock Bear Pendente Karn");
     }

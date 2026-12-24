@@ -6,6 +6,7 @@
 
 mod card;
 mod client;
+mod csv;
 #[cfg(target_arch = "wasm32")]
 mod fetch;
 mod index;
@@ -18,6 +19,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
+use grimorio_core::csv::{CsvFound, CsvRow, CsvSearch};
 use grimorio_core::deck_import::ParsedEntry;
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{
@@ -115,6 +117,20 @@ impl CardSearch for Scryfall {
     fn fetch_missing(&self, progress: Box<dyn Fn(Progress)>) -> Search<MissingCards> {
         let inner = self.0.clone();
         Box::pin(async move { missing::fetch(&inner, &*progress).await })
+    }
+}
+
+impl CsvSearch for Scryfall {
+    fn resolve_csv(
+        &self,
+        rows: Vec<CsvRow>,
+        progress: Box<dyn Fn(Progress)>,
+    ) -> Search<Vec<CsvFound>> {
+        let inner = self.0.clone();
+        Box::pin(async move {
+            let _ahead = inner.client.ahead();
+            csv::resolve(&inner, &rows, &*progress).await
+        })
     }
 }
 

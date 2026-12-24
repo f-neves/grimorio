@@ -38,9 +38,11 @@ type Found = BTreeMap<String, BTreeSet<Card>>;
 /// As cartas dos nomes sem `oracle_id`.
 #[derive(Debug, Default)]
 pub(crate) struct Owners {
-    owners: BTreeMap<String, Card>,
+    named: BTreeMap<String, Card>,
     /// As cartas a que o nome serve, quando são mais de uma.
     open: Found,
+    /// As cartas das impressões que alguma linha sem carta conhecida usa.
+    prints: BTreeMap<String, Card>,
 }
 
 impl Owners {
@@ -90,7 +92,73 @@ impl Owners {
             }
             owners.insert(name.clone(), card);
         }
-        Ok(Self { owners, open })
+        let mut found = Self {
+            named: owners,
+            open,
+            prints: BTreeMap::new(),
+        };
+        found.join_prints(conn)?;
+        Ok(found)
+    }
+
+    /// Linhas com a mesma impressão são da mesma carta, ainda que falte a ficha e o nome de cada
+    /// uma seja outro.
+    fn join_prints(&mut self, conn: &Connection) -> Outcome<()> {
+        let sql = format!(
+            "WITH lines AS ({LINES})
+             SELECT DISTINCT printing_id, oracle_id, name_norm FROM lines
+             WHERE printing_id IN (SELECT printing_id FROM lines WHERE oracle_id IS NULL)"
+        );
+        let mut prints = BTreeMap::<String, BTreeSet<Card>>::new();
+        let mut select = conn.prepare_cached(&sql).map_err(failed)?;
+        let mut rows = select.query([]).map_err(failed)?;
+        while let Some(row) = rows.next().map_err(failed)? {
+            let name: String = row.get(2).map_err(failed)?;
+            let cards = prints.entry(row.get(0).map_err(failed)?).or_default();
+            let oracle: Option<String> = row.get(1).map_err(failed)?;
+            // O nome que serve a duas cartas não diz qual é: a impressão é que diz.
+            if oracle.is_some() || !self.open.contains_key(&name) {
+                cards.insert(self.card(oracle, &name));
+            }
+        }
+        // Dois nomes da mesma impressão passam a ser um só, também nas linhas sem impressão.
+        let mut same = BTreeMap::<Card, Card>::new();
+        let last = |same: &BTreeMap<Card, Card>, mut card: Card| {
+            while let Some(next) = same.get(&card) {
+                card = next.clone();
+            }
+            card
+        };
+        for cards in prints.values() {
+            let cards: BTreeSet<Card> = cards.iter().map(|c| last(&same, c.clone())).collect();
+            let known = cards.iter().filter(|card| matches!(card, Card::Known(_)));
+            // Com duas cartas conhecidas, os nomes é que estão errados: cada um fica com a sua.
+            if known.count() > 1 {
+                continue;
+            }
+            // As conhecidas vêm primeiro na ordem.
+            let mut cards = cards.into_iter();
+            if let Some(first) = cards.next() {
+                same.extend(cards.map(|card| (card, first.clone())));
+            }
+        }
+        for card in self.named.values_mut() {
+            *card = last(&same, card.clone());
+        }
+        for (print, cards) in prints {
+            let mut cards: BTreeSet<Card> = cards.into_iter().map(|c| last(&same, c)).collect();
+            if let (Some(card), true) = (cards.pop_first(), cards.is_empty()) {
+                self.prints.insert(print, card);
+            }
+        }
+        Ok(())
+    }
+
+    /// A carta de uma linha. `name` já normalizado.
+    pub(crate) fn line(&self, oracle: Option<String>, name: &str, printing: Option<&str>) -> Card {
+        let print = printing.filter(|_| oracle.is_none());
+        let print = print.and_then(|id| self.prints.get(id));
+        print.cloned().unwrap_or_else(|| self.card(oracle, name))
     }
 
     /// `name` já normalizado.
@@ -98,7 +166,7 @@ impl Owners {
         if let Some(oracle) = oracle {
             return Card::Known(oracle);
         }
-        let found = self.owners.get(name).cloned();
+        let found = self.named.get(name).cloned();
         found.unwrap_or_else(|| Card::Named(name.to_owned()))
     }
 

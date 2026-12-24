@@ -10,7 +10,7 @@ use grimorio_core::collection::{
     CsvQuestion, ImportId, Imported, ImportedLine, Location, LocationId, NewCollectionCard, Place,
     Shelves, SomeCopies, Taken, Totals, Withdrawal, Withdrawn, WithdrawnLine,
 };
-use grimorio_core::csv::{CardCondition, CardFinish, TooManyLines};
+use grimorio_core::csv::{CardCondition, CardFinish, CsvError};
 use grimorio_core::decks::Printing;
 use grimorio_core::import::{
     ImportChoice, ImportConfirmation, ImportOverlap, ImportOwned, ImportTotals, MOST_ROWS,
@@ -147,7 +147,9 @@ impl Store {
     ) -> Outcome<CsvAnswer> {
         let id = import_id(import)?;
         if cards.len() > MOST_ROWS as usize {
-            return Err(StoreError::Invalid(TooManyLines.to_string().into()));
+            return Err(StoreError::Invalid(
+                CsvError::TooManyLines.to_string().into(),
+            ));
         }
         let list = digest(cards)?;
         self.write(|tx| {
@@ -339,7 +341,9 @@ impl Store {
             let wanted: BTreeSet<Card> = cards.iter().map(|card| owners.of(card)).collect();
             let mut held = BTreeMap::<Card, Vec<CollectionCard>>::new();
             for card in read_place(tx, from)? {
-                let key = owners.card(card.oracle_id.clone(), &normalize_name(&card.name));
+                let name = normalize_name(&card.name);
+                let print = card.printing_id.as_deref();
+                let key = owners.line(card.oracle_id.clone(), &name, print);
                 if (proxies || !card.proxy) && wanted.contains(&key) {
                     held.entry(key).or_default().push(card);
                 }
@@ -975,7 +979,7 @@ fn shelves(conn: &Connection) -> Outcome<Shelves> {
                 }
             }
             if !proxy {
-                let card = owners.card(row.get(1)?, row.get_ref(2)?.as_str()?);
+                let card = owners.line(row.get(1)?, row.get_ref(2)?.as_str()?, printing);
                 cards.entry(card).or_default().insert(place);
             }
             Ok(())

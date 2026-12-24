@@ -13,7 +13,9 @@ use grimorio_core::card_meta::{
 };
 use grimorio_core::card_sort::{SortMode, SortableCard, color_rank, sort_cards};
 use grimorio_core::collation::compare_names;
-use grimorio_core::csv::{CardCondition, CardFinish, parse_collection_csv};
+use grimorio_core::csv::{
+    CardCondition, CardFinish, CsvError, ParsedCollection, parse_collection_csv,
+};
 use grimorio_core::deck_import::{CardZone, parse_deck_list};
 use grimorio_core::deck_stats::{DeckStats, deck_stats, mana_column};
 use grimorio_core::decks::{DeckCard, DeckCardId, DeckId, Printing};
@@ -392,10 +394,18 @@ fn deck_list() {
     }
 }
 
+/// O TypeScript lia como vazio o arquivo sem coluna de nome.
+fn read_csv(text: &Value) -> ParsedCollection {
+    match parse_collection_csv(text.as_str().unwrap()) {
+        Err(CsvError::NoNames) => ParsedCollection::default(),
+        parsed => parsed.unwrap(),
+    }
+}
+
 #[test]
 fn collection_csv() {
     check("csv", "parseCollectionCsv", |i| {
-        let parsed = parse_collection_csv(i.as_str().unwrap()).unwrap();
+        let parsed = read_csv(i);
         let plain = parsed.rows.iter().map(|r| {
             json!({
                 "name": r.name, "setCode": r.set_code, "collectorNumber": r.collector_number,
@@ -406,7 +416,7 @@ fn collection_csv() {
         plain.collect()
     });
     for case in cases("csv", "parseCollectionCsv") {
-        let parsed = parse_collection_csv(case["entrada"].as_str().unwrap()).unwrap();
+        let parsed = read_csv(&case["entrada"]);
         let out = parsed.skipped.iter().map(|s| json!(s.line));
         let expected = case.get("fora").cloned().unwrap_or_else(|| json!([]));
         assert_eq!(out.collect::<Value>(), expected, "{}", case["entrada"]);

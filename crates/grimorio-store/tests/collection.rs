@@ -46,6 +46,7 @@ battery! {
     a_doubt_is_told
     a_csv_asks_before_it_doubles
     a_csv_with_the_printing
+    the_printing_links_the_card
     importing_tells_each_line
     importing_twice
     quantities
@@ -1331,6 +1332,48 @@ fn a_csv_asks_before_it_doubles(file: &File) {
         lines(&store),
         ["4 Opt-a NM", "2 Opt-a NM foil", "1 Karn-a NM"]
     );
+}
+
+/// A mesma impressão é a mesma carta em toda pergunta, com ficha ou só com o id.
+fn the_printing_links_the_card(file: &File) {
+    let mut store = file.store();
+    let lines = [
+        card(printing("Opt", "a")),
+        card(printing("Negate", "a")),
+        pending("Ponder"),
+    ];
+    let id = deck(&mut store, "Um", &lines);
+    let list = [
+        from_csv(times(3, loose("Optar")), Some("Opt-a")),
+        // Dois nomes da mesma impressão, sem ficha nenhuma.
+        from_csv(times(2, loose("Ponder")), Some("Ponder-a")),
+        from_csv(foil(loose("Ponderar")), Some("Ponder-a")),
+    ];
+    let import = ImportId("csv".to_owned());
+    store.import_csv(&import, &list, None).unwrap();
+    let copies = |store: &Store| -> Vec<u64> {
+        let found = store.deck_copies(&id).unwrap();
+        found.iter().map(|one| one.copies).collect()
+    };
+    assert_eq!(copies(&store), [3, 0, 3]);
+    let asked = ["Opt", "Optar", "Ponderar", "Negate"].map(named);
+    let found = store.find_cards(&asked).unwrap();
+    let owned: Vec<_> = found.iter().map(CardUse::in_collection).collect();
+    assert_eq!(owned, [3, 3, 3, 0]);
+    let shown = store.in_decks().unwrap();
+    let lines: Vec<_> = shown
+        .iter()
+        .map(|c| (&*c.card.name, c.lines.len()))
+        .collect();
+    assert_eq!(lines, [("Negate", 0), ("Opt", 1), ("Ponder", 2)]);
+    // Retirar pelo nome da carta acha a linha que tem outro.
+    let taken = store
+        .withdraw(&[take("Opt", 1)], &Place::Unplaced, false)
+        .unwrap();
+    assert_eq!(taken.lines[0].missing, 0);
+    // A ficha que chega não muda nada.
+    store.remember(&[printing("Ponder", "a")]).unwrap();
+    assert_eq!(copies(&store), [2, 0, 3]);
 }
 
 /// O id do arquivo entra sem a ficha, na linha que já tem a mesma impressão.
