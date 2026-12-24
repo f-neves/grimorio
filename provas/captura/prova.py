@@ -413,7 +413,8 @@ def times():
     need("NÃO RODOU" not in result, result)
     for name in ("Leitor (small)", "Leitor (tiny)", "Rede da arte"):
         used = [int(n) for n in re.findall(re.escape(name) + r".* threads=(\d+)", result)]
-        need(len(used) == 2 and used[0] < used[1], f"{name}: pedi 1 e 4 threads, e houve {used}")
+        # Na ordem: rten com 1, rten com 4, tract com 1.
+        need(len(used) == 3 and used[0] < used[1] and used[2] == 1, f"{name}: pedi 1, 4 e 1 threads, e houve {used}")
     left = root(f"ls /data/data/{PACKAGE}/no_backup")
     need("medida" not in left, f"os modelos ficaram no celular: {left}")
     tap("Voltar ao começo")

@@ -37,10 +37,12 @@ class Timing(private val context: Context, private val session: Session, private
             measure("Câmera com busca do contorno") { stream() }
             measure("Contorno e recortes") { crops() }
             for ((name, model) in listOf("Leitor (small)" to "leitor", "Leitor (tiny)" to "leitor-pequeno")) {
-                for (threads in THREADS) measure("$name, $threads thread(s), por linha") { net(model, STRIPS, STRIP, 40, threads) }
+                for (threads in THREADS) measure("$name, rten, $threads thread(s), por linha") { net(RTEN, model, STRIPS, STRIP, 40, threads) }
+                measure("$name, tract, 1 thread, por linha") { net(TRACT, model, STRIPS, STRIP, 40, 1) }
             }
-            for (threads in THREADS) measure("Rede da arte, $threads thread(s)") { net("arte", CARDS, CARD, 20, threads) }
-            for (vectors in listOf(49_423, 100_000)) measure("Busca em $vectors artes") { meter(1, "busca", "$vectors", "30") }
+            for (threads in THREADS) measure("Rede da arte, rten, $threads thread(s)") { net(RTEN, "arte", CARDS, CARD, 20, threads) }
+            measure("Rede da arte, tract, 1 thread") { net(TRACT, "arte", CARDS, CARD, 20, 1) }
+            for (vectors in listOf(49_423, 100_000)) measure("Busca em $vectors artes") { meter(RTEN, 1, "busca", "$vectors", "30") }
             line("calor depois: ${heat()}")
             line("Tempos em ms. pico_kb é a memória só daquele passo.")
             return report.toString().also { session.timings.writeText(it) }
@@ -94,14 +96,14 @@ class Timing(private val context: Context, private val session: Session, private
             "\n  uma faixa de texto: ${summary(strip)}\n  a carta inteira: ${summary(whole)}"
     }
 
-    private fun net(model: String, inputs: String, size: Size, laps: Int, threads: Int): String {
+    private fun net(engine: String, model: String, inputs: String, size: Size, laps: Int, threads: Int): String {
         val file = File(work, "$model.onnx")
         if (!file.exists()) context.assets.open("modelos/$model.onnx").use { from -> file.outputStream().use(from::copyTo) }
-        return meter(threads, "rede", file.path, File(work, inputs).path, "${size.height.toInt()}", "${size.width.toInt()}", "$laps")
+        return meter(engine, threads, "rede", file.path, File(work, inputs).path, "${size.height.toInt()}", "${size.width.toInt()}", "$laps")
     }
 
-    private fun meter(threads: Int, vararg args: String): String {
-        val program = File(context.applicationInfo.nativeLibraryDir, "libmedidor.so").path
+    private fun meter(engine: String, threads: Int, vararg args: String): String {
+        val program = File(context.applicationInfo.nativeLibraryDir, engine).path
         val output = File(work, "saida.txt")
         val process = ProcessBuilder(program, *args).redirectErrorStream(true).redirectOutput(output)
             // O rten não olha o RAYON_NUM_THREADS. O medidor diz quantas threads houve de fato.
@@ -173,6 +175,8 @@ class Timing(private val context: Context, private val session: Session, private
 
     private companion object {
         const val STREAM_MS = 30_000L
+        const val RTEN = "libmedidor.so"
+        const val TRACT = "libmedidor_tract.so"
         const val STRIPS = "faixas.bin"
         const val CARDS = "cartas.bin"
 

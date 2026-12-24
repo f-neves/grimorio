@@ -35,14 +35,23 @@ leitor.onnx e leitor-pequeno.onnx: PP-OCRv6, PaddlePaddle, licença Apache 2.0.
 arte.onnx: dhvazquez/mtg_card_identification_embeddings, licença MIT.
 FIM
 
-# O medidor vai com nome de biblioteca porque o Android só tira do APK, com permissão de rodar,
+# Um medidor por motor, para o celular dizer qual é o mais rápido. Os
+# medidores vão com nome de biblioteca porque o Android só tira do APK, com permissão de rodar,
 # o que se chama lib*.so.
 bin=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
 name=${target//-/_}
 export "CARGO_TARGET_${name^^}_LINKER=$bin/${target}26-clang"
-cargo build --release --locked --target "$target" --manifest-path "$here/medidor/Cargo.toml"
+export "CC_$name=$bin/${target}26-clang" "AR_$name=$bin/llvm-ar"
 mkdir -p "$here/app/src/main/jniLibs/$abi"
-cp "$here/medidor/target/$target/release/medidor" "$here/app/src/main/jniLibs/$abi/libmedidor.so"
+build() { # pasta da compilação, nome final, opções
+  local folder=$here/medidor/target/$1 library=$2
+  shift 2
+  cargo build --release --locked --target "$target" --target-dir "$folder" --manifest-path "$here/medidor/Cargo.toml" "$@"
+  cp "$folder/$target/release/medidor" "$here/app/src/main/jniLibs/$abi/$library"
+}
+build rten libmedidor.so &
+build tract libmedidor_tract.so --no-default-features --features tract &
+for job in $(jobs -p); do wait "$job"; done
 
 cd "$here"
 bash gradlew --no-daemon --quiet "-Pcards=$cards" "-Pabi=$abi" :app:assembleRelease

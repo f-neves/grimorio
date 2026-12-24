@@ -1,4 +1,4 @@
-//! Mede no aparelho o leitor de texto, a rede da arte e a busca, pelo rten.
+//! Mede no aparelho o leitor de texto, a rede da arte e a busca, com o motor do `engine.rs`.
 //!
 //! O aplicativo o roda como um programa à parte, uma vez por medida: assim o pico de memória é
 //! só daquela medida, e a primeira leitura é mesmo a primeira. Sai uma linha, com tempos em
@@ -11,7 +11,9 @@ use std::error::Error;
 use std::hint::black_box;
 use std::time::Instant;
 
-use rten::{Model, Value};
+use engine::Engine;
+
+mod engine;
 
 const SIDES: usize = 256;
 
@@ -42,7 +44,8 @@ fn net(
         return Err("nenhum recorte".into());
     }
     let start = Instant::now();
-    let model = Model::load_file(model)?;
+    let shape = [1, 3, height, width];
+    let model = Engine::load(model, shape)?;
     let load = ms(start);
 
     let mut first = 0.0;
@@ -55,8 +58,7 @@ fn net(
             .iter()
             .map(|&point| f32::from(point) / 127.5 - 1.0)
             .collect();
-        let input = Value::from_shape([1, 3, height, width], pixels)?;
-        black_box(model.run_one(input.into(), None)?);
+        black_box(model.run(shape, pixels)?);
         // A primeira conta à parte: é a que a pessoa sente ao abrir a câmera.
         if lap == 0 {
             first = ms(start)
@@ -117,7 +119,7 @@ fn report(before: &str, times: &mut [f64]) -> Result<(), Box<dyn Error>> {
         let value = status.lines().find_map(|line| line.strip_prefix(name));
         value.map_or("?", |value| value.trim().trim_end_matches(" kB"))
     };
-    // As threads contam a principal, que só espera enquanto as do rten trabalham.
+    // As threads contam a principal, que só espera enquanto as do rten trabalham. O tract usa só ela.
     println!(
         "{before} mediana={middle:.1} pior={worst:.1} voltas={} pico_kb={} threads={}",
         times.len(),
