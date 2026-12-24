@@ -166,7 +166,7 @@ await prove(out, {
       if (!NOT_HERE.test(why)) throw new Error(`depois de "${change}", a tela diz: ${why ?? text}`);
       await isClean();
       await canPick();
-      if (change.startsWith('echo')) await push(NAME);
+      await push(NAME);
     }
     await shot('sumiu');
   },
