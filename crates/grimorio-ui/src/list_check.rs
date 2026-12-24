@@ -510,6 +510,7 @@ mod tests {
                 printing_id: Some(printing.id.clone()),
                 printing: Some(printing),
                 added_at: 0,
+                tags: Vec::new(),
             }
         };
         let deck = [

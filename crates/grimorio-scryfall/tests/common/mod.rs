@@ -275,6 +275,13 @@ impl KnownCards for Device {
         })
     }
 
+    fn with_data(&self, limit: u32) -> Reply<Vec<String>> {
+        self.reply(|seen| {
+            let ids = seen.iter().map(|printing| printing.id.clone());
+            ids.take(limit as usize).collect()
+        })
+    }
+
     fn learn(&self, printings: Vec<LearnedPrinting>, unknown: Vec<UnknownPrinting>) -> Reply<()> {
         if !self.is_broken.get() {
             self.unknown.borrow_mut().extend(unknown);

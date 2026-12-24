@@ -15,10 +15,10 @@ use crate::client::Failure;
 use crate::{Inner, unquoted};
 
 /// Quantos nomes cabem num pedido de lista.
-const BATCH: usize = 75;
+pub(crate) const BATCH: usize = 75;
 /// Quantos numa pergunta de busca, e o tamanho dela.
-const QUERY_NAMES: usize = 20;
-const QUERY_CHARS: usize = 800;
+pub(crate) const QUERY_NAMES: usize = 20;
+pub(crate) const QUERY_CHARS: usize = 800;
 
 /// Uma linha e o nome por que ela é procurada.
 struct Asked {
@@ -155,7 +155,7 @@ impl<T> Batches<T> {
     }
 
     /// Em duas metades, para perguntar de novo.
-    fn split(&mut self, mut batch: Vec<T>) {
+    pub(crate) fn split(&mut self, mut batch: Vec<T>) {
         let second = batch.split_off(batch.len() / 2);
         self.0.push(second);
         self.0.push(batch);
@@ -828,7 +828,7 @@ fn queries(names: &Names, keys: Vec<Wanted>) -> Vec<Vec<Wanted>> {
     all
 }
 
-fn quoted(name: &str) -> String {
+pub(crate) fn quoted(name: &str) -> String {
     format!("!\"{}\"", unquoted(name))
 }
 

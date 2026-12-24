@@ -13,7 +13,9 @@ use grimorio_core::card_meta::{
 };
 use grimorio_core::card_sort::{SortMode, SortableCard, color_rank, sort_cards};
 use grimorio_core::collation::compare_names;
-use grimorio_core::csv::{CardCondition, CardFinish, parse_collection_csv};
+use grimorio_core::csv::{
+    CardCondition, CardFinish, CsvError, ParsedCollection, parse_collection_csv,
+};
 use grimorio_core::deck_import::{CardZone, has_quantity, parse_deck_list};
 use grimorio_core::deck_stats::{DeckStats, deck_stats, mana_column};
 use grimorio_core::decks::{DeckCard, DeckCardId, DeckId, Printing};
@@ -192,6 +194,7 @@ fn deck_card(card: &Value) -> DeckCard {
         printing_id: None,
         printing,
         added_at: 0,
+        tags: Vec::new(),
     }
 }
 
@@ -202,7 +205,7 @@ fn deck_cards(list: &Value) -> Vec<DeckCard> {
 #[test]
 fn deck_numbers() {
     check("ManaCurve", "manaBucket", |i| {
-        json!(mana_column(&deck_card(i)))
+        json!(mana_column(deck_card(i).printing.as_ref()))
     });
     // Cada coluna mostrada, com as cópias e o rótulo.
     check("ManaCurve", "default", |i| {
@@ -275,7 +278,6 @@ fn sortable<'a>(card: &'a Value, colors: Option<&'a [Color]>) -> SortableCard<'a
         quantity: card["quantity"].as_i64().unwrap(),
         set_code: card["set_code"].as_str(),
         added_at: card["added_at"].as_i64().unwrap(),
-        price: card["price"].as_f64(),
     }
 }
 
@@ -286,7 +288,7 @@ fn card_sort() {
         json!(color_rank(colors.as_deref(), i["type_line"].as_str()))
     });
     check("cardSort", "sortTitle", |i| {
-        json!(SortMode::from_code(i.as_str().unwrap()).unwrap().title())
+        json!(SortMode::from_code(i.as_str().unwrap()).map(SortMode::title))
     });
     check("cardSort", "ordena", |i| {
         let cards = i[1].as_array().unwrap().iter();
@@ -294,7 +296,9 @@ fn card_sort() {
             .enumerate()
             .map(|(at, card)| (at, card, letters(&card["colors"])))
             .collect();
-        let mode = SortMode::from_code(i[0].as_str().unwrap()).unwrap();
+        let Some(mode) = SortMode::from_code(i[0].as_str().unwrap()) else {
+            return Value::Null;
+        };
         sort_cards(&mut cards, mode, |(_, card, colors)| {
             sortable(card, colors.as_deref())
         });
@@ -392,6 +396,14 @@ fn deck_list() {
     }
 }
 
+/// O TypeScript lia como vazio o arquivo sem coluna de nome.
+fn read_csv(text: &Value) -> ParsedCollection {
+    match parse_collection_csv(text.as_str().unwrap()) {
+        Err(CsvError::NoNames) => ParsedCollection::default(),
+        parsed => parsed.unwrap(),
+    }
+}
+
 /// Toda linha que não é vazia nem título de zona vira carta, aviso ou ignorada.
 #[test]
 fn no_line_of_a_deck_list_disappears() {
@@ -460,10 +472,12 @@ fn the_quantity_may_come_after_the_sideboard_mark() {
 #[test]
 fn collection_csv() {
     check("csv", "parseCollectionCsv", |i| {
-        let parsed = parse_collection_csv(i.as_str().unwrap());
+        let parsed = read_csv(i);
         let plain = parsed.rows.iter().map(|r| {
+            // O antigo guardava o nome da coleção como se fosse a sigla.
+            let set = r.set_code.as_ref().or(r.set_name.as_ref());
             json!({
-                "name": r.name, "setCode": r.set_code, "collectorNumber": r.collector_number,
+                "name": r.name, "setCode": set, "collectorNumber": r.collector_number,
                 "finish": r.finish.code(), "quantity": r.quantity, "condition": r.condition.code(),
                 "scryfallId": r.scryfall_id, "proxy": r.proxy,
             })
@@ -471,7 +485,10 @@ fn collection_csv() {
         plain.collect()
     });
     for case in cases("csv", "parseCollectionCsv") {
-        let parsed = parse_collection_csv(case["entrada"].as_str().unwrap());
+        let parsed = read_csv(&case["entrada"]);
+        let out = parsed.skipped.iter().map(|s| json!(s.line));
+        let expected = case.get("fora").cloned().unwrap_or_else(|| json!([]));
+        assert_eq!(out.collect::<Value>(), expected, "{}", case["entrada"]);
         let found = parsed
             .unknown_conditions
             .iter()
