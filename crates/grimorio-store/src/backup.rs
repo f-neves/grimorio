@@ -9,13 +9,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use grimorio_core::backup::{
-    BackupAnswer, BackupEntered, BackupQuestion, LAST_VERSION, MOST_BYTES, SameContent,
+    ATTEMPT_TAKEN, BackupAnswer, BackupEntered, BackupQuestion, LAST_VERSION, MOST_BYTES,
+    SameContent,
 };
 use grimorio_core::collection::ImportId;
 use grimorio_core::import::{
     Import, ImportChoice, ImportConfirmation, ImportContent, ImportDone, ImportLine, ImportOverlap,
     ImportTotals, MOST_NAMED, MOST_ROWS, RawCard, RawDeck, RawImport, RawLine, RawLocation,
-    RawOwned, RawShared, RawTag, uuid,
+    RawOwned, RawShared, RawTag, is_scryfall_id, scryfall_id, uuid,
 };
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
@@ -198,11 +199,13 @@ impl Store {
         confirmation: Option<&ImportConfirmation>,
     ) -> Outcome<BackupAnswer> {
         // Antes do arquivo: quem repete porque a resposta se perdeu já não o tem.
-        if let Some(entered) = self.entered_backup(attempt)? {
-            self.backup = None;
-            return Ok(BackupAnswer::Already(entered));
-        }
         let attempt = attempt_id(attempt)?;
+        let before = self.attempt(&attempt)?;
+        if let Some(before) = &before
+            && self.backup.is_none()
+        {
+            return Ok(BackupAnswer::Already(before.entered()));
+        }
         let ready = self.ready()?;
         if !ready.backup.has(choice) {
             self.backup = Some(Incoming::Read(ready));
@@ -211,6 +214,16 @@ impl Store {
             } else {
                 "o arquivo não tem coleção"
             }));
+        }
+        if let Some(before) = before {
+            // Os decks que entraram não dizem nada da coleção pedida agora, nem de outro arquivo.
+            if before.content == ready.hash
+                && before.choice() == Some(what_enters(&ready.backup, choice))
+            {
+                return Ok(BackupAnswer::Already(before.entered()));
+            }
+            self.backup = Some(Incoming::Read(ready));
+            return Err(refused(ATTEMPT_TAKEN));
         }
         let (answer, waiting) = self.write(|tx| {
             if let Some(question) = ask(tx, &ready, choice, confirmation)? {
@@ -232,22 +245,27 @@ impl Store {
 
     /// Se esta tentativa entrou, seja qual for a hora que o aparelho marca.
     pub fn entered_backup(&self, attempt: &ImportId) -> Outcome<Option<BackupEntered>> {
-        let attempt = attempt_id(attempt)?;
-        let found: Option<(String, i64)> = self
+        let before = self.attempt(&attempt_id(attempt)?)?;
+        Ok(before.map(|before| before.entered()))
+    }
+
+    fn attempt(&self, attempt: &str) -> Outcome<Option<Attempt>> {
+        let found: Option<(String, String, i64)> = self
             .conn
             .query_row(
-                "SELECT lines, done_at FROM imports
+                "SELECT id, lines, done_at FROM imports
                  WHERE substr(id, 1, length(?1)) = ?1 AND substr(id, -36) = ?2",
-                [PREFIX, &attempt],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                [PREFIX, attempt],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(failed)?;
-        Ok(found.map(|(record, at)| {
-            let record: Option<Record> = serde_json::from_str(&record).ok();
-            BackupEntered {
+        Ok(found.map(|(id, record, at)| {
+            let content = id[PREFIX.len()..].split(':').next().unwrap_or_default();
+            Attempt {
+                content: content.to_owned(),
+                record: serde_json::from_str(&record).ok(),
                 at,
-                totals: record.map(|record| record.0),
             }
         }))
     }
@@ -257,6 +275,27 @@ impl Store {
         let sql = "SELECT MAX(done_at) FROM imports WHERE substr(id, 1, length(?1)) = ?1";
         let last = self.conn.query_row(sql, [PREFIX], |row| row.get(0));
         last.map_err(failed)
+    }
+}
+
+/// Uma tentativa que entrou.
+struct Attempt {
+    /// A soma do conteúdo que ela trouxe.
+    content: String,
+    record: Option<Record>,
+    at: i64,
+}
+
+impl Attempt {
+    fn choice(&self) -> Option<ImportChoice> {
+        self.record.as_ref().map(|record| record.1)
+    }
+
+    fn entered(&self) -> BackupEntered {
+        BackupEntered {
+            at: self.at,
+            totals: self.record.as_ref().map(|record| record.0),
+        }
     }
 }
 
@@ -342,20 +381,25 @@ fn ask(
     }))
 }
 
+/// O que da escolha há no arquivo: "tudo", num que só tem decks, são os decks.
+fn what_enters(backup: &Import, choice: ImportChoice) -> ImportChoice {
+    match (
+        choice.has_decks() && backup.has(ImportChoice::Decks),
+        choice.has_collection() && backup.has(ImportChoice::Collection),
+    ) {
+        (true, false) => ImportChoice::Decks,
+        (false, true) => ImportChoice::Collection,
+        _ => ImportChoice::Everything,
+    }
+}
+
 fn enter(
     conn: &Connection,
     ready: Ready,
     choice: ImportChoice,
     attempt: &str,
 ) -> Outcome<ImportDone> {
-    let entered = match (
-        choice.has_decks() && ready.backup.has(ImportChoice::Decks),
-        choice.has_collection() && ready.backup.has(ImportChoice::Collection),
-    ) {
-        (true, false) => ImportChoice::Decks,
-        (false, true) => ImportChoice::Collection,
-        _ => ImportChoice::Everything,
-    };
+    let entered = what_enters(&ready.backup, choice);
     let Written {
         summary,
         decks,
@@ -404,7 +448,9 @@ fn read(arrived: &Arrived) -> Outcome<Ready> {
     let hash = sha256(&serde_json::to_vec(content).map_err(unreadable)?);
     identify(&file, &mut backup.content)?;
     let lines = backup.content.lines();
-    let ids: Vec<_> = lines.map(|l| (&l.printing, &l.oracle, &l.name)).collect();
+    let ids: Vec<_> = lines
+        .map(|l| (&l.printing, &l.oracle, &l.name, &l.english))
+        .collect();
     let ids = serde_json::to_string(&ids).map_err(unreadable)?;
     let identified = sha256(format!("{hash}\n{ids}").as_bytes());
     Ok(Ready {
@@ -809,13 +855,17 @@ fn read_small(file: &Connection, raw: &mut RawImport) -> Outcome<()> {
 /// Uma impressão do catálogo do arquivo.
 struct Known {
     printing: Option<String>,
-    oracle: String,
+    oracle: Option<String>,
     name: String,
 }
 
 /// Procura no catálogo do próprio arquivo a impressão das linhas que só dizem coleção e
 /// número, e de que carta é cada uma.
 fn identify(file: &Connection, content: &mut ImportContent) -> Outcome<()> {
+    // Sem um id que sirva, a impressão da linha se procura como a das que vieram sem ele.
+    for line in content.lines_mut() {
+        line.printing.take_if(|id| !is_scryfall_id(id));
+    }
     let ids: BTreeSet<_> = content.lines().filter_map(|l| l.printing.clone()).collect();
     let editions: BTreeSet<_> = content.lines().filter_map(edition).collect();
     let names: BTreeSet<_> = content.lines().map(english).collect();
@@ -837,15 +887,23 @@ fn identify(file: &Connection, content: &mut ImportContent) -> Outcome<()> {
         table.read(&columns, &mut |row| {
             // Vazia, juntaria cartas diferentes.
             let oracle = row.text(1).filter(|id| !id.trim().is_empty());
-            let (Some(oracle), Some(name)) = (oracle, row.text(2)) else {
+            let printing = row.text(0).as_deref().and_then(scryfall_id);
+            // Sem a carta, a linha ainda diz qual é a impressão.
+            let Some(name) = row
+                .text(2)
+                .filter(|_| oracle.is_some() || printing.is_some())
+            else {
                 return;
             };
-            let printing = row.text(0).as_deref().and_then(uuid);
             let name = normalize_name(&name);
-            if let Some(id) = printing.as_ref().filter(|id| ids.contains(*id)) {
+            if let Some((id, oracle)) = printing.as_ref().zip(oracle.as_ref())
+                && ids.contains(id)
+            {
                 by_id.entry(id.clone()).or_insert_with(|| oracle.clone());
             }
-            if names.contains(&name) {
+            if let Some(oracle) = &oracle
+                && names.contains(&name)
+            {
                 let all = by_name.entry(name.clone()).or_default();
                 all.insert(oracle.clone());
             }
@@ -861,10 +919,15 @@ fn identify(file: &Connection, content: &mut ImportContent) -> Outcome<()> {
                     Entry::Vacant(free) => {
                         free.insert(known);
                     }
-                    // A linha sem id que sirva não toma o lugar de uma que o tenha.
+                    // Da mesma carta, uma linha completa a outra. De outra, a que não tem id que
+                    // sirva perde o lugar.
                     Entry::Occupied(mut taken) => {
-                        if taken.get().printing.is_none() && known.printing.is_some() {
-                            taken.insert(known);
+                        let taken = taken.get_mut();
+                        if taken.name == known.name {
+                            taken.printing = taken.printing.take().or(known.printing);
+                            taken.oracle = taken.oracle.take().or(known.oracle);
+                        } else if taken.printing.is_none() && known.printing.is_some() {
+                            *taken = known;
                         }
                     }
                 }
@@ -889,7 +952,7 @@ fn identify(file: &Connection, content: &mut ImportContent) -> Outcome<()> {
         let only = by_name.get(&name).filter(|all| all.len() == 1);
         line.oracle = by_id
             .get(id)
-            .or(edition.map(|known| &known.oracle))
+            .or(edition.and_then(|known| known.oracle.as_ref()))
             .or_else(|| only?.first())
             .cloned();
     }

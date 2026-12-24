@@ -31,6 +31,7 @@ wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 battery! {
     every_row_says_where_it_came_from
+    a_zeroed_id_is_not_a_card
     again_without_changes_changes_nothing
     only_new_decks_enter_later
     changes_there_are_only_told
@@ -309,6 +310,25 @@ fn every_row_says_where_it_came_from(file: &File) {
         let marked: u32 = conn.query_row(&sql, [], |row| row.get(0)).unwrap();
         assert_eq!(marked, 0, "{table}");
     }
+}
+
+/// Duas cartas com o id zerado não viram uma, venham de onde vierem.
+fn a_zeroed_id_is_not_a_card(file: &File) {
+    let zeroed = "00000000-0000-0000-0000-000000000000";
+    let rows = RawImport {
+        collection: vec![
+            owned(1, None, line("Um", zeroed, 2)),
+            owned(2, None, line("Dois", zeroed, 3)),
+        ],
+        ..RawImport::default()
+    };
+    let mut store = file.store();
+    enters(&mut store, &rows, ALL);
+    let cards = store.collection_cards(&Place::Everywhere).unwrap();
+    let cards = cards.iter();
+    let mut cards: Vec<_> = cards.map(|card| (&*card.name, card.quantity)).collect();
+    cards.sort_unstable();
+    assert_eq!(cards, [("Dois", 3), ("Um", 2)]);
 }
 
 fn again_without_changes_changes_nothing(file: &File) {

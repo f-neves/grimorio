@@ -7,7 +7,7 @@ use grimorio_core::decks::DeckId;
 use grimorio_core::import::{
     Import, ImportChoice, ImportContent, ImportDeck, ImportLine, ImportOwned, ImportPlace,
     ImportShared, ImportSummary, ImportTable, ImportedDeck, LeftOut, LeftOutReason, LostEdition,
-    Remarks, uuid,
+    Remarks, is_scryfall_id,
 };
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -80,7 +80,7 @@ pub(crate) fn write(
         if line
             .printing
             .as_deref()
-            .is_some_and(|id| uuid(id).is_none())
+            .is_some_and(|id| !is_scryfall_id(id))
         {
             line.printing = None;
         }

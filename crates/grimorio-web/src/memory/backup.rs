@@ -14,7 +14,9 @@
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use grimorio_core::{
-    backup::{BackupAnswer, BackupEntered, BackupQuestion, BackupStore, SameContent},
+    backup::{
+        ATTEMPT_TAKEN, BackupAnswer, BackupEntered, BackupQuestion, BackupStore, SameContent,
+    },
     collection::ImportId,
     decks::DeckId,
     import::{
@@ -36,8 +38,8 @@ struct Arriving {
     size: u32,
     got: u32,
     last: Option<i64>,
-    /// As tentativas que entraram.
-    entered: BTreeMap<String, BackupEntered>,
+    /// As tentativas que entraram, com o tamanho do arquivo e a escolha.
+    entered: BTreeMap<String, (BackupEntered, u32, ImportChoice)>,
 }
 
 pub(super) struct MemoryBackup {
@@ -239,8 +241,12 @@ impl BackupStore for MemoryBackup {
         let arriving = self.arriving.clone();
         self.store.reply("finish", move |decks| {
             let mut arriving = arriving.borrow_mut();
-            if let Some(entered) = arriving.entered.get(&attempt.0) {
-                return Ok(BackupAnswer::Already(*entered));
+            if let Some(&(entered, size, before)) = arriving.entered.get(&attempt.0) {
+                if arriving.size != 0 && (arriving.size, choice) != (size, before) {
+                    return Err(refused(ATTEMPT_TAKEN));
+                }
+                arriving.size = 0;
+                return Ok(BackupAnswer::Already(entered));
             }
             if arriving.size == 0 {
                 return Err(StoreError::ArrivalLost);
@@ -272,14 +278,14 @@ impl BackupStore for MemoryBackup {
                 });
                 decks.push(deck);
             }
-            arriving.size = 0;
+            let size = std::mem::take(&mut arriving.size);
             arriving.last = Some(NOW);
             let summary = summary(choice, entered);
             let entered = BackupEntered {
                 at: NOW,
                 totals: Some(summary.totals()),
             };
-            arriving.entered.insert(attempt.0, entered);
+            arriving.entered.insert(attempt.0, (entered, size, choice));
             Ok(BackupAnswer::Done(ImportDone {
                 summary,
                 done_at: NOW,
@@ -303,7 +309,11 @@ impl BackupStore for MemoryBackup {
             if read("backup-nao-responde").is_some() {
                 return Err(StoreError::Failed("falha pedida".to_owned()));
             }
-            Ok(arriving.borrow().entered.get(&attempt.0).copied())
+            Ok(arriving
+                .borrow()
+                .entered
+                .get(&attempt.0)
+                .map(|found| found.0))
         })
     }
 
