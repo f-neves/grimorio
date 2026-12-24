@@ -221,6 +221,25 @@ impl Here {
         }
     }
 
+    /// A que nasceu desta chave quando ela veio sem nome: tem número e ainda se chama como a
+    /// chave diz.
+    fn born_from(&self, key: &str, label: &str) -> Option<&TagKey> {
+        let slug = label_slug(label);
+        if slug != label_slug(&key_label(key)) {
+            return None;
+        }
+        let is_numbered = |own: &TagKey| {
+            let number = own
+                .0
+                .strip_prefix(key)
+                .and_then(|end| end.strip_prefix(' '));
+            number.is_some_and(|number| number.parse::<u32>().is_ok())
+        };
+        let mut all = self.owned.iter();
+        all.find(|(own, now)| **now == slug && is_numbered(own))
+            .map(|(own, _)| own)
+    }
+
     /// De quem é a chave que só está nas linhas, pelo nome que ela diz. `None` se de ninguém.
     fn owner(&self, key: &TagKey) -> Option<&TagKey> {
         let slug = label_slug(&key_label(&key.0));
@@ -253,7 +272,12 @@ pub(crate) fn import_tags(conn: &Connection, content: &ImportContent) -> Outcome
         let name = label_name(&label);
         let key = if is_fixed(&own) {
             own
-        } else if let Some(key) = tag.into.as_ref().or_else(|| here.names.get(&name)) {
+        } else if let Some(key) = tag
+            .into
+            .as_ref()
+            .or_else(|| here.names.get(&name))
+            .or_else(|| here.born_from(&tag.key, &label))
+        {
             key.clone()
         } else {
             let key = here.key_for(&tag.key, &name, &theirs);
@@ -270,7 +294,8 @@ pub(crate) fn import_tags(conn: &Connection, content: &ImportContent) -> Outcome
         if out.keys.contains_key(text) || is_fixed(&own) {
             continue;
         }
-        let key = if let Some(key) = here.owner(&own) {
+        let known = content.known_tags.get(text);
+        let key = if let Some(key) = known.or_else(|| here.owner(&own)) {
             key.clone()
         } else if here.owned.contains_key(&own) {
             // Com linha própria, para a mesma origem a achar pelo nome da próxima vez.

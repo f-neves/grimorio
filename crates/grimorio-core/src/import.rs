@@ -577,6 +577,9 @@ pub struct ImportContent {
     pub collection: Vec<ImportOwned>,
     pub locations: Vec<ImportLocation>,
     pub tags: Vec<ImportTag>,
+    /// As etiquetas daqui que já vieram desta origem, pela chave que têm lá.
+    #[serde(skip)]
+    pub known_tags: BTreeMap<String, TagKey>,
     pub shared: Vec<ImportShared>,
 }
 

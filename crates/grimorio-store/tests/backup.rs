@@ -39,6 +39,7 @@ battery! {
     tags_join_by_name
     tags_without_a_key_are_told
     loose_keys_find_their_owner
+    a_loose_key_named_later
     keys_that_cross
     shared_cards_find_their_names
     another_backup_asks_first
@@ -650,6 +651,35 @@ fn loose_keys_find_their_owner(file: &File) {
     assert_eq!((again.new_tags, again.loose_tags), (0, 0));
     assert_eq!(shown_tags(&store).0, tags);
     assert_eq!(in_deck(&store, 1), expected);
+}
+
+/// Um arquivo traz a chave sem nome, e outro depois a nomeia: é a mesma etiqueta.
+fn a_loose_key_named_later(file: &File) {
+    let mut store = file.store();
+    let key = store.create_tag("Meu Combo", None).unwrap().tag.key;
+    let label = TagChange::Label("Final".to_owned());
+    store.update_tag(&key, &label).unwrap();
+    let card = |name: &str| {
+        format!(
+            r#"INSERT INTO collection
+                 (name, match_key, quantity, edition_status, added_at, tags, tags_src) VALUES
+                 ('{name}', '{name}', 1, 'pending', 1, '["u:meu-combo"]', 'manual');"#
+        )
+    };
+    let first = import(&mut store, latest(&card("A")));
+    assert_eq!((first.new_tags, first.loose_tags), (0, 1));
+    let named = "INSERT INTO custom_tags (key, label, color) VALUES
+                   ('u:meu-combo', 'Meu Combo', '#111111');";
+    let second = import(&mut store, latest(&format!("{named}{}", card("B"))));
+    assert_eq!((second.new_tags, second.loose_tags), (0, 0));
+    let (tags, cards) = shown_tags(&store);
+    let pair = |key: &str, label: &str| (key.to_owned(), label.to_owned());
+    let expected = [
+        pair("u:meu-combo", "Final"),
+        pair("u:meu-combo 2", "meu-combo"),
+    ];
+    assert_eq!(tags, expected);
+    assert_eq!(cards, [["u:meu-combo 2"], ["u:meu-combo 2"]]);
 }
 
 /// A chave de uma é aqui a da outra: cada linha troca uma vez só.

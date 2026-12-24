@@ -36,6 +36,7 @@ battery! {
     changes_there_are_only_told
     tags_renamed_here_are_the_same
     a_key_the_account_does_not_name
+    a_key_the_account_named_before
     what_changed_here_stays
     decks_and_collection_have_their_own_first_time
     what_was_here_makes_it_ask
@@ -410,6 +411,25 @@ fn tags_renamed_here_are_the_same(file: &File) {
     assert_eq!(deck.cards[0].tags, [old, TagKey("removal".to_owned())]);
     let tags = store.list_tags().unwrap();
     assert!(tags.iter().all(|tag| tag.label != "Nome u:outra"));
+}
+
+/// A etiqueta veio com nome, mudou de nome aqui, e da outra vez a tabela da conta não veio.
+fn a_key_the_account_named_before(file: &File) {
+    let mut store = file.store();
+    enters(&mut store, &account(), ALL);
+    let label = TagChange::Label("Final".to_owned());
+    let old = TagKey("u:outra".to_owned());
+    store.update_tag(&old, &label).unwrap();
+    let mut later = account();
+    later.tags.clear();
+    later.decks.push(deck(3, "Novo"));
+    let opt = tagged(line("Opt", OPT, 1), "u:outra");
+    later.cards.push(in_deck(13, 3, opt));
+    let question = asks(&mut store, &later, ALL);
+    let done = confirm(&mut store, &question, ALL);
+    assert_eq!((done.summary.new_tags, done.summary.loose_tags), (0, 0));
+    let deck = store.read_deck(&done.summary.decks[0].deck).unwrap();
+    assert_eq!(deck.cards[0].tags, [old]);
 }
 
 /// A tabela de etiquetas da conta veio vazia, e a chave da linha é aqui de outro nome.

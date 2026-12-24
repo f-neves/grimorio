@@ -156,11 +156,12 @@ pub fn label_slug(label: &str) -> String {
     label_name(label).replace(' ', "-")
 }
 
-/// Sinais que não ocupam lugar nem compõem nada, e que fariam dois nomes iguais na tela serem
-/// etiquetas diferentes, e os de direção, que virariam o texto do avesso.
+/// Sinais que não se veem nem compõem nada, com ou sem largura, e que fariam dois nomes iguais na
+/// tela serem etiquetas diferentes, e os de direção, que virariam o texto do avesso.
 fn is_invisible(c: char) -> bool {
     matches!(c,
-        '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+        '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{2800}'
+        | '\u{3164}' | '\u{ffa0}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
         | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0001}')
 }
 
@@ -180,23 +181,14 @@ fn is_flag_letter(c: char) -> bool {
     matches!(c, '\u{e0020}'..='\u{e007f}')
 }
 
-/// Ocupa lugar, e não se vê nada nele.
-fn is_blank(c: char) -> bool {
-    c.is_whitespace()
-        || matches!(
-            c,
-            '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
-        )
-}
-
 /// Tira o que não se vê. O que compõe letra ou emoji só fica onde compõe.
 fn visible(label: &str) -> String {
     const KEYCAP: char = '\u{20e3}';
     let mut out = String::with_capacity(label.len());
     let mut rest = label.chars().filter(|c| !is_invisible(*c)).peekable();
     while let Some(c) = rest.next() {
-        let last = out.chars().next_back().filter(|last| !is_blank(*last));
-        let next = rest.peek().copied().filter(|next| !is_blank(*next));
+        let last = out.chars().next_back().filter(|last| !last.is_whitespace());
+        let next = rest.peek().copied().filter(|next| !next.is_whitespace());
         let stays = if is_joiner(c) {
             // As letras latinas, gregas, cirílicas e hebraicas não se ligam.
             let is_linked = |c: char| c >= '\u{600}' && !is_joiner(c);
@@ -218,11 +210,11 @@ fn visible(label: &str) -> String {
 }
 
 /// O nome numa linha só, sem sinais de controle nem outros que não se veem, e sem espaços
-/// repetidos. `None` se nada nele se vê.
+/// repetidos. `None` se não sobra nada.
 pub fn clean_label(label: &str) -> Option<String> {
     let label = visible(&label.replace(|c: char| c.is_control(), " "));
     let words: Vec<_> = label.split_whitespace().collect();
-    Some(words.join(" ")).filter(|label| !label.chars().all(is_blank))
+    Some(words.join(" ")).filter(|label| !label.is_empty())
 }
 
 /// A cor em minúsculas, se é `#rrggbb`: ela vai para o estilo da tela.
@@ -265,6 +257,10 @@ mod tests {
             ("\u{202e}Combo\u{202c}", "Combo"),
             ("\u{feff}Com\u{ad}bo\u{2060}", "Combo"),
             ("Com\u{200d}bo\u{fe0f}", "Combo"),
+            (
+                "C\u{3164}o\u{2800}m\u{115f}b\u{1160}\u{ffa0}o\u{180e}",
+                "Combo",
+            ),
             ("e\u{301}\u{200d}", "e\u{301}"),
             // Família, coração em chamas, bandeira da Inglaterra, tecla 1 e mão com tom de pele.
             ("👨\u{200d}👩\u{200d}👧", "👨\u{200d}👩\u{200d}👧"),
