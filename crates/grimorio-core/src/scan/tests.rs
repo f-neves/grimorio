@@ -27,7 +27,9 @@ impl ScanIndex for Fake {
     }
 }
 
-const NAMES: [(&str, u32); 11] = [
+const NAMES: [(&str, u32); 13] = [
+    ("Tidal Envoy", 10),
+    ("Raio", 11),
     ("Forest Path", 9),
     ("Lantern Keeper", 1),
     ("Guardiã da Lanterna", 1),
@@ -59,6 +61,7 @@ fn print(card: u32, set: &str, number: &str, year: u32) -> Print {
         printed_set: set.to_owned(),
         printed_number: number.to_owned(),
         printed_total: (set == "neo").then_some(302),
+        has_token: false,
         langs: vec![
             lang("en", Some(format!("{set}-{number}-en"))),
             lang("ja", None),
@@ -88,6 +91,11 @@ fn index() -> Fake {
         print(4, "soa", "200", 2026),
         print(4, "soa", "201", 2026),
         print(5, "neo", "300", 2022),
+        Print {
+            has_token: true,
+            ..print(10, "neo", "1", 2022)
+        },
+        print(11, "soa", "150", 2026),
         print(9, "soa", "329", 2026),
         print(9, "soa", "39", 2026),
         print(6, "soa", "90", 2026),
@@ -395,39 +403,128 @@ mod review {
         }
     }
 
-    /// A ficha tem o nome e o número da carta. Só o T e o total a separam.
+    /// A ficha tem o nome, o código e o número da carta: nada no rodapé prova que não é ela.
     #[test]
-    fn a_token_never_enters_alone() {
-        let decision = decide_with(&[("Alarma", "0010/025 T\nNEO • EN")], &no_promos(), &[]);
-        assert_eq!(decision.why, Why::TokenFooter);
-        assert!(!has_entered(&decision) && decision.maybe_token && decision.is_final);
-        assert_eq!(prints(&decision), ["neo 10"]);
-
-        // Sem o T, o total.
-        let decision = decide_with(&[("Alarma", "0010/025\nNEO • EN")], &no_promos(), &[]);
-        assert_eq!(decision.why, Why::TotalDiffers);
-        assert!(!has_entered(&decision) && decision.maybe_token && decision.is_final);
-        let right = ("Alarma", "0010/302 R\nNEO • EN");
-        assert!(has_entered(&decide_with(&[right], &no_promos(), &[])));
-        // Um quadro bom não apaga o que o outro leu.
-        for bad in ["0010/025\nNEO • EN", "0010/302 T", "0010/025"] {
-            let decision = decide_with(&[right, ("Alarma", bad), right], &no_promos(), &[]);
-            assert!(!has_entered(&decision), "{bad}");
-        }
-
-        // A que não tem nome de carta também diz que é ficha.
-        let decision = decide(&[("Zzyzx qqq", "001/025 T\nNEO • EN")]);
-        assert_eq!(decision.why, Why::TokenFooter);
-        assert_eq!(decision.outcome, Outcome::NoAnswer);
-
+    fn the_print_with_a_token_twin_always_asks() {
         let by_name = Limits {
             mode: ScanMode::Name,
             ..limits()
         };
-        let frames = [("Lantern Keeper", "001/025 T\nNEO • EN")];
-        let decision = decide_with(&frames, &by_name, &[]);
+        for footer in [
+            "001/025 T\nNEO • EN",
+            "001\nNEO • EN",
+            "001/302 R\nNEO • EN",
+        ] {
+            let frames = [("Tidal Envoy", footer); 3];
+            let decision = decide_with(&frames, &no_promos(), &[]);
+            assert_eq!(decision.why, Why::TokenFooter, "{footer}");
+            assert!(!has_entered(&decision) && decision.maybe_token && decision.is_final);
+            assert_eq!(prints(&decision), ["neo 1"], "{footer}");
+            let decision = decide_with(&frames, &by_name, &[]);
+            assert_eq!(decision.why, Why::TokenFooter, "{footer}");
+            assert!(!has_entered(&decision) && decision.maybe_token && decision.is_final);
+        }
+    }
+
+    /// Nas outras, o T é leitura ruim daquele quadro.
+    #[test]
+    fn a_token_footer_waits_for_a_good_one() {
+        let right = ("Lantern Keeper", "U 0071\nSOA • EN");
+        for bad in ["001/025 T\nNEO • EN", "071 T\nSOA • EN", "2 T", "1/2 T"] {
+            let bad = ("Lantern Keeper", bad);
+            assert!(!has_entered(&decide(&[bad])), "{bad:?}");
+            assert!(has_entered(&decide(&[bad, right, right])), "{bad:?}");
+            assert!(has_entered(&decide(&[right, bad, right])), "{bad:?}");
+        }
+        for mode in [ScanMode::Printing, ScanMode::Name] {
+            let limits = Limits { mode, ..limits() };
+            let token = ("Lantern Keeper", "001/025 T\nNEO • EN");
+            let decision = decide_with(&[token], &limits, &[]);
+            assert_eq!(decision.why, Why::TokenFooter, "{mode:?}");
+            assert!(decision.maybe_token && !decision.is_final, "{mode:?}");
+            assert!(
+                has_entered(&decide_with(&[token, right], &limits, &[])),
+                "{mode:?}"
+            );
+        }
+        // A que não tem nome de carta também diz que é ficha.
+        let decision = decide(&[("Zzyzx qqq", "001/025 T\nNEO • EN")]);
         assert_eq!(decision.why, Why::TokenFooter);
-        assert!(!has_entered(&decision));
+    }
+
+    #[test]
+    fn two_right_totals_undo_a_wrong_one() {
+        let (right, cut) = ("0123/302 R\nNEO • EN", "0123/30 R\nNEO • EN");
+        let (right, cut) = (("Quiet Harbor", right), ("Quiet Harbor", cut));
+        for mode in [ScanMode::Printing, ScanMode::Name] {
+            let limits = Limits { mode, ..limits() };
+            for frames in [&[cut][..], &[cut, right], &[cut, cut]] {
+                let decision = decide_with(frames, &limits, &[]);
+                assert_eq!(decision.why, Why::TotalDiffers, "{mode:?}");
+                assert!(!has_entered(&decision) && !decision.is_final, "{mode:?}");
+            }
+            assert!(has_entered(&decide_with(
+                &[cut, right, right],
+                &limits,
+                &[]
+            )));
+        }
+    }
+
+    /// A edição travada não esconde a impressão que se leu.
+    #[test]
+    fn a_doubt_shows_what_was_read() {
+        let locked = Limits {
+            set: Some("soa".to_owned()),
+            ..limits()
+        };
+        let cut = ("Quiet Harbor", "0123/30 R\nNEO • EN");
+        let decision = decide_with(&[cut], &locked, &[]);
+        assert_eq!(decision.why, Why::TotalDiffers);
+        assert_eq!(prints(&decision), ["neo 123", "soa 72"]);
+        let token = ("Tidal Envoy", "001/025 T\nNEO • EN");
+        assert_eq!(prints(&decide_with(&[token], &locked, &[])), ["neo 1"]);
+    }
+
+    #[test]
+    fn a_footer_confirms_a_short_name() {
+        let frames = [("Ralo", "U 0150\nSOA • EN")];
+        let decision = decide(&frames);
+        assert!(has_entered(&decision));
+        assert_eq!(
+            (decision.why, decision.name_distance),
+            (Why::FooterAndName, Some(1))
+        );
+        let by_name = Limits {
+            mode: ScanMode::Name,
+            ..limits()
+        };
+        assert!(!has_entered(&decide_with(&frames, &by_name, &[])));
+        // O rodapé adivinhado não confirma.
+        assert!(!has_entered(&decide(&[("Ralo", "U O150\nSOA • EN")])));
+    }
+
+    /// O índice pode não ter a impressão que está na câmera.
+    #[test]
+    fn the_most_read_number_wins() {
+        let (wrong, right) = ("U 0171\nSOA • EN", "U 0071\nSOA • EN");
+        let (wrong, right) = (("Lantern Keeper", wrong), ("Lantern Keeper", right));
+        for frames in [
+            &[wrong, wrong, wrong, wrong, wrong, right, right][..],
+            &[wrong, wrong, right, right],
+        ] {
+            let decision = decide(frames);
+            assert_eq!(decision.why, Why::NeedsAnotherFrame);
+            assert!(!has_entered(&decision));
+        }
+        assert!(has_entered(&decide(&[wrong, right, right])));
+    }
+
+    #[test]
+    fn a_promo_footer_without_a_name_says_so() {
+        let decision = decide(&[("Zzyzx qqq", "P 0001 Promo\nPRM ★ EN")]);
+        assert_eq!(decision.why, Why::PromoFooter);
+        assert_eq!(decision.outcome, Outcome::NoAnswer);
     }
 
     #[test]

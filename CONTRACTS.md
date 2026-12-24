@@ -260,9 +260,10 @@ Módulo `scan`: que carta a câmera está vendo, pelo texto lido. Não recebe im
 - Só entra sem perguntar (`Outcome::Enter`) a impressão cujo código e número foram lidos sem trocar sinal, existem no índice, são da carta do nome (ou da arte) e não têm outra possível, contadas as promos e a The List em qualquer idioma. O que se lê com O por 0, I por 1 e parecidos, ou colado, só ordena a lista. Repetir a leitura não prova nada.
 - A arte diz que carta é, e nunca a edição. Nome exato de outra carta faz perguntar, digam o rodapé e a arte o que disserem.
 - São precisos dois quadros iguais (`NeedsAnotherFrame`) se um sinal trocado ou perdido levaria a outra impressão da mesma carta, ou se algum recorte leu outro código ou outro número, exista ele ou não. Dois rodapés da mesma carta sempre perguntam.
-- **Ficha** pode ter nome e número de carta. Rodapé com T, em qualquer quadro e nos dois modos, nunca entra sozinho (`TokenFooter`), nem o que traz um total diferente do da edição (`TotalDiffers`). Nos dois casos `maybe_token` pede à tela a resposta "é uma ficha": o índice só tem cartas.
+- Entra a leitura que mais quadros deram: se outros tantos leram outro código ou outro número, a resposta é `NeedsAnotherFrame`.
+- **Ficha** pode ter nome, código e número de carta. A impressão que tem uma assim (`Print::has_token`) sempre pergunta, na hora, haja T no rodapé ou não. Nas outras, o rodapé com T é leitura ruim daquele quadro: se só ele se leu, a resposta é `TokenFooter`, e um rodapé bom a desfaz. O total diferente do da edição faz perguntar (`TotalDiffers`) até que dois quadros leiam o certo. Vale nos dois modos. `maybe_token` pede à tela a resposta "é uma ficha": o índice só tem cartas.
 - `Limits` não tem valor padrão. `no_promos` é a palavra da pessoa de que na pilha não há promo nem The List; a carta que só entrou por isso vem com `by_choice`.
-- No modo `Name` a carta entra sem edição, e um nome a uma letra de outro pergunta, mesmo exato. Nome de até quatro letras só vale exato.
+- No modo `Name` a carta entra sem edição, e um nome a uma letra de outro pergunta, mesmo exato. Nome de até quatro letras só vale exato; no modo da impressão, o rodapé lido por inteiro confirma o que está a uma letra.
 - `Why` é para o registro e para a tela escolher a frase. `maybe_foil` e o idioma são sugestões.
 - `ScanIndex` é o índice de impressões no aparelho; `CardNo` só vale para o arquivo aberto.
 
@@ -311,7 +312,7 @@ Em 23/12/2026, com os dados completos: 34.709 cartas, 6,9 MB para baixar e 15,6 
 
 ### Índice de impressões
 
-Para a câmera: todas as impressões de papel, com o que cada uma traz no rodapé. É outro arquivo SQLite, só de leitura e só no aplicativo. O `grimorio-index` o grava na mesma passada do índice de nomes, quando recebe o terceiro e o quarto argumentos: o arquivo novo e a lista de edições do Scryfall (`/sets`), de onde vem o total impresso de cada uma. A publicação e o download ainda não existem.
+Para a câmera: todas as impressões de papel, com o que cada uma traz no rodapé. É outro arquivo SQLite, só de leitura e só no aplicativo. O `grimorio-index` o grava na mesma passada do índice de nomes, quando recebe o terceiro argumento. O total impresso vem de uma lista escrita à mão, das imagens (`totals.rs`): edição que não está nela fica sem total. `has_token` marca a impressão que tem ficha com o mesmo nome, código e número. A publicação e o download ainda não existem.
 
 - `grimorio_store::PrintFile::open(arquivo, pasta do índice de nomes)` abre os dois e atende `ScanIndex`. Os nomes vêm do índice de nomes, pelo `oracle_id`, e ficam na memória. Carta que só um dos dois tem não aparece em resposta nenhuma. Sem índice de nomes, `NotFound`.
 - A promo de coleção (`pneo 10p`) mostra o rodapé da comum, e a The List (`plst NEO-10`), o da original: `at("neo", "10")` traz as três. A regra sai do código e do número do Scryfall, e não da carta na mão.

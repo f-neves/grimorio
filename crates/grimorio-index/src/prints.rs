@@ -1,14 +1,15 @@
 //! O índice de impressões: todas as de papel, pelo que trazem no rodapé.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::once;
 use std::path::Path;
 
 use grimorio_core::csv::CardFinish;
 use grimorio_core::scan::LANGS;
-use grimorio_scryfall::BulkCard;
+use grimorio_scryfall::{BulkCard, BulkToken};
 use rusqlite::{Connection, Transaction, params};
-use serde_json::Value;
 
+use crate::totals::total;
 use crate::{IndexError, uuid};
 
 /// A versão do formato, em `user_version`.
@@ -40,9 +41,6 @@ const BORROWED: [(&str, &[&str]); 10] = [
     ("ugin", &["ktk", "frf"]),
 ];
 
-/// Totais que o Scryfall diz e a carta não traz, nas mesmas imagens: "067/216 U, UST".
-const TOTALS: [(&str, u32); 3] = [("ss1", 8), ("ust", 216), ("v16", 16)];
-
 /// O que uma impressão traz no rodapé.
 enum Footer<'a> {
     /// O tipo, como vai no arquivo, o código e o número.
@@ -59,6 +57,8 @@ struct Row {
     released_at: String,
     is_promo: bool,
     finishes: i64,
+    /// Em inglês, inteiro e de cada face.
+    names: BTreeSet<String>,
 }
 
 /// As impressões lidas até agora.
@@ -66,8 +66,8 @@ struct Row {
 pub(crate) struct Prints {
     /// O nome de cada edição, pelo código.
     sets: BTreeMap<String, String>,
-    /// O total que a edição traz depois da barra. A que não está aqui não se sabe.
-    totals: BTreeMap<String, u32>,
+    /// As fichas: a edição delas, o número e o nome.
+    tokens: BTreeSet<(String, String, String)>,
     /// Pela edição e pelo número, em cada idioma.
     rows: BTreeMap<(String, String), BTreeMap<String, Row>>,
 }
@@ -84,6 +84,10 @@ impl Prints {
             oracle_id: printing.oracle_id.clone(),
             released_at: card.released_at.clone(),
             is_promo: card.is_promo_set,
+            names: once(&*printing.name)
+                .chain(printing.name.split(" // "))
+                .map(str::to_owned)
+                .collect(),
             finishes: card.finishes.iter().map(|finish| finish_bit(*finish)).sum(),
         };
         let key = (printing.set_code.clone(), printing.collector_number.clone());
@@ -94,21 +98,22 @@ impl Prints {
         }
     }
 
-    /// Lê a lista de edições do Scryfall (`/sets`).
-    pub(crate) fn read_sets(&mut self, text: &str) -> Result<(), IndexError> {
-        let broken = |detail: String| IndexError::Line(format!("lista de edições: {detail}"));
-        let list: Value = serde_json::from_str(text).map_err(|error| broken(error.to_string()))?;
-        let list = list["data"].as_array();
-        for set in list.ok_or_else(|| broken("sem `data`".to_owned()))? {
-            let total = set["printed_size"].as_u64();
-            let total = total.and_then(|total| u32::try_from(total).ok());
-            if let (Some(code), Some(total)) = (set["code"].as_str(), total) {
-                self.totals.insert(code.to_owned(), total);
-            }
+    pub(crate) fn add_token(&mut self, token: BulkToken) {
+        for name in token.names {
+            let number = digits(&token.number);
+            self.tokens.insert((token.set.clone(), number, name));
         }
-        let printed = TOTALS.map(|(code, total)| (code.to_owned(), total));
-        self.totals.extend(printed);
-        Ok(())
+    }
+
+    /// Há ficha com o nome, o código e o número que esta carta traz? A de `akh` está em `takh`
+    /// no Scryfall, e mostra o código `AKH`.
+    fn has_token(&self, set: &str, number: &str, names: &BTreeSet<String>) -> bool {
+        names.iter().any(|name| {
+            [format!("t{set}"), set.to_owned()].into_iter().any(|set| {
+                let key = (set, number.to_owned(), name.clone());
+                self.tokens.contains(&key)
+            })
+        })
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -132,7 +137,7 @@ impl Prints {
         let mut set = tx.prepare("INSERT INTO sets VALUES (?1, ?2, ?3, ?4)")?;
         let mut sets = BTreeMap::new();
         for (id, (code, name)) in (1_i64..).zip(&self.sets) {
-            set.execute(params![id, code, name, self.totals.get(code)])?;
+            set.execute(params![id, code, name, total(code)])?;
             sets.insert(&**code, id);
         }
         let mut card = tx.prepare("INSERT INTO cards VALUES (?1, ?2)")?;
@@ -143,14 +148,19 @@ impl Prints {
             card.execute(params![id, uuid(oracle_id)?])?;
             cards.insert(oracle_id, id);
         }
-        let mut print =
-            tx.prepare("INSERT INTO prints VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)")?;
+        let mut print = tx.prepare(
+            "INSERT INTO prints VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        )?;
         for ((code, number), langs) in &self.rows {
             let main = langs.get("en").or_else(|| langs.get("pt"));
             let Some(main) = main.or_else(|| langs.values().next()) else {
                 continue;
             };
             let footer = self.footer(code, number, main);
+            let has_token = match &footer {
+                Footer::Of(_, set, digits) => self.has_token(set, digits, &main.names),
+                Footer::Unknown => false,
+            };
             let is_own =
                 matches!(&footer, Footer::Of(_, set, digits) if *set == code && digits == number);
             let (kind, footer) = match footer {
@@ -177,6 +187,7 @@ impl Prints {
                 footer.as_ref().map(|(_, digits)| digits),
                 id("en")?,
                 id("pt")?,
+                has_token,
             ])?;
         }
         Ok(())

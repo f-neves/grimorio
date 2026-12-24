@@ -21,11 +21,13 @@ pub struct NameMatch {
     pub exact: BTreeSet<CardNo>,
     /// As outras de nome parecido, e quantas letras mudam. O nome cortado no fim conta como 2.
     pub near: BTreeMap<CardNo, u8>,
+    /// As de nome curto, a uma letra. Só o rodapé lido por inteiro confirma uma destas.
+    pub short: BTreeSet<CardNo>,
 }
 
 /// Menos que isto, o texto é símbolo de mana ou sujeira. "Ow" e "X" ficam para a busca.
 const SHORTEST: usize = 3;
-/// O nome mais comprido que só vale exato: em quatro letras, uma errada já é outro nome.
+/// O nome mais comprido que, sozinho, só vale exato: em quatro letras, uma errada já é outro.
 const EXACT: usize = 4;
 /// Quantas letras erradas um nome aguenta. Não foi medido.
 const FARTHEST: usize = 2;
@@ -57,17 +59,22 @@ impl NameBook {
         let most = if letters.len() <= 6 { 1 } else { FARTHEST };
         // Do nome exato, as vizinhas entram com qualquer tamanho: é o que faz perguntar.
         let is_exact = !found.exact.is_empty();
-        if !is_exact && letters.len() <= EXACT {
-            return found;
-        }
-        let shortest = if is_exact { 0 } else { EXACT + 1 };
         let lengths = letters.len() - most..=letters.len() + most;
         for name in self.by_length.range(lengths).flat_map(|(_, names)| names) {
-            if name.len() >= shortest
-                && let Some(changed) = distance(&letters, name, most)
-            {
-                self.add_near(&mut found, &name.iter().collect::<String>(), changed);
+            let Some(changed) = distance(&letters, name, most) else {
+                continue;
+            };
+            let key: String = name.iter().collect();
+            if is_exact || letters.len().min(name.len()) > EXACT {
+                self.add_near(&mut found, &key, changed);
+            } else if changed == 1 {
+                found
+                    .short
+                    .extend(self.by_key.get(&key).into_iter().flatten());
             }
+        }
+        if !is_exact && letters.len() <= EXACT {
+            return found;
         }
         // Três quintos do nome bastam para dizer qual é: o resto o reflexo levou.
         let is_start =
@@ -165,7 +172,9 @@ mod tests {
     #[test]
     fn short_names_are_exact_or_nothing() {
         let book = NameBook::new([("Raio", CardNo(1)), ("Rato", CardNo(2))]);
-        assert_eq!(book.find("Raia"), NameMatch::default());
+        let found = book.find("Raia");
+        assert!(found.exact.is_empty() && found.near.is_empty());
+        assert_eq!(found.short, BTreeSet::from([CardNo(1)]));
         let found = book.find("Raio");
         assert_eq!(found.exact, BTreeSet::from([CardNo(1)]));
         // A vizinha continua fazendo o modo do nome perguntar.

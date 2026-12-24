@@ -200,6 +200,44 @@ impl BulkCard {
     }
 }
 
+/// Uma ficha, que não vai em deck e pode ter nome e número de carta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BulkToken {
+    /// O código no Scryfall: as de `akh` estão em `takh`.
+    pub set: String,
+    pub number: String,
+    /// O nome inteiro e o de cada face.
+    pub names: Vec<String>,
+}
+
+impl BulkToken {
+    /// `None` na que não é ficha de papel.
+    pub fn read(json: &str) -> serde_json::Result<Option<Self>> {
+        let card: Card = serde_json::from_str(json)?;
+        let is_token = matches!(&*card.layout, "token" | "double_faced_token" | "emblem")
+            || card
+                .whole
+                .type_line
+                .as_deref()
+                .is_some_and(|kind| kind.starts_with("Token"));
+        let is_paper = card.games.iter().any(|game| game == "paper");
+        if !is_token || !is_paper {
+            return Ok(None);
+        }
+        let mut names: Vec<_> = card
+            .card_faces
+            .iter()
+            .map(|face| face.name.clone())
+            .collect();
+        names.push(card.whole.name.clone());
+        Ok(Some(Self {
+            set: card.set,
+            number: card.collector_number,
+            names,
+        }))
+    }
+}
+
 impl Card {
     /// O Scryfall marca a carta de teste de jogo, seja de que coleção for.
     fn is_playtest(&self) -> bool {

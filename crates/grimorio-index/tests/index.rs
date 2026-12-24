@@ -331,11 +331,6 @@ fn build_prints(folder: &Folder, name: &str, lines: &[String]) -> PathBuf {
         index.read_line(line).unwrap();
     }
     let path = folder.0.join(name);
-    let sets = json!({"data": [{"code": "neo", "printed_size": 302}, {"code": "pneo"},
-        {"code": "ust", "printed_size": 268},
-        {"code": "plst", "printed_size": 9}]});
-    index.read_sets(&sets.to_string()).unwrap();
-    assert!(index.read_sets("{}").is_err(), "a lista cortada");
     index.write_prints(&path).unwrap();
     path
 }
@@ -379,6 +374,21 @@ fn the_camera_finds_every_print_with_the_same_footer() {
         printing(4, 13, set("bfz", "241", json!({"name": "Prairie Stream"}))),
         printing(4, 14, set("pss1", "241", json!({"name": "Prairie Stream"}))),
         printing(4, 15, set("pss1", "9", json!({"name": "Prairie Stream"}))),
+        // A ficha com o nome e o número de uma carta, e outra em que só o nome é igual.
+        printing(
+            5,
+            16,
+            set(
+                "tbfz",
+                "241",
+                json!({"name": "Prairie Stream", "layout": "token"}),
+            ),
+        ),
+        printing(
+            5,
+            17,
+            set("tneo", "11", json!({"name": "Opt", "layout": "token"})),
+        ),
         // Promo sem edição mãe, e número que não é de rodapé.
         printing(1, 8, promo("pzzz", "3")),
         printing(2, 9, set("neo", "11", json!({"name": "Goblin King"}))),
@@ -395,7 +405,7 @@ fn the_camera_finds_every_print_with_the_same_footer() {
     );
     fs::create_dir_all(&names).unwrap();
     // O de nomes, mais velho, não tem a segunda carta.
-    build(&folder, "cartas/cartas-1.db", &lines[..12]);
+    build(&folder, "cartas/cartas-1.db", &lines[..14]);
     let index = PrintFile::open(&prints, &CardFolder::new(&names)).unwrap();
 
     let label = |print: &Print| format!("{} {}", print.set, print.number);
@@ -413,6 +423,12 @@ fn the_camera_finds_every_print_with_the_same_footer() {
     let with_unknown = [&twins[..], &["ulst 32"]].concat();
     assert_eq!(at("neo", "10"), with_unknown);
     assert_eq!(at("bfz", "241"), ["bfz 241", "pss1 241", "pss1 9"]);
+    let marked = |set: &str, number: &str| -> Vec<bool> {
+        let found = index.at(set, number).unwrap();
+        found.iter().map(|print| print.has_token).collect()
+    };
+    assert_eq!(marked("bfz", "241"), [true, true, false]);
+    assert!(!marked("neo", "10").contains(&true));
     assert_eq!(at("pzzz", "3"), ["pzzz 3", "ulst 32"]);
     for (set, number) in [
         ("neo", "11"),

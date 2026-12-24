@@ -87,7 +87,8 @@ impl PrintFile {
                     COALESCE(f.code, s.code), COALESCE(p.footer_number, p.number),
                     p.langs, p.finishes, p.id_en, p.id_pt,
                     CASE WHEN p.kind = 3 THEN NULL WHEN f.id IS NULL THEN s.printed_total
-                         ELSE f.printed_total END
+                         ELSE f.printed_total END,
+                    p.has_token
              FROM prints p JOIN cards c ON c.id = p.card JOIN sets s ON s.id = p.set_id
              LEFT JOIN sets f ON f.id = p.footer_set
              WHERE {filter} ORDER BY s.code, p.number"
@@ -141,6 +142,7 @@ impl PrintFile {
             printed_set: row.get(7)?,
             printed_number: row.get(8)?,
             printed_total: row.get(13)?,
+            has_token: row.get(14)?,
             langs: LANGS.iter().enumerate().filter_map(lang).collect(),
             finishes: all
                 .filter(|(at, _)| finishes & (1 << at) != 0)

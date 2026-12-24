@@ -151,17 +151,22 @@ fn number(text: &str, lengths: std::ops::RangeInclusive<usize>) -> Option<Field>
 
 /// "TM & © 2024 Wizards", com o © lido como C, tem cara de "C 0010". Sozinho na linha é número:
 /// há coleção com mais de duas mil cartas.
-fn is_year(words: &[Word<'_>], number: &Field) -> bool {
+fn is_year(line: &str, words: &[Word<'_>], number: &Field) -> bool {
     let mut read = number.literal.iter().chain(&number.guesses);
     let is_date = |number: &String| {
         let year = number.parse().unwrap_or(0);
         (1993..2100).contains(&year)
     };
-    words.len() > 2 && read.any(is_date)
+    (words.len() > 2 || line.contains(['&', '©'])) && read.any(is_date)
+}
+
+/// O número da ficha tem sempre três sinais: "2 T" e "1/2 T" são sujeira.
+fn is_token_dirt(digits: &str, rarity: Option<char>) -> bool {
+    rarity == Some('T') && digits.len() < 3
 }
 
 /// "0123/280 R", "U 0071", "210 R" ou "0071".
-fn read_number(words: &[Word<'_>], reading: &mut FooterReading) {
+fn read_number(line: &str, words: &[Word<'_>], reading: &mut FooterReading) {
     let rarity = |at: usize| {
         let word = words.get(at).filter(|word| is_rarity(word.text));
         word.and_then(|word| word.text.chars().next())
@@ -170,10 +175,14 @@ fn read_number(words: &[Word<'_>], reading: &mut FooterReading) {
         let Some(total) = words.get(at + 1).filter(|_| word.after == "/") else {
             continue;
         };
+        let letter = rarity(at + 2);
+        if is_token_dirt(word.text, letter) {
+            continue;
+        }
         if let (Some(read), Some(total)) = (number(word.text, 1..=4), number(total.text, 2..=4)) {
             reading.number = read;
             reading.total = total.literal.and_then(|total| total.parse().ok());
-            reading.rarity = rarity(at + 2);
+            reading.rarity = letter;
             return;
         }
     }
@@ -184,7 +193,7 @@ fn read_number(words: &[Word<'_>], reading: &mut FooterReading) {
             continue;
         }
         let read = number(digits.text, 3..=4);
-        if let Some(read) = read.filter(|read| !is_year(words, read)) {
+        if let Some(read) = read.filter(|read| !is_year(line, words, read)) {
             reading.number = read;
             reading.rarity = rarity(at);
             reading.is_promo |= letter.text == "P";
@@ -200,16 +209,19 @@ fn read_number(words: &[Word<'_>], reading: &mut FooterReading) {
             _ if word.after.is_empty() => (word.text, rarity(at + 1)),
             _ => continue,
         };
+        if is_token_dirt(digits, letter) {
+            continue;
+        }
         let read = number(digits, 1..=4).filter(|read| read.literal.is_some());
-        let read = read.filter(|read| !is_year(words, read));
+        let read = read.filter(|read| !is_year(line, words, read));
         if let (Some(_), Some(read)) = (letter, read) {
             reading.number = read;
             reading.rarity = letter;
             return;
         }
     }
-    let lone = |word: &&Word<'_>| word.text.starts_with('0') && is_digits(word.text, 3..=4);
-    if let Some(word) = words.iter().find(lone) {
+    let padded = |word: &&Word<'_>| word.text.starts_with('0') && is_digits(word.text, 3..=4);
+    if let Some(word) = words.iter().find(padded) {
         reading.number.literal = Some(without_zeros(word.text));
     }
 }
@@ -370,10 +382,10 @@ fn read_set(words: &[Word<'_>], has_set: &dyn Fn(&str) -> bool, reading: &mut Fo
 /// `has_set` recebe o código em minúsculas.
 pub fn read_footer(text: &str, has_set: &dyn Fn(&str) -> bool) -> Option<FooterReading> {
     let mut reading = FooterReading::default();
-    let lines: Vec<_> = text.lines().map(words).collect();
-    for line in &lines {
+    for text in text.lines() {
+        let line = &words(text);
         if reading.number.is_empty() {
-            read_number(line, &mut reading);
+            read_number(text, line, &mut reading);
         }
         if reading.set.is_empty() && reading.lang.is_none() {
             read_set(line, has_set, &mut reading);
@@ -433,6 +445,10 @@ mod tests {
             ("210R\n40K · EN", ["40k", "210", "en", "R"]),
             ("0071", ["", "71", "", ""]),
             ("001/025 T\nNEO • EN", ["neo", "1", "en", "T"]),
+            // A sujeira de cima não tira a vez da linha certa.
+            ("2 T\n0123/302 R\nNEO • EN", ["neo", "123", "en", "R"]),
+            ("1/2 T\nU 0071\nSOA • EN", ["soa", "71", "en", "U"]),
+            ("& C 2024\nU 0071", ["", "71", "", "U"]),
             ("C 2024\nSOA • EN", ["soa", "2024", "en", "C"]),
         ] {
             assert_eq!(literal(text), expected, "{text}");
@@ -462,6 +478,10 @@ mod tests {
             "TM & C 2024 Wizards of the Coast",
             "C 2024 Wizards of the Coast",
             "TM & C 2O24 Wizards",
+            "& C 2024",
+            "2 T",
+            "1/2 T",
+            "12/25 T",
             "2024 M Wizards",
             "Alvo DE criatura",
             "Destrua a criatura alvo\nXYZENFOO",

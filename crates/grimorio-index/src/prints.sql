@@ -15,7 +15,7 @@ CREATE TABLE sets (
   id   INTEGER PRIMARY KEY,
   code TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
-  printed_total INTEGER                  -- o "269" de "001/269", ou nada se não se sabe
+  printed_total INTEGER                  -- o "269" de "001/269", ou nada: `totals.rs`
 ) STRICT;
 
 CREATE TABLE prints (
@@ -33,6 +33,8 @@ CREATE TABLE prints (
   footer_number TEXT,
   id_en         BLOB,                    -- os 16 bytes do uuid
   id_pt         BLOB,
+  has_token     INTEGER NOT NULL CHECK (has_token IN (0, 1)),
+  -- 1 se há ficha com o mesmo nome, código e número impressos: a câmera sempre pergunta
   PRIMARY KEY (set_id, number),
   CHECK ((footer_set IS NULL) = (footer_number IS NULL))
 ) STRICT, WITHOUT ROWID;

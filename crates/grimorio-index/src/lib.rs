@@ -4,6 +4,7 @@
 //! O mesmo conjunto de cartas dá sempre o mesmo arquivo: tudo é gravado em ordem.
 
 mod prints;
+mod totals;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +15,7 @@ use std::path::Path;
 use grimorio_core::card_meta::Color;
 use grimorio_core::decks::{CardKey, Printing};
 use grimorio_core::text::search_name;
-use grimorio_scryfall::BulkCard;
+use grimorio_scryfall::{BulkCard, BulkToken};
 use rusqlite::{Connection, Transaction, params};
 
 pub use prints::PRINTS_FORMAT;
@@ -94,6 +95,10 @@ impl Index {
         let card = BulkCard::read(line).map_err(|error| IndexError::Line(error.to_string()))?;
         if let Some(card) = card {
             self.add(card);
+        } else if let Some(token) =
+            BulkToken::read(line).map_err(|error| IndexError::Line(error.to_string()))?
+        {
+            self.prints.add_token(token);
         }
         Ok(())
     }
@@ -133,11 +138,6 @@ impl Index {
     /// Quantas impressões há, contando uma só em todos os idiomas.
     pub fn prints(&self) -> usize {
         self.prints.len()
-    }
-
-    /// A lista de edições do Scryfall (`/sets`), de onde vem o total impresso de cada uma.
-    pub fn read_sets(&mut self, text: &str) -> Result<(), IndexError> {
-        self.prints.read_sets(text)
     }
 
     /// Grava o índice de impressões, num arquivo que não pode existir ainda.
