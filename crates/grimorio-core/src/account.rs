@@ -21,6 +21,9 @@ pub trait AccountStore {
     fn begin(&self, account: String, rows: u32) -> Reply<()>;
     /// Mais linhas, de uma tabela.
     fn append(&self, part: AccountPart) -> Reply<()>;
+    /// Diz o que a conta trouxe, já vindo antes ou não. Não grava nada, e as linhas esperam o
+    /// `finish`. De novo, devolve o mesmo, sem contar outra vez.
+    fn read(&self) -> Reply<AccountContent>;
     /// Grava o que foi escolhido, numa transação só, ou pergunta. Depois da pergunta, as
     /// linhas esperam a resposta: não é preciso mandá-las de novo.
     fn finish(
@@ -43,6 +46,17 @@ pub enum AccountPart {
     Locations(Vec<RawLocation>),
     Tags(Vec<RawTag>),
     Shared(Vec<RawShared>),
+}
+
+/// O que serve do que a conta trouxe. `None` é a tabela que não trouxe linha nenhuma: pode ser
+/// acesso negado, e não se sabe o que há nela.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountContent {
+    pub decks: Option<u32>,
+    /// `None` também quando vieram as cartas e não os decks.
+    pub deck_copies: Option<u64>,
+    pub collection_lines: Option<u32>,
+    pub collection_copies: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -12,7 +12,9 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{File, arm, battery, card, dump, printing, say};
-use grimorio_core::account::{AccountAnswer, AccountPart, AccountQuestion, RowChanges};
+use grimorio_core::account::{
+    AccountAnswer, AccountContent, AccountPart, AccountQuestion, RowChanges,
+};
 use grimorio_core::collection::{NewCollectionCard, Place};
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::import::{
@@ -35,6 +37,7 @@ battery! {
     decks_and_collection_have_their_own_first_time
     what_was_here_makes_it_ask
     another_account_is_a_first_time
+    reading_first_writes_nothing
     an_empty_account_and_an_emptied_table
     an_old_yes_is_refused
     a_table_that_does_not_close_is_refused
@@ -510,6 +513,74 @@ fn another_account_is_a_first_time(file: &File) {
     assert_eq!(copies(&store), 12);
     // A primeira continua sendo a que veio.
     assert_eq!(asks(&mut store, &account(), ALL).confirmation, None);
+}
+
+/// Ler antes diz o que a conta trouxe e não muda nada. A tabela vazia não vira zero.
+fn reading_first_writes_nothing(file: &File) {
+    let mut store = file.store();
+    assert!(store.read_account().is_err());
+    let expected = AccountContent {
+        decks: Some(2),
+        deck_copies: Some(6),
+        collection_lines: Some(3),
+        collection_copies: Some(6),
+    };
+    // Com o banco vazio e, depois, com o que entrou.
+    for is_first in [true, false] {
+        let before = content(file);
+        upload(&mut store, "ana", &account()).unwrap();
+        assert_eq!(store.read_account().unwrap(), expected);
+        assert_eq!(store.read_account().unwrap(), expected);
+        assert_eq!(content(file), before);
+        match store.finish_account(ALL, None).unwrap() {
+            AccountAnswer::Done(done) => {
+                assert!(is_first);
+                let totals = done.summary.totals();
+                assert_eq!(
+                    (Some(totals.decks), Some(totals.deck_copies)),
+                    (expected.decks, expected.deck_copies)
+                );
+                assert_eq!(Some(totals.collection_lines), expected.collection_lines);
+                assert_eq!(Some(totals.collection_copies), expected.collection_copies);
+                assert!(store.read_account().is_err());
+            }
+            AccountAnswer::Ask(_) => {
+                assert!(!is_first);
+                assert_eq!(store.read_account().unwrap(), expected);
+            }
+            AccountAnswer::Empty => panic!("a conta tinha linhas"),
+        }
+    }
+    store.cancel_account();
+    assert!(store.read_account().is_err());
+
+    let mut denied = account();
+    denied.cards.clear();
+    denied.collection.clear();
+    upload(&mut store, "ana", &denied).unwrap();
+    let only_decks = AccountContent {
+        decks: Some(2),
+        ..AccountContent::default()
+    };
+    assert_eq!(store.read_account().unwrap(), only_decks);
+    let mut denied = account();
+    denied.decks.clear();
+    upload(&mut store, "ana", &denied).unwrap();
+    let without_decks = AccountContent {
+        decks: None,
+        deck_copies: None,
+        ..expected
+    };
+    assert_eq!(store.read_account().unwrap(), without_decks);
+    upload(&mut store, "ana", &RawImport::default()).unwrap();
+    assert_eq!(store.read_account().unwrap(), AccountContent::default());
+    let answer = store.finish_account(ALL, None).unwrap();
+    assert_eq!(answer, AccountAnswer::Empty);
+
+    store.begin_account("ana".to_owned(), 2).unwrap();
+    let cut = StoreError::Invalid("a conta chegou cortada".into());
+    assert_eq!(store.read_account(), Err(cut));
+    assert!(store.read_account().is_err());
 }
 
 fn an_empty_account_and_an_emptied_table(file: &File) {
@@ -1388,6 +1459,9 @@ fn the_size_of_what_is_kept(file: &File) {
     let mut store = file.store();
     upload(&mut store, "0f0e0d0c-0000-4000-8000-000000000001", &rows).unwrap();
     let before = common::now_ms();
+    store.read_account().unwrap();
+    let read = common::now_ms() - before;
+    let before = common::now_ms();
     store.finish_account(ALL, None).unwrap();
     let entered = common::now_ms() - before;
     upload(&mut store, "0f0e0d0c-0000-4000-8000-000000000001", &rows).unwrap();
@@ -1404,7 +1478,7 @@ fn the_size_of_what_is_kept(file: &File) {
     conn.execute_batch("DELETE FROM account_rows").unwrap();
     let without = size();
     say(&format!(
-        "conta de 20 mil linhas: {} KB guardados, num banco de {} KB sem eles; entrar {entered:.0} ms, comparar {compared:.0} ms",
+        "conta de 20 mil linhas: {} KB guardados, num banco de {} KB sem eles; ler antes {read:.0} ms, entrar {entered:.0} ms, comparar {compared:.0} ms",
         (with - without) / 1024,
         without / 1024
     ));

@@ -4,7 +4,7 @@
 use std::fmt::Display;
 use std::pin::Pin;
 
-use grimorio_core::account::{AccountAnswer, AccountPart, AccountStore};
+use grimorio_core::account::{AccountAnswer, AccountContent, AccountPart, AccountStore};
 use grimorio_core::backup::{BackupAnswer, BackupStore};
 use grimorio_core::collection::{
     CardInDecks, CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit,
@@ -16,7 +16,7 @@ use grimorio_core::decks::{
     CardsWritten, Deck, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary, DeckWritten,
     NewDeckCard, Printing, PrintingChange,
 };
-use grimorio_core::import::{ImportChoice, ImportConfirmation};
+use grimorio_core::import::{ImportChoice, ImportConfirmation, ImportTotals};
 use grimorio_core::search::{
     CardIndex, IndexFile, IndexState, KnownCards, LearnedPrinting, Listed, MissingPrinting,
     UnknownPrinting,
@@ -255,6 +255,7 @@ calls! {
     BackupCall, BackupStore as Backup {
         fn begin(bytes: u32) -> () = |s| s.begin_backup(bytes);
         fn append(at: u32, part: String) -> () = |s| s.append_backup(at, &part);
+        fn read() -> ImportTotals = |s| s.read_backup();
         fn finish(
             choice: ImportChoice, confirmation: Option<ImportConfirmation>
         ) -> BackupAnswer = |s| s.finish_backup(choice, confirmation.as_ref());
@@ -268,6 +269,7 @@ calls! {
     AccountCall, AccountStore as Account {
         fn begin(account: String, rows: u32) -> () = |s| s.begin_account(account, rows);
         fn append(part: AccountPart) -> () = |s| s.append_account(part);
+        fn read() -> AccountContent = |s| s.read_account();
         fn finish(
             choice: ImportChoice, confirmation: Option<ImportConfirmation>
         ) -> AccountAnswer = |s| s.finish_account(choice, confirmation.as_ref());
@@ -531,7 +533,13 @@ mod tests {
         let part = AccountPart::Decks(vec![row]);
         assert_eq!(now(account.append(part)), Ok(()));
 
+        let gone = now(remote.read());
+        assert!(matches!(gone, Err(StoreError::Invalid(_))), "{gone:?}");
+
         send();
+        let totals = now(remote.read()).unwrap();
+        assert_eq!((totals.decks, totals.collection_copies), (1, 3));
+        assert_eq!(now(remote.last()), Ok(None), "ler não grava");
         let answer = now(remote.finish(ImportChoice::Decks, None)).unwrap();
         let done = match answer {
             BackupAnswer::Done(done) => Some(done),
@@ -626,6 +634,10 @@ mod tests {
         assert!(matches!(gone, Err(StoreError::Invalid(_))), "{gone:?}");
 
         send();
+        let content = now(remote.read()).unwrap();
+        assert_eq!((content.decks, content.deck_copies), (Some(1), Some(4)));
+        assert_eq!(content.collection_copies, Some(3));
+        assert_eq!(store.borrow().list_decks(), Ok(Vec::new()), "ler não grava");
         let answer = now(remote.finish(ImportChoice::Everything, None)).unwrap();
         let done = match answer {
             AccountAnswer::Done(done) => Some(done),

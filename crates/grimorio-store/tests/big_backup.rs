@@ -91,6 +91,8 @@ async fn a_backup_of_the_real_size() {
         at += u32::try_from(read).unwrap();
     }
     let arrived = now_ms();
+    let totals = store.read_backup().unwrap();
+    let (read, held) = (now_ms(), megabytes());
     let answer = store.finish_backup(ImportChoice::Everything, None);
     let done = match answer.unwrap() {
         BackupAnswer::Done(done) => done,
@@ -98,11 +100,13 @@ async fn a_backup_of_the_real_size() {
     };
     let after = megabytes();
     say(&format!(
-        "backup de {} MB: enviar {:.0} ms, ler e gravar {:.0} ms, memória de {before} a {after} MB",
+        "backup de {} MB: enviar {:.0} ms, ler {:.0} ms, gravar {:.0} ms, memória de {before} a {held} MB lido e {after} MB no fim",
         size / 1_000_000,
         arrived - start,
-        now_ms() - arrived
+        read - arrived,
+        now_ms() - read
     ));
+    assert_eq!(done.summary.totals(), totals);
     assert_eq!(done.summary.decks.len(), 2);
     assert_eq!(done.summary.collection_lines, 5000);
     assert_eq!(done.summary.notices.without_card, 0);

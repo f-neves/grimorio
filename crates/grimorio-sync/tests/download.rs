@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use grimorio_core::account::{AccountAnswer, AccountPart, AccountStore};
+use grimorio_core::account::{AccountAnswer, AccountContent, AccountPart, AccountStore};
 use grimorio_core::import::{ImportChoice, ImportConfirmation};
 use grimorio_core::storage::Reply;
 use grimorio_supabase::{
@@ -569,6 +569,10 @@ impl AccountStore for Bank {
             AccountPart::Shared(rows) => ("multi_deck", rows.len()),
         });
         Box::pin(async { Ok(()) })
+    }
+
+    fn read(&self) -> Reply<AccountContent> {
+        panic!("quem pergunta é a tela");
     }
 
     fn finish(&self, _: ImportChoice, _: Option<ImportConfirmation>) -> Reply<AccountAnswer> {
