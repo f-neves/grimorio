@@ -192,6 +192,27 @@ export function errorIn({ method, params }) {
   return null;
 }
 
+/** Abre um endereço numa aba nova. O `script` roda antes de cada página dela. */
+export async function openTab(browser, url, script = '') {
+  const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
+  const send = (method, params) => browser.send(method, params, sessionId);
+  await send('Page.enable');
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: script });
+  await send('Page.navigate', { url });
+  const run = async (expression) => (await send('Runtime.evaluate', { expression })).result.value;
+  /** Espera a expressão valer. No meio da navegação a consulta falha: ainda não vale. */
+  const until = async (what, expression) => {
+    const deadline = Date.now() + TIMEOUT;
+    while (Date.now() < deadline) {
+      if (await run(`Boolean(${expression})`).catch(() => false)) return;
+      await sleep(50);
+    }
+    throw new Error(`esperava ${what}`);
+  };
+  return { send, run, until };
+}
+
 /** Serve o dist/, abre um Chrome com perfil novo, roda o `work` e fecha tudo. */
 export async function withChrome(dist, work, answer = () => false) {
   if (!existsSync(join(dist, 'index.html'))) throw new Error(`não há index.html em ${dist}`);

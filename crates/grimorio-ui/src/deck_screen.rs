@@ -28,6 +28,7 @@ use crate::{
     failure::can_retry,
     icons,
     images::{ART, LARGE, SMALL, card_image},
+    import_list::import_list,
     modal::Modal,
     open_deck::{OpenDeck, OpenDecks},
     parts::{
@@ -63,6 +64,7 @@ struct Screen {
     /// As cartas de que tratam as janelas abaixo.
     targets: RwSignal<Vec<DeckCardId>>,
     add: Modal,
+    import: Modal,
     deck_menu: Modal,
     sort_menu: Modal,
     card_menu: Modal,
@@ -89,6 +91,7 @@ impl Screen {
             picking: Modal::new(),
             targets: RwSignal::new(Vec::new()),
             add: Modal::new(),
+            import: Modal::new(),
             deck_menu: Modal::new(),
             sort_menu: Modal::new(),
             card_menu: Modal::new(),
@@ -324,6 +327,9 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
         }
     });
 
+    // O que a lista colada deixou no deck.
+    let imported = RwSignal::new(String::new());
+
     let list = move || match shown.get() {
         Shown::Missing(Missing::Loading) => view! { <Loading/> }.into_any(),
         Shown::Missing(Missing::Failed(error)) => view! { <ReadError deck error/> }.into_any(),
@@ -362,7 +368,12 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
                 {move || is_known.get().then(|| view! { <Hero deck/> })}
                 {move || has_cards.get().then(|| view! { <Numbers screen/> <Filters screen/> })}
             </div>
-            <div class="deck-cards">{list}</div>
+            <div class="deck-cards">
+                <p class="deck-hint deck-done" role="status">
+                    {imported}
+                </p>
+                {list}
+            </div>
         </div>
         {move || {
             (is_read.get() && screen.picked.read().is_none())
@@ -380,6 +391,7 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
                 })
         }}
         <AddCard modal=screen.add add=move |card| deck.add_card(card)/>
+        {import_list(screen.import, &deck, imported)}
         <DeckDialogs screen name/>
         <CardDialogs screen/>
         <p class="unseen" role="status">
@@ -921,15 +933,19 @@ fn DeckDialogs(screen: Screen, name: Memo<String>) -> impl IntoView {
         } else {
             "Marcar como virtual"
         };
+        let import = action("Importar lista", icons::TRAY_DOWN, move || {
+            screen.import.open();
+        });
         let toggle = action(label, icons::GHOST, move || deck.set_virtual(!is_virtual));
         if screen.with_cards(<[DeckCard]>::is_empty) {
-            return vec![toggle];
+            return vec![import, toggle];
         }
         vec![
             action("Selecionar várias", icons::SELECT_ALL, move || {
                 screen.start_picking();
             }),
             action("Ordenar", icons::SORT, move || screen.sort_menu.open()),
+            import,
             toggle,
             Action {
                 destructive: true,

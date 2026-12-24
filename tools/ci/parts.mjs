@@ -1,14 +1,18 @@
 // Provas do pedaço do deck que não chega: ausente, com a soma errada, sem fim, parado no
 // meio do caminho e só devagar; e do que confere a soma: sem o `crypto.subtle` e com o
-// carregador adulterado. Cada uma num Chrome próprio, porque só uma aba usa o banco.
+// carregador adulterado. Por último, a página de uma montagem que já saiu do site, que não
+// se recarrega por cima de uma gravação sem resposta. Cada uma num Chrome próprio, porque
+// só uma aba usa o banco.
 //
 //   node tools/ci/parts.mjs <dist>
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { TIMEOUT, sleep, withChrome } from './chrome.mjs';
+import { TIMEOUT, openTab, sleep, withChrome } from './chrome.mjs';
 
 const dist = process.argv[2] ?? 'dist';
 const PART = /^grimorio-web-split-deck-.*\.wasm$/;
+// Não existe, e a tela do deck abre do mesmo jeito.
+const DECK = '/deck/qualquer';
 const MANIFEST = '/cartas-1.json';
 // Maior que o prazo sem receber nada, que é de 15 s (tools/split/src/download.js).
 const PATIENCE = 40_000;
@@ -61,17 +65,6 @@ const CASES = [
   ['devagar, sem parar', drip, false],
 ];
 
-/** Abre um deck numa aba nova. O `script` roda antes da página. */
-async function openDeck(browser, origin, script = '') {
-  const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
-  const send = (method, params) => browser.send(method, params, sessionId);
-  await send('Page.enable');
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: script });
-  await send('Page.navigate', { url: `${origin}/deck/qualquer` });
-  return async (expression) => (await send('Runtime.evaluate', { expression })).result.value;
-}
-
 /** Sem como conferir a soma, o pedaço nem é pedido, e a tela diz que não abriu. */
 async function proveNoDigest() {
   let parts = 0;
@@ -82,7 +75,7 @@ async function proveNoDigest() {
   };
   await withChrome(dist, async (browser, origin) => {
     const script = `Object.defineProperty(Crypto.prototype, 'subtle', { value: undefined })`;
-    const run = await openDeck(browser, origin, script);
+    const { run } = await openTab(browser, origin + DECK, script);
     const deadline = Date.now() + TIMEOUT;
     while (!title && Date.now() < deadline) {
       await sleep(50);
@@ -108,7 +101,7 @@ async function proveLoader() {
     return true;
   };
   await withChrome(dist, async (browser, origin) => {
-    const run = await openDeck(browser, origin);
+    const { run } = await openTab(browser, origin + DECK);
     const deadline = Date.now() + TIMEOUT;
     while (!seen && Date.now() < deadline) {
       await sleep(50);
@@ -117,6 +110,71 @@ async function proveLoader() {
     }
   }, answer);
   if (!served || seen !== 'O Grimório não abriu') throw new Error(`carregador servido ${served} vezes: ${seen}`);
+}
+
+/**
+ * Saiu outra montagem, e o pedaço desta não existe mais: a tela pede para recarregar. Com
+ * um nome de deck ainda por gravar, o botão espera.
+ */
+async function proveReload() {
+  let hasMoved = false;
+  const html = await readFile(join(dist, 'index.html'), 'utf8');
+  const answer = (path, res) => {
+    if (path === `/${name}`) {
+      res.writeHead(404).end();
+      return true;
+    }
+    if (path !== '/' || !hasMoved) return false;
+    const body = html.replace(/grimorio-web-[0-9a-f]+/g, 'grimorio-web-0');
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(body);
+    return true;
+  };
+  // Enquanto `held` for uma lista, o que a página manda ao banco fica nela.
+  const script = `{
+    const { postMessage } = Worker.prototype;
+    globalThis.held = null;
+    Worker.prototype.postMessage = function (...args) {
+      if (held) held.push(() => postMessage.apply(this, args));
+      else postMessage.apply(this, args);
+    };
+    globalThis.type = (text) => {
+      const input = document.querySelector('dialog[open] input');
+      input.value = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.form.requestSubmit();
+    };
+  }`;
+  let hasRun = false;
+  await withChrome(dist, async (browser, origin) => {
+    const { run, until } = await openTab(browser, `${origin}/`, script);
+    const click = async (selector) => {
+      await until(selector, `document.querySelector('${selector}')`);
+      await run(`document.querySelector('${selector}').click()`);
+    };
+    const button = `[...document.querySelectorAll('.content button')]
+      .find((button) => button.textContent.trim() === 'Recarregar')`;
+
+    await click('.fab');
+    await until('a janela do nome', `document.querySelector('dialog[open] input')`);
+    await run(`type('Antes')`);
+    await until('o deck criado', `location.pathname.startsWith('/deck/') && document.querySelector('.state.error')`);
+    await run('history.back()');
+    await click('.deck-menu');
+    const rename = `[...document.querySelectorAll('dialog[open] .action')]
+      .find((action) => action.textContent.includes('Renomear'))`;
+    await until('o menu do deck', rename);
+    hasMoved = true;
+    await run(`${rename}.click()`);
+    await until('a janela de renomear', `document.querySelector('dialog[open] input')`);
+    await run(`held = []; type('Depois')`);
+    await until('a gravação pedida', `held.length && !document.querySelector('dialog[open]')`);
+    await click('.deck-link');
+    await until('"Recarregar" à espera da gravação', `${button}?.disabled`);
+    await run('held.splice(0).forEach((send) => send()); held = null;');
+    await until('"Recarregar" depois da gravação', `${button} && !${button}.disabled`);
+    hasRun = true;
+  }, answer);
+  if (!hasRun) throw new Error('não rodou');
 }
 
 async function prove(first, isRefused) {
@@ -135,7 +193,7 @@ async function prove(first, isRefused) {
   };
   let hasRun = false;
   const work = async (browser, origin) => {
-    const run = await openDeck(browser, origin);
+    const { run } = await openTab(browser, origin + DECK);
     // `aberto` é a tela do deck, que vem no pedaço, mesmo que o deck não exista.
     const state = `document.querySelector('.deck-layout') ? 'aberto'
       : document.querySelector('.state.error') ? 'erro' : 'carregando'`;
@@ -175,6 +233,7 @@ const proofs = [
   ...CASES.map(([title, first, isRefused]) => [title, () => prove(first, isRefused)]),
   ['sem crypto.subtle', proveNoDigest],
   ['carregador adulterado', proveLoader],
+  ['recarregar espera a gravação', proveReload],
 ];
 const results = await Promise.allSettled(proofs.map(([, run]) => run()));
 for (const [index, { reason }] of results.entries()) {

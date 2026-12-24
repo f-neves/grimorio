@@ -13,7 +13,7 @@ use crate::{
     dialogs::Dialog,
     modal::Modal,
     parts::Button,
-    writes::{Targets, Write},
+    writes::{Fate, Targets, Write},
 };
 
 pub(crate) type Retry = Arc<dyn Fn() + Send + Sync>;
@@ -28,6 +28,8 @@ struct Report {
     targets: Targets,
     text: String,
     retry: Option<Retry>,
+    /// De quem pediu para acompanhar a gravação.
+    fate: Option<ArcRwSignal<Fate>>,
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +58,7 @@ impl Failure {
             title,
             name,
             targets,
+            fate,
             ..
         } = write;
         self.count.update_value(|count| *count += 1);
@@ -71,6 +74,7 @@ impl Failure {
                 _ => format!("Nada foi mudado. {}", self.access.explain(error)),
             },
             retry: retry.filter(|_| can_retry(error)),
+            fate,
         };
         self.reports.update(|reports| reports.push(report));
         self.modal.open_when_free();
@@ -107,8 +111,16 @@ impl Failure {
 
     /// Há uma gravação mais nova nestes alvos: repetir a que falhou a desfaria.
     pub(crate) fn outdate(self, targets: &Targets) {
-        let is_old =
-            |report: &Report| report.retry.is_some() && !report.targets.is_disjoint(targets);
+        self.drop_retries(|report| !report.targets.is_disjoint(targets));
+    }
+
+    /// Quem pediu esta gravação já mudou o que ela gravaria.
+    pub(crate) fn drop_retry(self, fate: &ArcRwSignal<Fate>) {
+        self.drop_retries(|report| report.fate.as_ref() == Some(fate));
+    }
+
+    fn drop_retries(self, is_it: impl Fn(&Report) -> bool) {
+        let is_old = |report: &Report| report.retry.is_some() && is_it(report);
         if self
             .reports
             .with_untracked(|reports| reports.iter().any(is_old))

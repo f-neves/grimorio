@@ -14,7 +14,7 @@ use grimorio_core::card_meta::{
 use grimorio_core::card_sort::{SortMode, SortableCard, color_rank, sort_cards};
 use grimorio_core::collation::compare_names;
 use grimorio_core::csv::{CardCondition, CardFinish, parse_collection_csv};
-use grimorio_core::deck_import::{CardZone, parse_deck_list};
+use grimorio_core::deck_import::{CardZone, has_quantity, parse_deck_list};
 use grimorio_core::deck_stats::{DeckStats, deck_stats, mana_column};
 use grimorio_core::decks::{DeckCard, DeckCardId, DeckId, Printing};
 use grimorio_core::format_rules::{
@@ -390,6 +390,71 @@ fn deck_list() {
         });
         assert_eq!(found.collect::<Value>(), warnings(&case), "{text:?}");
     }
+}
+
+/// Toda linha que não é vazia nem título de zona vira carta, aviso ou ignorada.
+#[test]
+fn no_line_of_a_deck_list_disappears() {
+    let ignored = |text: &str| {
+        let list = parse_deck_list(text);
+        let lines = list.ignored.into_iter().map(|line| (line.line, line.raw));
+        (list.entries.len(), lines.collect::<Vec<_>>())
+    };
+    let line = |number: usize, raw: &str| (number, raw.to_owned());
+    assert_eq!(
+        ignored("About\nName Prova\n1 Opt\n\nDeck\n1 Opt\nSideboard\n1 Negate"),
+        (
+            2,
+            vec![line(1, "About"), line(2, "Name Prova"), line(3, "1 Opt")]
+        )
+    );
+    assert_eq!(
+        ignored("# minha lista\n// Creatures (1)\n1 Opt\n1 *F*"),
+        (
+            1,
+            vec![
+                line(1, "# minha lista"),
+                line(2, "// Creatures (1)"),
+                line(4, "1 *F*")
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_blank_line_alone_does_not_say_the_zone() {
+    for (text, is_loose) in [
+        ("4 Opt\n\n2 Negate", true),
+        ("\n4 Opt\n2 Negate\n\n", false),
+        ("4 Opt\n\nSideboard\n2 Negate", false),
+        ("4 Opt\n\nSB: 2 Negate", false),
+        ("// Compra\n4 Opt\n\n// Resposta\n2 Negate", false),
+        ("# Meu deck\n4 Opt\n\n2 Negate", true),
+    ] {
+        assert_eq!(parse_deck_list(text).has_loose_part, is_loose, "{text:?}");
+    }
+}
+
+#[test]
+fn a_list_without_a_title_after_about_says_so() {
+    for (text, is_only_about) in [
+        ("About\nName Prova\n\n4 Opt", true),
+        ("About\nName Prova\n\nDeck\n4 Opt", false),
+        ("4 Opt\nAbout\nName Prova", false),
+        ("# só comentário", false),
+    ] {
+        assert_eq!(
+            parse_deck_list(text).is_only_about,
+            is_only_about,
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn the_quantity_may_come_after_the_sideboard_mark() {
+    assert!(has_quantity("2 Opt") && has_quantity(" SB: 2x Opt"));
+    assert!(!has_quantity("Opt") && !has_quantity("SB: Opt"));
 }
 
 #[test]
