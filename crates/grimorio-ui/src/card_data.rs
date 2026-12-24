@@ -1,0 +1,72 @@
+//! As fichas que faltam às cartas que chegaram só com o id da impressão: imagem, tipo e
+//! custo. Vêm da internet atrás de tudo o que a pessoa pede, e nada espera por elas.
+
+use std::rc::Rc;
+
+use grimorio_core::decks::DeckStore;
+use leptos::{prelude::*, task::spawn_local};
+
+use crate::{
+    deck_code::{Code, DeckCode},
+    deck_list::DeckList,
+    open_deck::OpenDecks,
+};
+
+#[derive(Clone, Copy)]
+pub(crate) struct CardData {
+    store: StoredValue<Rc<dyn DeckStore>, LocalStorage>,
+    code: DeckCode,
+    /// Há fichas a buscar assim que a busca de cartas chegar.
+    is_wanted: RwSignal<bool>,
+}
+
+impl CardData {
+    /// Tem de rodar onde vive o aplicativo inteiro.
+    pub(crate) fn new(
+        store: Rc<dyn DeckStore>,
+        code: DeckCode,
+        list: DeckList,
+        open: OpenDecks,
+    ) -> Self {
+        let data = Self {
+            store: StoredValue::new_local(store),
+            code,
+            is_wanted: RwSignal::new(false),
+        };
+        Effect::new(move || {
+            if !data.is_wanted.get() {
+                return;
+            }
+            if let Code::Ready((_, cards)) = code.get() {
+                data.is_wanted.set(false);
+                spawn_local(async move {
+                    // Cada lote já foi gravado: o que não veio agora fica para a próxima.
+                    cards.fetch_missing(Box::new(|_| {})).await;
+                    list.reread();
+                    open.reread();
+                });
+            }
+        });
+        // Na abertura, as que ficaram para trás. Só depois que o pedaço chega: a pergunta não
+        // passa na frente do que a primeira tela pede ao banco.
+        Effect::new(move |has_asked: Option<bool>| {
+            let is_ready = matches!(code.get(), Code::Ready(_));
+            if is_ready && has_asked != Some(true) {
+                data.check();
+            }
+            has_asked == Some(true) || is_ready
+        });
+        data
+    }
+
+    /// Pergunta ao banco se falta alguma, e só então pede a busca de cartas.
+    pub(crate) fn check(self) {
+        let lacks = self.store.with_value(|store| store.lacks_card_data());
+        spawn_local(async move {
+            if matches!(lacks.await, Ok(true)) {
+                self.code.load();
+                self.is_wanted.set(true);
+            }
+        });
+    }
+}

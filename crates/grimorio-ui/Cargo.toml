@@ -16,6 +16,11 @@ wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = [
     "AbortController",
     "AbortSignal",
+    "Blob",
+    "File",
+    "FileList",
+    "FileReader",
+    "HtmlInputElement",
     "RequestInit",
     "VisualViewport",
 ] }

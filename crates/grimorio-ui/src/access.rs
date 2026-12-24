@@ -11,7 +11,12 @@ use grimorio_core::{
 };
 use leptos::{html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
-use crate::{deck_code::LoadCards, failure::can_retry, modal::Modal, waiting::PATIENCE};
+use crate::{
+    deck_code::{LoadBackups, LoadCards},
+    failure::can_retry,
+    modal::Modal,
+    waiting::PATIENCE,
+};
 
 /// O banco deste aparelho, com as duas metades da mesma ligação.
 #[derive(Clone)]
@@ -23,6 +28,8 @@ pub struct Stores {
     /// Traz a busca de cartas. A página a chama uma vez só: é a busca que conta os
     /// pedidos à rede.
     pub cards: LoadCards,
+    /// Traz os pedidos do backup, com o pedaço da importação.
+    pub backups: LoadBackups,
     /// O que muda entre o site e o aplicativo nos avisos.
     pub advice: Advice,
 }

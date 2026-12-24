@@ -14,9 +14,11 @@
 //! - `banco-outra`: com `solta`, a outra aba entrega o banco quando se pede;
 //! - `banco-cartas`: quantas linhas tem o primeiro deck;
 //! - `busca-*`: o que simular na busca de cartas, em `memory/search.rs`;
+//! - `backup-*`: o que simular na importação do backup, em `memory/backup.rs`;
 //! - `banco-verso`: quantas cópias o primeiro deck tem de uma carta com terreno só no verso;
 //! - `banco-gemeas`: o primeiro deck tem 2 Shock no principal, 2 no side e 2 proxies no side.
 
+mod backup;
 mod cards;
 mod search;
 
@@ -29,6 +31,7 @@ use std::{
 };
 
 use grimorio_core::{
+    backup::BackupStore,
     card_meta::Color,
     csv::CardFinish,
     deck_import::CardZone,
@@ -114,10 +117,11 @@ const SAMPLES: [Sample; 8] = [
 
 type Decks = Rc<RefCell<Vec<Deck>>>;
 
+#[derive(Clone)]
 struct MemoryStore {
     access: Rc<MemoryAccess>,
     decks: Decks,
-    created: Cell<usize>,
+    created: Rc<Cell<usize>>,
 }
 
 type Watcher = Box<dyn Fn(StoreStatus)>;
@@ -215,14 +219,19 @@ pub(crate) fn stores(advice: Advice) -> Stores {
     });
     let count = read("banco-decks").and_then(|count| count.parse().ok());
     let decks = (0..count.unwrap_or(SAMPLES.len())).map(sample).collect();
-    let decks = Rc::new(MemoryStore {
+    let decks = MemoryStore {
         access: access.clone(),
         decks: Rc::new(RefCell::new(decks)),
-        created: Cell::new(0),
-    });
+        created: Rc::default(),
+    };
+    let backups: Rc<dyn BackupStore> = Rc::new(backup::MemoryBackup::new(decks.clone()));
     let cards = access.clone();
     Stores {
-        decks,
+        decks: Rc::new(decks),
+        backups: Rc::new(move || {
+            let backups = backups.clone();
+            Box::pin(async move { Some(backups) })
+        }),
         cards: Rc::new(move || {
             let cards: Rc<dyn CardSearch> = Rc::new(search::MemorySearch::new(cards.clone()));
             Box::pin(async move { Some(cards) })
@@ -591,9 +600,13 @@ impl MemoryStore {
 }
 
 impl DeckStore for MemoryStore {
-    /// As cartas de exemplo têm ficha.
+    /// As cartas de exemplo têm ficha. As do backup, não.
     fn lacks_card_data(&self) -> Reply<bool> {
-        self.reply("lacks_card_data", |_| Ok(false))
+        self.reply("lacks_card_data", |decks| {
+            Ok(decks
+                .iter()
+                .any(|deck| deck.summary.id.0.starts_with("trazido")))
+        })
     }
 
     fn list(&self) -> Reply<Vec<DeckSummary>> {
