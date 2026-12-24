@@ -104,7 +104,8 @@ class Timing(private val context: Context, private val session: Session, private
         val program = File(context.applicationInfo.nativeLibraryDir, "libmedidor.so").path
         val output = File(work, "saida.txt")
         val process = ProcessBuilder(program, *args).redirectErrorStream(true).redirectOutput(output)
-            .apply { environment()["RAYON_NUM_THREADS"] = "$threads" }
+            // O rten não olha o RAYON_NUM_THREADS. O medidor diz quantas threads houve de fato.
+            .apply { environment()["RTEN_NUM_THREADS"] = "$threads" }
             .start()
         if (!process.waitFor(120, TimeUnit.SECONDS)) {
             process.destroyForcibly()

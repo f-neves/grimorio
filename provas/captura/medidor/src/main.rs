@@ -28,7 +28,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 /// Os recortes vêm seguidos no arquivo: três canais de `altura` por `largura`, um byte por ponto.
-fn net(model: &str, inputs: &str, height: usize, width: usize, laps: usize) -> Result<(), Box<dyn Error>> {
+fn net(
+    model: &str,
+    inputs: &str,
+    height: usize,
+    width: usize,
+    laps: usize,
+) -> Result<(), Box<dyn Error>> {
     let bytes = std::fs::read(inputs)?;
     let size = 3 * height * width;
     let crops: Vec<&[u8]> = bytes.chunks_exact(size).collect();
@@ -45,11 +51,18 @@ fn net(model: &str, inputs: &str, height: usize, width: usize, laps: usize) -> R
         let crop = crops[lap % crops.len()];
         let start = Instant::now();
         // A conta dos pontos entra no tempo: o produto também a faz.
-        let pixels: Vec<f32> = crop.iter().map(|&point| f32::from(point) / 127.5 - 1.0).collect();
+        let pixels: Vec<f32> = crop
+            .iter()
+            .map(|&point| f32::from(point) / 127.5 - 1.0)
+            .collect();
         let input = Value::from_shape([1, 3, height, width], pixels)?;
         black_box(model.run_one(input.into(), None)?);
         // A primeira conta à parte: é a que a pessoa sente ao abrir a câmera.
-        if lap == 0 { first = ms(start) } else { times.push(ms(start)) }
+        if lap == 0 {
+            first = ms(start)
+        } else {
+            times.push(ms(start))
+        }
     }
     report(&format!("carga={load:.1} primeira={first:.1}"), &mut times)
 }
@@ -70,7 +83,11 @@ fn search(vectors: usize, laps: usize) -> Result<(), Box<dyn Error>> {
         let wanted = (lap * 7919) % vectors;
         let query = &index[wanted * SIDES..(wanted + 1) * SIDES];
         let start = Instant::now();
-        let best = index.chunks_exact(SIDES).enumerate().map(|(at, row)| (dot(query, row), at)).max();
+        let best = index
+            .chunks_exact(SIDES)
+            .enumerate()
+            .map(|(at, row)| (dot(query, row), at))
+            .max();
         times.push(ms(start));
         if best.map(|(_, at)| at) != Some(wanted) {
             return Err("a busca errou o próprio vetor".into());
@@ -80,7 +97,10 @@ fn search(vectors: usize, laps: usize) -> Result<(), Box<dyn Error>> {
 }
 
 fn dot(a: &[i8], b: &[i8]) -> i32 {
-    a.iter().zip(b).map(|(&a, &b)| i32::from(a) * i32::from(b)).sum()
+    a.iter()
+        .zip(b)
+        .map(|(&a, &b)| i32::from(a) * i32::from(b))
+        .sum()
 }
 
 fn ms(start: Instant) -> f64 {
@@ -93,10 +113,16 @@ fn report(before: &str, times: &mut [f64]) -> Result<(), Box<dyn Error>> {
         return Err("nenhuma volta".into());
     };
     let status = std::fs::read_to_string("/proc/self/status")?;
-    let peak = status
-        .lines()
-        .find_map(|line| line.strip_prefix("VmHWM:"))
-        .map_or("?", |value| value.trim().trim_end_matches(" kB"));
-    println!("{before} mediana={middle:.1} pior={worst:.1} voltas={} pico_kb={peak}", times.len());
+    let read = |name: &str| {
+        let value = status.lines().find_map(|line| line.strip_prefix(name));
+        value.map_or("?", |value| value.trim().trim_end_matches(" kB"))
+    };
+    // As threads contam a principal, que só espera enquanto as do rten trabalham.
+    println!(
+        "{before} mediana={middle:.1} pior={worst:.1} voltas={} pico_kb={} threads={}",
+        times.len(),
+        read("VmHWM:"),
+        read("Threads:"),
+    );
     Ok(())
 }

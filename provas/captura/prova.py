@@ -411,6 +411,9 @@ def times():
     result = root(f"cat {session_folder()}/tempos.txt")
     (out / "tempos.txt").write_text(result, encoding="utf-8")
     need("NÃO RODOU" not in result, result)
+    for name in ("Leitor (small)", "Leitor (tiny)", "Rede da arte"):
+        used = [int(n) for n in re.findall(re.escape(name) + r".* threads=(\d+)", result)]
+        need(len(used) == 2 and used[0] < used[1], f"{name}: pedi 1 e 4 threads, e houve {used}")
     left = root(f"ls /data/data/{PACKAGE}/no_backup")
     need("medida" not in left, f"os modelos ficaram no celular: {left}")
     tap("Voltar ao começo")
