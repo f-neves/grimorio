@@ -1,6 +1,10 @@
-//! O pedaço do programa com a tela do deck e a busca de cartas. Na montagem de
-//! publicação ele é outro arquivo, que o `tools/split` separa do principal e a página
-//! pede logo depois da lista de decks.
+//! Os pedaços do programa. Na montagem de publicação cada um é outro arquivo, que o
+//! `tools/split` separa do principal:
+//!
+//! - `deck`, com a tela do deck e a busca de cartas, pedido logo depois da lista de decks;
+//! - `data`, com "Trazer meus dados", pedido só quando a pessoa abre a janela;
+//! - o que os dois usam, num terceiro arquivo, que o carregador pede junto com qualquer um
+//!   deles e só uma vez.
 
 use std::{pin::Pin, rc::Rc, time::Duration};
 
@@ -12,7 +16,11 @@ use leptos::{
 };
 use wasm_bindgen_futures::JsFuture;
 
-use crate::{deck_screen::deck_view, open_deck::OpenDeck};
+use crate::{
+    deck_screen::deck_view,
+    import_list::{ImportSlots, import_list},
+    open_deck::OpenDeck,
+};
 
 /// Traz a busca de cartas, uma só por página. `None` quando o pedaço não chega: vale
 /// pedir de novo.
@@ -38,6 +46,21 @@ async fn view_code() -> Result<DeckView, SplitLoaderError> {
     Ok(deck_view)
 }
 
+/// Liga a importação da lista colada à tela do deck.
+pub(crate) type ListView = fn(&ImportSlots) -> AnyView;
+
+#[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+#[wasm_split(data, wasm_split_path = leptos::wasm_split, fallible)]
+fn list_code() -> Result<ListView, SplitLoaderError> {
+    Ok(import_list)
+}
+
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+#[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
+async fn list_code() -> Result<ListView, SplitLoaderError> {
+    Ok(import_list)
+}
+
 /// Por que o pedaço não veio.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum CodeError {
@@ -47,35 +70,36 @@ pub(crate) enum CodeError {
 }
 
 #[derive(Clone)]
-pub(crate) enum Code {
+pub(crate) enum Code<T> {
     Loading,
-    Ready(DeckView, Rc<dyn CardSearch>),
+    Ready(T),
     Missing(CodeError),
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct DeckCode {
-    cards: StoredValue<LoadCards, LocalStorage>,
-    code: RwSignal<Code, LocalStorage>,
+/// Um pedaço que se pede, e o que veio nele.
+struct Part<T: 'static> {
+    code: RwSignal<Code<T>, LocalStorage>,
     is_asked: StoredValue<bool>,
 }
 
-impl DeckCode {
-    pub(crate) fn new(cards: LoadCards) -> Self {
+impl<T> Clone for Part<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Part<T> {}
+
+impl<T: Clone> Part<T> {
+    fn new() -> Self {
         Self {
-            cards: StoredValue::new_local(cards),
             code: RwSignal::new_local(Code::Loading),
             is_asked: StoredValue::new(false),
         }
     }
 
-    pub(crate) fn get(self) -> Code {
-        self.code.get()
-    }
-
-    /// Pede o pedaço, se ele não veio nem está a caminho. O que falhou é pedido de novo:
-    /// com ele vêm também as atualizações do índice de nomes.
-    pub(crate) fn load(self) {
+    /// Pede o pedaço, se ele não veio nem está a caminho. O que falhou é pedido de novo.
+    fn load(self, ask: impl Future<Output = Option<T>> + 'static) {
         if self.is_asked.get_value() {
             return;
         }
@@ -83,22 +107,66 @@ impl DeckCode {
         if !matches!(*self.code.read_untracked(), Code::Loading) {
             self.code.set(Code::Loading);
         }
-        let cards = self.cards.get_value();
         spawn_local(async move {
-            // Um depois do outro: a busca que começa e não é usada continuaria baixando o
-            // índice, junto com a da nova tentativa.
-            let code = match view_code().await {
-                Ok(view) => cards().await.map(|cards| Code::Ready(view, cards)),
-                Err(_) => None,
-            };
-            let code = match code {
-                Some(code) => code,
+            let code = match ask.await {
+                Some(found) => Code::Ready(found),
                 None if is_outdated().await => Code::Missing(CodeError::Outdated),
                 None => Code::Missing(CodeError::Unreached),
             };
-            self.is_asked.set_value(matches!(code, Code::Ready(..)));
-            self.code.set(code);
+            // Quem pediu pode já ter saído da tela.
+            let is_here = matches!(code, Code::Ready(_));
+            let _ = self.is_asked.try_set_value(is_here);
+            let _ = self.code.try_set(code);
         });
+    }
+}
+
+/// O pedaço do deck: um por página.
+#[derive(Clone, Copy)]
+pub(crate) struct DeckCode {
+    cards: StoredValue<LoadCards, LocalStorage>,
+    part: Part<(DeckView, Rc<dyn CardSearch>)>,
+}
+
+impl DeckCode {
+    pub(crate) fn new(cards: LoadCards) -> Self {
+        Self {
+            cards: StoredValue::new_local(cards),
+            part: Part::new(),
+        }
+    }
+
+    pub(crate) fn get(self) -> Code<(DeckView, Rc<dyn CardSearch>)> {
+        self.part.code.get()
+    }
+
+    /// Com ele vêm também as atualizações do índice de nomes.
+    pub(crate) fn load(self) {
+        let cards = self.cards.get_value();
+        self.part.load(async move {
+            // Um depois do outro: a busca que começa e não é usada continuaria baixando o
+            // índice, junto com a da nova tentativa.
+            let view = view_code().await.ok()?;
+            Some((view, cards().await?))
+        });
+    }
+}
+
+/// O pedaço de "Trazer meus dados". Cada tela tem o seu, e o carregador só baixa uma vez.
+#[derive(Clone, Copy)]
+pub(crate) struct ListCode(Part<ListView>);
+
+impl ListCode {
+    pub(crate) fn new() -> Self {
+        Self(Part::new())
+    }
+
+    pub(crate) fn get(self) -> Code<ListView> {
+        self.0.code.get()
+    }
+
+    pub(crate) fn load(self) {
+        self.0.load(async { list_code().await.ok() });
     }
 }
 

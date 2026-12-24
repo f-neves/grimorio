@@ -84,6 +84,7 @@ async function wrongIn(path, { file, cache, isShared }) {
   expect(`esperava ${status}`, response.status === status, response.status);
   same('Cache-Control', cache);
   same('X-Robots-Tag', 'noindex');
+  same('Strict-Transport-Security', 'max-age=31536000');
   same('X-Content-Type-Options', 'nosniff');
   same('Referrer-Policy', 'no-referrer');
   same('Access-Control-Allow-Origin', isShared ? '*' : null);
