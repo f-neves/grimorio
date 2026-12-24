@@ -1,0 +1,215 @@
+package com.neves.grimorio.prova
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.RandomAccessFile
+
+/** As falhas de disco que não dá para provocar num emulador: aqui elas acontecem quando o teste manda. */
+class SessionTest {
+    @get:Rule val temp = TemporaryFolder()
+    private val good = Condition.GOOD
+
+    private class BadDisk : Disk() {
+        /** Recusa as trocas de nome em que isto dá verdadeiro. */
+        var refuses: (File, File) -> Boolean = { _, _ -> false }
+
+        override fun move(from: File, to: File) = !refuses(from, to) && super.move(from, to)
+    }
+
+    private val disk = BadDisk()
+    private val session by lazy { Session.start(temp.root, Round.PILOT, Recipe.SMALL, disk) }
+    private val folder get() = File(temp.root, "ensaio").listFiles()!!.single()
+
+    private fun reopen() = Session.open(temp.root, Round.PILOT, disk)!!
+
+    private fun take(card: Int, content: String, into: Session = session) = into.record(card, good) { place ->
+        File(place, "foto.jpg").writeText(content)
+        JSONObject().put("card", card).put("condition", good.key)
+            .put("files", JSONArray().put(JSONObject().put("name", "foto.jpg").put("bytes", content.length).put("rotation", 90)))
+    }
+
+    private fun photo(of: Session, card: Int) = of.photo(card, good).readText()
+
+    @Test
+    fun `refazer troca a foto`() {
+        take(1, "antiga")
+        take(1, "nova")
+        assertEquals("nova", photo(session, 1))
+        assertEquals(setOf("001-boa", "sessao.json"), folder.list()!!.toSet())
+    }
+
+    @Test
+    fun `refazer que falha na troca devolve a antiga na hora`() {
+        take(1, "antiga")
+        disk.refuses = { from, _ -> from.name == "gravando" }
+        repeat(2) { assertThrows(IllegalStateException::class.java) { take(1, "nova") } }
+        assertEquals("antiga", photo(session, 1))
+        assertEquals("antiga", photo(reopen(), 1))
+    }
+
+    @Test
+    fun `antiga que nao volta espera, e nenhuma tentativa a apaga`() {
+        take(1, "antiga")
+        // Nada mais entra no lugar da carta: nem a nova, nem a antiga de volta.
+        disk.refuses = { _, to -> to.name == "001-boa" }
+        repeat(3) { assertThrows(IllegalStateException::class.java) { take(1, "nova") } }
+        assertEquals("antiga", File(folder, "trocando-001-boa/foto.jpg").readText())
+        // Abrir de novo ainda com o disco ruim também não apaga.
+        assertFalse(reopen().isTaken(1, good))
+        assertEquals("antiga", File(folder, "trocando-001-boa/foto.jpg").readText())
+        disk.refuses = { _, _ -> false }
+        assertEquals("antiga", photo(reopen(), 1))
+    }
+
+    @Test
+    fun `registro que nao grava nao muda o que a tela diz`() {
+        take(1, "foto")
+        disk.refuses = { _, to -> to.name == "sessao.json" }
+        assertThrows(IllegalStateException::class.java) { session.setCopied(good) }
+        assertFalse(session.wasCopied(good))
+        assertThrows(IllegalStateException::class.java) { session.second = Condition.DIM }
+        assertNull(session.second)
+        disk.refuses = { _, _ -> false }
+        session.setCopied(good)
+        assertTrue(session.wasCopied(good) && reopen().wasCopied(good))
+        // Foto nova depois da cópia: a cópia deixa de valer.
+        take(2, "outra")
+        assertFalse(session.wasCopied(good))
+    }
+
+    private fun packed(): Pair<File, List<Packed>> {
+        take(1, "foto da primeira")
+        take(2, "foto da segunda")
+        val copy = temp.newFile("copia.zip")
+        return copy to session.pack(good, copy.outputStream()) {}
+    }
+
+    private fun verify(copy: File, expected: List<Packed>) = RandomAccessFile(copy, "r").use { Session.verify(it.channel, expected) {} }
+
+    @Test
+    fun `copia inteira passa`() {
+        val (copy, list) = packed()
+        verify(copy, list)
+        java.util.zip.ZipFile(copy).use { zip -> assertEquals(list.map { it.name }, zip.entries().toList().map { it.name }) }
+    }
+
+    @Test
+    fun `copia cortada em qualquer ponto do fim nao passa`() {
+        val (copy, list) = packed()
+        val bytes = copy.readBytes()
+        for (cut in 1..400) {
+            copy.writeBytes(bytes.copyOf(bytes.size - cut))
+            assertThrows("cortada em $cut", Exception::class.java) { verify(copy, list) }
+        }
+    }
+
+    @Test
+    fun `copia com um byte trocado nao passa`() {
+        val (copy, list) = packed()
+        val bytes = copy.readBytes()
+        val at = String(bytes, Charsets.ISO_8859_1).indexOf("foto da segunda")
+        bytes[at] = 'F'.code.toByte()
+        copy.writeBytes(bytes)
+        assertThrows(Exception::class.java) { verify(copy, list) }
+    }
+
+    @Test
+    fun `captura sem a foto, ou com ela cortada, aparece para refazer`() {
+        for (card in 1..4) take(card, "foto $card")
+        assertEquals(emptyList<Int>(), session.damaged(good))
+        session.photo(1, good).delete()
+        session.photo(2, good).writeText("fo")
+        File(folder, "003-boa/captura.json").writeText("{")
+        assertEquals(listOf(1, 2, 3), session.damaged(good))
+    }
+
+    @Test
+    fun `sessao com fotos e sem registro nao vira sessao nova`() {
+        take(1, "foto")
+        File(folder, "sessao.json").writeText("{ estragado")
+        assertThrows(Exception::class.java) { reopen() }
+        File(folder, "sessao.json").delete()
+        assertThrows(Exception::class.java) { reopen() }
+        assertTrue(File(folder, "001-boa/foto.jpg").exists())
+    }
+
+    @Test
+    fun `pular tem volta e a marca fica depois de apagar`() {
+        take(1, "foto")
+        session.setSkipped(2, good)
+        assertEquals(3, session.next(good))
+        session.unskip(2, good)
+        assertEquals(2, session.next(good))
+        session.setSkipped(2, good)
+        session.erase(good)
+        assertTrue(session.isSkipped(2, good) && !session.isTaken(1, good))
+        assertTrue(reopen().isSkipped(2, good))
+    }
+
+    @Test
+    fun `revisao pendente sobrevive a fechar`() {
+        val pile = session.piles.first()
+        for (card in session.cardsOf(pile)) take(card, "foto")
+        assertEquals(pile.key, reopen().pendingReview(good)?.key)
+        session.setReviewed(pile, good)
+        assertNull(reopen().pendingReview(good))
+        for (card in 1..session.cards) session.setSkipped(card, good)
+        // Tudo gravado, e a última pilha por rever: o ensaio ainda não acabou.
+        assertEquals(0, session.half)
+        session.piles.forEach { session.setReviewed(it, good) }
+        assertEquals(2, session.half)
+    }
+
+    @Test
+    fun `apagar tudo que para no meio nao deixa sessao estragada`() {
+        take(1, "foto")
+        disk.refuses = { _, to -> to.name.startsWith("apagando-") }
+        assertThrows(IllegalStateException::class.java) { session.eraseAll() }
+        assertNotNull(reopen())
+        // O nome já trocado, e o aplicativo fechou antes de apagar.
+        folder.renameTo(File(folder.parentFile, "apagando-x"))
+        assertNull(Session.open(temp.root, Round.PILOT, disk))
+        assertEquals(0, File(temp.root, "ensaio").list()!!.size)
+    }
+
+    @Test
+    fun `amostra cobre as condicoes e as pilhas`() {
+        val test = Session.start(temp.root, Round.TEST, Recipe.SMALL, disk)
+        test.second = Condition.DIM
+        for (condition in test.conditions) for (card in 1..test.cards) {
+            test.record(card, condition) { JSONObject().put("card", card).put("files", JSONArray()) }
+        }
+        val names = test.sample(20).map { it.first.name }
+        assertEquals(minOf(20, 2 * test.cards), names.toSet().size)
+        for (condition in test.conditions) {
+            val piles = names.filter { it.endsWith(condition.key) }.map { test.place(it.take(3).toInt()).first.key }.toSet()
+            assertEquals("pilhas em ${condition.key}", test.piles.map { it.key }.toSet(), piles)
+        }
+    }
+
+    @Test
+    fun `copia so em pasta do aparelho`() {
+        assertTrue(isLocal("com.android.externalstorage.documents") && isLocal("com.android.providers.downloads.documents"))
+        for (owner in listOf(null, "", "com.google.android.apps.docs.storage", "com.microsoft.skydrive.content.StorageAccessProvider", "ensaio.nuvem")) {
+            assertFalse("$owner", isLocal(owner))
+        }
+    }
+
+    @Test
+    fun `foto nova invalida os tempos`() {
+        take(1, "foto")
+        session.timings.writeText("medidos")
+        take(2, "outra")
+        assertFalse(session.timings.exists())
+    }
+}

@@ -53,6 +53,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
     /** O ponto que a pessoa tocou. Vale para esta carta, também depois das trocas de arranjo. */
     @Volatile private var touched: MeteringPoint? = null
     @Volatile private var wanted: Wanted? = null
+    @Volatile private var isLive = false
     @Volatile private var sensor = Sensor()
     @Volatile private var everyFrame: ((ImageProxy) -> Unit)? = null
 
@@ -127,25 +128,24 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
             val start = SystemClock.elapsedRealtime()
             return work().also { times.put(name, SystemClock.elapsedRealtime() - start) }
         }
-        try {
-            val live = timed("liveMs") { grab(recipe.liveFrames, recipe.liveEveryMs) }
-            val photo = timed("photoMs", ::takePhoto)
-            var highError: String? = null
-            val high = try {
-                timed("bindHighMs") { bindHigh() }
-                times.put("settled", timed("settleMs", ::settle))
-                timed("highMs") { grab(recipe.highFrames, HIGH_EVERY_MS) }
-            } catch (e: IllegalArgumentException) {
-                // O aparelho não tem este arranjo. O resto da captura vale, e o registro diz.
-                highError = e.message ?: e.toString()
-                emptyList()
-            }
-            return Shot(live, photo, high, highError, times)
-        } finally {
-            wanted = null
-            touched = null
-            timed("bindLiveMs") { bindLive() }
+        // A volta da captura anterior pode ter falhado.
+        if (!isLive) bindLive()
+        val live = timed("liveMs") { grab(recipe.liveFrames, recipe.liveEveryMs) }
+        val photo = timed("photoMs", ::takePhoto)
+        // Daqui em diante o principal já existe: nada que falhe joga fora os quadros e a foto.
+        var highError: String? = null
+        val high = try {
+            timed("bindHighMs") { bindHigh() }
+            times.put("settled", timed("settleMs", ::settle))
+            timed("highMs") { grab(recipe.highFrames, HIGH_EVERY_MS) }
+        } catch (e: Exception) {
+            highError = e.message ?: e.toString()
+            emptyList()
         }
+        wanted = null
+        touched = null
+        runCatching { timed("bindLiveMs") { bindLive() } }.onFailure { times.put("bindLiveError", it.message ?: it.toString()) }
+        return Shot(live, photo, high, highError, times)
     }
 
     /** Na thread da tela. */
@@ -163,22 +163,28 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
         frames.shutdown()
     }
 
-    private fun bindLive() = bind(LIVE) {
+    private fun bindLive() {
+        bind(LIVE, ::photoOutput)
+        isLive = true
+    }
+
+    private fun photoOutput() =
         ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .setFlashMode(ImageCapture.FLASH_MODE_OFF)
             .setResolutionSelector(
                 ResolutionSelector.Builder()
                     .setAspectRatioStrategy(RATIO)
-                    .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                    // Perto de 12 MP. Os modos de 50 e 200 MP não cabem na memória junto dos quadros.
+                    .setResolutionStrategy(ResolutionStrategy(PHOTO, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
                     .build(),
             )
             .build()
-    }
 
     private fun bindHigh() = bind(HIGH) { null }
 
     private fun bind(size: Size, makePhoto: () -> ImageCapture?) = onScreen {
+        isLive = false
         val numbers = Sensor()
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(RATIO).build())
@@ -286,6 +292,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
     private companion object {
         val LIVE = Size(1280, 960)
         val HIGH = Size(1920, 1440)
+        val PHOTO = Size(4032, 3024)
         val RATIO = AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO)
         const val HIGH_EVERY_MS = 200L
         const val SETTLE_MS = 1_500L

@@ -20,14 +20,18 @@ mod with_rten {
             Ok(Self(Model::load_file(path)?))
         }
 
-        /// Quantos números saíram: serve para a conta não ser jogada fora pelo compilador.
-        pub fn run(&self, shape: [usize; 4], pixels: Vec<f32>) -> Result<usize, Box<dyn Error>> {
-            let output = self
+        pub fn run(&self, shape: [usize; 4], pixels: Vec<f32>) -> Result<Value, Box<dyn Error>> {
+            Ok(self
                 .0
-                .run_one(Value::from_shape(shape, pixels)?.into(), None)?;
-            let output = output.into_tensor::<f32>().ok_or("saída estranha")?;
-            let values = output.into_data();
-            Ok(values.iter().filter(|value| value.is_finite()).count())
+                .run_one(Value::from_shape(shape, pixels)?.into(), None)?)
+        }
+
+        /// Os números que saíram, em ordem.
+        pub fn read(output: Value) -> Result<Vec<f32>, Box<dyn Error>> {
+            Ok(output
+                .into_tensor::<f32>()
+                .ok_or("saída estranha")?
+                .into_data())
         }
     }
 }
@@ -54,13 +58,23 @@ mod with_tract {
             Ok(Self(model))
         }
 
-        /// Quantos números saíram: serve para a conta não ser jogada fora pelo compilador.
-        pub fn run(&self, shape: [usize; 4], pixels: Vec<f32>) -> Result<usize, Box<dyn Error>> {
-            let output = self
+        pub fn run(
+            &self,
+            shape: [usize; 4],
+            pixels: Vec<f32>,
+        ) -> Result<TVec<TValue>, Box<dyn Error>> {
+            Ok(self
                 .0
-                .run(tvec!(Tensor::from_shape(&shape, &pixels)?.into()))?;
-            let output = output[0].to_plain_array_view::<f32>()?;
-            Ok(output.iter().filter(|value| value.is_finite()).count())
+                .run(tvec!(Tensor::from_shape(&shape, &pixels)?.into()))?)
+        }
+
+        /// Os números que saíram, em ordem.
+        pub fn read(output: TVec<TValue>) -> Result<Vec<f32>, Box<dyn Error>> {
+            Ok(output[0]
+                .to_plain_array_view::<f32>()?
+                .iter()
+                .copied()
+                .collect())
         }
     }
 }

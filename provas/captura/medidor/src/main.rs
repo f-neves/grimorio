@@ -48,6 +48,9 @@ fn net(
     let model = Engine::load(model, shape)?;
     let load = ms(start);
 
+    // Todos os recortes contam, mesmo quando são mais que as voltas pedidas.
+    let laps = laps.max(crops.len());
+    let mut check = Check::default();
     let mut first = 0.0;
     let mut times = Vec::with_capacity(laps);
     for lap in 0..=laps {
@@ -58,15 +61,63 @@ fn net(
             .iter()
             .map(|&point| f32::from(point) / 127.5 - 1.0)
             .collect();
-        black_box(model.run(shape, pixels)?);
+        let output = black_box(model.run(shape, pixels)?);
         // A primeira conta à parte: é a que a pessoa sente ao abrir a câmera.
         if lap == 0 {
             first = ms(start)
         } else {
             times.push(ms(start))
         }
+        // Fora do relógio: tempo bom de uma conta errada não vale nada.
+        let values = Engine::read(output)?;
+        if values.is_empty() || values.iter().any(|value| !value.is_finite()) {
+            return Err(format!("a rede devolveu valor inválido no recorte {lap}").into());
+        }
+        if lap < crops.len() {
+            check.add(&values, width);
+        }
     }
-    report(&format!("carga={load:.1} primeira={first:.1}"), &mut times)
+    let Check { sum, peaks } = check;
+    report(
+        &format!("carga={load:.1} primeira={first:.1} soma={sum:.2} picos={peaks:016x}"),
+        &mut times,
+    )
+}
+
+/// O resumo do que a rede respondeu em todos os recortes, para comparar um motor com o outro no
+/// mesmo arquivo. O leitor de texto escolhe uma letra por passo; o resumo é dessas escolhas, e o
+/// texto não se recupera dele.
+#[derive(Default)]
+struct Check {
+    sum: f64,
+    peaks: u64,
+}
+
+/// Quantas letras o leitor conhece, em cada tamanho. Outra rede conta como um passo só.
+const LETTERS: [usize; 2] = [18_710, 6_906];
+
+impl Check {
+    fn add(&mut self, values: &[f32], width: usize) {
+        self.sum += values
+            .iter()
+            .map(|&value| f64::from(value.abs()))
+            .sum::<f64>();
+        let row = LETTERS
+            .into_iter()
+            // Um passo a cada 8 pontos de largura.
+            .find(|letters| values.len() == width / 8 * letters)
+            .unwrap_or(values.len());
+        for step in values.chunks_exact(row) {
+            let peak = step
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .map_or(0, |(at, _)| at as u64);
+            self.peaks = (self.peaks ^ peak)
+                .wrapping_mul(0x0100_0000_01b3)
+                .rotate_left(5);
+        }
+    }
 }
 
 /// Varredura simples: o produto escalar de um vetor contra todos, em inteiros de 8 bits.
@@ -111,9 +162,10 @@ fn ms(start: Instant) -> f64 {
 
 fn report(before: &str, times: &mut [f64]) -> Result<(), Box<dyn Error>> {
     times.sort_by(f64::total_cmp);
-    let (Some(worst), Some(middle)) = (times.last(), times.get(times.len() / 2)) else {
+    let Some(worst) = times.last() else {
         return Err("nenhuma volta".into());
     };
+    let middle = (times[(times.len() - 1) / 2] + times[times.len() / 2]) / 2.0;
     let status = std::fs::read_to_string("/proc/self/status")?;
     let read = |name: &str| {
         let value = status.lines().find_map(|line| line.strip_prefix(name));

@@ -5,8 +5,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -15,12 +18,39 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
+/** O que mexe no disco e pode falhar. Os testes trocam por um que falha quando eles mandam. */
+open class Disk {
+    open fun move(from: File, to: File) = from.renameTo(to)
+
+    /** Grava ao lado, espera chegar ao disco e troca de nome: nunca fica um arquivo pela metade. */
+    open fun save(file: File, content: JSONObject) {
+        val draft = File(file.path + ".novo")
+        draft.writeSynced { it.write(content.toString(1).toByteArray()) }
+        check(move(draft, file)) { "não consegui gravar ${file.name}" }
+    }
+}
+
+/** Escreve e só volta quando os bytes estão no disco, e não na memória do sistema. */
+fun File.writeSynced(write: (OutputStream) -> Unit) = FileOutputStream(this).use { file ->
+    val buffer = file.buffered(1 shl 16)
+    write(buffer)
+    buffer.flush()
+    file.fd.sync()
+}
+
+/** Só os dois donos de pasta do próprio Android: a memória do celular, com o cartão, e a pasta Download. */
+fun isLocal(owner: String?) = owner == "com.android.externalstorage.documents" || owner == "com.android.providers.downloads.documents"
+
+/** Um arquivo dentro da cópia, como ele tem de estar lá. */
+data class Packed(val name: String, val size: Long, val crc: Long)
+
 /**
  * Uma sessão é uma pasta. O que foi gravado é o que está no disco: uma captura é escrita numa
  * pasta provisória e só troca de nome depois de inteira, então fechar no meio não deixa meia
- * captura contada.
+ * captura contada. Ao refazer, a antiga espera ao lado, com o nome do lugar dela, e só some
+ * depois de a nova estar no lugar.
  */
-class Session private constructor(private val folder: File, private val info: JSONObject) {
+class Session private constructor(private val folder: File, private var info: JSONObject, private val disk: Disk) {
     val recipe = Recipe.of(info.getString("recipe"))
     val cards = info.getInt("cards")
     val round = Round.entries.first { it.key == info.getString("round") }
@@ -32,34 +62,45 @@ class Session private constructor(private val folder: File, private val info: JS
         get() = info.optString("second").takeIf { it.isNotEmpty() }?.let(Condition::of)
         set(value) = change { put("second", value!!.key) }
 
+    val conditions get() = listOfNotNull(Condition.GOOD, second)
+
     /** A metade que falta terminar: a primeira, a segunda, ou nenhuma (2). O ensaio só tem a primeira. */
     val half: Int get() = when {
-        next(Condition.GOOD) != null -> 0
+        !isDone(Condition.GOOD) -> 0
         round.halves == 1 -> 2
-        second?.let { next(it) == null } ?: false -> 2
+        second?.let(::isDone) ?: false -> 2
         else -> 1
     }
 
     fun condition(half: Int) = if (half == 0) Condition.GOOD else second
 
+    // ---------- cartas ----------
+
     private fun name(card: Int, condition: Condition) = String.format(Locale.ROOT, "%03d-%s", card, condition.key)
     private fun taken(card: Int, condition: Condition) = File(folder, name(card, condition))
-    private fun skipped(card: Int, condition: Condition) = File(folder, name(card, condition) + ".pulada")
+    private fun skip(card: Int, condition: Condition) = File(folder, name(card, condition) + SKIPPED)
 
     fun isTaken(card: Int, condition: Condition) = File(taken(card, condition), RECORD).exists()
+    fun isSkipped(card: Int, condition: Condition) = skip(card, condition).exists()
     fun wasErased(condition: Condition) = condition.key in strings("erased")
     fun wasCopied(condition: Condition) = condition.key in strings("copied")
 
     /** A primeira carta que não foi gravada nem pulada, contando de 1. */
     fun next(condition: Condition): Int? {
         if (wasErased(condition)) return null
-        return (1..cards).firstOrNull { !isTaken(it, condition) && !skipped(it, condition).exists() }
+        return (1..cards).firstOrNull { !isTaken(it, condition) && !isSkipped(it, condition) }
     }
+
+    fun isDone(condition: Condition) = wasErased(condition) || (next(condition) == null && pendingReview(condition) == null)
 
     fun countTaken(condition: Condition) = (1..cards).count { isTaken(it, condition) }
 
-    fun skip(card: Int, condition: Condition) {
-        if (!isTaken(card, condition)) skipped(card, condition).createNewFile()
+    fun setSkipped(card: Int, condition: Condition) {
+        if (!isTaken(card, condition)) check(skip(card, condition).createNewFile() || isSkipped(card, condition)) { "não consegui marcar a carta como pulada" }
+    }
+
+    fun unskip(card: Int, condition: Condition) {
+        check(skip(card, condition).delete()) { "não consegui desfazer o pulo" }
     }
 
     /** A pilha de uma carta, e a posição dela na pilha, contando de 1. */
@@ -77,116 +118,146 @@ class Session private constructor(private val folder: File, private val info: JS
         return first until first + pile.size
     }
 
+    /** As pilhas com todas as cartas gravadas ou puladas. */
+    fun finished(condition: Condition) =
+        if (wasErased(condition)) emptyList() else piles.filter { pile -> cardsOf(pile).all { isTaken(it, condition) || isSkipped(it, condition) } }
+
+    /** A pilha pronta que a pessoa ainda não reviu: fechar o aplicativo nesse ponto não pula a revisão. */
+    fun pendingReview(condition: Condition) = finished(condition).firstOrNull { "${condition.key}/${it.key}" !in strings("reviewed") }
+
+    fun setReviewed(pile: Pile, condition: Condition) {
+        val key = "${condition.key}/${pile.key}"
+        if (key !in strings("reviewed")) change { put("reviewed", JSONArray(strings("reviewed") + key)) }
+    }
+
+    // ---------- gravar ----------
+
     /** Grava uma captura: `write` enche a pasta provisória, que troca com a anterior só no fim. */
     fun record(card: Int, condition: Condition, write: (File) -> JSONObject) {
+        val place = taken(card, condition)
+        val old = File(folder, OLD + place.name)
+        bringBack(old)
         val draft = File(folder, DRAFT)
         draft.deleteRecursively()
         check(draft.mkdirs()) { "não consegui criar a pasta da captura" }
         try {
-            save(File(draft, RECORD), write(draft))
-            val place = taken(card, condition)
-            val old = File(folder, OLD)
+            disk.save(File(draft, RECORD), write(draft))
+            // Tempos e cópia são das fotos de antes: param de valer antes da troca, e não depois.
+            timings.delete()
+            if (wasCopied(condition)) change { put("copied", JSONArray(strings("copied") - condition.key)) }
+            if (place.exists()) check(disk.move(place, old)) { "não consegui trocar a captura; a anterior continua valendo" }
+            if (!disk.move(draft, place)) {
+                val isBack = !old.exists() || disk.move(old, place)
+                error("não consegui guardar a captura" + if (isBack) "" else "; a anterior está guardada e volta quando você abrir de novo")
+            }
             old.deleteRecursively()
-            if (place.exists()) check(place.renameTo(old)) { "não consegui trocar a captura" }
-            check(draft.renameTo(place)) { "não consegui guardar a captura" }
-            old.deleteRecursively()
-            skipped(card, condition).delete()
-            // Regravar depois de copiar deixa a cópia velha.
-            if (wasCopied(condition)) remove("copied", condition)
+            skip(card, condition).delete()
         } finally {
             draft.deleteRecursively()
         }
     }
 
-    /** Um quadro da captura, para a miniatura. */
-    fun thumbnail(card: Int, condition: Condition) = File(taken(card, condition), "ao-vivo-1.jpg").takeIf { it.exists() }
-
-    fun rotation(card: Int, condition: Condition): Int {
-        val record = JSONObject(File(taken(card, condition), RECORD).readText())
-        return record.getJSONArray("files").getJSONObject(0).getInt("rotation")
+    /** Devolve ao lugar a captura que esperava uma troca. Enquanto o lugar estiver vazio, ela não se apaga. */
+    private fun bringBack(old: File) {
+        if (!old.exists()) return
+        val place = File(folder, old.name.removePrefix(OLD))
+        if (File(place, RECORD).exists()) old.deleteRecursively() else check(disk.move(old, place)) { "a captura anterior está guardada, mas não voltou ao lugar" }
     }
 
-    /** As capturas que há no disco, espalhadas por todas as pilhas: pasta e registro. */
+    // ---------- conferir ----------
+
+    fun photo(card: Int, condition: Condition) = File(taken(card, condition), PHOTO)
+
+    private fun record(folder: File) = JSONObject(File(folder, RECORD).readText())
+    private fun filesIn(record: JSONObject) = record.getJSONArray("files").let { list -> (0 until list.length()).map(list::getJSONObject) }
+
+    fun rotation(card: Int, condition: Condition) =
+        filesIn(record(taken(card, condition))).first { it.getString("name") == PHOTO }.getInt("rotation")
+
+    /** As cartas com registro ilegível, arquivo faltando ou de tamanho diferente do anotado. */
+    fun damaged(condition: Condition) = (1..cards).filter { isTaken(it, condition) }.filterNot { card ->
+        val place = taken(card, condition)
+        runCatching {
+            val files = filesIn(record(place))
+            files.any { it.getString("name") == PHOTO } && files.all { File(place, it.getString("name")).length() == it.getLong("bytes") }
+        }.getOrDefault(false)
+    }
+
+    /** Até `count` capturas, uma de cada condição e pilha por vez, para nenhuma ficar de fora. */
     fun sample(count: Int): List<Pair<File, JSONObject>> {
-        val all = folder.listFiles().orEmpty().filter { File(it, RECORD).exists() }.sortedBy { it.name }
-        val step = (all.size / count).coerceAtLeast(1)
-        return all.filterIndexed { at, _ -> at % step == 0 }.take(count).map { it to JSONObject(File(it, RECORD).readText()) }
+        val groups = conditions.flatMap { condition -> piles.map { pile -> ArrayDeque(cardsOf(pile).filter { isTaken(it, condition) }.map { taken(it, condition) }) } }
+        val chosen = ArrayList<File>()
+        while (chosen.size < count && groups.any { it.isNotEmpty() }) {
+            for (group in groups) if (chosen.size < count) group.removeFirstOrNull()?.let(chosen::add)
+        }
+        return chosen.map { it to record(it) }
     }
+
+    fun hasPhotos() = conditions.any { condition -> (1..cards).any { isTaken(it, condition) } }
+
+    // ---------- copiar ----------
 
     /** O resultado do Medir tempos. Vai junto na cópia. */
     val timings = File(folder, "tempos.txt")
 
     private fun filesOf(condition: Condition) =
-        folder.walkTopDown().filter { it.isFile && it.relativeTo(folder).path.substringBefore('/').substringBefore('.').endsWith("-${condition.key}") }
+        folder.listFiles().orEmpty().filter { it.name.substringBefore('.').endsWith("-${condition.key}") && !it.name.startsWith(OLD) }
+            .flatMap { entry -> entry.walkTopDown().filter { it.isFile } }
 
     fun bytes(condition: Condition) = filesOf(condition).sumOf { it.length() }
 
     /** Copia uma metade para um arquivo só. As fotos já são comprimidas, então aqui só se juntam. */
-    fun pack(condition: Condition, out: OutputStream, progress: (Long) -> Unit): Int {
-        var count = 0
+    fun pack(condition: Condition, out: OutputStream, progress: (Long) -> Unit): List<Packed> {
+        val packed = ArrayList<Packed>()
         var done = 0L
         ZipOutputStream(out.buffered(1 shl 16)).use { zip ->
             zip.setLevel(Deflater.NO_COMPRESSION)
             val files = (listOf(File(folder, INFO), timings) + filesOf(condition).sorted()).filter { it.exists() }
             for (file in files) {
-                zip.putNextEntry(ZipEntry("${round.key}-${folder.name}/${file.relativeTo(folder).path}"))
+                val entry = ZipEntry("${round.key}-${folder.name}/${file.relativeTo(folder).path}")
+                zip.putNextEntry(entry)
                 file.inputStream().use { it.copyTo(zip, 1 shl 16) }
                 zip.closeEntry()
-                count++
-                done += file.length()
+                check(entry.size == file.length()) { "${file.name} mudou durante a cópia" }
+                packed += Packed(entry.name, entry.size, entry.crc)
+                done += entry.size
                 progress(done)
             }
         }
-        return count
+        return packed
     }
 
-    /** Lê o arquivo copiado até o fim. O próprio zip acusa conteúdo estragado. */
-    fun verify(copy: InputStream, expected: Int, progress: (Long) -> Unit) {
-        var count = 0
-        var done = 0L
-        val buffer = ByteArray(1 shl 16)
-        ZipInputStream(copy.buffered(1 shl 16)).use { zip ->
-            while (zip.nextEntry != null) {
-                while (true) {
-                    val read = zip.read(buffer)
-                    if (read < 0) break
-                    done += read
-                }
-                count++
-                progress(done)
-            }
-        }
-        check(count == expected) { "a cópia tem $count arquivos, e eram $expected" }
-    }
+    fun setCopied(condition: Condition) = change { put("copied", JSONArray((strings("copied") + condition.key).distinct())) }
 
-    fun markCopied(condition: Condition) = add("copied", condition)
+    // ---------- apagar ----------
 
-    /** Apaga as fotos de uma metade, e lembra que ela foi feita. */
+    /** Apaga as fotos de uma metade, e lembra que ela foi feita. As marcas de pulada ficam: a outra metade as mostra. */
     fun erase(condition: Condition) {
         // Antes de apagar: se fechar no meio, a metade não volta pela metade.
-        add("erased", condition)
-        sweep()
+        change { put("erased", JSONArray((strings("erased") + condition.key).distinct())) }
+        check(eraseMarked()) { "sobraram fotos desta metade. Feche o aplicativo, abra e veja se elas somem" }
     }
 
     fun eraseAll() {
-        folder.deleteRecursively()
+        // Primeiro sai do lugar, de uma vez: apagar pela metade não vira uma sessão estragada.
+        val gone = File(folder.parentFile, GONE + folder.name)
+        check(disk.move(folder, gone)) { "não consegui apagar" }
+        gone.deleteRecursively()
+        check(!gone.exists()) { "sobraram fotos. Feche o aplicativo, abra e veja se elas somem" }
+    }
+
+    private fun eraseMarked(): Boolean {
+        val marked = folder.listFiles().orEmpty().filter { entry -> entry.isDirectory && strings("erased").any { entry.name.endsWith("-$it") } }
+        marked.forEach { it.deleteRecursively() }
+        return marked.none { it.exists() }
     }
 
     /** Termina o que ficou pelo meio quando o aplicativo fechou. */
     private fun sweep() {
         File(folder, DRAFT).deleteRecursively()
-        val old = File(folder, OLD)
-        if (old.exists()) {
-            // Fechou entre as duas trocas de nome: a captura anterior volta para o lugar.
-            val place = File(old, RECORD).takeIf { it.exists() }?.let { JSONObject(it.readText()) }
-                ?.let { taken(it.getInt("card"), Condition.of(it.getString("condition"))) }
-            if (place == null || place.exists() || !old.renameTo(place)) old.deleteRecursively()
-        }
-        for (key in strings("erased")) {
-            folder.listFiles().orEmpty()
-                .filter { it.name.substringBefore('.').endsWith("-$key") }
-                .forEach { it.deleteRecursively() }
-        }
+        // Se uma não voltar agora, ela fica guardada para a próxima vez.
+        folder.listFiles().orEmpty().filter { it.name.startsWith(OLD) }.forEach { runCatching { bringBack(it) } }
+        eraseMarked()
     }
 
     private fun strings(key: String): List<String> {
@@ -194,33 +265,40 @@ class Session private constructor(private val folder: File, private val info: JS
         return (0 until list.length()).map(list::getString)
     }
 
-    private fun add(key: String, condition: Condition) = change { put(key, JSONArray((strings(key) + condition.key).distinct())) }
-    private fun remove(key: String, condition: Condition) = change { put(key, JSONArray(strings(key) - condition.key)) }
-
     /** O que o aparelho oferece: vai uma vez, quando a câmera abre. */
     fun describe(camera: JSONObject) = change { put("camera", camera) }
 
+    /** O disco primeiro, a memória depois: se não gravar, nada na tela diz que gravou. */
     private fun change(edit: JSONObject.() -> Unit) {
-        info.edit()
-        save(File(folder, INFO), info)
+        val changed = JSONObject(info.toString()).apply(edit)
+        disk.save(File(folder, INFO), changed)
+        info = changed
     }
 
     companion object {
         private const val INFO = "sessao.json"
         private const val RECORD = "captura.json"
+        private const val PHOTO = "foto.jpg"
+        private const val SKIPPED = ".pulada"
         private const val DRAFT = "gravando"
-        private const val OLD = "trocando"
+        private const val OLD = "trocando-"
+        private const val GONE = "apagando-"
 
-        /** A gravação guardada, se houver. Só existe uma de cada por vez. */
-        fun open(root: File, round: Round): Session? {
-            val folder = File(root, round.key).listFiles().orEmpty().filter { File(it, INFO).exists() }.maxByOrNull { it.name } ?: return null
-            return Session(folder, JSONObject(File(folder, INFO).readText())).also { it.sweep() }
+        /**
+         * A gravação guardada, se houver. Só existe uma de cada por vez. Se há fotos e o registro não
+         * abre, falha: quem chama não pode oferecer começar outra por cima.
+         */
+        fun open(root: File, round: Round, disk: Disk = Disk()): Session? {
+            val folders = File(root, round.key).listFiles().orEmpty().filter { it.isDirectory }
+            folders.filter { it.name.startsWith(GONE) }.forEach { it.deleteRecursively() }
+            // Vazia: o aplicativo fechou entre criar a pasta e gravar o registro.
+            val folder = folders.filterNot { it.name.startsWith(GONE) || it.listFiles().isNullOrEmpty() }.maxByOrNull { it.name } ?: return null
+            val info = File(folder, INFO)
+            check(info.exists()) { "falta o arquivo ${info.name} na pasta ${folder.name}" }
+            return Session(folder, JSONObject(info.readText()), disk).also { it.sweep() }
         }
 
-        fun start(root: File, round: Round, recipe: Recipe): Session {
-            root.mkdirs()
-            // Fora da galeria.
-            File(root, ".nomedia").createNewFile()
+        fun start(root: File, round: Round, recipe: Recipe, disk: Disk = Disk()): Session {
             val folder = File(File(root, round.key), SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date()))
             check(folder.mkdirs()) { "não consegui criar a pasta da sessão" }
             val info = JSONObject()
@@ -231,18 +309,61 @@ class Session private constructor(private val folder: File, private val info: JS
                 .put("cards", round.cards)
                 .put("recipe", recipe.key)
                 .put("piles", JSONArray(Pile.plan(round.cards).map { JSONObject().put("key", it.key).put("size", it.size) }))
-            save(File(folder, INFO), info)
-            return Session(folder, info)
+            disk.save(File(folder, INFO), info)
+            return Session(folder, info, disk)
         }
 
-        /** Grava ao lado e troca de nome, para nunca ficar um arquivo pela metade. */
-        private fun save(file: File, content: JSONObject) {
-            val draft = File(file.path + ".novo")
-            FileOutputStream(draft).use {
-                it.write(content.toString(1).toByteArray())
-                it.fd.sync()
+        /**
+         * Confere a cópia pelos dois lados: o conteúdo de cada arquivo, que o zip soma, e o índice do
+         * fim, que é por onde o computador abre. Sem o índice, o conteúdo inteiro não serve de nada.
+         */
+        fun verify(copy: FileChannel, expected: List<Packed>, progress: (Long) -> Unit) {
+            check(index(copy) == expected) { "o índice da cópia não bate com o que foi copiado" }
+            copy.position(0)
+            var done = 0L
+            var count = 0
+            val buffer = ByteArray(1 shl 16)
+            val zip = ZipInputStream(Channels.newInputStream(copy).buffered(1 shl 16))
+            while (zip.nextEntry != null) {
+                while (true) {
+                    val read = zip.read(buffer)
+                    if (read < 0) break
+                    done += read
+                }
+                count++
+                progress(done)
             }
-            check(draft.renameTo(file)) { "não consegui gravar ${file.name}" }
+            check(count == expected.size) { "a cópia tem $count arquivos, e eram ${expected.size}" }
+        }
+
+        /** O índice do fim do zip. Só o formato que o `pack` escreve: sem comentário e com menos de 4 GB. */
+        private fun index(copy: FileChannel): List<Packed> {
+            val size = copy.size()
+            check(size >= END) { "a cópia está vazia ou cortada" }
+            val end = read(copy, size - END, END)
+            check(end.getInt(0) == 0x06054b50) { "a cópia está cortada: falta o fim" }
+            val count = end.getShort(10).toInt() and 0xffff
+            val length = end.getInt(12).toLong() and 0xffffffffL
+            val start = end.getInt(16).toLong() and 0xffffffffL
+            check(start + length + END == size) { "o índice da cópia está fora do lugar" }
+            val table = read(copy, start, length.toInt())
+            var at = 0
+            return List(count) {
+                check(table.getInt(at) == 0x02014b50) { "o índice da cópia está estragado" }
+                val nameLength = table.getShort(at + 28).toInt() and 0xffff
+                val name = String(table.array(), at + 46, nameLength, Charsets.UTF_8)
+                val entry = Packed(name, table.getInt(at + 24).toLong() and 0xffffffffL, table.getInt(at + 16).toLong() and 0xffffffffL)
+                at += 46 + nameLength + (table.getShort(at + 30).toInt() and 0xffff) + (table.getShort(at + 32).toInt() and 0xffff)
+                entry
+            }
+        }
+
+        private const val END = 22
+
+        private fun read(copy: FileChannel, from: Long, length: Int): ByteBuffer {
+            val bytes = ByteBuffer.allocate(length).order(ByteOrder.LITTLE_ENDIAN)
+            while (bytes.hasRemaining()) check(copy.read(bytes, from + bytes.position()) > 0) { "a cópia está cortada" }
+            return bytes
         }
     }
 }

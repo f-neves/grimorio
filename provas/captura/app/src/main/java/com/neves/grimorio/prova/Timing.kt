@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit
  */
 class Timing(private val context: Context, private val session: Session, private val rig: CameraRig, private val tell: (String) -> Unit) {
     private val report = StringBuilder()
-    private val work = File(context.noBackupFilesDir, "medida")
+    private val work = File(context.noBackupFilesDir, FOLDER)
 
     fun run(): String {
         check(OpenCVLoader.initLocal()) { "o OpenCV não carregou" }
@@ -36,16 +36,20 @@ class Timing(private val context: Context, private val session: Session, private
             line("calor antes: ${heat()}")
             measure("Câmera com busca do contorno") { stream() }
             measure("Contorno e recortes") { crops() }
-            for ((name, model) in listOf("Leitor (small)" to "leitor", "Leitor (tiny)" to "leitor-pequeno")) {
-                for (threads in THREADS) measure("$name, rten, $threads thread(s), por linha") { net(RTEN, model, STRIPS, STRIP, 40, threads) }
-                measure("$name, tract, 1 thread, por linha") { net(TRACT, model, STRIPS, STRIP, 40, 1) }
+            // Ida e volta (A B C C B A): se o celular esquentar no caminho, o atraso cai igual em todos.
+            for (runner in RUNNERS + RUNNERS.reversed()) {
+                measure("Leitor (small), ${runner.name}, por linha") { net(runner, "leitor", STRIPS, STRIP, 30) }
             }
-            for (threads in THREADS) measure("Rede da arte, rten, $threads thread(s)") { net(RTEN, "arte", CARDS, CARD, 20, threads) }
-            measure("Rede da arte, tract, 1 thread") { net(TRACT, "arte", CARDS, CARD, 20, 1) }
+            for (runner in RUNNERS + RUNNERS.reversed()) {
+                measure("Leitor (tiny), ${runner.name}, por linha") { net(runner, "leitor-pequeno", STRIPS, STRIP, 30) }
+            }
+            for (runner in RUNNERS + RUNNERS.reversed()) {
+                measure("Rede da arte, ${runner.name}") { net(runner, "arte", CARDS, CARD, 10) }
+            }
             for (vectors in listOf(49_423, 100_000)) measure("Busca em $vectors artes") { meter(RTEN, 1, "busca", "$vectors", "30") }
             line("calor depois: ${heat()}")
             line("Tempos em ms. pico_kb é a memória só daquele passo.")
-            return report.toString().also { session.timings.writeText(it) }
+            return report.toString().also { text -> session.timings.writeSynced { it.write(text.toByteArray()) } }
         } finally {
             work.deleteRecursively()
         }
@@ -53,7 +57,10 @@ class Timing(private val context: Context, private val session: Session, private
 
     private fun measure(name: String, job: () -> String) {
         tell(name)
-        line("$name: " + runCatching(job).getOrElse { "NÃO RODOU, ${it.message ?: it}" })
+        // Um respiro entre os passos, e o calor de cada um: diferença de motor não é diferença de calor.
+        Thread.sleep(PAUSE_MS)
+        val before = heat()
+        line("$name: " + runCatching(job).getOrElse { "NÃO RODOU, ${it.message ?: it}" } + " calor=$before")
     }
 
     private fun line(content: String) {
@@ -63,8 +70,13 @@ class Timing(private val context: Context, private val session: Session, private
     private fun stream(): String {
         val times = ArrayList<Double>()
         val start = System.nanoTime()
-        val count = rig.stream(STREAM_MS) { image -> times += took { CardFinder.findCard(upright(image)) } }
-        return "%.1f quadros/s, ".format((count * 1e9) / (System.nanoTime() - start)) + summary(times)
+        var found = 0
+        val count = rig.stream(STREAM_MS) { image ->
+            val gray = upright(image)
+            times += took { if (CardFinder.findCard(gray) != null) found++ }
+            gray.release()
+        }
+        return "%.1f quadros/s, achou contorno em $found de $count, ".format((count * 1e9) / (System.nanoTime() - start)) + summary(times)
     }
 
     private fun crops(): String {
@@ -84,8 +96,16 @@ class Timing(private val context: Context, private val session: Session, private
                         if (quad != null) found++
                         // Sem contorno, vale a imagem inteira: o tempo do recorte é o mesmo.
                         val corners = quad ?: listOf(Point(0.0, 0.0), Point(gray.cols().toDouble(), 0.0), Point(gray.cols().toDouble(), gray.rows().toDouble()), Point(0.0, gray.rows().toDouble()))
-                        for ((x, y, w, h) in BANDS) strip += took { write(CardFinder.part(gray, corners, x, y, w, h, STRIP), strips) }
-                        whole += took { write(CardFinder.part(gray, corners, 0.0, 0.0, 1.0, 1.0, CARD), cards) }
+                        for ((x, y, w, h) in BANDS) {
+                            lateinit var part: Mat
+                            // Na proporção da carta; o que sobra à direita fica vazio.
+                            val wide = (STRIP.height * w * 63 / (h * 88)).coerceAtMost(STRIP.width)
+                            strip += took { part = CardFinder.part(gray, corners, x, y, w, h, Size(wide.toInt().toDouble(), STRIP.height)) }
+                            write(part, strips, STRIP.width.toInt())
+                        }
+                        lateinit var card: Mat
+                        whole += took { card = CardFinder.part(gray, corners, 0.0, 0.0, 1.0, 1.0, CARD) }
+                        write(card, cards, CARD.width.toInt())
                         gray.release()
                     }
                 }
@@ -93,13 +113,15 @@ class Timing(private val context: Context, private val session: Session, private
         }
         return "achou $found de ${find.values.sumOf { it.size }}" +
             find.entries.joinToString("") { (size, times) -> "\n  contorno em $size: ${summary(times)}" } +
-            "\n  uma faixa de texto: ${summary(strip)}\n  a carta inteira: ${summary(whole)}"
+            "\n  uma faixa de texto: ${summary(strip)}\n  a carta inteira: ${summary(whole)}" +
+            "\n  capturas usadas: ${sample.joinToString(" ") { it.first.name }}\n "
     }
 
-    private fun net(engine: String, model: String, inputs: String, size: Size, laps: Int, threads: Int): String {
+    /** Lê todos os recortes da amostra, e pelo menos `laps` vezes. */
+    private fun net(runner: Runner, model: String, inputs: String, size: Size, laps: Int): String {
         val file = File(work, "$model.onnx")
         if (!file.exists()) context.assets.open("modelos/$model.onnx").use { from -> file.outputStream().use(from::copyTo) }
-        return meter(engine, threads, "rede", file.path, File(work, inputs).path, "${size.height.toInt()}", "${size.width.toInt()}", "$laps")
+        return meter(runner.program, runner.threads, "rede", file.path, File(work, inputs).path, "${size.height.toInt()}", "${size.width.toInt()}", "$laps")
     }
 
     private fun meter(engine: String, threads: Int, vararg args: String): String {
@@ -109,9 +131,9 @@ class Timing(private val context: Context, private val session: Session, private
             // O rten não olha o RAYON_NUM_THREADS. O medidor diz quantas threads houve de fato.
             .apply { environment()["RTEN_NUM_THREADS"] = "$threads" }
             .start()
-        if (!process.waitFor(120, TimeUnit.SECONDS)) {
+        if (!process.waitFor(240, TimeUnit.SECONDS)) {
             process.destroyForcibly()
-            error("passou de 2 minutos")
+            error("passou de 4 minutos")
         }
         val text = output.readText().trim()
         check(process.exitValue() == 0) { text.ifEmpty { "saída ${process.exitValue()}" } }
@@ -148,9 +170,13 @@ class Timing(private val context: Context, private val session: Session, private
     }
 
     /** As redes pedem três canais. Em cinza, os três são iguais. */
-    private fun write(gray: Mat, out: OutputStream) {
-        val bytes = ByteArray(gray.total().toInt())
-        gray.get(0, 0, bytes)
+    private fun write(gray: Mat, out: OutputStream, width: Int) {
+        val row = ByteArray(gray.cols())
+        val bytes = ByteArray(width * gray.rows()) { EMPTY }
+        for (y in 0 until gray.rows()) {
+            gray.get(y, 0, row)
+            row.copyInto(bytes, y * width)
+        }
         gray.release()
         repeat(3) { out.write(bytes) }
     }
@@ -170,24 +196,41 @@ class Timing(private val context: Context, private val session: Session, private
     private fun summary(times: List<Double>): String {
         if (times.isEmpty()) return "nenhuma vez"
         val sorted = times.sorted()
-        return "mediana=%.1f pior=%.1f vezes=%d".format(sorted[sorted.size / 2], sorted.last(), sorted.size)
+        val middle = (sorted[(sorted.size - 1) / 2] + sorted[sorted.size / 2]) / 2
+        return "mediana=%.1f pior=%.1f vezes=%d".format(middle, sorted.last(), sorted.size)
     }
 
-    private companion object {
-        const val STREAM_MS = 30_000L
-        const val RTEN = "libmedidor.so"
-        const val TRACT = "libmedidor_tract.so"
-        const val STRIPS = "faixas.bin"
-        const val CARDS = "cartas.bin"
+    private class Runner(val name: String, val program: String, val threads: Int)
+
+    companion object {
+        /** Os recortes das cartas ficam numa pasta à parte. Se o aplicativo fechar no meio, quem apaga tudo apaga aqui também. */
+        fun clean(context: Context) {
+            val work = File(context.noBackupFilesDir, FOLDER)
+            work.deleteRecursively()
+            check(!work.exists()) { "sobraram recortes da medida" }
+        }
+
+        private const val FOLDER = "medida"
+        private const val EMPTY: Byte = 127
+        private const val STREAM_MS = 30_000L
+        private const val PAUSE_MS = 2_000L
+        private const val RTEN = "libmedidor.so"
+        private const val TRACT = "libmedidor_tract.so"
+
+        // O tract só com uma: com mais, ele pede outra montagem.
+        private val RUNNERS = listOf(
+            Runner("rten, 1 thread", RTEN, 1),
+            Runner("rten, 4 threads", RTEN, 4),
+            Runner("tract, 1 thread", TRACT, 1),
+        )
+        private const val STRIPS = "faixas.bin"
+        private const val CARDS = "cartas.bin"
 
         // O que cada rede pede, largura por altura.
-        val STRIP = Size(320.0, 48.0)
-        val CARD = Size(320.0, 448.0)
-
-        // Uma, e quantas o leitor poderia usar sem disputar com a câmera.
-        val THREADS = listOf(1, 4)
+        private val STRIP = Size(480.0, 48.0)
+        private val CARD = Size(320.0, 448.0)
 
         // Nome e as duas linhas do rodapé, em fração da carta: esquerda, topo, largura e altura.
-        val BANDS = listOf(listOf(0.04, 0.03, 0.72, 0.075), listOf(0.04, 0.925, 0.30, 0.022), listOf(0.04, 0.945, 0.30, 0.022))
+        private val BANDS = listOf(listOf(0.04, 0.03, 0.72, 0.075), listOf(0.04, 0.925, 0.30, 0.022), listOf(0.04, 0.945, 0.30, 0.022))
     }
 }

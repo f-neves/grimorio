@@ -13,6 +13,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -59,12 +60,18 @@ class Column(private val context: Context) {
     fun title(content: String) = add(context.words(content, 26f), 4)
     fun heading(content: String) = add(context.words(content, 20f).apply { setTextColor(ACCENT) }, 28)
     fun text(content: String) = add(context.words(content, 17f), 12)
-    fun label(content: String) = context.words(content, 14f)
 
     fun button(content: String, isMain: Boolean = false, act: () -> Unit) =
         add(context.action(content, isMain).apply { setOnClickListener { act() } }, 12)
 
     fun view(view: View, height: Int) = column.addView(view, LinearLayout.LayoutParams(MATCH_PARENT, context.dp(height)).apply { topMargin = context.dp(12) })
+
+    fun action(content: String, act: () -> Unit): View = context.action(content, isMain = false).apply { setOnClickListener { act() } }
+
+    fun image(description: String) = add(ImageView(context).apply {
+        contentDescription = description
+        adjustViewBounds = true
+    }, 12)
 
     /** Até três lado a lado, do mesmo tamanho. */
     fun row(views: List<View>) {
@@ -86,7 +93,7 @@ class CaptureScreen(context: Context, preview: PreviewView) : LinearLayout(conte
         minLines = 2
     }
     val shoot = context.action("Capturar", isMain = true)
-    val redo = context.action("Refazer", isMain = false)
+    val back = context.action("Voltar uma", isMain = false)
     val skip = context.action("Pular", isMain = false)
 
     init {
@@ -102,7 +109,7 @@ class CaptureScreen(context: Context, preview: PreviewView) : LinearLayout(conte
         addView(camera, LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = side })
         addView(status, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = side })
         val row = LinearLayout(context)
-        row.addView(redo, LayoutParams(0, WRAP_CONTENT, 1f))
+        row.addView(back, LayoutParams(0, WRAP_CONTENT, 1f))
         row.addView(shoot, LayoutParams(0, WRAP_CONTENT, 2f))
         row.addView(skip, LayoutParams(0, WRAP_CONTENT, 1f))
         addView(row, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = side })

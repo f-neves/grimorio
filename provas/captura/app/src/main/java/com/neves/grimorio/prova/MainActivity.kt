@@ -5,14 +5,17 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.StatFs
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.format.Formatter
 import android.view.HapticFeedbackConstants
@@ -31,29 +34,41 @@ import androidx.camera.view.PreviewView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.FilterOutputStream
 import java.util.concurrent.Executors
 
 /** As telas do Prova Captura, uma por função. Grava o que a câmera vê e não reconhece nada. */
 class MainActivity : ComponentActivity() {
-    private val worker = Executors.newSingleThreadExecutor()
     private lateinit var frame: FrameLayout
     private var round = Round.PILOT
     private var session: Session? = null
     private var rig: CameraRig? = null
 
-    /** Durante uma cópia ou uma captura, o Voltar espera. */
+    /** Durante uma cópia, uma captura ou uma medida, o Voltar espera. */
     private var isBusy = false
     private var packing: Condition? = null
 
-    private val root by lazy { File(checkNotNull(getExternalFilesDir(null)) { "sem pasta para gravar" }, "capturas") }
+    /** Cresce a cada tela. O que ficou pronto para uma tela que já saiu não aparece por cima da nova. */
+    private var screen = 0
+
+    /** Dentro do aplicativo, onde nenhum outro lê, nem nos Androids antigos. */
+    private val root by lazy { File(filesDir, "capturas") }
 
     private val askCamera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) resume() else cameraDenied()
     }
-    private val pickPlace = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { place ->
+    private val pickPlace = registerForActivityResult(LocalDocument()) { place ->
         val condition = packing
         packing = null
         if (place != null && condition != null) pack(condition, place)
+    }
+
+    /** Pede à tela de arquivos só os lugares deste aparelho. É um pedido: quem confere é o `isLocal`. */
+    private class LocalDocument : ActivityResultContracts.CreateDocument("application/zip") {
+        override fun createIntent(context: Context, input: String) =
+            super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,9 +83,6 @@ class MainActivity : ComponentActivity() {
             WindowInsetsCompat.CONSUMED
         }
         setContentView(frame)
-        // Aberto de novo pela tela de arquivos: volta para a gravação que estava sendo copiada.
-        packing = savedInstanceState?.getString(PACKING)?.let(Condition::of)
-        savedInstanceState?.getString(ROUND)?.let(Round::valueOf)?.let(::choose)
         onBackPressedDispatcher.addCallback(this) {
             if (isBusy) return@addCallback
             when (frame.tag) {
@@ -79,14 +91,13 @@ class MainActivity : ComponentActivity() {
                 else -> home()
             }
         }
-        if (packing == null) start() else home()
-    }
-
-    /** Passa a trabalhar no ensaio ou no teste. */
-    private fun choose(which: Round) {
-        round = which
-        session = null
-        guarded { session = Session.open(root, which) }
+        // Aberto de novo pela tela de arquivos: volta para a gravação que estava sendo copiada.
+        packing = savedInstanceState?.getString(PACKING)?.let(Condition::of)
+        savedInstanceState?.getString(ROUND)?.let(Round::valueOf)?.let { which ->
+            round = which
+            session = runCatching { Session.open(root, which) }.getOrNull()
+        }
+        if (session == null) start() else home()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -100,7 +111,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         closeCamera()
-        worker.shutdown()
         super.onDestroy()
     }
 
@@ -112,107 +122,153 @@ class MainActivity : ComponentActivity() {
         session = null
         show(START) {
             title("Prova Captura")
-            text("Grava fotos das suas cartas para comparar, no computador, os jeitos de reconhecê-las. Nada sai deste celular: o aplicativo não tem acesso à internet.")
+            text("Grava fotos das suas cartas para comparar, no computador, os jeitos de reconhecê-las. O aplicativo não tem acesso à internet: as fotos só saem daqui quando você as copia para uma pasta deste celular.")
             for (which in Round.entries) {
                 heading("${which.title}: ${which.cards} cartas")
-                text(if (which == Round.PILOT) "Uns 3 minutos. Faça primeiro, copie para o computador e espere o ok." else "Duas metades de uns 20 minutos. Dá para parar e continuar outro dia.")
-                button("Abrir o ${which.title.lowercase()}", isMain = which == Round.PILOT) {
-                    choose(which)
-                    home()
-                }
+                text(if (which == Round.PILOT) "Uns 5 minutos. Faça primeiro, copie para o computador e espere o ok." else "Duas metades de uns 20 minutos. Dá para parar e continuar outro dia.")
+                button("Abrir o ${which.title.lowercase()}", isMain = which == Round.PILOT) { open(which) }
             }
             text("As fotos do ensaio e do teste ficam separadas. Não desinstale este aplicativo antes de copiar: desinstalar apaga as fotos.")
         }
     }
 
-    private fun home() {
-        closeCamera()
-        val session = session
-        show(HOME) {
-            title("${round.title}: ${round.cards} cartas")
-            if (session == null) {
-                space(Recipe.SMALL, round.cards)
-                button("Começar", isMain = true) { begin(Recipe.SMALL) }
-                if (round == Round.TEST) button("Começar na versão completa (${size(Recipe.FULL.bytes * round.cards)} por metade)") { begin(Recipe.FULL) }
-                button("Voltar ao começo") { start() }
-                return@show
-            }
-            val half = session.half
-            if (half == 2) {
-                text(if (round == Round.PILOT) "O ensaio está pronto. Copie para o computador e espere o ok antes do teste." else "As duas metades estão prontas. Falta copiar para o computador.")
-            } else if (round == Round.PILOT) {
-                val left = session.cards - (session.next(Condition.GOOD) ?: 1) + 1
-                text("Faltam $left cartas.")
-                space(session.recipe, left)
-                button("Continuar", isMain = true) { resume() }
-            } else {
-                val condition = session.condition(half)
-                val left = condition?.let { c -> session.next(c)?.let { next -> session.cards - next + 1 } } ?: session.cards
-                text(if (half == 0) "Primeira metade: faltam $left cartas." else "Segunda metade: faltam $left cartas.")
-                space(session.recipe, left)
-                button("Continuar", isMain = true) { resume() }
-            }
-            for (condition in listOfNotNull(Condition.GOOD, session.second)) half(session, condition)
-            if (session.sample(1).isNotEmpty()) {
-                heading("Tempos deste celular")
-                text(if (session.timings.exists()) "Já medidos. O resultado vai junto na cópia." else "Leva uns 3 minutos, com o celular parado na mesa. Faça antes de copiar: o resultado vai junto.")
-                button("Medir tempos") { measure(session) }
-                if (session.timings.exists()) button("Ver o resultado") { timings(session) }
-            }
-            button("Apagar tudo e recomeçar") {
-                ask("Apagar tudo?", "Apaga só as fotos do ${round.title.lowercase()} neste aplicativo. O que você já copiou para outra pasta continua lá.", "Apagar tudo") {
-                    session.eraseAll()
-                    this@MainActivity.session = null
-                    home()
-                }
-            }
-            button("Voltar ao começo") { start() }
+    /** Passa a trabalhar no ensaio ou no teste. */
+    private fun open(which: Round) {
+        round = which
+        session = null
+        show(HOME) { title("Abrindo...") }
+        work({ Session.open(root, which) }, onError = { broken(which, it) }) {
+            session = it
+            home()
         }
     }
 
-    /** Uma metade na primeira tela: quanto tem, copiar e apagar. */
-    private fun Column.half(session: Session, condition: Condition) {
+    /** Há fotos, e o registro delas não abre. Começar por cima esconderia as fotos, então não se oferece. */
+    private fun broken(which: Round, error: Throwable) = show("broken") {
+        title("O ${which.title.lowercase()} não abriu")
+        text("As fotos continuam guardadas, mas o registro delas não abre. Não apague nem desinstale nada: mande esta frase para quem fez o aplicativo.")
+        text(error.message ?: error.toString())
+        button("Tentar de novo", isMain = true) { open(which) }
+        button("Voltar ao começo") { start() }
+    }
+
+    /** O que a tela da gravação mostra, lido do disco fora da thread da tela. */
+    private class Half(session: Session, val condition: Condition) {
+        val isErased = session.wasErased(condition)
+        val isCopied = session.wasCopied(condition)
+        val count = session.countTaken(condition)
+        val skipped = (1..session.cards).filter { session.isSkipped(it, condition) }
+        val bytes = session.bytes(condition)
+        val isDone = session.isDone(condition)
+        val finished = session.finished(condition)
+        val left = session.cards - count - skipped.size
+    }
+
+    private fun home() {
+        closeCamera()
+        val session = session ?: return beginning()
+        show(HOME) { title("Abrindo...") }
+        val mine = screen
+        work({ Triple(session.half, session.conditions.map { Half(session, it) }, session.timings.exists()) }) { (half, halves, isMeasured) ->
+            if (mine == screen) home(session, half, halves, isMeasured)
+        }
+    }
+
+    private fun beginning() = show(HOME) {
+        title("${round.title}: ${round.cards} cartas")
+        space(Recipe.SMALL, round.cards)
+        button("Começar", isMain = true) { begin(Recipe.SMALL) }
+        if (round == Round.TEST) button("Começar na versão completa (${size(Recipe.FULL.bytes * round.cards)} por metade)") { begin(Recipe.FULL) }
+        button("Voltar ao começo") { start() }
+    }
+
+    private fun home(session: Session, half: Int, halves: List<Half>, isMeasured: Boolean) = show(HOME) {
+        title("${round.title}: ${round.cards} cartas")
+        val now = halves.getOrNull(half)
+        when {
+            half == 2 && round == Round.PILOT -> text("O ensaio está pronto. Copie para o computador e espere o ok antes do teste.")
+            half == 2 -> text("As duas metades estão prontas. Falta copiar para o computador.")
+            else -> {
+                val left = now?.left ?: session.cards
+                val name = if (round == Round.PILOT) "" else if (half == 0) "Primeira metade: " else "Segunda metade: "
+                text(name + if (left == 0) "falta rever as fotos." else "faltam $left cartas.")
+                if (left > 0) space(session.recipe, left)
+                button("Continuar", isMain = true) { resume() }
+            }
+        }
+        for (one in halves) half(session, one)
+        if (halves.any { it.count > 0 }) {
+            heading("Tempos deste celular")
+            text(if (isMeasured) "Já medidos. O resultado vai junto na cópia." else "Leva uns 5 minutos, com a câmera virada para uma carta. Faça antes de copiar: o resultado vai junto.")
+            button("Medir tempos") { measure(session) }
+            if (isMeasured) button("Ver o resultado") { timings(session) }
+        }
+        button("Apagar tudo e recomeçar") { askEraseAll(session, halves) }
+        button("Voltar ao começo") { start() }
+    }
+
+    /** Uma metade: quanto tem, rever, copiar e apagar. */
+    private fun Column.half(session: Session, half: Half) {
+        val condition = half.condition
         heading(condition.title)
-        if (session.wasErased(condition)) {
-            text("Feita, copiada e apagada deste celular.")
+        if (half.isErased) {
+            text(if (half.isCopied) "Feita, copiada e apagada deste celular." else "Feita e apagada deste celular, sem cópia.")
             return
         }
-        val count = session.countTaken(condition)
-        if (count == 0) {
+        if (half.count == 0) {
             text("Nada gravado ainda.")
             return
         }
-        val copied = session.wasCopied(condition)
-        text("$count cartas gravadas, ${size(session.bytes(condition))}." + if (copied) " Já copiada." else "")
+        val skipped = if (half.skipped.isEmpty()) "" else " Puladas: ${half.skipped.joinToString()}."
+        text("${half.count} cartas gravadas, ${size(half.bytes)}." + skipped + if (half.isCopied) " Já copiada." else "")
         button("Preparar para copiar") { choosePlace(session, condition) }
+        if (half.finished.isNotEmpty()) button("Rever as fotos") { choosePile(session, condition, half.finished) }
         // Pela metade não se apaga sozinha: as cartas que faltam contariam como feitas.
-        if (session.round.halves > 1 && session.next(condition) == null) {
+        if (session.round.halves > 1 && half.isDone) {
             button("Apagar esta metade") {
-                val warning = if (copied) "Confira antes se o arquivo abre no computador." else "ATENÇÃO: esta metade ainda não foi copiada. As fotos se perdem."
+                val warning = if (half.isCopied) "Confira antes se o arquivo abre no computador." else "ATENÇÃO: esta metade ainda não foi copiada. As fotos se perdem."
                 ask("Apagar esta metade?", warning, "Apagar") {
-                    work({ session.erase(condition) }) { home() }
+                    work({ session.erase(condition) }, onError = { failed(it) }) { home() }
                 }
+            }
+        }
+    }
+
+    private fun askEraseAll(session: Session, halves: List<Half>) {
+        val lost = halves.filter { it.count > 0 && !it.isCopied }.joinToString(" e ") { it.condition.title.lowercase() }
+        val warning = if (lost.isEmpty()) "" else "ATENÇÃO: ainda não foi copiado: $lost. Essas fotos se perdem. "
+        ask("Apagar tudo?", warning + "Apaga só as fotos do ${round.title.lowercase()} neste aplicativo. O que você já copiou para outra pasta continua lá.", "Apagar tudo") {
+            work({
+                Timing.clean(this)
+                session.eraseAll()
+            }, onError = {
+                failed(it)
+                start()
+            }) {
+                this.session = null
+                home()
             }
         }
     }
 
     private fun Column.space(recipe: Recipe, cards: Int) {
-        val free = free()
-        val need = recipe.bytes * cards
-        text("Espaço livre: ${size(free)}. O que falta desta metade ocupa cerca de ${size(need)}.")
+        text("Espaço livre: ${size(free())}. O que falta ${if (round == Round.PILOT) "" else "desta metade "}ocupa cerca de ${size(recipe.bytes * cards)}.")
     }
 
     private fun begin(recipe: Recipe) {
         if (!hasSpace(recipe.bytes * round.cards)) return
-        guarded { session = Session.start(root, round, recipe) }
-        if (session != null) resume()
+        work({ Session.start(root, round, recipe) }) {
+            session = it
+            resume()
+        }
     }
 
-    /** Segue de onde parou: permissão, escolha da segunda condição, pilha e carta. */
+    /** Segue de onde parou: a revisão que ficou aberta, a segunda condição, a pilha e a carta. */
     private fun resume() {
         val session = session ?: return home()
         if (session.half == 2) return home()
         val condition = session.condition(session.half) ?: return chooseCondition(session)
+        session.pendingReview(condition)?.let { return review(session, condition, it) }
         val card = session.next(condition) ?: return home()
         if (!hasSpace(session.recipe.bytes * (session.cards - card + 1))) return
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -229,19 +285,16 @@ class MainActivity : ComponentActivity() {
         button("Abrir os ajustes") {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
         }
-        button("Voltar ao começo") { home() }
+        button("Voltar") { home() }
     }
 
     private fun chooseCondition(session: Session) = show("condition") {
         title("Segunda metade")
         text("Agora as mesmas ${session.cards} cartas, na mesma ordem, na situação ruim que mais acontece com você. Qual é?")
         for (condition in Condition.entries - Condition.GOOD) {
-            button(condition.title) {
-                session.second = condition
-                resume()
-            }
+            button(condition.title) { work({ session.second = condition }) { resume() } }
         }
-        button("Voltar ao começo") { home() }
+        button("Voltar") { home() }
     }
 
     private fun pileIntro(session: Session, condition: Condition, pile: Pile, card: Int) = show("pile") {
@@ -249,27 +302,28 @@ class MainActivity : ComponentActivity() {
         text("Pilha ${session.piles.indexOf(pile) + 1} de ${session.piles.size} · ${condition.title}")
         title("${pile.title}: ${pile.size} cartas")
         text(pile.hint)
-        text("Se não tiver tantas, use o botão Pular.")
-        if (condition != Condition.GOOD) text("Na mesma ordem da primeira metade.")
+        if (condition == Condition.GOOD) {
+            text("Se não tiver tantas, use o botão Pular.")
+        } else {
+            text("Na mesma ordem da primeira metade.")
+            val skipped = session.cardsOf(pile).filter { session.isSkipped(it, Condition.GOOD) }
+            if (skipped.isNotEmpty()) text("Na primeira metade você pulou: ${skipped.joinToString()}. Pule as mesmas.")
+        }
         button("Abrir a câmera", isMain = true) { capture(session, condition, card, isRedo = false) }
         // Toque errado na escolha: dá para voltar atrás enquanto não há nada gravado.
         if (condition != Condition.GOOD && card == 1) button("Escolher outra situação") { chooseCondition(session) }
-        button("Voltar ao começo") { home() }
+        button("Voltar") { home() }
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun capture(session: Session, condition: Condition, first: Int, isRedo: Boolean) {
         closeCamera()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         var card = first
         val preview = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FIT_CENTER }
         val rig = CameraRig(this, preview).also { this.rig = it }
-
         val screen = CaptureScreen(this, preview)
-        frame.removeAllViews()
-        frame.tag = "capture"
-        frame.addView(screen)
-        frame.requestApplyInsets()
+        show("capture", screen)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         fun label() {
             val (pile, at) = session.place(card)
@@ -279,16 +333,17 @@ class MainActivity : ComponentActivity() {
 
         fun ready(message: String) {
             isBusy = false
-            screen.status.text = message
+            val wasSkipped = condition != Condition.GOOD && session.isSkipped(card, Condition.GOOD)
+            screen.status.text = if (wasSkipped) "$message A carta $card foi pulada na primeira metade: pule também." else message
             screen.shoot.isEnabled = true
             screen.skip.isEnabled = !isRedo
-            screen.redo.isEnabled = !isRedo && card > 1 && session.isTaken(card - 1, condition)
+            screen.back.isEnabled = !isRedo && card > 1 && (session.isTaken(card - 1, condition) || session.isSkipped(card - 1, condition))
         }
 
         fun wait(message: String) {
             isBusy = true
             screen.status.text = message
-            for (button in listOf(screen.shoot, screen.skip, screen.redo)) button.isEnabled = false
+            for (button in listOf(screen.shoot, screen.skip, screen.back)) button.isEnabled = false
         }
 
         /** A próxima carta, ou a revisão, se a pilha acabou. */
@@ -316,71 +371,109 @@ class MainActivity : ComponentActivity() {
             true
         }
         screen.shoot.setOnClickListener {
-            if (free() < RESERVE) {
-                closeCamera()
-                full()
-                return@setOnClickListener
-            }
+            if (free() < RESERVE) return@setOnClickListener full(session, condition)
             wait("Gravando. Não mexa na carta.")
             work({
                 val shot = rig.shoot(session.recipe)
-                // As fotos já estão na memória: daqui em diante a carta pode sair.
-                runOnUiThread {
-                    screen.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                    screen.status.text = "Pode trocar a carta."
-                }
                 val pile = session.place(card).first
                 session.record(card, condition) { folder -> ShotWriter(session.recipe).write(folder, card, pile, condition, shot) }
-            }, onError = { ready("Não gravou: ${it.message}. Tente de novo.") }) {
-                advance("Gravada.")
+            }, onError = { ready("Não gravou a carta $card: ${it.message}. Deixe a mesma carta e tente de novo.") }) {
+                screen.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                advance("Gravada. Pode trocar a carta.")
             }
         }
         screen.skip.setOnClickListener {
-            guarded { session.skip(card, condition) }
-            advance("Pulada.")
+            if (session.isTaken(card, condition)) return@setOnClickListener advance("A carta $card ficou como estava.")
+            work({ session.setSkipped(card, condition) }) { advance("Carta $card pulada. Se foi sem querer, toque em Voltar uma.") }
         }
-        screen.redo.setOnClickListener {
-            card -= 1
-            label()
-            ready("Regravando a carta anterior.")
+        screen.back.setOnClickListener {
+            val before = card - 1
+            val wasSkipped = session.isSkipped(before, condition)
+            work({ if (wasSkipped) session.unskip(before, condition) }) {
+                card = before
+                label()
+                ready(if (wasSkipped) "A carta $card não está mais pulada." else "Para refazer a carta $card, toque em Capturar. Para deixar como está, toque em Pular.")
+            }
         }
     }
 
-    private fun review(session: Session, condition: Condition, pile: Pile) = show("review") {
+    // ---------- rever ----------
+
+    private fun choosePile(session: Session, condition: Condition, piles: List<Pile>) = show("piles") {
+        title("Rever as fotos")
+        text(condition.title)
+        for (pile in piles) button(pile.title) { review(session, condition, pile) }
+        button("Voltar") { home() }
+    }
+
+    private fun review(session: Session, condition: Condition, pile: Pile) {
         closeCamera()
-        title("${pile.title}: pilha pronta")
-        text("Toque na foto que saiu fora da moldura para regravar aquela carta.")
-        val next = session.next(condition)
-        button(if (next == null && session.round == Round.PILOT) "Terminar o ensaio" else if (next == null) "Terminar esta metade" else "Próxima pilha", isMain = true) {
-            if (next == null) halfDone(session, condition) else resume()
-        }
-        for (row in session.cardsOf(pile).chunked(3)) {
-            row(row.map { card ->
-                val file = session.thumbnail(card, condition)
-                if (file == null) {
-                    label("$card: pulada")
-                } else {
-                    ImageView(this@MainActivity).apply {
-                        contentDescription = "Carta $card"
-                        adjustViewBounds = true
-                        setImageBitmap(BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = 4 }).upright(session.rotation(card, condition)))
-                        setOnClickListener {
-                            ask("Regravar a carta $card?", "A foto de agora só sai quando a nova estiver gravada.", "Regravar") {
-                                capture(session, condition, card, isRedo = true)
-                            }
-                        }
-                    }
+        val pictures = ArrayList<Pair<Int, ImageView>>()
+        show("review") {
+            title("${pile.title}: pilha pronta")
+            text("Toque numa foto para ver de perto e, se saiu cortada ou tremida, refazer.")
+            val isLast = session.next(condition) == null
+            button(if (!isLast) "Próxima pilha" else if (session.round == Round.PILOT) "Terminar o ensaio" else "Terminar esta metade", isMain = true) {
+                work({ session.setReviewed(pile, condition) }) {
+                    // Pode haver outra revisão pendente: só termina quando não há nenhuma.
+                    if (session.isDone(condition)) halfDone(session, condition) else resume()
                 }
-            })
+            }
+            for (row in session.cardsOf(pile).chunked(3)) {
+                row(row.map { card ->
+                    if (session.isTaken(card, condition)) {
+                        ImageView(this@MainActivity).apply {
+                            contentDescription = "Carta $card"
+                            adjustViewBounds = true
+                            minimumHeight = 200
+                            setOnClickListener { look(session, condition, pile, card) }
+                            pictures += card to this
+                        }
+                    } else {
+                        action("Carta $card, pulada. Gravar") { capture(session, condition, card, isRedo = true) }
+                    }
+                })
+            }
         }
+        val mine = screen
+        for ((card, view) in pictures) {
+            // Foto que não abre fica vazia aqui e aparece para refazer na hora de copiar.
+            work({ if (mine == screen) picture(session, condition, card, 360) else null }, onError = {}) { view.setImageBitmap(it) }
+        }
+    }
+
+    /** Uma foto grande: é a mesma que vai para o computador. */
+    private fun look(session: Session, condition: Condition, pile: Pile, card: Int) {
+        lateinit var view: ImageView
+        show("look") {
+            title("Carta $card")
+            button("Refazer esta carta") { capture(session, condition, card, isRedo = true) }
+            button("Voltar às fotos", isMain = true) { review(session, condition, pile) }
+            view = image("Foto da carta $card")
+        }
+        val mine = screen
+        work({ picture(session, condition, card, 1400) }) { if (mine == screen) view.setImageBitmap(it) }
+    }
+
+    private fun picture(session: Session, condition: Condition, card: Int, width: Int): Bitmap {
+        val file = session.photo(card, condition).path
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file, options)
+        options.inSampleSize = (minOf(options.outWidth, options.outHeight) / width).coerceAtLeast(1)
+        options.inJustDecodeBounds = false
+        return checkNotNull(BitmapFactory.decodeFile(file, options)) { "a foto da carta $card não abre. Refaça essa carta" }
+            .upright(session.rotation(card, condition))
     }
 
     private fun halfDone(session: Session, condition: Condition) = show("half") {
         val isPilot = session.round == Round.PILOT
         title(if (isPilot) "Ensaio pronto" else if (condition == Condition.GOOD) "Primeira metade pronta" else "Segunda metade pronta")
-        text(if (isPilot) "Meça os tempos, copie para o computador e espere o ok antes de fazer o teste." else "Agora copie para o computador. Depois de copiar, você pode apagar esta metade e ganhar o espaço de volta.")
-        button("Preparar para copiar", isMain = true) { choosePlace(session, condition) }
-        if (!isPilot && condition == Condition.GOOD) button("Seguir para a segunda metade") { resume() } else if (!session.timings.exists()) button("Medir tempos antes de copiar") { measure(session) }
+        text(if (isPilot) "Primeiro meça os tempos, depois copie para o computador. Espere o ok antes de fazer o teste." else "Agora copie para o computador. Depois de copiar, você pode apagar esta metade e ganhar o espaço de volta.")
+        val isMeasured = session.timings.exists()
+        val measures = !isMeasured && (isPilot || condition != Condition.GOOD)
+        if (measures) button("Medir tempos", isMain = true) { measure(session) }
+        button("Preparar para copiar", isMain = !measures) { choosePlace(session, condition) }
+        if (!isPilot && condition == Condition.GOOD) button("Seguir para a segunda metade") { resume() }
         button("Parar por agora") { home() }
     }
 
@@ -391,7 +484,7 @@ class MainActivity : ComponentActivity() {
         lateinit var status: TextView
         show("measuring") {
             title("Medindo")
-            text("Deixe o celular parado na mesa, com a câmera virada para uma carta se puder. Não feche o aplicativo.")
+            text("Deixe o celular parado, com uma carta inteira aparecendo na imagem abaixo. Não feche o aplicativo.")
             status = text("Abrindo a câmera...")
             view(preview, 300)
         }
@@ -404,7 +497,7 @@ class MainActivity : ComponentActivity() {
         }, onError = {
             isBusy = false
             home()
-            tell("A medida não terminou", it.message ?: it.toString())
+            failed(it)
         }) {
             isBusy = false
             closeCamera()
@@ -412,101 +505,144 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun timings(session: Session) = show("timings") {
-        val result = session.timings.readText()
-        title("Tempos deste celular")
-        button("Copiar resultado", isMain = true) {
-            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("tempos", result))
-            Toast.makeText(this@MainActivity, "Copiado", Toast.LENGTH_SHORT).show()
+    private fun timings(session: Session) {
+        val result = runCatching { session.timings.readText() }.getOrElse { return failed(it) }
+        show("timings") {
+            title("Tempos deste celular")
+            button("Preparar para copiar as fotos", isMain = true) { choosePlace(session, session.conditions.last { !session.wasErased(it) }) }
+            button("Copiar resultado") {
+                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("tempos", result))
+                Toast.makeText(this@MainActivity, "Copiado", Toast.LENGTH_SHORT).show()
+            }
+            button("Voltar") { home() }
+            text(result)
         }
-        button("Voltar ao começo") { home() }
-        text(result)
     }
 
-    private fun full() = show("full") {
-        title("Pouco espaço no celular")
-        text("Restam ${size(free())}, e o aplicativo deixa ${size(RESERVE)} de folga. O que já foi gravado está guardado.")
-        text("Copie e apague a metade pronta, ou libere espaço, e toque em Continuar na primeira tela.")
-        button("Voltar ao começo", isMain = true) { home() }
+    private fun full(session: Session, condition: Condition) {
+        closeCamera()
+        val left = session.next(condition)?.let { session.cards - it + 1 } ?: 1
+        show("full") {
+            title("Pouco espaço no celular")
+            text("O que já foi gravado está guardado. Para as $left cartas que faltam, libere ${size(session.recipe.bytes * left + RESERVE - free())}.")
+            text("Copie e apague a metade pronta, ou libere espaço, e toque em Continuar na tela anterior.")
+            button("Voltar", isMain = true) { home() }
+        }
     }
 
     private fun cameraFailed(error: Throwable) {
+        isBusy = false
         closeCamera()
         show("failed") {
             title("A câmera não abriu")
             text(error.message ?: error.toString())
             text("Feche outros aplicativos que usem a câmera e tente de novo.")
             button("Tentar de novo", isMain = true) { resume() }
-            button("Voltar ao começo") { home() }
+            button("Voltar") { home() }
         }
     }
 
     // ---------- copiar ----------
 
     private fun choosePlace(session: Session, condition: Condition) {
-        val need = session.bytes(condition)
-        if (free() < need + COPY_MARGIN) {
-            return tell("Falta espaço para a cópia", "A cópia ocupa ${size(need)}, e há ${size(free())} livres. Libere ${size(need + COPY_MARGIN - free())}.")
-        }
-        packing = condition
-        runCatching { pickPlace.launch(fileName(session, condition)) }.onFailure {
-            packing = null
-            tell("Não abriu a tela de arquivos", it.message ?: it.toString())
+        work({ session.damaged(condition) to session.bytes(condition) }) { (damaged, need) ->
+            if (damaged.isNotEmpty()) return@work repair(session, condition, damaged)
+            if (free() < need + COPY_MARGIN) {
+                return@work tell("Falta espaço para a cópia", "A cópia ocupa ${size(need)}, e há ${size(free())} livres. Libere ${size(need + COPY_MARGIN - free())}.")
+            }
+            packing = condition
+            val name = "prova-captura-${session.round.key}" + (if (session.round.halves > 1) "-${condition.key}" else "") + ".zip"
+            runCatching { pickPlace.launch(name) }.onFailure {
+                packing = null
+                failed(it)
+            }
         }
     }
 
-    private fun fileName(session: Session, condition: Condition) =
-        "prova-captura-${session.round.key}" + (if (session.round.halves > 1) "-${condition.key}" else "") + ".zip"
+    /** Uma captura sem um arquivo, ou com ele cortado, não serve no computador: refaz antes de copiar. */
+    private fun repair(session: Session, condition: Condition, damaged: List<Int>) = show("repair") {
+        title("Refaça antes de copiar")
+        text("Estas cartas ficaram com foto faltando ou cortada. Grave cada uma de novo.")
+        for (card in damaged) button("Refazer a carta $card, ${session.place(card).first.title}") { capture(session, condition, card, isRedo = true) }
+        button("Voltar") { home() }
+    }
+
+    private class Copied(val name: String, val trouble: String?)
 
     private fun pack(condition: Condition, place: Uri) {
-        val session = session ?: return
-        val total = session.bytes(condition).coerceAtLeast(1)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val session = session ?: return tell("A cópia não começou", "Abra de novo e toque em Preparar para copiar.")
+        if (!isLocal(place.authority)) {
+            runCatching { DocumentsContract.deleteDocument(contentResolver, place) }
+            return tell("Escolha uma pasta deste celular", "Esse lugar é de outro aplicativo ou da nuvem, e as fotos só podem ficar no aparelho. Nada foi copiado. Escolha Download.")
+        }
         lateinit var status: TextView
         show("packing") {
             title("Copiando")
             status = text("Não feche o aplicativo.")
         }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         isBusy = true
-        var shown = -1
-        fun progress(what: String, done: Long) {
-            val percent = (done * 100 / total).toInt().coerceAtMost(100)
-            if (percent == shown) return
-            shown = percent
-            runOnUiThread { status.text = "$what: $percent%. Não feche o aplicativo." }
-        }
         work({
-            val count = checkNotNull(contentResolver.openOutputStream(place, "w")) { "não consegui escrever nessa pasta" }
-                .use { out -> session.pack(condition, out) { progress("Copiando", it) } }
-            checkNotNull(contentResolver.openInputStream(place)) { "não consegui ler a cópia" }
-                .use { copy -> session.verify(copy, count) { progress("Conferindo", it) } }
-            session.markCopied(condition)
+            val total = session.bytes(condition).coerceAtLeast(1)
+            var shown = ""
+            fun progress(what: String, done: Long) {
+                val now = "$what: ${(done * 100 / total).coerceAtMost(100)}%. Não feche o aplicativo."
+                if (now == shown) return
+                shown = now
+                runOnUiThread { status.text = now }
+            }
+            val list = checkNotNull(contentResolver.openFileDescriptor(place, "w")) { "não consegui escrever nessa pasta" }.use { file ->
+                val out = object : FilterOutputStream(FileOutputStream(file.fileDescriptor)) {
+                    override fun write(bytes: ByteArray, from: Int, length: Int) = out.write(bytes, from, length)
+
+                    // Quem fecha é o Android, depois de os bytes chegarem ao disco.
+                    override fun close() = flush()
+                }
+                session.pack(condition, out) { progress("Copiando", it) }.also { file.fileDescriptor.sync() }
+            }
+            checkNotNull(contentResolver.openFileDescriptor(place, "r")) { "não consegui ler a cópia" }.use { file ->
+                Session.verify(FileInputStream(file.fileDescriptor).channel, list) { progress("Conferindo", it) }
+            }
+            // A cópia está boa daqui em diante. Se só a anotação falhar, ela fica.
+            Copied(nameOf(place), runCatching { session.setCopied(condition) }.exceptionOrNull()?.let { it.message ?: it.toString() })
         }, onError = { error ->
             isBusy = false
             // Cópia pela metade engana: melhor não deixar nenhuma.
-            runCatching { DocumentsContract.deleteDocument(contentResolver, place) }
+            val isGone = runCatching { DocumentsContract.deleteDocument(contentResolver, place) }.getOrDefault(false)
             home()
-            tell("A cópia não terminou", "${error.message ?: error}. As fotos continuam no aplicativo.")
-        }) {
+            tell("A cópia não terminou", "${error.message ?: error}. As fotos continuam no aplicativo." + if (isGone) "" else " Apague da pasta o arquivo que ficou pela metade.")
+        }) { copied ->
             isBusy = false
             show("packed") {
                 title("Cópia pronta e conferida")
-                text("Está na pasta que você escolheu, com o nome ${fileName(session, condition)}.")
-                text("Ligue o celular ao computador pelo cabo e copie esse arquivo. Depois apague o arquivo da pasta: o aplicativo não apaga por você.")
-                button("Voltar ao começo", isMain = true) { home() }
+                text("Está na pasta que você escolheu, com o nome:")
+                heading(copied.name)
+                if (copied.trouble != null) text("A cópia está boa, mas o aplicativo não conseguiu anotar que ela foi feita (${copied.trouble}). Ele vai continuar dizendo que falta copiar.")
+                text("Ligue o celular ao computador pelo cabo e copie esse arquivo. Depois do ok, apague o arquivo da pasta: o aplicativo não apaga por você.")
+                button("Voltar", isMain = true) { home() }
             }
         }
     }
 
+    /** O nome que o arquivo recebeu: com outro igual na pasta, o Android acrescenta um número. */
+    private fun nameOf(place: Uri): String =
+        contentResolver.query(place, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { row -> if (row.moveToFirst()) row.getString(0) else null } ?: "o mais novo, prova-captura-${round.key}"
+
     // ---------- apoio ----------
 
     private fun show(name: String, fill: Column.() -> Unit) {
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val column = Column(this)
         column.fill()
+        show(name, column.scroll)
+    }
+
+    private fun show(name: String, view: android.view.View) {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        screen++
         frame.removeAllViews()
         frame.tag = name
-        frame.addView(column.scroll)
+        frame.addView(view)
         frame.requestApplyInsets()
     }
 
@@ -516,30 +652,28 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Faz fora da thread da tela e volta para ela. Se a tela já fechou, o fim não interessa mais. */
-    private fun work(job: () -> Unit, onError: (Throwable) -> Unit = { tell("Não deu certo", it.message ?: it.toString()) }, done: () -> Unit) {
+    private fun <T> work(job: () -> T, onError: (Throwable) -> Unit = { failed(it) }, done: (T) -> Unit) {
         worker.execute {
             val result = runCatching(job)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                result.fold({ done() }, onError)
+                result.fold(done, onError)
             }
         }
     }
 
-    private fun guarded(job: () -> Unit) {
-        runCatching(job).onFailure { tell("Não deu certo", it.message ?: it.toString()) }
-    }
-
-    private fun free() = StatFs(checkNotNull(getExternalFilesDir(null)).path).availableBytes
+    private fun free() = StatFs(filesDir.path).availableBytes
 
     private fun hasSpace(need: Long): Boolean {
         val lack = need + RESERVE - free()
         if (lack <= 0) return true
-        tell("Falta espaço", "Preciso de ${size(need)} para esta metade, mais ${size(RESERVE)} de folga. Libere ${size(lack)} e tente de novo.")
+        tell("Falta espaço", "Preciso de ${size(need)} para o que falta, mais ${size(RESERVE)} de folga. Libere ${size(lack)} e tente de novo.")
         return false
     }
 
     private fun size(bytes: Long) = Formatter.formatShortFileSize(this, bytes)
+
+    private fun failed(error: Throwable) = tell("Não deu certo", error.message ?: error.toString())
 
     private fun tell(title: String, message: String) {
         AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("Entendi", null).show()
@@ -551,6 +685,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
+        /**
+         * Uma fila só no processo inteiro: se a tela for refeita no meio de uma gravação, a nova
+         * espera a gravação acabar antes de abrir a sessão.
+         */
+        val worker = Executors.newSingleThreadExecutor()
+
         const val START = "start"
         const val HOME = "home"
         const val ROUND = "round"

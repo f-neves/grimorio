@@ -1,6 +1,6 @@
 """Usa o Prova Captura como uma pessoa usaria, num emulador já ligado, e confere o que ficou no disco.
 
-    python prova.py <captura-8.apk> <pasta de saída> <gravar|apagar|medir>
+    python prova.py <captura-8.apk> <captura-8-seguinte.apk> <pasta de saída> <gravar|apagar|medir>
 
 As partes são independentes, e cada uma vai num emulador, para acabarem mais cedo.
 
@@ -17,11 +17,11 @@ import zipfile
 from pathlib import Path
 
 PACKAGE = "com.neves.grimorio.prova"
-ROOT = f"/sdcard/Android/data/{PACKAGE}/files/capturas/teste"
+ROOT = f"/data/data/{PACKAGE}/files/capturas/teste"
 PILOT = ROOT.replace("teste", "ensaio")
 CARDS = 8
 ADB = str(Path(__import__("os").environ["ANDROID_HOME"]) / "platform-tools" / "adb")
-apk, out, part = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+apk, newer, out, part = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
 out.mkdir(parents=True, exist_ok=True)
 
 
@@ -176,6 +176,21 @@ def first():
     return f"{took[0]:.1f} s e {took[1]:.1f} s por captura, do toque ao botão de volta"
 
 
+def reviews_again():
+    """Fechado na revisão, volta para ela, e não para a pilha seguinte."""
+    shell(f"am force-stop {PACKAGE}")
+    launch()
+    tap("Abrir o teste")
+    tap("Continuar")
+    wait(r".*pilha pronta")
+    tap("Carta 2")
+    wait("Refazer esta carta")
+    time.sleep(2)
+    shot("06-de-perto")
+    tap("Voltar às fotos")
+    wait(r".*pilha pronta")
+
+
 def killed():
     """Fechado no meio de uma gravação, não deixa captura pela metade, e continua na mesma carta."""
     tap("Próxima pilha")
@@ -200,12 +215,12 @@ def between_names():
     """Fechado entre as duas trocas de nome da regravação: a captura antiga volta."""
     shell(f"am force-stop {PACKAGE}")
     folder = session_folder()
-    root(f"mv {folder}/002-boa {folder}/trocando")
+    root(f"mv {folder}/002-boa {folder}/trocando-002-boa")
     root(f"mkdir {folder}/gravando")
     launch()
     tap("Abrir o teste")
     wait("Continuar")
-    need("002-boa" in folders() and "trocando" not in folders() and "gravando" not in folders(), f"ficou {folders()}")
+    need("002-boa" in folders() and not [f for f in folders() if f.startswith(("trocando", "gravando"))], f"ficou {folders()}")
 
 
 def skips_and_redoes():
@@ -213,7 +228,7 @@ def skips_and_redoes():
     capture(4)
     wait(r".*pilha pronta")
     tap("Carta 4")
-    tap("Regravar")
+    tap("Refazer esta carta")
     before = root(f"stat -c %Y {session_folder()}/004-boa/captura.json")
     wait("Capturar")
     tap("Capturar")
@@ -225,6 +240,13 @@ def skips_and_redoes():
     tap("Pular")
     wait(r".*pilha pronta")
     need("005-boa.pulada" in folders(), f"não pulou: {folders()}")
+    tap("Próxima pilha")
+    tap("Abrir a câmera")
+    tap("Voltar uma")
+    wait(r"A carta 5 não está mais pulada\.")
+    need("005-boa.pulada" not in folders(), "o pulo não foi desfeito")
+    tap("Pular")
+    wait(r".*pilha pronta")
     tap("Próxima pilha")
 
 
@@ -280,15 +302,40 @@ def pack():
 
 
 def quick_pack():
-    return copy_out(1)
+    """Uma cópia grande o bastante para se ver a tela dela: um arquivo de 900 MB entra na pasta da carta."""
+    junk = f"{session_folder()}/001-boa/peso.bin"
+    root(f"dd if=/dev/zero of={junk} bs=1048576 count=900 && chmod 644 {junk}")
+    note = copy_out(1, watch=True)
+    root(f"rm {junk}")
+    return note
 
 
-def copy_out(expected):
+def refuses_broken():
+    """Foto cortada no disco: a carta é apontada antes de copiar, e refeita."""
+    photo = f"{session_folder()}/001-boa/foto.jpg"
+    root(f"truncate -s 1000 {photo}")
+    tap("Preparar para copiar")
+    wait("Refaça antes de copiar")
+    shot("07-refazer")
+    tap(r"Refazer a carta 1, .*")
+    wait("Capturar")
+    tap("Capturar")
+    wait(r".*pilha pronta", timeout=60)
+    need(int(root(f"stat -c %s {photo}")) > 1000, "não regravou")
+    shell("input keyevent BACK")
+
+
+def copy_out(expected, watch=False):
     tap("Preparar para copiar")
     wait(r"(?i)save", timeout=60)
     shot("09-pasta")
     tap(r"(?i)save")
-    wait("Cópia pronta e conferida", timeout=120)
+    if watch:
+        wait(r"(Copiando|Conferindo): \d+%.*", timeout=20)
+        need("KEEP_SCREEN_ON" in shell("dumpsys window windows"), "a tela pode apagar durante a cópia")
+        shot("10-copiando")
+    wait("Cópia pronta e conferida", timeout=180)
+    need(find(r"prova-captura-teste-boa\.zip"), f"não disse o nome: {words()}")
     shot("10-copiada")
     place = root("find /sdcard/ -name prova-captura-teste-boa.zip").splitlines()
     need(len(place) == 1, f"achei {place}")
@@ -300,7 +347,7 @@ def copy_out(expected):
         records = [json.loads(copy.read(n)) for n in names if n.endswith("/captura.json")]
     need(len(records) == expected, f"vieram {len(records)} capturas")
     need(any(n.endswith("/sessao.json") for n in names), "faltou o registro da sessão")
-    tap("Voltar ao começo")
+    tap("Voltar")
     return f"{len(names)} arquivos"
 
 
@@ -362,6 +409,8 @@ def full_during():
     """O disco enche com a câmera aberta: para na carta e guarda o que há."""
     shell("input keyevent BACK")
     tap("Continuar")
+    # O que foi pulado na primeira metade aparece na segunda, para as duas andarem juntas.
+    wait(r"Na primeira metade você pulou: 2\. Pule as mesmas\.")
     tap("Abrir a câmera")
     wait("Capturar")
     blocks, size = map(int, shell("stat -f -c '%a %S' /data").split())
@@ -372,7 +421,7 @@ def full_during():
         shot("12-encheu")
     finally:
         root("rm -f /data/local/tmp/cheio")
-    tap("Voltar ao começo")
+    tap("Voltar")
 
 
 def erases_half():
@@ -380,7 +429,8 @@ def erases_half():
     wait("Apagar esta metade\\?")
     tap("Apagar")
     wait("Feita, copiada e apagada deste celular.")
-    need(not [f for f in folders() if "-boa" in f], f"sobrou {folders()}")
+    need(not [f for f in folders() if f.endswith("-boa")], f"sobrou {folders()}")
+    need("002-boa.pulada" in folders(), "perdeu a marca das puladas")
     need(find(r"Segunda metade: faltam 8 cartas\."), f"perdeu o andamento: {words()}")
     shot("13-apagada")
 
@@ -413,11 +463,17 @@ def times():
     need("NÃO RODOU" not in result, result)
     for name in ("Leitor (small)", "Leitor (tiny)", "Rede da arte"):
         used = [int(n) for n in re.findall(re.escape(name) + r".* threads=(\d+)", result)]
-        # Na ordem: rten com 1, rten com 4, tract com 1.
-        need(len(used) == 3 and used[0] < used[1] and used[2] == 1, f"{name}: pedi 1, 4 e 1 threads, e houve {used}")
+        # Na ordem: rten com 1, rten com 4, tract com 1, e de volta.
+        need(len(used) == 6 and used == used[::-1] and used[0] < used[1] and used[2] == 1, f"{name}: pedi 1, 4, 1, 1, 4 e 1 threads, e houve {used}")
+        # Os dois motores no mesmo arquivo: as mesmas letras escolhidas, e a mesma soma a menos de 0,01%.
+        peaks = set(re.findall(re.escape(name) + r".* picos=(\w+)", result))
+        need(len(peaks) == 1, f"{name}: os motores não concordam: {peaks}")
+        sums = [float(s) for s in re.findall(re.escape(name) + r".* soma=([\d.]+)", result)]
+        need(len(sums) == 6 and max(sums) - min(sums) <= 1e-4 * max(sums), f"{name}: somas diferentes: {sums}")
+    need("capturas usadas: 001-boa" in result, "não disse que capturas usou")
     left = root(f"ls /data/data/{PACKAGE}/no_backup")
     need("medida" not in left, f"os modelos ficaram no celular: {left}")
-    tap("Voltar ao começo")
+    tap("Voltar")
     return "\n    " + result.replace("\n", "\n    ")
 
 
@@ -434,8 +490,19 @@ def pilot():
     tap("Preparar para copiar")
     tap("save")
     wait("Cópia pronta e conferida", timeout=120)
+    wait(r"prova-captura-ensaio\.zip")
     need(root("find /sdcard/ -name prova-captura-ensaio.zip"), "a cópia do ensaio não está lá")
-    need("Success" in adb("install", "-r", str(apk)), "não instalou por cima")
+    tap("Voltar")
+    # De novo na mesma pasta: o Android muda o nome, e a tela tem de dizer o que ficou.
+    tap("Preparar para copiar")
+    tap("save")
+    wait("Cópia pronta e conferida", timeout=120)
+    wait(r"prova-captura-ensaio \(1\)\.zip")
+    need(root("find /sdcard/ -name 'prova-captura-ensaio*1*.zip'".replace("'", '"')), "a segunda cópia não está com o nome dito")
+    version = lambda: re.search(r"versionCode=(\d+)", shell(f"dumpsys package {PACKAGE}")).group(1)
+    old = version()
+    need("Success" in adb("install", "-r", str(newer)), "não instalou a versão nova por cima")
+    need(int(version()) > int(old), f"a versão não subiu: {old} e {version()}")
     launch()
     tap("Abrir o ensaio")
     wait("O ensaio está pronto.*")
@@ -486,6 +553,7 @@ STEPS = {
         ("instala e abre", installs),
         ("sem permissão, explica; com ela, segue", denied),
         ("grava a primeira pilha", first),
+        ("fechado na revisão, e a foto de perto", reviews_again),
         ("fechado durante a gravação", killed),
         ("fechado entre as trocas de nome", between_names),
         ("regrava e pula", skips_and_redoes),
@@ -506,7 +574,9 @@ STEPS = {
     "apagar": [
         ("instala e abre", installs),
         ("primeira metade, curta", quick_first),
-        ("prepara para copiar", quick_pack),
+        ("volta ao começo", lambda: tap("Parar por agora")),
+        ("foto estragada não se copia", refuses_broken),
+        ("prepara para copiar, com a tela acesa", quick_pack),
         ("sem espaço para começar", no_space),
         ("o espaço acaba no meio", full_during),
         ("apaga a metade copiada", erases_half),

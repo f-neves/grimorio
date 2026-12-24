@@ -1,15 +1,18 @@
-"""O JPEG 95 que o Prova Captura grava muda o que o leitor de texto lê?
+"""O JPEG 95 que o Prova Captura grava muda o que os leitores de texto leem?
 
     python jpeg.py <pasta de trabalho> <resultado.md>
 
-Baixa o PP-OCRv6 small (soma conferida) e dez cartas do Scryfall. Põe cada carta numa mesa, com
-inclinação, desfoque, pouca luz e ruído, do tamanho que ela tem na moldura. O mesmo quadro é lido
-sem compressão e depois do JPEG, nos mesmos recortes. Nenhuma imagem é gravada nem mostrada.
+Baixa o PP-OCRv6 small e o tiny (soma conferida) e dez cartas do Scryfall. Põe cada carta numa mesa,
+com inclinação, desfoque, pouca luz e ruído, do tamanho que ela tem na moldura. O mesmo quadro é
+lido de três jeitos, nos mesmos recortes: sem compressão; como JPEG; e, na foto, como a versão
+menor a guarda, com o JPEG da câmera recortado na moldura e comprimido de novo. Nenhuma imagem é
+gravada nem mostrada.
 """
 
 import hashlib
 import io
 import json
+import re
 import sys
 import time
 import urllib.parse
@@ -20,20 +23,22 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageFilter
 
-PADDLE = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/"
-SUMS = {
-    "inference.onnx": "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634",
-    "inference.yml": "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1",
+HUB = "https://huggingface.co/PaddlePaddle/PP-OCRv6_"
+READERS = {
+    "small": ("small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/",
+              "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"),
+    "tiny": ("tiny_rec_onnx/resolve/2612ab37152ae0a677521bae4e1e3d4fb4cf7c30/",
+             "9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6"),
 }
 HEADERS = {"User-Agent": "prova-captura/0.1", "Accept": "*/*"}
 CARDS = ["Lightning Bolt", "Counterspell", "Llanowar Elves", "Serra Angel", "Dark Ritual",
          "Giant Growth", "Swords to Plowshares", "Shock", "Opt", "Cultivate"]
 # Faixas da carta, em fração: esquerda, topo, largura e altura.
 STRIPS = {"nome": (0.04, 0.03, 0.72, 0.075), "rodape1": (0.04, 0.925, 0.30, 0.022), "rodape2": (0.04, 0.945, 0.30, 0.022)}
-# Largura e altura do quadro em pé, e quantas vezes ele passa pelo JPEG. A foto recortada passa duas.
-SIZES = {"ao vivo 1280x960": (960, 1280, 1), "alta 1920x1440": (1440, 1920, 1), "foto recortada": (1920, 2560, 2)}
-# Desfoque em pontos a cada 1280 de altura, luz, ruído e inclinação.
-SCENES = {"boa": (0.4, 1.0, 2, 0.01), "desfocada": (1.3, 0.9, 3, 0.03), "escura": (0.6, 0.35, 7, 0.03)}
+# Largura e altura do quadro em pé. A imagem do Scryfall tem 1040 de altura: na foto ela é esticada.
+SIZES = {"ao vivo 1280x960": (960, 1280), "alta 1920x1440": (1440, 1920), "foto 4032x3024": (3024, 4032)}
+# Desfoque em pontos a cada 1280 de altura, luz, ruído e inclinação. A última é para falhar em parte.
+SCENES = {"boa": (0.4, 1.0, 2, 0.01), "desfocada": (1.3, 0.9, 3, 0.03), "escura": (0.6, 0.35, 7, 0.03), "no limite": (2.1, 0.5, 6, 0.03)}
 
 
 def fetch(url):
@@ -52,7 +57,7 @@ def solve(src, dst):
 
 def scene(card, size, look, seed):
     """A carta na mesa, e os quatro cantos dela no quadro."""
-    width, height, _ = size
+    width, height = size
     blur, light, noise, tilt = look
     rng = np.random.default_rng(seed)
     tall = 0.65 * height
@@ -78,12 +83,25 @@ def as_camera(frame):
     return Image.merge("YCbCr", (y, cb, cr)).convert("RGB")
 
 
-def as_jpeg(frame, times):
-    for _ in range(times):
-        data = io.BytesIO()
-        frame.save(data, "JPEG", quality=95, subsampling=2)
-        frame = Image.open(data).convert("RGB")
-    return frame, data.getbuffer().nbytes
+def jpeg(frame):
+    data = io.BytesIO()
+    frame.save(data, "JPEG", quality=95, subsampling=2)
+    return Image.open(data).convert("RGB")
+
+
+def as_kept(frame):
+    """A foto da versão menor: o JPEG da câmera, deitado como o sensor, recortado e comprimido de novo.
+
+    A conta do recorte é a do Shot.kt: moldura de 65% da altura, com 15% de margem de cada lado.
+    """
+    lying = jpeg(frame.transpose(Image.ROTATE_90))
+    tall = 0.65 * 1.3 * lying.width
+    wide = 0.65 * 63 / 88 * 1.3 * lying.width
+    left, top = int((lying.width - tall) / 2) & ~1, int((lying.height - wide) / 2) & ~1
+    part = jpeg(lying.crop((left, top, lying.width - left, lying.height - top)))
+    whole = lying.copy()
+    whole.paste(part, (left, top))
+    return whole.transpose(Image.ROTATE_270)
 
 
 def strip(frame, corners, box):
@@ -92,79 +110,107 @@ def strip(frame, corners, box):
     # Um plano da carta em que a faixa sai com 48 de altura.
     tall = 48 / h
     wide = tall * 63 / 88
-    out = (min(320, round(w * wide)), 48)
+    out = (round(w * wide), 48)
     flat = [(-x * wide, -y * tall), ((1 - x) * wide, -y * tall), ((1 - x) * wide, (1 - y) * tall), (-x * wide, (1 - y) * tall)]
     return frame.transform(out, Image.PERSPECTIVE, solve(corners, flat), Image.BICUBIC)
 
 
-SESSION = TABLE = None
+LOADED = {}
 
 
 def ready(folder):
-    global SESSION, TABLE
     import onnxruntime
     import yaml
 
     options = onnxruntime.SessionOptions()
     options.intra_op_num_threads = 1
-    SESSION = onnxruntime.InferenceSession(str(Path(folder) / "inference.onnx"), options, providers=["CPUExecutionProvider"])
-    config = yaml.safe_load((Path(folder) / "inference.yml").read_text(encoding="utf-8"))
-    TABLE = [""] + list(config["PostProcess"]["character_dict"]) + [" "]
+    for name in READERS:
+        session = onnxruntime.InferenceSession(str(Path(folder) / f"{name}.onnx"), options, providers=["CPUExecutionProvider"])
+        config = yaml.safe_load((Path(folder) / f"{name}.yml").read_text(encoding="utf-8"))
+        LOADED[name] = session, [""] + list(config["PostProcess"]["character_dict"]) + [" "]
 
 
-def read(image):
+def read(reader, image):
+    session, table = LOADED[reader]
     pixels = (np.asarray(image, dtype=np.float32)[:, :, ::-1] / 255 - 0.5) / 0.5
-    feed = np.zeros((1, 3, 48, 320), dtype=np.float32)
+    # A faixa inteira, na proporção dela: o leitor aceita qualquer largura.
+    feed = np.zeros((1, 3, 48, max(320, image.width)), dtype=np.float32)
     feed[0, :, :, :image.width] = pixels.transpose(2, 0, 1)
-    best = SESSION.run(None, {SESSION.get_inputs()[0].name: feed})[0][0].argmax(axis=1)
-    return "".join(TABLE[now] for before, now in zip([0, *best], best) if now != before and now != 0).strip()
+    best = session.run(None, {session.get_inputs()[0].name: feed})[0][0].argmax(axis=1)
+    return "".join(table[now] for before, now in zip([0, *best], best) if now != before and now != 0).strip()
+
+
+def number_in(text):
+    """O número do rodapé: o primeiro inteiro da linha, sem os zeros da frente. 193 não é 93."""
+    found = re.search(r"\d+", text)
+    return found.group(0).lstrip("0") if found else None
 
 
 def compare(job):
     name, png, size_name, scene_name, seed = job
-    size = SIZES[size_name]
-    frame, corners = scene(Image.open(io.BytesIO(png)).convert("RGB"), size, SCENES[scene_name], seed)
+    frame, corners = scene(Image.open(io.BytesIO(png)).convert("RGB"), SIZES[size_name], SCENES[scene_name], seed)
     raw = as_camera(frame)
-    packed, weight = as_jpeg(raw, size[2])
-    texts = {label: (read(strip(raw, corners, box)), read(strip(packed, corners, box))) for label, box in STRIPS.items()}
-    return name, size_name, scene_name, texts, weight
+    kinds = {"cru": raw, "jpeg": jpeg(raw)}
+    if size_name.startswith("foto"):
+        kinds["guardada"] = as_kept(raw)
+    texts = {}
+    for label, box in STRIPS.items():
+        strips = {kind: strip(image, corners, box) for kind, image in kinds.items()}
+        for reader in READERS:
+            for kind, image in strips.items():
+                texts[reader, label, kind] = read(reader, image)
+    return name, size_name, scene_name, texts
 
 
 def main():
     work, report = Path(sys.argv[1]), Path(sys.argv[2])
     work.mkdir(parents=True, exist_ok=True)
-    for name, digest in SUMS.items():
-        data = fetch(PADDLE + name)
+    for name, (place, digest) in READERS.items():
+        data = fetch(HUB + place + "inference.onnx")
         if hashlib.sha256(data).hexdigest() != digest:
-            sys.exit(f"::error::a soma de {name} não confere")
-        (work / name).write_bytes(data)
+            sys.exit(f"::error::a soma do {name} não confere")
+        (work / f"{name}.onnx").write_bytes(data)
+        (work / f"{name}.yml").write_bytes(fetch(HUB + place + "inference.yml"))
 
-    images, footers = {}, {}
+    images, numbers = {}, {}
     for name in CARDS:
         card = json.loads(fetch("https://api.scryfall.com/cards/named?exact=" + urllib.parse.quote(name)))
         time.sleep(0.6)  # o limite deles é de 2 pedidos por segundo
         images[name] = fetch(card["image_uris"]["png"])
-        footers[name] = card["collector_number"]
+        numbers[name] = card["collector_number"]
 
     jobs = [(name, images[name], size, look, 100 * at + spot)
             for at, name in enumerate(CARDS) for size in SIZES for spot, look in enumerate(SCENES)]
     with ProcessPoolExecutor(initializer=ready, initargs=(str(work),)) as pool:
         results = list(pool.map(compare, jobs))
 
-    lines = ["| Quadro | Cena | Textos iguais com e sem JPEG | Nome certo: sem, com | Número certo: sem, com | JPEG do quadro inteiro |", "|---|---|---|---|---|---|"]
-    changes = []
-    for size in SIZES:
-        for look in SCENES:
-            here = [r for r in results if r[1] == size and r[2] == look]
-            same = sum(a == b for r in here for a, b in r[3].values())
-            named = [sum(r[3]["nome"][side] == r[0] for r in here) for side in (0, 1)]
-            number = [sum(footers[r[0]].lstrip("0") in r[3]["rodape1"][side].replace(" ", "") for r in here) for side in (0, 1)]
-            weight = sum(r[4] for r in here) // len(here)
-            lines.append(f"| {size} | {look} | {same} de {3 * len(here)} | {named[0]}, {named[1]} | {number[0]}, {number[1]} | {weight} |")
-            changes += [f"| {size} | {look} | {r[0]}, {label} | `{a}` | `{b}` |" for r in here for label, (a, b) in r[3].items() if a != b]
-    lines += ["", f"{len(changes)} de {3 * len(results)} textos mudaram.", ""]
-    if changes:
-        lines += ["| Quadro | Cena | Recorte | Sem JPEG | Com JPEG |", "|---|---|---|---|---|", *changes]
+    def right(reader, label, kind, result):
+        text = result[3][reader, label, kind]
+        return text == result[0] if label == "nome" else number_in(text) == numbers[result[0]]
+
+    lines = ["Cada coluna compara duas formas da mesma imagem, em nome e número. Ganhou: errava antes e acerta depois. "
+             "Perdeu: o contrário.", "",
+             "| Leitor | Quadro | Cena | Comparação | Certos antes | Certos depois | Ganhou | Perdeu | De |", "|---|---|---|---|---|---|---|---|---|"]
+    lost, totals = [], {}
+    for reader in READERS:
+        for size in SIZES:
+            for look in SCENES:
+                here = [r for r in results if r[1] == size and r[2] == look]
+                pairs = [("cru", "jpeg")] + ([("jpeg", "guardada")] if size.startswith("foto") else [])
+                for before, after in pairs:
+                    checks = [(r, label, right(reader, label, before, r), right(reader, label, after, r)) for r in here for label in ("nome", "rodape1")]
+                    gains = sum(not a and b for _, _, a, b in checks)
+                    losses = [(r, label) for r, label, a, b in checks if a and not b]
+                    first, then = sum(a for _, _, a, _ in checks), sum(b for _, _, _, b in checks)
+                    lines.append(f"| {reader} | {size} | {look} | {before} e {after} | {first} | {then} | {gains} | {len(losses)} | {len(checks)} |")
+                    total = totals.setdefault((reader, before, after), [0, 0, 0, 0, 0])
+                    for i, value in enumerate((first, then, gains, len(losses), len(checks))):
+                        total[i] += value
+                    lost += [f"| {reader} | {size} | {look} | {r[0]}, {label} | `{r[3][reader, label, before]}` | `{r[3][reader, label, after]}` |" for r, label in losses]
+    lines += ["", "| Leitor | Comparação | Certos antes | Certos depois | Ganhou | Perdeu | De |", "|---|---|---|---|---|---|---|"]
+    lines += [f"| {reader} | {before} e {after} | " + " | ".join(map(str, total)) + " |" for (reader, before, after), total in totals.items()]
+    if lost:
+        lines += ["", "O que se perdeu:", "", "| Leitor | Quadro | Cena | Recorte | Antes | Depois |", "|---|---|---|---|---|---|", *lost]
     report.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
 

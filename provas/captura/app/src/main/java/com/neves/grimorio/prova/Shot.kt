@@ -72,7 +72,7 @@ class ShotWriter(private val recipe: Recipe) {
         val guide = Guide.crop(frame.width, frame.height, frame.rotation)
         val rect = if (crops) guide else Rect(0, 0, frame.width, frame.height)
         val file = File(folder, "$name.jpg")
-        file.outputStream().buffered(1 shl 16).use {
+        file.writeSynced {
             val image = YuvImage(frame.nv21, ImageFormat.NV21, frame.width, frame.height, null)
             check(image.compressToJpeg(rect, QUALITY, it)) { "o quadro não virou JPEG" }
         }
@@ -81,7 +81,7 @@ class ShotWriter(private val recipe: Recipe) {
             .put("sharpness", sharpness(frame.nv21, frame.width, guide))
         if (raw) {
             val whole = File(folder, "$name.nv21")
-            whole.writeBytes(frame.nv21)
+            whole.writeSynced { it.write(frame.nv21) }
             note(whole, "$kind-raw", frame.width, frame.height, Rect(0, 0, frame.width, frame.height), frame.rotation, frame.atMs, frame.sensor)
         }
     }
@@ -95,10 +95,10 @@ class ShotWriter(private val recipe: Recipe) {
             val decoder = checkNotNull(BitmapRegionDecoder.newInstance(photo.jpeg, 0, photo.jpeg.size, false)) { "a foto não abriu" }
             val part = decoder.decodeRegion(rect, null)
             decoder.recycle()
-            file.outputStream().buffered(1 shl 16).use { check(part.compress(Bitmap.CompressFormat.JPEG, QUALITY, it)) { "a foto não virou JPEG" } }
+            file.writeSynced { check(part.compress(Bitmap.CompressFormat.JPEG, QUALITY, it)) { "a foto não virou JPEG" } }
             part.recycle()
         } else {
-            file.writeBytes(photo.jpeg)
+            file.writeSynced { it.write(photo.jpeg) }
         }
         note(file, "photo", photo.width, photo.height, rect, photo.rotation, photo.atMs, photo.sensor)
     }
