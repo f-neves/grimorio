@@ -698,8 +698,8 @@ fn parse_with(
         });
     }
     // Pela coluna, e não pela linha: "Mirage" parece sigla, e ao lado de "Ice Age" é nome.
-    let sets = parsed.rows.iter().filter_map(|row| row.set_code.as_deref());
-    if columns.has_set_names || !sets.map(is_set_code).all(|is_code| is_code) {
+    let mut sets = parsed.rows.iter().filter_map(|row| row.set_code.as_deref());
+    if columns.has_set_names || !sets.all(is_set_code) {
         for row in &mut parsed.rows {
             row.set_name = row.set_code.take();
         }
