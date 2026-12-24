@@ -54,6 +54,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
     @Volatile private var touched: MeteringPoint? = null
     @Volatile private var wanted: Wanted? = null
     @Volatile private var sensor = Sensor()
+    @Volatile private var everyFrame: ((ImageProxy) -> Unit)? = null
 
     private class Wanted(val count: Int, val everyMs: Long) {
         val frames = ArrayList<Frame>()
@@ -105,6 +106,19 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
             .put("nearestFocusDiopters", info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)?.toDouble())
             .put("analysisSizes", sizes(ImageFormat.YUV_420_888))
             .put("photoSizes", sizes(ImageFormat.JPEG))
+    }
+
+    /** Entrega cada quadro de 1280×960 a `work` durante um tempo, e conta quantos passaram. */
+    fun stream(forMs: Long, work: (ImageProxy) -> Unit): Int {
+        var count = 0
+        everyFrame = { image ->
+            work(image)
+            count++
+        }
+        Thread.sleep(forMs)
+        everyFrame = null
+        // A conta é da thread dos quadros: espera o último dela.
+        return frames.submit<Int> { count }.get(10, TimeUnit.SECONDS)
     }
 
     fun shoot(recipe: Recipe): Shot {
@@ -209,6 +223,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
     }
 
     private fun receive(image: ImageProxy, numbers: Sensor) {
+        everyFrame?.let { return it(image) }
         val request = wanted ?: return
         // Quadro atrasado do arranjo anterior.
         if (numbers !== sensor) return

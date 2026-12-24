@@ -102,6 +102,16 @@ class Session private constructor(private val folder: File, private val info: JS
         return record.getJSONArray("files").getJSONObject(0).getInt("rotation")
     }
 
+    /** As capturas que há no disco, espalhadas por todas as pilhas: pasta e registro. */
+    fun sample(count: Int): List<Pair<File, JSONObject>> {
+        val all = folder.listFiles().orEmpty().filter { File(it, RECORD).exists() }.sortedBy { it.name }
+        val step = (all.size / count).coerceAtLeast(1)
+        return all.filterIndexed { at, _ -> at % step == 0 }.take(count).map { it to JSONObject(File(it, RECORD).readText()) }
+    }
+
+    /** O resultado do Medir tempos. Vai junto na cópia. */
+    val timings = File(folder, "tempos.txt")
+
     private fun filesOf(condition: Condition) =
         folder.walkTopDown().filter { it.isFile && it.relativeTo(folder).path.substringBefore('/').substringBefore('.').endsWith("-${condition.key}") }
 
@@ -113,7 +123,7 @@ class Session private constructor(private val folder: File, private val info: JS
         var done = 0L
         ZipOutputStream(out.buffered(1 shl 16)).use { zip ->
             zip.setLevel(Deflater.NO_COMPRESSION)
-            val files = listOf(File(folder, INFO)) + filesOf(condition).sorted()
+            val files = (listOf(File(folder, INFO), timings) + filesOf(condition).sorted()).filter { it.exists() }
             for (file in files) {
                 zip.putNextEntry(ZipEntry("${folder.name}/${file.relativeTo(folder).path}"))
                 file.inputStream().use { it.copyTo(zip, 1 shl 16) }

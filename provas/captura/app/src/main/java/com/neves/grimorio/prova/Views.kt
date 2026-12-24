@@ -64,6 +64,8 @@ class Column(private val context: Context) {
     fun button(content: String, isMain: Boolean = false, act: () -> Unit) =
         add(context.action(content, isMain).apply { setOnClickListener { act() } }, 12)
 
+    fun view(view: View, height: Int) = column.addView(view, LinearLayout.LayoutParams(MATCH_PARENT, context.dp(height)).apply { topMargin = context.dp(12) })
+
     /** Até três lado a lado, do mesmo tamanho. */
     fun row(views: List<View>) {
         val row = LinearLayout(context)

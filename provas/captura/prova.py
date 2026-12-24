@@ -1,8 +1,8 @@
 """Usa o Prova Captura como uma pessoa usaria, num emulador já ligado, e confere o que ficou no disco.
 
-    python prova.py <captura-8.apk> <pasta de saída> <gravar|apagar>
+    python prova.py <captura-8.apk> <pasta de saída> <gravar|apagar|medir>
 
-As duas partes são independentes, e cada uma vai num emulador, para acabarem na metade do tempo.
+As partes são independentes, e cada uma vai num emulador, para acabarem mais cedo.
 
 A montagem é a de 8 cartas. As fotos são da cena do emulador.
 """
@@ -401,6 +401,21 @@ def erases_all():
     need(left == f"{ROOT}/.nomedia", f"sobrou {left}")
 
 
+def times():
+    """Mede os tempos. Aqui só se prova que cada passo roda: o relógio do emulador não vale."""
+    tap("Medir tempos")
+    wait("Medindo")
+    wait("Copiar resultado", timeout=400)
+    shot("15-tempos")
+    result = root(f"cat {session_folder()}/tempos.txt")
+    (out / "tempos.txt").write_text(result, encoding="utf-8")
+    need("NÃO RODOU" not in result, result)
+    left = root(f"ls /data/data/{PACKAGE}/no_backup")
+    need("medida" not in left, f"os modelos ficaram no celular: {left}")
+    tap("Voltar ao começo")
+    return "\n    " + result.replace("\n", "\n    ")
+
+
 def full_version():
     """A versão completa: mais quadros, a foto original e os quadros sem compressão."""
     tap(r"Começar na versão completa.*")
@@ -442,6 +457,13 @@ STEPS = {
         ("termina a metade", half),
         ("prepara para copiar", pack),
         ("registro e tamanho", measures),
+        ("sem queda e sem rede", quiet),
+    ],
+    "medir": [
+        ("instala e abre", installs),
+        ("primeira metade, curta", quick_first),
+        ("volta ao começo", lambda: tap("Parar por agora")),
+        ("mede os tempos", times),
         ("sem queda e sem rede", quiet),
     ],
     "apagar": [

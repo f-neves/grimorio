@@ -9,6 +9,9 @@ plugins {
 // O CI monta também com -Pcards=8, para o roteiro do emulador não levar uma hora.
 val cards = providers.gradleProperty("cards").getOrElse("120")
 
+// Uma arquitetura por APK: arm64-v8a é a do celular, x86_64 a do emulador.
+val abi = providers.gradleProperty("abi").getOrElse("arm64-v8a")
+
 android {
     namespace = "com.neves.grimorio.prova"
     compileSdk = 37
@@ -21,9 +24,13 @@ android {
         versionCode = 2
         versionName = "captura-1"
         buildConfigField("int", "CARDS", cards)
+        ndk { abiFilters += abi }
     }
 
     buildFeatures { buildConfig = true }
+
+    // O medidor é um programa, e não uma biblioteca: só roda se o Android o tirar do APK.
+    packaging { jniLibs.useLegacyPackaging = true }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -40,4 +47,6 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$camerax")
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
+    // Só para medir o tempo do contorno.
+    implementation("org.opencv:opencv:4.14.0")
 }

@@ -3,6 +3,8 @@ package com.neves.grimorio.prova
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
@@ -18,6 +20,8 @@ import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.addCallback
@@ -111,6 +115,12 @@ class MainActivity : ComponentActivity() {
                 button("Continuar", isMain = true) { resume() }
             }
             for (condition in listOfNotNull(Condition.GOOD, session.second)) half(session, condition)
+            if (session.sample(1).isNotEmpty()) {
+                heading("Tempos deste celular")
+                text(if (session.timings.exists()) "Já medidos. O resultado vai junto na cópia." else "Leva uns 3 minutos, com o celular parado na mesa. Faça antes de copiar a última metade: o resultado vai junto.")
+                button("Medir tempos") { measure(session) }
+                if (session.timings.exists()) button("Ver o resultado") { timings(session) }
+            }
             button("Apagar tudo e recomeçar") {
                 ask("Apagar tudo?", "Apaga as duas metades deste aplicativo. O que você já copiou para outra pasta continua lá.", "Apagar tudo") {
                     session.eraseAll()
@@ -330,8 +340,47 @@ class MainActivity : ComponentActivity() {
         title(if (condition == Condition.GOOD) "Primeira metade pronta" else "Segunda metade pronta")
         text("Agora copie para o computador. Depois de copiar, você pode apagar esta metade e ganhar o espaço de volta.")
         button("Preparar para copiar", isMain = true) { choosePlace(session, condition) }
-        if (condition == Condition.GOOD) button("Seguir para a segunda metade") { resume() }
+        if (condition == Condition.GOOD) button("Seguir para a segunda metade") { resume() } else if (!session.timings.exists()) button("Medir tempos antes de copiar") { measure(session) }
         button("Parar por agora") { home() }
+    }
+
+    // ---------- medir ----------
+
+    private fun measure(session: Session) {
+        val preview = PreviewView(this)
+        lateinit var status: TextView
+        show("measuring") {
+            title("Medindo")
+            text("Deixe o celular parado na mesa, com a câmera virada para uma carta se puder. Não feche o aplicativo.")
+            status = text("Abrindo a câmera...")
+            view(preview, 300)
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val rig = CameraRig(this, preview).also { this.rig = it }
+        isBusy = true
+        work({
+            rig.open()
+            Timing(this, session, rig) { step -> runOnUiThread { status.text = "Agora: $step" } }.run()
+        }, onError = {
+            isBusy = false
+            home()
+            tell("A medida não terminou", it.message ?: it.toString())
+        }) {
+            isBusy = false
+            closeCamera()
+            timings(session)
+        }
+    }
+
+    private fun timings(session: Session) = show("timings") {
+        val result = session.timings.readText()
+        title("Tempos deste celular")
+        button("Copiar resultado", isMain = true) {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("tempos", result))
+            Toast.makeText(this@MainActivity, "Copiado", Toast.LENGTH_SHORT).show()
+        }
+        button("Voltar ao começo") { home() }
+        text(result)
     }
 
     private fun full() = show("full") {
@@ -371,7 +420,7 @@ class MainActivity : ComponentActivity() {
         val session = session ?: return
         val total = session.bytes(condition).coerceAtLeast(1)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        lateinit var status: android.widget.TextView
+        lateinit var status: TextView
         show("packing") {
             title("Copiando")
             status = text("Não feche o aplicativo.")

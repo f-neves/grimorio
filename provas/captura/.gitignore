@@ -1,3 +1,7 @@
 .gradle/
 .kotlin/
 build/
+# O monta.sh põe aqui o medidor e os modelos.
+app/src/main/jniLibs/
+app/src/main/assets/
+target/
