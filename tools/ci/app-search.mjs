@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 
-const { DATABASE, OFFLINE, airplane, ask, back, click, consoleErrors, dialogs, fill, path, pid, press, prove, root, run, send, shell, shot, start, stop, until } = device;
+const { DATABASE, OFFLINE, airplane, ask, back, click, consoleErrors, dialogs, fill, path, pid, press, prove, run, send, shot, start, stop, until } = device;
 const [apk, out] = process.argv.slice(2);
 const ADB = join(process.env.ANDROID_HOME, 'platform-tools/adb');
 let deck = '';
