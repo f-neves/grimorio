@@ -177,9 +177,9 @@ async function prove(browser, origin) {
   };
 
   // Na mesma ordem do `ui.deck()`.
-  const deck = (counter, opt) =>
+  const deck = (counter, opt, brainstorm = 1) =>
     [
-      'Mágicas instantâneas: 1 Brainstorm',
+      `Mágicas instantâneas: ${brainstorm} Brainstorm`,
       'Mágicas instantâneas: 1 Cancel',
       `Mágicas instantâneas: ${counter} Contramágica`,
       `Mágicas instantâneas: ${opt} Opt`,
@@ -337,7 +337,7 @@ async function prove(browser, origin) {
     await fail();
     await close();
     await press('Tentar de novo');
-    const both = deck(3, 3).replace('1 Brainstorm', '2 Brainstorm');
+    const both = deck(3, 3, 2);
     await saved('repetida sem mudança', both, 'Lista somada ao deck. O deck tem agora 10 cartas.');
 
     await paste('1 Opt');
