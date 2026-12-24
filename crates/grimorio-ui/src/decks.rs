@@ -112,7 +112,12 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
         Shown::Missing(Missing::Loading) => view! { <Loading/> }.into_any(),
         Shown::Missing(Missing::Failed(error)) => view! { <ReadError list error/> }.into_any(),
         Shown::Empty => view! {
-            <EmptyState title="Nenhum deck" text="Toque no + para criar o primeiro."/>
+            <EmptyState title="Nenhum deck" text="Toque no + para criar o primeiro.">
+                <p class="state-link">
+                    "Os seus decks do Grimório atual podem vir para cá: "
+                    <a href="/configuracoes">"Trazer meus decks"</a>
+                </p>
+            </EmptyState>
         }
         .into_any(),
         Shown::Decks => {

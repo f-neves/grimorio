@@ -19,6 +19,7 @@ mod names;
 mod owners;
 #[cfg(not(target_arch = "wasm32"))]
 mod prints;
+mod reads;
 mod rows;
 mod schema;
 mod tags;
@@ -31,7 +32,7 @@ pub use folder::CardFolder;
 use grimorio_core::storage::StoreError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use prints::PrintFile;
-use rusqlite::{Connection, Transaction};
+use rusqlite::{Connection, ErrorCode, Transaction};
 use sha2::{Digest, Sha256};
 
 /// O banco aberto, com o esquema em dia.
@@ -47,6 +48,9 @@ pub struct Store {
     backup: Option<backup::Incoming>,
     /// As linhas da conta que estão chegando ou esperam a resposta.
     account: Option<account::Incoming>,
+    /// As leituras da coleção que a página ainda não acabou de receber, da que está parada há
+    /// mais tempo à que respondeu por último.
+    reads: Vec<reads::Rest>,
 }
 
 impl fmt::Debug for Store {
@@ -63,6 +67,7 @@ impl Store {
     /// e aplica as migrações que faltam.
     pub fn new(mut conn: Connection) -> Outcome<Self> {
         schema::prepare(&mut conn)?;
+        reads::count_changes(&conn)?;
         Ok(Self {
             conn,
             cards: None,
@@ -70,11 +75,13 @@ impl Store {
             backups: Err(StoreError::Failed("sem pasta para o backup".to_owned())),
             backup: None,
             account: None,
+            reads: Vec::new(),
         })
     }
 
     /// Devolve a conexão, para fechar ou copiar o arquivo.
     pub fn into_connection(self) -> Connection {
+        reads::stop_counting(&self.conn);
         self.conn
     }
 
@@ -100,6 +107,8 @@ fn sha256(bytes: &[u8]) -> String {
 fn failed(error: rusqlite::Error) -> StoreError {
     match error {
         rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound,
+        // No navegador, é também a cota do site: a pasta dá este código.
+        other if other.sqlite_error_code() == Some(ErrorCode::DiskFull) => StoreError::NoSpace,
         other => StoreError::Failed(other.to_string()),
     }
 }

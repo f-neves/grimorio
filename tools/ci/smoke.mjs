@@ -12,7 +12,8 @@ const PAGES = [
   ['/colecao', 'Coleção'],
   ['/menus', 'Menus'],
   ['/identificar', 'Identificar carta'],
-  ['/portfolio', 'Portfólio'],
+  // Saiu do menu com os preços: o endereço antigo é como outro qualquer que não existe.
+  ['/portfolio', 'Página não encontrada'],
   ['/estatisticas', 'Estatísticas'],
   ['/watchlist', 'Watchlist'],
   ['/tradelist', 'Tradelist'],

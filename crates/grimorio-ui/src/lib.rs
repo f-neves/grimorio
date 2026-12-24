@@ -5,7 +5,10 @@
 
 mod access;
 mod add_card;
+mod backup;
+mod backup_text;
 pub mod browser;
+mod card_data;
 mod card_viewer;
 mod deck_code;
 mod deck_list;
@@ -21,7 +24,9 @@ mod list_check;
 pub mod modal;
 mod open_deck;
 mod over_limit;
+mod part_window;
 pub mod parts;
+mod settings;
 mod shell;
 #[cfg(debug_assertions)]
 mod showcase;
@@ -32,8 +37,9 @@ mod writes;
 
 use access::{Access, OtherTab, OtherTabCover, is_covered};
 pub use access::{Advice, Stores};
-use deck_code::DeckCode;
-pub use deck_code::LoadCards;
+use card_data::CardData;
+use deck_code::{DeckCode, provide_backups};
+pub use deck_code::{LoadBackups, LoadCards};
 use deck_list::DeckList;
 use deck_screen::DeckScreen;
 use decks::Decks;
@@ -64,9 +70,12 @@ fn connect(stores: Stores) -> Notices {
         decks,
         access,
         cards,
+        backups,
         advice,
     } = stores;
-    provide_context(DeckCode::new(cards));
+    let code = DeckCode::new(cards);
+    provide_context(code);
+    provide_backups(backups);
     let access = Access::new(access, advice);
     let notices = Notices {
         access,
@@ -77,8 +86,9 @@ fn connect(stores: Stores) -> Notices {
     provide_context(notices);
     let list = DeckList::new(decks.clone(), &notices);
     provide_context(list);
-    let open = OpenDecks::new(decks, list, &notices);
+    let open = OpenDecks::new(decks.clone(), list, &notices);
     provide_context(open);
+    provide_context(CardData::new(decks, code, list, open));
     access.watch(move || {
         list.reread();
         open.reread();

@@ -35,6 +35,15 @@ pub enum StoreError {
     NameTaken,
     /// O usuário já tem todas as etiquetas que cabem.
     TooManyTags,
+    /// O banco já largou esta leitura por partes, por haver outras mais novas. A tela lê do
+    /// começo.
+    ReadDropped,
+    /// Não há espaço livre no aparelho, ou o navegador não dá mais ao site. Vale para qualquer
+    /// gravação, e nada dela entrou.
+    NoSpace,
+    /// O arquivo do backup ou as linhas da conta não estão mais aqui: o banco reabriu no meio,
+    /// ou eles foram largados. A tela manda de novo, do começo.
+    ArrivalLost,
     /// O pedido não faz sentido, como uma carta sem nome.
     Invalid(Cow<'static, str>),
     /// Falha do banco ou do caminho até ele. O texto é para diagnóstico.
@@ -60,6 +69,9 @@ impl fmt::Display for StoreError {
                 f,
                 "já são 5 mil etiquetas, contando as importadas, o máximo"
             ),
+            Self::ReadDropped => write!(f, "a leitura foi largada antes do fim"),
+            Self::NoSpace => write!(f, "não há espaço livre no aparelho"),
+            Self::ArrivalLost => write!(f, "o que chegava se perdeu antes de entrar"),
             Self::Invalid(reason) => write!(f, "pedido inválido: {reason}"),
             Self::Failed(detail) => write!(f, "falha no banco: {detail}"),
         }

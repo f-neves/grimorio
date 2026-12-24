@@ -3,8 +3,12 @@
 
 #[cfg(target_arch = "wasm32")]
 pub use browser::CardFolder;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use browser::file_error;
 #[cfg(not(target_arch = "wasm32"))]
 pub use device::CardFolder;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use device::file_error;
 
 use rusqlite::OpenFlags;
 
@@ -12,6 +16,9 @@ use rusqlite::OpenFlags;
 pub(crate) const PREFIX: &str = "cartas-";
 /// O fim do nome do que está inteiro.
 pub(crate) const SUFFIX: &str = ".db";
+
+/// O nome da pasta nos erros.
+const FOLDER: &str = "pasta do índice";
 
 pub(crate) fn read_only() -> OpenFlags {
     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -26,7 +33,7 @@ mod device {
     use grimorio_core::storage::StoreError;
     use rusqlite::Connection;
 
-    use super::{PREFIX, read_only};
+    use super::{FOLDER, PREFIX, read_only};
     use crate::{Outcome, failed};
 
     /// Uma pasta do aparelho, só para o índice. É criada na primeira gravação.
@@ -75,7 +82,29 @@ mod device {
     }
 
     fn broken(error: &io::Error) -> StoreError {
-        StoreError::Failed(format!("pasta do índice: {error}"))
+        file_error(FOLDER, error)
+    }
+
+    /// O erro de um arquivo desta pasta.
+    pub(crate) fn file_error(folder: &str, error: &io::Error) -> StoreError {
+        match error.kind() {
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => StoreError::NoSpace,
+            _ => StoreError::Failed(format!("{folder}: {error}")),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{ErrorKind, StoreError, file_error};
+
+        #[test]
+        fn a_full_disk_is_told_apart() {
+            for kind in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
+                assert_eq!(file_error("pasta", &kind.into()), StoreError::NoSpace);
+            }
+            let other = file_error("pasta", &ErrorKind::PermissionDenied.into());
+            assert!(matches!(other, StoreError::Failed(_)));
+        }
     }
 }
 
@@ -84,12 +113,13 @@ mod browser {
     use std::fmt;
 
     use grimorio_core::storage::StoreError;
+    use js_sys::Reflect;
     use rsqlite_vfs::transfer::DbTransfer;
     use rsqlite_vfs::{OsCallback, VfsFilesManager};
     use rusqlite::Connection;
     use sqlite_wasm_vfs::sahpool::{OpfsSAHError, OpfsSAHPoolCfgBuilder, OpfsSAHPoolUtil, install};
 
-    use super::{PREFIX, read_only};
+    use super::{FOLDER, PREFIX, read_only};
     use crate::{Outcome, failed};
 
     /// Lugar para o índice velho e, durante a troca, o novo.
@@ -172,6 +202,25 @@ mod browser {
     }
 
     fn broken(error: &OpfsSAHError) -> StoreError {
-        StoreError::Failed(format!("pasta do índice: {error}"))
+        file_error(FOLDER, error)
+    }
+
+    /// O erro de um arquivo desta pasta.
+    pub(crate) fn file_error(folder: &str, error: &OpfsSAHError) -> StoreError {
+        let is_full = match error {
+            OpfsSAHError::Opfs { value, .. } => {
+                let name = Reflect::get(value, &"name".into()).ok();
+                name.and_then(|name| name.as_string()).as_deref() == Some("QuotaExceededError")
+            }
+            // Gravou menos do que se pediu: foi o que coube.
+            OpfsSAHError::ShortIo { operation, .. } => *operation == "write file",
+            OpfsSAHError::Cleanup { error, .. } => return file_error(folder, error),
+            _ => false,
+        };
+        if is_full {
+            StoreError::NoSpace
+        } else {
+            StoreError::Failed(format!("{folder}: {error}"))
+        }
     }
 }
