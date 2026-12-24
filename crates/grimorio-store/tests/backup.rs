@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::{File, arm, battery, card, dump, pending, printing};
-use grimorio_core::backup::{BackupAnswer, BackupQuestion, MOST_BYTES, SameContent};
+use grimorio_core::backup::{ATTEMPT_TAKEN, BackupAnswer, BackupQuestion, MOST_BYTES, SameContent};
 use grimorio_core::collection::{CardRef, CollectionCard, ImportId, NewCollectionCard, Place};
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::import::{
@@ -37,6 +37,9 @@ battery! {
     lines_that_do_not_enter
     the_catalog_says_which_card
     an_empty_id_is_not_a_card
+    a_zeroed_id_is_not_a_card
+    an_edition_without_a_card_is_still_an_edition
+    an_attempt_is_of_one_file_and_choice
     an_attempt_enters_once
     the_yes_covers_what_the_catalog_says
     another_program_is_refused
@@ -574,7 +577,8 @@ fn an_empty_id_is_not_a_card(file: &File) {
             ("Dois", 3, None),
             // O id que serve estava na outra tabela.
             ("Três", 1, Some(OPT)),
-            ("Quatro", 1, None),
+            // Só não se sabe de que carta é.
+            ("Quatro", 1, Some(BOLT)),
         ]
     );
     let owned = store.collection_cards(&Place::Everywhere).unwrap();
@@ -585,6 +589,111 @@ fn an_empty_id_is_not_a_card(file: &File) {
     let expected = [("Um", 2, None), ("Dois", 3, None), ("Três", 1, Some(OPT))];
     assert_eq!(owned, BTreeSet::from(expected));
     assert_eq!(summary.collection_copies, 6);
+}
+
+/// O zerado tem a forma de um id, no catálogo ou na própria linha.
+fn a_zeroed_id_is_not_a_card(file: &File) {
+    let zeroed = "00000000-0000-0000-0000-000000000000";
+    let mut store = file.store();
+    let summary = import(
+        &mut store,
+        latest(&format!(
+            "INSERT INTO card_index (oracle_id, english_name, set_code, collector_number, scryfall_id, updated_at)
+             VALUES ('um', 'Um', 'aaa', '1', '{zeroed}', 1), ('dois', 'Dois', 'aaa', '2', '{zeroed}', 1),
+                    ('tres', 'Três', 'aaa', '3', '{OPT}', 1);
+             INSERT INTO decks (id, name, created_at) VALUES (1, 'Deck', 1);
+             INSERT INTO deck_cards (deck_id, name, set_code, collector_number, scryfall_id, quantity)
+             VALUES (1, 'Um', 'aaa', '1', NULL, 2), (1, 'Dois', 'aaa', '2', NULL, 3),
+                    (1, 'Três', 'aaa', '3', '{zeroed}', 1), (1, 'Quatro', NULL, NULL, '{zeroed}', 4);
+             INSERT INTO collection (name, match_key, set_code, collector_number, scryfall_id, edition_status, quantity)
+             VALUES ('Um', 'um', 'aaa', '1', NULL, 'defined', 2), ('Dois', 'dois', 'aaa', '2', NULL, 'defined', 3),
+                    ('Três', 'tres', 'aaa', '3', '{zeroed}', 'defined', 1),
+                    ('Quatro', 'quatro', 'bbb', '4', '{zeroed}', 'defined', 4);"
+        )),
+    );
+    let expected = BTreeSet::from([
+        ("Um".to_owned(), 2, None),
+        ("Dois".to_owned(), 3, None),
+        // O catálogo tem o id que serve.
+        ("Três".to_owned(), 1, Some(OPT.to_owned())),
+        ("Quatro".to_owned(), 4, None),
+    ]);
+    let deck = store.read_deck(&summary.decks[0].deck).unwrap().cards;
+    let deck: BTreeSet<_> = deck
+        .into_iter()
+        .map(|card| (card.name, card.quantity, card.printing_id))
+        .collect();
+    assert_eq!(deck, expected);
+    let owned = store.collection_cards(&Place::Everywhere).unwrap();
+    let owned: BTreeSet<_> = owned
+        .into_iter()
+        .map(|card| (card.name, card.quantity, card.printing_id))
+        .collect();
+    assert_eq!(owned, expected);
+}
+
+/// O catálogo que não diz de que carta é a impressão ainda diz qual ela é.
+fn an_edition_without_a_card_is_still_an_edition(file: &File) {
+    let mut store = file.store();
+    import(
+        &mut store,
+        latest(&format!(
+            "INSERT INTO printings (set_code, number, oracle_id, english_name, scryfall_id)
+             VALUES ('xln', '65', '', 'Opt', '{OPT}'), ('dom', '60', '', 'Opt', '{BOLT}');
+             INSERT INTO collection (name, match_key, set_code, collector_number, edition_status, quantity)
+             VALUES ('Opt', 'opt', 'xln', '65', 'defined', 2), ('Opt', 'opt', 'dom', '60', 'defined', 3);"
+        )),
+    );
+    let mut owned = owned_lines(&store);
+    owned.sort();
+    assert_eq!(
+        owned,
+        ["2 Opt [09700000] nonfoil NM", "3 Opt [b0170000] nonfoil NM"]
+    );
+}
+
+/// "Já entrou" só vale para o que entrou: outra escolha ou outro arquivo é recusado, e o arquivo
+/// fica à espera de outra tentativa.
+fn an_attempt_is_of_one_file_and_choice(file: &File) {
+    let both = format!(
+        "{ONE_DECK} INSERT INTO collection (name, match_key, quantity, added_at)
+         VALUES ('Shock', 'shock', 3, 5);"
+    );
+    let other = both.replace("'Um'", "'Outro'");
+    let mut store = file.store();
+    let taken = Err(StoreError::Invalid(ATTEMPT_TAKEN.into()));
+    upload(&mut store, &bytes(latest(&both))).unwrap();
+    let decks = store.finish_backup(&attempt(1), ImportChoice::Decks, None);
+    assert!(matches!(decks, Ok(BackupAnswer::Done(_))), "{decks:?}");
+    let conn = store.into_connection();
+    let before = dump(&conn);
+    let mut store = file.with(conn);
+
+    // Sem arquivo à espera, só se pergunta pela tentativa.
+    let entered = store.entered_backup(&attempt(1)).unwrap().unwrap();
+    let already = Ok(BackupAnswer::Already(entered));
+    let lost = store.finish_backup(&attempt(1), ImportChoice::Decks, None);
+    assert_eq!(lost, already);
+
+    upload(&mut store, &bytes(latest(&other))).unwrap();
+    let wrong = store.finish_backup(&attempt(1), ImportChoice::Decks, None);
+    assert_eq!(wrong, taken, "outro arquivo");
+    upload(&mut store, &bytes(latest(&both))).unwrap();
+    for choice in [ImportChoice::Everything, ImportChoice::Collection] {
+        let wrong = store.finish_backup(&attempt(1), choice, None);
+        assert_eq!(wrong, taken, "{choice:?}");
+    }
+    let conn = store.into_connection();
+    assert_eq!(dump(&conn), before);
+
+    // O arquivo recusado continua à espera, e entra com outra tentativa.
+    let mut store = file.with(conn);
+    upload(&mut store, &bytes(latest(&both))).unwrap();
+    let wrong = store.finish_backup(&attempt(1), ImportChoice::Collection, None);
+    assert_eq!(wrong, taken);
+    let owned = store.finish_backup(&attempt(2), ImportChoice::Collection, None);
+    assert!(matches!(owned, Ok(BackupAnswer::Done(_))), "{owned:?}");
+    assert_eq!(owned_lines(&store), ["3 Shock [] nonfoil NM"]);
 }
 
 const ONE_DECK: &str = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
@@ -655,6 +764,19 @@ fn the_yes_covers_what_the_catalog_says(file: &File) {
     let answer = store.finish_once(everything, Some(&first.confirmation));
     assert_eq!(answer, Ok(BackupAnswer::Ask(other.clone())));
     confirm(&mut store, everything, &other.confirmation).unwrap();
+    // O nome em inglês decide que cartas ficam marcadas como usadas em vários decks.
+    let named = |english: &str| {
+        latest(&format!(
+            "INSERT INTO decks (id, name, created_at) VALUES (1, 'Raios', 1);
+             INSERT INTO deck_cards (deck_id, name, english_name, scryfall_id, added_at)
+             VALUES (1, 'Raio', {english}, '{BOLT}', 5);
+             INSERT INTO multi_deck (match_key, real_qty) VALUES ('lightning bolt', 4);"
+        ))
+    };
+    let without = question(&mut store, named("NULL"));
+    let with_name = question(&mut store, named("'Lightning Bolt'"));
+    let answer = store.finish_once(everything, Some(&without.confirmation));
+    assert_eq!(answer, Ok(BackupAnswer::Ask(with_name)));
     // E continua a ser reconhecido como o mesmo arquivo.
     let again = question(&mut store, with(OPT));
     assert!(again.same_content.is_some());

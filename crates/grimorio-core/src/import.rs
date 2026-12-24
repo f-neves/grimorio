@@ -1041,7 +1041,13 @@ pub fn is_scryfall_id(id: &str) -> bool {
     uuid(id).is_some() && has(14, b"4") && has(19, b"89abAB")
 }
 
-/// O id de uma impressão, em minúsculas, se o texto tem a forma de um.
+/// O id de uma impressão, em minúsculas, se o Scryfall o aceitaria. O zerado tem a forma de um
+/// e não é de carta nenhuma.
+pub fn scryfall_id(text: &str) -> Option<String> {
+    uuid(text).filter(|id| is_scryfall_id(id))
+}
+
+/// O texto em minúsculas, se tem a forma de um uuid.
 pub fn uuid(text: &str) -> Option<String> {
     let is_dash = |at: usize| matches!(at, 8 | 13 | 18 | 23);
     let mut letters = text.bytes().enumerate();

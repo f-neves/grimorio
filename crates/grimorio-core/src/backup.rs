@@ -9,6 +9,9 @@ use crate::storage::Reply;
 
 /// A última versão que o aplicativo antigo gravou, no `user_version` do arquivo.
 pub const LAST_VERSION: u32 = 31;
+/// A frase do `Invalid` de quando a tentativa já trouxe outro conteúdo ou outra escolha. Por ela a
+/// tela sabe que é só criar outra tentativa.
+pub const ATTEMPT_TAKEN: &str = "esta tentativa já trouxe outros dados";
 /// Tamanho máximo do arquivo, em bytes.
 pub const MOST_BYTES: u32 = 500 * 1024 * 1024;
 
@@ -30,7 +33,9 @@ pub trait BackupStore {
     /// preciso mandá-lo de novo.
     ///
     /// `attempt` é um uuid que a tela cria antes e mantém ao tentar outra vez, também com o sim.
-    /// Se ele já entrou, nada é gravado de novo, e o arquivo é largado.
+    /// Se ele já entrou com este conteúdo e esta escolha, ou não há arquivo à espera, nada é
+    /// gravado de novo, e o arquivo é largado. Se entrou com outros, é `Invalid` com
+    /// [`ATTEMPT_TAKEN`], nada é gravado, e o arquivo continua à espera.
     fn finish(
         &self,
         attempt: ImportId,
