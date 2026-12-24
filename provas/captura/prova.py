@@ -705,11 +705,9 @@ def sends():
         for name in ("wall", "table"):
             print("cena", name, adb("emu", "virtualscene-image", name, str(wall), check=False))
         tap("Enviar pelo Wi-Fi")
-        wait("Aponte para o computador")
-        time.sleep(6)
-        shot("20-qr")
+        # A tela da câmera pode passar em menos tempo do que se leva para vê-la.
         wait(r"As fotos chegaram ao computador|O envio não terminou", timeout=180)
-        shot("21-chegou")
+        shot("20-chegou")
         need(find("As fotos chegaram ao computador"), f"não enviou: {words()}")
         need(server.wait(10) == 0, "o programa não fechou")
     finally:
@@ -740,7 +738,7 @@ def only_wifi():
     need("CELLULAR" in shell("dumpsys connectivity"), "o emulador está sem dados móveis: a prova não valeria")
     tap("Enviar pelo Wi-Fi")
     wait("Não dá para enviar agora")
-    shot("22-sem-wifi")
+    shot("21-sem-wifi")
     need(find(r"O Wi-Fi está desligado .*"), f"disse outra coisa: {words()}")
     tap("Entendi")
     need(traffic() == before, "saiu alguma coisa pelos dados móveis")
