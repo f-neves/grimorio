@@ -27,7 +27,7 @@ fn main() -> Result<(), io::Failure> {
         let (shape, data) = io::read(input)?;
         let tensor = Tensor::from_shape(&shape, &data)?;
         let (outputs, ms) = io::timed(|| Ok(model.run(tvec!(tensor.clone().into()))?))?;
-        let view = outputs[0].to_array_view::<f32>()?;
+        let view = outputs[0].to_plain_array_view::<f32>()?;
         let values: Vec<f32> = view.iter().copied().collect();
         io::write(&args.out, input, view.shape(), &values)?;
         times.push(ms);

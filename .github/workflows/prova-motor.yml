@@ -44,7 +44,7 @@ jobs:
           "$RUNNER_TEMP/py/bin/pip" freeze
           echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
       - name: Modelos, com a soma conferida
-        run: provas/motor/modelos.sh "$WORK/modelos"
+        run: bash provas/motor/modelos.sh "$WORK/modelos"
       - name: Entradas
         run: python3 provas/motor/prepara.py "$WORK"
       # Cada motor tenta os dois modelos, e um que falha não esconde o outro.
