@@ -374,7 +374,11 @@ impl File<'_> {
 
     /// Guarda as impressões que chegaram: tentar de novo não as pede outra vez.
     async fn keep(&mut self, inner: &Inner) {
-        inner.remember(&std::mem::take(&mut self.fresh)).await;
+        let mut fresh = std::mem::take(&mut self.fresh);
+        // Uma vez cada, ainda que muitas linhas sejam dela.
+        fresh.sort_by(|a, b| a.id.cmp(&b.id));
+        fresh.dedup_by(|a, b| a.id == b.id);
+        inner.remember(&fresh).await;
     }
 
     /// O pedaço da pergunta que acha uma edição.

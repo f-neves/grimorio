@@ -92,7 +92,7 @@ fn ours_and_what_excel_makes_of_it() {
     assert_eq!(read(&utf16, &[]), expected);
     // Sem as células vazias do fim, como fazem outras planilhas.
     let lines = excel.lines().map(|line| line.trim_end_matches(';'));
-    let short = lines.map(|line| format!("{line}\r\n")).collect::<String>();
+    let short = lines.collect::<Vec<_>>().join("\r\n") + "\r\n";
     assert_eq!(read(short.as_bytes(), &[]), expected);
 }
 

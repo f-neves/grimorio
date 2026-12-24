@@ -45,7 +45,7 @@ fn raw(last: usize, name: &str, edition: &str) -> Value {
 
 fn digital(last: usize, name: &str, edition: &str) -> Value {
     let mut card = raw(last, name, edition);
-    card["digital"] = true.into();
+    card["games"] = json!(["arena"]);
     card
 }
 
