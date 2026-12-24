@@ -93,6 +93,7 @@ pub(crate) fn write(
     let mut origins = Origins::new();
     let tags = import_tags(conn, &content)?;
     summary.new_tags = tags.added;
+    summary.loose_tags = tags.loose;
     note_tags(conn, &content, &tags, &mut origins)?;
     for line in content.lines_mut() {
         for key in line.tags.iter_mut().flatten() {

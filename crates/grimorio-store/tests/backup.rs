@@ -38,6 +38,8 @@ battery! {
     tags_keep_who_wrote_them
     tags_join_by_name
     tags_without_a_key_are_told
+    loose_keys_find_their_owner
+    keys_that_cross
     shared_cards_find_their_names
     another_backup_asks_first
     what_came_another_way_asks_too
@@ -597,6 +599,95 @@ fn tags_join_by_name(file: &File) {
     let shown = shown_tags(&store);
     assert_eq!(shown.0, tags);
     assert_eq!(shown.1[..3], cards);
+}
+
+/// A chave que o arquivo não nomeia pode ser aqui de uma etiqueta que mudou de nome: a linha não
+/// ganha essa.
+fn loose_keys_find_their_owner(file: &File) {
+    let mut store = file.store();
+    let mut create = |label: &str| store.create_tag(label, None).unwrap().tag.key;
+    let last = create("Combo");
+    create("Meu Combo");
+    let label = TagChange::Label("Final".to_owned());
+    store.update_tag(&last, &label).unwrap();
+    let content = r#"INSERT INTO custom_tags (key, label, color) VALUES
+           ('ramp', 'Rampa', '#111111');
+         INSERT INTO collection (name, match_key, quantity, edition_status, added_at, tags, tags_src)
+         VALUES ('A', 'a', 1, 'pending', 1, '["u:combo","u:meu-combo"]', 'manual'),
+                ('B', 'b', 1, 'pending', 1, '["u:remocao","ramp","u:solta"]', 'manual'),
+                ('C', 'c', 1, 'pending', 1, '["u:final"]', 'manual');
+         INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
+         INSERT INTO deck_cards (deck_id, name, tags, tags_src) VALUES
+           (1, 'A', '["u:combo","u:solta","u:remocao","removal"]', 'manual');"#;
+    let summary = import(&mut store, latest(content));
+    assert_eq!((summary.new_tags, summary.loose_tags), (0, 2));
+    let pair = |key: &str, label: &str| (key.to_owned(), label.to_owned());
+    let tags = vec![
+        pair("u:combo 2", "combo"),
+        pair("u:combo", "Final"),
+        pair("u:meu-combo", "Meu Combo"),
+        pair("u:solta", "solta"),
+    ];
+    let cards = [
+        vec!["u:combo 2", "u:meu-combo"],
+        vec!["removal", "ramp", "u:solta"],
+        vec!["u:combo"],
+    ];
+    let shown = shown_tags(&store);
+    assert_eq!(shown.0, tags);
+    assert_eq!(shown.1, cards);
+    let in_deck = |store: &Store, at: usize| -> Vec<String> {
+        let deck = store.list_decks().unwrap()[at].id.clone();
+        let card = store.read_deck(&deck).unwrap().cards.remove(0);
+        card.tags.into_iter().map(|key| key.0).collect()
+    };
+    let expected = ["u:combo 2", "u:solta", "removal"];
+    assert_eq!(in_deck(&store, 0), expected);
+
+    let more = "INSERT INTO collection (name, match_key, quantity, edition_status, added_at)
+                VALUES ('D', 'd', 1, 'pending', 1);";
+    let again = import(&mut store, latest(&format!("{content}{more}")));
+    assert_eq!((again.new_tags, again.loose_tags), (0, 0));
+    assert_eq!(shown_tags(&store).0, tags);
+    assert_eq!(in_deck(&store, 1), expected);
+}
+
+/// A chave de uma é aqui a da outra: cada linha troca uma vez só.
+fn keys_that_cross(file: &File) {
+    let mut store = file.store();
+    let mut rename = |from: &str, to: &str| {
+        let key = store.create_tag(from, None).unwrap().tag.key;
+        let label = TagChange::Label(to.to_owned());
+        store.update_tag(&key, &label).unwrap();
+    };
+    // Aqui `u:a` se chama "B", e `u:b`, "C".
+    rename("A", "B");
+    rename("b\u{301}b", "C");
+    let conn = store.into_connection();
+    conn.execute(
+        "UPDATE custom_tags SET tag_key = 'u:b' WHERE label = 'C'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let mut store = file.store();
+    let content = r#"INSERT INTO custom_tags (key, label, color) VALUES
+           ('u:a', 'A', '#111111'), ('u:b', 'B', '#222222'), ('u:c', 'C', '#333333');
+         INSERT INTO collection (name, match_key, quantity, edition_status, added_at, tags, tags_src)
+         VALUES ('A', 'a', 1, 'pending', 1, '["u:a"]', 'manual'),
+                ('B', 'b', 1, 'pending', 1, '["u:b"]', 'manual'),
+                ('C', 'c', 1, 'pending', 1, '["u:c","u:b","u:a"]', 'manual');
+         INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
+         INSERT INTO deck_cards (deck_id, name, tags, tags_src) VALUES
+           (1, 'A', '["u:b","u:c"]', 'manual');"#;
+    let summary = import(&mut store, latest(content));
+    assert_eq!((summary.new_tags, summary.loose_tags), (1, 0));
+    let cards = [vec!["u:a 2"], vec!["u:a"], vec!["u:b", "u:a", "u:a 2"]];
+    assert_eq!(shown_tags(&store).1, cards);
+    let deck = store.list_decks().unwrap()[0].id.clone();
+    let tags = store.read_deck(&deck).unwrap().cards.remove(0).tags;
+    let tags: Vec<_> = tags.iter().map(|key| &*key.0).collect();
+    assert_eq!(tags, ["u:a", "u:b"]);
 }
 
 /// A chave vazia não vira etiqueta sem nome: sai da linha, e o resumo conta.

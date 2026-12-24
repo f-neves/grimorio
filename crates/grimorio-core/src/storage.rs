@@ -56,7 +56,10 @@ impl fmt::Display for StoreError {
             }
             Self::NotFound => write!(f, "não encontrado"),
             Self::NameTaken => write!(f, "já existe outro com este nome"),
-            Self::TooManyTags => write!(f, "já são 5 mil etiquetas, o máximo"),
+            Self::TooManyTags => write!(
+                f,
+                "já são 5 mil etiquetas, contando as importadas, o máximo"
+            ),
             Self::Invalid(reason) => write!(f, "pedido inválido: {reason}"),
             Self::Failed(detail) => write!(f, "falha no banco: {detail}"),
         }

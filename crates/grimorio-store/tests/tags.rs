@@ -122,6 +122,10 @@ fn names(file: &File) {
     // Outra caixa ou acento: é a mesma, e a cor pedida não a muda.
     let again = store.create_tag("MEU cômbo", Some("#000000")).unwrap();
     assert_eq!((again.is_new, again.tag), (false, made.tag));
+    // O coração colorido e o de uma cor só: fica o que foi escrito primeiro.
+    let heart = store.create_tag("❤\u{fe0f}", None).unwrap().tag;
+    let again = store.create_tag("❤", None).unwrap();
+    assert_eq!((again.is_new, &*again.tag.label), (false, &*heart.label));
     let fixed = store.create_tag("remocao", None).unwrap();
     assert_eq!((fixed.is_new, &*fixed.tag.key.0), (false, "removal"));
 
@@ -145,7 +149,7 @@ fn names(file: &File) {
         let error = store.create_tag(label, color).unwrap_err();
         assert!(matches!(error, StoreError::Invalid(_)), "{label}");
     }
-    assert_eq!(others(&store).len(), 3);
+    assert_eq!(others(&store).len(), 4);
 }
 
 fn names_that_change(file: &File) {

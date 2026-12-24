@@ -151,6 +151,8 @@ pub struct ImportSummary {
     /// Locais criados. O de nome igual ao de um que já existe não conta.
     pub new_locations: u32,
     pub new_tags: u32,
+    /// Etiquetas que estavam nas linhas sem nome na origem, e que aqui não havia.
+    pub loose_tags: u32,
     /// Cartas marcadas como usadas em vários decks.
     pub shared: u32,
     pub left_out: Sample<LeftOut>,
