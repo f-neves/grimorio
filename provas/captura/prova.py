@@ -77,15 +77,18 @@ def touch(node):
 
 
 def tap(pattern, timeout=40):
-    """Toca no texto, rolando a tela se ele estiver mais embaixo."""
+    """Toca no texto, rolando a tela se ele estiver mais embaixo. Antes de rolar, dá tempo de a
+    tela chegar: deslizar por cima de uma janela a fecha."""
     limit = time.time() + timeout
+    calm = time.time() + 5
     while time.time() < limit:
         node = find(pattern)
         if node:
             touch(node)
             time.sleep(0.6)
             return
-        shell("input swipe 540 1700 540 900 200")
+        if time.time() > calm:
+            shell("input swipe 540 1700 540 900 200")
         time.sleep(0.6)
     raise RuntimeError(f"não achei {pattern!r}. Na tela: {words()}")
 
@@ -277,7 +280,7 @@ def copy_out(expected):
     tap(r"(?i)save")
     wait("Cópia pronta e conferida", timeout=120)
     shot("10-copiada")
-    place = root("find /sdcard -name prova-captura-boa.zip").splitlines()
+    place = root("find /sdcard/ -name prova-captura-boa.zip").splitlines()
     need(len(place) == 1, f"achei {place}")
     root(f"cp {place[0]} /data/local/tmp/copia.zip && chmod 644 /data/local/tmp/copia.zip")
     adb("pull", "/data/local/tmp/copia.zip", str(out / "copia.zip"))
@@ -386,7 +389,7 @@ def erases_all():
     wait("Apagar tudo\\?")
     tap("Apagar tudo")
     wait("Começar")
-    left = root(f"find {ROOT} -type f")
+    left = root(f"find {ROOT}/ -type f").replace("//", "/")
     need(left == f"{ROOT}/.nomedia", f"sobrou {left}")
 
 
