@@ -36,7 +36,7 @@ write() { # montagem, resultado
 # tem desculpa o roteiro que pede cartas a ele.
 result() {
   gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" | jq -r '
-    ["Fumaça", "Rede", "Cabeçalhos", "Busca"] as $online
+    ["Fumaça", "Rede", "Cabeçalhos", "Busca", "Lista colada"] as $online
     | ["Troca de versão", "Tela do deck", "Abertura presa", "Saída"] as $offline
     | [.jobs[] | select(.name | test(" · Android API "))] as $jobs
     | [$jobs[] | select(.conclusion != "success")
