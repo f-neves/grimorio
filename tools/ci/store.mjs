@@ -254,7 +254,7 @@ async function interrupt(browser, origin, condition, expected) {
   halt = condition;
   isHalted = false;
   const tab = await open(browser, origin);
-  await tab.shows('Dois, Um');
+  await tab.shows('Dois, Passageiro, Um');
   await tab.create(VICTIM);
   await tab.until('nem parou nem gravou', IS_SAVED, () => isHalted);
   if (!isHalted) throw new Error(`a gravação acabou sem passar por: ${condition}`);
@@ -347,26 +347,67 @@ const CASES = {
     noErrors(second);
     await second.close();
   },
+  // A página encerra o worker ao sair, e o Chrome não a guarda na memória: os avisos de que ela
+  // foi guardada e voltou são de mentira, e a ida e a volta pelo histórico, de verdade.
+  'a página que sai solta o banco, e a que volta o abre de novo': async (browser, origin) => {
+    const first = await open(browser, origin);
+    await first.shows('Dois, Um');
+    await first.run(`{ dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); }`);
+    const second = await open(browser, origin);
+    // Com o worker da primeira ainda vivo, a segunda ficaria no aviso de outra aba.
+    await second.shows('Dois, Um');
+    noErrors(second);
+    await second.close();
+    await first.run(`{ dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); }`);
+    await first.create('Passageiro');
+    await first.until('não gravou depois de voltar', IS_SAVED);
+    await first.run(`{ location.href = '/vazia'; }`);
+    await first.until('não saiu', `document.title === 'vazia'`);
+    await first.run('history.back()');
+    await first.until('não voltou', `document.title !== 'vazia' && location.pathname.startsWith('/deck/')`);
+    await first.go();
+    await first.shows('Dois, Passageiro, Um');
+    noErrors(first);
+    await first.close();
+  },
+  'sair no meio de uma gravação não perde as anteriores nem prende o banco': async (browser, origin) => {
+    halt = `isBank && op === 'write' && writes === 3`;
+    isHalted = false;
+    const tab = await open(browser, origin);
+    await tab.shows('Dois, Passageiro, Um');
+    await tab.create(VICTIM);
+    await tab.until('nem parou nem gravou', IS_SAVED, () => isHalted);
+    if (!isHalted) throw new Error('a gravação acabou sem parar no meio');
+    halt = null;
+    await tab.run('window.isOld = true');
+    await tab.go();
+    await tab.until('não recarregou', '!window.isOld');
+    await tab.shows('Dois, Passageiro, Um');
+    if (await tab.run(IS_IN_OTHER_TAB)) throw new Error('o banco ficou preso à página que saiu');
+    await tab.close();
+    const verdict = await integrity(browser, origin);
+    if (verdict !== 'ok') throw new Error(`banco danificado: ${verdict}`);
+  },
   // O banco já tem duas páginas novas e uma velha: tem de voltar atrás.
   'aba morta com o banco gravado pela metade': (browser, origin) =>
-    interrupt(browser, origin, `isBank && op === 'write' && writes === 3`, 'Dois, Um'),
+    interrupt(browser, origin, `isBank && op === 'write' && writes === 3`, 'Dois, Passageiro, Um'),
   // O diário já não vale, só falta cortá-lo: a gravação entrou.
   'aba morta com a gravação confirmada': (browser, origin) =>
-    interrupt(browser, origin, `!isBank && op === 'truncate' && writes`, `Dois, Um, ${VICTIM}`),
+    interrupt(browser, origin, `!isBank && op === 'truncate' && writes`, `Dois, Passageiro, Um, ${VICTIM}`),
   '"Usar nesta aba" traz o banco, e a outra volta para a fila': async (browser, origin) => {
     const first = await open(browser, origin);
-    await first.shows(`Dois, Um, ${VICTIM}`);
+    await first.shows(`Dois, Passageiro, Um, ${VICTIM}`);
     const second = await open(browser, origin);
     await second.until('sem o aviso de outra aba', IS_IN_OTHER_TAB);
     await second.run(`document.querySelector('[data-other-tab] button').click()`);
-    await second.shows(`Dois, Um, ${VICTIM}`);
+    await second.shows(`Dois, Passageiro, Um, ${VICTIM}`);
     if (await second.run(IS_IN_OTHER_TAB)) throw new Error('o aviso ficou na tela');
     await first.until('a primeira não avisou que perdeu o banco', IS_IN_OTHER_TAB);
     await second.create('Três');
     await second.until('não gravou', IS_SAVED);
     noErrors(second);
     await second.close();
-    await first.shows(`Dois, Três, Um, ${VICTIM}`);
+    await first.shows(`Dois, Passageiro, Três, Um, ${VICTIM}`);
     if (await first.run(IS_IN_OTHER_TAB)) throw new Error('o aviso ficou na primeira');
     noErrors(first);
     await first.close();
