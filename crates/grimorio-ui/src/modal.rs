@@ -101,19 +101,26 @@ impl Modal {
 
     /// Abre por cima do que estiver na tela. Se quem a criou já saiu, não faz nada.
     pub fn open(self) {
-        self.add(false);
+        self.add(false, false);
+    }
+
+    /// Abre como o [`Modal::open`], e fechar não devolve a rolagem de antes: quem a abre
+    /// escolhe onde a página fica.
+    pub(crate) fn open_in_place(self) {
+        self.add(false, true);
     }
 
     /// Entra num modo da tela, que o voltar desfaz como fecha uma janela. A página
     /// continua em uso: rola, e os avisos abrem por cima.
     pub(crate) fn enter(self) {
-        self.add(true);
+        self.add(true, true);
     }
 
-    fn add(self, is_mode: bool) {
+    fn add(self, is_mode: bool, keeps_scroll: bool) {
         let opened = with_stack(|stack| {
             if stack.moving {
-                stack.then.push(Box::new(move || self.add(is_mode)));
+                let add = move || self.add(is_mode, keeps_scroll);
+                stack.then.push(Box::new(add));
                 return false;
             }
             if self.0.is_disposed() || stack.open.iter().any(|layer| layer.open == self.0) {
@@ -127,7 +134,7 @@ impl Modal {
                 dialog: None,
                 is_mode,
             });
-            if is_mode {
+            if keeps_scroll {
                 restore_scroll(false);
             }
             push_entry(stack.open.len());

@@ -6,6 +6,7 @@
 mod access;
 mod add_card;
 pub mod browser;
+mod card_viewer;
 mod deck_code;
 mod deck_list;
 mod deck_screen;

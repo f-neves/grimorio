@@ -1034,6 +1034,11 @@ select.field {
   text-align: left;
 }
 
+/* Quem anda pelas setas vê a linha inteira, longe do cabeçalho e das barras. */
+.card-open {
+  scroll-margin: 110px 0;
+}
+
 .card-open > .icon {
   color: var(--color-gold);
 }
@@ -1116,6 +1121,94 @@ select.field {
   aspect-ratio: 63 / 88;
   border-radius: 4.5%;
   background: var(--color-surface-alt);
+}
+
+/* A carta ampliada e as vizinhas, uma ao lado da outra. O navegador rola na vertical; o
+   arrasto para o lado é da tela. */
+.card-stage {
+  position: relative;
+  flex-shrink: 0;
+  align-self: center;
+  /* Numa tela baixa a carta encolhe, para o "Fechar" ficar à vista: 236px é o que há na
+     janela além dela. */
+  width: min(100%, max(140px, (85vh - 236px) * 63 / 88));
+  width: min(100%, max(140px, (85svh - 236px) * 63 / 88));
+  overflow: hidden;
+  aspect-ratio: 63 / 88;
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+}
+
+.card-stage.zoomed {
+  touch-action: auto;
+}
+
+/* Lugar para um nome de duas linhas: sem ele os botões andariam ao trocar de carta. */
+.viewer .dialog-title {
+  align-content: center;
+  min-height: 2.6em;
+  min-height: 2lh;
+}
+
+.card-frame {
+  --side: 0;
+  position: absolute;
+  inset: 0;
+  transform: translateX(calc(var(--side) * (100% + 16px) + var(--drag, 0px)));
+  transition: transform 200ms ease-out;
+}
+
+.card-frame.before {
+  --side: -1;
+}
+
+.card-frame.after {
+  --side: 1;
+}
+
+.card-frame.jump,
+.card-stage.dragging .card-frame {
+  transition: none;
+}
+
+.card-frame .card-large {
+  display: block;
+  height: 100%;
+}
+
+/* Sem endereço, o navegador desenha uma moldura fina no lugar da imagem. */
+.card-blank ~ .card-large {
+  visibility: hidden;
+}
+
+.card-blank {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-sm);
+  padding: var(--space-lg);
+  border-radius: 4.5%;
+  background: var(--color-surface-alt);
+  text-align: center;
+}
+
+.card-steps {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-md);
+}
+
+.card-steps [aria-disabled="true"] {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.card-steps + .dialog-buttons {
+  margin-top: 0;
 }
 
 .stepper {
