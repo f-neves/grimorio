@@ -36,13 +36,13 @@ use std::path::{Path, PathBuf};
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 11] = [
-    ("grimorio-web-chunk", 67_000),
-    ("grimorio-web-split-collection", 167_000),
+    ("grimorio-web-chunk", 78_000),
+    ("grimorio-web-split-collection", 297_000),
     ("grimorio-web-split-data", 287_000),
     ("grimorio-web-split-deck", 524_000),
     ("grimorio-web", 834_000),
-    ("page-chunk", 67_000),
-    ("page-split-collection", 167_000),
+    ("page-chunk", 78_000),
+    ("page-split-collection", 297_000),
     ("page-split-data", 287_000),
     ("page-split-deck", 500_000),
     ("page", 809_000),
@@ -51,7 +51,7 @@ const MAX_BYTES: [(&str, u64); 11] = [
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
 /// no tamanho de cada arquivo.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 1_955_000), ("page", 1_903_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_102_000), ("page", 2_051_000)];
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador

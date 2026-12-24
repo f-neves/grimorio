@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use grimorio_calls::Remote;
-use grimorio_core::{backup::BackupStore, search::CardSearch};
+use grimorio_core::{backup::BackupStore, search::CardSearch, tags::TagStore};
 use grimorio_scryfall::{Fetch, Scryfall};
 use grimorio_ui::CollectionStores;
 use leptos::wasm_split::SplitLoaderError;
@@ -82,8 +82,9 @@ async fn collection_requests() -> Result<StartCollection, SplitLoaderError> {
 }
 
 fn start_collection(store: &Remote<Link>) -> CollectionStores {
+    let tags = store.clone();
     CollectionStores {
         cards: Rc::new(store.clone()),
-        tags: Rc::new(store.clone()),
+        tags: Rc::new(move || tags.list()),
     }
 }

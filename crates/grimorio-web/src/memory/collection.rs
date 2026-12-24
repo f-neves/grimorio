@@ -17,7 +17,7 @@ use grimorio_core::{
     decks::DeckId,
     import::ImportConfirmation,
     storage::{Reply, StoreError},
-    tags::{Tag, TagChange, TagCreated, TagEdit, TagKey, TagKind, TagStore, fixed_tags},
+    tags::{Tag, TagEdit, TagKey, TagKind, fixed_tags},
 };
 
 use super::{MemoryAccess, cards::printings, count_down, planned_failure, read, wait};
@@ -262,31 +262,15 @@ impl CollectionStore for MemoryCollection {
     }
 }
 
-/// Só o nome da etiqueta de quem usa.
-pub(super) struct MemoryTags;
-
-impl TagStore for MemoryTags {
-    fn list(&self) -> Reply<Vec<Tag>> {
-        let mut tags: Vec<Tag> = fixed_tags().collect();
-        tags.push(Tag {
-            key: TagKey("u:combo".to_owned()),
-            label: "Meu combo".to_owned(),
-            color: "#2f8f5b".to_owned(),
-            kind: TagKind::User,
-            lines: 1,
-        });
-        Box::pin(async { Ok(tags) })
-    }
-
-    fn create(&self, _: String, _: Option<String>) -> Reply<TagCreated> {
-        refused()
-    }
-
-    fn update(&self, _: TagKey, _: TagChange) -> Reply<Tag> {
-        refused()
-    }
-
-    fn delete(&self, _: TagKey) -> Reply<u64> {
-        refused()
-    }
+/// As fixas e a de quem usa.
+pub(super) fn tags() -> Reply<Vec<Tag>> {
+    let mut tags: Vec<Tag> = fixed_tags().collect();
+    tags.push(Tag {
+        key: TagKey("u:combo".to_owned()),
+        label: "Meu combo".to_owned(),
+        color: "#2f8f5b".to_owned(),
+        kind: TagKind::User,
+        lines: 1,
+    });
+    Box::pin(async { Ok(tags) })
 }

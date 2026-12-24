@@ -1,6 +1,6 @@
 //! A coleção: os locais, e as cartas de cada um.
 
-use std::{collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 use grimorio_core::{
     card_filter::CardFilter,
@@ -9,7 +9,7 @@ use grimorio_core::{
     collection::{CollectionCard, CollectionStore, Location, Place, Shelves, Totals},
     csv::{CardCondition, CardFinish},
     storage::{Reply, StoreError},
-    tags::{TagKey, TagStore, loose_label},
+    tags::{TagKey, loose_label},
 };
 use leptos::{
     ev, html, prelude::*, task::spawn_local_scoped_with_cancellation, wasm_bindgen::JsCast, web_sys,
@@ -127,8 +127,7 @@ pub(crate) fn collection_view(
     stores: CollectionStores,
     changes: RwSignal<u32>,
 ) -> AnyView {
-    let CollectionStores { cards, tags } = stores;
-    let store = StoredValue::new_local(cards);
+    let store = StoredValue::new_local(stores.cards.clone());
     let tries = RwSignal::new(0);
     let again = move || {
         changes.track();
@@ -145,7 +144,7 @@ pub(crate) fn collection_view(
     match place {
         None => shelves_screen(shelves, tries),
         Some(place) => {
-            let labels = tag_labels(again, tags);
+            let labels = tag_labels(again, stores);
             place_screen(place, store, labels, shelves, again, tries)
         }
     }
@@ -170,26 +169,27 @@ fn read_error(error: &StoreError, tries: RwSignal<u32>) -> AnyView {
     }
 }
 
-/// O nome de cada etiqueta. Sem ele, vale o que a chave diz.
-type Labels = RwSignal<BTreeMap<TagKey, String>>;
+/// A chave e o nome de cada etiqueta, na ordem delas. Sem ele, vale o que a chave diz.
+type Labels = RwSignal<Vec<(String, String)>>;
 
-fn tag_labels(again: impl Fn() + 'static, tags: Rc<dyn TagStore>) -> Labels {
-    let labels = RwSignal::new(BTreeMap::new());
+fn tag_labels(again: impl Fn() + 'static, stores: CollectionStores) -> Labels {
+    let labels = RwSignal::new(Vec::new());
     Effect::new(move || {
         again();
-        let list = tags.list();
+        let list = (stores.tags)();
         spawn_local_scoped_with_cancellation(async move {
             if let Ok(tags) = list.await {
-                labels.set(tags.into_iter().map(|tag| (tag.key, tag.label)).collect());
+                labels.set(tags.into_iter().map(|tag| (tag.key.0, tag.label)).collect());
             }
         });
     });
     labels
 }
 
-fn tag_label(labels: Labels, tag: &TagKey) -> String {
-    let label = labels.read().get(tag).cloned();
-    label.unwrap_or_else(|| loose_label(&tag.0))
+fn tag_label(labels: Labels, key: &str) -> String {
+    let labels = labels.read();
+    let label = labels.iter().find(|(other, _)| other == key);
+    label.map_or_else(|| loose_label(key), |(_, label)| label.clone())
 }
 
 fn shelves_screen(shelves: RwSignal<Found<Shelves>>, tries: RwSignal<u32>) -> AnyView {
@@ -297,6 +297,15 @@ enum Shown {
     Cards,
 }
 
+/// Como a lista é arrumada.
+#[derive(Clone, Copy)]
+struct Look {
+    sort: SortMode,
+    is_grouped: bool,
+    /// O trecho das incertas foi aberto ou fechado à mão.
+    unsure: Option<bool>,
+}
+
 /// A tela de um lugar.
 #[derive(Clone, Copy)]
 struct Screen {
@@ -307,16 +316,13 @@ struct Screen {
     says_place: bool,
     filter: RwSignal<CardFilter>,
     marks: RwSignal<Marks>,
-    sort: RwSignal<SortMode>,
-    is_grouped: RwSignal<bool>,
-    /// O trecho das incertas foi aberto ou fechado à mão.
-    unsure: RwSignal<Option<bool>>,
+    look: RwSignal<Look>,
     listed: Memo<Listed>,
     /// A altura de cada linha, em px.
     line: RwSignal<f64>,
     /// Onde a página estava quando o dedo desceu.
     pressed: StoredValue<f64>,
-    viewer: Viewer,
+    viewer: StoredValue<Viewer>,
 }
 
 impl Screen {
@@ -491,18 +497,21 @@ fn place_screen(
         only_pending: is_pending,
         ..Marks::default()
     });
-    let sort = RwSignal::new(SortMode::Name);
-    let is_grouped = RwSignal::new(true);
-    let unsure = RwSignal::new(None);
+    let look = RwSignal::new(Look {
+        sort: SortMode::Name,
+        is_grouped: true,
+        unsure: None,
+    });
     let line = RwSignal::new(FIRST_LINE);
+    let order = Memo::new(move |_| {
+        let look = look.read();
+        (look.sort, look.is_grouped)
+    });
     let found = Memo::new(move |_| match ready(&read.read()) {
-        Some(cards) => sections(
-            cards,
-            &filter.read(),
-            &marks.read(),
-            sort.get(),
-            is_grouped.get(),
-        ),
+        Some(cards) => {
+            let (sort, is_grouped) = order.get();
+            sections(cards, &filter.read(), &marks.read(), sort, is_grouped)
+        }
         None => Vec::new(),
     });
     let points = RwSignal::new(density());
@@ -517,12 +526,13 @@ fn place_screen(
         let found = found.get();
         // Só as incertas: não há outra coisa a mostrar.
         let is_alone = found.iter().all(|section| section.title == UNSURE);
-        let is_open = unsure.get().unwrap_or(is_alone);
+        let is_open = look.read().unsure.unwrap_or(is_alone);
         match ready(&read.read()) {
             Some(cards) => listed(found, &cards.cards, is_open, most.get()),
             None => Listed::default(),
         }
     });
+    let viewer = viewer_of(read, list);
     let this = Screen {
         read,
         shelves,
@@ -530,16 +540,14 @@ fn place_screen(
         says_place,
         filter,
         marks,
-        sort,
-        is_grouped,
-        unsure,
+        look,
         listed: list,
         line,
         pressed: StoredValue::new(0.0),
-        viewer: viewer_of(read, list),
+        viewer: StoredValue::new(viewer),
     };
     screen.set_value(Some(this));
-    this.viewer.on_closed(move |id| match this.spot(&id) {
+    viewer.on_closed(move |id| match this.spot(&id) {
         Some(spot) => this.focus(spot),
         None => focus_search(),
     });
@@ -637,7 +645,7 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
                 {inside}
             </div>
         </div>
-        <CardViewer viewer=screen.viewer/>
+        <CardViewer viewer=screen.viewer.get_value()/>
         <p class="unseen found" role="status">
             {said}
         </p>
@@ -779,27 +787,25 @@ fn choice(
 }
 
 fn sort_choice(screen: Screen) -> AnyView {
-    let Screen {
-        sort, is_grouped, ..
-    } = screen;
+    let look = screen.look;
     let options = SortMode::ALL.map(|mode| (mode.code().to_owned(), mode.title().to_owned()));
     let choose = move |code: String| {
         if let Some(mode) = SortMode::from_code(&code) {
-            sort.set(mode);
+            look.update(|look| look.sort = mode);
         }
     };
     let group = mark_button(
         "chip",
         None,
-        Some(is_grouped.into()),
-        Callback::new(move |()| is_grouped.update(|is_grouped| *is_grouped = !*is_grouped)),
+        Some(Signal::derive(move || look.read().is_grouped)),
+        Callback::new(move |()| look.update(|look| look.is_grouped = !look.is_grouped)),
         "Separar por tipo".into_any(),
     );
     (
         choice(
             "Ordem",
             options.into(),
-            Signal::derive(move || sort.get().code().to_owned()),
+            Signal::derive(move || look.read().sort.code().to_owned()),
             Callback::new(choose),
         ),
         group,
@@ -889,12 +895,14 @@ fn kind_choices(screen: Screen, kinds: &Kinds) -> AnyView {
             marks.only_pending &= marks.set.is_none();
         });
     };
-    let mut tags: Vec<(String, String)> = kinds
-        .tags
-        .iter()
-        .map(|tag| (tag.0.clone(), tag_label(labels, tag)))
-        .collect();
-    tags.sort_by_key(|(_, label)| label.to_lowercase());
+    // Na ordem em que o banco as diz.
+    let named = labels.read();
+    let has = |key: &String| kinds.tags.contains(key);
+    let known = named.iter().filter(|(key, _)| has(key)).cloned();
+    let is_loose = |key: &&String| named.iter().all(|(other, _)| other != *key);
+    let loose = kinds.tags.iter().filter(is_loose);
+    let loose = loose.map(|key| (key.clone(), loose_label(key)));
+    let mut tags: Vec<(String, String)> = known.chain(loose).collect();
     let has_tags = !tags.is_empty();
     tags.insert(0, any);
     let choose_tag = move |tag: String| {
@@ -996,7 +1004,7 @@ fn card_list(screen: Screen, title: &'static str) -> AnyView {
     let Screen {
         read,
         listed,
-        unsure,
+        look,
         line,
         ..
     } = screen;
@@ -1009,7 +1017,10 @@ fn card_list(screen: Screen, title: &'static str) -> AnyView {
                 type="button"
                 class="unsure"
                 aria-expanded=move || is_open().to_string()
-                on:click=move |_| unsure.set(Some(!is_open()))
+                on:click=move |_| {
+                    let is_open = is_open();
+                    look.update(|look| look.unsure = Some(!is_open));
+                }
             >
                 <Icon path=icons::CHEVRON_RIGHT/>
                 <span>{title} ": " {copies}</span>
@@ -1112,7 +1123,8 @@ fn card_line(screen: Screen, id: String) -> AnyView {
     let tags = move || {
         let card = card.read();
         let tags = card.iter().flat_map(|card| &card.tags);
-        tags.map(|tag| tag_label(labels, tag)).collect::<Vec<_>>()
+        tags.map(|tag| tag_label(labels, &tag.0))
+            .collect::<Vec<_>>()
     };
     // Por extenso, também o que não coube na linha.
     let spoken = move || {
@@ -1164,7 +1176,7 @@ fn card_line(screen: Screen, id: String) -> AnyView {
         // Um arrasto que o navegador contou como toque: a lista andou embaixo do dedo.
         let moved = window().scroll_y().unwrap_or_default() - pressed.get_value();
         if event.detail() == 0 || moved.abs() < STILL {
-            viewer.open(id.clone());
+            viewer.get_value().open(id.clone());
         }
     };
     view! {

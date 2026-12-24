@@ -6,7 +6,7 @@ use std::ops::Range;
 use leptos::{
     ev, html,
     prelude::*,
-    wasm_bindgen::{JsCast, closure::Closure},
+    wasm_bindgen::{JsCast, JsValue, closure::Closure},
     web_sys,
 };
 
@@ -14,7 +14,7 @@ use leptos::{
 const MARGIN: f64 = 10.0;
 
 /// Até onde o navegador conta a altura da página, em pontos do aparelho. O que passa daí não
-/// se alcança: medido no WebView, em 113 e 124.
+/// se alcança: medido no `WebView`, em 113 e 124.
 const TALLEST: f64 = 33_554_432.0;
 
 /// Quantas linhas de altura `line` cabem na página, com folga para o resto da tela.
@@ -52,6 +52,16 @@ pub(crate) fn top_of(place: usize, line: f64) -> f64 {
     place as f64 * line
 }
 
+/// Pelo navegador: a escrita de número quebrado do Rust pesa no arquivo.
+fn px(length: f64) -> String {
+    let mut text: String = JsValue::from(length)
+        .unchecked_into::<js_sys::Number>()
+        .to_string_with_radix(10)
+        .map_or_else(|_| "0".into(), Into::into);
+    text.push_str("px");
+    text
+}
+
 pub(crate) fn density() -> f64 {
     window().device_pixel_ratio()
 }
@@ -71,7 +81,11 @@ pub(crate) fn measure(sample: NodeRef<html::Div>, line: RwSignal<f64>) {
             return;
         };
         let height = whole(sample.get_bounding_client_rect().height(), density());
-        if height > 0.0 && line.try_get_untracked().is_some_and(|now| now != height) {
+        if height > 0.0
+            && line
+                .try_get_untracked()
+                .is_some_and(|now| (now - height).abs() > 0.001)
+        {
             line.set(height);
         }
     };
@@ -176,17 +190,17 @@ pub(crate) fn row_window(
             let found = shown.iter().find(|row| row.key == mine);
             found.map(|row| row.place).or(old.copied()).unwrap_or(first)
         });
-        let hold = key.clone();
+        let focused = key.clone();
         let id = key.clone();
         view! {
             <li
                 class="line"
                 data-key=id
-                style:height=move || format!("{}px", line.get())
-                style:top=move || format!("{}px", top_of(place.get(), line.get()))
+                style:height=move || px(line.get())
+                style:top=move || px(top_of(place.get(), line.get()))
                 aria-posinset=move || place.get() + 1
                 aria-setsize=count
-                on:focusin=move |_| held.set(Some(hold.clone()))
+                on:focusin=move |_| held.set(Some(focused.clone()))
                 on:focusout=move |_| held.set(None)
             >
                 {row(key)}
@@ -198,7 +212,7 @@ pub(crate) fn row_window(
             node_ref=node
             class="lines"
             data-list=name
-            style:height=move || format!("{}px", top_of(count.get(), line.get()))
+            style:height=move || px(top_of(count.get(), line.get()))
         >
             <For each=move || shown.get() key=|row| row.key.clone() children=item/>
         </ul>

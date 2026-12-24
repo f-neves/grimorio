@@ -1,14 +1,11 @@
 //! O que a lista da coleção mostra: as cartas lidas, filtradas, em ordem e em trechos.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use grimorio_core::{
     card_filter::{CardFilter, CollectionFilter, CollectionIndex, printing_colors},
     card_meta::{TypeGroup, is_land},
     card_sort::{SortMode, SortableCard, sort_cards},
     collection::{CollectionCard, Totals},
     csv::CardFinish,
-    tags::TagKey,
 };
 
 use crate::browser::grouped;
@@ -43,8 +40,9 @@ pub(crate) struct Marks {
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Kinds {
     pub(crate) types: Vec<TypeGroup>,
-    pub(crate) sets: BTreeSet<String>,
-    pub(crate) tags: BTreeSet<TagKey>,
+    pub(crate) sets: Vec<String>,
+    /// As chaves.
+    pub(crate) tags: Vec<String>,
     pub(crate) finishes: Vec<CardFinish>,
     pub(crate) has_proxies: bool,
     pub(crate) has_trades: bool,
@@ -62,26 +60,23 @@ pub(crate) fn kinds(cards: &[CollectionCard]) -> Kinds {
     if finishes.len() < 2 {
         finishes.clear();
     }
-    let mut kinds = Kinds {
+    let printings = cards.iter().filter_map(|card| card.printing.as_ref());
+    let tags = cards.iter().flat_map(|card| &card.tags);
+    Kinds {
         types: TypeGroup::ALL.into_iter().filter(has_type).collect(),
+        sets: distinct(printings.map(|printing| &*printing.set_code).collect()),
+        tags: distinct(tags.map(|tag| &*tag.0).collect()),
         finishes,
         has_proxies: cards.iter().any(|card| card.proxy),
         has_trades: cards.iter().any(|card| card.for_trade),
-        ..Kinds::default()
-    };
-    for card in cards {
-        if let Some(printing) = &card.printing
-            && !kinds.sets.contains(&printing.set_code)
-        {
-            kinds.sets.insert(printing.set_code.clone());
-        }
-        for tag in &card.tags {
-            if !kinds.tags.contains(tag) {
-                kinds.tags.insert(tag.clone());
-            }
-        }
     }
-    kinds
+}
+
+/// Cada um uma vez, em ordem.
+fn distinct(mut texts: Vec<&str>) -> Vec<String> {
+    texts.sort_unstable();
+    texts.dedup();
+    texts.into_iter().map(str::to_owned).collect()
 }
 
 /// Um trecho da lista.
@@ -132,29 +127,37 @@ pub(crate) fn sections(
         });
         part
     };
-    let mut groups: BTreeMap<usize, Section> = BTreeMap::new();
-    let mut put = |order: usize, title: &'static str, at: usize| {
-        let section = groups.entry(order).or_insert_with(|| Section {
-            title,
-            copies: 0,
-            cards: Vec::new(),
-        });
+    let new = |title| Section {
+        title,
+        copies: 0,
+        cards: Vec::new(),
+    };
+    let put = |section: &mut Section, at: usize| {
         section.copies += u64::from(cards[at].quantity);
         section.cards.push(at);
     };
-    for (at, card) in sorted(found.cards) {
-        if is_grouped {
-            let group = TypeGroup::of(card.printing.as_ref());
-            let order = TypeGroup::ALL.iter().position(|other| *other == group);
-            put(order.unwrap_or_default(), group.label(), at);
+    let mut parts: Vec<Section> = if is_grouped {
+        let titles = TypeGroup::ALL.iter();
+        titles.map(|group| new(group.label())).collect()
+    } else {
+        vec![new(sort.title())]
+    };
+    for (at, _) in sorted(found.cards) {
+        let part = if is_grouped {
+            let group = TypeGroup::of(cards[at].printing.as_ref());
+            TypeGroup::ALL.iter().position(|other| *other == group)
         } else {
-            put(0, sort.title(), at);
-        }
+            Some(0)
+        };
+        put(&mut parts[part.unwrap_or_default()], at);
     }
+    let mut unsure = new(UNSURE);
     for (at, _) in sorted(found.unsure) {
-        put(usize::MAX, UNSURE, at);
+        put(&mut unsure, at);
     }
-    groups.into_values().collect()
+    parts.push(unsure);
+    parts.retain(|part| !part.cards.is_empty());
+    parts
 }
 
 /// O que se desenha: os trechos abertos, até onde cabe.

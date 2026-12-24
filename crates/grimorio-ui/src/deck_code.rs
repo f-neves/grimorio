@@ -13,7 +13,8 @@ use grimorio_core::{
     backup::BackupStore,
     collection::{CollectionStore, Place},
     search::CardSearch,
-    tags::TagStore,
+    storage::Reply,
+    tags::Tag,
 };
 #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
 use leptos::wasm_split::wasm_split;
@@ -49,8 +50,8 @@ pub type LoadCollection = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Coll
 )]
 pub struct CollectionStores {
     pub cards: Rc<dyn CollectionStore>,
-    /// Só para os nomes das etiquetas.
-    pub tags: Rc<dyn TagStore>,
+    /// As etiquetas, para o nome delas.
+    pub tags: Rc<dyn Fn() -> Reply<Vec<Tag>>>,
 }
 
 /// Prazo do `index.html`, que é pequeno. O do pedaço está em `tools/split`.
