@@ -1012,6 +1012,13 @@ fn date(ms: Option<i64>) -> Option<i64> {
     ms.filter(|ms| *ms > 0)
 }
 
+/// O id que o Scryfall aceita: UUID da versão 4. Por causa de um que não é, ele recusa o
+/// pedido inteiro.
+pub fn is_scryfall_id(id: &str) -> bool {
+    let has = |at: usize, wanted: &[u8]| id.as_bytes().get(at).is_some_and(|b| wanted.contains(b));
+    uuid(id).is_some() && has(14, b"4") && has(19, b"89abAB")
+}
+
 /// O id de uma impressão, em minúsculas, se o texto tem a forma de um.
 pub fn uuid(text: &str) -> Option<String> {
     let is_dash = |at: usize| matches!(at, 8 | 13 | 18 | 23);

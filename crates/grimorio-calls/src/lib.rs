@@ -214,6 +214,7 @@ calls! {
         fn of_card(oracle_id: String) -> Vec<Printing> = |s| s.known_of_card(&oracle_id);
         fn remember(printings: Vec<Printing>) -> () = |s| s.remember(&printings);
         fn missing() -> Vec<MissingPrinting> = |s| s.missing_printings();
+        fn with_data(limit: u32) -> Vec<String> = |s| s.printings_with_data(limit);
         fn learn(printings: Vec<LearnedPrinting>, unknown: Vec<UnknownPrinting>) -> () =
             |s| s.learn(&printings, &unknown);
     }
@@ -425,6 +426,7 @@ mod tests {
         let found = now(remote.of_card("opt".to_owned())).unwrap();
         assert_eq!(found, [printing("a")]);
         assert_eq!(now(remote.missing()), Ok(vec![]));
+        assert_eq!(now(remote.with_data(3)), Ok(vec![]));
         let learned = LearnedPrinting {
             printing: printing("b"),
             is_digital: false,
