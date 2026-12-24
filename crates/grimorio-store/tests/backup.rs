@@ -1546,7 +1546,7 @@ mod folder {
     use wasm_bindgen_futures::JsFuture;
     use wasm_bindgen_test::wasm_bindgen_test;
 
-    use super::{File, ImportChoice, STANDARD, bytes, latest};
+    use super::{File, FinishOnce as _, ImportChoice, STANDARD, bytes, latest};
     use base64::Engine as _;
 
     /// Escreve um megabyte em cada arquivo solto da pasta, se pedido, e devolve os tamanhos.
