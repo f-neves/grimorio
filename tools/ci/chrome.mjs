@@ -196,7 +196,59 @@ export function errorIn({ method, params }) {
 export async function openTab(browser, url, script = '') {
   const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
-  const send = (method, params) => browser.send(method, params, sessionId);
+  const send = (method, params, timeout) => browser.send(method, params, sessionId, timeout);
+  // O que a aba andou fazendo, para a espera que não termina dizer por quê.
+  const past = [];
+  const start = Date.now();
+  browser.listen((message) => {
+    if (message.sessionId !== sessionId) return;
+    const { method, params } = message;
+    const what = {
+      'Page.frameStartedLoading': () => 'começou a carregar',
+      'Page.frameNavigated': () => `foi a ${params.frame.url}`,
+      'Page.domContentEventFired': () => 'leu o HTML',
+      'Page.loadEventFired': () => 'carregou',
+      'Page.javascriptDialogOpening': () => `abriu um diálogo: ${params.type}`,
+      'Inspector.targetCrashed': () => 'caiu',
+      'Runtime.exceptionThrown': () => errorIn(message),
+      'Runtime.consoleAPICalled': () => `console: ${params.args.map((arg) => arg.value ?? arg.description).join(' ')}`,
+      'Network.requestWillBeSent': () => `pediu ${params.request.url.slice(0, 120)}`,
+      'Network.loadingFinished': () => 'um pedido terminou',
+      'Network.loadingFailed': () => `um pedido falhou: ${params.errorText}`,
+    }[method]?.();
+    if (what) past.push(`${Date.now() - start} ms: ${what}`);
+    if (past.length > 40) past.shift();
+  });
+  /** A tela, o que o navegador responde e os últimos acontecimentos. */
+  const describe = async () => {
+    const asked = Date.now();
+    const look = `JSON.stringify({ url: location.href, estado: document.readyState, visivel: document.visibilityState,
+      desde: Math.round(performance.now()), velha: !!globalThis.isOld, ui: !!globalThis.ui,
+      titulo: document.querySelector('h1')?.textContent, texto: document.body?.innerText.slice(0, 600) })`;
+    const page = await send('Runtime.evaluate', { expression: look }, 5_000).then(
+      ({ result }) => result.value,
+      (error) => error.message,
+    );
+    const store = `(async () => {
+      const locks = await navigator.locks.query();
+      const { usage, quota } = await navigator.storage.estimate();
+      const name = ({ name, mode }) => name + ' ' + mode;
+      return JSON.stringify({ travas: locks.held.map(name), fila: locks.pending.map(name), usage, quota });
+    })()`;
+    const disk = await send('Runtime.evaluate', { expression: store, awaitPromise: true }, 5_000).then(
+      ({ result }) => result.value ?? result.description,
+      (error) => error.message,
+    );
+    const { targetInfos } = await browser.send('Target.getTargets', {}, undefined, 5_000).catch(() => ({ targetInfos: [] }));
+    const tabs = targetInfos.map(({ type, url }) => `${type} ${url}`);
+    return [
+      `agora, aos ${asked - start} ms (a resposta levou ${Date.now() - asked} ms)`,
+      `página: ${page}`,
+      `banco: ${disk}`,
+      `abertos: ${tabs.join(', ')}`,
+      ...past,
+    ].join('\n  ');
+  };
   await send('Page.enable');
   await send('Page.addScriptToEvaluateOnNewDocument', { source: script });
   await send('Page.navigate', { url });
@@ -204,11 +256,18 @@ export async function openTab(browser, url, script = '') {
   /** Espera a expressão valer. No meio da navegação a consulta falha: ainda não vale. */
   const until = async (what, expression) => {
     const deadline = Date.now() + TIMEOUT;
+    let refusal = null;
     while (Date.now() < deadline) {
-      if (await run(`Boolean(${expression})`).catch(() => false)) return;
+      refusal = null;
+      const isThere = await run(`Boolean(${expression})`).catch((error) => {
+        refusal = error.message;
+        return false;
+      });
+      if (isThere) return;
       await sleep(50);
     }
-    throw new Error(`esperava ${what}`);
+    const why = refusal ? `o Chrome não respondeu: ${refusal}` : 'a página respondeu, e não era a esperada';
+    throw new Error(`esperava ${what}: ${why}\n  ${await describe()}`);
   };
   return { send, run, until };
 }
