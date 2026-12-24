@@ -387,12 +387,12 @@ await prove(out, {
     imports = 1;
     checkBank('so-a-colecao');
   }),
-  'o Android recria a tela com a gravação em curso: a tela volta, e entra tudo ou nada': offline(() => interrupted('recriada', async () => {
+  'o Android destrói a tela com a gravação em curso: reabre, e entra tudo ou nada': offline(() => interrupted('recriada', async () => {
     const record = () => /ActivityRecord\{(\w+) /.exec(device.shell('dumpsys activity activities | grep -m1 ResumedActivity'))?.[1];
     const before = record();
-    // NEW_TASK com CLEAR_TASK: a tela de antes é destruída, e o Android não encerra o processo.
+    // NEW_TASK com CLEAR_TASK destrói a tela de antes. O processo do aplicativo acaba junto.
     device.shell(`am start -f 0x10008000 -n ${device.PACKAGE}/.MainActivity`);
-    await until('o Android não recriou a tela (não é defeito do aplicativo)', () => files.isFront() && record() !== before, 15_000);
+    await until('o Android não trocou a tela (não é defeito do aplicativo)', () => files.isFront() && record() !== before, 15_000);
     await sleep(1_000);
     await start();
   })),
