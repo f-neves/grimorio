@@ -12,9 +12,11 @@ use std::path::{Path, PathBuf};
 ///
 /// O worker foi de 1.652.238 a cerca de 1.790.000 com a conta do site antigo e a lista somada de
 /// uma vez: as linhas de seis tabelas chegam da página em pedaços, são guardadas e comparadas.
+/// Chegou a 1.815.120 com as fichas que faltam: a lista delas, o motivo de cada id sem ficha e a
+/// marca de digital.
 ///
-/// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que fica atrás de
-/// quem digita, a divisão do lote recusado e a conferência do nome.
+/// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que
+/// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome.
 ///
 /// O pedaço do deck vem antes da página porque o nome dele começa igual.
 const MAX_BYTES: [(&str, u64); 3] = [
