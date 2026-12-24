@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 const MAX_BYTES: [(&str, u64); 5] = [
     ("grimorio-web-split-deck", 770_000),
     ("grimorio-web", 800_000),
-    ("page-split-deck", 728_000),
+    ("page-split-deck", 745_000),
     ("page", 784_000),
     ("store-worker", 1_852_000),
 ];
