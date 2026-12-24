@@ -165,7 +165,8 @@ class MainActivity : ComponentActivity() {
         val isCopied = session.wasCopied(condition)
         val count = session.countTaken(condition)
         val skipped = (1..session.cards).filter { session.isSkipped(it, condition) }
-        val bytes = session.bytes(condition)
+        // Uma pasta que não se lê não esconde a tela: a carta dela aparece com problema.
+        val bytes = runCatching { session.bytes(condition) }.getOrDefault(0L)
         val isDone = session.isDone(condition)
         val finished = session.finished(condition)
         val left = session.cards - count - skipped.size

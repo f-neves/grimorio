@@ -248,7 +248,8 @@ class Session private constructor(private val folder: File, private var info: JS
         var done = 0L
         ZipOutputStream(out.buffered(1 shl 16)).use { zip ->
             zip.setLevel(Deflater.NO_COMPRESSION)
-            val files = (listOf(File(folder, INFO), timings) + filesOf(condition).sorted()).filter { it.exists() }
+            // Só os tempos podem faltar. Uma foto que sumiu entre a lista e a leitura interrompe a cópia.
+            val files = listOf(File(folder, INFO)) + listOf(timings).filter { it.exists() } + filesOf(condition).sorted()
             for (file in files) {
                 val entry = ZipEntry("${round.key}-${folder.name}/${file.relativeTo(folder).path}")
                 zip.putNextEntry(entry)
