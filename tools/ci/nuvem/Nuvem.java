@@ -14,13 +14,13 @@ import java.io.IOException;
 import java.io.OutputStream;
 
 /**
- * Um provedor que não tem o arquivo no aparelho, como o de uma nuvem. Quatro jeitos de entregar:
- * por um cano, com o tamanho ou sem ele, baixando a cada abertura para um arquivo novo, e baixando
- * uma vez só, para um arquivo que fica guardado.
+ * Um provedor que não tem o arquivo no aparelho, como o de uma nuvem. Cinco jeitos de entregar:
+ * por um cano, com o tamanho ou sem ele, baixando a cada abertura para um arquivo novo, baixando
+ * uma vez só, para um arquivo que fica guardado, e nunca, como a nuvem que não responde.
  */
 public class Nuvem extends DocumentsProvider {
   static final int SIZE = 20 * 1024 * 1024;
-  static final String[] NAMES = {"cano.db", "cano-sem-tamanho.db", "baixado.db", "guardado.db"};
+  static final String[] NAMES = {"cano.db", "cano-sem-tamanho.db", "baixado.db", "guardado.db", "travado.db"};
 
   @Override
   public boolean onCreate() {
@@ -98,6 +98,10 @@ public class Nuvem extends DocumentsProvider {
           }
         }
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+      }
+      if (id.equals("travado.db")) {
+        while (signal == null || !signal.isCanceled()) Thread.sleep(500);
+        throw new FileNotFoundException("desistiram de " + id);
       }
       ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
       new Thread(() -> {
