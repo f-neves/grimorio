@@ -5,18 +5,20 @@
 //
 // Põe `esquema.json` no site e lê o do que está no ar. Escreve na saída do passo `can_return` e,
 // se for falso, `reason`. Sem saber o que está no ar, a volta não é segura.
-import { appendFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const FILE = 'esquema.json';
-const MIGRATIONS = join(import.meta.dirname, '../../crates/grimorio-store/src/migrations');
+const SOURCE = join(import.meta.dirname, '../../crates/grimorio-store/src');
 
-export function lastMigration(folder = MIGRATIONS) {
-  const numbers = readdirSync(folder).map((name) => Number(/^(\d+)\.sql$/.exec(name)?.[1] ?? 0));
-  const last = Math.max(0, ...numbers);
-  if (!last) throw new Error(`não há migração em ${folder}`);
-  return last;
+/** A última que o programa aplica. Um arquivo que ele não inclui faria o site anunciar um banco que não tem. */
+export function lastMigration(source = SOURCE) {
+  const files = readdirSync(join(source, 'migrations')).filter((name) => /^\d+\.sql$/.test(name)).sort();
+  const code = readFileSync(join(source, 'schema.rs'), 'utf8');
+  const used = [...code.matchAll(/include_str!\("migrations\/(\d+\.sql)"\)/g)].map(([, name]) => name);
+  if (!files.length || used.join() !== files.join()) throw new Error(`o schema.rs aplica ${used.join(', ')}, e na pasta há ${files.join(', ')}`);
+  return Number.parseInt(files.at(-1), 10);
 }
 
 /** A do site no ar, ou nulo se ele não diz. */

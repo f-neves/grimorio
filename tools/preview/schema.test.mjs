@@ -1,6 +1,6 @@
 // Quando a prévia pode voltar à versão anterior: node --test tools/preview/schema.test.mjs
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,7 +38,14 @@ test('lê a do site no ar, e não inventa a que não veio', async () => {
 
 test('a última é a de maior número, sem contar os dados de teste', () => {
   const folder = mkdtempSync(join(tmpdir(), 'migracoes-'));
-  for (const name of ['0002.sql', '0010.sql', '0009.sql', 'dados', '0011.txt']) writeFileSync(join(folder, name), '');
+  mkdirSync(join(folder, 'migrations'));
+  for (const name of ['0002.sql', '0010.sql', '0009.sql', 'dados', '0011.txt']) writeFileSync(join(folder, 'migrations', name), '');
+  const use = (...names) => writeFileSync(join(folder, 'schema.rs'), names.map((name) => `    include_str!("migrations/${name}"),\n`).join(''));
+  use('0002.sql', '0009.sql', '0010.sql');
   assert.equal(lastMigration(folder), 10);
+  // O arquivo entrou, e o programa ainda não o aplica.
+  use('0002.sql', '0009.sql');
+  assert.throws(() => lastMigration(folder), /aplica 0002\.sql, 0009\.sql, e na pasta há 0002\.sql, 0009\.sql, 0010\.sql/);
+  // As deste repositório: também acusa num PR.
   assert.ok(lastMigration() >= 6);
 });

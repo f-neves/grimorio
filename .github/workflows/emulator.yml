@@ -28,9 +28,9 @@ on:
         default: main
         required: true
       previous:
-        description: Montagem antiga, para instalar por cima. Vazio é a última do main antes da outra
+        description: Montagem antiga, para instalar por cima. Vazio é a última do main antes da outra ou, nas provas da página, a do "Baixar o APK"
       api:
-        description: 'Nível da API. No roteiro "WebView antigo" não vale, ele passa por 28, 30, 31, 32 e 33'
+        description: 'Nível da API. Não vale no "WebView antigo", que passa por 28, 30, 31, 32 e 33, nem nas provas da página, que são na 34 e só do main'
         type: choice
         default: '34'
         options: ['33', '34', '35']
@@ -56,19 +56,21 @@ jobs:
   # Qual montagem está na página. A que disparou a rodada pode já não ser a mais nova.
   page:
     name: Montagem da página
-    if: inputs.script == 'provas da página' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')
+    if: (inputs.script == 'provas da página' && github.ref == 'refs/heads/main') || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       number: ${{ steps.builds.outputs.number }}
+      sum: ${{ steps.builds.outputs.sum }}
       previous: ${{ steps.builds.outputs.previous }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - id: builds
-        run: node tools/ci/apk-page.mjs builds >> "$GITHUB_OUTPUT"
+        run: node tools/ci/apk-page.mjs builds "$PREVIOUS" >> "$GITHUB_OUTPUT"
         env:
+          PREVIOUS: ${{ inputs.previous }}
           GH_TOKEN: ${{ github.token }}
 
   started:
@@ -86,9 +88,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: node tools/ci/apk-page.mjs started "$NUMBER"
+      - run: node tools/ci/apk-page.mjs started "$NUMBER" "$SUM" "$PREVIOUS"
         env:
           NUMBER: ${{ needs.page.outputs.number }}
+          SUM: ${{ needs.page.outputs.sum }}
+          PREVIOUS: ${{ needs.page.outputs.previous }}
           GH_TOKEN: ${{ github.token }}
 
   smoke:
@@ -102,7 +106,7 @@ jobs:
       matrix:
         # A busca fica à parte: sem o Scryfall ela não diz nada. A lista colada vai com ela.
         script: ${{ fromJSON(needs.page.result == 'success' && '["tudo", "busca"]' || format('["{0}"]', inputs.script)) }}
-        api: ${{ fromJSON(inputs.script == 'WebView antigo' && '[28, 30, 31, 32, 33]' || format('[{0}]', inputs.api || '34')) }}
+        api: ${{ fromJSON(needs.page.result == 'success' && '[34]' || inputs.script == 'WebView antigo' && '[28, 30, 31, 32, 33]' || format('[{0}]', inputs.api || '34')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

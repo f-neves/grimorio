@@ -3,8 +3,9 @@
 // Emulador verdes do mesmo commit.
 //
 //   node tools/ci/apk-page.mjs add <apk>        põe a montagem CODE na lista, em prova
-//   node tools/ci/apk-page.mjs builds           imprime a montagem a provar e a que ela substitui
-//   node tools/ci/apk-page.mjs started <n>      escreve que as provas do emulador começaram
+//   node tools/ci/apk-page.mjs builds [n]       imprime a montagem a provar, a soma dela e a que ela
+//                                               substitui, que pode vir dita
+//   node tools/ci/apk-page.mjs started <n> <soma> <substituída>  escreve que as provas começaram
 //   node tools/ci/apk-page.mjs finished <n>     escreve o resultado desta rodada, e faz o promote
 //   node tools/ci/apk-page.mjs promote          lê o CI das que esperam, e troca o arquivo fixo
 //
@@ -25,6 +26,8 @@ const NUMBERED = /^grimorio-dev-.*-(\d+)-arm64\.apk$/;
 /** Quantas montagens ficam na página, fora a do arquivo fixo. */
 const KEEP = 4;
 const NEW = { state: 'waiting', text: 'ainda não começou' };
+/** Os trabalhos do emulator.yml que aprovam uma montagem. Outra API ou roteiro solto não vale. */
+const PROOFS = ['tudo · Android API 34', 'busca · Android API 34'];
 
 // Os passos do emulator.yml. Só tem desculpa o roteiro que pede cartas ao Scryfall.
 const ONLINE = ['Fumaça', 'Rede', 'Cabeçalhos', 'Busca', 'Lista colada'];
@@ -32,9 +35,9 @@ const OFFLINE = ['Troca de versão', 'Tela do deck', 'Abertura presa', 'Saída',
 
 /** O resultado do emulador, pelos passos de cada roteiro: o que falhou, o que o Scryfall estragou e o que nem rodou. */
 export function proofResult(jobs) {
-  const scripts = jobs.filter(({ name }) => name.includes(' · Android API '));
-  if (!scripts.length) return { state: 'missing', text: 'não rodou' };
-  const [failed, excused, missing] = [[], [], []];
+  const scripts = jobs.filter(({ name }) => PROOFS.includes(name));
+  const absent = PROOFS.filter((proof) => !scripts.some(({ name }) => name === proof));
+  const [failed, excused, missing] = [[], [], absent.map((proof) => proof.split(' · ')[0])];
   for (const { name, conclusion, steps = [] } of scripts) {
     if (conclusion === 'success') continue;
     const bad = steps.filter((step) => step.conclusion === 'failure').map((step) => step.name);
@@ -69,6 +72,7 @@ function verdict({ ci, emulator }) {
 }
 
 const STATE = /<!-- estado (.*) -->/;
+const digestOf = (asset) => /^sha256:([0-9a-f]{64})$/.exec(asset?.digest ?? '')?.[1];
 const numberOf = (name) => Number(NUMBERED.exec(name)?.[1] ?? 0);
 
 /** O que a página guarda. A de antes desta regra só dizia a montagem do arquivo fixo. */
@@ -77,7 +81,7 @@ export function readState(body, assets) {
   if (kept) return JSON.parse(kept);
   const old = /\*\*Montagem (\d+)\*\*, commit \[[^\]]*\]\(\S*\/commit\/([0-9a-f]{40})\), de ([^\n]*)\./.exec(body);
   const sha256 = /SHA-256: `([0-9a-f]{64})`/.exec(body)?.[1];
-  const builds = assets.map(({ name }) => ({ number: numberOf(name), file: name })).filter(({ number }) => number);
+  const builds = assets.map((asset) => ({ number: numberOf(asset.name), file: asset.name, sha256: digestOf(asset) })).filter(({ number }) => number);
   builds.sort((a, b) => b.number - a.number);
   if (!old || !sha256) return { top: null, builds };
   const top = { number: Number(old[1]), commit: old[2], at: old[3], sha256 };
@@ -88,7 +92,11 @@ export function writeBody({ top, builds }, page, tag) {
   const commit = (sha) => `commit [${sha.slice(0, 7)}](${page}/commit/${sha})`;
   const file = (name) => `${page}/releases/download/${tag}/${name}`;
   const link = ({ text, run }) => (run ? `${text} ([rodada](${run}))` : text);
-  const proofs = ({ ci, emulator }) => `CI: ${link(ci)}. Emulador: ${link(emulator)}.`;
+  const proofs = ({ ci, emulator }) => {
+    const over = emulator.over ? `, por cima da ${emulator.over}` : '';
+    const before = emulator.failedRun ? ` Antes, esta montagem tinha [falhado](${emulator.failedRun}) no emulador.` : '';
+    return `CI: ${link(ci)}. Emulador: ${link({ ...emulator, text: emulator.text + over })}.${before}`;
+  };
   const lines = [];
   if (top) {
     lines.push(`**Montagem ${top.number}**, ${commit(top.commit)}, de ${top.at}.`);
@@ -170,7 +178,58 @@ export function apkPage({ gh, env, say = console.log, now = new Date() }) {
       (run) => run.head_repository?.full_name === repo && run.event !== 'pull_request' && isIt(run),
     );
 
+  /** A soma do arquivo fixo de verdade, ou nada se ele não está lá. */
+  function fixedSum() {
+    const asset = assets().find(({ name }) => name === LATEST);
+    if (!asset || digestOf(asset)) return digestOf(asset);
+    const folder = mkdtempSync(join(tmpdir(), 'apk-'));
+    try {
+      release('download', '--pattern', LATEST, '--dir', folder);
+      return sumOf(join(folder, LATEST));
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
+  /** O texto acompanha o arquivo fixo, se uma troca parou no meio. Devolve se os dois combinam. */
+  function align(state) {
+    const sum = fixedSum();
+    if (!sum || sum === state.top?.sha256) return true;
+    const build = state.builds.find(({ sha256, commit }) => commit && sha256 === sum);
+    if (!build) return false;
+    const { file, ...top } = build;
+    state.top = top;
+    say(`O arquivo do "Baixar o APK" já era o da montagem ${build.number}: acertei o texto`);
+    return true;
+  }
+  /** O que faltou desfazer numa troca parada entre as duas renomeações. */
+  function restore() {
+    const now = assets();
+    const kept = now.find(({ name }) => name === PREVIOUS);
+    if (kept && !now.some(({ name }) => name === LATEST)) gh(['api', '-X', 'PATCH', kept.apiUrl, '-f', `name=${LATEST}`, '--silent']);
+  }
+
+  /** A montagem ainda tem o APK x86_64, que o GitHub apaga depois de 90 dias. */
+  const hasFile = (run) => run && api(`actions/runs/${run.id}/artifacts?name=apk-x86_64`).artifacts.some(({ expired }) => !expired);
+  /** A montagem por baixo da nova: a do arquivo fixo, que é a do celular, ou a mais nova que ainda dê para instalar. */
+  function previousOf(number, { top, builds }) {
+    const passed = [top, ...builds.filter((build) => build.ci && verdict(build) === 'aprovada')];
+    for (const build of passed) {
+      if (!build || build.number >= number) continue;
+      if (hasFile(lastRun('app.yml', build.commit, (run) => run.run_number === build.number && run.conclusion === 'success'))) return build.number;
+    }
+    const older = api('actions/workflows/app.yml/runs?branch=main&status=success&per_page=100').workflow_runs.filter(
+      (run) => run.head_repository?.full_name === repo && run.event !== 'pull_request' && run.run_number < number,
+    );
+    // Os arquivos vencem dos mais velhos para os mais novos.
+    const found = older.sort((a, b) => b.run_number - a.run_number).slice(0, 5).find(hasFile);
+    if (!found) throw new Error(`nenhuma montagem antes da ${number} tem mais o APK do emulador. A próxima montagem será provada por cima dela`);
+    if (top && top.number < number) say(`::warning::O APK da montagem do "Baixar o APK" já venceu: a prova é por cima da ${found.run_number}`, true);
+    return found.run_number;
+  }
+
   function promote(state) {
+    restore();
+    if (!align(state)) throw new Error('o arquivo do "Baixar o APK" não é o que a página diz, nem o de nenhuma montagem da lista. Confira a página à mão');
     // Da mais nova para a mais velha: a que já ficou para trás não volta ao arquivo fixo.
     const isAhead = ({ number, sha256, commit }) =>
       commit && (!state.top || number > state.top.number || (number === state.top.number && sha256 !== state.top.sha256));
@@ -190,17 +249,7 @@ export function apkPage({ gh, env, say = console.log, now = new Date() }) {
     save(state);
   }
 
-  /** Muda o resultado do emulador de uma montagem que ainda esteja na página. */
-  function mark(number, emulator) {
-    const state = load();
-    const build = state.builds.find((one) => one.number === Number(number));
-    if (!build?.ci) {
-      say(`::notice::A montagem ${number} não está na lista da página: não escrevo "${emulator.text}"`);
-      return null;
-    }
-    build.emulator = { ...emulator, run: thisRun };
-    return state;
-  }
+  const find = (state, number) => state.builds.find((one) => one.ci && one.number === Number(number));
 
   return {
     add(apk) {
@@ -212,6 +261,8 @@ export function apkPage({ gh, env, say = console.log, now = new Date() }) {
         release('create', '--prerelease', '--target', env.GITHUB_SHA, '--title', 'Aplicativo de teste', '--notes', 'Em preparo.');
       }
       const state = load();
+      // Com o texto errado, a limpeza de baixo apagaria a montagem do arquivo fixo.
+      if (!align(state)) say('::warning::O arquivo do "Baixar o APK" não é o que a página diz');
       const newest = state.builds[0]?.number ?? 0;
       if (newest > number) {
         say(`A página já tem a montagem ${newest}, mais nova que a ${number}.`);
@@ -229,22 +280,38 @@ export function apkPage({ gh, env, say = console.log, now = new Date() }) {
       for (const { file: old } of others.filter((one, i) => !isKept(one, i))) if (names.has(old)) drop(old);
       say(`${page}/releases/tag/${tag}`);
     },
-    builds() {
-      const { top, builds } = load();
-      if (!builds.length) throw new Error('a página não tem montagem nenhuma');
-      const [{ number }] = builds;
-      // A prova é por cima da que o celular tem: a do arquivo fixo.
-      const previous = top && top.number < number ? top.number : builds[1]?.number;
-      say(`number=${number}\nprevious=${previous ?? ''}`);
+    builds(chosen) {
+      const state = load();
+      align(state);
+      if (!state.builds.length) throw new Error('a página não tem montagem nenhuma');
+      const [{ number, sha256 = '' }] = state.builds;
+      say(`number=${number}\nsum=${sha256}\nprevious=${chosen || previousOf(number, state)}`);
     },
-    started(number) {
-      const state = mark(number, { state: 'running', text: 'em andamento' });
-      if (state) save(state);
+    started(number, sum, over) {
+      const state = load();
+      const build = find(state, number);
+      if (!build || build.sha256 !== sum) {
+        say(`::notice::A montagem ${number} saiu da lista ou foi refeita: esta prova não é dela`);
+        return;
+      }
+      const failedRun = build.emulator.state === 'failed' ? build.emulator.run : build.emulator.failedRun;
+      build.emulator = { state: 'running', text: 'em andamento', run: thisRun, sum, over, failedRun };
+      save(state);
     },
     finished(number) {
       const { jobs } = api(`actions/runs/${env.GITHUB_RUN_ID}/jobs?per_page=100`);
-      const state = mark(number, proofResult(jobs));
-      if (state) promote(state);
+      const state = load();
+      const build = find(state, number);
+      // Refeita a montagem, ou começada outra prova dela, a marca desta rodada não está mais lá.
+      const { run, sum, over, state: before, failedRun } = build?.emulator ?? {};
+      if (run !== thisRun || sum !== build.sha256) {
+        say(`::notice::A montagem ${number} mudou durante a prova: o resultado desta rodada não vale para ela`);
+        return;
+      }
+      build.emulator = { ...proofResult(jobs), run, sum, over, failedRun: before === 'failed' ? run : failedRun };
+      // Antes da troca: se ela falhar, o resultado não se perde.
+      save(state);
+      promote(state);
     },
     promote() {
       promote(load());
@@ -255,9 +322,11 @@ export function apkPage({ gh, env, say = console.log, now = new Date() }) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [command, ...args] = process.argv.slice(2);
   const gh = (list) => execFileSync('gh', list, { encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'inherit'] });
-  const commands = apkPage({ gh, env: process.env });
+  // O aviso vai ao registro, e não à saída do passo.
+  const say = (text, isLog) => (isLog ? console.error(text) : console.log(text));
+  const commands = apkPage({ gh, env: process.env, say });
   if (!Object.hasOwn(commands, command)) {
-    console.log('::error::uso: apk-page.mjs add <apk> | builds | started <n> | finished <n> | promote');
+    console.log('::error::uso: apk-page.mjs add <apk> | builds [n] | started <n> <soma> <substituída> | finished <n> | promote');
     process.exit(2);
   }
   try {
