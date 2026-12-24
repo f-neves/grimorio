@@ -22,6 +22,7 @@ web-sys = { workspace = true, features = [
     "FileReader",
     "HtmlInputElement",
     "RequestInit",
+    "VisualViewport",
 ] }
 
 # O teste no Chrome compara as tabelas do crate com as do navegador.

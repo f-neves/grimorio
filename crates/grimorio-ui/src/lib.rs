@@ -9,6 +9,7 @@ mod backup;
 mod backup_text;
 pub mod browser;
 mod card_data;
+mod card_viewer;
 mod deck_code;
 mod deck_list;
 mod deck_screen;
