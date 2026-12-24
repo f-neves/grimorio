@@ -1,0 +1,125 @@
+# Prova dos motores que rodam o leitor de texto e a rede da arte sem o ONNX Runtime.
+# Só neste ramo, que não vai ao main. Sem segredo, sem escrita e sem cache.
+#
+# Os modelos e as dez cartas do Scryfall são baixados na rodada e não viram artefato.
+# O único artefato é a tabela em texto.
+name: Prova dos motores
+
+on:
+  push:
+    branches: [prova/motor-camera]
+    paths:
+      - provas/motor/**
+      - .github/workflows/prova-motor.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prova-motor
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # O ONNX Runtime em Python é só a régua da comparação.
+  ORT_DISABLE_TELEMETRY: 1
+
+jobs:
+  compare:
+    name: Saída contra a régua
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      WORK: ${{ runner.temp }}/prova
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain do rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Python da prova
+        run: |
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install --quiet -r provas/motor/requirements.txt
+          "$RUNNER_TEMP/py/bin/pip" freeze
+          echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
+      - name: Modelos, com a soma conferida
+        run: provas/motor/modelos.sh "$WORK/modelos"
+      - name: Entradas
+        run: python3 provas/motor/prepara.py "$WORK"
+      # Cada motor tenta os dois modelos, e um que falha não esconde o outro.
+      - name: tract
+        continue-on-error: true
+        run: |
+          cargo build --release --locked --manifest-path provas/motor/tract/Cargo.toml
+          status=0
+          for kind in rec embed; do
+            provas/motor/tract/target/release/motor-tract "$kind" "$WORK/modelos/$kind.onnx" "$WORK/entradas/$kind" "$WORK/saida/tract/$kind" || status=1
+          done
+          exit $status
+      - name: rten
+        continue-on-error: true
+        run: |
+          cargo build --release --locked --manifest-path provas/motor/rten/Cargo.toml
+          status=0
+          for kind in rec embed; do
+            provas/motor/rten/target/release/motor-rten "$kind" "$WORK/modelos/$kind.onnx" "$WORK/entradas/$kind" "$WORK/saida/rten/$kind" || status=1
+          done
+          exit $status
+        env:
+          # Uma thread, como o tract: o tempo daqui só compara os dois entre si.
+          RAYON_NUM_THREADS: 1
+      - name: Comparação
+        shell: bash # liga o pipefail
+        run: python3 provas/motor/compara.py "$WORK" tract rten | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: resultado
+          path: ${{ runner.temp }}/prova/resultado.md
+          if-no-files-found: ignore
+          retention-days: 3
+
+  android:
+    name: Tamanho em ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-linux-android, x86_64-linux-android]
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain do rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
+      - name: NDK
+        run: tools/ci/android.sh >> "$GITHUB_ENV"
+      - name: Os três programas, com e sem motor
+        shell: bash
+        run: |
+          bin=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          name=${TARGET//-/_}
+          export "CARGO_TARGET_${name^^}_LINKER=$bin/${TARGET}26-clang"
+          export "CC_$name=$bin/${TARGET}26-clang" "AR_$name=$bin/llvm-ar"
+          echo "| Programa | Bytes | A mais que a base |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          base=0
+          status=0
+          for crate in base tract rten; do
+            if cargo build --release --locked --target "$TARGET" --manifest-path "provas/motor/$crate/Cargo.toml"; then
+              size=$(stat --format %s "provas/motor/$crate/target/$TARGET/release/motor-$crate")
+              [ "$crate" = base ] && base=$size
+              echo "| $crate ($TARGET) | $size | $((size - base)) |" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "| $crate ($TARGET) | não compilou | |" | tee -a "$GITHUB_STEP_SUMMARY"
+              status=1
+            fi
+          done
+          exit $status

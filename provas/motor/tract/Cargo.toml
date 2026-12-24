@@ -1,0 +1,20 @@
+[package]
+name = "motor-tract"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Fora do workspace do repositório.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+tract-onnx = "=0.23.12"
+
+# O perfil de release do aplicativo, mais o strip que o Gradle faz na biblioteca.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

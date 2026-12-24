@@ -1,0 +1,6 @@
+# Só para a prova, na máquina do CI. Versões conferidas no PyPI em 24/12/2026.
+numpy==2.5.5
+onnx==1.24.0
+onnxruntime==1.32.0
+pillow==13.0.0
+pyyaml==6.0.5
