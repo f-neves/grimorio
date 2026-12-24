@@ -627,6 +627,20 @@ impl Columns {
     }
 }
 
+/// Passa a `set_name` o que não é sigla. Quem decide é a coluna, e não a linha: "Mirage" parece
+/// sigla, e entre "Ice Age" e "Urza's Saga" é nome. Mas uma célula estragada entre muitas siglas
+/// não faz delas nomes: só ela sai.
+fn split_set_names(rows: &mut [CsvRow], are_names: bool) {
+    let sets = rows.iter().filter_map(|row| row.set_code.as_deref());
+    let (codes, others): (Vec<_>, Vec<_>) = sets.partition(|set| is_set_code(set));
+    let (all, others) = (codes.len() + others.len(), others.len());
+    let are_names = are_names || (others >= 2 && others * 20 > all);
+    for row in rows {
+        let is_name = |set: &mut String| are_names || !is_set_code(set);
+        row.set_name = row.set_code.take_if(is_name);
+    }
+}
+
 /// `None` quando este separador não mostra uma coluna de nome.
 fn parse_with(
     text: &str,
@@ -697,13 +711,7 @@ fn parse_with(
             ),
         });
     }
-    // Pela coluna, e não pela linha: "Mirage" parece sigla, e ao lado de "Ice Age" é nome.
-    let mut sets = parsed.rows.iter().filter_map(|row| row.set_code.as_deref());
-    if columns.has_set_names || !sets.all(is_set_code) {
-        for row in &mut parsed.rows {
-            row.set_name = row.set_code.take();
-        }
-    }
+    split_set_names(&mut parsed.rows, columns.has_set_names);
     Some(Ok(parsed))
 }
 
@@ -1203,14 +1211,28 @@ mod tests {
             rows.map(|row| (row.set_code, row.set_name)).collect()
         };
         let text = |text: &str| Some(text.to_owned());
-        assert_eq!(
-            sets("Name,Edition\nA,Mirage\nB,\nC,Ice Age"),
-            [
-                (None, text("Mirage")),
-                (None, None),
-                (None, text("Ice Age"))
-            ]
-        );
+        // Quantas viram nome, com tantas siglas e tantas que não são.
+        let names = |codes: usize, others: usize| {
+            let lines = ["A,Mirage\n".repeat(codes), "A,dmr?\n".repeat(others)];
+            let sets = sets(&format!("Name,Edition\nB,\n{}", lines.concat()));
+            assert_eq!(sets[0], (None, None));
+            let split = |(code, name): &(Option<_>, Option<_>)| code.is_some() != name.is_some();
+            assert!(sets[1..].iter().all(split));
+            sets.iter().filter(|(_, name)| name.is_some()).count()
+        };
+        for (codes, others, expected) in [
+            (1, 0, 0),
+            (0, 1, 1),
+            (9, 1, 1),
+            (8, 2, 10),
+            // Uma em vinte ainda é célula estragada.
+            (38, 2, 2),
+            (37, 2, 39),
+            (999, 1, 1),
+            (990, 10, 10),
+        ] {
+            assert_eq!(names(codes, others), expected, "{codes} e {others}");
+        }
         assert_eq!(sets("Name,Set Name\nA,Mirage"), [(None, text("Mirage"))]);
         assert_eq!(
             sets("Name,Set Name,Set Code\nA,Ice Age,ice\nB,X,CON_"),
