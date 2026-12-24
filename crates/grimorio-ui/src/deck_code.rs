@@ -132,10 +132,50 @@ pub(crate) enum Code<T> {
     Missing(CodeError),
 }
 
+/// Como está o pedido de um pedaço. Não depende do que vem nele, e o código é um só.
+#[derive(Clone, Copy)]
+struct Asking {
+    status: RwSignal<Code<()>>,
+    is_asked: StoredValue<bool>,
+}
+
+impl Asking {
+    fn new() -> Self {
+        Self {
+            status: RwSignal::new(Code::Loading),
+            is_asked: StoredValue::new(false),
+        }
+    }
+
+    /// `ask` guarda o que veio, e diz se veio.
+    fn load(self, ask: Pin<Box<dyn Future<Output = bool>>>) {
+        if self.is_asked.get_value() {
+            return;
+        }
+        self.is_asked.set_value(true);
+        if !matches!(*self.status.read_untracked(), Code::Loading) {
+            self.status.set(Code::Loading);
+        }
+        spawn_local(async move {
+            let status = if ask.await {
+                Code::Ready(())
+            } else if is_outdated().await {
+                Code::Missing(CodeError::Outdated)
+            } else {
+                Code::Missing(CodeError::Unreached)
+            };
+            // Quem pediu pode já ter saído da tela.
+            let is_here = matches!(status, Code::Ready(()));
+            let _ = self.is_asked.try_set_value(is_here);
+            let _ = self.status.try_set(status);
+        });
+    }
+}
+
 /// Um pedaço que se pede, e o que veio nele.
 struct Part<T: 'static> {
-    code: RwSignal<Code<T>, LocalStorage>,
-    is_asked: StoredValue<bool>,
+    asking: Asking,
+    found: StoredValue<Option<T>, LocalStorage>,
 }
 
 impl<T> Clone for Part<T> {
@@ -149,14 +189,22 @@ impl<T> Copy for Part<T> {}
 impl<T: Clone> Part<T> {
     fn new() -> Self {
         Self {
-            code: RwSignal::new_local(Code::Loading),
-            is_asked: StoredValue::new(false),
+            asking: Asking::new(),
+            found: StoredValue::new_local(None),
+        }
+    }
+
+    fn get(self) -> Code<T> {
+        match self.asking.status.get() {
+            Code::Loading => Code::Loading,
+            Code::Missing(error) => Code::Missing(error),
+            Code::Ready(()) => self.found.get_value().map_or(Code::Loading, Code::Ready),
         }
     }
 
     /// Por que não veio. `None` também enquanto está a caminho.
     fn error(self) -> Option<CodeError> {
-        match *self.code.read() {
+        match *self.asking.status.read() {
             Code::Missing(error) => Some(error),
             _ => None,
         }
@@ -164,24 +212,12 @@ impl<T: Clone> Part<T> {
 
     /// Pede o pedaço, se ele não veio nem está a caminho. O que falhou é pedido de novo.
     fn load(self, ask: impl Future<Output = Option<T>> + 'static) {
-        if self.is_asked.get_value() {
-            return;
-        }
-        self.is_asked.set_value(true);
-        if !matches!(*self.code.read_untracked(), Code::Loading) {
-            self.code.set(Code::Loading);
-        }
-        spawn_local(async move {
-            let code = match ask.await {
-                Some(found) => Code::Ready(found),
-                None if is_outdated().await => Code::Missing(CodeError::Outdated),
-                None => Code::Missing(CodeError::Unreached),
-            };
-            // Quem pediu pode já ter saído da tela.
-            let is_here = matches!(code, Code::Ready(_));
-            let _ = self.is_asked.try_set_value(is_here);
-            let _ = self.code.try_set(code);
-        });
+        self.asking.load(Box::pin(async move {
+            let found = ask.await;
+            let has_come = found.is_some();
+            let _ = self.found.try_set_value(found);
+            has_come
+        }));
     }
 }
 
@@ -201,7 +237,7 @@ impl DeckCode {
     }
 
     pub(crate) fn get(self) -> Code<(DeckView, Rc<dyn CardSearch>)> {
-        self.part.code.get()
+        self.part.get()
     }
 
     /// Com ele vêm também as atualizações do índice de nomes.
@@ -226,7 +262,7 @@ impl ListCode {
     }
 
     pub(crate) fn get(self) -> Code<ListView> {
-        self.0.code.get()
+        self.0.get()
     }
 
     pub(crate) fn error(self) -> Option<CodeError> {
@@ -263,7 +299,7 @@ impl BackupCode {
     }
 
     pub(crate) fn get(self) -> Code<(BackupView, Rc<dyn BackupStore>)> {
-        self.part.code.get()
+        self.part.get()
     }
 
     pub(crate) fn load(self) {
@@ -294,7 +330,7 @@ impl CollectionCode {
     }
 
     pub(crate) fn get(self) -> Code<(CollectionView, CollectionStores)> {
-        self.part.code.get()
+        self.part.get()
     }
 
     pub(crate) fn load(self) {

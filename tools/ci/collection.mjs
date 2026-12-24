@@ -110,6 +110,7 @@ async function prove(browser, origin) {
   });
   const { run, until, send } = await openTab(browser, `${origin}/colecao`, script);
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2.75, mobile: true });
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
   await send('Runtime.enable');
   await send('Log.enable');
   await send('Network.enable');

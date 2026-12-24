@@ -24,6 +24,7 @@ web-sys = { workspace = true, features = [
     "File",
     "FileList",
     "FileReader",
+    "FocusOptions",
     "HtmlInputElement",
     "RequestInit",
     "ResizeObserver",

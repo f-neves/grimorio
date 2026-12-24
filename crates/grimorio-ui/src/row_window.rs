@@ -114,6 +114,26 @@ pub(crate) fn measure(sample: NodeRef<html::Div>, line: RwSignal<f64>) {
     });
 }
 
+fn line_of(target: Option<web_sys::EventTarget>) -> Option<web_sys::Element> {
+    let target: web_sys::Element = target?.dyn_into().ok()?;
+    target.closest(".line").ok()?
+}
+
+/// Devolve o foco à linha, se ele não está em lugar nenhum. A tela não rola.
+fn refocus(key: &str) {
+    let active = document().active_element();
+    if active.is_some_and(|active| active.tag_name() != "BODY") {
+        return;
+    }
+    let button = format!("[data-key=\"{key}\"] button");
+    let button = document().query_selector(&button).ok().flatten();
+    if let Some(button) = button.and_then(|button| button.dyn_into::<web_sys::HtmlElement>().ok()) {
+        let options = web_sys::FocusOptions::new();
+        options.set_prevent_scroll(true);
+        let _ = button.focus_with_options(&options);
+    }
+}
+
 /// A linha à vista: o lugar dela na lista e a chave.
 #[derive(Clone, PartialEq)]
 struct Row {
@@ -136,6 +156,24 @@ pub(crate) fn row_window(
     let sight = RwSignal::new(0..0);
     // A linha com o foco fica na página mesmo longe da vista: sem ela, o foco se perderia.
     let held = RwSignal::new(None::<String>);
+    // Fica até o foco ir para outra coisa, ou um toque fora dela. O "focusout" não diz: ele vem
+    // também quando a linha só muda de lugar na página.
+    let leave = move |target: Option<web_sys::EventTarget>| {
+        let key = line_of(target).filter(|line| {
+            let list = node.try_get_untracked().flatten();
+            list.is_some_and(|list| list.contains(Some(line)))
+        });
+        let key = key.and_then(|line| line.get_attribute("data-key"));
+        if held.try_get_untracked().is_some_and(|held| held != key) {
+            held.set(key);
+        }
+    };
+    let on_focus = window_event_listener(ev::focusin, move |event| leave(event.target()));
+    let on_press = window_event_listener(ev::pointerdown, move |event| {
+        if held.try_get_untracked().flatten().is_some() {
+            leave(event.target());
+        }
+    });
     let look = move || {
         let Some(list) = node.try_get_untracked().flatten() else {
             return;
@@ -156,6 +194,8 @@ pub(crate) fn row_window(
     on_cleanup(move || {
         on_scroll.remove();
         on_resize.remove();
+        on_focus.remove();
+        on_press.remove();
     });
     Effect::new(move || {
         node.track();
@@ -183,6 +223,15 @@ pub(crate) fn row_window(
         }
         rows
     });
+    // Trocar de lugar na página também tira o foco: volta para a linha que o tinha.
+    Effect::new(move || {
+        shown.track();
+        request_animation_frame(move || {
+            if let Some(key) = held.try_get_untracked().flatten() {
+                refocus(&key);
+            }
+        });
+    });
     let item = move |Row { place: first, key }: Row| {
         let mine = key.clone();
         let place = Memo::new(move |old: Option<&usize>| {
@@ -190,7 +239,6 @@ pub(crate) fn row_window(
             let found = shown.iter().find(|row| row.key == mine);
             found.map(|row| row.place).or(old.copied()).unwrap_or(first)
         });
-        let focused = key.clone();
         let id = key.clone();
         view! {
             <li
@@ -200,8 +248,6 @@ pub(crate) fn row_window(
                 style:top=move || px(top_of(place.get(), line.get()))
                 aria-posinset=move || place.get() + 1
                 aria-setsize=count
-                on:focusin=move |_| held.set(Some(focused.clone()))
-                on:focusout=move |_| held.set(None)
             >
                 {row(key)}
             </li>
