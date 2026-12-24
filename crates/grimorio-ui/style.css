@@ -1664,11 +1664,6 @@ body:has(dialog[open]) .shell-notices {
   padding-left: var(--space-lg);
 }
 
-.backup-file:focus-within {
-  outline: 2px solid var(--color-gold);
-  outline-offset: 2px;
-}
-
 .backup-choices {
   margin: 0;
   padding: 0;

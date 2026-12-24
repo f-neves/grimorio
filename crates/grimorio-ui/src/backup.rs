@@ -49,6 +49,11 @@ const LOST: &str = "O arquivo se perdeu no caminho. Escolha de novo.";
 const NO_SPACE: &str =
     "Falta espaço neste aparelho. Libere espaço e tente de novo. Nada foi gravado.";
 
+const FELL_AGAIN: &str = "O banco deste aparelho caiu de novo com este arquivo. Feche o Grimório, abra de novo e tente outra vez. Se ele continuar caindo, o arquivo pode ter um problema: faça outro backup no Grimório atual.";
+
+/// Quantos arquivos seguidos derrubaram o banco antes de chegar inteiros.
+static FALLS: AtomicU32 = AtomicU32::new(0);
+
 /// Muda a cada arquivo, seja qual for a janela que o mandou: o banco só guarda um, e quem
 /// ficou para trás não pode largar o do outro.
 static TURN: AtomicU32 = AtomicU32::new(0);
@@ -137,6 +142,7 @@ impl Backup {
         spawn_local(async move {
             let stop = match self.send(&*store, &file, turn).await {
                 Ok(content) => {
+                    FALLS.store(0, Ordering::Relaxed);
                     self.content.set(content);
                     self.choice.set(ImportChoice::Everything);
                     self.step.set(Step::Choose);
@@ -149,6 +155,11 @@ impl Backup {
                 Stop::Dropped => return,
                 Stop::Unreadable => {
                     "Este arquivo não está no aparelho. Baixe-o antes e escolha de novo.".to_owned()
+                }
+                Stop::Refused(StoreError::Interrupted)
+                    if FALLS.fetch_add(1, Ordering::Relaxed) > 0 =>
+                {
+                    FELL_AGAIN.to_owned()
                 }
                 // Com o banco noutra aba, ou caído, o que tinha chegado se foi.
                 Stop::Refused(StoreError::InUse | StoreError::Interrupted) => LOST.to_owned(),
@@ -272,7 +283,12 @@ impl Backup {
                         ) => Some(false),
                         (_, Ok(before), Ok(after)) => Some(before != after),
                         // A resposta se perdeu, ou não se entendeu.
-                        (StoreError::Interrupted | StoreError::OutdatedPage, ..) => None,
+                        (
+                            StoreError::Interrupted
+                            | StoreError::OutdatedPage
+                            | StoreError::Failed(_),
+                            ..,
+                        ) => None,
                         _ => Some(false),
                     };
                     if has_entered == Some(true) {
@@ -354,6 +370,9 @@ async fn read_part(file: &web_sys::File, start: u32, end: u32) -> Option<String>
     (!part.is_empty()).then(|| part.to_owned())
 }
 
+/// Avisa que as listas do resumo não ficam guardadas.
+const FLEETING: &str = "Este resumo some quando você sai desta tela ou toca em \"Trazer outro\". O que está abaixo não aparece de novo.";
+
 /// O dia, como se escreve no Brasil.
 fn day(at: i64) -> String {
     #[expect(clippy::cast_precision_loss, reason = "uma data cabe em 53 bits")]
@@ -407,8 +426,25 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
             modal.open();
         }
     });
+    // Fora da janela: o WebView 113 a fecharia junto com a escolha do arquivo, quando a pessoa
+    // desiste dela.
+    let field = NodeRef::<html::Input>::new();
+    let picked = move |_: ev::Event| {
+        let Some(field) = field.get_untracked() else {
+            return;
+        };
+        let file = field.files().and_then(|files| files.get(0));
+        // Sem isto, escolher de novo o mesmo arquivo não avisa ninguém.
+        field.set_value("");
+        if let Some(file) = file {
+            if !modal.is_open() {
+                modal.open();
+            }
+            backup.start(file);
+        }
+    };
     let content = move || match backup.step.get() {
-        Step::Pick => pick(&backup),
+        Step::Pick => pick(&backup, field),
         Step::Send => send(&backup),
         Step::Read => page(
             "Lendo o arquivo",
@@ -451,6 +487,15 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
         backup.leaving.close();
     };
     view! {
+        <input
+            node_ref=field
+            type="file"
+            class="unseen"
+            data-backup-field=""
+            tabindex="-1"
+            aria-hidden="true"
+            on:change=picked
+        />
         <Dialog modal title="Trazer meus dados" placement=Placement::Full>
             {content}
         </Dialog>
@@ -523,19 +568,11 @@ fn cancel(backup: &Backup) -> AnyView {
     button(ButtonKind::Ghost, "Cancelar".to_owned(), Callback::new(run))
 }
 
-fn pick(backup: &Backup) -> AnyView {
+fn pick(backup: &Backup, field: NodeRef<html::Input>) -> AnyView {
     let backup = *backup;
-    let field = NodeRef::<html::Input>::new();
-    let pick = move |_: ev::Event| {
-        let files = field.get_untracked().and_then(|field| field.files());
-        if let Some(file) = files.and_then(|files| files.get(0)) {
-            backup.start(file);
-        }
-    };
-    // Sem isto, escolher de novo o mesmo arquivo não avisa ninguém.
-    let forget = move |_: ev::MouseEvent| {
+    let choose = move |_: ev::MouseEvent| {
         if let Some(field) = field.get_untracked() {
-            field.set_value("");
+            field.click();
         }
     };
     let help = [
@@ -544,10 +581,9 @@ fn pick(backup: &Backup) -> AnyView {
     ];
     // Sem filtro de tipo: o Android pode não reconhecer o arquivo.
     let file = view! {
-        <label class="button primary backup-file">
-            <input node_ref=field type="file" class="unseen" on:click=forget on:change=pick/>
+        <button type="button" class="button primary backup-file" on:click=choose>
             "Escolher arquivo"
-        </label>
+        </button>
     };
     let problem = view! {
         <p class="check-failed" role="alert">
@@ -716,10 +752,15 @@ fn summary(backup: &Backup) -> AnyView {
             let left = &summary.left_out;
             has_decks = !summary.decks.is_empty();
             add("O que entrou", "", entered(summary), 0);
-            add("Decks com outro nome", "", renamed(summary), 0);
+            let new_names = renamed(summary);
+            // Antes das listas, que podem ser compridas.
+            if !(new_names.is_empty() && lost.first.is_empty() && left.first.is_empty()) {
+                add("Anote o que precisar", "", vec![FLEETING.to_owned()], 0);
+            }
+            add("Decks com outro nome", "", new_names, 0);
             add(
                 "Cartas que perderam a edição",
-                "Este resumo some quando você sai desta tela. Se for precisar da lista, anote antes.",
+                "",
                 lost.first.iter().map(lost_edition).collect(),
                 lost.more,
             );

@@ -102,7 +102,16 @@ function tools() {
   };
 }
 
-const script = `(${fakeScryfall})(${JSON.stringify(cards)}); (${tools})();`;
+// Com `willFall`, o próximo pedido ao banco o encontra caído.
+const fall = `{
+  const { postMessage } = Worker.prototype;
+  Worker.prototype.postMessage = function (...args) {
+    if (!globalThis.willFall) return postMessage.apply(this, args);
+    globalThis.willFall = false;
+    this.terminate();
+  };
+}`;
+const script = `(${fakeScryfall})(${JSON.stringify(cards)}); (${tools})(); ${fall}`;
 const errors = [];
 let hasRun = false;
 
@@ -147,10 +156,10 @@ async function prove(browser, origin) {
     const row = `[...document.querySelectorAll('.menu-row')].find((row) => ui.text(row).startsWith('Trazer meus dados'))`;
     await until('o botão de trazer', row);
     await run(`${row}.click()`);
-    await until('a janela', `document.querySelector('dialog[open] input[type=file]')`);
+    await until('a janela', `ui.button('Escolher arquivo')`);
   };
   const choose = async (path) => {
-    const { result } = await send('Runtime.evaluate', { expression: `document.querySelector('dialog[open] input[type=file]')` });
+    const { result } = await send('Runtime.evaluate', { expression: `document.querySelector('[data-backup-field]')` });
     await send('DOM.setFileInputFiles', { files: [path], objectId: result.objectId });
   };
   const decks = async (what, wanted) => {
@@ -163,6 +172,18 @@ async function prove(browser, origin) {
   await choose(wrong);
   await until('a recusa', 'ui.problem()');
   console.log(`passou o arquivo que não é backup: "${await run('ui.problem()')}"`);
+
+  // O WebView 113 fecha a janela quando o "cancel" do campo sobe até ela.
+  await run(`document.querySelector('[data-backup-field]').dispatchEvent(new Event('cancel', { bubbles: true }))`);
+  expect('desistir de escolher não fecha a janela', false, await run(`!!document.querySelector('[data-backup-field]').closest('dialog') || !ui.button('Escolher arquivo')`));
+
+  await run('globalThis.willFall = true');
+  await choose(file);
+  await until('a primeira queda', `ui.problem()?.startsWith('O arquivo se perdeu')`);
+  await run('globalThis.willFall = true');
+  await choose(file);
+  await until('a segunda queda seguida', `ui.problem()?.includes('caiu de novo')`);
+  await says('na segunda queda, manda fechar e abrir', 'Feche o Grimório, abra de novo', 'o arquivo pode ter um problema');
 
   await choose(big);
   const bar = `document.querySelector('dialog[open] progress')`;
@@ -218,13 +239,18 @@ async function prove(browser, origin) {
   await choose(file);
   await press('Trazer 2 decks e 3 cartas da coleção');
   await until('a pergunta', `ui.button('Trazer mesmo assim')`);
-  await says('a pergunta da segunda entrada', 'A coleção pode dobrar: o arquivo soma 3 cópias', '2 decks do arquivo têm o nome');
+  await says(
+    'a pergunta da segunda entrada',
+    'A coleção pode dobrar: o arquivo soma 3 cópias',
+    '2 decks do arquivo têm o nome',
+    'De outros backups já tinham vindo: 2 decks deste arquivo e cartas da coleção que, neste arquivo, somam 3 cópias.',
+  );
   expect('o sim não tem o foco', false, await run(`document.activeElement === ui.button('Trazer mesmo assim')`));
   await press('Voltar');
   await press('Trazer 2 decks e 3 cartas da coleção');
   await press('Trazer mesmo assim');
   await until('o resumo', `ui.button('Ver meus decks')`);
-  await says('os nomes trocados', '"Azul" entrou como "Azul (2)".', '"Outro" entrou como "Outro (2)".');
+  await says('os nomes trocados, com o aviso de que o resumo some', 'Este resumo some quando você sai desta tela ou toca em "Trazer outro".', '"Azul" entrou como "Azul (2)".', '"Outro" entrou como "Outro (2)".');
   await decks('os quatro decks, recarregados', 'Azul, Azul (2), Outro, Outro (2)');
 
   await open('/configuracoes');
