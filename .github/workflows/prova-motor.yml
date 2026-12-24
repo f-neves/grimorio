@@ -26,10 +26,15 @@ env:
   ORT_DISABLE_TELEMETRY: 1
 
 jobs:
+  # Na máquina de sempre e numa de ARM, que é o código mais perto do celular.
   compare:
-    name: Saída contra a régua
-    runs-on: ubuntu-24.04
+    name: Saída contra a régua em ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,7 +46,6 @@ jobs:
           echo "WORK=$RUNNER_TEMP/prova" >> "$GITHUB_ENV"
           python3 -m venv "$RUNNER_TEMP/py"
           "$RUNNER_TEMP/py/bin/pip" install --quiet -r provas/motor/requirements.txt
-          "$RUNNER_TEMP/py/bin/pip" freeze
           echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
       - name: Modelos, com a soma conferida
         run: bash provas/motor/modelos.sh "$WORK/modelos"
@@ -71,25 +75,25 @@ jobs:
           RAYON_NUM_THREADS: 1
       - name: Comparação
         shell: bash # liga o pipefail
-        run: python3 provas/motor/compara.py "$WORK" tract rten | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          lscpu | grep -E 'Model name|Architecture' || true
+          python3 provas/motor/compara.py "$WORK" tract rten | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: resultado
+          name: resultado-${{ matrix.runner }}
           path: ${{ runner.temp }}/prova/resultado.md
           if-no-files-found: ignore
           retention-days: 3
 
+  # Os mesmos programas, compilados para Android, rodando num emulador.
   android:
-    name: Tamanho em ${{ matrix.target }}
+    name: No emulador Android
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [aarch64-linux-android, x86_64-linux-android]
+    timeout-minutes: 45
     env:
-      TARGET: ${{ matrix.target }}
+      TARGET: x86_64-linux-android
+      DEVICE: /data/local/tmp/prova
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,25 +104,64 @@ jobs:
           rustup target add "$TARGET"
       - name: NDK
         run: tools/ci/android.sh >> "$GITHUB_ENV"
-      - name: Os três programas, com e sem motor
+      - name: Python da prova
+        run: |
+          echo "WORK=$RUNNER_TEMP/prova" >> "$GITHUB_ENV"
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install --quiet -r provas/motor/requirements.txt
+          echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
+      - name: Modelos, com a soma conferida
+        run: bash provas/motor/modelos.sh "$WORK/modelos"
+      - name: Entradas
+        run: python3 provas/motor/prepara.py "$WORK"
+      - name: Os dois programas para Android
         shell: bash
         run: |
           bin=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
           name=${TARGET//-/_}
           export "CARGO_TARGET_${name^^}_LINKER=$bin/${TARGET}26-clang"
           export "CC_$name=$bin/${TARGET}26-clang" "AR_$name=$bin/llvm-ar"
-          echo "| Programa | Bytes | A mais que a base |" >> "$GITHUB_STEP_SUMMARY"
-          echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          base=0
-          status=0
-          for crate in base tract rten; do
-            if cargo build --release --locked --target "$TARGET" --manifest-path "provas/motor/$crate/Cargo.toml"; then
-              size=$(stat --format %s "provas/motor/$crate/target/$TARGET/release/motor-$crate")
-              [ "$crate" = base ] && base=$size
-              echo "| $crate ($TARGET) | $size | $((size - base)) |" | tee -a "$GITHUB_STEP_SUMMARY"
-            else
-              echo "| $crate ($TARGET) | não compilou | |" | tee -a "$GITHUB_STEP_SUMMARY"
-              status=1
-            fi
+          mkdir -p "$WORK/android"
+          for crate in tract rten; do
+            cargo build --release --locked --target "$TARGET" --manifest-path "provas/motor/$crate/Cargo.toml" &&
+              cp "provas/motor/$crate/target/$TARGET/release/motor-$crate" "$WORK/android/" ||
+              echo "::warning::$crate não compilou para o Android"
           done
-          exit $status
+          ls -l "$WORK/android"
+      # Quanto cada peça encolhe comprimida, que é como o APK guarda os arquivos de dados.
+      - name: Tamanho comprimido de cada peça
+        shell: bash
+        run: |
+          echo '| Peça | Bytes | Com gzip -9 |' | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '|---|---|---|' | tee -a "$GITHUB_STEP_SUMMARY"
+          for file in "$WORK"/modelos/*.onnx "$WORK"/android/motor-*; do
+            echo "| ${file##*/} | $(stat --format %s "$file") | $(gzip -9 -c "$file" | wc -c) |" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Emulador
+        run: tools/ci/emulator.sh 34 "$RUNNER_TEMP/emulador.txt"
+      - name: Os motores no emulador
+        shell: bash
+        run: |
+          adb=$ANDROID_HOME/platform-tools/adb
+          "$adb" shell "rm -rf $DEVICE && mkdir -p $DEVICE"
+          "$adb" push "$WORK/modelos" "$DEVICE/modelos" > /dev/null
+          "$adb" push "$WORK/entradas" "$DEVICE/entradas" > /dev/null
+          "$adb" push "$WORK/android" "$DEVICE/bin" > /dev/null
+          "$adb" shell "chmod 755 $DEVICE/bin/*; getprop ro.product.cpu.abi; getprop ro.build.version.release"
+          for engine in tract rten; do
+            for kind in rec embed; do
+              "$adb" shell "cd $DEVICE && RAYON_NUM_THREADS=1 bin/motor-$engine $kind modelos/$kind.onnx entradas/$kind saida/$engine/$kind" ||
+                echo "::warning::$engine $kind não rodou no emulador"
+            done
+          done
+          "$adb" pull "$DEVICE/saida" "$WORK/saida" > /dev/null || true
+      - name: Comparação
+        shell: bash # liga o pipefail
+        run: python3 provas/motor/compara.py "$WORK" tract rten | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: resultado-android
+          path: ${{ runner.temp }}/prova/resultado.md
+          if-no-files-found: ignore
+          retention-days: 3

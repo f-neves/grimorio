@@ -11,8 +11,10 @@ Escreve `resultado.md` e sai com 1 se algum motor que rodou ficar fora do crité
 """
 
 import json
+import platform
 import struct
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -79,12 +81,23 @@ def main():
     options.intra_op_num_threads = 1
 
     for kind in ("rec", "embed"):
+        start = time.perf_counter()
         session = onnxruntime.InferenceSession(str(work / "modelos" / f"{kind}.onnx"), options, providers=["CPUExecutionProvider"])
+        loaded = (time.perf_counter() - start) * 1000
         feed = session.get_inputs()[0]
         lines += [f"## {kind}", "", f"Entrada `{feed.name}` {feed.shape}; saída {session.get_outputs()[0].shape}.", ""]
         reference = {}
+        times = []
         for path in sorted((work / "entradas" / kind).glob("*.bin")):
-            reference[path.stem] = session.run(None, {feed.name: load(path)})[0]
+            data = load(path)
+            best = float("inf")
+            # O menor de três, como nos motores.
+            for _ in range(3):
+                start = time.perf_counter()
+                reference[path.stem] = session.run(None, {feed.name: data})[0]
+                best = min(best, (time.perf_counter() - start) * 1000)
+            times.append(best)
+        lines += [f"Régua ({platform.machine()}, uma thread): carga {loaded:.1f} ms, {len(times)} entradas, mediana {sorted(times)[len(times) // 2]:.3f} ms.", ""]
 
         if kind == "rec":
             read = {key: decode(value, table) for key, value in reference.items()}
