@@ -390,7 +390,7 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
             })
         })
     });
-    viewer.on_closed(|key| focus_on(&format!("[data-key=\"{key}\"] .card-open")));
+    viewer.on_closed(|key| focus_row(&key));
     let shown = Memo::new(move |_| match deck.missing() {
         Some(missing) => Shown::Missing(missing),
         None if screen.with_cards(<[DeckCard]>::is_empty) => Shown::Empty,
@@ -790,6 +790,32 @@ fn next_row(row: &web_sys::Element, is_down: bool) -> Option<web_sys::Element> {
     })
 }
 
+/// O botão que abre a carta da linha. A que ainda não existe no banco o tem desligado.
+fn open_button(row: &web_sys::Element) -> Option<web_sys::Element> {
+    row.query_selector(".card-open:enabled").ok()?
+}
+
+/// O botão da primeira linha que se abre, daqui para baixo ou para cima.
+fn next_button(row: &web_sys::Element, is_down: bool) -> Option<web_sys::Element> {
+    let mut rows = std::iter::successors(next_row(row, is_down), |row| next_row(row, is_down));
+    rows.find_map(|row| open_button(&row))
+}
+
+/// Leva o foco à linha da carta. Se ela não o aceita, à vizinha; se saiu do deck, ao menu.
+fn focus_row(key: &str) {
+    let row = document().query_selector(&format!("[data-key=\"{key}\"]"));
+    let button = row.ok().flatten().and_then(|row| {
+        let near = || next_button(&row, true).or_else(|| next_button(&row, false));
+        open_button(&row).or_else(near)
+    });
+    match button.and_then(|button| button.dyn_into::<web_sys::HtmlElement>().ok()) {
+        Some(button) => {
+            let _ = button.focus();
+        }
+        None => focus_on(".screen-header .icon-button:last-child"),
+    }
+}
+
 /// As setas para cima e para baixo passam o foco de carta em carta.
 fn step_rows(event: &ev::KeyboardEvent) {
     let is_down = match &*event.key() {
@@ -807,9 +833,7 @@ fn step_rows(event: &ev::KeyboardEvent) {
     };
     // Na ponta a tela não rola: o foco sairia de vista.
     event.prevent_default();
-    // A que ainda não existe no banco está desligada, e o foco passa por ela.
-    let mut rows = std::iter::successors(next_row(&row, is_down), |row| next_row(row, is_down));
-    let button = rows.find_map(|row| row.query_selector(".card-open:enabled").ok()?);
+    let button = next_button(&row, is_down);
     if let Some(button) = button.and_then(|b| b.dyn_into::<web_sys::HtmlElement>().ok()) {
         let _ = button.focus();
     }

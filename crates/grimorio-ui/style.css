@@ -1128,15 +1128,25 @@ select.field {
 .card-stage {
   position: relative;
   flex-shrink: 0;
+  align-self: center;
+  /* Numa tela baixa a carta encolhe, para o "Fechar" ficar à vista: 210px é o que há na
+     janela além dela. */
+  width: min(100%, max(140px, (85vh - 210px) * 63 / 88));
+  width: min(100%, max(140px, (85svh - 210px) * 63 / 88));
   overflow: hidden;
   aspect-ratio: 63 / 88;
   touch-action: pan-y pinch-zoom;
   user-select: none;
 }
 
+.card-stage.zoomed {
+  touch-action: auto;
+}
+
 /* Lugar para um nome de duas linhas: sem ele os botões andariam ao trocar de carta. */
-.dialog:has(.card-stage) .dialog-title {
+.viewer .dialog-title {
   align-content: center;
+  min-height: 2.6em;
   min-height: 2lh;
 }
 
@@ -1167,7 +1177,7 @@ select.field {
 }
 
 /* Sem endereço, o navegador desenha uma moldura fina no lugar da imagem. */
-.card-frame:has(.card-blank) .card-large {
+.card-blank ~ .card-large {
   visibility: hidden;
 }
 

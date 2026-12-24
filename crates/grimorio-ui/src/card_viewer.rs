@@ -7,15 +7,24 @@
 #![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
 
 use std::{
-    sync::atomic::{AtomicI32, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
-use leptos::{ev, html, leptos_dom::helpers::TimeoutHandle, prelude::*, web_sys};
+use leptos::{
+    ev, html,
+    leptos_dom::helpers::TimeoutHandle,
+    prelude::*,
+    wasm_bindgen::{JsCast, closure::Closure},
+    web_sys,
+};
 
 use crate::{
     add_card::focus_on,
-    dialogs::Dialog,
+    dialogs::{Dialog, Placement},
     icons,
     images::{LARGE, card_image},
     modal::Modal,
@@ -52,6 +61,8 @@ pub(crate) struct Viewer {
     /// A carta em que se parou: ela e as vizinhas têm a imagem pedida.
     rest: RwSignal<String>,
     is_back: RwSignal<bool>,
+    /// Por que a carta em que se está não tem imagem. Vazio, ela tem.
+    missing: RwSignal<String>,
 }
 
 impl Viewer {
@@ -66,6 +77,7 @@ impl Viewer {
             at: RwSignal::new(String::new()),
             rest: RwSignal::new(String::new()),
             is_back: RwSignal::new(false),
+            missing: RwSignal::new(String::new()),
         }
     }
 
@@ -158,6 +170,12 @@ fn frame_side(frame: usize, at: usize) -> i32 {
     }
 }
 
+/// O quadro anda à vista ao ir do lugar `before` para o `at`? Num salto, não: a carta viria
+/// de um lado qualquer. E o que ficou para trás troca de lado sem passar pela frente.
+fn slides(frame: usize, before: usize, at: usize) -> bool {
+    before.abs_diff(at) <= 1 && frame_side(frame, before) * frame_side(frame, at) >= 0
+}
+
 #[component]
 pub(crate) fn CardViewer(viewer: Viewer) -> impl IntoView {
     // Enquanto a janela fecha, a carta pode já ter saído.
@@ -168,7 +186,7 @@ pub(crate) fn CardViewer(viewer: Viewer) -> impl IntoView {
             .unwrap_or_default()
     });
     view! {
-        <Dialog modal=viewer.modal title=name>
+        <Dialog modal=viewer.modal title=name placement=Placement::Card>
             {open_cards(viewer, name)}
         </Dialog>
     }
@@ -248,7 +266,7 @@ fn open_cards(viewer: Viewer, name: Memo<String>) -> AnyView {
         <div class="card-steps">
             {step_button(viewer, "Carta anterior", icons::CHEVRON_LEFT, -1)}
             <p role="status" aria-atomic="true">
-                <span class="unseen">{name} ", "</span>
+                <span class="unseen">{name} ", " {viewer.missing} " "</span>
                 {spot}
             </p>
             {step_button(viewer, "Próxima carta", icons::CHEVRON_RIGHT, 1)}
@@ -280,6 +298,37 @@ fn step_button(viewer: Viewer, label: &'static str, icon: &'static str, by: isiz
     .into_any()
 }
 
+/// Acompanha a ampliação da página por pinça. Com ela, o dedo move a vista, e não a carta:
+/// o CSS devolve o gesto ao navegador.
+fn watch_zoom(stage: NodeRef<html::Div>) -> Arc<AtomicBool> {
+    let is_zoomed = Arc::new(AtomicBool::new(false));
+    let Some(viewport) = window().visual_viewport() else {
+        return is_zoomed;
+    };
+    let update = {
+        let (is_zoomed, viewport) = (is_zoomed.clone(), viewport.clone());
+        move || {
+            let is_on = viewport.scale() > 1.01;
+            is_zoomed.store(is_on, Ordering::Relaxed);
+            if let Some(stage) = stage.try_get_untracked().flatten() {
+                let _ = stage.class_list().toggle_with_force("zoomed", is_on);
+            }
+        }
+    };
+    let on_resize = Closure::<dyn Fn()>::new(update.clone());
+    viewport.set_onresize(Some(on_resize.as_ref().unchecked_ref()));
+    // Já ampliada ao abrir.
+    Effect::new(move || {
+        stage.track();
+        update();
+    });
+    let kept = StoredValue::new_local((viewport, on_resize));
+    on_cleanup(move || {
+        kept.try_update_value(|(viewport, _)| viewport.set_onresize(None));
+    });
+    is_zoomed
+}
+
 /// A carta e as duas vizinhas, e o arrastar para o lado. O que anda com o dedo muda direto
 /// no elemento: é um número por quadro, e só o CSS o usa.
 fn stage(viewer: Viewer) -> AnyView {
@@ -294,10 +343,12 @@ fn stage(viewer: Viewer) -> AnyView {
             let _ = web_sys::HtmlElement::style(&stage).set_property("--drag", &dx);
         }
     };
+    let is_zoomed = watch_zoom(node);
     // O mouse tem os botões. O gesto de voltar do Android sai da borda da tela, e a carta
     // fica longe dela; se ele tomar o dedo, chega um `pointercancel`.
     let on_down = move |event: ev::PointerEvent| {
-        if event.is_primary() && event.pointer_type() != "mouse" {
+        let is_zoomed = is_zoomed.load(Ordering::Relaxed);
+        if event.is_primary() && event.pointer_type() != "mouse" && !is_zoomed {
             press.set_value(Some(Press {
                 x: event.client_x(),
                 y: event.client_y(),
@@ -388,12 +439,24 @@ fn frame(viewer: Viewer, frame: usize) -> AnyView {
     });
     // O endereço que não veio.
     let failed = RwSignal::new(None::<String>);
+    // Pedida de novo, ela pode chegar.
+    Effect::new(move || {
+        asked.track();
+        failed.set(None);
+    });
+    let missing = move || match src.get() {
+        None => "Sem imagem desta carta.",
+        src if src == failed.get() => "A imagem não chegou.",
+        Some(_) => "",
+    };
+    // Quem ouve a tela ouve também isto, só da carta em que está.
+    Effect::new(move || {
+        if frame_side(frame, at.get()) == 0 {
+            viewer.missing.set(missing().to_owned());
+        }
+    });
     let blank = move || {
-        let text = match src.get() {
-            None => "Sem imagem desta carta.",
-            src if src == failed.get() => "A imagem não chegou.",
-            Some(_) => return None,
-        };
+        let text = Some(missing()).filter(|text| !text.is_empty())?;
         let name = viewer.card(place()?)?.name;
         Some(view! {
             <div class="card-blank">
@@ -402,21 +465,23 @@ fn frame(viewer: Viewer, frame: usize) -> AnyView {
             </div>
         })
     };
-    let before = AtomicI32::new(0);
+    let before = AtomicUsize::new(at.get_untracked());
     let class = move || {
-        let side = frame_side(frame, at.get());
-        // O que ficou para trás vai para o outro lado sem passar pela frente.
-        let is_jump = side * before.swap(side, Ordering::Relaxed) < 0;
-        match (side, is_jump) {
-            (0, _) => "card-frame",
-            (1, false) => "card-frame after",
-            (1, true) => "card-frame after jump",
-            (_, false) => "card-frame before",
-            (_, true) => "card-frame before jump",
+        let at = at.get();
+        let is_smooth = slides(frame, before.swap(at, Ordering::Relaxed), at);
+        match (frame_side(frame, at), is_smooth) {
+            (0, true) => "card-frame",
+            (0, false) => "card-frame jump",
+            (1, true) => "card-frame after",
+            (1, false) => "card-frame after jump",
+            (_, true) => "card-frame before",
+            (_, false) => "card-frame before jump",
         }
     };
     view! {
         <div class=class aria-hidden=move || (frame_side(frame, at.get()) != 0).to_string()>
+            // Antes da imagem: é por vir depois dele que o CSS a esconde.
+            {blank}
             <img
                 class="card-large"
                 src=asked
@@ -424,7 +489,6 @@ fn frame(viewer: Viewer, frame: usize) -> AnyView {
                 draggable="false"
                 on:error=move |_| failed.set(asked.get_untracked())
             />
-            {blank}
         </div>
     }
     .into_any()
@@ -432,7 +496,7 @@ fn frame(viewer: Viewer, frame: usize) -> AnyView {
 
 #[cfg(test)]
 mod tests {
-    use super::{follow, frame_side, is_enough, side};
+    use super::{follow, frame_side, is_enough, side, slides};
 
     #[test]
     fn a_step_keeps_the_card_of_two_frames() {
@@ -448,6 +512,18 @@ mod tests {
         assert_eq!(shown(1), [Some(0), Some(1), Some(2)]);
         assert_eq!(shown(2), [Some(3), Some(1), Some(2)]);
         assert_eq!(shown(3), [Some(3), Some(4), Some(2)]);
+    }
+
+    #[test]
+    fn only_a_step_slides() {
+        let sliding = |before, at| [0, 1, 2].map(|frame| slides(frame, before, at));
+        // O quadro 0 fica para trás ao ir de 1 para 2, e o 1 ao voltar de 3 para 2.
+        assert_eq!(sliding(1, 2), [false, true, true]);
+        assert_eq!(sliding(3, 2), [true, false, true]);
+        // End e Home, com 3 e com 6 cartas.
+        for (before, at) in [(0, 2), (2, 0), (0, 5), (5, 0)] {
+            assert_eq!(sliding(before, at), [false; 3]);
+        }
     }
 
     #[test]
