@@ -121,14 +121,16 @@ pub(crate) fn question(
 
     if choice.has_collection() && is_here.collection_copies > 0 {
         let is_same = u64::from(is_here.collection_lines) * 2 > u64::from(new.collection_lines);
-        let copies = count(is_here.collection_copies, "carta", "cartas");
-        warnings.push(if is_same {
-            format!(
-                "A coleção vai dobrar: {copies} do arquivo já estão aqui, e entram de novo."
-            )
+        // O número é o do arquivo: quantas dessas cartas há aqui, ele não diz.
+        let copies = count(is_here.collection_copies, "cópia", "cópias");
+        let start = if is_same {
+            "A coleção pode dobrar"
         } else {
-            format!("Parte da coleção vai se repetir: {copies} do arquivo já estão aqui, e entram de novo.")
-        });
+            "Parte da coleção pode se repetir"
+        };
+        warnings.push(format!(
+            "{start}: o arquivo soma {copies} a cartas que já estão na sua coleção."
+        ));
     }
     if choice.has_decks() && is_here.decks > 0 {
         warnings.push(if is_here.decks == 1 {
@@ -206,6 +208,9 @@ pub(crate) fn entered(summary: &ImportSummary) -> Vec<String> {
     } else {
         format!("Seus dados estão aqui: {text}.")
     });
+    if summary.collection_copies > 0 {
+        lines.push("A coleção está guardada, mas a tela dela ainda está em construção.".to_owned());
+    }
     let mut add = |number: u32, one: &str, many: &str| {
         if number > 0 {
             lines.push(format!("{}.", count(number, one, many)));
@@ -237,9 +242,7 @@ pub(crate) fn renamed(summary: &ImportSummary) -> Vec<String> {
 /// O que entrou mudado ou não tem lugar aqui. Cada coisa uma vez só.
 pub(crate) fn notices(summary: &ImportSummary) -> Vec<String> {
     let notices = &summary.notices;
-    let mut lines = vec![
-        "As etiquetas automáticas não foram trazidas: só vêm as que você pôs à mão.".to_owned(),
-    ];
+    let mut lines = Vec::new();
     if notices.finish_unknown > 0 {
         lines.push(
             "O Grimório atual não guarda o acabamento das cartas dos decks: elas entraram como comuns, sem foil."
@@ -251,6 +254,11 @@ pub(crate) fn notices(summary: &ImportSummary) -> Vec<String> {
             lines.push(format!("{}.", count(number, one, many)));
         }
     };
+    add(
+        notices.automatic_tags,
+        "linha tinha etiquetas automáticas, que não vieram: só vêm as que você pôs à mão",
+        "linhas tinham etiquetas automáticas, que não vieram: só vêm as que você pôs à mão",
+    );
     add(
         notices.without_edition,
         "linha está sem edição, para você escolher depois",
@@ -478,7 +486,7 @@ mod tests {
         };
         let all = question(&asked, ImportChoice::Everything, day).warnings;
         assert!(
-            all[0].starts_with("A coleção vai dobrar: 3.300 cartas"),
+            all[0].starts_with("A coleção pode dobrar: o arquivo soma 3.300 cópias"),
             "{all:?}"
         );
         assert!(all[1].starts_with("1 deck do arquivo"), "{all:?}");
@@ -497,7 +505,7 @@ mod tests {
         };
         let part = question(&part, ImportChoice::Everything, day).warnings;
         assert!(
-            part[0].starts_with("Parte da coleção vai se repetir: 12 cartas"),
+            part[0].starts_with("Parte da coleção pode se repetir: o arquivo soma 12 cópias"),
             "{part:?}"
         );
     }
@@ -586,6 +594,7 @@ mod tests {
             loose_tags: 1,
             notices: ImportNotices {
                 finish_unknown: 9,
+                automatic_tags: 1,
                 wishlist: 2,
                 ..ImportNotices::default()
             },
@@ -602,12 +611,17 @@ mod tests {
         let notices = notices(&summary);
         assert_eq!(notices.len(), 4);
         assert_eq!(
+            notices[1],
+            "1 linha tinha etiquetas automáticas, que não vieram: só vêm as que você pôs à mão."
+        );
+        assert_eq!(
             notices[2],
             "1 etiqueta sua não tinha o nome no arquivo: ficou com um parecido, sem acentos."
         );
         assert_eq!(notices[3], "2 cartas da lista de desejos não vieram.");
-        let automatic = notices.iter().filter(|line| line.contains("automáticas"));
-        assert_eq!(automatic.count(), 1);
+        // Sem nada disso no arquivo, nada a dizer.
+        let nothing = ImportSummary::default();
+        assert_eq!(super::notices(&nothing), Vec::<String>::new());
     }
 
     #[test]

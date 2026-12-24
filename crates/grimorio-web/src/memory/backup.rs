@@ -158,6 +158,7 @@ fn summary(choice: ImportChoice, decks: Vec<ImportedDeck>) -> ImportSummary {
         lost_editions,
         notices: ImportNotices {
             finish_unknown: 1_140,
+            automatic_tags: 87,
             without_edition: 230,
             notes: 1,
             wishlist: 14,

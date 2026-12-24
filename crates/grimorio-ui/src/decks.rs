@@ -114,7 +114,8 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
         Shown::Empty => view! {
             <EmptyState title="Nenhum deck" text="Toque no + para criar o primeiro.">
                 <p class="state-link">
-                    "Já usa o Grimório atual? " <a href="/configuracoes">"Traga seus dados."</a>
+                    "Os seus decks do Grimório atual podem vir para cá: "
+                    <a href="/configuracoes">"Trazer meus decks"</a>
                 </p>
             </EmptyState>
         }

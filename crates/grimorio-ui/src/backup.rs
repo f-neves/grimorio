@@ -4,7 +4,11 @@
 //! O estado vive com a tela, e não com a janela: fechá-la no meio pergunta antes de largar o
 //! arquivo, e o resumo continua lá para quem a reabre.
 
-use std::rc::Rc;
+use std::{
+    rc::Rc,
+    sync::atomic::{AtomicU32, Ordering},
+    time::Duration,
+};
 
 use grimorio_core::{
     backup::{BackupAnswer, BackupQuestion, BackupStore, MOST_BYTES},
@@ -34,6 +38,31 @@ use crate::{
 
 /// Quanto do arquivo vai de cada vez, em bytes.
 const PART: u32 = 1024 * 1024;
+
+/// Enquanto isto não passa, o sim da pergunta não vale: ela pode aparecer debaixo do segundo
+/// toque de quem tocou duas vezes em "Trazer".
+const HOLD: Duration = Duration::from_millis(600);
+
+/// O que o banco diz quando não tem mais o arquivo, como depois de outra aba o usar.
+const NO_FILE: &str = "pedaço de backup sem começo";
+const LOST: &str = "O arquivo se perdeu no caminho. Escolha de novo.";
+
+/// Muda a cada arquivo, seja qual for a janela que o mandou: o banco só guarda um, e quem
+/// ficou para trás não pode largar o do outro.
+static TURN: AtomicU32 = AtomicU32::new(0);
+
+fn next_turn() -> u32 {
+    TURN.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// O arquivo ainda é o desta vez?
+fn still(turn: u32) -> Result<(), Stop> {
+    if TURN.load(Ordering::Relaxed) == turn {
+        Ok(())
+    } else {
+        Err(Stop::Dropped)
+    }
+}
 
 /// O que a janela mostra.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,8 +105,6 @@ struct Backup {
     /// A pergunta antes de largar o arquivo.
     leaving: Modal,
     step: RwSignal<Step>,
-    /// Muda a cada arquivo: o envio do anterior para.
-    turn: StoredValue<u32>,
     /// Por que é preciso escolher de novo.
     problem: RwSignal<String>,
     /// Quanto já foi, e o tamanho do arquivo.
@@ -94,25 +121,12 @@ impl Backup {
         matches!(step, Step::Send | Step::Read | Step::Choose | Step::Ask)
     }
 
-    fn still(self, turn: u32) -> Result<(), Stop> {
-        if self.turn.try_get_value() == Some(turn) {
-            Ok(())
-        } else {
-            Err(Stop::Dropped)
-        }
-    }
-
-    fn next_turn(self) -> u32 {
-        self.turn.update_value(|turn| *turn += 1);
-        self.turn.get_value()
-    }
-
     /// Manda o arquivo escolhido e mostra o que há nele.
     fn start(self, file: web_sys::File) {
         if self.step.get_untracked() != Step::Pick {
             return;
         }
-        let turn = self.next_turn();
+        let turn = next_turn();
         let store = self.store.get_value();
         self.problem.set(String::new());
         self.question.set(None);
@@ -134,11 +148,16 @@ impl Backup {
                 Stop::Unreadable => {
                     "Este arquivo não está no aparelho. Baixe-o antes e escolha de novo.".to_owned()
                 }
+                // Com o banco noutra aba, ou caído, o que tinha chegado se foi.
+                Stop::Refused(StoreError::InUse | StoreError::Interrupted) => LOST.to_owned(),
                 Stop::Refused(error) => self.explain(&error),
             };
+            if still(turn).is_err() {
+                return;
+            }
             // O que já chegou ocupa espaço até alguém largar.
             let _ = store.cancel().await;
-            if self.still(turn).is_ok() {
+            if still(turn).is_ok() {
                 self.fail(problem);
             }
         });
@@ -169,24 +188,25 @@ impl Backup {
         store.begin(size).await?;
         let mut at = 0;
         while at < size {
-            self.still(turn)?;
+            still(turn)?;
             let end = size.min(at + PART);
             let part = read_part(file, at, end).await.ok_or(Stop::Unreadable)?;
-            self.still(turn)?;
+            still(turn)?;
             store.append(at, part).await?;
-            self.still(turn)?;
+            still(turn)?;
             at = end;
             self.sent.set((at, size));
         }
         self.step.set(Step::Read);
         let content = store.read().await?;
-        self.still(turn)?;
+        still(turn)?;
         Ok(content)
     }
 
     /// Por que não deu, numa frase inteira.
     fn explain(self, error: &StoreError) -> String {
         match error {
+            StoreError::Invalid(reason) if reason == NO_FILE => LOST.to_owned(),
             StoreError::Invalid(reason) => sentence(reason),
             error => self.access.explain(error),
         }
@@ -203,7 +223,7 @@ impl Backup {
         if !step.is_some_and(Self::is_holding) {
             return;
         }
-        self.next_turn();
+        next_turn();
         self.question.set(None);
         self.problem.set(String::new());
         self.step.set(Step::Pick);
@@ -220,6 +240,7 @@ impl Backup {
             return;
         }
         self.step.set(Step::Save);
+        let turn = TURN.load(Ordering::Relaxed);
         let store = self.store.get_value();
         let choice = self.choice.get_untracked();
         let confirmation = self
@@ -238,20 +259,26 @@ impl Backup {
                     Step::Ask
                 }
                 Err(error) => {
-                    let is_refused = matches!(error, StoreError::Invalid(_));
                     let after = store.last().await;
-                    let has_entered = match (before, after) {
-                        _ if is_refused => Some(false),
-                        (Ok(before), Ok(after)) => Some(before != after),
-                        _ => None,
+                    let has_entered = match (&error, before, after) {
+                        // Estes vêm antes de o banco gravar.
+                        (StoreError::Invalid(_) | StoreError::InUse, ..) => Some(false),
+                        (_, Ok(before), Ok(after)) => Some(before != after),
+                        // A resposta se perdeu, ou não se entendeu.
+                        (StoreError::Interrupted | StoreError::OutdatedPage, ..) => None,
+                        _ => Some(false),
                     };
                     if has_entered == Some(true) {
                         Step::Entered
                     } else {
-                        let _ = store.cancel().await;
+                        if still(turn).is_ok() {
+                            let _ = store.cancel().await;
+                        }
                         let why = self.explain(&error);
                         let _ = self.problem.try_set(if has_entered.is_none() {
                             format!("{why} Não dá para saber se os dados entraram: olhe seus decks antes de tentar de novo.")
+                        } else if why == LOST {
+                            why
                         } else {
                             format!("{why} Nada foi gravado.")
                         });
@@ -268,7 +295,7 @@ impl Backup {
                 self.data.check();
             }
             // Ninguém ficou para responder à pergunta.
-            if self.step.try_set(step).is_some() && step == Step::Ask {
+            if self.step.try_set(step).is_some() && step == Step::Ask && still(turn).is_ok() {
                 let _ = store.cancel().await;
             }
         });
@@ -342,7 +369,6 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
         modal,
         leaving: Modal::new(),
         step: RwSignal::new(Step::Pick),
-        turn: StoredValue::new(0),
         problem: RwSignal::new(String::new()),
         sent: RwSignal::new((0, 0)),
         content: RwSignal::new(ImportTotals::default()),
@@ -396,7 +422,10 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
                     "Seus dados entraram, mas o resumo se perdeu no caminho.",
                 ),
                 notices_here(),
-                end_buttons(&backup),
+                end_buttons(&backup, {
+                    let choice = backup.choice.get_untracked();
+                    choice.has_decks() && backup.content.read_untracked().decks > 0
+                }),
             ],
         ),
         Step::Done => summary(&backup),
@@ -624,16 +653,24 @@ fn ask(backup: &Backup) -> AnyView {
         backup.question.set(None);
         backup.step.set(Step::Choose);
     };
+    let is_held = RwSignal::new(true);
+    set_timeout(
+        move || {
+            let _ = is_held.try_set(false);
+        },
+        HOLD,
+    );
+    let confirm = view! {
+        <Button kind=ButtonKind::Danger disabled=is_held on_click=move || backup.save()>
+            "Trazer mesmo assim"
+        </Button>
+    };
     parts.extend([
         say("", "Não há como desfazer."),
         notices_here(),
         row(vec![
             button(ButtonKind::Ghost, "Voltar".to_owned(), Callback::new(back)),
-            button(
-                ButtonKind::Danger,
-                "Trazer mesmo assim".to_owned(),
-                Callback::new(move |()| backup.save()),
-            ),
+            confirm.into_any(),
         ]),
     ]);
     page("Já há dados neste aparelho", parts)
@@ -642,12 +679,16 @@ fn ask(backup: &Backup) -> AnyView {
 fn summary(backup: &Backup) -> AnyView {
     let backup = *backup;
     let mut parts = Vec::new();
+    let mut has_decks = false;
     // Sem nada a dizer, a parte não aparece.
-    let mut add = |title: &'static str, lines: Vec<String>, more: u32| {
+    let mut add = |title: &'static str, hint: &'static str, lines: Vec<String>, more: u32| {
         if lines.is_empty() {
             return;
         }
         parts.push(view! { <h3 class="backup-title">{title}</h3> }.into_any());
+        if !hint.is_empty() {
+            parts.push(say("deck-hint", hint));
+        }
         parts.push(list("check-warnings", lines));
         if more > 0 {
             parts.push(say("deck-hint", &format!("E mais {more}.")));
@@ -657,19 +698,22 @@ fn summary(backup: &Backup) -> AnyView {
         if let Some(ImportDone { summary, .. }) = done {
             let lost = &summary.lost_editions;
             let left = &summary.left_out;
-            add("O que entrou", entered(summary), 0);
-            add("Decks com outro nome", renamed(summary), 0);
+            has_decks = !summary.decks.is_empty();
+            add("O que entrou", "", entered(summary), 0);
+            add("Decks com outro nome", "", renamed(summary), 0);
             add(
                 "Cartas que perderam a edição",
+                "Este resumo some quando você sai desta tela. Se for precisar da lista, anote antes.",
                 lost.first.iter().map(lost_edition).collect(),
                 lost.more,
             );
             add(
                 "O que ficou de fora",
+                "",
                 left.first.iter().map(left_out).collect(),
                 left.more,
             );
-            add("Bom saber", notices(summary), 0);
+            add("Bom saber", "", notices(summary), 0);
         }
     });
     parts.extend([
@@ -678,17 +722,23 @@ fn summary(backup: &Backup) -> AnyView {
             "As imagens que faltam chegam aos poucos, pela internet. Você já pode usar tudo.",
         ),
         notices_here(),
-        end_buttons(&backup),
+        end_buttons(&backup, has_decks),
     ]);
     page("Dados trazidos", parts)
 }
 
-fn end_buttons(backup: &Backup) -> AnyView {
+/// Sem deck nenhum a ver, a tela deles diria que não veio nada.
+fn end_buttons(backup: &Backup, has_decks: bool) -> AnyView {
     let backup = *backup;
-    let see = move |()| {
-        backup
-            .modal
-            .close_then(|| navigate("/", NavigateOptions::default()));
+    let (label, end) = if has_decks {
+        let see = move |()| {
+            backup
+                .modal
+                .close_then(|| navigate("/", NavigateOptions::default()));
+        };
+        ("Ver meus decks", Callback::new(see))
+    } else {
+        ("Fechar", Callback::new(move |()| backup.modal.close()))
     };
     row(vec![
         button(
@@ -696,11 +746,7 @@ fn end_buttons(backup: &Backup) -> AnyView {
             "Trazer outro".to_owned(),
             Callback::new(move |()| backup.restart()),
         ),
-        button(
-            ButtonKind::Primary,
-            "Ver meus decks".to_owned(),
-            Callback::new(see),
-        ),
+        button(ButtonKind::Primary, label.to_owned(), end),
     ])
 }
 

@@ -1,5 +1,5 @@
 // Prova de "Trazer meus dados", da tela ao banco de verdade: um arquivo que não é backup, um
-// largado no meio, a primeira entrada, o deck recarregado, a segunda entrada, com a pergunta, e
+// largado no meio, um perdido para outra aba, a primeira entrada, o deck recarregado, a segunda entrada, com a pergunta, e
 // um do tamanho dos de verdade. Os backups são inventados e feitos na hora. O Scryfall é de mentira, com as respostas gravadas do
 // `grimorio-scryfall`, e nada sai para a internet.
 //
@@ -44,7 +44,7 @@ const file = backup('mtgdecks-backup-inventado.db', `
   INSERT INTO decks (id, name, created_at) VALUES (1, 'Azul', 2), (2, 'Outro', 1);
   INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at, tags, tags_src) VALUES
     (1, 'Opt', '${idOf('Opt')}', 4, 5, '["u:minha-remocao"]', 'manual'),
-    (1, 'Cancel', '${idOf('Cancel')}', 2, 5, NULL, NULL),
+    (1, 'Cancel', '${idOf('Cancel')}', 2, 5, '["ramp"]', 'auto'),
     (1, 'Carta de casa', NULL, 1, 5, NULL, NULL),
     (2, 'Opt', '${idOf('Opt')}', 1, 5, NULL, NULL);
   INSERT INTO collection (name, match_key, scryfall_id, quantity, added_at) VALUES
@@ -77,6 +77,19 @@ function tools() {
   globalThis.ui = {
     text,
     button: (label) => all('dialog[open] button').find((button) => text(button) === label),
+    // O maior arquivo da pasta em que o backup chega.
+    arriving: async () => {
+      const largest = async (folder) => {
+        let most = 0;
+        for await (const entry of folder.values()) {
+          const size = entry.kind === 'file' ? (await entry.getFile()).size : await largest(entry);
+          most = Math.max(most, size);
+        }
+        return most;
+      };
+      const root = await navigator.storage.getDirectory();
+      return largest(await root.getDirectoryHandle('grimorio-backup'));
+    },
     step: () => all('dialog[open] .backup-step :is(p, li, h3)').map(text).filter(Boolean).join('\n'),
     problem: () => text(document.querySelector('dialog[open] .check-failed')),
     decks: () => all('[data-deck-name]').map(text).sort().join(', '),
@@ -118,6 +131,10 @@ async function prove(browser, origin) {
     }
     return Date.now() - start;
   };
+  const arriving = async () => {
+    const { result } = await send('Runtime.evaluate', { expression: 'ui.arriving()', awaitPromise: true });
+    return result.value;
+  };
   const says = async (what, ...lines) => {
     const step = await run('ui.step()');
     const missing = lines.filter((line) => !step.includes(line));
@@ -158,8 +175,16 @@ async function prove(browser, origin) {
   const bar = `document.querySelector('dialog[open] progress')`;
   await wait('o envio no meio', `${bar}?.value > 5e6`);
   expect('largado no meio', true, await run(`${bar}.value < ${bar}.max`));
+  // O lugar do arquivo inteiro é tomado de uma vez.
+  expect('o arquivo que chega ocupa o aparelho', true, (await arriving()) > 100e6);
   await run(`ui.button('Cancelar').click()`);
   await until('a janela fechada', `!document.querySelector('dialog[open]')`);
+  let kept = await arriving();
+  for (let turn = 0; kept > 100_000 && turn < 40; turn += 1) {
+    await sleep(50);
+    kept = await arriving();
+  }
+  expect('e some com o cancelar', true, kept < 100_000);
   await open('/');
   await until('a lista vazia', `document.querySelector('[data-decks=empty]')`);
   console.log('passou nada do largado entrou');
@@ -167,11 +192,25 @@ async function prove(browser, origin) {
   await open('/configuracoes');
   await bring();
   await choose(file);
+  const bringAll = `ui.button('Trazer 2 decks e 3 cartas da coleção')`;
+  await until('o arquivo lido', bringAll);
+  const other = await openTab(browser, `${origin}/`, script);
+  await other.until('o aviso de outra aba', `document.querySelector('[data-other-tab] button')`);
+  await other.run(`document.querySelector('[data-other-tab] button').click()`);
+  await other.until('o banco na outra aba', `document.querySelector('[data-decks=empty]')`);
+  await other.send('Page.close').catch(() => {});
+  await until('o banco de volta', `!ui.button('Usar nesta aba') && ${bringAll}`);
+  await run(`${bringAll}.click()`);
+  await until('o aviso de que se perdeu', 'ui.problem()');
+  expect('perdido para outra aba', 'O arquivo se perdeu no caminho. Escolha de novo.', await run('ui.problem()'));
+  await choose(file);
   await press('Trazer 2 decks e 3 cartas da coleção');
   await until('o resumo', `ui.button('Ver meus decks')`);
   await says(
     'o resumo da primeira entrada',
     'Seus dados estão aqui: 2 decks (8 cartas) e 3 cartas da coleção.',
+    'A coleção está guardada',
+    '1 linha tinha etiquetas automáticas',
     '1 etiqueta sua não tinha o nome no arquivo',
     '1 linha está sem edição, para você escolher depois.',
   );
@@ -186,7 +225,7 @@ async function prove(browser, origin) {
   await choose(file);
   await press('Trazer 2 decks e 3 cartas da coleção');
   await until('a pergunta', `ui.button('Trazer mesmo assim')`);
-  await says('a pergunta da segunda entrada', 'A coleção vai dobrar: 3 cartas', '2 decks do arquivo têm o nome');
+  await says('a pergunta da segunda entrada', 'A coleção pode dobrar: o arquivo soma 3 cópias', '2 decks do arquivo têm o nome');
   expect('o sim não tem o foco', false, await run(`document.activeElement === ui.button('Trazer mesmo assim')`));
   await press('Voltar');
   await press('Trazer 2 decks e 3 cartas da coleção');
