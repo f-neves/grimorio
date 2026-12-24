@@ -1406,6 +1406,17 @@ body:has(dialog[open]) .shell-notices {
   padding: var(--space-xl) 0;
 }
 
+/* No lugar do que ainda não chegou. */
+.part-wait {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.part-wait > .button {
+  align-self: center;
+}
+
 .searching progress {
   width: 100%;
   max-width: 320px;
@@ -1476,6 +1487,7 @@ body:has(dialog[open]) .shell-notices {
 }
 
 /* Ao receber o foco, o título da janela continua à vista. */
+.part-wait:focus,
 .searching:focus,
 .check-list:focus {
   scroll-margin-top: 100px;

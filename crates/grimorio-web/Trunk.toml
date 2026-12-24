@@ -20,7 +20,7 @@ watch = [".", "../grimorio-ui"]
 addresses = ["127.0.0.1"]
 port = 8123
 
-# Na montagem de publicação, separa o pedaço do deck (`crates/grimorio-ui/src/deck_code.rs`).
+# Na montagem de publicação, separa os pedaços (`crates/grimorio-ui/src/deck_code.rs`).
 # Na de desenvolvimento não faz nada.
 [[hooks]]
 stage = "post_build"

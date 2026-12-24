@@ -158,6 +158,29 @@ impl Store {
         Ok(())
     }
 
+    /// Lê o arquivo que chegou e diz o que há nele, sem gravar nada. O que foi lido fica à
+    /// espera do `finish`.
+    pub fn read_backup(&mut self) -> Outcome<ImportTotals> {
+        let ready = self.ready()?;
+        let totals = ready.backup.content.totals();
+        self.backup = Some(Incoming::Read(ready));
+        Ok(totals)
+    }
+
+    /// O arquivo lido, agora ou antes. Com um erro, é preciso começar de novo.
+    fn ready(&mut self) -> Outcome<Box<Ready>> {
+        match self.backup.take().ok_or_else(not_started)? {
+            Incoming::Arriving { got, size, .. } if got < size => {
+                Err(refused("o arquivo chegou cortado"))
+            }
+            Incoming::Arriving { head, size, .. } if head != HEADER || size < 512 => {
+                Err(not_ours())
+            }
+            Incoming::Arriving { file, .. } => Ok(Box::new(read(&file.finish()?)?)),
+            Incoming::Read(ready) => Ok(ready),
+        }
+    }
+
     /// Lê o arquivo que chegou e grava o que foi escolhido, ou nada. Se o banco já tem algo
     /// do que foi escolhido e a confirmação não é a deste arquivo, pergunta.
     pub fn finish_backup(
@@ -165,16 +188,7 @@ impl Store {
         choice: ImportChoice,
         confirmation: Option<&ImportConfirmation>,
     ) -> Outcome<BackupAnswer> {
-        let ready = match self.backup.take().ok_or_else(not_started)? {
-            Incoming::Arriving { got, size, .. } if got < size => {
-                return Err(refused("o arquivo chegou cortado"));
-            }
-            Incoming::Arriving { head, size, .. } if head != HEADER || size < 512 => {
-                return Err(not_ours());
-            }
-            Incoming::Arriving { file, .. } => Box::new(read(&file.finish()?)?),
-            Incoming::Read(ready) => ready,
-        };
+        let ready = self.ready()?;
         if !ready.backup.has(choice) {
             self.backup = Some(Incoming::Read(ready));
             return Err(refused(if choice == ImportChoice::Decks {
