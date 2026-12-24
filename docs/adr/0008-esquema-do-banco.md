@@ -27,4 +27,4 @@ A migração 0001 pode mudar enquanto nenhum banco criado por ela estiver fora d
 
 **Fechou em 22/12/2026**, no merge do PR 27 (`dc41a1a`). O teste de subida parte de cada versão, com os dados de `migrations/dados`, e confere que nenhuma linha muda, além de `integrity_check` e `foreign_key_check`. Cada merge no `main` publica um APK de teste, então uma migração fecha no merge do PR que a traz.
 
-**Migração 0006 (24/12/2026):** só dados. Nas impressões `transform` e `modal_dfc`, a cor passa da soma das duas faces à da face da frente.
+**Migração 0006 (24/12/2026):** só dados. Nas impressões `transform` e `modal_dfc`, a cor passa da soma das duas faces à da face da frente: ficam as que estão no custo dela, a parte de `mana_cost` antes de " // ". Limite: a coluna só junta as faces que têm custo, então uma frente sem custo com verso que tem ficaria com a cor do verso. Nenhuma carta é assim hoje. O índice de nomes de antes de 2027 passa pela mesma conta quando é lido, para não desfazer a correção.

@@ -4,6 +4,10 @@
 -- campo. Saem as que não estão no custo da frente, a parte antes de " // ". Medido no Scryfall
 -- em 24/12/2026: são 492 cartas nestes dois leiautes, 77 com a soma errada, e a conta acerta
 -- todas. Não serve para as que vierem depois: uma frente pode ter cor sem ter custo.
+--
+-- Limite: `mana_cost` só junta as faces que têm custo. Numa frente sem custo com verso que tem,
+-- o que está antes de " // " é o custo do verso, e a cor dele ficaria. Nenhuma carta é assim
+-- hoje.
 WITH fronts AS (
   SELECT id, substr(mana_cost, 1, instr(mana_cost || ' // ', ' // ') - 1) AS cost
   FROM printings
