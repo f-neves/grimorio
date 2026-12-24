@@ -18,13 +18,13 @@ use leptos::{ev, prelude::*, wasm_bindgen::JsCast, web_sys};
 use leptos_router::hooks::use_params_map;
 
 use crate::{
-    DialogNotices, Notices,
-    add_card::{AddCard, Cards, focus_on},
+    Notices,
+    add_card::{AddCard, Cards},
     browser::decimal,
     deck_code::{Code, DeckCode, ListCode},
     deck_list::DeckList,
     deck_view::{Filter, Order, Section, ZONES, colors, sections, zone_label},
-    dialogs::{Action, ActionMenu, ConfirmDialog, Dialog, Placement},
+    dialogs::{Action, ActionMenu, ConfirmDialog, Dialog},
     failure::can_retry,
     icons,
     images::{ART, LARGE, SMALL, card_image},

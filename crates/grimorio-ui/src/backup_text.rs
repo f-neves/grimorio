@@ -30,7 +30,7 @@ fn count(number: impl Into<u64>, one: &str, many: &str) -> String {
 }
 
 /// "a", "a e b".
-fn join(parts: Vec<String>) -> String {
+fn join(parts: &[String]) -> String {
     parts.join(" e ")
 }
 
@@ -45,7 +45,7 @@ fn contents(decks: u32, deck_copies: Option<u64>, copies: u64, choice: ImportCho
     if choice.has_collection() && copies > 0 {
         parts.push(count(copies, "carta da coleção", "cartas da coleção"));
     }
-    join(parts)
+    join(&parts)
 }
 
 fn totals_text(totals: &ImportTotals, choice: ImportChoice) -> String {

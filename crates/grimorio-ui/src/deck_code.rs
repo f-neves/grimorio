@@ -17,7 +17,7 @@ use leptos::{
 use wasm_bindgen_futures::JsFuture;
 
 use crate::{
-    backup::{BackupSlots, BackupView, import_backup},
+    backup::{BackupView, import_backup},
     deck_screen::deck_view,
     import_list::{ImportSlots, import_list},
     open_deck::OpenDeck,
