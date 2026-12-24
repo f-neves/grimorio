@@ -213,7 +213,9 @@ class Session private constructor(private val folder: File, private var info: JS
 
     private fun isWhole(place: File) = runCatching {
         val files = filesIn(record(place))
-        files.any { it.getString("name") == PHOTO } && files.all { File(place, it.getString("name")).length() == it.getLong("bytes") }
+        // Pela lista da pasta, como a cópia faz: o que ela não mostra não se copia.
+        val sizes = list(place).associate { it.name to it.length() }
+        files.any { it.getString("name") == PHOTO } && files.all { sizes[it.getString("name")] == it.getLong("bytes") }
     }.getOrDefault(false)
 
     /** Até `count` capturas, uma de cada condição e pilha por vez, para nenhuma ficar de fora. */
@@ -260,6 +262,13 @@ class Session private constructor(private val folder: File, private var info: JS
                 done += entry.size
                 progress(done)
             }
+        }
+        // O que cada carta anotou tem de estar na cópia: a lista pode ter vindo sem uma foto.
+        val sizes = packed.associate { it.name to it.size }
+        for (card in 1..cards) if (isTaken(card, condition)) {
+            val place = taken(card, condition)
+            val isAll = filesIn(record(place)).all { sizes["${round.key}-${folder.name}/${place.name}/${it.getString("name")}"] == it.getLong("bytes") }
+            check(isAll) { "a carta $card não entrou inteira na cópia" }
         }
         return packed
     }

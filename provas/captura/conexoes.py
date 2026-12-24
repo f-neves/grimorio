@@ -36,10 +36,14 @@ KNOWN = {
     # Procura endereços de rua num texto, sem abrir página.
     ("Landroidx/core/text/util/LinkifyCompat;", "Landroid/webkit/WebView;"),
 }
-USES = re.compile(r"Lkotlin/io/TextStreamsKt;\.readBytes:|Lcom/google/common/io/Resources;|Landroidx/core/net/DatagramSocketWrapper|Landroidx/core/text/util/LinkifyCompat;")
-# As próprias bibliotecas desses casos, por dentro.
-HOMES = ("Lkotlin/io/", "Lcom/google/common/io/", "Landroidx/core/net/", "Landroidx/core/text/",
-         "Lcom/google/common/reflect/ClassPath$ResourceInfo;")  # esta lê os arquivos do próprio aplicativo
+# Quem usa um desses casos também tem de ser conhecido: a própria biblioteca, por dentro.
+USES = {
+    "Lkotlin/io/TextStreamsKt;.readBytes:": ("Lkotlin/io/",),
+    # O ResourceInfo lê os arquivos do próprio aplicativo.
+    "Lcom/google/common/io/Resources;": ("Lcom/google/common/io/", "Lcom/google/common/reflect/ClassPath$ResourceInfo;"),
+    "Landroidx/core/net/DatagramSocketWrapper": ("Landroidx/core/net/",),
+    "Landroidx/core/text/util/LinkifyCompat;": ("Landroidx/core/text/",),
+}
 NATIVE = {"socket", "connect", "getaddrinfo", "gethostbyname", "sendto", "sendmsg", "android_getaddrinfofornetwork"}
 
 
@@ -70,7 +74,7 @@ with zipfile.ZipFile(sys.argv[1]) as apk, tempfile.TemporaryDirectory() as folde
             for line in dump.stdout:
                 if "Class descriptor" in line:
                     owner = line.split("'")[1]
-                elif "invoke-" in line and not owner.startswith(HOMES) and USES.search(line):
+                elif "invoke-" in line and any(use in line and not owner.startswith(homes) for use, homes in USES.items()):
                     found.append(f"{owner} usa um dos casos conhecidos: {line.split('}, ')[-1].strip()}")
                 elif "invoke-" in line and (call := OPENS.search(line)):
                     if owner.startswith(OURS):

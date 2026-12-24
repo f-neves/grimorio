@@ -380,6 +380,22 @@ class SessionTest {
     }
 
     @Test
+    fun `foto que some antes da lista interrompe a copia`() {
+        take(1, "foto")
+        take(2, "outra")
+        assertTrue(File(folder, "002-boa/foto.jpg").delete())
+        assertThrows(IllegalStateException::class.java) { session.pack(good, java.io.ByteArrayOutputStream()) {} }
+    }
+
+    @Test
+    fun `carta com pasta que nao se le conta como problema`() {
+        take(1, "foto")
+        take(2, "outra")
+        disk.hides = { it.name == "002-boa" }
+        assertEquals(listOf(2), session.damaged(good))
+    }
+
+    @Test
     fun `foto que some depois de listada interrompe a copia`() {
         take(1, "foto")
         disk.afterList = { if (it.name == "001-boa") assertTrue(File(it, "foto.jpg").delete()) }
