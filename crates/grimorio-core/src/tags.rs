@@ -57,7 +57,7 @@ pub struct TagEdit {
 pub trait TagStore {
     /// As fixas, na ordem delas, e depois as outras, pelo nome.
     fn list(&self) -> Reply<Vec<Tag>>;
-    /// Sem cor, ganha uma da paleta.
+    /// Sem cor, ganha uma da paleta. Com [`MOST_TAGS`] do usuário, é `TooManyTags`.
     fn create(&self, label: String, color: Option<String>) -> Reply<TagCreated>;
     /// O nome de outra é `NameTaken`. A fixa é `Invalid`.
     fn update(&self, tag: TagKey, change: TagChange) -> Reply<Tag>;
@@ -101,6 +101,10 @@ pub const GRAY: &str = "#888888";
 /// O nome mais comprido que se pode escrever, em letras. O que veio de um arquivo fica como é.
 pub const LONGEST_LABEL: usize = 60;
 
+/// Com tantas etiquetas do usuário, contando as importadas, não se cria outra à mão. É também o
+/// que cabe num arquivo.
+pub const MOST_TAGS: usize = 5_000;
+
 /// As fixas, sem dizer em quantas linhas estão.
 pub fn fixed_tags() -> impl Iterator<Item = Tag> {
     FIXED.iter().map(|(key, label, color)| Tag {
@@ -127,11 +131,98 @@ pub fn key_label(key: &str) -> String {
     if label.is_empty() { key } else { label }.to_owned()
 }
 
-/// O nome numa linha só, sem sinais de controle nem espaços repetidos. `None` se não sobra nada.
+/// A chave de uma etiqueta cuja chave própria já é de outra: a dela com um número. O espaço, que
+/// [`tag_key`] nunca deixa, a separa da etiqueta chamada "Combo 2".
+pub fn numbered_key(key: &TagKey, is_taken: impl Fn(&TagKey) -> bool) -> TagKey {
+    let mut number = 2_u32;
+    loop {
+        let numbered = TagKey(format!("{} {number}", key.0));
+        if !is_taken(&numbered) {
+            return numbered;
+        }
+        number += 1;
+    }
+}
+
+/// O nome para comparar: sem caixa, acento nem espaço sobrando, e sem o sinal que só escolhe
+/// entre o emoji colorido e o de uma cor.
+pub fn label_name(label: &str) -> String {
+    normalize_name(&label.replace(['\u{fe0e}', '\u{fe0f}'], ""))
+}
+
+/// O mesmo, com o hífen que a chave põe no lugar do espaço: "Meu Combo" é o nome que
+/// `u:meu-combo` diz.
+pub fn label_slug(label: &str) -> String {
+    label_name(label).replace(' ', "-")
+}
+
+/// Sinais que não ocupam lugar nem compõem nada, e que fariam dois nomes iguais na tela serem
+/// etiquetas diferentes, e os de direção, que virariam o texto do avesso.
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0001}')
+}
+
+/// Liga duas letras ou dois emoji, ou os separa.
+fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200c}' | '\u{200d}')
+}
+
+/// Escolhe a forma do sinal de antes: emoji, ideograma ou letra mongol.
+fn is_selector(c: char) -> bool {
+    matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{180b}'..='\u{180d}' | '\u{180f}'
+        | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// Diz de que lugar é a bandeira.
+fn is_flag_letter(c: char) -> bool {
+    matches!(c, '\u{e0020}'..='\u{e007f}')
+}
+
+/// Ocupa lugar, e não se vê nada nele.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
+        )
+}
+
+/// Tira o que não se vê. O que compõe letra ou emoji só fica onde compõe.
+fn visible(label: &str) -> String {
+    const KEYCAP: char = '\u{20e3}';
+    let mut out = String::with_capacity(label.len());
+    let mut rest = label.chars().filter(|c| !is_invisible(*c)).peekable();
+    while let Some(c) = rest.next() {
+        let last = out.chars().next_back().filter(|last| !is_blank(*last));
+        let next = rest.peek().copied().filter(|next| !is_blank(*next));
+        let stays = if is_joiner(c) {
+            // As letras latinas, gregas, cirílicas e hebraicas não se ligam.
+            let is_linked = |c: char| c >= '\u{600}' && !is_joiner(c);
+            last.is_some_and(is_linked) && next.is_some_and(|c| is_linked(c) && !is_selector(c))
+        } else if is_selector(c) {
+            last.is_some_and(|last| {
+                !(is_joiner(last) || is_selector(last) || last.is_ascii()) || next == Some(KEYCAP)
+            })
+        } else if is_flag_letter(c) {
+            last.is_some_and(|last| last == '\u{1f3f4}' || is_flag_letter(last))
+        } else {
+            true
+        };
+        if stays {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// O nome numa linha só, sem sinais de controle nem outros que não se veem, e sem espaços
+/// repetidos. `None` se nada nele se vê.
 pub fn clean_label(label: &str) -> Option<String> {
-    let label = label.replace(|c: char| c.is_control(), " ");
+    let label = visible(&label.replace(|c: char| c.is_control(), " "));
     let words: Vec<_> = label.split_whitespace().collect();
-    Some(words.join(" ")).filter(|label| !label.is_empty())
+    Some(words.join(" ")).filter(|label| !label.chars().all(is_blank))
 }
 
 /// A cor em minúsculas, se é `#rrggbb`: ela vai para o estilo da tela.
@@ -158,12 +249,54 @@ mod tests {
         assert_eq!(key_label("u:meu-combo"), "meu-combo");
         assert_eq!(key_label("outra"), "outra");
         assert_eq!(key_label("u:"), "u:");
+        let combo = tag_key("Combo");
+        let second = numbered_key(&combo, |_| false);
+        assert_ne!(second, tag_key("Combo 2"));
+        let third = numbered_key(&combo, |key| *key == second);
+        assert_eq!((&*second.0, &*third.0), ("u:combo 2", "u:combo 3"));
     }
 
     #[test]
     fn labels_and_colors_are_cleaned() {
         assert_eq!(clean_label(" a\n\tb\u{0} ").as_deref(), Some("a b"));
         assert_eq!(clean_label(" \n "), None);
+        for (label, clean) in [
+            ("Com\u{200b}bo", "Combo"),
+            ("\u{202e}Combo\u{202c}", "Combo"),
+            ("\u{feff}Com\u{ad}bo\u{2060}", "Combo"),
+            ("Com\u{200d}bo\u{fe0f}", "Combo"),
+            ("e\u{301}\u{200d}", "e\u{301}"),
+            // Família, coração em chamas, bandeira da Inglaterra, tecla 1 e mão com tom de pele.
+            ("👨\u{200d}👩\u{200d}👧", "👨\u{200d}👩\u{200d}👧"),
+            ("❤\u{fe0f}\u{200d}🔥", "❤\u{fe0f}\u{200d}🔥"),
+            (
+                "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+                "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+            ),
+            ("1\u{fe0f}\u{20e3}", "1\u{fe0f}\u{20e3}"),
+            ("👍🏽", "👍🏽"),
+            // Persa, japonês com a forma escolhida, letra mongol e marca registrada.
+            ("می\u{200c}خواهم", "می\u{200c}خواهم"),
+            ("葛\u{e0100}", "葛\u{e0100}"),
+            ("ᠠ\u{180b}", "ᠠ\u{180b}"),
+            ("®\u{fe0f}", "®\u{fe0f}"),
+            // Sobra de um emoji cortado.
+            ("🔥\u{200d}", "🔥"),
+            ("🔥\u{200d} \u{fe0f}\u{fe0f}", "🔥"),
+        ] {
+            assert_eq!(clean_label(label).as_deref(), Some(clean), "{label:?}");
+        }
+        for empty in [
+            "\u{200b}",
+            "\u{202e}\u{202c} \u{feff}",
+            "\u{200d}\u{fe0f}",
+            "\u{3164}",
+        ] {
+            assert_eq!(clean_label(empty), None, "{empty:?}");
+        }
+        assert_eq!(label_name("❤\u{fe0f} Água"), label_name("❤ agua"));
+        assert_ne!(label_name("❤"), label_name("💔"));
+        assert_eq!(label_slug("Meu Combo"), label_slug("meu-combo"));
         assert_eq!(clean_color(" #A3BE8C ").as_deref(), Some("#a3be8c"));
         for bad in ["", "red", "#fff", "#12345g", "#123456;x", "#ééé"] {
             assert_eq!(clean_color(bad), None, "{bad}");
