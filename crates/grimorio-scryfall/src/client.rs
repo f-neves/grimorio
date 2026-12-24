@@ -147,6 +147,11 @@ impl Client {
         answer.ok_or_else(|| SearchError::Failed(format!("{path}: 404")).into())
     }
 
+    /// Como [`Self::get`], atrás de todos os outros.
+    pub(crate) async fn get_behind(&self, path: &str) -> Result<Option<String>, Failure> {
+        self.ask(path, None, Some(&|| true)).await
+    }
+
     async fn ask(
         &self,
         path: &str,

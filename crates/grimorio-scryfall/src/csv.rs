@@ -1,7 +1,8 @@
 //! O CSV da coleção: de cada linha para a impressão que ela diz.
 //!
 //! A edição é a carta física que a pessoa tem. Ao contrário da lista de um deck, aqui nada se
-//! sugere: ou a impressão é a que o arquivo diz, ou a linha fica pendente.
+//! sugere: ou a impressão é a que o arquivo diz, ou a linha fica pendente. Os pedidos vão atrás
+//! das buscas da tela.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,12 +10,12 @@ use grimorio_core::csv::{CsvFound, CsvLanguage, CsvRow};
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{Progress, SearchError};
 use grimorio_core::text::search_name;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::Inner;
 use crate::card::{Card, Match, Page, Wanted, found, matches};
 use crate::client::Failure;
-use crate::list::{BATCH, Batches, QUERY_CHARS, QUERY_NAMES, collection, quoted};
+use crate::list::{BATCH, Batches, QUERY_CHARS, QUERY_NAMES, quoted};
 
 /// A edição que se procura. Iguais, perguntam-se uma vez.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,6 +70,8 @@ struct File<'a> {
     answers: Vec<Option<CsvFound>>,
     /// Pelo nome dobrado.
     names: BTreeMap<String, Cards>,
+    /// Das linhas em que a impressão do id não é a que o arquivo escreve.
+    by_id: BTreeMap<usize, Printing>,
     fresh: Vec<Printing>,
 }
 
@@ -81,6 +84,7 @@ pub(crate) async fn resolve(
         rows,
         answers: rows.iter().map(at_once).collect(),
         names: BTreeMap::new(),
+        by_id: BTreeMap::new(),
         fresh: Vec::new(),
     };
     file.look_in_the_device(inner).await;
@@ -99,7 +103,10 @@ fn at_once(row: &CsvRow) -> Option<CsvFound> {
         return Some(CsvFound::NoEdition);
     }
     if row.printing_id().is_some() {
-        return row.set_code.is_none().then_some(CsvFound::Id);
+        let is_alone = row.set_code.is_none()
+            && row.collector_number.is_none()
+            && row.language() == CsvLanguage::Unsaid;
+        return is_alone.then_some(CsvFound::Id);
     }
     // Só o número, só o idioma ou um id que não serve não dizem a impressão. E o Scryfall
     // recusaria o lote por uma sigla que não é uma.
@@ -114,6 +121,27 @@ fn at_once(row: &CsvRow) -> Option<CsvFound> {
         && row.collector_number.as_ref().is_none_or(is_number)
         && row.language() != CsvLanguage::Unknown;
     (!is_asked).then_some(CsvFound::Lost)
+}
+
+/// O que a linha escreve da edição é o que a impressão é?
+fn agrees(row: &CsvRow, printing: &Printing) -> bool {
+    let is_set = |set: &String| set.to_lowercase() == printing.set_code;
+    let is_number =
+        |number: &String| number.to_lowercase() == printing.collector_number.to_lowercase();
+    row.set_code.as_ref().is_none_or(is_set)
+        && row.collector_number.as_ref().is_none_or(is_number)
+        && match row.language() {
+            CsvLanguage::Unsaid => true,
+            CsvLanguage::Known(lang) => lang == printing.lang,
+            CsvLanguage::Unknown => false,
+        }
+}
+
+async fn collection(inner: &Inner, ids: &[Value]) -> Result<Page, Failure> {
+    let body = json!({ "identifiers": ids }).to_string();
+    let path = "/cards/collection";
+    let text = inner.client.post_behind(path, body, &|| true).await?;
+    Ok(Page::read(&text)?)
 }
 
 impl File<'_> {
@@ -166,17 +194,29 @@ impl File<'_> {
                 continue;
             }
             let row = &self.rows[at];
-            let known = match row.printing_id() {
-                Some(id) => by_id.get(&id),
-                None => match self.edition(row) {
-                    Some(Edition {
-                        set,
-                        by: By::Number(number),
-                        lang,
-                        ..
-                    }) => by_number.get(&(set, number.to_lowercase(), lang.to_owned())),
-                    _ => None,
-                },
+            let id = row.printing_id();
+            if let Some(printing) = id.as_ref().and_then(|id| by_id.get(id)) {
+                if agrees(row, printing) && self.is_card(row, printing) {
+                    self.answers[at] = Some(card(printing));
+                    continue;
+                }
+                self.by_id.insert(at, printing.clone());
+            }
+            // A edição escrita por inteiro vale mais que o id, e não precisa dele.
+            let is_whole = row.set_code.is_some()
+                && row.collector_number.is_some()
+                && row.language() != CsvLanguage::Unsaid;
+            if id.is_some() && !is_whole && !self.by_id.contains_key(&at) {
+                continue;
+            }
+            let known = match self.edition(at) {
+                Some(Edition {
+                    set,
+                    by: By::Number(number),
+                    lang,
+                    ..
+                }) => by_number.get(&(set, number.to_lowercase(), lang.to_owned())),
+                _ => None,
             };
             if let Some(printing) = known.filter(|printing| self.is_card(row, printing)) {
                 self.answers[at] = Some(card(printing));
@@ -184,13 +224,21 @@ impl File<'_> {
         }
     }
 
-    /// `None` quando a linha não diz uma edição que se possa pedir.
-    fn edition(&self, row: &CsvRow) -> Option<Edition> {
-        let without_id = CsvRow {
-            scryfall_id: None,
-            ..row.clone()
-        };
-        if at_once(&without_id).is_some() {
+    /// A edição que a linha escreve. O que ela não escreve vem da impressão do id: "o id, em
+    /// português" é a mesma coleção e o mesmo número. `None` quando não dá para pedir.
+    fn edition(&self, at: usize) -> Option<Edition> {
+        let mut row = self.rows[at].clone();
+        row.scryfall_id = None;
+        if let Some(printing) = self.by_id.get(&at) {
+            let set = row
+                .set_code
+                .get_or_insert_with(|| printing.set_code.clone());
+            if set.to_lowercase() == printing.set_code {
+                row.collector_number
+                    .get_or_insert_with(|| printing.collector_number.clone());
+            }
+        }
+        if at_once(&row).is_some() {
             return None;
         }
         let name = search_name(&row.name);
@@ -215,6 +263,14 @@ impl File<'_> {
         })
     }
 
+    /// A impressão escrita não se achou. Se o id é de outra, o usuário escolhe.
+    fn lost(&self, at: usize) -> CsvFound {
+        match self.by_id.get(&at) {
+            Some(printing) => CsvFound::Versions(Some(Box::new(found(printing.clone())))),
+            None => CsvFound::Lost,
+        }
+    }
+
     /// A impressão é da carta que a linha diz?
     fn is_card(&self, row: &CsvRow, printing: &Printing) -> bool {
         matches(printing, &Wanted::new(&row.name)).is_some()
@@ -237,9 +293,9 @@ impl File<'_> {
         let mut asked = BTreeMap::<Edition, Vec<usize>>::new();
         let open: Vec<usize> = self.open().map(|(at, _)| at).collect();
         for at in open {
-            match self.edition(&self.rows[at]) {
+            match self.edition(at) {
                 Some(edition) => asked.entry(edition).or_default().push(at),
-                None => self.answers[at] = Some(CsvFound::Lost),
+                None => self.answers[at] = Some(self.lost(at)),
             }
         }
         let (listed, sought): (Vec<_>, Vec<_>) = asked
@@ -265,7 +321,7 @@ impl File<'_> {
                 terms.collect::<Vec<_>>().join(" or ")
             );
             let answer = inner
-                .page(&query, "unique=prints&include_extras=true")
+                .page_behind(&query, "unique=prints&include_extras=true")
                 .await;
             self.take(inner, batch, answer, &mut left).await?;
             self.report(progress);
@@ -273,7 +329,7 @@ impl File<'_> {
         Ok(())
     }
 
-    /// As linhas com id. O que não vem, ou vem de outra carta, segue pela coleção e pelo número.
+    /// As linhas com id. O que não vem, ou não é o que a linha escreve, segue pela edição escrita.
     async fn ask_ids(
         &mut self,
         inner: &Inner,
@@ -281,7 +337,8 @@ impl File<'_> {
     ) -> Result<(), SearchError> {
         let mut asked = BTreeMap::<String, Vec<usize>>::new();
         for (at, row) in self.open() {
-            if let Some(id) = row.printing_id() {
+            let id = row.printing_id();
+            if let Some(id) = id.filter(|_| !self.by_id.contains_key(&at)) {
                 asked.entry(id).or_default().push(at);
             }
         }
@@ -300,22 +357,25 @@ impl File<'_> {
                 let Some(found) = page.data.iter().find(|card| card.id == id) else {
                     continue;
                 };
-                let printing = found.printing();
-                if let Some(printing) = printing.as_ref().filter(|_| !found.is_digital()) {
+                // Sem saber o que ela é, não dá para conferir.
+                let Some(printing) = found.printing() else {
+                    continue;
+                };
+                if !found.is_digital() {
                     self.fresh.push(printing.clone());
                 }
                 for at in rows {
                     let row = &self.rows[at];
                     // O nome que o índice não conhece não desmente o id.
-                    let is_other = |printing: &Printing| {
-                        !self.oracles(row).is_empty() && !self.is_card(row, printing)
-                    };
-                    self.answers[at] = match &printing {
-                        Some(printing) if is_other(printing) => None,
-                        Some(printing) if !found.is_digital() => Some(card(printing)),
-                        // A ficha destas se lê à parte.
-                        _ => Some(CsvFound::Id),
-                    };
+                    let is_other = !self.oracles(row).is_empty() && !self.is_card(row, &printing);
+                    if is_other || !agrees(row, &printing) {
+                        self.by_id.insert(at, printing.clone());
+                    } else {
+                        // A ficha da digital se lê à parte.
+                        let is_paper = !found.is_digital();
+                        let paper = is_paper.then(|| card(&printing));
+                        self.answers[at] = Some(paper.unwrap_or(CsvFound::Id));
+                    }
                 }
             }
             self.keep(inner).await;
@@ -359,12 +419,15 @@ impl File<'_> {
                 let row = &self.rows[at];
                 let mine = found.iter().filter(|printing| self.is_card(row, printing));
                 self.answers[at] = Some(match mine.collect::<Vec<_>>()[..] {
-                    [] => CsvFound::Lost,
+                    [] => self.lost(at),
                     [printing] if edition.is_by_number() || !page.has_more => {
                         self.fresh.push((*printing).clone());
                         card(printing)
                     }
-                    _ => CsvFound::Versions,
+                    _ => match self.lost(at) {
+                        CsvFound::Lost => CsvFound::Versions(None),
+                        by_id => by_id,
+                    },
                 });
             }
         }

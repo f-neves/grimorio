@@ -127,10 +127,19 @@ impl CsvSearch for Scryfall {
         progress: Box<dyn Fn(Progress)>,
     ) -> Search<Vec<CsvFound>> {
         let inner = self.0.clone();
-        Box::pin(async move {
-            let _ahead = inner.client.ahead();
-            csv::resolve(&inner, &rows, &*progress).await
-        })
+        Box::pin(async move { csv::resolve(&inner, &rows, &*progress).await })
+    }
+}
+
+/// `None` é a busca que não achou nada.
+fn read_page(text: Option<String>) -> Result<Page, Failure> {
+    match text {
+        Some(text) => Ok(Page::read(&text)?),
+        None => Ok(Page {
+            data: Vec::new(),
+            has_more: false,
+            not_found: Vec::new(),
+        }),
     }
 }
 
@@ -232,14 +241,14 @@ impl Inner {
     async fn page(&self, query: &str, rest: &str) -> Result<Page, Failure> {
         let query = encode(query);
         let path = format!("/cards/search?q={query}&include_multilingual=true&{rest}");
-        match self.client.get(&path).await? {
-            Some(text) => Ok(Page::read(&text)?),
-            None => Ok(Page {
-                data: Vec::new(),
-                has_more: false,
-                not_found: Vec::new(),
-            }),
-        }
+        read_page(self.client.get(&path).await?)
+    }
+
+    /// O mesmo, atrás das buscas da tela.
+    async fn page_behind(&self, query: &str, rest: &str) -> Result<Page, Failure> {
+        let query = encode(query);
+        let path = format!("/cards/search?q={query}&include_multilingual=true&{rest}");
+        read_page(self.client.get_behind(&path).await?)
     }
 
     async fn editions(&self, oracle_id: String) -> Editions {

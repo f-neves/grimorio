@@ -30,14 +30,23 @@ fn describe(row: &CsvRow) -> String {
 
 /// Tudo o que há no arquivo, sem nenhum aviso além de `skipped`.
 fn read(bytes: &[u8], skipped: &[usize]) -> Vec<String> {
+    read_with(bytes, skipped, &[])
+}
+
+/// O mesmo, com as colunas que não se leem.
+fn read_with(bytes: &[u8], skipped: &[usize], unused: &[&str]) -> Vec<String> {
     let text = csv_text(bytes);
     assert_eq!(text.damaged, []);
     let ParsedCollection {
         rows,
         unknown_conditions,
         skipped: left,
+        unused_columns,
+        has_quantity,
     } = parse_collection_csv(&text.text).unwrap();
     assert_eq!(unknown_conditions, []);
+    assert_eq!(unused_columns, unused);
+    assert!(has_quantity);
     assert_eq!(left.iter().map(|s| s.line).collect::<Vec<_>>(), skipped);
     rows.iter().map(describe).collect()
 }
@@ -75,8 +84,8 @@ fn the_old_list() {
 fn ours_and_what_excel_makes_of_it() {
     let text = include_str!("csv/grimorio.csv");
     let expected = [
-        "3 Opt | DMR 60 | foil SP - | a real",
-        "1 Fire // Ice | MH2 290 | nonfoil NM - | b proxy",
+        "3 Opt | DMR 60 | foil SP pt | a real",
+        "1 Fire // Ice | MH2 290 | nonfoil NM en | b proxy",
         "2 Kongming, \"Sleeping Dragon\" | PTK 33 | nonfoil NM - | - real",
         "4 Ação | - - | nonfoil NM - | - real",
     ];
@@ -96,8 +105,9 @@ fn ours_and_what_excel_makes_of_it() {
     assert_eq!(read(short.as_bytes(), &[]), expected);
 }
 
-/// As colunas são as que a ajuda do Moxfield pede na importação, transcritas em
-/// <https://software.codidact.com/posts/294785/294787>: a página dele não abre a programa.
+/// O cabeçalho é suposto: é o que uma busca mostra de
+/// <https://software.codidact.com/posts/294785/294787>, que transcreveria a ajuda do Moxfield. Nem
+/// ela nem a ajuda abrem a programa. O que não se reconhece volta em `unused_columns`.
 #[test]
 fn moxfield() {
     let text = include_str!("csv/moxfield.csv");
@@ -106,5 +116,12 @@ fn moxfield() {
         "1 Lightning Bolt | m11 149 | nonfoil SP pt | - real",
         "2 Fire // Ice | mh2 290 | etched HP ja | - proxy",
     ];
-    assert_eq!(read(text.as_bytes(), &[]), expected);
+    let unused = [
+        "Tradelist Count",
+        "Tags",
+        "Last Modified",
+        "Alter",
+        "Purchase Price",
+    ];
+    assert_eq!(read_with(text.as_bytes(), &[], &unused), expected);
 }
