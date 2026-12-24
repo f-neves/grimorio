@@ -30,8 +30,6 @@ jobs:
     name: Saída contra a régua
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    env:
-      WORK: ${{ runner.temp }}/prova
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,6 +38,7 @@ jobs:
         run: rustup toolchain install
       - name: Python da prova
         run: |
+          echo "WORK=$RUNNER_TEMP/prova" >> "$GITHUB_ENV"
           python3 -m venv "$RUNNER_TEMP/py"
           "$RUNNER_TEMP/py/bin/pip" install --quiet -r provas/motor/requirements.txt
           "$RUNNER_TEMP/py/bin/pip" freeze
