@@ -25,17 +25,19 @@ use std::path::{Path, PathBuf};
 /// O `split-data` foi de 163.404 a cerca de 269.700 com "Trazer meus dados": ler as respostas do
 /// banco, que são grandes, a janela dos passos e os textos do resumo e da pergunta. A tela
 /// Configurações, com o botão que o pede, fica na página.
+/// Chegou a 281.212 quando a tela passou a perguntar ao banco se a tentativa entrou, e a mostrar
+/// o que entrou quando o resumo se perde.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 9] = [
     ("grimorio-web-chunk", 85_000),
-    ("grimorio-web-split-data", 276_000),
+    ("grimorio-web-split-data", 287_000),
     ("grimorio-web-split-deck", 575_000),
     ("grimorio-web", 820_000),
     ("page-chunk", 83_000),
-    ("page-split-data", 275_000),
+    ("page-split-data", 287_000),
     ("page-split-deck", 551_000),
     ("page", 784_000),
     ("store-worker", 1_927_000),

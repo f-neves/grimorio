@@ -3,26 +3,31 @@
 //! O arquivo é de fora, e não se confia nele: abre só para leitura, numa pasta à parte, e
 //! nenhum SQL que venha dentro dele roda. As consultas são as daqui, com cada coluna pelo nome.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use grimorio_core::backup::{BackupAnswer, BackupQuestion, LAST_VERSION, MOST_BYTES, SameContent};
+use grimorio_core::backup::{
+    ATTEMPT_TAKEN, BackupAnswer, BackupEntered, BackupQuestion, LAST_VERSION, MOST_BYTES,
+    SameContent,
+};
+use grimorio_core::collection::ImportId;
 use grimorio_core::import::{
     Import, ImportChoice, ImportConfirmation, ImportContent, ImportDone, ImportLine, ImportOverlap,
     ImportTotals, MOST_NAMED, MOST_ROWS, RawCard, RawDeck, RawImport, RawLine, RawLocation,
-    RawOwned, RawShared, RawTag,
+    RawOwned, RawShared, RawTag, is_scryfall_id, scryfall_id, uuid,
 };
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
 use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, ErrorCode, Row};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row};
 
 use crate::arrival::{Arrived, Arriving, BackupFolder};
 use crate::enter::{self, Written, english, identity};
-use crate::lines::{NOW, UUID};
+use crate::lines::NOW;
 use crate::{Outcome, Store, failed, guard, sha256};
 
 /// O começo do id, em `imports`, das linhas que são de um backup. Estas não vencem.
@@ -59,8 +64,11 @@ pub(crate) enum Incoming {
 #[derive(Debug)]
 pub(crate) struct Ready {
     backup: Import,
-    /// A soma do conteúdo.
+    /// A soma do conteúdo, que reconhece o mesmo arquivo depois.
     hash: String,
+    /// A do conteúdo com as identidades que o catálogo do arquivo deu às linhas. É a ela que o
+    /// usuário diz sim.
+    identified: String,
 }
 
 /// O que se guarda em `imports` de cada backup: os totais, o que entrou, os nomes dos decks,
@@ -182,12 +190,22 @@ impl Store {
     }
 
     /// Lê o arquivo que chegou e grava o que foi escolhido, ou nada. Se o banco já tem algo
-    /// do que foi escolhido e a confirmação não é a deste arquivo, pergunta.
+    /// do que foi escolhido e a confirmação não é a deste arquivo, pergunta. A tentativa que já
+    /// entrou não entra de novo.
     pub fn finish_backup(
         &mut self,
+        attempt: &ImportId,
         choice: ImportChoice,
         confirmation: Option<&ImportConfirmation>,
     ) -> Outcome<BackupAnswer> {
+        // Antes do arquivo: quem repete porque a resposta se perdeu já não o tem.
+        let attempt = attempt_id(attempt)?;
+        let before = self.attempt(&attempt)?;
+        if let Some(before) = &before
+            && self.backup.is_none()
+        {
+            return Ok(BackupAnswer::Already(before.entered()));
+        }
         let ready = self.ready()?;
         if !ready.backup.has(choice) {
             self.backup = Some(Incoming::Read(ready));
@@ -197,11 +215,24 @@ impl Store {
                 "o arquivo não tem coleção"
             }));
         }
+        if let Some(before) = before {
+            // Os decks que entraram não dizem nada da coleção pedida agora, nem de outro arquivo.
+            if before.content == ready.hash
+                && before.choice() == Some(what_enters(&ready.backup, choice))
+            {
+                return Ok(BackupAnswer::Already(before.entered()));
+            }
+            self.backup = Some(Incoming::Read(ready));
+            return Err(refused(ATTEMPT_TAKEN));
+        }
         let (answer, waiting) = self.write(|tx| {
             if let Some(question) = ask(tx, &ready, choice, confirmation)? {
                 return Ok((BackupAnswer::Ask(question), Some(ready)));
             }
-            Ok((BackupAnswer::Done(enter(tx, *ready, choice)?), None))
+            Ok((
+                BackupAnswer::Done(enter(tx, *ready, choice, &attempt)?),
+                None,
+            ))
         })?;
         self.backup = waiting.map(Incoming::Read);
         Ok(answer)
@@ -212,12 +243,65 @@ impl Store {
         self.backup = None;
     }
 
+    /// Se esta tentativa entrou, seja qual for a hora que o aparelho marca.
+    pub fn entered_backup(&self, attempt: &ImportId) -> Outcome<Option<BackupEntered>> {
+        let before = self.attempt(&attempt_id(attempt)?)?;
+        Ok(before.map(|before| before.entered()))
+    }
+
+    fn attempt(&self, attempt: &str) -> Outcome<Option<Attempt>> {
+        let found: Option<(String, String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT id, lines, done_at FROM imports
+                 WHERE substr(id, 1, length(?1)) = ?1 AND substr(id, -36) = ?2",
+                [PREFIX, attempt],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(failed)?;
+        Ok(found.map(|(id, record, at)| {
+            let content = id[PREFIX.len()..].split(':').next().unwrap_or_default();
+            Attempt {
+                content: content.to_owned(),
+                record: serde_json::from_str(&record).ok(),
+                at,
+            }
+        }))
+    }
+
     /// Quando entrou o último backup.
     pub fn last_backup(&self) -> Outcome<Option<i64>> {
         let sql = "SELECT MAX(done_at) FROM imports WHERE substr(id, 1, length(?1)) = ?1";
         let last = self.conn.query_row(sql, [PREFIX], |row| row.get(0));
         last.map_err(failed)
     }
+}
+
+/// Uma tentativa que entrou.
+struct Attempt {
+    /// A soma do conteúdo que ela trouxe.
+    content: String,
+    record: Option<Record>,
+    at: i64,
+}
+
+impl Attempt {
+    fn choice(&self) -> Option<ImportChoice> {
+        self.record.as_ref().map(|record| record.1)
+    }
+
+    fn entered(&self) -> BackupEntered {
+        BackupEntered {
+            at: self.at,
+            totals: self.record.as_ref().map(|record| record.0),
+        }
+    }
+}
+
+/// O uuid da tentativa, em minúsculas. É o fim do id dela em `imports`.
+fn attempt_id(attempt: &ImportId) -> Outcome<String> {
+    uuid(&attempt.0).ok_or_else(|| refused("tentativa sem identificador"))
 }
 
 fn swept(folder: BackupFolder) -> Outcome<BackupFolder> {
@@ -234,7 +318,7 @@ fn ask(
     if !guard::has_any(conn, choice)? {
         return Ok(None);
     }
-    let right = guard::confirmation(conn, &ready.hash)?;
+    let right = guard::confirmation(conn, &ready.identified)?;
     if confirmation == Some(&right) {
         return Ok(None);
     }
@@ -297,15 +381,25 @@ fn ask(
     }))
 }
 
-fn enter(conn: &Connection, ready: Ready, choice: ImportChoice) -> Outcome<ImportDone> {
-    let entered = match (
-        choice.has_decks() && ready.backup.has(ImportChoice::Decks),
-        choice.has_collection() && ready.backup.has(ImportChoice::Collection),
+/// O que da escolha há no arquivo: "tudo", num que só tem decks, são os decks.
+fn what_enters(backup: &Import, choice: ImportChoice) -> ImportChoice {
+    match (
+        choice.has_decks() && backup.has(ImportChoice::Decks),
+        choice.has_collection() && backup.has(ImportChoice::Collection),
     ) {
         (true, false) => ImportChoice::Decks,
         (false, true) => ImportChoice::Collection,
         _ => ImportChoice::Everything,
-    };
+    }
+}
+
+fn enter(
+    conn: &Connection,
+    ready: Ready,
+    choice: ImportChoice,
+    attempt: &str,
+) -> Outcome<ImportDone> {
+    let entered = what_enters(&ready.backup, choice);
     let Written {
         summary,
         decks,
@@ -314,14 +408,14 @@ fn enter(conn: &Connection, ready: Ready, choice: ImportChoice) -> Outcome<Impor
     } = enter::write(conn, ready.backup, choice)?;
     let record: Record = (summary.totals(), entered, decks, lines);
     let text = serde_json::to_string(&record).map_err(unreadable)?;
-    // O mesmo conteúdo pode entrar mais de uma vez: o id leva um sorteio no fim.
+    // O mesmo conteúdo pode entrar mais de uma vez: o id leva a tentativa no fim.
     let done_at = conn
         .query_row(
             &format!(
                 "INSERT INTO imports (id, list, lines, done_at)
-                 VALUES (?1 || {UUID}, 0, ?2, {NOW}) RETURNING done_at"
+                 VALUES (?1, 0, ?2, {NOW}) RETURNING done_at"
             ),
-            [format!("{PREFIX}{}:", ready.hash), text],
+            [format!("{PREFIX}{}:{attempt}", ready.hash), text],
             |row| row.get(0),
         )
         .map_err(failed)?;
@@ -353,7 +447,17 @@ fn read(arrived: &Arrived) -> Outcome<Ready> {
     }
     let hash = sha256(&serde_json::to_vec(content).map_err(unreadable)?);
     identify(&file, &mut backup.content)?;
-    Ok(Ready { backup, hash })
+    let lines = backup.content.lines();
+    let ids: Vec<_> = lines
+        .map(|l| (&l.printing, &l.oracle, &l.name, &l.english))
+        .collect();
+    let ids = serde_json::to_string(&ids).map_err(unreadable)?;
+    let identified = sha256(format!("{hash}\n{ids}").as_bytes());
+    Ok(Ready {
+        backup,
+        hash,
+        identified,
+    })
 }
 
 fn open(arrived: &Arrived) -> Outcome<Connection> {
@@ -405,6 +509,14 @@ fn open(arrived: &Arrived) -> Outcome<Connection> {
     if !is_ours || !Table::has(&conn, "decks")? || !Table::has(&conn, "deck_cards")? {
         return Err(not_ours());
     }
+    for (name, always) in ALWAYS {
+        let Some(table) = Table::find(&conn, name)? else {
+            continue;
+        };
+        if !always.iter().all(|column| table.columns.contains(*column)) {
+            return Err(not_ours());
+        }
+    }
     // Coluna calculada roda a conta escrita no arquivo, até na conferência.
     let has_computed = conn
         .prepare(
@@ -425,6 +537,38 @@ fn open(arrived: &Arrived) -> Outcome<Connection> {
         Err(refused("o arquivo está estragado"))
     }
 }
+
+/// As colunas que cada tabela tem desde a primeira versão do aplicativo antigo que a criou, e
+/// nenhuma depois tirou. Sem elas, o arquivo é de outro programa.
+const ALWAYS: [(&str, &[&str]); 6] = [
+    ("decks", &["id", "name", "format", "notes", "created_at"]),
+    (
+        "deck_cards",
+        &[
+            "id",
+            "deck_id",
+            "name",
+            "scryfall_id",
+            "quantity",
+            "sideboard",
+        ],
+    ),
+    (
+        "collection",
+        &[
+            "id",
+            "name",
+            "english_name",
+            "match_key",
+            "scryfall_id",
+            "set_code",
+            "quantity",
+        ],
+    ),
+    ("locations", &["id", "name", "created_at"]),
+    ("custom_tags", &["id", "key", "label", "color"]),
+    ("multi_deck", &["match_key", "real_qty"]),
+];
 
 /// Uma tabela do arquivo e as colunas que ela tem.
 struct Table<'a> {
@@ -642,6 +786,8 @@ fn read_rows(file: &Connection) -> Outcome<RawImport> {
         })?;
     }
     if let Some(table) = Table::find(file, "collection")? {
+        // Com a tabela de locais, o texto é sobra de antes dela: apagar o local não o limpava.
+        let has_places = Table::has(file, "locations")?;
         let more = &[
             "finish",
             "condition",
@@ -658,7 +804,7 @@ fn read_rows(file: &Connection) -> Outcome<RawImport> {
                 condition: row.text(11),
                 edition: row.text(12),
                 location: row.number(13),
-                location_name: row.text(14),
+                location_name: row.text(14).filter(|_| !has_places),
                 for_trade: row.number(15),
             });
         })?;
@@ -709,13 +855,17 @@ fn read_small(file: &Connection, raw: &mut RawImport) -> Outcome<()> {
 /// Uma impressão do catálogo do arquivo.
 struct Known {
     printing: Option<String>,
-    oracle: String,
+    oracle: Option<String>,
     name: String,
 }
 
 /// Procura no catálogo do próprio arquivo a impressão das linhas que só dizem coleção e
 /// número, e de que carta é cada uma.
 fn identify(file: &Connection, content: &mut ImportContent) -> Outcome<()> {
+    // Sem um id que sirva, a impressão da linha se procura como a das que vieram sem ele.
+    for line in content.lines_mut() {
+        line.printing.take_if(|id| !is_scryfall_id(id));
+    }
     let ids: BTreeSet<_> = content.lines().filter_map(|l| l.printing.clone()).collect();
     let editions: BTreeSet<_> = content.lines().filter_map(edition).collect();
     let names: BTreeSet<_> = content.lines().map(english).collect();
@@ -735,26 +885,52 @@ fn identify(file: &Connection, content: &mut ImportContent) -> Outcome<()> {
             number,
         ];
         table.read(&columns, &mut |row| {
-            let (Some(oracle), Some(name)) = (row.text(1), row.text(2)) else {
+            // Vazia, juntaria cartas diferentes.
+            let oracle = row.text(1).filter(|id| !id.trim().is_empty());
+            let printing = row.text(0).as_deref().and_then(scryfall_id);
+            // Sem a carta, a linha ainda diz qual é a impressão.
+            let Some(name) = row
+                .text(2)
+                .filter(|_| oracle.is_some() || printing.is_some())
+            else {
                 return;
             };
-            let printing = row.text(0).map(|id| id.to_lowercase());
             let name = normalize_name(&name);
-            if let Some(id) = printing.as_ref().filter(|id| ids.contains(*id)) {
+            if let Some((id, oracle)) = printing.as_ref().zip(oracle.as_ref())
+                && ids.contains(id)
+            {
                 by_id.entry(id.clone()).or_insert_with(|| oracle.clone());
             }
-            if names.contains(&name) {
+            if let Some(oracle) = &oracle
+                && names.contains(&name)
+            {
                 let all = by_name.entry(name.clone()).or_default();
                 all.insert(oracle.clone());
             }
             if let Some(edition) = row.text(3).map(|set| set.to_lowercase()).zip(row.text(4))
                 && editions.contains(&edition)
             {
-                by_edition.entry(edition).or_insert(Known {
+                let known = Known {
                     printing,
                     oracle,
                     name,
-                });
+                };
+                match by_edition.entry(edition) {
+                    Entry::Vacant(free) => {
+                        free.insert(known);
+                    }
+                    // Da mesma carta, uma linha completa a outra. De outra, a que não tem id que
+                    // sirva perde o lugar.
+                    Entry::Occupied(mut taken) => {
+                        let taken = taken.get_mut();
+                        if taken.name == known.name {
+                            taken.printing = taken.printing.take().or(known.printing);
+                            taken.oracle = taken.oracle.take().or(known.oracle);
+                        } else if taken.printing.is_none() && known.printing.is_some() {
+                            *taken = known;
+                        }
+                    }
+                }
             }
         })?;
     }
@@ -776,7 +952,7 @@ fn identify(file: &Connection, content: &mut ImportContent) -> Outcome<()> {
         let only = by_name.get(&name).filter(|all| all.len() == 1);
         line.oracle = by_id
             .get(id)
-            .or(edition.map(|known| &known.oracle))
+            .or(edition.and_then(|known| known.oracle.as_ref()))
             .or_else(|| only?.first())
             .cloned();
     }
@@ -833,7 +1009,9 @@ mod tests {
     fn the_file_does_not_choose_the_cache() {
         let mut old = Connection::open_in_memory().unwrap();
         old.execute_batch(
-            "CREATE TABLE decks (id); CREATE TABLE deck_cards (id); PRAGMA user_version = 3;",
+            "CREATE TABLE decks (id, name, format, notes, created_at);
+             CREATE TABLE deck_cards (id, deck_id, name, scryfall_id, quantity, sideboard);
+             PRAGMA user_version = 3;",
         )
         .unwrap();
         let mut bytes = old.serialize("main").unwrap().to_vec();

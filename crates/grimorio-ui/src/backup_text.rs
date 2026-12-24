@@ -3,7 +3,8 @@
 use grimorio_core::{
     backup::BackupQuestion,
     import::{
-        ImportChoice, ImportPlace, ImportSummary, ImportTotals, LeftOut, LeftOutReason, LostEdition,
+        ImportChoice, ImportOverlap, ImportPlace, ImportSummary, ImportTotals, LeftOut,
+        LeftOutReason, LostEdition,
     },
 };
 
@@ -56,6 +57,26 @@ fn totals_text(totals: &ImportTotals, choice: ImportChoice) -> String {
         ..
     } = *totals;
     contents(decks, Some(deck_copies), collection_copies, choice)
+}
+
+/// O que deste arquivo já tinha vindo. O número da coleção é o de cópias neste arquivo, e não o
+/// das que vieram antes.
+fn came(before: &ImportOverlap, choice: ImportChoice) -> String {
+    let mut parts = Vec::new();
+    if choice.has_decks() && before.decks > 0 {
+        parts.push(count(
+            before.decks,
+            "deck com nome igual ao de um deste arquivo",
+            "decks com nomes iguais aos deste arquivo",
+        ));
+    }
+    if choice.has_collection() && before.collection_copies > 0 {
+        let copies = count(before.collection_copies, "cópia", "cópias");
+        parts.push(format!(
+            "cartas da coleção que, neste arquivo, somam {copies}"
+        ));
+    }
+    join(&parts)
 }
 
 /// O que dá para escolher: o que o arquivo não tem é recusado.
@@ -144,28 +165,44 @@ pub(crate) fn question(
         });
     }
 
-    let here = contents(is_here.decks, None, is_here.collection_copies, choice);
-    if here.is_empty() {
-        facts.push(
-            "Nada do que ele traz está aqui agora. O que já há aqui fica como está.".to_owned(),
-        );
-    }
     if let Some(same) = same_content {
         let day = day(same.at);
-        facts.push(match same.entered {
+        let what = match same.entered {
             Some(ImportChoice::Everything) => {
-                format!("Um arquivo com este mesmo conteúdo já entrou inteiro. A última vez foi em {day}.")
+                format!(
+                    "Um arquivo com este mesmo conteúdo já entrou inteiro. A última vez foi em {day}."
+                )
             }
             Some(ImportChoice::Decks) => {
-                format!("De um arquivo com este mesmo conteúdo já entraram só os decks. A última vez foi em {day}.")
+                format!(
+                    "De um arquivo com este mesmo conteúdo já entraram só os decks. A última vez foi em {day}."
+                )
             }
             Some(ImportChoice::Collection) => {
-                format!("De um arquivo com este mesmo conteúdo já entrou só a coleção. A última vez foi em {day}.")
+                format!(
+                    "De um arquivo com este mesmo conteúdo já entrou só a coleção. A última vez foi em {day}."
+                )
             }
             None => format!(
                 "Um arquivo com este mesmo conteúdo já veio, em {day}. Não se sabe o que entrou dele."
             ),
-        });
+        };
+        // Os nomes podem ter mudado aqui, e só o conteúdo diz que é o mesmo.
+        let came = same.entered.unwrap_or(ImportChoice::Everything);
+        let mut again = Vec::new();
+        if choice.has_decks() && came.has_decks() && new.decks > 0 {
+            again.push("os decks, mesmo os que mudaram de nome aqui".to_owned());
+        }
+        if choice.has_collection() && came.has_collection() && new.collection_copies > 0 {
+            again.push("a coleção".to_owned());
+        }
+        if again.is_empty() {
+            facts.push(what);
+        } else {
+            again.reverse();
+            let again = join(&again);
+            warnings.insert(0, format!("{what} Trazer de novo pode repetir {again}."));
+        }
     }
     let Some(last_at) = last_at else {
         facts.push("Nenhum backup entrou aqui antes.".to_owned());
@@ -184,19 +221,32 @@ pub(crate) fn question(
     match came_before {
         None => facts.push("Não se sabe quanto deste arquivo já tinha vindo em outros.".to_owned()),
         Some(before) => {
-            let before = contents(before.decks, None, before.collection_copies, choice);
-            if before.is_empty() {
-                facts.push("Nada deste arquivo tinha vindo em outros backups.".to_owned());
-            } else if here.is_empty() {
-                facts.push(format!(
-                    "Já tinham vindo em outros backups: {before}. Como não estão mais aqui, trazer de novo os recupera."
-                ));
-            } else {
-                facts.push(format!("Já tinham vindo em outros backups: {before}."));
+            let before = came(before, choice);
+            if !before.is_empty() {
+                facts.push(format!("De outros backups já tinham vindo: {before}."));
             }
         }
     }
     Question { warnings, facts }
+}
+
+/// O que se diz de um arquivo que entrou, quando não há resumo. `is_new` se foi agora, e só a
+/// resposta se perdeu.
+pub(crate) fn entered_before(totals: Option<&ImportTotals>, is_new: bool, day: &str) -> String {
+    let text = totals.map(|totals| totals_text(totals, ImportChoice::Everything));
+    let is_empty = text.as_ref().is_some_and(String::is_empty);
+    let text = match text {
+        Some(_) if is_empty => ", sem nenhum deck nem carta da coleção".to_owned(),
+        Some(text) => format!(": {text}"),
+        None => String::new(),
+    };
+    if is_new && is_empty {
+        "O arquivo entrou, mas não trouxe nenhum deck nem carta da coleção. O resumo se perdeu no caminho.".to_owned()
+    } else if is_new {
+        format!("Seus dados entraram{text}. O resumo se perdeu no caminho.")
+    } else {
+        format!("Este backup já tinha entrado, em {day}{text}. Nada foi gravado agora.")
+    }
 }
 
 /// O que entrou.
@@ -402,7 +452,8 @@ mod tests {
     };
 
     use super::{
-        bring, choices, entered, found, grouped, left_out, lost_edition, notices, question, renamed,
+        Question, bring, choices, entered, entered_before, found, grouped, left_out, lost_edition,
+        notices, question, renamed,
     };
 
     const NEW: ImportTotals = ImportTotals {
@@ -518,7 +569,6 @@ mod tests {
             text.facts.last().map(String::as_str),
             Some("Nenhum backup entrou aqui antes.")
         );
-        assert!(text.facts[1].starts_with("Nada do que ele traz está aqui agora."));
     }
 
     #[test]
@@ -532,11 +582,16 @@ mod tests {
             }),
             ..asked()
         };
-        let facts = question(&unknown, ImportChoice::Everything, day).facts;
+        let Question { warnings, facts } = question(&unknown, ImportChoice::Everything, day);
         assert_eq!(
-            facts[2..],
+            warnings,
             [
-                "Um arquivo com este mesmo conteúdo já veio, em dia 5. Não se sabe o que entrou dele.",
+                "Um arquivo com este mesmo conteúdo já veio, em dia 5. Não se sabe o que entrou dele. Trazer de novo pode repetir a coleção e os decks, mesmo os que mudaram de nome aqui."
+            ]
+        );
+        assert_eq!(
+            facts[1..],
+            [
                 "O último backup entrou em dia 7. Não se sabe o que veio nele.",
                 "Não se sabe quanto deste arquivo já tinha vindo em outros.",
             ]
@@ -545,37 +600,66 @@ mod tests {
     }
 
     #[test]
-    fn says_what_entered_of_the_same_content() {
-        let of = |entered| {
+    fn the_same_content_may_repeat_even_with_other_names() {
+        // Nenhum nome se repete: os decks mudaram de nome aqui, ou foram apagados.
+        let of = |entered, choice| {
             let same = BackupQuestion {
+                last_at: Some(7),
+                came_before: Some(overlap(12, 2_000, 3_400)),
                 same_content: Some(SameContent {
                     at: 5,
                     entered: Some(entered),
                 }),
                 ..asked()
             };
-            question(&same, ImportChoice::Everything, day).facts[2].clone()
+            question(&same, choice, day)
         };
-        assert!(of(ImportChoice::Everything).contains("já entrou inteiro"));
-        assert!(of(ImportChoice::Decks).contains("já entraram só os decks"));
-        assert!(of(ImportChoice::Collection).contains("já entrou só a coleção"));
+        let all = of(ImportChoice::Everything, ImportChoice::Everything);
+        assert_eq!(
+            all.warnings,
+            [
+                "Um arquivo com este mesmo conteúdo já entrou inteiro. A última vez foi em dia 5. Trazer de novo pode repetir a coleção e os decks, mesmo os que mudaram de nome aqui."
+            ]
+        );
+        assert_eq!(
+            all.facts.last().map(String::as_str),
+            Some(
+                "De outros backups já tinham vindo: 12 decks com nomes iguais aos deste arquivo e cartas da coleção que, neste arquivo, somam 3.400 cópias."
+            )
+        );
+        let decks = of(ImportChoice::Decks, ImportChoice::Everything).warnings;
+        assert!(
+            decks[0].contains("já entraram só os decks") && !decks[0].contains("a coleção"),
+            "{decks:?}"
+        );
+        // O que vem agora não é o que entrou.
+        let other = of(ImportChoice::Collection, ImportChoice::Decks);
+        assert_eq!(other.warnings, Vec::<String>::new());
+        assert!(
+            other.facts[1].contains("já entrou só a coleção"),
+            "{:?}",
+            other.facts
+        );
     }
 
     #[test]
-    fn what_was_deleted_is_recovered() {
-        let gone = BackupQuestion {
-            last_at: Some(7),
-            last: Some(NEW),
-            came_before: Some(overlap(12, 2_000, 3_400)),
-            ..asked()
-        };
-        let facts = question(&gone, ImportChoice::Everything, day).facts;
+    fn what_entered_without_a_summary() {
         assert_eq!(
-            facts[2..],
-            [
-                "O último backup entrou em dia 7, com 12 decks (1.200 cartas) e 3.400 cartas da coleção.",
-                "Já tinham vindo em outros backups: 12 decks e 3.400 cartas da coleção. Como não estão mais aqui, trazer de novo os recupera.",
-            ]
+            entered_before(Some(&NEW), false, "dia 5"),
+            "Este backup já tinha entrado, em dia 5: 12 decks (1.200 cartas) e 3.400 cartas da coleção. Nada foi gravado agora."
+        );
+        assert_eq!(
+            entered_before(None, true, "dia 5"),
+            "Seus dados entraram. O resumo se perdeu no caminho."
+        );
+        let nothing = ImportTotals::default();
+        assert_eq!(
+            entered_before(Some(&nothing), true, "dia 5"),
+            "O arquivo entrou, mas não trouxe nenhum deck nem carta da coleção. O resumo se perdeu no caminho."
+        );
+        assert_eq!(
+            entered_before(Some(&nothing), false, "dia 5"),
+            "Este backup já tinha entrado, em dia 5, sem nenhum deck nem carta da coleção. Nada foi gravado agora."
         );
     }
 
