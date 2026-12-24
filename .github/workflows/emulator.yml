@@ -1,9 +1,10 @@
 # Fumaça do aplicativo num emulador Android, com o APK x86_64 que o workflow
-# "Aplicativo" já montou. Pelo botão, ou sozinho a cada montagem do main: aí confere a que
-# está na página de teste, por cima da anterior de lá, e escreve o resultado na página.
+# "Aplicativo" já montou. Pelo botão, ou sozinho a cada montagem do main: aí confere a mais
+# nova da página de teste, por cima da que o "Baixar o APK" dá, e escreve o resultado lá.
 #
-# Não segura a publicação do APK. O job que roda o aplicativo não tem segredo nem escrita;
-# quem escreve na página é outro, que só lê os nomes e os resultados dos passos.
+# Esse endereço só troca com esta prova, o CI e o Aplicativo verdes no mesmo commit. O job
+# que roda o aplicativo não tem segredo nem escrita; quem escreve na página é outro, que só lê
+# os nomes e os resultados dos passos.
 #
 # Os dois APKs são assinados aqui com uma chave que nasce e morre na rodada, a mesma
 # para os dois. Isso prova que os dados sobrevivem à troca de versão, e não que a chave
@@ -66,7 +67,7 @@ jobs:
         with:
           persist-credentials: false
       - id: builds
-        run: tools/ci/page-proof.sh builds >> "$GITHUB_OUTPUT"
+        run: node tools/ci/apk-page.mjs builds >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -85,7 +86,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: tools/ci/page-proof.sh started "$NUMBER"
+      - run: node tools/ci/apk-page.mjs started "$NUMBER"
         env:
           NUMBER: ${{ needs.page.outputs.number }}
           GH_TOKEN: ${{ github.token }}
@@ -187,7 +188,7 @@ jobs:
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && matrix.script == 'WebView antigo' }}
         run: node tools/ci/app-webview.mjs novo.apk saida/webview
       # Alguns roteiros pedem cartas de verdade. Se ele esteve fora, a falha não diz nada do
-      # aplicativo. O nome deste passo é lido pelo page-proof.sh.
+      # aplicativo. O nome deste passo é lido pelo apk-page.mjs.
       - name: O Scryfall respondeu
         if: ${{ failure() && steps.emulator.outcome == 'success' }}
         run: '[ "$DOWN" != true ] && tools/ci/scryfall-up.sh'
@@ -216,6 +217,7 @@ jobs:
           retention-days: 7
 
   finished:
+    # Aprovada aqui e no CI, a montagem passa ao "Baixar o APK".
     name: Página, resultado
     needs: [page, started, smoke]
     # Também quando a rodada é cancelada: a página não pode ficar em andamento.
@@ -232,7 +234,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: tools/ci/page-proof.sh finished "$NUMBER"
+      - run: node tools/ci/apk-page.mjs finished "$NUMBER"
         env:
           NUMBER: ${{ needs.page.outputs.number }}
           GH_TOKEN: ${{ github.token }}
