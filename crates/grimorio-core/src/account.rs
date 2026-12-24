@@ -53,7 +53,7 @@ pub enum AccountPart {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountContent {
     pub decks: Option<u32>,
-    /// `None` também quando vieram as cartas e não os decks.
+    /// `None` também quando nenhuma carta que veio é de um dos decks que vieram.
     pub deck_copies: Option<u64>,
     pub collection_lines: Option<u32>,
     pub collection_copies: Option<u64>,
