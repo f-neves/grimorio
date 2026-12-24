@@ -9,6 +9,7 @@ use crate::{
     NotFound, icons,
     modal::{Modal, navigate},
     parts::{EmptyState, Icon, IconButton},
+    settings::Settings,
 };
 
 /// Um destino da navegação.
@@ -118,7 +119,7 @@ const GROUPS: [(&str, &[Destination]); 4] = [
             to(
                 "/configuracoes",
                 "Configurações",
-                "Aparência, preços, cache",
+                "Trazer seus dados",
                 icons::COG,
             ),
             to(
@@ -298,6 +299,9 @@ pub(crate) fn Pending() -> impl IntoView {
         #[cfg(debug_assertions)]
         if path == "/mostruario" {
             return crate::showcase::Showcase().into_any();
+        }
+        if path == "/configuracoes" {
+            return Settings().into_any();
         }
         let destination = GROUPS
             .iter()

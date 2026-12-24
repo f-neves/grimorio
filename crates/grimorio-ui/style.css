@@ -287,6 +287,11 @@ main {
   color: var(--color-gold);
 }
 
+button.menu-row {
+  width: 100%;
+  text-align: left;
+}
+
 .menu-row .icon:last-child {
   color: var(--color-text-dim);
 }
@@ -544,6 +549,18 @@ select.field {
 
 .state-text {
   color: var(--color-text-dim);
+}
+
+.state-link {
+  color: var(--color-text-dim);
+  text-align: center;
+}
+
+.state-link a {
+  display: inline-block;
+  padding: var(--space-md) 0;
+  color: var(--color-gold);
+  text-decoration: underline;
 }
 
 /* O erro tem caixa, borda e ícone próprios: nunca se confunde com o vazio. */
@@ -1499,6 +1516,63 @@ body:has(dialog[open]) .shell-notices {
 .check-row .field,
 .check-row .button {
   scroll-margin: 100px 0 140px;
+}
+
+/* A janela de trazer o backup. */
+.backup-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.backup-step:focus {
+  outline: none;
+}
+
+.backup-step progress {
+  width: 100%;
+  accent-color: var(--color-gold);
+}
+
+.backup-help {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0;
+  padding-left: var(--space-lg);
+}
+
+.backup-file:focus-within {
+  outline: 2px solid var(--color-gold);
+  outline-offset: 2px;
+}
+
+.backup-choices {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.backup-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  min-height: var(--touch);
+  cursor: pointer;
+}
+
+.backup-choice input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--color-gold);
+}
+
+.backup-part h3 {
+  font-size: var(--text-md);
+}
+
+.check-failed:empty {
+  display: none;
 }
 
 .check-failed {

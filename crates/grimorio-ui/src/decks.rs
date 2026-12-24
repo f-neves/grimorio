@@ -7,7 +7,7 @@ use grimorio_core::{
     storage::StoreError,
 };
 use leptos::{html, prelude::*, wasm_bindgen::JsCast, web_sys};
-use leptos_router::NavigateOptions;
+use leptos_router::{NavigateOptions, components::A};
 
 use crate::{
     Notices,
@@ -113,6 +113,9 @@ fn DeckGrid(list: DeckList) -> impl IntoView {
         Shown::Missing(Missing::Failed(error)) => view! { <ReadError list error/> }.into_any(),
         Shown::Empty => view! {
             <EmptyState title="Nenhum deck" text="Toque no + para criar o primeiro."/>
+            <p class="state-link">
+                "Já usa o Grimório atual? " <A href="/configuracoes">"Traga seus dados."</A>
+            </p>
         }
         .into_any(),
         Shown::Decks => {

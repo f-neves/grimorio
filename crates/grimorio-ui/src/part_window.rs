@@ -1,0 +1,114 @@
+//! A janela cujo conteúdo vem num pedaço à parte, pedido na primeira vez que ela abre. Se
+//! ele não chega, a tela de trás continua como estava.
+
+#![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
+
+use grimorio_core::storage::StoreError;
+use leptos::prelude::*;
+
+use crate::{
+    DialogNotices, Notices,
+    add_card::focus_on,
+    deck_code::CodeError,
+    dialogs::{Dialog, Placement},
+    modal::Modal,
+    open_deck::OpenDecks,
+    parts::{Button, ButtonKind, ErrorState, Loading},
+};
+
+/// Um pedaço do código não chegou.
+#[component]
+pub(crate) fn MissingCode(
+    error: CodeError,
+    /// O que não abriu.
+    what: &'static str,
+    /// Falta gravar algo? Recarregar agora o perderia.
+    is_writing: Signal<bool>,
+    #[prop(into)] on_retry: Callback<()>,
+) -> impl IntoView {
+    let access = expect_context::<Notices>().access;
+    match error {
+        CodeError::Outdated => {
+            let wait = move || {
+                is_writing
+                    .get()
+                    .then_some("Falta gravar uma mudança. Espere um instante para recarregar.")
+            };
+            let reload = || {
+                let _ = window().location().reload();
+            };
+            view! {
+                <ErrorState
+                    title=format!("Recarregue para abrir {what}")
+                    text=access.explain(&StoreError::OutdatedPage)
+                />
+                <Button disabled=is_writing on_click=reload>
+                    "Recarregar"
+                </Button>
+                <p class="state-text" role="status">
+                    {wait}
+                </p>
+            }
+            .into_any()
+        }
+        CodeError::Unreached => view! {
+            <ErrorState
+                title=format!("Não consegui abrir {what}")
+                text=access.advice.unreached
+                on_retry
+            />
+        }
+        .into_any(),
+    }
+}
+
+#[component]
+pub(crate) fn PartWindow(
+    modal: Modal,
+    title: &'static str,
+    /// O que não abriu, se o pedaço não vier.
+    what: &'static str,
+    /// Por que ele não veio. `None` também enquanto está a caminho.
+    error: Signal<Option<CodeError>>,
+    /// Pede o pedaço, se ele não veio nem está a caminho.
+    load: Callback<()>,
+    /// O conteúdo, que quem está no pedaço preenche.
+    body: RwSignal<Option<ViewFn>>,
+) -> impl IntoView {
+    Effect::new(move || {
+        if modal.is_open() {
+            untrack(|| load.run(()));
+        }
+    });
+    let decks = expect_context::<OpenDecks>();
+    let is_writing = Signal::derive(move || decks.is_writing());
+    // O botão tocado some, e o foco iria com ele.
+    let retry = move |()| {
+        focus_on(".part-wait");
+        load.run(());
+    };
+    let wait = move || match error.get() {
+        Some(error) => view! { <MissingCode error what is_writing on_retry=retry/> }.into_any(),
+        None => view! { <Loading/> }.into_any(),
+    };
+    let inside = move || match body.get() {
+        Some(body) => body.run(),
+        None => view! {
+            <div class="part-wait" tabindex="-1" autofocus>
+                {wait}
+            </div>
+            <DialogNotices/>
+            <div class="dialog-buttons">
+                <Button kind=ButtonKind::Ghost on_click=move || modal.close()>
+                    "Cancelar"
+                </Button>
+            </div>
+        }
+        .into_any(),
+    };
+    view! {
+        <Dialog modal title placement=Placement::Full>
+            {inside}
+        </Dialog>
+    }
+}
