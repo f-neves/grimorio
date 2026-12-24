@@ -4,7 +4,8 @@
 //! Lê o que simular do `sessionStorage`, a cada chamada:
 //!
 //! - `banco-falha`: nome da próxima chamada que falha, uma vez só (`list`, `update`);
-//! - `banco-erro`: com qual erro, `NotFound`, `InUse`, `Interrupted` ou `Unsupported`. Sem ele, `Failed`;
+//! - `banco-erro`: com qual erro, `NotFound`, `InUse`, `Interrupted`, `Unsupported`,
+//!   `NoSpace` ou `ArrivalLost`. Sem ele, `Failed`;
 //! - `banco-entrou`: com `Interrupted`, a chamada que falha grava antes;
 //! - `banco-espera`: demora de cada resposta, em milissegundos;
 //! - `banco-preso`: nome da próxima chamada que nunca responde, uma vez só;

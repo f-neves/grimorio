@@ -45,6 +45,8 @@ const HOLD: Duration = Duration::from_millis(600);
 
 /// Quando o banco não tem mais o arquivo, como depois de outra aba o usar.
 const LOST: &str = "O arquivo se perdeu no caminho. Escolha de novo.";
+const NO_SPACE: &str =
+    "Falta espaço neste aparelho. Libere espaço e tente de novo. Nada foi gravado.";
 
 /// Muda a cada arquivo, seja qual for a janela que o mandou: o banco só guarda um, e quem
 /// ficou para trás não pode largar o do outro.
@@ -206,6 +208,7 @@ impl Backup {
     fn explain(self, error: &StoreError) -> String {
         match error {
             StoreError::ArrivalLost => LOST.to_owned(),
+            StoreError::NoSpace => NO_SPACE.to_owned(),
             StoreError::Invalid(reason) => sentence(reason),
             error => self.access.explain(error),
         }
@@ -279,7 +282,7 @@ impl Backup {
                         let why = self.explain(&error);
                         let _ = self.problem.try_set(if has_entered.is_none() {
                             format!("{why} Não dá para saber se os dados entraram: olhe seus decks antes de tentar de novo.")
-                        } else if why == LOST {
+                        } else if why == LOST || why == NO_SPACE {
                             why
                         } else {
                             format!("{why} Nada foi gravado.")

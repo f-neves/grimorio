@@ -273,6 +273,9 @@ impl Worker {
             error if browser_error(&error).is_some_and(|name| is_refusal(&name)) => {
                 StoreError::Unsupported
             }
+            error if browser_error(&error).as_deref() == Some("QuotaExceededError") => {
+                StoreError::NoSpace
+            }
             error => StoreError::Failed(error.to_string()),
         })?;
         let conn = Connection::open_with_flags_and_vfs(FILE, OpenFlags::default(), NAME)

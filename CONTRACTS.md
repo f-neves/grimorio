@@ -52,7 +52,7 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 | `replace_cards` | deck, a lista já resolvida | `CardsWritten` |
 | `lacks_card_data` | | se há carta, nos decks ou na coleção, sem os dados da impressão e que valha pedir agora |
 
-- Falta de espaço, em qualquer gravação de qualquer interface, é `StoreError::NoSpace`, e nada dela entrou. No navegador, vale também para a cota do site. Liberado o espaço, repetir o mesmo pedido pode dar certo.
+- Falta de espaço, em qualquer gravação de qualquer interface, é `StoreError::NoSpace`, e nada dela entrou. No navegador, vale também para a cota do site, na gravação e ao abrir o banco. Liberado o espaço, repetir o mesmo pedido pode dar certo, menos `append` e `finish` do backup: o arquivo já foi largado, e a tela o manda de novo, do `begin`. Uma exceção no navegador: se ele grava no arquivo do banco menos do que se pediu, sem acusar a cota, a resposta é `Failed`, e também nada entrou.
 - Cada gravação é uma transação. Com erro, o banco fica como estava; id que não existe mais desfaz a chamada inteira, com `StoreError::NotFound`.
 - `CardsWritten` traz as linhas que mudaram, já como ficaram, as que saíram, o resumo novo dos decks delas (vazio se nada mudou) e as cartas gravadas que passaram do limite de cópias. Nada é cortado: a tela decide.
 - Linhas só se juntam quando ficam idênticas (ADR 0007). As etiquetas postas à mão se somam; se um lado usa a automática e o outro está sem nenhuma, fica a automática. Quando duas linhas do deck se juntam, a quantidade para em 4 294 967 295.
