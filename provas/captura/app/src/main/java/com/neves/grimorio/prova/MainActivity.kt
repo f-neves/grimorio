@@ -672,10 +672,13 @@ class MainActivity : ComponentActivity() {
             return askNetwork.launch(LOCAL_NETWORK)
         }
         val wifi = HomeNetwork(this)
+        val mine = screen
         work({
             wifi.find()
             session.damaged(condition)
         }, onError = { tell("Não dá para enviar agora", it.message ?: it.toString()) }) { damaged ->
+            // A pessoa saiu desta tela enquanto se conferia.
+            if (mine != screen) return@work
             if (damaged.isEmpty()) scan(session, condition, wifi) else repair(session, condition, damaged)
         }
     }

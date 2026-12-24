@@ -22,6 +22,8 @@ import java.util.zip.ZipOutputStream
 open class Disk {
     open fun move(from: File, to: File) = from.renameTo(to)
 
+    open fun list(folder: File): List<File>? = folder.listFiles()?.toList()
+
     /** Apaga e confere. */
     open fun remove(file: File) = file.deleteRecursively() && !file.exists()
 
@@ -176,6 +178,7 @@ class Session private constructor(private val folder: File, private var info: JS
                 val isBack = !aside.exists() || disk.move(aside, place)
                 error("não consegui guardar a captura" + if (isBack) "" else "; a anterior está guardada e volta quando você abrir de novo")
             }
+            check(isWhole(place)) { "a foto nova não ficou inteira, e a anterior continua guardada. Refaça esta carta" }
             asides(place).forEach(disk::remove)
             skip(card, condition).delete()
         } finally {
@@ -186,13 +189,13 @@ class Session private constructor(private val folder: File, private var info: JS
     /**
      * Devolve ao lugar vazio a captura que esperava uma troca, ou a descarta se a nova entrou inteira.
      * Se o lugar tem uma que não está inteira, nenhuma se apaga: a carta conta como problema, e é a
-     * foto refeita que tira as duas.
+     * foto refeita que tira as duas. Com sobras ao lado, também não volta: ela pode ser a mais velha.
      */
     private fun bringBack(old: File) {
         if (!old.exists()) return
         val place = File(folder, old.name.removePrefix(OLD))
-        if (!place.exists()) check(disk.move(old, place)) { "a captura anterior está guardada, mas não voltou ao lugar" }
-        else if (isWhole(place)) disk.remove(old)
+        if (isWhole(place)) disk.remove(old)
+        else if (!place.exists() && asides(place).size == 1) check(disk.move(old, place)) { "a captura anterior está guardada, mas não voltou ao lugar" }
     }
 
     // ---------- conferir ----------
@@ -231,8 +234,11 @@ class Session private constructor(private val folder: File, private var info: JS
     val timings = File(folder, "tempos.txt")
 
     private fun filesOf(condition: Condition) =
-        folder.listFiles().orEmpty().filter { it.name.substringBefore('.').endsWith("-${condition.key}") && !it.name.startsWith(OLD) && !it.name.startsWith(LEFT) }
-            .flatMap { entry -> entry.walkTopDown().filter { it.isFile } }
+        list(folder).filter { it.name.substringBefore('.').endsWith("-${condition.key}") && !it.name.startsWith(OLD) && !it.name.startsWith(LEFT) }
+            .flatMap { if (it.isDirectory) list(it) else listOf(it) }
+
+    /** Pasta que não se deixa ler é erro, e não pasta vazia: a cópia sairia sem as fotos e pareceria boa. */
+    private fun list(folder: File): List<File> = checkNotNull(disk.list(folder)) { "não consegui ler a pasta ${folder.name}" }
 
     fun bytes(condition: Condition) = filesOf(condition).sumOf { it.length() }
 

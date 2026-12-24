@@ -37,6 +37,7 @@ from pathlib import Path
 LIMIT = 4_000_000_000  # o índice do zip do aplicativo não passa disso
 INDEX_LIMIT = 5_000_000  # o de 120 cartas tem uns 150 kB
 KNOCK_S = 15  # quanto uma conexão pode levar até mostrar o código
+STALL_S = 30  # e quanto o envio pode ficar parado
 SEND_S = 3600
 CHUNK = 1 << 20
 SPARE = 500_000_000
@@ -107,22 +108,30 @@ class Invite:
         return context, urlsafe_b64encode(digest).decode().rstrip("=")
 
 
-def read(connection, count):
+def read(connection, count, end):
+    """`count` bytes, até a hora `end`. O prazo de cada leitura não basta: um byte por vez prenderia o programa."""
     data = bytearray()
     while len(data) < count:
-        part = connection.recv(count - len(data))
+        left = end - time.monotonic()
+        if left <= 0:
+            raise Refused("o envio demorou demais")
+        connection.settimeout(min(left, STALL_S))
+        try:
+            part = connection.recv(count - len(data))
+        except TimeoutError:
+            raise Refused("o envio demorou demais")
         if not part:
             raise Refused("o envio parou no meio")
         data += part
     return bytes(data)
 
 
-def read_line(connection):
+def read_line(connection, end):
     line = bytearray()
     while not line.endswith(b"\n"):
         if len(line) > 100:
             raise Refused("não entendi o pedido")
-        line += read(connection, 1)
+        line += read(connection, 1, end)
     return line.decode("ascii", "replace").strip()
 
 
@@ -131,11 +140,12 @@ def check_zip(file):
     try:
         # O Python lê o índice inteiro para a memória: antes, olha o tamanho que o fim do arquivo diz.
         with open(file, "rb") as raw:
-            raw.seek(max(0, os.path.getsize(file) - 22))
-            end = raw.read()
-        if len(end) < 22 or end[:4] != b"PK\x05\x06":
+            raw.seek(max(0, os.path.getsize(file) - 42))
+            tail = raw.read()
+        if len(tail) < 22 or tail[-22:-18] != b"PK\x05\x06":
             raise Refused("o arquivo chegou estragado")
-        if struct.unpack_from("<I", end, 12)[0] > INDEX_LIMIT:
+        # O formato grande tem outro índice, com outro tamanho. O aplicativo não o usa.
+        if tail[:4] == b"PK\x06\x07" or struct.unpack_from("<I", tail, len(tail) - 10)[0] > INDEX_LIMIT:
             raise Refused("há arquivos demais no envio")
         with zipfile.ZipFile(file) as copy:
             entries = copy.infolist()
@@ -181,51 +191,39 @@ class Receiver:
             with plain:
                 if not (is_home(peer) or ipaddress.ip_address(peer).is_loopback):
                     continue
+                # Vale para o começo inteiro do TLS, e não para cada pedaço dele.
                 plain.settimeout(10)
                 with invite.context.wrap_socket(plain, server_side=True, do_handshake_on_connect=False) as connection:
-                    # O prazo de cada leitura não basta: um byte por vez prenderia a porta.
-                    knock = threading.Timer(KNOCK_S, self.hang_up, [connection])
-                    knock.daemon = True
-                    knock.start()
                     try:
                         connection.do_handshake()
-                        is_used, name = self.serve(invite, connection, knock)
                     except (OSError, ValueError):
                         self.tell("RECUSADO", "uma conexão que não começou certo")
                         continue
-                    finally:
-                        knock.cancel()
+                    is_used, name = self.serve(invite, connection)
                 if is_used:
                     return name
         return None
 
-    @staticmethod
-    def hang_up(connection):
-        try:
-            # O corte é na conexão de baixo: o TLS é da outra thread.
-            socket.socket.shutdown(connection, socket.SHUT_RDWR)
-        except OSError:
-            pass
-
-    def serve(self, invite, connection, knock):
+    def serve(self, invite, connection):
         """Um pedido. Devolve se o código foi gasto e o nome do que ficou guardado."""
         is_used, name = False, None
         try:
-            words = read_line(connection).split(" ")
+            words = read_line(connection, time.monotonic() + KNOCK_S).split(" ")
             if len(words) != 3 or words[0] != "GRIMORIO1" or not re.fullmatch(r"\d{1,12}", words[2]):
                 raise Refused("não entendi o pedido")
             if not hmac.compare_digest(words[1].encode(), invite.code.encode()):
                 raise Refused("o código não é o deste QR")
             is_used = True
-            knock.cancel()
             size = int(words[2])
             if size > LIMIT:
                 raise Refused("o envio passa do limite de 4 GB")
-            if shutil.disk_usage(self.folder).free < size + SPARE:
+            # O celular diz o tamanho das fotos; o arquivo tem ainda os nomes e o índice.
+            ceiling = min(LIMIT, size + size // 50 + 10_000_000)
+            if shutil.disk_usage(self.folder).free < ceiling + SPARE:
                 raise Refused("falta espaço no computador")
             connection.sendall(b"OK\n")
             self.tell("RECEBENDO", "0")
-            name, digest = self.store(connection, size)
+            name, digest = self.store(connection, size, ceiling)
             connection.sendall(f"OK {digest} {name}\n".encode())
         except Refused as error:
             self.tell("RECUSADO", str(error))
@@ -248,22 +246,17 @@ class Receiver:
         except OSError:
             pass
 
-    def store(self, connection, expected):
+    def store(self, connection, expected, ceiling):
         """Grava com nome provisório, e só dá o nome definitivo ao que está inteiro."""
-        connection.settimeout(30)
-        # O celular diz o tamanho das fotos; o arquivo tem ainda os nomes e o índice.
-        ceiling = min(LIMIT, expected + expected // 50 + 10_000_000)
         end = time.monotonic() + SEND_S
         draft = self.folder / f".recebendo-{secrets.token_hex(8)}.parte"
         try:
             with open(draft, "xb") as file:
                 digest, total, shown = hashlib.sha256(), 0, 0
-                while length := struct.unpack(">I", read(connection, 4))[0]:
+                while length := struct.unpack(">I", read(connection, 4, end))[0]:
                     if length > CHUNK or total + length > ceiling:
                         raise Refused("o envio passa do tamanho que o celular disse")
-                    if time.monotonic() > end:
-                        raise Refused("o envio passou de uma hora")
-                    data = read(connection, length)
+                    data = read(connection, length, end)
                     file.write(data)
                     digest.update(data)
                     total += length
@@ -271,7 +264,7 @@ class Receiver:
                     if percent != shown:
                         shown = percent
                         self.tell("RECEBENDO", str(percent))
-                claimed, seal = struct.unpack(">Q32s", read(connection, 40))
+                claimed, seal = struct.unpack(">Q32s", read(connection, 40, end))
                 if claimed != total or not hmac.compare_digest(seal, digest.digest()):
                     raise Refused("o que chegou não é igual ao que saiu do celular")
                 file.flush()

@@ -14,6 +14,7 @@ import ssl
 import struct
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -143,12 +144,49 @@ class ReceiverTest(unittest.TestCase):
         with mock.patch.object(recebe, "INDEX_LIMIT", 100):
             self.refused("arquivos demais", packed())
 
+    def test_slow_send_ends(self):
+        with mock.patch.object(recebe, "SEND_S", 2):
+            invite = self.event("CONVITE")
+            _, _, address, port, _, code = invite.split(":")
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+            with socket.create_connection((address, int(port))) as plain, context.wrap_socket(plain) as connection:
+                connection.sendall(f"GRIMORIO1 {code} 1000\n".encode())
+                start = time.monotonic()
+                try:
+                    while time.monotonic() - start < 15:
+                        connection.sendall(struct.pack(">IB", 1, 65))
+                        time.sleep(0.2)
+                except OSError:
+                    pass
+                self.assertLess(time.monotonic() - start, 10)
+        self.event("CONVITE")
+        self.assert_empty()
+
+    def test_big_format(self):
+        data = packed()
+        with self.assertRaises(recebe.Refused):
+            file = self.folder / "grande.zip"
+            file.write_bytes(data[:-22] + b"PK\x06\x07" + bytes(16) + data[-22:])
+            recebe.check_zip(file)
+        file.unlink()
+
     def test_slow_knock_does_not_hold_the_door(self):
         with mock.patch.object(recebe, "KNOCK_S", 1):
             invite = self.event("CONVITE")
             _, _, address, port, _, _ = invite.split(":")
-            with socket.create_connection((address, int(port))):
-                self.assertIn("não começou certo", self.event("RECUSADO"))
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+            with socket.create_connection((address, int(port))) as plain, context.wrap_socket(plain) as connection:
+                start = time.monotonic()
+                try:
+                    for _ in range(50):
+                        connection.sendall(b"G")
+                        time.sleep(0.1)
+                except OSError:
+                    pass
+                self.assertIn("demorou demais", self.event("RECUSADO"))
+                self.assertLess(time.monotonic() - start, 7)
         self.assertEqual(2, len(self.send(invite, packed())))
 
     def test_no_space(self):

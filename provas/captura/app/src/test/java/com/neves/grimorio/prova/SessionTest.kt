@@ -26,8 +26,15 @@ class SessionTest {
         /** Recusa apagar o que isto disser. */
         var keeps: (File) -> Boolean = { false }
 
+        /** Não deixa ler a pasta que isto disser. */
+        var hides: (File) -> Boolean = { false }
+
+        /** O que acontece com uma pasta logo depois de trocar de nome. */
+        var afterMove: (File) -> Unit = {}
+
+        override fun list(folder: File) = if (hides(folder)) null else super.list(folder)
         override fun remove(file: File) = !keeps(file) && super.remove(file)
-        override fun move(from: File, to: File) = !refuses(from, to) && super.move(from, to)
+        override fun move(from: File, to: File) = !refuses(from, to) && super.move(from, to).also { afterMove(to) }
     }
 
     private val disk = BadDisk()
@@ -330,6 +337,43 @@ class SessionTest {
         }
         assertEquals("antiga", photo(session, 1))
         assertEquals(emptyList<Int>(), session.damaged(good))
+    }
+
+    @Test
+    fun `foto cortada durante a troca nao apaga a antiga`() {
+        take(1, "antiga")
+        disk.afterMove = { if (it.name == "001-boa") File(it, "foto.jpg").writeText("n") }
+        assertThrows(IllegalStateException::class.java) { take(1, "nova") }
+        disk.afterMove = {}
+        assertEquals(listOf(1), reopen().damaged(good))
+        assertEquals("antiga", File(folder, "trocando-001-boa/foto.jpg").readText())
+        take(1, "nova")
+        assertEquals("nova", photo(reopen(), 1))
+    }
+
+    @Test
+    fun `com sobra ao lado a mais velha nao toma o lugar`() {
+        take(1, "velha")
+        assertTrue(File(folder, "001-boa").renameTo(File(folder, "trocando-001-boa")))
+        // A mais nova, com o registro que não se leu, saiu do lugar, e o aplicativo fechou.
+        half("sobra-1-001-boa", "mais nova")
+        repeat(2) {
+            assertEquals(listOf(1), reopen().damaged(good))
+            assertEquals("velha", File(folder, "trocando-001-boa/foto.jpg").readText())
+            assertEquals("mais nova", File(folder, "sobra-1-001-boa/foto.jpg").readText())
+        }
+        take(1, "refeita")
+        assertEquals("refeita", photo(reopen(), 1))
+        assertEquals(setOf("001-boa", "sessao.json"), folder.list()!!.toSet())
+    }
+
+    @Test
+    fun `pasta que nao se le interrompe a copia`() {
+        take(1, "foto")
+        for (name in listOf(folder.name, "001-boa")) {
+            disk.hides = { it.name == name }
+            assertThrows(IllegalStateException::class.java) { session.pack(good, java.io.ByteArrayOutputStream()) {} }
+        }
     }
 
     @Test
