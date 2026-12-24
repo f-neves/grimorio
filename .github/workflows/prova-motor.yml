@@ -72,7 +72,7 @@ jobs:
           exit $status
         env:
           # Uma thread, como o tract: o tempo daqui só compara os dois entre si.
-          RAYON_NUM_THREADS: 1
+          RTEN_NUM_THREADS: 1
       - name: Comparação
         shell: bash # liga o pipefail
         run: |
@@ -150,7 +150,7 @@ jobs:
           "$adb" shell "chmod 755 $DEVICE/bin/*; getprop ro.product.cpu.abi; getprop ro.build.version.release"
           for engine in tract rten; do
             for kind in rec embed; do
-              "$adb" shell "cd $DEVICE && RAYON_NUM_THREADS=1 bin/motor-$engine $kind modelos/$kind.onnx entradas/$kind saida/$engine/$kind" ||
+              "$adb" shell "cd $DEVICE && RTEN_NUM_THREADS=1 bin/motor-$engine $kind modelos/$kind.onnx entradas/$kind saida/$engine/$kind" ||
                 echo "::warning::$engine $kind não rodou no emulador"
             done
           done
