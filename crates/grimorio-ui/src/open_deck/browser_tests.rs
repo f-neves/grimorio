@@ -114,7 +114,6 @@ impl DeckStore for Bank {
                 id: DeckCardId(format!("{}-{}", deck.summary.id.0, new.name)),
                 deck_id: deck.summary.id.clone(),
                 added_at: 0,
-                tags: Vec::new(),
             };
             let changed = add_line(&mut deck.cards, &new, line).map(|at| deck.cards[at].clone());
             written(deck, changed.into_iter().collect(), Vec::new())
