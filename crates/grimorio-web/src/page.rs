@@ -13,7 +13,9 @@ use grimorio_scryfall::{Fetch, FetchIndex, Scryfall, keep_index_fresh};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{BroadcastChannel, ErrorEvent, MessageEvent, Worker, WorkerOptions};
+use web_sys::{
+    BroadcastChannel, ErrorEvent, MessageEvent, PageTransitionEvent, Worker, WorkerOptions,
+};
 
 use crate::desk::{Desk, Falls, Numbered};
 use crate::locks::{self, Held};
@@ -70,8 +72,6 @@ struct Inner {
     falls: RefCell<Falls>,
     watchers: RefCell<Vec<Watcher>>,
     pages: RefCell<Option<BroadcastChannel>>,
-    /// A página saiu e levou o worker junto. Se ela voltar, abre outro.
-    has_left: Cell<bool>,
     /// Outra aba disse que ainda grava, desde a última pergunta.
     is_other_busy: Cell<bool>,
     /// O navegador já respondeu se guarda os dados mesmo com pouco espaço?
@@ -264,7 +264,10 @@ impl Link {
     /// Encerra o worker quando a página sai. Deixado para o navegador, o Chrome 159 derruba a
     /// aba ao recarregar depois de uma importação: 81 de 124 vezes no Windows, contra nenhuma
     /// em 124 assim. Nada se perde a mais: o navegador o encerraria do mesmo jeito, e o que já
-    /// foi respondido está gravado. A página que o botão Voltar traz da memória abre outro.
+    /// foi respondido está gravado.
+    ///
+    /// A página que o botão Voltar traz da memória recarrega: a tela dela é de antes do que as
+    /// outras abas gravaram. Até lá, os pedidos esperam um worker que não vem.
     fn leave_with_the_page(&self) {
         let Some(window) = web_sys::window() else {
             return;
@@ -272,20 +275,25 @@ impl Link {
         let link = self.clone();
         let on_hide = Closure::<dyn FnMut()>::new(move || {
             if link.0.running.borrow().is_some() {
-                link.0.has_left.set(true);
-                // Antes de encerrar: o que se pedir daqui em diante espera o próximo.
+                // Antes de encerrar: o que se pedir daqui em diante espera, e não sai.
                 link.set_status(&StoreStatus::Opening);
                 link.stop();
             }
         });
-        let link = self.clone();
-        let on_show = Closure::<dyn FnMut()>::new(move || {
-            if link.0.has_left.take() {
-                link.start();
+        let on_show = Closure::<dyn FnMut(PageTransitionEvent)>::new({
+            let window = window.clone();
+            move |event: PageTransitionEvent| {
+                // A recarregada chega com `persisted` falso: não há laço.
+                if event.persisted() {
+                    let _ = window.location().reload();
+                }
             }
         });
-        for (event, work) in [("pagehide", on_hide), ("pageshow", on_show)] {
-            let work = work.into_js_value();
+        let events = [
+            ("pagehide", on_hide.into_js_value()),
+            ("pageshow", on_show.into_js_value()),
+        ];
+        for (event, work) in events {
             let _ = window.add_event_listener_with_callback(event, work.unchecked_ref());
         }
     }
