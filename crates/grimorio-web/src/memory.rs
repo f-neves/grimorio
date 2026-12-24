@@ -14,6 +14,7 @@
 //! - `banco-outra`: com `solta`, a outra aba entrega o banco quando se pede;
 //! - `banco-cartas`: quantas linhas tem o primeiro deck;
 //! - `busca-*`: o que simular na busca de cartas, em `memory/search.rs`;
+//! - `banco-verso`: quantas cópias o primeiro deck tem de uma carta com terreno só no verso;
 //! - `banco-gemeas`: o primeiro deck tem 2 Shock no principal, 2 no side e 2 proxies no side.
 
 mod cards;
@@ -274,6 +275,20 @@ fn count(cards: &[DeckCard]) -> u64 {
     cards.iter().map(|card| u64::from(card.quantity)).sum()
 }
 
+/// O que `banco-verso` pede.
+fn hide_a_land(cards: &mut [DeckCard]) {
+    let count = read("banco-verso").and_then(|count| count.parse().ok());
+    let mut cards = cards.iter_mut();
+    let card = cards.find(|card| card.name == "Solemn Simulacrum");
+    if let (Some(count), Some(card)) = (count, card)
+        && let Some(printing) = &mut card.printing
+    {
+        "Sorcery // Land".clone_into(&mut printing.type_line);
+        "modal_dfc".clone_into(&mut printing.layout);
+        card.quantity = count;
+    }
+}
+
 /// As cartas do primeiro deck passam por todos os casos. Os outros têm poucas.
 fn sample_cards(deck: &DeckId, commander: &str, index: usize) -> Vec<DeckCard> {
     let card = |at: usize, printing: Printing| DeckCard {
@@ -338,6 +353,9 @@ fn sample_cards(deck: &DeckId, commander: &str, index: usize) -> Vec<DeckCard> {
             "Mind Stone" => card.printing = None,
             _ => {}
         }
+    }
+    if index == 0 {
+        hide_a_land(&mut cards);
     }
     if index == 0 && read("banco-gemeas").is_some() {
         let twin = |zone, proxy, card: &DeckCard| DeckCard {
