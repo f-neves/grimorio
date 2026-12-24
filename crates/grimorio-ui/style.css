@@ -1140,28 +1140,43 @@ select.field {
   min-height: 2lh;
 }
 
-.card-slide {
+.card-frame {
+  --side: 0;
   position: absolute;
   inset: 0;
+  transform: translateX(calc(var(--side) * (100% + 16px) + var(--drag, 0px)));
   transition: transform 200ms ease-out;
 }
 
-.card-stage.dragging .card-slide {
+.card-frame.before {
+  --side: -1;
+}
+
+.card-frame.after {
+  --side: 1;
+}
+
+.card-frame.jump,
+.card-stage.dragging .card-frame {
   transition: none;
 }
 
-.card-slide .card-large {
+.card-frame .card-large {
   display: block;
   height: 100%;
 }
 
-.card-slide .card-blank {
+.card-blank {
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--space-sm);
   padding: var(--space-lg);
+  border-radius: 4.5%;
+  background: var(--color-surface-alt);
   text-align: center;
 }
 

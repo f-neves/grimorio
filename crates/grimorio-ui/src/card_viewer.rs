@@ -6,11 +6,15 @@
 
 #![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicI32, Ordering},
+    time::Duration,
+};
 
-use leptos::{ev, html, leptos_dom::helpers::TimeoutHandle, prelude::*};
+use leptos::{ev, html, leptos_dom::helpers::TimeoutHandle, prelude::*, web_sys};
 
 use crate::{
+    add_card::focus_on,
     dialogs::Dialog,
     icons,
     images::{LARGE, card_image},
@@ -30,7 +34,6 @@ const PART: i32 = 4;
 const REST: Duration = Duration::from_millis(150);
 
 /// O que se mostra de uma carta.
-#[derive(Clone, PartialEq)]
 pub(crate) struct ViewedCard {
     pub(crate) name: String,
     pub(crate) printing: Option<String>,
@@ -46,6 +49,9 @@ pub(crate) struct Viewer {
     find: Callback<String, Option<ViewedCard>>,
     /// A chave da carta em que se está.
     at: RwSignal<String>,
+    /// A carta em que se parou: ela e as vizinhas têm a imagem pedida.
+    rest: RwSignal<String>,
+    is_back: RwSignal<bool>,
 }
 
 impl Viewer {
@@ -58,11 +64,15 @@ impl Viewer {
             cards,
             find: Callback::new(find),
             at: RwSignal::new(String::new()),
+            rest: RwSignal::new(String::new()),
+            is_back: RwSignal::new(false),
         }
     }
 
     pub(crate) fn open(self, key: String) {
+        self.rest.set(key.clone());
         self.at.set(key);
+        self.is_back.set(false);
         self.modal.open_in_place();
     }
 
@@ -70,6 +80,46 @@ impl Viewer {
     pub(crate) fn on_closed(self, action: impl Fn(String) + 'static) {
         self.modal
             .on_closed(move || action(self.at.get_untracked()));
+    }
+
+    fn place_of(self, key: &str) -> Option<usize> {
+        self.cards.read().iter().position(|card| card == key)
+    }
+
+    /// O lugar da carta em que se está. `None` se ela saiu da lista.
+    fn place(self) -> Option<usize> {
+        self.place_of(&self.at.read())
+    }
+
+    /// O lugar a `by` cartas daqui, se houver.
+    fn beside(self, by: isize) -> Option<usize> {
+        let place = self.place()?.checked_add_signed(by)?;
+        (place < self.cards.read().len()).then_some(place)
+    }
+
+    fn card(self, place: usize) -> Option<ViewedCard> {
+        let key = self.cards.read().get(place).cloned()?;
+        self.find.run(key)
+    }
+
+    fn go(self, to: Option<usize>) {
+        let key = to.and_then(|to| self.cards.read_untracked().get(to).cloned());
+        let Some(key) = key.filter(|key| *key != *self.at.read_untracked()) else {
+            return;
+        };
+        self.at.set(key);
+        self.is_back.set(false);
+        // O "Virar" some com a carta que tinha verso, e levaria o foco.
+        request_animation_frame(|| {
+            let active = document().active_element();
+            if active.is_none_or(|active| active.tag_name() == "BODY") {
+                focus_on(".card-stage");
+            }
+        });
+    }
+
+    fn step(self, by: isize) {
+        self.go(untrack(|| self.beside(by)));
     }
 }
 
@@ -79,6 +129,8 @@ struct Press {
     x: i32,
     y: i32,
     time: f64,
+    /// Já se sabe que é para o lado.
+    is_drag: bool,
 }
 
 /// Quanto a carta anda com o dedo. Na ponta ela resiste, para se ver que acabou.
@@ -91,78 +143,57 @@ fn is_enough(dx: i32, time: f64, width: i32) -> bool {
     dx.abs() > width / PART || (time < FLICK && dx.abs() > FLICK_SLOP)
 }
 
-/// As posições vizinhas de `at`, com ela.
-fn around(at: usize, count: usize) -> std::ops::Range<usize> {
-    at.saturating_sub(1)..count.min(at + 2)
+/// Para onde o dedo puxa: para a esquerda vem a próxima.
+fn side(dx: i32) -> isize {
+    if dx < 0 { 1 } else { -1 }
+}
+
+/// De que lado do lugar `at` fica o quadro `frame`: -1, 0 ou 1. São três, e cada um
+/// continua com a mesma carta quando se anda uma: só o que ficou para trás troca.
+fn frame_side(frame: usize, at: usize) -> i32 {
+    match (frame + 3 - at % 3) % 3 {
+        0 => 0,
+        1 => 1,
+        _ => -1,
+    }
 }
 
 #[component]
 pub(crate) fn CardViewer(viewer: Viewer) -> impl IntoView {
-    let Viewer {
-        modal, find, at, ..
-    } = viewer;
     // Enquanto a janela fecha, a carta pode já ter saído.
-    let card = Memo::new(move |old: Option<&Option<ViewedCard>>| {
-        find.run(at.get()).or_else(|| old.cloned().flatten())
-    });
-    let name = Memo::new(move |_| {
-        let card = card.read();
-        card.as_ref().map_or_default(|card| card.name.clone())
+    let name = Memo::new(move |old: Option<&String>| {
+        let card = viewer.find.run(viewer.at.get());
+        card.map(|card| card.name)
+            .or_else(|| old.cloned())
+            .unwrap_or_default()
     });
     view! {
-        <Dialog modal title=name>
-            <OpenCards viewer card name/>
+        <Dialog modal=viewer.modal title=name>
+            {open_cards(viewer, name)}
         </Dialog>
     }
 }
 
-/// Existe enquanto a janela está aberta.
-#[component]
-fn OpenCards(viewer: Viewer, card: Memo<Option<ViewedCard>>, name: Memo<String>) -> impl IntoView {
+/// O que há na janela, enquanto ela está aberta.
+fn open_cards(viewer: Viewer, name: Memo<String>) -> AnyView {
     let Viewer {
-        modal, cards, at, ..
+        modal,
+        cards,
+        at,
+        rest,
+        is_back,
+        ..
     } = viewer;
-    let stage = NodeRef::<html::Div>::new();
-    let is_back = RwSignal::new(false);
-    let count = Memo::new(move |_| cards.read().len());
-    let place = Memo::new(move |_| {
-        let at = at.read();
-        cards.read().iter().position(|key| *key == *at)
-    });
-    let go = move |to: Option<usize>| {
-        let Some(key) = to.and_then(|to| cards.read_untracked().get(to).cloned()) else {
-            return;
-        };
-        if key == *at.read_untracked() {
-            return;
-        }
-        at.set(key);
-        is_back.set(false);
-        // O "Virar" some com a carta que tinha verso, e levaria o foco.
-        request_animation_frame(move || {
-            let active = document().active_element();
-            let is_lost = active.is_none_or(|active| active.tag_name() == "BODY");
-            // A janela pode ter fechado neste meio-tempo.
-            let stage = stage.try_get_untracked().flatten();
-            if let Some(stage) = stage.filter(|_| is_lost) {
-                let _ = stage.focus();
-            }
-        });
-    };
-    let previous = Memo::new(move |_| place.get()?.checked_sub(1));
-    let next = Memo::new(move |_| Some(place.get()? + 1).filter(|next| *next < count.get()));
 
     // A carta saiu da lista: fica a que tomou o lugar dela.
     Effect::new(move |last: Option<usize>| {
-        if let Some(place) = place.get() {
+        if let Some(place) = viewer.place() {
             return place;
         }
         let last = last.unwrap_or_default();
-        let count = count.get();
-        if count == 0 {
-            modal.close();
-        } else {
-            go(Some(last.min(count - 1)));
+        match cards.read().len().checked_sub(1) {
+            Some(end) => viewer.go(Some(last.min(end))),
+            None => modal.close(),
         }
         last
     });
@@ -171,19 +202,17 @@ fn OpenCards(viewer: Viewer, card: Memo<Option<ViewedCard>>, name: Memo<String>)
         if event.ctrl_key() || event.alt_key() || event.meta_key() || event.shift_key() {
             return;
         }
-        let to = match &*event.key() {
-            "ArrowLeft" => previous.get_untracked(),
-            "ArrowRight" => next.get_untracked(),
-            "Home" => Some(0),
-            "End" => count.get_untracked().checked_sub(1),
+        match &*event.key() {
+            "ArrowLeft" => viewer.step(-1),
+            "ArrowRight" => viewer.step(1),
+            "Home" => viewer.go(Some(0)),
+            "End" => viewer.go(cards.read_untracked().len().checked_sub(1)),
             _ => return,
-        };
+        }
         event.prevent_default();
-        go(to);
     });
     on_cleanup(move || listener.remove());
 
-    let rest = RwSignal::new(at.get_untracked());
     let timer = StoredValue::new(None::<TimeoutHandle>);
     let stop = move || {
         if let Some(timer) = timer.try_update_value(Option::take).flatten() {
@@ -197,119 +226,13 @@ fn OpenCards(viewer: Viewer, card: Memo<Option<ViewedCard>>, name: Memo<String>)
     });
     on_cleanup(stop);
 
-    // Só a carta e as duas vizinhas existem na página.
-    let shown = Memo::new(move |old: Option<&Vec<String>>| {
-        let Some(place) = place.get() else {
-            return old.cloned().unwrap_or_default();
-        };
-        let cards = cards.read();
-        cards
-            .get(around(place, cards.len()))
-            .map_or_default(<[_]>::to_vec)
+    let spot = move || Some(format!("{} de {}", viewer.place()? + 1, cards.read().len()));
+    let has_back = Memo::new(move |_| {
+        let card = viewer.find.run(at.get());
+        card.is_some_and(|card| card.has_back)
     });
-
-    let press = StoredValue::new(None::<Press>);
-    let drag = RwSignal::new(None::<i32>);
-    let to_side = move |dx: i32| {
-        if dx < 0 {
-            next.get_untracked()
-        } else {
-            previous.get_untracked()
-        }
-    };
-    // O mouse tem os botões. O gesto de voltar do Android sai da borda da tela, e a carta
-    // fica longe dela; se ele tomar o dedo, chega um `pointercancel`.
-    let on_down = move |event: ev::PointerEvent| {
-        if event.is_primary() && event.pointer_type() != "mouse" {
-            press.set_value(Some(Press {
-                x: event.client_x(),
-                y: event.client_y(),
-                time: event.time_stamp(),
-            }));
-        }
-    };
-    let on_move = move |event: ev::PointerEvent| {
-        let Some(from) = press.get_value().filter(|_| event.is_primary()) else {
-            return;
-        };
-        let (dx, dy) = (event.client_x() - from.x, event.client_y() - from.y);
-        if drag.read_untracked().is_none() {
-            if dx.abs().max(dy.abs()) < SLOP {
-                return;
-            }
-            if dy.abs() >= dx.abs() {
-                press.set_value(None);
-                return;
-            }
-            // Sem a captura, soltar fora da carta passaria despercebido.
-            if let Some(stage) = stage.get_untracked() {
-                let _ = stage.set_pointer_capture(event.pointer_id());
-            }
-        }
-        drag.set(Some(follow(dx, to_side(dx).is_some())));
-    };
-    let on_up = move |event: ev::PointerEvent| {
-        if !event.is_primary() {
-            return;
-        }
-        let from = press.get_value();
-        press.set_value(None);
-        let is_dragging = drag.read_untracked().is_some();
-        drag.set(None);
-        if let (Some(from), Some(stage), true) = (from, stage.get_untracked(), is_dragging) {
-            let dx = event.client_x() - from.x;
-            if is_enough(dx, event.time_stamp() - from.time, stage.client_width()) {
-                go(to_side(dx));
-            }
-        }
-    };
-    let on_cancel = move |event: ev::PointerEvent| {
-        if event.is_primary() {
-            press.set_value(None);
-            drag.set(None);
-        }
-    };
-
-    let slide = move |key: String| {
-        let place_of = move |key: &String| shown.read().iter().position(|shown| shown == key);
-        let offset = {
-            let key = key.clone();
-            Memo::new(move |old: Option<&i32>| {
-                // Ao sair, fica onde estava.
-                let places = place_of(&key).zip(place_of(&at.read()));
-                let places = places.and_then(|(own, at)| {
-                    Some((i32::try_from(own).ok()?, i32::try_from(at).ok()?))
-                });
-                places.map_or_else(|| old.copied().unwrap_or_default(), |(own, at)| own - at)
-            })
-        };
-        // A imagem pedida fica: ir e voltar não a pede de novo.
-        let is_due = {
-            let key = key.clone();
-            Memo::new(move |old: Option<&bool>| {
-                old == Some(&true) || {
-                    let (cards, rest) = (cards.read(), rest.read());
-                    let find = |key: &String| cards.iter().position(|card| card == key);
-                    find(&key)
-                        .zip(find(&rest))
-                        .is_some_and(|(own, rest)| own.abs_diff(rest) <= 1)
-                }
-            })
-        };
-        view! {
-            <Slide
-                card=Memo::new(move |_| viewer.find.run(key.clone()))
-                offset
-                is_due
-                is_back
-                drag
-            />
-        }
-    };
-    let spot = move || Some(format!("{} de {}", place.get()? + 1, count.get()));
     let turn = move || {
-        let has_back = card.read().as_ref().is_some_and(|card| card.has_back);
-        has_back.then(|| {
+        has_back.get().then(|| {
             view! {
                 <Button
                     kind=ButtonKind::Outline
@@ -321,26 +244,14 @@ fn OpenCards(viewer: Viewer, card: Memo<Option<ViewedCard>>, name: Memo<String>)
         })
     };
     view! {
-        <div
-            node_ref=stage
-            class="card-stage dialog-start"
-            class:dragging=move || drag.read().is_some()
-            tabindex="-1"
-            autofocus
-            on:pointerdown=on_down
-            on:pointermove=on_move
-            on:pointerup=on_up
-            on:pointercancel=on_cancel
-        >
-            <For each=move || shown.get() key=String::clone children=slide/>
-        </div>
+        {stage(viewer)}
         <div class="card-steps">
-            {step_button("Carta anterior", icons::CHEVRON_LEFT, previous, Callback::new(go))}
+            {step_button(viewer, "Carta anterior", icons::CHEVRON_LEFT, -1)}
             <p role="status" aria-atomic="true">
                 <span class="unseen">{name} ", "</span>
                 {spot}
             </p>
-            {step_button("Próxima carta", icons::CHEVRON_RIGHT, next, Callback::new(go))}
+            {step_button(viewer, "Próxima carta", icons::CHEVRON_RIGHT, 1)}
         </div>
         <div class="dialog-buttons">
             {turn}
@@ -349,23 +260,19 @@ fn OpenCards(viewer: Viewer, card: Memo<Option<ViewedCard>>, name: Memo<String>)
             </Button>
         </div>
     }
+    .into_any()
 }
 
 /// Na ponta o botão se desliga por `aria-disabled`: com `disabled`, o navegador tiraria o
 /// teclado de quem estava nele.
-fn step_button(
-    label: &'static str,
-    icon: &'static str,
-    to: Memo<Option<usize>>,
-    go: Callback<Option<usize>>,
-) -> AnyView {
+fn step_button(viewer: Viewer, label: &'static str, icon: &'static str, by: isize) -> AnyView {
     view! {
         <button
             type="button"
             class="icon-button"
             aria-label=label
-            aria-disabled=move || to.read().is_none().to_string()
-            on:click=move |_| go.run(to.get_untracked())
+            aria-disabled=move || viewer.beside(by).is_none().to_string()
+            on:click=move |_| viewer.step(by)
         >
             <Icon path=icon/>
         </button>
@@ -373,80 +280,174 @@ fn step_button(
     .into_any()
 }
 
-/// Uma carta no palco: a do meio é a que se vê, e as outras esperam dos lados.
-#[component]
-fn Slide(
-    card: Memo<Option<ViewedCard>>,
-    /// Quantas cartas à direita da que se vê.
-    offset: Memo<i32>,
-    is_due: Memo<bool>,
-    is_back: RwSignal<bool>,
-    drag: RwSignal<Option<i32>>,
-) -> impl IntoView {
-    let src = Memo::new(move |_| {
-        let is_back = is_back.get() && offset.get() == 0;
-        card_image(card.read().as_ref()?.printing.as_ref()?, LARGE, is_back)
-    });
-    // O endereço que não veio.
-    let failed = RwSignal::new(None::<String>);
-    let place = move || {
-        let dx = drag.get().unwrap_or_default();
-        format!(
-            "translateX(calc({} * (100% + 16px) + {dx}px))",
-            offset.get()
-        )
+/// A carta e as duas vizinhas, e o arrastar para o lado. O que anda com o dedo muda direto
+/// no elemento: é um número por quadro, e só o CSS o usa.
+fn stage(viewer: Viewer) -> AnyView {
+    let node = NodeRef::<html::Div>::new();
+    let press = StoredValue::new(None::<Press>);
+    let drag = move |dx: Option<i32>| {
+        if let Some(stage) = node.get_untracked() {
+            let _ = stage
+                .class_list()
+                .toggle_with_force("dragging", dx.is_some());
+            let dx = format!("{}px", dx.unwrap_or_default());
+            let _ = web_sys::HtmlElement::style(&stage).set_property("--drag", &dx);
+        }
     };
-    let face = move || {
-        let src = src.get();
-        if src.is_some() && src != *failed.read() {
-            let kept = src.clone();
-            let src = move || is_due.get().then(|| src.clone());
-            return view! {
-                <img
-                    class="card-large"
-                    src=src
-                    alt=""
-                    draggable="false"
-                    on:error=move |_| failed.set(kept.clone())
-                />
-            }
-            .into_any();
+    // O mouse tem os botões. O gesto de voltar do Android sai da borda da tela, e a carta
+    // fica longe dela; se ele tomar o dedo, chega um `pointercancel`.
+    let on_down = move |event: ev::PointerEvent| {
+        if event.is_primary() && event.pointer_type() != "mouse" {
+            press.set_value(Some(Press {
+                x: event.client_x(),
+                y: event.client_y(),
+                time: event.time_stamp(),
+                is_drag: false,
+            }));
         }
-        let text = if src.is_some() {
-            "A imagem não chegou."
-        } else {
-            "Sem imagem desta carta."
+    };
+    let on_move = move |event: ev::PointerEvent| {
+        let Some(from) = press.get_value().filter(|_| event.is_primary()) else {
+            return;
         };
-        let name = card.read().as_ref().map(|card| card.name.clone());
-        view! {
-            <div class="card-large card-blank">
-                <strong>{name}</strong>
-                <span>{text}</span>
-            </div>
+        let (dx, dy) = (event.client_x() - from.x, event.client_y() - from.y);
+        if !from.is_drag {
+            if dx.abs().max(dy.abs()) < SLOP {
+                return;
+            }
+            let is_drag = dx.abs() > dy.abs();
+            press.set_value(is_drag.then_some(Press { is_drag, ..from }));
+            if !is_drag {
+                return;
+            }
+            // Sem a captura, soltar fora da carta passaria despercebido.
+            if let Some(stage) = node.get_untracked() {
+                let _ = stage.set_pointer_capture(event.pointer_id());
+            }
         }
-        .into_any()
+        let has_next = untrack(|| viewer.beside(side(dx))).is_some();
+        drag(Some(follow(dx, has_next)));
+    };
+    let on_end = move |event: &ev::PointerEvent, is_up: bool| {
+        let from = press.get_value().filter(|_| event.is_primary());
+        let Some(from) = from else {
+            return;
+        };
+        press.set_value(None);
+        drag(None);
+        let width = node.get_untracked().map_or(0, |stage| stage.client_width());
+        let dx = event.client_x() - from.x;
+        if is_up && from.is_drag && is_enough(dx, event.time_stamp() - from.time, width) {
+            viewer.step(side(dx));
+        }
     };
     view! {
         <div
-            class="card-slide"
-            style:transform=place
-            aria-hidden=move || (offset.get() != 0).to_string()
+            node_ref=node
+            class="card-stage dialog-start"
+            tabindex="-1"
+            autofocus
+            on:pointerdown=on_down
+            on:pointermove=on_move
+            on:pointerup=move |event| on_end(&event, true)
+            on:pointercancel=move |event| on_end(&event, false)
         >
-            {face}
+            {frame(viewer, 0)}
+            {frame(viewer, 1)}
+            {frame(viewer, 2)}
         </div>
     }
+    .into_any()
+}
+
+/// Um dos três quadros do palco.
+fn frame(viewer: Viewer, frame: usize) -> AnyView {
+    // Se a carta saiu da lista, fica onde estava até outra tomar o lugar.
+    let at =
+        Memo::new(move |old: Option<&usize>| viewer.place().or(old.copied()).unwrap_or_default());
+    let place = move || match frame_side(frame, at.get()) {
+        0 => Some(at.get()),
+        1 => Some(at.get() + 1),
+        _ => at.get().checked_sub(1),
+    };
+    let src = Memo::new(move |_| {
+        let printing = viewer.card(place()?)?.printing?;
+        let is_back = viewer.is_back.get() && frame_side(frame, at.get()) == 0;
+        card_image(&printing, LARGE, is_back)
+    });
+    // A imagem já pedida fica, e a outra espera a pessoa parar.
+    let asked = Memo::new(move |old: Option<&Option<String>>| {
+        let src = src.get();
+        let is_near = || {
+            let rest = viewer.place_of(&viewer.rest.read());
+            place()
+                .zip(rest)
+                .is_some_and(|(place, rest)| place.abs_diff(rest) <= 1)
+        };
+        src.filter(|src| old.and_then(Option::as_ref) == Some(src) || is_near())
+    });
+    // O endereço que não veio.
+    let failed = RwSignal::new(None::<String>);
+    let blank = move || {
+        let text = match src.get() {
+            None => "Sem imagem desta carta.",
+            src if src == failed.get() => "A imagem não chegou.",
+            Some(_) => return None,
+        };
+        let name = viewer.card(place()?)?.name;
+        Some(view! {
+            <div class="card-blank">
+                <strong>{name}</strong>
+                <span>{text}</span>
+            </div>
+        })
+    };
+    let before = AtomicI32::new(0);
+    let class = move || {
+        let side = frame_side(frame, at.get());
+        // O que ficou para trás vai para o outro lado sem passar pela frente.
+        let is_jump = side * before.swap(side, Ordering::Relaxed) < 0;
+        match (side, is_jump) {
+            (0, _) => "card-frame",
+            (1, false) => "card-frame after",
+            (1, true) => "card-frame after jump",
+            (_, false) => "card-frame before",
+            (_, true) => "card-frame before jump",
+        }
+    };
+    view! {
+        <div class=class aria-hidden=move || (frame_side(frame, at.get()) != 0).to_string()>
+            <img
+                class="card-large"
+                src=asked
+                alt=""
+                draggable="false"
+                on:error=move |_| failed.set(asked.get_untracked())
+            />
+            {blank}
+        </div>
+    }
+    .into_any()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{around, follow, is_enough};
+    use super::{follow, frame_side, is_enough, side};
 
     #[test]
-    fn only_the_neighbours_are_shown() {
-        assert_eq!(around(0, 1), 0..1);
-        assert_eq!(around(0, 5), 0..2);
-        assert_eq!(around(2, 5), 1..4);
-        assert_eq!(around(4, 5), 3..5);
+    fn a_step_keeps_the_card_of_two_frames() {
+        // A carta de cada quadro, com a pessoa no lugar `at`.
+        let shown = |at: usize| {
+            [0, 1, 2].map(|frame| match frame_side(frame, at) {
+                0 => Some(at),
+                1 => Some(at + 1),
+                _ => at.checked_sub(1),
+            })
+        };
+        assert_eq!(shown(0), [Some(0), Some(1), None]);
+        assert_eq!(shown(1), [Some(0), Some(1), Some(2)]);
+        assert_eq!(shown(2), [Some(3), Some(1), Some(2)]);
+        assert_eq!(shown(3), [Some(3), Some(4), Some(2)]);
     }
 
     #[test]
@@ -460,7 +461,7 @@ mod tests {
 
     #[test]
     fn the_card_resists_at_the_end() {
-        assert_eq!(follow(-90, true), -90);
-        assert_eq!(follow(-90, false), -30);
+        assert_eq!((side(-90), follow(-90, true)), (1, -90));
+        assert_eq!((side(90), follow(90, false)), (-1, 30));
     }
 }
