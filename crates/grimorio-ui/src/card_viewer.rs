@@ -63,6 +63,8 @@ pub(crate) struct Viewer {
     is_back: RwSignal<bool>,
     /// Por que a carta em que se está não tem imagem. Vazio, ela tem.
     missing: RwSignal<String>,
+    /// Os endereços que não vieram. Cada um sai quando a imagem chega.
+    failed: RwSignal<Vec<String>>,
 }
 
 impl Viewer {
@@ -78,6 +80,7 @@ impl Viewer {
             rest: RwSignal::new(String::new()),
             is_back: RwSignal::new(false),
             missing: RwSignal::new(String::new()),
+            failed: RwSignal::new(Vec::new()),
         }
     }
 
@@ -128,6 +131,11 @@ impl Viewer {
                 focus_on(".card-stage");
             }
         });
+    }
+
+    /// A imagem deste endereço não veio?
+    fn has_failed(self, src: &str) -> bool {
+        self.failed.read().iter().any(|failed| failed == src)
     }
 
     fn step(self, by: isize) {
@@ -437,16 +445,11 @@ fn frame(viewer: Viewer, frame: usize) -> AnyView {
         };
         src.filter(|src| old.and_then(Option::as_ref) == Some(src) || is_near())
     });
-    // O endereço que não veio.
-    let failed = RwSignal::new(None::<String>);
-    // Pedida de novo, ela pode chegar.
-    Effect::new(move || {
-        asked.track();
-        failed.set(None);
-    });
+    let front = Memo::new(move |_| (frame_side(frame, at.get()) == 0).then(|| at.get()));
+    let image = large_image(viewer, asked, front);
     let missing = move || match src.get() {
         None => "Sem imagem desta carta.",
-        src if src == failed.get() => "A imagem não chegou.",
+        Some(src) if viewer.has_failed(&src) => "A imagem não chegou.",
         Some(_) => "",
     };
     // Quem ouve a tela ouve também isto, só da carta em que está.
@@ -471,6 +474,8 @@ fn frame(viewer: Viewer, frame: usize) -> AnyView {
     };
     let before = AtomicUsize::new(at.get_untracked());
     let class = move || {
+        // Parada a pessoa, o salto acabou, e o arrasto volta a deslizar.
+        viewer.rest.track();
         let at = at.get();
         let is_smooth = slides(frame, before.swap(at, Ordering::Relaxed), at);
         match (frame_side(frame, at), is_smooth) {
@@ -486,14 +491,51 @@ fn frame(viewer: Viewer, frame: usize) -> AnyView {
         <div class=class aria-hidden=move || (frame_side(frame, at.get()) != 0).to_string()>
             // Antes da imagem: é por vir depois dele que o CSS a esconde.
             {blank}
-            <img
-                class="card-large"
-                src=asked
-                alt=""
-                draggable="false"
-                on:error=move |_| failed.set(asked.get_untracked())
-            />
+            {image}
         </div>
+    }
+    .into_any()
+}
+
+/// A imagem de um quadro. `front` é o lugar da carta dele quando é nela que a pessoa está.
+fn large_image(viewer: Viewer, asked: Memo<Option<String>>, front: Memo<Option<usize>>) -> AnyView {
+    // De volta à carta, a que falhou é pedida de novo: o endereço é o mesmo, e o navegador só
+    // tenta se mandado. O aviso fica até ela chegar.
+    let image = NodeRef::<html::Img>::new();
+    Effect::new(move || {
+        if front.read().is_none() {
+            return;
+        }
+        let src = asked.get_untracked();
+        let src = src.filter(|src| untrack(|| viewer.has_failed(src)));
+        if let (Some(image), Some(src)) = (image.get_untracked(), src) {
+            image.set_src(&src);
+        }
+    });
+    let on_error = move |_| {
+        let src = asked.get_untracked();
+        if let Some(src) = src.filter(|src| untrack(|| !viewer.has_failed(src))) {
+            viewer.failed.update(|failed| failed.push(src));
+        }
+    };
+    let on_load = move |_| {
+        let src = asked.get_untracked();
+        if let Some(src) = src.filter(|src| untrack(|| viewer.has_failed(src))) {
+            viewer
+                .failed
+                .update(|failed| failed.retain(|other| *other != src));
+        }
+    };
+    view! {
+        <img
+            node_ref=image
+            class="card-large"
+            src=asked
+            alt=""
+            draggable="false"
+            on:error=on_error
+            on:load=on_load
+        />
     }
     .into_any()
 }
