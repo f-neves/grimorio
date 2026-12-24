@@ -331,6 +331,11 @@ fn build_prints(folder: &Folder, name: &str, lines: &[String]) -> PathBuf {
         index.read_line(line).unwrap();
     }
     let path = folder.0.join(name);
+    let sets = json!({"data": [{"code": "neo", "printed_size": 302}, {"code": "pneo"},
+        {"code": "ust", "printed_size": 268},
+        {"code": "plst", "printed_size": 9}]});
+    index.read_sets(&sets.to_string()).unwrap();
+    assert!(index.read_sets("{}").is_err(), "a lista cortada");
     index.write_prints(&path).unwrap();
     path
 }
@@ -370,6 +375,10 @@ fn the_camera_finds_every_print_with_the_same_footer() {
         printing(1, 7, set("neo", "10★", json!({"lang": "ja"}))),
         // Reimpressão que não diz de qual é.
         printing(1, 12, set("ulst", "32", json!({}))),
+        // Promo com o rodapé de outra edição, e uma que a outra não tem.
+        printing(4, 13, set("bfz", "241", json!({"name": "Prairie Stream"}))),
+        printing(4, 14, set("pss1", "241", json!({"name": "Prairie Stream"}))),
+        printing(4, 15, set("pss1", "9", json!({"name": "Prairie Stream"}))),
         // Promo sem edição mãe, e número que não é de rodapé.
         printing(1, 8, promo("pzzz", "3")),
         printing(2, 9, set("neo", "11", json!({"name": "Goblin King"}))),
@@ -386,7 +395,7 @@ fn the_camera_finds_every_print_with_the_same_footer() {
     );
     fs::create_dir_all(&names).unwrap();
     // O de nomes, mais velho, não tem a segunda carta.
-    build(&folder, "cartas/cartas-1.db", &lines[..9]);
+    build(&folder, "cartas/cartas-1.db", &lines[..12]);
     let index = PrintFile::open(&prints, &CardFolder::new(&names)).unwrap();
 
     let label = |print: &Print| format!("{} {}", print.set, print.number);
@@ -401,9 +410,10 @@ fn the_camera_finds_every_print_with_the_same_footer() {
         "plst PNEO-10p",
         "pneo 10p",
     ];
-    let with_unknown = |sure: &[&str]| [sure, &["ulst 32"]].concat();
-    assert_eq!(at("neo", "10"), with_unknown(&twins));
-    assert_eq!(at("pzzz", "3"), with_unknown(&["pzzz 3"]));
+    let with_unknown = [&twins[..], &["ulst 32"]].concat();
+    assert_eq!(at("neo", "10"), with_unknown);
+    assert_eq!(at("bfz", "241"), ["bfz 241", "pss1 241", "pss1 9"]);
+    assert_eq!(at("pzzz", "3"), ["pzzz 3", "ulst 32"]);
     for (set, number) in [
         ("neo", "11"),
         ("neo", "12"),
@@ -434,6 +444,11 @@ fn the_camera_finds_every_print_with_the_same_footer() {
         langs,
         [("en", Some(&*en)), ("pt", Some(&*pt)), ("ja", None)]
     );
+    assert_eq!(print.printed_total, Some(302));
+    // O total é o do rodapé que a carta traz.
+    assert_eq!(find("plst NEO-10").printed_total, Some(302));
+    assert_eq!(find("pzzz 3").printed_total, None);
+    assert_eq!(find("ulst 32").printed_total, None);
     assert_eq!(find("pneo 10p").kind, PrintKind::Promo);
     let list = find("plst PNEO-10p");
     assert_eq!(list.kind, PrintKind::Reprint);

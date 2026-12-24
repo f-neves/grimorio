@@ -14,7 +14,8 @@ CREATE TABLE cards (
 CREATE TABLE sets (
   id   INTEGER PRIMARY KEY,
   code TEXT NOT NULL UNIQUE,
-  name TEXT NOT NULL
+  name TEXT NOT NULL,
+  printed_total INTEGER                  -- o "269" de "001/269", ou nada se não se sabe
 ) STRICT;
 
 CREATE TABLE prints (

@@ -311,12 +311,12 @@ Em 23/12/2026, com os dados completos: 34.709 cartas, 6,9 MB para baixar e 15,6 
 
 ### Índice de impressões
 
-Para a câmera: todas as impressões de papel, com o que cada uma traz no rodapé. É outro arquivo SQLite, só de leitura e só no aplicativo. O `grimorio-index` o grava na mesma passada do índice de nomes, quando recebe o terceiro argumento. A publicação e o download ainda não existem.
+Para a câmera: todas as impressões de papel, com o que cada uma traz no rodapé. É outro arquivo SQLite, só de leitura e só no aplicativo. O `grimorio-index` o grava na mesma passada do índice de nomes, quando recebe o terceiro e o quarto argumentos: o arquivo novo e a lista de edições do Scryfall (`/sets`), de onde vem o total impresso de cada uma. A publicação e o download ainda não existem.
 
 - `grimorio_store::PrintFile::open(arquivo, pasta do índice de nomes)` abre os dois e atende `ScanIndex`. Os nomes vêm do índice de nomes, pelo `oracle_id`, e ficam na memória. Carta que só um dos dois tem não aparece em resposta nenhuma. Sem índice de nomes, `NotFound`.
 - A promo de coleção (`pneo 10p`) mostra o rodapé da comum, e a The List (`plst NEO-10`), o da original: `at("neo", "10")` traz as três. A regra sai do código e do número do Scryfall, e não da carta na mão.
 - Só o inglês e o português têm o id do Scryfall. Dos outros idiomas, o arquivo diz apenas que existem.
-- Reimpressão que traz o rodapé de outra, sem que o Scryfall diga qual (`ulst`), conta como possível em todo rodapé da carta, e a câmera pergunta. A lista dessas coleções é escrita à mão em `grimorio-index/src/prints.rs`.
+- Reimpressão que traz o rodapé de outra, sem que o Scryfall diga qual (`ulst`, `pmei`, `purl`), conta como possível em todo rodapé da carta, e a câmera pergunta. Dez coleções de promos, como `ps14` e `ugin`, trazem o código e o número de outra edição: ela é achada pela carta e pelo número. As duas listas são escritas à mão, das imagens, em `grimorio-index/src/prints.rs`.
 
 ### Estado do banco
 

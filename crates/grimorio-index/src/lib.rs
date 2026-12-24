@@ -135,6 +135,11 @@ impl Index {
         self.prints.len()
     }
 
+    /// A lista de edições do Scryfall (`/sets`), de onde vem o total impresso de cada uma.
+    pub fn read_sets(&mut self, text: &str) -> Result<(), IndexError> {
+        self.prints.read_sets(text)
+    }
+
     /// Grava o índice de impressões, num arquivo que não pode existir ainda.
     pub fn write_prints(&self, path: &Path) -> Result<(), IndexError> {
         self.prints.write(path, &self.updated_at)

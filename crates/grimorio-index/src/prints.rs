@@ -7,6 +7,7 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::scan::LANGS;
 use grimorio_scryfall::BulkCard;
 use rusqlite::{Connection, Transaction, params};
+use serde_json::Value;
 
 use crate::{IndexError, uuid};
 
@@ -15,13 +16,32 @@ pub const PRINTS_FORMAT: u32 = 1;
 
 const SCHEMA: &str = include_str!("prints.sql");
 
-/// Coleções que reimprimem a carta com o rodapé da original. Quando o número no Scryfall não
-/// diz qual é a original, a impressão conta como possível em todo rodapé da carta.
+/// Coleções em que a carta pode trazer o rodapé de outra. Quando o número no Scryfall não diz
+/// de qual, a impressão conta como possível em todo rodapé da carta.
 ///
 /// Conferido em 24/12/2026 nas imagens do Scryfall: "By Gnome Means" é `ulst 1` lá e traz
-/// impresso "004/216 R, UST"; as da `plst` trazem o rodapé que o número diz. A Mystery Booster
-/// de 2019 (`mb1`, `fmb1`) está dentro da `plst`.
-const OLD_FOOTERS: [&str; 2] = ["plst", "ulst"];
+/// impresso "004/216 R, UST"; "Daxos, Blessed by the Sun" é `pmei 2020-2` e traz "009/254,
+/// THB"; "Aeronaut Tinkerer" é `purl 8` e traz "043/269, M15". As da `plst` trazem o rodapé que
+/// o número diz, e a Mystery Booster de 2019 (`mb1`, `fmb1`) está dentro dela.
+const OLD_FOOTERS: [&str; 4] = ["plst", "pmei", "purl", "ulst"];
+
+/// Promos com o código e o número de outra edição, que é uma destas: a que tem a carta no
+/// mesmo número. Conferido carta por carta nas mesmas imagens, menos a `ugin`: seis de 26.
+const BORROWED: [(&str, &[&str]); 10] = [
+    ("ps14", &["m15"]),
+    ("ps15", &["ori"]),
+    ("ps16", &["bfz", "ogw", "soi", "emn"]),
+    ("ps17", &["soi", "kld", "akh", "hou"]),
+    ("ps18", &["kld", "akh", "xln", "m19"]),
+    ("ps19", &["war"]),
+    ("pss1", &["bfz"]),
+    ("ptkdf", &["dtk"]),
+    ("pxtc", &["xln"]),
+    ("ugin", &["ktk", "frf"]),
+];
+
+/// Totais que o Scryfall diz e a carta não traz, nas mesmas imagens: "067/216 U, UST".
+const TOTALS: [(&str, u32); 3] = [("ss1", 8), ("ust", 216), ("v16", 16)];
 
 /// O que uma impressão traz no rodapé.
 enum Footer<'a> {
@@ -46,6 +66,8 @@ struct Row {
 pub(crate) struct Prints {
     /// O nome de cada edição, pelo código.
     sets: BTreeMap<String, String>,
+    /// O total que a edição traz depois da barra. A que não está aqui não se sabe.
+    totals: BTreeMap<String, u32>,
     /// Pela edição e pelo número, em cada idioma.
     rows: BTreeMap<(String, String), BTreeMap<String, Row>>,
 }
@@ -72,6 +94,23 @@ impl Prints {
         }
     }
 
+    /// Lê a lista de edições do Scryfall (`/sets`).
+    pub(crate) fn read_sets(&mut self, text: &str) -> Result<(), IndexError> {
+        let broken = |detail: String| IndexError::Line(format!("lista de edições: {detail}"));
+        let list: Value = serde_json::from_str(text).map_err(|error| broken(error.to_string()))?;
+        let list = list["data"].as_array();
+        for set in list.ok_or_else(|| broken("sem `data`".to_owned()))? {
+            let total = set["printed_size"].as_u64();
+            let total = total.and_then(|total| u32::try_from(total).ok());
+            if let (Some(code), Some(total)) = (set["code"].as_str(), total) {
+                self.totals.insert(code.to_owned(), total);
+            }
+        }
+        let printed = TOTALS.map(|(code, total)| (code.to_owned(), total));
+        self.totals.extend(printed);
+        Ok(())
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.rows.len()
     }
@@ -90,10 +129,10 @@ impl Prints {
     }
 
     fn write_rows(&self, tx: &Transaction<'_>) -> Result<(), IndexError> {
-        let mut set = tx.prepare("INSERT INTO sets VALUES (?1, ?2, ?3)")?;
+        let mut set = tx.prepare("INSERT INTO sets VALUES (?1, ?2, ?3, ?4)")?;
         let mut sets = BTreeMap::new();
         for (id, (code, name)) in (1_i64..).zip(&self.sets) {
-            set.execute(params![id, code, name])?;
+            set.execute(params![id, code, name, self.totals.get(code)])?;
             sets.insert(&**code, id);
         }
         let mut card = tx.prepare("INSERT INTO cards VALUES (?1, ?2)")?;
@@ -111,11 +150,11 @@ impl Prints {
             let Some(main) = main.or_else(|| langs.values().next()) else {
                 continue;
             };
-            let footer = self.footer(code, number, main.is_promo);
+            let footer = self.footer(code, number, main);
             let is_own =
                 matches!(&footer, Footer::Of(_, set, digits) if *set == code && digits == number);
             let (kind, footer) = match footer {
-                Footer::Of(kind, set, digits) => (kind, Some((set, digits)).filter(|_| !is_own)),
+                Footer::Of(kind, set, digits) => (kind, (!is_own).then_some((set, digits))),
                 Footer::Unknown => (3, None),
             };
             let mut finishes = 0;
@@ -145,15 +184,26 @@ impl Prints {
 
     /// O que a carta traz impresso. A promo de coleção (`pneo 10p`) traz o código e o número da
     /// comum, e a The List (`plst NEO-10`), os da original.
-    fn footer<'a>(&'a self, code: &'a str, number: &str, is_promo: bool) -> Footer<'a> {
+    fn footer<'a>(&'a self, code: &'a str, number: &str, row: &Row) -> Footer<'a> {
         let origin = number.split_once('-').and_then(|(origin, number)| {
             let known = self.sets.get_key_value(&origin.to_lowercase());
             known.map(|(origin, _)| (&**origin, number))
         });
+        if let Some((_, lenders)) = BORROWED.iter().find(|(set, _)| *set == code) {
+            let number = digits(number);
+            let has_it = |lender: &&&str| {
+                let langs = self.rows.get(&((**lender).to_owned(), number.clone()));
+                langs.is_some_and(|langs| langs.values().any(|own| own.oracle_id == row.oracle_id))
+            };
+            return match lenders.iter().find(has_it) {
+                Some(lender) => Footer::Of(1, lender, number),
+                None => Footer::Unknown,
+            };
+        }
         match origin {
             Some((origin, number)) => Footer::Of(2, self.parent(origin), digits(number)),
             None if OLD_FOOTERS.contains(&code) => Footer::Unknown,
-            None if is_promo => Footer::Of(1, self.parent(code), digits(number)),
+            None if row.is_promo => Footer::Of(1, self.parent(code), digits(number)),
             None => Footer::Of(0, code, digits(number)),
         }
     }
