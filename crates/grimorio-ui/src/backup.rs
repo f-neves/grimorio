@@ -366,18 +366,18 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
         }
     });
     let content = move || match backup.step.get() {
-        Step::Pick => pick(backup),
-        Step::Send => send(backup),
+        Step::Pick => pick(&backup),
+        Step::Send => send(&backup),
         Step::Read => page(
             "Lendo o arquivo",
             vec![
                 say("backup-wait", "Lendo o arquivo…"),
                 notices_here(),
-                row(vec![cancel(backup)]),
+                row(vec![cancel(&backup)]),
             ],
         ),
-        Step::Choose => choose(backup),
-        Step::Ask => ask(backup),
+        Step::Choose => choose(&backup),
+        Step::Ask => ask(&backup),
         Step::Save => page(
             "Gravando",
             vec![
@@ -396,10 +396,10 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
                     "Seus dados entraram, mas o resumo se perdeu no caminho.",
                 ),
                 notices_here(),
-                end_buttons(backup),
+                end_buttons(&backup),
             ],
         ),
-        Step::Done => summary(backup),
+        Step::Done => summary(&backup),
     };
     let drop_it = move || {
         backup.drop_file();
@@ -469,7 +469,8 @@ fn button(kind: ButtonKind, label: impl Into<Signal<String>>, run: Callback<()>)
     .into_any()
 }
 
-fn cancel(backup: Backup) -> AnyView {
+fn cancel(backup: &Backup) -> AnyView {
+    let backup = *backup;
     let run = move |()| {
         backup.drop_file();
         backup.modal.close();
@@ -477,7 +478,8 @@ fn cancel(backup: Backup) -> AnyView {
     button(ButtonKind::Ghost, "Cancelar".to_owned(), Callback::new(run))
 }
 
-fn pick(backup: Backup) -> AnyView {
+fn pick(backup: &Backup) -> AnyView {
+    let backup = *backup;
     let field = NodeRef::<html::Input>::new();
     let pick = move |_: ev::Event| {
         let files = field.get_untracked().and_then(|field| field.files());
@@ -521,12 +523,13 @@ fn pick(backup: Backup) -> AnyView {
                 "Se o arquivo está na nuvem ou numa mensagem, baixe-o antes. Depois de escolhido, ele pode levar alguns segundos para aparecer aqui.",
             ),
             notices_here(),
-            row(vec![cancel(backup), file.into_any()]),
+            row(vec![cancel(&backup), file.into_any()]),
         ],
     )
 }
 
-fn send(backup: Backup) -> AnyView {
+fn send(backup: &Backup) -> AnyView {
+    let backup = *backup;
     let megabytes = |bytes: u32| decimal(f64::from(bytes) / f64::from(PART), 1);
     let text = move || {
         let (sent, size) = backup.sent.get();
@@ -553,12 +556,13 @@ fn send(backup: Backup) -> AnyView {
                 "Ele vai para o banco deste aparelho, e não para a internet.",
             ),
             notices_here(),
-            row(vec![cancel(backup)]),
+            row(vec![cancel(&backup)]),
         ],
     )
 }
 
-fn choose(backup: Backup) -> AnyView {
+fn choose(backup: &Backup) -> AnyView {
+    let backup = *backup;
     let content = backup.content.get_untracked();
     let options = choices(&content);
     let mut parts = vec![say("", &found(&content))];
@@ -596,12 +600,13 @@ fn choose(backup: Backup) -> AnyView {
             label,
             Callback::new(move |()| backup.save()),
         ),
-        row(vec![cancel(backup)]),
+        row(vec![cancel(&backup)]),
     ]);
     page("O que há no arquivo", parts)
 }
 
-fn ask(backup: Backup) -> AnyView {
+fn ask(backup: &Backup) -> AnyView {
+    let backup = *backup;
     let choice = backup.choice.get_untracked();
     let mut parts = vec![say(
         "",
@@ -634,7 +639,8 @@ fn ask(backup: Backup) -> AnyView {
     page("Já há dados neste aparelho", parts)
 }
 
-fn summary(backup: Backup) -> AnyView {
+fn summary(backup: &Backup) -> AnyView {
+    let backup = *backup;
     let mut parts = Vec::new();
     // Sem nada a dizer, a parte não aparece.
     let mut add = |title: &'static str, lines: Vec<String>, more: u32| {
@@ -672,12 +678,13 @@ fn summary(backup: Backup) -> AnyView {
             "As imagens que faltam chegam aos poucos, pela internet. Você já pode usar tudo.",
         ),
         notices_here(),
-        end_buttons(backup),
+        end_buttons(&backup),
     ]);
     page("Dados trazidos", parts)
 }
 
-fn end_buttons(backup: Backup) -> AnyView {
+fn end_buttons(backup: &Backup) -> AnyView {
+    let backup = *backup;
     let see = move |()| {
         backup
             .modal

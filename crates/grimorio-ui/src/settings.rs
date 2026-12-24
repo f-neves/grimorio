@@ -1,7 +1,5 @@
 //! A tela Configurações. Por enquanto, só a entrada de "Trazer meus dados".
 
-#![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
-
 use leptos::prelude::*;
 
 use crate::{
