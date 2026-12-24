@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 /// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que
 /// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome. A lista
 /// colada o levou a 738.544, e saiu dele: vem no `split-data`, o de "Trazer meus dados". O que
-/// os dois usam fica no `chunk`, que o carregador pede junto. Foi de 534.153 a 563.783 com o
+/// os dois usam fica no `chunk`, que o carregador pede junto. Foi de 534.153 a 568.248 com o
 /// passar de carta em carta: a ampliada com as vizinhas, o arrastar e as setas na lista.
 ///
 /// O `split-data` foi de 163.404 a cerca de 269.700 com "Trazer meus dados": ler as respostas do

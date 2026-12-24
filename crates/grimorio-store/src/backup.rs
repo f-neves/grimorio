@@ -798,18 +798,20 @@ fn not_ours() -> StoreError {
 }
 
 fn not_started() -> StoreError {
-    refused("pedaço de backup sem começo")
+    StoreError::ArrivalLost
 }
 
 fn no_memory() -> StoreError {
     StoreError::Failed("sem memória para o backup".to_owned())
 }
 
-/// Erro ao ler o arquivo: a culpa é dele, menos na falta de memória e na falha do disco.
+/// Erro ao ler o arquivo: a culpa é dele, menos na falta de memória ou de espaço e na falha do disco.
 fn damaged(error: rusqlite::Error) -> StoreError {
     match error.sqlite_error_code() {
         Some(ErrorCode::OutOfMemory) => no_memory(),
-        Some(ErrorCode::SystemIoFailure | ErrorCode::CannotOpen) => failed(error),
+        Some(ErrorCode::SystemIoFailure | ErrorCode::CannotOpen | ErrorCode::DiskFull) => {
+            failed(error)
+        }
         Some(ErrorCode::TooBig) => refused("o arquivo tem um texto grande demais"),
         _ => refused("o arquivo está estragado"),
     }

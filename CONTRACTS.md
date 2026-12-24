@@ -52,6 +52,7 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 | `replace_cards` | deck, a lista já resolvida | `CardsWritten` |
 | `lacks_card_data` | | se há carta, nos decks ou na coleção, sem os dados da impressão e que valha pedir agora |
 
+- Falta de espaço, em qualquer gravação de qualquer interface, é `StoreError::NoSpace`, e nada dela entrou. No navegador, vale também para a cota do site, na gravação e ao abrir o banco. Liberado o espaço, repetir o mesmo pedido pode dar certo, menos `append` e `finish` do backup: o arquivo já foi largado, e a tela o manda de novo, do `begin`. Uma exceção no navegador: se ele grava no arquivo do banco menos do que se pediu, sem acusar a cota, a resposta é `Failed`, e também nada entrou.
 - Cada gravação é uma transação. Com erro, o banco fica como estava; id que não existe mais desfaz a chamada inteira, com `StoreError::NotFound`.
 - `CardsWritten` traz as linhas que mudaram, já como ficaram, as que saíram, o resumo novo dos decks delas (vazio se nada mudou) e as cartas gravadas que passaram do limite de cópias. Nada é cortado: a tela decide.
 - Linhas só se juntam quando ficam idênticas (ADR 0007). As etiquetas postas à mão se somam; se um lado usa a automática e o outro está sem nenhuma, fica a automática. Quando duas linhas do deck se juntam, a quantidade para em 4 294 967 295.
@@ -158,7 +159,7 @@ Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê 
 
 | Chamada | Entra | Volta |
 |---|---|---|
-| `begin` | tamanho do arquivo em bytes | nada; `Invalid` se vazio ou com mais de 500 MB, ou se não há espaço livre para ele |
+| `begin` | tamanho do arquivo em bytes | nada; `Invalid` se vazio ou com mais de 500 MB; `NoSpace` se ele não cabe no aparelho |
 | `append` | em que byte do arquivo o pedaço começa, e ele em base64 | nada; `Invalid` se não encaixa no anterior |
 | `read` | | `ImportTotals`: decks, cópias neles, linhas e cópias da coleção |
 | `finish` | `ImportChoice` (tudo, só os decks, só a coleção) e a confirmação, se houver | `BackupAnswer`: `Done`, com o resumo, ou `Ask`, com a pergunta |
@@ -179,6 +180,7 @@ Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê 
 - A linha entra só com o id da impressão: a ficha (imagem, tipo, custo) chega depois, pela busca. `without_card` são as que nem se sabe de que carta são até lá. `without_edition` são as que o usuário tem de escolher: na coleção, também as que o aplicativo antigo marcava como pendentes. Elas entram com o nome em inglês, se o arquivo o tiver, porque sem edição é só o nome que junta a mesma carta.
 - O arquivo é de fora: abre só para leitura, numa pasta à parte, e o que vem escrito nele (gatilho, visão, condição, coluna calculada, índice) não roda. Arquivo cortado, estragado, de outro programa, de versão mais nova ou sem nada a importar é `Invalid`, com a frase que a tela mostra. É o caso do backup do site, que só traz o catálogo.
 - Também é `Invalid` o que passa dos limites: 500 mil linhas do usuário, 1 milhão no catálogo de cartas, 5 mil decks, 5 mil locais, 5 mil etiquetas, um texto com mais de 10 mil letras (as anotações de um deck podem ter até 1 MB). E a soma de cópias de uma carta que passaria de 4.294.967.295.
+- `ArrivalLost`, em `append`, `read` e `finish`: o banco não tem mais o arquivo, porque reabriu no meio (outra aba, queda) ou porque ele foi largado. Nada entrou nesta chamada, e a tela manda o arquivo de novo. A conta responde o mesmo.
 - Um erro ao receber, ler ou gravar obriga a começar de novo. O arquivo não fica inteiro na memória: cada pedaço vai para o disco, numa pasta só dele, e é apagado assim que foi lido, no `cancel`, em qualquer erro, quando a página do aplicativo recarrega e, depois de uma queda, quando o banco abre de novo. O que fica à espera da resposta são as linhas já lidas. A tela lê e manda pedaços de 1 MB, e espera a resposta de cada um antes de ler o seguinte: assim, com um arquivo de 148 MB no emulador, a memória da página voltou ao que era depois da coleta de lixo. Quem mediu foi o código do roteiro `app-backup.mjs`, e não a tela: quando ela existir, o roteiro passa a enviar por ela.
 - A pasta é `grimorio-backup` em OPFS e, no aplicativo, `backup-que-chega`. Quem abre o banco diz onde, com `Store::with_backups(BackupFolder)`. No site, ela abre depois do banco, com `Store::set_backups`: o primeiro `begin` pode esperar por ela até 3 s. Se ela não abrir, o resto do banco funciona, `begin` devolve o motivo, e o seguinte tenta de novo.
 
@@ -252,6 +254,21 @@ Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-
   - Gasta uns 520 bytes por carta, comprimidos: mil cartas são 14 pedidos, meio megabyte e uns 14 segundos.
 - **Quanto demora:** o Scryfall aceita 2 pedidos por segundo nas buscas e nas listas. Cada pedido de lista leva até 75 nomes em inglês.
 - Quem grava no deck é a tela, com `replace_cards`, ou com `add_cards` para somar. A edição da `NewDeckCard` diz quem a escolheu: `NewPrinting::Asked` é a que a lista pede ou o usuário escolheu, e troca a do deck; `NewPrinting::Suggested` foi achada para uma linha sem edição, e só vale para as cópias que faltarem. Em `add_card` e `add_cards`, a sugerida só vira linha nova se o deck não tem linha que a receba.
+
+### Leitura pela câmera
+
+Módulo `scan`: que carta a câmera está vendo, pelo texto lido. Não recebe imagem, não consulta relógio nem rede. Roda no lado nativo do aplicativo; a página recebe só a `Decision`.
+
+- `CardReading::push(quadro, índice)` junta um `FrameText` (texto cru e posição das linhas da faixa do nome e de cada recorte do rodapé). Uma `CardReading` por carta: carta nova, leitura nova.
+- `CardReading::decide(agora, índice, limites, arte)` responde pelo que já se leu. `is_final` falso quer dizer que outro quadro ainda pode melhorar a resposta: a tela não pergunta ainda. `FrameText::at_ms` só cresce. A espera começa no primeiro quadro em que se leu algum texto; o quadro vazio não a inicia. Passado `Limits::patience_ms` dali, toda resposta é final, e por isso quem chama repete a chamada quando o prazo passa, mesmo sem quadro novo. Sem nada lido não há prazo.
+- Só entra sem perguntar (`Outcome::Enter`) a impressão cujo código e número foram lidos sem trocar sinal, existem no índice, são da carta do nome (ou da arte) e não têm outra possível, contadas as promos e a The List em qualquer idioma. O que se lê com O por 0, I por 1 e parecidos, ou colado, só ordena a lista. Repetir a leitura não prova nada.
+- A arte diz que carta é, e nunca a edição. Nome exato de outra carta faz perguntar, digam o rodapé e a arte o que disserem.
+- São precisos dois quadros iguais (`NeedsAnotherFrame`) se um sinal trocado ou perdido levaria a outra impressão da mesma carta, ou se algum recorte leu outro código ou outro número, exista ele ou não. Dois rodapés da mesma carta sempre perguntam.
+- **Ficha** pode ter nome e número de carta. Rodapé com T, em qualquer quadro e nos dois modos, nunca entra sozinho (`TokenFooter`), nem o que traz um total diferente do da edição (`TotalDiffers`). Nos dois casos `maybe_token` pede à tela a resposta "é uma ficha": o índice só tem cartas.
+- `Limits` não tem valor padrão. `no_promos` é a palavra da pessoa de que na pilha não há promo nem The List; a carta que só entrou por isso vem com `by_choice`.
+- No modo `Name` a carta entra sem edição, e um nome a uma letra de outro pergunta, mesmo exato. Nome de até quatro letras só vale exato.
+- `Why` é para o registro e para a tela escolher a frase. `maybe_foil` e o idioma são sugestões.
+- `ScanIndex` é o índice de impressões no aparelho; `CardNo` só vale para o arquivo aberto.
 
 ### Índice de nomes
 

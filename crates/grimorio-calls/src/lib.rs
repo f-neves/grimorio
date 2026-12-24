@@ -627,7 +627,7 @@ mod tests {
         send();
         now(remote.cancel()).unwrap();
         let gone = now(remote.finish(ImportChoice::Everything, None));
-        assert!(matches!(gone, Err(StoreError::Invalid(_))), "{gone:?}");
+        assert_eq!(gone.err(), Some(StoreError::ArrivalLost));
         let row = RawDeck {
             id: Some(1),
             ..RawDeck::default()
@@ -636,7 +636,7 @@ mod tests {
         assert_eq!(now(account.append(part)), Ok(()));
 
         let gone = now(remote.read());
-        assert!(matches!(gone, Err(StoreError::Invalid(_))), "{gone:?}");
+        assert_eq!(gone.err(), Some(StoreError::ArrivalLost));
 
         send();
         let totals = now(remote.read()).unwrap();
@@ -733,7 +733,7 @@ mod tests {
         send();
         now(remote.cancel()).unwrap();
         let gone = now(remote.finish(ImportChoice::Everything, None));
-        assert!(matches!(gone, Err(StoreError::Invalid(_))), "{gone:?}");
+        assert_eq!(gone.err(), Some(StoreError::ArrivalLost));
 
         send();
         let content = now(remote.read()).unwrap();
@@ -1128,6 +1128,8 @@ mod tests {
             StoreError::OutdatedPage,
             StoreError::NameTaken,
             StoreError::TooManyTags,
+            StoreError::NoSpace,
+            StoreError::ArrivalLost,
             StoreError::Invalid("carta sem nome".into()),
             StoreError::Failed("disco \"cheio\"".into()),
         ] {

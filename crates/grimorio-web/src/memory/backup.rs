@@ -184,7 +184,10 @@ impl BackupStore for MemoryBackup {
         let arriving = self.arriving.clone();
         self.store.reply("append", move |_| {
             let mut arriving = arriving.borrow_mut();
-            if at != arriving.got || arriving.size == 0 {
+            if arriving.size == 0 {
+                return Err(StoreError::ArrivalLost);
+            }
+            if at != arriving.got {
                 return Err(refused("pedaço de backup fora do lugar"));
             }
             let padding = part.bytes().rev().take_while(|byte| *byte == b'=').count();
@@ -202,7 +205,10 @@ impl BackupStore for MemoryBackup {
                 return Err(StoreError::Invalid(reason.into()));
             }
             let arriving = arriving.borrow();
-            if arriving.size == 0 || arriving.got != arriving.size {
+            if arriving.size == 0 {
+                return Err(StoreError::ArrivalLost);
+            }
+            if arriving.got != arriving.size {
                 return Err(refused("o arquivo chegou cortado"));
             }
             Ok(totals())
@@ -223,7 +229,7 @@ impl BackupStore for MemoryBackup {
         self.store.reply("finish", move |decks| {
             let mut arriving = arriving.borrow_mut();
             if arriving.size == 0 {
-                return Err(refused("pedaço de backup sem começo"));
+                return Err(StoreError::ArrivalLost);
             }
             if confirmation.is_none()
                 && let Some(question) = question()

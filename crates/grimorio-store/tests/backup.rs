@@ -53,6 +53,8 @@ battery! {
     the_file_can_be_let_go
     reading_first_writes_nothing
     no_file_is_left_behind
+    a_full_disk_writes_nothing
+    a_store_that_reopens_loses_the_file
     a_store_without_a_backup_folder
     lost_editions_are_listed
     sums_do_not_overflow
@@ -1132,7 +1134,7 @@ fn what_was_deleted_comes_back(file: &File) {
 fn the_file_can_be_let_go(file: &File) {
     let sql = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);";
     let mut store = file.store();
-    let not_started = Err(StoreError::Invalid("pedaço de backup sem começo".into()));
+    let not_started = Err(StoreError::ArrivalLost);
     let everything = ImportChoice::Everything;
     store.cancel_backup();
     upload(&mut store, &bytes(latest(sql))).unwrap();
@@ -1160,7 +1162,7 @@ fn reading_first_writes_nothing(file: &File) {
         VALUES ('Opt', 'opt', NULL, 3, 5), ('Karn', 'karn', NULL, 2, 5);";
     let everything = ImportChoice::Everything;
     let mut store = file.store();
-    let not_started = StoreError::Invalid("pedaço de backup sem começo".into());
+    let not_started = StoreError::ArrivalLost;
     assert_eq!(store.read_backup(), Err(not_started.clone()));
 
     let old = bytes(latest(sql));
@@ -1201,6 +1203,54 @@ fn reading_first_writes_nothing(file: &File) {
     let cut = StoreError::Invalid("o arquivo chegou cortado".into());
     assert_eq!(store.read_backup(), Err(cut));
     assert_eq!(store.read_backup(), Err(not_started));
+}
+
+/// Falta espaço só na gravação final, com o arquivo já lido.
+fn a_full_disk_writes_nothing(file: &File) {
+    let sql = "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+        INSERT INTO collection (name, match_key, scryfall_id, quantity, added_at)
+        SELECT 'Carta ' || i, 'carta ' || i, NULL, 1, 5 FROM n;";
+    let old = bytes(latest(sql));
+    let mut store = file.store();
+    store.create_deck("Antes", None).unwrap();
+    let conn = store.into_connection();
+    let pages: u32 = conn
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .unwrap();
+    // O SQLite responde como no disco cheio.
+    conn.query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(()))
+        .unwrap();
+    let mut store = file.with(conn);
+    let before = dump(&file.connect());
+    assert_eq!(send(&mut store, &old).err(), Some(StoreError::NoSpace));
+    assert_eq!(dump(&file.connect()), before);
+    assert_eq!(file.backup_files(), 0);
+    drop(store);
+
+    let done = send(&mut file.store(), &old).unwrap();
+    assert_eq!(done.summary.totals().collection_lines, 3000);
+}
+
+fn a_store_that_reopens_loses_the_file(file: &File) {
+    let old = bytes(latest(
+        "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);",
+    ));
+    let lost = Some(StoreError::ArrivalLost);
+    let mut store = file.store();
+    store.begin_backup(old.len().try_into().unwrap()).unwrap();
+    store
+        .append_backup(0, &STANDARD.encode(&old[..1000]))
+        .unwrap();
+    drop(store);
+    let mut store = file.store();
+    let part = STANDARD.encode(&old[1000..]);
+    assert_eq!(store.append_backup(1000, &part).err(), lost);
+    assert_eq!(store.read_backup().err(), lost);
+    assert_eq!(
+        store.finish_backup(ImportChoice::Everything, None).err(),
+        lost
+    );
+    send(&mut store, &old).unwrap();
 }
 
 /// O arquivo é dado do usuário: não fica esquecido no aparelho por nenhuma saída.
