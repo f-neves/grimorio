@@ -196,8 +196,11 @@ jobs:
       - name: Algum roteiro rodou
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' }}
         run: |
-          case " $OUTCOMES " in *' success '* | *' failure '*) exit 0 ;; esac
-          echo "::error::Nenhum passo atende ao roteiro \"$SCRIPT\""
+          ran=$(tr ' ' '\n' <<< "$OUTCOMES" | grep -cxE 'success|failure' || true)
+          # Um passo pulado não pode virar "passou" na página.
+          [ "$SCRIPT" = tudo ] && expected=8 || expected=1
+          [ "$ran" -ge "$expected" ] && exit 0
+          echo "::error::Do roteiro \"$SCRIPT\", rodaram $ran passos, e deviam ser $expected"
           exit 1
         env:
           SCRIPT: ${{ matrix.script }}

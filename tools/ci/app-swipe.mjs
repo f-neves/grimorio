@@ -57,11 +57,21 @@ async function drag(dx, dy, ms, at = [0.5, 0.5]) {
   const from = [left + width * at[0], top + height * at[1]];
   return swipe(toScreen(...from), toScreen(from[0] + dx * width, from[1] + dy * height), ms);
 }
-/** Faz o gesto e confere por onde a tela passou, e que ela continua na carta certa. */
-async function passes(what, gesture, ...expected) {
+/**
+ * Faz o gesto e confere por onde a tela passou, e que ela continua na carta certa. O gesto
+ * pode devolver ele mesmo a lista dos lugares.
+ */
+async function passes(what, gesture, ...places) {
   const from = await spot();
+  const { left, top, width, height } = await stage();
+  await touches();
   await run('places.splice(0)');
-  await gesture();
+  const answer = await gesture();
+  const expected = Array.isArray(answer) ? answer : places;
+  // Sem isto, "não troca" passaria com o dedo fora da carta.
+  const downs = (await run('touches')).filter(({ type }) => type === 'pointerdown');
+  const isInside = ({ x, y }) => x >= left && x <= left + width && y >= top && y <= top + height;
+  if (!downs.length || !downs.every(isInside)) throw new Error(`${what}: o dedo não desceu na carta, e sim em ${JSON.stringify(downs)} (não é defeito do aplicativo)`);
   const end = expected.at(-1) ?? from;
   if (expected.length) await until(`${what}: não chegou à carta ${end}`, async () => (await spot()) === end, 5_000).catch(async (error) => {
     throw new Error(`${error.message}; está na ${await spot()}, e passou por ${JSON.stringify(await run('places'))}`);
@@ -76,7 +86,21 @@ async function passes(what, gesture, ...expected) {
   const stuck = await run(`document.querySelector('.card-stage').classList.contains('dragging')`);
   if (stuck) throw new Error(`${what}: a carta ficou presa no meio do arrasto`);
 }
-const finger = (...args) => async () => shell(await drag(...args));
+const finger = (...args) => async () => void shell(await drag(...args));
+/**
+ * O que depende da pressa da máquina, em até três vezes. `attempt` devolve quanto levou. Sem
+ * conseguir, avisa que o caso não foi provado, e não reprova.
+ */
+async function inTime(what, limit, attempt) {
+  const seen = [];
+  while (seen.length < 3) {
+    const took = await attempt(seen.length);
+    if (took < limit) return `${what}: ${took} ms`;
+    seen.push(took);
+  }
+  console.log(`::warning::Passar cartas: não foi provado "${what}". O emulador levou ${seen.join(', ')} ms, e tinha de levar menos de ${limit}`);
+  return `${what}: NÃO PROVADO, em ${seen.join(', ')} ms`;
+}
 /** Fechou, no mesmo deck, com o foco na linha da carta em que se parou. */
 async function closedAt(what, place) {
   await until(`${what}: a carta ampliada não fechou`, async () => (await dialogs()) === 0, 5_000).catch(async (error) => {
@@ -146,6 +170,30 @@ await prove(out, {
     await passes('pouco e devagar, para a direita', finger(0.18, 0, 900));
     forgetImages();
   },
+  'um puxão curto e rápido troca': async () => {
+    // Menos de 1/4 da carta, que devagar não basta. Rápido é menos de 250 ms com o dedo na tela.
+    const LIMIT = 250;
+    const flick = (side, dx, to) => inTime(`puxão para a ${side}`, LIMIT, async () => {
+      let took;
+      await passes(`um puxão para a ${side}`, async () => {
+        shell(await drag(dx, 0, 80));
+        const [down, up] = await until('o dedo não subiu', async () => {
+          const seen = await run('touches');
+          return seen.length === 2 && seen[1].type === 'pointerup' && seen;
+        }, 5_000);
+        took = Math.round(up.time - down.time);
+        return took < LIMIT ? [to] : [];
+      });
+      return took;
+    });
+    const from = await spot();
+    const notes = [await flick('esquerda', -0.18, from + 1)];
+    if ((await spot()) === from) await passes('para a esquerda', finger(-0.4, 0, 400), from + 1);
+    notes.push(await flick('direita', 0.18, from));
+    if ((await spot()) !== from) await passes('para a direita', finger(0.4, 0, 400), from);
+    forgetImages();
+    return notes.join('; ');
+  },
   'dois arrastos seguidos andam duas cartas, uma de cada vez': async () => {
     const gaps = async () => {
       const seen = await touches();
@@ -154,7 +202,6 @@ await prove(out, {
       if (downs.length !== 2 || ups.length !== 2) throw new Error(`a página devia ver dois arrastos inteiros, e viu ${JSON.stringify(seen)}`);
       return Math.round(downs[1].time - ups[0].time);
     };
-    await touches();
     await passes('dois do Android', async () => {
       const one = await drag(-0.4, 0, 80);
       shell(`${one}; ${one}`);
@@ -171,13 +218,17 @@ await prove(out, {
         await touch('touchEnd', []);
       }
     };
-    await passes('dois colados, para a direita', () => glued(0.4), 3, 2);
-    const close = await gaps();
-    if (close >= 200) throw new Error(`o segundo arrasto só desceu ${close} ms depois do primeiro (não é defeito do aplicativo)`);
-    await passes('dois colados, para a esquerda', () => glued(-0.4), 3, 4);
-    await gaps();
+    const notes = [`do fim de um ao começo do outro, dois do Android: ${apart} ms`];
+    for (const [side, dx, to] of [['direita', 0.4, 2], ['esquerda', -0.4, 4]]) {
+      notes.push(await inTime(`colados para a ${side}`, 200, async (tries) => {
+        // De novo do começo, com o dedo devagar.
+        if (tries) for (const place of [3, 6 - to]) await passes('de volta', finger(-dx, 0, 400), place);
+        await passes(`dois colados, para a ${side}`, () => glued(dx), 3, to);
+        return gaps();
+      }));
+    }
     forgetImages();
-    return `do fim de um ao começo do outro: ${apart} ms no Android, ${close} ms colados`;
+    return notes.join('; ');
   },
   'arrastar a partir da beira da carta troca, e não volta': async () => {
     // O lado em que o gesto de voltar e o de trocar começam no mesmo sentido.
