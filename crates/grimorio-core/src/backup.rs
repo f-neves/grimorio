@@ -18,7 +18,10 @@ pub trait BackupStore {
     /// O pedaço seguinte, em base64. `at` é o byte do arquivo em que ele começa: o que não
     /// encaixa no anterior é recusado.
     fn append(&self, at: u32, part: String) -> Reply<()>;
-    /// Lê o que chegou e grava o que foi escolhido, numa transação só. Não apaga nem troca
+    /// Lê o que chegou e diz o que há nele, seja qual for a escolha. Não grava nada, e o que
+    /// foi lido espera o `finish`. De novo, devolve o mesmo, sem ler outra vez.
+    fn read(&self) -> Reply<ImportTotals>;
+    /// Lê o que chegou, se o `read` não leu, e grava o que foi escolhido, numa transação só. Não apaga nem troca
     /// nada do que já existe.
     ///
     /// Se o banco já tem decks ou coleção, do que foi escolhido, só grava com a confirmação

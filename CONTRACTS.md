@@ -119,11 +119,13 @@ Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê 
 |---|---|---|
 | `begin` | tamanho do arquivo em bytes | nada; `Invalid` se vazio ou com mais de 500 MB, ou se não há espaço livre para ele |
 | `append` | em que byte do arquivo o pedaço começa, e ele em base64 | nada; `Invalid` se não encaixa no anterior |
+| `read` | | `ImportTotals`: decks, cópias neles, linhas e cópias da coleção |
 | `finish` | `ImportChoice` (tudo, só os decks, só a coleção) e a confirmação, se houver | `BackupAnswer`: `Done`, com o resumo, ou `Ask`, com a pergunta |
 | `cancel` | | nada; apaga o arquivo que chegava |
 | `last` | | quando entrou o último backup, se houve |
 
 - **Não há como desfazer: a tela diz isso antes.** Tudo entra numa transação, e um erro não deixa nada pela metade. Só acrescenta: nada do que já existe é apagado.
+- **`read` antes de gravar.** Com o banco vazio, `finish` grava direto: é o `read`, depois do último `append`, que deixa a tela dizer o que há no arquivo antes de o usuário escolher. Ele conta o arquivo inteiro, seja qual for a escolha, e só o que serve: com "tudo", é o que o resumo diz que entrou. Não grava nada, e o que foi lido espera o `finish`, que não lê de novo. O segundo `read`, ou um depois da pergunta, devolve o mesmo. Se o arquivo não serve, `Invalid`, com a frase que sairia no `finish`, menos a da soma de cópias grande demais, que só aparece ao gravar; se não chegou inteiro, também, e nos dois casos é preciso começar de novo. Sem `begin`, depois do `cancel` e depois do `finish` que gravou, `Invalid`. `finish` sem `read` antes continua valendo.
 - **Trava.** O backup só entra direto quando o banco não tem nada do que foi escolhido (tudo, decks ou coleção). Se já houver, venha de outro backup, de uma lista, da conta ou posto à mão, `finish` sem confirmação não grava nada e devolve `Ask`: o que for igual **dobra na coleção** e se repete nos decks, com outro nome. A tela mostra a pergunta e, com o sim, chama `finish` de novo com o `confirmation` que veio nela. O arquivo fica à espera, sem ser mandado outra vez, e a escolha pode mudar nessa hora. A confirmação só vale para aquele arquivo, e até mudar o número de decks ou de cópias da coleção ou entrar algo de outro backup ou da conta: fora disso, volta outra pergunta.
 - **A pergunta** traz o que há neste arquivo (`new`), quando entrou o último backup e o que entrou com ele (`last_at`, `last`), e quanto deste se repete, em decks de mesmo nome e linhas da coleção de mesma identidade (ADR 0007): `came_before`, o que já veio em algum backup, e `is_here`, o que está no banco agora. Com `is_here` alto, a coleção vai dobrar. Com `came_before` alto e `is_here` baixo, o usuário apagou e está recuperando. `last_at` e `last` são `None` se nunca entrou backup. Com `last_at` e sem `last`, ou com `came_before` em `None`, um registro anterior não se lê: a tela não mostra esses números, nem zero no lugar deles.
 - **`same_content`** diz quando entrou um arquivo com este mesmo conteúdo, e em `entered`, o que entrou dele: tudo, só os decks ou só a coleção, somadas as vezes. A tela não diz "já entrou" só porque ele veio: diz o que entrou. Com `entered` em `None`, não se sabe. E o usuário pode ter apagado depois: quem diz o que está no banco é `is_here`.
@@ -141,16 +143,18 @@ Importa o backup do aplicativo antigo, que é o arquivo `.db` inteiro dele. Lê 
 
 ### `AccountStore`
 
-Põe no banco o que se leu da conta do site antigo (ADR 0009). Quem lê é o `grimorio-sync`, na página: `download` traz a conta e `hand_over` a manda para cá, com `begin` e `append`. A tela chama `finish`, `cancel` e `last`. Nada disto grava na conta.
+Põe no banco o que se leu da conta do site antigo (ADR 0009). Quem lê é o `grimorio-sync`, na página: `download` traz a conta e `hand_over` a manda para cá, com `begin` e `append`. A tela chama `read`, `finish`, `cancel` e `last`. Nada disto grava na conta.
 
 | Chamada | Entra | Volta |
 |---|---|---|
 | `begin` | o usuário da conta e quantas linhas vêm ao todo | nada; larga o que chegava antes |
 | `append` | linhas de uma tabela, em qualquer ordem | nada; `Invalid` se passa dos limites ou se uma linha se repete |
+| `read` | | `AccountContent`: decks, cópias neles, linhas e cópias da coleção, cada um `None` se não se sabe |
 | `finish` | `ImportChoice` e a confirmação, se houver | `AccountAnswer`: `Empty`, `Ask`, com a pergunta, ou `Done`, com o mesmo resumo do backup |
 | `cancel` | | nada; larga o que chegou |
 | `last` | o usuário da conta | quando entrou algo dela pela última vez, se entrou |
 
+- **`read` antes de gravar**, como no backup: na primeira vez, com o banco vazio, `finish` grava direto. Conta tudo o que a conta trouxe e serve, inclusive o que já tinha vindo antes; o que entra de novo é o `new` da pergunta. `None` é a tabela que não trouxe linha nenhuma, e pode ser acesso negado: a tela diz que a conta não a mostrou, e nunca zero. Sem os decks, as cópias neles também são `None`. Uma conta sem linha nenhuma volta toda em `None`, e o `finish` seguinte responde `Empty`. Antes de chegarem todas as linhas, `Invalid`, e é preciso começar de novo. Sem `begin`, depois do `cancel`, depois de `Done` ou de `Empty`, `Invalid`. Duas vezes, ou depois da pergunta, devolve o mesmo.
 - **Decks e coleção têm cada um a sua primeira vez**, por conta. Nela, a parte entra inteira: direto, se o banco não tem nada dela, ou com a mesma trava do backup. Depois, só entram os decks que nunca vieram, e sempre com pergunta. A coleção não entra duas vezes da mesma conta.
 - **Tabela vazia pode ser acesso negado, e não fecha a porta.** A coleção só conta como vinda quando veio alguma linha dela: os locais sozinhos não bastam. Se eles vieram antes, a coleção sempre pergunta ao chegar, com `Ask`, mesmo com o aparelho sem mais nada. Se entram decks e a conta não mostrou carta de deck nenhuma, há sempre pergunta, com `is_without_cards`, e a tela avisa que eles entram vazios. Com o sim, os que continuarem vazios aqui recebem as cartas na próxima vez em que elas vierem: estão em `filled_decks`, e não em `new_decks`.
 - **Local da conta que já veio** continua sendo o mesmo daqui, pelo id e não pelo nome: as cartas dele entram nele, com o nome que tem agora aqui, mude o nome aqui, na conta ou nos dois. O apagado aqui volta, com o nome que tem na conta. Se esse nome já é, aqui, de outro local da conta, ele entra como "Nome (2)". Se dois locais eram um só aqui e um mudou de nome na conta, ele vira um local à parte. Se os dois mudaram, fica com o daqui o de id menor. Dois locais da conta só ficam juntos se têm o mesmo nome nela, venham juntos ou um depois do outro, e `joined_places` conta. O local que o usuário criou aqui com o mesmo nome recebe as cartas, como no backup.
