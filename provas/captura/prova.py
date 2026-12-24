@@ -9,6 +9,7 @@ A montagem é a de 8 cartas. As fotos são da cena do emulador.
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -21,8 +22,8 @@ PACKAGE = "com.neves.grimorio.prova"
 ROOT = f"/data/data/{PACKAGE}/files/capturas/teste"
 PILOT = ROOT.replace("teste", "ensaio")
 CARDS = 8
-# As paredes de papel em volta da câmera do emulador (cena.sh).
-SIDES = [f"lado{at}" for at in range(8)]
+# As imagens dos cartazes em volta da câmera do emulador (cena.sh).
+SIDES = [Path(os.environ["ANDROID_HOME"]) / f"emulator/resources/lado{at}.png" for at in range(8)]
 SMALL_KINDS = ["live"] * 3 + ["high"] * 2 + ["photo"]
 FULL_KINDS = ["live"] * 5 + ["high"] * 3 + ["photo"]
 ADB = str(Path(__import__("os").environ["ANDROID_HOME"]) / "platform-tools" / "adb")
@@ -698,8 +699,11 @@ def sends():
         invite = server.stdout.readline().removeprefix("CONVITE ").strip()
         wall = Path(__import__("tempfile").gettempdir()) / "qr.png"
         __import__("segno").make(invite, error="m", micro=False).save(str(wall), scale=16, border=4)
+        # A cena se monta quando a câmera abre, e lê os arquivos nessa hora.
         for side in SIDES:
-            print("cena", side, adb("emu", "virtualscene-image", side, str(wall), check=False))
+            side.write_bytes(wall.read_bytes())
+        for name in ("wall", "table"):
+            print("cena", name, adb("emu", "virtualscene-image", name, str(wall), check=False))
         tap("Enviar pelo Wi-Fi")
         wait("Aponte para o computador")
         time.sleep(6)
