@@ -39,7 +39,7 @@ class SessionTest {
     private fun take(card: Int, content: String, into: Session = session) = into.record(card, good) { place ->
         File(place, "foto.jpg").writeText(content)
         JSONObject().put("card", card).put("condition", good.key)
-            .put("files", JSONArray().put(JSONObject().put("name", "foto.jpg").put("bytes", content.length).put("rotation", 90)))
+            .put("files", JSONArray().put(JSONObject().put("name", "foto.jpg").put("bytes", content.toByteArray().size).put("rotation", 90)))
     }
 
     private fun photo(of: Session, card: Int) = of.photo(card, good).readText()
@@ -191,7 +191,10 @@ class SessionTest {
         val test = Session.start(temp.root, Round.TEST, Recipe.SMALL, disk)
         test.second = Condition.DIM
         for (condition in test.conditions) for (card in 1..test.cards) {
-            test.record(card, condition) { JSONObject().put("card", card).put("files", JSONArray()) }
+            test.record(card, condition) { place ->
+                File(place, "foto.jpg").writeText("foto")
+                JSONObject().put("card", card).put("files", JSONArray().put(JSONObject().put("name", "foto.jpg").put("bytes", 4)))
+            }
         }
         val names = test.sample(20).map { it.first.name }
         assertEquals(minOf(20, 2 * test.cards), names.toSet().size)
