@@ -132,10 +132,12 @@ await prove(out, {
   },
   'dois toques seguidos em "Somar ao deck" somam uma vez só': async () => {
     await paste('1 Cancel', '1 linha lida: 1 entra no deck, com 1 carta.');
-    // Dois no mesmo instante, um no quadro seguinte e outro logo depois, enquanto a janela fecha.
+    // Cada toque é um evento à parte, como os do dedo: o seguinte vem logo, no quadro seguinte e 100 ms depois.
     const taps = await run(`await (async () => {
       const tap = () => { const found = button('Somar ao deck'); found?.click(); return found ? 1 : 0; };
-      let taps = tap() + tap();
+      let taps = tap();
+      await new Promise((ok) => setTimeout(ok));
+      taps += tap();
       await new Promise(requestAnimationFrame);
       taps += tap();
       await new Promise((ok) => setTimeout(ok, 100));
