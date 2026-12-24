@@ -920,14 +920,20 @@ mod tests {
         assert_eq!(now(tags.delete(key)), Ok(2));
     }
 
+    type Answer = Result<String, StoreError>;
+
     /// Como o [`Wire`], mas cada resposta só chega quando o teste a solta.
     #[derive(Clone)]
     struct Slow {
         store: Rc<RefCell<Store>>,
-        waiting: Rc<RefCell<Vec<Sender<Result<String, StoreError>>>>>,
-        answers: Rc<RefCell<Vec<Result<String, StoreError>>>>,
+        waiting: Rc<RefCell<Vec<Sender<Answer>>>>,
+        answers: Rc<RefCell<Vec<Answer>>>,
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "num teste, o erro inesperado deve parar tudo"
+    )]
     impl Slow {
         fn new(lines: usize) -> Self {
             let mut store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
@@ -973,7 +979,7 @@ mod tests {
             let (sender, receiver) = channel();
             self.answers.borrow_mut().push(Ok(answer));
             self.waiting.borrow_mut().push(sender);
-            Box::pin(async move { receiver.await.unwrap() })
+            Box::pin(async move { receiver.await.unwrap_or(Err(StoreError::Interrupted)) })
         }
     }
 
