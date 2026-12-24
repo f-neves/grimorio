@@ -1,6 +1,7 @@
-// Provas do pedaço do deck que não chega: ausente, com a soma errada, sem fim, parado no
-// meio do caminho e só devagar; e do que confere a soma: sem o `crypto.subtle` e com o
-// carregador adulterado. Por último, a página de uma montagem que já saiu do site, que não
+// Provas dos pedaços do programa: o do deck, o de "Trazer meus dados" e o que os dois usam.
+// O comum é pedido junto com o primeiro que precisa dele, e uma vez só. Depois, os que não
+// chegam: ausentes, com a soma errada, sem fim, parados no meio do caminho e só devagar; e o
+// que confere a soma: sem o `crypto.subtle` e com o carregador adulterado. Por último, a página de uma montagem que já saiu do site, que não
 // se recarrega por cima de uma gravação sem resposta. Cada uma num Chrome próprio, porque
 // só uma aba usa o banco.
 //
@@ -10,7 +11,6 @@ import { join } from 'node:path';
 import { TIMEOUT, openTab, sleep, withChrome } from './chrome.mjs';
 
 const dist = process.argv[2] ?? 'dist';
-const PART = /^grimorio-web-split-deck-.*\.wasm$/;
 // Não existe, e a tela do deck abre do mesmo jeito.
 const DECK = '/deck/qualquer';
 const MANIFEST = '/cartas-1.json';
@@ -20,11 +20,22 @@ const PATIENCE = 40_000;
 const PIECES = 7;
 const PAUSE = 3_000;
 
-const name = (await readdir(dist)).find((file) => PART.test(file));
-if (!name) throw new Error(`não há pedaço do deck em ${dist}`);
-const part = await readFile(join(dist, name));
-const wrong = Buffer.from(part);
-wrong[wrong.length - 1] ^= 1;
+const files = await readdir(dist);
+async function find(kind) {
+  const [name, ...more] = files.filter((file) => file.startsWith(`grimorio-web-${kind}-`) && file.endsWith('.wasm'));
+  if (!name || more.length) throw new Error(`esperava um arquivo ${kind} em ${dist}`);
+  return { path: `/${name}`, bytes: await readFile(join(dist, name)) };
+}
+const deck = await find('split-deck');
+const data = await find('split-data');
+const common = await find('chunk');
+const { path: name, bytes: part } = deck;
+const spoil = (bytes) => {
+  const wrong = Buffer.from(bytes);
+  wrong[wrong.length - 1] ^= 1;
+  return wrong;
+};
+const wrong = spoil(part);
 
 const send = (res, body) => {
   // Um ano no cache, como na publicação: repetir tem de passar por fora dele.
@@ -65,12 +76,23 @@ const CASES = [
   ['devagar, sem parar', drip, false],
 ];
 
+// Enquanto `held` for uma lista, o que a página manda ao banco fica nela.
+const HOLD = `{
+  const { postMessage } = Worker.prototype;
+  globalThis.held = null;
+  Worker.prototype.postMessage = function (...args) {
+    if (held) held.push(() => postMessage.apply(this, args));
+    else postMessage.apply(this, args);
+  };
+}`;
+const RELEASE = 'held.splice(0).forEach((send) => send()); held = null;';
+
 /** Sem como conferir a soma, o pedaço nem é pedido, e a tela diz que não abriu. */
 async function proveNoDigest() {
   let parts = 0;
   let title;
   const answer = (path) => {
-    if (path === `/${name}`) parts += 1;
+    if (path === name) parts += 1;
     return false;
   };
   await withChrome(dist, async (browser, origin) => {
@@ -120,7 +142,7 @@ async function proveReload() {
   let hasMoved = false;
   const html = await readFile(join(dist, 'index.html'), 'utf8');
   const answer = (path, res) => {
-    if (path === `/${name}`) {
+    if (path === name) {
       res.writeHead(404).end();
       return true;
     }
@@ -129,14 +151,7 @@ async function proveReload() {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(body);
     return true;
   };
-  // Enquanto `held` for uma lista, o que a página manda ao banco fica nela.
-  const script = `{
-    const { postMessage } = Worker.prototype;
-    globalThis.held = null;
-    Worker.prototype.postMessage = function (...args) {
-      if (held) held.push(() => postMessage.apply(this, args));
-      else postMessage.apply(this, args);
-    };
+  const script = `${HOLD} {
     globalThis.type = (text) => {
       const input = document.querySelector('dialog[open] input');
       input.value = text;
@@ -170,19 +185,19 @@ async function proveReload() {
     await until('a gravação pedida', `held.length && !document.querySelector('dialog[open]')`);
     await click('.deck-link');
     await until('"Recarregar" à espera da gravação', `${button}?.disabled`);
-    await run('held.splice(0).forEach((send) => send()); held = null;');
+    await run(RELEASE);
     await until('"Recarregar" depois da gravação', `${button} && !${button}.disabled`);
     hasRun = true;
   }, answer);
   if (!hasRun) throw new Error('não rodou');
 }
 
-async function prove(first, isRefused) {
+async function prove(first, isRefused, { path: name, bytes: part } = deck) {
   let parts = 0;
   let manifests = 0;
   const answer = (path, res) => {
     if (path === MANIFEST) manifests += 1;
-    if (path !== `/${name}`) return false;
+    if (path !== name) return false;
     parts += 1;
     if (parts === 1) first(res);
     else send(res, part);
@@ -229,7 +244,174 @@ async function prove(first, isRefused) {
   if (!hasRun) throw new Error('não rodou');
 }
 
+/** Cria um deck pela lista e espera a tela dele. */
+async function createDeck({ run, until }) {
+  await until('o +', `document.querySelector('.fab')`);
+  await run(`document.querySelector('.fab').click()`);
+  const field = `document.querySelector('dialog[open] input')`;
+  await until('a janela do nome', field);
+  await run(`{
+    const input = ${field};
+    input.value = 'Prova';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.form.requestSubmit();
+  }`);
+  await until('a tela do deck', `document.querySelector('[aria-label="Menu do deck"]')`);
+}
+
+const inWindow = (label) => `[...document.querySelectorAll('dialog[open] button')]
+  .find((button) => button.textContent.trim() === '${label}')`;
+
+async function pick({ run, until }, action) {
+  await run(`document.querySelector('[aria-label="Menu do deck"]').click()`);
+  await until('o menu', inWindow(action));
+  await run(`${inWindow(action)}.click()`);
+}
+const openList = (tab) => pick(tab, 'Importar lista');
+
+/** Quantas vezes cada pedaço é pedido. O `first` responde ao primeiro pedido do `data`. */
+function counter(first) {
+  const asked = { deck: 0, data: 0, common: 0 };
+  const answer = (path, res) => {
+    const kind = Object.entries({ deck, data, common }).find(([, file]) => file.path === path)?.[0];
+    if (!kind) return false;
+    asked[kind] += 1;
+    if (kind !== 'data' || asked.data > 1) return false;
+    return first(res) !== false;
+  };
+  const expect = (deck, data, common) => {
+    const found = JSON.stringify(asked);
+    const wanted = JSON.stringify({ deck, data, common });
+    if (found !== wanted) throw new Error(`pedidos dos pedaços: esperava ${wanted}, veio ${found}`);
+  };
+  return { answer, expect };
+}
+
+/** O pedaço de "Trazer meus dados" não chega: o deck segue aberto, e a janela tenta de novo. */
+async function proveList(first) {
+  let hasRun = false;
+  const { answer, expect } = counter(first);
+  await withChrome(dist, async (browser, origin) => {
+    const tab = await openTab(browser, `${origin}/`);
+    const { run, until } = tab;
+    await createDeck(tab);
+    // Uma recarga apagaria a marca.
+    await run(`globalThis.isSame = true; document.querySelector('.deck-layout').isSame = true;`);
+    await sleep(1_000);
+    expect(1, 0, 1);
+    await openList(tab);
+    await until('o erro na janela', `document.querySelector('dialog[open] .state.error')`);
+    await until('"Tentar de novo"', inWindow('Tentar de novo'));
+    const stays = `globalThis.isSame && document.querySelector('.deck-layout').isSame`;
+    await until('o deck ainda aberto', stays);
+    await run(`${inWindow('Tentar de novo')}.click()`);
+    await until('o campo da lista, com o foco', `document.activeElement.matches('dialog[open] textarea')`);
+    await until('o deck ainda aberto', stays);
+    expect(1, 2, 1);
+    // Fechada, o foco volta à página, e reaberta não há o que baixar.
+    await run(`${inWindow('Cancelar')}.click()`);
+    await until('a janela fechada', `!document.querySelector('dialog[open]')`);
+    await openList(tab);
+    await until('o campo de novo', `document.activeElement.matches('dialog[open] textarea')`);
+    expect(1, 2, 1);
+    hasRun = true;
+  }, answer);
+  if (!hasRun) throw new Error('não rodou');
+}
+
+/**
+ * Com o site já em outra montagem, a janela manda recarregar, e o deck segue aberto. Com uma
+ * mudança do deck por gravar, o botão espera.
+ */
+async function proveOldList() {
+  let hasRun = false;
+  let hasMoved = false;
+  const html = await readFile(join(dist, 'index.html'), 'utf8');
+  const { answer: count, expect } = counter((res) => res.writeHead(404).end());
+  const answer = (path, res) => {
+    if (path !== '/' || !hasMoved) return count(path, res);
+    const body = html.replace(/grimorio-web-[0-9a-f]+/g, 'grimorio-web-0');
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(body);
+    return true;
+  };
+  await withChrome(dist, async (browser, origin) => {
+    const tab = await openTab(browser, `${origin}/`, HOLD);
+    await createDeck(tab);
+    hasMoved = true;
+    await tab.run('held = []');
+    await pick(tab, 'Marcar como virtual');
+    await tab.until('a gravação pedida', `held.length && !document.querySelector('dialog[open]')`);
+    await openList(tab);
+    await tab.until('"Recarregar" à espera da gravação', `${inWindow('Recarregar')}?.disabled`);
+    await tab.run(RELEASE);
+    await tab.until('"Recarregar" depois da gravação', `${inWindow('Recarregar')}?.disabled === false`);
+    await tab.until('o deck ainda aberto', `document.querySelector('.deck-layout')`);
+    expect(1, 1, 1);
+    hasRun = true;
+  }, answer);
+  if (!hasRun) throw new Error('não rodou');
+}
+
+/**
+ * O deck e a janela pedem o comum ao mesmo tempo, e ele vem uma vez. E ninguém espera por
+ * ele para pedir o seu: aqui o deck e o comum só são entregues depois de pedidos os três.
+ */
+async function proveTogether() {
+  let hasRun = false;
+  let release;
+  const isFree = new Promise((ok) => {
+    release = ok;
+  });
+  const asked = { [deck.path]: 0, [data.path]: 0, [common.path]: 0 };
+  const answer = async (path) => {
+    if (!(path in asked)) return false;
+    asked[path] += 1;
+    if (path !== data.path) await isFree;
+    return false;
+  };
+  const loader = files.find((file) => /^grimorio-web-wasm-split-.*\.js$/.test(file));
+  // O carregador avisa quem pediu por uma função da tabela do programa. A de número -1 é daqui.
+  const script = `{
+    const { get } = WebAssembly.Table.prototype;
+    WebAssembly.Table.prototype.get = function (at) {
+      return at === -1 ? (_, hasCome) => { globalThis.hasCome = hasCome; } : get.call(this, at);
+    };
+  }`;
+  const wait = async (what, isDone) => {
+    const deadline = Date.now() + TIMEOUT;
+    while (!isDone()) {
+      if (Date.now() > deadline) throw new Error(`esperava ${what}: ${JSON.stringify(asked)}`);
+      await sleep(50);
+    }
+  };
+  await withChrome(dist, async (browser, origin) => {
+    try {
+      const { run, until } = await openTab(browser, origin + DECK, script);
+      await wait('o deck e o comum pedidos juntos', () => asked[deck.path] && asked[common.path]);
+      await run(`import('/${loader}').then((loader) => loader.__wasm_split_load_data(-1, 0)); 0`);
+      await wait('os dados pedidos sem esperar o comum', () => asked[data.path]);
+      release();
+      await until('a tela do deck', `document.querySelector('.deck-layout')`);
+      await until('o pedaço dos dados', 'globalThis.hasCome === true');
+      const counts = Object.values(asked);
+      if (counts.some((count) => count !== 1)) throw new Error(`pedidos: ${JSON.stringify(asked)}`);
+      hasRun = true;
+    } finally {
+      release();
+    }
+  }, answer);
+  if (!hasRun) throw new Error('não rodou');
+}
+
+const absent = (res) => res.writeHead(404).end();
 const proofs = [
+  ['os pedaços pedidos juntos, e o comum uma vez', proveTogether],
+  ['o comum ausente', () => prove(absent, true, common)],
+  ['o comum com a soma errada', () => prove((res) => send(res, spoil(common.bytes)), true, common)],
+  ['os dados ausentes', () => proveList(absent)],
+  ['os dados com a soma errada', () => proveList((res) => send(res, spoil(data.bytes)))],
+  ['os dados no lugar errado', () => proveList((res) => send(res, common.bytes))],
+  ['os dados de outra montagem', proveOldList],
   ...CASES.map(([title, first, isRefused]) => [title, () => prove(first, isRefused)]),
   ['sem crypto.subtle', proveNoDigest],
   ['carregador adulterado', proveLoader],

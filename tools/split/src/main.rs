@@ -308,8 +308,11 @@ fn cite(text: &str, from: &str, files: &[Citation]) -> Result<String> {
         }
     }
     if from == LOADER {
+        // O principal quem baixa é a página.
+        let is_part = |file: &&Citation| is(&file.old, "wasm") && !file.old.ends_with("_bg.wasm");
+        let parts = files.iter().filter(is_part).count();
         ensure!(
-            text.contains("download(") && !text.contains("fetch("),
+            parts > 0 && text.matches("download(").count() == parts && !text.contains("fetch("),
             "um pedaço ficou sem a soma: o separador mudou o carregador"
         );
         text.push_str(DOWNLOAD);
@@ -409,6 +412,21 @@ init({ module_or_path: '/grimorio-web-0b_bg.wasm' });</script>
                 "import {{ initSync }} from \"./grimorio-web-ff.js\";\nconst src = download(new URL(\"./grimorio-web-split-deck-ff.wasm\", import.meta.url), \"{sum}\", 6);{DOWNLOAD}"
             )
         );
+        // O comum a dois pedaços também leva a dele.
+        let common = Citation {
+            old: "chunk_3.wasm".to_owned(),
+            new: "grimorio-web-chunk-3-ff.wasm".to_owned(),
+            sum: integrity(b"comum"),
+            size: 5,
+        };
+        let [script, part] = files;
+        let files = [script, common, part];
+        let both =
+            format!("{loader}\nconst more = fetch(new URL(\"./chunk_3.wasm\", import.meta.url));");
+        let text = cite(&both, "__wasm_split.js", &files).unwrap();
+        assert!(text.contains(&format!("\"{}\", 5)", integrity(b"comum"))));
+        // Um que o carregador não cita ficaria sem ela.
+        assert!(cite(loader, "__wasm_split.js", &files).is_err());
         // O separador mudou a forma de baixar: a montagem para.
         assert!(cite("fetch(address)", "__wasm_split.js", &files).is_err());
         // O nome do módulo que o WebAssembly importa fica como está.
