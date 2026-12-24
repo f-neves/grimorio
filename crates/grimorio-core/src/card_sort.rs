@@ -5,7 +5,7 @@
 
 use std::cmp::{Ordering, Reverse};
 
-use crate::card_meta::{Color, is_land};
+use crate::card_meta::Color;
 use crate::collation::CollationKey;
 
 /// Critério de ordem.
@@ -70,7 +70,7 @@ pub struct SortableCard<'a> {
     pub name: &'a str,
     /// `None` quando não se sabe.
     pub colors: Option<&'a [Color]>,
-    pub type_line: Option<&'a str>,
+    pub is_land: bool,
     pub mana_value: Option<f64>,
     pub quantity: i64,
     pub set_code: Option<&'a str>,
@@ -80,9 +80,9 @@ pub struct SortableCard<'a> {
 
 /// Posição no eixo de cor: uma cor, na ordem WUBRG (0 a 4), multicolor (5),
 /// incolor (6) e terreno (7).
-pub fn color_rank(colors: Option<&[Color]>, type_line: Option<&str>) -> u8 {
+pub fn color_rank(colors: Option<&[Color]>, is_land: bool) -> u8 {
     match colors.unwrap_or_default() {
-        [] if is_land(type_line) => 7,
+        [] if is_land => 7,
         [] => 6,
         [color] => match color {
             Color::White => 0,
@@ -149,7 +149,7 @@ impl SortKey {
             let letters = card.colors.unwrap_or_default().iter();
             let letters: String = letters.map(|color| color.letter()).collect();
             (
-                color_rank(card.colors, card.type_line),
+                color_rank(card.colors, card.is_land),
                 CollationKey::new(&letters),
             )
         };

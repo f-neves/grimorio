@@ -62,7 +62,7 @@ impl CardFilter {
 
     /// Tipo, custo e cor. Sem os dados, a carta é do grupo `Other` e não tem cor.
     pub fn fits_data(&self, printing: Option<&Printing>, use_identity: bool) -> bool {
-        let group = || TypeGroup::of(printing.map(|printing| &*printing.type_line));
+        let group = || TypeGroup::of(printing);
         let has_column = |column| self.columns.contains(&column);
         (self.types.is_empty() || self.types.contains(&group()))
             && (self.columns.is_empty() || mana_column(printing).is_some_and(has_column))

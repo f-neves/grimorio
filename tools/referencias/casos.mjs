@@ -263,7 +263,10 @@ export const cases = {
       run: (m, g) => m.groupLabel(g),
       inputs: one(['Creature', 'Planeswalker', 'Battle', 'Instant', 'Sorcery', 'Artifact', 'Enchantment', 'Land', 'Outros']),
     },
-    isLand: { run: (m, type_line) => m.isLand({ type_line }), inputs: one(types) },
+    isLand: {
+      run: (m, type_line) => m.isLand({ type_line }),
+      inputs: changed(one(types), 'vale a face da frente', { 'Sorcery // Land': false }),
+    },
     isBasicByTypeLine: { run: (m, t) => m.isBasicByTypeLine(t), inputs: one(types) },
     isBasicLandName: {
       run: (m, n) => m.isBasicLandName(n),
