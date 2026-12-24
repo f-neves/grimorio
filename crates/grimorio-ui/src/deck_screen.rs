@@ -455,7 +455,7 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
                 {move || is_known.get().then(|| view! { <Hero deck/> })}
                 {move || has_cards.get().then(|| view! { <Numbers screen/> <Filters screen/> })}
             </div>
-            <div class="deck-cards" on:keydown=step_rows>
+            <div class="deck-cards" on:keydown=move |event| step_rows(&event)>
                 <p class="deck-hint deck-done" role="status">
                     {imported}
                 </p>
@@ -791,7 +791,7 @@ fn next_row(row: &web_sys::Element, is_down: bool) -> Option<web_sys::Element> {
 }
 
 /// As setas para cima e para baixo passam o foco de carta em carta.
-fn step_rows(event: ev::KeyboardEvent) {
+fn step_rows(event: &ev::KeyboardEvent) {
     let is_down = match &*event.key() {
         "ArrowDown" => true,
         "ArrowUp" => false,
