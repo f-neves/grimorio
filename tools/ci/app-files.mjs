@@ -81,12 +81,12 @@ export const isClean = () => until('o arquivo ficou no aparelho', () => !left(),
 
 const FIELD = `document.querySelector('dialog[open] .backup-file')`;
 export const step = () => run(`document.querySelector('dialog[open] .backup-step')?.innerText ?? ''`);
-export const problem = () => run(`document.querySelector('dialog[open] .check-failed')?.innerText.trim() ?? ''`);
+export const problem = () => run(`document.querySelector('dialog[open] .check-failed[role=alert]')?.innerText.trim() ?? ''`);
 /** Quanto do arquivo já foi, e o tamanho. Nulo fora do envio. */
 export const bar = () => run(`(({ value, max }) => ({ value, max }))(document.querySelector('dialog[open] progress') ?? {})`);
 export const isSame = () => run('window.mark === true');
 
-/** De qualquer tela com as abas até a janela "Trazer meus dados", como quem toca. */
+/** De Configurações, ou de uma tela com as abas, até a janela "Trazer meus dados", como quem toca. */
 export async function bring() {
   // A depuração da rede guardaria os pedaços do arquivo na página.
   await send('Network.disable');
@@ -97,8 +97,10 @@ export async function bring() {
     // O que o seletor entregou, antes de a tela o pegar.
     addEventListener('change', ({ target }) => { if (target.type === 'file') window.file = target.files[0] ?? null; }, true);
   })()`);
-  await click('a aba Menus', `document.querySelector('.tabs a[href="/menus"]')`);
-  await click('Configurações', `document.querySelector('.menu-row[href="/configuracoes"]')`);
+  if ((await device.path()) !== '/configuracoes') {
+    await click('a aba Menus', `document.querySelector('.tabs a[href="/menus"]')`);
+    await click('Configurações', `document.querySelector('.menu-row[href="/configuracoes"]')`);
+  }
   await click('"Trazer meus dados"', `[...document.querySelectorAll('button.menu-row')].find((row) => row.innerText.trim().startsWith('Trazer meus dados'))`);
   await canPick();
 }
@@ -166,7 +168,7 @@ function screen() {
     return { text: read('text'), label: read('content-desc'), x: (left + right) >> 1, y: (top + bottom) >> 1 };
   });
 }
-async function tap(pattern) {
+async function tap(pattern, before) {
   let tries = 0;
   const node = await until(`o seletor não mostra ${pattern}`, () => {
     const found = screen().findLast(({ text, label }) => pattern.test(text) || pattern.test(label));
@@ -177,16 +179,20 @@ async function tap(pattern) {
     console.log(`  na tela: ${screen().map(({ text, label }) => text || label).filter(Boolean).join(' | ')}`);
     throw error;
   });
+  before?.();
   shell(`input tap ${node.x} ${node.y}`);
   await sleep(700);
 }
-/** Vai pelo menu ao lugar pedido e toca no arquivo. O nome pode vir sem o final. */
-export async function pick(name, place = /^Downloads?$/) {
+/**
+ * Vai pelo menu ao lugar pedido e toca no arquivo, que pode aparecer sem o final do nome.
+ * `before` roda logo antes desse toque.
+ */
+export async function pick(name, place = /^Downloads?$/, before) {
   await sleep(1_500);
   await tap(/^(Show roots|Mostrar raízes)$/i);
   await tap(place);
   const [start, end] = name.split('.');
-  await tap(new RegExp(`^${start}(\\.${end})?$`));
+  await tap(new RegExp(`^${start}(\\.${end})?$`), before);
 }
 /** O arquivo que a página recebeu é o escolhido, inteiro. */
 export async function isChosen(name) {

@@ -180,7 +180,7 @@ await prove(out, {
     await stop();
     checkBank('primeira');
   },
-  'o mesmo arquivo de novo: pergunta, e sem o sim não grava': async () => {
+  'o mesmo arquivo de novo: pergunta, e sem o sim não grava': offline(async () => {
     // Daqui em diante, sem rede: as cartas do arquivo grande são inventadas.
     await device.airplane(true);
     await start();
@@ -197,7 +197,7 @@ await prove(out, {
     await cancel();
     await stop();
     checkBank('sem-o-sim');
-  },
+  }),
   'com o sim, soma, e os decks repetidos trocam de nome': offline(async () => {
     await restart();
     await choose(small);
@@ -219,9 +219,10 @@ await prove(out, {
     await restart();
     const free = Number(root('df -k /data').split('\n').at(-1).trim().split(/\s+/)[3]);
     try {
-      // Deixa 100 MB, menos do que o arquivo pede.
-      root(`fallocate -l ${(free - 100 * 1024) * 1024} ${FILLER}`);
-      await choose(big);
+      await files.openPicker();
+      // Deixa 100 MB, menos do que o arquivo pede. Só no fim: com tão pouco, não se lê a tela do seletor.
+      await files.pick(big, undefined, () => root(`fallocate -l ${(free - 100 * 1024) * 1024} ${FILLER}`));
+      await files.isChosen(big);
       const { why, text } = await outcome();
       if (!/não há espaço livre/i.test(why)) throw new Error(`a tela diz: ${why ?? text}`);
       await isClean();
