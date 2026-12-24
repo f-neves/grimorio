@@ -186,6 +186,18 @@ export function cutDuringWrite(wait) {
   cutter.stdin.end(CUTTER);
   return cutter;
 }
+/** O que o WebView escreve no console de cada pedido que a falta de rede derrubou. */
+export const OFFLINE = /ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|ERR_NETWORK_CHANGED|ERR_ADDRESS_UNREACHABLE/;
+/** O `navigator.onLine` do WebView não acompanha o modo avião: quem responde é o Android. */
+export const airplane = async (isOn) => {
+  root(`cmd connectivity airplane-mode ${isOn ? 'enable' : 'disable'}`);
+  await until(`o modo avião não ${isOn ? 'ligou' : 'desligou'} (não é defeito do aplicativo)`, () => {
+    const network = /Active default network: (\S+)/.exec(shell('dumpsys connectivity'))?.[1];
+    if (!network) throw new Error('o Android não disse qual é a rede');
+    return (network === 'none') === isOn;
+  }, 60_000);
+};
+
 /** Cópia do banco, com o aplicativo parado. O diário vai junto: sem ele, a cópia pode estar pela metade. */
 export function copyDatabase(name) {
   const file = at(`${name}.db`);
