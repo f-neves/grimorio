@@ -27,7 +27,8 @@ impl ScanIndex for Fake {
     }
 }
 
-const NAMES: [(&str, u32); 13] = [
+const NAMES: [(&str, u32); 14] = [
+    ("Salt Road", 12),
     ("Tidal Envoy", 10),
     ("Raio", 11),
     ("Forest Path", 9),
@@ -98,6 +99,8 @@ fn index() -> Fake {
         print(11, "soa", "150", 2026),
         print(9, "soa", "329", 2026),
         print(9, "soa", "39", 2026),
+        print(12, "soa", "60", 2026),
+        print(12, "sob", "60", 2025),
         print(6, "soa", "90", 2026),
         print(7, "neo", "91", 2022),
     ];
@@ -215,18 +218,41 @@ fn twins_ask_unless_the_person_says_there_are_none() {
 }
 
 #[test]
-fn a_number_one_sign_from_another_printing_needs_two_frames() {
+fn a_footer_one_sign_from_another_printing_always_asks() {
+    for (kind, name, footer, expected) in [
+        (
+            "sinal trocado",
+            "Alarmar",
+            "U 0200\nSOA • EN",
+            ["soa 200", "soa 201"],
+        ),
+        (
+            "sinal perdido",
+            "Forest Path",
+            "C 039\nSOA • EN",
+            ["soa 39", "soa 329"],
+        ),
+        (
+            "código da edição",
+            "Salt Road",
+            "C 0060\nSOA • EN",
+            ["soa 60", "sob 60"],
+        ),
+    ] {
+        let frame = (name, footer);
+        for frames in [&[frame][..], &[frame; 6]] {
+            let decision = decide(frames);
+            assert_eq!(decision.why, Why::NearPrinting, "{kind}");
+            assert!(!has_entered(&decision) && decision.is_final, "{kind}");
+            assert_eq!(prints(&decision), expected, "{kind}");
+        }
+    }
+}
+
+#[test]
+fn frames_that_disagree_ask() {
     let one = ("Alarmar", "U 0200\nSOA • EN");
     let other = ("Alarmar", "U 0201\nSOA • EN");
-    let decision = decide(&[one]);
-    assert_eq!(decision.why, Why::NeedsAnotherFrame);
-    assert!(!has_entered(&decision) && !decision.is_final);
-    assert_eq!(prints(&decision), ["soa 200", "soa 201"]);
-
-    let decision = decide(&[one, one]);
-    assert!(has_entered(&decision));
-    assert_eq!(prints(&decision), ["soa 200"]);
-
     let decision = decide(&[one, one, other]);
     assert_eq!(decision.why, Why::FramesDisagree);
     assert!(!has_entered(&decision));
@@ -559,11 +585,6 @@ mod review {
 
     #[test]
     fn a_lost_sign_is_as_bad_as_a_changed_one() {
-        let short = ("Forest Path", "C 039\nSOA • EN");
-        let decision = decide(&[short]);
-        assert_eq!(decision.why, Why::NeedsAnotherFrame);
-        assert_eq!(prints(&decision), ["soa 39", "soa 329"]);
-        assert!(has_entered(&decide(&[short, short])));
         let one = |number: &str| print(9, "soa", number, 2026);
         for (a, b) in [("29", "1029"), ("71", "171"), ("1", "10"), ("71", "72")] {
             assert!(is_one_sign_away(&one(a), &one(b)), "{a} {b}");

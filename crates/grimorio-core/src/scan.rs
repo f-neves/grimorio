@@ -177,9 +177,12 @@ pub enum Why {
     NearName,
     /// O rodapé está certo e serve a mais de uma impressão da carta.
     TwinPrintings,
-    /// Só um quadro leu isto, e um erro de um sinal cairia em outra impressão da mesma carta ou
-    /// outra leitura diz outra coisa; ou tantos quadros leram outra coisa quantos leram isto.
+    /// Só um quadro leu isto, e outra leitura diz outra coisa; ou tantos quadros leram outra
+    /// coisa quantos leram isto.
     NeedsAnotherFrame,
+    /// Um sinal trocado ou perdido levaria a outra impressão da mesma carta. O erro se repete de
+    /// um quadro para o outro: mais quadros não o desfazem.
+    NearPrinting,
     /// O rodapé serve, e é de outra edição que não a travada, ou só de promo quando a pessoa
     /// disse que não há.
     AgainstLimits,
@@ -870,9 +873,13 @@ fn one_footer(
         !is_token(footer) && literal(footer) == Some((&print.printed_set, &print.printed_number))
     };
     let against = denials.difference(&reading.frames(its)).count();
-    let is_alone = frames < 2 && (!denials.is_empty() || !near.is_empty());
-    if is_alone || frames <= against {
-        let why = Why::NeedsAnotherFrame;
+    let is_denied = (frames < 2 && !denials.is_empty()) || frames <= against;
+    if is_denied || !near.is_empty() {
+        let why = if is_denied {
+            Why::NeedsAnotherFrame
+        } else {
+            Why::NearPrinting
+        };
         let mut list = List {
             limits,
             read: near.clone(),
@@ -882,7 +889,7 @@ fn one_footer(
         list.add([print.clone()]);
         list.add(near);
         list.add(all);
-        return Ok(Some(Answer::new(list.finish(why), why, false)));
+        return Ok(Some(Answer::new(list.finish(why), why, !is_denied)));
     }
     let why = if reading.agrees(print.card, &[]) {
         Why::FooterAndName
