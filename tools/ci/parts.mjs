@@ -1,5 +1,6 @@
-// Provas dos pedaços do programa: o do deck, o de "Trazer meus dados" e o que os dois usam.
-// O comum é pedido junto com o primeiro que precisa dele, e uma vez só. Depois, os que não
+// Provas dos pedaços do programa: o do deck, o de "Trazer meus dados", o da coleção e os
+// comuns, com o que mais de um usa.
+// Cada comum é pedido junto com o primeiro que precisa dele, e uma vez só. Depois, os que não
 // chegam: ausentes, com a soma errada, sem fim, parados no meio do caminho e só devagar; e o
 // que confere a soma: sem o `crypto.subtle` e com o carregador adulterado. Por último, a página de uma montagem que já saiu do site, que não
 // se recarrega por cima de uma gravação sem resposta. Cada uma num Chrome próprio, porque
@@ -28,7 +29,26 @@ async function find(kind) {
 }
 const deck = await find('split-deck');
 const data = await find('split-data');
-const common = await find('chunk');
+const collection = await find('split-collection');
+const loader = files.find((file) => /^grimorio-web-wasm-split-.*\.js$/.test(file));
+if (!loader) throw new Error('não há carregador');
+/** Os comuns, com os pedaços que os usam: o carregador diz, num comentário antes de cada um. */
+async function findCommons() {
+  const text = await readFile(join(dist, loader), 'utf8');
+  const found = text.matchAll(/\/\* ([\w, ]+) \*\/\s*const __chunk_\d+ = makeLoad\([^;]*?"\.\/(grimorio-web-chunk-[^"]+\.wasm)"/g);
+  const commons = [];
+  for (const [, users, file] of found) {
+    commons.push({ path: `/${file}`, bytes: await readFile(join(dist, file)), users: users.split(', ') });
+  }
+  const served = files.filter((file) => file.startsWith('grimorio-web-chunk-') && file.endsWith('.wasm'));
+  if (!commons.length || commons.length !== served.length) {
+    throw new Error(`${served.length} comuns em ${dist}, e o carregador cita ${commons.length}`);
+  }
+  return commons;
+}
+const commons = await findCommons();
+const commonsOf = (part) => commons.filter(({ users }) => users.includes(part));
+const label = ({ users }) => `o comum de ${users.join(' e ')}`;
 const { path: name, bytes: part } = deck;
 const spoil = (bytes) => {
   const wrong = Buffer.from(bytes);
@@ -109,8 +129,6 @@ async function proveNoDigest() {
 
 /** O carregador leva a soma do pedaço. Mudado, o navegador o recusa, e com ele a página. */
 async function proveLoader() {
-  const loader = (await readdir(dist)).find((file) => /^grimorio-web-wasm-split-.*\.js$/.test(file));
-  if (!loader) throw new Error('não há carregador');
   const text = await readFile(join(dist, loader), 'utf8');
   // Um carregador que funciona, só com uma linha a mais.
   const forged = `${text}\nglobalThis.forged = true;\n`;
@@ -269,20 +287,27 @@ async function pick({ run, until }, action) {
 }
 const openList = (tab) => pick(tab, 'Importar lista');
 
-/** Quantas vezes cada pedaço é pedido. O `first` responde ao primeiro pedido do `data`. */
-function counter(first) {
-  const asked = { deck: 0, data: 0, common: 0 };
+/** Quantas vezes cada pedaço é pedido. O `first` responde ao primeiro pedido do `faulty`. */
+function counter(first, faulty = data) {
+  const parts = { deck, data, collection };
+  const asked = new Map([...Object.values(parts), ...commons].map(({ path }) => [path, 0]));
   const answer = (path, res) => {
-    const kind = Object.entries({ deck, data, common }).find(([, file]) => file.path === path)?.[0];
-    if (!kind) return false;
-    asked[kind] += 1;
-    if (kind !== 'data' || asked.data > 1) return false;
+    if (!asked.has(path)) return false;
+    asked.set(path, asked.get(path) + 1);
+    if (path !== faulty.path || asked.get(path) > 1) return false;
     return first(res) !== false;
   };
-  const expect = (deck, data, common) => {
-    const found = JSON.stringify(asked);
-    const wanted = JSON.stringify({ deck, data, common });
-    if (found !== wanted) throw new Error(`pedidos dos pedaços: esperava ${wanted}, veio ${found}`);
+  /** Os pedidos de cada pedaço. Cada comum vem uma vez, se algum dos pedidos o usa. */
+  const expect = (wanted) => {
+    for (const [name, { path }] of Object.entries(parts)) {
+      const count = wanted[name] ?? 0;
+      if (asked.get(path) !== count) throw new Error(`pedidos de ${name}: esperava ${count}, veio ${asked.get(path)}`);
+    }
+    for (const common of commons) {
+      const count = common.users.some((name) => wanted[name]) ? 1 : 0;
+      const found = asked.get(common.path);
+      if (found !== count) throw new Error(`pedidos de ${label(common)}: esperava ${count}, veio ${found}`);
+    }
   };
   return { answer, expect };
 }
@@ -298,7 +323,7 @@ async function proveList(first) {
     // Uma recarga apagaria a marca.
     await run(`globalThis.isSame = true; document.querySelector('.deck-layout').isSame = true;`);
     await sleep(1_000);
-    expect(1, 0, 1);
+    expect({ deck: 1 });
     await openList(tab);
     await until('o erro na janela', `document.querySelector('dialog[open] .state.error')`);
     await until('"Tentar de novo"', inWindow('Tentar de novo'));
@@ -307,13 +332,13 @@ async function proveList(first) {
     await run(`${inWindow('Tentar de novo')}.click()`);
     await until('o campo da lista, com o foco', `document.activeElement.matches('dialog[open] textarea')`);
     await until('o deck ainda aberto', stays);
-    expect(1, 2, 1);
+    expect({ deck: 1, data: 2 });
     // Fechada, o foco volta à página, e reaberta não há o que baixar.
     await run(`${inWindow('Cancelar')}.click()`);
     await until('a janela fechada', `!document.querySelector('dialog[open]')`);
     await openList(tab);
     await until('o campo de novo', `document.activeElement.matches('dialog[open] textarea')`);
-    expect(1, 2, 1);
+    expect({ deck: 1, data: 2 });
     hasRun = true;
   }, answer);
   if (!hasRun) throw new Error('não rodou');
@@ -346,15 +371,35 @@ async function proveOldList() {
     await tab.run(RELEASE);
     await tab.until('"Recarregar" depois da gravação', `${inWindow('Recarregar')}?.disabled === false`);
     await tab.until('o deck ainda aberto', `document.querySelector('.deck-layout')`);
-    expect(1, 1, 1);
+    expect({ deck: 1, data: 1 });
+    hasRun = true;
+  }, answer);
+  if (!hasRun) throw new Error('não rodou');
+}
+
+/** O pedaço da coleção não chega: a tela diz e tenta de novo. O deck, depois, só baixa o dele. */
+async function proveCollection(first) {
+  let hasRun = false;
+  const { answer, expect } = counter(first, collection);
+  await withChrome(dist, async (browser, origin) => {
+    const tab = await openTab(browser, `${origin}/colecao`);
+    const { run, until } = tab;
+    await until('o erro na tela', `document.querySelector('.state.error')`);
+    await run(`[...document.querySelectorAll('.state.error button')]
+      .find((button) => button.textContent === 'Tentar de novo').click()`);
+    await until('a coleção vazia', `document.querySelector('.state-title')?.textContent === 'Sua coleção está vazia'`);
+    expect({ collection: 2 });
+    await run(`document.querySelector('.tab[data-home-tab], .sidebar-link[data-home-tab]').click()`);
+    await createDeck(tab);
+    expect({ collection: 2, deck: 1 });
     hasRun = true;
   }, answer);
   if (!hasRun) throw new Error('não rodou');
 }
 
 /**
- * O deck e a janela pedem o comum ao mesmo tempo, e ele vem uma vez. E ninguém espera por
- * ele para pedir o seu: aqui o deck e o comum só são entregues depois de pedidos os três.
+ * O deck e a janela pedem os comuns ao mesmo tempo, e cada um vem uma vez. E ninguém espera por
+ * eles para pedir o seu: aqui o deck e os comuns só são entregues depois de pedidos todos.
  */
 async function proveTogether() {
   let hasRun = false;
@@ -362,14 +407,14 @@ async function proveTogether() {
   const isFree = new Promise((ok) => {
     release = ok;
   });
-  const asked = { [deck.path]: 0, [data.path]: 0, [common.path]: 0 };
+  const shared = commonsOf('deck').map(({ path }) => path);
+  const asked = Object.fromEntries([deck.path, data.path, ...shared].map((path) => [path, 0]));
   const answer = async (path) => {
     if (!(path in asked)) return false;
     asked[path] += 1;
     if (path !== data.path) await isFree;
     return false;
   };
-  const loader = files.find((file) => /^grimorio-web-wasm-split-.*\.js$/.test(file));
   // O carregador avisa quem pediu por uma função da tabela do programa. A de número -1 é daqui.
   const script = `{
     const { get } = WebAssembly.Table.prototype;
@@ -387,9 +432,9 @@ async function proveTogether() {
   await withChrome(dist, async (browser, origin) => {
     try {
       const { run, until } = await openTab(browser, origin + DECK, script);
-      await wait('o deck e o comum pedidos juntos', () => asked[deck.path] && asked[common.path]);
+      await wait('o deck e os comuns pedidos juntos', () => [deck.path, ...shared].every((path) => asked[path]));
       await run(`import('/${loader}').then((loader) => loader.__wasm_split_load_data(-1, 0)); 0`);
-      await wait('os dados pedidos sem esperar o comum', () => asked[data.path]);
+      await wait('os dados pedidos sem esperar os comuns', () => asked[data.path]);
       release();
       await until('a tela do deck', `document.querySelector('.deck-layout')`);
       await until('o pedaço dos dados', 'globalThis.hasCome === true');
@@ -405,12 +450,16 @@ async function proveTogether() {
 
 const absent = (res) => res.writeHead(404).end();
 const proofs = [
-  ['os pedaços pedidos juntos, e o comum uma vez', proveTogether],
-  ['o comum ausente', () => prove(absent, true, common)],
-  ['o comum com a soma errada', () => prove((res) => send(res, spoil(common.bytes)), true, common)],
+  ['os pedaços pedidos juntos, e cada comum uma vez', proveTogether],
+  ...commonsOf('deck').flatMap((common) => [
+    [`${label(common)} ausente`, () => prove(absent, true, common)],
+    [`${label(common)} com a soma errada`, () => prove((res) => send(res, spoil(common.bytes)), true, common)],
+  ]),
+  ['a coleção ausente', () => proveCollection(absent)],
+  ['a coleção com a soma errada', () => proveCollection((res) => send(res, spoil(collection.bytes)))],
   ['os dados ausentes', () => proveList(absent)],
   ['os dados com a soma errada', () => proveList((res) => send(res, spoil(data.bytes)))],
-  ['os dados no lugar errado', () => proveList((res) => send(res, common.bytes))],
+  ['os dados no lugar errado', () => proveList((res) => send(res, commons[0].bytes))],
   ['os dados de outra montagem', proveOldList],
   ...CASES.map(([title, first, isRefused]) => [title, () => prove(first, isRefused)]),
   ['sem crypto.subtle', proveNoDigest],
