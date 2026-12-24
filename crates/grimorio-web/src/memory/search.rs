@@ -240,8 +240,9 @@ impl CardSearch for MemorySearch {
         self.reply(move || editions(&oracle_id))
     }
 
-    /// As cartas de exemplo têm ficha.
+    /// Só conta o pedido, em `busca-fichas`.
     fn fetch_missing(&self, _: Box<dyn Fn(Progress)>) -> Search<MissingCards> {
+        add_one("busca-fichas");
         self.reply(MissingCards::default)
     }
 }

@@ -26,12 +26,17 @@ fn main() {
 
         let (decks, access) = grimorio_web::page::open();
         let ours = decks.clone();
+        let backups = decks.clone();
         Some(grimorio_ui::Stores {
             decks: Rc::new(decks),
             access: Rc::new(access),
             cards: Rc::new(move || {
                 let decks = ours.clone();
                 Box::pin(async move { cards::card_search(&decks).await })
+            }),
+            backups: Rc::new(move || {
+                let store = backups.clone();
+                Box::pin(async move { cards::backup_store(&store).await })
             }),
             advice: ADVICE,
         })
