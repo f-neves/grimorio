@@ -227,7 +227,7 @@ await prove(out, {
       root(`fallocate -l ${(free - 100 * 1024) * 1024} ${FILLER}`);
       await run('(window.release(), true)');
       const { why, text } = await outcome();
-      if (!/não há espaço livre/i.test(why)) throw new Error(`a tela diz: ${why ?? text}`);
+      if (!/^Falta espaço neste aparelho\. Libere espaço/.test(why)) throw new Error(`a tela diz: ${why ?? text}`);
       await isClean();
       return `havia ${Math.round(free / 1024)} MB livres. "${why}"`;
     } finally {
