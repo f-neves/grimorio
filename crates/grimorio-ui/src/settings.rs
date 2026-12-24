@@ -10,21 +10,18 @@ use crate::{
     modal::Modal,
     open_deck::OpenDecks,
     part_window::MissingCode,
-    parts::{EmptyState, Icon, Loading},
+    parts::{Icon, Loading},
     shell::ScreenHeader,
 };
 
-#[component]
-pub(crate) fn Settings() -> impl IntoView {
-    let inside = match BackupCode::new() {
-        Some(code) => view! { <Bring code/> }.into_any(),
-        None => view! { <EmptyState title="Em construção" text="Esta tela ainda não tem banco."/> }
-            .into_any(),
-    };
+pub(crate) fn settings(code: BackupCode) -> AnyView {
     view! {
         <ScreenHeader title="Configurações" parent="/menus"/>
-        <div class="content">{inside}</div>
+        <div class="content">
+            <Bring code/>
+        </div>
     }
+    .into_any()
 }
 
 /// O botão de trazer os dados do Grimório atual. A janela vem no pedaço, pedido no primeiro

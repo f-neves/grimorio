@@ -318,7 +318,7 @@ fn place(place: &ImportPlace) -> String {
     match place {
         ImportPlace::Deck(name) => format!("no deck \"{name}\""),
         ImportPlace::LostDeck => "num deck que não está no arquivo".to_owned(),
-        ImportPlace::Collection => "na coleção".to_owned(),
+        ImportPlace::Collection => "na sua coleção".to_owned(),
         ImportPlace::Shared => "nas usadas em vários decks".to_owned(),
     }
 }
@@ -372,7 +372,7 @@ pub(crate) fn lost_edition(line: &LostEdition) -> String {
         .map_or_default(|number| format!(", número {number}"));
     let set = set_code.to_uppercase();
     format!(
-        "{quantity} {name}, {}: era da coleção {set}{number}.",
+        "{quantity} {name}, {}: era da edição {set}{number}.",
         place(at)
     )
 }
@@ -643,12 +643,12 @@ mod tests {
         };
         assert_eq!(
             lost_edition(&line),
-            "3 Opt, na coleção: era da coleção XLN, número 65."
+            "3 Opt, na sua coleção: era da edição XLN, número 65."
         );
         line.number = None;
         assert_eq!(
             lost_edition(&line),
-            "3 Opt, na coleção: era da coleção XLN."
+            "3 Opt, na sua coleção: era da edição XLN."
         );
     }
 }

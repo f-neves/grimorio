@@ -366,34 +366,40 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
         }
     });
     let content = move || match backup.step.get() {
-        Step::Pick => view! { <Pick backup/> }.into_any(),
-        Step::Send => view! { <Send backup/> }.into_any(),
-        Step::Read => view! {
-            <Page label="Lendo o arquivo">
-                <Busy text="Lendo o que há no arquivo…"/>
-                <DialogNotices/>
-                <CancelButton backup/>
-            </Page>
-        }
-        .into_any(),
-        Step::Choose => view! { <Choose backup/> }.into_any(),
-        Step::Ask => view! { <Ask backup/> }.into_any(),
-        Step::Save => view! {
-            <Page label="Gravando">
-                <Busy text="Gravando os seus dados. Não feche o Grimório."/>
-                <DialogNotices/>
-            </Page>
-        }
-        .into_any(),
-        Step::Entered => view! {
-            <Page label="Dados trazidos">
-                <p>"Seus dados entraram, mas o resumo se perdeu no caminho."</p>
-                <DialogNotices/>
-                <EndButtons backup/>
-            </Page>
-        }
-        .into_any(),
-        Step::Done => view! { <Summary backup/> }.into_any(),
+        Step::Pick => pick(backup),
+        Step::Send => send(backup),
+        Step::Read => page(
+            "Lendo o arquivo",
+            vec![
+                say("backup-wait", "Lendo o arquivo…"),
+                notices_here(),
+                row(vec![cancel(backup)]),
+            ],
+        ),
+        Step::Choose => choose(backup),
+        Step::Ask => ask(backup),
+        Step::Save => page(
+            "Gravando",
+            vec![
+                say(
+                    "backup-wait",
+                    "Gravando os seus dados. Não feche o Grimório.",
+                ),
+                notices_here(),
+            ],
+        ),
+        Step::Entered => page(
+            "Dados trazidos",
+            vec![
+                say(
+                    "",
+                    "Seus dados entraram, mas o resumo se perdeu no caminho.",
+                ),
+                notices_here(),
+                end_buttons(backup),
+            ],
+        ),
+        Step::Done => summary(backup),
     };
     let drop_it = move || {
         backup.drop_file();
@@ -417,9 +423,11 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
     }
 }
 
+// As peças abaixo entregam sempre o mesmo tipo. Cada combinação nova de elementos num `view!`
+// é código a mais no arquivo, e aqui quase tudo é texto.
+
 /// Um passo. O anterior saiu da página com o foco, e é este que o leitor de tela lê.
-#[component]
-fn Page(label: &'static str, children: Children) -> impl IntoView {
+fn page(label: &'static str, parts: Vec<AnyView>) -> AnyView {
     let node = NodeRef::<html::Div>::new();
     Effect::new(move || {
         if let Some(node) = node.get() {
@@ -428,39 +436,48 @@ fn Page(label: &'static str, children: Children) -> impl IntoView {
     });
     view! {
         <div class="backup-step" node_ref=node tabindex="-1" role="group" aria-label=label>
-            {children()}
+            {parts}
         </div>
     }
+    .into_any()
 }
 
-/// Uma espera sem medida.
-#[component]
-fn Busy(text: &'static str) -> impl IntoView {
+fn say(class: &'static str, text: &str) -> AnyView {
+    view! { <p class=class>{text.to_owned()}</p> }.into_any()
+}
+
+fn list(class: &'static str, lines: Vec<String>) -> AnyView {
+    let lines = lines.into_iter().map(|line| view! { <li>{line}</li> });
+    view! { <ul class=class>{lines.collect_view()}</ul> }.into_any()
+}
+
+fn notices_here() -> AnyView {
+    DialogNotices().into_any()
+}
+
+fn row(buttons: Vec<AnyView>) -> AnyView {
+    view! { <div class="dialog-buttons">{buttons}</div> }.into_any()
+}
+
+fn button(kind: ButtonKind, label: impl Into<Signal<String>>, run: Callback<()>) -> AnyView {
+    let label = label.into();
     view! {
-        <span class="state-mark loading" aria-hidden="true">
-            "✦"
-        </span>
-        <p>{text}</p>
+        <Button kind on_click=move || run.run(())>
+            {move || label.get()}
+        </Button>
     }
+    .into_any()
 }
 
-#[component]
-fn CancelButton(backup: Backup) -> impl IntoView {
-    let cancel = move || {
+fn cancel(backup: Backup) -> AnyView {
+    let run = move |()| {
         backup.drop_file();
         backup.modal.close();
     };
-    view! {
-        <div class="dialog-buttons">
-            <Button kind=ButtonKind::Ghost on_click=cancel>
-                "Cancelar"
-            </Button>
-        </div>
-    }
+    button(ButtonKind::Ghost, "Cancelar".to_owned(), Callback::new(run))
 }
 
-#[component]
-fn Pick(backup: Backup) -> impl IntoView {
+fn pick(backup: Backup) -> AnyView {
     let field = NodeRef::<html::Input>::new();
     let pick = move |_: ev::Event| {
         let files = field.get_untracked().and_then(|field| field.files());
@@ -474,48 +491,42 @@ fn Pick(backup: Backup) -> impl IntoView {
             field.set_value("");
         }
     };
-    view! {
-        <Page label="Escolher o backup">
-            <p class="check-failed" role="alert">
-                {backup.problem}
-            </p>
-            <p>
-                "Traga seus decks e sua coleção do backup que o Grimório atual faz. Nem o backup nem o aplicativo atual mudam."
-            </p>
-            <ol class="backup-help">
-                <li>
-                    "No Grimório atual, em Configurações, vá a \"Backup e segurança\" e toque em \"Fazer backup agora\"."
-                </li>
-                <li>
-                    "Ele fica na pasta de backup que você escolheu lá, num arquivo que começa com \"mtgdecks-backup\". Escolha aqui o mais novo."
-                </li>
-            </ol>
-            <p class="deck-hint">
-                "Se o arquivo está na nuvem ou numa mensagem, baixe-o antes. Depois de escolhido, ele pode levar alguns segundos para aparecer aqui."
-            </p>
-            <DialogNotices/>
-            <div class="dialog-buttons">
-                <Button kind=ButtonKind::Ghost on_click=move || backup.modal.close()>
-                    "Cancelar"
-                </Button>
-                // Sem filtro de tipo: o Android pode não reconhecer o arquivo.
-                <label class="button primary backup-file">
-                    <input
-                        node_ref=field
-                        type="file"
-                        class="unseen"
-                        on:click=forget
-                        on:change=pick
-                    />
-                    "Escolher arquivo"
-                </label>
-            </div>
-        </Page>
-    }
+    let help = [
+        "No Grimório atual, em Configurações, vá a \"Backup e segurança\" e toque em \"Fazer backup agora\".",
+        "Ele fica na pasta de backup que você escolheu lá, num arquivo que começa com \"mtgdecks-backup\". Escolha aqui o mais novo.",
+    ];
+    // Sem filtro de tipo: o Android pode não reconhecer o arquivo.
+    let file = view! {
+        <label class="button primary backup-file">
+            <input node_ref=field type="file" class="unseen" on:click=forget on:change=pick/>
+            "Escolher arquivo"
+        </label>
+    };
+    let problem = view! {
+        <p class="check-failed" role="alert">
+            {backup.problem}
+        </p>
+    };
+    page(
+        "Escolher o backup",
+        vec![
+            problem.into_any(),
+            say(
+                "",
+                "Traga seus decks e sua coleção do backup que o Grimório atual faz. Nem o backup nem o aplicativo atual mudam.",
+            ),
+            list("backup-help", help.map(str::to_owned).to_vec()),
+            say(
+                "deck-hint",
+                "Se o arquivo está na nuvem ou numa mensagem, baixe-o antes. Depois de escolhido, ele pode levar alguns segundos para aparecer aqui.",
+            ),
+            notices_here(),
+            row(vec![cancel(backup), file.into_any()]),
+        ],
+    )
 }
 
-#[component]
-fn Send(backup: Backup) -> impl IntoView {
+fn send(backup: Backup) -> AnyView {
     let megabytes = |bytes: u32| decimal(f64::from(bytes) / f64::from(PART), 1);
     let text = move || {
         let (sent, size) = backup.sent.get();
@@ -525,26 +536,33 @@ fn Send(backup: Backup) -> impl IntoView {
             megabytes(size)
         )
     };
-    view! {
-        <Page label="Enviando o arquivo">
-            <p>{text}</p>
-            <progress
-                aria-label="Quanto do arquivo já foi"
-                max=move || backup.sent.get().1.max(1).to_string()
-                prop:value=move || backup.sent.get().0.to_string()
-            ></progress>
-            <p class="deck-hint">"Ele vai para o banco deste aparelho, e não para a internet."</p>
-            <DialogNotices/>
-            <CancelButton backup/>
-        </Page>
-    }
+    let bar = view! {
+        <p>{text}</p>
+        <progress
+            aria-label="Quanto do arquivo já foi"
+            max=move || backup.sent.get().1.max(1).to_string()
+            prop:value=move || backup.sent.get().0.to_string()
+        ></progress>
+    };
+    page(
+        "Enviando o arquivo",
+        vec![
+            bar.into_any(),
+            say(
+                "deck-hint",
+                "Ele vai para o banco deste aparelho, e não para a internet.",
+            ),
+            notices_here(),
+            row(vec![cancel(backup)]),
+        ],
+    )
 }
 
-#[component]
-fn Choose(backup: Backup) -> impl IntoView {
+fn choose(backup: Backup) -> AnyView {
     let content = backup.content.get_untracked();
     let options = choices(&content);
-    let radios = (options.len() > 1).then(|| {
+    let mut parts = vec![say("", &found(&content))];
+    if options.len() > 1 {
         let radio = |(choice, label): (ImportChoice, &'static str)| {
             view! {
                 <label class="backup-choice">
@@ -558,136 +576,125 @@ fn Choose(backup: Backup) -> impl IntoView {
                 </label>
             }
         };
-        view! {
+        let radios = view! {
             <fieldset class="backup-choices">
                 <legend>"O que trazer"</legend>
                 {options.into_iter().map(radio).collect_view()}
             </fieldset>
-        }
-    });
-    view! {
-        <Page label="O que há no arquivo">
-            <p>{found(&content)}</p>
-            {radios}
-            <p class="deck-hint">
-                "O que já está aqui não é apagado. Depois de trazer, não há como desfazer."
-            </p>
-            <DialogNotices/>
-            <CancelButton backup/>
-            <Button on_click=move || backup.save()>
-                {move || bring(&content, backup.choice.get())}
-            </Button>
-        </Page>
+        };
+        parts.push(radios.into_any());
     }
+    let label = Signal::derive(move || bring(&content, backup.choice.get()));
+    parts.extend([
+        say(
+            "deck-hint",
+            "O que já está aqui não é apagado. Depois de trazer, não há como desfazer.",
+        ),
+        notices_here(),
+        button(
+            ButtonKind::Primary,
+            label,
+            Callback::new(move |()| backup.save()),
+        ),
+        row(vec![cancel(backup)]),
+    ]);
+    page("O que há no arquivo", parts)
 }
 
-#[component]
-fn Ask(backup: Backup) -> impl IntoView {
+fn ask(backup: Backup) -> AnyView {
     let choice = backup.choice.get_untracked();
-    let Question { warnings, facts } = backup
-        .question
-        .with_untracked(|asked| asked.as_ref().map(|asked| question(asked, choice, day)))
-        .unwrap_or_else(|| Question {
-            warnings: Vec::new(),
-            facts: Vec::new(),
-        });
+    let mut parts = vec![say(
+        "",
+        "Já há dados neste aparelho. O arquivo se soma a eles, e nada é apagado.",
+    )];
+    backup.question.with_untracked(|asked| {
+        if let Some(asked) = asked {
+            let Question { warnings, facts } = question(asked, choice, day);
+            parts.extend(warnings.iter().map(|line| say("check-failed", line)));
+            parts.push(list("check-warnings", facts));
+        }
+    });
     // A escolha pode mudar, e aí a pergunta é outra.
-    let back = move || {
+    let back = move |()| {
         backup.question.set(None);
         backup.step.set(Step::Choose);
     };
-    let warnings = warnings.into_iter();
-    view! {
-        <Page label="Já há dados neste aparelho">
-            <p>"Já há dados neste aparelho. O arquivo se soma a eles, e nada é apagado."</p>
-            {warnings.map(|line| view! { <p class="check-failed">{line}</p> }).collect_view()}
-            <Lines lines=facts/>
-            <p>"Não há como desfazer."</p>
-            <DialogNotices/>
-            <div class="dialog-buttons">
-                <Button kind=ButtonKind::Ghost on_click=back>
-                    "Voltar"
-                </Button>
-                <Button kind=ButtonKind::Danger on_click=move || backup.save()>
-                    "Trazer mesmo assim"
-                </Button>
-            </div>
-        </Page>
-    }
+    parts.extend([
+        say("", "Não há como desfazer."),
+        notices_here(),
+        row(vec![
+            button(ButtonKind::Ghost, "Voltar".to_owned(), Callback::new(back)),
+            button(
+                ButtonKind::Danger,
+                "Trazer mesmo assim".to_owned(),
+                Callback::new(move |()| backup.save()),
+            ),
+        ]),
+    ]);
+    page("Já há dados neste aparelho", parts)
 }
 
-#[component]
-fn Lines(lines: Vec<String>) -> impl IntoView {
-    let lines = lines.into_iter().map(|line| view! { <li>{line}</li> });
-    view! { <ul class="check-warnings">{lines.collect_view()}</ul> }
-}
-
-/// Uma parte do resumo. Sem nada a dizer, não aparece.
-#[component]
-fn Part(
-    title: &'static str,
-    lines: Vec<String>,
-    /// Quantas há além destas.
-    #[prop(optional)]
-    more: u32,
-) -> impl IntoView {
-    (!lines.is_empty()).then(|| {
-        view! {
-            <section class="backup-part">
-                <h3>{title}</h3>
-                <Lines lines/>
-                {(more > 0).then(|| view! { <p class="deck-hint">{format!("E mais {more}.")}</p> })}
-            </section>
+fn summary(backup: Backup) -> AnyView {
+    let mut parts = Vec::new();
+    // Sem nada a dizer, a parte não aparece.
+    let mut add = |title: &'static str, lines: Vec<String>, more: u32| {
+        if lines.is_empty() {
+            return;
         }
-    })
-}
-
-#[component]
-fn Summary(backup: Backup) -> impl IntoView {
-    let done = backup.done.get_untracked();
-    let parts = done.map(|ImportDone { summary, .. }| {
-        let lost = &summary.lost_editions;
-        let left = &summary.left_out;
-        view! {
-            <Part title="O que entrou" lines=entered(&summary)/>
-            <Part title="Decks com outro nome" lines=renamed(&summary)/>
-            <Part
-                title="Cartas que perderam a edição"
-                lines=lost.first.iter().map(lost_edition).collect()
-                more=lost.more
-            />
-            <Part
-                title="O que ficou de fora"
-                lines=left.first.iter().map(left_out).collect()
-                more=left.more
-            />
-            <Part title="Bom saber" lines=notices(&summary)/>
+        parts.push(view! { <h3 class="backup-title">{title}</h3> }.into_any());
+        parts.push(list("check-warnings", lines));
+        if more > 0 {
+            parts.push(say("deck-hint", &format!("E mais {more}.")));
+        }
+    };
+    backup.done.with_untracked(|done| {
+        if let Some(ImportDone { summary, .. }) = done {
+            let lost = &summary.lost_editions;
+            let left = &summary.left_out;
+            add("O que entrou", entered(summary), 0);
+            add("Decks com outro nome", renamed(summary), 0);
+            add(
+                "Cartas que perderam a edição",
+                lost.first.iter().map(lost_edition).collect(),
+                lost.more,
+            );
+            add(
+                "O que ficou de fora",
+                left.first.iter().map(left_out).collect(),
+                left.more,
+            );
+            add("Bom saber", notices(summary), 0);
         }
     });
-    view! {
-        <Page label="Dados trazidos">
-            {parts} <p class="deck-hint">
-                "As imagens que faltam chegam aos poucos, pela internet. Você já pode usar tudo."
-            </p> <DialogNotices/> <EndButtons backup/>
-        </Page>
-    }
+    parts.extend([
+        say(
+            "deck-hint",
+            "As imagens que faltam chegam aos poucos, pela internet. Você já pode usar tudo.",
+        ),
+        notices_here(),
+        end_buttons(backup),
+    ]);
+    page("Dados trazidos", parts)
 }
 
-#[component]
-fn EndButtons(backup: Backup) -> impl IntoView {
-    let see = move || {
+fn end_buttons(backup: Backup) -> AnyView {
+    let see = move |()| {
         backup
             .modal
             .close_then(|| navigate("/", NavigateOptions::default()));
     };
-    view! {
-        <div class="dialog-buttons">
-            <Button kind=ButtonKind::Ghost on_click=move || backup.restart()>
-                "Trazer outro"
-            </Button>
-            <Button on_click=see>"Ver meus decks"</Button>
-        </div>
-    }
+    row(vec![
+        button(
+            ButtonKind::Ghost,
+            "Trazer outro".to_owned(),
+            Callback::new(move |()| backup.restart()),
+        ),
+        button(
+            ButtonKind::Primary,
+            "Ver meus decks".to_owned(),
+            Callback::new(see),
+        ),
+    ])
 }
 
 #[cfg(test)]

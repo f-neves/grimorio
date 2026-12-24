@@ -1526,6 +1526,7 @@ body:has(dialog[open]) .shell-notices {
 }
 
 .backup-step:focus {
+  scroll-margin-top: 100px;
   outline: none;
 }
 
@@ -1535,6 +1536,7 @@ body:has(dialog[open]) .shell-notices {
 }
 
 .backup-help {
+  list-style: decimal;
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
@@ -1557,7 +1559,7 @@ body:has(dialog[open]) .shell-notices {
   display: flex;
   align-items: center;
   gap: var(--space-md);
-  min-height: var(--touch);
+  min-height: max(var(--touch), 32px);
   cursor: pointer;
 }
 
@@ -1567,7 +1569,13 @@ body:has(dialog[open]) .shell-notices {
   accent-color: var(--color-gold);
 }
 
-.backup-part h3 {
+.backup-wait::before {
+  content: "✦";
+  margin-right: var(--space-sm);
+  color: var(--color-gold);
+}
+
+.backup-title {
   font-size: var(--text-md);
 }
 

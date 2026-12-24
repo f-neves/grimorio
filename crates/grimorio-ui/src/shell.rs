@@ -6,10 +6,12 @@ use leptos::{prelude::*, wasm_bindgen::JsValue, web_sys::js_sys::Reflect};
 use leptos_router::{NavigateOptions, components::A, hooks::use_params_map};
 
 use crate::{
-    NotFound, icons,
+    NotFound,
+    deck_code::BackupCode,
+    icons,
     modal::{Modal, navigate},
     parts::{EmptyState, Icon, IconButton},
-    settings::Settings,
+    settings::settings,
 };
 
 /// Um destino da navegação.
@@ -300,8 +302,10 @@ pub(crate) fn Pending() -> impl IntoView {
         if path == "/mostruario" {
             return crate::showcase::Showcase().into_any();
         }
-        if path == "/configuracoes" {
-            return Settings().into_any();
+        if path == "/configuracoes"
+            && let Some(code) = BackupCode::new()
+        {
+            return settings(code);
         }
         let destination = GROUPS
             .iter()
