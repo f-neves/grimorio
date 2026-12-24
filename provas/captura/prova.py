@@ -401,6 +401,20 @@ def erases_all():
     need(left == f"{ROOT}/.nomedia", f"sobrou {left}")
 
 
+def full_version():
+    """A versão completa: mais quadros, a foto original e os quadros sem compressão."""
+    tap(r"Começar na versão completa.*")
+    capture(1)
+    record = json.loads(root(f"cat {session_folder()}/001-boa/captura.json"))
+    kinds = [f["kind"] for f in record["files"]]
+    need(kinds == ["live", "live-raw", "live", "live", "live", "live", "high", "high-raw", "high", "high", "photo"], f"gravou {kinds}")
+    raw = record["files"][1]
+    need(raw["bytes"] == raw["sourceWidth"] * raw["sourceHeight"] * 3 // 2, f"o quadro cru tem {raw['bytes']} bytes")
+    need(all(f["crop"][:2] == [0, 0] for f in record["files"]), "a versão completa recortou")
+    lost = [f["name"] for f in record["files"] if not f["sensor"]]
+    return f"{sum(f['bytes'] for f in record['files'])} bytes; sem número do sensor: {lost or 'nenhum'}"
+
+
 def quiet():
     """Nenhuma queda, e nada das fotos no registro do Android."""
     log = adb("logcat", "-d", "-b", "main,system,crash", check=False)
@@ -408,12 +422,12 @@ def quiet():
     for sign in (f"Process: {PACKAGE}", f"ANR in {PACKAGE}"):
         need(sign not in log, f"o Android registrou {sign}")
     pid = shell(f"pidof {PACKAGE}", check=False)
-    sockets = root(f"cat /proc/{pid}/net/tcp /proc/{pid}/net/tcp6 | wc -l", check=False) if pid else "?"
-    uid = re.search(r"userId=(\d+)", shell(f"dumpsys package {PACKAGE}")).group(1)
-    groups = root(f"grep Groups /proc/{pid}/status") if pid else ""
+    need(pid, "o aplicativo não está aberto")
+    groups = root(f"grep Groups /proc/{pid}/status")
+    need(groups.startswith("Groups:"), f"não li os grupos do processo: {groups!r}")
     # O grupo 3003 é o que deixa um processo abrir rede.
     need("3003" not in groups.split(), f"o processo pode abrir rede: {groups}")
-    return f"uid {uid}, {groups!r}, {sockets} linhas de tcp do aparelho"
+    return groups
 
 
 STEPS = {
@@ -439,6 +453,7 @@ STEPS = {
         ("apaga a metade copiada", erases_half),
         ("segunda metade, curta", second_half),
         ("apaga tudo", erases_all),
+        ("versão completa", full_version),
         ("sem queda e sem rede", quiet),
     ],
 }

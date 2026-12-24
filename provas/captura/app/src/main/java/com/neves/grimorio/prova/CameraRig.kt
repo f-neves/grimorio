@@ -88,7 +88,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
             synchronized(byTime) { byTime[time] = numbers }
         }
 
-        fun at(time: Long) = synchronized(byTime) { byTime[time] }
+        fun of(time: Long): Numbers = { synchronized(byTime) { byTime[time] } }
     }
 
     /** Abre a câmera e devolve o que o aparelho oferece. */
@@ -220,7 +220,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
         if (request.frames.size == request.count || (request.last > 0 && now - request.last < request.everyMs)) return
         request.last = now
         val info = image.imageInfo
-        request.frames += Frame(nv21(image), image.width, image.height, info.rotationDegrees, info.timestamp / 1_000_000, numbers.at(info.timestamp))
+        request.frames += Frame(nv21(image), image.width, image.height, info.rotationDegrees, info.timestamp / 1_000_000, numbers.of(info.timestamp))
         if (request.frames.size == request.count) request.done.countDown()
     }
 
@@ -239,7 +239,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
                                 val buffer = it.planes[0].buffer
                                 val bytes = ByteArray(buffer.remaining()).also(buffer::get)
                                 val info = it.imageInfo
-                                Photo(bytes, it.width, it.height, info.rotationDegrees, info.timestamp / 1_000_000, numbers.at(info.timestamp))
+                                Photo(bytes, it.width, it.height, info.rotationDegrees, info.timestamp / 1_000_000, numbers.of(info.timestamp))
                             }
                         },
                     )

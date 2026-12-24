@@ -10,9 +10,12 @@ import org.json.JSONObject
 import java.io.File
 
 /** Um quadro da análise, em NV21, do jeito que a câmera entregou (sem girar). */
-class Frame(val nv21: ByteArray, val width: Int, val height: Int, val rotation: Int, val atMs: Long, val sensor: JSONObject?)
+class Frame(val nv21: ByteArray, val width: Int, val height: Int, val rotation: Int, val atMs: Long, val sensor: Numbers)
 
-class Photo(val jpeg: ByteArray, val width: Int, val height: Int, val rotation: Int, val atMs: Long, val sensor: JSONObject?)
+/** Os números do sensor podem chegar depois da imagem: são lidos só na hora de escrever o registro. */
+typealias Numbers = () -> JSONObject?
+
+class Photo(val jpeg: ByteArray, val width: Int, val height: Int, val rotation: Int, val atMs: Long, val sensor: Numbers)
 
 /** O que saiu de um toque em Capturar, ainda na memória. */
 class Shot(val live: List<Frame>, val photo: Photo, val high: List<Frame>, val highError: String?, val times: JSONObject)
@@ -100,7 +103,7 @@ class ShotWriter(private val recipe: Recipe) {
         note(file, "photo", photo.width, photo.height, rect, photo.rotation, photo.atMs, photo.sensor)
     }
 
-    private fun note(file: File, kind: String, width: Int, height: Int, rect: Rect, rotation: Int, atMs: Long, sensor: JSONObject?): JSONObject {
+    private fun note(file: File, kind: String, width: Int, height: Int, rect: Rect, rotation: Int, atMs: Long, sensor: Numbers): JSONObject {
         val entry = JSONObject()
             .put("name", file.name)
             .put("kind", kind)
@@ -110,7 +113,7 @@ class ShotWriter(private val recipe: Recipe) {
             .put("rotation", rotation)
             .put("atMs", atMs)
             .put("bytes", file.length())
-            .put("sensor", sensor ?: JSONObject.NULL)
+            .put("sensor", sensor() ?: JSONObject.NULL)
         files.put(entry)
         return entry
     }

@@ -203,6 +203,8 @@ class MainActivity : ComponentActivity() {
         text("Se não tiver tantas, use o botão Pular.")
         if (condition != Condition.GOOD) text("Na mesma ordem da primeira metade.")
         button("Abrir a câmera", isMain = true) { capture(session, condition, card, isRedo = false) }
+        // Toque errado na escolha: dá para voltar atrás enquanto não há nada gravado.
+        if (condition != Condition.GOOD && card == 1) button("Escolher outra situação") { chooseCondition(session) }
         button("Voltar ao começo") { home() }
     }
 

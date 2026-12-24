@@ -40,7 +40,10 @@ enum class Condition(val key: String, val title: String) {
     }
 }
 
-/** O que cada captura grava. Os tamanhos são os medidos no emulador, com folga. */
+/**
+ * O que cada captura grava. O peso é estimativa, com folga, para uma foto de 12 MP: sai do JPEG
+ * medido em cartas do Scryfall (jpeg.py). A câmera do emulador só vai a 1280×960.
+ */
 enum class Recipe(
     val key: String,
     val liveFrames: Int,
@@ -50,8 +53,8 @@ enum class Recipe(
     val rawEvery: Int,
     val bytes: Long,
 ) {
-    SMALL("menor", 3, 500, 2, true, 0, 4_500_000),
-    FULL("completa", 5, 375, 3, false, 10, 10_000_000),
+    SMALL("menor", 3, 500, 2, true, 0, 7_000_000),
+    FULL("completa", 5, 375, 3, false, 10, 14_000_000),
     ;
 
     companion object {
