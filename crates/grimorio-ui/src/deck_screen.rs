@@ -536,13 +536,16 @@ fn Numbers(screen: Screen) -> impl IntoView {
     let line = move || {
         let DeckStats {
             lands,
+            back_lands,
             average_mana_value,
             ..
         } = stats.get();
         let average = average_mana_value.map(|value| decimal(value, 2));
+        // Contam como a carta da frente, e são uma saída a mais para quem precisa de terreno.
+        let back = (back_lands > 0).then(|| format!(", mais {back_lands} no verso"));
         view! {
             <p class="deck-stats">
-                <span>"Terrenos " <strong>{lands}</strong></span>
+                <span>"Terrenos " <strong>{lands}</strong> {back}</span>
                 {average
                     .map(|average| view! { <span>"Custo médio " <strong>{average}</strong></span> })}
             </p>
