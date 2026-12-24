@@ -6,6 +6,7 @@
 
 pub mod account;
 pub mod backup;
+pub mod card_filter;
 pub mod card_meta;
 pub mod card_sort;
 pub mod collation;
@@ -18,5 +19,6 @@ pub mod format_rules;
 pub mod import;
 pub mod search;
 pub mod storage;
+pub mod tags;
 pub mod text;
 pub mod unicode;

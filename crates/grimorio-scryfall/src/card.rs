@@ -62,7 +62,7 @@ pub(crate) struct Card {
     lang: String,
     layout: String,
     set: String,
-    set_name: Option<String>,
+    pub(crate) set_name: Option<String>,
     collector_number: String,
     released_at: Option<String>,
     #[serde(default)]
@@ -262,15 +262,11 @@ impl Card {
         } else {
             printed.or(flavor)
         };
+        // Com uma cor em cada face, a carta tem a da frente. A de duas metades traz a cor inteira.
+        let front = || faces.first().and_then(|face| face.colors.as_ref());
+        let colors = whole.colors.as_ref().or_else(front);
         let has_color = |color: &Color| {
-            let is_it = |colors: &Vec<String>| colors.iter().any(|c| letter(c) == Some(*color));
-            match &whole.colors {
-                Some(colors) => is_it(colors),
-                None => faces
-                    .iter()
-                    .filter_map(|face| face.colors.as_ref())
-                    .any(is_it),
-            }
+            colors.is_some_and(|colors| colors.iter().any(|c| letter(c) == Some(*color)))
         };
         let in_identity = |color: &Color| {
             self.color_identity
@@ -460,4 +456,43 @@ pub(crate) fn best<'a>(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// As cores são as do Scryfall: numa carta de duas faces, só cada face as traz.
+    #[test]
+    fn a_card_has_the_colors_of_its_front() {
+        let colors = |layout: &str, whole: &[&str], faces: [&[&str]; 2]| {
+            let face = |colors: &[&str]| match colors {
+                ["sem"] => json!({"name": "A"}),
+                _ => json!({"name": "A", "colors": colors}),
+            };
+            let mut card = json!({
+                "id": "1", "oracle_id": "2", "lang": "en", "layout": layout, "set": "tst",
+                "collector_number": "1", "name": "A // B", "card_faces": faces.map(face),
+                "color_identity": ["W", "U", "B", "R", "G"],
+            });
+            if whole != ["sem"] {
+                card["colors"] = json!(whole);
+            }
+            let card: Card = serde_json::from_value(card).unwrap();
+            let printing = card.printing().unwrap();
+            assert_eq!(printing.color_identity, Color::ALL);
+            let letters = printing.colors.iter().map(|color| color.letter());
+            letters.collect::<String>()
+        };
+        let none = ["sem"].as_slice();
+        // Esika, Search for Azcanta, Westvale Abbey, Fire // Ice e Bonecrusher Giant.
+        let all = ["B", "G", "R", "U", "W"].as_slice();
+        assert_eq!(colors("modal_dfc", none, [&["G"], all]), "G");
+        assert_eq!(colors("transform", none, [&["U"], &[]]), "U");
+        assert_eq!(colors("transform", none, [&[], &["B"]]), "");
+        assert_eq!(colors("split", &["R", "U"], [none, none]), "UR");
+        assert_eq!(colors("adventure", &["R"], [none, none]), "R");
+    }
 }

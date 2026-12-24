@@ -22,6 +22,8 @@ use crate::{Outcome, Store, failed, sha256};
 const FORMAT: u32 = 1;
 /// Com quantos dias o arquivo pede outro.
 const OLD: u32 = 30;
+/// Até esta data, a carta de duas faces do índice pode trazer as cores somadas das duas.
+const ONE_FACE_SINCE: &str = "2027-01-01";
 /// Arquivo maior que isto não é o índice, que tem cerca de 16 MB.
 const MOST_BYTES: u32 = 64 * 1024 * 1024;
 /// Memória para as páginas lidas, em KiB. Cabe a tabela dos nomes, que cada busca lê
@@ -292,6 +294,22 @@ impl Current {
         }
     }
 
+    /// O índice gerado antes da migração 0006 desfaria a correção dela. Nos de antes de 2027 vale
+    /// a mesma conta, que não muda nada num que já esteja certo. Daí em diante vale o que ele
+    /// diz: um dia uma frente pode ter cor sem ter custo.
+    fn read(&self, sql: &str, values: &[&dyn ToSql]) -> Outcome<Vec<Printing>> {
+        let mut found = read(&self.conn, sql, values)?;
+        if *self.updated_at < *ONE_FACE_SINCE {
+            for card in &mut found {
+                if matches!(&*card.layout, "transform" | "modal_dfc") {
+                    let front = card.mana_cost.split(" // ").next().unwrap_or_default();
+                    card.colors.retain(|color| front.contains(color.letter()));
+                }
+            }
+        }
+        Ok(found)
+    }
+
     fn containing(&self, text: &str, limit: u32) -> Outcome<Vec<Printing>> {
         let (text, words) = words(&search_name(text));
         if !fits_a_name(&text) {
@@ -312,7 +330,7 @@ impl Current {
         let mut values: Vec<&dyn ToSql> = vec![&text];
         values.extend(words.iter().map(|word| -> &dyn ToSql { word }));
         values.push(&limit);
-        read(&self.conn, &sql, &values)
+        self.read(&sql, &values)
     }
 
     /// Vai direto pela chave da tabela.
@@ -322,7 +340,7 @@ impl Current {
              WHERE p.id IN (SELECT printing FROM names WHERE name = ?1) ORDER BY p.id",
             columns()
         );
-        read(&self.conn, &sql, &[&search_name(text)])
+        self.read(&sql, &[&search_name(text)])
     }
 
     /// Lê todos os nomes uma vez, sejam quantos forem os pedidos: a coluna guarda os sinais,
@@ -352,7 +370,7 @@ impl Current {
             let mut all = Vec::new();
             for id in &found[&**key] {
                 let is_playtest = self.is_playtest(*id)?;
-                let found = read(&self.conn, &sql, &[id])?.into_iter();
+                let found = self.read(&sql, &[id])?.into_iter();
                 all.extend(found.map(|printing| Listed {
                     printing,
                     is_playtest,

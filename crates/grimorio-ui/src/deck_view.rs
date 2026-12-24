@@ -1,13 +1,15 @@
 //! O que a tela do deck mostra das cartas: filtro, ordem e seções.
 
 use grimorio_core::{
-    card_meta::{Color, ColorMode, ColorSelection, TypeGroup, color_matches},
+    card_filter::{printing_colors, searchable_names},
+    card_meta::{Color, TypeGroup, is_land},
     card_sort::{SortMode, SortableCard, sort_cards},
     deck_import::CardZone,
-    deck_stats::mana_column,
     decks::{DeckCard, DeckCardId},
     text::search_name,
 };
+
+pub(crate) use grimorio_core::card_filter::CardFilter as Filter;
 
 /// As zonas, na ordem da tela.
 pub(crate) const ZONES: [CardZone; 5] = [
@@ -29,76 +31,20 @@ pub(crate) fn zone_label(zone: CardZone) -> &'static str {
 }
 
 pub(crate) fn type_group(card: &DeckCard) -> TypeGroup {
-    let printing = card.printing.as_ref();
-    TypeGroup::of(printing.map(|printing| &*printing.type_line))
+    TypeGroup::of(card.printing.as_ref())
 }
 
-/// As cores da carta, ou a identidade nos formatos que olham para ela. Vazio
-/// também quando não se sabe.
 pub(crate) fn colors(card: &DeckCard, use_identity: bool) -> &[Color] {
-    card.printing.as_ref().map_or(&[], |printing| {
-        if use_identity {
-            &printing.color_identity
-        } else {
-            &printing.colors
-        }
-    })
+    printing_colors(card.printing.as_ref(), use_identity)
 }
 
-/// O que está marcado nos filtros. Cada um restringe os outros.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Filter {
-    /// Parte de qualquer nome da carta.
-    pub(crate) search: String,
-    pub(crate) colors: ColorSelection,
-    pub(crate) color_mode: ColorMode,
-    /// Qualquer um destes.
-    pub(crate) types: Vec<TypeGroup>,
-    /// Qualquer uma destas colunas da curva.
-    pub(crate) columns: Vec<u8>,
-    pub(crate) only_proxy: bool,
-}
-
-impl Default for Filter {
-    fn default() -> Self {
-        Self {
-            search: String::new(),
-            colors: ColorSelection::default(),
-            color_mode: ColorMode::Subset,
-            types: Vec::new(),
-            columns: Vec::new(),
-            only_proxy: false,
-        }
-    }
-}
-
-impl Filter {
-    /// Algum filtro da caixa de filtros está ligado?
-    pub(crate) fn has_marks(&self) -> bool {
-        self.only_proxy || !self.types.is_empty() || self.has_colors()
-    }
-
-    pub(crate) fn has_colors(&self) -> bool {
-        self.colors != ColorSelection::default()
-    }
-
-    /// `search` já na forma da busca: ele é o mesmo para todas as cartas.
-    fn accepts(&self, card: &DeckCard, search: &str, use_identity: bool) -> bool {
-        let printing = card.printing.as_ref();
-        let named = || {
-            let english = printing.map(|printing| &*printing.name);
-            let printed = printing.and_then(|printing| printing.printed_name.as_deref());
-            let names = [Some(&*card.name), english, printed];
-            let mut names = names.into_iter().flatten();
-            names.any(|name| search_name(name).contains(search))
-        };
-        (!self.only_proxy || card.proxy)
-            && (self.types.is_empty() || self.types.contains(&type_group(card)))
-            && (self.columns.is_empty()
-                || mana_column(card).is_some_and(|column| self.columns.contains(&column)))
-            && color_matches(colors(card, use_identity), &self.colors, self.color_mode)
-            && (search.is_empty() || named())
-    }
+/// `search` já na forma da busca: ele é o mesmo para todas as cartas.
+fn accepts(filter: &Filter, card: &DeckCard, search: &str, use_identity: bool) -> bool {
+    let printing = card.printing.as_ref();
+    (!filter.only_proxy || card.proxy)
+        && filter.fits_tags(&card.tags)
+        && filter.fits_data(printing, use_identity)
+        && (search.is_empty() || searchable_names(&card.name, printing).contains(search))
 }
 
 /// A ordem da lista.
@@ -136,19 +82,18 @@ pub(crate) fn sections(
     let search = search_name(&filter.search);
     let accepted = cards.iter();
     let mut accepted: Vec<&DeckCard> = accepted
-        .filter(|card| filter.accepts(card, &search, use_identity))
+        .filter(|card| accepts(filter, card, &search, use_identity))
         .collect();
     sort_cards(&mut accepted, order.sort, |card| {
         let printing = card.printing.as_ref();
         SortableCard {
             name: &card.name,
             colors: printing.map(|_| colors(card, use_identity)),
-            type_line: printing.map(|printing| &*printing.type_line),
+            is_land: is_land(printing),
             mana_value: printing.map(|printing| printing.mana_value),
             quantity: card.quantity.into(),
             set_code: printing.map(|printing| &*printing.set_code),
             added_at: card.added_at,
-            price: None,
         }
     });
     let section = |title, belongs: &dyn Fn(&DeckCard) -> bool| {
@@ -177,6 +122,7 @@ pub(crate) fn sections(
 #[cfg(test)]
 mod tests {
     use grimorio_core::{
+        card_meta::ColorMode,
         csv::CardFinish,
         decks::{DeckId, Printing},
     };
@@ -215,6 +161,7 @@ mod tests {
             printing_id: None,
             printing: (!kind.is_empty()).then_some(printing),
             added_at: 0,
+            tags: Vec::new(),
         }
     }
 

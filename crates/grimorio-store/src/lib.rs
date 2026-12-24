@@ -19,6 +19,7 @@ mod names;
 mod owners;
 mod rows;
 mod schema;
+mod tags;
 mod usage;
 
 use std::fmt::{self, Write as _};

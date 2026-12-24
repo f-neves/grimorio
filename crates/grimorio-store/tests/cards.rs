@@ -15,6 +15,7 @@ use base64::engine::general_purpose::STANDARD;
 use common::{File, battery};
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use grimorio_core::decks::Printing;
 use grimorio_core::search::{IndexFile, Listed};
 use grimorio_core::storage::StoreError;
 use grimorio_store::Store;
@@ -37,6 +38,7 @@ battery! {
     a_question_does_not_cost_the_index
     a_file_that_spoils_is_dropped
     a_folder_that_did_not_open
+    an_old_index_does_not_bring_the_back_colors
 }
 
 const OLD: &str = "2020-01-01T00:00:00+00:00";
@@ -45,6 +47,11 @@ const NEW: &str = "2999-01-01T00:00:00+00:00";
 
 /// Um índice pequeno, com o esquema de verdade.
 fn index(updated_at: &str, format: u32) -> Vec<u8> {
+    index_with(updated_at, format, "")
+}
+
+/// O mesmo, com o que `more` acrescenta.
+fn index_with(updated_at: &str, format: u32, more: &str) -> Vec<u8> {
     let mut conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(include_str!("../../grimorio-index/src/schema.sql"))
         .unwrap();
@@ -93,6 +100,7 @@ fn index(updated_at: &str, format: u32) -> Vec<u8> {
     conn.execute("INSERT INTO playtest VALUES (5)", []).unwrap();
     conn.execute("INSERT INTO names VALUES ('ice', 1, 3)", [])
         .unwrap();
+    conn.execute_batch(more).unwrap();
     conn.serialize("main").unwrap().to_vec()
 }
 
@@ -220,6 +228,46 @@ fn a_store_without_a_folder(file: &File) {
     assert_eq!(store.index_containing("opt", 9), Ok(vec![]));
     let begun = store.begin_index(&announced(b"nada"));
     assert_eq!(begun, Err(StoreError::Unsupported));
+}
+
+/// O índice antigo soma as cores das duas faces, e a carta posta a partir dele não pode desfazer
+/// a ficha certa. O de 2027 em diante vale como veio.
+fn an_old_index_does_not_bring_the_back_colors(file: &File) {
+    // Esika, e uma inventada com cor na frente e sem custo.
+    let more = "INSERT INTO cards VALUES
+          (50, x'50505050505050505050505050505050', 'Esika // Bridge',
+           'Legendary Creature // Legendary Enchantment', '',
+           '{1}{G}{G} // {W}{U}{B}{R}{G}', 3, 'WUBRG', 'WUBRG'),
+          (51, x'51515151515151515151515151515151', 'Pact // Beast', 'Sorcery // Creature', '',
+           '', 0, 'G', 'G');
+        INSERT INTO printings VALUES
+          (50, 50, x'e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0', 'khm', '168', 'en', NULL, 'modal_dfc', 1),
+          (51, 51, x'e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1', 'fut', '1', 'en', NULL, 'transform', 1);
+        INSERT INTO names VALUES
+          ('esika // bridge', 0, 50), ('esika', 1, 50), ('pact // beast', 0, 51);";
+    let mut store = open(file);
+    let mut bring = |updated_at: &str| {
+        let bytes = index_with(updated_at, 1, more);
+        send(&mut store, &announced(&bytes), &zipped(&bytes)).unwrap();
+        let letters = |card: &Printing| card.colors.iter().map(|c| c.letter()).collect::<String>();
+        // Os três caminhos do índice, e o que fica na ficha depois de gravada.
+        let part = store.index_containing("esika", 9).unwrap().remove(0);
+        let typed = store.index_named("esika").unwrap().remove(0);
+        let names = ["Esika".to_owned(), "Pact // Beast".to_owned()];
+        let mut listed = store.index_by_names(&names).unwrap();
+        let beast = listed.remove(1).remove(0).printing;
+        let whole = listed.remove(0).remove(0).printing;
+        assert_eq!((&part, &part), (&typed, &whole));
+        assert_eq!(part.color_identity.len(), 5);
+        store.remember(&[part.clone(), beast.clone()]).unwrap();
+        let saved = store.known_of_card(&part.oracle_id).unwrap();
+        assert_eq!(saved, std::slice::from_ref(&part));
+        (letters(&part), letters(&beast))
+    };
+    let pair = |one: &str, other: &str| (one.to_owned(), other.to_owned());
+    assert_eq!(bring("2026-12-22T22:20:33+00:00"), pair("G", ""));
+    assert_eq!(bring("2026-12-31T23:59:59+00:00"), pair("G", ""));
+    assert_eq!(bring("2027-01-01T00:00:00+00:00"), pair("WUBRG", "G"));
 }
 
 fn by_part_of_the_name(file: &File) {

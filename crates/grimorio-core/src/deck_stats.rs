@@ -1,8 +1,8 @@
 //! Números do deck principal: terrenos, curva de mana e contagem por tipo.
 
-use crate::card_meta::{TypeGroup, is_land};
+use crate::card_meta::{TypeGroup, is_back_land, is_land};
 use crate::deck_import::CardZone;
-use crate::decks::DeckCard;
+use crate::decks::{DeckCard, Printing};
 
 /// Última coluna da curva: reúne os custos de 10 em diante.
 pub const LAST_COLUMN: u8 = 10;
@@ -11,6 +11,9 @@ pub const LAST_COLUMN: u8 = 10;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DeckStats {
     pub lands: u64,
+    /// Cópias com terreno só no verso. Não estão em `lands`: contam como a mágica da frente,
+    /// na curva e nos tipos.
+    pub back_lands: u64,
     /// Média de custo das cópias que estão na curva.
     pub average_mana_value: Option<f64>,
     pub curve: ManaCurve,
@@ -60,9 +63,9 @@ impl ManaCurve {
 
 /// Coluna da curva em que a carta cai, para o filtro por custo. `None` no terreno
 /// e na carta sem dados.
-pub fn mana_column(card: &DeckCard) -> Option<u8> {
-    let printing = card.printing.as_ref()?;
-    if is_land(Some(&printing.type_line)) {
+pub fn mana_column(printing: Option<&Printing>) -> Option<u8> {
+    let printing = printing?;
+    if is_land(Some(printing)) {
         return None;
     }
     (0..LAST_COLUMN)
@@ -77,8 +80,7 @@ pub fn deck_stats(cards: &[DeckCard]) -> DeckStats {
     let (mut total, mut known) = (0.0, 0.0);
     for card in cards.iter().filter(|card| card.zone == CardZone::Main) {
         let copies = u64::from(card.quantity);
-        let type_line = card.printing.as_ref().map(|p| p.type_line.as_str());
-        let group = TypeGroup::of(type_line);
+        let group = TypeGroup::of(card.printing.as_ref());
         for (_, count) in types.iter_mut().filter(|(other, _)| *other == group) {
             *count += copies;
         }
@@ -86,7 +88,10 @@ pub fn deck_stats(cards: &[DeckCard]) -> DeckStats {
             stats.curve.left_out += copies;
             continue;
         };
-        match mana_column(card) {
+        if is_back_land(printing) {
+            stats.back_lands += copies;
+        }
+        match mana_column(Some(printing)) {
             Some(column) => {
                 stats.curve.copies[usize::from(column)] += copies;
                 total += printing.mana_value * f64::from(card.quantity);

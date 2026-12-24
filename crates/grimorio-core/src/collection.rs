@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::csv::{CardCondition, CardFinish};
 use crate::deck_import::CardZone;
 use crate::decks::{DeckCardId, DeckId, Printing};
+use crate::import::{ImportConfirmation, ImportOverlap, ImportTotals};
 use crate::storage::Reply;
+use crate::tags::{TagEdit, TagKey};
 
 /// Identificador de um local, um uuid criado no aparelho.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -57,9 +59,13 @@ pub struct Shelves {
     pub locations: Vec<Location>,
     /// O que está sem local.
     pub unplaced: Totals,
-    /// A coleção inteira. `cards` não é a soma dos locais: a mesma carta pode estar
-    /// em vários.
+    /// A coleção inteira, sem as cartas dos decks. `cards` não é a soma dos locais: a
+    /// mesma carta pode estar em vários.
     pub all: Totals,
+    /// A impressão de maior custo do que está sem local, para a capa.
+    pub unplaced_priciest: Option<String>,
+    /// E a da coleção inteira.
+    pub all_priciest: Option<String>,
 }
 
 /// Uma linha da coleção.
@@ -81,6 +87,9 @@ pub struct CollectionCard {
     pub printing: Option<Printing>,
     /// Quando entrou, em milissegundos desde 1970, pelo relógio do aparelho.
     pub added_at: i64,
+    /// Na ordem em que foram postas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<TagKey>,
 }
 
 /// Carta a gravar na coleção.
@@ -267,6 +276,84 @@ impl CardUse {
     }
 }
 
+/// Uma carta que está em algum deck, em qualquer impressão, com as linhas da coleção que são
+/// dela.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CardInDecks {
+    pub card: CardRef,
+    /// Uma impressão da carta, para a imagem, e os dados dela, se o aparelho os tem.
+    pub printing_id: Option<String>,
+    pub printing: Option<Printing>,
+    /// Físicos e virtuais, com a zona. O maybeboard também vem, e não usa a carta.
+    pub decks: Vec<InDeck>,
+    /// Como em [`CardUse::shared`].
+    pub shared: Option<u32>,
+    pub lines: Vec<CollectionCardId>,
+    /// Podem ser dela: a linha, da coleção ou do deck, só tem nome, e ele serve a mais de uma
+    /// carta.
+    pub doubtful: Vec<CollectionCardId>,
+}
+
+/// O que está nos decks físicos, fora do maybeboard.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeckTotals {
+    /// Cópias reais. A carta usada em múltiplos decks conta uma vez, com a quantidade que o
+    /// usuário informou.
+    pub copies: u64,
+    pub proxies: u64,
+    /// Cartas distintas com ao menos uma cópia real.
+    pub cards: u64,
+}
+
+/// O total da seção dos decks, que fica à parte do da coleção.
+pub fn deck_totals(cards: &[CardInDecks]) -> DeckTotals {
+    let mut totals = DeckTotals::default();
+    for card in cards {
+        let is_counted = |uses: &&InDeck| !uses.is_virtual && uses.zone != CardZone::Maybe;
+        let (mut copies, mut proxies) = (0, 0);
+        for uses in card.decks.iter().filter(is_counted) {
+            *(if uses.proxy {
+                &mut proxies
+            } else {
+                &mut copies
+            }) += uses.quantity;
+        }
+        if copies > 0 {
+            totals.cards += 1;
+            totals.copies += card.shared.map_or(copies, u64::from);
+        }
+        totals.proxies += proxies;
+    }
+    totals
+}
+
+/// Uma linha de CSV pronta para gravar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CsvCard {
+    pub card: NewCollectionCard,
+    /// A impressão que o arquivo diz, quando `card.printing` está vazia. A carta entra com ela,
+    /// e os dados chegam depois, com `CardSearch::fetch_missing`.
+    pub printing_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CsvAnswer {
+    Done(Imported),
+    /// Nada foi gravado.
+    Ask(CsvQuestion),
+}
+
+/// A coleção já tem cartas. Se forem as do arquivo, ela dobraria.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CsvQuestion {
+    /// O que há no arquivo.
+    pub new: ImportTotals,
+    /// Quanto dele já está na coleção, venha de onde vier.
+    pub is_here: ImportOverlap,
+    /// Vai de volta em `import_csv` se o usuário confirmar.
+    pub confirmation: ImportConfirmation,
+}
+
 /// Quantas cópias reais da carta de uma linha do deck a coleção tem.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckCardCopies {
@@ -302,6 +389,14 @@ pub trait CollectionStore {
     /// Soma a lista à coleção, numa gravação só. Linha que não serve fica de fora e
     /// é apontada no resultado, sem impedir as outras.
     fn import(&self, import: ImportId, cards: Vec<NewCollectionCard>) -> Reply<Imported>;
+    /// O mesmo, para um arquivo de coleção. Se a coleção já tem cartas, só grava com a
+    /// confirmação que vem na pergunta, e com o mesmo `import`.
+    fn import_csv(
+        &self,
+        import: ImportId,
+        cards: Vec<CsvCard>,
+        confirmation: Option<ImportConfirmation>,
+    ) -> Reply<CsvAnswer>;
     /// Zero remove a linha.
     fn set_quantity(&self, card: CollectionCardId, quantity: u32) -> Reply<CollectionWritten>;
     fn remove_cards(&self, cards: Vec<CollectionCardId>) -> Reply<CollectionWritten>;
@@ -321,6 +416,8 @@ pub trait CollectionStore {
         location: Option<LocationId>,
     ) -> Reply<CollectionWritten>;
     fn set_proxy(&self, cards: Vec<CollectionCardId>, proxy: bool) -> Reply<CollectionWritten>;
+    /// Põe e tira etiquetas de cada linha. A que não existe mais, para pôr, é `NotFound`.
+    fn tag_cards(&self, cards: Vec<CollectionCardId>, edit: TagEdit) -> Reply<CollectionWritten>;
     fn edit_cards(&self, edits: Vec<CollectionEdit>) -> Reply<CollectionWritten>;
     fn set_for_trade(
         &self,
@@ -337,6 +434,9 @@ pub trait CollectionStore {
     /// Todas as cartas dos decks, menos terreno básico. Carta que só está em
     /// maybeboard aparece, com uso zero.
     fn usage(&self) -> Reply<Vec<CardUse>>;
+    /// Todas as cartas dos decks, com terreno básico, e as linhas da coleção de cada uma.
+    /// Linha que não aparece em nenhuma não está em deck.
+    fn in_decks(&self) -> Reply<Vec<CardInDecks>>;
     /// Marca a carta como usada em múltiplos decks, com a quantidade real. `None`
     /// desmarca.
     fn set_shared(&self, card: CardRef, copies: Option<u32>) -> Reply<CardUse>;

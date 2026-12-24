@@ -61,7 +61,7 @@
     {"entrada":"BASIC LAND","saida":true},
     {"entrada":"basic","saida":false},
     {"entrada":"Tribal Instant \u2014 Goblin","saida":false},
-    {"entrada":"Sorcery // Land","saida":true},
+    {"entrada":"Sorcery // Land","saida":true,"mudanca":"vale a face da frente","esperado":false},
     {"entrada":"Creature // Instant","saida":false},
     {"entrada":"Conspiracy","saida":false},
     {"entrada":"Plane \u2014 Dominaria","saida":false},

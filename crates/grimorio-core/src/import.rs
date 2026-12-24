@@ -18,6 +18,7 @@ use crate::collection::LocationId;
 use crate::csv::{CardCondition, CardFinish};
 use crate::deck_import::CardZone;
 use crate::decks::DeckId;
+use crate::tags::{GRAY, TagKey, key_label};
 use crate::text::{normalize_name, trim};
 
 /// Mais linhas que isto, somadas as tabelas do usuário, não é uma coleção. Vale também para a
@@ -150,6 +151,8 @@ pub struct ImportSummary {
     /// Locais criados. O de nome igual ao de um que já existe não conta.
     pub new_locations: u32,
     pub new_tags: u32,
+    /// Etiquetas que estavam nas linhas sem nome na origem, e que aqui não havia.
+    pub loose_tags: u32,
     /// Cartas marcadas como usadas em vários decks.
     pub shared: u32,
     pub left_out: Sample<LeftOut>,
@@ -241,13 +244,15 @@ pub struct ImportNotices {
     pub notes: u32,
     /// Linhas com etiquetas postas à mão que não se entendem.
     pub tags: u32,
+    /// Linhas cujas etiquetas o aplicativo antigo pôs sozinho (ramp, remoção). Não entram.
+    pub automatic_tags: u32,
     /// Linhas da coleção num local que não está na origem: entram sem local.
     pub lost_places: u32,
     /// Locais que se juntaram a outro da origem, por só diferirem em acento ou caixa.
     pub joined_places: u32,
     /// Locais sem nome. Não entram, e as cartas deles entram sem local.
     pub nameless_places: u32,
-    /// Etiquetas do usuário sem chave. Não entram.
+    /// Etiquetas sem chave, na lista do usuário ou numa linha. Não entram.
     pub keyless_tags: u32,
     /// Lista de desejos.
     pub wishlist: u32,
@@ -266,6 +271,7 @@ impl ImportNotices {
             covers,
             notes,
             tags,
+            automatic_tags,
             lost_places,
             joined_places,
             nameless_places,
@@ -280,6 +286,7 @@ impl ImportNotices {
         self.covers += *covers;
         self.notes += *notes;
         self.tags += *tags;
+        self.automatic_tags += *automatic_tags;
         self.lost_places += *lost_places;
         self.joined_places += *joined_places;
         self.nameless_places += *nameless_places;
@@ -648,6 +655,10 @@ pub struct ImportLocation {
 pub struct ImportTag {
     #[serde(skip)]
     pub from: Option<i64>,
+    /// A chave da que já veio daqui para cá, mesmo que tenha mudado de nome. `None` a procura
+    /// pelo nome.
+    #[serde(skip)]
+    pub into: Option<TagKey>,
     pub key: String,
     pub label: String,
     pub color: String,
@@ -662,8 +673,6 @@ pub struct ImportShared {
     pub quantity: u32,
 }
 
-/// Cor da etiqueta que veio sem nenhuma.
-const GRAY: &str = "#888888";
 /// Onde o aplicativo antigo punha o que não tinha ordem.
 const NO_ORDER: i64 = 999_999;
 
@@ -884,8 +893,17 @@ impl Reader {
         let quantity = quantity(line.quantity).filter(|quantity| *quantity > 0);
         let quantity = quantity.ok_or(LeftOutReason::BadQuantity)?;
         let tags = line.hand_tags();
-        let read = tags.and_then(|tags| (self.read_tags)(tags));
+        let mut read = tags.and_then(|tags| (self.read_tags)(tags));
         self.remarks.notices.tags += u32::from(tags.is_some() && read.is_none());
+        if let Some(tags) = &mut read {
+            tags.retain(|key| {
+                let is_keyless = key.trim().is_empty();
+                self.remarks.notices.keyless_tags += u32::from(is_keyless);
+                !is_keyless
+            });
+        }
+        let is_automatic = tags.is_none() && line.tags.as_ref().is_some_and(|tags| tags != "[]");
+        self.remarks.notices.automatic_tags += u32::from(is_automatic);
         let printing = line.printing.as_deref().and_then(uuid);
         let edition = filled(line.set_code.as_ref()).map(|set| ImportEdition {
             set_code: set.to_lowercase(),
@@ -923,9 +941,10 @@ impl Reader {
             return;
         };
         let label = filled(tag.label.as_ref());
-        let label = label.unwrap_or_else(|| key.trim_start_matches("u:").to_owned());
+        let label = label.unwrap_or_else(|| key_label(&key));
         self.content.tags.push(ImportTag {
             from: tag.id,
+            into: None,
             key,
             label,
             color: filled(tag.color.as_ref()).unwrap_or_else(|| GRAY.to_owned()),
@@ -1010,6 +1029,13 @@ fn is_on(flag: Option<i64>) -> bool {
 /// Zero era o valor de quem não tinha data.
 fn date(ms: Option<i64>) -> Option<i64> {
     ms.filter(|ms| *ms > 0)
+}
+
+/// O id que o Scryfall aceita: UUID da versão 4. Por causa de um que não é, ele recusa o
+/// pedido inteiro.
+pub fn is_scryfall_id(id: &str) -> bool {
+    let has = |at: usize, wanted: &[u8]| id.as_bytes().get(at).is_some_and(|b| wanted.contains(b));
+    uuid(id).is_some() && has(14, b"4") && has(19, b"89abAB")
 }
 
 /// O id de uma impressão, em minúsculas, se o texto tem a forma de um.

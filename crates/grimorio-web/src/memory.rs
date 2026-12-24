@@ -40,6 +40,7 @@ use grimorio_core::{
     },
     search::CardSearch,
     storage::{Reply, StoreAccess, StoreError, StoreStatus, TakeOver},
+    tags::TagEdit,
 };
 use grimorio_ui::{Advice, Stores};
 use leptos::{
@@ -300,6 +301,7 @@ fn sample_cards(deck: &DeckId, commander: &str, index: usize) -> Vec<DeckCard> {
         printing_id: Some(printing.id.clone()),
         printing: Some(printing),
         added_at: i64::try_from(at).unwrap_or_default(),
+        tags: Vec::new(),
     };
     let lines = read("banco-cartas").and_then(|lines| lines.parse().ok());
     let mut cards: Vec<DeckCard> = match lines {
@@ -374,6 +376,7 @@ fn sample_cards(deck: &DeckId, commander: &str, index: usize) -> Vec<DeckCard> {
             printing_id: None,
             printing: None,
             added_at: 99,
+            tags: Vec::new(),
         });
     }
     cards
@@ -695,6 +698,19 @@ impl DeckStore for MemoryStore {
     fn set_proxy(&self, cards: Vec<DeckCardId>, proxy: bool) -> Reply<CardsWritten> {
         self.reply("set_proxy", move |decks| {
             edit(decks, &cards, |card| card.proxy = proxy)
+        })
+    }
+
+    fn tag_cards(&self, cards: Vec<DeckCardId>, wanted: TagEdit) -> Reply<CardsWritten> {
+        self.reply("tag_cards", move |decks| {
+            edit(decks, &cards, |card| {
+                card.tags.retain(|tag| !wanted.take.contains(tag));
+                for tag in &wanted.put {
+                    if !card.tags.contains(tag) {
+                        card.tags.push(tag.clone());
+                    }
+                }
+            })
         })
     }
 

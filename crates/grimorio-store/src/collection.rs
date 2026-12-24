@@ -6,24 +6,29 @@ use std::fmt::Display;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use grimorio_core::collection::{
-    CollectionCard, CollectionCardId, CollectionEdit, CollectionWritten, ImportId, Imported,
-    ImportedLine, Location, LocationId, NewCollectionCard, Place, Shelves, SomeCopies, Taken,
-    Totals, Withdrawal, Withdrawn, WithdrawnLine,
+    CollectionCard, CollectionCardId, CollectionEdit, CollectionWritten, CsvAnswer, CsvCard,
+    CsvQuestion, ImportId, Imported, ImportedLine, Location, LocationId, NewCollectionCard, Place,
+    Shelves, SomeCopies, Taken, Totals, Withdrawal, Withdrawn, WithdrawnLine,
 };
-use grimorio_core::csv::{CardCondition, CardFinish};
+use grimorio_core::csv::{CardCondition, CardFinish, CsvError};
 use grimorio_core::decks::Printing;
-use grimorio_core::import::ImportOwned;
+use grimorio_core::import::{
+    ImportChoice, ImportConfirmation, ImportOverlap, ImportOwned, ImportTotals, MOST_ROWS,
+};
 use grimorio_core::storage::StoreError;
+use grimorio_core::tags::TagEdit;
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
 
 use crate::lines::{
-    NOW, UUID, add_quantity, check_printing, check_sum, filled, keep_history, merge_tags, point_to,
-    remove, reorder, unique,
+    NOW, UUID, add_quantity, check_printing, check_sum, edit_tags, filled, keep_history,
+    merge_tags, point_to, remove, reorder, unique,
 };
 use crate::owners::{Card, Owners};
 use crate::rows::{COLLECTION_CARD, collection_card, save_printing};
-use crate::{Outcome, Store, account, backup, failed};
+use crate::tags::check_edit;
+use crate::{Outcome, Store, account, backup, failed, guard};
 
 const TABLE: &str = "collection";
 
@@ -116,7 +121,7 @@ impl Store {
     pub fn add_to_collection(&mut self, card: &NewCollectionCard) -> Outcome<CollectionWritten> {
         self.write(|tx| {
             let mut touched = Touched::default();
-            touched.add(tx, card)?;
+            touched.add(tx, card, None)?;
             touched.finish(tx)
         })
     }
@@ -126,48 +131,42 @@ impl Store {
         import: &ImportId,
         cards: &[NewCollectionCard],
     ) -> Outcome<Imported> {
-        let id =
-            filled(&import.0).ok_or_else(|| StoreError::Invalid("importação sem id".into()))?;
+        let id = import_id(import)?;
         let list = digest(cards)?;
         self.write(|tx| {
-            let mut touched = Touched::default();
-            if let Some(lines) = imported(tx, id, list)? {
-                return Ok(Imported {
-                    lines,
-                    is_repeated: true,
-                    written: touched.finish(tx)?,
-                });
+            if let Some(repeated) = repeated(tx, id, list)? {
+                return Ok(repeated);
             }
-            let mut lines = Vec::with_capacity(cards.len());
-            for card in cards {
-                lines.push(match touched.add(tx, card) {
-                    Ok(id) => ImportedLine::Added(id),
-                    Err(StoreError::Invalid(reason)) => ImportedLine::Refused(reason),
-                    Err(error) => return Err(error),
-                });
+            import_lines(tx, id, list, cards.iter().map(|card| (card, None)))
+        })
+    }
+
+    pub fn import_csv(
+        &mut self,
+        import: &ImportId,
+        cards: &[CsvCard],
+        confirmation: Option<&ImportConfirmation>,
+    ) -> Outcome<CsvAnswer> {
+        let id = import_id(import)?;
+        if cards.len() > MOST_ROWS as usize {
+            return Err(StoreError::Invalid(
+                CsvError::TooManyLines.to_string().into(),
+            ));
+        }
+        let list = digest(cards)?;
+        self.write(|tx| {
+            if let Some(repeated) = repeated(tx, id, list)? {
+                return Ok(CsvAnswer::Done(repeated));
             }
-            let text = serde_json::to_string(&lines).map_err(unreadable)?;
-            tx.execute(
-                &format!(
-                    "INSERT INTO imports (id, list, lines, done_at) VALUES (?1, ?2, ?3, {NOW})"
-                ),
-                params![id, list, text],
-            )
-            .map_err(failed)?;
-            tx.execute(
-                &format!(
-                    "DELETE FROM imports WHERE done_at < {NOW} - ?1
-                       AND substr(id, 1, length(?2)) <> ?2
-                       AND substr(id, 1, length(?3)) <> ?3"
-                ),
-                params![IMPORTS_KEPT, backup::PREFIX, account::PREFIX],
-            )
-            .map_err(failed)?;
-            Ok(Imported {
-                lines,
-                is_repeated: false,
-                written: touched.finish(tx)?,
-            })
+            if guard::has_any(tx, ImportChoice::Collection)? {
+                let right = guard::confirmation(tx, &format!("csv:{list}"))?;
+                if confirmation != Some(&right) {
+                    return Ok(CsvAnswer::Ask(question(tx, cards, right)?));
+                }
+            }
+            let lines = cards.iter();
+            let lines = lines.map(|line| (&line.card, line.printing_id.as_deref()));
+            import_lines(tx, id, list, lines).map(CsvAnswer::Done)
         })
     }
 
@@ -285,6 +284,24 @@ impl Store {
         })
     }
 
+    pub fn tag_collection(
+        &mut self,
+        cards: &[CollectionCardId],
+        edit: &TagEdit,
+    ) -> Outcome<CollectionWritten> {
+        self.write(|tx| {
+            check_edit(tx, edit)?;
+            let mut touched = Touched::default();
+            for id in unique(cards) {
+                read_card(tx, id)?;
+                if edit_tags(tx, TABLE, &id.0, edit)? {
+                    touched.changed.push(id.clone());
+                }
+            }
+            touched.finish(tx)
+        })
+    }
+
     pub fn edit_collection(&mut self, edits: &[CollectionEdit]) -> Outcome<CollectionWritten> {
         let of_card: BTreeMap<_, _> = edits.iter().map(|edit| (&edit.card, edit)).collect();
         if of_card.len() < edits.len() {
@@ -344,7 +361,9 @@ impl Store {
             let wanted: BTreeSet<Card> = cards.iter().map(|card| owners.of(card)).collect();
             let mut held = BTreeMap::<Card, Vec<CollectionCard>>::new();
             for card in read_place(tx, from)? {
-                let key = owners.card(card.oracle_id.clone(), &normalize_name(&card.name));
+                let name = normalize_name(&card.name);
+                let print = card.printing_id.as_deref();
+                let key = owners.line(card.oracle_id.clone(), &name, print);
                 if (proxies || !card.proxy) && wanted.contains(&key) {
                     held.entry(key).or_default().push(card);
                 }
@@ -392,6 +411,85 @@ fn finish_order(finish: CardFinish) -> u8 {
     }
 }
 
+fn import_id(import: &ImportId) -> Outcome<&str> {
+    filled(&import.0).ok_or_else(|| StoreError::Invalid("importação sem id".into()))
+}
+
+/// A resposta da importação que já entrou.
+fn repeated(conn: &Connection, id: &str, list: i64) -> Outcome<Option<Imported>> {
+    let Some(lines) = imported(conn, id, list)? else {
+        return Ok(None);
+    };
+    Ok(Some(Imported {
+        lines,
+        is_repeated: true,
+        written: Touched::default().finish(conn)?,
+    }))
+}
+
+/// Soma as linhas, cada uma com o id da impressão quando não há ficha.
+fn import_lines<'a>(
+    conn: &Connection,
+    id: &str,
+    list: i64,
+    cards: impl Iterator<Item = (&'a NewCollectionCard, Option<&'a str>)>,
+) -> Outcome<Imported> {
+    let mut touched = Touched::default();
+    let mut lines = Vec::new();
+    for (card, printing) in cards {
+        lines.push(match touched.add(conn, card, printing) {
+            Ok(id) => ImportedLine::Added(id),
+            Err(StoreError::Invalid(reason)) => ImportedLine::Refused(reason),
+            Err(error) => return Err(error),
+        });
+    }
+    let text = serde_json::to_string(&lines).map_err(unreadable)?;
+    conn.execute(
+        &format!("INSERT INTO imports (id, list, lines, done_at) VALUES (?1, ?2, ?3, {NOW})"),
+        params![id, list, text],
+    )
+    .map_err(failed)?;
+    conn.execute(
+        &format!(
+            "DELETE FROM imports WHERE done_at < {NOW} - ?1
+               AND substr(id, 1, length(?2)) <> ?2
+               AND substr(id, 1, length(?3)) <> ?3"
+        ),
+        params![IMPORTS_KEPT, backup::PREFIX, account::PREFIX],
+    )
+    .map_err(failed)?;
+    Ok(Imported {
+        lines,
+        is_repeated: false,
+        written: touched.finish(conn)?,
+    })
+}
+
+/// O que há no arquivo e quanto dele já está na coleção. A linha que será recusada não conta.
+fn question(
+    conn: &Connection,
+    cards: &[CsvCard],
+    confirmation: ImportConfirmation,
+) -> Outcome<CsvQuestion> {
+    let (mut new, mut is_here) = (ImportTotals::default(), ImportOverlap::default());
+    for CsvCard { card, printing_id } in cards {
+        let Ok(line) = Line::new(card, printing_id.as_deref()) else {
+            continue;
+        };
+        new.collection_lines += 1;
+        new.collection_copies += u64::from(line.quantity);
+        if find_line(conn, &line)?.is_some() {
+            is_here.collection_lines += 1;
+            is_here.collection_copies += u64::from(line.quantity);
+        }
+    }
+    Ok(CsvQuestion {
+        new,
+        is_here,
+        confirmation,
+    })
+}
+
 /// O que identifica uma linha da coleção (ADR 0007), com o que se grava nela.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Line {
@@ -407,7 +505,8 @@ struct Line {
 }
 
 impl Line {
-    fn new(card: &NewCollectionCard) -> Outcome<Self> {
+    /// `printing_id` só vale sem a ficha.
+    fn new(card: &NewCollectionCard, printing_id: Option<&str>) -> Outcome<Self> {
         if card.quantity == 0 {
             return Err(StoreError::Invalid("carta com quantidade zero".into()));
         }
@@ -416,7 +515,10 @@ impl Line {
         Ok(Self {
             name: card_name(&card.name)?,
             location: card.location.clone(),
-            printing_id: printing.map(|p| p.id.clone()),
+            printing_id: printing
+                .map(|p| &*p.id)
+                .or(printing_id.and_then(filled))
+                .map(str::to_owned),
             oracle_id: printing.map(|p| p.oracle_id.clone()),
             finish: card.finish,
             condition: card.condition,
@@ -487,8 +589,13 @@ impl Touched {
     }
 
     /// Só grava depois de conferir a carta: a recusada não deixa rastro.
-    fn add(&mut self, conn: &Connection, card: &NewCollectionCard) -> Outcome<CollectionCardId> {
-        let line = Line::new(card)?;
+    fn add(
+        &mut self,
+        conn: &Connection,
+        card: &NewCollectionCard,
+        printing_id: Option<&str>,
+    ) -> Outcome<CollectionCardId> {
+        let mut line = Line::new(card, printing_id)?;
         if let Some(location) = &card.location
             && self.locations.insert(location.clone())
         {
@@ -496,6 +603,11 @@ impl Touched {
         }
         if let Some(printing) = &card.printing {
             self.save_printing(conn, printing)?;
+        } else if let Some(id) = &line.printing_id {
+            line.oracle_id = conn
+                .prepare_cached("SELECT oracle_id FROM printings WHERE id = ?1")
+                .and_then(|mut select| select.query_row([id], |row| row.get(0)).optional())
+                .map_err(failed)?;
         }
         let id = put(conn, &line)?;
         self.changed(id.clone());
@@ -803,16 +915,33 @@ fn location(conn: &Connection, id: &LocationId) -> Outcome<Location> {
         .ok_or(StoreError::NotFound)
 }
 
+/// A impressão de maior custo de um lugar e, no empate, a que entrou primeiro.
+#[derive(Default)]
+struct Priciest {
+    /// O id, o custo, quando entrou e o número da linha.
+    best: Option<(String, f64, i64, i64)>,
+}
+
+impl Priciest {
+    fn see(&mut self, id: &str, cost: f64, added_at: i64, line: i64) {
+        let wins = self.best.as_ref().is_none_or(|(_, best, first, before)| {
+            cost > *best || (cost >= *best && (added_at, line) < (*first, *before))
+        });
+        if wins {
+            self.best = Some((id.to_owned(), cost, added_at, line));
+        }
+    }
+
+    fn id(self) -> Option<String> {
+        self.best.map(|(id, ..)| id)
+    }
+}
+
 fn shelves(conn: &Connection) -> Outcome<Shelves> {
     let locations: Vec<Location> = conn
         .prepare_cached(
-            "SELECT l.id, l.name, l.cover_id,
-                    (SELECT c.printing_id
-                     FROM collection c JOIN printings p ON p.id = c.printing_id
-                     WHERE c.location_id = l.id AND c.deleted_at IS NULL
-                     ORDER BY p.mana_value DESC, c.added_at, c.rowid LIMIT 1)
-             FROM locations l WHERE l.deleted_at IS NULL
-             ORDER BY l.sort_order, l.created_at DESC, l.id",
+            "SELECT id, name, cover_id FROM locations WHERE deleted_at IS NULL
+             ORDER BY sort_order, created_at DESC, id",
         )
         .and_then(|mut select| {
             let rows = select.query_map([], |row| {
@@ -820,77 +949,87 @@ fn shelves(conn: &Connection) -> Outcome<Shelves> {
                     id: LocationId(row.get(0)?),
                     name: row.get(1)?,
                     cover: row.get(2)?,
-                    priciest: row.get(3)?,
+                    priciest: None,
                     totals: Totals::default(),
                 })
             })?;
             rows.collect()
         })
         .map_err(failed)?;
-    let mut shelves = Shelves {
-        locations,
-        ..Shelves::default()
-    };
     let places: BTreeMap<String, usize> = (0..)
-        .zip(&shelves.locations)
+        .zip(&locations)
         .map(|(at, location)| (location.id.0.clone(), at))
         .collect();
+    // Os locais, na ordem deles, e no fim o que está sem local.
+    let unplaced = locations.len();
+    let mut parts: Vec<(Totals, Priciest)> = Vec::new();
+    parts.resize_with(unplaced + 1, Default::default);
+    let mut all = (Totals::default(), Priciest::default());
 
     let owners = Owners::find(conn, &[])?;
     let mut select = conn
         .prepare_cached(
-            "SELECT location_id, oracle_id, name_norm, proxy, printing_id IS NULL, quantity
-             FROM collection WHERE deleted_at IS NULL",
+            "SELECT c.location_id, c.oracle_id, c.name_norm, c.proxy, c.printing_id, c.quantity,
+                    p.mana_value, c.added_at, c.rowid
+             FROM collection c LEFT JOIN printings p ON p.id = c.printing_id
+             WHERE c.deleted_at IS NULL",
         )
         .map_err(failed)?;
     let mut rows = select.query([]).map_err(failed)?;
     // As cartas reais, com os lugares de cada uma.
-    let mut cards = BTreeMap::<Card, BTreeSet<Option<usize>>>::new();
+    let mut cards = BTreeMap::<Card, BTreeSet<usize>>::new();
     while let Some(row) = rows.next().map_err(failed)? {
-        let read = || -> rusqlite::Result<_> {
+        let mut read = || -> rusqlite::Result<()> {
             let place = row.get_ref(0)?.as_str_or_null()?;
             let place = place.and_then(|id| places.get(id)).copied();
-            Ok((place, row.get::<_, bool>(3)?, row.get(4)?, row.get(5)?))
+            let place = place.unwrap_or(unplaced);
+            let (proxy, quantity): (bool, u32) = (row.get(3)?, row.get(5)?);
+            let printing = row.get_ref(4)?.as_str_or_null()?;
+            let cost: Option<f64> = row.get(6)?;
+            for (totals, priciest) in [&mut parts[place], &mut all] {
+                let copies = if proxy {
+                    &mut totals.proxies
+                } else {
+                    &mut totals.copies
+                };
+                *copies += u64::from(quantity);
+                totals.pending += u64::from(printing.is_none());
+                if let (Some(id), Some(cost)) = (printing, cost) {
+                    priciest.see(id, cost, row.get(7)?, row.get(8)?);
+                }
+            }
+            if !proxy {
+                let card = owners.line(row.get(1)?, row.get_ref(2)?.as_str()?, printing);
+                cards.entry(card).or_default().insert(place);
+            }
+            Ok(())
         };
-        let (place, proxy, is_pending, quantity): (_, _, bool, u32) = read().map_err(failed)?;
-        let part = match place {
-            Some(at) => &mut shelves.locations[at].totals,
-            None => &mut shelves.unplaced,
-        };
-        for totals in [part, &mut shelves.all] {
-            let copies = if proxy {
-                &mut totals.proxies
-            } else {
-                &mut totals.copies
-            };
-            *copies += u64::from(quantity);
-            totals.pending += u64::from(is_pending);
-        }
-        if !proxy {
-            let card = (|| -> rusqlite::Result<_> {
-                let name = row.get_ref(2)?.as_str()?;
-                Ok(owners.card(row.get(1)?, name))
-            })();
-            cards
-                .entry(card.map_err(failed)?)
-                .or_default()
-                .insert(place);
-        }
+        read().map_err(failed)?;
     }
     for places in cards.values() {
-        shelves.all.cards += 1;
-        for place in places {
-            match place {
-                Some(at) => shelves.locations[*at].totals.cards += 1,
-                None => shelves.unplaced.cards += 1,
-            }
+        all.0.cards += 1;
+        for &place in places {
+            parts[place].0.cards += 1;
         }
     }
-    Ok(shelves)
+    let (loose, loose_priciest) = parts.pop().unwrap_or_default();
+    let locations = locations.into_iter().zip(parts);
+    let locations = locations.map(|(location, (totals, priciest))| Location {
+        priciest: priciest.id(),
+        totals,
+        ..location
+    });
+    Ok(Shelves {
+        locations: locations.collect(),
+        unplaced: loose,
+        all: all.0,
+        unplaced_priciest: loose_priciest.id(),
+        all_priciest: all.1.id(),
+    })
 }
 
 /// Um resumo da lista, para reconhecer a que já entrou.
-fn digest(cards: &[NewCollectionCard]) -> Outcome<i64> {
+fn digest<T: Serialize>(cards: &[T]) -> Outcome<i64> {
     let mut hasher = DefaultHasher::new();
     serde_json::to_string(cards)
         .map_err(unreadable)?

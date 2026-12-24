@@ -651,6 +651,7 @@ mod tests {
             printing_id: Some("shock-a".to_owned()),
             printing: None,
             added_at: 0,
+            tags: Vec::new(),
         }
     }
 

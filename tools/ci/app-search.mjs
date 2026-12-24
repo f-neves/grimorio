@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 
-const { DATABASE, ask, back, click, consoleErrors, dialogs, fill, path, pid, press, prove, root, run, send, shell, shot, start, stop, until } = device;
+const { DATABASE, OFFLINE, airplane, ask, back, click, consoleErrors, dialogs, fill, path, pid, press, prove, run, send, shot, start, stop, until } = device;
 const [apk, out] = process.argv.slice(2);
 const ADB = join(process.env.ANDROID_HOME, 'platform-tools/adb');
 let deck = '';
@@ -51,15 +51,6 @@ async function has(expected) {
   const now = await saved();
   if (now !== expected) throw new Error(`o banco devia ter "${expected}", e tem "${now}"`);
 }
-/** O `navigator.onLine` do WebView não acompanha o modo avião: quem responde é o Android. */
-const airplane = async (isOn) => {
-  root(`cmd connectivity airplane-mode ${isOn ? 'enable' : 'disable'}`);
-  await until(`o modo avião não ${isOn ? 'ligou' : 'desligou'} (não é defeito do aplicativo)`, () => {
-    const network = /Active default network: (\S+)/.exec(shell('dumpsys connectivity'))?.[1];
-    if (!network) throw new Error('o Android não disse qual é a rede');
-    return (network === 'none') === isOn;
-  }, 60_000);
-};
 /** Outro processo segura o banco por mais tempo do que a gravação espera. */
 const holdBank = () => spawn(ADB, ['shell', `su 0 sh -c '(echo "BEGIN EXCLUSIVE;"; sleep 14) | sqlite3 ${DATABASE}'`], { stdio: 'ignore' });
 
@@ -122,7 +113,7 @@ await prove(out, {
       device.listeners.add(hear);
     });
     await send('Fetch.enable', { patterns: [{ urlPattern: 'https://api.scryfall.com/*' }] });
-    try {
+    await device.thenOnline(async () => {
       await search('counterspell');
       const requestId = await Promise.race([paused, sleep(20_000)]);
       if (!requestId) throw new Error('a busca não pediu nada ao Scryfall');
@@ -139,9 +130,7 @@ await prove(out, {
       await until('sem internet, a carta já vista não apareceu', () => run(`!!(${result('Lightning Bolt')})`), 20_000);
       await type('counterspell');
       await until('"Tentar de novo" não apareceu', () => run(`!!button('Tentar de novo')`), 40_000);
-    } finally {
-      await airplane(false);
-    }
+    });
     // A rede do emulador demora um pouco a servir depois de voltar.
     await until('de volta a internet, a carta não foi achada', async () => {
       if (await run(`!!(${result('Counterspell')})`)) return true;
@@ -151,7 +140,7 @@ await prove(out, {
     }, 60_000);
     // O WebView escreve no console cada pedido que a rede derrubou.
     const expected = consoleErrors.splice(errors);
-    const strange = expected.filter((error) => !/ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|ERR_NETWORK_CHANGED|ERR_ADDRESS_UNREACHABLE/.test(error));
+    const strange = expected.filter((error) => !OFFLINE.test(error));
     if (strange.length) throw new Error(`no console: ${strange.join(' | ')}`);
     await has('1 Lightning Bolt');
   },

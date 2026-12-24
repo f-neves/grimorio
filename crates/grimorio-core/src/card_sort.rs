@@ -5,7 +5,7 @@
 
 use std::cmp::{Ordering, Reverse};
 
-use crate::card_meta::{Color, is_land};
+use crate::card_meta::Color;
 use crate::collation::CollationKey;
 
 /// Critério de ordem.
@@ -16,19 +16,17 @@ pub enum SortMode {
     Name,
     Color,
     ManaValue,
-    Price,
     Quantity,
     Set,
 }
 
 impl SortMode {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 7] = [
         Self::Newest,
         Self::Oldest,
         Self::Name,
         Self::Color,
         Self::ManaValue,
-        Self::Price,
         Self::Quantity,
         Self::Set,
     ];
@@ -41,12 +39,13 @@ impl SortMode {
             Self::Name => "name",
             Self::Color => "color",
             Self::ManaValue => "cmc",
-            Self::Price => "price",
             Self::Quantity => "qty",
             Self::Set => "set",
         }
     }
 
+    /// `None` para o que não se conhece, como o "price" do aplicativo antigo: quem lê uma
+    /// preferência usa a ordem padrão da tela.
     pub fn from_code(code: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|mode| mode.code() == code)
     }
@@ -59,7 +58,6 @@ impl SortMode {
             Self::Name => "A → Z",
             Self::Color => "Por cor",
             Self::ManaValue => "Por custo de mana",
-            Self::Price => "Mais caras primeiro",
             Self::Quantity => "Mais cópias primeiro",
             Self::Set => "Por set",
         }
@@ -72,20 +70,19 @@ pub struct SortableCard<'a> {
     pub name: &'a str,
     /// `None` quando não se sabe.
     pub colors: Option<&'a [Color]>,
-    pub type_line: Option<&'a str>,
+    pub is_land: bool,
     pub mana_value: Option<f64>,
     pub quantity: i64,
     pub set_code: Option<&'a str>,
     /// Quando a carta foi cadastrada, em milissegundos.
     pub added_at: i64,
-    pub price: Option<f64>,
 }
 
 /// Posição no eixo de cor: uma cor, na ordem WUBRG (0 a 4), multicolor (5),
 /// incolor (6) e terreno (7).
-pub fn color_rank(colors: Option<&[Color]>, type_line: Option<&str>) -> u8 {
+pub fn color_rank(colors: Option<&[Color]>, is_land: bool) -> u8 {
     match colors.unwrap_or_default() {
-        [] if is_land(type_line) => 7,
+        [] if is_land => 7,
         [] => 6,
         [color] => match color {
             Color::White => 0,
@@ -140,8 +137,6 @@ enum SortKey {
     Color(ColorKey, CollationKey),
     /// Sem custo conhecido, conta como 99.
     ManaValue(Number, ColorKey, CollationKey),
-    /// Sem preço, vai para o fim.
-    Price(Reverse<Number>, CollationKey),
     Quantity(Reverse<i64>, CollationKey),
     /// Sem edição, vai para o fim.
     Set(bool, CollationKey, CollationKey),
@@ -154,7 +149,7 @@ impl SortKey {
             let letters = card.colors.unwrap_or_default().iter();
             let letters: String = letters.map(|color| color.letter()).collect();
             (
-                color_rank(card.colors, card.type_line),
+                color_rank(card.colors, card.is_land),
                 CollationKey::new(&letters),
             )
         };
@@ -168,9 +163,6 @@ impl SortKey {
                 color(),
                 name(),
             ),
-            SortMode::Price => {
-                Self::Price(Reverse(Number::new(card.price.unwrap_or(-1.0))), name())
-            }
             SortMode::Quantity => Self::Quantity(Reverse(card.quantity), name()),
             SortMode::Set => {
                 let set_code = card.set_code.unwrap_or_default();
