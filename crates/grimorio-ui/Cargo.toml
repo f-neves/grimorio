@@ -18,6 +18,7 @@ web-sys = { workspace = true, features = [
     "AbortController",
     "AbortSignal",
     "Blob",
+    "Crypto",
     "DomRect",
     "Element",
     "File",

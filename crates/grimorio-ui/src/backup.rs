@@ -5,13 +5,15 @@
 //! arquivo, e o resumo continua lá para quem a reabre.
 
 use std::{
+    cell::RefCell,
     rc::Rc,
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
 
 use grimorio_core::{
-    backup::{BackupAnswer, BackupQuestion, BackupStore, MOST_BYTES},
+    backup::{ATTEMPT_TAKEN, BackupAnswer, BackupEntered, BackupQuestion, BackupStore, MOST_BYTES},
+    collection::ImportId,
     import::{ImportChoice, ImportDone, ImportTotals},
     storage::StoreError,
 };
@@ -24,8 +26,8 @@ use crate::{
     DialogNotices, Notices,
     access::Access,
     backup_text::{
-        Question, bring, choices, entered, found, left_out, lost_edition, notices, question,
-        renamed,
+        Question, bring, choices, entered, entered_before, found, left_out, lost_edition, notices,
+        question, renamed,
     },
     browser::decimal,
     card_data::CardData,
@@ -43,9 +45,27 @@ const PART: u32 = 1024 * 1024;
 /// toque de quem tocou duas vezes em "Trazer".
 const HOLD: Duration = Duration::from_millis(600);
 
-/// O que o banco diz quando não tem mais o arquivo, como depois de outra aba o usar.
-const NO_FILE: &str = "pedaço de backup sem começo";
+/// Quando o banco não tem mais o arquivo, como depois de outra aba o usar.
 const LOST: &str = "O arquivo se perdeu no caminho. Escolha de novo.";
+const NO_SPACE: &str = "Falta espaço neste aparelho. Libere espaço e tente de novo.";
+
+/// O fim da frase, quando o banco diz que a tentativa não entrou.
+const NOTHING: &str = "Nada foi gravado.";
+/// E quando nem isso ele responde. Vale mesmo depois de abrir a página de novo: sem a tentativa,
+/// é a pergunta do banco que reconhece o arquivo.
+const UNKNOWN: &str = "Não dá para saber se os dados entraram. Escolha o mesmo arquivo de novo: se eles já entraram, o Grimório avisa antes de gravar outra vez.";
+
+thread_local! {
+    /// A tentativa de cada arquivo com cada escolha. Ela vale até entrar, mesmo que a pessoa
+    /// saia da tela ou escolha outro arquivo no meio: é o que não deixa o mesmo entrar duas
+    /// vezes quando não se sabe se entrou.
+    static ATTEMPTS: RefCell<Vec<(String, ImportId)>> = const { RefCell::new(Vec::new()) };
+}
+
+const FELL_AGAIN: &str = "O banco deste aparelho caiu de novo com este arquivo. Feche o Grimório, abra de novo e tente outra vez. Se ele continuar caindo, o arquivo pode ter um problema: faça outro backup no Grimório atual.";
+
+/// Quantos arquivos seguidos derrubaram o banco antes de chegar inteiros.
+static FALLS: AtomicU32 = AtomicU32::new(0);
 
 /// Muda a cada arquivo, seja qual for a janela que o mandou: o banco só guarda um, e quem
 /// ficou para trás não pode largar o do outro.
@@ -77,6 +97,8 @@ enum Step {
     Save,
     /// Entrou, mas a resposta com o resumo se perdeu.
     Entered,
+    /// Já tinha entrado antes, e nada foi gravado agora.
+    Already,
     Done,
 }
 
@@ -105,6 +127,8 @@ struct Backup {
     /// A pergunta antes de largar o arquivo.
     leaving: Modal,
     step: RwSignal<Step>,
+    /// O arquivo escolhido, pelo [`mark_of`].
+    mark: StoredValue<String>,
     /// Por que é preciso escolher de novo.
     problem: RwSignal<String>,
     /// Quanto já foi, e o tamanho do arquivo.
@@ -113,6 +137,8 @@ struct Backup {
     choice: RwSignal<ImportChoice>,
     question: RwSignal<Option<BackupQuestion>>,
     done: RwSignal<Option<ImportDone>>,
+    /// O que se sabe do que entrou sem resumo.
+    entered: RwSignal<Option<BackupEntered>>,
 }
 
 impl Backup {
@@ -128,6 +154,7 @@ impl Backup {
         }
         let turn = next_turn();
         let store = self.store.get_value();
+        self.mark.set_value(mark_of(&file));
         self.problem.set(String::new());
         self.question.set(None);
         self.sent.set((0, 0));
@@ -135,6 +162,7 @@ impl Backup {
         spawn_local(async move {
             let stop = match self.send(&*store, &file, turn).await {
                 Ok(content) => {
+                    FALLS.store(0, Ordering::Relaxed);
                     self.content.set(content);
                     self.choice.set(ImportChoice::Everything);
                     self.step.set(Step::Choose);
@@ -147,6 +175,11 @@ impl Backup {
                 Stop::Dropped => return,
                 Stop::Unreadable => {
                     "Este arquivo não está no aparelho. Baixe-o antes e escolha de novo.".to_owned()
+                }
+                Stop::Refused(StoreError::Interrupted)
+                    if FALLS.fetch_add(1, Ordering::Relaxed) > 0 =>
+                {
+                    FELL_AGAIN.to_owned()
                 }
                 // Com o banco noutra aba, ou caído, o que tinha chegado se foi.
                 Stop::Refused(StoreError::InUse | StoreError::Interrupted) => LOST.to_owned(),
@@ -206,7 +239,8 @@ impl Backup {
     /// Por que não deu, numa frase inteira.
     fn explain(self, error: &StoreError) -> String {
         match error {
-            StoreError::Invalid(reason) if reason == NO_FILE => LOST.to_owned(),
+            StoreError::ArrivalLost => LOST.to_owned(),
+            StoreError::NoSpace => NO_SPACE.to_owned(),
             StoreError::Invalid(reason) => sentence(reason),
             error => self.access.explain(error),
         }
@@ -243,55 +277,62 @@ impl Backup {
         let turn = TURN.load(Ordering::Relaxed);
         let store = self.store.get_value();
         let choice = self.choice.get_untracked();
+        let mark = self.mark.with_value(|file| format!("{choice:?} {file}"));
+        let mut attempt = attempt_of(&mark);
         let confirmation = self
             .question
             .with_untracked(|question| Some(question.as_ref()?.confirmation.clone()));
         spawn_local(async move {
-            // Quando a resposta se perde, é a data do último que diz se entrou.
-            let before = store.last().await;
-            let step = match store.finish(choice, confirmation).await {
+            let finish =
+                |attempt: &ImportId| store.finish(attempt.clone(), choice, confirmation.clone());
+            let mut answer = finish(&attempt).await;
+            // Outro arquivo de mesmo nome, tamanho e data já entrou com ela. Nada foi gravado, e
+            // este continua à espera no banco.
+            if matches!(&answer, Err(StoreError::Invalid(reason)) if *reason == ATTEMPT_TAKEN) {
+                forget_attempt(&mark);
+                attempt = attempt_of(&mark);
+                answer = finish(&attempt).await;
+            }
+            let step = match answer {
                 Ok(BackupAnswer::Done(done)) => {
                     let _ = self.done.try_set(Some(done));
                     Step::Done
+                }
+                Ok(BackupAnswer::Already(entered)) => {
+                    let _ = self.entered.try_set(Some(entered));
+                    Step::Already
                 }
                 Ok(BackupAnswer::Ask(question)) => {
                     let _ = self.question.try_set(Some(question));
                     Step::Ask
                 }
-                Err(error) => {
-                    let after = store.last().await;
-                    let has_entered = match (&error, before, after) {
-                        // Estes vêm antes de o banco gravar.
-                        (StoreError::Invalid(_) | StoreError::InUse, ..) => Some(false),
-                        (_, Ok(before), Ok(after)) => Some(before != after),
-                        // A resposta se perdeu, ou não se entendeu.
-                        (StoreError::Interrupted | StoreError::OutdatedPage, ..) => None,
-                        _ => Some(false),
-                    };
-                    if has_entered == Some(true) {
+                // O erro não diz se entrou: a tentativa diz.
+                Err(error) => match store.entered(attempt).await {
+                    Ok(Some(entered)) => {
+                        let _ = self.entered.try_set(Some(entered));
                         Step::Entered
-                    } else {
+                    }
+                    asked => {
                         if still(turn).is_ok() {
                             let _ = store.cancel().await;
                         }
                         let why = self.explain(&error);
-                        let _ = self.problem.try_set(if has_entered.is_none() {
-                            format!("{why} Não dá para saber se os dados entraram: olhe seus decks antes de tentar de novo.")
-                        } else if why == LOST {
-                            why
-                        } else {
-                            format!("{why} Nada foi gravado.")
-                        });
+                        let and = if asked.is_ok() { NOTHING } else { UNKNOWN };
+                        let _ = self.problem.try_set(format!("{why} {and}"));
                         Step::Pick
                     }
-                }
+                },
             };
+            if matches!(step, Step::Done | Step::Entered | Step::Already) {
+                // Trazer outra vez, daqui em diante, é de propósito.
+                forget_attempt(&mark);
+            }
             // As outras telas mudam mesmo que a pessoa já tenha saído desta.
-            if matches!(step, Step::Done | Step::Entered | Step::Pick) {
+            if step != Step::Ask {
                 self.list.reread();
                 self.decks.reread();
             }
-            if matches!(step, Step::Done | Step::Entered) {
+            if !matches!(step, Step::Ask | Step::Pick) {
                 self.data.check();
             }
             // Ninguém ficou para responder à pergunta.
@@ -304,9 +345,44 @@ impl Backup {
     /// Volta ao começo, para trazer outro arquivo.
     fn restart(self) {
         self.done.set(None);
+        self.entered.set(None);
         self.question.set(None);
         self.step.set(Step::Pick);
     }
+}
+
+/// O que distingue um arquivo de outro sem o ler.
+fn mark_of(file: &web_sys::File) -> String {
+    format!("{} {} {}", file.size(), file.last_modified(), file.name())
+}
+
+/// A tentativa que o arquivo com esta escolha já tinha, ou uma nova.
+fn attempt_of(mark: &str) -> ImportId {
+    ATTEMPTS.with_borrow_mut(|kept| {
+        if let Some((_, attempt)) = kept.iter().find(|(other, _)| other == mark) {
+            return attempt.clone();
+        }
+        let attempt = new_attempt();
+        kept.push((mark.to_owned(), attempt.clone()));
+        attempt
+    })
+}
+
+fn forget_attempt(mark: &str) {
+    ATTEMPTS.with_borrow_mut(|kept| {
+        if let Some(at) = kept.iter().position(|(other, _)| other == mark) {
+            kept.swap_remove(at);
+        }
+    });
+}
+
+/// O identificador de uma tentativa de gravar.
+fn new_attempt() -> ImportId {
+    ImportId(
+        window()
+            .crypto()
+            .map_or_else(|_| String::new(), |crypto| crypto.random_uuid()),
+    )
 }
 
 /// A frase do banco, com maiúscula e ponto.
@@ -337,6 +413,9 @@ async fn read_part(file: &web_sys::File, start: u32, end: u32) -> Option<String>
     let (_, part) = address.split_once(";base64,")?;
     (!part.is_empty()).then(|| part.to_owned())
 }
+
+/// Avisa que as listas do resumo não ficam guardadas.
+const FLEETING: &str = "Este resumo some quando você sai desta tela ou toca em \"Trazer outro\". O que está abaixo não aparece de novo.";
 
 /// O dia, como se escreve no Brasil.
 fn day(at: i64) -> String {
@@ -369,12 +448,14 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
         modal,
         leaving: Modal::new(),
         step: RwSignal::new(Step::Pick),
+        mark: StoredValue::new(String::new()),
         problem: RwSignal::new(String::new()),
         sent: RwSignal::new((0, 0)),
         content: RwSignal::new(ImportTotals::default()),
         choice: RwSignal::new(ImportChoice::Everything),
         question: RwSignal::new(None),
         done: RwSignal::new(None),
+        entered: RwSignal::new(None),
     };
     // Quem sai da tela no meio larga o arquivo. A gravação já pedida vai até o fim.
     on_cleanup(move || backup.drop_file());
@@ -391,8 +472,25 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
             modal.open();
         }
     });
+    // Fora da janela: o WebView 113 a fecharia junto com a escolha do arquivo, quando a pessoa
+    // desiste dela.
+    let field = NodeRef::<html::Input>::new();
+    let picked = move |_: ev::Event| {
+        let Some(field) = field.get_untracked() else {
+            return;
+        };
+        let file = field.files().and_then(|files| files.get(0));
+        // Sem isto, escolher de novo o mesmo arquivo não avisa ninguém.
+        field.set_value("");
+        if let Some(file) = file {
+            if !modal.is_open() {
+                modal.open();
+            }
+            backup.start(file);
+        }
+    };
     let content = move || match backup.step.get() {
-        Step::Pick => pick(&backup),
+        Step::Pick => pick(&backup, field),
         Step::Send => send(&backup),
         Step::Read => page(
             "Lendo o arquivo",
@@ -414,20 +512,8 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
                 notices_here(),
             ],
         ),
-        Step::Entered => page(
-            "Dados trazidos",
-            vec![
-                say(
-                    "",
-                    "Seus dados entraram, mas o resumo se perdeu no caminho.",
-                ),
-                notices_here(),
-                end_buttons(&backup, {
-                    let choice = backup.choice.get_untracked();
-                    choice.has_decks() && backup.content.read_untracked().decks > 0
-                }),
-            ],
-        ),
+        Step::Entered => without_summary(&backup, "Dados trazidos"),
+        Step::Already => without_summary(&backup, "Este backup já tinha entrado"),
         Step::Done => summary(&backup),
     };
     let drop_it = move || {
@@ -435,6 +521,15 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
         backup.leaving.close();
     };
     view! {
+        <input
+            node_ref=field
+            type="file"
+            class="unseen"
+            data-backup-field=""
+            tabindex="-1"
+            aria-hidden="true"
+            on:change=picked
+        />
         <Dialog modal title="Trazer meus dados" placement=Placement::Full>
             {content}
         </Dialog>
@@ -507,19 +602,11 @@ fn cancel(backup: &Backup) -> AnyView {
     button(ButtonKind::Ghost, "Cancelar".to_owned(), Callback::new(run))
 }
 
-fn pick(backup: &Backup) -> AnyView {
+fn pick(backup: &Backup, field: NodeRef<html::Input>) -> AnyView {
     let backup = *backup;
-    let field = NodeRef::<html::Input>::new();
-    let pick = move |_: ev::Event| {
-        let files = field.get_untracked().and_then(|field| field.files());
-        if let Some(file) = files.and_then(|files| files.get(0)) {
-            backup.start(file);
-        }
-    };
-    // Sem isto, escolher de novo o mesmo arquivo não avisa ninguém.
-    let forget = move |_: ev::MouseEvent| {
+    let choose = move |_: ev::MouseEvent| {
         if let Some(field) = field.get_untracked() {
-            field.set_value("");
+            field.click();
         }
     };
     let help = [
@@ -528,10 +615,9 @@ fn pick(backup: &Backup) -> AnyView {
     ];
     // Sem filtro de tipo: o Android pode não reconhecer o arquivo.
     let file = view! {
-        <label class="button primary backup-file">
-            <input node_ref=field type="file" class="unseen" on:click=forget on:change=pick/>
+        <button type="button" class="button primary backup-file" on:click=choose>
             "Escolher arquivo"
-        </label>
+        </button>
     };
     let problem = view! {
         <p class="check-failed" role="alert">
@@ -676,6 +762,24 @@ fn ask(backup: &Backup) -> AnyView {
     page("Já há dados neste aparelho", parts)
 }
 
+/// O arquivo entrou, agora ou antes, e do que veio só se sabe o total.
+fn without_summary(backup: &Backup, title: &'static str) -> AnyView {
+    let backup = *backup;
+    let entered = backup.entered.get_untracked();
+    let is_new = backup.step.get_untracked() == Step::Entered;
+    let totals = entered.and_then(|entered| entered.totals);
+    let has_decks = totals.is_some_and(|totals| totals.decks > 0);
+    let when = entered.map_or_default(|entered| day(entered.at));
+    page(
+        title,
+        vec![
+            say("", &entered_before(totals.as_ref(), is_new, &when)),
+            notices_here(),
+            end_buttons(&backup, has_decks),
+        ],
+    )
+}
+
 fn summary(backup: &Backup) -> AnyView {
     let backup = *backup;
     let mut parts = Vec::new();
@@ -700,10 +804,15 @@ fn summary(backup: &Backup) -> AnyView {
             let left = &summary.left_out;
             has_decks = !summary.decks.is_empty();
             add("O que entrou", "", entered(summary), 0);
-            add("Decks com outro nome", "", renamed(summary), 0);
+            let new_names = renamed(summary);
+            // Antes das listas, que podem ser compridas.
+            if !(new_names.is_empty() && lost.first.is_empty() && left.first.is_empty()) {
+                add("Anote o que precisar", "", vec![FLEETING.to_owned()], 0);
+            }
+            add("Decks com outro nome", "", new_names, 0);
             add(
                 "Cartas que perderam a edição",
-                "Este resumo some quando você sai desta tela. Se for precisar da lista, anote antes.",
+                "",
                 lost.first.iter().map(lost_edition).collect(),
                 lost.more,
             );

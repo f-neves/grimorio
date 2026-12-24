@@ -156,7 +156,7 @@ async function uploaded(timeout = 180_000) {
 const left = () => root(`ls -A ${FOLDER} 2>/dev/null || true`);
 /** O banco confere e lê o arquivo: se chegou cortado ou trocado, recusa. */
 async function finish() {
-  const text = JSON.stringify(JSON.stringify({ Backup: { finish: { choice: 'Everything', confirmation: null } } }));
+  const text = JSON.stringify(JSON.stringify({ Backup: { finish: { attempt: crypto.randomUUID(), choice: 'Everything', confirmation: null } } }));
   await run(`(window.finished = null, __TAURI_INTERNALS__.invoke('store_call', { call: ${text} }).then((answer) => { window.finished = answer; }, (error) => { window.finished = JSON.stringify({ Err: String(error) }); }), true)`);
   return JSON.parse(await until('o banco não acabou de ler', () => run('window.finished'), 120_000));
 }

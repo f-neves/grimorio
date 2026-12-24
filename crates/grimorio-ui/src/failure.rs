@@ -137,7 +137,7 @@ impl Failure {
 pub(crate) fn can_retry(error: &StoreError) -> bool {
     matches!(
         error,
-        StoreError::InUse | StoreError::Interrupted | StoreError::Failed(_)
+        StoreError::InUse | StoreError::Interrupted | StoreError::NoSpace | StoreError::Failed(_)
     )
 }
 

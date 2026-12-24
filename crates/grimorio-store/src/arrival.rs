@@ -1,8 +1,6 @@
 //! O arquivo de backup enquanto chega e é lido: fica no disco, numa pasta só dele, porque
 //! pode ter centenas de megabytes. É dado do usuário, e some em toda saída.
 
-use grimorio_core::storage::StoreError;
-
 #[cfg(target_arch = "wasm32")]
 pub use browser::BackupFolder;
 #[cfg(target_arch = "wasm32")]
@@ -14,9 +12,8 @@ pub(crate) use device::{Arrived, Arriving};
 
 const FILE: &str = "backup.db";
 
-fn no_space() -> StoreError {
-    StoreError::Invalid("não há espaço livre no aparelho para ler o backup".into())
-}
+/// O nome da pasta nos erros.
+const FOLDER: &str = "pasta do backup";
 
 #[cfg(not(target_arch = "wasm32"))]
 mod device {
@@ -27,8 +24,8 @@ mod device {
     use grimorio_core::storage::StoreError;
     use rusqlite::Connection;
 
-    use super::{FILE, no_space};
-    use crate::folder::read_only;
+    use super::{FILE, FOLDER};
+    use crate::folder::{file_error, read_only};
     use crate::{Outcome, failed};
 
     /// Uma pasta do aparelho, só para o backup que chega.
@@ -120,24 +117,7 @@ mod device {
     }
 
     fn broken(error: &io::Error) -> StoreError {
-        match error.kind() {
-            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => no_space(),
-            _ => StoreError::Failed(format!("pasta do backup: {error}")),
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::{ErrorKind, StoreError, broken, no_space};
-
-        #[test]
-        fn a_full_disk_has_its_own_words() {
-            for kind in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
-                assert_eq!(broken(&kind.into()), no_space());
-            }
-            let other = broken(&ErrorKind::PermissionDenied.into());
-            assert!(matches!(other, StoreError::Failed(_)));
-        }
+        file_error(FOLDER, error)
     }
 }
 
@@ -146,14 +126,13 @@ mod browser {
     use std::fmt;
 
     use grimorio_core::storage::StoreError;
-    use js_sys::Reflect;
     use rsqlite_vfs::transfer::{DbTransfer, ImportTarget};
     use rsqlite_vfs::{OsCallback, VfsFilesManager};
     use rusqlite::Connection;
     use sqlite_wasm_vfs::sahpool::{OpfsSAHError, OpfsSAHPoolCfgBuilder, OpfsSAHPoolUtil, install};
 
-    use super::{FILE, no_space};
-    use crate::folder::read_only;
+    use super::{FILE, FOLDER};
+    use crate::folder::{file_error, read_only};
     use crate::{Outcome, failed};
 
     /// O fim do nome de toda pasta de backup.
@@ -276,20 +255,6 @@ mod browser {
     }
 
     fn broken(error: &OpfsSAHError) -> StoreError {
-        let is_full = match error {
-            OpfsSAHError::Opfs { value, .. } => {
-                let name = Reflect::get(value, &"name".into()).ok();
-                name.and_then(|name| name.as_string()).as_deref() == Some("QuotaExceededError")
-            }
-            // Gravou menos do que se pediu: foi o que coube.
-            OpfsSAHError::ShortIo { operation, .. } => *operation == "write file",
-            OpfsSAHError::Cleanup { error, .. } => return broken(error),
-            _ => false,
-        };
-        if is_full {
-            no_space()
-        } else {
-            StoreError::Failed(format!("pasta do backup: {error}"))
-        }
+        file_error(FOLDER, error)
     }
 }

@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 /// O `split-data` foi de 163.404 a cerca de 269.700 com "Trazer meus dados": ler as respostas do
 /// banco, que são grandes, a janela dos passos e os textos do resumo e da pergunta. A tela
 /// Configurações, com o botão que o pede, fica na página.
+/// Chegou a 281.212 quando a tela passou a perguntar ao banco se a tentativa entrou, e a mostrar
+/// o que entrou quando o resumo se perde.
 ///
 /// O `split-collection` nasceu com 163.340: metade são os pedidos da coleção ao banco, também os
 /// de mudar e importar. Com ele, o que mais de um pedaço usa se divide em três comuns, e o do
@@ -36,12 +38,12 @@ use std::path::{Path, PathBuf};
 const MAX_BYTES: [(&str, u64); 11] = [
     ("grimorio-web-chunk", 67_000),
     ("grimorio-web-split-collection", 167_000),
-    ("grimorio-web-split-data", 271_000),
+    ("grimorio-web-split-data", 287_000),
     ("grimorio-web-split-deck", 524_000),
     ("grimorio-web", 834_000),
     ("page-chunk", 67_000),
     ("page-split-collection", 167_000),
-    ("page-split-data", 271_000),
+    ("page-split-data", 287_000),
     ("page-split-deck", 500_000),
     ("page", 809_000),
     ("store-worker", 1_927_000),

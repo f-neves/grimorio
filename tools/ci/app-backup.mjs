@@ -74,7 +74,7 @@ async function upload(most = Infinity) {
 }
 /** O `finish` pode demorar mais do que uma chamada à página espera: consulta até acabar. */
 async function answer() {
-  const what = call({ Backup: { finish: { choice: 'Everything', confirmation: null } } });
+  const what = call({ Backup: { finish: { attempt: crypto.randomUUID(), choice: 'Everything', confirmation: null } } });
   await run(`(window.finished = null, ${what}.then((answer) => { window.finished = answer; }, (error) => { window.finished = JSON.stringify({ Err: String(error) }); }), true)`);
   return JSON.parse(await until('o banco não acabou de ler o backup', () => run('window.finished'), 300_000));
 }
@@ -238,7 +238,7 @@ await prove(out, {
       // Deixa 100 MB, menos do que o arquivo pede.
       root(`fallocate -l ${(free - 100 * 1024) * 1024} ${FILLER}`);
       const answer = await ask({ Backup: { begin: { bytes: size } } });
-      if (!/não há espaço livre/.test(answer.Err?.Invalid)) throw new Error(`respondeu ${JSON.stringify(answer)}`);
+      if (answer.Err !== 'NoSpace') throw new Error(`respondeu ${JSON.stringify(answer)}`);
       isClean();
     } finally {
       root(`rm -f ${FILLER}`);

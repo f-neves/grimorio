@@ -111,7 +111,7 @@ function launch(profile) {
   // recebem esse erro na hora.
   let failure = null;
   const fail = (error) => {
-    failure ??= error;
+    failure ??= Object.assign(error, { isGone: true });
     for (const { no } of pending.values()) no(failure);
     pending.clear();
   };
@@ -192,23 +192,91 @@ export function errorIn({ method, params }) {
   return null;
 }
 
+/** O erro que a expressão perguntada à página lançou, ou nada. */
+function thrown({ exceptionDetails }) {
+  if (!exceptionDetails) return null;
+  const { text, exception } = exceptionDetails;
+  return exception?.description ?? `${text} ${exception?.value ?? ''}`.trim();
+}
+
 /** Abre um endereço numa aba nova. O `script` roda antes de cada página dela. */
 export async function openTab(browser, url, script = '') {
   const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
-  const send = (method, params) => browser.send(method, params, sessionId);
+  const send = (method, params, timeout) => browser.send(method, params, sessionId, timeout);
+  // O que a aba andou fazendo, para a espera que não termina dizer por quê.
+  const past = [];
+  const start = Date.now();
+  browser.listen((message) => {
+    if (message.sessionId !== sessionId) return;
+    const { method, params } = message;
+    const what = {
+      'Page.frameStartedLoading': () => 'começou a carregar',
+      'Page.frameNavigated': () => `foi a ${params.frame.url}`,
+      'Page.domContentEventFired': () => 'leu o HTML',
+      'Page.loadEventFired': () => 'carregou',
+      'Page.javascriptDialogOpening': () => `abriu um diálogo: ${params.type}`,
+      'Inspector.targetCrashed': () => 'caiu',
+      'Runtime.exceptionThrown': () => errorIn(message),
+      'Runtime.consoleAPICalled': () => `console: ${params.args.map((arg) => arg.value ?? arg.description).join(' ')}`,
+      'Network.requestWillBeSent': () => `pediu ${params.request.url.slice(0, 120)}`,
+      'Network.loadingFinished': () => 'um pedido terminou',
+      'Network.loadingFailed': () => `um pedido falhou: ${params.errorText}`,
+    }[method]?.();
+    if (what) past.push(`${Date.now() - start} ms: ${what}`);
+    if (past.length > 40) past.shift();
+  });
+  /** A tela, o que o navegador responde e os últimos acontecimentos. */
+  const describe = async () => {
+    const asked = Date.now();
+    const look = `JSON.stringify({ url: location.href, estado: document.readyState, visivel: document.visibilityState,
+      desde: Math.round(performance.now()), velha: !!globalThis.isOld, ui: !!globalThis.ui,
+      titulo: document.querySelector('h1')?.textContent, texto: document.body?.innerText.slice(0, 600) })`;
+    const seen = (answer) => thrown(answer) ?? answer.result.value;
+    const page = await send('Runtime.evaluate', { expression: look }, 5_000).then(seen, (error) => error.message);
+    const store = `(async () => {
+      const locks = await navigator.locks.query();
+      const { usage, quota } = await navigator.storage.estimate();
+      const name = ({ name, mode }) => name + ' ' + mode;
+      return JSON.stringify({ travas: locks.held.map(name), fila: locks.pending.map(name), usage, quota });
+    })()`;
+    const ask = { expression: store, awaitPromise: true };
+    const disk = await send('Runtime.evaluate', ask, 5_000).then(seen, (error) => error.message);
+    const { targetInfos } = await browser.send('Target.getTargets', {}, undefined, 5_000).catch(() => ({ targetInfos: [] }));
+    const tabs = targetInfos.map(({ type, url }) => `${type} ${url}`);
+    return [
+      `agora, aos ${asked - start} ms (a resposta levou ${Date.now() - asked} ms)`,
+      `página: ${page}`,
+      `banco: ${disk}`,
+      `abertos: ${tabs.join(', ')}`,
+      ...past,
+    ].join('\n  ');
+  };
   await send('Page.enable');
   await send('Page.addScriptToEvaluateOnNewDocument', { source: script });
   await send('Page.navigate', { url });
   const run = async (expression) => (await send('Runtime.evaluate', { expression })).result.value;
-  /** Espera a expressão valer. No meio da navegação a consulta falha: ainda não vale. */
-  const until = async (what, expression) => {
-    const deadline = Date.now() + TIMEOUT;
-    while (Date.now() < deadline) {
-      if (await run(`Boolean(${expression})`).catch(() => false)) return;
-      await sleep(50);
+  /**
+   * Espera a expressão valer e diz em quantos ms valeu. No meio da navegação a consulta falha:
+   * ainda não vale. Com o Chrome fechado, desiste na hora.
+   */
+  const until = async (what, expression, most = TIMEOUT) => {
+    const start = Date.now();
+    let why = 'nada se perguntou';
+    let isGone = false;
+    while (!isGone && Date.now() - start < most) {
+      try {
+        const answer = await send('Runtime.evaluate', { expression: `Boolean(${expression})` });
+        if (answer.result.value === true) return Date.now() - start;
+        const error = thrown(answer);
+        why = error ? `a página respondeu com um erro: ${error}` : 'a página respondeu, e não era a esperada';
+      } catch (error) {
+        isGone = Boolean(error.isGone);
+        why = `o Chrome ${error.refused ? 'recusou a pergunta' : 'não respondeu'}: ${error.message}`;
+      }
+      if (!isGone) await sleep(50);
     }
-    throw new Error(`esperava ${what}`);
+    throw new Error(`esperava ${what}: ${why}\n  ${await describe()}`);
   };
   return { send, run, until };
 }
