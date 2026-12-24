@@ -131,8 +131,7 @@ fn Shell(notices: Option<Notices>) -> impl IntoView {
                 <Routes fallback=NotFound>
                     <Route path=path!("/") view=Decks/>
                     <Route path=path!("/deck/:id") view=DeckScreen/>
-                    <Route path=path!("/colecao") view=Collection/>
-                    <Route path=path!("/colecao/:place") view=Collection/>
+                    <Route path=path!("/colecao/:place?") view=Collection/>
                     <Route path=path!("/menus") view=Menus/>
                     <Route path=path!("/:screen") view=Pending/>
                 </Routes>

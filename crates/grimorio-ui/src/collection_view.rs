@@ -140,14 +140,14 @@ fn copies(count: u64) -> String {
 }
 
 fn describe(totals: Totals) -> String {
-    let mut text = copies(totals.copies);
-    if totals.proxies > 0 {
-        text = format!("{text} · {}", counted(totals.proxies, "proxy", "proxies"));
-    }
     if totals.copies + totals.proxies == 0 {
-        text = "Vazio".to_owned();
+        return "Vazio".to_owned();
     }
-    text
+    let text = copies(totals.copies);
+    if totals.proxies == 0 {
+        return text;
+    }
+    format!("{text} · {}", counted(totals.proxies, "proxy", "proxies"))
 }
 
 fn shelves_screen(shelves: RwSignal<Found<Shelves>>, tries: RwSignal<u32>) -> AnyView {
