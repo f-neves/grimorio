@@ -606,6 +606,7 @@ mod tests {
 
     #[test]
     fn every_backup_call_crosses_as_itself() {
+        let attempt = |at| ImportId(format!("00000000-0000-4000-8000-{at:012}"));
         let folder =
             std::env::temp_dir().join(format!("grimorio-calls-backup-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -627,7 +628,7 @@ mod tests {
         now(account.begin("ana".to_owned(), 1)).unwrap();
         send();
         now(remote.cancel()).unwrap();
-        let gone = now(remote.finish(ImportChoice::Everything, None));
+        let gone = now(remote.finish(attempt(1), ImportChoice::Everything, None));
         assert_eq!(gone.err(), Some(StoreError::ArrivalLost));
         let row = RawDeck {
             id: Some(1),
@@ -643,7 +644,6 @@ mod tests {
         let totals = now(remote.read()).unwrap();
         assert_eq!((totals.decks, totals.collection_copies), (1, 3));
         assert_eq!(now(remote.last()), Ok(None), "ler não grava");
-        let attempt = |at| ImportId(format!("00000000-0000-4000-8000-{at:012}"));
         let answer = now(remote.finish(attempt(1), ImportChoice::Decks, None)).unwrap();
         let done = match answer {
             BackupAnswer::Done(done) => Some(done),
