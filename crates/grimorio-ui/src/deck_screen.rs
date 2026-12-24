@@ -321,8 +321,8 @@ fn ImportWindow(modal: Modal, deck: OpenDeck, done: RwSignal<String>) -> impl In
             untrack(|| code.load());
         }
     });
-    let list = expect_context::<DeckList>();
-    let is_writing = Signal::derive(move || deck.is_writing() || list.is_writing());
+    let decks = expect_context::<OpenDecks>();
+    let is_writing = Signal::derive(move || decks.is_writing());
     // O botão tocado some, e o foco iria com ele.
     let retry = move |()| {
         focus_on(".part-wait");

@@ -76,6 +76,17 @@ const CASES = [
   ['devagar, sem parar', drip, false],
 ];
 
+// Enquanto `held` for uma lista, o que a página manda ao banco fica nela.
+const HOLD = `{
+  const { postMessage } = Worker.prototype;
+  globalThis.held = null;
+  Worker.prototype.postMessage = function (...args) {
+    if (held) held.push(() => postMessage.apply(this, args));
+    else postMessage.apply(this, args);
+  };
+}`;
+const RELEASE = 'held.splice(0).forEach((send) => send()); held = null;';
+
 /** Sem como conferir a soma, o pedaço nem é pedido, e a tela diz que não abriu. */
 async function proveNoDigest() {
   let parts = 0;
@@ -140,14 +151,7 @@ async function proveReload() {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(body);
     return true;
   };
-  // Enquanto `held` for uma lista, o que a página manda ao banco fica nela.
-  const script = `{
-    const { postMessage } = Worker.prototype;
-    globalThis.held = null;
-    Worker.prototype.postMessage = function (...args) {
-      if (held) held.push(() => postMessage.apply(this, args));
-      else postMessage.apply(this, args);
-    };
+  const script = `${HOLD} {
     globalThis.type = (text) => {
       const input = document.querySelector('dialog[open] input');
       input.value = text;
@@ -181,7 +185,7 @@ async function proveReload() {
     await until('a gravação pedida', `held.length && !document.querySelector('dialog[open]')`);
     await click('.deck-link');
     await until('"Recarregar" à espera da gravação', `${button}?.disabled`);
-    await run('held.splice(0).forEach((send) => send()); held = null;');
+    await run(RELEASE);
     await until('"Recarregar" depois da gravação', `${button} && !${button}.disabled`);
     hasRun = true;
   }, answer);
@@ -258,11 +262,12 @@ async function createDeck({ run, until }) {
 const inWindow = (label) => `[...document.querySelectorAll('dialog[open] button')]
   .find((button) => button.textContent.trim() === '${label}')`;
 
-async function openList({ run, until }) {
+async function pick({ run, until }, action) {
   await run(`document.querySelector('[aria-label="Menu do deck"]').click()`);
-  await until('o menu', inWindow('Importar lista'));
-  await run(`${inWindow('Importar lista')}.click()`);
+  await until('o menu', inWindow(action));
+  await run(`${inWindow(action)}.click()`);
 }
+const openList = (tab) => pick(tab, 'Importar lista');
 
 /** Quantas vezes cada pedaço é pedido. O `first` responde ao primeiro pedido do `data`. */
 function counter(first) {
@@ -314,7 +319,10 @@ async function proveList(first) {
   if (!hasRun) throw new Error('não rodou');
 }
 
-/** Com o site já em outra montagem, a janela manda recarregar, e o deck segue aberto. */
+/**
+ * Com o site já em outra montagem, a janela manda recarregar, e o deck segue aberto. Com uma
+ * mudança do deck por gravar, o botão espera.
+ */
 async function proveOldList() {
   let hasRun = false;
   let hasMoved = false;
@@ -327,11 +335,16 @@ async function proveOldList() {
     return true;
   };
   await withChrome(dist, async (browser, origin) => {
-    const tab = await openTab(browser, `${origin}/`);
+    const tab = await openTab(browser, `${origin}/`, HOLD);
     await createDeck(tab);
     hasMoved = true;
+    await tab.run('held = []');
+    await pick(tab, 'Marcar como virtual');
+    await tab.until('a gravação pedida', `held.length && !document.querySelector('dialog[open]')`);
     await openList(tab);
-    await tab.until('"Recarregar" na janela', inWindow('Recarregar'));
+    await tab.until('"Recarregar" à espera da gravação', `${inWindow('Recarregar')}?.disabled`);
+    await tab.run(RELEASE);
+    await tab.until('"Recarregar" depois da gravação', `${inWindow('Recarregar')}?.disabled === false`);
     await tab.until('o deck ainda aberto', `document.querySelector('.deck-layout')`);
     expect(1, 1, 1);
     hasRun = true;
@@ -341,7 +354,7 @@ async function proveOldList() {
 
 /**
  * O deck e a janela pedem o comum ao mesmo tempo, e ele vem uma vez. E ninguém espera por
- * ele para pedir o seu: aqui ele só é entregue depois que os outros dois já foram pedidos.
+ * ele para pedir o seu: aqui o deck e o comum só são entregues depois de pedidos os três.
  */
 async function proveTogether() {
   let hasRun = false;
@@ -353,7 +366,7 @@ async function proveTogether() {
   const answer = async (path) => {
     if (!(path in asked)) return false;
     asked[path] += 1;
-    if (path === common.path) await isFree;
+    if (path !== data.path) await isFree;
     return false;
   };
   const loader = files.find((file) => /^grimorio-web-wasm-split-.*\.js$/.test(file));

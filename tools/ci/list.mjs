@@ -5,6 +5,7 @@
 //
 //   node tools/ci/list.mjs <dist>
 import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { errorIn, openTab, sleep, withChrome } from './chrome.mjs';
 
 const ANSWERS = new URL('../../crates/grimorio-scryfall/tests/respostas/', import.meta.url);
@@ -64,8 +65,14 @@ function fakeScryfall(cards) {
   globalThis.falls = false;
   // Quantas vezes se pediu ao banco para pôr cartas.
   globalThis.writes = 0;
+  // Enquanto for uma lista, as quantidades trocadas ficam nela, sem chegar ao banco.
+  globalThis.held = null;
   const { postMessage } = Worker.prototype;
   Worker.prototype.postMessage = function (...args) {
+    if (held && JSON.stringify(args[0]).includes('set_quantity')) {
+      held.push(() => postMessage.apply(this, args));
+      return;
+    }
     if (/add_card|replace_cards/.test(JSON.stringify(args[0]))) globalThis.writes += 1;
     if (!falls) return postMessage.apply(this, args);
     globalThis.falls = false;
@@ -131,7 +138,23 @@ for (const [at, name] of ['Dupla Um', 'Dupla Dois'].entries()) {
 const script = `(${fakeScryfall})(${JSON.stringify([...cards.values()])}); (${tools})();`;
 
 const errors = [];
+// O site já é de outra montagem, e o arquivo da lista saiu de lá.
+let hasMoved = false;
 let hasRun = false;
+
+const dist = process.argv[2] ?? 'dist';
+const html = await readFile(join(dist, 'index.html'), 'utf8');
+const answer = (path, res) => {
+  if (!hasMoved) return false;
+  if (path === '/') {
+    const body = html.replace(/grimorio-web-[0-9a-f]+/g, 'grimorio-web-0');
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(body);
+    return true;
+  }
+  if (!path.startsWith('/grimorio-web-split-data-')) return false;
+  res.writeHead(404).end();
+  return true;
+};
 
 async function prove(browser, origin) {
   // As imagens das cartas são de fora, e aqui nenhuma vem.
@@ -306,7 +329,6 @@ async function prove(browser, origin) {
     expect('e não muda o deck', deck(3, 2), await run('ui.deck()'));
   };
 
-  // Depois da falha, "Tentar de novo" só existe enquanto a lista é a que falhou.
   // A carta da busca, com dois cliques na mesma hora.
   const addTwice = async () => {
     const copies = `[...document.querySelectorAll('.deck-cards .card-row')]
@@ -332,6 +354,41 @@ async function prove(browser, origin) {
     await until('o deck recarregado', `!globalThis.isOld && globalThis.ui?.deck()`);
     expect('e no banco há uma cópia a mais', before + 1, await run(copies));
   };
+
+  // Duas mudanças num deck, o banco sem responder, e o site já em outra montagem: a janela
+  // aberta noutro deck só deixa recarregar depois das duas. A página acabou de recarregar, e
+  // o arquivo da lista ainda não veio.
+  const leaveWriting = async () => {
+    await run('held = []');
+    for (const name of ['Opt', 'Contramágica']) {
+      await run(`document.querySelector('[aria-label^="Quantidade de ${name}:"]').click()`);
+      await until('a quantidade', `document.querySelector('dialog[open] .stepper')`);
+      await run(`document.querySelector('dialog[open] [aria-label="Uma a mais"]').click()`);
+      await run(`document.querySelector('dialog[open] form').requestSubmit()`);
+      await until('a janela fechada', `!document.querySelector('dialog[open]')`);
+    }
+    hasMoved = true;
+    await run('history.back()');
+    await until('a lista de decks', `document.querySelector('.fab[data-new-deck]')`);
+    await run(`document.querySelector('.fab').click()`);
+    await until('o nome do deck', `document.querySelector('dialog[open] input')`);
+    await run(`ui.type(document.querySelector('dialog[open] input'), 'Outro')`);
+    await run(`document.querySelector('dialog[open] input').form.requestSubmit()`);
+    await until('o outro deck', `!document.querySelector('.card-row') && document.querySelector('[aria-label="Menu do deck"]')`);
+    await run(`document.querySelector('[aria-label="Menu do deck"]').click()`);
+    await press('Importar lista');
+    await until('"Recarregar"', `ui.button('Recarregar')`);
+    expect('"Recarregar" espera o que falta gravar em outro deck', true, await run(`ui.button('Recarregar').disabled`));
+    // A primeira sai, e a segunda, que esperava por ela, é pedida.
+    await run('held.shift()()');
+    await until('a segunda mudança pedida', 'held.length === 1');
+    expect('também a segunda mudança', true, await run(`ui.button('Recarregar').disabled`));
+    await run('held.shift()()');
+    await until('"Recarregar" depois das duas', `!ui.button('Recarregar').disabled`);
+    console.log('passou "Recarregar" liberado depois das duas');
+  };
+
+  // Depois da falha, "Tentar de novo" só existe enquanto a lista é a que falhou.
   const changeAfterFailing = async () => {
     const fail = async () => {
       await run('falls = true');
@@ -438,7 +495,7 @@ async function prove(browser, origin) {
   const confirm = `[...document.querySelectorAll('dialog[open] button')].find((button) => button.textContent.trim() === 'Trocar')`;
   await run(`{ const swap = ${confirm}; writes = 0; swap.click(); swap.click(); }`);
   await until('a janela fechada, sem nada por gravar', isDone);
-  expect('dois cliques seguidos trocam uma vez', 1, await run('writes'));
+  expect('com dois cliques, a pergunta da troca só responde uma vez', 1, await run('writes'));
   const less = 'Quantidades trocadas pelas da lista. O deck tem agora 8 cartas.';
   await saved('a quantidade trocada', deck(3, 2), less);
 
@@ -483,11 +540,12 @@ async function prove(browser, origin) {
   console.log(`tarefa mais longa com ${BIG} linhas: ${checking} ms na conferência, ${adding} ms no somar, ${opening} ms ao abrir o deck`);
   await send('Emulation.setCPUThrottlingRate', { rate: 1 });
   await addTwice();
+  await leaveWriting();
   hasRun = true;
 }
 
 try {
-  await withChrome(process.argv[2] ?? 'dist', prove);
+  await withChrome(dist, prove, answer);
   if (!hasRun) throw new Error('não rodou');
   if (errors.length) throw new Error(`erros no console: ${errors.join('; ')}`);
 } catch (error) {
