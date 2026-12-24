@@ -47,7 +47,7 @@ export const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
  * devolve true se já cuidou dele. Toda resposta leva os cabeçalhos de segurança da
  * publicação: o que eles barram aparece como erro no console.
  */
-async function serve(dist, answer) {
+export async function serve(dist, answer) {
   const security = securityHeaders(await readFile(join(dist, 'index.html'), 'utf8'));
   const server = createServer(async (req, res) => {
     const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
@@ -87,7 +87,7 @@ function findChrome() {
 }
 
 /** Abre o Chrome e fala com ele por um cano: se este programa morrer, o Chrome fecha. */
-function launch(profile) {
+export function launch(profile) {
   const chrome = spawn(
     findChrome(),
     [
@@ -279,8 +279,9 @@ export async function openTab(browser, url, script = '') {
       await sleep(300);
     }
     const start = Date.now();
-    let back = 'não voltou em 60 s';
-    while (Date.now() - start < 60_000) {
+    const limit = Number(process.env.DIAG_LIMIT ?? 60) * 1000;
+    let back = `não voltou em ${limit / 1000} s`;
+    while (Date.now() - start < limit) {
       if (await send('Runtime.evaluate', { expression: '1' }, 5_000).then(() => true, () => false)) {
         back = `voltou a responder ${Date.now() - start} ms depois`;
         break;
@@ -334,7 +335,7 @@ export async function openTab(browser, url, script = '') {
     }
     throw new Error(`esperava ${what}\n  ${await describe()}`);
   };
-  return { send, run, until };
+  return { send, run, until, describe };
 }
 
 /** Serve o dist/, abre um Chrome com perfil novo, roda o `work` e fecha tudo. */
