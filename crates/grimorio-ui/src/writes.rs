@@ -36,7 +36,10 @@ pub(crate) enum Fate {
     /// Na fila, no banco ou sem resposta: ainda não se sabe.
     Waiting,
     Saved,
+    /// Não entrou.
     Failed,
+    /// O banco caiu, e não dá para dizer se entrou.
+    Unknown,
 }
 
 /// Como mostrar o que ainda não foi gravado.
@@ -48,15 +51,15 @@ pub(crate) enum Mark {
 }
 
 /// A mudança está no que o banco tem agora? Recebe o que se sabia antes de pedir e o
-/// que a leitura trouxe.
-pub(crate) type Landed<S> = Arc<dyn Fn(&S, &S) -> bool + Send + Sync>;
+/// que a leitura trouxe. `None` quando não dá para dizer: aí não se oferece repetir.
+pub(crate) type Landed<S> = Arc<dyn Fn(&S, &S) -> Option<bool> + Send + Sync>;
 
 /// Para a mudança que, feita de novo, não muda nada.
 pub(crate) fn landed_by<S: Clone + PartialEq + 'static>(preview: Change<S>) -> Landed<S> {
     Arc::new(move |_, now| {
         let mut again = now.clone();
         preview(&mut again);
-        again == *now
+        Some(again == *now)
     })
 }
 
@@ -200,6 +203,11 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
 
     fn failure(self) -> Failure {
         self.notices.with_value(|notices| notices.failure)
+    }
+
+    /// Tira o "Tentar de novo" da gravação que falhou: repetida, gravaria o que já mudou.
+    pub(crate) fn drop_retry(self, fate: &ArcRwSignal<Fate>) {
+        self.failure().drop_retry(fate);
     }
 
     /// A leitura não chegou, ou a última falhou.
@@ -357,14 +365,14 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         let Some((write, before)) = doubtful else {
             return;
         };
-        match now {
-            Some(now) if (write.landed)(&before, now) => {
+        match now.and_then(|now| (write.landed)(&before, now)) {
+            Some(true) => {
                 write.tell(Fate::Saved);
                 if write.needs_answer && self.is_newest(&write) {
                     self.push(write);
                 }
             }
-            now => self.report(write, &StoreError::Interrupted, now.is_some()),
+            landed => self.report(write, &StoreError::Interrupted, landed.is_some()),
         }
     }
 
@@ -377,7 +385,11 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
     }
 
     fn report(self, write: Write<S>, error: &StoreError, can_repeat: bool) {
-        write.tell(Fate::Failed);
+        write.tell(if can_repeat {
+            Fate::Failed
+        } else {
+            Fate::Unknown
+        });
         let again = write.clone();
         let retry: Retry = Arc::new(move || {
             self.failure().access.revive();

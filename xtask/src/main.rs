@@ -3,7 +3,7 @@
 //! - `scan`: varre arquivos versionados e commits atrás do que não pode entrar
 //!   no repositório.
 //! - `wasm <dist>`: confere o tamanho e as extensões do WebAssembly do site
-//!   montado.
+//!   ou do aplicativo montado.
 //! - `account`: confere, antes da montagem, o endereço e a chave da conta que entram nela.
 //! - `account <tauri.conf.json> <saída>`: o mesmo, e escreve o que muda na política de
 //!   segurança do aplicativo.
