@@ -2,7 +2,7 @@
 // roteiros app-upgrade.mjs e app-deck.mjs têm em comum.
 //
 // Os toques são eventos na página, e não dedos na tela. O Voltar é o do Android.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -179,6 +179,13 @@ export async function ask(call) {
   return answer.Ok;
 }
 
+const CUTTER = `n=0; while [ $n -lt 3000000 ]; do n=$((n+1)); if [ -s ${DATABASE}-journal ]; then b=x; read -r -N 1 b < ${DATABASE}-journal 2>/dev/null; if [ -n "$b" ] && [ "$b" != x ]; then i=0; while [ $i -lt $2 ]; do i=$((i+1)); done; kill -9 $1; exit; fi; fi; done`;
+/** Encerra o aplicativo um instante depois de o diário do banco passar a valer. A espera são voltas de um laço. */
+export function cutDuringWrite(wait) {
+  const cutter = spawn(ADB, ['shell', `su 0 sh -s ${pid()} ${wait}`], { stdio: ['pipe', 'ignore', 'ignore'] });
+  cutter.stdin.end(CUTTER);
+  return cutter;
+}
 /** Cópia do banco, com o aplicativo parado. O diário vai junto: sem ele, a cópia pode estar pela metade. */
 export function copyDatabase(name) {
   const file = at(`${name}.db`);
