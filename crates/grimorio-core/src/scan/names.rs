@@ -25,6 +25,8 @@ pub struct NameMatch {
 
 /// Menos que isto, o texto é símbolo de mana ou sujeira. "Ow" e "X" ficam para a busca.
 const SHORTEST: usize = 3;
+/// O nome mais comprido que só vale exato: em quatro letras, uma errada já é outro nome.
+const EXACT: usize = 4;
 /// Quantas letras erradas um nome aguenta. Não foi medido.
 const FARTHEST: usize = 2;
 
@@ -53,9 +55,17 @@ impl NameBook {
             found.exact.clone_from(cards);
         }
         let most = if letters.len() <= 6 { 1 } else { FARTHEST };
+        // Do nome exato, as vizinhas entram com qualquer tamanho: é o que faz perguntar.
+        let is_exact = !found.exact.is_empty();
+        if !is_exact && letters.len() <= EXACT {
+            return found;
+        }
+        let shortest = if is_exact { 0 } else { EXACT + 1 };
         let lengths = letters.len() - most..=letters.len() + most;
         for name in self.by_length.range(lengths).flat_map(|(_, names)| names) {
-            if let Some(changed) = distance(&letters, name, most) {
+            if name.len() >= shortest
+                && let Some(changed) = distance(&letters, name, most)
+            {
                 self.add_near(&mut found, &name.iter().collect::<String>(), changed);
             }
         }
@@ -147,9 +157,18 @@ mod tests {
         assert_eq!(near("Rampani Growlh"), [(CardNo(3), 2)]);
         assert_eq!(near("Crescimento Desen"), [(CardNo(3), 2)]);
         assert_eq!(near("Crescimento"), [], "é pouco nome");
-        assert_eq!(near("Op1"), [(CardNo(5), 1)]);
-        for nothing in ["", "2", "Op", "Monster // Sorcerer"] {
+        for nothing in ["", "2", "Op", "Op1", "Optar", "Fog0", "Monster // Sorcerer"] {
             assert_eq!(book.find(nothing), NameMatch::default(), "{nothing}");
         }
+    }
+
+    #[test]
+    fn short_names_are_exact_or_nothing() {
+        let book = NameBook::new([("Raio", CardNo(1)), ("Rato", CardNo(2))]);
+        assert_eq!(book.find("Raia"), NameMatch::default());
+        let found = book.find("Raio");
+        assert_eq!(found.exact, BTreeSet::from([CardNo(1)]));
+        // A vizinha continua fazendo o modo do nome perguntar.
+        assert_eq!(found.near, BTreeMap::from([(CardNo(2), 1)]));
     }
 }

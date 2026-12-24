@@ -27,7 +27,8 @@ impl ScanIndex for Fake {
     }
 }
 
-const NAMES: [(&str, u32); 10] = [
+const NAMES: [(&str, u32); 11] = [
+    ("Forest Path", 9),
     ("Lantern Keeper", 1),
     ("Guardiã da Lanterna", 1),
     ("Quiet Harbor", 2),
@@ -57,6 +58,7 @@ fn print(card: u32, set: &str, number: &str, year: u32) -> Print {
         kind: PrintKind::Regular,
         printed_set: set.to_owned(),
         printed_number: number.to_owned(),
+        printed_total: (set == "neo").then_some(302),
         langs: vec![
             lang("en", Some(format!("{set}-{number}-en"))),
             lang("ja", None),
@@ -85,6 +87,8 @@ fn index() -> Fake {
         print(4, "soa", "200", 2026),
         print(4, "soa", "201", 2026),
         print(5, "neo", "300", 2022),
+        print(9, "soa", "329", 2026),
+        print(9, "soa", "39", 2026),
         print(6, "soa", "90", 2026),
         print(7, "neo", "91", 2022),
     ];
@@ -225,7 +229,12 @@ fn the_wait_ends() {
     let mut reading = CardReading::default();
     let decide = |reading: &CardReading, now| reading.decide(now, &index, &limits(), &[]).unwrap();
     assert!(!decide(&reading, 9_000).is_final, "nenhum quadro ainda");
-    reading.push(&frame(0, "Alarmar", "U 0200\nSOA • EN"), &index);
+    // O quadro em que nada se leu não começa a contar.
+    reading.push(&frame(0, "", " "), &index);
+    assert!(!decide(&reading, 9_000).is_final);
+    let mut first = frame(1, "Alarmar", "U 0200\nSOA • EN");
+    first.at_ms = 1_000;
+    reading.push(&first, &index);
     assert!(!decide(&reading, 999 + PATIENCE_MS).is_final);
     assert!(decide(&reading, 1_000 + PATIENCE_MS).is_final);
     // Um quadro novo não recomeça a espera.
@@ -371,5 +380,120 @@ fn nothing_to_say() {
             assert_eq!(decision.outcome, Outcome::NoAnswer);
             assert_eq!((decision.why, decision.is_final), (why, false));
         }
+    }
+}
+
+/// Os achados da primeira leitura das regras: cada um entrava, ou respondia outra coisa.
+mod review {
+    use super::*;
+
+    fn no_promos() -> Limits {
+        Limits {
+            no_promos: true,
+            ..limits()
+        }
+    }
+
+    /// A ficha tem o nome e o número da carta. Só o T e o total a separam.
+    #[test]
+    fn a_token_never_enters_alone() {
+        let decision = decide_with(&[("Alarma", "0010/025 T\nNEO • EN")], &no_promos(), &[]);
+        assert_eq!(decision.why, Why::TokenFooter);
+        assert!(!has_entered(&decision) && decision.maybe_token && decision.is_final);
+        assert_eq!(prints(&decision), ["neo 10"]);
+
+        // Sem o T, o total.
+        let decision = decide_with(&[("Alarma", "0010/025\nNEO • EN")], &no_promos(), &[]);
+        assert_eq!(decision.why, Why::TotalDiffers);
+        assert!(!has_entered(&decision) && decision.maybe_token);
+        let right = ("Alarma", "0010/302 R\nNEO • EN");
+        assert!(has_entered(&decide_with(&[right], &no_promos(), &[])));
+        // Um quadro bom não apaga o que o outro leu.
+        for bad in ["0010/025\nNEO • EN", "0010/302 T", "0010/025"] {
+            let decision = decide_with(&[right, ("Alarma", bad), right], &no_promos(), &[]);
+            assert!(!has_entered(&decision), "{bad}");
+        }
+
+        // A que não tem nome de carta também diz que é ficha.
+        let decision = decide(&[("Zzyzx qqq", "001/025 T\nNEO • EN")]);
+        assert_eq!(decision.why, Why::TokenFooter);
+        assert_eq!(decision.outcome, Outcome::NoAnswer);
+
+        let by_name = Limits {
+            mode: ScanMode::Name,
+            ..limits()
+        };
+        let frames = [("Lantern Keeper", "001/025 T\nNEO • EN")];
+        let decision = decide_with(&frames, &by_name, &[]);
+        assert_eq!(decision.why, Why::TokenFooter);
+        assert!(!has_entered(&decision));
+    }
+
+    #[test]
+    fn art_says_the_card_and_not_the_edition() {
+        let art = [print(3, "neo", "10", 2022)];
+        let frames = [("静かな港", "0010/302 R\nNEO • JP")];
+        let decision = decide_with(&frames, &limits(), &art);
+        assert_eq!(decision.why, Why::TwinPrintings);
+        assert_eq!(prints(&decision), ["neo 10", "pneo 10p", "plst NEO-10"]);
+        assert!(decide_with(&frames, &no_promos(), &art).by_choice);
+    }
+
+    #[test]
+    fn an_exact_name_is_never_ignored() {
+        let art = [print(1, "soa", "71", 2026)];
+        let frames = [("Quiet Harbor", "U 0071\nSOA • EN")];
+        let decision = decide_with(&frames, &limits(), &art);
+        assert_eq!(decision.why, Why::FooterOfAnotherCard);
+        assert!(!has_entered(&decision));
+    }
+
+    #[test]
+    fn a_promo_footer_shows_the_promos() {
+        let frames = [("Alarma", "P 0001 Promo\nPRM ★ EN")];
+        let decision = decide_with(&frames, &no_promos(), &[]);
+        assert_eq!(decision.why, Why::PromoFooter);
+        assert_eq!(
+            prints(&decision).first().map(String::as_str),
+            Some("pneo 10p")
+        );
+    }
+
+    #[test]
+    fn a_lost_sign_is_as_bad_as_a_changed_one() {
+        let short = ("Forest Path", "C 039\nSOA • EN");
+        let decision = decide(&[short]);
+        assert_eq!(decision.why, Why::NeedsAnotherFrame);
+        assert_eq!(prints(&decision), ["soa 39", "soa 329"]);
+        assert!(has_entered(&decide(&[short, short])));
+        let one = |number: &str| print(9, "soa", number, 2026);
+        for (a, b) in [("29", "1029"), ("71", "171"), ("1", "10"), ("71", "72")] {
+            assert!(is_one_sign_away(&one(a), &one(b)), "{a} {b}");
+            assert!(is_one_sign_away(&one(b), &one(a)), "{b} {a}");
+        }
+        for (a, b) in [("71", "71"), ("71", "85"), ("12", "345")] {
+            assert!(!is_one_sign_away(&one(a), &one(b)), "{a} {b}");
+        }
+        assert!(is_one_sign_away(&one("7"), &print(9, "so", "7", 2026)));
+    }
+
+    /// Mesmo que o outro rodapé não seja de carta nenhuma.
+    #[test]
+    fn another_reading_asks_for_a_second_frame() {
+        let right = ("Lantern Keeper", "U 0071\nSOA • EN");
+        for other in ["U 0555\nSOA • EN", "U 0555", "U 0071\nXYZ • EN"] {
+            let other = ("Lantern Keeper", other);
+            let decision = decide(&[right, other]);
+            assert_eq!(decision.why, Why::NeedsAnotherFrame, "{other:?}");
+            assert_eq!(prints(&decision), ["soa 71"]);
+            assert!(has_entered(&decide(&[right, other, right])), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_footer_the_index_lacks_says_so_without_a_name() {
+        let decision = decide(&[("静かな港", "U 0555\nSOA • JP")]);
+        assert_eq!(decision.why, Why::FooterNotInIndex);
+        assert_eq!(decision.outcome, Outcome::NoAnswer);
     }
 }

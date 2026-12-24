@@ -149,6 +149,17 @@ fn number(text: &str, lengths: std::ops::RangeInclusive<usize>) -> Option<Field>
     })
 }
 
+/// "TM & © 2024 Wizards", com o © lido como C, tem cara de "C 0010". Sozinho na linha é número:
+/// há coleção com mais de duas mil cartas.
+fn is_year(words: &[Word<'_>], number: &Field) -> bool {
+    let mut read = number.literal.iter().chain(&number.guesses);
+    let is_date = |number: &String| {
+        let year = number.parse().unwrap_or(0);
+        (1993..2100).contains(&year)
+    };
+    words.len() > 2 && read.any(is_date)
+}
+
 /// "0123/280 R", "U 0071", "210 R" ou "0071".
 fn read_number(words: &[Word<'_>], reading: &mut FooterReading) {
     let rarity = |at: usize| {
@@ -172,7 +183,8 @@ fn read_number(words: &[Word<'_>], reading: &mut FooterReading) {
         if !is_letter || !letter.after.is_empty() {
             continue;
         }
-        if let Some(read) = number(digits.text, 3..=4) {
+        let read = number(digits.text, 3..=4);
+        if let Some(read) = read.filter(|read| !is_year(words, read)) {
             reading.number = read;
             reading.rarity = rarity(at);
             reading.is_promo |= letter.text == "P";
@@ -188,8 +200,10 @@ fn read_number(words: &[Word<'_>], reading: &mut FooterReading) {
             _ if word.after.is_empty() => (word.text, rarity(at + 1)),
             _ => continue,
         };
-        if letter.is_some() && is_digits(digits, 1..=4) {
-            reading.number.literal = Some(without_zeros(digits));
+        let read = number(digits, 1..=4).filter(|read| read.literal.is_some());
+        let read = read.filter(|read| !is_year(words, read));
+        if let (Some(_), Some(read)) = (letter, read) {
+            reading.number = read;
             reading.rarity = letter;
             return;
         }
@@ -418,6 +432,8 @@ mod tests {
             ("210 R\nNEO •", ["neo", "210", "", "R"]),
             ("210R\n40K · EN", ["40k", "210", "en", "R"]),
             ("0071", ["", "71", "", ""]),
+            ("001/025 T\nNEO • EN", ["neo", "1", "en", "T"]),
+            ("C 2024\nSOA • EN", ["soa", "2024", "en", "C"]),
         ] {
             assert_eq!(literal(text), expected, "{text}");
             assert_eq!(guesses(text), (vec![], vec![]), "{text}");
@@ -443,6 +459,10 @@ mod tests {
     fn what_is_not_a_footer() {
         for text in [
             "TM & © 2026 Wizards of the Coast",
+            "TM & C 2024 Wizards of the Coast",
+            "C 2024 Wizards of the Coast",
+            "TM & C 2O24 Wizards",
+            "2024 M Wizards",
             "Alvo DE criatura",
             "Destrua a criatura alvo\nXYZENFOO",
             "JOAO DE SOUZA",

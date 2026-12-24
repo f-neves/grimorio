@@ -256,11 +256,13 @@ Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-
 Módulo `scan`: que carta a câmera está vendo, pelo texto lido. Não recebe imagem, não consulta relógio nem rede. Roda no lado nativo do aplicativo; a página recebe só a `Decision`.
 
 - `CardReading::push(quadro, índice)` junta um `FrameText` (texto cru e posição das linhas da faixa do nome e de cada recorte do rodapé). Uma `CardReading` por carta: carta nova, leitura nova.
-- `CardReading::decide(agora, índice, limites, arte)` responde pelo que já se leu. `is_final` falso quer dizer que outro quadro ainda pode melhorar a resposta: a tela não pergunta ainda. Passado `Limits::patience_ms` desde o primeiro quadro, toda resposta é final, e por isso quem chama repete a chamada quando o prazo passa, mesmo sem quadro novo. Sem nenhum quadro não há prazo.
+- `CardReading::decide(agora, índice, limites, arte)` responde pelo que já se leu. `is_final` falso quer dizer que outro quadro ainda pode melhorar a resposta: a tela não pergunta ainda. `FrameText::at_ms` só cresce. A espera começa no primeiro quadro em que se leu algum texto; o quadro vazio não a inicia. Passado `Limits::patience_ms` dali, toda resposta é final, e por isso quem chama repete a chamada quando o prazo passa, mesmo sem quadro novo. Sem nada lido não há prazo.
 - Só entra sem perguntar (`Outcome::Enter`) a impressão cujo código e número foram lidos sem trocar sinal, existem no índice, são da carta do nome (ou da arte) e não têm outra possível, contadas as promos e a The List em qualquer idioma. O que se lê com O por 0, I por 1 e parecidos, ou colado, só ordena a lista. Repetir a leitura não prova nada.
-- Se um sinal errado levaria a outra impressão da mesma carta, são precisos dois quadros iguais, e nenhum que leia outro rodapé da carta (`NeedsAnotherFrame`).
+- A arte diz que carta é, e nunca a edição. Nome exato de outra carta faz perguntar, digam o rodapé e a arte o que disserem.
+- São precisos dois quadros iguais (`NeedsAnotherFrame`) se um sinal trocado ou perdido levaria a outra impressão da mesma carta, ou se algum recorte leu outro código ou outro número, exista ele ou não. Dois rodapés da mesma carta sempre perguntam.
+- **Ficha** pode ter nome e número de carta. Rodapé com T, em qualquer quadro e nos dois modos, nunca entra sozinho (`TokenFooter`), nem o que traz um total diferente do da edição (`TotalDiffers`). Nos dois casos `maybe_token` pede à tela a resposta "é uma ficha": o índice só tem cartas.
 - `Limits` não tem valor padrão. `no_promos` é a palavra da pessoa de que na pilha não há promo nem The List; a carta que só entrou por isso vem com `by_choice`.
-- No modo `Name` a carta entra sem edição, e um nome a uma letra de outro pergunta, mesmo exato.
+- No modo `Name` a carta entra sem edição, e um nome a uma letra de outro pergunta, mesmo exato. Nome de até quatro letras só vale exato.
 - `Why` é para o registro e para a tela escolher a frase. `maybe_foil` e o idioma são sugestões.
 - `ScanIndex` é o índice de impressões no aparelho; `CardNo` só vale para o arquivo aberto.
 
