@@ -83,6 +83,8 @@ const deck = [
   card('Zumbi', { colors: 'B', type_line: 'Creature \u2014 Zombie', mana_value: 1, quantity: 4, set_code: '3ed', added_at: 60, price: 0 }),
 ];
 const modes = ['date-desc', 'date-asc', 'name', 'color', 'cmc', 'price', 'qty', 'set'];
+/** Decisão do autor: sem preço em dólar, não há por que ordenar. O valor gravado cai na ordem padrão. */
+const noPrice = 'não se ordena por preço';
 
 /** Nomes para a ordem alfabética: pares que diferem em acento, caixa, espaço e pontuação. */
 const collation = [
@@ -314,7 +316,7 @@ export const cases = {
 
   cardSort: {
     colorRank: { run: (m, c) => m.colorRank(c), inputs: one(deck) },
-    sortTitle: { run: (m, mode) => m.sortTitle(mode), inputs: one(modes) },
+    sortTitle: { run: (m, mode) => m.sortTitle(mode), inputs: changed(one(modes), noPrice, { price: null }) },
     // Saída: a posição de cada carta na lista original, já ordenada.
     ordena: {
       run: (m, [mode, cards]) => {
@@ -322,7 +324,9 @@ export const cases = {
         return cards.map((c, i) => ({ ...c, i })).sort(compare).map((c) => c.i);
       },
       inputs: [
-        ...one(modes.filter((m) => m !== 'set' && m !== 'color').flatMap((mode) => [[mode, deck], [mode, [...deck].reverse()]])),
+        ...one(modes.filter((m) => m !== 'set' && m !== 'color').flatMap((mode) => [[mode, deck], [mode, [...deck].reverse()]])).map((c) =>
+          c.entrada[0] === 'price' ? { ...c, mudanca: noPrice, esperado: null } : c,
+        ),
         { entrada: ['color', deck], mudanca: 'cor desconhecida é incolor', esperado: [7, 4, 13, 1, 0, 12, 5, 6, 10, 8, 9, 2, 11, 3] },
         {
           entrada: ['color', [...deck].reverse()],

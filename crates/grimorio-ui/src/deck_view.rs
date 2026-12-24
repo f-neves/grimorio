@@ -95,7 +95,6 @@ pub(crate) fn sections(
             quantity: card.quantity.into(),
             set_code: printing.map(|printing| &*printing.set_code),
             added_at: card.added_at,
-            price: None,
         }
     });
     let section = |title, belongs: &dyn Fn(&DeckCard) -> bool| {

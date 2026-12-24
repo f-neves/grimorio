@@ -278,7 +278,6 @@ fn sortable<'a>(card: &'a Value, colors: Option<&'a [Color]>) -> SortableCard<'a
         quantity: card["quantity"].as_i64().unwrap(),
         set_code: card["set_code"].as_str(),
         added_at: card["added_at"].as_i64().unwrap(),
-        price: card["price"].as_f64(),
     }
 }
 
@@ -289,7 +288,7 @@ fn card_sort() {
         json!(color_rank(colors.as_deref(), i["type_line"].as_str()))
     });
     check("cardSort", "sortTitle", |i| {
-        json!(SortMode::from_code(i.as_str().unwrap()).unwrap().title())
+        json!(SortMode::from_code(i.as_str().unwrap()).map(SortMode::title))
     });
     check("cardSort", "ordena", |i| {
         let cards = i[1].as_array().unwrap().iter();
@@ -297,7 +296,9 @@ fn card_sort() {
             .enumerate()
             .map(|(at, card)| (at, card, letters(&card["colors"])))
             .collect();
-        let mode = SortMode::from_code(i[0].as_str().unwrap()).unwrap();
+        let Some(mode) = SortMode::from_code(i[0].as_str().unwrap()) else {
+            return Value::Null;
+        };
         sort_cards(&mut cards, mode, |(_, card, colors)| {
             sortable(card, colors.as_deref())
         });
