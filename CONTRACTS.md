@@ -47,6 +47,7 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 | `clear` | deck | `CardsWritten` |
 | `move_cards` | cartas, zona | `CardsWritten` |
 | `set_proxy` | cartas, sim ou não | `CardsWritten` |
+| `tag_cards` | cartas, `TagEdit`: as etiquetas a pôr e a tirar | `CardsWritten`, só com as linhas que mudaram |
 | `set_printings` | `PrintingChange` por carta: troca de edição ou pendente identificada | `CardsWritten` |
 | `replace_cards` | deck, a lista já resolvida | `CardsWritten` |
 | `lacks_card_data` | | se há carta, nos decks ou na coleção, sem os dados da impressão e que valha pedir agora |

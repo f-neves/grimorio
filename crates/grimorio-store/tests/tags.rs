@@ -429,7 +429,7 @@ fn failures_change_nothing(file: &File) {
             store.tag_collection(&ids, &combo).map(drop)
         }),
         ("pôr no deck", 1, |store| {
-            let deck = store.list_decks()?.remove(0).deck.id;
+            let deck = store.list_decks()?.remove(0).id;
             let id = store.read_deck(&deck)?.cards.remove(0).id;
             store
                 .tag_cards(&[id], &edit(&[&key("u:combo")], &[]))

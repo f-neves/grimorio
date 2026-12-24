@@ -323,6 +323,7 @@ mod tests {
         CardIndex, IndexFile, KnownCards, LearnedPrinting, UnknownPrinting,
     };
     use grimorio_core::storage::{Reply, StoreError, StoreStatus};
+    use grimorio_core::tags::{TagChange, TagEdit, TagStore};
     use grimorio_store::{BackupFolder, Store};
     use rusqlite::Connection;
 
