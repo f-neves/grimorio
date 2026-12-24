@@ -24,8 +24,19 @@ OPENS = re.compile(
     r"|Landroid/media/MediaPlayer;\.setDataSource|Lokhttp3?/|Lorg/chromium/net/"
 )
 OURS = ("Lcom/neves/grimorio/prova/Sender", "Lcom/neves/grimorio/prova/HomeNetwork")
-# Leem arquivos de dentro do próprio APK pelo endereço deles, e não a rede.
-LOCAL = {"Lkotlin/io/TextStreamsKt;", "Lkotlinx/coroutines/internal/FastServiceLoader;"}
+# Casos conferidos um a um: quem chama, o que chama, e por que não é uma conexão do aplicativo.
+KNOWN = {
+    # Lê, de dentro do próprio APK, a lista de serviços.
+    ("Lkotlinx/coroutines/internal/FastServiceLoader;", "Ljava/net/URL;.open"),
+    # Abrem o endereço que o aplicativo der. O aplicativo não chama nenhum dos dois.
+    ("Lkotlin/io/TextStreamsKt;", "Ljava/net/URL;.open"),
+    ("Lcom/google/common/io/Resources$UrlByteSource;", "Ljava/net/URL;.open"),
+    # Embrulha uma conexão que já existe, para medir o tráfego dela.
+    ("Landroidx/core/net/DatagramSocketWrapper;", "Ljava/net/Socket;.<init>"),
+    # Procura endereços de rua num texto, sem abrir página.
+    ("Landroidx/core/text/util/LinkifyCompat;", "Landroid/webkit/WebView;"),
+}
+USES = re.compile(r"Lkotlin/io/TextStreamsKt;\.readBytes:|Lcom/google/common/io/Resources;|Landroidx/core/net/|Landroidx/core/text/util/LinkifyCompat;")
 NATIVE = {"socket", "connect", "getaddrinfo", "gethostbyname", "sendto", "sendmsg", "android_getaddrinfofornetwork"}
 
 
@@ -56,10 +67,12 @@ with zipfile.ZipFile(sys.argv[1]) as apk, tempfile.TemporaryDirectory() as folde
             for line in dump.stdout:
                 if "Class descriptor" in line:
                     owner = line.split("'")[1]
+                elif "invoke-" in line and owner.startswith("Lcom/neves/") and USES.search(line):
+                    found.append(f"{owner} usa um dos casos conhecidos: {line.split('}, ')[-1].strip()}")
                 elif "invoke-" in line and (call := OPENS.search(line)):
                     if owner.startswith(OURS):
                         ours.add(call[0])
-                    elif not (owner in LOCAL and call[0] == "Ljava/net/URL;.open"):
+                    elif (owner, call[0]) not in KNOWN:
                         found.append(f"{owner} chama {call[0]}")
             if dump.wait():
                 sys.exit("o dexdump falhou")
