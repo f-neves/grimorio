@@ -33,6 +33,8 @@ pub enum StoreError {
     NotFound,
     /// Já existe outro com este nome.
     NameTaken,
+    /// O usuário já tem todas as etiquetas que cabem.
+    TooManyTags,
     /// O pedido não faz sentido, como uma carta sem nome.
     Invalid(Cow<'static, str>),
     /// Falha do banco ou do caminho até ele. O texto é para diagnóstico.
@@ -54,6 +56,10 @@ impl fmt::Display for StoreError {
             }
             Self::NotFound => write!(f, "não encontrado"),
             Self::NameTaken => write!(f, "já existe outro com este nome"),
+            Self::TooManyTags => write!(
+                f,
+                "já são 5 mil etiquetas, contando as importadas, o máximo"
+            ),
             Self::Invalid(reason) => write!(f, "pedido inválido: {reason}"),
             Self::Failed(detail) => write!(f, "falha no banco: {detail}"),
         }
