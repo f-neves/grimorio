@@ -223,7 +223,7 @@ impl BackupStore for MemoryBackup {
         self.store.reply("finish", move |decks| {
             let mut arriving = arriving.borrow_mut();
             if arriving.size == 0 {
-                return Err(refused("pedaço de backup sem começo"));
+                return Err(StoreError::ArrivalLost);
             }
             if confirmation.is_none()
                 && let Some(question) = question()

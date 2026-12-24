@@ -43,8 +43,7 @@ const PART: u32 = 1024 * 1024;
 /// toque de quem tocou duas vezes em "Trazer".
 const HOLD: Duration = Duration::from_millis(600);
 
-/// O que o banco diz quando não tem mais o arquivo, como depois de outra aba o usar.
-const NO_FILE: &str = "pedaço de backup sem começo";
+/// Quando o banco não tem mais o arquivo, como depois de outra aba o usar.
 const LOST: &str = "O arquivo se perdeu no caminho. Escolha de novo.";
 
 /// Muda a cada arquivo, seja qual for a janela que o mandou: o banco só guarda um, e quem
@@ -206,7 +205,7 @@ impl Backup {
     /// Por que não deu, numa frase inteira.
     fn explain(self, error: &StoreError) -> String {
         match error {
-            StoreError::Invalid(reason) if reason == NO_FILE => LOST.to_owned(),
+            StoreError::ArrivalLost => LOST.to_owned(),
             StoreError::Invalid(reason) => sentence(reason),
             error => self.access.explain(error),
         }
@@ -262,7 +261,10 @@ impl Backup {
                     let after = store.last().await;
                     let has_entered = match (&error, before, after) {
                         // Estes vêm antes de o banco gravar.
-                        (StoreError::Invalid(_) | StoreError::InUse, ..) => Some(false),
+                        (
+                            StoreError::Invalid(_) | StoreError::ArrivalLost | StoreError::InUse,
+                            ..,
+                        ) => Some(false),
                         (_, Ok(before), Ok(after)) => Some(before != after),
                         // A resposta se perdeu, ou não se entendeu.
                         (StoreError::Interrupted | StoreError::OutdatedPage, ..) => None,

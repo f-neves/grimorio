@@ -238,7 +238,7 @@ await prove(out, {
       // Deixa 100 MB, menos do que o arquivo pede.
       root(`fallocate -l ${(free - 100 * 1024) * 1024} ${FILLER}`);
       const answer = await ask({ Backup: { begin: { bytes: size } } });
-      if (!/não há espaço livre/.test(answer.Err?.Invalid)) throw new Error(`respondeu ${JSON.stringify(answer)}`);
+      if (answer.Err !== 'NoSpace') throw new Error(`respondeu ${JSON.stringify(answer)}`);
       isClean();
     } finally {
       root(`rm -f ${FILLER}`);
