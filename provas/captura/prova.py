@@ -1,6 +1,8 @@
 """Usa o Prova Captura como uma pessoa usaria, num emulador já ligado, e confere o que ficou no disco.
 
-    python prova.py <captura-8.apk> <pasta de saída>
+    python prova.py <captura-8.apk> <pasta de saída> <gravar|apagar>
+
+As duas partes são independentes, e cada uma vai num emulador, para acabarem na metade do tempo.
 
 A montagem é a de 8 cartas. As fotos são da cena do emulador.
 """
@@ -18,7 +20,7 @@ PACKAGE = "com.neves.grimorio.prova"
 ROOT = f"/sdcard/Android/data/{PACKAGE}/files/capturas"
 CARDS = 8
 ADB = str(Path(__import__("os").environ["ANDROID_HOME"]) / "platform-tools" / "adb")
-apk, out = Path(sys.argv[1]), Path(sys.argv[2])
+apk, out, part = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 out.mkdir(parents=True, exist_ok=True)
 
 
@@ -239,7 +241,36 @@ def half():
     shot("08-metade")
 
 
+def quick_half(condition):
+    """Uma metade com uma captura só, e o resto pulado: para o que vem depois, basta."""
+    capture(1)
+    while True:
+        node = find(r"Próxima pilha|Abrir a câmera|Pular|Terminar esta metade")
+        if node:
+            touch(node)
+            if node["text"] == "Terminar esta metade":
+                break
+        time.sleep(0.5)
+    wait(r".* metade pronta")
+    names = folders()
+    need(f"001-{condition}" in names and f"00{CARDS}-{condition}.pulada" in names, f"ficou {names}")
+
+
+def quick_first():
+    shell(f"pm grant {PACKAGE} android.permission.CAMERA")
+    tap("Começar")
+    quick_half("boa")
+
+
 def pack():
+    return copy_out(7)
+
+
+def quick_pack():
+    return copy_out(1)
+
+
+def copy_out(expected):
     tap("Preparar para copiar")
     wait(r"(?i)save", timeout=60)
     shot("09-pasta")
@@ -254,7 +285,7 @@ def pack():
         need(copy.testzip() is None, "o arquivo está estragado")
         names = copy.namelist()
         records = [json.loads(copy.read(n)) for n in names if n.endswith("/captura.json")]
-    need(len(records) == 7, f"vieram {len(records)} capturas")
+    need(len(records) == expected, f"vieram {len(records)} capturas")
     need(any(n.endswith("/sessao.json") for n in names), "faltou o registro da sessão")
     tap("Voltar ao começo")
     return f"{len(names)} arquivos"
@@ -344,10 +375,7 @@ def erases_half():
 
 def second_half():
     tap("Continuar")
-    for card in range(1, CARDS + 1):
-        capture(card)
-    tap("Terminar esta metade")
-    wait("Segunda metade pronta")
+    quick_half("fraca")
     tap("Parar por agora")
     wait("As duas metades estão prontas.*")
     shot("14-pronto")
@@ -377,26 +405,34 @@ def quiet():
     return f"uid {uid}, {groups!r}, {sockets} linhas de tcp do aparelho"
 
 
-STEPS = [
-    ("instala e abre", installs),
-    ("sem permissão, explica; com ela, segue", denied),
-    ("grava a primeira pilha", first),
-    ("fechado durante a gravação", killed),
-    ("fechado entre as trocas de nome", between_names),
-    ("regrava e pula", skips_and_redoes),
-    ("sai e volta com a câmera aberta", background),
-    ("termina a metade", half),
-    ("prepara para copiar", pack),
-    ("registro e tamanho", measures),
-    ("sem espaço para começar", no_space),
-    ("o espaço acaba no meio", full_during),
-    ("apaga a metade copiada", erases_half),
-    ("segunda metade", second_half),
-    ("apaga tudo", erases_all),
-    ("sem queda e sem rede", quiet),
-]
+STEPS = {
+    "gravar": [
+        ("instala e abre", installs),
+        ("sem permissão, explica; com ela, segue", denied),
+        ("grava a primeira pilha", first),
+        ("fechado durante a gravação", killed),
+        ("fechado entre as trocas de nome", between_names),
+        ("regrava e pula", skips_and_redoes),
+        ("sai e volta com a câmera aberta", background),
+        ("termina a metade", half),
+        ("prepara para copiar", pack),
+        ("registro e tamanho", measures),
+        ("sem queda e sem rede", quiet),
+    ],
+    "apagar": [
+        ("instala e abre", installs),
+        ("primeira metade, curta", quick_first),
+        ("prepara para copiar", quick_pack),
+        ("sem espaço para começar", no_space),
+        ("o espaço acaba no meio", full_during),
+        ("apaga a metade copiada", erases_half),
+        ("segunda metade, curta", second_half),
+        ("apaga tudo", erases_all),
+        ("sem queda e sem rede", quiet),
+    ],
+}
 
-for name, step in STEPS:
+for name, step in STEPS[part]:
     begin = time.time()
     try:
         note = step()

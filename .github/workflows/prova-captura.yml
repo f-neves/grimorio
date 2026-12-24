@@ -1,7 +1,8 @@
-# O Prova Captura: monta o APK de teste da câmera e o usa num emulador.
-# Só neste ramo, que não vai ao main. Sem segredo, sem escrita e sem cache.
+# O Prova Captura: monta o APK de teste da câmera, usa-o num emulador e confere se o JPEG que
+# ele grava muda a leitura. Só neste ramo, que não vai ao main. Sem segredo, escrita ou cache.
 #
-# As telas guardadas mostram a cena de mentira do emulador. O APK sai sem assinatura.
+# As telas guardadas mostram a cena de mentira do emulador. As cartas do Scryfall da conferência
+# do JPEG ficam na memória da rodada. O APK sai sem assinatura.
 name: Prova Captura
 
 on:
@@ -19,41 +20,59 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A de 120 cartas é a do autor. A de 8 é a mesma, para o roteiro acabar.
   apk:
-    name: APK e emulador
+    name: APK de ${{ matrix.cards }} cartas
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 25
+    strategy:
+      matrix:
+        cards: [120, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build-tools
         run: tools/ci/android.sh >> "$GITHUB_ENV"
-      - name: Montagem de 120 cartas e a de 8, para o roteiro
+      - name: Montagem
         working-directory: provas/captura
         run: |
-          mkdir -p "$RUNNER_TEMP/apk"
-          for cards in 120 8; do
-            bash gradlew --no-daemon --quiet -Pcards=$cards :app:assembleRelease
-            cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/apk/captura-$cards-sem-assinatura.apk"
-          done
+          bash gradlew --no-daemon --quiet -Pcards=${{ matrix.cards }} :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/captura-${{ matrix.cards }}.apk"
       - name: Permissões do APK pronto
-        run: |
-          for cards in 120 8; do
-            bash provas/captura/confere.sh "$RUNNER_TEMP/apk/captura-$cards-sem-assinatura.apk"
-          done
+        run: bash provas/captura/confere.sh "$RUNNER_TEMP/captura-${{ matrix.cards }}.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: prova-captura-sem-assinatura
-          path: ${{ runner.temp }}/apk/captura-120-sem-assinatura.apk
+          name: captura-${{ matrix.cards }}-sem-assinatura
+          path: ${{ runner.temp }}/captura-${{ matrix.cards }}.apk
           retention-days: 7
+
+  emulator:
+    name: Emulador, ${{ matrix.part }}
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [gravar, apagar]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: captura-8-sem-assinatura
+          path: ${{ runner.temp }}
+      - name: Build-tools
+        run: tools/ci/android.sh >> "$GITHUB_ENV"
       # A chave nasce e morre na rodada.
       - name: Assinatura da rodada
         run: |
           key=$RUNNER_TEMP/rodada.jks
           keytool -genkeypair -keystore "$key" -storepass rodada -alias rodada -keyalg RSA -keysize 2048 -validity 2 -dname CN=rodada
-          "$BUILD_TOOLS/zipalign" -P 16 4 "$RUNNER_TEMP/apk/captura-8-sem-assinatura.apk" "$RUNNER_TEMP/a.apk"
-          "$BUILD_TOOLS/apksigner" sign --ks "$key" --ks-pass pass:rodada --out "$RUNNER_TEMP/captura-8.apk" "$RUNNER_TEMP/a.apk"
+          "$BUILD_TOOLS/zipalign" -P 16 4 "$RUNNER_TEMP/captura-8.apk" "$RUNNER_TEMP/a.apk"
+          "$BUILD_TOOLS/apksigner" sign --ks "$key" --ks-pass pass:rodada --out "$RUNNER_TEMP/prova.apk" "$RUNNER_TEMP/a.apk"
       # O emulador dos outros roteiros não tem câmera. Este usa a cena virtual.
       - name: Emulador com câmera
         run: |
@@ -61,14 +80,33 @@ jobs:
           grep -q 'camera-back virtualscene' "$RUNNER_TEMP/emulador.sh"
           bash "$RUNNER_TEMP/emulador.sh" 34 "$RUNNER_TEMP/emulador.txt"
       - name: Roteiro
-        run: python3 provas/captura/prova.py "$RUNNER_TEMP/captura-8.apk" saida
+        run: python3 provas/captura/prova.py "$RUNNER_TEMP/prova.apk" saida ${{ matrix.part }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: telas
+          name: telas-${{ matrix.part }}
           path: |
             saida/
             !saida/copia.zip
             ${{ runner.temp }}/emulador.txt
           if-no-files-found: ignore
           retention-days: 3
+
+  jpeg:
+    name: O JPEG muda a leitura?
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # O ONNX Runtime aqui só lê os recortes na máquina do CI. Não vai em aplicativo nenhum.
+      ORT_DISABLE_TELEMETRY: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Comparação
+        shell: bash # liga o pipefail
+        run: |
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/pip" install --quiet numpy==2.5.5 onnxruntime==1.32.0 pillow==13.0.0 pyyaml==6.0.5
+          "$RUNNER_TEMP/py/bin/python" provas/captura/jpeg.py "$RUNNER_TEMP/leitor" "$RUNNER_TEMP/jpeg.md"
+          cat "$RUNNER_TEMP/jpeg.md" >> "$GITHUB_STEP_SUMMARY"
