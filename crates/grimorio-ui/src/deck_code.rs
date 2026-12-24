@@ -227,10 +227,6 @@ impl BackupCode {
         self.part.code.get()
     }
 
-    pub(crate) fn error(self) -> Option<CodeError> {
-        self.part.error()
-    }
-
     pub(crate) fn load(self) {
         let backups = self.backups.0.get_value();
         self.part.load(async move {

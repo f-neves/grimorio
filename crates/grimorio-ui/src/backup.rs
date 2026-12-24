@@ -26,7 +26,7 @@ use crate::{
     browser::decimal,
     card_data::CardData,
     deck_list::DeckList,
-    dialogs::Dialog,
+    dialogs::{Dialog, Placement},
     modal::{Modal, navigate},
     open_deck::OpenDecks,
     parts::{Button, ButtonKind},
@@ -34,15 +34,6 @@ use crate::{
 
 /// Quanto do arquivo vai de cada vez, em bytes.
 const PART: u32 = 1024 * 1024;
-
-/// O que a tela Configurações e a importação têm em comum. A janela é da tela, e o que vai
-/// dentro dela chega depois, com o pedaço.
-#[derive(Clone, Copy)]
-pub(crate) struct BackupSlots {
-    pub(crate) modal: Modal,
-    /// O conteúdo da janela.
-    pub(crate) body: RwSignal<Option<ViewFn>>,
-}
 
 /// O que a janela mostra.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -330,18 +321,18 @@ fn day(at: i64) -> String {
 }
 
 /// Liga a importação do backup à tela Configurações.
-pub(crate) type BackupView = fn(&BackupSlots, Rc<dyn BackupStore>) -> AnyView;
+pub(crate) type BackupView = fn(Modal, Rc<dyn BackupStore>) -> AnyView;
 
-/// Preenche a janela, e devolve a pergunta dela. Tudo daqui para baixo vai no pedaço de
+/// A janela, já aberta, e a pergunta antes de sair dela. Tudo daqui para baixo vai no pedaço de
 /// "Trazer meus dados" (`deck_code.rs`).
-pub(crate) fn import_backup(slots: &BackupSlots, store: Rc<dyn BackupStore>) -> AnyView {
-    let slots = *slots;
-    view! { <ImportBackup slots store/> }.into_any()
+pub(crate) fn import_backup(modal: Modal, store: Rc<dyn BackupStore>) -> AnyView {
+    // Quem tocou no botão esperava por ela.
+    modal.open();
+    view! { <ImportBackup modal store/> }.into_any()
 }
 
 #[component]
-fn ImportBackup(slots: BackupSlots, store: Rc<dyn BackupStore>) -> impl IntoView {
-    let BackupSlots { modal, body } = slots;
+fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
     let backup = Backup {
         store: StoredValue::new_local(store),
         access: expect_context::<Notices>().access,
@@ -404,12 +395,14 @@ fn ImportBackup(slots: BackupSlots, store: Rc<dyn BackupStore>) -> impl IntoView
         .into_any(),
         Step::Done => view! { <Summary backup/> }.into_any(),
     };
-    body.set(Some(content.into()));
     let drop_it = move || {
         backup.drop_file();
         backup.leaving.close();
     };
     view! {
+        <Dialog modal title="Trazer meus dados" placement=Placement::Full>
+            {content}
+        </Dialog>
         <Dialog modal=backup.leaving title="Largar este arquivo?">
             <p class="dialog-message">"Nada dele foi gravado ainda."</p>
             <div class="dialog-buttons">
