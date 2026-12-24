@@ -15,13 +15,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::{File, arm, battery, card, dump, pending, printing};
 use grimorio_core::backup::{BackupAnswer, BackupQuestion, MOST_BYTES, SameContent};
-use grimorio_core::collection::{CardRef, ImportId, NewCollectionCard, Place};
+use grimorio_core::collection::{CardRef, CollectionCard, ImportId, NewCollectionCard, Place};
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::import::{
     ImportChoice, ImportConfirmation, ImportDone, ImportOverlap, ImportPlace, ImportSummary,
     ImportTotals, LeftOut, LeftOutReason, LostEdition,
 };
 use grimorio_core::storage::StoreError;
+use grimorio_core::tags::{TagChange, TagKind};
 use grimorio_core::text::normalize_name;
 use grimorio_store::Store;
 use rusqlite::{Connection, params};
@@ -35,6 +36,8 @@ battery! {
     lines_that_do_not_enter
     the_catalog_says_which_card
     tags_keep_who_wrote_them
+    tags_join_by_name
+    tags_without_a_key_are_told
     shared_cards_find_their_names
     another_backup_asks_first
     what_came_another_way_asks_too
@@ -164,13 +167,13 @@ fn deck_lines(store: &Store) -> Vec<String> {
 /// "3 Lightning Bolt [] nonfoil NM em Caixa", uma por linha da coleção.
 fn owned_lines(store: &Store) -> Vec<String> {
     let shelves = store.shelves().unwrap();
-    let place = |card: &grimorio_core::collection::CollectionCard| {
+    let place = |card: &CollectionCard| {
         let mut all = shelves.locations.iter();
         let found = all.find(|place| Some(&place.id) == card.location.as_ref());
         found.map_or(String::new(), |place| format!(" em {}", place.name))
     };
     let cards = store.collection_cards(&Place::Everywhere).unwrap();
-    let line = |card: &grimorio_core::collection::CollectionCard| {
+    let line = |card: &CollectionCard| {
         format!(
             "{} {} [{}] {} {}{}{}{}",
             card.quantity,
@@ -535,6 +538,79 @@ fn tags_keep_who_wrote_them(file: &File) {
     assert_eq!(tags, expected);
     let custom = read("SELECT tag_key || ' ' || label || ' ' || color FROM custom_tags");
     assert_eq!(custom, ["u:minha Minha #123456"]);
+}
+
+/// As etiquetas do usuário, e as da linha de cada carta, em ordem de nome.
+fn shown_tags(store: &Store) -> (Vec<(String, String)>, Vec<Vec<String>>) {
+    let mut tags = store.list_tags().unwrap();
+    tags.retain(|tag| tag.kind != TagKind::Fixed);
+    let tags = tags.into_iter().map(|tag| (tag.key.0, tag.label));
+    let mut cards = store.collection_cards(&Place::Everywhere).unwrap();
+    cards.sort_by(|one, other| one.name.cmp(&other.name));
+    let keys = |card: CollectionCard| card.tags.into_iter().map(|key| key.0).collect();
+    (tags.collect(), cards.into_iter().map(keys).collect())
+}
+
+/// A etiqueta do arquivo é a daqui que tem o mesmo nome, e as linhas vão atrás dela.
+fn tags_join_by_name(file: &File) {
+    let mut store = file.store();
+    let create = |store: &mut Store, label: &str| store.create_tag(label, None).unwrap().tag.key;
+    let last = create(&mut store, "Combo");
+    let label = TagChange::Label("Final".to_owned());
+    store.update_tag(&last, &label).unwrap();
+    let mine = create(&mut store, "Minha");
+    let label = TagChange::Label("Troca".to_owned());
+    store.update_tag(&mine, &label).unwrap();
+
+    let content = r#"INSERT INTO custom_tags (key, label, color) VALUES
+           ('u:remocao', 'Remoção', '#111111'), ('u:combo', 'Combo', '#222222'),
+           ('u:troca', ' TROCA ', '#333333'), ('u:dupla', 'Dupla', '#444444'),
+           ('dupla-velha', 'dúpla', '#555555');
+         INSERT INTO collection (name, match_key, quantity, edition_status, added_at, tags, tags_src)
+         VALUES ('A', 'a', 1, 'pending', 1, '["u:remocao","removal","draw"]', 'manual'),
+                ('B', 'b', 1, 'pending', 1, '["u:combo","u:troca"]', 'manual'),
+                ('C', 'c', 1, 'pending', 1, '["dupla-velha","u:dupla","solta"]', 'manual');"#;
+    let summary = import(&mut store, latest(content));
+    assert_eq!(summary.new_tags, 2);
+    let pair = |key: &str, label: &str| (key.to_owned(), label.to_owned());
+    let tags = vec![
+        pair("u:combo 2", "Combo"),
+        pair("u:dupla", "Dupla"),
+        pair("u:combo", "Final"),
+        pair("solta", "solta"),
+        pair("u:minha", "Troca"),
+    ];
+    let cards = [
+        vec!["removal", "draw"],
+        vec!["u:combo 2", "u:minha"],
+        vec!["u:dupla", "solta"],
+    ];
+    let shown = shown_tags(&store);
+    assert_eq!(shown.0, tags);
+    assert_eq!(shown.1, cards);
+
+    // Outra vez as mesmas etiquetas, num arquivo com mais uma carta: nada se cria.
+    let more = "INSERT INTO collection (name, match_key, quantity, edition_status, added_at)
+                VALUES ('D', 'd', 1, 'pending', 1);";
+    let again = import(&mut store, latest(&format!("{content}{more}")));
+    assert_eq!(again.new_tags, 0);
+    let shown = shown_tags(&store);
+    assert_eq!(shown.0, tags);
+    assert_eq!(shown.1[..3], cards);
+}
+
+/// A chave vazia não vira etiqueta sem nome: sai da linha, e o resumo conta.
+fn tags_without_a_key_are_told(file: &File) {
+    let mut store = file.store();
+    let content = r#"INSERT INTO collection
+           (name, match_key, quantity, edition_status, added_at, tags, tags_src) VALUES
+           ('A', 'a', 1, 'pending', 1, '[""," ","ramp"]', 'manual'),
+           ('B', 'b', 1, 'pending', 1, '[""]', 'manual');"#;
+    let summary = import(&mut store, latest(content));
+    assert_eq!(summary.notices.keyless_tags, 3);
+    let (tags, cards) = shown_tags(&store);
+    assert_eq!(tags, []);
+    assert_eq!(cards, [vec!["ramp".to_owned()], vec![]]);
 }
 
 fn shared_cards_find_their_names(file: &File) {

@@ -13,8 +13,9 @@ use grimorio_core::import::{
     uuid,
 };
 use grimorio_core::storage::StoreError;
+use grimorio_core::tags::TagKey;
 use grimorio_core::text::normalize_name;
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Map, Value};
 
 use crate::backup::{MOST_NOTES, MOST_TEXT};
@@ -333,6 +334,7 @@ fn plan(conn: &Connection, incoming: &Incoming, choice: ImportChoice) -> Outcome
 
     let mut import = read(&rows, &mut empty);
     find_places(conn, incoming, &rows, &mut import)?;
+    find_tags(conn, &incoming.account, &mut import)?;
     let first = match (
         !decks_came && import.has(ImportChoice::Decks),
         !collection_came && import.has(ImportChoice::Collection),
@@ -424,6 +426,24 @@ struct Known {
     name: String,
     /// O que tinha na conta quando veio, normalizado.
     old_name: String,
+}
+
+/// Diz a cada etiqueta que já veio desta conta qual é a daqui, mesmo que tenha mudado de nome.
+fn find_tags(conn: &Connection, account: &str, import: &mut Import) -> Outcome<()> {
+    let mut select = conn
+        .prepare(
+            "SELECT t.tag_key FROM account_rows r JOIN custom_tags t ON t.id = r.local_id
+             WHERE r.account = ?1 AND r.kind = ?2 AND r.remote_id = ?3 AND t.deleted_at IS NULL",
+        )
+        .map_err(failed)?;
+    for tag in &mut import.content.tags {
+        if let Some(from) = tag.from {
+            let values = params![account, ImportTable::Tags.code(), from.to_string()];
+            let known = select.query_row(values, |row| row.get(0).map(TagKey));
+            tag.into = known.optional().map_err(failed)?;
+        }
+    }
+    Ok(())
 }
 
 /// Diz a cada local da conta qual é o daqui. O que já veio vai para o mesmo, com o nome que tem

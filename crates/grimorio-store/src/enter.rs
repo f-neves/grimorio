@@ -14,6 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::lines::{NOW, UUID};
 use crate::owners::Owners;
+use crate::tags::{TagsIn, import_tags};
 use crate::{Outcome, collection, decks, failed, sha256, usage};
 
 /// A identidade de uma linha da coleção (ADR 0007), com o local pelo nome, encurtada para
@@ -82,7 +83,7 @@ pub(crate) fn write(
     }
     // De tudo o que veio, também do que não entra.
     let cards = shared_names(&import.content);
-    let (content, Remarks { left_out, notices }) = import.choose(choice);
+    let (mut content, Remarks { left_out, notices }) = import.choose(choice);
     let mut summary = ImportSummary {
         left_out,
         notices,
@@ -90,6 +91,16 @@ pub(crate) fn write(
     };
     note_editions(&content, &mut summary);
     let mut origins = Origins::new();
+    let tags = import_tags(conn, &content)?;
+    summary.new_tags = tags.added;
+    note_tags(conn, &content, &tags, &mut origins)?;
+    for line in content.lines_mut() {
+        for key in line.tags.iter_mut().flatten() {
+            if let Some(here) = tags.keys.get(key) {
+                key.clone_from(&here.0);
+            }
+        }
+    }
     let places = write_locations(conn, &content, &mut summary, &mut origins)?;
     write_decks(conn, &content, &mut summary, &mut origins)?;
     for owned in &content.collection {
@@ -104,7 +115,6 @@ pub(crate) fn write(
         summary.collection_lines += 1;
         summary.collection_copies += u64::from(owned.line.quantity);
     }
-    write_tags(conn, &content, &mut summary, &mut origins)?;
     write_shared(conn, &content, &cards, &mut summary, &mut origins)?;
     let decks = content.decks.iter().map(|deck| normalize_name(&deck.name));
     let lines = content.collection.iter();
@@ -270,31 +280,24 @@ fn insert_deck(conn: &Connection, deck: &ImportDeck, name: &str, order: i64) -> 
     .map_err(failed)
 }
 
-/// A etiqueta que já existe fica como está.
-fn write_tags(
+/// Anota de onde veio cada etiqueta. A que é igual a uma fixa não tem linha aqui.
+fn note_tags(
     conn: &Connection,
     content: &ImportContent,
-    summary: &mut ImportSummary,
+    tags: &TagsIn,
     origins: &mut Origins,
 ) -> Outcome<()> {
-    let mut insert = conn
-        .prepare(&format!(
-            "INSERT INTO custom_tags (id, tag_key, label, color, created_at)
-             SELECT {UUID}, ?1, ?2, ?3, {NOW}
-             WHERE NOT EXISTS (SELECT 1 FROM custom_tags
-                               WHERE tag_key = ?1 AND deleted_at IS NULL)"
-        ))
-        .map_err(failed)?;
     let mut select = conn
         .prepare("SELECT id FROM custom_tags WHERE tag_key = ?1 AND deleted_at IS NULL")
         .map_err(failed)?;
     for tag in &content.tags {
-        let added = insert.execute([&tag.key, &tag.label, &tag.color]);
-        summary.new_tags += u32::from(added.map_err(failed)? > 0);
-        let id: String = select
-            .query_row([&tag.key], |row| row.get(0))
+        let id: Option<String> = select
+            .query_row([&tags.keys[&tag.key].0], |row| row.get(0))
+            .optional()
             .map_err(failed)?;
-        note(origins, ImportTable::Tags, tag.from, &id);
+        if let Some(id) = id {
+            note(origins, ImportTable::Tags, tag.from, &id);
+        }
     }
     Ok(())
 }

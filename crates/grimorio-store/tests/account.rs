@@ -22,6 +22,7 @@ use grimorio_core::import::{
     RawOwned, RawShared, RawTag, Sample,
 };
 use grimorio_core::storage::StoreError;
+use grimorio_core::tags::{TagChange, TagKey};
 use grimorio_store::Store;
 use rusqlite::Connection;
 
@@ -33,6 +34,7 @@ battery! {
     again_without_changes_changes_nothing
     only_new_decks_enter_later
     changes_there_are_only_told
+    tags_renamed_here_are_the_same
     what_changed_here_stays
     decks_and_collection_have_their_own_first_time
     what_was_here_makes_it_ask
@@ -114,7 +116,7 @@ fn tag(id: i64, key: &str) -> RawTag {
     RawTag {
         id: Some(id),
         key: text(key),
-        label: text("Nome"),
+        label: Some(format!("Nome {key}")),
         color: text("#111111"),
     }
 }
@@ -380,6 +382,33 @@ fn only_new_decks_enter_later(file: &File) {
     );
     assert_eq!(question.changes.others, one);
     assert_eq!(question.changes.changed_decks, sample(&["Burn"]));
+}
+
+/// A etiqueta que veio da conta e mudou de nome aqui continua sendo a dela. A que a conta tem com
+/// o nome de uma fixa é a fixa.
+fn tags_renamed_here_are_the_same(file: &File) {
+    let mut store = file.store();
+    enters(&mut store, &account(), ALL);
+    let label = TagChange::Label("Final".to_owned());
+    let old = TagKey("u:outra".to_owned());
+    store.update_tag(&old, &label).unwrap();
+
+    let mut later = account();
+    later.decks.push(deck(3, "Novo"));
+    let mut opt = tagged(line("Opt", OPT, 1), "u:outra");
+    opt.tags = text(r#"["u:outra","u:remocao"]"#);
+    later.cards.push(in_deck(13, 3, opt));
+    later.tags.push(RawTag {
+        label: text("Remoção"),
+        ..tag(34, "u:remocao")
+    });
+    let question = asks(&mut store, &later, ALL);
+    let done = confirm(&mut store, &question, ALL);
+    assert_eq!(done.summary.new_tags, 0);
+    let deck = store.read_deck(&done.summary.decks[0].deck).unwrap();
+    assert_eq!(deck.cards[0].tags, [old, TagKey("removal".to_owned())]);
+    let tags = store.list_tags().unwrap();
+    assert!(tags.iter().all(|tag| tag.label != "Nome u:outra"));
 }
 
 fn changes_there_are_only_told(file: &File) {

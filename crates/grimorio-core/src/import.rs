@@ -18,7 +18,7 @@ use crate::collection::LocationId;
 use crate::csv::{CardCondition, CardFinish};
 use crate::deck_import::CardZone;
 use crate::decks::DeckId;
-use crate::tags::{GRAY, key_label};
+use crate::tags::{GRAY, TagKey, key_label};
 use crate::text::{normalize_name, trim};
 
 /// Mais linhas que isto, somadas as tabelas do usuário, não é uma coleção. Vale também para a
@@ -250,7 +250,7 @@ pub struct ImportNotices {
     pub joined_places: u32,
     /// Locais sem nome. Não entram, e as cartas deles entram sem local.
     pub nameless_places: u32,
-    /// Etiquetas do usuário sem chave. Não entram.
+    /// Etiquetas sem chave, na lista do usuário ou numa linha. Não entram.
     pub keyless_tags: u32,
     /// Lista de desejos.
     pub wishlist: u32,
@@ -653,6 +653,10 @@ pub struct ImportLocation {
 pub struct ImportTag {
     #[serde(skip)]
     pub from: Option<i64>,
+    /// A chave da que já veio daqui para cá, mesmo que tenha mudado de nome. `None` a procura
+    /// pelo nome.
+    #[serde(skip)]
+    pub into: Option<TagKey>,
     pub key: String,
     pub label: String,
     pub color: String,
@@ -887,8 +891,15 @@ impl Reader {
         let quantity = quantity(line.quantity).filter(|quantity| *quantity > 0);
         let quantity = quantity.ok_or(LeftOutReason::BadQuantity)?;
         let tags = line.hand_tags();
-        let read = tags.and_then(|tags| (self.read_tags)(tags));
+        let mut read = tags.and_then(|tags| (self.read_tags)(tags));
         self.remarks.notices.tags += u32::from(tags.is_some() && read.is_none());
+        if let Some(tags) = &mut read {
+            tags.retain(|key| {
+                let is_keyless = key.trim().is_empty();
+                self.remarks.notices.keyless_tags += u32::from(is_keyless);
+                !is_keyless
+            });
+        }
         let is_automatic = tags.is_none() && line.tags.as_ref().is_some_and(|tags| tags != "[]");
         self.remarks.notices.automatic_tags += u32::from(is_automatic);
         let printing = line.printing.as_deref().and_then(uuid);
@@ -931,6 +942,7 @@ impl Reader {
         let label = label.unwrap_or_else(|| key_label(&key));
         self.content.tags.push(ImportTag {
             from: tag.id,
+            into: None,
             key,
             label,
             color: filled(tag.color.as_ref()).unwrap_or_else(|| GRAY.to_owned()),
