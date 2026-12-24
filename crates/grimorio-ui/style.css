@@ -1379,6 +1379,134 @@ body:has(dialog[open]) .shell-notices {
   padding: var(--space-sm);
 }
 
+/* Importar lista. O campo ocupa o que sobra da janela. */
+.paste {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+
+.paste textarea {
+  height: 45vh;
+  min-height: 160px;
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.paste .deck-hint:empty {
+  display: none;
+}
+
+.searching {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-md);
+  padding: var(--space-xl) 0;
+}
+
+.searching progress {
+  width: 100%;
+  max-width: 320px;
+  accent-color: var(--color-gold);
+}
+
+.check-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.check-list > .card-list {
+  margin: 0;
+}
+
+.check-warnings {
+  margin: 0;
+  padding-left: var(--space-lg);
+  color: var(--color-text-dim);
+  font-size: var(--text-sm);
+}
+
+.check-row {
+  align-items: flex-start;
+  gap: var(--space-md);
+  padding: var(--space-sm);
+}
+
+.check-row .card-text {
+  flex: 1;
+}
+
+.check-row.pending {
+  border-color: var(--color-gold);
+}
+
+.check-notice {
+  font-size: var(--text-sm);
+}
+
+.check-notice:not(:empty),
+.check-row .field,
+.check-row .search-row {
+  margin-top: var(--space-xs);
+}
+
+/* Presa embaixo: numa lista de cem linhas, gravar não pede rolar até o fim. */
+.check-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0 calc(-1 * var(--space-lg));
+  padding: var(--space-sm) var(--space-lg);
+  padding-bottom: calc(var(--space-sm) + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--color-border-gold);
+  background: var(--color-surface);
+}
+
+/* Com o teclado do celular aberto, ela espremeria a linha em que se digita. */
+@media (pointer: coarse) {
+  .check-foot.typing {
+    display: none;
+  }
+}
+
+/* Ao receber o foco, o título da janela continua à vista. */
+.searching:focus,
+.check-list:focus {
+  scroll-margin-top: 100px;
+  outline: none;
+}
+
+/* Nada do que recebe o foco fica atrás do total nem dos botões. */
+.check-row,
+.check-row .field,
+.check-row .button {
+  scroll-margin: 100px 0 140px;
+}
+
+.check-failed {
+  color: var(--color-gold);
+}
+
+.check-ignored summary {
+  min-height: 44px;
+  align-content: center;
+  color: var(--color-text-dim);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+/* Vazio, não ocupa espaço, mas fica na página: é assim que o leitor de tela lê o texto
+   que chega. */
+.deck-done:empty {
+  margin-bottom: calc(-1 * var(--space-lg));
+}
+
 .found-cards {
   display: flex;
   flex-direction: column;
