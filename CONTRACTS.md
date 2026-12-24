@@ -47,6 +47,7 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 | `clear` | deck | `CardsWritten` |
 | `move_cards` | cartas, zona | `CardsWritten` |
 | `set_proxy` | cartas, sim ou não | `CardsWritten` |
+| `tag_cards` | cartas, `TagEdit`: as etiquetas a pôr e a tirar | `CardsWritten`, só com as linhas que mudaram |
 | `set_printings` | `PrintingChange` por carta: troca de edição ou pendente identificada | `CardsWritten` |
 | `replace_cards` | deck, a lista já resolvida | `CardsWritten` |
 | `lacks_card_data` | | se há carta, nos decks ou na coleção, sem os dados da impressão e que valha pedir agora |
@@ -96,6 +97,7 @@ Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe m
 | `move_cards` | cartas, local ou nenhum | `CollectionWritten` |
 | `move_copies` | `SomeCopies` por carta, local ou nenhum | `CollectionWritten` |
 | `set_proxy`, `set_for_trade` | cartas, sim ou não | `CollectionWritten` |
+| `tag_cards` | cartas, `TagEdit`: as etiquetas a pôr e a tirar | `CollectionWritten`, só com as linhas que mudaram |
 | `edit_cards` | `CollectionEdit` por carta: edição, nome, acabamento, condição | `CollectionWritten` |
 | `withdraw` | pedidos, `Place`, se vale proxy | `Withdrawn`: por pedido, o que saiu e quanto faltou |
 | `find_cards` | cartas | `CardUse` de cada uma: decks, locais e a marca de múltiplos decks |
@@ -128,6 +130,25 @@ Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe m
   4. `csv_cards(linhas, respostas, local)` junta tudo. `cards` vai a `import_csv`. `lost_editions` são as linhas cuja edição não se achou, e `versions`, as de "conferir a versão": mais de uma na coleção dita, ou o id do arquivo é de outra (`by_id`), e então a tela mostra as duas ditas, a escrita e a do id. Todas estão em `cards`, pendentes, e a tela mostra as duas listas, com coleção (`set_code` ou `set_name`), número e idioma do arquivo. `unchecked_sets` conta as que entraram pelo id só com o nome da coleção escrito, que não se confere: a tela diz quantas. `card` é a posição em `cards`, e com ela a tela acha a linha gravada para pôr a edição escolhida. `left` são as que ficaram sem resposta: não são gravadas, e a tela oferece tentar de novo só essas, com outro `ImportId`. Para a que falha sempre (`Failed`), e para a que tem id e ficou sem rede (`Offline`, `Busy`), a tela pode oferecer gravar como está, com `CsvRow::unchecked`: serve para restaurar a coleção num aparelho novo sem internet, e a ficha vem depois. Ela pergunta antes, e diz que vale o id, sem conferir a edição escrita.
   5. `import_csv` grava. Se a coleção já tem alguma carta, volta `Ask` e nada é gravado: `new` é o que há no arquivo e `is_here`, quanto dele já está na coleção e **dobraria**. Com o sim, a tela chama de novo com a mesma lista, o mesmo `ImportId` e a `confirmation`, que só vale para aquele arquivo e para a coleção como estava. Depois, `fetch_missing` traz as fichas. Ao tentar de novo as de `left`, a pergunta volta, porque a coleção já tem as outras.
 - **Exportar:** o CSV tem as oito colunas do aplicativo e do site antigos, com o nome em inglês, e a do idioma (`Language`) no fim. Não leva local, etiqueta nem marca de troca, e a tela diz isso. A célula que começaria como fórmula (`=`, `+`, `-`, `@`) sai com um apóstrofo antes, que a leitura tira. Já vem com a marca de ordem de bytes. `CsvSeparator::Semicolon` separa por ponto e vírgula, que é o que o Excel em português abre em colunas; a leitura aceita os dois. Sem a ficha, a linha sai só com o nome e o id, sem coleção, número nem idioma: antes de exportar, a tela avisa se há cartas assim (`printing_id` sem `printing`), diz quantas e oferece buscar as fichas (`fetch_missing`).
+
+### `TagStore`
+
+As etiquetas, da coleção e dos decks. Pôr e tirar é com `tag_cards`, de `CollectionStore` e de `DeckStore`: numa linha ou em várias, tudo ou nada.
+
+| Pedido | Entrada | Saída |
+|---|---|---|
+| `list` | | `Vec<Tag>`: as 21 fixas, na ordem delas, e depois as outras, pelo nome |
+| `create` | nome, cor ou nenhuma | `TagCreated`: `is_new` falso quando já havia uma com o nome, e é ela que volta. A tela avisa |
+| `update` | chave, `TagChange`: nome ou cor | `Tag`. Nome de outra é `NameTaken` |
+| `delete` | chave | de quantas linhas saiu. A tela avisa antes, com `Tag::lines` |
+
+- **Três tipos.** `Fixed` são as funções de carta do aplicativo antigo (ramp, remoção): põem-se, tiram-se e filtram, mas não mudam nem se apagam (`Invalid`). `User` são as do usuário. `Unknown` é a chave que veio num arquivo sem dizer o nome: aparece com a própria chave como nome, e vira `User` quando ganha nome ou cor.
+- **A chave** é o que fica na linha, e não muda com o nome. É a mesma do aplicativo antigo (`u:meu-combo`), então as do backup e da conta convivem com as daqui. Uma etiqueta nova com o nome antigo de outra ganha outra chave (`u:combo-2`).
+- **O nome** tem até 60 letras, numa linha só, e é só texto: a tela nunca o interpreta como HTML. Nomes que só diferem em caixa ou acento são a mesma etiqueta. A cor é sempre `#rrggbb`.
+- **Não faz parte da identidade da linha** (ADR 0007): somar cópias mantém as da linha, e juntar duas linhas une as das duas, sem desfazer. `move_copies` para uma linha que já existe fica com as dela. A linha devolvida depois de `withdraw` ou `remove_cards` volta sem etiqueta: para desfazer com elas, a tela as guarda e chama `tag_cards`.
+- **`tags`, na carta,** vem na ordem em que foram postas. A tela que quiser a ordem das etiquetas usa a de `list`.
+- **Filtro:** `CardFilter::tags` pede todas as marcadas, no deck e na coleção.
+- **Automáticas:** as que o aplicativo antigo punha sozinho não entram. `ImportNotices::automatic_tags` diz em quantas linhas havia, e a tela avisa uma vez, para ninguém achar que perdeu.
 
 ### `BackupStore`
 

@@ -8,6 +8,7 @@ use crate::csv::CardFinish;
 use crate::deck_import::CardZone;
 use crate::deck_stats::mana_column;
 use crate::decks::{DeckId, Printing};
+use crate::tags::TagKey;
 use crate::text::search_name;
 
 /// O que está marcado nos filtros de carta. Cada um restringe os outros.
@@ -22,6 +23,8 @@ pub struct CardFilter {
     /// Qualquer uma destas colunas da curva.
     pub columns: Vec<u8>,
     pub only_proxy: bool,
+    /// Todas estas etiquetas.
+    pub tags: Vec<TagKey>,
 }
 
 impl Default for CardFilter {
@@ -33,6 +36,7 @@ impl Default for CardFilter {
             types: Vec::new(),
             columns: Vec::new(),
             only_proxy: false,
+            tags: Vec::new(),
         }
     }
 }
@@ -40,11 +44,15 @@ impl Default for CardFilter {
 impl CardFilter {
     /// Algum filtro da caixa de filtros está ligado?
     pub fn has_marks(&self) -> bool {
-        self.only_proxy || !self.types.is_empty() || self.has_colors()
+        self.only_proxy || !self.types.is_empty() || !self.tags.is_empty() || self.has_colors()
     }
 
     pub fn has_colors(&self) -> bool {
         self.colors != ColorSelection::default()
+    }
+
+    pub fn fits_tags(&self, tags: &[TagKey]) -> bool {
+        self.tags.iter().all(|tag| tags.contains(tag))
     }
 
     /// Só os dados da impressão respondem ao que está marcado?
@@ -260,6 +268,7 @@ impl CollectionIndex {
             let is_kept = is_here
                 && (!filter.card.only_proxy || card.proxy)
                 && (!filter.only_for_trade || card.for_trade)
+                && filter.card.fits_tags(&card.tags)
                 && (filter.finishes.is_empty() || filter.finishes.contains(&card.finish));
             if !is_kept {
                 continue;
@@ -371,6 +380,7 @@ mod tests {
             printing_id: None,
             printing: (!kind.is_empty()).then_some(printing),
             added_at: 0,
+            tags: Vec::new(),
         }
     }
 
@@ -385,7 +395,13 @@ mod tests {
         cards[0].finish = CardFinish::Foil;
         cards[1].for_trade = true;
         cards[1].proxy = true;
+        cards[1].tags = vec![tag("ramp"), tag("u:combo")];
+        cards[2].tags = vec![tag("ramp")];
         cards
+    }
+
+    fn tag(key: &str) -> TagKey {
+        TagKey(key.to_owned())
     }
 
     fn used(name: &str, deck: &str, is_virtual: bool, zone: CardZone) -> CardInDecks {
@@ -436,6 +452,13 @@ mod tests {
         assert_eq!(find(|f| f.card.search = "shock".into()), "Shock | Pendente");
         assert_eq!(find(|f| f.card.only_proxy = true), "Bear | ");
         assert_eq!(find(|f| f.only_for_trade = true), "Bear | ");
+        // Todas as marcadas, e a falta de ficha não importa.
+        assert_eq!(
+            find(|f| f.card.tags = vec![tag("ramp")]),
+            "Bear Pendente | "
+        );
+        let both = |f: &mut CollectionFilter| f.card.tags = vec![tag("ramp"), tag("u:combo")];
+        assert_eq!(find(both), "Bear | ");
         assert_eq!(find(|f| f.finishes = vec![CardFinish::Foil]), "Shock | ");
         assert_eq!(
             find(|f| f.place = Place::Location(LocationId("caixa".into()))),

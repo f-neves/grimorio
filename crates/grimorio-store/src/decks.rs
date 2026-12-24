@@ -13,15 +13,17 @@ use grimorio_core::decks::{
 };
 use grimorio_core::import::ImportLine;
 use grimorio_core::storage::StoreError;
+use grimorio_core::tags::TagEdit;
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::lines::{
-    NOW, UUID, add_quantity, check_printing, check_sum, filled, keep_history, merge_tags, point_to,
-    remove, reorder, too_many, unique,
+    NOW, UUID, add_quantity, check_printing, check_sum, edit_tags, filled, keep_history,
+    merge_tags, point_to, remove, reorder, too_many, unique,
 };
 use crate::names::{Named, find_cards, forget, forget_name};
 use crate::rows::{DECK_CARD, deck_card, save_printing};
+use crate::tags::check_edit;
 use crate::{Outcome, Store, failed};
 
 const TABLE: &str = "deck_cards";
@@ -190,6 +192,20 @@ impl Store {
                 Ok((card, line))
             });
             rewrite(tx, edits.collect::<Outcome<_>>()?, Touched::default())
+        })
+    }
+
+    pub fn tag_cards(&mut self, cards: &[DeckCardId], edit: &TagEdit) -> Outcome<CardsWritten> {
+        self.write(|tx| {
+            check_edit(tx, edit)?;
+            let mut touched = Touched::default();
+            for id in unique(cards) {
+                read_card(tx, id)?;
+                if edit_tags(tx, TABLE, &id.0, edit)? {
+                    touched.changed.push(id.clone());
+                }
+            }
+            touched.finish(tx)
         })
     }
 

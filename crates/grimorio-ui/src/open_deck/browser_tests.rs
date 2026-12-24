@@ -12,6 +12,7 @@ use grimorio_core::{
         DeckWritten, NewDeckCard, NewLine, PrintingChange, add_line,
     },
     storage::{Reply, StoreAccess, StoreError, StoreStatus},
+    tags::TagEdit,
 };
 use leptos::{prelude::*, task::tick};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
@@ -182,6 +183,10 @@ impl DeckStore for Bank {
     }
 
     fn set_proxy(&self, _: Vec<DeckCardId>, _: bool) -> Reply<CardsWritten> {
+        unused()
+    }
+
+    fn tag_cards(&self, _: Vec<DeckCardId>, _: TagEdit) -> Reply<CardsWritten> {
         unused()
     }
 

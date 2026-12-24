@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 /// O worker foi de 1.652.238 a cerca de 1.790.000 com a conta do site antigo e a lista somada de
 /// uma vez: as linhas de seis tabelas chegam da página em pedaços, são guardadas e comparadas.
 /// Chegou a 1.815.120 com as fichas que faltam: a lista delas, o motivo de cada id sem ficha e a
-/// marca de digital.
+/// marca de digital. E a 1.889.160 com as etiquetas: criar, mudar, apagar, pôr e tirar em várias
+/// linhas do deck e da coleção.
 ///
 /// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que
 /// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome. A lista
@@ -32,7 +33,7 @@ const MAX_BYTES: [(&str, u64); 9] = [
     ("page-split-data", 168_000),
     ("page-split-deck", 516_000),
     ("page", 784_000),
-    ("store-worker", 1_852_000),
+    ("store-worker", 1_927_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece

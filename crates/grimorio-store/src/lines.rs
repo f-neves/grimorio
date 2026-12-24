@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use grimorio_core::decks::Printing;
 use grimorio_core::import::ImportLine;
 use grimorio_core::storage::StoreError;
+use grimorio_core::tags::TagEdit;
 use rusqlite::{Connection, params};
 use serde_json::Value;
 
@@ -72,6 +73,31 @@ pub(crate) fn remove(conn: &Connection, table: &str, id: &str) -> Outcome<()> {
     Ok(())
 }
 
+/// Põe e tira etiquetas de uma linha. Diz se ela mudou.
+pub(crate) fn edit_tags(conn: &Connection, table: &str, id: &str, edit: &TagEdit) -> Outcome<bool> {
+    let before = read_tags(conn, table, id)?;
+    let mut tags = before.clone().unwrap_or_default();
+    tags.retain(|tag| !edit.take.iter().any(|key| *tag == *key.0));
+    for key in &edit.put {
+        if !tags.iter().any(|tag| *tag == *key.0) {
+            tags.push(Value::from(&*key.0));
+        }
+    }
+    if before.unwrap_or_default() == tags {
+        return Ok(false);
+    }
+    write_tags(conn, table, id, Some(tags))?;
+    Ok(true)
+}
+
+fn write_tags(conn: &Connection, table: &str, id: &str, tags: Option<Vec<Value>>) -> Outcome<()> {
+    let text = tags.map(|tags| Value::from(tags).to_string());
+    conn.prepare_cached(&format!("UPDATE {table} SET tags = ?2 WHERE id = ?1"))
+        .and_then(|mut update| update.execute(params![id, text]))
+        .map_err(failed)?;
+    Ok(())
+}
+
 /// Junta em `to` as etiquetas postas à mão em `from`. Diz se `to` mudou. Sem
 /// etiqueta nenhuma, vale a automática (`NULL`) se um dos lados a tinha.
 pub(crate) fn merge_tags(conn: &Connection, table: &str, from: &str, to: &str) -> Outcome<bool> {
@@ -98,10 +124,7 @@ pub(crate) fn add_tags(
     if before == after {
         return Ok(false);
     }
-    let text = after.map(|tags| Value::from(tags).to_string());
-    conn.prepare_cached(&format!("UPDATE {table} SET tags = ?2 WHERE id = ?1"))
-        .and_then(|mut update| update.execute(params![to, text]))
-        .map_err(failed)?;
+    write_tags(conn, table, to, after)?;
     Ok(true)
 }
 
@@ -143,10 +166,7 @@ pub(crate) fn keep_history(
     }
     if is_new {
         // Vazia também vale: o usuário tirou todas.
-        conn.prepare_cached(&format!("UPDATE {table} SET tags = ?2 WHERE id = ?1"))
-            .and_then(|mut update| update.execute(params![id, Value::from(unique).to_string()]))
-            .map_err(failed)?;
-        return Ok(());
+        return write_tags(conn, table, id, Some(unique));
     }
     add_tags(conn, table, id, Some(unique)).map(|_| ())
 }

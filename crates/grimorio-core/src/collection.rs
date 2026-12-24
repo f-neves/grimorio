@@ -9,6 +9,7 @@ use crate::deck_import::CardZone;
 use crate::decks::{DeckCardId, DeckId, Printing};
 use crate::import::{ImportConfirmation, ImportOverlap, ImportTotals};
 use crate::storage::Reply;
+use crate::tags::{TagEdit, TagKey};
 
 /// Identificador de um local, um uuid criado no aparelho.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -86,6 +87,9 @@ pub struct CollectionCard {
     pub printing: Option<Printing>,
     /// Quando entrou, em milissegundos desde 1970, pelo relógio do aparelho.
     pub added_at: i64,
+    /// Na ordem em que foram postas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<TagKey>,
 }
 
 /// Carta a gravar na coleção.
@@ -412,6 +416,8 @@ pub trait CollectionStore {
         location: Option<LocationId>,
     ) -> Reply<CollectionWritten>;
     fn set_proxy(&self, cards: Vec<CollectionCardId>, proxy: bool) -> Reply<CollectionWritten>;
+    /// Põe e tira etiquetas de cada linha. A que não existe mais, para pôr, é `NotFound`.
+    fn tag_cards(&self, cards: Vec<CollectionCardId>, edit: TagEdit) -> Reply<CollectionWritten>;
     fn edit_cards(&self, edits: Vec<CollectionEdit>) -> Reply<CollectionWritten>;
     fn set_for_trade(
         &self,

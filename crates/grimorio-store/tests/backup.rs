@@ -516,6 +516,7 @@ fn tags_keep_who_wrote_them(file: &File) {
         ),
     );
     assert_eq!((summary.new_tags, summary.notices.tags), (1, 1));
+    assert_eq!(summary.notices.automatic_tags, 1);
     let conn = store.into_connection();
     let read = |sql: &str| -> Vec<String> {
         let mut select = conn.prepare(sql).unwrap();

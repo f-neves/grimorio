@@ -1034,11 +1034,7 @@ fn DeckDialogs(screen: Screen, name: Memo<String>) -> impl IntoView {
         let mut actions = vec![action(by_type, icons::VIEW_GRID, move || {
             screen.order.update(|order| order.by_type = !order.by_type);
         })];
-        // Ainda não há preço para ordenar por ele.
-        let modes = SortMode::ALL
-            .into_iter()
-            .filter(|mode| *mode != SortMode::Price);
-        actions.extend(modes.map(|sort| {
+        actions.extend(SortMode::ALL.map(|sort| {
             let icon = if sort == order.sort {
                 icons::CHECK_CIRCLE
             } else {
