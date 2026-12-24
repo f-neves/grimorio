@@ -5,9 +5,10 @@
 //
 // Os casos da tela, com um Scryfall de mentira, são do list.mjs. Aqui se prova o que só o aparelho
 // tem: o Voltar, o aplicativo encerrado e o arquivo do banco. Faz poucos pedidos ao Scryfall.
+import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 
-const { ask, back, click, consoleErrors, dialogs, fill, path, press, prove, run, shot, start, stop, until } = device;
+const { ask, back, click, consoleErrors, dialogs, fill, path, pid, press, prove, run, shot, start, stop, until } = device;
 const [apk, out] = process.argv.slice(2);
 
 const LIST = `4 Lightning Bolt (CLU) 141
@@ -128,5 +129,64 @@ await prove(out, {
     const now = fileHas('somada-de-novo', 'main 1 Cancel nonfoil 0, main 4 Counterspell nonfoil 0, main 5 Lightning Bolt nonfoil 0, side 3 Negate foil 0');
     if (now !== printings) throw new Error(`as edições eram ${printings}, e são ${now}`);
     await readsBack('Main 1 Cancel Nonfoil, Main 4 Counterspell Nonfoil, Main 5 Lightning Bolt Nonfoil, Side 3 Negate Foil');
+  },
+  'dois toques seguidos em "Somar ao deck" somam uma vez só': async () => {
+    await paste('1 Cancel', '1 linha lida: 1 entra no deck, com 1 carta.');
+    // Dois no mesmo instante, um no quadro seguinte e outro logo depois, enquanto a janela fecha.
+    const taps = await run(`await (async () => {
+      const tap = () => { const found = button('Somar ao deck'); found?.click(); return found ? 1 : 0; };
+      let taps = tap() + tap();
+      await new Promise(requestAnimationFrame);
+      taps += tap();
+      await new Promise((ok) => setTimeout(ok, 100));
+      return taps + tap();
+    })()`);
+    if (taps < 2) throw new Error('o segundo toque não achou o botão (não é defeito do aplicativo)');
+    await until('a janela não fechou', async () => (await dialogs()) === 0, 15_000);
+    // Tempo para uma segunda gravação, se houver.
+    await sleep(2_000);
+    await stop();
+    fileHas('dois-toques', 'main 2 Cancel nonfoil 0, main 4 Counterspell nonfoil 0, main 5 Lightning Bolt nonfoil 0, side 3 Negate foil 0');
+    await readsBack('Main 2 Cancel Nonfoil, Main 4 Counterspell Nonfoil, Main 5 Lightning Bolt Nonfoil, Side 3 Negate Foil');
+    return `${taps} toques no botão`;
+  },
+  'morto durante a soma, a lista entra inteira ou não entra': async () => {
+    const seen = [];
+    const count = (what) => seen.filter((one) => one === what).length;
+    const line = (cards) => cards.map(({ name, quantity }) => `${quantity} ${name}`).sort().join(', ');
+    // As quatro cartas ganham uma cópia cada: a soma pela metade aparece.
+    const has = (laps) => `${2 + laps} Cancel, ${4 + laps} Counterspell, ${5 + laps} Lightning Bolt, ${3 + laps} Negate`.split(', ').sort().join(', ');
+    let sums = 0;
+    // A morte cai com o diário já valendo, e depois disso conforme a espera: antes ou depois do fim.
+    const waits = [0, 200, 0, 1_000, 0, 5_000, 50, 20_000, 0, 100, 0, 500, 0, 0];
+    while (waits.length && (count('não entrou') < 2 || !count('entrou'))) {
+      await paste('1 Lightning Bolt\n1 Counterspell\n1 Cancel\n\nSideboard\n1 Negate *F*', '4 linhas lidas: 4 entram no deck, com 4 cartas.');
+      // As cartas vistas também se gravam: a mira só entra depois.
+      await sleep(1_000);
+      const before = pid();
+      const cutter = device.cutDuringWrite(waits.shift());
+      await sleep(500);
+      if (pid() !== before) throw new Error('morreu antes do toque (não é defeito do aplicativo)');
+      await run(`(button('Somar ao deck').click(), true)`).catch(() => {});
+      const died = await until('ninguém morreu', () => pid() !== before, 10_000).catch(() => false);
+      cutter.kill();
+      await stop();
+      // A cópia, aberta aqui com o diário, diz como o banco tem de ficar.
+      const db = device.copyDatabase(`soma-${seen.length}`);
+      device.isWhole(db);
+      const right = line(db.prepare('SELECT name, quantity FROM deck_cards WHERE deck_id = ? AND deleted_at IS NULL').all(deck));
+      db.close();
+      if (right !== has(sums) && right !== has(sums + 1)) throw new Error(`a lista entrou pela metade: havia "${has(sums)}", e há "${right}"`);
+      await start();
+      await enter();
+      const now = line((await ask({ read: { deck } })).cards);
+      if (now !== right) throw new Error(`o banco recuperado tem "${right}", e o aplicativo abriu com "${now}"`);
+      const entered = right === has(sums + 1);
+      if (!died && !entered) throw new Error('ninguém morreu, e a lista não entrou');
+      seen.push(!died ? 'sem morte' : entered ? 'entrou' : 'não entrou');
+      if (entered) sums += 1;
+    }
+    if (count('não entrou') < 2) throw new Error(`nenhuma ou só uma morte caiu antes do fim da gravação: ${seen.join(', ')} (não é defeito do aplicativo)`);
+    return seen.join(', ');
   },
 });
