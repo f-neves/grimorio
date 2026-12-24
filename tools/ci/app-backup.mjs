@@ -118,9 +118,11 @@ const seconds = (since) => `${((Date.now() - since) / 1000).toFixed(1)} s`;
 /** Um passo sem rede: o que ela faz faltar no console não reprova. */
 const offline = (work) => async () => {
   const from = consoleErrors.length;
-  const note = await work();
-  consoleErrors.push(...consoleErrors.splice(from).filter((error) => !device.OFFLINE.test(error)));
-  return note;
+  try {
+    return await work();
+  } finally {
+    consoleErrors.push(...consoleErrors.splice(from).filter((error) => !device.OFFLINE.test(error)));
+  }
 };
 
 /** Mexe na tela com a gravação do arquivo grande em curso, e deixa o banco como estava. */
@@ -152,7 +154,10 @@ async function interrupted(what, act) {
   const wrong = difference(isIn ? plus(big) : kept, content);
   if (wrong) throw new Error(`entrou pela metade: ${wrong}`);
   root(`cat ${SAVED} > ${device.DATABASE}`);
-  return `a tela voltou em ${took}, com ${isSame ? 'o mesmo' : 'outro'} processo, ${wasOpen ? 'ainda gravando' : 'e a gravação já tinha acabado'}; ${isIn ? 'entrou tudo' : 'não entrou nada'}`;
+  const note = `a tela voltou em ${took}, com ${isSame ? 'o mesmo' : 'outro'} processo, ${wasOpen ? 'ainda gravando' : 'e a gravação já tinha acabado'}; ${isIn ? 'entrou tudo' : 'não entrou nada'}`;
+  // O banco está certo, mas a tela não voltou com o mesmo processo no meio da gravação.
+  if (!isSame || !wasOpen) throw new device.Unproven(note);
+  return note;
 }
 
 await prove(out, {
@@ -317,11 +322,21 @@ await prove(out, {
     checkBank('depois-dos-cortes');
     return notes.join('; ');
   }),
-  'a página recarrega com a gravação em curso: a tela volta, e entra tudo ou nada': offline(() => interrupted('recarregada', async () => {
-    await run('window.isOld = true');
-    await send('Page.reload');
-    await until('a tela não voltou', async () => (await run('!window.isOld')) && (await device.isReady()), 60_000);
-  })),
+  'a página recarrega com a gravação em curso: a tela volta, e entra tudo ou nada': offline(async () => {
+    const reload = async () => {
+      await run('window.isOld = true');
+      await send('Page.reload');
+      await until('a tela não voltou', async () => (await run('!window.isOld')) && (await device.isReady()), 60_000);
+    };
+    // A gravação dura décimos de segundo, e às vezes acaba antes da recarga.
+    for (let lap = 1; ; lap += 1) {
+      try {
+        return `na volta ${lap}, ${await interrupted('recarregada', reload)}`;
+      } catch (error) {
+        if (!(error instanceof device.Unproven) || lap === 5) throw error;
+      }
+    }
+  }),
   'o arquivo grande entra inteiro, e a memória não o acompanha': offline(async () => {
     await restart();
     await send('HeapProfiler.collectGarbage');

@@ -248,10 +248,13 @@ export async function shot(name) {
   writeFileSync(at(`${String(shots).padStart(2, '0')}-${name}.png`), adb('exec-out', 'screencap', '-p'));
 }
 
+/** O passo não falhou, mas a situação que ele provaria não aconteceu. */
+export class Unproven extends Error {}
+
 /**
  * Roda os passos em ordem, a partir do aparelho sem o aplicativo, e para no primeiro que falha.
  * Erro no console, pânico, queda e travamento reprovam o passo em que aparecem. O texto que o
- * passo devolve vai junto.
+ * passo devolve vai junto. O que lança `Unproven` sai como "não provado", e os outros seguem.
  */
 export async function prove(folder, steps) {
   out = folder;
@@ -267,10 +270,15 @@ export async function prove(folder, steps) {
   for (const [name, step] of Object.entries(steps)) {
     const begin = Date.now();
     try {
-      const note = await step();
+      let unproven = null;
+      const note = await (async () => step())().catch((error) => {
+        if (!(error instanceof Unproven)) throw error;
+        unproven = error;
+      });
       const found = [...consoleErrors.map((error) => `console: ${error}`), ...crashes()];
       if (found.length) throw new Error(`erro no aplicativo:\n  ${found.join('\n  ')}`);
-      console.log(`passou ${name} (${((Date.now() - begin) / 1000).toFixed(1)} s)${note ? `: ${note}` : ''}`);
+      if (unproven) console.log(`::warning::NÃO PROVADO ${name}: ${unproven.message}`);
+      else console.log(`passou ${name} (${((Date.now() - begin) / 1000).toFixed(1)} s)${note ? `: ${note}` : ''}`);
     } catch (error) {
       const detail = [error.message, error.stderr?.toString().trim()].filter(Boolean).join('\n  ');
       console.log(`::error::FALHOU ${name}: ${detail.replaceAll('\n', '%0A')}`);

@@ -29,6 +29,19 @@ async function restart() {
 async function isStill() {
   if (!(await isSame())) throw new Error('a página recarregou');
 }
+/** O provedor não respondeu: a tela tem de continuar viva, deixar desistir e trazer outro arquivo. */
+async function escape() {
+  await isStill();
+  if (!(await dialogs())) throw new Error('a janela fechou sozinha');
+  // Com o envio parado, a janela não oferece escolher: a pessoa desiste primeiro.
+  if (await run(`!document.querySelector('dialog[open] .backup-file')`)) {
+    await cancel();
+    await bring();
+  }
+  await choose(NAME);
+  await shows(BIG);
+  await cancel();
+}
 const percent = ({ value, max }) => `${Math.round((value * 100) / max)}%`;
 
 await prove(out, {
@@ -170,20 +183,30 @@ await prove(out, {
     }
     await shot('sumiu');
   },
-  'provedor que não tem o arquivo no aparelho: a tela sempre diz o que houve': async () => {
+  'provedor que não tem o arquivo no aparelho: a tela diz o que houve, ou deixa desistir e escolher outro': async () => {
     const said = [];
-    for (const name of ['guardado.db', 'baixado.db', 'cano.db', 'cano-sem-tamanho.db']) {
+    for (const name of ['guardado.db', 'baixado.db', 'cano.db', 'cano-sem-tamanho.db', 'travado.db']) {
       await restart();
       await openPicker();
       await pick(name, /^Nuvem de ensaio$/);
       const begin = Date.now();
       const isHere = await until('a página não recebeu o arquivo', () => run('!!window.file'), 60_000).catch((error) => {
         if (name === 'guardado.db') throw error;
-        said.push(`${name}: ${error.message}`);
       });
-      if (!isHere) continue;
       const wait = ((Date.now() - begin) / 1000).toFixed(1);
-      const { why, text } = await outcome();
+      // O que nunca responde não chega ao fim: basta ver que a tela espera por ele.
+      const { why, text } = !isHere ? {} : await outcome(name === 'travado.db' ? 20_000 : 60_000).catch((error) => {
+        if (name === 'guardado.db') throw error;
+        return {};
+      });
+      if (!why && !text) {
+        const where = isHere ? `com a tela em "${(await step()).split('\n')[0]}"` : 'sem chegar à página';
+        await shot(`sem-resposta-${name}`);
+        await escape();
+        said.push(`${name}: não respondeu, ${where}; deu para desistir, e outro arquivo foi lido até o fim`);
+        continue;
+      }
+      if (name === 'travado.db') throw new Error(`o provedor que não responde respondeu (não é defeito do aplicativo): ${why ?? text}`);
       // O conteúdo não é de um backup. O que baixa uma vez e guarda é o único que tem de chegar.
       const isTold = name === 'guardado.db' ? NOT_OURS.test(why) : NOT_OURS.test(why) || NOT_HERE.test(why);
       if (!isTold) throw new Error(`com ${name}, a tela diz: ${why ?? text}`);
