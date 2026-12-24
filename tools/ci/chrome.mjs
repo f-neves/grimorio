@@ -1,7 +1,7 @@
 // O que as provas do site no Chrome têm em comum: servir o dist/ e falar com um
 // Chrome sem janela. Só Node e um Chrome (`CHROME` diz outro caminho).
-import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -219,6 +219,75 @@ export async function openTab(browser, url, script = '') {
     if (what) past.push(`${Date.now() - start} ms: ${what}`);
     if (past.length > 40) past.shift();
   });
+  /** Quanto cada thread dos processos do Chrome gastou num segundo, e onde está parada. */
+  const threads = async () => {
+    const look = () => {
+      const all = new Map();
+      for (const pid of readdirSync('/proc').filter((name) => /^\d+$/.test(name))) {
+        try {
+          const line = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
+          if (!line.includes('--type=renderer')) continue;
+          for (const tid of readdirSync(`/proc/${pid}/task`)) {
+            const stat = readFileSync(`/proc/${pid}/task/${tid}/stat`, 'utf8');
+            const name = stat.slice(stat.indexOf('(') + 1, stat.lastIndexOf(')'));
+            const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+            all.set(`${pid}/${tid} ${name}`, { ticks: Number(rest[11]) + Number(rest[12]), state: rest[0] });
+          }
+        } catch {}
+      }
+      return all;
+    };
+    const before = look();
+    await sleep(1_000);
+    const lines = [];
+    const pids = new Set();
+    for (const [key, { ticks, state }] of look()) {
+      const spent = ticks - (before.get(key)?.ticks ?? ticks);
+      const [pid, tid] = key.split(' ')[0].split('/');
+      if (spent > 2 || pid === tid || key.includes('Dedicated')) {
+        lines.push(`${key}: ${spent * 10} ms de processador em 1 s, estado ${state}`);
+        if (spent > 2 || key.includes('Dedicated')) pids.add(pid);
+      }
+    }
+    for (const pid of pids) {
+      const { stdout } = spawnSync('sudo', ['timeout', '60', 'gdb', '-p', pid, '-batch', '-ex', 'set pagination off', '-ex', 'thread apply all bt 14'], { encoding: 'utf8' });
+      const parts = (stdout ?? '').split(/\n(?=Thread )/).filter((part) => /Dedicated|LWP \d+\) "chrome"|CrRenderer/.test(part));
+      lines.push(...parts.map((part) => part.slice(0, 1800)));
+    }
+    return lines.join('\n    ');
+  };
+  let paused = null;
+  browser.listen((message) => {
+    if (message.sessionId === sessionId && message.method === 'Debugger.paused') paused = message.params;
+  });
+  /** Laço ou trava? As métricas o Chrome responde mesmo no meio de um laço da página. */
+  const freeze = async () => {
+    const metrics = async () => {
+      const answer = await send('Performance.getMetrics', {}, 3_000).catch((error) => error.message);
+      if (typeof answer === 'string') return answer;
+      const kept = ['Timestamp', 'TaskDuration', 'ScriptDuration', 'V8CompileDuration', 'JSHeapUsedSize'];
+      return answer.metrics.filter(({ name }) => kept.includes(name)).map(({ name, value }) => `${name}=${value}`).join(' ');
+    };
+    const out = [`métricas: ${await metrics()}`, `threads:\n    ${await threads()}`, `métricas: ${await metrics()}`];
+    for (let round = 0; process.env.DIAG_DEBUGGER && round < 3; round += 1) {
+      paused = null;
+      await send('Debugger.pause', {}, 3_000).catch((error) => out.push(`pausa: ${error.message}`));
+      await sleep(500);
+      const frames = paused?.callFrames ?? [];
+      out.push(`parada ${round}: ${frames.slice(0, 40).map(({ functionName, url, location }) => `${functionName}@${url.split('/').at(-1)}:${location.lineNumber}:${location.columnNumber}`).join(' < ') || 'não parou'}`);
+      await send('Debugger.resume', {}, 3_000).catch(() => {});
+      await sleep(300);
+    }
+    const start = Date.now();
+    let back = 'não voltou em 60 s';
+    while (Date.now() - start < 60_000) {
+      if (await send('Runtime.evaluate', { expression: '1' }, 5_000).then(() => true, () => false)) {
+        back = `voltou a responder ${Date.now() - start} ms depois`;
+        break;
+      }
+    }
+    return [...out, back].join('\n  ');
+  };
   /** A tela, o que o navegador responde e os últimos acontecimentos. */
   const describe = async () => {
     const asked = Date.now();
@@ -246,10 +315,13 @@ export async function openTab(browser, url, script = '') {
       `página: ${page}`,
       `banco: ${disk}`,
       `abertos: ${tabs.join(', ')}`,
+      await freeze(),
       ...past,
     ].join('\n  ');
   };
   await send('Page.enable');
+  await send('Performance.enable');
+  if (process.env.DIAG_DEBUGGER) await send('Debugger.enable');
   await send('Page.addScriptToEvaluateOnNewDocument', { source: script });
   await send('Page.navigate', { url });
   const run = async (expression) => (await send('Runtime.evaluate', { expression })).result.value;
