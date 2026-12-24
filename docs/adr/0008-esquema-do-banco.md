@@ -26,3 +26,5 @@ Hoje cada linha do deck e da coleção repete os dados da carta (tipo, custo, co
 A migração 0001 pode mudar enquanto nenhum banco criado por ela estiver fora das máquinas de desenvolvimento. Ela fecha no merge do primeiro APK com banco que vai para a página de teste, ou na primeira prévia pública do site, o que vier antes. Daí em diante, toda mudança de esquema é migração nova, com teste de subida a partir da anterior e com dados.
 
 **Fechou em 22/12/2026**, no merge do PR 27 (`dc41a1a`). O teste de subida parte de cada versão, com os dados de `migrations/dados`, e confere que nenhuma linha muda, além de `integrity_check` e `foreign_key_check`. Cada merge no `main` publica um APK de teste, então uma migração fecha no merge do PR que a traz.
+
+**Migração 0006 (24/12/2026):** só dados. Nas impressões `transform` e `modal_dfc`, a cor passa da soma das duas faces à da face da frente.
