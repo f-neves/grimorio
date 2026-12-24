@@ -261,6 +261,9 @@ pub trait KnownCards {
     /// As impressões usadas nos decks e na coleção que não têm ficha, uma vez cada. Ficam de
     /// fora as que há pouco ficaram sem resposta que sirva.
     fn missing(&self) -> Reply<Vec<MissingPrinting>>;
+    /// Os ids de até `limit` impressões que já têm ficha, dos que o Scryfall aceita: servem
+    /// para saber se ele responde.
+    fn with_data(&self, limit: u32) -> Reply<Vec<String>>;
     /// Guarda as fichas e anota as impressões que não têm uma.
     fn learn(&self, printings: Vec<LearnedPrinting>, unknown: Vec<UnknownPrinting>) -> Reply<()>;
 }

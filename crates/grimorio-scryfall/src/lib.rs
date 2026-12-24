@@ -6,6 +6,7 @@
 
 mod card;
 mod client;
+mod csv;
 #[cfg(target_arch = "wasm32")]
 mod fetch;
 mod index;
@@ -18,6 +19,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
+use grimorio_core::csv::{CsvFound, CsvRow, CsvSearch};
 use grimorio_core::deck_import::ParsedEntry;
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{
@@ -115,6 +117,29 @@ impl CardSearch for Scryfall {
     fn fetch_missing(&self, progress: Box<dyn Fn(Progress)>) -> Search<MissingCards> {
         let inner = self.0.clone();
         Box::pin(async move { missing::fetch(&inner, &*progress).await })
+    }
+}
+
+impl CsvSearch for Scryfall {
+    fn resolve_csv(
+        &self,
+        rows: Vec<CsvRow>,
+        progress: Box<dyn Fn(Progress)>,
+    ) -> Search<Vec<CsvFound>> {
+        let inner = self.0.clone();
+        Box::pin(async move { csv::resolve(&inner, &rows, &*progress).await })
+    }
+}
+
+/// `None` é a busca que não achou nada.
+fn read_page(text: Option<String>) -> Result<Page, Failure> {
+    match text {
+        Some(text) => Ok(Page::read(&text)?),
+        None => Ok(Page {
+            data: Vec::new(),
+            has_more: false,
+            not_found: Vec::new(),
+        }),
     }
 }
 
@@ -216,14 +241,14 @@ impl Inner {
     async fn page(&self, query: &str, rest: &str) -> Result<Page, Failure> {
         let query = encode(query);
         let path = format!("/cards/search?q={query}&include_multilingual=true&{rest}");
-        match self.client.get(&path).await? {
-            Some(text) => Ok(Page::read(&text)?),
-            None => Ok(Page {
-                data: Vec::new(),
-                has_more: false,
-                not_found: Vec::new(),
-            }),
-        }
+        read_page(self.client.get(&path).await?)
+    }
+
+    /// O mesmo, atrás das buscas da tela.
+    async fn page_behind(&self, query: &str, rest: &str) -> Result<Page, Failure> {
+        let query = encode(query);
+        let path = format!("/cards/search?q={query}&include_multilingual=true&{rest}");
+        read_page(self.client.get_patiently(&path).await?)
     }
 
     async fn editions(&self, oracle_id: String) -> Editions {

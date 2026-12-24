@@ -403,7 +403,10 @@ fn read(rows: &RawImport, empty: &mut BTreeMap<i64, DeckId>) -> Import {
 fn what_came(rows: &RawImport) -> AccountContent {
     let totals = read(rows, &mut BTreeMap::new()).content.totals();
     let has_decks = !rows.decks.is_empty();
-    let has_cards = has_decks && !rows.cards.is_empty();
+    // Cartas que não são de nenhum destes decks não dizem quantas eles têm.
+    let ids: BTreeSet<_> = rows.decks.iter().filter_map(|deck| deck.id).collect();
+    let mut cards = rows.cards.iter().filter_map(|card| card.deck);
+    let has_cards = cards.any(|deck| ids.contains(&deck));
     let has_collection = !rows.collection.is_empty();
     AccountContent {
         decks: has_decks.then_some(totals.decks),

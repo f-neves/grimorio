@@ -563,6 +563,9 @@ fn reading_first_writes_nothing(file: &File) {
         ..AccountContent::default()
     };
     assert_eq!(store.read_account().unwrap(), only_decks);
+    denied.cards = vec![in_deck(10, 9, line("Opt", OPT, 4))];
+    upload(&mut store, "ana", &denied).unwrap();
+    assert_eq!(store.read_account().unwrap(), only_decks);
     let mut denied = account();
     denied.decks.clear();
     upload(&mut store, "ana", &denied).unwrap();

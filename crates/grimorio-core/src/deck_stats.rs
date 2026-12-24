@@ -2,7 +2,7 @@
 
 use crate::card_meta::{TypeGroup, is_land};
 use crate::deck_import::CardZone;
-use crate::decks::DeckCard;
+use crate::decks::{DeckCard, Printing};
 
 /// Última coluna da curva: reúne os custos de 10 em diante.
 pub const LAST_COLUMN: u8 = 10;
@@ -60,8 +60,8 @@ impl ManaCurve {
 
 /// Coluna da curva em que a carta cai, para o filtro por custo. `None` no terreno
 /// e na carta sem dados.
-pub fn mana_column(card: &DeckCard) -> Option<u8> {
-    let printing = card.printing.as_ref()?;
+pub fn mana_column(printing: Option<&Printing>) -> Option<u8> {
+    let printing = printing?;
     if is_land(Some(&printing.type_line)) {
         return None;
     }
@@ -86,7 +86,7 @@ pub fn deck_stats(cards: &[DeckCard]) -> DeckStats {
             stats.curve.left_out += copies;
             continue;
         };
-        match mana_column(card) {
+        match mana_column(Some(printing)) {
             Some(column) => {
                 stats.curve.copies[usize::from(column)] += copies;
                 total += printing.mana_value * f64::from(card.quantity);

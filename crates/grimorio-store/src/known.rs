@@ -110,6 +110,16 @@ impl Store {
         Ok(missing)
     }
 
+    pub fn printings_with_data(&self, limit: u32) -> Outcome<Vec<String>> {
+        // Só UUID da versão 4: outro id faz o Scryfall recusar o pedido.
+        let sql = "SELECT id FROM printings
+                   WHERE length(id) = 36 AND id GLOB '*-*-4*-[89abAB]*-*' ORDER BY id LIMIT ?1";
+        self.conn
+            .prepare_cached(sql)
+            .and_then(|mut select| select.query_map([limit], |row| row.get(0))?.collect())
+            .map_err(failed)
+    }
+
     pub fn learn(
         &mut self,
         printings: &[LearnedPrinting],
