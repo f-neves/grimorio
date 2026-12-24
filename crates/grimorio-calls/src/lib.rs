@@ -25,7 +25,7 @@ use grimorio_core::storage::{Reply, StoreError};
 #[cfg(feature = "store")]
 use grimorio_store::Store;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 /// Leva o pedido até o banco e traz a resposta, os dois em texto.
 pub trait Transport {
@@ -37,8 +37,8 @@ pub trait Transport {
 pub struct Remote<T>(pub T);
 
 impl<T: Transport> Remote<T> {
-    fn ask<R: DeserializeOwned + 'static>(&self, call: &Call) -> Reply<R> {
-        let answer = serde_json::to_string(call).map(|call| self.0.send(call));
+    fn ask<R: DeserializeOwned + 'static>(&self, call: serde_json::Result<String>) -> Reply<R> {
+        let answer = call.map(|call| self.0.send(call));
         Box::pin(async move {
             let answer = answer.map_err(unreadable)?.await?;
             serde_json::from_str::<Result<R, StoreError>>(&answer).map_err(unreadable)?
@@ -83,8 +83,9 @@ fn unreadable(error: impl Display) -> StoreError {
     StoreError::Failed(format!("mensagem do banco: {error}"))
 }
 
-/// Um pedido a uma das interfaces.
-#[derive(Debug, Serialize, Deserialize)]
+/// Um pedido a uma das interfaces, para quem o atende. Quem o escreve é o `Asked`.
+#[cfg(feature = "store")]
+#[derive(Debug, Deserialize)]
 enum Call {
     Decks(DeckCall),
     Collection(CollectionCall),
@@ -92,6 +93,16 @@ enum Call {
     Index(IndexCall),
     Backup(BackupCall),
     Account(AccountCall),
+}
+
+/// O mesmo texto de um `Call`, com os pedidos de uma interface só: a página inicial leva a
+/// escrita dos que ela faz, e não a dos outros.
+struct Asked<'a, C>(&'static str, &'a C);
+
+impl<C: Serialize> Serialize for Asked<'_, C> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_newtype_variant("Call", 0, self.0, self.1)
+    }
 }
 
 macro_rules! calls {
@@ -120,7 +131,8 @@ macro_rules! calls {
 
         impl<T: Transport> $interface for Remote<T> {
             $(fn $name(&self, $($arg: $type),*) -> Reply<$reply> {
-                self.ask(&Call::$area($call::$name { $($arg),* }))
+                let call = $call::$name { $($arg),* };
+                self.ask(serde_json::to_string(&Asked(stringify!($area), &call)))
             })*
         }
     };
