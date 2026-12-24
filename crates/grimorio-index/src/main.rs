@@ -1,7 +1,7 @@
 //! Lê os dados em massa do Scryfall (`all_cards`) na entrada padrão, já descomprimidos, e
-//! grava o índice de nomes.
+//! grava o índice de nomes e, se pedido, o de impressões.
 //!
-//! Uso: `grimorio-index <arquivo novo> <updated_at>`
+//! Uso: `grimorio-index <arquivo novo> <updated_at> [<arquivo novo das impressões>]`
 
 use std::error::Error;
 use std::io::{BufRead, stdin};
@@ -15,13 +15,20 @@ const LEAST: usize = 30_000;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [path, updated_at] = &args[..] else {
-        eprintln!("uso: grimorio-index <arquivo novo> <updated_at>");
-        return ExitCode::from(2);
+    let (path, updated_at, prints) = match &args[..] {
+        [path, updated_at] => (path, updated_at, None),
+        [path, updated_at, prints] => (path, updated_at, Some(Path::new(prints))),
+        _ => {
+            eprintln!("uso: grimorio-index <arquivo novo> <updated_at> [<das impressões>]");
+            return ExitCode::from(2);
+        }
     };
-    match run(Path::new(path), updated_at) {
-        Ok(cards) => {
-            println!("{cards} cartas em {path}");
+    match run(Path::new(path), updated_at, prints) {
+        Ok(index) => {
+            println!("{} cartas em {path}", index.len());
+            if let Some(prints) = prints {
+                println!("{} impressões em {}", index.prints(), prints.display());
+            }
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -31,8 +38,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(path: &Path, updated_at: &str) -> Result<usize, Box<dyn Error>> {
-    if path.exists() {
+fn run(path: &Path, updated_at: &str, prints: Option<&Path>) -> Result<Index, Box<dyn Error>> {
+    if path.exists() || prints.is_some_and(Path::exists) {
         return Err("o arquivo já existe".into());
     }
     let mut index = Index::new(updated_at);
@@ -44,5 +51,8 @@ fn run(path: &Path, updated_at: &str) -> Result<usize, Box<dyn Error>> {
     }
     index.write(path)?;
     check(path)?;
-    Ok(index.len())
+    if let Some(prints) = prints {
+        index.write_prints(prints)?;
+    }
+    Ok(index)
 }

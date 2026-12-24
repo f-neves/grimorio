@@ -1,0 +1,183 @@
+//! O índice de impressões: todas as de papel, pelo que trazem no rodapé.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use grimorio_core::csv::CardFinish;
+use grimorio_core::scan::LANGS;
+use grimorio_scryfall::BulkCard;
+use rusqlite::{Connection, Transaction, params};
+
+use crate::{IndexError, uuid};
+
+/// A versão do formato, em `user_version`.
+pub const PRINTS_FORMAT: u32 = 1;
+
+const SCHEMA: &str = include_str!("prints.sql");
+
+/// Coleções que reimprimem a carta com o rodapé da original. Quando o número no Scryfall não
+/// diz qual é a original, a impressão conta como possível em todo rodapé da carta.
+///
+/// Conferido em 24/12/2026 nas imagens do Scryfall: "By Gnome Means" é `ulst 1` lá e traz
+/// impresso "004/216 R, UST"; as da `plst` trazem o rodapé que o número diz. A Mystery Booster
+/// de 2019 (`mb1`, `fmb1`) está dentro da `plst`.
+const OLD_FOOTERS: [&str; 2] = ["plst", "ulst"];
+
+/// O que uma impressão traz no rodapé.
+enum Footer<'a> {
+    /// O tipo, como vai no arquivo, o código e o número.
+    Of(i64, &'a str, String),
+    /// O de outra impressão da carta, sem que se saiba qual.
+    Unknown,
+}
+
+/// Uma impressão num idioma.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Row {
+    id: String,
+    oracle_id: String,
+    released_at: String,
+    is_promo: bool,
+    finishes: i64,
+}
+
+/// As impressões lidas até agora.
+#[derive(Debug, Default)]
+pub(crate) struct Prints {
+    /// O nome de cada edição, pelo código.
+    sets: BTreeMap<String, String>,
+    /// Pela edição e pelo número, em cada idioma.
+    rows: BTreeMap<(String, String), BTreeMap<String, Row>>,
+}
+
+impl Prints {
+    pub(crate) fn add(&mut self, card: &BulkCard) {
+        let printing = &card.printing;
+        let name = self.sets.entry(printing.set_code.clone()).or_default();
+        if name.is_empty() {
+            name.clone_from(&card.set_name);
+        }
+        let row = Row {
+            id: printing.id.clone(),
+            oracle_id: printing.oracle_id.clone(),
+            released_at: card.released_at.clone(),
+            is_promo: card.is_promo_set,
+            finishes: card.finishes.iter().map(|finish| finish_bit(*finish)).sum(),
+        };
+        let key = (printing.set_code.clone(), printing.collector_number.clone());
+        let langs = self.rows.entry(key).or_default();
+        // Duas no mesmo idioma: fica a mesma, venham em que ordem vierem.
+        if langs.get(&printing.lang).is_none_or(|old| row < *old) {
+            langs.insert(printing.lang.clone(), row);
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub(crate) fn write(&self, path: &Path, updated_at: &str) -> Result<(), IndexError> {
+        let mut conn = Connection::open(path)?;
+        conn.pragma_update(None, "page_size", 4096)?;
+        conn.pragma_update(None, "user_version", PRINTS_FORMAT)?;
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA)?;
+        tx.execute("INSERT INTO about VALUES (?1)", [updated_at])?;
+        self.write_rows(&tx)?;
+        tx.commit()?;
+        conn.execute_batch("VACUUM")?;
+        Ok(())
+    }
+
+    fn write_rows(&self, tx: &Transaction<'_>) -> Result<(), IndexError> {
+        let mut set = tx.prepare("INSERT INTO sets VALUES (?1, ?2, ?3)")?;
+        let mut sets = BTreeMap::new();
+        for (id, (code, name)) in (1_i64..).zip(&self.sets) {
+            set.execute(params![id, code, name])?;
+            sets.insert(&**code, id);
+        }
+        let mut card = tx.prepare("INSERT INTO cards VALUES (?1, ?2)")?;
+        let mut cards = BTreeMap::new();
+        let rows = self.rows.values().flat_map(BTreeMap::values);
+        let all: BTreeSet<_> = rows.map(|row| &*row.oracle_id).collect();
+        for (id, oracle_id) in (1_i64..).zip(all) {
+            card.execute(params![id, uuid(oracle_id)?])?;
+            cards.insert(oracle_id, id);
+        }
+        let mut print =
+            tx.prepare("INSERT INTO prints VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)")?;
+        for ((code, number), langs) in &self.rows {
+            let main = langs.get("en").or_else(|| langs.get("pt"));
+            let Some(main) = main.or_else(|| langs.values().next()) else {
+                continue;
+            };
+            let footer = self.footer(code, number, main.is_promo);
+            let is_own =
+                matches!(&footer, Footer::Of(_, set, digits) if *set == code && digits == number);
+            let (kind, footer) = match footer {
+                Footer::Of(kind, set, digits) => (kind, Some((set, digits)).filter(|_| !is_own)),
+                Footer::Unknown => (3, None),
+            };
+            let mut finishes = 0;
+            for row in langs.values() {
+                finishes |= row.finishes;
+            }
+            let bits = LANGS.iter().enumerate();
+            let bits = bits.filter(|(_, lang)| langs.contains_key(**lang));
+            let bits: i64 = bits.map(|(at, _)| 1 << at).sum();
+            let id = |lang: &str| langs.get(lang).map(|row| uuid(&row.id)).transpose();
+            print.execute(params![
+                sets.get(&**code),
+                number,
+                cards.get(&*main.oracle_id),
+                kind,
+                main.released_at.replace('-', "").parse().unwrap_or(0_i64),
+                bits,
+                finishes,
+                footer.as_ref().and_then(|(set, _)| sets.get(*set)),
+                footer.as_ref().map(|(_, digits)| digits),
+                id("en")?,
+                id("pt")?,
+            ])?;
+        }
+        Ok(())
+    }
+
+    /// O que a carta traz impresso. A promo de coleção (`pneo 10p`) traz o código e o número da
+    /// comum, e a The List (`plst NEO-10`), os da original.
+    fn footer<'a>(&'a self, code: &'a str, number: &str, is_promo: bool) -> Footer<'a> {
+        let origin = number.split_once('-').and_then(|(origin, number)| {
+            let known = self.sets.get_key_value(&origin.to_lowercase());
+            known.map(|(origin, _)| (&**origin, number))
+        });
+        match origin {
+            Some((origin, number)) => Footer::Of(2, self.parent(origin), digits(number)),
+            None if OLD_FOOTERS.contains(&code) => Footer::Unknown,
+            None if is_promo => Footer::Of(1, self.parent(code), digits(number)),
+            None => Footer::Of(0, code, digits(number)),
+        }
+    }
+
+    /// A edição de que esta é a de promos, ou ela mesma.
+    fn parent<'a>(&'a self, code: &'a str) -> &'a str {
+        let rest = code.strip_prefix('p').filter(|rest| rest.len() >= 3);
+        rest.filter(|rest| self.sets.contains_key(*rest))
+            .unwrap_or(code)
+    }
+}
+
+/// O número sem o que o Scryfall acrescenta para separar as versões: "71★", "10p", "82a".
+fn digits(number: &str) -> String {
+    let end = number.find(|c: char| !c.is_ascii_digit());
+    let start = &number[..end.unwrap_or(number.len())];
+    let bare = start.trim_start_matches('0');
+    if bare.is_empty() { number } else { bare }.to_owned()
+}
+
+fn finish_bit(finish: CardFinish) -> i64 {
+    match finish {
+        CardFinish::Nonfoil => 1,
+        CardFinish::Foil => 2,
+        CardFinish::Etched => 4,
+    }
+}

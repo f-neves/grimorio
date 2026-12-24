@@ -63,6 +63,7 @@ fn print(card: u32, set: &str, number: &str, year: u32) -> Print {
             lang("en", Some(format!("{set}-{number}-en"))),
             lang("ja", None),
         ],
+        finishes: vec![CardFinish::Nonfoil],
     }
 }
 

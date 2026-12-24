@@ -309,6 +309,15 @@ Em 23/12/2026, com os dados completos: 34.709 cartas, 6,9 MB para baixar e 15,6 
 | Delver of Secrets | `inr 60`, masters | `sld 2367`, Secret Lair, mais nova; `inr 457`, da mesma coleção com a moldura antiga |
 | Loxodon Warhammer | `onc 135`, commander | `sld 919`, promocional e ainda não lançada. Continua sendo a do nome de sabor "The Recycler", que só ela mostra |
 
+### Índice de impressões
+
+Para a câmera: todas as impressões de papel, com o que cada uma traz no rodapé. É outro arquivo SQLite, só de leitura e só no aplicativo. O `grimorio-index` o grava na mesma passada do índice de nomes, quando recebe o terceiro argumento. A publicação e o download ainda não existem.
+
+- `grimorio_store::PrintFile::open(arquivo, pasta do índice de nomes)` abre os dois e atende `ScanIndex`. Os nomes vêm do índice de nomes, pelo `oracle_id`, e ficam na memória. Carta que só um dos dois tem não aparece em resposta nenhuma. Sem índice de nomes, `NotFound`.
+- A promo de coleção (`pneo 10p`) mostra o rodapé da comum, e a The List (`plst NEO-10`), o da original: `at("neo", "10")` traz as três. A regra sai do código e do número do Scryfall, e não da carta na mão.
+- Só o inglês e o português têm o id do Scryfall. Dos outros idiomas, o arquivo diz apenas que existem.
+- Reimpressão que traz o rodapé de outra, sem que o Scryfall diga qual (`ulst`), conta como possível em todo rodapé da carta, e a câmera pergunta. A lista dessas coleções é escrita à mão em `grimorio-index/src/prints.rs`.
+
 ### Estado do banco
 
 A tela recebe dois objetos da mesma ligação e a forma de trazer a busca, juntos em `Stores { decks: Rc<dyn DeckStore>, access: Rc<dyn StoreAccess>, cards: LoadCards, advice: Advice }`, que é do `grimorio-ui`. `LoadCards` devolve a busca de cartas, ou `None` se o código dela não chegou, e aí não pode ter começado nada: a tela pede de novo. `Advice` traz as frases que mudam entre o site e o aplicativo: `update`, como chegar à versão nova (`NewerSchema` e `OutdatedPage`), `restart`, o que fazer se o banco continuar falhando, e `unreached`, o que fazer se uma parte do programa não chegar. São frases inteiras, com ponto. `StoreError` e `StoreStatus` são `Clone + PartialEq + Send + Sync`.

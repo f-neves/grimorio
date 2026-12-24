@@ -3,6 +3,8 @@
 //!
 //! O mesmo conjunto de cartas dá sempre o mesmo arquivo: tudo é gravado em ordem.
 
+mod prints;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -14,6 +16,9 @@ use grimorio_core::decks::{CardKey, Printing};
 use grimorio_core::text::search_name;
 use grimorio_scryfall::BulkCard;
 use rusqlite::{Connection, Transaction, params};
+
+pub use prints::PRINTS_FORMAT;
+use prints::Prints;
 
 /// A versão do formato, em `user_version` e no nome do arquivo.
 pub const FORMAT: u32 = 1;
@@ -66,6 +71,7 @@ pub struct Index {
     cards: BTreeMap<String, BTreeMap<Shown, BulkCard>>,
     /// As que têm alguma impressão que não é de teste de jogo.
     common: BTreeSet<String>,
+    prints: Prints,
 }
 
 impl Index {
@@ -74,6 +80,7 @@ impl Index {
             updated_at: updated_at.to_owned(),
             cards: BTreeMap::new(),
             common: BTreeSet::new(),
+            prints: Prints::default(),
         }
     }
 
@@ -92,6 +99,7 @@ impl Index {
     }
 
     fn add(&mut self, card: BulkCard) {
+        self.prints.add(&card);
         let printing = &card.printing;
         if !card.is_playtest {
             self.common.insert(printing.oracle_id.clone());
@@ -120,6 +128,16 @@ impl Index {
 
     pub fn is_empty(&self) -> bool {
         self.cards.is_empty()
+    }
+
+    /// Quantas impressões há, contando uma só em todos os idiomas.
+    pub fn prints(&self) -> usize {
+        self.prints.len()
+    }
+
+    /// Grava o índice de impressões, num arquivo que não pode existir ainda.
+    pub fn write_prints(&self, path: &Path) -> Result<(), IndexError> {
+        self.prints.write(path, &self.updated_at)
     }
 
     /// Grava o arquivo, que não pode existir ainda.

@@ -17,6 +17,8 @@ mod known;
 mod lines;
 mod names;
 mod owners;
+#[cfg(not(target_arch = "wasm32"))]
+mod prints;
 mod rows;
 mod schema;
 mod tags;
@@ -27,6 +29,8 @@ use std::fmt::{self, Write as _};
 pub use arrival::BackupFolder;
 pub use folder::CardFolder;
 use grimorio_core::storage::StoreError;
+#[cfg(not(target_arch = "wasm32"))]
+pub use prints::PrintFile;
 use rusqlite::{Connection, Transaction};
 use sha2::{Digest, Sha256};
 

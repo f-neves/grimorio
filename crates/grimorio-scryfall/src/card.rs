@@ -168,6 +168,10 @@ pub struct BulkCard {
     pub is_plain: bool,
     /// Carta de teste de jogo.
     pub is_playtest: bool,
+    pub set_name: String,
+    /// De uma edição só de promos.
+    pub is_promo_set: bool,
+    pub finishes: Vec<CardFinish>,
 }
 
 impl BulkCard {
@@ -189,6 +193,9 @@ impl BulkCard {
                 && REGULAR_SETS.contains(&&*card.set_type),
             is_plain: card.is_plain(),
             is_playtest: card.is_playtest(),
+            set_name: card.set_name.clone().unwrap_or_default(),
+            is_promo_set: card.set_type == "promo",
+            finishes: card.finishes().collect(),
         }))
     }
 }
@@ -299,13 +306,17 @@ impl Card {
         })
     }
 
+    fn finishes(&self) -> impl Iterator<Item = CardFinish> {
+        let codes = self.finishes.iter();
+        codes.filter_map(|code| CardFinish::from_code(code))
+    }
+
     pub(crate) fn edition(&self) -> Option<Edition> {
-        let finish = |code: &String| CardFinish::from_code(code);
         Some(Edition {
             card: found(self.printing()?),
             set_name: self.set_name.clone(),
             released_at: self.released_at.clone(),
-            finishes: self.finishes.iter().filter_map(finish).collect(),
+            finishes: self.finishes().collect(),
         })
     }
 }

@@ -8,9 +8,12 @@ use std::{env, fs, process};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use grimorio_core::csv::CardFinish;
+use grimorio_core::scan::{Print, PrintKind, ScanIndex};
 use grimorio_core::search::IndexFile;
-use grimorio_index::{FORMAT, Index, IndexError, check};
-use grimorio_store::{CardFolder, Store};
+use grimorio_core::storage::StoreError;
+use grimorio_index::{FORMAT, Index, IndexError, PRINTS_FORMAT, check};
+use grimorio_store::{CardFolder, PrintFile, Store};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -322,6 +325,127 @@ fn the_migration_reads_the_cost_as_it_is_written() {
     assert_eq!(after.map(Result::unwrap).collect::<Vec<_>>(), right);
 }
 
+fn build_prints(folder: &Folder, name: &str, lines: &[String]) -> PathBuf {
+    let mut index = Index::new("2026-12-22T22:20:33+00:00");
+    for line in lines {
+        index.read_line(line).unwrap();
+    }
+    let path = folder.0.join(name);
+    index.write_prints(&path).unwrap();
+    path
+}
+
+/// O índice de impressões, lido pelo aparelho junto com o de nomes.
+#[test]
+fn the_camera_finds_every_print_with_the_same_footer() {
+    let folder = Folder::new("impressoes");
+    let set = |set: &str, number: &str, more: Value| {
+        let mut all = json!({"set": set, "collector_number": number, "set_name": "Edição",
+            "finishes": ["nonfoil"]});
+        if let (Value::Object(all), Value::Object(more)) = (&mut all, more) {
+            all.extend(more);
+        }
+        all
+    };
+    let promo = |code: &str, number: &str| set(code, number, json!({"set_type": "promo"}));
+    let lines = [
+        printing(
+            1,
+            1,
+            set("neo", "10", json!({"finishes": ["nonfoil", "foil"]})),
+        ),
+        printing(
+            1,
+            2,
+            set("neo", "10", json!({"lang": "pt", "printed_name": "Optar"})),
+        ),
+        printing(1, 3, set("neo", "10", json!({"lang": "ja"}))),
+        printing(1, 4, promo("pneo", "10p")),
+        printing(
+            1,
+            5,
+            set("plst", "NEO-10", json!({"released_at": "2024-03-04"})),
+        ),
+        printing(1, 6, set("plst", "PNEO-10p", json!({}))),
+        printing(1, 7, set("neo", "10★", json!({"lang": "ja"}))),
+        // Reimpressão que não diz de qual é.
+        printing(1, 12, set("ulst", "32", json!({}))),
+        // Promo sem edição mãe, e número que não é de rodapé.
+        printing(1, 8, promo("pzzz", "3")),
+        printing(2, 9, set("neo", "11", json!({"name": "Goblin King"}))),
+        printing(3, 10, set("neo", "12", json!({"games": ["arena"]}))),
+        printing(3, 11, set("neo", "13", json!({"layout": "token"}))),
+    ];
+    let prints = build_prints(&folder, "impressoes.db", &lines);
+    let names = folder.0.join("cartas");
+    let none = PrintFile::open(&prints, &CardFolder::new(&names));
+    assert_eq!(
+        none.err(),
+        Some(StoreError::NotFound),
+        "ainda sem o índice de nomes"
+    );
+    fs::create_dir_all(&names).unwrap();
+    // O de nomes, mais velho, não tem a segunda carta.
+    build(&folder, "cartas/cartas-1.db", &lines[..9]);
+    let index = PrintFile::open(&prints, &CardFolder::new(&names)).unwrap();
+
+    let label = |print: &Print| format!("{} {}", print.set, print.number);
+    let at = |set: &str, number: &str| -> Vec<String> {
+        let found = index.at(set, number).unwrap();
+        found.iter().map(label).collect()
+    };
+    let twins = [
+        "neo 10",
+        "neo 10★",
+        "plst NEO-10",
+        "plst PNEO-10p",
+        "pneo 10p",
+    ];
+    let with_unknown = |sure: &[&str]| [sure, &["ulst 32"]].concat();
+    assert_eq!(at("neo", "10"), with_unknown(&twins));
+    assert_eq!(at("pzzz", "3"), with_unknown(&["pzzz 3"]));
+    for (set, number) in [
+        ("neo", "11"),
+        ("neo", "12"),
+        ("neo", "13"),
+        ("plst", "10"),
+        ("ulst", "32"),
+    ] {
+        assert!(at(set, number).is_empty(), "{set} {number}");
+    }
+    assert!(index.has_set("neo") && !index.has_set("xyz"));
+
+    let card = *index.names().find("optar").exact.first().unwrap();
+    let all = index.printings(card).unwrap();
+    assert_eq!(all.len(), 7);
+    let find = |label_: &str| all.iter().find(|print| label(print) == label_).unwrap();
+    let print = find("neo 10");
+    assert_eq!((&*print.name, &*print.set_name), ("Opt", "Edição"));
+    assert_eq!(print.kind, PrintKind::Regular);
+    assert_eq!(print.released_at, "2020-01-01");
+    assert_eq!(print.finishes, [CardFinish::Nonfoil, CardFinish::Foil]);
+    let langs = print.langs.iter();
+    let langs: Vec<_> = langs
+        .map(|lang| (&*lang.lang, lang.id.as_deref()))
+        .collect();
+    let id = |end: &str| format!("00000000-0000-0000-0000-0000000000{end}");
+    let (en, pt) = (id("01"), id("02"));
+    assert_eq!(
+        langs,
+        [("en", Some(&*en)), ("pt", Some(&*pt)), ("ja", None)]
+    );
+    assert_eq!(find("pneo 10p").kind, PrintKind::Promo);
+    let list = find("plst PNEO-10p");
+    assert_eq!(list.kind, PrintKind::Reprint);
+    assert_eq!((&*list.printed_set, &*list.printed_number), ("neo", "10"));
+
+    let version = Connection::open(&prints).unwrap();
+    version
+        .pragma_update(None, "user_version", PRINTS_FORMAT + 1)
+        .unwrap();
+    assert!(PrintFile::open(&prints, &CardFolder::new(&names)).is_err());
+}
+
 #[test]
 fn the_same_cards_give_the_same_file() {
     let folder = Folder::new("iguais");
@@ -333,6 +457,9 @@ fn the_same_cards_give_the_same_file() {
     list.insert(0, "[".into());
     list.push("]".into());
     let other = build(&folder, "b.db", &list);
+    assert_eq!(fs::read(one).unwrap(), fs::read(other).unwrap());
+    let one = build_prints(&folder, "c.db", &lines);
+    let other = build_prints(&folder, "d.db", &list);
     assert_eq!(fs::read(one).unwrap(), fs::read(other).unwrap());
 }
 

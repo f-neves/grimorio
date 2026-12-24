@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 pub use footer::{Field, FooterReading, read_footer};
 pub use names::{NameBook, NameMatch};
 
+use crate::csv::CardFinish;
 use crate::storage::StoreError;
 
 /// Uma carta, pelo número dela no índice aberto. Outro arquivo tem outros números.
@@ -76,6 +77,11 @@ pub enum PrintKind {
     Reprint,
 }
 
+/// Os idiomas do índice de impressões, na ordem dos bits do arquivo: idioma novo vai no fim.
+pub const LANGS: [&str; 12] = [
+    "en", "pt", "es", "fr", "de", "it", "ja", "ko", "ru", "zhs", "zht", "ph",
+];
+
 /// Um idioma em que a impressão existe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrintLang {
@@ -105,6 +111,8 @@ pub struct Print {
     /// O total que vem depois da barra, "269" em "001/269", se o índice o sabe.
     pub printed_total: Option<u32>,
     pub langs: Vec<PrintLang>,
+    /// Em que acabamentos ela saiu, em algum idioma.
+    pub finishes: Vec<CardFinish>,
 }
 
 impl Print {
