@@ -20,6 +20,9 @@ const LIST = `4 Lightning Bolt (CLU) 141
 Sideboard
 3 Negate *F*`;
 const MISSING = 'Carta Que Nao Existe';
+const CHECKED = '5 linhas lidas: 4 entram no deck, com 10 cartas. 1 fica de fora.';
+/** O WebView escreve no console a resposta 404 do Scryfall, que é a da carta que não existe. */
+const NOT_FOUND = /status of 404.*https:\/\/api\.scryfall\.com\//;
 let deck = '';
 let printings = '';
 /** As linhas do último arquivo conferido. */
@@ -95,11 +98,11 @@ await prove(out, {
     await until('o deck não foi gravado', async () => (await path()).startsWith('/deck/'));
     deck = (await path()).replace('/deck/', '');
   },
-  'aberto sem internet, a janela da lista abre e diz que falta a internet': async () => {
+  'aberto sem internet, a janela da lista abre e diz que falta a internet, e com ela de volta a lista confere': async () => {
     await stop();
     const errors = consoleErrors.length;
-    await device.airplane(true);
-    try {
+    await device.thenOnline(async () => {
+      await device.airplane(true);
       // Nada da janela veio antes: o que ela pedir ao abrir tem de vir do próprio APK.
       await start();
       await enter();
@@ -107,12 +110,21 @@ await prove(out, {
       await shot('sem-internet');
       const text = await notice('4 Lightning Bolt');
       if (!text.startsWith('Sem internet:')) throw new Error(`sem internet, a linha diz "${text}"`);
-      await stop();
-    } finally {
-      await device.airplane(false);
-    }
-    const strange = consoleErrors.splice(errors).filter((error) => !device.OFFLINE.test(error));
+      if (!(await run(`button('Somar ao deck').disabled`))) throw new Error('sem nenhuma carta conferida, "Somar ao deck" está ligado');
+    });
+    // A rede do emulador demora um pouco a servir depois de voltar.
+    const again = `[...top().querySelectorAll('button')].find((b) => /sem resposta/i.test(b.innerText) && !b.disabled)`;
+    await until('de volta a internet, a lista não conferiu', async () => {
+      if ((await total()) === CHECKED && (await notice(`1 ${MISSING}`)).startsWith('Não existe')) return true;
+      await run(`(${again})?.click()`);
+      await sleep(3_000);
+      return false;
+    }, 60_000);
+    const strange = consoleErrors.splice(errors).filter((error) => !device.OFFLINE.test(error) && !NOT_FOUND.test(error));
     if (strange.length) throw new Error(`no console: ${strange.join(' | ')}`);
+    // Conferir não grava nada no deck.
+    await stop();
+    fileHas('sem-internet', '');
     await start();
     await enter();
     const { cards } = await ask({ read: { deck } });
@@ -120,7 +132,7 @@ await prove(out, {
   },
   'a conferência diz o que entra, a edição trocada e a que não existe': async () => {
     const errors = consoleErrors.length;
-    await paste(LIST, '5 linhas lidas: 4 entram no deck, com 10 cartas. 1 fica de fora.');
+    await paste(LIST, CHECKED);
     await shot('conferencia');
     const swapped = await notice('1 Cancel');
     if (!swapped.startsWith('A lista pede a edição ZZZ 9,')) throw new Error(`a edição trocada diz "${swapped}"`);
@@ -130,8 +142,7 @@ await prove(out, {
       const text = await notice(name);
       if (text) throw new Error(`"${name}" não devia ter aviso, e diz "${text}"`);
     }
-    // O WebView escreve no console a resposta 404 do Scryfall, que é a da carta que não existe.
-    const strange = consoleErrors.splice(errors).filter((error) => !/status of 404.*https:\/\/api\.scryfall\.com\//.test(error));
+    const strange = consoleErrors.splice(errors).filter((error) => !NOT_FOUND.test(error));
     if (strange.length) throw new Error(`no console: ${strange.join(' | ')}`);
     return swapped;
   },
@@ -178,6 +189,7 @@ await prove(out, {
       tap();
       return seen;
     })()`);
+    if (seen.slice(0, 2).some((text) => text.includes('desligado'))) throw new Error(`os dois primeiros toques deviam pegar o botão ligado: ${seen.join(', ')} (não é defeito do aplicativo)`);
     if (seen.length < 3) throw new Error('o botão saiu antes do terceiro toque (não é defeito do aplicativo)');
     await until('a janela não fechou', async () => (await dialogs()) === 0, 15_000);
     // Tempo para uma segunda gravação, se houver.

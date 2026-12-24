@@ -197,6 +197,22 @@ export const airplane = async (isOn) => {
     return (network === 'none') === isOn;
   }, 60_000);
 };
+/** Faz a parte que mexe na rede, e a devolve no fim. Se ela não voltar, o erro da parte continua à vista. */
+export async function thenOnline(work) {
+  let failure;
+  try {
+    await work();
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    await airplane(false);
+  } catch (error) {
+    if (!failure) throw error;
+    failure.message += `\ne a rede não voltou: ${error.message}`;
+  }
+  if (failure) throw failure;
+}
 
 /** Cópia do banco, com o aplicativo parado. O diário vai junto: sem ele, a cópia pode estar pela metade. */
 export function copyDatabase(name) {

@@ -113,7 +113,7 @@ await prove(out, {
       device.listeners.add(hear);
     });
     await send('Fetch.enable', { patterns: [{ urlPattern: 'https://api.scryfall.com/*' }] });
-    try {
+    await device.thenOnline(async () => {
       await search('counterspell');
       const requestId = await Promise.race([paused, sleep(20_000)]);
       if (!requestId) throw new Error('a busca não pediu nada ao Scryfall');
@@ -130,9 +130,7 @@ await prove(out, {
       await until('sem internet, a carta já vista não apareceu', () => run(`!!(${result('Lightning Bolt')})`), 20_000);
       await type('counterspell');
       await until('"Tentar de novo" não apareceu', () => run(`!!button('Tentar de novo')`), 40_000);
-    } finally {
-      await airplane(false);
-    }
+    });
     // A rede do emulador demora um pouco a servir depois de voltar.
     await until('de volta a internet, a carta não foi achada', async () => {
       if (await run(`!!(${result('Counterspell')})`)) return true;
