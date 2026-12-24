@@ -274,6 +274,7 @@ calls! {
 #[cfg(all(test, feature = "store", not(target_arch = "wasm32")))]
 mod tests {
     use std::cell::RefCell;
+    use std::error::Error;
     use std::pin::Pin;
     use std::rc::Rc;
     use std::task::{Context, Poll, Waker};
@@ -478,20 +479,18 @@ mod tests {
     }
 
     /// O banco do aplicativo antigo, com um deck e uma linha da coleção inventados.
-    fn old_backup(path: &std::path::Path) -> Vec<u8> {
+    fn old_backup(path: &std::path::Path) -> Result<Vec<u8>, Box<dyn Error>> {
         let schema = include_str!("../../grimorio-store/tests/backup-antigo/esquema.sql");
-        let conn = Connection::open(path).unwrap();
-        conn.execute_batch(schema).unwrap();
+        let conn = Connection::open(path)?;
+        conn.execute_batch(schema)?;
         conn.execute_batch(
             "INSERT INTO decks (id, name, created_at) VALUES (1, 'Burn', 1600000000000);
              INSERT INTO deck_cards (deck_id, name, quantity) VALUES (1, 'Opt', 4);
              INSERT INTO collection (name, match_key, quantity) VALUES ('Opt', 'opt', 3);",
-        )
-        .unwrap();
-        conn.pragma_update(None, "user_version", LAST_VERSION)
-            .unwrap();
+        )?;
+        conn.pragma_update(None, "user_version", LAST_VERSION)?;
         drop(conn);
-        std::fs::read(path).unwrap()
+        Ok(std::fs::read(path)?)
     }
 
     #[test]
@@ -499,7 +498,7 @@ mod tests {
         let folder =
             std::env::temp_dir().join(format!("grimorio-calls-backup-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let file = old_backup(&folder.join("antigo.db"));
+        let file = old_backup(&folder.join("antigo.db")).unwrap();
         let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
         let store = store.with_backups(BackupFolder::new(folder.join("chega")));
         let wire = Remote(Wire(Rc::new(RefCell::new(store))));
