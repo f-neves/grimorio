@@ -546,7 +546,29 @@ fn totals_count_real_cards(file: &File) {
     assert_eq!(pending.len(), 2);
     let count = |place: &Place| store.collection_cards(place).unwrap().len();
     assert_eq!(count(&Place::Unplaced), 3);
-    assert_eq!(count(&Place::Location(case)), 3);
+    assert_eq!(count(&Place::Location(case.clone())), 3);
+
+    // O filtro da tela conta as mesmas, em cada lugar e no total. O proxy sem edição também.
+    add(&mut store, &[at(&case, as_proxy(times(4, loose("Vale"))))]);
+    let shelves = store.shelves().unwrap();
+    let cards = store.collection_cards(&Place::Everywhere).unwrap();
+    let index = CollectionIndex::new(&cards, None);
+    for (place, pending) in [
+        (Place::Everywhere, shelves.all.pending),
+        (Place::Unplaced, shelves.unplaced.pending),
+        (Place::Location(case), shelves.locations[0].totals.pending),
+        (Place::Location(empty), shelves.locations[1].totals.pending),
+    ] {
+        let filter = CollectionFilter {
+            place: place.clone(),
+            only_pending: true,
+            ..CollectionFilter::default()
+        };
+        let found = index.filter(&cards, &filter);
+        assert_eq!(found.cards.len() as u64, pending, "{place:?}");
+        assert!(found.unsure.is_empty(), "{place:?}");
+    }
+    assert_eq!(shelves.all.pending, 3);
 }
 
 /// Antes, a tela dizia que tudo tinha entrado.
