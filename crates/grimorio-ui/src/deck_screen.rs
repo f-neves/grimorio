@@ -19,7 +19,7 @@ use leptos_router::hooks::use_params_map;
 
 use crate::{
     Notices,
-    add_card::{AddCard, Cards},
+    add_card::{AddCard, Cards, focus_on},
     browser::decimal,
     card_viewer::{CardViewer, ViewedCard, Viewer},
     deck_code::{Code, DeckCode, ListCode},
