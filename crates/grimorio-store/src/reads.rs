@@ -9,7 +9,8 @@ use rusqlite::Connection;
 
 use crate::{Outcome, Store, failed};
 
-/// Quantas leituras ficam guardadas. A seguinte larga a mais antiga.
+/// Quantas leituras ficam guardadas. A seguinte larga a que está parada há mais tempo, e não a
+/// que começou primeiro: cada parte pedida põe a leitura no fim da fila.
 const MOST_READS: usize = 4;
 
 /// Conta o que muda nas linhas da coleção e nas fichas que elas usam. É desta conexão, a única

@@ -1988,19 +1988,22 @@ fn reads_that_are_dropped(file: &File) {
         let part = store.begin_cards(read, &Place::Everywhere, 10).unwrap();
         assert!(part.has_more);
     };
-    for read in 0..5 {
+    for read in 1..5 {
         begin(&mut store, read);
     }
-    // A quinta largou a primeira, e as outras seguem de onde estavam.
-    assert_eq!(store.held_reads(), 4);
-    assert_eq!(store.next_cards(0, 10), Err(StoreError::ReadDropped));
+    // A primeira andou, e a parada há mais tempo passou a ser a segunda: é ela que a quinta larga.
     let whole = all(&store);
-    for read in 1..5 {
+    assert_eq!(store.next_cards(1, 10).unwrap().cards, whole[10..20]);
+    begin(&mut store, 5);
+    assert_eq!(store.held_reads(), 4);
+    assert_eq!(store.next_cards(2, 10), Err(StoreError::ReadDropped));
+    assert_eq!(store.next_cards(1, 10).unwrap().cards, whole[20..30]);
+    for read in 3..6 {
         assert_eq!(store.next_cards(read, 10).unwrap().cards, whole[10..20]);
     }
-    store.drop_cards(2);
-    store.drop_cards(2);
-    assert_eq!(store.next_cards(2, 10), Err(StoreError::ReadDropped));
+    store.drop_cards(1);
+    store.drop_cards(1);
+    assert_eq!(store.next_cards(1, 10), Err(StoreError::ReadDropped));
     assert_eq!(rest(&mut store, 3, 1_000).0, whole[20..]);
     assert_eq!(store.held_reads(), 2);
     store.forget_page();

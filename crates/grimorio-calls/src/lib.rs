@@ -145,9 +145,10 @@ impl<T: Transport> Reading<T> {
         let mut answer = first.await;
         let mut cards = Vec::new();
         loop {
-            // A última parte e o erro não deixam nada no banco.
-            self.is_over = !matches!(&answer, Ok(part) if part.has_more);
+            // Com erro o banco pode ainda ter o resto, como na resposta que não se leu: a
+            // leitura não acabou, e o `Drop` o manda largar.
             let part = answer?;
+            self.is_over = !part.has_more;
             cards.extend(part.cards);
             if self.is_over {
                 return Ok(CollectionRead {
@@ -1062,6 +1063,8 @@ mod tests {
         slow.store.borrow_mut().forget_page();
         slow.deliver(Some(StoreError::Interrupted));
         assert_eq!(poll(&mut reply), Some(Err(StoreError::Interrupted)));
+        // A resposta do pedido de largar.
+        slow.deliver(None);
 
         let mut reply = remote.cards(Place::Everywhere);
         slow.store.borrow_mut().forget_page();
@@ -1070,6 +1073,26 @@ mod tests {
         slow.deliver(None);
         assert_eq!(poll(&mut reply), Some(Err(StoreError::ReadDropped)));
         assert_eq!(slow.held(), 0);
+    }
+
+    #[test]
+    fn an_answer_that_cannot_be_read_drops_the_rest() {
+        let slow = Slow::new(10_001);
+        let remote = Remote(slow.clone());
+        for parts in [0, 1] {
+            let mut reply = remote.cards(Place::Everywhere);
+            for _ in 0..parts {
+                slow.deliver(None);
+                assert!(poll(&mut reply).is_none());
+            }
+            assert_eq!(slow.held(), 1);
+            slow.answers.borrow_mut()[0] = Ok("{".to_owned());
+            slow.deliver(None);
+            assert!(matches!(poll(&mut reply), Some(Err(StoreError::Failed(_)))));
+            assert_eq!(slow.held(), 0, "depois de {parts} partes");
+            // A resposta do pedido de largar, que ninguém espera.
+            slow.deliver(None);
+        }
     }
 
     #[test]

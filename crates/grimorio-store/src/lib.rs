@@ -44,8 +44,8 @@ pub struct Store {
     backup: Option<backup::Incoming>,
     /// As linhas da conta que estão chegando ou esperam a resposta.
     account: Option<account::Incoming>,
-    /// As leituras da coleção que a página ainda não acabou de receber, da mais antiga à mais
-    /// nova.
+    /// As leituras da coleção que a página ainda não acabou de receber, da que está parada há
+    /// mais tempo à que respondeu por último.
     reads: Vec<reads::Rest>,
 }
 
