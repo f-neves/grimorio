@@ -307,6 +307,29 @@ class SessionTest {
     }
 
     @Test
+    fun `queda entre a foto refeita entrar e a limpeza nao pede outra foto`() {
+        take(1, "nova")
+        half("trocando-001-boa", "uma")
+        half("sobra-1-001-boa", "outra")
+        assertEquals(emptyList<Int>(), reopen().damaged(good))
+        assertEquals("nova", photo(session, 1))
+        assertEquals(setOf("001-boa", "sessao.json"), folder.list()!!.toSet())
+    }
+
+    @Test
+    fun `foto nova cortada nao troca a antiga`() {
+        take(1, "antiga")
+        assertThrows(IllegalStateException::class.java) {
+            session.record(1, good) { place ->
+                File(place, "foto.jpg").writeText("cort")
+                JSONObject().put("card", 1).put("files", JSONArray().put(JSONObject().put("name", "foto.jpg").put("bytes", 400)))
+            }
+        }
+        assertEquals("antiga", photo(session, 1))
+        assertEquals(emptyList<Int>(), session.damaged(good))
+    }
+
+    @Test
     fun `marca de pulada que nao se apaga segura o apagar`() {
         take(1, "foto")
         File(folder, "001-boa.pulada").createNewFile()

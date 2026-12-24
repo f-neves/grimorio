@@ -167,6 +167,7 @@ class Session private constructor(private val folder: File, private var info: JS
         check(draft.mkdirs()) { "não consegui criar a pasta da captura" }
         try {
             disk.save(File(draft, RECORD), write(draft))
+            check(isWhole(draft)) { "a foto nova não ficou inteira no celular" }
             // Tempos e cópia são das fotos de antes: param de valer antes da troca, e não depois.
             check(!timings.exists() || disk.remove(timings)) { "não consegui descartar os tempos antigos; a captura anterior continua valendo" }
             if (wasCopied(condition)) change { put("copied", JSONArray(strings("copied") - condition.key)) }
@@ -292,6 +293,11 @@ class Session private constructor(private val folder: File, private var info: JS
         File(folder, DRAFT).deleteRecursively()
         // Se uma não voltar agora, ela fica guardada para a próxima vez.
         folder.listFiles().orEmpty().filter { it.name.startsWith(OLD) }.forEach { runCatching { bringBack(it) } }
+        // A foto refeita entrou, e faltou só limpar. Se a sobra estiver inteira, quem decide é a pessoa.
+        for (left in folder.listFiles().orEmpty().filter { it.name.startsWith(LEFT) }) {
+            val place = File(folder, left.name.removePrefix(LEFT).substringAfter('-'))
+            if (isWhole(place) && !isWhole(left)) disk.remove(left)
+        }
         eraseMarked()
     }
 
