@@ -16,7 +16,7 @@ const LIST = `4 Lightning Bolt (CLU) 141
 1 Carta Que Nao Existe
 
 Sideboard
-3 Negate`;
+3 Negate *F*`;
 const MISSING = 'Carta Que Nao Existe';
 let deck = '';
 let printings = '';
@@ -72,7 +72,7 @@ async function readsBack(expected) {
   await start();
   await enter();
   const { cards } = await ask({ read: { deck } });
-  const seen = cards.map(({ zone, name, quantity }) => `${zone} ${quantity} ${name}`).sort().join(', ');
+  const seen = cards.map(({ zone, name, quantity, finish }) => `${zone} ${quantity} ${name} ${finish}`).sort().join(', ');
   if (seen !== expected) throw new Error(`reaberto, o aplicativo devia ler "${expected}", e lê "${seen}"`);
   for (const { name } of cards) await until(`reaberto, ${name} não está na tela`, () => run(`!!row(${JSON.stringify(name)})`), 15_000);
 }
@@ -115,9 +115,9 @@ await prove(out, {
   'soma, fecha e reabre: as quatro estão no banco, e a que não existe não': async () => {
     await add();
     await stop();
-    printings = fileHas('somada', 'main 1 Cancel nonfoil 0, main 2 Counterspell nonfoil 0, main 4 Lightning Bolt nonfoil 0, side 3 Negate nonfoil 0');
+    printings = fileHas('somada', 'main 1 Cancel nonfoil 0, main 2 Counterspell nonfoil 0, main 4 Lightning Bolt nonfoil 0, side 3 Negate foil 0');
     if (!printings.includes('Lightning Bolt clu 141')) throw new Error(`a edição pedida não entrou: ${printings}`);
-    await readsBack('Main 1 Cancel, Main 2 Counterspell, Main 4 Lightning Bolt, Side 3 Negate');
+    await readsBack('Main 1 Cancel Nonfoil, Main 2 Counterspell Nonfoil, Main 4 Lightning Bolt Nonfoil, Side 3 Negate Foil');
     await shot('reaberto');
     return printings;
   },
@@ -125,8 +125,8 @@ await prove(out, {
     await paste('1 Lightning Bolt\n2 Counterspell', '2 linhas lidas: 2 entram no deck, com 3 cartas.');
     await add();
     await stop();
-    const now = fileHas('somada-de-novo', 'main 1 Cancel nonfoil 0, main 4 Counterspell nonfoil 0, main 5 Lightning Bolt nonfoil 0, side 3 Negate nonfoil 0');
+    const now = fileHas('somada-de-novo', 'main 1 Cancel nonfoil 0, main 4 Counterspell nonfoil 0, main 5 Lightning Bolt nonfoil 0, side 3 Negate foil 0');
     if (now !== printings) throw new Error(`as edições eram ${printings}, e são ${now}`);
-    await readsBack('Main 1 Cancel, Main 4 Counterspell, Main 5 Lightning Bolt, Side 3 Negate');
+    await readsBack('Main 1 Cancel Nonfoil, Main 4 Counterspell Nonfoil, Main 5 Lightning Bolt Nonfoil, Side 3 Negate Foil');
   },
 });
