@@ -15,6 +15,7 @@ use grimorio_core::{
     csv::{CardCondition, CardFinish},
     storage::{Reply, StoreError},
     tags::{Tag, TagEdit, TagKey, TagKind, fixed_tags},
+    undo::CollectionUndo,
 };
 
 use super::{MemoryAccess, cards::printings, count_down, planned_failure, read, wait};
@@ -218,6 +219,10 @@ impl CollectionStore for MemoryCollection {
     }
 
     fn set_for_trade(&self, _: Vec<CollectionCardId>, _: bool) -> Reply<CollectionWritten> {
+        refused()
+    }
+
+    fn restore(&self, _: CollectionUndo) -> Reply<CollectionWritten> {
         refused()
     }
 }

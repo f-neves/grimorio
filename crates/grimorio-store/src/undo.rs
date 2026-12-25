@@ -86,3 +86,37 @@ impl Ledger {
 fn altered() -> StoreError {
     StoreError::Invalid("o desfazer não é o que o banco deu".into())
 }
+
+#[cfg(test)]
+mod tests {
+    use grimorio_core::collection::CollectionCardId;
+    use grimorio_core::undo::{UndoLine, WriteId};
+
+    use super::{Hidden, Kept, KeptLines, Ledger, MOST_LINES};
+
+    #[test]
+    fn old_writes_are_forgotten() {
+        let line = Kept {
+            line: UndoLine {
+                was: None,
+                now: None,
+            },
+            hidden: Hidden::default(),
+        };
+        let lines = |count: usize| -> KeptLines {
+            let ids = (0..count).map(|n| CollectionCardId(n.to_string()));
+            ids.map(|id| (id, line.clone())).collect()
+        };
+        let mut ledger = Ledger::default();
+        let mut kept = |name: &str, count: usize| -> Vec<String> {
+            ledger.keep(WriteId(name.to_owned()), lines(count));
+            let ids = ledger.writes.iter().map(|(id, _)| id.0.clone());
+            ids.collect()
+        };
+        assert_eq!(kept("um", 1), ["um"]);
+        assert_eq!(kept("dois", MOST_LINES - 1), ["um", "dois"]);
+        assert_eq!(kept("três", 1), ["dois", "três"]);
+        // A última fica, tenha quantas tiver.
+        assert_eq!(kept("quatro", MOST_LINES + 1), ["quatro"]);
+    }
+}
