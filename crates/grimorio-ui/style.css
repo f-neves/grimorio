@@ -1087,9 +1087,12 @@ select.field {
   height: auto;
 }
 
+.card-line > :has(> .line-steps) {
+  margin-left: auto;
+}
+
 .line-steps {
   display: flex;
-  margin-left: auto;
   flex-shrink: 0;
   gap: var(--space-xs);
 }
@@ -1515,6 +1518,7 @@ body:has(.content ~ .undo-bar:not(:empty)) .old-notice {
 
 /* O banco costuma responder antes de dar para ler. */
 .slow {
+  white-space: nowrap;
   animation: show 0s 0.4s both;
 }
 

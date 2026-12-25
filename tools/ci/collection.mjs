@@ -159,6 +159,7 @@ function meddle() {
     const send = () => postMessage.apply(this, args);
     if (call.startsWith('{"Parts":{"begin"')) {
       globalThis.reads += 1;
+      globalThis.began = call;
       times.push(performance.now());
       if (globalThis.hold === reads) {
         globalThis.inject = put;
@@ -172,7 +173,10 @@ function meddle() {
       globalThis.asked = new Map();
       this.addEventListener('message', ({ data }) => {
         const one = Array.isArray(data) && asked.get(data[0]);
-        if (one) one.end ??= performance.now();
+        if (one) {
+          one.end ??= performance.now();
+          one.reply = data[1];
+        }
       }, { capture: true });
     }
     if (call.startsWith('{"Collection"')) {
@@ -598,12 +602,26 @@ const undoing = async (browser, origin) => {
   await sleep(12_000);
   const lines = `[...document.querySelectorAll('.line')].map((line) => line.dataset.key + ' ' + line.querySelector('.card-open').ariaLabel + ' ' + ui.text(line)).sort().join('\\n')`;
   const before = await run(lines);
+  // As mesmas linhas, como o banco as tem: a tela não mostra a etiqueta nem a data.
+  const bank = async () => {
+    await run(`globalThis.last = askAgain(began.replace(/"read":\\d+/, '"read":3999999999'))`);
+    await until('as linhas do banco', 'asked.get(last).reply', 60_000);
+    return run(`(() => {
+      const { Ok: { cards, has_more } } = JSON.parse(asked.get(last).reply);
+      return has_more ? 'veio só uma parte' : cards.map((card) => JSON.stringify(card)).sort().join('\\n');
+    })()`);
+  };
+  const kept = await bank();
+  for (const part of ['u:meu-combo', 'added_at', 'Etched', 'Damaged']) {
+    expect(`o banco traz ${part}`, true, kept.includes(part));
+  }
   const bar = `ui.text(document.querySelector('.undo-bar'))`;
   const isBack = async (what) => {
     await press('Desfazer');
     await until(`${what}: desfeito`, `${bar}.startsWith('Desfeito')`, 60_000);
     await sleep(300);
     expect(`${what}: as linhas voltam iguais`, before, await run(lines));
+    expect(`${what}: e no banco também, com etiqueta e data`, kept, await bank());
   };
   const pickAll = async () => {
     await press('Selecionar várias');
@@ -614,6 +632,16 @@ const undoing = async (browser, origin) => {
   await press('Caixa vazia');
   await until('nenhuma linha', `!document.querySelector('.line')`, 60_000);
   await isBack('mover todas');
+  await pickAll();
+  await press('Mover');
+  await press('Caixa vazia');
+  await until('nenhuma linha', `!document.querySelector('.line')`, 60_000);
+  // Dois toques seguidos no botão desfazem uma vez só.
+  await run(`(() => { const button = ui.button('Desfazer'); button.click(); button.click(); ui.button('Desfazer')?.click(); })()`);
+  await until('desfeito', `${bar}.startsWith('Desfeito')`, 60_000);
+  await sleep(1000);
+  expect('dois toques: nenhuma recusa', false, await run(`!!document.querySelector('dialog[open]')`));
+  expect('dois toques: as linhas do banco', kept, await bank());
   await pickAll();
   await press('Remover');
   await until('nenhuma linha', `!document.querySelector('.line')`, 60_000);
@@ -628,6 +656,7 @@ const undoing = async (browser, origin) => {
   await press('Fechar');
   await until('a carta fechada', '!ui.isOpen()');
   expect('mover parte: as linhas voltam iguais', before, await run(lines));
+  expect('mover parte: e no banco também, com etiqueta e data', kept, await bank());
 
   // A linha muda por fora depois da mudança: desfazer apagaria a outra.
   await run(`ui.line('Opt').querySelector('.card-quantity').click()`);

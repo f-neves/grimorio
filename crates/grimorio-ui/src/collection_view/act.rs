@@ -421,6 +421,19 @@ pub(super) fn undo_bar(screen: Screen) -> AnyView {
                 };
                 let name = text.clone();
                 let run = Callback::new(move |()| {
+                    // O botão sai já: o mesmo desfazer não vale duas vezes, nem se junta a outro.
+                    let is_left = edits.done.with_untracked(|done| {
+                        done.as_ref().is_some_and(|done| done.undo.is_some())
+                    });
+                    if !is_left {
+                        return;
+                    }
+                    edits.done.update(|done| {
+                        if let Some(done) = done {
+                            done.undo = None;
+                        }
+                    });
+                    focus_bar();
                     edits.push(Change::Undo(undo.clone()), name.clone(), words.clone());
                 });
                 mark_button("button outline", None, None, run, "Desfazer".into_any())
