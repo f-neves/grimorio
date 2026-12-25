@@ -5,7 +5,7 @@
 // lista maior do que a página pode ter. O backup é inventado e feito na hora, e nada sai para a internet.
 //
 //   node tools/ci/collection.mjs <dist>
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,6 +51,7 @@ db.close();
 /** Um backup em que cada linha é de uma impressão, e nenhuma tem a ficha. */
 function withoutData(lines) {
   const file = join(work, `mtgdecks-backup-${lines}.db`);
+  if (existsSync(file)) return file;
   const db = new DatabaseSync(file);
   db.exec(readFileSync(SCHEMA, 'utf8'));
   db.exec(`PRAGMA user_version = 31;
