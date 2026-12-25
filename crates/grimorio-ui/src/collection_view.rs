@@ -94,7 +94,12 @@ fn reading<T: Send + Sync + 'static>(
                     Ok((value, is_outdated)) => {
                         drops = 0;
                         let value = Arc::new(value);
-                        put(&|| found.set(Found::Ready(value.clone(), None)));
+                        // Só a leitura em dia tira o aviso da que falhou.
+                        let error = found.with_untracked(|found| match found {
+                            Found::Ready(_, error) if is_outdated => error.clone(),
+                            _ => None,
+                        });
+                        put(&|| found.set(Found::Ready(value.clone(), error.clone())));
                         if !is_outdated {
                             return;
                         }

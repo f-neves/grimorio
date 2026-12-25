@@ -3,7 +3,7 @@
 
 #![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
 
-use std::{fmt, rc::Rc};
+use std::{cell::RefCell, fmt, rc::Rc};
 
 use grimorio_core::{
     decks::DeckStore,
@@ -84,17 +84,29 @@ impl Access {
     }
 
     /// Acompanha o banco. `reread` roda quando o que a tela mostra pode não valer mais.
+    ///
+    /// No aplicativo, pedir algo ao banco que falhou manda abrir de novo. A abertura que falha
+    /// como a anterior não traz nada para reler, e reler seria abrir sem fim o que não abre.
     pub(crate) fn watch(self, reread: impl Fn() + 'static) {
+        // Como terminou a última abertura.
+        let last = RefCell::new(self.store.with_value(|store| store.status()));
         let changed = move |status: StoreStatus| {
             if is_in_other_tab(&status) && !untrack(|| self.is_in_other_tab()) {
                 let active = document().active_element();
                 self.focused
                     .set_value(active.and_then(|active| active.dyn_into().ok()));
             }
-            let is_settled = matches!(status, StoreStatus::Ready | StoreStatus::Failed(_));
+            let is_news = match status {
+                StoreStatus::Ready => true,
+                StoreStatus::Failed(_) => *last.borrow() != status,
+                _ => false,
+            };
+            if is_news {
+                *last.borrow_mut() = status.clone();
+            }
             self.status.set(status);
             self.time_the_opening();
-            if is_settled {
+            if is_news {
                 reread();
             }
         };
