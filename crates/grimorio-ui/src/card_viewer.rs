@@ -72,11 +72,20 @@ impl Viewer {
         cards: Memo<Vec<String>>,
         find: impl Fn(String) -> Option<ViewedCard> + Send + Sync + 'static,
     ) -> Self {
+        Self::new_at(RwSignal::new(String::new()), cards, find)
+    }
+
+    /// Com o `at` de quem chama, que monta a ordem sabendo em que carta se está.
+    pub(crate) fn new_at(
+        at: RwSignal<String>,
+        cards: Memo<Vec<String>>,
+        find: impl Fn(String) -> Option<ViewedCard> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             modal: Modal::new(),
             cards,
             find: Callback::new(find),
-            at: RwSignal::new(String::new()),
+            at,
             rest: RwSignal::new(String::new()),
             is_back: RwSignal::new(false),
             missing: RwSignal::new(String::new()),
@@ -89,6 +98,14 @@ impl Viewer {
         self.at.set(key);
         self.is_back.set(false);
         self.modal.open_in_place();
+    }
+
+    pub(crate) fn is_open(self) -> bool {
+        self.modal.is_open()
+    }
+
+    pub(crate) fn close(self) {
+        self.modal.close();
     }
 
     /// Roda `action` quando a janela fecha, com a chave da carta em que se parou.

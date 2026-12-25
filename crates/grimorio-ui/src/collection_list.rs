@@ -83,10 +83,21 @@ fn distinct(mut texts: Vec<&str>) -> Vec<String> {
 #[derive(Clone, PartialEq)]
 pub(crate) struct Section {
     pub(crate) title: &'static str,
-    /// Todas as cópias do trecho, também as das linhas que não couberam.
-    pub(crate) copies: u64,
+    /// Todas as cartas e proxies do trecho, também as das linhas que não couberam. Os outros
+    /// números ficam em zero.
+    pub(crate) totals: Totals,
     /// As posições das cartas nas que foram lidas.
     pub(crate) cards: Vec<usize>,
+}
+
+/// Proxy se conta à parte, como o banco faz.
+fn count(totals: &mut Totals, card: &CollectionCard) {
+    let quantity = u64::from(card.quantity);
+    if card.proxy {
+        totals.proxies += quantity;
+    } else {
+        totals.copies += quantity;
+    }
 }
 
 /// O fim da lista, para as cartas de que falta saber algo que o filtro pede.
@@ -129,11 +140,11 @@ pub(crate) fn sections(
     };
     let new = |title| Section {
         title,
-        copies: 0,
+        totals: Totals::default(),
         cards: Vec::new(),
     };
     let put = |section: &mut Section, at: usize| {
-        section.copies += u64::from(cards[at].quantity);
+        count(&mut section.totals, &cards[at]);
         section.cards.push(at);
     };
     let mut parts: Vec<Section> = if is_grouped {
@@ -165,7 +176,7 @@ pub(crate) fn sections(
 pub(crate) struct Listed {
     pub(crate) sections: Vec<Section>,
     /// Quantas cartas há nas linhas desenhadas, se não couberam todas.
-    pub(crate) cut: Option<u64>,
+    pub(crate) cut: Option<Totals>,
 }
 
 /// Fecha o trecho das incertas, se é o caso, e corta o que passa de `most` linhas.
@@ -186,11 +197,36 @@ pub(crate) fn listed(
         room -= section.cards.len();
     }
     let copies = || {
-        let shown = sections.iter().flat_map(|section| &section.cards);
-        shown.map(|at| u64::from(cards[*at].quantity)).sum()
+        let mut totals = Totals::default();
+        for at in sections.iter().flat_map(|section| &section.cards) {
+            count(&mut totals, &cards[*at]);
+        }
+        totals
     };
     let cut = is_cut.then(copies);
     Listed { sections, cut }
+}
+
+/// O que o filtro achou, para quem não vê os números dos trechos.
+pub(crate) fn heard(sections: &[Section]) -> String {
+    let mut sure = Totals::default();
+    let mut text = String::new();
+    for section in sections {
+        if section.title == UNSURE {
+            text = format!("{UNSURE}: {}", describe(section.totals));
+        } else {
+            sure.copies += section.totals.copies;
+            sure.proxies += section.totals.proxies;
+        }
+    }
+    if sure != Totals::default() {
+        let end = if text.is_empty() { "" } else { ". " };
+        text = format!("Encontradas: {}{end}{text}", describe(sure));
+    }
+    if text.is_empty() {
+        text.push_str("Nenhuma carta encontrada");
+    }
+    text
 }
 
 /// A linha de baixo ou a de cima, também no trecho ao lado: o trecho e o lugar nele.
@@ -259,7 +295,7 @@ mod tests {
         csv::{CardCondition, CardFinish},
     };
 
-    use super::{Cards, Marks, UNSURE, beside, describe, listed, pending, sections};
+    use super::{Cards, Marks, UNSURE, beside, describe, heard, listed, pending, sections};
 
     fn card(name: &str, quantity: u32) -> CollectionCard {
         CollectionCard {
@@ -289,10 +325,11 @@ mod tests {
         let found = sections(&cards, &filter, &Marks::default(), SortMode::Name, false);
         let titles: Vec<_> = found.iter().map(|section| section.title).collect();
         assert_eq!(titles, ["A → Z", UNSURE]);
-        assert_eq!((found[0].copies, found[1].copies), (5, 1));
+        let copies = |at: usize| found[at].totals.copies;
+        assert_eq!((copies(0), copies(1)), (5, 1));
         let closed = listed(found.clone(), &cards.cards, false, 100);
         assert_eq!(closed.sections[1].cards, Vec::<usize>::new());
-        assert_eq!((closed.sections[1].copies, closed.cut), (1, None));
+        assert_eq!((closed.sections[1].totals.copies, closed.cut), (1, None));
         let open = listed(found, &cards.cards, true, 100);
         assert_eq!(open.sections[1].cards, [1]);
     }
@@ -312,9 +349,40 @@ mod tests {
         };
         assert_eq!(all(5).cut, None);
         let cut = all(3);
-        assert_eq!((cut.sections[0].cards.len(), cut.cut), (3, Some(6)));
+        assert_eq!(cut.sections[0].cards.len(), 3);
+        assert_eq!(cut.cut.map(|totals| totals.copies), Some(6));
         // O título continua a dizer quantas há.
-        assert_eq!(cut.sections[0].copies, 10);
+        assert_eq!(cut.sections[0].totals.copies, 10);
+    }
+
+    #[test]
+    fn proxies_are_told_apart_and_the_unsure_are_said() {
+        let proxy = CollectionCard {
+            proxy: true,
+            ..card("Ópio", 3)
+        };
+        let cards = Cards::new(vec![card("Opt", 2), card("Cancel", 1), proxy]);
+        let said = |search: &str, only_proxy| {
+            let filter = CardFilter {
+                search: search.to_owned(),
+                only_proxy,
+                ..CardFilter::default()
+            };
+            let found = sections(&cards, &filter, &Marks::default(), SortMode::Name, false);
+            heard(&found)
+        };
+        assert_eq!(said("", false), "Encontradas: 3 cartas · 3 proxies");
+        assert_eq!(said("", true), "Encontradas: 0 cartas · 3 proxies");
+        let unsure = format!("{UNSURE}: 1 carta");
+        assert_eq!(
+            said("op", false),
+            format!("Encontradas: 2 cartas · 3 proxies. {unsure}")
+        );
+        assert_eq!(
+            said("zzz", false),
+            format!("{UNSURE}: 3 cartas · 3 proxies")
+        );
+        assert_eq!(heard(&[]), "Nenhuma carta encontrada");
     }
 
     #[test]

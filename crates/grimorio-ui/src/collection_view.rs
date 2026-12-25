@@ -18,12 +18,11 @@ use leptos_router::hooks::use_query_map;
 
 use crate::{
     Notices,
-    browser::grouped,
     card_viewer::{CardViewer, ViewedCard, Viewer},
     collection::{EVERYWHERE, UNPLACED},
     collection_list::{
         Cards, Kinds, Listed, Marks, Section, UNSURE, beside, counted, describe, different,
-        finish_label, kinds, listed, pending, sections,
+        finish_label, heard, kinds, listed, pending, sections,
     },
     deck_code::CollectionStores,
     failure::can_retry,
@@ -31,7 +30,7 @@ use crate::{
     icons,
     images::{NORMAL, SMALL, card_image},
     parts::{Button, ButtonKind, EmptyState, ErrorState, Icon, Loading},
-    row_window::{density, measure, most_lines, row_window, top_of, window_height},
+    row_window::{density, focus_in_place, measure, most_lines, row_window, top_of, window_height},
     shell::{ScreenHeader, Tabs},
 };
 
@@ -61,8 +60,19 @@ type Store = StoredValue<Rc<dyn CollectionStore>, LocalStorage>;
 #[derive(Clone, PartialEq)]
 enum Found<T> {
     Loading,
-    Ready(Arc<T>),
+    /// O que se leu por último, e por que a leitura depois dela falhou.
+    Ready(Arc<T>, Option<StoreError>),
     Failed(StoreError),
+}
+
+impl<T> Found<T> {
+    fn error(&self) -> Option<&StoreError> {
+        match self {
+            Self::Loading => None,
+            Self::Ready(_, error) => error.as_ref(),
+            Self::Failed(error) => Some(error),
+        }
+    }
 }
 
 /// Lê, e lê de novo quando `again` muda. Sair da tela larga a leitura. `read` diz também se o
@@ -84,7 +94,7 @@ fn reading<T: Send + Sync + 'static>(
                     Ok((value, is_outdated)) => {
                         drops = 0;
                         let value = Arc::new(value);
-                        put(&|| found.set(Found::Ready(value.clone())));
+                        put(&|| found.set(Found::Ready(value.clone(), None)));
                         if !is_outdated {
                             return;
                         }
@@ -92,14 +102,11 @@ fn reading<T: Send + Sync + 'static>(
                         pause = LONGEST_PAUSE.min(pause * 2);
                     }
                     Err(StoreError::ReadDropped) if drops < MOST_DROPS => drops += 1,
-                    // O que já estava na tela continua nela.
+                    // O que já estava na tela continua nela, com um aviso.
                     Err(error) => {
-                        found.maybe_update(|found| {
-                            let is_empty = !matches!(found, Found::Ready(_));
-                            if is_empty {
-                                *found = Found::Failed(error);
-                            }
-                            is_empty
+                        found.update(|found| match found {
+                            Found::Ready(_, last) => *last = Some(error),
+                            _ => *found = Found::Failed(error),
                         });
                         return;
                     }
@@ -155,6 +162,47 @@ pub(crate) fn collection_view(
     }
 }
 
+/// Ler de novo pode dar certo?
+fn can_read_again(error: &StoreError) -> bool {
+    can_retry(error) || *error == StoreError::ReadDropped
+}
+
+type Trouble = Box<dyn Fn() -> Option<StoreError> + Send + Sync>;
+
+/// O que está na tela pode já não valer: a leitura seguinte falhou, ou o banco não abriu.
+fn old_notice(error: Trouble, tries: RwSignal<u32>) -> AnyView {
+    let access = expect_context::<Notices>().access;
+    let retry = Callback::new(move |()| {
+        // O botão sai com o aviso, e levaria o foco.
+        focus_in_place(".old-notice");
+        access.revive();
+        tries.update(|tries| *tries += 1);
+    });
+    let inside = move || {
+        let error = error()?;
+        let mut text = "A coleção na tela pode estar desatualizada. ".to_owned();
+        let button = if can_read_again(&error) {
+            Some(mark_button(
+                "chip",
+                None,
+                None,
+                retry,
+                "Tentar de novo".into_any(),
+            ))
+        } else {
+            text.push_str(&access.explain(&error));
+            None
+        };
+        Some((text, button))
+    };
+    view! {
+        <div class="old-notice" role="status" tabindex="-1">
+            {inside}
+        </div>
+    }
+    .into_any()
+}
+
 /// A leitura falhou.
 fn read_error(error: &StoreError, tries: RwSignal<u32>) -> AnyView {
     let access = expect_context::<Notices>().access;
@@ -163,7 +211,7 @@ fn read_error(error: &StoreError, tries: RwSignal<u32>) -> AnyView {
     }
     let title = "Não consegui ler a coleção";
     let text = access.explain(error);
-    if can_retry(error) {
+    if can_read_again(error) {
         let on_retry = move |()| {
             access.revive();
             tries.update(|tries| *tries += 1);
@@ -199,11 +247,20 @@ fn tag_label(labels: Labels, key: &str) -> String {
 
 fn shelves_screen(shelves: RwSignal<Found<Shelves>>, tries: RwSignal<u32>) -> AnyView {
     // Reler e achar o mesmo não refaz os blocos: o foco sairia do lugar.
-    let shown = Memo::new(move |_| shelves.get());
+    let shown = Memo::new(move |_| match shelves.get() {
+        Found::Ready(shelves, _) => Found::Ready(shelves, None),
+        other => other,
+    });
+    let access = expect_context::<Notices>().access;
+    let error = move || {
+        let shelves = shelves.read();
+        ready(&shelves)?;
+        access.failed().or_else(|| shelves.error().cloned())
+    };
     let inside = move || match shown.get() {
         Found::Loading => view! { <Loading/> }.into_any(),
         Found::Failed(error) => read_error(&error, tries),
-        Found::Ready(shelves)
+        Found::Ready(shelves, _)
             if shelves.all == Totals::default() && shelves.locations.is_empty() =>
         {
             view! {
@@ -218,12 +275,12 @@ fn shelves_screen(shelves: RwSignal<Found<Shelves>>, tries: RwSignal<u32>) -> An
             }
             .into_any()
         }
-        Found::Ready(shelves) => shelf_grid(&shelves),
+        Found::Ready(shelves, _) => shelf_grid(&shelves),
     };
     view! {
         <ScreenHeader title="Coleção"/>
         <Tabs/>
-        <div class="content">{inside}</div>
+        <div class="content">{inside} {old_notice(Box::new(error), tries)}</div>
     }
     .into_any()
 }
@@ -261,23 +318,34 @@ fn shelf_grid(shelves: &Shelves) -> AnyView {
     .into_any()
 }
 
-fn shelf(address: &str, name: &str, cover: Option<&String>, totals: Totals) -> AnyView {
-    let cover = cover.and_then(|printing| card_image(printing, NORMAL, false));
-    let is_broken = RwSignal::new(false);
-    let cover = move || match cover.clone().filter(|_| !is_broken.get()) {
-        Some(src) => view! {
+/// Uma imagem de carta, ou o enfeite se não há ou não chegou.
+fn picture(class: &'static str, src: Memo<Option<String>>) -> AnyView {
+    let broken = RwSignal::new(None::<String>);
+    let image = move || match src.get().filter(|src| broken.read().as_ref() != Some(src)) {
+        Some(address) => view! {
             <img
-                class="deck-cover"
-                src=src
+                class=class
+                src=address
                 alt=""
                 loading="lazy"
                 decoding="async"
-                on:error=move |_| is_broken.set(true)
+                on:error=move |_| broken.set(src.get_untracked())
             />
         }
         .into_any(),
-        None => view! { <span class="deck-cover empty" aria-hidden="true">"✦"</span> }.into_any(),
+        None => view! {
+            <span class=format!("{class} empty") aria-hidden="true">
+                "✦"
+            </span>
+        }
+        .into_any(),
     };
+    image.into_any()
+}
+
+fn shelf(address: &str, name: &str, cover: Option<&String>, totals: Totals) -> AnyView {
+    let cover = cover.and_then(|printing| card_image(printing, NORMAL, false));
+    let cover = picture("deck-cover", Memo::new(move |_| cover.clone()));
     view! {
         <li class="deck-tile">
             <a class="deck-link" href=format!("/colecao/{address}")>
@@ -327,8 +395,8 @@ struct Screen {
     listed: Memo<Listed>,
     /// A altura de cada linha, em px.
     line: RwSignal<f64>,
-    /// Onde a página estava quando o dedo desceu.
-    pressed: StoredValue<f64>,
+    /// Onde a página estava quando o dedo desceu, e se ela andou desde então.
+    pressed: StoredValue<(f64, bool)>,
     viewer: StoredValue<Viewer>,
 }
 
@@ -443,7 +511,7 @@ const HEADER: f64 = 110.0;
 
 fn ready<T>(found: &Found<T>) -> Option<&Arc<T>> {
     match found {
-        Found::Ready(value) => Some(value),
+        Found::Ready(value, _) => Some(value),
         _ => None,
     }
 }
@@ -462,6 +530,10 @@ fn first_line() -> Option<(String, f64)> {
     })
 }
 
+fn scroll_top() -> f64 {
+    window().scroll_y().unwrap_or_default()
+}
+
 /// Quantas linhas cabem na página. O zoom muda.
 fn room(line: RwSignal<f64>) -> Memo<usize> {
     let points = RwSignal::new(density());
@@ -472,6 +544,48 @@ fn room(line: RwSignal<f64>) -> Memo<usize> {
     });
     on_cleanup(move || on_resize.remove());
     Memo::new(move |_| most_lines(line.get(), points.get()))
+}
+
+/// As cartas que passam no filtro, em ordem, em trechos e até onde cabem.
+fn list_of(
+    read: RwSignal<Found<Cards>>,
+    filter: RwSignal<CardFilter>,
+    marks: RwSignal<Marks>,
+    look: RwSignal<Look>,
+    line: RwSignal<f64>,
+) -> Memo<Listed> {
+    let order = Memo::new(move |_| {
+        let look = look.read();
+        (look.sort, look.is_grouped)
+    });
+    let found = Memo::new(move |_| match ready(&read.read()) {
+        Some(cards) => {
+            let (sort, is_grouped) = order.get();
+            sections(cards, &filter.read(), &marks.read(), sort, is_grouped)
+        }
+        None => Vec::new(),
+    });
+    // Só as incertas: não há outra coisa a mostrar, e elas já vêm abertas. Assim ficam até o
+    // filtro mudar: a carta certa que chega depois não as fecha com a pessoa nelas.
+    let filtering = Memo::new(move |old: Option<&usize>| {
+        filter.track();
+        marks.track();
+        old.map_or(1, |old| old + 1)
+    });
+    let opened = StoredValue::new(0);
+    let most = room(line);
+    Memo::new(move |_| {
+        let found = found.get();
+        let now = filtering.get();
+        if !found.is_empty() && found.iter().all(|section| section.title == UNSURE) {
+            opened.set_value(now);
+        }
+        let is_open = look.read().unsure.unwrap_or(opened.get_value() == now);
+        match ready(&read.read()) {
+            Some(cards) => listed(found, &cards.cards, is_open, most.get()),
+            None => Listed::default(),
+        }
+    })
 }
 
 fn place_screen(
@@ -529,28 +643,7 @@ fn place_screen(
         unsure: None,
     });
     let line = RwSignal::new(FIRST_LINE);
-    let order = Memo::new(move |_| {
-        let look = look.read();
-        (look.sort, look.is_grouped)
-    });
-    let found = Memo::new(move |_| match ready(&read.read()) {
-        Some(cards) => {
-            let (sort, is_grouped) = order.get();
-            sections(cards, &filter.read(), &marks.read(), sort, is_grouped)
-        }
-        None => Vec::new(),
-    });
-    let most = room(line);
-    let list = Memo::new(move |_| {
-        let found = found.get();
-        // Só as incertas: não há outra coisa a mostrar.
-        let is_alone = found.iter().all(|section| section.title == UNSURE);
-        let is_open = look.read().unsure.unwrap_or(is_alone);
-        match ready(&read.read()) {
-            Some(cards) => listed(found, &cards.cards, is_open, most.get()),
-            None => Listed::default(),
-        }
-    });
+    let list = list_of(read, filter, marks, look, line);
     let viewer = viewer_of(read, list);
     let this = Screen {
         read,
@@ -562,7 +655,7 @@ fn place_screen(
         look,
         listed: list,
         line,
-        pressed: StoredValue::new(0.0),
+        pressed: StoredValue::new((0.0, false)),
         viewer: StoredValue::new(viewer),
     };
     screen.set_value(Some(this));
@@ -573,8 +666,11 @@ fn place_screen(
     draw(this, place, tries)
 }
 
-fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
-    let Screen { read, shelves, .. } = screen;
+/// Os números do lugar, e o nome. `None` no nome se o local não existe.
+fn totals_and_name(
+    place: Place,
+    shelves: RwSignal<Found<Shelves>>,
+) -> (Memo<Option<Totals>>, Memo<Option<String>>) {
     let totals = {
         let place = place.clone();
         Memo::new(move |_| {
@@ -590,7 +686,6 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
             }
         })
     };
-    // `None` se o local não existe.
     let name = Memo::new(move |_| match &place {
         Place::Everywhere => Some("Toda a coleção".to_owned()),
         Place::Unplaced => Some("Sem local".to_owned()),
@@ -603,14 +698,25 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
             None => Some("Coleção".to_owned()),
         },
     });
+    (totals, name)
+}
+
+fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
+    let Screen {
+        read,
+        shelves,
+        pressed,
+        ..
+    } = screen;
+    let (totals, name) = totals_and_name(place, shelves);
     // A lista não se refaz a cada leitura nem a cada tecla: só o que muda nela.
     let shown = Memo::new(move |_| match &*read.read() {
         _ if name.read().is_none() => Shown::Gone,
         Found::Loading => Shown::Loading,
         Found::Failed(error) => Shown::Failed(error.clone()),
-        Found::Ready(cards) if cards.cards.is_empty() => Shown::Empty,
-        Found::Ready(_) if screen.listed.read().sections.is_empty() => Shown::NothingFound,
-        Found::Ready(_) => Shown::Cards,
+        Found::Ready(cards, _) if cards.cards.is_empty() => Shown::Empty,
+        Found::Ready(..) if screen.listed.read().sections.is_empty() => Shown::NothingFound,
+        Found::Ready(..) => Shown::Cards,
     });
     let inside = move || match shown.get() {
         Shown::Gone => view! {
@@ -638,13 +744,22 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
         if !has_cards.get() || !screen.has_filters() {
             return String::new();
         }
-        let listed = screen.listed.read();
-        let sure = listed.sections.iter().filter(|part| part.title != UNSURE);
-        match sure.map(|section| section.copies).sum() {
-            0 => "Nenhuma carta encontrada".to_owned(),
-            count => counted(count, "carta encontrada", "cartas encontradas"),
-        }
+        heard(&screen.listed.read().sections)
     });
+    let access = expect_context::<Notices>().access;
+    let error = move || {
+        let read = read.read();
+        ready(&read)?;
+        let error = access.failed().or_else(|| read.error().cloned());
+        error.or_else(|| shelves.read().error().cloned())
+    };
+    // A que volta ao ponto de partida também conta: o dedo rolou, e não tocou.
+    let on_scroll = window_event_listener(ev::scroll, move |_| {
+        pressed.try_update_value(|(top, has_moved)| {
+            *has_moved |= (scroll_top() - *top).abs() >= STILL;
+        });
+    });
+    on_cleanup(move || on_scroll.remove());
     view! {
         <ScreenHeader
             title=Signal::derive(move || name.get().unwrap_or_else(|| "Coleção".to_owned()))
@@ -657,11 +772,10 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
             <div
                 class="deck-cards collection-cards"
                 on:keydown=move |event| screen.step(&event)
-                on:pointerdown=move |_| {
-                    screen.pressed.set_value(window().scroll_y().unwrap_or_default());
-                }
+                on:pointerdown=move |_| pressed.set_value((scroll_top(), false))
             >
                 {inside}
+                {old_notice(Box::new(error), tries)}
             </div>
         </div>
         <CardViewer viewer=screen.viewer.get_value()/>
@@ -957,26 +1071,44 @@ fn kind_choices(screen: Screen, kinds: &Kinds) -> AnyView {
 }
 
 fn viewer_of(read: RwSignal<Found<Cards>>, listed: Memo<Listed>) -> Viewer {
+    let at = RwSignal::new(String::new());
     // Só se calcula com a carta aberta.
-    let order = Memo::new(move |_| {
+    let order = Memo::new(move |old: Option<&Vec<String>>| {
         let (read, listed) = (read.read(), listed.read());
         let Some(cards) = ready(&read) else {
             return Vec::new();
         };
         let places = listed.sections.iter().flat_map(|section| &section.cards);
-        places
+        let mut order: Vec<String> = places
             .filter_map(|at| Some(cards.cards.get(*at)?.id.0.clone()))
-            .collect::<Vec<_>>()
+            .collect();
+        // A carta à vista que saiu da lista fica onde estava, até a pessoa andar ou fechar.
+        let at = at.read();
+        if !order.contains(&*at)
+            && let Some(last) = old.and_then(|old| old.iter().position(|id| *id == *at))
+        {
+            order.insert(last.min(order.len()), at.clone());
+        }
+        order
     });
-    Viewer::new(order, move |key| {
+    let viewer = Viewer::new_at(at, order, move |key| {
         let read = read.read();
         let card = ready(&read)?.find(&key)?;
         Some(ViewedCard {
             name: card.name.clone(),
-            printing: card.printing_id.clone(),
+            printing: card.printing.as_ref().map(|card| card.id.clone()),
             has_back: card.printing.as_ref().is_some_and(|card| card.has_back),
         })
-    })
+    });
+    // A que saiu da coleção fecha: outra no lugar dela enganaria.
+    Effect::new(move || {
+        if viewer.is_open()
+            && ready(&read.read()).is_some_and(|cards| cards.find(&at.read()).is_none())
+        {
+            viewer.close();
+        }
+    });
+    viewer
 }
 
 fn card_lists(screen: Screen) -> AnyView {
@@ -988,8 +1120,7 @@ fn card_lists(screen: Screen) -> AnyView {
         sections.map(|section| section.title).collect::<Vec<_>>()
     };
     let cut = move || {
-        let count = screen.listed.read().cut?;
-        let count = counted(count, "carta", "cartas");
+        let count = describe(screen.listed.read().cut?);
         Some(view! {
             <p class="deck-hint">
                 {format!(
@@ -998,18 +1129,23 @@ fn card_lists(screen: Screen) -> AnyView {
             </p>
         })
     };
+    // O número mais largo é o que deixa menos espaço às marcas.
+    let quantity = move || {
+        let read = screen.read.read();
+        ready(&read)?.cards.iter().map(|card| card.quantity).max()
+    };
+    // Todas as marcas que uma linha pode ter, cada uma na sua forma mais larga.
+    let marks = mark_pieces(vec!["Etched", "DMG", "Proxy", "Troca"]);
     view! {
         <div class="line-sample" node_ref=sample aria-hidden="true">
             <div class="card-open">
                 <span class="card-thumb"></span>
                 <span class="card-text">
                     <span class="card-name">"Ág"</span>
-                    <span class="card-meta">
-                        "Ág " <span class="card-finish">"Ág"</span>
-                    </span>
                     <span class="line-tags">"Ág"</span>
+                    <span class="card-meta">{marks}</span>
                 </span>
-                <span class="card-quantity">"9"</span>
+                <span class="card-quantity">{quantity}</span>
             </div>
         </div>
         <For each=titles key=|title| *title children=move |title| card_list(screen, title)/>
@@ -1027,7 +1163,7 @@ fn card_list(screen: Screen, title: &'static str) -> AnyView {
         line,
         ..
     } = screen;
-    let copies = move || screen.with_section(title, |section| grouped(section.copies));
+    let copies = move || screen.with_section(title, |section| describe(section.totals));
     let count = Memo::new(move |_| screen.with_section(title, |section| section.cards.len()));
     let heading = if title == UNSURE {
         let is_open = move || count.get() > 0;
@@ -1102,10 +1238,12 @@ fn edition(card: &CollectionCard) -> String {
     }
 }
 
-/// O que se diz da carta ao lado da edição.
-fn card_marks(card: &CollectionCard) -> Vec<&'static str> {
-    let finish = (card.finish != CardFinish::Nonfoil).then(|| finish_label(card.finish));
-    let condition = (card.condition != CardCondition::NearMint).then(|| card.condition.code());
+/// O que distingue uma cópia da outra. O comum, que a linha não mostra, só com `says_all`.
+fn card_marks(card: &CollectionCard, says_all: bool) -> Vec<&'static str> {
+    let has_finish = says_all || card.finish != CardFinish::Nonfoil;
+    let finish = has_finish.then(|| finish_label(card.finish));
+    let has_condition = says_all || card.condition != CardCondition::NearMint;
+    let condition = has_condition.then(|| card.condition.code());
     let marks = [
         finish,
         condition,
@@ -1113,6 +1251,28 @@ fn card_marks(card: &CollectionCard) -> Vec<&'static str> {
         card.for_trade.then_some("Troca"),
     ];
     marks.into_iter().flatten().collect()
+}
+
+/// Os pedaços de uma linha de texto, cada um com a classe dele.
+fn pieces(pieces: Vec<(&'static str, String)>) -> Vec<AnyView> {
+    let pieces = pieces.into_iter();
+    pieces
+        .map(|(class, text)| view! { <span class=class>{text}</span> }.into_any())
+        .collect()
+}
+
+fn mark_pieces(marks: Vec<&'static str>) -> Vec<AnyView> {
+    let marks = marks.into_iter();
+    pieces(marks.map(|mark| ("card-finish", mark.to_owned())).collect())
+}
+
+/// A miniatura. Sem a ficha não há: o id guardado pode ser de outra carta.
+fn thumb(card: Memo<Option<CollectionCard>>) -> AnyView {
+    let src = Memo::new(move |_| {
+        let card = card.read();
+        card_image(&card.as_ref()?.printing.as_ref()?.id, SMALL, false)
+    });
+    picture("card-thumb", src)
 }
 
 fn card_line(screen: Screen, id: String) -> AnyView {
@@ -1150,64 +1310,48 @@ fn card_line(screen: Screen, id: String) -> AnyView {
         let card = card.get()?;
         let copies = counted(card.quantity.into(), "cópia", "cópias");
         let mut parts = vec![card.name.clone(), copies, edition(&card)];
-        parts.extend(card_marks(&card).into_iter().map(str::to_owned));
+        parts.extend(card_marks(&card, true).into_iter().map(str::to_owned));
         parts.extend(place());
         parts.extend(tags());
         Some(parts.join(", "))
     };
-    let thumb = move || {
+    let marks = move || {
         let card = card.read();
-        let image = card.as_ref().and_then(|card| card.printing_id.as_ref());
-        match image.and_then(|printing| card_image(printing, SMALL, false)) {
-            Some(src) => view! {
-                <img class="card-thumb" src=src alt="" loading="lazy" decoding="async"/>
-            }
-            .into_any(),
-            None => {
-                view! { <span class="card-thumb empty" aria-hidden="true">"✦"</span> }.into_any()
-            }
-        }
-    };
-    let meta = move || {
-        let card = card.get()?;
-        let marks = card_marks(&card).into_iter();
-        let marks = marks.map(|mark| view! { <span class="card-finish">{mark}</span> });
-        Some(view! {
-            <span>{edition(&card)}</span>
-            {marks.collect_view()}
-        })
+        Some(mark_pieces(card_marks(card.as_ref()?, false)))
     };
     let below = move || {
-        let mut tags = tags();
+        let mut parts = vec![("line-edition", edition(card.read().as_ref()?))];
+        parts.extend(place().map(|place| ("line-place", place)));
+        let tags = tags();
         let more = tags.len().saturating_sub(MOST_TAGS);
-        tags.truncate(MOST_TAGS);
+        let tags = tags.into_iter().take(MOST_TAGS);
+        parts.extend(tags.map(|tag| ("line-tag", tag)));
         if more > 0 {
-            tags.push(format!("+{more}"));
+            parts.push(("line-tag", format!("+{more}")));
         }
-        let tags = tags.into_iter();
-        let tags = tags.map(|tag| view! { <span class="line-tag">{tag}</span> });
-        view! {
-            <span class="line-place">{place}</span>
-            {tags.collect_view()}
-        }
+        Some(pieces(parts))
     };
     let open = move |event: ev::MouseEvent| {
         // Um arrasto que o navegador contou como toque: a lista andou embaixo do dedo.
-        let moved = window().scroll_y().unwrap_or_default() - pressed.get_value();
-        if event.detail() == 0 || moved.abs() < STILL {
+        let (top, has_moved) = pressed.get_value();
+        let is_still = !has_moved && (scroll_top() - top).abs() < STILL;
+        if event.detail() == 0 || is_still {
             viewer.get_value().open(id.clone());
         }
     };
     view! {
         <button type="button" class="card-open" aria-label=spoken on:click=open>
-            {thumb}
+            {thumb(card)}
             <span class="card-text">
                 <span class="card-name">{move || card.read().as_ref().map(|card| card.name.clone())}</span>
-                <span class="card-meta">{meta}</span>
                 <span class="line-tags">{below}</span>
+                <span class="card-meta">{marks}</span>
             </span>
             <span class="card-quantity">{move || card.read().as_ref().map(|card| card.quantity)}</span>
         </button>
     }
     .into_any()
 }
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod browser_tests;

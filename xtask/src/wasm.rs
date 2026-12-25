@@ -37,12 +37,12 @@ use std::path::{Path, PathBuf};
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 11] = [
     ("grimorio-web-chunk", 78_000),
-    ("grimorio-web-split-collection", 279_000),
+    ("grimorio-web-split-collection", 284_000),
     ("grimorio-web-split-data", 281_000),
     ("grimorio-web-split-deck", 509_000),
     ("grimorio-web", 834_000),
     ("page-chunk", 78_000),
-    ("page-split-collection", 279_000),
+    ("page-split-collection", 284_000),
     ("page-split-data", 281_000),
     ("page-split-deck", 488_000),
     ("page", 809_000),

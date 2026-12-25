@@ -100,7 +100,11 @@ fn connect(stores: Stores) -> Notices {
     access.watch(move || {
         list.reread();
         open.reread();
-        collection.reread();
+        // No aplicativo, pedir algo ao banco que falhou manda abrir de novo. Reler a cada falha
+        // seria abrir sem fim o que não abre, como o banco de versão mais nova.
+        if untrack(|| access.failed()).is_none() {
+            collection.reread();
+        }
     });
     notices
 }

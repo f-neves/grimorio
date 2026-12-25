@@ -33,6 +33,8 @@ web-sys = { workspace = true, features = [
 
 # O teste no Chrome compara as tabelas do crate com as do navegador.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+# Um banco de mentira que responde em texto, como o do aplicativo.
+grimorio-calls.workspace = true
 grimorio-core = { workspace = true, features = ["unicode-tables"] }
 wasm-bindgen-test.workspace = true
 

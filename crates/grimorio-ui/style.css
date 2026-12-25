@@ -1061,16 +1061,21 @@ select.field {
   flex: 1;
 }
 
-:is(.line, .line-sample) :is(.card-name, .card-meta, .line-tags) {
+:is(.line, .line-sample) :is(.card-name, .line-tags) {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-:is(.line, .line-sample) .card-meta > *,
+/* As marcas nunca se cortam: quebram a linha, e a amostra tem todas elas. */
+:is(.line, .line-sample) .card-finish {
+  white-space: nowrap;
+}
+
+.line-edition,
 .line-tag,
-.line-place:not(:empty) {
+.line-place {
   margin-right: var(--space-sm);
 }
 
@@ -1081,6 +1086,23 @@ select.field {
 
 .line-place {
   color: var(--color-text);
+}
+
+/* Fica à vista no fim da janela, sem empurrar a lista. */
+.old-notice:not(:empty) {
+  position: sticky;
+  bottom: calc(var(--space-sm) + env(safe-area-inset-bottom));
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-top: var(--space-sm);
+  padding: var(--space-md);
+  border: 1px solid var(--color-gold);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-alt);
+  font-size: var(--text-sm);
 }
 
 .unsure {

@@ -125,12 +125,16 @@ fn refocus(key: &str) {
     if active.is_some_and(|active| active.tag_name() != "BODY") {
         return;
     }
-    let button = format!("[data-key=\"{key}\"] button");
-    let button = document().query_selector(&button).ok().flatten();
-    if let Some(button) = button.and_then(|button| button.dyn_into::<web_sys::HtmlElement>().ok()) {
+    focus_in_place(&format!("[data-key=\"{key}\"] button"));
+}
+
+/// Leva o foco ao que `selector` acha, sem rolar a tela.
+pub(crate) fn focus_in_place(selector: &str) {
+    let found = document().query_selector(selector).ok().flatten();
+    if let Some(found) = found.and_then(|found| found.dyn_into::<web_sys::HtmlElement>().ok()) {
         let options = web_sys::FocusOptions::new();
         options.set_prevent_scroll(true);
-        let _ = button.focus_with_options(&options);
+        let _ = found.focus_with_options(&options);
     }
 }
 

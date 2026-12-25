@@ -113,6 +113,14 @@ impl Access {
         self.status.with(is_in_other_tab)
     }
 
+    /// Por que o banco não abriu, se é o caso.
+    pub(crate) fn failed(self) -> Option<StoreError> {
+        match &*self.status.read() {
+            StoreStatus::Failed(error) => Some(error.clone()),
+            _ => None,
+        }
+    }
+
     /// Está demorando para abrir?
     pub(crate) fn is_slow(self) -> bool {
         self.is_slow.get()
