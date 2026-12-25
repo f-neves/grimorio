@@ -808,7 +808,7 @@ mod tests {
         let decks = Remote(Wire(store.clone()));
         let remote: Rc<dyn CollectionStore> = Rc::new(Remote(Wire(store.clone())));
         let imports: Rc<dyn CollectionImport> = Rc::new(Remote(Wire(store.clone())));
-        let uses: Rc<dyn CollectionUse> = Rc::new(Remote(Wire(store.clone())));
+        let decks_use: Rc<dyn CollectionUse> = Rc::new(Remote(Wire(store.clone())));
 
         let one = now(remote.create_location("Um".into())).unwrap().id;
         let two = now(remote.create_location("Dois".into())).unwrap().id;
@@ -883,18 +883,18 @@ mod tests {
         };
         let deck = now(decks.create("Um".into(), None)).unwrap().id;
         now(DeckStore::add_card(&decks, deck.clone(), card("a"))).unwrap();
-        now(uses.set_shared(opt.clone(), Some(2))).unwrap();
-        let found = now(uses.find_cards(vec![opt.clone()])).unwrap();
+        now(decks_use.set_shared(opt.clone(), Some(2))).unwrap();
+        let found = now(decks_use.find_cards(vec![opt.clone()])).unwrap();
         assert_eq!((found.len(), found[0].shared), (1, Some(2)));
         assert_eq!(
-            now(uses.usage()).unwrap(),
+            now(decks_use.usage()).unwrap(),
             store.borrow().card_usage().unwrap()
         );
-        assert_eq!(now(uses.usage()).unwrap().len(), 1);
-        let used = now(uses.in_decks()).unwrap();
+        assert_eq!(now(decks_use.usage()).unwrap().len(), 1);
+        let used = now(decks_use.in_decks()).unwrap();
         assert_eq!(used, store.borrow().in_decks().unwrap());
         assert_eq!((used.len(), used[0].lines.len()), (1, 2));
-        let copies = now(uses.deck_copies(deck.clone())).unwrap();
+        let copies = now(decks_use.deck_copies(deck.clone())).unwrap();
         assert_eq!(copies, store.borrow().deck_copies(&deck).unwrap());
         assert_eq!(copies.len(), 1);
         let wanted = Withdrawal {
@@ -902,7 +902,7 @@ mod tests {
             printing_id: Some("a".into()),
             quantity: 6,
         };
-        let done = now(uses.withdraw(vec![wanted], Place::Location(one), true)).unwrap();
+        let done = now(decks_use.withdraw(vec![wanted], Place::Location(one), true)).unwrap();
         assert_eq!(
             (done.lines[0].taken[0].quantity, done.lines[0].missing),
             (4, 2)
@@ -1121,7 +1121,9 @@ mod tests {
     #[test]
     fn a_csv_and_its_question_cross() {
         let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
-        let remote: Rc<dyn CollectionStore> = Rc::new(Remote(Wire(Rc::new(RefCell::new(store)))));
+        let store = Rc::new(RefCell::new(store));
+        let remote: Rc<dyn CollectionStore> = Rc::new(Remote(Wire(store.clone())));
+        let imports: Rc<dyn CollectionImport> = Rc::new(Remote(Wire(store)));
         let one = now(remote.create_location("Um".into())).unwrap().id;
         now(remote.add_card(owned(&one, 3))).unwrap();
         let csv = vec![CsvCard {
@@ -1129,7 +1131,7 @@ mod tests {
             printing_id: None,
         }];
         let ask = |confirmation| {
-            now(remote.import_csv(ImportId("csv".into()), csv.clone(), confirmation)).unwrap()
+            now(imports.import_csv(ImportId("csv".into()), csv.clone(), confirmation)).unwrap()
         };
         let confirmation = match ask(None) {
             CsvAnswer::Ask(question) => Some(question.confirmation),
