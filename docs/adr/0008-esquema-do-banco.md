@@ -9,7 +9,7 @@ Hoje cada linha do deck e da coleção repete os dados da carta (tipo, custo, co
 ## Decisão
 
 - **Dados do usuário e dados da carta ficam separados.** A linha do deck e a da coleção guardam o id da impressão, o `oracle_id`, o nome e o que é do usuário (quantidade, zona, condição, etiquetas). Tipo, custo, cores, faces e nomes ficam numa tabela local de impressões, uma linha por impressão. Ela é refeita a partir do Scryfall e não sincroniza. Os nomes que um deck aprendeu numa importação são do usuário: ficam por deck, em `deck_names`, e sincronizam com ele.
-- **Colunas de sincronização desde a primeira versão**, em toda tabela do usuário: `id` (uuid criado no aparelho), `rev`, `base` e `deleted_at`. `base` guarda os valores da última versão vinda do servidor, vazia se a linha nunca subiu. O que mudou é a diferença entre a linha e a `base`, sem marca à parte que possa ficar errada.
+- **Colunas de sincronização desde a primeira versão**, em toda tabela do usuário: `id` (uuid criado no aparelho), `rev`, `base` e `deleted_at`. `base` guarda os valores da última versão vinda do servidor, vazia se a linha nunca subiu. O que mudou é a diferença entre a linha e a `base`, sem marca à parte que possa ficar errada, menos na quantidade, que sobe como operação (ADR 0006).
 - **A identidade do ADR 0007 é garantida pelo banco**, com índice único só entre as linhas não apagadas. Carta sem impressão usa o nome normalizado.
 - **Toda gravação é uma transação** e devolve as linhas que mudaram e as que saíram, para a tela não reler o resto.
 - **O banco recusa o que o programa não sabe ler:** zona, acabamento e condição só com os códigos conhecidos, etiquetas só como lista JSON. Linha que se juntou a outra aponta para ela em `merged_into` (ADR 0006).
@@ -18,7 +18,7 @@ Hoje cada linha do deck e da coleção repete os dados da carta (tipo, custo, co
 
 ## Descartado
 
-- **Uma tabela com todas as operações pendentes:** para quase tudo guardaria a mesma informação duas vezes, porque a sincronização precisa do valor final, não do caminho. A exceção é mover parte das cópias de uma linha (ADR 0006, corrigido em 25/12/2026): aí o valor final não basta, e só essa operação ganha tabela. Ela entra na migração que ligar a sincronização; antes disso nenhuma linha tem `base`, e não há o que registrar.
+- **Uma tabela com todas as operações pendentes:** para quase tudo guardaria a mesma informação duas vezes, porque a sincronização precisa do valor final, não do caminho. A exceção é a quantidade (ADR 0006, corrigido em 25/12/2026): somar, tirar e transferir cópias sobem na ordem em que foram feitos, e só eles ganham tabela. Ela entra na migração que ligar a sincronização; antes da primeira entrada na conta não há o que registrar.
 - **Copiar o esquema 31 do aplicativo atual:** traz as repetições e a identidade antiga. O importador faz a passagem.
 
 ## Quando a primeira migração fecha (22/12/2026)
