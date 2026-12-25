@@ -438,8 +438,9 @@ pub trait CollectionStore {
         cards: Vec<CollectionCardId>,
         for_trade: bool,
     ) -> Reply<CollectionWritten>;
-    /// Volta as linhas ao que eram. Se alguma já não está como a gravação a deixou, é recusado
-    /// e nada muda. A linha pode voltar com outro id: vale o que vem na resposta.
+    /// Volta as linhas ao que eram. Se alguma já não está como a gravação a deixou, ou se o
+    /// banco não lembra a gravação, é `StoreError::CannotUndo` e nada muda. A linha pode voltar
+    /// com outro id: vale o que vem na resposta. Cada gravação só se desfaz uma vez.
     fn restore(&self, undo: CollectionUndo) -> Reply<CollectionWritten>;
 }
 

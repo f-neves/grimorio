@@ -18,7 +18,7 @@ use grimorio_core::import::{
 use grimorio_core::storage::StoreError;
 use grimorio_core::tags::TagEdit;
 use grimorio_core::text::normalize_name;
-use grimorio_core::undo::CollectionUndo;
+use grimorio_core::undo::{CollectionLine, CollectionUndo, UndoLine, WriteId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -29,6 +29,7 @@ use crate::lines::{
 use crate::owners::{Card, Owners};
 use crate::rows::{COLLECTION_CARD, collection_card, save_printing};
 use crate::tags::check_edit;
+use crate::undo::{Hidden, Kept, KeptLines};
 use crate::{Outcome, Store, account, backup, failed, guard};
 
 const TABLE: &str = "collection";
@@ -102,13 +103,16 @@ impl Store {
     }
 
     pub fn delete_location(&mut self, id: &LocationId) -> Outcome<CollectionWritten> {
-        self.write(|tx| {
+        let written = self.write(|tx| {
             let cards = read_place(tx, &Place::Location(id.clone()))?;
             let mut touched = Touched::default();
             touched.rewrite(tx, cards, |line| line.location = None)?;
             remove(tx, "locations", &id.0)?;
             touched.finish(tx)
-        })
+        })?;
+        // Desfazer poria linhas num local que não existe.
+        self.undo.clear();
+        Ok(written)
     }
 
     pub fn collection_cards(&self, place: &Place) -> Outcome<Vec<CollectionCard>> {
@@ -120,11 +124,7 @@ impl Store {
     }
 
     pub fn add_to_collection(&mut self, card: &NewCollectionCard) -> Outcome<CollectionWritten> {
-        self.write(|tx| {
-            let mut touched = Touched::default();
-            touched.add(tx, card, None)?;
-            touched.finish(tx)
-        })
+        self.change(|tx, touched| touched.add(tx, card, None).map(drop))
     }
 
     pub fn import_collection(
@@ -176,11 +176,9 @@ impl Store {
         card: &CollectionCardId,
         quantity: u32,
     ) -> Outcome<CollectionWritten> {
-        self.write(|tx| {
+        self.change(|tx, touched| {
             read_card(tx, card)?;
-            let mut touched = Touched::default();
-            touched.set_quantity(tx, card, quantity)?;
-            touched.finish(tx)
+            touched.set_quantity(tx, card, quantity)
         })
     }
 
@@ -188,13 +186,12 @@ impl Store {
         &mut self,
         cards: &[CollectionCardId],
     ) -> Outcome<CollectionWritten> {
-        self.write(|tx| {
-            let mut touched = Touched::default();
+        self.change(|tx, touched| {
             for id in unique(cards) {
                 read_card(tx, id)?;
                 touched.set_quantity(tx, id, 0)?;
             }
-            touched.finish(tx)
+            Ok(())
         })
     }
 
@@ -227,12 +224,10 @@ impl Store {
         cards: &[CollectionCardId],
         to: Option<&LocationId>,
     ) -> Outcome<CollectionWritten> {
-        self.write(|tx| {
+        self.change(|tx, touched| {
             to.map_or(Ok(()), |to| check_location(tx, to))?;
-            let mut touched = Touched::default();
             let cards = read_each(tx, cards)?;
-            touched.rewrite(tx, cards, |line| line.location = to.cloned())?;
-            touched.finish(tx)
+            touched.rewrite(tx, cards, |line| line.location = to.cloned())
         })
     }
 
@@ -245,9 +240,8 @@ impl Store {
         if ids.len() < copies.len() {
             return Err(StoreError::Invalid("a mesma linha duas vezes".into()));
         }
-        self.write(|tx| {
+        self.change(|tx, touched| {
             to.map_or(Ok(()), |to| check_location(tx, to))?;
-            let mut touched = Touched::default();
             let mut whole = Vec::new();
             for some in copies {
                 let card = read_card(tx, &some.card)?;
@@ -267,8 +261,7 @@ impl Store {
                     touched.split(tx, &card.id, &line)?;
                 }
             }
-            touched.rewrite(tx, whole, |line| line.location = to.cloned())?;
-            touched.finish(tx)
+            touched.rewrite(tx, whole, |line| line.location = to.cloned())
         })
     }
 
@@ -277,11 +270,9 @@ impl Store {
         cards: &[CollectionCardId],
         proxy: bool,
     ) -> Outcome<CollectionWritten> {
-        self.write(|tx| {
-            let mut touched = Touched::default();
+        self.change(|tx, touched| {
             let cards = read_each(tx, cards)?;
-            touched.rewrite(tx, cards, |line| line.proxy = proxy)?;
-            touched.finish(tx)
+            touched.rewrite(tx, cards, |line| line.proxy = proxy)
         })
     }
 
@@ -290,16 +281,15 @@ impl Store {
         cards: &[CollectionCardId],
         edit: &TagEdit,
     ) -> Outcome<CollectionWritten> {
-        self.write(|tx| {
+        self.change(|tx, touched| {
             check_edit(tx, edit)?;
-            let mut touched = Touched::default();
             for id in unique(cards) {
-                read_card(tx, id)?;
+                touched.remember(tx, id)?;
                 if edit_tags(tx, TABLE, &id.0, edit)? {
                     touched.changed.push(id.clone());
                 }
             }
-            touched.finish(tx)
+            Ok(())
         })
     }
 
@@ -310,8 +300,7 @@ impl Store {
                 "duas mudanças para a mesma linha".into(),
             ));
         }
-        self.write(|tx| {
-            let mut touched = Touched::default();
+        self.change(|tx, touched| {
             let mut changes = Vec::with_capacity(edits.len());
             // Todas antes de ler as linhas: a impressão de uma mudança pode trocar a carta
             // da linha de outra.
@@ -332,14 +321,39 @@ impl Store {
                 line.condition = edit.condition.unwrap_or(line.condition);
                 changes.push((card, line));
             }
-            touched.write_lines(tx, changes)?;
-            touched.finish(tx)
+            touched.write_lines(tx, changes)
         })
     }
 
-    /// Por enquanto nenhuma gravação traz o desfazer, e não há o que voltar.
-    pub fn restore_collection(&mut self, _: &CollectionUndo) -> Outcome<CollectionWritten> {
-        Err(StoreError::Invalid("o banco ainda não desfaz".into()))
+    pub fn restore_collection(&mut self, undo: &CollectionUndo) -> Outcome<CollectionWritten> {
+        let lines = self.undo.find(undo)?;
+        let written = self.write(|tx| {
+            for (id, kept) in &lines {
+                let here = living(tx, id)?;
+                if here.as_ref().map(CollectionLine::of) != kept.line.now {
+                    return Err(StoreError::CannotUndo);
+                }
+            }
+            let mut touched = Touched::default();
+            // Todas saem antes de a primeira voltar, como em `write_lines`.
+            for (id, kept) in &lines {
+                if kept.line.now.is_some() {
+                    remove(tx, TABLE, &id.0)?;
+                }
+                if kept.line.was.is_none() {
+                    touched.removed.push(id.clone());
+                }
+            }
+            for (id, kept) in &lines {
+                if let Some(was) = &kept.line.was {
+                    bring_back(tx, id, was, &kept.hidden)?;
+                    touched.changed(id.clone());
+                }
+            }
+            touched.finish(tx)
+        })?;
+        self.undo.forget(&undo.writes);
+        Ok(written)
     }
 
     pub fn set_for_trade(
@@ -347,11 +361,9 @@ impl Store {
         cards: &[CollectionCardId],
         for_trade: bool,
     ) -> Outcome<CollectionWritten> {
-        self.write(|tx| {
-            let mut touched = Touched::default();
+        self.change(|tx, touched| {
             let cards = read_each(tx, cards)?;
-            touched.rewrite(tx, cards, |line| line.for_trade = for_trade)?;
-            touched.finish(tx)
+            touched.rewrite(tx, cards, |line| line.for_trade = for_trade)
         })
     }
 
@@ -361,7 +373,7 @@ impl Store {
         from: &Place,
         proxies: bool,
     ) -> Outcome<Withdrawn> {
-        self.write(|tx| {
+        let (lines, written) = self.change_with(|tx, touched| {
             let cards: Vec<_> = asked.iter().map(|asked| asked.card.clone()).collect();
             let owners = Owners::find(tx, &cards)?;
             let wanted: BTreeSet<Card> = cards.iter().map(|card| owners.of(card)).collect();
@@ -378,7 +390,7 @@ impl Store {
                 // Reais antes de proxies, comuns antes de foil. Depois, a mais antiga.
                 cards.sort_by_key(|card| (card.proxy, finish_order(card.finish)));
             }
-            let (mut touched, mut lines) = (Touched::default(), Vec::with_capacity(asked.len()));
+            let mut lines = Vec::with_capacity(asked.len());
             for (asked, card) in asked.iter().zip(&cards) {
                 let mut line = WithdrawnLine {
                     taken: Vec::new(),
@@ -401,12 +413,100 @@ impl Store {
                 }
                 lines.push(line);
             }
-            Ok(Withdrawn {
-                lines,
-                written: touched.finish(tx)?,
-            })
-        })
+            Ok(lines)
+        })?;
+        Ok(Withdrawn { lines, written })
     }
+
+    /// Uma gravação que se desfaz.
+    fn change(
+        &mut self,
+        work: impl FnOnce(&Connection, &mut Touched) -> Outcome<()>,
+    ) -> Outcome<CollectionWritten> {
+        self.change_with(work).map(|((), written)| written)
+    }
+
+    fn change_with<T>(
+        &mut self,
+        work: impl FnOnce(&Connection, &mut Touched) -> Outcome<T>,
+    ) -> Outcome<(T, CollectionWritten)> {
+        let (value, mut written, id, lines) = self.write(|tx| {
+            let mut touched = Touched {
+                before: Some(BTreeMap::new()),
+                ..Touched::default()
+            };
+            let value = work(tx, &mut touched)?;
+            let before = touched.before.take().unwrap_or_default();
+            let written = touched.finish(tx)?;
+            let lines = compare(before, &written);
+            let id = tx
+                .query_row(&format!("SELECT {UUID}"), [], |row| row.get(0))
+                .map_err(failed)?;
+            Ok((value, written, WriteId(id), lines))
+        })?;
+        let shown = lines.iter();
+        let shown = shown.map(|(id, kept)| (id.clone(), kept.line.clone()));
+        written.undo = Some(CollectionUndo {
+            lines: shown.collect(),
+            writes: vec![id.clone()],
+        });
+        self.undo.keep(id, lines);
+        Ok((value, written))
+    }
+}
+
+/// As linhas que mudaram, com o que tinham antes.
+fn compare(before: BTreeMap<CollectionCardId, Before>, written: &CollectionWritten) -> KeptLines {
+    let changed = written.changed.iter().map(|card| (&card.id, card));
+    let changed: BTreeMap<_, _> = changed.collect();
+    let removed: BTreeSet<_> = written.removed.iter().collect();
+    let mut lines = KeptLines::new();
+    for (id, before) in before {
+        let now = changed.get(&id).map(|card| CollectionLine::of(card));
+        if now.is_none() && !removed.contains(&id) {
+            continue;
+        }
+        let (was, hidden) = before.unzip();
+        if was != now {
+            let line = UndoLine { was, now };
+            let hidden = hidden.unwrap_or_default();
+            lines.insert(id, Kept { line, hidden });
+        }
+    }
+    lines
+}
+
+/// Põe a linha de volta como era. Se outra igual entrou no lugar dela, não dá.
+fn bring_back(
+    conn: &Connection,
+    id: &CollectionCardId,
+    was: &CollectionLine,
+    hidden: &Hidden,
+) -> Outcome<()> {
+    // A ficha pode ter chegado depois.
+    let known = was.printing_id.as_deref();
+    let known = known.map(|id| card_of(conn, id)).transpose()?.flatten();
+    let line = Line {
+        name: was.name.clone(),
+        location: was.location.clone(),
+        printing_id: was.printing_id.clone(),
+        oracle_id: known.or_else(|| hidden.oracle_id.clone()),
+        finish: was.finish,
+        condition: was.condition,
+        proxy: was.proxy,
+        for_trade: was.for_trade,
+        quantity: was.quantity,
+    };
+    if find_line(conn, &line)?.is_some() {
+        return Err(StoreError::CannotUndo);
+    }
+    place(conn, id, &line)?;
+    let tags = (!hidden.is_automatic).then(|| serde_json::to_string(&was.tags));
+    let tags = tags.transpose().map_err(unreadable)?;
+    conn.prepare_cached("UPDATE collection SET added_at = ?2, tags = ?3 WHERE id = ?1")
+        .and_then(|mut update| update.execute(params![id.0, was.added_at, tags]))
+        .map_err(failed)?;
+    Ok(())
 }
 
 fn finish_order(finish: CardFinish) -> u8 {
@@ -577,13 +677,55 @@ struct Touched {
     printings: BTreeSet<String>,
     /// Locais que já se conferiu que existem.
     locations: BTreeSet<LocationId>,
+    /// As linhas como eram, só na gravação que se desfaz. `None` na que nasceu nela.
+    before: Option<BTreeMap<CollectionCardId, Before>>,
 }
+
+/// Uma linha antes da gravação.
+type Before = Option<(CollectionLine, Hidden)>;
 
 impl Touched {
     fn changed(&mut self, id: CollectionCardId) {
         if self.seen.insert(id.clone()) {
             self.changed.push(id);
         }
+    }
+
+    /// Guarda a linha como está. Vem antes de mexer nela.
+    fn remember(&mut self, conn: &Connection, id: &CollectionCardId) -> Outcome<()> {
+        let Some(before) = &mut self.before else {
+            return Ok(());
+        };
+        if before.contains_key(id) {
+            return Ok(());
+        }
+        let card = read_card(conn, id)?;
+        let is_automatic = card.tags.is_empty()
+            && conn
+                .prepare_cached("SELECT tags IS NULL FROM collection WHERE id = ?1")
+                .and_then(|mut select| select.query_row([&id.0], |row| row.get(0)))
+                .map_err(failed)?;
+        let hidden = Hidden {
+            is_automatic,
+            oracle_id: card.oracle_id.clone(),
+        };
+        let line = CollectionLine::of(&card);
+        before.insert(id.clone(), Some((line, hidden)));
+        Ok(())
+    }
+
+    /// Soma na linha idêntica ou cria uma. Diz se criou.
+    fn put(&mut self, conn: &Connection, line: &Line) -> Outcome<(CollectionCardId, bool)> {
+        if let Some(twin) = find_line(conn, line)? {
+            self.remember(conn, &twin)?;
+            add_quantity(conn, TABLE, &twin.0, line.quantity)?;
+            return Ok((twin, false));
+        }
+        let id = insert(conn, line)?;
+        if let Some(before) = &mut self.before {
+            before.insert(id.clone(), None);
+        }
+        Ok((id, true))
     }
 
     fn save_printing(&mut self, conn: &Connection, printing: &Printing) -> Outcome<()> {
@@ -610,12 +752,9 @@ impl Touched {
         if let Some(printing) = &card.printing {
             self.save_printing(conn, printing)?;
         } else if let Some(id) = &line.printing_id {
-            line.oracle_id = conn
-                .prepare_cached("SELECT oracle_id FROM printings WHERE id = ?1")
-                .and_then(|mut select| select.query_row([id], |row| row.get(0)).optional())
-                .map_err(failed)?;
+            line.oracle_id = card_of(conn, id)?;
         }
-        let id = put(conn, &line)?;
+        let (id, _) = self.put(conn, &line)?;
         self.changed(id.clone());
         Ok(id)
     }
@@ -627,6 +766,7 @@ impl Touched {
         id: &CollectionCardId,
         quantity: u32,
     ) -> Outcome<()> {
+        self.remember(conn, id)?;
         if quantity == 0 {
             remove(conn, TABLE, &id.0)?;
             self.removed.push(id.clone());
@@ -667,10 +807,14 @@ impl Touched {
             .filter(|(card, line)| Line::of(card) != *line)
             .collect();
         for (card, _) in &edits {
+            self.remember(conn, &card.id)?;
+        }
+        for (card, _) in &edits {
             remove(conn, TABLE, &card.id.0)?;
         }
         for (card, line) in edits {
             if let Some(twin) = find_line(conn, &line)? {
+                self.remember(conn, &twin)?;
                 add_quantity(conn, TABLE, &twin.0, line.quantity)?;
                 merge_tags(conn, TABLE, &card.id.0, &twin.0)?;
                 point_to(conn, TABLE, &card.id.0, &twin.0)?;
@@ -688,19 +832,15 @@ impl Touched {
     /// nova leva as etiquetas: a que já existe fica com as dela, para que mover de
     /// volta não mude nenhuma das duas.
     fn split(&mut self, conn: &Connection, from: &CollectionCardId, line: &Line) -> Outcome<()> {
-        let id = if let Some(twin) = find_line(conn, line)? {
-            add_quantity(conn, TABLE, &twin.0, line.quantity)?;
-            twin
-        } else {
-            let id = put(conn, line)?;
+        let (id, is_new) = self.put(conn, line)?;
+        if is_new {
             conn.prepare_cached(
                 "UPDATE collection SET tags = (SELECT tags FROM collection WHERE id = ?2)
                  WHERE id = ?1",
             )
             .and_then(|mut update| update.execute([&id.0, &from.0]))
             .map_err(failed)?;
-            id
-        };
+        }
         self.changed(id);
         Ok(())
     }
@@ -729,7 +869,7 @@ fn place(conn: &Connection, id: &CollectionCardId, line: &Line) -> Outcome<()> {
     conn.prepare_cached(
         "UPDATE collection SET location_id = ?2, printing_id = ?3, oracle_id = ?4, name = ?5,
            name_norm = ?6, finish = ?7, condition = ?8, proxy = ?9, quantity = ?10,
-           for_trade = ?11, deleted_at = NULL
+           for_trade = ?11, deleted_at = NULL, merged_into = NULL
          WHERE id = ?1",
     )
     .and_then(|mut update| {
@@ -757,6 +897,10 @@ fn put(conn: &Connection, line: &Line) -> Outcome<CollectionCardId> {
         add_quantity(conn, TABLE, &id.0, line.quantity)?;
         return Ok(id);
     }
+    insert(conn, line)
+}
+
+fn insert(conn: &Connection, line: &Line) -> Outcome<CollectionCardId> {
     conn.prepare_cached(&format!(
         "INSERT INTO collection (id, location_id, printing_id, oracle_id, name, name_norm,
            finish, condition, proxy, quantity, for_trade, added_at)
@@ -847,6 +991,21 @@ fn find_line(conn: &Connection, line: &Line) -> Outcome<Option<CollectionCardId>
             .optional()
     })
     .map_err(failed)
+}
+
+/// A carta da impressão, se há a ficha dela.
+fn card_of(conn: &Connection, printing: &str) -> Outcome<Option<String>> {
+    conn.prepare_cached("SELECT oracle_id FROM printings WHERE id = ?1")
+        .and_then(|mut select| select.query_row([printing], |row| row.get(0)).optional())
+        .map_err(failed)
+}
+
+/// A linha, se está viva.
+fn living(conn: &Connection, id: &CollectionCardId) -> Outcome<Option<CollectionCard>> {
+    match read_card(conn, id) {
+        Err(StoreError::NotFound) => Ok(None),
+        found => found.map(Some),
+    }
 }
 
 /// Uma linha viva.

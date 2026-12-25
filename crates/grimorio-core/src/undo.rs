@@ -51,15 +51,23 @@ pub struct UndoLine {
     pub now: Option<CollectionLine>,
 }
 
+/// Uma gravação que se pode desfazer. Quem lhe dá o nome é o banco.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteId(pub String);
+
 /// Como desfazer uma gravação da coleção. O banco o faz, e a tela o devolve em
 /// `CollectionStore::restore`, sem olhar dentro.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CollectionUndo(pub BTreeMap<CollectionCardId, UndoLine>);
+pub struct CollectionUndo {
+    pub lines: BTreeMap<CollectionCardId, UndoLine>,
+    /// As gravações que ele junta, na ordem. O banco só desfaz as que lembra.
+    pub writes: Vec<WriteId>,
+}
 
 impl CollectionUndo {
     /// Não há o que desfazer?
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.lines.is_empty()
     }
 
     /// Este e o da gravação seguinte, num só. A linha que volta a ser o que era sai dele.
@@ -68,30 +76,31 @@ impl CollectionUndo {
     ///
     /// Algo mudou uma das linhas entre as duas: não se juntam, e `later` volta como veio.
     pub fn then(mut self, later: Self) -> Result<Self, Self> {
-        let follows = later.0.iter().all(|(id, next)| {
-            let line = self.0.get(id);
+        let follows = later.lines.iter().all(|(id, next)| {
+            let line = self.lines.get(id);
             line.is_none_or(|line| line.now == next.was)
         });
         if !follows {
             return Err(later);
         }
-        for (id, next) in later.0 {
-            let was = match self.0.remove(&id) {
+        for (id, next) in later.lines {
+            let was = match self.lines.remove(&id) {
                 Some(line) => line.was,
                 None => next.was,
             };
             if was != next.now {
                 let line = UndoLine { was, now: next.now };
-                self.0.insert(id, line);
+                self.lines.insert(id, line);
             }
         }
+        self.writes.extend(later.writes);
         Ok(self)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CollectionLine, CollectionUndo, UndoLine};
+    use super::{CollectionLine, CollectionUndo, UndoLine, WriteId};
     use crate::collection::CollectionCardId;
     use crate::csv::{CardCondition, CardFinish};
 
@@ -116,7 +125,10 @@ mod tests {
             let (was, now) = (line(*was), line(*now));
             (CollectionCardId((*id).to_owned()), UndoLine { was, now })
         });
-        CollectionUndo(lines.collect())
+        CollectionUndo {
+            lines: lines.collect(),
+            writes: Vec::new(),
+        }
     }
 
     #[test]
@@ -147,8 +159,23 @@ mod tests {
     }
 
     #[test]
+    fn both_writes_are_remembered_in_order() {
+        let of = |name: &str, undo: CollectionUndo| CollectionUndo {
+            writes: vec![WriteId(name.to_owned())],
+            ..undo
+        };
+        let one = of("um", undo(&[("a", 4, 5)]));
+        let both = one.then(of("dois", undo(&[("a", 5, 4)]))).unwrap();
+        assert!(both.is_empty());
+        assert_eq!(both.writes, ["um", "dois"].map(|id| WriteId(id.to_owned())));
+    }
+
+    #[test]
     fn it_crosses_as_text() {
-        let undo = undo(&[("a", 4, 0), ("b", 0, 4)]);
+        let undo = CollectionUndo {
+            writes: vec![WriteId("um".to_owned())],
+            ..undo(&[("a", 4, 0), ("b", 0, 4)])
+        };
         let text = serde_json::to_string(&undo).unwrap();
         assert_eq!(serde_json::from_str::<CollectionUndo>(&text).unwrap(), undo);
     }

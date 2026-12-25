@@ -1145,6 +1145,21 @@ mod tests {
     }
 
     #[test]
+    fn undoing_crosses_as_itself() {
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let store = Rc::new(RefCell::new(store));
+        let remote: Rc<dyn CollectionStore> = Rc::new(Remote(Wire(store)));
+        let place = now(remote.create_location("Um".into())).unwrap().id;
+        let added = now(remote.add_card(owned(&place, 3))).unwrap();
+        let line = added.changed[0].id.clone();
+        let removed = now(remote.remove_cards(vec![line])).unwrap();
+        let undo = removed.undo.unwrap();
+        let back = now(remote.restore(undo.clone())).unwrap();
+        assert_eq!((back.changed, back.undo), (added.changed, None));
+        assert_eq!(now(remote.restore(undo)), Err(StoreError::CannotUndo));
+    }
+
+    #[test]
     fn errors_cross_as_they_are() {
         for error in [
             StoreError::InUse,
@@ -1157,6 +1172,7 @@ mod tests {
             StoreError::TooManyTags,
             StoreError::NoSpace,
             StoreError::ArrivalLost,
+            StoreError::CannotUndo,
             StoreError::Invalid("carta sem nome".into()),
             StoreError::Failed("disco \"cheio\"".into()),
         ] {
