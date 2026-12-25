@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use grimorio_core::collection::{CollectionCard, LocationId, SomeCopies};
-use leptos::{ev, prelude::*};
+use leptos::{ev, prelude::*, wasm_bindgen::JsCast, web_sys};
 
 use super::{
     Screen,
@@ -124,49 +124,44 @@ pub(super) fn line_number(
         let copies = counted(card.quantity.into(), "cópia", "cópias");
         Some(format!("{}: {copies}. Mudar", card.name))
     };
-    move || {
-        {
-            let id = id.clone();
-            if picking.is_open() {
-                return view! { <span class="card-quantity">{quantity}</span> }.into_any();
-            }
-            if is_open.get() {
-                let close = move |event: ev::KeyboardEvent| {
-                    if event.key() == "Escape" {
-                        let number = untrack(|| stepping.get()).unwrap_or_default();
-                        stepping.set(None);
-                        request_animation_frame(move || {
-                            focus_in_place(&format!("[data-key=\"{number}\"] .card-quantity"));
-                        });
-                    }
-                };
-                return view! { <div on:keydown=close>{steps(screen, Signal::stored(id))}</div> }
-                    .into_any();
-            }
-            let open = move |_| {
-                stepping.set(Some(id.clone()));
-                let plus = format!("[data-key=\"{id}\"] .line-steps button:last-child");
-                request_animation_frame(move || focus_in_place(&plus));
+    let inside = move || {
+        let id = id.clone();
+        if picking.is_open() {
+            return view! { <span class="card-quantity">{quantity}</span> }.into_any();
+        }
+        if is_open.get() {
+            let close = move |event: ev::KeyboardEvent| {
+                if event.key() == "Escape" {
+                    let number = untrack(|| stepping.get()).unwrap_or_default();
+                    stepping.set(None);
+                    request_animation_frame(move || {
+                        focus_in_place(&format!("[data-key=\"{number}\"] .card-quantity"));
+                    });
+                }
             };
-            view! {
-                <button type="button" class="card-quantity" aria-label=spoken on:click=open>
-                    {quantity}
-                </button>
-            }
-            .into_any()
+            return view! { <div on:keydown=close>{steps(screen, Signal::stored(id))}</div> }
+                .into_any();
+        }
+        let open = move |_| {
+            stepping.set(Some(id.clone()));
+            let plus = format!("[data-key=\"{id}\"] .line-steps button:last-child");
+            request_animation_frame(move || focus_in_place(&plus));
+        };
+        view! {
+            <button type="button" class="card-quantity" aria-label=spoken on:click=open>
+                {quantity}
+            </button>
         }
         .into_any()
-    }
+    };
+    inside.into_any()
 }
 
 /// O toque fora do "− n +" o fecha.
 pub(super) fn close_steps(stepping: RwSignal<Option<String>>) {
     let listener = window_event_listener(ev::pointerdown, move |event| {
         let target = event.target();
-        let target = target.and_then(|target| {
-            use leptos::wasm_bindgen::JsCast;
-            target.dyn_into::<leptos::web_sys::Element>().ok()
-        });
+        let target = target.and_then(|target| target.dyn_into::<web_sys::Element>().ok());
         let is_inside = target.is_some_and(|target| {
             let steps = target.closest(".line-steps");
             steps.is_ok_and(|steps| steps.is_some())

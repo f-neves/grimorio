@@ -241,11 +241,11 @@ pub(crate) fn listed(
         section.cards.truncate(room);
         room -= section.cards.len();
     }
-    let copies = || {
+    let drawn = || {
         let places = sections.iter().flat_map(|section| &section.cards);
-        self::copies(places.map(|at| &cards[*at]))
+        copies(places.map(|at| &cards[*at]))
     };
-    let cut = is_cut.then(copies);
+    let cut = is_cut.then(drawn);
     Listed { sections, cut }
 }
 
