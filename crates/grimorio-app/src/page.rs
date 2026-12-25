@@ -18,6 +18,7 @@ fn main() {
     let (decks, access) = link::open();
     let ours = decks.clone();
     let backups = decks.clone();
+    let collection = decks.clone();
     let stores = Stores {
         decks: Rc::new(decks),
         access: Rc::new(access),
@@ -28,6 +29,10 @@ fn main() {
         backups: Rc::new(move || {
             let store = backups.clone();
             Box::pin(async move { cards::backup_store(&store).await })
+        }),
+        collection: Rc::new(move || {
+            let store = collection.clone();
+            Box::pin(async move { cards::collection_store(&store).await })
         }),
         advice: Advice {
             update: "Atualize o aplicativo.",

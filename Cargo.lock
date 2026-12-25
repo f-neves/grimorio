@@ -1491,6 +1491,7 @@ name = "grimorio-ui"
 version = "0.1.0"
 dependencies = [
  "futures-channel",
+ "grimorio-calls",
  "grimorio-core",
  "js-sys",
  "leptos",

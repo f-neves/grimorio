@@ -21,6 +21,7 @@
 
 mod backup;
 mod cards;
+mod collection;
 mod search;
 
 use std::{
@@ -44,7 +45,7 @@ use grimorio_core::{
     storage::{Reply, StoreAccess, StoreError, StoreStatus, TakeOver},
     tags::TagEdit,
 };
-use grimorio_ui::{Advice, Stores};
+use grimorio_ui::{Advice, CollectionStores, Stores};
 use leptos::{
     ev::Custom,
     prelude::{set_timeout, window, window_event_listener},
@@ -229,6 +230,16 @@ pub(crate) fn stores(advice: Advice) -> Stores {
     let cards = access.clone();
     Stores {
         decks: Rc::new(decks),
+        collection: {
+            let store = CollectionStores {
+                cards: Rc::new(collection::MemoryCollection(access.clone())),
+                tags: Rc::new(collection::tags),
+            };
+            Rc::new(move || {
+                let store = store.clone();
+                Box::pin(async move { Some(store) })
+            })
+        },
         backups: Rc::new(move || {
             let backups = backups.clone();
             Box::pin(async move { Some(backups) })
@@ -465,6 +476,18 @@ fn edit(
 fn storage() -> Option<Object> {
     let storage = Reflect::get(&window(), &"sessionStorage".into()).ok()?;
     storage.dyn_into().ok()
+}
+
+/// O número em `key` ainda não é zero? Se não, desce um.
+fn count_down(key: &str) -> bool {
+    let left = read(key).and_then(|left| left.parse::<u32>().ok());
+    let Some(left) = left.and_then(|left| left.checked_sub(1)) else {
+        return false;
+    };
+    if let Some(storage) = storage() {
+        let _ = Reflect::set(&storage, &key.into(), &left.to_string().into());
+    }
+    true
 }
 
 fn read(key: &str) -> Option<String> {

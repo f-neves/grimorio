@@ -3,12 +3,19 @@
 //!
 //! - `deck`, com a tela do deck e a busca de cartas, pedido logo depois da lista de decks;
 //! - `data`, com "Trazer meus dados", pedido só quando a pessoa abre a janela;
-//! - o que os dois usam, num terceiro arquivo, que o carregador pede junto com qualquer um
+//! - `collection`, com as telas da coleção, pedido na primeira visita;
+//! - o que mais de um usa, num terceiro arquivo, que o carregador pede junto com qualquer um
 //!   deles e só uma vez.
 
 use std::{pin::Pin, rc::Rc, time::Duration};
 
-use grimorio_core::{backup::BackupStore, search::CardSearch};
+use grimorio_core::{
+    backup::BackupStore,
+    collection::{CollectionStore, Place},
+    search::CardSearch,
+    storage::Reply,
+    tags::Tag,
+};
 #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
 use leptos::wasm_split::wasm_split;
 use leptos::{
@@ -18,6 +25,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::{
     backup::{BackupView, import_backup},
+    collection_view::collection_view,
     deck_screen::deck_view,
     import_list::{ImportSlots, import_list},
     open_deck::OpenDeck,
@@ -30,6 +38,21 @@ pub type LoadCards = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Rc<dyn Ca
 /// Traz os pedidos do backup ao banco, que vêm no pedaço de "Trazer meus dados". `None` como
 /// na busca.
 pub type LoadBackups = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Rc<dyn BackupStore>>>>>>;
+
+/// Traz os pedidos da coleção ao banco, que vêm no pedaço dela. `None` como na busca.
+pub type LoadCollection = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<CollectionStores>>>>>;
+
+/// O que a tela da coleção pede ao banco.
+#[derive(Clone)]
+#[expect(
+    missing_debug_implementations,
+    reason = "as interfaces não se escrevem"
+)]
+pub struct CollectionStores {
+    pub cards: Rc<dyn CollectionStore>,
+    /// As etiquetas, para o nome delas.
+    pub tags: Rc<dyn Fn() -> Reply<Vec<Tag>>>,
+}
 
 /// Prazo do `index.html`, que é pequeno. O do pedaço está em `tools/split`.
 const PAGE_WAIT: Duration = Duration::from_secs(10);
@@ -78,6 +101,22 @@ async fn backup_code() -> Result<BackupView, SplitLoaderError> {
     Ok(import_backup)
 }
 
+/// Desenha a coleção: os locais, ou as cartas de um lugar. O número muda quando é preciso ler
+/// de novo.
+pub(crate) type CollectionView = fn(Option<Place>, CollectionStores, RwSignal<u32>) -> AnyView;
+
+#[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+#[wasm_split(collection, wasm_split_path = leptos::wasm_split, fallible)]
+fn collection_code() -> Result<CollectionView, SplitLoaderError> {
+    Ok(collection_view)
+}
+
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+#[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
+async fn collection_code() -> Result<CollectionView, SplitLoaderError> {
+    Ok(collection_view)
+}
+
 /// Por que o pedaço não veio.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum CodeError {
@@ -93,10 +132,50 @@ pub(crate) enum Code<T> {
     Missing(CodeError),
 }
 
+/// Como está o pedido de um pedaço. Não depende do que vem nele, e o código é um só.
+#[derive(Clone, Copy)]
+struct Asking {
+    status: RwSignal<Code<()>>,
+    is_asked: StoredValue<bool>,
+}
+
+impl Asking {
+    fn new() -> Self {
+        Self {
+            status: RwSignal::new(Code::Loading),
+            is_asked: StoredValue::new(false),
+        }
+    }
+
+    /// `ask` guarda o que veio, e diz se veio.
+    fn load(self, ask: Pin<Box<dyn Future<Output = bool>>>) {
+        if self.is_asked.get_value() {
+            return;
+        }
+        self.is_asked.set_value(true);
+        if !matches!(*self.status.read_untracked(), Code::Loading) {
+            self.status.set(Code::Loading);
+        }
+        spawn_local(async move {
+            let status = if ask.await {
+                Code::Ready(())
+            } else if is_outdated().await {
+                Code::Missing(CodeError::Outdated)
+            } else {
+                Code::Missing(CodeError::Unreached)
+            };
+            // Quem pediu pode já ter saído da tela.
+            let is_here = matches!(status, Code::Ready(()));
+            let _ = self.is_asked.try_set_value(is_here);
+            let _ = self.status.try_set(status);
+        });
+    }
+}
+
 /// Um pedaço que se pede, e o que veio nele.
 struct Part<T: 'static> {
-    code: RwSignal<Code<T>, LocalStorage>,
-    is_asked: StoredValue<bool>,
+    asking: Asking,
+    found: StoredValue<Option<T>, LocalStorage>,
 }
 
 impl<T> Clone for Part<T> {
@@ -110,14 +189,22 @@ impl<T> Copy for Part<T> {}
 impl<T: Clone> Part<T> {
     fn new() -> Self {
         Self {
-            code: RwSignal::new_local(Code::Loading),
-            is_asked: StoredValue::new(false),
+            asking: Asking::new(),
+            found: StoredValue::new_local(None),
+        }
+    }
+
+    fn get(self) -> Code<T> {
+        match self.asking.status.get() {
+            Code::Loading => Code::Loading,
+            Code::Missing(error) => Code::Missing(error),
+            Code::Ready(()) => self.found.get_value().map_or(Code::Loading, Code::Ready),
         }
     }
 
     /// Por que não veio. `None` também enquanto está a caminho.
     fn error(self) -> Option<CodeError> {
-        match *self.code.read() {
+        match *self.asking.status.read() {
             Code::Missing(error) => Some(error),
             _ => None,
         }
@@ -125,24 +212,12 @@ impl<T: Clone> Part<T> {
 
     /// Pede o pedaço, se ele não veio nem está a caminho. O que falhou é pedido de novo.
     fn load(self, ask: impl Future<Output = Option<T>> + 'static) {
-        if self.is_asked.get_value() {
-            return;
-        }
-        self.is_asked.set_value(true);
-        if !matches!(*self.code.read_untracked(), Code::Loading) {
-            self.code.set(Code::Loading);
-        }
-        spawn_local(async move {
-            let code = match ask.await {
-                Some(found) => Code::Ready(found),
-                None if is_outdated().await => Code::Missing(CodeError::Outdated),
-                None => Code::Missing(CodeError::Unreached),
-            };
-            // Quem pediu pode já ter saído da tela.
-            let is_here = matches!(code, Code::Ready(_));
-            let _ = self.is_asked.try_set_value(is_here);
-            let _ = self.code.try_set(code);
-        });
+        self.asking.load(Box::pin(async move {
+            let found = ask.await;
+            let has_come = found.is_some();
+            let _ = self.found.try_set_value(found);
+            has_come
+        }));
     }
 }
 
@@ -162,7 +237,7 @@ impl DeckCode {
     }
 
     pub(crate) fn get(self) -> Code<(DeckView, Rc<dyn CardSearch>)> {
-        self.part.code.get()
+        self.part.get()
     }
 
     /// Com ele vêm também as atualizações do índice de nomes.
@@ -187,7 +262,7 @@ impl ListCode {
     }
 
     pub(crate) fn get(self) -> Code<ListView> {
-        self.0.code.get()
+        self.0.get()
     }
 
     pub(crate) fn error(self) -> Option<CodeError> {
@@ -224,7 +299,7 @@ impl BackupCode {
     }
 
     pub(crate) fn get(self) -> Code<(BackupView, Rc<dyn BackupStore>)> {
-        self.part.code.get()
+        self.part.get()
     }
 
     pub(crate) fn load(self) {
@@ -233,6 +308,41 @@ impl BackupCode {
             let view = backup_code().await.ok()?;
             Some((view, backups().await?))
         });
+    }
+}
+
+/// O pedaço da coleção: um por página.
+#[derive(Clone, Copy)]
+pub(crate) struct CollectionCode {
+    store: StoredValue<LoadCollection, LocalStorage>,
+    part: Part<(CollectionView, CollectionStores)>,
+    /// Quantas vezes o que está na tela pode ter deixado de valer.
+    pub(crate) changes: RwSignal<u32>,
+}
+
+impl CollectionCode {
+    pub(crate) fn new(store: LoadCollection) -> Self {
+        Self {
+            store: StoredValue::new_local(store),
+            part: Part::new(),
+            changes: RwSignal::new(0),
+        }
+    }
+
+    pub(crate) fn get(self) -> Code<(CollectionView, CollectionStores)> {
+        self.part.get()
+    }
+
+    pub(crate) fn load(self) {
+        let store = self.store.get_value();
+        self.part.load(async move {
+            let view = collection_code().await.ok()?;
+            Some((view, store().await?))
+        });
+    }
+
+    pub(crate) fn reread(self) {
+        self.changes.update(|changes| *changes += 1);
     }
 }
 

@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+futures-channel.workspace = true
 grimorio-core.workspace = true
 js-sys.workspace = true
 leptos.workspace = true
@@ -18,17 +19,22 @@ web-sys = { workspace = true, features = [
     "AbortSignal",
     "Blob",
     "Crypto",
+    "DomRect",
+    "Element",
     "File",
     "FileList",
     "FileReader",
+    "FocusOptions",
     "HtmlInputElement",
     "RequestInit",
+    "ResizeObserver",
     "VisualViewport",
 ] }
 
 # O teste no Chrome compara as tabelas do crate com as do navegador.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-futures-channel.workspace = true
+# Um banco de mentira que responde em texto, como o do aplicativo.
+grimorio-calls.workspace = true
 grimorio-core = { workspace = true, features = ["unicode-tables"] }
 wasm-bindgen-test.workspace = true
 

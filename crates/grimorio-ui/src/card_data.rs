@@ -7,7 +7,7 @@ use grimorio_core::decks::DeckStore;
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
-    deck_code::{Code, DeckCode},
+    deck_code::{Code, CollectionCode, DeckCode},
     deck_list::DeckList,
     open_deck::OpenDecks,
 };
@@ -27,6 +27,7 @@ impl CardData {
         code: DeckCode,
         list: DeckList,
         open: OpenDecks,
+        collection: CollectionCode,
     ) -> Self {
         let data = Self {
             store: StoredValue::new_local(store),
@@ -44,6 +45,7 @@ impl CardData {
                     cards.fetch_missing(Box::new(|_| {})).await;
                     list.reread();
                     open.reread();
+                    collection.reread();
                 });
             }
         });

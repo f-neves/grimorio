@@ -216,6 +216,8 @@ jobs:
         run: node tools/ci/list.mjs crates/grimorio-web/dist
       - name: Backup do aplicativo antigo, da tela ao banco
         run: node tools/ci/backup.mjs crates/grimorio-web/dist
+      - name: Coleção, da tela ao banco
+        run: node tools/ci/collection.mjs crates/grimorio-web/dist
       - name: Banco do site no Chrome sem janela
         run: node tools/ci/store.mjs crates/grimorio-web/dist
       # Por último: só guarda o site que passou nas conferências deste job. Quem

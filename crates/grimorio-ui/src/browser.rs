@@ -25,3 +25,27 @@ pub(crate) fn decimal(value: f64, places: u8) -> String {
         |text| String::from(text).replace('.', ","),
     )
 }
+
+/// O número com ponto de milhar.
+pub(crate) fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            text.push('.');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grouped;
+
+    #[test]
+    fn thousands_have_a_dot() {
+        let texts = [0, 12, 999, 1_000, 34_567, 1_234_567].map(grouped);
+        assert_eq!(texts, ["0", "12", "999", "1.000", "34.567", "1.234.567"]);
+    }
+}
