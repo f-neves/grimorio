@@ -298,13 +298,12 @@ fn move_some(
         ..cards[at].clone()
     };
     // Valem as etiquetas da linha que já estava lá.
-    match cards.iter().position(|other| is_twin(&part, other)) {
-        Some(twin) => cards[twin].quantity += part.quantity,
-        None => {
-            *born += 1;
-            let id = CollectionCardId(format!("nova-{born}"));
-            cards.push(CollectionCard { id, ..part });
-        }
+    if let Some(twin) = cards.iter().position(|other| is_twin(&part, other)) {
+        cards[twin].quantity += part.quantity;
+    } else {
+        *born += 1;
+        let id = CollectionCardId(format!("nova-{born}"));
+        cards.push(CollectionCard { id, ..part });
     }
     Ok(())
 }

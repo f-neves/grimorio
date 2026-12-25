@@ -1,6 +1,6 @@
 //! O que a lista da coleção mostra: as cartas lidas, filtradas, em ordem e em trechos.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use grimorio_core::{
     card_filter::{CardFilter, CollectionFilter, CollectionIndex, printing_colors},
@@ -26,22 +26,25 @@ impl Cards {
 
     /// Com o que uma gravação mudou. `place` é o lugar de que são as cartas.
     pub(crate) fn changed(&self, written: &CollectionWritten, place: &Place) -> Self {
-        let mut new: BTreeMap<_, _> = written
-            .changed
-            .iter()
-            .map(|card| (&card.id, card))
-            .collect();
-        let gone: BTreeSet<_> = written.removed.iter().collect();
+        // Um a um: o `collect` traria para a página uma ordenação só dele.
+        let mut new = BTreeMap::new();
+        for card in &written.changed {
+            new.insert(&*card.id.0, Some(card));
+        }
+        for id in &written.removed {
+            new.insert(&*id.0, None);
+        }
         let is_here = |card: &CollectionCard| match place {
             Place::Everywhere => true,
             Place::Unplaced => card.location.is_none(),
             Place::Location(id) => card.location.as_ref() == Some(id),
         };
-        let cards = self.cards.iter().filter(|card| !gone.contains(&card.id));
-        let cards = cards.map(|card| new.remove(&card.id).unwrap_or(card));
+        let cards = self.cards.iter();
+        let cards = cards.filter_map(|card| new.remove(&*card.id.0).unwrap_or(Some(card)));
         let mut cards: Vec<_> = cards.filter(|card| is_here(card)).cloned().collect();
+        let new: Vec<_> = new.into_values().flatten().collect();
         if !new.is_empty() {
-            cards.extend(new.into_values().filter(|card| is_here(card)).cloned());
+            cards.extend(new.into_iter().filter(|card| is_here(card)).cloned());
             // Como o banco as traz.
             cards.sort_by_key(|card| card.added_at);
         }
