@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       script:
-        description: 'Roteiro. "Tudo" são os oito primeiros, da fumaça a passar cartas. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro; lista e busca, com o PR 76; passar cartas, com o PR 93; backup e seletor, com o PR 111; coleção, com o PR 107; WebView antigo, da 185'
+        description: 'Roteiro. "Tudo" são os oito primeiros, da fumaça a passar cartas. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro; lista e busca, com o PR 76; passar cartas, com o PR 93; backup e seletor, com o PR 111; coleção, com o PR 107; coleção de 5 mil, com o PR 117; WebView antigo, da 185'
         type: choice
         default: fumaça
         options: [fumaça, troca de versão, tela do deck, abertura presa, rede, saida, cabecalhos, passar cartas, tudo, busca, lista, backup, seletor, coleção, coleção de 5 mil, WebView antigo, provas da página]

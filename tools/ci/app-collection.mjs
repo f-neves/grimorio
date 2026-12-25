@@ -165,7 +165,7 @@ async function startFed(pace) {
  * partes de uma leitura, ela chega velha, e a tela relê no meio das fichas.
  */
 async function openBusy() {
-  await startFed(1_500);
+  await startFed(2_500);
   await openCollection();
   await openPlace('/colecao/todas');
   if (CAN_AGE) {
@@ -655,11 +655,11 @@ await prove(out, apart({
     await shot('fichas-comeco');
     const begin = Date.now();
     let track;
-    const sizes = () => new Set(track.states.map(({ titles }) => titles.length));
+    // Para logo que basta: os passos seguintes precisam das fichas que ainda vêm.
     do {
       await sleep(500);
       track = await run('track');
-    } while (Date.now() - begin < 150_000 && !(track.lists.length > 1 && track.states.length >= 4 && sizes().size > 1));
+    } while (Date.now() - begin < 150_000 && !(track.lists.length > 1 && track.states.length >= 4));
     await sleep(2_000);
     track = await run('(track.isOn = false, track)');
     await shot('fichas-meio');
@@ -674,11 +674,12 @@ await prove(out, apart({
     const { wrong } = await settled();
     if (wrong.length) throw new Error(`linhas erradas: ${wrong.slice(0, 4).join('; ')}`);
     const said = `${states.length - 1} releituras, de ${states[0].titles.length} a ${states.at(-1).titles.length} trechos; "${name}" foi de ${lists.join(' para ')}; ${jumped}`;
-    if (states.length < 4 || lists.length < 2) throw new device.Unproven(said);
+    // Sem escrita de ensaio, reler é com a tela: se ela não releu, é defeito dela.
+    if (states.length < 4 || lists.length < 2) throw CAN_AGE ? new device.Unproven(said) : new Error(`a lista aberta não se refez a tempo: ${said}`);
     return said;
   }),
   'a carta ampliada é a mesma enquanto a lista atrás dela se refaz': offline(async () => {
-    const card = await openLacking(OTHERS, 400);
+    const card = await openLacking(OTHERS, 300);
     const time = await keepOpen(card, OTHERS);
     await shot('ampliada');
     await closeCard();
@@ -688,7 +689,7 @@ await prove(out, apart({
     await openBusy();
     await search('zzz');
     await until('as incertas não abriram', () => run(`!!document.querySelector('[data-list="${UNSURE}"] .line')`), 30_000);
-    const card = await openLacking(UNSURE, 400);
+    const card = await openLacking(UNSURE, 300);
     // A primeira carta do próximo lote é a que a busca procura.
     net.printed = 'Zzz impressa';
     const time = await keepOpen(card, UNSURE);
