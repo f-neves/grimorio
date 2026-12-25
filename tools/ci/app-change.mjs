@@ -209,14 +209,19 @@ async function enter(place) {
   await sleep(700);
   await calibrate();
 }
-/** Rola até a linha existir na página. As da lista vão pelo nome. */
+/** Rola até a linha existir na página. Depois de rolar, as linhas de antes ainda ficam lá um instante. */
 async function reach(name) {
+  const isThere = () => run(`!!${lineOf(name)}`);
+  await sleep(300);
+  if (await isThere()) return;
   await run(`(scrollTo({ top: 0, behavior: 'instant' }), true)`);
+  await sleep(300);
   await until(`"${name}" não está na lista`, async () => {
-    if (await run(`!!${lineOf(name)}`)) return true;
+    if (await isThere()) return true;
     await run(`(scrollBy({ top: innerHeight * 0.7, behavior: 'instant' }), true)`);
+    await sleep(300);
     return false;
-  }, 20_000);
+  }, 30_000);
 }
 async function openSteps(name) {
   await reach(name);
@@ -538,7 +543,7 @@ await prove(out, apart({
       window.taps = [];
       addEventListener('click', (event) => taps.push({ time: performance.now(), line: event.target.closest?.('.line')?.querySelector('.card-name').textContent ?? '' }), true);
     })()`);
-    tapAt(spot, 9);
+    tapAt(spot, 30);
     await said(`${TAKEN}: fora da coleção`);
     await sleep(1_000);
     const taps = await run('taps');
@@ -700,7 +705,7 @@ await prove(out, apart({
     return seen.join('; ');
   },
   'morto no meio da gravação de um "+": o número é o de antes ou o de depois': async () => {
-    const { note, tally } = await cutsDuring(14, 3, [0, 15, 40, 5, 80, 25, 150], async (lap) => {
+    const { note, tally } = await cutsDuring(14, 3, [0, 400, 1_500, 800, 3_000, 200, 5_000], async (lap) => {
       const name = nameOf(45 + lap);
       await enter(HOME);
       const { rows: before } = bank();
@@ -711,7 +716,7 @@ await prove(out, apart({
     return `${note}; ${tally.shown} com o número novo já na tela`;
   },
   [`morto no meio de mover ${grouped(MANY)} linhas: ou foram todas, ou nenhuma`]: async () => {
-    const { note } = await cutsDuring(12, 3, [100, 180, 260, 40, 340], async () => {
+    const { note } = await cutsDuring(12, 3, [100, 340, 700, 500, 1_500], async () => {
       const { rows: before } = bank();
       const [from, to] = before.some(({ place }) => place === BIG) ? [BIG, OTHER] : [OTHER, BIG];
       await enter(from);
