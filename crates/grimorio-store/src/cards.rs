@@ -19,7 +19,7 @@ use crate::{Outcome, Store, failed, sha256};
 
 /// O formato que este programa lê, no `user_version` do arquivo. Quem o grava é o
 /// `grimorio-index`.
-const FORMAT: u32 = 1;
+pub(crate) const FORMAT: u32 = 1;
 /// Com quantos dias o arquivo pede outro.
 const OLD: u32 = 30;
 /// Até esta data, a carta de duas faces do índice pode trazer as cores somadas das duas.

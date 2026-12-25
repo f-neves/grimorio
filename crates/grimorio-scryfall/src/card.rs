@@ -168,6 +168,13 @@ pub struct BulkCard {
     pub is_plain: bool,
     /// Carta de teste de jogo.
     pub is_playtest: bool,
+    pub set_name: String,
+    /// De uma edição só de promos.
+    pub is_promo_set: bool,
+    pub finishes: Vec<CardFinish>,
+    /// Os nomes que só esta impressão traz, inteiro e de cada face: "The Recycler" é a Loxodon
+    /// Warhammer.
+    pub titles: BTreeSet<String>,
 }
 
 impl BulkCard {
@@ -189,6 +196,48 @@ impl BulkCard {
                 && REGULAR_SETS.contains(&&*card.set_type),
             is_plain: card.is_plain(),
             is_playtest: card.is_playtest(),
+            set_name: card.set_name.clone().unwrap_or_default(),
+            is_promo_set: card.set_type == "promo",
+            finishes: card.finishes().collect(),
+            titles: card.titles(),
+        }))
+    }
+}
+
+/// Uma ficha, que não vai em deck e pode ter nome e número de carta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BulkToken {
+    /// O código no Scryfall: as de `akh` estão em `takh`.
+    pub set: String,
+    pub number: String,
+    /// O nome inteiro e o de cada face.
+    pub names: Vec<String>,
+}
+
+impl BulkToken {
+    /// `None` na que não é ficha de papel.
+    pub fn read(json: &str) -> serde_json::Result<Option<Self>> {
+        let card: Card = serde_json::from_str(json)?;
+        let is_token = matches!(&*card.layout, "token" | "double_faced_token" | "emblem")
+            || card
+                .whole
+                .type_line
+                .as_deref()
+                .is_some_and(|kind| kind.starts_with("Token"));
+        let is_paper = card.games.iter().any(|game| game == "paper");
+        if !is_token || !is_paper {
+            return Ok(None);
+        }
+        let mut names: Vec<_> = card
+            .card_faces
+            .iter()
+            .map(|face| face.name.clone())
+            .collect();
+        names.push(card.whole.name.clone());
+        Ok(Some(Self {
+            set: card.set,
+            number: card.collector_number,
+            names,
         }))
     }
 }
@@ -299,13 +348,33 @@ impl Card {
         })
     }
 
+    fn titles(&self) -> BTreeSet<String> {
+        let faces = &self.card_faces;
+        let mut all: BTreeSet<_> = self.whole.flavor_name.iter().cloned().collect();
+        all.extend(faces.iter().filter_map(|face| face.flavor_name.clone()));
+        if faces.iter().any(|face| face.flavor_name.is_some()) {
+            let names = faces
+                .iter()
+                .map(|face| face.flavor_name.as_ref().unwrap_or(&face.name).as_str());
+            all.insert(names.collect::<Vec<_>>().join(" // "));
+        }
+        let parts = all.iter().flat_map(|name| name.split(" // "));
+        let parts: Vec<_> = parts.map(str::to_owned).collect();
+        all.extend(parts);
+        all
+    }
+
+    fn finishes(&self) -> impl Iterator<Item = CardFinish> {
+        let codes = self.finishes.iter();
+        codes.filter_map(|code| CardFinish::from_code(code))
+    }
+
     pub(crate) fn edition(&self) -> Option<Edition> {
-        let finish = |code: &String| CardFinish::from_code(code);
         Some(Edition {
             card: found(self.printing()?),
             set_name: self.set_name.clone(),
             released_at: self.released_at.clone(),
-            finishes: self.finishes.iter().filter_map(finish).collect(),
+            finishes: self.finishes().collect(),
         })
     }
 }
