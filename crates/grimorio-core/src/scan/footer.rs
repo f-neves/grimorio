@@ -153,11 +153,16 @@ fn number(text: &str, lengths: std::ops::RangeInclusive<usize>) -> Option<Field>
 /// há coleção com mais de duas mil cartas.
 fn is_year(line: &str, words: &[Word<'_>], number: &Field) -> bool {
     let mut read = number.literal.iter().chain(&number.guesses);
-    let is_date = |number: &String| {
-        let year = number.parse().unwrap_or(0);
-        (1993..2100).contains(&year)
-    };
-    (words.len() > 2 || line.contains(['&', '©'])) && read.any(is_date)
+    (words.len() > 2 || line.contains(['&', '©'])) && read.any(|number| is_date(number))
+}
+
+fn is_date(number: &str) -> bool {
+    let year = number.parse().unwrap_or(0);
+    (1993..2100).contains(&year)
+}
+
+fn is_slash(sign: &str) -> bool {
+    matches!(sign, "/" | "|" | "\\")
 }
 
 /// O número da ficha tem sempre três sinais: "2 T" e "1/2 T" são sujeira.
@@ -191,9 +196,14 @@ fn read_numbers(line: &str, words: &[Word<'_>]) -> Vec<FooterReading> {
     };
     let mut all = Vec::new();
     let mut used = vec![false; words.len()];
+    // A barra na ponta: o número ficou fora do recorte.
+    let start = line.find(char::is_alphanumeric).unwrap_or(line.len());
+    if is_slash(line[..start].trim()) && words.first().is_some_and(has_digit) {
+        return all;
+    }
     for (at, pair) in words.windows(2).enumerate() {
         let [word, total] = pair else { continue };
-        if !matches!(&*word.after, "/" | "|" | "\\") || !pair.iter().any(has_digit) {
+        if !is_slash(&word.after) || !pair.iter().any(has_digit) {
             continue;
         }
         let read = number(word.text, 1..=4).zip(read_total(total.text));
@@ -216,8 +226,10 @@ fn read_numbers(line: &str, words: &[Word<'_>]) -> Vec<FooterReading> {
     }
     for (at, word) in words.iter().enumerate().filter(|(at, _)| !used[*at]) {
         let before = at.checked_sub(1).and_then(|at| words.get(at));
-        // Dois números seguidos são a fração sem a barra: o segundo é o total.
-        if let Some(before) = before.filter(|before| is_digits(before.text, 1..=4))
+        let is_number = |text: &str| is_digits(text, 1..=4) && !is_date(text);
+        // Dois números seguidos são a fração sem a barra: o segundo é o total. O ano não conta.
+        if let Some(before) = before.filter(|before| is_number(before.text))
+            && !is_date(word.text)
             && word.text.starts_with(|c: char| c.is_ascii_digit())
         {
             all.retain(|footer: &FooterReading| {

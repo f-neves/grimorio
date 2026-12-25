@@ -391,13 +391,20 @@ impl CardReading {
     }
 
     /// Os quadros em que se leu um nome que esta impressão traz. `all` são as da mesma carta: o
-    /// nome que só algumas trazem não serve às outras.
-    fn named_frames(&self, print: &Print, all: &[Print]) -> BTreeSet<u64> {
+    /// nome que só algumas trazem não serve às outras, nem o nome em português à que não saiu
+    /// em português.
+    fn named_frames(&self, print: &Print, all: &[Print], names: &NameBook) -> BTreeSet<u64> {
         let has = |print: &Print, key: &String| {
             let mut titles = print.titles.iter();
             titles.any(|title| name_key(title) == *key)
         };
-        let is_its = |key: &String| has(print, key) || !all.iter().any(|other| has(other, key));
+        let is_spoken = |key: &String| {
+            let lang = names.lang(print.card, key).unwrap_or("en");
+            lang == "en" || print.langs.iter().any(|own| own.lang == lang)
+        };
+        let is_its = |key: &String| {
+            has(print, key) || (is_spoken(key) && !all.iter().any(|other| has(other, key)))
+        };
         let its = self.names.iter().filter(|(_, cards)| {
             let keys = cards.get(&print.card);
             keys.is_some_and(|keys| keys.iter().any(is_its))
@@ -448,14 +455,27 @@ impl CardReading {
         cards
     }
 
-    fn guesses(&self) -> impl Iterator<Item = (&String, &String)> {
-        self.footers.iter().flat_map(|(footer, _)| {
-            let sets = footer.set.literal.iter().chain(&footer.set.guesses);
-            sets.flat_map(|set| {
-                let numbers = footer.number.literal.iter().chain(&footer.number.guesses);
-                numbers.map(move |number| (set, number))
-            })
-        })
+    /// O código e o número que podem ser o rodapé: primeiro os do mesmo recorte, e depois os de
+    /// recortes diferentes do mesmo quadro.
+    fn guesses(&self) -> Vec<(&String, &String)> {
+        fn read(field: &Field) -> impl Iterator<Item = &String> {
+            field.literal.iter().chain(&field.guesses)
+        }
+        let mut all = Vec::new();
+        for is_apart in [false, true] {
+            for (at, (one, frames)) in self.footers.iter().enumerate() {
+                for (place, (other, others)) in self.footers.iter().enumerate() {
+                    let is_together = frames.iter().any(|seq| others.contains(seq));
+                    if (at != place) != is_apart || !is_together {
+                        continue;
+                    }
+                    for set in read(&one.set) {
+                        all.extend(read(&other.number).map(|number| (set, number)));
+                    }
+                }
+            }
+        }
+        all
     }
 }
 
@@ -684,17 +704,22 @@ fn cards_of_other_footers(
     cards: &[CardNo],
 ) -> Result<Vec<CardNo>, StoreError> {
     let (mut own, mut other) = (BTreeSet::<u64>::new(), BTreeSet::<u64>::new());
+    let mut unknown = BTreeSet::<u64>::new();
     let mut found = BTreeSet::new();
     for ((set, number), frames) in &reading.literal {
         let prints = index.at(set, number)?;
         if prints.iter().any(|print| cards.contains(&print.card)) {
             own.extend(frames);
-        } else if !prints.is_empty() {
+        } else if prints.is_empty() {
+            unknown.extend(frames);
+        } else {
             other.extend(frames);
             found.extend(prints.iter().map(|print| print.card));
         }
     }
-    // O quadro que leu os dois rodapés não vale por nenhum.
+    // O quadro que leu dois rodapés não vale por nenhum e conta contra, também se o outro não é
+    // de carta nenhuma.
+    other.extend(own.intersection(&unknown));
     let is_undone = own.difference(&other).count() > other.len();
     Ok(if is_undone {
         Vec::new()
@@ -912,7 +937,7 @@ fn one_footer(
     let denials = reading.denials(print);
     let votes: BTreeSet<_> = frames.difference(&denials).copied().collect();
     let is_named = reading.agrees(print.card, &[]);
-    let named = reading.named_frames(print, &all);
+    let named = reading.named_frames(print, &all, index.names());
     let is_apart = is_named && votes.is_disjoint(&named);
     let is_denied = votes.len() <= denials.len() || is_apart;
     if is_denied || !near.is_empty() {
@@ -929,7 +954,7 @@ fn one_footer(
         };
         list.add([print.clone()]);
         // As que trazem o nome que esta não traz.
-        let titled = |other: &&Print| !reading.named_frames(other, &all).is_empty();
+        let titled = |other: &&Print| !reading.named_frames(other, &all, index.names()).is_empty();
         list.add(
             all.iter()
                 .filter(|_| named.is_empty())

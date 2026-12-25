@@ -128,8 +128,10 @@ impl Prints {
         self.rows.values().filter(is_promo).count()
     }
 
+    /// Quantas fichas, contando uma vez a que tem mais de um nome.
     pub(crate) fn tokens(&self) -> usize {
-        self.tokens.len()
+        let all = self.tokens.iter().map(|(set, number, _)| (set, number));
+        all.collect::<BTreeSet<_>>().len()
     }
 
     pub(crate) fn write(&self, path: &Path, updated_at: &str) -> Result<(), IndexError> {

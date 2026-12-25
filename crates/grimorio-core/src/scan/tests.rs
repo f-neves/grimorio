@@ -75,11 +75,20 @@ fn print(card: u32, set: &str, number: &str, year: u32) -> Print {
     }
 }
 
+fn in_portuguese(mut print: Print) -> Print {
+    let id = Some(format!("{}-{}-pt", print.set, print.number));
+    print.langs.push(PrintLang {
+        lang: "pt".to_owned(),
+        id,
+    });
+    print
+}
+
 fn index() -> Fake {
     let mut prints = vec![
         print(1, "soa", "71", 2026),
         print(2, "soa", "72", 2026),
-        print(2, "neo", "123", 2022),
+        in_portuguese(print(2, "neo", "123", 2022)),
         print(3, "neo", "10", 2022),
         Print {
             kind: PrintKind::Promo,
@@ -115,7 +124,11 @@ fn index() -> Fake {
     ];
     prints.extend((0..10).map(|at| print(8, &format!("e{at}x"), "5", 2000 + at)));
     Fake {
-        names: NameBook::new(NAMES.map(|(name, card)| (name, CardNo(card)))),
+        names: NameBook::new(NAMES.map(|(name, card)| {
+            let is_translated = matches!(name, "Guardiã da Lanterna" | "Porto Calmo");
+            let lang = if is_translated { "pt" } else { "en" };
+            (name, CardNo(card), lang)
+        })),
         prints,
     }
 }
@@ -186,11 +199,7 @@ fn has_entered(decision: &Decision) -> bool {
 
 #[test]
 fn footer_and_name_enter() {
-    for (name, far) in [
-        ("LANTERN KEEPER", 0),
-        ("Guardia da Lanterna", 0),
-        ("Lantem Keeper", 2),
-    ] {
+    for (name, far) in [("LANTERN KEEPER", 0), ("Lantem Keeper", 2)] {
         let decision = decide(&[(name, "U 0071\nSOA • JP")]);
         assert!(has_entered(&decision), "{name}: {decision:?}");
         assert_eq!(prints(&decision), ["soa 71"], "{name}");
@@ -826,5 +835,100 @@ mod review {
         let decision = decide(&[("Endless Reprint", "U 0005\nE0XEN")]);
         assert_eq!(decision.why, Why::ApproximateFooter);
         assert_eq!(prints(&decision).first().unwrap(), "e0x 5");
+    }
+
+    /// Um 171 que o índice não tem também desmente o 71 do mesmo quadro.
+    #[test]
+    fn an_unknown_footer_also_contradicts_in_name_mode() {
+        let by_name = Limits {
+            mode: ScanMode::Name,
+            ..limits()
+        };
+        let index = index();
+        let right = frame(1, "Lantern Keeper", "U 0071\nSOA • EN");
+        let mut both = right.clone();
+        both.footers
+            .extend(frame(1, "", "U 0171\nSOA • EN").footers);
+        let mut reading = CardReading::default();
+        reading.push(&frame(0, "Lantern Keeper", "U 0072\nSOA • EN"), &index);
+        reading.push(&both, &index);
+        reading.push(
+            &FrameText {
+                seq: 2,
+                ..right.clone()
+            },
+            &index,
+        );
+        let decide = |reading: &CardReading| reading.decide(1_500, &index, &by_name, &[]).unwrap();
+        assert_eq!(decide(&reading).why, Why::FooterOfAnotherCard);
+        for seq in 3..5 {
+            reading.push(
+                &FrameText {
+                    seq,
+                    ..right.clone()
+                },
+                &index,
+            );
+        }
+        assert!(has_entered(&decide(&reading)));
+    }
+
+    #[test]
+    fn a_cut_fraction_gives_no_number() {
+        for footer in ["/300 R\nNEO • EN", " / 300R\nNEO • EN", "|300 R\nNEO • EN"] {
+            let decision = decide(&[("Stone Tide", footer)]);
+            assert!(!has_entered(&decision), "{footer}: {decision:?}");
+        }
+    }
+
+    /// Só o ano sai da linha.
+    #[test]
+    fn the_year_does_not_erase_the_line() {
+        for footer in ["U 0071 2026", "2026 U 0071", "2026 0071 U", "U 0071 © 2026"] {
+            let footer = format!("{footer}\nSOA • EN");
+            assert!(
+                has_entered(&decide(&[("Lantern Keeper", &footer)])),
+                "{footer}"
+            );
+        }
+        let index = index();
+        let mut both = frame(0, "Lantern Keeper", "T 0071 2026\nSOA • EN");
+        both.footers
+            .extend(frame(0, "", "U 0071\nSOA • EN").footers);
+        let mut reading = CardReading::default();
+        reading.push(&both, &index);
+        let decision = reading.decide(1_500, &index, &limits(), &[]).unwrap();
+        assert_eq!(decision.why, Why::TokenFooter);
+    }
+
+    /// O número num recorte e o código colado em outro.
+    #[test]
+    fn a_guess_joins_the_crops_of_a_frame() {
+        let index = index();
+        let mut two = frame(0, "Endless Reprint", "U 0005");
+        two.footers.extend(frame(0, "", "E0XEN").footers);
+        let mut reading = CardReading::default();
+        reading.push(&two, &index);
+        let decision = reading.decide(1_500, &index, &limits(), &[]).unwrap();
+        assert_eq!(prints(&decision).first().unwrap(), "e0x 5");
+    }
+
+    /// O nome em português só é das impressões que saíram em português.
+    #[test]
+    fn a_translated_name_is_only_of_the_translated_prints() {
+        for (name, footer, enters) in [
+            ("Porto Cálmo", "0123/302 R\nNEO • PT", true),
+            ("Quiet Harbor", "0123/302 R\nNEO • PT", true),
+            ("Quiet Harbor", "U 0072\nSOA • EN", true),
+            ("Porto Calmo", "U 0072\nSOA • EN", false),
+            ("Porto Calno", "U 0072\nSOA • EN", false),
+        ] {
+            let decision = decide(&[(name, footer)]);
+            assert_eq!(has_entered(&decision), enters, "{name}, {footer}");
+            if !enters {
+                assert_eq!(decision.why, Why::NeedsAnotherFrame);
+                assert_eq!(prints(&decision), ["soa 72", "neo 123"]);
+            }
+        }
     }
 }

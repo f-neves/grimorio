@@ -1,11 +1,13 @@
 //! O índice de impressões e o de nomes, como a câmera os consulta. Só no aparelho.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::once;
 use std::path::Path;
 
 use grimorio_core::csv::CardFinish;
 use grimorio_core::scan::{CardNo, LANGS, NameBook, Print, PrintKind, PrintLang, ScanIndex};
 use grimorio_core::storage::StoreError;
+use grimorio_core::text::name_key;
 use rusqlite::{Connection, Params, Row};
 
 use crate::folder::{SUFFIX, read_only};
@@ -68,12 +70,19 @@ impl PrintFile {
             }
             Ok(())
         })?;
-        let mut all: Vec<(String, CardNo)> = Vec::new();
-        let select = "SELECT c.oracle_id, n.name FROM names n
+        let mut all: Vec<(String, CardNo, &str)> = Vec::new();
+        let select = "SELECT c.oracle_id, n.name, p.lang, c.name FROM names n
                       JOIN printings p ON p.id = n.printing JOIN cards c ON c.id = p.card";
         each(&names, select, |row| {
             if let Some(card) = cards.get(&row.get::<_, Vec<u8>>(0)?) {
-                all.push((row.get(1)?, *card));
+                let (name, lang): (String, String) = (row.get(1)?, row.get(2)?);
+                let english: String = row.get(3)?;
+                // A que só saiu em português também se acha pelo nome em inglês.
+                let mut known = once(&*english).chain(english.split(" // "));
+                let is_english = known.any(|english| name_key(english) == name_key(&name));
+                let lang = LANGS.iter().find(|known| **known == lang);
+                let lang = lang.filter(|_| !is_english).copied().unwrap_or("en");
+                all.push((name, *card, lang));
             }
             Ok(())
         })?;
@@ -88,7 +97,7 @@ impl PrintFile {
         Ok(Self {
             titles,
             conn,
-            names: NameBook::new(all.iter().map(|(name, card)| (&**name, *card))),
+            names: NameBook::new(all.iter().map(|(name, card, lang)| (&**name, *card, *lang))),
             shown,
             sets,
         })

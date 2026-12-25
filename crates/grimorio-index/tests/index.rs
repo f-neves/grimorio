@@ -9,7 +9,9 @@ use std::{env, fs, process};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use grimorio_core::csv::CardFinish;
-use grimorio_core::scan::{Print, PrintKind, ScanIndex};
+use grimorio_core::scan::{
+    CardReading, FrameText, Limits, Outcome, Print, PrintKind, ScanIndex, ScanMode, TextLine,
+};
 use grimorio_core::search::IndexFile;
 use grimorio_core::storage::StoreError;
 use grimorio_index::{FORMAT, Index, IndexError, PRINTS_FORMAT, check};
@@ -520,6 +522,48 @@ fn the_two_files_have_to_match() {
     }
 }
 
+/// "Optar" só existe em algumas impressões da Opt.
+#[test]
+fn a_portuguese_name_is_only_of_the_portuguese_prints() {
+    let folder = Folder::new("portugues");
+    let lines: Vec<String> = include_str!("amostra.jsonl")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let prints = build_prints(&folder, "impressoes.db", &lines);
+    fs::create_dir_all(folder.0.join("cartas")).unwrap();
+    build(&folder, "cartas/cartas-1.db", &lines);
+    let index = PrintFile::open(&prints, &CardFolder::new(folder.0.join("cartas"))).unwrap();
+    let limits = Limits {
+        mode: ScanMode::Printing,
+        set: None,
+        no_promos: false,
+        patience_ms: 0,
+    };
+    let entered = |name: &str, footer: [&str; 2]| {
+        let line = |text: &str, top: f32| TextLine {
+            text: text.to_owned(),
+            area: [0.0, top, 0.5, top],
+            confidence: None,
+        };
+        let mut reading = CardReading::default();
+        let frame = FrameText {
+            seq: 0,
+            at_ms: 0,
+            name: vec![line(name, 0.0)],
+            footers: vec![vec![line(footer[0], 0.9), line(footer[1], 0.95)]],
+        };
+        reading.push(&frame, &index);
+        let decision = reading.decide(0, &index, &limits, &[]).unwrap();
+        matches!(decision.outcome, Outcome::Enter(_))
+    };
+    let (english, portuguese) = (["U 0158", "TDC • EN"], ["C 0101", "WOC • PT"]);
+    assert!(entered("Opt", english));
+    assert!(entered("Opt", portuguese));
+    assert!(entered("Optar", portuguese));
+    assert!(!entered("Optar", english));
+}
+
 #[test]
 fn what_only_one_printing_has() {
     let folder = Folder::new("titulos");
@@ -724,4 +768,14 @@ fn prints_are_kept_only_when_asked() {
     assert_eq!(index.prints(), [0; 3]);
     let error = index.write_prints(&folder.0.join("a.db"));
     assert!(matches!(error, Err(IndexError::NoPrints)));
+}
+
+/// "Monster // Sorcerer" tem três nomes, e é uma ficha só.
+#[test]
+fn a_token_with_two_faces_counts_once() {
+    let mut index = Index::new("2026-12-22").with_prints();
+    for line in include_str!("amostra.jsonl").lines() {
+        index.read_line(line).unwrap();
+    }
+    assert_eq!(index.prints()[2], 3);
 }
