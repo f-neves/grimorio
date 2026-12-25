@@ -186,6 +186,7 @@ const script = `(${String(fakeScryfall).replace('NUMBERED', String(numbered))})(
 const errors = [];
 let hasRun = false;
 let runs = 0;
+let changes = 0;
 
 async function prove(browser, origin) {
   browser.listen((message) => {
@@ -536,10 +537,86 @@ const arriving = (lines) => async (browser, origin) => {
   runs += 1;
 };
 
+/** Muda a coleção grande pela tela, e diz quanto cada toque custa. */
+const changing = (lines) => async (browser, origin) => {
+  browser.listen((message) => {
+    const error = errorIn(message);
+    if (error && !error.includes('cards.scryfall.io')) errors.push(error);
+  });
+  const { run, until, send } = await openTab(browser, `${origin}/configuracoes`, script);
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2.75, mobile: true });
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  for (const area of ['Runtime', 'Log', 'Network']) await send(`${area}.enable`);
+  await send('Network.setBlockedURLs', { urls: ['*cards.scryfall.io*'] });
+  const expect = (what, wanted, found) => {
+    if (wanted !== found) throw new Error(`mudar com ${lines} linhas, ${what}:\n    esperava ${wanted}\n    veio     ${found}`);
+    console.log(`passou com ${lines} linhas: ${what}`);
+  };
+  // As fichas ficam presas: nenhuma leitura entra na conta.
+  await run('globalThis.learns = []');
+  const bring = `[...document.querySelectorAll('.menu-row')].find((row) => ui.text(row).startsWith('Trazer meus dados'))`;
+  await until('o botão de trazer', bring);
+  await run(`${bring}.click()`);
+  await until('a janela', `ui.button('Escolher arquivo')`);
+  const { result } = await send('Runtime.evaluate', { expression: `document.querySelector('[data-backup-field]')` });
+  await send('DOM.setFileInputFiles', { files: [withoutData(lines)], objectId: result.objectId });
+  for (const label of ['Trazer ', 'Ver minha coleção']) {
+    const button = `[...document.querySelectorAll('dialog[open] button, dialog[open] a')].find((one) => ui.text(one).startsWith('${label}') && !one.disabled)`;
+    await until(`"${label}"`, button, 60_000);
+    await run(`${button}.click()`);
+  }
+  await until('os locais', 'ui.shelves()', 60_000);
+  await run(`document.querySelector('.deck-tile a').click()`);
+  await until('as linhas', `document.querySelector('.line')`, 60_000);
+  await sleep(1500);
+  await run('scrollTo(0, 60000)');
+  await sleep(500);
+  await run(`(() => {
+    const line = [...document.querySelectorAll('.line')].find((line) => line.getBoundingClientRect().top > 200);
+    globalThis.mine = line.dataset.key;
+    globalThis.myLine = () => document.querySelector('.line[data-key="' + mine + '"]');
+    globalThis.labeled = (label) => [...document.querySelectorAll('[aria-label="' + label + '"]')].find((one) => one.closest('.line'));
+    line.querySelector('.card-quantity').click();
+  })()`);
+  await until('os sinais', `labeled('Uma a mais')`);
+  const place = () => run('Math.round(myLine().getBoundingClientRect().top)');
+  const top = await place();
+  const reads = await run('reads');
+  /** Do toque até a tela dizer que gravou. */
+  const cost = async (what, tap, done) => {
+    await run(`(() => {
+      tasks.length = 0;
+      globalThis.took = null;
+      const start = performance.now();
+      ${tap};
+      const look = () => (${done}) ? globalThis.took = performance.now() - start : requestAnimationFrame(look);
+      requestAnimationFrame(look);
+    })()`);
+    await until(what, 'took !== null', 60_000);
+    await sleep(600);
+    const { took, busy, longest } = JSON.parse(await run(`(() => {
+      const each = tasks.map((task) => task.duration);
+      return JSON.stringify({ took, busy: each.reduce((sum, one) => sum + one, 0), longest: Math.max(0, ...each) });
+    })()`));
+    console.log(`  ${what}: ${Math.round(took)} ms até a tela dizer; página ocupada por ${Math.round(busy)} ms, ${Math.round(longest)} ms de uma vez`);
+  };
+  const bar = `ui.text(document.querySelector('.undo-bar'))`;
+  await cost('uma a mais', `labeled('Uma a mais').click()`, `${bar}.includes('de 1 para 2')`);
+  await cost('cinco toques seguidos', `for (let tap = 0; tap < 5; tap += 1) labeled('Uma a mais').click()`, `${bar}.includes('para 7')`);
+  expect('a linha não sai do lugar', true, Math.abs((await place()) - top) <= 2);
+  const field = `labeled('Quantidade').matches('input') ? labeled('Quantidade') : labeled('Quantidade').querySelector('input')`;
+  await cost('tirar a linha', `const field = ${field}; field.value = '0'; field.dispatchEvent(new Event('change', { bubbles: true }))`, `${bar}.includes('fora da coleção')`);
+  expect('a linha saiu', false, await run('!!myLine()'));
+  expect('nenhuma leitura por causa das mudanças', reads, await run('reads'));
+  changes += 1;
+};
+
 try {
   await withChrome(process.argv[2] ?? 'dist', prove);
   for (const lines of [4_000, LINES]) await withChrome(process.argv[2] ?? 'dist', arriving(lines));
+  for (const lines of [4_000, LINES]) await withChrome(process.argv[2] ?? 'dist', changing(lines));
   if (runs !== 2) throw new Error('as fichas não foram provadas');
+  if (changes !== 2) throw new Error('as mudanças não foram provadas');
   if (!hasRun) throw new Error('não rodou');
   if (errors.length) throw new Error(`erros no console: ${errors.join('; ')}`);
 } catch (error) {

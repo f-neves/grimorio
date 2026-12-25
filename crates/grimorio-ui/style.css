@@ -1076,8 +1076,20 @@ select.field {
   display: none;
 }
 
+/* Com a letra do sistema muito grande os sinais descem para baixo do nome: a linha já é alta. */
+.card-line:has(.line-steps) {
+  flex-wrap: wrap;
+  align-content: center;
+}
+
+.card-line:has(.line-steps) .card-open {
+  flex-basis: calc(var(--text-md) * 6);
+  height: auto;
+}
+
 .line-steps {
   display: flex;
+  margin-left: auto;
   flex-shrink: 0;
   gap: var(--space-xs);
 }
@@ -2073,8 +2085,10 @@ body:has(dialog[open]) .shell-notices {
 
 .places + .button {
   position: sticky;
-  bottom: var(--space-sm);
+  bottom: calc(var(--space-sm) + env(safe-area-inset-bottom));
   background: var(--color-surface);
+  /* Tapa o que rola entre o botão e a beira. */
+  box-shadow: 0 2rem var(--color-surface);
 }
 
 /* A página de trás não rola no celular com uma janela aberta. */
