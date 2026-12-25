@@ -302,7 +302,7 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
             let printing = card.printing.as_ref();
             Some(ViewedCard {
                 name: card.name.clone(),
-                printing: card.printing_id.clone(),
+                printing: printing.map(|printing| printing.id.clone()),
                 has_back: printing.is_some_and(|printing| printing.has_back),
             })
         })
@@ -429,8 +429,16 @@ fn ReadError(deck: OpenDeck, error: StoreError) -> impl IntoView {
 fn Hero(deck: OpenDeck) -> impl IntoView {
     let summary = Memo::new(move |_| deck.summary());
     let art = Memo::new(move |_| {
-        let deck = summary.get()?;
-        card_image(&deck.cover.or(deck.commander)?, ART, false)
+        let summary = summary.get()?;
+        let id = summary.cover.or(summary.commander)?;
+        // Como nas linhas, só com a ficha. Da capa que não está no deck não se sabe se há uma,
+        // e ela aparece: não tem nome de carta ao lado para desmentir.
+        let is_shown = deck.known().with(|deck| {
+            let mut cards = deck.as_ref()?.cards.iter();
+            let card = cards.find(|card| card.printing_id.as_ref() == Some(&id));
+            Some(card.is_none_or(|card| card.printing.is_some()))
+        })?;
+        is_shown.then(|| card_image(&id, ART, false))?
     });
     // Enquanto grava, a contagem é a da tela, e não a que o banco disse por último.
     let count = move || {
@@ -742,8 +750,11 @@ fn CardRow(screen: Screen, viewer: Viewer, id: DeckCardId) -> impl IntoView {
             .as_ref()
             .map_or_default(|card| card.name.clone())
     };
-    let image =
-        Memo::new(move |_| card_image(card.read().as_ref()?.printing_id.as_ref()?, SMALL, false));
+    // Sem a ficha não há imagem: o id guardado pode ser de outra carta.
+    let image = Memo::new(move |_| {
+        let card = card.read();
+        card_image(&card.as_ref()?.printing.as_ref()?.id, SMALL, false)
+    });
     let quantity = Memo::new(move |_| card.read().as_ref().map_or(0, |card| card.quantity));
 
     let thumb = move || {
@@ -1153,3 +1164,6 @@ fn QuantityForm(screen: Screen) -> impl IntoView {
         </form>
     }
 }
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod browser_tests;
