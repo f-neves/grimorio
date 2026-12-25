@@ -6,7 +6,10 @@
 //
 // Quem toca é o dedo do Android (`input`), no ponto da tela em que o botão está. Depois de cada
 // mudança, as linhas são lidas do arquivo do banco, e não só da tela. O modo avião fica ligado.
-import { readFileSync, rmSync } from 'node:fs';
+//
+// Matar o processo não é cortar a energia: o que o Android ainda não pôs no disco sobrevive a esta
+// prova, e não a uma queda de energia.
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -70,18 +73,24 @@ function rowsOf(db) {
   return db.prepare(`SELECT c.id, l.name AS place, c.name, c.printing_id, c.oracle_id, c.finish, c.condition, c.proxy, c.quantity, c.for_trade, c.tags, c.added_at
     FROM collection c LEFT JOIN locations l ON l.id = c.location_id WHERE c.deleted_at IS NULL ORDER BY c.id`).all().map((row) => ({ ...row }));
 }
-/** Copia o arquivo do banco e lê as linhas. Diz se a cópia estava escrita em parte. */
+/**
+ * Copia o arquivo do banco e lê as linhas. Diz se havia uma transação aberta, que é o diário valendo,
+ * e se ela já tinha escrito uma parte no arquivo.
+ */
 function bank() {
   const name = `banco-${(copied += 1)}`;
   const db = device.copyDatabase(name);
   const file = device.at(`${name}.db`);
   const before = readFileSync(file);
+  const journal = existsSync(`${file}-journal`) ? readFileSync(`${file}-journal`) : [];
+  // O SQLite só usa o diário que começa por este byte: antes de valer, e depois do fim, ele é zero.
+  const isOpen = journal[0] === 0xd9;
   device.isWhole(db);
   const rows = rowsOf(db);
   db.close();
   const isTorn = !before.equals(readFileSync(file));
   for (const end of ['', '-journal']) rmSync(file + end, { force: true });
-  return { rows, isTorn };
+  return { rows, isOpen, isTorn };
 }
 const NEW = 'nova';
 /** Os dois têm as mesmas linhas. A que nasceu depois de `before` não tem id conhecido. */
@@ -321,7 +330,7 @@ async function watch() {
 }
 /** Reabre e confere: o banco é um dos dois, e a tela diz o que ele diz. */
 async function reopens(what, before, after) {
-  const { rows, isTorn } = bank();
+  const { rows, isOpen, isTorn } = bank();
   const isIn = isSameRows(rows, after, before);
   if (!isIn) sameRows(`${what}: nem inteira nem ausente. Contra o que havia antes`, rows, before);
   await start();
@@ -330,7 +339,7 @@ async function reopens(what, before, after) {
   await shelvesAre(rows);
   // Abrir o aplicativo não muda o que o arquivo já dizia.
   sameRows(`${what}, depois de reabrir`, bank().rows, rows);
-  return { isIn, isTorn };
+  return { isIn, isOpen, isTorn };
 }
 /** A linha com um a mais. */
 const plusOne = (rows, name) => {
@@ -344,7 +353,7 @@ const showsUnsaid = (to) => until(`a tela não mostrou ${to}`, () => last.number
  * assim algumas vezes. `prepare` deixa a tela a um toque da gravação, e diz como o banco fica.
  */
 async function cutsDuring(laps, wanted, waits, prepare) {
-  const tally = { deaths: 0, torn: 0, whole: 0, absent: 0, shown: 0, unsaid: 0 };
+  const tally = { deaths: 0, open: 0, torn: 0, shown: 0 };
   let lap = 0;
   while (lap < laps && tally.torn < wanted) {
     const { before, after, spot, number } = await prepare(lap);
@@ -361,14 +370,16 @@ async function cutsDuring(laps, wanted, waits, prepare) {
     const isSaid = last.bar !== '';
     tally.deaths += 1;
     tally.shown += number !== undefined && last.number === String(number);
-    tally.unsaid += !isSaid;
-    const { isIn, isTorn } = await reopens(`volta ${lap}`, before, after);
+    const { isIn, isOpen, isTorn } = await reopens(`volta ${lap}`, before, after);
     if (isSaid && !isIn) throw new Error(`volta ${lap}: a tela disse "${last.bar}", e o banco não tem a mudança`);
-    tally[isIn ? 'whole' : 'absent'] += 1;
+    if (isIn && isOpen) throw new Error(`volta ${lap}: a transação estava aberta, e a mudança ficou`);
+    tally.open += isOpen;
     tally.torn += isTorn;
+    const where = isTorn ? 'no meio da transação, com o arquivo escrito em parte' : isOpen ? 'no meio da transação, com o arquivo ainda igual' : isIn ? 'depois da transação' : 'antes da transação';
+    console.log(`  volta ${lap}: morreu ${where}; a mudança ${isIn ? 'está inteira' : 'não está'}; a tela ${isSaid ? 'já tinha dito' : 'ainda não tinha dito'} que gravou`);
   }
-  const note = `${tally.deaths} mortes em ${lap} voltas, ${tally.torn} com o banco escrito em parte: ${tally.whole} vezes a mudança está inteira, e ${tally.absent} não está; ${tally.unsaid} antes de a tela dizer que gravou`;
-  if (!tally.torn) throw new device.Unproven(note);
+  const note = `${tally.deaths} mortes em ${lap} voltas, ${tally.open} no meio da transação, ${tally.torn} delas com o arquivo escrito em parte`;
+  if (!tally.open) throw new device.Unproven(`nenhuma morte caiu no meio da transação: ${note}`);
   return { note, tally };
 }
 
