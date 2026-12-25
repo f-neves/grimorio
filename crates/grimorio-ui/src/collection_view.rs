@@ -684,13 +684,17 @@ fn list_of(
 fn in_place(screen: StoredValue<Option<Screen>>, put: &dyn Fn()) {
     let is_down = window().scroll_y().is_ok_and(|y| y > 0.0);
     let screen_now = screen.try_get_value().flatten();
-    // A linha em que se muda a quantidade não foge do dedo, se a ordem é por ela.
-    let stepping = screen_now.and_then(|screen| {
-        let id = screen.stepping.get_untracked()?;
+    // A linha em que se muda a quantidade não foge do dedo, se a ordem é por ela. Com a carta
+    // ampliada por cima da lista não há linha à vista, e a que vale é a da carta.
+    let held = screen_now.and_then(|screen| {
+        let is_viewed = untrack(|| screen.viewer.get_value().is_open());
+        let at = screen.edits().at;
+        let id = is_viewed.then(|| at.get_untracked());
+        let id = id.or_else(|| screen.stepping.get_untracked())?;
         let top = screen.top(screen.spot(&id)?)?;
         Some((id, top))
     });
-    let before = stepping.or_else(|| first_line().filter(|_| is_down));
+    let before = held.or_else(|| first_line().filter(|_| is_down));
     put();
     let Some((id, top)) = before else { return };
     request_animation_frame(move || {

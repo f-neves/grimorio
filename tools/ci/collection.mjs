@@ -500,7 +500,7 @@ const arriving = (lines) => async (browser, origin) => {
   const before = await where();
   const isStill = async (what) => {
     const { top, isFocused } = await where();
-    expect(`${what}, a mesma linha no mesmo lugar`, true, Math.abs(top - before.top) <= 2);
+    expect(`${what}, a mesma linha no mesmo lugar`, before.top, Math.abs(top - before.top) <= 2 ? before.top : top);
     expect(`${what}, o foco na mesma linha`, true, isFocused);
   };
 
@@ -603,7 +603,8 @@ const changing = (lines) => async (browser, origin) => {
   const bar = `ui.text(document.querySelector('.undo-bar'))`;
   await cost('uma a mais', `labeled('Uma a mais').click()`, `${bar}.includes('de 1 para 2')`);
   await cost('cinco toques seguidos', `for (let tap = 0; tap < 5; tap += 1) labeled('Uma a mais').click()`, `${bar}.includes('para 7')`);
-  expect('a linha não sai do lugar', true, Math.abs((await place()) - top) <= 2);
+  const now = await place();
+  expect('a linha não sai do lugar', top, Math.abs(now - top) <= 2 ? top : now);
   const field = `labeled('Quantidade').matches('input') ? labeled('Quantidade') : labeled('Quantidade').querySelector('input')`;
   await cost('tirar a linha', `const field = ${field}; field.value = '0'; field.dispatchEvent(new Event('change', { bubbles: true }))`, `${bar}.includes('fora da coleção')`);
   expect('a linha saiu', false, await run('!!myLine()'));
