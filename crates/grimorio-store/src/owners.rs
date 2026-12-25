@@ -58,14 +58,13 @@ impl Owners {
         }
 
         let mut shown = Shown::read(conn, &names, &prints)?;
-        let mut stored = stored(conn, &names)?;
-        let english = english(conn, &names)?;
+        let mut stored = Stored::read(conn, &names)?;
         // As de duas faces primeiro: são também donas das faces.
         let (whole, single): (Vec<_>, Vec<_>) =
             names.iter().partition(|(_, faces)| !faces.is_empty());
         let (mut owners, mut open) = (BTreeMap::new(), Found::new());
         for (name, faces) in whole.into_iter().chain(single) {
-            let is_shown = shown.whole.contains_key(name) || english.contains(name);
+            let is_shown = shown.whole.contains_key(name) || stored.english.contains(name);
             let mut cards = stored.whole.remove(name).unwrap_or_default();
             cards.extend(shown.whole.remove(name).unwrap_or_default());
             if !is_shown {
@@ -190,7 +189,7 @@ impl Loose {
         let mut rows = select.query([]).map_err(failed)?;
         while let Some(row) = rows.next().map_err(failed)? {
             let mut read = || -> rusqlite::Result<()> {
-                found.add(row.get_ref(0)?.as_str()?);
+                found.add(row.get_ref(0)?.as_str()?, row.get_ref(1)?.as_str()?);
                 if let Some(print) = row.get_ref(2)?.as_str_or_null()? {
                     let names = found.prints.entry(print.to_owned()).or_default();
                     names.insert(row.get(1)?);
@@ -200,16 +199,21 @@ impl Loose {
             read().map_err(failed)?;
         }
         for card in asked.iter().filter(|card| card.oracle_id.is_none()) {
-            found.add(&card.name);
+            found.add(&card.name, &normalize_name(&card.name));
         }
         Ok(found)
     }
 
-    fn add(&mut self, name: &str) {
-        let faces = || CardKey::new(name, None, None, None).faces().to_vec();
-        let has_faces = name.contains(" // ");
-        let known = self.names.entry(normalize_name(name));
-        known.or_insert_with(|| if has_faces { faces() } else { Vec::new() });
+    fn add(&mut self, name: &str, normalized: &str) {
+        if self.names.contains_key(normalized) {
+            return;
+        }
+        let faces = if name.contains(" // ") {
+            CardKey::new(name, None, None, None).faces().to_vec()
+        } else {
+            Vec::new()
+        };
+        self.names.insert(normalized.to_owned(), faces);
     }
 }
 
@@ -267,62 +271,55 @@ impl Shown {
     }
 }
 
-/// As cartas das impressões guardadas com cada nome.
+/// O que as impressões guardadas dizem de cada nome.
+#[derive(Default)]
 struct Stored {
+    /// As cartas com o nome, inteiro.
     whole: Found,
+    /// E como face.
     faces: Found,
+    /// Os que são o nome em inglês de uma impressão que alguma linha usa.
+    english: BTreeSet<String>,
 }
 
-/// Numa consulta só: uma por nome levava segundos com 12 mil nomes sem ficha.
-fn stored(conn: &Connection, names: &BTreeMap<String, Vec<String>>) -> Outcome<Stored> {
-    let (mut whole, mut faces) = (Found::new(), Found::new());
-    // `CROSS JOIN` põe os nomes por fora, para cada um ir direto ao índice.
-    let mut select = conn
-        .prepare_cached(
-            "SELECT n.name, n.is_face, p.oracle_id
-             FROM json_each(?1) j CROSS JOIN printing_names n ON n.name = j.value
-             JOIN printings p ON p.id = n.printing_id",
-        )
-        .map_err(failed)?;
-    let mut rows = select.query([list(names)?]).map_err(failed)?;
-    while let Some(row) = rows.next().map_err(failed)? {
-        let mut read = || -> rusqlite::Result<()> {
-            let to = if row.get(1)? { &mut faces } else { &mut whole };
-            let cards = to.entry(row.get(0)?).or_default();
-            cards.insert(Card::Known(row.get(2)?));
-            Ok(())
-        };
-        read().map_err(failed)?;
-    }
-    Ok(Stored { whole, faces })
-}
-
-/// Os que são o nome em inglês de uma impressão que alguma linha usa.
-fn english(conn: &Connection, names: &BTreeMap<String, Vec<String>>) -> Outcome<BTreeSet<String>> {
-    let mut found = BTreeSet::new();
-    let mut select = conn
-        .prepare_cached(
-            "SELECT n.name, p.name
-             FROM json_each(?1) j CROSS JOIN printing_names n ON n.name = j.value AND n.is_face = 0
-             JOIN printings p ON p.id = n.printing_id
-             WHERE EXISTS (SELECT 1 FROM collection c
+impl Stored {
+    /// Numa consulta só: uma por nome levava segundos com 12 mil nomes sem ficha.
+    fn read(conn: &Connection, names: &BTreeMap<String, Vec<String>>) -> Outcome<Self> {
+        let mut found = Self::default();
+        // `CROSS JOIN` põe os nomes por fora, para cada um ir direto ao índice.
+        let mut select = conn
+            .prepare_cached(
+                "SELECT n.name, n.is_face, p.oracle_id, p.name, n.is_face = 0 AND (
+                   EXISTS (SELECT 1 FROM collection c
                            WHERE c.printing_id = p.id AND c.deleted_at IS NULL)
-               OR EXISTS (SELECT 1 FROM deck_cards c JOIN decks d ON d.id = c.deck_id
-                          WHERE c.printing_id = p.id AND c.deleted_at IS NULL
-                            AND d.deleted_at IS NULL)",
-        )
-        .map_err(failed)?;
-    let mut rows = select.query([list(names)?]).map_err(failed)?;
-    while let Some(row) = rows.next().map_err(failed)? {
-        let (name, english): (String, String) = row
-            .get(0)
-            .and_then(|name| Ok((name, row.get(1)?)))
+                   OR EXISTS (SELECT 1 FROM deck_cards c JOIN decks d ON d.id = c.deck_id
+                              WHERE c.printing_id = p.id AND c.deleted_at IS NULL
+                                AND d.deleted_at IS NULL))
+                 FROM json_each(?1) j CROSS JOIN printing_names n ON n.name = j.value
+                 JOIN printings p ON p.id = n.printing_id",
+            )
             .map_err(failed)?;
-        if normalize_name(&english) == name {
-            found.insert(name);
+        let mut rows = select.query([list(names)?]).map_err(failed)?;
+        while let Some(row) = rows.next().map_err(failed)? {
+            let mut read = || -> rusqlite::Result<()> {
+                let name: String = row.get(0)?;
+                if row.get(4)? && normalize_name(row.get_ref(3)?.as_str()?) == name {
+                    found.english.insert(name.clone());
+                }
+                let is_face: bool = row.get(1)?;
+                let to = if is_face {
+                    &mut found.faces
+                } else {
+                    &mut found.whole
+                };
+                let cards = to.entry(name).or_default();
+                cards.insert(Card::Known(row.get(2)?));
+                Ok(())
+            };
+            read().map_err(failed)?;
         }
+        Ok(found)
     }
-    Ok(found)
 }
 
 fn list(names: &BTreeMap<String, Vec<String>>) -> Outcome<String> {
