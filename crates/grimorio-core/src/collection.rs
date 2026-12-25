@@ -406,17 +406,6 @@ pub trait CollectionStore {
     fn pending(&self) -> Reply<Vec<CollectionCard>>;
     /// Soma na linha idêntica, se houver. Nunca mexe em outra linha.
     fn add_card(&self, card: NewCollectionCard) -> Reply<CollectionWritten>;
-    /// Soma a lista à coleção, numa gravação só. Linha que não serve fica de fora e
-    /// é apontada no resultado, sem impedir as outras.
-    fn import(&self, import: ImportId, cards: Vec<NewCollectionCard>) -> Reply<Imported>;
-    /// O mesmo, para um arquivo de coleção. Se a coleção já tem cartas, só grava com a
-    /// confirmação que vem na pergunta, e com o mesmo `import`.
-    fn import_csv(
-        &self,
-        import: ImportId,
-        cards: Vec<CsvCard>,
-        confirmation: Option<ImportConfirmation>,
-    ) -> Reply<CsvAnswer>;
     /// Zero remove a linha.
     fn set_quantity(&self, card: CollectionCardId, quantity: u32) -> Reply<CollectionWritten>;
     fn remove_cards(&self, cards: Vec<CollectionCardId>) -> Reply<CollectionWritten>;
@@ -444,6 +433,30 @@ pub trait CollectionStore {
         cards: Vec<CollectionCardId>,
         for_trade: bool,
     ) -> Reply<CollectionWritten>;
+}
+
+/// Listas e arquivos que entram na coleção guardada no aparelho.
+///
+/// À parte de [`CollectionStore`] para a tela que só vê e muda não levar estes pedidos. Vale a
+/// mesma regra: cada gravação é uma transação.
+pub trait CollectionImport {
+    /// Soma a lista à coleção, numa gravação só. Linha que não serve fica de fora e
+    /// é apontada no resultado, sem impedir as outras.
+    fn import(&self, import: ImportId, cards: Vec<NewCollectionCard>) -> Reply<Imported>;
+    /// O mesmo, para um arquivo de coleção. Se a coleção já tem cartas, só grava com a
+    /// confirmação que vem na pergunta, e com o mesmo `import`.
+    fn import_csv(
+        &self,
+        import: ImportId,
+        cards: Vec<CsvCard>,
+        confirmation: Option<ImportConfirmation>,
+    ) -> Reply<CsvAnswer>;
+}
+
+/// O cruzamento da coleção com os decks.
+///
+/// À parte de [`CollectionStore`] pelo mesmo motivo de [`CollectionImport`], e com a mesma regra.
+pub trait CollectionUse {
     /// Retira cópias reais. Com `proxies`, também as proxies, depois das reais.
     fn withdraw(&self, cards: Vec<Withdrawal>, from: Place, proxies: bool) -> Reply<Withdrawn>;
 

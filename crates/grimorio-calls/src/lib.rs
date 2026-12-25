@@ -9,9 +9,9 @@ use grimorio_core::account::{AccountAnswer, AccountContent, AccountPart, Account
 use grimorio_core::backup::{BackupAnswer, BackupEntered, BackupStore};
 use grimorio_core::collection::{
     CardInDecks, CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit,
-    CollectionPart, CollectionRead, CollectionStore, CollectionWritten, CsvAnswer, CsvCard,
-    DeckCardCopies, ImportId, Imported, Location, LocationId, NewCollectionCard, Place, Shelves,
-    SomeCopies, Withdrawal, Withdrawn,
+    CollectionImport, CollectionPart, CollectionRead, CollectionStore, CollectionUse,
+    CollectionWritten, CsvAnswer, CsvCard, DeckCardCopies, ImportId, Imported, Location,
+    LocationId, NewCollectionCard, Place, Shelves, SomeCopies, Withdrawal, Withdrawn,
 };
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
@@ -59,6 +59,8 @@ pub fn answer(store: &mut Store, call: &str) -> String {
     match serde_json::from_str(call) {
         Ok(Call::Decks(call)) => call.answer(store),
         Ok(Call::Collection(call)) => call.answer(store),
+        Ok(Call::Imports(call)) => call.answer(store),
+        Ok(Call::Uses(call)) => call.answer(store),
         Ok(Call::Parts(call)) => call.answer(store),
         Ok(Call::Tags(call)) => call.answer(store),
         Ok(Call::Known(call)) => call.answer(store),
@@ -98,6 +100,8 @@ fn unreadable(error: impl Display) -> StoreError {
 enum Call {
     Decks(DeckCall),
     Collection(CollectionCall),
+    Imports(ImportCall),
+    Uses(UseCall),
     Parts(PartCall),
     Tags(TagCall),
     Known(KnownCall),
@@ -257,11 +261,6 @@ calls! {
             |s| s.delete_location(&location);
         fn pending() -> Vec<CollectionCard> = |s| s.pending_collection();
         fn add_card(card: NewCollectionCard) -> CollectionWritten = |s| s.add_to_collection(&card);
-        fn import(import: ImportId, cards: Vec<NewCollectionCard>) -> Imported =
-            |s| s.import_collection(&import, &cards);
-        fn import_csv(
-            import: ImportId, cards: Vec<CsvCard>, confirmation: Option<ImportConfirmation>
-        ) -> CsvAnswer = |s| s.import_csv(&import, &cards, confirmation.as_ref());
         fn set_quantity(card: CollectionCardId, quantity: u32) -> CollectionWritten =
             |s| s.set_collection_quantity(&card, quantity);
         fn remove_cards(cards: Vec<CollectionCardId>) -> CollectionWritten =
@@ -280,14 +279,6 @@ calls! {
             |s| s.edit_collection(&edits);
         fn set_for_trade(cards: Vec<CollectionCardId>, for_trade: bool) -> CollectionWritten =
             |s| s.set_for_trade(&cards, for_trade);
-        fn withdraw(cards: Vec<Withdrawal>, from: Place, proxies: bool) -> Withdrawn =
-            |s| s.withdraw(&cards, &from, proxies);
-        fn find_cards(cards: Vec<CardRef>) -> Vec<CardUse> = |s| s.find_cards(&cards);
-        fn deck_copies(deck: DeckId) -> Vec<DeckCardCopies> = |s| s.deck_copies(&deck);
-        fn usage() -> Vec<CardUse> = |s| s.card_usage();
-        fn in_decks() -> Vec<CardInDecks> = |s| s.in_decks();
-        fn set_shared(card: CardRef, copies: Option<u32>) -> CardUse =
-            |s| s.set_shared(&card, copies);
         own {
             fn cards(&self, place: Place) -> Reply<CollectionRead> {
                 let reading = Reading::new(self);
@@ -296,6 +287,31 @@ calls! {
                 Box::pin(reading.join(first))
             }
         }
+    }
+}
+
+calls! {
+    /// Os pedidos de `CollectionImport`.
+    ImportCall, CollectionImport as Imports {
+        fn import(import: ImportId, cards: Vec<NewCollectionCard>) -> Imported =
+            |s| s.import_collection(&import, &cards);
+        fn import_csv(
+            import: ImportId, cards: Vec<CsvCard>, confirmation: Option<ImportConfirmation>
+        ) -> CsvAnswer = |s| s.import_csv(&import, &cards, confirmation.as_ref());
+    }
+}
+
+calls! {
+    /// Os pedidos de `CollectionUse`.
+    UseCall, CollectionUse as Uses {
+        fn withdraw(cards: Vec<Withdrawal>, from: Place, proxies: bool) -> Withdrawn =
+            |s| s.withdraw(&cards, &from, proxies);
+        fn find_cards(cards: Vec<CardRef>) -> Vec<CardUse> = |s| s.find_cards(&cards);
+        fn deck_copies(deck: DeckId) -> Vec<DeckCardCopies> = |s| s.deck_copies(&deck);
+        fn usage() -> Vec<CardUse> = |s| s.card_usage();
+        fn in_decks() -> Vec<CardInDecks> = |s| s.in_decks();
+        fn set_shared(card: CardRef, copies: Option<u32>) -> CardUse =
+            |s| s.set_shared(&card, copies);
     }
 }
 
@@ -393,8 +409,8 @@ mod tests {
     use grimorio_core::backup::{BackupAnswer, BackupStore, LAST_VERSION};
     use grimorio_core::card_meta::Color;
     use grimorio_core::collection::{
-        CardRef, CollectionCard, CollectionEdit, CollectionStore, CsvAnswer, CsvCard, ImportId,
-        LocationId, NewCollectionCard, Place, SomeCopies, Withdrawal,
+        CardRef, CollectionCard, CollectionEdit, CollectionImport, CollectionStore, CollectionUse,
+        CsvAnswer, CsvCard, ImportId, LocationId, NewCollectionCard, Place, SomeCopies, Withdrawal,
     };
     use grimorio_core::csv::{CardCondition, CardFinish};
     use grimorio_core::deck_import::CardZone;
@@ -791,6 +807,8 @@ mod tests {
         let store = Rc::new(RefCell::new(store));
         let decks = Remote(Wire(store.clone()));
         let remote: Rc<dyn CollectionStore> = Rc::new(Remote(Wire(store.clone())));
+        let imports: Rc<dyn CollectionImport> = Rc::new(Remote(Wire(store.clone())));
+        let decks_use: Rc<dyn CollectionUse> = Rc::new(Remote(Wire(store.clone())));
 
         let one = now(remote.create_location("Um".into())).unwrap().id;
         let two = now(remote.create_location("Dois".into())).unwrap().id;
@@ -849,11 +867,11 @@ mod tests {
         let import = ImportId("lista".into());
         let list = vec![owned(&one, 4), loose];
         assert!(
-            !now(remote.import(import.clone(), list.clone()))
+            !now(imports.import(import.clone(), list.clone()))
                 .unwrap()
                 .is_repeated
         );
-        assert!(now(remote.import(import, list)).unwrap().is_repeated);
+        assert!(now(imports.import(import, list)).unwrap().is_repeated);
         assert_eq!(
             now(remote.pending()).unwrap(),
             store.borrow().pending_collection().unwrap()
@@ -865,18 +883,18 @@ mod tests {
         };
         let deck = now(decks.create("Um".into(), None)).unwrap().id;
         now(DeckStore::add_card(&decks, deck.clone(), card("a"))).unwrap();
-        now(remote.set_shared(opt.clone(), Some(2))).unwrap();
-        let found = now(remote.find_cards(vec![opt.clone()])).unwrap();
+        now(decks_use.set_shared(opt.clone(), Some(2))).unwrap();
+        let found = now(decks_use.find_cards(vec![opt.clone()])).unwrap();
         assert_eq!((found.len(), found[0].shared), (1, Some(2)));
         assert_eq!(
-            now(remote.usage()).unwrap(),
+            now(decks_use.usage()).unwrap(),
             store.borrow().card_usage().unwrap()
         );
-        assert_eq!(now(remote.usage()).unwrap().len(), 1);
-        let used = now(remote.in_decks()).unwrap();
+        assert_eq!(now(decks_use.usage()).unwrap().len(), 1);
+        let used = now(decks_use.in_decks()).unwrap();
         assert_eq!(used, store.borrow().in_decks().unwrap());
         assert_eq!((used.len(), used[0].lines.len()), (1, 2));
-        let copies = now(remote.deck_copies(deck.clone())).unwrap();
+        let copies = now(decks_use.deck_copies(deck.clone())).unwrap();
         assert_eq!(copies, store.borrow().deck_copies(&deck).unwrap());
         assert_eq!(copies.len(), 1);
         let wanted = Withdrawal {
@@ -884,7 +902,7 @@ mod tests {
             printing_id: Some("a".into()),
             quantity: 6,
         };
-        let done = now(remote.withdraw(vec![wanted], Place::Location(one), true)).unwrap();
+        let done = now(decks_use.withdraw(vec![wanted], Place::Location(one), true)).unwrap();
         assert_eq!(
             (done.lines[0].taken[0].quantity, done.lines[0].missing),
             (4, 2)
@@ -1103,7 +1121,9 @@ mod tests {
     #[test]
     fn a_csv_and_its_question_cross() {
         let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
-        let remote: Rc<dyn CollectionStore> = Rc::new(Remote(Wire(Rc::new(RefCell::new(store)))));
+        let store = Rc::new(RefCell::new(store));
+        let remote: Rc<dyn CollectionStore> = Rc::new(Remote(Wire(store.clone())));
+        let imports: Rc<dyn CollectionImport> = Rc::new(Remote(Wire(store)));
         let one = now(remote.create_location("Um".into())).unwrap().id;
         now(remote.add_card(owned(&one, 3))).unwrap();
         let csv = vec![CsvCard {
@@ -1111,7 +1131,7 @@ mod tests {
             printing_id: None,
         }];
         let ask = |confirmation| {
-            now(remote.import_csv(ImportId("csv".into()), csv.clone(), confirmation)).unwrap()
+            now(imports.import_csv(ImportId("csv".into()), csv.clone(), confirmation)).unwrap()
         };
         let confirmation = match ask(None) {
             CsvAnswer::Ask(question) => Some(question.confirmation),

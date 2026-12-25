@@ -15,14 +15,14 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `format_rules` | `format_profile` e `copy_limit`: cópias que um deck aceita. O limite próprio de uma carta vem do `oracle_text` em inglês, nunca do texto impresso (`limit_from_text`) ou, sem ele, do nome (`limit_from_name`) |
 | `card_sort` | `SortMode` e `sort_cards`: ordem das listas do deck e da coleção |
 | `deck_import` | `parse_deck_list`: lista em texto para `ParsedList`: cartas com zona, edição, número, acabamento (`*F*` e `*E*`) e a linha original, mais os avisos que a tela deve mostrar, as linhas que não viraram carta (`ignored`) e se há uma parte separada só por linha em branco (`has_loose_part`) ou se tudo ficou no bloco "About" (`is_only_about`). `has_quantity` diz se a linha traz quantidade |
-| `csv` | `csv_text`: os bytes do arquivo em texto. `parse_collection_csv`: o texto em `ParsedCollection`, com as linhas, as condições que não se reconheceu e entraram como NM, e as linhas que não entraram. `CsvSearch`, a busca das edições, e `csv_cards` levam as linhas a `CollectionStore::import_csv`. `write_collection_csv` e `write_collection_text`: a exportação |
+| `csv` | `csv_text`: os bytes do arquivo em texto. `parse_collection_csv`: o texto em `ParsedCollection`, com as linhas, as condições que não se reconheceu e entraram como NM, e as linhas que não entraram. `CsvSearch`, a busca das edições, e `csv_cards` levam as linhas a `CollectionImport::import_csv`. `write_collection_csv` e `write_collection_text`: a exportação |
 | `card_filter` | `CardFilter`, o filtro da tela do deck; `CollectionFilter` e `CollectionIndex`, o da coleção |
 | `backup` | `BackupStore`, a importação do backup do aplicativo antigo, com a pergunta e a resposta dela |
 | `account` | `AccountStore`, a entrada do que se leu da conta do site antigo, com a pergunta e a resposta dela |
 | `import` | o que o backup e a conta têm em comum: `RawImport::read` leva das linhas da origem às que podem entrar; `ImportChoice`, `ImportConfirmation` e `ImportSummary` são a escolha, a confirmação e o resumo |
 | `storage` | `StoreError`, `Reply` e o estado do banco (`StoreStatus`, `StoreAccess`), comuns às interfaces de banco |
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, cópias com terreno só no verso (`back_lands`, fora de `lands` e dentro da curva), custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
-| `collection` | `CollectionStore`, a interface da coleção e do cruzamento dela com os decks, com os tipos que ela recebe e devolve; `deck_totals`, o total da seção dos decks |
+| `collection` | `CollectionStore`, a interface para ver e mudar a coleção; `CollectionImport`, a das listas e arquivos que entram nela; `CollectionUse`, a do cruzamento dela com os decks; e os tipos que as três recebem e devolvem; `deck_totals`, o total da seção dos decks |
 | `decks` | `DeckStore`, a interface dos decks, com os tipos que ela recebe e devolve; `over_limit`, a conta do limite de cópias |
 | `search` | `CardSearch`, a busca de cartas; `KnownCards`, o que o aparelho já viu; `CardIndex`, o índice de nomes |
 
@@ -76,7 +76,7 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
 - Na lista importada, proxy não vira cópia real. A quantidade da lista é o total da carta na zona: ficam primeiro as cópias reais que já existem, depois as proxies que já existem, na edição delas, e só o que ainda faltar entra como cópia real. Com 1 proxy no deck, a lista com 4 deixa 1 proxy e 3 reais. Se a lista marcar proxy numa carta, vale o que ela diz para aquela carta e zona.
 - A carta gravada traz os dados da impressão, e o banco os guarda. `DeckCard::printing` só fica vazio na carta pendente ou quando a linha chegou por sincronização antes dos dados.
 
-### `CollectionStore`
+### `CollectionStore`, `CollectionImport` e `CollectionUse`
 
 Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe mais desfaz a chamada com `NotFound`, e a resposta traz o que mudou.
 
@@ -91,8 +91,6 @@ Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe m
 | `cards` | `Place`: tudo, sem local ou um local | `CollectionRead`: as linhas, e `is_outdated` se algo mudou enquanto elas vinham |
 | `pending` | | as cartas sem edição, de todos os locais |
 | `add_card` | `NewCollectionCard` | `CollectionWritten` |
-| `import` | `ImportId`, a lista já resolvida | `Imported`: o que houve com cada linha |
-| `import_csv` | `ImportId`, `CsvCard` por linha do arquivo, a confirmação, se houver | `CsvAnswer`: `Done`, com o mesmo de `import`, ou `Ask`, com a pergunta |
 | `set_quantity` | carta, quantidade; zero remove | `CollectionWritten` |
 | `remove_cards`, `clear` | cartas, `Place` | `CollectionWritten` |
 | `move_cards` | cartas, local ou nenhum | `CollectionWritten` |
@@ -100,6 +98,18 @@ Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe m
 | `set_proxy`, `set_for_trade` | cartas, sim ou não | `CollectionWritten` |
 | `tag_cards` | cartas, `TagEdit`: as etiquetas a pôr e a tirar | `CollectionWritten`, só com as linhas que mudaram |
 | `edit_cards` | `CollectionEdit` por carta: edição, nome, acabamento, condição | `CollectionWritten` |
+
+As listas e os arquivos que entram, em `CollectionImport`:
+
+| Chamada | Entra | Volta |
+|---|---|---|
+| `import` | `ImportId`, a lista já resolvida | `Imported`: o que houve com cada linha |
+| `import_csv` | `ImportId`, `CsvCard` por linha do arquivo, a confirmação, se houver | `CsvAnswer`: `Done`, com o mesmo de `import`, ou `Ask`, com a pergunta |
+
+O cruzamento com os decks, em `CollectionUse`:
+
+| Chamada | Entra | Volta |
+|---|---|---|
 | `withdraw` | pedidos, `Place`, se vale proxy | `Withdrawn`: por pedido, o que saiu e quanto faltou |
 | `find_cards` | cartas | `CardUse` de cada uma: decks, locais e a marca de múltiplos decks |
 | `deck_copies` | deck | por linha do deck, quantas cópias reais a coleção tem |
@@ -107,6 +117,7 @@ Mesmo molde do `DeckStore`: uma transação por gravação, id que não existe m
 | `in_decks` | | `CardInDecks` de todas as cartas dos decks, com terreno básico: os decks de cada uma e as linhas da coleção que são dela |
 | `set_shared` | carta, cópias ou nada | `CardUse` |
 
+- **São três interfaces por causa do tamanho.** A tela leva todos os pedidos da interface que usa, também os que não faz. Pedido novo entra na do assunto dele.
 - **`cards` com `is_outdated`: a tela é obrigada a ler de novo.** A resposta vem em partes de 5 mil linhas, todas de uma leitura só, e uma gravação pode ser atendida entre duas delas. A lista é então a de antes da gravação, inteira e sem mistura, e chega depois da resposta dela. Conta qualquer mudança numa linha da coleção, também de outro local, e a ficha nova ou mudada de uma impressão que alguma linha usa, porque cada linha traz a ficha: enquanto `fetch_missing` grava, o aviso é comum, e a tela mostra a lista e lê outra vez quando ele acaba. O programa não repete sozinho: com gravações seguidas, não acabaria nunca. A coleção que cabe numa parte vem num pedido só, e aí `is_outdated` é sempre falso.
 - Desistir de `cards`, largando a espera, faz o banco soltar o que faltava mandar. Ele guarda até 4 leituras ao mesmo tempo; a quinta larga a que está parada há mais tempo sem pedir uma parte, e essa volta `ReadDropped`. A tela da coleção trata esse erro antes de chamar `explain`: lê do começo, sem mostrar mensagem.
 - Duas linhas só se juntam quando impressão, acabamento, condição, proxy, local e marca de troca são iguais. As etiquetas se somam. Cópia que o usuário não marcou nunca aparece para troca: a carta nova entra na linha com a mesma marca que ela traz.

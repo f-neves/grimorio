@@ -31,18 +31,20 @@ use std::path::{Path, PathBuf};
 /// O `split-collection` nasceu com 163.340: metade são os pedidos da coleção ao banco, também os
 /// de mudar e importar. Com ele, o que mais de um pedaço usa se divide em três comuns, e o do
 /// deck desceu: a carta ampliada passou a um deles.
+/// Tinha chegado a 283.411, e 43 mil eram pedidos que a tela não faz: importar, retirar e cruzar
+/// com os decks. Eles ficaram em interfaces à parte.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 11] = [
     ("grimorio-web-chunk", 78_000),
-    ("grimorio-web-split-collection", 284_000),
+    ("grimorio-web-split-collection", 241_000),
     ("grimorio-web-split-data", 281_000),
     ("grimorio-web-split-deck", 509_000),
     ("grimorio-web", 834_000),
     ("page-chunk", 78_000),
-    ("page-split-collection", 284_000),
+    ("page-split-collection", 241_000),
     ("page-split-data", 281_000),
     ("page-split-deck", 488_000),
     ("page", 809_000),
@@ -51,7 +53,7 @@ const MAX_BYTES: [(&str, u64); 11] = [
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
 /// no tamanho de cada arquivo.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_080_000), ("page", 2_030_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_045_000), ("page", 1_994_000)];
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador
