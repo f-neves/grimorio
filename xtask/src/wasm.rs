@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 /// uma vez: as linhas de seis tabelas chegam da página em pedaços, são guardadas e comparadas.
 /// Chegou a 1.815.120 com as fichas que faltam: a lista delas, o motivo de cada id sem ficha e a
 /// marca de digital. E a 1.889.160 com as etiquetas: criar, mudar, apagar, pôr e tirar em várias
-/// linhas do deck e da coleção.
+/// linhas do deck e da coleção. Com o desfazer da coleção e a mudança em parte das cópias, foi de
+/// 1.922.877 a 1.974.323: guardar o que cada gravação mudou, conferir o que a tela devolve e pôr
+/// as linhas de volta.
 ///
 /// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que
 /// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome. A lista
@@ -42,16 +44,16 @@ use std::path::{Path, PathBuf};
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 11] = [
     ("grimorio-web-chunk", 90_000),
-    ("grimorio-web-split-collection", 354_000),
+    ("grimorio-web-split-collection", 370_000),
     ("grimorio-web-split-data", 281_000),
     ("grimorio-web-split-deck", 509_000),
     ("grimorio-web", 834_000),
     ("page-chunk", 90_000),
-    ("page-split-collection", 354_000),
+    ("page-split-collection", 370_000),
     ("page-split-data", 281_000),
     ("page-split-deck", 488_000),
     ("page", 809_000),
-    ("store-worker", 1_974_000),
+    ("store-worker", 2_014_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece

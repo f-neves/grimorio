@@ -75,7 +75,7 @@ impl Change {
             Self::Count { card, .. } => vec![card],
             Self::Remove(cards) | Self::Move(cards, _) => cards.iter().collect(),
             Self::Split(some, ..) => vec![&some.card],
-            Self::Undo(undo) => undo.0.keys().collect(),
+            Self::Undo(undo) => undo.lines.keys().collect(),
         };
         ids.into_iter().map(|id| id.0.clone()).collect()
     }
@@ -103,8 +103,8 @@ impl Change {
                 let is_there = |id| find(id).is_none_or(|card| card.location == *to);
                 Some(ids.iter().all(is_there))
             }
-            // O próprio banco confere antes de desfazer: repetido, não muda nada.
-            Self::Undo(_) => Some(false),
+            // Só o banco sabe o que há num desfazer, e ele o esquece se cai.
+            Self::Undo(_) => None,
         }
     }
 }

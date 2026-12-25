@@ -409,6 +409,8 @@ pub(super) fn viewer_panel(screen: Screen) -> AnyView {
 /// A última mudança, com o desfazer, até a próxima.
 pub(super) fn undo_bar(screen: Screen) -> AnyView {
     let edits = screen.edits();
+    let saving =
+        move || (edits.busy.get() > 0).then(|| view! { <span class="slow">"Gravando…"</span> });
     let inside = move || {
         if let Some(done) = edits.done.get() {
             let Words { done: text, undone } = done.words;
@@ -423,9 +425,9 @@ pub(super) fn undo_bar(screen: Screen) -> AnyView {
                 });
                 mark_button("button outline", None, None, run, "Desfazer".into_any())
             });
-            return Some(view! { <span>{text}</span> {undo} }.into_any());
+            return Some(view! { <span>{text}</span> {saving} {undo} }.into_any());
         }
-        (edits.busy.get() > 0).then(|| view! { <span class="slow">"Gravando…"</span> }.into_any())
+        saving().map(IntoAny::into_any)
     };
     view! {
         <div class="undo-bar" role="status" tabindex="-1">

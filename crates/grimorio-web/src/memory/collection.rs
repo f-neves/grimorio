@@ -11,8 +11,8 @@ use std::{cell::RefCell, rc::Rc};
 use grimorio_core::{
     collection::{
         CollectionCard, CollectionCardId, CollectionEdit, CollectionRead, CollectionStore,
-        CollectionWritten, Location, LocationId, NewCollectionCard, Place, Shelves, SomeCopies,
-        Totals,
+        CollectionWritten, CopiesEdit, Location, LocationId, NewCollectionCard, Place, Shelves,
+        SomeCopies, Totals,
     },
     csv::{CardCondition, CardFinish},
     storage::{Reply, StoreError},
@@ -232,7 +232,10 @@ fn compare(was: &[CollectionCard], now: &[CollectionCard]) -> CollectionWritten 
         (id.clone(), line)
     });
     CollectionWritten {
-        undo: Some(CollectionUndo(undo.collect())),
+        undo: Some(CollectionUndo {
+            lines: undo.collect(),
+            writes: Vec::new(),
+        }),
         shelves: shelves(now),
         changed,
         removed,
@@ -310,7 +313,7 @@ fn move_some(
 
 fn restore(cards: &mut Lines, undo: CollectionUndo) -> Result<(), StoreError> {
     let printings = printings();
-    for (id, UndoLine { was, now }) in undo.0 {
+    for (id, UndoLine { was, now }) in undo.lines {
         let at = place_of(cards, &id).ok();
         if at.map(|at| CollectionLine::of(&cards[at])) != now {
             return Err(StoreError::Invalid("a coleção mudou depois".into()));
@@ -455,6 +458,10 @@ impl CollectionStore for MemoryCollection {
     }
 
     fn set_for_trade(&self, _: Vec<CollectionCardId>, _: bool) -> Reply<CollectionWritten> {
+        refused()
+    }
+
+    fn edit_copies(&self, _: CopiesEdit) -> Reply<CollectionWritten> {
         refused()
     }
 

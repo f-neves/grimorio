@@ -151,7 +151,7 @@ pub struct Imported {
     pub written: CollectionWritten,
 }
 
-/// Parte das cópias de uma linha, para mudar de local.
+/// Parte das cópias de uma linha.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SomeCopies {
     pub card: CollectionCardId,
@@ -166,6 +166,18 @@ pub struct CollectionEdit {
     pub name: Option<String>,
     pub finish: Option<CardFinish>,
     pub condition: Option<CardCondition>,
+}
+
+/// Mudança em parte das cópias de uma linha. `None` mantém o que ela tem.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CopiesEdit {
+    pub copies: SomeCopies,
+    pub printing: Option<Printing>,
+    pub finish: Option<CardFinish>,
+    pub condition: Option<CardCondition>,
+    pub proxy: Option<bool>,
+    pub for_trade: Option<bool>,
+    pub tags: TagEdit,
 }
 
 /// O que uma gravação mudou, para a tela não reler o resto.
@@ -438,8 +450,13 @@ pub trait CollectionStore {
         cards: Vec<CollectionCardId>,
         for_trade: bool,
     ) -> Reply<CollectionWritten>;
-    /// Volta as linhas ao que eram. Se alguma já não está como a gravação a deixou, é recusado
-    /// e nada muda. A linha pode voltar com outro id: vale o que vem na resposta.
+    /// Muda só estas cópias, e o resto da linha fica como está. Elas vão para outra linha, ou
+    /// para a igual que já houver: nessa, a etiqueta posta entra, e a tirada fica. Só etiqueta
+    /// em parte das cópias é `StoreError::Invalid`: a linha não se divide por elas.
+    fn edit_copies(&self, edit: CopiesEdit) -> Reply<CollectionWritten>;
+    /// Volta as linhas ao que eram. Se alguma já não está como a gravação a deixou, ou se o
+    /// banco não lembra a gravação, é `StoreError::CannotUndo` e nada muda. A linha pode voltar
+    /// com outro id: vale o que vem na resposta. Cada gravação só se desfaz uma vez.
     fn restore(&self, undo: CollectionUndo) -> Reply<CollectionWritten>;
 }
 

@@ -192,6 +192,7 @@ impl Access {
                 format!("Saiu uma versão nova do Grimório. {update}")
             }
             StoreError::NotFound => "Ele não existe mais.".to_owned(),
+            StoreError::CannotUndo => "Não dá mais para desfazer.".to_owned(),
             StoreError::NameTaken => "Já existe outro com este nome.".to_owned(),
             StoreError::TooManyTags => {
                 "Já são 5 mil etiquetas, contando as importadas, e é o máximo. Apague alguma antes de criar outra."

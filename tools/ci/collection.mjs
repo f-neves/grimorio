@@ -166,6 +166,25 @@ function meddle() {
         return undefined;
       }
     }
+    // Do pedido à resposta, sem o que a página faz antes e depois.
+    if (!this.isTimed) {
+      this.isTimed = true;
+      globalThis.asked = new Map();
+      this.addEventListener('message', ({ data }) => {
+        const one = Array.isArray(data) && asked.get(data[0]);
+        if (one) one.end ??= performance.now();
+      }, { capture: true });
+    }
+    if (call.startsWith('{"Collection"')) {
+      const what = call.match(/set_quantity|remove_cards|shelves/)?.[0];
+      asked.set(args[0][0], { what, call, start: performance.now() });
+      globalThis.askAgain = (text) => {
+        const id = 4_000_000_001 + asked.size;
+        asked.set(id, { what: 'de novo', start: performance.now() });
+        postMessage.call(this, [id, text]);
+        return id;
+      };
+    }
     if (globalThis.learns && call.startsWith('{"Known":{"learn"')) {
       learns.push(send);
       return undefined;
@@ -188,6 +207,7 @@ const errors = [];
 let hasRun = false;
 let runs = 0;
 let changes = 0;
+let undos = 0;
 
 async function prove(browser, origin) {
   browser.listen((message) => {
@@ -538,6 +558,93 @@ const arriving = (lines) => async (browser, origin) => {
   runs += 1;
 };
 
+/** Desfaz no banco de verdade: cada linha volta com tudo o que tinha. */
+const undoing = async (browser, origin) => {
+  browser.listen((message) => {
+    const error = errorIn(message);
+    // O desfazer recusado de propósito também vai para o console.
+    if (error && !error.includes('cards.scryfall.io') && !error.includes('não dá mais para desfazer')) errors.push(error);
+  });
+  const { run, until, send } = await openTab(browser, `${origin}/configuracoes`, script);
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2.75, mobile: true });
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  for (const area of ['Runtime', 'Log', 'Network']) await send(`${area}.enable`);
+  await send('Network.setBlockedURLs', { urls: ['*cards.scryfall.io*'] });
+  const expect = (what, wanted, found) => {
+    if (wanted !== found) throw new Error(`desfazer, ${what}:\n    esperava ${wanted}\n    veio     ${found}`);
+    console.log(`passou desfazer, ${what}`);
+  };
+  const press = async (label) => {
+    const button = `[...document.querySelectorAll(document.querySelector('dialog[open]') ? 'dialog[open] :is(button, a)' : 'button')].findLast((one) => ui.text(one).startsWith('${label}') && !one.disabled)`;
+    await until(`"${label}"`, button, 60_000);
+    await run(`${button}.click()`);
+  };
+  const bring = `[...document.querySelectorAll('.menu-row')].find((row) => ui.text(row).startsWith('Trazer meus dados'))`;
+  await until('o botão de trazer', bring);
+  await run(`${bring}.click()`);
+  await until('a janela', `ui.button('Escolher arquivo')`);
+  const { result } = await send('Runtime.evaluate', { expression: `document.querySelector('[data-backup-field]')` });
+  await send('DOM.setFileInputFiles', { files: [file], objectId: result.objectId });
+  await press('Trazer ');
+  await press('Ver minha coleção');
+  const enter = async () => {
+    const shelf = `[...document.querySelectorAll('.deck-tile a')].find((one) => ui.text(one).includes('Fichário azul'))`;
+    await until('o local', shelf, 60_000);
+    await run(`${shelf}.click()`);
+    await until('as três linhas', `document.querySelectorAll('.line').length === 3`, 60_000);
+  };
+  await enter();
+  // As fichas de duas delas ainda podem chegar.
+  await sleep(12_000);
+  const lines = `[...document.querySelectorAll('.line')].map((line) => line.dataset.key + ' ' + line.querySelector('.card-open').ariaLabel + ' ' + ui.text(line)).sort().join('\\n')`;
+  const before = await run(lines);
+  const bar = `ui.text(document.querySelector('.undo-bar'))`;
+  const isBack = async (what) => {
+    await press('Desfazer');
+    await until(`${what}: desfeito`, `${bar}.startsWith('Desfeito')`, 60_000);
+    await sleep(300);
+    expect(`${what}: as linhas voltam iguais`, before, await run(lines));
+  };
+  const pickAll = async () => {
+    await press('Selecionar várias');
+    await press('Todas');
+  };
+  await pickAll();
+  await press('Mover');
+  await press('Caixa vazia');
+  await until('nenhuma linha', `!document.querySelector('.line')`, 60_000);
+  await isBack('mover todas');
+  await pickAll();
+  await press('Remover');
+  await until('nenhuma linha', `!document.querySelector('.line')`, 60_000);
+  await isBack('remover todas');
+  await run(`ui.touch('Opt')`);
+  await press('Mover');
+  await run(`[...document.querySelectorAll('dialog[open] .stepper button')][0].click()`);
+  await press('Caixa vazia');
+  await until('três cópias', `${bar}.includes('Caixa vazia')`, 60_000);
+  await press('Desfazer');
+  await until('a parte desfeita', `${bar}.startsWith('Desfeito')`, 60_000);
+  await press('Fechar');
+  await until('a carta fechada', '!ui.isOpen()');
+  expect('mover parte: as linhas voltam iguais', before, await run(lines));
+
+  // A linha muda por fora depois da mudança: desfazer apagaria a outra.
+  await run(`ui.line('Opt').querySelector('.card-quantity').click()`);
+  await until('os sinais', `document.querySelector('.line-steps')`);
+  await run(`document.querySelector('[aria-label="Uma a mais"]').click()`);
+  await until('gravou', `${bar}.includes('para 5')`, 60_000);
+  await run(`globalThis.last = askAgain([...asked.values()].findLast((one) => one.what === 'set_quantity').call.replace(/("quantity":)\\d+/, '$19'))`);
+  await until('a mudança por fora', 'asked.get(last).end', 60_000);
+  await press('Desfazer');
+  await until('a recusa', `ui.text(document.querySelector('dialog[open]')).includes('Não dá mais para desfazer')`, 60_000);
+  expect('a recusa não oferece repetir', false, await run(`ui.text(document.querySelector('dialog[open]')).includes('Tentar de novo')`));
+  await press('Fechar');
+  await until('o que há no banco', `ui.text(ui.line('Opt').querySelector('.card-line')).includes('Opt') && document.querySelector('.line-steps input, .card-quantity') && [...document.querySelectorAll('.line-steps input')].every((one) => one.value === '9')`, 60_000);
+  expect('o botão sai da barra', false, await run(`${bar}.includes('Desfazer')`));
+  undos += 1;
+};
+
 /** Muda a coleção grande pela tela, e diz quanto cada toque custa. */
 const changing = (lines) => async (browser, origin) => {
   browser.listen((message) => {
@@ -588,6 +695,7 @@ const changing = (lines) => async (browser, origin) => {
     await run(`(() => {
       tasks.length = 0;
       globalThis.took = null;
+      globalThis.from = asked.size;
       const start = performance.now();
       ${tap};
       const look = () => (${done}) ? globalThis.took = performance.now() - start : requestAnimationFrame(look);
@@ -595,11 +703,12 @@ const changing = (lines) => async (browser, origin) => {
     })()`);
     await until(what, 'took !== null', 60_000);
     await sleep(600);
-    const { took, busy, longest } = JSON.parse(await run(`(() => {
+    const { bank, took, busy, longest } = JSON.parse(await run(`(() => {
       const each = tasks.map((task) => task.duration);
-      return JSON.stringify({ took, busy: each.reduce((sum, one) => sum + one, 0), longest: Math.max(0, ...each) });
+      const bank = [...asked.values()].slice(from).map(({ start, end }) => Math.round(end - start));
+      return JSON.stringify({ bank, took, busy: each.reduce((sum, one) => sum + one, 0), longest: Math.max(0, ...each) });
     })()`));
-    console.log(`  ${what}: ${Math.round(took)} ms até a tela dizer; página ocupada por ${Math.round(busy)} ms, ${Math.round(longest)} ms de uma vez`);
+    console.log(`  ${what}: ${Math.round(took)} ms até a tela dizer; pedidos ao banco: ${bank.join(' + ')} ms; página ocupada por ${Math.round(busy)} ms, ${Math.round(longest)} ms de uma vez`);
   };
   const bar = `ui.text(document.querySelector('.undo-bar'))`;
   await cost('uma a mais', `labeled('Uma a mais').click()`, `${bar}.includes('de 1 para 2')`);
@@ -609,6 +718,24 @@ const changing = (lines) => async (browser, origin) => {
   const field = `labeled('Quantidade').matches('input') ? labeled('Quantidade') : labeled('Quantidade').querySelector('input')`;
   await cost('tirar a linha', `const field = ${field}; field.value = '0'; field.dispatchEvent(new Event('change', { bubbles: true }))`, `${bar}.includes('fora da coleção')`);
   expect('a linha saiu', false, await run('!!myLine()'));
+  // De que é feito o tempo do pedido: a ida e a volta, com uma carta que não existe, e as contagens.
+  const spend = async (what, text) => {
+    const each = [];
+    for (let time = 0; time < 5; time += 1) {
+      await run(`globalThis.last = askAgain(${text})`);
+      await until(what, 'asked.get(last).end', 60_000);
+      each.push(Math.round(await run('asked.get(last).end - asked.get(last).start')));
+    }
+    console.log(`  ${what}: ${each.join(', ')} ms`);
+  };
+  const call = (what) => `[...asked.values()].findLast((one) => one.what === '${what}').call`;
+  await spend('só a ida e a volta', `${call('set_quantity')}.replace(/("card":")[^"]*/, '$1nenhuma')`);
+  await spend('só as contagens', call('shelves'));
+  // As três mudanças se desfazem de uma vez.
+  await run(`ui.button('Desfazer').click()`);
+  await until('desfeito', `${bar}.startsWith('Desfeito')`, 60_000);
+  await sleep(300);
+  expect('desfeito, a linha volta ao número do começo', '1', await run(`myLine().querySelector('.line-steps input')?.value ?? ui.text(myLine().querySelector('.card-quantity'))`));
   expect('nenhuma leitura por causa das mudanças', reads, await run('reads'));
   changes += 1;
 };
@@ -616,8 +743,10 @@ const changing = (lines) => async (browser, origin) => {
 try {
   await withChrome(process.argv[2] ?? 'dist', prove);
   for (const lines of [4_000, LINES]) await withChrome(process.argv[2] ?? 'dist', arriving(lines));
+  await withChrome(process.argv[2] ?? 'dist', undoing);
   for (const lines of [4_000, LINES]) await withChrome(process.argv[2] ?? 'dist', changing(lines));
   if (runs !== 2) throw new Error('as fichas não foram provadas');
+  if (undos !== 1) throw new Error('o desfazer não foi provado');
   if (changes !== 2) throw new Error('as mudanças não foram provadas');
   if (!hasRun) throw new Error('não rodou');
   if (errors.length) throw new Error(`erros no console: ${errors.join('; ')}`);
