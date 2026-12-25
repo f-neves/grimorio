@@ -160,6 +160,7 @@ function meddle() {
     if (call.startsWith('{"Parts":{"begin"')) {
       globalThis.reads += 1;
       globalThis.began = call;
+      globalThis.onBegin?.();
       times.push(performance.now());
       if (globalThis.hold === reads) {
         globalThis.inject = put;
@@ -766,6 +767,30 @@ const changing = (lines) => async (browser, origin) => {
   await sleep(300);
   expect('desfeito, a linha volta ao número do começo', '1', await run(`myLine().querySelector('.line-steps input')?.value ?? ui.text(myLine().querySelector('.card-quantity'))`));
   expect('nenhuma leitura por causa das mudanças', reads, await run('reads'));
+  // Uma mudança no meio de uma leitura, que já tem a linha de antes: ela não volta atrás. Até 5
+  // mil linhas a leitura vem de uma vez, e não há meio.
+  if (lines > 5_000) {
+    await run(`myLine().querySelector('button.card-quantity')?.click()`);
+    await until('os sinais', `labeled('Uma a mais')`);
+    await run(`(() => {
+      globalThis.seen = [];
+      const watch = () => {
+        const now = myLine()?.querySelector('.line-steps input')?.value ?? 'sumiu';
+        if (seen.at(-1) !== now) seen.push(now);
+        requestAnimationFrame(watch);
+      };
+      watch();
+      globalThis.onBegin = () => {
+        globalThis.onBegin = null;
+        setTimeout(() => labeled('Uma a mais').click());
+      };
+      learns.shift()();
+    })()`);
+    // A leitura que ficou velha no meio se repete.
+    await until('a leitura velha e a seguinte', `reads >= ${reads + 2}`, 60_000);
+    await sleep(4000);
+    expect('a leitura velha não desfaz a mudança', '1,2', await run('seen.join()'));
+  }
   changes += 1;
 };
 
