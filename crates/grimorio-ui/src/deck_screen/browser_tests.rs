@@ -172,13 +172,14 @@ impl CardSearch for Bank {
     }
 
     /// Só a que chega depois ganha a ficha.
-    fn fetch_missing(&self, _: Box<dyn Fn(Progress)>) -> Search<MissingCards> {
+    fn fetch_missing(&self, progress: Box<dyn Fn(Progress)>) -> Search<MissingCards> {
         let bank = self.0.clone();
         Box::pin(async move {
             while !bank.may_fetch.get() {
                 rest(5).await;
             }
             bank.deck.borrow_mut().cards[1] = card(LATE, "Carta B", true);
+            progress(Progress { done: 1, total: 2 });
             MissingCards::default()
         })
     }

@@ -11,6 +11,7 @@ use grimorio_core::{
     storage::{Reply, StoreError},
     tags::{TagKey, loose_label},
 };
+use js_sys::Date;
 use leptos::{
     ev, html, prelude::*, task::spawn_local_scoped_with_cancellation, wasm_bindgen::JsCast, web_sys,
 };
@@ -24,7 +25,7 @@ use crate::{
         Cards, Kinds, Listed, Marks, Section, UNSURE, beside, counted, describe, different,
         finish_label, heard, kinds, listed, pending, sections,
     },
-    deck_code::CollectionStores,
+    deck_code::{Changes, CollectionStores},
     failure::can_retry,
     filters::{color_buttons, flip, focus_search, mark_button},
     icons,
@@ -39,6 +40,10 @@ const PAUSE: Duration = Duration::from_secs(1);
 /// A espera dobra a cada leitura que já chega velha, até isto: com as fichas chegando da
 /// internet, seria reler sem parar.
 const LONGEST_PAUSE: Duration = Duration::from_secs(16);
+/// Enquanto as fichas chegam da internet, quanto esperar entre uma leitura e a seguinte.
+const GAP: Duration = Duration::from_secs(10);
+/// Se a leitura demora, a espera é pelo menos este tanto dela.
+const REST_PER_READ: f64 = 4.0;
 /// Quantas vezes seguidas o banco pode largar a leitura antes de se dizer que não deu.
 const MOST_DROPS: u32 = 3;
 
@@ -75,9 +80,11 @@ impl<T> Found<T> {
     }
 }
 
-/// Lê, e lê de novo quando `again` muda. Sair da tela larga a leitura. `read` diz também se o
-/// que veio já é velho. `put` troca o que está na tela.
+/// Lê, e lê de novo já quando `again` muda, e com calma quando chegam fichas da internet. Sair
+/// da tela larga a leitura. `read` diz também se o que veio já é velho. `put` troca o que está
+/// na tela.
 fn reading<T: Send + Sync + 'static>(
+    changes: Changes,
     again: impl Fn() + 'static,
     read: impl Fn() -> Reply<(T, bool)> + Clone + 'static,
     put: impl Fn(&dyn Fn()) + Copy + 'static,
@@ -90,6 +97,8 @@ fn reading<T: Send + Sync + 'static>(
             let mut drops = 0;
             let mut pause = PAUSE;
             loop {
+                let arrived = changes.arrived.get_untracked();
+                let start = Date::now();
                 match read().await {
                     Ok((value, is_outdated)) => {
                         drops = 0;
@@ -100,11 +109,17 @@ fn reading<T: Send + Sync + 'static>(
                             _ => None,
                         });
                         put(&|| found.set(Found::Ready(value.clone(), error.clone())));
-                        if !is_outdated {
-                            return;
+                        if is_outdated && changes.fetching.get_untracked() == 0 {
+                            rest(pause).await;
+                            pause = LONGEST_PAUSE.min(pause * 2);
+                            continue;
                         }
-                        rest(pause).await;
-                        pause = LONGEST_PAUSE.min(pause * 2);
+                        let took = (Date::now() - start) / 1000.0;
+                        if !is_outdated {
+                            arrival(changes.arrived, arrived).await;
+                        }
+                        let gap = Duration::try_from_secs_f64(took * REST_PER_READ);
+                        rest(gap.map_or(GAP, |gap| gap.max(GAP))).await;
                     }
                     Err(StoreError::ReadDropped) if drops < MOST_DROPS => drops += 1,
                     // O que já estava na tela continua nela, com um aviso.
@@ -122,6 +137,20 @@ fn reading<T: Send + Sync + 'static>(
     found
 }
 
+/// Espera chegar um lote de fichas depois de `seen`.
+async fn arrival(arrived: RwSignal<u32>, seen: u32) {
+    let (tell, told) = futures_channel::oneshot::channel();
+    let mut tell = Some(tell);
+    Effect::new(move || {
+        if arrived.get() != seen
+            && let Some(tell) = tell.take()
+        {
+            let _ = tell.send(());
+        }
+    });
+    let _ = told.await;
+}
+
 async fn rest(time: Duration) {
     let (done, wait) = futures_channel::oneshot::channel();
     set_timeout(
@@ -137,17 +166,15 @@ async fn rest(time: Duration) {
 pub(crate) fn collection_view(
     place: Option<Place>,
     stores: CollectionStores,
-    changes: RwSignal<u32>,
+    changes: Changes,
 ) -> AnyView {
     let store = StoredValue::new_local(stores.cards.clone());
     let tries = RwSignal::new(0);
-    let again = move || {
-        changes.track();
-        tries.track();
-    };
+    let again = again(changes, tries);
     // As contas de cada lugar também mudaram, se a lista chegou velha.
     let late = RwSignal::new(0);
     let shelves = reading(
+        changes,
         move || {
             again();
             late.track();
@@ -162,8 +189,16 @@ pub(crate) fn collection_view(
         None => shelves_screen(shelves, tries),
         Some(place) => {
             let labels = tag_labels(again, stores);
-            place_screen(place, store, labels, shelves, again, tries, late)
+            place_screen(place, store, labels, shelves, changes, tries, late)
         }
+    }
+}
+
+/// A hora de ler já: algo mudou, ou a pessoa pediu.
+fn again(changes: Changes, tries: RwSignal<u32>) -> impl Fn() + Copy + 'static {
+    move || {
+        changes.again.track();
+        tries.track();
     }
 }
 
@@ -598,7 +633,7 @@ fn place_screen(
     store: Store,
     labels: Labels,
     shelves: RwSignal<Found<Shelves>>,
-    again: impl Fn() + 'static,
+    changes: Changes,
     tries: RwSignal<u32>,
     late: RwSignal<u32>,
 ) -> AnyView {
@@ -622,7 +657,8 @@ fn place_screen(
     // Também depois da leitura boa que segue uma velha: algo pode ter mudado entre as duas.
     let was_late = StoredValue::new(false);
     let read = reading(
-        again,
+        changes,
+        again(changes, tries),
         move || {
             let reply = store.with_value(|store| store.cards(wanted.clone()));
             Box::pin(async move {

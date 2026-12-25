@@ -1,7 +1,7 @@
 // Prova da coleção, da tela ao banco de verdade: vazia, trazida de um backup de 20 mil linhas, os
 // locais, a lista que só tem na página o que se vê, a busca sem acento, as setas, o toque com a
 // lista em movimento, as marcas inteiras com a letra grande, a carta sem ficha, a mudança e a
-// leitura largada no meio, a releitura que falha, a carta aberta que sai da lista ou da coleção, e a
+// leitura largada no meio, as fichas que chegam com a lista aberta, a releitura que falha, a carta aberta que sai da lista ou da coleção, e a
 // lista maior do que a página pode ter. O backup é inventado e feito na hora, e nada sai para a internet.
 //
 //   node tools/ci/collection.mjs <dist>
@@ -25,6 +25,9 @@ const cards = answers.flatMap(({ body }) => body.data ?? []);
 const UNKNOWN = '1d000000-0000-4000-8000-00000000000b';
 const idOf = (name) => cards.find((card) => card.name === name && card.lang === 'en').id;
 
+// As da lista que se completa aos poucos. O id e o nome levam o mesmo número.
+const numbered = (id) => id.match(/^a0000000-0000-4000-8000-(\d{12})$/)?.[1];
+
 const work = mkdtempSync(join(tmpdir(), 'colecao-'));
 process.on('exit', () => rmSync(work, { recursive: true, force: true }));
 const file = join(work, 'mtgdecks-backup-inventado.db');
@@ -45,13 +48,33 @@ db.exec(`PRAGMA user_version = 31;
   UPDATE collection SET finish = 'etched', condition = 'DMG', proxy = 1 WHERE name = 'Choque';`);
 db.close();
 
+/** Um backup em que cada linha é de uma impressão, e nenhuma tem a ficha. */
+function withoutData(lines) {
+  const file = join(work, `mtgdecks-backup-${lines}.db`);
+  const db = new DatabaseSync(file);
+  db.exec(readFileSync(SCHEMA, 'utf8'));
+  db.exec(`PRAGMA user_version = 31;
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${lines})
+      INSERT INTO collection (name, match_key, scryfall_id, set_code, quantity, added_at)
+      SELECT printf('Dragão Ancião %05d', i), 'dragao anciao ' || i, printf('a0000000-0000-4000-8000-%012d', i), 'xln', 1, i FROM n;`);
+  db.close();
+  return file;
+}
+
 /** Roda na página, no lugar do `fetch` do Scryfall: só conhece as cartas gravadas, pelo id. */
 function fakeScryfall(cards) {
   const { fetch } = globalThis;
+  const numbered = NUMBERED;
+  const invented = (id) => {
+    const number = numbered(id);
+    const card = cards.find((card) => card.name === 'Opt' && card.lang === 'en');
+    return number && { ...card, id, oracle_id: id.replace('a', 'b'), name: `Dragão Ancião ${number.slice(-5)}` };
+  };
   globalThis.fetch = async (address, init) => {
     if (!String(address).startsWith('https://api.scryfall.com/')) return fetch(address, init);
     const identifiers = init?.body ? JSON.parse(init.body).identifiers : [];
-    const found = identifiers.map(({ id }) => cards.find((card) => card.id === id));
+    if (globalThis.isOffline) throw new TypeError('sem rede');
+    const found = identifiers.map(({ id }) => invented(id) ?? cards.find((card) => card.id === id));
     globalThis.hasFetched = true;
     const body = { data: found.filter(Boolean), not_found: identifiers.filter((_, at) => !found[at]) };
     return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
@@ -113,7 +136,8 @@ function tools() {
  * Roda na página: põe um pedido ao banco antes de outro. `before` é `[texto do pedido, o que
  * pôr]`, uma vez só, e `reads` conta as leituras que começaram. A de número `hold` fica presa
  * até o `release()`, e `inject()` põe pedidos antes dela. `drops` diz quantas o banco larga.
- * `images` guarda os endereços de imagem que a tela pediu.
+ * `images` guarda os endereços de imagem que a tela pediu. Enquanto `learns` for uma lista, os
+ * lotes de fichas ficam nela, sem chegar ao banco. `times` tem a hora de cada leitura.
  */
 function meddle() {
   const { postMessage } = Worker.prototype;
@@ -124,6 +148,9 @@ function meddle() {
     return setAttribute.call(this, name, value);
   };
   globalThis.reads = 0;
+  globalThis.times = [];
+  globalThis.tasks = [];
+  new PerformanceObserver((list) => tasks.push(...list.getEntries())).observe({ type: 'longtask' });
   Worker.prototype.postMessage = function (...args) {
     const call = Array.isArray(args[0]) ? args[0][1] : '';
     // Um número que a página não usou: a resposta não é de ninguém.
@@ -131,11 +158,16 @@ function meddle() {
     const send = () => postMessage.apply(this, args);
     if (call.startsWith('{"Parts":{"begin"')) {
       globalThis.reads += 1;
+      times.push(performance.now());
       if (globalThis.hold === reads) {
         globalThis.inject = put;
         globalThis.release = send;
         return undefined;
       }
+    }
+    if (globalThis.learns && call.startsWith('{"Known":{"learn"')) {
+      learns.push(send);
+      return undefined;
     }
     const read = () => Object.values(JSON.parse(call).Parts ?? {})[0]?.read;
     if (globalThis.before && call.includes(before[0])) {
@@ -150,9 +182,10 @@ function meddle() {
     return send();
   };
 }
-const script = `(${fakeScryfall})(${JSON.stringify(cards)}); (${tools})(); (${meddle})();`;
+const script = `(${String(fakeScryfall).replace('NUMBERED', String(numbered))})(${JSON.stringify(cards)}); (${tools})(); (${meddle})();`;
 const errors = [];
 let hasRun = false;
+let runs = 0;
 
 async function prove(browser, origin) {
   browser.listen((message) => {
@@ -388,8 +421,125 @@ async function prove(browser, origin) {
   hasRun = true;
 }
 
+/** As fichas chegam da internet com a lista aberta. */
+const arriving = (lines) => async (browser, origin) => {
+  browser.listen((message) => {
+    const error = errorIn(message);
+    if (error && !error.includes('cards.scryfall.io')) errors.push(error);
+  });
+  const { run, until, send } = await openTab(browser, `${origin}/configuracoes`, script);
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2.75, mobile: true });
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  for (const area of ['Runtime', 'Log', 'Network']) await send(`${area}.enable`);
+  await send('Network.setBlockedURLs', { urls: ['*cards.scryfall.io*'] });
+  const expect = (what, wanted, found) => {
+    if (wanted !== found) throw new Error(`${lines} linhas, ${what}:\n    esperava ${wanted}\n    veio     ${found}`);
+    console.log(`passou com ${lines} linhas: ${what}`);
+  };
+  const press = async (label) => {
+    const button = `[...document.querySelectorAll('dialog[open] button, dialog[open] a')].find((one) => ui.text(one).startsWith('${label}') && !one.disabled)`;
+    await until(`"${label}"`, button, 60_000);
+    await run(`${button}.click()`);
+  };
+  /** O `run` só traz texto e número. */
+  const look = async (expression) => JSON.parse(await run(`JSON.stringify(${expression})`));
+  await run('globalThis.learns = []');
+  const bring = `[...document.querySelectorAll('.menu-row')].find((row) => ui.text(row).startsWith('Trazer meus dados'))`;
+  await until('o botão de trazer', bring);
+  await run(`${bring}.click()`);
+  await until('a janela', `ui.button('Escolher arquivo')`);
+  const { result } = await send('Runtime.evaluate', { expression: `document.querySelector('[data-backup-field]')` });
+  await send('DOM.setFileInputFiles', { files: [withoutData(lines)], objectId: result.objectId });
+  await press('Trazer ');
+  await press('Ver minha coleção');
+  await until('os locais', 'ui.shelves()', 60_000);
+  await until('o primeiro lote preso', 'learns.length === 1', 60_000);
+  await run(`document.querySelector('.deck-tile a').click()`);
+  await until('as linhas', `document.querySelector('.line')`, 60_000);
+  await sleep(1000);
+  expect('uma leitura ao abrir', 1, await run('reads'));
+
+  /** Deixa um lote entrar, e espera o seguinte. */
+  const learn = async () => {
+    await run('learns.shift()()');
+    await until('o lote seguinte', 'learns.length === 1', 60_000);
+  };
+  /** Espera a leitura `number`, com o que ela pôs na tela, e diz o que custou. */
+  const reread = async (number) => {
+    await run('tasks.length = 0');
+    await until(`a leitura ${number}`, `reads === ${number}`, 60_000);
+    const known = await run('globalThis.known ?? 0');
+    await until('as fichas na tela', `ui.known() > ${known}`, 60_000);
+    await sleep(1000);
+    const { took, longest } = await look(`(() => {
+      const took = tasks.map((task) => task.duration);
+      globalThis.known = ui.known();
+      return { took: took.reduce((sum, one) => sum + one, 0), longest: Math.max(0, ...took) };
+    })()`);
+    console.log(`  leitura ${number}: a página ocupada por ${Math.round(took)} ms, ${Math.round(longest)} ms de uma vez`);
+  };
+  // Quantas cartas já estão no trecho das que têm tipo.
+  await run(`ui.known = () => {
+    const title = [...document.querySelectorAll('.rule-label')].map(ui.text).find((title) => title.startsWith('Mágicas instantâneas'));
+    return Number((title?.split(' · ')[1] ?? '0').replace(/\\D/g, ''));
+  }`);
+
+  // No meio da lista, com o foco na primeira linha à vista.
+  await run('scrollTo(0, 60000)');
+  await sleep(500);
+  await run(`(() => {
+    const line = [...document.querySelectorAll('.line')].find((line) => line.getBoundingClientRect().top > 60);
+    line.querySelector('.card-open').focus({ preventScroll: true });
+    globalThis.mine = line.dataset.key;
+  })()`);
+  const where = () => look(`(() => {
+    const top = document.querySelector('.line[data-key="' + mine + '"]')?.getBoundingClientRect().top;
+    return { top, isFocused: document.activeElement.closest('.line')?.dataset.key === mine };
+  })()`);
+  const before = await where();
+  const isStill = async (what) => {
+    const { top, isFocused } = await where();
+    expect(`${what}, a mesma linha no mesmo lugar`, true, Math.abs(top - before.top) <= 2);
+    expect(`${what}, o foco na mesma linha`, true, isFocused);
+  };
+
+  await learn();
+  await reread(2);
+  await isStill('com as fichas novas');
+
+  // Com uma carta aberta, vários lotes dão uma leitura só.
+  await run(`document.activeElement.click()`);
+  await until('a carta aberta', 'ui.isOpen()');
+  const viewed = await run('ui.viewed()');
+  for (let batch = 0; batch < 3; batch += 1) await learn();
+  await reread(3);
+  expect('a carta ampliada não troca', viewed, await run('ui.viewed()'));
+  await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await until('a carta fechada', '!ui.isOpen()');
+  await sleep(300);
+  await isStill('com a carta fechada');
+
+  await sleep(15_000);
+  expect('sem ficha nova, nenhuma leitura', 3, await run('reads'));
+
+  // A internet cai depois de mais um lote: a busca acaba, e a lista se lê uma última vez.
+  await run('globalThis.isOffline = true; learns.shift()()');
+  const end = Date.now();
+  await reread(4);
+  console.log(`  a última veio em ${Date.now() - end} ms`);
+  await sleep(12_000);
+  expect('acabou a busca, e não se lê mais', 4, await run('reads'));
+  await isStill('no fim');
+  const gaps = await look('times.slice(1).map((time, at) => Math.round(time - times[at]))');
+  expect('entre as leituras do meio, dez segundos ou mais', true, gaps.slice(0, 2).every((gap) => gap >= 10_000));
+  console.log(`  entre uma leitura e outra: ${gaps.join(', ')} ms`);
+  runs += 1;
+};
+
 try {
   await withChrome(process.argv[2] ?? 'dist', prove);
+  for (const lines of [4_000, LINES]) await withChrome(process.argv[2] ?? 'dist', arriving(lines));
+  if (runs !== 2) throw new Error('as fichas não foram provadas');
   if (!hasRun) throw new Error('não rodou');
   if (errors.length) throw new Error(`erros no console: ${errors.join('; ')}`);
 } catch (error) {
