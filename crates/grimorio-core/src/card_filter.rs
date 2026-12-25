@@ -245,6 +245,29 @@ impl CollectionIndex {
         index
     }
 
+    /// Este índice, sem os decks, para `cards`. `was` diz a posição que cada uma tinha aqui, e
+    /// `None` a da que é nova ou mudou de nome ou de ficha: só os nomes dessas se dobram de novo.
+    #[must_use]
+    pub fn changed(&self, cards: &[CollectionCard], was: &[Option<usize>]) -> Self {
+        let lines = cards.iter().zip(was).map(|(card, was)| {
+            let old = was.and_then(|at| self.lines.get(at));
+            Line {
+                names: old.map_or_else(
+                    || searchable_names(&card.name, card.printing.as_ref()),
+                    |old| old.names.clone(),
+                ),
+                cards: Vec::new(),
+                doubts: Vec::new(),
+                is_unknown: card.printing.is_none(),
+            }
+        });
+        Self {
+            lines: lines.collect(),
+            decks: None,
+            unidentified: Vec::new(),
+        }
+    }
+
     /// `cards` são as mesmas de [`Self::new`], na mesma ordem.
     pub fn filter(
         &self,
