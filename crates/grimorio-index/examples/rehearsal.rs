@@ -2,25 +2,30 @@
 //! texto de propósito e conta o que as regras respondem.
 //!
 //! Mede as regras, e não a câmera: os estragos são inventados e vêm todos na mesma conta. Quanto
-//! o leitor erra de verdade, e como, só as fotos dizem.
+//! o leitor erra de verdade, e como, só as fotos dizem. O texto sai do próprio índice, e por isso
+//! um rodapé errado nele não aparece aqui.
 //!
 //! Uso: `cargo run --release -p grimorio-index --example rehearsal -- <impressões> <pasta dos
 //! nomes> [<uma em cada quantas>]`
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::env;
 use std::error::Error;
+use std::fs;
 use std::path::Path;
 use std::thread;
 use std::time::Instant;
 
 use grimorio_core::scan::{
-    CardNo, CardReading, FrameText, Limits, Outcome, PATIENCE_MS, Print, ScanIndex, ScanMode,
-    TextLine,
+    CardNo, CardReading, Decision, FrameText, Limits, Outcome, PATIENCE_MS, Print, PrintKind,
+    ScanIndex, ScanMode, TextLine, Why,
 };
 use grimorio_store::{CardFolder, PrintFile};
 use rusqlite::{Connection, OpenFlags};
 
+/// Os nomes em português, pelo `oracle_id`.
+type Names = BTreeMap<String, String>;
 type Failure = Box<dyn Error + Send + Sync>;
 
 /// Quando o rodapé ganhou o código da edição, e quando o número passou a quatro sinais. Supostas
@@ -66,10 +71,12 @@ struct Text {
     /// Vazio antes de 2014.
     code: String,
     lang: &'static str,
+    /// O nome da carta em português, e se esta impressão saiu em português.
+    portuguese: Option<(String, bool)>,
 }
 
 impl Text {
-    fn new(print: &Print, dice: &mut Dice) -> Option<Self> {
+    fn new(print: &Print, translated: &Names, dice: &mut Dice) -> Option<Self> {
         let digits = &print.printed_number;
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -92,6 +99,10 @@ impl Text {
                 String::new()
             },
             lang: "EN",
+            portuguese: translated.get(&print.oracle_id).map(|name| {
+                let is_its = print.langs.iter().any(|lang| lang.lang == "pt");
+                (name.clone(), is_its)
+            }),
         })
     }
 
@@ -137,6 +148,16 @@ enum Damage {
     CutRight,
     NoSecondLine,
     NameChanged,
+    FirstCutLeft,
+    FirstCutRight,
+    SecondCutLeft,
+    SecondCutRight,
+    YearAfter,
+    YearBefore,
+    Portuguese,
+    PortugueseOfOther,
+    TwoChanged,
+    TwoChangedTwice,
     NumberChangedTwice,
     NumberLostTwice,
     CodeChangedTwice,
@@ -152,7 +173,7 @@ enum Damage {
 
 use Damage as D;
 
-const DAMAGES: [(Damage, &str); 32] = [
+const DAMAGES: [(Damage, &str); 42] = [
     (D::None, "nenhum"),
     (D::NumberChanged, "número: um sinal trocado"),
     (D::NumberLost, "número: um sinal perdido"),
@@ -174,6 +195,22 @@ const DAMAGES: [(Damage, &str); 32] = [
     (D::CutRight, "rodapé cortado à direita"),
     (D::NoSecondLine, "sem a linha do código"),
     (D::NameChanged, "nome a uma letra"),
+    (D::FirstCutLeft, "linha do número cortada à esquerda"),
+    (D::FirstCutRight, "linha do número cortada à direita"),
+    (D::SecondCutLeft, "linha do código cortada à esquerda"),
+    (D::SecondCutRight, "linha do código cortada à direita"),
+    (D::YearAfter, "ano depois do número"),
+    (D::YearBefore, "ano antes do número"),
+    (D::Portuguese, "nome em português, impressão que o tem"),
+    (
+        D::PortugueseOfOther,
+        "nome em português, rodapé de impressão sem português",
+    ),
+    (D::TwoChanged, "número: dois algarismos trocados"),
+    (
+        D::TwoChangedTwice,
+        "dois quadros, os mesmos dois algarismos trocados",
+    ),
     (
         D::NumberChangedTwice,
         "dois quadros, o mesmo sinal trocado no número",
@@ -208,8 +245,26 @@ const DAMAGES: [(Damage, &str); 32] = [
     (D::TokenWithoutFooter, "ficha igual à carta, sem o rodapé"),
 ];
 
-/// Aqui o que está na câmera não é carta: entrar é sempre errado.
-const TOKENS: [Damage; 3] = [D::Token, D::TokenWithoutLetter, D::TokenWithoutFooter];
+/// O que está na câmera.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Truth {
+    /// A impressão do rodapé.
+    Print,
+    /// Uma ficha: entrar é sempre errado, e a pergunta tem de dizer que pode ser ficha.
+    Token,
+    /// Uma impressão em português da mesma carta, que não é a do rodapé.
+    Portuguese,
+}
+
+impl Damage {
+    fn truth(self) -> Truth {
+        match self {
+            D::Token | D::TokenWithoutLetter | D::TokenWithoutFooter => Truth::Token,
+            D::PortugueseOfOther => Truth::Portuguese,
+            _ => Truth::Print,
+        }
+    }
+}
 
 const DIGITS: &str = "0123456789";
 const SIGNS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -224,6 +279,30 @@ fn changed(text: &str, signs: &str, dice: &mut Dice) -> String {
     let all = text.chars().enumerate();
     all.map(|(place, sign)| if place == at { new } else { sign })
         .collect()
+}
+
+/// Dois lugares diferentes.
+fn two_changed(text: &str, dice: &mut Dice) -> String {
+    let differ = |one: &str| {
+        one.chars()
+            .zip(text.chars())
+            .filter(|(a, b)| a != b)
+            .count()
+    };
+    let mut new = changed(text, DIGITS, dice);
+    while differ(&new) < 2 {
+        new = changed(&new, DIGITS, dice);
+    }
+    new
+}
+
+fn cut(line: &str, is_left: bool, gone: usize) -> String {
+    let left = line.chars().count().saturating_sub(gone);
+    if is_left {
+        line.chars().skip(gone).collect()
+    } else {
+        line.chars().take(left).collect()
+    }
 }
 
 fn lost(text: &str, dice: &mut Dice) -> String {
@@ -323,16 +402,44 @@ fn shots(
         D::CutLeft | D::CutRight => {
             let most = right.lines()[0].chars().count();
             let gone = 1 + dice.below(most - 1);
-            let cut = |line: String| -> String {
-                let left = line.chars().count().saturating_sub(gone);
-                if damage == D::CutLeft {
-                    line.chars().skip(gone).collect()
-                } else {
-                    line.chars().take(left).collect()
-                }
-            };
-            lines(right.lines().into_iter().map(cut).collect())
+            let is_left = damage == D::CutLeft;
+            lines(
+                right
+                    .lines()
+                    .iter()
+                    .map(|line| cut(line, is_left, gone))
+                    .collect(),
+            )
         }
+        D::FirstCutLeft | D::FirstCutRight | D::SecondCutLeft | D::SecondCutRight => {
+            let mut all = right.lines();
+            let at = usize::from(matches!(damage, D::SecondCutLeft | D::SecondCutRight));
+            let line = all.get_mut(at)?;
+            let gone = 1 + dice.below(line.chars().count() - 1);
+            let is_left = matches!(damage, D::FirstCutLeft | D::SecondCutLeft);
+            *line = cut(line, is_left, gone);
+            lines(all)
+        }
+        D::YearAfter | D::YearBefore => {
+            let mut all = right.lines();
+            all[0] = if damage == D::YearAfter {
+                format!("{} 2026", all[0])
+            } else {
+                format!("2026 {}", all[0])
+            };
+            lines(all)
+        }
+        D::Portuguese | D::PortugueseOfOther => {
+            let (name, is_its) = right.portuguese.as_ref()?;
+            (*is_its == (damage == D::Portuguese)).then_some(())?;
+            let text = with(&|text| {
+                text.name.clone_from(name);
+                text.lang = "PT";
+            });
+            vec![shot(&text)]
+        }
+        D::TwoChanged => vec![shot(&number(two_changed(&right.number, dice)))],
+        D::TwoChangedTwice => vec![shot(&number(two_changed(&right.number, dice))); 2],
         D::NoSecondLine => {
             has_code?;
             lines(vec![right.lines().swap_remove(0)])
@@ -412,19 +519,21 @@ struct Tally {
     right: u32,
     asked: u32,
     asked_without: u32,
+    silent: u32,
     wrong: u32,
     examples: Vec<String>,
 }
 
 impl Tally {
     fn total(&self) -> u32 {
-        self.right + self.asked + self.asked_without + self.wrong
+        self.right + self.asked + self.asked_without + self.silent + self.wrong
     }
 
     fn join(&mut self, other: Self) {
         self.right += other.right;
         self.asked += other.asked;
         self.asked_without += other.asked_without;
+        self.silent += other.silent;
         self.wrong += other.wrong;
         self.examples.extend(other.examples);
         self.examples.truncate(EXAMPLES);
@@ -433,19 +542,61 @@ impl Tally {
 
 type Tallies = BTreeMap<(bool, Damage), Tally>;
 
+/// Por que se pergunta sem estrago nenhum, e quantas impressões de cada época.
+type Reasons = BTreeMap<String, [u32; 3]>;
+
+const ERAS: [&str; 3] = ["até jul/2014", "de 2014 a 2022", "de fev/2023 em diante"];
+
+fn era(print: &Print) -> usize {
+    let date = &*print.released_at;
+    usize::from(date >= WITH_CODE) + usize::from(date >= FOUR_SIGNS)
+}
+
+fn reason(print: &Print, decision: &Decision, index: &PrintFile) -> Result<&'static str, Failure> {
+    if matches!(decision.outcome, Outcome::Enter(_)) {
+        return Ok("entrou");
+    }
+    if era(print) == 0 {
+        return Ok("o rodapé não traz o código da edição");
+    }
+    Ok(match decision.why {
+        Why::TwinPrintings => {
+            let twins = index.at(&print.printed_set, &print.printed_number)?;
+            let has = |kind| twins.iter().any(|twin| twin.kind == kind);
+            match (has(PrintKind::Promo), has(PrintKind::Reprint)) {
+                (true, true) => "mesmo rodapé: promo e The List ou parecida",
+                (true, false) => "mesmo rodapé: promo",
+                (false, true) => "mesmo rodapé: The List ou parecida",
+                (false, false) => "mesmo rodapé: outra versão comum",
+            }
+        }
+        Why::NearPrinting => "outra impressão da carta a um sinal",
+        Why::TokenFooter => "ficha igual",
+        Why::SeveralCards => "nome de mais de uma carta",
+        Why::NeedsAnotherFrame => "nome e rodapé não combinam",
+        Why::FooterOfAnotherCard | Why::NameNotRead => "o nome não se reconheceu",
+        Why::ApproximateFooter | Why::FooterNotInIndex => "o rodapé não se reconheceu",
+        Why::NoFooter => "não se achou número no rodapé",
+        Why::TotalDiffers => "o total não é o da edição",
+        _ => "outro motivo",
+    })
+}
+
 /// Uma parte das cartas. As outras partes ficam com as outras.
 fn rehearse(
     index: &PrintFile,
     cards: &[Vec<Print>],
+    translated: &Names,
     part: usize,
     parts: usize,
-) -> Result<Tallies, Failure> {
+) -> Result<(Tallies, Reasons), Failure> {
     let mut all = Tallies::new();
+    let mut reasons = Reasons::new();
     for (at, prints) in cards.iter().enumerate().skip(part).step_by(parts) {
         for (place, print) in prints.iter().enumerate() {
             let seed = u64::try_from(at * 1_000 + place)?;
             let mut dice = Dice(seed.wrapping_mul(0x2545_f491_4f6c_dd1d));
-            let Some(right) = Text::new(print, &mut dice) else {
+            let Some(right) = Text::new(print, translated, &mut dice) else {
                 continue;
             };
             // Outra carta que também tenha rodapé que se leia.
@@ -453,7 +604,7 @@ fn rehearse(
                 let prints = &cards[dice.below(cards.len())];
                 let other = &prints[dice.below(prints.len())];
                 if other.card != print.card
-                    && let Some(text) = Text::new(other, &mut dice)
+                    && let Some(text) = Text::new(other, translated, &mut dice)
                 {
                     break text;
                 }
@@ -461,68 +612,80 @@ fn rehearse(
             let sister = &prints[dice.below(prints.len())];
             let is_apart = (&sister.printed_set, &sister.printed_number)
                 != (&print.printed_set, &print.printed_number);
-            let sister = Text::new(sister, &mut dice).filter(|_| is_apart);
+            let sister = Text::new(sister, translated, &mut dice).filter(|_| is_apart);
             for (damage, _) in DAMAGES {
-                if TOKENS.contains(&damage) && !print.has_token {
+                if damage.truth() == Truth::Token && !print.has_token {
                     continue;
                 }
                 let Some(shots) = shots(&right, &other, sister.as_ref(), damage, &mut dice) else {
                     continue;
                 };
-                // Da ficha, nenhuma impressão é a certa.
-                let right_print = (print, !TOKENS.contains(&damage));
                 let mut reading = CardReading::default();
                 for (seq, shot) in (0..).zip(&shots) {
                     reading.push(&frame(seq, shot), index);
                 }
                 for mode in [ScanMode::Printing, ScanMode::Name] {
+                    let decision = decide(&reading, index, mode, false)?;
                     let tally = all.entry((mode == ScanMode::Name, damage)).or_default();
-                    count(tally, &reading, index, mode, right_print, &shots)?;
+                    count(tally, &decision, damage.truth(), print, &shots);
+                    if (mode, damage) == (ScanMode::Printing, D::None) {
+                        let mut add = |reason: &str| {
+                            reasons.entry(reason.to_owned()).or_default()[era(print)] += 1;
+                        };
+                        add(reason(print, &decision, index)?);
+                        let promised = decide(&reading, index, mode, true)?;
+                        if matches!(promised.outcome, Outcome::Enter(_)) {
+                            add(PROMISED);
+                        }
+                    }
                 }
             }
         }
     }
-    Ok(all)
+    Ok((all, reasons))
 }
 
-fn count(
-    tally: &mut Tally,
+/// Não é motivo: conta as que entrariam com a promessa.
+const PROMISED: &str = "(entrariam, com a promessa de que na pilha não há promo nem The List)";
+
+/// Depois da espera: a resposta que a pessoa vê.
+fn decide(
     reading: &CardReading,
     index: &PrintFile,
     mode: ScanMode,
-    (right, is_card): (&Print, bool),
-    shots: &[Shot],
-) -> Result<(), Failure> {
+    no_promos: bool,
+) -> Result<Decision, Failure> {
     let limits = Limits {
         mode,
         set: None,
-        no_promos: false,
+        no_promos,
         patience_ms: PATIENCE_MS,
     };
-    // Depois da espera: a resposta que a pessoa vê.
-    let decision = reading.decide(10_000, index, &limits, &[])?;
-    let is_right = |print: &Print| (&print.set, &print.number) == (&right.set, &right.number);
-    let entered = match &decision.outcome {
-        Outcome::Enter(print) => Some((
-            is_card && is_right(print),
-            &print.name,
-            &print.set,
-            &print.number,
-        )),
-        Outcome::EnterCard(card) => {
-            let is_right = is_card && card.card == right.card;
-            Some((is_right, &card.name, &right.set, &right.number))
+    Ok(reading.decide(10_000, index, &limits, &[])?)
+}
+
+fn count(tally: &mut Tally, decision: &Decision, truth: Truth, right: &Print, shots: &[Shot]) {
+    let is_right = |print: &Print| match truth {
+        Truth::Portuguese => print.langs.iter().any(|lang| lang.lang == "pt"),
+        _ => (&print.set, &print.number) == (&right.set, &right.number),
+    };
+    let (is_listed, entered) = match &decision.outcome {
+        Outcome::Enter(print) => (
+            is_right(print),
+            Some((&print.name, &*print.set, &*print.number)),
+        ),
+        Outcome::EnterCard(card) => (card.card == right.card, Some((&card.name, "", ""))),
+        Outcome::AskPrint { prints, .. } => (prints.iter().any(is_right), None),
+        Outcome::AskCard { cards, .. } => (cards.iter().any(|card| card.card == right.card), None),
+        Outcome::NoAnswer => {
+            tally.silent += 1;
+            return;
         }
-        _ => None,
     };
-    let is_listed = match &decision.outcome {
-        Outcome::AskPrint { prints, .. } => prints.iter().any(is_right),
-        Outcome::AskCard { cards, .. } => cards.iter().any(|card| card.card == right.card),
-        _ => false,
-    };
+    let is_token = truth == Truth::Token;
     match entered {
-        Some((true, ..)) => tally.right += 1,
-        Some((false, name, set, number)) => {
+        Some(_) if is_listed && !is_token => tally.right += 1,
+        Some((name, set, number)) => {
             tally.wrong += 1;
             if tally.examples.len() < EXAMPLES {
                 tally.examples.push(format!(
@@ -531,10 +694,9 @@ fn count(
                 ));
             }
         }
-        None if is_listed => tally.asked += 1,
+        None if is_listed && (!is_token || decision.maybe_token) => tally.asked += 1,
         None => tally.asked_without += 1,
     }
-    Ok(())
 }
 
 /// Quanto custa procurar um nome entre todos: o certo e o que tem uma letra errada.
@@ -575,9 +737,9 @@ fn show(all: &Tallies) {
     for (is_name, title) in [(false, "Modo da impressão"), (true, "Modo do nome")] {
         println!("\n## {title}\n");
         println!(
-            "| Estrago | Ensaios | Entrou certo | Perguntou, com a certa | Perguntou, sem a certa | Entrou errado |"
+            "| Estrago | Ensaios | Entrou certo | Perguntou, com a certa | Perguntou, sem a certa | Sem resposta | Entrou errado |"
         );
-        println!("|---|---|---|---|---|---|");
+        println!("|---|---|---|---|---|---|---|");
         let tallies = DAMAGES.iter().filter_map(|(damage, label)| {
             let tally = all.get(&(is_name, *damage))?;
             Some((label, tally))
@@ -585,10 +747,11 @@ fn show(all: &Tallies) {
         for (label, tally) in tallies.clone() {
             let whole = tally.total();
             println!(
-                "| {label} | {whole} | {} | {} | {} | {} ({}) |",
+                "| {label} | {whole} | {} | {} | {} | {} | {} ({}) |",
                 percent(tally.right, whole),
                 percent(tally.asked, whole),
                 percent(tally.asked_without, whole),
+                percent(tally.silent, whole),
                 percent(tally.wrong, whole),
                 tally.wrong,
             );
@@ -602,6 +765,49 @@ fn show(all: &Tallies) {
     }
 }
 
+fn explain(reasons: &Reasons) {
+    println!("\n## Sem estrago nenhum, no modo da impressão\n");
+    println!("| Resposta | Todas | {} |", ERAS.join(" | "));
+    println!("|---|---|---|---|---|");
+    let mut all: Vec<_> = reasons.iter().collect();
+    all.sort_by_key(|(_, eras)| Reverse(eras.iter().sum::<u32>()));
+    let real = reasons.iter().filter(|(reason, _)| *reason != PROMISED);
+    let whole = real.fold([0; 3], |sum, (_, eras)| {
+        [0, 1, 2].map(|at| sum[at] + eras[at])
+    });
+    let show = |label: &str, eras: &[u32; 3]| {
+        let cell = |part: u32, whole: u32| format!("{part} ({})", percent(part, whole));
+        let eras_shown = [0, 1, 2].map(|at| cell(eras[at], whole[at])).join(" | ");
+        let sum = cell(eras.iter().sum(), whole.iter().sum());
+        println!("| {label} | {sum} | {eras_shown} |");
+    };
+    show("total", &whole);
+    for (reason, eras) in all {
+        show(reason, eras);
+    }
+}
+
+/// Os nomes em português que o índice de nomes tem.
+fn translated(folder: &Path) -> Result<Names, Failure> {
+    let mut all = Names::new();
+    for file in fs::read_dir(folder)? {
+        let conn = Connection::open_with_flags(file?.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut select = conn.prepare(
+            "SELECT lower(hex(c.oracle_id)), p.printed_name FROM printings p
+             JOIN cards c ON c.id = p.card
+             WHERE p.lang = 'pt' AND p.printed_name IS NOT NULL ORDER BY p.id",
+        )?;
+        for row in select.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))? {
+            let (id, name): (String, String) = row?;
+            let cuts = [0..8, 8..12, 12..16, 16..20, 20..32];
+            let id = cuts.map(|cut| id.get(cut).unwrap_or_default().to_owned());
+            let front = name.split(" // ").next().unwrap_or(&name);
+            all.entry(id.join("-")).or_insert(front.to_owned());
+        }
+    }
+    Ok(all)
+}
+
 fn main() -> Result<(), Failure> {
     let args: Vec<String> = env::args().skip(1).collect();
     let (prints, names, one_in) = match &args[..] {
@@ -609,6 +815,7 @@ fn main() -> Result<(), Failure> {
         [prints, names, one_in] => (Path::new(prints), names, one_in.parse::<u32>()?.max(1)),
         _ => return Err("uso: rehearsal <impressões> <pasta dos nomes> [<uma em cada>]".into()),
     };
+    let translated = &translated(Path::new(names))?;
     let names = CardFolder::new(names);
     let start = Instant::now();
     let index = PrintFile::open(prints, &names)?;
@@ -634,11 +841,19 @@ fn main() -> Result<(), Failure> {
     let parts = thread::available_parallelism()?.get().min(8);
     let start = Instant::now();
     let cards = &cards[..];
-    let done: Vec<Result<Tallies, Failure>> = thread::scope(|scope| {
+    let done: Vec<Result<_, Failure>> = thread::scope(|scope| {
         let work = |part| {
             let names = &names;
             // O arquivo aberto não passa de uma linha de execução para outra.
-            scope.spawn(move || rehearse(&PrintFile::open(prints, names)?, cards, part, parts))
+            scope.spawn(move || {
+                rehearse(
+                    &PrintFile::open(prints, names)?,
+                    cards,
+                    translated,
+                    part,
+                    parts,
+                )
+            })
         };
         let all: Vec<_> = (0..parts).map(work).collect();
         let lost = || Err("uma parte do ensaio caiu".into());
@@ -646,13 +861,19 @@ fn main() -> Result<(), Failure> {
         all.map(|part| part.join().unwrap_or_else(|_| lost()))
             .collect()
     });
-    let mut all = Tallies::new();
+    let (mut all, mut reasons) = (Tallies::new(), Reasons::new());
     for part in done {
-        for (key, tally) in part? {
+        let (tallies, found) = part?;
+        for (key, tally) in tallies {
             all.entry(key).or_default().join(tally);
+        }
+        for (reason, eras) in found {
+            let sum = reasons.entry(reason).or_insert([0; 3]);
+            *sum = [0, 1, 2].map(|at| sum[at] + eras[at]);
         }
     }
     println!("ensaio: {} s em {parts} partes", start.elapsed().as_secs());
+    explain(&reasons);
     show(&all);
     Ok(())
 }
