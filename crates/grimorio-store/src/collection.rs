@@ -411,7 +411,8 @@ impl Store {
         from: &Place,
         proxies: bool,
     ) -> Outcome<Withdrawn> {
-        let (lines, written) = self.change_with(|tx, touched| {
+        let mut lines = Vec::with_capacity(asked.len());
+        let written = self.change(|tx, touched| {
             let cards: Vec<_> = asked.iter().map(|asked| asked.card.clone()).collect();
             let owners = Owners::find(tx, &cards)?;
             let wanted: BTreeSet<Card> = cards.iter().map(|card| owners.of(card)).collect();
@@ -428,7 +429,6 @@ impl Store {
                 // Reais antes de proxies, comuns antes de foil. Depois, a mais antiga.
                 cards.sort_by_key(|card| (card.proxy, finish_order(card.finish)));
             }
-            let mut lines = Vec::with_capacity(asked.len());
             for (asked, card) in asked.iter().zip(&cards) {
                 let mut line = WithdrawnLine {
                     taken: Vec::new(),
@@ -451,7 +451,7 @@ impl Store {
                 }
                 lines.push(line);
             }
-            Ok(lines)
+            Ok(())
         })?;
         Ok(Withdrawn { lines, written })
     }
@@ -461,26 +461,28 @@ impl Store {
         &mut self,
         work: impl FnOnce(&Connection, &mut Touched) -> Outcome<()>,
     ) -> Outcome<CollectionWritten> {
-        self.change_with(work).map(|((), written)| written)
+        let mut work = Some(work);
+        self.change_by(&mut |tx, touched| work.take().map_or(Ok(()), |work| work(tx, touched)))
     }
 
-    fn change_with<T>(
+    /// Uma cópia só no WebAssembly, e não uma por gravação.
+    fn change_by(
         &mut self,
-        work: impl FnOnce(&Connection, &mut Touched) -> Outcome<T>,
-    ) -> Outcome<(T, CollectionWritten)> {
-        let (value, mut written, id, lines) = self.write(|tx| {
+        work: &mut dyn FnMut(&Connection, &mut Touched) -> Outcome<()>,
+    ) -> Outcome<CollectionWritten> {
+        let (mut written, id, lines) = self.write(|tx| {
             let mut touched = Touched {
                 before: Some(BTreeMap::new()),
                 ..Touched::default()
             };
-            let value = work(tx, &mut touched)?;
+            work(tx, &mut touched)?;
             let before = touched.before.take().unwrap_or_default();
             let written = touched.finish(tx)?;
             let lines = compare(before, &written);
             let id = tx
                 .query_row(&format!("SELECT {UUID}"), [], |row| row.get(0))
                 .map_err(failed)?;
-            Ok((value, written, WriteId(id), lines))
+            Ok((written, WriteId(id), lines))
         })?;
         let shown = lines.iter();
         let shown = shown.map(|(id, kept)| (id.clone(), kept.line.clone()));
@@ -489,7 +491,7 @@ impl Store {
             writes: vec![id.clone()],
         });
         self.undo.keep(id, lines);
-        Ok((value, written))
+        Ok(written)
     }
 }
 
