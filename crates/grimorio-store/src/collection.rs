@@ -882,7 +882,7 @@ impl Touched {
     }
 
     /// Põe em `line` cópias que saíram de `from`, que continua com o resto. Só a linha
-    /// nova leva as etiquetas: a que já existe fica com as dela, para que mover de
+    /// nova leva a data de entrada e as etiquetas: a que já existe fica com as dela, para que mover de
     /// volta não mude nenhuma das duas.
     ///
     /// Devolve a linha em que entraram, e se ela é nova.
@@ -895,7 +895,8 @@ impl Touched {
         let (id, is_new) = self.put(conn, line)?;
         if is_new {
             conn.prepare_cached(
-                "UPDATE collection SET tags = (SELECT tags FROM collection WHERE id = ?2)
+                "UPDATE collection SET (added_at, tags) =
+                   (SELECT added_at, tags FROM collection WHERE id = ?2)
                  WHERE id = ?1",
             )
             .and_then(|mut update| update.execute([&id.0, &from.0]))

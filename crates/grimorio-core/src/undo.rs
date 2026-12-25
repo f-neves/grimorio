@@ -74,13 +74,16 @@ impl CollectionUndo {
     ///
     /// # Errors
     ///
-    /// Algo mudou uma das linhas entre as duas: não se juntam, e `later` volta como veio.
+    /// Algo mudou uma das linhas entre as duas, ou os dois têm uma gravação em comum: não se
+    /// juntam, e `later` volta como veio.
     pub fn then(mut self, later: Self) -> Result<Self, Self> {
         let follows = later.lines.iter().all(|(id, next)| {
             let line = self.lines.get(id);
             line.is_none_or(|line| line.now == next.was)
         });
-        if !follows {
+        // Desfeita duas vezes, a mesma gravação criaria cópias.
+        let is_repeated = later.writes.iter().any(|id| self.writes.contains(id));
+        if !follows || is_repeated {
             return Err(later);
         }
         for (id, next) in later.lines {
@@ -168,6 +171,17 @@ mod tests {
         let both = one.then(of("dois", undo(&[("a", 5, 4)]))).unwrap();
         assert!(both.is_empty());
         assert_eq!(both.writes, ["um", "dois"].map(|id| WriteId(id.to_owned())));
+    }
+
+    #[test]
+    fn the_same_write_does_not_join_twice() {
+        let of = |names: &[&str], lines| CollectionUndo {
+            writes: names.iter().map(|id| WriteId((*id).to_owned())).collect(),
+            ..undo(lines)
+        };
+        let one = of(&["um"], &[("a", 5, 4)]);
+        let both = one.clone().then(of(&["dois"], &[("a", 4, 5), ("b", 3, 2)]));
+        assert_eq!(both.unwrap().then(one.clone()), Err(one));
     }
 
     #[test]

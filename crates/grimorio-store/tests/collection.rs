@@ -68,9 +68,11 @@ battery! {
     editing_with_a_new_oracle_id
     random_writes
     editing_some_copies
+    parted_copies_keep_the_date
     undoing_each_change
     undoing_a_join
     undoing_after_a_change
+    undoing_a_write_twice
     undoing_what_the_bank_did_not_give
     undoing_and_the_card_data
     undoing_random_writes
@@ -284,6 +286,7 @@ fn moving_some_copies(file: &File) {
     let mut store = file.store();
     let case = place(&mut store, "Caixa");
     let ids = add(&mut store, &[times(3, worn(opt())), at(&case, opt())]);
+    let mut store = dated(store, "TRUE");
     store.set_for_trade(&ids[..1], true).unwrap();
     let conn = store.into_connection();
     conn.execute_batch("UPDATE collection SET tags = '[\"ramp\"]' WHERE condition = 'HP'")
@@ -1773,6 +1776,7 @@ fn part_of(card: &CollectionCardId, quantity: u32) -> CopiesEdit {
 fn editing_some_copies(file: &File) {
     let mut store = file.store();
     let ids = add(&mut store, &[times(4, opt()), times(2, worn(opt()))]);
+    let mut store = dated(store, "TRUE");
     tag(&mut store, &ids[0], "ramp");
     tag(&mut store, &ids[1], "draw");
     let before = all(&store);
@@ -1850,6 +1854,57 @@ fn editing_some_copies(file: &File) {
     };
     store.edit_collection_copies(&foil).unwrap();
     assert_eq!(lines(&store)[2..], ["1 Negate-a NM", "1 Negate-a NM foil"]);
+}
+
+/// As linhas entraram há muito tempo, e no mesmo instante.
+fn dated(store: Store, filter: &str) -> Store {
+    let conn = store.into_connection();
+    let sql = format!("UPDATE collection SET added_at = 1000 WHERE {filter}");
+    conn.execute_batch(&sql).unwrap();
+    Store::new(conn).unwrap()
+}
+
+/// São as mesmas cartas de papel: trocar de caixa não muda quando elas entraram.
+fn parted_copies_keep_the_date(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let ids = add(&mut store, &[times(4, opt()), at(&case, worn(opt()))]);
+    let mut store = dated(store, "condition = 'NM'");
+    let some = SomeCopies {
+        card: ids[0].clone(),
+        quantity: 1,
+    };
+    let moved = store.move_collection_copies(&[some], Some(&case)).unwrap();
+    let foil = CopiesEdit {
+        finish: Some(CardFinish::Foil),
+        ..part_of(&ids[0], 1)
+    };
+    let edited = store.edit_collection_copies(&foil).unwrap();
+    for written in [moved, edited] {
+        let dates: Vec<_> = written.changed.iter().map(|card| card.added_at).collect();
+        assert_eq!(dates, [1000, 1000]);
+    }
+    // A que já havia fica com a dela.
+    let date = |store: &Store| {
+        let cards = all(store);
+        let card = cards.iter().find(|card| card.id == ids[1]).unwrap();
+        (card.quantity, card.added_at)
+    };
+    let (copies, entered) = date(&store);
+    let some = CopiesEdit {
+        condition: Some(CardCondition::HeavilyPlayed),
+        ..part_of(&ids[0], 1)
+    };
+    store.edit_collection_copies(&some).unwrap();
+    let loose = all(&store)
+        .into_iter()
+        .find(|card| card.location.is_none() && card.condition == CardCondition::HeavilyPlayed);
+    let some = SomeCopies {
+        card: loose.unwrap().id,
+        quantity: 1,
+    };
+    store.move_collection_copies(&[some], Some(&case)).unwrap();
+    assert_eq!(date(&store), (copies + 1, entered));
 }
 
 type Change = fn(&mut Store, &[CollectionCardId], &LocationId) -> CollectionWritten;
@@ -2061,6 +2116,37 @@ fn undoing_what_the_bank_did_not_give(file: &File) {
         assert_eq!(all(&store), before);
     }
     store.restore_collection(&right).unwrap();
+}
+
+/// A mesma gravação duas vezes, com outra no meio que devolve a linha ao que era.
+fn undoing_a_write_twice(file: &File) {
+    let mut store = file.store();
+    let (case, binder) = (place(&mut store, "Caixa"), place(&mut store, "Fichário"));
+    let ids = add(&mut store, &[times(5, opt()), times(3, at(&case, opt()))]);
+    let one = |card: &CollectionCardId| SomeCopies {
+        card: card.clone(),
+        quantity: 1,
+    };
+    let first = undone(store.set_collection_quantity(&ids[0], 4).unwrap());
+    let second = undone(store.move_collection_copies(&[one(&ids[1])], None).unwrap());
+    store
+        .move_collection_copies(&[one(&ids[0])], Some(&binder))
+        .unwrap();
+    let before = all(&store);
+    let copies = |store: &Store| store.shelves().unwrap().all.copies;
+    assert_eq!(copies(&store), 7);
+
+    let both = first.clone().then(second).unwrap();
+    assert_eq!(both.clone().then(first.clone()), Err(first.clone()));
+    // O que `then` daria se juntasse.
+    let mut twice = both;
+    let line = first.lines[&ids[0]].clone();
+    twice.lines.insert(ids[0].clone(), line);
+    twice.writes.extend(first.writes);
+    let result = store.restore_collection(&twice);
+    assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
+    assert_eq!(all(&store), before);
+    assert_eq!(copies(&store), 7);
 }
 
 /// A ficha que chega no meio não conta como mudança, e vale na linha que volta.
