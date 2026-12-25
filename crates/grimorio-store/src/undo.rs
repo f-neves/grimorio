@@ -1,7 +1,7 @@
 //! As gravações da coleção que ainda se podem desfazer. Ficam na memória: o banco que reabre
 //! não desfaz o que veio antes.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use grimorio_core::collection::CollectionCardId;
 use grimorio_core::storage::StoreError;
@@ -58,7 +58,12 @@ impl Ledger {
     /// ou a menos criaria cópias.
     pub(crate) fn find(&self, undo: &CollectionUndo) -> Outcome<KeptLines> {
         let mut all = KeptLines::new();
+        let mut seen = BTreeSet::new();
         for id in &undo.writes {
+            // Desfeita duas vezes, a mesma gravação criaria cópias.
+            if !seen.insert(&id.0) {
+                return Err(altered());
+            }
             let write = self.writes.iter().find(|(write, _)| write == id);
             let (_, lines) = write.ok_or(StoreError::CannotUndo)?;
             for (id, next) in lines {
