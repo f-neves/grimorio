@@ -101,9 +101,19 @@ async fn backup_code() -> Result<BackupView, SplitLoaderError> {
     Ok(import_backup)
 }
 
-/// Desenha a coleção: os locais, ou as cartas de um lugar. O número muda quando é preciso ler
-/// de novo.
-pub(crate) type CollectionView = fn(Option<Place>, CollectionStores, RwSignal<u32>) -> AnyView;
+/// O que faz a coleção ser lida de novo.
+#[derive(Clone, Copy)]
+pub(crate) struct Changes {
+    /// Quantas vezes o que está na tela pode ter deixado de valer. Lê já.
+    pub(crate) again: RwSignal<u32>,
+    /// Quantos lotes de fichas já chegaram da internet. Lê com calma: vem um por segundo.
+    pub(crate) arrived: RwSignal<u32>,
+    /// Quantas buscas de fichas estão em curso.
+    pub(crate) fetching: RwSignal<u32>,
+}
+
+/// Desenha a coleção: os locais, ou as cartas de um lugar.
+pub(crate) type CollectionView = fn(Option<Place>, CollectionStores, Changes) -> AnyView;
 
 #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
 #[wasm_split(collection, wasm_split_path = leptos::wasm_split, fallible)]
@@ -316,8 +326,7 @@ impl BackupCode {
 pub(crate) struct CollectionCode {
     store: StoredValue<LoadCollection, LocalStorage>,
     part: Part<(CollectionView, CollectionStores)>,
-    /// Quantas vezes o que está na tela pode ter deixado de valer.
-    pub(crate) changes: RwSignal<u32>,
+    pub(crate) changes: Changes,
 }
 
 impl CollectionCode {
@@ -325,7 +334,11 @@ impl CollectionCode {
         Self {
             store: StoredValue::new_local(store),
             part: Part::new(),
-            changes: RwSignal::new(0),
+            changes: Changes {
+                again: RwSignal::new(0),
+                arrived: RwSignal::new(0),
+                fetching: RwSignal::new(0),
+            },
         }
     }
 
@@ -342,7 +355,7 @@ impl CollectionCode {
     }
 
     pub(crate) fn reread(self) {
-        self.changes.update(|changes| *changes += 1);
+        self.changes.again.update(|again| *again += 1);
     }
 }
 

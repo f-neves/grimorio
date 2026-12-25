@@ -1,13 +1,13 @@
 //! As fichas que faltam às cartas que chegaram só com o id da impressão: imagem, tipo e
 //! custo. Vêm da internet atrás de tudo o que a pessoa pede, e nada espera por elas.
 
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
-use grimorio_core::decks::DeckStore;
+use grimorio_core::{decks::DeckStore, search::Progress};
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
-    deck_code::{Code, CollectionCode, DeckCode},
+    deck_code::{Changes, Code, CollectionCode, DeckCode},
     deck_list::DeckList,
     open_deck::OpenDecks,
 };
@@ -41,11 +41,25 @@ impl CardData {
             if let Code::Ready((_, cards)) = code.get() {
                 data.is_wanted.set(false);
                 spawn_local(async move {
+                    let Changes {
+                        arrived, fetching, ..
+                    } = collection.changes;
+                    let before = arrived.get_untracked();
+                    let done = Cell::new(0);
+                    let progress = move |now: Progress| {
+                        if now.done > done.replace(now.done) {
+                            arrived.update(|arrived| *arrived += 1);
+                        }
+                    };
+                    fetching.update(|fetching| *fetching += 1);
                     // Cada lote já foi gravado: o que não veio agora fica para a próxima.
-                    cards.fetch_missing(Box::new(|_| {})).await;
-                    list.reread();
-                    open.reread();
-                    collection.reread();
+                    cards.fetch_missing(Box::new(progress)).await;
+                    fetching.update(|fetching| *fetching -= 1);
+                    if arrived.get_untracked() != before {
+                        list.reread();
+                        open.reread();
+                        collection.reread();
+                    }
                 });
             }
         });
