@@ -18,6 +18,7 @@ use grimorio_core::import::{
 use grimorio_core::storage::StoreError;
 use grimorio_core::tags::TagEdit;
 use grimorio_core::text::normalize_name;
+use grimorio_core::undo::CollectionUndo;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
@@ -334,6 +335,11 @@ impl Store {
             touched.write_lines(tx, changes)?;
             touched.finish(tx)
         })
+    }
+
+    /// Por enquanto nenhuma gravação traz o desfazer, e não há o que voltar.
+    pub fn restore_collection(&mut self, _: &CollectionUndo) -> Outcome<CollectionWritten> {
+        Err(StoreError::Invalid("o banco ainda não desfaz".into()))
     }
 
     pub fn set_for_trade(
@@ -713,6 +719,7 @@ impl Touched {
             changed: changed.collect::<Outcome<_>>()?,
             shelves: shelves(conn)?,
             removed: self.removed,
+            undo: None,
         })
     }
 }

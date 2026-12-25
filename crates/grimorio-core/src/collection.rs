@@ -10,6 +10,7 @@ use crate::decks::{DeckCardId, DeckId, Printing};
 use crate::import::{ImportConfirmation, ImportOverlap, ImportTotals};
 use crate::storage::Reply;
 use crate::tags::{TagEdit, TagKey};
+use crate::undo::CollectionUndo;
 
 /// Identificador de um local, um uuid criado no aparelho.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -177,6 +178,10 @@ pub struct CollectionWritten {
     pub removed: Vec<CollectionCardId>,
     /// Todas as contagens, já novas.
     pub shelves: Shelves,
+    /// Como desfazer. `None` na gravação que não se desfaz: excluir um local, esvaziar,
+    /// importar e o próprio desfazer. A linha que só ganhou a ficha não está nele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<CollectionUndo>,
 }
 
 /// Uma carta, em qualquer impressão. Sem `oracle_id`, é achada pelo nome.
@@ -433,6 +438,9 @@ pub trait CollectionStore {
         cards: Vec<CollectionCardId>,
         for_trade: bool,
     ) -> Reply<CollectionWritten>;
+    /// Volta as linhas ao que eram. Se alguma já não está como a gravação a deixou, é recusado
+    /// e nada muda. A linha pode voltar com outro id: vale o que vem na resposta.
+    fn restore(&self, undo: CollectionUndo) -> Reply<CollectionWritten>;
 }
 
 /// Listas e arquivos que entram na coleção guardada no aparelho.

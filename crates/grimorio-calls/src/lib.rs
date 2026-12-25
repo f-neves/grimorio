@@ -25,6 +25,7 @@ use grimorio_core::search::{
 };
 use grimorio_core::storage::{Reply, StoreError};
 use grimorio_core::tags::{Tag, TagChange, TagCreated, TagEdit, TagKey, TagStore};
+use grimorio_core::undo::CollectionUndo;
 #[cfg(feature = "store")]
 use grimorio_store::Store;
 use serde::de::DeserializeOwned;
@@ -279,6 +280,7 @@ calls! {
             |s| s.edit_collection(&edits);
         fn set_for_trade(cards: Vec<CollectionCardId>, for_trade: bool) -> CollectionWritten =
             |s| s.set_for_trade(&cards, for_trade);
+        fn restore(undo: CollectionUndo) -> CollectionWritten = |s| s.restore_collection(&undo);
         own {
             fn cards(&self, place: Place) -> Reply<CollectionRead> {
                 let reading = Reading::new(self);

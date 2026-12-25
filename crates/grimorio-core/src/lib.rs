@@ -22,4 +22,5 @@ pub mod search;
 pub mod storage;
 pub mod tags;
 pub mod text;
+pub mod undo;
 pub mod unicode;
