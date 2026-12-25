@@ -10,8 +10,8 @@ use grimorio_core::backup::{BackupAnswer, BackupEntered, BackupStore};
 use grimorio_core::collection::{
     CardInDecks, CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit,
     CollectionImport, CollectionPart, CollectionRead, CollectionStore, CollectionUse,
-    CollectionWritten, CsvAnswer, CsvCard, DeckCardCopies, ImportId, Imported, Location,
-    LocationId, NewCollectionCard, Place, Shelves, SomeCopies, Withdrawal, Withdrawn,
+    CollectionWritten, CopiesEdit, CsvAnswer, CsvCard, DeckCardCopies, ImportId, Imported,
+    Location, LocationId, NewCollectionCard, Place, Shelves, SomeCopies, Withdrawal, Withdrawn,
 };
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
@@ -25,6 +25,7 @@ use grimorio_core::search::{
 };
 use grimorio_core::storage::{Reply, StoreError};
 use grimorio_core::tags::{Tag, TagChange, TagCreated, TagEdit, TagKey, TagStore};
+use grimorio_core::undo::CollectionUndo;
 #[cfg(feature = "store")]
 use grimorio_store::Store;
 use serde::de::DeserializeOwned;
@@ -279,6 +280,9 @@ calls! {
             |s| s.edit_collection(&edits);
         fn set_for_trade(cards: Vec<CollectionCardId>, for_trade: bool) -> CollectionWritten =
             |s| s.set_for_trade(&cards, for_trade);
+        fn edit_copies(edit: CopiesEdit) -> CollectionWritten =
+            |s| s.edit_collection_copies(&edit);
+        fn restore(undo: CollectionUndo) -> CollectionWritten = |s| s.restore_collection(&undo);
         own {
             fn cards(&self, place: Place) -> Reply<CollectionRead> {
                 let reading = Reading::new(self);
@@ -410,7 +414,8 @@ mod tests {
     use grimorio_core::card_meta::Color;
     use grimorio_core::collection::{
         CardRef, CollectionCard, CollectionEdit, CollectionImport, CollectionStore, CollectionUse,
-        CsvAnswer, CsvCard, ImportId, LocationId, NewCollectionCard, Place, SomeCopies, Withdrawal,
+        CopiesEdit, CsvAnswer, CsvCard, ImportId, LocationId, NewCollectionCard, Place, SomeCopies,
+        Withdrawal,
     };
     use grimorio_core::csv::{CardCondition, CardFinish};
     use grimorio_core::deck_import::CardZone;
@@ -1143,6 +1148,36 @@ mod tests {
     }
 
     #[test]
+    fn undoing_crosses_as_itself() {
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let store = Rc::new(RefCell::new(store));
+        let remote: Rc<dyn CollectionStore> = Rc::new(Remote(Wire(store)));
+        let place = now(remote.create_location("Um".into())).unwrap().id;
+        let added = now(remote.add_card(owned(&place, 3))).unwrap();
+        let line = added.changed[0].id.clone();
+        let part = CopiesEdit {
+            copies: SomeCopies {
+                card: line.clone(),
+                quantity: 1,
+            },
+            printing: None,
+            finish: None,
+            condition: Some(CardCondition::Damaged),
+            proxy: None,
+            for_trade: None,
+            tags: TagEdit::default(),
+        };
+        let parted = now(remote.edit_copies(part)).unwrap();
+        assert_eq!(parted.changed.len(), 2);
+        now(remote.restore(parted.undo.unwrap())).unwrap();
+        let removed = now(remote.remove_cards(vec![line])).unwrap();
+        let undo = removed.undo.unwrap();
+        let back = now(remote.restore(undo.clone())).unwrap();
+        assert_eq!((back.changed, back.undo), (added.changed, None));
+        assert_eq!(now(remote.restore(undo)), Err(StoreError::CannotUndo));
+    }
+
+    #[test]
     fn errors_cross_as_they_are() {
         for error in [
             StoreError::InUse,
@@ -1155,6 +1190,7 @@ mod tests {
             StoreError::TooManyTags,
             StoreError::NoSpace,
             StoreError::ArrivalLost,
+            StoreError::CannotUndo,
             StoreError::Invalid("carta sem nome".into()),
             StoreError::Failed("disco \"cheio\"".into()),
         ] {

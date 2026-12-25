@@ -9,12 +9,13 @@ use std::rc::Rc;
 use grimorio_core::{
     collection::{
         CollectionCard, CollectionCardId, CollectionEdit, CollectionRead, CollectionStore,
-        CollectionWritten, Location, LocationId, NewCollectionCard, Place, Shelves, SomeCopies,
-        Totals,
+        CollectionWritten, CopiesEdit, Location, LocationId, NewCollectionCard, Place, Shelves,
+        SomeCopies, Totals,
     },
     csv::{CardCondition, CardFinish},
     storage::{Reply, StoreError},
     tags::{Tag, TagEdit, TagKey, TagKind, fixed_tags},
+    undo::CollectionUndo,
 };
 
 use super::{MemoryAccess, cards::printings, count_down, planned_failure, read, wait};
@@ -218,6 +219,14 @@ impl CollectionStore for MemoryCollection {
     }
 
     fn set_for_trade(&self, _: Vec<CollectionCardId>, _: bool) -> Reply<CollectionWritten> {
+        refused()
+    }
+
+    fn edit_copies(&self, _: CopiesEdit) -> Reply<CollectionWritten> {
+        refused()
+    }
+
+    fn restore(&self, _: CollectionUndo) -> Reply<CollectionWritten> {
         refused()
     }
 }
