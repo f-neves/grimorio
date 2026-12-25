@@ -198,7 +198,7 @@ pub(crate) fn collection_view(
         None => shelves_screen(shelves, tries),
         Some(place) => {
             let labels = tag_labels(again, stores.clone());
-            Edits::connect(stores.cards);
+            Edits::connect(stores.cards, changes);
             place_screen(place, store, labels, shelves, changes, tries, late)
         }
     }
@@ -448,7 +448,7 @@ struct Screen {
     /// Onde a página estava quando o dedo desceu, e se ela andou desde então.
     pressed: StoredValue<(f64, bool)>,
     viewer: StoredValue<Viewer>,
-    edits: Edits,
+    edits: StoredValue<Edits>,
     /// A linha com o "− n +" aberto.
     stepping: RwSignal<Option<String>>,
     /// A seleção de várias, que o voltar desfaz.
@@ -460,12 +460,16 @@ struct Screen {
 }
 
 impl Screen {
+    fn edits(self) -> Edits {
+        self.edits.get_value()
+    }
+
     /// A linha, também a que saiu da lista com a carta ampliada.
     fn card(self, id: &str) -> Option<CollectionCard> {
         let read = self.read.read();
         let here = ready(&read).and_then(|cards| cards.find(id).cloned());
         here.or_else(|| {
-            let away = self.edits.away.read();
+            let away = self.edits().away.read();
             let away = away.as_ref().filter(|away| away.card.id.0 == id);
             away.map(|away| away.card.clone())
         })
@@ -673,6 +677,28 @@ fn list_of(
     })
 }
 
+/// Troca a lista sem tirar de onde está a linha que se olha.
+fn in_place(screen: StoredValue<Option<Screen>>, put: &dyn Fn()) {
+    let is_down = window().scroll_y().is_ok_and(|y| y > 0.0);
+    let screen_now = screen.try_get_value().flatten();
+    // A linha em que se muda a quantidade não foge do dedo, se a ordem é por ela.
+    let stepping = screen_now.and_then(|screen| {
+        let id = screen.stepping.get_untracked()?;
+        let top = screen.top(screen.spot(&id)?)?;
+        Some((id, top))
+    });
+    let before = stepping.or_else(|| first_line().filter(|_| is_down));
+    put();
+    let Some((id, top)) = before else { return };
+    request_animation_frame(move || {
+        let screen = screen.try_get_value().flatten();
+        let now = screen.and_then(|screen| screen.top(screen.spot(&id)?));
+        if let Some(now) = now.filter(|now| (now - top).abs() > 1.0) {
+            window().scroll_by_with_x_and_y(0.0, now - top);
+        }
+    });
+}
+
 fn place_screen(
     place: Place,
     store: Store,
@@ -686,26 +712,7 @@ fn place_screen(
     let wanted = place.clone();
     // Quem está no meio da lista continua na mesma carta quando a segunda leitura chega.
     let screen = StoredValue::new(None::<Screen>);
-    let keep = move |put: &dyn Fn()| {
-        let is_down = window().scroll_y().is_ok_and(|y| y > 0.0);
-        let screen_now = screen.try_get_value().flatten();
-        // A linha em que se muda a quantidade não foge do dedo, se a ordem é por ela.
-        let stepping = screen_now.and_then(|screen| {
-            let id = screen.stepping.get_untracked()?;
-            let top = screen.top(screen.spot(&id)?)?;
-            Some((id, top))
-        });
-        let before = stepping.or_else(|| first_line().filter(|_| is_down));
-        put();
-        let Some((id, top)) = before else { return };
-        request_animation_frame(move || {
-            let screen = screen.try_get_value().flatten();
-            let now = screen.and_then(|screen| screen.top(screen.spot(&id)?));
-            if let Some(now) = now.filter(|now| (now - top).abs() > 1.0) {
-                window().scroll_by_with_x_and_y(0.0, now - top);
-            }
-        });
-    };
+    let keep = move |put: &dyn Fn()| in_place(screen, put);
     // Também depois da leitura boa que segue uma velha: algo pode ter mudado entre as duas.
     let was_late = StoredValue::new(false);
     let since = StoredValue::new(Vec::new());
@@ -749,21 +756,7 @@ fn place_screen(
     });
     let line = RwSignal::new(FIRST_LINE);
     let list = list_of(read, filter, marks, look, line);
-    let edits = Edits {
-        read,
-        shelves,
-        place: mine,
-        at: RwSignal::new(String::new()),
-        away: RwSignal::new(None),
-        done: RwSignal::new(None),
-        busy: RwSignal::new(0),
-        wanted: RwSignal::new(None),
-        since,
-        put: StoredValue::new(Arc::new(keep)),
-        tries,
-        changes,
-        notices: expect_context(),
-    };
+    let edits = Edits::new(read, shelves, place.clone(), Arc::new(keep), since, tries);
     let viewer = viewer_of(edits, list);
     let this = Screen {
         read,
@@ -777,7 +770,7 @@ fn place_screen(
         line,
         pressed: StoredValue::new((0.0, false)),
         viewer: StoredValue::new(viewer),
-        edits,
+        edits: StoredValue::new(edits),
         stepping: RwSignal::new(None),
         picking: Modal::new(),
         picked: RwSignal::new(BTreeSet::new()),
@@ -785,6 +778,16 @@ fn place_screen(
         target: RwSignal::new(Vec::new()),
     };
     screen.set_value(Some(this));
+    on_viewer_closed(this);
+    close_steps(this.stepping);
+    draw(this, place, tries)
+}
+
+/// Com a carta fechada, o foco vai para a linha dela, para a que ficou no lugar ou, se ela saiu da
+/// coleção, para a barra do desfazer.
+fn on_viewer_closed(this: Screen) {
+    let edits = this.edits();
+    let viewer = this.viewer.get_value();
     viewer.on_closed(move |id| {
         let has_done = edits.done.with_untracked(Option::is_some);
         let is_gone = has_done && untrack(|| this.card(&id)).is_none();
@@ -795,8 +798,6 @@ fn place_screen(
         }
         edits.away.set(None);
     });
-    close_steps(this.stepping);
-    draw(this, place, tries)
 }
 
 /// Os números do lugar, e o nome. `None` no nome se o local não existe.

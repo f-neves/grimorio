@@ -91,9 +91,17 @@ struct Ask {
     edits: Edits,
 }
 
+/// O que vale para a página toda, também depois que a tela sai.
+#[derive(Clone)]
+struct Bank {
+    store: Rc<dyn CollectionStore>,
+    changes: Changes,
+    notices: Notices,
+}
+
 #[derive(Default)]
 struct Jobs {
-    store: Option<Rc<dyn CollectionStore>>,
+    bank: Option<Bank>,
     queue: VecDeque<Ask>,
     is_running: bool,
 }
@@ -125,7 +133,7 @@ pub(super) struct Away {
 pub(super) struct Edits {
     pub(super) read: RwSignal<Found<Cards>>,
     pub(super) shelves: RwSignal<Found<Shelves>>,
-    pub(super) place: StoredValue<Place>,
+    list: StoredValue<List>,
     /// A carta ampliada.
     pub(super) at: RwSignal<String>,
     pub(super) away: RwSignal<Option<Away>>,
@@ -136,24 +144,56 @@ pub(super) struct Edits {
     pub(super) wanted: RwSignal<Option<(String, u32)>>,
     /// O que se gravou desde que a leitura em curso começou: ela pode chegar sem isto.
     pub(super) since: StoredValue<Vec<CollectionWritten>>,
-    /// Troca a lista sem tirar do lugar a linha que se olha.
-    pub(super) put: StoredValue<Put>,
     pub(super) tries: RwSignal<u32>,
-    pub(super) changes: Changes,
-    pub(super) notices: Notices,
 }
 
-pub(super) type Put = Arc<dyn Fn(&dyn Fn()) + Send + Sync>;
+/// De que lugar é a lista, e como trocá-la sem tirar de onde está a linha que se olha.
+#[derive(Clone)]
+struct List {
+    place: Place,
+    put: Put,
+}
+
+type Put = Arc<dyn Fn(&dyn Fn()) + Send + Sync>;
 
 impl Edits {
+    pub(super) fn new(
+        read: RwSignal<Found<Cards>>,
+        shelves: RwSignal<Found<Shelves>>,
+        place: Place,
+        put: Put,
+        since: StoredValue<Vec<CollectionWritten>>,
+        tries: RwSignal<u32>,
+    ) -> Self {
+        Self {
+            read,
+            shelves,
+            list: StoredValue::new(List { place, put }),
+            at: RwSignal::new(String::new()),
+            away: RwSignal::new(None),
+            done: RwSignal::new(None),
+            busy: RwSignal::new(0),
+            wanted: RwSignal::new(None),
+            since,
+            tries,
+        }
+    }
+
     /// As mudanças desta tela vão a este banco.
-    pub(super) fn connect(store: Rc<dyn CollectionStore>) {
-        JOBS.with_borrow_mut(|jobs| jobs.store = Some(store));
+    pub(super) fn connect(store: Rc<dyn CollectionStore>, changes: Changes) {
+        let bank = Bank {
+            store,
+            changes,
+            notices: expect_context(),
+        };
+        JOBS.with_borrow_mut(|jobs| jobs.bank = Some(bank));
     }
 
     pub(super) fn push(self, change: Change, name: String, text: String) {
-        let failure = self.notices.failure;
-        failure.outdate(&Arc::new(change.targets()));
+        let Some(bank) = JOBS.with_borrow(|jobs| jobs.bank.clone()) else {
+            return;
+        };
+        bank.notices.failure.outdate(&Arc::new(change.targets()));
         if let Change::Count { card, to, .. } = &change {
             self.wanted.try_set(Some((card.0.clone(), *to)));
         }
@@ -197,10 +237,9 @@ impl Edits {
         text: String,
         written: CollectionWritten,
     ) -> Option<()> {
-        let place = self.place.try_get_value()?;
+        let List { place, put } = self.list.try_get_value()?;
         let done = self.join(change, name, text, &written);
         self.follow(change, &written, &place);
-        let put = self.put.try_get_value()?;
         put(&|| {
             self.read.update(|read| {
                 if let Found::Ready(cards, _) = read {
@@ -314,9 +353,9 @@ impl Edits {
     }
 
     /// O banco pode já não ser o que a tela mostra.
-    fn read_again(self) {
+    fn read_again(self, changes: Changes) {
         if self.tries.try_update(|tries| *tries += 1).is_none() {
-            self.changes.again.update(|again| *again += 1);
+            changes.again.update(|again| *again += 1);
         }
     }
 }
@@ -324,23 +363,23 @@ impl Edits {
 async fn run() {
     loop {
         let next = JOBS.with_borrow_mut(|jobs| {
-            let next = jobs.queue.pop_front().zip(jobs.store.clone());
+            let next = jobs.queue.pop_front().zip(jobs.bank.clone());
             jobs.is_running = next.is_some();
             next
         });
-        let Some((ask, store)) = next else {
+        let Some((ask, bank)) = next else {
             return;
         };
-        let Notices { waiting, .. } = ask.edits.notices;
+        let Notices { waiting, .. } = bank.notices;
         let wait = waiting.start(Kind::Write);
-        let reply = ask.change.clone().send(&*store).await;
+        let reply = ask.change.clone().send(&*bank.store).await;
         waiting.end(wait);
-        ask.finish(reply);
+        ask.finish(&bank, reply);
     }
 }
 
 impl Ask {
-    fn finish(self, reply: Result<CollectionWritten, StoreError>) {
+    fn finish(self, bank: &Bank, reply: Result<CollectionWritten, StoreError>) {
         let edits = self.edits;
         edits.busy.try_update(|busy| *busy -= 1);
         if let Change::Count { card, to, .. } = &self.change {
@@ -360,7 +399,7 @@ impl Ask {
                     .is_none()
                 {
                     // Outra tela da coleção pode ter lido antes desta mudança.
-                    edits.read_again();
+                    edits.read_again(bank.changes);
                 }
             }
             Err(error) => {
@@ -371,19 +410,21 @@ impl Ask {
                 if matches!(change, Change::Undo(_)) {
                     edits.done.try_set(None);
                 }
-                let failure = edits.notices.failure;
+                let Notices {
+                    failure, access, ..
+                } = bank.notices;
                 let title = change.title();
                 let targets = Arc::new(change.targets());
                 let again = (change, name.clone(), text);
                 let retry: Retry = Arc::new(move || {
                     let (change, name, text) = again.clone();
-                    edits.notices.access.revive();
+                    access.revive();
                     edits.push(change, name, text);
                 });
                 // A que caiu no meio pode ter entrado: repetida, moveria ou tiraria outra vez.
                 let is_safe = can_retry(&error) && error != StoreError::Interrupted;
                 failure.tell(title, name, targets, &error, is_safe.then_some(retry), None);
-                edits.read_again();
+                edits.read_again(bank.changes);
             }
         }
     }

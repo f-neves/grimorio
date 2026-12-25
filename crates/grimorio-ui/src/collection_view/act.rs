@@ -32,7 +32,7 @@ fn what(cards: &[CollectionCard]) -> String {
 
 /// A quantidade entre os dois sinais. Cada toque grava.
 pub(super) fn steps(screen: Screen, id: Signal<String>) -> AnyView {
-    let edits = screen.edits;
+    let edits = screen.edits();
     let quantity = Memo::new(move |old: Option<&u32>| {
         let id = id.read();
         let wanted = edits.wanted.read();
@@ -177,7 +177,7 @@ fn remove(screen: Screen, cards: Vec<CollectionCard>) {
     let name = what(&cards);
     let text = format!("{name}: fora da coleção");
     let ids = cards.into_iter().map(|card| card.id).collect();
-    screen.edits.push(Change::Remove(ids), name, text);
+    screen.edits().push(Change::Remove(ids), name, text);
 }
 
 /// Pergunta para onde vão estas linhas.
@@ -208,25 +208,22 @@ fn move_choices(screen: Screen) -> AnyView {
         let cards = screen.target.get_untracked();
         let name = what(&cards);
         let part = untrack(count).filter(|count| *count < most);
-        let (change, copies) = match (&*cards, part) {
-            ([card], Some(quantity)) => {
-                let card = card.id.clone();
-                let some = SomeCopies { card, quantity };
-                let copies = counted(quantity.into(), "cópia", "cópias");
-                (Change::Split(some, to), format!(", {copies}"))
-            }
-            _ => {
-                let ids = cards.iter().map(|card| card.id.clone()).collect();
-                (Change::Move(ids, to), String::new())
-            }
+        let (change, copies) = if let ([card], Some(quantity)) = (&*cards, part) {
+            let card = card.id.clone();
+            let some = SomeCopies { card, quantity };
+            let copies = counted(quantity.into(), "cópia", "cópias");
+            (Change::Split(some, to), format!(", {copies}"))
+        } else {
+            let ids = cards.iter().map(|card| card.id.clone()).collect();
+            (Change::Move(ids, to), String::new())
         };
         let text = format!("{name}{copies}: agora {place}");
         screen.moving.close_then(move || {
-            leave_picking(screen, move || screen.edits.push(change, name, text));
+            leave_picking(screen, move || screen.edits().push(change, name, text));
         });
     });
     let mut places = vec![(None, "Sem local".to_owned(), "sem local".to_owned())];
-    if let Some(shelves) = ready(&screen.edits.shelves.read_untracked()) {
+    if let Some(shelves) = ready(&screen.edits().shelves.read_untracked()) {
         places.extend(shelves.locations.iter().map(|location| {
             let name = location.name.clone();
             (
@@ -280,11 +277,11 @@ fn leave_picking(screen: Screen, action: impl FnOnce() + 'static) {
 
 /// O que se pode fazer com a carta ampliada.
 pub(super) fn viewer_panel(screen: Screen) -> AnyView {
-    let at = screen.edits.at;
+    let at = screen.edits().at;
     let place = move || {
         let card = screen.card(&at.read())?;
         let name = screen.place_name(card.location.as_ref());
-        let is_away = screen.edits.away.read().is_some();
+        let is_away = screen.edits().away.read().is_some();
         Some(match (name, is_away) {
             (Some(name), true) => format!("Agora em {name}"),
             (Some(name), false) => format!("Em {name}"),
@@ -322,7 +319,7 @@ pub(super) fn viewer_panel(screen: Screen) -> AnyView {
 
 /// A última mudança, com o desfazer, até a próxima.
 pub(super) fn undo_bar(screen: Screen) -> AnyView {
-    let edits = screen.edits;
+    let edits = screen.edits();
     let inside = move || {
         if let Some(done) = edits.done.get() {
             let text = done.text;
@@ -354,7 +351,11 @@ pub(super) fn pick_button(screen: Screen) -> AnyView {
         // O botão pode sair de vista com a barra.
         focus_bar();
     });
-    mark_button("chip", None, None, run, "Selecionar várias".into_any())
+    let button = move || {
+        (!screen.picking.is_open())
+            .then(|| mark_button("chip", None, None, run, "Selecionar várias".into_any()))
+    };
+    button.into_any()
 }
 
 /// As escolhidas que estão na lista: a que o filtro escondeu não se muda sem ser vista.
