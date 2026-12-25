@@ -15,7 +15,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
 
-const { back, click, consoleErrors, dialogs, pid, press, prove, run, shell, shot, start, stop, until } = device;
+const { apart, back, click, dialogs, offline, pid, press, prove, run, shell, shot, start, stop, until } = device;
 const [apk, out, lines] = process.argv.slice(2);
 const FILE = 'ensaio-colecao.db';
 /**
@@ -204,15 +204,6 @@ const reached = () => Math.max(0, ...[...answered].filter((i) => i <= DISTINCT))
 
 // --- A tela ---
 
-/** Um passo sem rede: o que ela faz faltar no console não reprova. */
-const offline = (work) => async () => {
-  const from = consoleErrors.length;
-  try {
-    return await work();
-  } finally {
-    consoleErrors.push(...consoleErrors.splice(from).filter((error) => !device.OFFLINE.test(error)));
-  }
-};
 const text = (find) => run(`document.querySelector(${JSON.stringify(find)})?.innerText.replace(/\\s+/g, ' ').trim() ?? ''`);
 function same(what, found, expected) {
   if (found !== expected) throw new Error(`${what}: a tela diz "${found}", e o arquivo dá "${expected}"`);
@@ -426,25 +417,6 @@ async function keepOpen({ name, i }, title) {
 async function search(words) {
   await run(`(() => { const field = document.querySelector('input[type=search]'); field.value = ${JSON.stringify(words)}; field.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 }
-
-/** O que falhou é dito no fim, e os outros passos rodam. A tela da falha também é tirada sem rede. */
-const failures = [];
-const apart = (steps) => ({
-  ...Object.fromEntries(Object.entries(steps).map(([name, step]) => [name, offline(async () => {
-    try {
-      return await step();
-    } catch (error) {
-      if (error instanceof device.Unproven) throw error;
-      await shot('falha');
-      failures.push(name);
-      shell('settings put system user_rotation 0');
-      return `!!! FALHOU: ${error.message}`;
-    }
-  })])),
-  'nenhum passo falhou': () => {
-    if (failures.length) throw new Error(failures.join('; '));
-  },
-});
 
 await prove(out, apart({
   [`o arquivo de ${LINES} linhas entra pela tela`]: offline(async () => {
