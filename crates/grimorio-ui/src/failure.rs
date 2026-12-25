@@ -61,6 +61,19 @@ impl Failure {
             fate,
             ..
         } = write;
+        self.tell(title, name, targets, error, retry, fate);
+    }
+
+    /// O mesmo, para quem não grava pela fila de [`Write`].
+    pub(crate) fn tell(
+        self,
+        title: &'static str,
+        name: String,
+        targets: Targets,
+        error: &StoreError,
+        retry: Option<Retry>,
+        fate: Option<ArcRwSignal<Fate>>,
+    ) {
         self.count.update_value(|count| *count += 1);
         leptos::logging::error!("{title}: {error}");
         let report = Report {

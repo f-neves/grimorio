@@ -1,0 +1,422 @@
+//! As mudanças da coleção: a fila que as leva ao banco, uma por vez, e o que a resposta de cada
+//! uma muda na tela.
+//!
+//! A tela só muda quando o banco responde. A fila é da página, e não da tela: quem sai antes da
+//! resposta não perde o que pediu.
+
+use std::{
+    cell::RefCell,
+    collections::{HashSet, VecDeque},
+    rc::Rc,
+    sync::Arc,
+};
+
+use grimorio_core::{
+    collection::{
+        CollectionCard, CollectionCardId, CollectionStore, CollectionWritten, LocationId, Place,
+        Shelves, SomeCopies,
+    },
+    storage::{Reply, StoreError},
+    undo::CollectionUndo,
+};
+use leptos::{prelude::*, task::spawn_local};
+
+use super::{Found, ready};
+use crate::{
+    Notices,
+    collection_list::{Cards, is_same},
+    deck_code::Changes,
+    failure::{Retry, can_retry},
+    row_window::focus_in_place,
+    waiting::Kind,
+};
+
+#[derive(Clone)]
+pub(super) enum Change {
+    /// A quantidade de uma linha. Zero a remove.
+    Count {
+        card: CollectionCardId,
+        from: u32,
+        to: u32,
+        /// O primeiro toque desde que o "− n +" abriu. O desfazer dos outros volta até ele.
+        is_first: bool,
+    },
+    Remove(Vec<CollectionCardId>),
+    Move(Vec<CollectionCardId>, Option<LocationId>),
+    /// Só parte das cópias.
+    Split(SomeCopies, Option<LocationId>),
+    Undo(CollectionUndo),
+}
+
+impl Change {
+    fn send(self, store: &dyn CollectionStore) -> Reply<CollectionWritten> {
+        match self {
+            Self::Count { card, to, .. } => store.set_quantity(card, to),
+            Self::Remove(cards) => store.remove_cards(cards),
+            Self::Move(cards, to) => store.move_cards(cards, to),
+            Self::Split(some, to) => store.move_copies(vec![some], to),
+            Self::Undo(undo) => store.restore(undo),
+        }
+    }
+
+    /// O que dizer se falhar.
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Count { .. } => "Não consegui mudar a quantidade",
+            Self::Remove(_) => "Não consegui remover",
+            Self::Move(..) | Self::Split(..) => "Não consegui mover",
+            Self::Undo(_) => "Não consegui desfazer",
+        }
+    }
+
+    /// As linhas que ela muda, para a falha de uma mudança velha não ser repetida por cima.
+    fn targets(&self) -> HashSet<String> {
+        let ids: Vec<&CollectionCardId> = match self {
+            Self::Count { card, .. } => vec![card],
+            Self::Remove(cards) | Self::Move(cards, _) => cards.iter().collect(),
+            Self::Split(some, _) => vec![&some.card],
+            Self::Undo(undo) => undo.0.keys().collect(),
+        };
+        ids.into_iter().map(|id| id.0.clone()).collect()
+    }
+}
+
+#[derive(Clone)]
+struct Ask {
+    change: Change,
+    /// De que carta, ou de quantas.
+    name: String,
+    /// O que a barra diz quando dá certo. A de quantidade diz os números.
+    text: String,
+    edits: Edits,
+}
+
+#[derive(Default)]
+struct Jobs {
+    store: Option<Rc<dyn CollectionStore>>,
+    queue: VecDeque<Ask>,
+    is_running: bool,
+}
+
+thread_local! {
+    static JOBS: RefCell<Jobs> = RefCell::default();
+}
+
+/// A última mudança, para a barra.
+#[derive(Clone, PartialEq)]
+pub(super) struct Done {
+    pub(super) text: String,
+    pub(super) undo: Option<CollectionUndo>,
+    /// Se foi de quantidade, a linha e quantas cópias ela tinha.
+    count: Option<(CollectionCardId, u32)>,
+}
+
+/// A carta aberta que já não está na lista.
+#[derive(Clone)]
+pub(super) struct Away {
+    pub(super) card: CollectionCard,
+    /// A chave que ela tinha na lista, e o local.
+    pub(super) was: String,
+    from: Option<LocationId>,
+}
+
+/// O que as mudanças mexem na tela.
+#[derive(Clone, Copy)]
+pub(super) struct Edits {
+    pub(super) read: RwSignal<Found<Cards>>,
+    pub(super) shelves: RwSignal<Found<Shelves>>,
+    pub(super) place: StoredValue<Place>,
+    /// A carta ampliada.
+    pub(super) at: RwSignal<String>,
+    pub(super) away: RwSignal<Option<Away>>,
+    pub(super) done: RwSignal<Option<Done>>,
+    /// Quantas mudanças ainda não têm resposta.
+    pub(super) busy: RwSignal<u32>,
+    /// A linha e a quantidade pedida, até o banco responder.
+    pub(super) wanted: RwSignal<Option<(String, u32)>>,
+    /// O que se gravou desde que a leitura em curso começou: ela pode chegar sem isto.
+    pub(super) since: StoredValue<Vec<CollectionWritten>>,
+    /// Troca a lista sem tirar do lugar a linha que se olha.
+    pub(super) put: StoredValue<Put>,
+    pub(super) tries: RwSignal<u32>,
+    pub(super) changes: Changes,
+    pub(super) notices: Notices,
+}
+
+pub(super) type Put = Arc<dyn Fn(&dyn Fn()) + Send + Sync>;
+
+impl Edits {
+    /// As mudanças desta tela vão a este banco.
+    pub(super) fn connect(store: Rc<dyn CollectionStore>) {
+        JOBS.with_borrow_mut(|jobs| jobs.store = Some(store));
+    }
+
+    pub(super) fn push(self, change: Change, name: String, text: String) {
+        let failure = self.notices.failure;
+        failure.outdate(&Arc::new(change.targets()));
+        if let Change::Count { card, to, .. } = &change {
+            self.wanted.try_set(Some((card.0.clone(), *to)));
+        }
+        let ask = Ask {
+            change,
+            name,
+            text,
+            edits: self,
+        };
+        let is_first = JOBS.with_borrow_mut(|jobs| {
+            // Um toque atrás do outro: a que ainda não saiu leva já o número novo.
+            if let Some(Ask {
+                change: Change::Count { card, to, .. },
+                ..
+            }) = jobs.queue.back_mut()
+                && let Change::Count {
+                    card: next,
+                    to: now,
+                    is_first: false,
+                    ..
+                } = &ask.change
+                && card == next
+            {
+                *to = *now;
+                return false;
+            }
+            self.busy.try_update(|busy| *busy += 1);
+            jobs.queue.push_back(ask);
+            !std::mem::replace(&mut jobs.is_running, true)
+        });
+        if is_first {
+            spawn_local(run());
+        }
+    }
+
+    /// Mostra o que o banco gravou. `None` se a tela já saiu.
+    fn show(
+        self,
+        change: &Change,
+        name: &str,
+        text: String,
+        written: CollectionWritten,
+    ) -> Option<()> {
+        let place = self.place.try_get_value()?;
+        let done = self.join(change, name, text, &written);
+        self.follow(change, &written, &place);
+        let put = self.put.try_get_value()?;
+        put(&|| {
+            self.read.update(|read| {
+                if let Found::Ready(cards, _) = read {
+                    *cards = Arc::new(cards.changed(&written, &place));
+                }
+            });
+        });
+        let shelves = Arc::new(written.shelves.clone());
+        self.shelves.set(Found::Ready(shelves, None));
+        self.since.update_value(|since| since.push(written));
+        self.done.set(done);
+        find_focus(2);
+        Some(())
+    }
+
+    /// O que a barra diz. Os toques seguidos na quantidade se desfazem de uma vez.
+    fn join(
+        self,
+        change: &Change,
+        name: &str,
+        text: String,
+        written: &CollectionWritten,
+    ) -> Option<Done> {
+        let mut done = Done {
+            text,
+            undo: written.undo.clone(),
+            count: None,
+        };
+        let Change::Count {
+            card,
+            from,
+            to,
+            is_first,
+        } = change
+        else {
+            return Some(done);
+        };
+        done.count = Some((card.clone(), *from));
+        let before = self.done.get_untracked().filter(|_| !is_first);
+        let before = before.and_then(|done| Some((done.undo?, done.count?)));
+        if let Some((undo, (line, first))) = before
+            && line == *card
+            && let Some(later) = done.undo.take()
+        {
+            match undo.then(later) {
+                // Voltou ao número do começo.
+                Ok(both) if both.is_empty() => return None,
+                Ok(both) => {
+                    done.undo = Some(both);
+                    done.count = Some((line, first));
+                }
+                // Só a última: o texto diz de que número ela partiu.
+                Err(later) => done.undo = Some(later),
+            }
+        }
+        let first = done.count.as_ref().map_or(*from, |(_, first)| *first);
+        done.text = if *to == 0 {
+            format!("{name}: fora da coleção")
+        } else {
+            format!("{name}: de {first} para {to}")
+        };
+        Some(done)
+    }
+
+    /// A carta ampliada continua sendo a mesma: vai com ela a outro local, ou à linha a que ela
+    /// se juntou.
+    fn follow(self, change: &Change, written: &CollectionWritten, place: &Place) {
+        let at = self.at.get_untracked();
+        let away = self.away.get_untracked();
+        let card = {
+            let read = self.read.read_untracked();
+            ready(&read).and_then(|cards| cards.find(&at).cloned())
+        };
+        let Some(card) = card.or_else(|| away.as_ref().map(|away| away.card.clone())) else {
+            return;
+        };
+        let find = |is_it: &dyn Fn(&CollectionCard) -> bool| {
+            written.changed.iter().find(|card| is_it(card)).cloned()
+        };
+        let is_undo = matches!(change, Change::Undo(_));
+        // De volta ao local de onde saiu.
+        let back = away
+            .as_ref()
+            .filter(|_| is_undo)
+            .and_then(|away| find(&|other| other.location == away.from && is_same(other, &card)));
+        let mine = || find(&|other| other.id == card.id);
+        let twin = || {
+            let to = match change {
+                Change::Move(_, to) => to,
+                Change::Undo(_) => &card.location,
+                _ => return None,
+            };
+            let is_gone = written.removed.contains(&card.id);
+            find(&|other| is_gone && other.location == *to && is_same(other, &card))
+        };
+        let Some(now) = back.or_else(mine).or_else(twin) else {
+            return;
+        };
+        let is_here = match place {
+            Place::Everywhere => true,
+            Place::Unplaced => now.location.is_none(),
+            Place::Location(id) => now.location.as_ref() == Some(id),
+        };
+        let id = now.id.0.clone();
+        self.away.set((!is_here).then(|| Away {
+            was: away.as_ref().map_or(at, |away| away.was.clone()),
+            from: away.map_or(card.location, |away| away.from),
+            card: now,
+        }));
+        self.at.set(id);
+    }
+
+    /// O banco pode já não ser o que a tela mostra.
+    fn read_again(self) {
+        if self.tries.try_update(|tries| *tries += 1).is_none() {
+            self.changes.again.update(|again| *again += 1);
+        }
+    }
+}
+
+async fn run() {
+    loop {
+        let next = JOBS.with_borrow_mut(|jobs| {
+            let next = jobs.queue.pop_front().zip(jobs.store.clone());
+            jobs.is_running = next.is_some();
+            next
+        });
+        let Some((ask, store)) = next else {
+            return;
+        };
+        let Notices { waiting, .. } = ask.edits.notices;
+        let wait = waiting.start(Kind::Write);
+        let reply = ask.change.clone().send(&*store).await;
+        waiting.end(wait);
+        ask.finish(reply);
+    }
+}
+
+impl Ask {
+    fn finish(self, reply: Result<CollectionWritten, StoreError>) {
+        let edits = self.edits;
+        edits.busy.try_update(|busy| *busy -= 1);
+        if let Change::Count { card, to, .. } = &self.change {
+            edits.wanted.try_update(|wanted| {
+                if wanted
+                    .as_ref()
+                    .is_some_and(|(id, now)| *id == card.0 && now == to)
+                {
+                    *wanted = None;
+                }
+            });
+        }
+        match reply {
+            Ok(written) => {
+                if edits
+                    .show(&self.change, &self.name, self.text, written)
+                    .is_none()
+                {
+                    // Outra tela da coleção pode ter lido antes desta mudança.
+                    edits.read_again();
+                }
+            }
+            Err(error) => {
+                let Self {
+                    change, name, text, ..
+                } = self;
+                // O que não se desfez não se oferece de novo na barra: a janela diz por quê.
+                if matches!(change, Change::Undo(_)) {
+                    edits.done.try_set(None);
+                }
+                let failure = edits.notices.failure;
+                let title = change.title();
+                let targets = Arc::new(change.targets());
+                let again = (change, name.clone(), text);
+                let retry: Retry = Arc::new(move || {
+                    let (change, name, text) = again.clone();
+                    edits.notices.access.revive();
+                    edits.push(change, name, text);
+                });
+                // A que caiu no meio pode ter entrado: repetida, moveria ou tiraria outra vez.
+                let is_safe = can_retry(&error) && error != StoreError::Interrupted;
+                failure.tell(title, name, targets, &error, is_safe.then_some(retry), None);
+                edits.read_again();
+            }
+        }
+    }
+}
+
+/// O botão com o foco saiu com a linha: o foco vai para a barra. A lista se redesenha antes.
+fn find_focus(frames: u32) {
+    request_animation_frame(move || {
+        if frames > 0 {
+            find_focus(frames - 1);
+            return;
+        }
+        let active = document().active_element();
+        if active.is_none_or(|active| active.tag_name() == "BODY") {
+            focus_bar();
+        }
+    });
+}
+
+pub(super) fn focus_bar() {
+    // Com a carta ampliada aberta, a barra de baixo não se alcança: vale a de dentro.
+    let bars = [
+        "dialog[open] .undo-bar button",
+        "dialog[open] .undo-bar",
+        ".undo-bar button",
+        ".undo-bar",
+    ];
+    let is_there = |bar: &&str| {
+        document()
+            .query_selector(bar)
+            .is_ok_and(|bar| bar.is_some())
+    };
+    if let Some(bar) = bars.into_iter().find(is_there) {
+        focus_in_place(bar);
+    }
+}

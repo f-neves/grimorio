@@ -1,10 +1,12 @@
 //! O que a lista da coleção mostra: as cartas lidas, filtradas, em ordem e em trechos.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use grimorio_core::{
     card_filter::{CardFilter, CollectionFilter, CollectionIndex, printing_colors},
     card_meta::{TypeGroup, is_land},
     card_sort::{SortMode, SortableCard, sort_cards},
-    collection::{CollectionCard, Totals},
+    collection::{CollectionCard, CollectionWritten, Place, Totals},
     csv::CardFinish,
 };
 
@@ -22,9 +24,52 @@ impl Cards {
         Self { cards, index }
     }
 
+    /// Com o que uma gravação mudou. `place` é o lugar de que são as cartas.
+    pub(crate) fn changed(&self, written: &CollectionWritten, place: &Place) -> Self {
+        let mut new: BTreeMap<_, _> = written
+            .changed
+            .iter()
+            .map(|card| (&card.id, card))
+            .collect();
+        let gone: BTreeSet<_> = written.removed.iter().collect();
+        let is_here = |card: &CollectionCard| match place {
+            Place::Everywhere => true,
+            Place::Unplaced => card.location.is_none(),
+            Place::Location(id) => card.location.as_ref() == Some(id),
+        };
+        let cards = self.cards.iter().filter(|card| !gone.contains(&card.id));
+        let cards = cards.map(|card| new.remove(&card.id).unwrap_or(card));
+        let mut cards: Vec<_> = cards.filter(|card| is_here(card)).cloned().collect();
+        if !new.is_empty() {
+            cards.extend(new.into_values().filter(|card| is_here(card)).cloned());
+            // Como o banco as traz.
+            cards.sort_by_key(|card| card.added_at);
+        }
+        Self::new(cards)
+    }
+
     pub(crate) fn find(&self, id: &str) -> Option<&CollectionCard> {
         self.cards.iter().find(|card| card.id.0 == id)
     }
+}
+
+/// A linha que ficou no lugar da que se juntou a ela: a mesma carta, com as mesmas marcas.
+pub(crate) fn is_same(one: &CollectionCard, other: &CollectionCard) -> bool {
+    let is_card = match (&one.printing_id, &other.printing_id) {
+        (None, None) => one.name == other.name,
+        (one, other) => one == other,
+    };
+    let marks = |card: &CollectionCard| (card.finish, card.condition, card.proxy, card.for_trade);
+    is_card && marks(one) == marks(other)
+}
+
+/// Quantas cartas e proxies há nestas linhas.
+pub(crate) fn copies<'a>(cards: impl IntoIterator<Item = &'a CollectionCard>) -> Totals {
+    let mut totals = Totals::default();
+    for card in cards {
+        count(&mut totals, card);
+    }
+    totals
 }
 
 /// Os filtros da coleção que o deck não tem.
@@ -197,11 +242,8 @@ pub(crate) fn listed(
         room -= section.cards.len();
     }
     let copies = || {
-        let mut totals = Totals::default();
-        for at in sections.iter().flat_map(|section| &section.cards) {
-            count(&mut totals, &cards[*at]);
-        }
-        totals
+        let places = sections.iter().flat_map(|section| &section.cards);
+        self::copies(places.map(|at| &cards[*at]))
     };
     let cut = is_cut.then(copies);
     Listed { sections, cut }
@@ -291,7 +333,9 @@ mod tests {
     use grimorio_core::{
         card_filter::CardFilter,
         card_sort::SortMode,
-        collection::{CollectionCard, CollectionCardId, Totals},
+        collection::{
+            CollectionCard, CollectionCardId, CollectionWritten, LocationId, Place, Totals,
+        },
         csv::{CardCondition, CardFinish},
     };
 
@@ -313,6 +357,33 @@ mod tests {
             added_at: 0,
             tags: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_write_changes_only_what_is_here() {
+        let place = Place::Location(LocationId("azul".to_owned()));
+        let there = |name: &str, quantity, location: &str| CollectionCard {
+            location: Some(LocationId(location.to_owned())),
+            ..card(name, quantity)
+        };
+        let names = ["Opt", "Cancel", "Ópio", "Negate"];
+        let cards = Cards::new(names.map(|name| there(name, 2, "azul")).into());
+        let written = CollectionWritten {
+            changed: vec![
+                there("Opt", 3, "azul"),
+                there("Cancel", 2, "caixa"),
+                there("Choque", 1, "azul"),
+                there("Outra", 9, "caixa"),
+            ],
+            removed: vec![CollectionCardId("Negate".to_owned())],
+            ..CollectionWritten::default()
+        };
+        let cards = cards.changed(&written, &place).cards;
+        let found: Vec<_> = cards
+            .iter()
+            .map(|card| (&*card.name, card.quantity))
+            .collect();
+        assert_eq!(found, [("Opt", 3), ("Ópio", 2), ("Choque", 1)]);
     }
 
     #[test]
