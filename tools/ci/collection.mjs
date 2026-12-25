@@ -489,7 +489,7 @@ const arriving = (lines) => async (browser, origin) => {
   await run('scrollTo(0, 60000)');
   await sleep(500);
   await run(`(() => {
-    const line = [...document.querySelectorAll('.line')].find((line) => line.getBoundingClientRect().top > 60);
+    const line = [...document.querySelectorAll('.line')].find((line) => line.getBoundingClientRect().top > 110);
     line.querySelector('.card-open').focus({ preventScroll: true });
     globalThis.mine = line.dataset.key;
   })()`);
