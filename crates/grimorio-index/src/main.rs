@@ -12,6 +12,12 @@ use grimorio_index::{Index, check};
 
 /// Menos cartas que isto é dado cortado no meio. Em 22/12/2026 eram cerca de 34 mil.
 const LEAST: usize = 30_000;
+/// O mesmo para o arquivo das impressões. Em 24/12/2026 eram 104.554, 8.544 e 3.576.
+const LEAST_PRINTS: [(&str, usize); 3] = [
+    ("impressões", 95_000),
+    ("impressões de promos", 7_500),
+    ("fichas", 3_000),
+];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -27,7 +33,9 @@ fn main() -> ExitCode {
         Ok(index) => {
             println!("{} cartas em {path}", index.len());
             if let Some(prints) = prints {
-                println!("{} impressões em {}", index.prints(), prints.display());
+                let [all, promos, tokens] = index.prints();
+                let path = prints.display();
+                println!("{all} impressões ({promos} de promos) e {tokens} fichas em {path}");
             }
             ExitCode::SUCCESS
         }
@@ -43,11 +51,20 @@ fn run(path: &Path, updated_at: &str, prints: Option<&Path>) -> Result<Index, Bo
         return Err("o arquivo já existe".into());
     }
     let mut index = Index::new(updated_at);
+    if prints.is_some() {
+        index = index.with_prints();
+    }
     for line in stdin().lock().lines() {
         index.read_line(&line?)?;
     }
+    index.finish()?;
     if index.len() < LEAST {
         return Err(format!("só {} cartas: os dados vieram cortados", index.len()).into());
+    }
+    for ((what, least), found) in LEAST_PRINTS.into_iter().zip(index.prints()) {
+        if prints.is_some() && found < least {
+            return Err(format!("só {found} {what}: os dados vieram cortados").into());
+        }
     }
     index.write(path)?;
     check(path)?;

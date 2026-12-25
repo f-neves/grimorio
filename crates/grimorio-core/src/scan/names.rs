@@ -10,8 +10,8 @@ use crate::text::name_key;
 #[derive(Debug, Default)]
 pub struct NameBook {
     by_key: BTreeMap<String, BTreeSet<CardNo>>,
-    /// As chaves pelo número de letras.
-    by_length: BTreeMap<usize, Vec<Vec<char>>>,
+    /// As chaves pelo número de letras, e que letras cada uma tem.
+    by_length: BTreeMap<usize, Vec<(u64, Vec<char>)>>,
 }
 
 /// O que um texto pode ser.
@@ -26,6 +26,8 @@ pub struct NameMatch {
     /// As que ficam a uma letra da única parecida, e não do texto: "Alarme" parece "Alarma", e a
     /// carta pode ser "Alarmar".
     pub beside: BTreeSet<CardNo>,
+    /// Os nomes que serviram a cada carta, pela [`name_key`].
+    pub keys: BTreeMap<CardNo, BTreeSet<String>>,
 }
 
 /// Menos que isto, o texto é símbolo de mana ou sujeira. "Ow" e "X" ficam para a busca.
@@ -44,7 +46,7 @@ impl NameBook {
         for key in book.by_key.keys() {
             let letters: Vec<_> = key.chars().collect();
             let same = book.by_length.entry(letters.len()).or_default();
-            same.push(letters);
+            same.push((letters_of(&letters), letters));
         }
         book
     }
@@ -58,13 +60,19 @@ impl NameBook {
         }
         if let Some(cards) = self.by_key.get(&key) {
             found.exact.clone_from(cards);
+            self.add_keys(&mut found, &key);
         }
         let most = if letters.len() <= 6 { 1 } else { FARTHEST };
         // Do nome exato, as vizinhas entram com qualquer tamanho: é o que faz perguntar.
         let is_exact = !found.exact.is_empty();
         let lengths = letters.len() - most..=letters.len() + most;
         let mut close = Vec::new();
-        for name in self.by_length.range(lengths).flat_map(|(_, names)| names) {
+        let mask = letters_of(&letters);
+        for (other, name) in self.by_length.range(lengths).flat_map(|(_, names)| names) {
+            // Cada letra errada muda no máximo duas da conta. Quase todos param aqui.
+            if (mask ^ other).count_ones() as usize > 2 * most {
+                continue;
+            }
             let Some(changed) = distance(&letters, name, most) else {
                 continue;
             };
@@ -78,6 +86,7 @@ impl NameBook {
                 found
                     .short
                     .extend(self.by_key.get(&key).into_iter().flatten());
+                self.add_keys(&mut found, &key);
             }
         }
         if !is_exact && letters.len() <= EXACT {
@@ -95,6 +104,10 @@ impl NameBook {
         }
         // Com mais de uma parecida já se pergunta.
         if !is_exact && found.near.len() == 1 {
+            // "Atowg" está a uma letra de "A-Town" e também de "Atog", que é curto.
+            let short = found.short.iter().copied();
+            let short = short.filter(|card| !found.near.contains_key(card));
+            found.beside.extend(short);
             for name in close {
                 // O nome existe: esta busca não chega aqui de novo.
                 let around = self.find(&name);
@@ -108,7 +121,14 @@ impl NameBook {
         found
     }
 
+    fn add_keys(&self, found: &mut NameMatch, name: &str) {
+        for card in self.by_key.get(name).into_iter().flatten() {
+            found.keys.entry(*card).or_default().insert(name.to_owned());
+        }
+    }
+
     fn add_near(&self, found: &mut NameMatch, name: &str, changed: usize) {
+        self.add_keys(found, name);
         let changed = u8::try_from(changed).unwrap_or(u8::MAX);
         for card in self.by_key.get(name).into_iter().flatten() {
             if !found.exact.contains(card) {
@@ -117,6 +137,12 @@ impl NameBook {
             }
         }
     }
+}
+
+/// Um bit para cada letra que o nome tem. Letras diferentes podem cair no mesmo.
+fn letters_of(name: &[char]) -> u64 {
+    let bits = name.iter().map(|letter| 1 << (u32::from(*letter) % 64));
+    bits.fold(0, |all, bit: u64| all | bit)
 }
 
 /// Quantas letras trocar, tirar ou pôr para um virar o outro. `None` se passa de `most`.
@@ -193,11 +219,9 @@ mod tests {
         // Nome curto a uma letra não é parecido: só o rodapé o confirma.
         for (text, card) in [("Op1", 5), ("Fog0", 4)] {
             let short = BTreeSet::from([CardNo(card)]);
-            let expected = NameMatch {
-                short,
-                ..NameMatch::default()
-            };
-            assert_eq!(book.find(text), expected, "{text}");
+            let found = book.find(text);
+            assert_eq!(found.short, short, "{text}");
+            assert!(found.exact.is_empty() && found.near.is_empty(), "{text}");
         }
     }
 
@@ -211,5 +235,10 @@ mod tests {
         assert_eq!(found.exact, BTreeSet::from([CardNo(1)]));
         // A vizinha continua fazendo o modo do nome perguntar.
         assert_eq!(found.near, BTreeMap::from([(CardNo(2), 1)]));
+        // E o curto, quando a parecida é outra.
+        let book = NameBook::new([("Atog", CardNo(1)), ("A-Town", CardNo(2))]);
+        let found = book.find("Atowg");
+        assert_eq!(found.near, BTreeMap::from([(CardNo(2), 1)]));
+        assert_eq!(found.beside, BTreeSet::from([CardNo(1)]));
     }
 }

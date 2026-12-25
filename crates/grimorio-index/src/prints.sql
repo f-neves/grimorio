@@ -8,7 +8,9 @@ CREATE TABLE about (
 -- O nome da carta fica no índice de nomes: os dois se encontram pelo `oracle_id`.
 CREATE TABLE cards (
   id        INTEGER PRIMARY KEY,
-  oracle_id BLOB NOT NULL UNIQUE         -- os 16 bytes do uuid
+  oracle_id BLOB NOT NULL UNIQUE,        -- os 16 bytes do uuid
+  has_token INTEGER NOT NULL CHECK (has_token IN (0, 1))
+  -- 1 se há ficha com o nome da carta, em qualquer edição
 ) STRICT;
 
 CREATE TABLE sets (
@@ -37,6 +39,14 @@ CREATE TABLE prints (
   -- 1 se há ficha com o mesmo nome, código e número impressos: a câmera sempre pergunta
   PRIMARY KEY (set_id, number),
   CHECK ((footer_set IS NULL) = (footer_number IS NULL))
+) STRICT, WITHOUT ROWID;
+
+-- O nome que só esta impressão traz: "The Recycler" é a Loxodon Warhammer de uma Secret Lair.
+CREATE TABLE titles (
+  set_id INTEGER NOT NULL REFERENCES sets (id),
+  number TEXT NOT NULL,
+  name   TEXT NOT NULL,
+  PRIMARY KEY (set_id, number, name)
 ) STRICT, WITHOUT ROWID;
 
 CREATE INDEX prints_card ON prints (card);

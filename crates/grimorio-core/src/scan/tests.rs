@@ -27,7 +27,9 @@ impl ScanIndex for Fake {
     }
 }
 
-const NAMES: [(&str, u32); 14] = [
+const NAMES: [(&str, u32); 16] = [
+    ("War Hammer", 13),
+    ("The Recycler", 13),
     ("Salt Road", 12),
     ("Tidal Envoy", 10),
     ("Raio", 11),
@@ -63,6 +65,8 @@ fn print(card: u32, set: &str, number: &str, year: u32) -> Print {
         printed_number: number.to_owned(),
         printed_total: (set == "neo").then_some(302),
         has_token: false,
+        has_named_token: false,
+        titles: Vec::new(),
         langs: vec![
             lang("en", Some(format!("{set}-{number}-en"))),
             lang("ja", None),
@@ -99,6 +103,11 @@ fn index() -> Fake {
         print(11, "soa", "150", 2026),
         print(9, "soa", "329", 2026),
         print(9, "soa", "39", 2026),
+        print(13, "neo", "135", 2023),
+        Print {
+            titles: vec!["The Recycler".to_owned()],
+            ..print(13, "e1x", "919", 2023)
+        },
         print(12, "soa", "60", 2026),
         print(12, "sob", "60", 2025),
         print(6, "soa", "90", 2026),
@@ -694,5 +703,128 @@ mod review {
         let decision = decide(&[("静かな港", "U 0555\nSOA • JP")]);
         assert_eq!(decision.why, Why::FooterNotInIndex);
         assert_eq!(decision.outcome, Outcome::NoAnswer);
+    }
+
+    /// O quadro que leu dois rodapés não vale por nenhum, e quantos houver não mudam isso.
+    #[test]
+    fn a_frame_that_contradicts_itself_is_no_vote() {
+        let index = index();
+        let limits = [ScanMode::Printing, ScanMode::Name].map(|mode| Limits { mode, ..limits() });
+        let right = frame(0, "Lantern Keeper", "U 0071\nSOA • EN");
+        for wrong in ["U 0171\nSOA • EN", "U 0072\nSOA • EN"] {
+            let mut both = right.clone();
+            both.footers.extend(frame(0, "", wrong).footers);
+            let mut reading = CardReading::default();
+            for seq in 0..3 {
+                reading.push(
+                    &FrameText {
+                        seq,
+                        ..both.clone()
+                    },
+                    &index,
+                );
+            }
+            let decide =
+                |reading: &CardReading, limits| reading.decide(1_500, &index, limits, &[]).unwrap();
+            let decision = decide(&reading, &limits[0]);
+            assert_eq!(decision.why, Why::NeedsAnotherFrame, "{wrong}");
+            assert_eq!(prints(&decision), ["soa 71"], "{wrong}");
+            // Desfeito por mais quadros que só leram um.
+            for seq in 3..6 {
+                reading.push(
+                    &FrameText {
+                        seq,
+                        ..right.clone()
+                    },
+                    &index,
+                );
+            }
+            assert!(!has_entered(&decide(&reading, &limits[0])), "{wrong}");
+            reading.push(
+                &FrameText {
+                    seq: 6,
+                    ..right.clone()
+                },
+                &index,
+            );
+            assert!(has_entered(&decide(&reading, &limits[0])), "{wrong}");
+            assert!(has_entered(&decide(&reading, &limits[1])), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_total_never_enters_as_the_number() {
+        // O 300 é de outra carta deste nome.
+        for footer in [
+            "123/300R\nNEO • EN",
+            "123 300 R\nNEO • EN",
+            "l23x/300R\nNEO • EN",
+        ] {
+            let decision = decide(&[("Stone Tide", footer)]);
+            assert!(!has_entered(&decision), "{footer}: {decision:?}");
+        }
+        let decision = decide(&[("Lantern Keeper", "U 0071 T 0071\nSOA • EN")]);
+        assert_eq!(decision.why, Why::TokenFooter);
+    }
+
+    #[test]
+    fn name_and_footer_come_from_the_same_frame() {
+        let (name, footer) = (("Lantern Keeper", ""), ("", "U 0071\nSOA • EN"));
+        let decision = decide(&[name, footer, footer]);
+        assert_eq!(decision.why, Why::NeedsAnotherFrame);
+        assert_eq!(prints(&decision), ["soa 71"]);
+        let both = ("Lantern Keeper", "U 0071\nSOA • EN");
+        assert!(has_entered(&decide(&[name, footer, both])));
+    }
+
+    /// "The Recycler" é uma impressão só da carta.
+    #[test]
+    fn a_title_is_only_of_the_prints_that_show_it() {
+        for (name, footer, expected) in [
+            ("The Recycler", "R 0919\nE1X • EN", Some("e1x 919")),
+            ("War Hammer", "R 0919\nE1X • EN", Some("e1x 919")),
+            ("War Hammer", "135/302 R\nNEO • EN", Some("neo 135")),
+            ("The Recycler", "135/302 R\nNEO • EN", None),
+        ] {
+            let decision = decide(&[(name, footer)]);
+            if let Some(expected) = expected {
+                assert!(has_entered(&decision), "{name}, {footer}: {decision:?}");
+                assert_eq!(prints(&decision), [expected]);
+            } else {
+                assert_eq!(decision.why, Why::NeedsAnotherFrame);
+                assert_eq!(prints(&decision), ["neo 135", "e1x 919"]);
+            }
+        }
+    }
+
+    /// Só o nome, e há ficha que se chama assim.
+    #[test]
+    fn a_name_that_is_also_of_a_token_needs_a_footer() {
+        let by_name = Limits {
+            mode: ScanMode::Name,
+            ..limits()
+        };
+        let decision = decide_with(&[("Tidal Envoy", "")], &by_name, &[]);
+        assert_eq!(decision.why, Why::TokenFooter);
+        assert!(!has_entered(&decision) && decision.maybe_token);
+        // A ficha de outra edição, com outro número.
+        let mut index = index();
+        for print in &mut index.prints {
+            print.has_named_token = print.card == CardNo(1);
+        }
+        for (footer, enters) in [("", false), ("U 0071\nSOA • EN", true)] {
+            let mut reading = CardReading::default();
+            reading.push(&frame(0, "Lantern Keeper", footer), &index);
+            let decision = reading.decide(1_500, &index, &by_name, &[]).unwrap();
+            assert_eq!(has_entered(&decision), enters, "{footer}");
+        }
+    }
+
+    /// A mais velha de dez, com o código colado ao idioma.
+    #[test]
+    fn a_glued_set_is_among_the_first() {
+        let decision = decide(&[("Endless Reprint", "U 0005\nE0XEN")]);
+        assert_eq!(decision.why, Why::ApproximateFooter);
+        assert_eq!(prints(&decision).first().unwrap(), "e0x 5");
     }
 }

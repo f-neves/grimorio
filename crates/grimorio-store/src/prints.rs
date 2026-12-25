@@ -9,10 +9,10 @@ use grimorio_core::storage::StoreError;
 use rusqlite::{Connection, Params, Row};
 
 use crate::folder::{SUFFIX, read_only};
-use crate::{CardFolder, Outcome, failed};
+use crate::{CardFolder, Outcome, cards, failed};
 
 /// O formato que este programa lê.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// Os dois índices abertos. Os nomes ficam na memória.
 #[derive(Debug)]
@@ -20,21 +20,19 @@ pub struct PrintFile {
     conn: Connection,
     names: NameBook,
     /// O nome em inglês de cada carta. A que o índice de nomes não tem não aparece em resposta
-    /// nenhuma: os dois arquivos podem ser de dias diferentes.
+    /// nenhuma.
     shown: BTreeMap<CardNo, String>,
     sets: BTreeSet<String>,
+    /// Pela edição e pelo número, os nomes que só aquela impressão traz.
+    titles: BTreeMap<(String, String), Vec<String>>,
 }
 
 impl PrintFile {
-    /// `NotFound` se ainda não há índice de nomes no aparelho.
+    /// `NotFound` se ainda não há índice de nomes no aparelho. Os dois têm de ser do mesmo dia:
+    /// o nome que falta em um esconderia cartas sem avisar.
     pub fn open(prints: &Path, names: &CardFolder) -> Outcome<Self> {
         let conn = Connection::open_with_flags(prints, read_only()).map_err(failed)?;
-        let version = conn.query_row("PRAGMA user_version", [], |row| row.get(0));
-        let version: u32 = version.map_err(failed)?;
-        if version != FORMAT {
-            let detail = format!("índice de impressões no formato {version}");
-            return Err(StoreError::Failed(detail));
-        }
+        let date = date_of(&conn, FORMAT)?;
         let mut cards = BTreeMap::new();
         each(&conn, "SELECT oracle_id, id FROM cards", |row| {
             cards.insert(row.get::<_, Vec<u8>>(0)?, CardNo(row.get(1)?));
@@ -46,17 +44,23 @@ impl PrintFile {
             Ok(())
         })?;
 
-        // Durante a troca do índice de nomes há dois: vale o mais novo.
-        let mut newest: Option<(String, Connection)> = None;
+        // Durante a troca do índice de nomes há dois.
+        let mut found = Err(StoreError::NotFound);
         for name in names.names()?.iter().filter(|name| name.ends_with(SUFFIX)) {
             let file = names.open(name)?;
-            let date = file.query_row("SELECT updated_at FROM about", [], |row| row.get(0));
-            let date: String = date.map_err(failed)?;
-            if newest.as_ref().is_none_or(|(other, _)| *other < date) {
-                newest = Some((date, file));
+            match date_of(&file, cards::FORMAT) {
+                Ok(other) if other == date => {
+                    found = Ok(file);
+                    break;
+                }
+                Ok(other) => {
+                    let detail = format!("índice de nomes de {other}, e o de impressões de {date}");
+                    found = Err(StoreError::Failed(detail));
+                }
+                Err(error) => found = Err(error),
             }
         }
-        let (_, names) = newest.ok_or(StoreError::NotFound)?;
+        let names = found?;
         let mut shown = BTreeMap::new();
         each(&names, "SELECT oracle_id, name FROM cards", |row| {
             if let Some(card) = cards.get(&row.get::<_, Vec<u8>>(0)?) {
@@ -73,7 +77,16 @@ impl PrintFile {
             }
             Ok(())
         })?;
+        let mut titles: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        let select = "SELECT s.code, t.number, t.name FROM titles t JOIN sets s ON s.id = t.set_id
+                      ORDER BY t.name LIKE '% // %' DESC, t.name";
+        each(&conn, select, |row| {
+            let key = (row.get(0)?, row.get(1)?);
+            titles.entry(key).or_default().push(row.get(2)?);
+            Ok(())
+        })?;
         Ok(Self {
+            titles,
             conn,
             names: NameBook::new(all.iter().map(|(name, card)| (&**name, *card))),
             shown,
@@ -88,7 +101,7 @@ impl PrintFile {
                     p.langs, p.finishes, p.id_en, p.id_pt,
                     CASE WHEN p.kind = 3 THEN NULL WHEN f.id IS NULL THEN s.printed_total
                          ELSE f.printed_total END,
-                    p.has_token
+                    p.has_token, c.has_token
              FROM prints p JOIN cards c ON c.id = p.card JOIN sets s ON s.id = p.set_id
              LEFT JOIN sets f ON f.id = p.footer_set
              WHERE {filter} ORDER BY s.code, p.number"
@@ -118,6 +131,9 @@ impl PrintFile {
                 id: id.map(uuid),
             })
         };
+        let key = (row.get(2)?, row.get(3)?);
+        let titles = self.titles.get(&key).cloned().unwrap_or_default();
+        let (set, number) = key;
         let finishes: u32 = row.get(10)?;
         let all = [CardFinish::Nonfoil, CardFinish::Foil, CardFinish::Etched];
         let all = all.into_iter().enumerate();
@@ -125,8 +141,8 @@ impl PrintFile {
             card,
             oracle_id: uuid(&row.get::<_, Vec<u8>>(1)?),
             name: name.clone(),
-            set: row.get(2)?,
-            number: row.get(3)?,
+            set,
+            number,
             set_name: row.get(4)?,
             released_at: format!(
                 "{:04}-{:02}-{:02}",
@@ -143,6 +159,8 @@ impl PrintFile {
             printed_number: row.get(8)?,
             printed_total: row.get(13)?,
             has_token: row.get(14)?,
+            has_named_token: row.get(15)?,
+            titles,
             langs: LANGS.iter().enumerate().filter_map(lang).collect(),
             finishes: all
                 .filter(|(at, _)| finishes & (1 << at) != 0)
@@ -184,6 +202,18 @@ impl ScanIndex for PrintFile {
     fn printings(&self, card: CardNo) -> Outcome<Vec<Print>> {
         self.select("p.card = ?1", [card.0])
     }
+}
+
+/// O dia dos dados do arquivo, se ele é do formato que este programa lê.
+fn date_of(conn: &Connection, format: u32) -> Outcome<String> {
+    let version = conn.query_row("PRAGMA user_version", [], |row| row.get(0));
+    let version: u32 = version.map_err(failed)?;
+    if version != format {
+        let detail = format!("índice no formato {version}, e não no {format}");
+        return Err(StoreError::Failed(detail));
+    }
+    let date = conn.query_row("SELECT updated_at FROM about", [], |row| row.get(0));
+    date.map_err(failed)
 }
 
 fn each(

@@ -172,6 +172,9 @@ pub struct BulkCard {
     /// De uma edição só de promos.
     pub is_promo_set: bool,
     pub finishes: Vec<CardFinish>,
+    /// Os nomes que só esta impressão traz, inteiro e de cada face: "The Recycler" é a Loxodon
+    /// Warhammer.
+    pub titles: BTreeSet<String>,
 }
 
 impl BulkCard {
@@ -196,6 +199,7 @@ impl BulkCard {
             set_name: card.set_name.clone().unwrap_or_default(),
             is_promo_set: card.set_type == "promo",
             finishes: card.finishes().collect(),
+            titles: card.titles(),
         }))
     }
 }
@@ -342,6 +346,22 @@ impl Card {
                 .get(1)
                 .is_some_and(|back| back.image_uris.is_some()),
         })
+    }
+
+    fn titles(&self) -> BTreeSet<String> {
+        let faces = &self.card_faces;
+        let mut all: BTreeSet<_> = self.whole.flavor_name.iter().cloned().collect();
+        all.extend(faces.iter().filter_map(|face| face.flavor_name.clone()));
+        if faces.iter().any(|face| face.flavor_name.is_some()) {
+            let names = faces
+                .iter()
+                .map(|face| face.flavor_name.as_ref().unwrap_or(&face.name).as_str());
+            all.insert(names.collect::<Vec<_>>().join(" // "));
+        }
+        let parts = all.iter().flat_map(|name| name.split(" // "));
+        let parts: Vec<_> = parts.map(str::to_owned).collect();
+        all.extend(parts);
+        all
     }
 
     fn finishes(&self) -> impl Iterator<Item = CardFinish> {

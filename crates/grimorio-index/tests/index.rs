@@ -326,7 +326,7 @@ fn the_migration_reads_the_cost_as_it_is_written() {
 }
 
 fn build_prints(folder: &Folder, name: &str, lines: &[String]) -> PathBuf {
-    let mut index = Index::new("2026-12-22T22:20:33+00:00");
+    let mut index = Index::new("2026-12-22T22:20:33+00:00").with_prints();
     for line in lines {
         index.read_line(line).unwrap();
     }
@@ -474,11 +474,92 @@ fn the_camera_finds_every_print_with_the_same_footer() {
     assert_eq!(list.kind, PrintKind::Reprint);
     assert_eq!((&*list.printed_set, &*list.printed_number), ("neo", "10"));
 
-    let version = Connection::open(&prints).unwrap();
-    version
-        .pragma_update(None, "user_version", PRINTS_FORMAT + 1)
-        .unwrap();
-    assert!(PrintFile::open(&prints, &CardFolder::new(&names)).is_err());
+    assert!(all.iter().all(|print| print.has_named_token));
+}
+
+/// Formato ou dia diferente, num arquivo ou no outro.
+#[test]
+fn the_two_files_have_to_match() {
+    let folder = Folder::new("par");
+    let lines = cards();
+    let prints = build_prints(&folder, "impressoes.db", &lines);
+    fs::create_dir_all(folder.0.join("cartas")).unwrap();
+    let names = build(&folder, "cartas/cartas-1.db", &lines);
+    let (day, other) = (
+        "UPDATE about SET updated_at = '2026-12-22T22:20:33+00:00'",
+        "9",
+    );
+    for file in [&prints, &names] {
+        let conn = Connection::open(file).unwrap();
+        let open = || PrintFile::open(&prints, &CardFolder::new(folder.0.join("cartas")));
+        for (break_it, mend_it) in [
+            (
+                "UPDATE about SET updated_at = '2026-12-29'".to_owned(),
+                day.to_owned(),
+            ),
+            (
+                format!("PRAGMA user_version = {other}"),
+                format!(
+                    "PRAGMA user_version = {}",
+                    if *file == prints {
+                        PRINTS_FORMAT
+                    } else {
+                        FORMAT
+                    }
+                ),
+            ),
+        ] {
+            conn.execute_batch(&break_it).unwrap();
+            assert!(
+                matches!(open().err(), Some(StoreError::Failed(_))),
+                "{break_it}"
+            );
+            conn.execute_batch(&mend_it).unwrap();
+            open().unwrap();
+        }
+    }
+}
+
+#[test]
+fn what_only_one_printing_has() {
+    let folder = Folder::new("titulos");
+    let lines = [
+        printing(1, 1, json!({"set": "neo", "collector_number": "10"})),
+        printing(
+            1,
+            2,
+            json!({"set": "sld", "collector_number": "9", "flavor_name": "Escolha"}),
+        ),
+        printing(
+            1,
+            3,
+            json!({"set": "sld", "collector_number": "9", "lang": "he"}),
+        ),
+        printing(
+            2,
+            4,
+            json!({"name": "Fire", "set": "sld", "collector_number": "8",
+            "lang": "qya"}),
+        ),
+    ];
+    let prints = build_prints(&folder, "impressoes.db", &lines);
+    fs::create_dir_all(folder.0.join("cartas")).unwrap();
+    build(&folder, "cartas/cartas-1.db", &lines);
+    let index = PrintFile::open(&prints, &CardFolder::new(folder.0.join("cartas"))).unwrap();
+    let card = *index.names().find("escolha").exact.first().unwrap();
+    let all = index.printings(card).unwrap();
+    let titles: Vec<_> = all.iter().map(|print| print.titles.join(", ")).collect();
+    assert_eq!(titles, ["", "Escolha"]);
+    assert!(all.iter().all(|print| !print.has_named_token));
+    let langs = all[1].langs.iter().map(|lang| &*lang.lang);
+    assert_eq!(langs.collect::<Vec<_>>(), ["en", "he"]);
+
+    // Idioma novo no Scryfall não some calado.
+    let mut index = Index::new("2026-12-22").with_prints();
+    let line = printing(1, 1, json!({"lang": "xx"}));
+    index.read_line(&line).unwrap();
+    let error = index.write_prints(&folder.0.join("xx.db"));
+    assert!(matches!(error, Err(IndexError::Lang(lang)) if lang == "xx"));
 }
 
 #[test]
@@ -613,4 +694,34 @@ fn a_cut_line_is_an_error() {
     let line = printing(1, 1, json!({}));
     let cut = &line[..line.len() / 2];
     Index::new("2026-12-22").read_line(cut).unwrap_err();
+}
+
+/// A lista cortada entre duas cartas tem todas as linhas boas.
+#[test]
+fn a_list_has_to_close() {
+    let card = printing(1, 1, json!({}));
+    let read = |lines: &[&str]| -> Result<(), IndexError> {
+        let mut index = Index::new("2026-12-22");
+        for line in lines {
+            index.read_line(line)?;
+        }
+        index.finish()
+    };
+    for whole in [&[&*card][..], &["[", &card, "]"], &["[", &card, "]", ""]] {
+        read(whole).unwrap();
+    }
+    for cut in [&["[", &*card][..], &["[", &card, "]", &card], &[&card, "]"]] {
+        assert!(matches!(read(cut), Err(IndexError::Cut)), "{cut:?}");
+    }
+}
+
+/// O arquivo das impressões só se grava se elas foram juntadas.
+#[test]
+fn prints_are_kept_only_when_asked() {
+    let folder = Folder::new("so-nomes");
+    let mut index = Index::new("2026-12-22");
+    index.read_line(&printing(1, 1, json!({}))).unwrap();
+    assert_eq!(index.prints(), [0; 3]);
+    let error = index.write_prints(&folder.0.join("a.db"));
+    assert!(matches!(error, Err(IndexError::NoPrints)));
 }
