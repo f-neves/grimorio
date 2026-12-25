@@ -18,7 +18,7 @@ Hoje cada linha do deck e da coleção repete os dados da carta (tipo, custo, co
 
 ## Descartado
 
-- **Uma tabela de operações pendentes:** guardaria a mesma informação duas vezes, e a sincronização precisa do valor final, não do caminho.
+- **Uma tabela com todas as operações pendentes:** para quase tudo guardaria a mesma informação duas vezes, porque a sincronização precisa do valor final, não do caminho. A exceção é mover parte das cópias de uma linha (ADR 0006, corrigido em 25/12/2026): aí o valor final não basta, e só essa operação ganha tabela. Ela entra na migração que ligar a sincronização; antes disso nenhuma linha tem `base`, e não há o que registrar.
 - **Copiar o esquema 31 do aplicativo atual:** traz as repetições e a identidade antiga. O importador faz a passagem.
 
 ## Quando a primeira migração fecha (22/12/2026)
