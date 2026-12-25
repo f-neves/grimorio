@@ -41,7 +41,10 @@ use crate::{
 mod act;
 mod change;
 
-use act::{close_steps, line_number, move_dialog, pick_bar, pick_button, undo_bar, viewer_panel};
+use act::{
+    close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button, undo_bar,
+    viewer_panel,
+};
 use change::{Away, Edits, focus_bar};
 
 /// Quanto esperar para reler a lista que envelheceu enquanto vinha.
@@ -435,7 +438,6 @@ struct Look {
 #[derive(Clone, Copy)]
 struct Screen {
     read: RwSignal<Found<Cards>>,
-    shelves: RwSignal<Found<Shelves>>,
     labels: Labels,
     /// A lista é a da coleção inteira, e cada linha diz o local?
     says_place: bool,
@@ -476,7 +478,8 @@ impl Screen {
     }
 
     fn place_name(self, id: Option<&LocationId>) -> Option<String> {
-        let shelves = self.shelves.read();
+        let shelves = self.edits().shelves;
+        let shelves = shelves.read();
         let mut locations = ready(&shelves)?.locations.iter();
         let location = locations.find(|location| Some(&location.id) == id)?;
         Some(location.name.clone())
@@ -760,7 +763,6 @@ fn place_screen(
     let viewer = viewer_of(edits, list);
     let this = Screen {
         read,
-        shelves,
         labels,
         says_place,
         filter,
@@ -780,6 +782,7 @@ fn place_screen(
     screen.set_value(Some(this));
     on_viewer_closed(this);
     close_steps(this.stepping);
+    drop_loose_taps();
     draw(this, place, tries)
 }
 
@@ -836,12 +839,8 @@ fn totals_and_name(
 }
 
 fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
-    let Screen {
-        read,
-        shelves,
-        pressed,
-        ..
-    } = screen;
+    let Screen { read, pressed, .. } = screen;
+    let shelves = screen.edits().shelves;
     let (totals, name) = totals_and_name(place, shelves);
     // A lista não se refaz a cada leitura nem a cada tecla: só o que muda nela.
     let shown = Memo::new(move |_| match &*read.read() {

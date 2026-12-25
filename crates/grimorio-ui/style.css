@@ -2064,6 +2064,19 @@ body:has(dialog[open]) .shell-notices {
   color: var(--color-danger-text);
 }
 
+/* Com muitos locais a janela rola, e o "Cancelar" fica no pé dela. */
+.places .action span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.places + .button {
+  position: sticky;
+  bottom: var(--space-sm);
+  background: var(--color-surface);
+}
+
 /* A página de trás não rola no celular com uma janela aberta. */
 @media (max-width: 767px) {
   html:has(dialog[open]) {

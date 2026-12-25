@@ -1,19 +1,25 @@
 //! O que a pessoa toca para mudar a coleção: o "− n +", a janela de mover, a seleção de várias e
 //! a barra do desfazer.
 
-use std::collections::BTreeSet;
+use std::{cell::Cell, collections::BTreeSet};
 
-use grimorio_core::collection::{CollectionCard, LocationId, SomeCopies};
-use leptos::{ev, prelude::*, wasm_bindgen::JsCast, web_sys};
+use grimorio_core::collection::{CollectionCard, LocationId, SomeCopies, Totals};
+use js_sys::Date;
+use leptos::{
+    ev,
+    prelude::*,
+    wasm_bindgen::{JsCast, closure::Closure},
+    web_sys,
+};
 
 use super::{
     Screen,
-    change::{Change, focus_bar},
+    change::{Change, Words, focus_bar},
     ready,
 };
 use crate::{
     Notices,
-    collection_list::{copies, counted, describe},
+    collection_list::{copies, counted},
     dialogs::{Dialog, Placement},
     filters::mark_button,
     icons,
@@ -26,7 +32,48 @@ use crate::{
 fn what(cards: &[CollectionCard]) -> String {
     match cards {
         [card] => card.name.clone(),
-        _ => describe(copies(cards)),
+        _ => amount(cards),
+    }
+}
+
+/// "2 cartas e 1 proxy".
+fn amount(cards: &[CollectionCard]) -> String {
+    let Totals {
+        copies, proxies, ..
+    } = copies(cards);
+    let cards = counted(copies, "carta", "cartas");
+    match proxies {
+        0 => cards,
+        proxies => {
+            let proxies = counted(proxies, "proxy", "proxies");
+            if copies == 0 {
+                proxies
+            } else {
+                format!("{cards} e {proxies}")
+            }
+        }
+    }
+}
+
+/// Uma linha se chama pelo nome da carta, no singular.
+fn is_one(cards: &[CollectionCard]) -> bool {
+    let Totals {
+        copies, proxies, ..
+    } = copies(cards);
+    cards.len() == 1 || copies + proxies == 1
+}
+
+/// O que se diz quando elas voltam ao que eram.
+fn back(screen: Screen, cards: &[CollectionCard], name: &str, is_one: bool) -> String {
+    let verb = if is_one { "voltou" } else { "voltaram" };
+    let from = cards.first().and_then(|card| card.location.as_ref());
+    if cards.iter().any(|card| card.location.as_ref() != from) {
+        return format!("{name} {verb} para onde estavam");
+    }
+    match untrack(|| screen.place_name(from)) {
+        Some(place) => format!("{name} {verb} para {place}"),
+        None if is_one => format!("{name} voltou a ficar sem local"),
+        None => format!("{name} voltaram a ficar sem local"),
     }
 }
 
@@ -60,7 +107,10 @@ pub(super) fn steps(screen: Screen, id: Signal<String>) -> AnyView {
             is_first: is_first.get_value(),
         };
         is_first.set_value(false);
-        edits.push(change, card.name, String::new());
+        if to == 0 {
+            quiet();
+        }
+        edits.push(change, card.name, Words::default());
     };
     let step = move |is_more: bool| {
         let from = quantity.get_untracked();
@@ -157,6 +207,39 @@ pub(super) fn line_number(
     inside.into_any()
 }
 
+/// Quanto o dedo tem de parar, em milissegundos, depois de tirar a última cópia.
+const PAUSE: f64 = 600.0;
+
+thread_local! {
+    static QUIET_UNTIL: Cell<f64> = const { Cell::new(0.0) };
+}
+
+/// A linha vai sumir com o dedo em cima dela: o toque que sobra cairia no que tomar o lugar.
+pub(super) fn quiet() {
+    QUIET_UNTIL.set(Date::now() + PAUSE);
+}
+
+/// Joga fora os toques que sobram, antes de qualquer botão os ver. O teclado não perde nenhum.
+pub(super) fn drop_loose_taps() {
+    let drop = Closure::<dyn Fn(ev::MouseEvent)>::new(|event: ev::MouseEvent| {
+        if event.detail() > 0 && Date::now() < QUIET_UNTIL.get() {
+            event.stop_propagation();
+            event.prevent_default();
+            quiet();
+        }
+    });
+    let document = document();
+    let handler = drop.as_ref().unchecked_ref();
+    let _ = document.add_event_listener_with_callback_and_bool("click", handler, true);
+    let kept = StoredValue::new_local((document, drop));
+    on_cleanup(move || {
+        kept.try_update_value(|(document, drop)| {
+            let handler = drop.as_ref().unchecked_ref();
+            let _ = document.remove_event_listener_with_callback_and_bool("click", handler, true);
+        });
+    });
+}
+
 /// O toque fora do "− n +" o fecha.
 pub(super) fn close_steps(stepping: RwSignal<Option<String>>) {
     let listener = window_event_listener(ev::pointerdown, move |event| {
@@ -175,9 +258,12 @@ pub(super) fn close_steps(stepping: RwSignal<Option<String>>) {
 
 fn remove(screen: Screen, cards: Vec<CollectionCard>) {
     let name = what(&cards);
-    let text = format!("{name}: fora da coleção");
+    let words = Words {
+        done: format!("{name}: fora da coleção"),
+        undone: back(screen, &cards, &name, is_one(&cards)),
+    };
     let ids = cards.into_iter().map(|card| card.id).collect();
-    screen.edits().push(Change::Remove(ids), name, text);
+    screen.edits().push(Change::Remove(ids), name, words);
 }
 
 /// Pergunta para onde vão estas linhas.
@@ -208,18 +294,22 @@ fn move_choices(screen: Screen) -> AnyView {
         let cards = screen.target.get_untracked();
         let name = what(&cards);
         let part = untrack(count).filter(|count| *count < most);
+        let mut undone = back(screen, &cards, &name, is_one(&cards));
         let (change, copies) = if let ([card], Some(quantity)) = (&*cards, part) {
             let card = card.id.clone();
             let some = SomeCopies { card, quantity };
             let copies = counted(quantity.into(), "cópia", "cópias");
-            (Change::Split(some, to), format!(", {copies}"))
+            let part = format!("{copies} de {name}");
+            undone = back(screen, &cards, &part, quantity == 1);
+            (Change::Split(some, most, to), format!(", {copies}"))
         } else {
             let ids = cards.iter().map(|card| card.id.clone()).collect();
             (Change::Move(ids, to), String::new())
         };
-        let text = format!("{name}{copies}: agora {place}");
+        let done = format!("{name}{copies}: agora {place}");
+        let words = Words { done, undone };
         screen.moving.close_then(move || {
-            leave_picking(screen, move || screen.edits().push(change, name, text));
+            leave_picking(screen, move || screen.edits().push(change, name, words));
         });
     });
     let mut places = vec![(None, "Sem local".to_owned(), "sem local".to_owned())];
@@ -258,7 +348,7 @@ fn move_choices(screen: Screen) -> AnyView {
     });
     view! {
         {how_many}
-        <div class="actions">{rows}</div>
+        <div class="actions places">{rows}</div>
         <Button kind=ButtonKind::Outline on_click=move || screen.moving.close()>
             "Cancelar"
         </Button>
@@ -296,13 +386,12 @@ pub(super) fn viewer_panel(screen: Screen) -> AnyView {
             {steps(screen, at.into())}
             <div class="dialog-buttons">
                 <Button
-                    kind=ButtonKind::Outline
                     on_click=move || ask_where(screen, card().into_iter().collect())
                 >
                     "Mover"
                 </Button>
                 <Button
-                    kind=ButtonKind::Danger
+                    kind=ButtonKind::Outline
                     on_click=move || {
                         remove(screen, card().into_iter().collect());
                         screen.viewer.get_value().close();
@@ -322,12 +411,15 @@ pub(super) fn undo_bar(screen: Screen) -> AnyView {
     let edits = screen.edits();
     let inside = move || {
         if let Some(done) = edits.done.get() {
-            let text = done.text;
+            let Words { done: text, undone } = done.words;
             let undo = done.undo.map(|undo| {
+                let words = Words {
+                    done: format!("Desfeito: {undone}"),
+                    undone: String::new(),
+                };
                 let name = text.clone();
                 let run = Callback::new(move |()| {
-                    let text = format!("Desfeito · {name}");
-                    edits.push(Change::Undo(undo.clone()), name.clone(), text);
+                    edits.push(Change::Undo(undo.clone()), name.clone(), words.clone());
                 });
                 mark_button("button outline", None, None, run, "Desfazer".into_any())
             });
@@ -380,8 +472,13 @@ pub(super) fn pick_bar(screen: Screen) -> AnyView {
         let cards = cards.read();
         match cards.len() {
             0 => "Toque nas cartas".to_owned(),
-            1 => describe(copies(&*cards)),
-            lines => format!("{lines} linhas: {}", describe(copies(&*cards))),
+            _ => {
+                let Totals {
+                    copies, proxies, ..
+                } = copies(&*cards);
+                let end = if copies + proxies == 1 { "" } else { "s" };
+                format!("{} selecionada{end}", amount(&cards))
+            }
         }
     };
     let is_empty = Signal::derive(move || cards.read().is_empty());
@@ -412,11 +509,8 @@ pub(super) fn pick_bar(screen: Screen) -> AnyView {
                 <span role="status">{label}</span>
                 {mark_button("chip", None, None, all, "Todas".into_any())}
             </p>
-            <Button kind=ButtonKind::Ghost on_click=move || screen.picking.close()>
-                "Cancelar"
-            </Button>
             <Button
-                kind=ButtonKind::Danger
+                kind=ButtonKind::Outline
                 disabled=is_empty
                 on_click=move || {
                     let cards = cards.get_untracked();
@@ -425,8 +519,10 @@ pub(super) fn pick_bar(screen: Screen) -> AnyView {
             >
                 "Remover"
             </Button>
+            <Button kind=ButtonKind::Ghost on_click=move || screen.picking.close()>
+                "Cancelar"
+            </Button>
             <Button
-                kind=ButtonKind::Outline
                 disabled=is_empty
                 on_click=move || ask_where(screen, cards.get_untracked())
             >

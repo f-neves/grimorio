@@ -1,6 +1,8 @@
 //! A coleção de mentira. Lê do `sessionStorage`:
 //!
 //! - `colecao-linhas`: quantas linhas ela tem. Sem ela, 40;
+//! - `colecao-locais`: quantos locais ela tem, os de sempre e outros de nome comprido;
+//! - `colecao-calada`: a gravação que entra e fica sem resposta, uma vez;
 //! - `colecao-velha`: quantas leituras das cartas ainda dizem que algo mudou no meio;
 //! - `colecao-largada`: quantas o banco ainda larga.
 
@@ -18,7 +20,7 @@ use grimorio_core::{
     undo::{CollectionLine, CollectionUndo, UndoLine},
 };
 
-use super::{MemoryAccess, cards::printings, count_down, planned_failure, read, wait};
+use super::{MemoryAccess, cards::printings, count_down, planned_failure, read, take, wait};
 
 /// Os locais. O último fica vazio.
 const LOCATIONS: [&str; 3] = ["Fichário azul", "Caixa da estante", "Caixa vazia"];
@@ -84,6 +86,9 @@ impl MemoryCollection {
             run(&mut now, &mut kept.born)?;
             let written = compare(&was, &now);
             *kept.lines() = now;
+            if take("colecao-calada", call) {
+                return Err(StoreError::Interrupted);
+            }
             Ok(written)
         })
     }
@@ -182,11 +187,17 @@ fn shelves(cards: &[CollectionCard]) -> Shelves {
         let card = cards.iter().find(|card| is_in(card, place));
         card.and_then(|card| card.printing_id.clone())
     };
-    let locations = LOCATIONS.iter().enumerate().map(|(at, name)| {
+    let more = read("colecao-locais").and_then(|count| count.parse().ok());
+    let more = LOCATIONS.len()..more.unwrap_or(0);
+    let more = more.map(|at| {
+        format!("Caixa {at}, a das cartas repetidas de coleções antigas que ninguém pediu")
+    });
+    let names = LOCATIONS.map(str::to_owned).into_iter().chain(more);
+    let locations = names.enumerate().map(|(at, name)| {
         let place = Place::Location(location(at));
         Location {
             id: location(at),
-            name: (*name).to_owned(),
+            name,
             cover: None,
             priciest: cover(&place),
             totals: totals(cards, &place),

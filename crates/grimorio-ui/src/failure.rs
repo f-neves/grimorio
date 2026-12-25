@@ -61,16 +61,18 @@ impl Failure {
             fate,
             ..
         } = write;
-        self.tell(title, name, targets, error, retry, fate);
+        let is_known = !is_unsure(error);
+        self.tell(title, name, targets, (error, is_known), retry, fate);
     }
 
-    /// O mesmo, para quem não grava pela fila de [`Write`].
+    /// O mesmo, para quem não grava pela fila de [`Write`]. Com o erro vai se é certo que nada foi
+    /// gravado.
     pub(crate) fn tell(
         self,
         title: &'static str,
         name: String,
         targets: Targets,
-        error: &StoreError,
+        (error, is_known): (&StoreError, bool),
         retry: Option<Retry>,
         fate: Option<ArcRwSignal<Fate>>,
     ) {
@@ -81,10 +83,15 @@ impl Failure {
             title,
             name,
             targets,
-            text: match error {
-                // Pode ter entrado. A tela já está relendo.
-                StoreError::Interrupted => "O banco deste aparelho caiu antes de responder. A mudança pode não ter sido gravada.".to_owned(),
-                _ => format!("Nada foi mudado. {}", self.access.explain(error)),
+            text: if is_known {
+                format!("Nada foi mudado. {}", self.access.explain(error))
+            } else if *error == StoreError::Interrupted {
+                // A tela já está relendo.
+                "O banco deste aparelho caiu antes de responder. A mudança pode não ter sido gravada."
+                    .to_owned()
+            } else {
+                let why = self.access.explain(error);
+                format!("A mudança pode não ter sido gravada. {why}")
             },
             retry: retry.filter(|_| can_retry(error)),
             fate,
@@ -144,6 +151,11 @@ impl Failure {
             });
         }
     }
+}
+
+/// Com este erro, a gravação pode ter entrado?
+pub(crate) fn is_unsure(error: &StoreError) -> bool {
+    matches!(error, StoreError::Interrupted | StoreError::Failed(_))
 }
 
 /// Repetir o mesmo pedido pode dar certo?

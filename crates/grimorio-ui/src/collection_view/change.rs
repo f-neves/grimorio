@@ -21,12 +21,12 @@ use grimorio_core::{
 };
 use leptos::{prelude::*, task::spawn_local};
 
-use super::{Found, ready};
+use super::{Found, act::quiet, ready};
 use crate::{
     Notices,
     collection_list::{Cards, is_same},
     deck_code::Changes,
-    failure::{Retry, can_retry},
+    failure::{Retry, can_retry, is_unsure},
     row_window::focus_in_place,
     waiting::Kind,
 };
@@ -43,8 +43,8 @@ pub(super) enum Change {
     },
     Remove(Vec<CollectionCardId>),
     Move(Vec<CollectionCardId>, Option<LocationId>),
-    /// Só parte das cópias.
-    Split(SomeCopies, Option<LocationId>),
+    /// Só parte das cópias, e quantas a linha tinha.
+    Split(SomeCopies, u32, Option<LocationId>),
     Undo(CollectionUndo),
 }
 
@@ -54,7 +54,7 @@ impl Change {
             Self::Count { card, to, .. } => store.set_quantity(card, to),
             Self::Remove(cards) => store.remove_cards(cards),
             Self::Move(cards, to) => store.move_cards(cards, to),
-            Self::Split(some, to) => store.move_copies(vec![some], to),
+            Self::Split(some, _, to) => store.move_copies(vec![some], to),
             Self::Undo(undo) => store.restore(undo),
         }
     }
@@ -74,11 +74,46 @@ impl Change {
         let ids: Vec<&CollectionCardId> = match self {
             Self::Count { card, .. } => vec![card],
             Self::Remove(cards) | Self::Move(cards, _) => cards.iter().collect(),
-            Self::Split(some, _) => vec![&some.card],
+            Self::Split(some, ..) => vec![&some.card],
             Self::Undo(undo) => undo.0.keys().collect(),
         };
         ids.into_iter().map(|id| id.0.clone()).collect()
     }
+
+    /// A mudança está nas linhas que o banco tem agora? `None` se não dá para dizer.
+    fn landed(&self, cards: &[CollectionCard]) -> Option<bool> {
+        let find = |id: &CollectionCardId| cards.iter().find(|card| card.id == *id);
+        let quantity = |id| find(id).map_or(0, |card| card.quantity);
+        let told = |now: u32, before: u32, after: u32| match now {
+            now if now == after => Some(true),
+            now if now == before => Some(false),
+            _ => None,
+        };
+        match self {
+            Self::Count { card, from, to, .. } => told(quantity(card), *from, *to),
+            Self::Split(some, had, _) => told(
+                quantity(&some.card),
+                *had,
+                had.saturating_sub(some.quantity),
+            ),
+            // Ou entram todas, ou nenhuma.
+            Self::Remove(ids) => Some(ids.iter().all(|id| find(id).is_none())),
+            // A que se juntou a outra também saiu.
+            Self::Move(ids, to) => {
+                let is_there = |id| find(id).is_none_or(|card| card.location == *to);
+                Some(ids.iter().all(is_there))
+            }
+            // O próprio banco confere antes de desfazer: repetido, não muda nada.
+            Self::Undo(_) => Some(false),
+        }
+    }
+}
+
+/// O que a barra diz quando a mudança dá certo, e depois de desfeita.
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Words {
+    pub(super) done: String,
+    pub(super) undone: String,
 }
 
 #[derive(Clone)]
@@ -86,8 +121,8 @@ struct Ask {
     change: Change,
     /// De que carta, ou de quantas.
     name: String,
-    /// O que a barra diz quando dá certo. A de quantidade diz os números.
-    text: String,
+    /// As da quantidade se fazem na hora, com os números.
+    words: Words,
     edits: Edits,
 }
 
@@ -113,7 +148,7 @@ thread_local! {
 /// A última mudança, para a barra.
 #[derive(Clone, PartialEq)]
 pub(super) struct Done {
-    pub(super) text: String,
+    pub(super) words: Words,
     pub(super) undo: Option<CollectionUndo>,
     /// Se foi de quantidade, a linha e quantas cópias ela tinha.
     count: Option<(CollectionCardId, u32)>,
@@ -189,7 +224,7 @@ impl Edits {
         JOBS.with_borrow_mut(|jobs| jobs.bank = Some(bank));
     }
 
-    pub(super) fn push(self, change: Change, name: String, text: String) {
+    pub(super) fn push(self, change: Change, name: String, words: Words) {
         let Some(bank) = JOBS.with_borrow(|jobs| jobs.bank.clone()) else {
             return;
         };
@@ -200,7 +235,7 @@ impl Edits {
         let ask = Ask {
             change,
             name,
-            text,
+            words,
             edits: self,
         };
         let is_first = JOBS.with_borrow_mut(|jobs| {
@@ -234,11 +269,11 @@ impl Edits {
         self,
         change: &Change,
         name: &str,
-        text: String,
+        words: Words,
         written: CollectionWritten,
     ) -> Option<()> {
         let List { place, put } = self.list.try_get_value()?;
-        let done = self.join(change, name, text, &written);
+        let done = self.join(change, name, words, &written);
         self.follow(change, &written, &place);
         put(&|| {
             self.read.update(|read| {
@@ -251,6 +286,9 @@ impl Edits {
         self.shelves.set(Found::Ready(shelves, None));
         self.since.update_value(|since| since.push(written));
         self.done.set(done);
+        if matches!(change, Change::Count { to: 0, .. }) {
+            quiet();
+        }
         find_focus(2);
         Some(())
     }
@@ -260,11 +298,11 @@ impl Edits {
         self,
         change: &Change,
         name: &str,
-        text: String,
+        words: Words,
         written: &CollectionWritten,
     ) -> Option<Done> {
         let mut done = Done {
-            text,
+            words,
             undo: written.undo.clone(),
             count: None,
         };
@@ -296,10 +334,13 @@ impl Edits {
             }
         }
         let first = done.count.as_ref().map_or(*from, |(_, first)| *first);
-        done.text = if *to == 0 {
-            format!("{name}: fora da coleção")
-        } else {
-            format!("{name}: de {first} para {to}")
+        done.words = Words {
+            done: if *to == 0 {
+                format!("{name}: fora da coleção")
+            } else {
+                format!("{name}: de {first} para {to}")
+            },
+            undone: format!("{name} voltou para {first}"),
         };
         Some(done)
     }
@@ -374,59 +415,74 @@ async fn run() {
         let wait = waiting.start(Kind::Write);
         let reply = ask.change.clone().send(&*bank.store).await;
         waiting.end(wait);
-        ask.finish(&bank, reply);
+        ask.finish(&bank, reply).await;
     }
 }
 
 impl Ask {
-    fn finish(self, bank: &Bank, reply: Result<CollectionWritten, StoreError>) {
-        let edits = self.edits;
+    async fn finish(self, bank: &Bank, reply: Result<CollectionWritten, StoreError>) {
+        // Sem resposta que valha, quem diz se entrou é a coleção de agora.
+        let landed = match &reply {
+            Err(error) if is_unsure(error) => {
+                let read = bank.store.cards(Place::Everywhere).await.ok();
+                read.and_then(|read| self.change.landed(&read.cards))
+            }
+            reply => Some(reply.is_ok()),
+        };
+        let Self {
+            change,
+            name,
+            words,
+            edits,
+        } = self;
         edits.busy.try_update(|busy| *busy -= 1);
-        if let Change::Count { card, to, .. } = &self.change {
+        if let Change::Count { card, to, .. } = &change {
+            let is_it = |wanted: &(String, u32)| wanted.0 == card.0 && wanted.1 == *to;
             edits.wanted.try_update(|wanted| {
-                if wanted
-                    .as_ref()
-                    .is_some_and(|(id, now)| *id == card.0 && now == to)
-                {
+                if wanted.as_ref().is_some_and(is_it) {
                     *wanted = None;
                 }
             });
         }
-        match reply {
+        let error = match reply {
             Ok(written) => {
-                if edits
-                    .show(&self.change, &self.name, self.text, written)
-                    .is_none()
-                {
+                if edits.show(&change, &name, words, written).is_none() {
                     // Outra tela da coleção pode ter lido antes desta mudança.
                     edits.read_again(bank.changes);
                 }
+                return;
             }
-            Err(error) => {
-                let Self {
-                    change, name, text, ..
-                } = self;
-                // O que não se desfez não se oferece de novo na barra: a janela diz por quê.
-                if matches!(change, Change::Undo(_)) {
-                    edits.done.try_set(None);
-                }
-                let Notices {
-                    failure, access, ..
-                } = bank.notices;
-                let title = change.title();
-                let targets = Arc::new(change.targets());
-                let again = (change, name.clone(), text);
-                let retry: Retry = Arc::new(move || {
-                    let (change, name, text) = again.clone();
-                    access.revive();
-                    edits.push(change, name, text);
-                });
-                // A que caiu no meio pode ter entrado: repetida, moveria ou tiraria outra vez.
-                let is_safe = can_retry(&error) && error != StoreError::Interrupted;
-                failure.tell(title, name, targets, &error, is_safe.then_some(retry), None);
-                edits.read_again(bank.changes);
-            }
+            Err(error) => error,
+        };
+        // O desfazer que falhou sai da barra: a janela diz por quê. O de antes de uma mudança
+        // sem resposta já não vale.
+        if matches!(change, Change::Undo(_)) || landed != Some(false) {
+            edits.done.try_set(None);
         }
+        edits.read_again(bank.changes);
+        if landed == Some(true) {
+            // Entrou, mas o desfazer se perdeu com a resposta.
+            if edits.done.try_get_untracked().is_some() {
+                let done = edits.join(&change, &name, words, &CollectionWritten::default());
+                edits.done.set(done);
+            }
+            return;
+        }
+        let Notices {
+            failure, access, ..
+        } = bank.notices;
+        let title = change.title();
+        let targets = Arc::new(change.targets());
+        let again = (change, name.clone(), words);
+        let retry: Retry = Arc::new(move || {
+            let (change, name, words) = again.clone();
+            access.revive();
+            edits.push(change, name, words);
+        });
+        let is_known = landed == Some(false);
+        // Sem saber, repetir pode mover o dobro.
+        let retry = Some(retry).filter(|_| is_known && can_retry(&error));
+        failure.tell(title, name, targets, (&error, is_known), retry, None);
     }
 }
 
