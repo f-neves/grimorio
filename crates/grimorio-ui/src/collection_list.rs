@@ -14,7 +14,7 @@ use crate::browser::grouped;
 
 /// As cartas lidas, com o que a busca e a ordem precisam delas.
 pub(crate) struct Cards {
-    pub(crate) cards: Vec<CollectionCard>,
+    pub(crate) all: Vec<CollectionCard>,
     index: CollectionIndex,
     /// A última ordem pedida, com todas as cartas. Pôr em ordem é o mais lento de tudo, e assim
     /// não se repete a cada letra da busca nem a cada mudança.
@@ -31,7 +31,7 @@ impl Cards {
     pub(crate) fn new(cards: Vec<CollectionCard>) -> Self {
         let index = CollectionIndex::new(&cards, None);
         Self {
-            cards,
+            all: cards,
             index,
             order: Mutex::default(),
         }
@@ -54,7 +54,7 @@ impl Cards {
         };
         // Cada carta, e onde ela estava.
         let mut lines: Vec<(Option<usize>, &CollectionCard)> = Vec::new();
-        for (at, card) in self.cards.iter().enumerate() {
+        for (at, card) in self.all.iter().enumerate() {
             let card = new.remove(&*card.id.0).unwrap_or(Some(card));
             lines.extend(card.map(|card| (Some(at), card)));
         }
@@ -67,7 +67,7 @@ impl Cards {
             lines.sort_by_key(|(_, card)| card.added_at);
         }
         let is_known = |at: &usize, card: &CollectionCard| {
-            let old = &self.cards[*at];
+            let old = &self.all[*at];
             std::ptr::eq(old, card) || old.name == card.name && old.printing == card.printing
         };
         let was: Vec<_> = lines
@@ -79,7 +79,7 @@ impl Cards {
         let order = order.and_then(|order| self.moved(order.as_ref()?, &cards, &was));
         Self {
             index: self.index.changed(&cards, &was),
-            cards,
+            all: cards,
             order: Mutex::new(order),
         }
     }
@@ -91,11 +91,11 @@ impl Cards {
         cards: &[CollectionCard],
         was: &[Option<usize>],
     ) -> Option<Order> {
-        let mut now = vec![None; self.cards.len()];
+        let mut now = vec![None; self.all.len()];
         let mut moved = Vec::new();
         for (at, card) in cards.iter().enumerate() {
             let is_still = |old: &usize| {
-                let old = &self.cards[*old];
+                let old = &self.all[*old];
                 old.quantity == card.quantity && old.added_at == card.added_at
             };
             match was[at].filter(is_still) {
@@ -126,8 +126,8 @@ impl Cards {
             return;
         };
         if order.as_ref().is_none_or(|(old, _)| *old != sort) {
-            let mut all: Vec<usize> = (0..self.cards.len()).collect();
-            in_order(&mut all, sort, &self.cards);
+            let mut all: Vec<usize> = (0..self.all.len()).collect();
+            in_order(&mut all, sort, &self.all);
             *order = Some((sort, all));
         }
         for at in order.iter().flat_map(|(_, order)| order) {
@@ -136,7 +136,7 @@ impl Cards {
     }
 
     pub(crate) fn find(&self, id: &str) -> Option<&CollectionCard> {
-        self.cards.iter().find(|card| card.id.0 == id)
+        self.all.iter().find(|card| card.id.0 == id)
     }
 }
 
@@ -263,8 +263,10 @@ pub(crate) fn sections(
     sort: SortMode,
     is_grouped: bool,
 ) -> Vec<Section> {
-    let all = cards;
-    let Cards { cards, index, .. } = all;
+    let read = cards;
+    let Cards {
+        all: cards, index, ..
+    } = read;
     let filter = CollectionFilter {
         card: filter.clone(),
         sets: marks.set.iter().cloned().collect(),
@@ -297,7 +299,7 @@ pub(crate) fn sections(
         vec![new(sort.title())]
     };
     let mut unsure = new(UNSURE);
-    all.each_in_order(sort, |at| match is_found[at] {
+    read.each_in_order(sort, |at| match is_found[at] {
         Some(true) => {
             let part = if is_grouped {
                 let group = TypeGroup::of(cards[at].printing.as_ref());
@@ -477,7 +479,7 @@ mod tests {
             removed: vec![CollectionCardId("Negate".to_owned())],
             ..CollectionWritten::default()
         };
-        let cards = cards.changed(&written, &place).cards;
+        let cards = cards.changed(&written, &place).all;
         let found: Vec<_> = cards
             .iter()
             .map(|card| (&*card.name, card.quantity))
@@ -525,7 +527,7 @@ mod tests {
                 };
                 cards = cards.changed(&written, &Place::Everywhere);
                 assert!(cards.order.lock().unwrap().is_some());
-                assert!(list(&cards) == list(&Cards::new(cards.cards.clone())));
+                assert!(list(&cards) == list(&Cards::new(cards.all.clone())));
                 let filter = CollectionFilter {
                     card: CardFilter {
                         search: "opio".to_owned(),
@@ -533,8 +535,8 @@ mod tests {
                     },
                     ..CollectionFilter::default()
                 };
-                let found = |cards: &Cards| cards.index.filter(&cards.cards, &filter).cards;
-                assert_eq!(found(&cards), found(&Cards::new(cards.cards.clone())));
+                let found = |cards: &Cards| cards.index.filter(&cards.all, &filter).cards;
+                assert_eq!(found(&cards), found(&Cards::new(cards.all.clone())));
             }
         }
     }
@@ -551,10 +553,10 @@ mod tests {
         assert_eq!(titles, ["A → Z", UNSURE]);
         let copies = |at: usize| found[at].totals.copies;
         assert_eq!((copies(0), copies(1)), (5, 1));
-        let closed = listed(found.clone(), &cards.cards, false, 100);
+        let closed = listed(found.clone(), &cards.all, false, 100);
         assert_eq!(closed.sections[1].cards, Vec::<usize>::new());
         assert_eq!((closed.sections[1].totals.copies, closed.cut), (1, None));
-        let open = listed(found, &cards.cards, true, 100);
+        let open = listed(found, &cards.all, true, 100);
         assert_eq!(open.sections[1].cards, [1]);
     }
 
@@ -569,7 +571,7 @@ mod tests {
                 SortMode::Name,
                 true,
             );
-            listed(found, &cards.cards, true, most)
+            listed(found, &cards.all, true, most)
         };
         assert_eq!(all(5).cut, None);
         let cut = all(3);

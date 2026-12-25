@@ -459,7 +459,7 @@ fn picked_cards(screen: Screen) -> Vec<CollectionCard> {
     };
     let listed = screen.listed.read();
     let places = listed.sections.iter().flat_map(|section| &section.cards);
-    let cards = places.filter_map(|at| cards.cards.get(*at));
+    let cards = places.filter_map(|at| cards.all.get(*at));
     cards
         .filter(|card| picked.contains(&card.id.0))
         .cloned()
@@ -498,7 +498,7 @@ pub(super) fn pick_bar(screen: Screen) -> AnyView {
         let read = screen.read.read_untracked();
         let Some(cards) = ready(&read) else { return };
         let places = listed.sections.iter().flat_map(|section| &section.cards);
-        let ids = places.filter_map(|at| Some(cards.cards.get(*at)?.id.0.clone()));
+        let ids = places.filter_map(|at| Some(cards.all.get(*at)?.id.0.clone()));
         screen.picked.set(ids.collect());
     });
     view! {

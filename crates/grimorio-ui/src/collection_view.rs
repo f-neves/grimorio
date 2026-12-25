@@ -516,7 +516,7 @@ impl Screen {
         let listed = self.listed.read_untracked();
         let read = self.read.read_untracked();
         let cards = ready(&read)?;
-        let at = cards.cards.iter().position(|card| card.id.0 == id)?;
+        let at = cards.all.iter().position(|card| card.id.0 == id)?;
         let mut sections = listed.sections.iter().enumerate();
         sections.find_map(|(section, part)| {
             let place = part.cards.iter().position(|other| *other == at)?;
@@ -674,7 +674,7 @@ fn list_of(
         }
         let is_open = look.read().unsure.unwrap_or(opened.get_value() == now);
         match ready(&read.read()) {
-            Some(cards) => listed(found, &cards.cards, is_open, most.get()),
+            Some(cards) => listed(found, &cards.all, is_open, most.get()),
             None => Listed::default(),
         }
     })
@@ -851,7 +851,7 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
         _ if name.read().is_none() => Shown::Gone,
         Found::Loading => Shown::Loading,
         Found::Failed(error) => Shown::Failed(error.clone()),
-        Found::Ready(cards, _) if cards.cards.is_empty() => Shown::Empty,
+        Found::Ready(cards, _) if cards.all.is_empty() => Shown::Empty,
         Found::Ready(..) if screen.listed.read().sections.is_empty() => Shown::NothingFound,
         Found::Ready(..) => Shown::Cards,
     });
@@ -958,7 +958,7 @@ fn panel(screen: Screen, totals: Memo<Option<Totals>>) -> AnyView {
     let is_open = RwSignal::new(false);
     let kinds = Memo::new(move |_| {
         let read = read.read();
-        ready(&read).map_or_else(Kinds::default, |cards| kinds(&cards.cards))
+        ready(&read).map_or_else(Kinds::default, |cards| kinds(&cards.all))
     });
     let numbers = move || {
         let totals = totals.get()?;
@@ -1223,7 +1223,7 @@ fn viewer_of(edits: Edits, listed: Memo<Listed>) -> Viewer {
         };
         let places = listed.sections.iter().flat_map(|section| &section.cards);
         let mut order: Vec<String> = places
-            .filter_map(|at| Some(cards.cards.get(*at)?.id.0.clone()))
+            .filter_map(|at| Some(cards.all.get(*at)?.id.0.clone()))
             .collect();
         // A carta à vista que saiu da lista fica onde estava, até a pessoa andar ou fechar.
         let at = at.read();
@@ -1301,7 +1301,7 @@ fn card_lists(screen: Screen) -> AnyView {
     // O número mais largo é o que deixa menos espaço às marcas.
     let quantity = move || {
         let read = screen.read.read();
-        ready(&read)?.cards.iter().map(|card| card.quantity).max()
+        ready(&read)?.all.iter().map(|card| card.quantity).max()
     };
     // Todas as marcas que uma linha pode ter, cada uma na sua forma mais larga.
     let marks = mark_pieces(vec!["Etched", "DMG", "Proxy", "Troca"]);
@@ -1366,14 +1366,14 @@ fn card_list(screen: Screen, title: &'static str) -> AnyView {
         screen.with_section(title, |section| {
             let places = section.cards.get(places).unwrap_or_default().iter();
             places
-                .filter_map(|at| Some(cards.cards.get(*at)?.id.0.clone()))
+                .filter_map(|at| Some(cards.all.get(*at)?.id.0.clone()))
                 .collect()
         })
     };
     let find = move |key: &str| {
         let read = read.read();
         let cards = ready(&read)?;
-        let at = cards.cards.iter().position(|card| card.id.0 == key)?;
+        let at = cards.all.iter().position(|card| card.id.0 == key)?;
         screen.with_section(title, |section| {
             section.cards.iter().position(|other| *other == at)
         })

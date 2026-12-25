@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 /// deck desceu: a carta ampliada passou a um deles.
 /// Tinha chegado a 283.411, e 43 mil eram pedidos que a tela não faz: importar, retirar e cruzar
 /// com os decks. Eles ficaram em interfaces à parte.
-/// Foi de 235.900 a 346.263 com as mudanças: a fila delas, o "− n +" na linha e na carta ampliada,
+/// Foi de 235.900 a cerca de 350.000 com as mudanças: a fila delas, o "− n +" na linha e na carta ampliada,
 /// a janela de mover, a seleção de várias, a barra do desfazer e a lista que muda sem outra
 /// leitura. O pedaço comum maior e o worker subiram junto, com o pedido de desfazer.
 ///
