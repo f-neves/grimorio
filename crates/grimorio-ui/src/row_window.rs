@@ -1,7 +1,7 @@
 //! Uma lista em que só as linhas à vista estão na página. Todas têm a mesma altura, medida na
 //! tela: é o que deixa a lista ter o tamanho certo sem desenhar cada uma.
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use leptos::{
     ev, html,
@@ -173,6 +173,22 @@ struct Row {
     key: String,
 }
 
+type Keys = Box<dyn Fn() -> Vec<String> + Send + Sync>;
+type Draw = Arc<dyn Fn(String) -> AnyView + Send + Sync>;
+
+/// Uma lista por chave: a que continua não se desenha de novo. O leptos repete o código dela para
+/// cada tipo, e por isso as da coleção passam todas por [`keyed_list`].
+pub(crate) fn keyed(
+    keys: impl Fn() -> Vec<String> + Send + Sync + 'static,
+    draw: impl Fn(String) -> AnyView + Send + Sync + 'static,
+) -> AnyView {
+    keyed_list(Box::new(keys), Arc::new(draw))
+}
+
+fn keyed_list(keys: Keys, draw: Draw) -> AnyView {
+    view! { <For each=keys key=String::clone children=move |key| draw(key)/> }.into_any()
+}
+
 /// A lista. `keys` diz, dos lugares pedidos, as chaves; `find`, o lugar de uma chave; e `row`
 /// desenha a linha dela. `moved` muda quando algo acima da lista pode ter mudado de altura.
 pub(crate) fn row_window(
@@ -182,7 +198,7 @@ pub(crate) fn row_window(
     keys: impl Fn(Range<usize>) -> Vec<String> + Send + Sync + 'static,
     find: impl Fn(&str) -> Option<usize> + Send + Sync + 'static,
     moved: impl Fn() + 'static,
-    row: impl Fn(String) -> AnyView + Copy + Send + 'static,
+    row: impl Fn(String) -> AnyView + Copy + Send + Sync + 'static,
 ) -> AnyView {
     let node = NodeRef::<html::Ul>::new();
     let sight = RwSignal::new(0..0);
@@ -243,12 +259,15 @@ pub(crate) fn row_window(
             }
         });
     });
-    let item = move |Row { place: first, key }: Row| {
+    let item = move |key: String| {
         let mine = key.clone();
         let place = Memo::new(move |old: Option<&usize>| {
             let shown = shown.read();
             let found = shown.iter().find(|row| row.key == mine);
-            found.map(|row| row.place).or(old.copied()).unwrap_or(first)
+            found
+                .map(|row| row.place)
+                .or(old.copied())
+                .unwrap_or_default()
         });
         let id = key.clone();
         view! {
@@ -263,6 +282,7 @@ pub(crate) fn row_window(
                 {row(key)}
             </li>
         }
+        .into_any()
     };
     view! {
         <ul
@@ -271,7 +291,7 @@ pub(crate) fn row_window(
             data-list=name
             style:height=move || px(top_of(count.get(), line.get()))
         >
-            <For each=move || shown.get() key=|row| row.key.clone() children=item/>
+            {keyed(move || shown.read().iter().map(|row| row.key.clone()).collect(), item)}
         </ul>
     }
     .into_any()

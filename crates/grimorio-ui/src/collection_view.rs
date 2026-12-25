@@ -31,7 +31,9 @@ use crate::{
     icons,
     images::{NORMAL, SMALL, card_image},
     parts::{Button, ButtonKind, EmptyState, ErrorState, Icon, Loading},
-    row_window::{density, focus_in_place, measure, most_lines, row_window, top_of, window_height},
+    row_window::{
+        density, focus_in_place, keyed, measure, most_lines, row_window, top_of, window_height,
+    },
     shell::{ScreenHeader, Tabs},
 };
 
@@ -1158,7 +1160,17 @@ fn card_lists(screen: Screen) -> AnyView {
     let titles = move || {
         let listed = screen.listed.read();
         let sections = listed.sections.iter();
-        sections.map(|section| section.title).collect::<Vec<_>>()
+        sections
+            .map(|section| section.title.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let section = move |key: String| {
+        let title = {
+            let listed = screen.listed.read_untracked();
+            let mut titles = listed.sections.iter().map(|section| section.title);
+            titles.find(|title| *title == key)
+        };
+        title.map(|title| card_list(screen, title)).into_any()
     };
     let cut = move || {
         let count = describe(screen.listed.read().cut?);
@@ -1189,7 +1201,7 @@ fn card_lists(screen: Screen) -> AnyView {
                 <span class="card-quantity">{quantity}</span>
             </div>
         </div>
-        <For each=titles key=|title| *title children=move |title| card_list(screen, title)/>
+        {keyed(titles, section)}
         {cut}
     }
     .into_any()

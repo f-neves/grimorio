@@ -296,7 +296,7 @@ pub trait CsvSearch {
 /// inventada, e nenhuma se perde calada.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CsvCards {
-    /// O que vai a `CollectionStore::import_csv`.
+    /// O que vai a `CollectionImport::import_csv`.
     pub cards: Vec<CsvCard>,
     /// Estão em `cards`, pendentes: a edição que o arquivo diz não se achou. A tela mostra a
     /// lista, com coleção, número e idioma de cada uma.

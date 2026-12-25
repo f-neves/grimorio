@@ -1,5 +1,5 @@
 //! Cruzamento da coleção com os decks. O contrato de cada caso de uso está em
-//! `grimorio_core::collection::CollectionStore`.
+//! `grimorio_core::collection::CollectionUse`.
 
 use std::collections::{BTreeMap, BTreeSet};
 

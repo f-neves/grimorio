@@ -8,14 +8,11 @@ use std::rc::Rc;
 
 use grimorio_core::{
     collection::{
-        CardInDecks, CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit,
-        CollectionRead, CollectionStore, CollectionWritten, CsvAnswer, CsvCard, DeckCardCopies,
-        ImportId, Imported, Location, LocationId, NewCollectionCard, Place, Shelves, SomeCopies,
-        Totals, Withdrawal, Withdrawn,
+        CollectionCard, CollectionCardId, CollectionEdit, CollectionRead, CollectionStore,
+        CollectionWritten, Location, LocationId, NewCollectionCard, Place, Shelves, SomeCopies,
+        Totals,
     },
     csv::{CardCondition, CardFinish},
-    decks::DeckId,
-    import::ImportConfirmation,
     storage::{Reply, StoreError},
     tags::{Tag, TagEdit, TagKey, TagKind, fixed_tags},
 };
@@ -184,19 +181,6 @@ impl CollectionStore for MemoryCollection {
         refused()
     }
 
-    fn import(&self, _: ImportId, _: Vec<NewCollectionCard>) -> Reply<Imported> {
-        refused()
-    }
-
-    fn import_csv(
-        &self,
-        _: ImportId,
-        _: Vec<CsvCard>,
-        _: Option<ImportConfirmation>,
-    ) -> Reply<CsvAnswer> {
-        refused()
-    }
-
     fn set_quantity(&self, _: CollectionCardId, _: u32) -> Reply<CollectionWritten> {
         refused()
     }
@@ -234,30 +218,6 @@ impl CollectionStore for MemoryCollection {
     }
 
     fn set_for_trade(&self, _: Vec<CollectionCardId>, _: bool) -> Reply<CollectionWritten> {
-        refused()
-    }
-
-    fn withdraw(&self, _: Vec<Withdrawal>, _: Place, _: bool) -> Reply<Withdrawn> {
-        refused()
-    }
-
-    fn find_cards(&self, _: Vec<CardRef>) -> Reply<Vec<CardUse>> {
-        refused()
-    }
-
-    fn deck_copies(&self, _: DeckId) -> Reply<Vec<DeckCardCopies>> {
-        refused()
-    }
-
-    fn usage(&self) -> Reply<Vec<CardUse>> {
-        refused()
-    }
-
-    fn in_decks(&self) -> Reply<Vec<CardInDecks>> {
-        refused()
-    }
-
-    fn set_shared(&self, _: CardRef, _: Option<u32>) -> Reply<CardUse> {
         refused()
     }
 }
