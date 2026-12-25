@@ -67,6 +67,7 @@ const index = JSON.parse(readFileSync(join(dist, MANIFEST), 'utf8'));
 if (index.format !== 1) giveUp(`o índice é do formato ${index.format}`);
 cases[`/${MANIFEST}`] = { file: MANIFEST, cache: NO_CACHE, isShared: true };
 cases[`/${index.file}`] = { file: index.file, cache: FOREVER, isShared: true };
+cases['/esquema.json'] = { file: 'esquema.json', cache: NO_CACHE };
 cases['/ausente.wasm'] = { cache: 'no-store' };
 cases['/store-worker-ausente.js'] = { cache: 'no-store' };
 

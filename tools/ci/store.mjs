@@ -92,6 +92,11 @@ async function answer(path, res) {
     isHalted = true;
     return true;
   }
+  // A página vazia não diz o ícone, e o Chrome pede este: o 404 seria um erro no console.
+  if (path === '/favicon.ico') {
+    res.writeHead(204).end();
+    return true;
+  }
   // Página do mesmo endereço sem o Grimório, para olhar o arquivo do banco.
   if (path === '/vazia') {
     res.writeHead(200, { 'content-type': 'text/html' }).end('<title>vazia</title>');
@@ -115,6 +120,8 @@ const DECKS = `(() => {
 })()`;
 // Criado o deck, a tela só vai para ele depois de gravar.
 const IS_SAVED = `location.pathname.startsWith('/deck/')`;
+// O aviso de que a página vai para a memória do navegador.
+const LEAVE = `dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));`;
 const IS_IN_OTHER_TAB = `!!document.querySelector('[data-other-tab]')`;
 
 /** Uma aba nova na tela Decks. */
@@ -122,7 +129,16 @@ async function open(browser, url) {
   const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
   const errors = [];
+  // O que o Chrome disse ao voltar no histórico: se a página veio da memória, ou por que não.
+  const returns = [];
   browser.listen((message) => {
+    if (message.sessionId === sessionId) {
+      const { method, params } = message;
+      if (method === 'Page.frameNavigated' && params.type === 'BackForwardCacheRestore')
+        returns.push('trouxe a página da memória');
+      if (method === 'Page.backForwardCacheNotUsed')
+        returns.push(`carregou a página de novo (${params.notRestoredExplanations.map(({ reason }) => reason).join(', ')})`);
+    }
     const error = message.sessionId === sessionId ? errorIn(message) : null;
     if (error) errors.push(error);
   });
@@ -158,6 +174,19 @@ async function open(browser, url) {
     if (errorText) throw new Error(errorText);
   };
   await go();
+  /** Abre a janela do deck novo e põe o nome, sem enviar. */
+  const fill = async (name) => {
+    await until('sem o botão de deck novo', `!!document.querySelector('[data-new-deck]')`);
+    await run(`document.querySelector('[data-new-deck]').click()`);
+    await until('sem o campo do nome', `!!document.querySelector('dialog[open] input')`);
+    await run(`{
+      const input = document.querySelector('dialog[open] input');
+      input.value = '${name}';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }`);
+    const submit = `document.querySelector('dialog[open] button[type=submit]')`;
+    await until('o nome não foi aceito', `!${submit}.disabled`);
+  };
   return {
     errors,
     go,
@@ -171,19 +200,12 @@ async function open(browser, url) {
       await send('Page.reload');
       await until('ao recarregar', '!window.isOld');
     },
+    returns,
     create: async (name) => {
-      await until('sem o botão de deck novo', `!!document.querySelector('[data-new-deck]')`);
-      await run(`document.querySelector('[data-new-deck]').click()`);
-      await until('sem o campo do nome', `!!document.querySelector('dialog[open] input')`);
-      await run(`{
-        const input = document.querySelector('dialog[open] input');
-        input.value = '${name}';
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      }`);
-      const submit = `document.querySelector('dialog[open] button[type=submit]')`;
-      await until('o nome não foi aceito', `!${submit}.disabled`);
-      await run(`${submit}.click()`);
+      await fill(name);
+      await run(`document.querySelector('dialog[open] button[type=submit]').click()`);
     },
+    name: fill,
     close: () => browser.send('Target.closeTarget', { targetId }),
   };
 }
@@ -254,7 +276,7 @@ async function interrupt(browser, origin, condition, expected) {
   halt = condition;
   isHalted = false;
   const tab = await open(browser, origin);
-  await tab.shows('Dois, Um');
+  await tab.shows('Dois, Passageiro, Um, Volta');
   await tab.create(VICTIM);
   await tab.until('nem parou nem gravou', IS_SAVED, () => isHalted);
   if (!isHalted) throw new Error(`a gravação acabou sem passar por: ${condition}`);
@@ -347,26 +369,89 @@ const CASES = {
     noErrors(second);
     await second.close();
   },
+  // Os avisos de que a página foi para a memória e voltou são simulados aqui. A ida e a volta de
+  // verdade são a prova seguinte.
+  'a página que volta da memória recarrega, e a tela velha não grava': async (browser, origin) => {
+    const first = await open(browser, origin);
+    await first.shows('Dois, Um');
+    await first.name('Fantasma');
+    await first.run(`{ window.isOld = true; ${LEAVE} }`);
+    await first.run(`document.querySelector('dialog[open] button[type=submit]')?.click()`);
+    const second = await open(browser, origin);
+    // Com o worker da primeira ainda vivo, a segunda ficaria no aviso de outra aba.
+    await second.shows('Dois, Um');
+    await second.create('Passageiro');
+    await second.until('não gravou', IS_SAVED);
+    noErrors(second);
+    await second.close();
+    if (!(await first.run('window.isOld'))) throw new Error('recarregou antes de voltar');
+    await first.run(`{ dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); }`);
+    await first.until('não recarregou', '!window.isOld');
+    await first.shows('Dois, Passageiro, Um');
+    // Uma vez só: a página nova continua a mesma.
+    await first.run('window.isSame = true');
+    await sleep(1_000);
+    if (!(await first.run('window.isSame'))) throw new Error('recarregou de novo');
+    noErrors(first);
+    await first.close();
+  },
+  'o botão Voltar mostra o que a outra aba gravou': async (browser, origin) => {
+    const first = await open(browser, origin);
+    await first.shows('Dois, Passageiro, Um');
+    await first.run(`{ window.isOld = true; location.href = '/vazia'; }`);
+    await first.until('não saiu', `document.title === 'vazia'`);
+    const second = await open(browser, origin);
+    await second.shows('Dois, Passageiro, Um');
+    await second.create('Volta');
+    await second.until('não gravou', IS_SAVED);
+    noErrors(second);
+    await second.close();
+    await first.run('{ history.back(); }');
+    await first.until('não voltou', `document.title !== 'vazia' && !window.isOld`);
+    await first.shows('Dois, Passageiro, Um, Volta');
+    console.log(`  na volta, o Chrome: ${first.returns.join('; ') || 'não disse'}`);
+    noErrors(first);
+    await first.close();
+  },
+  'sair no meio de uma gravação não perde as anteriores nem prende o banco': async (browser, origin) => {
+    halt = `isBank && op === 'write' && writes === 3`;
+    isHalted = false;
+    const tab = await open(browser, origin);
+    await tab.shows('Dois, Passageiro, Um, Volta');
+    await tab.create(VICTIM);
+    await tab.until('nem parou nem gravou', IS_SAVED, () => isHalted);
+    if (!isHalted) throw new Error('a gravação acabou sem parar no meio');
+    halt = null;
+    // A página fica de pé: só quem encerra o worker parado é ela, e não o navegador.
+    await tab.run(`{ ${LEAVE} }`);
+    const next = await open(browser, origin);
+    await next.shows('Dois, Passageiro, Um, Volta');
+    noErrors(next);
+    await next.close();
+    await tab.close();
+    const verdict = await integrity(browser, origin);
+    if (verdict !== 'ok') throw new Error(`banco danificado: ${verdict}`);
+  },
   // O banco já tem duas páginas novas e uma velha: tem de voltar atrás.
   'aba morta com o banco gravado pela metade': (browser, origin) =>
-    interrupt(browser, origin, `isBank && op === 'write' && writes === 3`, 'Dois, Um'),
+    interrupt(browser, origin, `isBank && op === 'write' && writes === 3`, 'Dois, Passageiro, Um, Volta'),
   // O diário já não vale, só falta cortá-lo: a gravação entrou.
   'aba morta com a gravação confirmada': (browser, origin) =>
-    interrupt(browser, origin, `!isBank && op === 'truncate' && writes`, `Dois, Um, ${VICTIM}`),
+    interrupt(browser, origin, `!isBank && op === 'truncate' && writes`, `Dois, Passageiro, Um, Volta, ${VICTIM}`),
   '"Usar nesta aba" traz o banco, e a outra volta para a fila': async (browser, origin) => {
     const first = await open(browser, origin);
-    await first.shows(`Dois, Um, ${VICTIM}`);
+    await first.shows(`Dois, Passageiro, Um, Volta, ${VICTIM}`);
     const second = await open(browser, origin);
     await second.until('sem o aviso de outra aba', IS_IN_OTHER_TAB);
     await second.run(`document.querySelector('[data-other-tab] button').click()`);
-    await second.shows(`Dois, Um, ${VICTIM}`);
+    await second.shows(`Dois, Passageiro, Um, Volta, ${VICTIM}`);
     if (await second.run(IS_IN_OTHER_TAB)) throw new Error('o aviso ficou na tela');
     await first.until('a primeira não avisou que perdeu o banco', IS_IN_OTHER_TAB);
     await second.create('Três');
     await second.until('não gravou', IS_SAVED);
     noErrors(second);
     await second.close();
-    await first.shows(`Dois, Três, Um, ${VICTIM}`);
+    await first.shows(`Dois, Passageiro, Três, Um, Volta, ${VICTIM}`);
     if (await first.run(IS_IN_OTHER_TAB)) throw new Error('o aviso ficou na primeira');
     noErrors(first);
     await first.close();

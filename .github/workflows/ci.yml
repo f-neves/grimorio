@@ -50,6 +50,8 @@ jobs:
           bin=$(tools/ci/install.sh "$RUNNER_TEMP/tools" actionlint)
           # O actionlint 1.7.12 ainda não conhece o `queue` do GitHub, que o app.yml usa.
           "$bin/actionlint" -color -ignore 'unexpected key "queue" for "concurrency" section'
+      - name: Página do APK e esquema da prévia
+        run: node --test tools/ci/apk-page.test.mjs tools/preview/schema.test.mjs
       - name: Varredura
         run: cargo --locked xtask scan
       - name: Formatação
@@ -283,6 +285,14 @@ jobs:
             echo '::error::O site leva o endereço de uma conta do Supabase'
             exit 1
           fi
+      # Antes de publicar: depois, a que está no ar já é esta.
+      - name: Esquema do banco, deste site e do que está no ar
+        id: schema
+        if: steps.head.outputs.current == 'true'
+        timeout-minutes: 3
+        run: node tools/preview/schema.mjs tools/preview/site "$PREVIEW_URL"
+        env:
+          PREVIEW_URL: ${{ vars.PREVIEW_URL }}
       - name: Cabeçalhos de segurança
         if: steps.head.outputs.current == 'true'
         run: node tools/preview/security.mjs tools/preview/site
@@ -313,10 +323,11 @@ jobs:
           node tools/preview/check.mjs "$PREVIEW_URL" tools/preview/site "$RUNNER_TEMP/wrangler.jsonl"
         env:
           PREVIEW_URL: ${{ vars.PREVIEW_URL }}
-      # Só com o site visto errado. Rede fora do ar ou PREVIEW_URL errada não desfazem nada.
+      # Só com o site visto errado, e se a versão anterior abre o banco que esta já pode ter
+      # migrado. Rede fora do ar ou PREVIEW_URL errada não desfazem nada.
       - name: Volta à versão anterior
         id: rollback
-        if: ${{ !cancelled() && steps.check.outputs.verdict == 'wrong' }}
+        if: ${{ !cancelled() && steps.check.outputs.verdict == 'wrong' && steps.schema.outputs.can_return == 'true' }}
         timeout-minutes: 3
         run: node tools/preview/wrangler.mjs rollback --yes --message "A conferência de $GITHUB_SHA falhou"
         env:
@@ -328,13 +339,17 @@ jobs:
         run: |
           if [ "$ROLLBACK" = success ]; then
             text='A versão nova estava errada: a prévia voltou à anterior.'
+          elif [ "$VERDICT" = wrong ] && [ "$CAN_RETURN" != true ]; then
+            text="A versão nova está errada e continua no ar. Não voltei à anterior: $REASON. Corrija e publique de novo."
           elif [ "$VERDICT" = wrong ]; then
             text='A versão nova está errada e continua no ar: a volta falhou. Se era a primeira publicação, não há anterior: no painel do Cloudflare, em Workers & Pages, abra grimorio-previa, Settings, e apague o projeto. Se não era, escolha a anterior em Deployments.'
           else
             text='A publicação não terminou ou ninguém a conferiu: a versão nova pode estar no ar. Veja o motivo acima e rode este job de novo.'
           fi
-          echo "::warning::$text"
+          echo "::error::$text"
           echo "$text" >> "$GITHUB_STEP_SUMMARY"
         env:
           ROLLBACK: ${{ steps.rollback.outcome }}
           VERDICT: ${{ steps.check.outputs.verdict }}
+          CAN_RETURN: ${{ steps.schema.outputs.can_return }}
+          REASON: ${{ steps.schema.outputs.reason }}
