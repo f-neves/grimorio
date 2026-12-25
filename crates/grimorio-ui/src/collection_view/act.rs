@@ -470,16 +470,14 @@ pub(super) fn pick_bar(screen: Screen) -> AnyView {
     let cards = Memo::new(move |_| picked_cards(screen));
     let label = move || {
         let cards = cards.read();
-        match cards.len() {
-            0 => "Toque nas cartas".to_owned(),
-            _ => {
-                let Totals {
-                    copies, proxies, ..
-                } = copies(&*cards);
-                let end = if copies + proxies == 1 { "" } else { "s" };
-                format!("{} selecionada{end}", amount(&cards))
-            }
+        if cards.is_empty() {
+            return "Toque nas cartas".to_owned();
         }
+        let Totals {
+            copies, proxies, ..
+        } = copies(&*cards);
+        let end = if copies + proxies == 1 { "" } else { "s" };
+        format!("{} selecionada{end}", amount(&cards))
     };
     let is_empty = Signal::derive(move || cards.read().is_empty());
     let access = expect_context::<Notices>().access;

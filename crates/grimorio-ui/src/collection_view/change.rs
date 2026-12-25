@@ -481,7 +481,7 @@ impl Ask {
         });
         let is_known = landed == Some(false);
         // Sem saber, repetir pode mover o dobro.
-        let retry = Some(retry).filter(|_| is_known && can_retry(&error));
+        let retry = (is_known && can_retry(&error)).then_some(retry);
         failure.tell(title, name, targets, (&error, is_known), retry, None);
     }
 }
