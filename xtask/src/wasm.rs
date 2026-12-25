@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 /// uma vez: as linhas de seis tabelas chegam da página em pedaços, são guardadas e comparadas.
 /// Chegou a 1.815.120 com as fichas que faltam: a lista delas, o motivo de cada id sem ficha e a
 /// marca de digital. E a 1.889.160 com as etiquetas: criar, mudar, apagar, pôr e tirar em várias
-/// linhas do deck e da coleção.
+/// linhas do deck e da coleção. Com o desfazer da coleção e a mudança em parte das cópias, foi de
+/// 1.922.877 a 1.974.323: guardar o que cada gravação mudou, conferir o que a tela devolve e pôr
+/// as linhas de volta.
 ///
 /// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que
 /// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome. A lista
@@ -32,23 +34,24 @@ use std::path::{Path, PathBuf};
 /// de mudar e importar. Com ele, o que mais de um pedaço usa se divide em três comuns, e o do
 /// deck desceu: a carta ampliada passou a um deles.
 /// Tinha chegado a 283.411, e 43 mil eram pedidos que a tela não faz: importar, retirar e cruzar
-/// com os decks. Eles ficaram em interfaces à parte.
+/// com os decks. Eles ficaram em interfaces à parte. O desfazer, que vem e volta em cada
+/// gravação, o levou de 235.910 a 250.978.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 11] = [
     ("grimorio-web-chunk", 78_000),
-    ("grimorio-web-split-collection", 241_000),
+    ("grimorio-web-split-collection", 256_000),
     ("grimorio-web-split-data", 281_000),
     ("grimorio-web-split-deck", 509_000),
     ("grimorio-web", 834_000),
     ("page-chunk", 78_000),
-    ("page-split-collection", 241_000),
+    ("page-split-collection", 256_000),
     ("page-split-data", 281_000),
     ("page-split-deck", 488_000),
     ("page", 809_000),
-    ("store-worker", 1_927_000),
+    ("store-worker", 2_014_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
