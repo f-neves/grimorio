@@ -775,14 +775,18 @@ const changing = (lines) => async (browser, origin) => {
     await run(`(() => {
       globalThis.seen = [];
       const watch = () => {
-        const now = myLine()?.querySelector('.line-steps input')?.value ?? 'sumiu';
-        if (seen.at(-1) !== now) seen.push(now);
+        // Com as fichas a linha troca de trecho, e se desenha de novo no quadro seguinte.
+        const now = myLine()?.querySelector('.line-steps input')?.value;
+        if (now && seen.at(-1) !== now) seen.push(now);
         requestAnimationFrame(watch);
       };
       watch();
       globalThis.onBegin = () => {
         globalThis.onBegin = null;
-        setTimeout(() => labeled('Uma a mais').click());
+        setTimeout(() => {
+          labeled('Uma a mais').focus({ preventScroll: true });
+          labeled('Uma a mais').click();
+        });
       };
       learns.shift()();
     })()`);
@@ -790,6 +794,7 @@ const changing = (lines) => async (browser, origin) => {
     await until('a leitura velha e a seguinte', `reads >= ${reads + 2}`, 60_000);
     await sleep(4000);
     expect('a leitura velha não desfaz a mudança', '1,2', await run('seen.join()'));
+    expect('o foco continua na linha', true, await run('!!myLine()?.contains(document.activeElement)'));
   }
   changes += 1;
 };
