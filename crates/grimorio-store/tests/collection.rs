@@ -15,9 +15,9 @@ use grimorio_core::card_filter::{CollectionFilter, CollectionIndex, DeckFilter};
 use grimorio_core::card_meta::TypeGroup;
 use grimorio_core::collection::{
     CardInDecks, CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit,
-    CollectionPart, CollectionWritten, CsvAnswer, CsvCard, DeckTotals, ImportId, ImportedLine,
-    LocationId, NewCollectionCard, Place, SomeCopies, Totals, Withdrawal, WithdrawnLine,
-    deck_totals,
+    CollectionPart, CollectionWritten, CopiesEdit, CsvAnswer, CsvCard, DeckTotals, ImportId,
+    ImportedLine, LocationId, NewCollectionCard, Place, SomeCopies, Totals, Withdrawal,
+    WithdrawnLine, deck_totals,
 };
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::deck_import::CardZone;
@@ -67,6 +67,7 @@ battery! {
     a_shared_card_and_a_deleted_deck
     editing_with_a_new_oracle_id
     random_writes
+    editing_some_copies
     undoing_each_change
     undoing_a_join
     undoing_after_a_change
@@ -74,6 +75,7 @@ battery! {
     undoing_and_the_card_data
     undoing_random_writes
     undoing_that_fails
+    undoing_many_taps
     undoing_many_lines
     failures_change_nothing
     reading_in_parts
@@ -1753,6 +1755,103 @@ fn varied(store: &mut Store) -> (Vec<CollectionCardId>, LocationId) {
     (ids, case)
 }
 
+fn part_of(card: &CollectionCardId, quantity: u32) -> CopiesEdit {
+    CopiesEdit {
+        copies: SomeCopies {
+            card: card.clone(),
+            quantity,
+        },
+        printing: None,
+        finish: None,
+        condition: None,
+        proxy: None,
+        for_trade: None,
+        tags: TagEdit::default(),
+    }
+}
+
+fn editing_some_copies(file: &File) {
+    let mut store = file.store();
+    let ids = add(&mut store, &[times(4, opt()), times(2, worn(opt()))]);
+    tag(&mut store, &ids[0], "ramp");
+    tag(&mut store, &ids[1], "draw");
+    let before = all(&store);
+    let tags = |store: &Store| -> Vec<Vec<String>> {
+        let tags = |card: CollectionCard| card.tags.into_iter().map(|key| key.0).collect();
+        all(store).into_iter().map(tags).collect()
+    };
+    let mut check = |edit: &CopiesEdit, right: &[&str], tagged: &[&[&str]]| {
+        let written = store.edit_collection_copies(edit).unwrap();
+        assert_eq!(lines(&store), right);
+        assert_eq!(tags(&store), tagged);
+        check_answer(&store, &before, &all(&store), &written);
+        store.restore_collection(&undone(written)).unwrap();
+        assert_eq!(all(&store), before);
+    };
+    // Para uma linha nova, que leva as etiquetas de onde saiu.
+    let both = tagged(&["removal"], &["ramp", "draw"]);
+    let apart = CopiesEdit {
+        printing: Some(printing("Opt", "b")),
+        proxy: Some(true),
+        for_trade: Some(true),
+        tags: both.clone(),
+        ..part_of(&ids[0], 1)
+    };
+    let right = ["3 Opt-a NM", "2 Opt-a HP", "1 Opt-b NM proxy troca"];
+    check(&apart, &right, &[&["ramp"], &["draw"], &["removal"]]);
+    // Para a que já há: a etiqueta posta entra, e as dela ficam.
+    let joined = CopiesEdit {
+        condition: Some(CardCondition::HeavilyPlayed),
+        tags: both.clone(),
+        ..part_of(&ids[0], 3)
+    };
+    let right = ["1 Opt-a NM", "5 Opt-a HP"];
+    check(&joined, &right, &[&["ramp"], &["draw", "removal"]]);
+    // A linha inteira: junta-se, e as etiquetas se somam.
+    let whole = CopiesEdit {
+        copies: part_of(&ids[0], 4).copies,
+        ..joined
+    };
+    check(&whole, &["6 Opt-a HP"], &[&["draw", "removal"]]);
+    let only_tags = CopiesEdit {
+        tags: both.clone(),
+        ..part_of(&ids[0], 4)
+    };
+    let same = ["4 Opt-a NM", "2 Opt-a HP"];
+    check(&only_tags, &same, &[&["removal"], &["draw"]]);
+    check(&part_of(&ids[0], 1), &same, &[&["ramp"], &["draw"]]);
+
+    // Só etiqueta em parte da linha, nenhuma cópia, e cópia que não há.
+    let part = CopiesEdit {
+        tags: both,
+        ..part_of(&ids[0], 1)
+    };
+    for edit in [part, part_of(&ids[0], 0), part_of(&ids[0], 5)] {
+        let result = store.edit_collection_copies(&edit);
+        assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
+        assert_eq!(all(&store), before);
+    }
+
+    // Sem a ficha, a parte continua com a edição.
+    let list = [CsvCard {
+        card: times(2, loose("Negate")),
+        printing_id: Some("Negate-a".into()),
+    }];
+    let id = ImportId("um".into());
+    let CsvAnswer::Ask(question) = store.import_csv(&id, &list, None).unwrap() else {
+        panic!("a coleção já tem cartas");
+    };
+    let sure = Some(&question.confirmation);
+    store.import_csv(&id, &list, sure).unwrap();
+    let line = all(&store).remove(2).id;
+    let foil = CopiesEdit {
+        finish: Some(CardFinish::Foil),
+        ..part_of(&line, 1)
+    };
+    store.edit_collection_copies(&foil).unwrap();
+    assert_eq!(lines(&store)[2..], ["1 Negate-a NM", "1 Negate-a NM foil"]);
+}
+
 type Change = fn(&mut Store, &[CollectionCardId], &LocationId) -> CollectionWritten;
 
 /// Cada gravação e o desfazer dela: ids, datas, etiquetas e edição como eram.
@@ -2006,6 +2105,21 @@ fn undoing_and_the_card_data(file: &File) {
     }
 }
 
+/// O "- n +" grava a cada toque, e tudo se desfaz de uma vez.
+fn undoing_many_taps(file: &File) {
+    let mut store = file.store();
+    let (ids, _) = varied(&mut store);
+    let before = all(&store);
+    let mut undo = CollectionUndo::default();
+    for copies in 5..305 {
+        let written = store.set_collection_quantity(&ids[0], copies).unwrap();
+        undo = undo.then(undone(written)).unwrap();
+    }
+    assert_eq!((undo.lines.len(), undo.writes.len()), (1, 300));
+    store.restore_collection(&undo).unwrap();
+    assert_eq!(all(&store), before);
+}
+
 /// Várias mudanças juntas num desfazer só, e o banco como era.
 fn undoing_random_writes(_: &File) {
     for seed in 1..=60 {
@@ -2045,7 +2159,7 @@ fn change_at_random(
     let some = dice.some(&all(store));
     let ids: Vec<_> = some.iter().map(|card| card.id.clone()).collect();
     let to = dice.pick(locations);
-    match dice.roll(9) {
+    match dice.roll(10) {
         0 => store.add_to_collection(&dice.card(locations)).unwrap(),
         1 => store.move_collection(&ids, to.as_ref()).unwrap(),
         2 => store.set_collection_proxy(&ids, dice.roll(2) == 0).unwrap(),
@@ -2058,6 +2172,20 @@ fn change_at_random(
             store
                 .tag_collection(&ids, &tagged(&[put], &[take]))
                 .unwrap()
+        }
+        8 => {
+            let cards = all(store);
+            let Some(card) = cards.get(dice.roll(cards.len().max(1))) else {
+                return store.add_to_collection(&opt()).unwrap();
+            };
+            let most = usize::try_from(card.quantity).unwrap();
+            let edit = CopiesEdit {
+                condition: Some(CardCondition::Damaged),
+                proxy: Some(!card.proxy),
+                tags: tagged(&["ramp"], &["draw"]),
+                ..part_of(&card.id, u32::try_from(1 + dice.roll(most)).unwrap())
+            };
+            store.edit_collection_copies(&edit).unwrap()
         }
         _ => {
             let asked = [take(dice.pick(&["Opt", "Negate"]), 2)];

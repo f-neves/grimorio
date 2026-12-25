@@ -6,9 +6,10 @@ use std::fmt::Display;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use grimorio_core::collection::{
-    CollectionCard, CollectionCardId, CollectionEdit, CollectionWritten, CsvAnswer, CsvCard,
-    CsvQuestion, ImportId, Imported, ImportedLine, Location, LocationId, NewCollectionCard, Place,
-    Shelves, SomeCopies, Taken, Totals, Withdrawal, Withdrawn, WithdrawnLine,
+    CollectionCard, CollectionCardId, CollectionEdit, CollectionWritten, CopiesEdit, CsvAnswer,
+    CsvCard, CsvQuestion, ImportId, Imported, ImportedLine, Location, LocationId,
+    NewCollectionCard, Place, Shelves, SomeCopies, Taken, Totals, Withdrawal, Withdrawn,
+    WithdrawnLine,
 };
 use grimorio_core::csv::{CardCondition, CardFinish, CsvError};
 use grimorio_core::decks::Printing;
@@ -245,10 +246,7 @@ impl Store {
             let mut whole = Vec::new();
             for some in copies {
                 let card = read_card(tx, &some.card)?;
-                if some.quantity == 0 || some.quantity > card.quantity {
-                    let reason = "a linha não tem essa quantidade de cópias";
-                    return Err(StoreError::Invalid(reason.into()));
-                }
+                check_copies(&card, some.quantity)?;
                 if some.quantity == card.quantity {
                     whole.push(card);
                 } else if card.location.as_ref() != to {
@@ -284,10 +282,7 @@ impl Store {
         self.change(|tx, touched| {
             check_edit(tx, edit)?;
             for id in unique(cards) {
-                touched.remember(tx, id)?;
-                if edit_tags(tx, TABLE, &id.0, edit)? {
-                    touched.changed.push(id.clone());
-                }
+                touched.edit_tags(tx, id, edit)?;
             }
             Ok(())
         })
@@ -322,6 +317,49 @@ impl Store {
                 changes.push((card, line));
             }
             touched.write_lines(tx, changes)
+        })
+    }
+
+    pub fn edit_collection_copies(&mut self, edit: &CopiesEdit) -> Outcome<CollectionWritten> {
+        let SomeCopies { card, quantity } = &edit.copies;
+        self.change(|tx, touched| {
+            check_edit(tx, &edit.tags)?;
+            if let Some(printing) = &edit.printing {
+                touched.save_printing(tx, printing)?;
+            }
+            let card = read_card(tx, card)?;
+            check_copies(&card, *quantity)?;
+            let old = Line::of(&card);
+            let mut line = old.clone();
+            if let Some(printing) = &edit.printing {
+                line.printing_id = Some(printing.id.clone());
+                line.oracle_id = Some(printing.oracle_id.clone());
+            }
+            line.finish = edit.finish.unwrap_or(line.finish);
+            line.condition = edit.condition.unwrap_or(line.condition);
+            line.proxy = edit.proxy.unwrap_or(line.proxy);
+            line.for_trade = edit.for_trade.unwrap_or(line.for_trade);
+            if *quantity == card.quantity {
+                touched.edit_tags(tx, &card.id, &edit.tags)?;
+                return touched.write_lines(tx, vec![(card, line)]);
+            }
+            if line == old {
+                if edit.tags.put.is_empty() && edit.tags.take.is_empty() {
+                    return Ok(());
+                }
+                let reason = "a etiqueta vale para todas as cópias da linha";
+                return Err(StoreError::Invalid(reason.into()));
+            }
+            touched.set_quantity(tx, &card.id, card.quantity - quantity)?;
+            line.quantity = *quantity;
+            let (id, is_new) = touched.split(tx, &card.id, &line)?;
+            // Tirar da linha que já havia mudaria cópias que ninguém citou.
+            let take = edit.tags.take.iter().filter(|_| is_new);
+            let tags = TagEdit {
+                put: edit.tags.put.clone(),
+                take: take.cloned().collect(),
+            };
+            touched.edit_tags(tx, &id, &tags)
         })
     }
 
@@ -759,6 +797,19 @@ impl Touched {
         Ok(id)
     }
 
+    fn edit_tags(
+        &mut self,
+        conn: &Connection,
+        id: &CollectionCardId,
+        edit: &TagEdit,
+    ) -> Outcome<()> {
+        self.remember(conn, id)?;
+        if edit_tags(conn, TABLE, &id.0, edit)? {
+            self.changed(id.clone());
+        }
+        Ok(())
+    }
+
     /// Zero tira a linha, que guarda a quantidade que tinha.
     fn set_quantity(
         &mut self,
@@ -831,7 +882,14 @@ impl Touched {
     /// Põe em `line` cópias que saíram de `from`, que continua com o resto. Só a linha
     /// nova leva as etiquetas: a que já existe fica com as dela, para que mover de
     /// volta não mude nenhuma das duas.
-    fn split(&mut self, conn: &Connection, from: &CollectionCardId, line: &Line) -> Outcome<()> {
+    ///
+    /// Devolve a linha em que entraram, e se ela é nova.
+    fn split(
+        &mut self,
+        conn: &Connection,
+        from: &CollectionCardId,
+        line: &Line,
+    ) -> Outcome<(CollectionCardId, bool)> {
         let (id, is_new) = self.put(conn, line)?;
         if is_new {
             conn.prepare_cached(
@@ -841,8 +899,8 @@ impl Touched {
             .and_then(|mut update| update.execute([&id.0, &from.0]))
             .map_err(failed)?;
         }
-        self.changed(id);
-        Ok(())
+        self.changed(id.clone());
+        Ok((id, is_new))
     }
 
     /// Relê o que mudou e conta de novo.
@@ -1006,6 +1064,14 @@ fn living(conn: &Connection, id: &CollectionCardId) -> Outcome<Option<Collection
         Err(StoreError::NotFound) => Ok(None),
         found => found.map(Some),
     }
+}
+
+fn check_copies(card: &CollectionCard, quantity: u32) -> Outcome<()> {
+    if quantity == 0 || quantity > card.quantity {
+        let reason = "a linha não tem essa quantidade de cópias";
+        return Err(StoreError::Invalid(reason.into()));
+    }
+    Ok(())
 }
 
 /// Uma linha viva.
