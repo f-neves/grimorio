@@ -1,5 +1,6 @@
 //! O WebAssembly do site e do aplicativo montados: teto de tamanho e extensões usadas (ADR 0002).
 
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -34,29 +35,52 @@ use std::path::{Path, PathBuf};
 /// de mudar e importar. Com ele, o que mais de um pedaço usa se divide em três comuns, e o do
 /// deck desceu: a carta ampliada passou a um deles.
 /// Tinha chegado a 283.411, e 43 mil eram pedidos que a tela não faz: importar, retirar e cruzar
-/// com os decks. Eles ficaram em interfaces à parte. O desfazer, que vem e volta em cada
-/// gravação, o levou de 235.910 a 250.978.
+/// com os decks. Eles ficaram em interfaces à parte.
+/// Foi de 235.900 a 355.446 com as mudanças: a fila delas, o "− n +" na linha e na carta ampliada,
+/// a janela de mover, a seleção de várias, a barra do desfazer e a lista que muda sem outra
+/// leitura. O pedaço comum maior e o worker subiram junto, com o pedido de desfazer.
+/// Chegou a cerca de 378.000 quando mover, remover e desfazer passaram a esperar as quantidades,
+/// e a falta de resposta a ser conferida também no local de destino. E a cerca de 388.000 com a
+/// releitura antes de repetir, a da carta ampliada que está em outro local, e a seleção que larga
+/// a linha que mudou. E a cerca de 396.000 com o número escrito no campo, que espera a vez, passa
+/// de um trecho a outro com a linha, e diz quando não vale. E a cerca de 401.000 quando ele passou a
+/// valer só com "Gravar" ou Enter.
+/// E a cerca de 415.000 com os botões de criar e renomear um local, a janela que os abre e a vez
+/// deles na fila. O que a janela do nome faz vem no `split-edit`, no primeiro toque: é o pedaço do
+/// que muda os locais. A janela que espera um pedaço chegar saiu do deck para o comum maior, que
+/// foi de 87.971 a 98.456. O `split-edit` nasceu com 18.670, só com o nome, e foi a cerca de
+/// 73.300 com o menu do local, a lista de ordenar e a exclusão: a coleção não cresceu com eles.
+/// E a cerca de 144.000 com o que as cartas são: condição, acabamento, edição, etiquetas, proxy e
+/// troca, com a escolha entre as edições. Ele também só vem no primeiro toque.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 11] = [
-    ("grimorio-web-chunk", 78_000),
-    ("grimorio-web-split-collection", 256_000),
+    ("grimorio-web-chunk", 101_000),
     ("grimorio-web-split-data", 281_000),
     ("grimorio-web-split-deck", 509_000),
+    ("grimorio-web-split-edit", 147_000),
     ("grimorio-web", 834_000),
-    ("page-chunk", 78_000),
-    ("page-split-collection", 256_000),
+    ("page-chunk", 102_000),
     ("page-split-data", 281_000),
     ("page-split-deck", 488_000),
+    ("page-split-edit", 147_000),
     ("page", 809_000),
     ("store-worker", 2_014_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
 /// no tamanho de cada arquivo.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_045_000), ("page", 1_994_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_405_000), ("page", 2_354_000)];
+
+/// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
+/// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.
+/// Era de 564.904 com os locais, e foi a cerca de 580.000 com o botão e a janela de editar. Até o fim das mudanças da coleção, no máximo 590.000.
+const MAX_OPENING: [(&str, u64); 2] = [("grimorio-web", 590_000), ("page", 590_000)];
+
+/// O pedaço da tela da coleção, que só tem teto junto com os comuns dele.
+const COLLECTION: &str = "-split-collection-";
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador
@@ -81,10 +105,14 @@ pub(crate) fn run(dist: &Path) -> Result<(), String> {
     }
     let mut problems = Vec::new();
     let mut pages = MAX_PAGES.map(|(name, max)| (name, max, 0));
+    let mut sizes = HashMap::new();
     for path in files {
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if let Err(problem) = check_file(&name, bytes.len() as u64) {
+        sizes.insert(name.clone().into_owned(), bytes.len() as u64);
+        if name.contains(COLLECTION) {
+            println!("{name}: {} bytes", bytes.len());
+        } else if let Err(problem) = check_file(&name, bytes.len() as u64) {
             problems.push(problem);
         }
         for (page, _, size) in &mut pages {
@@ -102,11 +130,87 @@ pub(crate) fn run(dist: &Path) -> Result<(), String> {
             problems.push(format!("{page} com os pedaços: {problem}"));
         }
     }
+    for (page, max) in MAX_OPENING {
+        if let Err(problem) = check_opening(dist, page, max, &sizes) {
+            problems.push(format!("{page}, a coleção ao abrir: {problem}"));
+        }
+    }
     if problems.is_empty() {
         Ok(())
     } else {
         Err(problems.join("\nerro: "))
     }
+}
+
+/// Soma o que a página baixa para abrir a coleção, pelo código que a própria página usa.
+fn check_opening(
+    dist: &Path,
+    page: &str,
+    max: u64,
+    sizes: &HashMap<String, u64>,
+) -> Result<(), String> {
+    let start = format!("{page}{COLLECTION}");
+    let Some(root) = sizes.keys().find(|name| name.starts_with(&start)) else {
+        // A outra página não está neste `dist/`.
+        let is_here = sizes.keys().any(|name| name.starts_with(page));
+        return if is_here {
+            Err(format!("falta o {start}*.wasm"))
+        } else {
+            Ok(())
+        };
+    };
+    let loader = format!("{page}-wasm-split");
+    let entries = std::fs::read_dir(dist).map_err(|e| format!("{}: {e}", dist.display()))?;
+    let scripts = entries.filter_map(Result::ok).map(|entry| entry.path());
+    let mut scripts = scripts.filter(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with(&loader) && path.extension() == Some(OsStr::new("js"))
+    });
+    let path = scripts.next().ok_or(format!("falta o {loader}*.js"))?;
+    let code = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let files = loaded_with(&code, root).ok_or(format!("não entendi o {}", path.display()))?;
+    let mut size = 0;
+    for file in &files {
+        size += sizes.get(file).ok_or(format!("falta o {file}"))?;
+    }
+    println!(
+        "{page}, a coleção ao abrir: {size} bytes em {} arquivos, teto de {max}",
+        files.len()
+    );
+    check_size(size, max)
+}
+
+/// O arquivo `root` e todos os que a página carrega com ele. `None` se o código não tem a forma
+/// que se conhece: `const nome = ...makeLoad(...new URL("./arquivo"..., [outros]);`.
+fn loaded_with(code: &str, root: &str) -> Option<BTreeSet<String>> {
+    let mut parts = HashMap::new();
+    for part in code
+        .split("\nconst ")
+        .flat_map(|part| part.split("\nexport const "))
+    {
+        let Some((name, rest)) = part.split_once(" = ").filter(|(_, rest)| {
+            rest.starts_with("makeLoad(") || rest.starts_with("wrapAsyncCb(makeLoad(")
+        }) else {
+            continue;
+        };
+        let file = rest.split_once("new URL(\"./")?.1.split_once('"')?.0;
+        let others = rest.split_once("\n, [")?.1.split_once(']')?.0;
+        let others = others.split(", ").filter(|other| !other.is_empty());
+        parts.insert(name, (file, others.collect::<Vec<_>>()));
+    }
+    let mut files = BTreeSet::new();
+    let mut next: Vec<&str> = parts
+        .iter()
+        .filter(|(_, (file, _))| *file == root)
+        .map(|(name, _)| *name)
+        .collect();
+    while let Some(name) = next.pop() {
+        let (file, others) = parts.get(name)?;
+        if files.insert((*file).to_owned()) {
+            next.extend(others);
+        }
+    }
+    (!files.is_empty()).then_some(files)
 }
 
 fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
@@ -261,6 +365,35 @@ mod tests {
             assert!(check_file(&format!("{start}-1a2b.wasm"), max + 1).is_err());
         }
         assert!(check_file("outro_bg.wasm", 1).is_err());
+    }
+
+    #[test]
+    fn what_the_collection_loads_is_read_from_the_page() {
+        let load = |name: &str, file: &str, others: &str| {
+            format!(
+                "\n{name} = makeLoad(() => {{\n    download(new URL(\"./{file}\", import.meta.url));\n}}\n, [{others}]);"
+            )
+        };
+        let code = [
+            load("const __chunk_5", "c5.wasm", ""),
+            load("const __chunk_6", "c6.wasm", ""),
+            load("const __chunk_7", "c7.wasm", "__chunk_5"),
+            load("export const load_deck", "deck.wasm", "__chunk_6"),
+            load("export const load_collection", "col.wasm", "__chunk_7"),
+        ]
+        .concat();
+        let files = loaded_with(&code, "col.wasm").unwrap();
+        assert_eq!(
+            files.iter().collect::<Vec<_>>(),
+            ["c5.wasm", "c7.wasm", "col.wasm"]
+        );
+        assert_eq!(loaded_with(&code, "outro.wasm"), None);
+        let missing = code.replace("const __chunk_5", "const outro");
+        assert_eq!(loaded_with(&missing, "col.wasm"), None);
+        assert_eq!(
+            loaded_with(&code.replace("\n, [", "\n; ["), "col.wasm"),
+            None
+        );
     }
 
     #[test]

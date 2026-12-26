@@ -5,7 +5,7 @@
 // lista maior do que a página pode ter. O backup é inventado e feito na hora, e nada sai para a internet.
 //
 //   node tools/ci/collection.mjs <dist>
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,6 +51,7 @@ db.close();
 /** Um backup em que cada linha é de uma impressão, e nenhuma tem a ficha. */
 function withoutData(lines) {
   const file = join(work, `mtgdecks-backup-${lines}.db`);
+  if (existsSync(file)) return file;
   const db = new DatabaseSync(file);
   db.exec(readFileSync(SCHEMA, 'utf8'));
   db.exec(`PRAGMA user_version = 31;
@@ -158,6 +159,8 @@ function meddle() {
     const send = () => postMessage.apply(this, args);
     if (call.startsWith('{"Parts":{"begin"')) {
       globalThis.reads += 1;
+      globalThis.began = call;
+      globalThis.onBegin?.();
       times.push(performance.now());
       if (globalThis.hold === reads) {
         globalThis.inject = put;
@@ -165,8 +168,36 @@ function meddle() {
         return undefined;
       }
     }
+    // Do pedido à resposta, sem o que a página faz antes e depois.
+    if (!this.isTimed) {
+      this.isTimed = true;
+      globalThis.asked = new Map();
+      this.addEventListener('message', ({ data }) => {
+        const one = Array.isArray(data) && asked.get(data[0]);
+        if (one) {
+          one.end ??= performance.now();
+          one.reply = data[1];
+        }
+      }, { capture: true });
+    }
+    if (call.startsWith('{"Collection"')) {
+      const what = call.match(/set_quantity|remove_cards|shelves/)?.[0];
+      asked.set(args[0][0], { what, call, start: performance.now() });
+      globalThis.askAgain = (text) => {
+        const id = 4_000_000_001 + asked.size;
+        asked.set(id, { what: 'de novo', start: performance.now() });
+        postMessage.call(this, [id, text]);
+        return id;
+      };
+    }
+    if (globalThis.refuse && call.startsWith('{"Collection":{"set_quantity"')) {
+      globalThis.refuse = false;
+      this.dispatchEvent(new MessageEvent('message', { data: [args[0][0], '{"Err":"NoSpace"}'] }));
+      return undefined;
+    }
     if (globalThis.learns && call.startsWith('{"Known":{"learn"')) {
       learns.push(send);
+      globalThis.learned = call;
       return undefined;
     }
     const read = () => Object.values(JSON.parse(call).Parts ?? {})[0]?.read;
@@ -186,6 +217,10 @@ const script = `(${String(fakeScryfall).replace('NUMBERED', String(numbered))})(
 const errors = [];
 let hasRun = false;
 let runs = 0;
+let changes = 0;
+let vanished = 0;
+let typed = 0;
+let undos = 0;
 
 async function prove(browser, origin) {
   browser.listen((message) => {
@@ -437,7 +472,7 @@ const arriving = (lines) => async (browser, origin) => {
     console.log(`passou com ${lines} linhas: ${what}`);
   };
   const press = async (label) => {
-    const button = `[...document.querySelectorAll('dialog[open] button, dialog[open] a')].find((one) => ui.text(one).startsWith('${label}') && !one.disabled)`;
+    const button = `[...document.querySelectorAll('dialog[open] button, dialog[open] a')].find((one) => ui.text(one).startsWith('${label}') && !one.disabled && one.ariaDisabled !== 'true')`;
     await until(`"${label}"`, button, 60_000);
     await run(`${button}.click()`);
   };
@@ -488,7 +523,7 @@ const arriving = (lines) => async (browser, origin) => {
   await run('scrollTo(0, 60000)');
   await sleep(500);
   await run(`(() => {
-    const line = [...document.querySelectorAll('.line')].find((line) => line.getBoundingClientRect().top > 60);
+    const line = [...document.querySelectorAll('.line')].find((line) => line.getBoundingClientRect().top > 110);
     line.querySelector('.card-open').focus({ preventScroll: true });
     globalThis.mine = line.dataset.key;
   })()`);
@@ -499,7 +534,7 @@ const arriving = (lines) => async (browser, origin) => {
   const before = await where();
   const isStill = async (what) => {
     const { top, isFocused } = await where();
-    expect(`${what}, a mesma linha no mesmo lugar`, true, Math.abs(top - before.top) <= 2);
+    expect(`${what}, a mesma linha no mesmo lugar`, before.top, Math.abs(top - before.top) <= 2 ? before.top : top);
     expect(`${what}, o foco na mesma linha`, true, isFocused);
   };
 
@@ -536,10 +571,407 @@ const arriving = (lines) => async (browser, origin) => {
   runs += 1;
 };
 
+/** Desfaz no banco de verdade: cada linha volta com tudo o que tinha. */
+const undoing = async (browser, origin) => {
+  browser.listen((message) => {
+    const error = errorIn(message);
+    // O desfazer recusado de propósito também vai para o console.
+    if (error && !error.includes('cards.scryfall.io') && !error.includes('não dá mais para desfazer')) errors.push(error);
+  });
+  const { run, until, send } = await openTab(browser, `${origin}/configuracoes`, script);
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2.75, mobile: true });
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  for (const area of ['Runtime', 'Log', 'Network']) await send(`${area}.enable`);
+  await send('Network.setBlockedURLs', { urls: ['*cards.scryfall.io*'] });
+  const expect = (what, wanted, found) => {
+    if (wanted !== found) throw new Error(`desfazer, ${what}:\n    esperava ${wanted}\n    veio     ${found}`);
+    console.log(`passou desfazer, ${what}`);
+  };
+  const press = async (label) => {
+    const button = `[...document.querySelectorAll(document.querySelector('dialog[open]') ? 'dialog[open] :is(button, a)' : 'button')].findLast((one) => ui.text(one).startsWith('${label}') && !one.disabled && one.ariaDisabled !== 'true')`;
+    await until(`"${label}"`, button, 60_000);
+    await run(`${button}.click()`);
+  };
+  const bring = `[...document.querySelectorAll('.menu-row')].find((row) => ui.text(row).startsWith('Trazer meus dados'))`;
+  await until('o botão de trazer', bring);
+  await run(`${bring}.click()`);
+  await until('a janela', `ui.button('Escolher arquivo')`);
+  const { result } = await send('Runtime.evaluate', { expression: `document.querySelector('[data-backup-field]')` });
+  await send('DOM.setFileInputFiles', { files: [file], objectId: result.objectId });
+  await press('Trazer ');
+  await press('Ver minha coleção');
+  const enter = async () => {
+    const shelf = `[...document.querySelectorAll('.deck-tile a')].find((one) => ui.text(one).includes('Fichário azul'))`;
+    await until('o local', shelf, 60_000);
+    await run(`${shelf}.click()`);
+    await until('as três linhas', `document.querySelectorAll('.line').length === 3`, 60_000);
+  };
+  await enter();
+  // As fichas de duas delas ainda podem chegar.
+  await sleep(12_000);
+  const lines = `[...document.querySelectorAll('.line')].map((line) => line.dataset.key + ' ' + line.querySelector('.card-open').ariaLabel + ' ' + ui.text(line)).sort().join('\\n')`;
+  const before = await run(lines);
+  // As mesmas linhas, como o banco as tem: a tela não mostra a etiqueta nem a data.
+  const bank = async () => {
+    await run(`globalThis.last = askAgain(began.replace(/"read":\\d+/, '"read":3999999999'))`);
+    await until('as linhas do banco', 'asked.get(last).reply', 60_000);
+    return run(`(() => {
+      const { Ok: { cards, has_more } } = JSON.parse(asked.get(last).reply);
+      return has_more ? 'veio só uma parte' : cards.map((card) => JSON.stringify(card)).sort().join('\\n');
+    })()`);
+  };
+  const kept = await bank();
+  for (const part of ['u:meu-combo', 'added_at', 'Etched', 'Damaged']) {
+    expect(`o banco traz ${part}`, true, kept.includes(part));
+  }
+  const bar = `ui.text(document.querySelector('.undo-bar'))`;
+  const isBack = async (what) => {
+    await press('Desfazer');
+    await until(`${what}: desfeito`, `${bar}.startsWith('Desfeito')`, 60_000);
+    await sleep(300);
+    expect(`${what}: as linhas voltam iguais`, before, await run(lines));
+    expect(`${what}: e no banco também, com etiqueta e data`, kept, await bank());
+  };
+  const pickAll = async () => {
+    await press('Selecionar várias');
+    await press('Todas');
+  };
+  await pickAll();
+  await press('Mover');
+  await press('Caixa vazia');
+  await until('nenhuma linha', `!document.querySelector('.line')`, 60_000);
+  await isBack('mover todas');
+  await pickAll();
+  await press('Mover');
+  await press('Caixa vazia');
+  await until('nenhuma linha', `!document.querySelector('.line')`, 60_000);
+  // Dois toques seguidos no botão desfazem uma vez só.
+  await run(`(() => { const button = ui.button('Desfazer'); button.click(); button.click(); ui.button('Desfazer')?.click(); })()`);
+  await until('desfeito', `${bar}.startsWith('Desfeito')`, 60_000);
+  await sleep(1000);
+  expect('dois toques: nenhuma recusa', false, await run(`!!document.querySelector('dialog[open]')`));
+  expect('dois toques: as linhas do banco', kept, await bank());
+  await pickAll();
+  await press('Remover');
+  await until('nenhuma linha', `!document.querySelector('.line')`, 60_000);
+  await isBack('remover todas');
+  await run(`ui.touch('Opt')`);
+  await press('Mover');
+  await run(`[...document.querySelectorAll('dialog[open] .stepper button')][0].click()`);
+  await press('Caixa vazia');
+  await until('três cópias', `${bar}.includes('Caixa vazia')`, 60_000);
+  await press('Desfazer');
+  await until('a parte desfeita', `${bar}.startsWith('Desfeito')`, 60_000);
+  await press('Fechar');
+  await until('a carta fechada', '!ui.isOpen()');
+  expect('mover parte: as linhas voltam iguais', before, await run(lines));
+  expect('mover parte: e no banco também, com etiqueta e data', kept, await bank());
+
+  // A linha muda por fora depois da mudança: desfazer apagaria a outra.
+  await run(`ui.line('Opt').querySelector('.card-quantity').click()`);
+  await until('os sinais', `document.querySelector('.line-steps')`);
+  await run(`document.querySelector('[aria-label="Uma a mais"]').click()`);
+  await until('gravou', `${bar}.includes('para 5')`, 60_000);
+  await run(`globalThis.last = askAgain([...asked.values()].findLast((one) => one.what === 'set_quantity').call.replace(/("quantity":)\\d+/, '$19'))`);
+  await until('a mudança por fora', 'asked.get(last).end', 60_000);
+  await press('Desfazer');
+  await until('a recusa', `ui.text(document.querySelector('dialog[open]')).includes('Não dá mais para desfazer')`, 60_000);
+  expect('a recusa não oferece repetir', false, await run(`ui.text(document.querySelector('dialog[open]')).includes('Tentar de novo')`));
+  await press('Fechar');
+  await until('o que há no banco', `ui.text(ui.line('Opt').querySelector('.card-line')).includes('Opt') && document.querySelector('.line-steps input, .card-quantity') && [...document.querySelectorAll('.line-steps input')].every((one) => one.value === '9')`, 60_000);
+  expect('o botão sai da barra', false, await run(`${bar}.includes('Desfazer')`));
+  undos += 1;
+};
+
+/**
+ * As fichas chegam para todas as linhas do trecho: ele sai da página, e o foco vai com a linha. Com
+ * `isFar`, ela vai para longe da vista, onde as linhas não se desenham.
+ */
+const vanishing = (lines, isFar) => async (browser, origin) => {
+  const { run, until, send } = await openTab(browser, `${origin}/configuracoes`, script);
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await send('Network.enable');
+  await send('Network.setBlockedURLs', { urls: ['*cards.scryfall.io*'] });
+  await run('globalThis.learns = []');
+  const bring = `[...document.querySelectorAll('.menu-row')].find((row) => ui.text(row).startsWith('Trazer meus dados'))`;
+  await until('o botão de trazer', bring);
+  await run(`${bring}.click()`);
+  await until('a janela', `ui.button('Escolher arquivo')`);
+  const { result } = await send('Runtime.evaluate', { expression: `document.querySelector('[data-backup-field]')` });
+  await send('DOM.setFileInputFiles', { files: [withoutData(lines)], objectId: result.objectId });
+  for (const label of ['Trazer ', 'Ver minha coleção']) {
+    const button = `[...document.querySelectorAll('dialog[open] button, dialog[open] a')].find((one) => ui.text(one).startsWith('${label}') && !one.disabled && one.ariaDisabled !== 'true')`;
+    await until(`"${label}"`, button, 60_000);
+    await run(`${button}.click()`);
+  }
+  await until('os locais', 'ui.shelves()', 60_000);
+  await run(`document.querySelector('.deck-tile a').click()`);
+  await until('as linhas', `document.querySelectorAll('.line').length > 2`, 60_000);
+  await until('as fichas presas', 'learns.length', 60_000);
+  await sleep(500);
+  if (isFar) {
+    // As primeiras 75 passam ao outro trecho, e as últimas ficam.
+    await run('learns.shift()()');
+    await until('os dois trechos e o lote seguinte', `document.querySelectorAll('.lines').length === 2 && learns.length`, 60_000);
+    await run(`scrollTo(0, document.documentElement.scrollHeight)`);
+    await sleep(500);
+  }
+  const title = `[...document.querySelectorAll('.lines')].at(-1).dataset.list`;
+  const before = await run(title);
+  await run(`(() => {
+    const line = [...document.querySelectorAll('.line')].at(-1);
+    globalThis.mine = line.dataset.key;
+    line.querySelector('.card-open').focus();
+    ${isFar ? 'scrollTo(0, 0);' : ''}
+    learns.shift()();
+  })()`);
+  if (isFar) await sleep(500);
+  await until('o outro trecho', `document.querySelector('.lines') && ${title} !== '${before}'`, 60_000);
+  await sleep(1000);
+  const where = await run(`document.activeElement.closest('.line')?.dataset.key === mine || document.activeElement.tagName`);
+  if (where !== true) throw new Error(`o trecho que sai leva o foco: ficou em ${where}`);
+  console.log(`passou: o trecho sai, e o foco vai com a linha${isFar ? ', para longe da vista' : ''}`);
+  vanished += 1;
+};
+
+/**
+ * As fichas chegam com o campo aberto. Elas não mudam número nenhum: o que se escreve fica no campo
+ * quando a linha se desenha de novo, e vale ao sair dele, também com a leitura a caminho.
+ */
+const typing = async (browser, origin) => {
+  const { run, until, send } = await openTab(browser, `${origin}/configuracoes`, script);
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await send('Network.enable');
+  await send('Network.setBlockedURLs', { urls: ['*cards.scryfall.io*'] });
+  await run('globalThis.learns = []');
+  const bring = `[...document.querySelectorAll('.menu-row')].find((row) => ui.text(row).startsWith('Trazer meus dados'))`;
+  await until('o botão de trazer', bring);
+  await run(`${bring}.click()`);
+  await until('a janela', `ui.button('Escolher arquivo')`);
+  const { result } = await send('Runtime.evaluate', { expression: `document.querySelector('[data-backup-field]')` });
+  await send('DOM.setFileInputFiles', { files: [withoutData(3)], objectId: result.objectId });
+  for (const label of ['Trazer ', 'Ver minha coleção']) {
+    const button = `[...document.querySelectorAll('dialog[open] button, dialog[open] a')].find((one) => ui.text(one).startsWith('${label}') && !one.disabled && one.ariaDisabled !== 'true')`;
+    await until(`"${label}"`, button, 60_000);
+    await run(`${button}.click()`);
+  }
+  await until('os locais', 'ui.shelves()', 60_000);
+  await run(`document.querySelector('.deck-tile a').click()`);
+  await until('as fichas presas', `document.querySelectorAll('.line').length === 3 && learns.length`, 60_000);
+  await sleep(500);
+  const title = `document.querySelector('.lines').dataset.list`;
+  const before = await run(title);
+  await run(`(() => {
+    const line = [...document.querySelectorAll('.line')].at(-1);
+    globalThis.mine = line.dataset.key;
+    globalThis.field = () => document.querySelector('.line[data-key="' + mine + '"] .line-steps input');
+    line.querySelector('.card-quantity').click();
+  })()`);
+  await until('o campo', 'field()');
+  await run(`(() => {
+    field().focus();
+    field().select();
+    document.execCommand('insertText', false, '1');
+    globalThis.release = null;
+    globalThis.hold = reads + 1;
+    learns.shift()();
+  })()`);
+  await until('a leitura presa', 'release', 60_000);
+  await sleep(300);
+  const isStopped = await run(`document.querySelector('.line-steps button').ariaDisabled === 'true'`);
+  await run('release()');
+  await until('o outro trecho', `document.querySelector('.lines') && ${title} !== '${before}'`, 60_000);
+  await sleep(1000);
+  const expect = (what, wanted, found) => {
+    if (wanted !== found) throw new Error(`fichas com o campo aberto, ${what}: esperava ${wanted}, veio ${found}`);
+  };
+  expect('os botões parados', false, isStopped);
+  expect('o que se escrevia', '1', await run('field()?.value'));
+  expect('o foco', true, await run('document.activeElement === field()'));
+  await run(`document.execCommand('insertText', false, '2'); field().blur()`);
+  await sleep(300);
+  await run(`field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
+  await until('a barra', `ui.text(document.querySelector('.undo-bar')).includes('para 12')`, 10_000);
+  typed += 1;
+  console.log('passou: as fichas chegam, e o que se escreve continua no campo e vale');
+};
+
+/** Muda a coleção grande pela tela, e diz quanto cada toque custa. */
+const changing = (lines, hasData) => async (browser, origin) => {
+  browser.listen((message) => {
+    const error = errorIn(message);
+    if (error && !/cards\.scryfall\.io|Não consegui mudar/.test(error)) errors.push(error);
+  });
+  const { run, until, send } = await openTab(browser, `${origin}/configuracoes`, script);
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2.75, mobile: true });
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  for (const area of ['Runtime', 'Log', 'Network']) await send(`${area}.enable`);
+  await send('Network.setBlockedURLs', { urls: ['*cards.scryfall.io*'] });
+  const told = `${lines} linhas ${hasData ? 'com' : 'sem'} fichas`;
+  const expect = (what, wanted, found) => {
+    if (wanted !== found) throw new Error(`mudar com ${told}, ${what}:\n    esperava ${wanted}\n    veio     ${found}`);
+    console.log(`passou com ${told}: ${what}`);
+  };
+  // As fichas ficam presas: nenhuma leitura entra na conta.
+  await run('globalThis.learns = []');
+  const bring = `[...document.querySelectorAll('.menu-row')].find((row) => ui.text(row).startsWith('Trazer meus dados'))`;
+  await until('o botão de trazer', bring);
+  await run(`${bring}.click()`);
+  await until('a janela', `ui.button('Escolher arquivo')`);
+  const { result } = await send('Runtime.evaluate', { expression: `document.querySelector('[data-backup-field]')` });
+  await send('DOM.setFileInputFiles', { files: [withoutData(lines)], objectId: result.objectId });
+  for (const label of ['Trazer ', 'Ver minha coleção']) {
+    const button = `[...document.querySelectorAll('dialog[open] button, dialog[open] a')].find((one) => ui.text(one).startsWith('${label}') && !one.disabled && one.ariaDisabled !== 'true')`;
+    await until(`"${label}"`, button, 60_000);
+    await run(`${button}.click()`);
+  }
+  await until('os locais', 'ui.shelves()', 60_000);
+  await run(`document.querySelector('.deck-tile a').click()`);
+  await until('as linhas', `document.querySelector('.line')`, 60_000);
+  if (hasData) {
+    // As fichas de todas, de uma vez, como o primeiro lote as traz.
+    await until('o primeiro lote', 'learns.length', 60_000);
+    await run(`(() => {
+      const call = JSON.parse(learned);
+      const [one] = call.Known.learn.printings;
+      const id = (at) => 'a0000000-0000-4000-8000-' + String(at + 1).padStart(12, '0');
+      const card = (_, at) => ({ ...one, printing: { ...one.printing, id: id(at), oracle_id: id(at).replace('a', 'b'), name: 'Dragão Ancião ' + String(at + 1).padStart(5, '0') } });
+      call.Known.learn = { printings: Array.from({ length: ${lines} }, card), unknown: [] };
+      globalThis.last = askAgain(JSON.stringify(call));
+    })()`);
+    await until('todas as fichas', 'asked.get(last).end', 60_000);
+    expect('o banco aceita as fichas', '{"Ok":null}', await run('asked.get(last).reply'));
+    await run('globalThis.isOld = true; location.reload()');
+    await until('a página de novo', `!globalThis.isOld && document.querySelector('.line')`, 60_000);
+    await run('globalThis.learns = []');
+  }
+  await sleep(1500);
+  await run('scrollTo(0, 60000)');
+  await sleep(500);
+  await run(`(() => {
+    const line = [...document.querySelectorAll('.line')].find((line) => line.getBoundingClientRect().top > 200);
+    globalThis.mine = line.dataset.key;
+    globalThis.myLine = () => document.querySelector('.line[data-key="' + mine + '"]');
+    globalThis.labeled = (label) => [...document.querySelectorAll('[aria-label="' + label + '"]')].find((one) => one.closest('.line'));
+    line.querySelector('.card-quantity').click();
+  })()`);
+  await until('os sinais', `labeled('Uma a mais')`);
+  const place = () => run('Math.round(myLine().getBoundingClientRect().top)');
+  const top = await place();
+  const reads = await run('reads');
+  /** Do toque até a tela dizer que gravou. */
+  const cost = async (what, tap, done) => {
+    await run(`(() => {
+      tasks.length = 0;
+      globalThis.took = null;
+      globalThis.from = asked.size;
+      const start = performance.now();
+      ${tap};
+      const look = () => (${done}) ? globalThis.took = performance.now() - start : requestAnimationFrame(look);
+      requestAnimationFrame(look);
+    })()`);
+    await until(what, 'took !== null', 60_000);
+    await sleep(600);
+    const { bank, took, busy, longest } = JSON.parse(await run(`(() => {
+      const each = tasks.map((task) => task.duration);
+      const bank = [...asked.values()].slice(from).map(({ start, end }) => Math.round(end - start));
+      return JSON.stringify({ bank, took, busy: each.reduce((sum, one) => sum + one, 0), longest: Math.max(0, ...each) });
+    })()`));
+    console.log(`  ${told}, ${what}: ${Math.round(took)} ms até a tela dizer; pedidos ao banco: ${bank.join(' + ')} ms; página ocupada por ${Math.round(busy)} ms, ${Math.round(longest)} ms de uma vez`);
+  };
+  const bar = `ui.text(document.querySelector('.undo-bar'))`;
+  await cost('uma a mais', `labeled('Uma a mais').click()`, `${bar}.includes('de 1 para 2')`);
+  await cost('cinco toques seguidos', `for (let tap = 0; tap < 5; tap += 1) labeled('Uma a mais').click()`, `${bar}.includes('para 7')`);
+  const now = await place();
+  expect('a linha não sai do lugar', top, Math.abs(now - top) <= 2 ? top : now);
+  const field = `labeled('Quantidade').matches('input') ? labeled('Quantidade') : labeled('Quantidade').querySelector('input')`;
+  await cost('tirar a linha', `const field = ${field}; field.focus({ preventScroll: true }); field.value = '0'; field.dispatchEvent(new Event('input', { bubbles: true })); field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`, `${bar}.includes('fora da coleção')`);
+  expect('a linha saiu', false, await run('!!myLine()'));
+  // De que é feito o tempo do pedido: a ida e a volta, com uma carta que não existe, e as contagens.
+  const spend = async (what, text) => {
+    const each = [];
+    for (let time = 0; time < 5; time += 1) {
+      await run(`globalThis.last = askAgain(${text})`);
+      await until(what, 'asked.get(last).end', 60_000);
+      each.push(Math.round(await run('asked.get(last).end - asked.get(last).start')));
+    }
+    console.log(`  ${told}, ${what}: ${each.join(', ')} ms`);
+  };
+  const call = (what) => `[...asked.values()].findLast((one) => one.what === '${what}').call`;
+  await spend('só a ida e a volta', `${call('set_quantity')}.replace(/("card":")[^"]*/, '$1nenhuma')`);
+  await spend('só as contagens', call('shelves'));
+  // As três mudanças se desfazem de uma vez.
+  await run(`ui.button('Desfazer').click()`);
+  await until('desfeito', `${bar}.startsWith('Desfeito')`, 60_000);
+  await sleep(300);
+  expect('desfeito, a linha volta ao número do começo', '1', await run(`myLine().querySelector('.line-steps input')?.value ?? ui.text(myLine().querySelector('.card-quantity'))`));
+  expect('nenhuma leitura por causa das mudanças', reads, await run('reads'));
+  // Repetir lê a coleção inteira antes de gravar.
+  await run(`myLine().querySelector('button.card-quantity')?.click()`);
+  await until('os sinais', `labeled('Uma a mais')`);
+  await run(`globalThis.refuse = true; labeled('Uma a mais').click()`);
+  await until('a falha', `ui.button('Tentar de novo')`, 60_000);
+  await sleep(3000);
+  await cost('repetir a que falhou', `ui.button('Tentar de novo').click()`, `${bar}.includes('de 1 para 2')`);
+  await run(`ui.button('Desfazer').click()`);
+  await until('desfeito', `${bar}.startsWith('Desfeito')`, 60_000);
+  await sleep(3000);
+  // Uma mudança no meio de uma leitura, que já tem a linha de antes: ela não volta atrás. Até 5
+  // mil linhas a leitura vem de uma vez, e não há meio.
+  if (lines > 5_000 && !hasData) {
+    const reads = await run('reads');
+    await run(`myLine().querySelector('button.card-quantity')?.click()`);
+    await until('os sinais', `labeled('Uma a mais')`);
+    await run(`(() => {
+      // Uns quadros atrasam, como num aparelho ocupado: a linha se desenha antes ou depois de o
+      // foco a procurar.
+      const frame = requestAnimationFrame.bind(globalThis);
+      globalThis.requestAnimationFrame = (then) => {
+        let left = Math.floor(Math.random() * 4);
+        const wait = (time) => (left-- > 0 ? frame(wait) : then(time));
+        return frame(wait);
+      };
+      globalThis.seen = [];
+      const watch = () => {
+        // Com as fichas a linha troca de trecho, e se desenha de novo no quadro seguinte.
+        const now = myLine()?.querySelector('.line-steps input')?.value;
+        if (now && seen.at(-1) !== now) seen.push(now);
+        requestAnimationFrame(watch);
+      };
+      watch();
+      globalThis.onBegin = () => {
+        globalThis.onBegin = null;
+        setTimeout(() => {
+          labeled('Uma a mais').focus({ preventScroll: true });
+          labeled('Uma a mais').click();
+        });
+      };
+      learns.shift()();
+    })()`);
+    // A leitura que ficou velha no meio se repete.
+    await until('a leitura velha e a seguinte', `reads >= ${reads + 2}`, 60_000);
+    await sleep(4000);
+    expect('a leitura velha não desfaz a mudança', '1,2', await run('seen.join()'));
+    expect('o foco continua na linha', true, await run('!!myLine()?.contains(document.activeElement)'));
+  }
+  changes += 1;
+};
+
 try {
   await withChrome(process.argv[2] ?? 'dist', prove);
   for (const lines of [4_000, LINES]) await withChrome(process.argv[2] ?? 'dist', arriving(lines));
+  await withChrome(process.argv[2] ?? 'dist', undoing);
+  await withChrome(process.argv[2] ?? 'dist', vanishing(3, false));
+  await withChrome(process.argv[2] ?? 'dist', vanishing(150, true));
+  await withChrome(process.argv[2] ?? 'dist', typing);
+  for (const lines of [4_000, LINES]) {
+    for (const hasData of [false, true]) await withChrome(process.argv[2] ?? 'dist', changing(lines, hasData));
+  }
   if (runs !== 2) throw new Error('as fichas não foram provadas');
+  if (vanished !== 2) throw new Error('o trecho que sai não foi provado');
+  if (typed !== 1) throw new Error('o campo aberto não foi provado');
+  if (undos !== 1) throw new Error('o desfazer não foi provado');
+  if (changes !== 4) throw new Error('as mudanças não foram provadas');
   if (!hasRun) throw new Error('não rodou');
   if (errors.length) throw new Error(`erros no console: ${errors.join('; ')}`);
 } catch (error) {

@@ -49,7 +49,7 @@ impl Cards {
         })
     }
 
-    fn editions(self, oracle_id: String) -> Search<Editions> {
+    pub(crate) fn editions(self, oracle_id: String) -> Search<Editions> {
         self.0.with_value(|cards| cards.editions(oracle_id))
     }
 
@@ -112,11 +112,15 @@ fn day(time: &str) -> String {
 }
 
 /// Vale tentar de novo?
-fn again(error: &SearchError) -> Option<Offer> {
-    matches!(error, SearchError::Offline | SearchError::Busy).then_some(Offer::Again)
+pub(crate) fn may_search_again(error: &SearchError) -> bool {
+    matches!(error, SearchError::Offline | SearchError::Busy)
 }
 
-fn trouble(error: &SearchError) -> &'static str {
+fn again(error: &SearchError) -> Option<Offer> {
+    may_search_again(error).then_some(Offer::Again)
+}
+
+pub(crate) fn trouble(error: &SearchError) -> &'static str {
     match error {
         SearchError::Offline => "Sem internet",
         SearchError::Busy => "O Scryfall pediu para esperar",
@@ -461,7 +465,7 @@ fn card_row(adding: Adding, card: &FoundCard) -> impl IntoView {
 }
 
 /// As edições para escolher: as que se acharam e, se não estiver entre elas, a da busca.
-fn choices(first: &FoundCard, editions: Option<&Editions>) -> Vec<Edition> {
+pub(crate) fn choices(first: &FoundCard, editions: Option<&Editions>) -> Vec<Edition> {
     let mut choices = editions.map_or_default(|found| found.editions.clone());
     let is_first = |edition: &Edition| edition.card.printing.id == first.printing.id;
     if !choices.iter().any(is_first) {
@@ -476,7 +480,7 @@ fn choices(first: &FoundCard, editions: Option<&Editions>) -> Vec<Edition> {
     choices
 }
 
-fn edition_label(edition: &Edition) -> String {
+pub(crate) fn edition_label(edition: &Edition) -> String {
     let printing = &edition.card.printing;
     let code = printing.set_code.to_uppercase();
     let year = edition.released_at.as_ref().and_then(|date| date.get(..4));
@@ -491,7 +495,7 @@ fn edition_label(edition: &Edition) -> String {
 }
 
 /// Os acabamentos que se podem escolher. Sem saber em quais a edição existe, todos.
-fn finishes(edition: &Edition) -> Vec<CardFinish> {
+pub(crate) fn finishes(edition: &Edition) -> Vec<CardFinish> {
     if edition.finishes.is_empty() {
         vec![CardFinish::Nonfoil, CardFinish::Foil, CardFinish::Etched]
     } else {
@@ -501,7 +505,7 @@ fn finishes(edition: &Edition) -> Vec<CardFinish> {
 
 /// Por que o acabamento pode não ser o que se vê. Vazio quando se sabe em quais a edição
 /// existe.
-fn finish_doubt(is_known: bool, must_wait: bool) -> &'static str {
+pub(crate) fn finish_doubt(is_known: bool, must_wait: bool) -> &'static str {
     match (is_known, must_wait) {
         (true, _) => "",
         (false, true) => "Conferindo em que acabamentos esta edição existe…",
@@ -520,7 +524,7 @@ pub(crate) fn finish_label(finish: CardFinish) -> &'static str {
 }
 
 /// Uma lista do navegador. Recebe os textos, qual está escolhido e quem ouve a troca.
-fn picker(
+pub(crate) fn picker(
     label: &'static str,
     options: Signal<Vec<String>>,
     picked: Signal<usize>,

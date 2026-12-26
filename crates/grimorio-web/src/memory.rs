@@ -232,7 +232,7 @@ pub(crate) fn stores(advice: Advice) -> Stores {
         decks: Rc::new(decks),
         collection: {
             let store = CollectionStores {
-                cards: Rc::new(collection::MemoryCollection(access.clone())),
+                cards: Rc::new(collection::MemoryCollection::new(access.clone())),
                 tags: Rc::new(collection::tags),
             };
             Rc::new(move || {

@@ -2,6 +2,8 @@
 //!
 //! Enquanto se arrasta, os itens só mudam de lugar na aparência. A ordem de verdade
 //! muda ao soltar: tirar da página o elemento tocado cancelaria o gesto.
+//!
+//! Numa janela, que rola, só a alça arrasta, e já ao puxar.
 
 #![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
 
@@ -44,13 +46,15 @@ struct Drag {
     start: Point,
     /// Onde o ponteiro está, na tela.
     at: Point,
+    /// Está numa janela?
+    is_framed: bool,
     /// O canto de cada lugar, dentro da grade.
     slots: Vec<Point>,
 }
 
 impl Drag {
     fn offset(&self) -> Point {
-        let (x, y) = to_page(self.at);
+        let (x, y) = to_page(self.at, self.is_framed);
         (x - self.start.0, y - self.start.1)
     }
 
@@ -100,7 +104,16 @@ fn shown_at(index: usize, from: usize, to: usize) -> usize {
     }
 }
 
-fn to_page((x, y): Point) -> Point {
+/// A janela aberta, que é o que rola.
+fn frame() -> Option<web_sys::Element> {
+    document().query_selector("dialog[open]").ok().flatten()
+}
+
+fn to_page((x, y): Point, is_framed: bool) -> Point {
+    if is_framed {
+        let top = frame().map_or(0, |frame| frame.scroll_top());
+        return (x, y + f64::from(top));
+    }
     let window = window();
     let (left, top) = (window.page_x_offset(), window.page_y_offset());
     (x + left.unwrap_or_default(), y + top.unwrap_or_default())
@@ -120,18 +133,30 @@ pub(crate) struct Sorter {
     /// O gesto que acabou foi um arrasto: o clique que vem atrás não conta.
     was_drag: StoredValue<bool>,
     on_move: Callback<(String, usize)>,
+    /// Só a alça, a `.grip` do item, arrasta. Vale para a lista de uma janela.
+    is_by_grip: bool,
 }
 
 impl Sorter {
     /// `on_move` recebe a chave do item solto e a posição nova.
     pub(crate) fn new(on_move: impl Fn((String, usize)) + Send + Sync + 'static) -> Self {
+        Self::with(Callback::new(on_move), false)
+    }
+
+    /// O mesmo, numa janela, e só pela alça.
+    pub(crate) fn by_grip(on_move: impl Fn((String, usize)) + Send + Sync + 'static) -> Self {
+        Self::with(Callback::new(on_move), true)
+    }
+
+    fn with(on_move: Callback<(String, usize)>, is_by_grip: bool) -> Self {
         let sorter = Self {
             grid: NodeRef::new(),
             press: StoredValue::new(None),
             drag: RwSignal::new(None),
             scroll: StoredValue::new(None),
             was_drag: StoredValue::new(false),
-            on_move: Callback::new(on_move),
+            on_move,
+            is_by_grip,
         };
         let escape = window_event_listener(ev::keydown, move |event| {
             if event.key() == "Escape" {
@@ -168,11 +193,12 @@ impl Sorter {
         }
         self.finish(false);
         self.was_drag.set_value(false);
-        let Some(key) = item_of(event) else {
+        let Some(key) = item_of(event, self.is_by_grip) else {
             return;
         };
         let is_mouse = event.pointer_type() == "mouse";
-        let hold = (!is_mouse)
+        // A alça não rola a página: não há o que esperar.
+        let hold = (!is_mouse && !self.is_by_grip)
             .then(|| set_timeout_with_handle(move || self.start(), HOLD).ok())
             .flatten();
         self.press.set_value(Some(Press {
@@ -234,8 +260,9 @@ impl Sorter {
             key: press.key,
             from,
             to: from,
-            start: to_page(press.at),
+            start: to_page(press.at, self.is_by_grip),
             at: press.at,
+            is_framed: self.is_by_grip,
             slots: slots.collect(),
         }));
         let scroll = set_interval_with_handle(move || self.scroll_near_edge(), FRAME);
@@ -246,18 +273,28 @@ impl Sorter {
         let at = self
             .drag
             .with_untracked(|drag| drag.as_ref().map(|drag| drag.at));
-        let height = window().inner_height().ok().and_then(|h| h.as_f64());
-        let (Some((_, y)), Some(height)) = (at, height) else {
+        let frame = self.is_by_grip.then(frame).flatten();
+        let (top, bottom) = if let Some(frame) = &frame {
+            let edges = frame.get_bounding_client_rect();
+            (edges.top(), Some(edges.bottom()))
+        } else {
+            let height = window().inner_height().ok().and_then(|h| h.as_f64());
+            (0.0, height)
+        };
+        let (Some((_, y)), Some(bottom)) = (at, bottom) else {
             return;
         };
-        let step = if y < EDGE {
+        let step = if y < top + EDGE {
             -SCROLL_STEP
-        } else if y > height - EDGE {
+        } else if y > bottom - EDGE {
             SCROLL_STEP
         } else {
             return;
         };
-        window().scroll_by_with_x_and_y(0.0, step);
+        match frame {
+            Some(frame) => frame.scroll_by_with_x_and_y(0.0, step),
+            None => window().scroll_by_with_x_and_y(0.0, step),
+        }
         self.drag.update(|drag| {
             if let Some(drag) = drag {
                 drag.settle();
@@ -312,9 +349,11 @@ impl Sorter {
 }
 
 /// A chave do item debaixo do ponteiro. Botão dentro do item não arrasta.
-fn item_of(event: &ev::PointerEvent) -> Option<String> {
+fn item_of(event: &ev::PointerEvent, is_by_grip: bool) -> Option<String> {
     let target: web_sys::Element = event.target()?.dyn_into().ok()?;
-    if target.closest("button").ok()?.is_some() {
+    if target.closest("button").ok()?.is_some()
+        || (is_by_grip && target.closest(".grip").ok()?.is_none())
+    {
         return None;
     }
     let item = target.closest("[data-key]").ok()??;

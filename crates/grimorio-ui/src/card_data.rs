@@ -58,7 +58,7 @@ impl CardData {
                     if arrived.get_untracked() != before {
                         list.reread();
                         open.reread();
-                        collection.reread();
+                        collection.reread_data();
                     }
                 });
             }

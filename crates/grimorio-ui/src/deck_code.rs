@@ -4,6 +4,7 @@
 //! - `deck`, com a tela do deck e a busca de cartas, pedido logo depois da lista de decks;
 //! - `data`, com "Trazer meus dados", pedido só quando a pessoa abre a janela;
 //! - `collection`, com as telas da coleção, pedido na primeira visita;
+//! - `edit`, com o que muda os locais da coleção, pedido no primeiro toque;
 //! - o que mais de um usa, num terceiro arquivo, que o carregador pede junto com qualquer um
 //!   deles e só uma vez.
 
@@ -25,7 +26,11 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::{
     backup::{BackupView, import_backup},
-    collection_view::collection_view,
+    collection_view::{
+        card_work::{CardWork, card_work},
+        collection_view,
+        place_work::{Work, place_work},
+    },
     deck_screen::deck_view,
     import_list::{ImportSlots, import_list},
     open_deck::OpenDeck,
@@ -106,6 +111,9 @@ async fn backup_code() -> Result<BackupView, SplitLoaderError> {
 pub(crate) struct Changes {
     /// Quantas vezes o que está na tela pode ter deixado de valer. Lê já.
     pub(crate) again: RwSignal<u32>,
+    /// Quantas dessas vezes outro pode ter mudado as linhas: o banco saiu e voltou, ou entrou um
+    /// backup. Até reler, nada se muda.
+    pub(crate) lost: RwSignal<u32>,
     /// Quantos lotes de fichas já chegaram da internet. Lê com calma: vem um por segundo.
     pub(crate) arrived: RwSignal<u32>,
     /// Quantas buscas de fichas estão em curso.
@@ -125,6 +133,34 @@ fn collection_code() -> Result<CollectionView, SplitLoaderError> {
 #[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
 async fn collection_code() -> Result<CollectionView, SplitLoaderError> {
     Ok(collection_view)
+}
+
+/// Desenha o que muda a coleção.
+#[derive(Clone, Copy)]
+pub(crate) struct EditView {
+    /// Os locais.
+    pub(crate) places: fn(Work) -> AnyView,
+    /// O que as cartas são.
+    pub(crate) cards: fn(CardWork) -> AnyView,
+}
+
+fn edit_view() -> EditView {
+    EditView {
+        places: place_work,
+        cards: card_work,
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+#[wasm_split(edit, wasm_split_path = leptos::wasm_split, fallible)]
+fn edit_code() -> Result<EditView, SplitLoaderError> {
+    Ok(edit_view())
+}
+
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+#[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
+async fn edit_code() -> Result<EditView, SplitLoaderError> {
+    Ok(edit_view())
 }
 
 /// Por que o pedaço não veio.
@@ -284,6 +320,28 @@ impl ListCode {
     }
 }
 
+/// O pedaço de mudar a coleção.
+#[derive(Clone, Copy)]
+pub(crate) struct EditCode(Part<EditView>);
+
+impl EditCode {
+    pub(crate) fn new() -> Self {
+        Self(Part::new())
+    }
+
+    pub(crate) fn get(self) -> Code<EditView> {
+        self.0.get()
+    }
+
+    pub(crate) fn error(self) -> Option<CodeError> {
+        self.0.error()
+    }
+
+    pub(crate) fn load(self) {
+        self.0.load(async { edit_code().await.ok() });
+    }
+}
+
 /// Quem traz os pedidos do backup, para as telas do aplicativo inteiro.
 #[derive(Clone, Copy)]
 struct Backups(StoredValue<LoadBackups, LocalStorage>);
@@ -336,6 +394,7 @@ impl CollectionCode {
             part: Part::new(),
             changes: Changes {
                 again: RwSignal::new(0),
+                lost: RwSignal::new(0),
                 arrived: RwSignal::new(0),
                 fetching: RwSignal::new(0),
             },
@@ -354,7 +413,14 @@ impl CollectionCode {
         });
     }
 
+    /// O que está na tela pode não ser o que o banco tem.
     pub(crate) fn reread(self) {
+        self.changes.lost.update(|lost| *lost += 1);
+        self.reread_data();
+    }
+
+    /// Chegaram fichas. As linhas, com os números delas, são as mesmas.
+    pub(crate) fn reread_data(self) {
         self.changes.again.update(|again| *again += 1);
     }
 }
