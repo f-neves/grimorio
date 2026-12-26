@@ -51,8 +51,8 @@ pub(crate) mod place_work;
 mod places;
 
 use act::{
-    Target, close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button,
-    undo_bar, unpick_changed, viewer_panel, watch_typed,
+    close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button, undo_bar,
+    unpick_changed, viewer_panel, watch_lost, watch_typed,
 };
 use card_window::{CardWindow, card_window};
 use change::{Away, Edits, focus_bar};
@@ -210,7 +210,7 @@ pub(crate) fn collection_view(
     );
     Edits::connect(stores.cards.clone(), changes);
     match place {
-        None => shelves_screen(shelves, tries),
+        None => shelves_screen(shelves, changes.lost, tries),
         Some(place) => {
             let labels = tag_labels(again, stores);
             place_screen(place, store, labels, shelves, changes, tries, late)
@@ -309,8 +309,12 @@ fn tag_label(labels: Labels, key: &str) -> String {
     label.map_or_else(|| loose_label(key), |(_, label)| label.clone())
 }
 
-fn shelves_screen(shelves: RwSignal<Found<Shelves>>, tries: RwSignal<u32>) -> AnyView {
-    let window = PlaceWindow::new(shelves);
+fn shelves_screen(
+    shelves: RwSignal<Found<Shelves>>,
+    lost: RwSignal<u32>,
+    tries: RwSignal<u32>,
+) -> AnyView {
+    let window = PlaceWindow::new(shelves, lost);
     // Reler e achar o mesmo não refaz os blocos: o foco sairia do lugar.
     let shown = Memo::new(move |_| match shelves.get() {
         Found::Ready(shelves, _) => Found::Ready(shelves, None),
@@ -485,7 +489,7 @@ struct Screen {
     picked: RwSignal<BTreeSet<String>>,
     windows: StoredValue<Windows>,
     /// As cartas da janela aberta.
-    target: RwSignal<Target>,
+    target: RwSignal<Vec<CollectionCard>>,
 }
 
 /// As janelas que mudam as cartas.
@@ -847,16 +851,17 @@ fn place_screen(
         picked: RwSignal::new(BTreeSet::new()),
         windows: StoredValue::new(Windows {
             moving: Modal::new(),
-            places: PlaceWindow::new(shelves),
+            places: PlaceWindow::new(shelves, changes.lost),
             editing: CardWindow::new(),
         }),
-        target: RwSignal::new(Target::default()),
+        target: RwSignal::new(Vec::new()),
     };
     screen.set_value(Some(this));
     on_viewer_closed(this);
     close_steps(this);
     unpick_changed(this);
     watch_typed(this);
+    watch_lost(this);
     drop_loose_taps();
     draw(this, place, tries)
 }

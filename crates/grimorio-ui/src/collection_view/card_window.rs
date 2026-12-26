@@ -6,7 +6,7 @@ use leptos::prelude::*;
 
 use super::{
     Screen,
-    act::{Target, leave_picking, renew, what},
+    act::{leave_picking, what},
     card_work::{CardWork, Kind},
 };
 use crate::{
@@ -36,14 +36,18 @@ impl CardWindow {
         if untrack(|| self.modal.is_open()) {
             return;
         }
-        let is_new = false;
-        screen.target.set(Target { cards, is_new });
+        screen.target.set(cards);
+        screen.places().void.set(None);
         self.kind.set(None);
         self.modal.open();
     }
 
     pub(super) fn is_open(self) -> bool {
         self.modal.is_open()
+    }
+
+    pub(super) fn close(self) {
+        self.modal.close();
     }
 
     fn work(self, screen: Screen) -> CardWork {
@@ -56,9 +60,12 @@ impl CardWindow {
             read: screen.read,
             labels: screen.labels,
             can: Signal::derive(move || edits.is_free()),
-            renew: Callback::new(move |()| renew(screen, modal)),
             push: Callback::new(move |(change, name, words, was)| {
+                let void = screen.places().void;
                 modal.close_then(move || {
+                    if void.with_untracked(Option::is_some) {
+                        return;
+                    }
                     leave_picking(screen, move || edits.push(change, name, words, was));
                 });
             }),
@@ -77,7 +84,7 @@ pub(super) fn card_window(screen: Screen) -> AnyView {
             })));
         }
     });
-    let title = Signal::derive(move || format!("Editar {}", what(&screen.target.read().cards)));
+    let title = Signal::derive(move || format!("Editar {}", what(&screen.target.read())));
     view! {
         <PartWindow
             modal=window.modal

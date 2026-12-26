@@ -544,6 +544,8 @@ const late = {
   },
   'o local sumir': async ({ run, until }) => {
     await run('place({ delete_location: { location: box } }); 0');
+    await until('a página diz que ela fechou', `windows() === 1 && !document.querySelector('.part-wait') && ${inWindow('Fechar')}`);
+    await run(`${inWindow('Fechar')}.click()`);
     await until('o local fora, com o foco no +', `!windows() && !tile('Caixa A') && document.activeElement?.matches('.fab')`);
   },
 };

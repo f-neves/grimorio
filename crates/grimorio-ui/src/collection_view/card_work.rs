@@ -10,12 +10,12 @@ use leptos::{html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
 use super::{
     Found, Labels,
-    act::{Target, is_one, what},
+    act::{is_one, what},
     card_change::{Edited, Wish, remake},
     card_edition::edition_form,
     change::{Change, Line, Words},
     edition,
-    place_work::start,
+    place_work::{Rest, rested, start},
     ready, tag_label,
 };
 use crate::{
@@ -42,7 +42,7 @@ type Asked = (Change, String, Words, Vec<Line>);
 /// O que o pedaço precisa da tela.
 #[derive(Clone, Copy)]
 pub(crate) struct CardWork {
-    pub(super) target: RwSignal<Target>,
+    pub(super) target: RwSignal<Vec<CollectionCard>>,
     /// `None` no menu.
     pub(super) kind: RwSignal<Option<Kind>>,
     pub(super) modal: Modal,
@@ -50,8 +50,6 @@ pub(crate) struct CardWork {
     pub(super) labels: Labels,
     /// Dá para pedir agora?
     pub(super) can: Signal<bool>,
-    /// Se as cartas mudaram com a janela aberta, mostra as de agora e diz que sim.
-    pub(super) renew: Callback<(), bool>,
     /// Fecha a janela e põe na fila.
     pub(super) push: Callback<Asked>,
 }
@@ -59,10 +57,10 @@ pub(crate) struct CardWork {
 impl CardWork {
     /// Pede a mudança em `count` cópias, se é uma linha só, ou em tudo.
     pub(super) fn ask(self, wish: &Wish, count: Option<u32>) {
-        if !self.can.get_untracked() || self.renew.run(()) {
+        if !self.can.get_untracked() {
             return;
         }
-        let cards = self.target.get_untracked().cards;
+        let cards = self.target.get_untracked();
         let part = match &*cards {
             [card] => count.filter(|count| *count < card.quantity),
             _ => None,
@@ -159,28 +157,17 @@ pub(super) fn finish_text(finish: CardFinish) -> &'static str {
 
 /// O conteúdo da janela. O menu o troca, na mesma janela.
 pub(crate) fn card_work(work: CardWork) -> AnyView {
+    let rest = Rest::default();
     let inside = move || {
-        let Target { cards, is_new } = work.target.get();
-        let news = is_new.then(|| {
-            view! {
-                <p class="deck-hint move-news" tabindex="-1">
-                    "As cartas mudaram enquanto você escolhia. Confira e escolha de novo."
-                </p>
-            }
-        });
-        let form = match work.kind.get() {
-            None => menu(work, &cards),
+        let cards = work.target.get();
+        match work.kind.get() {
+            None => menu(work, rest, &cards),
             Some(Kind::Tags) => tag_form(work, cards),
             Some(Kind::Edition) => edition_form(work, cards),
             Some(kind) => choices(work, kind, &cards),
-        };
-        view! {
-            {news}
-            {form}
         }
-        .into_any()
     };
-    inside.into_any()
+    rested(rest, inside)
 }
 
 /// "Cancelar", sozinho embaixo de uma lista.
@@ -227,7 +214,7 @@ fn is_same_card(cards: &[CollectionCard]) -> bool {
     cards.iter().all(|card| Some(key(card)) == first)
 }
 
-fn menu(work: CardWork, cards: &[CollectionCard]) -> AnyView {
+fn menu(work: CardWork, rest: Rest, cards: &[CollectionCard]) -> AnyView {
     let first = NodeRef::<html::Div>::new();
     // O pedaço pode chegar depois que a janela abriu.
     Effect::new(move || {
@@ -245,8 +232,12 @@ fn menu(work: CardWork, cards: &[CollectionCard]) -> AnyView {
         } else {
             "Várias".to_owned()
         };
+        let on_click = move |_| {
+            rest.start();
+            work.kind.set(Some(kind));
+        };
         view! {
-            <button type="button" class="action" on:click=move |_| work.kind.set(Some(kind))>
+            <button type="button" class="action" on:click=on_click>
                 <Icon path=icon/>
                 <span class="action-label">{label}</span>
                 <span class="action-value">{value}</span>
