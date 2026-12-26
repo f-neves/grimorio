@@ -3964,6 +3964,34 @@ const exporting = {
     expect('o número novo', '1 Beta, a "segunda"\n3 Alfa', sorted((await exported(t)).text));
     await t.closeAll();
   },
+  'enquanto relê, e se a releitura falha, o que se leu antes não sai': async (t) => {
+    await t.place('Toda a coleção');
+    await readyToExport(t);
+    await choose(t, 'Formato', 'Texto');
+    // Outro muda uma linha, e a leitura de toda a coleção fica presa.
+    await t.run('gate.holdsLooks = true');
+    await t.run(`change('Ação', 5)`);
+    await t.until('a releitura presa', 'gate.looks.length');
+    expect('parado', false, await t.run(`ui.isOn('Exportar')`));
+    await t.run(`${exportButton}.click()`);
+    await t.sleep(300);
+    expect('nada saiu', 0, await t.run('files.length'));
+    await t.run('gate.look()');
+    await t.until('as cartas lidas', `ui.isOn('Exportar')`);
+    expect('o número novo', true, (await exported(t)).text.includes('5 Ação'));
+    // E agora toda releitura falha: a da lista, por baixo, e a da janela.
+    await t.run('gate.blind = 99');
+    await t.run(`change('Ação', 6)`);
+    await t.until('"Tentar de novo"', `${exportButton}.textContent.includes('Tentar de novo')`);
+    expect('nada mais saiu', 1, await t.run('files.length'));
+    await t.run('gate.blind = 0');
+    await t.run(`${exportButton}.click()`);
+    await t.until('as cartas lidas', `ui.isOn('Exportar')`);
+    await t.sleep(700);
+    expect('nem ao tentar de novo', 1, await t.run('files.length'));
+    expect('o número de depois', true, (await exported(t)).text.includes('6 Ação'));
+    await t.closeAll();
+  },
   'o local que some com a janela aberta não exporta outro': async (t) => {
     const id = await t.run(`places({ create_location: { name: 'Estojo' } })`);
     await t.place('Toda a coleção');

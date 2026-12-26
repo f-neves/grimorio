@@ -11,7 +11,13 @@ use grimorio_core::{
 use js_sys::Date;
 use leptos::{prelude::*, task::spawn_local};
 
-use super::{Found, Store, act::quiet, change::Edits, goal::Goal, reading};
+use super::{
+    Found, Store,
+    act::quiet,
+    change::{Edits, is_saving},
+    goal::Goal,
+    reading,
+};
 use crate::{
     Notices, Saver,
     access::Access,
@@ -25,7 +31,7 @@ use crate::{
 /// O que o pedaço precisa da tela.
 pub(crate) struct FileWork {
     pub(super) modal: Modal,
-    /// A fila: nada se lê com uma mudança por gravar.
+    /// Os locais da lista.
     pub(super) edits: Edits,
     pub(super) store: Store,
     pub(super) changes: Changes,
@@ -147,7 +153,6 @@ fn size(cards: &[CollectionCard]) -> String {
 
 /// Lê as cartas do lugar escolhido, e de novo quando elas podem ter mudado.
 fn read_lines(
-    edits: Edits,
     store: Store,
     changes: Changes,
     goal: Goal,
@@ -156,7 +161,8 @@ fn read_lines(
     let access = expect_context::<Notices>().access;
     let wish: Memo<Wish> = Memo::new(move |_| {
         let (again, tries, place) = (changes.again.get(), tries.get(), goal.place.get());
-        edits.is_free().then_some((place, again, tries))
+        // A lista que não se releu não importa: a janela lê o banco por conta própria.
+        (!is_saving()).then_some((place, again, tries))
     });
     let read = reading(
         changes,
@@ -262,13 +268,15 @@ impl Draft {
     }
 
     fn said(self) -> String {
-        match &*self.fate.read() {
-            Fate::Lost(text) => return text.clone(),
-            Fate::Saved => return self.access.advice.saved.to_owned(),
-            Fate::Waiting | Fate::Saving => (),
-        }
-        if let Some(error) = &*self.error.read() {
-            return format!("Não consegui ler a coleção. {}", self.access.explain(error));
+        let fate = self.fate.read();
+        match (&*fate, &*self.error.read()) {
+            (Fate::Saving, _) | (Fate::Waiting, None) => (),
+            // O botão repete a leitura: é dela que se fala.
+            (_, Some(error)) => {
+                return format!("Não consegui ler a coleção. {}", self.access.explain(error));
+            }
+            (Fate::Lost(text), None) => return text.clone(),
+            (Fate::Saved, None) => return self.access.advice.saved.to_owned(),
         }
         match &*self.lines.read() {
             Some(lines) if lines.cards.is_empty() => "Nenhuma carta para exportar.".to_owned(),
@@ -310,7 +318,7 @@ pub(crate) fn file_work(work: FileWork) -> AnyView {
     let whole = vec![(Place::Everywhere, "Toda a coleção".to_owned())];
     let goal = Goal::new("O que exportar", edits.shelves, place, whole);
     let tries = RwSignal::new(0);
-    let (lines, error) = read_lines(edits, store, changes, goal, tries);
+    let (lines, error) = read_lines(store, changes, goal, tries);
     let format = RwSignal::new(Format::Comma);
     let fate = RwSignal::new(Fate::Waiting);
     // O que houve é do arquivo de antes.

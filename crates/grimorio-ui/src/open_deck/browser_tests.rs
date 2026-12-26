@@ -254,6 +254,7 @@ impl Scene {
                 update: "",
                 restart: "",
                 unreached: "",
+                saved: "",
             };
             let access = Access::new(Rc::new(Open), advice);
             let notices = Notices {
