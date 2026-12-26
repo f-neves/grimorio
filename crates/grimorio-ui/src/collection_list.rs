@@ -8,6 +8,7 @@ use grimorio_core::{
     card_sort::{SortMode, SortableCard, sort_cards},
     collection::{CollectionCard, CollectionWritten, Place, Totals},
     csv::CardFinish,
+    text::normalize_name,
 };
 
 use crate::browser::grouped;
@@ -163,7 +164,8 @@ fn in_order(places: &mut [usize], sort: SortMode, cards: &[CollectionCard]) {
 /// A linha que ficou no lugar da que se juntou a ela: a mesma carta, com as mesmas marcas.
 pub(crate) fn is_same(one: &CollectionCard, other: &CollectionCard) -> bool {
     let is_card = match (&one.printing_id, &other.printing_id) {
-        (None, None) => one.name == other.name,
+        // Como o banco compara.
+        (None, None) => normalize_name(&one.name) == normalize_name(&other.name),
         (one, other) => one == other,
     };
     let marks = |card: &CollectionCard| (card.finish, card.condition, card.proxy, card.for_trade);

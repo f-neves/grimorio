@@ -628,6 +628,15 @@ select.field {
   cursor: default;
 }
 
+/* Parado só enquanto o banco responde: não pisca se a resposta vem logo. */
+:is(.card-change, .undo-bar, .pick-bar, .line-steps, .places) [aria-disabled="true"] {
+  transition: opacity 0.1s 0.4s;
+}
+
+.places [aria-disabled="true"] {
+  opacity: 0.5;
+}
+
 .waiting .button {
   margin-top: var(--space-sm);
 }

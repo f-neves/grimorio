@@ -255,6 +255,12 @@ fn open_cards(viewer: Viewer, name: Memo<String>, more: Option<Callback<(), AnyV
         if event.ctrl_key() || event.alt_key() || event.meta_key() || event.shift_key() {
             return;
         }
+        // Num campo, as setas andam no que se escreve.
+        let target = event.target();
+        let target = target.and_then(|target| target.dyn_into::<web_sys::Element>().ok());
+        if target.is_some_and(|target| target.tag_name() == "INPUT") {
+            return;
+        }
         match &*event.key() {
             "ArrowLeft" => viewer.step(-1),
             "ArrowRight" => viewer.step(1),

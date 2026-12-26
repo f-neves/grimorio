@@ -42,8 +42,8 @@ mod act;
 mod change;
 
 use act::{
-    close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button, undo_bar,
-    viewer_panel,
+    Target, close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button,
+    undo_bar, viewer_panel,
 };
 use change::{Away, Edits, focus_bar};
 
@@ -456,9 +456,9 @@ struct Screen {
     /// A seleção de várias, que o voltar desfaz.
     picking: Modal,
     picked: RwSignal<BTreeSet<String>>,
-    /// A janela de mover, e as linhas que ela move.
+    /// A janela de mover, e o que ela move.
     moving: Modal,
-    target: RwSignal<Vec<CollectionCard>>,
+    target: RwSignal<Target>,
 }
 
 impl Screen {
@@ -580,7 +580,9 @@ impl Screen {
             return;
         }
         let target = event.target().and_then(|target| target.dyn_into().ok());
-        let line = target.and_then(|target: web_sys::Element| target.closest(".line").ok()?);
+        // Num campo, elas são dele.
+        let target = target.filter(|target: &web_sys::Element| target.tag_name() != "INPUT");
+        let line = target.and_then(|target| target.closest(".line").ok()?);
         let Some(id) = line.and_then(|line| line.get_attribute("data-key")) else {
             return;
         };
@@ -723,6 +725,7 @@ fn place_screen(
     // Também depois da leitura boa que segue uma velha: algo pode ter mudado entre as duas.
     let was_late = StoredValue::new(false);
     let since = StoredValue::new(Vec::new());
+    let is_doubtful = RwSignal::new(false);
     let mine = StoredValue::new(place.clone());
     let read = reading(
         changes,
@@ -736,6 +739,7 @@ fn place_screen(
                     late.update(|late| *late += 1);
                 }
                 was_late.set_value(read.is_outdated);
+                is_doubtful.set(false);
                 let mut cards = Cards::new(read.cards);
                 // A lista é de antes do que se gravou enquanto ela vinha.
                 if read.is_outdated {
@@ -763,7 +767,14 @@ fn place_screen(
     });
     let line = RwSignal::new(FIRST_LINE);
     let list = list_of(read, filter, marks, look, line);
-    let edits = Edits::new(read, shelves, place.clone(), Arc::new(keep), since, tries);
+    let edits = Edits::new(
+        read,
+        shelves,
+        place.clone(),
+        Arc::new(keep),
+        since,
+        (tries, is_doubtful),
+    );
     let viewer = viewer_of(edits, list);
     let this = Screen {
         read,
@@ -781,7 +792,7 @@ fn place_screen(
         picking: Modal::new(),
         picked: RwSignal::new(BTreeSet::new()),
         moving: Modal::new(),
-        target: RwSignal::new(Vec::new()),
+        target: RwSignal::new(Target::default()),
     };
     screen.set_value(Some(this));
     on_viewer_closed(this);

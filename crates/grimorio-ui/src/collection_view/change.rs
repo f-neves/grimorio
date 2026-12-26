@@ -3,10 +3,13 @@
 //!
 //! A tela só muda quando o banco responde. A fila é da página, e não da tela: quem sai antes da
 //! resposta não perde o que pediu.
+//!
+//! Só quantidade vai atrás de quantidade. As outras se calculam sobre as linhas, e por isso só se
+//! pedem com a fila vazia, e nada se pede atrás delas: o que a tela mostra é o que o banco tem.
 
 use std::{
     cell::RefCell,
-    collections::{HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     rc::Rc,
     sync::Arc,
 };
@@ -21,7 +24,7 @@ use grimorio_core::{
 };
 use leptos::{prelude::*, task::spawn_local};
 
-use super::{Found, act::quiet, ready};
+use super::{Found, PAUSE, act::quiet, ready, rest};
 use crate::{
     Notices,
     collection_list::{Cards, is_same},
@@ -36,6 +39,7 @@ pub(super) enum Change {
     /// A quantidade de uma linha. Zero a remove.
     Count {
         card: CollectionCardId,
+        /// A última que o banco confirmou.
         from: u32,
         to: u32,
         /// O primeiro toque desde que o "− n +" abriu. O desfazer dos outros volta até ele.
@@ -43,8 +47,8 @@ pub(super) enum Change {
     },
     Remove(Vec<CollectionCardId>),
     Move(Vec<CollectionCardId>, Option<LocationId>),
-    /// Só parte das cópias, e quantas a linha tinha.
-    Split(SomeCopies, u32, Option<LocationId>),
+    /// Só parte das cópias.
+    Split(SomeCopies, Option<LocationId>),
     Undo(CollectionUndo),
 }
 
@@ -54,7 +58,7 @@ impl Change {
             Self::Count { card, to, .. } => store.set_quantity(card, to),
             Self::Remove(cards) => store.remove_cards(cards),
             Self::Move(cards, to) => store.move_cards(cards, to),
-            Self::Split(some, _, to) => store.move_copies(vec![some], to),
+            Self::Split(some, to) => store.move_copies(vec![some], to),
             Self::Undo(undo) => store.restore(undo),
         }
     }
@@ -80,33 +84,107 @@ impl Change {
         ids.into_iter().map(|id| id.0.clone()).collect()
     }
 
-    /// A mudança está nas linhas que o banco tem agora? `None` se não dá para dizer.
-    fn landed(&self, cards: &[CollectionCard]) -> Option<bool> {
-        let find = |id: &CollectionCardId| cards.iter().find(|card| card.id == *id);
-        let quantity = |id| find(id).map_or(0, |card| card.quantity);
-        let told = |now: u32, before: u32, after: u32| match now {
-            now if now == after => Some(true),
-            now if now == before => Some(false),
-            _ => None,
-        };
+    /// Para onde ela leva as cartas.
+    fn goal(&self) -> Option<&Option<LocationId>> {
         match self {
-            Self::Count { card, from, to, .. } => told(quantity(card), *from, *to),
-            Self::Split(some, had, _) => told(
-                quantity(&some.card),
-                *had,
-                had.saturating_sub(some.quantity),
-            ),
-            // Ou entram todas, ou nenhuma.
-            Self::Remove(ids) => Some(ids.iter().all(|id| find(id).is_none())),
-            // A que se juntou a outra também saiu.
-            Self::Move(ids, to) => {
-                let is_there = |id| find(id).is_none_or(|card| card.location == *to);
-                Some(ids.iter().all(is_there))
-            }
-            // Só o banco sabe o que há num desfazer, e ele o esquece se cai.
-            Self::Undo(_) => None,
+            Self::Move(_, to) | Self::Split(_, to) => Some(to),
+            _ => None,
         }
     }
+
+    /// A mudança está no que o banco tem agora? `None` se não dá para dizer: só vale o que bate por
+    /// inteiro, na origem e no destino.
+    fn landed(&self, was: &Was, now: &[CollectionCard]) -> Option<bool> {
+        let lines: HashMap<&CollectionCardId, &CollectionCard> =
+            now.iter().map(|card| (&card.id, card)).collect();
+        let in_place = |place: &Option<LocationId>| -> u64 {
+            let here = now.iter().filter(|card| card.location == *place);
+            here.map(|card| u64::from(card.quantity)).sum()
+        };
+        // Quantas o lugar ganhou desde antes.
+        let gained = |place: &Option<LocationId>| {
+            let before = copies_in(was.shelves.as_ref()?, place.as_ref())?;
+            in_place(place).checked_sub(before)
+        };
+        let is_before = |line: &Line| {
+            let now = lines.get(&line.id);
+            now.is_some_and(|now| now.quantity == line.quantity && now.location == line.location)
+        };
+        let mut places = was.lines.iter().map(|line| &line.location);
+        let is_untouched = !was.lines.is_empty()
+            && was.lines.iter().all(is_before)
+            && places.all(|place| gained(place) == Some(0))
+            && self.goal().is_none_or(|goal| gained(goal) == Some(0));
+        if is_untouched {
+            return Some(false);
+        }
+        let has_landed = match self {
+            Self::Count { card, to, .. } => lines.get(card).map_or(0, |card| card.quantity) == *to,
+            // Ou entram todas, ou nenhuma.
+            Self::Remove(ids) => ids.iter().all(|id| !lines.contains_key(id)),
+            // A que se juntou a outra também saiu.
+            Self::Move(ids, to) => {
+                let is_there = |id| lines.get(id).is_none_or(|card| card.location == *to);
+                let moved = was.lines.iter().filter(|line| line.location != *to);
+                let moved = moved.map(|line| u64::from(line.quantity)).sum();
+                ids.iter().all(is_there) && gained(to) == Some(moved)
+            }
+            Self::Split(some, to) => {
+                let had = was.lines.first().map(|line| line.quantity);
+                let left = lines.get(&some.card).map(|card| card.quantity);
+                had.and_then(|had| had.checked_sub(some.quantity)) == left
+                    && gained(to) == Some(some.quantity.into())
+            }
+            // Só o banco sabe o que há num desfazer, e ele o esquece se cai.
+            Self::Undo(_) => false,
+        };
+        has_landed.then_some(true)
+    }
+
+    /// A linha e o número pedido, se é de quantidade.
+    fn count(&self) -> Option<(&CollectionCardId, u32)> {
+        match self {
+            Self::Count { card, to, .. } => Some((card, *to)),
+            _ => None,
+        }
+    }
+}
+
+/// Uma linha que a mudança cita, como estava antes dela.
+#[derive(Clone)]
+pub(super) struct Line {
+    id: CollectionCardId,
+    quantity: u32,
+    location: Option<LocationId>,
+}
+
+impl Line {
+    pub(super) fn of(card: &CollectionCard) -> Self {
+        Self {
+            id: card.id.clone(),
+            quantity: card.quantity,
+            location: card.location.clone(),
+        }
+    }
+}
+
+/// O que o banco tinha quando a mudança saiu.
+#[derive(Clone, Default)]
+struct Was {
+    lines: Vec<Line>,
+    shelves: Option<Shelves>,
+}
+
+/// Quantas cópias há no lugar, com os proxies.
+fn copies_in(shelves: &Shelves, place: Option<&LocationId>) -> Option<u64> {
+    let totals = match place {
+        None => shelves.unplaced,
+        Some(id) => {
+            let mut locations = shelves.locations.iter();
+            locations.find(|location| location.id == *id)?.totals
+        }
+    };
+    Some(totals.copies + totals.proxies)
 }
 
 /// O que a barra diz quando a mudança dá certo, e depois de desfeita.
@@ -123,7 +201,12 @@ struct Ask {
     name: String,
     /// As da quantidade se fazem na hora, com os números.
     words: Words,
+    was: Vec<Line>,
     edits: Edits,
+    /// Quantas mudanças já tinham entrado quando ela foi calculada.
+    clock: u64,
+    /// Por que não deu, na que se repete.
+    failed: Option<StoreError>,
 }
 
 /// O que vale para a página toda, também depois que a tela sai.
@@ -134,15 +217,82 @@ struct Bank {
     notices: Notices,
 }
 
+/// O que ainda não tem resposta.
+#[derive(Clone, Default, PartialEq)]
+struct Pending {
+    /// O número pedido de cada linha.
+    wanted: BTreeMap<String, u32>,
+    /// Há uma que não é de quantidade: ela vai sozinha.
+    is_alone: bool,
+}
+
 #[derive(Default)]
 struct Jobs {
     bank: Option<Bank>,
     queue: VecDeque<Ask>,
+    /// A que está no banco.
+    now: Option<Change>,
     is_running: bool,
+    pending: ArcRwSignal<Pending>,
+    /// A tela de agora. A de quem pediu pode já ter saído.
+    screen: Option<Edits>,
+    /// As contas que o banco confirmou por último.
+    shelves: Option<Shelves>,
+    /// Quantas mudanças já entraram, e qual foi a última de cada linha.
+    clock: u64,
+    touched: HashMap<String, u64>,
 }
 
 thread_local! {
     static JOBS: RefCell<Jobs> = RefCell::default();
+}
+
+impl Jobs {
+    fn pending(&self) -> Pending {
+        let mut pending = Pending::default();
+        let queued = self.queue.iter().map(|ask| &ask.change);
+        for change in self.now.iter().chain(queued) {
+            match change.count() {
+                Some((card, to)) => {
+                    pending.wanted.insert(card.0.clone(), to);
+                }
+                None => pending.is_alone = true,
+            }
+        }
+        pending
+    }
+
+    /// Alguma linha dela mudou depois que ela foi calculada?
+    fn is_late(&self, ask: &Ask) -> bool {
+        let is_newer = |id: &String| self.touched.get(id).is_some_and(|at| *at > ask.clock);
+        ask.change.targets().iter().any(is_newer)
+    }
+}
+
+/// Mexe na fila e diz à tela o que falta.
+fn with_jobs<T>(run: impl FnOnce(&mut Jobs) -> T) -> T {
+    let (done, signal, pending) = JOBS.with_borrow_mut(|jobs| {
+        let done = run(jobs);
+        (done, jobs.pending.clone(), jobs.pending())
+    });
+    if *signal.read_untracked() != pending {
+        signal.set(pending);
+    }
+    done
+}
+
+fn pending() -> ArcRwSignal<Pending> {
+    JOBS.with_borrow(|jobs| jobs.pending.clone())
+}
+
+/// O número pedido desta linha, até o banco responder.
+pub(super) fn wanted(id: &str) -> Option<u32> {
+    pending().read().wanted.get(id).copied()
+}
+
+/// Falta resposta a alguma mudança?
+pub(super) fn is_saving() -> bool {
+    *pending().read() != Pending::default()
 }
 
 /// A última mudança, para a barra.
@@ -173,10 +323,8 @@ pub(super) struct Edits {
     pub(super) at: RwSignal<String>,
     pub(super) away: RwSignal<Option<Away>>,
     pub(super) done: RwSignal<Option<Done>>,
-    /// Quantas mudanças ainda não têm resposta.
-    pub(super) busy: RwSignal<u32>,
-    /// A linha e a quantidade pedida, até o banco responder.
-    pub(super) wanted: RwSignal<Option<(String, u32)>>,
+    /// Não se sabe se a última entrou: até a leitura seguinte, a lista pode não ser a do banco.
+    pub(super) is_doubtful: RwSignal<bool>,
     /// O que se gravou desde que a leitura em curso começou: ela pode chegar sem isto.
     pub(super) since: StoredValue<Vec<CollectionWritten>>,
     pub(super) tries: RwSignal<u32>,
@@ -198,20 +346,33 @@ impl Edits {
         place: Place,
         put: Put,
         since: StoredValue<Vec<CollectionWritten>>,
-        tries: RwSignal<u32>,
+        (tries, is_doubtful): (RwSignal<u32>, RwSignal<bool>),
     ) -> Self {
-        Self {
+        let edits = Self {
             read,
             shelves,
             list: StoredValue::new(List { place, put }),
             at: RwSignal::new(String::new()),
             away: RwSignal::new(None),
             done: RwSignal::new(None),
-            busy: RwSignal::new(0),
-            wanted: RwSignal::new(None),
+            is_doubtful,
             since,
             tries,
-        }
+        };
+        JOBS.with_borrow_mut(|jobs| jobs.screen = Some(edits));
+        edits
+    }
+
+    /// Dá para pedir o que se calcula sobre as linhas?
+    pub(super) fn is_free(self) -> bool {
+        !is_saving() && !self.is_doubtful.get()
+    }
+
+    /// Dá para mudar a quantidade desta linha? A que está saindo já não muda.
+    pub(super) fn may_count(self, id: &str) -> bool {
+        let pending = pending();
+        let pending = pending.read();
+        !pending.is_alone && !self.is_doubtful.get() && pending.wanted.get(id) != Some(&0)
     }
 
     /// As mudanças desta tela vão a este banco.
@@ -224,57 +385,40 @@ impl Edits {
         JOBS.with_borrow_mut(|jobs| jobs.bank = Some(bank));
     }
 
-    pub(super) fn push(self, change: Change, name: String, words: Words) {
-        let Some(bank) = JOBS.with_borrow(|jobs| jobs.bank.clone()) else {
-            return;
-        };
-        bank.notices.failure.outdate(&Arc::new(change.targets()));
-        if let Change::Count { card, to, .. } = &change {
-            self.wanted.try_set(Some((card.0.clone(), *to)));
-        }
-        let ask = Ask {
+    /// `was` são as linhas que ela cita, como a tela as mostra.
+    pub(super) fn push(self, change: Change, name: String, words: Words, was: Vec<Line>) {
+        let clock = JOBS.with_borrow_mut(|jobs| {
+            if let Some(shelves) = self.shelves.try_get_untracked().as_ref().and_then(ready)
+                && jobs.queue.is_empty()
+                && jobs.now.is_none()
+            {
+                jobs.shelves = Some(Shelves::clone(shelves));
+            }
+            jobs.clock
+        });
+        enqueue(Ask {
             change,
             name,
             words,
+            was,
             edits: self,
-        };
-        let is_first = JOBS.with_borrow_mut(|jobs| {
-            // Um toque atrás do outro: a que ainda não saiu leva já o número novo.
-            if let Some(Ask {
-                change: Change::Count { card, to, .. },
-                ..
-            }) = jobs.queue.back_mut()
-                && let Change::Count {
-                    card: next,
-                    to: now,
-                    is_first: false,
-                    ..
-                } = &ask.change
-                && card == next
-            {
-                *to = *now;
-                return false;
-            }
-            self.busy.try_update(|busy| *busy += 1);
-            jobs.queue.push_back(ask);
-            !std::mem::replace(&mut jobs.is_running, true)
+            clock,
+            failed: None,
         });
-        if is_first {
-            spawn_local(run());
-        }
     }
 
-    /// Mostra o que o banco gravou. `None` se a tela já saiu.
-    fn show(
-        self,
-        change: &Change,
-        name: &str,
-        words: Words,
-        written: CollectionWritten,
-    ) -> Option<()> {
-        let List { place, put } = self.list.try_get_value()?;
-        let done = self.join(change, name, words, &written);
-        self.follow(change, &written, &place);
+    /// A tela ainda existe?
+    fn is_there(self) -> bool {
+        self.list.try_get_value().is_some()
+    }
+
+    /// Mostra o que o banco gravou. Quem não pediu só vê a lista mudar.
+    fn show(self, ask: &Ask, written: CollectionWritten, is_mine: bool) {
+        let Some(List { place, put }) = self.list.try_get_value() else {
+            return;
+        };
+        let done = is_mine.then(|| self.join(ask, &written));
+        self.follow(&ask.change, &written, &place);
         put(&|| {
             self.read.update(|read| {
                 if let Found::Ready(cards, _) = read {
@@ -285,24 +429,49 @@ impl Edits {
         let shelves = Arc::new(written.shelves.clone());
         self.shelves.set(Found::Ready(shelves, None));
         self.since.update_value(|since| since.push(written));
-        self.done.set(done);
-        if matches!(change, Change::Count { to: 0, .. }) {
-            quiet();
+        if let Some(done) = done {
+            self.done.set(done);
+            if matches!(ask.change, Change::Count { to: 0, .. }) {
+                quiet();
+            }
+            find_focus(2);
         }
-        find_focus(2);
-        Some(())
+    }
+
+    /// Mostra o que se releu, no lugar do que a tela supunha.
+    fn show_all(self, ask: &Ask, seen: &Seen) {
+        let Some(List { place, put }) = self.list.try_get_value() else {
+            return;
+        };
+        let is_gone = |line: &&Line| seen.cards.iter().all(|card| card.id != line.id);
+        let written = CollectionWritten {
+            changed: seen.cards.clone(),
+            removed: ask
+                .was
+                .iter()
+                .filter(is_gone)
+                .map(|line| line.id.clone())
+                .collect(),
+            ..CollectionWritten::default()
+        };
+        self.follow(&ask.change, &written, &place);
+        let here = seen.cards.iter().filter(|card| is_in(card, &place));
+        let cards = Arc::new(Cards::new(here.cloned().collect()));
+        put(&|| self.read.set(Found::Ready(cards.clone(), None)));
+        let shelves = Arc::new(seen.shelves.clone());
+        self.shelves.set(Found::Ready(shelves, None));
     }
 
     /// O que a barra diz. Os toques seguidos na quantidade se desfazem de uma vez.
-    fn join(
-        self,
-        change: &Change,
-        name: &str,
-        words: Words,
-        written: &CollectionWritten,
-    ) -> Option<Done> {
-        let mut done = Done {
+    fn join(self, ask: &Ask, written: &CollectionWritten) -> Option<Done> {
+        let Ask {
+            change,
+            name,
             words,
+            ..
+        } = ask;
+        let mut done = Done {
+            words: words.clone(),
             undo: written.undo.clone(),
             count: None,
         };
@@ -377,13 +546,13 @@ impl Edits {
             find(&|other| is_gone && other.location == *to && is_same(other, &card))
         };
         let Some(now) = back.or_else(mine).or_else(twin) else {
+            // Saiu da coleção: a ampliada fecha, também a que já estava em outro local.
+            if written.removed.contains(&card.id) {
+                self.away.set(None);
+            }
             return;
         };
-        let is_here = match place {
-            Place::Everywhere => true,
-            Place::Unplaced => now.location.is_none(),
-            Place::Location(id) => now.location.as_ref() == Some(id),
-        };
+        let is_here = is_in(&now, place);
         let id = now.id.0.clone();
         self.away.set((!is_here).then(|| Away {
             was: away.as_ref().map_or(at, |away| away.was.clone()),
@@ -392,63 +561,126 @@ impl Edits {
         }));
         self.at.set(id);
     }
+}
 
-    /// O banco pode já não ser o que a tela mostra.
-    fn read_again(self, changes: Changes) {
-        if self.tries.try_update(|tries| *tries += 1).is_none() {
-            changes.again.update(|again| *again += 1);
+fn is_in(card: &CollectionCard, place: &Place) -> bool {
+    match place {
+        Place::Everywhere => true,
+        Place::Unplaced => card.location.is_none(),
+        Place::Location(id) => card.location.as_ref() == Some(id),
+    }
+}
+
+fn enqueue(ask: Ask) {
+    let Some(bank) = JOBS.with_borrow(|jobs| jobs.bank.clone()) else {
+        return;
+    };
+    bank.notices
+        .failure
+        .outdate(&Arc::new(ask.change.targets()));
+    let is_first = with_jobs(|jobs| {
+        // Um toque atrás do outro: a da mesma linha que ainda não saiu leva já o número novo.
+        if let Some((card, now)) = ask.change.count() {
+            for queued in &mut jobs.queue {
+                if let Change::Count { card: line, to, .. } = &mut queued.change
+                    && line == card
+                {
+                    *to = now;
+                    return false;
+                }
+            }
         }
+        jobs.queue.push_back(ask);
+        !std::mem::replace(&mut jobs.is_running, true)
+    });
+    if is_first {
+        spawn_local(run());
     }
 }
 
 async fn run() {
     loop {
-        let next = JOBS.with_borrow_mut(|jobs| {
+        let next = with_jobs(|jobs| {
             let next = jobs.queue.pop_front().zip(jobs.bank.clone());
             jobs.is_running = next.is_some();
-            next
+            let (ask, bank) = next?;
+            let is_late = jobs.is_late(&ask);
+            jobs.now = (!is_late).then(|| ask.change.clone());
+            Some((ask, bank, is_late, jobs.shelves.clone()))
         });
-        let Some((ask, bank)) = next else {
+        let Some((ask, bank, is_late, shelves)) = next else {
             return;
+        };
+        if is_late {
+            // Só a que se repete espera atrás de outra. O que ela mudaria já não é o que era.
+            let error = ask.failed.clone().unwrap_or(StoreError::NotFound);
+            ask.tell(&bank, &error, true, false);
+            continue;
+        }
+        let was = Was {
+            lines: ask.was.clone(),
+            shelves,
         };
         let Notices { waiting, .. } = bank.notices;
         let wait = waiting.start(Kind::Write);
         let reply = ask.change.clone().send(&*bank.store).await;
+        // Sem resposta que valha, quem diz se entrou é a coleção de agora.
+        let seen = match &reply {
+            Err(error) if is_unsure(error) => look(&bank).await,
+            _ => None,
+        };
         waiting.end(wait);
-        ask.finish(&bank, reply).await;
+        ask.finish(&bank, reply, &was, seen.as_ref());
     }
 }
 
+/// A coleção inteira, relida.
+struct Seen {
+    cards: Vec<CollectionCard>,
+    shelves: Shelves,
+}
+
+/// Lê tudo. `None` se não deu, ou se algo muda enquanto se lê.
+async fn look(bank: &Bank) -> Option<Seen> {
+    for _ in 0..MOST_LOOKS {
+        let read = bank.store.cards(Place::Everywhere).await.ok()?;
+        if !read.is_outdated {
+            return Some(Seen {
+                cards: read.cards,
+                shelves: bank.store.shelves().await.ok()?,
+            });
+        }
+        rest(PAUSE).await;
+    }
+    None
+}
+
+/// Quantas vezes se relê a coleção que muda enquanto vem.
+const MOST_LOOKS: u32 = 3;
+
 impl Ask {
-    async fn finish(self, bank: &Bank, reply: Result<CollectionWritten, StoreError>) {
-        // Sem resposta que valha, quem diz se entrou é a coleção de agora.
+    fn finish(
+        self,
+        bank: &Bank,
+        reply: Result<CollectionWritten, StoreError>,
+        was: &Was,
+        seen: Option<&Seen>,
+    ) {
         let landed = match &reply {
             Err(error) if is_unsure(error) => {
-                let read = bank.store.cards(Place::Everywhere).await.ok();
-                read.and_then(|read| self.change.landed(&read.cards))
+                seen.and_then(|seen| self.change.landed(was, &seen.cards))
             }
             reply => Some(reply.is_ok()),
         };
-        let Self {
-            change,
-            name,
-            words,
-            edits,
-        } = self;
-        edits.busy.try_update(|busy| *busy -= 1);
-        if let Change::Count { card, to, .. } = &change {
-            let is_it = |wanted: &(String, u32)| wanted.0 == card.0 && wanted.1 == *to;
-            edits.wanted.try_update(|wanted| {
-                if wanted.as_ref().is_some_and(is_it) {
-                    *wanted = None;
-                }
-            });
-        }
+        self.settle(bank, reply.as_ref().ok(), landed, seen);
+        let screen = JOBS.with_borrow(|jobs| jobs.screen);
+        let screen = screen.filter(|screen| screen.is_there());
+        let is_mine = screen.is_some_and(|screen| screen.at == self.edits.at);
         let error = match reply {
             Ok(written) => {
-                if edits.show(&change, &name, words, written).is_none() {
-                    // Outra tela da coleção pode ter lido antes desta mudança.
-                    edits.read_again(bank.changes);
+                match screen {
+                    Some(screen) => screen.show(&self, written, is_mine),
+                    None => bank.changes.again.update(|again| *again += 1),
                 }
                 return;
             }
@@ -456,33 +688,106 @@ impl Ask {
         };
         // O desfazer que falhou sai da barra: a janela diz por quê. O de antes de uma mudança
         // sem resposta já não vale.
-        if matches!(change, Change::Undo(_)) || landed != Some(false) {
-            edits.done.try_set(None);
+        let is_undo = matches!(self.change, Change::Undo(_));
+        if let Some(screen) = screen.filter(|_| is_undo || landed != Some(false)) {
+            screen.done.set(None);
         }
-        edits.read_again(bank.changes);
+        match (screen, seen) {
+            (Some(screen), Some(seen)) => screen.show_all(&self, seen),
+            (Some(screen), None) => {
+                // Com estes nada mudou, e a lista é a do banco.
+                let is_known = matches!(error, StoreError::NoSpace | StoreError::InUse);
+                screen.is_doubtful.set(!is_known);
+                screen.tries.update(|tries| *tries += 1);
+            }
+            (None, _) => bank.changes.again.update(|again| *again += 1),
+        }
         if landed == Some(true) {
             // Entrou, mas o desfazer se perdeu com a resposta.
-            if edits.done.try_get_untracked().is_some() {
-                let done = edits.join(&change, &name, words, &CollectionWritten::default());
-                edits.done.set(done);
+            if is_mine {
+                let edits = self.edits;
+                edits
+                    .done
+                    .set(edits.join(&self, &CollectionWritten::default()));
+                find_focus(2);
             }
             return;
         }
+        // Sem saber, repetir pode mover o dobro.
+        let is_known = landed == Some(false);
+        self.tell(bank, &error, is_known, is_known && can_retry(&error));
+    }
+
+    /// Acerta a fila com o que houve.
+    fn settle(
+        &self,
+        bank: &Bank,
+        written: Option<&CollectionWritten>,
+        landed: Option<bool>,
+        seen: Option<&Seen>,
+    ) {
+        let mut touched = self.change.targets();
+        if let Some(written) = written {
+            let changed = written.changed.iter().map(|card| &card.id);
+            let changed = changed.chain(&written.removed);
+            touched.extend(changed.map(|id| id.0.clone()));
+        } else if let Some((goal, seen)) = self.change.goal().zip(seen) {
+            // Não se sabe a que linha do destino ela se juntou.
+            let there = seen.cards.iter().filter(|card| card.location == *goal);
+            touched.extend(there.map(|card| card.id.0.clone()));
+        }
+        with_jobs(|jobs| {
+            jobs.now = None;
+            jobs.shelves = match (written, seen) {
+                (Some(written), _) => Some(written.shelves.clone()),
+                (None, Some(seen)) => Some(seen.shelves.clone()),
+                // O que não entrou não muda as contas.
+                (None, None) => jobs.shelves.take().filter(|_| landed == Some(false)),
+            };
+            if landed != Some(false) {
+                jobs.clock += 1;
+                let clock = jobs.clock;
+                let touched = touched.iter().map(|id| (id.clone(), clock));
+                jobs.touched.extend(touched);
+            }
+            let Some((card, now)) = self.change.count() else {
+                return;
+            };
+            let clock = jobs.clock;
+            // As seguintes da mesma linha partem do número confirmado, ou caem junto.
+            jobs.queue.retain_mut(|ask| match &mut ask.change {
+                Change::Count {
+                    card: line, from, ..
+                } if line == card => {
+                    *from = now;
+                    ask.clock = clock;
+                    landed == Some(true)
+                }
+                _ => true,
+            });
+        });
+        if landed != Some(false) {
+            bank.notices.failure.outdate(&Arc::new(touched));
+        }
+    }
+
+    fn tell(self, bank: &Bank, error: &StoreError, is_known: bool, can_repeat: bool) {
         let Notices {
             failure, access, ..
         } = bank.notices;
-        let title = change.title();
-        let targets = Arc::new(change.targets());
-        let again = (change, name.clone(), words);
+        let title = self.change.title();
+        let targets = Arc::new(self.change.targets());
+        let name = self.name.clone();
+        let again = Self {
+            failed: Some(error.clone()),
+            ..self
+        };
         let retry: Retry = Arc::new(move || {
-            let (change, name, words) = again.clone();
             access.revive();
-            edits.push(change, name, words);
+            enqueue(again.clone());
         });
-        let is_known = landed == Some(false);
-        // Sem saber, repetir pode mover o dobro.
-        let retry = (is_known && can_retry(&error)).then_some(retry);
-        failure.tell(title, name, targets, (&error, is_known), retry, None);
+        let retry = can_repeat.then_some(retry);
+        failure.tell(title, name, targets, (error, is_known), retry, None);
     }
 }
 

@@ -1,12 +1,15 @@
 //! O que a pessoa toca para mudar a coleção: o "− n +", a janela de mover, a seleção de várias e
 //! a barra do desfazer.
 
-use std::{cell::Cell, collections::BTreeSet};
+use std::{
+    cell::Cell,
+    collections::{BTreeSet, HashMap},
+};
 
 use grimorio_core::collection::{CollectionCard, LocationId, SomeCopies, Totals};
 use js_sys::Date;
 use leptos::{
-    ev,
+    ev, html,
     prelude::*,
     wasm_bindgen::{JsCast, closure::Closure},
     web_sys,
@@ -14,7 +17,7 @@ use leptos::{
 
 use super::{
     Screen,
-    change::{Change, Words, focus_bar},
+    change::{Change, Edits, Line, Words, focus_bar, is_saving, wanted},
     ready,
 };
 use crate::{
@@ -77,32 +80,67 @@ fn back(screen: Screen, cards: &[CollectionCard], name: &str, is_one: bool) -> S
     }
 }
 
+/// Um botão que fica parado enquanto não `can`. Continua com o foco: `disabled` o tiraria.
+fn still_button(
+    class: &'static str,
+    spoken: Option<&'static str>,
+    can: Signal<bool>,
+    run: impl Fn() + 'static,
+    text: &'static str,
+) -> AnyView {
+    view! {
+        <button
+            type="button"
+            class=class
+            aria-label=spoken
+            aria-disabled=move || (!can.get()).to_string()
+            on:click=move |_| {
+                if can.get_untracked() {
+                    run();
+                }
+            }
+        >
+            {text}
+        </button>
+    }
+    .into_any()
+}
+
+/// A última mudança ainda não tem resposta, ou não se sabe se ela entrou. Só aparece se demora.
+fn saving(edits: Edits) -> impl Fn() -> Option<AnyView> + Copy {
+    move || {
+        let text = if is_saving() {
+            "Gravando…"
+        } else if edits.is_doubtful.get() {
+            "Lendo de novo…"
+        } else {
+            return None;
+        };
+        Some(view! { <span class="slow">{text}</span> }.into_any())
+    }
+}
+
 /// A quantidade entre os dois sinais. Cada toque grava.
 pub(super) fn steps(screen: Screen, id: Signal<String>) -> AnyView {
     let edits = screen.edits();
     let quantity = Memo::new(move |old: Option<&u32>| {
         let id = id.read();
-        let wanted = edits.wanted.read();
-        let wanted = wanted.as_ref().filter(|(line, _)| *line == *id);
-        let quantity = wanted.map(|(_, quantity)| *quantity);
-        let quantity = quantity.or_else(|| Some(screen.card(&id)?.quantity));
+        let quantity = wanted(&id).or_else(|| Some(screen.card(&id)?.quantity));
         // Enquanto a linha sai da página.
         quantity.or(old.copied()).unwrap_or_default()
     });
+    let can = Signal::derive(move || edits.may_count(&id.read()));
     let is_first = StoredValue::new(true);
-    Effect::new(move || {
-        id.track();
-        is_first.set_value(true);
-    });
-    let set = move |to: u32| {
-        let from = quantity.get_untracked();
-        let card = untrack(|| screen.card(&id.read()));
-        let Some(card) = card.filter(|_| to != from) else {
+    let set = move |id: &str, to: u32| {
+        let card = untrack(|| screen.card(id).filter(|_| edits.may_count(id)));
+        let Some(card) = card else { return };
+        if untrack(|| wanted(id)).unwrap_or(card.quantity) == to {
             return;
-        };
+        }
+        let was = vec![Line::of(&card)];
         let change = Change::Count {
             card: card.id,
-            from,
+            from: card.quantity,
             to,
             is_first: is_first.get_value(),
         };
@@ -110,45 +148,66 @@ pub(super) fn steps(screen: Screen, id: Signal<String>) -> AnyView {
         if to == 0 {
             quiet();
         }
-        edits.push(change, card.name, Words::default());
+        edits.push(change, card.name, Words::default(), was);
     };
-    let step = move |is_more: bool| {
-        let from = quantity.get_untracked();
-        if !is_more {
-            set(from.saturating_sub(1));
-        } else if from < MAX_QUANTITY {
-            set(from + 1);
+    let field = NodeRef::<html::Input>::new();
+    // O que se escreveu e ainda não valeu, e em que carta.
+    let typed = StoredValue::new(None::<String>);
+    let take = move || {
+        let line = typed.try_update_value(Option::take).flatten();
+        let Some((line, field)) = line.zip(field.get_untracked()) else {
+            return;
+        };
+        let count = typed_quantity(&field.value());
+        if let Some(to) = count {
+            set(&line, to);
+        }
+        let is_same = line == *id.read_untracked();
+        if count.is_some() || !is_same {
+            field.set_custom_validity("");
+            field.set_value(&quantity.get_untracked().to_string());
+        } else {
+            typed.set_value(Some(line));
+            field.set_custom_validity("Escreva um número inteiro, de 0 a 9999.");
+            field.report_validity();
         }
     };
-    let sign = |label: &str, is_more: bool, text: &'static str| {
-        mark_button(
-            "button outline",
-            Some(label.to_owned()),
-            None,
-            Callback::new(move |()| step(is_more)),
-            text.into_any(),
-        )
+    Effect::new(move || {
+        id.track();
+        // Trocou de carta com o campo aberto.
+        take();
+        is_first.set_value(true);
+    });
+    let step = move |is_more: bool| {
+        let from = quantity.get_untracked();
+        let id = id.get_untracked();
+        if !is_more {
+            set(&id, from.saturating_sub(1));
+        } else if from < MAX_QUANTITY {
+            set(&id, from + 1);
+        }
+    };
+    let sign = |label, is_more: bool, text| {
+        let step = move || step(is_more);
+        still_button("button outline", Some(label), can, step, text)
     };
     view! {
         <div class="line-steps" role="group" aria-label="Quantidade">
             {sign("Uma a menos", false, "−")}
             <input
+                node_ref=field
                 class="field"
                 type="text"
                 inputmode="numeric"
                 autocomplete="off"
                 aria-label="Quantidade"
+                readonly=move || !can.get()
                 prop:value=move || quantity.get().to_string()
-                on:input:target=move |event| event.target().set_custom_validity("")
-                on:change:target=move |event| {
-                    let field = event.target();
-                    if let Some(to) = typed_quantity(&field.value()) {
-                        set(to);
-                    } else {
-                        field.set_custom_validity("Escreva um número inteiro, de 0 a 9999.");
-                        field.report_validity();
-                    }
+                on:input:target=move |event| {
+                    event.target().set_custom_validity("");
+                    typed.set_value(Some(id.get_untracked()));
                 }
+                on:change=move |_| take()
             />
             {sign("Uma a mais", true, "+")}
         </div>
@@ -262,36 +321,78 @@ fn remove(screen: Screen, cards: Vec<CollectionCard>) {
         done: format!("{name}: fora da coleção"),
         undone: back(screen, &cards, &name, is_one(&cards)),
     };
+    let was = cards.iter().map(Line::of).collect();
     let ids = cards.into_iter().map(|card| card.id).collect();
-    screen.edits().push(Change::Remove(ids), name, words);
+    screen.edits().push(Change::Remove(ids), name, words, was);
+}
+
+/// O que a janela de mover move.
+#[derive(Clone, Default)]
+pub(super) struct Target {
+    cards: Vec<CollectionCard>,
+    /// Elas mudaram com a janela aberta: quem escolhe confere de novo.
+    is_new: bool,
 }
 
 /// Pergunta para onde vão estas linhas.
 fn ask_where(screen: Screen, cards: Vec<CollectionCard>) {
-    screen.target.set(cards);
+    let is_new = false;
+    screen.target.set(Target { cards, is_new });
     screen.moving.open();
 }
 
+/// Estas linhas, como estão agora. `None` se são as mesmas.
+fn changed_since(screen: Screen, cards: &[CollectionCard]) -> Option<Vec<CollectionCard>> {
+    let now: Vec<CollectionCard> = if let [card] = cards {
+        untrack(|| screen.card(&card.id.0)).into_iter().collect()
+    } else {
+        let read = screen.read.read_untracked();
+        let all = ready(&read).map_or(&[][..], |cards| &cards.all);
+        let find: HashMap<_, _> = all.iter().map(|card| (&card.id, card)).collect();
+        let found = cards.iter().filter_map(|card| find.get(&card.id));
+        found.map(|card| (*card).clone()).collect()
+    };
+    let key = |card: &CollectionCard| (card.quantity, card.proxy, card.location.clone());
+    let is_same = now.len() == cards.len() && now.iter().map(key).eq(cards.iter().map(key));
+    (!is_same).then_some(now)
+}
+
 pub(super) fn move_dialog(screen: Screen) -> AnyView {
-    let title = Signal::derive(move || format!("Mover {}", what(&screen.target.read())));
+    let title = Signal::derive(move || format!("Mover {}", what(&screen.target.read().cards)));
     view! {
         <Dialog modal=screen.moving title placement=Placement::Sheet>
-            {move_choices(screen)}
+            {move || move_choices(screen)}
         </Dialog>
     }
     .into_any()
 }
 
 fn move_choices(screen: Screen) -> AnyView {
-    let cards = screen.target.get_untracked();
+    let Target { cards, is_new } = screen.target.get();
+    let edits = screen.edits();
     let most = match &*cards {
         [card] => card.quantity,
         _ => 1,
     };
     let value = RwSignal::new(most.to_string());
     let count = move || typed_quantity(&value.read()).filter(|count| (1..=most).contains(count));
+    let can = Signal::derive(move || edits.is_free());
     let choose = StoredValue::new(move |to: Option<LocationId>, place: String| {
-        let cards = screen.target.get_untracked();
+        let Target { cards, .. } = screen.target.get_untracked();
+        if !can.get_untracked() {
+            return;
+        }
+        // Mostra os números novos, e espera outro toque.
+        if let Some(cards) = changed_since(screen, &cards) {
+            if cards.is_empty() {
+                screen.moving.close();
+            } else {
+                let is_new = true;
+                screen.target.set(Target { cards, is_new });
+                request_animation_frame(|| focus_in_place(".move-news"));
+            }
+            return;
+        }
         let name = what(&cards);
         let part = untrack(count).filter(|count| *count < most);
         let mut undone = back(screen, &cards, &name, is_one(&cards));
@@ -301,19 +402,20 @@ fn move_choices(screen: Screen) -> AnyView {
             let copies = counted(quantity.into(), "cópia", "cópias");
             let part = format!("{copies} de {name}");
             undone = back(screen, &cards, &part, quantity == 1);
-            (Change::Split(some, most, to), format!(", {copies}"))
+            (Change::Split(some, to), format!(", {copies}"))
         } else {
             let ids = cards.iter().map(|card| card.id.clone()).collect();
             (Change::Move(ids, to), String::new())
         };
         let done = format!("{name}{copies}: agora {place}");
         let words = Words { done, undone };
+        let was = cards.iter().map(Line::of).collect();
         screen.moving.close_then(move || {
-            leave_picking(screen, move || screen.edits().push(change, name, words));
+            leave_picking(screen, move || edits.push(change, name, words, was));
         });
     });
     let mut places = vec![(None, "Sem local".to_owned(), "sem local".to_owned())];
-    if let Some(shelves) = ready(&screen.edits().shelves.read_untracked()) {
+    if let Some(shelves) = ready(&edits.shelves.read_untracked()) {
         places.extend(shelves.locations.iter().map(|location| {
             let name = location.name.clone();
             (
@@ -331,6 +433,7 @@ fn move_choices(screen: Screen) -> AnyView {
                 type="button"
                 class="action"
                 disabled=move || count().is_none()
+                aria-disabled=move || (!can.get()).to_string()
                 on:click=move |_| choose.with_value(|choose| choose(to.clone(), place.clone()))
             >
                 <Icon path=icons::BOOKMARK/>
@@ -346,7 +449,15 @@ fn move_choices(screen: Screen) -> AnyView {
             <Stepper value before=most/>
         }
     });
+    let news = is_new.then(|| {
+        view! {
+            <p class="deck-hint move-news" tabindex="-1">
+                "As cartas mudaram enquanto você escolhia. Confira e toque de novo no local."
+            </p>
+        }
+    });
     view! {
+        {news}
         {how_many}
         <div class="actions places">{rows}</div>
         <Button kind=ButtonKind::Outline on_click=move || screen.moving.close()>
@@ -380,25 +491,20 @@ pub(super) fn viewer_panel(screen: Screen) -> AnyView {
         })
     };
     let card = move || untrack(|| screen.card(&at.read()));
+    let edits = screen.edits();
+    let can = Signal::derive(move || edits.is_free());
+    let on_move = move || ask_where(screen, card().into_iter().collect());
+    let on_remove = move || {
+        remove(screen, card().into_iter().collect());
+        screen.viewer.get_value().close();
+    };
     view! {
         <div class="card-change">
             <p class="deck-hint">{place}</p>
             {steps(screen, at.into())}
             <div class="dialog-buttons">
-                <Button
-                    on_click=move || ask_where(screen, card().into_iter().collect())
-                >
-                    "Mover"
-                </Button>
-                <Button
-                    kind=ButtonKind::Outline
-                    on_click=move || {
-                        remove(screen, card().into_iter().collect());
-                        screen.viewer.get_value().close();
-                    }
-                >
-                    "Remover"
-                </Button>
+                {still_button("button primary", None, can, on_move, "Mover")}
+                {still_button("button outline", None, can, on_remove, "Remover")}
             </div>
             {undo_bar(screen)}
         </div>
@@ -409,8 +515,8 @@ pub(super) fn viewer_panel(screen: Screen) -> AnyView {
 /// A última mudança, com o desfazer, até a próxima.
 pub(super) fn undo_bar(screen: Screen) -> AnyView {
     let edits = screen.edits();
-    let saving =
-        move || (edits.busy.get() > 0).then(|| view! { <span class="slow">"Gravando…"</span> });
+    let saving = saving(edits);
+    let can = Signal::derive(move || edits.is_free());
     let inside = move || {
         if let Some(done) = edits.done.get() {
             let Words { done: text, undone } = done.words;
@@ -420,7 +526,7 @@ pub(super) fn undo_bar(screen: Screen) -> AnyView {
                     undone: String::new(),
                 };
                 let name = text.clone();
-                let run = Callback::new(move |()| {
+                let run = move || {
                     // O botão sai já: o mesmo desfazer não vale duas vezes, nem se junta a outro.
                     let is_left = edits.done.with_untracked(|done| {
                         done.as_ref().is_some_and(|done| done.undo.is_some())
@@ -434,13 +540,14 @@ pub(super) fn undo_bar(screen: Screen) -> AnyView {
                         }
                     });
                     focus_bar();
-                    edits.push(Change::Undo(undo.clone()), name.clone(), words.clone());
-                });
-                mark_button("button outline", None, None, run, "Desfazer".into_any())
+                    let change = Change::Undo(undo.clone());
+                    edits.push(change, name.clone(), words.clone(), Vec::new());
+                };
+                still_button("button outline", None, can, run, "Desfazer")
             });
             return Some(view! { <span>{text}</span> {saving} {undo} }.into_any());
         }
-        saving().map(IntoAny::into_any)
+        saving()
     };
     view! {
         <div class="undo-bar" role="status" tabindex="-1">
@@ -494,7 +601,13 @@ pub(super) fn pick_bar(screen: Screen) -> AnyView {
         let end = if copies + proxies == 1 { "" } else { "s" };
         format!("{} selecionada{end}", amount(&cards))
     };
-    let is_empty = Signal::derive(move || cards.read().is_empty());
+    let edits = screen.edits();
+    let can = Signal::derive(move || edits.is_free() && !cards.read().is_empty());
+    let on_remove = move || {
+        let cards = cards.get_untracked();
+        leave_picking(screen, move || remove(screen, cards));
+    };
+    let on_move = move || ask_where(screen, cards.get_untracked());
     let access = expect_context::<Notices>().access;
     // O Esc de uma janela é dela, e o de um campo limpa o texto. Segurar a tecla fecha a janela
     // e continua chegando aqui: a repetição não conta.
@@ -520,27 +633,14 @@ pub(super) fn pick_bar(screen: Screen) -> AnyView {
         <div class="pick-bar" role="toolbar" aria-label="Seleção">
             <p>
                 <span role="status">{label}</span>
+                {saving(edits)}
                 {mark_button("chip", None, None, all, "Todas".into_any())}
             </p>
-            <Button
-                kind=ButtonKind::Outline
-                disabled=is_empty
-                on_click=move || {
-                    let cards = cards.get_untracked();
-                    leave_picking(screen, move || remove(screen, cards));
-                }
-            >
-                "Remover"
-            </Button>
+            {still_button("button outline", None, can, on_remove, "Remover")}
             <Button kind=ButtonKind::Ghost on_click=move || screen.picking.close()>
                 "Cancelar"
             </Button>
-            <Button
-                disabled=is_empty
-                on_click=move || ask_where(screen, cards.get_untracked())
-            >
-                "Mover"
-            </Button>
+            {still_button("button primary", None, can, on_move, "Mover")}
         </div>
     }
     .into_any()
