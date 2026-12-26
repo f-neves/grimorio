@@ -289,6 +289,9 @@ await prove(out, apart({
   'num cartão de memória: grava inteiro, e o cheio diz que falta espaço': async () => {
     try {
       await insertCard();
+      // Pôr o cartão remonta o armazenamento, e o Android encerra quem o usava.
+      await device.stop();
+      await start();
       // Com espaço, para provar que é o cartão que se lê, e deixar um arquivo para a troca.
       await answers(await save('ensaio-antes.txt', CSV, 'text/plain', CARD), true);
       cardHolds('ensaio-antes.txt', CSV);
