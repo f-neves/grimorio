@@ -415,6 +415,7 @@ const PLACES = `{
       set.call(this, (event) => {
         const [id, text] = Array.isArray(event.data) ? event.data : [];
         if (replies.has(id)) replies.get(id)(text);
+        else if (globalThis.held) globalThis.held.push(() => handler(event));
         else handler(event);
       });
     },
@@ -541,6 +542,15 @@ const late = {
   'sair da tela': async ({ run, until }) => {
     await run(`document.querySelector('.tab[data-home-tab], .sidebar-link[data-home-tab]').click()`);
     await until('a tela dos decks', `location.pathname === '/' && document.querySelector('[data-new-deck]')`);
+  },
+  // As respostas presas: os blocos só se desenham de novo depois de fechado o aviso.
+  'o local sumir, com o aviso já fechado,': async ({ run, until }) => {
+    await run('globalThis.held = []; place({ delete_location: { location: box } }); 0');
+    await until('a página diz que ela fechou', `windows() === 1 && !document.querySelector('.part-wait') && ${inWindow('Fechar')}`);
+    await run(`${inWindow('Fechar')}.click()`);
+    await until('o foco de volta no botão', `!windows() && document.activeElement === menu('Caixa A')`);
+    await run('{ const late = held; held = undefined; late.forEach((one) => one()); }');
+    await until('o local fora, com o foco no +', `!windows() && !tile('Caixa A') && document.activeElement?.matches('.fab')`);
   },
   'o local sumir': async ({ run, until }) => {
     await run('place({ delete_location: { location: box } }); 0');
