@@ -39,9 +39,9 @@ export function makeFile(file, fill, places = PLACES) {
   const insert = db.prepare(`INSERT INTO collection
     (name, match_key, scryfall_id, set_code, collector_number, finish, condition, quantity, location_id, proxy, for_trade, tags, tags_src, added_at)
     VALUES (?, ?, ?, 'tst', ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?)`);
-  const add = (i, place, { quantity = 1 + (i % 3), finish = 'nonfoil', condition = 'NM', proxy = 0, trade = 0, tags = null, day = i } = {}) => {
+  const add = (i, place, { quantity = 1 + (i % 3), finish = 'nonfoil', condition = 'NM', proxy = 0, trade = 0, tags = null, day = i, name = nameOf(i) } = {}) => {
     const id = `${String(i).padStart(8, '0')}-0000-4000-8000-000000000000`;
-    insert.run(nameOf(i), nameOf(i).toLowerCase(), id, String(i), finish, condition, quantity, places.indexOf(place) + 1, proxy, trade, tags, 1_700_000_000_000 + day * 1_000);
+    insert.run(name, name.toLowerCase(), id, String(i), finish, condition, quantity, place === null ? null : places.indexOf(place) + 1, proxy, trade, tags, 1_700_000_000_000 + day * 1_000);
   };
   fill(add);
   db.exec('COMMIT');
