@@ -255,9 +255,7 @@ jobs:
         run: node tools/ci/collection.mjs crates/grimorio-web/dist
       - name: Mudanças da coleção ao mesmo tempo
         if: matrix.part == 'mudanças da coleção'
-        run: |
-          echo '::error::Falha plantada'
-          exit 1
+        run: node tools/ci/collection-race.mjs crates/grimorio-web/dist
 
   # Ensaio: as mesmas dependências da prévia, sem ambiente, sem segredo e sem publicar nada.
   preview:
