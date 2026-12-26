@@ -37,7 +37,7 @@ function backup(name, lines) {
 /** Roda na página. */
 function page() {
   const { postMessage } = Worker.prototype;
-  const WRITE = /^\{"Collection":\{"(set_quantity|move_cards|move_copies|remove_cards|restore)"/;
+  const WRITE = /^\{"Collection":\{"(set_quantity|move_cards|move_copies|remove_cards|restore|create_location|rename_location)"/;
   const lost = new Set();
   const replies = new Map();
   let next = 3_000_000_000;
@@ -409,6 +409,47 @@ const cases = {
     expect('fora do banco', '', await t.bank('Seis'));
     expect('fechou', false, await t.run('!!ui.top()'));
     expect('o foco', 'Desfazer', await t.run('ui.focused()'));
+  },
+  'o nome de um local vai pela mesma fila, sozinho': async (t) => {
+    const waiting = () => t.run(`gate.held.map(({ call }) => Object.keys(JSON.parse(call).Collection)[0]).join()`);
+    const name = async (button, text) => {
+      await t.until(button, `ui.press('${button}')`);
+      await t.until('o campo', `ui.top()?.querySelector('.place-form input')`);
+      await t.run(`(() => {
+        const field = ui.top().querySelector('input');
+        field.value = '${text}';
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.form.requestSubmit();
+      })()`);
+      await t.sleep(200);
+    };
+    const shelves = () => t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    await t.shut();
+    await t.sign('Treze', 'Uma a mais');
+    await shelves();
+    await name('Renomear Caixa B', 'Caixa Z');
+    expect('espera a quantidade', 'set_quantity', await waiting());
+    await t.release();
+    expect('sai depois dela', 'rename_location', await waiting());
+    // Quem pediu sai da tela, e enquanto não há resposta nada mais se pede.
+    await t.closeAll();
+    await t.place('Caixa A');
+    expect('a quantidade não sai', false, await t.sign('Treze', 'Uma a mais'));
+    await t.view('Treze');
+    expect('mover não sai', false, await t.press('Mover'));
+    await t.release('perdida');
+    expect('entrou: nada a avisar', true, await t.press('Mover'));
+    await t.until('o nome novo', `ui.find('Caixa Z')`);
+    await t.closeAll();
+    // A falha, com a janela aberta, não apaga o que se digitou.
+    await shelves();
+    await name('Renomear Caixa Z', 'Caixa B');
+    await t.release('falha');
+    expect('diz por quê', true, await t.run(`ui.text(ui.top()).includes('Nada foi mudado') && ui.top().querySelector('input').value === 'Caixa B'`));
+    await t.run('gate.open(); ui.top().querySelector("form").requestSubmit()');
+    await t.until('o nome de antes', `!ui.top() && ui.find('Renomear Caixa B')`);
+    await t.place('Caixa A');
+    expect('no banco', 'Treze 3 Caixa A', await t.bank('Treze'));
   },
   'a janela de mover confere as cópias na hora de enviar': async (t) => {
     await t.view('Dez');

@@ -40,27 +40,33 @@ use std::path::{Path, PathBuf};
 /// leitura. O pedaço comum maior e o worker subiram junto, com o pedido de desfazer.
 /// Chegou a cerca de 378.000 quando mover, remover e desfazer passaram a esperar as quantidades,
 /// e a falta de resposta a ser conferida também no local de destino.
+/// E a cerca de 393.000 com os botões de criar e renomear um local, a janela que os abre e a vez
+/// deles na fila. O que a janela do nome faz vem no `split-edit`, no primeiro toque: é o pedaço do
+/// que muda os locais. A janela que espera um pedaço chegar saiu do deck para o comum maior, que
+/// foi de 87.971 a 98.456.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
-const MAX_BYTES: [(&str, u64); 11] = [
-    ("grimorio-web-chunk", 91_000),
-    ("grimorio-web-split-collection", 386_000),
+const MAX_BYTES: [(&str, u64); 13] = [
+    ("grimorio-web-chunk", 101_000),
+    ("grimorio-web-split-collection", 402_000),
     ("grimorio-web-split-data", 281_000),
     ("grimorio-web-split-deck", 509_000),
+    ("grimorio-web-split-edit", 20_000),
     ("grimorio-web", 834_000),
-    ("page-chunk", 91_000),
-    ("page-split-collection", 386_000),
+    ("page-chunk", 102_000),
+    ("page-split-collection", 402_000),
     ("page-split-data", 281_000),
     ("page-split-deck", 488_000),
+    ("page-split-edit", 20_000),
     ("page", 809_000),
     ("store-worker", 2_014_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
 /// no tamanho de cada arquivo.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_171_000), ("page", 2_119_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_234_000), ("page", 2_182_000)];
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador
