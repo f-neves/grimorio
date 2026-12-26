@@ -11,12 +11,17 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 
 /**
  * Um provedor que não tem o arquivo no aparelho, como o de uma nuvem. Cinco jeitos de entregar:
  * por um cano, com o tamanho ou sem ele, baixando a cada abertura para um arquivo novo, baixando
  * uma vez só, para um arquivo que fica guardado, e nunca, como a nuvem que não responde.
+ *
+ * Também aceita criar arquivo. O nome diz o que acontece ao gravar: "recusa" não abre, "surda" abre
+ * um cano que ninguém lê, "corta" para de ler no meio, e os outros chegam inteiros. O que chegou
+ * fica em `files/`, onde o roteiro confere.
  */
 public class Nuvem extends DocumentsProvider {
   static final int SIZE = 20 * 1024 * 1024;
@@ -31,7 +36,7 @@ public class Nuvem extends DocumentsProvider {
   public Cursor queryRoots(String[] projection) {
     MatrixCursor roots = new MatrixCursor(new String[] {
       Root.COLUMN_ROOT_ID, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE, Root.COLUMN_FLAGS, Root.COLUMN_ICON});
-    roots.addRow(new Object[] {"raiz", "raiz", "Nuvem de ensaio", 0, android.R.drawable.ic_menu_upload});
+    roots.addRow(new Object[] {"raiz", "raiz", "Nuvem de ensaio", Root.FLAG_SUPPORTS_CREATE, android.R.drawable.ic_menu_upload});
     return roots;
   }
 
@@ -41,11 +46,21 @@ public class Nuvem extends DocumentsProvider {
       Document.COLUMN_SIZE, Document.COLUMN_FLAGS, Document.COLUMN_LAST_MODIFIED});
   }
 
-  private static void add(MatrixCursor table, String id) {
+  private File made(String id) {
+    return new File(getContext().getFilesDir(), id);
+  }
+
+  private void add(MatrixCursor table, String id) {
+    if (made(id).exists()) {
+      table.addRow(new Object[] {id, id, "text/csv", made(id).length(),
+        Document.FLAG_SUPPORTS_WRITE | Document.FLAG_SUPPORTS_DELETE, 1700000000000L});
+      return;
+    }
     boolean isFolder = id.equals("raiz");
     Object size = isFolder || id.contains("sem-tamanho") ? null : (Object) SIZE;
     table.addRow(new Object[] {
-      id, isFolder ? "Nuvem" : id, isFolder ? Document.MIME_TYPE_DIR : "application/octet-stream", size, 0, 1700000000000L});
+      id, isFolder ? "Nuvem" : id, isFolder ? Document.MIME_TYPE_DIR : "application/octet-stream", size,
+      isFolder ? Document.FLAG_DIR_SUPPORTS_CREATE : 0, 1700000000000L});
   }
 
   @Override
@@ -59,7 +74,45 @@ public class Nuvem extends DocumentsProvider {
   public Cursor queryChildDocuments(String parent, String[] projection, String order) {
     MatrixCursor table = table();
     for (String name : NAMES) add(table, name);
+    for (String name : getContext().getFilesDir().list()) add(table, name);
     return table;
+  }
+
+  @Override
+  public String createDocument(String parent, String mime, String name) throws FileNotFoundException {
+    try {
+      if (!made(name).createNewFile()) throw new IOException("já existe");
+      return name;
+    } catch (IOException error) {
+      throw new FileNotFoundException(error.toString());
+    }
+  }
+
+  @Override
+  public void deleteDocument(String id) throws FileNotFoundException {
+    android.util.Log.i("Nuvem", "apagou " + id);
+    if (!made(id).delete()) throw new FileNotFoundException(id);
+  }
+
+  /** O cano por onde o arquivo chega. */
+  private ParcelFileDescriptor receive(String id) throws IOException {
+    ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createReliablePipe();
+    new Thread(() -> {
+      try {
+        if (id.startsWith("surda")) Thread.sleep(600_000);
+        byte[] part = new byte[4096];
+        try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pipe[0]);
+            FileOutputStream out = new FileOutputStream(made(id))) {
+          for (int size = in.read(part); size > 0; size = in.read(part)) {
+            out.write(part, 0, size);
+            if (id.startsWith("corta")) return;
+          }
+        }
+      } catch (IOException | InterruptedException error) {
+        android.util.Log.i("Nuvem", "parou " + id + ": " + error);
+      }
+    }).start();
+    return pipe[1];
   }
 
   /** O byte da posição `at`. O roteiro refaz a mesma conta. */
@@ -81,6 +134,11 @@ public class Nuvem extends DocumentsProvider {
   public ParcelFileDescriptor openDocument(String id, String mode, CancellationSignal signal) throws FileNotFoundException {
     android.util.Log.i("Nuvem", "abriu " + id);
     try {
+      if (made(id).exists()) {
+        if (!mode.contains("w")) return ParcelFileDescriptor.open(made(id), ParcelFileDescriptor.MODE_READ_ONLY);
+        if (id.startsWith("recusa")) throw new FileNotFoundException("recusado");
+        return receive(id);
+      }
       if (id.equals("baixado.db")) {
         File file = File.createTempFile("baixado", null, getContext().getCacheDir());
         try (FileOutputStream out = new FileOutputStream(file)) {
