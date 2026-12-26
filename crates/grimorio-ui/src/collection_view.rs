@@ -1181,7 +1181,9 @@ fn panel(screen: Screen, totals: Memo<Option<Totals>>) -> AnyView {
             mark_button("chip", None, None, clear, "Limpar filtros".into_any())
         })
     };
-    let search_row = view! {
+    view! {
+        <p class="deck-hint">{numbers}</p>
+        <div class="chips">{pending_button} {pick_button(screen)}</div>
         <div class="search-row" role="group" aria-label="Busca e filtros" tabindex="-1">
             <input
                 class="field"
@@ -1206,8 +1208,6 @@ fn panel(screen: Screen, totals: Memo<Option<Totals>>) -> AnyView {
                 <Icon path=icons::TUNE/>
             </button>
         </div>
-    };
-    let filters = view! {
         <div class="filters" class:open=is_open>
             {sort_choice(screen)} {move || type_buttons(filter, &kinds.read().types)}
             <div class="chips" role="group" aria-label="Cores">
@@ -1216,14 +1216,7 @@ fn panel(screen: Screen, totals: Memo<Option<Totals>>) -> AnyView {
             {move || mark_buttons(screen, &kinds.read())}
             {move || kind_choices(screen, &kinds.read())} {clear}
         </div>
-    };
-    // Um a um, como na tela.
-    vec![
-        view! { <p class="deck-hint">{numbers}</p> }.into_any(),
-        view! { <div class="chips">{pending_button} {pick_button(screen)}</div> }.into_any(),
-        search_row.into_any(),
-        filters.into_any(),
-    ]
+    }
     .into_any()
 }
 
@@ -1512,7 +1505,7 @@ fn card_lists(screen: Screen) -> AnyView {
     };
     // Todas as marcas que uma linha pode ter, cada uma na sua forma mais larga.
     let marks = mark_pieces(vec!["Etched", "DMG", "Proxy", "Troca"]);
-    let model = view! {
+    view! {
         <div class="line-sample" node_ref=sample aria-hidden="true">
             <div class="card-line"><div class="card-open">
                 <span class="card-thumb"></span>
@@ -1525,8 +1518,10 @@ fn card_lists(screen: Screen) -> AnyView {
                 <span class="card-quantity">{quantity}</span>
             </div>
         </div>
-    };
-    vec![model.into_any(), keyed(titles, section), cut.into_any()].into_any()
+        {keyed(titles, section)}
+        {cut}
+    }
+    .into_any()
 }
 
 /// Um trecho da lista. O das incertas abre e fecha.
