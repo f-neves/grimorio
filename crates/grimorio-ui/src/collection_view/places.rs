@@ -103,13 +103,14 @@ impl PlaceWindow {
         let done =
             Callback::new(
                 move |location: Option<Location>| match (location, then.get_value()) {
-                    (Some(location), Some(then)) => modal.close_then(move || {
-                        if void.with_untracked(Option::is_some) {
-                            void.set(Some(location.name));
-                        } else {
-                            then.run(location);
-                        }
-                    }),
+                    // Antes de fechar: ela pode já estar fechando.
+                    (Some(location), _) if void.with_untracked(Option::is_some) => {
+                        void.set(Some(location.name));
+                        modal.close();
+                    }
+                    (Some(location), Some(then)) => {
+                        modal.close_then(move || then.run(location));
+                    }
                     (location, _) => {
                         born.set_value(location.map(|location| location.id));
                         modal.close();
@@ -126,6 +127,7 @@ impl PlaceWindow {
             } else {
                 "Criar"
             },
+            void,
             push: push_errand,
             done,
         }
@@ -183,7 +185,7 @@ pub(super) fn place_window(window: PlaceWindow) -> AnyView {
     let body = RwSignal::new(None::<ViewFn>);
     Effect::new(move || {
         if let Code::Ready(view) = code.get() {
-            body.set(Some(ViewFn::from(move || view(window.work()))));
+            body.set(Some(ViewFn::from(move || (view.places)(window.work()))));
         }
     });
     let failure = expect_context::<Notices>().failure;
@@ -255,14 +257,19 @@ pub(super) fn create_button(window: PlaceWindow) -> AnyView {
 }
 
 /// O botão do bloco de um local.
-pub(super) fn menu_button(window: PlaceWindow, location: &Location) -> AnyView {
+pub(super) fn menu_button(window: PlaceWindow, location: &Location, can: Memo<bool>) -> AnyView {
     let id = location.id.clone();
     view! {
         <button
             type="button"
             class="icon-button deck-menu"
             aria-label=format!("Menu de {}", location.name)
-            on:click=move |_| window.open(Task::Menu(id.clone()))
+            aria-disabled=move || (!can.get()).to_string()
+            on:click=move |_| {
+                if can.get_untracked() {
+                    window.open(Task::Menu(id.clone()));
+                }
+            }
         >
             <Icon path=icons::DOTS/>
         </button>

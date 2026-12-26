@@ -34,7 +34,7 @@ use crate::{
 };
 
 /// O nome da carta ou, de várias, quantas são.
-fn what(cards: &[CollectionCard]) -> String {
+pub(super) fn what(cards: &[CollectionCard]) -> String {
     match cards {
         [card] => card.name.clone(),
         _ => amount(cards),
@@ -61,7 +61,7 @@ fn amount(cards: &[CollectionCard]) -> String {
 }
 
 /// Uma linha se chama pelo nome da carta, no singular.
-fn is_one(cards: &[CollectionCard]) -> bool {
+pub(super) fn is_one(cards: &[CollectionCard]) -> bool {
     let Totals {
         copies, proxies, ..
     } = copies(cards);
@@ -221,7 +221,8 @@ pub(super) fn watch_typed(screen: Screen) {
             let is_stepping = screen.stepping.read().as_ref() == Some(&id);
             is_listed && is_stepping && !is_viewing && !screen.picking.is_open()
         } else {
-            is_viewing && *edits.at.read() == id && !screen.moving().is_open()
+            let is_covered = screen.moving().is_open() || screen.editing().is_open();
+            is_viewing && *edits.at.read() == id && !is_covered
         };
         if !is_there {
             abandon(screen);
@@ -487,9 +488,12 @@ pub(super) fn line_number(
 
 /// Quanto o dedo tem de parar, em milissegundos, depois de tirar a última cópia.
 const PAUSE: f64 = 600.0;
+/// Quem não para prolonga a pausa, mas não mais do que isto: a página não fica presa.
+const LONGEST_REST: f64 = 3500.0;
 
 thread_local! {
-    static QUIET_UNTIL: Cell<f64> = const { Cell::new(0.0) };
+    /// Até quando os toques não valem, e até quando isso se pode prolongar.
+    static QUIET_UNTIL: Cell<(f64, f64)> = const { Cell::new((0.0, 0.0)) };
     /// A janela em que se tocou num botão por último, e até quando o toque que sobra seria dela.
     static TAPPED: RefCell<Option<(f64, web_sys::Element)>> = const { RefCell::new(None) };
     /// O toque de agora vem de um dedo? O do teclado e o do leitor de tela não têm nenhum.
@@ -498,17 +502,19 @@ thread_local! {
 
 /// A linha vai sumir com o dedo em cima dela: o toque que sobra cairia no que tomar o lugar.
 pub(super) fn quiet() {
-    QUIET_UNTIL.set(Date::now() + PAUSE);
+    let now = Date::now();
+    QUIET_UNTIL.set((now + PAUSE, now + LONGEST_REST));
 }
 
 /// Joga fora os toques que sobram, antes de qualquer botão os ver. O teclado não perde nenhum.
 pub(super) fn drop_loose_taps() {
     let drop = Closure::<dyn Fn(ev::MouseEvent)>::new(|event: ev::MouseEvent| {
         HAS_FINGER.set(event.detail() > 0);
-        if event.detail() > 0 && Date::now() < QUIET_UNTIL.get() {
+        let (until, longest) = QUIET_UNTIL.get();
+        if event.detail() > 0 && Date::now() < until {
+            QUIET_UNTIL.set((longest.min(Date::now() + PAUSE), longest));
             event.stop_propagation();
             event.prevent_default();
-            quiet();
             return;
         }
         if event.detail() > 0 {
@@ -524,7 +530,10 @@ pub(super) fn drop_loose_taps() {
                 event.prevent_default();
                 return;
             }
-            TAPPED.set(tapped_dialog(&event).map(|dialog| (Date::now() + PAUSE, dialog)));
+            // Um toque ao lado dos botões não solta a que ainda vai fechar.
+            if let Some(dialog) = tapped_dialog(&event) {
+                TAPPED.set(Some((Date::now() + PAUSE, dialog)));
+            }
         }
     });
     let document = document();
@@ -582,20 +591,22 @@ fn ask_where(screen: Screen, cards: Vec<CollectionCard>) {
     screen.moving().open();
 }
 
-/// O banco saiu e voltou com a janela de mover aberta: ela fecha, e a página diz. A que cria um
-/// local por cima dela fica: o nome se confere na hora de gravar.
+/// O banco saiu e voltou com a janela de mover, ou a de editar, aberta: ela fecha, e a página diz.
+/// A que cria um local por cima dela fica: o nome se confere na hora de gravar.
 pub(super) fn watch_lost(screen: Screen) {
     let failure = expect_context::<Notices>().failure;
-    let (moving, places) = (screen.moving(), screen.places());
+    let (moving, places, editing) = (screen.moving(), screen.places(), screen.editing());
     places.on_lost(move || {
-        if moving.is_open() {
+        if moving.is_open() || editing.is_open() {
             places.void.set(Some(String::new()));
         }
     });
     Effect::new(move || {
         let born = places.void.get().filter(|_| !places.is_open());
         if let Some(born) = born {
+            // Só a que está aberta ouve.
             moving.close();
+            editing.close();
             say_lost(failure, born);
         }
     });
@@ -729,7 +740,7 @@ fn new_place(
 }
 
 /// Sai da seleção, se ela está aberta, e então roda `action`.
-fn leave_picking(screen: Screen, action: impl FnOnce() + 'static) {
+pub(super) fn leave_picking(screen: Screen, action: impl FnOnce() + 'static) {
     if untrack(|| screen.picking.is_open()) {
         screen.picking.close_then(action);
     } else {
@@ -755,6 +766,7 @@ pub(super) fn viewer_panel(screen: Screen) -> AnyView {
     let edits = screen.edits();
     let can = Signal::derive(move || edits.is_free());
     let on_move = move || ask_where(screen, card().into_iter().collect());
+    let on_edit = move || screen.editing().open(screen, card().into_iter().collect());
     let on_remove = move || {
         remove(screen, card().into_iter().collect());
         screen.viewer.get_value().close();
@@ -765,6 +777,7 @@ pub(super) fn viewer_panel(screen: Screen) -> AnyView {
             {steps(screen, at.into(), false)}
             <div class="dialog-buttons">
                 {still_button("button primary", None, can, on_move, "Mover")}
+                {still_button("button outline", None, can, on_edit, "Editar")}
                 {still_button("button outline", None, can, on_remove, "Remover")}
             </div>
             {undo_bar(screen)}
@@ -833,7 +846,7 @@ pub(super) fn pick_button(screen: Screen) -> AnyView {
     button.into_any()
 }
 
-/// A marcada que muda de número ou de local, ou some, sai da seleção: não é mais o que se marcou.
+/// A marcada que muda, ou some, sai da seleção: não é mais o que se marcou.
 pub(super) fn unpick_changed(screen: Screen) {
     let Screen { read, picked, .. } = screen;
     Effect::new(move |old: Option<Option<Arc<Cards>>>| {
@@ -887,6 +900,7 @@ pub(super) fn pick_bar(screen: Screen) -> AnyView {
         leave_picking(screen, move || remove(screen, cards));
     };
     let on_move = move || ask_where(screen, cards.get_untracked());
+    let on_edit = move || screen.editing().open(screen, cards.get_untracked());
     let access = expect_context::<Notices>().access;
     // O Esc de uma janela é dela, e o de um campo limpa o texto. Segurar a tecla fecha a janela
     // e continua chegando aqui: a repetição não conta.
@@ -909,7 +923,7 @@ pub(super) fn pick_bar(screen: Screen) -> AnyView {
         screen.picked.set(ids.collect());
     });
     view! {
-        <div class="pick-bar" role="toolbar" aria-label="Seleção">
+        <div class="pick-bar card-picks" role="toolbar" aria-label="Seleção">
             <p>
                 <span role="status">{label}</span>
                 {saving(edits)}
@@ -919,6 +933,7 @@ pub(super) fn pick_bar(screen: Screen) -> AnyView {
             <Button kind=ButtonKind::Ghost on_click=move || screen.picking.close()>
                 "Cancelar"
             </Button>
+            {still_button("button outline", None, can, on_edit, "Editar")}
             {still_button("button primary", None, can, on_move, "Mover")}
         </div>
     }

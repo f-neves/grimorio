@@ -40,6 +40,10 @@ use crate::{
 };
 
 mod act;
+mod card_change;
+mod card_edition;
+mod card_window;
+pub(crate) mod card_work;
 mod change;
 mod place_name;
 mod place_order;
@@ -50,6 +54,7 @@ use act::{
     close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button, undo_bar,
     unpick_changed, viewer_panel, watch_lost, watch_typed,
 };
+use card_window::{CardWindow, card_window};
 use change::{Away, Edits, focus_bar};
 use places::{PlaceWindow, create_button, menu_button, place_window};
 
@@ -198,14 +203,19 @@ pub(crate) fn collection_view(
             late.track();
         },
         move || {
+            let lost = changes.lost.get_untracked();
             let reply = store.with_value(|store| store.shelves());
-            Box::pin(async move { reply.await.map(|shelves| (shelves, false)) })
+            Box::pin(async move {
+                let shelves = reply.await?;
+                changes.shelved.set(lost);
+                Ok((shelves, false))
+            })
         },
         |put| put(),
     );
     Edits::connect(stores.cards.clone(), changes);
     match place {
-        None => shelves_screen(shelves, changes.lost, tries),
+        None => shelves_screen(shelves, changes, tries),
         Some(place) => {
             let labels = tag_labels(again, stores);
             place_screen(place, store, labels, shelves, changes, tries, late)
@@ -306,17 +316,19 @@ fn tag_label(labels: Labels, key: &str) -> String {
 
 fn shelves_screen(
     shelves: RwSignal<Found<Shelves>>,
-    lost: RwSignal<u32>,
+    changes: Changes,
     tries: RwSignal<u32>,
 ) -> AnyView {
     drop_loose_taps();
-    let window = PlaceWindow::new(shelves, lost);
+    let window = PlaceWindow::new(shelves, changes.lost);
     // Reler e achar o mesmo não refaz os blocos: o foco sairia do lugar.
     let shown = Memo::new(move |_| match shelves.get() {
         Found::Ready(shelves, _) => Found::Ready(shelves, None),
         other => other,
     });
     let access = expect_context::<Notices>().access;
+    // O menu se decide olhando os locais.
+    let can = Memo::new(move |_| !access.is_coming() && !changes.has_old_shelves());
     let error = move || {
         let shelves = shelves.read();
         ready(&shelves)?;
@@ -340,7 +352,7 @@ fn shelves_screen(
             }
             .into_any()
         }
-        Found::Ready(shelves, _) => shelf_grid(&shelves, window),
+        Found::Ready(shelves, _) => shelf_grid(&shelves, window, can),
     };
     view! {
         <ScreenHeader title="Coleção"/>
@@ -352,7 +364,7 @@ fn shelves_screen(
     .into_any()
 }
 
-fn shelf_grid(shelves: &Shelves, window: PlaceWindow) -> AnyView {
+fn shelf_grid(shelves: &Shelves, window: PlaceWindow, can: Memo<bool>) -> AnyView {
     let Shelves {
         locations,
         unplaced,
@@ -367,7 +379,7 @@ fn shelf_grid(shelves: &Shelves, window: PlaceWindow) -> AnyView {
             &location.name,
             cover,
             location.totals,
-            Some(menu_button(window, location)),
+            Some(menu_button(window, location, can)),
         )
     };
     view! {
@@ -483,9 +495,18 @@ struct Screen {
     /// A seleção de várias, que o voltar desfaz.
     picking: Modal,
     picked: RwSignal<BTreeSet<String>>,
-    /// A janela de mover, com a que cria um local para onde ir, e o que ela move.
-    moving: StoredValue<(Modal, PlaceWindow)>,
+    windows: StoredValue<Windows>,
+    /// As cartas da janela aberta.
     target: RwSignal<Vec<CollectionCard>>,
+}
+
+/// As janelas que mudam as cartas.
+#[derive(Clone, Copy)]
+struct Windows {
+    moving: Modal,
+    /// A que cria um local para onde mover.
+    places: PlaceWindow,
+    editing: CardWindow,
 }
 
 impl Screen {
@@ -494,11 +515,15 @@ impl Screen {
     }
 
     fn moving(self) -> Modal {
-        self.moving.get_value().0
+        self.windows.get_value().moving
+    }
+
+    fn editing(self) -> CardWindow {
+        self.windows.get_value().editing
     }
 
     fn places(self) -> PlaceWindow {
-        self.moving.get_value().1
+        self.windows.get_value().places
     }
 
     /// A linha, também a que saiu da lista com a carta ampliada.
@@ -832,7 +857,11 @@ fn place_screen(
         stepping: RwSignal::new(None),
         picking: Modal::new(),
         picked: RwSignal::new(BTreeSet::new()),
-        moving: StoredValue::new((Modal::new(), PlaceWindow::new(shelves, changes.lost))),
+        windows: StoredValue::new(Windows {
+            moving: Modal::new(),
+            places: PlaceWindow::new(shelves, changes.lost),
+            editing: CardWindow::new(),
+        }),
         target: RwSignal::new(Vec::new()),
     };
     screen.set_value(Some(this));
@@ -845,14 +874,15 @@ fn place_screen(
     draw(this, place, tries)
 }
 
-/// Com a carta fechada, o foco vai para a linha dela, para a que ficou no lugar ou, se ela saiu da
-/// coleção, para a barra do desfazer.
+/// Com a carta fechada, o foco vai para a linha dela ou, se uma mudança a tirou da lista, para a
+/// barra do desfazer. Sem mudança, vai para a que ficou no lugar.
 fn on_viewer_closed(this: Screen) {
     let edits = this.edits();
     let viewer = this.viewer.get_value();
     viewer.on_closed(move |id| {
         let has_done = edits.done.with_untracked(Option::is_some);
-        let is_gone = has_done && untrack(|| this.card(&id)).is_none();
+        // Fora da coleção, em outro local ou escondida pelo filtro: a vizinha seria outra carta.
+        let is_gone = has_done && this.spot(&id).is_none();
         match this.near(&id).filter(|_| !is_gone) {
             Some(spot) => this.focus(spot),
             None if has_done => focus_bar(),
@@ -977,6 +1007,7 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
             more=Callback::new(move |()| viewer_panel(screen))
         />
         {move_dialog(screen)}
+        {card_window(screen)}
         {place_window(screen.places())}
         <p class="unseen found" role="status">
             {said}
@@ -1270,7 +1301,13 @@ fn kind_choices(screen: Screen, kinds: &Kinds) -> AnyView {
 }
 
 fn viewer_of(edits: Edits, listed: Memo<Listed>) -> Viewer {
-    let Edits { read, at, away, .. } = edits;
+    let Edits {
+        read,
+        at,
+        away,
+        moved,
+        ..
+    } = edits;
     // Só se calcula com a carta aberta.
     let order = Memo::new(move |old: Option<&Vec<String>>| {
         let (read, listed) = (read.read(), listed.read());
@@ -1283,12 +1320,12 @@ fn viewer_of(edits: Edits, listed: Memo<Listed>) -> Viewer {
             .collect();
         // A carta à vista que saiu da lista fica onde estava, até a pessoa andar ou fechar.
         let at = at.read();
-        let away = away.read();
-        // A que se juntou a outra, de outro local, tinha outra chave.
-        let was = away.as_ref().map(|away| &away.was);
+        // A que se juntou a outra tinha outra chave. O filtro pode esconder a nova.
+        let moved = moved.get_value().filter(|moved| moved.after == *at);
+        let is_it =
+            |id: &String| *id == *at || moved.as_ref().is_some_and(|moved| moved.before == *id);
         if !order.contains(&*at)
-            && let Some(last) =
-                old.and_then(|old| old.iter().position(|id| *id == *at || Some(id) == was))
+            && let Some(last) = old.and_then(|old| old.iter().position(is_it))
         {
             order.insert(last.min(order.len()), at.clone());
         }

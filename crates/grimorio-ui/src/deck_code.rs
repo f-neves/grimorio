@@ -27,6 +27,7 @@ use wasm_bindgen_futures::JsFuture;
 use crate::{
     backup::{BackupView, import_backup},
     collection_view::{
+        card_work::{CardWork, card_work},
         collection_view,
         place_work::{Work, place_work},
     },
@@ -113,10 +114,19 @@ pub(crate) struct Changes {
     /// Quantas dessas vezes outro pode ter mudado as linhas: o banco saiu e voltou, ou entrou um
     /// backup. Até reler, nada se muda.
     pub(crate) lost: RwSignal<u32>,
+    /// O `lost` de quando se leram os locais que estão na tela.
+    pub(crate) shelved: RwSignal<u32>,
     /// Quantos lotes de fichas já chegaram da internet. Lê com calma: vem um por segundo.
     pub(crate) arrived: RwSignal<u32>,
     /// Quantas buscas de fichas estão em curso.
     pub(crate) fetching: RwSignal<u32>,
+}
+
+impl Changes {
+    /// Os locais da tela podem ser de antes de o banco sair e voltar?
+    pub(crate) fn has_old_shelves(self) -> bool {
+        self.shelved.get() != self.lost.get()
+    }
 }
 
 /// Desenha a coleção: os locais, ou as cartas de um lugar.
@@ -134,19 +144,32 @@ async fn collection_code() -> Result<CollectionView, SplitLoaderError> {
     Ok(collection_view)
 }
 
-/// Desenha o que muda os locais.
-pub(crate) type EditView = fn(Work) -> AnyView;
+/// Desenha o que muda a coleção.
+#[derive(Clone, Copy)]
+pub(crate) struct EditView {
+    /// Os locais.
+    pub(crate) places: fn(Work) -> AnyView,
+    /// O que as cartas são.
+    pub(crate) cards: fn(CardWork) -> AnyView,
+}
+
+fn edit_view() -> EditView {
+    EditView {
+        places: place_work,
+        cards: card_work,
+    }
+}
 
 #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
 #[wasm_split(edit, wasm_split_path = leptos::wasm_split, fallible)]
 fn edit_code() -> Result<EditView, SplitLoaderError> {
-    Ok(place_work)
+    Ok(edit_view())
 }
 
 #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 #[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
 async fn edit_code() -> Result<EditView, SplitLoaderError> {
-    Ok(place_work)
+    Ok(edit_view())
 }
 
 /// Por que o pedaço não veio.
@@ -382,6 +405,7 @@ impl CollectionCode {
                 again: RwSignal::new(0),
                 lost: RwSignal::new(0),
                 arrived: RwSignal::new(0),
+                shelved: RwSignal::new(0),
                 fetching: RwSignal::new(0),
             },
         }

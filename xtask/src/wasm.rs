@@ -51,6 +51,9 @@ use std::path::{Path, PathBuf};
 /// foi de 87.971 a 98.456. O `split-edit` nasceu com 18.670, só com o nome, e foi a cerca de
 /// 73.300 com o menu do local, a lista de ordenar e a exclusão: a coleção não cresceu com eles.
 /// E a cerca de 76.500 com o nome conferido no banco antes de gravar, e a pausa do toque no menu.
+/// E a cerca de 153.300 com o que as cartas são: condição, acabamento, edição, etiquetas, proxy e
+/// troca, com a escolha entre as edições e o aviso das etiquetas que a cópia perde. Ele também só
+/// vem no primeiro toque.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
@@ -59,24 +62,25 @@ const MAX_BYTES: [(&str, u64); 11] = [
     ("grimorio-web-chunk", 101_000),
     ("grimorio-web-split-data", 281_000),
     ("grimorio-web-split-deck", 509_000),
-    ("grimorio-web-split-edit", 78_000),
+    ("grimorio-web-split-edit", 157_000),
     ("grimorio-web", 834_000),
     ("page-chunk", 102_000),
     ("page-split-data", 281_000),
     ("page-split-deck", 488_000),
-    ("page-split-edit", 78_000),
+    ("page-split-edit", 157_000),
     ("page", 809_000),
     ("store-worker", 2_014_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
 /// no tamanho de cada arquivo.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_296_000), ("page", 2_245_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_405_000), ("page", 2_354_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.
-/// Foi de 564.904 com os locais. Até o fim das mudanças da coleção, no máximo 590.000.
-const MAX_OPENING: [(&str, u64); 2] = [("grimorio-web", 577_000), ("page", 578_000)];
+/// Era de 564.904 com os locais, e foi a cerca de 589.000 com o botão e a janela de editar, e com
+/// o que confere os locais quando o banco sai e volta. Aqui, no máximo 596.000.
+const MAX_OPENING: [(&str, u64); 2] = [("grimorio-web", 596_000), ("page", 596_000)];
 
 /// O pedaço da tela da coleção, que só tem teto junto com os comuns dele.
 const COLLECTION: &str = "-split-collection-";
