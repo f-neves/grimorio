@@ -13,6 +13,7 @@ use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
 use super::{
     Found,
+    act::opens_window,
     change::{Bank, Errand},
     place_name::name_form,
     place_order::order_form,
@@ -386,6 +387,8 @@ impl Rest {
     /// O menu dá lugar a outra coisa.
     pub(super) fn start(self) {
         self.0.set_value(Date::now() + PAUSE);
+        // A janela pode encolher, e o toque que sobra cair fora dela e a fechar.
+        opens_window();
     }
 }
 
@@ -410,9 +413,17 @@ pub(crate) fn place_work(work: Work) -> AnyView {
 
 /// O conteúdo de uma janela que o menu troca, com o gesto que sobra jogado fora.
 pub(super) fn rested(Rest(rest): Rest, inside: impl Fn() -> AnyView + Send + 'static) -> AnyView {
+    let is_loose =
+        move |event: &ev::MouseEvent| event.detail() > 0 && Date::now() < rest.get_value();
+    // A lista de escolher abre, e o campo recebe o foco, antes do clique.
+    let on_press = move |event: ev::MouseEvent| {
+        if is_loose(&event) {
+            event.prevent_default();
+        }
+    };
     // Antes de qualquer botão da janela.
     let on_click = move |event: ev::MouseEvent| {
-        if event.detail() > 0 && Date::now() < rest.get_value() {
+        if is_loose(&event) {
             event.stop_propagation();
             event.prevent_default();
         }
@@ -424,7 +435,12 @@ pub(super) fn rested(Rest(rest): Rest, inside: impl Fn() -> AnyView + Send + 'st
         }
     };
     view! {
-        <div class="place-work" on:click:capture=on_click on:keydown:capture=on_key>
+        <div
+            class="place-work"
+            on:mousedown:capture=on_press
+            on:click:capture=on_click
+            on:keydown:capture=on_key
+        >
             {inside}
         </div>
     }

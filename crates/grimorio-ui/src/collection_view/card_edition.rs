@@ -16,8 +16,8 @@ use super::{
 };
 use crate::{
     add_card::{
-        Cards, choices, edition_label, finish_doubt, finishes, focus_on, may_search_again, picker,
-        trouble,
+        Cards, choices, edition_label, finish_doubt, finishes, focus_on, keep_edition,
+        may_search_again, picker, trouble,
     },
     collection_list::finish_label,
     deck_code::{Code, DeckCode},
@@ -71,7 +71,7 @@ impl Card {
 }
 
 /// Procura as edições. Se só há o nome, acha antes a carta.
-async fn search(cards: Cards, card: Card) -> State {
+async fn search(cards: Cards, card: Card, chosen: Option<Edition>) -> State {
     let (oracle_id, now) = match card.oracle_id {
         Some(oracle_id) => (oracle_id, card.now),
         None => match find(cards, card.name).await {
@@ -88,10 +88,13 @@ async fn search(cards: Cards, card: Card) -> State {
         Some(error) => (trouble(error), may_search_again(error)),
         None => ("", false),
     };
-    let editions = match &now {
+    let mut editions = match &now {
         Some(now) => choices(now, Some(&found)),
         None => found.editions,
     };
+    if let Some(chosen) = chosen {
+        keep_edition(&mut editions, chosen);
+    }
     if editions.is_empty() {
         let text = if text.is_empty() {
             "Não achei nenhuma edição em papel desta carta.".to_owned()
@@ -158,12 +161,17 @@ pub(super) fn edition_form(work: CardWork, cards: Vec<CollectionCard>) -> AnyVie
             return;
         };
         state.set(State::Searching);
-        let card = match chosen.get() {
-            Some(card) => Card::found(card),
-            None => Card::of(&first),
+        let kept = picked.edition.get_untracked();
+        let card = match (chosen.get(), &kept) {
+            (Some(card), _) => Card::found(card),
+            // A que se escolheu já diz de que carta é: não se procura pelo nome outra vez.
+            (None, Some(kept)) if first.oracle_id.is_none() => Card::found(kept.card.clone()),
+            (None, _) => Card::of(&first),
         };
         let cards = Cards::new(found);
-        spawn_local_scoped_with_cancellation(async move { state.set(search(cards, card).await) });
+        spawn_local_scoped_with_cancellation(
+            async move { state.set(search(cards, card, kept).await) },
+        );
     });
     let retry = move || {
         focus_on(".edition-form");
@@ -253,8 +261,8 @@ fn which(found: Vec<FoundCard>, chosen: RwSignal<Option<FoundCard>>) -> AnyView 
 /// O que se escolheu na janela. Fica também quando a busca se repete.
 #[derive(Clone, Copy)]
 struct Picked {
-    /// A edição, pela impressão.
-    printing: RwSignal<Option<String>>,
+    /// A edição, se não é a que a carta já tem.
+    edition: RwSignal<Option<Edition>>,
     finish: RwSignal<CardFinish>,
     copies: RwSignal<String>,
 }
@@ -263,7 +271,7 @@ impl Picked {
     fn new(cards: &[CollectionCard]) -> Self {
         let first = cards.first();
         Self {
-            printing: RwSignal::new(first.and_then(|card| card.printing_id.clone())),
+            edition: RwSignal::new(None),
             finish: RwSignal::new(first.map_or_default(|card| card.finish)),
             copies: every_copy(cards),
         }
@@ -283,8 +291,9 @@ fn edition_fields(
         let mut ids = editions.iter().map(|edition| &edition.card.printing.id);
         ids.position(|id| Some(id) == wanted)
     };
-    // A escolhida pode não ter vindo desta vez.
-    let at = place_of(picked.printing.read_untracked().as_ref()).or_else(|| place_of(now.as_ref()));
+    let chosen = picked.edition.get_untracked();
+    let chosen = chosen.map(|edition| edition.card.printing.id);
+    let at = place_of(chosen.as_ref().or(now.as_ref()));
     let at = RwSignal::new(at.unwrap_or_default());
     let editions = StoredValue::new(editions);
     let edition_at = move |at: usize| editions.with_value(|editions| editions.get(at).cloned());
@@ -341,8 +350,7 @@ fn edition_fields(
             at.into(),
             Callback::new(move |chosen| {
                 at.set(chosen);
-                let id = edition_at(chosen).map(|edition| edition.card.printing.id);
-                picked.printing.set(id);
+                picked.edition.set(edition_at(chosen));
             }),
         )}
         {picker(

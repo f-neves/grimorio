@@ -1,4 +1,4 @@
-//! O que a pessoa toca para mudar a coleção: o "− n +", a janela de mover, a seleção de várias e
+//! O que a pessoa toca para mudar a coleção: o "− n +", a seleção de várias e
 //! a barra do desfazer.
 
 use std::{
@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use grimorio_core::collection::{CollectionCard, Location, LocationId, SomeCopies, Totals};
+use grimorio_core::collection::{CollectionCard, Totals};
 use js_sys::Date;
 use leptos::{
     ev,
@@ -25,11 +25,10 @@ use super::{
 use crate::{
     Notices,
     collection_list::{Cards, by_key, copies, counted},
-    dialogs::{Dialog, Placement},
     filters::mark_button,
     icons,
     modal::Modal,
-    parts::{Button, ButtonKind, Icon, MAX_QUANTITY, Stepper, typed_quantity},
+    parts::{Button, ButtonKind, Icon, MAX_QUANTITY, typed_quantity},
     row_window::focus_in_place,
 };
 
@@ -69,7 +68,7 @@ pub(super) fn is_one(cards: &[CollectionCard]) -> bool {
 }
 
 /// O que se diz quando elas voltam ao que eram.
-fn back(screen: Screen, cards: &[CollectionCard], name: &str, is_one: bool) -> String {
+pub(super) fn back(screen: Screen, cards: &[CollectionCard], name: &str, is_one: bool) -> String {
     let verb = if is_one { "voltou" } else { "voltaram" };
     let from = cards.first().and_then(|card| card.location.as_ref());
     if cards.iter().any(|card| card.location.as_ref() != from) {
@@ -109,7 +108,7 @@ fn still_button(
 }
 
 /// A última mudança ainda não tem resposta, ou não se sabe se ela entrou. Só aparece se demora.
-fn saving(edits: Edits) -> impl Fn() -> Option<AnyView> + Copy {
+pub(super) fn saving(edits: Edits) -> impl Fn() -> Option<AnyView> + Copy {
     move || {
         let text = if is_saving() {
             "Gravando…"
@@ -490,10 +489,16 @@ pub(super) fn line_number(
 const PAUSE: f64 = 600.0;
 /// Quem não para prolonga a pausa, mas não mais do que isto: a página não fica presa.
 const LONGEST_REST: f64 = 3500.0;
+/// Até onde um toque ainda é no mesmo ponto que o de antes, em px.
+const SPOT: i32 = 24;
 
 thread_local! {
     /// Até quando os toques não valem, e até quando isso se pode prolongar.
     static QUIET_UNTIL: Cell<(f64, f64)> = const { Cell::new((0.0, 0.0)) };
+    /// Onde foi o último toque que valeu. `None` se veio do teclado.
+    static LAST_TAP: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    /// Onde se tocou para abrir a última janela, e até quando o toque que sobra seria dela.
+    static OPENED_AT: Cell<(f64, (i32, i32))> = const { Cell::new((0.0, (0, 0))) };
     /// A janela em que se tocou num botão por último, e até quando o toque que sobra seria dela.
     static TAPPED: RefCell<Option<(f64, web_sys::Element)>> = const { RefCell::new(None) };
     /// O toque de agora vem de um dedo? O do teclado e o do leitor de tela não têm nenhum.
@@ -506,44 +511,89 @@ pub(super) fn quiet() {
     QUIET_UNTIL.set((now + PAUSE, now + LONGEST_REST));
 }
 
+/// O toque de agora abre uma janela: os que sobram dele cairiam no mesmo ponto, dentro dela. Em
+/// outro ponto o toque é de propósito, e vale na hora. Do teclado não sobra nenhum.
+pub(super) fn opens_window() {
+    let left = LAST_TAP.get().map(|at| (Date::now() + PAUSE, at));
+    OPENED_AT.set(left.unwrap_or_default());
+}
+
+/// É o que sobra do toque que abriu a janela?
+fn is_leftover((x, y): (i32, i32)) -> bool {
+    let (until, at) = OPENED_AT.get();
+    Date::now() < until && (at.0 - x).pow(2) + (at.1 - y).pow(2) <= SPOT.pow(2)
+}
+
+fn is_quiet() -> bool {
+    Date::now() < QUIET_UNTIL.get().0
+}
+
+/// A janela fechou com o toque anterior: este cairia no que estava por baixo dela.
+fn is_under_closed() -> bool {
+    TAPPED.with_borrow(|tapped| {
+        let tapped = tapped.as_ref();
+        tapped.is_some_and(|(until, dialog)| Date::now() < *until && !dialog.has_attribute("open"))
+    })
+}
+
+fn spot(event: &ev::MouseEvent) -> (i32, i32) {
+    (event.client_x(), event.client_y())
+}
+
+/// O dedo desce: a lista de escolher abre, e o campo recebe o foco e chama o teclado, antes do
+/// clique.
+fn on_press(event: &ev::MouseEvent) {
+    if is_quiet() || is_leftover(spot(event)) || is_under_closed() {
+        event.prevent_default();
+    }
+}
+
+fn on_tap(event: &ev::MouseEvent) {
+    // O teclado e o leitor de tela não têm dedo.
+    let has_finger = event.detail() > 0;
+    HAS_FINGER.set(has_finger);
+    if !has_finger {
+        LAST_TAP.set(None);
+        return;
+    }
+    let is_quiet = is_quiet();
+    if is_quiet {
+        let (_, longest) = QUIET_UNTIL.get();
+        QUIET_UNTIL.set((longest.min(Date::now() + PAUSE), longest));
+    }
+    if is_quiet || is_leftover(spot(event)) || is_under_closed() {
+        event.stop_propagation();
+        event.prevent_default();
+        return;
+    }
+    // Um toque ao lado dos botões não solta a que ainda vai fechar.
+    if let Some(dialog) = tapped_dialog(event) {
+        TAPPED.set(Some((Date::now() + PAUSE, dialog)));
+    }
+    LAST_TAP.set(Some(spot(event)));
+}
+
 /// Joga fora os toques que sobram, antes de qualquer botão os ver. O teclado não perde nenhum.
 pub(super) fn drop_loose_taps() {
     let drop = Closure::<dyn Fn(ev::MouseEvent)>::new(|event: ev::MouseEvent| {
-        HAS_FINGER.set(event.detail() > 0);
-        let (until, longest) = QUIET_UNTIL.get();
-        if event.detail() > 0 && Date::now() < until {
-            QUIET_UNTIL.set((longest.min(Date::now() + PAUSE), longest));
-            event.stop_propagation();
-            event.prevent_default();
-            return;
-        }
-        if event.detail() > 0 {
-            let is_left = TAPPED.with_borrow(|tapped| {
-                let tapped = tapped.as_ref();
-                tapped.is_some_and(|(until, dialog)| {
-                    Date::now() < *until && !dialog.has_attribute("open")
-                })
-            });
-            // A janela fechou com o toque anterior: este cairia no que estava por baixo dela.
-            if is_left {
-                event.stop_propagation();
-                event.prevent_default();
-                return;
-            }
-            // Um toque ao lado dos botões não solta a que ainda vai fechar.
-            if let Some(dialog) = tapped_dialog(&event) {
-                TAPPED.set(Some((Date::now() + PAUSE, dialog)));
-            }
+        if event.type_() == "click" {
+            on_tap(&event);
+        } else {
+            on_press(&event);
         }
     });
     let document = document();
     let handler = drop.as_ref().unchecked_ref();
-    let _ = document.add_event_listener_with_callback_and_bool("click", handler, true);
+    for kind in ["mousedown", "click"] {
+        let _ = document.add_event_listener_with_callback_and_bool(kind, handler, true);
+    }
     let kept = StoredValue::new_local((document, drop));
     on_cleanup(move || {
         kept.try_update_value(|(document, drop)| {
             let handler = drop.as_ref().unchecked_ref();
-            let _ = document.remove_event_listener_with_callback_and_bool("click", handler, true);
+            for kind in ["mousedown", "click"] {
+                let _ = document.remove_event_listener_with_callback_and_bool(kind, handler, true);
+            }
         });
     });
 }
@@ -554,7 +604,8 @@ fn tapped_dialog(event: &ev::MouseEvent) -> Option<web_sys::Element> {
     target.closest("button").ok()??.closest("dialog").ok()?
 }
 
-/// O toque fora do "− n +" o fecha, se não há número escrito.
+/// O toque fora do "− n +" o fecha, se não há número escrito. A janela de pôr uma carta o fecha
+/// sempre: ela muda o número da linha.
 pub(super) fn close_steps(screen: Screen) {
     let stepping = screen.stepping;
     let typed = screen.edits().typed;
@@ -571,6 +622,12 @@ pub(super) fn close_steps(screen: Screen) {
         }
     });
     on_cleanup(move || listener.remove());
+    let adding = screen.windows.get_value().adding;
+    Effect::new(move || {
+        if adding.is_open() {
+            stepping.set(None);
+        }
+    });
 }
 
 fn remove(screen: Screen, cards: Vec<CollectionCard>) {
@@ -588,6 +645,7 @@ fn remove(screen: Screen, cards: Vec<CollectionCard>) {
 fn ask_where(screen: Screen, cards: Vec<CollectionCard>) {
     screen.target.set(cards);
     screen.places().void.set(None);
+    opens_window();
     screen.moving().open();
 }
 
@@ -610,133 +668,6 @@ pub(super) fn watch_lost(screen: Screen) {
             say_lost(failure, born);
         }
     });
-}
-
-pub(super) fn move_dialog(screen: Screen) -> AnyView {
-    let title = Signal::derive(move || format!("Mover {}", what(&screen.target.read())));
-    view! {
-        <Dialog modal=screen.moving() title placement=Placement::Sheet>
-            {move || move_choices(screen)}
-        </Dialog>
-    }
-    .into_any()
-}
-
-fn move_choices(screen: Screen) -> AnyView {
-    let cards = screen.target.get();
-    let edits = screen.edits();
-    let most = match &*cards {
-        [card] => card.quantity,
-        _ => 1,
-    };
-    let value = RwSignal::new(most.to_string());
-    let count = move || typed_quantity(&value.read()).filter(|count| (1..=most).contains(count));
-    let can = Signal::derive(move || edits.is_free());
-    let choose = Callback::new(move |(to, place): (Option<LocationId>, String)| {
-        let cards = screen.target.get_untracked();
-        if !can.get_untracked() {
-            return;
-        }
-        let name = what(&cards);
-        let part = untrack(count).filter(|count| *count < most);
-        let mut undone = back(screen, &cards, &name, is_one(&cards));
-        let (change, copies) = if let ([card], Some(quantity)) = (&*cards, part) {
-            let card = card.id.clone();
-            let some = SomeCopies { card, quantity };
-            let copies = counted(quantity.into(), "cópia", "cópias");
-            let part = format!("{copies} de {name}");
-            undone = back(screen, &cards, &part, quantity == 1);
-            (Change::Split(some, to), format!(", {copies}"))
-        } else {
-            let ids = cards.iter().map(|card| card.id.clone()).collect();
-            (Change::Move(ids, to), String::new())
-        };
-        let done = format!("{name}{copies}: agora {place}");
-        let words = Words { done, undone };
-        let was = cards.iter().map(Line::of).collect();
-        let void = screen.places().void;
-        screen.moving().close_then(move || {
-            if void.with_untracked(Option::is_some) {
-                return;
-            }
-            leave_picking(screen, move || edits.push(change, name, words, was));
-        });
-    });
-    let mut places = vec![(None, "Sem local".to_owned(), "sem local".to_owned())];
-    if let Some(shelves) = ready(&edits.shelves.read_untracked()) {
-        places.extend(shelves.locations.iter().map(|location| {
-            let name = location.name.clone();
-            (
-                Some(location.id.clone()),
-                name.clone(),
-                format!("em {name}"),
-            )
-        }));
-    }
-    // Onde todas já estão não é para onde ir.
-    places.retain(|(to, ..)| cards.iter().any(|card| card.location != *to));
-    let rows = places.into_iter().map(|(to, name, place)| {
-        view! {
-            <button
-                type="button"
-                class="action"
-                disabled=move || count().is_none()
-                aria-disabled=move || (!can.get()).to_string()
-                on:click=move |_| choose.run((to.clone(), place.clone()))
-            >
-                <Icon path=icons::BOOKMARK/>
-                <span>{name}</span>
-            </button>
-        }
-        .into_any()
-    });
-    let rows: Vec<AnyView> = rows.collect();
-    let how_many = (most > 1).then(|| {
-        view! {
-            <p class="deck-hint">{format!("Quantas das {most} cópias")}</p>
-            <Stepper value before=most/>
-        }
-    });
-    view! {
-        {how_many}
-        <div class="actions places">
-            {new_place(screen, can, Signal::derive(move || count().is_some()), choose)}
-            {rows}
-        </div>
-        <Button kind=ButtonKind::Outline on_click=move || screen.moving().close()>
-            "Cancelar"
-        </Button>
-    }
-    .into_any()
-}
-
-/// Cria um local, por cima da janela de mover, e leva as cartas a ele.
-fn new_place(
-    screen: Screen,
-    can: Signal<bool>,
-    has_count: Signal<bool>,
-    choose: Callback<(Option<LocationId>, String)>,
-) -> AnyView {
-    let created = Callback::new(move |new: Location| {
-        if can.get_untracked() {
-            choose.run((Some(new.id), format!("em {}", new.name)));
-        } else {
-            // Ele entra na lista, e espera um toque.
-            screen.target.update(|_| ());
-        }
-    });
-    view! {
-        <button
-            type="button"
-            class="action"
-            disabled=move || !has_count.get()
-            on:click=move |_| screen.places().create_and(created)
-        >
-            <Icon path=icons::PLUS/>
-            <span>"Novo local…"</span>
-        </button>
-    }
-    .into_any()
 }
 
 /// Sai da seleção, se ela está aberta, e então roda `action`.
@@ -780,15 +711,14 @@ pub(super) fn viewer_panel(screen: Screen) -> AnyView {
                 {still_button("button outline", None, can, on_edit, "Editar")}
                 {still_button("button outline", None, can, on_remove, "Remover")}
             </div>
-            {undo_bar(screen)}
+            {undo_bar(screen.edits())}
         </div>
     }
     .into_any()
 }
 
 /// A última mudança, com o desfazer, até a próxima.
-pub(super) fn undo_bar(screen: Screen) -> AnyView {
-    let edits = screen.edits();
+pub(super) fn undo_bar(edits: Edits) -> AnyView {
     let saving = saving(edits);
     let can = Signal::derive(move || edits.is_free());
     let inside = move || {
