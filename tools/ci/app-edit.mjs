@@ -11,7 +11,7 @@
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import {
-  BAR, BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, counted, cutsDuring, enter, grouped, heading, isSheetOpen, makeFile, nameOf, openCard, pick, proves, reach, restoring, said, same, sameRows, tapAt, toScreen, touch, touchButton, turn, withRow, write,
+  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, counted, cutsDuring, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, pick, proves, reach, restoring, said, same, sameRows, tapAt, tapFast, text, touch, touchButton, turn, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, dialogs, prove, run, shell, shot, stop, until } = device;
@@ -137,7 +137,6 @@ async function reaches(what, finds) {
   }
   if (wrong.length) throw new Error(`${what}: ${wrong.join('; ')}`);
 }
-const named = (...labels) => labels.map((label) => [`"${label}"`, `button(${JSON.stringify(label)})`]);
 const KINDS = ['Condição', 'Acabamento', 'Edição', 'Etiquetas', 'Proxy', 'Para troca'];
 /** Os que a carta em NM pode escolher. */
 const VALUES = ['SP · Pouco usada', 'MP · Usada', 'HP · Muito usada', 'DMG · Danificada'];
@@ -191,26 +190,6 @@ async function windowFits(scale) {
     sameRows(`${what}, desfeito`, bank().rows, before);
   }
   return 'de pé, também com o teclado, e deitado: o menu, as cópias, os valores, as etiquetas e "Gravar" ao alcance do dedo';
-}
-
-// --- Os toques em dobro ---
-
-async function countTaps() {
-  await run(`(() => {
-    window.taps = [];
-    window.tapping ??= addEventListener('pointerdown', (event) => taps.push(Math.round(event.timeStamp)), true) ?? true;
-  })()`);
-}
-/** Toca `times` vezes no mesmo ponto. Só vale se o Android tocou depressa. */
-async function tapFast(what, spot, times) {
-  await countTaps();
-  tapAt(spot, times);
-  await sleep(3_000);
-  const taps = await run('taps');
-  const gap = Math.max(...taps.slice(1).map((time, at) => time - taps[at]));
-  same(`${what}, os toques que a página viu`, taps.length, times);
-  if (taps.at(-1) - taps[0] > 550) throw new device.Unproven(`o Android não tocou depressa: ${what}, a ${gap} ms um do outro`);
-  return `${what}: ${times} toques, a até ${gap} ms`;
 }
 
 // --- A rede de mentira ---
@@ -443,6 +422,10 @@ await prove(out, apart({
       sameRows(`"${what}", ${times} toques`, bank().rows, after, before);
       const shown = await run(`[...document.querySelectorAll('dialog[open]')].map((one) => one.ariaLabel).join(' e ')`);
       if (shown !== TWICE) wrong.push(`"${what}", ${times} toques: gravou uma vez, e ficou aberto "${shown}", em vez da carta`);
+      if (await isSheetOpen()) {
+        await touchButton('Cancelar');
+        await isShut();
+      }
       await touchButton('Desfazer');
       await said('Desfeito');
       sameRows(`"${what}", desfeito`, bank().rows, before);
@@ -460,66 +443,21 @@ await prove(out, apart({
     if (wrong.length) throw new Error(`${wrong.join('; ')}. ${notes.join('; ')}`);
     return notes.join('; ');
   },
-  'o segundo toque num valor não aperta o botão da carta que estava embaixo dele': async () => {
-    const boxes = (finds) => run(`[${finds.map(([label, find]) => `[${JSON.stringify(label)}, ${find}]`).join(', ')}].filter(([, one]) => one).map(([label, one]) => { const { left, top, right, bottom } = one.getBoundingClientRect(); return { label, box: [left, top, right, bottom] }; })`);
-    const [wrong, notes] = [[], []];
-    await enter(HOME);
-    await openCard(find(bank().rows, COVERED));
-    // A barra do desfazer também fica embaixo.
-    await change('Para troca', 'Pôr para troca');
-    await said('agora para troca');
-    await sleep(SETTLES);
-    const under = await boxes(named('Mover', 'Editar', 'Remover', 'Desfazer', 'Fechar').map(([label, find]) => [label.slice(1, -1), find]));
-    same('os botões da carta', under.map(({ label }) => label).join(', '), 'Mover, Editar, Remover, Desfazer, Fechar');
-    const left = new Set(under.map(({ label }) => label));
-    const kinds = {
+  'o toque que sobra num valor não aperta o botão da carta que estava embaixo': () => leftoverOnCard({
+    name: COVERED,
+    first: async ({ for_trade: isTraded }) => {
+      await change('Para troca', isTraded ? 'Tirar da troca' : 'Pôr para troca');
+      await said(isTraded ? 'fora da troca' : 'agora para troca');
+    },
+    kinds: Object.entries({
       'Condição': { 'NM · Praticamente nova': { condition: 'NM' }, [SP]: { condition: 'SP' }, [MP]: { condition: 'MP' }, [HP]: { condition: 'HP' }, 'DMG · Danificada': { condition: 'DMG' } },
       'Acabamento': { Comum: { finish: 'nonfoil' }, Foil: { finish: 'foil' }, Etched: { finish: 'etched' } },
       'Proxy': { 'É proxy': { proxy: 1 }, 'É carta de verdade': { proxy: 0 } },
       'Para troca': { 'Pôr para troca': { for_trade: 1 }, 'Tirar da troca': { for_trade: 0 } },
-    };
-    for (const [kind, values] of Object.entries(kinds)) {
-      for (let isMore = true; isMore && left.size; ) {
-        isMore = false;
-        await openEdit(kind);
-        const rows = await boxes(Object.keys(values).map((value) => [value, `button(${JSON.stringify(value)})`]));
-        const pairs = rows.flatMap(({ label: value, box }) => under.filter(({ label }) => left.has(label)).map(({ label, box: other }) => {
-          const [x, y, right, bottom] = [Math.max(box[0], other[0]), Math.max(box[1], other[1]), Math.min(box[2], other[2]), Math.min(box[3], other[3])];
-          return { value, label, isOver: right - x > 8 && bottom - y > 8, at: [(x + right) / 2, (y + bottom) / 2] };
-        })).filter(({ isOver }) => isOver);
-        if (!pairs.length) {
-          await touchButton('Cancelar');
-          await isShut();
-          await sleep(SETTLES);
-          break;
-        }
-        const [{ value, label, at }] = pairs;
-        left.delete(label);
-        isMore = true;
-        const { rows: before } = bank();
-        const what = `"${value}", com "${label}" embaixo`;
-        notes.push(await tapFast(what, toScreen(...at), 2));
-        const { rows: now } = bank();
-        const shown = await run(`[...document.querySelectorAll('dialog[open]')].map((one) => one.ariaLabel).join(' e ')`);
-        try {
-          sameRows('o banco', now, withRow(before, find(before, COVERED), values[value]));
-          same('as janelas', shown, COVERED);
-        } catch (error) {
-          wrong.push(`${what}: ${error.message}; a barra diz "${await run(BAR)}"`);
-          await shot(`embaixo-${label}`);
-          if (!now.some(({ name }) => name === COVERED)) throw new Error(wrong.join('; '));
-          await enter(HOME);
-          await openCard(find(now, COVERED));
-          await change('Para troca', find(now, COVERED).for_trade ? 'Tirar da troca' : 'Pôr para troca');
-          await sleep(SETTLES);
-        }
-      }
-    }
-    if (wrong.length) throw new Error(wrong.join('; '));
-    const note = `${notes.join('; ')}${left.size ? `; nenhum valor fica em cima de ${[...left].join(', ')}` : ''}`;
-    if (!notes.length) throw new device.Unproven(note);
-    return note;
-  },
+    }).map(([kind, values]) => ({ open: () => openEdit(kind), values })),
+  }),
+  'nem abre a linha da lista que estava embaixo, com uma marcada': () =>
+    leftoverOnList({ name: TWICE, open: () => openEdit('Condição'), value: MP, change: { condition: 'MP' } }),
   'morto no meio de mudar 1 de 4 cópias: inteiro ou nada': async () => {
     const { note } = await cutsDuring(14, 3, [0, 400, 1_500, 800, 3_000, 200, 5_000], async (lap) => {
       const name = nameOf(DYING + lap);

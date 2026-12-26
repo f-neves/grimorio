@@ -414,6 +414,144 @@ export async function write(field, text) {
 export const heading = () => run(`document.querySelector('dialog[open]') ? top().querySelector('h2').textContent : ''`);
 /** Os toques numa janela que acabou de trocar não valem por 600 ms. */
 export const SETTLES = 900;
+// --- Os toques em dobro ---
+
+async function countTaps() {
+  await run(`(() => {
+    window.taps = [];
+    window.tapping ??= addEventListener('pointerdown', (event) => taps.push(Math.round(event.timeStamp)), true) ?? true;
+  })()`);
+}
+/** Toca `times` vezes no mesmo ponto. Só vale se o Android tocou depressa. */
+export async function tapFast(what, spot, times) {
+  await countTaps();
+  tapAt(spot, times);
+  await sleep(3_000);
+  const taps = await run('taps');
+  const gap = Math.max(...taps.slice(1).map((time, at) => time - taps[at]));
+  same(`${what}, os toques que a página viu`, taps.length, times);
+  if (taps.at(-1) - taps[0] > 550) throw new device.Unproven(`o Android não tocou depressa: ${what}, a ${gap} ms um do outro`);
+  return `${what}: ${times} toques, a até ${gap} ms`;
+}
+/** Os botões com estes nomes, cada um com o que o acha na página. */
+export const named = (...labels) => labels.map((label) => [`"${label}"`, `button(${JSON.stringify(label)})`]);
+/** Onde estão os que existem. */
+const boxes = (labels) => run(`[${named(...labels).map(([, find], at) => `[${JSON.stringify(labels[at])}, ${find}]`).join(', ')}].filter(([, one]) => one).map(([label, one]) => { const { left, top, right, bottom } = one.getBoundingClientRect(); return { label, box: [left, top, right, bottom] }; })`);
+const windows = () => run(`[...document.querySelectorAll('dialog[open]')].map((one) => one.ariaLabel).join(' e ')`);
+/** Os botões da carta, do que faz menos estrago ao que faz mais. */
+const UNDER = ['Fechar', 'Editar', 'Mover', 'Desfazer', 'Remover'];
+const measured = async (...args) => {
+  try {
+    return await tapFast(...args);
+  } catch (error) {
+    if (!(error instanceof device.Unproven)) throw error;
+    return error.message;
+  }
+};
+/**
+ * O toque que sobra quando uma janela de baixo fecha sobre a carta ampliada. Dois e três toques
+ * rápidos num valor, no ponto em que ele cobre cada botão da carta: só a mudança do valor pode
+ * acontecer, e a carta continua aberta. `first` muda algo, para a barra do desfazer aparecer.
+ * `kinds` são as janelas: como abrir, e o que cada valor muda.
+ */
+export async function leftoverOnCard({ name, first, kinds }) {
+  const [notes, wrong] = [[], []];
+  const rowNow = () => bank().rows.find((row) => row.name === name);
+  const ready = async () => {
+    const row = rowNow();
+    if (!row) throw new Error(`"${name}" saiu da coleção. ${wrong.join('; ')}. Antes: ${notes.join('; ')}`);
+    await enter(row.place);
+    await openCard(row);
+    await first(row);
+    await sleep(SETTLES);
+  };
+  await ready();
+  const under = await boxes(UNDER);
+  for (const times of [2, 3]) {
+    const left = new Set(under.map(({ label }) => label));
+    for (const { open, values } of kinds) {
+      while (left.size) {
+        await open();
+        const rows = await boxes(Object.keys(values));
+        const pairs = under.filter(({ label }) => left.has(label)).flatMap(({ label, box }) => rows.map(({ label: value, box: over }) => {
+          const [x, y, right, bottom] = [Math.max(box[0], over[0]), Math.max(box[1], over[1]), Math.min(box[2], over[2]), Math.min(box[3], over[3])];
+          return { value, label, width: right - x, height: bottom - y, at: [(x + right) / 2, (y + bottom) / 2] };
+        })).filter(({ width, height }) => width > 8 && height > 8);
+        // O "Cancelar" fica preso embaixo, por cima dos valores.
+        while (pairs.length && !(await run(`button(${JSON.stringify(pairs[0].value)}).contains(document.elementFromPoint(${pairs[0].at.join()}))`))) pairs.shift();
+        if (!pairs.length) {
+          await touchButton('Cancelar');
+          await until('a janela não fechou', async () => !(await isSheetOpen()), 10_000);
+          await sleep(SETTLES);
+          break;
+        }
+        const { value, label, at } = pairs[0];
+        left.delete(label);
+        const { rows: before } = bank();
+        const what = `"${value}", com "${label}" embaixo`;
+        const note = await measured(what, toScreen(...at), times);
+        const { rows: now } = bank();
+        try {
+          sameRows('o banco', now, withRow(before, before.find((row) => row.name === name), values[value]));
+          same('as janelas', await windows(), name);
+          notes.push(`${note}, certo`);
+        } catch (error) {
+          notes.push(`${note}, ERRADO`);
+          wrong.push(`${note}: ${error.message}; a barra diz "${await run(BAR)}"`);
+          await shot(`embaixo-${label}`);
+          await ready();
+        }
+      }
+    }
+    if (left.size) notes.push(`com ${times} toques, nenhum valor cobre ${[...left].join(', ')}`);
+  }
+  if (wrong.length) throw new Error(`${wrong.join('; ')}. Todos: ${notes.join('; ')}`);
+  return notes.join('; ');
+}
+/**
+ * O mesmo sobre a lista, com uma carta marcada: o toque que sobra não abre a carta nem o número da
+ * linha que estava embaixo.
+ */
+export async function leftoverOnList({ name, open, value, change }) {
+  const [notes, wrong] = [[], []];
+  for (const times of [2, 3]) {
+    for (const [side, where] of [[0.4, 'no meio'], [0.9, 'na direita']]) {
+      await enter(HOME);
+      const { rows: before } = bank();
+      const row = rowIn(before, HOME, name);
+      await pick(name);
+      await open();
+      const [{ box }] = await boxes([value]);
+      const at = [box[0] + (box[2] - box[0]) * side, (box[1] + box[3]) / 2];
+      const note = await measured(`"${value}", ${where}`, toScreen(...at), times);
+      const lost = await run(`document.elementFromPoint(${at.join()})?.closest('.line')?.querySelector('.card-name').textContent ?? 'nenhuma linha'`);
+      const after = withRow(before, row, change);
+      try {
+        sameRows('o banco', bank().rows, after);
+        same('as janelas', await windows(), '');
+        same('o "− n +" aberto', await run(`!!document.querySelector('.line-steps')`), false);
+        notes.push(`${note}, em cima de ${lost}, certo`);
+      } catch (error) {
+        notes.push(`${note}, ERRADO`);
+        wrong.push(`${note}: ${error.message}`);
+        await shot('embaixo-lista');
+        while (await dialogs()) {
+          back();
+          await sleep(900);
+        }
+      }
+      await sleep(SETTLES);
+      if (isSameRows(bank().rows, after)) {
+        await touchButton('Desfazer');
+        await said('Desfeito');
+      }
+      sameRows('desfeito', bank().rows, before);
+    }
+  }
+  if (wrong.length) throw new Error(`${wrong.join('; ')}. Todos: ${notes.join('; ')}`);
+  return notes.join('; ');
+}
+
 /** Um passo que gira ou muda a letra deixa o aparelho como estava, também quando falha. */
 export const restoring = (step) => async () => {
   try {

@@ -13,7 +13,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
 import {
-  BAR, BIG, EMPTY, HOME, MANY, NEW, NUMBER, OTHER, SETTLES, SHELF, aim, bank, bring, calibrate, choose, counted, cutsDuring, enter, grouped, headerIs, heading, holdReplies, isSheetOpen, last, lineOf, makeFile, nameOf, namesOf, numbers, openCard, openSheet, openSteps, pick, proves, reopens, restoring, rowIn, said, same, samePlaces, sameRows, shelvesAre, showShelves, tapAt, text, toScreen, touch, touchButton, turn, watch, withMoved, withRow, write,
+  BAR, BIG, EMPTY, HOME, MANY, NEW, NUMBER, OTHER, PLACES, SETTLES, SHELF, aim, bank, bring, calibrate, choose, counted, cutsDuring, enter, grouped, headerIs, heading, holdReplies, isSheetOpen, last, leftoverOnCard, leftoverOnList, lineOf, makeFile, nameOf, namesOf, numbers, openCard, openSheet, openSteps, pick, proves, reopens, restoring, rowIn, said, same, samePlaces, sameRows, shelvesAre, showShelves, tapAt, text, toScreen, touch, touchButton, turn, watch, withMoved, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, back, dialogs, pid, prove, run, shell, shot, stop, until } = device;
@@ -25,7 +25,7 @@ const HELD = 6;
 // --- O arquivo ---
 
 /** Cada passo muda as suas cartas, e a mudança fica: um não depende do que o outro deixou. */
-const [ADDED, TAKEN, MOVED, TWIN, SPLIT, PROXY, TAGGED, WINDOW, LARGE, RACED] = [10, 7, 9, 15, 18, 12, 20, 26, 29, 37].map(nameOf);
+const [ADDED, TAKEN, MOVED, TWIN, SPLIT, PROXY, TAGGED, WINDOW, LARGE, RACED, COVERED] = [10, 7, 9, 15, 18, 12, 20, 26, 29, 37, 11].map(nameOf);
 /** O que foge do comum, pelo número da carta. */
 const SPECIAL = {
   7: { quantity: 2 }, 9: { quantity: 1 }, 10: { quantity: 2 }, 12: { quantity: 2, proxy: 1 }, 15: { quantity: 3 },
@@ -324,6 +324,30 @@ await prove(out, apart({
       same('a carta aberta', await run(`document.querySelector('dialog[open]')?.ariaLabel`), MOVED);
       same('o local na carta aberta', await text('dialog[open] .card-change .deck-hint'), `Agora em ${EMPTY}`);
     },
+  }),
+  'o toque que sobra ao escolher o local não aperta o botão da carta que estava embaixo': () => leftoverOnCard({
+    name: COVERED,
+    first: async ({ place }) => {
+      await openSheet();
+      await choose(place === EMPTY ? SHELF : EMPTY);
+      await said(`${COVERED}: agora em`);
+    },
+    kinds: [{
+      open: async () => {
+        await openSheet();
+        await sleep(SETTLES);
+      },
+      values: Object.fromEntries([['Sem local', { place: null }], ...PLACES.map((place) => [place, { place }])]),
+    }],
+  }),
+  'nem abre a linha da lista que estava embaixo, com uma marcada': () => leftoverOnList({
+    name: nameOf(13),
+    open: async () => {
+      await openSheet();
+      await sleep(SETTLES);
+    },
+    value: EMPTY,
+    change: { place: EMPTY },
   }),
   'mover para onde já há a mesma carta junta as duas, e desfazer as separa': () => proves({
     change: async () => {
