@@ -10,7 +10,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
 
-const { adb, apart, pid, prove, root, run, shell, shot, start, until } = device;
+const { Unproven, adb, apart, pid, prove, root, run, shell, shot, start, until } = device;
 const { giveUp, isFront } = files;
 const [apk, out] = process.argv.slice(2);
 if (!out) {
@@ -29,7 +29,7 @@ const exists = (name) => shell(`ls ${DOWNLOADS} | grep -Fx '${name}' || true`) =
 const read = (name) => adb('exec-out', 'cat', `${DOWNLOADS}/${name}`);
 function holds(name, text) {
   const found = read(name);
-  if (sum(found) !== sum(Buffer.from(text))) throw new Error(`${name} tem ${found.length} bytes, e não é o texto pedido, de ${Buffer.from(text).length}`);
+  if (sum(found) !== sum(Buffer.from(text))) throw new Error(`${name} tem ${found.length} bytes, e não é o texto pedido, de ${Buffer.from(text).length}. Em Downloads: ${listing()}`);
 }
 
 /** Pede e não espera. A resposta fica em `window.saves`, na posição devolvida. */
@@ -43,10 +43,18 @@ const request = (name, text, mime = 'text/csv') =>
   })()`);
 const answer = (at) =>
   until('a casca não respondeu', () => run(`(({ saved, error }) => (saved === undefined && error === undefined ? null : { saved, error }))(window.saves[${at}])`), 60_000);
+/** O que há em Downloads, com o tamanho. */
+const listing = () => shell(`cd ${DOWNLOADS} && stat -c "%s %n" * 2>/dev/null || true`).replaceAll('\n', ' | ');
 async function answers(at, expected) {
   const { saved, error } = await answer(at);
   const said = error ?? saved;
-  if (said !== expected) throw new Error(`a resposta devia ser "${expected}", e é "${said}"`);
+  if (said !== expected) throw new Error(`a resposta devia ser "${expected}", e é "${said}". Em Downloads: ${listing()}`);
+}
+/** O Android cria "nome (1)" quando não troca: aí o passo não provou nada. */
+function isOnly(name) {
+  const [start, end] = name.split('.');
+  const copies = shell(`ls ${DOWNLOADS}`).split('\n').filter((file) => file.startsWith(`${start} (`) && file.endsWith(`.${end}`));
+  if (copies.length) throw new Error(`o seletor criou ${copies.join(', ')} em vez de trocar ${name} (não é defeito do aplicativo)`);
 }
 const isOpen = () => until('o seletor não abriu', () => !isFront() && /documentsui/i.test(shell('dumpsys activity activities | grep -m1 ResumedActivity')), 20_000);
 
@@ -55,7 +63,7 @@ function nodes() {
   return [...shell('cat /data/local/tmp/tela.xml').matchAll(/<node [^>]*>/g)].map(([node]) => {
     const get = (name) => new RegExp(` ${name}="([^"]*)"`).exec(node)?.[1] ?? '';
     const [left, top, right, bottom] = (get('bounds').match(/\d+/g) ?? [0, 0, 0, 0]).map(Number);
-    return { text: get('text'), label: get('content-desc'), isEnabled: get('enabled') === 'true', x: (left + right) >> 1, y: (top + bottom) >> 1 };
+    return { kind: get('class'), text: get('text'), label: get('content-desc'), isEnabled: get('enabled') === 'true', x: (left + right) >> 1, y: (top + bottom) >> 1 };
   });
 }
 async function tap(pattern) {
@@ -82,35 +90,63 @@ async function save(name, text, mime, place) {
   await accept(place);
   return at;
 }
-/** Toca num arquivo que já está lá, salva e confirma a troca. */
-async function replace(name, text) {
-  const at = await request(name, text);
-  await isOpen();
+/** Com o seletor aberto, toca num arquivo que já está em Downloads, salva e confirma a troca. */
+async function overwrite(name) {
   await sleep(1_500);
   await tap(/^(Show roots|Mostrar raízes)$/i);
   await tap(/^Downloads?$/);
-  // O nome sugerido também aparece, no campo: o arquivo é o que vem antes dele na tela.
-  const file = await until(`o seletor não mostra ${name}`, () => nodes().find(({ text }) => text === name), 30_000);
+  await sleep(1_000);
+  // Na lista, o arquivo pode aparecer sem o final do nome. O campo de baixo tem o nome sugerido, e não é ele.
+  const [start, end] = name.split('.');
+  const file = await until(`o seletor não mostra ${name}`, () => nodes().find(({ kind, text }) => !kind.endsWith('EditText') && (text === name || text === start)), 30_000).catch((error) => {
+    console.log(`  na tela: ${nodes().map(({ kind, text, label }) => `${kind.split('.').at(-1)}: ${text || label}`).filter((line) => !line.endsWith(': ')).join(' | ')}`);
+    throw error;
+  });
   shell(`input tap ${file.x} ${file.y}`);
-  await sleep(700);
+  await sleep(1_000);
+  await shot(`escolhido-${start}-${end}`);
   await tap(SAVE);
-  // Se o Android perguntar se troca.
   await sleep(1_500);
-  if (!isFront()) await tap(/^(OK|Overwrite|Substituir)$/i);
+  await shot(`pergunta-${start}-${end}`);
+  if (isFront()) throw new Error(`o seletor não perguntou se troca ${name} (não é defeito do aplicativo). Em Downloads: ${listing()}`);
+  await tap(/^(OK|Overwrite|Substituir)$/i);
+}
+async function replace(name, text) {
+  const at = await request(name, text);
+  await isOpen();
+  await overwrite(name);
   return at;
 }
 const rotate = (to) => shell(`settings put system accelerometer_rotation 0; settings put system user_rotation ${to}`);
 
-/** Enche o aparelho, deixa livres `left` kB, e devolve o espaço no fim. */
+/** Enche o aparelho até sobrar `left` kB, com a reserva do sistema na conta, e devolve o espaço no fim. */
 async function whenFull(left, work) {
-  const free = () => Number(shell(`df -k ${DOWNLOADS} | tail -1`).split(/\s+/)[3]);
+  const free = () => {
+    const [size, all, usable] = root(`stat -f -c "%S %f %a" ${FILLER.replace(/\/[^/]*$/, '')}`).split(' ').map(Number);
+    return { all: Math.floor((all * size) / 1024), usable: Math.floor((usable * size) / 1024) };
+  };
+  const say = ({ all, usable }) => `${usable} kB livres, ${all} kB com a reserva`;
   try {
-    root(`fallocate -l ${(free() - left) * 1024} ${FILLER}`);
-    console.log(`  livres: ${free()} kB`);
+    const before = free();
+    root(`fallocate -l ${(before.all - left) * 1024} ${FILLER}`);
+    const full = free();
+    console.log(`  antes, ${say(before)}; cheio, ${say(full)}`);
+    if (full.all > left * 1.5) throw new Error(`o aparelho não encheu (não é defeito do aplicativo): ${say(full)}`);
     await work();
+    console.log(`  depois, ${say(free())}`);
   } finally {
     root(`rm -f ${FILLER}`);
   }
+}
+/** Com o aparelho cheio: se a casca diz que gravou, o arquivo tem de estar inteiro no disco. */
+async function refuses(at, name, text, expected) {
+  const { saved } = await answer(at);
+  if (saved === true) {
+    root('sync; echo 3 > /proc/sys/vm/drop_caches');
+    holds(name, text);
+    throw new Unproven(`gravou os ${Buffer.from(text).length} bytes, inteiros: não faltou espaço. Em Downloads: ${listing()}`);
+  }
+  await answers(at, expected);
 }
 const BIG = `${CSV}${'1,"Carta de ensaio"\r\n'.repeat(260_000)}`;
 
@@ -174,17 +210,20 @@ await prove(out, apart({
   },
   'por cima de um arquivo maior, não sobra nada do antigo': async () => {
     await answers(await replace('ensaio-grande.csv', CSV), true);
+    isOnly('ensaio-grande.csv');
     holds('ensaio-grande.csv', CSV);
   },
   'disco cheio com arquivo novo: diz que falta espaço, e não deixa pedaço': async () => {
     await whenFull(2_000, async () => {
-      await answers(await save('ensaio-cheio.csv', BIG), FULL);
+      await refuses(await save('ensaio-cheio.csv', BIG), 'ensaio-cheio.csv', BIG, FULL);
       if (exists('ensaio-cheio.csv')) throw new Error('ficou um pedaço do arquivo');
     });
   },
   'disco cheio por cima de um arquivo: ele fica lá, e a frase diz que ficou incompleto': async () => {
     await whenFull(2_000, async () => {
-      await answers(await replace('ensaio.csv', BIG), `${FULL} ${LOST}`);
+      const at = await replace('ensaio.csv', BIG);
+      isOnly('ensaio.csv');
+      await refuses(at, 'ensaio.csv', BIG, `${FULL} ${LOST}`);
       if (!exists('ensaio.csv')) throw new Error('o arquivo que já existia sumiu');
     });
   },
@@ -236,16 +275,10 @@ await prove(out, apart({
     await isOpen();
     const before = await kill();
     await sleep(1_500);
-    await tap(/^(Show roots|Mostrar raízes)$/i);
-    await tap(/^Downloads?$/);
-    const file = await until('o seletor não mostra o arquivo', () => nodes().find(({ text }) => text === 'ensaio-depois.csv'), 30_000);
-    shell(`input tap ${file.x} ${file.y}`);
-    await sleep(700);
-    await tap(SAVE);
-    await sleep(1_500);
-    if (!isFront()) await tap(/^(OK|Overwrite|Substituir)$/i);
+    await overwrite('ensaio-depois.csv');
     await until('o aplicativo não voltou', () => isFront() && pid() && pid() !== before, 30_000);
     await sleep(3_000);
+    isOnly('ensaio-depois.csv');
     holds('ensaio-depois.csv', CSV);
   },
 }));
