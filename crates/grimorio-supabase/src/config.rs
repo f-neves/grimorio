@@ -4,7 +4,7 @@ use crate::public::{is_public, published};
 /// O endereço do projeto e a chave pública. Chegam de quem monta o programa, nunca do código.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
-    url: String,
+    pub(crate) url: String,
     pub(crate) key: Secret,
 }
 

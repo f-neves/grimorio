@@ -9,8 +9,8 @@ use grimorio_core::collection::LocationId;
 use grimorio_core::decks::DeckId;
 use grimorio_core::import::{
     Import, ImportChoice, ImportConfirmation, ImportContent, ImportDone, ImportLocation,
-    ImportTable, MOST_NAMED, MOST_ROWS, RawCard, RawDeck, RawImport, RawLocation, RawRow, Sample,
-    uuid,
+    ImportTable, MOST_NAMED, MOST_NOTES, MOST_ROWS, RawCard, RawDeck, RawImport, RawLocation,
+    RawRow, Sample, uuid,
 };
 use grimorio_core::storage::StoreError;
 use grimorio_core::tags::TagKey;
@@ -18,7 +18,7 @@ use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Map, Value};
 
-use crate::backup::{MOST_NOTES, MOST_TEXT};
+use crate::backup::MOST_TEXT;
 use crate::enter::{self, Origins, Written};
 use crate::lines::{NOW, UUID};
 use crate::{Outcome, Store, collection, failed, guard, sha256};
@@ -242,13 +242,21 @@ fn columns<T: RawRow>(row: &T) -> Outcome<Columns> {
     Ok(columns)
 }
 
+/// O que se guarda das anotações.
+const NOTES: &str = "notes_sha256";
+/// No lugar da soma, quando elas não couberam. Não é igual a soma nenhuma.
+const UNKNOWN: &str = "unknown";
+
 /// A chave da linha e o que se guarda dela. Das anotações, só a soma: servem para dizer que o
 /// deck mudou lá, e o texto é do usuário.
 fn kept<T: RawRow>(row: &T) -> Outcome<(String, Columns)> {
     let mut columns = columns(row)?;
     if let Some(Value::String(notes)) = columns.remove("notes") {
         let sum = sha256(notes.as_bytes());
-        columns.insert("notes_sha256".to_owned(), sum.into());
+        columns.insert(NOTES.to_owned(), sum.into());
+    }
+    if columns.remove("notes_cut").is_some() {
+        columns.insert(NOTES.to_owned(), UNKNOWN.into());
     }
     Ok((row.key().unwrap_or_default(), columns))
 }
@@ -872,6 +880,10 @@ fn compare_rows(
         let mut old = read(old)?;
         settle(table, &mut old);
         settle(table, &mut new);
+        if has_unknown_notes(&old) || has_unknown_notes(&new) {
+            old.remove(NOTES);
+            new.remove(NOTES);
+        }
         if old != new {
             each(Fate::Changed, &key, &new);
         }
@@ -880,6 +892,10 @@ fn compare_rows(
         each(Fate::Gone, key, &read(old)?);
     }
     Ok(())
+}
+
+fn has_unknown_notes(deck: &Columns) -> bool {
+    deck.get(NOTES).and_then(Value::as_str) == Some(UNKNOWN)
 }
 
 fn count(changes: &mut RowChanges, fate: Fate) {
@@ -905,6 +921,7 @@ fn compare_decks(
 ) -> Outcome<()> {
     let AccountChanges {
         changed_decks,
+        unknown_notes,
         gone_decks,
         deleted_here,
         cards,
@@ -948,8 +965,17 @@ fn compare_decks(
         let name = || deck.name.clone().unwrap_or_default();
         if deleted.contains(&key) {
             deleted_here.push(name());
-        } else if touched.contains(&key) {
+            continue;
+        }
+        if touched.contains(&key) {
             changed_decks.push(name());
+        }
+        let old = stored.get(&place(deck)).filter(|_| kept.contains(&key));
+        if let Some(old) = old {
+            let old = serde_json::from_str(&old.value).map_err(unreadable)?;
+            if deck.notes_cut || has_unknown_notes(&old) {
+                unknown_notes.push(name());
+            }
         }
     }
     compare(stored, &now.shared, emptied, &mut |fate, _, _| {

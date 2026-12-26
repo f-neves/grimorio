@@ -26,6 +26,8 @@ use crate::text::{normalize_name, trim};
 pub const MOST_ROWS: u32 = 500_000;
 /// E mais decks, locais ou etiquetas que isto, de cada um.
 pub const MOST_NAMED: u32 = 5_000;
+/// Bytes das anotações de um deck.
+pub const MOST_NOTES: u32 = 1_000_000;
 /// Quantos itens uma [`Sample`] guarda.
 pub const MOST_LISTED: usize = 200;
 
@@ -317,6 +319,9 @@ pub struct RawDeck {
     pub name: Option<String>,
     pub format: Option<String>,
     pub notes: Option<String>,
+    /// Tinha anotações, e elas não couberam: `notes` vem vazio.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notes_cut: bool,
     #[serde(rename = "cover_uri")]
     pub cover: Option<String>,
     #[serde(rename = "virtual")]
@@ -800,7 +805,7 @@ impl Reader {
         });
         let mut places = BTreeMap::new();
         for deck in decks {
-            if filled(deck.notes.as_ref()).is_some() {
+            if deck.notes_cut || filled(deck.notes.as_ref()).is_some() {
                 self.remarks.notices.notes += 1;
             }
             let cover = self.cover(deck.cover.as_ref());
