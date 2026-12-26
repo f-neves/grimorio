@@ -953,6 +953,7 @@ const TYPED = [
   ['Alfa', 3, 1], ['Beta', 6000, 1], ['Beta', 6000, 2], ['Gama', 1, 1], ['Delta', 1, 1], ['Epsilon', 1, 1],
   ['Zeta', 2, 1], ['Eta', 3, 1], ['Teta', 9998, 1], ['Iota', 1, 1], ['Capa', 1, 1], ['Lambda', 4, 1],
   ['Mi', 1, 1], ['Mi', 2, 2], ['Ni', 1, 1], ['Xi', 2, 1], ['Omicron', 1, 1],
+  ['Rho', 2, 1], ['Rho', 3, 2],
 ];
 
 /** O número escrito, que só vale com "Gravar" ou Enter. */
@@ -1073,6 +1074,20 @@ const typing = {
     await t.settle();
     await t.sleep(300);
     expect('nada mudou', start, await t.bank());
+    // O dedo sai do botão, a carta muda, e o leitor de tela toca, sem dedo.
+    const from = await t.run('ui.viewed()');
+    await t.touch(less, ['mousePressed']);
+    await t.touch('document.querySelector(".card-change .deck-hint")', ['mouseReleased']);
+    await t.hold('ArrowLeft', 37);
+    await t.until('outra carta', `ui.viewed() !== '${from}'`);
+    const other = await t.run('ui.viewed()');
+    const count = await t.run('ui.count()');
+    await t.must('Uma a mais');
+    await t.settle();
+    expect('o toque sem dedo vale', count + 1, await t.run('ui.count()'));
+    await t.must('Uma a menos');
+    await t.settle();
+    expect(`${other} volta`, start, await t.bank());
     await t.closeAll();
     await t.same('no fim', 'Caixa A');
   },
@@ -1117,6 +1132,22 @@ const typing = {
     await t.closeAll();
     await t.closeAll();
     expect('fica o que se somou', `Zeta ${count} Caixa A`, await t.bank('Zeta'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'a carta que se junta a outra entre dois toques em "Cancelar" não muda': async (t) => {
+    const first = `ui.top().querySelector('.line-steps button')`;
+    await t.view('Rho');
+    await t.shut();
+    expect('mover saiu', true, await moveTo(t, 'Caixa B'));
+    await t.run(`ui.type('9')`);
+    await t.touch(first);
+    await t.release();
+    await t.until('as duas juntas', 'ui.count() === 5');
+    await t.touch(first);
+    await t.settle();
+    await t.sleep(300);
+    expect('as cinco ficam', 'Rho 5 Caixa B', await t.bank('Rho'));
+    await t.closeAll();
     await t.same('no fim', 'Caixa A');
   },
   'a tecla segurada em "Cancelar" e em "Gravar" não passa ao sinal': async (t) => {
