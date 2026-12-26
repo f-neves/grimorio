@@ -1248,7 +1248,8 @@ fn another_backup_asks_first(file: &File) {
     assert_eq!(dump(&conn), before);
 
     let mut store = file.with(conn);
-    upload(&mut store, &bytes(latest(&more))).unwrap();
+    // O sim não passa de uma abertura do banco para a outra.
+    let other = question(&mut store, latest(&more));
     confirm(&mut store, everything, &other.confirmation).unwrap();
     let mut owned = owned_lines(&store);
     owned.sort();
@@ -1307,7 +1308,20 @@ fn what_came_another_way_asks_too(file: &File) {
     };
     assert_eq!(asked.is_here, here);
 
-    // A coleção mudou depois da pergunta: o que o usuário leu já não vale.
+    // A coleção mudou depois da pergunta, primeiro com os mesmos totais: o que o usuário leu já
+    // não vale.
+    let line = store.collection_cards(&Place::Everywhere).unwrap()[0]
+        .id
+        .clone();
+    store
+        .set_for_trade(std::slice::from_ref(&line), true)
+        .unwrap();
+    let answer = store.finish_once(ImportChoice::Collection, Some(&asked.confirmation));
+    let Ok(BackupAnswer::Ask(asked)) = answer else {
+        panic!("entrou com a coleção diferente: {answer:?}");
+    };
+    assert_eq!(asked.is_here, ImportOverlap::default());
+    store.set_for_trade(&[line], false).unwrap();
     store.add_to_collection(&opt).unwrap();
     let answer = store.finish_once(ImportChoice::Collection, Some(&asked.confirmation));
     assert!(matches!(answer, Ok(BackupAnswer::Ask(_))));
