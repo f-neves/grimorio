@@ -407,7 +407,7 @@ fn shelves_screen(
         dock(edits, "Adicionar", has_shelves.into(), menu),
         view! { <ActionMenu modal=menu title="Adicionar" actions=Signal::stored(actions)/> }
             .into_any(),
-        add_window(edits, adding, None),
+        add_window(edits, adding, None, window),
         place_window(window),
     ]
     .into_any()
@@ -1107,7 +1107,7 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
         move_window(screen),
         card_window(screen),
         place_window(screen.places()),
-        add_window(edits, adding, start),
+        add_window(edits, adding, start, screen.places()),
         found.into_any(),
     ]
     .into_any()

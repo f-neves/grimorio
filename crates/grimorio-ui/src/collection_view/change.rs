@@ -902,7 +902,7 @@ async fn run() {
                 let lines = by_key(&seen.cards);
                 ask.was.iter().all(|line| line.is_still(&lines))
             };
-            if !seen.as_ref().is_some_and(is_still) {
+            if !seen.as_ref().is_some_and(is_still) || ask.is_late(&bank) {
                 waiting.end(wait);
                 ask.give_up(&bank, seen.as_ref());
                 continue;
@@ -923,6 +923,12 @@ async fn run() {
                 _ => None,
             },
         };
+        // O banco pode ter saído enquanto se lia.
+        if ask.is_late(&bank) {
+            waiting.end(wait);
+            ask.give_up(&bank, None);
+            continue;
+        }
         let reply = ask.change.clone().send(&*bank.store).await;
         // Sem resposta que valha, quem diz se entrou é a coleção de agora.
         let seen = match &reply {
@@ -966,7 +972,21 @@ async fn look(bank: &Bank) -> Option<Seen> {
 /// Quantas vezes se relê a coleção que muda enquanto vem.
 const MOST_LOOKS: u32 = 3;
 
+/// Da carta nova que falhou, depois que o banco saiu e voltou.
+const DOUBT: &str = "Não se sabe se a carta entrou: o banco saiu e voltou depois do pedido. Confira \
+                     na coleção antes de adicionar de novo.";
+
 impl Ask {
+    /// É uma carta nova pedida antes de o banco sair e voltar? O local pode ser outro, e as contas
+    /// que diriam se ela entrou já não valem.
+    fn is_late(&self, bank: &Bank) -> bool {
+        self.is_new() && self.seen != bank.changes.lost.get_untracked()
+    }
+
+    fn is_new(&self) -> bool {
+        matches!(self.change, Change::Add(_))
+    }
+
     fn finish(
         self,
         bank: &Bank,
@@ -980,6 +1000,7 @@ impl Ask {
             }
             reply => Some(reply.is_ok()),
         };
+        let landed = landed.filter(|has_landed| *has_landed || !self.is_late(bank));
         self.settle(bank, reply.as_ref().ok(), landed, seen);
         let screen = JOBS.with_borrow(|jobs| jobs.screen);
         let screen = screen.filter(|screen| screen.is_there());
@@ -1081,8 +1102,15 @@ impl Ask {
         let title = self.change.title();
         let targets = Arc::new(self.change.targets());
         let name = self.name.clone();
+        let (is_new, is_late) = (self.is_new(), self.is_late(bank));
         let retry = can_repeat.then(|| self.again(bank));
         failure.tell(title, name, targets, (error, is_known), retry, None);
+        if is_new {
+            failure.doubt_when_lost(DOUBT);
+        }
+        if is_late {
+            failure.doubt_all();
+        }
     }
 
     fn again(self, bank: &Bank) -> Retry {
@@ -1121,20 +1149,26 @@ impl Ask {
             (Some(screen), None) => screen.tries.update(|tries| *tries += 1),
             (None, _) => bank.reread(),
         }
+        let (is_new, is_late) = (self.is_new(), self.is_late(bank));
         let (text, can_repeat) = match seen {
-            Some(_) => (
-                "Nada foi mudado: as cartas mudaram depois do pedido. Confira e peça de novo.",
-                false,
-            ),
-            None => (
+            // Já foi ao banco uma vez.
+            _ if is_late && self.is_again => (DOUBT, false),
+            None if !is_late => (
                 "Nada foi mudado: não consegui ler a coleção para conferir as cartas.",
                 true,
+            ),
+            _ => (
+                "Nada foi mudado: as cartas mudaram depois do pedido. Confira e peça de novo.",
+                false,
             ),
         };
         let (title, targets) = (self.change.title(), self.change.targets());
         let name = self.name.clone();
         let retry = can_repeat.then(|| self.again(bank));
         refuse(bank, title, name, targets, text, retry);
+        if is_new && can_repeat {
+            bank.notices.failure.doubt_when_lost(DOUBT);
+        }
     }
 }
 

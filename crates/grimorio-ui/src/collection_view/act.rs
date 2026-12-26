@@ -489,10 +489,16 @@ pub(super) fn line_number(
 const PAUSE: f64 = 600.0;
 /// Quem não para prolonga a pausa, mas não mais do que isto: a página não fica presa.
 const LONGEST_REST: f64 = 3500.0;
+/// Até onde um toque ainda é no mesmo ponto que o de antes, em px.
+const SPOT: i32 = 24;
 
 thread_local! {
     /// Até quando os toques não valem, e até quando isso se pode prolongar.
     static QUIET_UNTIL: Cell<(f64, f64)> = const { Cell::new((0.0, 0.0)) };
+    /// Onde foi o último toque que valeu. `None` se veio do teclado.
+    static LAST_TAP: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    /// Onde se tocou para abrir a última janela, e até quando o toque que sobra seria dela.
+    static OPENED_AT: Cell<(f64, (i32, i32))> = const { Cell::new((0.0, (0, 0))) };
     /// A janela em que se tocou num botão por último, e até quando o toque que sobra seria dela.
     static TAPPED: RefCell<Option<(f64, web_sys::Element)>> = const { RefCell::new(None) };
     /// O toque de agora vem de um dedo? O do teclado e o do leitor de tela não têm nenhum.
@@ -503,6 +509,20 @@ thread_local! {
 pub(super) fn quiet() {
     let now = Date::now();
     QUIET_UNTIL.set((now + PAUSE, now + LONGEST_REST));
+}
+
+/// O toque de agora abre uma janela: os que sobram dele cairiam no mesmo ponto, dentro dela. Em
+/// outro ponto o toque é de propósito, e vale na hora.
+pub(super) fn opens_window() {
+    if let Some(at) = LAST_TAP.get() {
+        OPENED_AT.set((Date::now() + PAUSE, at));
+    }
+}
+
+/// É o que sobra do toque que abriu a janela?
+fn is_leftover((x, y): (i32, i32)) -> bool {
+    let (until, at) = OPENED_AT.get();
+    Date::now() < until && (at.0 - x).pow(2) + (at.1 - y).pow(2) <= SPOT.pow(2)
 }
 
 /// Joga fora os toques que sobram, antes de qualquer botão os ver. O teclado não perde nenhum.
@@ -516,14 +536,16 @@ pub(super) fn drop_loose_taps() {
             event.prevent_default();
             return;
         }
+        let at = (event.client_x(), event.client_y());
         if event.detail() > 0 {
-            let is_left = TAPPED.with_borrow(|tapped| {
-                let tapped = tapped.as_ref();
-                tapped.is_some_and(|(until, dialog)| {
-                    Date::now() < *until && !dialog.has_attribute("open")
-                })
-            });
-            // A janela fechou com o toque anterior: este cairia no que estava por baixo dela.
+            let is_left = is_leftover(at)
+                || TAPPED.with_borrow(|tapped| {
+                    let tapped = tapped.as_ref();
+                    tapped.is_some_and(|(until, dialog)| {
+                        Date::now() < *until && !dialog.has_attribute("open")
+                    })
+                });
+            // Ou a janela fechou com o toque anterior: este cairia no que estava por baixo dela.
             if is_left {
                 event.stop_propagation();
                 event.prevent_default();
@@ -534,6 +556,7 @@ pub(super) fn drop_loose_taps() {
                 TAPPED.set(Some((Date::now() + PAUSE, dialog)));
             }
         }
+        LAST_TAP.set((event.detail() > 0).then_some(at));
     });
     let document = document();
     let handler = drop.as_ref().unchecked_ref();
@@ -553,7 +576,8 @@ fn tapped_dialog(event: &ev::MouseEvent) -> Option<web_sys::Element> {
     target.closest("button").ok()??.closest("dialog").ok()?
 }
 
-/// O toque fora do "− n +" o fecha, se não há número escrito.
+/// O toque fora do "− n +" o fecha, se não há número escrito. A janela de pôr uma carta o fecha
+/// sempre: ela muda o número da linha.
 pub(super) fn close_steps(screen: Screen) {
     let stepping = screen.stepping;
     let typed = screen.edits().typed;
@@ -570,6 +594,12 @@ pub(super) fn close_steps(screen: Screen) {
         }
     });
     on_cleanup(move || listener.remove());
+    let adding = screen.windows.get_value().adding;
+    Effect::new(move || {
+        if adding.is_open() {
+            stepping.set(None);
+        }
+    });
 }
 
 fn remove(screen: Screen, cards: Vec<CollectionCard>) {

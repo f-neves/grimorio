@@ -101,6 +101,7 @@ fn connect(stores: Stores) -> Notices {
         list.reread();
         open.reread();
         collection.reread();
+        notices.failure.doubt_all();
     });
     notices
 }

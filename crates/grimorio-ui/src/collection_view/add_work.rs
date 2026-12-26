@@ -10,7 +10,7 @@ use leptos::prelude::*;
 
 use super::{
     Found,
-    act::{quiet, saving, undo_bar},
+    act::{opens_window, saving, undo_bar},
     change::{Change, Edits, Words},
     ready,
 };
@@ -25,6 +25,10 @@ use crate::{
 /// O que o pedaço precisa da tela.
 pub(crate) struct AddWork {
     pub(super) modal: Modal,
+    /// A da carta escolhida, por cima dela.
+    pub(super) choice: Modal,
+    /// O banco saiu e voltou, e as duas estão fechando: o que se escolheu não vale.
+    pub(super) is_lost: RwSignal<bool>,
     /// Onde está a busca de cartas, que já chegou.
     pub(super) deck: DeckCode,
     /// A fila.
@@ -152,6 +156,8 @@ fn words(name: &str, copies: u32, is_proxy: bool, place: Option<&str>) -> Words 
 pub(crate) fn add_work(work: AddWork) -> AnyView {
     let AddWork {
         modal,
+        choice,
+        is_lost,
         deck,
         edits,
         place,
@@ -166,7 +172,6 @@ pub(crate) fn add_work(work: AddWork) -> AnyView {
     let is_proxy = RwSignal::new(false);
     // A barra só diz algo aqui depois da primeira carta.
     let has_added = RwSignal::new(false);
-    let choice = Modal::new();
     let add = move |chosen: Chosen| {
         let Some((location, place)) = untrack(|| goal.chosen()) else {
             return;
@@ -191,6 +196,9 @@ pub(crate) fn add_work(work: AddWork) -> AnyView {
             printing: Some(printing),
         };
         choice.close_then(move || {
+            if is_lost.get_untracked() {
+                return;
+            }
             has_added.set(true);
             edits.push(Change::Add(Box::new(card)), title, words, Vec::new());
         });
@@ -225,7 +233,7 @@ pub(crate) fn add_work(work: AddWork) -> AnyView {
         opening: Callback::new(move |()| {
             condition.set(CardCondition::NearMint);
             is_proxy.set(false);
-            quiet();
+            opens_window();
         }),
         said: Callback::new(said),
         layout: Callback::new(layout),

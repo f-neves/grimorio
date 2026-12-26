@@ -30,6 +30,8 @@ struct Report {
     retry: Option<Retry>,
     /// De quem pediu para acompanhar a gravação.
     fate: Option<ArcRwSignal<Fate>>,
+    /// O que ela passa a dizer, sem oferecer repetir, se o banco sai e volta.
+    doubt: Option<&'static str>,
 }
 
 #[derive(Clone, Copy)]
@@ -101,9 +103,37 @@ impl Failure {
             text,
             retry,
             fate,
+            doubt: None,
         };
         self.reports.update(|reports| reports.push(report));
         self.modal.open_when_free();
+    }
+
+    /// A última falha só se pode repetir enquanto o banco não sai: depois, ela diz `text`.
+    pub(crate) fn doubt_when_lost(self, text: &'static str) {
+        self.reports.update(|reports| {
+            if let Some(report) = reports.last_mut() {
+                report.doubt = Some(text);
+            }
+        });
+    }
+
+    /// O banco saiu e voltou: as que não se podem repetir depois disso.
+    pub(crate) fn doubt_all(self) {
+        let has_doubt = |report: &Report| report.doubt.is_some();
+        if self
+            .reports
+            .with_untracked(|reports| reports.iter().any(has_doubt))
+        {
+            self.reports.update(|reports| {
+                for report in reports {
+                    if let Some(text) = report.doubt.take() {
+                        text.clone_into(&mut report.text);
+                        report.retry = None;
+                    }
+                }
+            });
+        }
     }
 
     /// O que houve com a mudança, e por quê.
@@ -254,9 +284,14 @@ pub(crate) fn FailureDialog(failure: Failure) -> impl IntoView {
     // Uma linha que já está na janela não é refeita quando chega outra: o foco fica.
     let row = move |report: Report| {
         let several = heading(&report);
-        let Report {
-            number, name, text, ..
-        } = report;
+        let Report { number, name, .. } = report;
+        // Muda se o banco sai e volta com a janela aberta.
+        let text = Memo::new(move |_| {
+            let reports = reports.read();
+            let mut reports = reports.iter();
+            let report = reports.find(|report| report.number == number);
+            report.map_or_default(|report| report.text.clone())
+        });
         // Sozinha, o título da janela já diz o que não deu certo.
         let one = if name.is_empty() {
             name

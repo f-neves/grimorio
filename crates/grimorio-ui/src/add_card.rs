@@ -544,17 +544,23 @@ fn card_row(adding: Adding, card: &FoundCard) -> impl IntoView {
 /// As edições para escolher: as que se acharam e, se não estiver entre elas, a da busca.
 pub(crate) fn choices(first: &FoundCard, editions: Option<&Editions>) -> Vec<Edition> {
     let mut choices = editions.map_or_default(|found| found.editions.clone());
-    let is_first = |edition: &Edition| edition.card.printing.id == first.printing.id;
-    if !choices.iter().any(is_first) {
-        let first = Edition {
-            card: first.clone(),
-            set_name: None,
-            released_at: None,
-            finishes: Vec::new(),
-        };
-        choices.insert(0, first);
-    }
+    let first = Edition {
+        card: first.clone(),
+        set_name: None,
+        released_at: None,
+        finishes: Vec::new(),
+    };
+    keep_edition(&mut choices, first);
     choices
+}
+
+/// Põe esta edição entre as outras, se ela não está: a que a pessoa escolheu não sai da lista
+/// porque outra busca não a trouxe.
+pub(crate) fn keep_edition(editions: &mut Vec<Edition>, edition: Edition) {
+    let id = &edition.card.printing.id;
+    if editions.iter().all(|other| other.card.printing.id != *id) {
+        editions.insert(0, edition);
+    }
 }
 
 pub(crate) fn edition_label(edition: &Edition) -> String {
@@ -649,6 +655,17 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
     let turn = RwSignal::new(0_u32);
     // As edições demoram: quem espera já pode escolher, avisado de que não se conferiu.
     let is_late = RwSignal::new(false);
+    let choices = Memo::new(move |_| {
+        let editions = editions.read();
+        first.with_value(|first| choices(first, editions.as_ref()))
+    });
+    let picked = RwSignal::new(first.with_value(|first| first.printing.id.clone()));
+    let at = Memo::new(move |_| {
+        let picked = picked.read();
+        let choices = choices.read();
+        let mut ids = choices.iter().map(|choice| &choice.card.printing.id);
+        ids.position(|id| *id == *picked).unwrap_or_default()
+    });
     Effect::new(move || {
         turn.track();
         is_searching.set(true);
@@ -665,20 +682,13 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
             // A de outra carta gravaria esta com o nome errado.
             let is_hers = |edition: &Edition| edition.card.printing.oracle_id == oracle_id;
             reply.editions.retain(is_hers);
+            let chosen = choices.with_untracked(|choices| choices.get(at.get_untracked()).cloned());
+            if let Some(chosen) = chosen {
+                keep_edition(&mut reply.editions, chosen);
+            }
             editions.set(Some(reply));
             is_searching.set(false);
         });
-    });
-    let choices = Memo::new(move |_| {
-        let editions = editions.read();
-        first.with_value(|first| choices(first, editions.as_ref()))
-    });
-    let picked = RwSignal::new(first.with_value(|first| first.printing.id.clone()));
-    let at = Memo::new(move |_| {
-        let picked = picked.read();
-        let choices = choices.read();
-        let mut ids = choices.iter().map(|choice| &choice.card.printing.id);
-        ids.position(|id| *id == *picked).unwrap_or_default()
     });
     let finishes =
         Memo::new(move |_| choices.with(|choices| choices.get(at.get()).map_or_default(finishes)));
@@ -846,8 +856,8 @@ mod tests {
     };
 
     use super::{
-        Fate, Offer, Query, choices, day, edition_label, finish_doubt, finishes, heading, note,
-        nothing, said,
+        Fate, Offer, Query, choices, day, edition_label, finish_doubt, finishes, heading,
+        keep_edition, note, nothing, said,
     };
 
     fn card(id: &str) -> FoundCard {
@@ -987,6 +997,12 @@ mod tests {
         assert_eq!(ids(None), ["a"]);
         assert_eq!(ids(Some(&editions(&["c", "a", "b"]))), ["c", "a", "b"]);
         assert_eq!(ids(Some(&editions(&["c"]))), ["a", "c"]);
+
+        let mut later = editions(&["c", "a"]).editions;
+        keep_edition(&mut later, edition("b"));
+        keep_edition(&mut later, edition("a"));
+        assert_eq!(later.len(), 3, "a escolhida fica, e uma vez só");
+        assert_eq!(later[0], edition("b"));
 
         let known = edition("a");
         assert_eq!(
