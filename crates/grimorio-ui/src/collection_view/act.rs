@@ -512,11 +512,10 @@ pub(super) fn quiet() {
 }
 
 /// O toque de agora abre uma janela: os que sobram dele cairiam no mesmo ponto, dentro dela. Em
-/// outro ponto o toque é de propósito, e vale na hora.
+/// outro ponto o toque é de propósito, e vale na hora. Do teclado não sobra nenhum.
 pub(super) fn opens_window() {
-    if let Some(at) = LAST_TAP.get() {
-        OPENED_AT.set((Date::now() + PAUSE, at));
-    }
+    let left = LAST_TAP.get().map(|at| (Date::now() + PAUSE, at));
+    OPENED_AT.set(left.unwrap_or_default());
 }
 
 /// É o que sobra do toque que abriu a janela?

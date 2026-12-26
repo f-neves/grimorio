@@ -2694,6 +2694,58 @@ Object.assign(addingCards, {
     await unsure('com o pedido a caminho');
     await t.same('no fim', 'Caixa A');
   },
+  'sem conseguir ler o local, a carta não vai, e pode ser repetida': async (t) => {
+    const before = await copiesOf(t, 'Caixa A');
+    await startAdding(t);
+    await pickCard(t);
+    const [asked, told] = [await t.run('gate.asked'), refused];
+    await t.run('gate.blind = 1');
+    await t.must('Adicionar');
+    await t.sleep(500);
+    expect('nada foi ao banco', asked, await t.run('gate.asked'));
+    expect('diz', 1, refused - told);
+    await t.press('Fechar');
+    await t.until('o motivo', `ui.text(ui.top()).includes('não consegui ler a coleção')`);
+    await t.must('Tentar de novo');
+    await t.settle();
+    expect('repetida, entra uma vez', before + 1, await copiesOf(t, 'Caixa A'));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  'a escolha aberta pelo teclado não herda o ponto do toque anterior': async (t) => {
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 1300, deviceScaleFactor: 1, mobile: true });
+    await startAdding(t);
+    await pickCard(t);
+    const spot = await middleOf(t, `ui.find('Proxy')`);
+    await t.press('Cancelar');
+    await t.sleep(400);
+    const row = await middleOf(t, FOUND);
+    await t.run(`ui.top().querySelector('.card-row').style.marginTop = '${spot[1] - row[1]}px'`);
+    // Tudo tem de caber na pausa do primeiro toque.
+    let took = Infinity;
+    for (let left = 6; left && took > 500; left -= 1) {
+      await t.sleep(700);
+      const from = Date.now();
+      await tapAt(t, spot);
+      await t.run(`(async () => {
+        const until = async (is) => { while (!is()) await new Promise(requestAnimationFrame); };
+        await until(() => ui.top().querySelector('.card-choice') && ui.find('Cancelar'));
+        ui.find('Cancelar').click();
+        await until(() => !document.querySelector('.card-choice'));
+        ${FOUND}.click();
+        await until(() => ui.top().querySelector('.card-choice') && ui.find('Proxy'));
+      })()`);
+      await tapAt(t, spot);
+      took = Date.now() - from;
+      await t.sleep(200);
+      if (took <= 500) expect(`o toque vale, a ${took} ms do primeiro`, 'true', await t.run(isProxy));
+      await t.press('Cancelar');
+      await t.sleep(400);
+    }
+    expect('coube na pausa', true, took <= 500);
+    await t.closeAll();
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  },
   'a edição escolhida fica, mesmo que a segunda busca não a traga': async (t) => {
     const before = await copiesOf(t, 'Caixa A Foil');
     await startAdding(t);

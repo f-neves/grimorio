@@ -262,8 +262,8 @@ fn holding(new: &NewCollectionCard, cards: &[CollectionCard]) -> (u64, u64) {
     found
 }
 
-/// As contas do local da carta nova, lidas do banco. `None` se a leitura falha: a carta vai assim
-/// mesmo, e sem resposta não se saberá se ela entrou.
+/// As contas do local da carta nova, lidas do banco. `None` se a leitura falha: sem elas não se
+/// saberia se a carta entrou, e ela não vai.
 async fn read_holding(new: &NewCollectionCard, bank: &Bank) -> Option<(u64, u64)> {
     let place = match &new.location {
         Some(id) => Place::Location(id.clone()),
@@ -923,8 +923,8 @@ async fn run() {
                 _ => None,
             },
         };
-        // O banco pode ter saído enquanto se lia.
-        if ask.is_late(&bank) {
+        // O banco pode ter saído enquanto se lia, ou não ter respondido.
+        if ask.is_late(&bank) || ask.is_new() && was.holding.is_none() {
             waiting.end(wait);
             ask.give_up(&bank, None);
             continue;
@@ -971,6 +971,9 @@ async fn look(bank: &Bank) -> Option<Seen> {
 
 /// Quantas vezes se relê a coleção que muda enquanto vem.
 const MOST_LOOKS: u32 = 3;
+
+/// Da mudança que não chegou a sair.
+const STALE: &str = "Nada foi mudado: as cartas mudaram depois do pedido. Confira e peça de novo.";
 
 /// Da carta nova que falhou, depois que o banco saiu e voltou.
 const DOUBT: &str = "Não se sabe se a carta entrou: o banco saiu e voltou depois do pedido. Confira \
@@ -1157,17 +1160,15 @@ impl Ask {
                 "Nada foi mudado: não consegui ler a coleção para conferir as cartas.",
                 true,
             ),
-            _ => (
-                "Nada foi mudado: as cartas mudaram depois do pedido. Confira e peça de novo.",
-                false,
-            ),
+            _ => (STALE, false),
         };
+        let doubt = if self.is_again { DOUBT } else { STALE };
         let (title, targets) = (self.change.title(), self.change.targets());
         let name = self.name.clone();
         let retry = can_repeat.then(|| self.again(bank));
         refuse(bank, title, name, targets, text, retry);
         if is_new && can_repeat {
-            bank.notices.failure.doubt_when_lost(DOUBT);
+            bank.notices.failure.doubt_when_lost(doubt);
         }
     }
 }
