@@ -6,38 +6,26 @@
 //
 //   node tools/ci/app-change.mjs <novo.apk> <pasta de saída>
 //
-// Quem toca é o dedo do Android (`input`), no ponto da tela em que o botão está. Depois de cada
-// mudança, as linhas são lidas do arquivo do banco, e não só da tela. O modo avião fica ligado.
-//
-// Matar o processo não é cortar a energia: o que o Android ainda não pôs no disco sobrevive a esta
-// prova, e não a uma queda de energia.
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+// O modo avião fica ligado. O que se diz do dedo, do banco e da morte está no app-owned.mjs.
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
+import {
+  BAR, BIG, EMPTY, HOME, MANY, NEW, NUMBER, OTHER, PLACES, SETTLES, SHELF, aim, bank, bring, calibrate, choose, counted, cutsDuring, deliberate, enter, grouped, headerIs, heading, holdReplies, isSheetOpen, last, leftoverOnCard, leftoverOnList, lineOf, makeFile, nameOf, namesOf, numbers, openCard, openSheet, openSteps, pick, proves, reopens, restoring, rowIn, said, same, samePlaces, sameRows, shelvesAre, showShelves, tapAt, text, toScreen, touch, touchButton, turn, watch, withMoved, withRow, write,
+} from './app-owned.mjs';
 
-const { apart, back, click, dialogs, pid, prove, run, shell, shot, start, stop, until } = device;
+const { apart, back, dialogs, pid, prove, run, shell, shot, stop, until } = device;
 const [apk, out] = process.argv.slice(2);
 const FILE = 'ensaio-mudar.db';
-const HOME = 'Fichário';
-const SHELF = 'Caixa da estante';
-const EMPTY = 'Caixa vazia';
-const BIG = 'Caixa grande';
-const OTHER = 'Outra caixa grande';
-const PLACES = [HOME, SHELF, EMPTY, BIG, OTHER];
 /** Por quantos segundos o banco fica ocupado, menos do que o aplicativo espera por ele. */
 const HELD = 6;
-/** As linhas da "Caixa grande", que vão todas para a outra numa gravação só. */
-const MANY = 1_200;
 
 // --- O arquivo ---
 
-const nameOf = (i) => `Carta ${String(i).padStart(4, '0')}`;
 /** Cada passo muda as suas cartas, e a mudança fica: um não depende do que o outro deixou. */
-const [ADDED, TAKEN, MOVED, TWIN, SPLIT, PROXY, TAGGED, WINDOW, LARGE, RACED] = [10, 7, 9, 15, 18, 12, 20, 26, 29, 37].map(nameOf);
+const [ADDED, TAKEN, MOVED, TWIN, SPLIT, PROXY, TAGGED, WINDOW, LARGE, RACED, COVERED, PRESSED] = [10, 7, 9, 15, 18, 12, 20, 26, 29, 37, 11, 17].map(nameOf);
 /** O que foge do comum, pelo número da carta. */
 const SPECIAL = {
   7: { quantity: 2 }, 9: { quantity: 1 }, 10: { quantity: 2 }, 12: { quantity: 2, proxy: 1 }, 15: { quantity: 3 },
@@ -45,320 +33,14 @@ const SPECIAL = {
   20: { quantity: 3, finish: 'foil', condition: 'DMG', trade: 1, tags: '["removal"]' },
   26: { quantity: 4 }, 37: { quantity: 4 }, 29: { quantity: 3, finish: 'etched', condition: 'DMG', trade: 1, tags: '["combo"]' },
 };
-function makeFile() {
-  const db = new DatabaseSync(files.local(FILE));
-  db.exec(readFileSync(new URL('../../crates/grimorio-store/tests/backup-antigo/esquema.sql', import.meta.url), 'utf8'));
-  db.exec(`PRAGMA user_version = 31;
-    INSERT INTO decks (id, name, created_at) VALUES (1, 'Azul', 2);
-    INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at) VALUES (1, 'Opt', NULL, 1, 5);
-    BEGIN;`);
-  PLACES.forEach((name, at) => db.prepare('INSERT INTO locations (id, name, created_at, sort_order) VALUES (?, ?, 1, ?)').run(at + 1, name, at));
-  const insert = db.prepare(`INSERT INTO collection
-    (name, match_key, scryfall_id, set_code, collector_number, finish, condition, quantity, location_id, proxy, for_trade, tags, tags_src, added_at)
-    VALUES (?, ?, ?, 'tst', ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?)`);
-  const add = (i, place, { quantity = 1 + (i % 3), finish = 'nonfoil', condition = 'NM', proxy = 0, trade = 0, tags = null } = {}) => {
-    const id = `${String(i).padStart(8, '0')}-0000-4000-8000-000000000000`;
-    insert.run(nameOf(i), nameOf(i).toLowerCase(), id, String(i), finish, condition, quantity, PLACES.indexOf(place) + 1, proxy, trade, tags, 1_700_000_000_000 + i * 1_000);
-  };
+function fill(add) {
   for (let i = 1; i <= 60; i += 1) add(i, HOME, SPECIAL[i]);
   // A mesma carta, com as mesmas marcas: a que chegar se junta a ela.
   add(15, SHELF, { quantity: 2 });
   for (let i = 101; i <= 106; i += 1) add(i, SHELF);
   for (let i = 1_001; i <= 1_000 + MANY; i += 1) add(i, BIG);
-  db.exec('COMMIT');
-  db.close();
 }
 
-// --- O banco ---
-
-let copied = 0;
-/** As linhas vivas de uma cópia do banco. */
-function rowsOf(db) {
-  return db.prepare(`SELECT c.id, l.name AS place, c.name, c.printing_id, c.oracle_id, c.finish, c.condition, c.proxy, c.quantity, c.for_trade, c.tags, c.added_at
-    FROM collection c LEFT JOIN locations l ON l.id = c.location_id WHERE c.deleted_at IS NULL ORDER BY c.id`).all().map((row) => ({ ...row }));
-}
-/**
- * Copia o arquivo do banco e lê as linhas. Diz se havia uma transação aberta, que é o diário valendo,
- * e se ela já tinha escrito uma parte no arquivo.
- */
-function bank() {
-  const name = `banco-${(copied += 1)}`;
-  const db = device.copyDatabase(name);
-  const file = device.at(`${name}.db`);
-  const before = readFileSync(file);
-  const journal = existsSync(`${file}-journal`) ? readFileSync(`${file}-journal`) : [];
-  // O SQLite só usa o diário que começa por este byte: antes de valer, e depois do fim, ele é zero.
-  const isOpen = journal[0] === 0xd9;
-  device.isWhole(db);
-  const rows = rowsOf(db);
-  // Na ordem da tela.
-  const places = db.prepare('SELECT id, name FROM locations WHERE deleted_at IS NULL ORDER BY sort_order, created_at DESC, id').all().map((place) => ({ ...place }));
-  db.close();
-  const isTorn = !before.equals(readFileSync(file));
-  for (const end of ['', '-journal']) rmSync(file + end, { force: true });
-  return { rows, places, isOpen, isTorn };
-}
-const NEW = 'nova';
-/** Os dois têm as mesmas linhas. A que nasceu depois de `before` não tem id conhecido. */
-function sameRows(what, found, expected, before = expected) {
-  const known = new Set(before.map(({ id }) => id));
-  const texts = (rows) => rows.map((row) => JSON.stringify({ ...row, id: known.has(row.id) ? row.id : NEW })).sort();
-  const [one, other] = [texts(found), texts(expected)];
-  const extra = one.filter((row) => !other.includes(row));
-  const missing = other.filter((row) => !one.includes(row));
-  if (extra.length || missing.length || one.length !== other.length) {
-    throw new Error(`${what}: o banco tem ${one.length} linhas, e devia ter ${other.length}; a mais: ${extra.slice(0, 3).join(' ') || 'nada'}; a menos: ${missing.slice(0, 3).join(' ') || 'nada'}`);
-  }
-}
-const namesOf = (places) => places.map(({ name }) => name);
-/** Os locais do banco são estes, nesta ordem. */
-const samePlaces = (what, places, names) => same(`${what}, os locais do banco`, namesOf(places).join(' | '), names.join(' | '));
-const isSameRows = (...args) => {
-  try {
-    sameRows('', ...args);
-    return true;
-  } catch {
-    return false;
-  }
-};
-const rowIn = (rows, place, name) => {
-  const found = rows.find((row) => row.place === place && row.name === name);
-  if (!found) throw new Error(`o banco não tem "${name}" em "${place}"`);
-  return found;
-};
-/** As linhas depois de mudar uma. `null` a tira. */
-const withRow = (rows, { id }, change) => rows.flatMap((row) => (row.id !== id ? [row] : change ? [{ ...row, ...change }] : []));
-/** Todas de um lugar em outro, sem nenhuma igual lá. */
-const withMoved = (rows, from, to) => rows.map((row) => (row.place === from ? { ...row, place: to } : row));
-
-const grouped = (count) => String(count).replace(/\B(?=(\d{3})+$)/g, '.');
-const counted = (count, one, many) => `${grouped(count)} ${count === 1 ? one : many}`;
-/** Os números de um lugar, como a tela os escreve. Sem lugar, os da coleção inteira. */
-function numbers(rows, place) {
-  const here = place === undefined ? rows : rows.filter((row) => row.place === place);
-  const sum = (proxy) => here.filter((row) => row.proxy === proxy).reduce((total, { quantity }) => total + quantity, 0);
-  const [copies, proxies] = [sum(0), sum(1)];
-  const cards = new Set(here.filter(({ proxy }) => !proxy).map(({ name }) => name)).size;
-  const totals = copies + proxies ? counted(copies, 'carta', 'cartas') + (proxies ? ` · ${counted(proxies, 'proxy', 'proxies')}` : '') : 'Vazio';
-  return { totals, different: counted(cards, 'carta diferente', 'cartas diferentes') };
-}
-
-// --- O dedo ---
-
-/** Do ponto da página, em px do CSS, para o da tela do aparelho. */
-let toScreen;
-/** Um toque no meio da tela diz onde a página está nela. A página não o recebe. */
-async function calibrate() {
-  const [short, long] = shell('wm size').match(/(\d+)x(\d+)/).slice(1).map(Number);
-  const isLying = await run('innerWidth > innerHeight');
-  const middle = isLying ? [long / 2, short / 2] : [short / 2, long / 2];
-  await run(`(() => {
-    window.touched = null;
-    for (const type of ['pointerdown', 'pointerup', 'click']) addEventListener(type, (event) => {
-      event.stopImmediatePropagation();
-      event.preventDefault();
-      if (type === 'click') window.touched = { x: event.clientX, y: event.clientY };
-    }, { capture: true, once: true });
-  })()`);
-  shell(`input tap ${middle.map(Math.round).join(' ')}`);
-  const { x, y } = await until('a página não viu o toque', () => run('window.touched'), 10_000);
-  const scale = await run('devicePixelRatio');
-  toScreen = (px, py) => [middle[0] + (px - x) * scale, middle[1] + (py - y) * scale].map(Math.round);
-}
-/** O ponto da tela em que está o que `find` acha, parado e sem nada por cima. O desligado só com `isOffToo`. */
-async function aim(what, find, isOffToo = false) {
-  let last = '';
-  const { x, y } = await until(`não dá para tocar em ${what}`, async () => {
-    const now = await run(`(() => {
-      const target = ${find};
-      if (!target) return { why: 'não está na página' };
-      if ((target.disabled || target.ariaDisabled === 'true') && !${isOffToo}) return { why: 'está desligado' };
-      const box = target.getBoundingClientRect();
-      const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
-      const over = document.elementFromPoint(x, y);
-      if (over && target.contains(over)) return { x, y };
-      target.scrollIntoView({ block: 'center', behavior: 'instant' });
-      return { why: over ? 'está embaixo de "' + (over.className || over.tagName) + '"' : 'está fora da tela' };
-    })()`);
-    if (now.why) throw new Error(now.why);
-    const text = JSON.stringify(now);
-    const isStill = text === last;
-    last = text;
-    return isStill && now;
-  }, 15_000);
-  return toScreen(x, y);
-}
-const tapAt = ([x, y], times = 1) => shell(Array(times).fill(`input tap ${x} ${y}`).join('; '));
-const touch = async (what, find, times = 1) => tapAt(await aim(what, find), times);
-/** O botão com este nome, na janela de cima ou na tela. */
-const touchButton = (label, times) => touch(`"${label}"`, `button(${JSON.stringify(label)})`, times);
-
-// --- A tela ---
-
-const lineOf = (name) => `[...document.querySelectorAll('.line')].find((line) => line.querySelector('.card-name')?.textContent === ${JSON.stringify(name)})`;
-const NUMBER = `document.querySelector('dialog[open] .line-steps input, .line-steps input')?.value`;
-/** O que a barra do desfazer diz, sem o "Gravando…". */
-const BAR = `((document.querySelector('dialog[open] .undo-bar') ?? document.querySelector('.undo-bar'))?.querySelector('span:not(.slow)')?.innerText.trim() ?? '')`;
-const text = (find) => run(`document.querySelector(${JSON.stringify(find)})?.textContent.replace(/\\s+/g, ' ').trim() ?? ''`);
-const said = (words) => until(`a barra não disse "${words}"`, async () => {
-  const bar = await run(BAR);
-  if (!bar.includes(words)) throw new Error(`diz "${bar}"`);
-  return true;
-}, 20_000);
-function same(what, found, expected) {
-  if (found !== expected) throw new Error(`${what}: veio "${found}", e devia ser "${expected}"`);
-}
-async function showShelves() {
-  await start();
-  await click('a aba Coleção', `document.querySelector('.tabs a[href="/colecao"]')`);
-  await until('os locais não apareceram', () => run(`!!document.querySelector('.deck-tile')`), 30_000);
-}
-/** Abre um local, com o aplicativo recém-aberto. */
-async function enter(place) {
-  await stop();
-  await showShelves();
-  await click(`"${place}"`, `[...document.querySelectorAll('.deck-tile')].find((tile) => tile.querySelector('.deck-name').textContent === ${JSON.stringify(place)})?.querySelector('a')`);
-  await until(`"${place}" não abriu`, async () => /^\/colecao\/./.test(await device.path()) && (await run(`!!document.querySelector('.line, .state')`)), 30_000);
-  await sleep(700);
-  await calibrate();
-}
-/** Rola até a linha existir na página. Depois de rolar, as linhas de antes ainda ficam lá um instante. */
-async function reach(name) {
-  const isThere = () => run(`!!${lineOf(name)}`);
-  await sleep(300);
-  if (await isThere()) return;
-  await run(`(scrollTo({ top: 0, behavior: 'instant' }), true)`);
-  await sleep(300);
-  await until(`"${name}" não está na lista`, async () => {
-    if (await isThere()) return true;
-    await run(`(scrollBy({ top: innerHeight * 0.7, behavior: 'instant' }), true)`);
-    await sleep(300);
-    return false;
-  }, 30_000);
-}
-async function openSteps(name) {
-  await reach(name);
-  // Depois de um desfazer, continua aberto.
-  if (await run(`!!${lineOf(name)}.querySelector('.line-steps')`)) return;
-  await touch(`o número de "${name}"`, `${lineOf(name)}?.querySelector('.card-quantity')`);
-  await until('o "− n +" não abriu', () => run(`!!${lineOf(name)}?.querySelector('.line-steps')`), 10_000);
-}
-async function openCard(name) {
-  await reach(name);
-  await touch(`"${name}"`, `${lineOf(name)}?.querySelector('.card-open')`);
-  await until(`"${name}" não abriu`, async () => (await dialogs()) === 1 && (await run(`document.querySelector('dialog[open]').ariaLabel`)) === name, 10_000);
-}
-const isSheetOpen = () => run(`!!document.querySelector('dialog.sheet[open]')`);
-async function openSheet() {
-  await touchButton('Mover');
-  await until('a janela de mover não abriu', isSheetOpen, 10_000);
-}
-async function choose(place) {
-  await touchButton(place);
-  await until('a janela de mover não fechou', async () => !(await isSheetOpen()), 10_000);
-}
-async function pick(...names) {
-  await run(`(scrollTo({ top: 0, behavior: 'instant' }), true)`);
-  await touchButton('Selecionar várias');
-  await until('a seleção não abriu', () => run(`!!document.querySelector('.pick-bar')`), 10_000);
-  for (const name of names) {
-    await reach(name);
-    await touch(`"${name}"`, `${lineOf(name)}?.querySelector('.card-open')`);
-    await until(`"${name}" não ficou marcada`, () => run(`${lineOf(name)}?.querySelector('.card-open').ariaPressed === 'true'`), 10_000);
-  }
-}
-/** O alto do local diz os números que o banco dá. */
-async function headerIs(place, rows) {
-  const { totals, different } = numbers(rows, place);
-  if (totals === 'Vazio') await until(`"${place}" devia estar vazio`, () => run(`document.querySelector('.state')?.innerText.toLowerCase().includes('vazio')`), 10_000);
-  else await until(`o alto de "${place}"`, async () => {
-    same('a tela', await text('.deck-panel .deck-hint'), `${totals} · ${different}`);
-    return true;
-  }, 10_000);
-}
-/** Volta aos locais e confere os nomes, a ordem e os números de todos. */
-async function shelvesAre(rows, names = PLACES) {
-  await until('os locais não voltaram', async () => {
-    if ((await device.path()) === '/colecao') return true;
-    back();
-    await sleep(900);
-    return false;
-  }, 20_000);
-  const wanted = [['Toda a coleção'], ['Sem local', null], ...names.map((name) => [name, name])]
-    .map(([name, place]) => `${name}: ${numbers(rows, place).totals}`).join(' | ');
-  await until('os números dos locais', async () => {
-    const tiles = await run(`[...document.querySelectorAll('.deck-tile')].map((tile) => tile.querySelector('.deck-name').textContent + ': ' + tile.querySelector('.deck-numbers').textContent).join(' | ')`);
-    // Sem nada fora de local, esse pode não aparecer.
-    const isThere = tiles.includes('Sem local: ');
-    same('a tela', tiles, isThere ? wanted : wanted.replace(/ \| Sem local: [^|]*(?= \|)/, ''));
-    return true;
-  }, 15_000);
-  return wanted;
-}
-/**
- * Faz a mudança, desfaz e faz de novo. Em cada uma, as linhas do banco e o alto do local são
- * conferidos, e no fim os números de todos os locais.
- */
-async function proves({ place = HOME, change, words, expected, look = () => {} }) {
-  await enter(place);
-  const { rows: before } = bank();
-  const after = expected(before);
-  const goes = async (what) => {
-    await change();
-    await said(words);
-    sameRows(`${what}, a mudança`, bank().rows, after, before);
-    await headerIs(place, after);
-    await look();
-  };
-  await goes('na primeira vez');
-  await shot('mudou');
-  await touchButton('Desfazer');
-  await said('Desfeito');
-  // Com o id, a etiqueta e a data que tinham.
-  sameRows('desfeita', bank().rows, before);
-  await headerIs(place, before);
-  await shot('desfez');
-  while (await dialogs()) {
-    back();
-    await sleep(900);
-  }
-  await goes('na segunda vez');
-  return `antes ${PLACES.slice(0, 3).map((name) => `${name}: ${numbers(before, name).totals}`).join(' | ')}; depois ${await shelvesAre(after)}`;
-}
-
-// --- Fechar à força ---
-
-/** O que a página mostrou por último, dito por ela a cada quadro que muda. Fechado o aplicativo, fica aqui. */
-const last = { number: '', bar: '', windows: 0 };
-device.listeners.add(({ method, params }) => {
-  const said = method === 'Runtime.consoleAPICalled' && params.args[0]?.value;
-  if (typeof said === 'string' && said.startsWith('ensaio:')) Object.assign(last, JSON.parse(said.slice(7)));
-});
-async function watch() {
-  Object.assign(last, { number: '', bar: '', windows: 0 });
-  await run(`(() => {
-    let before = '';
-    const look = () => {
-      const now = JSON.stringify({ number: ${NUMBER} ?? '', bar: ${BAR}, windows: document.querySelectorAll('dialog[open]').length });
-      if (now !== before) console.log('ensaio:' + (before = now));
-      requestAnimationFrame(look);
-    };
-    look();
-  })()`);
-}
-/** Reabre e confere: o banco é um dos dois, e a tela diz o que ele diz. */
-async function reopens(what, before, after) {
-  const { rows, places, isOpen, isTorn } = bank();
-  const isIn = isSameRows(rows, after, before);
-  if (!isIn) sameRows(`${what}: nem inteira nem ausente. Contra o que havia antes`, rows, before);
-  await showShelves();
-  await shelvesAre(rows, namesOf(places));
-  // Abrir o aplicativo não muda o que o arquivo já dizia.
-  const again = bank();
-  sameRows(`${what}, depois de reabrir`, again.rows, rows);
-  samePlaces(`${what}, depois de reabrir`, again.places, namesOf(places));
-  return { isIn, isOpen, isTorn, places };
-}
 /** Outro processo segura o banco por alguns segundos. `isFree` espera ele soltar. */
 async function hold(seconds) {
   if (!shell('command -v sqlite3 || true')) throw new Error('esta imagem do Android não tem sqlite3 (não é defeito do aplicativo)');
@@ -367,23 +49,6 @@ async function hold(seconds) {
   await sleep(1_500);
   return { isFree };
 }
-/**
- * A gravação entra no banco, e a resposta dela para na porta da página até `release()`. Com `words`,
- * só para a resposta que diz isso.
- */
-const holdReplies = (words = '') => run(`(() => {
-  const { callbacks } = __TAURI_INTERNALS__;
-  window.kept = [];
-  callbacks.get = (id) => (data) => {
-    if (String(data).includes(${JSON.stringify(words)})) kept.push([id, data]);
-    else Map.prototype.get.call(callbacks, id)?.(data);
-  };
-  window.release = () => {
-    delete callbacks.get;
-    for (const [id, data] of kept.splice(0)) callbacks.get(id)?.(data);
-    return true;
-  };
-})()`);
 /** A linha com um a mais. */
 const plusOne = (rows, name) => {
   const row = rowIn(rows, HOME, name);
@@ -391,50 +56,8 @@ const plusOne = (rows, name) => {
 };
 const showsUnsaid = (to) => until(`a tela não mostrou ${to}`, () => last.number === String(to), 5_000);
 
-/**
- * O aplicativo morre com o diário do banco valendo, no meio da gravação. Repete até a morte cair
- * assim algumas vezes. `prepare` deixa a tela a um toque da gravação, e diz como o banco fica. O
- * `check` recebe o que o banco tem depois da morte, e diz se a tela já tinha dito que gravou.
- */
-async function cutsDuring(laps, wanted, waits, prepare) {
-  const tally = { deaths: 0, open: 0, torn: 0, shown: 0 };
-  let lap = 0;
-  while (lap < laps && tally.torn < wanted) {
-    const { before, after, spot, number, go = () => tapAt(spot), check } = await prepare(lap);
-    await watch();
-    const process = pid();
-    const cutter = device.cutDuringWrite(waits[lap % waits.length]);
-    lap += 1;
-    await sleep(700);
-    await go();
-    const died = await until('ninguém morreu', () => pid() !== process, 15_000).catch(() => false);
-    cutter.kill();
-    if (!died) continue;
-    await stop();
-    let isSaid = last.bar !== '';
-    tally.deaths += 1;
-    tally.shown += number !== undefined && last.number === String(number);
-    const { isIn, isOpen, isTorn, places } = await reopens(`volta ${lap}`, before, after);
-    if (check) isSaid = check({ what: `volta ${lap}`, isIn, isOpen, places });
-    if (isSaid && !isIn) throw new Error(`volta ${lap}: a tela disse "${last.bar}", e o banco não tem a mudança`);
-    if (isIn && isOpen) throw new Error(`volta ${lap}: a transação estava aberta, e a mudança ficou`);
-    tally.open += isOpen;
-    tally.torn += isTorn;
-    const where = isTorn ? 'no meio da transação, com o arquivo escrito em parte' : isOpen ? 'no meio da transação, com o arquivo ainda igual' : isIn ? 'depois da transação' : 'antes da transação';
-    console.log(`  volta ${lap}: morreu ${where}; a mudança ${isIn ? 'está inteira' : 'não está'}; a tela ${isSaid ? 'já tinha dito' : 'ainda não tinha dito'} que gravou`);
-  }
-  const note = `${tally.deaths} mortes em ${lap} voltas, ${tally.open} no meio da transação, ${tally.torn} delas com o arquivo escrito em parte`;
-  if (!tally.open) throw new device.Unproven(`nenhuma morte caiu no meio da transação: ${note}`);
-  return { note, tally };
-}
-
 // --- A janela de mover ---
 
-const turn = async (to) => {
-  shell(`settings put system accelerometer_rotation 0; settings put system user_rotation ${to}`);
-  await until('a tela não girou (não é defeito do aplicativo)', () => run(`(innerWidth > innerHeight) === ${to !== 0}`), 20_000);
-  await sleep(1_500);
-};
 /** A janela de mover, com o que ela diz e tem escrito. */
 const sheet = () => run(`(() => {
   const open = document.querySelector('dialog.sheet[open]');
@@ -507,6 +130,8 @@ async function windowStands(scale) {
   await choose(EMPTY);
   await said(EMPTY);
   sameRows('escolhido deitado', bank().rows, withRow(before, rowIn(before, HOME, WINDOW), { place: EMPTY }));
+  // Os toques logo depois de uma janela fechar não valem.
+  await sleep(SETTLES);
   await touchButton('Desfazer');
   await said('Desfeito');
   sameRows('desfeito deitado', bank().rows, before);
@@ -535,16 +160,6 @@ const fieldIn = (name) => `${lineOf(name)}?.querySelector('.line-steps input')`;
 const isStopped = (label) => run(`button('${label}')?.ariaDisabled === 'true'`);
 /** Os nomes falados dos botões em volta do campo. */
 const labels = () => run(`[...(top().querySelector('.line-steps')?.querySelectorAll('button') ?? [])].map((one) => one.ariaLabel).join(', ')`);
-/** Escreve por cima do que está no campo, com o dedo e o teclado do Android. Não grava. */
-async function write(field, text) {
-  await touch('o campo do número', field);
-  await until('o campo não ficou com o foco', () => run(`document.activeElement === ${field}`), 5_000);
-  // O teclado sobe.
-  await sleep(1_000);
-  const { length } = await run(`${field}.value`);
-  shell(`input keyevent MOVE_END; ${'input keyevent DEL; '.repeat(length)}input text ${text}`);
-  await until(`o campo não mostrou ${text}`, async () => (await run(`${field}?.value`)) === text, 5_000);
-}
 /** O número escrito foi gravado, e o desfazer traz o de antes. */
 async function savedAs(name, from, to, before, row) {
   await said(`${name}: de ${from} para ${to}`);
@@ -568,10 +183,6 @@ async function cancels(field, quantity, rows) {
 
 // --- Os locais ---
 
-const tileOf = (name) => `[...document.querySelectorAll('.deck-tile')].find((tile) => tile.querySelector('.deck-name').textContent === ${JSON.stringify(name)})`;
-const heading = () => run(`document.querySelector('dialog[open]') ? top().querySelector('h2').textContent : ''`);
-/** Os toques numa janela que acabou de trocar não valem por 600 ms. */
-const SETTLES = 900;
 async function openShelves() {
   await stop();
   await showShelves();
@@ -653,40 +264,56 @@ async function pickAll(place) {
   await openSheet();
 }
 
-/** Um passo que gira ou muda a letra deixa o aparelho como estava, também quando falha. */
-const restoring = (step) => async () => {
-  try {
-    return await step();
-  } catch (error) {
-    // Antes de o aparelho voltar ao que era.
-    await shot('como-falhou').catch(() => {});
-    throw error;
-  } finally {
-    shell('settings put system user_rotation 0; settings put system font_scale 1.0');
-    await sleep(3_000);
-  }
+/** Por quantos milissegundos, no máximo, a página joga fora os toques de quem não para. */
+const CEILING = 3_500;
+/**
+ * Anota todo toque, com a linha em que caiu, antes de o aplicativo o ver; quando `name` saiu da
+ * lista, quando a barra o disse, e o que um toque abriu depois. Com `isOnce`, o que vier depois de
+ * algo abrir não chega ao aplicativo: cairia nos botões do que abriu.
+ */
+const watchTaking = (name, isOnce) => run(`(() => {
+  const seen = window.taking = { taps: [], gone: 0, told: 0, opened: null };
+  const nameOf = (one) => one?.querySelector('.card-name')?.textContent ?? '';
+  const look = () => {
+    if (window.taking !== seen) return;
+    const now = performance.now();
+    if (!seen.gone && ![...document.querySelectorAll('.line')].some((line) => nameOf(line) === ${JSON.stringify(name)})) seen.gone = now;
+    if (!seen.told && ${BAR}?.includes('fora da coleção')) seen.told = now;
+    const open = document.querySelector('dialog[open]');
+    const steps = document.querySelector('.line-steps')?.closest('.line');
+    if (seen.gone && !seen.opened && (open || steps)) seen.opened = { time: now, what: open ? open.ariaLabel : 'o "− n +" de ' + nameOf(steps) };
+  };
+  const frame = () => {
+    look();
+    if (window.taking === seen) requestAnimationFrame(frame);
+  };
+  frame();
+  addEventListener('click', (event) => {
+    if (window.taking !== seen || !event.isTrusted) return;
+    look();
+    if (${isOnce} && seen.opened) {
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      return;
+    }
+    seen.taps.push({ time: performance.now(), line: nameOf(event.target.closest?.('.line')) });
+  }, true);
+})()`);
+/** Traz a carta de volta ao "Fichário". */
+const toHome = async (row) => {
+  if (row.place === HOME) return;
+  await enter(row.place);
+  await openCard(row);
+  await openSheet();
+  await sleep(SETTLES);
+  await choose(HOME);
+  await said(`agora em ${HOME}`);
 };
 
 await prove(out, apart({
-  'o arquivo entra pela tela': async () => {
-    makeFile();
-    const answer = device.install(apk);
-    if (!/Success/.test(answer)) throw new Error(answer);
-    await device.airplane(true);
-    await files.push(FILE);
-    files.scan();
-    await start();
-    await files.bring();
-    await files.choose(FILE);
-    const { why, text: found } = await files.outcome();
-    if (why) throw new Error(why);
-    await click('"Só a coleção"', `[...document.querySelectorAll('dialog[open] .backup-choice')].find((choice) => choice.innerText.trim() === 'Só a coleção')`);
-    await click('"Trazer"', `[...document.querySelectorAll('dialog[open] button')].find((one) => /^Trazer [\\d.]+ cartas/i.test(one.innerText.trim()))`);
-    await until('a tela não terminou', () => run(`!!button('Trazer outro')`), 120_000);
-    await stop();
-    const { rows } = bank();
-    same('as linhas do banco', rows.length, 60 + 7 + MANY);
-    return found.split('\n')[0];
+  'o arquivo entra pela tela': () => {
+    makeFile(FILE, fill);
+    return bring(apk, FILE, 60 + 7 + MANY);
   },
   'somar 3 com "+" e desfazer de uma vez': () => proves({
     change: async () => {
@@ -704,25 +331,25 @@ await prove(out, apart({
     await openSteps(TAKEN);
     const spot = await aim('"Uma a menos"', `button('Uma a menos')`);
     const list = await names();
-    // Todo toque, com a linha em que caiu, antes de o aplicativo o ver.
-    await run(`(() => {
-      window.taps = [];
-      addEventListener('click', (event) => taps.push({ time: performance.now(), line: event.target.closest?.('.line')?.querySelector('.card-name').textContent ?? '' }), true);
-    })()`);
+    await watchTaking(TAKEN, false);
     tapAt(spot, 30);
     await said(`${TAKEN}: fora da coleção`);
     await sleep(1_000);
-    const taps = await run('taps');
+    const { taps, gone, told, opened } = await run('(() => { const seen = window.taking; window.taking = null; return seen; })()');
+    const after = withRow(before, row, null);
     const gaps = taps.slice(1).map(({ time }, at) => Math.round(time - taps[at].time));
     const loose = taps.filter(({ line }) => line && line !== TAKEN);
-    const note = `${taps.length} toques, a até ${Math.max(0, ...gaps)} ms um do outro, ${loose.length} deles em cima de "${loose[0]?.line ?? 'nenhuma outra'}"`;
+    const note = `${taps.length} toques, a até ${Math.max(0, ...gaps)} ms um do outro, ${loose.length} deles em cima de "${loose[0]?.line ?? 'nenhuma outra'}"; duraram ${Math.round(taps.at(-1).time - taps[0].time)} ms, o último ${Math.round(taps.at(-1).time - gone)} ms depois de a carta sair, e a barra disse ${Math.round(told - gone)} ms depois dela`;
     // Depois de 0,6 s parado, o toque volta a valer.
     if (Math.max(0, ...gaps) >= 550) throw new device.Unproven(`o emulador demorou entre os toques: ${note}`);
     await shot('tirou');
-    if (await dialogs()) throw new Error(`um toque que sobrou abriu uma janela: ${note}`);
-    if (await run(`!!document.querySelector('.line-steps')`)) throw new Error(`um toque que sobrou abriu o "− n +" de outra linha: ${note}`);
-    const after = withRow(before, row, null);
-    sameRows('só a linha tirada muda', bank().rows, after);
+    // Primeiro o banco: com uma janela aberta, os toques seguintes caem nos botões dela.
+    sameRows(`só a linha tirada muda, ${note}`, bank().rows, after);
+    if (opened) {
+      const why = `um toque abriu ${opened.what}, ${Math.round(opened.time - gone)} ms depois de a carta sair: ${note}`;
+      if (opened.time - gone < CEILING - 200) throw new Error(why);
+      throw new device.Unproven(`o emulador passou do teto da pausa: ${why}`);
+    }
     await headerIs(HOME, after);
     if (!loose.length) throw new device.Unproven(`nenhum toque caiu na carta de baixo: ${note}`);
     await touchButton('Desfazer');
@@ -732,6 +359,43 @@ await prove(out, apart({
     // O "− n +" fecha com a linha: o que se compara são os nomes e os números.
     await until('a lista não voltou como era', async () => (await names()) === list, 10_000);
     return note;
+  },
+  'tocar sem parar depois de tirar a última: passado o teto da pausa, o toque volta a valer': async () => {
+    await enter(HOME);
+    const { rows: before } = bank();
+    const row = rowIn(before, HOME, PRESSED);
+    await openSteps(PRESSED);
+    const spot = await aim('"Uma a menos"', `button('Uma a menos')`);
+    await watchTaking(PRESSED, true);
+    tapAt(spot, 50, 0.12);
+    await said(`${PRESSED}: fora da coleção`);
+    await sleep(1_000);
+    const { taps, gone, told, opened } = await run('(() => { const seen = window.taking; window.taking = null; return seen; })()');
+    await shot('passou-do-teto');
+    const gap = Math.round(Math.max(0, ...taps.slice(1).map(({ time }, at) => time - taps[at].time)));
+    const last = Math.round(taps.at(-1).time - gone);
+    const note = `${taps.length} toques, a até ${gap} ms um do outro, o último ${last} ms depois de a carta sair`;
+    sameRows(`só a linha tirada muda, ${note}`, bank().rows, withRow(before, row, null));
+    if (gap >= 550) throw new device.Unproven(`o emulador demorou entre os toques: ${note}`);
+    // O prazo se conta de novo quando a gravação chega, e o toque que vale é o seguinte.
+    const limit = told - gone + CEILING + gap + 400;
+    if (!opened) {
+      if (last < limit) throw new device.Unproven(`os toques acabaram antes do teto: ${note}`);
+      throw new Error(`nenhum toque voltou a valer: ${note}`);
+    }
+    const wait = Math.round(opened.time - gone);
+    const what = `abriu ${opened.what}, ${wait} ms depois de a carta sair e ${Math.round(opened.time - told)} depois de a barra dizer`;
+    if (wait < CEILING - 200) throw new Error(`um toque que sobrou ${what}: ${note}`);
+    if (wait > limit) throw new Error(`o toque demorou a voltar a valer, ${what}: ${note}`);
+    if (await dialogs()) {
+      back();
+      await until('a carta não fechou', async () => !(await dialogs()), 10_000);
+      await sleep(SETTLES);
+    }
+    await touchButton('Desfazer');
+    await said('Desfeito');
+    sameRows('desfeito', bank().rows, before);
+    return `${what}; ${note}`;
   },
   'mover pela carta ampliada, que continua aberta, e desfazer': () => proves({
     change: async () => {
@@ -745,6 +409,41 @@ await prove(out, apart({
       same('a carta aberta', await run(`document.querySelector('dialog[open]')?.ariaLabel`), MOVED);
       same('o local na carta aberta', await text('dialog[open] .card-change .deck-hint'), `Agora em ${EMPTY}`);
     },
+  }),
+  'o toque que sobra ao escolher o local não aperta o botão da carta que estava embaixo': () => leftoverOnCard({
+    name: COVERED,
+    first: async ({ place }) => {
+      await openSheet();
+      await choose(place === EMPTY ? SHELF : EMPTY);
+      await said(`${COVERED}: agora em`);
+    },
+    kinds: [{
+      open: async () => {
+        await openSheet();
+        await sleep(SETTLES);
+      },
+      values: Object.fromEntries([['Sem local', { place: null }], ...PLACES.map((place) => [place, { place }])]),
+    }],
+  }),
+  'nem abre a linha da lista que estava embaixo, com uma marcada': () => leftoverOnList({
+    name: nameOf(13),
+    open: async () => {
+      await openSheet();
+      await sleep(SETTLES);
+    },
+    value: EMPTY,
+    change: { place: EMPTY },
+    goBack: toHome,
+  }),
+  'depois da pausa, o toque de propósito vale': () => deliberate({
+    name: nameOf(13),
+    other: nameOf(12),
+    open: async () => {
+      await openSheet();
+      await sleep(SETTLES);
+    },
+    value: EMPTY,
+    goBack: toHome,
   }),
   'mover para onde já há a mesma carta junta as duas, e desfazer as separa': () => proves({
     change: async () => {
