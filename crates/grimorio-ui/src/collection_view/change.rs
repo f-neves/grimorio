@@ -367,16 +367,15 @@ pub(super) struct Away {
     pub(super) was: String,
 }
 
-/// Um número escrito no campo de uma linha, que ainda não se pediu.
+/// O número que se escreve no campo de uma linha, e que ainda não se gravou.
 pub(super) struct Typed {
     pub(super) id: String,
+    /// No campo da linha, ou no da carta ampliada?
+    pub(super) is_row: bool,
     pub(super) name: String,
     /// O que a pessoa via quando começou a escrever.
     pub(super) was: u32,
     pub(super) text: String,
-    pub(super) is_first: bool,
-    /// Ainda se escreve. Depois, só espera a vez.
-    pub(super) is_open: bool,
 }
 
 /// O que as mudanças mexem na tela.
@@ -389,8 +388,7 @@ pub(super) struct Edits {
     pub(super) at: RwSignal<String>,
     pub(super) away: RwSignal<Option<Away>>,
     pub(super) done: RwSignal<Option<Done>>,
-    /// Os números escritos, de linhas diferentes.
-    pub(super) typed: RwSignal<Vec<Typed>>,
+    pub(super) typed: RwSignal<Option<Typed>>,
     /// A lista pode não ser a do banco: não se sabe se a última entrou, ou ele saiu e voltou.
     pub(super) is_doubtful: Memo<bool>,
     fresh: Fresh,
@@ -432,7 +430,7 @@ impl Edits {
             at: RwSignal::new(String::new()),
             away: RwSignal::new(None),
             done: RwSignal::new(None),
-            typed: RwSignal::new(Vec::new()),
+            typed: RwSignal::new(None),
             is_doubtful,
             fresh,
             since,
@@ -467,27 +465,8 @@ impl Edits {
     /// O que está escrito no campo desta linha.
     pub(super) fn text(self, id: &str) -> Option<String> {
         let typed = self.typed.read();
-        let typed = typed.iter().find(|typed| typed.id == id)?;
+        let typed = typed.as_ref().filter(|typed| typed.id == id)?;
         Some(typed.text.clone())
-    }
-
-    /// O número escrito nesta linha, que só espera a vez.
-    pub(super) fn waiting(self, id: &str) -> Option<u32> {
-        let typed = self.typed.read();
-        let typed = typed
-            .iter()
-            .find(|typed| typed.id == id && !typed.is_open)?;
-        typed.text.trim().parse().ok()
-    }
-
-    /// Tira o que está escrito nesta linha.
-    pub(super) fn drop_typed(self, id: &str) -> Option<Typed> {
-        // Quem ouve não é avisado à toa.
-        let at = self
-            .typed
-            .try_with_untracked(|all| all.iter().position(|typed| typed.id == id));
-        let at = at.flatten()?;
-        self.typed.try_update(|all| all.remove(at))
     }
 
     /// O número escrito não valeu.

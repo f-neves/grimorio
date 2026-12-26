@@ -48,7 +48,7 @@ mod places;
 
 use act::{
     Target, close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button,
-    undo_bar, unpick_changed, viewer_panel, wait_typed,
+    undo_bar, unpick_changed, viewer_panel, watch_typed,
 };
 use change::{Away, Edits, focus_bar};
 use places::{PlaceWindow, create_button, menu_button, place_window};
@@ -832,9 +832,9 @@ fn place_screen(
     };
     screen.set_value(Some(this));
     on_viewer_closed(this);
-    close_steps(this.stepping);
+    close_steps(this);
     unpick_changed(this);
-    wait_typed(this);
+    watch_typed(this);
     drop_loose_taps();
     draw(this, place, tries)
 }
