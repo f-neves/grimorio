@@ -203,14 +203,19 @@ pub(crate) fn collection_view(
             late.track();
         },
         move || {
+            let lost = changes.lost.get_untracked();
             let reply = store.with_value(|store| store.shelves());
-            Box::pin(async move { reply.await.map(|shelves| (shelves, false)) })
+            Box::pin(async move {
+                let shelves = reply.await?;
+                changes.shelved.set(lost);
+                Ok((shelves, false))
+            })
         },
         |put| put(),
     );
     Edits::connect(stores.cards.clone(), changes);
     match place {
-        None => shelves_screen(shelves, changes.lost, tries),
+        None => shelves_screen(shelves, changes, tries),
         Some(place) => {
             let labels = tag_labels(again, stores);
             place_screen(place, store, labels, shelves, changes, tries, late)
@@ -311,16 +316,18 @@ fn tag_label(labels: Labels, key: &str) -> String {
 
 fn shelves_screen(
     shelves: RwSignal<Found<Shelves>>,
-    lost: RwSignal<u32>,
+    changes: Changes,
     tries: RwSignal<u32>,
 ) -> AnyView {
-    let window = PlaceWindow::new(shelves, lost);
+    let window = PlaceWindow::new(shelves, changes.lost);
     // Reler e achar o mesmo não refaz os blocos: o foco sairia do lugar.
     let shown = Memo::new(move |_| match shelves.get() {
         Found::Ready(shelves, _) => Found::Ready(shelves, None),
         other => other,
     });
     let access = expect_context::<Notices>().access;
+    // O menu se decide olhando os locais.
+    let can = Memo::new(move |_| !access.is_coming() && !changes.has_old_shelves());
     let error = move || {
         let shelves = shelves.read();
         ready(&shelves)?;
@@ -344,7 +351,7 @@ fn shelves_screen(
             }
             .into_any()
         }
-        Found::Ready(shelves, _) => shelf_grid(&shelves, window),
+        Found::Ready(shelves, _) => shelf_grid(&shelves, window, can),
     };
     view! {
         <ScreenHeader title="Coleção"/>
@@ -356,7 +363,7 @@ fn shelves_screen(
     .into_any()
 }
 
-fn shelf_grid(shelves: &Shelves, window: PlaceWindow) -> AnyView {
+fn shelf_grid(shelves: &Shelves, window: PlaceWindow, can: Memo<bool>) -> AnyView {
     let Shelves {
         locations,
         unplaced,
@@ -371,7 +378,7 @@ fn shelf_grid(shelves: &Shelves, window: PlaceWindow) -> AnyView {
             &location.name,
             cover,
             location.totals,
-            Some(menu_button(window, location)),
+            Some(menu_button(window, location, can)),
         )
     };
     view! {

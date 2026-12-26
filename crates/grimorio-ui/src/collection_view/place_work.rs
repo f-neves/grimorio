@@ -16,6 +16,7 @@ use super::{
     change::{Bank, Errand},
     place_name::name_form,
     place_order::order_form,
+    places::say_lost,
     ready,
 };
 use crate::{
@@ -57,6 +58,8 @@ pub(crate) struct Work {
     pub(super) modal: Modal,
     /// O que está escrito no botão que cria.
     pub(super) create: &'static str,
+    /// O banco saiu e voltou com "Mover" aberta por baixo: o que nasce não leva as cartas.
+    pub(super) void: RwSignal<Option<String>>,
     /// Põe na fila da página.
     pub(super) push: fn(Errand),
     /// Deu certo: fecha a janela. Leva o local que nasceu.
@@ -223,16 +226,35 @@ impl Ask {
     pub(super) fn send(self) {
         let push = self.work.push;
         let lost = self.work.lost.get_untracked();
+        let is_void = self.is_void();
         push(Errand {
             targets: self.wish.targets(),
             moves_cards: matches!(self.wish, Wish::Delete(_)),
-            run: Box::new(move |bank| Box::pin(self.run(bank, lost))),
+            run: Box::new(move |bank| Box::pin(self.run(bank, (lost, is_void)))),
         });
     }
 
-    /// `lost` é de quando se pediu.
-    async fn run(self, bank: Bank, lost: u32) {
+    fn is_void(&self) -> bool {
+        self.work.void.try_with_untracked(Option::is_some) == Some(true)
+    }
+
+    /// Deu certo. A janela pode já ter fechado: o local que nasceu sem levar as cartas se diz na
+    /// página.
+    fn end(&self, bank: &Bank, born: Option<Location>, was_void: bool) {
+        let is_void = was_void || self.is_void();
+        let name = born.as_ref().map(|born| born.name.clone());
+        if self.told.try_run(Told::Done(born)) != Some(true)
+            && is_void
+            && let Some(name) = name
+        {
+            say_lost(bank.notices.failure, name);
+        }
+    }
+
+    /// `lost`, e se o que nascer não leva as cartas, são de quando se pediu.
+    async fn run(self, bank: Bank, (lost, is_void): (u32, bool)) {
         let store = &bank.store;
+        let mut read_at = bank.changes.lost.get_untracked();
         // O que foi pedido antes já entrou, e a tela pode ainda não ter lido.
         let mut now = match store.shelves().await {
             Ok(now) => now,
@@ -244,7 +266,7 @@ impl Ask {
         let is_name = self.wish.is_name();
         if let Some(told) = self.wish.landed(&known, &now).filter(|_| is_name) {
             let is_done = matches!(told, Told::Done(_));
-            self.show(&bank, now);
+            self.show(&bank, now, read_at);
             if self.told.try_run(told) != Some(true) && !is_done {
                 self.fail(&bank, &StoreError::NameTaken, true);
             }
@@ -253,7 +275,7 @@ impl Ask {
         // A exclusão e a ordem se decidem olhando: o que se viu antes de o banco sair não vale.
         let is_late = !is_name && lost != bank.changes.lost.get_untracked();
         if is_late || self.wish.is_stale(&now) {
-            self.show(&bank, now);
+            self.show(&bank, now, read_at);
             if self.told.try_run(Told::Changed) != Some(true) {
                 let text = "Nada foi mudado: os locais mudaram antes.".to_owned();
                 self.tell(&bank, text, None);
@@ -282,13 +304,14 @@ impl Ask {
             }),
         };
         let Err(error) = reply else {
-            self.show(&bank, now);
-            let _ = self.told.try_run(Told::Done(born));
+            self.show(&bank, now, read_at);
+            self.end(&bank, born, is_void);
             return;
         };
         // Sem resposta que valha, ou com o nome de outro, quem diz são os locais de agora.
         let is_asked = is_unsure(&error) || error == StoreError::NameTaken;
         let now = if is_asked {
+            read_at = bank.changes.lost.get_untracked();
             store.shelves().await.ok()
         } else {
             None
@@ -296,12 +319,14 @@ impl Ask {
         let landed = now.as_ref().and_then(|now| self.wish.landed(&known, now));
         let is_known = now.is_some() || !is_unsure(&error);
         if let Some(now) = now {
-            self.show(&bank, now);
+            self.show(&bank, now, read_at);
         }
         let landed =
             landed.or_else(|| (error == StoreError::NameTaken).then_some(Told::Taken(None)));
-        let has_landed = matches!(landed, Some(Told::Done(_)));
-        if landed.is_some_and(|told| self.told.try_run(told) == Some(true)) || has_landed {
+        if let Some(Told::Done(born)) = landed {
+            return self.end(&bank, born, is_void);
+        }
+        if landed.is_some_and(|told| self.told.try_run(told) == Some(true)) {
             return;
         }
         self.fail(&bank, &error, is_known);
@@ -332,9 +357,12 @@ impl Ask {
     }
 
     /// Mostra os locais de agora na tela de quem pediu. Se ela já saiu, a de agora lê de novo.
-    fn show(&self, bank: &Bank, now: Shelves) {
+    /// `read_at` é o `lost` de quando se leram: se já é outro, também lê.
+    fn show(&self, bank: &Bank, now: Shelves, read_at: u32) {
         let now = Found::Ready(Arc::new(now), None);
-        if self.work.shelves.try_set(now).is_some() {
+        let is_gone = self.work.shelves.try_set(now).is_some();
+        bank.changes.shelved.set(read_at);
+        if is_gone || read_at != bank.changes.lost.get_untracked() {
             bank.changes.again.update(|again| *again += 1);
         }
     }
@@ -344,20 +372,20 @@ impl Ask {
 const PAUSE: f64 = 600.0;
 
 /// O gesto que tocou no menu não pode valer também no botão que aparece debaixo dele: até quando
-/// o toque para, e se a tecla ainda é a de antes.
+/// o toque para.
 #[derive(Clone, Copy)]
-pub(super) struct Rest(StoredValue<(f64, bool)>);
+pub(super) struct Rest(StoredValue<f64>);
 
 impl Default for Rest {
     fn default() -> Self {
-        Self(StoredValue::new((0.0, false)))
+        Self(StoredValue::new(0.0))
     }
 }
 
 impl Rest {
     /// O menu dá lugar a outra coisa.
     pub(super) fn start(self) {
-        self.0.set_value((Date::now() + PAUSE, true));
+        self.0.set_value(Date::now() + PAUSE);
     }
 }
 
@@ -384,15 +412,14 @@ pub(crate) fn place_work(work: Work) -> AnyView {
 pub(super) fn rested(Rest(rest): Rest, inside: impl Fn() -> AnyView + Send + 'static) -> AnyView {
     // Antes de qualquer botão da janela.
     let on_click = move |event: ev::MouseEvent| {
-        if event.detail() > 0 && Date::now() < rest.get_value().0 {
+        if event.detail() > 0 && Date::now() < rest.get_value() {
             event.stop_propagation();
             event.prevent_default();
         }
     };
     let on_key = move |event: ev::KeyboardEvent| {
-        if !event.repeat() {
-            rest.update_value(|(_, is_held)| *is_held = false);
-        } else if rest.get_value().1 {
+        // O Enter segurado não grava, nem confirma o que apareceu depois dele: só o que se aperta.
+        if event.repeat() && event.key() == "Enter" {
             event.prevent_default();
         }
     };

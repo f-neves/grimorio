@@ -97,6 +97,11 @@ function page() {
       setTimeout(() => answer(id, '{"Err":{"Failed":"leitura negada pela prova"}}'));
       return undefined;
     }
+    // A leitura dos locais que não vem.
+    if (gate.noShelves && call.startsWith('{"Collection":{"shelves"')) {
+      setTimeout(() => answer(id, '{"Err":{"Failed":"leitura negada pela prova"}}'));
+      return undefined;
+    }
     if (gate.most && /^\{"Parts":\{"(begin|next)"/.test(call)) {
       const some = [[id, call.replace(/"most":\d+/, `"most":${gate.most}`)], ...args.slice(1)];
       if (call.startsWith('{"Parts":{"begin"')) return postMessage.apply(this, some);
@@ -1919,6 +1924,87 @@ const shelving = {
     await t.settle();
     expect('aberta de novo, move', 'Beta 2 Caixa N', await t.bank('Beta'));
     await t.closeAll();
+  },
+  'com os locais ainda por reler, não se escolhe para onde mover nem se abre o menu': async (t) => {
+    const old = await t.run(`places({ create_location: { name: 'Destino' } })`);
+    await t.place('Toda a coleção');
+    await t.until('a linha', `ui.line('Gama')`);
+    await t.run(`places({ rename_location: { location: '${old}', name: 'Antigo' } }, true)`);
+    await t.run(`places({ create_location: { name: 'Destino' } }, true)`);
+    await t.run('gate.noShelves = true');
+    await t.run('takeOver([])');
+    await t.sleep(1000);
+    await t.view('Gama');
+    expect('as cartas chegaram, os locais não: mover espera', false, await t.press('Mover'));
+    expect('e editar', false, await t.press('Editar'));
+    await t.closeAll();
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    await t.sleep(400);
+    await t.run('gate.noShelves = false');
+    await t.until('os locais', `document.querySelector('.deck-tile') || (ui.press('Tentar de novo'), false)`);
+    await t.run('gate.noShelves = true');
+    await t.run('takeOver([])');
+    await t.sleep(1000);
+    expect('o menu espera', false, await t.press('Menu de Destino'));
+    expect('nenhuma janela', false, await t.run('!!ui.top()'));
+    await t.run('gate.noShelves = false');
+    await t.must('Tentar de novo');
+    await t.until('o menu volta', `ui.isOn('Menu de Destino')`);
+    await t.place('Toda a coleção');
+    await t.view('Gama');
+    await moveTo(t, 'Destino');
+    await t.settle();
+    await t.closeAll();
+    await t.closeAll();
+    expect('foi ao que tem o nome agora', 'Gama 3 Destino', await t.bank('Gama'));
+  },
+  'o local criado depois de a janela fechar se diz, e que as cartas ficaram': async (t) => {
+    await t.place('Toda a coleção');
+    const before = await t.bank('Alfa');
+    await t.view('Alfa');
+    await t.press('Mover');
+    await t.must('Novo local…');
+    await t.until('o campo', `ui.top()?.querySelector('.place-form input')`);
+    await t.run('takeOver([])');
+    await t.sleep(1000);
+    await t.shut();
+    await named(t, 'Gaveta');
+    await t.until('o pedido', 'gate.held.length');
+    await t.press('Cancelar');
+    await t.sleep(600);
+    await t.settle();
+    let said = '';
+    for (let left = 5; left && (await t.run(`!!ui.top()`)); left -= 1) {
+      said += await t.run('ui.text(ui.top())');
+      await t.press('Fechar');
+      await t.sleep(400);
+    }
+    expect('diz os dois', true, said.includes('"Gaveta": Local criado, e as cartas não foram movidas'));
+    expect('não moveu', before, await t.bank('Alfa'));
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    await t.until('ele existe', `ui.find('Menu de Gaveta')`);
+  },
+  'o Enter segurado ao salvar um nome não confirma o que apareceu depois': async (t) => {
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    const id = await t.run(`places({ create_location: { name: 'Estojo' } })`);
+    await t.menu('Estojo', 'Renomear');
+    await t.until('o campo', `ui.top()?.querySelector('.place-form input')`);
+    await t.run(`places({ rename_location: { location: '${id}', name: 'Estojo azul' } }, true)`);
+    await t.run(`(() => { const field = ui.top().querySelector('input'); field.value = 'Estojo novo'; field.dispatchEvent(new Event('input', { bubbles: true })); field.focus(); })()`);
+    const asked = await t.run('gate.asked');
+    await t.hold('Enter', 13);
+    for (let left = 10; left; left -= 1) {
+      await t.sleep(80);
+      await t.hold('Enter', 13, true);
+    }
+    const up = { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+    await t.send('Input.dispatchKeyEvent', up);
+    await t.sleep(400);
+    expect('nada pedido', asked, await t.run('gate.asked'));
+    expect('mostra o de agora', true, await t.run(`ui.text(ui.top()).includes('agora se chama "Estojo azul"')`));
+    await t.hold('Enter', 13);
+    await t.send('Input.dispatchKeyEvent', up);
+    await t.until('apertado de novo, grava', `!ui.top() && ui.find('Menu de Estojo novo')`);
   },
   'o número escrito não se grava nem se perde calado com as janelas dos locais': async (t) => {
     await t.place('Caixa A');

@@ -114,10 +114,19 @@ pub(crate) struct Changes {
     /// Quantas dessas vezes outro pode ter mudado as linhas: o banco saiu e voltou, ou entrou um
     /// backup. Até reler, nada se muda.
     pub(crate) lost: RwSignal<u32>,
+    /// O `lost` de quando se leram os locais que estão na tela.
+    pub(crate) shelved: RwSignal<u32>,
     /// Quantos lotes de fichas já chegaram da internet. Lê com calma: vem um por segundo.
     pub(crate) arrived: RwSignal<u32>,
     /// Quantas buscas de fichas estão em curso.
     pub(crate) fetching: RwSignal<u32>,
+}
+
+impl Changes {
+    /// Os locais da tela podem ser de antes de o banco sair e voltar?
+    pub(crate) fn has_old_shelves(self) -> bool {
+        self.shelved.get() != self.lost.get()
+    }
 }
 
 /// Desenha a coleção: os locais, ou as cartas de um lugar.
@@ -396,6 +405,7 @@ impl CollectionCode {
                 again: RwSignal::new(0),
                 lost: RwSignal::new(0),
                 arrived: RwSignal::new(0),
+                shelved: RwSignal::new(0),
                 fetching: RwSignal::new(0),
             },
         }

@@ -559,8 +559,8 @@ fn ask_where(screen: Screen, cards: Vec<CollectionCard>) {
     screen.moving().open();
 }
 
-/// O banco saiu e voltou com a janela de mover, ou a de editar, aberta: ela fecha, e a página diz. A que cria um
-/// local por cima dela fica: o nome se confere na hora de gravar.
+/// O banco saiu e voltou com a janela de mover, ou a de editar, aberta: ela fecha, e a página diz.
+/// A que cria um local por cima dela fica: o nome se confere na hora de gravar.
 pub(super) fn watch_lost(screen: Screen) {
     let failure = expect_context::<Notices>().failure;
     let (moving, places, editing) = (screen.moving(), screen.places(), screen.editing());

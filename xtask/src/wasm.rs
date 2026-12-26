@@ -77,8 +77,9 @@ const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_405_000), ("page", 2_354
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.
-/// Era de 564.904 com os locais, e foi a cerca de 580.000 com o botão e a janela de editar. Até o fim das mudanças da coleção, no máximo 590.000.
-const MAX_OPENING: [(&str, u64); 2] = [("grimorio-web", 590_000), ("page", 590_000)];
+/// Era de 564.904 com os locais, e foi a cerca de 589.000 com o botão e a janela de editar, e com
+/// o que confere os locais quando o banco sai e volta. Aqui, no máximo 596.000.
+const MAX_OPENING: [(&str, u64); 2] = [("grimorio-web", 596_000), ("page", 596_000)];
 
 /// O pedaço da tela da coleção, que só tem teto junto com os comuns dele.
 const COLLECTION: &str = "-split-collection-";

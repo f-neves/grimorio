@@ -421,6 +421,7 @@ pub(super) struct Edits {
     /// A lista pode não ser a do banco: não se sabe se a última entrou, ou ele saiu e voltou.
     pub(super) is_doubtful: Memo<bool>,
     fresh: Fresh,
+    shelved: RwSignal<u32>,
     /// O que se gravou desde que a leitura em curso começou: ela pode chegar sem isto.
     pub(super) since: StoredValue<Vec<CollectionWritten>>,
     pub(super) tries: RwSignal<u32>,
@@ -450,8 +451,10 @@ impl Edits {
         changes: Changes,
     ) -> Self {
         let access = expect_context::<Notices>().access;
-        let is_doubtful =
-            Memo::new(move |_| access.is_coming() || fresh.get() != Some(changes.lost.get()));
+        let is_doubtful = Memo::new(move |_| {
+            let is_old = fresh.get() != Some(changes.lost.get());
+            access.is_coming() || is_old || changes.has_old_shelves()
+        });
         let edits = Self {
             read,
             shelves,
@@ -462,6 +465,7 @@ impl Edits {
             typed: RwSignal::new(None),
             is_doubtful,
             fresh,
+            shelved: changes.shelved,
             since,
             tries,
         };
@@ -594,6 +598,7 @@ impl Edits {
         self.shelves.set(Found::Ready(shelves, None));
         // Ela é de depois de tudo o que saiu da fila.
         self.fresh.set(Some(seen.lost));
+        self.shelved.set(seen.lost);
         // A leitura em curso pode ser de antes, e sem o que se perdeu: outra toma o lugar dela.
         self.tries.update(|tries| *tries += 1);
     }
@@ -908,7 +913,12 @@ impl Ask {
         let error = match reply {
             Ok(written) => {
                 match screen {
-                    Some(screen) => screen.show(&self, written, is_mine),
+                    Some(screen) => {
+                        // Os locais vêm com a resposta.
+                        let changes = bank.changes;
+                        changes.shelved.set(changes.lost.get_untracked());
+                        screen.show(&self, written, is_mine);
+                    }
                     None => bank.reread(),
                 }
                 return;
