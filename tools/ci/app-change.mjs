@@ -511,7 +511,8 @@ const restoring = (step) => async () => {
   }
 };
 
-await prove(out, apart({
+const onlyTyped = (steps) => Object.fromEntries(Object.entries(steps).filter(([name]) => /^o arquivo entra|^um número escrito/.test(name)));
+await prove(out, apart(onlyTyped({
   'o arquivo entra pela tela': async () => {
     makeFile();
     const answer = device.install(apk);
@@ -689,6 +690,61 @@ await prove(out, apart({
     await shelvesAre(rows);
     return note;
   },
+  'um número escrito com outra gravação em curso espera a vez, e entra': async () => {
+    const [other, name] = [nameOf(39), nameOf(40)];
+    await enter(HOME);
+    const { rows: before } = bank();
+    const row = rowIn(before, HOME, name);
+    const moved = withRow(before, rowIn(before, HOME, other), { place: EMPTY });
+    const after = withRow(moved, row, { quantity: 7 });
+    await openCard(other);
+    await openSheet();
+    const place = await aim(`"${EMPTY}"`, `button(${JSON.stringify(EMPTY)})`);
+    // A gravação entra no banco, e a resposta dela para na porta da página.
+    await run(`(() => {
+      const { callbacks } = __TAURI_INTERNALS__;
+      window.kept = [];
+      callbacks.get = (id) => (data) => kept.push([id, data]);
+      window.release = () => {
+        delete callbacks.get;
+        for (const [id, data] of kept.splice(0)) callbacks.get(id)?.(data);
+        return true;
+      };
+    })()`);
+    tapAt(place);
+    await until('a janela de mover não fechou', async () => !(await isSheetOpen()), 10_000);
+    await until('o banco não respondeu', () => run('kept.length > 0'), 10_000);
+    back();
+    await until('a carta não fechou', async () => !(await dialogs()), 10_000);
+    await sleep(700);
+    await openSteps(name);
+    const field = `${lineOf(name)}?.querySelector('.line-steps input')`;
+    await touch('o campo do número', field);
+    await until('o campo não ficou com o foco', () => run(`document.activeElement === ${field}`), 5_000);
+    await sleep(1_000);
+    shell('input keyevent MOVE_END; input keyevent DEL; input text 7');
+    await until('o campo não mostrou 7', async () => (await run(`${field}?.value`)) === '7', 5_000);
+    shell('input keyevent ENTER');
+    await sleep(1_500);
+    const isOff = await run(`${lineOf(name)}?.querySelector('.line-steps button:last-child')?.ariaDisabled === 'true'`);
+    const slow = await run(`[...document.querySelectorAll('.slow')].map((one) => one.innerText).join()`);
+    if (!isOff) throw new device.Unproven('o "+" estava ligado: nenhuma gravação em curso');
+    same('com a gravação em curso, o número na tela', await run(`${field}?.value ?? ${lineOf(name)}?.querySelector('.card-quantity')?.textContent`), '7');
+    sameRows('com a gravação em curso', bank().rows, moved);
+    await shot('escrito-esperando');
+    await run('release()');
+    await said(`${name}: de ${row.quantity} para 7`);
+    sameRows('depois da resposta', bank().rows, after);
+    same('depois da resposta, o número na tela', await run(`${field}?.value ?? ${lineOf(name)}?.querySelector('.card-quantity')?.textContent`), '7');
+    await headerIs(HOME, after);
+    await shot('escrito-gravado');
+    await touchButton('Desfazer');
+    await said('Desfeito');
+    sameRows('desfeito', bank().rows, moved);
+    await headerIs(HOME, moved);
+    await shelvesAre(moved);
+    return `de ${row.quantity} para 7; enquanto esperava, a tela dizia "${slow}", e o banco tinha ${row.quantity}`;
+  },
   'segundo plano logo depois do "+": na volta, o número está gravado e se desfaz': async () => {
     const name = nameOf(36);
     await enter(HOME);
@@ -856,4 +912,4 @@ await prove(out, apart({
     sameRows('desfeito', bank().rows, before);
     return `de ${row.quantity} para ${row.quantity + 1}, e de volta`;
   }),
-}));
+})));
