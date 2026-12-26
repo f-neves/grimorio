@@ -234,17 +234,22 @@ pub(super) fn watch_typed(screen: Screen) {
 const PLUS: &str = ".line-steps button[aria-label='Uma a mais']";
 
 thread_local! {
-    /// A linha em que um botão acabou de dar lugar a um sinal, e até quando os sinais dela param.
+    /// O grupo em que um botão acabou de dar lugar a um sinal, e até quando os sinais dele param.
     static RESTING: RefCell<(String, f64)> = const { RefCell::new((String::new(), 0.0)) };
 }
 
-fn is_resting(id: &str) -> bool {
-    RESTING.with_borrow(|(resting, until)| resting == id && Date::now() < *until)
+/// O grupo de sinais: o da linha, ou o da carta ampliada, que é um só, seja qual for a carta.
+fn group(id: &str, is_row: bool) -> &str {
+    if is_row { id } else { "" }
+}
+
+fn is_resting(group: &str) -> bool {
+    RESTING.with_borrow(|(resting, until)| resting == group && Date::now() < *until)
 }
 
 /// O botão tocado dá lugar a um sinal: o foco fica ali, e o toque que sobra nele não vale.
 fn stay(id: &str, is_row: bool) {
-    RESTING.set((id.to_owned(), Date::now() + PAUSE));
+    RESTING.set((group(id, is_row).to_owned(), Date::now() + PAUSE));
     let steps = if is_row {
         format!("[data-key=\"{id}\"]")
     } else {
@@ -276,9 +281,10 @@ pub(super) fn steps(screen: Screen, id: Signal<String>, is_row: bool) -> AnyView
     let step = move |is_more: bool| {
         let id = id.get_untracked();
         let from = quantity.get_untracked();
-        let is_loose = pressed
-            .get_value()
-            .is_some_and(|pressed| is_resting(&pressed.0) || pressed.0 != id || pressed.1 != from);
+        let pressed = pressed.get_value().filter(|_| HAS_FINGER.get());
+        let is_loose = pressed.is_some_and(|pressed| {
+            is_resting(group(&id, is_row)) || pressed.0 != id || pressed.1 != from
+        });
         if is_loose || untrack(|| number(screen, &id)) != Some(from) {
             return;
         }
@@ -484,6 +490,8 @@ const PAUSE: f64 = 600.0;
 
 thread_local! {
     static QUIET_UNTIL: Cell<f64> = const { Cell::new(0.0) };
+    /// O toque de agora vem de um dedo? O do teclado e o do leitor de tela não têm nenhum.
+    static HAS_FINGER: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A linha vai sumir com o dedo em cima dela: o toque que sobra cairia no que tomar o lugar.
@@ -494,6 +502,7 @@ pub(super) fn quiet() {
 /// Joga fora os toques que sobram, antes de qualquer botão os ver. O teclado não perde nenhum.
 pub(super) fn drop_loose_taps() {
     let drop = Closure::<dyn Fn(ev::MouseEvent)>::new(|event: ev::MouseEvent| {
+        HAS_FINGER.set(event.detail() > 0);
         if event.detail() > 0 && Date::now() < QUIET_UNTIL.get() {
             event.stop_propagation();
             event.prevent_default();
