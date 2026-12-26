@@ -130,6 +130,8 @@ async function windowStands(scale) {
   await choose(EMPTY);
   await said(EMPTY);
   sameRows('escolhido deitado', bank().rows, withRow(before, rowIn(before, HOME, WINDOW), { place: EMPTY }));
+  // Os toques logo depois de uma janela fechar não valem.
+  await sleep(SETTLES);
   await touchButton('Desfazer');
   await said('Desfeito');
   sameRows('desfeito deitado', bank().rows, before);

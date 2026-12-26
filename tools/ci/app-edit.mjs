@@ -403,6 +403,23 @@ await prove(out, apart({
   },
   'a janela com o teclado aberto e com o aparelho girado': restoring(() => windowFits('1.0')),
   'e também com a letra 2,0': restoring(() => windowFits('2.0')),
+  'letra 2,0: três toques seguidos no "Uma a menos" tiram três, também com o aviso da junção': restoring(async () => {
+    await stop();
+    shell('settings put system font_scale 2.0');
+    await sleep(3_000);
+    await enter(HOME);
+    const { rows: before } = bank();
+    await openCard(find(before, JOINED_PART, { finish: 'nonfoil' }));
+    await openEdit('Acabamento');
+    const all = Number(await run(`${COUNT}.value`));
+    if (all < 3) throw new device.Unproven(`a linha só tem ${all} cópias`);
+    await copies(all - 3);
+    await shot('letra-2.0-juncao');
+    await touchButton('Cancelar');
+    await isShut();
+    sameRows('sem escolher, nada muda', bank().rows, before);
+    return `de ${all} para ${all - 3}`;
+  }),
   'toques em dobro ao abrir a janela, ao escolher e ao gravar fazem uma mudança só': async () => {
     const [notes, wrong] = [[], []];
     await enter(HOME);
