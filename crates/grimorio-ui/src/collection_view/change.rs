@@ -509,6 +509,16 @@ impl Edits {
         typed.text.trim().parse().ok()
     }
 
+    /// Tira o que está escrito nesta linha.
+    pub(super) fn drop_typed(self, id: &str) -> Option<Typed> {
+        // Quem ouve não é avisado à toa.
+        let at = self
+            .typed
+            .try_with_untracked(|all| all.iter().position(|typed| typed.id == id));
+        let at = at.flatten()?;
+        self.typed.try_update(|all| all.remove(at))
+    }
+
     /// O número escrito não valeu.
     pub(super) fn refuse(typed: Typed, text: &str) {
         let Some(bank) = JOBS.with_borrow(|jobs| jobs.bank.clone()) else {
