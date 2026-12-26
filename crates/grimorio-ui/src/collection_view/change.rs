@@ -223,6 +223,8 @@ pub(super) struct Bank {
 pub(super) struct Errand {
     /// O que ele muda, para a falha de um velho não ser repetida por cima.
     pub(super) targets: Targets,
+    /// Muda também as linhas: o que a tela de agora mostra delas, e o desfazer, já não valem.
+    pub(super) moves_cards: bool,
     pub(super) run: Box<dyn FnOnce(Bank) -> Work>,
 }
 
@@ -642,9 +644,18 @@ async fn run() {
         if let Some((errand, bank)) = with_jobs(Jobs::next_errand) {
             let Notices { waiting, .. } = bank.notices;
             let wait = waiting.start(Kind::Write);
+            let moves_cards = errand.moves_cards;
             (errand.run)(bank).await;
             waiting.end(wait);
-            with_jobs(|jobs| jobs.is_away = false);
+            let screen = with_jobs(|jobs| {
+                jobs.is_away = false;
+                jobs.screen
+            });
+            if let Some(screen) = screen.filter(|screen| moves_cards && screen.is_there()) {
+                screen.done.set(None);
+                screen.is_doubtful.set(true);
+                screen.tries.update(|tries| *tries += 1);
+            }
             continue;
         }
         let next = with_jobs(|jobs| {

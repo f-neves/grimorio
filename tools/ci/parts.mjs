@@ -437,7 +437,7 @@ const PLACES = `{
   };
   globalThis.windows = () => document.querySelectorAll('dialog[open]').length;
   globalThis.tile = (name) => [...document.querySelectorAll('.deck-tile')].find((one) => one.querySelector('.deck-name').textContent === name);
-  globalThis.rename = (name) => tile(name)?.querySelector('button');
+  globalThis.menu = (name) => tile(name)?.querySelector('button');
   // Como o dedo: o foco vai para o botão.
   globalThis.tap = (one) => { one.focus(); one.click(); };
   globalThis.save = (text) => {
@@ -453,7 +453,7 @@ async function openPlaces(browser, origin) {
   const tab = await openTab(browser, `${origin}/colecao`, PLACES);
   await tab.until('o +', `document.querySelector('.fab')`);
   await tab.run(`place({ create_location: { name: 'Caixa A' } }).then((id) => { globalThis.box = id; }); 0`);
-  await tab.until('o local', `globalThis.box && rename('Caixa A')`);
+  await tab.until('o local', `globalThis.box && menu('Caixa A')`);
   return tab;
 }
 
@@ -468,20 +468,23 @@ async function proveEdit(first) {
     };
     expect({ collection: 1 });
     // Dois toques, e um em outro botão: vale o primeiro.
-    await run(`tap(rename('Caixa A')); rename('Caixa A').click(); document.querySelector('.fab').click()`);
+    await run(`tap(menu('Caixa A')); menu('Caixa A').click(); document.querySelector('.fab').click()`);
     await until('o erro na janela', `document.querySelector('dialog[open] .state.error')`);
-    await check('abriu mais de uma janela, ou outra', `windows() === 1 && document.querySelector('dialog[open] h2').textContent === 'Renomear local'`);
-    await check('a coleção saiu da tela', `rename('Caixa A')`);
+    await check('abriu mais de uma janela, ou outra', `windows() === 1 && document.querySelector('dialog[open] h2').textContent === 'Caixa A'`);
+    await check('a coleção saiu da tela', `menu('Caixa A')`);
     await run(`${inWindow('Cancelar')}.click()`);
-    await until('a janela fechada, com o foco no botão', `!windows() && document.activeElement === rename('Caixa A')`);
-    await run(`tap(rename('Caixa A'))`);
+    await until('a janela fechada, com o foco no botão', `!windows() && document.activeElement === menu('Caixa A')`);
+    await run(`tap(menu('Caixa A'))`);
     await until('"Tentar de novo"', inWindow('Tentar de novo'));
     expect({ collection: 1, edit: 2 });
     await check('algo foi pedido ao banco', '!wrote.length');
     await run(`${inWindow('Tentar de novo')}.click()`);
+    await until('o menu, com o foco', `document.activeElement.matches('dialog[open] .action')`);
+    await check('ordenar um local só', `!${inWindow('Ordenar locais')}`);
+    await run(`${inWindow('Renomear')}.click()`);
     await until('o campo, com o nome e o foco', `document.activeElement.matches('dialog[open] input') && document.activeElement.value === 'Caixa A'`);
     await run(`save('Caixa B')`);
-    await until('o nome novo, com o foco no botão', `!windows() && rename('Caixa B') && document.activeElement === rename('Caixa B')`);
+    await until('o nome novo, com o foco no botão', `!windows() && menu('Caixa B') && document.activeElement === menu('Caixa B')`);
     await run(`tap(document.querySelector('.fab'))`);
     await until('o campo vazio', `document.querySelector('dialog[open] input')?.value === ''`);
     await run(`save('caixa b')`);
@@ -514,7 +517,7 @@ async function proveLateEdit(leave) {
   await withChrome(dist, async (browser, origin) => {
     try {
       const tab = await openPlaces(browser, origin);
-      await tab.run(`tap(rename('Caixa A')); rename('Caixa A').click()`);
+      await tab.run(`tap(menu('Caixa A')); menu('Caixa A').click()`);
       await tab.until('a janela à espera', `windows() === 1 && document.querySelector('dialog[open] .part-wait')`);
       for (const deadline = Date.now() + TIMEOUT; !count && Date.now() < deadline; ) await sleep(50);
       await leave(tab);
@@ -533,7 +536,7 @@ async function proveLateEdit(leave) {
 const late = {
   desistir: async ({ run, until }) => {
     await run(`${inWindow('Cancelar')}.click()`);
-    await until('o foco no botão', `!windows() && document.activeElement === rename('Caixa A')`);
+    await until('o foco no botão', `!windows() && document.activeElement === menu('Caixa A')`);
   },
   'sair da tela': async ({ run, until }) => {
     await run(`document.querySelector('.tab[data-home-tab], .sidebar-link[data-home-tab]').click()`);

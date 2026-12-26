@@ -76,15 +76,30 @@ impl Failure {
         retry: Option<Retry>,
         fate: Option<ArcRwSignal<Fate>>,
     ) {
-        self.count.update_value(|count| *count += 1);
         leptos::logging::error!("{title}: {error}");
+        let text = self.why(error, is_known);
+        let retry = retry.filter(|_| can_retry(error));
+        self.say(title, name, targets, text, retry, fate);
+    }
+
+    /// O mesmo, com o texto já pronto.
+    pub(crate) fn say(
+        self,
+        title: &'static str,
+        name: String,
+        targets: Targets,
+        text: String,
+        retry: Option<Retry>,
+        fate: Option<ArcRwSignal<Fate>>,
+    ) {
+        self.count.update_value(|count| *count += 1);
         let report = Report {
             number: self.count.get_value(),
             title,
             name,
             targets,
-            text: self.why(error, is_known),
-            retry: retry.filter(|_| can_retry(error)),
+            text,
+            retry,
             fate,
         };
         self.reports.update(|reports| reports.push(report));

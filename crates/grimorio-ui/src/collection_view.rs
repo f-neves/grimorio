@@ -40,7 +40,9 @@ use crate::{
 
 mod act;
 mod change;
-pub(crate) mod place_name;
+mod place_name;
+mod place_order;
+pub(crate) mod place_work;
 mod places;
 
 use act::{
@@ -48,7 +50,7 @@ use act::{
     undo_bar, viewer_panel,
 };
 use change::{Away, Edits, focus_bar};
-use places::{NameWindow, name_window, rename_button};
+use places::{PlaceWindow, create_button, menu_button, place_window};
 
 /// Quanto esperar para reler a lista que envelheceu enquanto vinha.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -302,7 +304,7 @@ fn tag_label(labels: Labels, key: &str) -> String {
 }
 
 fn shelves_screen(shelves: RwSignal<Found<Shelves>>, tries: RwSignal<u32>) -> AnyView {
-    let window = NameWindow::new(shelves);
+    let window = PlaceWindow::new(shelves);
     // Reler e achar o mesmo não refaz os blocos: o foco sairia do lugar.
     let shown = Memo::new(move |_| match shelves.get() {
         Found::Ready(shelves, _) => Found::Ready(shelves, None),
@@ -338,12 +340,13 @@ fn shelves_screen(shelves: RwSignal<Found<Shelves>>, tries: RwSignal<u32>) -> An
         <ScreenHeader title="Coleção"/>
         <Tabs/>
         <div class="content">{inside} {old_notice(Box::new(error), tries)}</div>
-        {name_window(window)}
+        {create_button(window)}
+        {place_window(window)}
     }
     .into_any()
 }
 
-fn shelf_grid(shelves: &Shelves, window: NameWindow) -> AnyView {
+fn shelf_grid(shelves: &Shelves, window: PlaceWindow) -> AnyView {
     let Shelves {
         locations,
         unplaced,
@@ -358,7 +361,7 @@ fn shelf_grid(shelves: &Shelves, window: NameWindow) -> AnyView {
             &location.name,
             cover,
             location.totals,
-            Some(rename_button(window, location)),
+            Some(menu_button(window, location)),
         )
     };
     view! {
@@ -474,14 +477,22 @@ struct Screen {
     /// A seleção de várias, que o voltar desfaz.
     picking: Modal,
     picked: RwSignal<BTreeSet<String>>,
-    /// A janela de mover, e o que ela move.
-    moving: Modal,
+    /// A janela de mover, com a que cria um local para onde ir, e o que ela move.
+    moving: StoredValue<(Modal, PlaceWindow)>,
     target: RwSignal<Target>,
 }
 
 impl Screen {
     fn edits(self) -> Edits {
         self.edits.get_value()
+    }
+
+    fn moving(self) -> Modal {
+        self.moving.get_value().0
+    }
+
+    fn places(self) -> PlaceWindow {
+        self.moving.get_value().1
     }
 
     /// A linha, também a que saiu da lista com a carta ampliada.
@@ -809,7 +820,7 @@ fn place_screen(
         stepping: RwSignal::new(None),
         picking: Modal::new(),
         picked: RwSignal::new(BTreeSet::new()),
-        moving: Modal::new(),
+        moving: StoredValue::new((Modal::new(), PlaceWindow::new(shelves))),
         target: RwSignal::new(Target::default()),
     };
     screen.set_value(Some(this));
@@ -951,6 +962,7 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
             more=Callback::new(move |()| viewer_panel(screen))
         />
         {move_dialog(screen)}
+        {place_window(screen.places())}
         <p class="unseen found" role="status">
             {said}
         </p>

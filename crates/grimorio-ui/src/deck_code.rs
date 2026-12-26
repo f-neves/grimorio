@@ -28,7 +28,7 @@ use crate::{
     backup::{BackupView, import_backup},
     collection_view::{
         collection_view,
-        place_name::{Naming, name_form},
+        place_work::{Work, place_work},
     },
     deck_screen::deck_view,
     import_list::{ImportSlots, import_list},
@@ -131,19 +131,19 @@ async fn collection_code() -> Result<CollectionView, SplitLoaderError> {
     Ok(collection_view)
 }
 
-/// Desenha o campo do nome de um local.
-pub(crate) type NameView = fn(Naming) -> AnyView;
+/// Desenha o que muda os locais.
+pub(crate) type EditView = fn(Work) -> AnyView;
 
 #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
 #[wasm_split(edit, wasm_split_path = leptos::wasm_split, fallible)]
-fn name_code() -> Result<NameView, SplitLoaderError> {
-    Ok(name_form)
+fn edit_code() -> Result<EditView, SplitLoaderError> {
+    Ok(place_work)
 }
 
 #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 #[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
-async fn name_code() -> Result<NameView, SplitLoaderError> {
-    Ok(name_form)
+async fn edit_code() -> Result<EditView, SplitLoaderError> {
+    Ok(place_work)
 }
 
 /// Por que o pedaço não veio.
@@ -305,14 +305,14 @@ impl ListCode {
 
 /// O pedaço de mudar a coleção.
 #[derive(Clone, Copy)]
-pub(crate) struct EditCode(Part<NameView>);
+pub(crate) struct EditCode(Part<EditView>);
 
 impl EditCode {
     pub(crate) fn new() -> Self {
         Self(Part::new())
     }
 
-    pub(crate) fn get(self) -> Code<NameView> {
+    pub(crate) fn get(self) -> Code<EditView> {
         self.0.get()
     }
 
@@ -321,7 +321,7 @@ impl EditCode {
     }
 
     pub(crate) fn load(self) {
-        self.0.load(async { name_code().await.ok() });
+        self.0.load(async { edit_code().await.ok() });
     }
 }
 

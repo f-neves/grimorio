@@ -43,7 +43,8 @@ use std::path::{Path, PathBuf};
 /// E a cerca de 393.000 com os botões de criar e renomear um local, a janela que os abre e a vez
 /// deles na fila. O que a janela do nome faz vem no `split-edit`, no primeiro toque: é o pedaço do
 /// que muda os locais. A janela que espera um pedaço chegar saiu do deck para o comum maior, que
-/// foi de 87.971 a 98.456.
+/// foi de 87.971 a 98.456. O `split-edit` nasceu com 18.670, só com o nome, e foi a cerca de
+/// 73.300 com o menu do local, a lista de ordenar e a exclusão: a coleção não cresceu com eles.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
@@ -53,20 +54,20 @@ const MAX_BYTES: [(&str, u64); 13] = [
     ("grimorio-web-split-collection", 402_000),
     ("grimorio-web-split-data", 281_000),
     ("grimorio-web-split-deck", 509_000),
-    ("grimorio-web-split-edit", 20_000),
+    ("grimorio-web-split-edit", 75_000),
     ("grimorio-web", 834_000),
     ("page-chunk", 102_000),
     ("page-split-collection", 402_000),
     ("page-split-data", 281_000),
     ("page-split-deck", 488_000),
-    ("page-split-edit", 20_000),
+    ("page-split-edit", 75_000),
     ("page", 809_000),
     ("store-worker", 2_014_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
 /// no tamanho de cada arquivo.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_234_000), ("page", 2_182_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_296_000), ("page", 2_245_000)];
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador

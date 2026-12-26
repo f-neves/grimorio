@@ -37,7 +37,7 @@ function backup(name, lines) {
 /** Roda na página. */
 function page() {
   const { postMessage } = Worker.prototype;
-  const WRITE = /^\{"Collection":\{"(set_quantity|move_cards|move_copies|remove_cards|restore|create_location|rename_location)"/;
+  const WRITE = /^\{"Collection":\{"(set_quantity|move_cards|move_copies|remove_cards|restore|(?:create|rename|reorder|delete)_locations?)"/;
   const lost = new Set();
   const replies = new Map();
   let next = 3_000_000_000;
@@ -153,16 +153,26 @@ function page() {
     viewed: () => text(document.querySelector('.card-steps [role=status]')).split(',')[0],
     /** A carta aberta e o local que ela diz: é o que a distingue no banco. */
     shown: () => `${ui.viewed()}, ${text(top()).match(/[Ee]m (Caixa [AB])/)?.[1] ?? 'Sem local'}`,
+    names: (selector) => all(selector).map(text).join(', '),
     focused: () => text(document.activeElement),
     /** As linhas da tela, com a quantidade de cada uma. */
     lines: () => all('.line').map((line) =>
       `${text(line.querySelector('.card-name'))} ${line.querySelector('.line-steps input')?.value ?? text(line.querySelector('.card-quantity'))}`).sort().join(' | '),
   };
+  const reopen = () => {
+    for (const Status of ['Opening', 'Ready']) hear({ data: JSON.stringify({ Status }) });
+  };
   /** Muda uma linha sem a página pedir, e avisa a página de que o banco reabriu. */
   globalThis.change = async (name, quantity) => {
     const line = JSON.parse(await inBank()).find((line) => line[0] === name);
     await ask({ Collection: { set_quantity: { card: line[3], quantity } } });
-    for (const Status of ['Opening', 'Ready']) hear({ data: JSON.stringify({ Status }) });
+    reopen();
+  };
+  /** O mesmo, com os locais. */
+  globalThis.places = async (call) => {
+    const { Ok } = await ask({ Collection: call });
+    reopen();
+    return Ok?.id;
   };
   /** As linhas do banco, de todos os locais: nome, cópias, local e chave. */
   globalThis.inBank = async () => {
@@ -247,6 +257,14 @@ async function enter(browser, origin, file) {
       await sleep(400);
     },
     shut: () => run('gate.isShut = true'),
+    /** O que está preso, na ordem. */
+    waiting: () => run(`gate.held.map(({ call }) => Object.keys(JSON.parse(call).Collection)[0]).join()`),
+    /** Abre o menu de um local e escolhe. */
+    async menu(name, label) {
+      await until(`o menu de ${name}`, `ui.press('Menu de ${name}')`);
+      await until(label, `ui.press('${label}')`);
+      await sleep(200);
+    },
     /** Solta tudo e espera a página parar. */
     async settle() {
       await run('gate.open()');
@@ -411,9 +429,9 @@ const cases = {
     expect('o foco', 'Desfazer', await t.run('ui.focused()'));
   },
   'o nome de um local vai pela mesma fila, sozinho': async (t) => {
-    const waiting = () => t.run(`gate.held.map(({ call }) => Object.keys(JSON.parse(call).Collection)[0]).join()`);
-    const name = async (button, text) => {
-      await t.until(button, `ui.press('${button}')`);
+    const waiting = () => t.waiting();
+    const name = async (menu, text) => {
+      await t.menu(menu, 'Renomear');
       await t.until('o campo', `ui.top()?.querySelector('.place-form input')`);
       await t.run(`(() => {
         const field = ui.top().querySelector('input');
@@ -427,7 +445,7 @@ const cases = {
     await t.shut();
     await t.sign('Treze', 'Uma a mais');
     await shelves();
-    await name('Renomear Caixa B', 'Caixa Z');
+    await name('Caixa B', 'Caixa Z');
     expect('espera a quantidade', 'set_quantity', await waiting());
     await t.release();
     expect('sai depois dela', 'rename_location', await waiting());
@@ -443,13 +461,105 @@ const cases = {
     await t.closeAll();
     // A falha, com a janela aberta, não apaga o que se digitou.
     await shelves();
-    await name('Renomear Caixa Z', 'Caixa B');
+    await name('Caixa Z', 'Caixa B');
     await t.release('falha');
     expect('diz por quê', true, await t.run(`ui.text(ui.top()).includes('Nada foi mudado') && ui.top().querySelector('input').value === 'Caixa B'`));
     await t.run('gate.open(); ui.top().querySelector("form").requestSubmit()');
-    await t.until('o nome de antes', `!ui.top() && ui.find('Renomear Caixa B')`);
+    await t.until('o nome de antes', `!ui.top() && ui.find('Menu de Caixa B')`);
     await t.place('Caixa A');
     expect('no banco', 'Treze 3 Caixa A', await t.bank('Treze'));
+  },
+  'criar em "Mover", ordenar e excluir, com respostas que faltam': async (t) => {
+    const says = (text) => t.until(text, `ui.text(ui.top()).includes(${JSON.stringify(text)})`);
+    const inside = async (what, wanted) => expect(what, wanted, await t.run(`ui.names('dialog[open] .order-name')`));
+    const tiles = (wanted) => t.until(wanted, `!ui.top() && ui.names('.deck-tile .deck-name') === 'Toda a coleção, Sem local, ${wanted}'`);
+    const shelves = () => t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    await t.view('Treze');
+    await t.press('Mover');
+    await t.must('Novo local…');
+    await t.until('o campo', `ui.top()?.querySelector('.place-form input')`);
+    await t.run(`(() => {
+      const field = ui.top().querySelector('input');
+      field.value = 'Caixa N';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await t.must('Criar e mover');
+    await t.until('a carta, ainda aberta, no local novo', `ui.viewed() === 'Treze' && ui.text(ui.top()).includes('Agora em Caixa N')`);
+    expect('no banco', 'Treze 3 Caixa N', await t.bank('Treze'));
+    await t.closeAll();
+
+    await shelves();
+    await t.menu('Caixa N', 'Ordenar locais');
+    await inside('sem os lugares fixos', 'Caixa A, Caixa B, Caixa N');
+    const step = async (label, wanted) => {
+      expect(label, true, await t.press(label));
+      await inside(label, wanted);
+      expect('o foco segue o local', label, await t.run('document.activeElement.ariaLabel'));
+    };
+    await step('Subir Caixa N', 'Caixa A, Caixa N, Caixa B');
+    await step('Subir Caixa N', 'Caixa N, Caixa A, Caixa B');
+    expect('o primeiro não sobe', false, await t.press('Subir Caixa N'));
+    const asked = await t.run('gate.asked');
+    await t.press('Cancelar');
+    await tiles('Caixa A, Caixa B, Caixa N');
+    expect('cancelar não grava', asked, await t.run('gate.asked'));
+
+    // Pela alça, com o dedo.
+    await t.menu('Caixa N', 'Ordenar locais');
+    const [x, from, to] = JSON.parse(await t.run(`JSON.stringify((() => {
+      const boxes = [...ui.top().querySelectorAll('.grip')].map((one) => one.getBoundingClientRect());
+      const middle = (box) => box.y + box.height / 2;
+      return [boxes[2].x + boxes[2].width / 2, middle(boxes[2]), middle(boxes[0])];
+    })())`));
+    const touch = (type, y) => t.send('Input.dispatchTouchEvent', { type, touchPoints: y === undefined ? [] : [{ x, y }] });
+    await touch('touchStart', from);
+    for (let part = 1; part <= 6; part += 1) await touch('touchMove', from + ((to - from) * part) / 6);
+    await touch('touchEnd');
+    await t.sleep(200);
+    await inside('arrastado', 'Caixa N, Caixa A, Caixa B');
+    await t.shut();
+    await t.must('Salvar');
+    expect('um pedido só', 'reorder_locations', await t.waiting());
+    expect('parado enquanto grava', false, await t.press('Descer Caixa N'));
+    await t.release('perdida');
+    await tiles('Caixa N, Caixa A, Caixa B');
+
+    await t.menu('Caixa N', 'Ordenar locais');
+    await t.press('Descer Caixa N');
+    await t.must('Salvar');
+    await t.release('falha');
+    await says('Nada foi mudado');
+    // Um local nasce por fora: a lista nova aparece, com a ordem escolhida, e nada se pede.
+    await t.run(`places({ create_location: { name: 'Caixa M' } }).then((id) => { globalThis.box = id; })`);
+    await t.must('Salvar');
+    await says('Os locais mudaram');
+    await inside('a lista nova', 'Caixa A, Caixa N, Caixa B, Caixa M');
+    expect('nada pedido', '', await t.waiting());
+    await t.press('Cancelar');
+    await tiles('Caixa N, Caixa A, Caixa B, Caixa M');
+    await t.run('places({ delete_location: { location: box } })');
+    await tiles('Caixa N, Caixa A, Caixa B');
+
+    await t.menu('Caixa N', 'Excluir local');
+    await says('3 cartas ficam em "Sem local". Isto não tem desfazer.');
+    await t.run(`change('Treze', 4)`);
+    await t.must('Excluir');
+    await says('4 cartas ficam');
+    expect('nada pedido', '', await t.waiting());
+    await t.must('Excluir');
+    await t.release('falha');
+    await says('Nada foi mudado');
+    await t.must('Excluir');
+    // Quem pediu sai da tela, e enquanto não há resposta nada mais se pede.
+    await t.closeAll();
+    await t.place('Caixa A');
+    expect('a quantidade não sai', false, await t.sign('Um', 'Uma a mais'));
+    await t.release('perdida');
+    await t.until('a tela livre', `!ui.screen().includes('Lendo de novo') && !document.querySelector('.loading')`);
+    expect('entrou: nada a avisar', false, await t.run('!!ui.top()'));
+    expect('no banco', 'Treze 4 Sem local', await t.bank('Treze'));
+    await t.run('gate.open()');
+    await t.same('no fim', 'Caixa A');
   },
   'a janela de mover confere as cópias na hora de enviar': async (t) => {
     await t.view('Dez');

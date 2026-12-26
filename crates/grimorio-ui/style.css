@@ -2089,6 +2089,78 @@ body:has(dialog[open]) .shell-notices {
   color: var(--color-danger-text);
 }
 
+/* A ordem dos locais. */
+.order-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.order-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  background: var(--color-surface);
+}
+
+.order-row + .order-row {
+  border-top: 1px solid var(--color-border);
+}
+
+/* O contorno do foco passa por cima da linha seguinte. */
+.order-row:focus-within {
+  z-index: 1;
+}
+
+.sorting .order-row {
+  transition: transform 0.15s ease;
+}
+
+.sorting .order-row.dragged {
+  z-index: 1;
+  box-shadow: 0 0 0 1px var(--color-gold);
+  transition: none;
+}
+
+.order-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.order-row .icon-button {
+  width: 44px;
+  height: 44px;
+  color: var(--color-gold);
+}
+
+.order-row .icon-button[aria-disabled="true"] {
+  opacity: 0.3;
+}
+
+/* Puxar pela alça não rola a lista. */
+.grip {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-left: calc(-1 * var(--space-sm));
+  color: var(--color-text-dim);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+/* Com muitos locais a janela rola, e os botões ficam no pé dela. */
+.order-buttons {
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  padding-bottom: var(--space-sm);
+  background: var(--color-surface);
+}
+
 /* Fica na página também vazio: é assim que o leitor de tela lê o que chega. */
 .place-trouble {
   margin: var(--space-sm) 0 0;

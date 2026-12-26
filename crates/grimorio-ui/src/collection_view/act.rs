@@ -3,7 +3,7 @@
 
 use std::{cell::Cell, collections::BTreeSet};
 
-use grimorio_core::collection::{CollectionCard, LocationId, SomeCopies, Totals};
+use grimorio_core::collection::{CollectionCard, Location, LocationId, SomeCopies, Totals};
 use js_sys::Date;
 use leptos::{
     ev, html,
@@ -345,7 +345,7 @@ pub(super) struct Target {
 fn ask_where(screen: Screen, cards: Vec<CollectionCard>) {
     let is_new = false;
     screen.target.set(Target { cards, is_new });
-    screen.moving.open();
+    screen.moving().open();
 }
 
 /// Estas linhas, como estão agora. `None` se são as mesmas.
@@ -367,7 +367,7 @@ fn changed_since(screen: Screen, cards: &[CollectionCard]) -> Option<Vec<Collect
 pub(super) fn move_dialog(screen: Screen) -> AnyView {
     let title = Signal::derive(move || format!("Mover {}", what(&screen.target.read().cards)));
     view! {
-        <Dialog modal=screen.moving title placement=Placement::Sheet>
+        <Dialog modal=screen.moving() title placement=Placement::Sheet>
             {move || move_choices(screen)}
         </Dialog>
     }
@@ -384,7 +384,7 @@ fn move_choices(screen: Screen) -> AnyView {
     let value = RwSignal::new(most.to_string());
     let count = move || typed_quantity(&value.read()).filter(|count| (1..=most).contains(count));
     let can = Signal::derive(move || edits.is_free());
-    let choose = StoredValue::new(move |to: Option<LocationId>, place: String| {
+    let choose = Callback::new(move |(to, place): (Option<LocationId>, String)| {
         let Target { cards, .. } = screen.target.get_untracked();
         if !can.get_untracked() {
             return;
@@ -392,7 +392,7 @@ fn move_choices(screen: Screen) -> AnyView {
         // Mostra os números novos, e espera outro toque.
         if let Some(cards) = changed_since(screen, &cards) {
             if cards.is_empty() {
-                screen.moving.close();
+                screen.moving().close();
             } else {
                 let is_new = true;
                 screen.target.set(Target { cards, is_new });
@@ -419,7 +419,7 @@ fn move_choices(screen: Screen) -> AnyView {
         let done = format!("{name}{copies}: agora {place}");
         let words = Words { done, undone };
         let was = cards.iter().map(Line::of).collect();
-        screen.moving.close_then(move || {
+        screen.moving().close_then(move || {
             leave_picking(screen, move || edits.push(change, name, words, was));
         });
     });
@@ -443,7 +443,7 @@ fn move_choices(screen: Screen) -> AnyView {
                 class="action"
                 disabled=move || count().is_none()
                 aria-disabled=move || (!can.get()).to_string()
-                on:click=move |_| choose.with_value(|choose| choose(to.clone(), place.clone()))
+                on:click=move |_| choose.run((to.clone(), place.clone()))
             >
                 <Icon path=icons::BOOKMARK/>
                 <span>{name}</span>
@@ -468,10 +468,42 @@ fn move_choices(screen: Screen) -> AnyView {
     view! {
         {news}
         {how_many}
-        <div class="actions places">{rows}</div>
-        <Button kind=ButtonKind::Outline on_click=move || screen.moving.close()>
+        <div class="actions places">
+            {new_place(screen, can, Signal::derive(move || count().is_some()), choose)}
+            {rows}
+        </div>
+        <Button kind=ButtonKind::Outline on_click=move || screen.moving().close()>
             "Cancelar"
         </Button>
+    }
+    .into_any()
+}
+
+/// Cria um local, por cima da janela de mover, e leva as cartas a ele.
+fn new_place(
+    screen: Screen,
+    can: Signal<bool>,
+    has_count: Signal<bool>,
+    choose: Callback<(Option<LocationId>, String)>,
+) -> AnyView {
+    let created = Callback::new(move |new: Location| {
+        if can.get_untracked() {
+            choose.run((Some(new.id), format!("em {}", new.name)));
+        } else {
+            // Ele entra na lista, e espera um toque.
+            screen.target.update(|_| ());
+        }
+    });
+    view! {
+        <button
+            type="button"
+            class="action"
+            disabled=move || !has_count.get()
+            on:click=move |_| screen.places().create_and(created)
+        >
+            <Icon path=icons::PLUS/>
+            <span>"Novo local…"</span>
+        </button>
     }
     .into_any()
 }
