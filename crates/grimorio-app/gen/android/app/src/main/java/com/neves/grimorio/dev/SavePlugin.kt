@@ -167,9 +167,10 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
         val isFull = generateSequence<Throwable>(error) { it.cause }
           .any { it is ErrnoException && it.errno == OsConstants.ENOSPC }
         val why = if (isFull) "Falta espaço para salvar o arquivo." else "O lugar escolhido não aceitou o arquivo."
-        // Só sai o que estava vazio. O que já tinha conteúdo é da pessoa.
+        // Só sai o que estava vazio. O que já tinha conteúdo é da pessoa. Depois do
+        // prazo, ela pode já ter posto outra coisa ali.
         val rest = when {
-          before == Before.EMPTY && delete(files, file) -> ""
+          before == Before.EMPTY && !request.signal.isCanceled && delete(files, file) -> ""
           before == Before.EMPTY -> " Ficou lá um arquivo incompleto, que você pode apagar."
           before == Before.UNKNOWN -> " Pode ter ficado lá um arquivo incompleto."
           isOpen -> " O arquivo que já existia ficou incompleto."
