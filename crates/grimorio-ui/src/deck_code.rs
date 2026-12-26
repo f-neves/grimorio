@@ -106,6 +106,9 @@ async fn backup_code() -> Result<BackupView, SplitLoaderError> {
 pub(crate) struct Changes {
     /// Quantas vezes o que está na tela pode ter deixado de valer. Lê já.
     pub(crate) again: RwSignal<u32>,
+    /// Quantas dessas vezes outro pode ter mudado as linhas: o banco saiu e voltou, ou entrou um
+    /// backup. Até reler, nada se muda.
+    pub(crate) lost: RwSignal<u32>,
     /// Quantos lotes de fichas já chegaram da internet. Lê com calma: vem um por segundo.
     pub(crate) arrived: RwSignal<u32>,
     /// Quantas buscas de fichas estão em curso.
@@ -336,6 +339,7 @@ impl CollectionCode {
             part: Part::new(),
             changes: Changes {
                 again: RwSignal::new(0),
+                lost: RwSignal::new(0),
                 arrived: RwSignal::new(0),
                 fetching: RwSignal::new(0),
             },
@@ -354,7 +358,14 @@ impl CollectionCode {
         });
     }
 
+    /// O que está na tela pode não ser o que o banco tem.
     pub(crate) fn reread(self) {
+        self.changes.lost.update(|lost| *lost += 1);
+        self.reread_data();
+    }
+
+    /// Chegaram fichas. As linhas, com os números delas, são as mesmas.
+    pub(crate) fn reread_data(self) {
         self.changes.again.update(|again| *again += 1);
     }
 }
