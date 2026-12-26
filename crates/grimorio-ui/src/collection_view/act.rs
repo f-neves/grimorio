@@ -2,7 +2,7 @@
 //! a barra do desfazer.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -121,12 +121,12 @@ fn saving(edits: Edits) -> impl Fn() -> Option<AnyView> + Copy {
     }
 }
 
-/// O número escrito pode ser gravado agora? É de agora a linha, e ele é um número que vale.
+/// O número escrito pode ser gravado agora? Ele é um número que vale, e nada mais se grava.
 fn can_save(edits: Edits, id: &str) -> bool {
     let is_number = edits
         .text(id)
         .is_some_and(|text| typed_quantity(&text).is_some());
-    is_number && edits.may_count(id)
+    is_number && edits.is_free()
 }
 
 /// Por que o número escrito não pode ser gravado agora.
@@ -135,7 +135,7 @@ fn why_not(edits: Edits, id: &str) -> Option<AnyView> {
     if !text.trim().is_empty() && typed_quantity(&text).is_none() {
         return Some("De\u{a0}0 a\u{a0}9999".into_any());
     }
-    (!edits.may_count(id)).then(|| saving(edits)()).flatten()
+    (!edits.is_free()).then(|| saving(edits)()).flatten()
 }
 
 /// Grava o número escrito nesta linha, se ela ainda tem o que se via. Diz se o pediu.
@@ -232,9 +232,18 @@ pub(super) fn watch_typed(screen: Screen) {
 /// O sinal de mais, que recebe o foco. Pelo nome: "Gravar" toma o lugar dele.
 const PLUS: &str = ".line-steps button[aria-label='Uma a mais']";
 
-/// O botão tocado dá lugar a um sinal: o foco fica ali, e o toque que sobra não vale.
+thread_local! {
+    /// A linha em que um botão acabou de dar lugar a um sinal, e até quando os sinais dela param.
+    static RESTING: RefCell<(String, f64)> = const { RefCell::new((String::new(), 0.0)) };
+}
+
+fn is_resting(id: &str) -> bool {
+    RESTING.with_borrow(|(resting, until)| resting == id && Date::now() < *until)
+}
+
+/// O botão tocado dá lugar a um sinal: o foco fica ali, e o toque que sobra nele não vale.
 fn stay(id: &str, is_row: bool) {
-    quiet();
+    RESTING.set((id.to_owned(), Date::now() + PAUSE));
     let steps = if is_row {
         format!("[data-key=\"{id}\"]")
     } else {
@@ -261,13 +270,15 @@ pub(super) fn steps(screen: Screen, id: Signal<String>, is_row: bool) -> AnyView
         id.track();
         is_first.set_value(true);
     });
-    // O número que se via quando o dedo desceu.
-    let pressed = StoredValue::new(None::<u32>);
+    // A linha e o número que se viam quando o dedo desceu. O teclado não tem.
+    let pressed = StoredValue::new(None::<(String, u32)>);
     let step = move |is_more: bool| {
         let id = id.get_untracked();
         let from = quantity.get_untracked();
-        let is_other = pressed.get_value().is_some_and(|pressed| pressed != from);
-        if is_other || untrack(|| number(screen, &id)) != Some(from) {
+        let is_loose = pressed
+            .get_value()
+            .is_some_and(|pressed| is_resting(&pressed.0) || pressed.0 != id || pressed.1 != from);
+        if is_loose || untrack(|| number(screen, &id)) != Some(from) {
             return;
         }
         let to = if is_more {
@@ -317,7 +328,13 @@ pub(super) fn steps(screen: Screen, id: Signal<String>, is_row: bool) -> AnyView
         still_button(class, Some(spoken), can, run, view! { <Icon path/> })
     };
     let on_key = move |event: ev::KeyboardEvent| {
-        pressed.set_value(None);
+        if matches!(event.key().as_str(), "Enter" | " ") {
+            pressed.set_value(None);
+            // A tecla segurada passaria do botão ao sinal que toma o lugar dele.
+            if event.repeat() {
+                event.prevent_default();
+            }
+        }
         // O primeiro Escape larga o que se escreve, e só o seguinte fecha.
         if event.key() == "Escape" && is_writing.get_untracked() {
             event.prevent_default();
@@ -330,7 +347,9 @@ pub(super) fn steps(screen: Screen, id: Signal<String>, is_row: bool) -> AnyView
             class="line-steps"
             role="group"
             aria-label="Quantidade"
-            on:pointerdown=move |_| pressed.set_value(Some(quantity.get_untracked()))
+            on:pointerdown=move |_| {
+                pressed.set_value(Some((id.get_untracked(), quantity.get_untracked())));
+            }
             on:click=move |_| pressed.set_value(None)
             on:keydown=on_key
         >
@@ -393,7 +412,7 @@ fn count_field(
             prop:value=move || text().unwrap_or_else(|| quantity.get().to_string())
             on:input:target=move |event| write(event.target().value())
             on:keydown=move |event| {
-                if event.key() == "Enter" {
+                if event.key() == "Enter" && !event.repeat() {
                     accept();
                 }
             }
