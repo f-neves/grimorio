@@ -10,7 +10,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
 
-const { Unproven, adb, apart, pid, prove, root, run, shell, shot, start, until } = device;
+const { adb, apart, pid, prove, root, run, shell, shot, start, until } = device;
 const { giveUp, isFront } = files;
 const [apk, out] = process.argv.slice(2);
 if (!out) {
@@ -18,7 +18,6 @@ if (!out) {
   process.exit(2);
 }
 const DOWNLOADS = '/sdcard/Download';
-const FILLER = '/data/local/tmp/enchimento';
 const FULL = 'Falta espaço para salvar o arquivo.';
 const LOST = 'O arquivo que já existia ficou incompleto.';
 // Marca de ordem de bytes, acento, aspas, fim de linha do Windows e um caractere de quatro bytes.
@@ -66,37 +65,35 @@ function nodes() {
     return { kind: get('class'), text: get('text'), label: get('content-desc'), isEnabled: get('enabled') === 'true', x: (left + right) >> 1, y: (top + bottom) >> 1 };
   });
 }
-/** `before` corre com o botão já achado: com o disco cheio, o Android nem consegue dizer o que há na tela. */
-async function tap(pattern, before) {
+async function tap(pattern) {
   const node = await until(`o seletor não mostra ${pattern}`, () => nodes().findLast(({ text, label, isEnabled }) => isEnabled && (pattern.test(text) || pattern.test(label))), 30_000).catch((error) => {
     console.log(`  na tela: ${nodes().map(({ text, label }) => text || label).filter(Boolean).join(' | ')}`);
     throw error;
   });
-  before?.();
   shell(`input tap ${node.x} ${node.y}`);
   await sleep(700);
 }
 const SAVE = /^(Save|Salvar)$/i;
 /** Vai ao lugar pedido e salva com o nome sugerido. */
-async function accept(place = /^Downloads?$/, before) {
+async function accept(place = /^Downloads?$/) {
   await sleep(1_500);
   await tap(/^(Show roots|Mostrar raízes)$/i);
   await tap(place);
-  await tap(SAVE, before);
+  await tap(SAVE);
 }
 const CLOUD = /^Nuvem de ensaio$/;
 const inCloud = (name) => root(`cat /data/data/ensaio.nuvem/files/${name} 2>/dev/null | wc -c; ls /data/data/ensaio.nuvem/files`).split('\n');
-async function save(name, text, mime, place, before) {
+async function save(name, text, mime, place) {
   const at = await request(name, text, mime);
   await isOpen();
-  await accept(place, before);
+  await accept(place);
   return at;
 }
-/** Com o seletor aberto, toca num arquivo que já está em Downloads, salva e confirma a troca. */
-async function overwrite(name, before) {
+/** Com o seletor aberto, toca num arquivo que já está no lugar pedido, salva e confirma a troca. */
+async function overwrite(name, place = /^Downloads?$/) {
   await sleep(1_500);
   await tap(/^(Show roots|Mostrar raízes)$/i);
-  await tap(/^Downloads?$/);
+  await tap(place);
   await sleep(1_000);
   // Na lista, o arquivo pode aparecer sem o final do nome. O campo de baixo tem o nome sugerido, e não é ele.
   const [start, end] = name.split('.');
@@ -111,54 +108,63 @@ async function overwrite(name, before) {
   await sleep(1_500);
   await shot(`pergunta-${start}-${end}`);
   if (isFront()) throw new Error(`o seletor não perguntou se troca ${name} (não é defeito do aplicativo). Em Downloads: ${listing()}`);
-  await tap(/^(OK|Overwrite|Substituir)$/i, before);
+  await tap(/^(OK|Overwrite|Substituir)$/i);
 }
 /** Só com texto simples: ao salvar um CSV, o seletor mostra os CSV que já estão lá apagados. */
-async function replace(name, text, before) {
+async function replace(name, text, place) {
   const at = await request(name, text, 'text/plain');
   await isOpen();
-  await overwrite(name, before);
+  await overwrite(name, place);
   return at;
 }
 const rotate = (to) => shell(`settings put system accelerometer_rotation 0; settings put system user_rotation ${to}`);
 
-/** Dá a `work` o que enche o aparelho até sobrar `left` kB, com a reserva do sistema na conta, e devolve o espaço no fim. */
-async function whenFull(left, work) {
-  const free = () => {
-    const [size, all, usable] = root(`stat -f -c "%S %f %a" ${FILLER.replace(/\/[^/]*$/, '')}`).split(' ').map(Number);
-    return { all: Math.floor((all * size) / 1024), usable: Math.floor((usable * size) / 1024) };
-  };
-  const say = ({ all, usable }) => `${usable} kB livres, ${all} kB com a reserva`;
-  const fill = () => {
-    const before = free();
-    // Em pedaços cada vez menores, até não caber mais nada: a conta do Android não diz quanto cabe.
-    root(`mkdir -p ${FILLER}; i=0; for size in 512 64 8 1; do while fallocate -l $((size * 1048576)) ${FILLER}/$size-$i 2>/dev/null; do i=$((i + 1)); done; rm -f ${FILLER}/$size-$i; done`);
-    // Pelo menos um sai, para o próprio Android ter onde escrever.
-    for (const file of root(`ls ${FILLER}`).split('\n').filter((name) => name.startsWith('1-') || name.startsWith('8-')).toSorted((a, b) => parseInt(a) - parseInt(b))) {
-      root(`rm ${FILLER}/${file}`);
-      if (free().all >= left) break;
-    }
-    const full = free();
-    console.log(`  antes, ${say(before)}; cheio, ${say(full)}`);
-    if (full.usable > left * 1.5) throw new Error(`o aparelho não encheu (não é defeito do aplicativo): ${say(full)}`);
-  };
-  try {
-    await work(fill);
-    console.log(`  depois, ${say(free())}`);
-  } finally {
-    root(`rm -rf ${FILLER}`);
-  }
+/**
+ * Um cartão de memória de mentira, que se enche sem tirar espaço do aparelho: sem espaço nenhum,
+ * quem morre antes é o seletor do Android. Some no fim, mesmo quando o passo falha.
+ */
+const CARD = /SD card|cartão SD|^Virtual/i;
+let folder = '';
+async function insertCard() {
+  root('sm set-virtual-disk true');
+  const disk = await until('o cartão não apareceu (não é defeito do aplicativo)', () => /disk:\S+/.exec(root('sm list-disks'))?.[0], 30_000);
+  root(`sm partition ${disk} public`);
+  const volume = await until('o cartão não montou (não é defeito do aplicativo)', () => /^\s*public:\S+ mounted (\S+)/m.exec(root('sm list-volumes public')), 60_000).catch((error) => {
+    console.log(`  volumes: ${root('sm list-volumes all')}`);
+    throw error;
+  });
+  folder = `/mnt/media_rw/${volume[1]}`;
 }
-/** Com o aparelho cheio: se a casca diz que gravou, o arquivo tem de estar inteiro no disco. */
+const ejectCard = () => root('sm set-virtual-disk false');
+const onCard = () => root(`cd ${folder} && stat -c "%s %n" * 2>/dev/null || true`).replaceAll('\n', ' | ');
+const freeOnCard = () => {
+  const [size, blocks] = root(`stat -f -c "%S %a" ${folder}`).split(' ').map(Number);
+  return Math.floor((size * blocks) / 1024);
+};
+/** Enche o cartão até sobrarem uns 2 MB: a gravação começa e para no meio. */
+function fillCard() {
+  const before = freeOnCard();
+  root(`dd if=/dev/zero of=${folder}/enchimento bs=1048576 count=${Math.floor(before / 1024) - 2} 2>/dev/null; sync`);
+  const full = freeOnCard();
+  console.log(`  cartão: ${before} kB livres antes, ${full} kB depois de encher`);
+  if (full < 500 || full > 4_000) throw new Error(`o cartão não ficou quase cheio (não é defeito do aplicativo): ${full} kB`);
+}
+/** Lê do disco, e não da memória do Android. */
+function cardHolds(name, text) {
+  root('sync; echo 3 > /proc/sys/vm/drop_caches');
+  const found = adb('exec-out', `su 0 cat ${folder}/${name}`);
+  if (sum(found) !== sum(Buffer.from(text))) throw new Error(`${name} tem ${found.length} bytes no cartão, e não é o texto pedido, de ${Buffer.from(text).length}. No cartão: ${onCard()}`);
+}
+/** Com o cartão cheio. Se a casca diz que gravou, a falha conta se o arquivo está mesmo inteiro. */
 async function refuses(at, name, text, expected) {
-  const { saved } = await answer(at);
+  const { saved, error } = await answer(at);
   if (saved === true) {
-    root('sync; echo 3 > /proc/sys/vm/drop_caches');
-    holds(name, text);
-    throw new Unproven(`gravou os ${Buffer.from(text).length} bytes, inteiros: não faltou espaço. Em Downloads: ${listing()}`);
+    cardHolds(name, text);
+    throw new Error(`gravou os ${Buffer.from(text).length} bytes, inteiros: não faltou espaço (não é defeito do aplicativo)`);
   }
-  await answers(at, expected);
+  if (error !== expected) throw new Error(`a resposta devia ser "${expected}", e é "${error ?? saved}". No cartão: ${onCard()}`);
 }
+const isOnCard = (name) => root(`ls ${folder}`).split('\n').includes(name);
 const BIG = `${CSV}${'1,"Carta de ensaio"\r\n'.repeat(260_000)}`;
 
 await prove(out, apart({
@@ -226,20 +232,6 @@ await prove(out, apart({
     isOnly('ensaio-longo.txt');
     holds('ensaio-longo.txt', CSV);
   },
-  'disco cheio com arquivo novo: diz que falta espaço, e não deixa pedaço': async () => {
-    await whenFull(2_000, async (fill) => {
-      await refuses(await save('ensaio-cheio.csv', BIG, 'text/csv', undefined, fill), 'ensaio-cheio.csv', BIG, FULL);
-      if (exists('ensaio-cheio.csv')) throw new Error('ficou um pedaço do arquivo');
-    });
-  },
-  'disco cheio por cima de um arquivo: ele fica lá, e a frase diz que ficou incompleto': async () => {
-    await whenFull(2_000, async (fill) => {
-      const at = await replace('ensaio.txt', BIG, fill);
-      isOnly('ensaio.txt');
-      await refuses(at, 'ensaio.txt', BIG, `${FULL} ${LOST}`);
-      if (!exists('ensaio.txt')) throw new Error('o arquivo que já existia sumiu');
-    });
-  },
   'nuvem que recebe por um cano: o arquivo chega inteiro': async () => {
     await answers(await save('inteira.csv', BIG, 'text/csv', CLOUD), true);
     const size = Buffer.from(BIG).length;
@@ -293,5 +285,27 @@ await prove(out, apart({
     await sleep(3_000);
     isOnly('ensaio-fica.txt');
     holds('ensaio-fica.txt', CSV);
+  },
+  'num cartão de memória: grava inteiro, e o cheio diz que falta espaço': async () => {
+    try {
+      await insertCard();
+      // Com espaço, para provar que é o cartão que se lê, e deixar um arquivo para a troca.
+      await answers(await save('ensaio-antes.txt', CSV, 'text/plain', CARD), true);
+      cardHolds('ensaio-antes.txt', CSV);
+      await answers(await save('ensaio-cabe.csv', BIG, 'text/csv', CARD), true);
+      cardHolds('ensaio-cabe.csv', BIG);
+      root(`rm ${folder}/ensaio-cabe.csv`);
+      fillCard();
+
+      await refuses(await save('ensaio-cheio.csv', BIG, 'text/csv', CARD), 'ensaio-cheio.csv', BIG, FULL);
+      if (isOnCard('ensaio-cheio.csv')) throw new Error(`ficou um pedaço do arquivo novo. No cartão: ${onCard()}`);
+      const first = onCard();
+
+      await refuses(await replace('ensaio-antes.txt', BIG, CARD), 'ensaio-antes.txt', BIG, `${FULL} ${LOST}`);
+      if (!isOnCard('ensaio-antes.txt')) throw new Error(`o arquivo que já existia sumiu. No cartão: ${onCard()}`);
+      return `arquivo novo: ${first}\n  por cima: ${onCard()}`;
+    } finally {
+      ejectCard();
+    }
   },
 }));
