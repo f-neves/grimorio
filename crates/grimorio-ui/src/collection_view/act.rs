@@ -10,7 +10,7 @@ use std::{
 use grimorio_core::collection::{CollectionCard, LocationId, SomeCopies, Totals};
 use js_sys::Date;
 use leptos::{
-    ev, html,
+    ev,
     prelude::*,
     wasm_bindgen::{JsCast, closure::Closure},
     web_sys,
@@ -121,31 +121,43 @@ fn saving(edits: Edits) -> impl Fn() -> Option<AnyView> + Copy {
     }
 }
 
-/// Pede o número escrito nesta linha, ou o deixa à espera de poder. Só vale sobre o que se via.
-fn take(screen: Screen, id: &str) {
+/// Acaba a escrita nesta linha: pede o número, ou o deixa à espera de poder. Só vale sobre o que se
+/// via. Diz se um toque nos sinais pode seguir: não havia nada escrito, ou o que havia foi pedido.
+///
+/// Só a chama quem sabe que a pessoa terminou: um número pela metade pode apagar a carta.
+fn take(screen: Screen, id: &str) -> bool {
     let edits = screen.edits();
-    let can = untrack(|| edits.may_count(id));
-    let taken = edits.typed.try_update(|typed| {
-        let at = typed.iter().position(|typed| typed.id == id)?;
-        let to = typed_quantity(&typed[at].text);
-        if can || to.is_none() {
-            return Some((typed.remove(at), to?));
-        }
-        typed[at].is_open = false;
-        None
-    });
-    if let Some((typed, to)) = taken.flatten()
-        && to != typed.was
-    {
-        if untrack(|| number(screen, id)) == Some(typed.was) {
-            ask(screen, id, to, typed.is_first);
-        } else {
+    let Some(mut typed) = edits.drop_typed(id) else {
+        return true;
+    };
+    let Some(to) = typed_quantity(&typed.text) else {
+        // Vazio, o campo volta ao número de agora, e isso já diz tudo.
+        if !typed.text.trim().is_empty() {
             Edits::refuse(
                 typed,
-                "Nada foi mudado: a carta mudou enquanto você escrevia. Confira o número de agora.",
+                "Nada foi mudado: escreva um número inteiro, de 0 a 9999.",
             );
         }
+        return false;
+    };
+    if !untrack(|| edits.may_count(id)) {
+        typed.is_open = false;
+        edits.typed.update(|all| all.push(typed));
+        return false;
     }
+    let is_still = untrack(|| number(screen, id)) == Some(typed.was);
+    if to == typed.was {
+        return is_still;
+    }
+    if is_still {
+        ask(screen, id, to, typed.is_first);
+    } else {
+        Edits::refuse(
+            typed,
+            "Nada foi mudado: a carta mudou enquanto você escrevia. Confira o número de agora.",
+        );
+    }
+    is_still
 }
 
 /// O número desta linha: o que já se pediu, ou o do banco.
@@ -184,6 +196,35 @@ pub(super) fn wait_typed(screen: Screen) {
             take(screen, &id);
         }
     });
+    // O "− n +" da linha fechou.
+    Effect::new(move |old: Option<Option<String>>| {
+        let now = screen.stepping.get();
+        if let Some(old) = old.flatten().filter(|old| Some(old) != now.as_ref()) {
+            take(screen, &old);
+        }
+        now
+    });
+    // A linha saiu da lista com ele aberto. A pessoa não terminou: o que há escrito não vale.
+    Effect::new(move || {
+        screen.listed.track();
+        let line = screen.stepping.get();
+        let is_read = ready(&screen.read.read()).is_some();
+        let Some(line) = line.filter(|line| is_read && screen.spot(line).is_none()) else {
+            return;
+        };
+        // O que já se terminou de escrever só espera a vez.
+        let is_writing = untrack(|| edits.waiting(&line).is_none());
+        if is_writing
+            && let Some(typed) = edits.drop_typed(&line)
+            && typed_quantity(&typed.text) != Some(typed.was)
+        {
+            Edits::refuse(
+                typed,
+                "Nada foi mudado: a carta saiu da lista enquanto você escrevia.",
+            );
+        }
+        screen.stepping.set(None);
+    });
     on_cleanup(move || {
         let ids = edits
             .typed
@@ -200,9 +241,21 @@ pub(super) fn wait_typed(screen: Screen) {
     });
 }
 
-/// A quantidade entre os dois sinais. Cada toque grava.
-pub(super) fn steps(screen: Screen, id: Signal<String>) -> AnyView {
+/// O dedo num dos sinais, que tira o foco do campo antes de o toque valer.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Press {
+    #[default]
+    None,
+    Down,
+    /// O número escrito não pôde ser pedido: o toque não vale.
+    Stopped,
+}
+
+/// A quantidade entre os dois sinais, na linha ou na carta ampliada. Cada toque grava.
+pub(super) fn steps(screen: Screen, id: Signal<String>, is_row: bool) -> AnyView {
     let edits = screen.edits();
+    // A mudança gravada diz de novo qual é a carta ampliada, e pode ser a mesma.
+    let id: Signal<String> = Memo::new(move |_| id.get()).into();
     let quantity = Memo::new(move |old: Option<&u32>| {
         let id = id.read();
         let quantity = edits.waiting(&id).or_else(|| number(screen, &id));
@@ -215,15 +268,22 @@ pub(super) fn steps(screen: Screen, id: Signal<String>) -> AnyView {
         id.track();
         is_first.set_value(true);
     });
+    let press = StoredValue::new(Press::None);
     let step = move |is_more: bool| {
         let id = id.get_untracked();
-        // O toque no sinal nem sempre tira o foco do campo.
-        take(screen, &id);
+        // O toque no sinal nem sempre tira o foco do campo. O que não se pediu para o toque: ele
+        // seria sobre um número que a pessoa não via.
+        let can_step = take(screen, &id);
+        let press = press.try_update_value(std::mem::take);
+        if press == Some(Press::Stopped) || !can_step {
+            return;
+        }
         let Some(from) = untrack(|| number(screen, &id).filter(|_| edits.may_count(&id))) else {
             return;
         };
         let to = if is_more {
-            MAX_QUANTITY.min(from + 1)
+            // Duas linhas que se juntam podem ter mais do que se escreve.
+            from.max(MAX_QUANTITY.min(from.saturating_add(1)))
         } else {
             from.saturating_sub(1)
         };
@@ -237,13 +297,40 @@ pub(super) fn steps(screen: Screen, id: Signal<String>) -> AnyView {
         still_button("button outline", Some(label), can, step, text)
     };
     view! {
-        <div class="line-steps" role="group" aria-label="Quantidade">
+        <div
+            class="line-steps"
+            role="group"
+            aria-label="Quantidade"
+            on:pointerdown=move |event| {
+                let target = event.target().and_then(|target| target.dyn_into().ok());
+                let is_sign = target.is_some_and(|target: web_sys::Element| {
+                    matches!(target.closest("button"), Ok(Some(_)))
+                });
+                press.set_value(if is_sign { Press::Down } else { Press::None });
+            }
+            on:click=move |_| press.set_value(Press::None)
+        >
             {sign("Uma a menos", false, "−")}
-            {count_field(screen, id, quantity, is_first)}
+            {count_field(screen, id, quantity, (is_first, press), is_row)}
             {sign("Uma a mais", true, "+")}
         </div>
     }
     .into_any()
+}
+
+/// A pessoa saiu do campo? O foco também sai quando um aviso abre por cima, quando outra aba fica
+/// com o banco, quando o navegador perde a vez e quando a linha muda de trecho: aí ela ainda não
+/// terminou de escrever.
+fn is_left(field: &web_sys::HtmlInputElement) -> bool {
+    let document = document();
+    let is_kept = document.active_element().as_deref() == Some(field.as_ref());
+    let is_covered = !matches!(field.closest("[inert]"), Ok(None));
+    let windows = document.query_selector_all("dialog[open]");
+    let is_under = windows.is_ok_and(|windows| {
+        let mut windows = (0..windows.length()).filter_map(|at| windows.item(at));
+        windows.any(|window| !window.contains(Some(field)))
+    });
+    field.is_connected() && !is_kept && !is_covered && !is_under
 }
 
 /// O campo do número. O que se escreve vale ao sair dele, e fica com a tela: a linha que muda de
@@ -252,19 +339,16 @@ fn count_field(
     screen: Screen,
     id: Signal<String>,
     quantity: Memo<u32>,
-    is_first: StoredValue<bool>,
+    (is_first, press): (StoredValue<bool>, StoredValue<Press>),
+    is_row: bool,
 ) -> AnyView {
     let edits = screen.edits();
-    let field = NodeRef::<html::Input>::new();
     let line = StoredValue::new(id.get_untracked());
     Effect::new(move |is_open: Option<bool>| {
         let id = id.get();
         if is_open.is_some() {
             // Trocou de carta com o campo aberto.
             take(screen, &line.get_value());
-            if let Some(field) = field.get_untracked() {
-                field.set_custom_validity("");
-            }
         } else if untrack(|| edits.waiting(&id).is_none() && edits.text(&id).is_some()) {
             let field = format!("[data-key=\"{id}\"] .line-steps input");
             request_animation_frame(move || {
@@ -274,13 +358,23 @@ fn count_field(
         line.set_value(id);
         true
     });
-    // O toque fora tira o campo da página sem avisar.
-    on_cleanup(move || {
-        let line = line.get_value();
-        if screen.stepping.get_untracked().as_ref() != Some(&line) {
-            take(screen, &line);
+    // A ampliada fechou. A linha se desenha de novo com o campo aberto, e quem a acaba é a tela.
+    if !is_row {
+        on_cleanup(move || {
+            take(screen, &line.get_value());
+        });
+    }
+    let finish = move || {
+        // O campo que sai da página também avisa.
+        if let Some(line) = line.try_get_value() {
+            let is_taken = take(screen, &line);
+            press.update_value(|press| {
+                if *press == Press::Down && !is_taken {
+                    *press = Press::Stopped;
+                }
+            });
         }
-    });
+    };
     let write = move |text: String| {
         let id = id.get_untracked();
         let name = untrack(|| screen.card(&id)).map(|card| card.name);
@@ -304,7 +398,6 @@ fn count_field(
     };
     view! {
         <input
-            node_ref=field
             class="field"
             type="text"
             inputmode="numeric"
@@ -313,28 +406,22 @@ fn count_field(
             prop:value=move || {
                 edits.text(&id.read()).unwrap_or_else(|| quantity.get().to_string())
             }
-            on:input:target=move |event| {
-                event.target().set_custom_validity("");
-                write(event.target().value());
-            }
-            on:change:target=move |event| {
+            on:input:target=move |event| write(event.target().value())
+            on:blur:target=move |event| {
+                // O aviso vem com a janela ou a linha nova ainda pela metade.
                 let field = event.target();
-                // O campo que sai da página também avisa, e aí o número já foi pedido.
-                let Some(line) = line.try_get_value() else {
-                    return;
-                };
-                if typed_quantity(&field.value()).is_some() {
-                    take(screen, &line);
-                } else {
-                    field.set_custom_validity("Escreva um número inteiro, de 0 a 9999.");
-                    field.report_validity();
-                }
+                queue_microtask(move || {
+                    if is_left(&field) {
+                        finish();
+                    }
+                });
             }
             on:keydown=move |event| {
-                // Fecha sem mudar.
-                if event.key() == "Escape" {
-                    let id = id.get_untracked();
-                    edits.typed.update(|typed| typed.retain(|typed| typed.id != id));
+                match &*event.key() {
+                    "Enter" => finish(),
+                    // Fecha sem mudar.
+                    "Escape" => drop(edits.drop_typed(&id.get_untracked())),
+                    _ => {}
                 }
             }
         />
@@ -382,7 +469,7 @@ pub(super) fn line_number(
                     });
                 }
             };
-            return view! { <div on:keydown=close>{steps(screen, Signal::stored(id))}</div> }
+            return view! { <div on:keydown=close>{steps(screen, Signal::stored(id), true)}</div> }
                 .into_any();
         }
         let open = move |_| {
@@ -441,7 +528,8 @@ pub(super) fn close_steps(stepping: RwSignal<Option<String>>) {
         let target = event.target();
         let target = target.and_then(|target| target.dyn_into::<web_sys::Element>().ok());
         let is_inside = target.is_some_and(|target| {
-            let steps = target.closest(".line-steps");
+            // O toque num aviso por cima da lista não é fora.
+            let steps = target.closest(".line-steps, dialog");
             steps.is_ok_and(|steps| steps.is_some())
         });
         if !is_inside && stepping.read_untracked().is_some() {
@@ -639,7 +727,7 @@ pub(super) fn viewer_panel(screen: Screen) -> AnyView {
     view! {
         <div class="card-change">
             <p class="deck-hint">{place}</p>
-            {steps(screen, at.into())}
+            {steps(screen, at.into(), false)}
             <div class="dialog-buttons">
                 {still_button("button primary", None, can, on_move, "Mover")}
                 {still_button("button outline", None, can, on_remove, "Remover")}
