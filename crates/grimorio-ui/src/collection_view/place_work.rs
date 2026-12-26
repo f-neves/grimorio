@@ -8,12 +8,11 @@ use grimorio_core::{
     storage::StoreError,
     text::normalize_name,
 };
-use js_sys::Date;
 use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
 use super::{
     Found,
-    act::opens_window,
+    act::{now, opens_window},
     change::{Bank, Errand},
     place_name::name_form,
     place_order::order_form,
@@ -386,7 +385,7 @@ impl Default for Rest {
 impl Rest {
     /// O menu dá lugar a outra coisa.
     pub(super) fn start(self) {
-        self.0.set_value(Date::now() + PAUSE);
+        self.0.set_value(now() + PAUSE);
         // A janela pode encolher, e o toque que sobra cair fora dela e a fechar.
         opens_window();
     }
@@ -414,7 +413,7 @@ pub(crate) fn place_work(work: Work) -> AnyView {
 /// O conteúdo de uma janela que o menu troca, com o gesto que sobra jogado fora.
 pub(super) fn rested(Rest(rest): Rest, inside: impl Fn() -> AnyView + Send + 'static) -> AnyView {
     let is_loose =
-        move |event: &ev::MouseEvent| event.detail() > 0 && Date::now() < rest.get_value();
+        move |event: &ev::MouseEvent| event.detail() > 0 && event.time_stamp() < rest.get_value();
     // A lista de escolher abre, e o campo recebe o foco, antes do clique.
     let on_press = move |event: ev::MouseEvent| {
         if is_loose(&event) {

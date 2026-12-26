@@ -2769,18 +2769,20 @@ Object.assign(addingCards, {
       await t.until('o menu', `ui.top()?.querySelector('.action-label')`);
       await t.sleep(700);
       const row = await middleOf(t, `[...ui.top().querySelectorAll('.action')].find((one) => ui.text(one.querySelector('.action-label')) === '${what}')`);
-      await t.run('lists = 0; globalThis.start = Date.now()');
+      await t.run('lists = 0');
+      const start = Date.now();
       await fingers(t, row, 1, 0);
       // Os casos de antes podem ter deixado outra carta com este nome: a janela pergunta qual é.
       await t.until(what, `(() => { try { return !!${find}; } catch { [...ui.top().querySelectorAll('button')].find((one) => ui.text(one).includes('Artifact Creature'))?.click(); return false; } })()`);
       const spot = await middleOf(t, find);
-      // As edições podem demorar mais que a pausa: para a página, o toque é 100 ms depois do outro.
-      await t.run('globalThis.clock = Date.now; Date.now = () => start + 100');
-      await fingers(t, spot, 1, 0);
+      // As edições podem demorar mais que a pausa: a hora que vai com o toque é a de 100 ms depois do outro.
+      const [x, y] = spot;
+      const timestamp = (start + 100) / 1000;
+      await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }], timestamp });
+      await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp });
       await t.sleep(100);
       expect(`${what}: nenhuma lista abriu`, 0, await t.run('lists'));
       expect(`${what}: o campo fica sem o foco`, false, await t.run(`document.activeElement === ${find}`));
-      await t.run('Date.now = clock');
       await t.sleep(700);
       await fingers(t, spot, 1, 0);
       await t.sleep(100);
@@ -2792,6 +2794,37 @@ Object.assign(addingCards, {
       await t.closeAll();
       await t.sleep(700);
     }
+  },
+  'o dedo que sobra não vale, por mais que a página demore a vê-lo': async (t) => {
+    const before = await t.bank();
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await t.run(`globalThis.passed = 0; document.addEventListener('click', () => { passed += 1; }); 0`);
+    const label = (what) => `[...ui.top().querySelectorAll('.action')].find((one) => ui.text(one.querySelector('.action-label')) === '${what}')`;
+    for (const what of ['Mover', 'Editar', 'Condição']) {
+      const isInMenu = what === 'Condição';
+      await t.view('Alfa');
+      if (isInMenu) {
+        await t.press('Editar');
+        await t.until('o menu', label(what));
+      }
+      await t.sleep(700);
+      const spot = await middleOf(t, isInMenu ? label(what) : `ui.find('${what}')`);
+      // A página para por 700 ms logo depois do clique que abre, e o segundo toque cai aos 200.
+      await t.run(`passed = 0; window.addEventListener('click', () => { const end = performance.now() + 700; while (performance.now() < end); }, { once: true }); 0`);
+      await fingers(t, spot, 2, 200);
+      await t.sleep(300);
+      expect(`${what}: só o que abre vale`, 1, await t.run('passed'));
+      expect(`${what}: a janela`, isInMenu ? 'Editar Alfa' : `${what} Alfa`, await t.run(`ui.text(ui.top().querySelector('h2'))`));
+      await t.sleep(700);
+      await fingers(t, spot, 1, 0);
+      await t.sleep(100);
+      expect(`${what}: depois da pausa, vale`, 2, await t.run('passed'));
+      await t.closeAll();
+      await t.settle();
+      expect(`${what}: nada mudou`, before, await t.bank());
+      await t.sleep(700);
+    }
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   },
   'o dedo que sobra em "Edição" não fecha a janela que encolheu': async (t) => {
     // A busca não responde: a janela fica pequena, e o ponto do toque, fora dela.

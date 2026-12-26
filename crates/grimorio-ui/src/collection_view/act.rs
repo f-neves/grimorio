@@ -8,7 +8,6 @@ use std::{
 };
 
 use grimorio_core::collection::{CollectionCard, Totals};
-use js_sys::Date;
 use leptos::{
     ev,
     prelude::*,
@@ -244,12 +243,12 @@ fn group(id: &str, is_row: bool) -> &str {
 }
 
 fn is_resting(group: &str) -> bool {
-    RESTING.with_borrow(|(resting, until)| resting == group && Date::now() < *until)
+    RESTING.with_borrow(|(resting, until)| resting == group && TAPPED_AT.get() < *until)
 }
 
 /// O botão tocado dá lugar a um sinal: o foco fica ali, e o toque que sobra nele não vale.
 fn stay(id: &str, is_row: bool) {
-    RESTING.set((group(id, is_row).to_owned(), Date::now() + PAUSE));
+    RESTING.set((group(id, is_row).to_owned(), now() + PAUSE));
     let steps = if is_row {
         format!("[data-key=\"{id}\"]")
     } else {
@@ -503,36 +502,49 @@ thread_local! {
     static TAPPED: RefCell<Option<(f64, web_sys::Element)>> = const { RefCell::new(None) };
     /// O toque de agora vem de um dedo? O do teclado e o do leitor de tela não têm nenhum.
     static HAS_FINGER: Cell<bool> = const { Cell::new(false) };
+    /// Quando foi o último toque de um dedo.
+    static TAPPED_AT: Cell<f64> = const { Cell::new(0.0) };
+}
+
+/// Agora, no relógio de `Event::time_stamp`. As pausas começam quando a página faz algo, e o toque
+/// se compara pela hora do dedo: com a página ocupada, ela só o vê depois.
+pub(super) fn now() -> f64 {
+    window()
+        .performance()
+        .map_or(0.0, |performance| performance.now())
 }
 
 /// A linha vai sumir com o dedo em cima dela: o toque que sobra cairia no que tomar o lugar.
 pub(super) fn quiet() {
-    let now = Date::now();
+    let now = now();
     QUIET_UNTIL.set((now + PAUSE, now + LONGEST_REST));
 }
 
 /// O toque de agora abre uma janela: os que sobram dele cairiam no mesmo ponto, dentro dela. Em
 /// outro ponto o toque é de propósito, e vale na hora. Do teclado não sobra nenhum.
 pub(super) fn opens_window() {
-    let left = LAST_TAP.get().map(|at| (Date::now() + PAUSE, at));
+    let left = LAST_TAP.get().map(|at| (now() + PAUSE, at));
     OPENED_AT.set(left.unwrap_or_default());
 }
 
 /// É o que sobra do toque que abriu a janela?
-fn is_leftover((x, y): (i32, i32)) -> bool {
+fn is_leftover(event: &ev::MouseEvent) -> bool {
     let (until, at) = OPENED_AT.get();
-    Date::now() < until && (at.0 - x).pow(2) + (at.1 - y).pow(2) <= SPOT.pow(2)
+    let (x, y) = spot(event);
+    event.time_stamp() < until && (at.0 - x).pow(2) + (at.1 - y).pow(2) <= SPOT.pow(2)
 }
 
-fn is_quiet() -> bool {
-    Date::now() < QUIET_UNTIL.get().0
+fn is_quiet(event: &ev::MouseEvent) -> bool {
+    event.time_stamp() < QUIET_UNTIL.get().0
 }
 
 /// A janela fechou com o toque anterior: este cairia no que estava por baixo dela.
-fn is_under_closed() -> bool {
+fn is_under_closed(event: &ev::MouseEvent) -> bool {
     TAPPED.with_borrow(|tapped| {
         let tapped = tapped.as_ref();
-        tapped.is_some_and(|(until, dialog)| Date::now() < *until && !dialog.has_attribute("open"))
+        tapped.is_some_and(|(until, dialog)| {
+            event.time_stamp() < *until && !dialog.has_attribute("open")
+        })
     })
 }
 
@@ -543,7 +555,7 @@ fn spot(event: &ev::MouseEvent) -> (i32, i32) {
 /// O dedo desce: a lista de escolher abre, e o campo recebe o foco e chama o teclado, antes do
 /// clique.
 fn on_press(event: &ev::MouseEvent) {
-    if is_quiet() || is_leftover(spot(event)) || is_under_closed() {
+    if is_quiet(event) || is_leftover(event) || is_under_closed(event) {
         event.prevent_default();
     }
 }
@@ -556,19 +568,21 @@ fn on_tap(event: &ev::MouseEvent) {
         LAST_TAP.set(None);
         return;
     }
-    let is_quiet = is_quiet();
+    TAPPED_AT.set(event.time_stamp());
+    let is_quiet = is_quiet(event);
     if is_quiet {
-        let (_, longest) = QUIET_UNTIL.get();
-        QUIET_UNTIL.set((longest.min(Date::now() + PAUSE), longest));
+        let (until, longest) = QUIET_UNTIL.get();
+        let later = longest.min(event.time_stamp() + PAUSE);
+        QUIET_UNTIL.set((until.max(later), longest));
     }
-    if is_quiet || is_leftover(spot(event)) || is_under_closed() {
+    if is_quiet || is_leftover(event) || is_under_closed(event) {
         event.stop_propagation();
         event.prevent_default();
         return;
     }
     // Um toque ao lado dos botões não solta a que ainda vai fechar.
     if let Some(dialog) = tapped_dialog(event) {
-        TAPPED.set(Some((Date::now() + PAUSE, dialog)));
+        TAPPED.set(Some((now() + PAUSE, dialog)));
     }
     LAST_TAP.set(Some(spot(event)));
 }
