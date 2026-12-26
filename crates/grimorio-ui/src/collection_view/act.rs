@@ -225,13 +225,17 @@ pub(super) fn line_number(
     let Screen {
         stepping, picking, ..
     } = screen;
+    let line = StoredValue::new(id.clone());
     let mine = id.clone();
     let is_open = Memo::new(move |_| stepping.read().as_ref() == Some(&mine));
     let quantity = move || card.read().as_ref().map(|card| card.quantity);
+    // O que se pediu, até o banco responder. A seleção conta o que ele tem.
+    let asked = move || line.with_value(|line| wanted(line)).or_else(quantity);
     let spoken = move || {
+        let copies = asked()?;
         let card = card.read();
         let card = card.as_ref()?;
-        let copies = counted(card.quantity.into(), "cópia", "cópias");
+        let copies = counted(copies.into(), "cópia", "cópias");
         Some(format!("{}: {copies}. Mudar", card.name))
     };
     let inside = move || {
@@ -259,7 +263,7 @@ pub(super) fn line_number(
         };
         view! {
             <button type="button" class="card-quantity" aria-label=spoken on:click=open>
-                {quantity}
+                {asked}
             </button>
         }
         .into_any()

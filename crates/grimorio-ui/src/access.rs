@@ -191,7 +191,7 @@ impl Access {
             StoreError::OutdatedPage => {
                 format!("Saiu uma versão nova do Grimório. {update}")
             }
-            StoreError::NoSpace => "Não há espaço livre no aparelho.".to_owned(),
+            StoreError::NoSpace => "Falta espaço neste aparelho. Libere espaço e tente de novo.".to_owned(),
             StoreError::NotFound => "Ele não existe mais.".to_owned(),
             StoreError::CannotUndo => "Não dá mais para desfazer.".to_owned(),
             StoreError::NameTaken => "Já existe outro com este nome.".to_owned(),

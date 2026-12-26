@@ -155,6 +155,12 @@ function page() {
     lines: () => all('.line').map((line) =>
       `${text(line.querySelector('.card-name'))} ${line.querySelector('.line-steps input')?.value ?? text(line.querySelector('.card-quantity'))}`).sort().join(' | '),
   };
+  /** Muda uma linha sem a página pedir, e avisa a página de que o banco reabriu. */
+  globalThis.change = async (name, quantity) => {
+    const line = JSON.parse(await inBank()).find((line) => line[0] === name);
+    await ask({ Collection: { set_quantity: { card: line[3], quantity } } });
+    for (const Status of ['Opening', 'Ready']) hear({ data: JSON.stringify({ Status }) });
+  };
   /** As linhas do banco, de todos os locais: nome, cópias, local e chave. */
   globalThis.inBank = async () => {
     const reply = await ask({ Parts: { begin: { read: (next += 1), place: 'Everywhere', most: 5000 } } });
@@ -361,6 +367,8 @@ const cases = {
     await t.sign('Quatro A', 'Uma a mais');
     await t.sign('Quatro B', 'Uma a mais');
     await t.sign('Quatro A', 'Uma a mais');
+    // Fechado o "− n +", a linha continua dizendo o número pedido.
+    expect('a linha B', true, (await t.run('ui.lines()')).includes('Quatro A 3 | Quatro B 2'));
     await t.settle();
     expect('três toques', 'Quatro A 3 Caixa A, Quatro B 2 Caixa A', await t.bank('Quatro A', 'Quatro B'));
     await t.same('no fim', 'Caixa A');
@@ -398,6 +406,22 @@ const cases = {
     expect('fora do banco', '', await t.bank('Seis'));
     expect('fechou', false, await t.run('!!ui.top()'));
     expect('o foco', 'Desfazer', await t.run('ui.focused()'));
+  },
+  'a janela de mover confere as cópias na hora de enviar': async (t) => {
+    await t.view('Dez');
+    expect('a janela', true, await t.press('Mover'));
+    await t.sleep(400);
+    // Muda por fora, e a página relê com a janela aberta.
+    await t.run(`change('Dez', 6)`);
+    await t.sleep(1000);
+    await t.press('Caixa B');
+    await t.sleep(500);
+    expect('não moveu, e diz por quê', true, await t.run(`ui.text(ui.top()).includes('Quantas das 6') && ui.focused().startsWith('As cartas mudaram')`));
+    expect('no banco', 'Dez 6 Caixa A', await t.bank('Dez'));
+    await t.press('Caixa B');
+    await t.settle();
+    await t.closeAll();
+    expect('o outro toque move as seis', 'Dez 6 Caixa B', await t.bank('Dez'));
   },
   'o desfazer de antes não leva o da mudança que está indo': async (t) => {
     await t.sign('Sete', 'Uma a mais');
