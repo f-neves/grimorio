@@ -5,6 +5,9 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.system.ErrnoException
@@ -17,9 +20,11 @@ import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
+import app.tauri.plugin.PluginManager
 import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 @InvokeArg
@@ -31,91 +36,121 @@ class SaveArgs {
 
 /** Grava um texto onde a pessoa escolher, no "Salvar como" do Android. Não precisa de permissão. */
 @TauriPlugin
-class SavePlugin(private val activity: Activity) : Plugin(activity) {
-  /** Responde `true` se gravou, `false` se a pessoa desistiu, ou recusa com a frase para a tela. */
+class SavePlugin(activity: Activity) : Plugin(activity) {
+  /**
+   * Responde `true` se gravou, `false` se a pessoa desistiu, ou recusa com a frase para a tela.
+   * Um pedido por vez: quem garante é o lado em Rust, que sabe a ordem deles.
+   */
   @Command
   fun save(invoke: Invoke) {
-    if (pending != null) return invoke.reject("Já há um arquivo sendo salvo.")
     try {
       val args = invoke.parseArgs(SaveArgs::class.java)
-      val request = Intent(Intent.ACTION_CREATE_DOCUMENT)
+      val chooser = Intent(Intent.ACTION_CREATE_DOCUMENT)
         .addCategory(Intent.CATEGORY_OPENABLE)
         .setType(args.mime)
         .putExtra(Intent.EXTRA_TITLE, args.name)
-      (activity as MainActivity).fileChooser.launch(request)
-      pending = Pending(invoke, args.text)
+      // A atividade de agora: a que criou o plugin pode ter sido refeita.
+      (PluginManager.activity as MainActivity).fileChooser.launch(chooser)
+      request = Request(invoke, args.text)
     } catch (error: Exception) {
       invoke.reject("O Android não abriu a tela de salvar.")
     }
   }
 
-  private class Pending(val invoke: Invoke, val text: String)
+  private class Request(private val invoke: Invoke, val text: String) {
+    private val isAnswered = AtomicBoolean()
+    val signal = CancellationSignal()
+
+    /** Só a primeira resposta conta. Sem frase, gravou. */
+    fun answer(problem: String?) {
+      if (!isAnswered.compareAndSet(false, true)) return
+      if (problem == null) invoke.resolveObject(true) else invoke.reject(problem)
+    }
+
+    fun giveUp() = invoke.resolveObject(false)
+
+    /** O provedor pode nunca responder, e o pedido seguinte precisa poder sair. */
+    fun expire() {
+      answer("O lugar escolhido não respondeu. Pode ter ficado lá um arquivo incompleto.")
+      signal.cancel()
+    }
+  }
 
   /** O que havia no lugar escolhido antes de gravar. */
   private enum class Before { EMPTY, FILLED, UNKNOWN }
 
   companion object {
     private const val SETTLE_MS = 2_000L
+    private const val WRITE_MS = 60_000L
 
-    /** Do pedido até a resposta: um de cada vez. */
-    @Volatile
-    private var pending: Pending? = null
+    /** O pedido com o seletor aberto. */
+    private var request: Request? = null
 
-    @Volatile
-    private var writer: Thread? = null
+    /** A gravação ou a limpeza mais nova. */
+    private var worker: Thread? = null
 
     /** A volta do seletor. Chega também à atividade que o Android refez depois de encerrar o processo. */
     fun chosen(context: Context, result: ActivityResult) {
       val file = result.data?.data.takeIf { result.resultCode == Activity.RESULT_OK }
       val files = context.contentResolver
-      val request = pending
+      val request = request
+      this.request = null
       if (request == null) {
         // O texto se perdeu com o processo. Do pedido só resta o arquivo que o seletor criou.
         if (file == null) return
         Toast.makeText(context, "O arquivo não foi salvo. Exporte de novo.", Toast.LENGTH_LONG).show()
-        thread { if (look(files, file) == Before.EMPTY) delete(files, file) }
+        val signal = CancellationSignal()
+        worker = thread { if (look(files, file, signal) == Before.EMPTY) delete(files, file) }
         return
       }
-      if (file == null) {
-        pending = null
-        request.invoke.resolveObject(false)
-        return
-      }
-      writer = thread {
-        val problem = write(files, file, request.text)
-        pending = null
-        if (problem == null) request.invoke.resolveObject(true) else request.invoke.reject(problem)
+      if (result.resultCode == Activity.RESULT_CANCELED) return request.giveUp()
+      if (file == null) return request.answer("O Android não disse onde salvar o arquivo.")
+      Handler(Looper.getMainLooper()).postDelayed(request::expire, WRITE_MS)
+      val previous = worker
+      worker = thread {
+        // A limpeza de antes pode ser deste mesmo arquivo. A que travou não prende esta.
+        previous?.join(SETTLE_MS)
+        request.answer(write(files, file, request))
       }
     }
 
     /** Volta quando a gravação em andamento acaba, ou quando o prazo acaba. */
     fun settle() {
-      writer?.join(SETTLE_MS)
+      worker?.join(SETTLE_MS)
     }
 
     /** Grava por cima do que houver. Devolve a frase para a tela, se falhou. */
-    private fun write(files: ContentResolver, file: Uri, text: String): String? {
-      val before = look(files, file)
+    private fun write(files: ContentResolver, file: Uri, request: Request): String? {
+      val before = look(files, file, request.signal)
       var isOpen = false
       try {
-        val bytes = text.toByteArray()
-        val output = files.openFileDescriptor(file, "wt") ?: throw IOException("sem arquivo")
-        output.use {
-          isOpen = true
-          FileOutputStream(it.fileDescriptor).write(bytes)
-          confirm(it.fileDescriptor, bytes.size.toLong())
+        val bytes = request.text.toByteArray()
+        val output = files.openFileDescriptor(file, "wt", request.signal) ?: throw IOException("sem arquivo")
+        isOpen = true
+        try {
+          request.signal.throwIfCanceled()
+          FileOutputStream(output.fileDescriptor).write(bytes)
+          confirm(output.fileDescriptor, bytes.size.toLong())
+          output.checkError()
+        } catch (error: Exception) {
+          // Senão o provedor toma o pedaço por arquivo inteiro.
+          output.closeWithError("gravação interrompida")
+          throw error
         }
+        output.close()
         return null
       } catch (error: Exception) {
         val isFull = generateSequence<Throwable>(error) { it.cause }
           .any { it is ErrnoException && it.errno == OsConstants.ENOSPC }
         val why = if (isFull) "Falta espaço para salvar o arquivo." else "O lugar escolhido não aceitou o arquivo."
-        // Só sai o que o seletor acabou de criar. O que já tinha conteúdo é da pessoa.
-        val rest = when (before) {
-          Before.EMPTY -> if (delete(files, file)) "" else " Ficou lá um arquivo incompleto, que você pode apagar."
-          // Sem abrir, ele nem foi tocado.
-          Before.FILLED -> if (isOpen) " O arquivo que já existia ficou incompleto." else ""
-          Before.UNKNOWN -> " Pode ter ficado lá um arquivo incompleto."
+        // Só sai o que estava vazio. O que já tinha conteúdo é da pessoa. Depois do prazo, o
+        // arquivo pode já ser de outro pedido.
+        val rest = when {
+          before == Before.EMPTY && !request.signal.isCanceled && delete(files, file) -> ""
+          before == Before.EMPTY -> " Ficou lá um arquivo incompleto, que você pode apagar."
+          before == Before.UNKNOWN -> " Pode ter ficado lá um arquivo incompleto."
+          isOpen -> " O arquivo que já existia ficou incompleto."
+          else -> " O arquivo que já existia pode ter ficado incompleto."
         }
         return why + rest
       }
@@ -136,12 +171,12 @@ class SavePlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     /** O tamanho que o provedor diz pode estar velho: o zero só vale se o arquivo o confirma. */
-    private fun look(files: ContentResolver, file: Uri): Before = try {
-      val said = files.query(file, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
+    private fun look(files: ContentResolver, file: Uri, signal: CancellationSignal): Before = try {
+      val said = files.query(file, arrayOf(OpenableColumns.SIZE), null, null, null, signal)?.use {
         val column = it.getColumnIndex(OpenableColumns.SIZE)
         if (column >= 0 && it.moveToFirst() && !it.isNull(column)) it.getLong(column) else null
       }
-      val size = if (said == 0L) files.openFileDescriptor(file, "r")?.use { it.statSize } else said
+      val size = if (said == 0L) files.openFileDescriptor(file, "r", signal)?.use { it.statSize } else said
       when {
         size == null || size < 0 -> Before.UNKNOWN
         size == 0L -> Before.EMPTY

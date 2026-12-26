@@ -13,6 +13,7 @@ mod shell {
     use std::collections::HashMap;
     use std::error::Error;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use grimorio_calls::answer;
@@ -58,14 +59,19 @@ mod shell {
     }
 
     /// O "Salvar como" do Android.
-    struct Saver(PluginHandle<Wry>);
+    struct Saver {
+        kotlin: PluginHandle<Wry>,
+        /// Do pedido à resposta. As tarefas do Tauri podem trocar a ordem de dois pedidos.
+        is_busy: AtomicBool,
+    }
 
     fn save() -> TauriPlugin<Wry> {
         plugin::Builder::new("save")
             .setup(|app, api| {
-                app.manage(Saver(
-                    api.register_android_plugin("com.neves.grimorio.dev", "SavePlugin")?,
-                ));
+                app.manage(Arc::new(Saver {
+                    kotlin: api.register_android_plugin("com.neves.grimorio.dev", "SavePlugin")?,
+                    is_busy: AtomicBool::new(false),
+                }));
                 Ok(())
             })
             .build()
@@ -121,10 +127,20 @@ mod shell {
                     return false;
                 };
                 let args = args.clone();
-                let saver = message.webview_ref().state::<Saver>().0.clone();
+                let saver = message.webview_ref().state::<Arc<Saver>>();
+                let saver = Arc::clone(&saver);
+                if saver.is_busy.swap(true, Ordering::AcqRel) {
+                    resolver.reject("Já há um arquivo sendo salvo.");
+                    return true;
+                }
                 // A resposta demora o que a pessoa demorar no seletor.
                 spawn(async move {
-                    match saver.run_mobile_plugin_async::<bool>("save", args).await {
+                    let answer = saver
+                        .kotlin
+                        .run_mobile_plugin_async::<bool>("save", args)
+                        .await;
+                    saver.is_busy.store(false, Ordering::Release);
+                    match answer {
                         Ok(saved) => resolver.resolve(saved),
                         Err(error) => resolver.reject(refusal(error)),
                     }
