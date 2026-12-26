@@ -76,28 +76,48 @@ impl Failure {
         retry: Option<Retry>,
         fate: Option<ArcRwSignal<Fate>>,
     ) {
-        self.count.update_value(|count| *count += 1);
         leptos::logging::error!("{title}: {error}");
+        let text = self.why(error, is_known);
+        let retry = retry.filter(|_| can_retry(error));
+        self.say(title, name, targets, text, retry, fate);
+    }
+
+    /// O mesmo, com o texto já pronto.
+    pub(crate) fn say(
+        self,
+        title: &'static str,
+        name: String,
+        targets: Targets,
+        text: String,
+        retry: Option<Retry>,
+        fate: Option<ArcRwSignal<Fate>>,
+    ) {
+        self.count.update_value(|count| *count += 1);
         let report = Report {
             number: self.count.get_value(),
             title,
             name,
             targets,
-            text: if is_known {
-                format!("Nada foi mudado. {}", self.access.explain(error))
-            } else if *error == StoreError::Interrupted {
-                // A tela já está relendo.
-                "O banco deste aparelho caiu antes de responder. A mudança pode não ter sido gravada."
-                    .to_owned()
-            } else {
-                let why = self.access.explain(error);
-                format!("A mudança pode não ter sido gravada. {why}")
-            },
-            retry: retry.filter(|_| can_retry(error)),
+            text,
+            retry,
             fate,
         };
         self.reports.update(|reports| reports.push(report));
         self.modal.open_when_free();
+    }
+
+    /// O que houve com a mudança, e por quê.
+    pub(crate) fn why(self, error: &StoreError, is_known: bool) -> String {
+        if is_known {
+            format!("Nada foi mudado. {}", self.access.explain(error))
+        } else if *error == StoreError::Interrupted {
+            // A tela já está relendo.
+            "O banco deste aparelho caiu antes de responder. A mudança pode não ter sido gravada."
+                .to_owned()
+        } else {
+            let why = self.access.explain(error);
+            format!("A mudança pode não ter sido gravada. {why}")
+        }
     }
 
     /// As falhas que esperam a janela aberta fechar, numa linha.

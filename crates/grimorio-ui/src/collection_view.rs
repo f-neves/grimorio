@@ -43,7 +43,7 @@ mod change;
 
 use act::{
     Target, close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button,
-    undo_bar, viewer_panel,
+    undo_bar, unpick_changed, viewer_panel,
 };
 use change::{Away, Edits, focus_bar};
 
@@ -726,6 +726,7 @@ fn place_screen(
     let was_late = StoredValue::new(false);
     let since = StoredValue::new(Vec::new());
     let is_doubtful = RwSignal::new(false);
+    let reader = StoredValue::new(None::<Edits>);
     let mine = StoredValue::new(place.clone());
     let read = reading(
         changes,
@@ -737,6 +738,9 @@ fn place_screen(
                 let read = reply.await?;
                 if read.is_outdated || was_late.get_value() {
                     late.update(|late| *late += 1);
+                }
+                if let Some(edits) = reader.get_value() {
+                    edits.read_away(store.get_value()).await?;
                 }
                 was_late.set_value(read.is_outdated);
                 is_doubtful.set(false);
@@ -775,6 +779,7 @@ fn place_screen(
         since,
         (tries, is_doubtful),
     );
+    reader.set_value(Some(edits));
     let viewer = viewer_of(edits, list);
     let this = Screen {
         read,
@@ -797,6 +802,7 @@ fn place_screen(
     screen.set_value(Some(this));
     on_viewer_closed(this);
     close_steps(this.stepping);
+    unpick_changed(this);
     drop_loose_taps();
     draw(this, place, tries)
 }
@@ -1261,6 +1267,15 @@ fn viewer_of(edits: Edits, listed: Memo<Listed>) -> Viewer {
     // A que saiu da coleção fecha: outra no lugar dela enganaria.
     Effect::new(move || {
         let (read, away) = (read.read(), away.read());
+        // Fora da lista só fica a que se vê: quem anda ou abre outra a deixa.
+        if away
+            .as_ref()
+            .is_some_and(|away| away.card.id.0 != *at.read())
+        {
+            drop(away);
+            edits.away.set(None);
+            return;
+        }
         if viewer.is_open()
             && ready(&read).is_some()
             && find_card(&read, away.as_ref(), &at.read()).is_none()

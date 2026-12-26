@@ -1,7 +1,11 @@
 //! O que a pessoa toca para mudar a coleção: o "− n +", a janela de mover, a seleção de várias e
 //! a barra do desfazer.
 
-use std::{cell::Cell, collections::BTreeSet};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use grimorio_core::collection::{CollectionCard, LocationId, SomeCopies, Totals};
 use js_sys::Date;
@@ -19,7 +23,7 @@ use super::{
 };
 use crate::{
     Notices,
-    collection_list::{by_key, copies, counted},
+    collection_list::{Cards, by_key, copies, counted},
     dialogs::{Dialog, Placement},
     filters::mark_button,
     icons,
@@ -579,6 +583,24 @@ pub(super) fn pick_button(screen: Screen) -> AnyView {
             .then(|| mark_button("chip", None, None, run, "Selecionar várias".into_any()))
     };
     button.into_any()
+}
+
+/// A marcada que muda de número ou de local, ou some, sai da seleção: não é mais o que se marcou.
+pub(super) fn unpick_changed(screen: Screen) {
+    let Screen { read, picked, .. } = screen;
+    Effect::new(move |old: Option<Option<Arc<Cards>>>| {
+        let now = ready(&read.read()).cloned();
+        if let Some((old, now)) = old.flatten().as_ref().zip(now.as_ref())
+            && !picked.read_untracked().is_empty()
+        {
+            let (old, now) = (by_key(&old.all), by_key(&now.all));
+            let line = |lines: &BTreeMap<&str, Option<&CollectionCard>>, id: &str| {
+                lines.get(id).copied().flatten().map(Line::of)
+            };
+            picked.update(|picked| picked.retain(|id| line(&old, id) == line(&now, id)));
+        }
+        now
+    });
 }
 
 /// As escolhidas que estão na lista: a que o filtro escondeu não se muda sem ser vista.
