@@ -9,6 +9,7 @@ use leptos::{prelude::*, wasm_bindgen::JsCast, web_sys};
 
 use super::{
     Found,
+    act::opens_window,
     change::push_errand,
     place_work::{Task, Work},
     ready,
@@ -66,6 +67,7 @@ impl PlaceWindow {
         // A que já está aberta continua a do primeiro toque.
         if !untrack(|| self.modal.is_open()) {
             self.task.set(task);
+            opens_window();
             self.modal.open();
         }
     }

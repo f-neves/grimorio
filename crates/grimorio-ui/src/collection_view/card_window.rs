@@ -6,7 +6,7 @@ use leptos::prelude::*;
 
 use super::{
     Screen,
-    act::{leave_picking, what},
+    act::{leave_picking, opens_window, what},
     card_work::{CardWork, Kind},
 };
 use crate::{deck_code::EditView, dialogs::Placement, modal::Modal, part_window::edit_window};
@@ -34,6 +34,7 @@ impl CardWindow {
         screen.target.set(cards);
         screen.places().void.set(None);
         self.kind.set(None);
+        opens_window();
         self.modal.open();
     }
 

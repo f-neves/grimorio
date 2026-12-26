@@ -645,6 +645,7 @@ fn remove(screen: Screen, cards: Vec<CollectionCard>) {
 fn ask_where(screen: Screen, cards: Vec<CollectionCard>) {
     screen.target.set(cards);
     screen.places().void.set(None);
+    opens_window();
     screen.moving().open();
 }
 
