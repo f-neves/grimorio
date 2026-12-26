@@ -19,6 +19,7 @@ use leptos::{
 use super::{
     Screen,
     change::{Change, Edits, Line, Typed, Words, focus_bar, is_saving, wanted},
+    places::say_lost,
     ready,
 };
 use crate::{
@@ -550,39 +551,34 @@ fn remove(screen: Screen, cards: Vec<CollectionCard>) {
     screen.edits().push(Change::Remove(ids), name, words, was);
 }
 
-/// O que a janela de mover move.
-#[derive(Clone, Default)]
-pub(super) struct Target {
-    cards: Vec<CollectionCard>,
-    /// Elas mudaram com a janela aberta: quem escolhe confere de novo.
-    is_new: bool,
-}
-
 /// Pergunta para onde vão estas linhas.
 fn ask_where(screen: Screen, cards: Vec<CollectionCard>) {
-    let is_new = false;
-    screen.target.set(Target { cards, is_new });
+    screen.target.set(cards);
+    screen.places().void.set(None);
     screen.moving().open();
 }
 
-/// Estas linhas, como estão agora. `None` se são as mesmas.
-fn changed_since(screen: Screen, cards: &[CollectionCard]) -> Option<Vec<CollectionCard>> {
-    let now: Vec<CollectionCard> = if let [card] = cards {
-        untrack(|| screen.card(&card.id.0)).into_iter().collect()
-    } else {
-        let read = screen.read.read_untracked();
-        let all = ready(&read).map_or(&[][..], |cards| &cards.all);
-        let all = by_key(all);
-        let found = cards.iter().filter_map(|card| *all.get(&*card.id.0)?);
-        found.cloned().collect()
-    };
-    let key = |card: &CollectionCard| (card.quantity, card.proxy, card.location.clone());
-    let is_same = now.len() == cards.len() && now.iter().map(key).eq(cards.iter().map(key));
-    (!is_same).then_some(now)
+/// O banco saiu e voltou com a janela de mover aberta: ela fecha, e a página diz. A que cria um
+/// local por cima dela fica: o nome se confere na hora de gravar.
+pub(super) fn watch_lost(screen: Screen) {
+    let failure = expect_context::<Notices>().failure;
+    let (moving, places) = (screen.moving(), screen.places());
+    places.on_lost(move || {
+        if moving.is_open() {
+            places.void.set(Some(String::new()));
+        }
+    });
+    Effect::new(move || {
+        let born = places.void.get().filter(|_| !places.is_open());
+        if let Some(born) = born {
+            moving.close();
+            say_lost(failure, born);
+        }
+    });
 }
 
 pub(super) fn move_dialog(screen: Screen) -> AnyView {
-    let title = Signal::derive(move || format!("Mover {}", what(&screen.target.read().cards)));
+    let title = Signal::derive(move || format!("Mover {}", what(&screen.target.read())));
     view! {
         <Dialog modal=screen.moving() title placement=Placement::Sheet>
             {move || move_choices(screen)}
@@ -592,7 +588,7 @@ pub(super) fn move_dialog(screen: Screen) -> AnyView {
 }
 
 fn move_choices(screen: Screen) -> AnyView {
-    let Target { cards, is_new } = screen.target.get();
+    let cards = screen.target.get();
     let edits = screen.edits();
     let most = match &*cards {
         [card] => card.quantity,
@@ -602,21 +598,8 @@ fn move_choices(screen: Screen) -> AnyView {
     let count = move || typed_quantity(&value.read()).filter(|count| (1..=most).contains(count));
     let can = Signal::derive(move || edits.is_free());
     let choose = Callback::new(move |(to, place): (Option<LocationId>, String)| {
-        let Target { cards, .. } = screen.target.get_untracked();
+        let cards = screen.target.get_untracked();
         if !can.get_untracked() {
-            return;
-        }
-        // Mostra os números novos, e espera outro toque.
-        if let Some(cards) = changed_since(screen, &cards) {
-            if cards.is_empty() {
-                screen.moving().close();
-            } else {
-                let is_new = true;
-                screen.target.set(Target { cards, is_new });
-                request_animation_frame(|| {
-                    focus_in_place(".move-news");
-                });
-            }
             return;
         }
         let name = what(&cards);
@@ -636,7 +619,11 @@ fn move_choices(screen: Screen) -> AnyView {
         let done = format!("{name}{copies}: agora {place}");
         let words = Words { done, undone };
         let was = cards.iter().map(Line::of).collect();
+        let void = screen.places().void;
         screen.moving().close_then(move || {
+            if void.with_untracked(Option::is_some) {
+                return;
+            }
             leave_picking(screen, move || edits.push(change, name, words, was));
         });
     });
@@ -675,15 +662,7 @@ fn move_choices(screen: Screen) -> AnyView {
             <Stepper value before=most/>
         }
     });
-    let news = is_new.then(|| {
-        view! {
-            <p class="deck-hint move-news" tabindex="-1">
-                "As cartas mudaram enquanto você escolhia. Confira e toque de novo no local."
-            </p>
-        }
-    });
     view! {
-        {news}
         {how_many}
         <div class="actions places">
             {new_place(screen, can, Signal::derive(move || count().is_some()), choose)}

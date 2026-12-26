@@ -3,7 +3,7 @@
 use grimorio_core::{collection::Location, storage::StoreError};
 use leptos::{ev, html, prelude::*};
 
-use super::place_work::{Ask, Told, Wish, Work, named, trouble_line};
+use super::place_work::{Ask, Told, Wish, Work, trouble_line};
 use crate::{
     Notices,
     collection_list::describe,
@@ -17,14 +17,19 @@ fn owner(other: &Location) -> String {
 }
 
 /// A janela só fecha quando o banco aceita: o que se digitou não se perde.
-pub(super) fn name_form(work: Work, renamed: Option<Location>) -> AnyView {
+pub(super) fn name_form(work: Work, renamed: Option<&Location>) -> AnyView {
     let access = expect_context::<Notices>().access;
     let confirm = if renamed.is_some() {
         "Salvar"
     } else {
         work.create
     };
-    let value = RwSignal::new(renamed.as_ref().map_or_default(|old| old.name.clone()));
+    // O local, com o nome que a pessoa vê.
+    let seen = renamed
+        .as_ref()
+        .map(|old| (old.id.clone(), old.name.clone()));
+    let seen = StoredValue::new(seen);
+    let value = RwSignal::new(renamed.map_or_default(|old| old.name.clone()));
     let is_saving = RwSignal::new(false);
     let trouble = RwSignal::new(String::new());
     let field = NodeRef::<html::Input>::new();
@@ -49,7 +54,18 @@ pub(super) fn name_form(work: Work, renamed: Option<Location>) -> AnyView {
             Told::Done(born) => work.done.run(born),
             Told::Taken(other) => taken(other.as_ref()),
             Told::Failed(text) => trouble.set(text),
-            Told::Changed => return false,
+            Told::Changed => {
+                let id = seen.get_value().map(|(id, _)| id);
+                let Some(now) = id.and_then(|id| work.find(&id)) else {
+                    return false;
+                };
+                let name = &now.name;
+                trouble.set(format!(
+                    "Este local agora se chama \"{name}\". Confira e salve de novo."
+                ));
+                seen.set_value(Some((now.id, now.name)));
+                focus();
+            }
         }
         true
     });
@@ -59,22 +75,11 @@ pub(super) fn name_form(work: Work, renamed: Option<Location>) -> AnyView {
         if name.is_empty() || is_saving.get_untracked() {
             return;
         }
-        let id = renamed.as_ref().map(|old| old.id.clone());
-        let known = work.locations();
-        let other = named(&known, &name, id.as_ref());
-        if other.is_some() {
-            taken(other);
-            return;
-        }
-        if renamed.as_ref().is_some_and(|old| old.name == name) {
-            work.done.run(None);
-            return;
-        }
         trouble.set(String::new());
         is_saving.set(true);
         access.revive();
-        let wish = match id {
-            Some(id) => Wish::Rename(id, name),
+        let wish = match seen.get_value() {
+            Some((id, seen)) => Wish::Rename(id, seen, name),
             None => Wish::Create(name),
         };
         Ask { wish, work, told }.send();

@@ -2,6 +2,8 @@
 //! pedaço de mudar a coleção, pedido no primeiro toque: aqui fica só o que abre, espera e devolve
 //! o foco.
 
+use std::sync::Arc;
+
 use grimorio_core::collection::{Location, LocationId, Shelves};
 use leptos::{prelude::*, wasm_bindgen::JsCast, web_sys};
 
@@ -12,8 +14,10 @@ use super::{
     ready,
 };
 use crate::{
+    Notices,
     deck_code::{Code, EditCode},
     dialogs::Placement,
+    failure::Failure,
     icons,
     modal::Modal,
     part_window::PartWindow,
@@ -29,17 +33,39 @@ pub(super) struct PlaceWindow {
     born: StoredValue<Option<LocationId>>,
     /// O que fazer com o que nasce, em vez de ir a ele.
     then: StoredValue<Option<Callback<Location>>>,
+    /// Quantas vezes o banco saiu e voltou.
+    lost: RwSignal<u32>,
+    /// Ele saiu com a janela de mover aberta: o que se escolheu nela não vale. Traz o nome do local
+    /// que nasceu depois disso, se nasceu.
+    pub(super) void: RwSignal<Option<String>>,
 }
 
 impl PlaceWindow {
-    pub(super) fn new(shelves: RwSignal<Found<Shelves>>) -> Self {
+    pub(super) fn new(shelves: RwSignal<Found<Shelves>>, lost: RwSignal<u32>) -> Self {
         Self {
             shelves,
             modal: Modal::new(),
             task: RwSignal::new(Task::Create),
             born: StoredValue::new(None),
             then: StoredValue::new(None),
+            lost,
+            void: RwSignal::new(None),
         }
+    }
+
+    pub(super) fn is_open(self) -> bool {
+        self.modal.is_open()
+    }
+
+    /// Roda `action` cada vez que o banco sai e volta.
+    pub(super) fn on_lost(self, action: impl Fn() + 'static) {
+        Effect::new(move |seen: Option<u32>| {
+            let now = self.lost.get();
+            if seen.is_some_and(|seen| seen != now) {
+                untrack(&action);
+            }
+            now
+        });
     }
 
     fn open(self, task: Task) {
@@ -71,11 +97,19 @@ impl PlaceWindow {
             task,
             born,
             then,
+            lost,
+            void,
         } = self;
         let done =
             Callback::new(
                 move |location: Option<Location>| match (location, then.get_value()) {
-                    (Some(location), Some(then)) => modal.close_then(move || then.run(location)),
+                    (Some(location), Some(then)) => modal.close_then(move || {
+                        if void.with_untracked(Option::is_some) {
+                            void.set(Some(location.name));
+                        } else {
+                            then.run(location);
+                        }
+                    }),
                     (location, _) => {
                         born.set_value(location.map(|location| location.id));
                         modal.close();
@@ -84,6 +118,7 @@ impl PlaceWindow {
             );
         Work {
             shelves,
+            lost,
             task,
             modal,
             create: if then.with_value(Option::is_some) {
@@ -125,6 +160,23 @@ fn focus(selector: &str) -> bool {
     found.is_some_and(|found| found.focus().is_ok())
 }
 
+/// A janela fechou porque o banco saiu e voltou: o que ela mostrava pode não ser o de agora.
+/// `born` é o local que nasceu com ela já sem valer.
+pub(super) fn say_lost(failure: Failure, born: String) {
+    let (title, text) = if born.is_empty() {
+        (
+            "A coleção pode ter mudado: abra de novo",
+            "O banco saiu e voltou com a janela aberta.",
+        )
+    } else {
+        (
+            "Local criado, e as cartas não foram movidas",
+            "O banco saiu e voltou, e a coleção pode ter mudado. Abra \"Mover\" de novo.",
+        )
+    };
+    failure.say(title, born, Arc::default(), text.to_owned(), None, None);
+}
+
 pub(super) fn place_window(window: PlaceWindow) -> AnyView {
     let PlaceWindow { modal, task, .. } = window;
     let code = EditCode::new();
@@ -140,6 +192,15 @@ pub(super) fn place_window(window: PlaceWindow) -> AnyView {
         let is_gone = task.of().is_some_and(|id| window.name(id).is_none());
         if is_gone && modal.is_open() && body.read_untracked().is_none() {
             modal.close();
+        }
+    });
+    // O nome se confere na hora de gravar. O resto se decide olhando.
+    let failure = expect_context::<Notices>().failure;
+    window.on_lost(move || {
+        let is_name = matches!(*task.read(), Task::Create | Task::Rename(_));
+        if modal.is_open() && !is_name {
+            modal.close();
+            say_lost(failure, String::new());
         }
     });
     modal.on_closed(move || window.return_focus());

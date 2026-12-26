@@ -50,6 +50,7 @@ use std::path::{Path, PathBuf};
 /// que muda os locais. A janela que espera um pedaço chegar saiu do deck para o comum maior, que
 /// foi de 87.971 a 98.456. O `split-edit` nasceu com 18.670, só com o nome, e foi a cerca de
 /// 73.300 com o menu do local, a lista de ordenar e a exclusão: a coleção não cresceu com eles.
+/// E a cerca de 76.500 com o nome conferido no banco antes de gravar, e a pausa do toque no menu.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
@@ -58,12 +59,12 @@ const MAX_BYTES: [(&str, u64); 11] = [
     ("grimorio-web-chunk", 101_000),
     ("grimorio-web-split-data", 281_000),
     ("grimorio-web-split-deck", 509_000),
-    ("grimorio-web-split-edit", 75_000),
+    ("grimorio-web-split-edit", 78_000),
     ("grimorio-web", 834_000),
     ("page-chunk", 102_000),
     ("page-split-data", 281_000),
     ("page-split-deck", 488_000),
-    ("page-split-edit", 75_000),
+    ("page-split-edit", 78_000),
     ("page", 809_000),
     ("store-worker", 2_014_000),
 ];

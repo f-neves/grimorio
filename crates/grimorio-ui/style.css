@@ -2190,6 +2190,11 @@ body:has(dialog[open]) .shell-notices {
 }
 
 /* Fica na página também vazio: é assim que o leitor de tela lê o que chega. */
+/* Só ouve os gestos da janela: o conteúdo se arruma como se ela não existisse. */
+.place-work {
+  display: contents;
+}
+
 .place-trouble {
   margin: var(--space-sm) 0 0;
   color: var(--color-gold);

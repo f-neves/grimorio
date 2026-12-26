@@ -8,7 +8,8 @@ use grimorio_core::{
     storage::StoreError,
     text::normalize_name,
 };
-use leptos::{html, prelude::*, wasm_bindgen::JsCast, web_sys};
+use js_sys::Date;
+use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
 use super::{
     Found,
@@ -50,6 +51,8 @@ impl Task {
 #[derive(Clone, Copy)]
 pub(crate) struct Work {
     pub(super) shelves: RwSignal<Found<Shelves>>,
+    /// Quantas vezes o banco saiu e voltou.
+    pub(super) lost: RwSignal<u32>,
     pub(super) task: RwSignal<Task>,
     pub(super) modal: Modal,
     /// O que está escrito no botão que cria.
@@ -78,7 +81,8 @@ impl Work {
 #[derive(Clone)]
 pub(super) enum Wish {
     Create(String),
-    Rename(LocationId, String),
+    /// O local, com o nome que a pessoa viu, e o novo.
+    Rename(LocationId, String, String),
     /// O local, com as contas que a pessoa viu.
     Delete(Location),
     /// Os locais que a pessoa viu, e a ordem que ela quer.
@@ -130,7 +134,7 @@ impl Wish {
 
     fn name(&self) -> String {
         match self {
-            Self::Create(name) | Self::Rename(_, name) => name.clone(),
+            Self::Create(name) | Self::Rename(_, _, name) => name.clone(),
             Self::Delete(location) => location.name.clone(),
             Self::Order(..) => String::new(),
         }
@@ -140,31 +144,36 @@ impl Wish {
     fn targets(&self) -> Arc<HashSet<String>> {
         let target = match self {
             Self::Create(name) => Some(normalize_name(name)),
-            Self::Rename(id, _) => Some(id.0.clone()),
+            Self::Rename(id, ..) => Some(id.0.clone()),
             Self::Delete(location) => Some(location.id.0.clone()),
             Self::Order(..) => None,
         };
         Arc::new(target.into_iter().collect())
     }
 
+    /// Quem diz se um nome pode ser gravado são os locais do banco.
+    fn is_name(&self) -> bool {
+        matches!(self, Self::Create(_) | Self::Rename(..))
+    }
+
     /// O que a pessoa decidiu valia para o que ela viu. É outro agora?
     fn is_stale(&self, now: &Shelves) -> bool {
+        let find = |id: &LocationId| now.locations.iter().find(|location| location.id == *id);
         match self {
+            Self::Create(_) => false,
+            Self::Rename(id, seen, _) => find(id).is_some_and(|now| now.name != *seen),
             Self::Delete(seen) => {
                 let inside = |totals: Totals| (totals.copies, totals.proxies);
-                let mut locations = now.locations.iter();
-                let now = locations.find(|location| location.id == seen.id);
-                now.is_some_and(|now| {
+                find(&seen.id).is_some_and(|now| {
                     now.name != seen.name || inside(now.totals) != inside(seen.totals)
                 })
             }
             Self::Order(seen, _) => names(&now.locations) != *seen,
-            _ => false,
         }
     }
 
-    /// Como acabou, pelos locais que o banco tem agora. `None` se não entrou. `known` são os que a
-    /// tela conhecia antes de pedir.
+    /// Como acabou, pelos locais que o banco tem agora. `None` se não entrou. `known` são os que
+    /// ele tinha antes do pedido.
     fn landed(&self, known: &HashSet<LocationId>, now: &Shelves) -> Option<Told> {
         let mut locations = now.locations.iter();
         let has_landed = match self {
@@ -177,7 +186,7 @@ impl Wish {
                     Told::Done(Some(found))
                 });
             }
-            Self::Rename(id, name) => {
+            Self::Rename(id, _, name) => {
                 if let Some(other) = named(&now.locations, name, Some(id)) {
                     return Some(Told::Taken(Some(other.clone())));
                 }
@@ -201,12 +210,6 @@ pub(super) fn named<'a>(
     locations.find(|location| Some(&location.id) != but && normalize_name(&location.name) == name)
 }
 
-/// O que o banco respondeu: o local, ou todos eles depois da mudança.
-enum Written {
-    One(Location),
-    All(Shelves),
-}
-
 /// Um pedido, até o fim.
 #[derive(Clone)]
 pub(super) struct Ask {
@@ -219,69 +222,69 @@ pub(super) struct Ask {
 impl Ask {
     pub(super) fn send(self) {
         let push = self.work.push;
+        let lost = self.work.lost.get_untracked();
         push(Errand {
             targets: self.wish.targets(),
             moves_cards: matches!(self.wish, Wish::Delete(_)),
-            run: Box::new(move |bank| Box::pin(self.run(bank))),
+            run: Box::new(move |bank| Box::pin(self.run(bank, lost))),
         });
     }
 
-    async fn run(self, bank: Bank) {
-        let locations = self.work.locations().into_iter();
-        let known: HashSet<LocationId> = locations.map(|location| location.id).collect();
+    /// `lost` é de quando se pediu.
+    async fn run(self, bank: Bank, lost: u32) {
         let store = &bank.store;
         // O que foi pedido antes já entrou, e a tela pode ainda não ter lido.
-        let mut before = Shelves::default();
-        if matches!(self.wish, Wish::Delete(_) | Wish::Order(..)) {
-            before = match store.shelves().await {
-                Ok(before) => before,
-                Err(error) => return self.fail(&bank, &error, true),
-            };
-            if self.wish.is_stale(&before) {
-                self.show(&bank, |shelves| *shelves = before);
-                if self.told.try_run(Told::Changed) != Some(true) {
-                    let text = "Nada foi mudado: os locais mudaram antes.".to_owned();
-                    self.tell(&bank, text, None);
-                }
-                return;
+        let mut now = match store.shelves().await {
+            Ok(now) => now,
+            Err(error) => return self.fail(&bank, &error, true),
+        };
+        let locations = now.locations.iter();
+        let known: HashSet<LocationId> = locations.map(|location| location.id.clone()).collect();
+        // O nome já é de um local, ou já é o deste.
+        let is_name = self.wish.is_name();
+        if let Some(told) = self.wish.landed(&known, &now).filter(|_| is_name) {
+            let is_done = matches!(told, Told::Done(_));
+            self.show(&bank, now);
+            if self.told.try_run(told) != Some(true) && !is_done {
+                self.fail(&bank, &StoreError::NameTaken, true);
             }
+            return;
         }
+        // A exclusão e a ordem se decidem olhando: o que se viu antes de o banco sair não vale.
+        let is_late = !is_name && lost != bank.changes.lost.get_untracked();
+        if is_late || self.wish.is_stale(&now) {
+            self.show(&bank, now);
+            if self.told.try_run(Told::Changed) != Some(true) {
+                let text = "Nada foi mudado: os locais mudaram antes.".to_owned();
+                self.tell(&bank, text, None);
+            }
+            return;
+        }
+        let mut born = None;
         let reply = match self.wish.clone() {
-            Wish::Create(name) => store.create_location(name).await.map(Written::One),
-            Wish::Rename(id, name) => store.rename_location(id, name).await.map(Written::One),
+            Wish::Create(name) => store.create_location(name).await.map(|new| {
+                now.locations.push(new.clone());
+                born = Some(new);
+            }),
+            Wish::Rename(id, _, name) => store.rename_location(id, name).await.map(|new| {
+                let mut locations = now.locations.iter_mut();
+                if let Some(old) = locations.find(|old| old.id == new.id) {
+                    *old = new;
+                }
+            }),
             Wish::Delete(location) => {
                 let written = store.delete_location(location.id).await;
-                written.map(|written| Written::All(written.shelves))
+                written.map(|written| now = written.shelves)
             }
             Wish::Order(_, ids) => store.reorder_locations(ids.clone()).await.map(|()| {
-                before.locations = arranged(before.locations, &ids, |location| &location.id);
-                Written::All(before)
+                let locations = std::mem::take(&mut now.locations);
+                now.locations = arranged(locations, &ids, |location| &location.id);
             }),
         };
-        let error = match reply {
-            Ok(Written::One(location)) => {
-                let is_new = matches!(self.wish, Wish::Create(_));
-                // O banco devolve o que já tinha este nome.
-                if is_new && known.contains(&location.id) {
-                    let _ = self.told.try_run(Told::Taken(Some(location)));
-                    return;
-                }
-                self.show(&bank, |shelves| {
-                    let mut locations = shelves.locations.iter_mut();
-                    match locations.find(|old| old.id == location.id) {
-                        Some(old) => *old = location.clone(),
-                        None => shelves.locations.push(location.clone()),
-                    }
-                });
-                let _ = self.told.try_run(Told::Done(is_new.then_some(location)));
-                return;
-            }
-            Ok(Written::All(now)) => {
-                self.show(&bank, |shelves| *shelves = now);
-                let _ = self.told.try_run(Told::Done(None));
-                return;
-            }
-            Err(error) => error,
+        let Err(error) = reply else {
+            self.show(&bank, now);
+            let _ = self.told.try_run(Told::Done(born));
+            return;
         };
         // Sem resposta que valha, ou com o nome de outro, quem diz são os locais de agora.
         let is_asked = is_unsure(&error) || error == StoreError::NameTaken;
@@ -293,7 +296,7 @@ impl Ask {
         let landed = now.as_ref().and_then(|now| self.wish.landed(&known, now));
         let is_known = now.is_some() || !is_unsure(&error);
         if let Some(now) = now {
-            self.show(&bank, |shelves| *shelves = now);
+            self.show(&bank, now);
         }
         let landed =
             landed.or_else(|| (error == StoreError::NameTaken).then_some(Told::Taken(None)));
@@ -311,7 +314,7 @@ impl Ask {
             return;
         }
         // Repetir o nome não faz duas vezes. A exclusão e a ordem se decidem olhando.
-        let is_name = matches!(self.wish, Wish::Create(_) | Wish::Rename(..));
+        let is_name = self.wish.is_name();
         let access = bank.notices.access;
         let again = self.clone();
         let retry: Retry = Arc::new(move || {
@@ -328,27 +331,31 @@ impl Ask {
         failure.say(title, name, self.wish.targets(), text, retry, None);
     }
 
-    /// Muda os locais na tela de quem pediu. Se ela já saiu, a de agora lê de novo.
-    fn show(&self, bank: &Bank, change: impl FnOnce(&mut Shelves)) {
-        let shown = self.work.shelves.try_update(|found| {
-            if let Found::Ready(shelves, _) = found {
-                change(Arc::make_mut(shelves));
-            }
-        });
-        if shown.is_none() {
+    /// Mostra os locais de agora na tela de quem pediu. Se ela já saiu, a de agora lê de novo.
+    fn show(&self, bank: &Bank, now: Shelves) {
+        let now = Found::Ready(Arc::new(now), None);
+        if self.work.shelves.try_set(now).is_some() {
             bank.changes.again.update(|again| *again += 1);
         }
     }
 }
 
+/// Quanto dura a pausa depois que o menu dá lugar a outra coisa, em milissegundos.
+const PAUSE: f64 = 600.0;
+
+/// O gesto que tocou no menu não pode valer também no botão que aparece debaixo dele: até quando
+/// o toque para, e se a tecla ainda é a de antes.
+type Rest = StoredValue<(f64, bool)>;
+
 /// O conteúdo da janela. As ações do menu o trocam, na mesma janela.
 pub(crate) fn place_work(work: Work) -> AnyView {
+    let rest: Rest = StoredValue::new((0.0, false));
     let inside = move || match work.task.get() {
         Task::Create => name_form(work, None),
-        Task::Menu(id) => menu(work, &id),
+        Task::Menu(id) => menu(work, rest, &id),
         Task::Order(_) => order_form(work),
         Task::Rename(id) => match work.find(&id) {
-            Some(location) => name_form(work, Some(location)),
+            Some(location) => name_form(work, Some(&location)),
             None => gone(work),
         },
         Task::Delete(id) => match work.find(&id) {
@@ -356,7 +363,26 @@ pub(crate) fn place_work(work: Work) -> AnyView {
             None => gone(work),
         },
     };
-    inside.into_any()
+    // Antes de qualquer botão da janela.
+    let on_click = move |event: ev::MouseEvent| {
+        if event.detail() > 0 && Date::now() < rest.get_value().0 {
+            event.stop_propagation();
+            event.prevent_default();
+        }
+    };
+    let on_key = move |event: ev::KeyboardEvent| {
+        if !event.repeat() {
+            rest.update_value(|(_, is_held)| *is_held = false);
+        } else if rest.get_value().1 {
+            event.prevent_default();
+        }
+    };
+    view! {
+        <div class="place-work" on:click:capture=on_click on:keydown:capture=on_key>
+            {inside}
+        </div>
+    }
+    .into_any()
 }
 
 /// O local saiu com a janela aberta.
@@ -428,7 +454,7 @@ pub(super) fn buttons(
     .into_any()
 }
 
-fn menu(work: Work, id: &LocationId) -> AnyView {
+fn menu(work: Work, rest: Rest, id: &LocationId) -> AnyView {
     let first = NodeRef::<html::Div>::new();
     // O pedaço pode chegar depois que a janela abriu.
     Effect::new(move || {
@@ -438,8 +464,12 @@ fn menu(work: Work, id: &LocationId) -> AnyView {
         }
     });
     let row = |label: &'static str, icon, class, task: Task| {
+        let on_click = move |_| {
+            rest.set_value((Date::now() + PAUSE, true));
+            work.task.set(task.clone());
+        };
         view! {
-            <button type="button" class=class on:click=move |_| work.task.set(task.clone())>
+            <button type="button" class=class on:click=on_click>
                 <Icon path=icon/>
                 <span>{label}</span>
             </button>
@@ -593,7 +623,7 @@ mod tests {
         assert_eq!(create("novo"), "nasceu c");
         assert_eq!(create("um"), "é de a");
         assert_eq!(create("Pasta"), "não entrou");
-        let rename = |name: &str| ended(Wish::Rename(id("a"), name.to_owned()));
+        let rename = |name: &str| ended(Wish::Rename(id("a"), "Um".to_owned(), name.to_owned()));
         assert_eq!(rename("Um"), "feito");
         assert_eq!(rename("dois"), "é de b");
         assert_eq!(rename("Três"), "não entrou");
@@ -612,6 +642,10 @@ mod tests {
         assert!(!delete(2, "Um"));
         assert!(delete(3, "Um"));
         assert!(delete(2, "Uma"));
+        let rename =
+            |seen: &str| Wish::Rename(id("a"), seen.to_owned(), "Outro".to_owned()).is_stale(&now);
+        assert!(!rename("Um"));
+        assert!(rename("Uma"));
         let order = |seen: &Shelves| Wish::Order(names(&seen.locations), Vec::new()).is_stale(&now);
         assert!(!order(&now));
         assert!(order(&shelves(&[("a", "Um")])));
