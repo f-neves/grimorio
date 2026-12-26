@@ -22,6 +22,7 @@ use grimorio_core::collection::{
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{DeckChange, DeckId, NewDeckCard, Printing};
+use grimorio_core::import::ImportConfirmation;
 use grimorio_core::storage::StoreError;
 use grimorio_core::tags::{TagEdit, TagKey};
 use grimorio_core::undo::CollectionUndo;
@@ -48,6 +49,7 @@ battery! {
     which_decks_have_each_card
     a_doubt_is_told
     a_csv_asks_before_it_doubles
+    a_yes_is_for_the_collection_as_it_was
     a_csv_with_the_printing
     the_printing_links_the_card
     importing_tells_each_line
@@ -1375,6 +1377,105 @@ fn a_csv_asks_before_it_doubles(file: &File) {
         lines(&store),
         ["4 Opt-a NM", "2 Opt-a NM foil", "1 Karn-a NM"]
     );
+}
+
+/// Mudar sem mexer nos totais também faz perguntar de novo: a carta que mudou de local já não é
+/// a que dobraria.
+fn a_yes_is_for_the_collection_as_it_was(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let from_list = CsvCard {
+        card: loose("Ponder"),
+        printing_id: Some("Ponder-a".into()),
+    };
+    let list = [from_csv(times(2, opt()), None), from_list.clone()];
+    let id = ImportId("um".into());
+    store.import_csv(&id, &[from_list], None).unwrap();
+    let ids = add(
+        &mut store,
+        &[times(2, opt()), times(2, at(&case, worn(opt())))],
+    );
+    let id = ImportId("dois".into());
+    let ask = |store: &mut Store, yes: Option<&ImportConfirmation>| match store
+        .import_csv(&id, &list, yes)
+        .unwrap()
+    {
+        CsvAnswer::Ask(question) => question.confirmation,
+        CsvAnswer::Done(done) => panic!("entrou sem perguntar: {done:?}"),
+    };
+
+    let one = |card: &CollectionCardId| SomeCopies {
+        card: card.clone(),
+        quantity: 1,
+    };
+    let to_damaged = CollectionEdit {
+        card: ids[1].clone(),
+        name: None,
+        printing: None,
+        finish: None,
+        condition: Some(CardCondition::Damaged),
+    };
+    type Change<'a> = &'a dyn Fn(&mut Store) -> CollectionWritten;
+    let changes: [(&str, Change<'_>); 8] = [
+        ("trocar de lugar", &|store| {
+            store.move_collection(&ids[..1], Some(&case)).unwrap();
+            store.move_collection(&ids[1..], None).unwrap()
+        }),
+        ("mover uma cópia", &|store| {
+            store.move_collection_copies(&[one(&ids[0])], None).unwrap()
+        }),
+        ("uma a mais e uma a menos", &|store| {
+            let quantity = |id| {
+                let cards = all(store);
+                cards.iter().find(|card| card.id == id).unwrap().quantity
+            };
+            let (first, second) = (quantity(ids[0].clone()), quantity(ids[1].clone()));
+            store.set_collection_quantity(&ids[0], first + 1).unwrap();
+            store.set_collection_quantity(&ids[1], second - 1).unwrap()
+        }),
+        ("condição", &|store| {
+            store
+                .edit_collection(std::slice::from_ref(&to_damaged))
+                .unwrap()
+        }),
+        ("proxy", &|store| {
+            store.set_collection_proxy(&ids[1..], true).unwrap()
+        }),
+        ("troca", &|store| {
+            store.set_for_trade(&ids[1..], true).unwrap()
+        }),
+        ("etiqueta", &|store| {
+            store
+                .tag_collection(&ids[..1], &tagged(&["ramp"], &[]))
+                .unwrap()
+        }),
+        ("mudar e desfazer", &|store| {
+            let written = store.set_for_trade(&ids[..1], true).unwrap();
+            store.restore_collection(&undone(written)).unwrap()
+        }),
+    ];
+    let mut yes = ask(&mut store, None);
+    for (name, change) in changes {
+        assert_eq!(ask(&mut store, None), yes, "antes de {name}");
+        change(&mut store);
+        let next = ask(&mut store, Some(&yes));
+        assert_ne!(next, yes, "{name}");
+        yes = next;
+    }
+    // Outro nome para o local: o que está nele já não é igual ao que vem.
+    store.rename_location(&case, "Gaveta").unwrap();
+    let next = ask(&mut store, Some(&yes));
+    // Nem com o banco igual o sim passa para a próxima vez em que ele abre.
+    let mut store = Store::new(store.into_connection()).unwrap();
+    let yes = ask(&mut store, Some(&next));
+
+    // A ficha que chega não muda a coleção, nem a gravação que falhou.
+    store.remember(&[printing("Ponder", "a")]).unwrap();
+    let nobody = [CollectionCardId("nenhum".into())];
+    let failed = store.move_collection(&[&ids[..1], &nobody].concat(), None);
+    assert_eq!(failed, Err(StoreError::NotFound));
+    let done = store.import_csv(&id, &list, Some(&yes)).unwrap();
+    assert!(matches!(done, CsvAnswer::Done(_)), "{done:?}");
 }
 
 /// A mesma impressão é a mesma carta em toda pergunta, com ficha ou só com o id.
