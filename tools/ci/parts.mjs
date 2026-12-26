@@ -645,7 +645,16 @@ const proofs = [
   ['carregador adulterado', proveLoader],
   ['recarregar espera a gravação', proveReload],
 ];
-const results = await Promise.allSettled(proofs.map(([, run]) => run()));
+/** Quantas ao mesmo tempo. Todas de uma vez são trinta Chromes, e o banco passa do prazo para abrir. */
+const AT_ONCE = 8;
+const results = [];
+const waiting = [...proofs.entries()];
+await Promise.all(Array.from({ length: AT_ONCE }, async () => {
+  for (let next = waiting.shift(); next; next = waiting.shift()) {
+    const [index, [, run]] = next;
+    [results[index]] = await Promise.allSettled([run()]);
+  }
+}));
 for (const [index, { reason }] of results.entries()) {
   console.log(`${reason ? 'FALHOU' : 'passou'} ${proofs[index][0]}`);
   if (reason) {
