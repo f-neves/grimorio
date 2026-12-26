@@ -629,11 +629,12 @@ select.field {
 }
 
 /* Parado só enquanto o banco responde: não pisca se a resposta vem logo. */
-:is(.card-change, .undo-bar, .pick-bar, .line-steps, .places, .choice-foot) [aria-disabled="true"] {
+:is(.card-change, .undo-bar, .pick-bar, .line-steps, .places, .choice-foot, .screen-header, .file-bare, .file-said + .dialog-buttons) [aria-disabled="true"] {
   transition: opacity 0.1s 0.4s;
 }
 
-.places [aria-disabled="true"] {
+.places [aria-disabled="true"],
+.screen-header [aria-disabled="true"] {
   opacity: 0.5;
 }
 
@@ -2130,6 +2131,13 @@ body:has(dialog[open]) .shell-notices {
   margin: 0 auto var(--space-md);
 }
 
+/* Na coleção há mais o que escolher: a carta encolhe para a janela caber sem rolar. 34rem é o que há
+   nela além da carta. */
+.collection-add .card-choice .card-large {
+  width: clamp(56px, (85vh - 34rem) * 63 / 88, 150px);
+  width: clamp(56px, (85svh - 34rem) * 63 / 88, 150px);
+}
+
 .card-fields {
   display: flex;
   flex-direction: column;
@@ -2321,6 +2329,18 @@ body:has(dialog[open]) .shell-notices {
   color: var(--color-gold-bright);
 }
 
+/* Lado a lado onde os dois couberem. */
+.field-pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-md);
+}
+
+.field-pair > * {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+
 .choice-foot {
   display: flex;
   flex-direction: column;
@@ -2352,6 +2372,19 @@ body:has(dialog[open]) .shell-notices {
   .collection-add .card-fields :is(select, input, button) {
     scroll-margin-bottom: 14rem;
   }
+}
+
+/* Exportar. O que se diz tem o lugar guardado, para os botões não andarem com a resposta. */
+.file-said {
+  min-height: 3em;
+  color: var(--color-gold-bright);
+  overflow-wrap: anywhere;
+}
+
+.file-bare {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
 }
 
 /* A página de trás não rola no celular com uma janela aberta. */

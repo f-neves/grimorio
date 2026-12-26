@@ -194,10 +194,12 @@ fn stores(bank: &Bank) -> Stores {
             let collection = collection.clone();
             Box::pin(async move { Some(collection) })
         }),
+        save: Rc::new(|_, _, _| Box::pin(async { Ok(true) })),
         advice: Advice {
             update: "Instale a versão nova.",
             restart: "",
             unreached: "",
+            saved: "",
         },
     }
 }

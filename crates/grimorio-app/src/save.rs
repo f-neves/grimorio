@@ -11,10 +11,6 @@ use crate::link::send;
 ///
 /// `name` vai com a extensão, e `mime` é `text/csv` ou `text/plain`. É um pedido por vez. Se o
 /// Android encerrar o aplicativo com o seletor aberto, a página recomeça e não há resposta.
-#[expect(
-    dead_code,
-    reason = "a tela de exportar, que ainda não existe, é quem chama"
-)]
 pub(crate) async fn save_file(
     name: String,
     mime: &'static str,

@@ -41,7 +41,7 @@ mod waiting;
 mod writes;
 
 use access::{Access, OtherTab, OtherTabCover, is_covered};
-pub use access::{Advice, Stores};
+pub use access::{Advice, SaveFile, Stores};
 use card_data::CardData;
 use collection::Collection;
 use deck_code::{CollectionCode, DeckCode, provide_backups};
@@ -60,6 +60,10 @@ use over_limit::{OverLimitDialog, OverLimitNotice};
 use shell::{Menus, Pending, ScreenHeader, Sidebar};
 use waiting::{Waiting, WaitingNotice};
 
+/// Quem entrega os arquivos.
+#[derive(Clone, Copy)]
+struct Saver(StoredValue<SaveFile, LocalStorage>);
+
 /// Os avisos que são da casca, e não de uma tela.
 #[derive(Clone, Copy)]
 struct Notices {
@@ -77,6 +81,7 @@ fn connect(stores: Stores) -> Notices {
         cards,
         backups,
         collection,
+        save,
         advice,
     } = stores;
     let code = DeckCode::new(cards);
@@ -84,6 +89,7 @@ fn connect(stores: Stores) -> Notices {
     provide_backups(backups);
     let collection = CollectionCode::new(collection);
     provide_context(collection);
+    provide_context(Saver(StoredValue::new_local(save)));
     let access = Access::new(access, advice);
     let notices = Notices {
         access,

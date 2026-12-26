@@ -249,6 +249,8 @@ pub(crate) fn stores(advice: Advice) -> Stores {
             Box::pin(async move { Some(cards) })
         }),
         access: Rc::new(Access(access)),
+        // Aqui nada se baixa.
+        save: Rc::new(|_, _, _| Box::pin(async { Ok(true) })),
         advice,
     }
 }

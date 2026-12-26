@@ -37,10 +37,12 @@ fn main() {
             let store = collection.clone();
             Box::pin(async move { cards::collection_store(&store).await })
         }),
+        save: Rc::new(|name, mime, text| Box::pin(save::save_file(name, mime, text))),
         advice: Advice {
             update: "Atualize o aplicativo.",
             restart: "Se continuar assim, feche o aplicativo e abra de novo.",
             unreached: "Tente de novo. Se continuar assim, feche o aplicativo e abra de novo.",
+            saved: "O arquivo foi salvo.",
         },
     };
     mount_to_body(move || view! { <grimorio_ui::App stores=Some(stores)/> });

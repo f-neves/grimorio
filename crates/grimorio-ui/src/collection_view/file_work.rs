@@ -1,0 +1,471 @@
+//! O que a janela de exportar mostra, no pedaço dos arquivos: o que vai, em que formato, o que o
+//! arquivo não leva e o que houve com ele.
+
+use std::sync::Arc;
+
+use grimorio_core::{
+    collection::{CollectionCard, Place},
+    csv::{CsvSeparator, write_collection_csv, write_collection_text},
+    storage::StoreError,
+};
+use js_sys::Date;
+use leptos::{prelude::*, task::spawn_local};
+
+use super::{Found, Store, act::quiet, change::Edits, goal::Goal, reading};
+use crate::{
+    Notices, Saver,
+    access::Access,
+    add_card::picker,
+    card_data::CardData,
+    collection_list::counted,
+    deck_code::{Changes, DeckCode},
+    modal::Modal,
+};
+
+/// O que o pedaço precisa da tela.
+pub(crate) struct FileWork {
+    pub(super) modal: Modal,
+    /// A fila: nada se lê com uma mudança por gravar.
+    pub(super) edits: Edits,
+    pub(super) store: Store,
+    pub(super) changes: Changes,
+    /// O que ela começa a exportar.
+    pub(super) place: Place,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Comma,
+    Semicolon,
+    Text,
+}
+
+const FORMATS: [(Format, &str); 3] = [
+    (Format::Comma, "CSV, com vírgula"),
+    (Format::Semicolon, "CSV, com ponto e vírgula (Excel)"),
+    (Format::Text, "Texto, uma carta por linha"),
+];
+
+impl Format {
+    fn write(self, cards: &[CollectionCard]) -> String {
+        match self {
+            Self::Comma => write_collection_csv(cards, CsvSeparator::Comma),
+            Self::Semicolon => write_collection_csv(cards, CsvSeparator::Semicolon),
+            Self::Text => write_collection_text(cards),
+        }
+    }
+
+    /// O tipo e a extensão.
+    fn kind(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Text => ("text/plain", "txt"),
+            _ => ("text/csv", "csv"),
+        }
+    }
+
+    /// O que o arquivo não leva.
+    fn leaves(self) -> &'static str {
+        match self {
+            Self::Text => {
+                "O arquivo não leva o local, as etiquetas, a marca de troca nem o idioma de cada carta."
+            }
+            _ => "O arquivo não leva o local, as etiquetas nem a marca de troca de cada carta.",
+        }
+    }
+
+    /// Como sai a carta sem ficha.
+    fn bare(self) -> &'static str {
+        match self {
+            Self::Text => "só com o nome, sem coleção nem número",
+            _ => "só com o nome e o id, sem coleção, número nem idioma",
+        }
+    }
+}
+
+/// O que se leu do banco, e o que se queria quando se leu.
+#[derive(PartialEq)]
+struct Lines {
+    wish: Wish,
+    cards: Vec<CollectionCard>,
+}
+
+/// O lugar e quantas vezes ele pode ter mudado. `None` com uma mudança por gravar.
+type Wish = Option<(Place, u32, u32)>;
+
+/// Em que pé está o arquivo.
+#[derive(Clone, PartialEq)]
+enum Fate {
+    Waiting,
+    Saving,
+    Saved,
+    /// Não foi salvo, ou não se sabe.
+    Lost(String),
+}
+
+/// Em que pé está a busca das fichas que faltam.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Search {
+    Idle,
+    /// Pergunta ao banco se há o que pedir.
+    Asking,
+    Coming,
+    /// Não há o que pedir agora.
+    Nothing,
+    Failed,
+}
+
+fn is_bare(card: &CollectionCard) -> bool {
+    card.printing_id.is_some() && card.printing.is_none()
+}
+
+/// "grimorio-caixa-a-2026-12-26.csv". Só letras e números: o resto pode não valer em nome de
+/// arquivo.
+fn file_name(place: &str, day: &str, extension: &str) -> String {
+    const LONGEST: usize = 40;
+    let words = place.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    let place: String = words.join("-").to_lowercase();
+    let place: String = place.chars().take(LONGEST).collect();
+    let parts = ["grimorio", place.trim_matches('-'), day];
+    let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+    format!("{}.{extension}", parts.join("-"))
+}
+
+fn today() -> String {
+    let now = Date::new_0();
+    let (month, day) = (now.get_month() + 1, now.get_date());
+    format!("{}-{month:02}-{day:02}", now.get_full_year())
+}
+
+/// "312 cartas em 57 linhas".
+fn size(cards: &[CollectionCard]) -> String {
+    let copies = cards.iter().map(|card| u64::from(card.quantity)).sum();
+    let lines = cards.len() as u64;
+    let copies = counted(copies, "carta", "cartas");
+    format!("{copies} em {}.", counted(lines, "linha", "linhas"))
+}
+
+/// Lê as cartas do lugar escolhido, e de novo quando elas podem ter mudado.
+fn read_lines(
+    edits: Edits,
+    store: Store,
+    changes: Changes,
+    goal: Goal,
+    tries: RwSignal<u32>,
+) -> (Memo<Option<Arc<Lines>>>, Memo<Option<StoreError>>) {
+    let access = expect_context::<Notices>().access;
+    let wish: Memo<Wish> = Memo::new(move |_| {
+        let (again, tries, place) = (changes.again.get(), tries.get(), goal.place.get());
+        edits.is_free().then_some((place, again, tries))
+    });
+    let read = reading(
+        changes,
+        move || wish.track(),
+        move || {
+            let wish = wish.get_untracked();
+            let place = wish.as_ref().map(|(place, ..)| place.clone());
+            let reply = place.map(|place| store.with_value(|store| store.cards(place)));
+            Box::pin(async move {
+                let Some(reply) = reply else {
+                    let cards = Vec::new();
+                    return Ok((Lines { wish, cards }, false));
+                };
+                let read = reply.await?;
+                let cards = read.cards;
+                Ok((Lines { wish, cards }, read.is_outdated))
+            })
+        },
+        |put| put(),
+    );
+    // Só o que se leu do lugar escolhido, e depois da última mudança, vai para o arquivo.
+    let lines = Memo::new(move |_| match &*read.read() {
+        Found::Ready(lines, _) if lines.wish.is_some() && lines.wish == *wish.read() => {
+            Some(Arc::clone(lines))
+        }
+        _ => None,
+    });
+    let error = Memo::new(move |_| {
+        let is_waiting = lines.read().is_some() || wish.read().is_none() || access.is_coming();
+        if is_waiting {
+            return None;
+        }
+        read.read().error().cloned()
+    });
+    (lines, error)
+}
+
+/// O arquivo que se prepara.
+#[derive(Clone, Copy)]
+struct Draft {
+    access: Access,
+    goal: Goal,
+    format: RwSignal<Format>,
+    lines: Memo<Option<Arc<Lines>>>,
+    /// Por que não se leu.
+    error: Memo<Option<StoreError>>,
+    fate: RwSignal<Fate>,
+    tries: RwSignal<u32>,
+}
+
+impl Draft {
+    fn can_export(self) -> bool {
+        let is_free = matches!(*self.fate.read(), Fate::Waiting | Fate::Lost(_));
+        let lines = self.lines.read();
+        let has_cards = lines.as_ref().is_some_and(|lines| !lines.cards.is_empty());
+        is_free && has_cards && self.goal.at().is_some()
+    }
+
+    fn press(self) {
+        if self.error.with_untracked(Option::is_some) {
+            // O toque que sobra não exporta o que acabou de chegar.
+            quiet();
+            self.access.revive();
+            self.tries.update(|tries| *tries += 1);
+        } else if untrack(|| self.can_export()) {
+            self.export();
+        }
+    }
+
+    fn export(self) {
+        let chosen = untrack(|| self.goal.chosen());
+        let (Some(lines), Some((_, name))) = (self.lines.get_untracked(), chosen) else {
+            return;
+        };
+        let format = self.format.get_untracked();
+        let (mime, extension) = format.kind();
+        let name = file_name(&name, &today(), extension);
+        self.fate.set(Fate::Saving);
+        send(self.fate, name, mime, format.write(&lines.cards));
+    }
+
+    fn label(self) -> &'static str {
+        match &*self.fate.read() {
+            Fate::Saving => "Salvando…",
+            _ if self.error.read().is_some() => "Tentar de novo",
+            _ => "Exportar",
+        }
+    }
+
+    fn said(self) -> String {
+        match &*self.fate.read() {
+            Fate::Lost(text) => return text.clone(),
+            Fate::Saved => return self.access.advice.saved.to_owned(),
+            Fate::Waiting | Fate::Saving => (),
+        }
+        if let Some(error) = &*self.error.read() {
+            return format!("Não consegui ler a coleção. {}", self.access.explain(error));
+        }
+        match &*self.lines.read() {
+            Some(lines) if lines.cards.is_empty() => "Nenhuma carta para exportar.".to_owned(),
+            Some(lines) => size(&lines.cards),
+            // A lista já diz que o local saiu.
+            None if self.goal.at().is_none() => String::new(),
+            None => "Lendo as cartas…".to_owned(),
+        }
+    }
+
+    fn format_picker(self) -> AnyView {
+        let format = self.format;
+        let picked = move || {
+            let format = format.get();
+            FORMATS.iter().position(|(one, _)| *one == format)
+        };
+        picker(
+            "Formato",
+            Signal::stored(FORMATS.map(|(_, label)| label.to_owned()).to_vec()),
+            Signal::derive(move || picked().unwrap_or_default()),
+            Callback::new(move |at: usize| {
+                if let Some((picked, _)) = FORMATS.get(at) {
+                    format.set(*picked);
+                }
+            }),
+        )
+    }
+}
+
+/// O conteúdo da janela. Cada vez que ela abre, começa do zero.
+pub(crate) fn file_work(work: FileWork) -> AnyView {
+    let FileWork {
+        modal,
+        edits,
+        store,
+        changes,
+        place,
+    } = work;
+    let whole = vec![(Place::Everywhere, "Toda a coleção".to_owned())];
+    let goal = Goal::new("O que exportar", edits.shelves, place, whole);
+    let tries = RwSignal::new(0);
+    let (lines, error) = read_lines(edits, store, changes, goal, tries);
+    let format = RwSignal::new(Format::Comma);
+    let fate = RwSignal::new(Fate::Waiting);
+    // O que houve é do arquivo de antes.
+    Effect::new(move |has_run: Option<()>| {
+        goal.place.track();
+        format.track();
+        if has_run.is_some() && fate.with_untracked(|fate| *fate != Fate::Saving) {
+            fate.set(Fate::Waiting);
+        }
+    });
+    let draft = Draft {
+        access: expect_context::<Notices>().access,
+        goal,
+        format,
+        lines,
+        error,
+        fate,
+        tries,
+    };
+    let is_stopped = move || !draft.can_export() && error.read().is_none();
+    let close = move || match &*fate.read() {
+        Fate::Saved => "Fechar",
+        _ => "Cancelar",
+    };
+    view! {
+        {goal.picker()}
+        {draft.format_picker()}
+        <p class="deck-hint">{move || format.get().leaves()}</p>
+        {bare_cards(changes, lines, format)}
+        <p class="file-said" role="status">
+            {move || draft.said()}
+        </p>
+        <div class="dialog-buttons">
+            <button type="button" class="button ghost" on:click=move |_| modal.close()>
+                {close}
+            </button>
+            <button
+                type="button"
+                class="button primary"
+                aria-disabled=move || is_stopped().to_string()
+                on:click=move |_| draft.press()
+            >
+                {move || draft.label()}
+            </button>
+        </div>
+    }
+    .into_any()
+}
+
+/// Entrega o arquivo, e diz o que houve. Se a janela já fechou, só diz que não deu certo.
+fn send(fate: RwSignal<Fate>, name: String, mime: &'static str, text: String) {
+    let failure = expect_context::<Notices>().failure;
+    let save = expect_context::<Saver>().0.get_value();
+    spawn_local(async move {
+        let end = match save(name, mime, text).await {
+            Ok(true) => Fate::Saved,
+            Ok(false) => Fate::Lost("O arquivo não foi salvo.".to_owned()),
+            Err(why) => Fate::Lost(why),
+        };
+        if let Some(Fate::Lost(why)) = fate.try_set(end) {
+            failure.say("Exportar", String::new(), Arc::default(), why, None, None);
+        }
+    });
+}
+
+/// As cartas sem ficha saem do arquivo sem a edição: diz quantas são, e oferece buscá-las.
+fn bare_cards(
+    changes: Changes,
+    lines: Memo<Option<Arc<Lines>>>,
+    format: RwSignal<Format>,
+) -> AnyView {
+    let data = expect_context::<CardData>();
+    let deck = expect_context::<DeckCode>();
+    let search = RwSignal::new(Search::Idle);
+    // A lista se lê de novo a cada mudança, e o aviso não pisca com ela.
+    let bare = Memo::new(move |old: Option<&usize>| match &*lines.read() {
+        Some(lines) => lines.cards.iter().filter(|card| is_bare(card)).count(),
+        None => old.copied().unwrap_or_default(),
+    });
+    let is_fetching = Memo::new(move |_| changes.fetching.get() > 0);
+    Effect::new(move |was_fetching: Option<bool>| {
+        let is_fetching = is_fetching.get();
+        let has_ended = was_fetching == Some(true) && !is_fetching;
+        let is_coming = search.with(|search| *search == Search::Coming);
+        // Se vieram todas, o aviso sai inteiro.
+        if is_coming && (has_ended || deck.error().is_some()) {
+            search.set(Search::Failed);
+        }
+        is_fetching
+    });
+    let is_busy =
+        move || is_fetching.get() || matches!(search.get(), Search::Asking | Search::Coming);
+    let fetch = move |_| {
+        if untrack(is_busy) {
+            return;
+        }
+        search.set(Search::Asking);
+        spawn_local(async move {
+            let next = match data.lacks().await {
+                Ok(true) => {
+                    data.fetch();
+                    Search::Coming
+                }
+                Ok(false) => Search::Nothing,
+                Err(_) => Search::Failed,
+            };
+            let _ = search.try_set(next);
+        });
+    };
+    let advice = expect_context::<Notices>().access.advice;
+    let said = move || {
+        if is_busy() {
+            return "Buscando as fichas…".to_owned();
+        }
+        match search.get() {
+            Search::Nothing => "Não há mais fichas a buscar agora.".to_owned(),
+            Search::Failed => format!("Não consegui buscar todas. {}", advice.unreached),
+            _ => String::new(),
+        }
+    };
+    let count = move || {
+        let count = bare.get() as u64;
+        let (cards, are) = (
+            counted(count, "linha", "linhas"),
+            if count == 1 { "está" } else { "estão" },
+        );
+        let go = if count == 1 { "Vai" } else { "Vão" };
+        format!("{cards} {are} sem a ficha. {go} {}.", format.get().bare())
+    };
+    let has_any = Memo::new(move |_| bare.get() > 0);
+    let inside = move || {
+        has_any.get().then(|| {
+            view! {
+                <div class="file-bare">
+                    <p class="dialog-message">{count}</p>
+                    <button
+                        type="button"
+                        class="button outline"
+                        aria-disabled=move || is_busy().to_string()
+                        on:click=fetch
+                    >
+                        "Buscar as fichas"
+                    </button>
+                    <p class="deck-hint" role="status">
+                        {said}
+                    </p>
+                </div>
+            }
+        })
+    };
+    inside.into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_name;
+
+    #[test]
+    fn a_file_name_has_only_letters_and_numbers() {
+        let day = "2026-12-26";
+        assert_eq!(
+            file_name("Toda a coleção", day, "csv"),
+            "grimorio-toda-a-coleção-2026-12-26.csv"
+        );
+        assert_eq!(
+            file_name("  Caixa: A/B \"1\"?  ", day, "txt"),
+            "grimorio-caixa-a-b-1-2026-12-26.txt"
+        );
+        assert_eq!(file_name("***", day, "csv"), "grimorio-2026-12-26.csv");
+        let long = file_name(&"é ".repeat(100), day, "csv");
+        assert_eq!(long.chars().count(), 9 + 39 + 15);
+    }
+}

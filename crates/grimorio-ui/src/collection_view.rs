@@ -48,6 +48,9 @@ mod card_edition;
 mod card_window;
 pub(crate) mod card_work;
 mod change;
+mod file_window;
+pub(crate) mod file_work;
+mod goal;
 mod move_window;
 pub(crate) mod move_work;
 mod place_name;
@@ -62,6 +65,7 @@ use act::{
 use add_window::{add_window, dock};
 use card_window::{CardWindow, card_window};
 use change::{Away, Edits, Fresh, focus_bar};
+use file_window::{export_button, file_window};
 use move_window::move_window;
 use places::{PlaceWindow, menu_button, place_window};
 
@@ -228,7 +232,7 @@ pub(crate) fn collection_view(
     );
     Edits::connect(stores.cards.clone(), changes);
     match place {
-        None => shelves_screen(shelves, changes, tries, fresh),
+        None => shelves_screen(store, shelves, changes, tries, fresh),
         Some(place) => {
             let labels = tag_labels(again, stores);
             place_screen(place, store, labels, shelves, changes, tries, late)
@@ -328,6 +332,7 @@ fn tag_label(labels: Labels, key: &str) -> String {
 }
 
 fn shelves_screen(
+    store: Store,
     shelves: RwSignal<Found<Shelves>>,
     changes: Changes,
     tries: RwSignal<u32>,
@@ -345,7 +350,7 @@ fn shelves_screen(
         (tries, fresh),
         changes,
     );
-    let (menu, adding) = (Modal::new(), Modal::new());
+    let (menu, adding, exporting) = (Modal::new(), Modal::new(), Modal::new());
     let action = |label: &str, icon, run| Action {
         label: label.to_owned(),
         icon: Some(icon),
@@ -400,7 +405,10 @@ fn shelves_screen(
     };
     // Um a um: a tela inteira num `view!` só seria um tipo dela, com o código repetido.
     vec![
-        view! { <ScreenHeader title="Coleção"/> }.into_any(),
+        view! {
+            <ScreenHeader title="Coleção">{export_button(exporting, has_shelves.into())}</ScreenHeader>
+        }
+        .into_any(),
         view! { <Tabs/> }.into_any(),
         view! { <div class="content">{inside} {old_notice(Box::new(error), tries)}</div> }
             .into_any(),
@@ -408,6 +416,7 @@ fn shelves_screen(
         view! { <ActionMenu modal=menu title="Adicionar" actions=Signal::stored(actions)/> }
             .into_any(),
         add_window(edits, adding, None, window),
+        file_window(edits, store, changes, exporting, Place::Everywhere),
         place_window(window),
     ]
     .into_any()
@@ -931,7 +940,7 @@ fn place_screen(
     watch_typed(this);
     watch_lost(this);
     drop_loose_taps();
-    draw(this, place, tries)
+    draw(this, place, store, changes, tries)
 }
 
 /// Com a carta fechada, o foco vai para a linha dela ou, se uma mudança a tirou da lista, para a
@@ -1016,7 +1025,14 @@ fn inside(
     }
 }
 
-fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
+fn draw(
+    screen: Screen,
+    place: Place,
+    store: Store,
+    changes: Changes,
+    tries: RwSignal<u32>,
+) -> AnyView {
+    let (exporting, from) = (Modal::new(), place.clone());
     let Screen { read, pressed, .. } = screen;
     let shelves = screen.edits().shelves;
     // Em "Toda a coleção" ela começa sem local.
@@ -1064,7 +1080,9 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
         <ScreenHeader
             title=Signal::derive(move || name.get().unwrap_or_else(|| "Coleção".to_owned()))
             parent="/colecao"
-        />
+        >
+            {export_button(exporting, can_add.into())}
+        </ScreenHeader>
     };
     let content = view! {
         <div class="content deck-layout">
@@ -1108,6 +1126,7 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
         card_window(screen),
         place_window(screen.places()),
         add_window(edits, adding, start, screen.places()),
+        file_window(edits, store, changes, exporting, from),
         found.into_any(),
     ]
     .into_any()

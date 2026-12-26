@@ -4,6 +4,8 @@
 mod cards;
 #[cfg(debug_assertions)]
 mod memory;
+#[cfg(all(not(debug_assertions), target_arch = "wasm32"))]
+mod save;
 
 use grimorio_ui::Advice;
 use leptos::prelude::*;
@@ -12,6 +14,7 @@ const ADVICE: Advice = Advice {
     update: "Recarregue a página para atualizar.",
     restart: "Se continuar assim, feche as outras abas do Grimório e recarregue esta.",
     unreached: "Confira a internet e tente de novo.",
+    saved: "O arquivo foi para os downloads do navegador.",
 };
 
 fn main() {
@@ -42,6 +45,9 @@ fn main() {
             collection: Rc::new(move || {
                 let store = collection.clone();
                 Box::pin(async move { cards::collection_store(&store).await })
+            }),
+            save: Rc::new(|name, mime, text| {
+                Box::pin(std::future::ready(save::download(&name, mime, &text)))
             }),
             advice: ADVICE,
         })
