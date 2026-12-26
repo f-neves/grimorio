@@ -1548,7 +1548,71 @@ const shelving = {
     await t.sleep(400);
     await t.touch(`ui.find('Cancelar')`);
     await t.until('fechou', '!ui.top()');
+    // Ele fechou a janela: o toque seguinte só vale depois de outra pausa.
+    await t.sleep(700);
     expect('as cartas ficam', 'Alfa 1 Caixa A, Beta 2 Caixa A, Delta 1 Caixa B, Gama 3 Caixa B', await t.bank());
+  },
+  'os toques que sobram ao fechar uma janela não caem no que está por baixo': async (t) => {
+    await t.run(`globalThis.under = 0; document.addEventListener('click', (event) => { if (!event.target.closest('dialog:not(.viewer)')) under += 1; })`);
+    const spot = async (one, side) => JSON.parse(await t.run(`(() => { const box = (${one}).getBoundingClientRect(); return JSON.stringify([${side ? 'box.right - 30' : 'box.x + box.width / 2'}, box.y + box.height / 2]); })()`));
+    /** Três toques com o dedo no mesmo ponto, com `gap` milissegundos entre eles. */
+    const thrice = async ([x, y], gap) => {
+      await t.run('under = 0');
+      const sent = [];
+      for (let left = 3; left; left -= 1) {
+        sent.push(t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }));
+        sent.push(t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }));
+        await t.sleep(gap);
+      }
+      await Promise.all(sent);
+    };
+    const move = async (what, place, gap, side) => {
+      await t.press('Mover');
+      await t.until('os locais', `ui.top()?.querySelector('.places')`);
+      await t.sleep(700);
+      const [open, asked] = [await t.run(`document.querySelectorAll('dialog[open]').length`), await t.run('gate.asked')];
+      await thrice(await spot(`ui.find('${place}')`, side), gap);
+      await t.settle();
+      await t.sleep(400);
+      expect(`${what}, ${gap} ms: na página`, 0, await t.run('under'));
+      expect(`${what}, ${gap} ms: pedidos`, 1, (await t.run('gate.asked')) - asked);
+      expect(`${what}, ${gap} ms: janelas`, open - 1, await t.run(`document.querySelectorAll('dialog[open]').length`));
+      expect(`${what}, ${gap} ms: "− n +" aberto`, 0, await t.run(`document.querySelectorAll('.line .line-steps').length`));
+      expect(`${what}, ${gap} ms: as cópias`, 1, await t.total('Alfa'));
+    };
+    for (const gap of [12, 100, 180, 250]) {
+      await t.place('Caixa A');
+      await t.view('Alfa');
+      await move('sobre a ampliada', 'Caixa B', gap, false);
+      await t.closeAll();
+      await t.place('Caixa B');
+      await t.press('Selecionar várias');
+      await t.until('a marca', `ui.touch('Alfa', 1)`);
+      await move('sobre a lista', 'Caixa A', gap, true);
+      await t.sleep(700);
+    }
+    // Depois da pausa o toque vale, e o do teclado vale sempre.
+    await t.place('Caixa A');
+    await t.view('Alfa');
+    await t.touch(`ui.find('Mover')`);
+    await t.until('o toque abre', `ui.top()?.querySelector('.places')`);
+    await t.sleep(700);
+    await t.touch(`ui.find('Cancelar')`);
+    await t.until('fechou', `!ui.top()?.querySelector('.places')`);
+    await t.run(`ui.find('Mover').focus()`);
+    await t.enter();
+    await t.until('o teclado abre já', `ui.top()?.querySelector('.places')`);
+    await t.press('Cancelar');
+    await t.closeAll();
+    // A janela de um local, na tela dos locais.
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    await t.menu('Caixa B', 'Renomear');
+    await t.sleep(700);
+    await thrice(await spot(`ui.find('Cancelar')`), 100);
+    await t.sleep(600);
+    expect('a janela do local: na página', 0, await t.run('under'));
+    expect('a tela dos locais fica', '/colecao', await t.run('location.pathname'));
+    await t.sleep(700);
   },
   'o nome que já existe no banco não se cria, e nada se move': async (t) => {
     await t.place('Caixa A');

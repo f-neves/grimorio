@@ -309,6 +309,7 @@ fn shelves_screen(
     lost: RwSignal<u32>,
     tries: RwSignal<u32>,
 ) -> AnyView {
+    drop_loose_taps();
     let window = PlaceWindow::new(shelves, lost);
     // Reler e achar o mesmo não refaz os blocos: o foco sairia do lugar.
     let shown = Memo::new(move |_| match shelves.get() {

@@ -490,6 +490,8 @@ const PAUSE: f64 = 600.0;
 
 thread_local! {
     static QUIET_UNTIL: Cell<f64> = const { Cell::new(0.0) };
+    /// A janela em que se tocou num botão por último, e até quando o toque que sobra seria dela.
+    static TAPPED: RefCell<Option<(f64, web_sys::Element)>> = const { RefCell::new(None) };
     /// O toque de agora vem de um dedo? O do teclado e o do leitor de tela não têm nenhum.
     static HAS_FINGER: Cell<bool> = const { Cell::new(false) };
 }
@@ -507,6 +509,22 @@ pub(super) fn drop_loose_taps() {
             event.stop_propagation();
             event.prevent_default();
             quiet();
+            return;
+        }
+        if event.detail() > 0 {
+            let is_left = TAPPED.with_borrow(|tapped| {
+                let tapped = tapped.as_ref();
+                tapped.is_some_and(|(until, dialog)| {
+                    Date::now() < *until && !dialog.has_attribute("open")
+                })
+            });
+            // A janela fechou com o toque anterior: este cairia no que estava por baixo dela.
+            if is_left {
+                event.stop_propagation();
+                event.prevent_default();
+                return;
+            }
+            TAPPED.set(tapped_dialog(&event).map(|dialog| (Date::now() + PAUSE, dialog)));
         }
     });
     let document = document();
@@ -519,6 +537,12 @@ pub(super) fn drop_loose_taps() {
             let _ = document.remove_event_listener_with_callback_and_bool("click", handler, true);
         });
     });
+}
+
+/// A janela do botão tocado.
+fn tapped_dialog(event: &ev::MouseEvent) -> Option<web_sys::Element> {
+    let target = event.target()?.dyn_into::<web_sys::Element>().ok()?;
+    target.closest("button").ok()??.closest("dialog").ok()?
 }
 
 /// O toque fora do "− n +" o fecha, se não há número escrito.
