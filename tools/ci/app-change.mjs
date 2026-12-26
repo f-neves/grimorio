@@ -348,6 +348,15 @@ await prove(out, apart({
     },
     value: EMPTY,
     change: { place: EMPTY },
+    goBack: async (row) => {
+      if (row.place === HOME) return;
+      await enter(row.place);
+      await openCard(row);
+      await openSheet();
+      await sleep(SETTLES);
+      await choose(HOME);
+      await said(`agora em ${HOME}`);
+    },
   }),
   'mover para onde já há a mesma carta junta as duas, e desfazer as separa': () => proves({
     change: async () => {

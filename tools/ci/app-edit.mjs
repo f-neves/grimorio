@@ -11,7 +11,7 @@
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import {
-  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, counted, cutsDuring, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, pick, proves, reach, restoring, said, same, sameRows, tapAt, tapFast, text, touch, touchButton, turn, withRow, write,
+  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, counted, cutsDuring, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, pick, proves, reach, restoring, said, same, sameRows, tapAt, tapFast, touch, touchButton, turn, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, dialogs, prove, run, shell, shot, stop, until } = device;
@@ -138,6 +138,7 @@ async function reaches(what, finds) {
   if (wrong.length) throw new Error(`${what}: ${wrong.join('; ')}`);
 }
 const KINDS = ['Condição', 'Acabamento', 'Edição', 'Etiquetas', 'Proxy', 'Para troca'];
+const NM = 'NM · Praticamente nova';
 /** Os que a carta em NM pode escolher. */
 const VALUES = ['SP · Pouco usada', 'MP · Usada', 'HP · Muito usada', 'DMG · Danificada'];
 const [SP, MP, HP] = VALUES;
@@ -276,7 +277,7 @@ await prove(out, apart({
     // A cada volta, a que muda fica igual à outra em tudo, menos em ser proxy.
     await provesRow(REAL, { proxy: 1 }, 'Condição', SP, 0, `${REAL}: agora SP`, (rows, row) => withRow(rows, row, { condition: 'SP' }));
     await provesRow(REAL, { proxy: 0 }, 'Condição', SP, 1, `${REAL}, 1 cópia: agora SP`, (rows, row) => splitOff(rows, row, 1, { condition: 'SP' }));
-    await provesRow(REAL, { proxy: 1 }, 'Condição', 'NM · Praticamente nova', 1, `${REAL}, 1 cópia: agora NM`, (rows, row) => splitOff(rows, row, 1, { condition: 'NM' }));
+    await provesRow(REAL, { proxy: 1 }, 'Condição', NM, 1, `${REAL}, 1 cópia: agora NM`, (rows, row) => splitOff(rows, row, 1, { condition: 'NM' }));
     const rows = bank().rows.filter(({ name }) => name === REAL);
     const count = (proxy) => rows.filter((row) => row.proxy === proxy).reduce((sum, { quantity }) => sum + quantity, 0);
     same('as cópias reais e as proxies', `${count(0)} e ${count(1)}`, '3 e 2');
@@ -450,14 +451,25 @@ await prove(out, apart({
       await said(isTraded ? 'fora da troca' : 'agora para troca');
     },
     kinds: Object.entries({
-      'Condição': { 'NM · Praticamente nova': { condition: 'NM' }, [SP]: { condition: 'SP' }, [MP]: { condition: 'MP' }, [HP]: { condition: 'HP' }, 'DMG · Danificada': { condition: 'DMG' } },
+      'Condição': { [NM]: { condition: 'NM' }, [SP]: { condition: 'SP' }, [MP]: { condition: 'MP' }, [HP]: { condition: 'HP' }, 'DMG · Danificada': { condition: 'DMG' } },
       'Acabamento': { Comum: { finish: 'nonfoil' }, Foil: { finish: 'foil' }, Etched: { finish: 'etched' } },
       'Proxy': { 'É proxy': { proxy: 1 }, 'É carta de verdade': { proxy: 0 } },
       'Para troca': { 'Pôr para troca': { for_trade: 1 }, 'Tirar da troca': { for_trade: 0 } },
     }).map(([kind, values]) => ({ open: () => openEdit(kind), values })),
   }),
   'nem abre a linha da lista que estava embaixo, com uma marcada': () =>
-    leftoverOnList({ name: TWICE, open: () => openEdit('Condição'), value: MP, change: { condition: 'MP' } }),
+    leftoverOnList({
+      name: TWICE,
+      open: () => openEdit('Condição'),
+      value: MP,
+      change: { condition: 'MP' },
+      goBack: async (row) => {
+        if (row.condition === 'NM') return;
+        await openCard(row);
+        await change('Condição', NM);
+        await said(`${TWICE}: agora NM`);
+      },
+    }),
   'morto no meio de mudar 1 de 4 cópias: inteiro ou nada': async () => {
     const { note } = await cutsDuring(14, 3, [0, 400, 1_500, 800, 3_000, 200, 5_000], async (lap) => {
       const name = nameOf(DYING + lap);
@@ -475,7 +487,7 @@ await prove(out, apart({
     const { note } = await cutsDuring(12, 3, [100, 340, 700, 500, 1_500], async () => {
       const { rows: before } = bank();
       const isIn = (row) => row.place === BIG;
-      const [to, value] = before.find(isIn).condition === 'NM' ? ['SP', SP] : ['NM', 'NM · Praticamente nova'];
+      const [to, value] = before.find(isIn).condition === 'NM' ? ['SP', SP] : ['NM', NM];
       await enter(BIG);
       await pick();
       await touchButton('Todas');
