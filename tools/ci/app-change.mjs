@@ -1,7 +1,8 @@
 // Mudar a coleção no Android, com cartas inventadas: somar, tirar, mover, mover parte, mover
 // várias, remover e desfazer; o número escrito, que só "Gravar" ou Enter gravam; o aplicativo
 // fechado à força antes e depois de dizer que gravou; e a janela de mover com o aparelho girado, em
-// segundo plano, com o Voltar e com a letra dobrada.
+// segundo plano, com o Voltar e com a letra dobrada. No fim, os locais: criar, renomear, ordenar,
+// excluir e criar de dentro de "Mover".
 //
 //   node tools/ci/app-change.mjs <novo.apk> <pasta de saída>
 //
@@ -90,10 +91,12 @@ function bank() {
   const isOpen = journal[0] === 0xd9;
   device.isWhole(db);
   const rows = rowsOf(db);
+  // Na ordem da tela.
+  const places = db.prepare('SELECT id, name FROM locations WHERE deleted_at IS NULL ORDER BY sort_order, created_at DESC, id').all().map((place) => ({ ...place }));
   db.close();
   const isTorn = !before.equals(readFileSync(file));
   for (const end of ['', '-journal']) rmSync(file + end, { force: true });
-  return { rows, isOpen, isTorn };
+  return { rows, places, isOpen, isTorn };
 }
 const NEW = 'nova';
 /** Os dois têm as mesmas linhas. A que nasceu depois de `before` não tem id conhecido. */
@@ -107,6 +110,9 @@ function sameRows(what, found, expected, before = expected) {
     throw new Error(`${what}: o banco tem ${one.length} linhas, e devia ter ${other.length}; a mais: ${extra.slice(0, 3).join(' ') || 'nada'}; a menos: ${missing.slice(0, 3).join(' ') || 'nada'}`);
   }
 }
+const namesOf = (places) => places.map(({ name }) => name);
+/** Os locais do banco são estes, nesta ordem. */
+const samePlaces = (what, places, names) => same(`${what}, os locais do banco`, namesOf(places).join(' | '), names.join(' | '));
 const isSameRows = (...args) => {
   try {
     sameRows('', ...args);
@@ -202,11 +208,15 @@ const said = (words) => until(`a barra não disse "${words}"`, async () => {
 function same(what, found, expected) {
   if (found !== expected) throw new Error(`${what}: veio "${found}", e devia ser "${expected}"`);
 }
+async function showShelves() {
+  await start();
+  await click('a aba Coleção', `document.querySelector('.tabs a[href="/colecao"]')`);
+  await until('os locais não apareceram', () => run(`!!document.querySelector('.deck-tile')`), 30_000);
+}
 /** Abre um local, com o aplicativo recém-aberto. */
 async function enter(place) {
   await stop();
-  await start();
-  await click('a aba Coleção', `document.querySelector('.tabs a[href="/colecao"]')`);
+  await showShelves();
   await click(`"${place}"`, `[...document.querySelectorAll('.deck-tile')].find((tile) => tile.querySelector('.deck-name').textContent === ${JSON.stringify(place)})?.querySelector('a')`);
   await until(`"${place}" não abriu`, async () => /^\/colecao\/./.test(await device.path()) && (await run(`!!document.querySelector('.line, .state')`)), 30_000);
   await sleep(700);
@@ -266,15 +276,15 @@ async function headerIs(place, rows) {
     return true;
   }, 10_000);
 }
-/** Volta aos locais e confere os números de todos. */
-async function shelvesAre(rows) {
+/** Volta aos locais e confere os nomes, a ordem e os números de todos. */
+async function shelvesAre(rows, names = PLACES) {
   await until('os locais não voltaram', async () => {
     if ((await device.path()) === '/colecao') return true;
     back();
     await sleep(900);
     return false;
   }, 20_000);
-  const wanted = [['Toda a coleção'], ['Sem local', null], ...PLACES.map((name) => [name, name])]
+  const wanted = [['Toda a coleção'], ['Sem local', null], ...names.map((name) => [name, name])]
     .map(([name, place]) => `${name}: ${numbers(rows, place).totals}`).join(' | ');
   await until('os números dos locais', async () => {
     const tiles = await run(`[...document.querySelectorAll('.deck-tile')].map((tile) => tile.querySelector('.deck-name').textContent + ': ' + tile.querySelector('.deck-numbers').textContent).join(' | ')`);
@@ -319,17 +329,17 @@ async function proves({ place = HOME, change, words, expected, look = () => {} }
 // --- Fechar à força ---
 
 /** O que a página mostrou por último, dito por ela a cada quadro que muda. Fechado o aplicativo, fica aqui. */
-const last = { number: '', bar: '' };
+const last = { number: '', bar: '', windows: 0 };
 device.listeners.add(({ method, params }) => {
   const said = method === 'Runtime.consoleAPICalled' && params.args[0]?.value;
   if (typeof said === 'string' && said.startsWith('ensaio:')) Object.assign(last, JSON.parse(said.slice(7)));
 });
 async function watch() {
-  Object.assign(last, { number: '', bar: '' });
+  Object.assign(last, { number: '', bar: '', windows: 0 });
   await run(`(() => {
     let before = '';
     const look = () => {
-      const now = JSON.stringify({ number: ${NUMBER} ?? '', bar: ${BAR} });
+      const now = JSON.stringify({ number: ${NUMBER} ?? '', bar: ${BAR}, windows: document.querySelectorAll('dialog[open]').length });
       if (now !== before) console.log('ensaio:' + (before = now));
       requestAnimationFrame(look);
     };
@@ -338,16 +348,16 @@ async function watch() {
 }
 /** Reabre e confere: o banco é um dos dois, e a tela diz o que ele diz. */
 async function reopens(what, before, after) {
-  const { rows, isOpen, isTorn } = bank();
+  const { rows, places, isOpen, isTorn } = bank();
   const isIn = isSameRows(rows, after, before);
   if (!isIn) sameRows(`${what}: nem inteira nem ausente. Contra o que havia antes`, rows, before);
-  await start();
-  await click('a aba Coleção', `document.querySelector('.tabs a[href="/colecao"]')`);
-  await until('os locais não apareceram', () => run(`!!document.querySelector('.deck-tile')`), 30_000);
-  await shelvesAre(rows);
+  await showShelves();
+  await shelvesAre(rows, namesOf(places));
   // Abrir o aplicativo não muda o que o arquivo já dizia.
-  sameRows(`${what}, depois de reabrir`, bank().rows, rows);
-  return { isIn, isOpen, isTorn };
+  const again = bank();
+  sameRows(`${what}, depois de reabrir`, again.rows, rows);
+  samePlaces(`${what}, depois de reabrir`, again.places, namesOf(places));
+  return { isIn, isOpen, isTorn, places };
 }
 /** Outro processo segura o banco por alguns segundos. `isFree` espera ele soltar. */
 async function hold(seconds) {
@@ -357,11 +367,17 @@ async function hold(seconds) {
   await sleep(1_500);
   return { isFree };
 }
-/** A gravação entra no banco, e a resposta dela para na porta da página até `release()`. */
-const holdReplies = () => run(`(() => {
+/**
+ * A gravação entra no banco, e a resposta dela para na porta da página até `release()`. Com `words`,
+ * só para a resposta que diz isso.
+ */
+const holdReplies = (words = '') => run(`(() => {
   const { callbacks } = __TAURI_INTERNALS__;
   window.kept = [];
-  callbacks.get = (id) => (data) => kept.push([id, data]);
+  callbacks.get = (id) => (data) => {
+    if (String(data).includes(${JSON.stringify(words)})) kept.push([id, data]);
+    else Map.prototype.get.call(callbacks, id)?.(data);
+  };
   window.release = () => {
     delete callbacks.get;
     for (const [id, data] of kept.splice(0)) callbacks.get(id)?.(data);
@@ -377,27 +393,29 @@ const showsUnsaid = (to) => until(`a tela não mostrou ${to}`, () => last.number
 
 /**
  * O aplicativo morre com o diário do banco valendo, no meio da gravação. Repete até a morte cair
- * assim algumas vezes. `prepare` deixa a tela a um toque da gravação, e diz como o banco fica.
+ * assim algumas vezes. `prepare` deixa a tela a um toque da gravação, e diz como o banco fica. O
+ * `check` recebe o que o banco tem depois da morte, e diz se a tela já tinha dito que gravou.
  */
 async function cutsDuring(laps, wanted, waits, prepare) {
   const tally = { deaths: 0, open: 0, torn: 0, shown: 0 };
   let lap = 0;
   while (lap < laps && tally.torn < wanted) {
-    const { before, after, spot, number } = await prepare(lap);
+    const { before, after, spot, number, go = () => tapAt(spot), check } = await prepare(lap);
     await watch();
     const process = pid();
     const cutter = device.cutDuringWrite(waits[lap % waits.length]);
     lap += 1;
     await sleep(700);
-    tapAt(spot);
+    await go();
     const died = await until('ninguém morreu', () => pid() !== process, 15_000).catch(() => false);
     cutter.kill();
     if (!died) continue;
     await stop();
-    const isSaid = last.bar !== '';
+    let isSaid = last.bar !== '';
     tally.deaths += 1;
     tally.shown += number !== undefined && last.number === String(number);
-    const { isIn, isOpen, isTorn } = await reopens(`volta ${lap}`, before, after);
+    const { isIn, isOpen, isTorn, places } = await reopens(`volta ${lap}`, before, after);
+    if (check) isSaid = check({ what: `volta ${lap}`, isIn, isOpen, places });
     if (isSaid && !isIn) throw new Error(`volta ${lap}: a tela disse "${last.bar}", e o banco não tem a mudança`);
     if (isIn && isOpen) throw new Error(`volta ${lap}: a transação estava aberta, e a mudança ficou`);
     tally.open += isOpen;
@@ -546,6 +564,93 @@ async function cancels(field, quantity, rows) {
   same('cancelado, o campo', await run(`${field}?.value`), String(quantity));
   await sleep(1_000);
   sameRows('cancelado', bank().rows, rows);
+}
+
+// --- Os locais ---
+
+const tileOf = (name) => `[...document.querySelectorAll('.deck-tile')].find((tile) => tile.querySelector('.deck-name').textContent === ${JSON.stringify(name)})`;
+const heading = () => run(`document.querySelector('dialog[open]') ? top().querySelector('h2').textContent : ''`);
+/** Os toques numa janela que acabou de trocar não valem por 600 ms. */
+const SETTLES = 900;
+async function openShelves() {
+  await stop();
+  await showShelves();
+  await sleep(700);
+  await calibrate();
+}
+const isClosed = () => until('a janela não fechou', async () => !(await dialogs()), 15_000);
+/** Abre o menu de um local e, com `label`, escolhe nele. */
+async function menuOf(name, label, title) {
+  await touchButton(`Menu de ${name}`);
+  await until('o menu não abriu', async () => (await heading()) === name && (await run(`!!button('Renomear')`)), 15_000);
+  await sleep(SETTLES);
+  if (!label) return;
+  await touchButton(label);
+  await until(`"${title}" não abriu`, async () => (await heading()) === title, 10_000);
+  await sleep(SETTLES);
+}
+/** Escreve o nome do local com o teclado do Android, no lugar do que está no campo. */
+async function writeName(name) {
+  const field = `top().querySelector('.place-form input')`;
+  await touch('o campo do nome', field);
+  await until('o campo não ficou com o foco', () => run(`document.activeElement === ${field}`), 5_000);
+  await sleep(1_000);
+  const { length } = await run(`${field}.value`);
+  shell(`input keyevent MOVE_END; ${'input keyevent DEL; '.repeat(length)}input text ${name.replaceAll(' ', '%s')}`);
+  await until(`o campo não mostrou "${name}"`, async () => (await run(`${field}.value`)) === name, 10_000);
+}
+/** De dentro da janela de mover, deixa o local novo escrito, a um toque de "Criar e mover". */
+async function writeNew(name) {
+  await touchButton('Novo local…');
+  await until('"Novo local" não abriu', async () => (await heading()) === 'Novo local' && (await run(`!!top().querySelector('.place-form input')`)), 15_000);
+  await sleep(SETTLES);
+  await writeName(name);
+}
+const warned = () => run(`top().querySelector('.dialog-start')?.innerText.trim() ?? ''`);
+/** O que a confirmação de excluir tem de dizer. */
+function warning(rows, name) {
+  const { totals } = numbers(rows, name);
+  const count = rows.filter(({ place }) => place === name).reduce((sum, { quantity }) => sum + quantity, 0);
+  const inside = !count ? 'Ele está vazio.' : `${totals.replace(/^0 cartas · /, '').replace(' · ', ' e ')} ${count === 1 ? 'fica' : 'ficam'} em "Sem local".`;
+  return `Excluir "${name}"? ${inside} Isto não tem desfazer.`;
+}
+/** O que faz duas linhas do mesmo lugar serem uma só. */
+const kind = ({ printing_id, name, finish, condition, proxy, place }) => JSON.stringify([printing_id, name, finish, condition, proxy, place]);
+/** As cópias de cada linha, com as iguais somadas. */
+function copiesOf(rows) {
+  const copies = new Map();
+  for (const row of rows) copies.set(kind(row), (copies.get(kind(row)) ?? 0) + row.quantity);
+  return [...copies].map(([key, count]) => `${key} ${count}`).sort();
+}
+/**
+ * As cartas do local excluído estão em "Sem local", e só isso mudou. As que já tinham uma igual lá
+ * se somam a ela. Devolve quantas se juntaram.
+ */
+function sameWithout(what, found, before, name) {
+  const wanted = withMoved(before, name, null);
+  const [one, other] = [copiesOf(found), copiesOf(wanted)];
+  same(`${what}, as cópias`, one.filter((line) => !other.includes(line)).concat(other.filter((line) => !one.includes(line))).slice(0, 3).join(' ; '), '');
+  const times = new Map();
+  for (const row of wanted) times.set(kind(row), (times.get(kind(row)) ?? 0) + 1);
+  const isAlone = (row) => times.get(kind(row)) === 1;
+  sameRows(`${what}, as linhas que não se juntam`, found.filter(isAlone), wanted.filter(isAlone));
+  const joined = [...times.values()].filter((count) => count > 1).length;
+  same(`${what}, o número de linhas`, found.length, wanted.filter(isAlone).length + joined);
+  return joined;
+}
+const orderShown = () => run(`[...top().querySelectorAll('.order-name')].map((one) => one.textContent).join(' | ')`);
+const orderBecomes = (names) => until('a ordem na janela', async () => {
+  same('a janela', await orderShown(), names.join(' | '));
+  return true;
+}, 5_000);
+/** O lugar com as linhas da "Caixa grande". */
+const crowded = (rows) => [...new Set(rows.map(({ place }) => place))].find((place) => rows.filter((row) => row.place === place).length >= MANY);
+/** Deixa a janela de mover aberta, com todas as linhas de um lugar escolhidas. */
+async function pickAll(place) {
+  await enter(place ?? 'Sem local');
+  await pick();
+  await touchButton('Todas');
+  await openSheet();
 }
 
 /** Um passo que gira ou muda a letra deixa o aparelho como estava, também quando falha. */
@@ -1074,4 +1179,263 @@ await prove(out, apart({
     sameRows('desfeito', bank().rows, before);
     return `de ${row.quantity} para ${row.quantity + 1}, e de volta`;
   }),
+  'criar um local, com o nome repetido recusado': async () => {
+    const [name, other] = ['Pasta nova', 'PASTA NOVA'];
+    await openShelves();
+    const { rows, places } = bank();
+    const names = [...namesOf(places), name];
+    await touchButton('Novo local');
+    await until('a janela não abriu com o campo', () => run(`!!document.querySelector('dialog[open] .place-form input')`), 15_000);
+    await sleep(SETTLES);
+    await writeName(name);
+    await shot('local-novo');
+    await touchButton('Criar');
+    await isClosed();
+    const now = bank();
+    samePlaces('criado', now.places, names);
+    sameRows('criado', now.rows, rows);
+    await shelvesAre(rows, names);
+    await sleep(700);
+    await touchButton('Novo local');
+    await until('a janela não abriu com o campo', () => run(`!!document.querySelector('dialog[open] .place-form input')`), 15_000);
+    await sleep(SETTLES);
+    await writeName(other);
+    shell('input keyevent ENTER');
+    const trouble = await until('a tela não disse de quem é o nome', () => run(`(top().querySelector('.place-trouble')?.innerText ?? '').includes(${JSON.stringify(`"${name}"`)}) && top().querySelector('.place-trouble').innerText.trim()`), 10_000);
+    same('recusado, o campo', await run(`top().querySelector('.place-form input').value`), other);
+    await shot('nome-repetido');
+    samePlaces('recusado', bank().places, names);
+    await touchButton('Cancelar');
+    await isClosed();
+    return `${names.join(', ')}; com "${other}": ${trouble}`;
+  },
+  'renomear um local com cartas dentro': async () => {
+    const [from, to] = [SHELF, 'Estante alta'];
+    await openShelves();
+    const { rows, places } = bank();
+    await menuOf(from, 'Renomear', 'Renomear local');
+    same('o campo começa com o nome', await run(`top().querySelector('.place-form input').value`), from);
+    await writeName(to);
+    shell('input keyevent ENTER');
+    await isClosed();
+    const now = bank();
+    const wanted = places.map((place) => (place.name === from ? { ...place, name: to } : place));
+    same('os locais do banco', JSON.stringify(now.places), JSON.stringify(wanted));
+    const after = withMoved(rows, from, to);
+    sameRows('renomeado', now.rows, after);
+    await shelvesAre(after, namesOf(wanted));
+    await openShelves();
+    await shelvesAre(after, namesOf(wanted));
+    return `${from} agora é ${to}, com ${numbers(after, to).totals}`;
+  },
+  'ordenar os locais com as setas e pela alça': async () => {
+    await openShelves();
+    const { rows, places } = bank();
+    let names = namesOf(places);
+    const isSaved = async (what) => {
+      await touchButton('Salvar');
+      await isClosed();
+      const now = bank();
+      samePlaces(what, now.places, names);
+      sameRows(what, now.rows, rows);
+      await shelvesAre(rows, names);
+    };
+    const moved = names.at(-1);
+    await menuOf(moved, 'Ordenar locais', 'Ordenar locais');
+    await orderBecomes(names);
+    for (let time = 0; time < 2; time += 1) {
+      const at = names.indexOf(moved);
+      names = names.with(at, names[at - 1]).with(at - 1, moved);
+      await touchButton(`Subir ${moved}`);
+      await orderBecomes(names);
+    }
+    const down = names[0];
+    names = [names[1], down, ...names.slice(2)];
+    await touchButton(`Descer ${down}`);
+    await orderBecomes(names);
+    samePlaces('antes de "Salvar"', bank().places, namesOf(places));
+    await shot('ordem-setas');
+    await isSaved('com as setas');
+    const arrows = names.join(', ');
+    // O dedo leva a última para cima da primeira.
+    await sleep(700);
+    const dragged = names.at(-1);
+    await menuOf(dragged, 'Ordenar locais', 'Ordenar locais');
+    const grip = (name) => `[...top().querySelectorAll('.order-row')].find((row) => row.querySelector('.order-name').textContent === ${JSON.stringify(name)})?.querySelector('.grip')`;
+    const to = await aim('a primeira alça', grip(names[0]));
+    const from = await aim('a última alça', grip(dragged));
+    same('as duas alças na tela ao mesmo tempo', JSON.stringify(await aim('a primeira alça', grip(names[0]))), JSON.stringify(to));
+    shell(`input swipe ${from.join(' ')} ${to.join(' ')} 1500`);
+    names = [dragged, ...names.slice(0, -1)];
+    await orderBecomes(names);
+    await shot('ordem-alca');
+    await isSaved('pela alça');
+    await openShelves();
+    await shelvesAre(rows, names);
+    return `com as setas: ${arrows}; pela alça: ${names.join(', ')}`;
+  },
+  'criar um local de dentro de "Mover" leva a carta a ele, e o desfazer a traz de volta': async () => {
+    const [name, place] = [nameOf(32), 'Caixa do dedo'];
+    await enter(HOME);
+    const { rows: before, places } = bank();
+    const names = [...namesOf(places), place];
+    const after = withRow(before, rowIn(before, HOME, name), { place });
+    await openCard(name);
+    await openSheet();
+    await writeNew(place);
+    await shot('criar-e-mover');
+    await touchButton('Criar e mover');
+    await said(`${name}: agora em ${place}`);
+    const now = bank();
+    sameRows('movida', now.rows, after);
+    samePlaces('movida', now.places, names);
+    same('as janelas abertas', await dialogs(), 1);
+    await touchButton('Desfazer');
+    await said('Desfeito');
+    const undone = bank();
+    sameRows('desfeito', undone.rows, before);
+    // O desfazer é da carta. O local fica.
+    samePlaces('desfeito', undone.places, names);
+    back();
+    await isClosed();
+    await sleep(700);
+    await shelvesAre(before, names);
+    return `${name} foi a "${place}", e voltou`;
+  },
+  'toques rápidos em "Excluir local" não excluem': async () => {
+    const name = 'Estante alta';
+    await openShelves();
+    const { rows, places } = bank();
+    const boxOf = (label) => run(`(() => { const { left, top: high, right, bottom } = button(${JSON.stringify(label)}).getBoundingClientRect(); return [left, high, right, bottom]; })()`);
+    await menuOf(name);
+    const first = await boxOf('Excluir local');
+    await touchButton('Excluir local');
+    await until('a confirmação não abriu', async () => (await heading()) === 'Excluir local', 10_000);
+    await sleep(SETTLES);
+    const second = await boxOf('Excluir');
+    same('o aviso', await warned(), warning(rows, name));
+    await shot('excluir');
+    await touchButton('Cancelar');
+    await isClosed();
+    await sleep(700);
+    const [left, high, right, bottom] = [Math.max(first[0], second[0]), Math.max(first[1], second[1]), Math.min(first[2], second[2]), Math.min(first[3], second[3])];
+    const isOver = right - left > 4 && bottom - high > 4;
+    // Sem um ponto que seja dos dois, o dedo vai ao primeiro.
+    const spot = isOver ? toScreen((left + right) / 2, (high + bottom) / 2) : toScreen((first[0] + first[2]) / 2, (first[1] + first[3]) / 2);
+    for (const times of [2, 3]) {
+      await menuOf(name);
+      await run(`(() => {
+        window.taps = [];
+        window.tapping ??= addEventListener('pointerdown', (event) => taps.push(Math.round(event.timeStamp)), true) ?? true;
+      })()`);
+      tapAt(spot, times);
+      await sleep(3_000);
+      const taps = await run('taps');
+      const what = `${times} toques, a até ${Math.max(...taps.slice(1).map((time, at) => time - taps[at]))} ms um do outro`;
+      same(`${what}, os toques que a página viu`, taps.length, times);
+      if (taps.at(-1) - taps[0] > 550) throw new device.Unproven(`o Android não tocou depressa: ${what}`);
+      const now = bank();
+      samePlaces(what, now.places, namesOf(places));
+      sameRows(what, now.rows, rows);
+      same(`${what}, a janela`, await heading(), 'Excluir local');
+      same(`${what}, o aviso`, await warned(), warning(rows, name));
+      await touchButton('Cancelar');
+      await isClosed();
+      await sleep(700);
+    }
+    const note = `"Excluir local" em ${first.map(Math.round)}, e "Excluir" em ${second.map(Math.round)}`;
+    if (!isOver) throw new device.Unproven(`os dois botões não se cobrem nesta tela: ${note}`);
+    return `2 e 3 toques no ponto em que os dois se cobrem: ${note}`;
+  },
+  'excluir um local com cartas dentro as deixa em "Sem local", e as iguais se somam': async () => {
+    const notes = [];
+    let joined = 0;
+    for (const name of ['Estante alta', HOME]) {
+      await openShelves();
+      const { rows, places } = bank();
+      const names = namesOf(places).filter((one) => one !== name);
+      await menuOf(name, 'Excluir local', 'Excluir local');
+      same('o aviso', await warned(), warning(rows, name));
+      await touchButton('Excluir');
+      await isClosed();
+      const now = bank();
+      samePlaces(`sem "${name}"`, now.places, names);
+      joined += sameWithout(`sem "${name}"`, now.rows, rows, name);
+      await shelvesAre(now.rows, names);
+      await openShelves();
+      await shelvesAre(now.rows, names);
+      notes.push(`sem "${name}", "Sem local" tem ${numbers(now.rows, null).totals}`);
+    }
+    await shot('excluidos');
+    if (!joined) throw new device.Unproven('nenhuma carta tinha uma igual em "Sem local"');
+    return `${notes.join('; ')}; ${counted(joined, 'linha se juntou', 'linhas se juntaram')} a uma igual`;
+  },
+  [`morto no meio de criar um local de dentro de "Mover", com ${grouped(MANY)} linhas: nenhuma se perde`]: async () => {
+    const seen = { create: 0, move: 0 };
+    const { note } = await cutsDuring(14, 3, [0, 100, 0, 700, 300, 340, 1_000, 1_500], async (lap) => {
+      const { rows: before, places } = bank();
+      const names = namesOf(places);
+      const place = `Caixa ${lap + 1}`;
+      const from = crowded(before);
+      await pickAll(from);
+      await writeNew(place);
+      const spot = await aim('"Criar e mover"', `button('Criar e mover')`);
+      // São duas gravações. Numa volta a morte espera a primeira, e na outra só a segunda.
+      const isMoving = lap % 2 === 1;
+      if (isMoving) {
+        // Outra leitura pode vir antes: só para a resposta com o nome do local.
+        await holdReplies(place);
+        tapAt(spot);
+        await until('o banco não criou o local', () => run('kept.length > 0'), 10_000);
+        samePlaces('criado, antes de mover', bank().places, [...names, place]);
+      }
+      return {
+        before,
+        after: withMoved(before, from, place),
+        go: () => (isMoving ? run('release()') : tapAt(spot)),
+        check: ({ what, isIn, isOpen, places: now }) => {
+          const isBorn = now.length > names.length;
+          samePlaces(what, now, isBorn ? [...names, place] : names);
+          if (isIn && !isBorn) throw new Error(`${what}: as cartas foram a um local que não existe`);
+          if (isMoving && !isBorn) throw new Error(`${what}: o local já estava gravado, e sumiu`);
+          if (isOpen) seen[isBorn ? 'move' : 'create'] += 1;
+          return last.bar.includes(place);
+        },
+      };
+    });
+    const where = `${seen.create} ao criar, ${seen.move} ao mover`;
+    if (!seen.move) throw new device.Unproven(`nenhuma morte caiu no meio de mover: ${note}`);
+    return `${note}; ${where}`;
+  },
+  [`morto no meio de excluir um local com ${grouped(MANY)} linhas: ou inteiro, ou nada`]: async () => {
+    const { note } = await cutsDuring(12, 3, [100, 340, 700, 500, 1_500], async (lap) => {
+      let { rows, places } = bank();
+      let name = crowded(rows);
+      if (name === null) {
+        // A volta de antes excluiu: as cartas ganham outro local.
+        name = `Pasta ${lap + 1}`;
+        const wanted = withMoved(rows, null, name);
+        await pickAll(null);
+        await writeNew(name);
+        await touchButton('Criar e mover');
+        await said(name);
+        ({ rows, places } = bank());
+        sameRows('de novo num local', rows, wanted);
+      }
+      const names = namesOf(places);
+      await openShelves();
+      await menuOf(name, 'Excluir local', 'Excluir local');
+      return {
+        before: rows,
+        after: withMoved(rows, name, null),
+        spot: await aim('"Excluir"', `button('Excluir')`),
+        check: ({ what, isIn, places: now }) => {
+          samePlaces(what, now, isIn ? names.filter((one) => one !== name) : names);
+          // A janela só fecha quando o banco responde.
+          return last.windows === 0;
+        },
+      };
+    });
+    return note;
+  },
 }));
