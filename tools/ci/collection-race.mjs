@@ -2213,6 +2213,276 @@ function fakeScryfall(prints) {
     return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
   };
 }
+/** As de pôr uma carta. A do Colosso não tem edição, e por isso não é igual a nenhuma que entra. */
+const ADDED = [['Alfa', 2, 1], ['Beta', 1, 2], [COLOSSUS, 3, 1]];
+
+/** A lista da janela com este nome. */
+const listOf = (label) => `[...ui.top().querySelectorAll('label')].find((one) => ui.text(one.querySelector('span')) === '${label}').querySelector('select')`;
+const choose = async (t, label, text) => {
+  expect(`${label}: ${text}`, true, await t.run(`(() => {
+    const list = ${listOf(label)};
+    list.selectedIndex = [...list.options].findIndex((one) => one.text.includes('${text}'));
+    list.dispatchEvent(new Event('change', { bubbles: true }));
+    return list.selectedIndex >= 0;
+  })()`));
+  await t.sleep(200);
+};
+const chosenIn = (t, label) => t.run(`${listOf(label)}.selectedOptions[0].text`);
+/** Abre a busca, pelo "+" do lugar ou pelo menu do "+" dos locais. */
+const startAdding = async (t) => {
+  await t.run(`(${fakeScryfall})(${JSON.stringify([...PRINTS, STRANGE])})`);
+  if (await t.run(`!!document.querySelector('.deck-tile')`)) await t.must('Adicionar');
+  await t.must('Adicionar carta');
+  await t.until('o campo da busca', `ui.top()?.querySelector('[aria-label="Nome da carta"]')`);
+};
+/** Procura a carta, se ainda não está na tela, e a abre com a edição de M10. */
+const findCard = async (t) => {
+  await t.run(`(() => {
+    const field = ui.top().querySelector('[aria-label="Nome da carta"]');
+    if (field.value) return;
+    field.value = '${COLOSSUS}';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await t.until('a carta', `(() => {
+    const web = ui.find('Procurar também na internet');
+    const card = ui.top()?.querySelector('.card-row .card-open');
+    if (!card) web?.click();
+    return !!card;
+  })()`, 30_000);
+};
+const pickCard = async (t) => {
+  await findCard(t);
+  await t.run(`ui.top().querySelector('.card-row .card-open').click()`);
+  await t.until('as edições', `ui.top()?.querySelector('.card-choice') && ${listOf('Edição')}.options.length > 3`);
+  await choose(t, 'Edição', 'M10');
+};
+/** Quantas cópias da edição de M10 há, com estas marcas depois do nome. */
+const copiesOf = async (t, marks) => {
+  const lines = JSON.parse(await t.run('looks()'));
+  const mine = lines.map((line) => line.match(/^Darksteel Colossus (\d+) (.*) m10 208$/)).filter((line) => line?.[2] === marks);
+  return mine.reduce((sum, [, copies]) => sum + Number(copies), 0);
+};
+const isFinder = `!!ui.top()?.querySelector('.search-row') && document.querySelectorAll('dialog[open]').length === 1`;
+
+const addingCards = {
+  'a carta entra no local aberto, e a janela fica para a próxima': async (t) => {
+    const start = await t.bank();
+    await startAdding(t);
+    await pickCard(t);
+    expect('começa no que está aberto', 'Caixa A', await chosenIn(t, 'Local'));
+    expect('a de outra carta fica de fora', false, await t.run(`ui.text(${listOf('Edição')}).includes('XYZ')`));
+    await choose(t, 'Condição', 'SP');
+    await t.must('Proxy');
+    await choose(t, 'Local', 'Caixa B');
+    await t.run(part(2));
+    await t.must('Adicionar');
+    await t.settle();
+    expect('no banco', 2, await copiesOf(t, 'Caixa B SlightlyPlayed proxy'));
+    expect('a busca continua', true, await t.run(isFinder));
+    expect('diz o que entrou e onde', true, (await t.run('ui.bar()')).startsWith(`${COLOSSUS}: 2 proxies em Caixa B`));
+    // O local fica, e o resto volta ao começo.
+    await pickCard(t);
+    expect('o local fica', 'Caixa B', await chosenIn(t, 'Local'));
+    expect('a condição volta', true, (await chosenIn(t, 'Condição')).startsWith('NM'));
+    expect('a quantidade volta', '1', await t.run(`ui.top().querySelector('.stepper input').value`));
+    expect('o proxy volta', 'false', await t.run(`ui.find('Proxy').getAttribute('aria-pressed')`));
+    await t.press('Cancelar');
+    await t.sleep(400);
+    await t.must('Desfazer');
+    await t.settle();
+    expect('desfeito', start, await t.bank());
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  'nos locais e em "Toda a coleção" começa em "Sem local", à vista': async (t) => {
+    await t.place('Toda a coleção');
+    await startAdding(t);
+    await pickCard(t);
+    expect('em "Toda a coleção"', 'Sem local', await chosenIn(t, 'Local'));
+    await t.closeAll();
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    await t.until('os locais', `document.querySelector('.deck-tile')`);
+    await startAdding(t);
+    await pickCard(t);
+    expect('nos locais', 'Sem local', await chosenIn(t, 'Local'));
+    await t.must('Adicionar');
+    await t.settle();
+    expect('no banco', 1, await copiesOf(t, 'Sem local'));
+    expect('a barra', true, (await t.run('ui.bar()')).startsWith(`${COLOSSUS}: 1 cópia sem local`));
+    await t.must('Desfazer');
+    await t.settle();
+    expect('desfeito', 0, await copiesOf(t, 'Sem local'));
+    await t.closeAll();
+    await t.place('Caixa A');
+  },
+  'a que soma a uma linha igual diz com quantas ficou': async (t) => {
+    await startAdding(t);
+    await pickCard(t);
+    await t.must('Adicionar');
+    await t.settle();
+    expect('a primeira não soma', false, (await t.run('ui.bar()')).includes('iguais'));
+    await pickCard(t);
+    await t.run(part(2));
+    await t.must('Adicionar');
+    await t.settle();
+    expect('a segunda diz', true, (await t.run('ui.bar()')).includes('Com as iguais, agora são 3'));
+    expect('três', 3, await copiesOf(t, 'Caixa A'));
+    await t.must('Desfazer');
+    await t.settle();
+    expect('desfaz só a segunda', 1, await copiesOf(t, 'Caixa A'));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  'a resposta perdida de adicionar não põe duas vezes': async (t) => {
+    const before = await copiesOf(t, 'Caixa A');
+    await startAdding(t);
+    await pickCard(t);
+    await t.shut();
+    await t.must('Adicionar');
+    expect('o pedido', 'add_card', await t.waiting());
+    await t.release('perdida');
+    await t.settle();
+    await t.sleep(500);
+    expect('entrou: nada a avisar', false, await t.run(`!!ui.find('Tentar de novo')`));
+    expect('uma', before + 1, await copiesOf(t, 'Caixa A'));
+    // Sem poder conferir, não oferece repetir: seria mais uma.
+    await pickCard(t);
+    await t.shut();
+    await t.must('Adicionar');
+    await t.release('cega');
+    await t.settle();
+    await t.sleep(800);
+    await t.run(`ui.press('Fechar')`);
+    await t.sleep(500);
+    expect('não oferece repetir', false, await t.press('Tentar de novo'));
+    await t.closeAll();
+    expect('mais uma, e só', before + 2, await copiesOf(t, 'Caixa A'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'a carta que não entrou se repete uma vez só, com o que se escolheu': async (t) => {
+    await startAdding(t);
+    await pickCard(t);
+    await choose(t, 'Acabamento', 'Foil');
+    await choose(t, 'Condição', 'MP');
+    await choose(t, 'Local', 'Caixa B');
+    await t.run(part(3));
+    await t.shut();
+    await t.must('Adicionar');
+    await t.release('falha');
+    expect('nada entrou', 0, await copiesOf(t, 'Caixa B ModeratelyPlayed Foil'));
+    await t.sleep(500);
+    await t.until('"Tentar de novo"', `ui.press('Tentar de novo') || (ui.press('Fechar'), false)`);
+    await t.release('perdida');
+    await t.settle();
+    await t.sleep(500);
+    expect('três, com tudo', 3, await copiesOf(t, 'Caixa B ModeratelyPlayed Foil'));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  'o local que some com a janela aberta não vira outro calado': async (t) => {
+    await t.run(`places({ create_location: { name: 'Caixa T' } }).then((id) => { globalThis.box = id; }); 0`);
+    await t.until('o local', 'globalThis.box');
+    await t.sleep(500);
+    await startAdding(t);
+    await pickCard(t);
+    await choose(t, 'Local', 'Caixa T');
+    const asked = await t.run('gate.asked');
+    await t.run('places({ delete_location: { location: box } }).then(() => 0)');
+    await says(t, 'O local escolhido não existe mais');
+    expect('pede outro', 'Escolha o local', await chosenIn(t, 'Local'));
+    await t.settle();
+    expect('não grava', false, await t.press('Adicionar'));
+    expect('nada foi ao banco', asked, await t.run('gate.asked'));
+    await choose(t, 'Local', 'Caixa B');
+    const before = await copiesOf(t, 'Caixa B');
+    await t.must('Adicionar');
+    await t.settle();
+    expect('no que se escolheu', before + 1, await copiesOf(t, 'Caixa B'));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  'três toques seguidos em "Adicionar" põem uma carta e não abrem outra': async (t) => {
+    const thrice = async (one, gap) => {
+      const [x, y] = JSON.parse(await t.run(`(() => { const box = (${one}).getBoundingClientRect(); return JSON.stringify([box.x + box.width / 2, box.y + box.height / 2]); })()`));
+      const sent = [];
+      for (let left = 3; left; left -= 1) {
+        for (const type of ['touchStart', 'touchEnd']) sent.push(t.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] }));
+        await t.sleep(gap);
+      }
+      await Promise.all(sent);
+      await t.sleep(400);
+    };
+    await startAdding(t);
+    for (const gap of [12, 100, 180, 250]) {
+      const [before, asked] = [await copiesOf(t, 'Caixa A'), await t.run('gate.asked')];
+      await pickCard(t);
+      await t.sleep(700);
+      await thrice(`ui.find('Adicionar')`, gap);
+      await t.settle();
+      expect(`${gap} ms: um pedido`, asked + 1, await t.run('gate.asked'));
+      expect(`${gap} ms: uma carta`, before + 1, await copiesOf(t, 'Caixa A'));
+      expect(`${gap} ms: só a busca aberta`, true, await t.run(isFinder));
+      await t.sleep(700);
+    }
+    await t.closeAll();
+    await t.sleep(700);
+    await thrice(`document.querySelector('.fab')`, 100);
+    expect('o "+" abre uma', true, await t.run(isFinder));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  'o Enter segurado abre a carta e não a põe': async (t) => {
+    await startAdding(t);
+    await findCard(t);
+    const asked = await t.run('gate.asked');
+    await t.run(`ui.top().querySelector('.card-row .card-open').focus()`);
+    await t.hold('Enter', 13);
+    for (let left = 15; left; left -= 1) {
+      await t.sleep(100);
+      await t.hold('Enter', 13, true);
+    }
+    await t.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await t.sleep(400);
+    expect('nada se pede', asked, await t.run('gate.asked'));
+    expect('a escolha espera', true, await t.run(`!!ui.top()?.querySelector('.card-choice')`));
+    await t.closeAll();
+  },
+  'o acabamento que a edição não tem se diz, e volta com a que o tem': async (t) => {
+    await startAdding(t);
+    await pickCard(t);
+    await choose(t, 'Acabamento', 'Foil');
+    await choose(t, 'Edição', 'FDN');
+    await says(t, 'Esta edição não existe em Foil. O acabamento passou a Comum.');
+    await choose(t, 'Edição', 'M10');
+    expect('o que se escolheu', 'Foil', await chosenIn(t, 'Acabamento'));
+    await t.closeAll();
+  },
+  'a 360 px, também com a letra dobrada, o local e "Adicionar" ficam à vista': async (t) => {
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 740, deviceScaleFactor: 2, mobile: true });
+    try {
+      for (const size of ['', '200%']) {
+        await t.run(`document.documentElement.style.fontSize = '${size}'`);
+        await startAdding(t);
+        await pickCard(t);
+        await t.sleep(300);
+        const seen = (one) => t.run(`(() => {
+          const one = ${one};
+          const box = one.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+          return box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth && one.contains(hit);
+        })()`);
+        expect(`o local, letra ${size || 'comum'}`, true, await seen(listOf('Local')));
+        expect(`"Adicionar", letra ${size || 'comum'}`, true, await seen(`ui.find('Adicionar')`));
+        expect(`nada passa da beira, letra ${size || 'comum'}`, true, await t.run('document.documentElement.scrollWidth <= innerWidth && ui.top().scrollWidth <= ui.top().clientWidth'));
+        await t.closeAll();
+      }
+    } finally {
+      await t.run(`document.documentElement.style.fontSize = ''`);
+      await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    }
+  },
+};
+
 const SHELVED = [['Alfa', 1, 1], ['Beta', 2, 1], ['Gama', 3, 2], ['Delta', 1, 2]];
 
 /** Escreve o nome no campo da janela e o manda. */
@@ -3024,7 +3294,7 @@ async function draw(t, seed) {
 const DRAWN = [['Um', 6, 1], ['Dois', 5, 1], ['DOIS', 4, 2], ['Tres', 3, 1], ['Tres', 5, 2], ['Quatro', 1, 1], ['Cinco', 8, 2], ['Seis', 9998, 1], ['SEIS', 9997, 2]];
 
 try {
-  for (const [group, cards, proofs] of [['casos', CARDS, cases], ['outros', MORE, later], ['banco', LAST, last], ['editar', EDITED, editing], ['escrita', TYPED, typing], ['locais', SHELVED, shelving]]) {
+  for (const [group, cards, proofs] of [['casos', CARDS, cases], ['outros', MORE, later], ['banco', LAST, last], ['editar', EDITED, editing], ['escrita', TYPED, typing], ['locais', SHELVED, shelving], ['adicionar', ADDED, addingCards]]) {
     const mine = Object.entries(proofs).filter(([name]) => !chosen.length || wanted.some((part) => name.includes(part)));
     if (mine.length) await withChrome(dist, async (browser, origin) => {
       const t = await enter(browser, origin, backup(group, cards));
