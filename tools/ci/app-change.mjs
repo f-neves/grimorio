@@ -877,7 +877,7 @@ await prove(out, apart(onlyTyped({
       const row = rowIn(before, HOME, LARGE);
       await (isViewed ? openCard : openSteps)(LARGE);
       const field = isViewed ? VIEWED : fieldIn(LARGE);
-      for (const [text, reason] of [['12', ''], ['99999', 'De 0 a 9999']]) {
+      for (const [text, reason] of [['12', ''], ['99999', 'De\u00a00 a\u00a09999']]) {
         await write(field, text);
         const where = `${isViewed ? 'na ampliada' : 'na linha'}, com "${text}"`;
         await until(`${where}, o motivo`, async () => (await run(`document.querySelector('.steps-why')?.innerText.trim()`)) === reason, 5_000);
