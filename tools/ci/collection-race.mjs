@@ -1134,7 +1134,7 @@ const COLOSSUS = 'Darksteel Colossus';
 const EDITED = [
   ['Alfa', 4, 1], ['Beta', 4, 1], ['Gama', 3, 1], ['Delta', 2, 1], ['Epsilon', 1, 1], ['Zeta', 2, 1],
   ['Eta', 3, 1], ['Teta', 3, 1], ['Teta', 1, 2], [COLOSSUS, 3, 1],
-  ['Junta', 4, 1], ['Marca', 4, 1],
+  ['Junta', 4, 1], ['Marca', 4, 1], ['Quatro', 5, 1],
 ];
 
 /** Abre "Editar", escolhe o que mudar, quantas cópias e o valor. */
@@ -1508,13 +1508,43 @@ const editing = {
     await t.must('Gravar');
     await t.settle();
     await edit(t, 'Condição');
-    const warns = () => t.run(`ui.text(ui.top()).includes('SP · Pouco usada: o que mudar se junta a uma linha que já existe, e fica sem etiquetas')`);
-    expect('a linha inteira leva as dela', false, await warns());
+    const warns = () => t.run(`ui.text(ui.top()).includes('Se mudar só parte das cópias, elas ficam com as etiquetas da linha a que se juntam. SP · Pouco usada: sem etiquetas.')`);
+    expect('desde que a janela abre', true, await warns());
     await t.run(part(1));
     await t.sleep(200);
-    expect('a parte, não', true, await warns());
-    expect('só na que já existe', false, await t.run(`ui.text(ui.top()).includes('MP · Usada: o que')`));
+    expect('com qualquer número', true, await warns());
+    expect('só na que já existe', false, await t.run(`ui.text(ui.top()).includes('MP · Usada:')`));
     await t.press('Cancelar');
+    await t.closeAll();
+  },
+  'o "− n +" não sai de baixo do dedo quando o número muda': async (t) => {
+    await t.view('Quatro');
+    await edit(t, 'Acabamento', 'Foil', 1);
+    await t.settle();
+    await edit(t, 'Etiquetas', 'Compra');
+    await t.must('Gravar');
+    await t.settle();
+    for (const letter of [1, 2]) {
+      await t.run(`document.documentElement.style.fontSize = '${letter * 100}%'`);
+      await edit(t, 'Acabamento');
+      await t.sleep(700);
+      const spots = () => t.run(`JSON.stringify([...ui.top().querySelectorAll('.stepper button')].map((one) => { const box = one.getBoundingClientRect(); return [box.x, box.y, box.width, box.height].map(Math.round); }))`);
+      const before = await spots();
+      const [[left, high, width, height]] = JSON.parse(before);
+      const where = [{ x: left + width / 2, y: high + height / 2 }];
+      expect(`letra ${letter}: quatro`, '4', await t.run(`ui.top().querySelector('.stepper input').value`));
+      for (let taps = 3; taps; taps -= 1) {
+        await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: where });
+        await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await t.sleep(100);
+      }
+      await t.sleep(300);
+      expect(`letra ${letter}: três toques`, '1', await t.run(`ui.top().querySelector('.stepper input').value`));
+      expect(`letra ${letter}: no mesmo lugar`, before, await spots());
+      await t.press('Cancelar');
+      await t.sleep(400);
+    }
+    await t.run(`document.documentElement.style.fontSize = ''`);
     await t.closeAll();
   },
   'a janela diz a regra das etiquetas da carta que já está em outro local': async (t) => {
@@ -1523,8 +1553,8 @@ const editing = {
     await t.settle();
     await edit(t, 'Condição');
     const text = () => t.run('ui.text(ui.top())');
-    const rule = 'Se já houver uma linha igual em Caixa B, o que mudar fica com as etiquetas dela.';
-    expect('todas, sem aviso', false, (await text()).includes('Se já houver'));
+    const rule = 'Se mudar só parte das cópias e já houver uma linha igual em Caixa B, elas ficam com as etiquetas dela.';
+    expect('desde que a janela abre', true, (await text()).includes(rule));
     await t.run(part(1));
     await t.sleep(200);
     expect('uma, com a regra', true, (await text()).includes(rule));
@@ -1535,7 +1565,7 @@ const editing = {
     await edit(t, 'Condição');
     await t.run(part(1));
     await t.sleep(200);
-    expect('de volta, sem a regra', false, (await text()).includes('Se já houver'));
+    expect('de volta, sem a regra', false, (await text()).includes('já houver'));
     await t.press('Cancelar');
     await t.closeAll();
   },

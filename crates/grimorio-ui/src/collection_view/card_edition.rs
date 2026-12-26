@@ -305,8 +305,7 @@ fn edition_fields(
     let joining = joining(
         work,
         cards,
-        count,
-        Box::new(move || Vec::from_iter(wish().map(|wish| ("Nesta edição", wish)))),
+        Box::new(move || Vec::from_iter(wish().map(|wish| ("", wish)))),
     );
     let cards = StoredValue::new(cards.to_vec());
     let can = Signal::derive(move || {

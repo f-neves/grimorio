@@ -313,21 +313,23 @@ pub(super) fn how_many(
 }
 
 /// Avisa, antes, que as cópias que mudam ficam com as etiquetas da linha a que se juntam. A linha
-/// inteira leva as dela junto.
+/// inteira leva as dela junto. Não depende do número escrito: o aviso que chega com ele tiraria o
+/// "− n +" de baixo do dedo. Uma mudança sem nome é a única que há.
 pub(super) fn joining(
     work: CardWork,
     cards: &[CollectionCard],
-    count: Signal<Option<u32>>,
     wishes: Box<dyn Fn() -> Vec<(&'static str, Wish)> + Send>,
 ) -> Option<AnyView> {
     let [card] = cards else {
         return None;
     };
+    if card.quantity < 2 {
+        return None;
+    }
     let card = card.clone();
     let text = move || {
-        let is_part = count.get().is_some_and(|count| count < card.quantity);
         let read = work.read.read();
-        let all = ready(&read).filter(|_| is_part)?;
+        let all = ready(&read)?;
         // Já em outro local: as linhas de lá não estão aqui para se conferir.
         if all.find(&card.id.0).is_none() {
             wishes().iter().find(|(_, wish)| !wish.is_in(&card))?;
@@ -337,7 +339,7 @@ pub(super) fn joining(
                 (_, None) => "no local dela".to_owned(),
             };
             return Some(format!(
-                "Se já houver uma linha igual {place}, o que mudar fica com as etiquetas dela."
+                "Se mudar só parte das cópias e já houver uma linha igual {place}, elas ficam com as etiquetas dela."
             ));
         }
         let line = |(label, wish): (&'static str, Wish)| {
@@ -347,15 +349,22 @@ pub(super) fn joining(
                 .map(|tag| tag_label(work.labels, &tag.0))
                 .collect();
             let tags = if tags.is_empty() {
-                "fica sem etiquetas".to_owned()
+                "sem etiquetas".to_owned()
             } else {
-                format!("fica só com as dela: {}", tags.join(", "))
+                tags.join(", ")
             };
-            Some(format!(
-                "{label}: o que mudar se junta a uma linha que já existe, e {tags}. "
-            ))
+            Some(if label.is_empty() {
+                format!(": {tags}")
+            } else {
+                format!(". {label}: {tags}")
+            })
         };
-        Some(wishes().into_iter().filter_map(line).collect::<String>())
+        let lines: String = wishes().into_iter().filter_map(line).collect();
+        (!lines.is_empty()).then(|| {
+            format!(
+                "Se mudar só parte das cópias, elas ficam com as etiquetas da linha a que se juntam{lines}."
+            )
+        })
     };
     Some(
         view! {
@@ -374,7 +383,7 @@ fn choices(work: CardWork, kind: Kind, cards: &[CollectionCard]) -> AnyView {
     wishes.retain(|(_, wish)| cards.iter().any(|card| !wish.is_in(card)));
     let (count, how_many) = how_many(cards, every_copy(cards));
     let all = wishes.clone();
-    let joining = joining(work, cards, count, Box::new(move || all.clone()));
+    let joining = joining(work, cards, Box::new(move || all.clone()));
     let row = |(label, wish): (&'static str, Wish)| {
         view! {
             <button
