@@ -9,7 +9,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
     sync::Arc,
 };
@@ -27,7 +27,7 @@ use leptos::{prelude::*, task::spawn_local};
 use super::{Found, PAUSE, act::quiet, ready, rest};
 use crate::{
     Notices,
-    collection_list::{Cards, is_same},
+    collection_list::{Cards, by_key, is_in, is_same},
     deck_code::Changes,
     failure::{Retry, can_retry, is_unsure},
     row_window::focus_in_place,
@@ -95,8 +95,8 @@ impl Change {
     /// A mudança está no que o banco tem agora? `None` se não dá para dizer: só vale o que bate por
     /// inteiro, na origem e no destino.
     fn landed(&self, was: &Was, now: &[CollectionCard]) -> Option<bool> {
-        let lines: HashMap<&CollectionCardId, &CollectionCard> =
-            now.iter().map(|card| (&card.id, card)).collect();
+        let lines = by_key(now);
+        let find = |id: &CollectionCardId| lines.get(&*id.0).copied().flatten();
         let in_place = |place: &Option<LocationId>| -> u64 {
             let here = now.iter().filter(|card| card.location == *place);
             here.map(|card| u64::from(card.quantity)).sum()
@@ -107,7 +107,7 @@ impl Change {
             in_place(place).checked_sub(before)
         };
         let is_before = |line: &Line| {
-            let now = lines.get(&line.id);
+            let now = find(&line.id);
             now.is_some_and(|now| now.quantity == line.quantity && now.location == line.location)
         };
         let mut places = was.lines.iter().map(|line| &line.location);
@@ -119,19 +119,19 @@ impl Change {
             return Some(false);
         }
         let has_landed = match self {
-            Self::Count { card, to, .. } => lines.get(card).map_or(0, |card| card.quantity) == *to,
+            Self::Count { card, to, .. } => find(card).map_or(0, |card| card.quantity) == *to,
             // Ou entram todas, ou nenhuma.
-            Self::Remove(ids) => ids.iter().all(|id| !lines.contains_key(id)),
+            Self::Remove(ids) => ids.iter().all(|id| find(id).is_none()),
             // A que se juntou a outra também saiu.
             Self::Move(ids, to) => {
-                let is_there = |id| lines.get(id).is_none_or(|card| card.location == *to);
+                let is_there = |id| find(id).is_none_or(|card| card.location == *to);
                 let moved = was.lines.iter().filter(|line| line.location != *to);
                 let moved = moved.map(|line| u64::from(line.quantity)).sum();
                 ids.iter().all(is_there) && gained(to) == Some(moved)
             }
             Self::Split(some, to) => {
                 let had = was.lines.first().map(|line| line.quantity);
-                let left = lines.get(&some.card).map(|card| card.quantity);
+                let left = find(&some.card).map(|card| card.quantity);
                 had.and_then(|had| had.checked_sub(some.quantity)) == left
                     && gained(to) == Some(some.quantity.into())
             }
@@ -220,8 +220,8 @@ struct Bank {
 /// O que ainda não tem resposta.
 #[derive(Clone, Default, PartialEq)]
 struct Pending {
-    /// O número pedido de cada linha.
-    wanted: BTreeMap<String, u32>,
+    /// O número pedido de cada linha. O último é o que vale.
+    wanted: Vec<(String, u32)>,
     /// Há uma que não é de quantidade: ela vai sozinha.
     is_alone: bool,
 }
@@ -247,6 +247,13 @@ thread_local! {
     static JOBS: RefCell<Jobs> = RefCell::default();
 }
 
+impl Pending {
+    fn wanted(&self, id: &str) -> Option<u32> {
+        let mut wanted = self.wanted.iter().rev();
+        wanted.find(|(line, _)| line == id).map(|(_, count)| *count)
+    }
+}
+
 impl Jobs {
     fn pending(&self) -> Pending {
         let mut pending = Pending::default();
@@ -254,7 +261,7 @@ impl Jobs {
         for change in self.now.iter().chain(queued) {
             match change.count() {
                 Some((card, to)) => {
-                    pending.wanted.insert(card.0.clone(), to);
+                    pending.wanted.push((card.0.clone(), to));
                 }
                 None => pending.is_alone = true,
             }
@@ -287,7 +294,7 @@ fn pending() -> ArcRwSignal<Pending> {
 
 /// O número pedido desta linha, até o banco responder.
 pub(super) fn wanted(id: &str) -> Option<u32> {
-    pending().read().wanted.get(id).copied()
+    pending().read().wanted(id)
 }
 
 /// Falta resposta a alguma mudança?
@@ -372,7 +379,7 @@ impl Edits {
     pub(super) fn may_count(self, id: &str) -> bool {
         let pending = pending();
         let pending = pending.read();
-        !pending.is_alone && !self.is_doubtful.get() && pending.wanted.get(id) != Some(&0)
+        !pending.is_alone && !self.is_doubtful.get() && pending.wanted(id) != Some(0)
     }
 
     /// As mudanças desta tela vão a este banco.
@@ -560,14 +567,6 @@ impl Edits {
             card: now,
         }));
         self.at.set(id);
-    }
-}
-
-fn is_in(card: &CollectionCard, place: &Place) -> bool {
-    match place {
-        Place::Everywhere => true,
-        Place::Unplaced => card.location.is_none(),
-        Place::Location(id) => card.location.as_ref() == Some(id),
     }
 }
 

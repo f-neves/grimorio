@@ -1,10 +1,7 @@
 //! O que a pessoa toca para mudar a coleção: o "− n +", a janela de mover, a seleção de várias e
 //! a barra do desfazer.
 
-use std::{
-    cell::Cell,
-    collections::{BTreeSet, HashMap},
-};
+use std::{cell::Cell, collections::BTreeSet};
 
 use grimorio_core::collection::{CollectionCard, LocationId, SomeCopies, Totals};
 use js_sys::Date;
@@ -22,7 +19,7 @@ use super::{
 };
 use crate::{
     Notices,
-    collection_list::{copies, counted},
+    collection_list::{by_key, copies, counted},
     dialogs::{Dialog, Placement},
     filters::mark_button,
     icons,
@@ -352,9 +349,9 @@ fn changed_since(screen: Screen, cards: &[CollectionCard]) -> Option<Vec<Collect
     } else {
         let read = screen.read.read_untracked();
         let all = ready(&read).map_or(&[][..], |cards| &cards.all);
-        let find: HashMap<_, _> = all.iter().map(|card| (&card.id, card)).collect();
-        let found = cards.iter().filter_map(|card| find.get(&card.id));
-        found.map(|card| (*card).clone()).collect()
+        let all = by_key(all);
+        let found = cards.iter().filter_map(|card| *all.get(&*card.id.0)?);
+        found.cloned().collect()
     };
     let key = |card: &CollectionCard| (card.quantity, card.proxy, card.location.clone());
     let is_same = now.len() == cards.len() && now.iter().map(key).eq(cards.iter().map(key));

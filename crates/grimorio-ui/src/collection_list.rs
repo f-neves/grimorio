@@ -40,29 +40,20 @@ impl Cards {
 
     /// Com o que uma gravação mudou. `place` é o lugar de que são as cartas.
     pub(crate) fn changed(&self, written: &CollectionWritten, place: &Place) -> Self {
-        // Um a um: o `collect` traria para a página uma ordenação só dele.
-        let mut new = BTreeMap::new();
-        for card in &written.changed {
-            new.insert(&*card.id.0, Some(card));
-        }
+        let mut new = by_key(&written.changed);
         for id in &written.removed {
             new.insert(&*id.0, None);
         }
-        let is_here = |card: &CollectionCard| match place {
-            Place::Everywhere => true,
-            Place::Unplaced => card.location.is_none(),
-            Place::Location(id) => card.location.as_ref() == Some(id),
-        };
         // Cada carta, e onde ela estava.
         let mut lines: Vec<(Option<usize>, &CollectionCard)> = Vec::new();
         for (at, card) in self.all.iter().enumerate() {
             let card = new.remove(&*card.id.0).unwrap_or(Some(card));
             lines.extend(card.map(|card| (Some(at), card)));
         }
-        lines.retain(|(_, card)| is_here(card));
+        lines.retain(|(_, card)| is_in(card, place));
         let kept = lines.len();
         let new = new.into_values().flatten().map(|card| (None, card));
-        lines.extend(new.filter(|(_, card)| is_here(card)));
+        lines.extend(new.filter(|(_, card)| is_in(card, place)));
         if lines.len() > kept {
             // Como o banco as traz.
             lines.sort_by_key(|(_, card)| card.added_at);
@@ -159,6 +150,25 @@ fn in_order(places: &mut [usize], sort: SortMode, cards: &[CollectionCard]) {
     for (place, (at, _)) in places.iter_mut().zip(lines) {
         *place = at;
     }
+}
+
+/// A linha é deste lugar?
+pub(crate) fn is_in(card: &CollectionCard, place: &Place) -> bool {
+    match place {
+        Place::Everywhere => true,
+        Place::Unplaced => card.location.is_none(),
+        Place::Location(id) => card.location.as_ref() == Some(id),
+    }
+}
+
+/// As linhas pela chave.
+pub(crate) fn by_key(cards: &[CollectionCard]) -> BTreeMap<&str, Option<&CollectionCard>> {
+    // Uma a uma: o `collect` traria para a página uma ordenação só dele.
+    let mut lines = BTreeMap::new();
+    for card in cards {
+        lines.insert(&*card.id.0, Some(card));
+    }
+    lines
 }
 
 /// A linha que ficou no lugar da que se juntou a ela: a mesma carta, com as mesmas marcas.
