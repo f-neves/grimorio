@@ -1379,6 +1379,9 @@ fn a_csv_asks_before_it_doubles(file: &File) {
     );
 }
 
+/// O nome de uma mudança, e ela.
+type Case<'a> = (&'a str, &'a dyn Fn(&mut Store) -> CollectionWritten);
+
 /// Mudar sem mexer nos totais também faz perguntar de novo: a carta que mudou de local já não é
 /// a que dobraria.
 fn a_yes_is_for_the_collection_as_it_was(file: &File) {
@@ -1415,8 +1418,7 @@ fn a_yes_is_for_the_collection_as_it_was(file: &File) {
         finish: None,
         condition: Some(CardCondition::Damaged),
     };
-    type Change<'a> = &'a dyn Fn(&mut Store) -> CollectionWritten;
-    let changes: [(&str, Change<'_>); 8] = [
+    let changes: [Case<'_>; 8] = [
         ("trocar de lugar", &|store| {
             store.move_collection(&ids[..1], Some(&case)).unwrap();
             store.move_collection(&ids[1..], None).unwrap()
