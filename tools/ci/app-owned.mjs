@@ -579,14 +579,19 @@ export async function deliberate({ name, other, open, value, goBack }) {
         else window.shutAt = performance.now();
       };
       look();
+      // A lista pode andar quando a seleção fecha: vale a linha em que o dedo caiu.
+      window.under = '';
+      addEventListener('pointerdown', (event) => { under = event.target.closest('.line')?.querySelector('.card-name').textContent ?? ''; }, true);
     })()`);
     shell(`input tap ${first.join(' ')}; sleep 0.85; input tap ${spot.join(' ')}`);
     await sleep(2_500);
     const wait = Math.round(await run('taps.at(-1) - shutAt'));
     const what = `${isOnList ? 'na lista' : 'na carta'}, ${wait} ms depois de a janela fechar`;
     if (wait < 600 || wait > 1_200) throw new device.Unproven(`o toque não veio na hora: ${what}`);
-    same(`${what}, a janela aberta`, await windows(), isOnList ? other : '');
-    notes.push(what);
+    const under = await run('under');
+    if (isOnList && !under) throw new device.Unproven(`o toque não caiu em linha nenhuma: ${what}`);
+    same(`${what}, a janela aberta`, await windows(), isOnList ? under : '');
+    notes.push(isOnList ? `${what}, em ${under}` : what);
     if (isOnList) {
       back();
       await until('a carta não fechou', async () => !(await dialogs()), 10_000);
