@@ -2699,6 +2699,85 @@ Object.assign(addingCards, {
     await t.closeAll();
     await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   },
+  'o dedo que sobra em "Mover", em "Editar" e no menu de um local não toca na janela nova': async (t) => {
+    const before = await t.bank();
+    const log = `if (!globalThis.taps) { globalThis.taps = []; document.addEventListener('focusin', ({ target }) => taps.push(target.tagName)); document.addEventListener('click', () => taps.push('clique')); } taps.length = 0;`;
+    const clicks = `taps.filter((one) => one === 'clique').length`;
+    for (const [width, height] of [[360, 740], [390, 844], [1280, 800]]) {
+      await t.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 700 });
+      for (const what of ['Mover', 'Editar']) {
+        for (const [times, gap] of [[2, 12], [3, 12], [2, 120], [3, 120], [3, 250]]) {
+          await t.view('Alfa');
+          await t.sleep(400);
+          const spot = await middleOf(t, `ui.find('${what}')`);
+          await t.run(log);
+          await fingers(t, spot, times, gap);
+          await t.sleep(200);
+          const where = `${what}, ${width} px, ${times} toques a ${gap} ms`;
+          expect(`${where}: a janela`, `${what} Alfa`, await t.run(`ui.text(ui.top().querySelector('h2'))`));
+          expect(`${where}: só o primeiro clique passa`, 1, await t.run(clicks));
+          expect(`${where}: nenhum campo`, false, await t.run(`taps.some((one) => ['INPUT', 'SELECT'].includes(one))`));
+          await t.closeAll();
+          await t.settle();
+          expect(`${where}: nada mudou`, before, await t.bank());
+          await t.sleep(700);
+        }
+      }
+      // A própria carta, que abre a ampliada.
+      const row = await middleOf(t, `[...document.querySelectorAll('.card-line .card-open')].find((one) => ui.text(one).includes('Alfa'))`);
+      await t.run(log);
+      await fingers(t, row, 3, 120);
+      await t.sleep(300);
+      expect(`a carta, ${width} px`, 1, await t.run(clicks));
+      await t.closeAll();
+      await t.settle();
+      expect(`a carta, ${width} px: nada mudou`, before, await t.bank());
+      await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+      await t.until('os locais', `document.querySelector('.deck-tile .deck-menu')`);
+      await t.sleep(700);
+      const menu = await middleOf(t, `document.querySelector('.deck-tile .deck-menu')`);
+      await t.run(log);
+      await fingers(t, menu, 3, 120);
+      await t.sleep(300);
+      expect(`o menu do local, ${width} px`, 1, await t.run(clicks));
+      await t.closeAll();
+      await t.sleep(700);
+      await t.place('Caixa A');
+    }
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  },
+  'o dedo que sobra no menu de "Editar" não abre a lista nem chama o teclado': async (t) => {
+    await t.run(`(${fakeScryfall})(${JSON.stringify([...PRINTS, STRANGE])})`);
+    await t.run(`globalThis.lists = 0; window.addEventListener('mousedown', () => setTimeout(() => { if (document.querySelector('select:open')) lists += 1; }), true)`);
+    for (const [what, find] of [['Edição', listOf('Edição')], ['Condição', `ui.top().querySelector('.stepper input')`]]) {
+      const isList = what === 'Edição';
+      await t.view(COLOSSUS);
+      await t.press('Editar');
+      await t.until('o menu', `ui.top()?.querySelector('.action-label')`);
+      await t.sleep(700);
+      const row = await middleOf(t, `[...ui.top().querySelectorAll('.action')].find((one) => ui.text(one.querySelector('.action-label')) === '${what}')`);
+      // O relógio da página para: as edições podem demorar mais que a pausa.
+      await t.run('lists = 0; globalThis.clock = Date.now; { const now = clock(); Date.now = () => now; }');
+      await fingers(t, row, 1, 0);
+      await t.until(what, `(() => { try { return !!${find}; } catch { return false; } })()`);
+      const spot = await middleOf(t, find);
+      await fingers(t, spot, 1, 0);
+      await t.sleep(100);
+      expect(`${what}: nenhuma lista abriu`, 0, await t.run('lists'));
+      expect(`${what}: o campo fica sem o foco`, false, await t.run(`document.activeElement === ${find}`));
+      await t.run('Date.now = clock');
+      await t.sleep(700);
+      await fingers(t, spot, 1, 0);
+      await t.sleep(100);
+      expect(`${what}: depois, vale`, true, await t.run(`document.activeElement === ${find}`));
+      if (isList) {
+        expect(`${what}: depois, a lista abre`, 1, await t.run('lists'));
+        await t.escape();
+      }
+      await t.closeAll();
+      await t.sleep(700);
+    }
+  },
   'o banco que sai e volta fecha a janela de adicionar, com a escolha, e a página diz': async (t) => {
     const lose = async (what, tap = '') => {
       const asked = await t.run('gate.asked');

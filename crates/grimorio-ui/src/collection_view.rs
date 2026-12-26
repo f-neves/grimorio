@@ -56,8 +56,8 @@ pub(crate) mod place_work;
 mod places;
 
 use act::{
-    close_steps, drop_loose_taps, line_number, pick_bar, pick_button, unpick_changed, viewer_panel,
-    watch_lost, watch_typed,
+    close_steps, drop_loose_taps, line_number, opens_window, pick_bar, pick_button, unpick_changed,
+    viewer_panel, watch_lost, watch_typed,
 };
 use add_window::{add_window, dock};
 use card_window::{CardWindow, card_window};
@@ -1716,6 +1716,7 @@ fn card_line(screen: Screen, id: String) -> AnyView {
                 }
             });
         } else {
+            opens_window();
             viewer.get_value().open(id.clone());
         }
     };
