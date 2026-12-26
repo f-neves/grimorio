@@ -127,7 +127,8 @@ async function overwrite(name, place = /^Downloads?$/) {
   await shot(`pergunta-${start}-${end}`);
   if (isFront()) throw new Error(`o seletor não perguntou se troca ${name}. ${await state()}`);
   await tap(/^(OK|Overwrite|Substituir)$/i);
-}/** Só com texto simples: ao salvar um CSV, o seletor mostra os CSV que já estão lá apagados. */
+}
+/** Só com texto simples: ao salvar um CSV, o seletor mostra os CSV que já estão lá apagados. */
 async function replace(name, text, place) {
   const at = await request(name, text, 'text/plain');
   await isOpen();
