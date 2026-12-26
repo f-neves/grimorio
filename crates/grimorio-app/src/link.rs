@@ -133,7 +133,7 @@ fn invoke(
     }
 }
 
-fn send(command: &str, args: &JsValue) -> Result<Promise, JsValue> {
+pub(crate) fn send(command: &str, args: &JsValue) -> Result<Promise, JsValue> {
     let tauri = Reflect::get(&js_sys::global(), &"__TAURI_INTERNALS__".into())?;
     let invoke: Function = Reflect::get(&tauri, &"invoke".into())?.dyn_into()?;
     invoke.call2(&tauri, &command.into(), args)?.dyn_into()
