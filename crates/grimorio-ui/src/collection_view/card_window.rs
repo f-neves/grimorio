@@ -81,6 +81,7 @@ pub(super) fn card_window(screen: Screen) -> AnyView {
         Placement::Sheet,
         "esta janela",
         None,
+        Some(screen.may_change()),
         draw,
     )
     .0

@@ -119,12 +119,14 @@ pub(crate) fn PartWindow(
 
 /// A janela cujo conteúdo vem no pedaço de mudar a coleção, e o que ela já desenha. São várias,
 /// e o que espera o pedaço é um código só. `deck` é o da busca de cartas, para a que precisa dele.
+/// `early` pede o pedaço antes de ela abrir: se ele não vem, quem abre a janela o pede de novo.
 pub(crate) fn edit_window(
     modal: Modal,
     title: Signal<String>,
     placement: Placement,
     what: &'static str,
     deck: Option<DeckCode>,
+    early: Option<Signal<bool>>,
     draw: Callback<EditView, AnyView>,
 ) -> (AnyView, RwSignal<Option<ViewFn>>) {
     let code = EditCode::new();
@@ -137,6 +139,13 @@ pub(crate) fn edit_window(
             body.set(Some(ViewFn::from(move || draw.run(view))));
         }
     });
+    if let Some(early) = early {
+        Effect::new(move || {
+            if early.get() {
+                untrack(|| code.load());
+            }
+        });
+    }
     let error = move || code.error().or_else(|| deck.and_then(DeckCode::error));
     let load = move |()| {
         code.load();

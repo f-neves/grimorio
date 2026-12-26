@@ -187,7 +187,15 @@ pub(super) fn place_window(window: PlaceWindow) -> AnyView {
         Task::Delete(_) => "Excluir local".to_owned(),
     });
     let draw = Callback::new(move |view: EditView| (view.places)(window.work()));
-    let (view, body) = edit_window(modal, title, Placement::Center, "esta janela", None, draw);
+    let (view, body) = edit_window(
+        modal,
+        title,
+        Placement::Center,
+        "esta janela",
+        None,
+        None,
+        draw,
+    );
     let failure = expect_context::<Notices>().failure;
     let is_lost = StoredValue::new(false);
     Effect::new(move || {

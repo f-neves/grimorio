@@ -48,18 +48,21 @@ mod card_edition;
 mod card_window;
 pub(crate) mod card_work;
 mod change;
+mod move_window;
+pub(crate) mod move_work;
 mod place_name;
 mod place_order;
 pub(crate) mod place_work;
 mod places;
 
 use act::{
-    close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button, unpick_changed,
-    viewer_panel, watch_lost, watch_typed,
+    close_steps, drop_loose_taps, line_number, pick_bar, pick_button, unpick_changed, viewer_panel,
+    watch_lost, watch_typed,
 };
 use add_window::{add_window, dock};
 use card_window::{CardWindow, card_window};
 use change::{Away, Edits, Fresh, focus_bar};
+use move_window::move_window;
 use places::{PlaceWindow, menu_button, place_window};
 
 /// Quanto esperar para reler a lista que envelheceu enquanto vinha.
@@ -560,6 +563,14 @@ struct Windows {
 impl Screen {
     fn edits(self) -> Edits {
         self.edits.get_value()
+    }
+
+    /// Há carta ampliada ou marcada: "Mover" e "Editar" são o toque seguinte, e o que eles mostram
+    /// se pede já.
+    fn may_change(self) -> Signal<bool> {
+        let viewer = self.viewer.get_value();
+        let may = Memo::new(move |_| viewer.is_open() || !self.picked.read().is_empty());
+        may.into()
     }
 
     fn moving(self) -> Modal {
@@ -1093,7 +1104,7 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
         content.into_any(),
         foot.into_any(),
         viewer.into_any(),
-        move_dialog(screen),
+        move_window(screen),
         card_window(screen),
         place_window(screen.places()),
         add_window(edits, adding, start),

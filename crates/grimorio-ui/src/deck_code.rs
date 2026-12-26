@@ -30,6 +30,7 @@ use crate::{
         add_work::{AddWork, add_work},
         card_work::{CardWork, card_work},
         collection_view,
+        move_work::{MoveWork, move_work},
         place_work::{Work, place_work},
     },
     deck_screen::deck_view,
@@ -152,6 +153,8 @@ pub(crate) struct EditView {
     pub(crate) places: fn(Work) -> AnyView,
     /// O que as cartas são.
     pub(crate) cards: fn(CardWork) -> AnyView,
+    /// Para onde elas vão.
+    pub(crate) moving: fn(MoveWork) -> AnyView,
     /// Uma carta nova.
     pub(crate) add: fn(AddWork) -> AnyView,
 }
@@ -160,6 +163,7 @@ fn edit_view() -> EditView {
     EditView {
         places: place_work,
         cards: card_work,
+        moving: move_work,
         add: add_work,
     }
 }

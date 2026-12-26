@@ -1,4 +1,4 @@
-//! O que a pessoa toca para mudar a coleção: o "− n +", a janela de mover, a seleção de várias e
+//! O que a pessoa toca para mudar a coleção: o "− n +", a seleção de várias e
 //! a barra do desfazer.
 
 use std::{
@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use grimorio_core::collection::{CollectionCard, Location, LocationId, SomeCopies, Totals};
+use grimorio_core::collection::{CollectionCard, Totals};
 use js_sys::Date;
 use leptos::{
     ev,
@@ -25,11 +25,10 @@ use super::{
 use crate::{
     Notices,
     collection_list::{Cards, by_key, copies, counted},
-    dialogs::{Dialog, Placement},
     filters::mark_button,
     icons,
     modal::Modal,
-    parts::{Button, ButtonKind, Icon, MAX_QUANTITY, Stepper, typed_quantity},
+    parts::{Button, ButtonKind, Icon, MAX_QUANTITY, typed_quantity},
     row_window::focus_in_place,
 };
 
@@ -69,7 +68,7 @@ pub(super) fn is_one(cards: &[CollectionCard]) -> bool {
 }
 
 /// O que se diz quando elas voltam ao que eram.
-fn back(screen: Screen, cards: &[CollectionCard], name: &str, is_one: bool) -> String {
+pub(super) fn back(screen: Screen, cards: &[CollectionCard], name: &str, is_one: bool) -> String {
     let verb = if is_one { "voltou" } else { "voltaram" };
     let from = cards.first().and_then(|card| card.location.as_ref());
     if cards.iter().any(|card| card.location.as_ref() != from) {
@@ -610,133 +609,6 @@ pub(super) fn watch_lost(screen: Screen) {
             say_lost(failure, born);
         }
     });
-}
-
-pub(super) fn move_dialog(screen: Screen) -> AnyView {
-    let title = Signal::derive(move || format!("Mover {}", what(&screen.target.read())));
-    view! {
-        <Dialog modal=screen.moving() title placement=Placement::Sheet>
-            {move || move_choices(screen)}
-        </Dialog>
-    }
-    .into_any()
-}
-
-fn move_choices(screen: Screen) -> AnyView {
-    let cards = screen.target.get();
-    let edits = screen.edits();
-    let most = match &*cards {
-        [card] => card.quantity,
-        _ => 1,
-    };
-    let value = RwSignal::new(most.to_string());
-    let count = move || typed_quantity(&value.read()).filter(|count| (1..=most).contains(count));
-    let can = Signal::derive(move || edits.is_free());
-    let choose = Callback::new(move |(to, place): (Option<LocationId>, String)| {
-        let cards = screen.target.get_untracked();
-        if !can.get_untracked() {
-            return;
-        }
-        let name = what(&cards);
-        let part = untrack(count).filter(|count| *count < most);
-        let mut undone = back(screen, &cards, &name, is_one(&cards));
-        let (change, copies) = if let ([card], Some(quantity)) = (&*cards, part) {
-            let card = card.id.clone();
-            let some = SomeCopies { card, quantity };
-            let copies = counted(quantity.into(), "cópia", "cópias");
-            let part = format!("{copies} de {name}");
-            undone = back(screen, &cards, &part, quantity == 1);
-            (Change::Split(some, to), format!(", {copies}"))
-        } else {
-            let ids = cards.iter().map(|card| card.id.clone()).collect();
-            (Change::Move(ids, to), String::new())
-        };
-        let done = format!("{name}{copies}: agora {place}");
-        let words = Words { done, undone };
-        let was = cards.iter().map(Line::of).collect();
-        let void = screen.places().void;
-        screen.moving().close_then(move || {
-            if void.with_untracked(Option::is_some) {
-                return;
-            }
-            leave_picking(screen, move || edits.push(change, name, words, was));
-        });
-    });
-    let mut places = vec![(None, "Sem local".to_owned(), "sem local".to_owned())];
-    if let Some(shelves) = ready(&edits.shelves.read_untracked()) {
-        places.extend(shelves.locations.iter().map(|location| {
-            let name = location.name.clone();
-            (
-                Some(location.id.clone()),
-                name.clone(),
-                format!("em {name}"),
-            )
-        }));
-    }
-    // Onde todas já estão não é para onde ir.
-    places.retain(|(to, ..)| cards.iter().any(|card| card.location != *to));
-    let rows = places.into_iter().map(|(to, name, place)| {
-        view! {
-            <button
-                type="button"
-                class="action"
-                disabled=move || count().is_none()
-                aria-disabled=move || (!can.get()).to_string()
-                on:click=move |_| choose.run((to.clone(), place.clone()))
-            >
-                <Icon path=icons::BOOKMARK/>
-                <span>{name}</span>
-            </button>
-        }
-        .into_any()
-    });
-    let rows: Vec<AnyView> = rows.collect();
-    let how_many = (most > 1).then(|| {
-        view! {
-            <p class="deck-hint">{format!("Quantas das {most} cópias")}</p>
-            <Stepper value before=most/>
-        }
-    });
-    view! {
-        {how_many}
-        <div class="actions places">
-            {new_place(screen, can, Signal::derive(move || count().is_some()), choose)}
-            {rows}
-        </div>
-        <Button kind=ButtonKind::Outline on_click=move || screen.moving().close()>
-            "Cancelar"
-        </Button>
-    }
-    .into_any()
-}
-
-/// Cria um local, por cima da janela de mover, e leva as cartas a ele.
-fn new_place(
-    screen: Screen,
-    can: Signal<bool>,
-    has_count: Signal<bool>,
-    choose: Callback<(Option<LocationId>, String)>,
-) -> AnyView {
-    let created = Callback::new(move |new: Location| {
-        if can.get_untracked() {
-            choose.run((Some(new.id), format!("em {}", new.name)));
-        } else {
-            // Ele entra na lista, e espera um toque.
-            screen.target.update(|_| ());
-        }
-    });
-    view! {
-        <button
-            type="button"
-            class="action"
-            disabled=move || !has_count.get()
-            on:click=move |_| screen.places().create_and(created)
-        >
-            <Icon path=icons::PLUS/>
-            <span>"Novo local…"</span>
-        </button>
-    }
-    .into_any()
 }
 
 /// Sai da seleção, se ela está aberta, e então roda `action`.

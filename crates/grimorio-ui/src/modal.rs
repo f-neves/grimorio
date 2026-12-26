@@ -94,11 +94,6 @@ impl Modal {
         Self(open)
     }
 
-    /// Há alguma janela aberta?
-    pub(crate) fn has_open() -> bool {
-        with_stack(|stack| stack.has_window())
-    }
-
     /// Diz se está aberta.
     pub fn is_open(self) -> bool {
         self.0.get()

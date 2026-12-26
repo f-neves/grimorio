@@ -28,7 +28,7 @@ pub(super) fn dock(
 ) -> AnyView {
     let open = move |_| {
         // A que já está aberta continua a do primeiro toque.
-        if Modal::has_open() {
+        if Modal::any_open() {
             return;
         }
         // O toque que sobra cairia na janela, ou fora dela, e a fecharia.
@@ -60,5 +60,5 @@ pub(super) fn add_window(edits: Edits, modal: Modal, place: Option<LocationId>) 
     });
     let title = Signal::stored("Adicionar carta".to_owned());
     let what = "a busca de cartas";
-    edit_window(modal, title, Placement::Full, what, Some(deck), draw).0
+    edit_window(modal, title, Placement::Full, what, Some(deck), None, draw).0
 }

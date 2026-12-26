@@ -321,7 +321,7 @@ async function enter(browser, origin, file) {
     if (/Não consegui/.test(error)) told += 1;
     if (/: Nada foi mudado/.test(error)) refused += 1;
     // As falhas pedidas daqui também vão para o console.
-    if (error && !/Não consegui|scryfall/.test(error) && !(isCut && /Failed to fetch|split-deck/.test(error))) errors.push(error);
+    if (error && !/Não consegui|scryfall/.test(error) && !(isCut && /Failed to fetch|split-(deck|edit)/.test(error))) errors.push(error);
   });
   const { until, send } = await openTab(browser, `${origin}/configuracoes`, `(${page})();`);
   /** Também espera o que a página responde depois. */
@@ -1802,6 +1802,51 @@ const editing = {
     isCut = false;
     await t.closeAll();
     await t.closeAll();
+  },
+  '"Mover" se pede antes do toque, e sem o pedaço espera e se pede de novo': async (t) => {
+    const reload = async () => {
+      await t.send('Page.reload', { ignoreCache: true });
+      await t.sleep(1500);
+      await t.until('a lista', `globalThis.ui && ui.line('Eta')`, 60_000);
+      await t.sleep(500);
+    };
+    const hasAsked = `performance.getEntriesByType('resource').some(({ name }) => name.includes('split-edit'))`;
+    await reload();
+    expect('só a lista: não se pede', false, await t.run(hasAsked));
+    await t.press('Selecionar várias');
+    expect('nada marcado: não se pede', false, await t.run(hasAsked));
+    await t.until('a marca', `ui.touch('Eta', 3)`);
+    await t.until('com a primeira marcada, se pede', hasAsked);
+    await reload();
+    await t.view('Eta');
+    await t.until('com a carta ampliada, se pede', hasAsked);
+    // Agora ele não chega.
+    isCut = true;
+    await t.send('Network.setBlockedURLs', { urls: ['*scryfall.*', '*split-edit*'] });
+    await reload();
+    await t.view('Eta');
+    await t.sleep(1000);
+    expect('a falha antes do toque não se diz', false, await t.run(`!!ui.find('Tentar de novo')`));
+    const asked = await t.run('gate.asked');
+    await t.must('Mover');
+    await t.until('o erro na janela', `ui.isOn('Tentar de novo') && ui.text(ui.top().querySelector('h2')) === 'Mover Eta'`);
+    await t.must('Cancelar');
+    expect('a carta continua aberta', 'Eta', await t.run('ui.viewed()'));
+    await t.must('Mover');
+    await t.until('o erro de novo', `ui.isOn('Tentar de novo')`);
+    await t.send('Network.setBlockedURLs', { urls: ['*scryfall.*'] });
+    await t.must('Tentar de novo');
+    await t.until('os locais', `ui.top()?.querySelector('.places')`);
+    isCut = false;
+    expect('nada foi ao banco', asked, await t.run('gate.asked'));
+    await t.must('Caixa B');
+    await t.settle();
+    expect('moveu', 'Eta 3 Caixa B', await t.bank('Eta'));
+    await t.must('Desfazer');
+    await t.settle();
+    expect('voltou', 'Eta 3 Caixa A', await t.bank('Eta'));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
   },
 };
 
