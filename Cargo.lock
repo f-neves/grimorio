@@ -1481,7 +1481,9 @@ name = "grimorio-sync"
 version = "0.1.0"
 dependencies = [
  "grimorio-core",
+ "grimorio-store",
  "grimorio-supabase",
+ "rusqlite",
  "serde",
  "serde_json",
 ]

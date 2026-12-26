@@ -112,7 +112,7 @@ impl Supabase {
     }
 
     /// Lê uma página, com a sessão deste usuário. A tabela que não deixa ler volta vazia, sem
-    /// erro.
+    /// erro. Se ele saiu ou outro entrou enquanto a resposta vinha, ela é largada.
     pub async fn read<T: DeserializeOwned>(
         &self,
         user: &User,
@@ -139,6 +139,7 @@ impl Supabase {
             self.transport.wait(AFTER_FAILURE * attempt).await;
             attempt += 1;
         };
+        self.stored_of(user)?;
         let rows = serde_json::from_slice(&response.body);
         let rows = rows.map_err(|_| Error::Unreadable("as linhas"))?;
         let total = response.content_range.as_deref().and_then(total);
@@ -147,11 +148,11 @@ impl Supabase {
     }
 
     fn stored(&self) -> Option<Session> {
-        Session::from_text(&self.storage.get()?)
+        Session::from_text(&self.storage.get()?, &self.config.url)
     }
 
     fn save(&self, session: &Session) -> bool {
-        let text = session.to_text();
+        let text = session.to_text(&self.config.url);
         text.is_some_and(|text| self.storage.set(&text))
     }
 

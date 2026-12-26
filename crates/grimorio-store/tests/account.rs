@@ -1356,6 +1356,7 @@ fn what_is_kept_has_the_names_of_the_account(file: &File) {
             name: text("Burn"),
             format: text("modern"),
             notes: text("abc"),
+            notes_cut: false,
             cover: text("c"),
             is_virtual: Some(0),
             order: Some(2),

@@ -224,10 +224,11 @@ Põe no banco o que se leu da conta do site antigo (ADR 0009). Quem lê é o `gr
 - **A pergunta** traz numa resposta só o que entra e o que mudou. `first` é a parte que nunca veio; `new` e `new_decks`, o que entra com o sim; `is_here`, quanto disso já está no banco. Com `confirmation` em `None` não há o que entrar: a tela mostra `changes` e não oferece o sim.
 - **A confirmação** vale para o que a pergunta mostrou. Mudar a escolha na hora do sim traz outra pergunta. Deck que apareceu na conta depois traz outra pergunta, e o que muda aqui também, como no backup.
 - **`changes` diz o que mudou na conta desde que veio**, e a tela usa essas palavras: a comparação é com a linha como entrou, e não com a última leitura, então a mesma mudança aparece de novo na vez seguinte. Nada disso entra. `cards` só conta os decks que estão nos dois lados. O que o site antigo completa sozinho e a ordem da tela não contam como mudança.
+- **`unknown_notes`** são os decks em que as anotações não couberam, agora ou quando vieram. Não dá para saber se elas mudaram, e a tela diz isso: "Não dá para saber se as anotações de X mudaram." Só por elas o deck não entra em `changed_decks`; o resto dele se compara como sempre. A mesma conta, lida de novo, dá a mesma resposta. No resumo, ele conta como deck que tinha anotações.
 - **`deleted_here`** são os decks que vieram, foram apagados aqui e continuam na conta. Não voltam, e ainda não há chamada para trazê-los de novo: a tela não oferece isso.
 - **`emptied`** são tabelas que tinham linhas e vieram vazias. A tela diz que a conta não as mostrou, e não que foram apagadas: o acesso negado se parece com isso. Pelo mesmo motivo, `Empty` não prova uma conta vazia.
 - Deck de nome igual ao de um daqui entra como "Nome (2)", e `renamed_from` diz. Depois da primeira vez, vêm só as etiquetas que os decks novos usam. A etiqueta da conta se acha nesta ordem: pelo id dela na conta, se já veio e continua aqui, ainda que tenha mudado de nome; depois pelo nome, como no backup; sem nenhum dos dois, entra, com chave nova se a dela aqui é de outro nome. Na que já existe ficam o nome e a cor daqui.
-- **O aparelho guarda uma cópia de cada linha que veio** na tabela `account_rows`, com os nomes das colunas da conta. Das anotações dos decks fica só a soma, e não o texto. É ela que diz o que já veio. Fica só neste aparelho, e sair da conta ou trocar de conta não a apaga.
+- **O aparelho guarda uma cópia de cada linha que veio** na tabela `account_rows`, com os nomes das colunas da conta. Das anotações dos decks fica só a soma, e não o texto. Das que não couberam, fica a marca de que não se sabe. É ela que diz o que já veio. Fica só neste aparelho, e sair da conta ou trocar de conta não a apaga.
 - Os limites são os do backup: 500 mil linhas, 5 mil decks, 5 mil locais, 5 mil etiquetas, textos de 10 mil letras e anotações de 1 MB. Um erro obriga a começar de novo, menos a escolha que a conta não tem: as linhas continuam à espera.
 
 ### `CardSearch`
@@ -394,6 +395,8 @@ Cliente do Supabase: entra na conta, mantém a sessão e lê tabelas. Não grava
 
 - Senha, chave, sessão, e-mail, corpo de resposta e valor de consulta não aparecem em `Debug` nem em mensagem de erro. Do servidor, só passa o código do erro, e só se tiver forma de código.
 - A sessão é renovada 90 segundos antes de vencer, contando o tempo desde que chegou, pelo relógio do aparelho: hora errada não atrapalha. Se o servidor disser antes que venceu, renova uma vez e pede de novo.
+- A sessão guardada diz de que projeto é. Se o programa passa a ser montado com outro endereço, ela não vale: não há ninguém dentro, e nada dela vai ao servidor novo.
+- Se o usuário sai, ou outro entra, enquanto a resposta de uma leitura vinha, ela é largada: `SignedOut` ou `OtherUser`.
 - A sessão guardada só é apagada ao sair ou quando o servidor diz que ela acabou. Sem rede, ou com outra resposta no caminho, fica.
 - Duas abas: se a sessão guardada mudou durante a renovação, vale a guardada.
 - Uma leitura sem resposta ou com erro 5xx é pedida até três vezes. Entrar e renovar, uma só.
@@ -407,7 +410,10 @@ A conta do site antigo (ADR 0009). Dela, só lê.
 
 `download` devolve a `Account` inteira ou um erro, nunca uma parte: decks, cartas, coleção, locais, etiquetas e cartas usadas em vários decks, cada linha com o `id` que tem na conta e na forma `Raw...` que `grimorio-core::import` confere.
 
-- Só pede as colunas usadas, em páginas pela chave. Se a contagem não fecha, `Incomplete`; linha de outro usuário, `NotYours`.
+- Só pede as colunas usadas, em páginas pela chave. Linha de outro usuário, `NotYours`. Se a contagem não fecha, ou se uma página diz que há menos linhas do que faltava na anterior, lê tudo mais uma vez; na segunda, `Incomplete`. Uma tabela lida pela metade nunca passa por inteira.
+- A página que não cabe numa resposta (`TooBig`) é pedida em pedaços de dez linhas, e depois de uma.
+- **Anotações que não cabem:** o deck que não cabe sozinho, ou que tem mais de 1 MB de anotações, vem sem elas e com o resto, cartas inclusive. O nome dele vai em `Account::cut_notes`, e a tela diz: "As anotações de X são grandes demais e não foram lidas. O deck entra sem elas." Se ele muda entre os pedidos, a leitura recomeça. A mudança só nas anotações, nesse intervalo, não se percebe.
+- Outra linha que não cabe é `RowTooBig`, com a tabela e a chave, e nada entra. A chave não sai no texto do erro nem no `Debug`: em `multi_deck` ela é o nome da carta.
 - Os limites são os do backup: 500 mil linhas ao todo, e 5 mil decks, 5 mil locais e 5 mil etiquetas. Acima disso, `TooMany`, sem ler o resto.
 - As tabelas não são lidas no mesmo instante. Carta sem o deck dela, ou coleção sem o local, faz ler tudo mais uma vez. Se continuar assim na segunda leitura, a linha vai como está, e não é erro: quem grava conta essas linhas e avisa.
 - Lista vazia não prova conta vazia: a tabela que nega o acesso também volta sem linhas. A tela não pode dizer que a conta está vazia sem essa ressalva.

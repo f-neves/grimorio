@@ -15,8 +15,8 @@ use grimorio_core::backup::{
 use grimorio_core::collection::ImportId;
 use grimorio_core::import::{
     Import, ImportChoice, ImportConfirmation, ImportContent, ImportDone, ImportLine, ImportOverlap,
-    ImportTotals, MOST_NAMED, MOST_ROWS, RawCard, RawDeck, RawImport, RawLine, RawLocation,
-    RawOwned, RawShared, RawTag, is_scryfall_id, scryfall_id, uuid,
+    ImportTotals, MOST_NAMED, MOST_NOTES, MOST_ROWS, RawCard, RawDeck, RawImport, RawLine,
+    RawLocation, RawOwned, RawShared, RawTag, is_scryfall_id, scryfall_id, uuid,
 };
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::normalize_name;
@@ -37,8 +37,6 @@ const MOST_CATALOG: u64 = 1_000_000;
 /// O maior texto que se aceita num campo, em letras. Só as anotações dos decks podem ter
 /// mais: delas só se conta se existem, e lê-se um pedaço.
 pub(crate) const MOST_TEXT: usize = 10_000;
-/// O maior tamanho das anotações de um deck, em bytes.
-pub(crate) const MOST_NOTES: u32 = 1_000_000;
 /// Bytes de um campo ou de uma linha, de qualquer tabela: um só entraria inteiro na memória.
 const MOST_FIELD: i32 = 8_000_000;
 /// Páginas do arquivo na memória, em KiB. É o padrão do SQLite, que o arquivo pode trocar.
@@ -767,6 +765,7 @@ fn read_rows(file: &Connection) -> Outcome<RawImport> {
                 name: row.text(1),
                 format: row.text(2),
                 notes: row.text(3),
+                notes_cut: false,
                 cover: row.text(4),
                 is_virtual: row.number(5),
                 order: row.number(6),
