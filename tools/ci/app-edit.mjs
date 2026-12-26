@@ -11,7 +11,7 @@
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import {
-  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, counted, cutsDuring, enter, grouped, heading, isSheetOpen, makeFile, nameOf, openCard, pick, proves, reach, restoring, said, same, sameRows, tapAt, touch, touchButton, turn, withRow, write,
+  BAR, BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, counted, cutsDuring, enter, grouped, heading, isSheetOpen, makeFile, nameOf, openCard, pick, proves, reach, restoring, said, same, sameRows, tapAt, toScreen, touch, touchButton, turn, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, dialogs, prove, run, shell, shot, stop, until } = device;
@@ -21,7 +21,7 @@ const FILE = 'ensaio-editar.db';
 // --- O arquivo ---
 
 /** Cada passo muda as suas cartas, e a mudança fica: um não depende do que o outro deixou. */
-const [ONE, PART, JOINED, JOINED_PART, REAL, SAME, SHINY, WORN, TAGGED, BARE, PRINTED, AWAY, LARGE, TWICE] = [5, 8, 12, 13, 15, 20, 21, 22, 25, 26, 30, 31, 33, 36].map(nameOf);
+const [ONE, PART, JOINED, JOINED_PART, REAL, SAME, SHINY, WORN, TAGGED, BARE, PRINTED, AWAY, LARGE, TWICE, COVERED] = [5, 8, 12, 13, 15, 20, 21, 22, 25, 26, 30, 31, 33, 36, 38].map(nameOf);
 /** O que foge do comum, pelo número da carta. */
 const SPECIAL = {
   5: { quantity: 3, finish: 'foil', condition: 'DMG', trade: 1, tags: '["removal","ramp"]' },
@@ -31,7 +31,7 @@ const SPECIAL = {
   22: { quantity: 3, finish: 'etched', condition: 'HP', proxy: 1, tags: '["draw"]' },
   25: { quantity: 2, tags: '["ramp","draw"]' }, 26: { quantity: 1 },
   30: { quantity: 3, condition: 'SP', trade: 1, tags: '["draw"]' }, 31: { quantity: 2 },
-  33: { quantity: 4, tags: '["ramp"]' }, 36: { quantity: 4 },
+  33: { quantity: 4, tags: '["ramp"]' }, 36: { quantity: 4 }, 38: { quantity: 4 },
 };
 /** As que morrem ao mudar uma cópia de quatro, uma por volta. */
 const DYING = 45;
@@ -416,7 +416,7 @@ await prove(out, apart({
   'a janela com o teclado aberto e com o aparelho girado': restoring(() => windowFits('1.0')),
   'e também com a letra 2,0': restoring(() => windowFits('2.0')),
   'toques em dobro ao abrir a janela, ao escolher e ao gravar fazem uma mudança só': async () => {
-    const notes = [];
+    const [notes, wrong] = [[], []];
     await enter(HOME);
     const { rows: before } = bank();
     const row = find(before, TWICE);
@@ -441,12 +441,13 @@ await prove(out, apart({
       notes.push(await tapFast(what, await aim(what, `button(${JSON.stringify(what)})`), times));
       await said(words);
       sameRows(`"${what}", ${times} toques`, bank().rows, after, before);
-      same(`"${what}", ${times} toques, as janelas`, await dialogs(), 1);
-      same(`"${what}", ${times} toques, a carta`, await run(`document.querySelector('dialog[open]').ariaLabel`), TWICE);
+      const shown = await run(`[...document.querySelectorAll('dialog[open]')].map((one) => one.ariaLabel).join(' e ')`);
+      if (shown !== TWICE) wrong.push(`"${what}", ${times} toques: gravou uma vez, e ficou aberto "${shown}", em vez da carta`);
       await touchButton('Desfazer');
       await said('Desfeito');
       sameRows(`"${what}", desfeito`, bank().rows, before);
       await sleep(SETTLES);
+      if (!(await dialogs())) await openCard(row);
     };
     for (const times of [2, 3]) {
       await openEdit('Condição');
@@ -456,7 +457,68 @@ await prove(out, apart({
       await touchButton('Ramp');
       await saves('Gravar', times, `${TWICE}: com Ramp`, withRow(before, row, { tags: '["ramp"]' }));
     }
+    if (wrong.length) throw new Error(`${wrong.join('; ')}. ${notes.join('; ')}`);
     return notes.join('; ');
+  },
+  'o segundo toque num valor não aperta o botão da carta que estava embaixo dele': async () => {
+    const boxes = (finds) => run(`[${finds.map(([label, find]) => `[${JSON.stringify(label)}, ${find}]`).join(', ')}].filter(([, one]) => one).map(([label, one]) => { const { left, top, right, bottom } = one.getBoundingClientRect(); return { label, box: [left, top, right, bottom] }; })`);
+    const [wrong, notes] = [[], []];
+    await enter(HOME);
+    await openCard(find(bank().rows, COVERED));
+    // A barra do desfazer também fica embaixo.
+    await change('Para troca', 'Pôr para troca');
+    await said('agora para troca');
+    await sleep(SETTLES);
+    const under = await boxes(named('Mover', 'Editar', 'Remover', 'Desfazer', 'Fechar').map(([label, find]) => [label.slice(1, -1), find]));
+    same('os botões da carta', under.map(({ label }) => label).join(', '), 'Mover, Editar, Remover, Desfazer, Fechar');
+    const left = new Set(under.map(({ label }) => label));
+    const kinds = {
+      'Condição': { 'NM · Praticamente nova': { condition: 'NM' }, [SP]: { condition: 'SP' }, [MP]: { condition: 'MP' }, [HP]: { condition: 'HP' }, 'DMG · Danificada': { condition: 'DMG' } },
+      'Acabamento': { Comum: { finish: 'nonfoil' }, Foil: { finish: 'foil' }, Etched: { finish: 'etched' } },
+      'Proxy': { 'É proxy': { proxy: 1 }, 'É carta de verdade': { proxy: 0 } },
+      'Para troca': { 'Pôr para troca': { for_trade: 1 }, 'Tirar da troca': { for_trade: 0 } },
+    };
+    for (const [kind, values] of Object.entries(kinds)) {
+      for (let isMore = true; isMore && left.size; ) {
+        isMore = false;
+        await openEdit(kind);
+        const rows = await boxes(Object.keys(values).map((value) => [value, `button(${JSON.stringify(value)})`]));
+        const pairs = rows.flatMap(({ label: value, box }) => under.filter(({ label }) => left.has(label)).map(({ label, box: other }) => {
+          const [x, y, right, bottom] = [Math.max(box[0], other[0]), Math.max(box[1], other[1]), Math.min(box[2], other[2]), Math.min(box[3], other[3])];
+          return { value, label, isOver: right - x > 8 && bottom - y > 8, at: [(x + right) / 2, (y + bottom) / 2] };
+        })).filter(({ isOver }) => isOver);
+        if (!pairs.length) {
+          await touchButton('Cancelar');
+          await isShut();
+          await sleep(SETTLES);
+          break;
+        }
+        const [{ value, label, at }] = pairs;
+        left.delete(label);
+        isMore = true;
+        const { rows: before } = bank();
+        const what = `"${value}", com "${label}" embaixo`;
+        notes.push(await tapFast(what, toScreen(...at), 2));
+        const { rows: now } = bank();
+        const shown = await run(`[...document.querySelectorAll('dialog[open]')].map((one) => one.ariaLabel).join(' e ')`);
+        try {
+          sameRows('o banco', now, withRow(before, find(before, COVERED), values[value]));
+          same('as janelas', shown, COVERED);
+        } catch (error) {
+          wrong.push(`${what}: ${error.message}; a barra diz "${await run(BAR)}"`);
+          await shot(`embaixo-${label}`);
+          if (!now.some(({ name }) => name === COVERED)) throw new Error(wrong.join('; '));
+          await enter(HOME);
+          await openCard(find(now, COVERED));
+          await change('Para troca', find(now, COVERED).for_trade ? 'Tirar da troca' : 'Pôr para troca');
+          await sleep(SETTLES);
+        }
+      }
+    }
+    if (wrong.length) throw new Error(wrong.join('; '));
+    const note = `${notes.join('; ')}${left.size ? `; nenhum valor fica em cima de ${[...left].join(', ')}` : ''}`;
+    if (!notes.length) throw new device.Unproven(note);
+    return note;
   },
   'morto no meio de mudar 1 de 4 cópias: inteiro ou nada': async () => {
     const { note } = await cutsDuring(14, 3, [0, 400, 1_500, 800, 3_000, 200, 5_000], async (lap) => {
