@@ -1037,8 +1037,9 @@ const last = {
     // A cada passo, um toque: um deles cai enquanto a fila confere a segunda.
     let tapped = 0;
     for (let left = 100; left && refused === before; left -= 1) {
+      // O toque vem antes do passo: numa máquina lenta, um passo só pode ir até a recusa.
+      if ((await t.run(`ui.sign('Noventa', 'Uma a menos')`)) && refused === before) tapped += 1;
       await t.run('gate.part()');
-      if (refused === before && (await t.run(`ui.sign('Noventa', 'Uma a menos')`))) tapped += 1;
       await t.sleep(30);
     }
     expect('houve toques antes da recusa', true, tapped > 0);
@@ -1614,6 +1615,8 @@ const editing = {
     /** Tira a última e continua tocando, até algo abrir. Diz a que horas cada toque veio. */
     const pound = async (gap, times) => {
       await t.until('os sinais', `(() => { const line = ui.line('Epsilon'); const one = line?.querySelector('.card-quantity'); one?.click(); return !!one; })()`);
+      // No meio da tela: embaixo, a barra do desfazer tomaria o lugar da linha.
+      await t.run(`ui.line('Epsilon').scrollIntoView({ block: 'center' })`);
       await t.sleep(300);
       // Todo toque, antes de a página o ver.
       await t.run(`(() => {
