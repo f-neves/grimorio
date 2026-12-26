@@ -446,7 +446,7 @@ async function windowStands(scale) {
   const { rows: before } = bank();
   await openCard(WINDOW);
   await openSheet();
-  await touch('"Uma a menos"', `document.querySelector('dialog.sheet[open] .stepper button')`);
+  await touch('"Uma a menos"', `document.querySelector('dialog.sheet[open] .stepper [aria-label="Uma a menos"]')`);
   await until('o número de cópias não mudou', async () => (await sheet()).includes('cópias 3'), 5_000);
   const wanted = await sheet();
   const process = pid();
@@ -618,7 +618,7 @@ await prove(out, apart(onlyTyped({
     change: async () => {
       await openCard(SPLIT);
       await openSheet();
-      await touch('"Uma a menos"', `document.querySelector('dialog.sheet[open] .stepper button')`, 3);
+      await touch('"Uma a menos"', `document.querySelector('dialog.sheet[open] .stepper [aria-label="Uma a menos"]')`, 3);
       await until('não ficou em 1 cópia', async () => (await sheet()).includes('cópias 1'), 5_000);
       await choose(SHELF);
     },
@@ -669,14 +669,14 @@ await prove(out, apart(onlyTyped({
     const had = total(before);
     await openCard(RACED);
     await openSheet();
-    await touch('"Uma a menos"', `document.querySelector('dialog.sheet[open] .stepper button')`, 2);
+    await touch('"Uma a menos"', `document.querySelector('dialog.sheet[open] .stepper [aria-label="Uma a menos"]')`, 2);
     await until('não ficou em 2 cópias', async () => (await sheet()).includes('cópias 2'), 5_000);
     const place = await aim(`"${SHELF}"`, `button(${JSON.stringify(SHELF)})`);
     await watch();
     const { isFree } = await hold(HELD);
     tapAt(place);
     await until('a janela de mover não fechou', async () => !(await isSheetOpen()), 5_000);
-    const plus = `document.querySelector('dialog[open] .line-steps button:last-child')`;
+    const plus = `button('Uma a mais')`;
     // Desligado ou não, o dedo vai nele.
     const spot = await aim('"Uma a mais"', plus, true);
     const shown = await run(NUMBER);
