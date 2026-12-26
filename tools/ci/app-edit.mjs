@@ -12,7 +12,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, closeList, counted, cutsDuring, deliberate, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, pick, proves, reach, reaches, restoring, said, same, sameRows, select, tapAt, tapFast, tapOnList, toScreen, touch, touchButton, turn, withRow, write,
+  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, closeList, counted, cutsDuring, deliberate, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, pick, proves, reach, reaches, restoring, said, same, sameRows, select, tapAt, tapFast, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, dialogs, prove, run, shell, shot, stop, until } = device;
@@ -356,12 +356,14 @@ await prove(out, apart({
     const list = `top().querySelector('.field-label select')`;
     const menu = await box(inMenu('Edição'));
     await touch('"Edição"', inMenu('Edição'));
-    const isReady = () => until('as edições não vieram', () => run(`${list}?.options.length === 3`), 60_000);
+    const isReady = () => until('as edições não vieram', () => run(`${list}?.options.length === 3`), 20_000).catch(async (error) => {
+      throw new Error(`${error.message}. Aberto: ${await windows()}: ${(await says()).slice(0, 300)}. Até aqui: ${[...wrong, ...notes].join('; ')}`);
+    });
     await isReady();
     await sleep(SETTLES);
     const lists = await run(`[...top().querySelectorAll('.field-label')].map((one) => ({ label: one.querySelector('span').textContent, box: (({ left, top, right, bottom }) => [left, top, right, bottom])(one.querySelector('select').getBoundingClientRect()) }))`);
-    const says = () => run(`[...top().querySelectorAll('.field-label')].map((one) => one.querySelector('select').selectedOptions[0].text).join(' | ')`);
-    const defaults = await says();
+    const chosen = () => run(`[...top().querySelectorAll('.field-label')].map((one) => one.querySelector('select').selectedOptions[0].text).join(' | ')`);
+    const defaults = await chosen();
     const pairs = lists.flatMap(({ label, box: over }) => {
       const [x, y, right, bottom] = [Math.max(menu[0], over[0]), Math.max(menu[1], over[1]), Math.min(menu[2], over[2]), Math.min(menu[3], over[3])];
       return right - x > 8 && bottom - y > 8 ? [{ label, at: [(x + right) / 2, (y + bottom) / 2] }] : [];
@@ -373,19 +375,30 @@ await prove(out, apart({
       for (const [times, pause] of [[2, 0], [2, 0.08], [2, 0.15], [2, 0.25], [3, 0.12], [3, 0.2]]) {
         await sleep(SETTLES);
         await openEdit();
-        const { note, isListOpen } = await tapOnList(`onde fica "${label}"`, toScreen(...at), times, pause);
+        const { note, isListOpen, own } = await tapOnList(`onde fica "${label}"`, toScreen(...at), times, pause);
         const bad = [];
         if (isListOpen) {
           bad.push('a lista do Android abriu');
           await shot('sobrou-na-edicao');
-          await closeList();
+          await closeList(own);
         }
-        await isReady();
-        if ((await says()) !== defaults) bad.push(`a janela ficou com ${await says()}`);
+        if (await isSheetOpen()) {
+          await isReady();
+          if ((await chosen()) !== defaults) {
+            bad.push(`a janela ficou com ${await chosen()}`);
+            await shot('mudou-na-edicao');
+          }
+        } else {
+          bad.push(`a janela fechou, e ficou aberto "${await windows()}"`);
+          await shot('fechou-a-edicao');
+        }
         if (bad.length) wrong.push(`${note}: ${bad.join('; ')}`);
         else notes.push(note);
-        await touchButton('Cancelar');
-        await isShut();
+        if (await isSheetOpen()) {
+          await touchButton('Cancelar');
+          await isShut();
+        }
+        if (!(await dialogs())) await openCard(find(before, PRINTED));
       }
     }
     const plain = (rows) => rows.map((row) => ({ ...row, oracle_id: null }));

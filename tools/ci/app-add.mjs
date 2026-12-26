@@ -259,12 +259,12 @@ async function leftoverOnChoice(needed) {
   for (const [times, pause] of [...RHYTHMS, [3, 0.2]]) {
     for (const { label, at, name } of pairs) {
       await sleep(SETTLES);
-      const { note, isListOpen } = await tapOnList(`"${name}", onde fica ${label}`, toScreen(...at), times, pause);
+      const { note, isListOpen, own } = await tapOnList(`"${name}", onde fica ${label}`, toScreen(...at), times, pause);
       const bad = [];
       if (isListOpen) {
         bad.push('a lista do Android abriu');
         await shot(`sobrou-${label.replaceAll('"', '')}`);
-        await closeList();
+        await closeList(own);
       }
       const open = await windows();
       if (open !== `Adicionar carta e ${name}`) bad.push(`ficou aberto "${open}"`);

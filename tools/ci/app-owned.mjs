@@ -459,23 +459,27 @@ export async function tapFast(what, spot, times, pause) {
   if (taps.at(-1) - taps[0] > 550) throw new device.Unproven(`o Android não tocou depressa: ${what}, a ${gap} ms um do outro`);
   return `${what}: ${times} toques, a até ${gap} ms`;
 }
+/** A janela do Android que recebe os toques. A lista de um campo é outra, por cima da do aplicativo. */
+const front = () => /mCurrentFocus=Window\{(\w+)/.exec(shell('dumpsys window'))?.[1] ?? 'nenhuma';
 /**
  * Toques em dobro que abrem uma janela, no ponto em que ela põe uma das suas listas. Devolve o que a
- * página viu e se a lista do Android ficou aberta: com ela na frente, a página perde o foco, e os
- * toques seguintes não chegam a ela.
+ * página viu e se a lista do Android ficou aberta: os toques que vão para ela não chegam à página.
  */
 export async function tapOnList(what, spot, times, pause) {
   await countTaps();
+  const own = front();
   tapAt(spot, times, pause);
   await sleep(3_000);
-  const { taps: seen, isFocused } = await run('({ taps, isFocused: document.hasFocus() })');
-  return { note: `${what}: ${times} toques${pause ? ` a cada ${pause * 1_000} ms` : ''}, ${seen.length} na página${isFocused ? '' : ', e a lista do Android aberta'}`, isListOpen: !isFocused };
+  const isListOpen = front() !== own;
+  const seen = await run('taps');
+  const note = `${what}: ${times} toques${pause ? ` a cada ${pause * 1_000} ms` : ''}, ${seen.length} na página${seen.length > 1 ? ` em ${seen.at(-1) - seen[0]} ms` : ''}`;
+  return { note, isListOpen, own };
 }
-/** Fecha a lista do Android, se está aberta. */
-export async function closeList() {
-  if (await run('document.hasFocus()')) return;
+/** Fecha a lista do Android que o toque abriu. */
+export async function closeList(own) {
   back();
-  await until('a lista do Android não fechou', () => run('document.hasFocus()'), 10_000);
+  await until('a lista do Android não fechou', () => front() === own, 10_000);
+  await sleep(500);
 }
 /** Os botões com estes nomes, cada um com o que o acha na página. */
 export const named = (...labels) => labels.map((label) => [`"${label}"`, `button(${JSON.stringify(label)})`]);
