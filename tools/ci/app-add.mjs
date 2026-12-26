@@ -12,7 +12,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  BAR, HOME, NEW, PLACES, RHYTHMS, SETTLES, aim, bank, bring, calibrate, closeList, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
+  BAR, HOME, NEW, PLACES, RHYTHMS, SETTLES, aim, bank, bring, calibrate, clickTimes, closeList, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, ask, back, dialogs, prove, run, shell, shot, stop, until } = device;
@@ -272,8 +272,14 @@ async function leftoverOnChoice(needed) {
         await isReady();
         const now = await choices();
         if (now !== defaults) {
-          bad.push(`a janela ficou com ${now}`);
+          bad.push(`a janela ficou com ${now}; ${await clickTimes()}`);
           await shot(`mudou-${label.replaceAll('"', '')}`);
+          if (await run(`button('Adicionar').disabled || button('Adicionar').ariaDisabled === 'true'`)) {
+            bad.push('"Adicionar" está desligado');
+            await closeAll();
+          }
+        }
+        if (now !== defaults && (await isSheetOpen())) {
           // O que a pessoa gravaria, sem reparar.
           await touchButton('Adicionar');
           await isBack();

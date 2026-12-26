@@ -445,8 +445,18 @@ export const SETTLES = 900;
 export async function countTaps() {
   await run(`(() => {
     window.taps = [];
+    window.handled = [];
     window.tapping ??= addEventListener('pointerdown', (event) => taps.push(Math.round(event.timeStamp)), true) ?? true;
+    // Quando o dedo tocou, e quando a página tratou o clique: ocupada, ela o trata bem depois.
+    window.clicking ??= addEventListener('click', (event) => handled.push([event.timeStamp, performance.now()].map(Math.round)), true) ?? true;
   })()`);
+}
+/** Os cliques, em ms desde que a página tratou o primeiro: quando o dedo tocou, e quando ela os tratou. */
+export async function clickTimes() {
+  const all = await run('handled');
+  if (!all.length) return 'nenhum clique na página';
+  const [, start] = all[0];
+  return `cliques, contados de quando a página tratou o primeiro: ${all.map(([touched, seen]) => `dedo ${touched - start}, página ${seen - start}`).join('; ')}`;
 }
 /** Toca `times` vezes no mesmo ponto. Só vale se o Android tocou depressa. */
 export async function tapFast(what, spot, times, pause) {
