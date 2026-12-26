@@ -142,6 +142,56 @@ const KINDS = ['Condição', 'Acabamento', 'Edição', 'Etiquetas', 'Proxy', 'Pa
 /** Os que a carta em NM pode escolher. */
 const VALUES = ['SP · Pouco usada', 'MP · Usada', 'HP · Muito usada', 'DMG · Danificada'];
 const [SP, MP, HP] = VALUES;
+/** Tudo na janela de editar fica ao alcance do dedo, e ela grava com o teclado aberto e deitada. */
+async function windowFits(scale) {
+  await stop();
+  shell(`settings put system font_scale ${scale}`);
+  await sleep(3_000);
+  const menu = KINDS.map((kind) => [`"${kind}"`, inMenu(kind)]);
+  const steps = [['o campo das cópias', COUNT], ['"Uma a menos"', inSheet('.stepper [aria-label="Uma a menos"]')], ['"Uma a mais"', inSheet('.stepper [aria-label="Uma a mais"]')]];
+  const form = [...steps, ...named(...VALUES, 'Cancelar')];
+  const tags = named(...Object.values(TAGS), 'Cancelar', 'Gravar');
+  for (const [side, what] of [[0, 'de pé'], [1, 'deitado']]) {
+    await enter(HOME);
+    const { rows: before } = bank();
+    const row = find(before, LARGE);
+    await openCard(row);
+    await openEdit();
+    if (side) {
+      await turn(side);
+      await calibrate();
+    }
+    same(`${what}, a janela`, await heading(), `Editar ${LARGE}`);
+    await reaches(`o menu, ${what}`, [...menu, ...named('Cancelar')]);
+    await shot(`letra-${scale}-menu-${side}`);
+    await touch('"Etiquetas"', inMenu('Etiquetas'));
+    await inForm('Etiquetas');
+    await sleep(SETTLES);
+    await reaches(`as etiquetas, ${what}`, tags);
+    await shot(`letra-${scale}-etiquetas-${side}`);
+    await touchButton('Cancelar');
+    await isShut();
+    await sleep(SETTLES);
+    await openEdit('Condição');
+    await reaches(`a condição, ${what}`, form);
+    if (side) await copies(1);
+    else {
+      // O teclado fica aberto até o toque que grava.
+      await write(COUNT, '1');
+      if (await run('visualViewport.height > screen.height * 0.8')) throw new device.Unproven('o teclado do Android não abriu');
+      await reaches(`a condição, ${what} e com o teclado`, form);
+    }
+    await shot(`letra-${scale}-condicao-${side}`);
+    await choose(SP);
+    await said(`${LARGE}, 1 cópia: agora SP`);
+    sameRows(`${what}, gravado`, bank().rows, splitOff(before, row, 1, { condition: 'SP' }), before);
+    await sleep(SETTLES);
+    await touchButton('Desfazer');
+    await said('Desfeito');
+    sameRows(`${what}, desfeito`, bank().rows, before);
+  }
+  return 'de pé, também com o teclado, e deitado: o menu, as cópias, os valores, as etiquetas e "Gravar" ao alcance do dedo';
+}
 
 // --- Os toques em dobro ---
 
@@ -363,55 +413,8 @@ await prove(out, apart({
     if (net.unknown.length) throw new Error(`pedidos que a rede de mentira não conhece: ${[...new Set(net.unknown)].slice(0, 3).join(' ; ')}`);
     return `${net.names} pedidos do nome e ${net.editions} das edições; 1 de 3 foi para a BRI 88 em Foil, e as 3 para a ALT 77`;
   },
-  'letra 2,0: a janela com o teclado aberto e com o aparelho girado': restoring(async () => {
-    await stop();
-    shell('settings put system font_scale 2.0');
-    await sleep(3_000);
-    const menu = KINDS.map((kind) => [`"${kind}"`, inMenu(kind)]);
-    const steps = [['o campo das cópias', COUNT], ['"Uma a menos"', inSheet('.stepper [aria-label="Uma a menos"]')], ['"Uma a mais"', inSheet('.stepper [aria-label="Uma a mais"]')]];
-    const form = [...steps, ...named(...VALUES, 'Cancelar')];
-    const tags = named(...Object.values(TAGS), 'Cancelar', 'Gravar');
-    for (const [side, what] of [[0, 'de pé'], [1, 'deitado']]) {
-      await enter(HOME);
-      const { rows: before } = bank();
-      const row = find(before, LARGE);
-      await openCard(row);
-      await openEdit();
-      if (side) {
-        await turn(side);
-        await calibrate();
-      }
-      same(`${what}, a janela`, await heading(), `Editar ${LARGE}`);
-      await reaches(`o menu, ${what}`, [...menu, ...named('Cancelar')]);
-      await shot(`letra-2-menu-${side}`);
-      await touch('"Etiquetas"', inMenu('Etiquetas'));
-      await inForm('Etiquetas');
-      await sleep(SETTLES);
-      await reaches(`as etiquetas, ${what}`, tags);
-      await shot(`letra-2-etiquetas-${side}`);
-      await touchButton('Cancelar');
-      await isShut();
-      await sleep(SETTLES);
-      await openEdit('Condição');
-      await reaches(`a condição, ${what}`, form);
-      if (side) await copies(1);
-      else {
-        // O teclado fica aberto até o toque que grava.
-        await write(COUNT, '1');
-        if (await run('visualViewport.height > screen.height * 0.8')) throw new device.Unproven('o teclado do Android não abriu');
-        await reaches(`a condição, ${what} e com o teclado`, form);
-      }
-      await shot(`letra-2-condicao-${side}`);
-      await choose(SP);
-      await said(`${LARGE}, 1 cópia: agora SP`);
-      sameRows(`${what}, gravado`, bank().rows, splitOff(before, row, 1, { condition: 'SP' }), before);
-      await sleep(SETTLES);
-      await touchButton('Desfazer');
-      await said('Desfeito');
-      sameRows(`${what}, desfeito`, bank().rows, before);
-    }
-    return 'de pé, também com o teclado, e deitado: o menu, as cópias, os valores, as etiquetas e "Gravar" ao alcance do dedo';
-  }),
+  'a janela com o teclado aberto e com o aparelho girado': restoring(() => windowFits('1.0')),
+  'e também com a letra 2,0': restoring(() => windowFits('2.0')),
   'toques em dobro ao abrir a janela, ao escolher e ao gravar fazem uma mudança só': async () => {
     const notes = [];
     await enter(HOME);
