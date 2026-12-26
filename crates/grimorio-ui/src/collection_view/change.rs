@@ -604,12 +604,18 @@ async fn run() {
             let next = jobs.queue.pop_front().zip(jobs.bank.clone());
             jobs.is_running = next.is_some();
             let (ask, bank) = next?;
+            // Dois toques que se anulam não têm o que gravar.
+            if matches!(&ask.change, Change::Count { from, to, .. } if from == to) {
+                return Some(None);
+            }
             let is_late = jobs.is_late(&ask);
             jobs.now = (!is_late).then(|| ask.change.clone());
-            Some((ask, bank, is_late, jobs.shelves.clone()))
+            Some(Some((ask, bank, is_late, jobs.shelves.clone())))
         });
-        let Some((ask, bank, is_late, shelves)) = next else {
-            return;
+        let (ask, bank, is_late, shelves) = match next {
+            Some(Some(next)) => next,
+            Some(None) => continue,
+            None => return,
         };
         if is_late {
             // Só a que se repete espera atrás de outra. O que ela mudaria já não é o que era.
@@ -820,5 +826,104 @@ pub(super) fn focus_bar() {
     };
     if let Some(bar) = bars.into_iter().find(is_there) {
         focus_in_place(bar);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use grimorio_core::{
+        collection::{
+            CollectionCard, CollectionCardId, Location, LocationId, Shelves, SomeCopies, Totals,
+        },
+        csv::{CardCondition, CardFinish},
+    };
+
+    use super::{Change, Line, Was};
+
+    fn card(id: &str, quantity: u32, location: Option<&str>) -> CollectionCard {
+        CollectionCard {
+            id: CollectionCardId(id.to_owned()),
+            location: location.map(|id| LocationId(id.to_owned())),
+            name: "Opt".to_owned(),
+            quantity,
+            finish: CardFinish::Nonfoil,
+            condition: CardCondition::NearMint,
+            proxy: false,
+            for_trade: false,
+            oracle_id: None,
+            printing_id: None,
+            printing: None,
+            added_at: 0,
+            tags: Vec::new(),
+        }
+    }
+
+    /// Quatro cópias sem local, das quais a mudança cita a linha, e uma na caixa.
+    fn was() -> Was {
+        let totals = |copies| Totals {
+            copies,
+            ..Totals::default()
+        };
+        let shelves = Shelves {
+            unplaced: totals(4),
+            locations: vec![Location {
+                id: LocationId("caixa".to_owned()),
+                name: String::new(),
+                cover: None,
+                priciest: None,
+                totals: totals(1),
+            }],
+            ..Shelves::default()
+        };
+        Was {
+            lines: vec![Line::of(&card("a", 4, None))],
+            shelves: Some(shelves),
+        }
+    }
+
+    fn landed(change: &Change, unplaced: u32, boxed: u32) -> Option<bool> {
+        let now = [card("a", unplaced, None), card("b", boxed, Some("caixa"))];
+        change.landed(&was(), &now[usize::from(unplaced == 0)..])
+    }
+
+    #[test]
+    fn a_move_without_an_answer_is_told_by_both_places() {
+        let to = Some(LocationId("caixa".to_owned()));
+        let id = CollectionCardId("a".to_owned());
+        let some = SomeCopies {
+            card: id.clone(),
+            quantity: 1,
+        };
+        let part = Change::Split(some, to.clone());
+        assert_eq!(landed(&part, 3, 2), Some(true));
+        assert_eq!(landed(&part, 4, 1), Some(false));
+        // A origem parece intocada, e o destino diz outra coisa.
+        assert_eq!(landed(&part, 4, 2), None);
+        assert_eq!(landed(&part, 3, 1), None);
+
+        let all = Change::Move(vec![id], to);
+        assert_eq!(landed(&all, 0, 5), Some(true));
+        assert_eq!(landed(&all, 0, 1), None);
+        assert_eq!(landed(&all, 4, 1), Some(false));
+        // Sem as contas de antes não há como dizer.
+        let blind = Was {
+            shelves: None,
+            ..was()
+        };
+        let now = [card("a", 4, None), card("b", 1, Some("caixa"))];
+        assert_eq!(part.landed(&blind, &now), None);
+    }
+
+    #[test]
+    fn a_count_without_an_answer_is_told_by_its_number() {
+        let change = Change::Count {
+            card: CollectionCardId("a".to_owned()),
+            from: 4,
+            to: 5,
+            is_first: true,
+        };
+        assert_eq!(landed(&change, 5, 1), Some(true));
+        assert_eq!(landed(&change, 4, 1), Some(false));
+        assert_eq!(landed(&change, 7, 1), None);
     }
 }

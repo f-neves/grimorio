@@ -153,9 +153,8 @@ pub(super) fn steps(screen: Screen, id: Signal<String>) -> AnyView {
     let field = NodeRef::<html::Input>::new();
     // O que se escreveu e ainda não valeu, e em que carta.
     let typed = StoredValue::new(None::<String>);
-    let take = move || {
-        let line = typed.try_update_value(Option::take).flatten();
-        let Some((line, field)) = line.zip(field.get_untracked()) else {
+    let take = move |line: String| {
+        let Some(field) = field.get_untracked() else {
             return;
         };
         let count = typed_quantity(&field.value());
@@ -175,7 +174,9 @@ pub(super) fn steps(screen: Screen, id: Signal<String>) -> AnyView {
     Effect::new(move || {
         id.track();
         // Trocou de carta com o campo aberto.
-        take();
+        if let Some(line) = typed.try_update_value(Option::take).flatten() {
+            take(line);
+        }
         is_first.set_value(true);
     });
     let step = move |is_more: bool| {
@@ -207,7 +208,10 @@ pub(super) fn steps(screen: Screen, id: Signal<String>) -> AnyView {
                     event.target().set_custom_validity("");
                     typed.set_value(Some(id.get_untracked()));
                 }
-                on:change=move |_| take()
+                on:change=move |_| {
+                    let line = typed.try_update_value(Option::take).flatten();
+                    take(line.unwrap_or_else(|| id.get_untracked()));
+                }
             />
             {sign("Uma a mais", true, "+")}
         </div>

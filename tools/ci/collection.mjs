@@ -192,6 +192,7 @@ function meddle() {
     }
     if (globalThis.learns && call.startsWith('{"Known":{"learn"')) {
       learns.push(send);
+      globalThis.learned = call;
       return undefined;
     }
     const read = () => Object.values(JSON.parse(call).Parts ?? {})[0]?.read;
@@ -464,7 +465,7 @@ const arriving = (lines) => async (browser, origin) => {
     console.log(`passou com ${lines} linhas: ${what}`);
   };
   const press = async (label) => {
-    const button = `[...document.querySelectorAll('dialog[open] button, dialog[open] a')].find((one) => ui.text(one).startsWith('${label}') && !one.disabled)`;
+    const button = `[...document.querySelectorAll('dialog[open] button, dialog[open] a')].find((one) => ui.text(one).startsWith('${label}') && !one.disabled && one.ariaDisabled !== 'true')`;
     await until(`"${label}"`, button, 60_000);
     await run(`${button}.click()`);
   };
@@ -580,7 +581,7 @@ const undoing = async (browser, origin) => {
     console.log(`passou desfazer, ${what}`);
   };
   const press = async (label) => {
-    const button = `[...document.querySelectorAll(document.querySelector('dialog[open]') ? 'dialog[open] :is(button, a)' : 'button')].findLast((one) => ui.text(one).startsWith('${label}') && !one.disabled)`;
+    const button = `[...document.querySelectorAll(document.querySelector('dialog[open]') ? 'dialog[open] :is(button, a)' : 'button')].findLast((one) => ui.text(one).startsWith('${label}') && !one.disabled && one.ariaDisabled !== 'true')`;
     await until(`"${label}"`, button, 60_000);
     await run(`${button}.click()`);
   };
@@ -676,7 +677,7 @@ const undoing = async (browser, origin) => {
 };
 
 /** Muda a coleção grande pela tela, e diz quanto cada toque custa. */
-const changing = (lines) => async (browser, origin) => {
+const changing = (lines, hasData) => async (browser, origin) => {
   browser.listen((message) => {
     const error = errorIn(message);
     if (error && !error.includes('cards.scryfall.io')) errors.push(error);
@@ -686,9 +687,10 @@ const changing = (lines) => async (browser, origin) => {
   await send('Emulation.setFocusEmulationEnabled', { enabled: true });
   for (const area of ['Runtime', 'Log', 'Network']) await send(`${area}.enable`);
   await send('Network.setBlockedURLs', { urls: ['*cards.scryfall.io*'] });
+  const told = `${lines} linhas ${hasData ? 'com' : 'sem'} fichas`;
   const expect = (what, wanted, found) => {
-    if (wanted !== found) throw new Error(`mudar com ${lines} linhas, ${what}:\n    esperava ${wanted}\n    veio     ${found}`);
-    console.log(`passou com ${lines} linhas: ${what}`);
+    if (wanted !== found) throw new Error(`mudar com ${told}, ${what}:\n    esperava ${wanted}\n    veio     ${found}`);
+    console.log(`passou com ${told}: ${what}`);
   };
   // As fichas ficam presas: nenhuma leitura entra na conta.
   await run('globalThis.learns = []');
@@ -699,13 +701,30 @@ const changing = (lines) => async (browser, origin) => {
   const { result } = await send('Runtime.evaluate', { expression: `document.querySelector('[data-backup-field]')` });
   await send('DOM.setFileInputFiles', { files: [withoutData(lines)], objectId: result.objectId });
   for (const label of ['Trazer ', 'Ver minha coleção']) {
-    const button = `[...document.querySelectorAll('dialog[open] button, dialog[open] a')].find((one) => ui.text(one).startsWith('${label}') && !one.disabled)`;
+    const button = `[...document.querySelectorAll('dialog[open] button, dialog[open] a')].find((one) => ui.text(one).startsWith('${label}') && !one.disabled && one.ariaDisabled !== 'true')`;
     await until(`"${label}"`, button, 60_000);
     await run(`${button}.click()`);
   }
   await until('os locais', 'ui.shelves()', 60_000);
   await run(`document.querySelector('.deck-tile a').click()`);
   await until('as linhas', `document.querySelector('.line')`, 60_000);
+  if (hasData) {
+    // As fichas de todas, de uma vez, como o primeiro lote as traz.
+    await until('o primeiro lote', 'learns.length', 60_000);
+    await run(`(() => {
+      const call = JSON.parse(learned);
+      const [one] = call.Known.learn.printings;
+      const id = (at) => 'a0000000-0000-4000-8000-' + String(at + 1).padStart(12, '0');
+      const card = (_, at) => ({ ...one, printing: { ...one.printing, id: id(at), oracle_id: id(at).replace('a', 'b'), name: 'Dragão Ancião ' + String(at + 1).padStart(5, '0') } });
+      call.Known.learn = { printings: Array.from({ length: ${lines} }, card), unknown: [] };
+      globalThis.last = askAgain(JSON.stringify(call));
+    })()`);
+    await until('todas as fichas', 'asked.get(last).end', 60_000);
+    expect('o banco aceita as fichas', '{"Ok":null}', await run('asked.get(last).reply'));
+    await run('globalThis.isOld = true; location.reload()');
+    await until('a página de novo', `!globalThis.isOld && document.querySelector('.line')`, 60_000);
+    await run('globalThis.learns = []');
+  }
   await sleep(1500);
   await run('scrollTo(0, 60000)');
   await sleep(500);
@@ -738,7 +757,7 @@ const changing = (lines) => async (browser, origin) => {
       const bank = [...asked.values()].slice(from).map(({ start, end }) => Math.round(end - start));
       return JSON.stringify({ bank, took, busy: each.reduce((sum, one) => sum + one, 0), longest: Math.max(0, ...each) });
     })()`));
-    console.log(`  ${what}: ${Math.round(took)} ms até a tela dizer; pedidos ao banco: ${bank.join(' + ')} ms; página ocupada por ${Math.round(busy)} ms, ${Math.round(longest)} ms de uma vez`);
+    console.log(`  ${told}, ${what}: ${Math.round(took)} ms até a tela dizer; pedidos ao banco: ${bank.join(' + ')} ms; página ocupada por ${Math.round(busy)} ms, ${Math.round(longest)} ms de uma vez`);
   };
   const bar = `ui.text(document.querySelector('.undo-bar'))`;
   await cost('uma a mais', `labeled('Uma a mais').click()`, `${bar}.includes('de 1 para 2')`);
@@ -756,7 +775,7 @@ const changing = (lines) => async (browser, origin) => {
       await until(what, 'asked.get(last).end', 60_000);
       each.push(Math.round(await run('asked.get(last).end - asked.get(last).start')));
     }
-    console.log(`  ${what}: ${each.join(', ')} ms`);
+    console.log(`  ${told}, ${what}: ${each.join(', ')} ms`);
   };
   const call = (what) => `[...asked.values()].findLast((one) => one.what === '${what}').call`;
   await spend('só a ida e a volta', `${call('set_quantity')}.replace(/("card":")[^"]*/, '$1nenhuma')`);
@@ -769,7 +788,7 @@ const changing = (lines) => async (browser, origin) => {
   expect('nenhuma leitura por causa das mudanças', reads, await run('reads'));
   // Uma mudança no meio de uma leitura, que já tem a linha de antes: ela não volta atrás. Até 5
   // mil linhas a leitura vem de uma vez, e não há meio.
-  if (lines > 5_000) {
+  if (lines > 5_000 && !hasData) {
     await run(`myLine().querySelector('button.card-quantity')?.click()`);
     await until('os sinais', `labeled('Uma a mais')`);
     await run(`(() => {
@@ -803,10 +822,12 @@ try {
   await withChrome(process.argv[2] ?? 'dist', prove);
   for (const lines of [4_000, LINES]) await withChrome(process.argv[2] ?? 'dist', arriving(lines));
   await withChrome(process.argv[2] ?? 'dist', undoing);
-  for (const lines of [4_000, LINES]) await withChrome(process.argv[2] ?? 'dist', changing(lines));
+  for (const lines of [4_000, LINES]) {
+    for (const hasData of [false, true]) await withChrome(process.argv[2] ?? 'dist', changing(lines, hasData));
+  }
   if (runs !== 2) throw new Error('as fichas não foram provadas');
   if (undos !== 1) throw new Error('o desfazer não foi provado');
-  if (changes !== 2) throw new Error('as mudanças não foram provadas');
+  if (changes !== 4) throw new Error('as mudanças não foram provadas');
   if (!hasRun) throw new Error('não rodou');
   if (errors.length) throw new Error(`erros no console: ${errors.join('; ')}`);
 } catch (error) {

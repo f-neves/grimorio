@@ -14,7 +14,7 @@ import { errorIn, openTab, sleep, withChrome } from './chrome.mjs';
 const SCHEMA = new URL('../../crates/grimorio-store/tests/backup-antigo/esquema.sql', import.meta.url);
 const [dist = 'dist', chosen] = process.argv.slice(2);
 const seeds = chosen ? [Number(chosen)] : [1, 2, 3, 4].map((n) => (Date.now() + n) % 1_000_000);
-const STEPS = 60;
+const STEPS = 100;
 
 const work = mkdtempSync(join(tmpdir(), 'corrida-'));
 process.on('exit', () => rmSync(work, { recursive: true, force: true }));
@@ -290,6 +290,8 @@ const CARDS = [
 /** Escolhe quantas cópias vão, na janela de mover. */
 const part = (count) => `(() => {
   const field = ui.top().querySelector('.stepper input');
+  // A carta de uma cópia só, e várias cartas, não têm quantas escolher.
+  if (!field) return;
   field.value = '${count}';
   field.dispatchEvent(new Event('input', { bubbles: true }));
 })()`;
@@ -462,6 +464,8 @@ function ledger(t, start) {
   let taps = [];
   const failed = new Map();
   let removing = 0;
+  /** O que havia antes da última que entrou, se não foi de quantidade: é a isto que o desfazer volta. */
+  let past = null;
   let copies = start;
   const lines = async () => JSON.parse(await t.run('inBank()'));
   const sum = (lines) => lines.reduce((sum, [, copies]) => sum + copies, 0);
@@ -479,15 +483,15 @@ function ledger(t, start) {
       if (what === 'set_quantity') {
         const wanted = args.quantity - before.find((line) => line[3] === id)[1];
         const mine = taps.filter(({ key }) => !key || key === id);
-        const used = [];
-        // O pedido leva os toques até ali, na ordem.
-        for (const tap of mine) {
-          if (by === wanted && used.length) break;
-          by += tap.by;
-          used.push(tap);
-        }
-        if (by !== wanted && failed.get(id) === wanted) by = wanted;
-        else expect(`${call}: a mudança é a dos toques`, wanted, by);
+        // O pedido leva os toques até ali, na ordem, e a que falhou e se repetiu, se é o caso.
+        const upTo = (count) => mine.slice(0, count).reduce((sum, tap) => sum + tap.by, 0);
+        const counts = mine.map((_, at) => at + 1);
+        const again = failed.get(id);
+        let count = counts.find((count) => upTo(count) === wanted);
+        if (count === undefined && again !== undefined) count = [0, ...counts].find((count) => upTo(count) + again === wanted);
+        expect(`${call}: a mudança é a dos toques`, true, count !== undefined);
+        const used = mine.slice(0, count);
+        by = wanted;
         failed.delete(id);
         // As seguintes da mesma linha caem com a que falha.
         const gone = how === 'falha' ? mine : used;
@@ -500,7 +504,11 @@ function ledger(t, start) {
         by = -removing;
       }
       await t.run(`gate.let('${how}')`);
-      const after = sum(await lines());
+      const now = await lines();
+      const after = sum(now);
+      const plain = (lines) => lines.map((line) => line.slice(0, 3).join(' ')).sort().join(', ');
+      if (what === 'restore' && past && how !== 'falha') expect('o desfazer volta ao que era', plain(past), plain(now));
+      if (how !== 'falha') past = ['set_quantity', 'restore'].includes(what) ? null : before;
       if (how === 'falha') by = 0;
       // Só o banco sabe quantas o desfazer devolve.
       if (what === 'restore') by = after - copies;
@@ -553,7 +561,7 @@ async function draw(t, seed) {
         if (await act(`${label}: na ampliada`, () => t.press(label))) book.tap(null, by);
       } else if (what < 8) {
         const to = pick(places.slice(0, 3));
-        const count = pick(['', '1']);
+        const count = pick(['', '1', '1']);
         await act(`mover: ${count || 'todas'} para ${to}`, () => moveTo(t, to, count));
         await t.run(`ui.top()?.querySelector('.places') && ui.press('Cancelar')`);
         await sleep(300);
@@ -568,7 +576,7 @@ async function draw(t, seed) {
       } else if (!(await act('repete:', () => t.press('Tentar de novo')))) {
         await t.closeAll();
       }
-      if (roll(3) > 0) await release(pick(['ok', 'ok', 'ok', 'falha', 'perdida']));
+      if (roll(4) > 0) await release(pick(['ok', 'ok', 'ok', 'falha', 'perdida']));
       if (roll(8) === 0) {
         await t.closeAll();
         place = pick(places);
@@ -591,6 +599,9 @@ async function draw(t, seed) {
   return Object.entries(counted).map(([what, times]) => `${times} ${what}`).join(', ');
 }
 
+/** Poucas linhas de muitas cópias, e pares que se juntam ao mudar de local. */
+const DRAWN = [['Um', 6, 1], ['Dois', 5, 1], ['DOIS', 4, 2], ['Tres', 3, 1], ['Tres', 5, 2], ['Quatro', 1, 1], ['Cinco', 8, 2]];
+
 try {
   await withChrome(dist, async (browser, origin) => {
     const t = await enter(browser, origin, backup('casos', CARDS));
@@ -607,16 +618,18 @@ try {
         await t.place('Caixa A').catch(() => {});
       }
     }
-    if (failures.length) return;
-    for (const seed of seeds) {
-      await t.settle();
+  });
+  for (const seed of failures.length ? [] : seeds) {
+    await withChrome(dist, async (browser, origin) => {
+      const t = await enter(browser, origin, backup(`sorteio-${seed}`, DRAWN));
+      await t.place('Caixa A');
       try {
         console.log(`passou o sorteio ${seed}: ${await draw(t, seed)}`);
       } catch (error) {
         throw new Error(`sorteio ${seed}: ${error.message}`);
       }
-    }
-  });
+    });
+  }
   if (failures.length) throw new Error(`${failures.length} casos`);
   if (errors.length) throw new Error(`erros no console: ${errors.join('; ')}`);
 } catch (error) {
