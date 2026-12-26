@@ -39,10 +39,10 @@ use std::path::{Path, PathBuf};
 /// a janela de mover, a seleção de várias, a barra do desfazer e a lista que muda sem outra
 /// leitura. O pedaço comum maior e o worker subiram junto, com o pedido de desfazer.
 /// Chegou a cerca de 378.000 quando mover, remover e desfazer passaram a esperar as quantidades,
-/// e a falta de resposta a ser conferida também no local de destino. E a cerca de 385.000 com a
+/// e a falta de resposta a ser conferida também no local de destino. E a cerca de 388.000 com a
 /// releitura antes de repetir, a da carta ampliada que está em outro local, e a seleção que larga
 /// a linha que mudou.
-/// E a cerca de 405.000 com os botões de criar e renomear um local, a janela que os abre e a vez
+/// E a cerca de 407.000 com os botões de criar e renomear um local, a janela que os abre e a vez
 /// deles na fila. O que a janela do nome faz vem no `split-edit`, no primeiro toque: é o pedaço do
 /// que muda os locais. A janela que espera um pedaço chegar saiu do deck para o comum maior, que
 /// foi de 87.971 a 98.456. O `split-edit` nasceu com 18.670, só com o nome, e foi a cerca de
@@ -53,13 +53,13 @@ use std::path::{Path, PathBuf};
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 13] = [
     ("grimorio-web-chunk", 101_000),
-    ("grimorio-web-split-collection", 414_000),
+    ("grimorio-web-split-collection", 416_000),
     ("grimorio-web-split-data", 281_000),
     ("grimorio-web-split-deck", 509_000),
     ("grimorio-web-split-edit", 75_000),
     ("grimorio-web", 834_000),
     ("page-chunk", 102_000),
-    ("page-split-collection", 414_000),
+    ("page-split-collection", 416_000),
     ("page-split-data", 281_000),
     ("page-split-deck", 488_000),
     ("page-split-edit", 75_000),

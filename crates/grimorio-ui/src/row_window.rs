@@ -142,17 +142,17 @@ pub(crate) fn focus_in_place(selector: &str) -> bool {
     found.focus_with_options(&options).is_ok()
 }
 
-/// A linha com o foco, que fica na página mesmo longe da vista: sem ela, o foco se perderia.
-fn held_line(node: NodeRef<html::Ul>) -> RwSignal<Option<String>> {
+/// A linha com o foco, pela chave.
+pub(crate) type Held = RwSignal<Option<String>>;
+
+/// A linha com o foco, que fica na página mesmo longe da vista: sem ela, o foco se perderia. Vale
+/// para todas as listas da tela: a linha pode passar de uma a outra.
+pub(crate) fn held_line() -> Held {
     let held = RwSignal::new(None::<String>);
     // Fica até o foco ir para outra coisa, ou um toque fora dela. O "focusout" não diz: ele vem
     // também quando a linha só muda de lugar na página.
     let leave = move |target: Option<web_sys::EventTarget>| {
-        let key = line_of(target).filter(|line| {
-            let list = node.try_get_untracked().flatten();
-            list.is_some_and(|list| list.contains(Some(line)))
-        });
-        let key = key.and_then(|line| line.get_attribute("data-key"));
+        let key = line_of(target).and_then(|line| line.get_attribute("data-key"));
         if held.try_get_untracked().is_some_and(|held| held != key) {
             held.set(key);
         }
@@ -166,10 +166,6 @@ fn held_line(node: NodeRef<html::Ul>) -> RwSignal<Option<String>> {
     on_cleanup(move || {
         on_focus.remove();
         on_press.remove();
-        // A lista toda pode sair, e a linha passar a outra: o foco a procura lá.
-        if let Some(key) = held.try_get_untracked().flatten() {
-            request_animation_frame(move || refocus(key, 10));
-        }
     });
     held
 }
@@ -198,11 +194,11 @@ fn keyed_list(keys: Keys, draw: Draw) -> AnyView {
 }
 
 /// A lista. `keys` diz, dos lugares pedidos, as chaves; `find`, o lugar de uma chave; e `row`
-/// desenha a linha dela. `moved` muda quando algo acima da lista pode ter mudado de altura.
+/// desenha a linha dela, com a altura `line`. `moved` muda quando algo acima da lista pode ter mudado de altura.
 pub(crate) fn row_window(
     name: &'static str,
     count: Memo<usize>,
-    line: RwSignal<f64>,
+    (line, held): (RwSignal<f64>, Held),
     keys: impl Fn(Range<usize>) -> Vec<String> + Send + Sync + 'static,
     find: impl Fn(&str) -> Option<usize> + Send + Sync + 'static,
     moved: impl Fn() + 'static,
@@ -210,7 +206,6 @@ pub(crate) fn row_window(
 ) -> AnyView {
     let node = NodeRef::<html::Ul>::new();
     let sight = RwSignal::new(0..0);
-    let held = held_line(node);
     let look = move || {
         let Some(list) = node.try_get_untracked().flatten() else {
             return;
