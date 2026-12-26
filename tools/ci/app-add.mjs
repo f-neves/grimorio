@@ -12,7 +12,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  BAR, HOME, NEW, RHYTHMS, SETTLES, aim, bank, boxes, bring, calibrate, countTaps, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, toScreen, touch, touchButton, turn, windows, withRow, write,
+  BAR, HOME, NEW, RHYTHMS, SETTLES, aim, bank, boxes, bring, calibrate, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, toScreen, touch, touchButton, turn, windows, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, ask, back, dialogs, prove, run, shell, shot, stop, until } = device;
