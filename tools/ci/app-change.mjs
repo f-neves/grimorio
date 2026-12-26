@@ -25,7 +25,7 @@ const HELD = 6;
 // --- O arquivo ---
 
 /** Cada passo muda as suas cartas, e a mudança fica: um não depende do que o outro deixou. */
-const [ADDED, TAKEN, MOVED, TWIN, SPLIT, PROXY, TAGGED, WINDOW, LARGE, RACED, COVERED] = [10, 7, 9, 15, 18, 12, 20, 26, 29, 37, 11].map(nameOf);
+const [ADDED, TAKEN, MOVED, TWIN, SPLIT, PROXY, TAGGED, WINDOW, LARGE, RACED, COVERED, PRESSED] = [10, 7, 9, 15, 18, 12, 20, 26, 29, 37, 11, 17].map(nameOf);
 /** O que foge do comum, pelo número da carta. */
 const SPECIAL = {
   7: { quantity: 2 }, 9: { quantity: 1 }, 10: { quantity: 2 }, 12: { quantity: 2, proxy: 1 }, 15: { quantity: 3 },
@@ -265,19 +265,19 @@ async function pickAll(place) {
 }
 
 /** Por quantos milissegundos, no máximo, a página joga fora os toques de quem não para. */
-const CEILING = 2_000;
+const CEILING = 3_500;
 /**
- * Anota todo toque, com a linha em que caiu, antes de o aplicativo o ver; quando a carta saiu da
+ * Anota todo toque, com a linha em que caiu, antes de o aplicativo o ver; quando `name` saiu da
  * lista, quando a barra o disse, e o que um toque abriu depois. Com `isOnce`, o que vier depois de
  * algo abrir não chega ao aplicativo: cairia nos botões do que abriu.
  */
-const watchTaking = (isOnce) => run(`(() => {
+const watchTaking = (name, isOnce) => run(`(() => {
   const seen = window.taking = { taps: [], gone: 0, told: 0, opened: null };
   const nameOf = (one) => one?.querySelector('.card-name')?.textContent ?? '';
   const look = () => {
     if (window.taking !== seen) return;
     const now = performance.now();
-    if (!seen.gone && ![...document.querySelectorAll('.line')].some((line) => nameOf(line) === ${JSON.stringify(TAKEN)})) seen.gone = now;
+    if (!seen.gone && ![...document.querySelectorAll('.line')].some((line) => nameOf(line) === ${JSON.stringify(name)})) seen.gone = now;
     if (!seen.told && ${BAR}?.includes('fora da coleção')) seen.told = now;
     const open = document.querySelector('dialog[open]');
     const steps = document.querySelector('.line-steps')?.closest('.line');
@@ -331,15 +331,15 @@ await prove(out, apart({
     await openSteps(TAKEN);
     const spot = await aim('"Uma a menos"', `button('Uma a menos')`);
     const list = await names();
-    await watchTaking(false);
+    await watchTaking(TAKEN, false);
     tapAt(spot, 30);
     await said(`${TAKEN}: fora da coleção`);
     await sleep(1_000);
-    const { taps, gone, opened } = await run('(() => { const seen = window.taking; window.taking = null; return seen; })()');
+    const { taps, gone, told, opened } = await run('(() => { const seen = window.taking; window.taking = null; return seen; })()');
     const after = withRow(before, row, null);
     const gaps = taps.slice(1).map(({ time }, at) => Math.round(time - taps[at].time));
     const loose = taps.filter(({ line }) => line && line !== TAKEN);
-    const note = `${taps.length} toques, a até ${Math.max(0, ...gaps)} ms um do outro, ${loose.length} deles em cima de "${loose[0]?.line ?? 'nenhuma outra'}"`;
+    const note = `${taps.length} toques, a até ${Math.max(0, ...gaps)} ms um do outro, ${loose.length} deles em cima de "${loose[0]?.line ?? 'nenhuma outra'}"; duraram ${Math.round(taps.at(-1).time - taps[0].time)} ms, o último ${Math.round(taps.at(-1).time - gone)} ms depois de a carta sair, e a barra disse ${Math.round(told - gone)} ms depois dela`;
     // Depois de 0,6 s parado, o toque volta a valer.
     if (Math.max(0, ...gaps) >= 550) throw new device.Unproven(`o emulador demorou entre os toques: ${note}`);
     await shot('tirou');
@@ -363,12 +363,12 @@ await prove(out, apart({
   'tocar sem parar depois de tirar a última: passado o teto da pausa, o toque volta a valer': async () => {
     await enter(HOME);
     const { rows: before } = bank();
-    const row = rowIn(before, HOME, TAKEN);
-    await openSteps(TAKEN);
+    const row = rowIn(before, HOME, PRESSED);
+    await openSteps(PRESSED);
     const spot = await aim('"Uma a menos"', `button('Uma a menos')`);
-    await watchTaking(true);
-    tapAt(spot, 40, 0.12);
-    await said(`${TAKEN}: fora da coleção`);
+    await watchTaking(PRESSED, true);
+    tapAt(spot, 50, 0.12);
+    await said(`${PRESSED}: fora da coleção`);
     await sleep(1_000);
     const { taps, gone, told, opened } = await run('(() => { const seen = window.taking; window.taking = null; return seen; })()');
     await shot('passou-do-teto');
