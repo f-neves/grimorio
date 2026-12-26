@@ -186,20 +186,29 @@ pub(super) fn place_window(window: PlaceWindow) -> AnyView {
             body.set(Some(ViewFn::from(move || (view.places)(window.work()))));
         }
     });
-    // O local saiu enquanto o pedaço vinha: não há o que mudar.
+    let failure = expect_context::<Notices>().failure;
+    let is_lost = StoredValue::new(false);
     Effect::new(move || {
+        let is_told = failure.is_open();
         let task = task.read();
         let is_gone = task.of().is_some_and(|id| window.name(id).is_none());
-        if is_gone && modal.is_open() && body.read_untracked().is_none() {
-            modal.close();
+        if modal.is_open() {
+            is_lost.set_value(false);
+            // O local saiu enquanto o pedaço vinha: não há o que mudar.
+            if is_gone && body.read_untracked().is_none() {
+                modal.close();
+            }
+        } else if !is_told && is_lost.get_value() {
+            // Os blocos podem se desenhar de novo antes ou depois de a pessoa fechar o aviso, e
+            // o botão a que o foco voltou sair com eles.
+            window.return_focus();
         }
     });
     // O nome se confere na hora de gravar. O resto se decide olhando.
-    let failure = expect_context::<Notices>().failure;
     window.on_lost(move || {
         let is_name = matches!(*task.read(), Task::Create | Task::Rename(_));
         if modal.is_open() && !is_name {
-            modal.close();
+            modal.close_then(move || is_lost.set_value(true));
             say_lost(failure, String::new());
         }
     });

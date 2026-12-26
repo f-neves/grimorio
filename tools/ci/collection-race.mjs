@@ -1270,6 +1270,7 @@ const editing = {
     await t.same('no fim', 'Caixa A');
   },
   'dois toques seguidos no menu de editar não escolhem o valor': async (t) => {
+    const before = await t.looks('Gama');
     await t.view('Gama');
     const labels = `[...ui.top().querySelectorAll('.action')]`;
     const covered = `(() => { const box = ${labels}.find((one) => ui.text(one).startsWith('Condição')).getBoundingClientRect(); return JSON.stringify([box.x + box.width / 2, box.y + box.height / 2]); })()`;
@@ -1294,7 +1295,7 @@ const editing = {
     }
     await t.settle();
     await t.closeAll();
-    expect('a carta fica', 'Gama 3 Caixa A', await t.looks('Gama'));
+    expect('a carta fica', before, await t.looks('Gama'));
   },
   'a carta que já está em outro local se edita onde está': async (t) => {
     await t.view('Teta');
