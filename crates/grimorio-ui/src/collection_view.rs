@@ -874,18 +874,15 @@ fn place_screen(
     draw(this, place, tries)
 }
 
-/// Com a carta fechada, o foco vai para a linha dela, para a que ficou no lugar ou, se ela saiu da
-/// coleção, para a barra do desfazer.
+/// Com a carta fechada, o foco vai para a linha dela ou, se uma mudança a tirou da lista, para a
+/// barra do desfazer. Sem mudança, vai para a que ficou no lugar.
 fn on_viewer_closed(this: Screen) {
     let edits = this.edits();
     let viewer = this.viewer.get_value();
     viewer.on_closed(move |id| {
         let has_done = edits.done.with_untracked(Option::is_some);
-        let read = this.read.read_untracked();
-        // Neste lugar, mas fora do que o filtro mostra: a linha vizinha seria outra carta.
-        let is_hidden = this.spot(&id).is_none() && find_card(&read, None, &id).is_some();
-        drop(read);
-        let is_gone = has_done && (is_hidden || untrack(|| this.card(&id)).is_none());
+        // Fora da coleção, em outro local ou escondida pelo filtro: a vizinha seria outra carta.
+        let is_gone = has_done && this.spot(&id).is_none();
         match this.near(&id).filter(|_| !is_gone) {
             Some(spot) => this.focus(spot),
             None if has_done => focus_bar(),

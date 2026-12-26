@@ -1,7 +1,7 @@
 //! A janela que muda o que as cartas são. O que ela mostra vem no pedaço de mudar a coleção: aqui
 //! fica só o que abre, espera e põe na fila.
 
-use grimorio_core::collection::CollectionCard;
+use grimorio_core::collection::{CollectionCard, LocationId};
 use leptos::prelude::*;
 
 use super::{
@@ -59,6 +59,9 @@ impl CardWindow {
             modal,
             read: screen.read,
             labels: screen.labels,
+            place: Callback::new(move |place: Option<LocationId>| {
+                screen.place_name(place.as_ref())
+            }),
             can: Signal::derive(move || edits.is_free()),
             push: Callback::new(move |(change, name, words, was)| {
                 let void = screen.places().void;

@@ -1517,6 +1517,93 @@ const editing = {
     await t.press('Cancelar');
     await t.closeAll();
   },
+  'a janela diz a regra das etiquetas da carta que já está em outro local': async (t) => {
+    await t.view('Gama');
+    expect('moveu', true, await moveTo(t, 'Caixa B'));
+    await t.settle();
+    await edit(t, 'Condição');
+    const text = () => t.run('ui.text(ui.top())');
+    const rule = 'Se já houver uma linha igual em Caixa B, o que mudar fica com as etiquetas dela.';
+    expect('todas, sem aviso', false, (await text()).includes('Se já houver'));
+    await t.run(part(1));
+    await t.sleep(200);
+    expect('uma, com a regra', true, (await text()).includes(rule));
+    await t.press('Cancelar');
+    await t.sleep(400);
+    await t.must('Desfazer');
+    await t.settle();
+    await edit(t, 'Condição');
+    await t.run(part(1));
+    await t.sleep(200);
+    expect('de volta, sem a regra', false, (await text()).includes('Se já houver'));
+    await t.press('Cancelar');
+    await t.closeAll();
+  },
+  'depois de mover a carta ampliada, fechar leva o foco à barra': async (t) => {
+    await t.view('Gama');
+    expect('moveu', true, await moveTo(t, 'Caixa B'));
+    await t.settle();
+    await t.closeAll();
+    await t.sleep(400);
+    expect('o foco', true, await t.run(`!!document.activeElement.closest('.undo-bar')`));
+    await t.must('Desfazer');
+    await t.settle();
+  },
+  'um toque fora dos botões, antes de a janela fechar, não solta o toque que sobra': async (t) => {
+    await t.view('Gama');
+    await edit(t, 'Condição');
+    await t.sleep(700);
+    // O histórico demora a voltar, e a janela fica aberta até lá.
+    await t.run(`(() => {
+      const { back, go } = history;
+      history.back = () => setTimeout(() => back.call(history), 150);
+      history.go = (steps) => setTimeout(() => go.call(history, steps), 150);
+      globalThis.restore = () => { delete history.back; delete history.go; };
+      globalThis.under = 0;
+      document.addEventListener('click', (event) => { if (!event.target.closest('dialog.sheet')) under += 1; });
+    })()`);
+    const at = async (one) => JSON.parse(await t.run(`(() => { const box = (${one}).getBoundingClientRect(); return JSON.stringify([box.x + box.width / 2, box.y + box.height / 2]); })()`));
+    const tap = async ([x, y]) => {
+      await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+    const [cancel, title] = [await at(`ui.find('Cancelar')`), await at(`ui.top().querySelector('.dialog-title')`)];
+    await tap(cancel);
+    await tap(title);
+    await t.until('fechou', `!ui.top()?.matches('.sheet')`);
+    expect('os dois foram na janela', 0, await t.run('under'));
+    await tap(cancel);
+    await t.sleep(400);
+    await t.run('restore()');
+    expect('o terceiro não cai na página', 0, await t.run('under'));
+    await t.sleep(600);
+    await t.closeAll();
+  },
+  'depois da última cópia, os toques que seguem não prendem a página': async (t) => {
+    await t.until('os sinais', `(() => { const line = ui.line('Epsilon'); const one = line?.querySelector('.card-quantity'); one?.click(); return !!one; })()`);
+    await t.sleep(300);
+    const start = await t.looks('Epsilon');
+    await t.until('menos', `ui.press('Uma a menos')`);
+    await t.until('saiu', `!ui.line('Epsilon')`);
+    let taps = 0;
+    while (taps < 10 && !(await t.run('!!ui.top()'))) {
+      // Uma linha que o dedo alcança: a barra e o alto da página podem tapar outras.
+      const [x, y] = JSON.parse(await t.run(`JSON.stringify([...document.querySelectorAll('.line .card-open')].map((one) => {
+        const box = one.getBoundingClientRect();
+        const at = [box.x + box.width / 2, box.y + box.height / 2];
+        return one.contains(document.elementFromPoint(...at)) && at;
+      }).find(Boolean))`));
+      for (const type of ['mousePressed', 'mouseReleased']) await t.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+      taps += 1;
+      await t.sleep(250);
+    }
+    expect('um dos toques abriu a carta', true, await t.run('!!ui.top()'));
+    await t.sleep(700);
+    await t.closeAll();
+    await t.must('Desfazer');
+    await t.settle();
+    expect('voltou', start, await t.looks('Epsilon'));
+  },
   'a edição vem da internet, e o resto da carta fica': async (t) => {
     await t.view('Eta');
     await edit(t, 'Edição');
@@ -1548,6 +1635,54 @@ const editing = {
     expect('duas com edição', `${COLOSSUS} 1 Caixa A HeavilyPlayed, ${COLOSSUS} 2 Caixa A HeavilyPlayed Foil m10 208`, await t.looks(COLOSSUS));
     await t.closeAll();
     await t.same('no fim', 'Caixa A');
+  },
+  'repetir a busca de edições não desfaz o que se escolheu': async (t) => {
+    await t.run(`(${fakeScryfall})(${JSON.stringify(PRINTS)})`);
+    // A linha com mais de uma cópia.
+    const open = async () => {
+      await t.until('a linha', `(() => {
+        const line = [...document.querySelectorAll('.line')].find((line) => ui.text(line.querySelector('.card-name')) === '${COLOSSUS}' && ui.text(line.querySelector('.card-quantity')) !== '1');
+        const one = !ui.top() && line?.querySelector('.card-open');
+        if (!one) return false;
+        one.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        one.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+        return true;
+      })()`);
+      await t.sleep(300);
+      await edit(t, 'Edição');
+      await t.until('as edições', `ui.top()?.querySelectorAll('select')[0]?.options.length > 3`);
+    };
+    const pick = async (at, text) => {
+      expect(text, true, await t.run(`(() => {
+        const list = ui.top().querySelectorAll('select')[${at}];
+        list.selectedIndex = [...list.options].findIndex((one) => one.text.includes('${text}'));
+        list.dispatchEvent(new Event('change', { bubbles: true }));
+        return list.selectedIndex >= 0;
+      })()`));
+      await t.sleep(200);
+    };
+    await open();
+    await pick(0, 'FDN');
+    await t.must('Gravar');
+    await t.settle();
+    await t.closeAll();
+    const lines = (await t.looks(COLOSSUS)).split(', ').length;
+    await t.run('globalThis.isOffline = true');
+    await open();
+    await t.until('o erro', `ui.isOn('Tentar de novo')`);
+    await pick(0, 'M10');
+    await pick(1, 'Foil');
+    await t.run(part(1));
+    const chosen = () => t.run(`[...ui.top().querySelectorAll('select')].map((list) => list.selectedOptions[0].text).concat(ui.top().querySelector('.stepper input').value).map((text) => text.match(/M10|Foil|^\\d+$/)?.[0]).join(' ')`);
+    expect('o que se escolheu', 'M10 Foil 1', await chosen());
+    await t.run('globalThis.isOffline = false');
+    await t.must('Tentar de novo');
+    await t.until('a busca voltou', `!ui.find('Tentar de novo') && ui.top()?.querySelectorAll('select').length === 2`);
+    expect('fica', 'M10 Foil 1', await chosen());
+    await t.must('Gravar');
+    await t.settle();
+    expect('só uma mudou', lines + 1, (await t.looks(COLOSSUS)).split(', ').length);
+    await t.closeAll();
   },
   'com a janela da edição cheia, "Gravar" fica à vista': async (t) => {
     await t.run(`(${fakeScryfall})(${JSON.stringify(PRINTS)})`);
@@ -2020,6 +2155,7 @@ function fakeScryfall(prints) {
   const { fetch } = globalThis;
   globalThis.fetch = async (address, init) => {
     if (!String(address).startsWith('https://api.scryfall.com/')) return fetch(address, init);
+    if (globalThis.isOffline) throw new TypeError('Failed to fetch');
     const asked = init?.body ? JSON.parse(init.body).identifiers : null;
     const data = asked ? asked.map(({ id }) => prints.find((card) => !id || card.id === id)).filter(Boolean) : prints;
     const body = { data, has_more: false, not_found: [] };

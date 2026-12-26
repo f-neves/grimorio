@@ -11,7 +11,7 @@ use leptos::{prelude::*, task::spawn_local_scoped_with_cancellation};
 
 use super::{
     card_change::Wish,
-    card_work::{CardWork, finish_text, how_many, joining, save},
+    card_work::{CardWork, every_copy, finish_text, how_many, joining, save},
     place_work::start,
 };
 use crate::{
@@ -146,6 +146,7 @@ pub(super) fn edition_form(work: CardWork, cards: Vec<CollectionCard>) -> AnyVie
     let code = expect_context::<DeckCode>();
     let decks = expect_context::<OpenDecks>();
     Effect::new(move || untrack(|| code.load()));
+    let picked = Picked::new(&cards);
     let state = RwSignal::new(State::Searching);
     let turn = RwSignal::new(0_u32);
     // A que se escolheu entre as do mesmo nome.
@@ -201,7 +202,7 @@ pub(super) fn edition_form(work: CardWork, cards: Vec<CollectionCard>) -> AnyVie
             }
             State::Nothing(text, can_retry) => (text, can_retry, None),
             State::Editions(editions, text, can_retry) => {
-                let form = edition_fields(work, &cards, editions);
+                let form = edition_fields(work, &cards, editions, picked);
                 return view! {
                     <p class="deck-hint" role="status">
                         {text}
@@ -249,19 +250,47 @@ fn which(found: Vec<FoundCard>, chosen: RwSignal<Option<FoundCard>>) -> AnyView 
     view! { <div class="actions">{rows}</div> }.into_any()
 }
 
+/// O que se escolheu na janela. Fica também quando a busca se repete.
+#[derive(Clone, Copy)]
+struct Picked {
+    /// A edição, pela impressão.
+    printing: RwSignal<Option<String>>,
+    finish: RwSignal<CardFinish>,
+    copies: RwSignal<String>,
+}
+
+impl Picked {
+    fn new(cards: &[CollectionCard]) -> Self {
+        let first = cards.first();
+        Self {
+            printing: RwSignal::new(first.and_then(|card| card.printing_id.clone())),
+            finish: RwSignal::new(first.map_or_default(|card| card.finish)),
+            copies: every_copy(cards),
+        }
+    }
+}
+
 /// A edição, o acabamento em que ela existe, e quantas cópias.
-fn edition_fields(work: CardWork, cards: &[CollectionCard], editions: Vec<Edition>) -> AnyView {
+fn edition_fields(
+    work: CardWork,
+    cards: &[CollectionCard],
+    editions: Vec<Edition>,
+    picked: Picked,
+) -> AnyView {
     let now = cards.first().and_then(|card| card.printing_id.clone());
-    let held = cards.first().map_or_default(|card| card.finish);
     let labels: Vec<String> = editions.iter().map(edition_label).collect();
-    let mut ids = editions.iter().map(|edition| &edition.card.printing.id);
-    let at = ids.position(|id| Some(id) == now.as_ref());
+    let place_of = |wanted: Option<&String>| {
+        let mut ids = editions.iter().map(|edition| &edition.card.printing.id);
+        ids.position(|id| Some(id) == wanted)
+    };
+    // A escolhida pode não ter vindo desta vez.
+    let at = place_of(picked.printing.read_untracked().as_ref()).or_else(|| place_of(now.as_ref()));
     let at = RwSignal::new(at.unwrap_or_default());
     let editions = StoredValue::new(editions);
     let edition_at = move |at: usize| editions.with_value(|editions| editions.get(at).cloned());
     let edition = Memo::new(move |_| edition_at(at.get()));
     let all = Memo::new(move |_| edition.read().as_ref().map_or_default(finishes));
-    let wanted = RwSignal::new(held);
+    let wanted = picked.finish;
     // O que ela tem, se esta edição existe nele.
     let finish = Memo::new(move |_| {
         let (all, wanted) = (all.read(), wanted.get());
@@ -272,7 +301,7 @@ fn edition_fields(work: CardWork, cards: &[CollectionCard], editions: Vec<Editio
         let printing = edition.read().as_ref()?.card.printing.clone();
         Some(Wish::Edition(Box::new(printing), finish.get()))
     };
-    let (count, how_many) = how_many(cards);
+    let (count, how_many) = how_many(cards, picked.copies);
     let joining = joining(
         work,
         cards,
@@ -311,7 +340,11 @@ fn edition_fields(work: CardWork, cards: &[CollectionCard], editions: Vec<Editio
             "Edição",
             Signal::stored(labels),
             at.into(),
-            Callback::new(move |picked| at.set(picked)),
+            Callback::new(move |chosen| {
+                at.set(chosen);
+                let id = edition_at(chosen).map(|edition| edition.card.printing.id);
+                picked.printing.set(id);
+            }),
         )}
         {picker(
             "Acabamento",

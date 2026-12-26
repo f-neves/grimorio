@@ -2,7 +2,7 @@
 //! escolhas de cada um. A fila não vem: `CardWork` traz por onde pedir.
 
 use grimorio_core::{
-    collection::CollectionCard,
+    collection::{CollectionCard, LocationId},
     csv::{CardCondition, CardFinish},
     tags::{TagEdit, TagKey},
 };
@@ -48,6 +48,8 @@ pub(crate) struct CardWork {
     pub(super) modal: Modal,
     pub(super) read: RwSignal<Found<Cards>>,
     pub(super) labels: Labels,
+    /// O nome de um local, se ele se conhece.
+    pub(super) place: Callback<Option<LocationId>, Option<String>>,
     /// Dá para pedir agora?
     pub(super) can: Signal<bool>,
     /// Fecha a janela e põe na fila.
@@ -278,13 +280,25 @@ fn menu(work: CardWork, rest: Rest, cards: &[CollectionCard]) -> AnyView {
     .into_any()
 }
 
-/// O número escrito, e o campo dele se a única linha tem mais de uma cópia.
-pub(super) fn how_many(cards: &[CollectionCard]) -> (Signal<Option<u32>>, Option<AnyView>) {
-    let most = match cards {
+/// Quantas cópias se podem mudar: as da linha, se é uma só.
+fn most_of(cards: &[CollectionCard]) -> u32 {
+    match cards {
         [card] => card.quantity,
         _ => 1,
-    };
-    let value = RwSignal::new(most.to_string());
+    }
+}
+
+/// O número do campo antes de se escolher: todas.
+pub(super) fn every_copy(cards: &[CollectionCard]) -> RwSignal<String> {
+    RwSignal::new(most_of(cards).to_string())
+}
+
+/// O número escrito, e o campo dele se a única linha tem mais de uma cópia.
+pub(super) fn how_many(
+    cards: &[CollectionCard],
+    value: RwSignal<String>,
+) -> (Signal<Option<u32>>, Option<AnyView>) {
+    let most = most_of(cards);
     let count = Signal::derive(move || {
         typed_quantity(&value.read()).filter(|count| (1..=most).contains(count))
     });
@@ -314,6 +328,18 @@ pub(super) fn joining(
         let is_part = count.get().is_some_and(|count| count < card.quantity);
         let read = work.read.read();
         let all = ready(&read).filter(|_| is_part)?;
+        // Já em outro local: as linhas de lá não estão aqui para se conferir.
+        if all.find(&card.id.0).is_none() {
+            wishes().iter().find(|(_, wish)| !wish.is_in(&card))?;
+            let place = match (&card.location, work.place.run(card.location.clone())) {
+                (None, _) => "sem local".to_owned(),
+                (_, Some(name)) => format!("em {name}"),
+                (_, None) => "no local dela".to_owned(),
+            };
+            return Some(format!(
+                "Se já houver uma linha igual {place}, o que mudar fica com as etiquetas dela."
+            ));
+        }
         let line = |(label, wish): (&'static str, Wish)| {
             let tags = &joined(&wish, &card, &all.all)?.tags;
             let tags: Vec<_> = tags
@@ -346,7 +372,7 @@ fn choices(work: CardWork, kind: Kind, cards: &[CollectionCard]) -> AnyView {
     let (question, mut wishes) = options(kind);
     // Como todas já são não é escolha.
     wishes.retain(|(_, wish)| cards.iter().any(|card| !wish.is_in(card)));
-    let (count, how_many) = how_many(cards);
+    let (count, how_many) = how_many(cards, every_copy(cards));
     let all = wishes.clone();
     let joining = joining(work, cards, count, Box::new(move || all.clone()));
     let row = |(label, wish): (&'static str, Wish)| {

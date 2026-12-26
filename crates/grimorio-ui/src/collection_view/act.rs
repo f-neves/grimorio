@@ -509,7 +509,6 @@ pub(super) fn drop_loose_taps() {
         if event.detail() > 0 && Date::now() < QUIET_UNTIL.get() {
             event.stop_propagation();
             event.prevent_default();
-            quiet();
             return;
         }
         if event.detail() > 0 {
@@ -525,7 +524,10 @@ pub(super) fn drop_loose_taps() {
                 event.prevent_default();
                 return;
             }
-            TAPPED.set(tapped_dialog(&event).map(|dialog| (Date::now() + PAUSE, dialog)));
+            // Um toque ao lado dos botões não solta a que ainda vai fechar.
+            if let Some(dialog) = tapped_dialog(&event) {
+                TAPPED.set(Some((Date::now() + PAUSE, dialog)));
+            }
         }
     });
     let document = document();
