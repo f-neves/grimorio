@@ -12,7 +12,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  BAR, HOME, NEW, RHYTHMS, SETTLES, aim, bank, boxes, bring, calibrate, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, toScreen, touch, touchButton, turn, windows, withRow, write,
+  BAR, HOME, NEW, RHYTHMS, SETTLES, aim, bank, bring, calibrate, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, toScreen, touch, touchButton, turn, windows, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, ask, back, dialogs, prove, run, shell, shot, stop, until } = device;
@@ -199,6 +199,101 @@ async function windowFits(scale) {
   return `${notes.join(' e ')}: o nome à vista ao abrir, e tudo ao alcance do dedo, também com o teclado`;
 }
 
+/** Com a letra e os botões menores, a janela inteira cabe na tela. */
+const tall = (step) => async () => {
+  await stop();
+  shell('wm density 300');
+  await sleep(3_000);
+  try {
+    return await step();
+  } catch (error) {
+    await shot('como-falhou').catch(() => {});
+    throw error;
+  } finally {
+    shell('wm density reset');
+    await sleep(3_000);
+  }
+};
+/** O que o dedo acha na janela da carta, sem rolar: o nome e o meio de cada um. */
+const inSight = async () => {
+  const finds = [
+    ...['Edição', 'Acabamento', 'Condição', 'Local'].map((label) => [`a lista "${label}"`, listOf(label)]), ['Proxy', PROXY],
+    ...['Uma a menos', 'Uma a mais'].map((label) => [label, inChoice(`.stepper [aria-label="${label}"]`)]), ['Cancelar', `button('Cancelar')`], ['Adicionar', `button('Adicionar')`],
+  ];
+  return run(`[${finds.map(([label, find]) => `[${JSON.stringify(label)}, ${find}]`).join(', ')}].flatMap(([label, one]) => {
+    const box = one.getBoundingClientRect();
+    const at = [box.left + box.width / 2, box.top + box.height / 2];
+    return one.contains(document.elementFromPoint(...at)) ? [{ label, at }] : [];
+  })`);
+};
+/**
+ * Toques em dobro numa carta da busca, no ponto em que a janela dela põe cada botão e cada lista: ela
+ * abre como abriria com um toque. A lista do Android abre com o dedo a encostar, antes do clique.
+ */
+async function leftoverOnChoice(needed) {
+  const before = await begin();
+  // Várias linhas na tela, para uma ficar onde a janela põe cada botão.
+  await search(SPOTTED, 'Carta 90');
+  if (await run('visualViewport.height < screen.height * 0.8')) {
+    back();
+    await sleep(1_500);
+    same('a busca, com o teclado fechado', await dialogs(), 1);
+  }
+  const rows = await run(`[...document.querySelectorAll('.found-cards .card-open')].map((one) => { const { left, top, right, bottom } = one.getBoundingClientRect(); return { name: one.querySelector('.card-name').textContent, box: [left, top, right, bottom] }; })`);
+  await touch(`"${SPOTTED}"`, rowOf(SPOTTED));
+  await isReady();
+  await sleep(SETTLES);
+  const defaults = await choices();
+  same('com um toque só', defaults, DEFAULTS);
+  const pairs = (await inSight()).flatMap(({ label, at }) => {
+    const row = rows.find(({ box }) => at[0] > box[0] + 4 && at[0] < box[2] - 4 && at[1] > box[1] + 4 && at[1] < box[3] - 4);
+    return row ? [{ label, at, name: row.name }] : [];
+  });
+  await touchButton('Cancelar');
+  await isBack();
+  const labels = pairs.map(({ label }) => label).join(', ');
+  if (!pairs.length || (needed && !labels.includes(needed))) throw new device.Unproven(`as cartas da busca só ficam onde a janela põe: ${labels || 'nada'}`);
+  const [notes, wrong] = [[], []];
+  for (const [times, pause] of [...RHYTHMS, [3, 0.2]]) {
+    for (const { label, at, name } of pairs) {
+      await sleep(SETTLES);
+      await run(`(() => {
+        window.reached = [];
+        window.reaching ??= addEventListener('focusin', ({ target }) => { if (target.tagName === 'SELECT') reached.push(target.closest('label').querySelector('span').textContent); }, true) ?? true;
+      })()`);
+      const note = await measured(`"${name}", onde fica ${label}`, toScreen(...at), times, pause);
+      try {
+        same('as janelas', await dialogs(), 2);
+        await isReady();
+        same('a carta', await heading(), name);
+        same('as listas que o toque alcançou', await run(`reached.join(', ')`), '');
+        same('o que a janela tem', await choices(), defaults);
+        holds('o banco', before, before);
+        notes.push(`${note}, certo`);
+      } catch (error) {
+        notes.push(`${note}, ERRADO`);
+        wrong.push(`${note}: ${error.message.slice(0, 200)}${(await isSheetOpen()) ? `; ficou ${await choices()}` : ''}`);
+        await shot(`sobrou-${label.replaceAll('"', '')}`);
+        // Se a lista do Android está aberta, este Voltar é dela.
+        while ((await dialogs()) > 1) {
+          back();
+          await sleep(900);
+        }
+      }
+      if (await isSheetOpen()) {
+        await touchButton('Cancelar');
+        await isBack();
+      }
+      if (!(await dialogs())) {
+        await openFinder();
+        await search(SPOTTED, 'Carta 90');
+      }
+    }
+  }
+  if (wrong.length) throw new Error(`${wrong.join('; ')}. Todos: ${notes.join('; ')}`);
+  return notes.join('; ');
+}
+
 await prove(out, apart({
   'o arquivo entra pela tela': () => {
     makeFile(FILE, (put) => {
@@ -223,6 +318,8 @@ await prove(out, apart({
     await add();
     await said(`${PLACED}: 2 cópias em ${HOME}`);
     holds('entrou de novo', before, after);
+    // Logo depois de a janela da carta fechar, os toques não valem.
+    await sleep(SETTLES);
     await touchButton('Fechar');
     await until('a busca não fechou', async () => !(await dialogs()), 10_000);
     await headerIs(HOME, after);
@@ -299,60 +396,9 @@ await prove(out, apart({
     same('na carta seguinte', now, DEFAULTS.replace(HOME, 'Caixa vazia'));
     return now;
   },
-  'três toques seguidos na carta não marcam nada na janela dela': async () => {
-    const before = await begin();
-    // Várias linhas na tela, para uma ficar onde a janela põe cada botão.
-    await search(SPOTTED, 'Carta 90');
-    if (await run('visualViewport.height < screen.height * 0.8')) {
-      back();
-      await sleep(1_500);
-      same('a busca, com o teclado fechado', await dialogs(), 1);
-    }
-    const rows = await run(`[...document.querySelectorAll('.found-cards .card-open')].map((one) => { const { left, top, right, bottom } = one.getBoundingClientRect(); return { name: one.querySelector('.card-name').textContent, box: [left, top, right, bottom] }; })`);
-    await touch(`"${SPOTTED}"`, rowOf(SPOTTED));
-    await isReady();
-    await sleep(SETTLES);
-    const defaults = await choices();
-    same('sem toque a mais', defaults, DEFAULTS);
-    const under = await boxes(['Proxy', 'Uma a menos', 'Uma a mais', 'Cancelar', 'Adicionar']);
-    const pairs = under.flatMap(({ label, box }) => {
-      const at = [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
-      const row = rows.find(({ box: over }) => at[0] > over[0] + 4 && at[0] < over[2] - 4 && at[1] > over[1] + 4 && at[1] < over[3] - 4);
-      return row ? [{ label, at, name: row.name }] : [];
-    });
-    await touchButton('Cancelar');
-    await isBack();
-    if (!pairs.length) throw new device.Unproven('nenhuma carta da busca fica onde a janela põe um botão');
-    const [notes, wrong] = [[], []];
-    for (const [times, pause] of RHYTHMS.filter(([count]) => count === 3).concat([[3, 0.2]])) {
-      for (const { label, at, name } of pairs) {
-        await sleep(SETTLES);
-        await run(`(document.querySelector('.found-cards').scrollTop = 0, true)`);
-        const note = await measured(`"${name}", onde fica "${label}"`, toScreen(...at), times, pause);
-        try {
-          same('as janelas', await dialogs(), 2);
-          await isReady();
-          same('a carta', await heading(), name);
-          same('o que a janela tem', await choices(), defaults);
-          holds('o banco', before, before);
-          notes.push(`${note}, certo`);
-        } catch (error) {
-          notes.push(`${note}, ERRADO`);
-          wrong.push(`${note}: ${error.message.slice(0, 200)}`);
-          await shot(`sobrou-${label}`);
-        }
-        if (await isSheetOpen()) {
-          await touchButton('Cancelar');
-          await isBack();
-        }
-        if (!(await dialogs())) await openFinder();
-        await search(SPOTTED, 'Carta 90');
-      }
-    }
-    if (wrong.length) throw new Error(`${wrong.join('; ')}. Todos: ${notes.join('; ')}`);
-    return notes.join('; ');
-  },
-  'um toque em "Proxy" logo depois de a janela abrir vale': async () => {
+  'toques seguidos na carta não mexem em nada na janela dela': () => leftoverOnChoice(),
+  'nem numa tela mais alta, com "Proxy" e as cópias à vista': tall(() => leftoverOnChoice('Proxy')),
+  'um toque em "Proxy" logo depois de a janela abrir vale': tall(async () => {
     await begin();
     await search(SPOTTED);
     const row = await aim(`"${SPOTTED}"`, rowOf(SPOTTED));
@@ -401,7 +447,7 @@ await prove(out, apart({
     }
     if (!valid.length) throw new device.Unproven(`nenhum toque caiu em "Proxy" logo depois de abrir: ${notes.join('; ')}`);
     return notes.join('; ');
-  },
+  }),
   '"Adicionar" em dobro põe uma vez só, e não abre outra carta': async () => {
     const before = await begin();
     const [notes, wrong] = [[], []];
