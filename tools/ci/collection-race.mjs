@@ -1510,6 +1510,8 @@ function ledger(t, start) {
     /** Outra aba deixou estas linhas com estes números. */
     outside(changes) {
       for (const [key, copies] of changes) {
+        // Com o número que ela já tinha, nada mudou.
+        if (lines.get(key)?.copies === copies) continue;
         put(lines, key, { ...lines.get(key), copies });
         for (const step of steps) {
           if (step.keys.includes(key)) step.isBroken = true;
