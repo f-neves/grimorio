@@ -28,20 +28,20 @@ export const MANY = 1_200;
 
 export const nameOf = (i) => `Carta ${String(i).padStart(4, '0')}`;
 /** O arquivo de backup inventado. `fill` põe as cartas: o número, o local e o que foge do comum. */
-export function makeFile(file, fill) {
+export function makeFile(file, fill, places = PLACES) {
   const db = new DatabaseSync(files.local(file));
   db.exec(readFileSync(new URL('../../crates/grimorio-store/tests/backup-antigo/esquema.sql', import.meta.url), 'utf8'));
   db.exec(`PRAGMA user_version = 31;
     INSERT INTO decks (id, name, created_at) VALUES (1, 'Azul', 2);
     INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at) VALUES (1, 'Opt', NULL, 1, 5);
     BEGIN;`);
-  PLACES.forEach((name, at) => db.prepare('INSERT INTO locations (id, name, created_at, sort_order) VALUES (?, ?, 1, ?)').run(at + 1, name, at));
+  places.forEach((name, at) => db.prepare('INSERT INTO locations (id, name, created_at, sort_order) VALUES (?, ?, 1, ?)').run(at + 1, name, at));
   const insert = db.prepare(`INSERT INTO collection
     (name, match_key, scryfall_id, set_code, collector_number, finish, condition, quantity, location_id, proxy, for_trade, tags, tags_src, added_at)
     VALUES (?, ?, ?, 'tst', ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?)`);
   const add = (i, place, { quantity = 1 + (i % 3), finish = 'nonfoil', condition = 'NM', proxy = 0, trade = 0, tags = null, day = i } = {}) => {
     const id = `${String(i).padStart(8, '0')}-0000-4000-8000-000000000000`;
-    insert.run(nameOf(i), nameOf(i).toLowerCase(), id, String(i), finish, condition, quantity, PLACES.indexOf(place) + 1, proxy, trade, tags, 1_700_000_000_000 + day * 1_000);
+    insert.run(nameOf(i), nameOf(i).toLowerCase(), id, String(i), finish, condition, quantity, places.indexOf(place) + 1, proxy, trade, tags, 1_700_000_000_000 + day * 1_000);
   };
   fill(add);
   db.exec('COMMIT');
@@ -458,6 +458,24 @@ export async function tapFast(what, spot, times, pause) {
   same(`${what}, os toques que a página viu`, taps.length, times);
   if (taps.at(-1) - taps[0] > 550) throw new device.Unproven(`o Android não tocou depressa: ${what}, a ${gap} ms um do outro`);
   return `${what}: ${times} toques, a até ${gap} ms`;
+}
+/**
+ * Toques em dobro que abrem uma janela, no ponto em que ela põe uma das suas listas. Devolve o que a
+ * página viu e se a lista do Android ficou aberta: com ela na frente, a página perde o foco, e os
+ * toques seguintes não chegam a ela.
+ */
+export async function tapOnList(what, spot, times, pause) {
+  await countTaps();
+  tapAt(spot, times, pause);
+  await sleep(3_000);
+  const { taps: seen, isFocused } = await run('({ taps, isFocused: document.hasFocus() })');
+  return { note: `${what}: ${times} toques${pause ? ` a cada ${pause * 1_000} ms` : ''}, ${seen.length} na página${isFocused ? '' : ', e a lista do Android aberta'}`, isListOpen: !isFocused };
+}
+/** Fecha a lista do Android, se está aberta. */
+export async function closeList() {
+  if (await run('document.hasFocus()')) return;
+  back();
+  await until('a lista do Android não fechou', () => run('document.hasFocus()'), 10_000);
 }
 /** Os botões com estes nomes, cada um com o que o acha na página. */
 export const named = (...labels) => labels.map((label) => [`"${label}"`, `button(${JSON.stringify(label)})`]);

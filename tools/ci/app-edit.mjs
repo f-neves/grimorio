@@ -12,7 +12,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, counted, cutsDuring, deliberate, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, pick, proves, reach, reaches, restoring, said, same, sameRows, select, tapAt, tapFast, touch, touchButton, turn, withRow, write,
+  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, closeList, counted, cutsDuring, deliberate, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, pick, proves, reach, reaches, restoring, said, same, sameRows, select, tapAt, tapFast, tapOnList, toScreen, touch, touchButton, turn, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, dialogs, prove, run, shell, shot, stop, until } = device;
@@ -344,6 +344,54 @@ await prove(out, apart({
     await goes('todas', 'ALT 77', '', 0, `${PRINTED}: agora ALT 77, comum`, withRow(before, row, { printing_id: OTHER_SET.id }));
     net.isKnown();
     return `${net.counts.names} pedidos do nome e ${net.counts.editions} das edições; 1 de 3 foi para a BRI 88 em Foil, e as 3 para a ALT 77`;
+  },
+  'toques seguidos em "Edição" não abrem a lista que a janela põe no mesmo ponto': async () => {
+    const [notes, wrong] = [[], []];
+    await enter(HOME);
+    await net.connect();
+    const { rows: before } = bank();
+    await openCard(find(before, PRINTED));
+    await openEdit();
+    const box = (find) => run(`(({ left, top, right, bottom }) => [left, top, right, bottom])((${find}).getBoundingClientRect())`);
+    const list = `top().querySelector('.field-label select')`;
+    const menu = await box(inMenu('Edição'));
+    await touch('"Edição"', inMenu('Edição'));
+    const isReady = () => until('as edições não vieram', () => run(`${list}?.options.length === 3`), 60_000);
+    await isReady();
+    await sleep(SETTLES);
+    const lists = await run(`[...top().querySelectorAll('.field-label')].map((one) => ({ label: one.querySelector('span').textContent, box: (({ left, top, right, bottom }) => [left, top, right, bottom])(one.querySelector('select').getBoundingClientRect()) }))`);
+    const says = () => run(`[...top().querySelectorAll('.field-label')].map((one) => one.querySelector('select').selectedOptions[0].text).join(' | ')`);
+    const defaults = await says();
+    const pairs = lists.flatMap(({ label, box: over }) => {
+      const [x, y, right, bottom] = [Math.max(menu[0], over[0]), Math.max(menu[1], over[1]), Math.min(menu[2], over[2]), Math.min(menu[3], over[3])];
+      return right - x > 8 && bottom - y > 8 ? [{ label, at: [(x + right) / 2, (y + bottom) / 2] }] : [];
+    });
+    await touchButton('Cancelar');
+    await isShut();
+    if (!pairs.length) throw new device.Unproven(`"Edição" fica de ${menu.map(Math.round).join(',')}, e as listas em ${lists.map(({ label, box: at }) => `${label} ${at.map(Math.round).join(',')}`).join(' e ')}`);
+    for (const { label, at } of pairs) {
+      for (const [times, pause] of [[2, 0], [2, 0.08], [2, 0.15], [2, 0.25], [3, 0.12], [3, 0.2]]) {
+        await sleep(SETTLES);
+        await openEdit();
+        const { note, isListOpen } = await tapOnList(`onde fica "${label}"`, toScreen(...at), times, pause);
+        const bad = [];
+        if (isListOpen) {
+          bad.push('a lista do Android abriu');
+          await shot('sobrou-na-edicao');
+          await closeList();
+        }
+        await isReady();
+        if ((await says()) !== defaults) bad.push(`a janela ficou com ${await says()}`);
+        if (bad.length) wrong.push(`${note}: ${bad.join('; ')}`);
+        else notes.push(note);
+        await touchButton('Cancelar');
+        await isShut();
+      }
+    }
+    const plain = (rows) => rows.map((row) => ({ ...row, oracle_id: null }));
+    sameRows('no fim', plain(bank().rows), plain(before));
+    if (wrong.length) throw new Error(`${wrong.join('. ')}. Certos: ${notes.join('; ') || 'nenhum'}`);
+    return notes.join('; ');
   },
   'a janela com o teclado aberto e com o aparelho girado': restoring(() => windowFits('1.0')),
   'e também com a letra 2,0': restoring(() => windowFits('2.0')),

@@ -12,7 +12,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  BAR, HOME, NEW, RHYTHMS, SETTLES, aim, bank, bring, calibrate, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, toScreen, touch, touchButton, turn, windows, withRow, write,
+  BAR, HOME, NEW, PLACES, RHYTHMS, SETTLES, aim, bank, bring, calibrate, closeList, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, ask, back, dialogs, prove, run, shell, shot, stop, until } = device;
@@ -22,6 +22,8 @@ const FILE = 'ensaio-adicionar.db';
 // --- As cartas ---
 
 const LINES = 30;
+/** Muitos: a lista deles, aberta, cobre a tela, e um toque a mais cairia num deles. */
+const ALL = [...PLACES, ...Array.from({ length: 14 }, (_, at) => `Local ${String(at + 1).padStart(2, '0')}`)];
 /** A que o "Fichário" já tem, igual à que entra. */
 const TWIN = nameOf(12);
 /** As que a coleção não tem. Todas aparecem na busca por "Carta 90". */
@@ -257,40 +259,47 @@ async function leftoverOnChoice(needed) {
   for (const [times, pause] of [...RHYTHMS, [3, 0.2]]) {
     for (const { label, at, name } of pairs) {
       await sleep(SETTLES);
-      await run(`(() => {
-        window.reached = [];
-        window.reaching ??= addEventListener('focusin', ({ target }) => { if (target.tagName === 'SELECT') reached.push(target.closest('label').querySelector('span').textContent); }, true) ?? true;
-      })()`);
-      const note = await measured(`"${name}", onde fica ${label}`, toScreen(...at), times, pause);
-      try {
-        same('as janelas', await dialogs(), 2);
-        await isReady();
-        same('a carta', await heading(), name);
-        same('as listas que o toque alcançou', await run(`reached.join(', ')`), '');
-        same('o que a janela tem', await choices(), defaults);
-        holds('o banco', before, before);
-        notes.push(`${note}, certo`);
-      } catch (error) {
-        notes.push(`${note}, ERRADO`);
-        wrong.push(`${note}: ${error.message.slice(0, 200)}${(await isSheetOpen()) ? `; ficou ${await choices()}` : ''}`);
+      const { note, isListOpen } = await tapOnList(`"${name}", onde fica ${label}`, toScreen(...at), times, pause);
+      const bad = [];
+      if (isListOpen) {
+        bad.push('a lista do Android abriu');
         await shot(`sobrou-${label.replaceAll('"', '')}`);
-        // Se a lista do Android está aberta, este Voltar é dela.
-        while ((await dialogs()) > 1) {
-          back();
-          await sleep(900);
+        await closeList();
+      }
+      const open = await windows();
+      if (open !== `Adicionar carta e ${name}`) bad.push(`ficou aberto "${open}"`);
+      if (await isSheetOpen()) {
+        await isReady();
+        const now = await choices();
+        if (now !== defaults) {
+          bad.push(`a janela ficou com ${now}`);
+          await shot(`mudou-${label.replaceAll('"', '')}`);
+          // O que a pessoa gravaria, sem reparar.
+          await touchButton('Adicionar');
+          await isBack();
+          await said(name);
+          const known = new Set(before.map(({ id }) => id));
+          bad.push(`o banco recebeu ${bank().rows.filter(({ id }) => !known.has(id)).map((row) => `${row.quantity} ${row.name}, ${row.finish} ${row.condition}, em ${row.place ?? 'Sem local'}`).join(' e ') || 'nada de novo'}`);
+          await sleep(SETTLES);
+          await touchButton('Desfazer');
+          await said('Desfeito');
         }
       }
+      holds(note, before, before);
+      if (bad.length) wrong.push(`${note}: ${bad.join('; ')}`);
+      else notes.push(note);
       if (await isSheetOpen()) {
         await touchButton('Cancelar');
         await isBack();
       }
       if (!(await dialogs())) {
+        await sleep(SETTLES);
         await openFinder();
         await search(SPOTTED, 'Carta 90');
       }
     }
   }
-  if (wrong.length) throw new Error(`${wrong.join('; ')}. Todos: ${notes.join('; ')}`);
+  if (wrong.length) throw new Error(`${wrong.join('. ')}. Certos: ${notes.join('; ') || 'nenhum'}`);
   return notes.join('; ');
 }
 
@@ -298,7 +307,7 @@ await prove(out, apart({
   'o arquivo entra pela tela': () => {
     makeFile(FILE, (put) => {
       for (let i = 1; i <= LINES; i += 1) put(i, HOME, numberOf(TWIN) === i ? { quantity: 3, tags: '["ramp"]' } : undefined);
-    });
+    }, ALL);
     return bring(apk, FILE, LINES);
   },
   'num local: entra, a barra diz, e o desfazer a tira': async () => {
@@ -324,7 +333,7 @@ await prove(out, apart({
     await until('a busca não fechou', async () => !(await dialogs()), 10_000);
     await headerIs(HOME, after);
     await until('a carta não está na lista', () => run(`[...document.querySelectorAll('.line .card-name')].length > 0`), 10_000);
-    return shelvesAre(after);
+    return shelvesAre(after, ALL);
   },
   'em "Sem local": entra, e o desfazer a tira': async () => {
     const before = await begin();
@@ -354,7 +363,7 @@ await prove(out, apart({
     const after = [...before, fresh(SHELVED, null)];
     holds('entrou', before, after);
     await closeAll();
-    return shelvesAre(after);
+    return shelvesAre(after, ALL);
   },
   'a igual a uma linha se soma a ela, a barra diz com quantas ficou, e o desfazer tira só as novas': async () => {
     const before = await begin();
