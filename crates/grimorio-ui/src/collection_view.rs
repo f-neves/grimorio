@@ -48,7 +48,7 @@ mod places;
 
 use act::{
     Target, close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button,
-    undo_bar, unpick_changed, viewer_panel,
+    undo_bar, unpick_changed, viewer_panel, wait_typed,
 };
 use change::{Away, Edits, focus_bar};
 use places::{PlaceWindow, create_button, menu_button, place_window};
@@ -755,7 +755,7 @@ fn place_screen(
     // Também depois da leitura boa que segue uma velha: algo pode ter mudado entre as duas.
     let was_late = StoredValue::new(false);
     let since = StoredValue::new(Vec::new());
-    let fresh = RwSignal::new(Some(changes.again.get_untracked()));
+    let fresh = RwSignal::new(Some(changes.lost.get_untracked()));
     let reader = StoredValue::new(None::<Edits>);
     let mine = StoredValue::new(place.clone());
     let read = reading(
@@ -763,7 +763,7 @@ fn place_screen(
         again(changes, tries),
         move || {
             since.set_value(Vec::new());
-            let again = changes.again.get_untracked();
+            let lost = changes.lost.get_untracked();
             let reply = store.with_value(|store| store.cards(wanted.clone()));
             Box::pin(async move {
                 let read = reply.await?;
@@ -774,7 +774,7 @@ fn place_screen(
                     edits.read_away(store.get_value()).await?;
                 }
                 was_late.set_value(read.is_outdated);
-                fresh.set(Some(again));
+                fresh.set(Some(lost));
                 let mut cards = Cards::new(read.cards);
                 // Ela pode ser de antes do que se gravou enquanto vinha, ou enquanto vinha a
                 // ampliada. O que ela já tem não muda.
@@ -834,6 +834,7 @@ fn place_screen(
     on_viewer_closed(this);
     close_steps(this.stepping);
     unpick_changed(this);
+    wait_typed(this);
     drop_loose_taps();
     draw(this, place, tries)
 }
