@@ -235,12 +235,14 @@ const inSight = async () => {
 async function leftoverOnChoice(needed) {
   const before = await begin();
   // Várias linhas na tela, para uma ficar onde a janela põe cada botão.
-  await search(SPOTTED, 'Carta 90');
-  if (await run('visualViewport.height < screen.height * 0.8')) {
+  const showRows = async () => {
+    await search(SPOTTED, 'Carta 90');
+    if (!(await run('visualViewport.height < screen.height * 0.8'))) return;
     back();
     await sleep(1_500);
     same('a busca, com o teclado fechado', await dialogs(), 1);
-  }
+  };
+  await showRows();
   const rows = await run(`[...document.querySelectorAll('.found-cards .card-open')].map((one) => { const { left, top, right, bottom } = one.getBoundingClientRect(); return { name: one.querySelector('.card-name').textContent, box: [left, top, right, bottom] }; })`);
   await touch(`"${SPOTTED}"`, rowOf(SPOTTED));
   await isReady();
@@ -303,7 +305,7 @@ async function leftoverOnChoice(needed) {
       if (!(await dialogs())) {
         await sleep(SETTLES);
         await openFinder();
-        await search(SPOTTED, 'Carta 90');
+        await showRows();
       }
     }
   }
