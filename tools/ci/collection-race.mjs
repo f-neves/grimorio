@@ -351,6 +351,10 @@ async function enter(browser, origin, file) {
       await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
       await quiet();
     },
+    /** Desce uma tecla, ou a repete, sem a soltar. */
+    async hold(key, code, autoRepeat = false) {
+      await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: code, autoRepeat, ...(key === 'Enter' && { text: '\r' }) });
+    },
     async escape() {
       for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
       await quiet();
@@ -1055,6 +1059,88 @@ const typing = {
     await t.touch(save, ['mousePressed', 'mouseReleased', 'mousePressed', 'mouseReleased']);
     await t.settle();
     expect('sete, e só', 'Zeta 7 Caixa A', await t.bank('Zeta'));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  'o dedo que desceu numa carta e sobe em outra não muda nenhuma': async (t) => {
+    const start = await t.bank();
+    await t.view('Eta');
+    const less = `ui.top().querySelector('.line-steps button')`;
+    await t.touch(less, ['mousePressed']);
+    await t.hold('ArrowRight', 39);
+    await t.until('outra carta', `ui.viewed() !== 'Eta'`);
+    await t.touch(less, ['mouseReleased']);
+    await t.settle();
+    await t.sleep(300);
+    expect('nada mudou', start, await t.bank());
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  '"Gravar" espera a quantidade que ainda se grava': async (t) => {
+    await t.shut();
+    await t.sign('Gama', 'Uma a mais');
+    expect('escreveu', true, await t.run(`ui.writeIn('Gama', '9')`));
+    await t.enter();
+    await t.sleep(600);
+    expect('continua no campo', '9', await t.run('ui.writing()'));
+    expect('por quê', 'Gravando…', await t.run(`ui.text(ui.line('Gama').querySelector('.steps-why'))`));
+    await t.release('falha');
+    await t.until('o aviso', `ui.find('Tentar de novo')`);
+    await t.must('Tentar de novo');
+    await t.settle();
+    await t.sleep(400);
+    expect('só o sinal', 'Gama 2 Caixa A', await t.bank('Gama'));
+    expect('o que se escrevia', '9', await t.run('ui.writing()'));
+    await t.run(`ui.field('Gama').focus()`);
+    await t.enter();
+    await t.settle();
+    expect('e agora o número', 'Gama 9 Caixa A', await t.bank('Gama'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'a pausa depois de "Cancelar" é só dos sinais daquela linha, e acaba': async (t) => {
+    const buttons = `ui.top().querySelectorAll('.line-steps button')`;
+    await t.view('Zeta');
+    await t.run(`ui.type('9')`);
+    await t.touch(`${buttons}[0]`);
+    // Quem toca sem parar acaba por somar.
+    for (let left = 6; left; left -= 1) {
+      await t.sleep(250);
+      await t.touch(`[...${buttons}].at(-1)`);
+    }
+    await t.settle();
+    const count = await t.run('ui.count()');
+    expect('somou', true, count > 2);
+    await t.run(`ui.type('9')`);
+    await t.touch(`${buttons}[0]`);
+    await t.touch(`[...ui.top().querySelectorAll('button')].find((one) => ui.text(one) === 'Mover')`);
+    await t.until('a janela de mover', `ui.top().querySelector('.places')`);
+    await t.closeAll();
+    await t.closeAll();
+    expect('fica o que se somou', `Zeta ${count} Caixa A`, await t.bank('Zeta'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'a tecla segurada em "Cancelar" e em "Gravar" não passa ao sinal': async (t) => {
+    const press = async (at) => {
+      await t.run(`[...ui.top().querySelectorAll('.line-steps button')].at(${at}).focus()`);
+      await t.hold('Enter', 13);
+      for (let left = 4; left; left -= 1) {
+        await t.sleep(150);
+        await t.hold('Enter', 13, true);
+      }
+      await t.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+      await t.settle();
+    };
+    await t.view('Delta');
+    await t.run(`ui.type('5')`);
+    await press(0);
+    expect('largou', null, await t.run('ui.writing()'));
+    expect('nada mudou', 'Delta 1 Caixa A', await t.bank('Delta'));
+    await t.run(`ui.type('5')`);
+    await press(-1);
+    expect('cinco, e só', 'Delta 5 Caixa A', await t.bank('Delta'));
+    await t.enter();
+    await t.settle();
+    expect('outro Enter soma', 'Delta 6 Caixa A', await t.bank('Delta'));
     await t.closeAll();
     await t.same('no fim', 'Caixa A');
   },
