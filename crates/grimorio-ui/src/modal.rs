@@ -75,6 +75,13 @@ fn with_stack<T>(f: impl FnOnce(&mut Stack) -> T) -> T {
     STACK.with_borrow_mut(f)
 }
 
+/// Esquece as janelas do teste anterior, que rodou na mesma página. As de um teste sem o
+/// aplicativo montado não têm quem ouça o histórico, e o que sobra prende as seguintes.
+#[cfg(all(test, target_arch = "wasm32"))]
+pub(crate) fn start_over() {
+    STACK.set(Stack::default());
+}
+
 /// Uma janela que abre e fecha. É de quem a criou: some junto com ele.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Modal(RwSignal<bool>);

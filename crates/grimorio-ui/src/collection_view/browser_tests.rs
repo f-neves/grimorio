@@ -26,7 +26,10 @@ use leptos_router::NavigateOptions;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
 use super::rest;
-use crate::{Advice, App, CollectionStores, Stores, modal::navigate};
+use crate::{
+    Advice, App, CollectionStores, Stores,
+    modal::{navigate, start_over},
+};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
@@ -417,11 +420,18 @@ async fn window_says(part: &str) -> bool {
     false
 }
 
+/// Para o teste que abre janelas: espera as voltas no histórico do anterior, e larga o que ficou.
+async fn no_windows() {
+    rest(Duration::from_millis(300)).await;
+    start_over();
+}
+
 /// No aplicativo a pessoa pode desistir, e o Android pode recusar: nada disso passa por salvo.
 #[wasm_bindgen_test]
 async fn a_file_that_was_not_saved_says_so() {
     const EXPORT: &str = "dialog[open] .dialog-buttons .primary";
     const FULL: &str = "Falta espaço para salvar o arquivo.";
+    no_windows().await;
     let bank = Bank::new(StoreStatus::Ready);
     *bank.0.saves.borrow_mut() = vec![Ok(false), Err(FULL.to_owned()), Ok(true)];
     let page = show(&bank, "/colecao/todas");
@@ -442,6 +452,7 @@ async fn a_file_that_was_not_saved_says_so() {
     assert!(bank.0.saves.borrow().is_empty());
     assert!(window_text().contains("Fechar"), "{}", window_text());
     drop(page);
+    no_windows().await;
     go("/");
 }
 
@@ -449,6 +460,7 @@ async fn a_file_that_was_not_saved_says_so() {
 #[wasm_bindgen_test]
 async fn a_file_that_fails_after_the_window_closes_is_told() {
     const FULL: &str = "Falta espaço para salvar o arquivo.";
+    no_windows().await;
     let bank = Bank::new(StoreStatus::Ready);
     *bank.0.saves.borrow_mut() = vec![Err(FULL.to_owned())];
     let page = show(&bank, "/colecao/todas");
@@ -464,5 +476,6 @@ async fn a_file_that_fails_after_the_window_closes_is_told() {
     click("dialog[open] .dialog-buttons .ghost");
     assert!(window_says(FULL).await, "{}", window_text());
     drop(page);
+    no_windows().await;
     go("/");
 }
