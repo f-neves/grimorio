@@ -356,6 +356,17 @@ async function hold(seconds) {
   await sleep(1_500);
   return { isFree };
 }
+/** A gravação entra no banco, e a resposta dela para na porta da página até `release()`. */
+const holdReplies = () => run(`(() => {
+  const { callbacks } = __TAURI_INTERNALS__;
+  window.kept = [];
+  callbacks.get = (id) => (data) => kept.push([id, data]);
+  window.release = () => {
+    delete callbacks.get;
+    for (const [id, data] of kept.splice(0)) callbacks.get(id)?.(data);
+    return true;
+  };
+})()`);
 /** A linha com um a mais. */
 const plusOne = (rows, name) => {
   const row = rowIn(rows, HOME, name);
@@ -511,7 +522,7 @@ const restoring = (step) => async () => {
   }
 };
 
-const onlyTyped = (steps) => Object.fromEntries(Object.entries(steps).filter(([name]) => /^o arquivo entra|^um número escrito/.test(name)));
+const onlyTyped = (steps) => Object.fromEntries(Object.entries(steps).filter(([name]) => /^o arquivo entra|^um número escrito|^na carta ampliada, um/.test(name)));
 await prove(out, apart(onlyTyped({
   'o arquivo entra pela tela': async () => {
     makeFile();
@@ -700,17 +711,7 @@ await prove(out, apart(onlyTyped({
     await openCard(other);
     await openSheet();
     const place = await aim(`"${EMPTY}"`, `button(${JSON.stringify(EMPTY)})`);
-    // A gravação entra no banco, e a resposta dela para na porta da página.
-    await run(`(() => {
-      const { callbacks } = __TAURI_INTERNALS__;
-      window.kept = [];
-      callbacks.get = (id) => (data) => kept.push([id, data]);
-      window.release = () => {
-        delete callbacks.get;
-        for (const [id, data] of kept.splice(0)) callbacks.get(id)?.(data);
-        return true;
-      };
-    })()`);
+    await holdReplies();
     tapAt(place);
     await until('a janela de mover não fechou', async () => !(await isSheetOpen()), 10_000);
     await until('o banco não respondeu', () => run('kept.length > 0'), 10_000);
@@ -744,6 +745,45 @@ await prove(out, apart(onlyTyped({
     await headerIs(HOME, moved);
     await shelvesAre(moved);
     return `de ${row.quantity} para 7; enquanto esperava, a tela dizia "${slow}", e o banco tinha ${row.quantity}`;
+  },
+  'na carta ampliada, um "0" ainda sendo escrito não apaga a carta quando a resposta chega': async () => {
+    const name = nameOf(41);
+    await enter(HOME);
+    const { rows: before } = bank();
+    const row = rowIn(before, HOME, name);
+    const moved = withRow(before, row, { place: EMPTY });
+    await openCard(name);
+    await openSheet();
+    const place = await aim(`"${EMPTY}"`, `button(${JSON.stringify(EMPTY)})`);
+    await holdReplies();
+    tapAt(place);
+    await until('a janela de mover não fechou', async () => !(await isSheetOpen()), 10_000);
+    await until('o banco não respondeu', () => run('kept.length > 0'), 10_000);
+    const field = `document.querySelector('dialog[open] .line-steps input')`;
+    const writing = async (what, wanted) => {
+      same(`${what}, o campo`, await run(`${field}?.value`), wanted);
+      same(`${what}, o foco no campo`, await run(`document.activeElement === ${field}`), true);
+      same(`${what}, a carta aberta`, await run(`document.querySelector('dialog[open]')?.ariaLabel`), name);
+      sameRows(what, bank().rows, moved);
+    };
+    await touch('o campo do número', field);
+    await until('o campo não ficou com o foco', () => run(`document.activeElement === ${field}`), 5_000);
+    await sleep(1_000);
+    shell('input keyevent MOVE_END; input keyevent DEL; input text 0');
+    await until('o campo não mostrou 0', async () => (await run(`${field}?.value`)) === '0', 5_000);
+    if (!(await run(`document.querySelector('dialog[open] .line-steps button:last-child').ariaDisabled === 'true'`))) throw new device.Unproven('o "+" estava ligado: nenhuma gravação em curso');
+    await writing('com a resposta segurada', '0');
+    await run('release()');
+    await said(`${name}: agora em ${EMPTY}`);
+    await sleep(2_500);
+    await writing('depois da resposta', '0');
+    await shot('zero-escrito');
+    // O número de antes, escrito até o fim, não muda nada.
+    shell(`input keyevent DEL; input text ${row.quantity}; input keyevent ENTER`);
+    await sleep(1_500);
+    same('no fim, o número na tela', await run(`${field}?.value`), String(row.quantity));
+    sameRows('no fim', bank().rows, moved);
+    return `${row.quantity} cópias movidas, "0" no campo com o foco nele, e o banco continua com ${row.quantity} em ${EMPTY}`;
   },
   'segundo plano logo depois do "+": na volta, o número está gravado e se desfaz': async () => {
     const name = nameOf(36);
