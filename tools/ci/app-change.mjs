@@ -1308,6 +1308,7 @@ await prove(out, apart({
     const { rows, places } = bank();
     const boxOf = (label) => run(`(() => { const { left, top: high, right, bottom } = button(${JSON.stringify(label)}).getBoundingClientRect(); return [left, high, right, bottom]; })()`);
     await menuOf(name);
+    await shot('menu-do-local');
     const first = await boxOf('Excluir local');
     await touchButton('Excluir local');
     await until('a confirmação não abriu', async () => (await heading()) === 'Excluir local', 10_000);
