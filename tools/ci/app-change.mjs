@@ -264,6 +264,41 @@ async function pickAll(place) {
   await openSheet();
 }
 
+/** Por quantos milissegundos, no máximo, a página joga fora os toques de quem não para. */
+const CEILING = 2_000;
+/**
+ * Anota todo toque, com a linha em que caiu, antes de o aplicativo o ver; quando a carta saiu da
+ * lista, quando a barra o disse, e o que um toque abriu depois. Com `isOnce`, o que vier depois de
+ * algo abrir não chega ao aplicativo: cairia nos botões do que abriu.
+ */
+const watchTaking = (isOnce) => run(`(() => {
+  const seen = window.taking = { taps: [], gone: 0, told: 0, opened: null };
+  const nameOf = (one) => one?.querySelector('.card-name')?.textContent ?? '';
+  const look = () => {
+    if (window.taking !== seen) return;
+    const now = performance.now();
+    if (!seen.gone && ![...document.querySelectorAll('.line')].some((line) => nameOf(line) === ${JSON.stringify(TAKEN)})) seen.gone = now;
+    if (!seen.told && ${BAR}?.includes('fora da coleção')) seen.told = now;
+    const open = document.querySelector('dialog[open]');
+    const steps = document.querySelector('.line-steps')?.closest('.line');
+    if (seen.gone && !seen.opened && (open || steps)) seen.opened = { time: now, what: open ? open.ariaLabel : 'o "− n +" de ' + nameOf(steps) };
+  };
+  const frame = () => {
+    look();
+    if (window.taking === seen) requestAnimationFrame(frame);
+  };
+  frame();
+  addEventListener('click', (event) => {
+    if (window.taking !== seen || !event.isTrusted) return;
+    look();
+    if (${isOnce} && seen.opened) {
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      return;
+    }
+    seen.taps.push({ time: performance.now(), line: nameOf(event.target.closest?.('.line')) });
+  }, true);
+})()`);
 /** Traz a carta de volta ao "Fichário". */
 const toHome = async (row) => {
   if (row.place === HOME) return;
@@ -296,25 +331,25 @@ await prove(out, apart({
     await openSteps(TAKEN);
     const spot = await aim('"Uma a menos"', `button('Uma a menos')`);
     const list = await names();
-    // Todo toque, com a linha em que caiu, antes de o aplicativo o ver.
-    await run(`(() => {
-      window.taps = [];
-      addEventListener('click', (event) => taps.push({ time: performance.now(), line: event.target.closest?.('.line')?.querySelector('.card-name').textContent ?? '' }), true);
-    })()`);
+    await watchTaking(false);
     tapAt(spot, 30);
     await said(`${TAKEN}: fora da coleção`);
     await sleep(1_000);
-    const taps = await run('taps');
+    const { taps, gone, opened } = await run('(() => { const seen = window.taking; window.taking = null; return seen; })()');
+    const after = withRow(before, row, null);
     const gaps = taps.slice(1).map(({ time }, at) => Math.round(time - taps[at].time));
     const loose = taps.filter(({ line }) => line && line !== TAKEN);
     const note = `${taps.length} toques, a até ${Math.max(0, ...gaps)} ms um do outro, ${loose.length} deles em cima de "${loose[0]?.line ?? 'nenhuma outra'}"`;
     // Depois de 0,6 s parado, o toque volta a valer.
     if (Math.max(0, ...gaps) >= 550) throw new device.Unproven(`o emulador demorou entre os toques: ${note}`);
     await shot('tirou');
-    if (await dialogs()) throw new Error(`um toque que sobrou abriu uma janela: ${note}`);
-    if (await run(`!!document.querySelector('.line-steps')`)) throw new Error(`um toque que sobrou abriu o "− n +" de outra linha: ${note}`);
-    const after = withRow(before, row, null);
-    sameRows('só a linha tirada muda', bank().rows, after);
+    // Primeiro o banco: com uma janela aberta, os toques seguintes caem nos botões dela.
+    sameRows(`só a linha tirada muda, ${note}`, bank().rows, after);
+    if (opened) {
+      const why = `um toque abriu ${opened.what}, ${Math.round(opened.time - gone)} ms depois de a carta sair: ${note}`;
+      if (opened.time - gone < CEILING - 200) throw new Error(why);
+      throw new device.Unproven(`o emulador passou do teto da pausa: ${why}`);
+    }
     await headerIs(HOME, after);
     if (!loose.length) throw new device.Unproven(`nenhum toque caiu na carta de baixo: ${note}`);
     await touchButton('Desfazer');
@@ -324,6 +359,43 @@ await prove(out, apart({
     // O "− n +" fecha com a linha: o que se compara são os nomes e os números.
     await until('a lista não voltou como era', async () => (await names()) === list, 10_000);
     return note;
+  },
+  'tocar sem parar depois de tirar a última: passado o teto da pausa, o toque volta a valer': async () => {
+    await enter(HOME);
+    const { rows: before } = bank();
+    const row = rowIn(before, HOME, TAKEN);
+    await openSteps(TAKEN);
+    const spot = await aim('"Uma a menos"', `button('Uma a menos')`);
+    await watchTaking(true);
+    tapAt(spot, 40, 0.12);
+    await said(`${TAKEN}: fora da coleção`);
+    await sleep(1_000);
+    const { taps, gone, told, opened } = await run('(() => { const seen = window.taking; window.taking = null; return seen; })()');
+    await shot('passou-do-teto');
+    const gap = Math.round(Math.max(0, ...taps.slice(1).map(({ time }, at) => time - taps[at].time)));
+    const last = Math.round(taps.at(-1).time - gone);
+    const note = `${taps.length} toques, a até ${gap} ms um do outro, o último ${last} ms depois de a carta sair`;
+    sameRows(`só a linha tirada muda, ${note}`, bank().rows, withRow(before, row, null));
+    if (gap >= 550) throw new device.Unproven(`o emulador demorou entre os toques: ${note}`);
+    // O prazo se conta de novo quando a gravação chega, e o toque que vale é o seguinte.
+    const limit = told - gone + CEILING + gap + 400;
+    if (!opened) {
+      if (last < limit) throw new device.Unproven(`os toques acabaram antes do teto: ${note}`);
+      throw new Error(`nenhum toque voltou a valer: ${note}`);
+    }
+    const wait = Math.round(opened.time - gone);
+    const what = `abriu ${opened.what}, ${wait} ms depois de a carta sair e ${Math.round(opened.time - told)} depois de a barra dizer`;
+    if (wait < CEILING - 200) throw new Error(`um toque que sobrou ${what}: ${note}`);
+    if (wait > limit) throw new Error(`o toque demorou a voltar a valer, ${what}: ${note}`);
+    if (await dialogs()) {
+      back();
+      await until('a carta não fechou', async () => !(await dialogs()), 10_000);
+      await sleep(SETTLES);
+    }
+    await touchButton('Desfazer');
+    await said('Desfeito');
+    sameRows('desfeito', bank().rows, before);
+    return `${what}; ${note}`;
   },
   'mover pela carta ampliada, que continua aberta, e desfazer': () => proves({
     change: async () => {
