@@ -2561,6 +2561,16 @@ const tapAt = async (t, [x, y], times = 1, gap = 0) => {
   }
   await Promise.all(sent);
 };
+/** O mesmo com um dedo: o `mousedown` e o clique vêm juntos, quando ele sobe. */
+const fingers = async (t, [x, y], times, gap) => {
+  const sent = [];
+  for (let left = times; left; left -= 1) {
+    sent.push(t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }));
+    sent.push(t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }));
+    if (left > 1) await t.sleep(gap);
+  }
+  await Promise.all(sent);
+};
 const middleOf = async (t, one) => JSON.parse(await t.run(`(() => { const box = (${one}).getBoundingClientRect(); return JSON.stringify([box.x + box.width / 2, box.y + box.height / 2]); })()`));
 const FOUND = `ui.top().querySelector('.card-row .card-open')`;
 const isProxy = `ui.find('Proxy').getAttribute('aria-pressed')`;
@@ -2614,6 +2624,78 @@ Object.assign(addingCards, {
       await t.press('Cancelar');
       await t.sleep(400);
     }
+    await t.closeAll();
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  },
+  'o dedo que sobra na carta não abre "Local" nem chama o teclado': async (t) => {
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 1300, deviceScaleFactor: 1, mobile: true });
+    // Aberta por um instante, a lista também conta.
+    await t.run(`globalThis.lists = 0; window.addEventListener('mousedown', () => setTimeout(() => { if (document.querySelector('select:open')) lists += 1; }), true)`);
+    for (const [what, find] of [['Local', listOf('Local')], ['Condição', listOf('Condição')], ['a quantidade', `ui.top().querySelector('.stepper input')`]]) {
+      const isList = what !== 'a quantidade';
+      await startAdding(t);
+      await pickCard(t);
+      const spot = await middleOf(t, find);
+      const value = await t.run(`${find}.value`);
+      await t.press('Cancelar');
+      await t.sleep(400);
+      const row = await middleOf(t, FOUND);
+      await t.run(`ui.top().querySelector('.card-row').style.marginTop = '${spot[1] - row[1]}px'`);
+      for (const [times, gap] of [[2, 12], [3, 12], [2, 100], [3, 100], [2, 250], [3, 250]]) {
+        const where = `${what}, ${times} toques a ${gap} ms`;
+        await t.sleep(700);
+        await t.run('lists = 0');
+        await fingers(t, spot, times, gap);
+        await t.sleep(100);
+        expect(`${where}: a escolha está aberta`, true, await t.run(`!!ui.top()?.querySelector('.card-choice')`));
+        expect(`${where}: nenhuma lista abriu`, 0, await t.run('lists'));
+        expect(`${where}: o foco fica no começo`, 'FORM', await t.run('document.activeElement.tagName'));
+        expect(`${where}: o valor`, value, await t.run(`${find}.value`));
+        // Passada a pausa, o mesmo toque vale.
+        await t.sleep(700);
+        await fingers(t, spot, 1, 0);
+        await t.sleep(100);
+        expect(`${where}: depois, vale`, true, await t.run(`document.activeElement === ${find}`));
+        if (isList) {
+          expect(`${where}: depois, a lista abre`, 1, await t.run('lists'));
+          await t.escape();
+        }
+        await t.press('Cancelar');
+        await t.sleep(400);
+      }
+      // Em outro ponto, o toque vale na hora.
+      await t.run(`ui.top().querySelector('.card-row').style.marginTop = ''`);
+      await t.sleep(700);
+      await t.run('lists = 0');
+      await fingers(t, await middleOf(t, FOUND), 1, 0);
+      await t.until('a escolha', `ui.top()?.querySelector('.card-choice')`);
+      await fingers(t, await middleOf(t, find), 1, 0);
+      await t.sleep(100);
+      expect(`${what}: em outro ponto, vale`, true, await t.run(`document.activeElement === ${find}`));
+      if (isList) {
+        expect(`${what}: em outro ponto, a lista abre`, 1, await t.run('lists'));
+        await t.escape();
+      }
+      await t.closeAll();
+    }
+    // Do mesmo ponto, e dentro da pausa, o dedo ainda rola a janela.
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 640, deviceScaleFactor: 1, mobile: true });
+    await startAdding(t);
+    await findCard(t);
+    await t.sleep(700);
+    const [x, y] = await middleOf(t, FOUND);
+    await fingers(t, [x, y], 1, 0);
+    const start = Date.now();
+    await t.until('a escolha', `ui.top()?.querySelector('.card-choice')`);
+    await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    expect('ainda na pausa', true, Date.now() - start < 550);
+    for (let up = 20; up <= 160; up += 20) {
+      await t.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - up }] });
+      await t.sleep(20);
+    }
+    await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await t.sleep(300);
+    expect('rolou', true, await t.run('ui.top().scrollTop > 50'));
     await t.closeAll();
     await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   },

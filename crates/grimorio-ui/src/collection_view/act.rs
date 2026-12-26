@@ -524,47 +524,76 @@ fn is_leftover((x, y): (i32, i32)) -> bool {
     Date::now() < until && (at.0 - x).pow(2) + (at.1 - y).pow(2) <= SPOT.pow(2)
 }
 
+fn is_quiet() -> bool {
+    Date::now() < QUIET_UNTIL.get().0
+}
+
+/// A janela fechou com o toque anterior: este cairia no que estava por baixo dela.
+fn is_under_closed() -> bool {
+    TAPPED.with_borrow(|tapped| {
+        let tapped = tapped.as_ref();
+        tapped.is_some_and(|(until, dialog)| Date::now() < *until && !dialog.has_attribute("open"))
+    })
+}
+
+fn spot(event: &ev::MouseEvent) -> (i32, i32) {
+    (event.client_x(), event.client_y())
+}
+
+/// O dedo desce: a lista de escolher abre, e o campo recebe o foco e chama o teclado, antes do
+/// clique.
+fn on_press(event: &ev::MouseEvent) {
+    if is_quiet() || is_leftover(spot(event)) || is_under_closed() {
+        event.prevent_default();
+    }
+}
+
+fn on_tap(event: &ev::MouseEvent) {
+    // O teclado e o leitor de tela não têm dedo.
+    let has_finger = event.detail() > 0;
+    HAS_FINGER.set(has_finger);
+    if !has_finger {
+        LAST_TAP.set(None);
+        return;
+    }
+    let is_quiet = is_quiet();
+    if is_quiet {
+        let (_, longest) = QUIET_UNTIL.get();
+        QUIET_UNTIL.set((longest.min(Date::now() + PAUSE), longest));
+    }
+    if is_quiet || is_leftover(spot(event)) || is_under_closed() {
+        event.stop_propagation();
+        event.prevent_default();
+        return;
+    }
+    // Um toque ao lado dos botões não solta a que ainda vai fechar.
+    if let Some(dialog) = tapped_dialog(event) {
+        TAPPED.set(Some((Date::now() + PAUSE, dialog)));
+    }
+    LAST_TAP.set(Some(spot(event)));
+}
+
 /// Joga fora os toques que sobram, antes de qualquer botão os ver. O teclado não perde nenhum.
 pub(super) fn drop_loose_taps() {
     let drop = Closure::<dyn Fn(ev::MouseEvent)>::new(|event: ev::MouseEvent| {
-        HAS_FINGER.set(event.detail() > 0);
-        let (until, longest) = QUIET_UNTIL.get();
-        if event.detail() > 0 && Date::now() < until {
-            QUIET_UNTIL.set((longest.min(Date::now() + PAUSE), longest));
-            event.stop_propagation();
-            event.prevent_default();
-            return;
+        if event.type_() == "click" {
+            on_tap(&event);
+        } else {
+            on_press(&event);
         }
-        let at = (event.client_x(), event.client_y());
-        if event.detail() > 0 {
-            let is_left = is_leftover(at)
-                || TAPPED.with_borrow(|tapped| {
-                    let tapped = tapped.as_ref();
-                    tapped.is_some_and(|(until, dialog)| {
-                        Date::now() < *until && !dialog.has_attribute("open")
-                    })
-                });
-            // Ou a janela fechou com o toque anterior: este cairia no que estava por baixo dela.
-            if is_left {
-                event.stop_propagation();
-                event.prevent_default();
-                return;
-            }
-            // Um toque ao lado dos botões não solta a que ainda vai fechar.
-            if let Some(dialog) = tapped_dialog(&event) {
-                TAPPED.set(Some((Date::now() + PAUSE, dialog)));
-            }
-        }
-        LAST_TAP.set((event.detail() > 0).then_some(at));
     });
     let document = document();
     let handler = drop.as_ref().unchecked_ref();
-    let _ = document.add_event_listener_with_callback_and_bool("click", handler, true);
+    for kind in ["mousedown", "click"] {
+        let _ = document.add_event_listener_with_callback_and_bool(kind, handler, true);
+    }
     let kept = StoredValue::new_local((document, drop));
     on_cleanup(move || {
         kept.try_update_value(|(document, drop)| {
             let handler = drop.as_ref().unchecked_ref();
-            let _ = document.remove_event_listener_with_callback_and_bool("click", handler, true);
+            for kind in ["mousedown", "click"] {
+                let _ = document.remove_event_listener_with_callback_and_bool(kind, handler, true);
+            }
         });
     });
 }
