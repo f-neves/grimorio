@@ -498,6 +498,89 @@ export const measured = async (...args) => {
     return error.message;
   }
 };
+/** O que a janela de cima é, o que ela tem escolhido e escrito, e onde está o foco. */
+const calm = () => run(`(() => {
+  const one = document.activeElement;
+  return JSON.stringify({
+    janelas: [...document.querySelectorAll('dialog[open]')].map((one) => one.ariaLabel), título: top().querySelector('h2')?.textContent,
+    botões: [...top().querySelectorAll('button')].filter((one) => one.getClientRects().length).map((one) => (one.ariaLabel ?? one.innerText.trim()) + (one.ariaPressed === 'true' ? ', marcado' : '')).join(', '),
+    campos: [...top().querySelectorAll('input, select')].map(({ value }) => value).join(', '),
+    foco: one.tagName + ' ' + (one.ariaLabel ?? one.innerText ?? '').trim().slice(0, 30),
+  });
+})()`);
+/**
+ * Toques em dobro no que abre uma janela, onde ela põe cada botão, campo e lista: ela fica como um
+ * toque só a deixa. `openers` são os que abrem, pelo nome e pelo que os acha na página: de vários,
+ * cada ponto da janela é tocado uma vez por ritmo, no que estiver por cima dele.
+ */
+export async function opensCalm(openers) {
+  const [notes, wrong, plans] = [[], [], []];
+  const under = await windows();
+  const { rows } = bank();
+  const shutsAll = async () => {
+    for (let left = 4; left && (await windows()) !== under; left -= 1) {
+      back();
+      await sleep(900);
+    }
+    same('as janelas, fechado o que abriu', await windows(), under);
+    await sleep(SETTLES);
+  };
+  const seen = new Set();
+  for (const [what, find] of openers) {
+    const spot = await aim(what, find);
+    const [box, middle] = await run(`(({ left, top, right, bottom }) => [[left, top, right, bottom], [(left + right) / 2, (top + bottom) / 2]])((${find}).getBoundingClientRect())`);
+    tapAt(spot);
+    await until(`${what} não abriu a janela`, async () => (await windows()) !== under, 10_000);
+    await sleep(1_500);
+    const wanted = await calm();
+    const points = (await run(`[...top().querySelectorAll('button, input, select')].flatMap((one) => {
+      const over = one.getBoundingClientRect();
+      const [x, y, right, bottom] = [Math.max(over.left, ${box[0]}), Math.max(over.top, ${box[1]}), Math.min(over.right, ${box[2]}), Math.min(over.bottom, ${box[3]})];
+      const at = [(x + right) / 2, (y + bottom) / 2];
+      if (right - x < 8 || bottom - y < 8 || !one.contains(document.elementFromPoint(...at))) return [];
+      return [{ label: one.ariaLabel ?? (one.innerText.trim() || one.tagName), at }];
+    })`)).filter(({ label }) => !seen.has(label));
+    for (const { label } of points) seen.add(label);
+    await shutsAll();
+    for (const { label, at } of points) {
+      const isOver = await run(`(${find}).contains(document.elementFromPoint(${at.join()}))`);
+      if (isOver) plans.push({ what: `${what}, onde fica "${label}"`, at, wanted });
+      else seen.delete(label);
+    }
+    if (!points.length && openers.length === 1) plans.push({ what: `${what}, sem botão embaixo`, at: middle, wanted });
+  }
+  if (!plans.length) throw new device.Unproven(`nada do que abre fica onde a janela põe um botão: ${openers.map(([what]) => what).join(', ')}`);
+  for (const [times, pause] of [[2, 0.08], [2, 0.2], [3, 0.12]]) {
+    for (const { what, at, wanted } of plans) {
+      const { note, isListOpen, own } = await tapOnList(what, toScreen(...at), times, pause);
+      const bad = [];
+      if (isListOpen) {
+        await shot('sobrou-lista');
+        bad.push('a lista do Android abriu');
+        await closeList(own);
+      }
+      const now = await calm();
+      if (now !== wanted) {
+        await shot('sobrou-ao-abrir');
+        bad.push(`ficou ${now}, e com um toque só fica ${wanted}`);
+      }
+      const { rows: left } = bank();
+      if (JSON.stringify(left) !== JSON.stringify(rows)) bad.push(`O BANCO MUDOU: a barra diz "${await run(BAR)}"`);
+      if (bad.length) wrong.push(`${note}: ${bad.join('; ')}`);
+      else notes.push(note);
+      if (JSON.stringify(left) !== JSON.stringify(rows)) throw new Error(wrong.join('. '));
+      await shutsAll();
+    }
+  }
+  if (wrong.length) throw new Error(`${wrong.join('. ')}. Certos: ${notes.join('; ') || 'nenhum'}`);
+  return notes.join('; ');
+}
+/** As linhas da lista que estão inteiras à vista, como o que abre a carta ampliada. */
+export const linesInSight = async () => (await run(`[...document.querySelectorAll('.line')].filter((line) => {
+  const { top: high, bottom } = line.getBoundingClientRect();
+  return high > 60 && bottom < innerHeight;
+}).map((line) => line.querySelector('.card-name').textContent)`)).map((name) => [`"${name}"`, `${lineOf(name)}?.querySelector('.card-open')`]);
+
 /**
  * O toque que sobra quando uma janela de baixo fecha sobre a carta ampliada. Toques
  * em dobro num valor, no ponto em que ele cobre cada botão da carta: só a mudança do valor pode

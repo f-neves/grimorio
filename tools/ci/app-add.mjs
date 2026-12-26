@@ -283,6 +283,8 @@ async function leftoverOnChoice(needed) {
           await sleep(SETTLES);
           await touchButton('Desfazer');
           await said('Desfeito');
+          // A barra empurra as cartas, e o local errado ficaria para a próxima.
+          await closeAll();
         }
       }
       holds(note, before, before);

@@ -13,7 +13,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
 import {
-  BAR, BIG, EMPTY, HOME, MANY, NEW, NUMBER, OTHER, PLACES, SETTLES, SHELF, aim, bank, bring, calibrate, choose, counted, cutsDuring, deliberate, enter, grouped, headerIs, heading, holdReplies, isSheetOpen, last, leftoverOnCard, leftoverOnList, lineOf, makeFile, nameOf, namesOf, numbers, openCard, openSheet, openSteps, pick, proves, reopens, restoring, rowIn, said, same, samePlaces, sameRows, shelvesAre, showShelves, tapAt, text, toScreen, touch, touchButton, turn, watch, withMoved, withRow, write,
+  BAR, BIG, EMPTY, HOME, MANY, NEW, NUMBER, OTHER, PLACES, SETTLES, SHELF, aim, bank, bring, calibrate, choose, counted, cutsDuring, deliberate, enter, grouped, headerIs, heading, holdReplies, isSheetOpen, last, leftoverOnCard, leftoverOnList, lineOf, linesInSight, makeFile, nameOf, namesOf, numbers, openCard, opensCalm, openSheet, openSteps, pick, proves, reach, reopens, restoring, rowIn, said, same, samePlaces, sameRows, shelvesAre, showShelves, tapAt, text, toScreen, touch, touchButton, turn, watch, withMoved, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, back, dialogs, pid, prove, run, shell, shot, stop, until } = device;
@@ -452,6 +452,26 @@ await prove(out, apart({
     value: EMPTY,
     goBack: toHome,
   }),
+  'toques em dobro ao abrir a carta ampliada, em qualquer botão dela: só abre': async () => {
+    await enter(HOME);
+    await reach(nameOf(40));
+    await sleep(700);
+    return opensCalm(await linesInSight());
+  },
+  'toques em dobro em "Mover", na carta e na seleção: só abre, e nenhum local é escolhido': async () => {
+    await enter(HOME);
+    await openCard(WINDOW);
+    await sleep(SETTLES);
+    const onCard = await opensCalm([['"Mover", na carta', `button('Mover')`]]);
+    await enter(HOME);
+    await pick(WINDOW);
+    await sleep(SETTLES);
+    return `${onCard}; ${await opensCalm([['"Mover", na seleção', `button('Mover')`]])}`;
+  },
+  'toques em dobro no menu de um local: só abre, e nada é escolhido': async () => {
+    await openShelves();
+    return opensCalm([HOME, SHELF, EMPTY].map((name) => [`o menu de "${name}"`, `button(${JSON.stringify(`Menu de ${name}`)})`]));
+  },
   'mover para onde já há a mesma carta junta as duas, e desfazer as separa': () => proves({
     change: async () => {
       await openCard(TWIN);

@@ -12,7 +12,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, closeList, counted, cutsDuring, deliberate, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, pick, proves, reach, reaches, restoring, said, same, sameRows, select, tapAt, tapFast, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
+  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, closeList, counted, cutsDuring, deliberate, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, opensCalm, pick, proves, reach, reaches, restoring, said, same, sameRows, select, tapAt, tapFast, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, dialogs, prove, run, shell, shot, stop, until } = device;
@@ -344,6 +344,16 @@ await prove(out, apart({
     await goes('todas', 'ALT 77', '', 0, `${PRINTED}: agora ALT 77, comum`, withRow(before, row, { printing_id: OTHER_SET.id }));
     net.isKnown();
     return `${net.counts.names} pedidos do nome e ${net.counts.editions} das edições; 1 de 3 foi para a BRI 88 em Foil, e as 3 para a ALT 77`;
+  },
+  'toques em dobro em "Editar", na carta e na seleção: só abre, e nada é escolhido': async () => {
+    await enter(HOME);
+    await openCard(LARGE);
+    await sleep(SETTLES);
+    const onCard = await opensCalm([['"Editar", na carta', `button('Editar')`]]);
+    await enter(HOME);
+    await pick(LARGE);
+    await sleep(SETTLES);
+    return `${onCard}; ${await opensCalm([['"Editar", na seleção', `button('Editar')`]])}`;
   },
   'toques seguidos em "Edição" não abrem a lista que a janela põe no mesmo ponto': async () => {
     const [notes, wrong] = [[], []];
