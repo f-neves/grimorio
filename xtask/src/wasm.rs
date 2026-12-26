@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 /// Foi de 235.900 a 355.446 com as mudanças: a fila delas, o "− n +" na linha e na carta ampliada,
 /// a janela de mover, a seleção de várias, a barra do desfazer e a lista que muda sem outra
 /// leitura. O pedaço comum maior e o worker subiram junto, com o pedido de desfazer.
-/// Chegou a cerca de 377.000 quando mover, remover e desfazer passaram a esperar as quantidades,
+/// Chegou a cerca de 378.000 quando mover, remover e desfazer passaram a esperar as quantidades,
 /// e a falta de resposta a ser conferida também no local de destino.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
@@ -46,12 +46,12 @@ use std::path::{Path, PathBuf};
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 11] = [
     ("grimorio-web-chunk", 91_000),
-    ("grimorio-web-split-collection", 385_000),
+    ("grimorio-web-split-collection", 386_000),
     ("grimorio-web-split-data", 281_000),
     ("grimorio-web-split-deck", 509_000),
     ("grimorio-web", 834_000),
     ("page-chunk", 91_000),
-    ("page-split-collection", 385_000),
+    ("page-split-collection", 386_000),
     ("page-split-data", 281_000),
     ("page-split-deck", 488_000),
     ("page", 809_000),

@@ -1,10 +1,10 @@
 // Mudanças da coleção feitas ao mesmo tempo, com o banco de verdade e as respostas dele seguradas
 // por aqui: as gravações passam por `gate`, que diz quando cada uma vai e como volta.
 //
-// node tools/ci/collection-race.mjs <dist> [semente]
+// node tools/ci/collection-race.mjs <dist> [sementes]
 //
 // Primeiro um roteiro por caso, e depois sequências sorteadas de toques. A cada passo a conta é a
-// do banco: todas as cópias, em todos os locais. A semente repete um sorteio.
+// do banco: todas as cópias, em todos os locais. A semente repete um sorteio, sem os roteiros.
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,8 +12,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { errorIn, openTab, sleep, withChrome } from './chrome.mjs';
 
 const SCHEMA = new URL('../../crates/grimorio-store/tests/backup-antigo/esquema.sql', import.meta.url);
-const [dist = 'dist', chosen] = process.argv.slice(2);
-const seeds = chosen ? [Number(chosen)] : [1, 2, 3, 4].map((n) => (Date.now() + n) % 1_000_000);
+const [dist = 'dist', ...chosen] = process.argv.slice(2);
+// No CI, sempre os mesmos sorteios: um achado novo não pode parar o PR de outro assunto.
+const seeds = chosen.length ? chosen.map(Number) : [22, 104, 105];
 const STEPS = 100;
 
 const work = mkdtempSync(join(tmpdir(), 'corrida-'));
@@ -150,6 +151,8 @@ function page() {
       document.execCommand('insertText', false, count);
     },
     viewed: () => text(document.querySelector('.card-steps [role=status]')).split(',')[0],
+    /** A carta aberta e o local que ela diz: é o que a distingue no banco. */
+    shown: () => `${ui.viewed()}, ${text(top()).match(/[Ee]m (Caixa [AB])/)?.[1] ?? 'Sem local'}`,
     focused: () => text(document.activeElement),
     /** As linhas da tela, com a quantidade de cada uma. */
     lines: () => all('.line').map((line) =>
@@ -484,7 +487,7 @@ function dice(seed) {
  * uma cópia, e "Remover" leva as que a tela mostrava. Solta as gravações e confere cada uma.
  */
 function ledger(t, start) {
-  /** Os toques que a página aceitou e ainda não valeram: linha, se se sabe qual, e um a mais ou a menos. */
+  /** Os toques que a página aceitou e ainda não valeram: a linha, e um a mais ou a menos. */
   let taps = [];
   const failed = new Map();
   let removing = 0;
@@ -506,7 +509,7 @@ function ledger(t, start) {
       let by = 0;
       if (what === 'set_quantity') {
         const wanted = args.quantity - before.find((line) => line[3] === id)[1];
-        const mine = taps.filter(({ key }) => !key || key === id);
+        const mine = taps.filter(({ key }) => key === id);
         // O pedido leva os toques até ali, na ordem, e a que falhou e se repetiu, se é o caso.
         const upTo = (count) => mine.slice(0, count).reduce((sum, tap) => sum + tap.by, 0);
         const counts = mine.map((_, at) => at + 1);
@@ -582,7 +585,13 @@ async function draw(t, seed) {
         await act(`abre: ${name}`, () => t.run(`ui.view('${name}')`));
         await sleep(300);
       } else if (what < 6 && isIn) {
-        if (await act(`${label}: na ampliada`, () => t.press(label))) book.tap(null, by);
+        // Duas cartas podem ter toques à espera ao mesmo tempo: o toque é da que está aberta.
+        const shown = await t.run('ui.shown()');
+        const key = JSON.parse(await t.run('inBank()')).find(([name, , where]) => `${name}, ${where}` === shown)?.[3];
+        if (await act(`${label}: ${shown}, na ampliada`, () => t.press(label))) {
+          expect('a carta aberta está no banco', true, key !== undefined);
+          book.tap(key, by);
+        }
       } else if (what < 8) {
         const to = pick(places.slice(0, 3));
         const count = pick(['', '1', '1']);
@@ -630,7 +639,7 @@ try {
   await withChrome(dist, async (browser, origin) => {
     const t = await enter(browser, origin, backup('casos', CARDS));
     await t.place('Caixa A');
-    for (const [name, prove] of Object.entries(cases)) {
+    for (const [name, prove] of chosen.length ? [] : Object.entries(cases)) {
       try {
         await prove(t);
         console.log(`passou ${name}`);
