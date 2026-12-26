@@ -166,6 +166,10 @@ fn held_line(node: NodeRef<html::Ul>) -> RwSignal<Option<String>> {
     on_cleanup(move || {
         on_focus.remove();
         on_press.remove();
+        // A lista toda pode sair, e a linha passar a outra: o foco a procura lá.
+        if let Some(key) = held.try_get_untracked().flatten() {
+            request_animation_frame(move || refocus(key, 10));
+        }
     });
     held
 }

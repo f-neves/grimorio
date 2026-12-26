@@ -1,10 +1,11 @@
 // Mudanças da coleção feitas ao mesmo tempo, com o banco de verdade e as respostas dele seguradas
 // por aqui: as gravações passam por `gate`, que diz quando cada uma vai e como volta.
 //
-// node tools/ci/collection-race.mjs <dist> [sementes]
+// node tools/ci/collection-race.mjs <dist> [sementes ou pedaços do nome de um caso]
 //
 // Primeiro um roteiro por caso, e depois sequências sorteadas de toques. A cada passo a conta é a
-// do banco: todas as cópias, em todos os locais. A semente repete um sorteio, sem os roteiros.
+// do banco: cada linha, com o local e o número. A semente repete um sorteio, sem os roteiros, e o
+// nome, um roteiro, sem os sorteios.
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +15,8 @@ import { errorIn, openTab, sleep, withChrome } from './chrome.mjs';
 const SCHEMA = new URL('../../crates/grimorio-store/tests/backup-antigo/esquema.sql', import.meta.url);
 const [dist = 'dist', ...chosen] = process.argv.slice(2);
 // No CI, sempre os mesmos sorteios: um achado novo não pode parar o PR de outro assunto.
-const seeds = chosen.length ? chosen.map(Number) : [22, 104, 105];
+const wanted = chosen.filter((one) => Number.isNaN(Number(one)));
+const seeds = chosen.length ? chosen.filter((one) => !wanted.includes(one)).map(Number) : [22, 104, 105, 205];
 const STEPS = 100;
 
 const work = mkdtempSync(join(tmpdir(), 'corrida-'));
@@ -48,8 +50,12 @@ function page() {
     held: [],
     /** Quantas chegaram à porta. */
     asked: 0,
-    /** Solta a primeira: "ok", "perdida" (entra, e a resposta não volta) ou "falha" (não entra). */
+    /** Quantas das próximas leituras de cartas falham. */
+    blind: 0,
+    /** Solta a primeira: "ok", "perdida" (entra, e a resposta não volta), "falha" (não entra) ou
+     * "cega" (entra, a resposta não volta, e a leitura que a confere falha). */
     let(how = 'ok') {
+      if (how === 'cega') gate.blind = 1;
       gate.held.shift()?.(how);
     },
     open() {
@@ -76,11 +82,16 @@ function page() {
     const [id, call] = Array.isArray(args[0]) ? args[0] : [];
     if (typeof call !== 'string') return postMessage.apply(this, args);
     bank = this;
+    if (gate.blind && call.startsWith('{"Parts":{"begin"')) {
+      gate.blind -= 1;
+      setTimeout(() => answer(id, '{"Err":{"Failed":"leitura negada pela prova"}}'));
+      return undefined;
+    }
     if (!WRITE.test(call)) return postMessage.apply(this, args);
     gate.asked += 1;
     const go = (how) => {
       if (how === 'falha') return answer(id, '{"Err":"NoSpace"}');
-      if (how === 'perdida') lost.add(id);
+      if (how === 'perdida' || how === 'cega') lost.add(id);
       return postMessage.apply(this, args);
     };
     go.call = call;
@@ -114,6 +125,7 @@ function page() {
       return (words.match(/\d+/g) ?? []).reduce((sum, one) => sum + Number(one), 0);
     },
     key: (name) => ui.line(name)?.dataset.key,
+    isOn: (label) => !!isOn(ui.find(label)),
     /** Toca, se o botão está lá e não está parado. */
     press: (label) => {
       const one = ui.find(label);
@@ -152,12 +164,29 @@ function page() {
     },
     viewed: () => text(document.querySelector('.card-steps [role=status]')).split(',')[0],
     /** A carta aberta e o local que ela diz: é o que a distingue no banco. */
-    shown: () => `${ui.viewed()}, ${text(top()).match(/[Ee]m (Caixa [AB])/)?.[1] ?? 'Sem local'}`,
+    shown: () => `${ui.viewed()}, ${text(top()?.querySelector('.card-change .deck-hint')).match(/[Ee]m (Caixa [AB])/)?.[1] ?? 'Sem local'}`,
     names: (selector) => all(selector).map(text).join(', '),
     focused: () => text(document.activeElement),
+    /** O número da carta aberta. */
+    count: () => Number(top()?.querySelector('.line-steps input')?.value),
     /** As linhas da tela, com a quantidade de cada uma. */
     lines: () => all('.line').map((line) =>
       `${text(line.querySelector('.card-name'))} ${line.querySelector('.line-steps input')?.value ?? text(line.querySelector('.card-quantity'))}`).sort().join(' | '),
+    /** As mesmas, pela chave e com o local, que só a lista de toda a coleção diz. */
+    keyed: () => all('.line').map((line) => [line.dataset.key,
+      line.querySelector('.line-steps input')?.value ?? text(line.querySelector('.card-quantity')),
+      text(line.querySelector('.line-place'))].join(' ').trim()).sort().join(' | '),
+    /** Toca na linha desta carta com este número. */
+    touch: (name, copies) => {
+      const line = all('.line').find((line) => text(line.querySelector('.card-name')) === name && text(line.querySelector('.card-quantity')) === String(copies));
+      const one = line?.querySelector('.card-open');
+      if (!one) return false;
+      one.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      one.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      return true;
+    },
+    /** A página espera uma resposta, ou relê? */
+    isBusy: () => /Gravando…|Lendo de novo…/.test(document.body.textContent),
   };
   const reopen = () => {
     for (const Status of ['Opening', 'Ready']) hear({ data: JSON.stringify({ Status }) });
@@ -186,10 +215,13 @@ function page() {
 
 const failures = [];
 const errors = [];
+/** Quantas vezes a página disse que algo não deu certo. */
+let told = 0;
 
 async function enter(browser, origin, file) {
   browser.listen((message) => {
     const error = errorIn(message);
+    if (/Não consegui/.test(error)) told += 1;
     // As falhas pedidas daqui também vão para o console.
     if (error && !/Não consegui|scryfall/.test(error)) errors.push(error);
   });
@@ -294,11 +326,13 @@ async function enter(browser, origin, file) {
       const lines = JSON.parse(await run('inBank()'));
       return lines.filter(([name]) => !names.length || names.includes(name)).reduce((sum, [, copies]) => sum + copies, 0);
     },
-    /** A tela diz o mesmo que o banco? */
+    /** A tela diz o mesmo que o banco? Pela chave de cada linha, com o número e o local. */
     async same(what, place) {
       const lines = JSON.parse(await run('inBank()'));
-      const here = lines.filter((line) => place === 'Toda a coleção' || line[2] === place);
-      expect(`${what}: a tela é o banco`, here.map(([name, copies]) => `${name} ${copies}`).sort().join(' | '), await run('ui.lines()'));
+      const isAll = place === 'Toda a coleção';
+      const here = lines.filter((line) => isAll || line[2] === place);
+      const plain = ([, copies, where, key]) => `${key} ${copies} ${isAll && where !== 'Sem local' ? where : ''}`.trim();
+      expect(`${what}: a tela é o banco`, here.map(plain).sort().join(' | '), await run('ui.keyed()'));
     },
   };
   return tools;
@@ -313,6 +347,12 @@ const CARDS = [
   ['Cinco', 2, 1], ['Cinco', 3, 2], ['Seis', 1, 1], ['Sete', 1, 1], ['Oito', 1, 1], ['OITO', 2, 2],
   ['Nove A', 1, 1], ['Nove B', 1, 1], ['Dez', 4, 1], ['Onze', 3, 1], ['Doze', 2, 1], ['Treze', 2, 1],
 ];
+/** As dos outros casos, para todas caberem na tela de uma vez. */
+const MORE = [
+  ['Onze', 3, 1], ['Quinze', 2, 1], ['Quinze', 3, 2], ['Dezesseis', 3, 1], ['Dezessete', 2, 1], ['Dezessete', 3, null],
+  ['Dezoito', 1, 1], ['Dezenove A', 1, 1], ['Dezenove B', 1, 1], ['Vinte A', 1, 1], ['Vinte B', 1, 1],
+  ['Trinta', 2, 1], ['Trinta', 3, 2], ['Quarenta', 3, 1],
+];
 
 /** Escolhe quantas cópias vão, na janela de mover. */
 const part = (count) => `(() => {
@@ -322,11 +362,13 @@ const part = (count) => `(() => {
   field.value = '${count}';
   field.dispatchEvent(new Event('input', { bubbles: true }));
 })()`;
-const moveTo = async (t, place, count) => {
+const moveTo = async (t, place, count, tell) => {
   if (!(await t.press('Mover'))) return false;
   await t.sleep(400);
+  const most = Number(await t.run(`ui.top().querySelector('.stepper input')?.value`));
   if (count) await t.run(part(count));
   const done = await t.press(place);
+  if (done) tell?.(most);
   await t.sleep(400);
   return done;
 };
@@ -624,6 +666,151 @@ const cases = {
   },
 };
 
+const later = {
+  'a falha que se repete espera a mudança em curso, e confere antes de gravar': async (t) => {
+    await t.place('Toda a coleção');
+    await t.run(`ui.touch('Quinze', 3)`);
+    await t.sleep(500);
+    await t.shut();
+    await t.must('Uma a mais');
+    await t.release('falha');
+    for (let step = 0; step < 60 && (await t.run('ui.shown()')) !== 'Quinze, Caixa A'; step += 1) {
+      await t.run(`dispatchEvent(new KeyboardEvent('keydown', { key: ${step < 30} ? 'ArrowRight' : 'ArrowLeft', bubbles: true }))`);
+      await t.sleep(60);
+    }
+    expect('a outra', 'Quinze, Caixa A', await t.run('ui.shown()'));
+    expect('mover saiu', true, await moveTo(t, 'Caixa B'));
+    await t.run(`ui.press('Fechar')`);
+    await t.until('a falha', `ui.find('Tentar de novo')`);
+    const before = told;
+    await t.must('Tentar de novo');
+    expect('uma por vez', 1, await t.run('gate.held.length'));
+    await t.release('cega');
+    await t.sleep(1200);
+    await t.settle();
+    await t.sleep(500);
+    expect('as cinco, sem o número velho por cima', 'Quinze 5 Caixa B', await t.bank('Quinze'));
+    expect('diz por que não repetiu', true, told > before + 1 && (await t.run('ui.text(ui.top())')).includes('mudaram'));
+    await t.closeAll();
+    await t.same('no fim', 'Toda a coleção');
+    await t.place('Caixa A');
+  },
+  'a falha que se repete depois de o banco mudar por fora não grava o número velho': async (t) => {
+    await t.shut();
+    await t.sign('Dezoito', 'Uma a mais');
+    await t.release('falha');
+    await t.run('gate.open()');
+    await t.run(`change('Dezoito', 7)`);
+    await t.sleep(1000);
+    await t.must('Tentar de novo');
+    await t.settle();
+    expect('o de fora fica', 'Dezoito 7 Caixa A', await t.bank('Dezoito'));
+    expect('diz por quê', true, (await t.run('ui.text(ui.top())')).includes('mudaram'));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  'a falha que se repete sem poder conferir não grava, e pode ser repetida': async (t) => {
+    await t.shut();
+    await t.sign('Onze', 'Uma a mais');
+    await t.release('falha');
+    await t.run('gate.open()');
+    await t.run('gate.blind = 1');
+    await t.must('Tentar de novo');
+    await t.sleep(600);
+    expect('não gravou', 'Onze 3 Caixa A', await t.bank('Onze'));
+    await t.must('Tentar de novo');
+    await t.settle();
+    expect('agora sim', 'Onze 4 Caixa A', await t.bank('Onze'));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  'a ampliada que mudou de local não fica com o número velho': async (t) => {
+    await t.view('Dezesseis');
+    await moveTo(t, 'Caixa B');
+    await t.settle();
+    await t.shut();
+    await t.must('Uma a mais');
+    await t.release('cega');
+    await t.settle();
+    await t.until('a página parada', '!ui.isBusy()');
+    await t.run(`ui.shown().startsWith('Dezesseis') && ui.press('Uma a menos')`);
+    await t.settle();
+    await t.closeAll();
+    expect('uma a mais, uma a menos', 'Dezesseis 3 Caixa B', await t.bank('Dezesseis'));
+  },
+  'desfazer o segundo movimento volta à linha do primeiro': async (t) => {
+    await t.view('Dezessete');
+    await moveTo(t, 'Caixa B');
+    await t.settle();
+    await moveTo(t, 'Sem local');
+    await t.settle();
+    expect('juntou', 5, await t.run('ui.count()'));
+    await t.must('Desfazer');
+    await t.settle();
+    await t.sleep(500);
+    expect('a linha', 'Dezessete, Caixa B', await t.run('ui.shown()'));
+    expect('o número', 2, await t.run('ui.count()'));
+    await t.must('Uma a mais');
+    await t.settle();
+    await t.closeAll();
+    expect('mudou a que se vê', 'Dezessete 3 Caixa B, Dezessete 3 Sem local', await t.bank('Dezessete'));
+  },
+  'a conferência que consegue ler solta os botões': async (t) => {
+    await t.shut();
+    await t.sign('Dezenove A', 'Uma a mais');
+    await t.sign('Dezenove B', 'Uma a mais');
+    await t.run('gate.let("cega"); gate.blind = 2;');
+    await t.sleep(1000);
+    await t.release('perdida');
+    await t.settle();
+    await t.closeAll();
+    await t.sleep(500);
+    expect('parou de ler', false, await t.run('ui.isBusy()'));
+    expect('outro toque', true, await t.sign('Dezenove A', 'Uma a mais'));
+    await t.settle();
+    expect('os três', 'Dezenove A 3 Caixa A, Dezenove B 2 Caixa A', await t.bank('Dezenove A', 'Dezenove B'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'sair e voltar não perde o desfazer do último toque': async (t) => {
+    await t.shut();
+    await t.sign('Vinte A', 'Uma a mais');
+    await t.sign('Vinte B', 'Uma a mais');
+    await t.place('Caixa B');
+    await t.place('Caixa A');
+    await t.sign('Vinte B', 'Uma a mais');
+    await t.settle();
+    await t.sleep(300);
+    expect('a barra', true, await t.run(`ui.bar().includes('Vinte B') && ui.bar().includes('Desfazer')`));
+    await t.must('Desfazer');
+    await t.settle();
+    expect('desfez os dois', 'Vinte A 2 Caixa A, Vinte B 1 Caixa A', await t.bank('Vinte A', 'Vinte B'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'a marcada que muda de número sai da seleção': async (t) => {
+    await t.place('Toda a coleção');
+    await t.run(`ui.touch('Trinta', 2)`);
+    await t.sleep(500);
+    await t.shut();
+    await moveTo(t, 'Caixa B');
+    await t.press('Fechar');
+    await t.sleep(400);
+    await t.press('Selecionar várias');
+    await t.run(`ui.touch('Trinta', 3)`);
+    await t.run(`ui.touch('Quarenta', 3)`);
+    await t.sleep(200);
+    expect('marcadas', 6, await t.run('ui.amount()'));
+    await t.settle();
+    await t.sleep(300);
+    expect('ficou a que não mudou', 3, await t.run('ui.amount()'));
+    expect('remover', true, await t.press('Remover'));
+    await t.settle();
+    await t.closeAll();
+    expect('só a que a barra dizia', 'Trinta 5 Caixa B', await t.bank('Trinta', 'Quarenta'));
+    await t.same('no fim', 'Toda a coleção');
+    await t.place('Caixa A');
+  },
+};
+
 /** O mesmo sorteio para a mesma semente. */
 function dice(seed) {
   let state = seed >>> 0;
@@ -634,68 +821,124 @@ function dice(seed) {
 }
 
 /**
- * A conta das cópias pelo que a pessoa fez, e não pelo que a página pediu: cada toque num sinal é
- * uma cópia, e "Remover" leva as que a tela mostrava. Solta as gravações e confere cada uma.
+ * O que o banco tem de ter, pelo que a pessoa fez, e não pelo que a página pediu: cada toque num
+ * sinal é uma cópia, "Remover" leva as que a tela mostrava, e "Desfazer" volta ao que estava
+ * guardado aqui. Solta as gravações e confere cada uma, pela chave, o local e o número.
  */
 function ledger(t, start) {
   /** Os toques que a página aceitou e ainda não valeram: a linha, e um a mais ou a menos. */
   let taps = [];
   const failed = new Map();
-  let removing = 0;
-  /** O que havia antes da última que entrou, se não foi de quantidade: é a isto que o desfazer volta. */
-  let past = null;
-  let copies = start;
-  const lines = async () => JSON.parse(await t.run('inBank()'));
-  const sum = (lines) => lines.reduce((sum, [, copies]) => sum + copies, 0);
+  /** O que se acabou de pedir e vai sozinho, e o que cada pedido já visto queria: ele pode voltar. */
+  let intent = null;
+  let earlier = null;
+  const intend = (one) => { [earlier, intent] = [intent, one]; };
+  const intents = new Map();
+  /** As linhas, por chave: `{ name, copies, place }`. */
+  let lines = start;
+  /** O que havia antes de cada mudança que ainda se pode desfazer, e de que linha ela era. */
+  let steps = [];
+  const plain = (lines) => [...lines].map(([key, { name, copies, place }]) => `${name} ${copies} ${place} ${key}`).sort().join('\n');
+  /** Sem a chave: a pessoa não sabe qual das duas fica quando se juntam. */
+  const loose = (lines) => [...lines.values()].map(({ name, copies, place }) => `${name.toLowerCase()} ${copies} ${place}`).sort().join('\n');
+  const sum = (lines) => [...lines.values()].reduce((sum, { copies }) => sum + copies, 0);
+  const put = (lines, key, line) => {
+    if (line?.copies) lines.set(key, line);
+    else lines.delete(key);
+  };
   return {
+    lines: () => lines,
     tap: (key, by) => taps.push({ key, by }),
-    remove: (count) => { removing = count; },
-    copies: () => copies,
+    remove: intend,
+    /** Para onde vão, e quantas: vazio, todas. */
+    move: (place, count) => intend({ place, count: Number(count) }),
+    /** A página não aceitou: continua valendo o de antes. */
+    drop: () => { intent = earlier; },
+    /** O toque em "Desfazer", com o que a barra dizia. */
+    undo(bar) {
+      const last = steps.at(-1);
+      expect(`desfazer "${bar}": havia o quê`, true, last !== undefined);
+      let to = last.before;
+      const [, first] = bar.match(/: de (\d+) para \d+/) ?? bar.match(/(fora) da coleção/) ?? [];
+      // Os toques seguidos na mesma linha se desfazem de uma vez, até o número que a barra diz.
+      if (last.key && Number(first)) {
+        const run = steps.slice(steps.findLastIndex((step) => step.key !== last.key) + 1);
+        const from = run.findLast((step) => step.before.get(last.key)?.copies === Number(first));
+        expect(`desfazer "${bar}": o número de antes`, true, from !== undefined);
+        to = from.before;
+      }
+      const keys = [...new Set([...to.keys(), ...lines.keys()])];
+      const back = keys.filter((key) => JSON.stringify(to.get(key)) !== JSON.stringify(lines.get(key))).map((key) => [key, to.get(key)]);
+      // A última cópia tirada depois de outros toques: a barra não diz de quantas ela partiu.
+      back.isLoose = first === 'fora' && last.key;
+      intend(back);
+    },
+    /** Nenhum toque que a página aceitou ficou sem efeito nem explicação? */
+    done() {
+      const left = new Map();
+      for (const { key, by } of taps) left.set(key, (left.get(key) ?? 0) + by);
+      expect('os toques sem efeito', '', [...left].filter(([, by]) => by).map(([key, by]) => `${lines.get(key)?.name}: ${by}`).join(', '));
+    },
     async release(how) {
       const call = await t.run('gate.held[0]?.call');
       if (!call) return false;
       const [[what, args]] = Object.entries(JSON.parse(call).Collection);
-      const before = await lines();
+      const before = lines;
+      const after = new Map(lines);
       const id = args.card ?? '';
-      let by = 0;
+      const asked = intent ?? intents.get(call);
+      intents.set(call, asked);
+      intent = null;
       if (what === 'set_quantity') {
-        const wanted = args.quantity - before.find((line) => line[3] === id)[1];
+        const wanted = args.quantity - before.get(id).copies;
         const mine = taps.filter(({ key }) => key === id);
-        // O pedido leva os toques até ali, na ordem, e a que falhou e se repetiu, se é o caso.
+        // O pedido leva os toques até ali, na ordem, ou é a que falhou e se repetiu.
         const upTo = (count) => mine.slice(0, count).reduce((sum, tap) => sum + tap.by, 0);
         const counts = mine.map((_, at) => at + 1);
-        const again = failed.get(id);
         let count = counts.find((count) => upTo(count) === wanted);
-        if (count === undefined && again !== undefined) count = [0, ...counts].find((count) => upTo(count) + again === wanted);
+        if (count === undefined && failed.get(id) === wanted) count = 0;
         expect(`${call}: a mudança é a dos toques`, true, count !== undefined);
         const used = mine.slice(0, count);
-        by = wanted;
         failed.delete(id);
-        // As seguintes da mesma linha caem com a que falha.
-        const gone = how === 'falha' ? mine : used;
+        // As seguintes da mesma linha caem com a que falha, ou com a que não se sabe se entrou.
+        const gone = how === 'falha' || how === 'cega' ? mine : used;
         taps = taps.filter((tap) => !gone.includes(tap));
-        if (how === 'falha') failed.set(id, by);
-      }
-      if (what === 'remove_cards') {
-        const leaving = before.filter((line) => args.cards.includes(line[3]));
-        expect(`${what}: as que a tela mostrava`, removing, sum(leaving));
-        by = -removing;
+        if (how === 'falha') failed.set(id, wanted);
+        put(after, id, { ...before.get(id), copies: args.quantity });
+      } else if (what === 'remove_cards') {
+        expect(`${what}: as que a tela mostrava`, asked, sum(new Map(args.cards.map((key) => [key, before.get(key)]))));
+        for (const key of args.cards) after.delete(key);
+      } else if (what === 'restore') {
+        for (const [key, line] of asked) put(after, key, line);
+      } else {
+        const some = args.copies ?? args.cards.map((card) => ({ card, quantity: before.get(card).copies }));
+        for (const { card, quantity } of some) {
+          const { name, place, copies } = before.get(card);
+          if (place === asked.place) continue;
+          expect(`${what}: quantas`, asked.count || copies, quantity);
+          const twin = [...after].find(([, line]) => line.place === asked.place && line.name.toLowerCase() === name.toLowerCase());
+          put(after, card, { name, place, copies: copies - quantity });
+          if (twin) put(after, twin[0], { ...twin[1], copies: twin[1].copies + quantity });
+          else put(after, `nova de ${card}`, { name, copies: quantity, place: asked.place });
+        }
       }
       await t.run(`gate.let('${how}')`);
-      const now = await lines();
-      const after = sum(now);
-      const plain = (lines) => lines.map((line) => line.slice(0, 3).join(' ')).sort().join(', ');
-      if (what === 'restore' && past && how !== 'falha') expect('o desfazer volta ao que era', plain(past), plain(now));
-      if (how !== 'falha') past = ['set_quantity', 'restore'].includes(what) ? null : before;
-      if (how === 'falha') by = 0;
-      // Só o banco sabe quantas o desfazer devolve.
-      if (what === 'restore') by = after - copies;
-      copies += by;
-      expect(`${what} (${how}): as cópias de todos os locais`, copies, after);
+      const now = await bankOf(t);
+      const wanted = how === 'falha' ? before : after;
+      if (what.startsWith('move_')) expect(`${call} (${how}): o banco`, loose(wanted), loose(now));
+      else if (what === 'restore' && asked.isLoose && how !== 'falha') {
+        const others = (lines) => plain([...lines].filter(([key]) => key !== asked.isLoose));
+        expect(`${call} (${how}): o banco`, others(wanted), others(now));
+      } else expect(`${call} (${how}): o banco`, plain(wanted), plain(now));
+      if (how !== 'falha') steps = what === 'restore' ? [] : [...steps, { before, key: what === 'set_quantity' && id }];
+      lines = now;
       return what;
     },
   };
 }
+
+/** As linhas do banco, por chave. */
+const bankOf = async (t) => new Map(JSON.parse(await t.run('inBank()')).map(([name, copies, place, key]) => [key, { name, copies, place }]));
 
 /** Toques sorteados, sem esperar as respostas, que se soltam, se perdem ou falham à sorte. */
 async function draw(t, seed) {
@@ -703,21 +946,47 @@ async function draw(t, seed) {
   const pick = (list) => list[roll(list.length)];
   const story = [];
   const counted = {};
+  const count = (what) => { counted[what] = (counted[what] ?? 0) + 1; };
   const places = ['Caixa A', 'Caixa B', 'Sem local', 'Toda a coleção'];
   let place = 'Caixa A';
-  const book = ledger(t, await t.total());
+  const book = ledger(t, await bankOf(t));
+  /** As que se aceitou repetir com a fila ocupada: quantas gravações e avisos havia. */
+  let owed = null;
+  const heard = async () => (await t.run('gate.asked')) + told;
+  /** Até a página gravar ou dizer por que não. */
+  const answered = async (what, before) => {
+    for (let tries = 30; tries; tries -= 1) {
+      if ((await heard()) > before) return;
+      await sleep(100);
+    }
+    throw new Error(`${what}: nem gravou nem disse por quê`);
+  };
   const release = async (how) => {
+    const before = await heard();
     const what = await book.release(how);
     if (what) story.push(`  ${what}: ${how}`);
-    if (what) counted[`${what} ${how}`] = (counted[`${what} ${how}`] ?? 0) + 1;
+    if (what) count(`${what} ${how}`);
     await sleep(what ? 50 + roll(300) : 0);
+    if (what && owed && !(await t.run('gate.held.length'))) {
+      const least = before + (how === 'ok' ? 0 : 1);
+      owed = null;
+      // A resposta que falha também é um aviso, e não a da que espera.
+      if (how === 'ok' || how === 'falha') await answered('repetir, depois da que estava indo', least);
+    }
     return what;
   };
   /** Um toque, e se a página o aceitou. */
   const act = async (text, run) => {
     const done = await run();
     if (done) story.push(text);
-    if (done) counted[text.split(':')[0]] = (counted[text.split(':')[0]] ?? 0) + 1;
+    if (done) count(text.split(':')[0]);
+    return done;
+  };
+  /** Um toque que vai sozinho: ou a gravação sai logo, ou a página diz por que não. */
+  const alone = async (text, run) => {
+    const before = await heard();
+    const done = await act(text, run);
+    if (done) await answered(text, before);
     return done;
   };
   try {
@@ -728,6 +997,17 @@ async function draw(t, seed) {
       const label = pick(['Uma a mais', 'Uma a mais', 'Uma a menos']);
       const by = label === 'Uma a mais' ? 1 : -1;
       const isIn = await t.run('!!ui.top()');
+      /** A linha da carta aberta. */
+      const viewed = async () => {
+        const shown = await t.run('ui.shown()');
+        return [...book.lines()].find(([, { name, place }]) => `${name}, ${place}` === shown) ?? [];
+      };
+      // Parada, a carta aberta diz o número da linha dela.
+      if (isIn && (await t.run(`!gate.held.length && !ui.isBusy() && !!ui.viewed() && !!ui.top().querySelector('.card-change')`))) {
+        const [key, line] = await viewed();
+        const field = await t.run('ui.count()');
+        if (!(await t.run('ui.isBusy()'))) expect(`o número da carta aberta, ${await t.run('ui.shown()')} (${key})`, line?.copies, field);
+      }
       const what = roll(12);
       if (what < 3 && name && !isIn) {
         const key = await t.run(`ui.key('${name}')`);
@@ -737,34 +1017,57 @@ async function draw(t, seed) {
         await sleep(300);
       } else if (what < 6 && isIn) {
         // Duas cartas podem ter toques à espera ao mesmo tempo: o toque é da que está aberta.
-        const shown = await t.run('ui.shown()');
-        const key = JSON.parse(await t.run('inBank()')).find(([name, , where]) => `${name}, ${where}` === shown)?.[3];
-        if (await act(`${label}: ${shown}, na ampliada`, () => t.press(label))) {
+        const [key, line] = await viewed();
+        if (await act(`${label}: ${line?.name}, ${line?.place}, na ampliada`, () => t.press(label))) {
           expect('a carta aberta está no banco', true, key !== undefined);
           book.tap(key, by);
         }
       } else if (what < 8) {
         const to = pick(places.slice(0, 3));
         const count = pick(['', '1', '1']);
-        await act(`mover: ${count || 'todas'} para ${to}`, () => moveTo(t, to, count));
+        await alone(`mover: ${count || 'todas'} para ${to}`, () => moveTo(t, to, count, (most) => {
+          // A carta de uma cópia só, e várias cartas, não têm quantas escolher.
+          book.move(to, most && Number(count) !== most ? count : '');
+        }));
         await t.run(`ui.top()?.querySelector('.places') && ui.press('Cancelar')`);
         await sleep(300);
       } else if (what === 8) {
         const amount = await t.run('ui.amount()');
-        if (await act(`remover: ${amount}`, () => t.press('Remover'))) book.remove(amount);
+        book.remove(amount);
+        if (!(await alone(`remover: ${amount}`, () => t.press('Remover')))) book.drop();
         await sleep(300);
       } else if (what === 9) {
-        await act('desfazer:', () => t.press('Desfazer'));
+        const bar = await t.run('ui.bar()');
+        await alone(`desfazer: ${bar}`, async () => {
+          if (!(await t.run(`ui.isOn('Desfazer')`))) return false;
+          book.undo(bar);
+          return t.press('Desfazer');
+        });
       } else if (what === 10 && !isIn) {
         if (await act('seleciona:', () => t.press('Selecionar várias'))) await t.press('Todas');
-      } else if (!(await act('repete:', () => t.press('Tentar de novo')))) {
-        await t.closeAll();
+      } else {
+        const isAlone = !(await t.run('gate.held.length'));
+        const before = await heard();
+        // Às vezes não dá para conferir.
+        const isBlind = roll(4) === 0;
+        if (isBlind && isAlone) await t.run('gate.blind = 1');
+        if (await act(`repete: ${isBlind && isAlone ? 'sem poder conferir' : ''}`, () => t.press('Tentar de novo'))) {
+          if (isAlone) await answered('repetir', before);
+          else owed = true;
+        } else await t.closeAll();
+        await t.run('gate.blind = 0');
       }
-      if (roll(4) > 0) await release(pick(['ok', 'ok', 'ok', 'falha', 'perdida']));
+      if (roll(4) > 0) await release(pick(['ok', 'ok', 'ok', 'falha', 'perdida', 'cega']));
       if (roll(8) === 0) {
         await t.closeAll();
+        const from = place;
         place = pick(places);
         await act(`vai: ${place}`, async () => (await t.place(place), true));
+        // Vai e volta já, com o que se pediu ainda sem resposta.
+        if (roll(2)) {
+          await act(`volta: ${from}`, async () => (await t.place(from), true));
+          place = from;
+        }
       }
     }
     for (let calm = 0; calm < 3;) {
@@ -773,9 +1076,9 @@ async function draw(t, seed) {
     }
     await t.closeAll();
     await sleep(1000);
+    book.done();
     await t.same('no fim', place);
-    expect('as cópias', book.copies(), await t.total());
-    expect('a página parou', false, await t.run(`ui.screen().includes('Gravando…')`));
+    expect('a página parou', false, await t.run('ui.isBusy()'));
   } catch (error) {
     error.message += `\n    ${story.join('\n    ')}`;
     throw error;
@@ -787,22 +1090,25 @@ async function draw(t, seed) {
 const DRAWN = [['Um', 6, 1], ['Dois', 5, 1], ['DOIS', 4, 2], ['Tres', 3, 1], ['Tres', 5, 2], ['Quatro', 1, 1], ['Cinco', 8, 2]];
 
 try {
-  await withChrome(dist, async (browser, origin) => {
-    const t = await enter(browser, origin, backup('casos', CARDS));
-    await t.place('Caixa A');
-    for (const [name, prove] of chosen.length ? [] : Object.entries(cases)) {
-      try {
-        await prove(t);
-        console.log(`passou ${name}`);
-      } catch (error) {
-        console.log(`FALHOU ${name}\n  ${error.message}`);
-        failures.push(name);
-        await t.settle();
-        await t.closeAll();
-        await t.place('Caixa A').catch(() => {});
+  for (const [group, cards, proofs] of [['casos', CARDS, cases], ['outros', MORE, later]]) {
+    const mine = Object.entries(proofs).filter(([name]) => !chosen.length || wanted.some((part) => name.includes(part)));
+    if (mine.length) await withChrome(dist, async (browser, origin) => {
+      const t = await enter(browser, origin, backup(group, cards));
+      await t.place('Caixa A');
+      for (const [name, prove] of mine) {
+        try {
+          await prove(t);
+          console.log(`passou ${name}`);
+        } catch (error) {
+          console.log(`FALHOU ${name}\n  ${error.message}`);
+          failures.push(name);
+          await t.settle();
+          await t.closeAll();
+          await t.place('Caixa A').catch(() => {});
+        }
       }
-    }
-  });
+    });
+  }
   for (const seed of failures.length ? [] : seeds) {
     await withChrome(dist, async (browser, origin) => {
       const t = await enter(browser, origin, backup(`sorteio-${seed}`, DRAWN));

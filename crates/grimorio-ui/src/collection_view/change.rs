@@ -6,10 +6,13 @@
 //!
 //! Só quantidade vai atrás de quantidade. As outras se calculam sobre as linhas, e por isso só se
 //! pedem com a fila vazia, e nada se pede atrás delas: o que a tela mostra é o que o banco tem.
+//!
+//! A que falhou e se repete também vai sozinha, e antes de gravar relê a coleção: só vai se as
+//! linhas dela estão como quando ela falhou.
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     pin::Pin,
     rc::Rc,
     sync::Arc,
@@ -25,7 +28,7 @@ use grimorio_core::{
 };
 use leptos::{prelude::*, task::spawn_local};
 
-use super::{Found, PAUSE, act::quiet, ready, rest};
+use super::{Found, PAUSE, act::quiet, find_card, ready, rest};
 use crate::{
     Notices,
     collection_list::{Cards, by_key, is_in, is_same},
@@ -108,13 +111,9 @@ impl Change {
             let before = copies_in(was.shelves.as_ref()?, place.as_ref())?;
             in_place(place).checked_sub(before)
         };
-        let is_before = |line: &Line| {
-            let now = find(&line.id);
-            now.is_some_and(|now| now.quantity == line.quantity && now.location == line.location)
-        };
         let mut places = was.lines.iter().map(|line| &line.location);
         let is_untouched = !was.lines.is_empty()
-            && was.lines.iter().all(is_before)
+            && was.lines.iter().all(|line| line.is_still(&lines))
             && places.all(|place| gained(place) == Some(0))
             && self.goal().is_none_or(|goal| gained(goal) == Some(0));
         if is_untouched {
@@ -153,7 +152,7 @@ impl Change {
 }
 
 /// Uma linha que a mudança cita, como estava antes dela.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Line {
     id: CollectionCardId,
     quantity: u32,
@@ -167,6 +166,12 @@ impl Line {
             quantity: card.quantity,
             location: card.location.clone(),
         }
+    }
+
+    /// Entre as linhas de agora, ela está igual?
+    fn is_still(&self, now: &BTreeMap<&str, Option<&CollectionCard>>) -> bool {
+        let now = now.get(&*self.id.0).copied().flatten();
+        now.is_some_and(|now| Self::of(now) == *self)
     }
 }
 
@@ -205,10 +210,10 @@ struct Ask {
     words: Words,
     was: Vec<Line>,
     edits: Edits,
-    /// Quantas mudanças já tinham entrado quando ela foi calculada.
-    clock: u64,
-    /// Por que não deu, na que se repete.
-    failed: Option<StoreError>,
+    /// A mudança que ela desfaz levou a ampliada de uma linha a outra.
+    viewed: Option<Viewed>,
+    /// Já falhou, e a pessoa pediu de novo.
+    is_again: bool,
 }
 
 /// O que vale para a página toda, também depois que a tela sai.
@@ -247,17 +252,14 @@ struct Jobs {
     errands: VecDeque<Errand>,
     /// Um deles está no banco.
     is_away: bool,
-    /// A que está no banco.
-    now: Option<Change>,
+    /// A que está no banco, e se é uma que se repete.
+    now: Option<(Change, bool)>,
     is_running: bool,
     pending: ArcRwSignal<Pending>,
     /// A tela de agora. A de quem pediu pode já ter saído.
     screen: Option<Edits>,
     /// As contas que o banco confirmou por último.
     shelves: Option<Shelves>,
-    /// Quantas mudanças já entraram, e qual foi a última de cada linha.
-    clock: u64,
-    touched: HashMap<String, u64>,
 }
 
 thread_local! {
@@ -274,9 +276,13 @@ impl Pending {
 impl Jobs {
     fn pending(&self) -> Pending {
         let mut pending = Pending::default();
-        let queued = self.queue.iter().map(|ask| &ask.change);
-        for change in self.now.iter().chain(queued) {
-            match change.count() {
+        let now = self
+            .now
+            .iter()
+            .map(|(change, is_again)| (change, *is_again));
+        let queued = self.queue.iter().map(|ask| (&ask.change, ask.is_again));
+        for (change, is_again) in now.chain(queued) {
+            match change.count().filter(|_| !is_again) {
                 Some((card, to)) => {
                     pending.wanted.push((card.0.clone(), to));
                 }
@@ -295,12 +301,6 @@ impl Jobs {
         let next = self.errands.pop_front().zip(self.bank.clone());
         self.is_away = next.is_some();
         next
-    }
-
-    /// Alguma linha dela mudou depois que ela foi calculada?
-    fn is_late(&self, ask: &Ask) -> bool {
-        let is_newer = |id: &String| self.touched.get(id).is_some_and(|at| *at > ask.clock);
-        ask.change.targets().iter().any(is_newer)
     }
 }
 
@@ -337,15 +337,22 @@ pub(super) struct Done {
     pub(super) undo: Option<CollectionUndo>,
     /// Se foi de quantidade, a linha e quantas cópias ela tinha.
     count: Option<(CollectionCardId, u32)>,
+    viewed: Option<Viewed>,
+}
+
+/// A ampliada antes e depois de uma mudança, pelas chaves.
+#[derive(Clone, PartialEq)]
+struct Viewed {
+    before: String,
+    after: String,
 }
 
 /// A carta aberta que já não está na lista.
 #[derive(Clone)]
 pub(super) struct Away {
     pub(super) card: CollectionCard,
-    /// A chave que ela tinha na lista, e o local.
+    /// A chave que ela tinha antes da última mudança: a do lugar dela na ordem.
     pub(super) was: String,
-    from: Option<LocationId>,
 }
 
 /// O que as mudanças mexem na tela.
@@ -422,23 +429,25 @@ impl Edits {
 
     /// `was` são as linhas que ela cita, como a tela as mostra.
     pub(super) fn push(self, change: Change, name: String, words: Words, was: Vec<Line>) {
-        let clock = JOBS.with_borrow_mut(|jobs| {
+        JOBS.with_borrow_mut(|jobs| {
             if let Some(shelves) = self.shelves.try_get_untracked().as_ref().and_then(ready)
                 && jobs.queue.is_empty()
                 && jobs.now.is_none()
             {
                 jobs.shelves = Some(Shelves::clone(shelves));
             }
-            jobs.clock
         });
+        let is_undo = matches!(change, Change::Undo(_));
+        let done = self.done.try_get_untracked().flatten();
+        let viewed = done.filter(|_| is_undo).and_then(|done| done.viewed);
         enqueue(Ask {
             change,
             name,
             words,
             was,
             edits: self,
-            clock,
-            failed: None,
+            viewed,
+            is_again: false,
         });
     }
 
@@ -453,7 +462,7 @@ impl Edits {
             return;
         };
         let done = is_mine.then(|| self.join(ask, &written));
-        self.follow(&ask.change, &written, &place);
+        let viewed = self.follow(ask, &written, &place);
         put(&|| {
             self.read.update(|read| {
                 if let Found::Ready(cards, _) = read {
@@ -465,7 +474,7 @@ impl Edits {
         self.shelves.set(Found::Ready(shelves, None));
         self.since.update_value(|since| since.push(written));
         if let Some(done) = done {
-            self.done.set(done);
+            self.done.set(done.map(|done| Done { viewed, ..done }));
             if matches!(ask.change, Change::Count { to: 0, .. }) {
                 quiet();
             }
@@ -478,23 +487,25 @@ impl Edits {
         let Some(List { place, put }) = self.list.try_get_value() else {
             return;
         };
-        let is_gone = |line: &&Line| seen.cards.iter().all(|card| card.id != line.id);
+        // Também a ampliada, que pode não ser dela.
+        let mut removed = vec![CollectionCardId(self.at.get_untracked())];
+        removed.extend(ask.was.iter().map(|line| line.id.clone()));
+        removed.retain(|id| seen.cards.iter().all(|card| card.id != *id));
         let written = CollectionWritten {
             changed: seen.cards.clone(),
-            removed: ask
-                .was
-                .iter()
-                .filter(is_gone)
-                .map(|line| line.id.clone())
-                .collect(),
+            removed,
             ..CollectionWritten::default()
         };
-        self.follow(&ask.change, &written, &place);
+        self.follow(ask, &written, &place);
         let here = seen.cards.iter().filter(|card| is_in(card, &place));
         let cards = Arc::new(Cards::new(here.cloned().collect()));
         put(&|| self.read.set(Found::Ready(cards.clone(), None)));
         let shelves = Arc::new(seen.shelves.clone());
         self.shelves.set(Found::Ready(shelves, None));
+        // Ela é de depois de tudo o que saiu da fila.
+        self.is_doubtful.set(false);
+        // A leitura em curso pode ser de antes, e sem o que se perdeu: outra toma o lugar dela.
+        self.tries.update(|tries| *tries += 1);
     }
 
     /// O que a barra diz. Os toques seguidos na quantidade se desfazem de uma vez.
@@ -509,6 +520,7 @@ impl Edits {
             words: words.clone(),
             undo: written.undo.clone(),
             count: None,
+            viewed: None,
         };
         let Change::Count {
             card,
@@ -550,32 +562,27 @@ impl Edits {
     }
 
     /// A carta ampliada continua sendo a mesma: vai com ela a outro local, ou à linha a que ela
-    /// se juntou.
-    fn follow(self, change: &Change, written: &CollectionWritten, place: &Place) {
+    /// se juntou, e volta com o desfazer. Diz de que linha a qual ela foi.
+    fn follow(self, ask: &Ask, written: &CollectionWritten, place: &Place) -> Option<Viewed> {
+        document()
+            .query_selector("dialog[open] .card-change")
+            .ok()??;
         let at = self.at.get_untracked();
-        let away = self.away.get_untracked();
         let card = {
             let read = self.read.read_untracked();
-            ready(&read).and_then(|cards| cards.find(&at).cloned())
-        };
-        let Some(card) = card.or_else(|| away.as_ref().map(|away| away.card.clone())) else {
-            return;
+            let away = self.away.read_untracked();
+            find_card(&read, away.as_ref(), &at)?.clone()
         };
         let find = |is_it: &dyn Fn(&CollectionCard) -> bool| {
             written.changed.iter().find(|card| is_it(card)).cloned()
         };
-        let is_undo = matches!(change, Change::Undo(_));
-        // De volta ao local de onde saiu.
-        let back = away
-            .as_ref()
-            .filter(|_| is_undo)
-            .and_then(|away| find(&|other| other.location == away.from && is_same(other, &card)));
+        // Se a pessoa não foi a outra depois.
+        let undone = ask.viewed.as_ref().filter(|viewed| viewed.after == at);
+        let back = undone.and_then(|viewed| find(&|other| other.id.0 == viewed.before));
         let mine = || find(&|other| other.id == card.id);
         let twin = || {
-            let to = match change {
-                Change::Move(_, to) => to,
-                Change::Undo(_) => &card.location,
-                _ => return None,
+            let Change::Move(_, to) = &ask.change else {
+                return None;
             };
             let is_gone = written.removed.contains(&card.id);
             find(&|other| is_gone && other.location == *to && is_same(other, &card))
@@ -585,16 +592,63 @@ impl Edits {
             if written.removed.contains(&card.id) {
                 self.away.set(None);
             }
-            return;
+            return None;
         };
         let is_here = is_in(&now, place);
         let id = now.id.0.clone();
         self.away.set((!is_here).then(|| Away {
-            was: away.as_ref().map_or(at, |away| away.was.clone()),
-            from: away.map_or(card.location, |away| away.from),
+            was: at.clone(),
             card: now,
         }));
-        self.at.set(id);
+        self.at.set(id.clone());
+        Some(Viewed {
+            before: at,
+            after: id,
+        })
+    }
+
+    /// A ampliada que já não está na lista não vem com ela: lê o número dela à parte.
+    pub(super) async fn read_away(self, store: Rc<dyn CollectionStore>) -> Result<(), StoreError> {
+        let id = || Some(self.away.read_untracked().as_ref()?.card.id.clone());
+        let Some(card) = id() else {
+            return Ok(());
+        };
+        let read = store.cards(Place::Everywhere).await?;
+        // O que se gravou enquanto ela vinha já está na tela.
+        let is_newer = self.since.with_value(|since| {
+            let mut changed = since.iter().flat_map(|written| &written.changed);
+            changed.any(|other| other.id == card)
+        });
+        if is_newer || id().as_ref() != Some(&card) {
+            return Ok(());
+        }
+        let now = read.cards.into_iter().find(|other| other.id == card);
+        if now.is_none() {
+            // A ampliada fecha, e a barra diz por quê.
+            let name = self.away.read_untracked();
+            let name = name.as_ref().map(|away| away.card.name.clone());
+            let done = format!("{}: não está mais onde estava", name.unwrap_or_default());
+            self.done.set(Some(Done {
+                words: Words {
+                    done,
+                    undone: String::new(),
+                },
+                undo: None,
+                count: None,
+                viewed: None,
+            }));
+        }
+        // A que voltou à lista vem com ela.
+        let is_away = |card: &CollectionCard| {
+            let list = self.list.read_value();
+            !is_in(card, &list.place)
+        };
+        let now = now.filter(is_away);
+        self.away.update(|away| {
+            let old = away.take();
+            *away = old.zip(now).map(|(old, card)| Away { card, ..old });
+        });
+        Ok(())
     }
 }
 
@@ -607,12 +661,14 @@ fn enqueue(ask: Ask) {
         .outdate(&Arc::new(ask.change.targets()));
     let is_first = with_jobs(|jobs| {
         // Um toque atrás do outro: a da mesma linha que ainda não saiu leva já o número novo.
-        if let Some((card, now)) = ask.change.count() {
+        if let Some((card, now)) = ask.change.count().filter(|_| !ask.is_again) {
             for queued in &mut jobs.queue {
                 if let Change::Count { card: line, to, .. } = &mut queued.change
                     && line == card
                 {
                     *to = now;
+                    // A tela de quem tocou por último é a que mostra o desfazer.
+                    queued.edits = ask.edits;
                     return false;
                 }
             }
@@ -666,27 +722,34 @@ async fn run() {
             if matches!(&ask.change, Change::Count { from, to, .. } if from == to) {
                 return Some(None);
             }
-            let is_late = jobs.is_late(&ask);
-            jobs.now = (!is_late).then(|| ask.change.clone());
-            Some(Some((ask, bank, is_late, jobs.shelves.clone())))
+            jobs.now = Some((ask.change.clone(), ask.is_again));
+            Some(Some((ask, bank, jobs.shelves.clone())))
         });
-        let (ask, bank, is_late, shelves) = match next {
+        let (ask, bank, mut shelves) = match next {
             Some(Some(next)) => next,
             Some(None) => continue,
             None => return,
         };
-        if is_late {
-            // Só a que se repete espera atrás de outra. O que ela mudaria já não é o que era.
-            let error = ask.failed.clone().unwrap_or(StoreError::NotFound);
-            ask.tell(&bank, &error, true, false);
-            continue;
+        let Notices { waiting, .. } = bank.notices;
+        let wait = waiting.start(Kind::Write);
+        if ask.is_again {
+            // Outra mudança, ou outra aba, pode ter mexido nas linhas desde que ela falhou.
+            let seen = look(&bank).await;
+            let is_still = |seen: &Seen| {
+                let lines = by_key(&seen.cards);
+                ask.was.iter().all(|line| line.is_still(&lines))
+            };
+            if !seen.as_ref().is_some_and(is_still) {
+                waiting.end(wait);
+                ask.give_up(&bank, seen.as_ref());
+                continue;
+            }
+            shelves = seen.map(|seen| seen.shelves);
         }
         let was = Was {
             lines: ask.was.clone(),
             shelves,
         };
-        let Notices { waiting, .. } = bank.notices;
-        let wait = waiting.start(Kind::Write);
         let reply = ask.change.clone().send(&*bank.store).await;
         // Sem resposta que valha, quem diz se entrou é a coleção de agora.
         let seen = match &reply {
@@ -759,9 +822,10 @@ impl Ask {
         match (screen, seen) {
             (Some(screen), Some(seen)) => screen.show_all(&self, seen),
             (Some(screen), None) => {
-                // Com estes nada mudou, e a lista é a do banco.
-                let is_known = matches!(error, StoreError::NoSpace | StoreError::InUse);
-                screen.is_doubtful.set(!is_known);
+                // Com estes nada mudou. A dúvida que uma anterior deixou continua.
+                if !matches!(error, StoreError::NoSpace | StoreError::InUse) {
+                    screen.is_doubtful.set(true);
+                }
                 screen.tries.update(|tries| *tries += 1);
             }
             (None, _) => bank.changes.again.update(|again| *again += 1),
@@ -795,10 +859,6 @@ impl Ask {
             let changed = written.changed.iter().map(|card| &card.id);
             let changed = changed.chain(&written.removed);
             touched.extend(changed.map(|id| id.0.clone()));
-        } else if let Some((goal, seen)) = self.change.goal().zip(seen) {
-            // Não se sabe a que linha do destino ela se juntou.
-            let there = seen.cards.iter().filter(|card| card.location == *goal);
-            touched.extend(there.map(|card| card.id.0.clone()));
         }
         with_jobs(|jobs| {
             jobs.now = None;
@@ -808,23 +868,16 @@ impl Ask {
                 // O que não entrou não muda as contas.
                 (None, None) => jobs.shelves.take().filter(|_| landed == Some(false)),
             };
-            if landed != Some(false) {
-                jobs.clock += 1;
-                let clock = jobs.clock;
-                let touched = touched.iter().map(|id| (id.clone(), clock));
-                jobs.touched.extend(touched);
-            }
             let Some((card, now)) = self.change.count() else {
                 return;
             };
-            let clock = jobs.clock;
             // As seguintes da mesma linha partem do número confirmado, ou caem junto.
             jobs.queue.retain_mut(|ask| match &mut ask.change {
                 Change::Count {
                     card: line, from, ..
                 } if line == card => {
                     *from = now;
-                    ask.clock = clock;
+                    ask.was.iter_mut().for_each(|line| line.quantity = now);
                     landed == Some(true)
                 }
                 _ => true,
@@ -836,22 +889,62 @@ impl Ask {
     }
 
     fn tell(self, bank: &Bank, error: &StoreError, is_known: bool, can_repeat: bool) {
-        let Notices {
-            failure, access, ..
-        } = bank.notices;
+        let Notices { failure, .. } = bank.notices;
         let title = self.change.title();
         let targets = Arc::new(self.change.targets());
         let name = self.name.clone();
+        let retry = can_repeat.then(|| self.again(bank));
+        failure.tell(title, name, targets, (error, is_known), retry, None);
+    }
+
+    fn again(self, bank: &Bank) -> Retry {
+        let Notices { access, .. } = bank.notices;
         let again = Self {
-            failed: Some(error.clone()),
+            is_again: true,
             ..self
         };
-        let retry: Retry = Arc::new(move || {
+        Arc::new(move || {
             access.revive();
-            enqueue(again.clone());
+            // O desfazer aparece na tela em que se pediu de novo.
+            let screen = JOBS.with_borrow(|jobs| jobs.screen);
+            let edits = screen.filter(|screen| screen.is_there());
+            let edits = edits.unwrap_or(again.edits);
+            enqueue(Self {
+                edits,
+                ..again.clone()
+            });
+        })
+    }
+
+    /// Não repete: as linhas mudaram, ou não deu para ler como estão. Diz isso, e mostra o que há.
+    fn give_up(self, bank: &Bank, seen: Option<&Seen>) {
+        let screen = with_jobs(|jobs| {
+            jobs.now = None;
+            jobs.shelves = seen.map(|seen| seen.shelves.clone());
+            jobs.screen
         });
-        let retry = can_repeat.then_some(retry);
-        failure.tell(title, name, targets, (error, is_known), retry, None);
+        match (screen.filter(|screen| screen.is_there()), seen) {
+            (Some(screen), Some(seen)) => screen.show_all(&self, seen),
+            (Some(screen), None) => screen.tries.update(|tries| *tries += 1),
+            (None, _) => bank.changes.again.update(|again| *again += 1),
+        }
+        let (text, can_repeat) = match seen {
+            Some(_) => (
+                "Nada foi mudado: as cartas mudaram depois da falha. Confira e peça de novo.",
+                false,
+            ),
+            None => (
+                "Nada foi mudado: não consegui ler a coleção para conferir as cartas.",
+                true,
+            ),
+        };
+        let title = self.change.title();
+        leptos::logging::error!("{title}: {text}");
+        let targets = Arc::new(self.change.targets());
+        let name = self.name.clone();
+        let retry = can_repeat.then(|| self.again(bank));
+        let failure = bank.notices.failure;
+        failure.say(title, name, targets, text.to_owned(), retry, None);
     }
 }
 

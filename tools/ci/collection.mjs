@@ -213,6 +213,7 @@ const errors = [];
 let hasRun = false;
 let runs = 0;
 let changes = 0;
+let hasVanished = false;
 let undos = 0;
 
 async function prove(browser, origin) {
@@ -676,6 +677,45 @@ const undoing = async (browser, origin) => {
   undos += 1;
 };
 
+/** As fichas chegam para todas as linhas do trecho: ele sai da página, e o foco vai com a linha. */
+const vanishing = async (browser, origin) => {
+  const { run, until, send } = await openTab(browser, `${origin}/configuracoes`, script);
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await send('Network.enable');
+  await send('Network.setBlockedURLs', { urls: ['*cards.scryfall.io*'] });
+  await run('globalThis.learns = []');
+  const bring = `[...document.querySelectorAll('.menu-row')].find((row) => ui.text(row).startsWith('Trazer meus dados'))`;
+  await until('o botão de trazer', bring);
+  await run(`${bring}.click()`);
+  await until('a janela', `ui.button('Escolher arquivo')`);
+  const { result } = await send('Runtime.evaluate', { expression: `document.querySelector('[data-backup-field]')` });
+  await send('DOM.setFileInputFiles', { files: [withoutData(3)], objectId: result.objectId });
+  for (const label of ['Trazer ', 'Ver minha coleção']) {
+    const button = `[...document.querySelectorAll('dialog[open] button, dialog[open] a')].find((one) => ui.text(one).startsWith('${label}') && !one.disabled && one.ariaDisabled !== 'true')`;
+    await until(`"${label}"`, button, 60_000);
+    await run(`${button}.click()`);
+  }
+  await until('os locais', 'ui.shelves()', 60_000);
+  await run(`document.querySelector('.deck-tile a').click()`);
+  await until('as três linhas', `document.querySelectorAll('.line').length === 3`, 60_000);
+  await until('as fichas presas', 'learns.length', 60_000);
+  await sleep(500);
+  const title = `document.querySelector('.lines').dataset.list`;
+  const before = await run(title);
+  await run(`(() => {
+    const line = document.querySelectorAll('.line')[1];
+    globalThis.mine = line.dataset.key;
+    line.querySelector('.card-open').focus();
+    learns.shift()();
+  })()`);
+  await until('o outro trecho', `document.querySelector('.lines') && ${title} !== '${before}'`, 60_000);
+  await sleep(1000);
+  const where = await run(`document.activeElement.closest('.line')?.dataset.key === mine || document.activeElement.tagName`);
+  if (where !== true) throw new Error(`o trecho que sai leva o foco: ficou em ${where}`);
+  console.log('passou: o trecho sai, e o foco vai com a linha');
+  hasVanished = true;
+};
+
 /** Muda a coleção grande pela tela, e diz quanto cada toque custa. */
 const changing = (lines, hasData) => async (browser, origin) => {
   browser.listen((message) => {
@@ -830,10 +870,12 @@ try {
   await withChrome(process.argv[2] ?? 'dist', prove);
   for (const lines of [4_000, LINES]) await withChrome(process.argv[2] ?? 'dist', arriving(lines));
   await withChrome(process.argv[2] ?? 'dist', undoing);
+  await withChrome(process.argv[2] ?? 'dist', vanishing);
   for (const lines of [4_000, LINES]) {
     for (const hasData of [false, true]) await withChrome(process.argv[2] ?? 'dist', changing(lines, hasData));
   }
   if (runs !== 2) throw new Error('as fichas não foram provadas');
+  if (!hasVanished) throw new Error('o trecho que sai não foi provado');
   if (undos !== 1) throw new Error('o desfazer não foi provado');
   if (changes !== 4) throw new Error('as mudanças não foram provadas');
   if (!hasRun) throw new Error('não rodou');
