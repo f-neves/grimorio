@@ -2510,6 +2510,7 @@ const addingCards = {
         await startAdding(t);
         await pickCard(t);
         await t.sleep(300);
+        expect(`abre no nome da carta, letra ${size || 'comum'}`, 0, await t.run('ui.top().scrollTop'));
         const seen = (one) => t.run(`(() => {
           const one = ${one};
           const box = one.getBoundingClientRect();
@@ -2519,6 +2520,16 @@ const addingCards = {
         expect(`o local, letra ${size || 'comum'}`, true, await seen(listOf('Local')));
         expect(`"Adicionar", letra ${size || 'comum'}`, true, await seen(`ui.find('Adicionar')`));
         expect(`nada passa da beira, letra ${size || 'comum'}`, true, await t.run('document.documentElement.scrollWidth <= innerWidth && ui.top().scrollWidth <= ui.top().clientWidth'));
+        // Pelo teclado, nenhum campo para atrás do pé.
+        const covered = await t.run(`(() => {
+          ui.top().scrollTop = 0;
+          return [...ui.top().querySelectorAll('select, input')].filter((one) => {
+            one.focus();
+            const box = one.getBoundingClientRect();
+            return !one.contains(document.elementFromPoint(box.x + 8, box.bottom - 4));
+          }).length;
+        })()`);
+        expect(`campos tapados, letra ${size || 'comum'}`, 0, covered);
         await t.closeAll();
       }
     } finally {

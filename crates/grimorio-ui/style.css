@@ -2062,6 +2062,11 @@ body:has(dialog[open]) .shell-notices {
   outline: none;
 }
 
+/* A janela abre no nome da carta, que com a letra grande ocupa mais. */
+.card-choice:focus {
+  scroll-margin-top: 12rem;
+}
+
 .found-cards .card-list {
   margin: 0;
 }
