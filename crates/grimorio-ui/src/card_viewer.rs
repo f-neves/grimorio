@@ -114,6 +114,11 @@ impl Viewer {
             .on_closed(move || action(self.at.get_untracked()));
     }
 
+    /// As chaves das cartas, na ordem em que se passa de uma para outra.
+    pub(crate) fn order(self) -> Vec<String> {
+        self.cards.get_untracked()
+    }
+
     fn place_of(self, key: &str) -> Option<usize> {
         self.cards.read().iter().position(|card| card == key)
     }
@@ -202,7 +207,12 @@ fn slides(frame: usize, before: usize, at: usize) -> bool {
 }
 
 #[component]
-pub(crate) fn CardViewer(viewer: Viewer) -> impl IntoView {
+pub(crate) fn CardViewer(
+    viewer: Viewer,
+    /// O que se pode fazer com a carta, entre ela e os botões.
+    #[prop(optional)]
+    more: Option<Callback<(), AnyView>>,
+) -> impl IntoView {
     // Enquanto a janela fecha, a carta pode já ter saído.
     let name = Memo::new(move |old: Option<&String>| {
         let card = viewer.find.run(viewer.at.get());
@@ -212,13 +222,13 @@ pub(crate) fn CardViewer(viewer: Viewer) -> impl IntoView {
     });
     view! {
         <Dialog modal=viewer.modal title=name placement=Placement::Card>
-            {open_cards(viewer, name)}
+            {open_cards(viewer, name, more)}
         </Dialog>
     }
 }
 
 /// O que há na janela, enquanto ela está aberta.
-fn open_cards(viewer: Viewer, name: Memo<String>) -> AnyView {
+fn open_cards(viewer: Viewer, name: Memo<String>, more: Option<Callback<(), AnyView>>) -> AnyView {
     let Viewer {
         modal,
         cards,
@@ -243,6 +253,12 @@ fn open_cards(viewer: Viewer, name: Memo<String>) -> AnyView {
 
     let listener = window_event_listener(ev::keydown, move |event| {
         if event.ctrl_key() || event.alt_key() || event.meta_key() || event.shift_key() {
+            return;
+        }
+        // Num campo, as setas andam no que se escreve.
+        let target = event.target();
+        let target = target.and_then(|target| target.dyn_into::<web_sys::Element>().ok());
+        if target.is_some_and(|target| target.tag_name() == "INPUT") {
             return;
         }
         match &*event.key() {
@@ -296,6 +312,7 @@ fn open_cards(viewer: Viewer, name: Memo<String>) -> AnyView {
             </p>
             {step_button(viewer, "Próxima carta", icons::CHEVRON_RIGHT, 1)}
         </div>
+        {more.map(|more| more.run(()))}
         <div class="dialog-buttons">
             {turn}
             <Button kind=ButtonKind::Ghost on_click=move || modal.close()>

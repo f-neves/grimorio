@@ -119,36 +119,43 @@ fn line_of(target: Option<web_sys::EventTarget>) -> Option<web_sys::Element> {
     target.closest(".line").ok()?
 }
 
-/// Devolve o foco à linha, se ele não está em lugar nenhum. A tela não rola.
-fn refocus(key: &str) {
+/// Devolve o foco à linha, se ele não está em lugar nenhum. A tela não rola. A linha que trocou de
+/// trecho pode levar alguns quadros até se desenhar. O que nela tem `data-keeps-focus` vem antes.
+fn refocus(key: String, tries: u32) {
     let active = document().active_element();
     if active.is_some_and(|active| active.tag_name() != "BODY") {
         return;
     }
-    focus_in_place(&format!("[data-key=\"{key}\"] button"));
-}
-
-/// Leva o foco ao que `selector` acha, sem rolar a tela.
-pub(crate) fn focus_in_place(selector: &str) {
-    let found = document().query_selector(selector).ok().flatten();
-    if let Some(found) = found.and_then(|found| found.dyn_into::<web_sys::HtmlElement>().ok()) {
-        let options = web_sys::FocusOptions::new();
-        options.set_prevent_scroll(true);
-        let _ = found.focus_with_options(&options);
+    let line = format!("[data-key=\"{key}\"]");
+    let is_back = focus_in_place(&format!("{line} [data-keeps-focus]"))
+        || focus_in_place(&format!("{line} button"));
+    if !is_back && tries > 0 {
+        request_animation_frame(move || refocus(key, tries - 1));
     }
 }
 
-/// A linha com o foco, que fica na página mesmo longe da vista: sem ela, o foco se perderia.
-fn held_line(node: NodeRef<html::Ul>) -> RwSignal<Option<String>> {
+/// Leva o foco ao que `selector` acha, sem rolar a tela, e diz se achou.
+pub(crate) fn focus_in_place(selector: &str) -> bool {
+    let found = document().query_selector(selector).ok().flatten();
+    let Some(found) = found.and_then(|found| found.dyn_into::<web_sys::HtmlElement>().ok()) else {
+        return false;
+    };
+    let options = web_sys::FocusOptions::new();
+    options.set_prevent_scroll(true);
+    found.focus_with_options(&options).is_ok()
+}
+
+/// A linha com o foco, pela chave.
+pub(crate) type Held = RwSignal<Option<String>>;
+
+/// A linha com o foco, que fica na página mesmo longe da vista: sem ela, o foco se perderia. Vale
+/// para todas as listas da tela: a linha pode passar de uma a outra.
+pub(crate) fn held_line() -> Held {
     let held = RwSignal::new(None::<String>);
     // Fica até o foco ir para outra coisa, ou um toque fora dela. O "focusout" não diz: ele vem
     // também quando a linha só muda de lugar na página.
     let leave = move |target: Option<web_sys::EventTarget>| {
-        let key = line_of(target).filter(|line| {
-            let list = node.try_get_untracked().flatten();
-            list.is_some_and(|list| list.contains(Some(line)))
-        });
-        let key = key.and_then(|line| line.get_attribute("data-key"));
+        let key = line_of(target).and_then(|line| line.get_attribute("data-key"));
         if held.try_get_untracked().is_some_and(|held| held != key) {
             held.set(key);
         }
@@ -190,11 +197,11 @@ fn keyed_list(keys: Keys, draw: Draw) -> AnyView {
 }
 
 /// A lista. `keys` diz, dos lugares pedidos, as chaves; `find`, o lugar de uma chave; e `row`
-/// desenha a linha dela. `moved` muda quando algo acima da lista pode ter mudado de altura.
+/// desenha a linha dela, com a altura `line`. `moved` muda quando algo acima da lista pode ter mudado de altura.
 pub(crate) fn row_window(
     name: &'static str,
     count: Memo<usize>,
-    line: RwSignal<f64>,
+    (line, held): (RwSignal<f64>, Held),
     keys: impl Fn(Range<usize>) -> Vec<String> + Send + Sync + 'static,
     find: impl Fn(&str) -> Option<usize> + Send + Sync + 'static,
     moved: impl Fn() + 'static,
@@ -202,7 +209,6 @@ pub(crate) fn row_window(
 ) -> AnyView {
     let node = NodeRef::<html::Ul>::new();
     let sight = RwSignal::new(0..0);
-    let held = held_line(node);
     let look = move || {
         let Some(list) = node.try_get_untracked().flatten() else {
             return;
@@ -255,7 +261,7 @@ pub(crate) fn row_window(
         shown.track();
         request_animation_frame(move || {
             if let Some(key) = held.try_get_untracked().flatten() {
-                refocus(&key);
+                refocus(key, 10);
             }
         });
     });
