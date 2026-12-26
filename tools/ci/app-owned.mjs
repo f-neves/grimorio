@@ -1,5 +1,5 @@
-// O que os roteiros de mudar, de editar e de pôr cartas na coleção têm em comum: o arquivo inventado, as linhas do
-// banco, o dedo do Android, a tela do local e a morte no meio da gravação.
+// O que os roteiros de mudar, de editar e de pôr cartas na coleção têm em comum: o arquivo inventado,
+// as linhas do banco, o dedo do Android, a tela do local e a morte no meio da gravação.
 //
 // Quem toca é o dedo do Android (`input`), no ponto da tela em que o botão está. Depois de cada
 // mudança, as linhas são lidas do arquivo do banco, e não só da tela.
