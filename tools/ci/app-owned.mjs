@@ -1,4 +1,4 @@
-// O que os roteiros de mudar e de editar a coleção têm em comum: o arquivo inventado, as linhas do
+// O que os roteiros de mudar, de editar e de pôr cartas na coleção têm em comum: o arquivo inventado, as linhas do
 // banco, o dedo do Android, a tela do local e a morte no meio da gravação.
 //
 // Quem toca é o dedo do Android (`input`), no ponto da tela em que o botão está. Depois de cada
@@ -330,16 +330,17 @@ export async function watch() {
     look();
   })()`);
 }
-/** Reabre e confere: o banco é um dos dois, e a tela diz o que ele diz. */
-export async function reopens(what, before, after) {
-  const { rows, places, isOpen, isTorn } = bank();
+/** Reabre e confere: o banco é um dos dois, e a tela diz o que ele diz. `plain` tira o que não se sabe antes. */
+export async function reopens(what, before, after, plain = (all) => all) {
+  const { rows: found, places, isOpen, isTorn } = bank();
+  const rows = plain(found);
   const isIn = isSameRows(rows, after, before);
   if (!isIn) sameRows(`${what}: nem inteira nem ausente. Contra o que havia antes`, rows, before);
   await showShelves();
-  await shelvesAre(rows, namesOf(places));
+  await shelvesAre(found, namesOf(places));
   // Abrir o aplicativo não muda o que o arquivo já dizia.
   const again = bank();
-  sameRows(`${what}, depois de reabrir`, again.rows, rows);
+  sameRows(`${what}, depois de reabrir`, plain(again.rows), rows);
   samePlaces(`${what}, depois de reabrir`, again.places, namesOf(places));
   return { isIn, isOpen, isTorn, places };
 }
@@ -369,7 +370,7 @@ export async function cutsDuring(laps, wanted, waits, prepare) {
   const tally = { deaths: 0, open: 0, torn: 0, shown: 0 };
   let lap = 0;
   while (lap < laps && tally.torn < wanted) {
-    const { before, after, spot, number, go = () => tapAt(spot), check } = await prepare(lap);
+    const { before, after, spot, number, go = () => tapAt(spot), check, plain } = await prepare(lap);
     await watch();
     const process = pid();
     const cutter = device.cutDuringWrite(waits[lap % waits.length]);
@@ -383,7 +384,7 @@ export async function cutsDuring(laps, wanted, waits, prepare) {
     let isSaid = last.bar !== '';
     tally.deaths += 1;
     tally.shown += number !== undefined && last.number === String(number);
-    const { isIn, isOpen, isTorn, places } = await reopens(`volta ${lap}`, before, after);
+    const { isIn, isOpen, isTorn, places } = await reopens(`volta ${lap}`, before, after, plain);
     if (check) isSaid = check({ what: `volta ${lap}`, isIn, isOpen, places });
     if (isSaid && !isIn) throw new Error(`volta ${lap}: a tela disse "${last.bar}", e o banco não tem a mudança`);
     if (isIn && isOpen) throw new Error(`volta ${lap}: a transação estava aberta, e a mudança ficou`);
@@ -412,12 +413,36 @@ export async function write(field, text) {
   shell(`input keyevent MOVE_END; ${'input keyevent DEL; '.repeat(length)}input text ${text}`);
   await until(`o campo não mostrou ${text}`, async () => (await run(`${field}?.value`)) === text, 5_000);
 }
+/** O que `finds` acha cabe na janela, e o dedo alcança cada um, também acima do teclado. */
+export async function reaches(what, finds) {
+  const wrong = [];
+  for (const [label, find] of finds) {
+    await aim(`${label}, ${what}`, find, true);
+    const bad = await run(`(() => {
+      const [target, open, { offsetTop, height }] = [${find}, top(), visualViewport];
+      const [box, around] = [target.getBoundingClientRect(), open.getBoundingClientRect()];
+      return [(box.left < around.left - 0.5 || box.right > around.right + 0.5) && 'passa da janela', target.scrollWidth > target.clientWidth + 1 && 'está cortado',
+        box.top + box.height / 2 > offsetTop + height && 'está embaixo do teclado', open.scrollWidth > open.clientWidth + 1 && 'a janela rola para o lado'].filter(Boolean).join(', ');
+    })()`);
+    if (bad) wrong.push(`${label}: ${bad}`);
+  }
+  if (wrong.length) throw new Error(`${what}: ${wrong.join('; ')}`);
+}
+/** Escolhe numa das listas da janela. */
+export const select = (label, text) => run(`(() => {
+  const list = [...top().querySelectorAll('.field-label')].find((one) => one.querySelector('span').textContent === ${JSON.stringify(label)}).querySelector('select');
+  const at = [...list.options].findIndex((one) => one.text.includes(${JSON.stringify(text)}));
+  if (at < 0) throw new Error(${JSON.stringify(`sem "${text}" em "${label}"`)} + ': ' + [...list.options].map((one) => one.text).join(', '));
+  list.selectedIndex = at;
+  list.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+})()`);
 export const heading = () => run(`document.querySelector('dialog[open]') ? top().querySelector('h2').textContent : ''`);
 /** Os toques numa janela que acabou de trocar não valem por 600 ms. */
 export const SETTLES = 900;
 // --- Os toques em dobro ---
 
-async function countTaps() {
+export async function countTaps() {
   await run(`(() => {
     window.taps = [];
     window.tapping ??= addEventListener('pointerdown', (event) => taps.push(Math.round(event.timeStamp)), true) ?? true;
@@ -437,13 +462,13 @@ export async function tapFast(what, spot, times, pause) {
 /** Os botões com estes nomes, cada um com o que o acha na página. */
 export const named = (...labels) => labels.map((label) => [`"${label}"`, `button(${JSON.stringify(label)})`]);
 /** Onde estão os que existem. */
-const boxes = (labels) => run(`[${named(...labels).map(([, find], at) => `[${JSON.stringify(labels[at])}, ${find}]`).join(', ')}].filter(([, one]) => one).map(([label, one]) => { const { left, top, right, bottom } = one.getBoundingClientRect(); return { label, box: [left, top, right, bottom] }; })`);
-const windows = () => run(`[...document.querySelectorAll('dialog[open]')].map((one) => one.ariaLabel).join(' e ')`);
+export const boxes = (labels) => run(`[${named(...labels).map(([, find], at) => `[${JSON.stringify(labels[at])}, ${find}]`).join(', ')}].filter(([, one]) => one).map(([label, one]) => { const { left, top, right, bottom } = one.getBoundingClientRect(); return { label, box: [left, top, right, bottom] }; })`);
+export const windows = () => run(`[...document.querySelectorAll('dialog[open]')].map((one) => one.ariaLabel).join(' e ')`);
 /** Quantos toques, e quantos segundos entre eles: de uma vez, e no ritmo de um dedo. */
-const RHYTHMS = [[2, 0], [2, 0.08], [2, 0.15], [2, 0.25], [3, 0], [3, 0.12]];
+export const RHYTHMS = [[2, 0], [2, 0.08], [2, 0.15], [2, 0.25], [3, 0], [3, 0.12]];
 /** Os botões da carta, do que faz menos estrago ao que faz mais. */
 const UNDER = ['Fechar', 'Editar', 'Mover', 'Desfazer', 'Remover'];
-const measured = async (...args) => {
+export const measured = async (...args) => {
   try {
     return await tapFast(...args);
   } catch (error) {

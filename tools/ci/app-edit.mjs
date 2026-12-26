@@ -10,8 +10,9 @@
 // dedo. O que se diz do dedo, do banco e da morte está no app-owned.mjs.
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
+import { fakeNet } from './app-net.mjs';
 import {
-  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, counted, cutsDuring, deliberate, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, pick, proves, reach, restoring, said, same, sameRows, tapAt, tapFast, touch, touchButton, turn, withRow, write,
+  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, counted, cutsDuring, deliberate, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, pick, proves, reach, reaches, restoring, said, same, sameRows, select, tapAt, tapFast, touch, touchButton, turn, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, dialogs, prove, run, shell, shot, stop, until } = device;
@@ -122,21 +123,6 @@ const provesRow = (name, marks, kind, value, count, words, expected) => proves({
   look: staysOpen(name),
   shows: () => listShows([name]),
 });
-/** O que `finds` acha cabe na janela, e o dedo alcança cada um, também acima do teclado. */
-async function reaches(what, finds) {
-  const wrong = [];
-  for (const [label, find] of finds) {
-    await aim(`${label}, ${what}`, find, true);
-    const bad = await run(`(() => {
-      const [target, open, { offsetTop, height }] = [${find}, top(), visualViewport];
-      const [box, around] = [target.getBoundingClientRect(), open.getBoundingClientRect()];
-      return [(box.left < around.left - 0.5 || box.right > around.right + 0.5) && 'passa da janela', target.scrollWidth > target.clientWidth + 1 && 'está cortado',
-        box.top + box.height / 2 > offsetTop + height && 'está embaixo do teclado', open.scrollWidth > open.clientWidth + 1 && 'a janela rola para o lado'].filter(Boolean).join(', ');
-    })()`);
-    if (bad) wrong.push(`${label}: ${bad}`);
-  }
-  if (wrong.length) throw new Error(`${what}: ${wrong.join('; ')}`);
-}
 const KINDS = ['Condição', 'Acabamento', 'Edição', 'Etiquetas', 'Proxy', 'Para troca'];
 const NM = 'NM · Praticamente nova';
 /** Os que a carta em NM pode escolher. */
@@ -209,49 +195,7 @@ const [OWN, OTHER_SET, ONLY_FOIL] = [
   { id: '00000030-0000-4000-8000-000000000077', set: 'alt', set_name: 'Outro ensaio', collector_number: '77', released_at: '2025-01-01', finishes: ['nonfoil', 'foil'] },
   { id: '00000030-0000-4000-8000-000000000088', set: 'bri', set_name: 'Ensaio brilhante', collector_number: '88', released_at: '2026-01-01', finishes: ['foil'] },
 ];
-const cardOf = (edition) => ({
-  object: 'card', oracle_id: ORACLE, name: PRINTED, lang: 'en', layout: 'normal', games: ['paper'], cmc: 2, type_line: 'Instant', oracle_text: 'Texto inventado.',
-  mana_cost: '{1}{U}', colors: ['U'], color_identity: ['U'], image_uris: {}, ...edition,
-});
-const HEADERS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
-/** O que ela respondeu, e o que ela não conhece. */
-const net = { names: 0, editions: 0, unknown: [] };
-/** Só a carta deste passo tem resposta. Para o resto, continua sem internet. */
-async function answer({ requestId, request }) {
-  const reply = (type, body, status = 200) => device.send('Fetch.fulfillRequest', {
-    requestId, responseCode: status, body: Buffer.from(body).toString('base64'),
-    responseHeaders: Object.entries({ ...HEADERS, 'content-type': type }).map(([name, value]) => ({ name, value })),
-  });
-  if (request.method === 'OPTIONS') return reply('text/plain', '', 204);
-  const cards = (all) => reply('application/json', JSON.stringify({ object: 'list', data: all.map(cardOf), not_found: [], has_more: false }));
-  const url = new URL(request.url);
-  if (url.host === 'cards.scryfall.io') return reply('image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680" fill="#357"/></svg>');
-  const asked = url.pathname === '/cards/collection' && request.postData ? JSON.parse(request.postData).identifiers : [];
-  if (asked.length === 1 && asked[0].name?.toLowerCase() === PRINTED.toLowerCase()) {
-    net.names += 1;
-    return cards([OWN]);
-  }
-  if (url.pathname === '/cards/search' && url.searchParams.get('q').includes(`oracleid:${ORACLE}`) && url.searchParams.get('unique') === 'prints') {
-    net.editions += 1;
-    return cards([ONLY_FOIL, OTHER_SET, OWN]);
-  }
-  // As fichas que o aplicativo pede por trás são pelo id.
-  if (!asked.length || !asked.every(({ id }) => id)) net.unknown.push(`${request.method} ${request.url} ${request.postData ?? ''}`);
-  return device.send('Fetch.failRequest', { requestId, errorReason: 'InternetDisconnected' });
-}
-device.listeners.add(({ method, params }) => {
-  // Fechado o aplicativo, o pedido que ficou não é de ninguém.
-  if (method === 'Fetch.requestPaused') answer(params).catch((error) => console.log(`  rede de mentira: ${error.message}`));
-});
-/** Escolhe numa das listas da janela, a da edição ou a do acabamento. */
-const select = (label, text) => run(`(() => {
-  const list = [...top().querySelectorAll('.field-label')].find((one) => one.querySelector('span').textContent === ${JSON.stringify(label)}).querySelector('select');
-  const at = [...list.options].findIndex((one) => one.text.includes(${JSON.stringify(text)}));
-  if (at < 0) throw new Error(${JSON.stringify(`sem "${text}" em "${label}"`)} + ': ' + [...list.options].map((one) => one.text).join(', '));
-  list.selectedIndex = at;
-  list.dispatchEvent(new Event('change', { bubbles: true }));
-  return true;
-})()`);
+const net = fakeNet([{ name: PRINTED, oracle: ORACLE, editions: [ONLY_FOIL, OTHER_SET, OWN] }]);
 
 await prove(out, apart({
   'o arquivo entra pela tela': () => {
@@ -362,7 +306,7 @@ await prove(out, apart({
     const labels = new Map([OTHER_SET, ONLY_FOIL].map(({ id, set, collector_number }) => [id, `${set.toUpperCase()} ${collector_number}`]));
     const plain = (rows) => rows.map((row) => (row.name === PRINTED ? { ...row, oracle_id: null } : row));
     await enter(HOME);
-    await device.send('Fetch.enable', { patterns: [{ urlPattern: 'https://api.scryfall.com/*' }, { urlPattern: 'https://cards.scryfall.io/*' }] });
+    await net.connect();
     const { rows: before } = bank();
     const row = find(before, PRINTED);
     const lists = async (rows) => {
@@ -398,8 +342,8 @@ await prove(out, apart({
     await openCard(row);
     await goes('uma', 'BRI 88', 'Esta edição não existe em comum: a carta passa a Foil.', 1, `${PRINTED}, 1 cópia: agora BRI 88, Foil`, splitOff(before, row, 1, { printing_id: ONLY_FOIL.id, finish: 'foil' }));
     await goes('todas', 'ALT 77', '', 0, `${PRINTED}: agora ALT 77, comum`, withRow(before, row, { printing_id: OTHER_SET.id }));
-    if (net.unknown.length) throw new Error(`pedidos que a rede de mentira não conhece: ${[...new Set(net.unknown)].slice(0, 3).join(' ; ')}`);
-    return `${net.names} pedidos do nome e ${net.editions} das edições; 1 de 3 foi para a BRI 88 em Foil, e as 3 para a ALT 77`;
+    net.isKnown();
+    return `${net.counts.names} pedidos do nome e ${net.counts.editions} das edições; 1 de 3 foi para a BRI 88 em Foil, e as 3 para a ALT 77`;
   },
   'a janela com o teclado aberto e com o aparelho girado': restoring(() => windowFits('1.0')),
   'e também com a letra 2,0': restoring(() => windowFits('2.0')),
