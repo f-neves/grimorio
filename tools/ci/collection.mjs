@@ -772,21 +772,20 @@ const typing = async (browser, origin) => {
     field().focus();
     field().select();
     document.execCommand('insertText', false, '1');
-    const first = reads;
-    globalThis.stops = [];
-    // A cada leitura, os botões param?
-    globalThis.onBegin = () => {
-      const look = () => stops.push(document.querySelector('.line-steps button').ariaDisabled === 'true');
-      requestAnimationFrame(look);
-    };
+    globalThis.release = null;
+    globalThis.hold = reads + 1;
     learns.shift()();
   })()`);
+  await until('a leitura presa', 'release', 60_000);
+  await sleep(300);
+  const isStopped = await run(`document.querySelector('.line-steps button').ariaDisabled === 'true'`);
+  await run('release()');
   await until('o outro trecho', `document.querySelector('.lines') && ${title} !== '${before}'`, 60_000);
   await sleep(1000);
   const expect = (what, wanted, found) => {
     if (wanted !== found) throw new Error(`fichas com o campo aberto, ${what}: esperava ${wanted}, veio ${found}`);
   };
-  expect('os botões parados', false, await run('stops.includes(true)'));
+  expect('os botões parados', false, isStopped);
   expect('o que se escrevia', '1', await run('field()?.value'));
   expect('o foco', true, await run('document.activeElement === field()'));
   await run(`document.execCommand('insertText', false, '2'); field().blur()`);
