@@ -7,6 +7,9 @@ mod link;
 mod cards;
 
 #[cfg(target_arch = "wasm32")]
+mod save;
+
+#[cfg(target_arch = "wasm32")]
 fn main() {
     use std::rc::Rc;
 
