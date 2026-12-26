@@ -4,6 +4,7 @@
 //! - `deck`, com a tela do deck e a busca de cartas, pedido logo depois da lista de decks;
 //! - `data`, com "Trazer meus dados", pedido só quando a pessoa abre a janela;
 //! - `collection`, com as telas da coleção, pedido na primeira visita;
+//! - `edit`, com o que muda os locais da coleção, pedido no primeiro toque;
 //! - o que mais de um usa, num terceiro arquivo, que o carregador pede junto com qualquer um
 //!   deles e só uma vez.
 
@@ -25,7 +26,10 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::{
     backup::{BackupView, import_backup},
-    collection_view::collection_view,
+    collection_view::{
+        collection_view,
+        place_work::{Work, place_work},
+    },
     deck_screen::deck_view,
     import_list::{ImportSlots, import_list},
     open_deck::OpenDeck,
@@ -128,6 +132,21 @@ fn collection_code() -> Result<CollectionView, SplitLoaderError> {
 #[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
 async fn collection_code() -> Result<CollectionView, SplitLoaderError> {
     Ok(collection_view)
+}
+
+/// Desenha o que muda os locais.
+pub(crate) type EditView = fn(Work) -> AnyView;
+
+#[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+#[wasm_split(edit, wasm_split_path = leptos::wasm_split, fallible)]
+fn edit_code() -> Result<EditView, SplitLoaderError> {
+    Ok(place_work)
+}
+
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+#[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
+async fn edit_code() -> Result<EditView, SplitLoaderError> {
+    Ok(place_work)
 }
 
 /// Por que o pedaço não veio.
@@ -284,6 +303,28 @@ impl ListCode {
 
     pub(crate) fn load(self) {
         self.0.load(async { list_code().await.ok() });
+    }
+}
+
+/// O pedaço de mudar a coleção.
+#[derive(Clone, Copy)]
+pub(crate) struct EditCode(Part<EditView>);
+
+impl EditCode {
+    pub(crate) fn new() -> Self {
+        Self(Part::new())
+    }
+
+    pub(crate) fn get(self) -> Code<EditView> {
+        self.0.get()
+    }
+
+    pub(crate) fn error(self) -> Option<CodeError> {
+        self.0.error()
+    }
+
+    pub(crate) fn load(self) {
+        self.0.load(async { edit_code().await.ok() });
     }
 }
 

@@ -16,6 +16,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashSet, VecDeque},
+    pin::Pin,
     rc::Rc,
     sync::Arc,
 };
@@ -38,6 +39,7 @@ use crate::{
     failure::{Retry, can_retry, is_unsure},
     row_window::focus_in_place,
     waiting::Kind,
+    writes::Targets,
 };
 
 #[derive(Clone)]
@@ -221,10 +223,10 @@ struct Ask {
 
 /// O que vale para a página toda, também depois que a tela sai.
 #[derive(Clone)]
-struct Bank {
-    store: Rc<dyn CollectionStore>,
-    changes: Changes,
-    notices: Notices,
+pub(super) struct Bank {
+    pub(super) store: Rc<dyn CollectionStore>,
+    pub(super) changes: Changes,
+    pub(super) notices: Notices,
 }
 
 impl Bank {
@@ -233,6 +235,17 @@ impl Bank {
         self.changes.again.update(|again| *again += 1);
     }
 }
+
+/// Um pedido que não é de cartas. Vai pela mesma fila, sozinho, e quem o faz sabe o que ele muda.
+pub(super) struct Errand {
+    /// O que ele muda, para a falha de um velho não ser repetida por cima.
+    pub(super) targets: Targets,
+    /// Muda também as linhas: o que a tela de agora mostra delas, e o desfazer, já não valem.
+    pub(super) moves_cards: bool,
+    pub(super) run: Box<dyn FnOnce(Bank) -> Work>,
+}
+
+type Work = Pin<Box<dyn Future<Output = ()>>>;
 
 /// O que ainda não tem resposta.
 #[derive(Clone, Default, PartialEq)]
@@ -247,6 +260,10 @@ struct Pending {
 struct Jobs {
     bank: Option<Bank>,
     queue: VecDeque<Ask>,
+    /// Os que esperam as mudanças de cartas pedidas antes.
+    errands: VecDeque<Errand>,
+    /// Um deles está no banco.
+    is_away: bool,
     /// A que está no banco, e se é uma que se repete.
     now: Option<(Change, bool)>,
     is_running: bool,
@@ -284,7 +301,18 @@ impl Jobs {
                 None => pending.is_alone = true,
             }
         }
+        pending.is_alone |= self.is_away || !self.errands.is_empty();
         pending
+    }
+
+    /// O pedido que não é de cartas, se é a vez dele.
+    fn next_errand(&mut self) -> Option<(Errand, Bank)> {
+        if !self.queue.is_empty() {
+            return None;
+        }
+        let next = self.errands.pop_front().zip(self.bank.clone());
+        self.is_away = next.is_some();
+        next
     }
 }
 
@@ -714,8 +742,39 @@ fn enqueue(ask: Ask) {
     }
 }
 
+/// Põe na fila um pedido que não é de cartas.
+pub(super) fn push_errand(errand: Errand) {
+    if let Some(bank) = JOBS.with_borrow(|jobs| jobs.bank.clone()) {
+        bank.notices.failure.outdate(&errand.targets);
+    }
+    let is_first = with_jobs(|jobs| {
+        jobs.errands.push_back(errand);
+        !std::mem::replace(&mut jobs.is_running, true)
+    });
+    if is_first {
+        spawn_local(run());
+    }
+}
+
 async fn run() {
     loop {
+        if let Some((errand, bank)) = with_jobs(Jobs::next_errand) {
+            let Notices { waiting, .. } = bank.notices;
+            let wait = waiting.start(Kind::Write);
+            let moves_cards = errand.moves_cards;
+            (errand.run)(bank).await;
+            waiting.end(wait);
+            let screen = with_jobs(|jobs| {
+                jobs.is_away = false;
+                jobs.screen
+            });
+            if let Some(screen) = screen.filter(|screen| moves_cards && screen.is_there()) {
+                screen.done.set(None);
+                screen.fresh.set(None);
+                screen.tries.update(|tries| *tries += 1);
+            }
+            continue;
+        }
         let next = with_jobs(|jobs| {
             let next = jobs.queue.pop_front().zip(jobs.bank.clone());
             jobs.is_running = next.is_some();

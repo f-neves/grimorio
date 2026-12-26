@@ -65,7 +65,10 @@ pub(crate) fn MissingCode(
 #[component]
 pub(crate) fn PartWindow(
     modal: Modal,
-    title: &'static str,
+    #[prop(into)] title: Signal<String>,
+    /// Onde aparece.
+    #[prop(default = Placement::Full)]
+    placement: Placement,
     /// O que não abriu, se o pedaço não vier.
     what: &'static str,
     /// Por que ele não veio. `None` também enquanto está a caminho.
@@ -97,7 +100,8 @@ pub(crate) fn PartWindow(
             <div class="part-wait" tabindex="-1" autofocus>
                 {wait}
             </div>
-            <DialogNotices/>
+            // As outras já os têm.
+            {(placement == Placement::Full).then(|| view! { <DialogNotices/> })}
             <div class="dialog-buttons">
                 <Button kind=ButtonKind::Ghost on_click=move || modal.close()>
                     "Cancelar"
@@ -107,7 +111,7 @@ pub(crate) fn PartWindow(
         .into_any(),
     };
     view! {
-        <Dialog modal title placement=Placement::Full>
+        <Dialog modal title placement>
             {inside}
         </Dialog>
     }

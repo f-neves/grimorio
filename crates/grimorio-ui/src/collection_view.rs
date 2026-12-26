@@ -41,12 +41,17 @@ use crate::{
 
 mod act;
 mod change;
+mod place_name;
+mod place_order;
+pub(crate) mod place_work;
+mod places;
 
 use act::{
-    Target, close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button,
-    undo_bar, unpick_changed, viewer_panel, watch_typed,
+    close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button, undo_bar,
+    unpick_changed, viewer_panel, watch_lost, watch_typed,
 };
 use change::{Away, Edits, focus_bar};
+use places::{PlaceWindow, create_button, menu_button, place_window};
 
 /// Quanto esperar para reler a lista que envelheceu enquanto vinha.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -198,11 +203,11 @@ pub(crate) fn collection_view(
         },
         |put| put(),
     );
+    Edits::connect(stores.cards.clone(), changes);
     match place {
-        None => shelves_screen(shelves, tries),
+        None => shelves_screen(shelves, changes.lost, tries),
         Some(place) => {
-            let labels = tag_labels(again, stores.clone());
-            Edits::connect(stores.cards, changes);
+            let labels = tag_labels(again, stores);
             place_screen(place, store, labels, shelves, changes, tries, late)
         }
     }
@@ -299,7 +304,12 @@ fn tag_label(labels: Labels, key: &str) -> String {
     label.map_or_else(|| loose_label(key), |(_, label)| label.clone())
 }
 
-fn shelves_screen(shelves: RwSignal<Found<Shelves>>, tries: RwSignal<u32>) -> AnyView {
+fn shelves_screen(
+    shelves: RwSignal<Found<Shelves>>,
+    lost: RwSignal<u32>,
+    tries: RwSignal<u32>,
+) -> AnyView {
+    let window = PlaceWindow::new(shelves, lost);
     // Reler e achar o mesmo não refaz os blocos: o foco sairia do lugar.
     let shown = Memo::new(move |_| match shelves.get() {
         Found::Ready(shelves, _) => Found::Ready(shelves, None),
@@ -329,17 +339,19 @@ fn shelves_screen(shelves: RwSignal<Found<Shelves>>, tries: RwSignal<u32>) -> An
             }
             .into_any()
         }
-        Found::Ready(shelves, _) => shelf_grid(&shelves),
+        Found::Ready(shelves, _) => shelf_grid(&shelves, window),
     };
     view! {
         <ScreenHeader title="Coleção"/>
         <Tabs/>
         <div class="content">{inside} {old_notice(Box::new(error), tries)}</div>
+        {create_button(window)}
+        {place_window(window)}
     }
     .into_any()
 }
 
-fn shelf_grid(shelves: &Shelves) -> AnyView {
+fn shelf_grid(shelves: &Shelves, window: PlaceWindow) -> AnyView {
     let Shelves {
         locations,
         unplaced,
@@ -349,7 +361,13 @@ fn shelf_grid(shelves: &Shelves) -> AnyView {
     } = shelves;
     let location = |location: &Location| {
         let cover = location.cover.as_ref().or(location.priciest.as_ref());
-        shelf(&location.id.0, &location.name, cover, location.totals)
+        shelf(
+            &location.id.0,
+            &location.name,
+            cover,
+            location.totals,
+            Some(menu_button(window, location)),
+        )
     };
     view! {
         <p class="deck-hint">{describe(*all)} " · " {different(*all)}</p>
@@ -364,8 +382,8 @@ fn shelf_grid(shelves: &Shelves) -> AnyView {
                 }
             })}
         <ul class="deck-grid">
-            {shelf(EVERYWHERE, "Toda a coleção", all_priciest.as_ref(), *all)}
-            {shelf(UNPLACED, "Sem local", unplaced_priciest.as_ref(), *unplaced)}
+            {shelf(EVERYWHERE, "Toda a coleção", all_priciest.as_ref(), *all, None)}
+            {shelf(UNPLACED, "Sem local", unplaced_priciest.as_ref(), *unplaced, None)}
             {locations.iter().map(location).collect_view()}
         </ul>
     }
@@ -397,11 +415,17 @@ fn picture(class: &'static str, src: Memo<Option<String>>) -> AnyView {
     image.into_any()
 }
 
-fn shelf(address: &str, name: &str, cover: Option<&String>, totals: Totals) -> AnyView {
+fn shelf(
+    address: &str,
+    name: &str,
+    cover: Option<&String>,
+    totals: Totals,
+    button: Option<AnyView>,
+) -> AnyView {
     let cover = cover.and_then(|printing| card_image(printing, NORMAL, false));
     let cover = picture("deck-cover", Memo::new(move |_| cover.clone()));
     view! {
-        <li class="deck-tile">
+        <li class="deck-tile" data-key=address.to_owned()>
             <a class="deck-link" href=format!("/colecao/{address}")>
                 {cover}
                 <span class="deck-info">
@@ -409,6 +433,7 @@ fn shelf(address: &str, name: &str, cover: Option<&String>, totals: Totals) -> A
                     <span class="deck-numbers">{describe(totals)}</span>
                 </span>
             </a>
+            {button}
         </li>
     }
     .into_any()
@@ -457,14 +482,22 @@ struct Screen {
     /// A seleção de várias, que o voltar desfaz.
     picking: Modal,
     picked: RwSignal<BTreeSet<String>>,
-    /// A janela de mover, e o que ela move.
-    moving: Modal,
-    target: RwSignal<Target>,
+    /// A janela de mover, com a que cria um local para onde ir, e o que ela move.
+    moving: StoredValue<(Modal, PlaceWindow)>,
+    target: RwSignal<Vec<CollectionCard>>,
 }
 
 impl Screen {
     fn edits(self) -> Edits {
         self.edits.get_value()
+    }
+
+    fn moving(self) -> Modal {
+        self.moving.get_value().0
+    }
+
+    fn places(self) -> PlaceWindow {
+        self.moving.get_value().1
     }
 
     /// A linha, também a que saiu da lista com a carta ampliada.
@@ -798,14 +831,15 @@ fn place_screen(
         stepping: RwSignal::new(None),
         picking: Modal::new(),
         picked: RwSignal::new(BTreeSet::new()),
-        moving: Modal::new(),
-        target: RwSignal::new(Target::default()),
+        moving: StoredValue::new((Modal::new(), PlaceWindow::new(shelves, changes.lost))),
+        target: RwSignal::new(Vec::new()),
     };
     screen.set_value(Some(this));
     on_viewer_closed(this);
     close_steps(this);
     unpick_changed(this);
     watch_typed(this);
+    watch_lost(this);
     drop_loose_taps();
     draw(this, place, tries)
 }
@@ -942,6 +976,7 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
             more=Callback::new(move |()| viewer_panel(screen))
         />
         {move_dialog(screen)}
+        {place_window(screen.places())}
         <p class="unseen found" role="status">
             {said}
         </p>

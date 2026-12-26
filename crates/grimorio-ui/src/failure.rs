@@ -120,6 +120,11 @@ impl Failure {
         }
     }
 
+    /// O aviso está na tela?
+    pub(crate) fn is_open(self) -> bool {
+        self.modal.is_open()
+    }
+
     /// As falhas que esperam a janela aberta fechar, numa linha.
     pub(crate) fn held(self) -> String {
         if self.modal.is_open() {
