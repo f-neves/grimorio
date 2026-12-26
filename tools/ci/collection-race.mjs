@@ -199,6 +199,21 @@ function page() {
       field.select();
       return ui.write(text);
     },
+    /** Escreve mais, no fim do que há no campo. */
+    more: (text, name) => {
+      const field = ui.field(name);
+      if (!field) return false;
+      field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+      return ui.write(text);
+    },
+    /** O que se escreve, se ainda não se gravou nem se largou. */
+    writing: () => document.querySelector('.line-steps input[data-keeps-focus]')?.value ?? null,
+    /** O toque fora de tudo. */
+    outside: () => {
+      document.querySelector('h1').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      document.activeElement.blur();
+    },
     /** Muda a busca da lista sem toque nem foco, como a ficha que chega muda a lista. */
     search: (words) => {
       const field = document.querySelector('main input[type=search]');
@@ -238,6 +253,9 @@ function page() {
     for (const Status of ['Opening', 'Ready']) hear({ data: JSON.stringify({ Status }) });
     tap?.();
   };
+  /** Outra aba fica com o banco, até o `back`. */
+  globalThis.lend = () => hear({ data: JSON.stringify({ Status: { InOtherTab: 'NotAsked' } }) });
+  globalThis.back = () => { for (const Status of ['Opening', 'Ready']) hear({ data: JSON.stringify({ Status }) }); };
   /** Muda uma linha sem a página pedir, e avisa a página de que o banco reabriu. */
   globalThis.change = async (name, quantity) => {
     const line = JSON.parse(await inBank()).find((line) => line[0] === name);
@@ -327,11 +345,21 @@ async function enter(browser, origin, file) {
       await until('a ampliada', `document.querySelector('dialog[open] .card-change')`);
       await sleep(300);
     },
-    /** Toca com o dedo no meio deste elemento. */
-    async touch(one) {
+    /** O Enter do teclado, no que tem o foco. */
+    async enter() {
+      await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+      await quiet();
+    },
+    async escape() {
+      for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await quiet();
+    },
+    /** Toca com o dedo no meio deste elemento. Com `types`, só desce ou só solta. */
+    async touch(one, types = ['mousePressed', 'mouseReleased']) {
       const at = JSON.parse(await run(`(() => { const box = ${one}.getBoundingClientRect(); return JSON.stringify([box.x + box.width / 2, box.y + box.height / 2]); })()`));
       const where = { x: at[0], y: at[1], button: 'left', clickCount: 1 };
-      for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, ...where });
+      for (const type of types) await send('Input.dispatchMouseEvent', { type, ...where });
       await quiet();
     },
     /** Solta a primeira que está presa, depois que ela chega. */
@@ -562,8 +590,9 @@ const cases = {
     expect('as três', '3', await t.run(`ui.top().querySelector('.line-steps input').value`));
     await t.closeAll();
   },
-  'o número digitado vale para a carta em que se digitou': async (t) => {
+  'o número digitado não passa para a outra carta, nem se grava': async (t) => {
     await t.view('Nove A');
+    const before = refused;
     await t.run(`ui.type('9')`);
     const key = async (key, code) => {
       for (const type of ['keyDown', 'keyUp']) await t.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code });
@@ -583,7 +612,9 @@ const cases = {
     await key('Tab', 9);
     await t.settle();
     await t.closeAll();
-    expect('só a primeira', 'Nove A 9 Caixa A, Nove B 1 Caixa A', await t.bank('Nove A', 'Nove B'));
+    await t.closeAll();
+    expect('diz', 1, refused - before);
+    expect('nenhuma', 'Nove A 1 Caixa A, Nove B 1 Caixa A', await t.bank('Nove A', 'Nove B'));
   },
 };
 
@@ -833,20 +864,26 @@ const last = {
     expect('as sete ficam', 'Noventa 7 Caixa A, Oitenta 2 Caixa A', await t.bank('Oitenta', 'Noventa'));
     await t.same('no fim', 'Caixa A');
   },
-  'o número escrito espera a releitura, e só vale sobre o que se via': async (t) => {
-    const leave = 'document.activeElement.blur()';
+  'o número escrito não se grava antes da releitura, e só vale sobre o que se via': async (t) => {
+    const enter = `ui.field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`;
+    const before = refused;
     await t.view('Cem A');
     await t.run(`ui.type('9')`);
-    await t.run(`gate.most = 2; takeOver([], () => ${leave})`);
-    expect('continua no campo', 9, await t.run('ui.count()'));
+    await t.run(`gate.most = 2; takeOver([], () => ${enter})`);
+    expect('continua no campo', '9', await t.run('ui.writing()'));
     await t.settle();
     await t.sleep(500);
-    expect('vale depois de reler', 'Cem A 9 Caixa A', await t.bank('Cem A'));
-    const before = refused;
+    expect('não vale sozinho', 'Cem A 1 Caixa A', await t.bank('Cem A'));
+    await t.enter();
+    await t.settle();
+    expect('vale com outro Enter', 'Cem A 9 Caixa A', await t.bank('Cem A'));
     await t.run(`ui.type('5')`);
-    await t.run(`gate.most = 2; takeOver([['${await t.key('Cem A', 'Caixa A')}', 7]], () => ${leave})`);
+    await t.run(`gate.most = 2; takeOver([['${await t.key('Cem A', 'Caixa A')}', 7]], () => ${enter})`);
     await t.settle();
     await t.sleep(800);
+    expect('ainda se escreve', '5', await t.run('ui.writing()'));
+    await t.must('Gravar quantidade');
+    await t.settle();
     expect('o número mudou: diz', 1, refused - before);
     expect('e não grava', 'Cem A 7 Caixa A', await t.bank('Cem A'));
     expect('mostra o de agora', 7, await t.run('ui.count()'));
@@ -854,32 +891,32 @@ const last = {
     await t.shut();
     await moveTo(t, 'Caixa B', 2);
     await t.run(`ui.type('4')`);
-    await t.run(leave);
+    expect('"Gravar" parado', false, await t.press('Gravar quantidade'));
     await t.settle();
     await t.sleep(800);
+    await t.must('Gravar quantidade');
+    await t.settle();
+    await t.closeAll();
     await t.closeAll();
     expect('mover mudou o número: não grava', 'Cem A 2 Caixa B, Cem A 5 Caixa A', await t.bank('Cem A'));
     expect('e diz', 2, refused - before);
     await t.same('no fim', 'Caixa A');
   },
-  'o número escrito na linha espera o fim da mudança de outra': async (t) => {
+  'o número escrito na linha fica até a mudança de outra acabar': async (t) => {
     await t.shut();
     await t.view('Cem B');
     await moveTo(t, 'Caixa B');
     await t.closeAll();
-    await t.run(`ui.line('Cem C').querySelector('button.card-quantity').click()`);
-    await t.until('o campo', `ui.line('Cem C').querySelector('.line-steps input')`);
-    await t.run(`(() => {
-      const field = ui.line('Cem C').querySelector('.line-steps input');
-      field.focus();
-      field.select();
-      document.execCommand('insertText', false, '6');
-      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-    })()`);
+    expect('escreveu', true, await t.run(`ui.writeIn('Cem C', '6')`));
+    await t.run('ui.outside()');
     await t.sleep(300);
-    expect('a linha diz o que se escreveu', true, (await t.run('ui.lines()')).includes('Cem C 6'));
+    expect('o toque fora não o larga', '6', await t.run('ui.writing()'));
+    expect('"Gravar" parado', false, await t.press('Gravar quantidade'));
     await t.settle();
     await t.sleep(500);
+    expect('nem o grava', 'Cem B 1 Caixa B, Cem C 1 Caixa A', await t.bank('Cem B', 'Cem C'));
+    await t.must('Gravar quantidade');
+    await t.settle();
     expect('os dois', 'Cem B 1 Caixa B, Cem C 6 Caixa A', await t.bank('Cem B', 'Cem C'));
     await t.same('no fim', 'Caixa A');
   },
@@ -911,10 +948,10 @@ const last = {
 const TYPED = [
   ['Alfa', 3, 1], ['Beta', 6000, 1], ['Beta', 6000, 2], ['Gama', 1, 1], ['Delta', 1, 1], ['Epsilon', 1, 1],
   ['Zeta', 2, 1], ['Eta', 3, 1], ['Teta', 9998, 1], ['Iota', 1, 1], ['Capa', 1, 1], ['Lambda', 4, 1],
-  ['Mi', 1, 1], ['Mi', 2, 2],
+  ['Mi', 1, 1], ['Mi', 2, 2], ['Ni', 1, 1], ['Xi', 2, 1], ['Omicron', 1, 1],
 ];
 
-/** O número escrito, que só vale quando a pessoa termina. */
+/** O número escrito, que só vale com "Gravar" ou Enter. */
 const typing = {
   'a resposta que chega no meio do número não o encerra': async (t) => {
     await t.view('Alfa');
@@ -923,10 +960,12 @@ const typing = {
     await t.run(`ui.type('0')`);
     await t.release();
     await t.settle();
-    expect('continua no campo', '0', await t.run('ui.field().value'));
-    expect('nada se gravou', 'Alfa 3 Caixa B', await t.bank('Alfa'));
-    await t.run(`ui.write('5')`);
+    expect('continua no campo', '0', await t.run('ui.field()?.value'));
+    await t.run(`ui.more('5')`);
     await t.run('document.activeElement.blur()');
+    await t.settle();
+    expect('sair do campo não grava', 'Alfa 3 Caixa B', await t.bank('Alfa'));
+    await t.must('Gravar quantidade');
     await t.settle();
     await t.closeAll();
     expect('vale o número inteiro', 'Alfa 5 Caixa B', await t.bank('Alfa'));
@@ -949,46 +988,74 @@ const typing = {
     expect('até o máximo', 'Teta 9999 Caixa A', await t.bank('Teta'));
     await t.same('no fim', 'Caixa A');
   },
-  'o número recusado para o sinal': async (t) => {
+  'o botão que o dedo segura enquanto a gravação falha não apaga a carta': async (t) => {
+    // Escrito, e com o dedo no primeiro botão.
     await t.view('Gama');
     await t.shut();
-    await t.must('Uma a mais');
+    const first = `ui.top().querySelector('.line-steps button')`;
     await t.run(`ui.type('9')`);
-    await t.release('falha');
+    await t.touch(first, ['mousePressed']);
+    if (await t.run('gate.held.length')) await t.release('falha');
+    await t.touch(first, ['mouseReleased']);
     await t.settle();
-    const before = refused;
-    // O dedo, que tira o foco do campo antes do toque.
-    await t.touch(`ui.find('Uma a menos')`);
-    await t.settle();
-    await t.sleep(300);
-    expect('diz', 1, refused - before);
-    expect('o de agora', 1, await t.run('ui.count()'));
     await t.closeAll();
-    expect('a linha fica', 'Gama 1 Caixa A', await t.bank('Gama'));
-    // O toque sem foco nenhum a perder, na linha.
+    await t.closeAll();
+    expect('fica', 'Gama 1 Caixa A', await t.bank('Gama'));
+    // Pelo sinal: o dedo desceu sobre 2, e solta sobre 1.
+    await t.view('Delta');
     await t.shut();
-    await t.sign('Delta', 'Uma a mais');
-    await t.run(`ui.writeIn('Delta', '9')`);
+    await t.must('Uma a mais');
+    await t.touch(first, ['mousePressed']);
     await t.release('falha');
-    await t.run(`[...ui.line('Delta').querySelectorAll('.line-steps button')][0]?.click()`);
+    await t.touch(first, ['mouseReleased']);
     await t.settle();
     await t.closeAll();
-    expect('na linha também', 'Delta 1 Caixa A', await t.bank('Delta'));
+    await t.closeAll();
+    expect('fica também', 'Delta 1 Caixa A', await t.bank('Delta'));
     await t.same('no fim', 'Caixa A');
   },
-  'o sinal depois do número aceito parte dele': async (t) => {
-    await t.view('Zeta');
-    await t.run(`ui.type('7')`);
-    await t.touch(`ui.find('Uma a mais')`);
+  'com outra mudança a caminho, Enter não grava e a página diz por quê': async (t) => {
+    await t.view('Lambda');
+    await t.shut();
+    await moveTo(t, 'Caixa B');
+    await t.run(`ui.type('9')`);
+    await t.enter();
+    await t.sleep(600);
+    expect('por quê', 'Gravando…', await t.run(`ui.text(ui.top().querySelector('.steps-why'))`));
+    expect('continua no campo', '9', await t.run('ui.writing()'));
+    await t.run(`ui.type('8')`);
+    await t.escape();
+    expect('Escape larga', null, await t.run('ui.writing()'));
+    expect('e não fecha a carta', 'Lambda', await t.run('ui.viewed()'));
+    expect('mostra o de agora', 4, await t.run('ui.count()'));
+    await t.run(`ui.type('9')`);
     await t.settle();
-    expect('sete e mais uma', 'Zeta 8 Caixa A', await t.bank('Zeta'));
-    await t.run(`ui.type('12000')`);
-    const before = refused;
-    await t.touch(`ui.find('Uma a menos')`);
+    await t.enter();
     await t.settle();
     await t.closeAll();
-    expect('o que não vale para o toque', 'Zeta 8 Caixa A', await t.bank('Zeta'));
-    expect('e diz', 1, refused - before);
+    expect('vale depois', 'Lambda 9 Caixa B', await t.bank('Lambda'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'o que não é um número de 0 a 9999 não se grava, e continua no campo': async (t) => {
+    await t.view('Zeta');
+    await t.run(`ui.type('12000')`);
+    expect('"Gravar" parado', false, await t.press('Gravar quantidade'));
+    await t.enter();
+    expect('por quê', 'De 0 a 9999', await t.run(`ui.text(ui.top().querySelector('.steps-why'))`));
+    expect('continua', '12000', await t.run('ui.writing()'));
+    // Dois toques seguidos em "Cancelar": o segundo não pode cair no "−".
+    const cancel = `ui.top().querySelector('.line-steps button')`;
+    await t.touch(cancel, ['mousePressed', 'mouseReleased', 'mousePressed', 'mouseReleased']);
+    await t.settle();
+    expect('largou', null, await t.run('ui.writing()'));
+    await t.sleep(700);
+    // E em "Gravar", que dá lugar ao "+".
+    await t.run(`ui.type('7')`);
+    const save = `[...ui.top().querySelectorAll('.line-steps button')].at(-1)`;
+    await t.touch(save, ['mousePressed', 'mouseReleased', 'mousePressed', 'mouseReleased']);
+    await t.settle();
+    expect('sete, e só', 'Zeta 7 Caixa A', await t.bank('Zeta'));
+    await t.closeAll();
     await t.same('no fim', 'Caixa A');
   },
   'a linha que some da lista no meio do número diz que ele não valeu': async (t) => {
@@ -1018,10 +1085,10 @@ const typing = {
     await t.press('Fechar');
     await t.sleep(400);
     expect('o que se escrevia', '0', await t.run(`ui.field('Eta')?.value`));
-    await t.run(`ui.field('Eta').focus(); ui.field('Eta').setSelectionRange(1, 1); ui.write('6')`);
-    await t.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+    await t.run(`ui.more('6', 'Eta')`);
+    await t.enter();
     await t.settle();
-    expect('Enter termina', 'Eta 6 Caixa A', await t.bank('Eta'));
+    expect('Enter grava', 'Eta 6 Caixa A', await t.bank('Eta'));
     await t.same('no fim', 'Caixa A');
   },
   'o banco que vai para outra aba no meio do número não o encerra': async (t) => {
@@ -1032,10 +1099,27 @@ const typing = {
     await t.sleep(500);
     expect('nada se gravou', 'Capa 1 Caixa A', await t.bank('Capa'));
     expect('o que se escrevia', '0', await t.run('ui.field()?.value'));
-    await t.run(`ui.field().focus(); ui.field().setSelectionRange(1, 1); ui.write('4'); document.activeElement.blur()`);
+    await t.run(`ui.more('4')`);
+    await t.enter();
     await t.settle();
     await t.closeAll();
     expect('vale o número inteiro', 'Capa 4 Caixa A', await t.bank('Capa'));
+    // Na linha, com o toque no botão que traz o banco de volta.
+    expect('escreveu', true, await t.run(`ui.writeIn('Capa', '0')`));
+    await t.run('lend()');
+    const use = `[...document.querySelectorAll('button')].find((one) => ui.text(one) === 'Usar nesta aba')`;
+    await t.until('a cobertura', use);
+    await t.run(`${use}.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`);
+    await t.sleep(200);
+    await t.run('back()');
+    await t.settle();
+    await t.sleep(500);
+    expect('a linha fica', 'Capa 4 Caixa A', await t.bank('Capa'));
+    expect('e o que se escrevia', '0', await t.run(`ui.field('Capa')?.value`));
+    await t.run(`ui.more('5', 'Capa')`);
+    await t.enter();
+    await t.settle();
+    expect('vale o da linha', 'Capa 5 Caixa A', await t.bank('Capa'));
     await t.same('no fim', 'Caixa A');
   },
   'a linha que se junta a outra no meio do número não o grava': async (t) => {
@@ -1046,12 +1130,91 @@ const typing = {
     const before = refused;
     await t.release();
     await t.settle();
-    await t.run('document.activeElement.blur()');
-    await t.settle();
     await t.sleep(300);
-    expect('diz', 1, refused - before);
+    if (await t.run('ui.isOn("Gravar quantidade")')) await t.press('Gravar quantidade');
+    await t.settle();
     await t.closeAll();
+    await t.closeAll();
+    expect('diz', 1, refused - before);
     expect('as três ficam', 'Mi 3 Caixa B', await t.bank('Mi'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'a linha que muda de lugar no meio do número leva o campo e o foco': async (t) => {
+    const sort = (label) => t.run(`(() => {
+      const list = [...document.querySelectorAll('select')].find((list) => [...list.options].some((one) => one.text === '${label}'));
+      list.selectedIndex = [...list.options].findIndex((one) => one.text === '${label}');
+      list.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    // A de uma cópia só fica no fim, e tem de estar à vista.
+    const tall = (height) => t.send('Emulation.setDeviceMetricsOverride', { width: 390, height, deviceScaleFactor: 2, mobile: true });
+    await tall(2000);
+    await sort('Mais cópias primeiro');
+    await t.sleep(400);
+    const at = () => t.run(`Number(ui.line('Ni').getAttribute('aria-posinset'))`);
+    const from = await at();
+    await t.shut();
+    // Passa as de uma e de duas cópias.
+    for (let left = 2; left; left -= 1) expect('o toque', true, await t.sign('Ni', 'Uma a mais'));
+    expect('escreveu', true, await t.run(`ui.writeIn('Ni', '0')`));
+    await t.settle();
+    await t.sleep(700);
+    expect('nada se gravou', 'Ni 3 Caixa A', await t.bank('Ni'));
+    expect('andou', true, (await at()) < from);
+    expect('o que se escrevia', '0', await t.run(`ui.field('Ni')?.value`));
+    expect('o foco', true, await t.run(`document.activeElement === ui.field('Ni')`));
+    await t.run(`ui.write('5')`);
+    await t.enter();
+    await t.settle();
+    expect('vale o número inteiro', 'Ni 5 Caixa A', await t.bank('Ni'));
+    await sort('Mais recentes');
+    await tall(844);
+    await t.same('no fim', 'Caixa A');
+  },
+  'largar o número escrito para fazer outra coisa diz que ele não valeu': async (t) => {
+    const start = await t.bank();
+    let before = refused;
+    const told = async (what, count) => {
+      await t.sleep(400);
+      await t.closeAll();
+      await t.closeAll();
+      expect(`${what}: diz`, count, refused - before);
+      expect(`${what}: não grava`, null, await t.run('ui.writing()'));
+      before = refused;
+    };
+    const open = async (text) => {
+      await t.view('Xi');
+      await t.run(`ui.type('${text}')`);
+    };
+    await open('9');
+    await told('fechar', 1);
+    await open('2');
+    await told('o mesmo número', 0);
+    await open('9');
+    await t.press('Mover');
+    await told('mover', 1);
+    await open('9');
+    await t.press('Cancelar a escrita');
+    await told('cancelar', 0);
+    const line = async () => expect('escreveu', true, await t.run(`ui.writeIn('Xi', '9')`));
+    await line();
+    await t.run(`ui.line('Omicron').querySelector('button.card-quantity').click()`);
+    await told('outra linha', 1);
+    await line();
+    await t.run(`ui.view('Omicron')`);
+    await told('abrir uma carta', 1);
+    await line();
+    await t.press('Selecionar várias');
+    await told('marcar', 1);
+    await line();
+    await t.escape();
+    await told('Escape', 0);
+    expect('Escape não fecha a linha', true, await t.run(`!!ui.field('Xi')`));
+    await line();
+    await t.place('Caixa B');
+    await told('sair da tela', 1);
+    await t.settle();
+    expect('nada mudou', start, await t.bank());
+    await t.place('Caixa A');
     await t.same('no fim', 'Caixa A');
   },
 };
@@ -1113,8 +1276,6 @@ function ledger(t, start) {
       const gone = taps.filter((tap) => tap.key === key).slice(0, count);
       taps = taps.filter((tap) => !gone.includes(tap));
     },
-    /** O número desta linha com só os primeiros toques. */
-    first: (key, count) => taps.filter((tap) => tap.key === key).slice(0, count).reduce((sum, tap) => sum + tap.by, lines.get(key)?.copies ?? 0),
     taps: (key) => taps.filter((tap) => tap.key === key).length,
     /** A página não aceitou: continua valendo o de antes. */
     drop: () => { intent = earlier; },
@@ -1293,8 +1454,8 @@ async function draw(t, seed) {
     if (done) await answered(text, before);
     return done;
   };
-  /** Escreve um número aos poucos, com respostas e leituras chegando no meio, e termina de um dos
-   * jeitos. Ele vale inteiro, sobre o que se via, ou a página diz que não valeu. */
+  /** Escreve um número aos poucos, com respostas e leituras chegando no meio, e o grava ou larga.
+   * Só vale o que se gravou, inteiro e sobre o que se via, ou a página diz que não valeu. */
   const write = async (name, key, isIn) => {
     const number = pick([roll(9) + 1, roll(9) + 1, 10 + roll(90), MOST - roll(3)]);
     const text = `${pick(['', '0'])}${number}`;
@@ -1302,64 +1463,56 @@ async function draw(t, seed) {
     if (!key || (isIn && !(await t.run(`!!${field}`)))) return;
     const shown = book.number(key);
     const before = refused;
+    const writing = () => t.run('ui.writing()');
     if (!(await t.run(isIn ? `(ui.type('${text[0]}'), true)` : `ui.writeIn('${name}', '${text[0]}')`))) return;
-    let isWhole = true;
+    const end = pick(['Gravar quantidade', 'Gravar quantidade', 'Enter', 'Enter', 'Cancelar a escrita', 'Escape']);
+    story.push(`escreve: ${name} ${text}, sobre ${shown}, e "${end}"`);
+    count('escreve');
+    let last = text[0];
+    /** Um aviso pode ter aberto por cima. Sem o campo, a página largou o que se escrevia. */
+    const isOpen = async () => {
+      if (!isIn && (await t.run('!!ui.top()'))) await t.press('Fechar');
+      await sleep(300);
+      return (await writing()) !== null;
+    };
     for (const one of text.slice(1)) {
       if (roll(3)) await release(pick(['ok', 'ok', 'falha', 'perdida']));
       if (roll(2)) await t.run('gate.part()');
-      // Um aviso pode ter aberto por cima.
-      if (!(await t.run(`!!${field}`))) await t.press('Fechar');
-      await sleep(300);
-      isWhole &&= await t.run(`(() => {
-        const field = ${field};
-        if (!field) return false;
-        field.focus();
-        field.setSelectionRange(field.value.length, field.value.length);
-        return ui.write('${one}');
-      })()`);
+      if (roll(3) === 0) await t.run(pick(['document.activeElement.blur()', isIn ? 'document.activeElement.blur()' : 'ui.outside()']));
+      if (!(await isOpen())) break;
+      if (await t.run(`ui.more('${one}', '${name}')`)) last += one;
     }
-    const end = pick(['sair', 'Enter', 'Uma a mais', 'Uma a menos']);
-    story.push(`escreve: ${name} ${text}, sobre ${shown}, e "${end}"${isWhole ? '' : ', que não coube'}`);
-    count('escreve');
-    if (end === 'sair') await t.run('document.activeElement.blur()');
-    else if (end === 'Enter') await t.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
-    else if (await t.run(`!!${field}`)) {
-      // Com o dedo: o sinal parado também tira o foco do campo.
-      const sign = `[...${field}.closest('.line-steps').querySelectorAll('button')].find((one) => one.ariaLabel === '${end}')`;
-      await t.run(`${sign}.scrollIntoView({ block: 'center' })`);
-      await t.touch(sign);
-    }
-    const step = { 'Uma a mais': 1, 'Uma a menos': -1 }[end] ?? 0;
-    // O que a página pode pedir: o número, e o toque que veio com ele.
-    const allowed = [number, Math.max(number, Math.min(MOST, number + step))];
-    if (step < 0) allowed[1] = number - 1;
-    let last = null;
-    const settle = async () => {
-      await t.run('gate.part()');
-      const call = await t.run('gate.held[0]?.call');
-      if (!call) return false;
-      const asked = JSON.parse(call).Collection.set_quantity;
-      if (asked?.card === key && allowed.includes(asked.quantity) && asked.quantity !== last && asked.quantity !== book.number(key)) {
-        // Os toques de antes vão antes, ou já caíram.
-        const old = [...Array(book.taps(key) + 1).keys()].some((count) => book.first(key, count) === asked.quantity);
-        if (!old) {
-          book.tap(key, asked.quantity - book.number(key), true);
-          last = asked.quantity;
-        }
+    // Sem poder gravar, o que se escreve fica até poder.
+    for (let left = 60; left && (await isOpen()); left -= 1) {
+      expect('o que se escreve', last, await writing());
+      const base = book.number(key);
+      const was = refused;
+      if (end === 'Enter') {
+        await t.run(`${field}?.focus()`);
+        await t.enter();
+      } else if (end === 'Escape') {
+        await t.run(`${field}?.focus()`);
+        await t.escape();
+      } else await t.press(end);
+      if ((await writing()) === null) {
+        await sleep(200);
+        if (!end.startsWith('Ca') && end !== 'Escape' && refused === was) {
+          expect('gravou sobre o que se via', shown, base);
+          book.tap(key, number - base, true);
+          count('escreve e grava');
+        } else expect(`"${end}" diz`, end === 'Enter' || end.startsWith('Gravar'), refused > was);
+        return;
       }
-      return release('ok');
-    };
-    for (let calm = 0; calm < 4;) {
-      calm = (await settle()) || (await t.run('ui.isBusy()')) ? 0 : calm + 1;
-      await sleep(100);
+      // Um aviso que abriu agora fica por cima do campo.
+      if (isIn || !(await t.run('!!ui.top()'))) expect(`"${end}" sempre larga`, false, end === 'Escape' || end.startsWith('Ca'));
+      await t.run('gate.part()');
+      await release('ok');
     }
-    // O toque que desfaz o anterior, ainda na fila, não chega ao banco.
-    const copies = book.lines().get(key)?.copies;
-    if (book.number(key) !== copies && allowed.includes(copies)) book.tap(key, copies - book.number(key), true);
-    const isDone = last !== null || refused > before || number === shown || !isWhole;
-    expect(`escrever ${text} em ${name}: gravou ou disse por que não`, true, isDone);
-    if (refused > before && last === null) count('escreve recusado');
+    expect(`${last} em ${name} saiu do campo: a página diz`, true, refused > before || Number(last) === (book.lines().get(key)?.copies ?? null));
+    count('escreve e a página larga');
   };
+  /** Tudo o que espera anda. */
+  const FLOW = 'gate.most = 0; while (gate.parts.length) gate.part();';
   /** Outra aba fica com o banco com a fila ocupada, e muda, se há, uma linha que espera a vez. */
   const busy = async (viewed) => {
     const going = JSON.parse(await t.run('gate.held[0].call')).Collection.set_quantity?.card;
@@ -1375,6 +1528,8 @@ async function draw(t, seed) {
     await book.release('perdida');
     const waiting = [...book.pending()].filter(([key, by]) => by && key !== going && book.lines().has(key)).map(([key]) => key);
     const key = pick(waiting.length ? waiting : [...book.lines().keys()]);
+    // A que se soltou pode ter tirado todas.
+    if (!key) return t.run(FLOW);
     const was = book.taps(key);
     const isWaiting = waiting.includes(key);
     // Um número a que os toques não chegam: a página não o confunde com o que havia.
@@ -1387,11 +1542,13 @@ async function draw(t, seed) {
     if (key === going) book.fall(key, was);
     story.push(`outra aba, com a fila ocupada: ${name} ${copies}${isWaiting ? ', que esperava' : ''}`);
     count('outra aba, com a fila ocupada');
-    const flow = 'gate.most = 0; while (gate.parts.length) gate.part();';
     if (!isWaiting) {
-      await t.run(flow);
+      await t.run(FLOW);
       // Da que estava no banco já não se sabe se entrou: os toques seguintes caem até a página dizer.
       for (let left = 100; left && key === going && told === heardBefore; left -= 1) await sleep(50);
+      // Se a página não sabe da que estava no banco, os toques seguintes na linha dela caem, e ela diz.
+      for (let left = 100; left && key !== going && (await t.run('ui.isBusy() && !gate.held.length')); left -= 1) await sleep(50);
+      if (going && key !== going && told > heardBefore) book.fall(going, book.taps(going));
       if (key === going) expect(`outra aba mudou ${name}, que estava no banco: a página diz`, true, told > heardBefore);
       return undefined;
     }
@@ -1413,9 +1570,17 @@ async function draw(t, seed) {
     expect(`outra aba mudou ${name}, que esperava: a página diz`, true, refused > before);
     if (more) count('toque enquanto confere');
     book.fall(key, was);
-    return t.run(flow);
+    return t.run(FLOW);
   };
   try {
+    // Metade dos sorteios com a linha que muda de lugar a cada mudança.
+    if (seed % 2) {
+      await t.run(`(() => {
+        const list = [...document.querySelectorAll('select')].find((list) => [...list.options].some((one) => one.text === 'Mais cópias primeiro'));
+        list.selectedIndex = [...list.options].findIndex((one) => one.text === 'Mais cópias primeiro');
+        list.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+    }
     await t.shut();
     for (let step = 0; step < STEPS; step += 1) {
       const names = await t.run(`[...document.querySelectorAll('.line .card-name')].map(ui.text).join('|')`);

@@ -42,8 +42,8 @@ use std::path::{Path, PathBuf};
 /// e a falta de resposta a ser conferida também no local de destino. E a cerca de 388.000 com a
 /// releitura antes de repetir, a da carta ampliada que está em outro local, e a seleção que larga
 /// a linha que mudou. E a cerca de 396.000 com o número escrito no campo, que espera a vez, passa
-/// de um trecho a outro com a linha, e diz quando não vale. E a cerca de 402.000 quando ele passou a
-/// valer só depois que a pessoa termina de escrever: ao sair do campo, com Enter ou num sinal.
+/// de um trecho a outro com a linha, e diz quando não vale. E a cerca de 401.000 quando ele passou a
+/// valer só com "Gravar" ou Enter.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto

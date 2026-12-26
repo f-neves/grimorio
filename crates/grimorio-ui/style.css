@@ -1101,6 +1101,7 @@ select.field {
 }
 
 .line-steps {
+  position: relative;
   display: flex;
   flex-shrink: 0;
   gap: var(--space-xs);
@@ -1111,6 +1112,32 @@ select.field {
   min-height: max(40px, var(--touch-main));
   padding: 0;
   font-size: var(--text-lg);
+}
+
+.line-steps .button .icon {
+  width: 1.2em;
+  height: 1.2em;
+}
+
+/* Ao lado, em duas linhas: a da lista não cresce, e corta o que sai dela. */
+.steps-why {
+  position: absolute;
+  right: calc(100% + var(--space-sm));
+  bottom: 0;
+  width: min-content;
+  background: var(--color-surface);
+  font-size: var(--text-sm);
+  text-align: right;
+}
+
+/* Na carta ampliada, no lugar do que diz o local. */
+.card-change .steps-why {
+  right: auto;
+  bottom: calc(100% + var(--space-sm));
+  left: 50%;
+  width: max-content;
+  padding: 0 var(--space-lg);
+  transform: translateX(-50%);
 }
 
 .line-steps .field {
