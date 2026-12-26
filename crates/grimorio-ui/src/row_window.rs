@@ -119,23 +119,27 @@ fn line_of(target: Option<web_sys::EventTarget>) -> Option<web_sys::Element> {
     target.closest(".line").ok()?
 }
 
-/// Devolve o foco à linha, se ele não está em lugar nenhum. A tela não rola.
-fn refocus(key: &str) {
+/// Devolve o foco à linha, se ele não está em lugar nenhum. A tela não rola. A linha que trocou de
+/// trecho pode levar alguns quadros até se desenhar.
+fn refocus(key: String, tries: u32) {
     let active = document().active_element();
     if active.is_some_and(|active| active.tag_name() != "BODY") {
         return;
     }
-    focus_in_place(&format!("[data-key=\"{key}\"] button"));
+    if !focus_in_place(&format!("[data-key=\"{key}\"] button")) && tries > 0 {
+        request_animation_frame(move || refocus(key, tries - 1));
+    }
 }
 
-/// Leva o foco ao que `selector` acha, sem rolar a tela.
-pub(crate) fn focus_in_place(selector: &str) {
+/// Leva o foco ao que `selector` acha, sem rolar a tela, e diz se achou.
+pub(crate) fn focus_in_place(selector: &str) -> bool {
     let found = document().query_selector(selector).ok().flatten();
-    if let Some(found) = found.and_then(|found| found.dyn_into::<web_sys::HtmlElement>().ok()) {
-        let options = web_sys::FocusOptions::new();
-        options.set_prevent_scroll(true);
-        let _ = found.focus_with_options(&options);
-    }
+    let Some(found) = found.and_then(|found| found.dyn_into::<web_sys::HtmlElement>().ok()) else {
+        return false;
+    };
+    let options = web_sys::FocusOptions::new();
+    options.set_prevent_scroll(true);
+    found.focus_with_options(&options).is_ok()
 }
 
 /// A linha com o foco, que fica na página mesmo longe da vista: sem ela, o foco se perderia.
@@ -255,7 +259,7 @@ pub(crate) fn row_window(
         shown.track();
         request_animation_frame(move || {
             if let Some(key) = held.try_get_untracked().flatten() {
-                refocus(&key);
+                refocus(key, 10);
             }
         });
     });

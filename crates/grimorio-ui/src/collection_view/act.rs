@@ -259,7 +259,9 @@ pub(super) fn line_number(
         let open = move |_| {
             stepping.set(Some(id.clone()));
             let plus = format!("[data-key=\"{id}\"] .line-steps button:last-child");
-            request_animation_frame(move || focus_in_place(&plus));
+            request_animation_frame(move || {
+                focus_in_place(&plus);
+            });
         };
         view! {
             <button type="button" class="card-quantity" aria-label=spoken on:click=open>
@@ -394,7 +396,9 @@ fn move_choices(screen: Screen) -> AnyView {
             } else {
                 let is_new = true;
                 screen.target.set(Target { cards, is_new });
-                request_animation_frame(|| focus_in_place(".move-news"));
+                request_animation_frame(|| {
+                    focus_in_place(".move-news");
+                });
             }
             return;
         }

@@ -441,7 +441,7 @@ impl Edits {
             if matches!(ask.change, Change::Count { to: 0, .. }) {
                 quiet();
             }
-            find_focus(2);
+            ask.change.find_focus();
         }
     }
 
@@ -714,7 +714,7 @@ impl Ask {
                 edits
                     .done
                     .set(edits.join(&self, &CollectionWritten::default()));
-                find_focus(2);
+                self.change.find_focus();
             }
             return;
         }
@@ -793,6 +793,16 @@ impl Ask {
         });
         let retry = can_repeat.then_some(retry);
         failure.tell(title, name, targets, (error, is_known), retry, None);
+    }
+}
+
+impl Change {
+    /// A linha pode ter saído com o foco. A que só mudou de quantidade continua lá, e quem lhe
+    /// devolve o foco é a lista, também quando ela troca de trecho.
+    fn find_focus(&self) {
+        if !matches!(self, Self::Count { to: 1.., .. }) {
+            find_focus(2);
+        }
     }
 }
 

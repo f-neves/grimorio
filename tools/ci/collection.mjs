@@ -792,6 +792,14 @@ const changing = (lines, hasData) => async (browser, origin) => {
     await run(`myLine().querySelector('button.card-quantity')?.click()`);
     await until('os sinais', `labeled('Uma a mais')`);
     await run(`(() => {
+      // Uns quadros atrasam, como num aparelho ocupado: a linha se desenha antes ou depois de o
+      // foco a procurar.
+      const frame = requestAnimationFrame.bind(globalThis);
+      globalThis.requestAnimationFrame = (then) => {
+        let left = Math.floor(Math.random() * 4);
+        const wait = (time) => (left-- > 0 ? frame(wait) : then(time));
+        return frame(wait);
+      };
       globalThis.seen = [];
       const watch = () => {
         // Com as fichas a linha troca de trecho, e se desenha de novo no quadro seguinte.
