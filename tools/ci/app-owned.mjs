@@ -558,6 +558,45 @@ export async function leftoverOnList({ name, open, value, change, goBack }) {
   return notes.join('; ');
 }
 
+/**
+ * O contrário: depois que a janela fecha e a pausa passa, o toque de propósito vale. Na carta
+ * ampliada, ele vai em "Fechar"; na lista, em outra linha. `open` abre a janela, e `value` a fecha.
+ */
+export async function deliberate({ name, other, open, value, goBack }) {
+  const notes = [];
+  for (const isOnList of [false, true]) {
+    await enter(HOME);
+    if (isOnList) await pick(name);
+    else await openCard(name);
+    const spot = isOnList ? await aim(`"${other}"`, `${lineOf(other)}?.querySelector('.card-open')`) : await aim('"Fechar"', `button('Fechar')`);
+    await open();
+    const first = await aim(`"${value}"`, `button(${JSON.stringify(value)})`);
+    await countTaps();
+    await run(`(() => {
+      window.shutAt = 0;
+      const look = () => {
+        if (document.querySelector('dialog.sheet[open]')) requestAnimationFrame(look);
+        else window.shutAt = performance.now();
+      };
+      look();
+    })()`);
+    shell(`input tap ${first.join(' ')}; sleep 0.85; input tap ${spot.join(' ')}`);
+    await sleep(2_500);
+    const wait = Math.round(await run('taps.at(-1) - shutAt'));
+    const what = `${isOnList ? 'na lista' : 'na carta'}, ${wait} ms depois de a janela fechar`;
+    if (wait < 600 || wait > 1_200) throw new device.Unproven(`o toque não veio na hora: ${what}`);
+    same(`${what}, a janela aberta`, await windows(), isOnList ? other : '');
+    notes.push(what);
+    if (isOnList) {
+      back();
+      await until('a carta não fechou', async () => !(await dialogs()), 10_000);
+      await sleep(SETTLES);
+    }
+    await goBack(bank().rows.find((row) => row.name === name));
+  }
+  return `${notes.join('; ')}: o toque valeu`;
+}
+
 /** Um passo que gira ou muda a letra deixa o aparelho como estava, também quando falha. */
 export const restoring = (step) => async () => {
   try {

@@ -11,7 +11,7 @@
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import {
-  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, counted, cutsDuring, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, pick, proves, reach, restoring, said, same, sameRows, tapAt, tapFast, touch, touchButton, turn, withRow, write,
+  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, counted, cutsDuring, deliberate, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, pick, proves, reach, restoring, said, same, sameRows, tapAt, tapFast, touch, touchButton, turn, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, dialogs, prove, run, shell, shot, stop, until } = device;
@@ -192,6 +192,14 @@ async function windowFits(scale) {
   }
   return 'de pé, também com o teclado, e deitado: o menu, as cópias, os valores, as etiquetas e "Gravar" ao alcance do dedo';
 }
+
+/** Traz a carta dos toques em dobro de volta a NM. */
+const toNew = async (row) => {
+  if (row.condition === 'NM') return;
+  await openCard(row);
+  await change('Condição', NM);
+  await said(`${TWICE}: agora NM`);
+};
 
 // --- A rede de mentira ---
 
@@ -463,13 +471,9 @@ await prove(out, apart({
       open: () => openEdit('Condição'),
       value: MP,
       change: { condition: 'MP' },
-      goBack: async (row) => {
-        if (row.condition === 'NM') return;
-        await openCard(row);
-        await change('Condição', NM);
-        await said(`${TWICE}: agora NM`);
-      },
+      goBack: toNew,
     }),
+  'depois da pausa, o toque de propósito vale': () => deliberate({ name: TWICE, other: nameOf(35), open: () => openEdit('Condição'), value: MP, goBack: toNew }),
   'morto no meio de mudar 1 de 4 cópias: inteiro ou nada': async () => {
     const { note } = await cutsDuring(14, 3, [0, 400, 1_500, 800, 3_000, 200, 5_000], async (lap) => {
       const name = nameOf(DYING + lap);

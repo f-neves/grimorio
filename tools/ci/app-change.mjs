@@ -13,7 +13,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
 import {
-  BAR, BIG, EMPTY, HOME, MANY, NEW, NUMBER, OTHER, PLACES, SETTLES, SHELF, aim, bank, bring, calibrate, choose, counted, cutsDuring, enter, grouped, headerIs, heading, holdReplies, isSheetOpen, last, leftoverOnCard, leftoverOnList, lineOf, makeFile, nameOf, namesOf, numbers, openCard, openSheet, openSteps, pick, proves, reopens, restoring, rowIn, said, same, samePlaces, sameRows, shelvesAre, showShelves, tapAt, text, toScreen, touch, touchButton, turn, watch, withMoved, withRow, write,
+  BAR, BIG, EMPTY, HOME, MANY, NEW, NUMBER, OTHER, PLACES, SETTLES, SHELF, aim, bank, bring, calibrate, choose, counted, cutsDuring, deliberate, enter, grouped, headerIs, heading, holdReplies, isSheetOpen, last, leftoverOnCard, leftoverOnList, lineOf, makeFile, nameOf, namesOf, numbers, openCard, openSheet, openSteps, pick, proves, reopens, restoring, rowIn, said, same, samePlaces, sameRows, shelvesAre, showShelves, tapAt, text, toScreen, touch, touchButton, turn, watch, withMoved, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, back, dialogs, pid, prove, run, shell, shot, stop, until } = device;
@@ -262,6 +262,17 @@ async function pickAll(place) {
   await openSheet();
 }
 
+/** Traz a carta de volta ao "Fichário". */
+const toHome = async (row) => {
+  if (row.place === HOME) return;
+  await enter(row.place);
+  await openCard(row);
+  await openSheet();
+  await sleep(SETTLES);
+  await choose(HOME);
+  await said(`agora em ${HOME}`);
+};
+
 await prove(out, apart({
   'o arquivo entra pela tela': () => {
     makeFile(FILE, fill);
@@ -348,15 +359,17 @@ await prove(out, apart({
     },
     value: EMPTY,
     change: { place: EMPTY },
-    goBack: async (row) => {
-      if (row.place === HOME) return;
-      await enter(row.place);
-      await openCard(row);
+    goBack: toHome,
+  }),
+  'depois da pausa, o toque de propósito vale': () => deliberate({
+    name: nameOf(13),
+    other: nameOf(12),
+    open: async () => {
       await openSheet();
       await sleep(SETTLES);
-      await choose(HOME);
-      await said(`agora em ${HOME}`);
     },
+    value: EMPTY,
+    goBack: toHome,
   }),
   'mover para onde já há a mesma carta junta as duas, e desfazer as separa': () => proves({
     change: async () => {
