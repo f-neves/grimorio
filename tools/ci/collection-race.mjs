@@ -125,7 +125,17 @@ function page() {
   const isOn = (one) => one && !one.disabled && one.getAttribute('aria-disabled') !== 'true';
   const top = () => all('dialog[open]').at(-1);
   globalThis.gate = gate;
+  // Quantas vezes a página disse que nada foi mudado, e quantas eram no último toque: daqui de fora
+  // não se sabe se a recusa que chegou com a resposta do toque veio antes ou depois dele.
+  const { error } = console;
+  let refusals = 0;
+  console.error = (...args) => {
+    if (args.join(' ').includes(': Nada foi mudado')) refusals += 1;
+    error.apply(console, args);
+  };
   globalThis.ui = {
+    refusals: () => refusals,
+    atTap: 0,
     text,
     top,
     /** Sem o ponto dos milhares. */
@@ -147,6 +157,7 @@ function page() {
     press: (label) => {
       const one = ui.find(label);
       if (!isOn(one)) return false;
+      ui.atTap = refusals;
       one.click();
       return true;
     },
@@ -173,6 +184,7 @@ function page() {
       }
       const one = signs().find((one) => one.ariaLabel === label);
       if (!isOn(one)) return false;
+      ui.atTap = refusals;
       one.click();
       return true;
     },
@@ -2241,6 +2253,7 @@ async function draw(t, seed) {
     const copies = 40 + roll(50);
     const { name } = book.lines().get(key);
     const before = refused;
+    const refusals = await t.run('ui.refusals()');
     const heardBefore = told;
     await t.run(`takeOver([['${key}', ${copies}]])`);
     book.outside([[key, copies]]);
@@ -2267,7 +2280,7 @@ async function draw(t, seed) {
       if (mine === key && refused === before) {
         const done = await t.run(isOpen ? `ui.press('Uma a mais')` : `ui.sign('${name}', 'Uma a mais')`);
         // Depois da recusa, o toque já é sobre o número novo.
-        if (done && refused === before) more += 1;
+        if (done && (await t.run('ui.atTap')) === refusals) more += 1;
         else if (done) book.tap(key, 1);
       }
       await sleep(30);
