@@ -164,7 +164,7 @@ function page() {
     },
     viewed: () => text(document.querySelector('.card-steps [role=status]')).split(',')[0],
     /** A carta aberta e o local que ela diz: é o que a distingue no banco. */
-    shown: () => `${ui.viewed()}, ${text(top()).match(/[Ee]m (Caixa [AB])/)?.[1] ?? 'Sem local'}`,
+    shown: () => `${ui.viewed()}, ${text(top()?.querySelector('.card-change .deck-hint')).match(/[Ee]m (Caixa [AB])/)?.[1] ?? 'Sem local'}`,
     focused: () => text(document.activeElement),
     /** O número da carta aberta. */
     count: () => Number(top()?.querySelector('.line-steps input')?.value),
