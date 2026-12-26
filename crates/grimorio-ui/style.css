@@ -2126,6 +2126,7 @@ body:has(dialog[open]) .shell-notices {
 .order-name {
   flex: 1;
   min-width: 0;
+  padding-block: var(--space-sm);
   overflow-wrap: anywhere;
 }
 
