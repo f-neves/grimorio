@@ -2089,6 +2089,17 @@ body:has(dialog[open]) .shell-notices {
   color: var(--color-danger-text);
 }
 
+/* Fica na página também vazio: é assim que o leitor de tela lê o que chega. */
+.place-trouble {
+  margin: var(--space-sm) 0 0;
+  color: var(--color-gold);
+  overflow-wrap: anywhere;
+}
+
+.place-trouble:empty {
+  margin: 0;
+}
+
 /* Com muitos locais a janela rola, e o "Cancelar" fica no pé dela. */
 .places .action span {
   flex: 1;

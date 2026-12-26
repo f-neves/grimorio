@@ -40,12 +40,15 @@ use crate::{
 
 mod act;
 mod change;
+pub(crate) mod place_name;
+mod places;
 
 use act::{
     Target, close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button,
     undo_bar, viewer_panel,
 };
 use change::{Away, Edits, focus_bar};
+use places::{NameWindow, name_window, rename_button};
 
 /// Quanto esperar para reler a lista que envelheceu enquanto vinha.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -197,11 +200,11 @@ pub(crate) fn collection_view(
         },
         |put| put(),
     );
+    Edits::connect(stores.cards.clone(), changes);
     match place {
         None => shelves_screen(shelves, tries),
         Some(place) => {
-            let labels = tag_labels(again, stores.clone());
-            Edits::connect(stores.cards, changes);
+            let labels = tag_labels(again, stores);
             place_screen(place, store, labels, shelves, changes, tries, late)
         }
     }
@@ -299,6 +302,7 @@ fn tag_label(labels: Labels, key: &str) -> String {
 }
 
 fn shelves_screen(shelves: RwSignal<Found<Shelves>>, tries: RwSignal<u32>) -> AnyView {
+    let window = NameWindow::new(shelves);
     // Reler e achar o mesmo não refaz os blocos: o foco sairia do lugar.
     let shown = Memo::new(move |_| match shelves.get() {
         Found::Ready(shelves, _) => Found::Ready(shelves, None),
@@ -328,17 +332,18 @@ fn shelves_screen(shelves: RwSignal<Found<Shelves>>, tries: RwSignal<u32>) -> An
             }
             .into_any()
         }
-        Found::Ready(shelves, _) => shelf_grid(&shelves),
+        Found::Ready(shelves, _) => shelf_grid(&shelves, window),
     };
     view! {
         <ScreenHeader title="Coleção"/>
         <Tabs/>
         <div class="content">{inside} {old_notice(Box::new(error), tries)}</div>
+        {name_window(window)}
     }
     .into_any()
 }
 
-fn shelf_grid(shelves: &Shelves) -> AnyView {
+fn shelf_grid(shelves: &Shelves, window: NameWindow) -> AnyView {
     let Shelves {
         locations,
         unplaced,
@@ -348,7 +353,13 @@ fn shelf_grid(shelves: &Shelves) -> AnyView {
     } = shelves;
     let location = |location: &Location| {
         let cover = location.cover.as_ref().or(location.priciest.as_ref());
-        shelf(&location.id.0, &location.name, cover, location.totals)
+        shelf(
+            &location.id.0,
+            &location.name,
+            cover,
+            location.totals,
+            Some(rename_button(window, location)),
+        )
     };
     view! {
         <p class="deck-hint">{describe(*all)} " · " {different(*all)}</p>
@@ -363,8 +374,8 @@ fn shelf_grid(shelves: &Shelves) -> AnyView {
                 }
             })}
         <ul class="deck-grid">
-            {shelf(EVERYWHERE, "Toda a coleção", all_priciest.as_ref(), *all)}
-            {shelf(UNPLACED, "Sem local", unplaced_priciest.as_ref(), *unplaced)}
+            {shelf(EVERYWHERE, "Toda a coleção", all_priciest.as_ref(), *all, None)}
+            {shelf(UNPLACED, "Sem local", unplaced_priciest.as_ref(), *unplaced, None)}
             {locations.iter().map(location).collect_view()}
         </ul>
     }
@@ -396,11 +407,17 @@ fn picture(class: &'static str, src: Memo<Option<String>>) -> AnyView {
     image.into_any()
 }
 
-fn shelf(address: &str, name: &str, cover: Option<&String>, totals: Totals) -> AnyView {
+fn shelf(
+    address: &str,
+    name: &str,
+    cover: Option<&String>,
+    totals: Totals,
+    button: Option<AnyView>,
+) -> AnyView {
     let cover = cover.and_then(|printing| card_image(printing, NORMAL, false));
     let cover = picture("deck-cover", Memo::new(move |_| cover.clone()));
     view! {
-        <li class="deck-tile">
+        <li class="deck-tile" data-key=address.to_owned()>
             <a class="deck-link" href=format!("/colecao/{address}")>
                 {cover}
                 <span class="deck-info">
@@ -408,6 +425,7 @@ fn shelf(address: &str, name: &str, cover: Option<&String>, totals: Totals) -> A
                     <span class="deck-numbers">{describe(totals)}</span>
                 </span>
             </a>
+            {button}
         </li>
     }
     .into_any()

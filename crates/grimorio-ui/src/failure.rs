@@ -83,21 +83,26 @@ impl Failure {
             title,
             name,
             targets,
-            text: if is_known {
-                format!("Nada foi mudado. {}", self.access.explain(error))
-            } else if *error == StoreError::Interrupted {
-                // A tela já está relendo.
-                "O banco deste aparelho caiu antes de responder. A mudança pode não ter sido gravada."
-                    .to_owned()
-            } else {
-                let why = self.access.explain(error);
-                format!("A mudança pode não ter sido gravada. {why}")
-            },
+            text: self.why(error, is_known),
             retry: retry.filter(|_| can_retry(error)),
             fate,
         };
         self.reports.update(|reports| reports.push(report));
         self.modal.open_when_free();
+    }
+
+    /// O que houve com a mudança, e por quê.
+    pub(crate) fn why(self, error: &StoreError, is_known: bool) -> String {
+        if is_known {
+            format!("Nada foi mudado. {}", self.access.explain(error))
+        } else if *error == StoreError::Interrupted {
+            // A tela já está relendo.
+            "O banco deste aparelho caiu antes de responder. A mudança pode não ter sido gravada."
+                .to_owned()
+        } else {
+            let why = self.access.explain(error);
+            format!("A mudança pode não ter sido gravada. {why}")
+        }
     }
 
     /// As falhas que esperam a janela aberta fechar, numa linha.
