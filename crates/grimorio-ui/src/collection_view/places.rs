@@ -9,19 +9,14 @@ use leptos::{prelude::*, wasm_bindgen::JsCast, web_sys};
 
 use super::{
     Found,
+    act::opens_window,
     change::push_errand,
     place_work::{Task, Work},
     ready,
 };
 use crate::{
-    Notices,
-    deck_code::{Code, EditCode},
-    dialogs::Placement,
-    failure::Failure,
-    icons,
-    modal::Modal,
-    part_window::PartWindow,
-    parts::Icon,
+    Notices, deck_code::EditView, dialogs::Placement, failure::Failure, icons, modal::Modal,
+    part_window::edit_window, parts::Icon,
 };
 
 #[derive(Clone, Copy)]
@@ -72,8 +67,13 @@ impl PlaceWindow {
         // A que já está aberta continua a do primeiro toque.
         if !untrack(|| self.modal.is_open()) {
             self.task.set(task);
+            opens_window();
             self.modal.open();
         }
+    }
+
+    pub(super) fn create(self) {
+        self.open(Task::Create);
     }
 
     /// Cria um local para mover cartas a ele.
@@ -181,13 +181,23 @@ pub(super) fn say_lost(failure: Failure, born: String) {
 
 pub(super) fn place_window(window: PlaceWindow) -> AnyView {
     let PlaceWindow { modal, task, .. } = window;
-    let code = EditCode::new();
-    let body = RwSignal::new(None::<ViewFn>);
-    Effect::new(move || {
-        if let Code::Ready(view) = code.get() {
-            body.set(Some(ViewFn::from(move || (view.places)(window.work()))));
-        }
+    let title = Signal::derive(move || match &*task.read() {
+        Task::Create => "Novo local".to_owned(),
+        Task::Menu(id) => window.name(id).unwrap_or_default(),
+        Task::Rename(_) => "Renomear local".to_owned(),
+        Task::Order(_) => "Ordenar locais".to_owned(),
+        Task::Delete(_) => "Excluir local".to_owned(),
     });
+    let draw = Callback::new(move |view: EditView| (view.places)(window.work()));
+    let (view, body) = edit_window(
+        modal,
+        title,
+        Placement::Center,
+        "esta janela",
+        None,
+        None,
+        draw,
+    );
     let failure = expect_context::<Notices>().failure;
     let is_lost = StoredValue::new(false);
     Effect::new(move || {
@@ -215,45 +225,7 @@ pub(super) fn place_window(window: PlaceWindow) -> AnyView {
         }
     });
     modal.on_closed(move || window.return_focus());
-    let title = Signal::derive(move || match &*task.read() {
-        Task::Create => "Novo local".to_owned(),
-        Task::Menu(id) => window.name(id).unwrap_or_default(),
-        Task::Rename(_) => "Renomear local".to_owned(),
-        Task::Order(_) => "Ordenar locais".to_owned(),
-        Task::Delete(_) => "Excluir local".to_owned(),
-    });
-    view! {
-        <PartWindow
-            modal
-            title
-            what="esta janela"
-            placement=Placement::Center
-            error=Signal::derive(move || code.error())
-            load=Callback::new(move |()| code.load())
-            body
-        />
-    }
-    .into_any()
-}
-
-/// O "+" da tela dos locais.
-pub(super) fn create_button(window: PlaceWindow) -> AnyView {
-    let has_shelves = Memo::new(move |_| ready(&window.shelves.read()).is_some());
-    let button = move || {
-        has_shelves.get().then(|| {
-            view! {
-                <button
-                    type="button"
-                    class="fab"
-                    aria-label="Novo local"
-                    on:click=move |_| window.open(Task::Create)
-                >
-                    <Icon path=icons::PLUS/>
-                </button>
-            }
-        })
-    };
-    button.into_any()
+    view
 }
 
 /// O botão do bloco de um local.

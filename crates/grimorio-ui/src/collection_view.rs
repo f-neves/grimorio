@@ -26,6 +26,7 @@ use crate::{
         finish_label, heard, kinds, listed, pending, sections,
     },
     deck_code::{Changes, CollectionStores},
+    dialogs::{Action, ActionMenu},
     failure::can_retry,
     filters::{color_buttons, flip, focus_search, mark_button},
     icons,
@@ -40,23 +41,29 @@ use crate::{
 };
 
 mod act;
+mod add_window;
+pub(crate) mod add_work;
 mod card_change;
 mod card_edition;
 mod card_window;
 pub(crate) mod card_work;
 mod change;
+mod move_window;
+pub(crate) mod move_work;
 mod place_name;
 mod place_order;
 pub(crate) mod place_work;
 mod places;
 
 use act::{
-    close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button, undo_bar,
-    unpick_changed, viewer_panel, watch_lost, watch_typed,
+    close_steps, drop_loose_taps, line_number, opens_window, pick_bar, pick_button, unpick_changed,
+    viewer_panel, watch_lost, watch_typed,
 };
+use add_window::{add_window, dock};
 use card_window::{CardWindow, card_window};
-use change::{Away, Edits, focus_bar};
-use places::{PlaceWindow, create_button, menu_button, place_window};
+use change::{Away, Edits, Fresh, focus_bar};
+use move_window::move_window;
+use places::{PlaceWindow, menu_button, place_window};
 
 /// Quanto esperar para reler a lista que envelheceu enquanto vinha.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -196,6 +203,9 @@ pub(crate) fn collection_view(
     let again = again(changes, tries);
     // As contas de cada lugar também mudaram, se a lista chegou velha.
     let late = RwSignal::new(0);
+    let fresh = RwSignal::new(Some(changes.lost.get_untracked()));
+    // Na tela dos locais não há outra lista a esperar.
+    let is_all = place.is_none();
     let shelves = reading(
         changes,
         move || {
@@ -208,6 +218,9 @@ pub(crate) fn collection_view(
             Box::pin(async move {
                 let shelves = reply.await?;
                 changes.shelved.set(lost);
+                if is_all {
+                    fresh.set(Some(lost));
+                }
                 Ok((shelves, false))
             })
         },
@@ -215,7 +228,7 @@ pub(crate) fn collection_view(
     );
     Edits::connect(stores.cards.clone(), changes);
     match place {
-        None => shelves_screen(shelves, changes, tries),
+        None => shelves_screen(shelves, changes, tries, fresh),
         Some(place) => {
             let labels = tag_labels(again, stores);
             place_screen(place, store, labels, shelves, changes, tries, late)
@@ -318,9 +331,40 @@ fn shelves_screen(
     shelves: RwSignal<Found<Shelves>>,
     changes: Changes,
     tries: RwSignal<u32>,
+    fresh: Fresh,
 ) -> AnyView {
     drop_loose_taps();
     let window = PlaceWindow::new(shelves, changes.lost);
+    // Pôr uma carta passa pela mesma fila, e aqui não há linhas a mudar.
+    let edits = Edits::new(
+        RwSignal::new(Found::Loading),
+        shelves,
+        Place::Everywhere,
+        Arc::new(|put| put()),
+        StoredValue::new(Vec::new()),
+        (tries, fresh),
+        changes,
+    );
+    let (menu, adding) = (Modal::new(), Modal::new());
+    let action = |label: &str, icon, run| Action {
+        label: label.to_owned(),
+        icon: Some(icon),
+        destructive: false,
+        run,
+    };
+    let actions = vec![
+        action(
+            "Adicionar carta",
+            icons::PLUS,
+            Callback::new(move |()| adding.open()),
+        ),
+        action(
+            "Novo local",
+            icons::BOOKMARK,
+            Callback::new(move |()| window.create()),
+        ),
+    ];
+    let has_shelves = Memo::new(move |_| ready(&shelves.read()).is_some());
     // Reler e achar o mesmo não refaz os blocos: o foco sairia do lugar.
     let shown = Memo::new(move |_| match shelves.get() {
         Found::Ready(shelves, _) => Found::Ready(shelves, None),
@@ -354,13 +398,18 @@ fn shelves_screen(
         }
         Found::Ready(shelves, _) => shelf_grid(&shelves, window, can),
     };
-    view! {
-        <ScreenHeader title="Coleção"/>
-        <Tabs/>
-        <div class="content">{inside} {old_notice(Box::new(error), tries)}</div>
-        {create_button(window)}
-        {place_window(window)}
-    }
+    // Um a um: a tela inteira num `view!` só seria um tipo dela, com o código repetido.
+    vec![
+        view! { <ScreenHeader title="Coleção"/> }.into_any(),
+        view! { <Tabs/> }.into_any(),
+        view! { <div class="content">{inside} {old_notice(Box::new(error), tries)}</div> }
+            .into_any(),
+        dock(edits, "Adicionar", has_shelves.into(), menu),
+        view! { <ActionMenu modal=menu title="Adicionar" actions=Signal::stored(actions)/> }
+            .into_any(),
+        add_window(edits, adding, None, window),
+        place_window(window),
+    ]
     .into_any()
 }
 
@@ -507,11 +556,21 @@ struct Windows {
     /// A que cria um local para onde mover.
     places: PlaceWindow,
     editing: CardWindow,
+    /// A que põe uma carta.
+    adding: Modal,
 }
 
 impl Screen {
     fn edits(self) -> Edits {
         self.edits.get_value()
+    }
+
+    /// Há carta ampliada ou marcada: "Mover" e "Editar" são o toque seguinte, e o que eles mostram
+    /// se pede já.
+    fn may_change(self) -> Signal<bool> {
+        let viewer = self.viewer.get_value();
+        let may = Memo::new(move |_| viewer.is_open() || !self.picked.read().is_empty());
+        may.into()
     }
 
     fn moving(self) -> Modal {
@@ -861,6 +920,7 @@ fn place_screen(
             moving: Modal::new(),
             places: PlaceWindow::new(shelves, changes.lost),
             editing: CardWindow::new(),
+            adding: Modal::new(),
         }),
         target: RwSignal::new(Vec::new()),
     };
@@ -927,20 +987,14 @@ fn totals_and_name(
     (totals, name)
 }
 
-fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
-    let Screen { read, pressed, .. } = screen;
-    let shelves = screen.edits().shelves;
-    let (totals, name) = totals_and_name(place, shelves);
-    // A lista não se refaz a cada leitura nem a cada tecla: só o que muda nela.
-    let shown = Memo::new(move |_| match &*read.read() {
-        _ if name.read().is_none() => Shown::Gone,
-        Found::Loading => Shown::Loading,
-        Found::Failed(error) => Shown::Failed(error.clone()),
-        Found::Ready(cards, _) if cards.all.is_empty() => Shown::Empty,
-        Found::Ready(..) if screen.listed.read().sections.is_empty() => Shown::NothingFound,
-        Found::Ready(..) => Shown::Cards,
-    });
-    let inside = move || match shown.get() {
+/// As cartas do lugar, ou por que elas não estão.
+fn inside(
+    screen: Screen,
+    shown: Shown,
+    totals: Memo<Option<Totals>>,
+    tries: RwSignal<u32>,
+) -> AnyView {
+    match shown {
         Shown::Gone => view! {
             <EmptyState title="Este local não existe mais" text="Volte para ver os outros."/>
         }
@@ -959,7 +1013,31 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
         }
         .into_any(),
         Shown::Cards => card_lists(screen),
+    }
+}
+
+fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
+    let Screen { read, pressed, .. } = screen;
+    let shelves = screen.edits().shelves;
+    // Em "Toda a coleção" ela começa sem local.
+    let start = match &place {
+        Place::Location(id) => Some(id.clone()),
+        _ => None,
     };
+    let (totals, name) = totals_and_name(place, shelves);
+    let edits = screen.edits();
+    let adding = screen.windows.get_value().adding;
+    let can_add = Memo::new(move |_| ready(&shelves.read()).is_some() && name.read().is_some());
+    // A lista não se refaz a cada leitura nem a cada tecla: só o que muda nela.
+    let shown = Memo::new(move |_| match &*read.read() {
+        _ if name.read().is_none() => Shown::Gone,
+        Found::Loading => Shown::Loading,
+        Found::Failed(error) => Shown::Failed(error.clone()),
+        Found::Ready(cards, _) if cards.all.is_empty() => Shown::Empty,
+        Found::Ready(..) if screen.listed.read().sections.is_empty() => Shown::NothingFound,
+        Found::Ready(..) => Shown::Cards,
+    });
+    let inside = move || inside(screen, shown.get(), totals, tries);
     let has_cards = Memo::new(move |_| matches!(*shown.read(), Shown::NothingFound | Shown::Cards));
     // Quem não vê os números dos trechos ouve o resultado do filtro.
     let said = Memo::new(move |_| {
@@ -982,11 +1060,13 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
         });
     });
     on_cleanup(move || on_scroll.remove());
-    view! {
+    let header = view! {
         <ScreenHeader
             title=Signal::derive(move || name.get().unwrap_or_else(|| "Coleção".to_owned()))
             parent="/colecao"
         />
+    };
+    let content = view! {
         <div class="content deck-layout">
             <div class="deck-panel">
                 {move || has_cards.get().then(|| panel(screen, totals))}
@@ -1000,19 +1080,36 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
                 {old_notice(Box::new(error), tries)}
             </div>
         </div>
-        {move || (!screen.picking.is_open()).then(|| undo_bar(screen))}
-        {move || screen.picking.is_open().then(|| pick_bar(screen))}
+    };
+    let foot = move || {
+        if screen.picking.is_open() {
+            pick_bar(screen)
+        } else {
+            dock(edits, "Adicionar carta", can_add.into(), adding)
+        }
+    };
+    let viewer = view! {
         <CardViewer
             viewer=screen.viewer.get_value()
             more=Callback::new(move |()| viewer_panel(screen))
         />
-        {move_dialog(screen)}
-        {card_window(screen)}
-        {place_window(screen.places())}
+    };
+    let found = view! {
         <p class="unseen found" role="status">
             {said}
         </p>
-    }
+    };
+    vec![
+        header.into_any(),
+        content.into_any(),
+        foot.into_any(),
+        viewer.into_any(),
+        move_window(screen),
+        card_window(screen),
+        place_window(screen.places()),
+        add_window(edits, adding, start, screen.places()),
+        found.into_any(),
+    ]
     .into_any()
 }
 
@@ -1619,6 +1716,7 @@ fn card_line(screen: Screen, id: String) -> AnyView {
                 }
             });
         } else {
+            opens_window();
             viewer.get_value().open(id.clone());
         }
     };

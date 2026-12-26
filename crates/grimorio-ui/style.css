@@ -629,7 +629,7 @@ select.field {
 }
 
 /* Parado só enquanto o banco responde: não pisca se a resposta vem logo. */
-:is(.card-change, .undo-bar, .pick-bar, .line-steps, .places) [aria-disabled="true"] {
+:is(.card-change, .undo-bar, .pick-bar, .line-steps, .places, .choice-foot) [aria-disabled="true"] {
   transition: opacity 0.1s 0.4s;
 }
 
@@ -1062,8 +1062,8 @@ select.field {
   position: relative;
   /* Quem segura a posição quando a lista muda é a tela. */
   overflow-anchor: none;
-  /* Espaço para a barra de baixo não cobrir a última linha. */
-  padding-bottom: 112px;
+  /* Espaço para a barra de baixo e o "+" não cobrirem a última linha. */
+  padding-bottom: 160px;
 }
 
 .card-line {
@@ -1563,19 +1563,47 @@ select.field {
   flex-shrink: 0;
 }
 
-.content ~ .undo-bar:not(:empty) {
+/* O "+" fica sempre em cima do lugar da barra, haja barra ou não: a resposta do banco não a põe
+   debaixo do dedo. */
+.dock {
   position: fixed;
   right: 0;
   bottom: 0;
   left: 0;
   z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  pointer-events: none;
+}
+
+.dock > * {
+  pointer-events: auto;
+}
+
+.dock .fab {
+  position: static;
+  margin: 0 calc(var(--space-lg) + env(safe-area-inset-right)) var(--space-sm) 0;
+}
+
+.dock .undo-bar {
+  align-self: stretch;
+  box-sizing: border-box;
+  min-height: calc(72px + env(safe-area-inset-bottom));
+}
+
+.dock .undo-bar:empty {
+  pointer-events: none;
+}
+
+.dock .undo-bar:not(:empty) {
   padding: var(--space-sm) var(--space-lg);
   padding-bottom: calc(var(--space-sm) + env(safe-area-inset-bottom));
   border-top: 1px solid var(--color-border-gold);
   background: var(--color-surface);
 }
 
-body:has(.content ~ .undo-bar:not(:empty)) .old-notice {
+body:has(.dock .undo-bar:not(:empty)) .old-notice {
   bottom: calc(72px + env(safe-area-inset-bottom));
 }
 
@@ -1667,7 +1695,7 @@ body:has(.content ~ .undo-bar:not(:empty)) .old-notice {
   }
 
   .pick-bar,
-  .content ~ .undo-bar:not(:empty) {
+  .dock {
     left: 248px;
   }
 }
@@ -2034,6 +2062,11 @@ body:has(dialog[open]) .shell-notices {
   outline: none;
 }
 
+/* A janela abre no nome da carta, que com a letra grande ocupa mais. */
+.card-choice:focus {
+  scroll-margin-top: 12rem;
+}
+
 .found-cards .card-list {
   margin: 0;
 }
@@ -2273,6 +2306,51 @@ body:has(dialog[open]) .shell-notices {
   /* O campo que recebe o foco não para atrás dos botões, que com letra grande são duas linhas. */
   .edition-form :is(select, input, button) {
     scroll-margin-bottom: 9rem;
+  }
+}
+
+/* Pôr uma carta na coleção. A barra tem o lugar guardado, e a lista não anda com a resposta. */
+.add-said:not(:empty) {
+  display: flex;
+  min-height: 48px;
+  margin-top: var(--space-xs);
+}
+
+.add-said .undo-bar {
+  flex: 1;
+  color: var(--color-gold-bright);
+}
+
+.choice-foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  margin-top: var(--space-md);
+}
+
+.choice-foot .dialog-buttons {
+  align-items: center;
+  margin-top: 0;
+}
+
+.choice-foot .slow {
+  margin-right: auto;
+}
+
+/* O local e "Adicionar" ficam à vista com a janela cheia. */
+@media (min-height: 480px) {
+  .choice-foot {
+    position: sticky;
+    z-index: 2;
+    bottom: 0;
+    padding-block: var(--space-sm);
+    background: var(--color-surface);
+    /* Tapa o que rola entre o pé e a beira. */
+    box-shadow: 0 2rem var(--color-surface);
+  }
+
+  .collection-add .card-fields :is(select, input, button) {
+    scroll-margin-bottom: 14rem;
   }
 }
 

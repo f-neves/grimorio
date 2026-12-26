@@ -487,6 +487,8 @@ async function proveEdit(first) {
     await run(`save('Caixa B')`);
     await until('o nome novo, com o foco no botão', `!windows() && menu('Caixa B') && document.activeElement === menu('Caixa B')`);
     await run(`tap(document.querySelector('.fab'))`);
+    await until('o menu do +', inWindow('Novo local'));
+    await run(`${inWindow('Novo local')}.click()`);
     await until('o campo vazio', `document.querySelector('dialog[open] input')?.value === ''`);
     await run(`save('caixa b')`);
     await until('de quem é o nome', `document.querySelector('.place-trouble')?.textContent.includes('"Caixa B"')`);

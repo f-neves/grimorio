@@ -4,7 +4,7 @@
 //! - `deck`, com a tela do deck e a busca de cartas, pedido logo depois da lista de decks;
 //! - `data`, com "Trazer meus dados", pedido só quando a pessoa abre a janela;
 //! - `collection`, com as telas da coleção, pedido na primeira visita;
-//! - `edit`, com o que muda os locais da coleção, pedido no primeiro toque;
+//! - `edit`, com o que muda a coleção, pedido no primeiro toque;
 //! - o que mais de um usa, num terceiro arquivo, que o carregador pede junto com qualquer um
 //!   deles e só uma vez.
 
@@ -27,8 +27,10 @@ use wasm_bindgen_futures::JsFuture;
 use crate::{
     backup::{BackupView, import_backup},
     collection_view::{
+        add_work::{AddWork, add_work},
         card_work::{CardWork, card_work},
         collection_view,
+        move_work::{MoveWork, move_work},
         place_work::{Work, place_work},
     },
     deck_screen::deck_view,
@@ -151,12 +153,18 @@ pub(crate) struct EditView {
     pub(crate) places: fn(Work) -> AnyView,
     /// O que as cartas são.
     pub(crate) cards: fn(CardWork) -> AnyView,
+    /// Para onde elas vão.
+    pub(crate) moving: fn(MoveWork) -> AnyView,
+    /// Uma carta nova.
+    pub(crate) add: fn(AddWork) -> AnyView,
 }
 
 fn edit_view() -> EditView {
     EditView {
         places: place_work,
         cards: card_work,
+        moving: move_work,
+        add: add_work,
     }
 }
 
@@ -293,6 +301,10 @@ impl DeckCode {
 
     pub(crate) fn get(self) -> Code<(DeckView, Rc<dyn CardSearch>)> {
         self.part.get()
+    }
+
+    pub(crate) fn error(self) -> Option<CodeError> {
+        self.part.error()
     }
 
     /// Com ele vêm também as atualizações do índice de nomes.

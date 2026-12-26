@@ -23,8 +23,8 @@ use std::{
 
 use grimorio_core::{
     collection::{
-        CollectionCard, CollectionCardId, CollectionStore, CollectionWritten, LocationId, Place,
-        Shelves, SomeCopies,
+        CollectionCard, CollectionCardId, CollectionStore, CollectionWritten, LocationId,
+        NewCollectionCard, Place, Shelves, SomeCopies,
     },
     storage::{Reply, StoreError},
     undo::CollectionUndo,
@@ -34,6 +34,7 @@ use leptos::{prelude::*, task::spawn_local};
 use super::{Found, PAUSE, act::quiet, find_card, ready, rest};
 use crate::{
     Notices,
+    browser::grouped,
     collection_list::{Cards, by_key, is_in, is_same},
     deck_code::Changes,
     failure::{Retry, can_retry, is_unsure},
@@ -59,6 +60,8 @@ pub(super) enum Change {
     Split(SomeCopies, Option<LocationId>),
     /// O que as cartas são: condição, acabamento, edição, etiquetas, proxy e troca.
     Remake(Arc<dyn Remake>),
+    /// Uma carta nova, que se soma à linha igual, se há.
+    Add(Box<NewCollectionCard>),
     Undo(CollectionUndo),
 }
 
@@ -82,6 +85,7 @@ impl Change {
             Self::Move(cards, to) => store.move_cards(cards, to),
             Self::Split(some, to) => store.move_copies(vec![some], to),
             Self::Remake(remake) => remake.send(store),
+            Self::Add(card) => store.add_card(*card),
             Self::Undo(undo) => store.restore(undo),
         }
     }
@@ -93,6 +97,7 @@ impl Change {
             Self::Remove(_) => "Não consegui remover",
             Self::Move(..) | Self::Split(..) => "Não consegui mover",
             Self::Remake(remake) => remake.title(),
+            Self::Add(_) => "Não consegui adicionar a carta",
             Self::Undo(_) => "Não consegui desfazer",
         }
     }
@@ -105,6 +110,8 @@ impl Change {
             Self::Split(some, ..) => vec![&some.card],
             Self::Remake(remake) => remake.cards().iter().map(|card| &card.id).collect(),
             Self::Undo(undo) => undo.lines.keys().collect(),
+            // Ainda não tem linha: vale o que a distingue das outras.
+            Self::Add(card) => return HashSet::from([line_name(card)]),
         };
         ids.into_iter().map(|id| id.0.clone()).collect()
     }
@@ -134,6 +141,16 @@ impl Change {
     fn landed(&self, was: &Was, now: &[CollectionCard]) -> Option<bool> {
         if let Self::Remake(remake) = self {
             return remake.landed(now);
+        }
+        if let Self::Add(card) = self {
+            let ((all, same), had) = (holding(card, now), was.holding?);
+            let all = all.checked_sub(had.0)?;
+            // As duas contas têm de dizer o mesmo.
+            return match same.checked_sub(had.1)? {
+                same if same != all => None,
+                0 => Some(false),
+                new => (new == u64::from(card.quantity)).then_some(true),
+            };
         }
         let lines = by_key(now);
         let find = |id: &CollectionCardId| lines.get(&*id.0).copied().flatten();
@@ -172,7 +189,7 @@ impl Change {
                     && gained(to) == Some(some.quantity.into())
             }
             // Só o banco sabe o que há num desfazer, e ele o esquece se cai.
-            Self::Remake(_) | Self::Undo(_) => false,
+            Self::Remake(_) | Self::Add(_) | Self::Undo(_) => false,
         };
         has_landed.then_some(true)
     }
@@ -212,6 +229,49 @@ impl Line {
 struct Was {
     lines: Vec<Line>,
     shelves: Option<Shelves>,
+    /// Da carta nova, lido logo antes de a gravar: ver [`holding`].
+    holding: Option<(u64, u64)>,
+}
+
+/// A linha em que a carta nova entra. Ela sempre tem edição.
+fn is_line_of(new: &NewCollectionCard, card: &CollectionCard) -> bool {
+    let printing = new.printing.as_ref().map(|printing| &printing.id);
+    card.location == new.location
+        && card.printing_id.as_ref() == printing
+        && (card.finish, card.condition) == (new.finish, new.condition)
+        && (card.proxy, card.for_trade) == (new.proxy, new.for_trade)
+}
+
+/// O que distingue a carta nova das outras, para a falha de uma igual não ser repetida depois.
+fn line_name(new: &NewCollectionCard) -> String {
+    let place = new.location.as_ref().map_or("", |place| &place.0);
+    let printing = new.printing.as_ref().map_or("", |printing| &printing.id);
+    let (finish, condition) = (new.finish.code(), new.condition.code());
+    format!("nova {place} {printing} {finish} {condition} {}", new.proxy)
+}
+
+/// Quantas cópias há no local da carta nova, e quantas na linha em que ela entra.
+fn holding(new: &NewCollectionCard, cards: &[CollectionCard]) -> (u64, u64) {
+    let mut found = (0, 0);
+    for card in cards.iter().filter(|card| card.location == new.location) {
+        found.0 += u64::from(card.quantity);
+        if is_line_of(new, card) {
+            found.1 += u64::from(card.quantity);
+        }
+    }
+    found
+}
+
+/// As contas do local da carta nova, lidas do banco. `None` se a leitura falha: sem elas não se
+/// saberia se a carta entrou, e ela não vai.
+async fn read_holding(new: &NewCollectionCard, bank: &Bank) -> Option<(u64, u64)> {
+    let place = match &new.location {
+        Some(id) => Place::Location(id.clone()),
+        None => Place::Unplaced,
+    };
+    // Velha só se chegou uma ficha: quem muda as linhas é a fila, que está aqui.
+    let read = bank.store.cards(place).await.ok()?;
+    Some(holding(new, &read.cards))
 }
 
 /// Quantas cópias há no lugar, com os proxies.
@@ -618,6 +678,14 @@ impl Edits {
             count: None,
             viewed: None,
         };
+        if let Change::Add(new) = change {
+            let mut lines = written.changed.iter();
+            let line = lines.find(|card| is_line_of(new, card));
+            if let Some(line) = line.filter(|line| line.quantity > new.quantity) {
+                let all = grouped(line.quantity.into());
+                done.words.done = format!("{}. Com as iguais, agora são {all}", words.done);
+            }
+        }
         let Change::Count {
             card,
             from,
@@ -834,7 +902,7 @@ async fn run() {
                 let lines = by_key(&seen.cards);
                 ask.was.iter().all(|line| line.is_still(&lines))
             };
-            if !seen.as_ref().is_some_and(is_still) {
+            if !seen.as_ref().is_some_and(is_still) || ask.is_late(&bank) {
                 waiting.end(wait);
                 ask.give_up(&bank, seen.as_ref());
                 continue;
@@ -850,7 +918,17 @@ async fn run() {
         let was = Was {
             lines: ask.was.clone(),
             shelves,
+            holding: match &ask.change {
+                Change::Add(card) => read_holding(card, &bank).await,
+                _ => None,
+            },
         };
+        // O banco pode ter saído enquanto se lia, ou não ter respondido.
+        if ask.is_late(&bank) || ask.is_new() && was.holding.is_none() {
+            waiting.end(wait);
+            ask.give_up(&bank, None);
+            continue;
+        }
         let reply = ask.change.clone().send(&*bank.store).await;
         // Sem resposta que valha, quem diz se entrou é a coleção de agora.
         let seen = match &reply {
@@ -894,7 +972,24 @@ async fn look(bank: &Bank) -> Option<Seen> {
 /// Quantas vezes se relê a coleção que muda enquanto vem.
 const MOST_LOOKS: u32 = 3;
 
+/// Da mudança que não chegou a sair.
+const STALE: &str = "Nada foi mudado: as cartas mudaram depois do pedido. Confira e peça de novo.";
+
+/// Da carta nova que falhou, depois que o banco saiu e voltou.
+const DOUBT: &str = "Não se sabe se a carta entrou: o banco saiu e voltou depois do pedido. Confira \
+                     na coleção antes de adicionar de novo.";
+
 impl Ask {
+    /// É uma carta nova pedida antes de o banco sair e voltar? O local pode ser outro, e as contas
+    /// que diriam se ela entrou já não valem.
+    fn is_late(&self, bank: &Bank) -> bool {
+        self.is_new() && self.seen != bank.changes.lost.get_untracked()
+    }
+
+    fn is_new(&self) -> bool {
+        matches!(self.change, Change::Add(_))
+    }
+
     fn finish(
         self,
         bank: &Bank,
@@ -908,6 +1003,7 @@ impl Ask {
             }
             reply => Some(reply.is_ok()),
         };
+        let landed = landed.filter(|has_landed| *has_landed || !self.is_late(bank));
         self.settle(bank, reply.as_ref().ok(), landed, seen);
         let screen = JOBS.with_borrow(|jobs| jobs.screen);
         let screen = screen.filter(|screen| screen.is_there());
@@ -948,9 +1044,11 @@ impl Ask {
             // Entrou, mas o desfazer se perdeu com a resposta.
             if is_mine {
                 let edits = self.edits;
-                edits
-                    .done
-                    .set(edits.join(&self, &CollectionWritten::default()));
+                let written = CollectionWritten {
+                    changed: seen.map_or_default(|seen| seen.cards.clone()),
+                    ..CollectionWritten::default()
+                };
+                edits.done.set(edits.join(&self, &written));
                 self.change.find_focus();
             }
             return;
@@ -1007,8 +1105,15 @@ impl Ask {
         let title = self.change.title();
         let targets = Arc::new(self.change.targets());
         let name = self.name.clone();
+        let (is_new, is_late) = (self.is_new(), self.is_late(bank));
         let retry = can_repeat.then(|| self.again(bank));
         failure.tell(title, name, targets, (error, is_known), retry, None);
+        if is_new {
+            failure.doubt_when_lost(DOUBT);
+        }
+        if is_late {
+            failure.doubt_all();
+        }
     }
 
     fn again(self, bank: &Bank) -> Retry {
@@ -1047,20 +1152,24 @@ impl Ask {
             (Some(screen), None) => screen.tries.update(|tries| *tries += 1),
             (None, _) => bank.reread(),
         }
+        let (is_new, is_late) = (self.is_new(), self.is_late(bank));
         let (text, can_repeat) = match seen {
-            Some(_) => (
-                "Nada foi mudado: as cartas mudaram depois do pedido. Confira e peça de novo.",
-                false,
-            ),
-            None => (
+            // Já foi ao banco uma vez.
+            _ if is_late && self.is_again => (DOUBT, false),
+            None if !is_late => (
                 "Nada foi mudado: não consegui ler a coleção para conferir as cartas.",
                 true,
             ),
+            _ => (STALE, false),
         };
+        let doubt = if self.is_again { DOUBT } else { STALE };
         let (title, targets) = (self.change.title(), self.change.targets());
         let name = self.name.clone();
         let retry = can_repeat.then(|| self.again(bank));
         refuse(bank, title, name, targets, text, retry);
+        if is_new && can_repeat {
+            bank.notices.failure.doubt_when_lost(doubt);
+        }
     }
 }
 
@@ -1124,12 +1233,13 @@ pub(super) fn focus_bar() {
 mod tests {
     use grimorio_core::{
         collection::{
-            CollectionCard, CollectionCardId, Location, LocationId, Shelves, SomeCopies, Totals,
+            CollectionCard, CollectionCardId, Location, LocationId, NewCollectionCard, Shelves,
+            SomeCopies, Totals,
         },
         csv::{CardCondition, CardFinish},
     };
 
-    use super::{Change, Line, Was};
+    use super::{Change, Line, Was, holding};
 
     fn card(id: &str, quantity: u32, location: Option<&str>) -> CollectionCard {
         CollectionCard {
@@ -1169,7 +1279,43 @@ mod tests {
         Was {
             lines: vec![Line::of(&card("a", 4, None))],
             shelves: Some(shelves),
+            holding: None,
         }
+    }
+
+    #[test]
+    fn a_new_card_without_an_answer_is_told_by_the_place_and_by_its_line() {
+        let new = NewCollectionCard {
+            name: "Opt".to_owned(),
+            location: None,
+            quantity: 2,
+            finish: CardFinish::Nonfoil,
+            condition: CardCondition::NearMint,
+            proxy: false,
+            for_trade: false,
+            printing: None,
+        };
+        let foil = |quantity| CollectionCard {
+            finish: CardFinish::Foil,
+            ..card("b", quantity, None)
+        };
+        let before = [card("a", 4, None), foil(1), card("c", 7, Some("caixa"))];
+        assert_eq!(holding(&new, &before), (5, 4));
+        let was = Was {
+            holding: Some(holding(&new, &before)),
+            ..Was::default()
+        };
+        let change = Change::Add(Box::new(new));
+        let landed = |same, other| change.landed(&was, &[card("a", same, None), foil(other)]);
+        assert_eq!(landed(4, 1), Some(false));
+        assert_eq!(landed(6, 1), Some(true));
+        // Só uma das contas bate, ou o número é outro: não se sabe.
+        assert_eq!(landed(4, 3), None);
+        assert_eq!(landed(6, 0), None);
+        assert_eq!(landed(5, 1), None);
+        assert_eq!(landed(3, 1), None);
+        // Sem ter lido antes, também não.
+        assert_eq!(change.landed(&Was::default(), &before), None);
     }
 
     fn landed(change: &Change, unplaced: u32, boxed: u32) -> Option<bool> {
