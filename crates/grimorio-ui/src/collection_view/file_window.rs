@@ -1,16 +1,16 @@
-//! O botão e a janela de exportar a coleção. O que ela mostra vem no pedaço dos arquivos: aqui fica
-//! só o que abre e espera.
+//! O botão e a janela de exportar a coleção. O que ela mostra vem no pedaço de mudar a
+//! coleção: aqui fica só o que abre e espera.
 
 use grimorio_core::collection::Place;
 use leptos::prelude::*;
 
 use super::{Store, act::opens_window, change::Edits, file_work::FileWork};
 use crate::{
-    deck_code::{Changes, Code, FileCode},
+    deck_code::{Changes, EditView},
     dialogs::Placement,
     icons,
     modal::Modal,
-    part_window::PartWindow,
+    part_window::edit_window,
     parts::Icon,
 };
 
@@ -45,32 +45,24 @@ pub(super) fn file_window(
     modal: Modal,
     place: Place,
 ) -> AnyView {
-    let code = FileCode::new();
-    let body = RwSignal::new(None::<ViewFn>);
-    Effect::new(move || {
-        if let Code::Ready(view) = code.get() {
-            let place = place.clone();
-            body.set(Some(ViewFn::from(move || {
-                view(FileWork {
-                    modal,
-                    edits,
-                    store,
-                    changes,
-                    place: place.clone(),
-                })
-            })));
-        }
+    let draw = Callback::new(move |view: EditView| {
+        (view.files)(FileWork {
+            modal,
+            edits,
+            store,
+            changes,
+            place: place.clone(),
+        })
     });
-    view! {
-        <PartWindow
-            modal
-            title=Signal::stored("Exportar".to_owned())
-            placement=Placement::Center
-            what="esta janela"
-            error=Signal::derive(move || code.error())
-            load=Callback::new(move |()| code.load())
-            body
-        />
-    }
-    .into_any()
+    let title = Signal::stored("Exportar".to_owned());
+    edit_window(
+        modal,
+        title,
+        Placement::Center,
+        "esta janela",
+        None,
+        None,
+        draw,
+    )
+    .0
 }

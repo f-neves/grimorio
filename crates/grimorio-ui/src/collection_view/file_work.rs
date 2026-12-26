@@ -1,5 +1,5 @@
-//! O que a janela de exportar mostra, no pedaço dos arquivos: o que vai, em que formato, o que o
-//! arquivo não leva e o que houve com ele.
+//! O que a janela de exportar mostra, no pedaço de mudar a coleção: o que vai, em que formato, o
+//! que o arquivo não leva e o que houve com ele.
 
 use std::sync::Arc;
 
@@ -204,6 +204,8 @@ struct Draft {
     /// Por que não se leu.
     error: Memo<Option<StoreError>>,
     fate: RwSignal<Fate>,
+    /// O que foi no último arquivo.
+    sent: StoredValue<Option<Arc<Lines>>>,
     tries: RwSignal<u32>,
 }
 
@@ -236,6 +238,19 @@ impl Draft {
         let name = file_name(&name, &today(), extension);
         self.fate.set(Fate::Saving);
         send(self.fate, name, mime, format.write(&lines.cards));
+        self.sent.set_value(Some(lines));
+    }
+
+    /// O arquivo salvo não tem as fichas que chegaram depois: vale exportar outro.
+    fn renew(self) {
+        let lines = self.lines.read();
+        let Some(lines) = &*lines else { return };
+        let is_old = self
+            .sent
+            .with_value(|sent| sent.as_ref().is_some_and(|sent| sent.cards != lines.cards));
+        if is_old && self.fate.with_untracked(|fate| *fate == Fate::Saved) {
+            self.fate.set(Fate::Waiting);
+        }
     }
 
     fn label(self) -> &'static str {
@@ -313,8 +328,10 @@ pub(crate) fn file_work(work: FileWork) -> AnyView {
         lines,
         error,
         fate,
+        sent: StoredValue::new(None),
         tries,
     };
+    Effect::new(move || draft.renew());
     let is_stopped = move || !draft.can_export() && error.read().is_none();
     let close = move || match &*fate.read() {
         Fate::Saved => "Fechar",

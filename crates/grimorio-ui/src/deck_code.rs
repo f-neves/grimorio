@@ -5,7 +5,6 @@
 //! - `data`, com "Trazer meus dados", pedido só quando a pessoa abre a janela;
 //! - `collection`, com as telas da coleção, pedido na primeira visita;
 //! - `edit`, com o que muda a coleção, pedido no primeiro toque;
-//! - `files`, com o que leva a coleção a um arquivo, pedido quando a janela abre;
 //! - o que mais de um usa, num terceiro arquivo, que o carregador pede junto com qualquer um
 //!   deles e só uma vez.
 
@@ -159,6 +158,8 @@ pub(crate) struct EditView {
     pub(crate) moving: fn(MoveWork) -> AnyView,
     /// Uma carta nova.
     pub(crate) add: fn(AddWork) -> AnyView,
+    /// A coleção num arquivo.
+    pub(crate) files: fn(FileWork) -> AnyView,
 }
 
 fn edit_view() -> EditView {
@@ -167,6 +168,7 @@ fn edit_view() -> EditView {
         cards: card_work,
         moving: move_work,
         add: add_work,
+        files: file_work,
     }
 }
 
@@ -180,21 +182,6 @@ fn edit_code() -> Result<EditView, SplitLoaderError> {
 #[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
 async fn edit_code() -> Result<EditView, SplitLoaderError> {
     Ok(edit_view())
-}
-
-/// Desenha a janela de exportar.
-pub(crate) type FileView = fn(FileWork) -> AnyView;
-
-#[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
-#[wasm_split(files, wasm_split_path = leptos::wasm_split, fallible)]
-fn file_code() -> Result<FileView, SplitLoaderError> {
-    Ok(file_work)
-}
-
-#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
-#[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
-async fn file_code() -> Result<FileView, SplitLoaderError> {
-    Ok(file_work)
 }
 
 /// Por que o pedaço não veio.
@@ -377,28 +364,6 @@ impl EditCode {
 
     pub(crate) fn load(self) {
         self.0.load(async { edit_code().await.ok() });
-    }
-}
-
-/// O pedaço dos arquivos da coleção.
-#[derive(Clone, Copy)]
-pub(crate) struct FileCode(Part<FileView>);
-
-impl FileCode {
-    pub(crate) fn new() -> Self {
-        Self(Part::new())
-    }
-
-    pub(crate) fn get(self) -> Code<FileView> {
-        self.0.get()
-    }
-
-    pub(crate) fn error(self) -> Option<CodeError> {
-        self.0.error()
-    }
-
-    pub(crate) fn load(self) {
-        self.0.load(async { file_code().await.ok() });
     }
 }
 

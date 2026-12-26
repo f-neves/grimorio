@@ -6,7 +6,7 @@
 // Primeiro um roteiro por caso, e depois sequências sorteadas de toques. A cada passo a conta é a
 // do banco: cada linha, com o local e o número. A semente repete um sorteio, sem os roteiros, e o
 // nome, um roteiro, sem os sorteios.
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -24,16 +24,16 @@ const MOST = 9999;
 const work = mkdtempSync(join(tmpdir(), 'corrida-'));
 process.on('exit', () => rmSync(work, { recursive: true, force: true }));
 
-/** Um backup com estas linhas: nome, cópias e local. Todas sem edição, que não pede internet. */
+/** Um backup com estas linhas: nome, cópias, local e, se houver, a edição. Sem ela, nada se pede à internet. */
 function backup(name, lines) {
   const file = join(work, `mtgdecks-backup-${name}.db`);
   const db = new DatabaseSync(file);
   db.exec(readFileSync(SCHEMA, 'utf8'));
   db.exec(`PRAGMA user_version = 31;
     INSERT INTO locations (id, name, created_at, sort_order) VALUES (1, 'Caixa A', 1, 0), (2, 'Caixa B', 2, 1);`);
-  const put = db.prepare(`INSERT INTO collection (name, match_key, edition_status, quantity, added_at, location_id)
-    VALUES (?, ?, 'pending', ?, ?, ?)`);
-  lines.forEach(([name, copies, place], at) => put.run(name, `${name.toLowerCase()} ${place}`, copies, at + 1, place));
+  const put = db.prepare(`INSERT INTO collection (name, match_key, edition_status, quantity, added_at, location_id, scryfall_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`);
+  lines.forEach(([name, copies, place, print = null], at) => put.run(name, `${name.toLowerCase()} ${place}`, print ? 'defined' : 'pending', copies, at + 1, place, print));
   db.close();
   return file;
 }
@@ -3793,8 +3793,216 @@ async function draw(t, seed) {
 /** Poucas linhas de muitas cópias, e pares que se juntam ao mudar de local. */
 const DRAWN = [['Um', 6, 1], ['Dois', 5, 1], ['DOIS', 4, 2], ['Tres', 3, 1], ['Tres', 5, 2], ['Quatro', 1, 1], ['Cinco', 8, 2], ['Seis', 9998, 1], ['SEIS', 9997, 2]];
 
+/** As de exportar. O Colosso chega com a edição e sem a ficha, que a rede não entrega antes do caso. */
+const EXPORTED = [['Alfa', 2, 1], ['Beta, a "segunda"', 1, 1], ['=Gama', 1, 2], ['Ação', 3, null], [COLOSSUS, 3, 2, PRINTS[0].id]];
+/** Põe a página para contar o que baixa: o nome, o tipo e o texto de cada arquivo. */
+const watchFiles = (t) => t.run(`if (!globalThis.files) {
+  globalThis.files = [];
+  const blobs = new Map();
+  const { createObjectURL } = URL;
+  URL.createObjectURL = (blob) => { const url = createObjectURL(blob); blobs.set(url, blob); return url; };
+  const { click } = HTMLAnchorElement.prototype;
+  HTMLAnchorElement.prototype.click = function () {
+    const blob = this.download && blobs.get(this.href);
+    if (!blob) return click.call(this);
+    const file = { name: this.download, mime: blob.type };
+    files.push(file);
+    // O \`text\` tiraria a marca de ordem de bytes.
+    blob.arrayBuffer().then((bytes) => { file.text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes); });
+    if (globalThis.keepsFiles) click.call(this);
+  };
+} files.length = 0;`);
+const openExport = async (t) => {
+  await t.must('Exportar');
+  await t.until('a janela de exportar', `ui.top()?.querySelector('.file-said')`);
+};
+const fileSaid = `ui.text(ui.top()?.querySelector('.file-said'))`;
+const exportButton = `[...ui.top().querySelectorAll('button')].at(-1)`;
+/** Abre a janela e espera as cartas. */
+const readyToExport = async (t) => {
+  await watchFiles(t);
+  await openExport(t);
+  await t.until('as cartas lidas', `ui.isOn('Exportar') && ${fileSaid}.includes('linha')`);
+};
+const exported = async (t) => {
+  await t.run(`${exportButton}.click()`);
+  await t.until('o arquivo', 'files.at(-1)?.text !== undefined');
+  return JSON.parse(await t.run('JSON.stringify(files.at(-1))'));
+};
+const today = () => { const now = new Date(); return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((one) => String(one).padStart(2, '0')).join('-'); };
+/** As linhas do arquivo, com as cartas em ordem alfabética: a do arquivo é a do banco. */
+const sorted = (text, isTable) => { const lines = text.split('\n'); return [...(isTable ? [lines.shift()] : []), ...lines.sort()].join('\n'); };
+const HEADER = ['Name', 'Set code', 'Collector number', 'Foil', 'Quantity', 'Condition', 'Scryfall ID', 'Proxy', 'Language'];
+const ID = PRINTS[0].id;
+const exporting = {
+  'exporta tudo nos três formatos, com o nome e o que cada um não leva': async (t) => {
+    await t.place('Toda a coleção');
+    await readyToExport(t);
+    expect('quantas', '10 cartas em 5 linhas.', await t.run(fileSaid));
+    expect('o que vai', 'Toda a coleção', await chosenIn(t, 'O que exportar'));
+    const table = (by, beta) => sorted([`\uFEFF${HEADER.join(by)}`, ...[
+      ['Alfa', '', '', '', 2, '', '', '', ''], [beta, '', '', '', 1, '', '', '', ''], ["'=Gama", '', '', '', 1, '', '', '', ''],
+      ['Ação', '', '', '', 3, '', '', '', ''], [COLOSSUS, '', '', '', 3, '', ID, '', ''],
+    ].map((cells) => cells.join(by))].join('\n'), true);
+    const quoted = '"Beta, a ""segunda"""';
+    const leaves = 'O arquivo não leva o local, as etiquetas nem a marca de troca de cada carta.';
+    for (const [format, extension, mime, wanted, isTable, said] of [
+      ['vírgula', 'csv', 'text/csv', table(',', quoted), true, leaves],
+      ['Excel', 'csv', 'text/csv', table(';', quoted), true, leaves],
+      ['Texto', 'txt', 'text/plain', sorted(`2 Alfa\n1 Beta, a "segunda"\n1 =Gama\n3 Ação\n3 ${COLOSSUS}`), false, 'O arquivo não leva o local, as etiquetas, a marca de troca nem o idioma de cada carta.'],
+    ]) {
+      await choose(t, 'Formato', format);
+      expect(`${format}: diz antes`, true, await t.run(`ui.text(ui.top()).includes(${JSON.stringify(said)})`));
+      const file = await exported(t);
+      expect(`${format}: o nome`, `grimorio-toda-a-coleção-${today()}.${extension}`, file.name);
+      expect(`${format}: o tipo`, mime, file.mime);
+      expect(`${format}: o texto`, wanted, sorted(file.text, isTable));
+      await t.until('diz que foi', `${fileSaid} === 'O arquivo foi para os downloads do navegador.' && ui.find('Fechar')`);
+    }
+    expect('três arquivos', 3, await t.run('files.length'));
+    await t.closeAll();
+  },
+  'o navegador grava o arquivo inteiro': async (t) => {
+    await t.place('Caixa A');
+    await t.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: work });
+    await readyToExport(t);
+    await t.run('globalThis.keepsFiles = true');
+    const { name, text } = await exported(t);
+    await t.run('globalThis.keepsFiles = false');
+    let found;
+    for (let left = 50; left && found !== text; left -= 1) {
+      await t.sleep(100);
+      found = existsSync(join(work, name)) ? readFileSync(join(work, name), 'utf8') : 'nenhum arquivo';
+    }
+    expect('o arquivo gravado', text, found);
+    await t.closeAll();
+  },
+  'exporta só o local aberto, outro escolhido, e o vazio não': async (t) => {
+    await t.run(`places({ create_location: { name: 'Vazia' } })`);
+    await t.place('Caixa A');
+    await readyToExport(t);
+    expect('começa no aberto', 'Caixa A', await chosenIn(t, 'O que exportar'));
+    await choose(t, 'Formato', 'Texto');
+    const file = await exported(t);
+    expect('só as daqui', '1 Beta, a "segunda"\n2 Alfa', sorted(file.text));
+    expect('o nome', `grimorio-caixa-a-${today()}.txt`, file.name);
+    await choose(t, 'O que exportar', 'Sem local');
+    await t.until('as sem local', `ui.isOn('Exportar')`);
+    expect('as sem local', '3 Ação', (await exported(t)).text);
+    await choose(t, 'O que exportar', 'Vazia');
+    await t.until('diz que está vazio', `${fileSaid} === 'Nenhuma carta para exportar.'`);
+    await t.run(`${exportButton}.click()`);
+    await t.sleep(300);
+    expect('nada saiu', 2, await t.run('files.length'));
+    await t.closeAll();
+  },
+  'três toques e o Enter segurado baixam uma vez': async (t) => {
+    await t.place('Caixa A');
+    for (const gap of [14, 120, 250]) {
+      await readyToExport(t);
+      await t.sleep(700);
+      await fingers(t, await middleOf(t, exportButton), 3, gap);
+      await t.sleep(400);
+      expect(`três toques a ${gap} ms`, 1, await t.run('files.length'));
+      expect('a janela fica', true, await t.run(`!!ui.find('Fechar')`));
+      await t.closeAll();
+      await t.sleep(700);
+      // O botão que abre: os que sobram caem na janela, e não a fecham.
+      await watchFiles(t);
+      await fingers(t, await middleOf(t, `ui.find('Exportar')`), 3, gap);
+      await t.sleep(400);
+      expect(`três toques a ${gap} ms no botão de abrir`, 'Exportar', await t.run(`ui.text(ui.top()?.querySelector('h2'))`));
+      expect('nada saiu', 0, await t.run('files.length'));
+      await t.closeAll();
+      await t.sleep(700);
+    }
+    await readyToExport(t);
+    await t.run(`${exportButton}.focus()`);
+    await t.hold('Enter', 13);
+    for (let left = 10; left; left -= 1) {
+      await t.sleep(80);
+      await t.hold('Enter', 13, true);
+    }
+    await t.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await t.sleep(300);
+    expect('o Enter segurado', 1, await t.run('files.length'));
+    await t.closeAll();
+  },
+  'a leitura que falha se repete com o que se escolheu, e o toque que sobra não exporta': async (t) => {
+    await t.place('Caixa A');
+    await readyToExport(t);
+    await choose(t, 'Formato', 'Texto');
+    await t.run('gate.blind = 1');
+    await choose(t, 'O que exportar', 'Caixa B');
+    await t.until('o erro', `${fileSaid}.startsWith('Não consegui ler a coleção.') && ui.find('Tentar de novo')`);
+    await t.sleep(700);
+    await fingers(t, await middleOf(t, exportButton), 3, 120);
+    await t.until('as cartas lidas', `ui.isOn('Exportar')`);
+    await t.sleep(300);
+    expect('nada saiu', 0, await t.run('files.length'));
+    expect('o local fica', 'Caixa B', await chosenIn(t, 'O que exportar'));
+    expect('o formato fica', 'Texto, uma carta por linha', await chosenIn(t, 'Formato'));
+    await t.sleep(700);
+    expect('o arquivo', `1 =Gama\n3 ${COLOSSUS}`, sorted((await exported(t)).text));
+    await t.closeAll();
+  },
+  'com uma mudança por gravar, espera, e leva o número novo': async (t) => {
+    await t.place('Caixa A');
+    await watchFiles(t);
+    await t.shut();
+    let isIn = false;
+    for (let left = 10; left && !isIn; left -= 1) isIn = await t.sign('Alfa', 'Uma a mais');
+    expect('o toque entrou', true, isIn);
+    await t.until('a gravação presa', 'gate.held.length');
+    await openExport(t);
+    await t.run(`${exportButton}.click()`);
+    await t.sleep(400);
+    expect('nada saiu', 0, await t.run('files.length'));
+    await t.settle();
+    await t.until('as cartas lidas', `ui.isOn('Exportar')`);
+    await choose(t, 'Formato', 'Texto');
+    expect('o número novo', '1 Beta, a "segunda"\n3 Alfa', sorted((await exported(t)).text));
+    await t.closeAll();
+  },
+  'o local que some com a janela aberta não exporta outro': async (t) => {
+    const id = await t.run(`places({ create_location: { name: 'Estojo' } })`);
+    await t.place('Toda a coleção');
+    await readyToExport(t);
+    await choose(t, 'O que exportar', 'Estojo');
+    await t.run(`places({ delete_location: { location: '${id}' } })`);
+    await t.until('o local fora da lista', `![...${listOf('O que exportar')}.options].some((one) => one.text.includes('Estojo') && !one.disabled)`);
+    await t.sleep(500);
+    await t.run(`${exportButton}.click()`);
+    await t.sleep(300);
+    expect('nada saiu', 0, await t.run('files.length'));
+    await choose(t, 'O que exportar', 'Caixa A');
+    await t.until('as cartas lidas', `ui.isOn('Exportar')`);
+    await t.closeAll();
+  },
+  'as cartas sem ficha se dizem, exportam assim mesmo, e a busca as completa': async (t) => {
+    await t.place('Caixa B');
+    await readyToExport(t);
+    const note = `ui.text(ui.top().querySelector('.file-bare'))`;
+    expect('o aviso', true, await t.run(`${note}.startsWith('1 linha está sem a ficha. Vai só com o nome e o id, sem coleção, número nem idioma.')`));
+    await choose(t, 'Formato', 'Texto');
+    expect('o aviso do texto', true, await t.run(`${note}.startsWith('1 linha está sem a ficha. Vai só com o nome, sem coleção nem número.')`));
+    expect('sai assim mesmo', true, (await exported(t)).text.includes(`3 ${COLOSSUS}`));
+    await t.run(`(${fakeScryfall})(${JSON.stringify(PRINTS)})`);
+    await t.run('isOffline = true');
+    await t.run(`ui.press('Buscar as fichas')`);
+    await t.until('diz que não deu', `/Não consegui buscar todas|Não há mais fichas/.test(${note})`, 60_000);
+    await t.run('isOffline = false');
+    // Depois de uma falha, o banco pode não oferecer a mesma ficha logo: vale insistir.
+    await t.until('o aviso some', `(ui.press('Buscar as fichas'), !ui.top().querySelector('.file-bare'))`, 90_000);
+    await t.until('as cartas lidas', `ui.isOn('Exportar')`);
+    const { set, collector_number: number } = PRINTS[0];
+    expect('com a edição', `1 =Gama\n3 ${COLOSSUS} (${set.toUpperCase()}) ${number}`, sorted((await exported(t)).text));
+    await t.closeAll();
+  },
+};
+
 try {
-  for (const [group, cards, proofs] of [['casos', CARDS, cases], ['outros', MORE, later], ['banco', LAST, last], ['editar', EDITED, editing], ['escrita', TYPED, typing], ['locais', SHELVED, shelving], ['adicionar', ADDED, addingCards]]) {
+  for (const [group, cards, proofs] of [['casos', CARDS, cases], ['outros', MORE, later], ['banco', LAST, last], ['editar', EDITED, editing], ['escrita', TYPED, typing], ['locais', SHELVED, shelving], ['adicionar', ADDED, addingCards], ['exportar', EXPORTED, exporting]]) {
     const mine = Object.entries(proofs).filter(([name]) => !chosen.length || wanted.some((part) => name.includes(part)));
     if (mine.length) await withChrome(dist, async (browser, origin) => {
       const t = await enter(browser, origin, backup(group, cards));

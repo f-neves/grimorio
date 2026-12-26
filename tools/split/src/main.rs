@@ -14,20 +14,11 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eyre::{ContextCompat as _, Result, WrapErr as _, bail, ensure};
 use sha2::{Digest as _, Sha256, Sha384};
-use wasm_split_cli_support::{BernoulliCost, CostModel};
 
 /// O que carrega os pedaços. Quem dá o nome é o separador.
 const LOADER: &str = "__wasm_split.js";
 /// Vai no fim dele: baixa um pedaço com prazo e confere a soma.
 const DOWNLOAD: &str = include_str!("download.js");
-
-/// Quando juntar dois comuns num só. Um pedido a mais vale 4 mil bytes: com os 16 mil de quem fez o
-/// separador, o que o pedaço dos arquivos divide com os outros iria para o comum de todos, e a
-/// tela da coleção baixaria 24 mil bytes que não usa.
-const COST: BernoulliCost = BernoulliCost {
-    request_cost: 4096,
-    load_probability: 0.05,
-};
 
 fn main() -> Result<()> {
     let program = env::args().nth(1).wrap_err("uso: split <programa>")?;
@@ -162,7 +153,6 @@ fn split(input: &Path, work: &Path, name: &str, tools: &Tools) -> Result<()> {
     options.output_dir = work;
     options.main_out_path = &main;
     options.main_module = &module;
-    options.cost_model = Some(CostModel::Binary(COST));
     let parts = wasm_split_cli_support::transform(options)?;
     ensure!(
         !parts.prefetch_map.is_empty(),

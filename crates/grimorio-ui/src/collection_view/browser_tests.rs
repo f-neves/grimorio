@@ -45,6 +45,8 @@ struct Inner {
     shelves: RefCell<Result<Shelves, StoreError>>,
     decks: RefCell<Vec<DeckSummary>>,
     cards: RefCell<Result<CollectionPart, StoreError>>,
+    /// Como termina cada arquivo que se salva, na ordem. Sem mais nenhum, fica salvo.
+    saves: RefCell<Vec<Result<bool, String>>>,
     /// Quantas vezes as cartas foram lidas.
     reads: Cell<u32>,
     watchers: RefCell<Vec<Watcher>>,
@@ -67,6 +69,7 @@ impl Bank {
             shelves: RefCell::new(Ok(shelves)),
             decks: RefCell::new(vec![deck("Deck de antes")]),
             cards: RefCell::new(Ok(part(false))),
+            saves: RefCell::default(),
             reads: Cell::new(0),
             watchers: RefCell::default(),
         }));
@@ -194,12 +197,27 @@ fn stores(bank: &Bank) -> Stores {
             let collection = collection.clone();
             Box::pin(async move { Some(collection) })
         }),
-        save: Rc::new(|_, _, _| Box::pin(async { Ok(true) })),
+        save: Rc::new({
+            let bank = bank.clone();
+            move |_, _, _| {
+                let mut saves = bank.0.saves.borrow_mut();
+                let end = if saves.is_empty() {
+                    Ok(true)
+                } else {
+                    saves.remove(0)
+                };
+                Box::pin(async {
+                    // O seletor do Android demora o que a pessoa demorar.
+                    rest(Duration::from_millis(300)).await;
+                    end
+                })
+            }
+        }),
         advice: Advice {
             update: "Instale a versão nova.",
             restart: "",
             unreached: "",
-            saved: "",
+            saved: "Salvo.",
         },
     }
 }
@@ -379,5 +397,72 @@ async fn a_bank_that_falls_is_read_again_only_when_it_is_back() {
         assert!(!text().contains(OLD), "{}", text());
         drop(page);
     }
+    go("/");
+}
+
+/// O que a janela de cima diz.
+fn window_text() -> String {
+    let open = document().query_selector("dialog[open]").ok().flatten();
+    open.and_then(|open| open.text_content())
+        .unwrap_or_default()
+}
+
+async fn window_says(part: &str) -> bool {
+    for _ in 0..250 {
+        if window_text().contains(part) {
+            return true;
+        }
+        rest(Duration::from_millis(20)).await;
+    }
+    false
+}
+
+/// No aplicativo a pessoa pode desistir, e o Android pode recusar: nada disso passa por salvo.
+#[wasm_bindgen_test]
+async fn a_file_that_was_not_saved_says_so() {
+    const EXPORT: &str = "dialog[open] .dialog-buttons .primary";
+    const FULL: &str = "Falta espaço para salvar o arquivo.";
+    let bank = Bank::new(StoreStatus::Ready);
+    *bank.0.saves.borrow_mut() = vec![Ok(false), Err(FULL.to_owned()), Ok(true)];
+    let page = show(&bank, "/colecao/todas");
+    assert!(says(LISTED).await, "{}", text());
+    click("[aria-label=Exportar]");
+    assert!(
+        window_says("7 cartas em 1 linha.").await,
+        "{}",
+        window_text()
+    );
+    for said in ["O arquivo não foi salvo.", FULL, "Salvo."] {
+        click(EXPORT);
+        assert!(window_says("Salvando…").await, "{}", window_text());
+        // Enquanto salva, o toque não pede outro.
+        click(EXPORT);
+        assert!(window_says(said).await, "{said}: {}", window_text());
+    }
+    assert!(bank.0.saves.borrow().is_empty());
+    assert!(window_text().contains("Fechar"), "{}", window_text());
+    drop(page);
+    go("/");
+}
+
+/// A janela que já fechou não esconde a falha.
+#[wasm_bindgen_test]
+async fn a_file_that_fails_after_the_window_closes_is_told() {
+    const FULL: &str = "Falta espaço para salvar o arquivo.";
+    let bank = Bank::new(StoreStatus::Ready);
+    *bank.0.saves.borrow_mut() = vec![Err(FULL.to_owned())];
+    let page = show(&bank, "/colecao/todas");
+    assert!(says(LISTED).await, "{}", text());
+    click("[aria-label=Exportar]");
+    assert!(
+        window_says("7 cartas em 1 linha.").await,
+        "{}",
+        window_text()
+    );
+    click("dialog[open] .dialog-buttons .primary");
+    assert!(window_says("Salvando…").await, "{}", window_text());
+    click("dialog[open] .dialog-buttons .ghost");
+    assert!(window_says(FULL).await, "{}", window_text());
+    drop(page);
     go("/");
 }
