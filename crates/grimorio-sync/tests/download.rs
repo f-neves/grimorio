@@ -9,29 +9,38 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use grimorio_core::account::{AccountAnswer, AccountContent, AccountPart, AccountStore};
-use grimorio_core::import::{ImportChoice, ImportConfirmation};
-use grimorio_core::storage::Reply;
+use grimorio_core::account::{
+    AccountAnswer, AccountChanges, AccountContent, AccountPart, AccountStore,
+};
+use grimorio_core::import::{ImportChoice, ImportConfirmation, Sample};
+use grimorio_core::storage::{Reply, StoreError};
+use grimorio_store::Store;
 use grimorio_supabase::{
     Config, Error, Pending, Request, Response, Secret, SessionStorage, Supabase, Transport,
     Unanswered,
 };
 use grimorio_sync::{Account, DownloadError, download, hand_over};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
 type Change = Box<dyn Fn(&Server, u32)>;
+type Denies = Box<dyn Fn(&str) -> bool>;
 
 /// Responde às páginas como o servidor de verdade: filtra, ordena, conta e corta.
 struct Server {
     tables: RefCell<BTreeMap<&'static str, Vec<Value>>>,
     /// Quantas linhas ele aceita mandar de uma vez.
     most: Cell<usize>,
+    /// Acima disto, a página larga a resposta.
+    most_bytes: Cell<usize>,
     asked: RefCell<Vec<String>>,
     /// Chamado antes de cada leitura, com o número dela.
     change: RefCell<Option<Change>>,
-    /// Muda a contagem da resposta de número tal.
-    count: Cell<Option<(u32, i64)>>,
+    /// Muda a contagem de todas as respostas desta tabela.
+    count: Cell<Option<(&'static str, i64)>>,
     fails_at: Cell<Option<u32>>,
+    /// As leituras que voltam vazias, como as de quem não pode ver a tabela.
+    denies: RefCell<Option<Denies>>,
     stored: RefCell<Option<String>>,
 }
 
@@ -81,11 +90,18 @@ impl Server {
                 .map_or((None, Some(value)), |id: i64| (Some(id), None))
         });
         let mut rows = self.tables.borrow()[table].clone();
+        if self
+            .denies
+            .borrow()
+            .as_ref()
+            .is_some_and(|denies| denies(url))
+        {
+            rows.clear();
+        }
         rows.sort_by_key(order);
         rows.retain(|row| after.as_ref().is_none_or(|after| order(row) > *after));
         let mut total = i64::try_from(rows.len()).unwrap();
-        if let Some((at, more)) = self.count.get().filter(|(at, _)| *at == turn) {
-            assert_eq!(at, turn);
+        if let Some((_, more)) = self.count.get().filter(|(name, _)| *name == table) {
             total += more;
         }
         let limit: usize = get("limit").unwrap().parse().unwrap();
@@ -123,6 +139,9 @@ impl Transport for Device {
         } else {
             self.0.read(&request.url)
         };
+        if answer.body.len() > self.0.most_bytes.get() {
+            return Box::pin(async { Err(Unanswered::TooBig) });
+        }
         Box::pin(async { Ok(answer) })
     }
 
@@ -203,10 +222,12 @@ impl Server {
         Rc::new(Self {
             tables: RefCell::new(TABLES.map(|table| (table, Vec::new())).into()),
             most: Cell::new(1000),
+            most_bytes: Cell::new(16 * 1024 * 1024),
             asked: RefCell::default(),
             change: RefCell::default(),
             count: Cell::default(),
             fails_at: Cell::default(),
+            denies: RefCell::default(),
             stored: RefCell::default(),
         })
     }
@@ -233,6 +254,13 @@ impl Server {
             .entry(table)
             .or_default()
             .extend(rows);
+    }
+
+    fn set_notes(&self, id: i64, notes: &str) {
+        let mut tables = self.tables.borrow_mut();
+        let decks = tables.get_mut("decks").unwrap().iter_mut();
+        let mut deck = decks.filter(|deck| deck["id"] == id);
+        deck.next().unwrap()["notes"] = json!(notes);
     }
 
     fn supabase(self: &Rc<Self>) -> Supabase {
@@ -390,20 +418,51 @@ fn lines_that_come_and_go_during_the_read() {
 
 #[test]
 fn a_count_that_does_not_close_gives_nothing() {
-    // Uma leitura por tabela, na ordem em que são pedidas.
-    let order = TABLES;
-    for (turn, table) in (1..).zip(order) {
-        // Diz que há mais, e a página seguinte vem vazia dizendo o mesmo; ou diz menos do que
-        // mandou.
-        let server = Server::new();
-        server.count.set(Some((turn, -1)));
-        assert_eq!(
-            server.download().unwrap_err(),
-            DownloadError::Incomplete(table)
-        );
+    // Diz menos do que mandou, ou que há mais, e a página seguinte vem vazia dizendo o mesmo.
+    for table in TABLES {
+        for more in [-1, 1] {
+            let server = Server::new();
+            server.count.set(Some((table, more)));
+            assert_eq!(
+                server.download().unwrap_err(),
+                DownloadError::Incomplete(table)
+            );
+        }
+    }
+    // O mesmo aviso, e na página seguinte não há mais nada: quem perdeu o acesso no meio veria
+    // uma conta menor como se fosse inteira. Só na primeira vez, lê de novo.
+    for table in ["decks", "collection"] {
+        for is_always in [false, true] {
+            let server = Server::new();
+            server.most.set(1);
+            server.put(
+                table,
+                (30..34).map(|id| match table {
+                    "decks" => deck(id),
+                    _ => owned(id, None),
+                }),
+            );
+            let there = server.tables.borrow()[table].len();
+            let left = Cell::new(if is_always { u32::MAX } else { 1 });
+            server.denies.replace(Some(Box::new(move |asked: &str| {
+                let is_next = asked.starts_with(table) && asked.contains("=gt.");
+                let is_now = is_next && left.get() > 0;
+                if is_now {
+                    left.set(left.get() - 1);
+                }
+                is_now
+            })));
+            let read = server.download();
+            if is_always {
+                assert_eq!(read.unwrap_err(), DownloadError::Incomplete(table));
+            } else {
+                let rows = read.unwrap().rows;
+                assert_eq!(rows.decks.len().max(rows.collection.len()), there);
+            }
+        }
     }
     let server = Server::empty();
-    server.count.set(Some((1, 3)));
+    server.count.set(Some(("decks", 3)));
     assert_eq!(
         server.download().unwrap_err(),
         DownloadError::Incomplete("decks")
@@ -417,26 +476,228 @@ fn a_count_that_does_not_close_gives_nothing() {
     );
 }
 
+/// Vinte decks com muita anotação passam do que se aceita numa resposta.
+#[test]
+fn a_page_that_is_too_big_is_asked_in_smaller_ones() {
+    let server = Server::new();
+    let long = "a".repeat(900_000);
+    server.put(
+        "decks",
+        (100..120).map(|id| {
+            let mut deck = deck(id);
+            deck["notes"] = json!(long);
+            deck
+        }),
+    );
+    let rows = server.download().unwrap().rows;
+    let ids: Vec<i64> = rows.decks.iter().filter_map(|deck| deck.id).collect();
+    assert_eq!(ids, [1, 2].into_iter().chain(100..120).collect::<Vec<_>>());
+    assert_eq!(rows.cards.len(), 3);
+    assert!(server.asked.borrow().len() < 40);
+}
+
+/// O banco de verdade, na memória.
+struct RealBank(RefCell<Store>);
+
+impl RealBank {
+    fn new() -> Self {
+        let conn = Connection::open_in_memory().unwrap();
+        Self(RefCell::new(Store::new(conn).unwrap()))
+    }
+
+    fn done<T: 'static>(answer: Result<T, StoreError>) -> Reply<T> {
+        Box::pin(async { answer })
+    }
+}
+
+impl AccountStore for RealBank {
+    fn begin(&self, account: String, rows: u32) -> Reply<()> {
+        Self::done(self.0.borrow_mut().begin_account(account, rows))
+    }
+
+    fn append(&self, part: AccountPart) -> Reply<()> {
+        Self::done(self.0.borrow_mut().append_account(part))
+    }
+
+    fn read(&self) -> Reply<AccountContent> {
+        Self::done(self.0.borrow_mut().read_account())
+    }
+
+    fn finish(
+        &self,
+        choice: ImportChoice,
+        yes: Option<ImportConfirmation>,
+    ) -> Reply<AccountAnswer> {
+        Self::done(self.0.borrow_mut().finish_account(choice, yes.as_ref()))
+    }
+
+    fn cancel(&self) -> Reply<()> {
+        self.0.borrow_mut().cancel_account();
+        Self::done(Ok(()))
+    }
+
+    fn last(&self, account: String) -> Reply<Option<i64>> {
+        Self::done(self.0.borrow().last_account(&account))
+    }
+}
+
+/// O deck entra mesmo com anotações que o banco não aceita.
+#[test]
+fn notes_beyond_the_limit_do_not_stop_the_account() {
+    let server = Server::new();
+    server.tables.borrow_mut().get_mut("decks").unwrap()[1]["notes"] = json!("a".repeat(1_000_001));
+    let bank = RealBank::new();
+    run(hand_over(server.download().unwrap(), &bank)).unwrap();
+    let answer = run(bank.finish(ImportChoice::Everything, None)).unwrap();
+    let AccountAnswer::Done(done) = answer else {
+        panic!("não entrou: {answer:?}");
+    };
+    assert_eq!(done.summary.decks.len(), 2);
+    assert_eq!(done.summary.notices.notes, 2);
+
+    // Trazer de novo dá a mesma resposta: não se sabe das anotações, e o resto está igual.
+    let changes = |server: &Rc<Server>| {
+        let account = server.download().unwrap();
+        run(hand_over(account, &bank)).unwrap();
+        match run(bank.finish(ImportChoice::Everything, None)).unwrap() {
+            AccountAnswer::Ask(question) => question.changes,
+            other => panic!("não perguntou: {other:?}"),
+        }
+    };
+    let unknown = AccountChanges {
+        unknown_notes: Sample {
+            first: vec!["Deck 2".to_owned()],
+            more: 0,
+        },
+        ..AccountChanges::default()
+    };
+    assert_eq!(changes(&server), unknown);
+    assert_eq!(changes(&server), unknown);
+    // Agora cabem, e continua sem se saber: as de antes não vieram.
+    server.set_notes(2, "curtas");
+    assert_eq!(changes(&server), unknown);
+    // As do outro eram conhecidas, e agora não cabem.
+    server.set_notes(1, &"b".repeat(1_000_001));
+    let both = changes(&server);
+    assert_eq!(both.unknown_notes.first, ["Deck 1", "Deck 2"]);
+    assert_eq!(both.changed_decks, Sample::default());
+    // Outra mudança no deck se vê do mesmo jeito.
+    server.tables.borrow_mut().get_mut("decks").unwrap()[1]["name"] = json!("Outro");
+    let last = changes(&server);
+    assert_eq!(last.changed_decks.first, ["Outro"]);
+    assert_eq!(last.unknown_notes.first, ["Deck 1", "Outro"]);
+}
+
+/// Um deck que não cabe numa resposta nem sozinho vem sem as anotações, com as cartas dele.
+#[test]
+fn a_deck_that_does_not_fit_alone_comes_without_notes() {
+    let server = Server::new();
+    server.put("decks", (100..125).map(deck));
+    server.most_bytes.set(100_000);
+    for id in [2, 100, 124] {
+        server.set_notes(id, &"a".repeat(100_000));
+    }
+    let account = server.download().unwrap();
+    assert_eq!(account.cut_notes, ["Deck 2", "Deck 100", "Deck 124"]);
+    assert_eq!(
+        (account.rows.decks.len(), account.rows.cards.len()),
+        (27, 3)
+    );
+    for deck in &account.rows.decks {
+        let is_cut = [Some(2), Some(100), Some(124)].contains(&deck.id);
+        assert_eq!((deck.notes_cut, deck.notes.is_none()), (is_cut, is_cut));
+        assert_eq!(deck.format.as_deref(), Some("commander"));
+    }
+    assert!(server.asked.borrow().len() < 40);
+}
+
+/// O deck que muda enquanto é lido em dois pedidos não vira uma mistura.
+#[test]
+fn a_deck_that_changes_between_the_two_requests_is_read_again() {
+    for changes in [1, 2] {
+        let server = Server::empty();
+        server.put("decks", [deck(1)]);
+        server.most_bytes.set(100_000);
+        server.set_notes(1, &"a".repeat(100_000));
+        let left = Cell::new(changes);
+        server.change.replace(Some(Box::new(move |server, _| {
+            // O pedido inteiro, de uma linha só: antes e depois dele vêm os sem anotações.
+            let asked = server.asked.borrow().last().unwrap().clone();
+            let is_whole = asked.contains(",notes,") && asked.ends_with("limit=1");
+            if is_whole && left.get() > 0 {
+                left.set(left.get() - 1);
+                let name = format!("Nome {}", left.get());
+                server.tables.borrow_mut().get_mut("decks").unwrap()[0]["name"] = json!(name);
+            }
+        })));
+        let read = server.download();
+        if changes == 1 {
+            assert_eq!(read.unwrap().cut_notes, ["Nome 0"]);
+        } else {
+            assert_eq!(read.unwrap_err(), DownloadError::Incomplete("decks"));
+        }
+    }
+}
+
+/// Fora das anotações, uma linha que não cabe não é dado de verdade: nada entra.
+#[test]
+fn a_row_that_does_not_fit_refuses_everything() {
+    let huge = "segredo".repeat(20_000);
+    let cases = [
+        ("decks", "name", Some("2")),
+        ("deck_cards", "name", Some("11")),
+        ("collection", "name", Some("21")),
+        ("multi_deck", "match_key", None),
+    ];
+    for (table, column, key) in cases {
+        let server = Server::new();
+        server.most_bytes.set(100_000);
+        server.tables.borrow_mut().get_mut(table).unwrap()[1][column] = json!(huge);
+        let error = server.download().unwrap_err();
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("segredo"));
+        let key = key.map(str::to_owned);
+        assert_eq!(error, DownloadError::RowTooBig { table, key });
+    }
+    let key = Some("sol ring".to_owned());
+    let error = DownloadError::RowTooBig {
+        table: "multi_deck",
+        key,
+    };
+    assert!(!format!("{error} {error:?}").contains("sol ring"));
+}
+
 /// Pela contagem, antes de ler o que passa.
 #[test]
 fn an_account_beyond_the_limits_is_refused() {
     // Duas, uma e uma linhas nestas tabelas.
-    for (turn, table, there) in [(1, "decks", 2), (3, "locations", 1), (5, "custom_tags", 1)] {
+    // O que passa dos limites é recusado. O que não passa segue, e aqui não fecha com a contagem.
+    for (table, there) in [("decks", 2), ("locations", 1), ("custom_tags", 1)] {
         for (total, is_refused) in [(5_000, false), (5_001, true)] {
             let server = Server::new();
-            server.count.set(Some((turn, total - there)));
+            server.count.set(Some((table, total - there)));
             let error = server.download().err();
-            assert_eq!(error, is_refused.then_some(DownloadError::TooMany(table)));
+            let expected = if is_refused {
+                DownloadError::TooMany(table)
+            } else {
+                DownloadError::Incomplete(table)
+            };
+            assert_eq!(error, Some(expected));
         }
     }
     // A soma: já vieram 2 decks, 3 cartas e 1 local.
     for (total, is_refused) in [(499_994, false), (499_995, true)] {
         let server = Server::new();
-        server.count.set(Some((4, total - 2)));
+        server.count.set(Some(("collection", total - 2)));
         let error = server.download().err();
-        let expected = is_refused.then_some(DownloadError::TooMany("collection"));
-        assert_eq!(error, expected);
-        assert_eq!(server.asked.borrow().len(), if is_refused { 4 } else { 7 });
+        let expected = if is_refused {
+            DownloadError::TooMany("collection")
+        } else {
+            DownloadError::Incomplete("collection")
+        };
+        assert_eq!(error, Some(expected));
+        // Sem ler nada do que passa; o que não fecha se lê duas vezes, com a página seguinte.
+        assert_eq!(server.asked.borrow().len(), if is_refused { 4 } else { 10 });
     }
 }
 
@@ -491,6 +752,20 @@ fn leaving_or_changing_the_user_stops_the_read() {
     })));
     let error = server.download().unwrap_err();
     assert_eq!(error, DownloadError::Supabase(Error::OtherUser));
+
+    // Na última leitura também: nenhuma outra vem depois para perceber.
+    for (other, expected) in [(true, Error::OtherUser), (false, Error::SignedOut)] {
+        let server = Server::empty();
+        server.change.replace(Some(Box::new(move |server, turn| {
+            if turn == 6 {
+                let text = server.stored.take().unwrap();
+                let text = other.then(|| text.replace("\"ana\"", "\"bia\""));
+                server.stored.replace(text);
+            }
+        })));
+        let error = server.download().unwrap_err();
+        assert_eq!(error, DownloadError::Supabase(expected));
+    }
 
     let supabase = server.supabase();
     server.stored.take();

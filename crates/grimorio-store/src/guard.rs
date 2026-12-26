@@ -6,7 +6,7 @@ use grimorio_core::import::{ImportChoice, ImportConfirmation, ImportContent, Imp
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::{Outcome, account, backup, collection, decks, failed};
+use crate::{Outcome, account, backup, collection, decks, failed, reads};
 
 /// Se o banco já tem algo desta escolha.
 pub(crate) fn has_any(conn: &Connection, choice: ImportChoice) -> Outcome<bool> {
@@ -20,14 +20,10 @@ pub(crate) fn has_any(conn: &Connection, choice: ImportChoice) -> Outcome<bool> 
 
 /// O sim a este conteúdo, com o banco como está agora.
 ///
-/// Deixa de valer quando muda o número de decks ou de cópias da coleção, ou entra algo de um
-/// backup ou da conta: a pergunta que o usuário leu já não diz a verdade.
+/// Deixa de valer quando a coleção muda, ainda que os totais fiquem iguais, quando muda um deck
+/// ou o nome dele, quando entra algo de um backup ou da conta, e quando o banco abre de novo: a
+/// pergunta que o usuário leu já não diz a verdade. A ficha que chega não conta.
 pub(crate) fn confirmation(conn: &Connection, content: &str) -> Outcome<ImportConfirmation> {
-    let sql = "SELECT (SELECT count(*) FROM decks WHERE deleted_at IS NULL), count(*),
-                      total(quantity) FROM collection WHERE deleted_at IS NULL";
-    let (decks, lines, copies): (u32, u32, f64) = conn
-        .query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .map_err(failed)?;
     let last: Option<String> = conn
         .query_row(
             "SELECT id FROM imports
@@ -39,7 +35,7 @@ pub(crate) fn confirmation(conn: &Connection, content: &str) -> Outcome<ImportCo
         .optional()
         .map_err(failed)?;
     let last = last.unwrap_or_default();
-    let state = format!("{decks} {lines} {copies} {last}");
+    let state = format!("{} {last}", reads::state(conn)?);
     Ok(ImportConfirmation::new(content, &state))
 }
 

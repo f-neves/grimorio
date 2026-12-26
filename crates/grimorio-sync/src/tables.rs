@@ -24,7 +24,7 @@ macro_rules! table {
     ($row:ident = $name:literal, by $key:ident $key_name:literal {
         $($field:ident: $type:ty = $column:literal,)*
     } -> $value:ty = |$it:ident| $make:expr) => {
-        #[derive(Deserialize)]
+        #[derive(PartialEq, Deserialize)]
         pub(crate) struct $row {
             #[serde(rename = "user_id")]
             user: String,
@@ -68,6 +68,7 @@ table! {
         name: row.name,
         format: row.format,
         notes: row.notes,
+        notes_cut: false,
         cover: row.cover,
         is_virtual: row.is_virtual,
         order: row.order,

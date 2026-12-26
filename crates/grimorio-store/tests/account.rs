@@ -17,6 +17,7 @@ use grimorio_core::account::{
 };
 use grimorio_core::collection::{NewCollectionCard, Place};
 use grimorio_core::csv::{CardCondition, CardFinish};
+use grimorio_core::decks::DeckChange;
 use grimorio_core::import::{
     ImportChoice, ImportDone, ImportTable, RawCard, RawDeck, RawImport, RawLine, RawLocation,
     RawOwned, RawShared, RawTag, Sample,
@@ -751,6 +752,23 @@ fn an_old_yes_is_refused(file: &File) {
     let AccountAnswer::Ask(new) = store.finish_account(ALL, yes).unwrap() else {
         panic!("entrou com o banco diferente do da pergunta");
     };
+    // Uma carta mudou, com os mesmos totais.
+    let line = store.collection_cards(&Place::Everywhere).unwrap()[0]
+        .id
+        .clone();
+    store.set_for_trade(&[line], true).unwrap();
+    let yes = new.confirmation.as_ref();
+    let AccountAnswer::Ask(new) = store.finish_account(ALL, yes).unwrap() else {
+        panic!("entrou com a coleção diferente da pergunta");
+    };
+    // Um deck com outro nome, e a mesma quantidade de decks.
+    let id = store.list_decks().unwrap()[0].id.clone();
+    let name = DeckChange::Name("Outro nome".to_owned());
+    store.update_deck(&id, &name).unwrap();
+    let yes = new.confirmation.as_ref();
+    let AccountAnswer::Ask(new) = store.finish_account(ALL, yes).unwrap() else {
+        panic!("entrou com os decks diferentes dos da pergunta");
+    };
     confirm(&mut store, &new, ALL);
     assert_eq!(store.list_decks().unwrap().len(), 5);
     assert_eq!(
@@ -1338,6 +1356,7 @@ fn what_is_kept_has_the_names_of_the_account(file: &File) {
             name: text("Burn"),
             format: text("modern"),
             notes: text("abc"),
+            notes_cut: false,
             cover: text("c"),
             is_virtual: Some(0),
             order: Some(2),
