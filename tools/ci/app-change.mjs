@@ -26,6 +26,8 @@ const EMPTY = 'Caixa vazia';
 const BIG = 'Caixa grande';
 const OTHER = 'Outra caixa grande';
 const PLACES = [HOME, SHELF, EMPTY, BIG, OTHER];
+/** Por quantos segundos o banco fica ocupado, menos do que o aplicativo espera por ele. */
+const HELD = 6;
 /** As linhas da "Caixa grande", que vão todas para a outra numa gravação só. */
 const MANY = 1_200;
 
@@ -33,13 +35,13 @@ const MANY = 1_200;
 
 const nameOf = (i) => `Carta ${String(i).padStart(4, '0')}`;
 /** Cada passo muda as suas cartas, e a mudança fica: um não depende do que o outro deixou. */
-const [ADDED, TAKEN, MOVED, TWIN, SPLIT, PROXY, TAGGED, WINDOW, LARGE] = [10, 7, 9, 15, 18, 12, 20, 26, 29].map(nameOf);
+const [ADDED, TAKEN, MOVED, TWIN, SPLIT, PROXY, TAGGED, WINDOW, LARGE, RACED] = [10, 7, 9, 15, 18, 12, 20, 26, 29, 37].map(nameOf);
 /** O que foge do comum, pelo número da carta. */
 const SPECIAL = {
   7: { quantity: 2 }, 9: { quantity: 1 }, 10: { quantity: 2 }, 12: { quantity: 2, proxy: 1 }, 15: { quantity: 3 },
   18: { quantity: 4, condition: 'SP', trade: 1, tags: '["ramp","draw"]' },
   20: { quantity: 3, finish: 'foil', condition: 'DMG', trade: 1, tags: '["removal"]' },
-  26: { quantity: 4 }, 29: { quantity: 3, finish: 'etched', condition: 'DMG', trade: 1, tags: '["combo"]' },
+  26: { quantity: 4 }, 37: { quantity: 4 }, 29: { quantity: 3, finish: 'etched', condition: 'DMG', trade: 1, tags: '["combo"]' },
 };
 function makeFile() {
   const db = new DatabaseSync(files.local(FILE));
@@ -156,14 +158,14 @@ async function calibrate() {
   const scale = await run('devicePixelRatio');
   toScreen = (px, py) => [middle[0] + (px - x) * scale, middle[1] + (py - y) * scale].map(Math.round);
 }
-/** O ponto da tela em que está o que `find` acha, parado e sem nada por cima. */
-async function aim(what, find) {
+/** O ponto da tela em que está o que `find` acha, parado e sem nada por cima. O desligado só com `isOffToo`. */
+async function aim(what, find, isOffToo = false) {
   let last = '';
   const { x, y } = await until(`não dá para tocar em ${what}`, async () => {
     const now = await run(`(() => {
       const target = ${find};
       if (!target) return { why: 'não está na página' };
-      if (target.disabled) return { why: 'está desligado' };
+      if (target.disabled && !${isOffToo}) return { why: 'está desligado' };
       const box = target.getBoundingClientRect();
       const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
       const over = document.elementFromPoint(x, y);
@@ -345,6 +347,14 @@ async function reopens(what, before, after) {
   // Abrir o aplicativo não muda o que o arquivo já dizia.
   sameRows(`${what}, depois de reabrir`, bank().rows, rows);
   return { isIn, isOpen, isTorn };
+}
+/** Outro processo segura o banco por alguns segundos. `isFree` espera ele soltar. */
+async function hold(seconds) {
+  if (!shell('command -v sqlite3 || true')) throw new Error('esta imagem do Android não tem sqlite3 (não é defeito do aplicativo)');
+  const holder = spawn(join(process.env.ANDROID_HOME, 'platform-tools/adb'), ['shell', `su 0 sh -c '(echo "BEGIN EXCLUSIVE;"; sleep ${seconds}) | sqlite3 ${device.DATABASE}'`], { stdio: 'ignore' });
+  const isFree = new Promise((ok) => holder.on('exit', ok));
+  await sleep(1_500);
+  return { isFree };
 }
 /** A linha com um a mais. */
 const plusOne = (rows, name) => {
@@ -640,6 +650,97 @@ await prove(out, apart({
       expected: (rows) => names.reduce((all, name) => withRow(all, rowIn(all, HOME, name), null), rows),
     });
   },
+  'com o banco ocupado, mover 2 de 4 cópias e tocar no "+" antes da resposta não cria nem perde cópia': async () => {
+    await enter(HOME);
+    const { rows: before } = bank();
+    const total = (rows) => rows.filter(({ name }) => name === RACED).reduce((sum, { quantity }) => sum + quantity, 0);
+    const had = total(before);
+    await openCard(RACED);
+    await openSheet();
+    await touch('"Uma a menos"', `document.querySelector('dialog.sheet[open] .stepper button')`, 2);
+    await until('não ficou em 2 cópias', async () => (await sheet()).includes('cópias 2'), 5_000);
+    const place = await aim(`"${SHELF}"`, `button(${JSON.stringify(SHELF)})`);
+    await watch();
+    const { isFree } = await hold(HELD);
+    tapAt(place);
+    await until('a janela de mover não fechou', async () => !(await isSheetOpen()), 5_000);
+    const plus = `document.querySelector('dialog[open] .line-steps button:last-child')`;
+    // Desligado ou não, o dedo vai nele.
+    const spot = await aim('"Uma a mais"', plus, true);
+    const shown = await run(NUMBER);
+    const isOff = await run(`${plus}.disabled || ${plus}.ariaDisabled === 'true'`);
+    tapAt(spot);
+    await sleep(400);
+    const now = await run(NUMBER);
+    if (last.bar) throw new device.Unproven(`a resposta chegou antes do toque: "${last.bar}"`);
+    await shot('mais-antes-da-resposta');
+    await isFree;
+    await until('a barra não disse o que houve', () => last.bar, 15_000);
+    await sleep(2_500);
+    if ((await dialogs()) !== 1) throw new Error(`uma janela abriu: ${await run(`[...document.querySelectorAll('dialog[open]')].at(-1)?.innerText`)}`);
+    await shot('depois-da-resposta');
+    const { rows } = bank();
+    // O que a tela aceitou: o número só anda se o toque valeu.
+    const accepted = Number(now) - Number(shown);
+    const note = `eram ${had}, e o banco tem ${total(rows)}: ${rows.filter(({ name }) => name === RACED).map(({ place, quantity }) => `${quantity} em ${place}`).join(' e ')}. O "+" estava ${isOff ? 'desligado' : 'ligado'}, e o número foi de ${shown} para ${now}; a barra diz "${last.bar}"`;
+    if (total(rows) !== had + accepted) throw new Error(note);
+    if (total(rows.filter(({ place }) => place === SHELF)) !== 2) throw new Error(`as 2 movidas não estão em "${SHELF}": ${note}`);
+    await headerIs(HOME, rows);
+    await shelvesAre(rows);
+    return note;
+  },
+  'segundo plano logo depois do "+": na volta, o número está gravado e se desfaz': async () => {
+    const name = nameOf(36);
+    await enter(HOME);
+    const { rows: before } = bank();
+    const { from, to, after } = plusOne(before, name);
+    await openSteps(name);
+    const [x, y] = await aim('"Uma a mais"', `button('Uma a mais')`);
+    const process = pid();
+    shell(`input tap ${x} ${y}; input keyevent HOME`);
+    await until('o aplicativo não saiu da frente', () => !files.isFront(), 15_000);
+    await sleep(10_000);
+    sameRows('em segundo plano', bank().rows, after);
+    files.reopen();
+    await until('o aplicativo não voltou', () => files.isFront(), 15_000);
+    same('o processo', pid(), process);
+    await said(`de ${from} para ${to}`);
+    same('o número', await run(NUMBER), String(to));
+    await touchButton('Desfazer');
+    await said('Desfeito');
+    sameRows('desfeito', bank().rows, before);
+    return `de ${from} para ${to}, e de volta`;
+  },
+  'girar com o "− n +" aberto e com a seleção aberta': restoring(async () => {
+    const name = nameOf(35);
+    await enter(HOME);
+    const { rows: before } = bank();
+    const { from, to, after } = plusOne(before, name);
+    await openSteps(name);
+    for (const [side, what] of [[1, 'deitado'], [0, 'de pé']]) {
+      await turn(side);
+      if (!(await run(`!!${lineOf(name)}?.querySelector('.line-steps')`))) throw new Error(`${what}, o "− n +" de "${name}" fechou`);
+      same(`${what}, o número`, await run(NUMBER), String(from));
+      await shot(`sinais-${what}`);
+    }
+    await touchButton('Uma a mais');
+    await said(`de ${from} para ${to}`);
+    sameRows('depois do giro', bank().rows, after);
+    await touchButton('Desfazer');
+    await said('Desfeito');
+    await enter(HOME);
+    await pick(name, nameOf(38));
+    const picked = await text('.pick-bar [role=status]');
+    for (const [side, what] of [[1, 'deitado'], [0, 'de pé']]) {
+      await turn(side);
+      same(`${what}, a seleção`, await text('.pick-bar [role=status]'), picked);
+      await shot(`selecao-${what}`);
+    }
+    back();
+    await until('o Voltar não saiu da seleção', () => run(`!document.querySelector('.pick-bar')`), 10_000);
+    sameRows('no fim, nada mudou', bank().rows, before);
+    return `"${name}" com ${from}; ${picked}`;
+  }),
   'fechado à força com o número na tela e o banco ocupado: a mudança não está': async () => {
     await enter(HOME);
     const { rows: before } = bank();
@@ -647,11 +748,8 @@ await prove(out, apart({
     await openSteps(nameOf(3));
     const spot = await aim('"Uma a mais"', `button('Uma a mais')`);
     await watch();
-    if (!shell('command -v sqlite3 || true')) throw new Error('esta imagem do Android não tem sqlite3 (não é defeito do aplicativo)');
-    // Outro processo segura o banco: a gravação foi pedida, e não entra.
-    const holder = spawn(join(process.env.ANDROID_HOME, 'platform-tools/adb'), ['shell', `su 0 sh -c '(echo "BEGIN EXCLUSIVE;"; sleep 9) | sqlite3 ${device.DATABASE}'`], { stdio: 'ignore' });
-    const isFree = new Promise((ok) => holder.on('exit', ok));
-    await sleep(1_500);
+    // A gravação foi pedida, e não entra.
+    const { isFree } = await hold(9);
     tapAt(spot);
     await showsUnsaid(to);
     await sleep(700);
