@@ -141,7 +141,7 @@ mod shell {
                         .await;
                     saver.is_busy.store(false, Ordering::Release);
                     match answer {
-                        Ok(saved) => resolver.resolve(saved),
+                        Ok(is_done) => resolver.resolve(is_done),
                         Err(error) => resolver.reject(refusal(error)),
                     }
                 });
