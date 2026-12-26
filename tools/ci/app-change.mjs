@@ -165,7 +165,7 @@ async function aim(what, find, isOffToo = false) {
     const now = await run(`(() => {
       const target = ${find};
       if (!target) return { why: 'não está na página' };
-      if (target.disabled && !${isOffToo}) return { why: 'está desligado' };
+      if ((target.disabled || target.ariaDisabled === 'true') && !${isOffToo}) return { why: 'está desligado' };
       const box = target.getBoundingClientRect();
       const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
       const over = document.elementFromPoint(x, y);
