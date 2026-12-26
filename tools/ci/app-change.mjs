@@ -508,6 +508,43 @@ async function windowStands(scale) {
   return wanted;
 }
 
+// --- Escrever o número ---
+
+const [SAVE, CANCEL] = ['Gravar quantidade', 'Cancelar a escrita'];
+const VIEWED = `document.querySelector('dialog[open] .line-steps input')`;
+const fieldIn = (name) => `${lineOf(name)}?.querySelector('.line-steps input')`;
+const isStopped = (label) => run(`button('${label}')?.ariaDisabled === 'true'`);
+/** Os nomes falados dos botões em volta do campo. */
+const labels = () => run(`[...(top().querySelector('.line-steps')?.querySelectorAll('button') ?? [])].map((one) => one.ariaLabel).join(', ')`);
+/** Escreve por cima do que está no campo, com o dedo e o teclado do Android. Não grava. */
+async function write(field, text) {
+  await touch('o campo do número', field);
+  await until('o campo não ficou com o foco', () => run(`document.activeElement === ${field}`), 5_000);
+  // O teclado sobe.
+  await sleep(1_000);
+  const { length } = await run(`${field}.value`);
+  shell(`input keyevent MOVE_END; ${'input keyevent DEL; '.repeat(length)}input text ${text}`);
+  await until(`o campo não mostrou ${text}`, async () => (await run(`${field}?.value`)) === text, 5_000);
+}
+/** O número escrito foi gravado, e o desfazer traz o de antes. */
+async function savedAs(name, from, to, before, row) {
+  await said(`${name}: de ${from} para ${to}`);
+  sameRows('gravado', bank().rows, withRow(before, row, { quantity: to }));
+  same('gravado, os botões', await labels(), 'Uma a menos, Uma a mais');
+  same('gravado, o número na tela', await run(NUMBER), String(to));
+  await touchButton('Desfazer');
+  await said('Desfeito');
+  sameRows('desfeito', bank().rows, before);
+}
+/** "Cancelar" volta ao número do banco, sem mudar nada. */
+async function cancels(field, quantity, rows) {
+  await touchButton(CANCEL);
+  await until('os sinais não voltaram', async () => (await labels()) === 'Uma a menos, Uma a mais', 5_000);
+  same('cancelado, o campo', await run(`${field}?.value`), String(quantity));
+  await sleep(1_000);
+  sameRows('cancelado', bank().rows, rows);
+}
+
 /** Um passo que gira ou muda a letra deixa o aparelho como estava, também quando falha. */
 const restoring = (step) => async () => {
   try {
@@ -522,7 +559,7 @@ const restoring = (step) => async () => {
   }
 };
 
-const onlyTyped = (steps) => Object.fromEntries(Object.entries(steps).filter(([name]) => /^o arquivo entra|^um número escrito|^na carta ampliada, um/.test(name)));
+const onlyTyped = (steps) => Object.fromEntries(Object.entries(steps).filter(([name]) => /^o arquivo entra|^um número escrito|^na carta ampliada, um|^o toque em "Gravar"|^sair do campo|escrever o número/.test(name)));
 await prove(out, apart(onlyTyped({
   'o arquivo entra pela tela': async () => {
     makeFile();
@@ -701,13 +738,12 @@ await prove(out, apart(onlyTyped({
     await shelvesAre(rows);
     return note;
   },
-  'um número escrito com outra gravação em curso espera a vez, e entra': async () => {
+  'um número escrito com outra gravação em curso não grava, e só entra com um Enter depois da resposta': async () => {
     const [other, name] = [nameOf(39), nameOf(40)];
     await enter(HOME);
     const { rows: before } = bank();
     const row = rowIn(before, HOME, name);
     const moved = withRow(before, rowIn(before, HOME, other), { place: EMPTY });
-    const after = withRow(moved, row, { quantity: 7 });
     await openCard(other);
     await openSheet();
     const place = await aim(`"${EMPTY}"`, `button(${JSON.stringify(EMPTY)})`);
@@ -719,32 +755,30 @@ await prove(out, apart(onlyTyped({
     await until('a carta não fechou', async () => !(await dialogs()), 10_000);
     await sleep(700);
     await openSteps(name);
-    const field = `${lineOf(name)}?.querySelector('.line-steps input')`;
-    await touch('o campo do número', field);
-    await until('o campo não ficou com o foco', () => run(`document.activeElement === ${field}`), 5_000);
-    await sleep(1_000);
-    shell('input keyevent MOVE_END; input keyevent DEL; input text 7');
-    await until('o campo não mostrou 7', async () => (await run(`${field}?.value`)) === '7', 5_000);
+    const field = fieldIn(name);
+    await write(field, '7');
+    const stays = async (what, isOff) => {
+      same(`${what}, "Gravar" parado`, await isStopped(SAVE), isOff);
+      same(`${what}, o campo`, await run(`${field}?.value`), '7');
+      sameRows(what, bank().rows, moved);
+    };
+    await stays('com a resposta segurada', true);
     shell('input keyevent ENTER');
+    tapAt(await aim(`"${SAVE}"`, `button('${SAVE}')`, true));
     await sleep(1_500);
-    const isOff = await run(`${lineOf(name)}?.querySelector('.line-steps button:last-child')?.ariaDisabled === 'true'`);
-    const slow = await run(`[...document.querySelectorAll('.slow')].map((one) => one.innerText).join()`);
-    if (!isOff) throw new device.Unproven('o "+" estava ligado: nenhuma gravação em curso');
-    same('com a gravação em curso, o número na tela', await run(`${field}?.value ?? ${lineOf(name)}?.querySelector('.card-quantity')?.textContent`), '7');
-    sameRows('com a gravação em curso', bank().rows, moved);
+    const why = await run(`document.querySelector('.steps-why')?.innerText.trim() ?? ''`);
+    await stays('depois do Enter e do toque em "Gravar", com a resposta segurada', true);
     await shot('escrito-esperando');
     await run('release()');
-    await said(`${name}: de ${row.quantity} para 7`);
-    sameRows('depois da resposta', bank().rows, after);
-    same('depois da resposta, o número na tela', await run(`${field}?.value ?? ${lineOf(name)}?.querySelector('.card-quantity')?.textContent`), '7');
-    await headerIs(HOME, after);
-    await shot('escrito-gravado');
-    await touchButton('Desfazer');
-    await said('Desfeito');
-    sameRows('desfeito', bank().rows, moved);
-    await headerIs(HOME, moved);
-    await shelvesAre(moved);
-    return `de ${row.quantity} para 7; enquanto esperava, a tela dizia "${slow}", e o banco tinha ${row.quantity}`;
+    await said(`${other}: agora em ${EMPTY}`);
+    await sleep(2_500);
+    await stays('depois da resposta, sem outro Enter', false);
+    // O toque em "Gravar" levou o foco para ele.
+    await touch('o campo do número', field);
+    await until('o campo não ficou com o foco', () => run(`document.activeElement === ${field}`), 5_000);
+    shell('input keyevent ENTER');
+    await savedAs(name, row.quantity, 7, moved, row);
+    return `de ${row.quantity} para 7, só no Enter depois da resposta; antes dela, a tela dizia "${why}"`;
   },
   'na carta ampliada, um "0" ainda sendo escrito não apaga a carta quando a resposta chega': async () => {
     const name = nameOf(41);
@@ -759,32 +793,118 @@ await prove(out, apart(onlyTyped({
     tapAt(place);
     await until('a janela de mover não fechou', async () => !(await isSheetOpen()), 10_000);
     await until('o banco não respondeu', () => run('kept.length > 0'), 10_000);
-    const field = `document.querySelector('dialog[open] .line-steps input')`;
-    const writing = async (what, wanted) => {
-      same(`${what}, o campo`, await run(`${field}?.value`), wanted);
-      same(`${what}, o foco no campo`, await run(`document.activeElement === ${field}`), true);
+    const writing = async (what, isOff) => {
+      same(`${what}, o campo`, await run(`${VIEWED}?.value`), '0');
+      same(`${what}, o foco no campo`, await run(`document.activeElement === ${VIEWED}`), true);
       same(`${what}, a carta aberta`, await run(`document.querySelector('dialog[open]')?.ariaLabel`), name);
+      same(`${what}, "Gravar" parado`, await isStopped(SAVE), isOff);
       sameRows(what, bank().rows, moved);
     };
-    await touch('o campo do número', field);
-    await until('o campo não ficou com o foco', () => run(`document.activeElement === ${field}`), 5_000);
-    await sleep(1_000);
-    shell('input keyevent MOVE_END; input keyevent DEL; input text 0');
-    await until('o campo não mostrou 0', async () => (await run(`${field}?.value`)) === '0', 5_000);
-    if (!(await run(`document.querySelector('dialog[open] .line-steps button:last-child').ariaDisabled === 'true'`))) throw new device.Unproven('o "+" estava ligado: nenhuma gravação em curso');
-    await writing('com a resposta segurada', '0');
+    await write(VIEWED, '0');
+    await writing('com a resposta segurada', true);
     await run('release()');
     await said(`${name}: agora em ${EMPTY}`);
     await sleep(2_500);
-    await writing('depois da resposta', '0');
+    await writing('depois da resposta', false);
     await shot('zero-escrito');
-    // O número de antes, escrito até o fim, não muda nada.
-    shell(`input keyevent DEL; input text ${row.quantity}; input keyevent ENTER`);
-    await sleep(1_500);
-    same('no fim, o número na tela', await run(`${field}?.value`), String(row.quantity));
-    sameRows('no fim', bank().rows, moved);
+    await cancels(VIEWED, row.quantity, moved);
     return `${row.quantity} cópias movidas, "0" no campo com o foco nele, e o banco continua com ${row.quantity} em ${EMPTY}`;
   },
+  'o toque em "Gravar" grava o número escrito, na linha e na ampliada': async () => {
+    const seen = [];
+    for (const [name, isViewed] of [[nameOf(42), false], [nameOf(43), true]]) {
+      await enter(HOME);
+      const { rows: before } = bank();
+      const row = rowIn(before, HOME, name);
+      await (isViewed ? openCard : openSteps)(name);
+      await write(isViewed ? VIEWED : fieldIn(name), '12');
+      same('escrevendo, os botões', await labels(), `${CANCEL}, ${SAVE}`);
+      sameRows('antes de "Gravar"', bank().rows, before);
+      await touchButton(SAVE);
+      await savedAs(name, row.quantity, 12, before, row);
+      seen.push(`${isViewed ? 'na ampliada' : 'na linha'}, de ${row.quantity} para 12, e de volta`);
+    }
+    return seen.join('; ');
+  },
+  'sair do campo não grava nem perde o que se escreveu, e "Cancelar" volta ao número do banco': async () => {
+    const name = nameOf(44);
+    for (const isViewed of [false, true]) {
+      const where = isViewed ? 'na ampliada' : 'na linha';
+      await enter(HOME);
+      const { rows: before } = bank();
+      const row = rowIn(before, HOME, name);
+      await (isViewed ? openCard : openSteps)(name);
+      const field = isViewed ? VIEWED : fieldIn(name);
+      // Um zero gravado sem querer apagaria a carta.
+      await write(field, '0');
+      const stays = async (what) => {
+        await sleep(1_500);
+        same(`${where}, ${what}, o campo`, await run(`${field}?.value`), '0');
+        same(`${where}, ${what}, os botões`, await labels(), `${CANCEL}, ${SAVE}`);
+        same(`${where}, ${what}, a barra`, await run(BAR), '');
+        sameRows(`${where}, ${what}`, bank().rows, before);
+      };
+      if (await run('visualViewport.height < screen.height * 0.7')) back();
+      await stays('com o teclado fechado');
+      // O título não é botão: o toque nele só tira o foco.
+      await touch('o título', isViewed ? `document.querySelector('dialog[open] .dialog-title')` : `document.querySelector('h1')`);
+      await sleep(500);
+      if (await run(`document.activeElement === ${field}`)) throw new device.Unproven(`${where}, o toque fora não tirou o foco do campo`);
+      await stays('com o toque fora');
+      await touch('o campo do número', field);
+      await until('o campo não ficou com o foco', () => run(`document.activeElement === ${field}`), 5_000);
+      shell('input keyevent HOME');
+      await until('o aplicativo não saiu da frente', () => !files.isFront(), 15_000);
+      await sleep(3_000);
+      files.reopen();
+      await until('o aplicativo não voltou', () => files.isFront(), 15_000);
+      await stays('de volta do segundo plano');
+      await shot(isViewed ? 'fora-ampliada' : 'fora-linha');
+      await cancels(field, row.quantity, before);
+    }
+    return '"0" escrito: o teclado fechado, o toque fora e o segundo plano não gravam nem o apagam';
+  },
+  'letra 2,0: escrever o número, na linha e na ampliada': restoring(async () => {
+    await stop();
+    shell('settings put system font_scale 2.0');
+    await sleep(3_000);
+    const wrong = [];
+    for (const isViewed of [false, true]) {
+      await enter(HOME);
+      const { rows: before } = bank();
+      const row = rowIn(before, HOME, LARGE);
+      await (isViewed ? openCard : openSteps)(LARGE);
+      const field = isViewed ? VIEWED : fieldIn(LARGE);
+      for (const [text, reason] of [['12', ''], ['99999', 'De 0 a 9999']]) {
+        await write(field, text);
+        const where = `${isViewed ? 'na ampliada' : 'na linha'}, com "${text}"`;
+        await until(`${where}, o motivo`, async () => (await run(`document.querySelector('.steps-why')?.innerText.trim()`)) === reason, 5_000);
+        await shot(`letra-2-${isViewed ? 'ampliada' : 'linha'}-${text}`);
+        const bad = await run(`(() => {
+          const steps = ${field}.closest('.line-steps');
+          const around = ${isViewed} ? steps.closest('dialog') : steps.closest('.line');
+          const box = around.getBoundingClientRect();
+          const parts = [...(${isViewed} ? steps : around).querySelectorAll('.card-name, .line-steps button, .line-steps input, button, input')].filter((part) => part.closest('.line-steps') || part.matches('.card-name')).map((part) => part.getBoundingClientRect());
+          const isOut = parts.some(({ left, right, top, bottom }) => left < box.left - 0.5 || right > box.right + 0.5 || (!${isViewed} && (top < box.top - 0.5 || bottom > box.bottom + 0.5)));
+          const isOver = parts.some((a, at) => parts.slice(at + 1).some((b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5));
+          const why = steps.querySelector('.steps-why').getBoundingClientRect();
+          const isWhyOut = why.width > 0 && (why.left < 0 || why.right > innerWidth);
+          return [isOut && 'algo passa da borda', isOver && 'os botões e o resto se cobrem', isWhyOut && 'o motivo passa da tela',
+            around.scrollWidth > around.clientWidth + 1 && 'rola para o lado', parts.length < 3 && 'faltam botões'].filter(Boolean).join('; ');
+        })()`);
+        if (bad) wrong.push(`${where}: ${bad}`);
+        // O dedo alcança os dois, com o teclado aberto.
+        for (const label of [CANCEL, SAVE]) await aim(`"${label}"`, `button('${label}')`, true);
+      }
+      same('com 99999, "Gravar" parado', await isStopped(SAVE), true);
+      await cancels(field, row.quantity, before);
+      await write(field, '12');
+      await touchButton(SAVE);
+      await savedAs(LARGE, row.quantity, 12, before, row);
+    }
+    if (wrong.length) throw new Error(wrong.join(' | '));
+    return 'na linha e na ampliada, "Cancelar", o campo, "Gravar" e o motivo cabem, e o dedo grava';
+  }),
   'segundo plano logo depois do "+": na volta, o número está gravado e se desfaz': async () => {
     const name = nameOf(36);
     await enter(HOME);
