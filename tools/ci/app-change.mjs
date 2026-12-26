@@ -532,6 +532,8 @@ async function savedAs(name, from, to, before, row) {
   sameRows('gravado', bank().rows, withRow(before, row, { quantity: to }));
   same('gravado, os botões', await labels(), 'Uma a menos, Uma a mais');
   same('gravado, o número na tela', await run(NUMBER), String(to));
+  // Depois de "Gravar", os toques não valem por 600 ms.
+  await sleep(700);
   await touchButton('Desfazer');
   await said('Desfeito');
   sameRows('desfeito', bank().rows, before);
