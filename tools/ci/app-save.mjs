@@ -18,7 +18,7 @@ if (!out) {
   process.exit(2);
 }
 const DOWNLOADS = '/sdcard/Download';
-const FILLER = '/data/local/tmp/enchimento.bin';
+const FILLER = '/data/local/tmp/enchimento';
 const FULL = 'Falta espaço para salvar o arquivo.';
 const LOST = 'O arquivo que já existia ficou incompleto.';
 // Marca de ordem de bytes, acento, aspas, fim de linha do Windows e um caractere de quatro bytes.
@@ -111,8 +111,9 @@ async function overwrite(name) {
   if (isFront()) throw new Error(`o seletor não perguntou se troca ${name} (não é defeito do aplicativo). Em Downloads: ${listing()}`);
   await tap(/^(OK|Overwrite|Substituir)$/i);
 }
+/** Só com texto simples: ao salvar um CSV, o seletor mostra os CSV que já estão lá apagados. */
 async function replace(name, text) {
-  const at = await request(name, text);
+  const at = await request(name, text, 'text/plain');
   await isOpen();
   await overwrite(name);
   return at;
@@ -128,14 +129,20 @@ async function whenFull(left, work) {
   const say = ({ all, usable }) => `${usable} kB livres, ${all} kB com a reserva`;
   try {
     const before = free();
-    root(`fallocate -l ${(before.all - left) * 1024} ${FILLER}`);
+    // Em pedaços cada vez menores, até não caber mais nada: a conta do Android não diz quanto cabe.
+    root(`mkdir -p ${FILLER}; i=0; for size in 512 64 8 1; do while fallocate -l $((size * 1048576)) ${FILLER}/$size-$i 2>/dev/null; do i=$((i + 1)); done; rm -f ${FILLER}/$size-$i; done`);
+    // Pelo menos um sai, para o próprio Android ter onde escrever.
+    for (const file of root(`ls ${FILLER}`).split('\n').filter((name) => name.startsWith('1-') || name.startsWith('8-')).toSorted((a, b) => parseInt(a) - parseInt(b))) {
+      root(`rm ${FILLER}/${file}`);
+      if (free().all >= left) break;
+    }
     const full = free();
     console.log(`  antes, ${say(before)}; cheio, ${say(full)}`);
-    if (full.all > left * 1.5) throw new Error(`o aparelho não encheu (não é defeito do aplicativo): ${say(full)}`);
+    if (full.usable > left * 1.5) throw new Error(`o aparelho não encheu (não é defeito do aplicativo): ${say(full)}`);
     await work();
     console.log(`  depois, ${say(free())}`);
   } finally {
-    root(`rm -f ${FILLER}`);
+    root(`rm -rf ${FILLER}`);
   }
 }
 /** Com o aparelho cheio: se a casca diz que gravou, o arquivo tem de estar inteiro no disco. */
@@ -209,9 +216,11 @@ await prove(out, apart({
     return `${Buffer.from(BIG).length} bytes, ${((Date.now() - begin) / 1000).toFixed(1)} s com os toques`;
   },
   'por cima de um arquivo maior, não sobra nada do antigo': async () => {
-    await answers(await replace('ensaio-grande.csv', CSV), true);
-    isOnly('ensaio-grande.csv');
-    holds('ensaio-grande.csv', CSV);
+    await answers(await save('ensaio-longo.txt', BIG, 'text/plain'), true);
+    holds('ensaio-longo.txt', BIG);
+    await answers(await replace('ensaio-longo.txt', CSV), true);
+    isOnly('ensaio-longo.txt');
+    holds('ensaio-longo.txt', CSV);
   },
   'disco cheio com arquivo novo: diz que falta espaço, e não deixa pedaço': async () => {
     await whenFull(2_000, async () => {
@@ -221,10 +230,10 @@ await prove(out, apart({
   },
   'disco cheio por cima de um arquivo: ele fica lá, e a frase diz que ficou incompleto': async () => {
     await whenFull(2_000, async () => {
-      const at = await replace('ensaio.csv', BIG);
-      isOnly('ensaio.csv');
-      await refuses(at, 'ensaio.csv', BIG, `${FULL} ${LOST}`);
-      if (!exists('ensaio.csv')) throw new Error('o arquivo que já existia sumiu');
+      const at = await replace('ensaio.txt', BIG);
+      isOnly('ensaio.txt');
+      await refuses(at, 'ensaio.txt', BIG, `${FULL} ${LOST}`);
+      if (!exists('ensaio.txt')) throw new Error('o arquivo que já existia sumiu');
     });
   },
   'nuvem que recebe por um cano: o arquivo chega inteiro': async () => {
@@ -264,21 +273,21 @@ await prove(out, apart({
     holds('ensaio-depois.csv', CSV);
   },
   'encerrado com o seletor aberto, e por cima de um arquivo: não mexe nele': async () => {
-    holds('ensaio-depois.csv', CSV);
+    await answers(await save('ensaio-fica.txt', CSV, 'text/plain'), true);
     const kill = async () => {
       await sleep(1_500);
       const before = pid();
       root(`kill -9 ${before}`);
       return before;
     };
-    await request('ensaio-depois.csv', 'outro texto');
+    await request('ensaio-fica.txt', 'outro texto', 'text/plain');
     await isOpen();
     const before = await kill();
     await sleep(1_500);
-    await overwrite('ensaio-depois.csv');
+    await overwrite('ensaio-fica.txt');
     await until('o aplicativo não voltou', () => isFront() && pid() && pid() !== before, 30_000);
     await sleep(3_000);
-    isOnly('ensaio-depois.csv');
-    holds('ensaio-depois.csv', CSV);
+    isOnly('ensaio-fica.txt');
+    holds('ensaio-fica.txt', CSV);
   },
 }));
