@@ -103,7 +103,7 @@ pub fn TextField(
 }
 
 /// O máximo que se escreve num campo de quantidade.
-const MAX_QUANTITY: u32 = 9_999;
+pub(crate) const MAX_QUANTITY: u32 = 9_999;
 
 /// O que está escrito num campo de quantidade, se for um número que vale.
 pub(crate) fn typed_quantity(typed: &str) -> Option<u32> {

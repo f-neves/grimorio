@@ -1,5 +1,5 @@
-// Provas dos pedaços do programa: o do deck, o de "Trazer meus dados", o da coleção e os
-// comuns, com o que mais de um usa.
+// Provas dos pedaços do programa: o do deck, o de "Trazer meus dados", o da coleção, o de mudar
+// os locais dela e os comuns, com o que mais de um usa.
 // Cada comum é pedido junto com o primeiro que precisa dele, e uma vez só. Depois, os que não
 // chegam: ausentes, com a soma errada, sem fim, parados no meio do caminho e só devagar; e o
 // que confere a soma: sem o `crypto.subtle` e com o carregador adulterado. Por último, a página de uma montagem que já saiu do site, que não
@@ -30,6 +30,7 @@ async function find(kind) {
 const deck = await find('split-deck');
 const data = await find('split-data');
 const collection = await find('split-collection');
+const edit = await find('split-edit');
 const loader = files.find((file) => /^grimorio-web-wasm-split-.*\.js$/.test(file));
 if (!loader) throw new Error('não há carregador');
 /** Os comuns, com os pedaços que os usam: o carregador diz, num comentário antes de cada um. */
@@ -289,14 +290,14 @@ async function pick({ run, until }, action) {
 }
 const openList = (tab) => pick(tab, 'Importar lista');
 
-/** Quantas vezes cada pedaço é pedido. O `first` responde ao primeiro pedido do `faulty`. */
-function counter(first, faulty = data) {
-  const parts = { deck, data, collection };
+/** Quantas vezes cada pedaço é pedido. O `first` responde aos `times` primeiros pedidos do `faulty`. */
+function counter(first, faulty = data, times = 1) {
+  const parts = { deck, data, collection, edit };
   const asked = new Map([...Object.values(parts), ...commons].map(({ path }) => [path, 0]));
   const answer = (path, res) => {
     if (!asked.has(path)) return false;
     asked.set(path, asked.get(path) + 1);
-    if (path !== faulty.path || asked.get(path) > 1) return false;
+    if (path !== faulty.path || asked.get(path) > times) return false;
     return first(res) !== false;
   };
   /** Os pedidos de cada pedaço. Cada comum vem uma vez, se algum dos pedidos o usa. */
@@ -399,6 +400,154 @@ async function proveCollection(first) {
   if (!hasRun) throw new Error('não rodou');
 }
 
+/** Na página: fala com o banco por fora dela, e anota o que ela manda mudar nos locais. */
+const PLACES = `{
+  const { postMessage } = Worker.prototype;
+  const replies = new Map();
+  let bank;
+  let hear;
+  let next = 3_000_000_000;
+  globalThis.wrote = [];
+  const { set } = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage');
+  Object.defineProperty(Worker.prototype, 'onmessage', {
+    set(handler) {
+      hear = handler;
+      set.call(this, (event) => {
+        const [id, text] = Array.isArray(event.data) ? event.data : [];
+        if (replies.has(id)) replies.get(id)(text);
+        else handler(event);
+      });
+    },
+  });
+  Worker.prototype.postMessage = function (...args) {
+    const call = Array.isArray(args[0]) ? args[0][1] : undefined;
+    if (typeof call === 'string') bank = this;
+    if (/"(create|rename|reorder|delete)_location/.test(call)) wrote.push(call);
+    return postMessage.apply(this, args);
+  };
+  // O banco muda, e a página lê de novo.
+  globalThis.place = async (call) => {
+    const reply = await new Promise((ok) => {
+      next += 1;
+      replies.set(next, (text) => ok(JSON.parse(text)));
+      postMessage.call(bank, [next, JSON.stringify({ Collection: call })]);
+    });
+    for (const Status of ['Opening', 'Ready']) hear({ data: JSON.stringify({ Status }) });
+    return reply.Ok.id;
+  };
+  globalThis.windows = () => document.querySelectorAll('dialog[open]').length;
+  globalThis.tile = (name) => [...document.querySelectorAll('.deck-tile')].find((one) => one.querySelector('.deck-name').textContent === name);
+  globalThis.menu = (name) => tile(name)?.querySelector('button');
+  // Como o dedo: o foco vai para o botão.
+  globalThis.tap = (one) => { one.focus(); one.click(); };
+  globalThis.save = (text) => {
+    const input = document.querySelector('dialog[open] input');
+    input.value = text;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.form.requestSubmit();
+  };
+}`;
+
+/** A tela dos locais, com um: "Caixa A". */
+async function openPlaces(browser, origin) {
+  const tab = await openTab(browser, `${origin}/colecao`, PLACES);
+  await tab.until('o +', `document.querySelector('.fab')`);
+  await tab.run(`place({ create_location: { name: 'Caixa A' } }).then((id) => { globalThis.box = id; }); 0`);
+  await tab.until('o local', `globalThis.box && menu('Caixa A')`);
+  return tab;
+}
+
+/** O pedaço de mudar não chega: a coleção segue em uso, nada vai ao banco, e o foco volta. */
+async function proveEdit(first) {
+  let hasRun = false;
+  const { answer, expect } = counter(first, edit, 2);
+  await withChrome(dist, async (browser, origin) => {
+    const { run, until } = await openPlaces(browser, origin);
+    const check = async (what, expression) => {
+      if (!(await run(`Boolean(${expression})`))) throw new Error(what);
+    };
+    expect({ collection: 1 });
+    // Dois toques, e um em outro botão: vale o primeiro.
+    await run(`tap(menu('Caixa A')); menu('Caixa A').click(); document.querySelector('.fab').click()`);
+    await until('o erro na janela', `document.querySelector('dialog[open] .state.error')`);
+    await check('abriu mais de uma janela, ou outra', `windows() === 1 && document.querySelector('dialog[open] h2').textContent === 'Caixa A'`);
+    await check('a coleção saiu da tela', `menu('Caixa A')`);
+    await run(`${inWindow('Cancelar')}.click()`);
+    await until('a janela fechada, com o foco no botão', `!windows() && document.activeElement === menu('Caixa A')`);
+    await run(`tap(menu('Caixa A'))`);
+    await until('"Tentar de novo"', inWindow('Tentar de novo'));
+    expect({ collection: 1, edit: 2 });
+    await check('algo foi pedido ao banco', '!wrote.length');
+    await run(`${inWindow('Tentar de novo')}.click()`);
+    await until('o menu, com o foco', `document.activeElement.matches('dialog[open] .action')`);
+    await check('ordenar um local só', `!${inWindow('Ordenar locais')}`);
+    await run(`${inWindow('Renomear')}.click()`);
+    await until('o campo, com o nome e o foco', `document.activeElement.matches('dialog[open] input') && document.activeElement.value === 'Caixa A'`);
+    await run(`save('Caixa B')`);
+    await until('o nome novo, com o foco no botão', `!windows() && menu('Caixa B') && document.activeElement === menu('Caixa B')`);
+    await run(`tap(document.querySelector('.fab'))`);
+    await until('o campo vazio', `document.querySelector('dialog[open] input')?.value === ''`);
+    await run(`save('caixa b')`);
+    await until('de quem é o nome', `document.querySelector('.place-trouble')?.textContent.includes('"Caixa B"')`);
+    await check('o que se digitou sumiu', `document.querySelector('dialog[open] input').value === 'caixa b'`);
+    await run(`save('Caixa C')`);
+    await until('o local novo, com o foco nele', `!windows() && tile('Caixa C')?.contains(document.activeElement)`);
+    await check('pedidos demais ao banco', 'wrote.length === 2');
+    expect({ collection: 1, edit: 3 });
+    hasRun = true;
+  }, answer);
+  if (!hasRun) throw new Error('não rodou');
+}
+
+/** O que acontece enquanto o pedaço vem: depois que ele chega, nenhuma janela abre. */
+async function proveLateEdit(leave) {
+  let hasRun = false;
+  let release;
+  const isFree = new Promise((ok) => {
+    release = ok;
+  });
+  let count = 0;
+  const answer = async (path) => {
+    if (path === edit.path) {
+      count += 1;
+      await isFree;
+    }
+    return false;
+  };
+  await withChrome(dist, async (browser, origin) => {
+    try {
+      const tab = await openPlaces(browser, origin);
+      await tab.run(`tap(menu('Caixa A')); menu('Caixa A').click()`);
+      await tab.until('a janela à espera', `windows() === 1 && document.querySelector('dialog[open] .part-wait')`);
+      for (const deadline = Date.now() + TIMEOUT; !count && Date.now() < deadline; ) await sleep(50);
+      await leave(tab);
+      await tab.until('nenhuma janela', '!windows()');
+      release();
+      await sleep(1_500);
+      const found = await tab.run(`JSON.stringify([windows(), wrote.length])`);
+      if (found !== '[0,0]' || count !== 1) throw new Error(`janelas e pedidos ao banco: ${found}; do pedaço: ${count}`);
+      hasRun = true;
+    } finally {
+      release();
+    }
+  }, answer);
+  if (!hasRun) throw new Error('não rodou');
+}
+const late = {
+  desistir: async ({ run, until }) => {
+    await run(`${inWindow('Cancelar')}.click()`);
+    await until('o foco no botão', `!windows() && document.activeElement === menu('Caixa A')`);
+  },
+  'sair da tela': async ({ run, until }) => {
+    await run(`document.querySelector('.tab[data-home-tab], .sidebar-link[data-home-tab]').click()`);
+    await until('a tela dos decks', `location.pathname === '/' && document.querySelector('[data-new-deck]')`);
+  },
+  'o local sumir': async ({ run, until }) => {
+    await run('place({ delete_location: { location: box } }); 0');
+    await until('o local fora, com o foco no +', `!windows() && !tile('Caixa A') && document.activeElement?.matches('.fab')`);
+  },
+};
+
 /**
  * O deck e a janela pedem os comuns ao mesmo tempo, e cada um vem uma vez. E ninguém espera por
  * eles para pedir o seu: aqui o deck e os comuns só são entregues depois de pedidos todos.
@@ -459,6 +608,9 @@ const proofs = [
   ]),
   ['a coleção ausente', () => proveCollection(absent)],
   ['a coleção com a soma errada', () => proveCollection((res) => send(res, spoil(collection.bytes)))],
+  ['a mudança dos locais ausente', () => proveEdit(absent)],
+  ['a mudança dos locais com a soma errada', () => proveEdit((res) => send(res, spoil(edit.bytes)))],
+  ...Object.entries(late).map(([what, leave]) => [`${what} enquanto a mudança dos locais vem`, () => proveLateEdit(leave)]),
   ['os dados ausentes', () => proveList(absent)],
   ['os dados com a soma errada', () => proveList((res) => send(res, spoil(data.bytes)))],
   ['os dados no lugar errado', () => proveList((res) => send(res, commons[0].bytes))],

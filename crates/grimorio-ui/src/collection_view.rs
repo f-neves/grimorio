@@ -1,12 +1,12 @@
 //! A coleção: os locais, e as cartas de cada um.
 
-use std::{rc::Rc, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
 
 use grimorio_core::{
     card_filter::CardFilter,
     card_meta::TypeGroup,
     card_sort::SortMode,
-    collection::{CollectionCard, CollectionStore, Location, Place, Shelves, Totals},
+    collection::{CollectionCard, CollectionStore, Location, LocationId, Place, Shelves, Totals},
     csv::{CardCondition, CardFinish},
     storage::{Reply, StoreError},
     tags::{TagKey, loose_label},
@@ -30,12 +30,28 @@ use crate::{
     filters::{color_buttons, flip, focus_search, mark_button},
     icons,
     images::{NORMAL, SMALL, card_image},
+    modal::Modal,
     parts::{Button, ButtonKind, EmptyState, ErrorState, Icon, Loading},
     row_window::{
-        density, focus_in_place, keyed, measure, most_lines, row_window, top_of, window_height,
+        Held, density, focus_in_place, held_line, keyed, measure, most_lines, row_window, top_of,
+        window_height,
     },
     shell::{ScreenHeader, Tabs},
 };
+
+mod act;
+mod change;
+mod place_name;
+mod place_order;
+pub(crate) mod place_work;
+mod places;
+
+use act::{
+    Target, close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button,
+    undo_bar, unpick_changed, viewer_panel, watch_typed,
+};
+use change::{Away, Edits, focus_bar};
+use places::{PlaceWindow, create_button, menu_button, place_window};
 
 /// Quanto esperar para reler a lista que envelheceu enquanto vinha.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -187,6 +203,7 @@ pub(crate) fn collection_view(
         },
         |put| put(),
     );
+    Edits::connect(stores.cards.clone(), changes);
     match place {
         None => shelves_screen(shelves, tries),
         Some(place) => {
@@ -288,6 +305,7 @@ fn tag_label(labels: Labels, key: &str) -> String {
 }
 
 fn shelves_screen(shelves: RwSignal<Found<Shelves>>, tries: RwSignal<u32>) -> AnyView {
+    let window = PlaceWindow::new(shelves);
     // Reler e achar o mesmo não refaz os blocos: o foco sairia do lugar.
     let shown = Memo::new(move |_| match shelves.get() {
         Found::Ready(shelves, _) => Found::Ready(shelves, None),
@@ -317,17 +335,19 @@ fn shelves_screen(shelves: RwSignal<Found<Shelves>>, tries: RwSignal<u32>) -> An
             }
             .into_any()
         }
-        Found::Ready(shelves, _) => shelf_grid(&shelves),
+        Found::Ready(shelves, _) => shelf_grid(&shelves, window),
     };
     view! {
         <ScreenHeader title="Coleção"/>
         <Tabs/>
         <div class="content">{inside} {old_notice(Box::new(error), tries)}</div>
+        {create_button(window)}
+        {place_window(window)}
     }
     .into_any()
 }
 
-fn shelf_grid(shelves: &Shelves) -> AnyView {
+fn shelf_grid(shelves: &Shelves, window: PlaceWindow) -> AnyView {
     let Shelves {
         locations,
         unplaced,
@@ -337,7 +357,13 @@ fn shelf_grid(shelves: &Shelves) -> AnyView {
     } = shelves;
     let location = |location: &Location| {
         let cover = location.cover.as_ref().or(location.priciest.as_ref());
-        shelf(&location.id.0, &location.name, cover, location.totals)
+        shelf(
+            &location.id.0,
+            &location.name,
+            cover,
+            location.totals,
+            Some(menu_button(window, location)),
+        )
     };
     view! {
         <p class="deck-hint">{describe(*all)} " · " {different(*all)}</p>
@@ -352,8 +378,8 @@ fn shelf_grid(shelves: &Shelves) -> AnyView {
                 }
             })}
         <ul class="deck-grid">
-            {shelf(EVERYWHERE, "Toda a coleção", all_priciest.as_ref(), *all)}
-            {shelf(UNPLACED, "Sem local", unplaced_priciest.as_ref(), *unplaced)}
+            {shelf(EVERYWHERE, "Toda a coleção", all_priciest.as_ref(), *all, None)}
+            {shelf(UNPLACED, "Sem local", unplaced_priciest.as_ref(), *unplaced, None)}
             {locations.iter().map(location).collect_view()}
         </ul>
     }
@@ -385,11 +411,17 @@ fn picture(class: &'static str, src: Memo<Option<String>>) -> AnyView {
     image.into_any()
 }
 
-fn shelf(address: &str, name: &str, cover: Option<&String>, totals: Totals) -> AnyView {
+fn shelf(
+    address: &str,
+    name: &str,
+    cover: Option<&String>,
+    totals: Totals,
+    button: Option<AnyView>,
+) -> AnyView {
     let cover = cover.and_then(|printing| card_image(printing, NORMAL, false));
     let cover = picture("deck-cover", Memo::new(move |_| cover.clone()));
     view! {
-        <li class="deck-tile">
+        <li class="deck-tile" data-key=address.to_owned()>
             <a class="deck-link" href=format!("/colecao/{address}")>
                 {cover}
                 <span class="deck-info">
@@ -397,6 +429,7 @@ fn shelf(address: &str, name: &str, cover: Option<&String>, totals: Totals) -> A
                     <span class="deck-numbers">{describe(totals)}</span>
                 </span>
             </a>
+            {button}
         </li>
     }
     .into_any()
@@ -427,7 +460,6 @@ struct Look {
 #[derive(Clone, Copy)]
 struct Screen {
     read: RwSignal<Found<Cards>>,
-    shelves: RwSignal<Found<Shelves>>,
     labels: Labels,
     /// A lista é a da coleção inteira, e cada linha diz o local?
     says_place: bool,
@@ -440,9 +472,57 @@ struct Screen {
     /// Onde a página estava quando o dedo desceu, e se ela andou desde então.
     pressed: StoredValue<(f64, bool)>,
     viewer: StoredValue<Viewer>,
+    edits: StoredValue<Edits>,
+    /// A linha com o "− n +" aberto.
+    stepping: RwSignal<Option<String>>,
+    /// A seleção de várias, que o voltar desfaz.
+    picking: Modal,
+    picked: RwSignal<BTreeSet<String>>,
+    /// A janela de mover, com a que cria um local para onde ir, e o que ela move.
+    moving: StoredValue<(Modal, PlaceWindow)>,
+    target: RwSignal<Target>,
 }
 
 impl Screen {
+    fn edits(self) -> Edits {
+        self.edits.get_value()
+    }
+
+    fn moving(self) -> Modal {
+        self.moving.get_value().0
+    }
+
+    fn places(self) -> PlaceWindow {
+        self.moving.get_value().1
+    }
+
+    /// A linha, também a que saiu da lista com a carta ampliada.
+    fn card(self, id: &str) -> Option<CollectionCard> {
+        let read = self.read.read();
+        let here = ready(&read).and_then(|cards| cards.find(id).cloned());
+        here.or_else(|| {
+            let away = self.edits().away.read();
+            let away = away.as_ref().filter(|away| away.card.id.0 == id);
+            away.map(|away| away.card.clone())
+        })
+    }
+
+    fn place_name(self, id: Option<&LocationId>) -> Option<String> {
+        let shelves = self.edits().shelves;
+        let shelves = shelves.read();
+        let mut locations = ready(&shelves)?.locations.iter();
+        let location = locations.find(|location| Some(&location.id) == id)?;
+        Some(location.name.clone())
+    }
+
+    /// A linha mais perto de onde esta estava, se ela saiu.
+    fn near(self, id: &str) -> Option<(usize, usize)> {
+        let order = self.viewer.get_value().order();
+        let at = order.iter().position(|other| other == id)?;
+        let mut near = order[at..].iter().chain(order[..at].iter().rev());
+        near.find_map(|id| self.spot(id))
+    }
+
     fn has_filters(self) -> bool {
         *self.filter.read() != CardFilter::default() || *self.marks.read() != Marks::default()
     }
@@ -466,7 +546,7 @@ impl Screen {
         let listed = self.listed.read_untracked();
         let read = self.read.read_untracked();
         let cards = ready(&read)?;
-        let at = cards.cards.iter().position(|card| card.id.0 == id)?;
+        let at = cards.all.iter().position(|card| card.id.0 == id)?;
         let mut sections = listed.sections.iter().enumerate();
         sections.find_map(|(section, part)| {
             let place = part.cards.iter().position(|other| *other == at)?;
@@ -530,7 +610,9 @@ impl Screen {
             return;
         }
         let target = event.target().and_then(|target| target.dyn_into().ok());
-        let line = target.and_then(|target: web_sys::Element| target.closest(".line").ok()?);
+        // Num campo, elas são dele.
+        let target = target.filter(|target: &web_sys::Element| target.tag_name() != "INPUT");
+        let line = target.and_then(|target| target.closest(".line").ok()?);
         let Some(id) = line.and_then(|line| line.get_attribute("data-key")) else {
             return;
         };
@@ -624,10 +706,36 @@ fn list_of(
         }
         let is_open = look.read().unsure.unwrap_or(opened.get_value() == now);
         match ready(&read.read()) {
-            Some(cards) => listed(found, &cards.cards, is_open, most.get()),
+            Some(cards) => listed(found, &cards.all, is_open, most.get()),
             None => Listed::default(),
         }
     })
+}
+
+/// Troca a lista sem tirar de onde está a linha que se olha.
+fn in_place(screen: StoredValue<Option<Screen>>, put: &dyn Fn()) {
+    let is_down = window().scroll_y().is_ok_and(|y| y > 0.0);
+    let screen_now = screen.try_get_value().flatten();
+    // A linha em que se muda a quantidade não foge do dedo, se a ordem é por ela. Com a carta
+    // ampliada por cima da lista não há linha à vista, e a que vale é a da carta.
+    let held = screen_now.and_then(|screen| {
+        let is_viewed = untrack(|| screen.viewer.get_value().is_open());
+        let at = screen.edits().at;
+        let id = is_viewed.then(|| at.get_untracked());
+        let id = id.or_else(|| screen.stepping.get_untracked())?;
+        let top = screen.top(screen.spot(&id)?)?;
+        Some((id, top))
+    });
+    let before = held.or_else(|| first_line().filter(|_| is_down));
+    put();
+    let Some((id, top)) = before else { return };
+    request_animation_frame(move || {
+        let screen = screen.try_get_value().flatten();
+        let now = screen.and_then(|screen| screen.top(screen.spot(&id)?));
+        if let Some(now) = now.filter(|now| (now - top).abs() > 1.0) {
+            window().scroll_by_with_x_and_y(0.0, now - top);
+        }
+    });
 }
 
 fn place_screen(
@@ -643,33 +751,39 @@ fn place_screen(
     let wanted = place.clone();
     // Quem está no meio da lista continua na mesma carta quando a segunda leitura chega.
     let screen = StoredValue::new(None::<Screen>);
-    let keep = move |put: &dyn Fn()| {
-        let is_down = window().scroll_y().is_ok_and(|y| y > 0.0);
-        let before = first_line().filter(|_| is_down);
-        put();
-        let Some((id, top)) = before else { return };
-        request_animation_frame(move || {
-            let screen = screen.try_get_value().flatten();
-            let now = screen.and_then(|screen| screen.top(screen.spot(&id)?));
-            if let Some(now) = now.filter(|now| (now - top).abs() > 1.0) {
-                window().scroll_by_with_x_and_y(0.0, now - top);
-            }
-        });
-    };
+    let keep = move |put: &dyn Fn()| in_place(screen, put);
     // Também depois da leitura boa que segue uma velha: algo pode ter mudado entre as duas.
     let was_late = StoredValue::new(false);
+    let since = StoredValue::new(Vec::new());
+    let fresh = RwSignal::new(Some(changes.lost.get_untracked()));
+    let reader = StoredValue::new(None::<Edits>);
+    let mine = StoredValue::new(place.clone());
     let read = reading(
         changes,
         again(changes, tries),
         move || {
+            since.set_value(Vec::new());
+            let lost = changes.lost.get_untracked();
             let reply = store.with_value(|store| store.cards(wanted.clone()));
             Box::pin(async move {
                 let read = reply.await?;
                 if read.is_outdated || was_late.get_value() {
                     late.update(|late| *late += 1);
                 }
+                if let Some(edits) = reader.get_value() {
+                    edits.read_away(store.get_value()).await?;
+                }
                 was_late.set_value(read.is_outdated);
-                Ok((Cards::new(read.cards), read.is_outdated))
+                fresh.set(Some(lost));
+                let mut cards = Cards::new(read.cards);
+                // Ela pode ser de antes do que se gravou enquanto vinha, ou enquanto vinha a
+                // ampliada. O que ela já tem não muda.
+                since.with_value(|since: &Vec<_>| {
+                    for written in since {
+                        cards = mine.with_value(|place| cards.changed(written, place));
+                    }
+                });
+                Ok((cards, read.is_outdated))
             })
         },
         keep,
@@ -687,10 +801,19 @@ fn place_screen(
     });
     let line = RwSignal::new(FIRST_LINE);
     let list = list_of(read, filter, marks, look, line);
-    let viewer = viewer_of(read, list);
-    let this = Screen {
+    let edits = Edits::new(
         read,
         shelves,
+        place.clone(),
+        Arc::new(keep),
+        since,
+        (tries, fresh),
+        changes,
+    );
+    reader.set_value(Some(edits));
+    let viewer = viewer_of(edits, list);
+    let this = Screen {
+        read,
         labels,
         says_place,
         filter,
@@ -700,13 +823,37 @@ fn place_screen(
         line,
         pressed: StoredValue::new((0.0, false)),
         viewer: StoredValue::new(viewer),
+        edits: StoredValue::new(edits),
+        stepping: RwSignal::new(None),
+        picking: Modal::new(),
+        picked: RwSignal::new(BTreeSet::new()),
+        moving: StoredValue::new((Modal::new(), PlaceWindow::new(shelves))),
+        target: RwSignal::new(Target::default()),
     };
     screen.set_value(Some(this));
-    viewer.on_closed(move |id| match this.spot(&id) {
-        Some(spot) => this.focus(spot),
-        None => focus_search(),
-    });
+    on_viewer_closed(this);
+    close_steps(this);
+    unpick_changed(this);
+    watch_typed(this);
+    drop_loose_taps();
     draw(this, place, tries)
+}
+
+/// Com a carta fechada, o foco vai para a linha dela, para a que ficou no lugar ou, se ela saiu da
+/// coleção, para a barra do desfazer.
+fn on_viewer_closed(this: Screen) {
+    let edits = this.edits();
+    let viewer = this.viewer.get_value();
+    viewer.on_closed(move |id| {
+        let has_done = edits.done.with_untracked(Option::is_some);
+        let is_gone = has_done && untrack(|| this.card(&id)).is_none();
+        match this.near(&id).filter(|_| !is_gone) {
+            Some(spot) => this.focus(spot),
+            None if has_done => focus_bar(),
+            None => focus_search(),
+        }
+        edits.away.set(None);
+    });
 }
 
 /// Os números do lugar, e o nome. `None` no nome se o local não existe.
@@ -745,19 +892,15 @@ fn totals_and_name(
 }
 
 fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
-    let Screen {
-        read,
-        shelves,
-        pressed,
-        ..
-    } = screen;
+    let Screen { read, pressed, .. } = screen;
+    let shelves = screen.edits().shelves;
     let (totals, name) = totals_and_name(place, shelves);
     // A lista não se refaz a cada leitura nem a cada tecla: só o que muda nela.
     let shown = Memo::new(move |_| match &*read.read() {
         _ if name.read().is_none() => Shown::Gone,
         Found::Loading => Shown::Loading,
         Found::Failed(error) => Shown::Failed(error.clone()),
-        Found::Ready(cards, _) if cards.cards.is_empty() => Shown::Empty,
+        Found::Ready(cards, _) if cards.all.is_empty() => Shown::Empty,
         Found::Ready(..) if screen.listed.read().sections.is_empty() => Shown::NothingFound,
         Found::Ready(..) => Shown::Cards,
     });
@@ -821,7 +964,14 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
                 {old_notice(Box::new(error), tries)}
             </div>
         </div>
-        <CardViewer viewer=screen.viewer.get_value()/>
+        {move || (!screen.picking.is_open()).then(|| undo_bar(screen))}
+        {move || screen.picking.is_open().then(|| pick_bar(screen))}
+        <CardViewer
+            viewer=screen.viewer.get_value()
+            more=Callback::new(move |()| viewer_panel(screen))
+        />
+        {move_dialog(screen)}
+        {place_window(screen.places())}
         <p class="unseen found" role="status">
             {said}
         </p>
@@ -858,7 +1008,7 @@ fn panel(screen: Screen, totals: Memo<Option<Totals>>) -> AnyView {
     let is_open = RwSignal::new(false);
     let kinds = Memo::new(move |_| {
         let read = read.read();
-        ready(&read).map_or_else(Kinds::default, |cards| kinds(&cards.cards))
+        ready(&read).map_or_else(Kinds::default, |cards| kinds(&cards.all))
     });
     let numbers = move || {
         let totals = totals.get()?;
@@ -899,7 +1049,7 @@ fn panel(screen: Screen, totals: Memo<Option<Totals>>) -> AnyView {
     };
     view! {
         <p class="deck-hint">{numbers}</p>
-        <div>{pending_button}</div>
+        <div class="chips">{pending_button} {pick_button(screen)}</div>
         <div class="search-row" role="group" aria-label="Busca e filtros" tabindex="-1">
             <input
                 class="field"
@@ -1113,8 +1263,8 @@ fn kind_choices(screen: Screen, kinds: &Kinds) -> AnyView {
         .into_any()
 }
 
-fn viewer_of(read: RwSignal<Found<Cards>>, listed: Memo<Listed>) -> Viewer {
-    let at = RwSignal::new(String::new());
+fn viewer_of(edits: Edits, listed: Memo<Listed>) -> Viewer {
+    let Edits { read, at, away, .. } = edits;
     // Só se calcula com a carta aberta.
     let order = Memo::new(move |old: Option<&Vec<String>>| {
         let (read, listed) = (read.read(), listed.read());
@@ -1123,20 +1273,24 @@ fn viewer_of(read: RwSignal<Found<Cards>>, listed: Memo<Listed>) -> Viewer {
         };
         let places = listed.sections.iter().flat_map(|section| &section.cards);
         let mut order: Vec<String> = places
-            .filter_map(|at| Some(cards.cards.get(*at)?.id.0.clone()))
+            .filter_map(|at| Some(cards.all.get(*at)?.id.0.clone()))
             .collect();
         // A carta à vista que saiu da lista fica onde estava, até a pessoa andar ou fechar.
         let at = at.read();
+        let away = away.read();
+        // A que se juntou a outra, de outro local, tinha outra chave.
+        let was = away.as_ref().map(|away| &away.was);
         if !order.contains(&*at)
-            && let Some(last) = old.and_then(|old| old.iter().position(|id| *id == *at))
+            && let Some(last) =
+                old.and_then(|old| old.iter().position(|id| *id == *at || Some(id) == was))
         {
             order.insert(last.min(order.len()), at.clone());
         }
         order
     });
     let viewer = Viewer::new_at(at, order, move |key| {
-        let read = read.read();
-        let card = ready(&read)?.find(&key)?;
+        let (read, away) = (read.read(), away.read());
+        let card = find_card(&read, away.as_ref(), &key)?;
         Some(ViewedCard {
             name: card.name.clone(),
             printing: card.printing.as_ref().map(|card| card.id.clone()),
@@ -1145,8 +1299,19 @@ fn viewer_of(read: RwSignal<Found<Cards>>, listed: Memo<Listed>) -> Viewer {
     });
     // A que saiu da coleção fecha: outra no lugar dela enganaria.
     Effect::new(move || {
+        let (read, away) = (read.read(), away.read());
+        // Fora da lista só fica a que se vê: quem anda ou abre outra a deixa.
+        if away
+            .as_ref()
+            .is_some_and(|away| away.card.id.0 != *at.read())
+        {
+            drop(away);
+            edits.away.set(None);
+            return;
+        }
         if viewer.is_open()
-            && ready(&read.read()).is_some_and(|cards| cards.find(&at.read()).is_none())
+            && ready(&read).is_some()
+            && find_card(&read, away.as_ref(), &at.read()).is_none()
         {
             viewer.close();
         }
@@ -1154,9 +1319,20 @@ fn viewer_of(read: RwSignal<Found<Cards>>, listed: Memo<Listed>) -> Viewer {
     viewer
 }
 
+/// A carta desta chave, na lista ou já fora dela.
+fn find_card<'a>(
+    read: &'a Found<Cards>,
+    away: Option<&'a Away>,
+    key: &str,
+) -> Option<&'a CollectionCard> {
+    let here = ready(read).and_then(|cards| cards.find(key));
+    here.or_else(|| Some(&away.filter(|away| away.card.id.0 == key)?.card))
+}
+
 fn card_lists(screen: Screen) -> AnyView {
     let sample = NodeRef::<html::Div>::new();
     measure(sample, screen.line);
+    let held = held_line();
     let titles = move || {
         let listed = screen.listed.read();
         let sections = listed.sections.iter();
@@ -1170,7 +1346,7 @@ fn card_lists(screen: Screen) -> AnyView {
             let mut titles = listed.sections.iter().map(|section| section.title);
             titles.find(|title| *title == key)
         };
-        title.map(|title| card_list(screen, title)).into_any()
+        title.map(|title| card_list(screen, title, held)).into_any()
     };
     let cut = move || {
         let count = describe(screen.listed.read().cut?);
@@ -1185,19 +1361,20 @@ fn card_lists(screen: Screen) -> AnyView {
     // O número mais largo é o que deixa menos espaço às marcas.
     let quantity = move || {
         let read = screen.read.read();
-        ready(&read)?.cards.iter().map(|card| card.quantity).max()
+        ready(&read)?.all.iter().map(|card| card.quantity).max()
     };
     // Todas as marcas que uma linha pode ter, cada uma na sua forma mais larga.
     let marks = mark_pieces(vec!["Etched", "DMG", "Proxy", "Troca"]);
     view! {
         <div class="line-sample" node_ref=sample aria-hidden="true">
-            <div class="card-open">
+            <div class="card-line"><div class="card-open">
                 <span class="card-thumb"></span>
                 <span class="card-text">
                     <span class="card-name">"Ág"</span>
                     <span class="line-tags">"Ág"</span>
                     <span class="card-meta">{marks}</span>
                 </span>
+                </div>
                 <span class="card-quantity">{quantity}</span>
             </div>
         </div>
@@ -1208,7 +1385,7 @@ fn card_lists(screen: Screen) -> AnyView {
 }
 
 /// Um trecho da lista. O das incertas abre e fecha.
-fn card_list(screen: Screen, title: &'static str) -> AnyView {
+fn card_list(screen: Screen, title: &'static str, held: Held) -> AnyView {
     let Screen {
         read,
         listed,
@@ -1249,14 +1426,14 @@ fn card_list(screen: Screen, title: &'static str) -> AnyView {
         screen.with_section(title, |section| {
             let places = section.cards.get(places).unwrap_or_default().iter();
             places
-                .filter_map(|at| Some(cards.cards.get(*at)?.id.0.clone()))
+                .filter_map(|at| Some(cards.all.get(*at)?.id.0.clone()))
                 .collect()
         })
     };
     let find = move |key: &str| {
         let read = read.read();
         let cards = ready(&read)?;
-        let at = cards.cards.iter().position(|card| card.id.0 == key)?;
+        let at = cards.all.iter().position(|card| card.id.0 == key)?;
         screen.with_section(title, |section| {
             section.cards.iter().position(|other| *other == at)
         })
@@ -1267,7 +1444,7 @@ fn card_list(screen: Screen, title: &'static str) -> AnyView {
             {row_window(
                 title,
                 count,
-                line,
+                (line, held),
                 keys,
                 find,
                 move || listed.track(),
@@ -1331,11 +1508,12 @@ fn thumb(card: Memo<Option<CollectionCard>>) -> AnyView {
 fn card_line(screen: Screen, id: String) -> AnyView {
     let Screen {
         read,
-        shelves,
         labels,
         says_place,
         pressed,
         viewer,
+        picking,
+        picked,
         ..
     } = screen;
     let mine = id.clone();
@@ -1348,9 +1526,7 @@ fn card_line(screen: Screen, id: String) -> AnyView {
     let place = move || {
         let card = card.read();
         let id = card.as_ref()?.location.as_ref().filter(|_| says_place)?;
-        let shelves = shelves.read();
-        let mut locations = ready(&shelves)?.locations.iter();
-        Some(locations.find(|location| location.id == *id)?.name.clone())
+        screen.place_name(Some(id))
     };
     let tags = move || {
         let card = card.read();
@@ -1384,24 +1560,43 @@ fn card_line(screen: Screen, id: String) -> AnyView {
         }
         Some(pieces(parts))
     };
+    let (mine, number) = (id.clone(), line_number(screen, id.clone(), card));
+    let is_picked = Memo::new(move |_| picking.is_open() && picked.read().contains(&mine));
     let open = move |event: ev::MouseEvent| {
         // Um arrasto que o navegador contou como toque: a lista andou embaixo do dedo.
         let (top, has_moved) = pressed.get_value();
         let is_still = !has_moved && (scroll_top() - top).abs() < STILL;
-        if event.detail() == 0 || is_still {
+        if event.detail() != 0 && !is_still {
+            return;
+        }
+        if untrack(|| picking.is_open()) {
+            picked.update(|picked| {
+                if !picked.remove(&id) {
+                    picked.insert(id.clone());
+                }
+            });
+        } else {
             viewer.get_value().open(id.clone());
         }
     };
     view! {
-        <button type="button" class="card-open" aria-label=spoken on:click=open>
+        <div class="card-line" class:picked=is_picked>
+        <button
+            type="button"
+            class="card-open"
+            aria-label=spoken
+            aria-pressed=move || picking.is_open().then(|| is_picked.get().to_string())
+            on:click=open
+        >
             {thumb(card)}
             <span class="card-text">
                 <span class="card-name">{move || card.read().as_ref().map(|card| card.name.clone())}</span>
                 <span class="line-tags">{below}</span>
                 <span class="card-meta">{marks}</span>
             </span>
-            <span class="card-quantity">{move || card.read().as_ref().map(|card| card.quantity)}</span>
         </button>
+        {number}
+        </div>
     }
     .into_any()
 }
