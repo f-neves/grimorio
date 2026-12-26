@@ -57,7 +57,21 @@ pub(super) enum Change {
     Move(Vec<CollectionCardId>, Option<LocationId>),
     /// Só parte das cópias.
     Split(SomeCopies, Option<LocationId>),
+    /// O que as cartas são: condição, acabamento, edição, etiquetas, proxy e troca.
+    Remake(Arc<dyn Remake>),
     Undo(CollectionUndo),
+}
+
+/// Uma mudança do que as cartas são. Quem a faz está no pedaço de mudar a coleção.
+pub(crate) trait Remake: Send + Sync {
+    fn send(&self, store: &dyn CollectionStore) -> Reply<CollectionWritten>;
+    /// O que dizer se falhar.
+    fn title(&self) -> &'static str;
+    fn cards(&self) -> &[CollectionCard];
+    /// Como a linha fica, se muda inteira.
+    fn after(&self, card: &CollectionCard) -> CollectionCard;
+    /// Está no que o banco tem agora? Como em [`Change::landed`].
+    fn landed(&self, now: &[CollectionCard]) -> Option<bool>;
 }
 
 impl Change {
@@ -67,6 +81,7 @@ impl Change {
             Self::Remove(cards) => store.remove_cards(cards),
             Self::Move(cards, to) => store.move_cards(cards, to),
             Self::Split(some, to) => store.move_copies(vec![some], to),
+            Self::Remake(remake) => remake.send(store),
             Self::Undo(undo) => store.restore(undo),
         }
     }
@@ -77,6 +92,7 @@ impl Change {
             Self::Count { .. } => "Não consegui mudar a quantidade",
             Self::Remove(_) => "Não consegui remover",
             Self::Move(..) | Self::Split(..) => "Não consegui mover",
+            Self::Remake(remake) => remake.title(),
             Self::Undo(_) => "Não consegui desfazer",
         }
     }
@@ -87,6 +103,7 @@ impl Change {
             Self::Count { card, .. } => vec![card],
             Self::Remove(cards) | Self::Move(cards, _) => cards.iter().collect(),
             Self::Split(some, ..) => vec![&some.card],
+            Self::Remake(remake) => remake.cards().iter().map(|card| &card.id).collect(),
             Self::Undo(undo) => undo.lines.keys().collect(),
         };
         ids.into_iter().map(|id| id.0.clone()).collect()
@@ -100,9 +117,24 @@ impl Change {
         }
     }
 
+    /// Como fica a linha que vai inteira, para a achar se ela se juntou a outra.
+    fn after(&self, card: &CollectionCard) -> Option<CollectionCard> {
+        match self {
+            Self::Move(_, to) => Some(CollectionCard {
+                location: to.clone(),
+                ..card.clone()
+            }),
+            Self::Remake(remake) => Some(remake.after(card)),
+            _ => None,
+        }
+    }
+
     /// A mudança está no que o banco tem agora? `None` se não dá para dizer: só vale o que bate por
     /// inteiro, na origem e no destino.
     fn landed(&self, was: &Was, now: &[CollectionCard]) -> Option<bool> {
+        if let Self::Remake(remake) = self {
+            return remake.landed(now);
+        }
         let lines = by_key(now);
         let find = |id: &CollectionCardId| lines.get(&*id.0).copied().flatten();
         let in_place = |place: &Option<LocationId>| -> u64 {
@@ -114,7 +146,7 @@ impl Change {
             let before = copies_in(was.shelves.as_ref()?, place.as_ref())?;
             in_place(place).checked_sub(before)
         };
-        let mut places = was.lines.iter().map(|line| &line.location);
+        let mut places = was.lines.iter().map(|line| &line.0.location);
         let is_untouched = !was.lines.is_empty()
             && was.lines.iter().all(|line| line.is_still(&lines))
             && places.all(|place| gained(place) == Some(0))
@@ -129,18 +161,18 @@ impl Change {
             // A que se juntou a outra também saiu.
             Self::Move(ids, to) => {
                 let is_there = |id| find(id).is_none_or(|card| card.location == *to);
-                let moved = was.lines.iter().filter(|line| line.location != *to);
-                let moved = moved.map(|line| u64::from(line.quantity)).sum();
+                let moved = was.lines.iter().filter(|line| line.0.location != *to);
+                let moved = moved.map(|line| u64::from(line.0.quantity)).sum();
                 ids.iter().all(is_there) && gained(to) == Some(moved)
             }
             Self::Split(some, to) => {
-                let had = was.lines.first().map(|line| line.quantity);
+                let had = was.lines.first().map(|line| line.0.quantity);
                 let left = find(&some.card).map(|card| card.quantity);
                 had.and_then(|had| had.checked_sub(some.quantity)) == left
                     && gained(to) == Some(some.quantity.into())
             }
             // Só o banco sabe o que há num desfazer, e ele o esquece se cai.
-            Self::Undo(_) => false,
+            Self::Remake(_) | Self::Undo(_) => false,
         };
         has_landed.then_some(true)
     }
@@ -154,26 +186,23 @@ impl Change {
     }
 }
 
-/// Uma linha que a mudança cita, como estava antes dela.
+/// Uma linha que a mudança cita, como estava antes dela. Sem o que muda quando a ficha chega.
 #[derive(Clone, PartialEq)]
-pub(super) struct Line {
-    id: CollectionCardId,
-    quantity: u32,
-    location: Option<LocationId>,
-}
+pub(super) struct Line(CollectionCard);
 
 impl Line {
     pub(super) fn of(card: &CollectionCard) -> Self {
-        Self {
-            id: card.id.clone(),
-            quantity: card.quantity,
-            location: card.location.clone(),
-        }
+        Self(CollectionCard {
+            name: String::new(),
+            oracle_id: None,
+            printing: None,
+            ..card.clone()
+        })
     }
 
     /// Entre as linhas de agora, ela está igual?
     fn is_still(&self, now: &BTreeMap<&str, Option<&CollectionCard>>) -> bool {
-        let now = now.get(&*self.id.0).copied().flatten();
+        let now = now.get(&*self.0.id.0).copied().flatten();
         now.is_some_and(|now| Self::of(now) == *self)
     }
 }
@@ -561,7 +590,7 @@ impl Edits {
         };
         // Também a ampliada, que pode não ser dela.
         let mut removed = vec![CollectionCardId(self.at.get_untracked())];
-        removed.extend(ask.was.iter().map(|line| line.id.clone()));
+        removed.extend(ask.was.iter().map(|line| line.0.id.clone()));
         removed.retain(|id| seen.cards.iter().all(|card| card.id != *id));
         let written = CollectionWritten {
             changed: seen.cards.clone(),
@@ -653,11 +682,9 @@ impl Edits {
         let back = undone.and_then(|viewed| find(&|other| other.id.0 == viewed.before));
         let mine = || find(&|other| other.id == card.id);
         let twin = || {
-            let Change::Move(_, to) = &ask.change else {
-                return None;
-            };
+            let after = ask.change.after(&card)?;
             let is_gone = written.removed.contains(&card.id);
-            find(&|other| is_gone && other.location == *to && is_same(other, &card))
+            find(&|other| is_gone && other.location == after.location && is_same(other, &after))
         };
         let Some(now) = back.or_else(mine).or_else(twin) else {
             // Saiu da coleção: a ampliada fecha, também a que já estava em outro local.
@@ -963,7 +990,7 @@ impl Ask {
                     card: line, from, ..
                 } if line == card => {
                     *from = now;
-                    ask.was.iter_mut().for_each(|line| line.quantity = now);
+                    ask.was.iter_mut().for_each(|line| line.0.quantity = now);
                     landed == Some(true)
                 }
                 _ => true,

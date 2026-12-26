@@ -1021,6 +1021,12 @@ select.field {
   box-shadow: inset 0 0 0 1px var(--color-gold);
 }
 
+/* A etiqueta que só algumas das cartas têm. */
+.chip[aria-pressed="mixed"] {
+  border-style: dashed;
+  border-color: var(--color-gold);
+}
+
 .card-list {
   display: flex;
   flex-direction: column;
@@ -1057,7 +1063,7 @@ select.field {
   /* Quem segura a posição quando a lista muda é a tela. */
   overflow-anchor: none;
   /* Espaço para a barra de baixo não cobrir a última linha. */
-  padding-bottom: 96px;
+  padding-bottom: 112px;
 }
 
 .card-line {
@@ -1341,6 +1347,15 @@ select.field {
   text-align: center;
 }
 
+/* Os três numa linha, também em 360 px. */
+.card-change .dialog-buttons {
+  justify-content: center;
+}
+
+.card-change .dialog-buttons .button {
+  padding-inline: var(--space-md);
+}
+
 .card-change .undo-bar {
   align-self: stretch;
   /* A carta não anda quando a mudança é gravada. */
@@ -1493,8 +1508,20 @@ select.field {
   margin: 0;
 }
 
-.pick-bar:has(p) {
+.card-picks {
   flex-wrap: wrap;
+}
+
+/* Os quatro botões não cabem numa linha. */
+@media (max-width: 479px) {
+  .card-picks {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .card-picks p {
+    grid-column: 1 / -1;
+  }
 }
 
 .undo-bar {
@@ -1975,7 +2002,8 @@ body:has(dialog[open]) .shell-notices {
 }
 
 .found-cards:focus,
-.card-choice:focus {
+.card-choice:focus,
+.edition-form:focus {
   outline: none;
 }
 
@@ -2072,6 +2100,17 @@ body:has(dialog[open]) .shell-notices {
   flex: 1;
 }
 
+/* O que as cartas têm agora, ao lado do nome. */
+.action-value {
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
+  color: var(--color-text-dim);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .action + .action {
   border-top: 1px solid var(--color-border);
 }
@@ -2080,7 +2119,7 @@ body:has(dialog[open]) .shell-notices {
   color: var(--color-gold);
 }
 
-.actions + .button {
+.actions ~ .button {
   text-transform: uppercase;
 }
 

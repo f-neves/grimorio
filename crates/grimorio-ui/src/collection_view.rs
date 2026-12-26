@@ -40,6 +40,10 @@ use crate::{
 };
 
 mod act;
+mod card_change;
+mod card_edition;
+mod card_window;
+pub(crate) mod card_work;
 mod change;
 mod place_name;
 mod place_order;
@@ -50,6 +54,7 @@ use act::{
     Target, close_steps, drop_loose_taps, line_number, move_dialog, pick_bar, pick_button,
     undo_bar, unpick_changed, viewer_panel, wait_typed,
 };
+use card_window::{CardWindow, card_window};
 use change::{Away, Edits, focus_bar};
 use places::{PlaceWindow, create_button, menu_button, place_window};
 
@@ -478,9 +483,18 @@ struct Screen {
     /// A seleção de várias, que o voltar desfaz.
     picking: Modal,
     picked: RwSignal<BTreeSet<String>>,
-    /// A janela de mover, com a que cria um local para onde ir, e o que ela move.
-    moving: StoredValue<(Modal, PlaceWindow)>,
+    windows: StoredValue<Windows>,
+    /// As cartas da janela aberta.
     target: RwSignal<Target>,
+}
+
+/// As janelas que mudam as cartas.
+#[derive(Clone, Copy)]
+struct Windows {
+    moving: Modal,
+    /// A que cria um local para onde mover.
+    places: PlaceWindow,
+    editing: CardWindow,
 }
 
 impl Screen {
@@ -489,11 +503,15 @@ impl Screen {
     }
 
     fn moving(self) -> Modal {
-        self.moving.get_value().0
+        self.windows.get_value().moving
+    }
+
+    fn editing(self) -> CardWindow {
+        self.windows.get_value().editing
     }
 
     fn places(self) -> PlaceWindow {
-        self.moving.get_value().1
+        self.windows.get_value().places
     }
 
     /// A linha, também a que saiu da lista com a carta ampliada.
@@ -827,7 +845,11 @@ fn place_screen(
         stepping: RwSignal::new(None),
         picking: Modal::new(),
         picked: RwSignal::new(BTreeSet::new()),
-        moving: StoredValue::new((Modal::new(), PlaceWindow::new(shelves))),
+        windows: StoredValue::new(Windows {
+            moving: Modal::new(),
+            places: PlaceWindow::new(shelves),
+            editing: CardWindow::new(),
+        }),
         target: RwSignal::new(Target::default()),
     };
     screen.set_value(Some(this));
@@ -971,6 +993,7 @@ fn draw(screen: Screen, place: Place, tries: RwSignal<u32>) -> AnyView {
             more=Callback::new(move |()| viewer_panel(screen))
         />
         {move_dialog(screen)}
+        {card_window(screen)}
         {place_window(screen.places())}
         <p class="unseen found" role="status">
             {said}

@@ -131,7 +131,7 @@ pub(super) fn place_window(window: PlaceWindow) -> AnyView {
     let body = RwSignal::new(None::<ViewFn>);
     Effect::new(move || {
         if let Code::Ready(view) = code.get() {
-            body.set(Some(ViewFn::from(move || view(window.work()))));
+            body.set(Some(ViewFn::from(move || (view.places)(window.work()))));
         }
     });
     // O local saiu enquanto o pedaço vinha: não há o que mudar.

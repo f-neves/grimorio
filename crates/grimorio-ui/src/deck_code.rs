@@ -27,6 +27,7 @@ use wasm_bindgen_futures::JsFuture;
 use crate::{
     backup::{BackupView, import_backup},
     collection_view::{
+        card_work::{CardWork, card_work},
         collection_view,
         place_work::{Work, place_work},
     },
@@ -134,19 +135,32 @@ async fn collection_code() -> Result<CollectionView, SplitLoaderError> {
     Ok(collection_view)
 }
 
-/// Desenha o que muda os locais.
-pub(crate) type EditView = fn(Work) -> AnyView;
+/// Desenha o que muda a coleção.
+#[derive(Clone, Copy)]
+pub(crate) struct EditView {
+    /// Os locais.
+    pub(crate) places: fn(Work) -> AnyView,
+    /// O que as cartas são.
+    pub(crate) cards: fn(CardWork) -> AnyView,
+}
+
+fn edit_view() -> EditView {
+    EditView {
+        places: place_work,
+        cards: card_work,
+    }
+}
 
 #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
 #[wasm_split(edit, wasm_split_path = leptos::wasm_split, fallible)]
 fn edit_code() -> Result<EditView, SplitLoaderError> {
-    Ok(place_work)
+    Ok(edit_view())
 }
 
 #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 #[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
 async fn edit_code() -> Result<EditView, SplitLoaderError> {
-    Ok(place_work)
+    Ok(edit_view())
 }
 
 /// Por que o pedaço não veio.

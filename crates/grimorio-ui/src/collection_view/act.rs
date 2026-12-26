@@ -33,7 +33,7 @@ use crate::{
 };
 
 /// O nome da carta ou, de várias, quantas são.
-fn what(cards: &[CollectionCard]) -> String {
+pub(super) fn what(cards: &[CollectionCard]) -> String {
     match cards {
         [card] => card.name.clone(),
         _ => amount(cards),
@@ -60,7 +60,7 @@ fn amount(cards: &[CollectionCard]) -> String {
 }
 
 /// Uma linha se chama pelo nome da carta, no singular.
-fn is_one(cards: &[CollectionCard]) -> bool {
+pub(super) fn is_one(cards: &[CollectionCard]) -> bool {
     let Totals {
         copies, proxies, ..
     } = copies(cards);
@@ -462,12 +462,12 @@ fn remove(screen: Screen, cards: Vec<CollectionCard>) {
     screen.edits().push(Change::Remove(ids), name, words, was);
 }
 
-/// O que a janela de mover move.
+/// As cartas da janela de mover, ou da de editar.
 #[derive(Clone, Default)]
 pub(super) struct Target {
-    cards: Vec<CollectionCard>,
+    pub(super) cards: Vec<CollectionCard>,
     /// Elas mudaram com a janela aberta: quem escolhe confere de novo.
-    is_new: bool,
+    pub(super) is_new: bool,
 }
 
 /// Pergunta para onde vão estas linhas.
@@ -488,9 +488,29 @@ fn changed_since(screen: Screen, cards: &[CollectionCard]) -> Option<Vec<Collect
         let found = cards.iter().filter_map(|card| *all.get(&*card.id.0)?);
         found.cloned().collect()
     };
-    let key = |card: &CollectionCard| (card.quantity, card.proxy, card.location.clone());
-    let is_same = now.len() == cards.len() && now.iter().map(key).eq(cards.iter().map(key));
+    let is_same =
+        now.len() == cards.len() && now.iter().map(Line::of).eq(cards.iter().map(Line::of));
     (!is_same).then_some(now)
+}
+
+/// Mostra as cartas como estão agora, se mudaram com a janela aberta: quem escolhe toca outra vez.
+pub(super) fn renew(screen: Screen, modal: Modal) -> bool {
+    let cards = screen
+        .target
+        .with_untracked(|target| changed_since(screen, &target.cards));
+    let Some(cards) = cards else {
+        return false;
+    };
+    if cards.is_empty() {
+        modal.close();
+    } else {
+        let is_new = true;
+        screen.target.set(Target { cards, is_new });
+        request_animation_frame(|| {
+            focus_in_place(".move-news");
+        });
+    }
+    true
 }
 
 pub(super) fn move_dialog(screen: Screen) -> AnyView {
@@ -518,17 +538,7 @@ fn move_choices(screen: Screen) -> AnyView {
         if !can.get_untracked() {
             return;
         }
-        // Mostra os números novos, e espera outro toque.
-        if let Some(cards) = changed_since(screen, &cards) {
-            if cards.is_empty() {
-                screen.moving().close();
-            } else {
-                let is_new = true;
-                screen.target.set(Target { cards, is_new });
-                request_animation_frame(|| {
-                    focus_in_place(".move-news");
-                });
-            }
+        if renew(screen, screen.moving()) {
             return;
         }
         let name = what(&cards);
@@ -638,7 +648,7 @@ fn new_place(
 }
 
 /// Sai da seleção, se ela está aberta, e então roda `action`.
-fn leave_picking(screen: Screen, action: impl FnOnce() + 'static) {
+pub(super) fn leave_picking(screen: Screen, action: impl FnOnce() + 'static) {
     if untrack(|| screen.picking.is_open()) {
         screen.picking.close_then(action);
     } else {
@@ -664,6 +674,7 @@ pub(super) fn viewer_panel(screen: Screen) -> AnyView {
     let edits = screen.edits();
     let can = Signal::derive(move || edits.is_free());
     let on_move = move || ask_where(screen, card().into_iter().collect());
+    let on_edit = move || screen.editing().open(screen, card().into_iter().collect());
     let on_remove = move || {
         remove(screen, card().into_iter().collect());
         screen.viewer.get_value().close();
@@ -674,6 +685,7 @@ pub(super) fn viewer_panel(screen: Screen) -> AnyView {
             {steps(screen, at.into())}
             <div class="dialog-buttons">
                 {still_button("button primary", None, can, on_move, "Mover")}
+                {still_button("button outline", None, can, on_edit, "Editar")}
                 {still_button("button outline", None, can, on_remove, "Remover")}
             </div>
             {undo_bar(screen)}
@@ -742,7 +754,7 @@ pub(super) fn pick_button(screen: Screen) -> AnyView {
     button.into_any()
 }
 
-/// A marcada que muda de número ou de local, ou some, sai da seleção: não é mais o que se marcou.
+/// A marcada que muda, ou some, sai da seleção: não é mais o que se marcou.
 pub(super) fn unpick_changed(screen: Screen) {
     let Screen { read, picked, .. } = screen;
     Effect::new(move |old: Option<Option<Arc<Cards>>>| {
@@ -796,6 +808,7 @@ pub(super) fn pick_bar(screen: Screen) -> AnyView {
         leave_picking(screen, move || remove(screen, cards));
     };
     let on_move = move || ask_where(screen, cards.get_untracked());
+    let on_edit = move || screen.editing().open(screen, cards.get_untracked());
     let access = expect_context::<Notices>().access;
     // O Esc de uma janela é dela, e o de um campo limpa o texto. Segurar a tecla fecha a janela
     // e continua chegando aqui: a repetição não conta.
@@ -818,7 +831,7 @@ pub(super) fn pick_bar(screen: Screen) -> AnyView {
         screen.picked.set(ids.collect());
     });
     view! {
-        <div class="pick-bar" role="toolbar" aria-label="Seleção">
+        <div class="pick-bar card-picks" role="toolbar" aria-label="Seleção">
             <p>
                 <span role="status">{label}</span>
                 {saving(edits)}
@@ -828,6 +841,7 @@ pub(super) fn pick_bar(screen: Screen) -> AnyView {
             <Button kind=ButtonKind::Ghost on_click=move || screen.picking.close()>
                 "Cancelar"
             </Button>
+            {still_button("button outline", None, can, on_edit, "Editar")}
             {still_button("button primary", None, can, on_move, "Mover")}
         </div>
     }

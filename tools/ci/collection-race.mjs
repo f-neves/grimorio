@@ -6,7 +6,7 @@
 // Primeiro um roteiro por caso, e depois sequências sorteadas de toques. A cada passo a conta é a
 // do banco: cada linha, com o local e o número. A semente repete um sorteio, sem os roteiros, e o
 // nome, um roteiro, sem os sorteios.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -39,7 +39,7 @@ function backup(name, lines) {
 /** Roda na página. */
 function page() {
   const { postMessage } = Worker.prototype;
-  const WRITE = /^\{"Collection":\{"(set_quantity|move_cards|move_copies|remove_cards|restore|(?:create|rename|reorder|delete)_locations?)"/;
+  const WRITE = /^\{"Collection":\{"(set_quantity|move_cards|move_copies|remove_cards|restore|edit_cards|edit_copies|tag_cards|set_proxy|set_for_trade|(?:create|rename|reorder|delete)_locations?)"/;
   const lost = new Set();
   const replies = new Map();
   let next = 3_000_000_000;
@@ -225,13 +225,19 @@ function page() {
     reopen();
     return Ok?.id;
   };
+  /** O que as cartas são, no banco: nome, cópias, local e tudo o que não é o comum. */
+  globalThis.looks = async () => JSON.stringify((await everything()).cards.map((card) => [
+    card.name, card.quantity, card.place, card.condition, card.finish, card.proxy && 'proxy', card.for_trade && 'troca',
+    card.printing && `${card.printing.set_code} ${card.printing.collector_number}`, ...(card.tags ?? []),
+  ].filter((part) => part && !['NearMint', 'Nonfoil'].includes(part)).join(' ')));
   /** As linhas do banco, de todos os locais: nome, cópias, local e chave. */
-  globalThis.inBank = async () => {
+  globalThis.inBank = async () => JSON.stringify((await everything()).cards.map(({ id, name, quantity, place }) => [name, quantity, place, id]));
+  const everything = async () => {
     const reply = await ask({ Parts: { begin: { read: (next += 1), place: 'Everywhere', most: 5000 } } });
     if (!reply.Ok || reply.Ok.has_more) throw new Error(`leitura: ${JSON.stringify(reply).slice(0, 300)}`);
     const { Ok: shelves } = await ask({ Collection: { shelves: {} } });
     const names = new Map(shelves.locations.map(({ id, name }) => [id, name]));
-    return JSON.stringify(reply.Ok.cards.map(({ id, name, quantity, location }) => [name, quantity, names.get(location) ?? 'Sem local', id]));
+    return { cards: reply.Ok.cards.map((card) => ({ ...card, place: names.get(card.location) ?? 'Sem local' })) };
   };
 }
 
@@ -351,6 +357,11 @@ async function enter(browser, origin, file) {
       const lines = JSON.parse(await run('inBank()'));
       const mine = lines.filter(([name]) => !names.length || names.includes(name));
       return mine.map((line) => line.slice(0, 3).join(' ')).sort().join(', ');
+    },
+    /** O mesmo, com as marcas, a edição e as etiquetas. */
+    async looks(...names) {
+      const lines = JSON.parse(await run('looks()'));
+      return lines.filter((line) => names.some((name) => line.startsWith(`${name} `))).sort().join(', ');
     },
     async total(...names) {
       const lines = JSON.parse(await run('inBank()'));
@@ -1023,6 +1034,233 @@ const last = {
   },
 };
 
+/** As de editar. Uma tem as edições nas respostas gravadas do Scryfall. */
+const COLOSSUS = 'Darksteel Colossus';
+const EDITED = [
+  ['Alfa', 4, 1], ['Beta', 4, 1], ['Gama', 3, 1], ['Delta', 2, 1], ['Epsilon', 1, 1], ['Zeta', 2, 1],
+  ['Eta', 3, 1], ['Teta', 3, 1], ['Teta', 1, 2], [COLOSSUS, 3, 1],
+];
+
+/** Abre "Editar", escolhe o que mudar, quantas cópias e o valor. */
+const edit = async (t, what, value, count) => {
+  if (!(await t.press('Editar'))) return false;
+  await t.until(what, `ui.top()?.querySelector('.action-label')`);
+  await t.run(`[...ui.top().querySelectorAll('.action')].find((one) => ui.text(one.querySelector('.action-label')) === '${what}').click()`);
+  await t.sleep(200);
+  if (count) await t.run(part(count));
+  if (!value) return true;
+  const done = await t.press(value);
+  await t.sleep(400);
+  return done;
+};
+const says = (t, text) => t.until(text, `ui.text(ui.top()).includes(${JSON.stringify(text)})`);
+
+const editing = {
+  'editar parte das cópias sem resposta não edita outra': async (t) => {
+    await t.view('Alfa');
+    await t.shut();
+    expect('saiu', true, await edit(t, 'Condição', 'SP · Pouco usada', 1));
+    expect('o pedido', 'edit_copies', await t.waiting());
+    expect('nada mais sai', false, (await t.press('Uma a mais')) || (await t.press('Editar')));
+    await t.release('perdida');
+    await t.settle();
+    await t.sleep(500);
+    expect('entrou: nada a avisar', '', await t.run(`ui.find('Tentar de novo') ? 'avisou' : ''`));
+    expect('uma, uma vez', 'Alfa 1 Caixa A SlightlyPlayed, Alfa 3 Caixa A', await t.looks('Alfa'));
+    // Sem poder conferir, não oferece repetir: seria mais uma.
+    await t.shut();
+    expect('saiu outra', true, await edit(t, 'Condição', 'SP · Pouco usada', 1));
+    await t.release('cega');
+    await t.settle();
+    await t.sleep(800);
+    await t.run(`ui.press('Fechar')`);
+    await t.sleep(500);
+    expect('não oferece repetir', false, await t.press('Tentar de novo'));
+    await t.closeAll();
+    expect('mais uma, e só', 'Alfa 2 Caixa A, Alfa 2 Caixa A SlightlyPlayed', await t.looks('Alfa'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'a edição que falha se repete uma vez só': async (t) => {
+    await t.view('Beta');
+    await t.shut();
+    expect('saiu', true, await edit(t, 'Acabamento', 'Foil', 3));
+    await t.release('falha');
+    expect('nada mudou', 'Beta 4 Caixa A', await t.looks('Beta'));
+    await t.sleep(500);
+    await t.run(`ui.press('Fechar')`);
+    await t.sleep(500);
+    await t.must('Tentar de novo');
+    await t.release('perdida');
+    await t.settle();
+    await t.closeAll();
+    expect('três', 'Beta 1 Caixa A, Beta 3 Caixa A Foil', await t.looks('Beta'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'a linha que se junta a outra ao editar continua aberta, e o desfazer as separa': async (t) => {
+    const both = 'Gama 1 Caixa A Damaged ramp, Gama 2 Caixa A';
+    await t.view('Gama');
+    expect('uma danificada', true, await edit(t, 'Condição', 'DMG · Danificada', 1));
+    await t.settle();
+    await t.closeAll();
+    // A etiqueta de uma não pode sumir ao se juntarem.
+    await t.run(`[...document.querySelectorAll('.line')].find((line) => ui.text(line).includes('Gama') && ui.text(line).includes('DMG')).querySelector('.card-open')
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+    await t.until('a ampliada', `ui.top()?.querySelector('.card-change')`);
+    await t.sleep(300);
+    expect('as etiquetas', true, await edit(t, 'Etiquetas', 'Ramp'));
+    await t.must('Gravar');
+    await t.settle();
+    await t.closeAll();
+    expect('duas linhas', both, await t.looks('Gama'));
+    await t.run(`ui.touch('Gama', 2)`);
+    await t.until('a ampliada', `ui.top()?.querySelector('.card-change')`);
+    await t.sleep(300);
+    await t.shut();
+    expect('as duas', true, await edit(t, 'Condição', 'DMG · Danificada'));
+    expect('a linha inteira', 'edit_cards', await t.waiting());
+    await t.release();
+    await t.settle();
+    expect('uma linha', 'Gama 3 Caixa A Damaged ramp', await t.looks('Gama'));
+    expect('continua aberta, com as três', 'Gama 3', await t.run('`${ui.viewed()} ${ui.count()}`'));
+    await t.must('Desfazer');
+    await t.settle();
+    expect('separadas de novo', both, await t.looks('Gama'));
+    expect('a ampliada volta', 'Gama 2', await t.run('`${ui.viewed()} ${ui.count()}`'));
+    // E sem a resposta.
+    await t.shut();
+    await edit(t, 'Condição', 'DMG · Danificada');
+    await t.release('perdida');
+    await t.settle();
+    await t.sleep(500);
+    expect('entrou: nada a avisar', false, await t.run(`!!ui.find('Tentar de novo')`));
+    expect('uma linha, sem dobrar', 'Gama 3 Caixa A Damaged ramp', await t.looks('Gama'));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  'várias de uma vez: proxy, troca e etiquetas, com o desfazer': async (t) => {
+    const pick = async (...names) => {
+      await t.press('Selecionar várias');
+      for (const name of names) await t.run(`ui.touch('${name}', ${name === 'Delta' ? 2 : 1})`);
+      await t.sleep(200);
+    };
+    const start = 'Delta 2 Caixa A, Epsilon 1 Caixa A';
+    const looks = () => t.looks('Delta', 'Epsilon');
+    await pick('Delta', 'Epsilon');
+    expect('proxy', true, await edit(t, 'Proxy', 'É proxy'));
+    await t.settle();
+    expect('viram proxy, e mais nada', 'Delta 2 Caixa A proxy, Epsilon 1 Caixa A proxy', await looks());
+    await t.must('Desfazer');
+    await t.settle();
+    expect('voltam', start, await looks());
+    await pick('Epsilon');
+    expect('troca', true, await edit(t, 'Para troca', 'Pôr para troca'));
+    await t.settle();
+    await pick('Epsilon');
+    await edit(t, 'Etiquetas', 'Compra');
+    await t.must('Gravar');
+    await t.settle();
+    expect('uma com marca e etiqueta', 'Delta 2 Caixa A, Epsilon 1 Caixa A troca draw', await looks());
+    // Só uma das duas tem: o primeiro toque põe nas duas, e a outra marca fica.
+    await pick('Delta', 'Epsilon');
+    await edit(t, 'Etiquetas');
+    const pressed = () => t.run(`ui.find('Compra').getAttribute('aria-pressed')`);
+    expect('em algumas', 'mixed', await pressed());
+    await t.press('Compra');
+    expect('em todas', 'true', await pressed());
+    await t.shut();
+    await t.must('Gravar');
+    expect('o pedido', 'tag_cards', await t.waiting());
+    await t.release('perdida');
+    await t.settle();
+    expect('nas duas', 'Delta 2 Caixa A draw, Epsilon 1 Caixa A troca draw', await looks());
+    expect('entrou: nada a avisar', false, await t.run(`!!ui.find('Tentar de novo')`));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  'a carta que mudou com a janela aberta não se edita sem ser vista': async (t) => {
+    await t.view('Zeta');
+    await edit(t, 'Condição');
+    await t.shut();
+    await t.run(`takeOver([['${await t.key('Zeta', 'Caixa A')}', 5]], () => ui.press('MP · Usada'))`);
+    await t.sleep(1200);
+    expect('nada saiu', '', await t.waiting());
+    await t.press('MP · Usada');
+    await says(t, 'As cartas mudaram enquanto você escolhia');
+    await says(t, 'Quantas das 5');
+    expect('nada saiu ainda', '', await t.waiting());
+    await t.run(part(1));
+    await t.press('MP · Usada');
+    await t.sleep(400);
+    await t.settle();
+    await t.closeAll();
+    expect('uma das cinco', 'Zeta 1 Caixa A ModeratelyPlayed, Zeta 4 Caixa A', await t.looks('Zeta'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'a carta que já está em outro local se edita onde está': async (t) => {
+    await t.view('Teta');
+    await moveTo(t, 'Caixa B', 1);
+    await t.settle();
+    await moveTo(t, 'Caixa B');
+    await t.settle();
+    expect('juntas', 'Teta 4 Caixa B', await t.looks('Teta'));
+    expect('proxy', true, await edit(t, 'Proxy', 'É proxy', 1));
+    await t.settle();
+    expect('uma', 'Teta 1 Caixa B proxy, Teta 3 Caixa B', await t.looks('Teta'));
+    await t.must('Desfazer');
+    await t.settle();
+    await t.closeAll();
+    expect('de volta', 'Teta 4 Caixa B', await t.looks('Teta'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'a edição vem da internet, e o resto da carta fica': async (t) => {
+    await t.view('Eta');
+    await edit(t, 'Edição');
+    await says(t, 'Sem internet');
+    expect('sem rede, nada a gravar', false, await t.press('Gravar'));
+    await t.closeAll();
+    await t.view(COLOSSUS);
+    await edit(t, 'Condição', 'HP · Muito usada');
+    await t.settle();
+    await t.run(`(${fakeScryfall})(${JSON.stringify(PRINTS)})`);
+    await edit(t, 'Edição');
+    await t.until('as edições', `ui.top()?.querySelectorAll('select')[0]?.options.length > 3`);
+    await t.run(part(2));
+    const pick = (at, text) => t.run(`(() => {
+      const list = ui.top().querySelectorAll('select')[${at}];
+      list.selectedIndex = [...list.options].findIndex((one) => one.text.includes('${text}'));
+      list.dispatchEvent(new Event('change', { bubbles: true }));
+      return list.selectedIndex;
+    })()`);
+    expect('a de M10', true, (await pick(0, 'M10')) >= 0);
+    await t.sleep(200);
+    expect('foil', true, (await pick(1, 'Foil')) >= 0);
+    await t.shut();
+    await t.must('Gravar');
+    await t.release('perdida');
+    await t.settle();
+    await t.sleep(500);
+    expect('duas com edição', `${COLOSSUS} 1 Caixa A HeavilyPlayed, ${COLOSSUS} 2 Caixa A HeavilyPlayed Foil m10 208`, await t.looks(COLOSSUS));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+};
+
+const ANSWERS = new URL('../../crates/grimorio-scryfall/tests/respostas/', import.meta.url);
+const PRINTS = readdirSync(ANSWERS).flatMap((file) => JSON.parse(readFileSync(new URL(file, ANSWERS), 'utf8')).body?.data ?? [])
+  .filter((card) => card.name === COLOSSUS && card.lang === 'en');
+
+/** Roda na página, no lugar do `fetch` do Scryfall: só há uma carta. */
+function fakeScryfall(prints) {
+  const { fetch } = globalThis;
+  globalThis.fetch = async (address, init) => {
+    if (!String(address).startsWith('https://api.scryfall.com/')) return fetch(address, init);
+    const asked = init?.body ? JSON.parse(init.body).identifiers : null;
+    const data = asked ? asked.map(({ id }) => prints.find((card) => !id || card.id === id)).filter(Boolean) : prints;
+    const body = { data, has_more: false, not_found: [] };
+    return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+  };
+}
+
 /** O mesmo sorteio para a mesma semente. */
 function dice(seed) {
   let state = seed >>> 0;
@@ -1430,7 +1668,7 @@ async function draw(t, seed) {
 const DRAWN = [['Um', 6, 1], ['Dois', 5, 1], ['DOIS', 4, 2], ['Tres', 3, 1], ['Tres', 5, 2], ['Quatro', 1, 1], ['Cinco', 8, 2]];
 
 try {
-  for (const [group, cards, proofs] of [['casos', CARDS, cases], ['outros', MORE, later], ['banco', LAST, last]]) {
+  for (const [group, cards, proofs] of [['casos', CARDS, cases], ['outros', MORE, later], ['banco', LAST, last], ['editar', EDITED, editing]]) {
     const mine = Object.entries(proofs).filter(([name]) => !chosen.length || wanted.some((part) => name.includes(part)));
     if (mine.length) await withChrome(dist, async (browser, origin) => {
       const t = await enter(browser, origin, backup(group, cards));
