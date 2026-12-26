@@ -41,19 +41,20 @@ use std::path::{Path, PathBuf};
 /// Chegou a cerca de 378.000 quando mover, remover e desfazer passaram a esperar as quantidades,
 /// e a falta de resposta a ser conferida também no local de destino. E a cerca de 388.000 com a
 /// releitura antes de repetir, a da carta ampliada que está em outro local, e a seleção que larga
-/// a linha que mudou.
+/// a linha que mudou. E a cerca de 396.000 com o número escrito no campo, que espera a vez, passa
+/// de um trecho a outro com a linha, e diz quando não vale.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 11] = [
     ("grimorio-web-chunk", 91_000),
-    ("grimorio-web-split-collection", 393_000),
+    ("grimorio-web-split-collection", 405_000),
     ("grimorio-web-split-data", 281_000),
     ("grimorio-web-split-deck", 509_000),
     ("grimorio-web", 834_000),
     ("page-chunk", 91_000),
-    ("page-split-collection", 393_000),
+    ("page-split-collection", 405_000),
     ("page-split-data", 281_000),
     ("page-split-deck", 488_000),
     ("page", 809_000),
@@ -62,7 +63,7 @@ const MAX_BYTES: [(&str, u64); 11] = [
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
 /// no tamanho de cada arquivo.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_171_000), ("page", 2_119_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_171_000), ("page", 2_162_000)];
 
 /// Extensões que o site pode exigir do navegador: as que o compilador liga
 /// sozinho. Extensão nova só entra aqui depois de aprovada, porque o navegador

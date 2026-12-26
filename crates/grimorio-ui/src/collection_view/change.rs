@@ -215,7 +215,7 @@ struct Ask {
     viewed: Option<Viewed>,
     /// Já falhou, e a pessoa pediu de novo.
     is_again: bool,
-    /// [`Changes::again`] quando se pediu: outro número diz que o banco saiu e voltou.
+    /// [`Changes::lost`] quando se pediu: outro número diz que o banco saiu e voltou.
     seen: u32,
 }
 
@@ -228,16 +228,9 @@ struct Bank {
 }
 
 impl Bank {
-    /// A tela que pediu saiu: a de agora lê de novo. O banco é o mesmo, e as que esperam na fila
-    /// continuam valendo.
+    /// A tela que pediu saiu: a de agora lê de novo.
     fn reread(&self) {
-        let again = self.changes.again;
-        with_jobs(|jobs| {
-            let now = again.get_untracked();
-            let queued = jobs.queue.iter_mut().filter(|ask| ask.seen == now);
-            queued.for_each(|ask| ask.seen = now + 1);
-        });
-        again.update(|again| *again += 1);
+        self.changes.again.update(|again| *again += 1);
     }
 }
 
@@ -346,6 +339,18 @@ pub(super) struct Away {
     pub(super) was: String,
 }
 
+/// Um número escrito no campo de uma linha, que ainda não se pediu.
+pub(super) struct Typed {
+    pub(super) id: String,
+    pub(super) name: String,
+    /// O que a pessoa via quando começou a escrever.
+    pub(super) was: u32,
+    pub(super) text: String,
+    pub(super) is_first: bool,
+    /// Ainda se escreve. Depois, só espera a vez.
+    pub(super) is_open: bool,
+}
+
 /// O que as mudanças mexem na tela.
 #[derive(Clone, Copy)]
 pub(super) struct Edits {
@@ -356,6 +361,8 @@ pub(super) struct Edits {
     pub(super) at: RwSignal<String>,
     pub(super) away: RwSignal<Option<Away>>,
     pub(super) done: RwSignal<Option<Done>>,
+    /// Os números escritos, de linhas diferentes.
+    pub(super) typed: RwSignal<Vec<Typed>>,
     /// A lista pode não ser a do banco: não se sabe se a última entrou, ou ele saiu e voltou.
     pub(super) is_doubtful: Memo<bool>,
     fresh: Fresh,
@@ -371,7 +378,7 @@ struct List {
     put: Put,
 }
 
-/// [`Changes::again`] quando começou a última leitura completa. `None` depois de uma mudança que não
+/// [`Changes::lost`] quando começou a última leitura completa. `None` depois de uma mudança que não
 /// se sabe se entrou.
 pub(super) type Fresh = RwSignal<Option<u32>>;
 
@@ -389,7 +396,7 @@ impl Edits {
     ) -> Self {
         let access = expect_context::<Notices>().access;
         let is_doubtful =
-            Memo::new(move |_| access.is_coming() || fresh.get() != Some(changes.again.get()));
+            Memo::new(move |_| access.is_coming() || fresh.get() != Some(changes.lost.get()));
         let edits = Self {
             read,
             shelves,
@@ -397,6 +404,7 @@ impl Edits {
             at: RwSignal::new(String::new()),
             away: RwSignal::new(None),
             done: RwSignal::new(None),
+            typed: RwSignal::new(Vec::new()),
             is_doubtful,
             fresh,
             since,
@@ -428,6 +436,38 @@ impl Edits {
         JOBS.with_borrow_mut(|jobs| jobs.bank = Some(bank));
     }
 
+    /// O que está escrito no campo desta linha.
+    pub(super) fn text(self, id: &str) -> Option<String> {
+        let typed = self.typed.read();
+        let typed = typed.iter().find(|typed| typed.id == id)?;
+        Some(typed.text.clone())
+    }
+
+    /// O número escrito nesta linha, que só espera a vez.
+    pub(super) fn waiting(self, id: &str) -> Option<u32> {
+        let typed = self.typed.read();
+        let typed = typed
+            .iter()
+            .find(|typed| typed.id == id && !typed.is_open)?;
+        typed.text.trim().parse().ok()
+    }
+
+    /// O número escrito não valeu.
+    pub(super) fn refuse(typed: Typed, text: &str) {
+        let Some(bank) = JOBS.with_borrow(|jobs| jobs.bank.clone()) else {
+            return;
+        };
+        let targets = HashSet::from([typed.id]);
+        refuse(
+            &bank,
+            "Não consegui mudar a quantidade",
+            typed.name,
+            targets,
+            text,
+            None,
+        );
+    }
+
     /// `was` são as linhas que ela cita, como a tela as mostra.
     pub(super) fn push(self, change: Change, name: String, words: Words, was: Vec<Line>) {
         let seen = JOBS.with_borrow_mut(|jobs| {
@@ -438,7 +478,7 @@ impl Edits {
                 jobs.shelves = Some(Shelves::clone(shelves));
             }
             let bank = jobs.bank.as_ref();
-            bank.map_or(0, |bank| bank.changes.again.get_untracked())
+            bank.map_or(0, |bank| bank.changes.lost.get_untracked())
         });
         let is_undo = matches!(change, Change::Undo(_));
         let done = self.done.try_get_untracked().flatten();
@@ -507,7 +547,7 @@ impl Edits {
         let shelves = Arc::new(seen.shelves.clone());
         self.shelves.set(Found::Ready(shelves, None));
         // Ela é de depois de tudo o que saiu da fila.
-        self.fresh.set(Some(seen.again));
+        self.fresh.set(Some(seen.lost));
         // A leitura em curso pode ser de antes, e sem o que se perdeu: outra toma o lugar dela.
         self.tries.update(|tries| *tries += 1);
     }
@@ -705,7 +745,7 @@ async fn run() {
         };
         let Notices { waiting, .. } = bank.notices;
         let wait = waiting.start(Kind::Write);
-        if ask.is_again || ask.seen != bank.changes.again.get_untracked() {
+        if ask.is_again || ask.seen != bank.changes.lost.get_untracked() {
             // Outra mudança, ou outra aba, pode ter mexido nas linhas desde então.
             let seen = look(&bank).await;
             let is_still = |seen: &Seen| {
@@ -744,23 +784,23 @@ async fn run() {
 struct Seen {
     cards: Vec<CollectionCard>,
     shelves: Shelves,
-    /// [`Changes::again`] quando se começou a ler.
-    again: u32,
+    /// [`Changes::lost`] quando se começou a ler.
+    lost: u32,
 }
 
 /// Lê tudo. `None` se não deu, ou se algo muda enquanto se lê.
 async fn look(bank: &Bank) -> Option<Seen> {
     for _ in 0..MOST_LOOKS {
-        let again = bank.changes.again.get_untracked();
+        let lost = bank.changes.lost.get_untracked();
         let read = bank.store.cards(Place::Everywhere).await.ok()?;
         if !read.is_outdated {
             let shelves = bank.store.shelves().await.ok()?;
             // O banco pode ter saído e voltado no meio.
-            if again == bank.changes.again.get_untracked() {
+            if lost == bank.changes.lost.get_untracked() {
                 return Some(Seen {
                     cards: read.cards,
                     shelves,
-                    again,
+                    lost,
                 });
             }
         }
@@ -907,6 +947,11 @@ impl Ask {
     fn give_up(self, bank: &Bank, seen: Option<&Seen>) {
         let screen = with_jobs(|jobs| {
             jobs.now = None;
+            // As seguintes da mesma linha partem do número dela, e caem junto.
+            if let Some((card, _)) = self.change.count() {
+                let is_other = |ask: &Ask| ask.change.count().is_none_or(|(line, _)| line != card);
+                jobs.queue.retain(is_other);
+            }
             jobs.shelves = seen.map(|seen| seen.shelves.clone());
             jobs.screen
         });
@@ -925,14 +970,25 @@ impl Ask {
                 true,
             ),
         };
-        let title = self.change.title();
-        leptos::logging::error!("{title}: {text}");
-        let targets = Arc::new(self.change.targets());
+        let (title, targets) = (self.change.title(), self.change.targets());
         let name = self.name.clone();
         let retry = can_repeat.then(|| self.again(bank));
-        let failure = bank.notices.failure;
-        failure.say(title, name, targets, text.to_owned(), retry, None);
+        refuse(bank, title, name, targets, text, retry);
     }
+}
+
+/// Nada se gravou, e a janela diz por quê.
+fn refuse(
+    bank: &Bank,
+    title: &'static str,
+    name: String,
+    targets: HashSet<String>,
+    text: &str,
+    retry: Option<Retry>,
+) {
+    leptos::logging::error!("{title}: {text}");
+    let failure = bank.notices.failure;
+    failure.say(title, name, Arc::new(targets), text.to_owned(), retry, None);
 }
 
 impl Change {

@@ -18,7 +18,7 @@ use leptos::{
 
 use super::{
     Screen,
-    change::{Change, Edits, Line, Words, focus_bar, is_saving, wanted},
+    change::{Change, Edits, Line, Typed, Words, focus_bar, is_saving, wanted},
     ready,
 };
 use crate::{
@@ -121,72 +121,115 @@ fn saving(edits: Edits) -> impl Fn() -> Option<AnyView> + Copy {
     }
 }
 
+/// Pede o número escrito nesta linha, ou o deixa à espera de poder. Só vale sobre o que se via.
+fn take(screen: Screen, id: &str) {
+    let edits = screen.edits();
+    let can = untrack(|| edits.may_count(id));
+    let taken = edits.typed.try_update(|typed| {
+        let at = typed.iter().position(|typed| typed.id == id)?;
+        let to = typed_quantity(&typed[at].text);
+        if can || to.is_none() {
+            return Some((typed.remove(at), to?));
+        }
+        typed[at].is_open = false;
+        None
+    });
+    if let Some((typed, to)) = taken.flatten()
+        && to != typed.was
+    {
+        if untrack(|| number(screen, id)) == Some(typed.was) {
+            ask(screen, id, to, typed.is_first);
+        } else {
+            Edits::refuse(
+                typed,
+                "Nada foi mudado: a carta mudou enquanto você escrevia. Confira o número de agora.",
+            );
+        }
+    }
+}
+
+/// O número desta linha: o que já se pediu, ou o do banco.
+fn number(screen: Screen, id: &str) -> Option<u32> {
+    wanted(id).or_else(|| Some(screen.card(id)?.quantity))
+}
+
+fn ask(screen: Screen, id: &str, to: u32, is_first: bool) {
+    let Some(card) = untrack(|| screen.card(id)) else {
+        return;
+    };
+    let was = vec![Line::of(&card)];
+    let change = Change::Count {
+        card: card.id,
+        from: card.quantity,
+        to,
+        is_first,
+    };
+    if to == 0 {
+        quiet();
+    }
+    screen
+        .edits()
+        .push(change, card.name, Words::default(), was);
+}
+
+/// Os números que esperam valem assim que dá, e os que a tela leva ao sair são ditos.
+pub(super) fn wait_typed(screen: Screen) {
+    let edits = screen.edits();
+    Effect::new(move || {
+        let typed = edits.typed.read();
+        let ready = |typed: &&Typed| !typed.is_open && edits.may_count(&typed.id);
+        let ready = typed.iter().find(ready).map(|typed| typed.id.clone());
+        drop(typed);
+        if let Some(id) = ready {
+            take(screen, &id);
+        }
+    });
+    on_cleanup(move || {
+        let ids = edits
+            .typed
+            .with_untracked(|all| all.iter().map(|typed| typed.id.clone()).collect::<Vec<_>>());
+        for id in &ids {
+            take(screen, id);
+        }
+        for typed in edits.typed.try_update(std::mem::take).unwrap_or_default() {
+            Edits::refuse(
+                typed,
+                "Nada foi mudado: você saiu antes de o número poder ser gravado.",
+            );
+        }
+    });
+}
+
 /// A quantidade entre os dois sinais. Cada toque grava.
 pub(super) fn steps(screen: Screen, id: Signal<String>) -> AnyView {
     let edits = screen.edits();
     let quantity = Memo::new(move |old: Option<&u32>| {
         let id = id.read();
-        let quantity = wanted(&id).or_else(|| Some(screen.card(&id)?.quantity));
+        let quantity = edits.waiting(&id).or_else(|| number(screen, &id));
         // Enquanto a linha sai da página.
         quantity.or(old.copied()).unwrap_or_default()
     });
     let can = Signal::derive(move || edits.may_count(&id.read()));
     let is_first = StoredValue::new(true);
-    let set = move |id: &str, to: u32| {
-        let card = untrack(|| screen.card(id).filter(|_| edits.may_count(id)));
-        let Some(card) = card else { return };
-        if untrack(|| wanted(id)).unwrap_or(card.quantity) == to {
-            return;
-        }
-        let was = vec![Line::of(&card)];
-        let change = Change::Count {
-            card: card.id,
-            from: card.quantity,
-            to,
-            is_first: is_first.get_value(),
-        };
-        is_first.set_value(false);
-        if to == 0 {
-            quiet();
-        }
-        edits.push(change, card.name, Words::default(), was);
-    };
-    let field = NodeRef::<html::Input>::new();
-    // O que se escreveu e ainda não valeu, e em que carta.
-    let typed = StoredValue::new(None::<String>);
-    let take = move |line: String| {
-        let Some(field) = field.get_untracked() else {
-            return;
-        };
-        let count = typed_quantity(&field.value());
-        if let Some(to) = count {
-            set(&line, to);
-        }
-        let is_same = line == *id.read_untracked();
-        if count.is_some() || !is_same {
-            field.set_custom_validity("");
-            field.set_value(&quantity.get_untracked().to_string());
-        } else {
-            typed.set_value(Some(line));
-            field.set_custom_validity("Escreva um número inteiro, de 0 a 9999.");
-            field.report_validity();
-        }
-    };
     Effect::new(move || {
         id.track();
-        // Trocou de carta com o campo aberto.
-        if let Some(line) = typed.try_update_value(Option::take).flatten() {
-            take(line);
-        }
         is_first.set_value(true);
     });
     let step = move |is_more: bool| {
-        let from = quantity.get_untracked();
         let id = id.get_untracked();
-        if !is_more {
-            set(&id, from.saturating_sub(1));
-        } else if from < MAX_QUANTITY {
-            set(&id, from + 1);
+        // O toque no sinal nem sempre tira o foco do campo.
+        take(screen, &id);
+        let Some(from) = untrack(|| number(screen, &id).filter(|_| edits.may_count(&id))) else {
+            return;
+        };
+        let to = if is_more {
+            MAX_QUANTITY.min(from + 1)
+        } else {
+            from.saturating_sub(1)
+        };
+        if to != from {
+            ask(screen, &id, to, is_first.get_value());
+            is_first.set_value(false);
         }
     };
     let sign = |label, is_more: bool, text| {
@@ -196,26 +239,105 @@ pub(super) fn steps(screen: Screen, id: Signal<String>) -> AnyView {
     view! {
         <div class="line-steps" role="group" aria-label="Quantidade">
             {sign("Uma a menos", false, "−")}
-            <input
-                node_ref=field
-                class="field"
-                type="text"
-                inputmode="numeric"
-                autocomplete="off"
-                aria-label="Quantidade"
-                readonly=move || !can.get()
-                prop:value=move || quantity.get().to_string()
-                on:input:target=move |event| {
-                    event.target().set_custom_validity("");
-                    typed.set_value(Some(id.get_untracked()));
-                }
-                on:change=move |_| {
-                    let line = typed.try_update_value(Option::take).flatten();
-                    take(line.unwrap_or_else(|| id.get_untracked()));
-                }
-            />
+            {count_field(screen, id, quantity, is_first)}
             {sign("Uma a mais", true, "+")}
         </div>
+    }
+    .into_any()
+}
+
+/// O campo do número. O que se escreve vale ao sair dele, e fica com a tela: a linha que muda de
+/// trecho se desenha de novo.
+fn count_field(
+    screen: Screen,
+    id: Signal<String>,
+    quantity: Memo<u32>,
+    is_first: StoredValue<bool>,
+) -> AnyView {
+    let edits = screen.edits();
+    let field = NodeRef::<html::Input>::new();
+    let line = StoredValue::new(id.get_untracked());
+    Effect::new(move |is_open: Option<bool>| {
+        let id = id.get();
+        if is_open.is_some() {
+            // Trocou de carta com o campo aberto.
+            take(screen, &line.get_value());
+            if let Some(field) = field.get_untracked() {
+                field.set_custom_validity("");
+            }
+        } else if untrack(|| edits.waiting(&id).is_none() && edits.text(&id).is_some()) {
+            let field = format!("[data-key=\"{id}\"] .line-steps input");
+            request_animation_frame(move || {
+                focus_in_place(&field);
+            });
+        }
+        line.set_value(id);
+        true
+    });
+    // O toque fora tira o campo da página sem avisar.
+    on_cleanup(move || {
+        let line = line.get_value();
+        if screen.stepping.get_untracked().as_ref() != Some(&line) {
+            take(screen, &line);
+        }
+    });
+    let write = move |text: String| {
+        let id = id.get_untracked();
+        let name = untrack(|| screen.card(&id)).map(|card| card.name);
+        let was = quantity.get_untracked();
+        edits.typed.update(|typed| {
+            if let Some(typed) = typed.iter_mut().find(|typed| typed.id == id) {
+                typed.text = text;
+                typed.is_open = true;
+                return;
+            }
+            typed.push(Typed {
+                id,
+                name: name.unwrap_or_default(),
+                was,
+                text,
+                is_first: is_first.get_value(),
+                is_open: true,
+            });
+        });
+        is_first.set_value(false);
+    };
+    view! {
+        <input
+            node_ref=field
+            class="field"
+            type="text"
+            inputmode="numeric"
+            autocomplete="off"
+            aria-label="Quantidade"
+            prop:value=move || {
+                edits.text(&id.read()).unwrap_or_else(|| quantity.get().to_string())
+            }
+            on:input:target=move |event| {
+                event.target().set_custom_validity("");
+                write(event.target().value());
+            }
+            on:change:target=move |event| {
+                let field = event.target();
+                // O campo que sai da página também avisa, e aí o número já foi pedido.
+                let Some(line) = line.try_get_value() else {
+                    return;
+                };
+                if typed_quantity(&field.value()).is_some() {
+                    take(screen, &line);
+                } else {
+                    field.set_custom_validity("Escreva um número inteiro, de 0 a 9999.");
+                    field.report_validity();
+                }
+            }
+            on:keydown=move |event| {
+                // Fecha sem mudar.
+                if event.key() == "Escape" {
+                    let id = id.get_untracked();
+                    edits.typed.update(|typed| typed.retain(|typed| typed.id != id));
+                }
+            }
+        />
     }
     .into_any()
 }
@@ -234,7 +356,10 @@ pub(super) fn line_number(
     let is_open = Memo::new(move |_| stepping.read().as_ref() == Some(&mine));
     let quantity = move || card.read().as_ref().map(|card| card.quantity);
     // O que se pediu, até o banco responder. A seleção conta o que ele tem.
-    let asked = move || line.with_value(|line| wanted(line)).or_else(quantity);
+    let asked = move || {
+        line.with_value(|line| screen.edits().waiting(line).or_else(|| wanted(line)))
+            .or_else(quantity)
+    };
     let spoken = move || {
         let copies = asked()?;
         let card = card.read();

@@ -219,6 +219,7 @@ let hasRun = false;
 let runs = 0;
 let changes = 0;
 let vanished = 0;
+let typed = 0;
 let undos = 0;
 
 async function prove(browser, origin) {
@@ -733,6 +734,67 @@ const vanishing = (lines, isFar) => async (browser, origin) => {
   vanished += 1;
 };
 
+/**
+ * As fichas chegam com o campo aberto. Elas não mudam número nenhum: o que se escreve fica no campo
+ * quando a linha se desenha de novo, e vale ao sair dele, também com a leitura a caminho.
+ */
+const typing = async (browser, origin) => {
+  const { run, until, send } = await openTab(browser, `${origin}/configuracoes`, script);
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await send('Network.enable');
+  await send('Network.setBlockedURLs', { urls: ['*cards.scryfall.io*'] });
+  await run('globalThis.learns = []');
+  const bring = `[...document.querySelectorAll('.menu-row')].find((row) => ui.text(row).startsWith('Trazer meus dados'))`;
+  await until('o botão de trazer', bring);
+  await run(`${bring}.click()`);
+  await until('a janela', `ui.button('Escolher arquivo')`);
+  const { result } = await send('Runtime.evaluate', { expression: `document.querySelector('[data-backup-field]')` });
+  await send('DOM.setFileInputFiles', { files: [withoutData(3)], objectId: result.objectId });
+  for (const label of ['Trazer ', 'Ver minha coleção']) {
+    const button = `[...document.querySelectorAll('dialog[open] button, dialog[open] a')].find((one) => ui.text(one).startsWith('${label}') && !one.disabled && one.ariaDisabled !== 'true')`;
+    await until(`"${label}"`, button, 60_000);
+    await run(`${button}.click()`);
+  }
+  await until('os locais', 'ui.shelves()', 60_000);
+  await run(`document.querySelector('.deck-tile a').click()`);
+  await until('as fichas presas', `document.querySelectorAll('.line').length === 3 && learns.length`, 60_000);
+  await sleep(500);
+  const title = `document.querySelector('.lines').dataset.list`;
+  const before = await run(title);
+  await run(`(() => {
+    const line = [...document.querySelectorAll('.line')].at(-1);
+    globalThis.mine = line.dataset.key;
+    globalThis.field = () => document.querySelector('.line[data-key="' + mine + '"] .line-steps input');
+    line.querySelector('.card-quantity').click();
+  })()`);
+  await until('o campo', 'field()');
+  await run(`(() => {
+    field().focus();
+    field().select();
+    document.execCommand('insertText', false, '1');
+    const first = reads;
+    globalThis.stops = [];
+    // A cada leitura, os botões param?
+    globalThis.onBegin = () => {
+      const look = () => stops.push(document.querySelector('.line-steps button').ariaDisabled === 'true');
+      requestAnimationFrame(look);
+    };
+    learns.shift()();
+  })()`);
+  await until('o outro trecho', `document.querySelector('.lines') && ${title} !== '${before}'`, 60_000);
+  await sleep(1000);
+  const expect = (what, wanted, found) => {
+    if (wanted !== found) throw new Error(`fichas com o campo aberto, ${what}: esperava ${wanted}, veio ${found}`);
+  };
+  expect('os botões parados', false, await run('stops.includes(true)'));
+  expect('o que se escrevia', '1', await run('field()?.value'));
+  expect('o foco', true, await run('document.activeElement === field()'));
+  await run(`document.execCommand('insertText', false, '2'); field().blur()`);
+  await until('a barra', `ui.text(document.querySelector('.undo-bar')).includes('para 12')`, 10_000);
+  typed += 1;
+  console.log('passou: as fichas chegam, e o que se escreve continua no campo e vale');
+};
+
 /** Muda a coleção grande pela tela, e diz quanto cada toque custa. */
 const changing = (lines, hasData) => async (browser, origin) => {
   browser.listen((message) => {
@@ -822,7 +884,7 @@ const changing = (lines, hasData) => async (browser, origin) => {
   const now = await place();
   expect('a linha não sai do lugar', top, Math.abs(now - top) <= 2 ? top : now);
   const field = `labeled('Quantidade').matches('input') ? labeled('Quantidade') : labeled('Quantidade').querySelector('input')`;
-  await cost('tirar a linha', `const field = ${field}; field.value = '0'; field.dispatchEvent(new Event('change', { bubbles: true }))`, `${bar}.includes('fora da coleção')`);
+  await cost('tirar a linha', `const field = ${field}; field.value = '0'; for (const what of ['input', 'change']) field.dispatchEvent(new Event(what, { bubbles: true }))`, `${bar}.includes('fora da coleção')`);
   expect('a linha saiu', false, await run('!!myLine()'));
   // De que é feito o tempo do pedido: a ida e a volta, com uma carta que não existe, e as contagens.
   const spend = async (what, text) => {
@@ -900,11 +962,13 @@ try {
   await withChrome(process.argv[2] ?? 'dist', undoing);
   await withChrome(process.argv[2] ?? 'dist', vanishing(3, false));
   await withChrome(process.argv[2] ?? 'dist', vanishing(150, true));
+  await withChrome(process.argv[2] ?? 'dist', typing);
   for (const lines of [4_000, LINES]) {
     for (const hasData of [false, true]) await withChrome(process.argv[2] ?? 'dist', changing(lines, hasData));
   }
   if (runs !== 2) throw new Error('as fichas não foram provadas');
   if (vanished !== 2) throw new Error('o trecho que sai não foi provado');
+  if (typed !== 1) throw new Error('o campo aberto não foi provado');
   if (undos !== 1) throw new Error('o desfazer não foi provado');
   if (changes !== 4) throw new Error('as mudanças não foram provadas');
   if (!hasRun) throw new Error('não rodou');

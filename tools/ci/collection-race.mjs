@@ -229,11 +229,14 @@ const failures = [];
 const errors = [];
 /** Quantas vezes a página disse que algo não deu certo. */
 let told = 0;
+/** E quantas delas foi por a linha não estar mais como estava, ou não se poder conferir. */
+let refused = 0;
 
 async function enter(browser, origin, file) {
   browser.listen((message) => {
     const error = errorIn(message);
     if (/Não consegui/.test(error)) told += 1;
+    if (/: Nada foi mudado/.test(error)) refused += 1;
     // As falhas pedidas daqui também vão para o console.
     if (error && !/Não consegui|scryfall/.test(error)) errors.push(error);
   });
@@ -365,7 +368,8 @@ const MORE = [
 
 const LAST = [
   ['Quarenta', 3, 1], ['Cinquenta', 4, 1], ['Cinquenta', 1, 2], ['Sessenta A', 1, 1], ['Sessenta B', 1, 1],
-  ['Setenta A', 1, 1], ['Setenta B', 1, 1], ['Oitenta', 1, 1], ['Noventa', 1, 1],
+  ['Setenta A', 1, 1], ['Setenta B', 1, 1], ['Oitenta', 1, 1], ['Noventa', 90, 1],
+  ['Cem A', 1, 1], ['Cem B', 1, 1], ['Cem C', 1, 1],
 ];
 
 /** Escolhe quantas cópias vão, na janela de mover. */
@@ -765,6 +769,84 @@ const last = {
     expect('no banco', 'Sessenta B 2 Caixa A', await t.bank('Sessenta B'));
     await t.same('no fim', 'Caixa A');
   },
+  'a que se recusa leva junto o toque seguinte na mesma linha': async (t) => {
+    await t.shut();
+    // Os sinais podem levar mais de um quadro a aparecer.
+    for (const [name, label] of [['Oitenta', 'Uma a mais'], ['Noventa', 'Uma a menos']]) {
+      let done = false;
+      for (let left = 10; left && !done; left -= 1) done = await t.sign(name, label);
+      expect(`o toque em ${name}`, true, done);
+    }
+    const key = await t.key('Noventa', 'Caixa A');
+    const before = refused;
+    // A primeira entra e perde a resposta. Enquanto se confere, outra aba muda a segunda.
+    await t.run(`gate.most = 2; gate.let('perdida')`);
+    await t.sleep(60);
+    await t.run(`takeOver([['${key}', 7]])`);
+    // A cada passo, um toque: um deles cai enquanto a fila confere a segunda.
+    let tapped = 0;
+    for (let left = 100; left && refused === before; left -= 1) {
+      await t.run('gate.part()');
+      if (refused === before && (await t.run(`ui.sign('Noventa', 'Uma a menos')`))) tapped += 1;
+      await t.sleep(30);
+    }
+    expect('houve toques antes da recusa', true, tapped > 0);
+    await t.settle();
+    await t.sleep(500);
+    await t.closeAll();
+    expect('as sete ficam', 'Noventa 7 Caixa A, Oitenta 2 Caixa A', await t.bank('Oitenta', 'Noventa'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'o número escrito espera a releitura, e só vale sobre o que se via': async (t) => {
+    const leave = 'document.activeElement.blur()';
+    await t.view('Cem A');
+    await t.run(`ui.type('9')`);
+    await t.run(`gate.most = 2; takeOver([], () => ${leave})`);
+    expect('continua no campo', 9, await t.run('ui.count()'));
+    await t.settle();
+    await t.sleep(500);
+    expect('vale depois de reler', 'Cem A 9 Caixa A', await t.bank('Cem A'));
+    const before = refused;
+    await t.run(`ui.type('5')`);
+    await t.run(`gate.most = 2; takeOver([['${await t.key('Cem A', 'Caixa A')}', 7]], () => ${leave})`);
+    await t.settle();
+    await t.sleep(800);
+    expect('o número mudou: diz', 1, refused - before);
+    expect('e não grava', 'Cem A 7 Caixa A', await t.bank('Cem A'));
+    expect('mostra o de agora', 7, await t.run('ui.count()'));
+    // Com uma mudança que vai sozinha a caminho.
+    await t.shut();
+    await moveTo(t, 'Caixa B', 2);
+    await t.run(`ui.type('4')`);
+    await t.run(leave);
+    await t.settle();
+    await t.sleep(800);
+    await t.closeAll();
+    expect('mover mudou o número: não grava', 'Cem A 2 Caixa B, Cem A 5 Caixa A', await t.bank('Cem A'));
+    expect('e diz', 2, refused - before);
+    await t.same('no fim', 'Caixa A');
+  },
+  'o número escrito na linha espera o fim da mudança de outra': async (t) => {
+    await t.shut();
+    await t.view('Cem B');
+    await moveTo(t, 'Caixa B');
+    await t.closeAll();
+    await t.run(`ui.line('Cem C').querySelector('button.card-quantity').click()`);
+    await t.until('o campo', `ui.line('Cem C').querySelector('.line-steps input')`);
+    await t.run(`(() => {
+      const field = ui.line('Cem C').querySelector('.line-steps input');
+      field.focus();
+      field.select();
+      document.execCommand('insertText', false, '6');
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    })()`);
+    await t.sleep(300);
+    expect('a linha diz o que se escreveu', true, (await t.run('ui.lines()')).includes('Cem C 6'));
+    await t.settle();
+    await t.sleep(500);
+    expect('os dois', 'Cem B 1 Caixa B, Cem C 6 Caixa A', await t.bank('Cem B', 'Cem C'));
+    await t.same('no fim', 'Caixa A');
+  },
   'a leitura de antes de repetir aparece na tela': async (t) => {
     await t.view('Setenta A');
     await t.shut();
@@ -828,8 +910,20 @@ function ledger(t, start) {
     tap: (key, by) => taps.push({ key, by }),
     /** Estas linhas, pela chave. */
     remove: intend,
-    /** Para onde vão, e quantas: vazio, todas. */
-    move: (place, count) => intend({ place, count: Number(count) }),
+    /** Que linhas, para onde vão, e quantas cópias: vazio, todas. */
+    move: (keys, place, count) => intend({ keys, place, count: Number(count) }),
+    /** As linhas com toques que ainda não valeram, e quanto eles somam. */
+    pending() {
+      const sums = new Map();
+      for (const { key, by } of taps) sums.set(key, (sums.get(key) ?? 0) + by);
+      return sums;
+    },
+    /** Os primeiros toques nesta linha caíram, e a página disse. */
+    fall(key, count) {
+      const gone = taps.filter((tap) => tap.key === key).slice(0, count);
+      taps = taps.filter((tap) => !gone.includes(tap));
+    },
+    taps: (key) => taps.filter((tap) => tap.key === key).length,
     /** A página não aceitou: continua valendo o de antes. */
     drop: () => { intent = earlier; },
     /** Outra aba deixou estas linhas com estes números. */
@@ -903,6 +997,8 @@ function ledger(t, start) {
         for (const [key, line] of asked.back) put(after, key, line);
       } else {
         const some = args.copies ?? args.cards.map((card) => ({ card, quantity: before.get(card).copies }));
+        const moved = asked.keys.filter((key) => before.get(key).place !== asked.place);
+        expect(`${what}: as linhas em que se tocou`, moved.sort().join(), some.map(({ card }) => card).filter((card) => before.get(card).place !== asked.place).sort().join());
         for (const { card, quantity } of some) {
           const { name, place, copies } = before.get(card);
           if (place === asked.place) continue;
@@ -1001,6 +1097,61 @@ async function draw(t, seed) {
     if (done) await answered(text, before);
     return done;
   };
+  /** Outra aba fica com o banco com a fila ocupada, e muda, se há, uma linha que espera a vez. */
+  const busy = async (viewed) => {
+    const going = JSON.parse(await t.run('gate.held[0].call')).Collection.set_quantity?.card;
+    // Quase sempre, com um toque a mais noutra linha, que espera a vez.
+    if (going && !(await t.run('!!ui.top()'))) {
+      const names = await t.run(`[...document.querySelectorAll('.line .card-name')].map(ui.text).join('|')`);
+      const name = pick(names.split('|'));
+      const key = name && (await t.run(`ui.key('${name}')`));
+      if (key && key !== going && (await act(`Uma a mais: ${name}`, () => t.sign(name, 'Uma a mais')))) book.tap(key, 1);
+    }
+    // As leituras param na primeira parte: a página ainda confere quando o banco troca de aba.
+    await t.run('gate.most = 2');
+    await book.release('perdida');
+    const waiting = [...book.pending()].filter(([key, by]) => by && key !== going && book.lines().has(key)).map(([key]) => key);
+    const key = pick(waiting.length ? waiting : [...book.lines().keys()]);
+    const was = book.taps(key);
+    const isWaiting = waiting.includes(key);
+    // Um número a que os toques não chegam: a página não o confunde com o que havia.
+    const copies = 40 + roll(50);
+    const { name } = book.lines().get(key);
+    const before = refused;
+    const heardBefore = told;
+    await t.run(`takeOver([['${key}', ${copies}]])`);
+    book.outside([[key, copies]]);
+    if (key === going) book.fall(key, was);
+    story.push(`outra aba, com a fila ocupada: ${name} ${copies}${isWaiting ? ', que esperava' : ''}`);
+    count('outra aba, com a fila ocupada');
+    const flow = 'gate.most = 0; while (gate.parts.length) gate.part();';
+    if (!isWaiting) {
+      await t.run(flow);
+      // Da que estava no banco já não se sabe se entrou: os toques seguintes caem até a página dizer.
+      for (let left = 100; left && key === going && told === heardBefore; left -= 1) await sleep(50);
+      if (key === going) expect(`outra aba mudou ${name}, que estava no banco: a página diz`, true, told > heardBefore);
+      return undefined;
+    }
+    let more = 0;
+    for (let left = 200; left && refused === before; left -= 1) {
+      await t.run('gate.part()');
+      // As outras que esperavam vão antes dela.
+      if (await t.run('gate.held.length')) await book.release('ok');
+      const isOpen = await t.run('!!ui.top()');
+      const mine = isOpen ? (await viewed())[0] : await t.run(`ui.key('${name}')`);
+      if (mine === key && refused === before) {
+        const done = await t.run(isOpen ? `ui.press('Uma a mais')` : `ui.sign('${name}', 'Uma a mais')`);
+        // Depois da recusa, o toque já é sobre o número novo.
+        if (done && refused === before) more += 1;
+        else if (done) book.tap(key, 1);
+      }
+      await sleep(30);
+    }
+    expect(`outra aba mudou ${name}, que esperava: a página diz`, true, refused > before);
+    if (more) count('toque enquanto confere');
+    book.fall(key, was);
+    return t.run(flow);
+  };
   try {
     await t.shut();
     for (let step = 0; step < STEPS; step += 1) {
@@ -1014,6 +1165,8 @@ async function draw(t, seed) {
         const shown = await t.run('ui.shown()');
         return [...book.lines()].find(([, { name, place }]) => `${name}, ${place}` === shown) ?? [];
       };
+      /** As linhas marcadas. */
+      const picked = async () => JSON.parse(await t.run(`JSON.stringify([...document.querySelectorAll('.card-line.picked')].map((one) => one.closest('.line').dataset.key))`));
       // Parada, a carta aberta diz o número da linha dela.
       if (isIn && (await t.run(`!gate.held.length && !ui.isBusy() && !!ui.viewed() && !!ui.top().querySelector('.card-change')`))) {
         const [key, line] = await viewed();
@@ -1037,16 +1190,16 @@ async function draw(t, seed) {
       } else if (what < 8) {
         const to = pick(places.slice(0, 3));
         const count = pick(['', '1', '1']);
+        const keys = isIn ? [(await viewed())[0]] : await picked();
         await alone(`mover: ${count || 'todas'} para ${to}`, () => moveTo(t, to, count, (most) => {
           // A carta de uma cópia só, e várias cartas, não têm quantas escolher.
-          book.move(to, most && Number(count) !== most ? count : '');
+          book.move(keys, to, most && Number(count) !== most ? count : '');
         }));
         await t.run(`ui.top()?.querySelector('.places') && ui.press('Cancelar')`);
         await sleep(300);
       } else if (what === 8) {
         // As marcadas, ou a da carta aberta.
-        const picked = await t.run(`JSON.stringify([...document.querySelectorAll('.card-line.picked')].map((one) => one.closest('.line').dataset.key))`);
-        const keys = isIn ? [(await viewed())[0]] : JSON.parse(picked);
+        const keys = isIn ? [(await viewed())[0]] : await picked();
         const amount = await t.run('ui.amount()');
         book.remove(keys);
         if (await alone(`remover: ${amount}`, () => t.press('Remover'))) {
@@ -1090,6 +1243,8 @@ async function draw(t, seed) {
         await sleep(500);
         expect(`outra aba, e "${tap}" antes de reler`, asked, await t.run('gate.asked'));
       }
+      // O mesmo com a fila ocupada: a que estava no banco entra, e a resposta dela se perde.
+      if (roll(5) === 0 && (await t.run('gate.held.length')) && !owed) await busy(viewed);
       if (roll(4) > 0) await release(pick(['ok', 'ok', 'ok', 'falha', 'perdida', 'cega']));
       if (roll(8) === 0) {
         await t.closeAll();
