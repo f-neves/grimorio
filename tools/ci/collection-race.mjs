@@ -58,6 +58,13 @@ function page() {
     most: 0,
     /** As partes seguintes, que esperam por aqui. */
     parts: [],
+    /** A conferência da fila, a única que lê a coleção inteira, espera em `looks`? */
+    holdsLooks: false,
+    looks: [],
+    look() {
+      gate.holdsLooks = false;
+      while (gate.looks.length) gate.looks.shift()();
+    },
     part: () => gate.parts.shift()?.(),
     /** Solta a primeira: "ok", "perdida" (entra, e a resposta não volta), "falha" (não entra) ou
      * "cega" (entra, a resposta não volta, e a leitura que a confere falha). */
@@ -95,6 +102,10 @@ function page() {
     if (gate.blind && call.startsWith('{"Parts":{"begin"')) {
       gate.blind -= 1;
       setTimeout(() => answer(id, '{"Err":{"Failed":"leitura negada pela prova"}}'));
+      return undefined;
+    }
+    if (gate.holdsLooks && call.startsWith('{"Parts":{"begin"') && call.includes('"Everywhere"')) {
+      gate.looks.push(() => postMessage.apply(this, args));
       return undefined;
     }
     // A leitura dos locais que não vem.
@@ -1029,20 +1040,21 @@ const last = {
       expect(`o toque em ${name}`, true, done);
     }
     const key = await t.key('Noventa', 'Caixa A');
-    const before = refused;
+    const before = await t.run('ui.refusals()');
     // A primeira entra e perde a resposta. Enquanto se confere, outra aba muda a segunda.
-    await t.run(`gate.most = 2; gate.let('perdida')`);
-    await t.sleep(60);
+    await t.run(`gate.holdsLooks = true; gate.let('perdida')`);
+    await t.until('a conferência presa', 'gate.looks.length');
     await t.run(`takeOver([['${key}', 7]])`);
-    // A cada passo, um toque: um deles cai enquanto a fila confere a segunda.
-    let tapped = 0;
-    for (let left = 100; left && refused === before; left -= 1) {
-      // O toque vem antes do passo: numa máquina lenta, um passo só pode ir até a recusa.
-      if ((await t.run(`ui.sign('Noventa', 'Uma a menos')`)) && refused === before) tapped += 1;
-      await t.run('gate.part()');
-      await t.sleep(30);
+    // O toque cai antes da recusa, que só sai com a conferência. Antes dele a tela relê a lista.
+    let isIn = false;
+    for (let left = 100; left && !isIn; left -= 1) {
+      isIn = await t.run(`ui.sign('Noventa', 'Uma a menos')`);
+      if (!isIn) await t.sleep(50);
     }
-    expect('houve toques antes da recusa', true, tapped > 0);
+    expect('o toque entrou', true, isIn);
+    expect('antes da recusa', before, await t.run('ui.refusals()'));
+    await t.run('gate.look()');
+    await t.until('a recusa', `ui.refusals() > ${before}`);
     await t.settle();
     await t.sleep(500);
     await t.closeAll();
@@ -2571,6 +2583,8 @@ const fingers = async (t, [x, y], times, gap) => {
   }
   await Promise.all(sent);
 };
+/** Conta em `lists` as listas que abrem, também as que abrem por um instante. Uma vez por página. */
+const countLists = (t) => t.run(`if (globalThis.lists === undefined) window.addEventListener('mousedown', () => setTimeout(() => { if (document.querySelector('select:open')) lists += 1; }), true); globalThis.lists = 0;`);
 const middleOf = async (t, one) => JSON.parse(await t.run(`(() => { const box = (${one}).getBoundingClientRect(); return JSON.stringify([box.x + box.width / 2, box.y + box.height / 2]); })()`));
 const FOUND = `ui.top().querySelector('.card-row .card-open')`;
 const isProxy = `ui.find('Proxy').getAttribute('aria-pressed')`;
@@ -2629,8 +2643,7 @@ Object.assign(addingCards, {
   },
   'o dedo que sobra na carta não abre "Local" nem chama o teclado': async (t) => {
     await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 1300, deviceScaleFactor: 1, mobile: true });
-    // Aberta por um instante, a lista também conta.
-    await t.run(`globalThis.lists = 0; window.addEventListener('mousedown', () => setTimeout(() => { if (document.querySelector('select:open')) lists += 1; }), true)`);
+    await countLists(t);
     for (const [what, find] of [['Local', listOf('Local')], ['Condição', listOf('Condição')], ['a quantidade', `ui.top().querySelector('.stepper input')`]]) {
       const isList = what !== 'a quantidade';
       await startAdding(t);
@@ -2748,7 +2761,7 @@ Object.assign(addingCards, {
   },
   'o dedo que sobra no menu de "Editar" não abre a lista nem chama o teclado': async (t) => {
     await t.run(`(${fakeScryfall})(${JSON.stringify([...PRINTS, STRANGE])})`);
-    await t.run(`globalThis.lists = 0; window.addEventListener('mousedown', () => setTimeout(() => { if (document.querySelector('select:open')) lists += 1; }), true)`);
+    await countLists(t);
     for (const [what, find] of [['Edição', listOf('Edição')], ['Condição', `ui.top().querySelector('.stepper input')`]]) {
       const isList = what === 'Edição';
       await t.view(COLOSSUS);
@@ -2756,11 +2769,13 @@ Object.assign(addingCards, {
       await t.until('o menu', `ui.top()?.querySelector('.action-label')`);
       await t.sleep(700);
       const row = await middleOf(t, `[...ui.top().querySelectorAll('.action')].find((one) => ui.text(one.querySelector('.action-label')) === '${what}')`);
-      // O relógio da página para: as edições podem demorar mais que a pausa.
-      await t.run('lists = 0; globalThis.clock = Date.now; { const now = clock(); Date.now = () => now; }');
+      await t.run('lists = 0; globalThis.start = Date.now()');
       await fingers(t, row, 1, 0);
-      await t.until(what, `(() => { try { return !!${find}; } catch { return false; } })()`);
+      // Os casos de antes podem ter deixado outra carta com este nome: a janela pergunta qual é.
+      await t.until(what, `(() => { try { return !!${find}; } catch { [...ui.top().querySelectorAll('button')].find((one) => ui.text(one).includes('Artifact Creature'))?.click(); return false; } })()`);
       const spot = await middleOf(t, find);
+      // As edições podem demorar mais que a pausa: para a página, o toque é 100 ms depois do outro.
+      await t.run('globalThis.clock = Date.now; Date.now = () => start + 100');
       await fingers(t, spot, 1, 0);
       await t.sleep(100);
       expect(`${what}: nenhuma lista abriu`, 0, await t.run('lists'));
@@ -2777,6 +2792,32 @@ Object.assign(addingCards, {
       await t.closeAll();
       await t.sleep(700);
     }
+  },
+  'o dedo que sobra em "Edição" não fecha a janela que encolheu': async (t) => {
+    // A busca não responde: a janela fica pequena, e o ponto do toque, fora dela.
+    await t.run(`globalThis.fetched = fetch; globalThis.fetch = (address, init) => String(address).startsWith('https://api.scryfall.com/') ? new Promise(() => {}) : fetched(address, init); 0`);
+    let wasOut = false;
+    for (const [width, height] of [[360, 740], [390, 844]]) {
+      await t.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
+      for (const [times, gap] of [[2, 14], [3, 14], [2, 120], [3, 120], [3, 250], [2, 460]]) {
+        await t.view('Alfa');
+        await t.press('Editar');
+        await t.until('o menu', `ui.top()?.querySelector('.action-label')`);
+        await t.sleep(700);
+        const spot = await middleOf(t, `[...ui.top().querySelectorAll('.action')].find((one) => ui.text(one.querySelector('.action-label')) === 'Edição')`);
+        await fingers(t, spot, times, gap);
+        await t.sleep(300);
+        const where = `${width} px, ${times} toques a ${gap} ms`;
+        expect(`${where}: a janela`, 'Editar Alfa', await t.run(`ui.text(ui.top().querySelector('h2'))`));
+        expect(`${where}: já não é o menu`, false, await t.run(`!!ui.top().querySelector('.action-label')`));
+        wasOut ||= await t.run(`(() => { const box = ui.top().getBoundingClientRect(); return ${spot[1]} < box.top || ${spot[1]} > box.bottom; })()`);
+        await t.closeAll();
+        await t.sleep(700);
+      }
+    }
+    expect('algum toque caiu fora da janela', true, wasOut);
+    await t.run('globalThis.fetch = fetched; 0');
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   },
   'o banco que sai e volta fecha a janela de adicionar, com a escolha, e a página diz': async (t) => {
     const lose = async (what, tap = '') => {
