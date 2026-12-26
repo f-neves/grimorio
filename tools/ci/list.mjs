@@ -345,9 +345,17 @@ async function prove(browser, origin) {
     const found = `[...document.querySelectorAll('dialog[open] .found-cards .card-open')]
       .find((card) => card.querySelector('.card-name').textContent.trim() === 'Opt')`;
     await until('a carta achada', found);
+    const size = (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
+    await size(360, 740);
     await run(`${found}.click()`);
     const add = `document.querySelector('.card-choice button[type="submit"]')`;
     await until('"Adicionar"', `${add} && !${add}.disabled`);
+    // Abre no alto, e o foco começa no nome da carta. Dali, o Tab vai à primeira lista.
+    const start = `(() => { const active = document.activeElement; return [active.className || active.tagName, active.ariaLabel, active.closest('dialog')?.scrollTop].join(); })()`;
+    expect('a janela abre no nome da carta', 'card-choice,Opt,0', await run(start));
+    for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    expect('e o Tab vai à edição', true, await run(`document.activeElement === document.querySelector('.card-choice select')`));
+    await send('Emulation.clearDeviceMetricsOverride');
     await run(`{ const add = ${add}; writes = 0; add.click(); add.click(); }`);
     await until('a carta gravada', `writes && !document.querySelector('.card-choice')
       && !document.querySelector('.deck-cards .card-note')`);

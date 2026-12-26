@@ -2511,6 +2511,7 @@ const addingCards = {
         await pickCard(t);
         await t.sleep(300);
         expect(`abre no nome da carta, letra ${size || 'comum'}`, 0, await t.run('ui.top().scrollTop'));
+        expect('o foco começa nele', `card-choice ${COLOSSUS}`, await t.run('`${document.activeElement.className} ${document.activeElement.ariaLabel}`'));
         const seen = (one) => t.run(`(() => {
           const one = ${one};
           const box = one.getBoundingClientRect();

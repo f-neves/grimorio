@@ -826,9 +826,10 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
     };
     let quantity = view! { <Stepper value=quantity before=1/> };
     let parts = [edition.into_any(), quantity.into_any(), buttons.into_any()];
+    let name = first.with_value(|first| first.name.clone());
     view! {
         // O foco começa aqui: na primeira lista, a janela rolaria e o nome da carta sairia da vista.
-        <form class="card-choice" tabindex="-1" autofocus on:submit=submit on:keydown=on_key>
+        <form class="card-choice" tabindex="-1" autofocus aria-label=name on:submit=submit on:keydown=on_key>
             {move || image.get().map(|src| view! { <img class="card-large" src=src alt=""/> })}
             {adding.layout.run(parts)}
         </form>
