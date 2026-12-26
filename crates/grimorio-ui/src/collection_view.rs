@@ -33,7 +33,8 @@ use crate::{
     modal::Modal,
     parts::{Button, ButtonKind, EmptyState, ErrorState, Icon, Loading},
     row_window::{
-        density, focus_in_place, keyed, measure, most_lines, row_window, top_of, window_height,
+        Held, density, focus_in_place, held_line, keyed, measure, most_lines, row_window, top_of,
+        window_height,
     },
     shell::{ScreenHeader, Tabs},
 };
@@ -725,7 +726,7 @@ fn place_screen(
     // Também depois da leitura boa que segue uma velha: algo pode ter mudado entre as duas.
     let was_late = StoredValue::new(false);
     let since = StoredValue::new(Vec::new());
-    let is_doubtful = RwSignal::new(false);
+    let fresh = RwSignal::new(Some(changes.again.get_untracked()));
     let reader = StoredValue::new(None::<Edits>);
     let mine = StoredValue::new(place.clone());
     let read = reading(
@@ -733,6 +734,7 @@ fn place_screen(
         again(changes, tries),
         move || {
             since.set_value(Vec::new());
+            let again = changes.again.get_untracked();
             let reply = store.with_value(|store| store.cards(wanted.clone()));
             Box::pin(async move {
                 let read = reply.await?;
@@ -743,16 +745,15 @@ fn place_screen(
                     edits.read_away(store.get_value()).await?;
                 }
                 was_late.set_value(read.is_outdated);
-                is_doubtful.set(false);
+                fresh.set(Some(again));
                 let mut cards = Cards::new(read.cards);
-                // A lista é de antes do que se gravou enquanto ela vinha.
-                if read.is_outdated {
-                    since.with_value(|since: &Vec<_>| {
-                        for written in since {
-                            cards = mine.with_value(|place| cards.changed(written, place));
-                        }
-                    });
-                }
+                // Ela pode ser de antes do que se gravou enquanto vinha, ou enquanto vinha a
+                // ampliada. O que ela já tem não muda.
+                since.with_value(|since: &Vec<_>| {
+                    for written in since {
+                        cards = mine.with_value(|place| cards.changed(written, place));
+                    }
+                });
                 Ok((cards, read.is_outdated))
             })
         },
@@ -777,7 +778,8 @@ fn place_screen(
         place.clone(),
         Arc::new(keep),
         since,
-        (tries, is_doubtful),
+        (tries, fresh),
+        changes,
     );
     reader.set_value(Some(edits));
     let viewer = viewer_of(edits, list);
@@ -1299,6 +1301,7 @@ fn find_card<'a>(
 fn card_lists(screen: Screen) -> AnyView {
     let sample = NodeRef::<html::Div>::new();
     measure(sample, screen.line);
+    let held = held_line();
     let titles = move || {
         let listed = screen.listed.read();
         let sections = listed.sections.iter();
@@ -1312,7 +1315,7 @@ fn card_lists(screen: Screen) -> AnyView {
             let mut titles = listed.sections.iter().map(|section| section.title);
             titles.find(|title| *title == key)
         };
-        title.map(|title| card_list(screen, title)).into_any()
+        title.map(|title| card_list(screen, title, held)).into_any()
     };
     let cut = move || {
         let count = describe(screen.listed.read().cut?);
@@ -1351,7 +1354,7 @@ fn card_lists(screen: Screen) -> AnyView {
 }
 
 /// Um trecho da lista. O das incertas abre e fecha.
-fn card_list(screen: Screen, title: &'static str) -> AnyView {
+fn card_list(screen: Screen, title: &'static str, held: Held) -> AnyView {
     let Screen {
         read,
         listed,
@@ -1410,7 +1413,7 @@ fn card_list(screen: Screen, title: &'static str) -> AnyView {
             {row_window(
                 title,
                 count,
-                line,
+                (line, held),
                 keys,
                 find,
                 move || listed.track(),

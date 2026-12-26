@@ -9,6 +9,9 @@
 //!
 //! A que falhou e se repete também vai sozinha, e antes de gravar relê a coleção: só vai se as
 //! linhas dela estão como quando ela falhou.
+//!
+//! Do momento em que a página perde o banco até outra leitura completa, nada se pede: outra aba pode
+//! ter mudado tudo, e o que se calcula sobre a tela seria sobre linhas que já não são aquelas.
 
 use std::{
     cell::RefCell,
@@ -212,6 +215,8 @@ struct Ask {
     viewed: Option<Viewed>,
     /// Já falhou, e a pessoa pediu de novo.
     is_again: bool,
+    /// [`Changes::again`] quando se pediu: outro número diz que o banco saiu e voltou.
+    seen: u32,
 }
 
 /// O que vale para a página toda, também depois que a tela sai.
@@ -220,6 +225,20 @@ struct Bank {
     store: Rc<dyn CollectionStore>,
     changes: Changes,
     notices: Notices,
+}
+
+impl Bank {
+    /// A tela que pediu saiu: a de agora lê de novo. O banco é o mesmo, e as que esperam na fila
+    /// continuam valendo.
+    fn reread(&self) {
+        let again = self.changes.again;
+        with_jobs(|jobs| {
+            let now = again.get_untracked();
+            let queued = jobs.queue.iter_mut().filter(|ask| ask.seen == now);
+            queued.for_each(|ask| ask.seen = now + 1);
+        });
+        again.update(|again| *again += 1);
+    }
 }
 
 /// O que ainda não tem resposta.
@@ -337,8 +356,9 @@ pub(super) struct Edits {
     pub(super) at: RwSignal<String>,
     pub(super) away: RwSignal<Option<Away>>,
     pub(super) done: RwSignal<Option<Done>>,
-    /// Não se sabe se a última entrou: até a leitura seguinte, a lista pode não ser a do banco.
-    pub(super) is_doubtful: RwSignal<bool>,
+    /// A lista pode não ser a do banco: não se sabe se a última entrou, ou ele saiu e voltou.
+    pub(super) is_doubtful: Memo<bool>,
+    fresh: Fresh,
     /// O que se gravou desde que a leitura em curso começou: ela pode chegar sem isto.
     pub(super) since: StoredValue<Vec<CollectionWritten>>,
     pub(super) tries: RwSignal<u32>,
@@ -351,6 +371,10 @@ struct List {
     put: Put,
 }
 
+/// [`Changes::again`] quando começou a última leitura completa. `None` depois de uma mudança que não
+/// se sabe se entrou.
+pub(super) type Fresh = RwSignal<Option<u32>>;
+
 type Put = Arc<dyn Fn(&dyn Fn()) + Send + Sync>;
 
 impl Edits {
@@ -360,8 +384,12 @@ impl Edits {
         place: Place,
         put: Put,
         since: StoredValue<Vec<CollectionWritten>>,
-        (tries, is_doubtful): (RwSignal<u32>, RwSignal<bool>),
+        (tries, fresh): (RwSignal<u32>, Fresh),
+        changes: Changes,
     ) -> Self {
+        let access = expect_context::<Notices>().access;
+        let is_doubtful =
+            Memo::new(move |_| access.is_coming() || fresh.get() != Some(changes.again.get()));
         let edits = Self {
             read,
             shelves,
@@ -370,6 +398,7 @@ impl Edits {
             away: RwSignal::new(None),
             done: RwSignal::new(None),
             is_doubtful,
+            fresh,
             since,
             tries,
         };
@@ -401,13 +430,15 @@ impl Edits {
 
     /// `was` são as linhas que ela cita, como a tela as mostra.
     pub(super) fn push(self, change: Change, name: String, words: Words, was: Vec<Line>) {
-        JOBS.with_borrow_mut(|jobs| {
+        let seen = JOBS.with_borrow_mut(|jobs| {
             if let Some(shelves) = self.shelves.try_get_untracked().as_ref().and_then(ready)
                 && jobs.queue.is_empty()
                 && jobs.now.is_none()
             {
                 jobs.shelves = Some(Shelves::clone(shelves));
             }
+            let bank = jobs.bank.as_ref();
+            bank.map_or(0, |bank| bank.changes.again.get_untracked())
         });
         let is_undo = matches!(change, Change::Undo(_));
         let done = self.done.try_get_untracked().flatten();
@@ -420,6 +451,7 @@ impl Edits {
             edits: self,
             viewed,
             is_again: false,
+            seen,
         });
     }
 
@@ -475,7 +507,7 @@ impl Edits {
         let shelves = Arc::new(seen.shelves.clone());
         self.shelves.set(Found::Ready(shelves, None));
         // Ela é de depois de tudo o que saiu da fila.
-        self.is_doubtful.set(false);
+        self.fresh.set(Some(seen.again));
         // A leitura em curso pode ser de antes, e sem o que se perdeu: outra toma o lugar dela.
         self.tries.update(|tries| *tries += 1);
     }
@@ -673,8 +705,8 @@ async fn run() {
         };
         let Notices { waiting, .. } = bank.notices;
         let wait = waiting.start(Kind::Write);
-        if ask.is_again {
-            // Outra mudança, ou outra aba, pode ter mexido nas linhas desde que ela falhou.
+        if ask.is_again || ask.seen != bank.changes.again.get_untracked() {
+            // Outra mudança, ou outra aba, pode ter mexido nas linhas desde então.
             let seen = look(&bank).await;
             let is_still = |seen: &Seen| {
                 let lines = by_key(&seen.cards);
@@ -685,7 +717,13 @@ async fn run() {
                 ask.give_up(&bank, seen.as_ref());
                 continue;
             }
-            shelves = seen.map(|seen| seen.shelves);
+            if let Some(seen) = seen {
+                let screen = JOBS.with_borrow(|jobs| jobs.screen);
+                if let Some(screen) = screen.filter(|screen| screen.is_there()) {
+                    screen.show_all(&ask, &seen);
+                }
+                shelves = Some(seen.shelves);
+            }
         }
         let was = Was {
             lines: ask.was.clone(),
@@ -706,17 +744,25 @@ async fn run() {
 struct Seen {
     cards: Vec<CollectionCard>,
     shelves: Shelves,
+    /// [`Changes::again`] quando se começou a ler.
+    again: u32,
 }
 
 /// Lê tudo. `None` se não deu, ou se algo muda enquanto se lê.
 async fn look(bank: &Bank) -> Option<Seen> {
     for _ in 0..MOST_LOOKS {
+        let again = bank.changes.again.get_untracked();
         let read = bank.store.cards(Place::Everywhere).await.ok()?;
         if !read.is_outdated {
-            return Some(Seen {
-                cards: read.cards,
-                shelves: bank.store.shelves().await.ok()?,
-            });
+            let shelves = bank.store.shelves().await.ok()?;
+            // O banco pode ter saído e voltado no meio.
+            if again == bank.changes.again.get_untracked() {
+                return Some(Seen {
+                    cards: read.cards,
+                    shelves,
+                    again,
+                });
+            }
         }
         rest(PAUSE).await;
     }
@@ -748,7 +794,7 @@ impl Ask {
             Ok(written) => {
                 match screen {
                     Some(screen) => screen.show(&self, written, is_mine),
-                    None => bank.changes.again.update(|again| *again += 1),
+                    None => bank.reread(),
                 }
                 return;
             }
@@ -765,11 +811,11 @@ impl Ask {
             (Some(screen), None) => {
                 // Com estes nada mudou. A dúvida que uma anterior deixou continua.
                 if !matches!(error, StoreError::NoSpace | StoreError::InUse) {
-                    screen.is_doubtful.set(true);
+                    screen.fresh.set(None);
                 }
                 screen.tries.update(|tries| *tries += 1);
             }
-            (None, _) => bank.changes.again.update(|again| *again += 1),
+            (None, _) => bank.reread(),
         }
         if landed == Some(true) {
             // Entrou, mas o desfazer se perdeu com a resposta.
@@ -867,11 +913,11 @@ impl Ask {
         match (screen.filter(|screen| screen.is_there()), seen) {
             (Some(screen), Some(seen)) => screen.show_all(&self, seen),
             (Some(screen), None) => screen.tries.update(|tries| *tries += 1),
-            (None, _) => bank.changes.again.update(|again| *again += 1),
+            (None, _) => bank.reread(),
         }
         let (text, can_repeat) = match seen {
             Some(_) => (
-                "Nada foi mudado: as cartas mudaram depois da falha. Confira e peça de novo.",
+                "Nada foi mudado: as cartas mudaram depois do pedido. Confira e peça de novo.",
                 false,
             ),
             None => (

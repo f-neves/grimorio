@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 /// a janela de mover, a seleção de várias, a barra do desfazer e a lista que muda sem outra
 /// leitura. O pedaço comum maior e o worker subiram junto, com o pedido de desfazer.
 /// Chegou a cerca de 378.000 quando mover, remover e desfazer passaram a esperar as quantidades,
-/// e a falta de resposta a ser conferida também no local de destino. E a cerca de 385.000 com a
+/// e a falta de resposta a ser conferida também no local de destino. E a cerca de 388.000 com a
 /// releitura antes de repetir, a da carta ampliada que está em outro local, e a seleção que larga
 /// a linha que mudou.
 ///
