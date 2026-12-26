@@ -24,6 +24,7 @@ import app.tauri.plugin.PluginManager
 import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -59,18 +60,25 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
 
   private class Request(private val invoke: Invoke, val text: String) {
     private val isAnswered = AtomicBoolean()
+    private val expiry = Runnable { expire() }
     val signal = CancellationSignal()
+
+    /** O provedor pode nunca responder, e o pedido seguinte precisa poder sair. */
+    fun limit() {
+      clock.postDelayed(expiry, WRITE_MS)
+    }
 
     /** Só a primeira resposta conta. Sem frase, gravou. */
     fun answer(problem: String?) {
       if (!isAnswered.compareAndSet(false, true)) return
+      // Senão o texto ficaria na memória até o fim do prazo.
+      clock.removeCallbacks(expiry)
       if (problem == null) invoke.resolveObject(true) else invoke.reject(problem)
     }
 
     fun giveUp() = invoke.resolveObject(false)
 
-    /** O provedor pode nunca responder, e o pedido seguinte precisa poder sair. */
-    fun expire() {
+    private fun expire() {
       answer("O lugar escolhido não respondeu. Pode ter ficado lá um arquivo incompleto.")
       signal.cancel()
     }
@@ -82,12 +90,16 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
   companion object {
     private const val SETTLE_MS = 2_000L
     private const val WRITE_MS = 60_000L
+    private val clock = Handler(Looper.getMainLooper())
 
     /** O pedido com o seletor aberto. */
     private var request: Request? = null
 
     /** A gravação ou a limpeza mais nova. */
     private var worker: Thread? = null
+
+    /** Os arquivos em uso, também depois do prazo: o trabalho atrasado estragaria a gravação seguinte. */
+    private val busy: MutableSet<Uri> = ConcurrentHashMap.newKeySet()
 
     /** A volta do seletor. Chega também à atividade que o Android refez depois de encerrar o processo. */
     fun chosen(context: Context, result: ActivityResult) {
@@ -100,18 +112,28 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
         if (file == null) return
         Toast.makeText(context, "O arquivo não foi salvo. Exporte de novo.", Toast.LENGTH_LONG).show()
         val signal = CancellationSignal()
-        worker = thread { if (look(files, file, signal) == Before.EMPTY) delete(files, file) }
+        work(file) { if (look(files, file, signal) == Before.EMPTY) delete(files, file) }
         return
       }
       if (result.resultCode == Activity.RESULT_CANCELED) return request.giveUp()
       if (file == null) return request.answer("O Android não disse onde salvar o arquivo.")
-      Handler(Looper.getMainLooper()).postDelayed(request::expire, WRITE_MS)
-      val previous = worker
-      worker = thread {
-        // A limpeza de antes pode ser deste mesmo arquivo. A que travou não prende esta.
-        previous?.join(SETTLE_MS)
-        request.answer(write(files, file, request))
+      if (file in busy) return request.answer("Este arquivo ainda está sendo gravado. Salve com outro nome.")
+      request.limit()
+      work(file) { request.answer(write(files, file, request)) }
+    }
+
+    /** Só a thread da tela começa um trabalho, e por isso dois não entram no mesmo arquivo. */
+    private fun work(file: Uri, job: () -> Unit) {
+      val next = thread(start = false) {
+        try {
+          job()
+        } finally {
+          busy.remove(file)
+        }
       }
+      busy.add(file)
+      worker = next
+      next.start()
     }
 
     /** Volta quando a gravação em andamento acaba, ou quando o prazo acaba. */
@@ -125,6 +147,7 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
       var isOpen = false
       try {
         val bytes = request.text.toByteArray()
+        request.signal.throwIfCanceled()
         val output = files.openFileDescriptor(file, "wt", request.signal) ?: throw IOException("sem arquivo")
         isOpen = true
         try {
@@ -132,6 +155,7 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
           FileOutputStream(output.fileDescriptor).write(bytes)
           confirm(output.fileDescriptor, bytes.size.toLong())
           output.checkError()
+          request.signal.throwIfCanceled()
         } catch (error: Exception) {
           // Senão o provedor toma o pedaço por arquivo inteiro.
           output.closeWithError("gravação interrompida")
@@ -143,10 +167,9 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
         val isFull = generateSequence<Throwable>(error) { it.cause }
           .any { it is ErrnoException && it.errno == OsConstants.ENOSPC }
         val why = if (isFull) "Falta espaço para salvar o arquivo." else "O lugar escolhido não aceitou o arquivo."
-        // Só sai o que estava vazio. O que já tinha conteúdo é da pessoa. Depois do prazo, o
-        // arquivo pode já ser de outro pedido.
+        // Só sai o que estava vazio. O que já tinha conteúdo é da pessoa.
         val rest = when {
-          before == Before.EMPTY && !request.signal.isCanceled && delete(files, file) -> ""
+          before == Before.EMPTY && delete(files, file) -> ""
           before == Before.EMPTY -> " Ficou lá um arquivo incompleto, que você pode apagar."
           before == Before.UNKNOWN -> " Pode ter ficado lá um arquivo incompleto."
           isOpen -> " O arquivo que já existia ficou incompleto."
