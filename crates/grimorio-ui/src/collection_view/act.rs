@@ -109,7 +109,7 @@ fn still_button(
 }
 
 /// A última mudança ainda não tem resposta, ou não se sabe se ela entrou. Só aparece se demora.
-fn saving(edits: Edits) -> impl Fn() -> Option<AnyView> + Copy {
+pub(super) fn saving(edits: Edits) -> impl Fn() -> Option<AnyView> + Copy {
     move || {
         let text = if is_saving() {
             "Gravando…"
@@ -780,15 +780,14 @@ pub(super) fn viewer_panel(screen: Screen) -> AnyView {
                 {still_button("button outline", None, can, on_edit, "Editar")}
                 {still_button("button outline", None, can, on_remove, "Remover")}
             </div>
-            {undo_bar(screen)}
+            {undo_bar(screen.edits())}
         </div>
     }
     .into_any()
 }
 
 /// A última mudança, com o desfazer, até a próxima.
-pub(super) fn undo_bar(screen: Screen) -> AnyView {
-    let edits = screen.edits();
+pub(super) fn undo_bar(edits: Edits) -> AnyView {
     let saving = saving(edits);
     let can = Signal::derive(move || edits.is_free());
     let inside = move || {

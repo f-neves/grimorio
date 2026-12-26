@@ -41,7 +41,7 @@ function backup(name, lines) {
 /** Roda na página. */
 function page() {
   const { postMessage } = Worker.prototype;
-  const WRITE = /^\{"Collection":\{"(set_quantity|move_cards|move_copies|remove_cards|restore|edit_cards|edit_copies|tag_cards|set_proxy|set_for_trade|(?:create|rename|reorder|delete)_locations?)"/;
+  const WRITE = /^\{"Collection":\{"(add_card|set_quantity|move_cards|move_copies|remove_cards|restore|edit_cards|edit_copies|tag_cards|set_proxy|set_for_trade|(?:create|rename|reorder|delete)_locations?)"/;
   const lost = new Set();
   const replies = new Map();
   let next = 3_000_000_000;

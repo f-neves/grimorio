@@ -578,6 +578,13 @@ async function openShelves() {
   await sleep(700);
   await calibrate();
 }
+/** O "+" da tela dos locais, e nele "Novo local". */
+async function newPlace() {
+  await touchButton('Adicionar');
+  await until('o menu do + não abriu', async () => (await heading()) === 'Adicionar', 15_000);
+  await sleep(SETTLES);
+  await touchButton('Novo local');
+}
 const isClosed = () => until('a janela não fechou', async () => !(await dialogs()), 15_000);
 /** Abre o menu de um local e, com `label`, escolhe nele. */
 async function menuOf(name, label, title) {
@@ -1184,7 +1191,7 @@ await prove(out, apart({
     await openShelves();
     const { rows, places } = bank();
     const names = [...namesOf(places), name];
-    await touchButton('Novo local');
+    await newPlace();
     await until('a janela não abriu com o campo', () => run(`!!document.querySelector('dialog[open] .place-form input')`), 15_000);
     await sleep(SETTLES);
     await writeName(name);
@@ -1196,7 +1203,7 @@ await prove(out, apart({
     sameRows('criado', now.rows, rows);
     await shelvesAre(rows, names);
     await sleep(700);
-    await touchButton('Novo local');
+    await newPlace();
     await until('a janela não abriu com o campo', () => run(`!!document.querySelector('dialog[open] .place-form input')`), 15_000);
     await sleep(SETTLES);
     await writeName(other);

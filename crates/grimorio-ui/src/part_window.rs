@@ -9,7 +9,7 @@ use leptos::prelude::*;
 use crate::{
     DialogNotices, Notices,
     add_card::focus_on,
-    deck_code::CodeError,
+    deck_code::{Code, CodeError, DeckCode, EditCode, EditView},
     dialogs::{Dialog, Placement},
     modal::Modal,
     open_deck::OpenDecks,
@@ -115,4 +115,45 @@ pub(crate) fn PartWindow(
             {inside}
         </Dialog>
     }
+}
+
+/// A janela cujo conteúdo vem no pedaço de mudar a coleção, e o que ela já desenha. São várias,
+/// e o que espera o pedaço é um código só. `deck` é o da busca de cartas, para a que precisa dele.
+pub(crate) fn edit_window(
+    modal: Modal,
+    title: Signal<String>,
+    placement: Placement,
+    what: &'static str,
+    deck: Option<DeckCode>,
+    draw: Callback<EditView, AnyView>,
+) -> (AnyView, RwSignal<Option<ViewFn>>) {
+    let code = EditCode::new();
+    let body = RwSignal::new(None::<ViewFn>);
+    Effect::new(move || {
+        let has_deck = deck.is_none_or(|deck| matches!(deck.get(), Code::Ready(_)));
+        if let Code::Ready(view) = code.get()
+            && has_deck
+        {
+            body.set(Some(ViewFn::from(move || draw.run(view))));
+        }
+    });
+    let error = move || code.error().or_else(|| deck.and_then(DeckCode::error));
+    let load = move |()| {
+        code.load();
+        if let Some(deck) = deck {
+            deck.load();
+        }
+    };
+    let window = view! {
+        <PartWindow
+            modal
+            title
+            placement
+            what
+            error=Signal::derive(error)
+            load=Callback::new(load)
+            body
+        />
+    };
+    (window.into_any(), body)
 }

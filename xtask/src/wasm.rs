@@ -62,19 +62,19 @@ const MAX_BYTES: [(&str, u64); 11] = [
     ("grimorio-web-chunk", 101_000),
     ("grimorio-web-split-data", 281_000),
     ("grimorio-web-split-deck", 509_000),
-    ("grimorio-web-split-edit", 157_000),
+    ("grimorio-web-split-edit", 178_000),
     ("grimorio-web", 834_000),
     ("page-chunk", 102_000),
     ("page-split-data", 281_000),
     ("page-split-deck", 488_000),
-    ("page-split-edit", 157_000),
+    ("page-split-edit", 178_000),
     ("page", 809_000),
     ("store-worker", 2_014_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
 /// no tamanho de cada arquivo.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_405_000), ("page", 2_354_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_466_000), ("page", 2_415_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.

@@ -9,12 +9,7 @@ use super::{
     act::{leave_picking, what},
     card_work::{CardWork, Kind},
 };
-use crate::{
-    deck_code::{Code, EditCode},
-    dialogs::Placement,
-    modal::Modal,
-    part_window::PartWindow,
-};
+use crate::{deck_code::EditView, dialogs::Placement, modal::Modal, part_window::edit_window};
 
 #[derive(Clone, Copy)]
 pub(super) struct CardWindow {
@@ -78,26 +73,15 @@ impl CardWindow {
 
 pub(super) fn card_window(screen: Screen) -> AnyView {
     let window = screen.editing();
-    let code = EditCode::new();
-    let body = RwSignal::new(None::<ViewFn>);
-    Effect::new(move || {
-        if let Code::Ready(view) = code.get() {
-            body.set(Some(ViewFn::from(move || {
-                (view.cards)(window.work(screen))
-            })));
-        }
-    });
     let title = Signal::derive(move || format!("Editar {}", what(&screen.target.read())));
-    view! {
-        <PartWindow
-            modal=window.modal
-            title
-            what="esta janela"
-            placement=Placement::Sheet
-            error=Signal::derive(move || code.error())
-            load=Callback::new(move |()| code.load())
-            body
-        />
-    }
-    .into_any()
+    let draw = Callback::new(move |view: EditView| (view.cards)(window.work(screen)));
+    edit_window(
+        window.modal,
+        title,
+        Placement::Sheet,
+        "esta janela",
+        None,
+        draw,
+    )
+    .0
 }
