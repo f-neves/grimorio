@@ -14,7 +14,7 @@ import { fakeNet } from './app-net.mjs';
 import {
   HOME, RHYTHMS, SETTLES, SHELF, aim, bring, calibrate, counted, enter, heading, makeFile, nameOf, named, openSteps, opensCalm, reaches, restoring, said, same, select, showShelves, touchButton, turn, windows,
 } from './app-owned.mjs';
-import { CARD, DOWNLOADS, accept, cardHolds, ejectCard, fillCard, insertCard, isOnCard, isOpen, listing, onCard, read, sum } from './app-saveas.mjs';
+import { CARD, DOWNLOADS, accept, cardHolds, ejectCard, fillCard, freeOnCard, insertCard, isOnCard, isOpen, listing, onCard, read, sum } from './app-saveas.mjs';
 
 const { apart, dialogs, prove, run, shell, shot, stop, until } = device;
 const [apk, out] = process.argv.slice(2);
@@ -98,6 +98,13 @@ async function openWindow() {
   await until('a janela de exportar não abriu', async () => (await heading()) === 'Exportar' && (await run(`!!${LIST('Formato')}`)), 30_000);
   await sleep(SETTLES);
 }
+/** A primeira abertura depois de iniciar o aplicativo espera um pedaço do código: as outras, não. */
+async function warmUp() {
+  await openWindow();
+  await touchButton('Cancelar');
+  await until('a janela não fechou', async () => !(await dialogs()), 10_000);
+  await sleep(SETTLES);
+}
 async function fromShelves() {
   await stop();
   await showShelves();
@@ -114,7 +121,7 @@ async function press() {
 function landed(name, wanted) {
   const there = shell(`ls ${DOWNLOADS} | grep '^grimorio' || true`);
   same('os arquivos em Downloads', there, name);
-  const found = read(`'${name}'`);
+  const found = read(name);
   if (sum(found) === sum(Buffer.from(wanted))) return;
   const [has, needs] = [found.toString().split('\n'), wanted.split('\n')];
   const at = needs.findIndex((line, index) => line !== has[index]);
@@ -226,8 +233,10 @@ await prove(out, apart({
   },
   'toques em dobro no "Exportar" do alto: só abre a janela': async () => {
     await enter(HOME);
+    await warmUp();
     const inPlace = await opensCalm([['"Exportar", no local', `button('Exportar')`]]);
     await fromShelves();
+    await warmUp();
     return `${inPlace}; ${await opensCalm([['"Exportar", nos locais', `button('Exportar')`]])}`;
   },
   'toques em dobro no "Exportar" da janela: um seletor só': async () => {
@@ -305,9 +314,17 @@ await prove(out, apart({
       await tells(sizeOf(rows));
       await press();
       await accept(CARD);
-      await tells(FULL);
-      await shot('cartao-cheio');
       const copy = `${name.slice(0, -4)} (1).csv`;
+      const verdict = await until('a janela não disse o que houve', async () => {
+        const now = await word();
+        return [SAVED, FULL].find((words) => words === now);
+      }, 60_000);
+      await shot('cartao-cheio');
+      if (verdict === SAVED) {
+        console.log(`  no cartão, e ${freeOnCard()} kB livres: ${onCard()}`);
+        cardHolds(`'${copy}'`, FORMATS[1][2](rows));
+        throw new Error(`gravou inteiro: não faltou espaço (não é defeito do aplicativo). No cartão: ${onCard()}`);
+      }
       if (isOnCard(copy)) throw new Error(`ficou um pedaço do arquivo. No cartão: ${onCard()}`);
       cardHolds(`'${name}'`, COMMA[2](rows));
       same('as janelas', await dialogs(), 1);
