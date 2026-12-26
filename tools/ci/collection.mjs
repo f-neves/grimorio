@@ -883,7 +883,7 @@ const changing = (lines, hasData) => async (browser, origin) => {
   const now = await place();
   expect('a linha não sai do lugar', top, Math.abs(now - top) <= 2 ? top : now);
   const field = `labeled('Quantidade').matches('input') ? labeled('Quantidade') : labeled('Quantidade').querySelector('input')`;
-  await cost('tirar a linha', `const field = ${field}; field.value = '0'; for (const what of ['input', 'change']) field.dispatchEvent(new Event(what, { bubbles: true }))`, `${bar}.includes('fora da coleção')`);
+  await cost('tirar a linha', `const field = ${field}; field.focus({ preventScroll: true }); field.value = '0'; field.dispatchEvent(new Event('input', { bubbles: true })); field.blur()`, `${bar}.includes('fora da coleção')`);
   expect('a linha saiu', false, await run('!!myLine()'));
   // De que é feito o tempo do pedido: a ida e a volta, com uma carta que não existe, e as contagens.
   const spend = async (what, text) => {
