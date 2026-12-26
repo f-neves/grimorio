@@ -15,7 +15,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
 
-const { back, click, consoleErrors, dialogs, pid, press, prove, run, shell, shot, start, stop, until } = device;
+const { apart, back, click, dialogs, offline, pid, press, prove, run, shell, shot, start, stop, until } = device;
 const [apk, out, lines] = process.argv.slice(2);
 const FILE = 'ensaio-colecao.db';
 /**
@@ -204,15 +204,6 @@ const reached = () => Math.max(0, ...[...answered].filter((i) => i <= DISTINCT))
 
 // --- A tela ---
 
-/** Um passo sem rede: o que ela faz faltar no console não reprova. */
-const offline = (work) => async () => {
-  const from = consoleErrors.length;
-  try {
-    return await work();
-  } finally {
-    consoleErrors.push(...consoleErrors.splice(from).filter((error) => !device.OFFLINE.test(error)));
-  }
-};
 const text = (find) => run(`document.querySelector(${JSON.stringify(find)})?.innerText.replace(/\\s+/g, ' ').trim() ?? ''`);
 function same(what, found, expected) {
   if (found !== expected) throw new Error(`${what}: a tela diz "${found}", e o arquivo dá "${expected}"`);
@@ -427,25 +418,6 @@ async function search(words) {
   await run(`(() => { const field = document.querySelector('input[type=search]'); field.value = ${JSON.stringify(words)}; field.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 }
 
-/** O que falhou é dito no fim, e os outros passos rodam. A tela da falha também é tirada sem rede. */
-const failures = [];
-const apart = (steps) => ({
-  ...Object.fromEntries(Object.entries(steps).map(([name, step]) => [name, offline(async () => {
-    try {
-      return await step();
-    } catch (error) {
-      if (error instanceof device.Unproven) throw error;
-      await shot('falha');
-      failures.push(name);
-      shell('settings put system user_rotation 0');
-      return `!!! FALHOU: ${error.message}`;
-    }
-  })])),
-  'nenhum passo falhou': () => {
-    if (failures.length) throw new Error(failures.join('; '));
-  },
-});
-
 await prove(out, apart({
   [`o arquivo de ${LINES} linhas entra pela tela`]: offline(async () => {
     makeFile();
@@ -529,16 +501,21 @@ await prove(out, apart({
     const [width, height] = shell('wm size').match(/(\d+)x(\d+)/).slice(1).map(Number);
     const x = Math.round(width / 2);
     const tally = { moving: 0, opened: 0, stopped: 0, edge: 0 };
+    /** Quanto a página está abaixo do alto da tela, em px do aparelho, dito pelos toques. */
+    let below;
+    const scale = await run('devicePixelRatio');
     for (let lap = 0; lap < 36; lap += 1) {
       if (lap % 6 === 0) await middle();
       await settled();
       await run('(taps.splice(0), true)');
       const [from, to] = lap % 2 ? [0.4, 0.75] : [0.75, 0.4];
       // O arrasto, a espera que muda a cada volta, e o dedo no meio da lista que ainda corre.
-      shell(`input swipe ${x} ${Math.round(height * from)} ${x} ${Math.round(height * to)} ${[60, 90, 140][lap % 3]}; sleep 0.${lap % 5}; input tap ${x} ${Math.round(height * [0.45, 0.6][lap % 2])}`);
+      const y = Math.round(height * [0.45, 0.6][lap % 2]);
+      shell(`input swipe ${x} ${Math.round(height * from)} ${x} ${Math.round(height * to)} ${[60, 90, 140][lap % 3]}; sleep 0.${lap % 5}; input tap ${x} ${y}`);
       await sleep(700);
       const taps = await run('taps');
       const down = taps.findLast(({ type }) => type === 'pointerdown');
+      if (down) below = y - down.y * scale;
       const isMoving = Math.abs(down?.speed ?? 0) > 0;
       tally.moving += isMoving;
       if (await dialogs()) {
@@ -553,13 +530,19 @@ await prove(out, apart({
       } else if (isMoving) tally.stopped += 1;
     }
     if (!tally.moving) throw new device.Unproven('nenhum dos 36 toques pegou a lista andando');
-    // Parada, o toque abre a carta que está embaixo dele.
+    // Parada, o toque no meio de uma linha abre a carta dela, sem a folga da divisa.
     await settled();
     await run('(taps.splice(0), true)');
-    shell(`input tap ${x} ${Math.round(height * 0.5)}`);
+    const aimed = await run(`(() => {
+      const far = ({ top, bottom }) => Math.abs((top + bottom) / 2 - innerHeight / 2);
+      const [{ name, top, bottom }] = lines().rows.sort((a, b) => far(a) - far(b));
+      return { name, y: (top + bottom) / 2 };
+    })()`);
+    shell(`input tap ${x} ${Math.round(aimed.y * scale + below)}`);
     await until('com a lista parada, o toque não abriu a carta', async () => (await dialogs()) === 1, 10_000);
-    const [title, under] = await run(`[document.querySelector('dialog[open]').ariaLabel, taps.find(({ type }) => type === 'pointerdown').under]`);
-    if (title !== under) throw new Error(`parada, o dedo em "${under}" abriu "${title}"`);
+    const [title, down] = await run(`[document.querySelector('dialog[open]').ariaLabel, taps.find(({ type }) => type === 'pointerdown')]`);
+    if (down.under !== aimed.name) throw new Error(`o dedo devia descer em "${aimed.name}", e desceu em "${down.under}" (defeito do roteiro): ${JSON.stringify(down)}`);
+    if (title !== aimed.name) throw new Error(`parada, o dedo em "${aimed.name}" abriu "${title}": ${JSON.stringify(down)}`);
     await closeCard();
     return `36 arrastos com um toque logo depois: ${tally.moving} pegaram a lista andando, e ${tally.stopped} deles só a pararam; ${tally.opened} toques abriram a carta que estava embaixo do dedo${tally.edge ? `, ${tally.edge} deles na divisa com a vizinha` : ''}`;
   }),

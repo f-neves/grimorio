@@ -251,6 +251,35 @@ export async function shot(name) {
 /** O passo não falhou, mas a situação que ele provaria não aconteceu. */
 export class Unproven extends Error {}
 
+/** Um passo sem rede: o que ela faz faltar no console não reprova. */
+export const offline = (work) => async () => {
+  const from = consoleErrors.length;
+  try {
+    return await work();
+  } finally {
+    consoleErrors.push(...consoleErrors.splice(from).filter((error) => !OFFLINE.test(error)));
+  }
+};
+
+/** O que falhou é dito no fim, e os outros passos rodam. A tela da falha também é tirada sem rede. */
+const failures = [];
+export const apart = (steps) => ({
+  ...Object.fromEntries(Object.entries(steps).map(([name, step]) => [name, offline(async () => {
+    try {
+      return await step();
+    } catch (error) {
+      if (error instanceof Unproven) throw error;
+      await shot('falha');
+      failures.push(name);
+      shell('settings put system user_rotation 0');
+      return `!!! FALHOU: ${error.message}`;
+    }
+  })])),
+  'nenhum passo falhou': () => {
+    if (failures.length) throw new Error(failures.join('; '));
+  },
+});
+
 /**
  * Roda os passos em ordem, a partir do aparelho sem o aplicativo, e para no primeiro que falha.
  * Erro no console, pânico, queda e travamento reprovam o passo em que aparecem. O texto que o
