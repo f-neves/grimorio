@@ -18,8 +18,10 @@ mod shell {
     use grimorio_calls::answer;
     use grimorio_core::storage::StoreError;
     use grimorio_store::{BackupFolder, CardFolder, Store};
+    use tauri::async_runtime::spawn;
     use tauri::ipc::{Channel, Invoke, InvokeBody};
-    use tauri::plugin::{self, PluginApi, TauriPlugin};
+    use tauri::plugin::mobile::PluginInvokeError;
+    use tauri::plugin::{self, PluginApi, PluginHandle, TauriPlugin};
     use tauri::{AppHandle, Manager, Wry};
 
     use crate::bank::{Bank, open_file};
@@ -41,6 +43,7 @@ mod shell {
     fn run() {
         tauri::Builder::default()
             .plugin(store())
+            .plugin(save())
             .plugin(stay())
             .invoke_handler(handle)
             .run(tauri::generate_context!())
@@ -51,6 +54,20 @@ mod shell {
     fn store() -> TauriPlugin<Wry> {
         plugin::Builder::new("store")
             .setup(|app, api| connect(app, &api))
+            .build()
+    }
+
+    /// O "Salvar como" do Android.
+    struct Saver(PluginHandle<Wry>);
+
+    fn save() -> TauriPlugin<Wry> {
+        plugin::Builder::new("save")
+            .setup(|app, api| {
+                app.manage(Saver(
+                    api.register_android_plugin("com.neves.grimorio.dev", "SavePlugin")?,
+                ));
+                Ok(())
+            })
             .build()
     }
 
@@ -99,9 +116,32 @@ mod shell {
                     Err(error) => resolver.reject(error),
                 });
             }
+            "save_file" => {
+                let InvokeBody::Json(args) = message.payload() else {
+                    return false;
+                };
+                let args = args.clone();
+                let saver = message.webview_ref().state::<Saver>().0.clone();
+                // A resposta demora o que a pessoa demorar no seletor.
+                spawn(async move {
+                    match saver.run_mobile_plugin_async::<bool>("save", args).await {
+                        Ok(saved) => resolver.resolve(saved),
+                        Err(error) => resolver.reject(refusal(error)),
+                    }
+                });
+            }
             _ => return false,
         }
         true
+    }
+
+    /// A frase do lado em Kotlin. O resto é erro da ligação, que não é texto para a tela.
+    fn refusal(error: PluginInvokeError) -> String {
+        match error {
+            PluginInvokeError::InvokeRejected(why) => why.message,
+            _ => None,
+        }
+        .unwrap_or_else(|| "Não deu para confirmar se o arquivo foi salvo.".to_owned())
     }
 
     fn open(app: &AppHandle) -> Result<Store, StoreError> {
