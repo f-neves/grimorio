@@ -157,6 +157,11 @@ impl Modal {
         open_queued();
     }
 
+    /// Nenhuma outra está por cima dela?
+    pub(crate) fn is_top(self) -> bool {
+        with_stack(|stack| stack.open.last().is_some_and(|layer| layer.open == self.0))
+    }
+
     /// Fecha, se for a janela do topo.
     pub fn close(self) {
         self.close_then(|| {});

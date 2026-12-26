@@ -252,7 +252,13 @@ fn open_cards(viewer: Viewer, name: Memo<String>, more: Option<Callback<(), AnyV
     });
 
     let listener = window_event_listener(ev::keydown, move |event| {
-        if event.ctrl_key() || event.alt_key() || event.meta_key() || event.shift_key() {
+        // Por trás de outra janela a carta não troca: o que se decide nela é desta.
+        if !modal.is_top()
+            || event.ctrl_key()
+            || event.alt_key()
+            || event.meta_key()
+            || event.shift_key()
+        {
             return;
         }
         // Num campo, as setas andam no que se escreve.

@@ -6,7 +6,7 @@
 // Primeiro um roteiro por caso, e depois sequências sorteadas de toques. A cada passo a conta é a
 // do banco: cada linha, com o local e o número. A semente repete um sorteio, sem os roteiros, e o
 // nome, um roteiro, sem os sorteios.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -41,7 +41,7 @@ function backup(name, lines) {
 /** Roda na página. */
 function page() {
   const { postMessage } = Worker.prototype;
-  const WRITE = /^\{"Collection":\{"(set_quantity|move_cards|move_copies|remove_cards|restore|(?:create|rename|reorder|delete)_locations?)"/;
+  const WRITE = /^\{"Collection":\{"(set_quantity|move_cards|move_copies|remove_cards|restore|edit_cards|edit_copies|tag_cards|set_proxy|set_for_trade|(?:create|rename|reorder|delete)_locations?)"/;
   const lost = new Set();
   const replies = new Map();
   let next = 3_000_000_000;
@@ -97,6 +97,11 @@ function page() {
       setTimeout(() => answer(id, '{"Err":{"Failed":"leitura negada pela prova"}}'));
       return undefined;
     }
+    // A leitura dos locais que não vem.
+    if (gate.noShelves && call.startsWith('{"Collection":{"shelves"')) {
+      setTimeout(() => answer(id, '{"Err":{"Failed":"leitura negada pela prova"}}'));
+      return undefined;
+    }
     if (gate.most && /^\{"Parts":\{"(begin|next)"/.test(call)) {
       const some = [[id, call.replace(/"most":\d+/, `"most":${gate.most}`)], ...args.slice(1)];
       if (call.startsWith('{"Parts":{"begin"')) return postMessage.apply(this, some);
@@ -125,7 +130,17 @@ function page() {
   const isOn = (one) => one && !one.disabled && one.getAttribute('aria-disabled') !== 'true';
   const top = () => all('dialog[open]').at(-1);
   globalThis.gate = gate;
+  // Quantas vezes a página disse que nada foi mudado, e quantas eram no último toque: daqui de fora
+  // não se sabe se a recusa que chegou com a resposta do toque veio antes ou depois dele.
+  const { error } = console;
+  let refusals = 0;
+  console.error = (...args) => {
+    if (args.join(' ').includes(': Nada foi mudado')) refusals += 1;
+    error.apply(console, args);
+  };
   globalThis.ui = {
+    refusals: () => refusals,
+    atTap: 0,
     text,
     top,
     /** Sem o ponto dos milhares. */
@@ -147,6 +162,7 @@ function page() {
     press: (label) => {
       const one = ui.find(label);
       if (!isOn(one)) return false;
+      ui.atTap = refusals;
       one.click();
       return true;
     },
@@ -173,6 +189,7 @@ function page() {
       }
       const one = signs().find((one) => one.ariaLabel === label);
       if (!isOn(one)) return false;
+      ui.atTap = refusals;
       one.click();
       return true;
     },
@@ -273,13 +290,19 @@ function page() {
     if (!isQuiet) reopen();
     return Ok?.id;
   };
+  /** O que as cartas são, no banco: nome, cópias, local e tudo o que não é o comum. */
+  globalThis.looks = async () => JSON.stringify((await everything()).cards.map((card) => [
+    card.name, card.quantity, card.place, card.condition, card.finish, card.proxy && 'proxy', card.for_trade && 'troca',
+    card.printing && `${card.printing.set_code} ${card.printing.collector_number}`, ...(card.tags ?? []),
+  ].filter((part) => part && !['NearMint', 'Nonfoil'].includes(part)).join(' ')));
   /** As linhas do banco, de todos os locais: nome, cópias, local e chave. */
-  globalThis.inBank = async () => {
+  globalThis.inBank = async () => JSON.stringify((await everything()).cards.map(({ id, name, quantity, place }) => [name, quantity, place, id]));
+  const everything = async () => {
     const reply = await ask({ Parts: { begin: { read: (next += 1), place: 'Everywhere', most: 5000 } } });
     if (!reply.Ok || reply.Ok.has_more) throw new Error(`leitura: ${JSON.stringify(reply).slice(0, 300)}`);
     const { Ok: shelves } = await ask({ Collection: { shelves: {} } });
     const names = new Map(shelves.locations.map(({ id, name }) => [id, name]));
-    return JSON.stringify(reply.Ok.cards.map(({ id, name, quantity, location }) => [name, quantity, names.get(location) ?? 'Sem local', id]));
+    return { cards: reply.Ok.cards.map((card) => ({ ...card, place: names.get(card.location) ?? 'Sem local' })) };
   };
 }
 
@@ -289,6 +312,8 @@ const errors = [];
 let told = 0;
 /** E quantas delas foi por a linha não estar mais como estava, ou não se poder conferir. */
 let refused = 0;
+/** O pedaço da busca de cartas não chega, por ordem do caso. */
+let isCut = false;
 
 async function enter(browser, origin, file) {
   browser.listen((message) => {
@@ -296,7 +321,7 @@ async function enter(browser, origin, file) {
     if (/Não consegui/.test(error)) told += 1;
     if (/: Nada foi mudado/.test(error)) refused += 1;
     // As falhas pedidas daqui também vão para o console.
-    if (error && !/Não consegui|scryfall/.test(error)) errors.push(error);
+    if (error && !/Não consegui|scryfall/.test(error) && !(isCut && /Failed to fetch|split-deck/.test(error))) errors.push(error);
   });
   const { until, send } = await openTab(browser, `${origin}/configuracoes`, `(${page})();`);
   /** Também espera o que a página responde depois. */
@@ -420,6 +445,11 @@ async function enter(browser, origin, file) {
       const lines = JSON.parse(await run('inBank()'));
       const mine = lines.filter(([name]) => !names.length || names.includes(name));
       return mine.map((line) => line.slice(0, 3).join(' ')).sort().join(', ');
+    },
+    /** O mesmo, com as marcas, a edição e as etiquetas. */
+    async looks(...names) {
+      const lines = JSON.parse(await run('looks()'));
+      return lines.filter((line) => names.some((name) => line.startsWith(`${name} `))).sort().join(', ');
     },
     async total(...names) {
       const lines = JSON.parse(await run('inBank()'));
@@ -879,6 +909,8 @@ const later = {
     await t.same('no fim', 'Caixa A');
   },
   'sair e voltar não perde o desfazer do último toque': async (t) => {
+    // Com a página recém-aberta, a lista ainda não se desenhou.
+    await t.until('a linha', `ui.line('Vinte A')`);
     await t.shut();
     await t.sign('Vinte A', 'Uma a mais');
     await t.sign('Vinte B', 'Uma a mais');
@@ -1005,8 +1037,9 @@ const last = {
     // A cada passo, um toque: um deles cai enquanto a fila confere a segunda.
     let tapped = 0;
     for (let left = 100; left && refused === before; left -= 1) {
+      // O toque vem antes do passo: numa máquina lenta, um passo só pode ir até a recusa.
+      if ((await t.run(`ui.sign('Noventa', 'Uma a menos')`)) && refused === before) tapped += 1;
       await t.run('gate.part()');
-      if (refused === before && (await t.run(`ui.sign('Noventa', 'Uma a menos')`))) tapped += 1;
       await t.sleep(30);
     }
     expect('houve toques antes da recusa', true, tapped > 0);
@@ -1094,6 +1127,681 @@ const last = {
     expect('solta os botões', false, await t.run('ui.isBusy()'));
     expect('no banco', 'Setenta A 2 Caixa A, Setenta B 2 Caixa A', await t.bank('Setenta A', 'Setenta B'));
     await t.same('no fim', 'Caixa A');
+  },
+};
+
+/** As de editar. Uma tem as edições nas respostas gravadas do Scryfall. */
+const COLOSSUS = 'Darksteel Colossus';
+const EDITED = [
+  ['Alfa', 4, 1], ['Beta', 4, 1], ['Gama', 3, 1], ['Delta', 2, 1], ['Epsilon', 1, 1], ['Zeta', 2, 1],
+  ['Eta', 3, 1], ['Teta', 3, 1], ['Teta', 1, 2], [COLOSSUS, 3, 1],
+  ['Junta', 4, 1], ['Marca', 4, 1], ['Quatro', 5, 1],
+];
+
+/** Abre "Editar", escolhe o que mudar, quantas cópias e o valor. */
+const edit = async (t, what, value, count) => {
+  if (!(await t.press('Editar'))) return false;
+  await t.until(what, `ui.top()?.querySelector('.action-label')`);
+  await t.run(`[...ui.top().querySelectorAll('.action')].find((one) => ui.text(one.querySelector('.action-label')) === '${what}').click()`);
+  await t.sleep(200);
+  if (count) await t.run(part(count));
+  if (!value) return true;
+  const done = await t.press(value);
+  await t.sleep(400);
+  return done;
+};
+const says = (t, text) => t.until(text, `ui.text(ui.top()).includes(${JSON.stringify(text)})`);
+
+const editing = {
+  'editar parte das cópias sem resposta não edita outra': async (t) => {
+    await t.view('Alfa');
+    await t.shut();
+    expect('saiu', true, await edit(t, 'Condição', 'SP · Pouco usada', 1));
+    expect('o pedido', 'edit_copies', await t.waiting());
+    expect('nada mais sai', false, (await t.press('Uma a mais')) || (await t.press('Editar')));
+    await t.release('perdida');
+    await t.settle();
+    await t.sleep(500);
+    expect('entrou: nada a avisar', '', await t.run(`ui.find('Tentar de novo') ? 'avisou' : ''`));
+    expect('uma, uma vez', 'Alfa 1 Caixa A SlightlyPlayed, Alfa 3 Caixa A', await t.looks('Alfa'));
+    // Sem poder conferir, não oferece repetir: seria mais uma.
+    await t.shut();
+    expect('saiu outra', true, await edit(t, 'Condição', 'SP · Pouco usada', 1));
+    await t.release('cega');
+    await t.settle();
+    await t.sleep(800);
+    await t.run(`ui.press('Fechar')`);
+    await t.sleep(500);
+    expect('não oferece repetir', false, await t.press('Tentar de novo'));
+    await t.closeAll();
+    expect('mais uma, e só', 'Alfa 2 Caixa A, Alfa 2 Caixa A SlightlyPlayed', await t.looks('Alfa'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'a edição que falha se repete uma vez só': async (t) => {
+    await t.view('Beta');
+    await t.shut();
+    expect('saiu', true, await edit(t, 'Acabamento', 'Foil', 3));
+    await t.release('falha');
+    expect('nada mudou', 'Beta 4 Caixa A', await t.looks('Beta'));
+    await t.sleep(500);
+    await t.run(`ui.press('Fechar')`);
+    await t.sleep(500);
+    await t.must('Tentar de novo');
+    await t.release('perdida');
+    await t.settle();
+    await t.closeAll();
+    expect('três', 'Beta 1 Caixa A, Beta 3 Caixa A Foil', await t.looks('Beta'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'a linha que se junta a outra ao editar continua aberta, e o desfazer as separa': async (t) => {
+    const both = 'Gama 1 Caixa A Damaged ramp, Gama 2 Caixa A';
+    await t.view('Gama');
+    expect('uma danificada', true, await edit(t, 'Condição', 'DMG · Danificada', 1));
+    await t.settle();
+    await t.closeAll();
+    // A etiqueta de uma não pode sumir ao se juntarem.
+    await t.run(`[...document.querySelectorAll('.line')].find((line) => ui.text(line).includes('Gama') && ui.text(line).includes('DMG')).querySelector('.card-open')
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+    await t.until('a ampliada', `ui.top()?.querySelector('.card-change')`);
+    await t.sleep(300);
+    expect('as etiquetas', true, await edit(t, 'Etiquetas', 'Ramp'));
+    await t.must('Gravar');
+    await t.settle();
+    await t.closeAll();
+    expect('duas linhas', both, await t.looks('Gama'));
+    await t.run(`ui.touch('Gama', 2)`);
+    await t.until('a ampliada', `ui.top()?.querySelector('.card-change')`);
+    await t.sleep(300);
+    await t.shut();
+    expect('as duas', true, await edit(t, 'Condição', 'DMG · Danificada'));
+    expect('a linha inteira', 'edit_cards', await t.waiting());
+    await t.release();
+    await t.settle();
+    expect('uma linha', 'Gama 3 Caixa A Damaged ramp', await t.looks('Gama'));
+    expect('continua aberta, com as três', 'Gama 3', await t.run('`${ui.viewed()} ${ui.count()}`'));
+    await t.must('Desfazer');
+    await t.settle();
+    expect('separadas de novo', both, await t.looks('Gama'));
+    expect('a ampliada volta', 'Gama 2', await t.run('`${ui.viewed()} ${ui.count()}`'));
+    // E sem a resposta.
+    await t.shut();
+    await edit(t, 'Condição', 'DMG · Danificada');
+    await t.release('perdida');
+    await t.settle();
+    await t.sleep(500);
+    expect('entrou: nada a avisar', false, await t.run(`!!ui.find('Tentar de novo')`));
+    expect('uma linha, sem dobrar', 'Gama 3 Caixa A Damaged ramp', await t.looks('Gama'));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  'várias de uma vez: proxy, troca e etiquetas, com o desfazer': async (t) => {
+    const pick = async (...names) => {
+      await t.press('Selecionar várias');
+      for (const name of names) await t.run(`ui.touch('${name}', ${name === 'Delta' ? 2 : 1})`);
+      await t.sleep(200);
+    };
+    const start = 'Delta 2 Caixa A, Epsilon 1 Caixa A';
+    const looks = () => t.looks('Delta', 'Epsilon');
+    await pick('Delta', 'Epsilon');
+    expect('proxy', true, await edit(t, 'Proxy', 'É proxy'));
+    await t.settle();
+    expect('viram proxy, e mais nada', 'Delta 2 Caixa A proxy, Epsilon 1 Caixa A proxy', await looks());
+    await t.must('Desfazer');
+    await t.settle();
+    expect('voltam', start, await looks());
+    await pick('Epsilon');
+    expect('troca', true, await edit(t, 'Para troca', 'Pôr para troca'));
+    await t.settle();
+    await pick('Epsilon');
+    await edit(t, 'Etiquetas', 'Compra');
+    await t.must('Gravar');
+    await t.settle();
+    expect('uma com marca e etiqueta', 'Delta 2 Caixa A, Epsilon 1 Caixa A troca draw', await looks());
+    // Só uma das duas tem: o primeiro toque põe nas duas, e a outra marca fica.
+    await pick('Delta', 'Epsilon');
+    await edit(t, 'Etiquetas');
+    const pressed = () => t.run(`ui.find('Compra').getAttribute('aria-pressed')`);
+    expect('em algumas', 'mixed', await pressed());
+    await t.press('Compra');
+    expect('em todas', 'true', await pressed());
+    await t.shut();
+    await t.must('Gravar');
+    expect('o pedido', 'tag_cards', await t.waiting());
+    await t.release('perdida');
+    await t.settle();
+    expect('nas duas', 'Delta 2 Caixa A draw, Epsilon 1 Caixa A troca draw', await looks());
+    expect('entrou: nada a avisar', false, await t.run(`!!ui.find('Tentar de novo')`));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  'a carta que mudou com a janela aberta não se edita sem ser vista': async (t) => {
+    await t.view('Zeta');
+    await edit(t, 'Condição');
+    await t.shut();
+    await t.run(`takeOver([['${await t.key('Zeta', 'Caixa A')}', 5]], () => ui.press('MP · Usada'))`);
+    await t.sleep(1200);
+    expect('nada saiu', '', await t.waiting());
+    expect('a janela fechou', false, await t.run(`!!ui.find('MP · Usada')`));
+    await says(t, 'A coleção pode ter mudado: abra de novo');
+    expect('aberta de novo', true, await edit(t, 'Condição', 'MP · Usada', 1));
+    await t.settle();
+    await t.closeAll();
+    await t.closeAll();
+    expect('uma das cinco', 'Zeta 1 Caixa A ModeratelyPlayed, Zeta 4 Caixa A', await t.looks('Zeta'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'dois toques seguidos no menu de editar não escolhem o valor': async (t) => {
+    const before = await t.looks('Gama');
+    await t.view('Gama');
+    const labels = `[...ui.top().querySelectorAll('.action')]`;
+    const covered = `(() => { const box = ${labels}.find((one) => ui.text(one).startsWith('Condição')).getBoundingClientRect(); return JSON.stringify([box.x + box.width / 2, box.y + box.height / 2]); })()`;
+    const open = async () => {
+      expect('abriu', true, await t.press('Editar'));
+      await t.until('o menu', `ui.top()?.querySelector('.action-label')`);
+      await t.sleep(300);
+    };
+    await open();
+    const [x, y] = JSON.parse(await t.run(covered));
+    // O segundo toque cai em cada altura da janela nova, e nenhum escolhe.
+    for (const down of [0, -60, 60, 120]) {
+      for (const at of [y, y + down]) {
+        await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: at }] });
+        await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      }
+      await t.sleep(400);
+      expect(`a ${down} px, os valores esperam`, true, await t.run(`!!ui.find('MP · Usada')`));
+      await t.press('Cancelar');
+      await t.sleep(400);
+      if (down !== 120) await open();
+    }
+    await t.settle();
+    await t.closeAll();
+    expect('a carta fica', before, await t.looks('Gama'));
+  },
+  'a carta que já está em outro local se edita onde está': async (t) => {
+    await t.view('Teta');
+    await moveTo(t, 'Caixa B', 1);
+    await t.settle();
+    await moveTo(t, 'Caixa B');
+    await t.settle();
+    expect('juntas', 'Teta 4 Caixa B', await t.looks('Teta'));
+    expect('proxy', true, await edit(t, 'Proxy', 'É proxy', 1));
+    await t.settle();
+    expect('uma', 'Teta 1 Caixa B proxy, Teta 3 Caixa B', await t.looks('Teta'));
+    await t.must('Desfazer');
+    await t.settle();
+    await t.closeAll();
+    expect('de volta', 'Teta 4 Caixa B', await t.looks('Teta'));
+    await t.same('no fim', 'Caixa A');
+  },
+  'com filtro, a carta que se junta a outra continua a mesma': async (t) => {
+    await t.view('Junta');
+    expect('duas usadas', true, await edit(t, 'Condição', 'SP · Pouco usada', 2));
+    await t.settle();
+    await t.closeAll();
+    // Uma linha pelas marcas dela.
+    const open = (...marks) => t.until(marks.join(), `(() => {
+      const wanted = ${JSON.stringify(marks)};
+      const line = [...document.querySelectorAll('.line')].find((line) => ui.text(line).includes('Junta') && ['SP', 'Proxy'].every((mark) => ui.text(line).includes(mark) === wanted.includes(mark)));
+      const one = !ui.top() && line?.querySelector('.card-open');
+      if (!one) return false;
+      one.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      one.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      return true;
+    })()`);
+    for (const marks of [[], ['SP']]) {
+      await open(...marks);
+      await t.sleep(300);
+      expect('uma proxy', true, await edit(t, 'Proxy', 'É proxy', 1));
+      await t.settle();
+      await t.closeAll();
+    }
+    const four = ['Junta 1 Caixa A', 'Junta 1 Caixa A SlightlyPlayed', 'Junta 1 Caixa A SlightlyPlayed proxy', 'Junta 1 Caixa A proxy'].join(', ');
+    expect('quatro linhas', four, await t.looks('Junta'));
+    await t.until('os filtros', `ui.press('Só proxies') || (ui.press('Filtros e ordem'), false)`);
+    await t.until('só as duas', `document.querySelectorAll('.line').length === 2`);
+    const names = await t.run(`JSON.stringify([...document.querySelectorAll('.line')].map(ui.text))`);
+    // Antes a da última linha, e depois a que ficou sozinha.
+    const last = JSON.parse(names)[1].includes('SP') ? ['SP', 'Proxy'] : ['Proxy'];
+    const other = last.length === 2 ? ['Proxy'] : ['SP', 'Proxy'];
+    for (const marks of [last, other]) {
+      const kind = marks.length === 2 ? 'Junta 3 Caixa A SlightlyPlayed' : 'Junta 3 Caixa A';
+      await open(...marks);
+      await t.sleep(300);
+      expect('de verdade', true, await edit(t, 'Proxy', 'É carta de verdade'));
+      await t.settle();
+      expect('continua nela, com as duas', 'Junta 2', await t.run('`${ui.viewed()} ${ui.count()}`'));
+      await t.must('Desfazer');
+      await t.settle();
+      expect('volta com ela', 'Junta 1', await t.run('`${ui.viewed()} ${ui.count()}`'));
+      expect('desfez', true, (await t.looks('Junta')).includes(marks.length === 2 ? 'Junta 1 Caixa A SlightlyPlayed proxy' : 'Junta 1 Caixa A proxy'));
+      expect('de novo', true, await edit(t, 'Proxy', 'É carta de verdade'));
+      await t.settle();
+      await t.press('Uma a mais');
+      await t.settle();
+      expect('o toque é na que está à vista', true, (await t.looks('Junta')).split(', ').includes(kind));
+      await t.closeAll();
+      await t.sleep(400);
+      expect('o foco vai à barra', true, await t.run(`!!document.activeElement.closest('.undo-bar')`));
+    }
+    expect('no banco', 'Junta 3 Caixa A, Junta 3 Caixa A SlightlyPlayed', await t.looks('Junta'));
+    await t.run(`(ui.find('Limpar filtros') ?? ui.find('Só proxies'))?.click()`);
+    await t.place('Caixa B');
+    await t.place('Caixa A');
+  },
+  'as setas não trocam a carta por trás de outra janela': async (t) => {
+    const arrow = async (key, code) => {
+      for (const type of ['keyDown', 'keyUp']) await t.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code });
+      await t.sleep(300);
+    };
+    await t.view('Beta');
+    // O lugar na lista, e não o nome: pode haver duas linhas de Beta.
+    const spot = () => t.run(`ui.text(document.querySelector('.card-steps [role=status]'))`);
+    const start = await spot();
+    const both = async (what) => {
+      await arrow('ArrowRight', 39);
+      await arrow('End', 35);
+      expect(what, start, await spot());
+      await t.press('Cancelar');
+      await t.sleep(400);
+    };
+    await t.press('Editar');
+    await t.until('o menu', `ui.top()?.querySelector('.action-label')`);
+    await both('com "Editar" aberta');
+    await t.press('Mover');
+    await t.until('os locais', `ui.top()?.querySelector('.places')`);
+    await t.run(`ui.find('Cancelar').focus()`);
+    await both('com "Mover" aberta');
+    await arrow('ArrowRight', 39);
+    expect('sozinha, ela anda', true, (await spot()) !== start);
+    await t.closeAll();
+  },
+  'dois toques rápidos no botão que fecha a janela não caem no que está por baixo': async (t) => {
+    await t.run(`globalThis.under = 0; document.addEventListener('click', (event) => { if (!event.target.closest('dialog.sheet')) under += 1; })`);
+    /** Dois toques com o dedo no mesmo ponto: o segundo quando a janela já fechou. */
+    const twice = async (what, one) => {
+      const [x, y] = JSON.parse(await t.run(`(() => { const box = (${one}).getBoundingClientRect(); return JSON.stringify([box.x + box.width / 2, box.y + box.height / 2]); })()`));
+      const tap = async () => {
+        await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      };
+      const [open, asked] = [await t.run(`document.querySelectorAll('dialog[open]').length`), await t.run('gate.asked')];
+      await tap();
+      await t.until(`${what}: fechou`, `document.querySelectorAll('dialog[open]').length < ${open}`);
+      await t.run('under = 0');
+      await tap();
+      await t.sleep(400);
+      expect(`${what}: o segundo não cai na página`, 0, await t.run('under'));
+      expect(`${what}: a ampliada fica`, open - 1, await t.run(`document.querySelectorAll('dialog[open]').length`));
+      return (await t.run('gate.asked')) - asked;
+    };
+    await t.view('Alfa');
+    await edit(t, 'Etiquetas', 'Compra');
+    expect('uma gravação', 1, await twice('"Gravar"', `ui.find('Gravar')`));
+    await t.settle();
+    await t.sleep(600);
+    await edit(t, 'Condição');
+    // As opções só valem depois de uma pausa: o menu estava no mesmo lugar.
+    await t.sleep(700);
+    await twice('uma opção', `ui.find('SP · Pouco usada')`);
+    await t.settle();
+    await t.press('Mover');
+    await t.until('os locais', `ui.top()?.querySelector('.places')`);
+    await t.sleep(700);
+    expect('um movimento', 1, await twice('"Mover"', `ui.find('Caixa B')`));
+    await t.settle();
+    // Depois da pausa, o toque vale; e o do teclado vale sempre.
+    await t.sleep(700);
+    await t.touch(`ui.find('Editar')`);
+    await t.until('o menu', `ui.top()?.querySelector('.action-label')`);
+    await t.touch(`ui.find('Cancelar')`);
+    await t.run(`ui.find('Editar').focus()`);
+    await t.enter();
+    await t.until('o teclado abre já', `ui.top()?.querySelector('.action-label')`);
+    await t.press('Cancelar');
+    await t.closeAll();
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    await t.menu('Caixa B', 'Renomear');
+    await t.sleep(700);
+    const [x, y] = JSON.parse(await t.run(`(() => { const box = ui.find('Cancelar').getBoundingClientRect(); return JSON.stringify([box.x + box.width / 2, box.y + box.height / 2]); })()`));
+    await t.touch(`ui.find('Cancelar')`);
+    await t.until('fechou', '!ui.top()');
+    for (const type of ['mousePressed', 'mouseReleased']) await t.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+    await t.sleep(600);
+    expect('a tela dos locais fica', '/colecao', await t.run('location.pathname'));
+    await t.place('Caixa A');
+  },
+  'linhas de mesmo nome sem ficha não trocam de edição juntas': async (t) => {
+    await t.place('Toda a coleção');
+    await t.until('a linha', `ui.line('Marca')`);
+    const pick = (count) => t.run(`(() => {
+      const lines = [...document.querySelectorAll('.line')].filter((line) => ui.text(line.querySelector('.card-name')) === 'Marca').slice(0, ${count});
+      for (const line of lines) {
+        const one = line.querySelector('.card-open');
+        one.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        one.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      }
+      return lines.length;
+    })()`);
+    await t.view('Marca');
+    await moveTo(t, 'Caixa B', 1);
+    await t.settle();
+    await t.closeAll();
+    for (const count of [2, 1]) {
+      await t.press('Selecionar várias');
+      expect('marcadas', count, await pick(count));
+      await t.press('Editar');
+      await t.until('o menu', `ui.top()?.querySelector('.action-label')`);
+      expect(`com ${count}, edição`, count === 1, await t.run(`ui.text(ui.top()).includes('Edição')`));
+      expect(`com ${count}, por quê`, count > 1, await t.run(`ui.text(ui.top()).includes('ainda não foi identificada')`));
+      await t.press('Cancelar');
+      await t.sleep(400);
+      await t.run('history.back()');
+      await t.sleep(400);
+    }
+    await t.place('Caixa A');
+  },
+  'a janela avisa que a cópia fica com as etiquetas da outra linha': async (t) => {
+    await t.view('Marca');
+    await edit(t, 'Condição', 'SP · Pouco usada', 1);
+    await t.settle();
+    await edit(t, 'Etiquetas', 'Compra');
+    await t.must('Gravar');
+    await t.settle();
+    await edit(t, 'Condição');
+    const warns = () => t.run(`ui.text(ui.top()).includes('Se mudar só parte das cópias, elas ficam com as etiquetas da linha a que se juntam. SP · Pouco usada: sem etiquetas.')`);
+    expect('desde que a janela abre', true, await warns());
+    await t.run(part(1));
+    await t.sleep(200);
+    expect('com qualquer número', true, await warns());
+    expect('só na que já existe', false, await t.run(`ui.text(ui.top()).includes('MP · Usada:')`));
+    await t.press('Cancelar');
+    await t.closeAll();
+  },
+  'o "− n +" não sai de baixo do dedo quando o número muda': async (t) => {
+    await t.view('Quatro');
+    await edit(t, 'Acabamento', 'Foil', 1);
+    await t.settle();
+    await edit(t, 'Etiquetas', 'Compra');
+    await t.must('Gravar');
+    await t.settle();
+    for (const letter of [1, 2]) {
+      await t.run(`document.documentElement.style.fontSize = '${letter * 100}%'`);
+      await edit(t, 'Acabamento');
+      await t.sleep(700);
+      const spots = () => t.run(`JSON.stringify([...ui.top().querySelectorAll('.stepper button')].map((one) => { const box = one.getBoundingClientRect(); return [box.x, box.y, box.width, box.height].map(Math.round); }))`);
+      const before = await spots();
+      const [[left, high, width, height]] = JSON.parse(before);
+      const where = [{ x: left + width / 2, y: high + height / 2 }];
+      expect(`letra ${letter}: quatro`, '4', await t.run(`ui.top().querySelector('.stepper input').value`));
+      for (let taps = 3; taps; taps -= 1) {
+        await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: where });
+        await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await t.sleep(100);
+      }
+      await t.sleep(300);
+      expect(`letra ${letter}: três toques`, '1', await t.run(`ui.top().querySelector('.stepper input').value`));
+      expect(`letra ${letter}: no mesmo lugar`, before, await spots());
+      await t.press('Cancelar');
+      await t.sleep(400);
+    }
+    await t.run(`document.documentElement.style.fontSize = ''`);
+    await t.closeAll();
+  },
+  'a janela diz a regra das etiquetas da carta que já está em outro local': async (t) => {
+    await t.view('Gama');
+    expect('moveu', true, await moveTo(t, 'Caixa B'));
+    await t.settle();
+    await edit(t, 'Condição');
+    const text = () => t.run('ui.text(ui.top())');
+    const rule = 'Se mudar só parte das cópias e já houver uma linha igual em Caixa B, elas ficam com as etiquetas dela.';
+    expect('desde que a janela abre', true, (await text()).includes(rule));
+    await t.run(part(1));
+    await t.sleep(200);
+    expect('uma, com a regra', true, (await text()).includes(rule));
+    await t.press('Cancelar');
+    await t.sleep(400);
+    await t.must('Desfazer');
+    await t.settle();
+    await edit(t, 'Condição');
+    await t.run(part(1));
+    await t.sleep(200);
+    expect('de volta, sem a regra', false, (await text()).includes('já houver'));
+    await t.press('Cancelar');
+    await t.closeAll();
+  },
+  'depois de mover a carta ampliada, fechar leva o foco à barra': async (t) => {
+    await t.view('Gama');
+    expect('moveu', true, await moveTo(t, 'Caixa B'));
+    await t.settle();
+    await t.closeAll();
+    await t.sleep(400);
+    expect('o foco', true, await t.run(`!!document.activeElement.closest('.undo-bar')`));
+    await t.must('Desfazer');
+    await t.settle();
+  },
+  'um toque fora dos botões, antes de a janela fechar, não solta o toque que sobra': async (t) => {
+    await t.view('Gama');
+    await edit(t, 'Condição');
+    await t.sleep(700);
+    // O histórico demora a voltar, e a janela fica aberta até lá.
+    await t.run(`(() => {
+      const { back, go } = history;
+      history.back = () => setTimeout(() => back.call(history), 150);
+      history.go = (steps) => setTimeout(() => go.call(history, steps), 150);
+      globalThis.restore = () => { delete history.back; delete history.go; };
+      globalThis.under = 0;
+      document.addEventListener('click', (event) => { if (!event.target.closest('dialog.sheet')) under += 1; });
+    })()`);
+    const at = async (one) => JSON.parse(await t.run(`(() => { const box = (${one}).getBoundingClientRect(); return JSON.stringify([box.x + box.width / 2, box.y + box.height / 2]); })()`));
+    const tap = async ([x, y]) => {
+      await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+    const [cancel, title] = [await at(`ui.find('Cancelar')`), await at(`ui.top().querySelector('.dialog-title')`)];
+    await tap(cancel);
+    await tap(title);
+    await t.until('fechou', `!ui.top()?.matches('.sheet')`);
+    expect('os dois foram na janela', 0, await t.run('under'));
+    await tap(cancel);
+    await t.sleep(400);
+    await t.run('restore()');
+    expect('o terceiro não cai na página', 0, await t.run('under'));
+    await t.sleep(600);
+    await t.closeAll();
+  },
+  'depois da última cópia, os toques que seguem não mexem na carta de baixo nem prendem a página': async (t) => {
+    const start = await t.looks('Epsilon');
+    /** Tira a última e continua tocando, até algo abrir. Diz a que horas cada toque veio. */
+    const pound = async (gap, times) => {
+      await t.until('os sinais', `(() => { const line = ui.line('Epsilon'); const one = line?.querySelector('.card-quantity'); one?.click(); return !!one; })()`);
+      // No meio da tela: embaixo, a barra do desfazer tomaria o lugar da linha.
+      await t.run(`ui.line('Epsilon').scrollIntoView({ block: 'center' })`);
+      await t.sleep(300);
+      // Todo toque, antes de a página o ver.
+      await t.run(`(() => {
+        const one = ui.line('Epsilon').querySelector('[aria-label="Uma a menos"]').getBoundingClientRect();
+        globalThis.spot = [one.x + one.width / 2, one.y + one.height / 2];
+        globalThis.taps = [];
+        globalThis.heard = (event) => taps.push([Math.round(performance.now()), event.target.closest('.line')?.querySelector('.card-name').textContent ?? '']);
+        addEventListener('click', heard, true);
+      })()`);
+      const [x, y] = JSON.parse(await t.run('JSON.stringify(spot)'));
+      const from = Date.now();
+      for (let at = 0; at < times && !(await t.run('!!ui.top() || !!document.querySelector(".line-steps") && !ui.line("Epsilon")')); at += 1) {
+        for (const type of ['mousePressed', 'mouseReleased']) await t.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+        await t.sleep(Math.max(0, from + (at + 1) * gap - Date.now()));
+      }
+      await t.sleep(200);
+      return JSON.parse(await t.run(`(() => { removeEventListener('click', heard, true); return JSON.stringify(taps.map(([time, line]) => [time - taps[0][0], line])); })()`));
+    };
+    const back = async () => {
+      await t.sleep(700);
+      await t.closeAll();
+      await t.run('document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))');
+      await t.must('Desfazer');
+      await t.settle();
+      expect('voltou', start, await t.looks('Epsilon'));
+    };
+    const quick = await pound(100, 30);
+    expect('trinta toques', 30, quick.length);
+    expect('no mesmo lugar, em cima de outra carta', true, quick.some(([, line]) => line && line !== 'Epsilon'));
+    expect(`nada se abre em ${quick.at(-1)[0]} ms`, false, await t.run('!!ui.top() || !!document.querySelector(".line-steps")'));
+    expect('a carta saiu', false, await t.run(`!!ui.line('Epsilon')`));
+    await back();
+    const slow = await pound(250, 40);
+    const [last, before] = [slow.at(-1)[0], slow.at(-2)[0]];
+    // O teto conta de quando a resposta chegou, um pouco depois do primeiro toque.
+    expect(`o primeiro toque depois do teto vale, e nenhum antes: ${before} e ${last} ms`, true, before < 3900 && last >= 3500 && slow.length < 40);
+    await back();
+  },
+  'a edição vem da internet, e o resto da carta fica': async (t) => {
+    await t.view('Eta');
+    await edit(t, 'Edição');
+    await says(t, 'Sem internet');
+    expect('sem rede, nada a gravar', false, await t.press('Gravar'));
+    await t.closeAll();
+    await t.view(COLOSSUS);
+    await edit(t, 'Condição', 'HP · Muito usada');
+    await t.settle();
+    await t.run(`(${fakeScryfall})(${JSON.stringify([...PRINTS, STRANGE])})`);
+    await edit(t, 'Edição');
+    await t.until('as edições', `ui.top()?.querySelectorAll('select')[0]?.options.length > 3`);
+    expect('a de outra carta fica de fora', false, await t.run(`ui.text(ui.top().querySelector('select')).includes('XYZ')`));
+    await t.run(part(2));
+    const pick = (at, text) => t.run(`(() => {
+      const list = ui.top().querySelectorAll('select')[${at}];
+      list.selectedIndex = [...list.options].findIndex((one) => one.text.includes('${text}'));
+      list.dispatchEvent(new Event('change', { bubbles: true }));
+      return list.selectedIndex;
+    })()`);
+    expect('a de M10', true, (await pick(0, 'M10')) >= 0);
+    await t.sleep(200);
+    expect('foil', true, (await pick(1, 'Foil')) >= 0);
+    await t.shut();
+    await t.must('Gravar');
+    await t.release('perdida');
+    await t.settle();
+    await t.sleep(500);
+    expect('duas com edição', `${COLOSSUS} 1 Caixa A HeavilyPlayed, ${COLOSSUS} 2 Caixa A HeavilyPlayed Foil m10 208`, await t.looks(COLOSSUS));
+    await t.closeAll();
+    await t.same('no fim', 'Caixa A');
+  },
+  'repetir a busca de edições não desfaz o que se escolheu': async (t) => {
+    await t.run(`(${fakeScryfall})(${JSON.stringify(PRINTS)})`);
+    // A linha com mais de uma cópia.
+    const open = async () => {
+      await t.until('a linha', `(() => {
+        const line = [...document.querySelectorAll('.line')].find((line) => ui.text(line.querySelector('.card-name')) === '${COLOSSUS}' && ui.text(line.querySelector('.card-quantity')) !== '1');
+        const one = !ui.top() && line?.querySelector('.card-open');
+        if (!one) return false;
+        one.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        one.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+        return true;
+      })()`);
+      await t.sleep(300);
+      await edit(t, 'Edição');
+      await t.until('as edições', `ui.top()?.querySelectorAll('select')[0]?.options.length > 3`);
+    };
+    const pick = async (at, text) => {
+      expect(text, true, await t.run(`(() => {
+        const list = ui.top().querySelectorAll('select')[${at}];
+        list.selectedIndex = [...list.options].findIndex((one) => one.text.includes('${text}'));
+        list.dispatchEvent(new Event('change', { bubbles: true }));
+        return list.selectedIndex >= 0;
+      })()`));
+      await t.sleep(200);
+    };
+    await open();
+    await pick(0, 'FDN');
+    await t.must('Gravar');
+    await t.settle();
+    await t.closeAll();
+    const lines = (await t.looks(COLOSSUS)).split(', ').length;
+    await t.run('globalThis.isOffline = true');
+    await open();
+    await t.until('o erro', `ui.isOn('Tentar de novo')`);
+    await pick(0, 'M10');
+    await pick(1, 'Foil');
+    await t.run(part(1));
+    const chosen = () => t.run(`[...ui.top().querySelectorAll('select')].map((list) => list.selectedOptions[0].text).concat(ui.top().querySelector('.stepper input').value).map((text) => text.match(/M10|Foil|^\\d+$/)?.[0]).join(' ')`);
+    expect('o que se escolheu', 'M10 Foil 1', await chosen());
+    await t.run('globalThis.isOffline = false');
+    await t.must('Tentar de novo');
+    await t.until('a busca voltou', `!ui.find('Tentar de novo') && ui.top()?.querySelectorAll('select').length === 2`);
+    expect('fica', 'M10 Foil 1', await chosen());
+    await t.must('Gravar');
+    await t.settle();
+    expect('só uma mudou', lines + 1, (await t.looks(COLOSSUS)).split(', ').length);
+    await t.closeAll();
+  },
+  'com a janela da edição cheia, "Gravar" fica à vista': async (t) => {
+    await t.run(`(${fakeScryfall})(${JSON.stringify(PRINTS)})`);
+    await t.view(COLOSSUS);
+    await edit(t, 'Edição');
+    await t.until('as edições', `ui.top()?.querySelectorAll('select')[0]?.options.length > 3`);
+    const seen = (tops) => t.run(`(() => {
+      const dialog = ui.top();
+      return ${tops}.every((top) => {
+        dialog.scrollTop = top;
+        return ['Cancelar', 'Gravar'].every((label) => {
+          const box = ui.find(label).getBoundingClientRect();
+          return box.bottom <= innerHeight && ui.find(label).contains(document.elementFromPoint(box.x + box.width / 2, box.bottom - 2));
+        });
+      });
+    })()`);
+    for (const [width, height, letter] of [[390, 700, 1], [360, 640, 1], [360, 640, 2], [740, 340, 1]]) {
+      await t.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
+      await t.run(`document.documentElement.style.fontSize = '${letter * 100}%'`);
+      await t.sleep(300);
+      expect(`${width} por ${height}, letra ${letter}`, true, await seen('[0, dialog.scrollHeight]'));
+      // Pelo teclado, o campo não fica atrás dos botões.
+      const covered = await t.run(`(() => {
+        ui.top().scrollTop = 0;
+        return [...ui.top().querySelectorAll('select, input')].filter((one) => {
+          one.focus();
+          const box = one.getBoundingClientRect();
+          return !one.contains(document.elementFromPoint(box.x + 8, box.bottom - 4));
+        }).length;
+      })()`);
+      expect(`${width} por ${height}, letra ${letter}: campos tapados`, 0, covered);
+    }
+    // Deitado e com a letra dobrada só cabe o título: aí se rola até eles.
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 740, height: 340, deviceScaleFactor: 2, mobile: true });
+    await t.sleep(300);
+    await t.run(`document.documentElement.style.fontSize = '200%'`);
+    await t.sleep(300);
+    expect('deitado com letra 2, no fim', true, await seen('[dialog.scrollHeight]'));
+    await t.run(`document.documentElement.style.fontSize = ''`);
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await t.closeAll();
+    await t.closeAll();
+  },
+  'sem rede, a busca de edições só se pede de novo com um toque': async (t) => {
+    // A página carrega já sem o pedaço da busca.
+    isCut = true;
+    await t.send('Network.setBlockedURLs', { urls: ['*scryfall.*', '*split-deck*'] });
+    await t.send('Page.reload', { ignoreCache: true });
+    await t.sleep(1500);
+    await t.until('a lista', `globalThis.ui && ui.line('Eta')`, 60_000);
+    await t.sleep(1000);
+    await t.view('Eta');
+    await edit(t, 'Edição');
+    await t.until('o erro', `ui.isOn('Tentar de novo')`);
+    await t.sleep(500);
+    const asked = () => t.run(`performance.getEntriesByType('resource').length`);
+    const before = await asked();
+    for (let left = 15; left; left -= 1) {
+      expect('o erro fica', true, await t.run(`ui.isOn('Tentar de novo')`));
+      await t.sleep(100);
+    }
+    expect('nada se pede sozinho', before, await asked());
+    await t.send('Network.setBlockedURLs', { urls: ['*scryfall.*'] });
+    await t.must('Tentar de novo');
+    await t.until('a busca veio', `ui.text(ui.top()).includes('Sem internet')`);
+    isCut = false;
+    await t.closeAll();
+    await t.closeAll();
   },
 };
 
@@ -1458,6 +2166,9 @@ const typing = {
     await t.press('Mover');
     await told('mover', 1);
     await open('9');
+    await t.press('Editar');
+    await told('editar', 1);
+    await open('9');
     await t.press('Cancelar a escrita');
     await told('cancelar', 0);
     const line = async () => expect('escreveu', true, await t.run(`ui.writeIn('Xi', '9')`));
@@ -1484,6 +2195,24 @@ const typing = {
   },
 };
 
+const ANSWERS = new URL('../../crates/grimorio-scryfall/tests/respostas/', import.meta.url);
+const PRINTS = readdirSync(ANSWERS).flatMap((file) => JSON.parse(readFileSync(new URL(file, ANSWERS), 'utf8')).body?.data ?? [])
+  .filter((card) => card.name === COLOSSUS && card.lang === 'en');
+/** Uma edição de outra carta, que a busca não devia trazer. */
+const STRANGE = { ...PRINTS[0], id: '11111111-1111-4111-8111-111111111111', oracle_id: '22222222-2222-4222-8222-222222222222', set: 'xyz', collector_number: '999' };
+
+/** Roda na página, no lugar do `fetch` do Scryfall: só há uma carta. */
+function fakeScryfall(prints) {
+  const { fetch } = globalThis;
+  globalThis.fetch = async (address, init) => {
+    if (!String(address).startsWith('https://api.scryfall.com/')) return fetch(address, init);
+    if (globalThis.isOffline) throw new TypeError('Failed to fetch');
+    const asked = init?.body ? JSON.parse(init.body).identifiers : null;
+    const data = asked ? asked.map(({ id }) => prints.find((card) => !id || card.id === id)).filter(Boolean) : prints;
+    const body = { data, has_more: false, not_found: [] };
+    return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+  };
+}
 const SHELVED = [['Alfa', 1, 1], ['Beta', 2, 1], ['Gama', 3, 2], ['Delta', 1, 2]];
 
 /** Escreve o nome no campo da janela e o manda. */
@@ -1548,7 +2277,71 @@ const shelving = {
     await t.sleep(400);
     await t.touch(`ui.find('Cancelar')`);
     await t.until('fechou', '!ui.top()');
+    // Ele fechou a janela: o toque seguinte só vale depois de outra pausa.
+    await t.sleep(700);
     expect('as cartas ficam', 'Alfa 1 Caixa A, Beta 2 Caixa A, Delta 1 Caixa B, Gama 3 Caixa B', await t.bank());
+  },
+  'os toques que sobram ao fechar uma janela não caem no que está por baixo': async (t) => {
+    await t.run(`globalThis.under = 0; document.addEventListener('click', (event) => { if (!event.target.closest('dialog:not(.viewer)')) under += 1; })`);
+    const spot = async (one, side) => JSON.parse(await t.run(`(() => { const box = (${one}).getBoundingClientRect(); return JSON.stringify([${side ? 'box.right - 30' : 'box.x + box.width / 2'}, box.y + box.height / 2]); })()`));
+    /** Três toques com o dedo no mesmo ponto, com `gap` milissegundos entre eles. */
+    const thrice = async ([x, y], gap) => {
+      await t.run('under = 0');
+      const sent = [];
+      for (let left = 3; left; left -= 1) {
+        sent.push(t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }));
+        sent.push(t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }));
+        await t.sleep(gap);
+      }
+      await Promise.all(sent);
+    };
+    const move = async (what, place, gap, side) => {
+      await t.press('Mover');
+      await t.until('os locais', `ui.top()?.querySelector('.places')`);
+      await t.sleep(700);
+      const [open, asked] = [await t.run(`document.querySelectorAll('dialog[open]').length`), await t.run('gate.asked')];
+      await thrice(await spot(`ui.find('${place}')`, side), gap);
+      await t.settle();
+      await t.sleep(400);
+      expect(`${what}, ${gap} ms: na página`, 0, await t.run('under'));
+      expect(`${what}, ${gap} ms: pedidos`, 1, (await t.run('gate.asked')) - asked);
+      expect(`${what}, ${gap} ms: janelas`, open - 1, await t.run(`document.querySelectorAll('dialog[open]').length`));
+      expect(`${what}, ${gap} ms: "− n +" aberto`, 0, await t.run(`document.querySelectorAll('.line .line-steps').length`));
+      expect(`${what}, ${gap} ms: as cópias`, 1, await t.total('Alfa'));
+    };
+    for (const gap of [12, 100, 180, 250]) {
+      await t.place('Caixa A');
+      await t.view('Alfa');
+      await move('sobre a ampliada', 'Caixa B', gap, false);
+      await t.closeAll();
+      await t.place('Caixa B');
+      await t.press('Selecionar várias');
+      await t.until('a marca', `ui.touch('Alfa', 1)`);
+      await move('sobre a lista', 'Caixa A', gap, true);
+      await t.sleep(700);
+    }
+    // Depois da pausa o toque vale, e o do teclado vale sempre.
+    await t.place('Caixa A');
+    await t.view('Alfa');
+    await t.touch(`ui.find('Mover')`);
+    await t.until('o toque abre', `ui.top()?.querySelector('.places')`);
+    await t.sleep(700);
+    await t.touch(`ui.find('Cancelar')`);
+    await t.until('fechou', `!ui.top()?.querySelector('.places')`);
+    await t.run(`ui.find('Mover').focus()`);
+    await t.enter();
+    await t.until('o teclado abre já', `ui.top()?.querySelector('.places')`);
+    await t.press('Cancelar');
+    await t.closeAll();
+    // A janela de um local, na tela dos locais.
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    await t.menu('Caixa B', 'Renomear');
+    await t.sleep(700);
+    await thrice(await spot(`ui.find('Cancelar')`), 100);
+    await t.sleep(600);
+    expect('a janela do local: na página', 0, await t.run('under'));
+    expect('a tela dos locais fica', '/colecao', await t.run('location.pathname'));
+    await t.sleep(700);
   },
   'o nome que já existe no banco não se cria, e nada se move': async (t) => {
     await t.place('Caixa A');
@@ -1640,6 +2433,87 @@ const shelving = {
     await t.settle();
     expect('aberta de novo, move', 'Beta 2 Caixa N', await t.bank('Beta'));
     await t.closeAll();
+  },
+  'com os locais ainda por reler, não se escolhe para onde mover nem se abre o menu': async (t) => {
+    const old = await t.run(`places({ create_location: { name: 'Destino' } })`);
+    await t.place('Toda a coleção');
+    await t.until('a linha', `ui.line('Gama')`);
+    await t.run(`places({ rename_location: { location: '${old}', name: 'Antigo' } }, true)`);
+    await t.run(`places({ create_location: { name: 'Destino' } }, true)`);
+    await t.run('gate.noShelves = true');
+    await t.run('takeOver([])');
+    await t.sleep(1000);
+    await t.view('Gama');
+    expect('as cartas chegaram, os locais não: mover espera', false, await t.press('Mover'));
+    expect('e editar', false, await t.press('Editar'));
+    await t.closeAll();
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    await t.sleep(400);
+    await t.run('gate.noShelves = false');
+    await t.until('os locais', `document.querySelector('.deck-tile') || (ui.press('Tentar de novo'), false)`);
+    await t.run('gate.noShelves = true');
+    await t.run('takeOver([])');
+    await t.sleep(1000);
+    expect('o menu espera', false, await t.press('Menu de Destino'));
+    expect('nenhuma janela', false, await t.run('!!ui.top()'));
+    await t.run('gate.noShelves = false');
+    await t.must('Tentar de novo');
+    await t.until('o menu volta', `ui.isOn('Menu de Destino')`);
+    await t.place('Toda a coleção');
+    await t.view('Gama');
+    await moveTo(t, 'Destino');
+    await t.settle();
+    await t.closeAll();
+    await t.closeAll();
+    expect('foi ao que tem o nome agora', 'Gama 3 Destino', await t.bank('Gama'));
+  },
+  'o local criado depois de a janela fechar se diz, e que as cartas ficaram': async (t) => {
+    await t.place('Toda a coleção');
+    const before = await t.bank('Alfa');
+    await t.view('Alfa');
+    await t.press('Mover');
+    await t.must('Novo local…');
+    await t.until('o campo', `ui.top()?.querySelector('.place-form input')`);
+    await t.run('takeOver([])');
+    await t.sleep(1000);
+    await t.shut();
+    await named(t, 'Gaveta');
+    await t.until('o pedido', 'gate.held.length');
+    await t.press('Cancelar');
+    await t.sleep(600);
+    await t.settle();
+    let said = '';
+    for (let left = 5; left && (await t.run(`!!ui.top()`)); left -= 1) {
+      said += await t.run('ui.text(ui.top())');
+      await t.press('Fechar');
+      await t.sleep(400);
+    }
+    expect('diz os dois', true, said.includes('"Gaveta": Local criado, e as cartas não foram movidas'));
+    expect('não moveu', before, await t.bank('Alfa'));
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    await t.until('ele existe', `ui.find('Menu de Gaveta')`);
+  },
+  'o Enter segurado ao salvar um nome não confirma o que apareceu depois': async (t) => {
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    const id = await t.run(`places({ create_location: { name: 'Estojo' } })`);
+    await t.menu('Estojo', 'Renomear');
+    await t.until('o campo', `ui.top()?.querySelector('.place-form input')`);
+    await t.run(`places({ rename_location: { location: '${id}', name: 'Estojo azul' } }, true)`);
+    await t.run(`(() => { const field = ui.top().querySelector('input'); field.value = 'Estojo novo'; field.dispatchEvent(new Event('input', { bubbles: true })); field.focus(); })()`);
+    const asked = await t.run('gate.asked');
+    await t.hold('Enter', 13);
+    for (let left = 10; left; left -= 1) {
+      await t.sleep(80);
+      await t.hold('Enter', 13, true);
+    }
+    const up = { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+    await t.send('Input.dispatchKeyEvent', up);
+    await t.sleep(400);
+    expect('nada pedido', asked, await t.run('gate.asked'));
+    expect('mostra o de agora', true, await t.run(`ui.text(ui.top()).includes('agora se chama "Estojo azul"')`));
+    await t.hold('Enter', 13);
+    await t.send('Input.dispatchKeyEvent', up);
+    await t.until('apertado de novo, grava', `!ui.top() && ui.find('Menu de Estojo novo')`);
   },
   'o número escrito não se grava nem se perde calado com as janelas dos locais': async (t) => {
     await t.place('Caixa A');
@@ -1974,6 +2848,7 @@ async function draw(t, seed) {
     const copies = 40 + roll(50);
     const { name } = book.lines().get(key);
     const before = refused;
+    const refusals = await t.run('ui.refusals()');
     const heardBefore = told;
     await t.run(`takeOver([['${key}', ${copies}]])`);
     book.outside([[key, copies]]);
@@ -2000,7 +2875,7 @@ async function draw(t, seed) {
       if (mine === key && refused === before) {
         const done = await t.run(isOpen ? `ui.press('Uma a mais')` : `ui.sign('${name}', 'Uma a mais')`);
         // Depois da recusa, o toque já é sobre o número novo.
-        if (done && refused === before) more += 1;
+        if (done && (await t.run('ui.atTap')) === refusals) more += 1;
         else if (done) book.tap(key, 1);
       }
       await sleep(30);
@@ -2149,7 +3024,7 @@ async function draw(t, seed) {
 const DRAWN = [['Um', 6, 1], ['Dois', 5, 1], ['DOIS', 4, 2], ['Tres', 3, 1], ['Tres', 5, 2], ['Quatro', 1, 1], ['Cinco', 8, 2], ['Seis', 9998, 1], ['SEIS', 9997, 2]];
 
 try {
-  for (const [group, cards, proofs] of [['casos', CARDS, cases], ['outros', MORE, later], ['banco', LAST, last], ['escrita', TYPED, typing], ['locais', SHELVED, shelving]]) {
+  for (const [group, cards, proofs] of [['casos', CARDS, cases], ['outros', MORE, later], ['banco', LAST, last], ['editar', EDITED, editing], ['escrita', TYPED, typing], ['locais', SHELVED, shelving]]) {
     const mine = Object.entries(proofs).filter(([name]) => !chosen.length || wanted.some((part) => name.includes(part)));
     if (mine.length) await withChrome(dist, async (browser, origin) => {
       const t = await enter(browser, origin, backup(group, cards));
