@@ -2086,7 +2086,8 @@ body:has(dialog[open]) .shell-notices {
 
 /* Vazio, não ocupa espaço, mas fica na página: é assim que o leitor de tela lê o texto
    que chega. */
-.card-fields > .deck-hint:empty {
+.card-fields > .deck-hint:empty,
+.sheet .deck-hint:empty {
   margin-top: calc(-1 * var(--space-md));
 }
 
@@ -2257,6 +2258,22 @@ body:has(dialog[open]) .shell-notices {
   background: var(--color-surface);
   /* Tapa o que rola entre o botão e a beira. */
   box-shadow: 0 2rem var(--color-surface);
+}
+
+/* "Gravar" fica à vista com a janela cheia. Numa tela baixa demais, ele taparia o resto. */
+@media (min-height: 300px) {
+  .dialog-buttons.places {
+    position: sticky;
+    z-index: 2;
+    bottom: calc(var(--space-sm) + env(safe-area-inset-bottom));
+    background: var(--color-surface);
+    box-shadow: 0 2rem var(--color-surface);
+  }
+
+  /* O campo que recebe o foco não para atrás dos botões, que com letra grande são duas linhas. */
+  .edition-form :is(select, input, button) {
+    scroll-margin-bottom: 9rem;
+  }
 }
 
 /* A página de trás não rola no celular com uma janela aberta. */

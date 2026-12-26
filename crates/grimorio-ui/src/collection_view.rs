@@ -319,6 +319,7 @@ fn shelves_screen(
     changes: Changes,
     tries: RwSignal<u32>,
 ) -> AnyView {
+    drop_loose_taps();
     let window = PlaceWindow::new(shelves, changes.lost);
     // Reler e achar o mesmo não refaz os blocos: o foco sairia do lugar.
     let shown = Memo::new(move |_| match shelves.get() {
@@ -880,7 +881,11 @@ fn on_viewer_closed(this: Screen) {
     let viewer = this.viewer.get_value();
     viewer.on_closed(move |id| {
         let has_done = edits.done.with_untracked(Option::is_some);
-        let is_gone = has_done && untrack(|| this.card(&id)).is_none();
+        let read = this.read.read_untracked();
+        // Neste lugar, mas fora do que o filtro mostra: a linha vizinha seria outra carta.
+        let is_hidden = this.spot(&id).is_none() && find_card(&read, None, &id).is_some();
+        drop(read);
+        let is_gone = has_done && (is_hidden || untrack(|| this.card(&id)).is_none());
         match this.near(&id).filter(|_| !is_gone) {
             Some(spot) => this.focus(spot),
             None if has_done => focus_bar(),
@@ -1299,7 +1304,13 @@ fn kind_choices(screen: Screen, kinds: &Kinds) -> AnyView {
 }
 
 fn viewer_of(edits: Edits, listed: Memo<Listed>) -> Viewer {
-    let Edits { read, at, away, .. } = edits;
+    let Edits {
+        read,
+        at,
+        away,
+        moved,
+        ..
+    } = edits;
     // Só se calcula com a carta aberta.
     let order = Memo::new(move |old: Option<&Vec<String>>| {
         let (read, listed) = (read.read(), listed.read());
@@ -1312,12 +1323,12 @@ fn viewer_of(edits: Edits, listed: Memo<Listed>) -> Viewer {
             .collect();
         // A carta à vista que saiu da lista fica onde estava, até a pessoa andar ou fechar.
         let at = at.read();
-        let away = away.read();
-        // A que se juntou a outra, de outro local, tinha outra chave.
-        let was = away.as_ref().map(|away| &away.was);
+        // A que se juntou a outra tinha outra chave. O filtro pode esconder a nova.
+        let moved = moved.get_value().filter(|moved| moved.after == *at);
+        let is_it =
+            |id: &String| *id == *at || moved.as_ref().is_some_and(|moved| moved.before == *id);
         if !order.contains(&*at)
-            && let Some(last) =
-                old.and_then(|old| old.iter().position(|id| *id == *at || Some(id) == was))
+            && let Some(last) = old.and_then(|old| old.iter().position(is_it))
         {
             order.insert(last.min(order.len()), at.clone());
         }

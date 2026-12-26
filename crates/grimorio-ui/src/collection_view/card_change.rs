@@ -86,6 +86,22 @@ fn kin(card: &CollectionCard) -> Kin {
     )
 }
 
+/// A linha a que as cópias desta se juntam com a mudança, se as etiquetas dela são outras: elas ficam
+/// com as da linha.
+pub(super) fn joined<'a>(
+    wish: &Wish,
+    card: &CollectionCard,
+    all: &'a [CollectionCard],
+) -> Option<&'a CollectionCard> {
+    let goal = kin(&wish.apply(card));
+    let twin = all
+        .iter()
+        .find(|other| other.id != card.id && kin(other) == goal)?;
+    let is_same =
+        twin.tags.len() == card.tags.len() && twin.tags.iter().all(|tag| card.tags.contains(tag));
+    (!is_same).then_some(twin)
+}
+
 /// Uma mudança nestas linhas, ou só em `part` cópias da única que há.
 pub(super) struct Edited {
     wish: Wish,
@@ -256,7 +272,7 @@ mod tests {
         tags::{TagEdit, TagKey},
     };
 
-    use super::{Edited, Wish};
+    use super::{Edited, Wish, joined};
     use crate::collection_view::change::Remake;
 
     fn card(id: &str, quantity: u32, condition: CardCondition) -> CollectionCard {
@@ -327,6 +343,25 @@ mod tests {
             },
             all[0]
         );
+    }
+
+    #[test]
+    fn a_copy_takes_the_tags_of_the_line_it_joins() {
+        let tagged = |id, condition, tags: &[&str]| CollectionCard {
+            tags: tags.iter().map(|tag| TagKey((*tag).to_owned())).collect(),
+            ..card(id, 4, condition)
+        };
+        let wish = Wish::Condition(USED);
+        let mine = tagged("a", NEW, &["ramp", "draw"]);
+        let join = |other: CollectionCard| {
+            let all = [mine.clone(), other];
+            joined(&wish, &mine, &all).map(|twin| twin.id.0.clone())
+        };
+        assert_eq!(join(tagged("b", USED, &["ramp"])), Some("b".to_owned()));
+        assert_eq!(join(tagged("b", USED, &[])), Some("b".to_owned()));
+        assert_eq!(join(tagged("b", USED, &["draw", "ramp"])), None);
+        // Não é a linha a que ela se junta.
+        assert_eq!(join(tagged("b", NEW, &[])), None);
     }
 
     #[test]

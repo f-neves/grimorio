@@ -11,7 +11,7 @@ use leptos::{html, prelude::*, wasm_bindgen::JsCast, web_sys};
 use super::{
     Found, Labels,
     act::{is_one, what},
-    card_change::{Edited, Wish, remake},
+    card_change::{Edited, Wish, joined, remake},
     card_edition::edition_form,
     change::{Change, Line, Words},
     edition,
@@ -204,14 +204,26 @@ pub(super) fn save(work: CardWork, can: Signal<bool>, run: impl Fn() + 'static) 
     .into_any()
 }
 
-/// As linhas são de uma carta só, e do mesmo acabamento? A edição se escolhe entre as dela.
-fn is_same_card(cards: &[CollectionCard]) -> bool {
-    let key = |card: &CollectionCard| {
-        let name = card.oracle_id.is_none().then(|| card.name.clone());
-        (card.oracle_id.clone(), name, card.finish)
+/// Por que a edição não se escolhe para estas linhas de uma vez. Ela é uma das edições de uma carta
+/// só, e duas cartas podem ter o mesmo nome.
+fn why_no_edition(cards: &[CollectionCard]) -> Option<&'static str> {
+    let [first, others @ ..] = cards else {
+        return None;
     };
-    let first = cards.first().map(key);
-    cards.iter().all(|card| Some(key(card)) == first)
+    if others.is_empty() {
+        None
+    } else if cards.iter().any(|card| card.oracle_id.is_none()) {
+        Some(
+            "Uma destas cartas ainda não foi identificada. Para mudar a edição, abra uma linha por vez.",
+        )
+    } else {
+        let is_same = |card: &CollectionCard| {
+            card.oracle_id == first.oracle_id && card.finish == first.finish
+        };
+        (!others.iter().all(is_same)).then_some(
+            "Para mudar a edição, marque só linhas da mesma carta e do mesmo acabamento.",
+        )
+    }
 }
 
 fn menu(work: CardWork, rest: Rest, cards: &[CollectionCard]) -> AnyView {
@@ -223,7 +235,7 @@ fn menu(work: CardWork, rest: Rest, cards: &[CollectionCard]) -> AnyView {
             let _ = button.unchecked_into::<web_sys::HtmlElement>().focus();
         }
     });
-    let can_choose_edition = is_same_card(cards);
+    let why = why_no_edition(cards);
     let row = |(kind, label, icon): (Kind, &'static str, &'static str)| {
         let mut values = cards.iter().map(|card| work.value(kind, card));
         let value = values.next().unwrap_or_default();
@@ -253,15 +265,9 @@ fn menu(work: CardWork, rest: Rest, cards: &[CollectionCard]) -> AnyView {
         (Kind::Proxy, "Proxy", icons::PROXY),
         (Kind::Trade, "Para troca", icons::SWAP),
     ];
-    kinds.retain(|(kind, ..)| can_choose_edition || *kind != Kind::Edition);
+    kinds.retain(|(kind, ..)| why.is_none() || *kind != Kind::Edition);
     let rows: Vec<AnyView> = kinds.into_iter().map(row).collect();
-    let hint = (!can_choose_edition).then(|| {
-        view! {
-            <p class="deck-hint">
-                "Para mudar a edição, marque só linhas da mesma carta e do mesmo acabamento."
-            </p>
-        }
-    });
+    let hint = why.map(|why| view! { <p class="deck-hint">{why}</p> });
     view! {
         <div node_ref=first class="actions">
             {rows}
@@ -292,12 +298,57 @@ pub(super) fn how_many(cards: &[CollectionCard]) -> (Signal<Option<u32>>, Option
     (count, field)
 }
 
+/// Avisa, antes, que as cópias que mudam ficam com as etiquetas da linha a que se juntam. A linha
+/// inteira leva as dela junto.
+pub(super) fn joining(
+    work: CardWork,
+    cards: &[CollectionCard],
+    count: Signal<Option<u32>>,
+    wishes: Box<dyn Fn() -> Vec<(&'static str, Wish)> + Send>,
+) -> Option<AnyView> {
+    let [card] = cards else {
+        return None;
+    };
+    let card = card.clone();
+    let text = move || {
+        let is_part = count.get().is_some_and(|count| count < card.quantity);
+        let read = work.read.read();
+        let all = ready(&read).filter(|_| is_part)?;
+        let line = |(label, wish): (&'static str, Wish)| {
+            let tags = &joined(&wish, &card, &all.all)?.tags;
+            let tags: Vec<_> = tags
+                .iter()
+                .map(|tag| tag_label(work.labels, &tag.0))
+                .collect();
+            let tags = if tags.is_empty() {
+                "fica sem etiquetas".to_owned()
+            } else {
+                format!("fica só com as dela: {}", tags.join(", "))
+            };
+            Some(format!(
+                "{label}: o que mudar se junta a uma linha que já existe, e {tags}. "
+            ))
+        };
+        Some(wishes().into_iter().filter_map(line).collect::<String>())
+    };
+    Some(
+        view! {
+            <p class="deck-hint" role="status">
+                {text}
+            </p>
+        }
+        .into_any(),
+    )
+}
+
 /// Uma escolha por botão, e o toque grava.
 fn choices(work: CardWork, kind: Kind, cards: &[CollectionCard]) -> AnyView {
     let (question, mut wishes) = options(kind);
     // Como todas já são não é escolha.
     wishes.retain(|(_, wish)| cards.iter().any(|card| !wish.is_in(card)));
     let (count, how_many) = how_many(cards);
+    let all = wishes.clone();
+    let joining = joining(work, cards, count, Box::new(move || all.clone()));
     let row = |(label, wish): (&'static str, Wish)| {
         view! {
             <button
@@ -317,6 +368,7 @@ fn choices(work: CardWork, kind: Kind, cards: &[CollectionCard]) -> AnyView {
     view! {
         {start(question.into_any())}
         {how_many}
+        {joining}
         <div class="actions places">{rows}</div>
         {cancel(work)}
     }

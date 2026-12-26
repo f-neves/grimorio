@@ -11,7 +11,7 @@ use leptos::{prelude::*, task::spawn_local_scoped_with_cancellation};
 
 use super::{
     card_change::Wish,
-    card_work::{CardWork, finish_text, how_many, save},
+    card_work::{CardWork, finish_text, how_many, joining, save},
     place_work::start,
 };
 use crate::{
@@ -79,7 +79,11 @@ async fn search(cards: Cards, card: Card) -> State {
             Err(state) => return state,
         },
     };
-    let found = cards.editions(oracle_id).await;
+    let mut found = cards.editions(oracle_id.clone()).await;
+    // A de outra carta gravaria esta com o nome errado.
+    found
+        .editions
+        .retain(|edition| edition.card.printing.oracle_id == oracle_id);
     let (text, can_retry) = match &found.error {
         Some(error) => (trouble(error), may_search_again(error)),
         None => ("", false),
@@ -141,14 +145,15 @@ pub(super) fn edition_form(work: CardWork, cards: Vec<CollectionCard>) -> AnyVie
     };
     let code = expect_context::<DeckCode>();
     let decks = expect_context::<OpenDecks>();
+    Effect::new(move || untrack(|| code.load()));
     let state = RwSignal::new(State::Searching);
     let turn = RwSignal::new(0_u32);
     // A que se escolheu entre as do mesmo nome.
     let chosen = RwSignal::new(None::<FoundCard>);
     Effect::new(move || {
         turn.track();
+        // O que não veio só se pede de novo com um toque.
         let Code::Ready((_, found)) = code.get() else {
-            untrack(|| code.load());
             return;
         };
         state.set(State::Searching);
@@ -161,6 +166,7 @@ pub(super) fn edition_form(work: CardWork, cards: Vec<CollectionCard>) -> AnyVie
     });
     let retry = move || {
         focus_on(".edition-form");
+        code.load();
         turn.update(|turn| *turn += 1);
     };
     let inside = move || {
@@ -267,6 +273,12 @@ fn edition_fields(work: CardWork, cards: &[CollectionCard], editions: Vec<Editio
         Some(Wish::Edition(Box::new(printing), finish.get()))
     };
     let (count, how_many) = how_many(cards);
+    let joining = joining(
+        work,
+        cards,
+        count,
+        Box::new(move || Vec::from_iter(wish().map(|wish| ("Nesta edição", wish)))),
+    );
     let cards = StoredValue::new(cards.to_vec());
     let can = Signal::derive(move || {
         let changes =
@@ -320,6 +332,7 @@ fn edition_fields(work: CardWork, cards: &[CollectionCard], editions: Vec<Editio
             {hint}
         </p>
         {how_many}
+        {joining}
         {save(work, can, run)}
     }
     .into_any()

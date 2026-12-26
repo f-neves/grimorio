@@ -312,6 +312,8 @@ const errors = [];
 let told = 0;
 /** E quantas delas foi por a linha não estar mais como estava, ou não se poder conferir. */
 let refused = 0;
+/** O pedaço da busca de cartas não chega, por ordem do caso. */
+let isCut = false;
 
 async function enter(browser, origin, file) {
   browser.listen((message) => {
@@ -319,7 +321,7 @@ async function enter(browser, origin, file) {
     if (/Não consegui/.test(error)) told += 1;
     if (/: Nada foi mudado/.test(error)) refused += 1;
     // As falhas pedidas daqui também vão para o console.
-    if (error && !/Não consegui|scryfall/.test(error)) errors.push(error);
+    if (error && !/Não consegui|scryfall/.test(error) && !(isCut && /Failed to fetch|split-deck/.test(error))) errors.push(error);
   });
   const { until, send } = await openTab(browser, `${origin}/configuracoes`, `(${page})();`);
   /** Também espera o que a página responde depois. */
@@ -1132,6 +1134,7 @@ const COLOSSUS = 'Darksteel Colossus';
 const EDITED = [
   ['Alfa', 4, 1], ['Beta', 4, 1], ['Gama', 3, 1], ['Delta', 2, 1], ['Epsilon', 1, 1], ['Zeta', 2, 1],
   ['Eta', 3, 1], ['Teta', 3, 1], ['Teta', 1, 2], [COLOSSUS, 3, 1],
+  ['Junta', 4, 1], ['Marca', 4, 1],
 ];
 
 /** Abre "Editar", escolhe o que mudar, quantas cópias e o valor. */
@@ -1330,6 +1333,232 @@ const editing = {
     expect('de volta', 'Teta 4 Caixa B', await t.looks('Teta'));
     await t.same('no fim', 'Caixa A');
   },
+  'com filtro, a carta que se junta a outra continua a mesma': async (t) => {
+    await t.view('Junta');
+    expect('duas usadas', true, await edit(t, 'Condição', 'SP · Pouco usada', 2));
+    await t.settle();
+    await t.closeAll();
+    // Uma linha pelas marcas dela.
+    const open = (...marks) => t.until(marks.join(), `(() => {
+      const wanted = ${JSON.stringify(marks)};
+      const line = [...document.querySelectorAll('.line')].find((line) => ui.text(line).includes('Junta') && ['SP', 'Proxy'].every((mark) => ui.text(line).includes(mark) === wanted.includes(mark)));
+      const one = !ui.top() && line?.querySelector('.card-open');
+      if (!one) return false;
+      one.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      one.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      return true;
+    })()`);
+    for (const marks of [[], ['SP']]) {
+      await open(...marks);
+      await t.sleep(300);
+      expect('uma proxy', true, await edit(t, 'Proxy', 'É proxy', 1));
+      await t.settle();
+      await t.closeAll();
+    }
+    const four = ['Junta 1 Caixa A', 'Junta 1 Caixa A SlightlyPlayed', 'Junta 1 Caixa A SlightlyPlayed proxy', 'Junta 1 Caixa A proxy'].join(', ');
+    expect('quatro linhas', four, await t.looks('Junta'));
+    await t.until('os filtros', `ui.press('Só proxies') || (ui.press('Filtros e ordem'), false)`);
+    await t.until('só as duas', `document.querySelectorAll('.line').length === 2`);
+    const names = await t.run(`JSON.stringify([...document.querySelectorAll('.line')].map(ui.text))`);
+    // Antes a da última linha, e depois a que ficou sozinha.
+    const last = JSON.parse(names)[1].includes('SP') ? ['SP', 'Proxy'] : ['Proxy'];
+    const other = last.length === 2 ? ['Proxy'] : ['SP', 'Proxy'];
+    for (const marks of [last, other]) {
+      const kind = marks.length === 2 ? 'Junta 3 Caixa A SlightlyPlayed' : 'Junta 3 Caixa A';
+      await open(...marks);
+      await t.sleep(300);
+      expect('de verdade', true, await edit(t, 'Proxy', 'É carta de verdade'));
+      await t.settle();
+      expect('continua nela, com as duas', 'Junta 2', await t.run('`${ui.viewed()} ${ui.count()}`'));
+      await t.must('Desfazer');
+      await t.settle();
+      expect('volta com ela', 'Junta 1', await t.run('`${ui.viewed()} ${ui.count()}`'));
+      expect('desfez', true, (await t.looks('Junta')).includes(marks.length === 2 ? 'Junta 1 Caixa A SlightlyPlayed proxy' : 'Junta 1 Caixa A proxy'));
+      expect('de novo', true, await edit(t, 'Proxy', 'É carta de verdade'));
+      await t.settle();
+      await t.press('Uma a mais');
+      await t.settle();
+      expect('o toque é na que está à vista', true, (await t.looks('Junta')).split(', ').includes(kind));
+      await t.closeAll();
+      await t.sleep(400);
+      expect('o foco vai à barra', true, await t.run(`!!document.activeElement.closest('.undo-bar')`));
+    }
+    expect('no banco', 'Junta 3 Caixa A, Junta 3 Caixa A SlightlyPlayed', await t.looks('Junta'));
+    await t.run(`(ui.find('Limpar filtros') ?? ui.find('Só proxies'))?.click()`);
+    await t.place('Caixa B');
+    await t.place('Caixa A');
+  },
+  'as setas não trocam a carta por trás de outra janela': async (t) => {
+    const arrow = async (key, code) => {
+      for (const type of ['keyDown', 'keyUp']) await t.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code });
+      await t.sleep(300);
+    };
+    await t.view('Beta');
+    // O lugar na lista, e não o nome: pode haver duas linhas de Beta.
+    const spot = () => t.run(`ui.text(document.querySelector('.card-steps [role=status]'))`);
+    const start = await spot();
+    const both = async (what) => {
+      await arrow('ArrowRight', 39);
+      await arrow('End', 35);
+      expect(what, start, await spot());
+      await t.press('Cancelar');
+      await t.sleep(400);
+    };
+    await t.press('Editar');
+    await t.until('o menu', `ui.top()?.querySelector('.action-label')`);
+    await both('com "Editar" aberta');
+    await t.press('Mover');
+    await t.until('os locais', `ui.top()?.querySelector('.places')`);
+    await t.run(`ui.find('Cancelar').focus()`);
+    await both('com "Mover" aberta');
+    await arrow('ArrowRight', 39);
+    expect('sozinha, ela anda', true, (await spot()) !== start);
+    await t.closeAll();
+  },
+  'dois toques rápidos no botão que fecha a janela não caem no que está por baixo': async (t) => {
+    await t.run(`globalThis.under = 0; document.addEventListener('click', (event) => { if (!event.target.closest('dialog.sheet')) under += 1; })`);
+    /** Dois toques com o dedo no mesmo ponto: o segundo quando a janela já fechou. */
+    const twice = async (what, one) => {
+      const [x, y] = JSON.parse(await t.run(`(() => { const box = (${one}).getBoundingClientRect(); return JSON.stringify([box.x + box.width / 2, box.y + box.height / 2]); })()`));
+      const tap = async () => {
+        await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      };
+      const [open, asked] = [await t.run(`document.querySelectorAll('dialog[open]').length`), await t.run('gate.asked')];
+      await tap();
+      await t.until(`${what}: fechou`, `document.querySelectorAll('dialog[open]').length < ${open}`);
+      await t.run('under = 0');
+      await tap();
+      await t.sleep(400);
+      expect(`${what}: o segundo não cai na página`, 0, await t.run('under'));
+      expect(`${what}: a ampliada fica`, open - 1, await t.run(`document.querySelectorAll('dialog[open]').length`));
+      return (await t.run('gate.asked')) - asked;
+    };
+    await t.view('Alfa');
+    await edit(t, 'Etiquetas', 'Compra');
+    expect('uma gravação', 1, await twice('"Gravar"', `ui.find('Gravar')`));
+    await t.settle();
+    await t.sleep(600);
+    await edit(t, 'Condição');
+    // As opções só valem depois de uma pausa: o menu estava no mesmo lugar.
+    await t.sleep(700);
+    await twice('uma opção', `ui.find('SP · Pouco usada')`);
+    await t.settle();
+    await t.press('Mover');
+    await t.until('os locais', `ui.top()?.querySelector('.places')`);
+    await t.sleep(700);
+    expect('um movimento', 1, await twice('"Mover"', `ui.find('Caixa B')`));
+    await t.settle();
+    // Depois da pausa, o toque vale; e o do teclado vale sempre.
+    await t.sleep(700);
+    await t.touch(`ui.find('Editar')`);
+    await t.until('o menu', `ui.top()?.querySelector('.action-label')`);
+    await t.touch(`ui.find('Cancelar')`);
+    await t.run(`ui.find('Editar').focus()`);
+    await t.enter();
+    await t.until('o teclado abre já', `ui.top()?.querySelector('.action-label')`);
+    await t.press('Cancelar');
+    await t.closeAll();
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    await t.menu('Caixa B', 'Renomear');
+    await t.sleep(700);
+    const [x, y] = JSON.parse(await t.run(`(() => { const box = ui.find('Cancelar').getBoundingClientRect(); return JSON.stringify([box.x + box.width / 2, box.y + box.height / 2]); })()`));
+    await t.touch(`ui.find('Cancelar')`);
+    await t.until('fechou', '!ui.top()');
+    for (const type of ['mousePressed', 'mouseReleased']) await t.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+    await t.sleep(600);
+    expect('a tela dos locais fica', '/colecao', await t.run('location.pathname'));
+    await t.place('Caixa A');
+  },
+  'com a janela da edição cheia, "Gravar" fica à vista': async (t) => {
+    await t.run(`(${fakeScryfall})(${JSON.stringify(PRINTS)})`);
+    await t.view(COLOSSUS);
+    await edit(t, 'Edição');
+    await t.until('as edições', `ui.top()?.querySelectorAll('select')[0]?.options.length > 3`);
+    const seen = (tops) => t.run(`(() => {
+      const dialog = ui.top();
+      return ${tops}.every((top) => {
+        dialog.scrollTop = top;
+        return ['Cancelar', 'Gravar'].every((label) => {
+          const box = ui.find(label).getBoundingClientRect();
+          return box.bottom <= innerHeight && ui.find(label).contains(document.elementFromPoint(box.x + box.width / 2, box.bottom - 2));
+        });
+      });
+    })()`);
+    for (const [width, height, letter] of [[390, 700, 1], [360, 640, 1], [360, 640, 2], [740, 340, 1]]) {
+      await t.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
+      await t.run(`document.documentElement.style.fontSize = '${letter * 100}%'`);
+      await t.sleep(300);
+      expect(`${width} por ${height}, letra ${letter}`, true, await seen('[0, dialog.scrollHeight]'));
+      // Pelo teclado, o campo não fica atrás dos botões.
+      const covered = await t.run(`(() => {
+        ui.top().scrollTop = 0;
+        return [...ui.top().querySelectorAll('select, input')].filter((one) => {
+          one.focus();
+          const box = one.getBoundingClientRect();
+          return !one.contains(document.elementFromPoint(box.x + 8, box.bottom - 4));
+        }).length;
+      })()`);
+      expect(`${width} por ${height}, letra ${letter}: campos tapados`, 0, covered);
+    }
+    // Deitado e com a letra dobrada só cabe o título: aí se rola até eles.
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 740, height: 340, deviceScaleFactor: 2, mobile: true });
+    await t.sleep(300);
+    await t.run(`document.documentElement.style.fontSize = '200%'`);
+    await t.sleep(300);
+    expect('deitado com letra 2, no fim', true, await seen('[dialog.scrollHeight]'));
+    await t.run(`document.documentElement.style.fontSize = ''`);
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await t.closeAll();
+    await t.closeAll();
+  },
+  'linhas de mesmo nome sem ficha não trocam de edição juntas': async (t) => {
+    await t.place('Toda a coleção');
+    await t.until('a linha', `ui.line('Marca')`);
+    const pick = (count) => t.run(`(() => {
+      const lines = [...document.querySelectorAll('.line')].filter((line) => ui.text(line.querySelector('.card-name')) === 'Marca').slice(0, ${count});
+      for (const line of lines) {
+        const one = line.querySelector('.card-open');
+        one.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        one.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      }
+      return lines.length;
+    })()`);
+    await t.view('Marca');
+    await moveTo(t, 'Caixa B', 1);
+    await t.settle();
+    await t.closeAll();
+    for (const count of [2, 1]) {
+      await t.press('Selecionar várias');
+      expect('marcadas', count, await pick(count));
+      await t.press('Editar');
+      await t.until('o menu', `ui.top()?.querySelector('.action-label')`);
+      expect(`com ${count}, edição`, count === 1, await t.run(`ui.text(ui.top()).includes('Edição')`));
+      expect(`com ${count}, por quê`, count > 1, await t.run(`ui.text(ui.top()).includes('ainda não foi identificada')`));
+      await t.press('Cancelar');
+      await t.sleep(400);
+      await t.run('history.back()');
+      await t.sleep(400);
+    }
+    await t.place('Caixa A');
+  },
+  'a janela avisa que a cópia fica com as etiquetas da outra linha': async (t) => {
+    await t.view('Marca');
+    await edit(t, 'Condição', 'SP · Pouco usada', 1);
+    await t.settle();
+    await edit(t, 'Etiquetas', 'Compra');
+    await t.must('Gravar');
+    await t.settle();
+    await edit(t, 'Condição');
+    const warns = () => t.run(`ui.text(ui.top()).includes('SP · Pouco usada: o que mudar se junta a uma linha que já existe, e fica sem etiquetas')`);
+    expect('a linha inteira leva as dela', false, await warns());
+    await t.run(part(1));
+    await t.sleep(200);
+    expect('a parte, não', true, await warns());
+    expect('só na que já existe', false, await t.run(`ui.text(ui.top()).includes('MP · Usada: o que')`));
+    await t.press('Cancelar');
+    await t.closeAll();
+  },
   'a edição vem da internet, e o resto da carta fica': async (t) => {
     await t.view('Eta');
     await edit(t, 'Edição');
@@ -1339,9 +1568,10 @@ const editing = {
     await t.view(COLOSSUS);
     await edit(t, 'Condição', 'HP · Muito usada');
     await t.settle();
-    await t.run(`(${fakeScryfall})(${JSON.stringify(PRINTS)})`);
+    await t.run(`(${fakeScryfall})(${JSON.stringify([...PRINTS, STRANGE])})`);
     await edit(t, 'Edição');
     await t.until('as edições', `ui.top()?.querySelectorAll('select')[0]?.options.length > 3`);
+    expect('a de outra carta fica de fora', false, await t.run(`ui.text(ui.top().querySelector('select')).includes('XYZ')`));
     await t.run(part(2));
     const pick = (at, text) => t.run(`(() => {
       const list = ui.top().querySelectorAll('select')[${at}];
@@ -1360,6 +1590,32 @@ const editing = {
     expect('duas com edição', `${COLOSSUS} 1 Caixa A HeavilyPlayed, ${COLOSSUS} 2 Caixa A HeavilyPlayed Foil m10 208`, await t.looks(COLOSSUS));
     await t.closeAll();
     await t.same('no fim', 'Caixa A');
+  },
+  'sem rede, a busca de edições só se pede de novo com um toque': async (t) => {
+    // A página carrega já sem o pedaço da busca.
+    isCut = true;
+    await t.send('Network.setBlockedURLs', { urls: ['*scryfall.*', '*split-deck*'] });
+    await t.send('Page.reload', { ignoreCache: true });
+    await t.sleep(1500);
+    await t.until('a lista', `globalThis.ui && ui.line('Eta')`, 60_000);
+    await t.sleep(1000);
+    await t.view('Eta');
+    await edit(t, 'Edição');
+    await t.until('o erro', `ui.isOn('Tentar de novo')`);
+    await t.sleep(500);
+    const asked = () => t.run(`performance.getEntriesByType('resource').length`);
+    const before = await asked();
+    for (let left = 15; left; left -= 1) {
+      expect('o erro fica', true, await t.run(`ui.isOn('Tentar de novo')`));
+      await t.sleep(100);
+    }
+    expect('nada se pede sozinho', before, await asked());
+    await t.send('Network.setBlockedURLs', { urls: ['*scryfall.*'] });
+    await t.must('Tentar de novo');
+    await t.until('a busca veio', `ui.text(ui.top()).includes('Sem internet')`);
+    isCut = false;
+    await t.closeAll();
+    await t.closeAll();
   },
 };
 
@@ -1756,6 +2012,8 @@ const typing = {
 const ANSWERS = new URL('../../crates/grimorio-scryfall/tests/respostas/', import.meta.url);
 const PRINTS = readdirSync(ANSWERS).flatMap((file) => JSON.parse(readFileSync(new URL(file, ANSWERS), 'utf8')).body?.data ?? [])
   .filter((card) => card.name === COLOSSUS && card.lang === 'en');
+/** Uma edição de outra carta, que a busca não devia trazer. */
+const STRANGE = { ...PRINTS[0], id: '11111111-1111-4111-8111-111111111111', oracle_id: '22222222-2222-4222-8222-222222222222', set: 'xyz', collector_number: '999' };
 
 /** Roda na página, no lugar do `fetch` do Scryfall: só há uma carta. */
 function fakeScryfall(prints) {

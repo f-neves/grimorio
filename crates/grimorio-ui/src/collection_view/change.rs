@@ -383,17 +383,15 @@ pub(super) struct Done {
 
 /// A ampliada antes e depois de uma mudança, pelas chaves.
 #[derive(Clone, PartialEq)]
-struct Viewed {
-    before: String,
-    after: String,
+pub(super) struct Viewed {
+    pub(super) before: String,
+    pub(super) after: String,
 }
 
 /// A carta aberta que já não está na lista.
 #[derive(Clone)]
 pub(super) struct Away {
     pub(super) card: CollectionCard,
-    /// A chave que ela tinha antes da última mudança: a do lugar dela na ordem.
-    pub(super) was: String,
 }
 
 /// O número que se escreve no campo de uma linha, e que ainda não se gravou.
@@ -416,6 +414,8 @@ pub(super) struct Edits {
     /// A carta ampliada.
     pub(super) at: RwSignal<String>,
     pub(super) away: RwSignal<Option<Away>>,
+    /// A última troca de chave da ampliada: a nova fica no lugar que a outra tinha na ordem.
+    pub(super) moved: StoredValue<Option<Viewed>>,
     pub(super) done: RwSignal<Option<Done>>,
     pub(super) typed: RwSignal<Option<Typed>>,
     /// A lista pode não ser a do banco: não se sabe se a última entrou, ou ele saiu e voltou.
@@ -461,6 +461,7 @@ impl Edits {
             list: StoredValue::new(List { place, put }),
             at: RwSignal::new(String::new()),
             away: RwSignal::new(None),
+            moved: StoredValue::new(None),
             done: RwSignal::new(None),
             typed: RwSignal::new(None),
             is_doubtful,
@@ -689,15 +690,16 @@ impl Edits {
         };
         let is_here = is_in(&now, place);
         let id = now.id.0.clone();
-        self.away.set((!is_here).then(|| Away {
-            was: at.clone(),
-            card: now,
-        }));
-        self.at.set(id.clone());
-        Some(Viewed {
+        let viewed = Viewed {
             before: at,
-            after: id,
-        })
+            after: id.clone(),
+        };
+        if viewed.before != id {
+            self.moved.set_value(Some(viewed.clone()));
+        }
+        self.away.set((!is_here).then_some(Away { card: now }));
+        self.at.set(id);
+        Some(viewed)
     }
 
     /// A ampliada que já não está na lista não vem com ela: lê o número dela à parte.
@@ -739,7 +741,7 @@ impl Edits {
         let now = now.filter(is_away);
         self.away.update(|away| {
             let old = away.take();
-            *away = old.zip(now).map(|(old, card)| Away { card, ..old });
+            *away = old.and(now).map(|card| Away { card });
         });
         Ok(())
     }
