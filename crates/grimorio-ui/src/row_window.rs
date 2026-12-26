@@ -120,13 +120,16 @@ fn line_of(target: Option<web_sys::EventTarget>) -> Option<web_sys::Element> {
 }
 
 /// Devolve o foco à linha, se ele não está em lugar nenhum. A tela não rola. A linha que trocou de
-/// trecho pode levar alguns quadros até se desenhar.
+/// trecho pode levar alguns quadros até se desenhar. O que nela tem `data-keeps-focus` vem antes.
 fn refocus(key: String, tries: u32) {
     let active = document().active_element();
     if active.is_some_and(|active| active.tag_name() != "BODY") {
         return;
     }
-    if !focus_in_place(&format!("[data-key=\"{key}\"] button")) && tries > 0 {
+    let line = format!("[data-key=\"{key}\"]");
+    let is_back = focus_in_place(&format!("{line} [data-keeps-focus]"))
+        || focus_in_place(&format!("{line} button"));
+    if !is_back && tries > 0 {
         request_animation_frame(move || refocus(key, tries - 1));
     }
 }

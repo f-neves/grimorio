@@ -789,6 +789,8 @@ const typing = async (browser, origin) => {
   expect('o que se escrevia', '1', await run('field()?.value'));
   expect('o foco', true, await run('document.activeElement === field()'));
   await run(`document.execCommand('insertText', false, '2'); field().blur()`);
+  await sleep(300);
+  await run(`field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
   await until('a barra', `ui.text(document.querySelector('.undo-bar')).includes('para 12')`, 10_000);
   typed += 1;
   console.log('passou: as fichas chegam, e o que se escreve continua no campo e vale');
@@ -883,7 +885,7 @@ const changing = (lines, hasData) => async (browser, origin) => {
   const now = await place();
   expect('a linha não sai do lugar', top, Math.abs(now - top) <= 2 ? top : now);
   const field = `labeled('Quantidade').matches('input') ? labeled('Quantidade') : labeled('Quantidade').querySelector('input')`;
-  await cost('tirar a linha', `const field = ${field}; field.focus({ preventScroll: true }); field.value = '0'; field.dispatchEvent(new Event('input', { bubbles: true })); field.blur()`, `${bar}.includes('fora da coleção')`);
+  await cost('tirar a linha', `const field = ${field}; field.focus({ preventScroll: true }); field.value = '0'; field.dispatchEvent(new Event('input', { bubbles: true })); field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`, `${bar}.includes('fora da coleção')`);
   expect('a linha saiu', false, await run('!!myLine()'));
   // De que é feito o tempo do pedido: a ida e a volta, com uma carta que não existe, e as contagens.
   const spend = async (what, text) => {

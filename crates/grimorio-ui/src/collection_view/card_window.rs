@@ -42,6 +42,10 @@ impl CardWindow {
         self.modal.open();
     }
 
+    pub(super) fn is_open(self) -> bool {
+        self.modal.is_open()
+    }
+
     fn work(self, screen: Screen) -> CardWork {
         let Self { modal, kind } = self;
         let edits = screen.edits();
