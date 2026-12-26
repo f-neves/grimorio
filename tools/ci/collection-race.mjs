@@ -1470,48 +1470,6 @@ const editing = {
     expect('a tela dos locais fica', '/colecao', await t.run('location.pathname'));
     await t.place('Caixa A');
   },
-  'com a janela da edição cheia, "Gravar" fica à vista': async (t) => {
-    await t.run(`(${fakeScryfall})(${JSON.stringify(PRINTS)})`);
-    await t.view(COLOSSUS);
-    await edit(t, 'Edição');
-    await t.until('as edições', `ui.top()?.querySelectorAll('select')[0]?.options.length > 3`);
-    const seen = (tops) => t.run(`(() => {
-      const dialog = ui.top();
-      return ${tops}.every((top) => {
-        dialog.scrollTop = top;
-        return ['Cancelar', 'Gravar'].every((label) => {
-          const box = ui.find(label).getBoundingClientRect();
-          return box.bottom <= innerHeight && ui.find(label).contains(document.elementFromPoint(box.x + box.width / 2, box.bottom - 2));
-        });
-      });
-    })()`);
-    for (const [width, height, letter] of [[390, 700, 1], [360, 640, 1], [360, 640, 2], [740, 340, 1]]) {
-      await t.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
-      await t.run(`document.documentElement.style.fontSize = '${letter * 100}%'`);
-      await t.sleep(300);
-      expect(`${width} por ${height}, letra ${letter}`, true, await seen('[0, dialog.scrollHeight]'));
-      // Pelo teclado, o campo não fica atrás dos botões.
-      const covered = await t.run(`(() => {
-        ui.top().scrollTop = 0;
-        return [...ui.top().querySelectorAll('select, input')].filter((one) => {
-          one.focus();
-          const box = one.getBoundingClientRect();
-          return !one.contains(document.elementFromPoint(box.x + 8, box.bottom - 4));
-        }).length;
-      })()`);
-      expect(`${width} por ${height}, letra ${letter}: campos tapados`, 0, covered);
-    }
-    // Deitado e com a letra dobrada só cabe o título: aí se rola até eles.
-    await t.send('Emulation.setDeviceMetricsOverride', { width: 740, height: 340, deviceScaleFactor: 2, mobile: true });
-    await t.sleep(300);
-    await t.run(`document.documentElement.style.fontSize = '200%'`);
-    await t.sleep(300);
-    expect('deitado com letra 2, no fim', true, await seen('[dialog.scrollHeight]'));
-    await t.run(`document.documentElement.style.fontSize = ''`);
-    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-    await t.closeAll();
-    await t.closeAll();
-  },
   'linhas de mesmo nome sem ficha não trocam de edição juntas': async (t) => {
     await t.place('Toda a coleção');
     await t.until('a linha', `ui.line('Marca')`);
@@ -1590,6 +1548,48 @@ const editing = {
     expect('duas com edição', `${COLOSSUS} 1 Caixa A HeavilyPlayed, ${COLOSSUS} 2 Caixa A HeavilyPlayed Foil m10 208`, await t.looks(COLOSSUS));
     await t.closeAll();
     await t.same('no fim', 'Caixa A');
+  },
+  'com a janela da edição cheia, "Gravar" fica à vista': async (t) => {
+    await t.run(`(${fakeScryfall})(${JSON.stringify(PRINTS)})`);
+    await t.view(COLOSSUS);
+    await edit(t, 'Edição');
+    await t.until('as edições', `ui.top()?.querySelectorAll('select')[0]?.options.length > 3`);
+    const seen = (tops) => t.run(`(() => {
+      const dialog = ui.top();
+      return ${tops}.every((top) => {
+        dialog.scrollTop = top;
+        return ['Cancelar', 'Gravar'].every((label) => {
+          const box = ui.find(label).getBoundingClientRect();
+          return box.bottom <= innerHeight && ui.find(label).contains(document.elementFromPoint(box.x + box.width / 2, box.bottom - 2));
+        });
+      });
+    })()`);
+    for (const [width, height, letter] of [[390, 700, 1], [360, 640, 1], [360, 640, 2], [740, 340, 1]]) {
+      await t.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
+      await t.run(`document.documentElement.style.fontSize = '${letter * 100}%'`);
+      await t.sleep(300);
+      expect(`${width} por ${height}, letra ${letter}`, true, await seen('[0, dialog.scrollHeight]'));
+      // Pelo teclado, o campo não fica atrás dos botões.
+      const covered = await t.run(`(() => {
+        ui.top().scrollTop = 0;
+        return [...ui.top().querySelectorAll('select, input')].filter((one) => {
+          one.focus();
+          const box = one.getBoundingClientRect();
+          return !one.contains(document.elementFromPoint(box.x + 8, box.bottom - 4));
+        }).length;
+      })()`);
+      expect(`${width} por ${height}, letra ${letter}: campos tapados`, 0, covered);
+    }
+    // Deitado e com a letra dobrada só cabe o título: aí se rola até eles.
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 740, height: 340, deviceScaleFactor: 2, mobile: true });
+    await t.sleep(300);
+    await t.run(`document.documentElement.style.fontSize = '200%'`);
+    await t.sleep(300);
+    expect('deitado com letra 2, no fim', true, await seen('[dialog.scrollHeight]'));
+    await t.run(`document.documentElement.style.fontSize = ''`);
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await t.closeAll();
+    await t.closeAll();
   },
   'sem rede, a busca de edições só se pede de novo com um toque': async (t) => {
     // A página carrega já sem o pedaço da busca.
@@ -2090,6 +2090,8 @@ const shelving = {
     await t.sleep(400);
     await t.touch(`ui.find('Cancelar')`);
     await t.until('fechou', '!ui.top()');
+    // Ele fechou a janela: o toque seguinte só vale depois de outra pausa.
+    await t.sleep(700);
     expect('as cartas ficam', 'Alfa 1 Caixa A, Beta 2 Caixa A, Delta 1 Caixa B, Gama 3 Caixa B', await t.bank());
   },
   'o nome que já existe no banco não se cria, e nada se move': async (t) => {
