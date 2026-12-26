@@ -488,9 +488,12 @@ pub(super) fn line_number(
 
 /// Quanto o dedo tem de parar, em milissegundos, depois de tirar a última cópia.
 const PAUSE: f64 = 600.0;
+/// Quem não para prolonga a pausa, mas não mais do que isto: a página não fica presa.
+const LONGEST_REST: f64 = 3500.0;
 
 thread_local! {
-    static QUIET_UNTIL: Cell<f64> = const { Cell::new(0.0) };
+    /// Até quando os toques não valem, e até quando isso se pode prolongar.
+    static QUIET_UNTIL: Cell<(f64, f64)> = const { Cell::new((0.0, 0.0)) };
     /// A janela em que se tocou num botão por último, e até quando o toque que sobra seria dela.
     static TAPPED: RefCell<Option<(f64, web_sys::Element)>> = const { RefCell::new(None) };
     /// O toque de agora vem de um dedo? O do teclado e o do leitor de tela não têm nenhum.
@@ -499,14 +502,17 @@ thread_local! {
 
 /// A linha vai sumir com o dedo em cima dela: o toque que sobra cairia no que tomar o lugar.
 pub(super) fn quiet() {
-    QUIET_UNTIL.set(Date::now() + PAUSE);
+    let now = Date::now();
+    QUIET_UNTIL.set((now + PAUSE, now + LONGEST_REST));
 }
 
 /// Joga fora os toques que sobram, antes de qualquer botão os ver. O teclado não perde nenhum.
 pub(super) fn drop_loose_taps() {
     let drop = Closure::<dyn Fn(ev::MouseEvent)>::new(|event: ev::MouseEvent| {
         HAS_FINGER.set(event.detail() > 0);
-        if event.detail() > 0 && Date::now() < QUIET_UNTIL.get() {
+        let (until, longest) = QUIET_UNTIL.get();
+        if event.detail() > 0 && Date::now() < until {
+            QUIET_UNTIL.set((longest.min(Date::now() + PAUSE), longest));
             event.stop_propagation();
             event.prevent_default();
             return;

@@ -1609,30 +1609,48 @@ const editing = {
     await t.sleep(600);
     await t.closeAll();
   },
-  'depois da última cópia, os toques que seguem não prendem a página': async (t) => {
-    await t.until('os sinais', `(() => { const line = ui.line('Epsilon'); const one = line?.querySelector('.card-quantity'); one?.click(); return !!one; })()`);
-    await t.sleep(300);
+  'depois da última cópia, os toques que seguem não mexem na carta de baixo nem prendem a página': async (t) => {
     const start = await t.looks('Epsilon');
-    await t.until('menos', `ui.press('Uma a menos')`);
-    await t.until('saiu', `!ui.line('Epsilon')`);
-    let taps = 0;
-    while (taps < 10 && !(await t.run('!!ui.top()'))) {
-      // Uma linha que o dedo alcança: a barra e o alto da página podem tapar outras.
-      const [x, y] = JSON.parse(await t.run(`JSON.stringify([...document.querySelectorAll('.line .card-open')].map((one) => {
-        const box = one.getBoundingClientRect();
-        const at = [box.x + box.width / 2, box.y + box.height / 2];
-        return one.contains(document.elementFromPoint(...at)) && at;
-      }).find(Boolean))`));
-      for (const type of ['mousePressed', 'mouseReleased']) await t.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
-      taps += 1;
-      await t.sleep(250);
-    }
-    expect('um dos toques abriu a carta', true, await t.run('!!ui.top()'));
-    await t.sleep(700);
-    await t.closeAll();
-    await t.must('Desfazer');
-    await t.settle();
-    expect('voltou', start, await t.looks('Epsilon'));
+    /** Tira a última e continua tocando, até algo abrir. Diz a que horas cada toque veio. */
+    const pound = async (gap, times) => {
+      await t.until('os sinais', `(() => { const line = ui.line('Epsilon'); const one = line?.querySelector('.card-quantity'); one?.click(); return !!one; })()`);
+      await t.sleep(300);
+      // Todo toque, antes de a página o ver.
+      await t.run(`(() => {
+        const one = ui.line('Epsilon').querySelector('[aria-label="Uma a menos"]').getBoundingClientRect();
+        globalThis.spot = [one.x + one.width / 2, one.y + one.height / 2];
+        globalThis.taps = [];
+        globalThis.heard = (event) => taps.push([Math.round(performance.now()), event.target.closest('.line')?.querySelector('.card-name').textContent ?? '']);
+        addEventListener('click', heard, true);
+      })()`);
+      const [x, y] = JSON.parse(await t.run('JSON.stringify(spot)'));
+      const from = Date.now();
+      for (let at = 0; at < times && !(await t.run('!!ui.top() || !!document.querySelector(".line-steps") && !ui.line("Epsilon")')); at += 1) {
+        for (const type of ['mousePressed', 'mouseReleased']) await t.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+        await t.sleep(Math.max(0, from + (at + 1) * gap - Date.now()));
+      }
+      await t.sleep(200);
+      return JSON.parse(await t.run(`(() => { removeEventListener('click', heard, true); return JSON.stringify(taps.map(([time, line]) => [time - taps[0][0], line])); })()`));
+    };
+    const back = async () => {
+      await t.sleep(700);
+      await t.closeAll();
+      await t.run('document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))');
+      await t.must('Desfazer');
+      await t.settle();
+      expect('voltou', start, await t.looks('Epsilon'));
+    };
+    const quick = await pound(100, 30);
+    expect('trinta toques', 30, quick.length);
+    expect('no mesmo lugar, em cima de outra carta', true, quick.some(([, line]) => line && line !== 'Epsilon'));
+    expect(`nada se abre em ${quick.at(-1)[0]} ms`, false, await t.run('!!ui.top() || !!document.querySelector(".line-steps")'));
+    expect('a carta saiu', false, await t.run(`!!ui.line('Epsilon')`));
+    await back();
+    const slow = await pound(250, 40);
+    const [last, before] = [slow.at(-1)[0], slow.at(-2)[0]];
+    // O teto conta de quando a resposta chegou, um pouco depois do primeiro toque.
+    expect(`o primeiro toque depois do teto vale, e nenhum antes: ${before} e ${last} ms`, true, before < 3900 && last >= 3500 && slow.length < 40);
+    await back();
   },
   'a edição vem da internet, e o resto da carta fica': async (t) => {
     await t.view('Eta');
