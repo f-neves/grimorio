@@ -13,6 +13,7 @@ use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
 use super::{
     Found,
+    act::opens_window,
     change::{Bank, Errand},
     place_name::name_form,
     place_order::order_form,
@@ -386,6 +387,8 @@ impl Rest {
     /// O menu dá lugar a outra coisa.
     pub(super) fn start(self) {
         self.0.set_value(Date::now() + PAUSE);
+        // A janela pode encolher, e o toque que sobra cair fora dela e a fechar.
+        opens_window();
     }
 }
 
