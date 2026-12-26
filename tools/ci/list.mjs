@@ -374,8 +374,9 @@ async function prove(browser, origin) {
 
   // A carta da busca, com dois cliques na mesma hora.
   const addTwice = async () => {
+    // Depois das outras buscas, ela pode vir na edição em português.
     const copies = `[...document.querySelectorAll('.deck-cards .card-row')]
-      .filter((row) => row.querySelector('.card-name').textContent.trim() === 'Opt')
+      .filter((row) => ['Opt', 'Optar'].includes(row.querySelector('.card-name').textContent.trim()))
       .reduce((sum, row) => sum + Number(row.querySelector('.card-quantity')?.textContent.match(/\\d+/)?.[0] ?? 1), 0)`;
     const before = await run(copies);
     await findOpt();
