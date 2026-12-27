@@ -420,6 +420,16 @@ async fn window_says(part: &str) -> bool {
     false
 }
 
+fn choose(selector: &str, at: i32) {
+    let list = document().query_selector(selector).ok().flatten();
+    let list = list.and_then(|list| list.dyn_into::<web_sys::HtmlSelectElement>().ok());
+    assert!(list.is_some(), "{selector}: {}", window_text());
+    if let (Some(list), Ok(event)) = (list, web_sys::Event::new("change")) {
+        list.set_selected_index(at);
+        let _ = list.dispatch_event(&event);
+    }
+}
+
 /// Para o teste que abre janelas: espera as voltas no histórico do anterior, e larga o que ficou.
 async fn no_windows() {
     rest(Duration::from_millis(300)).await;
@@ -451,6 +461,57 @@ async fn a_file_that_was_not_saved_says_so() {
     }
     assert!(bank.0.saves.borrow().is_empty());
     assert!(window_text().contains("Fechar"), "{}", window_text());
+    drop(page);
+    no_windows().await;
+    go("/");
+}
+
+/// O que se troca enquanto o arquivo se grava não muda de que arquivo a resposta fala.
+#[wasm_bindgen_test]
+async fn the_answer_is_about_the_file_that_went() {
+    const EXPORT: &str = "dialog[open] .dialog-buttons .primary";
+    no_windows().await;
+    let bank = Bank::new(StoreStatus::Ready);
+    let page = show(&bank, "/colecao/todas");
+    assert!(says(LISTED).await, "{}", text());
+    click("[aria-label=Exportar]");
+    assert!(window_says("em 1 linha.").await, "{}", window_text());
+    click(EXPORT);
+    assert!(window_says("Salvando…").await, "{}", window_text());
+    choose("dialog[open] label:nth-of-type(2) select", 2);
+    // Enquanto grava, só se fala dele: a conta da escolha nova pareceria a do que sai.
+    rest(Duration::from_millis(100)).await;
+    let now = window_text();
+    assert!(now.contains("Salvando o arquivo. Nome sugerido: "), "{now}");
+    assert!(
+        now.contains(".csv.") && !now.contains("em 1 linha."),
+        "{now}"
+    );
+    assert!(
+        window_says(".csv. 7 cartas em 1 linha.").await,
+        "{}",
+        window_text()
+    );
+    // O segundo é outro arquivo, e chega uma mudança enquanto ele se grava.
+    click(EXPORT);
+    assert!(window_says("Salvando…").await, "{}", window_text());
+    if let Ok(part) = &mut *bank.0.cards.borrow_mut() {
+        part.cards[0].quantity = 8;
+    }
+    bank.change(&StoreStatus::Ready);
+    assert!(
+        window_says(".txt. 8 cartas em 1 linha.").await,
+        "{}",
+        window_text()
+    );
+    click(EXPORT);
+    assert!(window_says("Salvando…").await, "{}", window_text());
+    assert!(
+        window_says("Salvo. Nome sugerido: ").await,
+        "{}",
+        window_text()
+    );
+    assert!(!window_text().contains("em 1 linha."), "{}", window_text());
     drop(page);
     no_windows().await;
     go("/");

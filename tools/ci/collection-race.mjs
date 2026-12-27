@@ -56,6 +56,8 @@ function page() {
     blind: 0,
     /** Quantas linhas vêm em cada parte de uma leitura. Zero: o que a página pediu. */
     most: 0,
+    /** Conta à página que o banco está assim, como o worker conta. */
+    tell: (status) => hear({ data: JSON.stringify({ Status: status }) }),
     /** As partes seguintes, que esperam por aqui. */
     parts: [],
     /** A conferência da fila, a única que lê a coleção inteira, espera em `looks`? */
@@ -3851,6 +3853,7 @@ const openExport = async (t) => {
 };
 const fileSaid = `ui.text(ui.top()?.querySelector('.file-said'))`;
 const exportButton = `[...ui.top().querySelectorAll('button')].at(-1)`;
+const SENT = 'O arquivo foi para o navegador. Se não aparecer nos downloads, exporte de novo.';
 /** Abre a janela e espera as cartas. */
 const readyToExport = async (t) => {
   await watchFiles(t);
@@ -3867,6 +3870,8 @@ const today = () => { const now = new Date(); return [now.getFullYear(), now.get
 const sorted = (text, isTable) => { const lines = text.split('\n'); return [...(isTable ? [lines.shift()] : []), ...lines.sort()].join('\n'); };
 const HEADER = ['Name', 'Set code', 'Collector number', 'Foil', 'Quantity', 'Condition', 'Scryfall ID', 'Proxy', 'Language'];
 const ID = PRINTS[0].id;
+/** Atrasa cada pedido à rede em tantos ms. */
+const slow = (t, latency) => t.send('Network.emulateNetworkConditions', { offline: false, latency, downloadThroughput: -1, uploadThroughput: -1 });
 const exporting = {
   'exporta tudo nos três formatos, com o nome e o que cada um não leva': async (t) => {
     await t.place('Toda a coleção');
@@ -3890,7 +3895,7 @@ const exporting = {
       expect(`${format}: o nome`, `grimorio-toda-a-coleção-${today()}.${extension}`, file.name);
       expect(`${format}: o tipo`, mime, file.mime);
       expect(`${format}: o texto`, wanted, sorted(file.text, isTable));
-      await t.until('diz que foi', `${fileSaid} === 'O arquivo foi para os downloads do navegador.' && ui.find('Fechar')`);
+      await t.until('diz que foi', `${fileSaid} === ${JSON.stringify(`${SENT} Nome sugerido: ${file.name}.`)} && ui.find('Fechar')`);
     }
     expect('três arquivos', 3, await t.run('files.length'));
     await t.closeAll();
@@ -4041,7 +4046,6 @@ const exporting = {
     await t.closeAll();
   },
   'na primeira vez que abre, o foco espera na janela e passa ao que chegou': async (t) => {
-    const slow = (latency) => t.send('Network.emulateNetworkConditions', { offline: false, latency, downloadThroughput: -1, uploadThroughput: -1 });
     const focused = `(() => { const one = document.activeElement; return ui.top()?.contains(one) ? one.ariaLabel || ui.text(one.closest('label')?.querySelector('span')) || ui.text(one) || one.className : 'fora da janela'; })()`;
     const views = { Exportar: null, 'Adicionar carta': null, Mover: 'Alfa', Editar: 'Alfa' };
     for (const [label, card] of Object.entries(views)) {
@@ -4049,7 +4053,7 @@ const exporting = {
       await t.sleep(1500);
       await t.until('a lista', `globalThis.ui && ui.line('Alfa')`, 60_000);
       await t.sleep(500);
-      await slow(2500);
+      await slow(t, 2500);
       if (card) await t.view(card);
       const title = await t.run(`ui.text(ui.top()?.querySelector('h2'))`);
       await t.until(`"${label}" pronto`, `ui.press('${label}')`);
@@ -4058,7 +4062,7 @@ const exporting = {
       await t.until(`${label}: o conteúdo`, `ui.top() && !ui.top().querySelector('.part-wait')`, 30_000);
       await t.sleep(300);
       const first = await t.run(focused);
-      await slow(0);
+      await slow(t, 0);
       await t.run(`(ui.find('Cancelar') ?? ui.find('Fechar')).click()`);
       await t.sleep(400);
       await t.must(label);
@@ -4068,6 +4072,114 @@ const exporting = {
       expect(`${label}: na janela`, false, first === 'fora da janela');
       await t.closeAll();
     }
+  },
+  'com o banco em outra aba, ou voltando de lá, nada se exporta': async (t) => {
+    await t.place('Toda a coleção');
+    await readyToExport(t);
+    await choose(t, 'Formato', 'Texto');
+    const press = async (when) => {
+      expect(`${when}: parado`, false, await t.run(`ui.isOn('Exportar')`));
+      await t.run(`${exportButton}.click()`);
+      await t.sleep(300);
+      expect(`${when}: nada saiu`, 0, await t.run('files.length'));
+    };
+    const before = JSON.parse(await t.run('inBank()')).find(([name]) => name === 'Ação')[1];
+    try {
+      await t.run(`gate.tell({ InOtherTab: 'NotAsked' })`);
+      await press('em outra aba');
+      // A outra muda uma linha, e devolve o banco.
+      await t.run(`change('Ação', ${before + 4}, true)`);
+      await t.run(`gate.tell('Opening')`);
+      await press('abrindo');
+      await t.run('gate.holdsLooks = true');
+      await t.run(`gate.tell('Ready')`);
+      await t.until('a releitura presa', 'gate.looks.length');
+      await press('relendo');
+      await t.run('gate.look()');
+      await t.until('as cartas lidas', `ui.isOn('Exportar')`);
+      expect('o número de agora', true, (await exported(t)).text.includes(`${before + 4} Ação`));
+    } finally {
+      await t.run(`gate.look(), gate.tell('Ready')`);
+    }
+    await t.closeAll();
+    await t.run(`change('Ação', ${before})`);
+    await t.settle();
+  },
+  'o Enter segurado em "Tentar de novo" não exporta': async (t) => {
+    await t.place('Caixa A');
+    await watchFiles(t);
+    await t.run('gate.blind = 1');
+    await openExport(t);
+    await t.until('"Tentar de novo"', `${exportButton}.textContent.includes('Tentar de novo')`);
+    await t.run(`${exportButton}.focus()`);
+    await t.hold('Enter', 13);
+    for (let left = 15; left; left -= 1) {
+      await t.sleep(80);
+      await t.hold('Enter', 13, true);
+    }
+    expect('as cartas chegaram', true, await t.run(`ui.isOn('Exportar')`));
+    expect('nada saiu', 0, await t.run('files.length'));
+    await t.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await t.enter();
+    await t.sleep(300);
+    expect('apertado de novo, sai', 1, await t.run('files.length'));
+    await t.closeAll();
+  },
+  'o que o navegador não baixou se exporta de novo': async (t) => {
+    await t.place('Caixa A');
+    await readyToExport(t);
+    await exported(t);
+    await t.until('o que se diz', `${fileSaid}.startsWith(${JSON.stringify(SENT)})`);
+    expect('o botão vale', true, await t.run(`ui.isOn('Exportar')`));
+    await t.sleep(700);
+    await fingers(t, await middleOf(t, exportButton), 1, 0);
+    await t.sleep(300);
+    expect('outro igual', 2, await t.run('files.length'));
+    await t.closeAll();
+  },
+  'proxy se conta à parte, e o nome com quebra de linha sai numa linha só': async (t) => {
+    const id = await t.run(`places({ create_location: { name: 'Provas' } })`);
+    const card = { location: id, finish: 'Nonfoil', condition: 'NearMint', for_trade: false, printing: null };
+    const add = (more) => t.run(`places(${JSON.stringify({ add_card: { card: { ...card, ...more } } })})`);
+    await add({ name: 'Opt\n2 Island', quantity: 2, proxy: true });
+    await t.place('Provas');
+    await readyToExport(t);
+    expect('só proxies', '2 proxies em 1 linha.', await t.run(fileSaid));
+    await add({ name: 'Cancel', quantity: 3, proxy: false });
+    await t.until('as duas', `${fileSaid} === '3 cartas · 2 proxies em 2 linhas.'`);
+    await choose(t, 'Formato', 'Texto');
+    expect('uma linha cada', '2 Opt 2 Island [P]\n3 Cancel', sorted((await exported(t)).text));
+    await t.closeAll();
+    const mine = JSON.parse(await t.run('inBank()')).filter(([, , place]) => place === 'Provas').map(([, , , key]) => key);
+    await t.run(`places(${JSON.stringify({ remove_cards: { cards: mine } })})`);
+    await t.place('Caixa A');
+    await t.run(`places({ delete_location: { location: '${id}' } })`);
+    await t.settle();
+  },
+  'o Enter segurado que abre a janela atrasada não mexe no que chega': async (t) => {
+    await t.place('Toda a coleção');
+    await t.send('Page.reload', { ignoreCache: true });
+    await t.sleep(1500);
+    await t.until('a lista', `globalThis.ui && ui.line('Ação')`, 60_000);
+    await t.sleep(500);
+    await slow(t, 1500);
+    await t.view('Ação');
+    await t.run(`ui.find('Mover').focus()`);
+    await t.hold('Enter', 13);
+    await t.until('a espera', `ui.top()?.querySelector('.part-wait')`);
+    const count = `ui.top()?.querySelector('.stepper input')?.value`;
+    const copies = await t.total('Ação');
+    for (let left = 40, after = 8; left && after; left -= 1) {
+      await t.sleep(100);
+      await t.hold('Enter', 13, true);
+      if (await t.run(count)) after -= 1;
+    }
+    expect('a repetição não tira cópias', `${copies}`, await t.run(count));
+    await t.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await slow(t, 0);
+    await t.enter();
+    expect('apertado ali, vale', `${copies - 1}`, await t.run(count));
+    await t.closeAll();
   },
   'as cartas sem ficha se dizem, exportam assim mesmo, e a busca as completa': async (t) => {
     await t.place('Caixa B');

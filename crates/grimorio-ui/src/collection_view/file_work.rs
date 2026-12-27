@@ -9,7 +9,7 @@ use grimorio_core::{
     storage::StoreError,
 };
 use js_sys::Date;
-use leptos::{prelude::*, task::spawn_local};
+use leptos::{ev, prelude::*, task::spawn_local};
 
 use super::{
     Found, Store,
@@ -23,7 +23,7 @@ use crate::{
     access::Access,
     add_card::picker,
     card_data::CardData,
-    collection_list::counted,
+    collection_list::{copies, counted, describe},
     deck_code::{Changes, DeckCode},
     modal::Modal,
 };
@@ -95,6 +95,12 @@ struct Lines {
     cards: Vec<CollectionCard>,
 }
 
+impl Lines {
+    fn place(&self) -> Option<&Place> {
+        self.wish.as_ref().map(|(place, ..)| place)
+    }
+}
+
 /// O lugar e quantas vezes ele pode ter mudado. `None` com uma mudança por gravar.
 type Wish = Option<(Place, u32, u32)>;
 
@@ -102,10 +108,13 @@ type Wish = Option<(Place, u32, u32)>;
 #[derive(Clone, PartialEq)]
 enum Fate {
     Waiting,
-    Saving,
-    Saved,
-    /// Não foi salvo, ou não se sabe.
-    Lost(String),
+    /// O nome com que ele sai.
+    Saving(String),
+    /// O que houve com ele, e o nome com que saiu.
+    Done {
+        said: String,
+        is_saved: bool,
+    },
 }
 
 /// Em que pé está a busca das fichas que faltam.
@@ -137,18 +146,27 @@ fn file_name(place: &str, day: &str, extension: &str) -> String {
     format!("{}.{extension}", parts.join("-"))
 }
 
+/// No aplicativo a pessoa pode trocar o nome, e a página não fica sabendo.
+fn suggested(name: &str) -> String {
+    format!("Nome sugerido: {name}.")
+}
+
 fn today() -> String {
     let now = Date::new_0();
     let (month, day) = (now.get_month() + 1, now.get_date());
     format!("{}-{month:02}-{day:02}", now.get_full_year())
 }
 
-/// "312 cartas em 57 linhas".
+/// "312 cartas · 2 proxies em 57 linhas."
 fn size(cards: &[CollectionCard]) -> String {
-    let copies = cards.iter().map(|card| u64::from(card.quantity)).sum();
-    let lines = cards.len() as u64;
-    let copies = counted(copies, "carta", "cartas");
-    format!("{copies} em {}.", counted(lines, "linha", "linhas"))
+    let totals = copies(cards);
+    let copies = if totals.copies == 0 {
+        counted(totals.proxies, "proxy", "proxies")
+    } else {
+        describe(totals)
+    };
+    let lines = counted(cards.len() as u64, "linha", "linhas");
+    format!("{copies} em {lines}.")
 }
 
 /// Lê as cartas do lugar escolhido, e de novo quando elas podem ter mudado.
@@ -183,8 +201,10 @@ fn read_lines(
         },
         |put| put(),
     );
-    // Só o que se leu do lugar escolhido, e depois da última mudança, vai para o arquivo.
+    // Só o que se leu do lugar escolhido, e depois da última mudança, vai para o arquivo. Com o
+    // banco em outra aba, ou ainda voltando de lá, não se sabe o que mudou: ao abrir, lê-se de novo.
     let lines = Memo::new(move |_| match &*read.read() {
+        _ if access.is_coming() => None,
         Found::Ready(lines, _) if lines.wish.is_some() && lines.wish == *wish.read() => {
             Some(Arc::clone(lines))
         }
@@ -211,25 +231,33 @@ struct Draft {
     error: Memo<Option<StoreError>>,
     fate: RwSignal<Fate>,
     /// O que foi no último arquivo.
-    sent: StoredValue<Option<Arc<Lines>>>,
+    sent: StoredValue<Option<(Format, Arc<Lines>)>>,
     tries: RwSignal<u32>,
 }
 
 impl Draft {
+    fn is_saving(self) -> bool {
+        matches!(*self.fate.read(), Fate::Saving(_))
+    }
+
     fn can_export(self) -> bool {
-        let is_free = matches!(*self.fate.read(), Fate::Waiting | Fate::Lost(_));
         let lines = self.lines.read();
         let has_cards = lines.as_ref().is_some_and(|lines| !lines.cards.is_empty());
-        is_free && has_cards && self.goal.at().is_some()
+        !self.is_saving() && has_cards && self.goal.at().is_some()
     }
 
     fn press(self) {
+        if untrack(|| self.is_saving()) {
+            return;
+        }
         if self.error.with_untracked(Option::is_some) {
             // O toque que sobra não exporta o que acabou de chegar.
             quiet();
             self.access.revive();
             self.tries.update(|tries| *tries += 1);
         } else if untrack(|| self.can_export()) {
+            // Nem baixa outro.
+            quiet();
             self.export();
         }
     }
@@ -242,41 +270,47 @@ impl Draft {
         let format = self.format.get_untracked();
         let (mime, extension) = format.kind();
         let name = file_name(&name, &today(), extension);
-        self.fate.set(Fate::Saving);
-        send(self.fate, name, mime, format.write(&lines.cards));
-        self.sent.set_value(Some(lines));
+        self.fate.set(Fate::Saving(name.clone()));
+        send(self, name, mime, format.write(&lines.cards));
+        self.sent.set_value(Some((format, lines)));
     }
 
-    /// O arquivo salvo não tem as fichas que chegaram depois: vale exportar outro.
-    fn renew(self) {
+    /// O último arquivo é o que a janela mostra agora? Enquanto ele se grava, a pessoa pode escolher
+    /// outro, e podem chegar fichas.
+    fn is_sent(self) -> bool {
+        let format = self.format.get();
         let lines = self.lines.read();
-        let Some(lines) = &*lines else { return };
-        let is_old = self
-            .sent
-            .with_value(|sent| sent.as_ref().is_some_and(|sent| sent.cards != lines.cards));
-        if is_old && self.fate.with_untracked(|fate| *fate == Fate::Saved) {
-            self.fate.set(Fate::Waiting);
-        }
+        self.sent.with_value(|sent| {
+            let sent = sent.as_ref().zip(lines.as_ref());
+            sent.is_some_and(|((sent_as, sent), lines)| {
+                *sent_as == format && sent.place() == lines.place() && sent.cards == lines.cards
+            })
+        })
     }
 
     fn label(self) -> &'static str {
         match &*self.fate.read() {
-            Fate::Saving => "Salvando…",
+            Fate::Saving(_) => "Salvando…",
             _ if self.error.read().is_some() => "Tentar de novo",
             _ => "Exportar",
         }
     }
 
     fn said(self) -> String {
-        let fate = self.fate.read();
-        match (&*fate, &*self.error.read()) {
-            (Fate::Saving, _) | (Fate::Waiting, None) => (),
-            // O botão repete a leitura: é dela que se fala.
-            (_, Some(error)) => {
-                return format!("Não consegui ler a coleção. {}", self.access.explain(error));
-            }
-            (Fate::Lost(text), None) => return text.clone(),
-            (Fate::Saved, None) => return self.access.advice.saved.to_owned(),
+        match &*self.fate.read() {
+            // Só dele: a conta do que se escolhe enquanto isso pareceria a do que sai.
+            Fate::Saving(name) => format!("Salvando o arquivo. {}", suggested(name)),
+            Fate::Done { said, .. } if self.is_sent() => said.clone(),
+            Fate::Done { said, .. } => format!("{said} {}", self.ready()),
+            Fate::Waiting => self.ready(),
+        }
+    }
+
+    /// O que há para exportar.
+    fn ready(self) -> String {
+        // O botão repete a leitura: é dela que se fala.
+        if let Some(error) = &*self.error.read() {
+            return format!("Não consegui ler a coleção. {}", self.access.explain(error));
         }
         match &*self.lines.read() {
             Some(lines) if lines.cards.is_empty() => "Nenhuma carta para exportar.".to_owned(),
@@ -321,14 +355,6 @@ pub(crate) fn file_work(work: FileWork) -> AnyView {
     let (lines, error) = read_lines(store, changes, goal, tries);
     let format = RwSignal::new(Format::Comma);
     let fate = RwSignal::new(Fate::Waiting);
-    // O que houve é do arquivo de antes.
-    Effect::new(move |has_run: Option<()>| {
-        goal.place.track();
-        format.track();
-        if has_run.is_some() && fate.with_untracked(|fate| *fate != Fate::Saving) {
-            fate.set(Fate::Waiting);
-        }
-    });
     let draft = Draft {
         access: expect_context::<Notices>().access,
         goal,
@@ -339,10 +365,23 @@ pub(crate) fn file_work(work: FileWork) -> AnyView {
         sent: StoredValue::new(None),
         tries,
     };
-    Effect::new(move || draft.renew());
-    let is_stopped = move || !draft.can_export() && error.read().is_none();
+    // O que houve é do arquivo de antes.
+    Effect::new(move |has_run: Option<()>| {
+        goal.place.track();
+        format.track();
+        if has_run.is_some() && !untrack(|| draft.is_saving()) {
+            fate.set(Fate::Waiting);
+        }
+    });
+    let is_stopped = move || draft.is_saving() || (!draft.can_export() && error.read().is_none());
+    // O Enter segurado não exporta o que "Tentar de novo" acabou de trazer: só o que se aperta.
+    let on_key = move |event: ev::KeyboardEvent| {
+        if event.repeat() && event.key() == "Enter" {
+            event.prevent_default();
+        }
+    };
     let close = move || match &*fate.read() {
-        Fate::Saved => "Fechar",
+        Fate::Done { is_saved: true, .. } => "Fechar",
         _ => "Cancelar",
     };
     view! {
@@ -361,6 +400,7 @@ pub(crate) fn file_work(work: FileWork) -> AnyView {
                 type="button"
                 class="button primary"
                 aria-disabled=move || is_stopped().to_string()
+                on:keydown=on_key
                 on:click=move |_| draft.press()
             >
                 {move || draft.label()}
@@ -370,18 +410,28 @@ pub(crate) fn file_work(work: FileWork) -> AnyView {
     .into_any()
 }
 
-/// Entrega o arquivo, e diz o que houve. Se a janela já fechou, só diz que não deu certo.
-fn send(fate: RwSignal<Fate>, name: String, mime: &'static str, text: String) {
+/// Entrega o arquivo, e diz o que houve com ele, seja o que for que a janela mostre então. Se ela
+/// já fechou, só diz que não deu certo.
+fn send(draft: Draft, name: String, mime: &'static str, text: String) {
     let failure = expect_context::<Notices>().failure;
     let save = expect_context::<Saver>().0.get_value();
+    let (fate, saved) = (draft.fate, draft.access.advice.saved);
     spawn_local(async move {
-        let end = match save(name, mime, text).await {
-            Ok(true) => Fate::Saved,
-            Ok(false) => Fate::Lost("O arquivo não foi salvo.".to_owned()),
-            Err(why) => Fate::Lost(why),
+        let end = save(name.clone(), mime, text).await;
+        let is_saved = end == Ok(true);
+        let end = match end {
+            Ok(true) => saved.to_owned(),
+            Ok(false) => "O arquivo não foi salvo.".to_owned(),
+            Err(why) => why,
         };
-        if let Some(Fate::Lost(why)) = fate.try_set(end) {
-            failure.say("Exportar", String::new(), Arc::default(), why, None, None);
+        let said = format!("{end} {}", suggested(&name));
+        let left = fate.try_set(Fate::Done { said, is_saved });
+        if let Some(Fate::Done {
+            said,
+            is_saved: false,
+        }) = left
+        {
+            failure.say("Exportar", String::new(), Arc::default(), said, None, None);
         }
     });
 }

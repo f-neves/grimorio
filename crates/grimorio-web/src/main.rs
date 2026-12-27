@@ -14,7 +14,7 @@ const ADVICE: Advice = Advice {
     update: "Recarregue a página para atualizar.",
     restart: "Se continuar assim, feche as outras abas do Grimório e recarregue esta.",
     unreached: "Confira a internet e tente de novo.",
-    saved: "O arquivo foi para os downloads do navegador.",
+    saved: "O arquivo foi para o navegador. Se não aparecer nos downloads, exporte de novo.",
 };
 
 fn main() {
