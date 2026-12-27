@@ -9,7 +9,7 @@ use std::{sync::Arc, time::Duration};
 use grimorio_core::{
     collection::{
         CollectionImport, CollectionWritten, CsvAnswer, CsvCard, CsvQuestion, ImportId, Imported,
-        ImportedLine, LocationId, Place,
+        ImportedLine, LocationId, Place, Shelves,
     },
     csv::{CsvCards, CsvFound, CsvLeft, CsvRow, csv_cards},
     import::{ImportConfirmation, ImportOverlap, ImportTotals},
@@ -97,6 +97,8 @@ struct Attempt {
     place: Option<LocationId>,
     /// A pergunta a que a pessoa disse sim, e quantas vezes o banco tinha saído até então.
     accepted: Option<(ImportTotals, ImportOverlap, u32)>,
+    /// Quantas vezes o banco tinha saído quando esta foi a ele pela última vez.
+    lost: u32,
     /// Já foi ao banco, e não se sabe se entrou.
     is_unsure: bool,
 }
@@ -112,34 +114,45 @@ impl Attempt {
 
     /// "em "Caixa"", ou "em "Sem local"".
     fn place_name(&self) -> String {
-        match &self.target {
-            Target::Named(name) | Target::Known(_, name) => format!("em \"{name}\""),
-        }
+        format!("em \"{}\"", self.target.name())
     }
 
-    async fn send(
-        &mut self,
-        bank: &Bank,
-        store: &dyn CollectionImport,
-    ) -> Result<CsvAnswer, StoreError> {
+    async fn send(&mut self, bank: &Bank, store: &dyn CollectionImport) -> Result<CsvAnswer, Stop> {
         let send = |cards, confirmation: Option<ImportConfirmation>| {
             store.import_csv(self.id.clone(), cards, confirmation)
         };
-        // A pergunta vem antes de o local nascer. Vazia, a coleção não tem o que perguntar.
-        if self.accepted.is_none() && !self.is_unsure {
-            let all = bank.store.shelves().await?.all;
-            if all.copies + all.proxies > 0 {
-                return send(self.located(None), None).await;
+        let lost = bank.changes.lost.get_untracked();
+        self.lost = lost;
+        if self.is_unsure {
+            // A que pode ter entrado se repete igual. Só o nome do local se diz como está agora.
+            if let Some(place) = &self.place {
+                let shelves = bank.store.shelves().await?;
+                if let Some(now) = shelves.locations.into_iter().find(|one| one.id == *place) {
+                    self.target.rename(now.name);
+                }
+            }
+        } else {
+            // O sim de antes de o banco sair não vale mais: a coleção pode ser outra.
+            let is_accepted = self.accepted.is_some_and(|(_, _, at)| at == lost);
+            if !is_accepted || matches!(self.target, Target::Known(Some(_), _)) {
+                let shelves = bank.store.shelves().await?;
+                self.target.check(&shelves)?;
+                // A pergunta vem antes de o local nascer. Vazia, a coleção não tem o que perguntar.
+                if !is_accepted && shelves.all.copies + shelves.all.proxies > 0 {
+                    return Ok(send(self.located(None), None).await?);
+                }
+            }
+            self.place = match &self.target {
+                Target::Known(place, _) => place.clone(),
+                // O nome que já existe devolve o local que o tem.
+                Target::Named(name) => Some(bank.store.create_location(name.clone()).await?.id),
+            };
+            // O banco saiu e voltou enquanto se conferia.
+            if bank.changes.lost.get_untracked() != lost {
+                return Err(StoreError::InUse.into());
             }
         }
-        let place = match (&self.place, &self.target) {
-            (Some(place), _) => Some(place.clone()),
-            (None, Target::Known(place, _)) => place.clone(),
-            // O nome que já existe devolve o local que o tem.
-            (None, Target::Named(name)) => Some(bank.store.create_location(name.clone()).await?.id),
-        };
-        let cards = self.located(place.as_ref());
-        self.place = place;
+        let cards = self.located(self.place.as_ref());
         let was_unsure = std::mem::replace(&mut self.is_unsure, true);
         let mut answer = store.import_csv(self.id.clone(), cards.clone(), None).await;
         if let Ok(CsvAnswer::Ask(question)) = &answer {
@@ -153,10 +166,73 @@ impl Attempt {
         }
         self.is_unsure = match &answer {
             Ok(_) => false,
-            Err(error) => was_unsure || is_unsure(error),
+            Err(error) if is_unsure(error) => true,
+            // O banco vê se esta tentativa já entrou antes de olhar as linhas: a recusa delas prova
+            // que a primeira não entrou.
+            Err(error) => was_unsure && can_retry(error),
         };
-        answer
+        match answer {
+            Err(StoreError::NotFound) => Err(self.target.gone()),
+            answer => Ok(answer?),
+        }
     }
+}
+
+/// Por que a importação não foi ao fim.
+enum Stop {
+    Bank(StoreError),
+    /// O local não é mais o que a tela mostrou: por quê.
+    Place(String),
+}
+
+impl From<StoreError> for Stop {
+    fn from(error: StoreError) -> Self {
+        Self::Bank(error)
+    }
+}
+
+impl Target {
+    fn name(&self) -> &str {
+        match self {
+            Self::Named(name) | Self::Known(_, name) => name,
+        }
+    }
+
+    fn rename(&mut self, now: String) {
+        match self {
+            Self::Named(name) | Self::Known(_, name) => *name = now,
+        }
+    }
+
+    /// O local escolhido ainda é o que a tela mostrou?
+    fn check(&self, shelves: &Shelves) -> Result<(), Stop> {
+        let Self::Known(Some(id), name) = self else {
+            return Ok(());
+        };
+        match shelves.locations.iter().find(|one| one.id == *id) {
+            Some(now) if now.name == *name => Ok(()),
+            Some(now) => Err(Stop::Place(format!(
+                "Nada foi importado. O local \"{name}\" agora se chama \"{}\". Confira para onde vão as cartas.",
+                now.name
+            ))),
+            None => Err(self.gone()),
+        }
+    }
+
+    fn gone(&self) -> Stop {
+        Stop::Place(format!(
+            "Nada foi importado. O local \"{}\" não existe mais. Confira para onde vão as cartas.",
+            self.name()
+        ))
+    }
+}
+
+/// O que do arquivo não foi ao banco.
+struct Left {
+    /// As de que não se soube a edição.
+    lines: Vec<CsvLeft>,
+    /// As que a leitura recusou.
+    unread: Vec<String>,
 }
 
 /// Como acabou.
@@ -165,6 +241,8 @@ struct End {
     lines: Vec<String>,
     /// Com o motivo.
     refused: Vec<String>,
+    /// As linhas que a leitura recusou.
+    unread: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -436,6 +514,16 @@ impl Csv {
         })
     }
 
+    /// As linhas que a leitura recusou. Quem importa depois as que ficaram de fora já as viu.
+    fn unread(self) -> Vec<String> {
+        self.file
+            .with_value(|file| {
+                let (_, file) = file.as_ref()?;
+                Some(file.refused())
+            })
+            .unwrap_or_default()
+    }
+
     fn target(self) -> Option<Target> {
         let (place, name) = self.goal.chosen()?;
         Some(match place {
@@ -462,20 +550,22 @@ impl Csv {
             target,
             place: None,
             accepted: None,
+            lost: 0,
             is_unsure: false,
         }));
         self.save(Step::Goal);
     }
 
     /// Disse sim à pergunta.
-    fn accept(self, lost: u32) {
-        let asked = self.question.with_value(|question| {
-            let question = question.as_ref()?;
-            Some((question.new, question.is_here, lost))
-        });
+    fn accept(self) {
+        let asked = self
+            .question
+            .with_value(|question| Some((question.as_ref()?.new, question.as_ref()?.is_here)));
         self.attempt.update_value(|attempt| {
             if let Some(attempt) = attempt {
-                attempt.accepted = asked;
+                // De quando a pergunta veio, e não de agora: se o banco saiu depois, pergunta-se
+                // outra vez.
+                attempt.accepted = asked.map(|(new, is_here)| (new, is_here, attempt.lost));
             }
         });
         self.save(Step::Ask);
@@ -493,7 +583,10 @@ impl Csv {
         self.go(Step::Save);
         self.notices.access.revive();
         let store = self.stores.with_value(|stores| stores.cards.clone());
-        let left = self.left_out();
+        let left = Left {
+            lines: self.left_out(),
+            unread: self.unread(),
+        };
         (self.push)(Errand {
             targets: Arc::default(),
             run: Box::new(move |bank| {
@@ -505,12 +598,7 @@ impl Csv {
         });
     }
 
-    fn finish(
-        self,
-        attempt: Attempt,
-        answer: Result<CsvAnswer, StoreError>,
-        left: &[CsvLeft],
-    ) -> Effects {
+    fn finish(self, attempt: Attempt, answer: Result<CsvAnswer, Stop>, left: &Left) -> Effects {
         let failure = self.notices.failure;
         let is_here = self.step.try_get_untracked().is_some();
         let tell = |text: String| {
@@ -539,7 +627,18 @@ impl Csv {
                 }
                 Effects::Nothing
             }
-            Err(error) => {
+            Err(Stop::Place(text)) => {
+                if is_here {
+                    self.attempt.set_value(None);
+                    self.problem.set(text);
+                    self.go(Step::Goal);
+                } else {
+                    tell(text);
+                }
+                // Os locais da tela podem ser os de antes.
+                Effects::Moved(None)
+            }
+            Err(Stop::Bank(error)) => {
                 let is_known = !attempt.is_unsure;
                 let text = failure.why(&error, is_known);
                 if !is_here {
@@ -564,7 +663,7 @@ impl Csv {
     }
 
     /// Mostra como acabou, e diz o que a barra da tela passa a dizer.
-    fn show_end(self, attempt: &Attempt, imported: Imported, left: &[CsvLeft]) -> Done {
+    fn show_end(self, attempt: &Attempt, imported: Imported, left: &Left) -> Done {
         let Imported {
             lines,
             is_repeated,
@@ -577,7 +676,8 @@ impl Csv {
                 ImportedLine::Refused(why) => refused.push(format!("{} ({why})", card.card.name)),
             }
         }
-        let is_partial = !refused.is_empty() || !left.is_empty();
+        let Left { lines, unread } = left;
+        let is_partial = !refused.is_empty() || !lines.is_empty() || !unread.is_empty();
         let what = amount_of(entered.iter().copied());
         let place = attempt.place_name();
         let mut said = Vec::new();
@@ -615,6 +715,7 @@ impl Csv {
                 title,
                 lines: said,
                 refused,
+                unread: unread.clone(),
             }));
             // As que ficaram de fora vão depois para o mesmo local.
             if let (Target::Named(_), Some(place)) = (&attempt.target, &attempt.place) {
@@ -750,7 +851,7 @@ pub(crate) fn csv_work(work: CsvWork) -> AnyView {
         Step::Search => searching(&csv),
         Step::Unsolved => unsolved_page(&csv),
         Step::Goal => goal_page(&csv),
-        Step::Ask => ask_page(&csv, changes),
+        Step::Ask => ask_page(&csv),
         Step::Save => wait("Gravando. Não feche o Grimório", Vec::new()),
         Step::Failed => failed(&csv),
         Step::End => end_page(&csv),
@@ -1099,7 +1200,7 @@ fn goal_page(csv: &Csv) -> AnyView {
     page("Para onde vão as cartas", parts)
 }
 
-fn ask_page(csv: &Csv, changes: Changes) -> AnyView {
+fn ask_page(csv: &Csv) -> AnyView {
     let csv = *csv;
     let (text, is_all, is_any) = csv.question.with_value(|question| {
         question.as_ref().map_or_default(|question| {
@@ -1108,9 +1209,12 @@ fn ask_page(csv: &Csv, changes: Changes) -> AnyView {
             (question_text(question), is_all, here > 0)
         })
     });
-    // De quando a pergunta apareceu: se o banco sair depois, ela já não diz a verdade.
-    let lost = changes.lost.get_untracked();
-    let yes = move || csv.accept(lost);
+    let is_again = csv.attempt.with_value(|attempt| {
+        attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.accepted.is_some())
+    });
+    let yes = move || csv.accept();
     let back = move || {
         csv.attempt.set_value(None);
         csv.go(Step::Goal);
@@ -1135,13 +1239,15 @@ fn ask_page(csv: &Csv, changes: Changes) -> AnyView {
             action(kind, label, yes),
         ]
     };
-    page(
-        "Sua coleção já tem cartas",
-        vec![
-            say(if is_any { "check-failed" } else { "" }, &text),
-            foot(buttons),
-        ],
-    )
+    let mut parts = vec![say(if is_any { "check-failed" } else { "" }, &text)];
+    if is_again {
+        parts.push(say(
+            "",
+            "A coleção pode ter mudado desde a sua resposta. Confira de novo.",
+        ));
+    }
+    parts.push(foot(buttons));
+    page("Sua coleção já tem cartas", parts)
 }
 
 fn failed(csv: &Csv) -> AnyView {
@@ -1156,6 +1262,14 @@ fn failed(csv: &Csv) -> AnyView {
             "",
             "Toque em \"Tentar de novo\" para saber. Se as cartas já entraram, nada se soma outra vez.",
         ));
+        parts.push(say(
+            "deck-hint",
+            "Se preferir parar, largue o arquivo e olhe na coleção se as cartas entraram.",
+        ));
+        buttons.push(action(ButtonKind::Ghost, "Largar o arquivo", move || {
+            csv.drop_file();
+            csv.modal.close();
+        }));
         buttons.push(action(ButtonKind::Ghost, "Fechar", move || {
             csv.modal.close();
         }));
@@ -1188,6 +1302,15 @@ fn end_page(csv: &Csv) -> AnyView {
                     lines.len() as u64,
                     "linha não foi aceita",
                     "linhas não foram aceitas",
+                );
+                parts.push(notice(Notice { title, lines }));
+            }
+            if !end.unread.is_empty() {
+                let lines = end.unread.clone();
+                let title = count(
+                    lines.len() as u64,
+                    "linha do arquivo não entrou",
+                    "linhas do arquivo não entraram",
                 );
                 parts.push(notice(Notice { title, lines }));
             }

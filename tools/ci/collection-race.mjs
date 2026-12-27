@@ -69,7 +69,7 @@ function page() {
     },
     part: () => gate.parts.shift()?.(),
     /** Solta a primeira: "ok", "perdida" (entra, e a resposta não volta), "falha" (não entra) ou
-     * "cega" (entra, a resposta não volta, e a leitura que a confere falha). */
+     * "cai" (não entra, e não se sabe), "cega" (entra, a resposta não volta, e a leitura que a confere falha). */
     let(how = 'ok') {
       if (how === 'cega') gate.blind = 1;
       gate.held.shift()?.(how);
@@ -125,6 +125,7 @@ function page() {
     gate.asked += 1;
     const go = (how) => {
       if (how === 'falha') return answer(id, '{"Err":"NoSpace"}');
+      if (how === 'cai') return answer(id, '{"Err":"Interrupted"}');
       if (how === 'perdida' || how === 'cega') lost.add(id);
       return postMessage.apply(this, args);
     };
@@ -4546,6 +4547,102 @@ const importing = {
     await t.must('Desfazer');
     await t.settle();
     expect('desfeito', '', await t.bank('Um'));
+  },
+  'o sim a uma pergunta vencida pergunta de novo, e o local que mudou de nome não recebe nada': async (t) => {
+    const blue = await t.run(`places({ create_location: { name: 'Azul' } })`);
+    const toQuestion = async () => {
+      await toGoal(t, csv('vencida.csv', '2,Um,tst,1,NM,,,,'));
+      await choose(t, 'Para onde vão as cartas', 'Azul');
+      await pressImport(t);
+      await tells(t, 'a pergunta', 'mas nenhuma igual às deste arquivo');
+      await t.escape();
+      await tells(t, 'a de largar', 'Largar este arquivo?');
+    };
+    await toQuestion();
+    // Outra aba usa o banco, e as contas da pergunta ficam iguais.
+    await t.run(`places({ create_location: { name: 'De outra aba' } })`);
+    await t.sleep(800);
+    await t.must('Continuar');
+    await t.must('Importar');
+    await tells(t, 'a pergunta, outra vez', 'A coleção pode ter mudado desde a sua resposta. Confira de novo.');
+    expect('nada entrou', '', await t.bank('Um'));
+    await t.escape();
+    await t.run(`places({ rename_location: { location: '${blue}', name: 'Vermelho' } })`);
+    await t.run(`places({ create_location: { name: 'Azul' } })`);
+    await t.sleep(800);
+    await t.must('Continuar');
+    await t.must('Importar');
+    await t.until('o sim ou o motivo', `/Confira de novo|agora se chama/.test(${inWindow})`);
+    if (!(await t.run(`${inWindow}.includes('agora se chama')`))) await t.must('Importar');
+    await tells(t, 'o nome novo', 'Nada foi importado. O local "Azul" agora se chama "Vermelho". Confira para onde vão as cartas.');
+    expect('nada entrou no que mudou de nome', '', await t.bank('Um'));
+    await t.until('o nome novo na lista', `[...${listOf('Para onde vão as cartas')}.options].some((one) => one.text.includes('Vermelho'))`);
+    await choose(t, 'Para onde vão as cartas', 'Azul');
+    await pressImport(t);
+    await t.must('Importar');
+    await tells(t, 'o fim', 'Na coleção: 2 cartas, em "Azul".');
+    expect('no banco', 'Um 2 Azul', await t.bank('Um'));
+    await t.must('Fechar');
+    await cleanUp(t, 'Um');
+  },
+  'sem saber se entrou, dá para largar o arquivo, e o local que saiu solta a tentativa': async (t) => {
+    for (const how of ['larga', 'repete']) {
+      const id = await t.run(`places({ create_location: { name: 'Some' } })`);
+      await t.sleep(500);
+      await toGoal(t, csv('sem certeza.csv', '2,Um,tst,1,NM,,,,'));
+      await choose(t, 'Para onde vão as cartas', 'Some');
+      await t.shut();
+      await pressImport(t);
+      await t.release();
+      await t.must('Importar');
+      await t.release();
+      await t.release('cai');
+      await t.run('gate.isShut = false');
+      await tells(t, 'a dúvida', 'nada se soma outra vez');
+      await t.run(`places({ delete_location: { location: '${id}' } }, true)`);
+      if (how === 'larga') {
+        await tells(t, 'o que olhar', 'largue o arquivo e olhe na coleção se as cartas entraram');
+        await t.must('Largar o arquivo');
+        await t.until('fechou', '!ui.top()');
+        await openImport(t);
+        await cleanUp(t);
+        continue;
+      }
+      await t.must('Tentar de novo');
+      await tells(t, 'o motivo', 'Nada foi importado. O local "Some" não existe mais.');
+      await t.until('a lista sem ele', `![...${listOf('Para onde vão as cartas')}.options].some((one) => one.text.includes('Some'))`);
+      await choose(t, 'Para onde vão as cartas', 'Caixa A');
+      await pressImport(t);
+      await t.must('Importar');
+      await tells(t, 'o fim', 'Na coleção: 2 cartas, em "Caixa A".');
+      expect('no banco', 'Um 2 Caixa A', await t.bank('Um'));
+      await t.must('Fechar');
+      await cleanUp(t, 'Um');
+    }
+  },
+  'a linha que não se leu faz o fim dizer "em parte", e o banco que sai leva o desfazer': async (t) => {
+    await openImport(t);
+    await giveFile(t, csv('parte.csv', '1,Um,tst,1,NM,,,,', 'muitas,Dois,tst,2,NM,,,,', ',Terrenos,,,,,,,'));
+    await t.must('Continuar');
+    await t.until('o destino', `ui.top()?.querySelector('select')`, 20_000);
+    await pressImport(t);
+    await t.must('Importar');
+    await tells(t, 'o fim', 'Importado em parte');
+    await tells(t, 'a linha', '1 linha do arquivo não entrou');
+    await t.must('Fechar');
+    await t.until('dá para desfazer', `ui.isOn('Desfazer')`);
+    await t.run(`places({ create_location: { name: 'De outra aba' } })`);
+    await t.until('o desfazer sai', `!ui.bar().includes('Desfazer') && ui.bar().includes('Importado em parte')`, 10_000);
+    await cleanUp(t, 'Um');
+    await openImport(t);
+    await giveFile(t, csv('titulo.csv', '1,Um,tst,1,NM,,,,', ',Terrenos,,,,,,,'));
+    await t.must('Continuar');
+    await t.until('o destino', `ui.top()?.querySelector('select')`, 20_000);
+    await pressImport(t);
+    await t.must('Importar');
+    await tells(t, 'o fim', 'Na coleção: 1 carta');
+    expect('o título não conta', false, await t.run(`${inWindow}.includes('em parte')`));
+    await cleanUp(t, 'Um');
   },
   'criou o local e não gravou: tentar de novo usa o mesmo local': async (t) => {
     await toGoal(t, csv('mesmo local.csv', '2,Um,tst,1,NM,,,,'));

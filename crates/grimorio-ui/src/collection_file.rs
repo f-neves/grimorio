@@ -137,6 +137,13 @@ impl CsvFile {
         format!("O arquivo tem {}, em {lines}.", amount(cards, proxies))
     }
 
+    /// As linhas que não entram, com o motivo. Os títulos não contam: não são cartas.
+    pub(crate) fn refused(&self) -> Vec<String> {
+        let lines = self.parsed.skipped.iter();
+        let lines = lines.filter(|line| line.why != Skipped::Title);
+        lines.map(skipped_line).collect()
+    }
+
     /// O que se diz antes de gravar, o que mais custa primeiro.
     pub(crate) fn notices(&self) -> Vec<Notice> {
         let ParsedCollection {
@@ -147,8 +154,8 @@ impl CsvFile {
             has_quantity,
             is_old_list,
         } = &self.parsed;
-        let (titles, skipped): (Vec<_>, Vec<_>) =
-            skipped.iter().partition(|line| line.why == Skipped::Title);
+        let titles = skipped.iter().filter(|line| line.why == Skipped::Title);
+        let titles: Vec<_> = titles.map(line_text).collect();
         let condition = |UnknownCondition { row, text }: &UnknownCondition| {
             let name = rows.get(*row).map_or("", |row| &row.name);
             format!("{}: \"{}\"", short(name), short(text))
@@ -165,9 +172,10 @@ impl CsvFile {
                 vec!["Ela não diz proxy, condição nem local: as cartas entram como reais e NM, no local que você escolher.".to_owned()],
             );
         }
+        let refused = self.refused();
         add(
-            many(skipped.len(), "linha não entra", "linhas não entram"),
-            skipped.into_iter().map(skipped_line).collect(),
+            many(refused.len(), "linha não entra", "linhas não entram"),
+            refused,
         );
         add(
             many(
@@ -208,7 +216,7 @@ impl CsvFile {
                 "linha é título de uma parte da lista, e não carta",
                 "linhas são títulos de partes da lista, e não cartas",
             ),
-            titles.into_iter().map(line_text).collect(),
+            titles,
         );
         notices
     }

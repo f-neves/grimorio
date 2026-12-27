@@ -560,6 +560,17 @@ impl Edits {
             since,
             tries,
         };
+        // O banco que sai e volta não se lembra mais da mudança.
+        Effect::new(move |old: Option<u32>| {
+            let lost = changes.lost.get();
+            if old.is_some_and(|old| old != lost) {
+                edits.done.maybe_update(|done| {
+                    let undo = done.as_mut().and_then(|done| done.undo.take());
+                    undo.is_some()
+                });
+            }
+            lost
+        });
         JOBS.with_borrow_mut(|jobs| jobs.screen = Some(edits));
         edits
     }
