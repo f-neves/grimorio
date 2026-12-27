@@ -31,7 +31,7 @@ use grimorio_ui::{
 use leptos::{ev::Custom, prelude::window_event_listener, web_sys::CustomEvent};
 use serde_json::{Value, from_str, from_value, to_string};
 
-use super::{MemoryAccess, planned_failure, read, storage, take, wait};
+use super::{MemoryAccess, Reflect, planned_failure, read, storage, take, wait};
 
 const ASKED: &str = "leitor-pedidos";
 const KEPT: &str = "leva-gravada";
@@ -99,7 +99,7 @@ fn note(what: &str) {
 
 fn write(key: &str, text: &str) {
     if let Some(storage) = storage() {
-        let _ = js_sys::Reflect::set(&storage, &key.into(), &text.into());
+        let _ = Reflect::set(&storage, &key.into(), &text.into());
     }
 }
 
