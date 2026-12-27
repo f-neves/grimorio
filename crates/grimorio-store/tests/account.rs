@@ -44,6 +44,7 @@ battery! {
     decks_and_collection_have_their_own_first_time
     what_was_here_makes_it_ask
     another_account_is_a_first_time
+    cards_in_another_place_are_here_too
     reading_first_writes_nothing
     an_empty_account_and_an_emptied_table
     an_old_yes_is_refused
@@ -642,6 +643,35 @@ fn another_account_is_a_first_time(file: &File) {
 }
 
 /// Ler antes diz o que a conta trouxe e não muda nada. A tabela vazia não vira zero.
+/// Mudar as cartas de lugar aqui não faz delas outras.
+fn cards_in_another_place_are_here_too(file: &File) {
+    let mut store = file.store();
+    enters(&mut store, &account(), ALL);
+    let count = |store: &mut Store| {
+        upload(store, "bia", &account()).unwrap();
+        let answer = store.finish_account(ALL, None).unwrap();
+        let AccountAnswer::Ask(question) = answer else {
+            panic!("entrou por cima da outra conta");
+        };
+        let is_here = question.is_here;
+        (is_here.collection_lines, is_here.collection_copies)
+    };
+    assert_eq!(count(&mut store), (3, 6));
+    let cards = store.collection_cards(&Place::Everywhere).unwrap();
+    let ids: Vec<_> = cards.into_iter().map(|card| card.id).collect();
+    let case = store.shelves().unwrap().locations[0].id.clone();
+    let binder = store.create_location("Fichário").unwrap().id;
+    store.move_collection(&ids, Some(&binder)).unwrap();
+    assert_eq!(count(&mut store), (3, 6), "em outro local");
+    store.set_for_trade(&ids, true).unwrap();
+    assert_eq!(count(&mut store), (3, 6), "para troca");
+    store.delete_location(&case).unwrap();
+    assert_eq!(count(&mut store), (3, 6), "sem o local");
+    // Proxy é outra carta.
+    store.set_collection_proxy(&ids, true).unwrap();
+    assert_eq!(count(&mut store), (0, 0));
+}
+
 fn reading_first_writes_nothing(file: &File) {
     let mut store = file.store();
     assert!(store.read_account().is_err());

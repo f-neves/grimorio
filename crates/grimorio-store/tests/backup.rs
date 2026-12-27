@@ -16,7 +16,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::{File, arm, battery, card, dump, pending, printing};
 use grimorio_core::backup::{ATTEMPT_TAKEN, BackupAnswer, BackupQuestion, MOST_BYTES, SameContent};
-use grimorio_core::collection::{CardRef, CollectionCard, ImportId, NewCollectionCard, Place};
+use grimorio_core::collection::{
+    CardRef, CollectionCard, CollectionEdit, ImportId, NewCollectionCard, Place,
+};
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::import::{
     ImportChoice, ImportConfirmation, ImportDone, ImportOverlap, ImportPlace, ImportSummary,
@@ -55,6 +57,9 @@ battery! {
     shared_cards_find_their_names
     another_backup_asks_first
     what_came_another_way_asks_too
+    cards_in_another_place_are_here_too
+    #[ignore = "medida: roda à parte"]
+    the_time_of_the_question
     old_records_do_not_stop_the_question
     a_file_that_entered_in_parts
     decks_and_collection_enter_apart
@@ -1279,6 +1284,119 @@ fn another_backup_asks_first(file: &File) {
     assert_eq!(again.came_before.unwrap().decks, 2);
 }
 
+/// Mudar as cartas de lugar aqui não faz delas outras: o mesmo backup ainda dobra a coleção.
+fn cards_in_another_place_are_here_too(file: &File) {
+    let sql = "INSERT INTO locations (id, name, created_at) VALUES (1, 'Caixa', 1);
+        INSERT INTO collection (name, match_key, scryfall_id, edition_status, quantity,
+          location_id, finish, condition, proxy) VALUES
+          ('Opt', 'opt', '09700000-0000-4000-8000-000000000002', 'defined', 3, 1, 'nonfoil', 'NM', 0),
+          ('Shock', 'shock', NULL, 'pending', 2, NULL, 'foil', 'SP', 1);";
+    let mut store = file.store();
+    import(&mut store, latest(sql));
+    let count = |store: &mut Store| {
+        let is_here = question(store, latest(sql)).is_here;
+        (is_here.collection_lines, is_here.collection_copies)
+    };
+    assert_eq!(count(&mut store), (2, 5));
+    let all = |store: &Store| -> Vec<_> {
+        let cards = store.collection_cards(&Place::Everywhere).unwrap();
+        cards.into_iter().map(|card| card.id).collect()
+    };
+    let ids = all(&store);
+    let binder = store.create_location("Fichário").unwrap().id;
+    store.move_collection(&ids, Some(&binder)).unwrap();
+    assert_eq!(count(&mut store), (2, 5), "em outro local");
+    store.set_for_trade(&ids, true).unwrap();
+    assert_eq!(count(&mut store), (2, 5), "para troca");
+    // O local do arquivo já não existe aqui.
+    let case = store.shelves().unwrap().locations[0].id.clone();
+    store.delete_location(&case).unwrap();
+    assert_eq!(count(&mut store), (2, 5), "sem o local");
+    store.delete_location(&binder).unwrap();
+    assert_eq!(count(&mut store), (2, 5), "sem local nenhum");
+
+    // Outro acabamento, outra condição ou proxy são outras cartas.
+    let same = CollectionEdit {
+        card: ids[0].clone(),
+        printing: None,
+        name: None,
+        finish: None,
+        condition: None,
+    };
+    let foil = CollectionEdit {
+        finish: Some(CardFinish::Foil),
+        ..same.clone()
+    };
+    let worn = CollectionEdit {
+        condition: Some(CardCondition::Damaged),
+        ..same.clone()
+    };
+    for edit in [foil, worn] {
+        let undo = store.edit_collection(&[edit]).unwrap().undo.unwrap();
+        assert_eq!(count(&mut store), (1, 2));
+        store.restore_collection(&undo).unwrap();
+    }
+    store.set_collection_proxy(&ids[..1], true).unwrap();
+    assert_eq!(count(&mut store), (1, 2));
+    store.set_collection_proxy(&ids[..1], false).unwrap();
+    // Onde a linha entra não muda: no local dela, e não na igual que está em outro.
+    let asked = question(&mut store, latest(sql));
+    confirm(&mut store, ImportChoice::Everything, &asked.confirmation).unwrap();
+    assert_eq!(all(&store).len(), 4);
+    // O que saiu da coleção não está aqui.
+    store.remove_from_collection(&all(&store)).unwrap();
+    store.create_deck("Um", None).unwrap();
+    store
+        .add_to_collection(&NewCollectionCard {
+            name: "Karn".to_owned(),
+            location: None,
+            quantity: 1,
+            finish: CardFinish::Nonfoil,
+            condition: CardCondition::NearMint,
+            proxy: false,
+            for_trade: false,
+            printing: None,
+        })
+        .unwrap();
+    assert_eq!(count(&mut store), (0, 0));
+}
+
+/// 20 mil linhas do arquivo sobre as mesmas 20 mil daqui. Só mede.
+fn the_time_of_the_question(file: &File) {
+    let sql = "INSERT INTO locations (id, name, created_at) VALUES (1, 'Caixa', 1);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+        INSERT INTO collection (name, match_key, scryfall_id, edition_status, quantity, location_id)
+        SELECT 'Carta ' || i, i, printf('%08d-0000-4000-8000-000000000000', i), 'defined', 2, 1
+        FROM n;";
+    let mut store = file.store();
+    import(&mut store, latest(sql));
+    let measure = |store: &mut Store, name: &str| {
+        upload(store, &bytes(latest(sql))).unwrap();
+        store.read_backup().unwrap();
+        let mut times = Vec::new();
+        let mut here = 0;
+        for _ in 0..5 {
+            let start = common::now_ms();
+            let answer = store.finish_once(ImportChoice::Everything, None).unwrap();
+            times.push(common::now_ms() - start);
+            let BackupAnswer::Ask(question) = answer else {
+                panic!("entrou sem perguntar");
+            };
+            here = question.is_here.collection_lines;
+        }
+        times.sort_by(f64::total_cmp);
+        common::say(&format!(
+            "{name}: já aqui {here}, pergunta em {:.0} ms, pior {:.0} ms",
+            times[2], times[4]
+        ));
+    };
+    measure(&mut store, "no mesmo local");
+    let cards = store.collection_cards(&Place::Everywhere).unwrap();
+    let ids: Vec<_> = cards.into_iter().map(|card| card.id).collect();
+    store.move_collection(&ids, None).unwrap();
+    measure(&mut store, "em outro local");
+}
+
 /// O que veio de uma lista ou foi posto à mão dobraria do mesmo jeito.
 fn what_came_another_way_asks_too(file: &File) {
     let sql = "INSERT INTO decks (id, name, created_at) VALUES (1, 'Um', 1);
@@ -1320,7 +1438,7 @@ fn what_came_another_way_asks_too(file: &File) {
     let Ok(BackupAnswer::Ask(asked)) = answer else {
         panic!("entrou com a coleção diferente: {answer:?}");
     };
-    assert_eq!(asked.is_here, ImportOverlap::default());
+    assert_eq!(asked.is_here, here);
     store.set_for_trade(&[line], false).unwrap();
     store.add_to_collection(&opt).unwrap();
     let answer = store.finish_once(ImportChoice::Collection, Some(&asked.confirmation));
