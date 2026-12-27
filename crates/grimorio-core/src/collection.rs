@@ -148,6 +148,8 @@ pub struct Imported {
     /// Esta importação já tinha entrado antes, e nada foi somado agora. `lines` é o
     /// resultado daquela vez.
     pub is_repeated: bool,
+    /// `undo` desfaz a importação inteira. `None` se nada entrou ou se ela passa do que o banco
+    /// lembra. Na repetida, é o da primeira vez, ou `None` se já não se pode desfazer.
     pub written: CollectionWritten,
 }
 
@@ -384,7 +386,8 @@ pub enum CsvAnswer {
 pub struct CsvQuestion {
     /// O que há no arquivo.
     pub new: ImportTotals,
-    /// Quanto dele já está na coleção, venha de onde vier.
+    /// Quanto dele já está na coleção, em qualquer local e com ou sem a marca de troca. É a mesma
+    /// carta se são iguais a impressão, ou o nome se não há uma, o acabamento, a condição e o proxy.
     pub is_here: ImportOverlap,
     /// Vai de volta em `import_csv` se o usuário confirmar.
     pub confirmation: ImportConfirmation,

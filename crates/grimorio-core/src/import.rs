@@ -92,7 +92,9 @@ pub struct ImportTotals {
 pub struct ImportOverlap {
     /// Decks de mesmo nome.
     pub decks: u32,
-    /// Linhas da coleção com a mesma identidade (ADR 0007), e as cópias delas na origem.
+    /// Linhas da coleção que se repetem, e as cópias delas na origem. No que está no banco agora,
+    /// a carta conta em qualquer local e com ou sem a marca de troca. No que já veio antes, a
+    /// linha tem a mesma identidade (ADR 0007).
     pub collection_lines: u32,
     pub collection_copies: u64,
 }

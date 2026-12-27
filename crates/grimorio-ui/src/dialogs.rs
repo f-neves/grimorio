@@ -54,6 +54,9 @@ pub fn Dialog(
     /// Onde aparece.
     #[prop(optional)]
     placement: Placement,
+    /// Há algo nela que se perderia: o toque fora não a fecha.
+    #[prop(optional, into)]
+    is_kept: Signal<bool>,
     /// O conteúdo.
     children: ChildrenFn,
 ) -> impl IntoView {
@@ -61,7 +64,7 @@ pub fn Dialog(
         let children = children.clone();
         modal
             .is_open()
-            .then(move || view! { <OpenDialog modal title placement children/> })
+            .then(move || view! { <OpenDialog modal title placement is_kept children/> })
     }
 }
 
@@ -70,6 +73,7 @@ fn OpenDialog(
     modal: Modal,
     title: Signal<String>,
     placement: Placement,
+    is_kept: Signal<bool>,
     children: ChildrenFn,
 ) -> impl IntoView {
     let node = NodeRef::<html::Dialog>::new();
@@ -83,7 +87,9 @@ fn OpenDialog(
     let pressed_outside = StoredValue::new(false);
     let on_click = move |event: ev::MouseEvent| {
         if is_own(&event) && pressed_outside.get_value() {
-            modal.close();
+            if !is_kept.get_untracked() {
+                modal.close();
+            }
         } else if let Some(path) = followed_link(&event) {
             event.prevent_default();
             modal.close_then(move || navigate(&path, NavigateOptions::default()));
