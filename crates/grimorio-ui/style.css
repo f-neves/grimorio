@@ -2771,6 +2771,10 @@ body:has(dialog[open]) .shell-notices {
   gap: var(--space-md);
 }
 
+.scan-terms input[type="checkbox"] {
+  flex: none;
+}
+
 .scan-list {
   flex: 1;
   min-height: 0;
