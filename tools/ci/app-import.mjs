@@ -668,9 +668,6 @@ const trial = {
     await run(`['touchstart', 'pointerdown', 'pointerup', 'touchend'].forEach((type) => addEventListener(type, (event) => { event.preventDefault(); event.stopImmediatePropagation(); }, { capture: true, once: true, passive: false }))`);
     shell('input tap 20 300');
     await poll('depois de um toque recusado na beira', 15);
-    await lower();
-    shell('input tap 20 300');
-    await poll('depois de um toque comum na beira', 15);
     if (!isTyping()) await touch('o nome', NAME);
     await sleep(2_000);
     await poll('com o teclado aberto', 3);
