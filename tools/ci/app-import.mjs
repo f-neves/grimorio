@@ -623,12 +623,13 @@ const doubtful = {
     await undoes('4 cartas e 2 proxies', 'calado', 'Importado em parte');
     sameRows('desfeito', bank().rows, before);
   },
-  'sem saber se gravou: larga o arquivo; e com o local excluído depois, volta à escolha do local': async () => {
+  'sem saber se gravou: larga o arquivo; e com o local excluído depois, o novo nasce de novo, e o escolhido volta à escolha': async () => {
     const { rows: before } = bank();
     await put('sem-certeza.csv', bare(['Carta incerta']));
-    const fails = async () => {
+    const fails = async (place) => {
       await fromShelves();
       await brings('sem-certeza.csv');
+      if (place) await select(GOAL, place);
       await asks(none([{ quantity: 1 }]));
       await dropImports();
       await touch('o sim', YES);
@@ -649,19 +650,35 @@ const doubtful = {
     await leaves();
     unchanged('largado', before);
 
-    await fails();
-    const place = bank().places.find(({ name }) => name === 'sem-certeza');
-    if (!place) throw new Error(`o local novo não está no banco: ${namesOf(bank().places).join(' | ')}`);
-    await asksBank({ delete_location: { location: place.id } });
-    await touchButton('Tentar de novo');
-    // Excluir um local muda a coleção, e a pergunta pode voltar antes.
-    if ((await reachStep(ASK, GOAL)) === ASK) {
+    const deletes = async (name) => {
+      const place = bank().places.find((one) => one.name === name);
+      if (!place) throw new Error(`"${name}" não está no banco: ${namesOf(bank().places).join(' | ')}`);
+      await asksBank({ delete_location: { location: place.id } });
+      await touchButton('Tentar de novo');
+      // Excluir um local muda a coleção, e a pergunta volta antes.
+      await reachStep(ASK);
       await touch('o sim', YES);
-      await reachStep(GOAL);
-    }
-    await tells('Nada foi importado. O local "sem-certeza" não existe mais. Confira para onde vão as cartas.');
+    };
+    // Um local novo, de que a pessoa escreveu o nome, nasce outra vez.
+    await fails();
+    await deletes('sem-certeza');
+    await reachStep(END);
+    await tells('Na coleção: 1 carta, em "sem-certeza".');
+    entered('no local que nasceu de novo', before, [fresh('Carta incerta', 'sem-certeza')]);
+    same('os locais com esse nome', namesOf(bank().places).filter((name) => name === 'sem-certeza').length, 1);
+    await undoes('1 carta', 'sem-certeza');
+    sameRows('desfeito', bank().rows, before);
+
+    // Um que a pessoa escolheu na lista não nasce: volta-se à escolha.
+    await fromShelves();
+    await asksBank({ create_location: { name: 'Some' } });
+    await fails('Some');
+    await deletes('Some');
+    await reachStep(GOAL);
+    await tells('Nada foi importado. O local "Some" não existe mais. Confira para onde vão as cartas.');
     await shot('local-excluido');
     unchanged('com o local excluído', before);
+    same('"Some" no banco', namesOf(bank().places).includes('Some'), false);
     await select(GOAL, EMPTY);
     await asks(none([{ quantity: 1 }]));
     await accepts('1 carta', EMPTY);
