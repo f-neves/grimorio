@@ -603,7 +603,8 @@ def read_killed():
         launch()
         tap("Testar o leitor")
         tap("Começar o teste")
-        wait(r"Agora: frio, rten, 4 threads", timeout=300)
+        # O uso leva três minutos com qualquer número de fotos: dá tempo de interromper.
+        wait(r"Agora: uso, .*", timeout=600)
         need("quadros.bin" in root(f"ls {place}/leitura"), "não havia quadros abertos: a prova não vale")
         if is_killed:
             shell(f"am force-stop {PACKAGE}")
