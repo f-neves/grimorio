@@ -18,7 +18,7 @@ if (!out) {
   console.log('::error::uso: app-full.mjs <novo.apk> <pasta de saída> [exfat]');
   process.exit(2);
 }
-const TIMES = 5;
+const TIMES = 10;
 const LEFT_BEHIND = /Ficou lá um arquivo incompleto/;
 const DAMAGED = /já existia (ficou|pode ter ficado) incompleto/;
 // Num cartão a casca tem como confirmar: esta frase é para quem não tem.
@@ -116,7 +116,7 @@ function fillMeanwhile(name, time) {
   return { ended: new Promise((done) => { child.on('exit', done); }) };
 }
 
-const CASES = [[64, 280], [64, 100], [64, 66], [64, 65], [0, 280], [0, 100], [0, 10], [2_048, 5_000]];
+export const CASES = [[64, 280], [64, 100], [64, 66], [64, 65], [0, 280], [0, 100], [0, 10], [2_048, 5_000]];
 await prove(out, apart({
   'instala, abre e põe o cartão': async () => {
     const said = device.install(apk);
@@ -129,14 +129,6 @@ await prove(out, apart({
     await stop();
     await sleep(2_000);
   },
-  'com 64 kB livres, 30 kB cabem': repeated({ left: 64, size: 30_720, mustFit: true }),
-  // No limite, caber ou não depende de quanto o sistema de arquivos gasta com o nome.
-  'com 64 kB livres, 63 kB: inteiro, ou recusado': repeated({ left: 64, size: 64_512 }),
-  'com 64 kB livres, 64 kB: inteiro, ou recusado': repeated({ left: 64, size: 65_536 }),
-  ...Object.fromEntries(CASES.map(([left, size]) => [`com ${left} kB livres, ${size} kB não cabem`, repeated({ left, size: size * 1_024 + 1 })])),
-  'por cima de um arquivo de 10 kB, com 64 kB livres, 200 kB não cabem: o de antes fica inteiro': repeated({ left: 64, size: 204_800, old: 10_240 }),
-  'por cima de um arquivo de 200 kB, com 64 kB livres, 5 MB não cabem: o de antes fica inteiro': repeated({ left: 64, size: 5_120_000, old: 204_800 }),
-  'por cima de um arquivo de 200 kB, com o cartão cheio, 10 kB cabem no lugar dele': repeated({ left: 0, size: 10_240, old: 204_800, mustFit: true }),
   'o cartão enche no meio da gravação de 5 MB': repeated({ left: 8_192, size: 5_120_000, during: fillMeanwhile }),
   'tira o cartão': () => ejectCard(),
   'memória do aparelho quase cheia: 5 MB com uns 3 MB livres': async () => {
