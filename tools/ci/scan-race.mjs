@@ -12,8 +12,8 @@ const STEPS = Number(process.env.STEPS ?? 60);
 // O id curto não vira endereço de imagem: nada se pede à internet.
 const LANGS = ['en', 'pt'].map((lang) => ({ lang, id: 'x' }));
 const CARDS = [['Raposa do Vale', '146'], ['Raposa do Vale', '149'], ['Coruja do Lago', '12'], ['Lobo da Neblina', '88']];
+const LEFT_OUT = ['Undo', 'Drop(Dropped)', 'Drop(Token)'];
 const PERMITS = ['Tirar assim mesmo', 'Corrigir assim mesmo', 'Acertar a leva'];
-const FINISHES = ['Comum', 'Foil', 'É foil', 'É comum'];
 
 function dice(seed) {
   let state = seed;
@@ -38,23 +38,27 @@ const LOOK = `JSON.stringify({
   asking: document.querySelectorAll('.scan-question button:not(.away)').length,
   sent: JSON.parse(sessionStorage.getItem('banco-a-caminho') ?? '[]'),
   ending: !!sessionStorage.getItem('banco-terminando'),
+  opening: !!sessionStorage.getItem('banco-abrindo'),
   list: !!document.querySelector('.scan-list'),
   permit: ['Tirar assim mesmo', 'Corrigir assim mesmo', 'Acertar a leva'].some((label) => botao(label)),
   fails: sessionStorage.getItem('banco-falha') ?? '',
-  permits: Number(sessionStorage.getItem('banco-permissoes') ?? 0),
-  taps: JSON.parse(sessionStorage.getItem('toques') ?? '{}'),
+  permits: (sessionStorage.getItem('banco-permissoes') ?? '').split(' ').filter(Boolean).map(Number),
+  acts: JSON.parse(sessionStorage.getItem('acoes') ?? '[]'),
+  over: JSON.parse(sessionStorage.getItem('levas-terminadas') ?? '[]'),
   batch: JSON.parse(sessionStorage.getItem('leva-gravada') ?? 'null'),
 })`;
 
-/** Conta os toques que chegaram a um botão, pelo que estava escrito nele. */
-const TAPS = `document.addEventListener('click', (event) => {
-  const button = event.target.closest?.('button');
-  if (!button) return;
-  const label = button.classList.contains('scan-option') ? 'opção' : button.textContent.trim();
-  const taps = JSON.parse(sessionStorage.getItem('toques') ?? '{}');
-  taps[label] = (taps[label] ?? 0) + 1;
-  sessionStorage.setItem('toques', JSON.stringify(taps));
-}, true);`;
+/** Guarda os toques que a tela aceitou, com o número da carta, e quando ela soube que a leva acabou. */
+const TAPS = `{
+  const log = console.log;
+  console.log = (...said) => {
+    const found = /^câmera: (\\d+) (\\w+(?:\\(\\w+\\))?)/.exec(said[0]);
+    if (!found) return log(...said);
+    const acts = JSON.parse(sessionStorage.getItem('acoes') ?? '[]');
+    acts.push([Number(found[1]), found[2]]);
+    sessionStorage.setItem('acoes', JSON.stringify(acts));
+  };
+}`;
 
 async function race(browser, origin, seed) {
   const { roll, chance, one } = dice(seed);
@@ -71,8 +75,12 @@ async function race(browser, origin, seed) {
   /** Decisões que ainda não chegaram. */
   let late = [];
   let batchId = null;
-  /** Os toques de antes desta leva. */
-  let before = {};
+  /** Quantos toques houve antes desta leva. */
+  let before = { acts: 0 };
+  /** As que ficaram na leva que terminou sem a tela saber. */
+  let away = [];
+  /** Os toques e as licenças de antes destas cartas, que podem ter vindo de outra leva. */
+  let first = { acts: 0, permits: 0 };
   /** O banco mudou por fora da tela: até recarregar, ela não sabe. */
   let isStale = false;
   /** Uma resposta se perdeu, e a tela pode não saber o que entrou. */
@@ -80,13 +88,22 @@ async function race(browser, origin, seed) {
   /** Houve linha mexida, e a pergunta dela não se guarda. */
   let hasBlocks = false;
 
+  /** O estado da página. A leva é a que a tela mostra, ainda que o banco já a tenha terminado. */
   const look = async () => {
     const seen = JSON.parse(await t.run(LOOK));
-    if (seen.batch && seen.batch.id !== batchId) {
-      if (batchId !== null) log.push('(leva nova)');
+    const told = seen.acts.slice(before.acts).findLast(([no]) => no === 0)?.[1];
+    const isOpen = seen.batch?.id === batchId;
+    if (batchId !== null && !isOpen && !told) {
+      seen.batch = seen.over.find(({ id }) => id === batchId) ?? null;
+    } else if (seen.batch && !isOpen) {
+      if (batchId !== null) log.push(told === 'Mudou' ? '(leva trocada)' : '(leva nova)');
+      if (told === 'Mudou') away = [...away, ...seen.over.find(({ id }) => id === batchId).cards];
+      else [cards, base, last, late, away, isStale, isUnsure, hasBlocks] = [new Map(), 0, 0, [], [], false, false, false];
       batchId = seen.batch.id;
-      [cards, base, last, late, before] = [new Map(), 0, 0, [], seen.taps];
-      [isStale, isUnsure, hasBlocks] = [false, false, false];
+      // Os toques nas cartas que passaram de uma leva a outra ainda contam.
+      const acts = told === 'Mudou' ? seen.acts.findLastIndex(([no, act]) => no === 0 && act === 'Mudou') : seen.acts.length;
+      if (told !== 'Mudou') first = { acts: seen.acts.length, permits: seen.permits.length };
+      before = { acts: acts + (told === 'Mudou' ? 1 : 0) };
     }
     return seen;
   };
@@ -95,11 +112,14 @@ async function race(browser, origin, seed) {
     // Entre uma leva e outra, nada a conferir.
     if (batchId && !seen.batch) return;
     const kept = seen.batch?.cards ?? [];
-    const count = (labels) => labels.reduce((sum, label) => sum + (seen.taps[label] ?? 0), 0);
-    const now = (labels) => count(labels) - labels.reduce((sum, label) => sum + (before[label] ?? 0), 0);
-    if (seen.permits > count(PERMITS)) throw new Error(`${seen.permits} pedidos com licença, e ${count(PERMITS)} respostas`);
+    const all = [...away, ...kept];
+    const acts = (no, ...names) => seen.acts.slice(first.acts).filter((one) => one[0] === no && names.some((name) => one[1].startsWith(name))).length;
+    const permits = seen.permits.slice(first.permits);
+    for (const no of new Set(permits)) {
+      const sent = permits.filter((one) => one === no).length;
+      if (sent > acts(no, 'TakeAnyway')) throw new Error(`${sent} pedidos da ${no} com licença, e ${acts(no, 'TakeAnyway')} respostas`);
+    }
     if (seen.ending && (seen.running || seen.ready)) throw new Error('dá para ler com a leva terminando');
-    let [moved, finished] = [0, 0];
     for (const { no, card } of kept) {
       const entered = card.state.In;
       const read = cards.get(no);
@@ -109,11 +129,11 @@ async function race(browser, origin, seed) {
       // O que não se leu é o do padrão da leva, que aqui não muda.
       const lang = read.isEarly && entered.lang === 'en' ? 'en' : (read.lang ?? 'en');
       same(`o idioma da ${no}`, entered.lang, lang);
-      if (entered.print.number !== read.number) moved += 1;
-      if (entered.finish !== 'Nonfoil' || (read.maybeFoil && !read.isEarly)) finished += 1;
+      if (entered.print.number !== read.number && !acts(no, 'Pick')) throw new Error(`a edição da ${no} mudou sem ninguém escolher`);
+      const isAsked = entered.finish !== 'Nonfoil' || (read.maybeFoil && !read.isEarly);
+      if (isAsked && !acts(no, 'PickFinish')) throw new Error(`o acabamento da ${no} entrou sem ninguém dizer`);
+      if (!card.copies && !acts(no, 'Undo')) throw new Error(`a ${no} saiu sem ninguém desfazer`);
     }
-    if (moved > now(['opção'])) throw new Error('uma edição mudou sem ninguém escolher');
-    if (finished > now(FINISHES)) throw new Error('um acabamento entrou sem ninguém dizer');
     if (seen.finish) {
       same('pedidos a caminho com "Terminar" à vista', seen.sent, []);
       if (!isStale) same('perguntas com "Terminar" à vista', kept.filter(({ card }) => card.state.Ask || card.state === 'Unread').map(({ no }) => no), []);
@@ -123,21 +143,35 @@ async function race(browser, origin, seed) {
       if (seen.sent.includes(current.no)) throw new Error(`a tela diz "${seen.told}" com um pedido a caminho`);
       same(`"${seen.told}"`, current.card.copies > 0, seen.told.startsWith('✓'));
     }
-    if (!seen.foot.length || seen.sent.length || isStale) return;
+    if (!seen.foot.length || seen.sent.length || seen.opening || seen.ending || isStale) return;
     const [copies, left] = seen.foot;
     if (isUnsure && !seen.fails && !left.includes('pendente')) isUnsure = false;
     if (isUnsure) return;
     same('as cópias', copies, `Leva · ${kept.reduce((sum, { card }) => sum + card.copies, 0)}`);
     if (left.includes('pendente')) return;
-    // Nenhuma se perde: a que não está no banco se juntou a uma igual, logo antes.
+    // Nenhuma se perde: a que não está no banco se juntou à última igual, com a mão na frente ou
+    // uma repetida no meio.
     if (!seen.fails) {
+      const isKept = new Map(all.map((one) => [one.no, one.card]));
+      const face = ({ name, number, lang }) => [name, number, lang ?? 'en'].join();
       for (const [no, read] of cards) {
-        const host = kept.findLast((one) => one.no <= no);
-        if (host?.no === no) continue;
-        const other = cards.get(host?.no);
-        const face = ({ name, number, lang }) => [name, number, lang ?? 'en'];
-        if (!other) throw new Error(`a carta ${no} sumiu`);
-        same(`a ${no}, que se juntou à ${host.no}`, face(read), face(other));
+        if (isKept.has(no) || (!read.isNamed && read.isLate)) continue;
+        const host = [...cards].findLast(([other, one]) => other < no && isKept.has(other)
+          && ((one.isNamed && isKept.get(other).state.Out !== 'Same') || face(one) === face(read)));
+        if (!host || face(host[1]) !== face(read)) throw new Error(`a carta ${no} sumiu`);
+        if (isKept.get(host[0]).state.In && !acts(host[0], 'Again')) throw new Error(`a ${no}, que se juntou à ${host[0]}, entrou sem se perguntar quantas eram`);
+      }
+      // De cada carta que passou, ao menos uma cópia, se a pessoa não a tirou.
+      let run = [];
+      for (const [no, read] of [...cards].filter(([, one]) => one.isNamed).concat([[Infinity, {}]])) {
+        if (run.length && run[0][1].name !== read.name) {
+          const states = run.map(([one]) => isKept.get(one)).filter(Boolean);
+          const isOpen = states.some(({ state }) => state.Ask || state === 'Unread') || run.some(([one, { isLate }]) => isLate || acts(one, ...LEFT_OUT));
+          const nos = run.map(([one]) => one);
+          if (!isOpen && !states.some(({ copies }) => copies)) throw new Error(`${run[0][1].name} passou (${nos}), e não há nenhuma cópia`);
+          run = [];
+        }
+        run.push([no, read]);
       }
     }
     const asks = kept.filter(({ card }) => card.state.Ask).length;
@@ -146,14 +180,14 @@ async function race(browser, origin, seed) {
   };
 
   /** Uma carta passa. A decisão pode vir depois da saída, ou de outras. */
-  const pass = async ({ repeat = 0.6, clear = false, star = false } = {}) => {
+  const pass = async ({ repeat = 0.6, clear = false, star = false, early = false, lang: spoken } = {}) => {
     last += 1;
     const no = base + last;
     const old = cards.get(no - 1);
     const [name, number] = old && chance(repeat) ? [old.name, old.number] : one(CARDS);
     const isAgain = old?.name === name && old.number === number;
-    const language = isAgain && chance(0.6) ? old.lang : one([null, 'en', 'en', 'pt']);
-    const read = { name, number, lang: language, maybeFoil: star || (!clear && chance(0.1)), isEarly: false };
+    const language = spoken !== undefined ? spoken : isAgain && chance(0.6) ? old.lang : one([null, 'en', 'en', 'pt']);
+    const read = { name, number, lang: language, maybeFoil: star || (!clear && chance(0.1)), isEarly: false, isLate: false, isNamed: true };
     cards.set(no, read);
     const lang = read.lang && { lang: read.lang, is_known: true };
     const card = print(name, number, { langs: LANGS });
@@ -163,22 +197,26 @@ async function race(browser, origin, seed) {
     let said = decision({ Enter: card }, more);
     if (kind < 0.12) {
       said = decision('NoAnswer');
-      Object.assign(read, { lang: null, maybeFoil: false });
+      Object.assign(read, { lang: null, maybeFoil: false, isNamed: false });
     } else if (kind < 0.3 && other) {
       said = decision({ AskPrint: { prints: [card, print(...other, { langs: LANGS })], has_more: false } }, more);
     }
     const events = [];
-    if (chance(0.7)) events.push({ leu: last, nome: name });
+    if (early || chance(0.7)) events.push({ leu: last, nome: name });
     const answer = { leu: last, decisao: said };
-    if (!clear && !star && chance(0.3)) {
+    if (early || (!clear && !star && chance(0.3))) {
       if (!events.length) events.push({ leu: last, nome: name });
       read.isEarly = true;
       events.push({ saiu: last });
-      if (chance(0.8)) late.push(answer);
+      if (early || chance(0.8)) {
+        read.isLate = true;
+        late.push(answer);
+      }
     } else {
       events.push(answer);
       if (chance(0.5)) events.push({ saiu: last });
     }
+    if (events.some(({ nome }) => nome)) read.isNamed = true;
     log.push(`lê ${no}: ${name} ${number} ${read.lang} ${read.maybeFoil ? 'foil? ' : ''}${events.map((event) => Object.keys(event).at(-1)).join('+')}`);
     await t.read(...events);
   };
@@ -214,9 +252,7 @@ async function race(browser, origin, seed) {
     await t.set('banco-espera', wait);
   };
 
-  const fail = async (call) => {
-    const error = one(['NoSpace', 'Interrupted']);
-    const entered = error === 'Interrupted' && chance(0.5) ? call : '';
+  const fail = async (call, error = one(['NoSpace', 'Interrupted']), entered = error === 'Interrupted' && chance(0.5) ? call : '') => {
     log.push(`falha ${call}: ${error}${entered && ', mas entra'}`);
     if (error === 'Interrupted') isUnsure = true;
     await t.set('banco-erro', error);
@@ -287,6 +323,28 @@ async function race(browser, origin, seed) {
       await slow(one(['300', '1500']));
       for (const label of ['Desfazer', 'Pôr de volta', one(['Desfazer', '+1 cópia'])]) await press(label);
     },
+    /** A primeira se decide depois da segunda, que veio noutro idioma. */
+    async () => {
+      if (!(await clear()).running) return;
+      await pass({ repeat: 0, early: true, lang: null });
+      await pass({ repeat: 1, clear: true, lang: 'pt' });
+      await answerLate(late.length - 1);
+      await sleep(100);
+      for (let turn = 0; turn < 3 && (await press('É a mesma')).asking; turn += 1);
+    },
+    /** As edições abertas enquanto a decisão chega, e a carta passa de novo. */
+    async () => {
+      const seen = await clear();
+      if (!seen.running) return;
+      await pass({ repeat: 1, early: true });
+      await press('Ver as edições');
+      await answerLate(late.length - 1);
+      if (chance(0.7)) await pass({ repeat: 1, clear: true });
+      await sleep(SETTLED);
+      if (await t.run(`!!botao('Voltar', '.scan-question button')`)) await touch(`document.querySelector('.scan-option')`);
+      await sleep(100);
+      check(await look());
+    },
     /** Tira uma cópia de uma linha mexida, com o banco falhando. */
     async () => {
       await slow('0');
@@ -315,8 +373,22 @@ async function race(browser, origin, seed) {
       }
       if (!(await look()).finish) return;
       await slow(one(['300', '1500']));
-      if (chance(0.2)) await fail('close_batch');
+      const kind = roll();
+      if (kind < 0.2) await fail('close_batch');
+      // Termina, e nem a resposta nem a pergunta seguinte chegam.
+      else if (kind < 0.7) await fail('close_batch', 'Interrupted', 'close_batch');
       await press('Terminar a leva');
+      if (kind >= 0.2 && kind < 0.7) {
+        await t.until('o fim no banco', `!sessionStorage.getItem('banco-falha')`);
+        await fail('open_batch', 'Interrupted', '');
+        await calm({ keepsFailure: true });
+        await t.set('banco-falha', '');
+        await sleep(SETTLED);
+        await clear();
+        await sleep(100);
+        check(await look());
+        return;
+      }
       if (chance(0.7)) await t.run(`if (document.querySelector('.scan-list')) history.back()`);
       await sleep(100);
       check(await look());
@@ -349,16 +421,17 @@ async function race(browser, origin, seed) {
     },
   ];
 
-  const answerLate = async () => {
-    const [answer] = late.splice(Math.floor(roll() * late.length), 1);
+  const answerLate = async (at = Math.floor(roll() * late.length)) => {
+    const [answer] = late.splice(at, 1);
+    cards.get(base + answer.leu).isLate = false;
     log.push(`a decisão atrasada da ${base + answer.leu}`);
     await t.read(answer);
   };
 
-  const calm = async () => {
+  const calm = async ({ keepsFailure = false } = {}) => {
     await t.set('banco-espera', '0');
-    await t.set('banco-falha', '');
-    await t.until('o banco em dia', `sessionStorage.getItem('banco-a-caminho') === '[]' && !sessionStorage.getItem('banco-terminando')`);
+    if (!keepsFailure) await t.set('banco-falha', '');
+    await t.until('o banco em dia', `sessionStorage.getItem('banco-a-caminho') === '[]' && !sessionStorage.getItem('banco-terminando') && !sessionStorage.getItem('banco-abrindo')`);
     await sleep(60);
   };
 
@@ -366,23 +439,36 @@ async function race(browser, origin, seed) {
     await t.go('/camera');
     await t.until('a tela', `document.querySelector('.scan-count')`);
     // Quem esperava a decisão ficou sem ela, e a conta recomeça.
-    for (const { leu } of late) cards.get(base + leu).isEarly = true;
+    for (const { leu } of late) Object.assign(cards.get(base + leu), { isEarly: true, isLate: false });
     late = [];
     [base, last] = [base + last, 0];
   };
 
-  const reload = async () => {
-    await calm();
+  /** Com `isSudden`, no meio do que houver: um pedido a caminho, ou uma falha por vir. */
+  const reload = async ({ isSudden = false } = {}) => {
+    if (!isSudden) await calm();
     const old = await look();
     check(old);
-    log.push('recarrega');
+    // A que a tela disse que não gravou some com a página.
+    const isLossy = isSudden || old.foot.join().includes('pendente');
+    log.push(isSudden ? 'recarrega no meio' : 'recarrega');
+    await t.run('globalThis.isOld = true');
     await t.send('Page.reload');
-    await t.until('a tela', `document.querySelector('.scan-count')?.textContent.startsWith('Leva')`);
-    await t.until('a leva', `botao('Iniciar')`);
+    const isNew = '!globalThis.isOld';
+    await t.until('a tela', `${isNew} && document.querySelector('.scan-count')?.textContent.startsWith('Leva')`);
+    await t.until('a leva', `${isNew} && botao('Iniciar')`);
+    const id = JSON.parse(await t.run(`sessionStorage.getItem('leva-gravada')`)).id;
+    // A que terminou sem a tela saber fica para trás.
+    if (id !== batchId) batchId = null;
     const seen = await look();
     late = [];
-    [base, last] = [Math.max(0, ...(seen.batch?.cards ?? []).map(({ no }) => no)), 0];
-    for (const no of cards.keys()) if (no > base) cards.delete(no);
+    const saved = (seen.batch?.cards ?? []).map(({ no }) => no);
+    [base, last] = [Math.max(0, ...saved), 0];
+    // Sem nenhuma nesta, a conta recomeça do 1.
+    if (!saved.length) away = [];
+    saved.push(...away.map(({ no }) => no));
+    // O que não chegou ao banco se perdeu com a página, e ela não disse que entrou.
+    for (const no of cards.keys()) if (no > base || (isLossy && !saved.includes(no))) cards.delete(no);
     [isStale, isUnsure, hasBlocks] = [false, false, false];
     await t.set('banco-linha', '');
     check(seen);
@@ -433,16 +519,16 @@ async function race(browser, origin, seed) {
       } else if (kind < 0.97) {
         log.push('sai da tela');
         await t.go('/menus');
-      } else await reload();
+      } else await reload({ isSudden: chance(0.5) });
       if (chance(0.5)) await sleep(roll() * 300);
     }
     if ((await look()).path !== '/camera') await comeBack();
     await reload();
     const count = (what) => log.filter((one) => one.startsWith(what)).length;
     if (process.env.LOG) console.log(log.join('\n'));
-    return `${count('lê')} cartas, ${count('toca')} toques, ${count('(leva nova)')} levas terminadas, ${count('recarrega')} vezes recarregada`;
+    return `${count('lê')} cartas, ${count('toca')} toques, ${count('(leva nova)')} levas terminadas, ${count('(leva trocada)')} trocadas, ${count('recarrega')} vezes recarregada`;
   } catch (error) {
-    throw new Error(`${error.message}\n  ${log.slice(-25).join('\n  ')}`);
+    throw new Error(`${error.message}\n  ${(process.env.LOG ? log : log.slice(-25)).join('\n  ')}`);
   }
 }
 
