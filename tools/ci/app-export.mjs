@@ -12,7 +12,7 @@ import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  HOME, RHYTHMS, SETTLES, SHELF, aim, bring, calibrate, counted, enter, heading, makeFile, nameOf, named, openSteps, opensCalm, reaches, restoring, said, same, select, showShelves, touchButton, turn, windows,
+  HOME, RHYTHMS, SETTLES, SHELF, aim, bring, calibrate, counted, enter, heading, makeFile, nameOf, named, openCard, openSteps, opensCalm, reaches, restoring, said, same, select, showShelves, touchButton, turn, windows,
 } from './app-owned.mjs';
 import { CARD, DOWNLOADS, accept, cardHolds, ejectCard, fillCard, freeOnCard, insertCard, isOnCard, isOpen, listing, onCard, read, sum } from './app-saveas.mjs';
 
@@ -262,6 +262,42 @@ await prove(out, apart({
       notes.push(what);
     }
     return notes.join('; ');
+  },
+  'na primeira abertura, o foco entra na janela, no mesmo lugar da segunda, e o teclado só abre onde já abria': async () => {
+    const [notes, wrong] = [[], []];
+    const card = nameOf(25);
+    for (const [label, title, isOnTheCard] of [['Exportar', 'Exportar'], ['Adicionar carta', 'Adicionar carta'], ['Mover', `Mover ${card}`, true], ['Editar', `Editar ${card}`, true]]) {
+      // O aplicativo recém-aberto ainda não tem o pedaço de código da janela.
+      await enter(HOME);
+      if (isOnTheCard) {
+        await openCard(card);
+        await sleep(SETTLES);
+      }
+      const under = await windows();
+      const seen = [];
+      for (const time of ['primeira', 'segunda']) {
+        await touchButton(label);
+        await until(`"${label}" não abriu`, async () => (await heading()) === title, 30_000);
+        // O pedaço chega, o foco passa ao conteúdo, e o teclado, se vier, vem.
+        await sleep(3_000);
+        const focus = await run(`(() => {
+          const one = document.activeElement;
+          return (top().contains(one) ? 'dentro, em ' : 'FORA, em ') + one.tagName + ' ' + (one.ariaLabel ?? one.closest('label')?.querySelector('span')?.textContent ?? one.innerText ?? '').trim().slice(0, 40);
+        })()`);
+        seen.push(`${focus.replaceAll('\n', ' ')}, teclado ${/mInputShown=true/.test(shell('dumpsys input_method')) ? 'aberto' : 'fechado'}`);
+        await shot(`foco-${label}-${time}`);
+        for (let left = 4; left && (await windows()) !== under; left -= 1) {
+          device.back();
+          await sleep(1_200);
+        }
+        same(`"${label}" fechada`, await windows(), under);
+        await sleep(SETTLES);
+      }
+      const note = `"${label}": ${seen[0] === seen[1] ? `${seen[0]}, nas duas` : `na primeira, ${seen[0]}; na segunda, ${seen[1]}`}`;
+      (seen[0] === seen[1] && seen[0].startsWith('dentro') ? notes : wrong).push(note);
+    }
+    if (wrong.length) throw new Error(`${wrong.join('. ')}. Certos: ${notes.join('. ') || 'nenhum'}`);
+    return notes.join('. ');
   },
   'a janela de pé e deitada': restoring(() => windowFits('1.0')),
   'e também com a letra 2,0': restoring(() => windowFits('2.0')),

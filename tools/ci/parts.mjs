@@ -159,13 +159,16 @@ async function proveLoader() {
  */
 async function proveReload() {
   let hasMoved = false;
+  let checks = 0;
   const html = await readFile(join(dist, 'index.html'), 'utf8');
   const answer = (path, res) => {
     if (path === name) {
       res.writeHead(404).end();
       return true;
     }
-    if (path !== '/' || !hasMoved) return false;
+    if (path !== '/') return false;
+    checks += 1;
+    if (!hasMoved) return false;
     const body = html.replace(/grimorio-web-[0-9a-f]+/g, 'grimorio-web-0');
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(body);
     return true;
@@ -192,7 +195,15 @@ async function proveReload() {
     await until('a janela do nome', `document.querySelector('dialog[open] input')`);
     await run(`type('Antes')`);
     await until('o deck criado', `location.pathname.startsWith('/deck/') && document.querySelector('.state.error')`);
+    const before = checks;
     await run('history.back()');
+    // A lista pede o deck de novo, e confere o `index.html`. Se ele trocasse no meio, o toque no deck
+    // cairia num pedido que já leu o antigo.
+    for (const deadline = Date.now() + TIMEOUT; checks === before; ) {
+      if (Date.now() > deadline) throw new Error('a lista não pediu o deck de novo');
+      await sleep(50);
+    }
+    await sleep(500);
     await click('.deck-menu');
     const rename = `[...document.querySelectorAll('dialog[open] .action')]
       .find((action) => action.textContent.includes('Renomear'))`;
@@ -634,7 +645,16 @@ const proofs = [
   ['carregador adulterado', proveLoader],
   ['recarregar espera a gravação', proveReload],
 ];
-const results = await Promise.allSettled(proofs.map(([, run]) => run()));
+/** Quantas ao mesmo tempo. Todas de uma vez são trinta Chromes, e o banco passa do prazo para abrir. */
+const AT_ONCE = 8;
+const results = [];
+const waiting = [...proofs.entries()];
+await Promise.all(Array.from({ length: AT_ONCE }, async () => {
+  for (let next = waiting.shift(); next; next = waiting.shift()) {
+    const [index, [, run]] = next;
+    [results[index]] = await Promise.allSettled([run()]);
+  }
+}));
 for (const [index, { reason }] of results.entries()) {
   console.log(`${reason ? 'FALHOU' : 'passou'} ${proofs[index][0]}`);
   if (reason) {
