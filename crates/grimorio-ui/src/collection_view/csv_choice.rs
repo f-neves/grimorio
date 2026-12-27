@@ -6,7 +6,9 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use grimorio_core::{
-    collection::{CollectionCard, CollectionCardId, CsvCard, ImportedLine, LocationId, Place},
+    collection::{
+        CollectionCard, CollectionCardId, CsvCard, ImportId, ImportedLine, LocationId, Place,
+    },
     csv::{CsvCards, CsvRow},
 };
 use leptos::prelude::*;
@@ -14,9 +16,10 @@ use leptos::prelude::*;
 use super::{
     Found,
     act::opens_window,
+    card_marks,
     card_work::{CardWork, Kind, finish_text},
     change::{Edits, Effects, Errand, Words},
-    edition, ready,
+    edition, mark_pieces, marks, ready,
 };
 use crate::{
     Notices,
@@ -36,6 +39,8 @@ pub(super) struct Loose {
     copies: u64,
     /// O que o arquivo diz delas, sem repetir.
     lines: Vec<String>,
+    /// O que a separa de outra do mesmo nome.
+    marks: Vec<&'static str>,
 }
 
 /// As que entraram sem edição, na ordem do arquivo. `rows` são as linhas de `cards`, na mesma ordem.
@@ -49,7 +54,8 @@ pub(super) fn loose<'a>(
     for one in &found.versions {
         versions.insert(one.card, one);
     }
-    let mut at = BTreeMap::new();
+    let (mut at, mut names) = (BTreeMap::new(), BTreeMap::new());
+    let mut cards_of = Vec::new();
     let mut all: Vec<Loose> = Vec::new();
     for (place, ((CsvCard { card, printing_id }, line), row)) in
         cards.iter().zip(entered).zip(rows).enumerate()
@@ -61,11 +67,14 @@ pub(super) fn loose<'a>(
             continue;
         }
         let at = *at.entry(&*id.0).or_insert_with(|| {
+            *names.entry(&*card.name).or_insert(0_u32) += 1;
+            cards_of.push(card);
             all.push(Loose {
                 id: id.clone(),
                 name: card.name.clone(),
                 copies: 0,
                 lines: Vec::new(),
+                marks: Vec::new(),
             });
             all.len() - 1
         });
@@ -74,6 +83,11 @@ pub(super) fn loose<'a>(
         if !all[at].lines.contains(&text) {
             all[at].lines.push(text);
         }
+    }
+    for (line, card) in all.iter_mut().zip(cards_of) {
+        let is = (card.proxy, card.for_trade);
+        let is_twin = names.get(&*card.name).is_some_and(|count| *count > 1);
+        line.marks = marks(card.finish, card.condition, is, is_twin);
     }
     all
 }
@@ -89,10 +103,13 @@ pub(super) struct Choice {
     modal: Modal,
     target: RwSignal<Vec<CollectionCard>>,
     kind: RwSignal<Option<Kind>>,
-    /// De onde são as cartas.
+    /// De que importação são as cartas, e de onde.
+    import: StoredValue<Option<ImportId>>,
     place: StoredValue<Place>,
     /// [`Changes::lost`] quando elas se leram.
-    read_at: StoredValue<Option<u32>>,
+    read_at: RwSignal<Option<u32>>,
+    /// E quando se tentou pela última vez com a janela aberta.
+    tried_at: StoredValue<Option<u32>>,
     /// A linha que espera a leitura para abrir.
     opening: RwSignal<Option<CollectionCardId>>,
     /// O que se escolheu para cada uma: a que se junta a outra linha some da coleção.
@@ -106,7 +123,7 @@ impl Choice {
         push: fn(Errand),
         draw: fn(CardWork) -> AnyView,
     ) -> Self {
-        Self {
+        let choice = Self {
             edits,
             changes,
             notices: expect_context(),
@@ -115,20 +132,49 @@ impl Choice {
             modal: Modal::new(),
             target: RwSignal::new(Vec::new()),
             kind: RwSignal::new(None),
+            import: StoredValue::new(None),
             place: StoredValue::new(Place::Unplaced),
-            read_at: StoredValue::new(None),
+            read_at: RwSignal::new(None),
+            tried_at: StoredValue::new(None),
             opening: RwSignal::new(None),
             said: RwSignal::new(Vec::new()),
-        }
+        };
+        // O banco saiu e voltou com a janela aberta: o que ela mostra se lê de novo, uma vez.
+        Effect::new(move || {
+            let lost = Some(changes.lost.get());
+            let is_old = choice.modal.is_open() && choice.read_at.get() != lost;
+            if is_old && edits.is_free() && choice.tried_at.get_value() != lost {
+                choice.tried_at.set_value(lost);
+                let id = choice
+                    .target
+                    .with_untracked(|cards| Some(cards.first()?.id.clone()));
+                if let Some(id) = id {
+                    choice.look(id);
+                }
+            }
+        });
+        choice
     }
 
     /// Outra importação, ou nenhuma: o que se leu não vale mais.
-    pub(super) fn restart(self, place: Place) {
+    pub(super) fn restart(self, import: Option<ImportId>, place: Place) {
+        self.import.set_value(import);
         self.place.set_value(place);
-        self.read_at.set_value(None);
+        self.read_at.set(None);
+        self.tried_at.set_value(None);
         self.opening.set(None);
         self.said.set(Vec::new());
         self.edits.read.set(Found::Loading);
+    }
+
+    /// A barra ainda desfaz a importação inteira?
+    pub(super) fn has_undo(self) -> bool {
+        let done = self.edits.done.read();
+        self.import.with_value(|import| {
+            let (done, import) = (done.as_ref(), import.as_ref());
+            done.zip(import)
+                .is_some_and(|(done, import)| done.undoes(import))
+        })
     }
 
     fn ask(self, id: &CollectionCardId) {
@@ -136,11 +182,16 @@ impl Choice {
         if !is_free || untrack(|| self.modal.is_open()) {
             return;
         }
-        if self.read_at.get_value() == Some(self.changes.lost.get_untracked()) {
+        if self.read_at.get_untracked() == Some(self.changes.lost.get_untracked()) {
             self.open(id);
-            return;
+        } else {
+            self.look(id.clone());
         }
-        self.opening.set(Some(id.clone()));
+    }
+
+    /// Lê as cartas do local, e então mostra esta.
+    fn look(self, id: CollectionCardId) {
+        self.opening.set(Some(id));
         let place = self.place.get_value();
         (self.push)(Errand {
             targets: Arc::default(),
@@ -158,17 +209,21 @@ impl Choice {
                         Ok(read) => {
                             let cards = Arc::new(Cards::new(read.cards));
                             self.edits.read.set(Found::Ready(cards, None));
-                            self.read_at.set_value(Some(lost));
+                            self.read_at.set(Some(lost));
                             self.open(&id);
                         }
-                        Err(error) => self.notices.failure.say(
-                            "Não consegui ler a coleção",
-                            String::new(),
-                            Arc::default(),
-                            self.notices.access.explain(&error),
-                            None,
-                            None,
-                        ),
+                        Err(error) => {
+                            // A escolha não valeria: a janela fecha, e a página diz por quê.
+                            self.modal.close();
+                            self.notices.failure.say(
+                                "Não consegui ler a coleção",
+                                String::new(),
+                                Arc::default(),
+                                self.notices.access.explain(&error),
+                                None,
+                                None,
+                            );
+                        }
                     }
                     Effects::Nothing
                 })
@@ -182,8 +237,20 @@ impl Choice {
             ready(&read).and_then(|cards| cards.find(&id.0).cloned())
         };
         // A que já tem edição, ou saiu, a linha da tela diz.
-        if let Some(card) = card.filter(|card| card.printing_id.is_none()) {
+        let Some(card) = card.filter(|card| card.printing_id.is_none()) else {
+            self.modal.close();
+            return;
+        };
+        let is_open = untrack(|| self.modal.is_open());
+        // A mesma não se troca: o que já se escolheu nela ficaria para trás.
+        if !is_open
+            || self
+                .target
+                .with_untracked(|cards| cards.first() != Some(&card))
+        {
             self.target.set(vec![card]);
+        }
+        if !is_open {
             self.kind.set(Some(Kind::Edition));
             opens_window();
             self.modal.open();
@@ -206,7 +273,7 @@ impl Choice {
             }),
             can: Signal::derive(move || {
                 let lost = self.changes.lost.get();
-                edits.is_free() && self.read_at.get_value() == Some(lost)
+                edits.is_free() && self.read_at.get() == Some(lost)
             }),
             push: Callback::new(move |(change, name, words, was): (_, _, Words, _)| {
                 let id = self
@@ -220,7 +287,7 @@ impl Choice {
                             all.push(said);
                         });
                     }
-                    edits.push(change, name, words, was);
+                    edits.push_from(self.import.get_value(), change, name, words, was);
                 });
             }),
         }
@@ -253,7 +320,13 @@ impl Choice {
             view! { <span class="card-name">{text.clone()}</span> }
         });
         let texts = texts.collect_view();
-        let (id, name) = (line.id.clone(), line.name.clone());
+        let marks = line.marks.clone();
+        let spoken: Vec<_> = std::iter::once(&*line.name)
+            .chain(marks.iter().copied())
+            .collect();
+        let (id, name) = (line.id.clone(), spoken.join(", "));
+        let marks = (!marks.is_empty())
+            .then(|| view! { <span class="card-meta">{mark_pieces(marks)}</span> });
         let state = Memo::new(move |_| self.state(&line));
         let is_opening = {
             let id = id.clone();
@@ -270,6 +343,7 @@ impl Choice {
             <li class="card-row check-row" class:pending=move || state.read().0>
                 <div class="card-text">
                     {texts}
+                    {marks}
                     <span class="card-meta" role="status">
                         {move || state.read().1.clone()}
                     </span>
@@ -299,8 +373,14 @@ impl Choice {
             let name = cards.first().map_or("", |card| &card.name);
             format!("Edição de {name}")
         });
+        // Duas linhas do mesmo nome só se separam por isto.
+        let marks = move || {
+            let cards = self.target.read();
+            cards.first().map(|card| card_marks(card, true).join(", "))
+        };
         view! {
             <Dialog modal=self.modal title placement=Placement::Sheet>
+                <p class="deck-hint">{marks}</p>
                 {move || (self.draw)(self.work())}
             </Dialog>
         }
@@ -320,14 +400,17 @@ mod tests {
 
     #[test]
     fn only_what_entered_without_edition_can_be_chosen() {
-        let file = "Quantity,Name,Edition,Collector Number\n\
-                    1,Opt,tst,99\n2,Opt,,\n1,Bolt,dup,\n1,Shock,tst,3\n1,Fora,,\n4,Opt,,\n";
+        let file = "Quantity,Name,Edition,Collector Number,Condition\n\
+                    1,Opt,tst,99,NM\n2,Opt,,,NM\n1,Bolt,dup,,NM\n1,Shock,tst,3,NM\n1,Fora,,,NM\n\
+                    4,Opt,,,NM\n1,Opt,,,DMG\n1,Bater,,,DMG\n";
         let rows = parse_collection_csv(file).expect("o arquivo").rows;
         let answers = [
             CsvFound::Lost,
             CsvFound::NoEdition,
             CsvFound::Versions(None),
             CsvFound::Unreached(SearchError::Offline),
+            CsvFound::NoEdition,
+            CsvFound::NoEdition,
             CsvFound::NoEdition,
             CsvFound::NoEdition,
         ];
@@ -339,23 +422,34 @@ mod tests {
             added("b"),
             ImportedLine::Refused("não".into()),
             added("a"),
+            added("c"),
+            added("d"),
         ];
         let sent = rows.iter().enumerate().filter(|(at, _)| *at != 3);
         let all = loose(&found.cards, &entered, sent.map(|(_, row)| row), &found);
         let all: Vec<_> = all
             .iter()
-            .map(|one| (&*one.id.0, &*one.name, one.copies, one.lines.join(" | ")))
+            .map(|one| {
+                (
+                    &*one.id.0,
+                    &*one.name,
+                    one.copies,
+                    format!("{} [{}]", one.lines.join(" | "), one.marks.join(" ")),
+                )
+            })
             .collect();
         assert_eq!(
             all,
             [
-                ("a", "Opt", 7, "Opt: TST 99 | Opt".to_owned()),
+                ("a", "Opt", 7, "Opt: TST 99 | Opt [Comum NM]".to_owned()),
                 (
                     "b",
                     "Bolt",
                     1,
-                    "Bolt: DUP. Há mais de uma nesta coleção".to_owned()
+                    "Bolt: DUP. Há mais de uma nesta coleção []".to_owned()
                 ),
+                ("c", "Opt", 1, "Opt [Comum DMG]".to_owned()),
+                ("d", "Bater", 1, "Bater [DMG]".to_owned()),
             ]
         );
     }

@@ -23,7 +23,7 @@ use std::{
 
 use grimorio_core::{
     collection::{
-        CollectionCard, CollectionCardId, CollectionStore, CollectionWritten, LocationId,
+        CollectionCard, CollectionCardId, CollectionStore, CollectionWritten, ImportId, LocationId,
         NewCollectionCard, Place, Shelves, SomeCopies,
     },
     storage::{Reply, StoreError},
@@ -301,6 +301,8 @@ struct Ask {
     /// As da quantidade se fazem na hora, com os números.
     words: Words,
     was: Vec<Line>,
+    /// Escolhida no fim desta importação: as duas se desfazem juntas.
+    import: Option<ImportId>,
     edits: Edits,
     /// A mudança que ela desfaz levou a ampliada de uma linha a outra.
     viewed: Option<Viewed>,
@@ -444,21 +446,21 @@ pub(super) struct Done {
     /// Se foi de quantidade, a linha e quantas cópias ela tinha.
     count: Option<(CollectionCardId, u32)>,
     viewed: Option<Viewed>,
-    /// É a de um arquivo: o que se escolhe depois na janela dela se desfaz junto.
-    is_import: bool,
+    /// É a deste arquivo: o que se escolhe na tela do fim dela se desfaz junto.
+    import: Option<ImportId>,
 }
 
 impl Done {
-    pub(super) fn imported(words: Words, undo: Option<CollectionUndo>) -> Self {
+    pub(super) fn imported(words: Words, undo: Option<CollectionUndo>, import: ImportId) -> Self {
         Self {
-            is_import: true,
+            import: Some(import),
             ..Self::new(words, undo)
         }
     }
 
-    /// Ainda desfaz a importação inteira?
-    pub(super) fn undoes_import(&self) -> bool {
-        self.is_import && self.undo.is_some()
+    /// Ainda desfaz esta importação inteira?
+    pub(super) fn undoes(&self, import: &ImportId) -> bool {
+        self.import.as_ref() == Some(import) && self.undo.is_some()
     }
 
     pub(super) fn new(words: Words, undo: Option<CollectionUndo>) -> Self {
@@ -467,7 +469,7 @@ impl Done {
             undo,
             count: None,
             viewed: None,
-            is_import: false,
+            import: None,
         }
     }
 }
@@ -637,6 +639,18 @@ impl Edits {
 
     /// `was` são as linhas que ela cita, como a tela as mostra.
     pub(super) fn push(self, change: Change, name: String, words: Words, was: Vec<Line>) {
+        self.push_from(None, change, name, words, was);
+    }
+
+    /// O mesmo. Com `import`, foi na tela do fim daquela importação.
+    pub(super) fn push_from(
+        self,
+        import: Option<ImportId>,
+        change: Change,
+        name: String,
+        words: Words,
+        was: Vec<Line>,
+    ) {
         let seen = JOBS.with_borrow_mut(|jobs| {
             if let Some(shelves) = self.shelves.try_get_untracked().as_ref().and_then(ready)
                 && jobs.queue.is_empty()
@@ -655,6 +669,7 @@ impl Edits {
             name,
             words,
             was,
+            import,
             edits: self,
             viewed,
             is_again: false,
@@ -729,12 +744,13 @@ impl Edits {
             ..
         } = ask;
         let mut done = Done::new(words.clone(), written.undo.clone());
-        if matches!(change, Change::Remake(_))
-            && let Some(import) = self.done.get_untracked().filter(Done::undoes_import)
+        // A escolha de outra importação, ou a mudança feita em outra tela, tem o próprio desfazer.
+        if let Some(id) = &ask.import
+            && let Some(before) = self.done.get_untracked().filter(|done| done.undoes(id))
             && let Some(later) = done.undo.take()
         {
-            match import.undo.unwrap_or_default().then(later) {
-                Ok(undo) => return Some(Done::imported(import.words, Some(undo))),
+            match before.undo.unwrap_or_default().then(later) {
+                Ok(undo) => return Some(Done::imported(before.words, Some(undo), id.clone())),
                 Err(later) => done.undo = Some(later),
             }
         }

@@ -434,7 +434,7 @@ impl Csv {
         self.attempt.set_value(None);
         self.question.set_value(None);
         self.end.set_value(None);
-        self.choice.restart(Place::Unplaced);
+        self.choice.restart(None, Place::Unplaced);
         self.go(Step::Pick);
     }
 
@@ -733,10 +733,9 @@ impl Csv {
             undone: format!("{what} fora da coleção"),
         };
         if is_here {
-            self.choice.restart(match &attempt.place {
-                Some(place) => Place::Location(place.clone()),
-                None => Place::Unplaced,
-            });
+            let place = attempt.place.clone();
+            let place = place.map_or(Place::Unplaced, Place::Location);
+            self.choice.restart(Some(attempt.id.clone()), place);
             self.attempt.set_value(None);
             self.question.set_value(None);
             self.end.set_value(Some(End {
@@ -753,13 +752,14 @@ impl Csv {
             }
             self.go(Step::End);
         }
-        Done::imported(words, undo)
+        Done::imported(words, undo, attempt.id.clone())
     }
 
     /// Importa só as que ficaram de fora, com outra tentativa.
     fn import_left(self) {
         let left = self.left_out();
         self.end.set_value(None);
+        self.choice.restart(None, Place::Unplaced);
         self.file.set_value(None);
         self.search_rows(left.into_iter().map(|left| left.row).collect());
     }
@@ -1041,17 +1041,14 @@ fn loose_part(csv: &Csv, all: Vec<Loose>) -> AnyView {
 
 /// Como desfazer. O desfazer pode sair com a janela aberta, se o banco cai.
 fn undo_hint(csv: &Csv, has_loose: bool) -> AnyView {
-    let edits = csv.edits;
-    let text = move || {
-        let has_undo = edits.done.read().as_ref().is_some_and(Done::undoes_import);
-        match (has_undo, has_loose) {
-            (false, _) => "Esta importação não dá para desfazer.",
-            (true, false) => {
-                "Para desfazer, feche esta janela e toque em \"Desfazer\" antes de sair da tela Coleção."
-            }
-            (true, true) => {
-                "Para desfazer tudo, também as edições que você escolher aqui, feche esta janela e toque em \"Desfazer\" antes de sair da tela Coleção."
-            }
+    let choice = csv.choice;
+    let text = move || match (choice.has_undo(), has_loose) {
+        (false, _) => "Esta importação não dá para desfazer.",
+        (true, false) => {
+            "Para desfazer, feche esta janela e toque em \"Desfazer\" antes de sair da tela Coleção."
+        }
+        (true, true) => {
+            "Para desfazer tudo, também as edições que você escolher aqui, feche esta janela e toque em \"Desfazer\" antes de sair da tela Coleção."
         }
     };
     view! { <p>{text}</p> }.into_any()
