@@ -136,50 +136,37 @@ export async function lowerKeyboard() {
   await sleep(500);
 }
 /**
- * Um toque neste ponto da tela diz onde a página começa nela. Recusado já no `touchstart`, ele não vira
- * clique: com um campo em foco, qualquer clique reabre o teclado e rola a janela até o campo.
+ * Onde a página começa na tela, pelas vistas do Android. Sem tocar: com um campo em foco, qualquer toque,
+ * mesmo recusado, reabre o teclado e rola a janela até o campo.
  */
-async function pageAt([x, y]) {
-  await run(`(() => {
-    window.touched = null;
-    // O que sobrou de um toque interrompido não pode engolir o próximo, que é o da prova.
-    window.probing?.abort();
-    window.probing = new AbortController();
-    for (const type of ['pointerdown', 'touchstart', 'pointerup', 'touchend']) addEventListener(type, (event) => {
-      event.stopImmediatePropagation();
-      // Com a página ainda rolando, o toque só a para: não dá para recusar, e ele não vira clique.
-      if (event.cancelable) event.preventDefault();
-      if (type === 'touchstart') window.start = event.touches[0];
-      if (type === 'touchend') window.touched = { x: start.clientX, y: start.clientY, scale: devicePixelRatio };
-    }, { capture: true, once: true, passive: false, signal: probing.signal });
-  })()`);
-  shell(`input tap ${x} ${y}`);
-  const seen = await until('a página não viu o toque', () => run('window.touched'), 10_000);
-  await run('probing.abort()');
-  return [x - seen.x * seen.scale, y - seen.y * seen.scale, seen.scale];
+function pageAt() {
+  const parents = [];
+  for (const line of shell(`dumpsys activity ${device.PACKAGE}/.MainActivity`).split('\n')) {
+    const [, indent, name, left, top] = /^( *)([\w.$]+)\{\S+ \S+ \S+ (-?\d+),(-?\d+)-/.exec(line) ?? [];
+    if (!name) continue;
+    while (parents.length && parents.at(-1).depth >= indent.length) parents.pop();
+    parents.push({ depth: indent.length, left: Number(left), top: Number(top) });
+    if (name.endsWith('WebView')) return [parents.reduce((sum, one) => sum + one.left, 0), parents.reduce((sum, one) => sum + one.top, 0)];
+  }
+  throw new Error('o Android não disse onde está a página (não é defeito do aplicativo)');
 }
-/** Mede até dar duas vezes o mesmo: girado, ou com o teclado baixando, o Android ainda move a página. */
-async function measure(point) {
-  let last = await pageAt(point);
-  return until('a página não parou no lugar (não é defeito do aplicativo)', async () => {
-    await sleep(400);
-    const now = await pageAt(point);
-    const isStill = now.every((one, at) => Math.abs(one - last[at]) < 2);
-    last = now;
+/** Mede até dar duas vezes o mesmo: girado, ou com o teclado subindo, o Android ainda move a página. */
+async function measure() {
+  let last = '';
+  const [left, high] = await until('a página não parou no lugar (não é defeito do aplicativo)', async () => {
+    const now = pageAt();
+    const isStill = String(now) === last;
+    last = String(now);
+    if (!isStill) await sleep(300);
     return isStill && now;
   }, 20_000);
+  const scale = await run('devicePixelRatio');
+  return (px, py) => [left + px * scale, high + py * scale].map(Math.round);
 }
-const screenFrom = ([left, high, scale]) => (px, py) => [left + px * scale, high + py * scale].map(Math.round);
-/** Na beira esquerda e no alto, que o teclado não cobre. */
-const CORNER = [20, 300];
 /** Mede onde a página está, com o teclado baixado. */
 export async function calibrate() {
-  toScreen = await until('o teclado não ficou baixado', async () => {
-    await lowerKeyboard();
-    const found = screenFrom(await measure(CORNER));
-    // O giro o reabre depois de um tempo.
-    return !isTyping() && found;
-  }, 60_000);
+  await lowerKeyboard();
+  toScreen = await measure();
 }
 /** O ponto da tela em que está o que `find` acha, parado e sem nada por cima. Com o teclado aberto, o Android pode
  * empurrar a página, e o lugar dela se mede outra vez. O desligado só com `isOffToo`. */
@@ -204,7 +191,7 @@ export async function aim(what, find, isOffToo = false) {
     return isStill && now;
   }, 15_000);
   if (!isTyping()) return toScreen(x, y);
-  return screenFrom(await measure(CORNER))(x, y);
+  return (await measure())(x, y);
 }
 /** `pause` é a espera entre um toque e outro, em segundos. */
 export const tapAt = ([x, y], times = 1, pause = 0) => shell(Array(times).fill(`input tap ${x} ${y}`).join(pause ? `; sleep ${pause}; ` : '; '));

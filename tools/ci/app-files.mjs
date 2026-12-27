@@ -207,7 +207,11 @@ export async function pick(name, place = /^Downloads?$/) {
   await tap(/^(Show roots|Mostrar raízes)$/i);
   await tap(place);
   const [start, end] = name.split('.');
-  await tap(new RegExp(`^${start}(\\.${end})?$`));
+  const file = new RegExp(`^${start}(\\.${end})?$`);
+  await tap(file);
+  // O seletor às vezes perde o toque, com a lista ainda chegando.
+  await sleep(3_000);
+  if (!isFront() && screen().some(({ text }) => file.test(text))) await tap(file);
 }
 /** O arquivo que a página recebeu é o escolhido, inteiro. */
 export async function isChosen(name) {
