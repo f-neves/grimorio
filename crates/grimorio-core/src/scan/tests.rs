@@ -1291,4 +1291,148 @@ mod codeless {
         let decision = read(&index(), &[("War Hammer", "302/302 R\nNEO·EN")], &limits());
         assert!(has_entered(&decision));
     }
+
+    /// Uma impressão de cada edição, com o índice do dia.
+    fn both(one: Print, other: Print) -> Fake {
+        with(vec![one, other], FRESH)
+    }
+
+    /// A pilha tem as duas: o rodapé de uma, ainda que sem o nome, não se perde na votação.
+    #[test]
+    fn a_footer_of_another_printing_is_never_outvoted() {
+        let index = both(
+            old(13, "ona", "149", "2001-10-01", Some(350)),
+            old(13, "onb", "27", "2013-05-03", Some(156)),
+        );
+        let other = ("Zzyzx qqq", "Coast, Inc. 27/156");
+        let own = ("War Hammer", LINE);
+        for frames in [[other, own, own], [own, other, own], [own, own, other]] {
+            let decision = read(&index, &frames, &promised());
+            assert_eq!(decision.why, Why::FramesDisagree, "{decision:?}");
+            assert_eq!(prints(&decision), ["ona 149", "onb 27"]);
+            assert!(decision.is_final);
+        }
+        // O total desfaz a dúvida: 27/350 não é de nenhuma, e a maioria decide.
+        let noise = ("War Hammer", "Coast, Inc. 27/350");
+        assert!(has_entered(&read(&index, &[noise, own, own], &promised())));
+        let same = ("War Hammer", "Coast, Inc. 149/350 27/156");
+        let decision = read(&index, &[same], &promised());
+        assert_eq!(decision.why, Why::FootersDisagree);
+    }
+
+    /// Com o código, também: o número e o total sem ele, ou o código sem o número.
+    #[test]
+    fn a_piece_of_another_printing_is_never_outvoted_either() {
+        let index = both(
+            old(13, "neo", "271", "2019-10-04", Some(269)),
+            old(13, "ona", "149", "2001-10-01", Some(350)),
+        );
+        let own = ("War Hammer", "271/269 R\nNEO • EN");
+        assert!(has_entered(&read(&index, &[own], &promised())));
+        for piece in ["Coast, Inc. 149/350", "149", "149\nCoast, Inc.", "ONA • EN"] {
+            for frames in [[("", piece), own, own], [own, own, ("", piece)]] {
+                let decision = read(&index, &frames, &promised());
+                assert_eq!(decision.why, Why::FramesDisagree, "{piece}: {decision:?}");
+                assert_eq!(prints(&decision), ["neo 271", "ona 149"], "{piece}");
+            }
+        }
+        // O que não é de nenhuma impressão da carta não desfaz a certa.
+        for piece in ["148", "Coast, Inc. 149/249"] {
+            let decision = read(&index, &[("", piece), own, own], &promised());
+            assert!(has_entered(&decision), "{piece}: {decision:?}");
+        }
+    }
+
+    /// "220/27" é o 220/277 sem o fim, e não a promo de total desconhecido.
+    #[test]
+    fn a_cut_total_is_not_of_another_printing() {
+        let promo = |total| Print {
+            kind: PrintKind::Promo,
+            ..old(13, "onb", "220", "2021-09-24", total)
+        };
+        let own = ("War Hammer", "220/277 U\nNEO • EN");
+        for (total, enters) in [(None, true), (Some(27), false)] {
+            let index = both(old(13, "neo", "220", "2021-09-24", Some(277)), promo(total));
+            let decision = read(&index, &[("", "220/27"), own, own, own], &promised());
+            assert_eq!(has_entered(&decision), enters, "{total:?}: {decision:?}");
+        }
+    }
+
+    #[test]
+    fn three_digits_alone_deny_another_number() {
+        let index = both(
+            old(13, "neo", "197", "2019-10-04", None),
+            old(13, "neo", "271", "2019-10-04", None),
+        );
+        let own = ("War Hammer", "271\nNEO • EN");
+        assert!(has_entered(&read(&index, &[own], &promised())));
+        for frames in [
+            [("War Hammer", "197"), own, own],
+            [own, own, ("", "Fulana\n197")],
+        ] {
+            let decision = read(&index, &frames, &promised());
+            assert_eq!(decision.why, Why::FramesDisagree, "{decision:?}");
+            assert_eq!(prints(&decision), ["neo 271", "neo 197"]);
+        }
+    }
+
+    /// "045" pode ser o que sobrou de "012/045".
+    #[test]
+    fn a_total_with_a_zero_is_no_number() {
+        let print = old(13, "neo", "45", "2015-10-02", Some(45));
+        let index = with(vec![print], "2026-01-01");
+        let decision = read(&index, &[("War Hammer", "045\nNEO • EN")], &promised());
+        assert!(!has_entered(&decision), "{decision:?}");
+        for footer in ["045/045 M\nNEO • EN", "045 M\nNEO • EN"] {
+            let decision = read(&index, &[("War Hammer", footer)], &promised());
+            assert!(has_entered(&decision), "{footer}: {decision:?}");
+        }
+    }
+
+    #[test]
+    fn what_undoes_the_only_printing() {
+        let index = |total| with(vec![old(13, "neo", "76", "2016-06-10", total)], FRESH);
+        let enters =
+            |total, frames: &[(&str, &str)]| has_entered(&read(&index(total), frames, &promised()));
+        let own = ("War Hammer", "NEO EN");
+        assert!(enters(None, &[own]));
+        assert!(enters(Some(350), &[("War Hammer", "76/350")]));
+        assert!(
+            !enters(None, &[("War Hammer", "76/350")]),
+            "o índice não sabe o total"
+        );
+        for strange in ["XYZ EN", "XYZEN"] {
+            for frames in [[("War Hammer", strange), own], [own, ("", strange)]] {
+                assert!(!enters(None, &frames), "{strange}");
+            }
+        }
+        // O artista que acaba como um idioma, no recorte do código certo.
+        assert!(enters(None, &[("War Hammer", "NEO EN\nWARREN")]));
+        for (number, is_its) in [("294", false), ("076", true), ("350", true)] {
+            let frames = [own, ("War Hammer", number)];
+            assert_eq!(enters(Some(350), &frames), is_its, "{number}");
+        }
+    }
+
+    /// "Wildwood Elemental" sem o começo é "Wood Elemental", carta de verdade.
+    #[test]
+    fn a_name_that_ends_another_asks() {
+        for (other, enters) in [
+            ("Big War Hammer", false),
+            ("War Hammers", false),
+            ("Hammer", true),
+        ] {
+            let mut index = with(vec![old(13, "ona", "149", "2001-10-01", Some(350))], FRESH);
+            index.names =
+                NameBook::new([("War Hammer", CardNo(13), "en"), (other, CardNo(11), "en")]);
+            let decision = read(&index, &[("War Hammer", "")], &limits());
+            assert_eq!(has_entered(&decision), enters, "{other}");
+            // Com o número e o total, a carta é ela.
+            assert!(has_entered(&read(
+                &index,
+                &[("War Hammer", LINE)],
+                &limits()
+            )));
+        }
+    }
 }

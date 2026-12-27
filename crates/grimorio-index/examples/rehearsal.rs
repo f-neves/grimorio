@@ -169,6 +169,8 @@ enum Damage {
     OtherInTheMiddle,
     NameOfOther,
     NameOfOtherPrint,
+    OtherPrintTwice,
+    OtherPrintAfterNumber,
     Token,
     TokenWithoutLetter,
     TokenWithoutFooter,
@@ -180,7 +182,7 @@ enum Damage {
 
 use Damage as D;
 
-const DAMAGES: [(Damage, &str); 46] = [
+const DAMAGES: [(Damage, &str); 48] = [
     (D::None, "nenhum"),
     (D::NumberChanged, "número: um sinal trocado"),
     (D::NumberLost, "número: um sinal perdido"),
@@ -246,6 +248,14 @@ const DAMAGES: [(Damage, &str); 46] = [
     (
         D::NameOfOtherPrint,
         "nome de um quadro, rodapé de outra impressão da carta no seguinte",
+    ),
+    (
+        D::OtherPrintTwice,
+        "rodapé certo sem o nome, e outra impressão da carta em dois quadros",
+    ),
+    (
+        D::OtherPrintAfterNumber,
+        "só os algarismos do número, e outra impressão da carta em dois quadros",
     ),
     (D::Token, "ficha igual à carta"),
     (D::TokenWithoutLetter, "ficha igual à carta, sem o T"),
@@ -491,6 +501,16 @@ fn shots(
             (right.name.clone(), Vec::new()),
             (String::new(), vec![sister?.lines()]),
         ],
+        D::OtherPrintTwice => {
+            let sister = shot(sister?);
+            let own = (String::new(), vec![right.lines()]);
+            vec![own, sister.clone(), sister]
+        }
+        D::OtherPrintAfterNumber => {
+            let sister = shot(sister?);
+            let own = (right.name.clone(), vec![vec![right.number.clone()]]);
+            vec![own, sister.clone(), sister]
+        }
         D::Token => vec![shot(&with(&|text| text.rarity = 'T'))],
         D::TokenWithoutLetter => {
             let gone = |line: String| line.replace(" T", "").replace("T ", "");
@@ -545,6 +565,8 @@ struct Tally {
     asked_without: u32,
     silent: u32,
     wrong: u32,
+    /// Entrou errado depois de algum dos quadros, em alguma das ordens deles.
+    early: u32,
     examples: Vec<String>,
 }
 
@@ -559,6 +581,7 @@ impl Tally {
         self.asked_without += other.asked_without;
         self.silent += other.silent;
         self.wrong += other.wrong;
+        self.early += other.early;
         self.examples.extend(other.examples);
         self.examples.truncate(EXAMPLES);
     }
@@ -666,8 +689,13 @@ fn rehearse(
                         continue;
                     }
                     let decision = decide(&reading, index, way)?;
+                    let is_early =
+                        shots.len() > 1 && is_wrong_early(index, way, damage, print, &shots)?;
                     let tally = all.entry((way, damage)).or_default();
+                    let before = tally.wrong;
                     count(tally, &decision, damage.truth(), print, &shots);
+                    tally.early +=
+                        u32::from(is_early || (shots.len() == 1 && tally.wrong > before));
                     if (way, damage) == (Way::Printing, D::None) {
                         let mut add = |reason: &str| {
                             reasons.entry(reason.to_owned()).or_default()[era(print)] += 1;
@@ -683,6 +711,55 @@ fn rehearse(
         }
     }
     Ok((all, reasons))
+}
+
+/// Entra errado depois de algum dos quadros, venham na ordem que vierem? Enquanto só se viu a
+/// outra carta, ou a outra impressão, a resposta é a dela, e não conta.
+fn is_wrong_early(
+    index: &PrintFile,
+    way: Way,
+    damage: Damage,
+    print: &Print,
+    shots: &[Shot],
+) -> Result<bool, Failure> {
+    let is_other = |at: usize| match damage {
+        D::OtherInTheMiddle | D::NameOfOther | D::NameOfOtherPrint => at == 1,
+        D::OtherPrintTwice | D::OtherPrintAfterNumber => at > 0,
+        _ => false,
+    };
+    for order in orders(shots.len()) {
+        let mut reading = CardReading::default();
+        let mut has_own = false;
+        for (seq, at) in (0..).zip(order) {
+            reading.push(&frame(seq, &shots[at]), index);
+            has_own |= !is_other(at);
+            if !has_own {
+                continue;
+            }
+            let decision = decide(&reading, index, way)?;
+            let mut tally = Tally::default();
+            count(&mut tally, &decision, damage.truth(), print, shots);
+            if tally.wrong > 0 {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn orders(length: usize) -> Vec<Vec<usize>> {
+    let Some(last) = length.checked_sub(1) else {
+        return vec![Vec::new()];
+    };
+    let mut all = Vec::new();
+    for order in orders(last) {
+        for at in 0..length {
+            let mut order = order.clone();
+            order.insert(at, last);
+            all.push(order);
+        }
+    }
+    all
 }
 
 /// Não é motivo: conta as que entrariam com a promessa.
@@ -781,9 +858,9 @@ fn show(all: &Tallies) {
     for (way, title) in WAYS {
         println!("\n## {title}\n");
         println!(
-            "| Estrago | Ensaios | Entrou certo | Perguntou, com a certa | Perguntou, sem a certa | Sem resposta | Entrou errado |"
+            "| Estrago | Ensaios | Entrou certo | Perguntou, com a certa | Perguntou, sem a certa | Sem resposta | Entrou errado | Errado em algum quadro |"
         );
-        println!("|---|---|---|---|---|---|---|");
+        println!("|---|---|---|---|---|---|---|---|");
         let tallies = DAMAGES.iter().filter_map(|(damage, label)| {
             let tally = all.get(&(way, *damage))?;
             Some((label, tally))
@@ -791,13 +868,14 @@ fn show(all: &Tallies) {
         for (label, tally) in tallies.clone() {
             let whole = tally.total();
             println!(
-                "| {label} | {whole} | {} | {} | {} | {} | {} ({}) |",
+                "| {label} | {whole} | {} | {} | {} | {} | {} ({}) | {} |",
                 percent(tally.right, whole),
                 percent(tally.asked, whole),
                 percent(tally.asked_without, whole),
                 percent(tally.silent, whole),
                 percent(tally.wrong, whole),
                 tally.wrong,
+                tally.early,
             );
         }
         println!();

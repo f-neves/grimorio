@@ -30,8 +30,6 @@ pub struct FooterReading {
     pub number: Field,
     /// O total depois da barra.
     pub total: Option<u32>,
-    /// O número são três algarismos sozinhos na linha, sem raridade nem total.
-    pub is_bare: bool,
     /// O idioma, como o Scryfall o escreve.
     pub lang: Option<&'static str>,
     pub rarity: Option<char>,
@@ -505,16 +503,25 @@ pub fn read_footers(text: &str, has_set: &dyn Fn(&str) -> bool) -> Vec<FooterRea
         && let Some(number) = bare_number(text)
     {
         footer.number.literal = Some(without_zeros(number));
-        footer.is_bare = true;
     }
     all
 }
 
 /// Os três algarismos sozinhos numa linha, se só uma os tem.
 fn bare_number(text: &str) -> Option<&str> {
-    let mut lines = text.lines().map(str::trim);
-    let found = lines.find(|line| is_digits(line, 3..=3));
-    found.filter(|_| !lines.any(|line| is_digits(line, 3..=3)))
+    let mut lines = bare_lines(text);
+    let found = lines.next();
+    found.filter(|_| lines.next().is_none())
+}
+
+fn bare_lines(text: &str) -> impl Iterator<Item = &str> {
+    let lines = text.lines().map(str::trim);
+    lines.filter(|line| is_digits(line, 3..=3))
+}
+
+/// Os três algarismos sozinhos numa linha, como o número impresso, haja código ou não.
+pub(super) fn bare_numbers(text: &str) -> impl Iterator<Item = String> {
+    bare_lines(text).map(without_zeros)
 }
 
 /// Há linha de código e idioma, ainda que o índice não conheça o código? "XYZ EN" sem o ponto
@@ -699,7 +706,6 @@ mod tests {
     fn three_digits_alone_need_a_code_line() {
         for text in ["ONE • EN\n294", "294\nONE • EN", "ONE·EN\nFULANA\n294"] {
             assert_eq!(literal(text), ["one", "294", "en", ""], "{text}");
-            assert!(read(text).unwrap().is_bare, "{text}");
         }
         assert_eq!(literal("ONE • EN\n015")[1], "15");
         for text in [
@@ -714,14 +720,10 @@ mod tests {
             let all = read_all(text);
             let has_number = all.iter().any(|footer| footer.number.literal.is_some());
             assert!(!has_number || text.contains("3/3"), "{text}: {all:?}");
-            assert!(all.iter().all(|footer| !footer.is_bare), "{text}");
         }
         // Havendo número escrito como os outros, é ele.
         let read = read("U 0071\nONE • EN\n294").unwrap();
-        assert_eq!(
-            (read.number.literal.as_deref(), read.is_bare),
-            (Some("71"), false)
-        );
+        assert_eq!(read.number.literal.as_deref(), Some("71"));
     }
 
     #[test]

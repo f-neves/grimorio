@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     Answer, CardNo, CardReading, FooterReading, Limits, List, Outcome, Print, PrintKind, ScanIndex,
-    Why, fits, is_near_number, is_token,
+    Why, disagreement, fits, is_near_number, is_token,
 };
 use crate::csv::CardFinish;
 use crate::storage::StoreError;
@@ -79,6 +79,11 @@ fn by_number(
     let named = |print: &Print| reading.named_frames(print, all, index.names());
     let mut own = left.iter().filter(|print| is_read(print));
     let print = *own.find(|print| !named(print).is_empty())?;
+    let (others, seqs) = reading.read_others(print, all);
+    if !others.is_empty() {
+        let why = disagreement(&seqs, &frames);
+        return Some(ask(limits, why, print, &others, all));
+    }
     // Quem mais se leu ganha, e nome e número têm de vir juntos num quadro.
     let denials = reading.denials(print);
     let votes: BTreeSet<_> = frames.difference(&denials).copied().collect();
@@ -194,18 +199,26 @@ fn only_printing(
                 .any(|read| read == own)
     };
     let agrees = |footer: &FooterReading| {
-        let is_total = footer.total.zip(print.printed_total);
         is_its(&footer.set, &print.printed_set)
             && is_its(&footer.number, &print.printed_number)
-            && is_total.is_none_or(|(read, own)| read == own)
+            && (footer.total.is_none() || footer.total == print.printed_total)
     };
     let has_set = reading
         .footers
         .iter()
         .any(|(footer, _)| !footer.set.is_empty());
-    let is_denied = reading.has_code_line && !has_set;
+    let is_own = |number: &String| {
+        let total = print.printed_total.map(|total| total.to_string());
+        *number == print.printed_number || Some(number) == total.as_ref()
+    };
+    let is_denied = (reading.has_code_line && !has_set)
+        || reading.has_strange_code
+        || !reading.bare.keys().all(is_own);
     let is_named = !reading.named_frames(print, all, index.names()).is_empty();
     if is_denied || !is_named || !reading.footers.iter().all(|(footer, _)| agrees(footer)) {
+        return None;
+    }
+    if index.names().is_end(card) {
         return None;
     }
     // Outro quadro ainda pode ler um rodapé que a desminta.
