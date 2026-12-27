@@ -84,7 +84,7 @@ const repeated = ({ left, size, old, mustFit, during }) => async () => {
       if (saved !== true) throw new Unproven(`o arquivo de antes não foi gravado: ${error ?? saved}`);
     }
     const before = leave(left);
-    const other = during?.(name);
+    const other = during?.(name, time);
     const { saved, error } = await answer(old ? await replace(name, text, CARD) : await save(name, text, 'text/csv', CARD));
     await other?.ended;
     const after = freeOnCard();
@@ -104,9 +104,14 @@ const repeated = ({ left, size, old, mustFit, during }) => async () => {
   return `${TIMES} vezes: ${told}`;
 };
 
-/** Outro programa enche o cartão assim que o arquivo começa a crescer. */
-function fillWhenItGrows(name) {
-  const watch = `until [ "$(stat -c %s ${folder}/${name} 2>/dev/null || echo 0)" -gt 0 ]; do :; done; dd if=/dev/zero of=${folder}/enchimento-2 bs=65536 2>/dev/null`;
+/**
+ * Outro programa enche o cartão. Nas vezes ímpares, assim que o arquivo cresce; nas pares, um pouco depois
+ * de o seletor o criar, vazio, para chegar antes de a casca gravar.
+ */
+function fillMeanwhile(name, time) {
+  const file = `${folder}/${name}`;
+  const begun = time % 2 ? `[ "$(stat -c %s ${file} 2>/dev/null || echo 0)" -gt 0 ]` : `[ -e ${file} ]`;
+  const watch = `until ${begun}; do :; done; sleep ${time % 2 ? 0 : (time - 2) / 20}; dd if=/dev/zero of=${folder}/enchimento-2 bs=65536 2>/dev/null`;
   const child = spawn(join(process.env.ANDROID_HOME, 'platform-tools/adb'), ['shell', `su 0 timeout 90 sh -c '${watch}'`], { stdio: 'ignore' });
   return { ended: new Promise((done) => { child.on('exit', done); }) };
 }
@@ -132,7 +137,7 @@ await prove(out, apart({
   'por cima de um arquivo de 10 kB, com 64 kB livres, 200 kB não cabem: o de antes fica inteiro': repeated({ left: 64, size: 204_800, old: 10_240 }),
   'por cima de um arquivo de 200 kB, com 64 kB livres, 5 MB não cabem: o de antes fica inteiro': repeated({ left: 64, size: 5_120_000, old: 204_800 }),
   'por cima de um arquivo de 200 kB, com o cartão cheio, 10 kB cabem no lugar dele': repeated({ left: 0, size: 10_240, old: 204_800, mustFit: true }),
-  'o cartão enche no meio da gravação de 5 MB': repeated({ left: 8_192, size: 5_120_000, during: fillWhenItGrows }),
+  'o cartão enche no meio da gravação de 5 MB': repeated({ left: 8_192, size: 5_120_000, during: fillMeanwhile }),
   'tira o cartão': () => ejectCard(),
   'memória do aparelho quase cheia: 5 MB com uns 3 MB livres': async () => {
     const free = () => Number(root('stat -f -c "%a" /data')) * Number(root('stat -f -c "%S" /data')) / 1024;
