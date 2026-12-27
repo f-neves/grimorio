@@ -35,7 +35,7 @@ enum What {
     Ask(Question),
     Block(Block),
     /// Com o idioma lido, que passa para a edição escolhida, e o que já entrou.
-    Wide(Wide, Option<String>, Option<Entered>),
+    Wide(Wide, Option<String>, Option<Box<Entered>>),
 }
 
 pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
@@ -51,7 +51,7 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
             return Some(Shown {
                 no: wide.no,
                 name: entry.name.clone(),
-                what: What::Wide(wide, lang, entry.entered().cloned()),
+                what: What::Wide(wide, lang, entry.entered().cloned().map(Box::new)),
             });
         }
         let entry = batch.get(batch.asking()?)?;
@@ -113,7 +113,7 @@ pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
     let Shown { no, name, what } = shown;
     match what {
         What::Block(block) => blocked(desk, no, name, block),
-        What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_ref()),
+        What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_deref()),
         What::Ask(asked) => match asked.asked {
             Asked::Again { times } => again(desk, no, name, times),
             Asked::Finish => finish(desk, no, name, &asked),
