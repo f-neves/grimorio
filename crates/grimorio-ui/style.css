@@ -2377,7 +2377,7 @@ body:has(dialog[open]) .shell-notices {
 /* Exportar. O que se diz tem o lugar guardado, para os botões não andarem com a resposta. */
 /* Cabe o que se diz do arquivo: a resposta não tira "Exportar" de baixo do dedo. */
 .file-said {
-  min-height: 6em;
+  min-height: 7.5em;
   color: var(--color-gold-bright);
   overflow-wrap: anywhere;
 }
