@@ -420,6 +420,22 @@ async fn window_says(part: &str) -> bool {
     false
 }
 
+/// O que diz a barra da tela.
+fn bar_text() -> String {
+    let bar = document().query_selector(".undo-bar").ok().flatten();
+    bar.and_then(|bar| bar.text_content()).unwrap_or_default()
+}
+
+async fn bar_says(part: &str) -> bool {
+    for _ in 0..250 {
+        if bar_text().contains(part) {
+            return true;
+        }
+        rest(Duration::from_millis(20)).await;
+    }
+    false
+}
+
 fn choose(selector: &str, at: i32) {
     let list = document().query_selector(selector).ok().flatten();
     let list = list.and_then(|list| list.dyn_into::<web_sys::HtmlSelectElement>().ok());
@@ -482,7 +498,10 @@ async fn the_answer_is_about_the_file_that_went() {
     // Enquanto grava, só se fala dele: a conta da escolha nova pareceria a do que sai.
     rest(Duration::from_millis(100)).await;
     let now = window_text();
-    assert!(now.contains("Salvando o arquivo. Nome sugerido: "), "{now}");
+    assert!(
+        now.contains("Salvando o arquivo. Formato: CSV com vírgula. Nome sugerido: "),
+        "{now}"
+    );
     assert!(
         now.contains(".csv.") && !now.contains("em 1 linha."),
         "{now}"
@@ -507,11 +526,26 @@ async fn the_answer_is_about_the_file_that_went() {
     click(EXPORT);
     assert!(window_says("Salvando…").await, "{}", window_text());
     assert!(
-        window_says("Salvo. Nome sugerido: ").await,
+        window_says("Salvo. Formato: texto. Nome sugerido: ").await,
         "{}",
         window_text()
     );
     assert!(!window_text().contains("em 1 linha."), "{}", window_text());
+    // Fechar não para a gravação, e é a barra da tela que diz o fim dela.
+    click(EXPORT);
+    assert!(
+        window_says("Se você fechar esta janela, a gravação continua.").await,
+        "{}",
+        window_text()
+    );
+    assert!(window_text().contains("Fechar"), "{}", window_text());
+    click("dialog[open] .dialog-buttons .ghost");
+    assert!(
+        bar_says("Salvo. Formato: texto. Nome sugerido: ").await,
+        "{}",
+        bar_text()
+    );
+    assert_eq!(window_text(), "");
     drop(page);
     no_windows().await;
     go("/");

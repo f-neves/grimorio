@@ -3895,7 +3895,7 @@ const exporting = {
       expect(`${format}: o nome`, `grimorio-toda-a-coleção-${today()}.${extension}`, file.name);
       expect(`${format}: o tipo`, mime, file.mime);
       expect(`${format}: o texto`, wanted, sorted(file.text, isTable));
-      await t.until('diz que foi', `${fileSaid} === ${JSON.stringify(`${SENT} Nome sugerido: ${file.name}.`)} && ui.find('Fechar')`);
+      await t.until('diz que foi', `${fileSaid} === ${JSON.stringify(`${SENT} Formato: ${{ vírgula: 'CSV com vírgula', Excel: 'CSV com ponto e vírgula', Texto: 'texto' }[format]}. Nome sugerido: ${file.name}.`)} && ui.find('Fechar')`);
     }
     expect('três arquivos', 3, await t.run('files.length'));
     await t.closeAll();

@@ -69,6 +69,15 @@ impl Format {
         }
     }
 
+    /// Os dois CSV saem com o mesmo nome: é isto que os distingue.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Comma => "CSV com vírgula",
+            Self::Semicolon => "CSV com ponto e vírgula",
+            Self::Text => "texto",
+        }
+    }
+
     /// O que o arquivo não leva.
     fn leaves(self) -> &'static str {
         match self {
@@ -108,9 +117,9 @@ type Wish = Option<(Place, u32, u32)>;
 #[derive(Clone, PartialEq)]
 enum Fate {
     Waiting,
-    /// O nome com que ele sai.
+    /// O formato e o nome com que ele sai.
     Saving(String),
-    /// O que houve com ele, e o nome com que saiu.
+    /// O que houve com ele, e o formato e o nome com que saiu.
     Done {
         said: String,
         is_saved: bool,
@@ -147,8 +156,8 @@ fn file_name(place: &str, day: &str, extension: &str) -> String {
 }
 
 /// No aplicativo a pessoa pode trocar o nome, e a página não fica sabendo.
-fn suggested(name: &str) -> String {
-    format!("Nome sugerido: {name}.")
+fn suggested(format: Format, name: &str) -> String {
+    format!("Formato: {}. Nome sugerido: {name}.", format.name())
 }
 
 fn today() -> String {
@@ -224,6 +233,8 @@ fn read_lines(
 #[derive(Clone, Copy)]
 struct Draft {
     access: Access,
+    /// A tela de trás, que diz o que houve se a janela já fechou.
+    edits: Edits,
     goal: Goal,
     format: RwSignal<Format>,
     lines: Memo<Option<Arc<Lines>>>,
@@ -270,8 +281,9 @@ impl Draft {
         let format = self.format.get_untracked();
         let (mime, extension) = format.kind();
         let name = file_name(&name, &today(), extension);
-        self.fate.set(Fate::Saving(name.clone()));
-        send(&self, name, mime, format.write(&lines.cards));
+        let what = suggested(format, &name);
+        self.fate.set(Fate::Saving(what.clone()));
+        send(&self, (name, mime, format.write(&lines.cards)), what);
         self.sent.set_value(Some((format, lines)));
     }
 
@@ -299,7 +311,11 @@ impl Draft {
     fn said(self) -> String {
         match &*self.fate.read() {
             // Só dele: a conta do que se escolhe enquanto isso pareceria a do que sai.
-            Fate::Saving(name) => format!("Salvando o arquivo. {}", suggested(name)),
+            Fate::Saving(what) => {
+                format!(
+                    "Salvando o arquivo. {what} Se você fechar esta janela, a gravação continua."
+                )
+            }
             Fate::Done { said, .. } if self.is_sent() => said.clone(),
             Fate::Done { said, .. } => format!("{said} {}", self.ready()),
             Fate::Waiting => self.ready(),
@@ -357,6 +373,7 @@ pub(crate) fn file_work(work: FileWork) -> AnyView {
     let fate = RwSignal::new(Fate::Waiting);
     let draft = Draft {
         access: expect_context::<Notices>().access,
+        edits,
         goal,
         format,
         lines,
@@ -381,7 +398,8 @@ pub(crate) fn file_work(work: FileWork) -> AnyView {
         }
     };
     let close = move || match &*fate.read() {
-        Fate::Done { is_saved: true, .. } => "Fechar",
+        // Fechar não para a gravação.
+        Fate::Saving(_) | Fate::Done { is_saved: true, .. } => "Fechar",
         _ => "Cancelar",
     };
     view! {
@@ -411,27 +429,30 @@ pub(crate) fn file_work(work: FileWork) -> AnyView {
 }
 
 /// Entrega o arquivo, e diz o que houve com ele, seja o que for que a janela mostre então. Se ela
-/// já fechou, só diz que não deu certo.
-fn send(draft: &Draft, name: String, mime: &'static str, text: String) {
+/// já fechou, a barra da tela diz que deu certo, e um aviso, que não deu.
+fn send(draft: &Draft, file: (String, &'static str, String), what: String) {
     let failure = expect_context::<Notices>().failure;
     let save = expect_context::<Saver>().0.get_value();
-    let (fate, saved) = (draft.fate, draft.access.advice.saved);
+    let (fate, edits, saved) = (draft.fate, draft.edits, draft.access.advice.saved);
+    let (name, mime, text) = file;
     spawn_local(async move {
-        let end = save(name.clone(), mime, text).await;
+        let end = save(name, mime, text).await;
         let is_saved = end == Ok(true);
         let end = match end {
             Ok(true) => saved.to_owned(),
             Ok(false) => "O arquivo não foi salvo.".to_owned(),
             Err(why) => why,
         };
-        let said = format!("{end} {}", suggested(&name));
-        let left = fate.try_set(Fate::Done { said, is_saved });
-        if let Some(Fate::Done {
-            said,
-            is_saved: false,
-        }) = left
-        {
-            failure.say("Exportar", String::new(), Arc::default(), said, None, None);
+        let said = format!("{end} {what}");
+        match fate.try_set(Fate::Done { said, is_saved }) {
+            Some(Fate::Done {
+                said,
+                is_saved: true,
+            }) => edits.tell(said),
+            Some(Fate::Done { said, .. }) => {
+                failure.say("Exportar", String::new(), Arc::default(), said, None, None);
+            }
+            _ => (),
         }
     });
 }
