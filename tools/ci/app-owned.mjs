@@ -1,5 +1,5 @@
-// O que os roteiros de mudar e de editar a coleção têm em comum: o arquivo inventado, as linhas do
-// banco, o dedo do Android, a tela do local e a morte no meio da gravação.
+// O que os roteiros de mudar, de editar e de pôr cartas na coleção têm em comum: o arquivo inventado,
+// as linhas do banco, o dedo do Android, a tela do local e a morte no meio da gravação.
 //
 // Quem toca é o dedo do Android (`input`), no ponto da tela em que o botão está. Depois de cada
 // mudança, as linhas são lidas do arquivo do banco, e não só da tela.
@@ -28,20 +28,20 @@ export const MANY = 1_200;
 
 export const nameOf = (i) => `Carta ${String(i).padStart(4, '0')}`;
 /** O arquivo de backup inventado. `fill` põe as cartas: o número, o local e o que foge do comum. */
-export function makeFile(file, fill) {
+export function makeFile(file, fill, places = PLACES) {
   const db = new DatabaseSync(files.local(file));
   db.exec(readFileSync(new URL('../../crates/grimorio-store/tests/backup-antigo/esquema.sql', import.meta.url), 'utf8'));
   db.exec(`PRAGMA user_version = 31;
     INSERT INTO decks (id, name, created_at) VALUES (1, 'Azul', 2);
     INSERT INTO deck_cards (deck_id, name, scryfall_id, quantity, added_at) VALUES (1, 'Opt', NULL, 1, 5);
     BEGIN;`);
-  PLACES.forEach((name, at) => db.prepare('INSERT INTO locations (id, name, created_at, sort_order) VALUES (?, ?, 1, ?)').run(at + 1, name, at));
+  places.forEach((name, at) => db.prepare('INSERT INTO locations (id, name, created_at, sort_order) VALUES (?, ?, 1, ?)').run(at + 1, name, at));
   const insert = db.prepare(`INSERT INTO collection
     (name, match_key, scryfall_id, set_code, collector_number, finish, condition, quantity, location_id, proxy, for_trade, tags, tags_src, added_at)
     VALUES (?, ?, ?, 'tst', ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?)`);
   const add = (i, place, { quantity = 1 + (i % 3), finish = 'nonfoil', condition = 'NM', proxy = 0, trade = 0, tags = null, day = i } = {}) => {
     const id = `${String(i).padStart(8, '0')}-0000-4000-8000-000000000000`;
-    insert.run(nameOf(i), nameOf(i).toLowerCase(), id, String(i), finish, condition, quantity, PLACES.indexOf(place) + 1, proxy, trade, tags, 1_700_000_000_000 + day * 1_000);
+    insert.run(nameOf(i), nameOf(i).toLowerCase(), id, String(i), finish, condition, quantity, places.indexOf(place) + 1, proxy, trade, tags, 1_700_000_000_000 + day * 1_000);
   };
   fill(add);
   db.exec('COMMIT');
@@ -330,16 +330,17 @@ export async function watch() {
     look();
   })()`);
 }
-/** Reabre e confere: o banco é um dos dois, e a tela diz o que ele diz. */
-export async function reopens(what, before, after) {
-  const { rows, places, isOpen, isTorn } = bank();
+/** Reabre e confere: o banco é um dos dois, e a tela diz o que ele diz. `plain` tira o que não se sabe antes. */
+export async function reopens(what, before, after, plain = (all) => all) {
+  const { rows: found, places, isOpen, isTorn } = bank();
+  const rows = plain(found);
   const isIn = isSameRows(rows, after, before);
   if (!isIn) sameRows(`${what}: nem inteira nem ausente. Contra o que havia antes`, rows, before);
   await showShelves();
-  await shelvesAre(rows, namesOf(places));
+  await shelvesAre(found, namesOf(places));
   // Abrir o aplicativo não muda o que o arquivo já dizia.
   const again = bank();
-  sameRows(`${what}, depois de reabrir`, again.rows, rows);
+  sameRows(`${what}, depois de reabrir`, plain(again.rows), rows);
   samePlaces(`${what}, depois de reabrir`, again.places, namesOf(places));
   return { isIn, isOpen, isTorn, places };
 }
@@ -369,7 +370,7 @@ export async function cutsDuring(laps, wanted, waits, prepare) {
   const tally = { deaths: 0, open: 0, torn: 0, shown: 0 };
   let lap = 0;
   while (lap < laps && tally.torn < wanted) {
-    const { before, after, spot, number, go = () => tapAt(spot), check } = await prepare(lap);
+    const { before, after, spot, number, go = () => tapAt(spot), check, plain } = await prepare(lap);
     await watch();
     const process = pid();
     const cutter = device.cutDuringWrite(waits[lap % waits.length]);
@@ -383,7 +384,7 @@ export async function cutsDuring(laps, wanted, waits, prepare) {
     let isSaid = last.bar !== '';
     tally.deaths += 1;
     tally.shown += number !== undefined && last.number === String(number);
-    const { isIn, isOpen, isTorn, places } = await reopens(`volta ${lap}`, before, after);
+    const { isIn, isOpen, isTorn, places } = await reopens(`volta ${lap}`, before, after, plain);
     if (check) isSaid = check({ what: `volta ${lap}`, isIn, isOpen, places });
     if (isSaid && !isIn) throw new Error(`volta ${lap}: a tela disse "${last.bar}", e o banco não tem a mudança`);
     if (isIn && isOpen) throw new Error(`volta ${lap}: a transação estava aberta, e a mudança ficou`);
@@ -412,16 +413,50 @@ export async function write(field, text) {
   shell(`input keyevent MOVE_END; ${'input keyevent DEL; '.repeat(length)}input text ${text}`);
   await until(`o campo não mostrou ${text}`, async () => (await run(`${field}?.value`)) === text, 5_000);
 }
+/** O que `finds` acha cabe na janela, e o dedo alcança cada um, também acima do teclado. */
+export async function reaches(what, finds) {
+  const wrong = [];
+  for (const [label, find] of finds) {
+    await aim(`${label}, ${what}`, find, true);
+    const bad = await run(`(() => {
+      const [target, open, { offsetTop, height }] = [${find}, top(), visualViewport];
+      const [box, around] = [target.getBoundingClientRect(), open.getBoundingClientRect()];
+      return [(box.left < around.left - 0.5 || box.right > around.right + 0.5) && 'passa da janela', target.scrollWidth > target.clientWidth + 1 && 'está cortado',
+        box.top + box.height / 2 > offsetTop + height && 'está embaixo do teclado', open.scrollWidth > open.clientWidth + 1 && 'a janela rola para o lado'].filter(Boolean).join(', ');
+    })()`);
+    if (bad) wrong.push(`${label}: ${bad}`);
+  }
+  if (wrong.length) throw new Error(`${what}: ${wrong.join('; ')}`);
+}
+/** Escolhe numa das listas da janela. */
+export const select = (label, text) => run(`(() => {
+  const list = [...top().querySelectorAll('.field-label')].find((one) => one.querySelector('span').textContent === ${JSON.stringify(label)}).querySelector('select');
+  const at = [...list.options].findIndex((one) => one.text.includes(${JSON.stringify(text)}));
+  if (at < 0) throw new Error(${JSON.stringify(`sem "${text}" em "${label}"`)} + ': ' + [...list.options].map((one) => one.text).join(', '));
+  list.selectedIndex = at;
+  list.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+})()`);
 export const heading = () => run(`document.querySelector('dialog[open]') ? top().querySelector('h2').textContent : ''`);
 /** Os toques numa janela que acabou de trocar não valem por 600 ms. */
 export const SETTLES = 900;
 // --- Os toques em dobro ---
 
-async function countTaps() {
+export async function countTaps() {
   await run(`(() => {
     window.taps = [];
+    window.handled = [];
     window.tapping ??= addEventListener('pointerdown', (event) => taps.push(Math.round(event.timeStamp)), true) ?? true;
+    // Quando o dedo tocou, e quando a página tratou o clique: ocupada, ela o trata bem depois.
+    window.clicking ??= addEventListener('click', (event) => handled.push([event.timeStamp, performance.now()].map(Math.round)), true) ?? true;
   })()`);
+}
+/** Os cliques, em ms desde que a página tratou o primeiro: quando o dedo tocou, e quando ela os tratou. */
+export async function clickTimes() {
+  const all = await run('handled');
+  if (!all.length) return 'nenhum clique na página';
+  const [, start] = all[0];
+  return `cliques, contados de quando a página tratou o primeiro: ${all.map(([touched, seen]) => `dedo ${touched - start}, página ${seen - start}`).join('; ')}`;
 }
 /** Toca `times` vezes no mesmo ponto. Só vale se o Android tocou depressa. */
 export async function tapFast(what, spot, times, pause) {
@@ -434,16 +469,38 @@ export async function tapFast(what, spot, times, pause) {
   if (taps.at(-1) - taps[0] > 550) throw new device.Unproven(`o Android não tocou depressa: ${what}, a ${gap} ms um do outro`);
   return `${what}: ${times} toques, a até ${gap} ms`;
 }
+/** A janela do Android que recebe os toques. A lista de um campo é outra, por cima da do aplicativo. */
+const front = () => /mCurrentFocus=Window\{(\w+)/.exec(shell('dumpsys window'))?.[1] ?? 'nenhuma';
+/**
+ * Toques em dobro que abrem uma janela, no ponto em que ela põe uma das suas listas. Devolve o que a
+ * página viu e se a lista do Android ficou aberta: os toques que vão para ela não chegam à página.
+ */
+export async function tapOnList(what, spot, times, pause) {
+  await countTaps();
+  const own = front();
+  tapAt(spot, times, pause);
+  await sleep(3_000);
+  const isListOpen = front() !== own;
+  const seen = await run('taps');
+  const note = `${what}: ${times} toques${pause ? ` a cada ${pause * 1_000} ms` : ''}, ${seen.length} na página${seen.length > 1 ? ` em ${seen.at(-1) - seen[0]} ms` : ''}`;
+  return { note, isListOpen, own };
+}
+/** Fecha a lista do Android que o toque abriu. */
+export async function closeList(own) {
+  back();
+  await until('a lista do Android não fechou', () => front() === own, 10_000);
+  await sleep(500);
+}
 /** Os botões com estes nomes, cada um com o que o acha na página. */
 export const named = (...labels) => labels.map((label) => [`"${label}"`, `button(${JSON.stringify(label)})`]);
 /** Onde estão os que existem. */
-const boxes = (labels) => run(`[${named(...labels).map(([, find], at) => `[${JSON.stringify(labels[at])}, ${find}]`).join(', ')}].filter(([, one]) => one).map(([label, one]) => { const { left, top, right, bottom } = one.getBoundingClientRect(); return { label, box: [left, top, right, bottom] }; })`);
-const windows = () => run(`[...document.querySelectorAll('dialog[open]')].map((one) => one.ariaLabel).join(' e ')`);
+export const boxes = (labels) => run(`[${named(...labels).map(([, find], at) => `[${JSON.stringify(labels[at])}, ${find}]`).join(', ')}].filter(([, one]) => one).map(([label, one]) => { const { left, top, right, bottom } = one.getBoundingClientRect(); return { label, box: [left, top, right, bottom] }; })`);
+export const windows = () => run(`[...document.querySelectorAll('dialog[open]')].map((one) => one.ariaLabel).join(' e ')`);
 /** Quantos toques, e quantos segundos entre eles: de uma vez, e no ritmo de um dedo. */
-const RHYTHMS = [[2, 0], [2, 0.08], [2, 0.15], [2, 0.25], [3, 0], [3, 0.12]];
+export const RHYTHMS = [[2, 0], [2, 0.08], [2, 0.15], [2, 0.25], [3, 0], [3, 0.12]];
 /** Os botões da carta, do que faz menos estrago ao que faz mais. */
 const UNDER = ['Fechar', 'Editar', 'Mover', 'Desfazer', 'Remover'];
-const measured = async (...args) => {
+export const measured = async (...args) => {
   try {
     return await tapFast(...args);
   } catch (error) {
@@ -451,6 +508,89 @@ const measured = async (...args) => {
     return error.message;
   }
 };
+/** O que a janela de cima é, o que ela tem escolhido e escrito, e onde está o foco. */
+const calm = () => run(`(() => {
+  const one = document.activeElement;
+  return JSON.stringify({
+    janelas: [...document.querySelectorAll('dialog[open]')].map((one) => one.ariaLabel), título: top().querySelector('h2')?.textContent,
+    botões: [...top().querySelectorAll('button')].filter((one) => one.getClientRects().length).map((one) => (one.ariaLabel ?? one.innerText.trim()) + (one.ariaPressed === 'true' ? ', marcado' : '')).join(', '),
+    campos: [...top().querySelectorAll('input, select')].map(({ value }) => value).join(', '),
+    foco: one.tagName + ' ' + (one.ariaLabel ?? one.innerText ?? '').trim().slice(0, 30),
+  });
+})()`);
+/**
+ * Toques em dobro no que abre uma janela, onde ela põe cada botão, campo e lista: ela fica como um
+ * toque só a deixa. `openers` são os que abrem, pelo nome e pelo que os acha na página: de vários,
+ * cada ponto da janela é tocado uma vez por ritmo, no que estiver por cima dele.
+ */
+export async function opensCalm(openers) {
+  const [notes, wrong, plans] = [[], [], []];
+  const under = await windows();
+  const { rows } = bank();
+  const shutsAll = async () => {
+    for (let left = 4; left && (await windows()) !== under; left -= 1) {
+      back();
+      await sleep(900);
+    }
+    same('as janelas, fechado o que abriu', await windows(), under);
+    await sleep(SETTLES);
+  };
+  const seen = new Set();
+  for (const [what, find] of openers) {
+    const spot = await aim(what, find);
+    const [box, middle] = await run(`(({ left, top, right, bottom }) => [[left, top, right, bottom], [(left + right) / 2, (top + bottom) / 2]])((${find}).getBoundingClientRect())`);
+    tapAt(spot);
+    await until(`${what} não abriu a janela`, async () => (await windows()) !== under, 10_000);
+    await sleep(1_500);
+    const wanted = await calm();
+    const points = (await run(`[...top().querySelectorAll('button, input, select')].flatMap((one) => {
+      const over = one.getBoundingClientRect();
+      const [x, y, right, bottom] = [Math.max(over.left, ${box[0]}), Math.max(over.top, ${box[1]}), Math.min(over.right, ${box[2]}), Math.min(over.bottom, ${box[3]})];
+      const at = [(x + right) / 2, (y + bottom) / 2];
+      if (right - x < 8 || bottom - y < 8 || !one.contains(document.elementFromPoint(...at))) return [];
+      return [{ label: one.ariaLabel ?? (one.innerText.trim() || one.tagName), at }];
+    })`)).filter(({ label }) => !seen.has(label));
+    for (const { label } of points) seen.add(label);
+    await shutsAll();
+    for (const { label, at } of points) {
+      const isOver = await run(`(${find}).contains(document.elementFromPoint(${at.join()}))`);
+      if (isOver) plans.push({ what: `${what}, onde fica "${label}"`, at, wanted });
+      else seen.delete(label);
+    }
+    if (!points.length && openers.length === 1) plans.push({ what: `${what}, sem botão embaixo`, at: middle, wanted });
+  }
+  if (!plans.length) throw new device.Unproven(`nada do que abre fica onde a janela põe um botão: ${openers.map(([what]) => what).join(', ')}`);
+  for (const [times, pause] of [[2, 0.08], [2, 0.2], [3, 0.12]]) {
+    for (const { what, at, wanted } of plans) {
+      const { note, isListOpen, own } = await tapOnList(what, toScreen(...at), times, pause);
+      const bad = [];
+      if (isListOpen) {
+        await shot('sobrou-lista');
+        bad.push('a lista do Android abriu');
+        await closeList(own);
+      }
+      const now = await calm();
+      if (now !== wanted) {
+        await shot('sobrou-ao-abrir');
+        bad.push(`ficou ${now}, e com um toque só fica ${wanted}`);
+      }
+      const { rows: left } = bank();
+      if (JSON.stringify(left) !== JSON.stringify(rows)) bad.push(`O BANCO MUDOU: a barra diz "${await run(BAR)}"`);
+      if (bad.length) wrong.push(`${note}: ${bad.join('; ')}`);
+      else notes.push(note);
+      if (JSON.stringify(left) !== JSON.stringify(rows)) throw new Error(wrong.join('. '));
+      await shutsAll();
+    }
+  }
+  if (wrong.length) throw new Error(`${wrong.join('. ')}. Certos: ${notes.join('; ') || 'nenhum'}`);
+  return notes.join('; ');
+}
+/** As linhas da lista que estão inteiras à vista, como o que abre a carta ampliada. */
+export const linesInSight = async () => (await run(`[...document.querySelectorAll('.line')].filter((line) => {
+  const { top: high, bottom } = line.getBoundingClientRect();
+  return high > 60 && bottom < innerHeight;
+}).map((line) => line.querySelector('.card-name').textContent)`)).map((name) => [`"${name}"`, `${lineOf(name)}?.querySelector('.card-open')`]);
+
 /**
  * O toque que sobra quando uma janela de baixo fecha sobre a carta ampliada. Toques
  * em dobro num valor, no ponto em que ele cobre cada botão da carta: só a mudança do valor pode
