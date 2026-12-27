@@ -35,7 +35,7 @@ def packed(names=(f"{BASE}/sessao.json", f"{BASE}/001-boa/captura.json", f"{BASE
 
 class NamesTest(unittest.TestCase):
     def test_rounds(self):
-        for name, is_known in (("ensaio", True), ("teste", True), ("novas", True), ("outra", False)):
+        for name, is_known in (("ensaio", True), ("teste", True), ("novas", True), ("clara", True), ("outra", False)):
             self.assertEqual(is_known, bool(recebe.ENTRY.fullmatch(f"{name}-20261227-100000/037-boa/ao-vivo-10.jpg")), name)
 
 

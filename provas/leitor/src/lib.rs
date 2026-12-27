@@ -2,6 +2,7 @@
 //!
 //! Quem decide que carta é são as regras do núcleo (`grimorio_core::scan`). A imagem não sai daqui.
 
+mod engine;
 mod find;
 mod image;
 mod lines;
@@ -13,35 +14,20 @@ mod tests;
 mod watch;
 
 use std::fmt;
-use std::sync::Arc;
 
-use rten::{RunOptions, ThreadPool};
-
+pub use engine::Lane;
 pub use find::{find_card, guide};
 pub use image::{Homography, Image, Point, Quad, Smooth};
 pub use read::{Part, Reader, Reading, Spot};
 pub use session::{Session, Shot, Step};
 pub use watch::{Change, Look, View, Watcher, alike, name_in};
 
-/// Uma fila de trabalho das redes. Nome e rodapé andam cada um na sua.
-#[derive(Debug, Clone)]
-pub struct Lane(Arc<ThreadPool>);
-
-impl Lane {
-    pub fn new(threads: usize) -> Self {
-        Self(Arc::new(ThreadPool::with_num_threads(threads)))
-    }
-    fn options(&self) -> Option<RunOptions> {
-        Some(RunOptions::default().with_thread_pool(Some(Arc::clone(&self.0))))
-    }
-}
-
 #[derive(Debug)]
 pub enum Fault {
     /// O arquivo da rede não abriu.
-    Load(rten::LoadError),
+    Load(String),
     /// A rede não rodou.
-    Run(rten::RunError),
+    Run(String),
     /// A rede devolveu outra coisa.
     Shape,
     /// Uma expressão de busca não compilou.
@@ -67,16 +53,6 @@ impl fmt::Display for Fault {
 
 impl std::error::Error for Fault {}
 
-impl From<rten::LoadError> for Fault {
-    fn from(error: rten::LoadError) -> Self {
-        Self::Load(error)
-    }
-}
-impl From<rten::RunError> for Fault {
-    fn from(error: rten::RunError) -> Self {
-        Self::Run(error)
-    }
-}
 impl From<regex::Error> for Fault {
     fn from(error: regex::Error) -> Self {
         Self::Pattern(error)

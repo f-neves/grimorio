@@ -4,9 +4,8 @@ use std::time::{Duration, Instant};
 
 use grimorio_core::scan::TextLine;
 use regex::Regex;
-use rten::{Model, Value};
-use rten_tensor::prelude::*;
 
+use crate::engine::Net;
 use crate::find::{find_card, guide};
 use crate::image::{Homography, Image, Point, Quad, Smooth};
 use crate::lines::{Line, Zone, lines};
@@ -45,6 +44,12 @@ const AFTER_MM: f64 = 6.0;
 const NEAR_MM: f64 = 5.0;
 /// Altura do recorte que a rede de leitura recebe.
 const TALL: usize = 48;
+/// A menor largura dele. Um recorte mais curto é completado.
+const NARROW: usize = 320;
+/// As larguras que mais aparecem com `WIDE_STEP`.
+const WIDTHS: [usize; 3] = [NARROW, 480, 640];
+/// Um motor que monta um plano por tamanho pede poucos tamanhos: a largura sobe até o degrau.
+const WIDE_STEP: usize = if cfg!(feature = "tract") { 160 } else { 1 };
 
 /// Onde está a carta.
 #[derive(Debug, Clone, Copy, Default)]
@@ -105,8 +110,8 @@ impl Patterns {
 
 /// As duas redes e o que elas precisam. Serve a mais de uma thread ao mesmo tempo.
 pub struct Reader {
-    finder: Model,
-    reader: Model,
+    finder: Net,
+    reader: Net,
     letters: Vec<String>,
     patterns: Patterns,
 }
@@ -130,8 +135,8 @@ impl Reader {
         );
         table.push(" ".to_owned());
         Ok(Self {
-            finder: Model::load(finder)?,
-            reader: Model::load(reader)?,
+            finder: Net::load(finder, &[NAME, FOOT, LOW_NAME].map(Zone::size))?,
+            reader: Net::load(reader, &WIDTHS.map(|wide| [TALL, wide]))?,
             letters: table,
             patterns: Patterns::new()?,
         })
@@ -327,7 +332,7 @@ impl Reader {
         if cut.channels != 3 {
             return Err(Fault::Colors);
         }
-        let wide = cut.width.max(320);
+        let wide = cut.width.max(NARROW).next_multiple_of(WIDE_STEP);
         let mut input = vec![0f32; 3 * TALL * wide];
         for (y, line) in cut.data.chunks_exact(cut.width * 3).enumerate() {
             for (x, dot) in line.as_chunks::<3>().0.iter().enumerate() {
@@ -336,19 +341,13 @@ impl Reader {
                 }
             }
         }
-        let input = Value::from_shape([1, 3, TALL, wide], input).map_err(|_| Fault::Shape)?;
-        let out = self
-            .reader
-            .run_one(input.into(), lane.options())?
-            .into_tensor::<f32>()
-            .ok_or(Fault::Shape)?;
-        let classes = out.shape().last().copied().unwrap_or(0);
+        let out = self.reader.run([TALL, wide], input, lane)?;
+        let classes = out.last;
         if classes != self.letters.len() {
             return Err(Fault::Shape);
         }
-        let out = out.into_data();
         let (mut text, mut sum, mut count, mut before) = (String::new(), 0.0, 0u16, 0);
-        for step in out.chunks_exact(classes) {
+        for step in out.data.chunks_exact(classes) {
             let (best, sure) =
                 step.iter().enumerate().fold(
                     (0, f32::MIN),

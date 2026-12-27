@@ -1,7 +1,7 @@
 # Prova do leitor de cartas: achar, recortar, ler e decidir, tudo em Rust (tarefa 017).
 # Tem workspace próprio e não entra no programa (ADR 0002).
 [workspace]
-members = [".", "regua"]
+members = [".", "regua", "aparelho"]
 resolver = "3"
 
 [package]
@@ -11,11 +11,18 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
+[features]
+default = ["rten"]
+rten = ["dep:rten", "dep:rten-tensor"]
+# O outro motor: `--no-default-features --features tract`.
+tract = ["dep:tract-onnx"]
+
 [dependencies]
 grimorio-core = { path = "../../crates/grimorio-core", default-features = false }
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode-perl"] }
-rten = "=0.28.0"
-rten-tensor = "=0.28.0"
+rten = { version = "=0.28.0", optional = true }
+rten-tensor = { version = "=0.28.0", optional = true }
+tract-onnx = { version = "=0.23.12", optional = true }
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -23,3 +30,4 @@ unsafe_code = "forbid"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+strip = true

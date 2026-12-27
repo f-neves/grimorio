@@ -250,6 +250,21 @@ class SessionTest {
     }
 
     @Test
+    fun `mesa clara tem a receita da troca e leva o teste do leitor na copia`() {
+        val light = Session.start(temp.root, Round.LIGHT, Recipe.FULL, disk)
+        assertEquals(listOf(4, 3), light.piles.map { it.size })
+        assertEquals(listOf(Recipe.FULL, Recipe.SWAP), listOf(4, 5).map { light.recipe(it) })
+        take(1, "clara", light)
+        Session.reading(temp.root).writeText("tempos e textos")
+        fun names(of: Session) = of.pack(good, java.io.ByteArrayOutputStream()) {}.map { it.name.substringAfter("/") }
+        assertTrue("leitura.txt" in names(light))
+        take(1, "das 120")
+        assertTrue("leitura.txt" !in names(session))
+        // O arquivo do teste ao lado das pastas não confunde quem abre as sessões.
+        assertEquals(1, Session.open(temp.root, Round.LIGHT, disk)!!.countTaken(good))
+    }
+
+    @Test
     fun `dois toques seguidos nao trocam a carta da foto`() {
         val desk = Desk(1)
         assertNull("a câmera ainda abre", desk.take())

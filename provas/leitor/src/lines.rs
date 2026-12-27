@@ -1,7 +1,6 @@
 //! As linhas de texto de uma faixa da carta, pela rede que as acha (PP-OCRv6 tiny).
 
-use rten::{Model, Value};
-
+use crate::engine::Net;
 use crate::image::{Homography, Image, Point, Quad, Smooth};
 use crate::shape::{Dot, bounds, contours, hull, smallest_rect};
 use crate::{Fault, Lane};
@@ -22,6 +21,13 @@ pub(crate) struct Zone {
     pub(crate) y: f64,
     pub(crate) width: f64,
     pub(crate) height: f64,
+}
+
+impl Zone {
+    /// A altura e a largura da faixa que a rede recebe.
+    pub(crate) fn size(self) -> [usize; 2] {
+        [self.height, self.width].map(|mm| (mm * SCALE / 32.0).round_ties_even() as usize * 32)
+    }
 }
 
 /// Uma linha achada: os cantos no quadro, a proporção e o lugar na carta, em milímetros.
@@ -103,7 +109,7 @@ impl Line {
 
 /// As linhas da faixa, de cima para baixo.
 pub(crate) fn lines(
-    net: &Model,
+    net: &Net,
     lane: &Lane,
     img: &Image,
     card: &Quad,
@@ -112,8 +118,7 @@ pub(crate) fn lines(
     if img.channels != 3 {
         return Err(Fault::Colors);
     }
-    let side = |mm: f64| (mm * SCALE / 32.0).round_ties_even() as usize * 32;
-    let (width, height) = (side(zone.width), side(zone.height));
+    let [height, width] = zone.size();
     let square = [
         Point::new(0.0, 0.0),
         Point::new(1.0, 0.0),
@@ -167,7 +172,7 @@ pub(crate) fn lines(
 }
 
 /// Passa a faixa pela rede: um número por ponto, de 0 a 1.
-fn run(net: &Model, lane: &Lane, patch: &Image) -> Result<Vec<f32>, Fault> {
+fn run(net: &Net, lane: &Lane, patch: &Image) -> Result<Vec<f32>, Fault> {
     // As médias da rede. Ela foi treinada com o azul primeiro.
     const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
     const SPREAD: [f32; 3] = [0.229, 0.224, 0.225];
@@ -182,10 +187,7 @@ fn run(net: &Model, lane: &Lane, patch: &Image) -> Result<Vec<f32>, Fault> {
                 .map(|&v| (f32::from(v) / 255.0 - MEAN[c]) / SPREAD[c]),
         );
     }
-    let input =
-        Value::from_shape([1, 3, patch.height, patch.width], input).map_err(|_| Fault::Shape)?;
-    let out = net.run_one(input.into(), lane.options())?;
-    let out = out.into_tensor::<f32>().ok_or(Fault::Shape)?.into_data();
+    let out = net.run([patch.height, patch.width], input, lane)?.data;
     if out.len() == patch.width * patch.height {
         Ok(out)
     } else {

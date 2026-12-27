@@ -63,8 +63,8 @@ class Session private constructor(private val folder: File, private var info: JS
         Pile.restore((0 until list.length()).map(list::getJSONObject).map { it.getString("key") to it.getInt("size") })
     }
 
-    /** A receita desta carta: a da sessão, menos nos grupos em que a carta se inclina. */
-    fun recipe(card: Int) = if (place(card).first.isTilted) Recipe.TILT else recipe
+    /** A receita desta carta: a da sessão, menos nos grupos que têm a deles. */
+    fun recipe(card: Int) = place(card).first.recipe ?: recipe
 
     var second: Condition?
         get() = info.optString("second").takeIf { it.isNotEmpty() }?.let(Condition::of)
@@ -249,6 +249,9 @@ class Session private constructor(private val folder: File, private var info: JS
     /** O resultado do Medir tempos. Vai junto na cópia. */
     val timings = File(folder, "tempos.txt")
 
+    /** O resultado do Testar o leitor não é de sessão nenhuma. Vai junto na cópia da mesa clara, que é da mesma versão. */
+    private val reading = reading(checkNotNull(folder.parentFile?.parentFile))
+
     private fun filesOf(condition: Condition) =
         list(folder).filter { it.name.substringBefore('.').endsWith("-${condition.key}") && !it.name.startsWith(OLD) && !it.name.startsWith(LEFT) }
             .flatMap { if (it.isDirectory) list(it) else listOf(it) }
@@ -264,10 +267,12 @@ class Session private constructor(private val folder: File, private var info: JS
         var done = 0L
         ZipOutputStream(out.buffered(1 shl 16)).use { zip ->
             zip.setLevel(Deflater.NO_COMPRESSION)
-            // Só os tempos podem faltar. Uma foto que sumiu entre a lista e a leitura interrompe a cópia.
-            val files = listOf(File(folder, INFO)) + listOf(timings).filter { it.exists() } + filesOf(condition).sorted()
+            // Só os tempos e o teste do leitor podem faltar. Uma foto que sumiu entre a lista e a leitura interrompe a cópia.
+            val files = listOf(File(folder, INFO)) + listOf(timings).filter { it.exists() } +
+                listOf(reading).filter { round == Round.LIGHT && it.exists() } + filesOf(condition).sorted()
             for (file in files) {
-                val entry = ZipEntry("${round.key}-${folder.name}/${file.relativeTo(folder).invariantSeparatorsPath}")
+                val inside = if (file == reading) file.name else file.relativeTo(folder).invariantSeparatorsPath
+                val entry = ZipEntry("${round.key}-${folder.name}/$inside")
                 zip.putNextEntry(entry)
                 file.inputStream().use { it.copyTo(zip, 1 shl 16) }
                 zip.closeEntry()
@@ -346,6 +351,9 @@ class Session private constructor(private val folder: File, private var info: JS
     }
 
     companion object {
+        /** Onde fica o resultado do Testar o leitor, ao lado das pastas das sessões. */
+        fun reading(root: File) = File(root, "leitura.txt")
+
         private const val INFO = "sessao.json"
         private const val RECORD = "captura.json"
         private const val PHOTO = "foto.jpg"

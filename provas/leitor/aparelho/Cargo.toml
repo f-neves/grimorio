@@ -1,0 +1,21 @@
+[package]
+name = "aparelho"
+description = "Mede no celular o leitor inteiro: do quadro ao nome e ao rodapé."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "leitura"
+path = "src/main.rs"
+
+[features]
+default = ["rten"]
+rten = ["leitor/rten"]
+tract = ["leitor/tract"]
+
+[dependencies]
+leitor = { path = "..", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"

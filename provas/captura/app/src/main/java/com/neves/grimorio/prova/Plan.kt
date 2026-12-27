@@ -4,16 +4,19 @@ package com.neves.grimorio.prova
  * O ensaio e o teste são gravações separadas, cada uma na sua pasta: uma não mexe na outra.
  * O ensaio é curto, para conferir no computador se as fotos servem antes de gastar uma tarde.
  */
-enum class Round(val key: String, val title: String, val cards: Int, val halves: Int) {
+enum class Round(val key: String, val title: String, val cards: Int, val halves: Int, val inGroups: Boolean = false) {
     PILOT("ensaio", "Ensaio", 8, 1),
     TEST("teste", "Teste", BuildConfig.CARDS, 2),
 
     /** Só o que faltou nas 120, em grupos que se pulam. Fica na pasta dela e não abre as outras. */
-    FRESH("novas", "Fotos novas", 40, 1),
+    FRESH("novas", "Fotos novas", 40, 1, inGroups = true),
+
+    /** O que as 120 não têm: carta em cima de uma mesa clara, e a mão trocando a carta. */
+    LIGHT("clara", "Mesa clara", 7, 1, inGroups = true),
 }
 
-/** Um grupo de cartas do mesmo tipo, passadas em seguida. `share` é a parte em 120. */
-class Pile(val key: String, val title: String, val hint: String, private val share: Int, val isTilted: Boolean = false) {
+/** Um grupo de cartas do mesmo tipo, passadas em seguida. `share` é a parte em 120; `recipe`, a do grupo, se não for a da sessão. */
+class Pile(val key: String, val title: String, val hint: String, private val share: Int, val recipe: Recipe? = null) {
     var size = 0
         private set
 
@@ -37,10 +40,19 @@ class Pile(val key: String, val title: String, val hint: String, private val sha
             Pile("the-list", "The List", "As que têm um símbolo pequeno no canto de baixo, à esquerda.", 4),
             Pile("promo-new", "Promos", "De pré-lançamento, com carimbo ou de loja.", 4),
             Pile("double-face", "Dupla face", "Só a frente.", 4),
-            Pile("tilted", "Com reflexo no nome", "Dentro do sleeve, com a luz batendo em cima do nome. Toque em Capturar e incline a carta devagar, de um lado para o outro, até o aviso de gravada.", 4, isTilted = true),
+            Pile("tilted", "Com reflexo no nome", "Dentro do sleeve, com a luz batendo em cima do nome. Toque em Capturar e incline a carta devagar, de um lado para o outro, até o aviso de gravada.", 4, recipe = Recipe.TILT),
         )
 
-        fun plan(round: Round) = if (round == Round.FRESH) fresh().onEach { it.size = it.share } else plan(round.cards)
+        private fun light() = listOf(
+            Pile("light-table", "Em cima de algo claro", "Ponha uma folha branca, ou outra coisa bem clara, embaixo da carta. Quatro cartas diferentes.", 4),
+            Pile("swap", "A mão trocando a carta", "Deixe uma carta na moldura e outra do lado. Toque em Capturar e, com a mão, tire a primeira e ponha a segunda. São três trocas.", 3, recipe = Recipe.SWAP),
+        )
+
+        fun plan(round: Round) = when (round) {
+            Round.FRESH -> fresh().onEach { it.size = it.share }
+            Round.LIGHT -> light().onEach { it.size = it.share }
+            else -> plan(round.cards)
+        }
 
         /** Reparte `total` cartas entre as pilhas, na proporção de cada uma. As sobras vão às maiores. */
         fun plan(total: Int): List<Pile> {
@@ -54,7 +66,7 @@ class Pile(val key: String, val title: String, val hint: String, private val sha
 
         /** As pilhas como estavam quando a gravação começou, mesmo que uma versão nova as reparta de outro jeito. */
         fun restore(sizes: List<Pair<String, Int>>): List<Pile> {
-            val known = (all() + fresh()).associateBy { it.key }
+            val known = (all() + fresh() + light()).associateBy { it.key }
             return sizes.map { (key, size) -> known.getValue(key).also { it.size = size } }
         }
     }
@@ -109,6 +121,9 @@ enum class Recipe(
 
     /** A carta se mexe de propósito: mais quadros ao vivo, e nenhuma espera pelo foco. */
     TILT("inclinando", 10, 375, 0, false, 0, 14_000_000),
+
+    /** Seis segundos de quadros ao vivo, com a mão tirando uma carta e pondo a outra. */
+    SWAP("trocando", 20, 300, 0, false, 0, 24_000_000),
     ;
 
     companion object {

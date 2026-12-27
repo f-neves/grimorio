@@ -5,10 +5,15 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
+[features]
+default = ["rten"]
+rten = ["leitor/rten"]
+tract = ["leitor/tract"]
+
 [dependencies]
 grimorio-core = { path = "../../../crates/grimorio-core" }
 grimorio-store = { path = "../../../crates/grimorio-store" }
-leitor = { path = ".." }
+leitor = { path = "..", default-features = false }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 

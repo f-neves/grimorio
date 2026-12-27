@@ -3,7 +3,6 @@ package com.neves.grimorio.prova
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.os.Build
-import android.os.PowerManager
 import androidx.camera.core.ImageProxy
 import org.json.JSONObject
 import org.opencv.android.OpenCVLoader
@@ -16,7 +15,6 @@ import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 import java.io.File
 import java.io.OutputStream
-import java.util.concurrent.TimeUnit
 
 /**
  * Mede neste aparelho o que o produto faria: achar a carta, recortar, ler e procurar a arte.
@@ -33,7 +31,7 @@ class Timing(private val context: Context, private val session: Session, private
         try {
             line("PROVA CAPTURA, TEMPOS")
             line("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} · ${Runtime.getRuntime().availableProcessors()} núcleos · ${BuildConfig.VERSION_NAME}")
-            line("calor antes: ${heat()}")
+            line("calor antes: ${heat(context)}")
             measure("Câmera com busca do contorno") { stream() }
             measure("Contorno e recortes") { crops() }
             // Ida e volta (A B C C B A): se o celular esquentar no caminho, o atraso cai igual em todos.
@@ -47,7 +45,7 @@ class Timing(private val context: Context, private val session: Session, private
                 measure("Rede da arte, ${runner.name}") { net(runner, "arte", CARDS, CARD, 10) }
             }
             for (vectors in listOf(49_423, 100_000)) measure("Busca em $vectors artes") { meter(RTEN, 1, "busca", "$vectors", "30") }
-            line("calor depois: ${heat()}")
+            line("calor depois: ${heat(context)}")
             line("Tempos em ms. pico_kb é a memória só daquele passo.")
             return report.toString().also { text -> session.timings.writeSynced { it.write(text.toByteArray()) } }
         } finally {
@@ -59,7 +57,7 @@ class Timing(private val context: Context, private val session: Session, private
         tell(name)
         // Um respiro entre os passos, e o calor de cada um: diferença de motor não é diferença de calor.
         Thread.sleep(PAUSE_MS)
-        val before = heat()
+        val before = heat(context)
         line("$name: " + runCatching(job).getOrElse { "NÃO RODOU, ${it.message ?: it}" } + " calor=$before")
     }
 
@@ -125,19 +123,8 @@ class Timing(private val context: Context, private val session: Session, private
     }
 
     private fun meter(engine: String, threads: Int, vararg args: String): String {
-        val program = File(context.applicationInfo.nativeLibraryDir, engine).path
-        val output = File(work, "saida.txt")
-        val process = ProcessBuilder(program, *args).redirectErrorStream(true).redirectOutput(output)
-            // O rten não olha o RAYON_NUM_THREADS. O medidor diz quantas threads houve de fato.
-            .apply { environment()["RTEN_NUM_THREADS"] = "$threads" }
-            .start()
-        if (!process.waitFor(240, TimeUnit.SECONDS)) {
-            process.destroyForcibly()
-            error("passou de 4 minutos")
-        }
-        val text = output.readText().trim()
-        check(process.exitValue() == 0) { text.ifEmpty { "saída ${process.exitValue()}" } }
-        return text
+        // O rten não olha o RAYON_NUM_THREADS. O medidor diz quantas threads houve de fato.
+        return runTool(context, work, engine, *args, more = mapOf("RTEN_NUM_THREADS" to "$threads"))
     }
 
     /** Um arquivo da captura, em cinza e em pé. */
@@ -179,12 +166,6 @@ class Timing(private val context: Context, private val session: Session, private
         }
         gray.release()
         repeat(3) { out.write(bytes) }
-    }
-
-    private fun heat(): String {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "este Android não informa"
-        val status = context.getSystemService(PowerManager::class.java).currentThermalStatus
-        return listOf("nenhum", "leve", "moderado", "alto", "crítico", "emergência", "desligando").getOrElse(status) { "$status" }
     }
 
     private inline fun took(job: () -> Unit): Double {

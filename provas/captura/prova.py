@@ -2,8 +2,8 @@
 
     python prova.py <captura-8.apk> <captura-8-seguinte.apk> <nuvem.apk> <pasta de saída> <parte>
 
-As partes são as de STEPS. As que instalam por cima (por-cima-3 e por-cima-4) pedem ao lado do
-primeiro APK os das versões 3 e 4, montados para 120 cartas: captura-3-assinado.apk e -4.
+As partes são as de STEPS. As que instalam por cima (por-cima-3, -4 e -5) pedem ao lado do
+primeiro APK os das versões 3, 4 e 5, montados para 120 cartas: captura-3-assinado.apk e os outros.
 
 As partes são independentes, e cada uma vai num emulador, para acabarem mais cedo.
 
@@ -26,10 +26,15 @@ ROOT = f"/data/data/{PACKAGE}/files/capturas/teste"
 PILOT = ROOT.replace("teste", "ensaio")
 FRESH = ROOT.replace("teste", "novas")
 FRESH_CARDS = 40
+LIGHT = ROOT.replace("teste", "clara")
+LIGHT_CARDS = 7
+READING = f"/data/data/{PACKAGE}/files/capturas/leitura.txt"
 # A primeira carta de cada grupo das fotos novas, e quantas ele tem.
 GROUPS = [(1, 10), (11, 4), (15, 10), (25, 4), (29, 4), (33, 4), (37, 4)]
 CARDS = 8
 # As imagens dos cartazes em volta da câmera do emulador (cena.sh).
+# Onde estão as fotos que a versão nova não pode mexer. Com a versão 5, também as fotos novas.
+PLACES = [ROOT, PILOT]
 SIDES = [Path(os.environ["ANDROID_HOME"]) / f"emulator/resources/lado{at}.png" for at in range(8)]
 SMALL_KINDS = ["live"] * 3 + ["high"] * 2 + ["photo"]
 FULL_KINDS = ["live"] * 5 + ["high"] * 3 + ["photo"]
@@ -540,6 +545,53 @@ def times():
     return "\n    " + result.replace("\n", "\n    ")
 
 
+def with_card(path):
+    """Um quadro com uma carta desenhada, clara em fundo escuro, deitado como o sensor o entrega."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    frame = Image.new("RGB", (960, 1280), (40, 44, 48))
+    draw = ImageDraw.Draw(frame)
+    left, top, mm = 180, 221, 9.52
+    draw.rectangle((left, top, left + 63 * mm, top + 88 * mm), fill=(225, 222, 214))
+    draw.rectangle((left + 4 * mm, top + 12 * mm, left + 59 * mm, top + 48 * mm), fill=(120, 90, 70))
+    for text, x, y, size in (("Lightning Bolt", 4, 4, 42), ("R 0079", 3, 80, 22), ("SOS EN", 3, 83.5, 22)):
+        draw.text((left + x * mm, top + y * mm), text, fill="black", font=ImageFont.load_default(size))
+    frame.transpose(Image.ROTATE_90).save(path, quality=95)
+
+
+def reads(is_drawn=True):
+    """Testar o leitor: os dois motores rodam e leem o mesmo. O relógio do emulador não vale."""
+    if is_drawn:
+        with_card(out / "carta.jpg")
+        adb("push", str(out / "carta.jpg"), "/data/local/tmp/carta.jpg")
+        root(f"cat /data/local/tmp/carta.jpg > {session_folder()}/001-boa/ao-vivo-2.jpg")
+    # De novo, para sair da tela em que a prova anterior ficou.
+    shell(f"am force-stop {PACKAGE}")
+    launch()
+    tap("Testar o leitor")
+    wait("Começar o teste")
+    shot("16-leitor")
+    tap("Começar o teste")
+    wait("Testando o leitor")
+    shell("input keyevent BACK")
+    need(find("Testando o leitor"), "o Voltar fechou o teste no meio")
+    wait("Copiar resultado", timeout=1800)
+    shot("17-leitor-pronto")
+    result = root(f"cat {READING}")
+    (out / "leitura.txt").write_text(result, encoding="utf-8")
+    need("NÃO RODOU" not in result, result)
+    runs = re.findall(r"^(?:frio|uso|depois do uso), (?:rten|tract), \d threads: calor=[\d.]+°C.*carga=\d+ primeira=\d+/\d+ .*pico_kb=\d+$", result, re.M)
+    need(len(runs) == 14, f"esperava 14 medidas, e há {len(runs)}: {result}")
+    if is_drawn:
+        need(re.search(r"^texto 1: Lightning Bolt // .*(SOS EN.*0079|0079.*SOS EN)", result, re.M), f"não leu a carta desenhada: {result}")
+        need(not re.search(r"^DIFERENTE .*: texto 1:", result, re.M), f"os motores leram diferente a carta desenhada: {result}")
+    left = root(f"ls /data/data/{PACKAGE}/no_backup")
+    need("leitura" not in left, f"os quadros abertos ficaram no celular: {left}")
+    tap("Voltar ao começo")
+    wait("Prova Captura")
+    return "\n    " + result.replace("\n", "\n    ")
+
+
 def pilot():
     """O ensaio não mexe no teste: grava, copia, recebe um APK por cima e é apagado, e o teste fica."""
     sums = f"find {ROOT} -type f | sort | xargs md5sum"
@@ -764,8 +816,9 @@ def only_wifi():
 
 
 def old_photos():
-    """As 120 e as do ensaio: nome, tamanho, data e soma de cada arquivo."""
-    return root(f"find {ROOT} {PILOT} -type f | sort | xargs stat -c %n:%s:%Y; find {ROOT} {PILOT} -type f | sort | xargs md5sum")
+    """As que já estavam no celular: nome, tamanho, data e soma de cada arquivo."""
+    places = " ".join(PLACES)
+    return root(f"find {places} -type f | sort | xargs stat -c %n:%s:%Y; find {places} -type f | sort | xargs md5sum")
 
 
 def with_120(version):
@@ -809,19 +862,28 @@ def with_120(version):
     wait(r"120 cartas gravadas, .*")
     need(not find(r"ATENÇÃO: cartas com problema.*"), words())
     shot("30-antiga")
+    shell("input keyevent BACK")
+    extra = 0
+    if version == 5:
+        # As fotos novas no meio: duas gravadas, e o resto por fazer.
+        PLACES.append(FRESH)
+        opens_fresh()
+        capture(1, FRESH_CARDS)
+        capture(2, FRESH_CARDS)
+        extra = 2
     shell(f"am force-stop {PACKAGE}")
     kept = old_photos()
     count = len([line for line in kept.splitlines() if "captura.json" in line]) // 2
-    need(count == 128, f"há {count} registros, e não 128")
+    need(count == 128 + extra, f"há {count} registros, e não {128 + extra}")
     return f"{len(kept.splitlines()) // 2} arquivos da versão {version}"
 
 
 def on_top():
-    """A 5 por cima da antiga: as 120 iguais, e o aplicativo as abre."""
+    """A 6 por cima da antiga: as fotos iguais, e o aplicativo as abre."""
     version = lambda: int(re.search(r"versionCode=(\d+)", shell(f"dumpsys package {PACKAGE}")).group(1))
     old = version()
     need("Success" in adb("install", "-r", str(apk)), "não instalou por cima")
-    need(version() == 5 > old, f"a versão era {old} e é {version()}")
+    need(version() == 6 > old, f"a versão era {old} e é {version()}")
     need(old_photos() == kept, "instalar por cima mexeu nas 120")
     launch()
     shot("31-comeco")
@@ -833,12 +895,17 @@ def on_top():
     wait(r"8 cartas gravadas, .*")
     need(find(r"O ensaio está pronto.*"), words())
     shell("input keyevent BACK")
+    if FRESH in PLACES:
+        tap("Abrir as fotos novas")
+        wait(r"2 cartas gravadas, .*")
+        wait(r"faltam até 38 cartas\.")
+        shell("input keyevent BACK")
     same_120()
-    return f"de {old} para 5"
+    return f"de {old} para 6"
 
 
 def same_120():
-    need(old_photos() == kept, "as 120 mudaram")
+    need(old_photos() == kept, "as fotos que já estavam no celular mudaram")
 
 
 def fresh_folder():
@@ -918,30 +985,58 @@ def redoes_skipped():
     same_120()
 
 
-def packs_fresh(expected):
-    """A cópia só leva a sessão nova, com nome próprio."""
+def light():
+    """A mesa clara: quatro cartas e três trocas, com vinte quadros em cada troca."""
+    tap("Abrir a mesa clara")
+    tap("Começar")
+    wait(r"Em cima de algo claro: até 4 cartas")
+    shot("42-clara")
+    for card in range(1, 5):
+        capture(card, LIGHT_CARDS)
+    wait(r".*grupo pronto")
+    tap("Próximo grupo")
+    wait(r"A mão trocando a carta: até 3 cartas")
+    shot("43-troca")
+    took = [capture(card, LIGHT_CARDS) for card in (5, 6, 7)]
+    wait(r".*grupo pronto")
+    tap("Terminar a mesa clara")
+    wait(r"A mesa clara está pronta\..*")
+    need(find(r"7 cartas gravadas, .*"), words())
+    folder = f"{LIGHT}/{root(f'ls {LIGHT}').strip()}"
+    kinds = [[f["kind"] for f in json.loads(root(f"cat {folder}/{card:03d}-boa/captura.json"))["files"]] for card in (2, 5)]
+    need(kinds == [FULL_KINDS, ["live"] * 20 + ["photo"]], f"gravou {kinds}")
+    same_120()
+    return f"média de {sum(took) / len(took):.1f} s por troca"
+
+
+def packs_fresh(expected, key="novas"):
+    """A cópia só leva a sessão nova, com nome próprio. A da mesa clara leva também o teste do leitor."""
     tap("Preparar para copiar")
     wait(r"(?i)save", timeout=60)
     shot("38-pasta")
     tap(r"(?i)save")
     wait("Cópia pronta e conferida", timeout=180)
-    wait(r"prova-captura-novas\.zip")
+    wait(rf"prova-captura-{key}\.zip")
     shot("39-copiada")
     place = root("find /sdcard/ -name prova-captura-*.zip").splitlines()
-    need(len(place) == 1 and place[0].endswith("prova-captura-novas.zip"), f"achei {place}")
+    need(len(place) == 1 and place[0].endswith(f"prova-captura-{key}.zip"), f"achei {place}")
     root(f"cp {place[0]} /data/local/tmp/copia.zip && chmod 644 /data/local/tmp/copia.zip")
     adb("pull", "/data/local/tmp/copia.zip", str(out / "copia.zip"))
     with zipfile.ZipFile(out / "copia.zip") as copy:
         need(copy.testzip() is None, "o arquivo está estragado")
         names = copy.namelist()
         records = [json.loads(copy.read(n)) for n in names if n.endswith("/captura.json")]
-        need(all(n.startswith("novas-") for n in names), f"entrou outra coisa: {names[:5]}")
+        need(all(n.startswith(f"{key}-") for n in names), f"entrou outra coisa: {names[:5]}")
         need(len(records) == expected, f"vieram {len(records)} capturas")
-        folder = fresh_folder()
+        place = FRESH.replace("novas", key)
+        folder = f"{place}/{root(f'ls {place}').strip()}"
+        need([n.split("/", 1)[1] for n in names].count("leitura.txt") == (key == "clara"), f"o teste do leitor: {names[:5]}")
         here = dict(reversed(line.split(None, 1)) for line in root(f"find {folder} -type f | sort | xargs md5sum").splitlines())
         # O registro da sessão muda depois da cópia, quando ela é anotada.
         for name in names:
-            if not name.endswith("sessao.json"):
+            if name.endswith("/leitura.txt"):
+                need(copy.read(name).decode().strip() == (out / "leitura.txt").read_text(encoding="utf-8").strip(), "o teste do leitor saiu diferente")
+            elif not name.endswith("sessao.json"):
                 need(here[f"{folder}/{name.split('/', 1)[1]}"] == hashlib.md5(copy.read(name)).hexdigest(), f"{name} saiu diferente")
     tap("Voltar")
     wait(r".* Já copiada\.")
@@ -1078,6 +1173,8 @@ STEPS = {
         ("volta ao começo", lambda: tap("Parar por agora")),
         ("mede os tempos", times),
         ("os dois motores nos 256 números", engines_agree),
+        ("testa o leitor", reads),
+        ("volta ao teste", lambda: tap("Abrir o teste")),
         ("ensaio, troca de APK e teste separados", pilot),
         ("registro estragado não vira começo", broken_session),
         ("sem queda, e a rede", quiet),
@@ -1092,7 +1189,7 @@ STEPS = {
     ],
     "por-cima-3": [
         ("120 gravadas na versão 3", lambda: with_120(3)),
-        ("a 5 por cima, e as 120 iguais", on_top),
+        ("a 6 por cima, e as fotos iguais", on_top),
         ("grupos pulados e pela metade", skips_groups),
         ("carta de grupo pulado, gravada depois", redoes_skipped),
         ("copia só as novas", lambda: packs_fresh(4)),
@@ -1100,11 +1197,20 @@ STEPS = {
     ],
     "por-cima-4": [
         ("120 gravadas na versão 4", lambda: with_120(4)),
-        ("a 5 por cima, e as 120 iguais", on_top),
+        ("a 6 por cima, e as fotos iguais", on_top),
         ("falta de espaço", fresh_no_space),
         ("fechado durante a gravação", fresh_killed),
         ("a sessão inteira", whole_fresh),
         ("copia só as novas", lambda: packs_fresh(40)),
+        ("sem queda, e a rede", quiet),
+    ],
+    "por-cima-5": [
+        ("120 e duas das novas gravadas na versão 5", lambda: with_120(5)),
+        ("a 6 por cima, e as fotos iguais", on_top),
+        ("testa o leitor nas fotos que já havia", lambda: reads(is_drawn=False)),
+        ("as fotos continuam iguais", same_120),
+        ("mesa clara", light),
+        ("copia só a mesa clara, com o teste do leitor", lambda: packs_fresh(7, "clara")),
         ("sem queda, e a rede", quiet),
     ],
     # À parte: a cena do emulador guarda o primeiro QR, e um segundo envio leria o velho.
