@@ -466,6 +466,8 @@ fn a_card_that_was_not_read_may_be_read_later() {
     batch.decide(1, decision(Outcome::NoAnswer));
     let state = batch.current().and_then(|entry| entry.state.as_ref());
     assert_eq!(state, Some(&CardState::Unread));
+    // A mesma resposta a cada quadro não se grava nem se diz de novo.
+    assert_eq!(batch.decide(1, decision(Outcome::NoAnswer)), None);
     assert_eq!(batch.decide(1, enter("Raposa", "146")), Some(1));
     assert_eq!(save(&mut batch, 1), [1]);
 }
