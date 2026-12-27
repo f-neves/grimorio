@@ -15,9 +15,9 @@ import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  EMPTY, HOME, NEW, SETTLES, SHELF, aim, bank, bring, calibrate, counted, cutsDuring, grouped, heading, holdReplies, last, lowerKeyboard, makeFile, measured, nameOf, named, namesOf, reaches, restoring, said, same, samePlaces, sameRows, select, shelvesAre, showShelves, tapAt, touch, touchButton, turn, write,
+  EMPTY, HOME, NEW, SETTLES, SHELF, aim, bank, bring, calibrate, counted, cutsDuring, grouped, heading, holdReplies, isTyping, last, lowerKeyboard, makeFile, measured, nameOf, named, namesOf, reaches, restoring, said, same, samePlaces, sameRows, select, shelvesAre, showShelves, tapAt, touch, touchButton, turn, write,
 } from './app-owned.mjs';
-import { CARD, DOWNLOADS, accept, ejectCard, folder, insertCard, isOpen, read } from './app-saveas.mjs';
+import { CARD, DOWNLOADS, accept, ejectCard, folder, insertCard, isOpen, nodes, read } from './app-saveas.mjs';
 
 const { adb, apart, back, dialogs, pid, prove, root, run, send, shell, shot, stop, until } = device;
 const [apk, out, part] = process.argv.slice(2);
@@ -82,6 +82,10 @@ async function put(file, content) {
 }
 /** Uma carta por linha, só com o nome. */
 const bare = (names) => `Name,Quantity\n${names.map((name) => `${name},1`).join('\n')}\n`;
+/** Passa do que cabe num cano: a leitura pela metade apareceria na conta. */
+const LONG = 6_000;
+const long = (what) => bare(Array.from({ length: LONG }, (_, at) => `Carta ${what} ${at + 1}`));
+const WHOLE = `O arquivo tem ${counted(LONG, 'carta', 'cartas')}, em ${counted(LONG, 'linha', 'linhas')}.`;
 const CLOUD = '/data/data/ensaio.nuvem';
 /** Põe um arquivo na nuvem de ensaio, como dela. */
 function putInCloud(file, content) {
@@ -122,9 +126,13 @@ async function tells(...all) {
 }
 const problem = () => run(`top().querySelector('.check-failed[role=alert]')?.textContent.trim() ?? ''`);
 
-async function fromShelves() {
+async function fromShelves(isEmpty = false) {
   await stop();
-  await showShelves();
+  if (isEmpty) {
+    await device.start();
+    await device.click('a aba Coleção', `document.querySelector('.tabs a[href="/colecao"]')`);
+    await until('a coleção não abriu', () => run(`!!button('Adicionar') && document.body.innerText.toLowerCase().includes('está vazia')`), 30_000);
+  } else await showShelves();
   await sleep(700);
   await calibrate();
 }
@@ -379,38 +387,43 @@ const choosing = {
     entered('os nomes', before, names.map((name, at) => fresh(name, 'excel', { quantity: at + 1 })));
     await undoes('10 cartas', 'excel');
   },
-  'do cartão de memória e da nuvem: chega inteiro, ou diz que não leu': async () => {
+  'do cartão de memória: chega inteiro': async () => {
     const { rows: before } = bank();
-    // Passa do que cabe num cano: a leitura pela metade apareceria na conta.
-    const [lines, content] = [6_000, (what) => bare(Array.from({ length: 6_000 }, (_, at) => `Carta ${what} ${at + 1}`))];
-    const notes = [];
-    const whole = `O arquivo tem ${counted(lines, 'carta', 'cartas')}, em ${counted(lines, 'linha', 'linhas')}.`;
     try {
       await insertCard();
-      writeFileSync(files.local('no-cartao.csv'), content('do cartão'));
+      writeFileSync(files.local('no-cartao.csv'), long('do cartão'));
       adb('push', files.local('no-cartao.csv'), '/data/local/tmp/no-cartao.csv');
       root(`cp /data/local/tmp/no-cartao.csv ${folder}/no-cartao.csv; sync`);
       // Pôr o cartão remonta o armazenamento, e o Android encerra quem o usava.
       await fromShelves();
       await openImport();
       same('no-cartao.csv', await reads('no-cartao.csv', CARD), '');
-      await tells(whole);
+      await tells(WHOLE);
       await leaves();
-      notes.push('cartão: inteiro');
+      unchanged('no fim', before);
+    } catch (error) {
+      // Antes de o cartão sair: o seletor muda de lugar.
+      await shot('cartao');
+      console.log(`  na tela: ${nodes().map(({ text, label }) => text || label).filter(Boolean).join(' | ')}`);
+      throw error;
     } finally {
       await stop();
       ejectCard();
       await sleep(3_000);
     }
+  },
+  'da nuvem: chega inteiro, ou diz que não leu': async () => {
+    const { rows: before } = bank();
+    const notes = [];
     await fromShelves();
     // Um que a nuvem já baixou, e dois que chegam por um cano, com o tamanho e sem ele.
     for (const [file, isWhole] of [['guardada.csv', true], ['cano-lista.csv', false], ['cano-sem-tamanho-lista.csv', false]]) {
-      putInCloud(file, content('da nuvem'));
+      putInCloud(file, long('da nuvem'));
       await openImport();
       const why = await reads(file, /^Nuvem de ensaio$/);
       await shot(`nuvem-${stemOf(file)}`);
       if (why && (isWhole || !/nuvem/.test(why))) throw new Error(`${file}: a janela diz "${why}"`);
-      if (!why) await tells(whole);
+      if (!why) await tells(WHOLE);
       await leaves();
       notes.push(`${file}: ${why ? `"${why}"` : 'inteiro'}`);
     }
@@ -458,9 +471,10 @@ const choosing = {
     await turn(0);
     await calibrate();
     same('girado, o nome escrito', await run(`${NAME}.value`), 'Girado');
-    // O Voltar pergunta antes de largar.
+    // O Voltar pergunta antes de largar. Se o giro reabriu o teclado, o primeiro só o baixa.
+    const wasTyping = isTyping();
     back();
-    await until('não perguntou se larga o arquivo', () => run(`!!button('Largar')`), 10_000);
+    await until(`não perguntou se larga o arquivo, com o teclado ${wasTyping ? 'aberto' : 'fechado'}`, () => run(`!!button('Largar')`), 10_000);
     await sleep(SETTLES);
     await touchButton('Continuar');
     await sleep(SETTLES);
@@ -629,7 +643,7 @@ const returning = {
     if (!/Success/.test(installed)) throw new Error(installed);
     await files.push('ida-e-volta.csv');
     files.scan();
-    await fromShelves();
+    await fromShelves(true);
     await net.connect();
     await openImport();
     same('o arquivo', await reads('ida-e-volta.csv'), '');
