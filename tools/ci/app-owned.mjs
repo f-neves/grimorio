@@ -166,6 +166,10 @@ async function measure() {
 /** Mede onde a página está, com o teclado baixado. */
 export async function calibrate() {
   await lowerKeyboard();
+  await calibrateAsIs();
+}
+/** Com o teclado como está. */
+export async function calibrateAsIs() {
   toScreen = await measure();
 }
 /** O ponto da tela em que está o que `find` acha, parado e sem nada por cima. Com o teclado aberto, o Android pode
@@ -466,6 +470,93 @@ export const select = (label, text) => run(`(() => {
 export const heading = () => run(`document.querySelector('dialog[open]') ? top().querySelector('h2').textContent : ''`);
 /** Os toques numa janela que acabou de trocar não valem por 600 ms. */
 export const SETTLES = 900;
+// --- A nuvem que não responde ---
+
+/** Guarda na página a maior parada dela. `paused()` diz quantos ms foram, e zera a conta. */
+export const watchPauses = () => run(`(() => {
+  window.pause = 0;
+  let last = performance.now();
+  window.pausing ??= setInterval(() => { const now = performance.now(); pause = Math.max(pause, now - last); last = now; }, 20);
+})()`);
+export const paused = () => run('(() => { const most = Math.round(window.pause); window.pause = 0; return most; })()');
+/**
+ * Com o arquivo que nunca chega: a página responde, e o "Cancelar" e o Voltar largam a janela.
+ * `begin` abre a janela e o escolhe, `after` traz um arquivo que serve, e `cancels` são os pontos da
+ * tela em que o "Cancelar" pode estar: com a página parada, não dá para perguntar a ela.
+ */
+export async function outlasts(name, { begin, after, cancels }) {
+  const answers = () => Promise.race([run('1').then(() => true, () => false), sleep(5_000).then(() => false)]);
+  const notes = [];
+  let isDead = false;
+  for (const way of ['Cancelar', 'Voltar', 'esperar']) {
+    await begin();
+    const start = Date.now();
+    const seen = [];
+    const look = async (what) => {
+      const isAlive = await answers();
+      seen.push(`${Math.round((Date.now() - start) / 1000)} s${what}: ${isAlive ? 'responde' : 'não responde'}`);
+      return isAlive;
+    };
+    await sleep(3_000);
+    let isAlive = await look('');
+    await sleep(6_000);
+    isAlive = (await look('')) && isAlive;
+    if (isAlive) seen.push(`a janela diz "${await run(`top()?.innerText.replace(/\\s+/g, ' ').trim() ?? 'nada: fechou'`)}"`);
+    await device.shot(`${name}-${way}`);
+    if (isAlive) {
+      if (way === 'esperar') {
+        await sleep(60_000);
+        if (!(await look(', depois de esperar'))) isDead = true;
+      }
+      if (way === 'Voltar') {
+        device.back();
+        await until('o Voltar não perguntou se larga', () => run(`!!button('Largar') && !!button('Continuar')`), 10_000);
+        await sleep(SETTLES);
+        await touchButton('Continuar');
+        await sleep(SETTLES);
+        same('depois do "Continuar", as janelas', await device.dialogs(), 1);
+        device.back();
+        await until('o Voltar não perguntou de novo', () => run(`!!button('Largar')`), 10_000);
+        await sleep(SETTLES);
+        await touchButton('Largar');
+      } else await touchButton('Cancelar');
+      await until(`a janela não fechou com "${way}"`, async () => !(await device.dialogs()), 10_000);
+      await sleep(SETTLES);
+      await after();
+      seen.push('largou, e outro arquivo foi lido');
+    } else {
+      isDead = true;
+      if (way === 'Cancelar') for (const spot of cancels) tapAt(spot);
+      if (way === 'Voltar') device.back();
+      if (way !== 'esperar') {
+        await sleep(15_000);
+        await look(`, 15 s depois do ${way}`);
+        await device.shot(`${name}-${way}-depois`);
+      } else {
+        let isBack = false;
+        while (!isBack && Date.now() - start < 300_000) {
+          await sleep(15_000);
+          isBack = await answers();
+        }
+        await look(', sem mexer em nada');
+        shell('input keyevent HOME');
+        await sleep(3_000);
+        files.reopen();
+        await sleep(3_000);
+        await look(', depois de sair e voltar pelo ícone');
+        await device.shot(`${name}-pelo-icone`);
+        await device.stop();
+        await device.start();
+        await look(', encerrado e aberto de novo');
+      }
+    }
+    notes.push(`${way}: ${seen.join('; ')}`);
+  }
+  const note = notes.join('\n  ');
+  if (isDead) throw new Error(`a página parou com o arquivo que não chega:\n  ${note}`);
+  return note;
+}
+
 // --- Os toques em dobro ---
 
 export async function countTaps() {

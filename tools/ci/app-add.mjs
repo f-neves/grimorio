@@ -12,7 +12,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  BAR, HOME, NEW, PLACES, RHYTHMS, SETTLES, aim, bank, bring, calibrate, clickTimes, closeList, countTaps, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, isTyping, lowerKeyboard, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
+  BAR, HOME, NEW, PLACES, RHYTHMS, SETTLES, aim, bank, bring, calibrate, clickTimes, closeList, countTaps, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, isTyping, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, ask, back, dialogs, path, prove, run, shell, shot, stop, until } = device;
@@ -97,20 +97,10 @@ async function search(name, typed = name) {
 }
 const isReady = () => until('as edições não vieram', () => run(`!!${CHOICE} && ${listOf('Edição')}?.options.length === 2 && !/Procurando|Conferindo/.test(${CHOICE}.innerText)`), 40_000);
 /** Procura a carta e abre a janela dela. */
-/** Quanto da lista de cartas achadas está à vista. */
-const listHeight = () => run(`(() => {
-  const list = document.querySelector('.found-cards');
-  const [box, sheet] = [list.getBoundingClientRect(), list.closest('dialog').getBoundingClientRect()];
-  const end = Math.min(box.bottom, sheet.bottom, visualViewport.height);
-  return 'a lista de cartas achadas tem ' + Math.round(box.height) + ' px, ' + Math.max(0, Math.round(end - Math.max(box.top, sheet.top))) + ' à vista, e a janela, ' + Math.round(sheet.height);
-})()`);
 async function openChoice(name, typed) {
   await search(name, typed);
-  // Deitado, a carta achada fica atrás do teclado, e a pessoa o baixa para vê-la.
-  if (await run('screen.width > screen.height')) {
-    if (isTyping()) console.log(`::warning::deitado, com o teclado aberto: ${await listHeight()}`);
-    await lowerKeyboard();
-  }
+  // Também deitado e com o teclado aberto, a carta achada fica ao alcance do dedo.
+  if (isTyping()) await reaches('a busca, com o teclado aberto', [[`"${name}"`, rowOf(name)]]);
   await touch(`"${name}"`, rowOf(name));
   await isReady();
   same('a janela da carta', await heading(), name);
@@ -192,6 +182,10 @@ async function windowFits(scale) {
     if (side) {
       await turn(side);
       await calibrate();
+      // Medir baixa o teclado: a carta se procura com ele aberto.
+      await touch('o campo do nome', FIELD);
+      await until('o teclado do Android não abriu', isTyping, 10_000);
+      await sleep(1_000);
     }
     await openChoice(LARGE);
     await shot(`letra-${scale}-abre-${side}`);
@@ -202,6 +196,16 @@ async function windowFits(scale) {
     if (!side && (await run('visualViewport.height > screen.height * 0.8'))) throw new device.Unproven('o teclado do Android não abriu');
     await shot(`letra-${scale}-teclado-${side}`);
     await reaches(`${what} e com o teclado`, [[`a lista "Local"`, listOf('Local')], ...named('Adicionar')]);
+    // Um toque fora não leva o que já se mexeu. No alto da página, à esquerda da janela.
+    const [x, y] = await aim('"Adicionar"', `button('Adicionar')`);
+    const outside = await run(`(({ left }) => left)(top().getBoundingClientRect())`);
+    if (outside > 16) {
+      const middle = await run(`(({ left, width }) => left + width / 2)(button('Adicionar').getBoundingClientRect())`);
+      tapAt([Math.round(x - (middle - outside / 2) * (await run('devicePixelRatio'))), y]);
+      await sleep(1_500);
+      same(`${what}, a janela depois de um toque fora`, await heading(), LARGE);
+      same(`${what}, as cópias depois de um toque fora`, await run(`${COPIES}?.value`), '2');
+    }
     await add();
     await said(`${LARGE}: 2 cópias em ${HOME}`);
     await shot(`letra-${scale}-entrou-${side}`);

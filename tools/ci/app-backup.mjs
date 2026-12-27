@@ -391,7 +391,7 @@ await prove(out, {
     await shows(SMALL);
     await click('"Só a coleção"', `[...document.querySelectorAll('dialog[open] .backup-choice')].find((choice) => choice.innerText.trim() === 'Só a coleção')`);
     await press('Trazer 3 cartas da coleção');
-    await offers('Fechar');
+    await offers('Ver minha coleção');
     if (await run(`!!button(${JSON.stringify(END)})`)) throw new Error('oferece ver os decks, e nenhum entrou');
     const text = await step();
     if (!text.includes('3 cartas da coleção') || /deck/i.test(text.split('\n').find((line) => line.includes('3 cartas da coleção')))) throw new Error(`o resumo diz: ${text}`);

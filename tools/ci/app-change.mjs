@@ -13,7 +13,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
 import {
-  BAR, BIG, EMPTY, HOME, MANY, NEW, NUMBER, OTHER, PLACES, SETTLES, SHELF, aim, bank, bring, calibrate, choose, counted, cutsDuring, deliberate, enter, grouped, headerIs, heading, holdReplies, isSheetOpen, last, leftoverOnCard, leftoverOnList, lineOf, linesInSight, makeFile, nameOf, namesOf, numbers, openCard, opensCalm, openSheet, openSteps, pick, proves, reach, reopens, restoring, rowIn, said, same, samePlaces, sameRows, shelvesAre, showShelves, tapAt, text, toScreen, touch, touchButton, turn, watch, withMoved, withRow, write,
+  BAR, BIG, EMPTY, HOME, MANY, NEW, NUMBER, OTHER, PLACES, SETTLES, SHELF, aim, bank, bring, calibrate, choose, counted, cutsDuring, deliberate, enter, grouped, headerIs, heading, holdReplies, isSheetOpen, last, leftoverOnCard, leftoverOnList, lineOf, linesInSight, makeFile, nameOf, named, namesOf, numbers, openCard, opensCalm, openSheet, openSteps, pick, proves, reach, reaches, reopens, restoring, rowIn, said, same, samePlaces, sameRows, shelvesAre, showShelves, tapAt, text, toScreen, touch, touchButton, turn, watch, withMoved, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, back, dialogs, pid, prove, run, shell, shot, stop, until } = device;
@@ -73,7 +73,10 @@ async function sheetFits(what) {
     const wrong = [];
     if (box.left < -0.5 || box.right > innerWidth + 0.5 || box.top < -0.5 || box.bottom > innerHeight + 0.5) wrong.push('a janela passa da tela');
     if (open.scrollWidth > open.clientWidth + 1) wrong.push('a janela rola para o lado');
-    if (top < 0 || bottom > innerHeight + 0.5 || left < 0 || right > innerWidth) wrong.push('"Cancelar" está fora da tela');
+    // Numa tela baixa ele rola com os locais, em vez de os cobrir.
+    if (innerHeight < 400) {
+      if (getComputedStyle(cancel).position === 'sticky') wrong.push('"Cancelar" fica preso por cima dos locais');
+    } else if (top < 0 || bottom > innerHeight + 0.5 || left < 0 || right > innerWidth) wrong.push('"Cancelar" está fora da tela');
     else if (!cancel.contains(document.elementFromPoint(left + width / 2, top + height / 2))) wrong.push('"Cancelar" está coberto');
     for (const one of open.querySelectorAll('button, .dialog-title, .deck-hint')) if (one.scrollWidth > one.clientWidth + 1) wrong.push('"' + one.innerText.trim() + '" não cabe');
     return wrong.join('; ');
@@ -98,6 +101,9 @@ async function windowStands(scale) {
     same(`${what}, o processo`, pid(), process);
     await sheetFits(what);
     await shot(`mover-letra-${scale}`);
+    // Cada local e o "Cancelar", rolando.
+    const places = await run(`[...top().querySelectorAll('.places .action')].map((one) => one.innerText.trim())`);
+    await reaches(`a janela de mover, ${what}`, named(...places, 'Cancelar'));
   };
   await isStill('de pé');
   await turn(1);
