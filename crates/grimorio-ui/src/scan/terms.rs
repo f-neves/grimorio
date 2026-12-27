@@ -1,6 +1,8 @@
 //! O que vale para as próximas cartas da leva: para onde vão, em que estado e o que a pessoa
 //! garante sobre a pilha.
 
+use std::rc::Rc;
+
 use grimorio_core::{
     csv::{CardCondition, CardFinish},
     storage::StoreError,
@@ -170,14 +172,10 @@ fn save(desk: Desk, defaults: Defaults, trouble: RwSignal<Option<StoreError>>) {
     let keeper = desk.keeper();
     let answer = keeper.set_defaults(id.clone(), defaults.clone());
     spawn_local(async move {
-        let (mut id, mut answer) = (id, answer.await);
+        let answer = answer.await;
         if matches!(answer, Err(StoreError::Invalid(_))) {
-            // A leva terminou sem a tela saber: eles valem para a seguinte.
+            // A leva já terminou.
             let _ = desk.batch.try_update(Batch::found_over);
-            if desk.renew(&keeper).await {
-                id = desk.batch.with_untracked(|batch| batch.id().to_owned());
-                answer = keeper.set_defaults(id.clone(), defaults.clone()).await;
-            }
         }
         // A leva vale mesmo com a tela fechada.
         let freed = match &answer {
@@ -193,7 +191,7 @@ fn save(desk: Desk, defaults: Defaults, trouble: RwSignal<Option<StoreError>>) {
             Err(_) => Vec::new(),
         };
         for no in freed {
-            desk.save(no);
+            desk.send(no, Rc::clone(&keeper));
         }
         if desk.is_saving_terms.try_set(false).is_some() {
             return;

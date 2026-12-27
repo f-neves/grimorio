@@ -8,7 +8,7 @@ use leptos::prelude::*;
 
 use super::{
     Asked, Entered, Out, Question,
-    batch::{Block, ENGLISH, every_finish, other_finishes},
+    batch::{Block, ENGLISH, every_finish, is_of, other_finishes},
     hunt::hunt,
     steady::{Act, moved, steady, steady_button},
     view::{Desk, code, finish_name, lang_name, year},
@@ -350,6 +350,8 @@ fn every_print(
     if let Some(picked) = picked {
         return finish_of(desk, no, name, &picked);
     }
+    // A do título pode ser outra carta, e aí nada da de antes serve.
+    let entered = entered.filter(|entered| is_of(entered, name.as_deref()));
     let title = format!("{}: todas as edições", named(name));
     let mut buttons = vec![button(desk, no, Act::Back, None)];
     let finish = entered.map(|entered| entered.finish);
