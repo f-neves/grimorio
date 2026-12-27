@@ -187,6 +187,7 @@ pub(super) fn place_window(window: PlaceWindow) -> AnyView {
         Task::Rename(_) => "Renomear local".to_owned(),
         Task::Order(_) => "Ordenar locais".to_owned(),
         Task::Delete(_) => "Excluir local".to_owned(),
+        Task::Clear(_) => "Remover as cartas".to_owned(),
     });
     let draw = Callback::new(move |view: EditView| (view.places)(window.work()));
     let (view, body) = edit_window(

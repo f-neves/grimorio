@@ -3107,6 +3107,89 @@ const named = async (t, text) => {
 
 /** As janelas dos locais, com o banco que mudou por fora e com o dedo que não parou. */
 const shelving = {
+  '"Remover as cartas" diz quantas, tira só as deste local e se desfaz inteira': async (t) => {
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    const all = async () => JSON.parse(await t.run('looks()')).sort().join(', ');
+    const before = await all();
+    const inside = async () => JSON.parse(await t.run('inBank()')).filter(([, , place]) => place === 'Caixa B').reduce((sum, [, copies]) => sum + copies, 0);
+    const copies = await inside();
+    await t.menu('Caixa B', 'Remover as cartas');
+    const asks = await t.run('ui.text(ui.top())');
+    expect('quantas', true, asks.includes(`Remover todas as cartas de "Caixa B"? ${copies} carta`));
+    expect('como voltar', true, asks.includes('toque em "Desfazer" antes de sair da tela Coleção'));
+    if (process.env.CAPTURES) {
+      for (const [width, height, mobile, size] of [[360, 740, true, '200%'], [360, 740, true, ''], [1280, 800, false, ''], [390, 844, true, '']]) {
+        await t.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
+        await t.run(`document.documentElement.style.fontSize = '${size}'`);
+        await t.sleep(400);
+        const { data } = await t.send('Page.captureScreenshot', { format: 'png' });
+        writeFileSync(join(process.env.CAPTURES, `remover-${width}${size && '-letra-2'}.png`), Buffer.from(data, 'base64'));
+      }
+    }
+    await t.must('Cancelar');
+    expect('cancelar não tira', before, await all());
+    await t.menu('Caixa B', 'Remover as cartas');
+    await t.must('Remover');
+    await t.until('a barra', `!ui.top() && ui.bar().includes('Fora da coleção: ${copies} carta') && ui.isOn('Desfazer')`);
+    expect('vazio', 0, await inside());
+    expect('o local fica', true, await t.run(`!!ui.find('Menu de Caixa B')`));
+    await t.until('o menu', `ui.press('Menu de Caixa B')`);
+    await t.until('as ações', `ui.find('Excluir local')`);
+    expect('vazio não oferece', false, await t.run(`!!ui.find('Remover as cartas')`));
+    await t.closeAll();
+    await t.must('Desfazer');
+    await t.until('desfeito', `ui.bar().includes('de volta em "Caixa B"')`);
+    await t.settle();
+    expect('tudo como antes', before, await all());
+  },
+  'remover pergunta de novo se o local mudou, e a resposta que falha ou se perde se diz': async (t) => {
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    const says = (words) => t.until(words, `ui.text(ui.top() ?? document.createElement('i')).includes(${JSON.stringify(words)})`, 10_000);
+    const mine = async () => JSON.parse(await t.run('inBank()')).filter(([, , place]) => place === 'Caixa B');
+    const before = await t.bank();
+    const [[name, copies]] = await mine();
+    const sum = (await mine()).reduce((all, [, count]) => all + count, 0);
+    await t.menu('Caixa B', 'Remover as cartas');
+    await t.run(`change(${JSON.stringify(name)}, ${copies + 1}, true)`);
+    await t.shut();
+    await t.must('Remover');
+    await says('Este local mudou enquanto isso. Confira e toque de novo.');
+    await says(`${sum + 1} cartas saem`);
+    expect('nada pedido', '', await t.waiting());
+    await t.must('Remover');
+    expect('parado enquanto grava', 'true', await t.run(`ui.find('Gravando…').getAttribute('aria-disabled')`));
+    await t.release('falha');
+    await says('Nada foi mudado');
+    expect('todas lá', sum + 1, (await mine()).reduce((all, [, count]) => all + count, 0));
+    await t.must('Remover');
+    await t.release('perdida');
+    await t.run('gate.isShut = false');
+    // Entrou, e o desfazer se perdeu com a resposta.
+    await t.until('a barra', `!ui.top() && ui.bar().includes('Fora da coleção')`, 10_000);
+    expect('sem desfazer', false, await t.run(`!!ui.find('Desfazer')`));
+    expect('saíram', 0, (await mine()).length);
+    expect('só elas', before.split(', ').filter((line) => !line.endsWith('Caixa B')).join(', '), await t.bank());
+  },
+  'três toques em "Remover as cartas" não removem, e três em "Remover" pedem uma vez': async (t) => {
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    const before = await t.bank();
+    for (const gap of [0, 120, 180]) {
+      await t.until('o menu', `ui.press('Menu de Caixa B')`);
+      await t.until('as ações', `ui.find('Remover as cartas')`);
+      await t.sleep(700);
+      await fingers(t, await middleOf(t, `ui.find('Remover as cartas')`), 3, gap);
+      await t.sleep(900);
+      expect(`${gap} ms: a pergunta espera`, true, await t.run(`ui.isOn('Remover')`));
+      expect(`${gap} ms: nada saiu`, before, await t.bank());
+      await fingers(t, await middleOf(t, `ui.find('Remover')`), 3, gap);
+      await t.until('a barra', `!ui.top() && ui.isOn('Desfazer')`, 10_000);
+      await t.sleep(900);
+      expect(`${gap} ms: a tela fica`, '/colecao', await t.run('location.pathname'));
+      await t.must('Desfazer');
+      await t.settle();
+      expect(`${gap} ms: voltou`, before, await t.bank());
+    }
+  },
   'dois toques seguidos em "Excluir local" não excluem': async (t) => {
     await t.run(`document.querySelector('a[href="/colecao"]').click()`);
     const tap = async (x, y) => {

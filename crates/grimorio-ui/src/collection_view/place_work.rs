@@ -4,16 +4,17 @@
 use std::{collections::HashSet, sync::Arc};
 
 use grimorio_core::{
-    collection::{Location, LocationId, Shelves, Totals},
+    collection::{CollectionStore, Location, LocationId, Place, Shelves, Totals},
     storage::StoreError,
     text::normalize_name,
+    undo::CollectionUndo,
 };
 use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
 use super::{
     Found,
     act::{now, opens_window},
-    change::{Bank, Effects, Errand},
+    change::{Bank, Done, Effects, Errand, Words},
     place_name::name_form,
     place_order::order_form,
     places::say_lost,
@@ -37,13 +38,19 @@ pub(super) enum Task {
     /// A ordem é de todos: este é o do menu de onde se veio.
     Order(LocationId),
     Delete(LocationId),
+    /// Tira as cartas, e o local fica.
+    Clear(LocationId),
 }
 
 impl Task {
     pub(super) fn of(&self) -> Option<&LocationId> {
         match self {
             Self::Create => None,
-            Self::Menu(id) | Self::Rename(id) | Self::Order(id) | Self::Delete(id) => Some(id),
+            Self::Menu(id)
+            | Self::Rename(id)
+            | Self::Order(id)
+            | Self::Delete(id)
+            | Self::Clear(id) => Some(id),
         }
     }
 }
@@ -88,6 +95,8 @@ pub(super) enum Wish {
     Rename(LocationId, String, String),
     /// O local, com as contas que a pessoa viu.
     Delete(Location),
+    /// O mesmo, para tirar as cartas dele.
+    Clear(Location),
     /// Os locais que a pessoa viu, e a ordem que ela quer.
     Order(Names, Vec<LocationId>),
 }
@@ -131,6 +140,7 @@ impl Wish {
             Self::Create(_) => "Não consegui criar o local",
             Self::Rename(..) => "Não consegui renomear o local",
             Self::Delete(_) => "Não consegui excluir o local",
+            Self::Clear(_) => "Não consegui remover as cartas",
             Self::Order(..) => "Não consegui ordenar os locais",
         }
     }
@@ -138,7 +148,7 @@ impl Wish {
     fn name(&self) -> String {
         match self {
             Self::Create(name) | Self::Rename(_, _, name) => name.clone(),
-            Self::Delete(location) => location.name.clone(),
+            Self::Delete(location) | Self::Clear(location) => location.name.clone(),
             Self::Order(..) => String::new(),
         }
     }
@@ -148,7 +158,7 @@ impl Wish {
         let target = match self {
             Self::Create(name) => Some(normalize_name(name)),
             Self::Rename(id, ..) => Some(id.0.clone()),
-            Self::Delete(location) => Some(location.id.0.clone()),
+            Self::Delete(location) | Self::Clear(location) => Some(location.id.0.clone()),
             Self::Order(..) => None,
         };
         Arc::new(target.into_iter().collect())
@@ -165,7 +175,7 @@ impl Wish {
         match self {
             Self::Create(_) => false,
             Self::Rename(id, seen, _) => find(id).is_some_and(|now| now.name != *seen),
-            Self::Delete(seen) => {
+            Self::Delete(seen) | Self::Clear(seen) => {
                 let inside = |totals: Totals| (totals.copies, totals.proxies);
                 find(&seen.id).is_some_and(|now| {
                     now.name != seen.name || inside(now.totals) != inside(seen.totals)
@@ -196,10 +206,87 @@ impl Wish {
                 locations.any(|location| location.id == *id && location.name == *name)
             }
             Self::Delete(gone) => locations.all(|location| location.id != gone.id),
+            Self::Clear(seen) => {
+                locations.any(|location| location.id == seen.id && is_empty(location))
+            }
             Self::Order(_, ids) => locations.map(|location| &location.id).eq(ids),
         };
         has_landed.then_some(Told::Done(None))
     }
+
+    /// Pede ao banco, e põe em `now` o que ele responde. Devolve o local que nasceu e como desfazer.
+    async fn write(
+        self,
+        store: &dyn CollectionStore,
+        now: &mut Shelves,
+    ) -> Result<Wrote, StoreError> {
+        let mut wrote = Wrote::default();
+        match self {
+            Self::Create(name) => {
+                let new = store.create_location(name).await?;
+                now.locations.push(new.clone());
+                wrote.born = Some(new);
+            }
+            Self::Rename(id, _, name) => {
+                let new = store.rename_location(id, name).await?;
+                let mut locations = now.locations.iter_mut();
+                if let Some(old) = locations.find(|old| old.id == new.id) {
+                    *old = new;
+                }
+            }
+            Self::Delete(location) => *now = store.delete_location(location.id).await?.shelves,
+            Self::Clear(location) => {
+                let written = store.clear(Place::Location(location.id)).await?;
+                *now = written.shelves;
+                wrote.undo = written.undo;
+            }
+            Self::Order(_, ids) => {
+                store.reorder_locations(ids.clone()).await?;
+                let locations = std::mem::take(&mut now.locations);
+                now.locations = arranged(locations, &ids, |location| &location.id);
+            }
+        }
+        Ok(wrote)
+    }
+
+    /// O que muda nas linhas da tela. `None` se não se sabe se entrou.
+    fn effects(&self, landed: Option<bool>, undo: Option<CollectionUndo>) -> Effects {
+        match (self, landed) {
+            (Self::Clear(location), Some(true)) => {
+                let (inside, name) = (inside(location.totals), &location.name);
+                let words = Words {
+                    done: format!("Fora da coleção: {inside}, de \"{name}\""),
+                    undone: format!("{inside} de volta em \"{name}\""),
+                };
+                Effects::Moved(Some(Done::new(words, undo)))
+            }
+            (Self::Delete(_), _) | (Self::Clear(_), None) => Effects::Moved(None),
+            _ => Effects::Nothing,
+        }
+    }
+}
+
+/// O que o banco fez.
+#[derive(Default)]
+struct Wrote {
+    born: Option<Location>,
+    undo: Option<CollectionUndo>,
+}
+
+fn is_empty(location: &Location) -> bool {
+    location.totals.copies + location.totals.proxies == 0
+}
+
+/// "3 cartas e 1 proxy".
+fn inside(totals: Totals) -> String {
+    let mut inside = Vec::new();
+    if totals.copies > 0 {
+        inside.push(counted(totals.copies, "carta", "cartas"));
+    }
+    if totals.proxies > 0 {
+        inside.push(counted(totals.proxies, "proxy", "proxies"));
+    }
+    inside.join(" e ")
 }
 
 /// O local com este nome, como o banco compara: sem acento nem caixa. `but` não conta.
@@ -231,13 +318,9 @@ impl Ask {
             targets: self.wish.targets(),
             run: Box::new(move |bank| {
                 Box::pin(async move {
-                    let moves_cards = matches!(self.wish, Wish::Delete(_));
-                    self.run(bank, (lost, is_void)).await;
-                    if moves_cards {
-                        Effects::Moved(None)
-                    } else {
-                        Effects::Nothing
-                    }
+                    let wish = self.wish.clone();
+                    let (landed, undo) = self.run(bank, (lost, is_void)).await;
+                    wish.effects(landed, undo)
                 })
             }),
         });
@@ -261,13 +344,22 @@ impl Ask {
     }
 
     /// `lost`, e se o que nascer não leva as cartas, são de quando se pediu.
-    async fn run(self, bank: Bank, (lost, is_void): (u32, bool)) {
+    /// Diz se entrou, se dá para saber, e como desfazer.
+    async fn run(
+        self,
+        bank: Bank,
+        (lost, is_void): (u32, bool),
+    ) -> (Option<bool>, Option<CollectionUndo>) {
+        const NOTHING: (Option<bool>, Option<CollectionUndo>) = (Some(false), None);
         let store = &bank.store;
         let mut read_at = bank.changes.lost.get_untracked();
         // O que foi pedido antes já entrou, e a tela pode ainda não ter lido.
         let mut now = match store.shelves().await {
             Ok(now) => now,
-            Err(error) => return self.fail(&bank, &error, true),
+            Err(error) => {
+                self.fail(&bank, &error, true);
+                return NOTHING;
+            }
         };
         let locations = now.locations.iter();
         let known: HashSet<LocationId> = locations.map(|location| location.id.clone()).collect();
@@ -279,7 +371,7 @@ impl Ask {
             if self.told.try_run(told) != Some(true) && !is_done {
                 self.fail(&bank, &StoreError::NameTaken, true);
             }
-            return;
+            return NOTHING;
         }
         // A exclusão e a ordem se decidem olhando: o que se viu antes de o banco sair não vale.
         let is_late = !is_name && lost != bank.changes.lost.get_untracked();
@@ -289,33 +381,15 @@ impl Ask {
                 let text = "Nada foi mudado: os locais mudaram antes.".to_owned();
                 self.tell(&bank, text, None);
             }
-            return;
+            return NOTHING;
         }
-        let mut born = None;
-        let reply = match self.wish.clone() {
-            Wish::Create(name) => store.create_location(name).await.map(|new| {
-                now.locations.push(new.clone());
-                born = Some(new);
-            }),
-            Wish::Rename(id, _, name) => store.rename_location(id, name).await.map(|new| {
-                let mut locations = now.locations.iter_mut();
-                if let Some(old) = locations.find(|old| old.id == new.id) {
-                    *old = new;
-                }
-            }),
-            Wish::Delete(location) => {
-                let written = store.delete_location(location.id).await;
-                written.map(|written| now = written.shelves)
+        let error = match self.wish.clone().write(&**store, &mut now).await {
+            Ok(Wrote { born, undo }) => {
+                self.show(&bank, now, read_at);
+                self.end(&bank, born, is_void);
+                return (Some(true), undo);
             }
-            Wish::Order(_, ids) => store.reorder_locations(ids.clone()).await.map(|()| {
-                let locations = std::mem::take(&mut now.locations);
-                now.locations = arranged(locations, &ids, |location| &location.id);
-            }),
-        };
-        let Err(error) = reply else {
-            self.show(&bank, now, read_at);
-            self.end(&bank, born, is_void);
-            return;
+            Err(error) => error,
         };
         // Sem resposta que valha, ou com o nome de outro, quem diz são os locais de agora.
         let is_asked = is_unsure(&error) || error == StoreError::NameTaken;
@@ -333,12 +407,14 @@ impl Ask {
         let landed =
             landed.or_else(|| (error == StoreError::NameTaken).then_some(Told::Taken(None)));
         if let Some(Told::Done(born)) = landed {
-            return self.end(&bank, born, is_void);
+            self.end(&bank, born, is_void);
+            return (Some(true), None);
         }
         if landed.is_some_and(|told| self.told.try_run(told) == Some(true)) {
-            return;
+            return NOTHING;
         }
         self.fail(&bank, &error, is_known);
+        (is_known.then_some(false), None)
     }
 
     /// Não deu: diz a quem pediu ou, se já saiu, à página.
@@ -412,7 +488,11 @@ pub(crate) fn place_work(work: Work) -> AnyView {
             None => gone(work),
         },
         Task::Delete(id) => match work.find(&id) {
-            Some(location) => delete_form(work, location),
+            Some(location) => sure_form(work, location, false),
+            None => gone(work),
+        },
+        Task::Clear(id) => match work.find(&id) {
+            Some(location) => sure_form(work, location, true),
             None => gone(work),
         },
     };
@@ -556,6 +636,15 @@ fn menu(work: Work, rest: Rest, id: &LocationId) -> AnyView {
         let task = Task::Order(id.clone());
         rows.push(row("Ordenar locais", icons::SORT, "action", task));
     }
+    // Um local vazio não tem o que remover.
+    if work.find(id).is_some_and(|location| !is_empty(&location)) {
+        rows.push(row(
+            "Remover as cartas",
+            icons::CARDS_OUTLINE,
+            "action destructive",
+            Task::Clear(id.clone()),
+        ));
+    }
     let task = Task::Delete(id.clone());
     rows.push(row(
         "Excluir local",
@@ -577,22 +666,34 @@ fn menu(work: Work, rest: Rest, id: &LocationId) -> AnyView {
 /// O que acontece com as cartas dele.
 fn warning(location: &Location) -> String {
     let Location { name, totals, .. } = location;
-    let mut inside = Vec::new();
-    if totals.copies > 0 {
-        inside.push(counted(totals.copies, "carta", "cartas"));
-    }
-    if totals.proxies > 0 {
-        inside.push(counted(totals.proxies, "proxy", "proxies"));
-    }
+    let what = inside(*totals);
     let inside = match totals.copies + totals.proxies {
         0 => "Ele está vazio.".to_owned(),
-        1 => format!("{} fica em \"Sem local\".", inside.concat()),
-        _ => format!("{} ficam em \"Sem local\".", inside.join(" e ")),
+        1 => format!("{what} fica em \"Sem local\"."),
+        _ => format!("{what} ficam em \"Sem local\"."),
     };
     format!("Excluir \"{name}\"? {inside} Isto não tem desfazer.")
 }
 
-fn delete_form(work: Work, location: Location) -> AnyView {
+/// O que sai da coleção.
+fn clear_warning(location: &Location) -> String {
+    let Location { name, totals, .. } = location;
+    if is_empty(location) {
+        return format!("\"{name}\" já está vazio.");
+    }
+    let what = inside(*totals);
+    let leave = if totals.copies + totals.proxies == 1 {
+        "sai"
+    } else {
+        "saem"
+    };
+    format!(
+        "Remover todas as cartas de \"{name}\"? {what} {leave} da coleção, e o local fica, vazio. Para voltar atrás, toque em \"Desfazer\" antes de sair da tela Coleção."
+    )
+}
+
+/// A pergunta antes de excluir o local ou, com `is_clear`, de tirar as cartas dele.
+fn sure_form(work: Work, location: Location, is_clear: bool) -> AnyView {
     let access = expect_context::<Notices>().access;
     let id = StoredValue::new(location.id.clone());
     let seen = RwSignal::new(location);
@@ -613,20 +714,34 @@ fn delete_form(work: Work, location: Location) -> AnyView {
         true
     });
     let run = move || {
+        let location = seen.get_untracked();
+        if is_clear && is_empty(&location) {
+            work.modal.close();
+            return;
+        }
         trouble.set(String::new());
         is_saving.set(true);
         access.revive();
         Ask {
-            wish: Wish::Delete(seen.get_untracked()),
+            wish: if is_clear {
+                Wish::Clear(location)
+            } else {
+                Wish::Delete(location)
+            },
             work,
             told,
         }
         .send();
     };
+    let (text, label): (fn(&Location) -> String, _) = if is_clear {
+        (clear_warning, "Remover")
+    } else {
+        (warning, "Excluir")
+    };
     view! {
-        {start((move || warning(&seen.read())).into_any())}
+        {start((move || text(&seen.read())).into_any())}
         {trouble_line(trouble)}
-        {buttons(work, "button danger", "Excluir", is_saving, run)}
+        {buttons(work, "button danger", label, is_saving, run)}
     }
     .into_any()
 }
@@ -637,7 +752,7 @@ mod tests {
 
     use grimorio_core::collection::{Location, LocationId, Shelves, Totals};
 
-    use super::{Told, Wish, named, names, warning};
+    use super::{Told, Wish, clear_warning, named, names, warning};
 
     fn id(id: &str) -> LocationId {
         LocationId(id.to_owned())
@@ -700,6 +815,16 @@ mod tests {
         let delete = |key: &str| ended(Wish::Delete(location(key, "", 0, 0)));
         assert_eq!(delete("z"), "feito");
         assert_eq!(delete("a"), "não entrou");
+        let clear = |key: &str| ended(Wish::Clear(location(key, "", 2, 0)));
+        assert_eq!(clear("a"), "não entrou");
+        assert_eq!(clear("z"), "não entrou");
+        let mut empty = now.clone();
+        empty.locations[0].totals = Totals::default();
+        let wish = Wish::Clear(location("a", "", 2, 0));
+        assert!(matches!(
+            wish.landed(&known, &empty),
+            Some(Told::Done(None))
+        ));
         let order = |keys: [&str; 3]| ended(Wish::Order(Vec::new(), keys.map(id).to_vec()));
         assert_eq!(order(["a", "b", "c"]), "feito");
         assert_eq!(order(["b", "a", "c"]), "não entrou");
@@ -712,6 +837,8 @@ mod tests {
         assert!(!delete(2, "Um"));
         assert!(delete(3, "Um"));
         assert!(delete(2, "Uma"));
+        assert!(!Wish::Clear(location("a", "Um", 2, 0)).is_stale(&now));
+        assert!(Wish::Clear(location("a", "Um", 1, 1)).is_stale(&now));
         let rename =
             |seen: &str| Wish::Rename(id("a"), seen.to_owned(), "Outro".to_owned()).is_stale(&now);
         assert!(!rename("Um"));
@@ -729,5 +856,9 @@ mod tests {
         assert!(warn(1, 0).contains("1 carta fica em"));
         assert!(warn(0, 2).contains("? 2 proxies ficam em"));
         assert!(warn(3, 1).contains("3 cartas e 1 proxy ficam em"));
+        let clear = |copies, proxies| clear_warning(&location("a", "Caixa", copies, proxies));
+        assert!(clear(0, 0).contains("já está vazio"));
+        assert!(clear(1, 0).contains("? 1 carta sai da coleção"));
+        assert!(clear(3, 1).contains("? 3 cartas e 1 proxy saem da coleção"));
     }
 }
