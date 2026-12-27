@@ -200,8 +200,9 @@ pub(crate) struct Adding {
     pub(crate) opening: Callback<()>,
     /// O que se diz da última.
     pub(crate) said: Callback<(), AnyView>,
-    /// Arruma a janela da escolhida: a edição com o acabamento, a quantidade e os botões.
-    pub(crate) layout: Callback<[AnyView; 3], AnyView>,
+    /// Arruma a janela da escolhida: a edição, o acabamento, o que se diz dele, a quantidade e os
+    /// botões.
+    pub(crate) layout: Callback<[AnyView; 5], AnyView>,
     /// Dá para pôr agora?
     pub(crate) can: Signal<bool>,
     /// Põe a carta, e fecha a janela dela.
@@ -269,13 +270,15 @@ pub(crate) fn AddCard(
             }
             .into_any()
         }),
-        layout: Callback::new(move |[edition, quantity, buttons]: [AnyView; 3]| {
-            view! {
-                <div class="card-fields">{edition} {zone_picker()} {quantity}</div>
+        layout: Callback::new(
+            move |[edition, finish, doubt, quantity, buttons]: [AnyView; 5]| {
+                view! {
+                <div class="card-fields">{edition} {finish} {doubt} {zone_picker()} {quantity}</div>
                 <div class="dialog-buttons">{buttons}</div>
             }
             .into_any()
-        }),
+            },
+        ),
         can: Signal::stored(true),
         add: Callback::new(put),
     };
@@ -816,7 +819,8 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
             {status}
         </p>
         {retry}
-        {finish_picker}
+    };
+    let doubt = view! {
         <p class="deck-hint" role="status">
             {doubt}
         </p>
@@ -835,7 +839,13 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
         </button>
     };
     let quantity = view! { <Stepper value=quantity before=1/> };
-    let parts = [edition.into_any(), quantity.into_any(), buttons.into_any()];
+    let parts = [
+        edition.into_any(),
+        finish_picker,
+        doubt.into_any(),
+        quantity.into_any(),
+        buttons.into_any(),
+    ];
     let name = first.with_value(|first| first.name.clone());
     view! {
         // O foco começa aqui: na primeira lista, a janela rolaria e o nome da carta sairia da vista.

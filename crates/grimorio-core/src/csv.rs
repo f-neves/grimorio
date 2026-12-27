@@ -796,7 +796,7 @@ pub fn write_collection_text<'a>(cards: impl IntoIterator<Item = &'a CollectionC
     let lines = cards.into_iter().map(|card| {
         let printing = card.printing.as_ref();
         let name = printing.map_or(&card.name, |printing| &printing.name);
-        let mut line = format!("{} {name}", card.quantity);
+        let mut line = format!("{} {}", card.quantity, in_one_line(name));
         if let Some(printing) = printing {
             let set = printing.set_code.to_uppercase();
             line = format!("{line} ({set}) {}", printing.collector_number);
@@ -813,6 +813,14 @@ pub fn write_collection_text<'a>(cards: impl IntoIterator<Item = &'a CollectionC
         line
     });
     lines.collect::<Vec<_>>().join("\n")
+}
+
+/// O nome sem quebra de linha nem tabulação, que na lista colada seria outra carta.
+fn in_one_line(name: &str) -> String {
+    let is_break = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let parts = name.split(is_break).map(str::trim);
+    let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
+    parts.join(" ")
 }
 
 /// O número de cópias: "3", "+3", "3x", "3.0" ou "3 cópias". Vazia, é uma. `None` se não dá para
@@ -1038,6 +1046,27 @@ mod tests {
             assert_eq!(read.skipped, []);
             let read: Vec<_> = read.rows.iter().map(|row| &*row.name).collect();
             assert_eq!(read, names);
+        }
+    }
+
+    /// Um nome com quebra de linha não vira outra carta na lista colada.
+    #[test]
+    fn a_name_is_one_line_of_text() {
+        let names = [
+            "Opt\n2 Island",
+            "Opt\r\n2 Island",
+            "Opt\t 2 Island",
+            "\nOpt\u{2028}2 Island\n",
+        ];
+        for name in names {
+            let text = write_collection_text(&[card(name), card("Cancel")]);
+            assert_eq!(text, "1 Opt 2 Island\n1 Cancel", "{name:?}");
+            let read = crate::deck_import::parse_deck_list(&text).entries;
+            let read: Vec<_> = read
+                .iter()
+                .map(|card| (&*card.name, card.quantity))
+                .collect();
+            assert_eq!(read, [("Opt 2 Island", 1), ("Cancel", 1)]);
         }
     }
 

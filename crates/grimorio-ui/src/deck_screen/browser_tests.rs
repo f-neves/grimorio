@@ -229,10 +229,12 @@ fn show(bank: &Bank, path: &str) -> impl Sized + use<> {
         }),
         backups: Rc::new(|| Box::pin(async { None })),
         collection: Rc::new(|| Box::pin(async { None })),
+        save: Rc::new(|_, _, _| Box::pin(async { Ok(true) })),
         advice: Advice {
             update: "",
             restart: "",
             unreached: "",
+            saved: "",
         },
     };
     let body = document().body();

@@ -26,7 +26,10 @@ use leptos_router::NavigateOptions;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
 use super::rest;
-use crate::{Advice, App, CollectionStores, Stores, modal::navigate};
+use crate::{
+    Advice, App, CollectionStores, Stores,
+    modal::{navigate, start_over},
+};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
@@ -45,6 +48,8 @@ struct Inner {
     shelves: RefCell<Result<Shelves, StoreError>>,
     decks: RefCell<Vec<DeckSummary>>,
     cards: RefCell<Result<CollectionPart, StoreError>>,
+    /// Como termina cada arquivo que se salva, na ordem. Sem mais nenhum, fica salvo.
+    saves: RefCell<Vec<Result<bool, String>>>,
     /// Quantas vezes as cartas foram lidas.
     reads: Cell<u32>,
     watchers: RefCell<Vec<Watcher>>,
@@ -67,6 +72,7 @@ impl Bank {
             shelves: RefCell::new(Ok(shelves)),
             decks: RefCell::new(vec![deck("Deck de antes")]),
             cards: RefCell::new(Ok(part(false))),
+            saves: RefCell::default(),
             reads: Cell::new(0),
             watchers: RefCell::default(),
         }));
@@ -194,10 +200,27 @@ fn stores(bank: &Bank) -> Stores {
             let collection = collection.clone();
             Box::pin(async move { Some(collection) })
         }),
+        save: Rc::new({
+            let bank = bank.clone();
+            move |_, _, _| {
+                let mut saves = bank.0.saves.borrow_mut();
+                let end = if saves.is_empty() {
+                    Ok(true)
+                } else {
+                    saves.remove(0)
+                };
+                Box::pin(async {
+                    // O seletor do Android demora o que a pessoa demorar.
+                    rest(Duration::from_millis(300)).await;
+                    end
+                })
+            }
+        }),
         advice: Advice {
             update: "Instale a versão nova.",
             restart: "",
             unreached: "",
+            saved: "Salvo.",
         },
     }
 }
@@ -377,5 +400,177 @@ async fn a_bank_that_falls_is_read_again_only_when_it_is_back() {
         assert!(!text().contains(OLD), "{}", text());
         drop(page);
     }
+    go("/");
+}
+
+/// O que a janela de cima diz.
+fn window_text() -> String {
+    let open = document().query_selector("dialog[open]").ok().flatten();
+    open.and_then(|open| open.text_content())
+        .unwrap_or_default()
+}
+
+async fn window_says(part: &str) -> bool {
+    for _ in 0..250 {
+        if window_text().contains(part) {
+            return true;
+        }
+        rest(Duration::from_millis(20)).await;
+    }
+    false
+}
+
+/// O que diz a barra da tela.
+fn bar_text() -> String {
+    let bar = document().query_selector(".undo-bar").ok().flatten();
+    bar.and_then(|bar| bar.text_content()).unwrap_or_default()
+}
+
+async fn bar_says(part: &str) -> bool {
+    for _ in 0..250 {
+        if bar_text().contains(part) {
+            return true;
+        }
+        rest(Duration::from_millis(20)).await;
+    }
+    false
+}
+
+fn choose(selector: &str, at: i32) {
+    let list = document().query_selector(selector).ok().flatten();
+    let list = list.and_then(|list| list.dyn_into::<web_sys::HtmlSelectElement>().ok());
+    assert!(list.is_some(), "{selector}: {}", window_text());
+    if let (Some(list), Ok(event)) = (list, web_sys::Event::new("change")) {
+        list.set_selected_index(at);
+        let _ = list.dispatch_event(&event);
+    }
+}
+
+/// Para o teste que abre janelas: espera as voltas no histórico do anterior, e larga o que ficou.
+async fn no_windows() {
+    rest(Duration::from_millis(300)).await;
+    start_over();
+}
+
+/// No aplicativo a pessoa pode desistir, e o Android pode recusar: nada disso passa por salvo.
+#[wasm_bindgen_test]
+async fn a_file_that_was_not_saved_says_so() {
+    const EXPORT: &str = "dialog[open] .dialog-buttons .primary";
+    const FULL: &str = "Falta espaço para salvar o arquivo.";
+    no_windows().await;
+    let bank = Bank::new(StoreStatus::Ready);
+    *bank.0.saves.borrow_mut() = vec![Ok(false), Err(FULL.to_owned()), Ok(true)];
+    let page = show(&bank, "/colecao/todas");
+    assert!(says(LISTED).await, "{}", text());
+    click("[aria-label=Exportar]");
+    assert!(
+        window_says("7 cartas em 1 linha.").await,
+        "{}",
+        window_text()
+    );
+    for said in ["O arquivo não foi salvo.", FULL, "Salvo."] {
+        click(EXPORT);
+        assert!(window_says("Salvando…").await, "{}", window_text());
+        // Enquanto salva, o toque não pede outro.
+        click(EXPORT);
+        assert!(window_says(said).await, "{said}: {}", window_text());
+    }
+    assert!(bank.0.saves.borrow().is_empty());
+    assert!(window_text().contains("Fechar"), "{}", window_text());
+    drop(page);
+    no_windows().await;
+    go("/");
+}
+
+/// O que se troca enquanto o arquivo se grava não muda de que arquivo a resposta fala.
+#[wasm_bindgen_test]
+async fn the_answer_is_about_the_file_that_went() {
+    const EXPORT: &str = "dialog[open] .dialog-buttons .primary";
+    no_windows().await;
+    let bank = Bank::new(StoreStatus::Ready);
+    let page = show(&bank, "/colecao/todas");
+    assert!(says(LISTED).await, "{}", text());
+    click("[aria-label=Exportar]");
+    assert!(window_says("em 1 linha.").await, "{}", window_text());
+    click(EXPORT);
+    assert!(window_says("Salvando…").await, "{}", window_text());
+    choose("dialog[open] label:nth-of-type(2) select", 2);
+    // Enquanto grava, só se fala dele: a conta da escolha nova pareceria a do que sai.
+    rest(Duration::from_millis(100)).await;
+    let now = window_text();
+    assert!(
+        now.contains("Salvando o arquivo. Formato: CSV com vírgula. Nome sugerido: "),
+        "{now}"
+    );
+    assert!(
+        now.contains(".csv.") && !now.contains("em 1 linha."),
+        "{now}"
+    );
+    assert!(
+        window_says(".csv. 7 cartas em 1 linha.").await,
+        "{}",
+        window_text()
+    );
+    // O segundo é outro arquivo, e chega uma mudança enquanto ele se grava.
+    click(EXPORT);
+    assert!(window_says("Salvando…").await, "{}", window_text());
+    if let Ok(part) = &mut *bank.0.cards.borrow_mut() {
+        part.cards[0].quantity = 8;
+    }
+    bank.change(&StoreStatus::Ready);
+    assert!(
+        window_says(".txt. 8 cartas em 1 linha.").await,
+        "{}",
+        window_text()
+    );
+    click(EXPORT);
+    assert!(window_says("Salvando…").await, "{}", window_text());
+    assert!(
+        window_says("Salvo. Formato: texto. Nome sugerido: ").await,
+        "{}",
+        window_text()
+    );
+    assert!(!window_text().contains("em 1 linha."), "{}", window_text());
+    // Fechar não para a gravação, e é a barra da tela que diz o fim dela.
+    click(EXPORT);
+    assert!(
+        window_says("Se você fechar esta janela, a gravação continua.").await,
+        "{}",
+        window_text()
+    );
+    assert!(window_text().contains("Fechar"), "{}", window_text());
+    click("dialog[open] .dialog-buttons .ghost");
+    assert!(
+        bar_says("Salvo. Formato: texto. Nome sugerido: ").await,
+        "{}",
+        bar_text()
+    );
+    assert_eq!(window_text(), "");
+    drop(page);
+    no_windows().await;
+    go("/");
+}
+
+/// A janela que já fechou não esconde a falha.
+#[wasm_bindgen_test]
+async fn a_file_that_fails_after_the_window_closes_is_told() {
+    const FULL: &str = "Falta espaço para salvar o arquivo.";
+    no_windows().await;
+    let bank = Bank::new(StoreStatus::Ready);
+    *bank.0.saves.borrow_mut() = vec![Err(FULL.to_owned())];
+    let page = show(&bank, "/colecao/todas");
+    assert!(says(LISTED).await, "{}", text());
+    click("[aria-label=Exportar]");
+    assert!(
+        window_says("7 cartas em 1 linha.").await,
+        "{}",
+        window_text()
+    );
+    click("dialog[open] .dialog-buttons .primary");
+    assert!(window_says("Salvando…").await, "{}", window_text());
+    click("dialog[open] .dialog-buttons .ghost");
+    assert!(window_says(FULL).await, "{}", window_text());
+    drop(page);
+    no_windows().await;
     go("/");
 }

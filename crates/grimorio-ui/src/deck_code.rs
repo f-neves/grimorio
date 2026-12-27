@@ -30,6 +30,7 @@ use crate::{
         add_work::{AddWork, add_work},
         card_work::{CardWork, card_work},
         collection_view,
+        file_work::{FileWork, file_work},
         move_work::{MoveWork, move_work},
         place_work::{Work, place_work},
     },
@@ -157,6 +158,8 @@ pub(crate) struct EditView {
     pub(crate) moving: fn(MoveWork) -> AnyView,
     /// Uma carta nova.
     pub(crate) add: fn(AddWork) -> AnyView,
+    /// A coleção num arquivo.
+    pub(crate) files: fn(FileWork) -> AnyView,
 }
 
 fn edit_view() -> EditView {
@@ -165,6 +168,7 @@ fn edit_view() -> EditView {
         cards: card_work,
         moving: move_work,
         add: add_work,
+        files: file_work,
     }
 }
 
