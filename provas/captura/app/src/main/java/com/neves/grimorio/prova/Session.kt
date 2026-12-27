@@ -239,7 +239,8 @@ class Session private constructor(private val folder: File, private var info: JS
         while (chosen.size < count && groups.any { it.isNotEmpty() }) {
             for (group in groups) if (chosen.size < count) group.removeFirstOrNull()?.let(chosen::add)
         }
-        return chosen.map { it to record(it) }
+        // Um registro que não se lê sai da amostra, e não derruba a medida.
+        return chosen.mapNotNull { folder -> runCatching { folder to record(folder) }.getOrNull() }
     }
 
     fun hasPhotos() = conditions.any { condition -> (1..cards).any { isTaken(it, condition) } }

@@ -34,6 +34,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     let lanes = [Lane::new(threads), Lane::new(threads)];
     let load = ms(start.elapsed());
+    let ready = reader.plans();
 
     // Uma linha por quadro: até o nome, o quadro inteiro e as cinco partes.
     let mut times: Vec<[f64; 7]> = Vec::new();
@@ -92,13 +93,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
     println!(
-        "quadros={} carga={load:.0} primeira={:.0}/{:.0} nome={} inteiro={} partes={} pico_kb={}",
+        "quadros={} carga={load:.0} primeira={:.0}/{:.0} nome={} inteiro={} partes={} planos_novos={} pico_kb={}",
         times.len(),
         first[0],
         first[1],
         spread(0).join("/"),
         spread(1).join("/"),
         [2, 3, 4, 5, 6].map(|at| spread(at)[0].clone()).join("+"),
+        reader.plans() - ready,
         peak.map_or("?", |value| value.trim().trim_end_matches(" kB")),
     );
     Ok(())

@@ -579,17 +579,42 @@ def reads(is_drawn=True):
     shot("17-leitor-pronto")
     result = root(f"cat {READING}")
     (out / "leitura.txt").write_text(result, encoding="utf-8")
-    need("NÃO RODOU" not in result, result)
+    need(not re.search("NÃO RODOU|INCOMPLETO|A TELA SAIU|não abriu", result), result)
     runs = re.findall(r"^(?:frio|uso|depois do uso), (?:rten|tract), \d threads: calor=[\d.]+°C.*carga=\d+ primeira=\d+/\d+ .*pico_kb=\d+$", result, re.M)
-    need(len(runs) == 14, f"esperava 14 medidas, e há {len(runs)}: {result}")
+    need(len(runs) == 16, f"esperava 16 medidas, e há {len(runs)}: {result}")
     if is_drawn:
         need(re.search(r"^texto 1: Lightning Bolt // .*(SOS EN.*0079|0079.*SOS EN)", result, re.M), f"não leu a carta desenhada: {result}")
         need(not re.search(r"^DIFERENTE .*: texto 1:", result, re.M), f"os motores leram diferente a carta desenhada: {result}")
+    else:
+        used = re.search(r"^fotos: (.*)$", result, re.M)[1].split()
+        need(len(set(used)) == 12 and all(name.startswith("teste/") for name in used), f"leu {used}")
     left = root(f"ls /data/data/{PACKAGE}/no_backup")
     need("leitura" not in left, f"os quadros abertos ficaram no celular: {left}")
     tap("Voltar ao começo")
     wait("Prova Captura")
     return "\n    " + result.replace("\n", "\n    ")
+
+
+def read_killed():
+    """Fechado ou parado no meio, o teste não deixa os quadros abertos no aparelho e diz que não acabou."""
+    place = f"/data/data/{PACKAGE}/no_backup"
+    for is_killed in (True, False):
+        shell(f"am force-stop {PACKAGE}")
+        launch()
+        tap("Testar o leitor")
+        tap("Começar o teste")
+        wait(r"Agora: frio, rten, 4 threads", timeout=300)
+        need("quadros.bin" in root(f"ls {place}/leitura"), "não havia quadros abertos: a prova não vale")
+        if is_killed:
+            shell(f"am force-stop {PACKAGE}")
+            launch()
+        else:
+            tap("Parar o teste")
+        wait("Prova Captura")
+        time.sleep(3)
+        need("leitura" not in root(f"ls {place}"), "os quadros abertos ficaram no celular")
+        need("INCOMPLETO" in root(f"cat {READING}"), "o resultado pela metade não diz que é")
+    return "fechado e parado"
 
 
 def pilot():
@@ -1005,6 +1030,10 @@ def light():
     folder = f"{LIGHT}/{root(f'ls {LIGHT}').strip()}"
     kinds = [[f["kind"] for f in json.loads(root(f"cat {folder}/{card:03d}-boa/captura.json"))["files"]] for card in (2, 5)]
     need(kinds == [FULL_KINDS, ["live"] * 20 + ["photo"]], f"gravou {kinds}")
+    swap = json.loads(root(f"cat {folder}/005-boa/captura.json"))
+    frames = [f for f in swap["files"] if f["kind"] == "live"]
+    span = frames[-1]["atMs"] - frames[0]["atMs"]
+    need(swap["recipe"] == "trocando" and span >= 5500 and all(f["sensor"] for f in frames), f"a troca: {swap['recipe']}, {span} ms, sem sensor em {sum(not f['sensor'] for f in frames)}")
     same_120()
     return f"média de {sum(took) / len(took):.1f} s por troca"
 
@@ -1173,6 +1202,7 @@ STEPS = {
         ("volta ao começo", lambda: tap("Parar por agora")),
         ("mede os tempos", times),
         ("os dois motores nos 256 números", engines_agree),
+        ("o teste do leitor interrompido", read_killed),
         ("testa o leitor", reads),
         ("volta ao teste", lambda: tap("Abrir o teste")),
         ("ensaio, troca de APK e teste separados", pilot),

@@ -48,6 +48,10 @@ mod with_rten {
             ))
         }
 
+        pub(crate) fn plans(&self) -> usize {
+            0
+        }
+
         pub(crate) fn run(
             &self,
             [height, width]: [usize; 2],
@@ -117,6 +121,11 @@ mod with_tract {
                 net.plan(size)?;
             }
             Ok(net)
+        }
+
+        pub(crate) fn plans(&self) -> usize {
+            let plans = self.plans.lock();
+            plans.unwrap_or_else(PoisonError::into_inner).len()
         }
 
         fn plan(&self, size: [usize; 2]) -> Result<Plan, Fault> {

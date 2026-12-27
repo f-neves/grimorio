@@ -142,6 +142,11 @@ impl Reader {
         })
     }
 
+    /// Quantos planos os motores já montaram. Zero no que não precisa deles.
+    pub fn plans(&self) -> usize {
+        self.finder.plans() + self.reader.plans()
+    }
+
     /// Onde está a carta neste quadro.
     pub fn spot(&self, img: &Image) -> Spot {
         let start = Instant::now();

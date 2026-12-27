@@ -70,7 +70,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
     /** Os números do sensor em cada quadro, pela hora dele. Um por arranjo, para não misturar. */
     private class Sensor : CameraCaptureSession.CaptureCallback() {
         private val byTime = object : LinkedHashMap<Long, JSONObject>() {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, JSONObject>) = size > 240
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, JSONObject>) = size > SENSOR_KEPT
         }
 
         @Volatile var isSettled = false
@@ -249,7 +249,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
     private fun grab(count: Int, everyMs: Long): List<Frame> {
         val request = Wanted(count, everyMs)
         wanted = request
-        check(request.done.await(FRAMES_TIMEOUT_MS, TimeUnit.MILLISECONDS)) { "a câmera parou de mandar imagem" }
+        check(request.done.await(count * everyMs + FRAMES_TIMEOUT_MS, TimeUnit.MILLISECONDS)) { "a câmera parou de mandar imagem" }
         wanted = null
         request.trouble?.let { throw IllegalStateException("o quadro da câmera não se converteu: ${it.message ?: it}", it) }
         return request.frames
@@ -324,6 +324,9 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
         const val HIGH_EVERY_MS = 200L
         const val SETTLE_MS = 1_500L
         const val FRAMES_TIMEOUT_MS = 10_000L
+
+        /** Uns 20 segundos: a troca de carta grava seis, e o registro só se escreve depois da foto. */
+        const val SENSOR_KEPT = 600
         const val PHOTO_TIMEOUT_MS = 15_000L
 
         val FOCUS_AT_REST = setOf(

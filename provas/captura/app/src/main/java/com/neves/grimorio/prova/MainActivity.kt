@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private var round = Round.PILOT
     private var session: Session? = null
     private var rig: CameraRig? = null
+    private var test: Reading? = null
 
     /** Durante uma cópia, uma captura ou uma medida, o Voltar espera. */
     private var isBusy = false
@@ -82,6 +83,11 @@ class MainActivity : ComponentActivity() {
         // Ícones claros nas barras: as telas são todas escuras.
         val bars = SystemBarStyle.dark(Color.TRANSPARENT)
         enableEdgeToEdge(bars, bars)
+        // O que uma medida interrompida deixou. Na mesma fila das medidas: nunca apaga a que está rodando.
+        worker.execute {
+            runCatching { Timing.clean(applicationContext) }
+            runCatching { Reading.clean(applicationContext) }
+        }
         frame = FrameLayout(this)
         ViewCompat.setOnApplyWindowInsetsListener(frame) { view, insets ->
             val taken = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -115,7 +121,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        test?.left()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        test?.stop()
         closeCamera()
         super.onDestroy()
     }
@@ -615,15 +627,22 @@ class MainActivity : ComponentActivity() {
             title("Testando o leitor")
             text("Deixe o celular parado, com esta tela aberta.")
             status = text("Preparando...")
+            button("Parar o teste") {
+                status.text = "Parando..."
+                test?.stop()
+            }
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         isBusy = true
-        work({ Reading(this, root) { step -> runOnUiThread { status.text = "Agora: $step" } }.run() }, onError = {
+        val test = Reading(this, root) { step -> runOnUiThread { status.text = "Agora: $step" } }.also { this.test = it }
+        work({ test.run() }, onError = {
             isBusy = false
+            this.test = null
             start()
-            failed(it)
+            if (it.message != Reading.STOPPED) failed(it)
         }) {
             isBusy = false
+            this.test = null
             reading()
         }
     }

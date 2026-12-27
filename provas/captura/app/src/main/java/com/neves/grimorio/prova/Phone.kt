@@ -10,15 +10,16 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /** Roda um dos medidores do APK, num processo só dele, e devolve o que ele escreveu. */
-fun runTool(context: Context, work: File, program: String, vararg args: String, more: Map<String, String> = emptyMap()): String {
+fun runTool(context: Context, work: File, program: String, vararg args: String, more: Map<String, String> = emptyMap(), onStart: (Process) -> Unit = {}): String {
     val output = File(work, "saida.txt")
     val process = ProcessBuilder(File(context.applicationInfo.nativeLibraryDir, program).path, *args)
         .redirectErrorStream(true).redirectOutput(output)
         .apply { environment() += more }
         .start()
+    onStart(process)
     if (!process.waitFor(240, TimeUnit.SECONDS)) {
         process.destroyForcibly()
-        error("passou de 4 minutos")
+        error("passou de 4 minutos. Até ali: ${output.readText().trim().takeLast(500)}")
     }
     val text = output.readText().trim()
     check(process.exitValue() == 0) { text.ifEmpty { "saída ${process.exitValue()}" } }

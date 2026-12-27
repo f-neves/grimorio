@@ -20,8 +20,23 @@ import java.nio.ByteOrder
  */
 class Reading(private val context: Context, private val root: File, private val tell: (String) -> Unit) {
     private val report = StringBuilder()
-    private val work = File(context.noBackupFilesDir, "leitura")
+    private val work = File(context.noBackupFilesDir, FOLDER)
     private val texts = LinkedHashMap<String, List<String>>()
+
+    @Volatile private var isStopped = false
+    @Volatile private var hasLeft = false
+    @Volatile private var tool: Process? = null
+
+    /** A tela saiu da frente: o Android pode segurar o aplicativo, e a medida dessa hora não vale. */
+    fun left() {
+        hasLeft = true
+    }
+
+    /** Para no passo em que está. O que já foi medido fica guardado. */
+    fun stop() {
+        isStopped = true
+        tool?.destroyForcibly()
+    }
 
     fun run(): String {
         check(OpenCVLoader.initLocal()) { "o OpenCV não carregou" }
@@ -35,28 +50,48 @@ class Reading(private val context: Context, private val root: File, private val 
             // Ida e volta (A B C C B A): se o celular esquentar no caminho, o atraso cai igual em todos.
             val turns = RUNNERS + RUNNERS.reversed()
             turns.forEach { measure("frio", it, 0) }
-            for (runner in listOf(RUNNERS.first(), RUNNERS.last())) measure("uso", runner, USE_S)
+            // Também de ida e volta: quem vem depois pega o celular mais quente.
+            val pair = listOf(RUNNERS.first(), RUNNERS.last())
+            (pair + pair.reversed()).forEach { measure("uso", it, USE_S) }
             turns.forEach { measure("depois do uso", it, 0) }
             compare()
             line("Tempos em ms. primeira=até o nome/quadro inteiro. nome e inteiro=mediana/9 em 10/pior, sem a primeira. cada quadro=até o nome/quadro inteiro. partes=achar a carta+linhas do nome+nome+linhas do rodapé+rodapé.")
-            return report.toString().also { text -> Session.reading(root).writeSynced { it.write(text.toByteArray()) } }
+            line("O tract pede larguras fixas: completa o recorte até um múltiplo de 160 e, numa largura nova, prepara o plano dentro do tempo daquele quadro (planos_novos). Por isso ele também pode ler um texto um pouco diferente.")
+            save("")
+            return report.toString()
         } finally {
             work.deleteRecursively()
         }
     }
 
     private fun measure(phase: String, runner: Runner, seconds: Int) {
+        check(!isStopped) { STOPPED }
         val name = "$phase, ${runner.name}"
         tell(name)
+        hasLeft = false
         val before = "${warmth(context)}, ${heat(context)}"
         val result = runCatching {
-            val said = runTool(context, work, runner.program, *MODELS.map { File(work, it).path }.toTypedArray(), File(work, FRAMES).path, "${runner.threads}", "$seconds").lines()
+            val said = runTool(context, work, runner.program, *MODELS.map { File(work, it).path }.toTypedArray(), File(work, FRAMES).path, "${runner.threads}", "$seconds") {
+                tool = it
+                // O Parar pode ter chegado antes de o programa existir.
+                if (isStopped) it.destroyForcibly()
+            }.lines()
             val read = said.filter { it.startsWith("texto ") }
             // O motor tem de ler sempre o mesmo; se mudar entre uma vez e outra, a comparação mostra.
             if (read.isNotEmpty()) texts[name + if (name in texts) ", volta" else ""] = read
             said.filterNot { it.startsWith("texto ") }.reversed().joinToString("\n    ")
         }
-        line("$name: calor=$before ${result.getOrElse { "NÃO RODOU, ${it.message ?: it}" }}")
+        check(!isStopped) { STOPPED }
+        line("$name: calor=$before ${if (hasLeft) "A TELA SAIU, não vale. " else ""}${result.getOrElse { "NÃO RODOU, ${it.message ?: it}" }}")
+        save("INCOMPLETO: o teste não chegou ao fim.\n")
+    }
+
+    /** A cada passo, ao lado e com troca de nome: uma queda perde só a medida em curso. */
+    private fun save(ending: String) {
+        val place = Session.reading(root)
+        val draft = File(place.path + ".novo")
+        draft.writeSynced { it.write((report.toString() + ending).toByteArray()) }
+        check(draft.renameTo(place)) { "não consegui guardar o resultado" }
     }
 
     /** Os textos do primeiro, e onde algum dos outros leu diferente. */
@@ -86,7 +121,12 @@ class Reading(private val context: Context, private val root: File, private val 
                 if (used.size == CARDS) break
                 // Uma gravação que não abre não impede o teste com as outras.
                 val session = runCatching { Session.open(root, round) }.getOrNull() ?: continue
-                for ((folder, record) in session.sample(CARDS - used.size)) if (write(folder, record, out)) used += "${round.key}/${folder.name}"
+                // Pede de sobra: a captura que não abre dá lugar à seguinte.
+                for ((folder, record) in session.sample(2 * CARDS)) {
+                    if (used.size == CARDS) break
+                    val name = "${round.key}/${folder.name}"
+                    if (runCatching { write(folder, record, out) }.getOrDefault(false)) used += name else line("não abriu: $name")
+                }
             }
         }
         check(used.isNotEmpty()) { "não há fotos neste celular para o leitor ler" }
@@ -122,7 +162,13 @@ class Reading(private val context: Context, private val root: File, private val 
     companion object {
         /** Quantas capturas o teste lê. */
         const val CARDS = 12
-        private const val USE_S = 90
+        const val STOPPED = "o teste foi parado"
+
+        /** Os quadros abertos não ficam no aparelho: se o aplicativo fechou no meio, saem ao abrir de novo. */
+        fun clean(context: Context) = File(context.noBackupFilesDir, FOLDER).deleteRecursively()
+
+        private const val FOLDER = "leitura"
+        private const val USE_S = 45
         private const val LIVE = "ao-vivo-2.jpg"
         private const val FRAMES = "quadros.bin"
         private val MODELS = listOf("achar.onnx", "leitor.onnx", "letras.txt")
