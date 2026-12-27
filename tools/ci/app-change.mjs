@@ -627,7 +627,8 @@ await prove(out, apart({
     await run(`(() => {
       window.closedAt = null;
       window.touchedAfter = null;
-      addEventListener('close', () => { closedAt = performance.now(); }, { capture: true, once: true });
+      // Ao fechar, a janela devolve o foco ao botão que a abriu.
+      addEventListener('focusin', () => { if (touchedAfter === null) closedAt = performance.now(); }, true);
       addEventListener('pointerdown', (event) => { if (closedAt !== null) touchedAfter ??= Math.round(event.timeStamp - closedAt); }, true);
     })()`);
     tapAt(place);
