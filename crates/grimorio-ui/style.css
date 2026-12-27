@@ -2465,6 +2465,7 @@ body:has(dialog[open]) .shell-notices {
   flex-direction: column;
   height: 100vh;
   height: 100svh;
+  overflow: hidden;
 }
 
 .scan {
@@ -2472,7 +2473,7 @@ body:has(dialog[open]) .shell-notices {
   min-height: 0;
   display: grid;
   /* A câmera cede lugar à letra grande. */
-  grid-template-rows: minmax(0, clamp(120px, calc(53vh - 6rem), 45vh)) minmax(0, 1fr);
+  grid-template-rows: minmax(0, clamp(120px, calc(56vh - 8.75rem), 45vh)) minmax(0, 1fr);
 }
 
 .scan-camera {
@@ -2546,8 +2547,13 @@ body:has(dialog[open]) .shell-notices {
   margin: var(--space-sm) 0 var(--space-md);
 }
 
+/* Três numa linha e, com a letra grande, dois: o que ainda não apareceu já tem o lugar. */
+.scan-card + .scan-acts {
+  flex-wrap: wrap;
+}
+
 .scan-acts .button {
-  flex: 1;
+  flex: 1 1 5rem;
   min-width: 0;
 }
 
@@ -2609,8 +2615,24 @@ body:has(dialog[open]) .shell-notices {
   min-width: 0;
 }
 
-.scan-foot span {
-  display: block;
+/* Sem o botão, a frase fica com a linha toda. */
+.scan-end .away {
+  display: none;
+}
+
+.scan-foot .scan-count {
+  flex-grow: 1.5;
+}
+
+.scan-count {
+  flex-direction: column;
+  gap: 0;
+  line-height: 1.2;
+}
+
+.scan-count span {
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 /* Lendo, o botão não chama mais que a carta. */

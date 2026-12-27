@@ -1,6 +1,6 @@
 use grimorio_core::{
     csv::CardFinish,
-    scan::{CardNo, Decision, Outcome, Print, PrintKind, Why},
+    scan::{CardNo, Decision, Outcome, Print, PrintKind, PrintLang, ReadLang, Why},
     storage::StoreError,
 };
 
@@ -413,6 +413,36 @@ fn the_star_and_the_token_are_never_guessed() {
     assert_eq!(step(true, false, &foil).1, Some(CardFinish::Foil));
     let shiny = [CardFinish::Foil, CardFinish::Etched];
     assert_eq!(step(false, false, &shiny).0, Some(Asked::Finish));
+}
+
+#[test]
+fn a_language_the_index_lacks_is_never_saved_in_silence() {
+    let read = |lang: &str| {
+        let mut batch = opened();
+        let mut print = print("Raposa", "146");
+        for (lang, id) in [("pt", Some("id")), ("es", None)] {
+            print.langs.push(PrintLang {
+                lang: lang.to_owned(),
+                id: id.map(str::to_owned),
+            });
+        }
+        let mut decision = decision(Outcome::Enter(Box::new(print)));
+        decision.lang = Some(ReadLang {
+            lang: lang.to_owned(),
+            is_known: true,
+        });
+        batch.decide(1, decision);
+        let has_asked = asked(&batch, 1).is_some();
+        if has_asked {
+            pick(&mut batch, 1, 0);
+        }
+        let entered = batch.get(1).and_then(|entry| entry.entered());
+        (has_asked, entered.and_then(|entered| entered.lang.clone()))
+    };
+    assert_eq!(read("pt"), (false, Some("pt".to_owned())));
+    // O índice sabe que existe em espanhol, e não tem o id.
+    assert_eq!(read("es"), (true, Some("en".to_owned())));
+    assert_eq!(read("en"), (false, Some("en".to_owned())));
 }
 
 #[test]

@@ -8,9 +8,9 @@ use leptos::prelude::*;
 
 use super::{
     Asked, Entered, Out, Question,
-    batch::{Block, choices},
+    batch::{Block, ENGLISH, choices},
     steady::{Act, steady, steady_button},
-    view::{Desk, code, year},
+    view::{Desk, code, lang_name, year},
 };
 use crate::images::{SMALL, card_image};
 
@@ -180,6 +180,7 @@ fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyVie
     let choices = choices(asked);
     let print = choices.first().map(|entered| code(&entered.print));
     let title = format!("{}, {}", named(name), print.unwrap_or_default());
+    let note = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
     let buttons = choices.into_iter().map(|entered| {
         let label = match entered.finish {
             CardFinish::Nonfoil => "Comum",
@@ -198,6 +199,7 @@ fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyVie
     buttons.extend(postpone(desk, no));
     let text = view! {
         <p>"O número é o mesmo na comum e na foil. Qual é a sua?"</p>
+        {note}
         {place(desk, no)}
     };
     frame(title, text.into_any(), ().into_any(), buttons)
@@ -218,6 +220,7 @@ fn postpone(desk: Desk, no: u64) -> [AnyView; 2] {
 fn edition(desk: Desk, no: u64, name: Option<&str>, asked: &Question) -> AnyView {
     let choices = choices(asked);
     let title = match (name, choices.is_empty()) {
+        (Some(name), false) if choices.len() == 1 => format!("{name}: é esta?"),
         (Some(name), false) => format!("{name}: qual destas?"),
         (Some(name), true) => format!("{name}: de que edição?"),
         (None, _) => "Qual destas?".to_owned(),
@@ -239,8 +242,13 @@ fn edition(desk: Desk, no: u64, name: Option<&str>, asked: &Question) -> AnyView
         buttons.push(button(desk, no, Act::Drop(Out::Same), None));
     }
     buttons.extend(postpone(desk, no));
-    let options = options(desk, no, choices, name.is_none(), true);
-    frame(title, place(desk, no).into_any(), options, buttons)
+    let text = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
+    // As opções vêm antes: com a letra grande, pouco se vê sem rolar.
+    let options = view! {
+        {options(desk, no, choices, name.is_none(), true)}
+        {place(desk, no)}
+    };
+    frame(title, text.into_any(), options.into_any(), buttons)
 }
 
 fn every_print(desk: Desk, name: Option<String>, wide: Wide, lang: Option<String>) -> AnyView {
@@ -268,9 +276,11 @@ fn every_print(desk: Desk, name: Option<String>, wide: Wide, lang: Option<String
                 maybe_foil: false,
                 maybe_same: false,
             };
+            let choices = choices(&asked);
+            let note = in_english(&asked, &choices);
             (
-                "Toque na sua.".to_owned(),
-                options(desk, no, choices(&asked), false, false),
+                note.unwrap_or_else(|| "Toque na sua.".to_owned()),
+                options(desk, no, choices, false, false),
             )
         }
     };
@@ -280,6 +290,24 @@ fn every_print(desk: Desk, name: Option<String>, wide: Wide, lang: Option<String
         <p role="status">{text}</p>
     };
     frame(title, text.into_any(), options, Vec::new())
+}
+
+/// O aviso, se alguma opção não se conhece no idioma que se leu.
+fn in_english(asked: &Question, choices: &[Entered]) -> Option<String> {
+    let read = asked.lang.as_deref()?;
+    let is_other = |entered: &&Entered| entered.lang.as_deref() != Some(read);
+    let count = choices.iter().filter(is_other).count();
+    if count == 0 {
+        return None;
+    }
+    let lang = lang_name(read);
+    Some(if count == choices.len() {
+        format!(
+            "Li {lang} no rodapé, e não a conheço nesse idioma. Se escolher, ela entra como inglês."
+        )
+    } else {
+        format!("Li {lang} no rodapé. As marcadas com \"em inglês\" não conheço nesse idioma.")
+    })
 }
 
 /// O que separa esta impressão das outras, em palavras.
@@ -307,6 +335,7 @@ fn options(
     if choices.is_empty() {
         return ().into_any();
     }
+    let has_langs = choices.iter().any(|one| one.lang != choices[0].lang);
     let is_ranked = is_ranked && choices.len() > 1;
     let has_equals = choices.iter().enumerate().any(|(at, one)| {
         let mut rest = choices[at + 1..].iter();
@@ -328,6 +357,7 @@ fn options(
             Some(year(print).to_owned()),
             Some(print.set_name.clone()),
             kind(print).map(str::to_owned),
+            (has_langs && entered.lang.as_deref() == Some(ENGLISH)).then(|| "Em inglês".to_owned()),
         ];
         let words = words.into_iter().flatten().filter(|word| !word.is_empty());
         let words: Vec<_> = words.map(|word| view! { <span>{word}</span> }).collect();

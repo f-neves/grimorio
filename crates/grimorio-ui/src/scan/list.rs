@@ -154,7 +154,7 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
             </p>
             {group(desk, Group::Open)} {group(desk, Group::In)} {group(desk, Group::Out)}
         </div>
-        <div class="scan-foot">
+        <div class="scan-foot scan-end">
             <p role="status">{why}</p>
             {steady_button("button primary", finish, || None, desk.run())}
         </div>

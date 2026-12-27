@@ -12,6 +12,8 @@ use grimorio_core::{
 use super::{Asked, BatchCard, CardState, Entered, Keep, Kept, KeptBatch, KeptCard, Out, Question};
 use crate::{collection_list::counted, failure::is_unsure, parts::MAX_QUANTITY};
 
+pub(super) const ENGLISH: &str = "en";
+
 /// Por que o banco não tirou as cópias.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Block {
@@ -677,12 +679,29 @@ fn finishes(print: &Print) -> Vec<CardFinish> {
     }
 }
 
-/// O que cada opção da pergunta grava.
+/// O índice tem o id desta impressão neste idioma? Sem ele não há o que gravar.
+fn has_lang(print: &Print, lang: &str) -> bool {
+    let mut langs = print.langs.iter();
+    lang == ENGLISH || langs.any(|known| known.lang == lang && known.id.is_some())
+}
+
+/// O que cada opção da pergunta grava. A que não se conhece no idioma lido vai em inglês, e a tela
+/// o diz.
 pub(super) fn choices(question: &Question) -> Vec<Entered> {
-    let entered = |print: &Print, finish| Entered {
-        print: print.clone(),
-        finish,
-        lang: question.lang.clone(),
+    let entered = |print: &Print, finish| {
+        let lang = question.lang.clone();
+        let lang = lang.map(|lang| {
+            if has_lang(print, &lang) {
+                lang
+            } else {
+                ENGLISH.to_owned()
+            }
+        });
+        Entered {
+            print: print.clone(),
+            finish,
+            lang,
+        }
     };
     let prints = question.prints.iter();
     if question.asked == Asked::Finish {
@@ -734,6 +753,9 @@ fn judge(decision: Decision) -> (Option<String>, CardState) {
             } else if finishes.len() > 1 && (maybe_foil || !is_common) {
                 // Com a estrela lida, só é certa a que não existe de outro jeito.
                 ask(Asked::Finish, vec![*print])
+            } else if lang.as_ref().is_some_and(|lang| !has_lang(&print, lang)) {
+                // Em inglês, só com a pessoa sabendo.
+                ask(Asked::Edition, vec![*print])
             } else {
                 let question = Question {
                     lang: lang.clone(),

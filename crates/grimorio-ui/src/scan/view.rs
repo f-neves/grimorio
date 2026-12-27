@@ -19,11 +19,11 @@ use leptos::{
 use super::{
     Area, BatchKeeper, CardReader, CardState, Entered, Out, ReaderEvent, ReaderStatus, ScanStores,
     StatusReply,
-    batch::{Batch, Entry},
+    batch::{Batch, ENGLISH, Entry},
     list::list,
     question::{Wide, question, shown},
     screen::SharedBatch,
-    steady::{Act, Offer, Run, keep_focus, steady, steady_button},
+    steady::{Act, Offer, Run, keep_focus, moved, steady, steady_button},
 };
 use crate::{
     Notices,
@@ -40,6 +40,24 @@ pub(super) fn code(print: &Print) -> String {
     format!("{set} {}", print.printed_number)
 }
 
+pub(super) fn lang_name(lang: &str) -> &str {
+    match lang {
+        "en" => "inglês",
+        "pt" => "português",
+        "es" => "espanhol",
+        "fr" => "francês",
+        "de" => "alemão",
+        "it" => "italiano",
+        "ru" => "russo",
+        "ja" => "japonês",
+        "ko" => "coreano",
+        "zhs" => "chinês simplificado",
+        "zht" => "chinês tradicional",
+        "ph" => "phyrexiano",
+        other => other,
+    }
+}
+
 pub(super) fn year(print: &Print) -> &str {
     print.released_at.get(..4).unwrap_or_default()
 }
@@ -51,7 +69,10 @@ fn detail(entered: &Entered) -> String {
         CardFinish::Foil => "foil",
         CardFinish::Etched => "etched",
     };
-    let parts = [&*code(&entered.print), year(&entered.print), finish];
+    // O inglês, que é o comum, não se diz.
+    let lang = entered.lang.as_deref().filter(|lang| *lang != ENGLISH);
+    let lang = lang.map_or_default(lang_name);
+    let parts = [&*code(&entered.print), year(&entered.print), finish, lang];
     let parts = parts.into_iter().filter(|part| !part.is_empty());
     parts.collect::<Vec<_>>().join(" · ")
 }
@@ -734,9 +755,15 @@ fn reading(desk: Desk) -> AnyView {
         Some(shown) => Some(shown.no),
         None => batch.read().current().map(|entry| entry.no),
     });
+    let body = NodeRef::<html::Div>::new();
     let has_question = Memo::new(move |_| shown.read().is_some());
     Effect::new(move |_| {
         shown.track();
+        moved();
+        // A pergunta se lê do começo.
+        if let Some(body) = body.get_untracked() {
+            body.set_scroll_top(0);
+        }
         // A que se respondeu some com o botão que tinha o foco.
         request_animation_frame(|| {
             if document()
@@ -755,7 +782,7 @@ fn reading(desk: Desk) -> AnyView {
                 <p class="scan-hint">{hint}</p>
             </div>
             <section class="scan-panel" aria-label="Cartas lidas">
-                <div class="scan-body">
+                <div class="scan-body" node_ref=body>
                     {move || match shown.get() {
                         Some(shown) => question(desk, shown),
                         None => current_card(desk),

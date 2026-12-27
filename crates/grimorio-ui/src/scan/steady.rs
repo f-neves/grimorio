@@ -2,6 +2,8 @@
 //! quando ele começou ainda é o que faz quando termina, por mais que demore: o que começa numa
 //! carta e acaba noutra não vale para nenhuma.
 
+use std::cell::Cell;
+
 use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
 use super::{Entered, Out};
@@ -71,6 +73,16 @@ pub(super) type Offer = Option<(u64, Act)>;
 
 pub(super) type Run = Callback<(u64, Act)>;
 
+thread_local! {
+    /// Quando os botões mudaram de lugar, sem mudarem do que fazem.
+    static MOVED: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
+}
+
+/// O que há embaixo do dedo mudou de lugar: o toque que cai agora era para outra coisa.
+pub(super) fn moved() {
+    MOVED.set(now());
+}
+
 fn now() -> f64 {
     let clock = window().performance();
     clock.map_or(0.0, |clock| clock.now())
@@ -116,7 +128,7 @@ pub(super) fn steady(
         }
     });
     let aimed = move |at: f64| {
-        let is_seen = at >= since.get_value() + SETTLE_MS;
+        let is_seen = at >= since.get_value().max(MOVED.get()) + SETTLE_MS;
         offer.get_untracked().filter(|_| is_seen)
     };
     let on_click = move |event: ev::MouseEvent| {
