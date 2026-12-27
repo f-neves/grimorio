@@ -236,7 +236,10 @@ impl Wish {
             }
             Self::Delete(location) => *now = store.delete_location(location.id).await?.shelves,
             Self::Clear(location) => {
-                let written = store.clear(Place::Location(location.id)).await?;
+                // O `clear` do banco não se desfaz. Linha a linha, como na seleção, sim.
+                let read = store.cards(Place::Location(location.id)).await?;
+                let cards = read.cards.into_iter().map(|card| card.id).collect();
+                let written = store.remove_cards(cards).await?;
                 *now = written.shelves;
                 wrote.undo = written.undo;
             }
