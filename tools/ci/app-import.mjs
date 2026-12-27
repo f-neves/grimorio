@@ -15,7 +15,7 @@ import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  EMPTY, HOME, NEW, SETTLES, SHELF, aim, bank, bring, calibrate, counted, cutsDuring, grouped, heading, holdReplies, isTyping, last, lowerKeyboard, makeFile, measured, nameOf, named, namesOf, outlasts, paused, reaches, restoring, said, same, samePlaces, sameRows, select, shelvesAre, showShelves, tapAt, touch, touchButton, turn, watchPauses, write,
+  EMPTY, HOME, NEW, SETTLES, SHELF, aim, bank, bring, calibrate, calibrateAsIs, counted, cutsDuring, grouped, heading, holdReplies, isTyping, last, lowerKeyboard, makeFile, measured, nameOf, named, namesOf, outlasts, paused, reaches, restoring, said, same, samePlaces, sameRows, select, shelvesAre, showShelves, tapAt, toScreen, touch, touchButton, turn, watchPauses, write,
 } from './app-owned.mjs';
 import { CARD, DOWNLOADS, accept, ejectCard, folder, insertCard, isOpen, nodes, read } from './app-saveas.mjs';
 
@@ -238,6 +238,38 @@ async function exports(format, isFetching = false) {
 
 // --- Os passos compridos ---
 
+/** Com o teclado aberto, rola com o dedo até o "Importar" e o toca uma vez. */
+async function importsWhileTyping(what, snap) {
+  // Quem escreveu está no campo.
+  await run(`${NAME}.scrollIntoView({ block: 'center', behavior: 'instant' })`);
+  await sleep(500);
+  if (!isTyping()) throw new device.Unproven(`${what}: o teclado não está aberto`);
+  const where = () => run(`(() => {
+    const [box, around] = [${IMPORT}.getBoundingClientRect(), top().getBoundingClientRect()];
+    const [first, last] = [Math.max(around.top, 0), Math.min(around.bottom, innerHeight)];
+    return { isIn: box.top >= first && box.bottom <= last, x: box.left + box.width / 2, y: box.top + box.height / 2, middle: around.left + around.width / 2, first, last };
+  })()`);
+  await calibrateAsIs();
+  let spot = await where();
+  for (let lap = 0; !spot.isIn && lap < 8; lap += 1) {
+    const gap = spot.last - spot.first;
+    const [from, to] = [toScreen(spot.middle, spot.last - gap * 0.15), toScreen(spot.middle, spot.first + gap * 0.15)];
+    shell(`input swipe ${from.join(' ')} ${to.join(' ')} 500`);
+    await sleep(1_200);
+    spot = await where();
+  }
+  if (!spot.isIn) throw new Error(`${what}: o dedo não chega ao "Importar" com o teclado aberto`);
+  if (!isTyping()) throw new device.Unproven(`${what}: o teclado baixou antes do toque`);
+  tapAt(toScreen(spot.x, spot.y));
+  const isAsked = () => until('a pergunta não veio', async () => (await stepNow()) === ASK, 5_000).then(() => true, () => false);
+  if (!(await isAsked())) {
+    const after = await where();
+    await snap('toque-perdido');
+    tapAt(toScreen(after.x, after.y));
+    throw new Error(`${what}: um toque em "Importar" com o teclado aberto não abriu a pergunta; o botão foi de ${Math.round(spot.y)} para ${Math.round(after.y)} px; o segundo toque ${(await isAsked()) ? 'abriu' : 'também não'}`);
+  }
+  await sleep(SETTLES);
+}
 /** Cada tela da importação, de pé e deitada: tudo cabe e o dedo alcança, também com o teclado aberto. */
 async function windowFits(scale) {
   await stop();
@@ -267,9 +299,7 @@ async function windowFits(scale) {
     await write(NAME, 'Girado');
     await snap('com-o-teclado');
     await reaches(`${what}, o local, com o teclado`, all);
-    await lowerKeyboard();
-    await touch('"Importar"', IMPORT);
-    await reachStep(ASK);
+    await importsWhileTyping(what, snap);
     await snap('pergunta');
     await reaches(`${what}, a pergunta`, [['"Voltar"', `button('Voltar')`], ['o sim', YES]]);
     await touchButton('Voltar');

@@ -166,6 +166,10 @@ async function measure() {
 /** Mede onde a página está, com o teclado baixado. */
 export async function calibrate() {
   await lowerKeyboard();
+  await calibrateAsIs();
+}
+/** Com o teclado como está. */
+export async function calibrateAsIs() {
   toScreen = await measure();
 }
 /** O ponto da tela em que está o que `find` acha, parado e sem nada por cima. Com o teclado aberto, o Android pode
