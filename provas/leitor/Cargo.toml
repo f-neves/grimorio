@@ -1,0 +1,25 @@
+# Prova do leitor de cartas: achar, recortar, ler e decidir, tudo em Rust (tarefa 017).
+# Tem workspace próprio e não entra no programa (ADR 0002).
+[workspace]
+members = [".", "regua"]
+resolver = "3"
+
+[package]
+name = "leitor"
+description = "Acha a carta no quadro e lê o nome e o rodapé."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+grimorio-core = { path = "../../crates/grimorio-core", default-features = false }
+regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode-perl"] }
+rten = "=0.28.0"
+rten-tensor = "=0.28.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

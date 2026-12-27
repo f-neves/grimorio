@@ -3,6 +3,9 @@
 //!
 //! O mesmo conjunto de cartas dá sempre o mesmo arquivo: tudo é gravado em ordem.
 
+mod prints;
+mod totals;
+
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -12,8 +15,11 @@ use std::path::Path;
 use grimorio_core::card_meta::Color;
 use grimorio_core::decks::{CardKey, Printing};
 use grimorio_core::text::search_name;
-use grimorio_scryfall::BulkCard;
+use grimorio_scryfall::{BulkCard, BulkToken};
 use rusqlite::{Connection, Transaction, params};
+
+pub use prints::PRINTS_FORMAT;
+use prints::Prints;
 
 /// A versão do formato, em `user_version` e no nome do arquivo.
 pub const FORMAT: u32 = 1;
@@ -26,8 +32,14 @@ pub enum IndexError {
     Line(String),
     /// Um nome que a busca não acharia, por estar gravado de outro jeito.
     Name(String),
+    /// Um idioma que não está em `scan::LANGS`: entra no fim da lista.
+    Lang(String),
+    /// Os dados acabaram antes do fim, ou continuaram depois dele.
+    Cut,
     /// O arquivo pronto não acha um nome que tem de estar nele.
     Missing(&'static str),
+    /// Pediu-se o arquivo das impressões, e elas não foram juntadas.
+    NoPrints,
     /// O arquivo não pôde ser gravado.
     File(rusqlite::Error),
 }
@@ -40,7 +52,10 @@ impl fmt::Display for IndexError {
                 f,
                 "nome fora da forma da busca (minúsculas, sem acento): \"{name}\""
             ),
+            Self::Lang(lang) => write!(f, "idioma que o índice não conhece: \"{lang}\""),
+            Self::Cut => write!(f, "os dados não acabam onde deviam"),
             Self::Missing(name) => write!(f, "o arquivo não acha \"{name}\""),
+            Self::NoPrints => write!(f, "as impressões não foram juntadas"),
             Self::File(error) => write!(f, "arquivo do índice: {error}"),
         }
     }
@@ -66,6 +81,17 @@ pub struct Index {
     cards: BTreeMap<String, BTreeMap<Shown, BulkCard>>,
     /// As que têm alguma impressão que não é de teste de jogo.
     common: BTreeSet<String>,
+    /// Só se o arquivo delas foi pedido: são mais de cem mil.
+    prints: Option<Prints>,
+    list: List,
+}
+
+/// Onde se está nos dados. Sem colchetes, uma carta por linha, não há como saber se acabaram.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum List {
+    None,
+    Open,
+    Closed,
 }
 
 impl Index {
@@ -74,24 +100,56 @@ impl Index {
             updated_at: updated_at.to_owned(),
             cards: BTreeMap::new(),
             common: BTreeSet::new(),
+            prints: None,
+            list: List::None,
         }
+    }
+
+    /// Junta também as impressões, para [`Index::write_prints`].
+    #[must_use]
+    pub fn with_prints(mut self) -> Self {
+        self.prints = Some(Prints::default());
+        self
     }
 
     /// Lê uma linha dos dados em massa, que traz uma carta. O arquivo pode vir como lista
     /// JSON, com colchetes e vírgulas nas pontas.
     pub fn read_line(&mut self, line: &str) -> Result<(), IndexError> {
         let line = line.trim().trim_end_matches(',');
-        if matches!(line, "" | "[" | "]") {
+        self.list = match (line, self.list) {
+            ("", _) => return Ok(()),
+            ("[", List::None) if self.cards.is_empty() => List::Open,
+            ("]", List::Open) => List::Closed,
+            ("[" | "]", _) | (_, List::Closed) => return Err(IndexError::Cut),
+            (_, list) => list,
+        };
+        if matches!(line, "[" | "]") {
             return Ok(());
         }
         let card = BulkCard::read(line).map_err(|error| IndexError::Line(error.to_string()))?;
         if let Some(card) = card {
             self.add(card);
+        } else if let Some(prints) = &mut self.prints
+            && let Some(token) =
+                BulkToken::read(line).map_err(|error| IndexError::Line(error.to_string()))?
+        {
+            prints.add_token(token);
+        }
+        Ok(())
+    }
+
+    /// Acabaram os dados. A lista que abriu tem de ter fechado.
+    pub fn finish(&self) -> Result<(), IndexError> {
+        if self.list == List::Open {
+            return Err(IndexError::Cut);
         }
         Ok(())
     }
 
     fn add(&mut self, card: BulkCard) {
+        if let Some(prints) = &mut self.prints {
+            prints.add(&card);
+        }
         let printing = &card.printing;
         if !card.is_playtest {
             self.common.insert(printing.oracle_id.clone());
@@ -120,6 +178,20 @@ impl Index {
 
     pub fn is_empty(&self) -> bool {
         self.cards.is_empty()
+    }
+
+    /// Quantas impressões há, contando uma só em todos os idiomas, quantas delas são de edição
+    /// só de promos, e quantas fichas. Zero se não foram pedidas.
+    pub fn prints(&self) -> [usize; 3] {
+        let prints = self.prints.as_ref();
+        prints.map_or([0; 3], |all| [all.len(), all.promos(), all.tokens()])
+    }
+
+    /// Grava o índice de impressões, num arquivo que não pode existir ainda. Só depois de
+    /// [`Index::with_prints`].
+    pub fn write_prints(&self, path: &Path) -> Result<(), IndexError> {
+        let prints = self.prints.as_ref().ok_or(IndexError::NoPrints)?;
+        prints.write(path, &self.updated_at)
     }
 
     /// Grava o arquivo, que não pode existir ainda.

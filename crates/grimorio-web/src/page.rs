@@ -7,13 +7,14 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use grimorio_calls::{Remote, Transport};
-use grimorio_core::search::CardSearch;
 use grimorio_core::storage::{StoreAccess, StoreError, StoreStatus, TakeOver};
 use grimorio_scryfall::{Fetch, FetchIndex, Scryfall, keep_index_fresh};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{BroadcastChannel, ErrorEvent, MessageEvent, Worker, WorkerOptions};
+use web_sys::{
+    BroadcastChannel, ErrorEvent, MessageEvent, PageTransitionEvent, Worker, WorkerOptions,
+};
 
 use crate::desk::{Desk, Falls, Numbered};
 use crate::locks::{self, Held};
@@ -37,19 +38,20 @@ const OPENING_WAIT: i32 = 120_000;
 pub fn open() -> (Remote<Link>, Link) {
     let link = Link(Rc::new(Inner::default()));
     link.listen_to_pages();
+    link.leave_with_the_page();
     link.start();
     (Remote(link.clone()), link)
 }
 
 /// A busca de cartas, que guarda no banco o que encontra. Uma só por página. A partir
 /// daqui, o índice de nomes se mantém em dia.
-pub fn start_search(store: &Remote<Link>) -> Rc<dyn CardSearch> {
+pub fn start_search(store: &Remote<Link>) -> Scryfall {
     let ours = Rc::new(store.clone());
     let site = Rc::new(FetchIndex::new("/"));
     keep_index_fresh(&store.0, site, ours.clone(), |error| {
         leptos::logging::warn!("{error}");
     });
-    Rc::new(Scryfall::new(Rc::new(Fetch), ours.clone(), ours))
+    Scryfall::new(Rc::new(Fetch), ours.clone(), ours)
 }
 
 /// A ligação da página com o worker.
@@ -255,6 +257,43 @@ impl Link {
         let running = self.0.running.borrow();
         if let Some(Err(error)) = running.as_ref().map(|r| r.worker.post_message(message)) {
             leptos::logging::error!("mensagem para o banco: {error:?}");
+        }
+    }
+
+    /// Encerra o worker quando a página sai. Deixado para o navegador, o Chrome 159 derruba a
+    /// aba ao recarregar depois de uma importação: 81 de 124 vezes no Windows, contra nenhuma
+    /// em 124 assim. Nada se perde a mais: o navegador o encerraria do mesmo jeito, e o que já
+    /// foi respondido está gravado.
+    ///
+    /// A página que o botão Voltar traz da memória recarrega: a tela dela é de antes do que as
+    /// outras abas gravaram. Até lá, os pedidos esperam um worker que não vem.
+    fn leave_with_the_page(&self) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let link = self.clone();
+        let on_hide = Closure::<dyn FnMut()>::new(move || {
+            if link.0.running.borrow().is_some() {
+                // Antes de encerrar: o que se pedir daqui em diante espera, e não sai.
+                link.set_status(&StoreStatus::Opening);
+                link.stop();
+            }
+        });
+        let on_show = Closure::<dyn FnMut(PageTransitionEvent)>::new({
+            let window = window.clone();
+            move |event: PageTransitionEvent| {
+                // A recarregada chega com `persisted` falso: não há laço.
+                if event.persisted() {
+                    let _ = window.location().reload();
+                }
+            }
+        });
+        let events = [
+            ("pagehide", on_hide.into_js_value()),
+            ("pageshow", on_show.into_js_value()),
+        ];
+        for (event, work) in events {
+            let _ = window.add_event_listener_with_callback(event, work.unchecked_ref());
         }
     }
 

@@ -104,6 +104,9 @@ pub struct AccountChanges {
     pub gone_decks: Sample<String>,
     /// Decks que vieram, foram apagados aqui e continuam lá. Não voltam.
     pub deleted_here: Sample<String>,
+    /// Decks em que não se sabe se as anotações mudaram, porque agora ou antes elas não couberam.
+    /// Só por elas, nenhum entra em `changed_decks`.
+    pub unknown_notes: Sample<String>,
     /// Cartas dos decks que vieram, menos as dos apagados aqui ou lá.
     pub cards: RowChanges,
     pub collection: RowChanges,

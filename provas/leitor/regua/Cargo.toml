@@ -1,0 +1,16 @@
+[package]
+name = "regua"
+description = "Passa quadros pelo leitor e pelas regras, e escreve o que saiu."
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+grimorio-core = { path = "../../../crates/grimorio-core" }
+grimorio-store = { path = "../../../crates/grimorio-store" }
+leitor = { path = ".." }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+
+[lints.rust]
+unsafe_code = "forbid"

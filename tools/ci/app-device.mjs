@@ -248,10 +248,42 @@ export async function shot(name) {
   writeFileSync(at(`${String(shots).padStart(2, '0')}-${name}.png`), adb('exec-out', 'screencap', '-p'));
 }
 
+/** O passo não falhou, mas a situação que ele provaria não aconteceu. */
+export class Unproven extends Error {}
+
+/** Um passo sem rede: o que ela faz faltar no console não reprova. */
+export const offline = (work) => async () => {
+  const from = consoleErrors.length;
+  try {
+    return await work();
+  } finally {
+    consoleErrors.push(...consoleErrors.splice(from).filter((error) => !OFFLINE.test(error)));
+  }
+};
+
+/** O que falhou é dito no fim, e os outros passos rodam. A tela da falha também é tirada sem rede. */
+const failures = [];
+export const apart = (steps) => ({
+  ...Object.fromEntries(Object.entries(steps).map(([name, step]) => [name, offline(async () => {
+    try {
+      return await step();
+    } catch (error) {
+      if (error instanceof Unproven) throw error;
+      await shot('falha');
+      failures.push(name);
+      shell('settings put system user_rotation 0');
+      return `!!! FALHOU: ${error.message}`;
+    }
+  })])),
+  'nenhum passo falhou': () => {
+    if (failures.length) throw new Error(failures.join('; '));
+  },
+});
+
 /**
  * Roda os passos em ordem, a partir do aparelho sem o aplicativo, e para no primeiro que falha.
  * Erro no console, pânico, queda e travamento reprovam o passo em que aparecem. O texto que o
- * passo devolve vai junto.
+ * passo devolve vai junto. O que lança `Unproven` sai como "não provado", e os outros seguem.
  */
 export async function prove(folder, steps) {
   out = folder;
@@ -263,14 +295,22 @@ export async function prove(folder, steps) {
     process.exit(2);
   }
   await remove();
+  // Senão o teclado do emulador põe em cima dele uma faixa que pede os contatos, e o toque que cai nela abre
+  // uma pergunta do Android por cima do aplicativo.
+  shell('pm grant com.android.inputmethod.latin android.permission.READ_CONTACTS || true');
   adb('logcat', '-b', 'events,main,system,crash', '-c');
   for (const [name, step] of Object.entries(steps)) {
     const begin = Date.now();
     try {
-      const note = await step();
+      let unproven = null;
+      const note = await (async () => step())().catch((error) => {
+        if (!(error instanceof Unproven)) throw error;
+        unproven = error;
+      });
       const found = [...consoleErrors.map((error) => `console: ${error}`), ...crashes()];
       if (found.length) throw new Error(`erro no aplicativo:\n  ${found.join('\n  ')}`);
-      console.log(`passou ${name} (${((Date.now() - begin) / 1000).toFixed(1)} s)${note ? `: ${note}` : ''}`);
+      if (unproven) console.log(`::warning::NÃO PROVADO ${name}: ${unproven.message}`);
+      else console.log(`passou ${name} (${((Date.now() - begin) / 1000).toFixed(1)} s)${note ? `: ${note}` : ''}`);
     } catch (error) {
       const detail = [error.message, error.stderr?.toString().trim()].filter(Boolean).join('\n  ');
       console.log(`::error::FALHOU ${name}: ${detail.replaceAll('\n', '%0A')}`);

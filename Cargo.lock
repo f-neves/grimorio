@@ -1388,6 +1388,7 @@ dependencies = [
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-bindgen-test",
 ]
 
 [[package]]
@@ -1481,7 +1482,9 @@ name = "grimorio-sync"
 version = "0.1.0"
 dependencies = [
  "grimorio-core",
+ "grimorio-store",
  "grimorio-supabase",
+ "rusqlite",
  "serde",
  "serde_json",
 ]
@@ -1491,6 +1494,7 @@ name = "grimorio-ui"
 version = "0.1.0"
 dependencies = [
  "futures-channel",
+ "grimorio-calls",
  "grimorio-core",
  "js-sys",
  "leptos",

@@ -45,6 +45,8 @@ pub(crate) struct Granted {
 /// O texto guardado.
 #[derive(Serialize, Deserialize)]
 struct Stored {
+    /// O endereço de quem a deu. A sessão de outro projeto não vale neste.
+    project: String,
     access: String,
     refresh: String,
     /// Em segundos.
@@ -77,9 +79,10 @@ impl Session {
         })
     }
 
-    pub(crate) fn from_text(text: &str) -> Option<Self> {
+    /// `None` também se ela é de outro projeto.
+    pub(crate) fn from_text(text: &str, project: &str) -> Option<Self> {
         let stored: Stored = serde_json::from_str(text).ok()?;
-        Some(Self {
+        (stored.project == project).then(|| Self {
             access: Secret::new(stored.access),
             refresh: Secret::new(stored.refresh),
             user: stored.user,
@@ -88,8 +91,9 @@ impl Session {
         })
     }
 
-    pub(crate) fn to_text(&self) -> Option<String> {
+    pub(crate) fn to_text(&self, project: &str) -> Option<String> {
         let stored = Stored {
+            project: project.to_owned(),
             access: self.access.reveal().to_owned(),
             refresh: self.refresh.reveal().to_owned(),
             lasts: u32::try_from(self.lasts.as_secs()).ok()?,

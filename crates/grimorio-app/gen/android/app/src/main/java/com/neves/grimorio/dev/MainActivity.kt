@@ -9,6 +9,7 @@ import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
@@ -20,6 +21,9 @@ class MainActivity : TauriActivity() {
   override val handleBackNavigation = false
 
   private var webView: WebView? = null
+
+  /** Registrado aqui, e não no plugin: a volta do seletor chega mesmo se o processo é outro. */
+  val fileChooser = registerForActivityResult(StartActivityForResult()) { SavePlugin.chosen(applicationContext, it) }
 
   /** As rotas de quando o Android encerrou o aplicativo, da mais antiga à que estava aberta. */
   private var routes: ArrayList<String>? = null
@@ -53,6 +57,7 @@ class MainActivity : TauriActivity() {
   override fun onDestroy() {
     if (!isChangingConfigurations) {
       StorePlugin.settle()
+      SavePlugin.settle()
       Process.killProcess(Process.myPid())
     }
     super.onDestroy()

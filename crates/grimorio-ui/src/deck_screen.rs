@@ -5,7 +5,7 @@
 use std::{collections::HashSet, rc::Rc};
 
 use grimorio_core::{
-    card_meta::{Color, ColorMode, TypeGroup, uses_color_identity},
+    card_meta::{TypeGroup, uses_color_identity},
     card_sort::SortMode,
     csv::CardFinish,
     deck_import::CardZone,
@@ -27,6 +27,7 @@ use crate::{
     deck_view::{Filter, Order, Section, ZONES, colors, sections, zone_label},
     dialogs::{Action, ActionMenu, ConfirmDialog, Dialog},
     failure::can_retry,
+    filters::{clear_filters, color_buttons, flip, mark_button},
     icons,
     images::{ART, SMALL, card_image},
     import_list::ImportSlots,
@@ -35,7 +36,7 @@ use crate::{
     part_window::{MissingCode, PartWindow},
     parts::{
         Badge, Button, ButtonKind, ColorPips, EmptyState, ErrorState, Icon, IconButton, Loading,
-        Stepper, color_name, pip_class, typed_quantity,
+        Stepper, typed_quantity,
     },
     shell::ScreenHeader,
     writes::Missing,
@@ -184,16 +185,6 @@ impl Screen {
     }
 }
 
-/// Tira os filtros. O botão que faz isso some, e o foco vai para o grupo da busca: no
-/// campo, ele abriria o teclado do celular.
-fn clear_filters(filter: RwSignal<Filter>) {
-    filter.set(Filter::default());
-    let group = document().query_selector(".search-row").ok().flatten();
-    if let Some(group) = group.and_then(|group| group.dyn_into::<web_sys::HtmlElement>().ok()) {
-        let _ = group.focus();
-    }
-}
-
 /// O nome da carta, ou quantas são.
 fn describe(cards: &[DeckCard]) -> String {
     match cards {
@@ -311,7 +302,7 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
             let printing = card.printing.as_ref();
             Some(ViewedCard {
                 name: card.name.clone(),
-                printing: card.printing_id.clone(),
+                printing: printing.map(|printing| printing.id.clone()),
                 has_back: printing.is_some_and(|printing| printing.has_back),
             })
         })
@@ -438,8 +429,16 @@ fn ReadError(deck: OpenDeck, error: StoreError) -> impl IntoView {
 fn Hero(deck: OpenDeck) -> impl IntoView {
     let summary = Memo::new(move |_| deck.summary());
     let art = Memo::new(move |_| {
-        let deck = summary.get()?;
-        card_image(&deck.cover.or(deck.commander)?, ART, false)
+        let summary = summary.get()?;
+        let id = summary.cover.or(summary.commander)?;
+        // Como nas linhas, só com a ficha. Da capa que não está no deck não se sabe se há uma,
+        // e ela aparece: não tem nome de carta ao lado para desmentir.
+        let is_shown = deck.known().with(|deck| {
+            let mut cards = deck.as_ref()?.cards.iter();
+            let card = cards.find(|card| card.printing_id.as_ref() == Some(&id));
+            Some(card.is_none_or(|card| card.printing.is_some()))
+        })?;
+        is_shown.then(|| card_image(&id, ART, false))?
     });
     // Enquanto grava, a contagem é a da tela, e não a que o banco disse por último.
     let count = move || {
@@ -546,53 +545,6 @@ fn Numbers(screen: Screen) -> impl IntoView {
     }
 }
 
-/// Um botão que marca ou desmarca algo. Função comum, e não um botão escrito em cada
-/// lugar: cada um que o Leptos monta pesa alguns KB no pacote.
-fn mark_button(
-    class: &'static str,
-    spoken: Option<String>,
-    is_on: Option<Signal<bool>>,
-    run: Callback<()>,
-    content: AnyView,
-) -> impl IntoView {
-    view! {
-        <button
-            type="button"
-            class=class
-            aria-label=spoken
-            aria-pressed=move || is_on.map(|is_on| is_on.get().to_string())
-            on:click=move |_| run.run(())
-        >
-            {content}
-        </button>
-    }
-}
-
-/// Põe se não estava, tira se estava.
-fn flip<T: PartialEq>(items: &mut Vec<T>, item: T) {
-    let before = items.len();
-    items.retain(|other| *other != item);
-    if items.len() == before {
-        items.push(item);
-    }
-}
-
-fn mode_label(mode: ColorMode) -> &'static str {
-    match mode {
-        ColorMode::Subset => "Só estas cores",
-        ColorMode::Exact => "Exatamente estas",
-        ColorMode::Contains => "Com todas estas",
-    }
-}
-
-fn next_mode(mode: ColorMode) -> ColorMode {
-    match mode {
-        ColorMode::Subset => ColorMode::Exact,
-        ColorMode::Exact => ColorMode::Contains,
-        ColorMode::Contains => ColorMode::Subset,
-    }
-}
-
 /// A busca, a contagem por tipo e as cores. No celular, os dois últimos abrem num
 /// botão.
 #[component]
@@ -616,27 +568,6 @@ fn Filters(screen: Screen) -> impl IntoView {
             content.into_any(),
         )
     };
-    // `None` é o incolor.
-    let color_button = move |color: Option<Color>| {
-        let is_on = Signal::derive(move || {
-            let colors = &filter.read().colors;
-            color.map_or(colors.colorless, |color| colors.colors.contains(&color))
-        });
-        let toggle = move |()| {
-            filter.update(|filter| match color {
-                Some(color) => flip(&mut filter.colors.colors, color),
-                None => filter.colors.colorless = !filter.colors.colorless,
-            });
-        };
-        let pip = color.map_or("pip c", pip_class);
-        mark_button(
-            "color-button",
-            Some(color.map_or("incolor", color_name).to_owned()),
-            Some(is_on),
-            Callback::new(toggle),
-            view! { <span class=pip></span> }.into_any(),
-        )
-    };
     let proxy_button = move || {
         (has_proxies.get() || filter.read().only_proxy).then(|| {
             mark_button(
@@ -648,13 +579,6 @@ fn Filters(screen: Screen) -> impl IntoView {
             )
         })
     };
-    let mode_button = mark_button(
-        "chip",
-        None,
-        None,
-        change(|filter| filter.color_mode = next_mode(filter.color_mode)),
-        (move || mode_label(filter.read().color_mode)).into_any(),
-    );
     let clear_button = move || {
         (*filter.read() != Filter::default()).then(|| {
             let clear = Callback::new(move |()| clear_filters(filter));
@@ -691,8 +615,7 @@ fn Filters(screen: Screen) -> impl IntoView {
                 {move || types.get().into_iter().map(type_chip).collect_view()}
             </div>
             <div class="chips" role="group" aria-label="Cores">
-                {Color::ALL.map(|color| color_button(Some(color))).collect_view()}
-                {color_button(None)} {mode_button}
+                {color_buttons(filter)}
             </div>
             {clear_button}
         </div>
@@ -827,8 +750,11 @@ fn CardRow(screen: Screen, viewer: Viewer, id: DeckCardId) -> impl IntoView {
             .as_ref()
             .map_or_default(|card| card.name.clone())
     };
-    let image =
-        Memo::new(move |_| card_image(card.read().as_ref()?.printing_id.as_ref()?, SMALL, false));
+    // Sem a ficha não há imagem: o id guardado pode ser de outra carta.
+    let image = Memo::new(move |_| {
+        let card = card.read();
+        card_image(&card.as_ref()?.printing.as_ref()?.id, SMALL, false)
+    });
     let quantity = Memo::new(move |_| card.read().as_ref().map_or(0, |card| card.quantity));
 
     let thumb = move || {
@@ -1238,3 +1164,6 @@ fn QuantityForm(screen: Screen) -> impl IntoView {
         </form>
     }
 }
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod browser_tests;

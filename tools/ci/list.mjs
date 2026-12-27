@@ -54,7 +54,8 @@ function fakeScryfall(cards) {
     const oracle = query.match(/oracleid:([\w-]+)/)?.[1];
     const lang = query.match(/ lang:(\w+) \(/)?.[1];
     const data = cards.filter((card) => {
-      if (oracle) return card.oracle_id === oracle;
+      // `withheld` é a edição que a busca deixa de trazer.
+      if (oracle) return card.oracle_id === oracle && card.set !== globalThis.withheld;
       const isAsked = names.some((name) => same(card.name, name) || same(card.printed_name, name));
       return isAsked && (!lang || card.lang === lang);
     });
@@ -332,22 +333,64 @@ async function prove(browser, origin) {
     expect('e não muda o deck', deck(3, 2), await run('ui.deck()'));
   };
 
-  // A carta da busca, com dois cliques na mesma hora.
-  const addTwice = async () => {
-    const copies = `[...document.querySelectorAll('.deck-cards .card-row')]
-      .filter((row) => row.querySelector('.card-name').textContent.trim() === 'Opt')
-      .reduce((sum, row) => sum + Number(row.querySelector('.card-quantity')?.textContent.match(/\\d+/)?.[0] ?? 1), 0)`;
-    const before = await run(copies);
+  const found = `[...document.querySelectorAll('dialog[open] .found-cards .card-open')]
+    .find((card) => card.querySelector('.card-name').textContent.trim() === 'Opt')`;
+  const findOpt = async () => {
     await run(`document.querySelector('[aria-label="Adicionar carta"]').click()`);
     const field = `document.querySelector('dialog[open] input[aria-label="Nome da carta"]')`;
     await until('o campo da busca', field);
     await run(`ui.type(${field}, 'Opt')`);
-    const found = `[...document.querySelectorAll('dialog[open] .found-cards .card-open')]
-      .find((card) => card.querySelector('.card-name').textContent.trim() === 'Opt')`;
     await until('a carta achada', found);
+  };
+
+  // A edição escolhida sem rede fica, mesmo que a busca de depois não a traga.
+  const keepEdition = async () => {
+    const list = `document.querySelector('.card-choice select')`;
+    const isIdle = `${list}?.options.length > 1 && !document.querySelector('.card-choice').textContent.includes('Procurando')`;
+    await findOpt();
+    await run(`${found}.click()`);
+    await until('as edições', isIdle);
+    await press('Cancelar');
+    await until('a escolha fechada', `!document.querySelector('.card-choice')`);
+    await run('globalThis.isOffline = true');
+    await run(`${found}.click()`);
+    await until('o erro da busca', `${isIdle} && ui.button('Tentar de novo')`);
+    const code = await run(`(() => {
+      const list = ${list};
+      list.selectedIndex = list.selectedIndex ? 0 : 1;
+      list.dispatchEvent(new Event('change', { bubbles: true }));
+      return list.selectedOptions[0].text.match(/TDC|WOC|XLN/)[0];
+    })()`);
+    await run(`globalThis.isOffline = false; globalThis.withheld = '${code.toLowerCase()}'`);
+    await press('Tentar de novo');
+    await until('a busca voltou', `${isIdle} && !ui.button('Tentar de novo')`);
+    expect('a edição escolhida fica no deck', code, await run(`${list}.selectedOptions[0].text.match(/TDC|WOC|XLN/)[0]`));
+    await run('globalThis.withheld = null');
+    await press('Cancelar');
+    await until('a escolha fechada', `!document.querySelector('.card-choice')`);
+    await press('Fechar');
+    await until('a busca fechada', `!document.querySelector('dialog[open]')`);
+  };
+
+  // A carta da busca, com dois cliques na mesma hora.
+  const addTwice = async () => {
+    // Depois das outras buscas, ela pode vir na edição em português.
+    const copies = `[...document.querySelectorAll('.deck-cards .card-row')]
+      .filter((row) => ['Opt', 'Optar'].includes(row.querySelector('.card-name').textContent.trim()))
+      .reduce((sum, row) => sum + Number(row.querySelector('.card-quantity')?.textContent.match(/\\d+/)?.[0] ?? 1), 0)`;
+    const before = await run(copies);
+    await findOpt();
+    const size = (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
+    await size(360, 740);
     await run(`${found}.click()`);
     const add = `document.querySelector('.card-choice button[type="submit"]')`;
     await until('"Adicionar"', `${add} && !${add}.disabled`);
+    // Abre no alto, e o foco começa no nome da carta. Dali, o Tab vai à primeira lista.
+    const start = `(() => { const active = document.activeElement; return [active.className || active.tagName, active.ariaLabel, active.closest('dialog')?.scrollTop].join(); })()`;
+    expect('a janela abre no nome da carta', 'card-choice,Opt,0', await run(start));
+    for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    expect('e o Tab vai à edição', true, await run(`document.activeElement === document.querySelector('.card-choice select')`));
+    await send('Emulation.clearDeviceMetricsOverride');
     await run(`{ const add = ${add}; writes = 0; add.click(); add.click(); }`);
     await until('a carta gravada', `writes && !document.querySelector('.card-choice')
       && !document.querySelector('.deck-cards .card-note')`);
@@ -542,6 +585,7 @@ async function prove(browser, origin) {
   const opening = await run('ui.longest()');
   console.log(`tarefa mais longa com ${BIG} linhas: ${checking} ms na conferência, ${adding} ms no somar, ${opening} ms ao abrir o deck`);
   await send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  await keepEdition();
   await addTwice();
   await leaveWriting();
   hasRun = true;

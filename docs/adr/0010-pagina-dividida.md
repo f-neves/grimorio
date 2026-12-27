@@ -43,6 +43,20 @@ A janela que importa a lista colada saiu do pedaço do deck. A do backup e a da 
 | Trazer meus dados | | 164.582 |
 
 Abrir o deck pelo endereço, a 1,6 Mbit/s e com o processador 4 vezes mais lento, foi de 9,2 s para 8,5 s. O servidor da medida não comprime; com compressão o ganho deve ser menor, por volta de 0,3 s, pela conta. Com a rede livre, empate.
+## Acréscimo: quanto vale um arquivo a mais (27/12/2026)
+
+O separador junta os comuns pequenos, contando cada arquivo a mais como um número de bytes. Com os 16 KiB de fábrica, a coleção baixava 16.843 bytes que só os outros pedaços usam. Passa a 4 KiB.
+
+| Site | 16 KiB | 4 KiB |
+|---|---|---|
+| Coleção ao abrir, em bytes | 597.907 | 584.154 |
+| Arquivos da coleção | 5 | 6 |
+| Arquivos do deck | 5 | 7 |
+| Abrir a coleção | 3.831 ms | 3.845 ms |
+| Abrir um deck | 3.983 ms | 4.056 ms |
+
+Medianas de cinco no Chrome, com nada guardado, 1,6 Mbit/s, 150 ms de ida e volta, processador 4 vezes mais lento, brotli e HTTP/1.1. Os arquivos são pedidos todos juntos, com até 7 ms entre o primeiro e o último. O tempo não melhora: o ganho é baixar menos.
+
 ## Descartado
 
 - **Um pedaço por tela:** mais arquivos e mais falhas possíveis para telas que se abrem uma depois da outra.

@@ -30,6 +30,8 @@ struct Report {
     retry: Option<Retry>,
     /// De quem pediu para acompanhar a gravação.
     fate: Option<ArcRwSignal<Fate>>,
+    /// O que ela passa a dizer, sem oferecer repetir, se o banco sai e volta.
+    doubt: Option<&'static str>,
 }
 
 #[derive(Clone, Copy)]
@@ -61,23 +63,96 @@ impl Failure {
             fate,
             ..
         } = write;
-        self.count.update_value(|count| *count += 1);
+        let is_known = !is_unsure(error);
+        self.tell(title, name, targets, (error, is_known), retry, fate);
+    }
+
+    /// O mesmo, para quem não grava pela fila de [`Write`]. Com o erro vai se é certo que nada foi
+    /// gravado.
+    pub(crate) fn tell(
+        self,
+        title: &'static str,
+        name: String,
+        targets: Targets,
+        (error, is_known): (&StoreError, bool),
+        retry: Option<Retry>,
+        fate: Option<ArcRwSignal<Fate>>,
+    ) {
         leptos::logging::error!("{title}: {error}");
+        let text = self.why(error, is_known);
+        let retry = retry.filter(|_| can_retry(error));
+        self.say(title, name, targets, text, retry, fate);
+    }
+
+    /// O mesmo, com o texto já pronto.
+    pub(crate) fn say(
+        self,
+        title: &'static str,
+        name: String,
+        targets: Targets,
+        text: String,
+        retry: Option<Retry>,
+        fate: Option<ArcRwSignal<Fate>>,
+    ) {
+        self.count.update_value(|count| *count += 1);
         let report = Report {
             number: self.count.get_value(),
             title,
             name,
             targets,
-            text: match error {
-                // Pode ter entrado. A tela já está relendo.
-                StoreError::Interrupted => "O banco deste aparelho caiu antes de responder. A mudança pode não ter sido gravada.".to_owned(),
-                _ => format!("Nada foi mudado. {}", self.access.explain(error)),
-            },
-            retry: retry.filter(|_| can_retry(error)),
+            text,
+            retry,
             fate,
+            doubt: None,
         };
         self.reports.update(|reports| reports.push(report));
         self.modal.open_when_free();
+    }
+
+    /// A última falha só se pode repetir enquanto o banco não sai: depois, ela diz `text`.
+    pub(crate) fn doubt_when_lost(self, text: &'static str) {
+        self.reports.update(|reports| {
+            if let Some(report) = reports.last_mut() {
+                report.doubt = Some(text);
+            }
+        });
+    }
+
+    /// O banco saiu e voltou: as que não se podem repetir depois disso.
+    pub(crate) fn doubt_all(self) {
+        let has_doubt = |report: &Report| report.doubt.is_some();
+        if self
+            .reports
+            .with_untracked(|reports| reports.iter().any(has_doubt))
+        {
+            self.reports.update(|reports| {
+                for report in reports {
+                    if let Some(text) = report.doubt.take() {
+                        text.clone_into(&mut report.text);
+                        report.retry = None;
+                    }
+                }
+            });
+        }
+    }
+
+    /// O que houve com a mudança, e por quê.
+    pub(crate) fn why(self, error: &StoreError, is_known: bool) -> String {
+        if is_known {
+            format!("Nada foi mudado. {}", self.access.explain(error))
+        } else if *error == StoreError::Interrupted {
+            // A tela já está relendo.
+            "O banco deste aparelho caiu antes de responder. A mudança pode não ter sido gravada."
+                .to_owned()
+        } else {
+            let why = self.access.explain(error);
+            format!("A mudança pode não ter sido gravada. {why}")
+        }
+    }
+
+    /// O aviso está na tela?
+    pub(crate) fn is_open(self) -> bool {
+        self.modal.is_open()
     }
 
     /// As falhas que esperam a janela aberta fechar, numa linha.
@@ -131,6 +206,11 @@ impl Failure {
             });
         }
     }
+}
+
+/// Com este erro, a gravação pode ter entrado?
+pub(crate) fn is_unsure(error: &StoreError) -> bool {
+    matches!(error, StoreError::Interrupted | StoreError::Failed(_))
 }
 
 /// Repetir o mesmo pedido pode dar certo?
@@ -204,9 +284,14 @@ pub(crate) fn FailureDialog(failure: Failure) -> impl IntoView {
     // Uma linha que já está na janela não é refeita quando chega outra: o foco fica.
     let row = move |report: Report| {
         let several = heading(&report);
-        let Report {
-            number, name, text, ..
-        } = report;
+        let Report { number, name, .. } = report;
+        // Muda se o banco sai e volta com a janela aberta.
+        let text = Memo::new(move |_| {
+            let reports = reports.read();
+            let mut reports = reports.iter();
+            let report = reports.find(|report| report.number == number);
+            report.map_or_default(|report| report.text.clone())
+        });
         // Sozinha, o título da janela já diz o que não deu certo.
         let one = if name.is_empty() {
             name

@@ -151,67 +151,158 @@ fn number(text: &str, lengths: std::ops::RangeInclusive<usize>) -> Option<Field>
 
 /// "TM & © 2024 Wizards", com o © lido como C, tem cara de "C 0010". Sozinho na linha é número:
 /// há coleção com mais de duas mil cartas.
-fn is_year(words: &[Word<'_>], number: &Field) -> bool {
+fn is_year(line: &str, words: &[Word<'_>], number: &Field) -> bool {
     let mut read = number.literal.iter().chain(&number.guesses);
-    let is_date = |number: &String| {
-        let year = number.parse().unwrap_or(0);
-        (1993..2100).contains(&year)
-    };
-    words.len() > 2 && read.any(is_date)
+    (words.len() > 2 || line.contains(['&', '©'])) && read.any(|number| is_date(number))
 }
 
-/// "0123/280 R", "U 0071", "210 R" ou "0071".
-fn read_number(words: &[Word<'_>], reading: &mut FooterReading) {
+fn is_date(number: &str) -> bool {
+    let year = number.parse().unwrap_or(0);
+    (1993..2100).contains(&year)
+}
+
+fn is_slash(sign: &str) -> bool {
+    matches!(sign, "/" | "|" | "\\")
+}
+
+/// O número da ficha tem sempre três sinais: "2 T" e "1/2 T" são sujeira.
+fn is_token_dirt(digits: &str, rarity: Option<char>) -> bool {
+    rarity == Some('T') && digits.len() < 3
+}
+
+/// O total e a raridade que veio colada nele: "300R". O S também pode ser um 5: aí não se sabe.
+fn read_total(text: &str) -> Option<(Option<u32>, Option<char>)> {
+    if let Some(total) = number(text, 2..=4) {
+        return Some((total.literal.and_then(|total| total.parse().ok()), None));
+    }
+    let (end, _) = text.char_indices().next_back()?;
+    let (digits, letter) = text.split_at(end);
+    let is_glued = is_rarity(letter) && is_digits(digits, 2..=4);
+    is_glued.then(|| (digits.parse().ok(), letter.chars().next()))
+}
+
+fn has_digit(word: &Word<'_>) -> bool {
+    word.text.contains(|c: char| c.is_ascii_digit())
+}
+
+/// Todos os números da linha: "0123/280 R", "U 0071", "210 R" ou "0071".
+///
+/// O que vem depois da barra é o total, e nunca o número. Se a barra não se entende, a linha não
+/// dá número nenhum.
+fn read_numbers(line: &str, words: &[Word<'_>]) -> Vec<FooterReading> {
     let rarity = |at: usize| {
         let word = words.get(at).filter(|word| is_rarity(word.text));
         word.and_then(|word| word.text.chars().next())
     };
-    for (at, word) in words.iter().enumerate() {
-        let Some(total) = words.get(at + 1).filter(|_| word.after == "/") else {
-            continue;
-        };
-        if let (Some(read), Some(total)) = (number(word.text, 1..=4), number(total.text, 2..=4)) {
-            reading.number = read;
-            reading.total = total.literal.and_then(|total| total.parse().ok());
-            reading.rarity = rarity(at + 2);
-            return;
-        }
+    let mut all = Vec::new();
+    let mut used = vec![false; words.len()];
+    // A barra na ponta: o número ficou fora do recorte.
+    let start = line.find(char::is_alphanumeric).unwrap_or(line.len());
+    if is_slash(line[..start].trim()) && words.first().is_some_and(has_digit) {
+        return all;
     }
     for (at, pair) in words.windows(2).enumerate() {
-        let [letter, digits] = pair else { continue };
-        let is_letter = is_rarity(letter.text) || letter.text == "P";
-        if !is_letter || !letter.after.is_empty() {
+        let [word, total] = pair else { continue };
+        if !is_slash(&word.after) || !pair.iter().any(has_digit) {
             continue;
         }
-        let read = number(digits.text, 3..=4);
-        if let Some(read) = read.filter(|read| !is_year(words, read)) {
-            reading.number = read;
-            reading.rarity = rarity(at);
-            reading.is_promo |= letter.text == "P";
-            return;
+        let read = number(word.text, 1..=4).zip(read_total(total.text));
+        let letter = read.as_ref().and_then(|(_, (_, glued))| *glued);
+        let letter = letter.or_else(|| rarity(at + 2));
+        used[at] = true;
+        used[at + 1] = true;
+        if is_token_dirt(word.text, letter) {
+            continue;
         }
-    }
-    for (at, word) in words.iter().enumerate() {
-        // "210 R" e também "210R".
-        let glued = word.text.char_indices().next_back();
-        let glued = glued.map(|(end, _)| word.text.split_at(end));
-        let (digits, letter) = match glued {
-            Some((digits, letter)) if is_rarity(letter) => (digits, letter.chars().next()),
-            _ if word.after.is_empty() => (word.text, rarity(at + 1)),
-            _ => continue,
+        let Some((number, (total, _))) = read else {
+            return Vec::new();
         };
-        let read = number(digits, 1..=4).filter(|read| read.literal.is_some());
-        let read = read.filter(|read| !is_year(words, read));
-        if let (Some(_), Some(read)) = (letter, read) {
-            reading.number = read;
-            reading.rarity = letter;
-            return;
+        all.push(FooterReading {
+            number,
+            total,
+            rarity: letter,
+            ..FooterReading::default()
+        });
+    }
+    for (at, word) in words.iter().enumerate().filter(|(at, _)| !used[*at]) {
+        let before = at.checked_sub(1).and_then(|at| words.get(at));
+        let is_number = |text: &str| is_digits(text, 1..=4) && !is_date(text);
+        // Dois números seguidos são a fração sem a barra: o segundo é o total. O ano não conta.
+        if let Some(before) = before.filter(|before| is_number(before.text))
+            && !is_date(word.text)
+            && word.text.starts_with(|c: char| c.is_ascii_digit())
+        {
+            all.retain(|footer: &FooterReading| {
+                footer.number.literal != Some(without_zeros(before.text))
+            });
+            all.push(FooterReading {
+                number: Field {
+                    literal: None,
+                    guesses: vec![without_zeros(before.text)],
+                },
+                ..FooterReading::default()
+            });
+            continue;
         }
+        all.extend(read_word(line, words, at, &rarity));
     }
-    let lone = |word: &&Word<'_>| word.text.starts_with('0') && is_digits(word.text, 3..=4);
-    if let Some(word) = words.iter().find(lone) {
-        reading.number.literal = Some(without_zeros(word.text));
+    all
+}
+
+/// O número que esta palavra é, com a letra de antes ou de depois. Com T dos dois lados de outra
+/// letra, os dois valem.
+fn read_word(
+    line: &str,
+    words: &[Word<'_>],
+    at: usize,
+    rarity: &dyn Fn(usize) -> Option<char>,
+) -> Vec<FooterReading> {
+    let word = &words[at];
+    let is_number = |read: &Field| !is_year(line, words, read);
+    let with = |number: Field, rarity: Option<char>| FooterReading {
+        number,
+        rarity,
+        ..FooterReading::default()
+    };
+    let before = at.checked_sub(1).map(|at| &words[at]);
+    let letter = before
+        .filter(|before| (is_rarity(before.text) || before.text == "P") && before.after.is_empty());
+    if let Some(letter) = letter
+        && let Some(read) = number(word.text, 3..=4).filter(is_number)
+    {
+        let mut all = vec![FooterReading {
+            is_promo: letter.text == "P",
+            ..with(read.clone(), rarity(at - 1))
+        }];
+        if word.after.is_empty() && rarity(at + 1) == Some('T') {
+            all.push(with(read, Some('T')));
+        }
+        return all;
     }
+    // "210 R" e também "210R".
+    let glued = word.text.char_indices().next_back();
+    let glued = glued.map(|(end, _)| word.text.split_at(end));
+    let after = match glued {
+        Some((digits, letter)) if is_rarity(letter) => Some((digits, letter.chars().next())),
+        _ if word.after.is_empty() => Some((word.text, rarity(at + 1))),
+        _ => None,
+    };
+    if let Some((digits, Some(letter))) = after
+        && !is_token_dirt(digits, Some(letter))
+        && let Some(read) = number(digits, 1..=4).filter(is_number)
+        && read.literal.is_some()
+    {
+        return vec![with(read, Some(letter))];
+    }
+    if word.text.starts_with('0') && is_digits(word.text, 3..=4) {
+        let literal = Some(without_zeros(word.text));
+        let read = Field {
+            literal,
+            guesses: Vec::new(),
+        };
+        return vec![with(read, None)];
+    }
+    Vec::new()
 }
 
 /// Os códigos que existem, a até duas trocas de sinais parecidos.
@@ -366,23 +457,65 @@ fn read_set(words: &[Word<'_>], has_set: &dyn Fn(&str) -> bool, reading: &mut Fo
     }
 }
 
-/// Lê um recorte do rodapé, de uma ou mais linhas. `None` sem código, número nem marca de promo.
-/// `has_set` recebe o código em minúsculas.
-pub fn read_footer(text: &str, has_set: &dyn Fn(&str) -> bool) -> Option<FooterReading> {
-    let mut reading = FooterReading::default();
-    let lines: Vec<_> = text.lines().map(words).collect();
-    for line in &lines {
-        if reading.number.is_empty() {
-            read_number(line, &mut reading);
+/// Os rodapés de um recorte, de uma ou mais linhas. Quase sempre é um. `has_set` recebe o código
+/// em minúsculas.
+///
+/// Dois números seguidos antes de um código dão dois rodapés com ele: não se sabe qual é o certo,
+/// e nenhum dos dois se perde.
+pub fn read_footers(text: &str, has_set: &dyn Fn(&str) -> bool) -> Vec<FooterReading> {
+    let mut all = Vec::new();
+    let mut numbers: Vec<FooterReading> = Vec::new();
+    // O código, o idioma e as marcas do rodapé que está sendo lido.
+    let mut place = FooterReading::default();
+    for text in text.lines() {
+        let line = &words(text);
+        let found = read_numbers(text, line);
+        let mut set = FooterReading::default();
+        read_set(line, has_set, &mut set);
+        let is_next = has_place(&set) || !(found.is_empty() || numbers.is_empty());
+        if has_place(&place) && is_next {
+            close(&mut all, &mut numbers, &mut place);
         }
-        if reading.set.is_empty() && reading.lang.is_none() {
-            read_set(line, has_set, &mut reading);
+        if has_place(&set) {
+            set.is_promo |= place.is_promo;
+            place = set;
         }
+        numbers.extend(found);
         let is_promo = |word: &Word<'_>| matches!(word.text, "PRM" | "PROMO" | "Promo");
-        reading.is_promo |= line.iter().any(is_promo);
+        place.is_promo |= line.iter().any(is_promo);
     }
-    let is_empty = reading.number.is_empty() && reading.set.is_empty() && !reading.is_promo;
-    (!is_empty).then_some(reading)
+    close(&mut all, &mut numbers, &mut place);
+    all
+}
+
+/// Já se leu a linha do código?
+fn has_place(reading: &FooterReading) -> bool {
+    !reading.set.is_empty() || reading.lang.is_some()
+}
+
+/// Fecha um rodapé: cada número dele com o mesmo código.
+fn close(
+    all: &mut Vec<FooterReading>,
+    numbers: &mut Vec<FooterReading>,
+    place: &mut FooterReading,
+) {
+    let place = std::mem::take(place);
+    let mut numbers = std::mem::take(numbers);
+    if numbers.is_empty() && (!place.set.is_empty() || place.is_promo) {
+        numbers.push(FooterReading::default());
+    }
+    for number in numbers {
+        let footer = FooterReading {
+            number: number.number,
+            total: number.total,
+            rarity: number.rarity,
+            is_promo: number.is_promo || place.is_promo,
+            ..place.clone()
+        };
+        if !all.contains(&footer) {
+            all.push(footer);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -394,8 +527,41 @@ mod tests {
         "hop",
     ];
 
+    fn read_all(text: &str) -> Vec<FooterReading> {
+        read_footers(text, &|set| SETS.contains(&set))
+    }
+
     fn read(text: &str) -> Option<FooterReading> {
-        read_footer(text, &|set| SETS.contains(&set))
+        let mut all = read_all(text);
+        assert!(all.len() < 2, "{text}: {all:?}");
+        all.pop()
+    }
+
+    #[test]
+    fn every_footer_of_the_crop() {
+        for (text, expected) in [
+            (
+                "U 0072\nSOA • EN\n0123/302 R\nNEO • EN",
+                vec!["soa 72 U", "neo 123 R"],
+            ),
+            ("0071\nT 0071\nSOA • EN", vec!["soa 71 -", "soa 71 T"]),
+            ("U 0071 T 0071\nSOA • EN", vec!["soa 71 U", "soa 71 T"]),
+            ("U 0071 T\nSOA • EN", vec!["soa 71 U", "soa 71 T"]),
+            (
+                "001/025 T 0123/302 R\nNEO • EN",
+                vec!["neo 1 T", "neo 123 R"],
+            ),
+            ("SOA • EN\nU 0072\n001/025 T", vec!["soa 72 U", "- 1 T"]),
+            ("U 0072\nSOA • EN\nNEO • EN", vec!["soa 72 U", "neo - -"]),
+            ("U 0072\nU 0072\nSOA • EN", vec!["soa 72 U"]),
+        ] {
+            let or_none = |field: Option<String>| field.unwrap_or_else(|| "-".to_owned());
+            let all = read_all(text).into_iter().map(|footer| {
+                let (set, number) = (or_none(footer.set.literal), or_none(footer.number.literal));
+                format!("{set} {number} {}", footer.rarity.unwrap_or('-'))
+            });
+            assert_eq!(all.collect::<Vec<_>>(), expected, "{text}");
+        }
     }
 
     /// Código, número, idioma e raridade, os dois primeiros só se literais.
@@ -433,12 +599,37 @@ mod tests {
             ("210R\n40K · EN", ["40k", "210", "en", "R"]),
             ("0071", ["", "71", "", ""]),
             ("001/025 T\nNEO • EN", ["neo", "1", "en", "T"]),
+            // A sujeira de cima não tira a vez da linha certa.
+            ("2 T\n0123/302 R\nNEO • EN", ["neo", "123", "en", "R"]),
+            ("1/2 T\nU 0071\nSOA • EN", ["soa", "71", "en", "U"]),
+            ("& C 2024\nU 0071", ["", "71", "", "U"]),
             ("C 2024\nSOA • EN", ["soa", "2024", "en", "C"]),
         ] {
             assert_eq!(literal(text), expected, "{text}");
             assert_eq!(guesses(text), (vec![], vec![]), "{text}");
         }
         assert_eq!(read("0123/302 R").unwrap().total, Some(302));
+    }
+
+    /// O que vem depois da barra é o total, e nunca o número.
+    #[test]
+    fn the_total_is_never_the_number() {
+        for text in ["123/300R\nNEO • EN", "123|300 R\nNEO • EN"] {
+            assert_eq!(literal(text), ["neo", "123", "en", "R"], "{text}");
+            assert_eq!(read(text).unwrap().total, Some(300), "{text}");
+        }
+        let token = read("001/025T\nNEO • EN").unwrap();
+        assert_eq!((token.rarity, token.total), (Some('T'), Some(25)));
+        // Um S colado também pode ser um 5.
+        assert_eq!(read("123/30S\nNEO • EN").unwrap().total, None);
+        for text in ["C123/300 R", "1Z3x/300R", "123/x300R", "12345/300 R"] {
+            assert_eq!(read(text), None, "{text}");
+        }
+        // Sem a barra, o primeiro só se sugere.
+        for text in ["123 300 R\nNEO • EN", "0123 300R\nNEO • EN"] {
+            assert_eq!(literal(text)[1], "", "{text}");
+            assert_eq!(guesses(text).1, ["123"], "{text}");
+        }
     }
 
     #[test]
@@ -462,6 +653,10 @@ mod tests {
             "TM & C 2024 Wizards of the Coast",
             "C 2024 Wizards of the Coast",
             "TM & C 2O24 Wizards",
+            "& C 2024",
+            "2 T",
+            "1/2 T",
+            "12/25 T",
             "2024 M Wizards",
             "Alvo DE criatura",
             "Destrua a criatura alvo\nXYZENFOO",

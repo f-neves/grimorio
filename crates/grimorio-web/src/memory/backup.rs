@@ -2,18 +2,22 @@
 //! mandar o `sessionStorage`:
 //!
 //! - `backup-tem`: `decks`, `colecao` ou `vazio`. Sem ela, os dois;
-//! - `backup-aqui`: `igual`, `parte`, `apagado` ou `sem-registro`: o banco pergunta antes de
+//! - `backup-aqui`: `igual`, `parte`, `apagado`, `renomeado` ou `sem-registro`: o banco pergunta antes de
 //!   gravar. Sem ela, grava direto;
 //! - `backup-recusa`: `read` responde com esta frase;
+//! - `backup-nao-responde`: não se sabe se a tentativa entrou;
 //! - `backup-pedidos`: ela conta aqui as chamadas, na ordem.
 //!
 //! As falhas, a demora e a chamada presa são as do banco: `banco-falha` com `append`, por
 //! exemplo. Com `banco-entrou`, `finish` grava e perde a resposta.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use grimorio_core::{
-    backup::{BackupAnswer, BackupQuestion, BackupStore, SameContent},
+    backup::{
+        ATTEMPT_TAKEN, BackupAnswer, BackupEntered, BackupQuestion, BackupStore, SameContent,
+    },
+    collection::ImportId,
     decks::DeckId,
     import::{
         ImportChoice, ImportConfirmation, ImportDone, ImportNotices, ImportOverlap, ImportPlace,
@@ -34,6 +38,8 @@ struct Arriving {
     size: u32,
     got: u32,
     last: Option<i64>,
+    /// As tentativas que entraram, com o tamanho do arquivo e a escolha.
+    entered: BTreeMap<String, (BackupEntered, u32, ImportChoice)>,
 }
 
 pub(super) struct MemoryBackup {
@@ -107,6 +113,12 @@ fn question() -> Option<BackupQuestion> {
             Some(totals()),
         ),
         "apagado" => (None, Some(all), none, Some(totals())),
+        "renomeado" => (
+            same(Some(ImportChoice::Decks)),
+            Some(all),
+            none,
+            Some(totals()),
+        ),
         "sem-registro" => (same(None), None, all, None),
         _ => (None, Some(none), part, Some(totals())),
     };
@@ -217,6 +229,7 @@ impl BackupStore for MemoryBackup {
 
     fn finish(
         &self,
+        attempt: ImportId,
         choice: ImportChoice,
         confirmation: Option<ImportConfirmation>,
     ) -> Reply<BackupAnswer> {
@@ -228,6 +241,13 @@ impl BackupStore for MemoryBackup {
         let arriving = self.arriving.clone();
         self.store.reply("finish", move |decks| {
             let mut arriving = arriving.borrow_mut();
+            if let Some(&(entered, size, before)) = arriving.entered.get(&attempt.0) {
+                if arriving.size != 0 && (arriving.size, choice) != (size, before) {
+                    return Err(refused(ATTEMPT_TAKEN));
+                }
+                arriving.size = 0;
+                return Ok(BackupAnswer::Already(entered));
+            }
             if arriving.size == 0 {
                 return Err(StoreError::ArrivalLost);
             }
@@ -258,10 +278,16 @@ impl BackupStore for MemoryBackup {
                 });
                 decks.push(deck);
             }
-            arriving.size = 0;
+            let size = std::mem::take(&mut arriving.size);
             arriving.last = Some(NOW);
+            let summary = summary(choice, entered);
+            let entered = BackupEntered {
+                at: NOW,
+                totals: Some(summary.totals()),
+            };
+            arriving.entered.insert(attempt.0, (entered, size, choice));
             Ok(BackupAnswer::Done(ImportDone {
-                summary: summary(choice, entered),
+                summary,
                 done_at: NOW,
             }))
         })
@@ -273,6 +299,21 @@ impl BackupStore for MemoryBackup {
         self.store.reply("cancel", move |_| {
             arriving.borrow_mut().size = 0;
             Ok(())
+        })
+    }
+
+    fn entered(&self, attempt: ImportId) -> Reply<Option<BackupEntered>> {
+        note("entered");
+        let arriving = self.arriving.clone();
+        self.store.reply("entered", move |_| {
+            if read("backup-nao-responde").is_some() {
+                return Err(StoreError::Failed("falha pedida".to_owned()));
+            }
+            Ok(arriving
+                .borrow()
+                .entered
+                .get(&attempt.0)
+                .map(|found| found.0))
         })
     }
 

@@ -4,6 +4,8 @@
 mod cards;
 #[cfg(debug_assertions)]
 mod memory;
+#[cfg(all(not(debug_assertions), target_arch = "wasm32"))]
+mod save;
 
 use grimorio_ui::Advice;
 use leptos::prelude::*;
@@ -12,6 +14,7 @@ const ADVICE: Advice = Advice {
     update: "Recarregue a página para atualizar.",
     restart: "Se continuar assim, feche as outras abas do Grimório e recarregue esta.",
     unreached: "Confira a internet e tente de novo.",
+    saved: "O arquivo foi para o navegador. Se não aparecer nos downloads, exporte de novo.",
 };
 
 fn main() {
@@ -27,6 +30,8 @@ fn main() {
         let (decks, access) = grimorio_web::page::open();
         let ours = decks.clone();
         let backups = decks.clone();
+        let collection = decks.clone();
+        let imports = decks.clone();
         Some(grimorio_ui::Stores {
             decks: Rc::new(decks),
             access: Rc::new(access),
@@ -37,6 +42,17 @@ fn main() {
             backups: Rc::new(move || {
                 let store = backups.clone();
                 Box::pin(async move { cards::backup_store(&store).await })
+            }),
+            collection: Rc::new(move || {
+                let store = collection.clone();
+                Box::pin(async move { cards::collection_store(&store).await })
+            }),
+            imports: Rc::new(move || {
+                let store = imports.clone();
+                Box::pin(async move { cards::import_stores(&store).await })
+            }),
+            save: Rc::new(|name, mime, text| {
+                Box::pin(std::future::ready(save::download(&name, mime, &text)))
             }),
             advice: ADVICE,
         })

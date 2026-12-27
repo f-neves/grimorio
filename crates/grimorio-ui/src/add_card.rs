@@ -1,4 +1,5 @@
-//! Pôr uma carta no deck: a busca, e depois a edição, a zona e a quantidade.
+//! Pôr uma carta: a busca, e depois a edição, o acabamento e a quantidade. O resto dos campos, e o
+//! que se faz com a escolhida, é de quem abre: o deck, aqui, e a coleção.
 
 #![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
 
@@ -49,7 +50,7 @@ impl Cards {
         })
     }
 
-    fn editions(self, oracle_id: String) -> Search<Editions> {
+    pub(crate) fn editions(self, oracle_id: String) -> Search<Editions> {
         self.0.with_value(|cards| cards.editions(oracle_id))
     }
 
@@ -112,11 +113,15 @@ fn day(time: &str) -> String {
 }
 
 /// Vale tentar de novo?
-fn again(error: &SearchError) -> Option<Offer> {
-    matches!(error, SearchError::Offline | SearchError::Busy).then_some(Offer::Again)
+pub(crate) fn may_search_again(error: &SearchError) -> bool {
+    matches!(error, SearchError::Offline | SearchError::Busy)
 }
 
-fn trouble(error: &SearchError) -> &'static str {
+fn again(error: &SearchError) -> Option<Offer> {
+    may_search_again(error).then_some(Offer::Again)
+}
+
+pub(crate) fn trouble(error: &SearchError) -> &'static str {
     match error {
         SearchError::Offline => "Sem internet",
         SearchError::Busy => "O Scryfall pediu para esperar",
@@ -176,18 +181,32 @@ fn count(cards: usize) -> String {
     }
 }
 
-/// O que é desta visita à tela do deck.
+/// A carta escolhida, na edição que está na tela.
+#[derive(Clone)]
+pub(crate) struct Chosen {
+    pub(crate) card: FoundCard,
+    pub(crate) finish: CardFinish,
+    pub(crate) quantity: u32,
+}
+
+/// A busca, a janela da carta escolhida, e o que quem as abre põe nelas.
 #[derive(Clone, Copy)]
-struct Adding {
-    /// Põe a carta no deck.
-    add: Callback<NewDeckCard, Added>,
-    cards: Cards,
-    choice: Modal,
-    card: RwSignal<Option<FoundCard>>,
-    /// Quem põe várias cartas costuma pô-las na mesma zona.
-    zone: RwSignal<CardZone>,
-    /// O nome e a zona da última carta posta, e em que pé está.
-    last: RwSignal<Option<(String, CardZone, Added)>>,
+pub(crate) struct Adding {
+    pub(crate) cards: Cards,
+    /// A janela da carta escolhida.
+    pub(crate) choice: Modal,
+    pub(crate) card: RwSignal<Option<FoundCard>>,
+    /// Roda antes de a janela da escolhida abrir.
+    pub(crate) opening: Callback<()>,
+    /// O que se diz da última.
+    pub(crate) said: Callback<(), AnyView>,
+    /// Arruma a janela da escolhida: a edição, o acabamento, o que se diz dele, a quantidade e os
+    /// botões.
+    pub(crate) layout: Callback<[AnyView; 5], AnyView>,
+    /// Dá para pôr agora?
+    pub(crate) can: Signal<bool>,
+    /// Põe a carta, e fecha a janela dela.
+    pub(crate) add: Callback<Chosen>,
 }
 
 /// A janela da busca e, por cima dela, a da carta escolhida.
@@ -196,27 +215,115 @@ pub(crate) fn AddCard(
     modal: Modal,
     #[prop(into)] add: Callback<NewDeckCard, Added>,
 ) -> impl IntoView {
-    let adding = Adding {
-        add,
-        cards: expect_context::<Cards>(),
-        choice: Modal::new(),
-        card: RwSignal::new(None),
-        zone: RwSignal::new(CardZone::Main),
-        last: RwSignal::new(None),
+    // Quem põe várias cartas costuma pô-las na mesma zona.
+    let zone = RwSignal::new(CardZone::Main);
+    // O nome e a zona da última carta posta, e em que pé está.
+    let last = RwSignal::new(None::<(String, CardZone, Added)>);
+    let said = move || {
+        last.get().map_or_default(|(name, zone, added)| {
+            said(&name, zone, added.fate.get(), added.total.get())
+        })
     };
-    modal.on_closed(move || adding.last.set(None));
+    let zone_picker = move || {
+        picker(
+            "Zona",
+            Signal::stored(ZONES.map(zone_label).map(str::to_owned).to_vec()),
+            Signal::derive(move || {
+                let zone = zone.get();
+                ZONES.iter().position(|other| *other == zone).unwrap_or(1)
+            }),
+            Callback::new(move |at: usize| {
+                if let Some(picked) = ZONES.get(at) {
+                    zone.set(*picked);
+                }
+            }),
+        )
+    };
+    let choice = Modal::new();
+    let put = move |chosen: Chosen| {
+        let FoundCard { name, printing } = chosen.card;
+        let zone = zone.get_untracked();
+        let card = NewDeckCard {
+            name: name.clone(),
+            zone,
+            quantity: chosen.quantity,
+            finish: chosen.finish,
+            proxy: false,
+            // A edição está na tela, com a imagem: quem adiciona a escolheu.
+            printing: Some(NewPrinting::Asked(printing)),
+        };
+        choice.close_then(move || {
+            let added = add.run(card);
+            last.set(Some((name, zone, added)));
+        });
+    };
+    let adding = Adding {
+        cards: expect_context::<Cards>(),
+        choice,
+        card: RwSignal::new(None),
+        opening: Callback::new(|()| ()),
+        said: Callback::new(move |()| {
+            view! {
+                <p class="added" role="status">
+                    {said}
+                </p>
+            }
+            .into_any()
+        }),
+        layout: Callback::new(
+            move |[edition, finish, doubt, quantity, buttons]: [AnyView; 5]| {
+                view! {
+                <div class="card-fields">{edition} {finish} {doubt} {zone_picker()} {quantity}</div>
+                <div class="dialog-buttons">{buttons}</div>
+            }
+            .into_any()
+            },
+        ),
+        can: Signal::stored(true),
+        add: Callback::new(put),
+    };
+    modal.on_closed(move || last.set(None));
+    view! {
+        <Dialog modal title="Adicionar carta" placement=Placement::Full>
+            {card_finder(adding, modal)}
+        </Dialog>
+        {choice_window(adding)}
+    }
+}
+
+/// O que a janela da busca mostra.
+pub(crate) fn card_finder(adding: Adding, modal: Modal) -> AnyView {
+    view! { <CardFinder adding modal/> }.into_any()
+}
+
+/// A janela da carta escolhida.
+pub(crate) fn choice_window(adding: Adding) -> AnyView {
     let title = Signal::derive(move || {
         let card = adding.card.read();
         card.as_ref().map_or_default(|card| card.name.clone())
     });
+    // Numa tela baixa, o toque que erra o botão cai fora da janela, e levaria o que se escolheu.
+    let is_touched = RwSignal::new(false);
+    adding.choice.on_closed(move || is_touched.set(false));
+    let on_click = move |event: ev::MouseEvent| {
+        let target = event.target().and_then(|one| one.dyn_into().ok());
+        let button = target.and_then(|one: web_sys::Element| one.closest("button").ok()?);
+        if button.is_some() {
+            is_touched.set(true);
+        }
+    };
     view! {
-        <Dialog modal title="Adicionar carta" placement=Placement::Full>
-            <CardFinder adding modal/>
-        </Dialog>
-        <Dialog modal=adding.choice title placement=Placement::Sheet>
-            <CardChoice adding/>
+        <Dialog modal=adding.choice title placement=Placement::Sheet is_kept=is_touched>
+            <div
+                on:click=on_click
+                on:input=move |_| is_touched.set(true)
+                on:change=move |_| is_touched.set(true)
+            >
+                <CardChoice adding/>
+            </div>
         </Dialog>
     }
+    .into_any()
 }
 
 /// O que se diz da carta posta. Só afirma o que o banco respondeu. A falha tem o seu
@@ -352,12 +459,6 @@ fn CardFinder(adding: Adding, modal: Modal) -> impl IntoView {
         };
         heading(cards, searching, asks_web.get(), &shown.read())
     };
-    let said = move || {
-        let last = adding.last.get();
-        last.map_or_default(|(name, zone, added)| {
-            said(&name, zone, added.fate.get(), added.total.get())
-        })
-    };
     let status = move || {
         if is_searching.get() {
             return "Procurando…".to_owned();
@@ -403,9 +504,7 @@ fn CardFinder(adding: Adding, modal: Modal) -> impl IntoView {
         <p class="found-heading" aria-hidden="true">
             {heading}
         </p>
-        <p class="added" role="status">
-            {said}
-        </p>
+        {adding.said.run(())}
         <DialogNotices/>
         </div>
         <div
@@ -440,6 +539,7 @@ fn card_row(adding: Adding, card: &FoundCard) -> impl IntoView {
     let english = Some(printing.name).filter(|english| *english != name);
     let chosen = StoredValue::new(card.clone());
     let choose = move |_| {
+        adding.opening.run(());
         adding.card.set(Some(chosen.get_value()));
         adding.choice.open();
     };
@@ -461,22 +561,28 @@ fn card_row(adding: Adding, card: &FoundCard) -> impl IntoView {
 }
 
 /// As edições para escolher: as que se acharam e, se não estiver entre elas, a da busca.
-fn choices(first: &FoundCard, editions: Option<&Editions>) -> Vec<Edition> {
+pub(crate) fn choices(first: &FoundCard, editions: Option<&Editions>) -> Vec<Edition> {
     let mut choices = editions.map_or_default(|found| found.editions.clone());
-    let is_first = |edition: &Edition| edition.card.printing.id == first.printing.id;
-    if !choices.iter().any(is_first) {
-        let first = Edition {
-            card: first.clone(),
-            set_name: None,
-            released_at: None,
-            finishes: Vec::new(),
-        };
-        choices.insert(0, first);
-    }
+    let first = Edition {
+        card: first.clone(),
+        set_name: None,
+        released_at: None,
+        finishes: Vec::new(),
+    };
+    keep_edition(&mut choices, first);
     choices
 }
 
-fn edition_label(edition: &Edition) -> String {
+/// Põe esta edição entre as outras, se ela não está: a que a pessoa escolheu não sai da lista
+/// porque outra busca não a trouxe.
+pub(crate) fn keep_edition(editions: &mut Vec<Edition>, edition: Edition) {
+    let id = &edition.card.printing.id;
+    if editions.iter().all(|other| other.card.printing.id != *id) {
+        editions.insert(0, edition);
+    }
+}
+
+pub(crate) fn edition_label(edition: &Edition) -> String {
     let printing = &edition.card.printing;
     let code = printing.set_code.to_uppercase();
     let year = edition.released_at.as_ref().and_then(|date| date.get(..4));
@@ -491,7 +597,7 @@ fn edition_label(edition: &Edition) -> String {
 }
 
 /// Os acabamentos que se podem escolher. Sem saber em quais a edição existe, todos.
-fn finishes(edition: &Edition) -> Vec<CardFinish> {
+pub(crate) fn finishes(edition: &Edition) -> Vec<CardFinish> {
     if edition.finishes.is_empty() {
         vec![CardFinish::Nonfoil, CardFinish::Foil, CardFinish::Etched]
     } else {
@@ -501,7 +607,7 @@ fn finishes(edition: &Edition) -> Vec<CardFinish> {
 
 /// Por que o acabamento pode não ser o que se vê. Vazio quando se sabe em quais a edição
 /// existe.
-fn finish_doubt(is_known: bool, must_wait: bool) -> &'static str {
+pub(crate) fn finish_doubt(is_known: bool, must_wait: bool) -> &'static str {
     match (is_known, must_wait) {
         (true, _) => "",
         (false, true) => "Conferindo em que acabamentos esta edição existe…",
@@ -520,7 +626,7 @@ pub(crate) fn finish_label(finish: CardFinish) -> &'static str {
 }
 
 /// Uma lista do navegador. Recebe os textos, qual está escolhido e quem ouve a troca.
-fn picker(
+pub(crate) fn picker(
     label: &'static str,
     options: Signal<Vec<String>>,
     picked: Signal<usize>,
@@ -568,6 +674,17 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
     let turn = RwSignal::new(0_u32);
     // As edições demoram: quem espera já pode escolher, avisado de que não se conferiu.
     let is_late = RwSignal::new(false);
+    let choices = Memo::new(move |_| {
+        let editions = editions.read();
+        first.with_value(|first| choices(first, editions.as_ref()))
+    });
+    let picked = RwSignal::new(first.with_value(|first| first.printing.id.clone()));
+    let at = Memo::new(move |_| {
+        let picked = picked.read();
+        let choices = choices.read();
+        let mut ids = choices.iter().map(|choice| &choice.card.printing.id);
+        ids.position(|id| *id == *picked).unwrap_or_default()
+    });
     Effect::new(move || {
         turn.track();
         is_searching.set(true);
@@ -579,21 +696,18 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
             }
         });
         let oracle_id = first.with_value(|first| first.printing.oracle_id.clone());
-        ask(adding.cards.editions(oracle_id), move |reply| {
+        let search = adding.cards.editions(oracle_id.clone());
+        ask(search, move |mut reply| {
+            // A de outra carta gravaria esta com o nome errado.
+            let is_hers = |edition: &Edition| edition.card.printing.oracle_id == oracle_id;
+            reply.editions.retain(is_hers);
+            let chosen = choices.with_untracked(|choices| choices.get(at.get_untracked()).cloned());
+            if let Some(chosen) = chosen {
+                keep_edition(&mut reply.editions, chosen);
+            }
             editions.set(Some(reply));
             is_searching.set(false);
         });
-    });
-    let choices = Memo::new(move |_| {
-        let editions = editions.read();
-        first.with_value(|first| choices(first, editions.as_ref()))
-    });
-    let picked = RwSignal::new(first.with_value(|first| first.printing.id.clone()));
-    let at = Memo::new(move |_| {
-        let picked = picked.read();
-        let choices = choices.read();
-        let mut ids = choices.iter().map(|choice| &choice.card.printing.id);
-        ids.position(|id| *id == *picked).unwrap_or_default()
     });
     let finishes =
         Memo::new(move |_| choices.with(|choices| choices.get(at.get()).map_or_default(finishes)));
@@ -606,9 +720,10 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
     });
     // Há edição só em foil: pôr antes de saber gravaria uma carta que não existe.
     let must_wait = move || is_searching.get() && !is_late.get() && !is_finish_known.get();
-    let wanted = RwSignal::new(CardFinish::Nonfoil);
+    // O que a pessoa escolheu, também quando a edição não existe nele.
+    let wanted = RwSignal::new(None::<CardFinish>);
     let finish_at = Memo::new(move |_| {
-        let wanted = wanted.get();
+        let wanted = wanted.get().unwrap_or_default();
         let finishes = finishes.read();
         let found = finishes.iter().position(|finish| *finish == wanted);
         found.unwrap_or_default()
@@ -639,24 +754,21 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
         finish_at.into(),
         Callback::new(move |at: usize| {
             if let Some(finish) = finishes.with_untracked(|all| all.get(at).copied()) {
-                wanted.set(finish);
+                wanted.set(Some(finish));
             }
         }),
     );
-    let zone = adding.zone;
-    let zone_picker = picker(
-        "Zona",
-        Signal::stored(ZONES.map(zone_label).map(str::to_owned).to_vec()),
-        Signal::derive(move || {
-            let zone = zone.get();
-            ZONES.iter().position(|other| *other == zone).unwrap_or(1)
-        }),
-        Callback::new(move |at: usize| {
-            if let Some(picked) = ZONES.get(at) {
-                zone.set(*picked);
-            }
-        }),
-    );
+    let doubt = move || {
+        let finishes = finishes.read();
+        match (wanted.get(), finishes.get(finish_at.get())) {
+            (Some(wanted), Some(finish)) if wanted != *finish => format!(
+                "Esta edição não existe em {}. O acabamento passou a {}.",
+                finish_label(wanted),
+                finish_label(*finish)
+            ),
+            _ => finish_doubt(is_finish_known.get(), must_wait()).to_owned(),
+        }
+    };
     let image = Memo::new(move |_| {
         choices.with(|choices| card_image(&choices.get(at.get())?.card.printing.id, NORMAL, false))
     });
@@ -697,7 +809,7 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
     };
     let submit = move |event: ev::SubmitEvent| {
         event.prevent_default();
-        if untrack(must_wait) {
+        if untrack(must_wait) || !adding.can.get_untracked() {
             return;
         }
         let choice = choices.with_untracked(|choices| choices.get(at.get_untracked()).cloned());
@@ -705,50 +817,57 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
             return;
         };
         let finish = finishes.with_untracked(|all| all.get(finish_at.get_untracked()).copied());
-        let FoundCard { name, printing } = choice.card;
-        let zone = zone.get_untracked();
-        let card = NewDeckCard {
-            name: name.clone(),
-            zone,
-            quantity,
+        adding.add.run(Chosen {
+            card: choice.card,
             finish: finish.unwrap_or_default(),
-            proxy: false,
-            // A edição está na tela, com a imagem: quem adiciona a escolheu.
-            printing: Some(NewPrinting::Asked(printing)),
-        };
-        adding.choice.close_then(move || {
-            let added = adding.add.run(card);
-            adding.last.set(Some((name, zone, added)));
+            quantity,
         });
     };
+    // O Enter segurado, que abriu esta janela, não põe a carta: só o que se aperta aqui.
+    let on_key = move |event: ev::KeyboardEvent| {
+        if event.repeat() && event.key() == "Enter" {
+            event.prevent_default();
+        }
+    };
+    let edition = view! {
+        {edition_picker}
+        <p class="deck-hint" role="status">
+            {status}
+        </p>
+        {retry}
+    };
+    let doubt = view! {
+        <p class="deck-hint" role="status">
+            {doubt}
+        </p>
+    };
+    let buttons = view! {
+        <Button kind=ButtonKind::Ghost on_click=move || adding.choice.close()>
+            "Cancelar"
+        </Button>
+        <button
+            type="submit"
+            class="button primary"
+            disabled=move || copies().is_none() || must_wait()
+            aria-disabled=move || (!adding.can.get()).to_string()
+        >
+            "Adicionar"
+        </button>
+    };
+    let quantity = view! { <Stepper value=quantity before=1/> };
+    let parts = [
+        edition.into_any(),
+        finish_picker,
+        doubt.into_any(),
+        quantity.into_any(),
+        buttons.into_any(),
+    ];
+    let name = first.with_value(|first| first.name.clone());
     view! {
-        <form class="card-choice" tabindex="-1" on:submit=submit>
+        // O foco começa aqui: na primeira lista, a janela rolaria e o nome da carta sairia da vista.
+        <form class="card-choice" tabindex="-1" autofocus aria-label=name on:submit=submit on:keydown=on_key>
             {move || image.get().map(|src| view! { <img class="card-large" src=src alt=""/> })}
-            <div class="card-fields">
-                {edition_picker}
-                <p class="deck-hint" role="status">
-                    {status}
-                </p>
-                {retry}
-                {finish_picker}
-                <p class="deck-hint" role="status">
-                    {move || finish_doubt(is_finish_known.get(), must_wait())}
-                </p>
-                {zone_picker}
-                <Stepper value=quantity before=1/>
-            </div>
-            <div class="dialog-buttons">
-                <Button kind=ButtonKind::Ghost on_click=move || adding.choice.close()>
-                    "Cancelar"
-                </Button>
-                <button
-                    type="submit"
-                    class="button primary"
-                    disabled=move || copies().is_none() || must_wait()
-                >
-                    "Adicionar"
-                </button>
-            </div>
+            {adding.layout.run(parts)}
         </form>
     }
 }
@@ -763,8 +882,8 @@ mod tests {
     };
 
     use super::{
-        Fate, Offer, Query, choices, day, edition_label, finish_doubt, finishes, heading, note,
-        nothing, said,
+        Fate, Offer, Query, choices, day, edition_label, finish_doubt, finishes, heading,
+        keep_edition, note, nothing, said,
     };
 
     fn card(id: &str) -> FoundCard {
@@ -904,6 +1023,12 @@ mod tests {
         assert_eq!(ids(None), ["a"]);
         assert_eq!(ids(Some(&editions(&["c", "a", "b"]))), ["c", "a", "b"]);
         assert_eq!(ids(Some(&editions(&["c"]))), ["a", "c"]);
+
+        let mut later = editions(&["c", "a"]).editions;
+        keep_edition(&mut later, edition("b"));
+        keep_edition(&mut later, edition("a"));
+        assert_eq!(later.len(), 3, "a escolhida fica, e uma vez só");
+        assert_eq!(later[0], edition("b"));
 
         let known = edition("a");
         assert_eq!(

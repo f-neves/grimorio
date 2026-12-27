@@ -93,7 +93,7 @@ impl Store {
 
     pub fn delete_tag(&mut self, key: &TagKey) -> Outcome<u64> {
         check_changes(key)?;
-        self.write(|tx| {
+        let lines = self.write(|tx| {
             let lines = tag(tx, key)?.lines;
             tx.execute(
                 &format!(
@@ -117,7 +117,10 @@ impl Store {
                 .map_err(failed)?;
             }
             Ok(lines)
-        })
+        })?;
+        // Desfazer poria de volta uma etiqueta que não existe.
+        self.undo.clear();
+        Ok(lines)
     }
 }
 

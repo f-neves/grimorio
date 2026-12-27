@@ -17,10 +17,13 @@ mod known;
 mod lines;
 mod names;
 mod owners;
+#[cfg(not(target_arch = "wasm32"))]
+mod prints;
 mod reads;
 mod rows;
 mod schema;
 mod tags;
+mod undo;
 mod usage;
 
 use std::fmt::{self, Write as _};
@@ -28,6 +31,8 @@ use std::fmt::{self, Write as _};
 pub use arrival::BackupFolder;
 pub use folder::CardFolder;
 use grimorio_core::storage::StoreError;
+#[cfg(not(target_arch = "wasm32"))]
+pub use prints::PrintFile;
 use rusqlite::{Connection, ErrorCode, Transaction};
 use sha2::{Digest, Sha256};
 
@@ -47,6 +52,8 @@ pub struct Store {
     /// As leituras da coleção que a página ainda não acabou de receber, da que está parada há
     /// mais tempo à que respondeu por último.
     reads: Vec<reads::Rest>,
+    /// O que ainda se pode desfazer na coleção.
+    undo: undo::Ledger,
 }
 
 impl fmt::Debug for Store {
@@ -72,6 +79,7 @@ impl Store {
             backup: None,
             account: None,
             reads: Vec::new(),
+            undo: undo::Ledger::default(),
         })
     }
 

@@ -10,6 +10,7 @@ use crate::decks::{DeckCardId, DeckId, Printing};
 use crate::import::{ImportConfirmation, ImportOverlap, ImportTotals};
 use crate::storage::Reply;
 use crate::tags::{TagEdit, TagKey};
+use crate::undo::CollectionUndo;
 
 /// Identificador de um local, um uuid criado no aparelho.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -125,7 +126,7 @@ pub struct NewCollectionCard {
     pub printing: Option<Printing>,
 }
 
-/// Identifica uma importação, para a repetida não somar de novo. A tela cria um
+/// Identifica uma importação, de lista ou de backup, para a repetida não somar de novo. A tela cria um
 /// uuid quando o usuário confirma a lista e o mantém ao tentar outra vez.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportId(pub String);
@@ -147,10 +148,12 @@ pub struct Imported {
     /// Esta importação já tinha entrado antes, e nada foi somado agora. `lines` é o
     /// resultado daquela vez.
     pub is_repeated: bool,
+    /// `undo` desfaz a importação inteira. `None` se nada entrou ou se ela passa do que o banco
+    /// lembra. Na repetida, é o da primeira vez, ou `None` se já não se pode desfazer.
     pub written: CollectionWritten,
 }
 
-/// Parte das cópias de uma linha, para mudar de local.
+/// Parte das cópias de uma linha.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SomeCopies {
     pub card: CollectionCardId,
@@ -167,6 +170,18 @@ pub struct CollectionEdit {
     pub condition: Option<CardCondition>,
 }
 
+/// Mudança em parte das cópias de uma linha. `None` mantém o que ela tem.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CopiesEdit {
+    pub copies: SomeCopies,
+    pub printing: Option<Printing>,
+    pub finish: Option<CardFinish>,
+    pub condition: Option<CardCondition>,
+    pub proxy: Option<bool>,
+    pub for_trade: Option<bool>,
+    pub tags: TagEdit,
+}
+
 /// O que uma gravação mudou, para a tela não reler o resto.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CollectionWritten {
@@ -177,6 +192,10 @@ pub struct CollectionWritten {
     pub removed: Vec<CollectionCardId>,
     /// Todas as contagens, já novas.
     pub shelves: Shelves,
+    /// Como desfazer. `None` na gravação que não se desfaz: excluir um local, esvaziar,
+    /// importar e o próprio desfazer. A linha que só ganhou a ficha não está nele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<CollectionUndo>,
 }
 
 /// Uma carta, em qualquer impressão. Sem `oracle_id`, é achada pelo nome.
@@ -367,7 +386,8 @@ pub enum CsvAnswer {
 pub struct CsvQuestion {
     /// O que há no arquivo.
     pub new: ImportTotals,
-    /// Quanto dele já está na coleção, venha de onde vier.
+    /// Quanto dele já está na coleção, em qualquer local e com ou sem a marca de troca. É a mesma
+    /// carta se são iguais a impressão, ou o nome se não há uma, o acabamento, a condição e o proxy.
     pub is_here: ImportOverlap,
     /// Vai de volta em `import_csv` se o usuário confirmar.
     pub confirmation: ImportConfirmation,
@@ -406,17 +426,6 @@ pub trait CollectionStore {
     fn pending(&self) -> Reply<Vec<CollectionCard>>;
     /// Soma na linha idêntica, se houver. Nunca mexe em outra linha.
     fn add_card(&self, card: NewCollectionCard) -> Reply<CollectionWritten>;
-    /// Soma a lista à coleção, numa gravação só. Linha que não serve fica de fora e
-    /// é apontada no resultado, sem impedir as outras.
-    fn import(&self, import: ImportId, cards: Vec<NewCollectionCard>) -> Reply<Imported>;
-    /// O mesmo, para um arquivo de coleção. Se a coleção já tem cartas, só grava com a
-    /// confirmação que vem na pergunta, e com o mesmo `import`.
-    fn import_csv(
-        &self,
-        import: ImportId,
-        cards: Vec<CsvCard>,
-        confirmation: Option<ImportConfirmation>,
-    ) -> Reply<CsvAnswer>;
     /// Zero remove a linha.
     fn set_quantity(&self, card: CollectionCardId, quantity: u32) -> Reply<CollectionWritten>;
     fn remove_cards(&self, cards: Vec<CollectionCardId>) -> Reply<CollectionWritten>;
@@ -444,6 +453,38 @@ pub trait CollectionStore {
         cards: Vec<CollectionCardId>,
         for_trade: bool,
     ) -> Reply<CollectionWritten>;
+    /// Muda só estas cópias, e o resto da linha fica como está. Elas vão para outra linha, ou
+    /// para a igual que já houver: nessa, a etiqueta posta entra, e a tirada fica. Só etiqueta
+    /// em parte das cópias é `StoreError::Invalid`: a linha não se divide por elas.
+    fn edit_copies(&self, edit: CopiesEdit) -> Reply<CollectionWritten>;
+    /// Volta as linhas ao que eram. Se alguma já não está como a gravação a deixou, ou se o
+    /// banco não lembra a gravação, é `StoreError::CannotUndo` e nada muda. A linha pode voltar
+    /// com outro id: vale o que vem na resposta. Cada gravação só se desfaz uma vez.
+    fn restore(&self, undo: CollectionUndo) -> Reply<CollectionWritten>;
+}
+
+/// Listas e arquivos que entram na coleção guardada no aparelho.
+///
+/// À parte de [`CollectionStore`] para a tela que só vê e muda não levar estes pedidos. Vale a
+/// mesma regra: cada gravação é uma transação.
+pub trait CollectionImport {
+    /// Soma a lista à coleção, numa gravação só. Linha que não serve fica de fora e
+    /// é apontada no resultado, sem impedir as outras.
+    fn import(&self, import: ImportId, cards: Vec<NewCollectionCard>) -> Reply<Imported>;
+    /// O mesmo, para um arquivo de coleção. Se a coleção já tem cartas, só grava com a
+    /// confirmação que vem na pergunta, e com o mesmo `import`.
+    fn import_csv(
+        &self,
+        import: ImportId,
+        cards: Vec<CsvCard>,
+        confirmation: Option<ImportConfirmation>,
+    ) -> Reply<CsvAnswer>;
+}
+
+/// O cruzamento da coleção com os decks.
+///
+/// À parte de [`CollectionStore`] pelo mesmo motivo de [`CollectionImport`], e com a mesma regra.
+pub trait CollectionUse {
     /// Retira cópias reais. Com `proxies`, também as proxies, depois das reais.
     fn withdraw(&self, cards: Vec<Withdrawal>, from: Place, proxies: bool) -> Reply<Withdrawn>;
 

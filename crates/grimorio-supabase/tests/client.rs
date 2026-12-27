@@ -140,10 +140,15 @@ impl World {
     fn new() -> (Rc<Self>, Supabase) {
         let world = Rc::new(Self::default());
         world.now.set(HOUR * 500_000);
-        let config = Config::new(Some("https://exemplo.invalid"), Some(KEY));
-        let device = Rc::new(Device(world.clone()));
-        let supabase = Supabase::new(config.unwrap(), device.clone(), device);
+        let supabase = world.supabase("https://exemplo.invalid");
         (world, supabase)
+    }
+
+    /// O cliente deste aparelho para o projeto deste endereço.
+    fn supabase(self: &Rc<Self>, url: &str) -> Supabase {
+        let config = Config::new(Some(url), Some(KEY));
+        let device = Rc::new(Device(self.clone()));
+        Supabase::new(config.unwrap(), device.clone(), device)
     }
 
     /// Já com a sessão 1.
@@ -629,6 +634,43 @@ fn a_stored_text_that_is_not_a_session() {
         assert_eq!(supabase.user(), None, "{text}");
         assert_eq!(run(supabase.sign_out()), Ok(()));
         assert_eq!(world.asked(), []);
+    }
+}
+
+/// O acesso de um projeto não vai para o servidor de outro.
+#[test]
+fn a_session_of_another_project_is_not_used() {
+    let (world, _, user) = World::signed_in();
+    world.asked();
+    let other = world.supabase("https://outro.invalid");
+    assert_eq!(other.user(), None);
+    assert_eq!(read(&other, &user).unwrap_err(), Error::SignedOut);
+    assert_eq!(world.asked(), []);
+    // Dá para entrar no novo, e a sessão dele toma o lugar.
+    world.answer(says(200, &session("bia", 2)));
+    let entered = run(other.sign_in("bia", &Secret::new(PASSWORD))).unwrap();
+    assert_eq!(entered.id, "bia");
+    let first = world.supabase("https://exemplo.invalid");
+    assert_eq!(first.user(), None);
+    world.sent.borrow_mut().clear();
+
+    // Sair não manda a sessão a quem não a deu.
+    assert_eq!(run(first.sign_out()), Ok(()));
+    assert_eq!(world.asked(), []);
+    assert_eq!(*world.stored.borrow(), None);
+}
+
+/// Trocar de usuário ou sair enquanto a resposta vinha: ela já não é de quem está aqui.
+#[test]
+fn an_answer_that_comes_after_the_user_left() {
+    for (now, error) in [(Some("bia"), Error::OtherUser), (None, Error::SignedOut)] {
+        let (world, supabase, user) = World::signed_in();
+        world.answer_while(rows("0-0/1", &json!([{ "id": 1 }])), move |world| {
+            let text = world.stored.take().unwrap();
+            let text = now.map(|now| text.replace("\"ana\"", &format!("\"{now}\"")));
+            world.stored.replace(text);
+        });
+        assert_eq!(read(&supabase, &user).unwrap_err(), error);
     }
 }
 

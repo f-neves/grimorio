@@ -169,7 +169,7 @@ impl Numbers {
 }
 
 /// O `oracle_id` das cartas que têm o nome, em qualquer impressão guardada.
-pub(crate) fn stored(conn: &Connection, name: &str, is_face: bool) -> Outcome<Vec<String>> {
+fn stored(conn: &Connection, name: &str, is_face: bool) -> Outcome<Vec<String>> {
     conn.prepare_cached(
         "SELECT DISTINCT p.oracle_id FROM printing_names n
          JOIN printings p ON p.id = n.printing_id

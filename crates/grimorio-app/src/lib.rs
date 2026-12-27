@@ -13,13 +13,16 @@ mod shell {
     use std::collections::HashMap;
     use std::error::Error;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use grimorio_calls::answer;
     use grimorio_core::storage::StoreError;
     use grimorio_store::{BackupFolder, CardFolder, Store};
+    use tauri::async_runtime::spawn;
     use tauri::ipc::{Channel, Invoke, InvokeBody};
-    use tauri::plugin::{self, PluginApi, TauriPlugin};
+    use tauri::plugin::mobile::PluginInvokeError;
+    use tauri::plugin::{self, PluginApi, PluginHandle, TauriPlugin};
     use tauri::{AppHandle, Manager, Wry};
 
     use crate::bank::{Bank, open_file};
@@ -41,6 +44,7 @@ mod shell {
     fn run() {
         tauri::Builder::default()
             .plugin(store())
+            .plugin(save())
             .plugin(stay())
             .invoke_handler(handle)
             .run(tauri::generate_context!())
@@ -51,6 +55,25 @@ mod shell {
     fn store() -> TauriPlugin<Wry> {
         plugin::Builder::new("store")
             .setup(|app, api| connect(app, &api))
+            .build()
+    }
+
+    /// O "Salvar como" do Android.
+    struct Saver {
+        kotlin: PluginHandle<Wry>,
+        /// Do pedido à resposta. As tarefas do Tauri podem trocar a ordem de dois pedidos.
+        is_busy: AtomicBool,
+    }
+
+    fn save() -> TauriPlugin<Wry> {
+        plugin::Builder::new("save")
+            .setup(|app, api| {
+                app.manage(Arc::new(Saver {
+                    kotlin: api.register_android_plugin("com.neves.grimorio.dev", "SavePlugin")?,
+                    is_busy: AtomicBool::new(false),
+                }));
+                Ok(())
+            })
             .build()
     }
 
@@ -99,9 +122,42 @@ mod shell {
                     Err(error) => resolver.reject(error),
                 });
             }
+            "save_file" => {
+                let InvokeBody::Json(args) = message.payload() else {
+                    return false;
+                };
+                let args = args.clone();
+                let saver = message.webview_ref().state::<Arc<Saver>>();
+                let saver = Arc::clone(&saver);
+                if saver.is_busy.swap(true, Ordering::AcqRel) {
+                    resolver.reject("Já há um arquivo sendo salvo.");
+                    return true;
+                }
+                // A resposta demora o que a pessoa demorar no seletor.
+                spawn(async move {
+                    let answer = saver
+                        .kotlin
+                        .run_mobile_plugin_async::<bool>("save", args)
+                        .await;
+                    saver.is_busy.store(false, Ordering::Release);
+                    match answer {
+                        Ok(is_done) => resolver.resolve(is_done),
+                        Err(error) => resolver.reject(refusal(error)),
+                    }
+                });
+            }
             _ => return false,
         }
         true
+    }
+
+    /// A frase do lado em Kotlin. O resto é erro da ligação, que não é texto para a tela.
+    fn refusal(error: PluginInvokeError) -> String {
+        match error {
+            PluginInvokeError::InvokeRejected(why) => why.message,
+            _ => None,
+        }
+        .unwrap_or_else(|| "Não deu para confirmar se o arquivo foi salvo.".to_owned())
     }
 
     fn open(app: &AppHandle) -> Result<Store, StoreError> {

@@ -1,0 +1,39 @@
+# Troca o arquivo do "Baixar o APK" quando o CI do main termina depois do emulador. Quando o
+# emulador termina por último, quem troca é o emulator.yml, com o mesmo programa.
+#
+# Este job escreve na página, e por isso não roda o aplicativo nem código de PR: o
+# `workflow_run` usa sempre o main, e o programa confere tudo na API, sem olhar quem o chamou.
+name: Página do APK
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    name: Baixar o APK
+    # O ramo de um PR de fora também pode se chamar main.
+    if: github.ref == 'refs/heads/main' && github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read # para ler o resultado dos outros workflows
+    # A mesma fila de quem mais escreve na página.
+    concurrency:
+      group: apk-teste
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node tools/ci/apk-page.mjs promote | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash # liga o pipefail
+        env:
+          GH_TOKEN: ${{ github.token }}

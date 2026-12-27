@@ -28,7 +28,7 @@ use grimorio_core::search::{
 };
 use grimorio_core::text::{name_key as key, search_name};
 
-pub use card::BulkCard;
+pub use card::{BulkCard, BulkToken};
 use card::{Page, Wanted, best, can_be_asked, found, goes_in_a_deck, matches};
 pub use client::{Answer, INTERVAL, Request, Unreachable, Web};
 use client::{Client, Failure, encode};

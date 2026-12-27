@@ -26,6 +26,8 @@ use crate::text::{normalize_name, trim};
 pub const MOST_ROWS: u32 = 500_000;
 /// E mais decks, locais ou etiquetas que isto, de cada um.
 pub const MOST_NAMED: u32 = 5_000;
+/// Bytes das anotações de um deck.
+pub const MOST_NOTES: u32 = 1_000_000;
 /// Quantos itens uma [`Sample`] guarda.
 pub const MOST_LISTED: usize = 200;
 
@@ -90,7 +92,9 @@ pub struct ImportTotals {
 pub struct ImportOverlap {
     /// Decks de mesmo nome.
     pub decks: u32,
-    /// Linhas da coleção com a mesma identidade (ADR 0007), e as cópias delas na origem.
+    /// Linhas da coleção que se repetem, e as cópias delas na origem. No que está no banco agora,
+    /// a carta conta em qualquer local e com ou sem a marca de troca. No que já veio antes, a
+    /// linha tem a mesma identidade (ADR 0007).
     pub collection_lines: u32,
     pub collection_copies: u64,
 }
@@ -317,6 +321,9 @@ pub struct RawDeck {
     pub name: Option<String>,
     pub format: Option<String>,
     pub notes: Option<String>,
+    /// Tinha anotações, e elas não couberam: `notes` vem vazio.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notes_cut: bool,
     #[serde(rename = "cover_uri")]
     pub cover: Option<String>,
     #[serde(rename = "virtual")]
@@ -800,7 +807,7 @@ impl Reader {
         });
         let mut places = BTreeMap::new();
         for deck in decks {
-            if filled(deck.notes.as_ref()).is_some() {
+            if deck.notes_cut || filled(deck.notes.as_ref()).is_some() {
                 self.remarks.notices.notes += 1;
             }
             let cover = self.cover(deck.cover.as_ref());
@@ -1041,7 +1048,13 @@ pub fn is_scryfall_id(id: &str) -> bool {
     uuid(id).is_some() && has(14, b"4") && has(19, b"89abAB")
 }
 
-/// O id de uma impressão, em minúsculas, se o texto tem a forma de um.
+/// O id de uma impressão, em minúsculas, se o Scryfall o aceitaria. O zerado tem a forma de um
+/// e não é de carta nenhuma.
+pub fn scryfall_id(text: &str) -> Option<String> {
+    uuid(text).filter(|id| is_scryfall_id(id))
+}
+
+/// O texto em minúsculas, se tem a forma de um uuid.
 pub fn uuid(text: &str) -> Option<String> {
     let is_dash = |at: usize| matches!(at, 8 | 13 | 18 | 23);
     let mut letters = text.bytes().enumerate();

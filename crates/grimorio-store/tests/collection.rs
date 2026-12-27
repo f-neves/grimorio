@@ -15,14 +15,17 @@ use grimorio_core::card_filter::{CollectionFilter, CollectionIndex, DeckFilter};
 use grimorio_core::card_meta::TypeGroup;
 use grimorio_core::collection::{
     CardInDecks, CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit,
-    CollectionPart, CollectionWritten, CsvAnswer, CsvCard, DeckTotals, ImportId, ImportedLine,
-    LocationId, NewCollectionCard, Place, SomeCopies, Totals, Withdrawal, WithdrawnLine,
-    deck_totals,
+    CollectionPart, CollectionWritten, CopiesEdit, CsvAnswer, CsvCard, CsvQuestion, DeckTotals,
+    ImportId, Imported, ImportedLine, LocationId, NewCollectionCard, Place, SomeCopies, Totals,
+    Withdrawal, WithdrawnLine, deck_totals,
 };
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{DeckChange, DeckId, NewDeckCard, Printing};
+use grimorio_core::import::ImportConfirmation;
 use grimorio_core::storage::StoreError;
+use grimorio_core::tags::{TagEdit, TagKey};
+use grimorio_core::undo::CollectionUndo;
 use grimorio_store::Store;
 use rusqlite::Connection;
 
@@ -46,6 +49,11 @@ battery! {
     which_decks_have_each_card
     a_doubt_is_told
     a_csv_asks_before_it_doubles
+    a_yes_is_for_the_collection_as_it_was
+    a_csv_counts_the_card_in_any_place
+    undoing_an_import
+    undoing_an_import_that_was_repeated
+    undoing_a_big_import
     a_csv_with_the_printing
     the_printing_links_the_card
     importing_tells_each_line
@@ -65,6 +73,18 @@ battery! {
     a_shared_card_and_a_deleted_deck
     editing_with_a_new_oracle_id
     random_writes
+    editing_some_copies
+    parted_copies_keep_the_date
+    undoing_each_change
+    undoing_a_join
+    undoing_after_a_change
+    undoing_a_write_twice
+    undoing_what_the_bank_did_not_give
+    undoing_and_the_card_data
+    undoing_random_writes
+    undoing_that_fails
+    undoing_many_taps
+    undoing_many_lines
     failures_change_nothing
     reading_in_parts
     a_read_tells_what_changed
@@ -73,6 +93,8 @@ battery! {
     timings
     #[ignore = "só mede e imprime tempos: rode com --include-ignored"]
     part_timings
+    #[ignore = "só mede e imprime tempos: rode com --include-ignored"]
+    csv_timings
 }
 
 /// Uma cópia comum, sem local.
@@ -272,6 +294,7 @@ fn moving_some_copies(file: &File) {
     let mut store = file.store();
     let case = place(&mut store, "Caixa");
     let ids = add(&mut store, &[times(3, worn(opt())), at(&case, opt())]);
+    let mut store = dated(store, "TRUE");
     store.set_for_trade(&ids[..1], true).unwrap();
     let conn = store.into_connection();
     conn.execute_batch("UPDATE collection SET tags = '[\"ramp\"]' WHERE condition = 'HP'")
@@ -1362,6 +1385,306 @@ fn a_csv_asks_before_it_doubles(file: &File) {
     );
 }
 
+fn asked(store: &mut Store, list: &[CsvCard]) -> CsvQuestion {
+    let id = ImportId("pergunta".into());
+    match store.import_csv(&id, list, None).unwrap() {
+        CsvAnswer::Ask(question) => question,
+        CsvAnswer::Done(done) => panic!("entrou sem perguntar: {done:?}"),
+    }
+}
+
+/// Repetir o arquivo em outro local também dobra a coleção.
+fn a_csv_counts_the_card_in_any_place(file: &File) {
+    let mut store = file.store();
+    let (case, binder) = (place(&mut store, "Caixa"), place(&mut store, "Fichário"));
+    let cards = [times(2, opt()), foil(opt()), times(3, loose("Ponder"))];
+    let here = |to: Option<&LocationId>, change: fn(NewCollectionCard) -> NewCollectionCard| {
+        let list = cards.iter().map(|card| {
+            let card = NewCollectionCard {
+                location: to.cloned(),
+                ..card.clone()
+            };
+            from_csv(change(card), None)
+        });
+        list.collect::<Vec<_>>()
+    };
+    let same = |card| card;
+    for card in here(Some(&case), same) {
+        store.add_to_collection(&card.card).unwrap();
+    }
+    let count = |store: &mut Store, list: &[CsvCard]| {
+        let is_here = asked(store, list).is_here;
+        (is_here.collection_lines, is_here.collection_copies)
+    };
+    for to in [Some(&case), Some(&binder), None] {
+        assert_eq!(count(&mut store, &here(to, same)), (3, 6));
+        assert_eq!(count(&mut store, &here(to, for_trade)), (3, 6));
+        // Outra condição, e proxy, são outras cartas.
+        assert_eq!(count(&mut store, &here(to, worn)), (0, 0));
+        assert_eq!(count(&mut store, &here(to, as_proxy)), (0, 0));
+        // O acabamento também: a comum já está aqui em foil, com uma cópia, e a etched não está.
+        let foils = here(to, foil);
+        assert_eq!(count(&mut store, &foils[..1]), (1, 2));
+        assert_eq!(count(&mut store, &foils[2..]), (0, 0));
+    }
+    // Só com o id da impressão, é a mesma. Só com o nome, não se sabe que é.
+    let by_id = from_csv(loose("Opt"), Some("Opt-a"));
+    assert_eq!(count(&mut store, &[by_id]), (1, 1));
+    assert_eq!(count(&mut store, &[from_csv(loose("Opt"), None)]), (0, 0));
+    assert_eq!(
+        count(&mut store, &[from_csv(loose("PONDER"), None)]),
+        (1, 1)
+    );
+    // A marcada para troca aqui conta para a que vem sem a marca.
+    let ids: Vec<_> = all(&store).into_iter().map(|card| card.id).collect();
+    store.set_for_trade(&ids, true).unwrap();
+    assert_eq!(count(&mut store, &here(None, same)), (3, 6));
+    // A que saiu da coleção não conta.
+    store.remove_from_collection(&ids).unwrap();
+    add(&mut store, &[new(printing("Karn", "a"))]);
+    assert_eq!(count(&mut store, &here(None, same)), (0, 0));
+}
+
+fn import_csv(store: &mut Store, id: &str, list: &[CsvCard]) -> Imported {
+    let id = ImportId(id.into());
+    let mut answer = store.import_csv(&id, list, None).unwrap();
+    if let CsvAnswer::Ask(question) = answer {
+        let yes = Some(&question.confirmation);
+        answer = store.import_csv(&id, list, yes).unwrap();
+    }
+    match answer {
+        CsvAnswer::Done(done) => done,
+        CsvAnswer::Ask(question) => panic!("perguntou de novo: {question:?}"),
+    }
+}
+
+fn undoing_an_import(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let ids = add(
+        &mut store,
+        &[times(4, at(&case, opt())), at(&case, loose("Ponder"))],
+    );
+    tag(&mut store, &ids[0], "ramp");
+    let old = || from_csv(times(2, at(&case, opt())), None);
+    let new_line = || from_csv(foil(at(&case, opt())), None);
+    let by_name = || from_csv(at(&case, loose("Ponder")), None);
+    let refused = || from_csv(loose(" "), None);
+    let by_id = || from_csv(at(&case, loose("Karn")), Some("Karn-a"));
+    let lists = [
+        ("tudo novo", vec![new_line(), by_id()]),
+        ("tudo somado", vec![old(), by_name()]),
+        ("misturado", vec![old(), new_line(), refused(), by_id()]),
+        ("duas vezes", vec![old(), new_line(), old(), new_line()]),
+    ];
+    let before = all(&store);
+    for (name, list) in lists {
+        let plain: Vec<_> = list.iter().map(|line| line.card.clone()).collect();
+        for way in ["csv", "lista"] {
+            let what = format!("{name}, {way}");
+            let id = ImportId(what.clone());
+            let done = if way == "csv" {
+                import_csv(&mut store, &what, &list)
+            } else {
+                store.import_collection(&id, &plain).unwrap()
+            };
+            let after = all(&store);
+            assert_ne!(after, before, "{what}");
+            let undo = undone(done.written);
+            let back = store.restore_collection(&undo).unwrap();
+            assert_eq!(all(&store), before, "{what}");
+            check_answer(&store, &after, &before, &back);
+            let again = store.restore_collection(&undo);
+            assert_eq!(again, Err(StoreError::CannotUndo), "{what}");
+        }
+    }
+    // Nada entrou: não há o que desfazer.
+    assert_eq!(
+        import_csv(&mut store, "nada", &[refused()]).written.undo,
+        None
+    );
+    // Alguém mudou uma das linhas, a que nasceu ou a que cresceu.
+    let list = [old(), new_line()];
+    for (turn, at) in [("a", 0), ("b", 1)] {
+        let done = import_csv(&mut store, turn, &list);
+        let ImportedLine::Added(id) = &done.lines[at] else {
+            panic!("{done:?}");
+        };
+        let quantity = |store: &Store| {
+            let cards = all(store);
+            cards.iter().find(|card| card.id == *id).unwrap().quantity
+        };
+        let was = quantity(&store);
+        store.set_collection_quantity(id, was + 1).unwrap();
+        let changed = all(&store);
+        let undo = undone(done.written);
+        let result = store.restore_collection(&undo);
+        assert_eq!(result, Err(StoreError::CannotUndo));
+        assert_eq!(all(&store), changed);
+        store.set_collection_quantity(id, was).unwrap();
+        store.restore_collection(&undo).unwrap();
+        assert_eq!(all(&store), before);
+    }
+}
+
+/// A resposta que se perdeu volta com o mesmo desfazer, enquanto ele serve.
+fn undoing_an_import_that_was_repeated(file: &File) {
+    let mut store = file.store();
+    let ids = add(&mut store, &[opt()]);
+    let before = all(&store);
+    let list = [from_csv(opt(), None), from_csv(foil(opt()), None)];
+    let first = import_csv(&mut store, "um", &list);
+    let undo = undone(first.written);
+    let again = |store: &mut Store| {
+        let done = import_csv(store, "um", &list);
+        assert!(done.is_repeated);
+        assert_eq!(done.lines, first.lines);
+        assert_eq!(done.written.changed, []);
+        done.written.undo
+    };
+    assert_eq!(again(&mut store), Some(undo.clone()));
+    // Outra gravação, em outra linha, não atrapalha, nem o desfazer é o dela.
+    let other = [from_csv(loose("Karn"), None)];
+    let other = undone(import_csv(&mut store, "dois", &other).written);
+    assert_eq!(again(&mut store), Some(undo.clone()));
+    store.restore_collection(&other).unwrap();
+    // Uma das linhas mudou: já não serve, até ela voltar.
+    store.set_collection_quantity(&ids[0], 9).unwrap();
+    assert_eq!(again(&mut store), None);
+    store.set_collection_quantity(&ids[0], 2).unwrap();
+    assert_eq!(again(&mut store), Some(undo.clone()));
+    store.restore_collection(&undo).unwrap();
+    assert_eq!(all(&store), before);
+    // Desfeita, a mesma importação ainda é a que já entrou. Com outro id, entra de novo.
+    assert_eq!(again(&mut store), None);
+    assert_eq!(all(&store), before);
+    let anew = import_csv(&mut store, "três", &list);
+    assert!(!anew.is_repeated);
+    assert_eq!(lines(&store), ["2 Opt-a NM", "1 Opt-a NM foil"]);
+    // O banco que reabre não lembra.
+    let mut store = Store::new(store.into_connection()).unwrap();
+    let anew = import_csv(&mut store, "três", &list);
+    assert_eq!((anew.is_repeated, anew.written.undo), (true, None));
+}
+
+/// Passa do que o banco lembra: entra, e não se desfaz. A gravação de antes continua a valer.
+fn undoing_a_big_import(_: &File) {
+    let mut store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+    let before = undone(store.add_to_collection(&opt()).unwrap());
+    let list = |count: usize| -> Vec<_> {
+        (0..count)
+            .map(|n| from_csv(loose(&format!("Carta {n}")), None))
+            .collect()
+    };
+    let done = import_csv(&mut store, "grande", &list(50_001));
+    assert_eq!((done.lines.len(), done.written.undo), (50_001, None));
+    let again = import_csv(&mut store, "grande", &list(50_001));
+    assert_eq!((again.is_repeated, again.written.undo), (true, None));
+    store.restore_collection(&before).unwrap();
+    assert_eq!(all(&store).len(), 50_001);
+}
+
+/// O nome de uma mudança, e ela.
+type Case<'a> = (&'a str, &'a dyn Fn(&mut Store) -> CollectionWritten);
+
+/// Mudar sem mexer nos totais também faz perguntar de novo: a carta que mudou de local já não é
+/// a que dobraria.
+fn a_yes_is_for_the_collection_as_it_was(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let from_list = CsvCard {
+        card: loose("Ponder"),
+        printing_id: Some("Ponder-a".into()),
+    };
+    let list = [from_csv(times(2, opt()), None), from_list.clone()];
+    let id = ImportId("um".into());
+    store.import_csv(&id, &[from_list], None).unwrap();
+    let ids = add(
+        &mut store,
+        &[times(2, opt()), times(2, at(&case, worn(opt())))],
+    );
+    let id = ImportId("dois".into());
+    let ask = |store: &mut Store, yes: Option<&ImportConfirmation>| match store
+        .import_csv(&id, &list, yes)
+        .unwrap()
+    {
+        CsvAnswer::Ask(question) => question.confirmation,
+        CsvAnswer::Done(done) => panic!("entrou sem perguntar: {done:?}"),
+    };
+
+    let one = |card: &CollectionCardId| SomeCopies {
+        card: card.clone(),
+        quantity: 1,
+    };
+    let to_damaged = CollectionEdit {
+        card: ids[1].clone(),
+        name: None,
+        printing: None,
+        finish: None,
+        condition: Some(CardCondition::Damaged),
+    };
+    let changes: [Case<'_>; 8] = [
+        ("trocar de lugar", &|store| {
+            store.move_collection(&ids[..1], Some(&case)).unwrap();
+            store.move_collection(&ids[1..], None).unwrap()
+        }),
+        ("mover uma cópia", &|store| {
+            store.move_collection_copies(&[one(&ids[0])], None).unwrap()
+        }),
+        ("uma a mais e uma a menos", &|store| {
+            let quantity = |id| {
+                let cards = all(store);
+                cards.iter().find(|card| card.id == id).unwrap().quantity
+            };
+            let (first, second) = (quantity(ids[0].clone()), quantity(ids[1].clone()));
+            store.set_collection_quantity(&ids[0], first + 1).unwrap();
+            store.set_collection_quantity(&ids[1], second - 1).unwrap()
+        }),
+        ("condição", &|store| {
+            store
+                .edit_collection(std::slice::from_ref(&to_damaged))
+                .unwrap()
+        }),
+        ("proxy", &|store| {
+            store.set_collection_proxy(&ids[1..], true).unwrap()
+        }),
+        ("troca", &|store| {
+            store.set_for_trade(&ids[1..], true).unwrap()
+        }),
+        ("etiqueta", &|store| {
+            store
+                .tag_collection(&ids[..1], &tagged(&["ramp"], &[]))
+                .unwrap()
+        }),
+        ("mudar e desfazer", &|store| {
+            let written = store.set_for_trade(&ids[..1], true).unwrap();
+            store.restore_collection(&undone(written)).unwrap()
+        }),
+    ];
+    let mut yes = ask(&mut store, None);
+    for (name, change) in changes {
+        assert_eq!(ask(&mut store, None), yes, "antes de {name}");
+        change(&mut store);
+        let next = ask(&mut store, Some(&yes));
+        assert_ne!(next, yes, "{name}");
+        yes = next;
+    }
+    // Outro nome para o local: o que está nele já não é igual ao que vem.
+    store.rename_location(&case, "Gaveta").unwrap();
+    let next = ask(&mut store, Some(&yes));
+    // Nem com o banco igual o sim passa para a próxima vez em que ele abre.
+    let mut store = Store::new(store.into_connection()).unwrap();
+    let yes = ask(&mut store, Some(&next));
+
+    // A ficha que chega não muda a coleção, nem a gravação que falhou.
+    store.remember(&[printing("Ponder", "a")]).unwrap();
+    let nobody = [CollectionCardId("nenhum".into())];
+    let failed = store.move_collection(&[&ids[..1], &nobody].concat(), None);
+    assert_eq!(failed, Err(StoreError::NotFound));
+    let done = store.import_csv(&id, &list, Some(&yes)).unwrap();
+    assert!(matches!(done, CsvAnswer::Done(_)), "{done:?}");
+}
+
 /// A mesma impressão é a mesma carta em toda pergunta, com ficha ou só com o id.
 fn the_printing_links_the_card(file: &File) {
     let mut store = file.store();
@@ -1707,6 +2030,625 @@ fn check_answer(
     let real = after.iter().filter(|card| !card.proxy);
     let real: u64 = real.map(|card| u64::from(card.quantity)).sum();
     assert_eq!(written.shelves.all.copies, real);
+}
+
+fn tagged(put: &[&str], take: &[&str]) -> TagEdit {
+    let keys = |keys: &[&str]| keys.iter().map(|key| TagKey((*key).to_owned())).collect();
+    TagEdit {
+        put: keys(put),
+        take: keys(take),
+    }
+}
+
+fn tag(store: &mut Store, card: &CollectionCardId, key: &str) {
+    let card = std::slice::from_ref(card);
+    store.tag_collection(card, &tagged(&[key], &[])).unwrap();
+}
+
+fn undone(written: CollectionWritten) -> CollectionUndo {
+    written.undo.unwrap()
+}
+
+/// Uma coleção com linhas que se juntam, etiquetas, proxy, troca e carta sem edição.
+fn varied(store: &mut Store) -> (Vec<CollectionCardId>, LocationId) {
+    let (case, binder) = (place(store, "Caixa"), place(store, "Fichário"));
+    let cards = [
+        times(4, opt()),
+        times(3, at(&case, opt())),
+        times(2, as_proxy(opt())),
+        worn(opt()),
+        at(&binder, for_trade(opt())),
+        times(2, loose("Negate")),
+    ];
+    let ids = add(store, &cards);
+    tag(store, &ids[0], "ramp");
+    tag(store, &ids[1], "draw");
+    (ids, case)
+}
+
+fn part_of(card: &CollectionCardId, quantity: u32) -> CopiesEdit {
+    CopiesEdit {
+        copies: SomeCopies {
+            card: card.clone(),
+            quantity,
+        },
+        printing: None,
+        finish: None,
+        condition: None,
+        proxy: None,
+        for_trade: None,
+        tags: TagEdit::default(),
+    }
+}
+
+fn editing_some_copies(file: &File) {
+    let mut store = file.store();
+    let ids = add(&mut store, &[times(4, opt()), times(2, worn(opt()))]);
+    let mut store = dated(store, "TRUE");
+    tag(&mut store, &ids[0], "ramp");
+    tag(&mut store, &ids[1], "draw");
+    let before = all(&store);
+    let tags = |store: &Store| -> Vec<Vec<String>> {
+        let tags = |card: CollectionCard| card.tags.into_iter().map(|key| key.0).collect();
+        all(store).into_iter().map(tags).collect()
+    };
+    let mut check = |edit: &CopiesEdit, right: &[&str], tagged: &[&[&str]]| {
+        let written = store.edit_collection_copies(edit).unwrap();
+        assert_eq!(lines(&store), right);
+        assert_eq!(tags(&store), tagged);
+        check_answer(&store, &before, &all(&store), &written);
+        store.restore_collection(&undone(written)).unwrap();
+        assert_eq!(all(&store), before);
+    };
+    // Para uma linha nova, que leva as etiquetas de onde saiu.
+    let both = tagged(&["removal"], &["ramp", "draw"]);
+    let apart = CopiesEdit {
+        printing: Some(printing("Opt", "b")),
+        proxy: Some(true),
+        for_trade: Some(true),
+        tags: both.clone(),
+        ..part_of(&ids[0], 1)
+    };
+    let right = ["3 Opt-a NM", "2 Opt-a HP", "1 Opt-b NM proxy troca"];
+    check(&apart, &right, &[&["ramp"], &["draw"], &["removal"]]);
+    // Para a que já há: a etiqueta posta entra, e as dela ficam.
+    let joined = CopiesEdit {
+        condition: Some(CardCondition::HeavilyPlayed),
+        tags: both.clone(),
+        ..part_of(&ids[0], 3)
+    };
+    let right = ["1 Opt-a NM", "5 Opt-a HP"];
+    check(&joined, &right, &[&["ramp"], &["draw", "removal"]]);
+    // A linha inteira: junta-se, e as etiquetas se somam.
+    let whole = CopiesEdit {
+        copies: part_of(&ids[0], 4).copies,
+        ..joined
+    };
+    check(&whole, &["6 Opt-a HP"], &[&["draw", "removal"]]);
+    let only_tags = CopiesEdit {
+        tags: both.clone(),
+        ..part_of(&ids[0], 4)
+    };
+    let same = ["4 Opt-a NM", "2 Opt-a HP"];
+    check(&only_tags, &same, &[&["removal"], &["draw"]]);
+    check(&part_of(&ids[0], 1), &same, &[&["ramp"], &["draw"]]);
+
+    // Só etiqueta em parte da linha, nenhuma cópia, e cópia que não há.
+    let part = CopiesEdit {
+        tags: both,
+        ..part_of(&ids[0], 1)
+    };
+    for edit in [part, part_of(&ids[0], 0), part_of(&ids[0], 5)] {
+        let result = store.edit_collection_copies(&edit);
+        assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
+        assert_eq!(all(&store), before);
+    }
+
+    // Sem a ficha, a parte continua com a edição.
+    let list = [CsvCard {
+        card: times(2, loose("Negate")),
+        printing_id: Some("Negate-a".into()),
+    }];
+    let id = ImportId("um".into());
+    let CsvAnswer::Ask(question) = store.import_csv(&id, &list, None).unwrap() else {
+        panic!("a coleção já tem cartas");
+    };
+    let sure = Some(&question.confirmation);
+    store.import_csv(&id, &list, sure).unwrap();
+    let line = all(&store).remove(2).id;
+    let foil = CopiesEdit {
+        finish: Some(CardFinish::Foil),
+        ..part_of(&line, 1)
+    };
+    store.edit_collection_copies(&foil).unwrap();
+    assert_eq!(lines(&store)[2..], ["1 Negate-a NM", "1 Negate-a NM foil"]);
+}
+
+/// As linhas entraram há muito tempo, e no mesmo instante.
+fn dated(store: Store, filter: &str) -> Store {
+    let conn = store.into_connection();
+    let sql = format!("UPDATE collection SET added_at = 1000 WHERE {filter}");
+    conn.execute_batch(&sql).unwrap();
+    Store::new(conn).unwrap()
+}
+
+/// São as mesmas cartas de papel: trocar de caixa não muda quando elas entraram.
+fn parted_copies_keep_the_date(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let ids = add(&mut store, &[times(4, opt()), at(&case, worn(opt()))]);
+    let mut store = dated(store, "condition = 'NM'");
+    let some = SomeCopies {
+        card: ids[0].clone(),
+        quantity: 1,
+    };
+    let moved = store.move_collection_copies(&[some], Some(&case)).unwrap();
+    let foil = CopiesEdit {
+        finish: Some(CardFinish::Foil),
+        ..part_of(&ids[0], 1)
+    };
+    let edited = store.edit_collection_copies(&foil).unwrap();
+    for written in [moved, edited] {
+        let dates: Vec<_> = written.changed.iter().map(|card| card.added_at).collect();
+        assert_eq!(dates, [1000, 1000]);
+    }
+    // A que já havia fica com a dela.
+    let date = |store: &Store| {
+        let cards = all(store);
+        let card = cards.iter().find(|card| card.id == ids[1]).unwrap();
+        (card.quantity, card.added_at)
+    };
+    let (copies, entered) = date(&store);
+    let some = CopiesEdit {
+        condition: Some(CardCondition::HeavilyPlayed),
+        ..part_of(&ids[0], 1)
+    };
+    store.edit_collection_copies(&some).unwrap();
+    let loose = all(&store)
+        .into_iter()
+        .find(|card| card.location.is_none() && card.condition == CardCondition::HeavilyPlayed);
+    let some = SomeCopies {
+        card: loose.unwrap().id,
+        quantity: 1,
+    };
+    store.move_collection_copies(&[some], Some(&case)).unwrap();
+    assert_eq!(date(&store), (copies + 1, entered));
+}
+
+type Change = fn(&mut Store, &[CollectionCardId], &LocationId) -> CollectionWritten;
+
+/// Cada gravação e o desfazer dela: ids, datas, etiquetas e edição como eram.
+fn undoing_each_change(_: &File) {
+    let changes: [(&str, Change); 14] = [
+        ("somar", |s, _, _| s.add_to_collection(&opt()).unwrap()),
+        ("linha nova", |s, _, _| {
+            s.add_to_collection(&foil(opt())).unwrap()
+        }),
+        ("quantidade", |s, ids, _| {
+            s.set_collection_quantity(&ids[0], 9).unwrap()
+        }),
+        ("zero", |s, ids, _| {
+            s.set_collection_quantity(&ids[0], 0).unwrap()
+        }),
+        ("remover", |s, ids, _| {
+            s.remove_from_collection(ids).unwrap()
+        }),
+        ("mover, juntando", |s, ids, to| {
+            s.move_collection(ids, Some(to)).unwrap()
+        }),
+        ("mover parte para linha que há", |s, ids, to| {
+            let copies = [SomeCopies {
+                card: ids[0].clone(),
+                quantity: 1,
+            }];
+            s.move_collection_copies(&copies, Some(to)).unwrap()
+        }),
+        ("mover parte para linha nova", |s, ids, to| {
+            let copies = [
+                SomeCopies {
+                    card: ids[2].clone(),
+                    quantity: 1,
+                },
+                SomeCopies {
+                    card: ids[1].clone(),
+                    quantity: 3,
+                },
+            ];
+            s.move_collection_copies(&copies, Some(to)).unwrap()
+        }),
+        ("proxy", |s, ids, _| {
+            s.set_collection_proxy(ids, true).unwrap()
+        }),
+        ("troca", |s, ids, _| s.set_for_trade(ids, true).unwrap()),
+        ("etiqueta", |s, ids, _| {
+            s.tag_collection(ids, &tagged(&["removal"], &["ramp"]))
+                .unwrap()
+        }),
+        ("edição, juntando", |s, ids, _| {
+            let change = |card| CollectionEdit {
+                printing: Some(printing("Outra", "z")),
+                name: Some("Outra".into()),
+                condition: Some(CardCondition::NearMint),
+                ..edit(card)
+            };
+            let changes: Vec<_> = ids.iter().map(change).collect();
+            s.edit_collection(&changes).unwrap()
+        }),
+        ("retirar", |s, _, _| {
+            s.withdraw(&[take("Opt", 6)], &Place::Everywhere, true)
+                .unwrap()
+                .written
+        }),
+        ("nada", |s, ids, _| {
+            s.set_collection_quantity(&ids[0], 4).unwrap()
+        }),
+    ];
+    let conn = Connection::open_in_memory().unwrap();
+    let mut store = Store::new(conn).unwrap();
+    let (ids, to) = varied(&mut store);
+    for (name, change) in changes {
+        let before = all(&store);
+        let written = change(&mut store, &ids, &to);
+        let after = all(&store);
+        assert_eq!(before == after, name == "nada", "{name}");
+        let undo = undone(written);
+        assert_eq!(undo.is_empty(), name == "nada", "{name}");
+        let back = store.restore_collection(&undo).unwrap();
+        assert_eq!(all(&store), before, "{name}");
+        assert_eq!(back.undo, None, "{name}");
+        check_answer(&store, &after, &before, &back);
+        // Só uma vez.
+        let again = store.restore_collection(&undo);
+        assert_eq!(again, Err(StoreError::CannotUndo), "{name}");
+    }
+    // O que não se desfaz diz isso.
+    let id = ImportId("uma".into());
+    let imported = store.import_collection(&id, &[opt()]).unwrap();
+    assert!(imported.written.undo.is_some());
+    assert_eq!(store.clear_collection(&Place::Unplaced).unwrap().undo, None);
+    assert_eq!(store.delete_location(&to).unwrap().undo, None);
+}
+
+/// O id, as cópias, as etiquetas, a linha a que se juntou e quando saiu.
+type Raw = (String, u32, Option<String>, Option<String>, Option<i64>);
+
+/// A linha juntada volta com as etiquetas dela, e a que a recebeu, sem as que ganhou.
+fn undoing_a_join(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let ids = add(&mut store, &[times(4, opt()), times(3, at(&case, opt()))]);
+    tag(&mut store, &ids[0], "ramp");
+    let moved = store.move_collection(&ids[..1], Some(&case)).unwrap();
+    assert_eq!(
+        (moved.changed[0].quantity, moved.changed[0].tags.len()),
+        (7, 1)
+    );
+    store.restore_collection(&undone(moved)).unwrap();
+    let conn = store.into_connection();
+    let sql = "SELECT id, quantity, tags, merged_into, deleted_at FROM collection ORDER BY rowid";
+    let mut select = conn.prepare(sql).unwrap();
+    let rows = select.query_map([], |row| {
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+        ))
+    });
+    let rows: Vec<Raw> = rows.unwrap().map(Result::unwrap).collect();
+    // A que nunca teve etiqueta volta a não ter lista nenhuma, e não a ter uma vazia.
+    let right = [
+        (
+            ids[0].0.clone(),
+            4,
+            Some("[\"ramp\"]".to_owned()),
+            None,
+            None,
+        ),
+        (ids[1].0.clone(), 3, None, None, None),
+    ];
+    assert_eq!(rows, right);
+}
+
+fn undoing_after_a_change(file: &File) {
+    let mut store = file.store();
+    let (ids, to) = varied(&mut store);
+    let refused = |store: &mut Store, undo: &CollectionUndo, what: &str| {
+        let before = all(store);
+        let result = store.restore_collection(undo);
+        assert_eq!(result, Err(StoreError::CannotUndo), "{what}");
+        assert_eq!(all(store), before, "{what}");
+    };
+    // Uma das linhas mudou.
+    let moved = undone(store.move_collection(&ids[..3], Some(&to)).unwrap());
+    store.set_collection_quantity(&ids[2], 8).unwrap();
+    refused(&mut store, &moved, "quantidade");
+    // Voltando ela ao que era, dá.
+    store.set_collection_quantity(&ids[2], 2).unwrap();
+    store.restore_collection(&moved).unwrap();
+
+    // Outra igual entrou no lugar da que saiu.
+    let gone = undone(store.remove_from_collection(&ids[3..4]).unwrap());
+    let new = add(&mut store, &[worn(opt())]);
+    refused(&mut store, &gone, "outra no lugar");
+    store.remove_from_collection(&new).unwrap();
+    store.restore_collection(&gone).unwrap();
+
+    // Outra linha não conta.
+    let more = undone(store.set_collection_quantity(&ids[0], 5).unwrap());
+    store.set_collection_quantity(&ids[1], 5).unwrap();
+    store.restore_collection(&more).unwrap();
+
+    // A etiqueta e o local que já não existem não voltam.
+    let label = store.create_tag("Minha", None).unwrap().tag.key;
+    tag(&mut store, &ids[0], &label.0);
+    let gone = undone(store.remove_from_collection(&ids[..1]).unwrap());
+    store.delete_tag(&label).unwrap();
+    refused(&mut store, &gone, "etiqueta excluída");
+    let gone = undone(store.move_collection(&ids[1..2], None).unwrap());
+    store.delete_location(&to).unwrap();
+    refused(&mut store, &gone, "local excluído");
+
+    // O banco que reabriu não lembra.
+    let gone = undone(store.remove_from_collection(&ids[2..3]).unwrap());
+    let mut store = Store::new(store.into_connection()).unwrap();
+    refused(&mut store, &gone, "reabriu");
+}
+
+/// Mudar o que veio criaria cópias.
+fn undoing_what_the_bank_did_not_give(file: &File) {
+    let mut store = file.store();
+    let (ids, to) = varied(&mut store);
+    let right = undone(store.move_collection(&ids[..2], Some(&to)).unwrap());
+    let before = all(&store);
+    let without = |id: &CollectionCardId| {
+        let mut undo = right.clone();
+        undo.lines.remove(id).unwrap();
+        undo
+    };
+    let mut more = right.clone();
+    let line = more.lines.get_mut(&ids[0]).unwrap();
+    line.was.as_mut().unwrap().quantity = 40;
+    let twice = CollectionUndo {
+        writes: [right.writes.clone(), right.writes.clone()].concat(),
+        ..right.clone()
+    };
+    let unnamed = CollectionUndo {
+        writes: Vec::new(),
+        ..right.clone()
+    };
+    for undo in [without(&ids[0]), without(&ids[1]), more, twice, unnamed] {
+        let result = store.restore_collection(&undo);
+        assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
+        assert_eq!(all(&store), before);
+    }
+    store.restore_collection(&right).unwrap();
+}
+
+/// A mesma gravação duas vezes, com outra no meio que devolve a linha ao que era.
+fn undoing_a_write_twice(file: &File) {
+    let mut store = file.store();
+    let (case, binder) = (place(&mut store, "Caixa"), place(&mut store, "Fichário"));
+    let ids = add(&mut store, &[times(5, opt()), times(3, at(&case, opt()))]);
+    let one = |card: &CollectionCardId| SomeCopies {
+        card: card.clone(),
+        quantity: 1,
+    };
+    let first = undone(store.set_collection_quantity(&ids[0], 4).unwrap());
+    let second = undone(store.move_collection_copies(&[one(&ids[1])], None).unwrap());
+    store
+        .move_collection_copies(&[one(&ids[0])], Some(&binder))
+        .unwrap();
+    let before = all(&store);
+    let copies = |store: &Store| store.shelves().unwrap().all.copies;
+    assert_eq!(copies(&store), 7);
+
+    let both = first.clone().then(second).unwrap();
+    assert_eq!(both.clone().then(first.clone()), Err(first.clone()));
+    // O que `then` daria se juntasse.
+    let mut twice = both;
+    let line = first.lines[&ids[0]].clone();
+    twice.lines.insert(ids[0].clone(), line);
+    twice.writes.extend(first.writes);
+    let result = store.restore_collection(&twice);
+    assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
+    assert_eq!(all(&store), before);
+    assert_eq!(copies(&store), 7);
+}
+
+/// A ficha que chega no meio não conta como mudança, e vale na linha que volta.
+fn undoing_and_the_card_data(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let list = [CsvCard {
+        card: times(2, loose("Opt")),
+        printing_id: Some("Opt-a".into()),
+    }];
+    let id = ImportId("um".into());
+    let done = store.import_csv(&id, &list, None).unwrap();
+    assert!(matches!(done, CsvAnswer::Done(_)));
+    let line = all(&store).remove(0);
+    assert_eq!(
+        (line.printing_id.as_deref(), &line.printing),
+        (Some("Opt-a"), &None)
+    );
+    let ids = [line.id.clone()];
+
+    // Sem a ficha, a edição volta mesmo assim.
+    let moved = undone(store.move_collection(&ids, Some(&case)).unwrap());
+    store.restore_collection(&moved).unwrap();
+    assert_eq!(all(&store), std::slice::from_ref(&line));
+
+    for is_removed in [false, true] {
+        let undo = undone(if is_removed {
+            store.remove_from_collection(&ids).unwrap()
+        } else {
+            store.move_collection(&ids, Some(&case)).unwrap()
+        });
+        let sheet = Printing {
+            oracle_id: format!("carta-{is_removed}"),
+            ..printing("Opt", "a")
+        };
+        store.remember(std::slice::from_ref(&sheet)).unwrap();
+        store.restore_collection(&undo).unwrap();
+        let back = all(&store).remove(0);
+        assert_eq!(back.printing_id, line.printing_id);
+        assert_eq!(back.oracle_id.as_ref(), Some(&sheet.oracle_id));
+        assert_eq!((back.printing, back.added_at), (Some(sheet), line.added_at));
+    }
+}
+
+/// O "- n +" grava a cada toque, e tudo se desfaz de uma vez.
+fn undoing_many_taps(file: &File) {
+    let mut store = file.store();
+    let (ids, _) = varied(&mut store);
+    let before = all(&store);
+    let mut undo = CollectionUndo::default();
+    for copies in 5..305 {
+        let written = store.set_collection_quantity(&ids[0], copies).unwrap();
+        undo = undo.then(undone(written)).unwrap();
+    }
+    assert_eq!((undo.lines.len(), undo.writes.len()), (1, 300));
+    store.restore_collection(&undo).unwrap();
+    assert_eq!(all(&store), before);
+}
+
+/// Várias mudanças juntas num desfazer só, e o banco como era.
+fn undoing_random_writes(_: &File) {
+    for seed in 1..=60 {
+        let mut store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let mut dice = Dice(seed * 0x9E37_79B9);
+        let locations = [
+            None,
+            Some(place(&mut store, "Um")),
+            Some(place(&mut store, "Dois")),
+        ];
+        let list: Vec<_> = (0..8).map(|_| dice.card(&locations)).collect();
+        store
+            .import_collection(&ImportId("um".into()), &list)
+            .unwrap();
+        for round in 0..6 {
+            let before = all(&store);
+            let mut undo = CollectionUndo::default();
+            for _ in 0..=dice.roll(5) {
+                let written = change_at_random(&mut store, &mut dice, &locations);
+                undo = undo.then(undone(written)).unwrap();
+            }
+            let after = all(&store);
+            let back = store.restore_collection(&undo).unwrap();
+            assert_eq!(all(&store), before, "semente {seed}, volta {round}");
+            check_answer(&store, &after, &before, &back);
+            // Para a próxima não partir sempre do mesmo.
+            change_at_random(&mut store, &mut dice, &locations);
+        }
+    }
+}
+
+fn change_at_random(
+    store: &mut Store,
+    dice: &mut Dice,
+    locations: &[Option<LocationId>],
+) -> CollectionWritten {
+    let some = dice.some(&all(store));
+    let ids: Vec<_> = some.iter().map(|card| card.id.clone()).collect();
+    let to = dice.pick(locations);
+    match dice.roll(10) {
+        0 => store.add_to_collection(&dice.card(locations)).unwrap(),
+        1 => store.move_collection(&ids, to.as_ref()).unwrap(),
+        2 => store.set_collection_proxy(&ids, dice.roll(2) == 0).unwrap(),
+        3 => store.set_for_trade(&ids, dice.roll(2) == 0).unwrap(),
+        4 => edit_some(store, dice, &mut model_of(store), &some),
+        5 => store.remove_from_collection(&ids).unwrap(),
+        6 => move_some(store, dice, &mut model_of(store), &some, locations),
+        7 => {
+            let (put, take) = dice.pick(&[("ramp", "draw"), ("draw", "ramp")]);
+            store
+                .tag_collection(&ids, &tagged(&[put], &[take]))
+                .unwrap()
+        }
+        8 => {
+            let cards = all(store);
+            let Some(card) = cards.get(dice.roll(cards.len().max(1))) else {
+                return store.add_to_collection(&opt()).unwrap();
+            };
+            let most = usize::try_from(card.quantity).unwrap();
+            let edit = CopiesEdit {
+                condition: Some(CardCondition::Damaged),
+                proxy: Some(!card.proxy),
+                tags: tagged(&["ramp"], &["draw"]),
+                ..part_of(&card.id, u32::try_from(1 + dice.roll(most)).unwrap())
+            };
+            store.edit_collection_copies(&edit).unwrap()
+        }
+        _ => {
+            let asked = [take(dice.pick(&["Opt", "Negate"]), 2)];
+            let done = store.withdraw(&asked, &Place::Everywhere, true).unwrap();
+            done.written
+        }
+    }
+}
+
+fn model_of(store: &Store) -> Model {
+    let cards = all(store);
+    let lines = cards.iter().map(|card| (key(card), card.quantity.into()));
+    lines.collect()
+}
+
+/// O desfazer interrompido em cada um dos passos não deixa nada pela metade, e ainda vale.
+fn undoing_that_fails(_: &File) {
+    let (mut moved, mut failures) = (false, 0);
+    for step in 1.. {
+        let mut store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let (ids, to) = varied(&mut store);
+        let conn = store.into_connection();
+        arm(&conn, step);
+        let mut store = Store::new(conn).unwrap();
+        let Ok(written) = store.move_collection(&ids, Some(&to)) else {
+            assert!(!moved);
+            continue;
+        };
+        moved = true;
+        let (before, undo) = (all(&store), undone(written));
+        if store.restore_collection(&undo).is_ok() {
+            break;
+        }
+        // O banco ainda lembra a gravação: a segunda tentativa falha pelo mesmo motivo.
+        let error = store.restore_collection(&undo).unwrap_err().to_string();
+        assert!(error.contains("falha provocada"), "{error}");
+        assert_eq!(all(&store), before);
+        failures += 1;
+    }
+    assert!(failures >= 8, "só {failures} passos");
+}
+
+fn undoing_many_lines(file: &File) {
+    let mut store = file.store();
+    fill(&mut store, 500);
+    let case = place(&mut store, "Caixa");
+    // Metade se junta às de lá.
+    let ids = first(&store, 500);
+    let half: Vec<_> = all(&store).into_iter().step_by(2).collect();
+    for card in &half {
+        let twin = NewCollectionCard {
+            printing: card.printing.clone(),
+            ..at(&case, loose(&card.name))
+        };
+        store.add_to_collection(&twin).unwrap();
+    }
+    let before = all(&store);
+    let start = now_ms();
+    let moved = store.move_collection(&ids, Some(&case)).unwrap();
+    let middle = now_ms();
+    assert_eq!(moved.removed.len(), 250);
+    store.restore_collection(&undone(moved)).unwrap();
+    let end = now_ms();
+    assert_eq!(all(&store), before);
+    say(&format!(
+        "500 linhas: mover {:.0} ms, desfazer {:.0} ms",
+        middle - start,
+        end - middle
+    ));
 }
 
 type Step = fn(&mut Store) -> Result<(), StoreError>;
@@ -2222,4 +3164,60 @@ fn timings(file: &File) {
         store.shelves().unwrap();
     });
     page_timings("20 mil sem ficha", &store);
+}
+
+/// Um CSV de 20 mil linhas sobre as mesmas 20 mil, em outro local e depois no mesmo. Só mede.
+fn csv_timings(file: &File) {
+    let mut store = file.store();
+    let (case, binder) = (place(&mut store, "Caixa"), place(&mut store, "Fichário"));
+    let list = |to: &LocationId| -> Vec<_> {
+        let cards = (0..20_000).map(|n| {
+            let card = new(printing(
+                &format!("Carta {}", n % 8000),
+                &format!("{}", n / 8000),
+            ));
+            from_csv(at(to, card), None)
+        });
+        cards.collect()
+    };
+    let first = list(&case);
+    store
+        .import_csv(&ImportId("base".into()), &first, None)
+        .unwrap();
+    for (name, list) in [("linhas novas", list(&binder)), ("linhas somadas", first)] {
+        let id = ImportId(name.into());
+        let mut yes = None;
+        clock(&format!("{name}: a pergunta"), 5, &mut |_| {
+            let answer = store.import_csv(&id, &list, None).unwrap();
+            let CsvAnswer::Ask(question) = answer else {
+                panic!("entrou sem perguntar");
+            };
+            say(&format!("já aqui: {}", question.is_here.collection_lines));
+            yes = Some(question.confirmation);
+        });
+        let start = peak();
+        let begun = now_ms();
+        let answer = store.import_csv(&id, &list, yes.as_ref()).unwrap();
+        let written = now_ms();
+        let text = serde_json::to_string(&answer).unwrap();
+        let sent = now_ms();
+        let answer: CsvAnswer = serde_json::from_str(&text).unwrap();
+        let read = now_ms();
+        say(&format!(
+            "{name}: gravar {:.0} ms, montar a resposta {:.0} ms, ler {:.0} ms, {} KiB, memória de {start} a {} MB",
+            written - begun,
+            sent - written,
+            read - sent,
+            text.len() / 1024,
+            peak()
+        ));
+        let CsvAnswer::Done(done) = answer else {
+            panic!("perguntou de novo");
+        };
+        if let Some(undo) = done.written.undo {
+            clock(&format!("{name}: desfazer"), 1, &mut |_| {
+                store.restore_collection(&undo).unwrap();
+            });
+        }
+    }
 }

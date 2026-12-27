@@ -42,12 +42,17 @@ case $ref in
     ;;
 esac
 # Da mais nova para a mais velha. Um ramo de fora do repositório pode ter o mesmo nome.
-found=$(gh api "$runs?per_page=100&$query" | jq -c --argjson number "$number" --argjson before "$before" '
-  [.workflow_runs[]
-    | select(.head_repository.full_name == env.GITHUB_REPOSITORY)
-    | select($number == 0 or .run_number == $number)
-    | select($before == 0 or (.run_number < $before and .event != "pull_request"))][0]')
-[ "$found" != null ] || fail "Não há montagem do Aplicativo para \"$ref\" entre as 100 mais novas"
+# A API não procura pelo número da montagem: uma velha pode estar várias páginas atrás.
+for page in {1..10}; do
+  list=$(gh api "$runs?per_page=100&page=$page&$query")
+  found=$(jq -c --argjson number "$number" --argjson before "$before" '
+    [.workflow_runs[]
+      | select(.head_repository.full_name == env.GITHUB_REPOSITORY)
+      | select($number == 0 or .run_number == $number)
+      | select($before == 0 or (.run_number < $before and .event != "pull_request"))][0]' <<< "$list")
+  if [ "$found" != null ] || [ "$(jq '.workflow_runs | length' <<< "$list")" -lt 100 ]; then break; fi
+done
+[ "$found" != null ] || fail "Não há montagem do Aplicativo para \"$ref\" entre as 1000 mais novas"
 get() { jq -r "$1" <<< "$found"; }
 run=$(get .id)
 number=$(get .run_number)

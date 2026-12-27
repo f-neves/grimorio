@@ -628,6 +628,16 @@ select.field {
   cursor: default;
 }
 
+/* Parado só enquanto o banco responde: não pisca se a resposta vem logo. */
+:is(.card-change, .undo-bar, .pick-bar, .line-steps, .places, .choice-foot, .screen-header, .file-bare, .file-said + .dialog-buttons) [aria-disabled="true"] {
+  transition: opacity 0.1s 0.4s;
+}
+
+.places [aria-disabled="true"],
+.screen-header [aria-disabled="true"] {
+  opacity: 0.5;
+}
+
 .waiting .button {
   margin-top: var(--space-sm);
 }
@@ -1012,6 +1022,12 @@ select.field {
   box-shadow: inset 0 0 0 1px var(--color-gold);
 }
 
+/* A etiqueta que só algumas das cartas têm. */
+.chip[aria-pressed="mixed"] {
+  border-style: dashed;
+  border-color: var(--color-gold);
+}
+
 .card-list {
   display: flex;
   flex-direction: column;
@@ -1019,6 +1035,190 @@ select.field {
   margin: var(--space-sm) 0 0;
   padding: 0;
   list-style: none;
+}
+
+/* A lista da coleção: só as linhas à vista estão na página, e a altura de todas é a mesma. */
+.lines {
+  position: relative;
+  margin: var(--space-sm) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A altura vem da `.line-sample`, uma linha inteira que não se vê. */
+.line,
+.line-sample {
+  position: absolute;
+  right: 0;
+  left: 0;
+  padding-bottom: var(--space-sm);
+}
+
+.line-sample {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.collection-cards {
+  position: relative;
+  /* Quem segura a posição quando a lista muda é a tela. */
+  overflow-anchor: none;
+  /* Espaço para a barra de baixo e o "+" não cobrirem a última linha. */
+  padding-bottom: 160px;
+}
+
+.card-line {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding-right: var(--space-xs);
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.card-line .card-open {
+  height: 100%;
+}
+
+.card-line.picked {
+  border-color: var(--color-gold);
+  background: var(--color-surface-alt);
+}
+
+/* A miniatura dá lugar aos sinais: sem ela o nome continua à vista. */
+.card-line:has(.line-steps) .card-thumb {
+  display: none;
+}
+
+/* Com a letra do sistema muito grande os sinais descem para baixo do nome: a linha já é alta. */
+.card-line:has(.line-steps) {
+  flex-wrap: wrap;
+  align-content: center;
+}
+
+.card-line:has(.line-steps) .card-open {
+  flex-basis: calc(var(--text-md) * 6);
+  height: auto;
+}
+
+.card-line > :has(> .line-steps) {
+  margin-left: auto;
+}
+
+.line-steps {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--space-xs);
+}
+
+.line-steps .button {
+  min-width: max(40px, var(--touch-main));
+  min-height: max(40px, var(--touch-main));
+  padding: 0;
+  font-size: var(--text-lg);
+}
+
+.line-steps .button .icon {
+  width: 1.2em;
+  height: 1.2em;
+}
+
+/* Ao lado, em duas linhas: a da lista não cresce, e corta o que sai dela. */
+.steps-why {
+  position: absolute;
+  right: calc(100% + var(--space-sm));
+  bottom: 0;
+  width: min-content;
+  background: var(--color-surface);
+  font-size: var(--text-sm);
+  text-align: right;
+}
+
+/* Na carta ampliada, no lugar do que diz o local. */
+.card-change .steps-why {
+  right: auto;
+  bottom: calc(100% + var(--space-sm));
+  left: 50%;
+  width: max-content;
+  padding: 0 var(--space-lg);
+  transform: translateX(-50%);
+}
+
+.line-steps .field {
+  width: 3.4em;
+  min-width: 0;
+  padding: 0;
+  text-align: center;
+}
+
+:is(.line, .line-sample) .card-text {
+  flex: 1;
+}
+
+:is(.line, .line-sample) :is(.card-name, .line-tags) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* As marcas nunca se cortam: quebram a linha, e a amostra tem todas elas. */
+:is(.line, .line-sample) .card-finish {
+  white-space: nowrap;
+}
+
+.line-edition,
+.line-tag,
+.line-place {
+  margin-right: var(--space-sm);
+}
+
+.line-tags {
+  color: var(--color-text-dim);
+  font-size: var(--text-xs);
+}
+
+.line-place {
+  color: var(--color-text);
+}
+
+/* Fica à vista no fim da janela, sem empurrar a lista. */
+.old-notice:not(:empty) {
+  position: sticky;
+  bottom: calc(var(--space-sm) + env(safe-area-inset-bottom));
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  margin-top: var(--space-sm);
+  padding: var(--space-md);
+  border: 1px solid var(--color-gold);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-alt);
+  font-size: var(--text-sm);
+}
+
+.unsure {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  width: 100%;
+  min-height: 44px;
+  color: var(--color-text-dim);
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+.unsure .icon {
+  flex-shrink: 0;
+}
+
+.unsure[aria-expanded="true"] .icon {
+  transform: rotate(90deg);
 }
 
 /* A linha fora da tela não é medida nem pintada. */
@@ -1167,6 +1367,35 @@ select.field {
   min-height: 2lh;
 }
 
+.card-change {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-sm);
+  text-align: center;
+}
+
+/* Os três numa linha, também em 360 px. */
+.card-change .dialog-buttons {
+  justify-content: center;
+}
+
+.card-change .dialog-buttons .button {
+  padding-inline: var(--space-md);
+}
+
+.card-change .undo-bar {
+  align-self: stretch;
+  /* A carta não anda quando a mudança é gravada. */
+  min-height: 48px;
+  text-align: left;
+}
+
+.viewer:has(.card-change) .card-stage {
+  width: min(100%, max(110px, (85vh - 452px) * 63 / 88));
+  width: min(100%, max(110px, (85svh - 452px) * 63 / 88));
+}
+
 /* Em janela larga e baixa, como a do celular deitado, a carta fica ao lado do resto: embaixo
    dela haveria menos altura. 326px é a largura cheia, a da carta em cima dos botões, e 298px
    é o que há na janela além dela. Os limites são onde as duas formas dão o mesmo tamanho. */
@@ -1189,6 +1418,16 @@ select.field {
   .viewer .card-stage {
     grid-row: 1 / span 4;
     grid-column: 1;
+    width: min(326px, 100vw - 298px, (85vh - 2 * var(--space-lg) - 2px) * 63 / 88);
+    width: min(326px, 100vw - 298px, (85svh - 2 * var(--space-lg) - 2px) * 63 / 88);
+  }
+
+  .viewer:has(.card-change) .dialog-body {
+    grid-template-rows: auto 1fr auto auto auto;
+  }
+
+  .viewer:has(.card-change) .card-stage {
+    grid-row: 1 / span 5;
     width: min(326px, 100vw - 298px, (85vh - 2 * var(--space-lg) - 2px) * 63 / 88);
     width: min(326px, 100vw - 298px, (85svh - 2 * var(--space-lg) - 2px) * 63 / 88);
   }
@@ -1287,6 +1526,100 @@ select.field {
   border-top: 1px solid var(--color-border-gold);
 }
 
+/* Na coleção a contagem é comprida, e fica por cima dos botões. */
+.pick-bar p {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  margin: 0;
+}
+
+.card-picks {
+  flex-wrap: wrap;
+}
+
+/* Os quatro botões não cabem numa linha. */
+@media (max-width: 479px) {
+  .card-picks {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .card-picks p {
+    grid-column: 1 / -1;
+  }
+}
+
+.undo-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  overflow-wrap: anywhere;
+}
+
+.undo-bar .button {
+  flex-shrink: 0;
+}
+
+/* O "+" fica sempre em cima do lugar da barra, haja barra ou não: a resposta do banco não a põe
+   debaixo do dedo. */
+.dock {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  pointer-events: none;
+}
+
+.dock > * {
+  pointer-events: auto;
+}
+
+.dock .fab {
+  position: static;
+  margin: 0 calc(var(--space-lg) + env(safe-area-inset-right)) var(--space-sm) 0;
+}
+
+.dock .undo-bar {
+  align-self: stretch;
+  box-sizing: border-box;
+  min-height: calc(72px + env(safe-area-inset-bottom));
+}
+
+.dock .undo-bar:empty {
+  pointer-events: none;
+}
+
+.dock .undo-bar:not(:empty) {
+  padding: var(--space-sm) var(--space-lg);
+  padding-bottom: calc(var(--space-sm) + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--color-border-gold);
+  background: var(--color-surface);
+}
+
+body:has(.dock .undo-bar:not(:empty)) .old-notice {
+  bottom: calc(72px + env(safe-area-inset-bottom));
+}
+
+/* O banco costuma responder antes de dar para ler. */
+.slow {
+  white-space: nowrap;
+  animation: show 0s 0.4s both;
+}
+
+@keyframes show {
+  from {
+    visibility: hidden;
+  }
+}
+
 /* O mínimo de um alvo de toque: `--touch`, e `--touch-main` no que mais se usa. Os dois
    valem zero com mouse em tela larga. */
 .button {
@@ -1362,7 +1695,8 @@ select.field {
     display: none;
   }
 
-  .pick-bar {
+  .pick-bar,
+  .dock {
     left: 248px;
   }
 }
@@ -1462,6 +1796,7 @@ body:has(dialog[open]) .shell-notices {
 
 .dialog-buttons {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-sm);
   margin-top: var(--space-md);
@@ -1616,6 +1951,13 @@ body:has(dialog[open]) .shell-notices {
   background: var(--color-surface);
 }
 
+/* Numa tela baixa, os botões presos cobririam o que se lê: rolam com o resto. */
+@media (max-height: 400px) {
+  .check-foot {
+    position: static;
+  }
+}
+
 /* Com o teclado do celular aberto, ela espremeria a linha em que se digita. */
 @media (pointer: coarse) {
   .check-foot.typing {
@@ -1661,12 +2003,7 @@ body:has(dialog[open]) .shell-notices {
   flex-direction: column;
   gap: var(--space-sm);
   margin: 0;
-  padding-left: var(--space-lg);
-}
-
-.backup-file:focus-within {
-  outline: 2px solid var(--color-gold);
-  outline-offset: 2px;
+  padding-left: max(var(--space-lg), 1.3em);
 }
 
 .backup-choices {
@@ -1728,8 +2065,14 @@ body:has(dialog[open]) .shell-notices {
 }
 
 .found-cards:focus,
-.card-choice:focus {
+.card-choice:focus,
+.edition-form:focus {
   outline: none;
+}
+
+/* A janela abre no nome da carta, que com a letra grande ocupa mais. */
+.card-choice:focus {
+  scroll-margin-top: 12rem;
 }
 
 .found-cards .card-list {
@@ -1784,7 +2127,8 @@ body:has(dialog[open]) .shell-notices {
 
 /* Vazio, não ocupa espaço, mas fica na página: é assim que o leitor de tela lê o texto
    que chega. */
-.card-fields > .deck-hint:empty {
+.card-fields > .deck-hint:empty,
+.sheet .deck-hint:empty {
   margin-top: calc(-1 * var(--space-md));
 }
 
@@ -1792,6 +2136,13 @@ body:has(dialog[open]) .shell-notices {
   display: block;
   width: 150px;
   margin: 0 auto var(--space-md);
+}
+
+/* Na coleção há mais o que escolher: a carta encolhe para a janela caber sem rolar. 34rem é o que há
+   nela além da carta. */
+.collection-add .card-choice .card-large {
+  width: clamp(56px, (85vh - 34rem) * 63 / 88, 150px);
+  width: clamp(56px, (85svh - 34rem) * 63 / 88, 150px);
 }
 
 .card-fields {
@@ -1825,6 +2176,17 @@ body:has(dialog[open]) .shell-notices {
   flex: 1;
 }
 
+/* O que as cartas têm agora, ao lado do nome. */
+.action-value {
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
+  color: var(--color-text-dim);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .action + .action {
   border-top: 1px solid var(--color-border);
 }
@@ -1833,13 +2195,204 @@ body:has(dialog[open]) .shell-notices {
   color: var(--color-gold);
 }
 
-.actions + .button {
+.actions ~ .button {
   text-transform: uppercase;
 }
 
 .action.destructive,
 .action.destructive .icon {
   color: var(--color-danger-text);
+}
+
+/* A ordem dos locais. */
+.order-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.order-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  background: var(--color-surface);
+}
+
+.order-row + .order-row {
+  border-top: 1px solid var(--color-border);
+}
+
+/* O contorno do foco passa por cima da linha seguinte. */
+.order-row:focus-within {
+  z-index: 1;
+}
+
+.sorting .order-row {
+  transition: transform 0.15s ease;
+}
+
+.sorting .order-row.dragged {
+  z-index: 1;
+  box-shadow: 0 0 0 1px var(--color-gold);
+  transition: none;
+}
+
+.order-name {
+  flex: 1;
+  min-width: 0;
+  padding-block: var(--space-sm);
+  overflow-wrap: anywhere;
+}
+
+.order-row .icon-button {
+  width: 44px;
+  height: 44px;
+  color: var(--color-gold);
+}
+
+.order-row .icon-button[aria-disabled="true"] {
+  opacity: 0.3;
+}
+
+/* Puxar pela alça não rola a lista. */
+.grip {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-left: calc(-1 * var(--space-sm));
+  color: var(--color-text-dim);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+/* Com muitos locais a janela rola, e os botões ficam no pé dela. */
+.order-buttons {
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  padding-bottom: var(--space-sm);
+  background: var(--color-surface);
+}
+
+/* Só ouve os gestos da janela: o conteúdo se arruma como se ela não existisse. */
+.place-work {
+  display: contents;
+}
+
+/* Fica na página também vazio: é assim que o leitor de tela lê o que chega. */
+.place-trouble {
+  margin: var(--space-sm) 0 0;
+  color: var(--color-gold);
+  overflow-wrap: anywhere;
+}
+
+.place-trouble:empty {
+  margin: 0;
+}
+
+/* Com muitos locais a janela rola, e o "Cancelar" fica no pé dela. */
+.places .action span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.places + .button {
+  position: sticky;
+  bottom: calc(var(--space-sm) + env(safe-area-inset-bottom));
+  background: var(--color-surface);
+  /* Tapa o que rola entre o botão e a beira. */
+  box-shadow: 0 2rem var(--color-surface);
+}
+
+/* "Gravar" fica à vista com a janela cheia. Numa tela baixa demais, ele taparia o resto. */
+@media (min-height: 300px) {
+  .dialog-buttons.places {
+    position: sticky;
+    z-index: 2;
+    bottom: calc(var(--space-sm) + env(safe-area-inset-bottom));
+    background: var(--color-surface);
+    box-shadow: 0 2rem var(--color-surface);
+  }
+
+  /* O campo que recebe o foco não para atrás dos botões, que com letra grande são duas linhas. */
+  .edition-form :is(select, input, button) {
+    scroll-margin-bottom: 9rem;
+  }
+}
+
+/* Pôr uma carta na coleção. A barra tem o lugar guardado, e a lista não anda com a resposta. */
+.add-said:not(:empty) {
+  display: flex;
+  min-height: 48px;
+  margin-top: var(--space-xs);
+}
+
+.add-said .undo-bar {
+  flex: 1;
+  color: var(--color-gold-bright);
+}
+
+/* Lado a lado onde os dois couberem. */
+.field-pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-md);
+}
+
+.field-pair > * {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+
+.choice-foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+  margin-top: var(--space-md);
+}
+
+.choice-foot .dialog-buttons {
+  align-items: center;
+  margin-top: 0;
+}
+
+.choice-foot .slow {
+  margin-right: auto;
+}
+
+/* O local e "Adicionar" ficam à vista com a janela cheia. */
+@media (min-height: 480px) {
+  .choice-foot {
+    position: sticky;
+    z-index: 2;
+    bottom: 0;
+    padding-block: var(--space-sm);
+    background: var(--color-surface);
+    /* Tapa o que rola entre o pé e a beira. */
+    box-shadow: 0 2rem var(--color-surface);
+  }
+
+  .collection-add .card-fields :is(select, input, button) {
+    scroll-margin-bottom: 14rem;
+  }
+}
+
+/* Exportar. O que se diz tem o lugar guardado, para os botões não andarem com a resposta. */
+/* Cabe o que se diz do arquivo: a resposta não tira "Exportar" de baixo do dedo. */
+.file-said {
+  min-height: 7.5em;
+  color: var(--color-gold-bright);
+  overflow-wrap: anywhere;
+}
+
+.file-bare {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
 }
 
 /* A página de trás não rola no celular com uma janela aberta. */
@@ -1868,6 +2421,31 @@ body:has(dialog[open]) .shell-notices {
     margin: auto;
     border: 1px solid var(--color-border-gold);
     border-radius: var(--radius-lg);
+  }
+}
+
+/* Deitado, com o teclado do celular aberto, sobram uns 150 px: a janela usa todos e rola inteira.
+   O alto da busca, preso, cobriria as cartas achadas, e o "Cancelar" de "Mover", os locais. */
+@media (max-height: 400px) {
+  .dialog {
+    max-height: 100vh;
+    max-height: 100dvh;
+  }
+
+  .full {
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  .search-head,
+  .places + .button {
+    position: static;
+  }
+
+  /* Sem nada preso, o que recebe o foco não precisa de folga. */
+  .full .card-open,
+  .found-cards > .button {
+    scroll-margin: 0;
   }
 }
 

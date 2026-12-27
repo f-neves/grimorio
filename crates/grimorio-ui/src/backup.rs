@@ -5,18 +5,26 @@
 //! arquivo, e o resumo continua lá para quem a reabre.
 
 use std::{
+    cell::RefCell,
     rc::Rc,
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
 
 use grimorio_core::{
-    backup::{BackupAnswer, BackupQuestion, BackupStore, MOST_BYTES},
+    backup::{ATTEMPT_TAKEN, BackupAnswer, BackupEntered, BackupQuestion, BackupStore, MOST_BYTES},
+    collection::ImportId,
     import::{ImportChoice, ImportDone, ImportTotals},
     storage::StoreError,
 };
 use js_sys::{Date, Promise};
-use leptos::{ev, html, prelude::*, task::spawn_local, wasm_bindgen::JsValue, web_sys};
+use leptos::{
+    ev, html,
+    prelude::*,
+    task::spawn_local,
+    wasm_bindgen::JsValue,
+    web_sys::{self, ReadableStreamDefaultReader},
+};
 use leptos_router::NavigateOptions;
 use wasm_bindgen_futures::JsFuture;
 
@@ -24,11 +32,13 @@ use crate::{
     DialogNotices, Notices,
     access::Access,
     backup_text::{
-        Question, bring, choices, entered, found, left_out, lost_edition, notices, question,
-        renamed,
+        Question, bring, choices, entered, entered_before, found, left_out, lost_edition, notices,
+        question, renamed,
     },
     browser::decimal,
     card_data::CardData,
+    collection_file::{next_part, open_file},
+    deck_code::CollectionCode,
     deck_list::DeckList,
     dialogs::{Dialog, Placement},
     modal::{Modal, navigate},
@@ -45,8 +55,25 @@ const HOLD: Duration = Duration::from_millis(600);
 
 /// Quando o banco não tem mais o arquivo, como depois de outra aba o usar.
 const LOST: &str = "O arquivo se perdeu no caminho. Escolha de novo.";
-const NO_SPACE: &str =
-    "Falta espaço neste aparelho. Libere espaço e tente de novo. Nada foi gravado.";
+const NO_SPACE: &str = "Falta espaço neste aparelho. Libere espaço e tente de novo.";
+
+/// O fim da frase, quando o banco diz que a tentativa não entrou.
+const NOTHING: &str = "Nada foi gravado.";
+/// E quando nem isso ele responde. Vale mesmo depois de abrir a página de novo: sem a tentativa,
+/// é a pergunta do banco que reconhece o arquivo.
+const UNKNOWN: &str = "Não dá para saber se os dados entraram. Escolha o mesmo arquivo de novo: se eles já entraram, o Grimório avisa antes de gravar outra vez.";
+
+thread_local! {
+    /// A tentativa de cada arquivo com cada escolha. Ela vale até entrar, mesmo que a pessoa
+    /// saia da tela ou escolha outro arquivo no meio: é o que não deixa o mesmo entrar duas
+    /// vezes quando não se sabe se entrou.
+    static ATTEMPTS: RefCell<Vec<(String, ImportId)>> = const { RefCell::new(Vec::new()) };
+}
+
+const FELL_AGAIN: &str = "O banco deste aparelho caiu de novo com este arquivo. Feche o Grimório, abra de novo e tente outra vez. Se ele continuar caindo, o arquivo pode ter um problema: faça outro backup no Grimório atual.";
+
+/// Quantos arquivos seguidos derrubaram o banco antes de chegar inteiros.
+static FALLS: AtomicU32 = AtomicU32::new(0);
 
 /// Muda a cada arquivo, seja qual for a janela que o mandou: o banco só guarda um, e quem
 /// ficou para trás não pode largar o do outro.
@@ -78,6 +105,8 @@ enum Step {
     Save,
     /// Entrou, mas a resposta com o resumo se perdeu.
     Entered,
+    /// Já tinha entrado antes, e nada foi gravado agora.
+    Already,
     Done,
 }
 
@@ -101,19 +130,26 @@ struct Backup {
     access: Access,
     list: DeckList,
     decks: OpenDecks,
+    collection: CollectionCode,
     data: CardData,
     modal: Modal,
     /// A pergunta antes de largar o arquivo.
     leaving: Modal,
     step: RwSignal<Step>,
+    /// O arquivo escolhido, pelo [`mark_of`].
+    mark: StoredValue<String>,
     /// Por que é preciso escolher de novo.
     problem: RwSignal<String>,
-    /// Quanto já foi, e o tamanho do arquivo.
+    /// O arquivo de que se espera o primeiro pedaço.
+    reader: StoredValue<Option<ReadableStreamDefaultReader>, LocalStorage>,
+    /// Quanto já foi, e o tamanho do arquivo. Sem tamanho, ainda se espera por ele.
     sent: RwSignal<(u32, u32)>,
     content: RwSignal<ImportTotals>,
     choice: RwSignal<ImportChoice>,
     question: RwSignal<Option<BackupQuestion>>,
     done: RwSignal<Option<ImportDone>>,
+    /// O que se sabe do que entrou sem resumo.
+    entered: RwSignal<Option<BackupEntered>>,
 }
 
 impl Backup {
@@ -136,6 +172,7 @@ impl Backup {
         spawn_local(async move {
             let stop = match self.send(&*store, &file, turn).await {
                 Ok(content) => {
+                    FALLS.store(0, Ordering::Relaxed);
                     self.content.set(content);
                     self.choice.set(ImportChoice::Everything);
                     self.step.set(Step::Choose);
@@ -148,6 +185,11 @@ impl Backup {
                 Stop::Dropped => return,
                 Stop::Unreadable => {
                     "Este arquivo não está no aparelho. Baixe-o antes e escolha de novo.".to_owned()
+                }
+                Stop::Refused(StoreError::Interrupted)
+                    if FALLS.fetch_add(1, Ordering::Relaxed) > 0 =>
+                {
+                    FELL_AGAIN.to_owned()
                 }
                 // Com o banco noutra aba, ou caído, o que tinha chegado se foi.
                 Stop::Refused(StoreError::InUse | StoreError::Interrupted) => LOST.to_owned(),
@@ -170,6 +212,17 @@ impl Backup {
         file: &web_sys::File,
         turn: u32,
     ) -> Result<ImportTotals, Stop> {
+        // No Android, perguntar o tamanho ou a data e cortar o arquivo param a página até quem o
+        // guarda responder. Só se pergunta a quem já mandou um pedaço.
+        let reader = open_file(file);
+        self.reader.set_value(Some(reader.clone()));
+        let first = next_part(&reader).await;
+        still(turn)?;
+        self.stop_waiting();
+        if !matches!(first, Ok(Some(_))) {
+            return Err(Stop::Unreadable);
+        }
+        self.mark.set_value(mark_of(file));
         // Arquivo que só existe na nuvem chega com tamanho zero, ou falha ao ser lido.
         let size = file.size();
         if size < 1.0 {
@@ -219,6 +272,16 @@ impl Backup {
         self.step.set(Step::Pick);
     }
 
+    /// Larga o leitor do primeiro pedaço, para não segurar a nuvem de onde o arquivo vem.
+    fn stop_waiting(self) {
+        let reader = self.reader.try_update_value(Option::take);
+        if let Some(reader) = reader.flatten() {
+            spawn_local(async move {
+                let _ = JsFuture::from(reader.cancel()).await;
+            });
+        }
+    }
+
     /// Larga o arquivo. Nada dele entrou.
     fn drop_file(self) {
         let step = self.step.try_get_untracked();
@@ -226,6 +289,7 @@ impl Backup {
             return;
         }
         next_turn();
+        self.stop_waiting();
         self.question.set(None);
         self.problem.set(String::new());
         self.step.set(Step::Pick);
@@ -245,58 +309,63 @@ impl Backup {
         let turn = TURN.load(Ordering::Relaxed);
         let store = self.store.get_value();
         let choice = self.choice.get_untracked();
+        let mark = self.mark.with_value(|file| format!("{choice:?} {file}"));
+        let mut attempt = attempt_of(&mark);
         let confirmation = self
             .question
             .with_untracked(|question| Some(question.as_ref()?.confirmation.clone()));
         spawn_local(async move {
-            // Quando a resposta se perde, é a data do último que diz se entrou.
-            let before = store.last().await;
-            let step = match store.finish(choice, confirmation).await {
+            let finish =
+                |attempt: &ImportId| store.finish(attempt.clone(), choice, confirmation.clone());
+            let mut answer = finish(&attempt).await;
+            // Outro arquivo de mesmo nome, tamanho e data já entrou com ela. Nada foi gravado, e
+            // este continua à espera no banco.
+            if matches!(&answer, Err(StoreError::Invalid(reason)) if *reason == ATTEMPT_TAKEN) {
+                forget_attempt(&mark);
+                attempt = attempt_of(&mark);
+                answer = finish(&attempt).await;
+            }
+            let step = match answer {
                 Ok(BackupAnswer::Done(done)) => {
                     let _ = self.done.try_set(Some(done));
                     Step::Done
+                }
+                Ok(BackupAnswer::Already(entered)) => {
+                    let _ = self.entered.try_set(Some(entered));
+                    Step::Already
                 }
                 Ok(BackupAnswer::Ask(question)) => {
                     let _ = self.question.try_set(Some(question));
                     Step::Ask
                 }
-                Err(error) => {
-                    let after = store.last().await;
-                    let has_entered = match (&error, before, after) {
-                        // Estes vêm antes de o banco gravar.
-                        (
-                            StoreError::Invalid(_) | StoreError::ArrivalLost | StoreError::InUse,
-                            ..,
-                        ) => Some(false),
-                        (_, Ok(before), Ok(after)) => Some(before != after),
-                        // A resposta se perdeu, ou não se entendeu.
-                        (StoreError::Interrupted | StoreError::OutdatedPage, ..) => None,
-                        _ => Some(false),
-                    };
-                    if has_entered == Some(true) {
+                // O erro não diz se entrou: a tentativa diz.
+                Err(error) => match store.entered(attempt).await {
+                    Ok(Some(entered)) => {
+                        let _ = self.entered.try_set(Some(entered));
                         Step::Entered
-                    } else {
+                    }
+                    asked => {
                         if still(turn).is_ok() {
                             let _ = store.cancel().await;
                         }
                         let why = self.explain(&error);
-                        let _ = self.problem.try_set(if has_entered.is_none() {
-                            format!("{why} Não dá para saber se os dados entraram: olhe seus decks antes de tentar de novo.")
-                        } else if why == LOST || why == NO_SPACE {
-                            why
-                        } else {
-                            format!("{why} Nada foi gravado.")
-                        });
+                        let and = if asked.is_ok() { NOTHING } else { UNKNOWN };
+                        let _ = self.problem.try_set(format!("{why} {and}"));
                         Step::Pick
                     }
-                }
+                },
             };
+            if matches!(step, Step::Done | Step::Entered | Step::Already) {
+                // Trazer outra vez, daqui em diante, é de propósito.
+                forget_attempt(&mark);
+            }
             // As outras telas mudam mesmo que a pessoa já tenha saído desta.
-            if matches!(step, Step::Done | Step::Entered | Step::Pick) {
+            if step != Step::Ask {
                 self.list.reread();
                 self.decks.reread();
+                self.collection.reread();
             }
-            if matches!(step, Step::Done | Step::Entered) {
+            if !matches!(step, Step::Ask | Step::Pick) {
                 self.data.check();
             }
             // Ninguém ficou para responder à pergunta.
@@ -309,13 +378,48 @@ impl Backup {
     /// Volta ao começo, para trazer outro arquivo.
     fn restart(self) {
         self.done.set(None);
+        self.entered.set(None);
         self.question.set(None);
         self.step.set(Step::Pick);
     }
 }
 
+/// O que distingue um arquivo de outro sem o ler.
+fn mark_of(file: &web_sys::File) -> String {
+    format!("{} {} {}", file.size(), file.last_modified(), file.name())
+}
+
+/// A tentativa que o arquivo com esta escolha já tinha, ou uma nova.
+fn attempt_of(mark: &str) -> ImportId {
+    ATTEMPTS.with_borrow_mut(|kept| {
+        if let Some((_, attempt)) = kept.iter().find(|(other, _)| other == mark) {
+            return attempt.clone();
+        }
+        let attempt = new_attempt();
+        kept.push((mark.to_owned(), attempt.clone()));
+        attempt
+    })
+}
+
+fn forget_attempt(mark: &str) {
+    ATTEMPTS.with_borrow_mut(|kept| {
+        if let Some(at) = kept.iter().position(|(other, _)| other == mark) {
+            kept.swap_remove(at);
+        }
+    });
+}
+
+/// O identificador de uma tentativa de gravar.
+pub(crate) fn new_attempt() -> ImportId {
+    ImportId(
+        window()
+            .crypto()
+            .map_or_else(|_| String::new(), |crypto| crypto.random_uuid()),
+    )
+}
+
 /// A frase do banco, com maiúscula e ponto.
-fn sentence(reason: &str) -> String {
+pub(crate) fn sentence(reason: &str) -> String {
     let mut letters = reason.chars();
     let first = letters.next().map(char::to_uppercase);
     first
@@ -342,6 +446,9 @@ async fn read_part(file: &web_sys::File, start: u32, end: u32) -> Option<String>
     let (_, part) = address.split_once(";base64,")?;
     (!part.is_empty()).then(|| part.to_owned())
 }
+
+/// Avisa que as listas do resumo não ficam guardadas.
+const FLEETING: &str = "Este resumo some quando você sai desta tela ou toca em \"Trazer outro\". O que está abaixo não aparece de novo.";
 
 /// O dia, como se escreve no Brasil.
 fn day(at: i64) -> String {
@@ -370,16 +477,20 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
         access: expect_context::<Notices>().access,
         list: expect_context::<DeckList>(),
         decks: expect_context::<OpenDecks>(),
+        collection: expect_context::<CollectionCode>(),
         data: expect_context::<CardData>(),
         modal,
         leaving: Modal::new(),
         step: RwSignal::new(Step::Pick),
+        mark: StoredValue::new(String::new()),
         problem: RwSignal::new(String::new()),
+        reader: StoredValue::new_local(None),
         sent: RwSignal::new((0, 0)),
         content: RwSignal::new(ImportTotals::default()),
         choice: RwSignal::new(ImportChoice::Everything),
         question: RwSignal::new(None),
         done: RwSignal::new(None),
+        entered: RwSignal::new(None),
     };
     // Quem sai da tela no meio larga o arquivo. A gravação já pedida vai até o fim.
     on_cleanup(move || backup.drop_file());
@@ -396,8 +507,25 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
             modal.open();
         }
     });
+    // Fora da janela: o WebView 113 a fecharia junto com a escolha do arquivo, quando a pessoa
+    // desiste dela.
+    let field = NodeRef::<html::Input>::new();
+    let picked = move |_: ev::Event| {
+        let Some(field) = field.get_untracked() else {
+            return;
+        };
+        let file = field.files().and_then(|files| files.get(0));
+        // Sem isto, escolher de novo o mesmo arquivo não avisa ninguém.
+        field.set_value("");
+        if let Some(file) = file {
+            if !modal.is_open() {
+                modal.open();
+            }
+            backup.start(file);
+        }
+    };
     let content = move || match backup.step.get() {
-        Step::Pick => pick(&backup),
+        Step::Pick => pick(&backup, field),
         Step::Send => send(&backup),
         Step::Read => page(
             "Lendo o arquivo",
@@ -419,20 +547,8 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
                 notices_here(),
             ],
         ),
-        Step::Entered => page(
-            "Dados trazidos",
-            vec![
-                say(
-                    "",
-                    "Seus dados entraram, mas o resumo se perdeu no caminho.",
-                ),
-                notices_here(),
-                end_buttons(&backup, {
-                    let choice = backup.choice.get_untracked();
-                    choice.has_decks() && backup.content.read_untracked().decks > 0
-                }),
-            ],
-        ),
+        Step::Entered => without_summary(&backup, "Dados trazidos"),
+        Step::Already => without_summary(&backup, "Este backup já tinha entrado"),
         Step::Done => summary(&backup),
     };
     let drop_it = move || {
@@ -440,6 +556,15 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
         backup.leaving.close();
     };
     view! {
+        <input
+            node_ref=field
+            type="file"
+            class="unseen"
+            data-backup-field=""
+            tabindex="-1"
+            aria-hidden="true"
+            on:change=picked
+        />
         <Dialog modal title="Trazer meus dados" placement=Placement::Full>
             {content}
         </Dialog>
@@ -461,7 +586,7 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
 // é código a mais no arquivo, e aqui quase tudo é texto.
 
 /// Um passo. O anterior saiu da página com o foco, e é este que o leitor de tela lê.
-fn page(label: &'static str, parts: Vec<AnyView>) -> AnyView {
+pub(crate) fn page(label: &'static str, parts: Vec<AnyView>) -> AnyView {
     let node = NodeRef::<html::Div>::new();
     Effect::new(move || {
         if let Some(node) = node.get() {
@@ -476,24 +601,28 @@ fn page(label: &'static str, parts: Vec<AnyView>) -> AnyView {
     .into_any()
 }
 
-fn say(class: &'static str, text: &str) -> AnyView {
+pub(crate) fn say(class: &'static str, text: &str) -> AnyView {
     view! { <p class=class>{text.to_owned()}</p> }.into_any()
 }
 
-fn list(class: &'static str, lines: Vec<String>) -> AnyView {
+pub(crate) fn list(class: &'static str, lines: Vec<String>) -> AnyView {
     let lines = lines.into_iter().map(|line| view! { <li>{line}</li> });
     view! { <ul class=class>{lines.collect_view()}</ul> }.into_any()
 }
 
-fn notices_here() -> AnyView {
+pub(crate) fn notices_here() -> AnyView {
     DialogNotices().into_any()
 }
 
-fn row(buttons: Vec<AnyView>) -> AnyView {
+pub(crate) fn row(buttons: Vec<AnyView>) -> AnyView {
     view! { <div class="dialog-buttons">{buttons}</div> }.into_any()
 }
 
-fn button(kind: ButtonKind, label: impl Into<Signal<String>>, run: Callback<()>) -> AnyView {
+pub(crate) fn button(
+    kind: ButtonKind,
+    label: impl Into<Signal<String>>,
+    run: Callback<()>,
+) -> AnyView {
     let label = label.into();
     view! {
         <Button kind on_click=move || run.run(())>
@@ -512,19 +641,11 @@ fn cancel(backup: &Backup) -> AnyView {
     button(ButtonKind::Ghost, "Cancelar".to_owned(), Callback::new(run))
 }
 
-fn pick(backup: &Backup) -> AnyView {
+fn pick(backup: &Backup, field: NodeRef<html::Input>) -> AnyView {
     let backup = *backup;
-    let field = NodeRef::<html::Input>::new();
-    let pick = move |_: ev::Event| {
-        let files = field.get_untracked().and_then(|field| field.files());
-        if let Some(file) = files.and_then(|files| files.get(0)) {
-            backup.start(file);
-        }
-    };
-    // Sem isto, escolher de novo o mesmo arquivo não avisa ninguém.
-    let forget = move |_: ev::MouseEvent| {
+    let choose = move |_: ev::MouseEvent| {
         if let Some(field) = field.get_untracked() {
-            field.set_value("");
+            field.click();
         }
     };
     let help = [
@@ -533,10 +654,9 @@ fn pick(backup: &Backup) -> AnyView {
     ];
     // Sem filtro de tipo: o Android pode não reconhecer o arquivo.
     let file = view! {
-        <label class="button primary backup-file">
-            <input node_ref=field type="file" class="unseen" on:click=forget on:change=pick/>
+        <button type="button" class="button primary backup-file" on:click=choose>
             "Escolher arquivo"
-        </label>
+        </button>
     };
     let problem = view! {
         <p class="check-failed" role="alert">
@@ -567,6 +687,9 @@ fn send(backup: &Backup) -> AnyView {
     let megabytes = |bytes: u32| decimal(f64::from(bytes) / f64::from(PART), 1);
     let text = move || {
         let (sent, size) = backup.sent.get();
+        if size == 0 {
+            return "Esperando o arquivo…".to_owned();
+        }
         format!(
             "Enviando o arquivo: {} de {} MB",
             megabytes(sent),
@@ -681,10 +804,28 @@ fn ask(backup: &Backup) -> AnyView {
     page("Já há dados neste aparelho", parts)
 }
 
+/// O arquivo entrou, agora ou antes, e do que veio só se sabe o total.
+fn without_summary(backup: &Backup, title: &'static str) -> AnyView {
+    let backup = *backup;
+    let entered = backup.entered.get_untracked();
+    let is_new = backup.step.get_untracked() == Step::Entered;
+    let totals = entered.and_then(|entered| entered.totals);
+    let has = totals.map_or_default(|totals| (totals.decks > 0, totals.collection_lines > 0));
+    let when = entered.map_or_default(|entered| day(entered.at));
+    page(
+        title,
+        vec![
+            say("", &entered_before(totals.as_ref(), is_new, &when)),
+            notices_here(),
+            end_buttons(&backup, has),
+        ],
+    )
+}
+
 fn summary(backup: &Backup) -> AnyView {
     let backup = *backup;
     let mut parts = Vec::new();
-    let mut has_decks = false;
+    let mut has = (false, false);
     // Sem nada a dizer, a parte não aparece.
     let mut add = |title: &'static str, hint: &'static str, lines: Vec<String>, more: u32| {
         if lines.is_empty() {
@@ -703,12 +844,17 @@ fn summary(backup: &Backup) -> AnyView {
         if let Some(ImportDone { summary, .. }) = done {
             let lost = &summary.lost_editions;
             let left = &summary.left_out;
-            has_decks = !summary.decks.is_empty();
+            has = (!summary.decks.is_empty(), summary.collection_copies > 0);
             add("O que entrou", "", entered(summary), 0);
-            add("Decks com outro nome", "", renamed(summary), 0);
+            let new_names = renamed(summary);
+            // Antes das listas, que podem ser compridas.
+            if !(new_names.is_empty() && lost.first.is_empty() && left.first.is_empty()) {
+                add("Anote o que precisar", "", vec![FLEETING.to_owned()], 0);
+            }
+            add("Decks com outro nome", "", new_names, 0);
             add(
                 "Cartas que perderam a edição",
-                "Este resumo some quando você sai desta tela. Se for precisar da lista, anote antes.",
+                "",
                 lost.first.iter().map(lost_edition).collect(),
                 lost.more,
             );
@@ -727,32 +873,46 @@ fn summary(backup: &Backup) -> AnyView {
             "As imagens que faltam chegam aos poucos, pela internet. Você já pode usar tudo.",
         ),
         notices_here(),
-        end_buttons(&backup, has_decks),
+        end_buttons(&backup, has),
     ]);
     page("Dados trazidos", parts)
 }
 
-/// Sem deck nenhum a ver, a tela deles diria que não veio nada.
-fn end_buttons(backup: &Backup, has_decks: bool) -> AnyView {
+/// O que veio, decks e coleção, dá para ver dali. Sem nada, a tela deles diria que não veio.
+fn end_buttons(backup: &Backup, (has_decks, has_collection): (bool, bool)) -> AnyView {
     let backup = *backup;
-    let (label, end) = if has_decks {
-        let see = move |()| {
+    let see = move |kind, label: &str, address: &'static str| {
+        let go = move |()| {
             backup
                 .modal
-                .close_then(|| navigate("/", NavigateOptions::default()));
+                .close_then(move || navigate(address, NavigateOptions::default()));
         };
-        ("Ver meus decks", Callback::new(see))
-    } else {
-        ("Fechar", Callback::new(move |()| backup.modal.close()))
+        button(kind, label.to_owned(), Callback::new(go))
     };
-    row(vec![
-        button(
-            ButtonKind::Ghost,
-            "Trazer outro".to_owned(),
-            Callback::new(move |()| backup.restart()),
-        ),
-        button(ButtonKind::Primary, label.to_owned(), end),
-    ])
+    let mut buttons = vec![button(
+        ButtonKind::Ghost,
+        "Trazer outro".to_owned(),
+        Callback::new(move |()| backup.restart()),
+    )];
+    if has_collection {
+        let kind = if has_decks {
+            ButtonKind::Outline
+        } else {
+            ButtonKind::Primary
+        };
+        buttons.push(see(kind, "Ver minha coleção", "/colecao"));
+    }
+    if has_decks {
+        buttons.push(see(ButtonKind::Primary, "Ver meus decks", "/"));
+    }
+    if buttons.len() == 1 {
+        buttons.push(button(
+            ButtonKind::Primary,
+            "Fechar".to_owned(),
+            Callback::new(move |()| backup.modal.close()),
+        ));
+    }
+    row(buttons)
 }
 
 #[cfg(test)]

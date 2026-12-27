@@ -3,7 +3,7 @@
 
 #![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
 
-use std::{fmt, rc::Rc};
+use std::{cell::RefCell, fmt, pin::Pin, rc::Rc};
 
 use grimorio_core::{
     decks::DeckStore,
@@ -12,11 +12,17 @@ use grimorio_core::{
 use leptos::{html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
 use crate::{
-    deck_code::{LoadBackups, LoadCards},
+    deck_code::{LoadBackups, LoadCards, LoadCollection, LoadImports},
     failure::can_retry,
     modal::Modal,
     waiting::PATIENCE,
 };
+
+/// Entrega um arquivo à pessoa: o nome com a extensão, o tipo (`text/csv` ou `text/plain`) e o
+/// texto. `true` é que ele foi salvo e `false`, que não foi, sem nada a explicar. O erro é a frase
+/// para a tela. É um pedido por vez.
+pub type SaveFile =
+    Rc<dyn Fn(String, &'static str, String) -> Pin<Box<dyn Future<Output = Result<bool, String>>>>>;
 
 /// O banco deste aparelho, com as duas metades da mesma ligação.
 #[derive(Clone)]
@@ -30,6 +36,12 @@ pub struct Stores {
     pub cards: LoadCards,
     /// Traz os pedidos do backup, com o pedaço da importação.
     pub backups: LoadBackups,
+    /// Traz os pedidos da coleção.
+    pub collection: LoadCollection,
+    /// Traz o que importar um arquivo pede, com o pedaço da importação. Só depois de `cards`.
+    pub imports: LoadImports,
+    /// Entrega um arquivo.
+    pub save: SaveFile,
     /// O que muda entre o site e o aplicativo nos avisos.
     pub advice: Advice,
 }
@@ -52,6 +64,8 @@ pub struct Advice {
     pub restart: &'static str,
     /// O que fazer se uma parte do programa não chegar.
     pub unreached: &'static str,
+    /// O que houve com o arquivo que a pessoa exportou.
+    pub saved: &'static str,
 }
 
 #[derive(Clone, Copy)]
@@ -82,17 +96,29 @@ impl Access {
     }
 
     /// Acompanha o banco. `reread` roda quando o que a tela mostra pode não valer mais.
+    ///
+    /// No aplicativo, pedir algo ao banco que falhou manda abrir de novo. A abertura que falha
+    /// como a anterior não traz nada para reler, e reler seria abrir sem fim o que não abre.
     pub(crate) fn watch(self, reread: impl Fn() + 'static) {
+        // Como terminou a última abertura.
+        let last = RefCell::new(self.store.with_value(|store| store.status()));
         let changed = move |status: StoreStatus| {
             if is_in_other_tab(&status) && !untrack(|| self.is_in_other_tab()) {
                 let active = document().active_element();
                 self.focused
                     .set_value(active.and_then(|active| active.dyn_into().ok()));
             }
-            let is_settled = matches!(status, StoreStatus::Ready | StoreStatus::Failed(_));
+            let is_news = match status {
+                StoreStatus::Ready => true,
+                StoreStatus::Failed(_) => *last.borrow() != status,
+                _ => false,
+            };
+            if is_news {
+                *last.borrow_mut() = status.clone();
+            }
             self.status.set(status);
             self.time_the_opening();
-            if is_settled {
+            if is_news {
                 reread();
             }
         };
@@ -109,6 +135,14 @@ impl Access {
     /// Outra aba está com o banco: repetir uma chamada só falharia de novo.
     pub(crate) fn is_in_other_tab(self) -> bool {
         self.status.with(is_in_other_tab)
+    }
+
+    /// Por que o banco não abriu, se é o caso.
+    pub(crate) fn failed(self) -> Option<StoreError> {
+        match &*self.status.read() {
+            StoreStatus::Failed(error) => Some(error.clone()),
+            _ => None,
+        }
     }
 
     /// Está demorando para abrir?
@@ -169,7 +203,9 @@ impl Access {
             StoreError::OutdatedPage => {
                 format!("Saiu uma versão nova do Grimório. {update}")
             }
+            StoreError::NoSpace => "Falta espaço neste aparelho. Libere espaço e tente de novo.".to_owned(),
             StoreError::NotFound => "Ele não existe mais.".to_owned(),
+            StoreError::CannotUndo => "Não dá mais para desfazer.".to_owned(),
             StoreError::NameTaken => "Já existe outro com este nome.".to_owned(),
             StoreError::TooManyTags => {
                 "Já são 5 mil etiquetas, contando as importadas, e é o máximo. Apague alguma antes de criar outra."

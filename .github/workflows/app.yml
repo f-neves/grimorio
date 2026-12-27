@@ -30,7 +30,7 @@ on:
       - tools/ci/android.sh
       - tools/ci/check-apk.sh
       - tools/ci/sign-apk.sh
-      - tools/ci/publish-apk.sh
+      - tools/ci/apk-page.mjs
       - .github/workflows/app.yml
   push:
     branches: [main]
@@ -45,7 +45,7 @@ on:
       - tools/ci/android.sh
       - tools/ci/check-apk.sh
       - tools/ci/sign-apk.sh
-      - tools/ci/publish-apk.sh
+      - tools/ci/apk-page.mjs
       - .github/workflows/app.yml
   workflow_dispatch:
 
@@ -196,9 +196,10 @@ jobs:
           # O do main espera a montagem seguinte, para o emulador instalar uma por cima da outra.
           retention-days: ${{ github.ref == 'refs/heads/main' && 90 || 7 }}
 
-  # Assina o APK do celular com a chave fixa de teste e o põe na página de
-  # pré-lançamento. Job separado: a montagem roda código de terceiros e não vê a chave
-  # nem pode escrever no repositório.
+  # Assina o APK do celular com a chave fixa de teste e o põe na lista da página de
+  # pré-lançamento, em prova. O endereço do "Baixar o APK" não muda aqui: quem o troca é o
+  # emulator.yml ou o apk-page.yml, com tudo verde. Job separado: a montagem roda código de
+  # terceiros e não vê a chave nem pode escrever no repositório.
   publish:
     name: APK de teste na página
     needs: apk
@@ -235,7 +236,7 @@ jobs:
           TEST_KEYSTORE: ${{ secrets.TEST_KEYSTORE }}
           TEST_KEYSTORE_PASSWORD: ${{ secrets.TEST_KEYSTORE_PASSWORD }}
       - name: Página de pré-lançamento
-        run: tools/ci/publish-apk.sh out/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
+        run: node tools/ci/apk-page.mjs add out/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash # liga o pipefail
         env:
           GH_TOKEN: ${{ github.token }}

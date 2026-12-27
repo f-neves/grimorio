@@ -14,6 +14,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eyre::{ContextCompat as _, Result, WrapErr as _, bail, ensure};
 use sha2::{Digest as _, Sha256, Sha384};
+use wasm_split_cli_support::{BernoulliCost, CostModel};
 
 /// O que carrega os pedaços. Quem dá o nome é o separador.
 const LOADER: &str = "__wasm_split.js";
@@ -140,6 +141,11 @@ fn linked(html: &str, rel: &str) -> Result<String> {
     Ok(name.to_owned())
 }
 
+/// Quantos bytes vale um arquivo a mais, na conta que junta os comuns pequenos. Com os 16 KiB de
+/// fábrica, a coleção baixava 16.843 bytes que só os outros pedaços usam. Os arquivos são pedidos
+/// todos juntos, e um a mais custa menos do que isso.
+const REQUEST_COST: usize = 4 * 1024;
+
 /// Deixa na pasta de trabalho os arquivos da página, ainda com os nomes de origem.
 fn split(input: &Path, work: &Path, name: &str, tools: &Tools) -> Result<()> {
     if work.exists() {
@@ -153,6 +159,10 @@ fn split(input: &Path, work: &Path, name: &str, tools: &Tools) -> Result<()> {
     options.output_dir = work;
     options.main_out_path = &main;
     options.main_module = &module;
+    options.cost_model = Some(CostModel::Binary(BernoulliCost {
+        request_cost: REQUEST_COST,
+        load_probability: 0.05,
+    }));
     let parts = wasm_split_cli_support::transform(options)?;
     ensure!(
         !parts.prefetch_map.is_empty(),
