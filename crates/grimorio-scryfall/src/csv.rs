@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grimorio_core::csv::{CsvFound, CsvLanguage, CsvRow, is_set_code};
 use grimorio_core::decks::Printing;
-use grimorio_core::search::{Progress, SearchError};
+use grimorio_core::search::{FoundCard, Progress, SearchError};
 use grimorio_core::text::search_name;
 use serde_json::{Value, json};
 
@@ -65,6 +65,16 @@ struct Cards {
     is_portuguese: bool,
 }
 
+/// O que o nome da linha diz da impressão do id.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Named {
+    /// É desta carta, ou nada o desmente.
+    Same,
+    Other,
+    /// Sem o índice, o nome em outro idioma não se confere.
+    Unsure,
+}
+
 struct File {
     rows: Vec<CsvRow>,
     answers: Vec<Option<CsvFound>>,
@@ -72,6 +82,8 @@ struct File {
     names: BTreeMap<String, Cards>,
     /// Das linhas em que a impressão do id não é a que o arquivo escreve.
     by_id: BTreeMap<usize, Printing>,
+    /// O aparelho tem o índice de nomes, e ele respondeu.
+    has_index: bool,
     fresh: Vec<Printing>,
 }
 
@@ -84,6 +96,7 @@ pub(crate) async fn resolve(
         answers: rows.iter().map(at_once).collect(),
         names: BTreeMap::new(),
         by_id: BTreeMap::new(),
+        has_index: false,
         fresh: Vec::new(),
         rows: rows.to_vec(),
     };
@@ -102,11 +115,9 @@ fn at_once(row: &CsvRow) -> Option<CsvFound> {
     if !row.has_edition() {
         return Some(CsvFound::NoEdition);
     }
+    // O nome se compara com a impressão do id, ainda que a linha não diga mais nada.
     if row.printing_id().is_some() {
-        let is_alone = row.set_code.is_none()
-            && row.collector_number.is_none()
-            && row.language() == CsvLanguage::Unsaid;
-        return is_alone.then_some(CsvFound::Id);
+        return None;
     }
     // Só o número, só o idioma ou um id que não serve não dizem a impressão. E o Scryfall
     // recusaria o lote por uma sigla que não é uma.
@@ -170,6 +181,8 @@ impl File {
             return;
         }
         let listed = inner.index.by_names(names.clone()).await;
+        let state = inner.index.state().await;
+        self.has_index = listed.is_ok() && matches!(state, Ok(Some(_)));
         for (name, listed) in names.iter().zip(listed.unwrap_or_default()) {
             let wanted = Wanted::new(name);
             let mut cards = Cards {
@@ -235,11 +248,15 @@ impl File {
 
     /// A edição que a linha escreve. O que ela não escreve vem da impressão do id: "o id, em
     /// português" é a mesma coleção e o mesmo número, e "o id, número 61" é o mesmo idioma.
-    /// `None` quando não dá para pedir, ou quando a coleção seria de um e o número do outro.
+    /// `None` quando não dá para pedir, quando a coleção seria de um e o número do outro, ou quando
+    /// a escrita é a do id, e só o nome não é.
     fn edition(&self, at: usize) -> Option<Edition> {
         let mut row = self.rows[at].clone();
         row.scryfall_id = None;
         if let Some(printing) = self.by_id.get(&at) {
+            if agrees(&row, printing) {
+                return None;
+            }
             row.language.get_or_insert_with(|| printing.lang.clone());
             if row.set_code.is_none() && !has_same_number(&row, printing) {
                 return None;
@@ -289,6 +306,24 @@ impl File {
     fn is_card(&self, row: &CsvRow, printing: &Printing) -> bool {
         matches(printing, &Wanted::new(&row.name)).is_some()
             || self.oracles(row).contains(&printing.oracle_id)
+    }
+
+    /// O nome da linha diz que o id é desta carta?
+    fn names(&self, row: &CsvRow, card: &Card, printing: &Printing) -> Named {
+        let is_foreign = matches!(row.language(), CsvLanguage::Known(lang) if lang != "en");
+        if self.is_card(row, printing) {
+            Named::Same
+        } else if self.has_index {
+            // O nome que o índice não conhece não desmente o id.
+            let is_known = !self.oracles(row).is_empty();
+            if is_known { Named::Other } else { Named::Same }
+        } else if card.is_named(&row.name) {
+            Named::Same
+        } else if is_foreign {
+            Named::Unsure
+        } else {
+            Named::Other
+        }
     }
 
     fn oracles(&self, row: &CsvRow) -> &BTreeSet<String> {
@@ -385,16 +420,18 @@ impl File {
                         *set = Some(printing.set_code.clone());
                     }
                     let row = &self.rows[at];
-                    // O nome que o índice não conhece não desmente o id.
-                    let is_other = !self.oracles(row).is_empty() && !self.is_card(row, &printing);
-                    if is_other || !agrees(row, &printing) {
+                    let named = self.names(row, found, &printing);
+                    if named == Named::Other || !agrees(row, &printing) {
                         self.by_id.insert(at, printing.clone());
-                    } else {
-                        // A ficha da digital se lê à parte.
-                        let is_paper = !found.is_digital();
-                        let paper = is_paper.then(|| card(&printing));
-                        self.answers[at] = Some(paper.unwrap_or(CsvFound::Id));
+                        continue;
                     }
+                    // A ficha da digital se lê à parte.
+                    let is_paper = !found.is_digital();
+                    self.answers[at] = Some(match named {
+                        Named::Unsure => CsvFound::OtherName(is_paper.then(|| shown(&printing))),
+                        _ if is_paper => card(&printing),
+                        _ => CsvFound::Id,
+                    });
                 }
             }
             self.keep(inner).await;
@@ -509,5 +546,9 @@ impl File {
 }
 
 fn card(printing: &Printing) -> CsvFound {
-    CsvFound::Card(Box::new(found(printing.clone())))
+    CsvFound::Card(shown(printing))
+}
+
+fn shown(printing: &Printing) -> Box<FoundCard> {
+    Box::new(found(printing.clone()))
 }
