@@ -319,7 +319,9 @@ fn the_migration_reads_the_cost_as_it_is_written() {
         .unwrap();
     }
     assert_eq!(right, ["G", ""]);
-    conn.pragma_update(None, "user_version", 5).unwrap();
+    // De volta à versão 5, sem o que as seguintes criaram.
+    conn.execute_batch("DROP TABLE scan_cards; DROP TABLE scan_batches; PRAGMA user_version = 5;")
+        .unwrap();
     let conn = Store::new(conn).unwrap().into_connection();
     let mut select = conn
         .prepare("SELECT colors FROM printings ORDER BY name")
