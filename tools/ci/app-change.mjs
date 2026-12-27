@@ -623,9 +623,19 @@ await prove(out, apart({
     await openSheet();
     const place = await aim(`"${EMPTY}"`, `button(${JSON.stringify(EMPTY)})`);
     await holdReplies();
+    // Quando a janela fechou, e quando o dedo tocou depois disso, no relógio da página.
+    await run(`(() => {
+      window.closedAt = null;
+      window.touchedAfter = null;
+      // Ao fechar, a janela devolve o foco ao botão que a abriu.
+      addEventListener('focusin', () => { if (touchedAfter === null) closedAt = performance.now(); }, true);
+      addEventListener('pointerdown', (event) => { if (closedAt !== null) touchedAfter ??= Math.round(event.timeStamp - closedAt); }, true);
+    })()`);
     tapAt(place);
     await until('a janela de mover não fechou', async () => !(await isSheetOpen()), 10_000);
     await until('o banco não respondeu', () => run('kept.length > 0'), 10_000);
+    // Logo depois de uma janela fechar, a página recusa de propósito o toque que sobra.
+    await sleep(SETTLES);
     const writing = async (what, isOff) => {
       same(`${what}, o campo`, await run(`${VIEWED}?.value`), '0');
       same(`${what}, o foco no campo`, await run(`document.activeElement === ${VIEWED}`), true);
@@ -633,7 +643,9 @@ await prove(out, apart({
       same(`${what}, "Gravar" parado`, await isStopped(SAVE), isOff);
       sameRows(what, bank().rows, moved);
     };
-    await write(VIEWED, '0');
+    await write(VIEWED, '0').finally(async () => {
+      console.log(`  o dedo tocou no campo ${await run('touchedAfter')} ms depois de a janela fechar`);
+    });
     await writing('com a resposta segurada', true);
     await run('release()');
     await said(`${name}: agora em ${EMPTY}`);

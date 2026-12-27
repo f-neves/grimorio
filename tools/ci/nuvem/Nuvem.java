@@ -21,7 +21,8 @@ import java.io.OutputStream;
  *
  * Também aceita criar arquivo. O nome diz o que acontece ao gravar: "recusa" não abre, "surda" abre
  * um cano que ninguém lê, "corta" para de ler no meio, e os outros chegam inteiros. O que chegou
- * fica em `files/`, onde o roteiro confere.
+ * fica em `files/`, onde o roteiro confere. A "Nuvem lenta" só começa a ler depois de 15 segundos: o
+ * que passa do que cabe no cano, 64 kB, espera.
  */
 public class Nuvem extends DocumentsProvider {
   static final int SIZE = 20 * 1024 * 1024;
@@ -37,6 +38,7 @@ public class Nuvem extends DocumentsProvider {
     MatrixCursor roots = new MatrixCursor(new String[] {
       Root.COLUMN_ROOT_ID, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE, Root.COLUMN_FLAGS, Root.COLUMN_ICON});
     roots.addRow(new Object[] {"raiz", "raiz", "Nuvem de ensaio", Root.FLAG_SUPPORTS_CREATE, android.R.drawable.ic_menu_upload});
+    roots.addRow(new Object[] {"lenta", "lenta", "Nuvem lenta", Root.FLAG_SUPPORTS_CREATE, android.R.drawable.ic_menu_upload});
     return roots;
   }
 
@@ -56,10 +58,10 @@ public class Nuvem extends DocumentsProvider {
         Document.FLAG_SUPPORTS_WRITE | Document.FLAG_SUPPORTS_DELETE, 1700000000000L});
       return;
     }
-    boolean isFolder = id.equals("raiz");
+    boolean isFolder = id.equals("raiz") || id.equals("lenta");
     Object size = isFolder || id.contains("sem-tamanho") ? null : (Object) SIZE;
     table.addRow(new Object[] {
-      id, isFolder ? "Nuvem" : id, isFolder ? Document.MIME_TYPE_DIR : "application/octet-stream", size,
+      id, isFolder ? "Pasta " + id : id, isFolder ? Document.MIME_TYPE_DIR : "application/octet-stream", size,
       isFolder ? Document.FLAG_DIR_SUPPORTS_CREATE : 0, 1700000000000L});
   }
 
@@ -79,7 +81,8 @@ public class Nuvem extends DocumentsProvider {
   }
 
   @Override
-  public String createDocument(String parent, String mime, String name) throws FileNotFoundException {
+  public String createDocument(String parent, String mime, String asked) throws FileNotFoundException {
+    String name = parent.equals("lenta") ? "lenta-" + asked : asked;
     try {
       if (!made(name).createNewFile()) throw new IOException("já existe");
       return name;
@@ -100,6 +103,7 @@ public class Nuvem extends DocumentsProvider {
     new Thread(() -> {
       try {
         if (id.startsWith("surda")) Thread.sleep(600_000);
+        if (id.startsWith("lenta")) Thread.sleep(15_000);
         byte[] part = new byte[4096];
         try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pipe[0]);
             FileOutputStream out = new FileOutputStream(made(id))) {
