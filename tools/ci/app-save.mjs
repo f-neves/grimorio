@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
-import { CARD, DOWNLOADS, SAVE, accept, cardHolds, ejectCard, exists, fillCard, folder, holds, insertCard, isOnCard, isOpen, listing, nodes, onCard, tap } from './app-saveas.mjs';
+import { CARD, CSV, DOWNLOADS, accept, answer, cardHolds, ejectCard, exists, fillCard, folder, holds, insertCard, isOnCard, isOpen, listing, onCard, overwrite, replace, request, save } from './app-saveas.mjs';
 
 const { apart, pid, prove, root, run, shell, shot, start, until } = device;
 const { giveUp, isFront } = files;
@@ -19,20 +19,7 @@ if (!out) {
 }
 const FULL = 'Falta espaço para salvar o arquivo.';
 const LOST = 'O arquivo que já existia ficou incompleto.';
-// Marca de ordem de bytes, acento, aspas, fim de linha do Windows e um caractere de quatro bytes.
-const CSV = '\u{feff}Quantity,Name\r\n4,"Jötun Grunt"\r\n1,"Fogo, ""e"" Gelo \u{1f525}"\r\n';
 
-/** Pede e não espera. A resposta fica em `window.saves`, na posição devolvida. */
-const request = (name, text, mime = 'text/csv') =>
-  run(`(() => {
-    const all = (window.saves ??= []);
-    const mine = all.push({}) - 1;
-    __TAURI_INTERNALS__.invoke('save_file', ${JSON.stringify({ name, mime, text })})
-      .then((saved) => { all[mine] = { saved }; }, (error) => { all[mine] = { error }; });
-    return mine;
-  })()`);
-const answer = (at) =>
-  until('a casca não respondeu', () => run(`(({ saved, error }) => (saved === undefined && error === undefined ? null : { saved, error }))(window.saves[${at}])`), 60_000);
 async function answers(at, expected) {
   const { saved, error } = await answer(at);
   const said = error ?? saved;
@@ -46,56 +33,6 @@ function isOnly(name) {
 }
 const CLOUD = /^Nuvem de ensaio$/;
 const inCloud = (name) => root(`cat /data/data/ensaio.nuvem/files/${name} 2>/dev/null | wc -c; ls /data/data/ensaio.nuvem/files`).split('\n');
-async function save(name, text, mime, place) {
-  const at = await request(name, text, mime);
-  await isOpen();
-  await accept(place);
-  return at;
-}
-/** O que a casca já respondeu ao pedido mais novo, e o que há nos dois lugares. */
-async function state() {
-  // O aplicativo pode ter sido encerrado de propósito, e aí não há página.
-  const said = await run('JSON.stringify(window.saves?.at(-1) ?? null)').catch((error) => error.message);
-  return `A casca respondeu ${said}. Em Downloads: ${listing()}${folder && `. No cartão: ${onCard()}`}`;
-}
-/** Com o seletor aberto, toca num arquivo que já está no lugar pedido, salva e confirma a troca. */
-async function overwrite(name, place = /^Downloads?$/) {
-  await sleep(1_500);
-  await tap(/^(Show roots|Mostrar raízes)$/i);
-  await tap(place);
-  await sleep(1_000);
-  // Na lista, o arquivo pode aparecer sem o final do nome. O campo de baixo tem o nome sugerido, e não é ele.
-  const [start, end] = name.split('.');
-  const file = await until(`o seletor não mostra ${name} acima do botão`, () => {
-    const all = nodes();
-    const bar = all.findLast(({ text }) => SAVE.test(text));
-    // A barra do botão cobre o fim da lista: o toque num arquivo atrás dela cai no "Salvar".
-    const found = bar && all.find(({ kind, text, y }) => !kind.endsWith('EditText') && (text === name || text === start) && y < bar.y - 200);
-    if (!found) shell('input swipe 540 1500 540 900 400');
-    return found;
-  }, 40_000).catch((error) => {
-    console.log(`  na tela: ${nodes().map(({ kind, text, label, x, y }) => `${kind.split('.').at(-1)} ${x},${y}: ${text || label}`).filter((line) => !line.endsWith(': ')).join(' | ')}`);
-    throw error;
-  });
-  await shot(`antes-${start}-${end}`);
-  console.log(`  toque em "${file.text}" (${file.kind}), em ${file.x},${file.y}`);
-  shell(`input tap ${file.x} ${file.y}`);
-  await sleep(1_000);
-  await shot(`escolhido-${start}-${end}`);
-  if (isFront()) throw new Error(`o seletor fechou ao tocar em ${name}. ${await state()}`);
-  await tap(SAVE);
-  await sleep(1_500);
-  await shot(`pergunta-${start}-${end}`);
-  if (isFront()) throw new Error(`o seletor não perguntou se troca ${name}. ${await state()}`);
-  await tap(/^(OK|Overwrite|Substituir)$/i);
-}
-/** Só com texto simples: ao salvar um CSV, o seletor mostra os CSV que já estão lá apagados. */
-async function replace(name, text, place) {
-  const at = await request(name, text, 'text/plain');
-  await isOpen();
-  await overwrite(name, place);
-  return at;
-}
 const rotate = (to) => shell(`settings put system accelerometer_rotation 0; settings put system user_rotation ${to}`);
 
 /** Com o cartão cheio. Se a casca diz que gravou, a falha conta se o arquivo está mesmo inteiro. */
