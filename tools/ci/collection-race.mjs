@@ -422,6 +422,17 @@ async function enter(browser, origin, file) {
       await run(`gate.let('${how}')`);
       await sleep(400);
     },
+    /** Outra aba de verdade fica com o banco, faz estes pedidos e fecha. */
+    async elsewhere(...calls) {
+      const other = await openTab(browser, `${origin}/colecao`, `(${page})();`);
+      await other.until('o aviso de outra aba', `document.querySelector('[data-other-tab] button')`);
+      await other.run(`document.querySelector('[data-other-tab] button').click()`);
+      await other.until('o banco na outra aba', `document.querySelector('.deck-tile')`);
+      for (const call of calls) await other.send('Runtime.evaluate', { expression: `places(${JSON.stringify(call)}, true)`, awaitPromise: true });
+      await other.send('Page.close').catch(() => {});
+      await until('o banco de volta', `!document.querySelector('[data-other-tab]')`, 20_000);
+      await sleep(800);
+    },
     shut: () => run('gate.isShut = true'),
     /** O que está preso, na ordem. */
     waiting: () => run(`gate.held.map(({ call }) => Object.keys(JSON.parse(call).Collection)[0]).join()`),
@@ -4567,9 +4578,7 @@ const importing = {
     await tells(t, 'a pergunta, outra vez', 'A coleção pode ter mudado desde a sua resposta. Confira de novo.');
     expect('nada entrou', '', await t.bank('Um'));
     await t.escape();
-    await t.run(`places({ rename_location: { location: '${blue}', name: 'Vermelho' } })`);
-    await t.run(`places({ create_location: { name: 'Azul' } })`);
-    await t.sleep(800);
+    await t.elsewhere({ rename_location: { location: blue, name: 'Vermelho' } }, { create_location: { name: 'Azul' } });
     await t.must('Continuar');
     await t.must('Importar');
     await t.until('o sim ou o motivo', `/Confira de novo|agora se chama/.test(${inWindow})`);
@@ -4622,7 +4631,7 @@ const importing = {
   },
   'a linha que não se leu faz o fim dizer "em parte", e o banco que sai leva o desfazer': async (t) => {
     await openImport(t);
-    await giveFile(t, csv('parte.csv', '1,Um,tst,1,NM,,,,', 'muitas,Dois,tst,2,NM,,,,', ',Terrenos,,,,,,,'));
+    await giveFile(t, csvFile('parte.csv', 'Quantidade,Carta,Edição,Número\n1,Um,tst,1\nmuitas,Dois,tst,2\n,Terrenos,,\n'));
     await t.must('Continuar');
     await t.until('o destino', `ui.top()?.querySelector('select')`, 20_000);
     await pressImport(t);
@@ -4635,7 +4644,7 @@ const importing = {
     await t.until('o desfazer sai', `!ui.bar().includes('Desfazer') && ui.bar().includes('Importado em parte')`, 10_000);
     await cleanUp(t, 'Um');
     await openImport(t);
-    await giveFile(t, csv('titulo.csv', '1,Um,tst,1,NM,,,,', ',Terrenos,,,,,,,'));
+    await giveFile(t, csvFile('titulo.csv', 'Quantidade,Carta,Edição,Número\n1,Um,tst,1\n,Terrenos,,\n'));
     await t.must('Continuar');
     await t.until('o destino', `ui.top()?.querySelector('select')`, 20_000);
     await pressImport(t);
