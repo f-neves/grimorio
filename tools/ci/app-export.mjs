@@ -85,12 +85,18 @@ const LIST = (label) => `[...top().querySelectorAll('.field-label')].find((one) 
 const word = () => run(`document.querySelector('dialog[open] .file-said')?.innerText.trim() ?? ''`);
 const tells = (words) => until(`a janela não disse "${words}"`, async () => {
   const now = await word();
-  // Depois de salvar, ela também diz o nome do arquivo.
-  if (now !== words && !(words === SAVED && now.startsWith(SAVED))) throw new Error(`diz "${now}"`);
+  if (now !== words) throw new Error(`diz "${now}"`);
   return true;
 }, 60_000);
+/** O que ela diz de um arquivo: o nome é o que a página sugeriu, e não o que o seletor gravou. */
+const about = (phrase, name) => `${phrase} Nome sugerido: ${name}.`;
 /** O que ela diz de um lugar antes de exportar. */
-const sizeOf = (rows) => `${counted(rows.reduce((all, { quantity }) => all + quantity, 0), 'carta', 'cartas')} em ${counted(rows.length, 'linha', 'linhas')}.`;
+const sizeOf = (rows) => {
+  const count = (kind) => rows.filter(({ proxy }) => !!proxy === kind).reduce((all, { quantity }) => all + quantity, 0);
+  const [real, proxies] = [count(false), count(true)];
+  const parts = [real && counted(real, 'carta', 'cartas'), proxies && counted(proxies, 'proxy', 'proxies')].filter(Boolean);
+  return `${parts.join(' · ')} em ${counted(rows.length, 'linha', 'linhas')}.`;
+};
 /** O nome do arquivo de um lugar, com o dia do aparelho. */
 const fileOf = (place, end) => `grimorio-${place.toLowerCase().replaceAll(' ', '-')}-${shell('date +%F')}.${end}`;
 const bareNow = () => run(`document.querySelector('dialog[open] .file-bare .dialog-message')?.innerText.trim() ?? ''`);
@@ -139,7 +145,7 @@ async function saves(place, [label, end, write]) {
   const name = fileOf(place, end);
   await press();
   await accept();
-  await tells(SAVED);
+  await tells(about(SAVED, name));
   landed(name, write(rows));
   return rows.length;
 }
@@ -225,15 +231,15 @@ await prove(out, apart({
     await enter(HOME);
     await openWindow();
     clean();
-    await press();
-    await files.giveUp();
-    await tells(GIVEN_UP);
-    await shot('desistiu');
-    same('os arquivos em Downloads', shell(`ls ${DOWNLOADS} | grep '^grimorio' || true`), '');
     const name = fileOf(HOME, 'csv');
     await press();
+    await files.giveUp();
+    await tells(about(GIVEN_UP, name));
+    await shot('desistiu');
+    same('os arquivos em Downloads', shell(`ls ${DOWNLOADS} | grep '^grimorio' || true`), '');
+    await press();
     await accept();
-    await tells(SAVED);
+    await tells(about(SAVED, name));
     landed(name, COMMA[2](lines(HOME)));
   },
   'toques em dobro no "Exportar" do alto: só abre a janela': async () => {
@@ -251,6 +257,7 @@ await prove(out, apart({
       await openWindow();
       clean();
       const before = pickers();
+      const name = fileOf(HOME, 'csv');
       const spot = await aim('"Exportar"', `button('Exportar')`);
       shell(Array(times).fill(`input tap ${spot.join(' ')}`).join(pause ? `; sleep ${pause}; ` : '; '));
       await isOpen();
@@ -258,7 +265,7 @@ await prove(out, apart({
       const what = `${times} toques${pause ? ` a cada ${pause * 1_000} ms` : ''}`;
       same(`${what}, os seletores abertos`, pickers() - before, 1);
       await files.giveUp();
-      await tells(GIVEN_UP);
+      await tells(about(GIVEN_UP, name));
       // Um segundo pedido abriria outro agora.
       await sleep(2_000);
       same(`${what}, o aplicativo na frente`, files.isFront(), true);
@@ -332,7 +339,7 @@ await prove(out, apart({
       await accept();
       // O `accept` espera 700 ms depois do toque.
       const chosen = Date.now();
-      await tells(SAVED);
+      await tells(about(SAVED, name));
       const wanted = write(rows);
       landed(name, wanted);
       notes.push(`${label}: ${Buffer.from(wanted).length} bytes, seletor em ${picking} ms, "${SAVED}" até ${Date.now() - chosen + 700} ms depois do "Salvar"`);
@@ -357,6 +364,7 @@ await prove(out, apart({
     const seen = [];
     const note = async (when) => seen.push(`${when}: "${await word()}", botão "${await label()}"`);
     await note('gravando');
+    const first = await word();
     if (!(await isSaving())) throw new device.Unproven(`a gravação acabou antes da troca. ${seen.join('. ')}`);
     await select('O que exportar', SHELF);
     await select('Formato', FORMATS[2][0]);
@@ -372,16 +380,17 @@ await prove(out, apart({
     console.log(`  ${seen.join('. ')}`);
     const there = adb('exec-out', `su 0 cat '/data/data/ensaio.nuvem/files/lenta-${name}'`);
     if (sum(there) !== sum(Buffer.from(COMMA[2](all)))) throw new Error(`o arquivo pedido tem ${there.length} bytes, e não é a coleção inteira em CSV. ${root('ls -l /data/data/ensaio.nuvem/files')}`);
-    const last = await word();
-    if (!/salvo/i.test(last) || !last.includes(name)) throw new Error(`gravado, a janela devia dizer que ${name} foi salvo, e diz: "${last}"`);
-    if (during.includes(sizeOf(few).slice(0, -1))) throw new Error(`gravando a coleção inteira, a janela dizia o tamanho da escolha nova: "${during}"`);
+    const saving = about('Salvando o arquivo.', name);
+    same('gravando, a janela', first, saving);
+    same('gravando, e com outra escolha, a janela', during, saving);
+    same('gravado, a janela', await word(), `${about(SAVED, name)} ${sizeOf(few)}`);
     same('os lugares e o formato escolhidos', await run(`${LIST('O que exportar')}.selectedOptions[0].text + ', ' + ${LIST('Formato')}.selectedOptions[0].text`), `${SHELF}, ${FORMATS[2][0]}`);
     same('o botão', (await label()).toLowerCase(), 'exportar');
     clean();
     const next = fileOf(SHELF, 'txt');
     await press();
     await accept();
-    await tells(SAVED);
+    await tells(about(SAVED, next));
     landed(next, text(few));
     return seen.join('. ');
   },
@@ -395,7 +404,7 @@ await prove(out, apart({
       await tells(sizeOf(rows));
       await press();
       await accept(CARD);
-      await tells(SAVED);
+      await tells(about(SAVED, name));
       cardHolds(`'${name}'`, COMMA[2](rows));
       fillCard(64);
       await select('Formato', FORMATS[1][0]);
@@ -405,7 +414,7 @@ await prove(out, apart({
       const copy = `${name.slice(0, -4)} (1).csv`;
       const verdict = await until('a janela não disse o que houve', async () => {
         const now = await word();
-        return [SAVED, FULL].find((words) => now.startsWith(words));
+        return [SAVED, FULL].find((words) => now === about(words, name));
       }, 60_000);
       await shot('cartao-cheio');
       if (verdict === SAVED) {
