@@ -179,7 +179,14 @@ function screen() {
 async function tap(pattern) {
   let tries = 0;
   const node = await until(`o seletor não mostra ${pattern}`, () => {
-    const found = screen().findLast(({ text, label }) => pattern.test(text) || pattern.test(label));
+    const all = screen();
+    const found = all.findLast(({ text, label }) => pattern.test(text) || pattern.test(label));
+    // De pé, os botões do Android cobrem o fim da lista, e o toque cairia neles.
+    const [width, height] = [all[0].x * 2, all[0].y * 2];
+    if (found && height > width && found.y > height - 150) {
+      shell('input swipe 900 1500 900 900 300');
+      return null;
+    }
     // Com a tela deitada, o arquivo fica abaixo do que se vê.
     if (!found && (tries += 1) % 3 === 0) shell('input swipe 900 800 900 300 300');
     return found;

@@ -433,16 +433,42 @@ const choosing = {
   'a nuvem que não responde: a janela continua viva, e dá para cancelar': async () => {
     await fromShelves();
     await openImport();
-    await choose('travado.db', /^Nuvem de ensaio$/);
-    await sleep(6_000);
-    await calibrate();
-    const seen = `${await stepNow()}, ${(await problem()) || 'sem aviso'}`;
-    await shot('nuvem-travada');
-    await leaves();
+    // Onde a tela "Lendo o arquivo" põe o "Cancelar": com a página parada, não dá para perguntar a ela.
+    const cancel = [868, 400];
+    const notes = [];
+    for (const time of [1, 2, 3]) {
+      if (time > 1) {
+        await fromShelves();
+        await openImport();
+      }
+      await choose('travado.db', /^Nuvem de ensaio$/);
+      const begin = Date.now();
+      const since = () => `${Math.round((Date.now() - begin) / 1000)} s`;
+      const answers = () => Promise.race([run('1').then(() => true, () => false), sleep(5_000).then(() => false)]);
+      const seen = [];
+      for (const wait of [3_000, 6_000]) {
+        await sleep(wait);
+        seen.push(`${since()}: ${(await answers()) ? `a página responde, em "${await stepNow()}"` : 'a página não responde'}`);
+      }
+      await shot(`nuvem-travada-${time}`);
+      if (await answers()) await leaves();
+      else {
+        tapAt(cancel);
+        await sleep(15_000);
+        await shot(`nuvem-travada-${time}-cancelada`);
+        seen.push(`${since()}, 15 s depois de tocar em "Cancelar": ${(await answers()) ? 'a página responde' : 'a página não responde'}`);
+        back();
+        await sleep(15_000);
+        await shot(`nuvem-travada-${time}-voltar`);
+        seen.push(`${since()}, 15 s depois do Voltar: ${(await answers()) ? 'a página responde' : 'a página não responde'}`);
+      }
+      notes.push(`vez ${time}: ${seen.join('; ')}`);
+    }
+    if (notes.some((note) => note.includes('não responde'))) throw new Error(notes.join('. '));
     await openImport();
     same('depois, um que serve', await reads('duvidas.csv'), '');
     await leaves();
-    return `6 s depois: ${seen}`;
+    return notes.join('. ');
   },
   'desistir no seletor, e girar com ele aberto': restoring(async () => {
     await fromShelves();
@@ -471,10 +497,11 @@ const choosing = {
     await turn(0);
     await calibrate();
     same('girado, o nome escrito', await run(`${NAME}.value`), 'Girado');
-    // O Voltar pergunta antes de largar. Se o giro reabriu o teclado, o primeiro só o baixa.
-    const wasTyping = isTyping();
+    // O giro reabre o teclado, e o primeiro Voltar só o baixa. O outro pergunta antes de largar.
+    await sleep(1_500);
+    if (isTyping()) await lowerKeyboard();
     back();
-    await until(`não perguntou se larga o arquivo, com o teclado ${wasTyping ? 'aberto' : 'fechado'}`, () => run(`!!button('Largar')`), 10_000);
+    await until('não perguntou se larga o arquivo', () => run(`!!button('Largar')`), 10_000);
     await sleep(SETTLES);
     await touchButton('Continuar');
     await sleep(SETTLES);
