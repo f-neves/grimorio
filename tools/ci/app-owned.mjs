@@ -135,15 +135,19 @@ export async function lowerKeyboard() {
   await until('o teclado não baixou', () => !isTyping(), 5_000);
   await sleep(500);
 }
-/** Um toque neste ponto da tela diz onde a página começa nela. A página não o recebe. */
+/**
+ * Um toque neste ponto da tela diz onde a página começa nela. Recusado já no `touchstart`, ele não vira
+ * clique: com um campo em foco, qualquer clique reabre o teclado e rola a janela até o campo.
+ */
 async function pageAt([x, y]) {
   await run(`(() => {
     window.touched = null;
-    for (const type of ['pointerdown', 'pointerup', 'click']) addEventListener(type, (event) => {
+    for (const type of ['pointerdown', 'touchstart', 'pointerup', 'touchend']) addEventListener(type, (event) => {
       event.stopImmediatePropagation();
       event.preventDefault();
-      if (type === 'click') window.touched = { x: event.clientX, y: event.clientY, scale: devicePixelRatio };
-    }, { capture: true, once: true });
+      if (type === 'touchstart') window.start = event.touches[0];
+      if (type === 'touchend') window.touched = { x: start.clientX, y: start.clientY, scale: devicePixelRatio };
+    }, { capture: true, once: true, passive: false });
   })()`);
   shell(`input tap ${x} ${y}`);
   const seen = await until('a página não viu o toque', () => run('window.touched'), 10_000);
@@ -161,7 +165,7 @@ async function measure(point) {
   }, 20_000);
 }
 const screenFrom = ([left, high, scale]) => (px, py) => [left + px * scale, high + py * scale].map(Math.round);
-/** Na beira esquerda e no alto: nem o teclado, nem um campo, que o abriria. */
+/** Na beira esquerda e no alto, que o teclado não cobre. */
 const CORNER = [20, 300];
 /** Mede onde a página está, com o teclado baixado. */
 export async function calibrate() {
