@@ -178,8 +178,19 @@ function screen() {
 }
 async function tap(pattern) {
   let tries = 0;
+  let last;
+  const [, high] = shell('wm size').match(/(\d+)x(\d+)/).map(Number).slice(1);
   const node = await until(`o seletor não mostra ${pattern}`, () => {
-    const found = screen().findLast(({ text, label }) => pattern.test(text) || pattern.test(label));
+    const all = screen();
+    const found = all.findLast(({ text, label }) => pattern.test(text) || pattern.test(label));
+    // De pé, os botões do Android cobrem o fim da lista, e o toque cairia neles.
+    if (found && all[0].y > all[0].x && found.y > high - 150) {
+      // A lista já acabou: na grade, o desenho do arquivo fica acima do nome.
+      if (last === found.y) return { ...found, y: high - 250 };
+      last = found.y;
+      shell('input swipe 900 1500 900 900 300');
+      return null;
+    }
     // Com a tela deitada, o arquivo fica abaixo do que se vê.
     if (!found && (tries += 1) % 3 === 0) shell('input swipe 900 800 900 300 300');
     return found;
@@ -196,7 +207,11 @@ export async function pick(name, place = /^Downloads?$/) {
   await tap(/^(Show roots|Mostrar raízes)$/i);
   await tap(place);
   const [start, end] = name.split('.');
-  await tap(new RegExp(`^${start}(\\.${end})?$`));
+  const file = new RegExp(`^${start}(\\.${end})?$`);
+  await tap(file);
+  // O seletor às vezes perde o toque, com a lista ainda chegando.
+  await sleep(3_000);
+  if (!isFront() && screen().some(({ text }) => file.test(text))) await tap(file);
 }
 /** O arquivo que a página recebeu é o escolhido, inteiro. */
 export async function isChosen(name) {
