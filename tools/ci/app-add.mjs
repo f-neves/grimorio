@@ -202,8 +202,24 @@ async function windowFits(scale) {
     if (!side && (await run('visualViewport.height > screen.height * 0.8'))) throw new device.Unproven('o teclado do Android não abriu');
     await shot(`letra-${scale}-teclado-${side}`);
     await reaches(`${what} e com o teclado`, [[`a lista "Local"`, listOf('Local')], ...named('Adicionar')]);
+    await run(`(() => {
+      window.trail = [];
+      const say = (what, target) => trail.push(Math.round(performance.now()) + ' ' + what + ' ' + target.tagName + ' ' + (target.ariaLabel ?? target.innerText ?? '').trim().slice(0, 20).replaceAll('\\n', ' '));
+      for (const type of ['pointerdown', 'click', 'submit', 'focusin', 'keydown', 'cancel']) addEventListener(type, (event) => say(type + (event.clientY ? ' em ' + Math.round(event.clientX) + ',' + Math.round(event.clientY) : ''), event.target), true);
+      addEventListener('popstate', () => trail.push(Math.round(performance.now()) + ' popstate'), true);
+      visualViewport.addEventListener('resize', () => trail.push(Math.round(performance.now()) + ' altura ' + Math.round(visualViewport.height)));
+      let bar = null;
+      const look = () => { const now = ${BAR}; if (now !== bar) { trail.push(Math.round(performance.now()) + ' barra "' + now + '"'); bar = now; } requestAnimationFrame(look); };
+      look();
+    })()`);
+    const wasTyping = isTyping();
+    const box = await run(`(() => { const box = button('Adicionar').getBoundingClientRect(); return [box.left, box.top, box.right, box.bottom].map(Math.round).join(' '); })()`);
     await add();
-    await said(`${LARGE}: 2 cópias em ${HOME}`);
+    await sleep(1_000);
+    await shot(`letra-${scale}-depois-${side}`);
+    await said(`${LARGE}: 2 cópias em ${HOME}`).finally(async () => {
+      console.log(`  ${what}: botão em ${box}, teclado ${wasTyping ? 'aberto' : 'fechado'}; ${JSON.stringify(await run('trail'))}; janelas ${await windows()}; linhas de ${before.length} para ${bank().rows.length}`);
+    });
     await shot(`letra-${scale}-entrou-${side}`);
     holds(`${what}, gravado`, before, [...before, fresh(LARGE, HOME, { quantity: 2 })]);
     await reaches(`a barra, ${what}`, named('Desfazer', 'Fechar'));
@@ -332,41 +348,8 @@ await prove(out, apart({
     }, ALL);
     return bring(apk, FILE, LINES);
   },
-  'ensaio: "Adicionar" deitado, com letra 2,0 e o teclado': restoring(async () => {
-    const seen = [];
-    await stop();
-    shell('settings put system font_scale 2.0');
-    await sleep(3_000);
-    for (let time = 1; time <= 4; time += 1) {
-      const before = await begin();
-      await turn(1);
-      await calibrate();
-      await openChoice(LARGE);
-      const parts = [['Edição', listOf('Edição')], ['Acabamento', listOf('Acabamento')], ['Condição', listOf('Condição')], ['cópias', COPIES], ['Local', listOf('Local')]];
-      const sizes = [];
-      for (const [label, find] of parts) sizes.push(`${label} ${await run(`(() => { const one = ${find}; const box = one.getBoundingClientRect(), up = one.closest('.card-fields')?.getBoundingClientRect(); return Math.round(box.top) + ' a ' + Math.round(box.bottom) + ' em ' + Math.round(up?.top) + ' a ' + Math.round(up?.bottom); })()`)}`);
-      await write(COPIES, '2');
-      await shot(`vez-${time}-teclado`);
-      await run(`(() => {
-        window.trail = [];
-        const say = (what, target) => trail.push(Math.round(performance.now()) + ' ' + what + ' ' + target.tagName + ' ' + (target.ariaLabel ?? target.innerText ?? '').trim().slice(0, 20));
-        for (const type of ['pointerdown', 'click', 'submit', 'focusin']) addEventListener(type, (event) => say(type + (event.clientY ? ' em ' + Math.round(event.clientX) + ',' + Math.round(event.clientY) : ''), event.target), true);
-        visualViewport.addEventListener('resize', () => trail.push(Math.round(performance.now()) + ' altura ' + Math.round(visualViewport.height)));
-      })()`);
-      const spot = await aim('"Adicionar"', `button('Adicionar')`);
-      const at = await run(`(() => { const box = button('Adicionar').getBoundingClientRect(); return [box.left, box.top, box.right, box.bottom].map(Math.round).join(' '); })()`);
-      const was = isTyping();
-      tapAt(spot);
-      await sleep(1_000);
-      await shot(`vez-${time}-depois-de-1-s`);
-      await sleep(4_000);
-      const now = bank().rows;
-      seen.push(`vez ${time}: ${sizes.join('; ')}. Botão em ${at}, teclado ${was ? 'aberto' : 'fechado'} antes; ${JSON.stringify(await run('trail'))}; janelas ${await windows()}; barra "${await run(BAR)}"; linhas de ${before.length} para ${now.length}`);
-      console.log(`  ${seen.at(-1)}`.replaceAll('\n', ' '));
-      await stop();
-      shell('settings put system user_rotation 0');
-      await sleep(1_500);
-    }
-    return 'medido';
-  }),
+  'letra 1,0': restoring(() => windowFits('1.0')),
+  'vez 1': restoring(() => windowFits('2.0')),
+  'vez 2': restoring(() => windowFits('2.0')),
+  'vez 3': restoring(() => windowFits('2.0')),
 }));
