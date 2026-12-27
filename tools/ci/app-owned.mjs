@@ -142,15 +142,20 @@ export async function lowerKeyboard() {
 async function pageAt([x, y]) {
   await run(`(() => {
     window.touched = null;
+    // O que sobrou de um toque interrompido não pode engolir o próximo, que é o da prova.
+    window.probing?.abort();
+    window.probing = new AbortController();
     for (const type of ['pointerdown', 'touchstart', 'pointerup', 'touchend']) addEventListener(type, (event) => {
       event.stopImmediatePropagation();
-      event.preventDefault();
+      // Com a página ainda rolando, o toque só a para: não dá para recusar, e ele não vira clique.
+      if (event.cancelable) event.preventDefault();
       if (type === 'touchstart') window.start = event.touches[0];
       if (type === 'touchend') window.touched = { x: start.clientX, y: start.clientY, scale: devicePixelRatio };
-    }, { capture: true, once: true, passive: false });
+    }, { capture: true, once: true, passive: false, signal: probing.signal });
   })()`);
   shell(`input tap ${x} ${y}`);
   const seen = await until('a página não viu o toque', () => run('window.touched'), 10_000);
+  await run('probing.abort()');
   return [x - seen.x * seen.scale, y - seen.y * seen.scale, seen.scale];
 }
 /** Mede até dar duas vezes o mesmo: girado, ou com o teclado baixando, o Android ainda move a página. */
