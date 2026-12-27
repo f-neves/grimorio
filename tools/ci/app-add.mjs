@@ -12,7 +12,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  BAR, HOME, NEW, PLACES, RHYTHMS, SETTLES, aim, bank, bring, calibrate, clickTimes, closeList, countTaps, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, isTyping, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
+  BAR, HOME, NEW, PLACES, RHYTHMS, SETTLES, aim, bank, bring, calibrate, clickTimes, closeList, countTaps, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, isTyping, lowerKeyboard, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, ask, back, dialogs, path, prove, run, shell, shot, stop, until } = device;
@@ -99,6 +99,8 @@ const isReady = () => until('as edições não vieram', () => run(`!!${CHOICE} &
 /** Procura a carta e abre a janela dela. */
 async function openChoice(name, typed) {
   await search(name, typed);
+  // Deitado, a carta achada fica atrás do teclado, e a pessoa o baixa para vê-la.
+  if (await run('screen.width > screen.height')) await lowerKeyboard();
   await touch(`"${name}"`, rowOf(name));
   await isReady();
   same('a janela da carta', await heading(), name);
@@ -499,7 +501,7 @@ await prove(out, apart({
     return notes.join('; ');
   },
   'o "+" tocado em dobro abre uma busca, e ela fica aberta': async () => {
-    const notes = [];
+    const [notes, wrong] = [[], []];
     for (const [times, pause] of [...RHYTHMS, [2, 0.23], [2, 0.44], [3, 0.23], [3, 0.44]]) {
       await enter(HOME);
       const [{ rows: before }, page] = [bank(), await path()];
@@ -513,7 +515,7 @@ await prove(out, apart({
       notes.push(what);
       if (!taps.length) throw new device.Unproven(`${what}: nenhum toque chegou`);
       same(`${what}, as janelas`, await windows(), 'Adicionar carta');
-      same(`${what}, o foco no campo do nome`, await run(`document.activeElement === ${FIELD}`), true);
+      if (!(await run(`document.activeElement === ${FIELD}`))) wrong.push(`${what}: o foco saiu do campo do nome, para ${await run('document.activeElement.tagName')}, com o teclado ${isTyping() ? 'aberto' : 'fechado'}`);
       // O "+" fica onde o teclado sobe: um toque atrasado cai numa tecla. A letra se vê e se apaga.
       const written = await run(`${FIELD}.value`);
       if (written) console.log(`::warning::${what}: um toque caiu no teclado, e o campo ficou com "${written}"`);
@@ -529,6 +531,8 @@ await prove(out, apart({
       same(`${what}, a página depois do Voltar`, await path(), page);
       sameRows(what, bank().rows, before);
     }
+    // Todos os ritmos são medidos antes de reprovar.
+    if (wrong.length) throw new Error(`${wrong.join('; ')}. Todos: ${notes.join('; ')}`);
     return notes.join('; ');
   },
   'sem internet: a janela diz, e nada muda': async () => {
