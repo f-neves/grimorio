@@ -223,6 +223,7 @@ fn stores(bank: &Bank) -> Stores {
             unreached: "",
             saved: "Salvo.",
         },
+        scan: None,
     }
 }
 

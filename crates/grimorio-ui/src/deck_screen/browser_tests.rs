@@ -237,6 +237,7 @@ fn show(bank: &Bank, path: &str) -> impl Sized + use<> {
             unreached: "",
             saved: "",
         },
+        scan: None,
     };
     let body = document().body();
     body.map(|body| mount_to(body, move || view! { <App stores=Some(stores)/> }))

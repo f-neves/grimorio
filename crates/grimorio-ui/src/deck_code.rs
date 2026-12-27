@@ -5,6 +5,7 @@
 //! - `data`, com "Trazer meus dados", pedido só quando a pessoa abre a janela;
 //! - `collection`, com as telas da coleção, pedido na primeira visita;
 //! - `edit`, com o que muda a coleção, pedido no primeiro toque;
+//! - `scan`, com a tela da câmera, só no aplicativo, pedido na primeira visita;
 //! - o que mais de um usa, num terceiro arquivo, que o carregador pede junto com qualquer um
 //!   deles e só uma vez.
 
@@ -25,6 +26,8 @@ use leptos::{
 };
 use wasm_bindgen_futures::JsFuture;
 
+#[cfg(any(feature = "scan", debug_assertions))]
+use crate::scan::{ScanStores, SharedBatch, scan_view};
 use crate::{
     backup::{BackupView, import_backup},
     collection_view::{
@@ -142,6 +145,52 @@ fn csv_code() -> Result<CsvView, SplitLoaderError> {
 #[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
 async fn csv_code() -> Result<CsvView, SplitLoaderError> {
     Ok(csv_work)
+}
+
+/// Desenha a tela da câmera.
+#[cfg(any(feature = "scan", debug_assertions))]
+pub(crate) type ScanView = fn(ScanStores, SharedBatch) -> AnyView;
+
+#[cfg(all(target_arch = "wasm32", not(debug_assertions), feature = "scan"))]
+#[wasm_split(scan, wasm_split_path = leptos::wasm_split, fallible)]
+fn scan_code() -> Result<ScanView, SplitLoaderError> {
+    Ok(scan_view)
+}
+
+#[cfg(any(debug_assertions, all(feature = "scan", not(target_arch = "wasm32"))))]
+#[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
+async fn scan_code() -> Result<ScanView, SplitLoaderError> {
+    Ok(scan_view)
+}
+
+/// O pedaço da câmera, com a leva, que dura mais que a tela.
+#[cfg(any(feature = "scan", debug_assertions))]
+#[derive(Clone, Copy)]
+pub(crate) struct ScanCode {
+    stores: StoredValue<ScanStores, LocalStorage>,
+    part: Part<(ScanView, ScanStores)>,
+    pub(crate) batch: SharedBatch,
+}
+
+#[cfg(any(feature = "scan", debug_assertions))]
+impl ScanCode {
+    pub(crate) fn new(stores: ScanStores) -> Self {
+        Self {
+            stores: StoredValue::new_local(stores),
+            part: Part::new(),
+            batch: RwSignal::default(),
+        }
+    }
+
+    pub(crate) fn get(self) -> Code<(ScanView, ScanStores)> {
+        self.part.get()
+    }
+
+    pub(crate) fn load(self) {
+        let stores = self.stores.get_value();
+        self.part
+            .load(async move { Some((scan_code().await.ok()?, stores)) });
+    }
 }
 
 /// O que faz a coleção ser lida de novo.

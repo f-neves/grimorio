@@ -49,6 +49,8 @@ fn main() {
             unreached: "Tente de novo. Se continuar assim, feche o aplicativo e abra de novo.",
             saved: "O arquivo foi salvo.",
         },
+        // Falta o leitor do Android. Sem ele, o endereço da tela não existe.
+        scan: None,
     };
     mount_to_body(move || view! { <grimorio_ui::App stores=Some(stores)/> });
 }
