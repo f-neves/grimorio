@@ -434,7 +434,7 @@ pub(super) fn wanted(id: &str) -> Option<u32> {
 }
 
 /// Falta resposta a alguma mudança?
-pub(super) fn is_saving() -> bool {
+pub(crate) fn is_saving() -> bool {
     *pending().read() != Pending::default()
 }
 

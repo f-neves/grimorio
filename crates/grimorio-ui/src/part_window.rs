@@ -9,6 +9,7 @@ use leptos::{ev, prelude::*};
 use crate::{
     DialogNotices, Notices,
     add_card::focus_on,
+    collection_view::is_saving,
     deck_code::{Code, CodeError, DeckCode, EditCode, EditView},
     dialogs::{Dialog, Placement},
     modal::Modal,
@@ -77,8 +78,11 @@ pub(crate) fn PartWindow(
     load: Callback<()>,
     /// O conteúdo, que quem está no pedaço preenche.
     body: RwSignal<Option<ViewFn>>,
+    /// O que ainda se grava, além dos decks: recarregar a página espera.
+    #[prop(default = None)]
+    is_saving: Option<Signal<bool>>,
 ) -> impl IntoView {
-    let inside = waiting(modal, placement, what, error, load, body);
+    let inside = waiting(modal, placement, what, error, load, body, is_saving);
     view! {
         <Dialog modal title placement>
             {
@@ -97,6 +101,7 @@ pub(crate) fn waiting(
     error: Signal<Option<CodeError>>,
     load: Callback<()>,
     body: RwSignal<Option<ViewFn>>,
+    is_saving: Option<Signal<bool>>,
 ) -> ViewFn {
     Effect::new(move || {
         if modal.is_open() {
@@ -111,7 +116,8 @@ pub(crate) fn waiting(
     });
     keep_old_key_out(modal, body);
     let decks = expect_context::<OpenDecks>();
-    let is_writing = Signal::derive(move || decks.is_writing());
+    let is_writing =
+        Signal::derive(move || decks.is_writing() || is_saving.is_some_and(|is_on| is_on.get()));
     // O botão tocado some, e o foco iria com ele.
     let retry = move |()| {
         focus_on(".part-wait");
@@ -203,6 +209,7 @@ pub(crate) fn edit_window(
             error=Signal::derive(error)
             load=Callback::new(load)
             body
+            is_saving=Some(Signal::derive(is_saving))
         />
     };
     (window.into_any(), body)

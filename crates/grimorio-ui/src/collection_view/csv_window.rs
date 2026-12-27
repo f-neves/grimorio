@@ -5,7 +5,7 @@ use leptos::prelude::*;
 
 use super::{
     card_work::card_work,
-    change::{Edits, push_errand},
+    change::{Edits, is_saving, push_errand},
     csv_work::CsvWork,
 };
 use crate::{
@@ -114,5 +114,6 @@ fn start(work: &ImportWork) -> ViewFn {
         error,
         Callback::new(load),
         body,
+        Some(Signal::derive(is_saving)),
     )
 }

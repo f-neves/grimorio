@@ -62,11 +62,12 @@ pub(crate) mod place_work;
 mod places;
 
 use act::{
-    close_steps, drop_loose_taps, line_number, opens_window, pick_bar, pick_button, unpick_changed,
-    viewer_panel, watch_lost, watch_typed,
+    close_steps, drop_loose_taps, line_number, opens_window, pick_bar, pick_button, quiet,
+    unpick_changed, viewer_panel, watch_lost, watch_typed,
 };
 use add_window::{add_window, dock};
 use card_window::{CardWindow, card_window};
+pub(crate) use change::is_saving;
 use change::{Away, Edits, Fresh, focus_bar};
 use csv_window::csv_window;
 use file_window::{export_button, file_window};
@@ -1123,6 +1124,9 @@ fn draw(
         <CardViewer
             viewer=screen.viewer.get_value()
             more=Callback::new(move |()| viewer_panel(screen))
+            has_cards
+            on_late=quiet
+            is_saving=Signal::derive(is_saving)
         />
     };
     let found = view! {
@@ -1379,7 +1383,7 @@ fn kind_choices(screen: Screen, kinds: &Kinds) -> AnyView {
     } = screen;
     let any = (String::new(), "Todas".to_owned());
     let sets = kinds.sets.iter();
-    let sets = sets.map(|set| (set.clone(), set.to_uppercase()));
+    let sets = sets.map(|set| (set.clone(), set.to_ascii_uppercase()));
     let sets = std::iter::once(any.clone()).chain(sets).collect();
     let choose_set = move |set: String| {
         marks.update(|marks| {
@@ -1631,7 +1635,8 @@ fn edition(card: &CollectionCard) -> String {
     match &card.printing {
         Some(printing) => format!(
             "{} {}",
-            printing.set_code.to_uppercase(),
+            // A sigla é só de letras sem acento e números, e a tabela dos outros pesa 3 KB.
+            printing.set_code.to_ascii_uppercase(),
             printing.collector_number
         ),
         // A edição está escolhida, e os dados dela ainda não chegaram.

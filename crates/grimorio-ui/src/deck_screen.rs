@@ -398,7 +398,7 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
         <ImportWindow modal=screen.import deck done=imported/>
         <DeckDialogs screen name/>
         <CardDialogs screen/>
-        <CardViewer viewer/>
+        <CardViewer viewer has_cards/>
         <p class="unseen" role="status">
             {screen.said}
         </p>
