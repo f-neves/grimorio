@@ -18,7 +18,13 @@ use grimorio_core::{
     storage::StoreError,
 };
 use js_sys::{Date, Promise};
-use leptos::{ev, html, prelude::*, task::spawn_local, wasm_bindgen::JsValue, web_sys};
+use leptos::{
+    ev, html,
+    prelude::*,
+    task::spawn_local,
+    wasm_bindgen::JsValue,
+    web_sys::{self, ReadableStreamDefaultReader},
+};
 use leptos_router::NavigateOptions;
 use wasm_bindgen_futures::JsFuture;
 
@@ -31,6 +37,7 @@ use crate::{
     },
     browser::decimal,
     card_data::CardData,
+    collection_file::{next_part, open_file},
     deck_code::CollectionCode,
     deck_list::DeckList,
     dialogs::{Dialog, Placement},
@@ -133,7 +140,9 @@ struct Backup {
     mark: StoredValue<String>,
     /// Por que é preciso escolher de novo.
     problem: RwSignal<String>,
-    /// Quanto já foi, e o tamanho do arquivo.
+    /// O arquivo de que se espera o primeiro pedaço.
+    reader: StoredValue<Option<ReadableStreamDefaultReader>, LocalStorage>,
+    /// Quanto já foi, e o tamanho do arquivo. Sem tamanho, ainda se espera por ele.
     sent: RwSignal<(u32, u32)>,
     content: RwSignal<ImportTotals>,
     choice: RwSignal<ImportChoice>,
@@ -156,7 +165,6 @@ impl Backup {
         }
         let turn = next_turn();
         let store = self.store.get_value();
-        self.mark.set_value(mark_of(&file));
         self.problem.set(String::new());
         self.question.set(None);
         self.sent.set((0, 0));
@@ -204,6 +212,17 @@ impl Backup {
         file: &web_sys::File,
         turn: u32,
     ) -> Result<ImportTotals, Stop> {
+        // No Android, perguntar o tamanho ou a data e cortar o arquivo param a página até quem o
+        // guarda responder. Só se pergunta a quem já mandou um pedaço.
+        let reader = open_file(file);
+        self.reader.set_value(Some(reader.clone()));
+        let first = next_part(&reader).await;
+        still(turn)?;
+        self.stop_waiting();
+        if !matches!(first, Ok(Some(_))) {
+            return Err(Stop::Unreadable);
+        }
+        self.mark.set_value(mark_of(file));
         // Arquivo que só existe na nuvem chega com tamanho zero, ou falha ao ser lido.
         let size = file.size();
         if size < 1.0 {
@@ -253,6 +272,16 @@ impl Backup {
         self.step.set(Step::Pick);
     }
 
+    /// Larga o leitor do primeiro pedaço, para não segurar a nuvem de onde o arquivo vem.
+    fn stop_waiting(self) {
+        let reader = self.reader.try_update_value(Option::take);
+        if let Some(reader) = reader.flatten() {
+            spawn_local(async move {
+                let _ = JsFuture::from(reader.cancel()).await;
+            });
+        }
+    }
+
     /// Larga o arquivo. Nada dele entrou.
     fn drop_file(self) {
         let step = self.step.try_get_untracked();
@@ -260,6 +289,7 @@ impl Backup {
             return;
         }
         next_turn();
+        self.stop_waiting();
         self.question.set(None);
         self.problem.set(String::new());
         self.step.set(Step::Pick);
@@ -380,7 +410,7 @@ fn forget_attempt(mark: &str) {
 }
 
 /// O identificador de uma tentativa de gravar.
-fn new_attempt() -> ImportId {
+pub(crate) fn new_attempt() -> ImportId {
     ImportId(
         window()
             .crypto()
@@ -389,7 +419,7 @@ fn new_attempt() -> ImportId {
 }
 
 /// A frase do banco, com maiúscula e ponto.
-fn sentence(reason: &str) -> String {
+pub(crate) fn sentence(reason: &str) -> String {
     let mut letters = reason.chars();
     let first = letters.next().map(char::to_uppercase);
     first
@@ -454,6 +484,7 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
         step: RwSignal::new(Step::Pick),
         mark: StoredValue::new(String::new()),
         problem: RwSignal::new(String::new()),
+        reader: StoredValue::new_local(None),
         sent: RwSignal::new((0, 0)),
         content: RwSignal::new(ImportTotals::default()),
         choice: RwSignal::new(ImportChoice::Everything),
@@ -555,7 +586,7 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
 // é código a mais no arquivo, e aqui quase tudo é texto.
 
 /// Um passo. O anterior saiu da página com o foco, e é este que o leitor de tela lê.
-fn page(label: &'static str, parts: Vec<AnyView>) -> AnyView {
+pub(crate) fn page(label: &'static str, parts: Vec<AnyView>) -> AnyView {
     let node = NodeRef::<html::Div>::new();
     Effect::new(move || {
         if let Some(node) = node.get() {
@@ -570,24 +601,28 @@ fn page(label: &'static str, parts: Vec<AnyView>) -> AnyView {
     .into_any()
 }
 
-fn say(class: &'static str, text: &str) -> AnyView {
+pub(crate) fn say(class: &'static str, text: &str) -> AnyView {
     view! { <p class=class>{text.to_owned()}</p> }.into_any()
 }
 
-fn list(class: &'static str, lines: Vec<String>) -> AnyView {
+pub(crate) fn list(class: &'static str, lines: Vec<String>) -> AnyView {
     let lines = lines.into_iter().map(|line| view! { <li>{line}</li> });
     view! { <ul class=class>{lines.collect_view()}</ul> }.into_any()
 }
 
-fn notices_here() -> AnyView {
+pub(crate) fn notices_here() -> AnyView {
     DialogNotices().into_any()
 }
 
-fn row(buttons: Vec<AnyView>) -> AnyView {
+pub(crate) fn row(buttons: Vec<AnyView>) -> AnyView {
     view! { <div class="dialog-buttons">{buttons}</div> }.into_any()
 }
 
-fn button(kind: ButtonKind, label: impl Into<Signal<String>>, run: Callback<()>) -> AnyView {
+pub(crate) fn button(
+    kind: ButtonKind,
+    label: impl Into<Signal<String>>,
+    run: Callback<()>,
+) -> AnyView {
     let label = label.into();
     view! {
         <Button kind on_click=move || run.run(())>
@@ -652,6 +687,9 @@ fn send(backup: &Backup) -> AnyView {
     let megabytes = |bytes: u32| decimal(f64::from(bytes) / f64::from(PART), 1);
     let text = move || {
         let (sent, size) = backup.sent.get();
+        if size == 0 {
+            return "Esperando o arquivo…".to_owned();
+        }
         format!(
             "Enviando o arquivo: {} de {} MB",
             megabytes(sent),

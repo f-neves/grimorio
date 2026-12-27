@@ -30,6 +30,12 @@ use std::path::{Path, PathBuf};
 /// Configurações, com o botão que o pede, fica na página.
 /// Chegou a 281.212 quando a tela passou a perguntar ao banco se a tentativa entrou, e a mostrar
 /// o que entrou quando o resumo se perde.
+/// Foi de cerca de 271.500 a cerca de 420.200 com importar um arquivo CSV: ler e conferir o arquivo,
+/// procurar as edições no Scryfall, a pergunta do banco e as telas de cada passo. Só vem quando a
+/// pessoa abre uma dessas janelas. O `split-deck` desceu para cerca de 361.400: o que ele divide com
+/// o importar passou aos comuns, e o teto dele desceu junto.
+/// E a cerca de 428.900 com a leitura do arquivo aos pedaços, o nome que se confere com o id, os
+/// avisos do acabamento e da proxy que não se reconhecem, e a pergunta que se refaz se o banco saiu.
 ///
 /// O `split-collection` nasceu com 163.340: metade são os pedidos da coleção ao banco, também os
 /// de mudar e importar. Com ele, o que mais de um pedaço usa se divide em três comuns, e o do
@@ -63,21 +69,21 @@ use std::path::{Path, PathBuf};
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 11] = [
     ("grimorio-web-chunk", 101_000),
-    ("grimorio-web-split-data", 281_000),
-    ("grimorio-web-split-deck", 509_000),
+    ("grimorio-web-split-data", 438_000),
+    ("grimorio-web-split-deck", 369_000),
     ("grimorio-web-split-edit", 245_000),
     ("grimorio-web", 852_000),
     ("page-chunk", 102_000),
-    ("page-split-data", 281_000),
-    ("page-split-deck", 488_000),
+    ("page-split-data", 437_000),
+    ("page-split-deck", 345_000),
     ("page-split-edit", 245_000),
-    ("page", 809_000),
+    ("page", 826_000),
     ("store-worker", 2_014_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
 /// no tamanho de cada arquivo.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_527_000), ("page", 2_475_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_707_000), ("page", 2_652_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.

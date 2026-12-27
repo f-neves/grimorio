@@ -78,6 +78,26 @@ pub(crate) fn PartWindow(
     /// O conteúdo, que quem está no pedaço preenche.
     body: RwSignal<Option<ViewFn>>,
 ) -> impl IntoView {
+    let inside = waiting(modal, placement, what, error, load, body);
+    view! {
+        <Dialog modal title placement>
+            {
+                let inside = inside.clone();
+                move || inside.run()
+            }
+        </Dialog>
+    }
+}
+
+/// O que a janela mostra: a espera e, quando o pedaço chega, o conteúdo.
+pub(crate) fn waiting(
+    modal: Modal,
+    placement: Placement,
+    what: &'static str,
+    error: Signal<Option<CodeError>>,
+    load: Callback<()>,
+    body: RwSignal<Option<ViewFn>>,
+) -> ViewFn {
     Effect::new(move || {
         if modal.is_open() {
             untrack(|| load.run(()));
@@ -117,11 +137,7 @@ pub(crate) fn PartWindow(
         }
         .into_any(),
     };
-    view! {
-        <Dialog modal title placement>
-            {inside}
-        </Dialog>
-    }
+    inside.into()
 }
 
 /// O Enter que já vinha apertado, o que abriu a janela, não vale no conteúdo que chega: a

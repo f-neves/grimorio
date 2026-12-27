@@ -329,12 +329,17 @@ impl Bank {
 pub(super) struct Errand {
     /// O que ele muda, para a falha de um velho não ser repetida por cima.
     pub(super) targets: Targets,
-    /// Muda também as linhas: o que a tela de agora mostra delas, e o desfazer, já não valem.
-    pub(super) moves_cards: bool,
     pub(super) run: Box<dyn FnOnce(Bank) -> Work>,
 }
 
-type Work = Pin<Box<dyn Future<Output = ()>>>;
+type Work = Pin<Box<dyn Future<Output = Effects>>>;
+
+/// O que um pedido desses fez às linhas.
+pub(super) enum Effects {
+    Nothing,
+    /// O que a tela de agora mostra delas, e o desfazer, já não valem. A barra passa a dizer isto.
+    Moved(Option<Done>),
+}
 
 /// O que ainda não tem resposta.
 #[derive(Clone, Default, PartialEq)]
@@ -441,6 +446,17 @@ pub(super) struct Done {
     viewed: Option<Viewed>,
 }
 
+impl Done {
+    pub(super) fn new(words: Words, undo: Option<CollectionUndo>) -> Self {
+        Self {
+            words,
+            undo,
+            count: None,
+            viewed: None,
+        }
+    }
+}
+
 /// A ampliada antes e depois de uma mudança, pelas chaves.
 #[derive(Clone, PartialEq)]
 pub(super) struct Viewed {
@@ -506,15 +522,11 @@ impl Edits {
     pub(super) fn tell(self, text: String) {
         self.done.try_update(|done| {
             if done.as_ref().is_none_or(|done| done.undo.is_none()) {
-                *done = Some(Done {
-                    words: Words {
-                        done: text,
-                        undone: String::new(),
-                    },
-                    undo: None,
-                    count: None,
-                    viewed: None,
-                });
+                let words = Words {
+                    done: text,
+                    undone: String::new(),
+                };
+                *done = Some(Done::new(words, None));
             }
         });
     }
@@ -548,6 +560,17 @@ impl Edits {
             since,
             tries,
         };
+        // O banco que sai e volta não se lembra mais da mudança.
+        Effect::new(move |old: Option<u32>| {
+            let lost = changes.lost.get();
+            if old.is_some_and(|old| old != lost) {
+                edits.done.maybe_update(|done| {
+                    let undo = done.as_mut().and_then(|done| done.undo.take());
+                    undo.is_some()
+                });
+            }
+            lost
+        });
         JOBS.with_borrow_mut(|jobs| jobs.screen = Some(edits));
         edits
     }
@@ -690,12 +713,7 @@ impl Edits {
             words,
             ..
         } = ask;
-        let mut done = Done {
-            words: words.clone(),
-            undo: written.undo.clone(),
-            count: None,
-            viewed: None,
-        };
+        let mut done = Done::new(words.clone(), written.undo.clone());
         if let Change::Add(new) = change {
             let mut lines = written.changed.iter();
             let line = lines.find(|card| is_line_of(new, card));
@@ -809,15 +827,11 @@ impl Edits {
             let name = self.away.read_untracked();
             let name = name.as_ref().map(|away| away.card.name.clone());
             let done = format!("{}: não está mais onde estava", name.unwrap_or_default());
-            self.done.set(Some(Done {
-                words: Words {
-                    done,
-                    undone: String::new(),
-                },
-                undo: None,
-                count: None,
-                viewed: None,
-            }));
+            let words = Words {
+                done,
+                undone: String::new(),
+            };
+            self.done.set(Some(Done::new(words, None)));
         }
         // A que voltou à lista vem com ela.
         let is_away = |card: &CollectionCard| {
@@ -881,15 +895,16 @@ async fn run() {
         if let Some((errand, bank)) = with_jobs(Jobs::next_errand) {
             let Notices { waiting, .. } = bank.notices;
             let wait = waiting.start(Kind::Write);
-            let moves_cards = errand.moves_cards;
-            (errand.run)(bank).await;
+            let effects = (errand.run)(bank).await;
             waiting.end(wait);
             let screen = with_jobs(|jobs| {
                 jobs.is_away = false;
                 jobs.screen
             });
-            if let Some(screen) = screen.filter(|screen| moves_cards && screen.is_there()) {
-                screen.done.set(None);
+            if let Effects::Moved(done) = effects
+                && let Some(screen) = screen.filter(|screen| screen.is_there())
+            {
+                screen.done.set(done);
                 screen.fresh.set(None);
                 screen.tries.update(|tries| *tries += 1);
             }

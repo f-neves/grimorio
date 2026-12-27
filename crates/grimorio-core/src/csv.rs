@@ -36,11 +36,15 @@ impl CardFinish {
             .find(|finish| finish.code() == code)
     }
 
-    fn parse(cell: &str) -> Self {
-        match trim(cell).to_lowercase().as_str() {
-            "foil" | "true" | "yes" => Self::Foil,
-            "etched" => Self::Etched,
-            _ => Self::Nonfoil,
+    /// Lê o acabamento como outros programas o escrevem, sem contar caixa, acento, espaço nem
+    /// hífen. `None` quando não se reconhece.
+    fn from_text(text: &str) -> Option<Self> {
+        let key = fold_accents(text).replace(|c| is_space(c) || matches!(c, '-' | '_'), "");
+        match &*key {
+            "normal" | "nonfoil" | "regular" | "false" | "no" | "nao" | "0" => Some(Self::Nonfoil),
+            "foil" | "true" | "yes" | "sim" | "1" => Some(Self::Foil),
+            "etched" | "foiletched" | "etchedfoil" => Some(Self::Etched),
+            _ => None,
         }
     }
 }
@@ -266,8 +270,11 @@ pub fn is_set_code(text: &str) -> bool {
 pub enum CsvFound {
     /// É a impressão que o arquivo diz.
     Card(Box<FoundCard>),
-    /// O arquivo só diz o id: vale ele, e a ficha vem depois.
+    /// Vale o id, que é de uma impressão só dos jogos digitais: a ficha vem depois.
     Id,
+    /// Vale o id, e o nome ficou sem conferir: é outro que os da impressão, num idioma que não é
+    /// o inglês, e não há índice de nomes que o diga. Sem a carta, a ficha vem depois.
+    OtherName(Option<Box<FoundCard>>),
     /// O arquivo só diz o nome.
     NoEdition,
     /// Nenhuma impressão é a que o arquivo diz.
@@ -281,7 +288,7 @@ pub enum CsvFound {
 
 /// A busca das edições de um CSV.
 pub trait CsvSearch {
-    /// Uma resposta para cada linha, na mesma ordem. As que só têm nome, ou só o id, não vão à
+    /// Uma resposta para cada linha, na mesma ordem. As que só têm nome não vão à
     /// rede. O que o arquivo escreve vale mais que o id dele. A rede que cai no meio não perde o que já foi achado.
     ///
     /// `progress` é chamado no começo, com o que já se sabe, e a cada lote.
@@ -308,6 +315,9 @@ pub struct CsvCards {
     /// Quantas entraram pelo id sem que nada escrito o confirme: o arquivo só traz o nome da
     /// coleção, que não se confere. A tela diz.
     pub unchecked_sets: u32,
+    /// Quantas entraram pelo id com um nome que não se pôde conferir: ver
+    /// [`CsvFound::OtherName`]. A tela diz.
+    pub unchecked_names: u32,
 }
 
 /// Uma linha de que o usuário confere a versão.
@@ -342,11 +352,17 @@ pub fn csv_cards(rows: &[CsvRow], answers: &[CsvFound], location: Option<&Locati
                 let is_unchecked = row.set_name.is_some()
                     && row.collector_number.is_none()
                     && row.language() == CsvLanguage::Unsaid
-                    && matches!(answer, CsvFound::Card(_) | CsvFound::Id);
+                    && matches!(
+                        answer,
+                        CsvFound::Card(_) | CsvFound::Id | CsvFound::OtherName(_)
+                    );
                 all.unchecked_sets += u32::from(is_unchecked);
+                all.unchecked_names += u32::from(matches!(answer, CsvFound::OtherName(_)));
                 all.cards.push(match answer {
-                    CsvFound::Card(found) => row.with(Some(&**found), location),
-                    CsvFound::Id => row.unchecked(location),
+                    CsvFound::Card(found) | CsvFound::OtherName(Some(found)) => {
+                        row.with(Some(&**found), location)
+                    }
+                    CsvFound::Id | CsvFound::OtherName(None) => row.unchecked(location),
                     _ => row.with(None, location),
                 });
                 match answer {
@@ -371,6 +387,24 @@ pub fn csv_cards(rows: &[CsvRow], answers: &[CsvFound], location: Option<&Locati
 /// mostrar o aviso.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownCondition {
+    /// Posição da carta em [`ParsedCollection::rows`].
+    pub row: usize,
+    /// O que veio na célula.
+    pub text: String,
+}
+
+/// Acabamento que não se reconheceu. A carta entra como comum, e a tela deve mostrar o aviso.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownFinish {
+    /// Posição da carta em [`ParsedCollection::rows`].
+    pub row: usize,
+    /// O que veio na célula.
+    pub text: String,
+}
+
+/// Célula de proxy que não se reconheceu. A carta entra como real, e a tela deve mostrar o aviso.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownProxy {
     /// Posição da carta em [`ParsedCollection::rows`].
     pub row: usize,
     /// O que veio na célula.
@@ -425,6 +459,8 @@ impl std::error::Error for CsvError {}
 pub struct ParsedCollection {
     pub rows: Vec<CsvRow>,
     pub unknown_conditions: Vec<UnknownCondition>,
+    pub unknown_finishes: Vec<UnknownFinish>,
+    pub unknown_proxies: Vec<UnknownProxy>,
     pub skipped: Vec<SkippedLine>,
     /// Os títulos das colunas que não se leram, como estão no arquivo. A tela os mostra antes de
     /// gravar: pode haver ali algo que a pessoa não quer perder.
@@ -697,7 +733,11 @@ fn parse_with(
         };
         let condition = filled(columns.condition);
         let finish = match filled(columns.finish) {
-            Some(text) => CardFinish::parse(&text),
+            Some(text) => CardFinish::from_text(&text).unwrap_or_else(|| {
+                let row = parsed.rows.len();
+                parsed.unknown_finishes.push(UnknownFinish { row, text });
+                CardFinish::Nonfoil
+            }),
             None => split_finish(&condition_key(cell(columns.condition))).1,
         };
         let known = condition.as_deref().map(CardCondition::from_text);
@@ -707,6 +747,11 @@ fn parse_with(
                 .unknown_conditions
                 .push(UnknownCondition { row, text });
         }
+        let proxy = is_proxy(cell(columns.proxy)).unwrap_or_else(|| {
+            let (row, text) = (parsed.rows.len(), cell(columns.proxy).to_owned());
+            parsed.unknown_proxies.push(UnknownProxy { row, text });
+            false
+        });
         parsed.rows.push(CsvRow {
             name: cell(Some(columns.name)).to_owned(),
             set_code: filled(columns.set),
@@ -717,14 +762,20 @@ fn parse_with(
             condition: known.flatten().unwrap_or_default(),
             scryfall_id: filled(columns.id),
             language: filled(columns.language),
-            proxy: matches!(
-                cell(columns.proxy).to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes"
-            ),
+            proxy,
         });
     }
     split_set_names(&mut parsed.rows, columns.has_set_names);
     Some(Ok(parsed))
+}
+
+/// A célula diz que a carta é proxy? Sem contar caixa nem acento. `None` se não se reconhece.
+fn is_proxy(cell: &str) -> Option<bool> {
+    match &*fold_accents(cell) {
+        "1" | "true" | "yes" | "sim" | "x" | "proxy" | "verdadeiro" => Some(true),
+        "" | "0" | "false" | "no" | "nao" | "falso" => Some(false),
+        _ => None,
+    }
 }
 
 /// Como a planilha reconhece uma fórmula.
@@ -835,8 +886,14 @@ fn in_one_line(name: &str) -> String {
     parts.join(" ")
 }
 
+/// O que pode vir depois do número de cópias e de um espaço.
+const COPIES: [&str; 12] = [
+    "x", "copia", "copias", "copy", "copies", "carta", "cartas", "card", "cards", "un", "unidade",
+    "unidades",
+];
+
 /// O número de cópias: "3", "+3", "3x", "3.0" ou "3 cópias". Vazia, é uma. `None` se não dá para
-/// saber: "abc", "2.9", "1e3", zero, negativo ou acima do que cabe em 32 bits.
+/// saber: "abc", "2.9", "1e3", "1 000", "1.000", zero, negativo ou acima do que cabe em 32 bits.
 fn parse_quantity(cell: &str) -> Option<u32> {
     if cell.is_empty() {
         return Some(1);
@@ -844,8 +901,8 @@ fn parse_quantity(cell: &str) -> Option<u32> {
     let text = cell.strip_prefix('+').unwrap_or(cell);
     let end = text.find(|c: char| !c.is_ascii_digit());
     let (digits, rest) = text.split_at(end.unwrap_or(text.len()));
-    let is_number =
-        matches!(rest, "" | "x" | "X" | ".0" | ".00" | ",0" | ",00") || rest.starts_with(is_space);
+    let is_number = matches!(rest, "" | "x" | "X" | ".0" | ".00" | ",0" | ",00")
+        || (rest.starts_with(is_space) && COPIES.contains(&&*fold_accents(trim(rest))));
     let quantity = digits.parse().ok().filter(|_| is_number);
     quantity.filter(|quantity| *quantity > 0)
 }
@@ -1061,6 +1118,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn what_is_exported_comes_back() {
+        let finishes = [CardFinish::Nonfoil, CardFinish::Foil, CardFinish::Etched];
+        let cards = finishes.map(|finish| CollectionCard { finish, ..opt() });
+        for separator in [CsvSeparator::Comma, CsvSeparator::Semicolon] {
+            let read = parse_collection_csv(&write_collection_csv(&cards, separator)).unwrap();
+            assert_eq!((read.skipped, read.unused_columns), (vec![], vec![]));
+            assert_eq!(
+                (read.unknown_conditions, read.unknown_finishes),
+                (vec![], vec![])
+            );
+            assert_eq!(read.unknown_proxies, []);
+            let rows = read.rows.iter();
+            assert_eq!(rows.map(|row| row.finish).collect::<Vec<_>>(), finishes);
+            for row in &read.rows {
+                assert_eq!((&*row.name, row.quantity, row.proxy), ("Opt", 3, true));
+                assert_eq!(row.condition, CardCondition::HeavilyPlayed);
+                assert_eq!(row.language(), CsvLanguage::Known("pt"));
+                assert_eq!(row.printing_id().as_deref(), Some(ID));
+            }
+        }
+    }
+
     /// Um nome com quebra de linha não vira outra carta na lista colada.
     #[test]
     fn a_name_is_one_line_of_text() {
@@ -1224,11 +1304,94 @@ mod tests {
             ("", Some(1)),
             ("3x", Some(3)),
             ("2.0", Some(2)),
+            ("3 x", Some(3)),
+            ("3 Cópias", Some(3)),
+            ("1 cópia", Some(1)),
+            ("2  copies", Some(2)),
+            ("1 000", None),
+            ("1\u{a0}000", None),
             ("1.000", None),
+            ("1,000", None),
+            ("1 000 cópias", None),
+            ("2 ou 3", None),
+            ("3 foil", None),
             ("x", None),
         ] {
             assert_eq!(parse_quantity(cell), quantity, "{cell}");
         }
+    }
+
+    /// O que não se reconhece entra como comum, e é dito.
+    #[test]
+    fn a_finish_is_read_or_told() {
+        use CardFinish::{Etched, Foil, Nonfoil};
+        for (finish, cells) in [
+            (
+                Nonfoil,
+                "|normal|nonfoil|Non-Foil|REGULAR|false|no|não|Nao|0",
+            ),
+            (Foil, "foil| FOIL |true|yes|Sim|1"),
+            (Etched, "etched|Foil Etched|etched foil"),
+        ] {
+            for cell in cells.split('|') {
+                let parsed = parse_collection_csv(&format!("Name,Foil\nOpt,{cell}")).unwrap();
+                assert_eq!(parsed.rows[0].finish, finish, "{cell}");
+                assert_eq!(parsed.unknown_finishes, [], "{cell}");
+            }
+        }
+        let text = "Name,Foil,Condition\nOpt,foil,\nShock,Surge Foil,\n,holo,\nIlha,?,NM Foil\nElfo,не foil,";
+        let parsed = parse_collection_csv(text).unwrap();
+        let told = parsed.unknown_finishes.iter();
+        let told: Vec<_> = told.map(|one| (one.row, &*one.text)).collect();
+        assert_eq!(told, [(1, "Surge Foil"), (2, "?"), (3, "не foil")]);
+        let finishes: Vec<_> = parsed.rows.iter().map(|row| row.finish).collect();
+        assert_eq!(finishes, [Foil, Nonfoil, Nonfoil, Nonfoil]);
+    }
+
+    /// O que não se reconhece entra como carta real, e é dito.
+    #[test]
+    fn a_proxy_is_read_or_told() {
+        for (proxy, cells) in [
+            (true, "1|true|YES|Sim|x|X|Proxy|VERDADEIRO"),
+            (false, "|0|False|no|não|NAO|falso"),
+        ] {
+            for cell in cells.split('|') {
+                let parsed = parse_collection_csv(&format!("Name,Proxy\nOpt,{cell}")).unwrap();
+                assert_eq!(parsed.rows[0].proxy, proxy, "{cell}");
+                assert_eq!(parsed.unknown_proxies, [], "{cell}");
+            }
+        }
+        let text = "Name,Proxy,Foil\nOpt,sim,x\n,talvez,\nIlha,talvez,proxy";
+        let parsed = parse_collection_csv(text).unwrap();
+        let proxies: Vec<_> = parsed.rows.iter().map(|row| row.proxy).collect();
+        assert_eq!(proxies, [true, false]);
+        let text = "talvez".to_owned();
+        assert_eq!(parsed.unknown_proxies, [UnknownProxy { row: 1, text }]);
+        // No acabamento, "x" e "proxy" não dizem nada.
+        let finishes = parsed.unknown_finishes.iter();
+        let finishes: Vec<_> = finishes.map(|one| (one.row, &*one.text)).collect();
+        assert_eq!(finishes, [(0, "x"), (1, "proxy")]);
+    }
+
+    #[test]
+    fn a_name_that_was_not_checked_is_counted() {
+        let rows = rows(&format!(
+            "Name,Language,Scryfall ID\nOptar,pt,{ID}\nOptar,pt,{ID}\nOptar,pt,{ID}"
+        ));
+        let found = FoundCard {
+            name: "Optar".to_owned(),
+            printing: opt().printing.unwrap(),
+        };
+        let answers = [
+            CsvFound::OtherName(Some(Box::new(found.clone()))),
+            CsvFound::OtherName(None),
+            CsvFound::Card(Box::new(found)),
+        ];
+        let all = csv_cards(&rows, &answers, None);
+        assert_eq!((all.unchecked_names, all.cards.len()), (2, 3));
+        assert_eq!(all.cards[0].card.printing, opt().printing);
+        assert_eq!(all.cards[1].printing_id.as_deref(), Some(ID));
+        assert_eq!((all.versions.len(), all.lost_editions.len()), (0, 0));
     }
 
     #[test]

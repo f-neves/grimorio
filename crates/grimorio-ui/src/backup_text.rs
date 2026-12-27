@@ -9,7 +9,7 @@ use grimorio_core::{
     },
 };
 
-fn count(number: impl Into<u64>, one: &str, many: &str) -> String {
+pub(crate) fn count(number: impl Into<u64>, one: &str, many: &str) -> String {
     let number = number.into();
     format!(
         "{} {}",

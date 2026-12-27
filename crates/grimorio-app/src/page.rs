@@ -22,6 +22,7 @@ fn main() {
     let ours = decks.clone();
     let backups = decks.clone();
     let collection = decks.clone();
+    let imports = decks.clone();
     let stores = Stores {
         decks: Rc::new(decks),
         access: Rc::new(access),
@@ -36,6 +37,10 @@ fn main() {
         collection: Rc::new(move || {
             let store = collection.clone();
             Box::pin(async move { cards::collection_store(&store).await })
+        }),
+        imports: Rc::new(move || {
+            let store = imports.clone();
+            Box::pin(async move { cards::import_stores(&store).await })
         }),
         save: Rc::new(|name, mime, text| Box::pin(save::save_file(name, mime, text))),
         advice: Advice {

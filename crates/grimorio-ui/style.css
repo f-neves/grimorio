@@ -1951,6 +1951,13 @@ body:has(dialog[open]) .shell-notices {
   background: var(--color-surface);
 }
 
+/* Numa tela baixa, os botões presos cobririam o que se lê: rolam com o resto. */
+@media (max-height: 400px) {
+  .check-foot {
+    position: static;
+  }
+}
+
 /* Com o teclado do celular aberto, ela espremeria a linha em que se digita. */
 @media (pointer: coarse) {
   .check-foot.typing {

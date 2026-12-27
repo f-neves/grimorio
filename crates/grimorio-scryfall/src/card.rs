@@ -348,6 +348,21 @@ impl Card {
         })
     }
 
+    /// O nome é um dos que a impressão traz? O da carta, o impresso e o de sabor, inteiros ou de
+    /// uma face. Guarda mais nomes que [`Card::printing`], que fica com um impresso só.
+    pub(crate) fn is_named(&self, name: &str) -> bool {
+        let wanted = Wanted::new(name);
+        let sides = std::iter::once(&self.whole).chain(&self.card_faces);
+        let mut names = sides.flat_map(|side| {
+            let others = [&side.printed_name, &side.flavor_name];
+            others.into_iter().flatten().chain([&side.name])
+        });
+        names.any(|name| {
+            let mut parts = name.split(" // ").chain([name.as_str()]);
+            parts.any(|part| wanted.differs(part).is_some())
+        })
+    }
+
     fn titles(&self) -> BTreeSet<String> {
         let faces = &self.card_faces;
         let mut all: BTreeSet<_> = self.whole.flavor_name.iter().cloned().collect();

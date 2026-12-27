@@ -575,27 +575,30 @@ const late = {
 
 /**
  * O deck e a janela pedem os comuns ao mesmo tempo, e cada um vem uma vez. E ninguém espera por
- * eles para pedir o seu: aqui o deck e os comuns só são entregues depois de pedidos todos.
+ * eles para pedir o seu: aqui o deck e os comuns só vão à rede depois de pedidos todos. Quem os
+ * segura é a página: o servidor daqui só ouve seis pedidos por vez, e eles são mais.
  */
 async function proveTogether() {
   let hasRun = false;
-  let release;
-  const isFree = new Promise((ok) => {
-    release = ok;
-  });
   const shared = commonsOf('deck').map(({ path }) => path);
   const asked = Object.fromEntries([deck.path, data.path, ...shared].map((path) => [path, 0]));
-  const answer = async (path) => {
-    if (!(path in asked)) return false;
-    asked[path] += 1;
-    if (path !== data.path) await isFree;
+  const answer = (path) => {
+    if (path in asked) asked[path] += 1;
     return false;
   };
+  const together = JSON.stringify([deck.path, ...shared]);
   // O carregador avisa quem pediu por uma função da tabela do programa. A de número -1 é daqui.
   const script = `{
     const { get } = WebAssembly.Table.prototype;
     WebAssembly.Table.prototype.get = function (at) {
       return at === -1 ? (_, hasCome) => { globalThis.hasCome = hasCome; } : get.call(this, at);
+    };
+    const { fetch } = globalThis;
+    globalThis.held = [];
+    globalThis.fetch = (address, init) => {
+      const path = new URL(address, location.href).pathname;
+      if (!held || !${together}.includes(path)) return fetch(address, init);
+      return new Promise((ok) => held.push([path, () => ok(fetch(address, init))]));
     };
   }`;
   const wait = async (what, isDone) => {
@@ -606,20 +609,16 @@ async function proveTogether() {
     }
   };
   await withChrome(dist, async (browser, origin) => {
-    try {
-      const { run, until } = await openTab(browser, origin + DECK, script);
-      await wait('o deck e os comuns pedidos juntos', () => [deck.path, ...shared].every((path) => asked[path]));
-      await run(`import('/${loader}').then((loader) => loader.__wasm_split_load_data(-1, 0)); 0`);
-      await wait('os dados pedidos sem esperar os comuns', () => asked[data.path]);
-      release();
-      await until('a tela do deck', `document.querySelector('.deck-layout')`);
-      await until('o pedaço dos dados', 'globalThis.hasCome === true');
-      const counts = Object.values(asked);
-      if (counts.some((count) => count !== 1)) throw new Error(`pedidos: ${JSON.stringify(asked)}`);
-      hasRun = true;
-    } finally {
-      release();
-    }
+    const { run, until } = await openTab(browser, origin + DECK, script);
+    await until('o deck e os comuns pedidos juntos', `${together}.every((path) => held.some(([one]) => one === path))`);
+    await run(`import('/${loader}').then((loader) => loader.__wasm_split_load_data(-1, 0)); 0`);
+    await wait('os dados pedidos sem esperar os comuns', () => asked[data.path]);
+    await run('held.splice(0).forEach(([, go]) => go()); held = null;');
+    await until('a tela do deck', `document.querySelector('.deck-layout')`);
+    await until('o pedaço dos dados', 'globalThis.hasCome === true');
+    const counts = Object.values(asked);
+    if (counts.some((count) => count !== 1)) throw new Error(`pedidos: ${JSON.stringify(asked)}`);
+    hasRun = true;
   }, answer);
   if (!hasRun) throw new Error('não rodou');
 }

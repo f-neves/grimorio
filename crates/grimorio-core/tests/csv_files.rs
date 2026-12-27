@@ -40,12 +40,16 @@ fn read_with(bytes: &[u8], skipped: &[usize], unused: &[&str]) -> Vec<String> {
     let ParsedCollection {
         rows,
         unknown_conditions,
+        unknown_finishes,
+        unknown_proxies,
         skipped: left,
         unused_columns,
         has_quantity,
         is_old_list,
     } = parse_collection_csv(&text.text).unwrap();
     assert_eq!(unknown_conditions, []);
+    assert_eq!(unknown_finishes, []);
+    assert_eq!(unknown_proxies, []);
     assert_eq!(unused_columns, unused);
     assert!(has_quantity);
     let is_list = text.text.contains("Quantidade,Carta,");
