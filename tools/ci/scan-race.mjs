@@ -106,7 +106,8 @@ async function race(browser, origin, seed) {
       if (!entered) continue;
       if (!read) throw new Error(`a carta ${no}, ${card.name}, entrou sem ter passado`);
       same(`o nome da ${no}`, entered.print.name, read.name);
-      const lang = read.isEarly && entered.lang === null ? null : read.lang;
+      // O que não se leu é o do padrão da leva, que aqui não muda.
+      const lang = read.isEarly && entered.lang === 'en' ? 'en' : (read.lang ?? 'en');
       same(`o idioma da ${no}`, entered.lang, lang);
       if (entered.print.number !== read.number) moved += 1;
       if (entered.finish !== 'Nonfoil' || (read.maybeFoil && !read.isEarly)) finished += 1;
@@ -319,6 +320,20 @@ async function race(browser, origin, seed) {
       if (chance(0.7)) await t.run(`if (document.querySelector('.scan-list')) history.back()`);
       await sleep(100);
       check(await look());
+    },
+    /** Muda para onde a leva vai, e volta. */
+    async () => {
+      const seen = await clear();
+      if (seen.path !== '/camera' || seen.ending) return;
+      await touch(`document.querySelector('.scan-strip')`);
+      await sleep(100);
+      if (!(await t.run(`!!document.querySelector('.scan-terms select')`))) return;
+      await t.run(`(() => { const one = document.querySelector('.scan-terms select');
+        one.selectedIndex = ${Math.floor(roll() * 3)}; one.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      if (chance(0.3)) await fail('set_defaults');
+      await press('Gravar');
+      await sleep(100);
+      if (await t.run(`!!document.querySelector('.scan-terms')`)) await t.run('history.back()');
     },
     /** A estrela lida, e a edição trocada. */
     async () => {
