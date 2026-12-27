@@ -133,10 +133,12 @@ async function saves(place, [label, end, write]) {
   await select('Formato', label);
   await tells(sizeOf(rows));
   clean();
+  // Antes do toque: o dia pode virar com o seletor aberto.
+  const name = fileOf(place, end);
   await press();
   await accept();
   await tells(SAVED);
-  landed(fileOf(place, end), write(rows));
+  landed(name, write(rows));
   return rows.length;
 }
 /** Os três formatos do local, aberto por ele, e os três da coleção inteira, pela tela dos locais. */
@@ -226,10 +228,11 @@ await prove(out, apart({
     await tells(GIVEN_UP);
     await shot('desistiu');
     same('os arquivos em Downloads', shell(`ls ${DOWNLOADS} | grep '^grimorio' || true`), '');
+    const name = fileOf(HOME, 'csv');
     await press();
     await accept();
     await tells(SAVED);
-    landed(fileOf(HOME, 'csv'), COMMA[2](lines(HOME)));
+    landed(name, COMMA[2](lines(HOME)));
   },
   'toques em dobro no "Exportar" do alto: só abre a janela': async () => {
     await enter(HOME);
@@ -320,6 +323,7 @@ await prove(out, apart({
       await select('Formato', label);
       await tells(sizeOf(rows));
       clean();
+      const name = fileOf(WHOLE, end);
       const pressed = Date.now();
       await press();
       const picking = Date.now() - pressed;
@@ -328,7 +332,7 @@ await prove(out, apart({
       const chosen = Date.now();
       await tells(SAVED);
       const wanted = write(rows);
-      landed(fileOf(WHOLE, end), wanted);
+      landed(name, wanted);
       notes.push(`${label}: ${Buffer.from(wanted).length} bytes, seletor em ${picking} ms, "${SAVED}" até ${Date.now() - chosen + 700} ms depois do "Salvar"`);
     }
     return `a janela pronta em até ${ready} ms; ${notes.join('; ')}`;
