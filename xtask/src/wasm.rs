@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 /// o importar passou aos comuns, e o teto dele desceu junto.
 /// E a cerca de 428.900 com a leitura do arquivo aos pedaços, o nome que se confere com o id, os
 /// avisos do acabamento e da proxy que não se reconhecem, e a pergunta que se refaz se o banco saiu.
-/// E a cerca de 463.100 com escolher, no fim da importação, a edição das cartas que entraram sem ela.
+/// E a cerca de 470.800 com escolher, no fim da importação, a edição das cartas que entraram sem ela.
 ///
 /// O `split-collection` nasceu com 163.340: metade são os pedidos da coleção ao banco, também os
 /// de mudar e importar. Com ele, o que mais de um pedaço usa se divide em três comuns, e o do
@@ -70,12 +70,12 @@ use std::path::{Path, PathBuf};
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 12] = [
     ("grimorio-web-chunk", 101_000),
-    ("grimorio-web-split-data", 473_000),
+    ("grimorio-web-split-data", 481_000),
     ("grimorio-web-split-deck", 369_000),
     ("grimorio-web-split-edit", 245_000),
     ("grimorio-web", 852_000),
     ("page-chunk", 102_000),
-    ("page-split-data", 470_000),
+    ("page-split-data", 477_000),
     ("page-split-deck", 345_000),
     ("page-split-edit", 245_000),
     ("page-split-scan", 162_000),
@@ -88,7 +88,8 @@ const MAX_BYTES: [(&str, u64); 12] = [
 /// A do aplicativo foi de 2.612.475 a 2.696.153 com a tela da câmera, que o site não leva: 74.780 no
 /// pedaço dela, que só se baixa ao abri-la. E a 2.781.851 com a fila de perguntas, todas as edições
 /// da carta e a lista da leva: 158.167 no mesmo pedaço.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_707_000), ("page", 2_838_000)];
+/// A do site foi a 2.709.653 com a escolha da edição no fim da importação, toda no `split-data`.
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_764_000), ("page", 2_838_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.
