@@ -10,8 +10,9 @@
 // dedo. O que se diz do dedo, do banco e da morte está no app-owned.mjs.
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
+import { fakeNet } from './app-net.mjs';
 import {
-  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, counted, cutsDuring, deliberate, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, pick, proves, reach, restoring, said, same, sameRows, tapAt, tapFast, touch, touchButton, turn, withRow, write,
+  BIG, HOME, MANY, NEW, SETTLES, aim, bank, bring, calibrate, closeList, counted, cutsDuring, deliberate, enter, grouped, heading, isSheetOpen, leftoverOnCard, leftoverOnList, makeFile, nameOf, named, openCard, opensCalm, pick, proves, reach, reaches, restoring, said, same, sameRows, select, tapAt, tapFast, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, dialogs, prove, run, shell, shot, stop, until } = device;
@@ -122,21 +123,6 @@ const provesRow = (name, marks, kind, value, count, words, expected) => proves({
   look: staysOpen(name),
   shows: () => listShows([name]),
 });
-/** O que `finds` acha cabe na janela, e o dedo alcança cada um, também acima do teclado. */
-async function reaches(what, finds) {
-  const wrong = [];
-  for (const [label, find] of finds) {
-    await aim(`${label}, ${what}`, find, true);
-    const bad = await run(`(() => {
-      const [target, open, { offsetTop, height }] = [${find}, top(), visualViewport];
-      const [box, around] = [target.getBoundingClientRect(), open.getBoundingClientRect()];
-      return [(box.left < around.left - 0.5 || box.right > around.right + 0.5) && 'passa da janela', target.scrollWidth > target.clientWidth + 1 && 'está cortado',
-        box.top + box.height / 2 > offsetTop + height && 'está embaixo do teclado', open.scrollWidth > open.clientWidth + 1 && 'a janela rola para o lado'].filter(Boolean).join(', ');
-    })()`);
-    if (bad) wrong.push(`${label}: ${bad}`);
-  }
-  if (wrong.length) throw new Error(`${what}: ${wrong.join('; ')}`);
-}
 const KINDS = ['Condição', 'Acabamento', 'Edição', 'Etiquetas', 'Proxy', 'Para troca'];
 const NM = 'NM · Praticamente nova';
 /** Os que a carta em NM pode escolher. */
@@ -209,49 +195,7 @@ const [OWN, OTHER_SET, ONLY_FOIL] = [
   { id: '00000030-0000-4000-8000-000000000077', set: 'alt', set_name: 'Outro ensaio', collector_number: '77', released_at: '2025-01-01', finishes: ['nonfoil', 'foil'] },
   { id: '00000030-0000-4000-8000-000000000088', set: 'bri', set_name: 'Ensaio brilhante', collector_number: '88', released_at: '2026-01-01', finishes: ['foil'] },
 ];
-const cardOf = (edition) => ({
-  object: 'card', oracle_id: ORACLE, name: PRINTED, lang: 'en', layout: 'normal', games: ['paper'], cmc: 2, type_line: 'Instant', oracle_text: 'Texto inventado.',
-  mana_cost: '{1}{U}', colors: ['U'], color_identity: ['U'], image_uris: {}, ...edition,
-});
-const HEADERS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
-/** O que ela respondeu, e o que ela não conhece. */
-const net = { names: 0, editions: 0, unknown: [] };
-/** Só a carta deste passo tem resposta. Para o resto, continua sem internet. */
-async function answer({ requestId, request }) {
-  const reply = (type, body, status = 200) => device.send('Fetch.fulfillRequest', {
-    requestId, responseCode: status, body: Buffer.from(body).toString('base64'),
-    responseHeaders: Object.entries({ ...HEADERS, 'content-type': type }).map(([name, value]) => ({ name, value })),
-  });
-  if (request.method === 'OPTIONS') return reply('text/plain', '', 204);
-  const cards = (all) => reply('application/json', JSON.stringify({ object: 'list', data: all.map(cardOf), not_found: [], has_more: false }));
-  const url = new URL(request.url);
-  if (url.host === 'cards.scryfall.io') return reply('image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680" fill="#357"/></svg>');
-  const asked = url.pathname === '/cards/collection' && request.postData ? JSON.parse(request.postData).identifiers : [];
-  if (asked.length === 1 && asked[0].name?.toLowerCase() === PRINTED.toLowerCase()) {
-    net.names += 1;
-    return cards([OWN]);
-  }
-  if (url.pathname === '/cards/search' && url.searchParams.get('q').includes(`oracleid:${ORACLE}`) && url.searchParams.get('unique') === 'prints') {
-    net.editions += 1;
-    return cards([ONLY_FOIL, OTHER_SET, OWN]);
-  }
-  // As fichas que o aplicativo pede por trás são pelo id.
-  if (!asked.length || !asked.every(({ id }) => id)) net.unknown.push(`${request.method} ${request.url} ${request.postData ?? ''}`);
-  return device.send('Fetch.failRequest', { requestId, errorReason: 'InternetDisconnected' });
-}
-device.listeners.add(({ method, params }) => {
-  // Fechado o aplicativo, o pedido que ficou não é de ninguém.
-  if (method === 'Fetch.requestPaused') answer(params).catch((error) => console.log(`  rede de mentira: ${error.message}`));
-});
-/** Escolhe numa das listas da janela, a da edição ou a do acabamento. */
-const select = (label, text) => run(`(() => {
-  const list = [...top().querySelectorAll('.field-label')].find((one) => one.querySelector('span').textContent === ${JSON.stringify(label)}).querySelector('select');
-  const at = [...list.options].findIndex((one) => one.text.includes(${JSON.stringify(text)}));
-  if (at < 0) throw new Error(${JSON.stringify(`sem "${text}" em "${label}"`)} + ': ' + [...list.options].map((one) => one.text).join(', '));
-  list.selectedIndex = at;
-  list.dispatchEvent(new Event('change', { bubbles: true }));
-  return true;
-})()`);
+const net = fakeNet([{ name: PRINTED, oracle: ORACLE, editions: [ONLY_FOIL, OTHER_SET, OWN] }]);
 
 await prove(out, apart({
   'o arquivo entra pela tela': () => {
@@ -362,7 +306,7 @@ await prove(out, apart({
     const labels = new Map([OTHER_SET, ONLY_FOIL].map(({ id, set, collector_number }) => [id, `${set.toUpperCase()} ${collector_number}`]));
     const plain = (rows) => rows.map((row) => (row.name === PRINTED ? { ...row, oracle_id: null } : row));
     await enter(HOME);
-    await device.send('Fetch.enable', { patterns: [{ urlPattern: 'https://api.scryfall.com/*' }, { urlPattern: 'https://cards.scryfall.io/*' }] });
+    await net.connect();
     const { rows: before } = bank();
     const row = find(before, PRINTED);
     const lists = async (rows) => {
@@ -398,8 +342,79 @@ await prove(out, apart({
     await openCard(row);
     await goes('uma', 'BRI 88', 'Esta edição não existe em comum: a carta passa a Foil.', 1, `${PRINTED}, 1 cópia: agora BRI 88, Foil`, splitOff(before, row, 1, { printing_id: ONLY_FOIL.id, finish: 'foil' }));
     await goes('todas', 'ALT 77', '', 0, `${PRINTED}: agora ALT 77, comum`, withRow(before, row, { printing_id: OTHER_SET.id }));
-    if (net.unknown.length) throw new Error(`pedidos que a rede de mentira não conhece: ${[...new Set(net.unknown)].slice(0, 3).join(' ; ')}`);
-    return `${net.names} pedidos do nome e ${net.editions} das edições; 1 de 3 foi para a BRI 88 em Foil, e as 3 para a ALT 77`;
+    net.isKnown();
+    return `${net.counts.names} pedidos do nome e ${net.counts.editions} das edições; 1 de 3 foi para a BRI 88 em Foil, e as 3 para a ALT 77`;
+  },
+  'toques em dobro em "Editar", na carta e na seleção: só abre, e nada é escolhido': async () => {
+    await enter(HOME);
+    await openCard(LARGE);
+    await sleep(SETTLES);
+    const onCard = await opensCalm([['"Editar", na carta', `button('Editar')`]]);
+    await enter(HOME);
+    await pick(LARGE);
+    await sleep(SETTLES);
+    return `${onCard}; ${await opensCalm([['"Editar", na seleção', `button('Editar')`]])}`;
+  },
+  'toques seguidos em "Edição" não abrem a lista que a janela põe no mesmo ponto': async () => {
+    const [notes, wrong] = [[], []];
+    await enter(HOME);
+    await net.connect();
+    const { rows: before } = bank();
+    await openCard(find(before, PRINTED));
+    await openEdit();
+    const box = (find) => run(`(({ left, top, right, bottom }) => [left, top, right, bottom])((${find}).getBoundingClientRect())`);
+    const list = `top().querySelector('.field-label select')`;
+    const menu = await box(inMenu('Edição'));
+    await touch('"Edição"', inMenu('Edição'));
+    const isReady = () => until('as edições não vieram', () => run(`${list}?.options.length === 3`), 20_000).catch(async (error) => {
+      throw new Error(`${error.message}. Aberto: ${await windows()}: ${(await says()).slice(0, 300)}. Até aqui: ${[...wrong, ...notes].join('; ')}`);
+    });
+    await isReady();
+    await sleep(SETTLES);
+    const lists = await run(`[...top().querySelectorAll('.field-label')].map((one) => ({ label: one.querySelector('span').textContent, box: (({ left, top, right, bottom }) => [left, top, right, bottom])(one.querySelector('select').getBoundingClientRect()) }))`);
+    const chosen = () => run(`[...top().querySelectorAll('.field-label')].map((one) => one.querySelector('select').selectedOptions[0].text).join(' | ')`);
+    const defaults = await chosen();
+    const pairs = lists.flatMap(({ label, box: over }) => {
+      const [x, y, right, bottom] = [Math.max(menu[0], over[0]), Math.max(menu[1], over[1]), Math.min(menu[2], over[2]), Math.min(menu[3], over[3])];
+      return right - x > 8 && bottom - y > 8 ? [{ label, at: [(x + right) / 2, (y + bottom) / 2] }] : [];
+    });
+    await touchButton('Cancelar');
+    await isShut();
+    if (!pairs.length) throw new device.Unproven(`"Edição" fica de ${menu.map(Math.round).join(',')}, e as listas em ${lists.map(({ label, box: at }) => `${label} ${at.map(Math.round).join(',')}`).join(' e ')}`);
+    for (const { label, at } of pairs) {
+      for (const [times, pause] of [[2, 0], [2, 0.08], [2, 0.15], [2, 0.25], [3, 0.12], [3, 0.2]]) {
+        await sleep(SETTLES);
+        await openEdit();
+        const { note, isListOpen, own } = await tapOnList(`onde fica "${label}"`, toScreen(...at), times, pause);
+        const bad = [];
+        if (isListOpen) {
+          bad.push('a lista do Android abriu');
+          await shot('sobrou-na-edicao');
+          await closeList(own);
+        }
+        if (await isSheetOpen()) {
+          await isReady();
+          if ((await chosen()) !== defaults) {
+            bad.push(`a janela ficou com ${await chosen()}`);
+            await shot('mudou-na-edicao');
+          }
+        } else {
+          bad.push(`a janela fechou, e ficou aberto "${await windows()}"`);
+          await shot('fechou-a-edicao');
+        }
+        if (bad.length) wrong.push(`${note}: ${bad.join('; ')}`);
+        else notes.push(note);
+        if (await isSheetOpen()) {
+          await touchButton('Cancelar');
+          await isShut();
+        }
+        if (!(await dialogs())) await openCard(find(before, PRINTED));
+      }
+    }
+    const plain = (rows) => rows.map((row) => ({ ...row, oracle_id: null }));
+    sameRows('no fim', plain(bank().rows), plain(before));
+    if (wrong.length) throw new Error(`${wrong.join('. ')}. Certos: ${notes.join('; ') || 'nenhum'}`);
+    return notes.join('; ');
   },
   'a janela com o teclado aberto e com o aparelho girado': restoring(() => windowFits('1.0')),
   'e também com a letra 2,0': restoring(() => windowFits('2.0')),
