@@ -247,6 +247,25 @@ fn removed_content_is_scanned_for_terms_only() {
 }
 
 #[test]
+fn guildpact_line_removed_later_passes_only_in_its_file() {
+    let repo = Repo::new("guildpact");
+    let folder = "crates/grimorio-index/src";
+    let line = concat!("    (\"g", "pt\", 165),\n");
+    let list = format!("{folder}/totals.rs");
+    std::fs::create_dir_all(repo.root.join(folder)).unwrap();
+    repo.add_and_remove(&list, line.as_bytes());
+    let (ok, output) = repo.scan();
+    assert!(ok, "{output}");
+
+    // Outro conteúdo: o histórico traz um nome só por conteúdo. E o git apagou a
+    // pasta, que ficou vazia.
+    std::fs::create_dir_all(repo.root.join(folder)).unwrap();
+    let other = format!("{folder}/outro.rs");
+    repo.add_and_remove(&other, format!("// Outra lista\n{line}").as_bytes());
+    repo.assert_caught(&[&format!("{other} (histórico, objeto ")]);
+}
+
+#[test]
 fn shallow_clone_is_refused() {
     let repo = Repo::new("raso");
     repo.write("segundo.md", b"Texto limpo.\n");

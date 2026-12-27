@@ -63,6 +63,14 @@ const CARD_NAMES: &[&str] = &[
     "misanthropic-guide",
 ];
 
+/// O código de Guildpact é um termo proibido. Passa só esta linha da lista de
+/// totais das coleções, escrita exatamente assim, e só no conteúdo deste
+/// arquivo, de agora ou do histórico.
+const GUILDPACT: (&str, &str) = (
+    "crates/grimorio-index/src/totals.rs",
+    concat!("(\"g", "pt\", 165)"),
+);
+
 const EM_DASH: char = '\u{2014}';
 
 /// Um achado: onde e o quê.
@@ -178,18 +186,23 @@ fn decode(bytes: &[u8]) -> Content {
     Content::Utf16(chars.collect())
 }
 
-/// Prepara o conteúdo de um arquivo para a busca: minúsculas e sem os nomes de
-/// carta, que passam. Sem os NUL, o UTF-16 sem BOM também vira texto procurável.
-fn searchable(text: &str) -> String {
-    let text = text.replace('\0', "").to_lowercase();
+/// Prepara o conteúdo do arquivo `path` para a busca: minúsculas e sem o que
+/// passa, os nomes de carta e a linha de Guildpact. Sem os NUL, o UTF-16 sem BOM
+/// também vira texto procurável.
+fn searchable(path: &str, text: &str) -> String {
+    let mut text = text.replace('\0', "");
+    let (file, line) = GUILDPACT;
+    if path == file {
+        text = text.replace(line, " ");
+    }
     CARD_NAMES
         .iter()
-        .fold(text, |text, name| text.replace(name, " "))
+        .fold(text.to_lowercase(), |text, name| text.replace(name, " "))
 }
 
 /// Marcadores procurados direto nos bytes.
-fn binary_terms(place: &str, bytes: &[u8]) -> Vec<Finding> {
-    let text = searchable(&String::from_utf8_lossy(bytes));
+fn binary_terms(place: &str, path: &str, bytes: &[u8]) -> Vec<Finding> {
+    let text = searchable(path, &String::from_utf8_lossy(bytes));
     BINARY_MARKERS
         .iter()
         .filter(|m| text.contains(**m))
@@ -197,20 +210,22 @@ fn binary_terms(place: &str, bytes: &[u8]) -> Vec<Finding> {
         .collect()
 }
 
-/// Termos proibidos no conteúdo de um arquivo, em qualquer codificação.
-fn content_terms(place: &str, bytes: &[u8]) -> Vec<Finding> {
+/// Termos proibidos no conteúdo do arquivo `path`, em qualquer codificação.
+fn content_terms(place: &str, path: &str, bytes: &[u8]) -> Vec<Finding> {
     match decode(bytes) {
-        Content::Text(text) | Content::OtherEncoding(text) => scan_terms(place, &searchable(&text)),
+        Content::Text(text) | Content::OtherEncoding(text) => {
+            scan_terms(place, &searchable(path, &text))
+        }
         Content::Utf16(text) => {
-            let mut found = scan_terms(place, &searchable(&text));
-            for finding in binary_terms(place, bytes) {
+            let mut found = scan_terms(place, &searchable(path, &text));
+            for finding in binary_terms(place, path, bytes) {
                 if !found.contains(&finding) {
                     found.push(finding);
                 }
             }
             found
         }
-        Content::Binary => binary_terms(place, bytes),
+        Content::Binary => binary_terms(place, path, bytes),
     }
 }
 
@@ -218,7 +233,7 @@ fn content_terms(place: &str, bytes: &[u8]) -> Vec<Finding> {
 fn scan_file(path: &str, bytes: &[u8]) -> Vec<Finding> {
     let mut found = scan_text(&format!("{path} (nome)"), path);
     found.extend(forbidden_file(path).map(|why| Finding::new(path, why)));
-    found.extend(content_terms(path, bytes));
+    found.extend(content_terms(path, path, bytes));
     match decode(bytes) {
         Content::Text(text) | Content::Utf16(text) if text.contains(EM_DASH) => {
             found.push(Finding::new(path, "travessão"));
@@ -393,7 +408,7 @@ fn scan_repo(root: &Path) -> Result<Report, String> {
         if kind == "blob" {
             let short = id.get(..10).unwrap_or(id);
             let place = format!("{} (histórico, objeto {short})", past[id]);
-            found.extend(content_terms(&place, bytes));
+            found.extend(content_terms(&place, past[id], bytes));
             past_blobs += 1;
         }
     })?;
@@ -544,6 +559,56 @@ mod tests {
             scan_file("a.json", concat!("co", "dex").as_bytes()).len(),
             1
         );
+    }
+
+    #[test]
+    fn guildpact_passes_only_in_its_exact_line_of_its_file() {
+        // Escritos à parte da constante: mudar um deles lá quebra este teste.
+        let file = "crates/grimorio-index/src/totals.rs";
+        let code = concat!("g", "pt");
+        let line = format!("(\"{code}\", 165)");
+        let list = |line: &str| format!("    (\"dis\", 180),\n    {line},\n");
+        let caught = [format!("termo proibido \"{code}\"")];
+        assert_eq!(scan_file(file, list(&line).as_bytes()), []);
+
+        for other in [
+            format!("(\"{code}\", 166)"),
+            format!("(\"{code}\", 1650)"),
+            format!("(\"{code}\",165)"),
+            format!("\"{code}\", 165"),
+            format!("(\"{code}\")"),
+            line.to_uppercase(),
+            code.to_string(),
+            format!("{line}, // {code}"),
+        ] {
+            let found = scan_file(file, list(&other).as_bytes());
+            assert_eq!(whats(&found), caught, "{other}");
+        }
+        for path in [
+            "crates/grimorio-index/src/prints.rs",
+            "crates/grimorio-store/src/totals.rs",
+            "crates/grimorio-index/src/totals.rs.md",
+            "x/crates/grimorio-index/src/totals.rs",
+            "totals.rs",
+        ] {
+            let found = scan_file(path, list(&line).as_bytes());
+            assert_eq!(whats(&found), caught, "{path}");
+        }
+        // Os outros termos continuam barrados no mesmo arquivo.
+        let other = format!("{line}, {}", concat!("Open", "AI"));
+        assert_eq!(scan_file(file, other.as_bytes()).len(), 1);
+
+        // Mensagem, autor e committer de commit, e nome de arquivo.
+        let ok = "Fulana <f@exemplo.com>";
+        for entry in [
+            format!("0123456789abcdef\n{line} <f@exemplo.com>\n{ok}\nAjuste"),
+            format!("0123456789abcdef\n{ok}\n{line} <f@exemplo.com>\nAjuste"),
+            format!("0123456789abcdef\n{ok}\n{ok}\n{file}: {line}"),
+        ] {
+            assert_eq!(whats(&scan_commit(&entry)), caught, "{entry}");
+        }
+        assert_eq!(whats(&scan_file(&line, b"")), caught);
+        assert_eq!(whats(&scan_past_name(&line)), caught);
     }
 
     #[test]
