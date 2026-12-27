@@ -12,10 +12,10 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  BAR, HOME, NEW, PLACES, RHYTHMS, SETTLES, aim, bank, bring, calibrate, clickTimes, closeList, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
+  BAR, HOME, NEW, PLACES, RHYTHMS, SETTLES, aim, bank, bring, calibrate, clickTimes, closeList, countTaps, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
 } from './app-owned.mjs';
 
-const { apart, ask, back, dialogs, prove, run, shell, shot, stop, until } = device;
+const { apart, ask, back, dialogs, path, prove, run, shell, shot, stop, until } = device;
 const [apk, out] = process.argv.slice(2);
 const FILE = 'ensaio-adicionar.db';
 
@@ -500,10 +500,32 @@ await prove(out, apart({
   },
   'o "+" tocado em dobro abre uma busca, e ela fica aberta': async () => {
     const notes = [];
-    for (const [times, pause] of RHYTHMS) {
+    for (const [times, pause] of [...RHYTHMS, [2, 0.08], [2, 0.23], [2, 0.44]]) {
       await enter(HOME);
-      notes.push(await measured('"+"', await aim('"+"', `button('Adicionar carta')`), times, pause));
-      same(`${notes.at(-1)}, as janelas`, await windows(), 'Adicionar carta');
+      const [{ rows: before }, page] = [bank(), await path()];
+      const spot = await aim('"+"', `button('Adicionar carta')`);
+      await countTaps();
+      tapAt(spot, times, pause);
+      await sleep(3_000);
+      // O teclado sobe na primeira abertura, e o toque que cai junto com ele pode não chegar à página.
+      const taps = await run('taps');
+      const what = `"+", ${times} toques, ${pause * 1_000} ms entre eles, ${taps.length} na página${taps.length > 1 ? ` em ${taps.at(-1) - taps[0]} ms` : ''}`;
+      notes.push(what);
+      if (!taps.length) throw new device.Unproven(`${what}: nenhum toque chegou`);
+      same(`${what}, as janelas`, await windows(), 'Adicionar carta');
+      same(`${what}, o foco no campo do nome`, await run(`document.activeElement === ${FIELD}`), true);
+      same(`${what}, o campo`, await run(`${FIELD}.value`), '');
+      // O primeiro Voltar pode só baixar o teclado.
+      const isUp = /mInputShown=true/.test(shell('dumpsys input_method'));
+      back();
+      await sleep(1_200);
+      if (isUp && (await dialogs())) {
+        back();
+        await sleep(1_200);
+      }
+      same(`${what}, as janelas depois do Voltar`, await dialogs(), 0);
+      same(`${what}, a página depois do Voltar`, await path(), page);
+      sameRows(what, bank().rows, before);
     }
     return notes.join('; ');
   },

@@ -275,10 +275,11 @@ await prove(out, apart({
     }
     return notes.join('; ');
   },
-  'na primeira abertura, o foco entra na janela, no mesmo lugar da segunda, e o teclado só abre onde já abria': async () => {
+  'na primeira abertura, o foco entra na janela, no mesmo lugar da segunda, e o teclado só abre em "Adicionar carta"': async () => {
     const [notes, wrong] = [[], []];
     const card = nameOf(25);
-    for (const [label, title, isOnTheCard] of [['Exportar', 'Exportar'], ['Adicionar carta', 'Adicionar carta'], ['Mover', `Mover ${card}`, true], ['Editar', `Editar ${card}`, true]]) {
+    // Só em "Adicionar carta" a primeira coisa é escrever, e o teclado abre sozinho.
+    for (const [label, title, keyboard, isOnTheCard] of [['Exportar', 'Exportar', 'fechado'], ['Adicionar carta', 'Adicionar carta', 'aberto'], ['Mover', `Mover ${card}`, 'fechado', true], ['Editar', `Editar ${card}`, 'fechado', true]]) {
       // O aplicativo recém-aberto ainda não tem o pedaço de código da janela.
       await enter(HOME);
       if (isOnTheCard) {
@@ -306,7 +307,7 @@ await prove(out, apart({
         await sleep(SETTLES);
       }
       const note = `"${label}": ${seen[0] === seen[1] ? `${seen[0]}, nas duas` : `na primeira, ${seen[0]}; na segunda, ${seen[1]}`}`;
-      (seen[0] === seen[1] && seen[0].startsWith('dentro') ? notes : wrong).push(note);
+      (seen[0] === seen[1] && seen[0].startsWith('dentro') && seen[0].endsWith(`teclado ${keyboard}`) ? notes : wrong).push(note);
     }
     if (wrong.length) throw new Error(`${wrong.join('. ')}. Certos: ${notes.join('. ') || 'nenhum'}`);
     return notes.join('. ');
