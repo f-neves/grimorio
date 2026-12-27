@@ -9,7 +9,7 @@ use leptos::prelude::*;
 use super::{
     Asked, Entered, Out, Question,
     batch::{Block, ENGLISH, choices, other_finishes},
-    steady::{Act, steady, steady_button},
+    steady::{Act, moved, steady, steady_button},
     view::{Desk, code, finish_name, lang_name, year},
 };
 use crate::images::{SMALL, card_image};
@@ -18,6 +18,8 @@ use crate::images::{SMALL, card_image};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Wide {
     pub(super) no: u64,
+    /// O nome em inglês.
+    pub(super) name: String,
     /// `None` enquanto se procura. O erro já vem escrito.
     pub(super) found: Option<Result<Vec<Print>, String>>,
 }
@@ -33,7 +35,8 @@ pub(super) struct Shown {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum What {
     Ask(Question),
-    Block(Block),
+    /// Com `true`, o que se quer é corrigir, e não tirar.
+    Block(Block, bool),
     /// Com o idioma lido, que passa para a edição escolhida, e o que já entrou.
     Wide(Wide, Option<String>, Option<Box<Entered>>),
 }
@@ -56,7 +59,7 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
         }
         let entry = batch.get(batch.asking()?)?;
         let what = match (entry.block, entry.question()) {
-            (Some(block), _) => What::Block(block),
+            (Some(block), _) => What::Block(block, entry.copies > 0),
             (None, question) => What::Ask(question?.clone()),
         };
         Some(Shown {
@@ -92,7 +95,26 @@ fn place(desk: Desk, no: u64) -> impl IntoView {
             None => format!("A {place}ª desta leva."),
         })
     };
-    view! { <p class="scan-place">{text}</p> }
+    // A pergunta que não ficou guardada some se o aplicativo fechar.
+    let trouble = Memo::new(move |_| {
+        let batch = desk.batch.read();
+        let entry = batch.get(no)?;
+        let error = entry.error.as_ref()?;
+        Some(format!(
+            "{} {}",
+            entry.trouble(),
+            desk.access.explain(error)
+        ))
+    });
+    Effect::new(move |_| {
+        // O aviso empurra os botões.
+        trouble.track();
+        moved();
+    });
+    view! {
+        <p class="scan-place">{text}</p>
+        <p>{trouble}</p>
+    }
 }
 
 fn frame(title: String, text: AnyView, options: AnyView, buttons: Vec<AnyView>) -> AnyView {
@@ -112,10 +134,10 @@ fn frame(title: String, text: AnyView, options: AnyView, buttons: Vec<AnyView>) 
 pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
     let Shown { no, name, what } = shown;
     match what {
-        What::Block(block) => blocked(desk, no, name, block),
+        What::Block(block, is_fix) => blocked(desk, no, name, block, is_fix),
         What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_deref()),
         What::Ask(asked) => match asked.asked {
-            Asked::Again { times } => again(desk, no, name, times),
+            Asked::Again { times } => again(desk, no, name, times, asked.lang.as_deref()),
             Asked::Finish => finish(desk, no, name, &asked),
             Asked::Edition | Asked::Token => edition(desk, no, name.as_deref(), &asked),
         },
@@ -127,7 +149,7 @@ fn named(name: Option<String>) -> String {
 }
 
 /// A linha da coleção de onde tirar foi mexida por fora da leva.
-fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block) -> AnyView {
+fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block, is_fix: bool) -> AnyView {
     let name = named(name);
     let text = match block {
         Block::Touched(copies) => format!(
@@ -138,7 +160,10 @@ fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block) -> AnyView {
         }
     };
     let buttons = match block {
-        Block::Touched(_) => button(desk, no, Act::TakeAnyway, None),
+        Block::Touched(_) => {
+            let label = is_fix.then(|| "Corrigir assim mesmo".to_owned());
+            button(desk, no, Act::TakeAnyway, label)
+        }
         Block::Gone => button(desk, no, Act::TakeAnyway, Some("Acertar a leva".to_owned())),
     };
     let buttons = vec![buttons, button(desk, no, Act::LeaveIt, None)];
@@ -151,7 +176,7 @@ fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block) -> AnyView {
     )
 }
 
-fn again(desk: Desk, no: u64, name: Option<String>, times: u32) -> AnyView {
+fn again(desk: Desk, no: u64, name: Option<String>, times: u32, lang: Option<&str>) -> AnyView {
     let name = named(name);
     let (title, ask) = if times == 1 {
         (format!("Vi {name} outra vez."), "É outra cópia?")
@@ -174,7 +199,11 @@ fn again(desk: Desk, no: u64, name: Option<String>, times: u32) -> AnyView {
             (0..=times).map(|copies| button(desk, no, Act::Again(copies), Some(label(copies))));
         each.collect()
     };
+    // Noutro idioma, costuma ser outra.
+    let lang = lang.filter(|lang| *lang != ENGLISH);
+    let lang = lang.map(|lang| view! { <p>{format!("Esta é em {}.", lang_name(lang))}</p> });
     let text = view! {
+        {lang}
         <p>{ask}</p>
         {place(desk, no)}
         <p class="scan-place">"Pode seguir com a próxima: esta pergunta espera."</p>
@@ -196,7 +225,7 @@ fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyVie
         button(
             desk,
             no,
-            Act::Pick(Box::new(entered)),
+            Act::PickFinish(Box::new(entered)),
             Some(label.to_owned()),
         )
     });
@@ -264,7 +293,7 @@ fn every_print(
     lang: Option<String>,
     entered: Option<&Entered>,
 ) -> AnyView {
-    let Wide { no, found } = wide;
+    let Wide { no, found, .. } = wide;
     let title = format!("{}: todas as edições", named(name));
     let mut buttons = vec![button(desk, no, Act::Back, None)];
     let finish = entered.map(|entered| entered.finish);
@@ -272,7 +301,7 @@ fn every_print(
     let others = entered.map_or_default(other_finishes);
     buttons.extend(others.into_iter().map(|other| {
         let label = format!("É {}", finish_name(other.finish));
-        button(desk, no, Act::Pick(Box::new(other)), Some(label))
+        button(desk, no, Act::PickFinish(Box::new(other)), Some(label))
     }));
     let (text, options) = match found {
         None => ("Procurando…".to_owned(), ().into_any()),

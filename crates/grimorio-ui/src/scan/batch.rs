@@ -1,7 +1,7 @@
 //! A leva: as cartas que passaram pela câmera, na ordem, o que houve com cada uma e a fila do que
 //! se pergunta. Nada aqui toca na página.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, mem};
 
 use grimorio_core::{
     csv::CardFinish,
@@ -110,7 +110,8 @@ impl Entry {
     }
 
     pub(super) fn is_settled(&self) -> bool {
-        self.lost.is_none() && self.stored == self.wanted()
+        // Com um pedido a caminho, o que o banco tem ainda vai mudar.
+        self.writing.is_none() && self.lost.is_none() && self.stored == self.wanted()
     }
 
     pub(super) fn is_writing(&self) -> bool {
@@ -155,6 +156,13 @@ impl Entry {
     }
 }
 
+/// Terminar a leva, que é do banco: a tela pode fechar antes da resposta.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum End {
+    Waiting,
+    Failed(StoreError),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Batch {
     /// Vazio enquanto o banco não a entregou.
@@ -163,6 +171,8 @@ pub(crate) struct Batch {
     base: u64,
     /// Em ordem de número.
     entries: Vec<Entry>,
+    /// O fim que se pediu ao banco.
+    end: Option<End>,
     /// O que espera a pessoa, na ordem em que se pergunta. A primeira está na tela, e só sai
     /// respondida ou deixada para depois.
     queue: Vec<u64>,
@@ -171,10 +181,6 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
-    pub(super) fn id(&self) -> &str {
-        &self.id
-    }
-
     pub(super) fn is_loaded(&self) -> bool {
         !self.id.is_empty()
     }
@@ -278,10 +284,10 @@ impl Batch {
         self.queue.len()
     }
 
-    /// Quantas cartas pedem algo e não estão na fila: as que falharam e as que não se leram.
+    /// Quantas cartas pedem algo além de resposta: as que não se gravaram e as que não se leram.
     pub(super) fn problem_count(&self) -> usize {
         let open = self.entries.iter();
-        open.filter(|entry| entry.needs_care() && !entry.asks())
+        open.filter(|entry| entry.error.is_some() || entry.needs_care() && !entry.asks())
             .count()
     }
 
@@ -341,6 +347,43 @@ impl Batch {
         let is_done =
             |entry: &Entry| entry.state.is_some() && entry.is_settled() && !entry.needs_care();
         !self.entries.is_empty() && self.entries.iter().all(is_done)
+    }
+
+    /// Daqui até a resposta, nada muda nela.
+    pub(super) fn begin_end(&mut self) -> Option<String> {
+        if self.is_ending() || !self.can_finish() {
+            return None;
+        }
+        self.end = Some(End::Waiting);
+        Some(self.id.clone())
+    }
+
+    pub(super) fn is_ending(&self) -> bool {
+        self.end == Some(End::Waiting)
+    }
+
+    /// Por que não terminou.
+    pub(super) fn end_error(&self) -> Option<&StoreError> {
+        match &self.end {
+            Some(End::Failed(error)) => Some(error),
+            _ => None,
+        }
+    }
+
+    pub(super) fn forget_end_error(&mut self) {
+        self.end.take_if(|end| *end != End::Waiting);
+    }
+
+    /// A resposta do fim desta leva. Diz se ela terminou: a de outra não toca nesta.
+    pub(super) fn ended(&mut self, id: &str, answer: Result<(), StoreError>) -> bool {
+        if self.id != id || !self.is_ending() {
+            return false;
+        }
+        match answer {
+            Ok(()) => *self = Self::default(),
+            Err(error) => self.end = Some(End::Failed(error)),
+        }
+        !self.is_loaded()
     }
 
     /// O leitor conta do 1, e a leitura que só repetiu uma pergunta já está nela.
@@ -432,13 +475,17 @@ impl Batch {
         let after = after.iter().find(is_seen);
         let is_repeat = |other: &Entry, new: &Entered| {
             let question = other.question();
-            let is_again = question.is_some_and(|old| matches!(old.asked, Asked::Again { .. }));
-            let print = question.and_then(|old| old.prints.first());
-            is_again && print.is_some_and(|print| is_same_print(print, &new.print))
+            let old = question.filter(|old| matches!(old.asked, Asked::Again { .. }));
+            // A resposta dela vale para as duas: têm de entrar iguais.
+            let old = old.and_then(|old| choices(old).into_iter().next());
+            old.is_some_and(|old| is_equal(&old, new))
         };
+        // O banco já pode ter esta como pergunta, e ela voltaria de lá: segue por si.
+        let entry = &self.entries[at];
+        let is_stored = entry.stored.is_some() || entry.lost.is_some() || entry.is_writing();
         match state {
             CardState::In(new) => {
-                if let Some(other) = before.filter(|other| is_repeat(other, new)) {
+                if let Some(other) = before.filter(|other| !is_stored && is_repeat(other, new)) {
                     let twin = other.no;
                     if let Some(CardState::Ask(old)) = self
                         .get_mut(twin)
@@ -454,11 +501,10 @@ impl Batch {
                 // depois que já pergunta por esta é que é a repetida.
                 let is_twin = |other: &Entry| match &other.state {
                     Some(CardState::In(old)) => is_like(old, new),
-                    Some(CardState::Ask(_)) | None => {
-                        other.name.as_deref() == name && !is_repeat(other, new)
-                    }
+                    Some(CardState::Ask(_)) | None => other.name.as_deref() == name,
                     Some(_) => false,
                 };
+                let after = after.filter(|other| !is_repeat(other, new));
                 if before.is_some_and(is_twin) || after.is_some_and(is_twin) {
                     *state = again(new);
                 }
@@ -499,8 +545,8 @@ impl Batch {
     }
 
     /// A pessoa escolheu a edição: responde à pergunta, ou corrige a que já entrou, com as mesmas
-    /// cópias.
-    pub(super) fn pick(&mut self, no: u64, entered: Entered) {
+    /// cópias. `is_finish_said`: foi o acabamento que ela disse, e não só a edição.
+    pub(super) fn pick(&mut self, no: u64, entered: Entered, is_finish_said: bool) {
         let Some(entry) = self.get_mut(no) else {
             return;
         };
@@ -508,15 +554,9 @@ impl Batch {
         entry.name = Some(entered.print.name.clone());
         let finishes = finishes(&entered.print);
         let is_common = finishes.contains(&CardFinish::Nonfoil);
-        let is_open = entry.question().is_some_and(|question| {
-            // Foi o acabamento que a pessoa acabou de dizer?
-            let is_said = question.asked == Asked::Finish
-                && question
-                    .prints
-                    .iter()
-                    .any(|print| is_same_print(print, &entered.print));
-            !is_said && (question.maybe_foil || !is_common)
-        });
+        let is_open = entry
+            .question()
+            .is_some_and(|question| !is_finish_said && (question.maybe_foil || !is_common));
         if is_open && finishes.len() > 1 {
             // Falta a outra metade: a estrela lida não se cala.
             let mut finish = question(Asked::Finish, vec![entered.print]);
@@ -585,6 +625,8 @@ impl Batch {
             return None;
         }
         entry.error = None;
+        // A permissão é para este pedido, e o seguinte pergunta de novo.
+        let take_anyway = mem::take(&mut entry.take_anyway);
         if entry.is_settled() {
             return None;
         }
@@ -596,7 +638,7 @@ impl Batch {
             no,
             rev: entry.rev,
             card,
-            take_anyway: entry.take_anyway,
+            take_anyway,
         })
     }
 
@@ -613,7 +655,6 @@ impl Batch {
                 entry.rev = rev;
                 entry.stored = Some(sent);
                 entry.lost = None;
-                entry.take_anyway = false;
                 !entry.is_settled()
             }
             Ok(Kept::Outdated(kept)) => {
@@ -670,6 +711,12 @@ fn is_same_print(one: &Print, other: &Print) -> bool {
 
 fn is_like(one: &Entered, other: &Entered) -> bool {
     is_same_print(&one.print, &other.print)
+}
+
+/// As duas entram na mesma linha da coleção? O idioma que não se leu é o inglês.
+fn is_equal(one: &Entered, other: &Entered) -> bool {
+    let lang = |entered: &Entered| entered.lang.clone().unwrap_or_else(|| ENGLISH.to_owned());
+    is_like(one, other) && one.finish == other.finish && lang(one) == lang(other)
 }
 
 fn again(entered: &Entered) -> CardState {

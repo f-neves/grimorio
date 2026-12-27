@@ -85,7 +85,8 @@ fn pick(batch: &mut Batch, no: u64, at: usize) {
         .and_then(|entry| entry.question())
         .map(choices);
     let chosen = options.and_then(|options| options.into_iter().nth(at));
-    batch.pick(no, chosen.expect("a opção"));
+    let is_finish = asked(batch, no) == Some(&Asked::Finish);
+    batch.pick(no, chosen.expect("a opção"), is_finish);
 }
 
 #[test]
@@ -383,7 +384,7 @@ fn a_correction_keeps_the_copies_and_what_was_read() {
         other.print = print("Raposa", "149");
         other
     });
-    batch.pick(1, other.expect("a edição"));
+    batch.pick(1, other.expect("a edição"), false);
     let ask = batch.next_write(1).expect("o pedido");
     assert_eq!(ask.card.copies, 2);
     let auto = ask.card.auto.map(|auto| auto.print.number);
@@ -474,14 +475,14 @@ fn another_edition_asks_the_finish_again() {
         choices(&question).remove(0)
     };
     // A estrela lida vale para a edição que a pessoa escolheu.
-    batch.pick(1, other(&[CardFinish::Nonfoil, CardFinish::Foil]));
+    batch.pick(1, other(&[CardFinish::Nonfoil, CardFinish::Foil]), false);
     assert_eq!(asked(&batch, 1), Some(&Asked::Finish));
     pick(&mut batch, 1, 1);
     let finish = batch.get(1).and_then(|entry| entry.entered());
     assert_eq!(finish.map(|entered| entered.finish), Some(CardFinish::Foil));
     // Sem a comum, não há acabamento que se suponha.
     batch.decide(2, doubt("Coruja"));
-    batch.pick(2, other(&[CardFinish::Foil, CardFinish::Etched]));
+    batch.pick(2, other(&[CardFinish::Foil, CardFinish::Etched]), false);
     assert_eq!(asked(&batch, 2), Some(&Asked::Finish));
 }
 
@@ -536,4 +537,161 @@ fn a_batch_ends_only_with_everything_answered_and_saved() {
     batch.drop_card(2, Out::Dropped);
     save(&mut batch, 2);
     assert!(batch.can_finish());
+}
+
+fn in_lang(mut decision: Decision, lang: &str) -> Decision {
+    if let Outcome::Enter(print) = &mut decision.outcome {
+        print.langs = ["en", "pt"]
+            .map(|lang| PrintLang {
+                lang: lang.to_owned(),
+                id: Some(lang.to_owned()),
+            })
+            .into();
+    }
+    decision.lang = Some(ReadLang {
+        lang: lang.to_owned(),
+        is_known: true,
+    });
+    decision
+}
+
+#[test]
+fn a_question_the_bank_has_is_not_merged_into_another() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    batch.decide(2, enter("Raposa", "146"));
+    batch.named(3, "Raposa".to_owned());
+    batch.gone(3);
+    save(&mut batch, 3);
+    // Guardada, ela tem de sair do banco também: pergunta por si.
+    assert_eq!(batch.decide(3, enter("Raposa", "146")), Some(3));
+    assert_eq!(asked(&batch, 2), Some(&Asked::Again { times: 1 }));
+    assert_eq!(asked(&batch, 3), Some(&Asked::Again { times: 1 }));
+    // Com o pedido ainda a caminho, também.
+    batch.named(4, "Raposa".to_owned());
+    batch.gone(4);
+    let _ = batch.next_write(4);
+    assert_eq!(batch.decide(4, enter("Raposa", "146")), Some(4));
+    // A que o banco nunca viu se junta à última.
+    assert_eq!(batch.decide(5, enter("Raposa", "146")), Some(4));
+}
+
+#[test]
+fn a_repeat_in_another_language_is_its_own_question() {
+    let mut batch = opened();
+    batch.decide(1, in_lang(enter("Raposa", "146"), "en"));
+    batch.decide(2, in_lang(enter("Raposa", "146"), "en"));
+    assert_eq!(
+        batch.decide(3, in_lang(enter("Raposa", "146"), "pt")),
+        Some(3)
+    );
+    batch.count_again(2, 1);
+    batch.count_again(3, 1);
+    let lang = |no| batch.get(no)?.entered()?.lang.clone();
+    assert_eq!(
+        [lang(2), lang(3)],
+        ["en", "pt"].map(|lang| Some(lang.to_owned()))
+    );
+    // Sem o idioma lido, vale o inglês, que é o que entraria.
+    assert_eq!(batch.decide(5, enter("Coruja", "12")), Some(5));
+    assert_eq!(
+        batch.decide(6, in_lang(enter("Coruja", "12"), "en")),
+        Some(6)
+    );
+    assert_eq!(batch.decide(7, enter("Coruja", "12")), Some(6));
+}
+
+#[test]
+fn nothing_is_settled_with_a_write_on_the_way() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    save(&mut batch, 1);
+    batch.undo(1);
+    let ask = batch.next_write(1).expect("a retirada");
+    batch.redo(1);
+    assert!(batch.get(1).is_some_and(|entry| !entry.is_settled()));
+    assert!(!batch.can_finish());
+    assert!(batch.wrote(1, Ok(Kept::Done { rev: ask.rev + 1 })));
+    assert_eq!(save(&mut batch, 1), [1]);
+    assert!(batch.can_finish());
+}
+
+#[test]
+fn the_permission_to_take_is_for_one_request() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    save(&mut batch, 1);
+    let answers = [
+        Ok(Kept::LineTouched { copies: 5 }),
+        Ok(Kept::LineGone),
+        Err(StoreError::Interrupted),
+        Err(StoreError::NoSpace),
+    ];
+    for answer in answers {
+        batch.undo(1);
+        let ask = batch.next_write(1).expect("a retirada");
+        assert!(!ask.take_anyway);
+        batch.wrote(1, Ok(Kept::LineTouched { copies: 5 }));
+        batch.unblock(1, true);
+        assert!(batch.next_write(1).is_some_and(|ask| ask.take_anyway));
+        batch.wrote(1, answer);
+        batch.unblock(1, false);
+        batch.redo(1);
+        while let Some(ask) = batch.next_write(1) {
+            assert!(!ask.take_anyway);
+            batch.wrote(1, Ok(Kept::Done { rev: ask.rev + 1 }));
+        }
+    }
+    // A que acabou não precisando de pedido nenhum também a gasta.
+    batch.undo(1);
+    let _ = batch.next_write(1);
+    batch.wrote(1, Ok(Kept::LineTouched { copies: 5 }));
+    batch.redo(1);
+    batch.unblock(1, true);
+    assert!(batch.next_write(1).is_none());
+    batch.undo(1);
+    assert!(batch.next_write(1).is_some_and(|ask| !ask.take_anyway));
+}
+
+#[test]
+fn an_old_end_does_not_touch_the_new_batch() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    save(&mut batch, 1);
+    assert_eq!(batch.begin_end().as_deref(), Some("leva"));
+    // Um pedido só, e a falha deixa a leva como estava.
+    assert_eq!(batch.begin_end(), None);
+    assert!(!batch.ended("leva", Err(StoreError::NoSpace)));
+    assert_eq!(batch.end_error(), Some(&StoreError::NoSpace));
+    assert_eq!(batch.count(), 1);
+    assert!(batch.begin_end().is_some());
+    assert!(batch.ended("leva", Ok(())));
+    batch.load(KeptBatch {
+        id: "outra".to_owned(),
+        cards: Vec::new(),
+    });
+    batch.decide(1, enter("Coruja", "12"));
+    assert!(!batch.ended("leva", Ok(())));
+    assert!(is_in(&batch, 1));
+}
+
+#[test]
+fn the_same_edition_chosen_again_still_asks_the_finish() {
+    let mut batch = opened();
+    let mut read = enter("Raposa", "146");
+    read.maybe_foil = true;
+    batch.decide(1, read);
+    assert_eq!(asked(&batch, 1), Some(&Asked::Finish));
+    let same = batch.get(1).and_then(|entry| entry.question()).map(choices);
+    let same = same
+        .and_then(|same| same.into_iter().next())
+        .expect("a edição");
+    batch.pick(1, same, false);
+    assert_eq!(asked(&batch, 1), Some(&Asked::Finish));
+    pick(&mut batch, 1, 1);
+    let finish = batch
+        .get(1)
+        .and_then(|entry| entry.entered())
+        .map(|one| one.finish);
+    assert_eq!(finish, Some(CardFinish::Foil));
 }

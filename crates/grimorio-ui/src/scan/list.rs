@@ -41,7 +41,11 @@ impl Group {
 /// O que dá para fazer com a carta.
 fn acts(entry: &Entry) -> [Option<Act>; 3] {
     if entry.block.is_some() || entry.question().is_some() {
-        return [Some(Act::Answer), None, None];
+        return [
+            Some(Act::Answer),
+            entry.error.is_some().then_some(Act::Retry),
+            None,
+        ];
     }
     let is_failed = entry.error.is_some();
     match &entry.state {
@@ -71,6 +75,9 @@ fn line(desk: Desk, no: u64) -> impl IntoView {
     };
     let button = |at: usize| {
         let offer = Memo::new(move |_| {
+            if desk.batch.read().is_ending() {
+                return None;
+            }
             let entry = entry.read();
             acts(entry.as_ref()?)[at].clone().map(|act| (no, act))
         });
@@ -126,15 +133,15 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
         format!("Leva · {}", counted(count.into(), "cópia", "cópias"))
     });
     let finish = Memo::new(move |_| {
-        let can = batch.read().can_finish() && !desk.is_ending.get();
+        let can = batch.read().can_finish() && !batch.read().is_ending();
         can.then_some((0, Act::Finish))
     });
     let why = move || {
-        if let Some(error) = desk.end_error.get() {
-            return format!("A leva não terminou. {}", desk.access.explain(&error));
-        }
         let batch = batch.read();
-        if desk.is_ending.get() {
+        if let Some(error) = batch.end_error() {
+            return format!("A leva não terminou. {}", desk.access.explain(error));
+        }
+        if batch.is_ending() {
             "Terminando…".to_owned()
         } else if batch.entries().is_empty() {
             "Nenhuma carta ainda.".to_owned()

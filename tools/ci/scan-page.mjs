@@ -1,0 +1,140 @@
+// As peças dos roteiros da câmera: as cartas inventadas, os eventos do leitor de mentira e a tela.
+import { openTab, sleep } from './chrome.mjs';
+
+/** Depois de um botão mudar, o toque só vale passado este tempo (`SETTLE_MS` da tela). */
+export const SETTLED = 550;
+
+export const print = (name, number, more = {}) => ({
+  card: 1, oracle_id: name, name, set: 'abc', number, set_name: 'Edição inventada', released_at: '2009-07-17',
+  kind: 'Regular', printed_set: 'abc', printed_number: number, printed_total: null, has_token: false,
+  has_named_token: false, titles: [], langs: [], finishes: ['Nonfoil', 'Foil'], ...more,
+});
+export const decision = (outcome, more = {}) => ({
+  outcome, why: 'FooterAndName', is_final: true, by_choice: false, lang: null, maybe_foil: false,
+  maybe_token: false, name_distance: 0, ...more,
+});
+export const enter = (name, number) => decision({ Enter: print(name, number) });
+
+export const LANG = { lang: 'pt', is_known: true };
+export const doubt = (name, ...numbers) => decision({ AskPrint: { prints: numbers.map((number) => print(name, number)), has_more: false } });
+
+const TAP = { x: 0, y: 0 };
+
+/** O que os casos fazem com a tela. */
+export async function screen(browser, origin, { storage = {}, width = 360, height = 740, letter = 1 } = {}) {
+  const set = Object.entries(storage).map(([key, value]) => `sessionStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(value)});`);
+  const tab = await openTab(browser, 'about:blank');
+  await tab.send('Runtime.enable');
+  await tab.send('Log.enable');
+  await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
+  await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await tab.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `if (!sessionStorage.length) { ${set.join(' ')} sessionStorage.setItem('prova', '1'); }
+      document.addEventListener('DOMContentLoaded', () => {
+        const style = document.createElement('style');
+        style.textContent = 'html { font-size: ${100 * letter}% }';
+        document.head.append(style);
+      });
+      globalThis.leitor = (...events) => events.forEach((event) => dispatchEvent(new CustomEvent('leitor', { detail: JSON.stringify(event) })));
+      globalThis.botao = (label, most = 'button') => [...document.querySelectorAll(most)].find((one) => one.textContent.trim() === label && !one.classList.contains('away'));
+      globalThis.linha = (name) => [...document.querySelectorAll('.scan-line')].find((one) => one.querySelector('h3').textContent === name);
+      globalThis.texto = (where) => document.querySelector(where)?.textContent.trim() ?? '';`,
+  });
+  await tab.send('Page.navigate', { url: `${origin}/camera` });
+  const t = {
+    ...tab,
+    read: (...events) => tab.run(`leitor(${events.map((event) => JSON.stringify(event)).join(', ')})`),
+    says: (what, where = '.scan-told') => tab.until(`"${what}" em ${where}`, `texto(${JSON.stringify(where)}).includes(${JSON.stringify(what)})`),
+    title: (what) => t.says(what, '.scan-title'),
+    /** O que a câmera lê, com uma pergunta embaixo. */
+    hint: (what) => t.says(what, '.scan-hint'),
+    foot: (what) => t.until(`o pé "${what}"`, `texto('.scan-count') === ${JSON.stringify(what)}`),
+    gone: (what) => tab.until(`sem ${what}`, `!document.querySelector(${JSON.stringify(what)})`),
+    set: (key, value) => tab.run(`sessionStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(value)})`),
+    async batch() {
+      return JSON.parse((await tab.run(`sessionStorage.getItem('leva-gravada')`)) ?? '{"cards":[]}');
+    },
+    /** As cópias de cada carta que entrou. */
+    async kept() {
+      const { cards } = await t.batch();
+      const entered = cards.filter(({ card }) => card.state.In);
+      return Object.fromEntries(entered.map(({ no, card }) => [`${no} ${card.name}`, card.copies]));
+    },
+    /** As que esperam resposta, no banco. */
+    async asks() {
+      return (await t.batch()).cards.filter(({ card }) => card.state.Ask).map(({ no }) => no);
+    },
+    /** Muda uma carta por fora desta tela. */
+    change: (no, copies) => tab.run(`(() => { const leva = JSON.parse(sessionStorage.getItem('leva-gravada'));
+      const one = leva.cards.find((one) => one.no === ${no}); one.rev += 5; one.card.copies = ${copies};
+      sessionStorage.setItem('leva-gravada', JSON.stringify(leva)); })()`),
+    /** No fim, as contas do pé são as do banco. */
+    async agree() {
+      const foot = await tab.run(`document.querySelector('.scan-count') ? texto('.scan-count') : null`);
+      if (foot === null || foot.includes('pendente')) return;
+      await t.will('o pé e o banco', async () => {
+        const shown = await tab.run(`[...document.querySelectorAll('.scan-count span')].map((one) => one.textContent)`.replace(/^/, 'JSON.stringify(') + ')');
+        const [count, left] = JSON.parse(shown);
+        const { cards } = await t.batch();
+        const copies = cards.reduce((sum, { card }) => sum + card.copies, 0);
+        const asks = (await t.asks()).length;
+        const words = asks ? `${asks} ${asks === 1 ? 'pergunta' : 'perguntas'}` : '';
+        return count === `Leva · ${copies}` && left === words ? 'iguais' : `pé "${count} ${left}", banco ${copies} e ${asks}`;
+      }, 'iguais');
+    },
+    /** Vai a outro endereço sem recarregar, como um toque no menu. */
+    go: (path) => tab.run(`history.pushState(null, '', '${path}'); dispatchEvent(new PopStateEvent('popstate'))`),
+    /** Uma carta como está guardada. */
+    async card(no) {
+      return (await t.batch()).cards.find((one) => one.no === no)?.card;
+    },
+    async asked() {
+      return ((await tab.run(`sessionStorage.getItem('leitor-pedidos')`)) ?? '').trim().split(' ').filter((one) => one !== 'set_area');
+    },
+    /** Espera a gravação chegar a isto. */
+    async will(what, read, expected) {
+      const until = Date.now() + 3000;
+      let got = await read();
+      while (JSON.stringify(got) !== JSON.stringify(expected) && Date.now() < until) {
+        await sleep(50);
+        got = await read();
+      }
+      same(what, got, expected);
+    },
+    async place(what) {
+      const place = JSON.parse(await tab.run(`(() => { const one = ${what}; if (!one) return 'null';
+        const { x, y, width, height } = one.getBoundingClientRect(); return JSON.stringify({ x, y, width, height }); })()`));
+      if (!place) throw new Error(`não achei ${what}`);
+      return place;
+    },
+    async down(what) {
+      await tab.run(`${what}?.scrollIntoView({ block: 'nearest' })`);
+      const { x, y, width, height } = await t.place(what);
+      Object.assign(TAP, { x: x + width / 2, y: y + height / 2 });
+      await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...TAP }] });
+    },
+    up: () => tab.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }),
+    /** Um toque, sem esperar nada antes. */
+    async quick(what) {
+      await t.down(what);
+      await t.up();
+    },
+    /** Um toque de quem viu o botão. */
+    async tap(label, most) {
+      const what = `botao(${JSON.stringify(label)}${most ? `, ${JSON.stringify(most)}` : ''})`;
+      await tab.until(`o botão ${label}`, what);
+      await sleep(SETTLED);
+      await t.quick(what);
+    },
+    async start() {
+      await t.tap('Iniciar');
+      await tab.until('a leitura', `botao('Pausar')`);
+    },
+  };
+  return t;
+}
+
+export function same(what, got, expected) {
+  const [one, other] = [JSON.stringify(got), JSON.stringify(expected)];
+  if (one !== other) throw new Error(`${what}: veio ${one}, e era ${other}`);
+}

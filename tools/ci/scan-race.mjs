@@ -1,0 +1,453 @@
+// A leva da câmera em toques e leituras sorteados, com o banco de mentira lento, com falhas e com
+// recarregar no meio. A cada passo, o que a tela diz é o que o banco tem.
+//
+// node tools/ci/scan-race.mjs <pasta> [sementes]
+//
+// A semente repete as escolhas; o tempo de cada resposta varia um pouco de uma vez para outra.
+import { errorIn, sleep, withChrome } from './chrome.mjs';
+import { SETTLED, decision, print, same, screen } from './scan-page.mjs';
+
+const [dist = 'dist', ...seeds] = process.argv.slice(2);
+const STEPS = Number(process.env.STEPS ?? 60);
+// O id curto não vira endereço de imagem: nada se pede à internet.
+const LANGS = ['en', 'pt'].map((lang) => ({ lang, id: 'x' }));
+const CARDS = [['Raposa do Vale', '146'], ['Raposa do Vale', '149'], ['Coruja do Lago', '12'], ['Lobo da Neblina', '88']];
+const PERMITS = ['Tirar assim mesmo', 'Corrigir assim mesmo', 'Acertar a leva'];
+const FINISHES = ['Comum', 'Foil', 'É foil', 'É comum'];
+
+function dice(seed) {
+  let state = seed;
+  const roll = () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return { roll, chance: (part) => roll() < part, one: (list) => list[Math.floor(roll() * list.length)] };
+}
+
+/** Roda na página, de uma vez só: nada muda no meio. */
+const LOOK = `JSON.stringify({
+  path: location.pathname,
+  foot: [...document.querySelectorAll('.scan-count span')].map((one) => one.textContent),
+  told: document.querySelector('.scan-question') ? '' : texto('.scan-told'),
+  finish: !!botao('Terminar a leva'),
+  running: !!botao('Pausar'),
+  ready: !!botao('Iniciar'),
+  buttons: [...document.querySelectorAll('.scan-page button:not(.away)')].filter((one) => one.getAttribute('aria-disabled') !== 'true').length,
+  asking: document.querySelectorAll('.scan-question button:not(.away)').length,
+  sent: JSON.parse(sessionStorage.getItem('banco-a-caminho') ?? '[]'),
+  ending: !!sessionStorage.getItem('banco-terminando'),
+  list: !!document.querySelector('.scan-list'),
+  permit: ['Tirar assim mesmo', 'Corrigir assim mesmo', 'Acertar a leva'].some((label) => botao(label)),
+  fails: sessionStorage.getItem('banco-falha') ?? '',
+  permits: Number(sessionStorage.getItem('banco-permissoes') ?? 0),
+  taps: JSON.parse(sessionStorage.getItem('toques') ?? '{}'),
+  batch: JSON.parse(sessionStorage.getItem('leva-gravada') ?? 'null'),
+})`;
+
+/** Conta os toques que chegaram a um botão, pelo que estava escrito nele. */
+const TAPS = `document.addEventListener('click', (event) => {
+  const button = event.target.closest?.('button');
+  if (!button) return;
+  const label = button.classList.contains('scan-option') ? 'opção' : button.textContent.trim();
+  const taps = JSON.parse(sessionStorage.getItem('toques') ?? '{}');
+  taps[label] = (taps[label] ?? 0) + 1;
+  sessionStorage.setItem('toques', JSON.stringify(taps));
+}, true);`;
+
+async function race(browser, origin, seed) {
+  const { roll, chance, one } = dice(seed);
+  const editions = CARDS.map(([name, number]) => print(name, number, { langs: LANGS }));
+  const t = await screen(browser, origin, { storage: { 'leitor-edicoes': JSON.stringify(editions) } });
+  await t.send('Page.addScriptToEvaluateOnNewDocument', { source: TAPS });
+  await t.run(TAPS);
+  const log = [];
+  /** O que o leitor contou de cada carta da leva, pelo número dela. */
+  let cards = new Map();
+  /** A conta do leitor começa depois desta. */
+  let base = 0;
+  let last = 0;
+  /** Decisões que ainda não chegaram. */
+  let late = [];
+  let batchId = null;
+  /** Os toques de antes desta leva. */
+  let before = {};
+  /** O banco mudou por fora da tela: até recarregar, ela não sabe. */
+  let isStale = false;
+  /** Uma resposta se perdeu, e a tela pode não saber o que entrou. */
+  let isUnsure = false;
+  /** Houve linha mexida, e a pergunta dela não se guarda. */
+  let hasBlocks = false;
+
+  const look = async () => {
+    const seen = JSON.parse(await t.run(LOOK));
+    if (seen.batch && seen.batch.id !== batchId) {
+      if (batchId !== null) log.push('(leva nova)');
+      batchId = seen.batch.id;
+      [cards, base, last, late, before] = [new Map(), 0, 0, [], seen.taps];
+      [isStale, isUnsure, hasBlocks] = [false, false, false];
+    }
+    return seen;
+  };
+
+  const check = (seen) => {
+    // Entre uma leva e outra, nada a conferir.
+    if (batchId && !seen.batch) return;
+    const kept = seen.batch?.cards ?? [];
+    const count = (labels) => labels.reduce((sum, label) => sum + (seen.taps[label] ?? 0), 0);
+    const now = (labels) => count(labels) - labels.reduce((sum, label) => sum + (before[label] ?? 0), 0);
+    if (seen.permits > count(PERMITS)) throw new Error(`${seen.permits} pedidos com licença, e ${count(PERMITS)} respostas`);
+    if (seen.ending && (seen.running || seen.ready)) throw new Error('dá para ler com a leva terminando');
+    let [moved, finished] = [0, 0];
+    for (const { no, card } of kept) {
+      const entered = card.state.In;
+      const read = cards.get(no);
+      if (!entered) continue;
+      if (!read) throw new Error(`a carta ${no}, ${card.name}, entrou sem ter passado`);
+      same(`o nome da ${no}`, entered.print.name, read.name);
+      const lang = read.isEarly && entered.lang === null ? null : read.lang;
+      same(`o idioma da ${no}`, entered.lang, lang);
+      if (entered.print.number !== read.number) moved += 1;
+      if (entered.finish !== 'Nonfoil' || (read.maybeFoil && !read.isEarly)) finished += 1;
+    }
+    if (moved > now(['opção'])) throw new Error('uma edição mudou sem ninguém escolher');
+    if (finished > now(FINISHES)) throw new Error('um acabamento entrou sem ninguém dizer');
+    if (seen.finish) {
+      same('pedidos a caminho com "Terminar" à vista', seen.sent, []);
+      if (!isStale) same('perguntas com "Terminar" à vista', kept.filter(({ card }) => card.state.Ask || card.state === 'Unread').map(({ no }) => no), []);
+    }
+    const current = kept.at(-1);
+    if (current && !isStale && /^✓ Entrou|^Desfeita/.test(seen.told)) {
+      if (seen.sent.includes(current.no)) throw new Error(`a tela diz "${seen.told}" com um pedido a caminho`);
+      same(`"${seen.told}"`, current.card.copies > 0, seen.told.startsWith('✓'));
+    }
+    if (!seen.foot.length || seen.sent.length || isStale) return;
+    const [copies, left] = seen.foot;
+    if (isUnsure && !seen.fails && !left.includes('pendente')) isUnsure = false;
+    if (isUnsure) return;
+    same('as cópias', copies, `Leva · ${kept.reduce((sum, { card }) => sum + card.copies, 0)}`);
+    if (left.includes('pendente')) return;
+    // Nenhuma se perde: a que não está no banco se juntou a uma igual, logo antes.
+    if (!seen.fails) {
+      for (const [no, read] of cards) {
+        const host = kept.findLast((one) => one.no <= no);
+        if (host?.no === no) continue;
+        const other = cards.get(host?.no);
+        const face = ({ name, number, lang }) => [name, number, lang ?? 'en'];
+        if (!other) throw new Error(`a carta ${no} sumiu`);
+        same(`a ${no}, que se juntou à ${host.no}`, face(read), face(other));
+      }
+    }
+    const asks = kept.filter(({ card }) => card.state.Ask).length;
+    const shown = Number(/^(\d+) pergunta/.exec(left)?.[1] ?? 0);
+    if (hasBlocks ? shown < asks : shown !== asks) throw new Error(`a tela tem ${shown} perguntas, e o banco ${asks}`);
+  };
+
+  /** Uma carta passa. A decisão pode vir depois da saída, ou de outras. */
+  const pass = async ({ repeat = 0.6, clear = false, star = false } = {}) => {
+    last += 1;
+    const no = base + last;
+    const old = cards.get(no - 1);
+    const [name, number] = old && chance(repeat) ? [old.name, old.number] : one(CARDS);
+    const isAgain = old?.name === name && old.number === number;
+    const language = isAgain && chance(0.6) ? old.lang : one([null, 'en', 'en', 'pt']);
+    const read = { name, number, lang: language, maybeFoil: star || (!clear && chance(0.1)), isEarly: false };
+    cards.set(no, read);
+    const lang = read.lang && { lang: read.lang, is_known: true };
+    const card = print(name, number, { langs: LANGS });
+    const other = CARDS.find((one) => one[0] === name && one[1] !== number);
+    const more = { lang, maybe_foil: read.maybeFoil, maybe_token: !clear && !star && chance(0.05) };
+    const kind = clear || star ? 1 : roll();
+    let said = decision({ Enter: card }, more);
+    if (kind < 0.12) {
+      said = decision('NoAnswer');
+      Object.assign(read, { lang: null, maybeFoil: false });
+    } else if (kind < 0.3 && other) {
+      said = decision({ AskPrint: { prints: [card, print(...other, { langs: LANGS })], has_more: false } }, more);
+    }
+    const events = [];
+    if (chance(0.7)) events.push({ leu: last, nome: name });
+    const answer = { leu: last, decisao: said };
+    if (!clear && !star && chance(0.3)) {
+      if (!events.length) events.push({ leu: last, nome: name });
+      read.isEarly = true;
+      events.push({ saiu: last });
+      if (chance(0.8)) late.push(answer);
+    } else {
+      events.push(answer);
+      if (chance(0.5)) events.push({ saiu: last });
+    }
+    log.push(`lê ${no}: ${name} ${number} ${read.lang} ${read.maybeFoil ? 'foil? ' : ''}${events.map((event) => Object.keys(event).at(-1)).join('+')}`);
+    await t.read(...events);
+  };
+
+  const tap = async (seen, box = seen.asking && chance(0.6) ? '.scan-question' : '.scan-page') => {
+    const all = `[...document.querySelectorAll('${box} button:not(.away)')].filter((one) => one.getAttribute('aria-disabled') !== 'true')`;
+    if (chance(0.75)) await sleep(SETTLED);
+    const what = `${all}[Math.floor(${roll()} * ${all}.length)]`;
+    await touch(what);
+  };
+
+  const touch = async (what) => {
+    const label = await t.run(`${what}?.textContent.trim() ?? ''`);
+    if (!label) return;
+    log.push(`toca "${label}"`);
+    try {
+      await t.quick(what);
+      if (chance(0.2)) await t.quick(what);
+    } catch (error) {
+      // O botão sumiu antes do dedo.
+      if (!error.message.startsWith('não achei')) throw error;
+    }
+  };
+
+  const setLine = async (line) => {
+    log.push(`linha ${line || 'em paz'}`);
+    if (line) hasBlocks = true;
+    await t.set('banco-linha', line);
+  };
+
+  const slow = async (wait) => {
+    log.push(`banco em ${wait} ms`);
+    await t.set('banco-espera', wait);
+  };
+
+  const fail = async (call) => {
+    const error = one(['NoSpace', 'Interrupted']);
+    const entered = error === 'Interrupted' && chance(0.5) ? call : '';
+    log.push(`falha ${call}: ${error}${entered && ', mas entra'}`);
+    if (error === 'Interrupted') isUnsure = true;
+    await t.set('banco-erro', error);
+    await t.set('banco-entrou', entered);
+    await t.set('banco-falha', call);
+  };
+
+  const begin = async () => {
+    await sleep(SETTLED);
+    await touch(`botao('Iniciar')`);
+  };
+
+  /** Toca neste botão, se está à vista, e confere logo depois. */
+  const press = async (label) => {
+    await sleep(SETTLED);
+    await touch(`botao(${JSON.stringify(label)})`);
+    await sleep(50);
+    const seen = await look();
+    check(seen);
+    return seen;
+  };
+
+  /** Responde ao que se pergunta, para chegar à carta da câmera ou ao fim da leva. */
+  const settle = async () => {
+    let seen = await look();
+    for (let turn = 0; seen.asking && turn < 10; turn += 1) {
+      const labels = ['Deixar de fora', 'É a mesma', 'É outra: somar 1', 'Nenhuma', '2', 'Comum', 'Foil', 'Voltar', 'Deixar como está', ...PERMITS];
+      const shown = JSON.parse(await t.run(`JSON.stringify(${JSON.stringify(labels)}.filter((label) => botao(label, '.scan-question button')))`));
+      if (!shown.length) return seen;
+      seen = await press(one(shown));
+    }
+    return seen;
+  };
+
+  /** Uma carta certa na câmera, sem pergunta. */
+  const clear = async () => {
+    let seen = await settle();
+    if (seen.list) {
+      await t.run('history.back()');
+      await t.until('a câmera', `document.querySelector('.scan-camera')`);
+      seen = await look();
+    }
+    if (seen.ending || seen.path !== '/camera') return seen;
+    if (!seen.running) await press('Iniciar');
+    if (!(await look()).running) return seen;
+    await pass({ repeat: 0, clear: true });
+    await sleep(100);
+    return look();
+  };
+
+  /** O que as pessoas fazem em seguida, e o acaso quase nunca. */
+  const HABITS = [
+    /** A mesma carta, muitas vezes. */
+    async () => {
+      if (!(await look()).running) await press('Iniciar');
+      for (let turn = 0; turn < 5 && (await look()).running; turn += 1) {
+        await pass({ repeat: 0.85 });
+        await sleep(roll() * 150);
+        if (late.length && chance(0.7)) await answerLate();
+        check(await look());
+      }
+    },
+    settle,
+    /** Desfaz e se arrepende, com o banco devagar. */
+    async () => {
+      await slow('0');
+      await clear();
+      await slow(one(['300', '1500']));
+      for (const label of ['Desfazer', 'Pôr de volta', one(['Desfazer', '+1 cópia'])]) await press(label);
+    },
+    /** Tira uma cópia de uma linha mexida, com o banco falhando. */
+    async () => {
+      await slow('0');
+      await setLine('');
+      await clear();
+      await setLine(one(['mexida', 'sumiu']));
+      const seen = await press('Desfazer');
+      if (seen.permit && chance(0.8)) await fail('keep');
+      await settle();
+      await press('Tentar');
+      await settle();
+      await setLine('');
+    },
+    /** Termina a leva, e nem espera. */
+    async () => {
+      await slow('0');
+      await setLine('');
+      const seen = await clear();
+      if (!seen.foot.length) return;
+      await touch(`document.querySelector('.scan-count')`);
+      for (let turn = 0; turn < 4 && !(await look()).finish; turn += 1) {
+        // O que falta gravar ou ler se resolve ali.
+        const what = `[...document.querySelectorAll('.scan-list section button')].find((one) => ['Tentar', 'Deixar de fora'].includes(one.textContent.trim()))`;
+        await sleep(SETTLED);
+        if (await t.run(`!!${what}`)) await touch(what);
+      }
+      if (!(await look()).finish) return;
+      await slow(one(['300', '1500']));
+      if (chance(0.2)) await fail('close_batch');
+      await press('Terminar a leva');
+      if (chance(0.7)) await t.run(`if (document.querySelector('.scan-list')) history.back()`);
+      await sleep(100);
+      check(await look());
+    },
+    /** A estrela lida, e a edição trocada. */
+    async () => {
+      const seen = await clear();
+      if (!seen.running) return;
+      await pass({ repeat: 0, star: true });
+      await sleep(100);
+      await press('Outra edição');
+      await sleep(SETTLED);
+      if (await t.run(`!!botao('Voltar', '.scan-question button')`)) await touch(`document.querySelector('.scan-option')`);
+      await sleep(50);
+      check(await look());
+    },
+  ];
+
+  const answerLate = async () => {
+    const [answer] = late.splice(Math.floor(roll() * late.length), 1);
+    log.push(`a decisão atrasada da ${base + answer.leu}`);
+    await t.read(answer);
+  };
+
+  const calm = async () => {
+    await t.set('banco-espera', '0');
+    await t.set('banco-falha', '');
+    await t.until('o banco em dia', `sessionStorage.getItem('banco-a-caminho') === '[]' && !sessionStorage.getItem('banco-terminando')`);
+    await sleep(60);
+  };
+
+  const comeBack = async () => {
+    await t.go('/camera');
+    await t.until('a tela', `document.querySelector('.scan-count')`);
+    // Quem esperava a decisão ficou sem ela, e a conta recomeça.
+    for (const { leu } of late) cards.get(base + leu).isEarly = true;
+    late = [];
+    [base, last] = [base + last, 0];
+  };
+
+  const reload = async () => {
+    await calm();
+    const old = await look();
+    check(old);
+    log.push('recarrega');
+    await t.send('Page.reload');
+    await t.until('a tela', `document.querySelector('.scan-count')?.textContent.startsWith('Leva')`);
+    await t.until('a leva', `botao('Iniciar')`);
+    const seen = await look();
+    late = [];
+    [base, last] = [Math.max(0, ...(seen.batch?.cards ?? []).map(({ no }) => no)), 0];
+    for (const no of cards.keys()) if (no > base) cards.delete(no);
+    [isStale, isUnsure, hasBlocks] = [false, false, false];
+    await t.set('banco-linha', '');
+    check(seen);
+  };
+
+  try {
+    await t.until('"Iniciar"', `botao('Iniciar')`);
+    // O "Voltar" do alto tem para onde ir.
+    await t.go('/menus');
+    await t.gone('.scan-page');
+    await t.go('/camera');
+    await t.until('"Iniciar"', `botao('Iniciar')`);
+    for (let step = 0; step < STEPS; step += 1) {
+      const seen = await look();
+      if (seen.path !== '/camera') {
+        log.push('volta à tela');
+        await comeBack();
+        continue;
+      }
+      check(seen);
+      if (chance(0.2)) {
+        await one(HABITS)();
+        continue;
+      }
+      const kind = roll();
+      if (kind < 0.35 && seen.running) {
+        // Cartas iguais costumam vir juntas.
+        do await pass(); while (chance(0.5));
+      }
+      else if (kind < 0.35 && seen.ready) {
+        await begin();
+      } else if (kind < 0.5 && late.length) {
+        await answerLate();
+      } else if (kind < 0.8) await tap(seen);
+      else if (kind < 0.87) {
+        await slow(one(['0', '200', '700']));
+      } else if (kind < 0.9) {
+        await fail(one(['keep', 'keep', 'close_batch']));
+      } else if (kind < 0.93) {
+        await setLine(one(['mexida', 'sumiu', '', '']));
+      } else if (kind < 0.95 && seen.batch?.cards.length && !seen.sent.length) {
+        const { no, card } = one(seen.batch.cards);
+        if (card.copies) {
+          log.push(`a ${no} muda por fora`);
+          isStale = true;
+          await t.change(no, 1 + Math.floor(roll() * 3));
+        }
+      } else if (kind < 0.97) {
+        log.push('sai da tela');
+        await t.go('/menus');
+      } else await reload();
+      if (chance(0.5)) await sleep(roll() * 300);
+    }
+    if ((await look()).path !== '/camera') await comeBack();
+    await reload();
+    const count = (what) => log.filter((one) => one.startsWith(what)).length;
+    if (process.env.LOG) console.log(log.join('\n'));
+    return `${count('lê')} cartas, ${count('toca')} toques, ${count('(leva nova)')} levas terminadas, ${count('recarrega')} vezes recarregada`;
+  } catch (error) {
+    throw new Error(`${error.message}\n  ${log.slice(-25).join('\n  ')}`);
+  }
+}
+
+let failed = 0;
+await withChrome(dist, async (browser, origin) => {
+  const errors = [];
+  browser.listen((message) => {
+    const error = errorIn(message);
+    if (error) errors.push(error);
+  });
+  for (const seed of seeds.length ? seeds.map(Number) : [1, 2, 3, 4]) {
+    errors.length = 0;
+    try {
+      const told = await race(browser, origin, seed);
+      if (errors.length) throw new Error(`erros no console: ${errors.join(' | ')}`);
+      console.log(`ok     semente ${seed}: ${told}`);
+    } catch (error) {
+      failed += 1;
+      console.log(`FALHOU semente ${seed}\n  ${error.message}`);
+    }
+  }
+});
+if (failed) process.exitCode = 1;

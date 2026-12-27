@@ -28,6 +28,8 @@ pub(super) enum Act {
     /// Traz a pergunta para a tela.
     Answer,
     Pick(Box<Entered>),
+    /// O acabamento, com a edição já certa.
+    PickFinish(Box<Entered>),
     /// Quantas das repetidas eram outra cópia.
     Again(u32),
     Drop(Out),
@@ -53,7 +55,7 @@ impl Act {
             Self::Retry => "Tentar",
             Self::Fix => "Corrigir",
             Self::Answer => "Responder",
-            Self::Pick(_) => "Esta",
+            Self::Pick(_) | Self::PickFinish(_) => "Esta",
             Self::Again(0) => "É a mesma",
             Self::Again(_) => "É outra: somar 1",
             Self::Drop(Out::Same) => "É a mesma carta",

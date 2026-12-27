@@ -13,10 +13,18 @@
 //!   espera de `leitor-espera`, em ms;
 //! - `banco-*`, como as outras telas: as chamadas são `open_batch`, `keep`, `close_batch` e, do
 //!   índice, `printings`;
-//! - `banco-linha`: `mexida` ou `sumiu`, o que o banco acha da linha da coleção ao tirar cópias.
+//! - `banco-linha`: `mexida` ou `sumiu`, o que o banco acha da linha da coleção ao tirar cópias ou
+//!   corrigir.
 //!
-//! E escreve nele `leitor-pedidos`, os nomes do que a tela pediu ao leitor, e `leva-gravada`, a
-//! leva inteira, que se relê ao recarregar. Nada disto toca na coleção.
+//! E escreve nele, para o roteiro conferir:
+//!
+//! - `leitor-pedidos`: os nomes do que a tela pediu ao leitor;
+//! - `leva-gravada`: a leva inteira, que se relê ao recarregar;
+//! - `banco-a-caminho`: os números das cartas com um pedido sem resposta;
+//! - `banco-terminando`: vazio, se nenhum fim de leva espera resposta;
+//! - `banco-permissoes`: quantos pedidos foram com licença para mexer na linha mexida.
+//!
+//! Nada disto toca na coleção.
 
 use std::{
     cell::{Cell, RefCell},
@@ -39,8 +47,13 @@ use super::{MemoryAccess, Reflect, planned_failure, read, storage, take, wait};
 
 const ASKED: &str = "leitor-pedidos";
 const KEPT: &str = "leva-gravada";
+const SENT: &str = "banco-a-caminho";
+const ENDING: &str = "banco-terminando";
 
 pub(super) fn stores(access: Rc<MemoryAccess>) -> ScanStores {
+    // O que estava a caminho morreu com a página de antes.
+    write(SENT, "[]");
+    write(ENDING, "");
     let reader = MemoryReader::default();
     let hearer = reader.clone();
     // Vale até a página fechar.
@@ -222,19 +235,52 @@ impl BatchKeeper for MemoryKeeper {
     }
 
     fn keep(&self, ask: Keep) -> Reply<Kept> {
-        self.reply("keep", move || keep(ask))
+        let no = ask.no;
+        if ask.take_anyway {
+            count("banco-permissoes");
+        }
+        let answer = self.reply("keep", move || keep(ask));
+        Box::pin(async move {
+            on_the_way(no, true);
+            let answer = answer.await;
+            on_the_way(no, false);
+            answer
+        })
     }
 
     fn close(&self, id: String) -> Reply<()> {
-        self.reply("close_batch", move || {
+        let answer = self.reply("close_batch", move || {
             if kept().is_some_and(|batch| batch.id == id)
                 && let Some(storage) = storage()
             {
                 let _ = Reflect::delete_property(&storage, &KEPT.into());
             }
             Ok(())
+        });
+        Box::pin(async move {
+            write(ENDING, "sim");
+            let answer = answer.await;
+            write(ENDING, "");
+            answer
         })
     }
+}
+
+/// Quantas vezes isto aconteceu, para o roteiro conferir.
+fn count(key: &str) {
+    let before = read(key).and_then(|count| count.parse::<u32>().ok());
+    write(key, &(before.unwrap_or(0) + 1).to_string());
+}
+
+/// As cartas com um pedido sem resposta, em `banco-a-caminho`.
+fn on_the_way(no: u64, is_sent: bool) {
+    let list = read(SENT).and_then(|list| from_str(&list).ok());
+    let mut list: Vec<u64> = list.unwrap_or_default();
+    list.retain(|one| *one != no);
+    if is_sent {
+        list.push(no);
+    }
+    write(SENT, &to_string(&list).unwrap_or_default());
 }
 
 fn kept() -> Option<KeptBatch> {
@@ -264,7 +310,9 @@ fn keep(ask: Keep) -> Result<Kept, StoreError> {
         if old.card.auto.is_some() && old.card.auto != ask.card.auto {
             leptos::logging::error!("a leva quis mudar o que entrou sozinho");
         }
-        if ask.card.copies < old.card.copies && !ask.take_anyway {
+        // Tirar cópias, ou levá-las para outra linha.
+        let is_moving = old.card.copies > 0 && ask.card.state != old.card.state;
+        if (ask.card.copies < old.card.copies || is_moving) && !ask.take_anyway {
             match read("banco-linha").as_deref() {
                 Some("mexida") => return Ok(Kept::LineTouched { copies: 5 }),
                 Some("sumiu") => return Ok(Kept::LineGone),
