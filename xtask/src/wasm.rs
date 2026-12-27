@@ -77,14 +77,16 @@ const MAX_BYTES: [(&str, u64); 12] = [
     ("page-split-data", 437_000),
     ("page-split-deck", 345_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 200_000),
+    ("page-split-scan", 77_000),
     ("page", 826_000),
     ("store-worker", 2_014_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
 /// no tamanho de cada arquivo.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_707_000), ("page", 2_652_000)];
+/// A do aplicativo foi de 2.612.475 a 2.696.153 com a tela da câmera, que o site não leva: 74.780 no
+/// pedaço dela, que só se baixa ao abri-la.
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_707_000), ("page", 2_751_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.

@@ -371,7 +371,8 @@ impl Desk {
 }
 
 /// Segue o lugar da câmera na tela.
-fn follow_area(desk: Desk) {
+fn follow_area(desk: &Desk) {
+    let desk = *desk;
     let moved = Closure::<dyn Fn()>::new(move || {
         let is_open = desk.status.try_get_untracked().flatten() == Some(ReaderStatus::Ready);
         if is_open && let Some(area) = desk.area() {
@@ -399,7 +400,8 @@ fn follow_area(desk: Desk) {
 }
 
 /// Sair do aplicativo, ou apagar a tela, para a leitura. Ao voltar, ela espera o "Iniciar".
-fn follow_page(desk: Desk) {
+fn follow_page(desk: &Desk) {
+    let desk = *desk;
     let changed = window_event_listener(ev::visibilitychange, move |_| {
         if document().visibility_state() == web_sys::VisibilityState::Hidden {
             if desk.is_running.get_untracked() {
@@ -415,7 +417,8 @@ fn follow_page(desk: Desk) {
 }
 
 /// Por que não dá para ler, e o que fazer.
-fn cannot(desk: Desk, status: ReaderStatus) -> AnyView {
+fn cannot(desk: &Desk, status: ReaderStatus) -> AnyView {
+    let desk = *desk;
     let (title, text) = match status {
         ReaderStatus::Ready => return ().into_any(),
         ReaderStatus::NeedsPermission | ReaderStatus::Denied => (
@@ -454,7 +457,8 @@ fn cannot(desk: Desk, status: ReaderStatus) -> AnyView {
 }
 
 /// A carta da câmera, com os dois botões dela.
-fn current_card(desk: Desk) -> impl IntoView {
+fn current_card(desk: &Desk) -> impl IntoView + use<> {
+    let desk = *desk;
     let Desk {
         access,
         batch,
@@ -503,7 +507,8 @@ fn current_card(desk: Desk) -> impl IntoView {
 }
 
 /// As outras cartas: as que pedem algo e as últimas que passaram.
-fn other_cards(desk: Desk) -> impl IntoView {
+fn other_cards(desk: &Desk) -> impl IntoView + use<> {
+    let desk = *desk;
     let Desk { access, batch, .. } = desk;
     let others = Memo::new(move |_| batch.read().others());
     let run = Callback::new(move |chosen| desk.act(chosen));
@@ -543,7 +548,8 @@ fn other_cards(desk: Desk) -> impl IntoView {
 }
 
 /// A câmera, as cartas e o "Iniciar".
-fn reading(desk: Desk) -> impl IntoView {
+fn reading(desk: &Desk) -> impl IntoView + use<> {
+    let desk = *desk;
     let Desk {
         batch,
         status,
@@ -584,7 +590,7 @@ fn reading(desk: Desk) -> impl IntoView {
                 </p>
             </div>
             <section class="scan-panel" aria-label="Cartas lidas">
-                <div class="scan-body">{current_card(desk)} {other_cards(desk)}</div>
+                <div class="scan-body">{current_card(&desk)} {other_cards(&desk)}</div>
                 <div class="scan-foot" class:running=is_running>
                     <p>
                         <span>"Leva · " {move || batch.read().count()}</span>
@@ -619,8 +625,8 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
     reader.listen(Box::new(move |event| desk.hear(event)));
     // Depois de a câmera ter lugar na tela.
     Effect::new(move |_| desk.check(|reader| reader.status()));
-    follow_area(desk);
-    follow_page(desk);
+    follow_area(&desk);
+    follow_page(&desk);
     let reader = StoredValue::new_local(reader);
     on_cleanup(move || {
         reader.with_value(|reader| {
@@ -637,8 +643,8 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
         <div class="scan-page">
             <ScreenHeader title="Ler cartas" parent="/menus"/>
             {move || match is_out.get() {
-                Some(status) => cannot(desk, status),
-                None => reading(desk).into_any(),
+                Some(status) => cannot(&desk, status),
+                None => reading(&desk).into_any(),
             }}
             <Show when=move || desk.status.read().is_none()>
                 <div class="scan-wait">
