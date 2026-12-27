@@ -365,6 +365,8 @@ const repeating = {
     const lines = [[one.name, 7, 'NM', one.printing_id], [two.name, 2, 'NM', two.printing_id], [two.name, 3, 'HP', two.printing_id], ['Carta que não tenho', 5, 'NM', '']];
     await put('em-parte.csv', `Name,Quantity,Condition,Scryfall ID\n${lines.map((line) => line.join(',')).join('\n')}\n`);
     await fromShelves();
+    // Nome e id, sem a edição: o aplicativo confere na rede.
+    await net.connect();
     await brings('em-parte.csv');
     await select(GOAL, EMPTY);
     await asks('9 das 17 cópias deste arquivo já estão na sua coleção. Se continuar, elas ficam em dobro.');
@@ -604,21 +606,21 @@ const doubtful = {
     }
     net.isKnown();
   },
-  'o acabamento que não se reconhece avisa, e a quantidade "1 000" fica de fora': async () => {
+  'o acabamento e o proxy que não se reconhecem avisam, e a quantidade "1 000" fica de fora': async () => {
     const { rows: before } = bank();
-    await put('calado.csv', 'Name,Quantity,Foil,Condition\nCom brilho,1,brilhante,NM\nMil e uma,1 000,,NM\nA certa,3,foil,NM\n');
+    await put('calado.csv', 'Name,Quantity,Foil,Condition,Proxy\nCom brilho,1,brilhante,NM,\nMil e uma,1 000,,NM,\nA certa,3,foil,NM,talvez\nA de mentira,2,,NM,sim\n');
     await fromShelves();
     await openImport();
     same('o arquivo', await reads('calado.csv'), '');
-    await tells('O arquivo tem 4 cartas, em 2 linhas.', '1 carta entra como comum: não reconheci o acabamento', 'Com brilho: "brilhante"', '1 linha não entra', 'a quantidade não é um número de cópias');
+    await tells('O arquivo tem 4 cartas e 2 proxies, em 3 linhas.', '1 carta entra como comum: não reconheci o acabamento', 'Com brilho: "brilhante"', 'não reconheci o que diz a coluna de proxy', 'A certa: "talvez"', '1 linha não entra', 'Linha 3: Mil e uma,1 000,,NM, (a quantidade não é um número de cópias)');
     await shot('calado');
     await toGoal();
-    await asks(none([{ quantity: 4 }]));
+    await asks(none([{ quantity: 6 }]));
     await touch('o sim', YES);
     await reachStep(PART);
-    await tells('Na coleção: 4 cartas, em "calado".', '1 linha do arquivo não entrou');
-    entered('no banco', before, [fresh('Com brilho', 'calado'), fresh('A certa', 'calado', { quantity: 3, finish: 'foil' })]);
-    await undoes('4 cartas', 'calado');
+    await tells('Na coleção: 4 cartas e 2 proxies, em "calado".', '1 linha do arquivo não entrou');
+    entered('no banco', before, [fresh('Com brilho', 'calado'), fresh('A certa', 'calado', { quantity: 3, finish: 'foil' }), fresh('A de mentira', 'calado', { quantity: 2, proxy: 1 })]);
+    await undoes('4 cartas e 2 proxies', 'calado');
     sameRows('desfeito', bank().rows, before);
   },
   'sem saber se gravou: larga o arquivo; e com o local excluído depois, volta à escolha do local': async () => {
