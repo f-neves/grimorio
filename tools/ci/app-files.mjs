@@ -178,12 +178,16 @@ function screen() {
 }
 async function tap(pattern) {
   let tries = 0;
+  let last;
+  const [, high] = shell('wm size').match(/(\d+)x(\d+)/).map(Number).slice(1);
   const node = await until(`o seletor não mostra ${pattern}`, () => {
     const all = screen();
     const found = all.findLast(({ text, label }) => pattern.test(text) || pattern.test(label));
     // De pé, os botões do Android cobrem o fim da lista, e o toque cairia neles.
-    const [width, height] = [all[0].x * 2, all[0].y * 2];
-    if (found && height > width && found.y > height - 150) {
+    if (found && all[0].y > all[0].x && found.y > high - 150) {
+      // A lista já acabou: na grade, o desenho do arquivo fica acima do nome.
+      if (last === found.y) return { ...found, y: high - 250 };
+      last = found.y;
       shell('input swipe 900 1500 900 900 300');
       return null;
     }

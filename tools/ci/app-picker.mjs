@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
+import { calibrate, outlasts, paused, watchPauses } from './app-owned.mjs';
 
 const { PACKAGE, back, dialogs, path, pid, press, prove, root, run, shell, shot, start, stop, until } = device;
 const { BIG, bar, bring, canPick, cancel, choose, giveUp, isChosen, isClean, isFront, isSame, left, local, make, openPicker, outcome, pick, push, reopen, scan, sending, shows, step } = files;
@@ -29,7 +30,7 @@ async function restart() {
 async function isStill() {
   if (!(await isSame())) throw new Error('a página recarregou');
 }
-/** O provedor não respondeu: a tela tem de continuar viva, deixar desistir e trazer outro arquivo. */
+/** O arquivo não veio: a tela tem de continuar viva, deixar desistir e trazer outro arquivo. */
 async function escape() {
   await isStill();
   if (!(await dialogs())) throw new Error('a janela fechou sozinha');
@@ -185,17 +186,17 @@ await prove(out, {
   },
   'provedor que não tem o arquivo no aparelho: a tela diz o que houve, ou deixa desistir e escolher outro': async () => {
     const said = [];
-    for (const name of ['guardado.db', 'baixado.db', 'cano.db', 'cano-sem-tamanho.db', 'travado.db']) {
+    for (const name of ['guardado.db', 'baixado.db', 'cano.db', 'cano-sem-tamanho.db']) {
       await restart();
       await openPicker();
+      await watchPauses();
       await pick(name, /^Nuvem de ensaio$/);
       const begin = Date.now();
       const isHere = await until('a página não recebeu o arquivo', () => run('!!window.file'), 60_000).catch((error) => {
         if (name === 'guardado.db') throw error;
       });
       const wait = ((Date.now() - begin) / 1000).toFixed(1);
-      // O que nunca responde não chega ao fim: basta ver que a tela espera por ele.
-      const { why, text } = !isHere ? {} : await outcome(name === 'travado.db' ? 20_000 : 60_000).catch((error) => {
+      const { why, text } = !isHere ? {} : await outcome(60_000).catch((error) => {
         if (name === 'guardado.db') throw error;
         return {};
       });
@@ -206,7 +207,7 @@ await prove(out, {
         said.push(`${name}: não respondeu, ${where}; deu para desistir, e outro arquivo foi lido até o fim`);
         continue;
       }
-      if (name === 'travado.db') throw new Error(`o provedor que não responde respondeu (não é defeito do aplicativo): ${why ?? text}`);
+      const pause = await paused();
       // O conteúdo não é de um backup. O que baixa uma vez e guarda é o único que tem de chegar.
       const isTold = name === 'guardado.db' ? NOT_OURS.test(why) : NOT_OURS.test(why) || NOT_HERE.test(why);
       if (!isTold) throw new Error(`com ${name}, a tela diz: ${why ?? text}`);
@@ -224,10 +225,38 @@ await prove(out, {
           return right + ' bytes certos';
         } catch (error) { return right + ' bytes certos, e depois ' + error; }
       })()`).catch((error) => error.message);
-      said.push(`${name}: chegou em ${wait} s; "${why}"; ${read}`);
+      said.push(`${name}: chegou em ${wait} s; "${why}"; a página parou no máximo ${pause} ms; ${read}`);
       if (/byte trocado/.test(read) || (name === 'guardado.db' && read !== '20971520 bytes certos')) throw new Error(said.at(-1));
     }
     return said.join('\n  ');
+  },
+  'a nuvem que não responde: a janela continua viva, e dá para cancelar': async () => {
+    await restart();
+    await calibrate();
+    // Onde o "Cancelar" fica antes do envio e durante ele, com o arquivo grande.
+    const where = () => run(`(({ left, top, width, height }) => [left + width / 2, top + height / 2].map((one) => one * devicePixelRatio))(button('Cancelar').getBoundingClientRect())`);
+    const spots = [await where()];
+    await choose(NAME);
+    await sending(0);
+    spots.push(await where());
+    await cancel();
+    // De pé, a barra de cima do Android tem 66 px.
+    const cancels = spots.map(([x, y]) => [Math.round(x), Math.round(y) + 66]);
+    return outlasts('nuvem-travada', {
+      async begin() {
+        await restart();
+        await calibrate();
+        await openPicker();
+        await pick('travado.db', /^Nuvem de ensaio$/);
+      },
+      async after() {
+        await bring();
+        await choose(NAME);
+        await shows(BIG);
+        await cancel();
+      },
+      cancels,
+    });
   },
   'ir para a tela inicial durante a escolha, e voltar pelo ícone': async () => {
     await restart();
