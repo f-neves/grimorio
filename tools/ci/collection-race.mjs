@@ -3142,34 +3142,6 @@ const shelving = {
     await t.settle();
     expect('tudo como antes', before, await all());
   },
-  'remover pergunta de novo se o local mudou, e a resposta que falha ou se perde se diz': async (t) => {
-    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
-    const says = (words) => t.until(words, `ui.text(ui.top() ?? document.createElement('i')).includes(${JSON.stringify(words)})`, 10_000);
-    const mine = async () => JSON.parse(await t.run('inBank()')).filter(([, , place]) => place === 'Caixa B');
-    const before = await t.bank();
-    const [[name, copies]] = await mine();
-    const sum = (await mine()).reduce((all, [, count]) => all + count, 0);
-    await t.menu('Caixa B', 'Remover as cartas');
-    await t.run(`change(${JSON.stringify(name)}, ${copies + 1}, true)`);
-    await t.shut();
-    await t.must('Remover');
-    await says('Este local mudou enquanto isso. Confira e toque de novo.');
-    await says(`${sum + 1} cartas saem`);
-    expect('nada pedido', '', await t.waiting());
-    await t.must('Remover');
-    expect('parado enquanto grava', 'true', await t.run(`ui.find('Gravando…').getAttribute('aria-disabled')`));
-    await t.release('falha');
-    await says('Nada foi mudado');
-    expect('todas lá', sum + 1, (await mine()).reduce((all, [, count]) => all + count, 0));
-    await t.must('Remover');
-    await t.release('perdida');
-    await t.run('gate.isShut = false');
-    // Entrou, e o desfazer se perdeu com a resposta.
-    await t.until('a barra', `!ui.top() && ui.bar().includes('Fora da coleção')`, 10_000);
-    expect('sem desfazer', false, await t.run(`!!ui.find('Desfazer')`));
-    expect('saíram', 0, (await mine()).length);
-    expect('só elas', before.split(', ').filter((line) => !line.endsWith('Caixa B')).join(', '), await t.bank());
-  },
   'três toques em "Remover as cartas" não removem, e três em "Remover" pedem uma vez': async (t) => {
     await t.run(`document.querySelector('a[href="/colecao"]').click()`);
     const before = await t.bank();
@@ -3490,6 +3462,35 @@ const shelving = {
     await named(t, 'Caixa C');
     await t.until('renomeado', `!ui.top() && ui.find('Menu de Caixa C')`);
     expect('nada se gravou', 'Alfa 1 Caixa C', await t.bank('Alfa'));
+  },
+  // O último: a "Caixa B" fica vazia.
+  'remover pergunta de novo se o local mudou, e a resposta que falha ou se perde se diz': async (t) => {
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    const says = (words) => t.until(words, `ui.text(ui.top() ?? document.createElement('i')).includes(${JSON.stringify(words)})`, 10_000);
+    const mine = async () => JSON.parse(await t.run('inBank()')).filter(([, , place]) => place === 'Caixa B');
+    const before = await t.bank();
+    const [[name, copies]] = await mine();
+    const sum = (await mine()).reduce((all, [, count]) => all + count, 0);
+    await t.menu('Caixa B', 'Remover as cartas');
+    await t.run(`change(${JSON.stringify(name)}, ${copies + 1}, true)`);
+    await t.shut();
+    await t.must('Remover');
+    await says('Este local mudou enquanto isso. Confira e toque de novo.');
+    await says(`${sum + 1} cartas saem`);
+    expect('nada pedido', '', await t.waiting());
+    await t.must('Remover');
+    expect('parado enquanto grava', 'true', await t.run(`ui.find('Gravando…').getAttribute('aria-disabled')`));
+    await t.release('falha');
+    await says('Nada foi mudado');
+    expect('todas lá', sum + 1, (await mine()).reduce((all, [, count]) => all + count, 0));
+    await t.must('Remover');
+    await t.release('perdida');
+    await t.run('gate.isShut = false');
+    // Entrou, e o desfazer se perdeu com a resposta.
+    await t.until('a barra', `!ui.top() && ui.bar().includes('Fora da coleção')`, 10_000);
+    expect('sem desfazer', false, await t.run(`!!ui.find('Desfazer')`));
+    expect('saíram', 0, (await mine()).length);
+    expect('só elas', before.split(', ').filter((line) => !line.endsWith('Caixa B')).join(', '), await t.bank());
   },
 };
 
