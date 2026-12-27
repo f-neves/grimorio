@@ -23,6 +23,9 @@ import java.io.OutputStream;
  * um cano que ninguém lê, "corta" para de ler no meio, e os outros chegam inteiros. O que chegou
  * fica em `files/`, onde o roteiro confere. A "Nuvem lenta" só começa a ler depois de 15 segundos: o
  * que passa do que cabe no cano, 64 kB, espera.
+ *
+ * O arquivo que já está em `files/` sai dele mesmo, ou por um cano se o nome começa por "cano-". Com
+ * "sem-tamanho" no nome, a nuvem não diz quantos bytes ele tem.
  */
 public class Nuvem extends DocumentsProvider {
   static final int SIZE = 20 * 1024 * 1024;
@@ -54,7 +57,7 @@ public class Nuvem extends DocumentsProvider {
 
   private void add(MatrixCursor table, String id) {
     if (made(id).exists()) {
-      table.addRow(new Object[] {id, id, "text/csv", made(id).length(),
+      table.addRow(new Object[] {id, id, "text/csv", id.contains("sem-tamanho") ? null : (Object) made(id).length(),
         Document.FLAG_SUPPORTS_WRITE | Document.FLAG_SUPPORTS_DELETE, 1700000000000L});
       return;
     }
@@ -119,6 +122,19 @@ public class Nuvem extends DocumentsProvider {
     return pipe[1];
   }
 
+  /** O arquivo que há, por um cano. */
+  private ParcelFileDescriptor pour(String id) throws IOException {
+    ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+    new Thread(() -> {
+      try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
+        java.nio.file.Files.copy(made(id).toPath(), out);
+      } catch (IOException error) {
+        android.util.Log.i("Nuvem", "parou " + id + ": " + error);
+      }
+    }).start();
+    return pipe[0];
+  }
+
   /** O byte da posição `at`. O roteiro refaz a mesma conta. */
   static byte at(int at) {
     return (byte) (at * 31 + (at >> 12));
@@ -139,7 +155,7 @@ public class Nuvem extends DocumentsProvider {
     android.util.Log.i("Nuvem", "abriu " + id);
     try {
       if (made(id).exists()) {
-        if (!mode.contains("w")) return ParcelFileDescriptor.open(made(id), ParcelFileDescriptor.MODE_READ_ONLY);
+        if (!mode.contains("w")) return id.startsWith("cano-") ? pour(id) : ParcelFileDescriptor.open(made(id), ParcelFileDescriptor.MODE_READ_ONLY);
         if (id.startsWith("recusa")) throw new FileNotFoundException("recusado");
         return receive(id);
       }

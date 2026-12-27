@@ -35,6 +35,12 @@ export function fakeNet(cards) {
       counts.records += 1;
       return list(byId.map((card, at) => cardOf(card, card.editions.find(({ id }) => id === asked[at].id))));
     }
+    // A edição que uma linha de CSV escreve.
+    const byNumber = asked.map(({ set, collector_number: number }) => cards.find((card) => number && card.isKnown && card.editions.some((edition) => edition.set === set && edition.collector_number === number)));
+    if (asked.length && byNumber.every(Boolean)) {
+      counts.editions += 1;
+      return list(byNumber.map((card, at) => cardOf(card, card.editions.find(({ collector_number: number }) => number === asked[at].collector_number))));
+    }
     if (url.pathname === '/cards/search') {
       const query = url.searchParams.get('q');
       const card = cards.find(({ oracle }) => query.includes(`oracleid:${oracle}`));
