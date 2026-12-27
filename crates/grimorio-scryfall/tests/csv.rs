@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use common::{Fault, World, poll, scene};
-use grimorio_core::csv::{CsvFound, CsvRow, CsvSearch, parse_collection_csv};
+use grimorio_core::csv::{CsvFound, CsvRow, CsvSearch, csv_cards, parse_collection_csv};
 use grimorio_core::decks::Printing;
 use grimorio_core::search::{CardSearch, SearchError};
 use grimorio_scryfall::Scryfall;
@@ -91,6 +91,13 @@ fn resolve(world: &World, search: &Scryfall, lines: &[&str]) -> Vec<String> {
             let p = &card.printing;
             format!("escolher: {} {} {}", p.set_code, p.collector_number, p.lang)
         }
+        CsvFound::OtherName(Some(card)) => {
+            let p = &card.printing;
+            format!(
+                "sem conferir: {} {} {}",
+                p.set_code, p.collector_number, p.lang
+            )
+        }
         other => format!("{other:?}"),
     };
     found.iter().map(describe).collect()
@@ -113,14 +120,12 @@ fn asked(world: &World) -> Vec<String> {
 #[test]
 fn what_needs_no_network() {
     let (world, _, search) = scene();
-    let only_id = format!("Opt,,,,{},1", id(1));
     let found = resolve(
         &world,
         &search,
         &[
             "Opt,,,,,1",
             "Opt,,,English,,1",
-            &only_id,
             "Opt,,60,,,1",
             "Opt,,,pt,,1",
             "Opt,dmr,60,klingon,,1",
@@ -129,8 +134,8 @@ fn what_needs_no_network() {
         ],
     );
     let lost = ["Lost"; 5];
-    assert_eq!(found[..3], ["NoEdition", "NoEdition", "Id"]);
-    assert_eq!(found[3..], lost);
+    assert_eq!(found[..2], ["NoEdition", "NoEdition"]);
+    assert_eq!(found[2..], lost);
     assert_eq!(asked(&world), [""; 0]);
 }
 
@@ -240,6 +245,161 @@ fn the_name_must_agree() {
     let with_id = format!("Opt,dmr,60,,{},1", id(1));
     let found = resolve(&world, &search, &[&with_id]);
     assert_eq!(found, ["escolher: dmr 1 en"]);
+}
+
+/// Sem o índice, como no aplicativo Android, o nome se compara com os que a impressão traz.
+#[test]
+fn without_the_index_the_name_is_still_compared() {
+    let line = |rest: &str, last| format!("{rest},{},1", id(last));
+    let bolt = || raw(1, "Lightning Bolt", "m11 149 en");
+    let run = |cards: &[Value], line: &str| {
+        let (world, _, search) = scene();
+        world.fail([page(cards)]);
+        let found = resolve(&world, &search, &[line]).remove(0);
+        // Se só o nome é outro, não há mais o que perguntar.
+        assert_eq!(asked(&world).len(), 1);
+        found
+    };
+    for rest in ["Opt,,,en", "Opt,m11,149,", "Opt,m11,149,English"] {
+        assert_eq!(
+            run(&[bolt()], &line(rest, 1)),
+            "escolher: m11 149 en",
+            "{rest}"
+        );
+    }
+    assert_eq!(
+        run(&[bolt()], &line("LIGHTNING  BOLT,m11,,", 1)),
+        "m11 149 en"
+    );
+
+    let mut japanese = raw(1, "Lightning Bolt", "m11 149 ja");
+    japanese["printed_name"] = json!("稲妻");
+    let japanese = [japanese];
+    for (name, expected) in [
+        ("稲妻", "m11 149 ja"),
+        ("Lightning Bolt", "m11 149 ja"),
+        ("Opt", "sem conferir: m11 149 ja"),
+    ] {
+        let line = line(&format!("{name},m11,149,ja"), 1);
+        assert_eq!(run(&japanese, &line), expected, "{name}");
+    }
+    // Sem idioma dito, o nome tem de bater.
+    let unsaid = line("Opt,m11,149,", 1);
+    assert_eq!(run(&japanese, &unsaid), "escolher: m11 149 ja");
+    let mut arena = digital(1, "Lightning Bolt", "m11 149 ja");
+    let named = line("Opt,m11,149,ja", 1);
+    assert_eq!(run(&[arena.clone()], &named), "OtherName(None)");
+    arena["name"] = json!("Opt");
+    assert_eq!(run(&[arena], &named), "Id");
+}
+
+/// A linha só com o nome e o id também se confere.
+#[test]
+fn a_name_and_an_id_are_compared() {
+    let line = |name: &str, last| format!("{name},,,,{},1", id(last));
+    let lines = [line("Opt", 1), line("Karn", 2), line("Shock", 3)];
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let cards = [
+        raw(1, "Lightning Bolt", "m11 149 en"),
+        raw(2, "Karn", "dom 1 en"),
+    ];
+    for has_index in [false, true] {
+        let (world, device, search) = scene();
+        if has_index {
+            let opt = printing(9, "Opt", "dmr 60 en", None);
+            device.listed.borrow_mut().push(opt);
+        }
+        world.fail([page(&cards)]);
+        let expected = ["escolher: m11 149 en", "dom 1 en", "Lost"];
+        assert_eq!(resolve(&world, &search, &lines), expected);
+        assert_eq!(asked(&world).len(), 1);
+        // A que o aparelho já tem não vai à rede.
+        assert_eq!(resolve(&world, &search, &lines[1..2]), ["dom 1 en"]);
+        assert_eq!(asked(&world).len(), 1);
+    }
+}
+
+/// Num aparelho novo sem internet, a coleção inteira volta pelo CSV, com os ids dele.
+#[test]
+fn a_collection_comes_back_without_a_network() {
+    let (world, _, search) = scene();
+    world.0.is_down.set(true);
+    let lines: Vec<String> = (0..200)
+        .map(|n| format!("Carta {n},,,,{},1", id(n)))
+        .collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let rows = rows(&lines);
+    let found = world.run(search.resolve_csv(rows.clone(), Box::new(|_| ())));
+    let all = csv_cards(&rows, &found, None);
+    assert_eq!((all.cards.len(), all.left.len()), (0, 200));
+    for (at, left) in all.left.iter().enumerate() {
+        assert_eq!(left.error, Some(SearchError::Offline));
+        assert_eq!(left.row.unchecked(None).printing_id, Some(id(at)));
+    }
+}
+
+/// Os nomes que servem: o de antes de a carta ser rebatizada, o de sabor e o de uma face.
+#[test]
+fn a_card_has_many_names() {
+    let mut renamed = raw(1, "Sophina, Spearsage Deserter", "sld 341 en");
+    renamed["printed_name"] = json!("Chief Jim Hopper");
+    let mut both = raw(1, "Karn", "sld 1 en");
+    both["printed_name"] = json!("Impresso");
+    both["flavor_name"] = json!("Sabor");
+    let mut faces = raw(1, "Fire // Ice", "mh2 290 en");
+    faces["card_faces"] = json!([
+        { "name": "Fire", "printed_name": "Fogo" }, { "name": "Ice", "printed_name": "Gelo" },
+    ]);
+    let mut twice = raw(1, "Etali // Etali", "sld 1 en");
+    twice["layout"] = json!("reversible_card");
+    twice["card_faces"] = json!([{ "name": "Etali" }, { "name": "Etali" }]);
+    for (card, names) in [
+        (
+            &renamed,
+            &["Chief Jim Hopper", "Sophina, Spearsage Deserter"][..],
+        ),
+        (&both, &["Karn", "Impresso", "Sabor"]),
+        (
+            &faces,
+            &[
+                "Fire // Ice",
+                "Fire/Ice",
+                "Fire",
+                "Ice",
+                "Fogo",
+                "Fogo // Gelo",
+            ],
+        ),
+        (&twice, &["Etali", "Etali // Etali"]),
+    ] {
+        for name in names {
+            let (world, _, search) = scene();
+            world.fail([page(std::slice::from_ref(card))]);
+            let line = format!("\"{name}\",,,en,{},1", id(1));
+            let found = resolve(&world, &search, &[&line]);
+            assert!(!found[0].contains("escolher"), "{name}: {}", found[0]);
+            assert_eq!(asked(&world).len(), 1, "{name}");
+        }
+    }
+    // O nome antigo com o id de outra impressão, que não o traz: a pessoa confere.
+    let (world, _, search) = scene();
+    let new = [raw(1, "Sophina, Spearsage Deserter", "slx 1 en")];
+    world.fail([page(&new)]);
+    let line = format!("Chief Jim Hopper,,,en,{},1", id(1));
+    assert_eq!(resolve(&world, &search, &[&line]), ["escolher: slx 1 en"]);
+}
+
+/// Com o índice, o nome que ele não conhece não desmente o id, e o que é de outra carta, sim.
+#[test]
+fn the_index_says_whose_name_it_is() {
+    let (world, device, search) = scene();
+    let opt = printing(9, "Opt", "dmr 60 en", None);
+    device.listed.borrow_mut().push(opt);
+    let japanese = [raw(1, "Lightning Bolt", "m11 149 ja")];
+    world.fail([page(&japanese)]);
+    let line = |name: &str| format!("{name},m11,149,ja,{},1", id(1));
+    let found = resolve(&world, &search, &[&line("Desconhecida"), &line("Opt")]);
+    assert_eq!(found, ["m11 149 ja", "escolher: m11 149 ja"]);
 }
 
 /// O que o aparelho já viu não vai à rede, e o que chega fica nele.
@@ -401,13 +561,14 @@ fn the_name_of_the_set_does_not_deny_the_id() {
         raw(1, "Opt", "dmr 60 en"),
         raw(2, "Shock", "mir 9 pt"),
         raw(3, "Negate", "m11 68 en"),
+        raw(4, "Ponder", "dmr 66 en"),
     ];
     world.fail([page(&all)]);
     let expected = [
         "dmr 60 en",
         "mir 9 pt",
         "escolher: m11 68 en",
-        "Id",
+        "dmr 66 en",
         "Lost",
         "Lost",
     ];

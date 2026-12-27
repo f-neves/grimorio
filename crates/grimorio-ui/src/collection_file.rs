@@ -149,6 +149,8 @@ impl CsvFile {
         let ParsedCollection {
             rows,
             unknown_conditions,
+            // O aviso delas é da tela.
+            unknown_finishes: _,
             skipped,
             unused_columns,
             has_quantity,
