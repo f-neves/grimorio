@@ -2607,11 +2607,18 @@ Object.assign(addingCards, {
       await t.sleep(300);
       // Com o dedo, como a pessoa faz.
       for (let left = 12; left && !(await isInside(FOUND)); left -= 1) {
-        await t.send('Input.synthesizeScrollGesture', { x: 425, y: 100, yDistance: -40, gestureSourceType: 'touch' });
+        await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 425, y: 120 }] });
+        for (let up = 5; up <= 40; up += 5) {
+          await t.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 425, y: 120 - up }] });
+          await t.sleep(16);
+        }
+        await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await t.sleep(300);
       }
       const shown = await t.run(`(() => { const box = ${FOUND}.getBoundingClientRect(); return ${FOUND}.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); })()`);
       expect(`letra ${size}: a carta à vista`, true, shown);
-      await t.touch(FOUND);
+      await t.sleep(500);
+      await tapAt(t, await middleOf(t, FOUND));
       await t.until('a escolha', `ui.top()?.querySelector('.card-choice')`);
       await t.closeAll();
     }
@@ -2625,8 +2632,14 @@ Object.assign(addingCards, {
       await t.sleep(400);
     };
     const isChoosing = `!!ui.top()?.querySelector('.card-choice')`;
-    await findCard(t);
-    await t.sleep(800);
+    const pickIt = async () => {
+      await findCard(t);
+      await t.sleep(700);
+      await tapAt(t, await middleOf(t, FOUND));
+      await t.until('a escolha', isChoosing);
+      await t.sleep(800);
+    };
+    await pickIt();
     await outside();
     expect('sem mexer em nada, fecha', false, await t.run(isChoosing));
     for (const [what, change] of [
@@ -2634,8 +2647,7 @@ Object.assign(addingCards, {
       ['o proxy', () => t.must('Proxy')],
       ['a quantidade', () => t.run(`(() => { const field = ui.top().querySelector('.stepper input'); field.focus(); field.select(); document.execCommand('insertText', false, '3'); })()`)],
     ]) {
-      await findCard(t);
-      await t.sleep(800);
+      await pickIt();
       await change();
       await outside();
       expect(`${what}: continua aberta`, true, await t.run(isChoosing));
