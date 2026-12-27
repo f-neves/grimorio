@@ -126,8 +126,16 @@ export function numbers(rows, place) {
 
 /** Do ponto da página, em px do CSS, para o da tela do aparelho. */
 export let toScreen;
+/** O teclado do Android está aberto? */
+export const isTyping = () => /mInputShown=true/.test(shell('dumpsys input_method'));
 /** Um toque no meio da tela diz onde a página está nela. A página não o recebe. */
 export async function calibrate() {
+  // Deitado, o teclado cobre o meio da tela, e o toque iria para ele.
+  if (isTyping()) {
+    device.back();
+    await until('o teclado não baixou', () => !isTyping(), 5_000);
+    await sleep(500);
+  }
   const [short, long] = shell('wm size').match(/(\d+)x(\d+)/).slice(1).map(Number);
   const isLying = await run('innerWidth > innerHeight');
   const middle = isLying ? [long / 2, short / 2] : [short / 2, long / 2];

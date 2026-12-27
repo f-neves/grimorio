@@ -13,7 +13,7 @@ import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  HOME, RHYTHMS, SETTLES, SHELF, aim, bring, calibrate, counted, enter, heading, makeFile, nameOf, named, openCard, openSteps, opensCalm, reaches, restoring, said, same, select, showShelves, touchButton, turn, windows,
+  HOME, RHYTHMS, SETTLES, SHELF, aim, bring, calibrate, counted, enter, heading, isTyping, makeFile, nameOf, named, openCard, openSteps, opensCalm, reaches, restoring, said, same, select, showShelves, touchButton, turn, windows,
 } from './app-owned.mjs';
 import { CARD, DOWNLOADS, accept, cardHolds, ejectCard, fillCard, freeOnCard, insertCard, isOnCard, isOpen, listing, onCard, read, sum } from './app-saveas.mjs';
 
@@ -297,7 +297,7 @@ await prove(out, apart({
           const one = document.activeElement;
           return (top().contains(one) ? 'dentro, em ' : 'FORA, em ') + one.tagName + ' ' + (one.ariaLabel ?? one.closest('label')?.querySelector('span')?.textContent ?? one.innerText ?? '').trim().slice(0, 40);
         })()`);
-        seen.push(`${focus.replaceAll('\n', ' ')}, teclado ${/mInputShown=true/.test(shell('dumpsys input_method')) ? 'aberto' : 'fechado'}`);
+        seen.push(`${focus.replaceAll('\n', ' ')}, teclado ${isTyping() ? 'aberto' : 'fechado'}`);
         await shot(`foco-${label}-${time}`);
         for (let left = 4; left && (await windows()) !== under; left -= 1) {
           device.back();

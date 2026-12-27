@@ -12,7 +12,7 @@ import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  BAR, HOME, NEW, PLACES, RHYTHMS, SETTLES, aim, bank, bring, calibrate, clickTimes, closeList, countTaps, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
+  BAR, HOME, NEW, PLACES, RHYTHMS, SETTLES, aim, bank, bring, calibrate, clickTimes, closeList, countTaps, counted, cutsDuring, enter, headerIs, heading, isSheetOpen, isTyping, makeFile, measured, nameOf, named, reaches, restoring, said, same, sameRows, select, shelvesAre, showShelves, tapAt, tapOnList, toScreen, touch, touchButton, turn, windows, withRow, write,
 } from './app-owned.mjs';
 
 const { apart, ask, back, dialogs, path, prove, run, shell, shot, stop, until } = device;
@@ -499,7 +499,7 @@ await prove(out, apart({
     return notes.join('; ');
   },
   'o "+" tocado em dobro abre uma busca, e ela fica aberta': async () => {
-    const notes = [];
+    const [notes, wrong] = [[], []];
     for (const [times, pause] of [...RHYTHMS, [2, 0.08], [2, 0.23], [2, 0.44]]) {
       await enter(HOME);
       const [{ rows: before }, page] = [bank(), await path()];
@@ -514,9 +514,11 @@ await prove(out, apart({
       if (!taps.length) throw new device.Unproven(`${what}: nenhum toque chegou`);
       same(`${what}, as janelas`, await windows(), 'Adicionar carta');
       same(`${what}, o foco no campo do nome`, await run(`document.activeElement === ${FIELD}`), true);
-      same(`${what}, o campo`, await run(`${FIELD}.value`), '');
+      // Os toques são medidos todos, mesmo depois de um que escreveu.
+      const written = await run(`${FIELD}.value`);
+      if (written) wrong.push(`${what}: o campo ficou com "${written}"`);
       // O primeiro Voltar pode só baixar o teclado.
-      const isUp = /mInputShown=true/.test(shell('dumpsys input_method'));
+      const isUp = isTyping();
       back();
       await sleep(1_200);
       if (isUp && (await dialogs())) {
@@ -527,6 +529,7 @@ await prove(out, apart({
       same(`${what}, a página depois do Voltar`, await path(), page);
       sameRows(what, bank().rows, before);
     }
+    if (wrong.length) throw new Error(`${wrong.join('; ')}. Todos: ${notes.join('; ')}`);
     return notes.join('; ');
   },
   'sem internet: a janela diz, e nada muda': async () => {
