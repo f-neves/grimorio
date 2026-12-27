@@ -83,6 +83,12 @@ pub(crate) fn PartWindow(
             untrack(|| load.run(()));
         }
     });
+    // Quem esperava tinha o foco na espera, que sai quando o conteúdo entra.
+    Effect::new(move || {
+        if body.read().is_some() && modal.is_open() {
+            request_animation_frame(move || modal.keep_focus());
+        }
+    });
     let decks = expect_context::<OpenDecks>();
     let is_writing = Signal::derive(move || decks.is_writing());
     // O botão tocado some, e o foco iria com ele.

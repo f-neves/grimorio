@@ -4040,6 +4040,35 @@ const exporting = {
     await t.until('as cartas lidas', `ui.isOn('Exportar')`);
     await t.closeAll();
   },
+  'na primeira vez que abre, o foco espera na janela e passa ao que chegou': async (t) => {
+    const slow = (latency) => t.send('Network.emulateNetworkConditions', { offline: false, latency, downloadThroughput: -1, uploadThroughput: -1 });
+    const focused = `(() => { const one = document.activeElement; return ui.top()?.contains(one) ? one.ariaLabel || ui.text(one.closest('label')?.querySelector('span')) || ui.text(one) || one.className : 'fora da janela'; })()`;
+    const views = { Exportar: null, 'Adicionar carta': null, Mover: 'Alfa', Editar: 'Alfa' };
+    for (const [label, card] of Object.entries(views)) {
+      await t.send('Page.reload', { ignoreCache: true });
+      await t.sleep(1500);
+      await t.until('a lista', `globalThis.ui && ui.line('Alfa')`, 60_000);
+      await t.sleep(500);
+      await slow(2500);
+      if (card) await t.view(card);
+      const title = await t.run(`ui.text(ui.top()?.querySelector('h2'))`);
+      await t.until(`"${label}" pronto`, `ui.press('${label}')`);
+      await t.until(`${label}: a espera`, `ui.text(ui.top()?.querySelector('h2')) !== ${JSON.stringify(title)} && ui.top()?.querySelector('.part-wait')`);
+      expect(`${label}: o foco espera nela`, true, await t.run(`!!document.activeElement.closest('.part-wait')`));
+      await t.until(`${label}: o conteúdo`, `ui.top() && !ui.top().querySelector('.part-wait')`, 30_000);
+      await t.sleep(300);
+      const first = await t.run(focused);
+      await slow(0);
+      await t.run(`(ui.find('Cancelar') ?? ui.find('Fechar')).click()`);
+      await t.sleep(400);
+      await t.must(label);
+      await t.until(`${label}: de novo`, `ui.top() && !ui.top().querySelector('.part-wait')`);
+      await t.sleep(300);
+      expect(`${label}: o mesmo da segunda vez`, await t.run(focused), first);
+      expect(`${label}: na janela`, false, first === 'fora da janela');
+      await t.closeAll();
+    }
+  },
   'as cartas sem ficha se dizem, exportam assim mesmo, e a busca as completa': async (t) => {
     await t.place('Caixa B');
     await readyToExport(t);

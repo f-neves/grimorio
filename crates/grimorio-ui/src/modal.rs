@@ -14,7 +14,13 @@
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use leptos::{ev, prelude::*, wasm_bindgen::JsValue, web_sys, web_sys::js_sys::Reflect};
+use leptos::{
+    ev,
+    prelude::*,
+    wasm_bindgen::{JsCast, JsValue},
+    web_sys,
+    web_sys::js_sys::Reflect,
+};
 use leptos_router::{NavigateOptions, hooks::use_navigate};
 
 /// Marca das entradas de janela no estado do histórico, seguida da profundidade.
@@ -223,6 +229,33 @@ impl Modal {
                 layer.dialog = Some(dialog);
             }
         });
+    }
+
+    /// O conteúdo trocou com a janela aberta, e o foco pode ter saído com o de antes: ele vai
+    /// para onde iria se a janela abrisse agora. O que já está nela, ou noutra por cima, fica.
+    pub(crate) fn keep_focus(self) {
+        let dialog = with_stack(|stack| {
+            let top = stack.open.last().filter(|layer| layer.open == self.0);
+            top.and_then(|layer| layer.dialog.clone())
+        });
+        let Some(dialog) = dialog else {
+            return;
+        };
+        let is_inside = || dialog.contains(document().active_element().as_deref());
+        for wanted in ["[autofocus]", "button, input, select, textarea, a[href]"] {
+            let Ok(found) = dialog.query_selector_all(wanted) else {
+                continue;
+            };
+            for at in 0..found.length() {
+                if is_inside() {
+                    return;
+                }
+                // O que está escondido ou desligado recusa, e a vez é do seguinte.
+                if let Some(one) = found.item(at) {
+                    let _ = one.unchecked_into::<web_sys::HtmlElement>().focus();
+                }
+            }
+        }
     }
 }
 
