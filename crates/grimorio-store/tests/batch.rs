@@ -56,6 +56,8 @@ battery! {
     a_yes_for_a_line_that_changed
     more_copies_on_a_touched_line
     correcting_only_the_name
+    the_print_asked_for_always_counts
+    capitals_do_not_make_a_new_name
     a_raise_undone_after_the_copies_changed
     an_old_yes_when_the_doubt_is_over
     a_new_name_leaves_the_other_copies_alone
@@ -1076,16 +1078,40 @@ fn correcting_only_the_name(file: &File) {
         condition: None,
     };
     store.edit_collection(&[edit]).unwrap();
-    let shock = |at| BatchEntry {
-        name: "Shock".to_owned(),
-        ..entry(at)
-    };
-    keep(&mut store, &ask(2, Some(1), 1, shock(9)));
+    keep(&mut store, &ask(2, Some(1), 1, named("Shock")));
     let card = line(&store, 8);
     assert_eq!((&*card.name, card.quantity), ("Shock", 1));
-    // Com o mesmo nome, outra edição no pedido vale.
-    keep(&mut store, &ask(2, Some(2), 1, shock(10)));
-    assert_eq!(&*line(&store, 10).name, "Shock");
+}
+
+/// A pessoa corrigiu o nome e a edição na coleção, e depois os dois na leva: vale a última.
+fn the_print_asked_for_always_counts(file: &File) {
+    let mut store = started(file);
+    keep(&mut store, &ask(1, None, 1, entry(1)));
+    let edit = CollectionEdit {
+        card: line(&store, 1).id,
+        printing: Some(known(8)),
+        name: Some("Shock".to_owned()),
+        finish: None,
+        condition: None,
+    };
+    store.edit_collection(&[edit]).unwrap();
+    let shock = BatchEntry {
+        name: "Shock".to_owned(),
+        ..entry(9)
+    };
+    keep(&mut store, &ask(1, Some(1), 1, shock));
+    assert_eq!(lines(&store), ["1 s9"]);
+    assert_eq!(&*line(&store, 9).name, "Shock");
+}
+
+fn capitals_do_not_make_a_new_name(file: &File) {
+    let mut store = started(file);
+    keep(&mut store, &ask(1, None, 1, named("opt")));
+    let id = all(&store)[0].id.clone();
+    change_print(&mut store, &id, 7);
+    keep(&mut store, &ask(1, Some(1), 1, named("Opt")));
+    keep(&mut store, &ask(1, Some(2), 1, named(" OPT ")));
+    assert_eq!(lines(&store), ["1 s7"]);
 }
 
 /// Põe duas, sobra uma. Aumenta para três, tira a carta 1 e põe a 2. Desfaz o aumento.

@@ -8,6 +8,7 @@ use grimorio_core::batch::{
 use grimorio_core::collection::{CollectionCard, CollectionCardId, LocationId};
 use grimorio_core::import::is_scryfall_id;
 use grimorio_core::storage::StoreError;
+use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -480,12 +481,14 @@ fn correct(
     let mut line = old.clone();
     let name = card_name(&after.name)?;
     // Com nome novo é outra carta: a edição que a pessoa escolheu na coleção era da errada. Se ela
-    // também já corrigiu o nome lá, fica o que ela deixou.
-    let is_other_card = before.name != after.name && old.name != name;
+    // também já corrigiu o nome lá, a edição de lá só sai por outra que o pedido traga.
+    let key = normalize_name(&name);
+    let is_new_name = normalize_name(&before.name) != key;
+    let is_other_card = is_new_name && normalize_name(&old.name) != key;
     if is_other_card {
         line.name = name;
     }
-    let has_new_print = before.name == after.name && before.print != after.print;
+    let has_new_print = before.print != after.print && (after.print.is_some() || !is_new_name);
     if is_other_card || has_new_print {
         let print = after.print.as_ref();
         line.printing_id = print.map(|print| print.id.clone());
