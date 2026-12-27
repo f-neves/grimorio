@@ -527,6 +527,9 @@ impl Desk {
     fn halt(self) {
         self.reader().close();
         self.stop(None);
+        // A tela troca inteira, e quem ouve precisa saber.
+        let title = stuck_title(self.batch.with_untracked(Batch::is_over));
+        self.said.set(title.to_owned());
         self.close_over(move || {
             for open in [self.list, self.terms] {
                 if untrack(|| open.is_open()) {
@@ -794,14 +797,23 @@ fn cannot(desk: Desk, status: ReaderStatus) -> AnyView {
     .into_any()
 }
 
+fn stuck_title(is_over: bool) -> &'static str {
+    if is_over {
+        "Esta leva já terminou"
+    } else {
+        "Não sei se a leva terminou"
+    }
+}
+
 /// A leva acabou, ou não se sabe: só dá para perguntar de novo.
 fn stuck(desk: Desk) -> AnyView {
     let batch = desk.batch;
     let is_over = batch.with_untracked(Batch::is_over);
-    let (title, label) = if is_over {
-        ("Esta leva já terminou", "Recarregar")
+    let title = stuck_title(is_over);
+    let label = if is_over {
+        "Recarregar"
     } else {
-        ("Não sei se a leva terminou", "Tentar de novo")
+        "Tentar de novo"
     };
     let text = move || {
         let batch = batch.read();

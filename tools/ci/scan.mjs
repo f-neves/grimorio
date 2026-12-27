@@ -777,6 +777,7 @@ const CASES = {
     await stuck();
     await only();
     await t.will('a câmera fechada', async () => (await t.asked()).at(-1), 'close');
+    await t.says('Não sei se a leva terminou', '.scan-page > .unseen');
     await shoot(t, 'fim-sem-resposta');
     // Sair e voltar mostra o mesmo, e a câmera não abre.
     await t.go('/menus');
