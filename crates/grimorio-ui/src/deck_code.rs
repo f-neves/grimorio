@@ -474,7 +474,8 @@ impl EditCode {
     }
 }
 
-/// O pedaço da carta ampliada.
+/// O pedaço da carta ampliada: um por página. Se cada tela tivesse o seu, abrir a carta logo
+/// depois de entrar em outra lista passaria outra vez pela espera.
 #[derive(Clone, Copy)]
 pub(crate) struct ViewerCode(Part<ViewerView>);
 

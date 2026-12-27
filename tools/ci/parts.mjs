@@ -609,10 +609,12 @@ const LISTS = {
     async open(browser, origin) {
       const tab = await openTab(browser, `${origin}/`, PLACES);
       await tab.until('o +', `document.querySelector('.fab')`);
-      // Sem impressão a linha abre o menu, e não a carta. O id não vira endereço de imagem.
-      const cards = NAMES.map((name) => ({
+      // Sem imagem a linha abre o menu, e não a carta: o id é de imagem, e o pedido dela não sai daqui.
+      await tab.send('Network.enable');
+      await tab.send('Network.setBlockedURLs', { urls: ['*scryfall.*'] });
+      const cards = NAMES.map((name, at) => ({
         name, zone: 'Main', quantity: 1, finish: 'Nonfoil', proxy: false,
-        printing: { Asked: { id: `ç${name}`, oracle_id: `o${name}`, set_code: 'tst', collector_number: '1', lang: 'en', name, printed_name: null, type_line: 'Instant', oracle_text: '', mana_cost: '', mana_value: 1, colors: [], color_identity: [], layout: 'normal', has_back: false } },
+        printing: { Asked: { id: `0000000${at}-0000-4000-8000-000000000000`, oracle_id: `o${name}`, set_code: 'tst', collector_number: '1', lang: 'en', name, printed_name: null, type_line: 'Instant', oracle_text: '', mana_cost: '', mana_value: 1, colors: [], color_identity: [], layout: 'normal', has_back: false } },
       }));
       await tab.run(`(async () => {
         const deck = await place({ create: { name: 'Prova', format: null } }, 'Decks');
@@ -725,8 +727,20 @@ async function proveLateViewer(list, leave) {
       } else {
         await run(TAPS);
         await until('a espera', `document.querySelector('dialog[open] .part-wait')`);
+        // O dedo que ia em "Cancelar" encontra "Remover" no lugar, assim que o conteúdo chega.
+        await run(`new MutationObserver((_, watch) => {
+          const button = ${inWindow('Remover')};
+          if (!button) return;
+          watch.disconnect();
+          button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, clientX: 5, clientY: 5 }));
+          globalThis.hasTapped = true;
+        }).observe(document.body, { childList: true, subtree: true }); 0`);
         release();
+        await until('o conteúdo', `document.querySelector('.card-stage')`);
+        await sleep(1_000);
+        if (list === LISTS.coleção && !(await run('globalThis.hasTapped'))) throw new Error('o toque não caiu em "Remover"');
         await useViewer(tab);
+        if (!(await run(`!!${row('Beta')}`))) throw new Error('o toque que sobrou removeu a carta');
         expect({ ...list.also, viewer: 1 });
       }
       hasRun = true;

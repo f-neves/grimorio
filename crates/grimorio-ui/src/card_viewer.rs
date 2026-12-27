@@ -234,7 +234,7 @@ pub(crate) fn CardViewer(
             .unwrap_or_default()
     });
     keep_place(viewer);
-    let code = ViewerCode::new();
+    let code = expect_context::<ViewerCode>();
     let body = RwSignal::new(None::<ViewFn>);
     Effect::new(move || {
         if let Code::Ready(view) = code.get() {

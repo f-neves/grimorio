@@ -103,6 +103,7 @@ fn connect(stores: Stores) -> Notices {
     let code = DeckCode::new(cards);
     provide_context(code);
     provide_loaders(backups, imports);
+    provide_context(deck_code::ViewerCode::new());
     let collection = CollectionCode::new(collection);
     provide_context(collection);
     provide_context(Saver(StoredValue::new_local(save)));
