@@ -302,9 +302,25 @@ pub(crate) fn choice_window(adding: Adding) -> AnyView {
         let card = adding.card.read();
         card.as_ref().map_or_default(|card| card.name.clone())
     });
+    // Numa tela baixa, o toque que erra o botão cai fora da janela, e levaria o que se escolheu.
+    let is_touched = RwSignal::new(false);
+    adding.choice.on_closed(move || is_touched.set(false));
+    let on_click = move |event: ev::MouseEvent| {
+        let target = event.target().and_then(|one| one.dyn_into().ok());
+        let button = target.and_then(|one: web_sys::Element| one.closest("button").ok()?);
+        if button.is_some() {
+            is_touched.set(true);
+        }
+    };
     view! {
-        <Dialog modal=adding.choice title placement=Placement::Sheet>
-            <CardChoice adding/>
+        <Dialog modal=adding.choice title placement=Placement::Sheet is_kept=is_touched>
+            <div
+                on:click=on_click
+                on:input=move |_| is_touched.set(true)
+                on:change=move |_| is_touched.set(true)
+            >
+                <CardChoice adding/>
+            </div>
         </Dialog>
     }
     .into_any()
