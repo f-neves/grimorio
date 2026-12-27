@@ -26,7 +26,9 @@ use wasm_bindgen_futures::JsFuture;
 
 use super::{
     act::quiet,
+    card_work::CardWork,
     change::{Bank, Done, Edits, Effects, Errand, Words},
+    csv_choice::{Choice, Loose, loose},
     file_work::today,
     goal::Goal,
     place_work::named,
@@ -38,7 +40,9 @@ use crate::{
     backup::{button, list, new_attempt, notices_here, page, row, say},
     backup_text::count,
     card_data::CardData,
-    collection_file::{CsvFile, Notice, amount, left_lines, open_file, read_file, unsolved},
+    collection_file::{
+        CsvFile, Notice, amount, left_lines, open_file, read_file, unchecked, unsolved,
+    },
     deck_code::{Changes, ImportStores},
     dialogs::Dialog,
     failure::{can_retry, is_unsure},
@@ -56,6 +60,8 @@ pub(crate) struct CsvWork {
     pub(super) changes: Changes,
     /// Põe na fila da página.
     pub(super) push: fn(Errand),
+    /// A janela de editar as cartas.
+    pub(super) cards: fn(CardWork) -> AnyView,
     pub(super) stores: ImportStores,
 }
 
@@ -238,7 +244,11 @@ struct Left {
 /// Como acabou.
 struct End {
     title: &'static str,
+    /// As que entraram sem edição.
+    loose: Vec<Loose>,
     lines: Vec<String>,
+    /// Alguma entrou?
+    has_cards: bool,
     /// Com o motivo.
     refused: Vec<String>,
     /// As linhas que a leitura recusou.
@@ -278,6 +288,7 @@ struct Csv {
     attempt: StoredValue<Option<Attempt>>,
     question: StoredValue<Option<CsvQuestion>>,
     end: StoredValue<Option<End>>,
+    choice: Choice,
 }
 
 /// Na lista de destinos, o que não é nenhum dos locais.
@@ -423,6 +434,7 @@ impl Csv {
         self.attempt.set_value(None);
         self.question.set_value(None);
         self.end.set_value(None);
+        self.choice.restart(Place::Unplaced);
         self.go(Step::Pick);
     }
 
@@ -502,6 +514,20 @@ impl Csv {
             let left = left.map(|left| left.row.unchecked(None));
             cards.cards.iter().cloned().chain(left).collect()
         })
+    }
+
+    /// As que entraram sem edição.
+    fn loose(self, sent: &[CsvCard], entered: &[ImportedLine]) -> Vec<Loose> {
+        let takes_left = self.takes_left.get_untracked();
+        let (rows, answers) = (self.rows.read_value(), self.answers.read_value());
+        let cards = self.cards.read_value();
+        // Na ordem de [`Csv::chosen`].
+        let known = rows.iter().zip(&*answers);
+        let known = known.filter(|(_, found)| !matches!(found, CsvFound::Unreached(_)));
+        let left = cards.left.iter();
+        let left = left.filter(|left| takes_left && can_go_unchecked(left));
+        let sent_rows = known.map(|(row, _)| row).chain(left.map(|left| &left.row));
+        loose(sent, entered, sent_rows, &cards)
     }
 
     /// As que ficam de fora.
@@ -669,6 +695,12 @@ impl Csv {
             is_repeated,
             written: CollectionWritten { undo, .. },
         } = imported;
+        let is_here = self.step.try_get_untracked().is_some();
+        let loose = if is_here {
+            self.loose(&attempt.cards, &lines)
+        } else {
+            Vec::new()
+        };
         let (mut entered, mut refused) = (Vec::new(), Vec::new());
         for (card, line) in attempt.cards.iter().zip(lines) {
             match line {
@@ -691,14 +723,6 @@ impl Csv {
         } else {
             format!("Na coleção: {what}, {place}.")
         });
-        if undo.is_some() {
-            said.push(
-                "Para desfazer, feche esta janela e toque em \"Desfazer\" antes de sair da tela Coleção."
-                    .to_owned(),
-            );
-        } else if !entered.is_empty() {
-            said.push("Esta importação não dá para desfazer.".to_owned());
-        }
         let title = if is_partial {
             "Importado em parte"
         } else {
@@ -708,11 +732,17 @@ impl Csv {
             done: format!("{title}: {what}, {place}"),
             undone: format!("{what} fora da coleção"),
         };
-        if self.step.try_get_untracked().is_some() {
+        if is_here {
+            self.choice.restart(match &attempt.place {
+                Some(place) => Place::Location(place.clone()),
+                None => Place::Unplaced,
+            });
             self.attempt.set_value(None);
             self.question.set_value(None);
             self.end.set_value(Some(End {
                 title,
+                has_cards: !entered.is_empty(),
+                loose,
                 lines: said,
                 refused,
                 unread: unread.clone(),
@@ -723,7 +753,7 @@ impl Csv {
             }
             self.go(Step::End);
         }
-        Done::new(words, undo)
+        Done::imported(words, undo)
     }
 
     /// Importa só as que ficaram de fora, com outra tentativa.
@@ -746,6 +776,7 @@ impl Csv {
 }
 
 fn state(work: CsvWork) -> Csv {
+    let choice = Choice::new(work.edits, work.changes, work.push, work.cards);
     let CsvWork {
         modal,
         edits,
@@ -778,6 +809,7 @@ fn state(work: CsvWork) -> Csv {
         attempt: StoredValue::new(None),
         question: StoredValue::new(None),
         end: StoredValue::new(None),
+        choice,
     }
 }
 
@@ -884,6 +916,7 @@ pub(crate) fn csv_work(work: CsvWork) -> AnyView {
             aria-hidden="true"
             on:change=picked
         />
+        {csv.choice.window()}
         <Dialog modal=csv.leaving title="Largar este arquivo?">
             <p class="dialog-message">"O que ainda não foi gravado não entra."</p>
             <div class="dialog-buttons">
@@ -949,7 +982,18 @@ fn notice(Notice { title, lines }: Notice) -> AnyView {
             list("check-warnings", lines.collect())
         })
     };
-    let more = move || {
+    view! {
+        <div>
+            <h3 class="backup-title">{title}</h3>
+            {inside}
+            {more(shown, total)}
+        </div>
+    }
+    .into_any()
+}
+
+fn more(shown: RwSignal<usize>, total: usize) -> AnyView {
+    let button = move || {
         (shown.get() < total).then(|| {
             let left = count((total - shown.get()) as u64, "linha", "linhas");
             action(
@@ -961,14 +1005,52 @@ fn notice(Notice { title, lines }: Notice) -> AnyView {
             )
         })
     };
+    button.into_any()
+}
+
+/// As que entraram sem edição, cada uma com o botão que a escolhe.
+fn loose_part(csv: &Csv, all: Vec<Loose>) -> AnyView {
+    let choice = csv.choice;
+    let shown = RwSignal::new(FEW);
+    let total = all.len();
+    let title = count(total as u64, "carta sem edição", "cartas sem edição");
+    let all = StoredValue::new(all);
+    // As que já estão na página ficam: refeitas, o foco se perderia.
+    let rows = move || {
+        let shown = shown.get().min(total);
+        all.with_value(|all| all[..shown].iter().cloned().enumerate().collect::<Vec<_>>())
+    };
     view! {
         <div>
             <h3 class="backup-title">{title}</h3>
-            {inside}
-            {more}
+            <p class="deck-hint">
+                "Escolha a edição agora ou depois: elas ficam marcadas na coleção."
+            </p>
+            <ul class="card-list">
+                <For each=rows key=|(at, _)| *at children=move |(_, line)| choice.row(line)/>
+            </ul>
+            {more(shown, total)}
         </div>
     }
     .into_any()
+}
+
+/// Como desfazer. O desfazer pode sair com a janela aberta, se o banco cai.
+fn undo_hint(csv: &Csv, has_loose: bool) -> AnyView {
+    let edits = csv.edits;
+    let text = move || {
+        let has_undo = edits.done.read().as_ref().is_some_and(Done::undoes_import);
+        match (has_undo, has_loose) {
+            (false, _) => "Esta importação não dá para desfazer.",
+            (true, false) => {
+                "Para desfazer, feche esta janela e toque em \"Desfazer\" antes de sair da tela Coleção."
+            }
+            (true, true) => {
+                "Para desfazer tudo, também as edições que você escolher aqui, feche esta janela e toque em \"Desfazer\" antes de sair da tela Coleção."
+            }
+        }
+    };
+    view! { <p>{text}</p> }.into_any()
 }
 
 fn pick(csv: &Csv, field: NodeRef<html::Input>) -> AnyView {
@@ -1296,6 +1378,9 @@ fn end_page(csv: &Csv) -> AnyView {
             title = end.title;
             parts.push(view! { <h3 class="backup-title">{end.title}</h3> }.into_any());
             parts.extend(end.lines.iter().map(|line| say("", line)));
+            if end.has_cards {
+                parts.push(undo_hint(&csv, !end.loose.is_empty()));
+            }
             if !end.refused.is_empty() {
                 let lines = end.refused.clone();
                 let title = count(
@@ -1326,16 +1411,21 @@ fn end_page(csv: &Csv) -> AnyView {
         );
         parts.push(notice(Notice { title, lines: left }));
     }
-    let pending = csv
-        .rows
-        .with_value(|rows| csv.cards.with_value(|cards| unsolved(rows, cards)));
-    if !pending.is_empty() {
+    let loose = csv
+        .end
+        .with_value(|end| end.as_ref().map(|end| end.loose.clone()));
+    let loose = loose.unwrap_or_default();
+    let unchecked = csv.cards.with_value(unchecked);
+    if !loose.is_empty() || !unchecked.is_empty() {
         parts.push(say(
             "deck-hint",
-            "Estas listas somem quando você fecha a janela. As cartas sem edição ficam marcadas na coleção.",
+            "O que está aqui embaixo some quando você fecha a janela.",
         ));
-        parts.extend(pending.into_iter().map(notice));
     }
+    if !loose.is_empty() {
+        parts.push(loose_part(&csv, loose));
+    }
+    parts.extend(unchecked.into_iter().map(notice));
     let mut buttons = vec![action(ButtonKind::Ghost, "Importar outro", move || {
         csv.drop_file();
     })];

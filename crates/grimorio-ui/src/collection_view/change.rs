@@ -444,15 +444,30 @@ pub(super) struct Done {
     /// Se foi de quantidade, a linha e quantas cópias ela tinha.
     count: Option<(CollectionCardId, u32)>,
     viewed: Option<Viewed>,
+    /// É a de um arquivo: o que se escolhe depois na janela dela se desfaz junto.
+    is_import: bool,
 }
 
 impl Done {
+    pub(super) fn imported(words: Words, undo: Option<CollectionUndo>) -> Self {
+        Self {
+            is_import: true,
+            ..Self::new(words, undo)
+        }
+    }
+
+    /// Ainda desfaz a importação inteira?
+    pub(super) fn undoes_import(&self) -> bool {
+        self.is_import && self.undo.is_some()
+    }
+
     pub(super) fn new(words: Words, undo: Option<CollectionUndo>) -> Self {
         Self {
             words,
             undo,
             count: None,
             viewed: None,
+            is_import: false,
         }
     }
 }
@@ -714,6 +729,15 @@ impl Edits {
             ..
         } = ask;
         let mut done = Done::new(words.clone(), written.undo.clone());
+        if matches!(change, Change::Remake(_))
+            && let Some(import) = self.done.get_untracked().filter(Done::undoes_import)
+            && let Some(later) = done.undo.take()
+        {
+            match import.undo.unwrap_or_default().then(later) {
+                Ok(undo) => return Some(Done::imported(import.words, Some(undo))),
+                Err(later) => done.undo = Some(later),
+            }
+        }
         if let Change::Add(new) = change {
             let mut lines = written.changed.iter();
             let line = lines.find(|card| is_line_of(new, card));

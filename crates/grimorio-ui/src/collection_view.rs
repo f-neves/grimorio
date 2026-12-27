@@ -48,6 +48,7 @@ mod card_edition;
 mod card_window;
 pub(crate) mod card_work;
 mod change;
+mod csv_choice;
 pub(crate) mod csv_window;
 pub(crate) mod csv_work;
 mod file_window;
