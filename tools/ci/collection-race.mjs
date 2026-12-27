@@ -4295,6 +4295,45 @@ const importing = {
     }
     await cleanUp(t);
   },
+  'a nuvem que não responde não prende a página, e o arquivo grande demais para no limite': async (t) => {
+    // No Android, perguntar o tamanho ou a data, e cortar, param a página até a nuvem responder.
+    await t.run(`(() => {
+      const [file, blob] = [File.prototype, Blob.prototype];
+      const real = { size: Object.getOwnPropertyDescriptor(blob, 'size'), date: Object.getOwnPropertyDescriptor(file, 'lastModified'), slice: blob.slice, stream: blob.stream };
+      globalThis.touched = [];
+      globalThis.handed = 0;
+      globalThis.isStopped = false;
+      Object.defineProperty(file, 'size', { configurable: true, get() { touched.push('size'); return real.size.get.call(this); } });
+      Object.defineProperty(file, 'lastModified', { configurable: true, get() { touched.push('lastModified'); return real.date.get.call(this); } });
+      file.slice = function (...args) { touched.push('slice'); return real.slice.apply(this, args); };
+      file.stream = function () {
+        if (this.name === 'travado.csv') return new ReadableStream({ pull: () => new Promise(() => {}) });
+        if (this.name !== 'enorme.csv') return real.stream.call(this);
+        return new ReadableStream({ pull(to) { handed += 1; to.enqueue(new Uint8Array(1048576).fill(65)); }, cancel() { isStopped = true; } });
+      };
+      globalThis.restoreFiles = () => { delete file.size; delete file.slice; delete file.stream; Object.defineProperty(file, 'lastModified', real.date); };
+    })()`);
+    try {
+      const good = csv('serve.csv', '1,Um,tst,1,NM,,,,');
+      await openImport(t);
+      await giveFile(t, csvFile('travado.csv', CSV_HEADER));
+      await tells(t, 'a espera', 'Lendo o arquivo');
+      await t.sleep(1000);
+      await t.must('Cancelar');
+      await t.until('a janela larga o arquivo', `!ui.text(ui.top() ?? document.body).includes('Lendo o arquivo')`, 5000);
+      await cleanUp(t);
+      await openImport(t);
+      await giveFile(t, csvFile('enorme.csv', CSV_HEADER));
+      await tells(t, 'o limite', 'passa de 50 MB');
+      expect('para de ler', true, await t.run('isStopped && handed < 60'));
+      await giveFile(t, good);
+      await tells(t, 'o que serve', 'O arquivo tem 1 carta, em 1 linha.');
+      expect('o que a leitura perguntou ao arquivo', '', await t.run(`touched.join(' ')`));
+    } finally {
+      await t.run('restoreFiles()');
+    }
+    await cleanUp(t);
+  },
   'o que não se leu aparece antes de gravar': async (t) => {
     await openImport(t);
     await giveFile(t, csvFile('lido.csv', 'Name,Quantity,Condition,Prateleira\nUm,2,Good,X\nDois,muitas,NM,\n'));

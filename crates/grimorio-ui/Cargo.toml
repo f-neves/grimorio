@@ -28,6 +28,8 @@ web-sys = { workspace = true, features = [
     "HtmlInputElement",
     "NodeList",
     "Performance",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
     "RequestInit",
     "ResizeObserver",
     "VisualViewport",

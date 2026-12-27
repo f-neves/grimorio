@@ -8,14 +8,17 @@ use grimorio_core::{
     },
     search::SearchError,
 };
-use js_sys::Uint8Array;
-use leptos::web_sys;
+use js_sys::{Reflect, Uint8Array};
+use leptos::{
+    wasm_bindgen::{JsCast, JsValue},
+    web_sys::{self, ReadableStreamDefaultReader},
+};
 use wasm_bindgen_futures::JsFuture;
 
 use crate::{backup_text::count, list_check::edition};
 
 /// Em bytes. Quinhentas mil linhas, o que o leitor aceita, com cem letras cada.
-const MOST_BYTES: f64 = 50.0 * 1024.0 * 1024.0;
+const MOST_BYTES: usize = 50 * 1024 * 1024;
 
 /// Quanto se mostra de uma linha. Com uma aspa sem par, ela vai até o fim do arquivo.
 const LONGEST: usize = 200;
@@ -47,18 +50,36 @@ pub(crate) struct Notice {
     pub(crate) lines: Vec<String>,
 }
 
-/// Lê o arquivo escolhido. O erro é a frase que a tela mostra.
-pub(crate) async fn read_file(file: &web_sys::File) -> Result<CsvFile, &'static str> {
-    // O que só existe na nuvem também chega com tamanho zero.
-    if file.size() < 1.0 {
-        return Err(EMPTY);
+/// Lê o arquivo escolhido, enquanto ele ainda se quer. O erro é a frase que a tela mostra.
+///
+/// Não pergunta o tamanho, a data nem corta o arquivo: no Android, `size`, `lastModified` e `slice`
+/// esperam quem o guarda com a página parada, e uma nuvem que não responde a prenderia.
+pub(crate) async fn read_file(
+    file: &web_sys::File,
+    is_wanted: impl Fn() -> bool,
+) -> Result<CsvFile, &'static str> {
+    let reader = file.stream().get_reader();
+    let reader: ReadableStreamDefaultReader = reader.dyn_into().map_err(|_| UNREADABLE)?;
+    let mut bytes = Vec::new();
+    while let Some(part) = next_part(&reader).await.map_err(|_| UNREADABLE)? {
+        bytes.extend(part.to_vec());
+        let is_big = bytes.len() > MOST_BYTES;
+        if is_big || !is_wanted() {
+            // Ninguém espera pela resposta: o que falta não se lê mais.
+            let _ = reader.cancel();
+            return Err(if is_big { TOO_BIG } else { UNREADABLE });
+        }
     }
-    if file.size() > MOST_BYTES {
-        return Err(TOO_BIG);
+    read(&bytes)
+}
+
+/// O pedaço seguinte. `None` no fim do arquivo.
+async fn next_part(reader: &ReadableStreamDefaultReader) -> Result<Option<Uint8Array>, JsValue> {
+    let part = JsFuture::from(reader.read()).await?;
+    if Reflect::get(&part, &"done".into())?.is_truthy() {
+        return Ok(None);
     }
-    let bytes = JsFuture::from(file.array_buffer()).await;
-    let bytes = bytes.map_err(|_| UNREADABLE)?;
-    read(&Uint8Array::new(&bytes).to_vec())
+    Reflect::get(&part, &"value".into())?.dyn_into().map(Some)
 }
 
 fn read(bytes: &[u8]) -> Result<CsvFile, &'static str> {

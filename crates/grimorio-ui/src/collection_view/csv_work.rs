@@ -285,8 +285,9 @@ impl Csv {
         spawn_local(async move {
             // A frase aparece antes de o arquivo grande prender a página.
             rest(Duration::from_millis(50)).await;
-            let read = read_file(&file).await;
-            if self.turn.try_get_value() != Some(turn) {
+            let is_wanted = || self.turn.try_get_value() == Some(turn);
+            let read = read_file(&file, is_wanted).await;
+            if !is_wanted() {
                 return;
             }
             match read {
