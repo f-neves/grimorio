@@ -1,6 +1,8 @@
 //! Casos de uso da coleção. O contrato de cada um está em
 //! `grimorio_core::collection::CollectionStore`.
 
+mod batch;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -236,6 +238,11 @@ impl Store {
                     }
                 })
                 .map_err(failed)?;
+            if batch::has_copies(tx)? {
+                for id in &removed {
+                    batch::disturb(tx, id)?;
+                }
+            }
             Touched {
                 removed,
                 ..Touched::default()
@@ -751,6 +758,8 @@ struct Touched {
     locations: BTreeSet<LocationId>,
     /// As linhas como eram, só na gravação que se desfaz. `None` na que nasceu nela.
     before: Option<BTreeMap<CollectionCardId, Before>>,
+    /// Quem grava é a leva, que sabe que cópias são dela.
+    by_batch: bool,
 }
 
 /// Uma linha antes da gravação.
@@ -871,7 +880,8 @@ impl Touched {
         Ok(())
     }
 
-    /// Zero tira a linha, que guarda a quantidade que tinha.
+    /// Zero tira a linha, que guarda a quantidade que tinha. Todo caminho que tira ou separa
+    /// cópias passa por aqui, menos `clear_collection`.
     fn set_quantity(
         &mut self,
         conn: &Connection,
@@ -879,6 +889,9 @@ impl Touched {
         quantity: u32,
     ) -> Outcome<()> {
         self.remember(conn, id)?;
+        if !self.by_batch && quantity < read_card(conn, id)?.quantity {
+            batch::disturb(conn, id)?;
+        }
         if quantity == 0 {
             remove(conn, TABLE, &id.0)?;
             self.removed.push(id.clone());

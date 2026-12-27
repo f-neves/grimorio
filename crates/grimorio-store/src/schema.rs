@@ -7,13 +7,14 @@ use crate::{Outcome, failed};
 
 /// Uma migração por versão. A posição na lista, a partir de 1, é o
 /// `user_version` que ela deixa. Migração publicada não muda mais.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("migrations/0001.sql"),
     include_str!("migrations/0002.sql"),
     include_str!("migrations/0003.sql"),
     include_str!("migrations/0004.sql"),
     include_str!("migrations/0005.sql"),
     include_str!("migrations/0006.sql"),
+    include_str!("migrations/0007.sql"),
 ];
 
 /// Memória para as páginas lidas do arquivo, em KiB. Com os 2 MiB do padrão, contar
@@ -84,12 +85,13 @@ mod tests {
 
     /// O que entra no banco de cada versão antes de subir: linhas vivas, apagadas,
     /// juntadas a outra e já sincronizadas, em todas as tabelas dela.
-    const DATA: [&str; 5] = [
+    const DATA: [&str; 6] = [
         include_str!("migrations/dados/0001.sql"),
         include_str!("migrations/dados/0002.sql"),
         include_str!("migrations/dados/0003.sql"),
         include_str!("migrations/dados/0004.sql"),
         include_str!("migrations/dados/0005.sql"),
+        include_str!("migrations/dados/0006.sql"),
     ];
 
     const REBUILD: &str = "
@@ -219,7 +221,7 @@ mod tests {
         assert_eq!(version(&conn), 5);
         assert_eq!(rows(&conn, &tables), before);
 
-        migrate_to(&mut conn, &MIGRATIONS).unwrap();
+        migrate_to(&mut conn, &MIGRATIONS[..6]).unwrap();
         assert_eq!(version(&conn), 6);
         let colors: Vec<String> = conn
             .prepare("SELECT colors FROM printings WHERE id LIKE 'caso-%' ORDER BY id")
@@ -233,7 +235,7 @@ mod tests {
 
         // Repetida, não muda nada.
         conn.pragma_update(None, "user_version", 5).unwrap();
-        migrate_to(&mut conn, &MIGRATIONS).unwrap();
+        migrate_to(&mut conn, &MIGRATIONS[..6]).unwrap();
         assert_eq!(rows(&conn, &tables), after);
 
         // Com as cores de antes de volta, o banco é o mesmo: nada mais mudou.
