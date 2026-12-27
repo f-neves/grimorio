@@ -92,7 +92,7 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
     private const val SETTLE_MS = 2_000L
     private const val WRITE_MS = 60_000L
 
-    /** A unidade do `st_blocks, em qualquer disco. */
+    /** A unidade do espaço ocupado que o sistema informa, em qualquer disco. */
     private const val STAT_BLOCK = 512L
 
     /** Os provedores do próprio Android que gravam direto no aparelho ou no cartão. */
