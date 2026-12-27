@@ -67,7 +67,7 @@ use std::path::{Path, PathBuf};
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
-const MAX_BYTES: [(&str, u64); 11] = [
+const MAX_BYTES: [(&str, u64); 12] = [
     ("grimorio-web-chunk", 101_000),
     ("grimorio-web-split-data", 438_000),
     ("grimorio-web-split-deck", 369_000),
@@ -77,6 +77,7 @@ const MAX_BYTES: [(&str, u64); 11] = [
     ("page-split-data", 437_000),
     ("page-split-deck", 345_000),
     ("page-split-edit", 245_000),
+    ("page-split-scan", 200_000),
     ("page", 826_000),
     ("store-worker", 2_014_000),
 ];

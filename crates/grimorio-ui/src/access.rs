@@ -44,6 +44,10 @@ pub struct Stores {
     pub save: SaveFile,
     /// O que muda entre o site e o aplicativo nos avisos.
     pub advice: Advice,
+    /// O leitor de cartas pela câmera, se este aparelho tem um. O site publicado não tem nem o
+    /// código da tela.
+    #[cfg(any(feature = "scan", debug_assertions))]
+    pub scan: Option<crate::scan::ScanStores>,
 }
 
 impl fmt::Debug for Stores {

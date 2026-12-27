@@ -14,6 +14,8 @@ const PAGES = [
   ['/identificar', 'Identificar carta'],
   // Saiu do menu com os preços: o endereço antigo é como outro qualquer que não existe.
   ['/portfolio', 'Página não encontrada'],
+  // A tela da câmera é só do aplicativo.
+  ['/camera', 'Página não encontrada'],
   ['/estatisticas', 'Estatísticas'],
   ['/watchlist', 'Watchlist'],
   ['/tradelist', 'Tradelist'],

@@ -32,7 +32,7 @@ tauri.workspace = true
 grimorio-calls.workspace = true
 grimorio-core.workspace = true
 grimorio-scryfall.workspace = true
-grimorio-ui.workspace = true
+grimorio-ui = { workspace = true, features = ["scan"] }
 js-sys.workspace = true
 leptos.workspace = true
 serde.workspace = true

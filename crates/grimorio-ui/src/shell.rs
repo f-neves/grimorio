@@ -296,6 +296,12 @@ pub(crate) fn Pending() -> impl IntoView {
         if path == "/mostruario" {
             return crate::showcase::Showcase().into_any();
         }
+        #[cfg(any(feature = "scan", debug_assertions))]
+        if path == crate::scan::PATH
+            && let Some(code) = use_context::<crate::deck_code::ScanCode>()
+        {
+            return crate::scan::scan_screen(code);
+        }
         if path == "/configuracoes"
             && let Some(code) = BackupCode::new()
         {

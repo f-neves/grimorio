@@ -15,6 +15,7 @@
 //! - `banco-outra`: com `solta`, a outra aba entrega o banco quando se pede;
 //! - `banco-cartas`: quantas linhas tem o primeiro deck;
 //! - `busca-*`: o que simular na busca de cartas, em `memory/search.rs`;
+//! - `leitor-*`: o leitor de cartas, em `memory/scan.rs`;
 //! - `backup-*`: o que simular na importação do backup, em `memory/backup.rs`;
 //! - `banco-verso`: quantas cópias o primeiro deck tem de uma carta com terreno só no verso;
 //! - `banco-gemeas`: o primeiro deck tem 2 Shock no principal, 2 no side e 2 proxies no side.
@@ -22,6 +23,7 @@
 mod backup;
 mod cards;
 mod collection;
+mod scan;
 mod search;
 
 use std::{
@@ -248,6 +250,7 @@ pub(crate) fn stores(advice: Advice) -> Stores {
             let cards: Rc<dyn CardSearch> = Rc::new(search::MemorySearch::new(cards.clone()));
             Box::pin(async move { Some(cards) })
         }),
+        scan: Some(scan::stores(access.clone())),
         access: Rc::new(Access(access)),
         // Nem há arquivo a importar: a coleção daqui já vem pronta.
         imports: Rc::new(|| Box::pin(async { None })),
