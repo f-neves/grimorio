@@ -1013,7 +1013,11 @@ fn loose_part(csv: &Csv, all: Vec<Loose>) -> AnyView {
     let choice = csv.choice;
     let shown = RwSignal::new(FEW);
     let total = all.len();
-    let title = count(total as u64, "carta sem edição", "cartas sem edição");
+    let title = count(
+        total as u64,
+        "carta entrou sem edição",
+        "cartas entraram sem edição",
+    );
     let all = StoredValue::new(all);
     let rows = move || {
         let shown = shown.get();

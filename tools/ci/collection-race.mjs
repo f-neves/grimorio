@@ -4764,9 +4764,20 @@ const importing = {
   'a edição se escolhe no fim da importação, e o desfazer leva a importação inteira': async (t) => {
     const before = await t.bank();
     await toEnd(t, csv('escolher.csv', '2,Um,tst,99,NM,,,,', '1,Dois,tst,2,NM,,,,', '1,Gêmea,dup,,NM,,,,', '3,Nada,,,NM,,,,', '1,Um,tst,98,NM,,,,'));
-    await tells(t, 'quantas faltam', '3 cartas sem edição');
+    await tells(t, 'quantas faltam', '3 cartas entraram sem edição');
     expect('as linhas', 'Um: TST 99 Um: TST 98 3 cópias sem edição Escolher | Gêmea: DUP. Há mais de uma nesta coleção 1 cópia sem edição Escolher | Nada 3 cópias sem edição Escolher', await looseRows(t));
     await capture(t, 'fim');
+    // Tela estreita e letra grande: nada passa da largura.
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 740, deviceScaleFactor: 2, mobile: true });
+    await t.run(`document.documentElement.style.fontSize = '200%'`);
+    await t.sleep(300);
+    expect('cabe na largura', true, await t.run(`ui.top().scrollWidth <= ui.top().clientWidth && [...ui.top().querySelectorAll('.check-row')].every((one) => one.scrollWidth <= one.clientWidth)`));
+    if (process.env.CAPTURES) {
+      const { data } = await t.send('Page.captureScreenshot', { format: 'png' });
+      writeFileSync(join(process.env.CAPTURES, 'fim-360-letra-2.png'), Buffer.from(data, 'base64'));
+    }
+    await t.run(`document.documentElement.style.fontSize = ''`);
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await openChoice(t, 'Gêmea');
     await choose(t, 'Edição', 'DUP 2');
     await capture(t, 'escolha');
@@ -4792,19 +4803,38 @@ const importing = {
     await t.settle();
     expect('como antes', before, await t.bank());
   },
-  'a edição escolhida que se junta à linha que já veio com ela diz isso, e a que falha se repete': async (t) => {
-    await toEnd(t, csv('juntar.csv', '1,Um,tst,1,NM,,,,', '2,Um,tst,99,NM,,,,'));
-    await openChoice(t, 'Um');
-    await t.shut();
-    await t.must('Gravar');
-    await t.release('falha');
-    await t.run('gate.isShut = false');
-    await tells(t, 'o erro', 'Não consegui mudar');
-    expect('nada mudou', 'Um 1 juntar tst 1, Um 2 juntar', await t.looks('Um'));
-    await t.must('Tentar de novo');
-    await rowTells(t, 'Um', 'agora TST 1, comum');
-    expect('juntas', 'Um 3 juntar tst 1', await t.looks('Um'));
-    await cleanUp(t, 'Um');
+  'a edição escolhida que se junta à linha que já veio com ela diz isso, e a que falha se repete na janela ou depois dela': async (t) => {
+    const before = await t.bank();
+    for (const how of ['na janela', 'depois']) {
+      await toEnd(t, csv('juntar.csv', '1,Um,tst,1,NM,,,,', '2,Um,tst,99,NM,,,,'));
+      await openChoice(t, 'Um');
+      await t.shut();
+      await t.must('Gravar');
+      await t.release('falha');
+      await t.run('gate.isShut = false');
+      await tells(t, 'o erro', 'Não consegui mudar a edição');
+      expect(`${how}: nada mudou`, 'Um 1 juntar tst 1, Um 2 juntar', await t.looks('Um'));
+      if (how === 'na janela') {
+        await openChoice(t, 'Um');
+        await t.must('Gravar');
+        await rowTells(t, 'Um', 'agora TST 1, comum');
+        // O aviso da que falhou continua, e já não oferece repetir por cima da que entrou.
+        await tells(t, 'o aviso', 'Os detalhes aparecem quando esta janela fechar.');
+        await t.must('Fechar');
+        await t.until('os detalhes', `ui.top() && !ui.text(ui.top()).includes('Importado')`);
+        expect('repetir', false, await t.run(`!!ui.find('Tentar de novo')`));
+        await t.must('Fechar');
+      } else {
+        await t.must('Fechar');
+        await t.must('Tentar de novo');
+        await t.settle();
+      }
+      expect(`${how}: juntas`, 'Um 3 juntar tst 1', await t.looks('Um'));
+      await t.must('Desfazer');
+      await t.until('desfeito', `ui.bar().includes('Desfeito')`);
+      await t.settle();
+      expect(`${how}: como antes`, before, await t.bank());
+    }
   },
   'o banco que sai com o fim na tela leva o desfazer, e escolher lê de novo': async (t) => {
     await toEnd(t, csv('saiu.csv', '1,Um,tst,99,NM,,,,', '1,Gêmea,dup,,NM,,,,'));
@@ -4825,6 +4855,7 @@ const importing = {
     for (const gap of [0, 120, 300]) {
       await toEnd(t, csv('toques na escolha.csv', '2,Um,tst,99,NM,,,,', '1,Gêmea,dup,,NM,,,,'));
       await t.run(`${choiceOf('Um')}.scrollIntoView({ block: 'center' })`);
+      await t.sleep(900);
       await fingers(t, await middleOf(t, choiceOf('Um')), 3, gap);
       await t.until('as edições', `ui.isOn('Gravar')`, 20_000);
       await t.sleep(900);
