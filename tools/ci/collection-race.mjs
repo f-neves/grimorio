@@ -334,7 +334,7 @@ async function enter(browser, origin, file) {
     if (/Não consegui/.test(error)) told += 1;
     if (/: Nada foi mudado/.test(error)) refused += 1;
     // As falhas pedidas daqui também vão para o console.
-    if (error && !/Não consegui|scryfall/.test(error) && !(isCut && /Failed to fetch|split-(deck|edit)/.test(error))) errors.push(error);
+    if (error && !/Não consegui|scryfall/.test(error) && !(isCut && /Failed to fetch|split-(deck|edit|data)/.test(error))) errors.push(error);
   });
   const { until, send } = await openTab(browser, `${origin}/configuracoes`, `(${page})();`);
   /** Também espera o que a página responde depois. */
@@ -4546,6 +4546,27 @@ const importing = {
     await t.run(`document.documentElement.style.fontSize = ''`);
     await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await cleanUp(t);
+  },
+  'o pedaço que não chega se diz, e se pede de novo com um toque': async (t) => {
+    await openImport(t);
+    await t.closeAll();
+    for (const part of ['edit', 'data', 'deck']) {
+      isCut = true;
+      await t.send('Network.setBlockedURLs', { urls: ['*scryfall.*', `*split-${part}*`] });
+      await t.send('Page.reload', { ignoreCache: true });
+      await t.sleep(1000);
+      await t.until('a tela', `globalThis.ui && document.querySelector('.deck-tile')`);
+      await t.must('Adicionar');
+      await t.must('Importar arquivo');
+      await t.until(`${part}: o erro`, `ui.isOn('Tentar de novo')`, 20_000);
+      expect(`${part}: nada a escolher`, false, await t.run(`!!ui.find('Escolher arquivo')`));
+      await t.send('Network.setBlockedURLs', { urls: ['*scryfall.*'] });
+      await t.must('Tentar de novo');
+      await t.until(`${part}: veio`, `ui.isOn('Escolher arquivo')`, 20_000);
+      isCut = false;
+      expect(`${part}: o foco está na janela`, true, await t.run(`ui.top().contains(document.activeElement)`));
+      await t.closeAll();
+    }
   },
   '20 mil linhas entram, e se desfazem': async (t) => {
     const lines = Array.from({ length: 20_000 }, (_, at) => `1,Carta ${at},,,NM,,,,`);
