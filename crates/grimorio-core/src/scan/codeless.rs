@@ -207,13 +207,14 @@ fn only_printing(
         .footers
         .iter()
         .any(|(footer, _)| !footer.set.is_empty());
-    let is_own = |number: &String| {
+    let is_own = |(footer, _): &(FooterReading, Vec<u64>)| {
         let total = print.printed_total.map(|total| total.to_string());
-        *number == print.printed_number || Some(number) == total.as_ref()
+        let number = footer.number.literal.as_ref();
+        number == Some(&print.printed_number) || number == total.as_ref()
     };
     let is_denied = (reading.has_code_line && !has_set)
         || reading.has_strange_code
-        || !reading.bare.keys().all(is_own);
+        || !reading.loose.iter().all(is_own);
     let is_named = !reading.named_frames(print, all, index.names()).is_empty();
     if is_denied || !is_named || !reading.footers.iter().all(|(footer, _)| agrees(footer)) {
         return None;

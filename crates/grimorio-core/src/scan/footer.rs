@@ -519,9 +519,46 @@ fn bare_lines(text: &str) -> impl Iterator<Item = &str> {
     lines.filter(|line| is_digits(line, 3..=3))
 }
 
-/// Os três algarismos sozinhos numa linha, como o número impresso, haja código ou não.
-pub(super) fn bare_numbers(text: &str) -> impl Iterator<Item = String> {
-    bare_lines(text).map(without_zeros)
+/// Os números que não provam a impressão, mas desmentem outra: três algarismos sozinhos na linha,
+/// haja código ou não, e a fração sem o total ("197/") ou sem a barra ("197 269 M").
+pub(super) fn loose_numbers(text: &str) -> Vec<FooterReading> {
+    let footer = |number: &str, total: Option<u32>| FooterReading {
+        number: Field {
+            literal: Some(without_zeros(number)),
+            guesses: Vec::new(),
+        },
+        total,
+        ..FooterReading::default()
+    };
+    let bare = bare_lines(text).map(|number| footer(number, None));
+    let mut all: Vec<_> = bare.collect();
+    for line in text.lines() {
+        let words = words(line);
+        let is_number = |word: &Word<'_>| is_digits(word.text, 1..=4) && !is_date(word.text);
+        for (at, word) in words.iter().enumerate() {
+            let before = at.checked_sub(1).map(|at| &words[at]);
+            // De "149", o reflexo deixa "1 49". Um algarismo só é força, resistência ou sujeira.
+            if !is_number(word) || word.text.len() < 2 || before.is_some_and(is_number) {
+                continue;
+            }
+            let next = words.get(at + 1);
+            let total = next.and_then(|next| read_total(next.text));
+            let letter = words.get(at + 2).filter(|word| is_rarity(word.text));
+            let letter = letter.and_then(|word| word.text.chars().next());
+            let is_token = letter == Some('T') || matches!(total, Some((_, Some('T'))));
+            let is_cut = is_slash(&word.after) && total.is_none();
+            let is_apart = word.after.is_empty()
+                && next.is_some_and(|next| {
+                    next.text.starts_with(|c: char| c.is_ascii_digit())
+                        && !is_date(next.text)
+                        && !is_slash(&next.after)
+                });
+            if (is_cut || is_apart) && !is_token {
+                all.push(footer(word.text, total.and_then(|(total, _)| total)));
+            }
+        }
+    }
+    all
 }
 
 /// Há linha de código e idioma, ainda que o índice não conheça o código? "XYZ EN" sem o ponto
@@ -724,6 +761,37 @@ mod tests {
         // Havendo número escrito como os outros, é ele.
         let read = read("U 0071\nONE • EN\n294").unwrap();
         assert_eq!(read.number.literal.as_deref(), Some("71"));
+    }
+
+    #[test]
+    fn a_number_without_its_fraction_is_loose() {
+        for (text, expected) in [
+            ("197", vec![("197", None)]),
+            ("197/", vec![("197", None)]),
+            ("Coast, Inc. 197/", vec![("197", None)]),
+            ("197/2x9 M", vec![("197", None)]),
+            ("045/ R", vec![("45", None)]),
+            ("197 269 M", vec![("197", Some(269))]),
+            ("197 269M\nELD EN", vec![("197", Some(269))]),
+            ("197 2x9 M", vec![("197", None)]),
+            ("197/269 M", vec![]),
+            ("1-49/", vec![]),
+            ("1 49 350", vec![]),
+            ("14 9/350", vec![]),
+            ("/269 M", vec![]),
+            ("3/", vec![]),
+            ("001 025 T", vec![]),
+            ("2019 Wizards", vec![]),
+            ("197 2019 Wizards", vec![]),
+            ("197 Fulana", vec![]),
+        ] {
+            let loose = loose_numbers(text);
+            let loose = loose.iter().map(|footer| {
+                let number = footer.number.literal.as_deref().unwrap();
+                (number, footer.total)
+            });
+            assert_eq!(loose.collect::<Vec<_>>(), expected, "{text}");
+        }
     }
 
     #[test]

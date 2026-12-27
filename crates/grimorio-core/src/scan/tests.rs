@@ -1376,6 +1376,81 @@ mod codeless {
         }
     }
 
+    /// O que se responde depois de cada quadro, na ordem em que vieram.
+    fn steps(index: &Fake, frames: &[(&str, &str)]) -> Vec<Decision> {
+        let mut reading = CardReading::default();
+        let mut all = Vec::new();
+        for (seq, (name, footer)) in (0..).zip(frames) {
+            let frame = frame(seq, name, footer);
+            reading.push(&frame, index);
+            all.push(
+                reading
+                    .decide(at(frame.at_ms), index, &promised(), &[])
+                    .unwrap(),
+            );
+        }
+        all
+    }
+
+    /// Cada quadro faz perguntar, e a pergunta traz as duas.
+    fn always_asks(index: &Fake, frames: &[(&str, &str)], expected: [&str; 2]) {
+        let steps = steps(index, frames);
+        for decision in &steps {
+            assert!(
+                matches!(decision.outcome, Outcome::AskPrint { .. }),
+                "{frames:?}: {decision:?}"
+            );
+            let prints = prints(decision);
+            assert!(
+                expected
+                    .iter()
+                    .all(|one| prints.iter().any(|print| print == one))
+            );
+        }
+        let last = steps.last().unwrap();
+        assert_eq!(last.why, Why::FramesDisagree, "{frames:?}");
+        assert!(last.is_final);
+    }
+
+    #[test]
+    fn a_number_without_its_total_denies_another() {
+        let index = both(
+            old(13, "neo", "197", "2019-10-04", Some(269)),
+            old(13, "neo", "271", "2019-10-04", Some(269)),
+        );
+        let own = ("War Hamme", "271/269 M\nNEO • EN");
+        assert!(has_entered(&read(&index, &[own], &promised())));
+        for lost in ["197/", "197 269 M", "197/2x9 M", "Coast, Inc. 197/"] {
+            let frames = [("War Hammer", lost), own, own];
+            always_asks(&index, &frames, ["neo 271", "neo 197"]);
+        }
+        // Só desmente: sozinho, não entra.
+        for lost in ["197/\nNEO • EN", "197 269 M\nNEO • EN"] {
+            let decision = read(&index, &[("War Hammer", lost)], &promised());
+            assert!(!has_entered(&decision), "{lost}: {decision:?}");
+        }
+        // Com o total de outra, não é leitura exata de nenhuma.
+        let decision = read(&index, &[("", "197 350 M"), own, own], &promised());
+        assert!(has_entered(&decision), "{decision:?}");
+    }
+
+    #[test]
+    fn a_cut_total_denies_another_number() {
+        let index = both(
+            old(13, "ona", "153", "2007-05-04", Some(180)),
+            old(13, "onb", "166", "2013-06-07", Some(229)),
+        );
+        let own = ("War Hamme", "153/180");
+        for cut in ["166/22", "166/29", "166 22"] {
+            let frames = [("War Hammer", cut), own, own];
+            always_asks(&index, &frames, ["ona 153", "onb 166"]);
+        }
+        let decision = read(&index, &[("War Hammer", "166/22")], &promised());
+        assert!(!has_entered(&decision), "só desmente: {decision:?}");
+        let noise = read(&index, &[("War Hammer", "166/31"), own, own], &promised());
+        assert!(has_entered(&noise), "{noise:?}");
+    }
+
     /// "045" pode ser o que sobrou de "012/045".
     #[test]
     fn a_total_with_a_zero_is_no_number() {

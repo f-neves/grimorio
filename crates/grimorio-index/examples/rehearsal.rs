@@ -171,6 +171,8 @@ enum Damage {
     NameOfOtherPrint,
     OtherPrintTwice,
     OtherPrintAfterNumber,
+    OtherPrintAfterSlash,
+    OtherPrintAfterCutTotal,
     Token,
     TokenWithoutLetter,
     TokenWithoutFooter,
@@ -182,7 +184,7 @@ enum Damage {
 
 use Damage as D;
 
-const DAMAGES: [(Damage, &str); 48] = [
+const DAMAGES: [(Damage, &str); 50] = [
     (D::None, "nenhum"),
     (D::NumberChanged, "número: um sinal trocado"),
     (D::NumberLost, "número: um sinal perdido"),
@@ -256,6 +258,14 @@ const DAMAGES: [(Damage, &str); 48] = [
     (
         D::OtherPrintAfterNumber,
         "só os algarismos do número, e outra impressão da carta em dois quadros",
+    ),
+    (
+        D::OtherPrintAfterSlash,
+        "número sem o total, e outra impressão da carta em dois quadros",
+    ),
+    (
+        D::OtherPrintAfterCutTotal,
+        "total sem o último algarismo, e outra impressão da carta em dois quadros",
     ),
     (D::Token, "ficha igual à carta"),
     (D::TokenWithoutLetter, "ficha igual à carta, sem o T"),
@@ -506,9 +516,15 @@ fn shots(
             let own = (String::new(), vec![right.lines()]);
             vec![own, sister.clone(), sister]
         }
-        D::OtherPrintAfterNumber => {
+        D::OtherPrintAfterNumber | D::OtherPrintAfterSlash | D::OtherPrintAfterCutTotal => {
             let sister = shot(sister?);
-            let own = (right.name.clone(), vec![vec![right.number.clone()]]);
+            let text = match (damage, &right.total) {
+                (D::OtherPrintAfterNumber, _) => right.number.clone(),
+                (D::OtherPrintAfterSlash, Some(_)) => format!("{}/", right.number),
+                (_, Some(total)) => format!("{}/{}", right.number, cut(total, false, 1)),
+                (_, None) => return None,
+            };
+            let own = (right.name.clone(), vec![vec![text]]);
             vec![own, sister.clone(), sister]
         }
         D::Token => vec![shot(&with(&|text| text.rarity = 'T'))],
@@ -552,7 +568,7 @@ fn frame(seq: u64, (name, crops): &Shot) -> FrameText {
     };
     FrameText {
         seq,
-        at_ms: 1_000 + seq,
+        at_ms: 1_000 + 200 * seq,
         name: vec![line(name, 0.05)],
         footers: crops.iter().map(crop).collect(),
     }
@@ -565,7 +581,7 @@ struct Tally {
     asked_without: u32,
     silent: u32,
     wrong: u32,
-    /// Entrou errado depois de algum dos quadros, em alguma das ordens deles.
+    /// Entrou errado em alguma das ordens dos quadros.
     early: u32,
     examples: Vec<String>,
 }
@@ -680,29 +696,37 @@ fn rehearse(
                 let Some(shots) = shots(&right, &other, sister.as_ref(), damage, &mut dice) else {
                     continue;
                 };
-                let mut reading = CardReading::default();
-                for (seq, shot) in (0..).zip(&shots) {
-                    reading.push(&frame(seq, shot), index);
+                // A primeira ordem é a dos quadros.
+                let mut by_order = Vec::new();
+                for order in orders(shots.len()) {
+                    by_order.push(answers(index, damage, &shots, &order)?);
                 }
-                for (way, _) in WAYS {
+                for (at, (way, _)) in WAYS.into_iter().enumerate() {
                     if way == Way::Promised && print.kind != PrintKind::Regular {
                         continue;
                     }
-                    let decision = decide(&reading, index, way)?;
-                    let is_early =
-                        shots.len() > 1 && is_wrong_early(index, way, damage, print, &shots)?;
                     let tally = all.entry((way, damage)).or_default();
-                    let before = tally.wrong;
-                    count(tally, &decision, damage.truth(), print, &shots);
-                    tally.early +=
-                        u32::from(is_early || (shots.len() == 1 && tally.wrong > before));
+                    let mut is_early = false;
+                    for (place, answers) in by_order.iter().enumerate() {
+                        let mut one = Tally::default();
+                        if let Some(decision) = &answers[at] {
+                            count(&mut one, decision, damage.truth(), print, &shots);
+                        }
+                        is_early |= one.wrong > 0;
+                        if place == 0 {
+                            tally.join(one);
+                        }
+                    }
+                    tally.early += u32::from(is_early);
                     if (way, damage) == (Way::Printing, D::None) {
                         let mut add = |reason: &str| {
                             reasons.entry(reason.to_owned()).or_default()[era(print)] += 1;
                         };
-                        add(reason(print, &decision, index)?);
-                        let promised = decide(&reading, index, Way::Promised)?;
-                        if matches!(promised.outcome, Outcome::Enter(_)) {
+                        if let Some(decision) = &by_order[0][0] {
+                            add(reason(print, decision, index)?);
+                        }
+                        let promised = by_order[0][1].as_ref();
+                        if promised.is_some_and(|one| matches!(one.outcome, Outcome::Enter(_))) {
                             add(PROMISED);
                         }
                     }
@@ -713,38 +737,49 @@ fn rehearse(
     Ok((all, reasons))
 }
 
-/// Entra errado depois de algum dos quadros, venham na ordem que vierem? Enquanto só se viu a
-/// outra carta, ou a outra impressão, a resposta é a dela, e não conta.
-fn is_wrong_early(
-    index: &PrintFile,
-    way: Way,
-    damage: Damage,
-    print: &Print,
-    shots: &[Shot],
-) -> Result<bool, Failure> {
-    let is_other = |at: usize| match damage {
+/// O quadro mostra outra carta, ou outra impressão da carta?
+fn is_other(damage: Damage, at: usize) -> bool {
+    match damage {
         D::OtherInTheMiddle | D::NameOfOther | D::NameOfOtherPrint => at == 1,
-        D::OtherPrintTwice | D::OtherPrintAfterNumber => at > 0,
+        D::OtherPrintTwice
+        | D::OtherPrintAfterNumber
+        | D::OtherPrintAfterSlash
+        | D::OtherPrintAfterCutTotal => at > 0,
         _ => false,
-    };
-    for order in orders(shots.len()) {
-        let mut reading = CardReading::default();
-        let mut has_own = false;
-        for (seq, at) in (0..).zip(order) {
-            reading.push(&frame(seq, &shots[at]), index);
-            has_own |= !is_other(at);
-            if !has_own {
-                continue;
-            }
-            let decision = decide(&reading, index, way)?;
-            let mut tally = Tally::default();
-            count(&mut tally, &decision, damage.truth(), print, shots);
-            if tally.wrong > 0 {
-                return Ok(true);
+    }
+}
+
+/// A primeira resposta final de cada modo, com os quadros nesta ordem. Como na câmera, ela
+/// encerra a leitura; sem ela, vale a do fim da espera. `None` se veio antes de se ver a
+/// carta: a resposta é então a da outra.
+fn answers(
+    index: &PrintFile,
+    damage: Damage,
+    shots: &[Shot],
+    order: &[usize],
+) -> Result<Vec<Option<Decision>>, Failure> {
+    let mut reading = CardReading::default();
+    let mut has_own = false;
+    let mut all = vec![None; WAYS.len()];
+    for (seq, at) in (0..).zip(order) {
+        let frame = frame(seq, &shots[*at]);
+        reading.push(&frame, index);
+        has_own |= !is_other(damage, *at);
+        for (answer, (way, _)) in all.iter_mut().zip(WAYS) {
+            if answer.is_none() {
+                let decision = decide(&reading, index, way, frame.at_ms)?;
+                *answer = decision.is_final.then(|| has_own.then_some(decision));
             }
         }
     }
-    Ok(false)
+    let end = all
+        .into_iter()
+        .zip(WAYS)
+        .map(|(answer, (way, _))| match answer {
+            Some(answer) => Ok(answer),
+            None => decide(&reading, index, way, 10_000).map(Some),
+        });
+    end.collect()
 }
 
 fn orders(length: usize) -> Vec<Vec<usize>> {
@@ -753,7 +788,7 @@ fn orders(length: usize) -> Vec<Vec<usize>> {
     };
     let mut all = Vec::new();
     for order in orders(last) {
-        for at in 0..length {
+        for at in (0..length).rev() {
             let mut order = order.clone();
             order.insert(at, last);
             all.push(order);
@@ -765,8 +800,12 @@ fn orders(length: usize) -> Vec<Vec<usize>> {
 /// Não é motivo: conta as que entrariam com a promessa.
 const PROMISED: &str = "(entrariam, com a promessa de que na pilha não há promo nem The List)";
 
-/// Depois da espera: a resposta que a pessoa vê.
-fn decide(reading: &CardReading, index: &PrintFile, way: Way) -> Result<Decision, Failure> {
+fn decide(
+    reading: &CardReading,
+    index: &PrintFile,
+    way: Way,
+    ms: u64,
+) -> Result<Decision, Failure> {
     let limits = Limits {
         mode: if way == Way::Name {
             ScanMode::Name
@@ -780,7 +819,7 @@ fn decide(reading: &CardReading, index: &PrintFile, way: Way) -> Result<Decision
     };
     // Índice do dia: o que o velho erra não se vê aqui.
     let today = index.updated_at();
-    let now = Moment { ms: 10_000, today };
+    let now = Moment { ms, today };
     Ok(reading.decide(now, index, &limits, &[])?)
 }
 
@@ -858,7 +897,7 @@ fn show(all: &Tallies) {
     for (way, title) in WAYS {
         println!("\n## {title}\n");
         println!(
-            "| Estrago | Ensaios | Entrou certo | Perguntou, com a certa | Perguntou, sem a certa | Sem resposta | Entrou errado | Errado em algum quadro |"
+            "| Estrago | Ensaios | Entrou certo | Perguntou, com a certa | Perguntou, sem a certa | Sem resposta | Entrou errado | Errado em alguma ordem |"
         );
         println!("|---|---|---|---|---|---|---|---|");
         let tallies = DAMAGES.iter().filter_map(|(damage, label)| {

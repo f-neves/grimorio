@@ -307,9 +307,9 @@ pub struct CardReading {
     has_code_line: bool,
     /// Num recorte, o código com o idioma era um que o índice não tem.
     has_strange_code: bool,
-    /// Os três algarismos sozinhos que não entraram em rodapé nenhum do recorte. Não provam a
-    /// impressão, mas desmentem outra.
-    bare: BTreeMap<String, BTreeSet<u64>>,
+    /// Os números de [`footer::loose_numbers`] que não entraram em rodapé nenhum do recorte. Não
+    /// provam a impressão, mas desmentem outra.
+    loose: Vec<(FooterReading, Vec<u64>)>,
 }
 
 /// O código e o número, se os dois se leram sem trocar sinal.
@@ -369,10 +369,10 @@ impl CardReading {
             self.has_code_line = true;
             self.has_strange_code |= footers.iter().all(|footer| footer.set.is_empty());
         }
-        for number in footer::bare_numbers(&text) {
-            let is_it = |footer: &FooterReading| footer.number.literal.as_ref() == Some(&number);
+        for loose in footer::loose_numbers(&text) {
+            let is_it = |footer: &FooterReading| footer.number.literal == loose.number.literal;
             if !footers.iter().any(is_it) {
-                self.bare.entry(number).or_default().insert(seq);
+                self.loose.push((loose, vec![seq]));
             }
         }
         for footer in footers {
@@ -443,29 +443,31 @@ impl CardReading {
             let literal = field.literal.as_ref();
             literal.is_none_or(|literal| literal == printed)
         };
-        let can_be = |footer: &FooterReading, print: &Print| {
-            let totals = footer.total.zip(print.printed_total);
+        let is_place = |footer: &FooterReading, print: &Print| {
             is_same(&footer.set, &print.printed_set)
                 && is_same(&footer.number, &print.printed_number)
-                && totals.is_none_or(|(read, printed)| read == printed)
         };
-        let bare = self.bare.iter().map(|(number, frames)| {
-            let mut footer = FooterReading::default();
-            footer.number.literal = Some(number.clone());
-            (footer, frames.iter().copied().collect())
-        });
-        let bare: Vec<(FooterReading, Vec<u64>)> = bare.collect();
+        let has_total = |footer: &FooterReading, print: &Print| {
+            let totals = footer.total.zip(print.printed_total);
+            totals.is_none_or(|(read, printed)| read == printed)
+        };
         let (mut others, mut seqs) = (Vec::<Print>::new(), BTreeSet::new());
-        for (footer, frames) in self.footers.iter().chain(&bare) {
+        for (footer, frames) in self.footers.iter().chain(&self.loose) {
             let is_exact = footer.set.literal.is_some() || footer.number.literal.is_some();
-            if !is_exact || footer.is_promo || is_token(footer) || can_be(footer, print) {
+            let is_its = is_place(footer, print) && has_total(footer, print);
+            if !is_exact || footer.is_promo || is_token(footer) || is_its {
                 continue;
             }
             // Se só o total difere, ele pode ser o desta sem um pedaço: "220/27".
-            let is_apart = !(is_same(&footer.set, &print.printed_set)
-                && is_same(&footer.number, &print.printed_number));
+            // Com outro número, o pedaço de total serve: "166/22" é o 166/229.
+            let is_other_number = !is_same(&footer.number, &print.printed_number);
             let is_it = |other: &&Print| {
-                can_be(footer, other) && (is_apart || other.printed_total == footer.total)
+                let is_total = if is_place(footer, print) {
+                    other.printed_total == footer.total
+                } else {
+                    has_total(footer, other) || (is_other_number && has_part(footer, other))
+                };
+                is_place(footer, other) && is_total
             };
             let found = all.iter().filter(is_it);
             let before = others.len();
@@ -629,6 +631,15 @@ fn fits(print: &Print, limits: &Limits) -> bool {
         .is_some_and(|set| *set != print.printed_set);
     let is_promised = limits.no_promos && print.kind != PrintKind::Regular;
     !is_locked_out && !is_promised
+}
+
+/// O total lido é o começo ou o fim do desta impressão?
+fn has_part(footer: &FooterReading, print: &Print) -> bool {
+    let totals = footer.total.zip(print.printed_total);
+    totals.is_some_and(|(read, printed)| {
+        let (read, printed) = (read.to_string(), printed.to_string());
+        printed.starts_with(&read) || printed.ends_with(&read)
+    })
 }
 
 /// Um sinal trocado ou perdido leva de um texto ao outro?
