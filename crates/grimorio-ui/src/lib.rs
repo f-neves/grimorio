@@ -11,6 +11,7 @@ pub mod browser;
 mod card_data;
 mod card_viewer;
 mod collection;
+mod collection_file;
 mod collection_list;
 mod collection_view;
 mod deck_code;
