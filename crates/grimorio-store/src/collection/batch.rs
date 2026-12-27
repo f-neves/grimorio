@@ -144,9 +144,24 @@ pub(super) fn disturb_gone(conn: &Connection) -> Outcome<()> {
     Ok(())
 }
 
-/// Marca as cartas de leva da linha a que esta se juntou, e as que vieram com ela.
-pub(super) fn disturb_merged(conn: &Connection, line: &CollectionCardId) -> Outcome<()> {
-    follow(conn, line)?.map_or(Ok(()), |line| disturb(conn, &line.id))
+/// O [`disturb`] de várias linhas numa vez só. A que se juntou a outra leva junto essa outra.
+pub(super) fn disturb_all(conn: &Connection, lines: &[&CollectionCardId]) -> Outcome<()> {
+    let ids = to_text(&lines)?;
+    conn.prepare_cached(
+        "WITH RECURSIVE up (id) AS (
+           SELECT value FROM json_each(?1)
+           UNION SELECT c.merged_into FROM up JOIN collection c ON c.id = up.id
+             WHERE c.merged_into IS NOT NULL
+         ), line (id) AS (
+           SELECT id FROM up
+           UNION SELECT c.id FROM line JOIN collection c ON c.merged_into = line.id
+         )
+         UPDATE scan_cards SET is_disturbed = 1
+         WHERE line_id IS NOT NULL AND line_id IN (SELECT id FROM line)",
+    )
+    .and_then(|mut update| update.execute([&ids]))
+    .map_err(failed)?;
+    Ok(())
 }
 
 /// Se alguma leva tem cópias na coleção.
@@ -289,7 +304,7 @@ fn settle(
         return place(conn, batch, ask, more, touched);
     };
     let is_taking = ask.copies < held || is_moving;
-    if !is_taking && more == 0 {
+    if !is_taking && more == 0 && ask.take_anyway.is_none() {
         return Ok(Ok(Held {
             copies: held,
             line: Some(own.clone()),
@@ -317,7 +332,13 @@ fn settle(
         }));
     };
     let is_doubtful = is_doubtful(conn, row, &line)?;
-    if is_taking && is_doubtful && !is_what_was_seen(ask, &line) {
+    let is_refused = match &ask.take_anyway {
+        // O "sim" só serve para a linha que a pessoa viu, ainda que a dúvida tenha acabado.
+        Some(LineSeen::Here { line: seen }) => **seen != line,
+        Some(LineSeen::Gone) => true,
+        None => is_taking && is_doubtful,
+    };
+    if is_refused {
         let line = Box::new(line);
         return Ok(Err(Kept::LineTouched { line }));
     }
@@ -334,12 +355,6 @@ fn settle(
         is_disturbed: is_doubtful,
     };
     adjust(conn, there, line, before, ask, touched).map(Ok)
-}
-
-/// A pessoa disse sim a esta linha, com estas cópias?
-fn is_what_was_seen(ask: &BatchAsk, line: &CollectionCard) -> bool {
-    matches!(&ask.take_anyway, Some(LineSeen::Here { line: seen, quantity })
-        if *seen == line.id && *quantity == line.quantity)
 }
 
 /// Tira, muda e soma na linha em que estão as cópias da carta. Já se sabe que pode.
@@ -360,6 +375,7 @@ fn adjust(
     if less > 0 {
         touched.set_quantity(conn, &line.id, rest)?;
     }
+    let others = claimed(conn, &line.id)? - i64::from(there.copies);
     let stays = ask.copies.min(there.copies);
     let here = stays.min(rest);
     let from = line.id.clone();
@@ -373,7 +389,7 @@ fn adjust(
             quantity: rest,
             ..line
         };
-        if let Some(moved) = correct(conn, &line, here, before, after, touched)? {
+        if let Some(moved) = correct(conn, (&line, others), here, before, after, touched)? {
             to = moved;
         }
     }
@@ -384,7 +400,6 @@ fn adjust(
     // Com o "sim", pode ter saído cópia que outra carta da leva dizia ter.
     let own = if is_moved { 0 } else { here };
     let left = living(conn, &from)?.map_or(0, |line| line.quantity);
-    let others = claimed(conn, &from)? - i64::from(there.copies);
     if others > i64::from(left) - i64::from(own) {
         disturb(conn, &from)?;
     }
@@ -451,9 +466,11 @@ fn place(
 /// Muda estas cópias da linha no que a correção mudou, e só nisso: o local, a condição e as
 /// etiquetas são os que a linha tem agora. Devolve a linha em que ficaram, ou nada, se a pessoa
 /// já a tinha corrigido na coleção.
+///
+/// `from` é a linha e quantas cópias dela as outras cartas de leva dizem ter.
 fn correct(
     conn: &Connection,
-    from: &CollectionCard,
+    (from, others): (&CollectionCard, i64),
     copies: u32,
     before: &BatchEntry,
     after: &BatchEntry,
@@ -461,10 +478,15 @@ fn correct(
 ) -> Outcome<Option<CollectionCardId>> {
     let old = Line::of(from);
     let mut line = old.clone();
-    if before.name != after.name {
-        line.name = card_name(&after.name)?;
+    let name = card_name(&after.name)?;
+    // Com nome novo é outra carta: a edição que a pessoa escolheu na coleção era da errada. Se ela
+    // também já corrigiu o nome lá, fica o que ela deixou.
+    let is_other_card = before.name != after.name && old.name != name;
+    if is_other_card {
+        line.name = name;
     }
-    if before.print != after.print {
+    let has_new_print = before.name == after.name && before.print != after.print;
+    if is_other_card || has_new_print {
         let print = after.print.as_ref();
         line.printing_id = print.map(|print| print.id.clone());
         line.oracle_id = print.map(|print| card_id(conn, print)).transpose()?;
@@ -487,7 +509,14 @@ fn correct(
     line.quantity = copies;
     let is_same = find_line(conn, &line)?.is_some_and(|id| id == from.id);
     // A linha inteira muda e guarda o id. As cópias de outra carta de leva não vão junto.
-    let is_whole = copies == from.quantity && claimed(conn, &from.id)? <= i64::from(copies);
+    let is_whole = copies == from.quantity && others <= 0;
+    if is_same && !is_whole {
+        // A linha é uma só: das cópias dos outros, só o nome da mesma impressão muda junto.
+        line.oracle_id.clone_from(&old.oracle_id);
+        if line.printing_id.is_none() || line.name == old.name {
+            return Ok(None);
+        }
+    }
     if is_same || is_whole {
         if !is_same {
             check_room(conn, &line)?;

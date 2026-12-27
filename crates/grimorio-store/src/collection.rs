@@ -398,13 +398,10 @@ impl Store {
             if !are_as_left(tx, &lines)? {
                 return Err(StoreError::CannotUndo);
             }
-            // A linha que se juntou a outra volta, e não se sabe de qual das duas são as cópias que
-            // a leva pôs ou tirou no meio.
+            // O conteúdo é o mesmo, mas a leva pode ter trocado as cópias no meio: não se sabe quais
+            // delas o desfazer leva ou devolve.
             if batch::has_copies(tx)? {
-                let is_back = |line: &UndoLine| line.was.is_some() && line.now.is_none();
-                for (id, _) in lines.iter().filter(|(_, kept)| is_back(&kept.line)) {
-                    batch::disturb_merged(tx, id)?;
-                }
+                batch::disturb_all(tx, &lines.keys().collect::<Vec<_>>())?;
             }
             let mut touched = Touched::default();
             // Todas saem antes de a primeira voltar, como em `write_lines`.

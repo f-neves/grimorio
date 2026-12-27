@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::collection::{CollectionCard, CollectionCardId, CollectionWritten, LocationId};
+use crate::collection::{CollectionCard, CollectionWritten, LocationId};
 use crate::csv::{CardCondition, CardFinish};
 use crate::scan::{Decision, Outcome};
 use crate::storage::Reply;
@@ -161,7 +161,7 @@ pub struct BatchEntry {
 }
 
 /// Como uma carta da leva deve ficar.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BatchAsk {
     /// O lugar dela na leva. Só cresce, e não recomeça quando o leitor reabre.
     pub no: u32,
@@ -183,13 +183,10 @@ pub struct BatchAsk {
 }
 
 /// A linha como a pergunta a mostrou.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum LineSeen {
-    /// A de [`Kept::LineTouched`], com as cópias que tinha.
-    Here {
-        line: CollectionCardId,
-        quantity: u32,
-    },
+    /// A de [`Kept::LineTouched`], como veio.
+    Here { line: Box<CollectionCard> },
     /// Não havia mais linha: [`Kept::LineGone`].
     Gone,
 }

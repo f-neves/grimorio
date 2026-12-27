@@ -56,6 +56,11 @@ battery! {
     a_yes_for_a_line_that_changed
     more_copies_on_a_touched_line
     correcting_only_the_name
+    a_raise_undone_after_the_copies_changed
+    an_old_yes_when_the_doubt_is_over
+    a_new_name_leaves_the_other_copies_alone
+    a_yes_for_a_line_that_became_foil
+    correcting_and_taking_keeps_the_tags
     a_question_solved_after_the_batch_lost_its_place
     a_failure_writes_nothing
     every_copy_that_leaves_is_of_the_batch
@@ -126,10 +131,7 @@ fn keep(store: &mut Store, ask: &BatchAsk) -> BatchCard {
 /// O que esta pergunta mostrou.
 fn seen(kept: &Kept) -> LineSeen {
     match kept {
-        Kept::LineTouched { line } => LineSeen::Here {
-            line: line.id.clone(),
-            quantity: line.quantity,
-        },
+        Kept::LineTouched { line } => LineSeen::Here { line: line.clone() },
         Kept::LineGone => LineSeen::Gone,
         other => panic!("{other:?}"),
     }
@@ -212,9 +214,13 @@ fn some(card: &CollectionCardId, quantity: u32) -> SomeCopies {
 
 /// Tirar a carta `no` faz perguntar?
 fn is_doubted(store: &mut Store, no: u32, at: u32) -> bool {
+    is_doubted_with(store, no, entry(at))
+}
+
+fn is_doubted_with(store: &mut Store, no: u32, entry: BatchEntry) -> bool {
     let read = store.open_batch().unwrap().unwrap();
     let card = read.cards.into_iter().find(|card| card.no == no).unwrap();
-    let kept = store.keep_batch_card(&batch(), &ask(no, Some(card.rev), 0, entry(at)));
+    let kept = store.keep_batch_card(&batch(), &ask(no, Some(card.rev), 0, entry));
     match kept.unwrap() {
         Kept::LineTouched { .. } => true,
         Kept::Done { .. } => false,
@@ -1010,26 +1016,209 @@ fn more_copies_on_a_touched_line(file: &File) {
     assert!(is_doubted(&mut store, 1, 1));
 }
 
-fn correcting_only_the_name(file: &File) {
-    let mut store = started(file);
-    let named = |name: &str| BatchEntry {
+/// A carta sem edição.
+fn named(name: &str) -> BatchEntry {
+    BatchEntry {
         name: name.to_owned(),
         print: None,
         ..entry(1)
+    }
+}
+
+fn foil(at: u32) -> BatchEntry {
+    BatchEntry {
+        finish: CardFinish::Foil,
+        ..entry(at)
+    }
+}
+
+fn become_foil(store: &mut Store, card: &CollectionCardId) -> CollectionWritten {
+    let edit = CollectionEdit {
+        card: card.clone(),
+        printing: None,
+        name: None,
+        finish: Some(CardFinish::Foil),
+        condition: None,
     };
+    store.edit_collection(&[edit]).unwrap()
+}
+
+fn tag(store: &mut Store, card: &CollectionCardId, name: &str) -> CollectionWritten {
+    let edit = TagEdit {
+        put: vec![TagKey(name.to_owned())],
+        take: Vec::new(),
+    };
+    store
+        .tag_collection(std::slice::from_ref(card), &edit)
+        .unwrap()
+}
+
+fn correcting_only_the_name(file: &File) {
+    let mut store = started(file);
+    // A edição que a pessoa escolheu era da carta errada.
     keep(&mut store, &ask(1, None, 1, named("Otp")));
     let id = all(&store)[0].id.clone();
+    change_print(&mut store, &id, 7);
+    keep(&mut store, &ask(1, Some(1), 1, named("Opt")));
+    let card = &all(&store)[0];
+    assert_eq!((&*card.name, &card.printing_id), ("Opt", &None));
+    // Se ela já corrigiu também o nome, fica a edição que escolheu.
+    keep(&mut store, &ask(2, None, 1, named("Shokc")));
+    let cards = all(&store).into_iter();
+    let id = cards
+        .map(|card| (card.name, card.id))
+        .find(|card| card.0 == "Shokc");
     let edit = CollectionEdit {
-        card: id,
-        printing: Some(known(7)),
-        name: None,
+        card: id.unwrap().1,
+        printing: Some(known(8)),
+        name: Some("Shock".to_owned()),
         finish: None,
         condition: None,
     };
     store.edit_collection(&[edit]).unwrap();
-    keep(&mut store, &ask(1, Some(1), 1, named("Opt")));
-    let card = line(&store, 7);
-    assert_eq!((&*card.name, card.quantity), ("Opt", 1));
+    let shock = |at| BatchEntry {
+        name: "Shock".to_owned(),
+        ..entry(at)
+    };
+    keep(&mut store, &ask(2, Some(1), 1, shock(9)));
+    let card = line(&store, 8);
+    assert_eq!((&*card.name, card.quantity), ("Shock", 1));
+    // Com o mesmo nome, outra edição no pedido vale.
+    keep(&mut store, &ask(2, Some(2), 1, shock(10)));
+    assert_eq!(&*line(&store, 10).name, "Shock");
+}
+
+/// Põe duas, sobra uma. Aumenta para três, tira a carta 1 e põe a 2. Desfaz o aumento.
+fn undone_raise(store: &mut Store) {
+    keep(store, &ask(1, None, 2, entry(1)));
+    let id = line(store, 1).id;
+    store.set_collection_quantity(&id, 1).unwrap();
+    let raised = store.set_collection_quantity(&id, 3).unwrap();
+    insist(store, ask(1, Some(1), 0, entry(1)));
+    keep(store, &ask(2, None, 2, entry(1)));
+    store.restore_collection(&raised.undo.unwrap()).unwrap();
+    assert_eq!(lines(store), ["1 s1"]);
+}
+
+fn a_raise_undone_after_the_copies_changed(file: &File) {
+    let mut store = started(file);
+    undone_raise(&mut store);
+    put(&mut store, 1, 1);
+    assert!(is_doubted(&mut store, 2, 1));
+    assert_eq!(lines(&store), ["2 s1"]);
+}
+
+/// A que chega com a pergunta aberta faz a conta fechar, e o "sim" era para uma cópia só.
+fn an_old_yes_when_the_doubt_is_over(file: &File) {
+    let mut store = started(file);
+    undone_raise(&mut store);
+    let asked = ask(2, Some(1), 0, entry(1));
+    let shown = store.keep_batch_card(&batch(), &asked).unwrap();
+    put(&mut store, 1, 1);
+    // Ainda que nada estivesse marcado.
+    let conn = store.into_connection();
+    conn.execute("UPDATE scan_cards SET is_disturbed = 0", [])
+        .unwrap();
+    let mut store = Store::new(conn).unwrap();
+    let yes = BatchAsk {
+        take_anyway: Some(seen(&shown)),
+        ..asked.clone()
+    };
+    let again = store.keep_batch_card(&batch(), &yes).unwrap();
+    assert!(matches!(&again, Kept::LineTouched { line } if line.quantity == 2));
+    assert_eq!(lines(&store), ["2 s1"]);
+    // Nem para pôr mais, nem com a linha que se disse sumida.
+    let more = BatchAsk {
+        copies: 3,
+        ..yes.clone()
+    };
+    assert_eq!(store.keep_batch_card(&batch(), &more).unwrap(), again);
+    let gone = BatchAsk {
+        take_anyway: Some(LineSeen::Gone),
+        ..asked
+    };
+    assert_eq!(store.keep_batch_card(&batch(), &gone).unwrap(), again);
+}
+
+fn a_new_name_leaves_the_other_copies_alone(file: &File) {
+    let mut store = started(file);
+    put(&mut store, 1, 1);
+    let old = line(&store, 1);
+    keep(&mut store, &ask(1, None, 1, named("Opt")));
+    let id = all(&store).into_iter().find(|card| card.id != old.id);
+    change_print(&mut store, &id.unwrap().id, 1);
+    assert_eq!(lines(&store), ["2 s1"]);
+    keep(&mut store, &ask(1, Some(1), 1, named("Shock")));
+    assert_eq!(line(&store, 1), old);
+    let shock = all(&store).into_iter().find(|card| card.id != old.id);
+    let shock = shock.unwrap();
+    assert_eq!((&*shock.name, shock.printing_id), ("Shock", None));
+    // Sem edição, "OPT" e "Opt" são a mesma linha, e a grafia dos outros não muda.
+    keep(&mut store, &ask(1, Some(2), 0, named("Shock")));
+    let theirs = NewCollectionCard {
+        name: "Bolt".to_owned(),
+        location: None,
+        quantity: 1,
+        finish: CardFinish::Nonfoil,
+        condition: CardCondition::NearMint,
+        proxy: false,
+        for_trade: false,
+        printing: None,
+    };
+    store.add_to_collection(&theirs).unwrap();
+    keep(&mut store, &ask(2, None, 1, named("Bolt")));
+    let before = all(&store);
+    keep(&mut store, &ask(2, Some(1), 1, named("BOLT")));
+    assert_eq!(all(&store), before);
+}
+
+fn a_yes_for_a_line_that_became_foil(file: &File) {
+    let mut store = started(file);
+    keep(&mut store, &ask(1, None, 2, entry(1)));
+    let id = line(&store, 1).id;
+    store.set_collection_quantity(&id, 1).unwrap();
+    let asked = ask(1, Some(1), 0, entry(1));
+    let mut shown = store.keep_batch_card(&batch(), &asked).unwrap();
+    // O id e a quantidade são os mesmos.
+    let place = store.create_location("Caixa").unwrap().id;
+    for turn in 0..3 {
+        match turn {
+            0 => drop(become_foil(&mut store, &id)),
+            1 => drop(tag(&mut store, &id, "ramp")),
+            _ => drop(
+                store
+                    .move_collection(std::slice::from_ref(&id), Some(&place))
+                    .unwrap(),
+            ),
+        }
+        let yes = BatchAsk {
+            take_anyway: Some(seen(&shown)),
+            ..asked.clone()
+        };
+        let again = store.keep_batch_card(&batch(), &yes).unwrap();
+        assert!(matches!(&again, Kept::LineTouched { line } if line.id == id));
+        assert_ne!(again, shown);
+        assert_eq!(lines(&store), ["1 s1"]);
+        shown = again;
+    }
+}
+
+fn correcting_and_taking_keeps_the_tags(file: &File) {
+    let mut store = started(file);
+    let theirs = put(&mut store, 1, 1);
+    become_foil(&mut store, &theirs);
+    tag(&mut store, &theirs, "draw");
+    keep(&mut store, &ask(1, None, 2, entry(1)));
+    let own = all(&store).into_iter().find(|card| card.id != theirs);
+    let own = own.unwrap().id;
+    tag(&mut store, &own, "ramp");
+    keep(&mut store, &ask(1, Some(1), 1, foil(1)));
+    let cards = all(&store);
+    assert_eq!((cards.len(), cards[0].quantity), (1, 2));
+    let mut tags = cards[0].tags.clone();
+    tags.sort_unstable();
+    assert_eq!(tags, [TagKey("draw".into()), TagKey("ramp".into())]);
+    assert!(!is_doubted_with(&mut store, 1, foil(1)));
 }
 
 fn a_question_solved_after_the_batch_lost_its_place(file: &File) {
@@ -1105,13 +1294,11 @@ impl Dice {
 
 /// De onde veio cada cópia: a carta da leva que a pôs, ou `None`. O número a distingue das outras.
 type Origin = (Option<u32>, u32);
-type Lines = BTreeMap<CollectionCardId, (u32, Option<String>)>;
+type Lines = BTreeMap<CollectionCardId, CollectionCard>;
 
 fn numbers(store: &Store) -> Lines {
     let cards = all(store).into_iter();
-    cards
-        .map(|card| (card.id, (card.quantity, card.printing_id)))
-        .collect()
+    cards.map(|card| (card.id.clone(), card)).collect()
 }
 
 /// Uma gravação da pessoa, e as cópias das linhas dela antes.
@@ -1138,7 +1325,7 @@ impl Shadow {
     /// Os ids que mudaram de quantidade, e as quantidades de agora.
     fn changes(before: &Lines, after: &Lines) -> Vec<(CollectionCardId, u32, u32)> {
         let ids: BTreeSet<_> = before.keys().chain(after.keys()).collect();
-        let count = |lines: &Lines, id| lines.get(id).map_or(0, |line| line.0);
+        let count = |lines: &Lines, id| lines.get(id).map_or(0, |line| line.quantity);
         let all = ids
             .into_iter()
             .map(|id| (id.clone(), count(before, id), count(after, id)));
@@ -1188,7 +1375,7 @@ impl Shadow {
         // As que nasceram na gravação saem por último.
         pool.sort_by_key(|(_, copy)| copy.1 >= write.first_new && copy.0.is_none());
         let room = |id: &CollectionCardId| {
-            usize::try_from(after.get(id).map_or(0, |line| line.0)).unwrap()
+            usize::try_from(after.get(id).map_or(0, |line| line.quantity)).unwrap()
         };
         let mut back: BTreeMap<CollectionCardId, Vec<Origin>> = BTreeMap::new();
         for turn in 0..3 {
@@ -1219,10 +1406,10 @@ impl Shadow {
 
     fn check(&self, after: &Lines) {
         for (id, copies) in &self.lines {
-            let count = after.get(id).map_or(0, |line| line.0);
+            let count = after.get(id).map_or(0, |line| line.quantity);
             assert_eq!(copies.len(), usize::try_from(count).unwrap());
         }
-        let count = |lines: &Lines| lines.values().map(|line| line.0).sum::<u32>();
+        let count = |lines: &Lines| lines.values().map(|line| line.quantity).sum::<u32>();
         let all: usize = self.lines.values().map(Vec::len).sum();
         assert_eq!(all, usize::try_from(count(after)).unwrap());
     }
@@ -1259,8 +1446,10 @@ impl Shadow {
         }
     }
 
-    /// O que a leva gravou. Sem o "sim", só saem ou mudam cópias que a própria carta pôs.
-    fn batch(&mut self, before: &Lines, after: &Lines, no: u32, is_insisting: bool) {
+    /// O que a leva gravou. Sem o "sim", só saem ou mudam cópias que a própria carta pôs. Com ele,
+    /// só saem da linha que a pessoa viu.
+    fn batch(&mut self, before: &Lines, after: &Lines, asked: &BatchAsk) {
+        let no = asked.no;
         // Com o "sim", saem primeiro as dela, depois as da pessoa.
         let out = self.carry(before, after, Some(no), |_, copy| match copy.0 {
             Some(own) if own == no => 0,
@@ -1268,27 +1457,51 @@ impl Shadow {
             Some(_) => 2,
         });
         self.check(after);
-        if is_insisting {
-            // A pessoa disse que são desta carta as cópias que mudaram com ela.
-            for (id, copies) in &mut self.lines {
-                let is_new =
-                    before.get(id).map(|line| &line.1) != after.get(id).map(|line| &line.1);
-                for copy in copies {
-                    if is_new || out.contains(copy) {
+        let changes = Self::changes(before, after);
+        let lost: Vec<_> = changes.iter().filter(|(_, was, now)| now < was).collect();
+        // A linha que sumiu inteira, junto com outra que cresceu, levou as etiquetas.
+        for (from, ..) in lost.iter().filter(|(.., now)| *now == 0) {
+            let grown = changes.iter().find(|(_, was, now)| now > was);
+            if let Some((to, ..)) = grown {
+                let tags = &after[to].tags;
+                assert!(before[from].tags.iter().all(|tag| tags.contains(tag)));
+            }
+        }
+        let is_own = |copy: &Origin| copy.0 == Some(no);
+        let print = asked.entry.as_ref().unwrap().print.as_ref();
+        for (id, line) in after {
+            let Some(old) = before.get(id) else { continue };
+            let copies = self.lines.get_mut(id).unwrap();
+            let is_kept = old.printing_id == line.printing_id
+                && old.finish == line.finish
+                && old.location == line.location
+                && old.tags.iter().all(|tag| line.tags.contains(tag));
+            // O nome da mesma impressão muda para todas.
+            let is_named = old.name == line.name
+                || print.is_some_and(|print| Some(&print.id) == line.printing_id.as_ref());
+            if is_kept && is_named {
+                continue;
+            }
+            match &asked.take_anyway {
+                Some(LineSeen::Here { line: seen }) if seen.id == *id => {
+                    for copy in copies {
                         copy.0 = Some(no);
                     }
                 }
+                _ => assert!(copies.iter().all(is_own), "carta {no}: {copies:?}"),
             }
-            return;
         }
-        let is_own = |copy: &Origin| copy.0 == Some(no);
-        assert!(out.iter().all(is_own), "carta {no}: {out:?}");
-        for (id, line) in after {
-            // A linha inteira mudou de edição sem mudar de id.
-            if before.get(id).is_some_and(|old| old.1 != line.1) {
-                let copies = &self.lines[id];
-                assert!(copies.iter().all(is_own), "carta {no}: {copies:?}");
+        if let Some(LineSeen::Here { line: seen }) = &asked.take_anyway {
+            assert_eq!(before.get(&seen.id), Some(&**seen));
+            assert!(lost.iter().all(|(id, ..)| *id == seen.id));
+            // A pessoa disse que são desta carta as cópias que mudaram com ela.
+            for copy in self.lines.values_mut().flatten() {
+                if out.contains(copy) {
+                    copy.0 = Some(no);
+                }
             }
+        } else {
+            assert!(out.iter().all(is_own), "carta {no}: {out:?}");
         }
     }
 }
@@ -1302,14 +1515,34 @@ enum Act {
     Lower,
     /// A linha da impressão 1 se junta à da 2.
     Merge,
+    /// Mais uma cópia foil dela.
+    PutFoil,
+    /// Ela fica com três cópias.
+    Raise,
+    /// Ela ganha uma etiqueta.
+    Tag,
+    /// A linha sem edição ganha a impressão 1.
+    Choose,
     /// Desfaz a última mudança.
     Undo,
-    /// A carta da leva, as cópias e a impressão. A pessoa insiste, se a leva pergunta.
+    /// A carta da leva, as cópias e qual é, por [`kind`]. A pessoa insiste, se a leva pergunta.
     Card(u32, u32, u32),
+    /// O mesmo, e a linha vira foil com a pergunta na tela.
+    CardThenFoil(u32, u32, u32),
+}
+
+/// As cartas do sorteio: duas impressões, a primeira também em foil, e duas sem edição.
+fn kind(at: u32) -> BatchEntry {
+    match at {
+        3 => foil(1),
+        4 => named("Opt"),
+        5 => named("Shock"),
+        print => entry(print),
+    }
 }
 
 /// Caminhos em que já saiu cópia que não era da leva. O sorteio põe outros passos no meio.
-const PATHS: [&[Act]; 4] = [
+const PATHS: [&[Act]; 8] = [
     &[],
     &[
         Act::Card(0, 1, 1),
@@ -1335,6 +1568,29 @@ const PATHS: [&[Act]; 4] = [
         Act::Put(2),
         Act::Card(0, 0, 2),
     ],
+    &[
+        Act::Card(0, 2, 1),
+        Act::Lower,
+        Act::Raise,
+        Act::Card(0, 0, 1),
+        Act::Card(1, 2, 1),
+        Act::Undo,
+        Act::Put(1),
+        Act::Card(1, 0, 1),
+    ],
+    &[
+        Act::Put(1),
+        Act::Card(0, 1, 4),
+        Act::Choose,
+        Act::Card(0, 1, 5),
+    ],
+    &[Act::Card(0, 2, 1), Act::Lower, Act::CardThenFoil(0, 0, 1)],
+    &[
+        Act::PutFoil,
+        Act::Card(0, 2, 1),
+        Act::Tag,
+        Act::Card(0, 1, 3),
+    ],
 ];
 
 /// Poucas, para que as linhas se cruzem.
@@ -1344,21 +1600,31 @@ const PRINTS: u32 = 2;
 fn change(store: &mut Store, dice: &mut Dice, act: Option<Act>) -> CollectionWritten {
     let cards = all(store);
     let way = match act {
-        Some(Act::Put(_)) => 0,
+        Some(Act::Put(_) | Act::PutFoil) => 0,
         Some(Act::Lower) => 2,
         Some(Act::Merge) => 4,
-        _ => dice.below(8),
+        Some(Act::Choose) => 5,
+        Some(Act::Raise) => 8,
+        Some(Act::Tag) => 9,
+        Some(Act::CardThenFoil(..)) => 10,
+        _ => dice.below(11),
     };
     if way < 2 || cards.is_empty() {
         let print = match act {
             Some(Act::Put(print)) => print,
-            _ => 1 + dice.below(PRINTS),
+            Some(_) => 1,
+            None => 1 + dice.below(PRINTS),
         };
+        let is_foil = act.map_or_else(|| dice.below(4) == 0, |act| act == Act::PutFoil);
         let card = NewCollectionCard {
             name: "Opt".to_owned(),
             location: None,
             quantity: 1,
-            finish: CardFinish::Nonfoil,
+            finish: if is_foil {
+                CardFinish::Foil
+            } else {
+                CardFinish::Nonfoil
+            },
             condition: CardCondition::NearMint,
             proxy: false,
             for_trade: false,
@@ -1366,10 +1632,12 @@ fn change(store: &mut Store, dice: &mut Dice, act: Option<Act>) -> CollectionWri
         };
         return store.add_to_collection(&card).unwrap();
     }
-    // Os atos com nome são todos na impressão 1.
-    let named = cards
-        .iter()
-        .find(|card| act.is_some() && card.printing_id == Some(print_id(1)));
+    // Os atos com nome são na impressão 1, comum. Escolher a edição é na que não tem.
+    let wanted = (act != Some(Act::Choose)).then(|| print_id(1));
+    let is_named = |card: &&CollectionCard| {
+        act.is_some() && card.printing_id == wanted && card.finish == CardFinish::Nonfoil
+    };
+    let named = cards.iter().find(is_named);
     let any = usize::try_from(dice.below(u32::try_from(cards.len()).unwrap())).unwrap();
     let card = named.unwrap_or(&cards[any]);
     let part = if act.is_some() {
@@ -1384,6 +1652,9 @@ fn change(store: &mut Store, dice: &mut Dice, act: Option<Act>) -> CollectionWri
             .unwrap(),
         4 => change_print(store, &card.id, 2),
         5 => change_print(store, &card.id, 1),
+        8 => store.set_collection_quantity(&card.id, 3).unwrap(),
+        9 => tag(store, &card.id, ["ramp", "draw"][any % 2]),
+        10 => become_foil(store, &card.id),
         _ => {
             let places = store.shelves().unwrap().locations;
             let to = places.first().map(|place| place.id.clone());
@@ -1392,6 +1663,18 @@ fn change(store: &mut Store, dice: &mut Dice, act: Option<Act>) -> CollectionWri
                 .move_collection_copies(&[some(&card.id, part)], to.as_ref())
                 .unwrap()
         }
+    }
+}
+
+/// Quanto o total da coleção muda, quando a carta diz mudar tanto.
+fn expected(asked: &BatchAsk, said: i64) -> i64 {
+    match &asked.take_anyway {
+        None => said,
+        // O que a pessoa tirou por outro caminho não sai de novo, nem o que a carta continua tendo.
+        Some(LineSeen::Here { line }) => {
+            said.max(i64::from(asked.copies.min(line.quantity)) - i64::from(line.quantity))
+        }
+        Some(LineSeen::Gone) => said.max(0),
     }
 }
 
@@ -1427,7 +1710,9 @@ fn every_copy_that_leaves_is_of_the_batch(file: &File) {
         }
         let act = (shadow.dice.below(5) > 0).then(|| path.next()).flatten();
         let planned = match act {
-            Some(Act::Card(no, copies, print)) => Some((no, copies, print)),
+            Some(Act::Card(no, copies, at) | Act::CardThenFoil(no, copies, at)) => {
+                Some((no, copies, at))
+            }
             None if shadow.dice.below(2) == 0 => None,
             _ => {
                 shadow.person(&mut store, &mut writes, act);
@@ -1445,12 +1730,11 @@ fn every_copy_that_leaves_is_of_the_batch(file: &File) {
             no,
             old.as_ref().map(|card| card.rev),
             shadow.dice.below(3),
-            print.unwrap_or_else(|| entry(1 + shadow.dice.below(PRINTS))),
+            print.unwrap_or_else(|| kind(1 + shadow.dice.below(5))),
         );
         if let Some((_, copies, print)) = planned {
             asked.copies = copies;
-            asked.entry = Some(entry(print));
-            asked.name = Some("Opt".to_owned());
+            asked.entry = Some(kind(print));
         }
         let mut before = numbers(&store);
         let mut kept = store.keep_batch_card(&id, &asked).unwrap();
@@ -1462,8 +1746,9 @@ fn every_copy_that_leaves_is_of_the_batch(file: &File) {
             }
             asked.take_anyway = Some(seen(&kept));
             // Às vezes a coleção muda com a pergunta na tela.
-            if shadow.dice.below(4) == 0 {
-                shadow.person(&mut store, &mut writes, None);
+            let foil = act.filter(|act| matches!(act, Act::CardThenFoil(..)));
+            if foil.is_some() || shadow.dice.below(4) == 0 {
+                shadow.person(&mut store, &mut writes, foil);
             }
             before = numbers(&store);
             let shown = kept;
@@ -1478,16 +1763,16 @@ fn every_copy_that_leaves_is_of_the_batch(file: &File) {
         kept_any += 1;
         assert_eq!(done(kept).copies, asked.copies);
         let after = numbers(&store);
-        let count = |lines: &Lines| lines.values().map(|line| i64::from(line.0)).sum::<i64>();
+        let count = |lines: &Lines| {
+            lines
+                .values()
+                .map(|line| i64::from(line.quantity))
+                .sum::<i64>()
+        };
         let moved = count(&after) - count(&before);
         let said = i64::from(asked.copies) - i64::from(had);
-        if asked.take_anyway.is_some() {
-            // A que já tinha saído por outro caminho não sai de novo.
-            assert!((said..=said.max(0)).contains(&moved), "{moved} {said}");
-        } else {
-            assert_eq!(moved, said);
-        }
-        shadow.batch(&before, &after, no, asked.take_anyway.is_some());
+        assert_eq!(moved, expected(&asked, said));
+        shadow.batch(&before, &after, &asked);
     }
     assert!(
         refused > steps / 30 && kept_any > steps / 10 && insisted > steps / 60,
