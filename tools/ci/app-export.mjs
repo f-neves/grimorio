@@ -85,7 +85,8 @@ const LIST = (label) => `[...top().querySelectorAll('.field-label')].find((one) 
 const word = () => run(`document.querySelector('dialog[open] .file-said')?.innerText.trim() ?? ''`);
 const tells = (words) => until(`a janela não disse "${words}"`, async () => {
   const now = await word();
-  if (now !== words) throw new Error(`diz "${now}"`);
+  // Depois de salvar, ela também diz o nome do arquivo.
+  if (now !== words && !(words === SAVED && now.startsWith(SAVED))) throw new Error(`diz "${now}"`);
   return true;
 }, 60_000);
 /** O que ela diz de um lugar antes de exportar. */
@@ -361,6 +362,7 @@ await prove(out, apart({
     await select('Formato', FORMATS[2][0]);
     await sleep(1_000);
     await note('trocado, e ainda gravando');
+    const during = await word();
     if (!(await isSaving())) throw new device.Unproven(`a gravação acabou durante a troca. ${seen.join('. ')}`);
     await shot('trocado-gravando');
     await until('a gravação não acabou', async () => !(await isSaving()), 40_000);
@@ -371,7 +373,8 @@ await prove(out, apart({
     const there = adb('exec-out', `su 0 cat '/data/data/ensaio.nuvem/files/lenta-${name}'`);
     if (sum(there) !== sum(Buffer.from(COMMA[2](all)))) throw new Error(`o arquivo pedido tem ${there.length} bytes, e não é a coleção inteira em CSV. ${root('ls -l /data/data/ensaio.nuvem/files')}`);
     const last = await word();
-    if (!/salvo/i.test(last)) throw new Error(`gravado, a janela não diz que o arquivo foi salvo: "${last}"`);
+    if (!/salvo/i.test(last) || !last.includes(name)) throw new Error(`gravado, a janela devia dizer que ${name} foi salvo, e diz: "${last}"`);
+    if (during.includes(sizeOf(few).slice(0, -1))) throw new Error(`gravando a coleção inteira, a janela dizia o tamanho da escolha nova: "${during}"`);
     same('os lugares e o formato escolhidos', await run(`${LIST('O que exportar')}.selectedOptions[0].text + ', ' + ${LIST('Formato')}.selectedOptions[0].text`), `${SHELF}, ${FORMATS[2][0]}`);
     same('o botão', (await label()).toLowerCase(), 'exportar');
     clean();
@@ -402,7 +405,7 @@ await prove(out, apart({
       const copy = `${name.slice(0, -4)} (1).csv`;
       const verdict = await until('a janela não disse o que houve', async () => {
         const now = await word();
-        return [SAVED, FULL].find((words) => words === now);
+        return [SAVED, FULL].find((words) => now.startsWith(words));
       }, 60_000);
       await shot('cartao-cheio');
       if (verdict === SAVED) {
