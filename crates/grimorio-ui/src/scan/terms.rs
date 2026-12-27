@@ -9,6 +9,7 @@ use leptos::{prelude::*, task::spawn_local};
 
 use super::{
     Defaults,
+    batch::Batch,
     view::{Desk, LANGS, finish_name, lang_name},
 };
 use crate::{
@@ -166,9 +167,18 @@ fn save(desk: Desk, defaults: Defaults, trouble: RwSignal<Option<StoreError>>) {
     trouble.set(None);
     desk.is_saving_terms.set(true);
     let id = desk.batch.with_untracked(|batch| batch.id().to_owned());
-    let answer = desk.keeper().set_defaults(id.clone(), defaults.clone());
+    let keeper = desk.keeper();
+    let answer = keeper.set_defaults(id.clone(), defaults.clone());
     spawn_local(async move {
-        let answer = answer.await;
+        let (mut id, mut answer) = (id, answer.await);
+        if matches!(answer, Err(StoreError::Invalid(_))) {
+            // A leva terminou sem a tela saber: eles valem para a seguinte.
+            let _ = desk.batch.try_update(Batch::found_over);
+            if desk.renew(&keeper).await {
+                id = desk.batch.with_untracked(|batch| batch.id().to_owned());
+                answer = keeper.set_defaults(id.clone(), defaults.clone()).await;
+            }
+        }
         // A leva vale mesmo com a tela fechada.
         let freed = match &answer {
             Ok(()) => desk

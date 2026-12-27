@@ -709,6 +709,117 @@ const CASES = {
     await next();
   },
 
+  async 'de duas iguais, uma sempre entra'(open) {
+    const t = await open();
+    await t.start();
+    const fox = print('Raposa do Vale', '146', { langs: ['en', 'pt'].map((lang) => ({ lang, id: 'x' })) });
+    // A decisão da primeira chega depois da segunda, e noutro idioma.
+    await t.read({ leu: 1, nome: 'Raposa do Vale' }, { saiu: 1 });
+    await t.read({ leu: 2, decisao: decision({ Enter: fox }, { lang: LANG }) });
+    await t.read({ leu: 1, decisao: decision({ Enter: fox }) });
+    await t.title('Vi Raposa do Vale outra vez.');
+    await t.will('a primeira', t.kept, { '1 Raposa do Vale': 1 });
+    await t.tap('É a mesma');
+    await t.foot('Leva · 1');
+    await t.will('nenhuma pergunta', t.asks, []);
+  },
+
+  async 'a leva que terminou sem a tela saber'(open) {
+    const t = await open();
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou.');
+    const lose = async () => {
+      await sleep(SETTLED);
+      await t.quick(`document.querySelector('.scan-count')`);
+      await t.until('terminar', `botao('Terminar a leva')`);
+      await t.set('banco-espera', '600');
+      await t.set('banco-erro', 'Interrupted');
+      await t.set('banco-entrou', 'close_batch');
+      await t.set('banco-falha', 'close_batch');
+      await t.tap('Terminar a leva');
+      await t.until('a leva terminada', `(sessionStorage.getItem('banco-falha') ?? '') === ''`);
+    };
+    await lose();
+    // Perguntar pela leva aberta também falha.
+    await t.set('banco-falha', 'open_batch');
+    await t.says('A leva não terminou.', '.scan-foot p');
+    await t.set('banco-espera', '0');
+    same('no banco, terminou', await t.batch(), { cards: [] });
+    await t.run('history.back()');
+    await t.start();
+    // A leva nova não vem da primeira vez, e as cartas esperam.
+    await t.set('banco-falha', 'open_batch');
+    await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
+    await t.says('Não foi gravada.');
+    await t.tap('Tentar');
+    await t.says('✓ Entrou. ABC 12');
+    await t.read({ leu: 3, decisao: enter('Lobo da Neblina', '88') }, { leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.title('Lobo da Neblina');
+    await t.will('só as novas', t.kept, { '2 Coruja do Lago': 1, '3 Lobo da Neblina': 1 });
+    await t.foot('Leva · 2');
+    const over = JSON.parse(await t.run(`sessionStorage.getItem('levas-terminadas')`));
+    same('a terminada', over.map(({ cards }) => cards.map(({ no, card }) => [no, card.copies])), [[[1, 1]]]);
+    // Se dá para perguntar, ela já sai terminada.
+    await lose();
+    await t.set('banco-espera', '0');
+    await t.title('Pronto para ler');
+    await t.foot('Leva · 0');
+  },
+
+  async 'a edição escolhida não cala a pergunta das cópias'(open) {
+    const editions = [print('Raposa do Vale', '146'), print('Raposa do Vale', '149')];
+    const t = await open({ storage: { 'leitor-edicoes': JSON.stringify(editions) } });
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.read({ leu: 2, nome: 'Raposa do Vale' }, { saiu: 2 });
+    await t.tap('Ver as edições');
+    await t.until('as edições', `document.querySelectorAll('.scan-option').length === 2`);
+    await t.read({ leu: 2, decisao: enter('Raposa do Vale', '146') });
+    await t.read({ leu: 3, decisao: enter('Raposa do Vale', '146') });
+    await sleep(SETTLED);
+    await t.quick(`document.querySelectorAll('.scan-option')[1]`);
+    await t.title('Vi Raposa do Vale mais 2 vezes.');
+    same('só a primeira', await t.kept(), { '1 Raposa do Vale': 1 });
+    await t.tap('2');
+    await t.says('✓ Entrou. ABC 149 · 2009 · comum · 2 cópias');
+    await t.will('três', t.kept, { '1 Raposa do Vale': 1, '2 Raposa do Vale': 2 });
+  },
+
+  async 'opções de cartas diferentes dizem cada uma o seu nome'(open) {
+    const t = await open();
+    await t.start();
+    await t.read({ leu: 1, nome: 'Raposa do Vale' });
+    const prints = [print('Raposa do Vale', '146'), print('Coruja do Lago', '12')];
+    await t.read({ leu: 1, decisao: decision({ AskPrint: { prints, has_more: false } }) });
+    await t.title('Qual destas?');
+    same('os nomes', JSON.parse(await t.run(`JSON.stringify([...document.querySelectorAll('.scan-option')].map((one) => one.textContent.includes('Raposa do Vale') ? 'Raposa' : one.textContent.includes('Coruja do Lago') ? 'Coruja' : ''))`)), ['Raposa', 'Coruja']);
+    await sleep(SETTLED);
+    await t.quick(`document.querySelectorAll('.scan-option')[1]`);
+    await t.title('Coruja do Lago');
+    await t.will('a escolhida', t.kept, { '1 Coruja do Lago': 1 });
+  },
+
+  async 'corrigir para uma edição sem a comum pergunta o acabamento'(open) {
+    const editions = [print('Raposa do Vale', '146'), print('Raposa do Vale', '149', { finishes: ['Foil', 'Etched'] })];
+    const t = await open({ storage: { 'leitor-edicoes': JSON.stringify(editions) } });
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.tap('+1 cópia');
+    await t.says('2 cópias');
+    await t.tap('Corrigir');
+    await t.until('as edições', `document.querySelectorAll('.scan-option').length === 2`);
+    await sleep(SETTLED);
+    await t.quick(`document.querySelectorAll('.scan-option')[1]`);
+    await t.title('Raposa do Vale, ABC 149');
+    same('nada mudou', (await t.card(1)).state.In.print.number, '146');
+    await shoot(t, 'acabamento-na-correcao');
+    await t.tap('Etched');
+    await t.says('✓ Entrou. ABC 149 · 2009 · etched · 2 cópias');
+    const { state, copies } = await t.card(1);
+    same('a correção', [state.In.print.number, state.In.finish, copies], ['149', 'Etched', 2]);
+  },
+
   async 'a mesma edição, escolhida em "Outra edição", ainda pergunta o acabamento'(open) {
     const editions = [print('Raposa do Vale', '146'), print('Raposa do Vale', '149')];
     const t = await open({ storage: { 'leitor-edicoes': JSON.stringify(editions) } });

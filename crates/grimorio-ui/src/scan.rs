@@ -160,6 +160,15 @@ pub struct Question {
     pub maybe_foil: bool,
     /// A vizinha tem o mesmo nome: pode ser a mesma carta.
     pub maybe_same: bool,
+    /// O acabamento que já se sabe. Sem ele, vale o mais provável.
+    #[serde(default)]
+    pub finish: Option<CardFinish>,
+    /// Quantas vezes ela foi vista de novo, se depois desta ainda se pergunta das cópias.
+    #[serde(default)]
+    pub repeats: u32,
+    /// Nenhuma vizinha é a primeira: das vezes vistas, uma cópia é certa.
+    #[serde(default)]
+    pub is_first: bool,
 }
 
 /// Por que uma carta que passou não vai para a coleção.
@@ -239,13 +248,16 @@ pub enum Kept {
     LineGone,
     /// O local da carta foi excluído. Falta dizer outro, com [`BatchKeeper::set_defaults`].
     PlaceLost,
+    /// A leva já terminou, e não aceita carta nova. A que ela tem ainda se corrige.
+    Closed,
 }
 
 /// Quem guarda a leva.
 pub trait BatchKeeper {
     /// A leva aberta. Se não há, começa uma com este id e estes padrões.
     fn open(&self, id: String, defaults: Defaults) -> Reply<KeptBatch>;
-    /// Vale das próximas cartas em diante. `NotFound` se o local foi excluído.
+    /// Vale das próximas cartas em diante. `NotFound` se o local foi excluído, e `Invalid` se
+    /// a leva já terminou.
     fn set_defaults(&self, id: String, defaults: Defaults) -> Reply<()>;
     /// Os locais da coleção, na ordem da pessoa.
     fn places(&self) -> Reply<Vec<(LocationId, String)>>;

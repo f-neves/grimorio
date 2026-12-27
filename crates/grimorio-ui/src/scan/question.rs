@@ -8,7 +8,7 @@ use leptos::prelude::*;
 
 use super::{
     Asked, Entered, Out, Question,
-    batch::{Block, ENGLISH, other_finishes},
+    batch::{Block, ENGLISH, every_finish, other_finishes},
     hunt::hunt,
     steady::{Act, moved, steady, steady_button},
     view::{Desk, code, finish_name, lang_name, year},
@@ -23,6 +23,8 @@ pub(super) struct Wide {
     pub(super) name: String,
     /// `None` enquanto se procura. O erro já vem escrito.
     pub(super) found: Option<Result<Vec<Print>, String>>,
+    /// A edição para a qual se corrige, se falta dizer o acabamento.
+    pub(super) picked: Option<Box<Entered>>,
 }
 
 /// O que se pergunta agora.
@@ -52,7 +54,7 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
             let lang = match (entry.entered(), entry.question()) {
                 (Some(entered), _) => entered.lang.clone(),
                 (_, Some(question)) => question.lang.clone(),
-                _ => None,
+                _ => Some(entry.default_lang()),
             };
             return Some(Shown {
                 no: wide.no,
@@ -148,7 +150,7 @@ pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
         What::Block(block, is_fix) => blocked(desk, no, name, block, is_fix),
         What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_deref()),
         What::Ask(asked) => match asked.asked {
-            Asked::Again { times } => again(desk, no, name, times, asked.lang.as_deref()),
+            Asked::Again { times } => again(desk, no, name, times, &asked),
             Asked::Finish => finish(desk, no, name, &asked),
             Asked::Edition | Asked::Token => edition(desk, no, name.as_deref(), &asked),
         },
@@ -199,9 +201,11 @@ fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block, is_fix: bool
     )
 }
 
-fn again(desk: Desk, no: u64, name: Option<String>, times: u32, lang: Option<&str>) -> AnyView {
+fn again(desk: Desk, no: u64, name: Option<String>, times: u32, asked: &Question) -> AnyView {
     let name = named(name);
-    let (title, ask) = if times == 1 {
+    let (title, ask) = if asked.is_first {
+        (format!("Vi {name} {times} vezes."), "Quantas cópias são?")
+    } else if times == 1 {
         (format!("Vi {name} outra vez."), "É outra cópia?")
     } else {
         (
@@ -209,7 +213,8 @@ fn again(desk: Desk, no: u64, name: Option<String>, times: u32, lang: Option<&st
             "Quantas são outra cópia?",
         )
     };
-    let buttons = if times == 1 {
+    let least = u32::from(asked.is_first);
+    let buttons = if times == 1 && !asked.is_first {
         [1, 0]
             .map(|copies| button(desk, no, Act::Again(copies), None))
             .into()
@@ -219,11 +224,11 @@ fn again(desk: Desk, no: u64, name: Option<String>, times: u32, lang: Option<&st
             copies => format!("{copies}"),
         };
         let each =
-            (0..=times).map(|copies| button(desk, no, Act::Again(copies), Some(label(copies))));
+            (least..=times).map(|copies| button(desk, no, Act::Again(copies), Some(label(copies))));
         each.collect()
     };
     // Noutro idioma, costuma ser outra.
-    let lang = lang.filter(|lang| *lang != ENGLISH);
+    let lang = asked.lang.as_deref().filter(|lang| *lang != ENGLISH);
     let lang = lang.map(|lang| view! { <p>{format!("Esta é em {}.", lang_name(lang))}</p> });
     let text = view! {
         {lang}
@@ -234,11 +239,8 @@ fn again(desk: Desk, no: u64, name: Option<String>, times: u32, lang: Option<&st
     frame(title, text.into_any(), ().into_any(), buttons)
 }
 
-fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyView {
-    let choices = desk.choices(no, asked);
-    let print = choices.first().map(|entered| code(&entered.print));
-    let title = format!("{}, {}", named(name), print.unwrap_or_default());
-    let note = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
+/// Um botão para cada acabamento.
+fn finish_buttons(desk: Desk, no: u64, choices: Vec<Entered>) -> Vec<AnyView> {
     let buttons = choices.into_iter().map(|entered| {
         let label = match entered.finish {
             CardFinish::Nonfoil => "Comum",
@@ -252,7 +254,25 @@ fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyVie
             Some(label.to_owned()),
         )
     });
-    let mut buttons: Vec<_> = buttons.collect();
+    buttons.collect()
+}
+
+/// Corrigir para uma edição que não diz sozinha o acabamento. A carta fica como está até a resposta.
+fn finish_of(desk: Desk, no: u64, name: Option<String>, picked: &Entered) -> AnyView {
+    let title = format!("{}, {}", named(name), code(&picked.print));
+    let mut buttons = finish_buttons(desk, no, every_finish(picked));
+    buttons.push(button(desk, no, Act::Widen, None));
+    buttons.push(button(desk, no, Act::Back, None));
+    let text = view! { <p>"Esta edição tem mais de um acabamento. Qual é o seu?"</p> };
+    frame(title, text.into_any(), ().into_any(), buttons)
+}
+
+fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyView {
+    let choices = desk.choices(no, asked);
+    let print = choices.first().map(|entered| code(&entered.print));
+    let title = format!("{}, {}", named(name), print.unwrap_or_default());
+    let note = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
+    let mut buttons = finish_buttons(desk, no, choices);
     buttons.push(button(desk, no, Act::Widen, None));
     buttons.push(button(
         desk,
@@ -324,7 +344,12 @@ fn every_print(
     lang: Option<String>,
     entered: Option<&Entered>,
 ) -> AnyView {
-    let Wide { no, found, .. } = wide;
+    let Wide {
+        no, found, picked, ..
+    } = wide;
+    if let Some(picked) = picked {
+        return finish_of(desk, no, name, &picked);
+    }
     let title = format!("{}: todas as edições", named(name));
     let mut buttons = vec![button(desk, no, Act::Back, None)];
     let finish = entered.map(|entered| entered.finish);
@@ -360,6 +385,9 @@ fn every_print(
                 lang,
                 maybe_foil: false,
                 maybe_same: false,
+                finish: None,
+                repeats: 0,
+                is_first: false,
             };
             let mut choices = desk.choices(no, &asked);
             // Trocar a edição não troca o acabamento, se a outra também saiu nele.

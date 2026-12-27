@@ -22,9 +22,11 @@
 //! - `leitor-pedidos`: os nomes do que a tela pediu ao leitor;
 //! - `leitor-limites`: o que se pediu a ele no último "Iniciar";
 //! - `leva-gravada`: a leva inteira, que se relê ao recarregar;
+//! - `levas-terminadas`: as que terminaram, inteiras, na ordem;
 //! - `banco-a-caminho`: os números das cartas com um pedido sem resposta;
 //! - `banco-terminando`: vazio, se nenhum fim de leva espera resposta;
-//! - `banco-permissoes`: quantos pedidos foram com licença para mexer na linha mexida.
+//! - `banco-abrindo`: vazio, se nenhuma leva aberta espera resposta;
+//! - `banco-permissoes`: de cada pedido com licença para mexer na linha mexida, o número da carta.
 //!
 //! Nada disto toca na coleção.
 
@@ -50,13 +52,16 @@ use super::{MemoryAccess, Reflect, planned_failure, read, storage, take, wait};
 
 const ASKED: &str = "leitor-pedidos";
 const KEPT: &str = "leva-gravada";
+const OVER: &str = "levas-terminadas";
 const SENT: &str = "banco-a-caminho";
+const OPENING: &str = "banco-abrindo";
 const ENDING: &str = "banco-terminando";
 
 pub(super) fn stores(access: Rc<MemoryAccess>, cards: LoadCards) -> ScanStores {
     // O que estava a caminho morreu com a página de antes.
     write(SENT, "[]");
     write(ENDING, "");
+    write(OPENING, "");
     let reader = MemoryReader::default();
     let hearer = reader.clone();
     // Vale até a página fechar.
@@ -227,7 +232,7 @@ async fn pause(key: &str) {
 
 impl BatchKeeper for MemoryKeeper {
     fn open(&self, id: String, defaults: Defaults) -> Reply<KeptBatch> {
-        self.reply("open_batch", move || {
+        let answer = self.reply("open_batch", move || {
             let kept = kept().map(|mut batch| {
                 batch.is_place_lost = is_lost(batch.defaults.location.as_ref());
                 batch
@@ -242,13 +247,20 @@ impl BatchKeeper for MemoryKeeper {
                 save(&batch);
                 batch
             }))
+        });
+        Box::pin(async move {
+            write(OPENING, "sim");
+            let answer = answer.await;
+            write(OPENING, "");
+            answer
         })
     }
 
     fn set_defaults(&self, id: String, defaults: Defaults) -> Reply<()> {
         self.reply("set_defaults", move || {
             let batch = kept().filter(|batch| batch.id == id);
-            let mut batch = batch.ok_or(StoreError::Interrupted)?;
+            let closed = || StoreError::Invalid("a leva está fechada".into());
+            let mut batch = batch.ok_or_else(closed)?;
             if is_lost(defaults.location.as_ref()) {
                 return Err(StoreError::NotFound);
             }
@@ -265,7 +277,8 @@ impl BatchKeeper for MemoryKeeper {
     fn keep(&self, ask: Keep) -> Reply<Kept> {
         let no = ask.no;
         if ask.take_anyway {
-            count("banco-permissoes");
+            let before = read("banco-permissoes").unwrap_or_default();
+            write("banco-permissoes", &format!("{before}{no} "));
         }
         let answer = self.reply("keep", move || keep(ask));
         Box::pin(async move {
@@ -278,9 +291,12 @@ impl BatchKeeper for MemoryKeeper {
 
     fn close(&self, id: String) -> Reply<()> {
         let answer = self.reply("close_batch", move || {
-            if kept().is_some_and(|batch| batch.id == id)
+            if let Some(batch) = kept().filter(|batch| batch.id == id)
                 && let Some(storage) = storage()
             {
+                let mut over = over();
+                over.push(batch);
+                write(OVER, &to_string(&over).unwrap_or_default());
                 let _ = Reflect::delete_property(&storage, &KEPT.into());
             }
             Ok(())
@@ -292,12 +308,6 @@ impl BatchKeeper for MemoryKeeper {
             answer
         })
     }
-}
-
-/// Quantas vezes isto aconteceu, para o roteiro conferir.
-fn count(key: &str) {
-    let before = read(key).and_then(|count| count.parse::<u32>().ok());
-    write(key, &(before.unwrap_or(0) + 1).to_string());
 }
 
 /// As cartas com um pedido sem resposta, em `banco-a-caminho`.
@@ -328,17 +338,32 @@ fn kept() -> Option<KeptBatch> {
     from_str(&read(KEPT)?).ok()
 }
 
+fn over() -> Vec<KeptBatch> {
+    let over = read(OVER).and_then(|text| from_str(&text).ok());
+    over.unwrap_or_default()
+}
+
+/// Onde ela estava: a aberta, ou uma das que terminaram.
 fn save(batch: &KeptBatch) {
-    write(KEPT, &to_string(batch).unwrap_or_default());
+    let mut over = over();
+    if let Some(old) = over.iter_mut().find(|old| old.id == batch.id) {
+        old.clone_from(batch);
+        write(OVER, &to_string(&over).unwrap_or_default());
+    } else {
+        write(KEPT, &to_string(batch).unwrap_or_default());
+    }
 }
 
 /// As respostas do banco de verdade, na mesma ordem.
 fn keep(ask: Keep) -> Result<Kept, StoreError> {
-    let mut batch = kept().ok_or(StoreError::NotFound)?;
-    if batch.id != ask.batch {
-        return Err(StoreError::NotFound);
-    }
+    let open = kept().filter(|batch| batch.id == ask.batch);
+    let is_over = open.is_none();
+    let known = open.or_else(|| over().into_iter().find(|batch| batch.id == ask.batch));
+    let mut batch = known.ok_or(StoreError::NotFound)?;
     let at = batch.cards.binary_search_by_key(&ask.no, |card| card.no);
+    if is_over && at.is_err() {
+        return Ok(Kept::Closed);
+    }
     let old = at.ok().map(|at| batch.cards[at].clone());
     let rev = old.as_ref().map_or(0, |old| old.rev);
     if old.as_ref().is_none_or(|old| old.card.copies == 0)
