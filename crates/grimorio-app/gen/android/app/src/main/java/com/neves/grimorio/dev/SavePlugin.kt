@@ -98,8 +98,8 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
     /** Os provedores do próprio Android que gravam direto no aparelho ou no cartão. */
     private val LOCAL = setOf("com.android.externalstorage.documents", "com.android.providers.downloads.documents")
 
-    /** O que responde um sistema de arquivos que não sabe reservar espaço. */
-    private val UNSUPPORTED = setOf(OsConstants.EOPNOTSUPP, OsConstants.ENOSYS, OsConstants.EINVAL, OsConstants.ENODEV)
+    /** Com estes, o arquivo não cabe ou o disco falhou. Outro erro só diz que o disco não sabe reservar. */
+    private val FATAL = setOf(OsConstants.ENOSPC, OsConstants.EDQUOT, OsConstants.EFBIG, OsConstants.EIO)
 
     private val clock = Handler(Looper.getMainLooper())
 
@@ -175,7 +175,7 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
           val isOnDisk = isLocal && OsConstants.S_ISREG(old.st_mode)
           if (isOnDisk) {
             try {
-              isCertain = reserve(output.fileDescriptor, old, bytes.size.toLong())
+              isCertain = reserve(output.fileDescriptor, old, bytes.size.toLong(), request.signal)
               // Num cartão lento, separar o espaço pode passar do prazo.
               request.signal.throwIfCanceled()
             } catch (error: Exception) {
@@ -186,7 +186,7 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
           isTouched = true
           FileOutputStream(output.fileDescriptor).write(bytes)
           // A sobra de um arquivo antigo maior.
-          if (isOnDisk) Os.ftruncate(output.fileDescriptor, bytes.size.toLong())
+          if (isOnDisk && old.st_size > bytes.size) Os.ftruncate(output.fileDescriptor, bytes.size.toLong())
           confirm(output.fileDescriptor, bytes.size.toLong())
           output.checkError()
           request.signal.throwIfCanceled()
@@ -221,21 +221,30 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
      * gravação na memória, e a parte que não coube no cartão some sem erro, nem no `fsync`.
      * Recusa se não cabe. Devolve `false` se o disco não sabe separar.
      */
-    private fun reserve(output: FileDescriptor, old: StructStat, size: Long): Boolean {
+    private fun reserve(output: FileDescriptor, old: StructStat, size: Long, signal: CancellationSignal): Boolean {
       if (size == 0L) return true
-      try {
-        Os.posix_fallocate(output, 0, size)
-        return true
-      } catch (error: ErrnoException) {
-        if (error.errno !in UNSUPPORTED) throw error
-      }
+      if (attempt(signal) { Os.posix_fallocate(output, 0, size) }) return true
       // O exFAT dos cartões grandes ocupa o espaço ao crescer. Outros só mudam o tamanho.
-      if (size > old.st_size) Os.ftruncate(output, size)
+      if (size > old.st_size) attempt(signal) { Os.ftruncate(output, size) }
       if (holds(Os.fstat(output), size)) return true
       val disk = Os.fstatvfs(output)
       val room = disk.f_bavail * disk.f_frsize + old.st_blocks * STAT_BLOCK
       if (disk.f_blocks > 0 && room < size) throw ErrnoException("fstatvfs", OsConstants.ENOSPC)
       return false
+    }
+
+    /** Devolve `false` se o disco não sabe fazer o pedido. Um sinal do sistema só o interrompe. */
+    private fun attempt(signal: CancellationSignal, call: () -> Unit): Boolean {
+      while (true) {
+        signal.throwIfCanceled()
+        try {
+          call()
+          return true
+        } catch (error: ErrnoException) {
+          if (error.errno in FATAL) throw error
+          if (error.errno != OsConstants.EINTR) return false
+        }
+      }
     }
 
     /** O conteúdo antigo ainda está lá: só o tamanho mudou. */
