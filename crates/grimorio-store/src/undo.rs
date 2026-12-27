@@ -10,7 +10,7 @@ use grimorio_core::undo::{CollectionUndo, UndoLine, WriteId};
 use crate::Outcome;
 
 /// Quantas linhas mexidas se guardam ao todo. A última gravação fica, tenha quantas tiver.
-const MOST_LINES: usize = 50_000;
+pub(crate) const MOST_LINES: usize = 50_000;
 
 /// O que a linha tinha e a tela não vê.
 #[derive(Debug, Clone, Default)]
@@ -29,25 +29,44 @@ pub(crate) struct Kept {
 
 pub(crate) type KeptLines = BTreeMap<CollectionCardId, Kept>;
 
+#[derive(Debug)]
+struct Write {
+    id: WriteId,
+    /// A importação que a fez, se foi uma.
+    import: Option<String>,
+    lines: KeptLines,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Ledger {
-    writes: VecDeque<(WriteId, KeptLines)>,
+    writes: VecDeque<Write>,
 }
 
 impl Ledger {
-    pub(crate) fn keep(&mut self, write: WriteId, lines: KeptLines) {
-        self.writes.push_back((write, lines));
-        let mut count: usize = self.writes.iter().map(|(_, lines)| lines.len()).sum();
+    pub(crate) fn keep(&mut self, id: WriteId, import: Option<&str>, lines: KeptLines) {
+        self.writes.push_back(Write {
+            id,
+            import: import.map(str::to_owned),
+            lines,
+        });
+        let mut count: usize = self.writes.iter().map(|write| write.lines.len()).sum();
         while count > MOST_LINES && self.writes.len() > 1 {
             let old = self.writes.pop_front();
-            count -= old.map_or(0, |(_, lines)| lines.len());
+            count -= old.map_or(0, |write| write.lines.len());
         }
+    }
+
+    /// O que esta importação mudou, se ainda se lembra.
+    pub(crate) fn of_import(&self, import: &str) -> Option<(&WriteId, &KeptLines)> {
+        let mut writes = self.writes.iter();
+        let write = writes.find(|write| write.import.as_deref() == Some(import))?;
+        Some((&write.id, &write.lines))
     }
 
     /// Cada gravação só se desfaz uma vez: a linha que saiu numa e já voltou pode ter saído
     /// de novo por outro motivo.
     pub(crate) fn forget(&mut self, writes: &[WriteId]) {
-        self.writes.retain(|(id, _)| !writes.contains(id));
+        self.writes.retain(|write| !writes.contains(&write.id));
     }
 
     pub(crate) fn clear(&mut self) {
@@ -64,9 +83,8 @@ impl Ledger {
             if !seen.insert(&id.0) {
                 return Err(altered());
             }
-            let write = self.writes.iter().find(|(write, _)| write == id);
-            let (_, lines) = write.ok_or(StoreError::CannotUndo)?;
-            for (id, next) in lines {
+            let write = self.writes.iter().find(|write| write.id == *id);
+            for (id, next) in &write.ok_or(StoreError::CannotUndo)?.lines {
                 let mut kept = next.clone();
                 if let Some(before) = all.remove(id) {
                     if before.line.now != next.line.was {
@@ -85,6 +103,17 @@ impl Ledger {
                 .iter()
                 .all(|(id, kept)| undo.lines.get(id) == Some(&kept.line));
         if is_same { Ok(all) } else { Err(altered()) }
+    }
+}
+
+/// O que a tela recebe de uma gravação, para a devolver se o usuário desistir.
+pub(crate) fn shown(id: &WriteId, lines: &KeptLines) -> CollectionUndo {
+    let lines = lines.iter();
+    CollectionUndo {
+        lines: lines
+            .map(|(id, kept)| (id.clone(), kept.line.clone()))
+            .collect(),
+        writes: vec![id.clone()],
     }
 }
 
@@ -114,8 +143,8 @@ mod tests {
         };
         let mut ledger = Ledger::default();
         let mut kept = |name: &str, count: usize| -> Vec<String> {
-            ledger.keep(WriteId(name.to_owned()), lines(count));
-            let ids = ledger.writes.iter().map(|(id, _)| id.0.clone());
+            ledger.keep(WriteId(name.to_owned()), None, lines(count));
+            let ids = ledger.writes.iter().map(|write| write.id.0.clone());
             ids.collect()
         };
         assert_eq!(kept("um", 1), ["um"]);
