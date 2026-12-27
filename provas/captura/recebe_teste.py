@@ -33,6 +33,12 @@ def packed(names=(f"{BASE}/sessao.json", f"{BASE}/001-boa/captura.json", f"{BASE
     return out.getvalue()
 
 
+class NamesTest(unittest.TestCase):
+    def test_rounds(self):
+        for name, is_known in (("ensaio", True), ("teste", True), ("novas", True), ("outra", False)):
+            self.assertEqual(is_known, bool(recebe.ENTRY.fullmatch(f"{name}-20261227-100000/037-boa/ao-vivo-10.jpg")), name)
+
+
 class ReceiverTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

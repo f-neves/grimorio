@@ -215,6 +215,31 @@ class SessionTest {
     }
 
     @Test
+    fun `fotos novas pulam grupos e nao encostam nas do teste`() {
+        val test = Session.start(temp.root, Round.TEST, Recipe.FULL, disk)
+        take(1, "das 120", test)
+        val before = File(temp.root, "teste").walk().filter { it.isFile }.associate { it.path to it.readText() }
+        val fresh = Session.start(temp.root, Round.FRESH, Recipe.FULL, disk)
+        assertEquals(listOf(10, 4, 10, 4, 4, 4, 4), fresh.piles.map { it.size })
+        assertEquals(40, fresh.cards)
+        assertEquals(Recipe.FULL, fresh.recipe(36))
+        assertEquals(Recipe.TILT, fresh.recipe(37))
+
+        // O primeiro grupo pela metade pede revisão; os outros, pulados inteiros, não.
+        take(1, "nova", fresh)
+        fresh.skipRest(fresh.piles[0], good)
+        assertEquals(11, fresh.next(good))
+        assertEquals("old-number", fresh.pendingReview(good)?.key)
+        fresh.setReviewed(fresh.piles[0], good)
+        fresh.piles.drop(1).forEach { fresh.skipRest(it, good) }
+        val again = Session.open(temp.root, Round.FRESH, disk)!!
+        assertEquals(2, again.half)
+        assertEquals("nova", photo(again, 1))
+        assertEquals(1, again.countTaken(good))
+        assertEquals(before, File(temp.root, "teste").walk().filter { it.isFile }.associate { it.path to it.readText() })
+    }
+
+    @Test
     fun `dois toques seguidos nao trocam a carta da foto`() {
         val desk = Desk(1)
         assertNull("a câmera ainda abre", desk.take())

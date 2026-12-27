@@ -148,7 +148,8 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
         }
         // Daqui em diante o principal já existe: nada que falhe joga fora os quadros e a foto.
         var highError: String? = null
-        val high = try {
+        // Sem quadros grandes na receita, a câmera nem troca de arranjo.
+        val high = if (recipe.highFrames == 0) emptyList() else try {
             timed("bindHighMs") { bindHigh() }
             times.put("settled", timed("settleMs", ::settle))
             timed("highMs") { grab(recipe.highFrames, HIGH_EVERY_MS) }
@@ -158,6 +159,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
         }
         wanted = null
         touched = null
+        if (isLive) return Shot(live, photo, high, highError, times)
         runCatching { timed("bindLiveMs") { bindLive() } }.onFailure { times.put("bindLiveError", it.message ?: it.toString()) }
         return Shot(live, photo, high, highError, times)
     }

@@ -24,7 +24,7 @@ jobs:
   apk:
     name: APK de ${{ matrix.cards }} cartas
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       matrix:
         include:
@@ -46,25 +46,41 @@ jobs:
         if: matrix.cards == 8
         working-directory: provas/captura
         run: |
-          bash gradlew --no-daemon --quiet -Pcards=8 -Pabi=x86_64 -Pcode=5 :app:assembleRelease
+          bash gradlew --no-daemon --quiet -Pcards=8 -Pabi=x86_64 -Pcode=6 :app:assembleRelease
           cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/captura-8-seguinte.apk"
+      # As que estão no celular, com 120 cartas: a nova tem de entrar por cima delas. Os modelos e
+      # os medidores são os desta montagem, que aqui não se usam.
+      - name: Montagem das versões 3 e 4
+        if: matrix.cards == 8
+        run: |
+          for pair in 3:927c0f3d835eeb6e5da90216473a07149972c26f 4:a1df92ae3d8b552c6f20bde17dd00716a5cbaa74; do
+            old=$RUNNER_TEMP/antiga-${pair%%:*}
+            git fetch --quiet --depth 1 origin "${pair#*:}"
+            git worktree add --quiet --detach "$old" "${pair#*:}"
+            for folder in jniLibs assets; do
+              mkdir -p "$old/provas/captura/app/src/main/$folder"
+              cp -r "provas/captura/app/src/main/$folder/." "$old/provas/captura/app/src/main/$folder/"
+            done
+            (cd "$old/provas/captura" && bash gradlew --no-daemon --quiet -Pcards=120 -Pabi=x86_64 :app:assembleRelease)
+            cp "$old/provas/captura/app/build/outputs/apk/release/app-release-unsigned.apk" "$RUNNER_TEMP/captura-${pair%%:*}.apk"
+          done
       - name: Permissões do APK pronto
         run: bash provas/captura/confere.sh "$RUNNER_TEMP/captura-${{ matrix.cards }}.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: captura-${{ matrix.cards }}-sem-assinatura
-          path: ${{ runner.temp }}/captura-${{ matrix.cards }}*.apk
+          path: ${{ runner.temp }}/captura-*.apk
           retention-days: 7
 
   emulator:
     name: Emulador, ${{ matrix.part }}
     needs: apk
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        part: [gravar, apagar, medir, enviar]
+        part: [gravar, apagar, medir, enviar, por-cima-3, por-cima-4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,7 +96,7 @@ jobs:
         run: |
           key=$RUNNER_TEMP/rodada.jks
           keytool -genkeypair -keystore "$key" -storepass rodada -alias rodada -keyalg RSA -keysize 2048 -validity 2 -dname CN=rodada
-          for name in captura-8 captura-8-seguinte; do
+          for name in captura-8 captura-8-seguinte captura-3 captura-4; do
             "$BUILD_TOOLS/zipalign" -f -P 16 4 "$RUNNER_TEMP/$name.apk" "$RUNNER_TEMP/a.apk"
             "$BUILD_TOOLS/apksigner" sign --ks "$key" --ks-pass pass:rodada --out "$RUNNER_TEMP/$name-assinado.apk" "$RUNNER_TEMP/a.apk"
           done

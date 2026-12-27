@@ -1,6 +1,9 @@
 """Usa o Prova Captura como uma pessoa usaria, num emulador já ligado, e confere o que ficou no disco.
 
-    python prova.py <captura-8.apk> <captura-8-seguinte.apk> <nuvem.apk> <pasta de saída> <gravar|apagar|medir|enviar>
+    python prova.py <captura-8.apk> <captura-8-seguinte.apk> <nuvem.apk> <pasta de saída> <parte>
+
+As partes são as de STEPS. As que instalam por cima (por-cima-3 e por-cima-4) pedem ao lado do
+primeiro APK os das versões 3 e 4, montados para 120 cartas: captura-3-assinado.apk e -4.
 
 As partes são independentes, e cada uma vai num emulador, para acabarem mais cedo.
 
@@ -21,6 +24,10 @@ from pathlib import Path
 PACKAGE = "com.neves.grimorio.prova"
 ROOT = f"/data/data/{PACKAGE}/files/capturas/teste"
 PILOT = ROOT.replace("teste", "ensaio")
+FRESH = ROOT.replace("teste", "novas")
+FRESH_CARDS = 40
+# A primeira carta de cada grupo das fotos novas, e quantas ele tem.
+GROUPS = [(1, 10), (11, 4), (15, 10), (25, 4), (29, 4), (33, 4), (37, 4)]
 CARDS = 8
 # As imagens dos cartazes em volta da câmera do emulador (cena.sh).
 SIDES = [Path(os.environ["ANDROID_HOME"]) / f"emulator/resources/lado{at}.png" for at in range(8)]
@@ -126,12 +133,12 @@ def session_folder():
     return f"{ROOT}/{found[0]}"
 
 
-def capture(card):
+def capture(card, total=CARDS):
     """Uma captura, com a abertura da pilha se for a primeira dela."""
     limit = time.time() + 40
-    while not find(rf"Carta {card} de {CARDS}"):
+    while not find(rf"Carta {card} de {total}"):
         need(time.time() < limit, f"a carta {card} não chegou. Na tela: {words()}")
-        for button in ("Próxima pilha", "Abrir a câmera"):
+        for button in ("Próxima pilha", "Próximo grupo", "Abrir a câmera"):
             node = find(button)
             if node:
                 touch(node)
@@ -141,7 +148,7 @@ def capture(card):
     start = time.time()
     tap("Capturar")
     # Acabou quando o botão volta, ou quando a pilha fecha.
-    wait(r"Capturar|.*pilha pronta", timeout=60)
+    wait(r"Capturar|.*(pilha pronta|grupo pronto)", timeout=60)
     need(not find(r"Não gravou.*"), f"não gravou: {words()}")
     return time.time() - start
 
@@ -610,7 +617,7 @@ def broken_session():
     wait("O teste não abriu")
     shot("18-nao-abriu")
     shell("input keyevent BACK")
-    wait("Abrir o teste")
+    wait("Abrir as fotos novas")
     need(not find("Começar"), "ofereceu começar por cima")
     root(f"cat /data/local/tmp/sessao.json > {file}")
     tap("Abrir o teste")
@@ -745,6 +752,254 @@ def only_wifi():
     shell("svc wifi enable")
 
 
+def old_photos():
+    """As 120: nome, tamanho, data e soma de cada arquivo."""
+    return root(f"find {ROOT} -type f | sort | xargs stat -c %n:%s:%Y; find {ROOT} -type f | sort | xargs md5sum")
+
+
+def with_120(version):
+    """Uma sessão de 120 gravada pela versão antiga: ela grava duas, e a segunda se repete no disco."""
+    global kept
+    adb("uninstall", PACKAGE, check=False)
+    need("Success" in adb("install", str(apk.with_name(f"captura-{version}-assinado.apk"))), "não instalou a antiga")
+    shell(f"pm grant {PACKAGE} android.permission.CAMERA")
+    shell("logcat -c", check=False)
+    launch()
+    tap("Abrir o teste")
+    tap("Começar")
+    capture(1, 120)
+    capture(2, 120)
+    shell(f"am force-stop {PACKAGE}")
+    folder = session_folder()
+    # A cópia nasce do root: dono e rótulo passam a ser os da pasta do aplicativo.
+    lines = [f"cd {folder}", "for n in $(seq 3 120); do", "d=$(printf %03d-boa $n)", "cp -r 002-boa $d",
+             'sed -i "s/\\"card\\": 2,/\\"card\\": $n,/" $d/captura.json', "done",
+             "chown -R $(stat -c %u:%g sessao.json) .", "chcon -R $(stat -c %C sessao.json) ."]
+    script = out / "repete.sh"
+    script.write_bytes(("\n".join(["set -e", *lines]) + "\n").encode())
+    adb("push", str(script), "/data/local/tmp/repete.sh")
+    root("sh /data/local/tmp/repete.sh")
+    record = json.loads(root(f"cat {folder}/120-boa/captura.json"))
+    need(record["card"] == 120, f"a carta 120 diz {record['card']}")
+    launch()
+    tap("Abrir o teste")
+    wait(r"120 cartas gravadas, .*")
+    need(not find(r"ATENÇÃO: cartas com problema.*"), words())
+    shot("30-antiga")
+    shell(f"am force-stop {PACKAGE}")
+    kept = old_photos()
+    count = len([line for line in kept.splitlines() if "captura.json" in line]) // 2
+    need(count == 120, f"há {count} registros, e não 120")
+    return f"{len(kept.splitlines()) // 2} arquivos da versão {version}"
+
+
+def on_top():
+    """A 5 por cima da antiga: as 120 iguais, e o aplicativo as abre."""
+    version = lambda: int(re.search(r"versionCode=(\d+)", shell(f"dumpsys package {PACKAGE}")).group(1))
+    old = version()
+    need("Success" in adb("install", "-r", str(apk)), "não instalou por cima")
+    need(version() == 5 > old, f"a versão era {old} e é {version()}")
+    need(old_photos() == kept, "instalar por cima mexeu nas 120")
+    launch()
+    shot("31-comeco")
+    tap("Abrir o teste")
+    wait(r"120 cartas gravadas, .*")
+    need(not find(r"ATENÇÃO: cartas com problema.*"), words())
+    shell("input keyevent BACK")
+    same_120()
+    return f"de {old} para 5"
+
+
+def same_120():
+    need(old_photos() == kept, "as 120 mudaram")
+
+
+def fresh_folder():
+    found = root(f"ls {FRESH}").split()
+    need(len(found) == 1, f"esperava uma sessão nova, e há {found}")
+    return f"{FRESH}/{found[0]}"
+
+
+def fresh_files():
+    return root(f"ls {fresh_folder()}").split()
+
+
+def opens_fresh():
+    tap("Abrir as fotos novas")
+    wait("Começar")
+    shot("32-novas")
+    tap("Começar")
+    wait(r"Antigas de 1998 a 2014: até 10 cartas")
+    wait("Pular o grupo")
+    shot("33-grupo")
+
+
+def skips_groups():
+    """Grupos pulados e pela metade, e o de inclinar."""
+    opens_fresh()
+    capture(1, FRESH_CARDS)
+    shot("34-camera")
+    tap("Pular o resto do grupo")
+    wait(r".*grupo pronto")
+    shot("35-grupo-pronto")
+    tap("Próximo grupo")
+    for name in ("Antigas até 1998", "Pares com a mesma arte", "The List", "Promos", "Dupla face"):
+        wait(rf"{name}: até \d+ cartas")
+        tap("Pular o grupo")
+    wait(r"Com reflexo no nome: até 4 cartas")
+    shot("36-inclinar")
+    capture(37, FRESH_CARDS)
+    capture(38, FRESH_CARDS)
+    tap("Pular o resto do grupo")
+    wait(r".*grupo pronto")
+    tap("Terminar as fotos novas")
+    wait(r"As fotos novas estão prontas\..*")
+    need(find(r"3 cartas gravadas, .*"), words())
+    need(not find("Apagar.*") and not find("Medir tempos"), f"sobrou botão: {words()}")
+    shot("37-prontas")
+    files = fresh_files()
+    need(sorted(f for f in files if f.endswith("-boa")) == ["001-boa", "037-boa", "038-boa"], f"gravou {files}")
+    need(sum(f.endswith(".pulada") for f in files) == 37, f"pulou {files}")
+    same_120()
+    return tilted(37)
+
+
+def tilted(card):
+    """O grupo de inclinar: dez quadros em 3 a 4 segundos, sem os grandes."""
+    record = json.loads(root(f"cat {fresh_folder()}/{card:03d}-boa/captura.json"))
+    kinds = [f["kind"] for f in record["files"]]
+    need(kinds == ["live"] * 10 + ["photo"] and record["recipe"] == "inclinando", f"gravou {kinds}")
+    times = [f["atMs"] for f in record["files"] if f["kind"] == "live"]
+    span = times[-1] - times[0]
+    # O emulador entrega poucos quadros por segundo: aqui só o piso é certo.
+    need(span >= 3000, f"os dez quadros couberam em {span} ms")
+    return f"dez quadros em {span} ms, captura {record['times']}"
+
+
+def redoes_skipped():
+    """Um grupo pulado por engano: a carta se grava depois, em Rever as fotos."""
+    tap("Rever as fotos")
+    tap("Promos")
+    tap(r"Carta 29, pulada\. Gravar")
+    wait("Capturar")
+    need(not find("Pular o resto do grupo"), "refazer uma carta oferece pular o grupo")
+    tap("Capturar")
+    wait(r".*grupo pronto", timeout=60)
+    need("029-boa" in fresh_files(), f"não gravou: {fresh_files()}")
+    shell("input keyevent BACK")
+    wait(r"4 cartas gravadas, .*")
+    same_120()
+
+
+def packs_fresh(expected):
+    """A cópia só leva a sessão nova, com nome próprio."""
+    tap("Preparar para copiar")
+    wait(r"(?i)save", timeout=60)
+    shot("38-pasta")
+    tap(r"(?i)save")
+    wait("Cópia pronta e conferida", timeout=180)
+    wait(r"prova-captura-novas\.zip")
+    shot("39-copiada")
+    place = root("find /sdcard/ -name prova-captura-*.zip").splitlines()
+    need(len(place) == 1 and place[0].endswith("prova-captura-novas.zip"), f"achei {place}")
+    root(f"cp {place[0]} /data/local/tmp/copia.zip && chmod 644 /data/local/tmp/copia.zip")
+    adb("pull", "/data/local/tmp/copia.zip", str(out / "copia.zip"))
+    with zipfile.ZipFile(out / "copia.zip") as copy:
+        need(copy.testzip() is None, "o arquivo está estragado")
+        names = copy.namelist()
+        records = [json.loads(copy.read(n)) for n in names if n.endswith("/captura.json")]
+        need(all(n.startswith("novas-") for n in names), f"entrou outra coisa: {names[:5]}")
+        need(len(records) == expected, f"vieram {len(records)} capturas")
+        folder = fresh_folder()
+        here = dict(reversed(line.split(None, 1)) for line in root(f"find {folder} -type f | sort | xargs md5sum").splitlines())
+        # O registro da sessão muda depois da cópia, quando ela é anotada.
+        for name in names:
+            if not name.endswith("sessao.json"):
+                need(here[f"{folder}/{name.split('/', 1)[1]}"] == hashlib.md5(copy.read(name)).hexdigest(), f"{name} saiu diferente")
+    tap("Voltar")
+    wait(r".* Já copiada\.")
+    same_120()
+    return f"{len(names)} arquivos"
+
+
+def full_disk(leave, work):
+    blocks, size = map(int, shell("stat -f -c '%a %S' /data").split())
+    root(f"fallocate -l {blocks * size - leave} /data/local/tmp/cheio")
+    try:
+        work()
+    finally:
+        root("rm -f /data/local/tmp/cheio")
+
+
+def fresh_no_space():
+    """Sem espaço para começar, nada se grava; e com o disco cheio no meio, o que há fica."""
+    tap("Abrir as fotos novas")
+    wait("Começar")
+
+    def refuses():
+        tap("Começar")
+        wait("Falta espaço")
+        shot("40-sem-espaco")
+        tap("Entendi")
+        need(not root(f"ls {FRESH}", check=False).startswith("20"), "criou a sessão sem espaço")
+
+    full_disk(700_000_000, refuses)
+    same_120()
+    shell("input keyevent BACK")
+    opens_fresh()
+    capture(1, FRESH_CARDS)
+
+    def fills():
+        tap("Capturar")
+        wait("Pouco espaço no celular")
+        need(find(r"Não apague as fotos do teste\..*"), words())
+        shot("41-encheu")
+
+    full_disk(700_000_000, fills)
+    tap("Voltar")
+    wait(r"1 cartas gravadas, .*")
+    same_120()
+
+
+def fresh_killed():
+    """Fechado no meio de uma gravação, volta na mesma carta."""
+    tap("Continuar")
+    wait("Capturar")
+    tap("Capturar")
+    shell(f"am force-stop {PACKAGE}")
+    before = fresh_files()
+    launch()
+    tap("Abrir as fotos novas")
+    wait(r"faltam 39 cartas\.")
+    need(sorted(fresh_files()) == ["001-boa", "sessao.json"], f"sobrou no disco: {fresh_files()}")
+    same_120()
+    tap("Continuar")
+    return f"no instante da queda havia {before}"
+
+
+def whole_fresh():
+    """As 40, fechando também na revisão de um grupo."""
+    took = []
+    for first, size in GROUPS:
+        for card in range(first, first + size):
+            if card > 1:
+                took.append(capture(card, FRESH_CARDS))
+        wait(r".*grupo pronto")
+        if first == 11:
+            shell(f"am force-stop {PACKAGE}")
+            launch()
+            tap("Abrir as fotos novas")
+            tap("Continuar")
+            wait(r"Antigas até 1998: grupo pronto")
+    tap("Terminar as fotos novas")
+    wait(r"As fotos novas estão prontas\..*")
+    need(find(r"40 cartas gravadas, .*"), words())
+    kinds = [f["kind"] for f in json.loads(root(f"cat {fresh_folder()}/012-boa/captura.json"))["files"]]
+    need(kinds == FULL_KINDS, f"gravou {kinds}")
+    same_120()
+    return f"média de {sum(took) / len(took):.1f} s por captura; {tilted(40)}"
+
+
 def quiet():
     """Nenhuma queda, e nada das fotos no registro do Android."""
     log = adb("logcat", "-d", "-b", "main,system,crash", check=False)
@@ -792,6 +1047,23 @@ STEPS = {
         ("volta ao começo", lambda: tap("Parar por agora")),
         ("envia pelo Wi-Fi, com o QR lido pela câmera", sends),
         ("sem Wi-Fi não envia", only_wifi),
+        ("sem queda, e a rede", quiet),
+    ],
+    "por-cima-3": [
+        ("120 gravadas na versão 3", lambda: with_120(3)),
+        ("a 5 por cima, e as 120 iguais", on_top),
+        ("grupos pulados e pela metade", skips_groups),
+        ("carta de grupo pulado, gravada depois", redoes_skipped),
+        ("copia só as novas", lambda: packs_fresh(4)),
+        ("sem queda, e a rede", quiet),
+    ],
+    "por-cima-4": [
+        ("120 gravadas na versão 4", lambda: with_120(4)),
+        ("a 5 por cima, e as 120 iguais", on_top),
+        ("falta de espaço", fresh_no_space),
+        ("fechado durante a gravação", fresh_killed),
+        ("a sessão inteira", whole_fresh),
+        ("copia só as novas", lambda: packs_fresh(40)),
         ("sem queda, e a rede", quiet),
     ],
     "apagar": [

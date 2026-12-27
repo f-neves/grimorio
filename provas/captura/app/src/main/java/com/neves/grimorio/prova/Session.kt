@@ -63,6 +63,9 @@ class Session private constructor(private val folder: File, private var info: JS
         Pile.restore((0 until list.length()).map(list::getJSONObject).map { it.getString("key") to it.getInt("size") })
     }
 
+    /** A receita desta carta: a da sessão, menos nos grupos em que a carta se inclina. */
+    fun recipe(card: Int) = if (place(card).first.isTilted) Recipe.TILT else recipe
+
     var second: Condition?
         get() = info.optString("second").takeIf { it.isNotEmpty() }?.let(Condition::of)
         set(value) = change { put("second", value!!.key) }
@@ -120,6 +123,13 @@ class Session private constructor(private val folder: File, private var info: JS
 
     fun setSkipped(card: Int, condition: Condition) {
         if (!isTaken(card, condition)) check(skip(card, condition).createNewFile() || isSkipped(card, condition)) { "não consegui marcar a carta como pulada" }
+    }
+
+    /** Pula o que falta de uma pilha. Se nada dela foi gravado, também não há o que rever. */
+    fun skipRest(pile: Pile, condition: Condition) {
+        val cards = cardsOf(pile)
+        cards.filterNot { isTaken(it, condition) }.forEach { setSkipped(it, condition) }
+        if (cards.none { isTaken(it, condition) }) setReviewed(pile, condition)
     }
 
     fun unskip(card: Int, condition: Condition) {
@@ -369,7 +379,7 @@ class Session private constructor(private val folder: File, private var info: JS
                 .put("round", round.key)
                 .put("cards", round.cards)
                 .put("recipe", recipe.key)
-                .put("piles", JSONArray(Pile.plan(round.cards).map { JSONObject().put("key", it.key).put("size", it.size) }))
+                .put("piles", JSONArray(Pile.plan(round).map { JSONObject().put("key", it.key).put("size", it.size) }))
             disk.save(File(folder, INFO), info)
             return Session(folder, info, disk)
         }

@@ -96,6 +96,9 @@ class CaptureScreen(context: Context, preview: PreviewView) : LinearLayout(conte
     val back = context.action("Voltar uma", isMain = false)
     val skip = context.action("Pular", isMain = false)
 
+    /** Só nas fotos novas, onde qualquer grupo pode ficar pela metade. */
+    val skipGroup = context.action("Pular o resto do grupo", isMain = false).apply { visibility = GONE }
+
     init {
         orientation = VERTICAL
         val side = context.dp(12)
@@ -113,6 +116,7 @@ class CaptureScreen(context: Context, preview: PreviewView) : LinearLayout(conte
         row.addView(shoot, LayoutParams(0, WRAP_CONTENT, 2f))
         row.addView(skip, LayoutParams(0, WRAP_CONTENT, 1f))
         addView(row, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = side })
+        addView(skipGroup, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
 }
 
