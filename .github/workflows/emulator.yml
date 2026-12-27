@@ -19,10 +19,10 @@ on:
   workflow_dispatch:
     inputs:
       script:
-        description: 'Roteiro. "Tudo" são os oito primeiros, da fumaça a passar cartas. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro; lista e busca, com o PR 76; passar cartas, com o PR 93; backup e seletor, com o PR 111; coleção, com o PR 107; coleção de 5 mil, com o PR 117; mudar a coleção, com o PR 127; editar a coleção, com o PR 128; adicionar à coleção, com o PR 135; WebView antigo, da 185'
+        description: 'Roteiro. "Tudo" são os oito primeiros, da fumaça a passar cartas. A montagem precisa ter a função que o roteiro confere: do main, da 138 em diante; saida, com o PR 57 dentro; lista e busca, com o PR 76; passar cartas, com o PR 93; backup e seletor, com o PR 111; coleção, com o PR 107; coleção de 5 mil, com o PR 117; mudar a coleção, com o PR 127; editar a coleção, com o PR 128; adicionar à coleção, com o PR 135; salvar; WebView antigo, da 185'
         type: choice
         default: fumaça
-        options: [fumaça, troca de versão, tela do deck, abertura presa, rede, saida, cabecalhos, passar cartas, tudo, busca, lista, backup, seletor, coleção, coleção de 5 mil, mudar a coleção, editar a coleção, adicionar à coleção, WebView antigo, provas da página]
+        options: [fumaça, troca de versão, tela do deck, abertura presa, rede, saida, cabecalhos, passar cartas, tudo, busca, lista, backup, seletor, coleção, coleção de 5 mil, mudar a coleção, editar a coleção, adicionar à coleção, salvar, WebView antigo, provas da página]
       apk:
         description: Montagem do Aplicativo (número), commit ou ramo
         default: main
@@ -205,6 +205,11 @@ jobs:
         id: picker
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && matrix.script == 'seletor' }}
         run: node tools/ci/app-picker.mjs novo.apk saida/seletor
+      # Também com o provedor de ensaio.
+      - name: Salvar como
+        id: save
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' && matrix.script == 'salvar' }}
+        run: node tools/ci/app-save.mjs novo.apk saida/salvar
       - name: Aviso de WebView antigo
         id: webview
         if: ${{ !cancelled() && steps.emulator.outcome == 'success' && matrix.script == 'WebView antigo' }}
@@ -227,7 +232,7 @@ jobs:
           exit 1
         env:
           SCRIPT: ${{ matrix.script }}
-          OUTCOMES: ${{ steps.smoke.outcome }} ${{ steps.upgrade.outcome }} ${{ steps.deck.outcome }} ${{ steps.opening.outcome }} ${{ steps.network.outcome }} ${{ steps.leaving.outcome }} ${{ steps.headers.outcome }} ${{ steps.search.outcome }} ${{ steps.list.outcome }} ${{ steps.swipe.outcome }} ${{ steps.webview.outcome }} ${{ steps.backup.outcome }} ${{ steps.picker.outcome }} ${{ steps.collection.outcome }} ${{ steps.change.outcome }} ${{ steps.edit.outcome }} ${{ steps.add.outcome }}
+          OUTCOMES: ${{ steps.smoke.outcome }} ${{ steps.upgrade.outcome }} ${{ steps.deck.outcome }} ${{ steps.opening.outcome }} ${{ steps.network.outcome }} ${{ steps.leaving.outcome }} ${{ steps.headers.outcome }} ${{ steps.search.outcome }} ${{ steps.list.outcome }} ${{ steps.swipe.outcome }} ${{ steps.webview.outcome }} ${{ steps.backup.outcome }} ${{ steps.picker.outcome }} ${{ steps.collection.outcome }} ${{ steps.change.outcome }} ${{ steps.edit.outcome }} ${{ steps.add.outcome }} ${{ steps.save.outcome }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
