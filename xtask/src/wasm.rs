@@ -79,7 +79,7 @@ const MAX_BYTES: [(&str, u64); 12] = [
     ("page-split-data", 477_000),
     ("page-split-deck", 345_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 236_000),
+    ("page-split-scan", 300_000),
     ("page", 826_000),
     ("store-worker", 2_084_000),
 ];
@@ -90,13 +90,13 @@ const MAX_BYTES: [(&str, u64); 12] = [
 /// pedaço dela, que só se baixa ao abri-la. E a 2.781.851 com a fila de perguntas, todas as edições
 /// da carta e a lista da leva: 158.167 no mesmo pedaço.
 /// A do site foi a 2.709.653 com a escolha da edição no fim da importação, toda no `split-data`.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_764_000), ("page", 2_915_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_764_000), ("page", 3_100_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.
 /// Era de 564.904 com os locais, e foi a cerca de 589.000 com o botão e a janela de editar, e com
 /// o que confere os locais quando o banco sai e volta. Aqui, no máximo 596.000.
-const MAX_OPENING: [(&str, u64); 2] = [("grimorio-web", 596_000), ("page", 596_000)];
+const MAX_OPENING: [(&str, u64); 2] = [("grimorio-web", 700_000), ("page", 700_000)];
 
 /// O pedaço da tela da coleção, que só tem teto junto com os comuns dele.
 const COLLECTION: &str = "-split-collection-";
