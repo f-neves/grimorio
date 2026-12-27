@@ -402,6 +402,15 @@ pub struct UnknownFinish {
     pub text: String,
 }
 
+/// Célula de proxy que não se reconheceu. A carta entra como real, e a tela deve mostrar o aviso.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownProxy {
+    /// Posição da carta em [`ParsedCollection::rows`].
+    pub row: usize,
+    /// O que veio na célula.
+    pub text: String,
+}
+
 /// Linha do arquivo que não virou carta. A tela mostra todas.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedLine {
@@ -451,6 +460,7 @@ pub struct ParsedCollection {
     pub rows: Vec<CsvRow>,
     pub unknown_conditions: Vec<UnknownCondition>,
     pub unknown_finishes: Vec<UnknownFinish>,
+    pub unknown_proxies: Vec<UnknownProxy>,
     pub skipped: Vec<SkippedLine>,
     /// Os títulos das colunas que não se leram, como estão no arquivo. A tela os mostra antes de
     /// gravar: pode haver ali algo que a pessoa não quer perder.
@@ -737,6 +747,11 @@ fn parse_with(
                 .unknown_conditions
                 .push(UnknownCondition { row, text });
         }
+        let proxy = is_proxy(cell(columns.proxy)).unwrap_or_else(|| {
+            let (row, text) = (parsed.rows.len(), cell(columns.proxy).to_owned());
+            parsed.unknown_proxies.push(UnknownProxy { row, text });
+            false
+        });
         parsed.rows.push(CsvRow {
             name: cell(Some(columns.name)).to_owned(),
             set_code: filled(columns.set),
@@ -747,14 +762,20 @@ fn parse_with(
             condition: known.flatten().unwrap_or_default(),
             scryfall_id: filled(columns.id),
             language: filled(columns.language),
-            proxy: matches!(
-                cell(columns.proxy).to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes"
-            ),
+            proxy,
         });
     }
     split_set_names(&mut parsed.rows, columns.has_set_names);
     Some(Ok(parsed))
+}
+
+/// A célula diz que a carta é proxy? Sem contar caixa nem acento. `None` se não se reconhece.
+fn is_proxy(cell: &str) -> Option<bool> {
+    match &*fold_accents(cell) {
+        "1" | "true" | "yes" | "sim" | "x" | "proxy" | "verdadeiro" => Some(true),
+        "" | "0" | "false" | "no" | "nao" | "falso" => Some(false),
+        _ => None,
+    }
 }
 
 /// Como a planilha reconhece uma fórmula.
@@ -1108,6 +1129,7 @@ mod tests {
                 (read.unknown_conditions, read.unknown_finishes),
                 (vec![], vec![])
             );
+            assert_eq!(read.unknown_proxies, []);
             let rows = read.rows.iter();
             assert_eq!(rows.map(|row| row.finish).collect::<Vec<_>>(), finishes);
             for row in &read.rows {
@@ -1324,6 +1346,31 @@ mod tests {
         assert_eq!(told, [(1, "Surge Foil"), (2, "?"), (3, "не foil")]);
         let finishes: Vec<_> = parsed.rows.iter().map(|row| row.finish).collect();
         assert_eq!(finishes, [Foil, Nonfoil, Nonfoil, Nonfoil]);
+    }
+
+    /// O que não se reconhece entra como carta real, e é dito.
+    #[test]
+    fn a_proxy_is_read_or_told() {
+        for (proxy, cells) in [
+            (true, "1|true|YES|Sim|x|X|Proxy|VERDADEIRO"),
+            (false, "|0|False|no|não|NAO|falso"),
+        ] {
+            for cell in cells.split('|') {
+                let parsed = parse_collection_csv(&format!("Name,Proxy\nOpt,{cell}")).unwrap();
+                assert_eq!(parsed.rows[0].proxy, proxy, "{cell}");
+                assert_eq!(parsed.unknown_proxies, [], "{cell}");
+            }
+        }
+        let text = "Name,Proxy,Foil\nOpt,sim,x\n,talvez,\nIlha,talvez,proxy";
+        let parsed = parse_collection_csv(text).unwrap();
+        let proxies: Vec<_> = parsed.rows.iter().map(|row| row.proxy).collect();
+        assert_eq!(proxies, [true, false]);
+        let text = "talvez".to_owned();
+        assert_eq!(parsed.unknown_proxies, [UnknownProxy { row: 1, text }]);
+        // No acabamento, "x" e "proxy" não dizem nada.
+        let finishes = parsed.unknown_finishes.iter();
+        let finishes: Vec<_> = finishes.map(|one| (one.row, &*one.text)).collect();
+        assert_eq!(finishes, [(0, "x"), (1, "proxy")]);
     }
 
     #[test]
