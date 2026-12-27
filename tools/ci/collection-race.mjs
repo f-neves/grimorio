@@ -4302,12 +4302,14 @@ const importing = {
       const real = { size: Object.getOwnPropertyDescriptor(blob, 'size'), date: Object.getOwnPropertyDescriptor(file, 'lastModified'), slice: blob.slice, stream: blob.stream };
       globalThis.touched = [];
       globalThis.handed = 0;
+      globalThis.dropped = 0;
       globalThis.isStopped = false;
       Object.defineProperty(file, 'size', { configurable: true, get() { touched.push('size'); return real.size.get.call(this); } });
       Object.defineProperty(file, 'lastModified', { configurable: true, get() { touched.push('lastModified'); return real.date.get.call(this); } });
       file.slice = function (...args) { touched.push('slice'); return real.slice.apply(this, args); };
       file.stream = function () {
-        if (this.name === 'travado.csv') return new ReadableStream({ pull: () => new Promise(() => {}) });
+        if (this.name === 'travado.csv') return new ReadableStream({ pull: () => new Promise(() => {}), cancel() { dropped += 1; } });
+        if (this.name === 'cortado.csv') return new ReadableStream({ pull(to) { if (globalThis.isCut) return to.error(new Error('cortou')); globalThis.isCut = true; to.enqueue(new TextEncoder().encode('Name,Quantity\\nUm,1\\nDois,1\\n')); } });
         if (this.name !== 'enorme.csv') return real.stream.call(this);
         return new ReadableStream({ pull(to) { handed += 1; to.enqueue(new Uint8Array(1048576).fill(65)); }, cancel() { isStopped = true; } });
       };
@@ -4321,8 +4323,11 @@ const importing = {
       await t.sleep(1000);
       await t.must('Cancelar');
       await t.until('a janela larga o arquivo', `!ui.text(ui.top() ?? document.body).includes('Lendo o arquivo')`, 5000);
+      expect('a leitura foi cancelada', 1, await t.run('dropped'));
       await cleanUp(t);
       await openImport(t);
+      await giveFile(t, csvFile('cortado.csv', CSV_HEADER));
+      await tells(t, 'o que falha no meio', 'Não consegui ler este arquivo');
       await giveFile(t, csvFile('enorme.csv', CSV_HEADER));
       await tells(t, 'o limite', 'passa de 50 MB');
       expect('para de ler', true, await t.run('isStopped && handed < 60'));

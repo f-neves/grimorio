@@ -16,7 +16,13 @@ use grimorio_core::{
     search::{Progress, SearchError},
     storage::StoreError,
 };
-use leptos::{ev, html, prelude::*, task::spawn_local, web_sys};
+use leptos::{
+    ev, html,
+    prelude::*,
+    task::spawn_local,
+    web_sys::{self, ReadableStreamDefaultReader},
+};
+use wasm_bindgen_futures::JsFuture;
 
 use super::{
     act::quiet,
@@ -32,7 +38,7 @@ use crate::{
     backup::{button, list, new_attempt, notices_here, page, row, say},
     backup_text::count,
     card_data::CardData,
-    collection_file::{CsvFile, Notice, amount, left_lines, read_file, unsolved},
+    collection_file::{CsvFile, Notice, amount, left_lines, open_file, read_file, unsolved},
     deck_code::{Changes, ImportStores},
     dialogs::Dialog,
     failure::{can_retry, is_unsure},
@@ -176,6 +182,8 @@ struct Csv {
     problem: RwSignal<String>,
     /// Muda a cada arquivo: o que ainda se lê de um que a pessoa largou não vale.
     turn: StoredValue<u32>,
+    /// O arquivo que se lê agora.
+    reader: StoredValue<Option<ReadableStreamDefaultReader>, LocalStorage>,
     file: StoredValue<Option<(String, CsvFile)>>,
     /// As linhas que se importam agora, e a resposta de cada uma.
     rows: StoredValue<Vec<CsvRow>>,
@@ -286,10 +294,16 @@ impl Csv {
             // A frase aparece antes de o arquivo grande prender a página.
             rest(Duration::from_millis(50)).await;
             let is_wanted = || self.turn.try_get_value() == Some(turn);
-            let read = read_file(&file, is_wanted).await;
             if !is_wanted() {
                 return;
             }
+            let reader = open_file(&file);
+            self.reader.set_value(Some(reader.clone()));
+            let read = read_file(&reader, is_wanted).await;
+            if !is_wanted() {
+                return;
+            }
+            self.reader.set_value(None);
             match read {
                 Ok(read) => {
                     let name = file.name();
@@ -306,9 +320,21 @@ impl Csv {
         });
     }
 
+    /// Para a leitura, para não segurar a nuvem de onde o arquivo vem.
+    fn stop_reading(self) {
+        self.turn.update_value(|turn| *turn += 1);
+        let reader = self.reader.try_update_value(Option::take);
+        if let Some(reader) = reader.flatten() {
+            // Ninguém espera pela resposta, e o erro já não diz nada a quem desistiu.
+            spawn_local(async move {
+                let _ = JsFuture::from(reader.cancel()).await;
+            });
+        }
+    }
+
     /// Larga o arquivo. Nada dele entrou.
     fn drop_file(self) {
-        self.turn.update_value(|turn| *turn += 1);
+        self.stop_reading();
         self.stop_search();
         self.problem.set(String::new());
         self.file.set_value(None);
@@ -638,6 +664,7 @@ fn state(work: CsvWork) -> Csv {
         step: RwSignal::new(Step::Pick),
         problem: RwSignal::new(String::new()),
         turn: StoredValue::new(0),
+        reader: StoredValue::new_local(None),
         file: StoredValue::new(None),
         rows: StoredValue::new(Vec::new()),
         answers: StoredValue::new(Vec::new()),
@@ -686,7 +713,10 @@ pub(crate) fn csv_work(work: CsvWork) -> AnyView {
         ..
     } = work;
     let csv = state(work);
-    on_cleanup(move || csv.data.release());
+    on_cleanup(move || {
+        csv.stop_reading();
+        csv.data.release();
+    });
     follow_job(&csv, changes);
     modal.on_closed(move || csv.on_closed());
     // Só a resposta "largar" larga o arquivo: fechar a pergunta volta a ele.

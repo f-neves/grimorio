@@ -50,25 +50,32 @@ pub(crate) struct Notice {
     pub(crate) lines: Vec<String>,
 }
 
-/// Lê o arquivo escolhido, enquanto ele ainda se quer. O erro é a frase que a tela mostra.
+/// Começa a ler o arquivo escolhido. Quem desiste dele chama `cancel` no leitor, que larga a nuvem.
 ///
 /// Não pergunta o tamanho, a data nem corta o arquivo: no Android, `size`, `lastModified` e `slice`
 /// esperam quem o guarda com a página parada, e uma nuvem que não responde a prenderia.
+pub(crate) fn open_file(file: &web_sys::File) -> ReadableStreamDefaultReader {
+    file.stream().get_reader().unchecked_into()
+}
+
+/// Lê até o fim, enquanto o arquivo ainda se quer. O erro é a frase que a tela mostra.
 pub(crate) async fn read_file(
-    file: &web_sys::File,
+    reader: &ReadableStreamDefaultReader,
     is_wanted: impl Fn() -> bool,
 ) -> Result<CsvFile, &'static str> {
-    let reader = file.stream().get_reader();
-    let reader: ReadableStreamDefaultReader = reader.dyn_into().map_err(|_| UNREADABLE)?;
     let mut bytes = Vec::new();
-    while let Some(part) = next_part(&reader).await.map_err(|_| UNREADABLE)? {
+    // O que falha no meio é erro, e não um arquivo mais curto.
+    while let Some(part) = next_part(reader).await.map_err(|_| UNREADABLE)? {
         bytes.extend(part.to_vec());
-        let is_big = bytes.len() > MOST_BYTES;
-        if is_big || !is_wanted() {
+        if bytes.len() > MOST_BYTES {
             // Ninguém espera pela resposta: o que falta não se lê mais.
             let _ = reader.cancel();
-            return Err(if is_big { TOO_BIG } else { UNREADABLE });
+            return Err(TOO_BIG);
         }
+    }
+    // O leitor cancelado também chega ao fim, com o que já tinha lido.
+    if !is_wanted() {
+        return Err(UNREADABLE);
     }
     read(&bytes)
 }
