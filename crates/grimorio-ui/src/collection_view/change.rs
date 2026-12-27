@@ -431,7 +431,7 @@ pub(super) fn is_saving() -> bool {
     *pending().read() != Pending::default()
 }
 
-/// A última mudança, para a barra.
+/// O que a barra diz: a última mudança, ou o arquivo que se salvou.
 #[derive(Clone, PartialEq)]
 pub(super) struct Done {
     pub(super) words: Words,
@@ -501,6 +501,24 @@ pub(super) type Fresh = RwSignal<Option<u32>>;
 type Put = Arc<dyn Fn(&dyn Fn()) + Send + Sync>;
 
 impl Edits {
+    /// Diz isto na barra, se ela não oferece "Desfazer": o aviso o tiraria dela. A tela pode já ter
+    /// saído.
+    pub(super) fn tell(self, text: String) {
+        self.done.try_update(|done| {
+            if done.as_ref().is_none_or(|done| done.undo.is_none()) {
+                *done = Some(Done {
+                    words: Words {
+                        done: text,
+                        undone: String::new(),
+                    },
+                    undo: None,
+                    count: None,
+                    viewed: None,
+                });
+            }
+        });
+    }
+
     pub(super) fn new(
         read: RwSignal<Found<Cards>>,
         shelves: RwSignal<Found<Shelves>>,

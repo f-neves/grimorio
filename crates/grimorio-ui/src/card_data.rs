@@ -3,7 +3,7 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use grimorio_core::{decks::DeckStore, search::Progress};
+use grimorio_core::{decks::DeckStore, search::Progress, storage::Reply};
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
@@ -77,12 +77,21 @@ impl CardData {
 
     /// Pergunta ao banco se falta alguma, e só então pede a busca de cartas.
     pub(crate) fn check(self) {
-        let lacks = self.store.with_value(|store| store.lacks_card_data());
         spawn_local(async move {
-            if matches!(lacks.await, Ok(true)) {
-                self.code.load();
-                self.is_wanted.set(true);
+            if matches!(self.lacks().await, Ok(true)) {
+                self.fetch();
             }
         });
+    }
+
+    /// Falta alguma que valha pedir agora?
+    pub(crate) fn lacks(self) -> Reply<bool> {
+        self.store.with_value(|store| store.lacks_card_data())
+    }
+
+    /// Pede as que faltam.
+    pub(crate) fn fetch(self) {
+        self.code.load();
+        self.is_wanted.set(true);
     }
 }

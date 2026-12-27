@@ -2,17 +2,16 @@
 //! escolha da edição são as do deck, com a condição, o proxy e o local.
 
 use grimorio_core::{
-    collection::{LocationId, NewCollectionCard, Shelves},
+    collection::{LocationId, NewCollectionCard, Place},
     csv::CardCondition,
     search::FoundCard,
 };
 use leptos::prelude::*;
 
 use super::{
-    Found,
     act::{opens_window, saving, undo_bar},
     change::{Change, Edits, Words},
-    ready,
+    goal::Goal,
 };
 use crate::{
     add_card::{Adding, Cards, Chosen, card_finder, choice_window, picker},
@@ -35,77 +34,6 @@ pub(crate) struct AddWork {
     pub(super) edits: Edits,
     /// O local em que ela começa.
     pub(super) place: Option<LocationId>,
-}
-
-/// O local escolhido, que fica de uma carta para a outra.
-#[derive(Clone, Copy)]
-struct Goal {
-    place: RwSignal<Option<LocationId>>,
-    /// Os que há, com "Sem local".
-    all: Memo<Vec<(Option<LocationId>, String)>>,
-}
-
-impl Goal {
-    fn new(shelves: RwSignal<Found<Shelves>>, place: Option<LocationId>) -> Self {
-        let all = Memo::new(move |_| {
-            let mut all = vec![(None, "Sem local".to_owned())];
-            if let Some(shelves) = ready(&shelves.read()) {
-                let locations = shelves.locations.iter();
-                all.extend(locations.map(|one| (Some(one.id.clone()), one.name.clone())));
-            }
-            all
-        });
-        Self {
-            place: RwSignal::new(place),
-            all,
-        }
-    }
-
-    /// Onde ele está na lista. `None` se saiu da coleção com a janela aberta.
-    fn at(self) -> Option<usize> {
-        let place = self.place.read();
-        self.all.read().iter().position(|(id, _)| *id == *place)
-    }
-
-    /// Ele e o nome.
-    fn chosen(self) -> Option<(Option<LocationId>, String)> {
-        let at = self.at()?;
-        self.all.read().get(at).cloned()
-    }
-
-    fn picker(self) -> AnyView {
-        // O que saiu não passa a outro calado: a pessoa escolhe de novo.
-        let is_gone = Memo::new(move |_| self.at().is_none());
-        let labels = Memo::new(move |_| {
-            let ask = is_gone.get().then(|| "Escolha o local".to_owned());
-            let all = self.all.read();
-            let names = all.iter().map(|(_, name)| name.clone());
-            ask.into_iter().chain(names).collect::<Vec<_>>()
-        });
-        let pick = move |at: usize| {
-            let at = at.checked_sub(usize::from(is_gone.get_untracked()));
-            let all = self.all.read_untracked();
-            if let Some((place, _)) = at.and_then(|at| all.get(at)) {
-                self.place.set(place.clone());
-            }
-        };
-        let trouble = move || {
-            let text = "O local escolhido não existe mais. Escolha outro.";
-            is_gone.get().then_some(text)
-        };
-        view! {
-            {picker(
-                "Local",
-                labels.into(),
-                Signal::derive(move || self.at().unwrap_or_default()),
-                Callback::new(pick),
-            )}
-            <p class="deck-hint" role="status">
-                {trouble}
-            </p>
-        }
-        .into_any()
-    }
 }
 
 const CONDITIONS: [(CardCondition, &str); 5] = [
@@ -166,7 +94,8 @@ pub(crate) fn add_work(work: AddWork) -> AnyView {
         return ().into_any();
     };
     let cards = Cards::new(cards);
-    let goal = Goal::new(edits.shelves, place);
+    let place = place.map_or(Place::Unplaced, Place::Location);
+    let goal = Goal::new("Local", edits.shelves, place, Vec::new());
     // Estes não passam de uma carta para a outra.
     let condition = RwSignal::new(CardCondition::NearMint);
     let is_proxy = RwSignal::new(false);
@@ -175,6 +104,10 @@ pub(crate) fn add_work(work: AddWork) -> AnyView {
     let add = move |chosen: Chosen| {
         let Some((location, place)) = untrack(|| goal.chosen()) else {
             return;
+        };
+        let location = match location {
+            Place::Location(id) => Some(id),
+            _ => None,
         };
         let Chosen {
             card: FoundCard { name, printing },
@@ -203,7 +136,7 @@ pub(crate) fn add_work(work: AddWork) -> AnyView {
             edits.push(Change::Add(Box::new(card)), title, words, Vec::new());
         });
     };
-    let layout = move |[edition, quantity, buttons]: [AnyView; 3]| {
+    let layout = move |[edition, finish, doubt, quantity, buttons]: [AnyView; 5]| {
         let proxy = mark_button(
             "chip",
             None,
@@ -213,7 +146,8 @@ pub(crate) fn add_work(work: AddWork) -> AnyView {
         );
         view! {
             <div class="card-fields">
-                {edition} {condition_picker(condition)} <div>{proxy}</div> {quantity}
+                {edition} <div class="field-pair">{finish} {condition_picker(condition)}</div> {doubt}
+                <div>{proxy}</div> {quantity}
             </div>
             // O local fica à vista com o botão, por mais que a janela role.
             <div class="choice-foot">

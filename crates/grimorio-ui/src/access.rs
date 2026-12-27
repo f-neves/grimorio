@@ -3,7 +3,7 @@
 
 #![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
 
-use std::{cell::RefCell, fmt, rc::Rc};
+use std::{cell::RefCell, fmt, pin::Pin, rc::Rc};
 
 use grimorio_core::{
     decks::DeckStore,
@@ -17,6 +17,12 @@ use crate::{
     modal::Modal,
     waiting::PATIENCE,
 };
+
+/// Entrega um arquivo à pessoa: o nome com a extensão, o tipo (`text/csv` ou `text/plain`) e o
+/// texto. `true` é que ele foi salvo e `false`, que não foi, sem nada a explicar. O erro é a frase
+/// para a tela. É um pedido por vez.
+pub type SaveFile =
+    Rc<dyn Fn(String, &'static str, String) -> Pin<Box<dyn Future<Output = Result<bool, String>>>>>;
 
 /// O banco deste aparelho, com as duas metades da mesma ligação.
 #[derive(Clone)]
@@ -32,6 +38,8 @@ pub struct Stores {
     pub backups: LoadBackups,
     /// Traz os pedidos da coleção.
     pub collection: LoadCollection,
+    /// Entrega um arquivo.
+    pub save: SaveFile,
     /// O que muda entre o site e o aplicativo nos avisos.
     pub advice: Advice,
 }
@@ -54,6 +62,8 @@ pub struct Advice {
     pub restart: &'static str,
     /// O que fazer se uma parte do programa não chegar.
     pub unreached: &'static str,
+    /// O que houve com o arquivo que a pessoa exportou.
+    pub saved: &'static str,
 }
 
 #[derive(Clone, Copy)]

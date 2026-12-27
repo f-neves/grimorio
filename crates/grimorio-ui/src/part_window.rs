@@ -4,7 +4,7 @@
 #![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
 
 use grimorio_core::storage::StoreError;
-use leptos::prelude::*;
+use leptos::{ev, prelude::*};
 
 use crate::{
     DialogNotices, Notices,
@@ -83,6 +83,13 @@ pub(crate) fn PartWindow(
             untrack(|| load.run(()));
         }
     });
+    // Quem esperava tinha o foco na espera, que sai quando o conteúdo entra.
+    Effect::new(move || {
+        if body.read().is_some() && modal.is_open() {
+            request_animation_frame(move || modal.keep_focus());
+        }
+    });
+    keep_old_key_out(modal, body);
     let decks = expect_context::<OpenDecks>();
     let is_writing = Signal::derive(move || decks.is_writing());
     // O botão tocado some, e o foco iria com ele.
@@ -115,6 +122,24 @@ pub(crate) fn PartWindow(
             {inside}
         </Dialog>
     }
+}
+
+/// O Enter que já vinha apertado, o que abriu a janela, não vale no conteúdo que chega: a
+/// repetição dele cairia no botão que recebe o foco.
+fn keep_old_key_out(modal: Modal, body: RwSignal<Option<ViewFn>>) {
+    let is_from_inside = StoredValue::new(false);
+    let on_key = window_event_listener(ev::keydown, move |event| {
+        if event.key() != "Enter" {
+            return;
+        }
+        let is_top = modal.is_top();
+        if !event.repeat() {
+            is_from_inside.set_value(is_top && body.read_untracked().is_some());
+        } else if is_top && !is_from_inside.get_value() {
+            event.prevent_default();
+        }
+    });
+    on_cleanup(move || on_key.remove());
 }
 
 /// A janela cujo conteúdo vem no pedaço de mudar a coleção, e o que ela já desenha. São várias,

@@ -54,6 +54,9 @@ use std::path::{Path, PathBuf};
 /// E a cerca de 153.300 com o que as cartas são: condição, acabamento, edição, etiquetas, proxy e
 /// troca, com a escolha entre as edições e o aviso das etiquetas que a cópia perde. Ele também só
 /// vem no primeiro toque.
+/// E de cerca de 190.900 a cerca de 239.400 com exportar em CSV e em texto. Num pedaço à parte, o que
+/// ele divide com os outros faria a coleção baixar 24.000 a mais ao abrir.
+/// A página ganhou o baixar do navegador, cerca de 2.400.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
@@ -62,19 +65,19 @@ const MAX_BYTES: [(&str, u64); 11] = [
     ("grimorio-web-chunk", 101_000),
     ("grimorio-web-split-data", 281_000),
     ("grimorio-web-split-deck", 509_000),
-    ("grimorio-web-split-edit", 192_000),
-    ("grimorio-web", 834_000),
+    ("grimorio-web-split-edit", 245_000),
+    ("grimorio-web", 852_000),
     ("page-chunk", 102_000),
     ("page-split-data", 281_000),
     ("page-split-deck", 488_000),
-    ("page-split-edit", 192_000),
+    ("page-split-edit", 245_000),
     ("page", 809_000),
     ("store-worker", 2_014_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
 /// no tamanho de cada arquivo.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_461_000), ("page", 2_410_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_527_000), ("page", 2_475_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.

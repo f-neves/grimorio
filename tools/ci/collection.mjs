@@ -330,6 +330,25 @@ async function prove(browser, origin) {
   console.log('passou o fim da lista');
   await run('scrollTo(0, 0)');
 
+  // Só escrever o arquivo: o que a página fica parada entre o toque e o pedido ao navegador.
+  await run(`HTMLAnchorElement.prototype.click = function () { globalThis.sentAt = performance.now(); }`);
+  await run(`document.querySelector('[aria-label=Exportar]').click()`);
+  await until('a janela de exportar', `document.querySelector('dialog[open] .file-said')`);
+  const go = `[...document.querySelectorAll('dialog[open] button')].at(-1)`;
+  for (const format of [0, 1, 2]) {
+    await run(`(() => {
+      const list = [...document.querySelectorAll('dialog[open] select')].at(-1);
+      list.selectedIndex = ${format};
+      list.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await until('as cartas a exportar', `/em 20\\.000 linhas/.test(ui.text(document.querySelector('.file-said'))) && ${go}.ariaDisabled !== 'true'`, 60_000);
+    await run(`globalThis.sentAt = 0; globalThis.pressedAt = performance.now(); ${go}.click()`);
+    await until('o arquivo', 'sentAt', 60_000);
+    console.log(`  exportar ${LINES} linhas, formato ${format + 1}: a página parada por ${await run('Math.round(sentAt - pressedAt)')} ms`);
+  }
+  await run(`document.querySelector('dialog[open] .ghost').click()`);
+  await until('a janela fechada', '!ui.isOpen()');
+
   await run(`ui.search('dragao anciao 00777')`);
   await until('a busca sem acento', `ui.names().join() === 'Dragão Ancião 00777'`);
   console.log('passou a busca sem acento');
