@@ -1,7 +1,7 @@
 // O "Salvar como" num cartão de memória quase cheio: a casca só diz que salvou se o arquivo está
 // inteiro no cartão, lido depois de desmontar e montar de novo.
 //
-//   node tools/ci/app-full.mjs <novo.apk> <pasta de saída>
+//   node tools/ci/app-full.mjs <novo.apk> <pasta de saída> [exfat]
 //
 // Cada caso se repete, porque o corte nem sempre aparece: já houve o mesmo tamanho recusado numa vez e
 // cortado na outra. Todas as vezes são medidas, mesmo depois de uma falha, e a tabela fica no registro.
@@ -9,17 +9,20 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
-import { CARD, CSV, answer, ejectCard, folder, freeOnCard, insertCard, isOnCard, onCard, replace, save, sum } from './app-saveas.mjs';
+import { same } from './app-owned.mjs';
+import { CARD, CSV, accept, answer, ejectCard, exists, folder, formatExfat, freeOnCard, insertCard, isOnCard, isOpen, onCard, read, replace, request, save, sum, systemOfCard } from './app-saveas.mjs';
 
 const { Unproven, adb, apart, prove, root, start, stop, until } = device;
-const [apk, out] = process.argv.slice(2);
+const [apk, out, system = 'vfat'] = process.argv.slice(2);
 if (!out) {
-  console.log('::error::uso: app-full.mjs <novo.apk> <pasta de saída>');
+  console.log('::error::uso: app-full.mjs <novo.apk> <pasta de saída> [exfat]');
   process.exit(2);
 }
 const TIMES = 5;
 const LEFT_BEHIND = /Ficou lá um arquivo incompleto/;
-const DAMAGED = /ficou incompleto/;
+const DAMAGED = /já existia (ficou|pode ter ficado) incompleto/;
+// Num cartão a casca tem como confirmar: esta frase é para quem não tem.
+const UNSURE = /Não deu para confirmar/;
 
 /** Um texto com este tamanho exato, em bytes. */
 function textOf(size) {
@@ -55,6 +58,7 @@ function judge({ saved, error, found, text, old, mustFit }) {
   if (saved !== true && !error) wrong.push(`respondeu ${saved}`);
   if (mustFit && saved !== true) wrong.push('cabia, e foi recusado');
   if (!error) return wrong;
+  if (UNSURE.test(error)) wrong.push('não soube confirmar, num cartão');
   if (old === undefined) {
     if (found !== null && !LEFT_BEHIND.test(error)) wrong.push('ficou um pedaço, e a frase não diz');
     if (found === null && LEFT_BEHIND.test(error)) wrong.push('a frase fala de um pedaço que não há');
@@ -107,21 +111,50 @@ function fillWhenItGrows(name) {
   return { ended: new Promise((done) => { child.on('exit', done); }) };
 }
 
-const CASES = [[64, 280], [64, 100], [64, 65], [0, 280], [0, 100], [0, 10], [2_048, 5_000]];
+const CASES = [[64, 280], [64, 100], [64, 66], [64, 65], [0, 280], [0, 100], [0, 10], [2_048, 5_000]];
 await prove(out, apart({
   'instala, abre e põe o cartão': async () => {
     const said = device.install(apk);
     if (!/Success/.test(said)) throw new Error(said);
     await start();
     await insertCard();
+    if (system === 'exfat') await formatExfat();
+    same('o sistema de arquivos do cartão', systemOfCard(), system);
     // Pôr o cartão remonta o armazenamento, e o Android encerra quem o usava.
     await stop();
     await sleep(2_000);
   },
   'com 64 kB livres, 30 kB cabem': repeated({ left: 64, size: 30_720, mustFit: true }),
+  // No limite, caber ou não depende de quanto o sistema de arquivos gasta com o nome.
+  'com 64 kB livres, 63 kB: inteiro, ou recusado': repeated({ left: 64, size: 64_512 }),
+  'com 64 kB livres, 64 kB: inteiro, ou recusado': repeated({ left: 64, size: 65_536 }),
   ...Object.fromEntries(CASES.map(([left, size]) => [`com ${left} kB livres, ${size} kB não cabem`, repeated({ left, size: size * 1_024 + 1 })])),
   'por cima de um arquivo de 10 kB, com 64 kB livres, 200 kB não cabem: o de antes fica inteiro': repeated({ left: 64, size: 204_800, old: 10_240 }),
   'por cima de um arquivo de 200 kB, com 64 kB livres, 5 MB não cabem: o de antes fica inteiro': repeated({ left: 64, size: 5_120_000, old: 204_800 }),
+  'por cima de um arquivo de 200 kB, com o cartão cheio, 10 kB cabem no lugar dele': repeated({ left: 0, size: 10_240, old: 204_800, mustFit: true }),
   'o cartão enche no meio da gravação de 5 MB': repeated({ left: 8_192, size: 5_120_000, during: fillWhenItGrows }),
   'tira o cartão': () => ejectCard(),
+  'memória do aparelho quase cheia: 5 MB com uns 3 MB livres': async () => {
+    const free = () => Number(root('stat -f -c "%a" /data')) * Number(root('stat -f -c "%S" /data')) / 1024;
+    const [text, name] = [textOf(5_120_000), 'ensaio-aparelho.csv'];
+    await start();
+    try {
+      const at = await request(name, text);
+      await isOpen();
+      // Com o seletor já aberto: ele não abre num aparelho cheio.
+      root(`fallocate -l ${Math.floor(free() - 3_072) * 1_024} /data/local/tmp/enchimento`);
+      const before = free();
+      const said = await accept().then(() => answer(at)).catch((error) => {
+        throw new Unproven(`o Android não chegou a gravar: ${error.message}`);
+      });
+      root('sync; echo 3 > /proc/sys/vm/drop_caches');
+      const found = exists(name) ? read(name) : null;
+      const note = `${Math.round(before)} kB livres antes e ${Math.round(free())} depois; a casca disse ${said.error ? `"${said.error}"` : said.saved}; ficou ${found === null ? 'nada' : `${found.length} bytes`}`;
+      const wrong = judge({ ...said, found, text });
+      if (wrong.length) throw new Error(`${wrong.join('; ')}. ${note}`);
+      return note;
+    } finally {
+      root('rm -f /data/local/tmp/enchimento');
+    }
+  },
 }));

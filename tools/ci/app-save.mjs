@@ -18,7 +18,7 @@ if (!out) {
   process.exit(2);
 }
 const FULL = 'Falta espaço para salvar o arquivo.';
-const LOST = 'O arquivo que já existia ficou incompleto.';
+const KEPT = 'O arquivo que já existia não mudou.';
 
 async function answers(at, expected) {
   const { saved, error } = await answer(at);
@@ -183,9 +183,10 @@ await prove(out, apart({
       if (isOnCard('ensaio-cheio.csv')) throw new Error(`ficou um pedaço do arquivo novo. No cartão: ${onCard()}`);
       const first = onCard();
 
-      await refuses(await replace('ensaio-antes.txt', BIG, CARD), 'ensaio-antes.txt', BIG, `${FULL} ${LOST}`);
+      await refuses(await replace('ensaio-antes.txt', BIG, CARD), 'ensaio-antes.txt', BIG, `${FULL} ${KEPT}`);
       if (isOnCard('ensaio-antes (1).txt')) throw new Error(`o seletor criou uma cópia em vez de trocar. No cartão: ${onCard()}`);
       if (!isOnCard('ensaio-antes.txt')) throw new Error(`o arquivo que já existia sumiu. No cartão: ${onCard()}`);
+      cardHolds('ensaio-antes.txt', CSV);
       return `arquivo novo: ${first}\n  por cima: ${onCard()}`;
     } finally {
       ejectCard();

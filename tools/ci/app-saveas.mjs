@@ -62,6 +62,19 @@ export async function insertCard() {
   });
   folder = `/mnt/media_rw/${volume[1]}`;
 }
+/** O Android formata em vfat um cartão pequeno. Aqui ele é formatado à mão em exFAT, como os grandes. */
+export async function formatExfat() {
+  if (!root('ls /system/bin/mkfs.exfat 2>/dev/null || true')) throw new device.Unproven('este Android não formata em exFAT');
+  const volume = /(public:\S+) mounted/.exec(root('sm list-volumes public'))[1];
+  root(`sm unmount ${volume}`);
+  await until('o cartão não desmontou', () => /unmounted/.test(root('sm list-volumes public')), 30_000);
+  root(`mkfs.exfat /dev/block/vold/${volume}`);
+  root(`sm mount ${volume}`);
+  const mounted = await until('o cartão em exFAT não montou', () => /^\s*public:\S+ mounted (\S+)/m.exec(root('sm list-volumes public')), 60_000);
+  folder = `/mnt/media_rw/${mounted[1]}`;
+}
+/** O sistema de arquivos do cartão, para o registro dizer onde se mediu. */
+export const systemOfCard = () => root(`grep " ${folder} " /proc/mounts`).split(' ')[2];
 export const ejectCard = () => {
   folder = '';
   root('sm set-virtual-disk false');
