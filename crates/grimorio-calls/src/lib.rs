@@ -968,7 +968,7 @@ mod tests {
             }),
             copies: 2,
             is_auto: true,
-            take_anyway: false,
+            take_anyway: None,
         };
         let kept = now(remote.keep(id.clone(), ask.clone())).unwrap();
         let Kept::Done { card, written } = kept else {

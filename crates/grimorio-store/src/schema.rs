@@ -178,6 +178,33 @@ mod tests {
     }
 
     #[test]
+    fn the_batch_tables_come_whole_or_not_at_all() {
+        let mut conn = filled(6);
+        let state = |conn: &Connection| -> (u32, u32) {
+            let sql = "SELECT (SELECT user_version FROM pragma_user_version),
+                              (SELECT COUNT(*) FROM sqlite_master)";
+            let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+            conn.query_row(sql, [], read).unwrap()
+        };
+        let tables = tables(&conn);
+        let before = (state(&conn), rows(&conn, &tables));
+        // Cai depois de cada comando.
+        let ends = MIGRATIONS[6].match_indices(";\n").map(|(at, _)| at + 1);
+        let ends: Vec<_> = ends.collect();
+        assert!(ends.len() >= 4, "{}", ends.len());
+        for end in ends {
+            let mut broken = MIGRATIONS;
+            let half = format!("{} SELECT queda();", &MIGRATIONS[6][..end]);
+            broken[6] = &half;
+            migrate_to(&mut conn, &broken).unwrap_err();
+            assert_eq!((state(&conn), rows(&conn, &tables)), before);
+        }
+        migrate_to(&mut conn, &MIGRATIONS).unwrap();
+        assert_eq!(state(&conn).0, 7);
+        assert_eq!(rows(&conn, &tables), before.1);
+    }
+
+    #[test]
     fn two_faced_cards_keep_the_colors_of_the_front() {
         // O leiaute, o custo, as cores gravadas e as que ficam.
         let cases = [

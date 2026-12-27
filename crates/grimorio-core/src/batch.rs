@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::collection::{CollectionCard, CollectionWritten, LocationId};
+use crate::collection::{CollectionCard, CollectionCardId, CollectionWritten, LocationId};
 use crate::csv::{CardCondition, CardFinish};
 use crate::scan::{Decision, Outcome};
 use crate::storage::Reply;
@@ -176,9 +176,22 @@ pub struct BatchAsk {
     pub copies: u32,
     /// O leitor decidiu sozinho. Só conta na primeira vez que a carta é gravada.
     pub is_auto: bool,
-    /// A pessoa já respondeu a [`Kept::LineTouched`] ou a [`Kept::LineGone`]: tira o que houver.
-    /// Vale só para este pedido.
-    pub take_anyway: bool,
+    /// A pessoa disse sim a [`Kept::LineTouched`] ou a [`Kept::LineGone`], e isto é o que a
+    /// pergunta mostrou. Se já não é assim, ela se repete. Vale só para este pedido.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take_anyway: Option<LineSeen>,
+}
+
+/// A linha como a pergunta a mostrou.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineSeen {
+    /// A de [`Kept::LineTouched`], com as cópias que tinha.
+    Here {
+        line: CollectionCardId,
+        quantity: u32,
+    },
+    /// Não havia mais linha: [`Kept::LineGone`].
+    Gone,
 }
 
 /// Uma carta da leva, como está gravada.
@@ -191,7 +204,8 @@ pub struct BatchCard {
     pub name: Option<String>,
     pub reading: BatchReading,
     pub entry: Option<BatchEntry>,
-    /// Quantas cópias dela a leva tem na coleção.
+    /// Quantas cópias ela tem, as do último pedido. Se a pessoa tirou alguma por outro caminho, a
+    /// coleção tem menos, e tirá-las pergunta.
     pub copies: u32,
     /// O que o leitor deu sem a pessoa responder. Não muda com a correção.
     pub auto: Option<BatchEntry>,

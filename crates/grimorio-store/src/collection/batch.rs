@@ -3,7 +3,7 @@
 
 use grimorio_core::batch::{
     Batch, BatchAsk, BatchCard, BatchDefaults, BatchEntry, BatchId, BatchPrint, BatchRead,
-    BatchStarted, BatchStep, Kept,
+    BatchStarted, BatchStep, Kept, LineSeen,
 };
 use grimorio_core::collection::{CollectionCard, CollectionCardId, LocationId};
 use grimorio_core::import::is_scryfall_id;
@@ -125,6 +125,28 @@ pub(super) fn disturb(conn: &Connection, line: &CollectionCardId) -> Outcome<()>
     .and_then(|mut update| update.execute([&line.0]))
     .map_err(failed)?;
     Ok(())
+}
+
+/// Marca as cartas de leva cuja linha já não existe. É o [`disturb`] de esvaziar, numa vez só.
+pub(super) fn disturb_gone(conn: &Connection) -> Outcome<()> {
+    conn.prepare_cached(
+        "WITH RECURSIVE up (start, id) AS (
+           SELECT line_id, line_id FROM scan_cards WHERE line_id IS NOT NULL AND is_disturbed = 0
+           UNION SELECT up.start, c.merged_into FROM up JOIN collection c ON c.id = up.id
+             WHERE c.merged_into IS NOT NULL
+         )
+         UPDATE scan_cards SET is_disturbed = 1
+         WHERE line_id IN (SELECT up.start FROM up JOIN collection c ON c.id = up.id
+                           WHERE c.deleted_at IS NOT NULL AND c.merged_into IS NULL)",
+    )
+    .and_then(|mut update| update.execute([]))
+    .map_err(failed)?;
+    Ok(())
+}
+
+/// Marca as cartas de leva da linha a que esta se juntou, e as que vieram com ela.
+pub(super) fn disturb_merged(conn: &Connection, line: &CollectionCardId) -> Outcome<()> {
+    follow(conn, line)?.map_or(Ok(()), |line| disturb(conn, &line.id))
 }
 
 /// Se alguma leva tem cópias na coleção.
@@ -249,6 +271,9 @@ struct Held {
 
 /// Leva a coleção ao que o pedido diz. O erro é a resposta que não grava nada, e nada foi mexido
 /// até ali.
+///
+/// A carta gravada fica sempre com as cópias do pedido. Se a coleção não as tem todas, ela fica
+/// marcada, e tirá-las pergunta.
 fn settle(
     conn: &Connection,
     batch: &Batch,
@@ -257,14 +282,14 @@ fn settle(
     touched: &mut Touched,
 ) -> Outcome<Result<Held, Kept>> {
     let held = old.map_or(0, |row| row.card.copies);
-    let less = held.saturating_sub(ask.copies);
     let more = ask.copies.saturating_sub(held);
     let before = old.and_then(|row| row.card.entry.as_ref());
     let is_moving = held > 0 && ask.copies > 0 && before != ask.entry.as_ref();
     let Some((row, own)) = old.and_then(|row| Some((row, row.line.as_ref()?))) else {
         return place(conn, batch, ask, more, touched);
     };
-    if less == 0 && more == 0 && !is_moving {
+    let is_taking = ask.copies < held || is_moving;
+    if !is_taking && more == 0 {
         return Ok(Ok(Held {
             copies: held,
             line: Some(own.clone()),
@@ -272,64 +297,113 @@ fn settle(
         }));
     }
     let Some(line) = follow(conn, own)? else {
-        if !ask.take_anyway {
+        if ask.take_anyway != Some(LineSeen::Gone) {
             return Ok(Err(Kept::LineGone));
         }
+        if more == 0 {
+            // Não há o que tirar nem o que mudar.
+            return Ok(Ok(Held {
+                copies: ask.copies,
+                line: (ask.copies > 0).then(|| own.clone()),
+                is_disturbed: ask.copies > 0,
+            }));
+        }
         // As cópias já saíram: só entra o que o pedido tem a mais.
-        return place(conn, batch, ask, more, touched);
+        let placed = place(conn, batch, ask, more, touched)?;
+        return Ok(placed.map(|new| Held {
+            copies: ask.copies,
+            is_disturbed: true,
+            ..new
+        }));
     };
     let is_doubtful = is_doubtful(conn, row, &line)?;
-    if (less > 0 || is_moving) && is_doubtful && !ask.take_anyway {
+    if is_taking && is_doubtful && !is_what_was_seen(ask, &line) {
         let line = Box::new(line);
         return Ok(Err(Kept::LineTouched { line }));
     }
-    let entry = ask.entry.as_ref();
-    if is_moving && let Some(at) = entry.and_then(|entry| entry.location.as_ref()) {
+    let place = ask.entry.as_ref().and_then(|entry| entry.location.as_ref());
+    if is_moving && let Some(at) = place {
         let is_new_place = before.is_some_and(|before| before.location.as_ref() != Some(at));
         if is_new_place && !is_living_place(conn, at)? {
             return Ok(Err(Kept::PlaceLost));
         }
     }
-    // Na linha em que falta, tira só o que há: nunca de outra parecida.
-    let less = less.min(line.quantity);
+    let there = Held {
+        copies: held,
+        line: Some(own.clone()),
+        is_disturbed: is_doubtful,
+    };
+    adjust(conn, there, line, before, ask, touched).map(Ok)
+}
+
+/// A pessoa disse sim a esta linha, com estas cópias?
+fn is_what_was_seen(ask: &BatchAsk, line: &CollectionCard) -> bool {
+    matches!(&ask.take_anyway, Some(LineSeen::Here { line: seen, quantity })
+        if *seen == line.id && *quantity == line.quantity)
+}
+
+/// Tira, muda e soma na linha em que estão as cópias da carta. Já se sabe que pode.
+fn adjust(
+    conn: &Connection,
+    there: Held,
+    line: CollectionCard,
+    before: Option<&BatchEntry>,
+    ask: &BatchAsk,
+    touched: &mut Touched,
+) -> Outcome<Held> {
+    let less = there.copies.saturating_sub(ask.copies);
+    let more = ask.copies.saturating_sub(there.copies);
+    // Na linha em que falta, tira só o que há: nunca de outra parecida, nem das que a carta
+    // continua tendo.
+    let less = less.min(line.quantity.saturating_sub(ask.copies));
     let rest = line.quantity - less;
     if less > 0 {
         touched.set_quantity(conn, &line.id, rest)?;
     }
-    let mut copies = (held - held.saturating_sub(ask.copies)).min(rest);
-    // Se a linha se juntou a outra, a anotação continua na de origem: desfazer a junção a traz
-    // de volta com as cópias.
-    let (mut at, mut to) = (own.clone(), line.id.clone());
-    let mut is_disturbed = row.is_disturbed;
-    if is_moving
-        && copies > 0
-        && let (Some(before), Some(after)) = (before, entry)
+    let stays = ask.copies.min(there.copies);
+    let here = stays.min(rest);
+    let from = line.id.clone();
+    let mut to = from.clone();
+    let mut is_disturbed = there.is_disturbed;
+    if here > 0
+        && let (Some(before), Some(after)) = (before, &ask.entry)
+        && before != after
     {
-        let from = CollectionCard {
+        let line = CollectionCard {
             quantity: rest,
             ..line
         };
-        if let Some(moved) = correct(conn, &from, copies, before, after, touched)? {
-            at.clone_from(&moved);
+        if let Some(moved) = correct(conn, &line, here, before, after, touched)? {
             to = moved;
-            is_disturbed = false;
         }
     }
-    if copies == 0 {
-        return place(conn, batch, ask, more, touched);
+    let is_moved = to != from;
+    if is_moved {
+        is_disturbed = here < stays;
+    }
+    // Com o "sim", pode ter saído cópia que outra carta da leva dizia ter.
+    let own = if is_moved { 0 } else { here };
+    let left = living(conn, &from)?.map_or(0, |line| line.quantity);
+    let others = claimed(conn, &from)? - i64::from(there.copies);
+    if others > i64::from(left) - i64::from(own) {
+        disturb(conn, &from)?;
     }
     if more > 0 {
         let now = read_card(conn, &to)?;
         let sum = now.quantity.checked_add(more);
         let sum = sum.ok_or_else(|| too_many(&now.name))?;
         touched.set_quantity(conn, &to, sum)?;
-        copies += more;
     }
-    Ok(Ok(Held {
-        copies,
-        line: Some(at),
+    if ask.copies == 0 {
+        return Ok(Held::default());
+    }
+    Ok(Held {
+        copies: ask.copies,
+        // Se a linha se juntou a outra, a anotação continua na de origem: desfazer a junção a
+        // traz de volta com as cópias.
+        line: if is_moved { Some(to) } else { there.line },
         is_disturbed,
-    }))
+    })
 }
 
 /// Põe as cópias que a carta ainda não tem.
@@ -347,7 +421,9 @@ fn place(
         Some(location) => !is_living_place(conn, location)?,
         None => false,
     };
-    if is_lost || batch.is_place_lost {
+    // Sem o destino da leva, a que não diz o seu espera por ele. A fechada não ganha outro.
+    let has_no_place = entry.location.is_none() && batch.is_place_lost && batch.closed_at.is_none();
+    if is_lost || has_no_place {
         return Ok(Err(Kept::PlaceLost));
     }
     let print = entry.print.as_ref();
@@ -385,8 +461,10 @@ fn correct(
 ) -> Outcome<Option<CollectionCardId>> {
     let old = Line::of(from);
     let mut line = old.clone();
-    if (&before.name, &before.print) != (&after.name, &after.print) {
+    if before.name != after.name {
         line.name = card_name(&after.name)?;
+    }
+    if before.print != after.print {
         let print = after.print.as_ref();
         line.printing_id = print.map(|print| print.id.clone());
         line.oracle_id = print.map(|print| card_id(conn, print)).transpose()?;

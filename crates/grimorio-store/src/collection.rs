@@ -225,7 +225,7 @@ impl Store {
     pub fn clear_collection(&mut self, place: &Place) -> Outcome<CollectionWritten> {
         self.write(|tx| {
             let (filter, location) = filter(tx, place)?;
-            let removed = tx
+            let removed: Vec<CollectionCardId> = tx
                 .prepare_cached(&format!(
                     "UPDATE collection AS c SET deleted_at = {NOW}
                      WHERE c.deleted_at IS NULL AND {filter} RETURNING id"
@@ -238,10 +238,8 @@ impl Store {
                     }
                 })
                 .map_err(failed)?;
-            if batch::has_copies(tx)? {
-                for id in &removed {
-                    batch::disturb(tx, id)?;
-                }
+            if !removed.is_empty() {
+                batch::disturb_gone(tx)?;
             }
             Touched {
                 removed,
@@ -399,6 +397,14 @@ impl Store {
         let written = self.write(|tx| {
             if !are_as_left(tx, &lines)? {
                 return Err(StoreError::CannotUndo);
+            }
+            // A linha que se juntou a outra volta, e não se sabe de qual das duas são as cópias que
+            // a leva pôs ou tirou no meio.
+            if batch::has_copies(tx)? {
+                let is_back = |line: &UndoLine| line.was.is_some() && line.now.is_none();
+                for (id, _) in lines.iter().filter(|(_, kept)| is_back(&kept.line)) {
+                    batch::disturb_merged(tx, id)?;
+                }
             }
             let mut touched = Touched::default();
             // Todas saem antes de a primeira voltar, como em `write_lines`.
@@ -760,6 +766,8 @@ struct Touched {
     before: Option<BTreeMap<CollectionCardId, Before>>,
     /// Quem grava é a leva, que sabe que cópias são dela.
     by_batch: bool,
+    /// Se alguma leva tem cópias na coleção, depois da primeira vez que se quis saber.
+    has_batches: Option<bool>,
 }
 
 /// Uma linha antes da gravação.
@@ -880,6 +888,28 @@ impl Touched {
         Ok(())
     }
 
+    /// Marca as cartas de leva desta linha, se ela vai ficar com menos cópias por outro caminho.
+    fn disturb(&mut self, conn: &Connection, id: &CollectionCardId, quantity: u32) -> Outcome<()> {
+        if self.by_batch {
+            return Ok(());
+        }
+        let has_batches = match self.has_batches {
+            Some(known) => known,
+            None => *self.has_batches.insert(batch::has_copies(conn)?),
+        };
+        if !has_batches {
+            return Ok(());
+        }
+        let is_less: bool = conn
+            .prepare_cached("SELECT quantity > ?2 FROM collection WHERE id = ?1")
+            .and_then(|mut select| select.query_row(params![id.0, quantity], |row| row.get(0)))
+            .map_err(failed)?;
+        if is_less {
+            batch::disturb(conn, id)?;
+        }
+        Ok(())
+    }
+
     /// Zero tira a linha, que guarda a quantidade que tinha. Todo caminho que tira ou separa
     /// cópias passa por aqui, menos `clear_collection`.
     fn set_quantity(
@@ -889,9 +919,7 @@ impl Touched {
         quantity: u32,
     ) -> Outcome<()> {
         self.remember(conn, id)?;
-        if !self.by_batch && quantity < read_card(conn, id)?.quantity {
-            batch::disturb(conn, id)?;
-        }
+        self.disturb(conn, id, quantity)?;
         if quantity == 0 {
             remove(conn, TABLE, &id.0)?;
             self.removed.push(id.clone());
