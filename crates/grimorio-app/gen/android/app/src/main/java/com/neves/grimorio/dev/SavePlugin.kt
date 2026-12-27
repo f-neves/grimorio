@@ -13,6 +13,7 @@ import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructStat
 import android.widget.Toast
 import androidx.activity.result.ActivityResult
 import app.tauri.annotation.Command
@@ -90,6 +91,16 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
   companion object {
     private const val SETTLE_MS = 2_000L
     private const val WRITE_MS = 60_000L
+
+    /** A unidade do espaço ocupado que o sistema informa, em qualquer disco. */
+    private const val STAT_BLOCK = 512L
+
+    /** Os provedores do próprio Android que gravam direto no aparelho ou no cartão. */
+    private val LOCAL = setOf("com.android.externalstorage.documents", "com.android.providers.downloads.documents")
+
+    /** Com estes, o arquivo não cabe ou o disco falhou. Outro erro só diz que o disco não sabe reservar. */
+    private val FATAL = setOf(OsConstants.ENOSPC, OsConstants.EDQUOT, OsConstants.EFBIG, OsConstants.EIO)
+
     private val clock = Handler(Looper.getMainLooper())
 
     /** O pedido com o seletor aberto. */
@@ -144,15 +155,38 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
     /** Grava por cima do que houver. Devolve a frase para a tela, se falhou. */
     private fun write(files: ContentResolver, file: Uri, request: Request): String? {
       val before = look(files, file, request.signal)
-      var isOpen = false
+      // Se o que havia no arquivo já pode ter mudado.
+      var isTouched = false
       try {
         val bytes = request.text.toByteArray()
         request.signal.throwIfCanceled()
-        val output = files.openFileDescriptor(file, "wt", request.signal) ?: throw IOException("sem arquivo")
-        isOpen = true
+        // Sem apagar ao abrir, o arquivo antigo escapa quando o novo não cabe. Numa nuvem,
+        // este modo pode não existir.
+        // Um arquivo de outro perfil do aparelho vem com "10@" antes do nome do provedor.
+        val isLocal = file.authority?.substringAfterLast('@') in LOCAL
+        var isCertain = true
+        isTouched = !isLocal
+        val output = files.openFileDescriptor(file, if (isLocal) "rw" else "wt", request.signal)
+          ?: throw IOException("sem arquivo")
         try {
           request.signal.throwIfCanceled()
+          val old = Os.fstat(output.fileDescriptor)
+          // O cano de um provedor não tem disco.
+          val isOnDisk = isLocal && OsConstants.S_ISREG(old.st_mode)
+          if (isOnDisk) {
+            try {
+              isCertain = reserve(output.fileDescriptor, old, bytes.size.toLong(), request.signal)
+              // Num cartão lento, separar o espaço pode passar do prazo.
+              request.signal.throwIfCanceled()
+            } catch (error: Exception) {
+              isTouched = !restore(output.fileDescriptor, old.st_size)
+              throw error
+            }
+          }
+          isTouched = true
           FileOutputStream(output.fileDescriptor).write(bytes)
+          // A sobra de um arquivo antigo maior.
+          if (isOnDisk && old.st_size > bytes.size) Os.ftruncate(output.fileDescriptor, bytes.size.toLong())
           confirm(output.fileDescriptor, bytes.size.toLong())
           output.checkError()
           request.signal.throwIfCanceled()
@@ -162,24 +196,74 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
           throw error
         }
         output.close()
-        return null
+        if (isCertain || isWhole(files, file, bytes.size.toLong(), request.signal)) return null
+        return "Não deu para confirmar que o arquivo foi salvo inteiro. Confira ou salve de novo."
       } catch (error: Exception) {
         val isFull = generateSequence<Throwable>(error) { it.cause }
-          .any { it is ErrnoException && it.errno == OsConstants.ENOSPC }
+          .any { it is ErrnoException && (it.errno == OsConstants.ENOSPC || it.errno == OsConstants.EDQUOT) }
         val why = if (isFull) "Falta espaço para salvar o arquivo." else "O lugar escolhido não aceitou o arquivo."
         // Só sai o que estava vazio. O que já tinha conteúdo é da pessoa. Depois do
         // prazo, ela pode já ter posto outra coisa ali.
         val rest = when {
           before == Before.EMPTY && !request.signal.isCanceled && delete(files, file) -> ""
-          before == Before.EMPTY -> " Ficou lá um arquivo incompleto, que você pode apagar."
-          before == Before.UNKNOWN -> " Pode ter ficado lá um arquivo incompleto."
-          isOpen -> " O arquivo que já existia ficou incompleto."
-          else -> " O arquivo que já existia pode ter ficado incompleto."
+          before == Before.EMPTY && exists(files, file, request.signal) ->
+            " Ficou lá um arquivo incompleto, que você pode apagar."
+          before != Before.FILLED -> " Pode ter ficado lá um arquivo incompleto."
+          isTouched -> " O arquivo que já existia pode ter ficado incompleto."
+          else -> " O arquivo que já existia não mudou."
         }
         return why + rest
       }
     }
 
+    /**
+     * Separa no disco o espaço do arquivo inteiro antes de gravar. Sem isso, o Android junta a
+     * gravação na memória, e a parte que não coube no cartão some sem erro, nem no `fsync`.
+     * Recusa se não cabe. Devolve `false` se o disco não sabe separar.
+     */
+    private fun reserve(output: FileDescriptor, old: StructStat, size: Long, signal: CancellationSignal): Boolean {
+      if (size == 0L) return true
+      if (attempt(signal) { Os.posix_fallocate(output, 0, size) }) return true
+      // O exFAT dos cartões grandes ocupa o espaço ao crescer. Outros só mudam o tamanho.
+      if (size > old.st_size) attempt(signal) { Os.ftruncate(output, size) }
+      if (holds(Os.fstat(output), size)) return true
+      val disk = Os.fstatvfs(output)
+      val room = disk.f_bavail * disk.f_frsize + old.st_blocks * STAT_BLOCK
+      if (disk.f_blocks > 0 && room < size) throw ErrnoException("fstatvfs", OsConstants.ENOSPC)
+      return false
+    }
+
+    /** Devolve `false` se o disco não sabe fazer o pedido. Um sinal do sistema só o interrompe. */
+    private fun attempt(signal: CancellationSignal, call: () -> Unit): Boolean {
+      while (true) {
+        signal.throwIfCanceled()
+        try {
+          call()
+          return true
+        } catch (error: ErrnoException) {
+          if (error.errno in FATAL) throw error
+          if (error.errno != OsConstants.EINTR) return false
+        }
+      }
+    }
+
+    /** O conteúdo antigo ainda está lá: só o tamanho mudou. */
+    private fun restore(output: FileDescriptor, size: Long): Boolean = try {
+      Os.ftruncate(output, size)
+      Os.fstat(output).st_size == size
+    } catch (error: ErrnoException) {
+      false
+    }
+
+    /** O tamanho pode vir da memória do Android. O espaço ocupado vem do disco. */
+    private fun holds(stat: StructStat, size: Long) = stat.st_blocks * STAT_BLOCK >= size
+
+    /** Abre de novo, porque só ao fechar o Android esquece o espaço que tinha anotado. */
+    private fun isWhole(files: ContentResolver, file: Uri, size: Long, signal: CancellationSignal): Boolean = try {
+      files.openFileDescriptor(file, "r", signal)?.use { holds(Os.fstat(it.fileDescriptor), size) } ?: false
+    } catch (error: Exception) {
+      false
+    }
     /** O erro de disco pode só aparecer aqui, e o `close` do Android não o conta. */
     private fun confirm(output: FileDescriptor, size: Long) {
       // O cano de um provedor não tem disco nem tamanho para conferir.
@@ -208,6 +292,13 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
       }
     } catch (error: Exception) {
       Before.UNKNOWN
+    }
+
+    /** Só diz que sim se o provedor mostra o arquivo. */
+    private fun exists(files: ContentResolver, file: Uri, signal: CancellationSignal): Boolean = try {
+      files.query(file, arrayOf(OpenableColumns.SIZE), null, null, null, signal)?.use { it.moveToFirst() } ?: false
+    } catch (error: Exception) {
+      false
     }
 
     private fun delete(files: ContentResolver, file: Uri): Boolean = try {
