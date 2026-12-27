@@ -1015,10 +1015,12 @@ fn loose_part(csv: &Csv, all: Vec<Loose>) -> AnyView {
     let total = all.len();
     let title = count(total as u64, "carta sem edição", "cartas sem edição");
     let all = StoredValue::new(all);
-    // As que já estão na página ficam: refeitas, o foco se perderia.
     let rows = move || {
-        let shown = shown.get().min(total);
-        all.with_value(|all| all[..shown].iter().cloned().enumerate().collect::<Vec<_>>())
+        let shown = shown.get();
+        all.with_value(|all| {
+            let rows = all.iter().take(shown).cloned();
+            rows.map(|line| choice.row(line)).collect_view()
+        })
     };
     view! {
         <div>
@@ -1026,9 +1028,7 @@ fn loose_part(csv: &Csv, all: Vec<Loose>) -> AnyView {
             <p class="deck-hint">
                 "Escolha a edição agora ou depois: elas ficam marcadas na coleção."
             </p>
-            <ul class="card-list">
-                <For each=rows key=|(at, _)| *at children=move |(_, line)| choice.row(line)/>
-            </ul>
+            <ul class="card-list">{rows}</ul>
             {more(shown, total)}
         </div>
     }
