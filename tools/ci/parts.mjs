@@ -868,7 +868,7 @@ async function proveFollow() {
       await sleep(500);
       if (!(await run(`windows() === 1 && ${viewed} === 'Beta'`))) throw new Error('a janela não acompanhou a carta');
       release();
-      await until('a carta, no outro local', `document.querySelector('.card-stage') && ${viewed} === 'Beta' && document.querySelector('dialog[open]').textContent.includes('Em Caixa B')`);
+      await until('a carta, no outro local', `document.querySelector('.card-stage') && ${viewed} === 'Beta' && document.querySelector('dialog[open]').textContent.includes('Agora em Caixa B')`);
       hasRun = true;
     } finally {
       release();
