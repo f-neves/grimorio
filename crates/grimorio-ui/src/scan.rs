@@ -2,6 +2,13 @@
 //! grava. A tela em si vem num pedaço à parte (`scan/view.rs`), pedido na primeira visita.
 //!
 //! O leitor diz que carta é e a tela diz o que fazer com ela. Imagem nenhuma passa por aqui.
+#![cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(
+        clippy::large_types_passed_by_value,
+        reason = "os sinais só são grandes fora do navegador, onde a tela não roda"
+    )
+)]
 
 #[cfg(any(feature = "scan", debug_assertions))]
 mod batch;
