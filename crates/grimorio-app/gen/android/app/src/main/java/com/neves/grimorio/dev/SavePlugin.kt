@@ -90,6 +90,13 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
   companion object {
     private const val SETTLE_MS = 2_000L
     private const val WRITE_MS = 60_000L
+
+    /** Os provedores do próprio Android que gravam direto no aparelho ou no cartão. */
+    private val LOCAL = setOf("com.android.externalstorage.documents", "com.android.providers.downloads.documents")
+
+    /** O que responde um sistema de arquivos que não sabe reservar espaço. */
+    private val UNSUPPORTED = setOf(OsConstants.EOPNOTSUPP, OsConstants.ENOSYS, OsConstants.EINVAL, OsConstants.ENODEV)
+
     private val clock = Handler(Looper.getMainLooper())
 
     /** O pedido com o seletor aberto. */
@@ -144,14 +151,21 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
     /** Grava por cima do que houver. Devolve a frase para a tela, se falhou. */
     private fun write(files: ContentResolver, file: Uri, request: Request): String? {
       val before = look(files, file, request.signal)
-      var isOpen = false
+      // Se o que havia no arquivo já pode ter mudado.
+      var isTouched = false
       try {
         val bytes = request.text.toByteArray()
         request.signal.throwIfCanceled()
-        val output = files.openFileDescriptor(file, "wt", request.signal) ?: throw IOException("sem arquivo")
-        isOpen = true
+        // Sem apagar ao abrir, o arquivo antigo escapa quando o novo não cabe. Numa nuvem,
+        // este modo pode não existir.
+        val isLocal = file.authority in LOCAL
+        isTouched = !isLocal
+        val output = files.openFileDescriptor(file, if (isLocal) "rw" else "wt", request.signal)
+          ?: throw IOException("sem arquivo")
         try {
           request.signal.throwIfCanceled()
+          reserve(output.fileDescriptor, bytes.size.toLong()) { isTouched = true }
+          isTouched = true
           FileOutputStream(output.fileDescriptor).write(bytes)
           confirm(output.fileDescriptor, bytes.size.toLong())
           output.checkError()
@@ -165,18 +179,50 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
         return null
       } catch (error: Exception) {
         val isFull = generateSequence<Throwable>(error) { it.cause }
-          .any { it is ErrnoException && it.errno == OsConstants.ENOSPC }
+          .any { it is ErrnoException && (it.errno == OsConstants.ENOSPC || it.errno == OsConstants.EDQUOT) }
         val why = if (isFull) "Falta espaço para salvar o arquivo." else "O lugar escolhido não aceitou o arquivo."
         // Só sai o que estava vazio. O que já tinha conteúdo é da pessoa. Depois do
         // prazo, ela pode já ter posto outra coisa ali.
         val rest = when {
           before == Before.EMPTY && !request.signal.isCanceled && delete(files, file) -> ""
-          before == Before.EMPTY -> " Ficou lá um arquivo incompleto, que você pode apagar."
-          before == Before.UNKNOWN -> " Pode ter ficado lá um arquivo incompleto."
-          isOpen -> " O arquivo que já existia ficou incompleto."
-          else -> " O arquivo que já existia pode ter ficado incompleto."
+          before == Before.EMPTY && exists(files, file, request.signal) ->
+            " Ficou lá um arquivo incompleto, que você pode apagar."
+          before != Before.FILLED -> " Pode ter ficado lá um arquivo incompleto."
+          isTouched -> " O arquivo que já existia pode ter ficado incompleto."
+          else -> " O arquivo que já existia não mudou."
         }
         return why + rest
+      }
+    }
+
+    /**
+     * Separa no disco o espaço do arquivo inteiro antes de gravar. Sem isso, o Android junta a
+     * gravação na memória, e a parte que não coube no cartão some sem erro, nem no `fsync`.
+     * Se não cabe, o arquivo volta ao tamanho que tinha, com o conteúdo de antes.
+     */
+    private fun reserve(output: FileDescriptor, size: Long, onDamage: () -> Unit) {
+      val stat = Os.fstat(output)
+      // O cano de um provedor não tem disco.
+      if (!OsConstants.S_ISREG(stat.st_mode)) return
+      try {
+        try {
+          if (size > 0) Os.posix_fallocate(output, 0, size)
+        } catch (error: ErrnoException) {
+          if (error.errno !in UNSUPPORTED) throw error
+          // O exFAT dos cartões grandes não sabe reservar, mas ocupa o espaço ao crescer.
+          if (size > stat.st_size) Os.ftruncate(output, size)
+        }
+      } catch (error: ErrnoException) {
+        try {
+          Os.ftruncate(output, stat.st_size)
+        } catch (again: ErrnoException) {
+          onDamage()
+        }
+        throw error
+      }
+      if (size < stat.st_size) {
+        onDamage()
+        Os.ftruncate(output, size)
       }
     }
 
@@ -208,6 +254,13 @@ class SavePlugin(activity: Activity) : Plugin(activity) {
       }
     } catch (error: Exception) {
       Before.UNKNOWN
+    }
+
+    /** Só diz que sim se o provedor mostra o arquivo. */
+    private fun exists(files: ContentResolver, file: Uri, signal: CancellationSignal): Boolean = try {
+      files.query(file, arrayOf(OpenableColumns.SIZE), null, null, null, signal)?.use { it.moveToFirst() } ?: false
+    } catch (error: Exception) {
+      false
     }
 
     private fun delete(files: ContentResolver, file: Uri): Boolean = try {
