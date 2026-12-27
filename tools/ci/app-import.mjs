@@ -38,12 +38,12 @@ const SPECIAL = {
 const placeOf = (i) => (i <= 30 ? HOME : i <= 40 ? SHELF : null);
 const padded = (i) => String(i).padStart(8, '0');
 const idOf = (i) => `${padded(i)}-0000-4000-8000-000000000000`;
-/** As que a coleção não tem, e que a rede conhece. */
-const [WRITTEN, WITH_ID] = [9_101, 9_102];
+/** As que a coleção não tem, e que a rede conhece. Depois de uma busca, o aparelho também: cada passo tem a sua. */
+const [WRITTEN, WITH_ID, SWAPPED] = [9_101, 9_102, 9_103];
 /** As 20 mil linhas. */
 const LARGE = 20_000;
 const MANY = Array.from({ length: LARGE }, (_, at) => 10_000 + at);
-const net = fakeNet([...Array.from({ length: LINES }, (_, at) => at + 1), WRITTEN, WITH_ID, ...(isLarge ? MANY : [])].map((i) => ({
+const net = fakeNet([...Array.from({ length: LINES }, (_, at) => at + 1), WRITTEN, WITH_ID, SWAPPED, ...(isLarge ? MANY : [])].map((i) => ({
   name: SPECIAL[i]?.name ?? nameOf(i), oracle: `${padded(i)}-0000-4000-9000-000000000000`, isKnown: true,
   editions: [{ id: idOf(i), set: 'tst', set_name: 'Ensaio', collector_number: i === 12 ? '12★' : String(i), released_at: '2024-01-01', finishes: ['nonfoil', 'foil', 'etched'] }],
 })));
@@ -183,7 +183,7 @@ async function brings(file, place) {
   await toGoal();
 }
 const doubles = (rows) => `As ${counted(copiesOf(rows), 'cópia', 'cópias')} deste arquivo já estão na sua coleção. Se continuar, elas ficam em dobro.`;
-const none = (rows) => `Sua coleção já tem cartas, mas nenhuma igual às deste arquivo. Se continuar, ${counted(copiesOf(rows), 'cópia', 'cópias')} se somam a ela.`;
+const none = (rows) => `Sua coleção já tem cartas, mas nenhuma igual às deste arquivo. Se continuar, ${counted(copiesOf(rows), 'cópia', 'cópias')} se ${copiesOf(rows) === 1 ? 'soma' : 'somam'} a ela.`;
 const YES = `[...top().querySelectorAll('button')].find((one) => /^importar( mesmo assim)?$/i.test(one.innerText.trim()))`;
 /** Pede a importação e lê a pergunta. */
 async function asks(question) {
@@ -197,9 +197,9 @@ async function accepts(what, place) {
   await tells(`Na coleção: ${what}, em "${place}".`);
 }
 /** Fecha o resultado, e desfaz pela barra. */
-async function undoes(what, place) {
+async function undoes(what, place, start = 'Importado') {
   await touchButton('Fechar');
-  await said(`Importado: ${what}, em "${place}"`);
+  await said(`${start}: ${what}, em "${place}"`);
   await sleep(SETTLES);
   await touchButton('Desfazer');
   await said('Desfeito');
@@ -584,7 +584,7 @@ const doubtful = {
     const { rows: before } = bank();
     const known = before.find(({ name }) => name === nameOf(20));
     // Uma que o aparelho já conhece, e uma que ele busca na rede.
-    for (const [file, other, id] of [['trocado-conhecido.csv', known.name, known.printing_id], ['trocado-da-rede.csv', nameOf(WITH_ID), idOf(WITH_ID)]]) {
+    for (const [file, other, id] of [['trocado-conhecido.csv', known.name, known.printing_id], ['trocado-da-rede.csv', nameOf(SWAPPED), idOf(SWAPPED)]]) {
       const place = stemOf(file);
       const name = `Nome trocado ${place}`;
       await put(file, `Name,Quantity,Scryfall ID\n${name},2,${id}\n`);
@@ -620,7 +620,7 @@ const doubtful = {
     await reachStep(PART);
     await tells('Na coleção: 4 cartas e 2 proxies, em "calado".', '1 linha do arquivo não entrou');
     entered('no banco', before, [fresh('Com brilho', 'calado'), fresh('A certa', 'calado', { quantity: 3, finish: 'foil' }), fresh('A de mentira', 'calado', { quantity: 2, proxy: 1 })]);
-    await undoes('4 cartas e 2 proxies', 'calado');
+    await undoes('4 cartas e 2 proxies', 'calado', 'Importado em parte');
     sameRows('desfeito', bank().rows, before);
   },
   'sem saber se gravou: larga o arquivo; e com o local excluído depois, volta à escolha do local': async () => {
