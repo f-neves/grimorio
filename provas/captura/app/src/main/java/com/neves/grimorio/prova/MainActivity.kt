@@ -134,7 +134,7 @@ class MainActivity : ComponentActivity() {
             button("Abrir as fotos novas", isMain = true) { open(Round.FRESH) }
             for (which in listOf(Round.PILOT, Round.TEST)) {
                 heading("${which.title}: ${which.cards} cartas")
-                text(if (which == Round.PILOT) "Uns 5 minutos. Faça primeiro, copie para o computador e espere o ok." else "Duas metades de uns 20 minutos. Dá para parar e continuar outro dia.")
+                text(if (which == Round.PILOT) "Uns 5 minutos, para conferir as fotos antes do teste." else "Duas metades de uns 20 minutos. Dá para parar e continuar outro dia.")
                 button("Abrir o ${which.title.lowercase()}") { open(which) }
             }
             text("O aplicativo tem permissão de rede, que o Android não limita à sua casa. Ele só a usa quando você toca em Enviar, e só para o computador que você escolher.")
@@ -188,12 +188,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun beginning() = show(HOME) {
-        title("${round.title}: ${round.cards} cartas")
+        title("${round.title}: ${if (round == Round.FRESH) "até " else ""}${round.cards} cartas")
         // O teste guarda tudo: o que não for gravado agora não se recupera depois.
         val recipe = if (round == Round.PILOT) Recipe.SMALL else Recipe.FULL
         space(recipe, round.cards)
         val small = Recipe.SMALL.bytes * round.cards
-        if (recipe == Recipe.FULL && lack(Recipe.FULL.bytes * round.cards) > 0 && lack(small) <= 0) {
+        if (round != Round.FRESH && recipe == Recipe.FULL && lack(Recipe.FULL.bytes * round.cards) > 0 && lack(small) <= 0) {
             text("ATENÇÃO: para guardar as fotos inteiras faltam ${size(lack(Recipe.FULL.bytes * round.cards))}. Se puder, libere e toque em Começar.")
             text("Sem liberar, só cabe a versão menor (${size(small)}). Ela não guarda a foto original, e algumas comparações não vão poder ser feitas.")
             button("Começar", isMain = true) { begin(Recipe.FULL) }
@@ -207,7 +207,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun home(session: Session, half: Int, halves: List<Half>, isMeasured: Boolean) = show(HOME) {
-        title("${round.title}: ${round.cards} cartas")
+        title("${round.title}: ${if (round == Round.FRESH) "até " else ""}${round.cards} cartas")
         val now = halves.getOrNull(half)
         when {
             half == 2 && round == Round.FRESH -> text(if (halves.all { it.count == 0 }) "Todos os grupos foram pulados. Para gravar uma carta, toque em Rever as fotos." else "As fotos novas estão prontas. Falta copiar para o computador.")
@@ -216,7 +216,7 @@ class MainActivity : ComponentActivity() {
             else -> {
                 val left = now?.left ?: session.cards
                 val name = if (round.halves == 1) "" else if (half == 0) "Primeira metade: " else "Segunda metade: "
-                text(name + if (left == 0) "falta rever as fotos." else "faltam $left cartas.")
+                text(name + if (left == 0) "falta rever as fotos." else "faltam ${if (round == Round.FRESH) "até " else ""}$left cartas.")
                 if (left > 0) space(session.recipe, left)
                 button("Continuar", isMain = true) { resume() }
             }
@@ -296,7 +296,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun begin(recipe: Recipe) {
-        if (!hasSpace(recipe.bytes * round.cards)) return
+        if (!hasSpace(need(recipe, round.cards))) return
         work({ Session.start(root, round, recipe) }) {
             session = it
             resume()
@@ -310,7 +310,11 @@ class MainActivity : ComponentActivity() {
         val condition = session.condition(session.half) ?: return chooseCondition(session)
         session.pendingReview(condition)?.let { return review(session, condition, it) }
         val card = session.next(condition) ?: return home()
-        if (!hasSpace(session.recipe.bytes * (session.cards - card + 1))) return
+        if (!hasSpace(need(session.recipe, session.cards - card + 1))) {
+            // A tela do pulo não tem botões: ninguém fica nela.
+            if (frame.tag == SKIPPING) home()
+            return
+        }
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             return askCamera.launch(Manifest.permission.CAMERA)
         }
@@ -350,10 +354,25 @@ class MainActivity : ComponentActivity() {
             if (skipped.isNotEmpty()) text("Na primeira metade você pulou: ${skipped.joinToString()}. Pule as mesmas.")
         }
         button("Abrir a câmera", isMain = true) { capture(session, condition, card, isRedo = false) }
-        if (session.round == Round.FRESH) button("Pular o grupo") { work({ session.skipRest(pile, condition); settle() }) { resume() } }
+        if (session.round == Round.FRESH) button("Pular o grupo") { skipGroup(session, condition, pile) }
         // Toque errado na escolha: dá para voltar atrás enquanto não há nada gravado.
         if (condition != Condition.GOOD && card == 1) button("Escolher outra situação") { chooseCondition(session) }
         button("Voltar") { home() }
+    }
+
+    /** Numa tela sem botões: um segundo toque pularia também o grupo seguinte. */
+    private fun skipGroup(session: Session, condition: Condition, pile: Pile) {
+        closeCamera()
+        show(SKIPPING) { title("Pulando o grupo...") }
+        isBusy = true
+        work({ session.skipRest(pile, condition); settle() }, onError = {
+            isBusy = false
+            home()
+            failed(it)
+        }) {
+            isBusy = false
+            if (session.cardsOf(pile).any { session.isTaken(it, condition) }) review(session, condition, pile) else resume()
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -442,13 +461,7 @@ class MainActivity : ComponentActivity() {
                 advance(card, if (wasTaken) "A carta $card ficou como estava." else "Carta $card pulada. Se foi sem querer, toque em Voltar uma.")
             }
         }
-        onTap(screen.skipGroup, "Pulando o resto do grupo...") { card ->
-            val pile = session.place(card).first
-            work({ session.skipRest(pile, condition); settle() }, onError = { ready("Não pulou o grupo: ${it.message}") }) {
-                isBusy = false
-                if (session.cardsOf(pile).any { session.isTaken(it, condition) }) review(session, condition, pile) else resume()
-            }
-        }
+        onTap(screen.skipGroup, "Pulando o resto do grupo...") { card -> skipGroup(session, condition, session.place(card).first) }
         onTap(screen.back, "Voltando...") { card ->
             val before = card - 1
             val wasSkipped = session.isSkipped(before, condition)
@@ -593,7 +606,7 @@ class MainActivity : ComponentActivity() {
         show("full") {
             title("Pouco espaço no celular")
             text("O que já foi gravado está guardado. Para as $left cartas que faltam, libere ${size(session.recipe.bytes * left + RESERVE - free())}.")
-            text((if (round == Round.FRESH) "Não apague as fotos do teste. Libere espaço de outro jeito" else "Copie e apague a metade pronta, ou libere espaço") + ", e toque em Continuar na tela anterior.")
+            text((if (round == Round.FRESH) "Libere espaço" else "Copie e apague a metade pronta, ou libere espaço,") + " e toque em Continuar na tela anterior." + keepOthers())
             button("Voltar", isMain = true) { home() }
         }
     }
@@ -616,7 +629,7 @@ class MainActivity : ComponentActivity() {
         work({ session.damaged(condition) to session.bytes(condition) }) { (damaged, need) ->
             if (damaged.isNotEmpty()) return@work repair(session, condition, damaged)
             if (free() < need + COPY_MARGIN) {
-                return@work tell("Falta espaço para a cópia", "A cópia ocupa ${size(need)}, e há ${size(free())} livres. Libere ${size(need + COPY_MARGIN - free())}.")
+                return@work tell("Falta espaço para a cópia", "A cópia ocupa ${size(need)}, e há ${size(free())} livres. Libere ${size(need + COPY_MARGIN - free())}." + keepOthers())
             }
             packing = condition
             val name = "prova-captura-${session.round.key}" + (if (session.round.halves > 1) "-${condition.key}" else "") + ".zip"
@@ -836,9 +849,15 @@ class MainActivity : ComponentActivity() {
     private fun hasSpace(need: Long): Boolean {
         val lack = lack(need)
         if (lack <= 0) return true
-        tell("Falta espaço", "Preciso de ${size(need)} para o que falta, mais ${size(RESERVE)} de folga. Libere ${size(lack)} e tente de novo.")
+        tell("Falta espaço", "Preciso de ${size(need)} para o que falta, mais ${size(RESERVE)} de folga. Libere ${size(lack)} e tente de novo." + keepOthers())
         return false
     }
+
+    /** O que tem de caber para começar. Nas fotos novas ninguém sabe quantas serão: basta a próxima. */
+    private fun need(recipe: Recipe, cards: Int) = recipe.bytes * if (round == Round.FRESH) 1 else cards
+
+    /** Quem grava as fotos novas tem as do teste no celular, e elas não são espaço a liberar. */
+    private fun keepOthers() = if (round == Round.FRESH) " Não apague as fotos do teste para isso." else ""
 
     private fun size(bytes: Long) = Formatter.formatShortFileSize(this, bytes)
 
@@ -863,6 +882,7 @@ class MainActivity : ComponentActivity() {
         const val START = "start"
         const val HOME = "home"
         const val BROKEN = "broken"
+        const val SKIPPING = "skipping"
         const val ROUND = "round"
         const val PACKING = "packing"
         const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"

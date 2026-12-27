@@ -362,8 +362,8 @@ class Session private constructor(private val folder: File, private var info: JS
         fun open(root: File, round: Round, disk: Disk = Disk()): Session? {
             val folders = File(root, round.key).listFiles().orEmpty().filter { it.isDirectory }
             folders.filter { it.name.startsWith(GONE) }.forEach { it.deleteRecursively() }
-            // Vazia: o aplicativo fechou entre criar a pasta e gravar o registro.
-            val folder = folders.filterNot { it.name.startsWith(GONE) || it.listFiles().isNullOrEmpty() }.maxByOrNull { it.name } ?: return null
+            // Vazia, ou só com o rascunho do registro: o aplicativo fechou antes de a sessão começar.
+            val folder = folders.filterNot { it.name.startsWith(GONE) || it.list().orEmpty().all { name -> name == "$INFO.novo" } }.maxByOrNull { it.name } ?: return null
             val info = File(folder, INFO)
             check(info.exists()) { "falta o arquivo ${info.name} na pasta ${folder.name}" }
             return Session(folder, JSONObject(info.readText()), disk).also { it.sweep() }

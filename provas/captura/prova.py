@@ -697,10 +697,10 @@ def traffic():
     return found
 
 
-def sends():
+def sends(base=ROOT):
     """O QR na parede da cena, lido pela câmera do aplicativo, e as fotos no computador."""
     inbox = out / "chegada"
-    inbox.mkdir()
+    inbox.mkdir(exist_ok=True)
     server = subprocess.Popen([sys.executable, "provas/captura/recebe.py", str(inbox), "--ip", "127.0.0.1", "--anuncia", "10.0.2.2", "--linhas"], stdout=subprocess.PIPE, text=True)
     try:
         invite = server.stdout.readline().removeprefix("CONVITE ").strip()
@@ -721,7 +721,7 @@ def sends():
         server.kill()
     arrived = list(inbox.iterdir())
     need(len(arrived) == 1 and find(re.escape(arrived[0].name)), f"chegou {arrived}, e a tela diz {words()}")
-    folder = session_folder()
+    folder = f"{base}/{root(f'ls {base}').strip()}"
     with zipfile.ZipFile(arrived[0]) as copy:
         need(copy.testzip() is None, "chegou estragado")
         files = {name.split("/", 1)[1]: hashlib.md5(copy.read(name)).hexdigest() for name in copy.namelist() if not name.endswith("sessao.json")}
@@ -735,6 +735,16 @@ def sends():
     sent = traffic()
     need(sent >= size, f"a conta de rede do Android não viu o envio: {sent} bytes, e chegaram {size}")
     return f"{len(files)} arquivos, {size} bytes, e o Android contou {sent}"
+
+
+def sends_fresh():
+    """As fotos novas também passam pelo receptor."""
+    shell("input keyevent BACK")
+    opens_fresh()
+    capture(1, FRESH_CARDS)
+    shell("input keyevent BACK")
+    wait(r"1 cartas gravadas, .*")
+    return sends(FRESH)
 
 
 def only_wifi():
@@ -753,12 +763,13 @@ def only_wifi():
 
 
 def old_photos():
-    """As 120: nome, tamanho, data e soma de cada arquivo."""
-    return root(f"find {ROOT} -type f | sort | xargs stat -c %n:%s:%Y; find {ROOT} -type f | sort | xargs md5sum")
+    """As 120 e as do ensaio: nome, tamanho, data e soma de cada arquivo."""
+    return root(f"find {ROOT} {PILOT} -type f | sort | xargs stat -c %n:%s:%Y; find {ROOT} {PILOT} -type f | sort | xargs md5sum")
 
 
 def with_120(version):
-    """Uma sessão de 120 gravada pela versão antiga: ela grava duas, e a segunda se repete no disco."""
+    """Como está o celular: 120 cartas da versão antiga, revistas, medidas e copiadas, e o ensaio de 8.
+    A versão antiga grava duas, e a segunda se repete no disco."""
     global kept
     adb("uninstall", PACKAGE, check=False)
     need("Success" in adb("install", str(apk.with_name(f"captura-{version}-assinado.apk"))), "não instalou a antiga")
@@ -774,7 +785,18 @@ def with_120(version):
     # A cópia nasce do root: dono e rótulo passam a ser os da pasta do aplicativo.
     lines = [f"cd {folder}", "for n in $(seq 3 120); do", "d=$(printf %03d-boa $n)", "cp -r 002-boa $d",
              'sed -i "s/\\"card\\": 2,/\\"card\\": $n,/" $d/captura.json', "done",
-             "chown -R $(stat -c %u:%g sessao.json) .", "chcon -R $(stat -c %C sessao.json) ."]
+             "echo medidos > tempos.txt", f"mkdir -p {PILOT}/20261224-200000",
+             f"for n in 1 2 3 4 5 6 7 8; do cp -r 00$n-boa {PILOT}/20261224-200000/; done", f"cp sessao.json {PILOT}/20261224-200000/",
+             "cat /data/local/tmp/teste.json > sessao.json", f"cat /data/local/tmp/ensaio.json > {PILOT}/20261224-200000/sessao.json",
+             "chown -R $(stat -c %u:%g sessao.json) . " + PILOT, "chcon -R $(stat -c %C sessao.json) . " + PILOT]
+    info = json.loads(root(f"cat {folder}/sessao.json"))
+    piles = [pile["key"] for pile in info["piles"]]
+    done = info | {"reviewed": [f"boa/{key}" for key in piles], "copied": ["boa"]}
+    small = done | {"round": "ensaio", "cards": 8, "recipe": "menor", "piles": [{"key": key, "size": 1} for key in piles]}
+    need(len(piles) == 8 and info["cards"] == 120, f"a sessão antiga é outra: {info}")
+    for name, content in (("teste", done), ("ensaio", small)):
+        (out / f"{name}.json").write_text(json.dumps(content), encoding="utf-8")
+        adb("push", str(out / f"{name}.json"), f"/data/local/tmp/{name}.json")
     script = out / "repete.sh"
     script.write_bytes(("\n".join(["set -e", *lines]) + "\n").encode())
     adb("push", str(script), "/data/local/tmp/repete.sh")
@@ -789,7 +811,7 @@ def with_120(version):
     shell(f"am force-stop {PACKAGE}")
     kept = old_photos()
     count = len([line for line in kept.splitlines() if "captura.json" in line]) // 2
-    need(count == 120, f"há {count} registros, e não 120")
+    need(count == 128, f"há {count} registros, e não 128")
     return f"{len(kept.splitlines()) // 2} arquivos da versão {version}"
 
 
@@ -805,6 +827,10 @@ def on_top():
     tap("Abrir o teste")
     wait(r"120 cartas gravadas, .*")
     need(not find(r"ATENÇÃO: cartas com problema.*"), words())
+    shell("input keyevent BACK")
+    tap("Abrir o ensaio")
+    wait(r"8 cartas gravadas, .*")
+    need(find(r"O ensaio está pronto.*"), words())
     shell("input keyevent BACK")
     same_120()
     return f"de {old} para 5"
@@ -939,6 +965,7 @@ def fresh_no_space():
     def refuses():
         tap("Começar")
         wait("Falta espaço")
+        need(find(r"Preciso de .* Não apague as fotos do teste para isso\."), words())
         shot("40-sem-espaco")
         tap("Entendi")
         need(not root(f"ls {FRESH}", check=False).startswith("20"), "criou a sessão sem espaço")
@@ -952,7 +979,7 @@ def fresh_no_space():
     def fills():
         tap("Capturar")
         wait("Pouco espaço no celular")
-        need(find(r"Não apague as fotos do teste\..*"), words())
+        need(find(r"Libere espaço e toque em .* Não apague as fotos do teste para isso\."), words())
         shot("41-encheu")
 
     full_disk(700_000_000, fills)
@@ -962,27 +989,38 @@ def fresh_no_space():
 
 
 def fresh_killed():
-    """Fechado no meio de uma gravação, volta na mesma carta."""
-    tap("Continuar")
-    wait("Capturar")
-    tap("Capturar")
-    shell(f"am force-stop {PACKAGE}")
-    before = fresh_files()
-    launch()
-    tap("Abrir as fotos novas")
-    wait(r"faltam 39 cartas\.")
-    need(sorted(fresh_files()) == ["001-boa", "sessao.json"], f"sobrou no disco: {fresh_files()}")
-    same_120()
-    tap("Continuar")
-    return f"no instante da queda havia {before}"
+    """Fechado enquanto escreve a captura, não deixa nada pela metade, e volta na mesma carta."""
+    script = out / "fecha.sh"
+    script.write_bytes(f"cd {fresh_folder()}\nn=0\nwhile [ ! -e gravando ] && [ $n -lt 1000 ]; do sleep 0.03; n=$((n+1)); done\nam force-stop {PACKAGE}\nls\n".encode())
+    adb("push", str(script), "/data/local/tmp/fecha.sh")
+    for _ in range(4):
+        tap("Continuar")
+        wait("Capturar")
+        tap("Capturar")
+        before = root("sh /data/local/tmp/fecha.sh").split()
+        launch()
+        tap("Abrir as fotos novas")
+        wait(r"faltam até \d+ cartas\.")
+        after = fresh_files()
+        taken = sorted(f for f in after if f.endswith("-boa"))
+        need(sorted(after) == [*taken, "sessao.json"] and taken == [f"{n + 1:03d}-boa" for n in range(len(taken))], f"sobrou no disco: {after}")
+        for place in taken:
+            record = json.loads(root(f"cat {fresh_folder()}/{place}/captura.json"))
+            need(len(record["files"]) == 9 and "foto.jpg" in root(f"ls {fresh_folder()}/{place}"), f"{place} está pela metade")
+        same_120()
+        if "gravando" in before:
+            tap("Continuar")
+            return f"no instante da queda havia {before}"
+    raise RuntimeError(f"nenhuma queda pegou a escrita no meio: {before}")
 
 
 def whole_fresh():
     """As 40, fechando também na revisão de um grupo."""
     took = []
+    ready = sum(f.endswith("-boa") for f in fresh_files())
     for first, size in GROUPS:
         for card in range(first, first + size):
-            if card > 1:
+            if card > ready:
                 took.append(capture(card, FRESH_CARDS))
         wait(r".*grupo pronto")
         if first == 11:
@@ -1046,6 +1084,7 @@ STEPS = {
         ("primeira metade, curta", quick_first),
         ("volta ao começo", lambda: tap("Parar por agora")),
         ("envia pelo Wi-Fi, com o QR lido pela câmera", sends),
+        ("envia as fotos novas", sends_fresh),
         ("sem Wi-Fi não envia", only_wifi),
         ("sem queda, e a rede", quiet),
     ],

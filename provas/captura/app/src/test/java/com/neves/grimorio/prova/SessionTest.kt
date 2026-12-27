@@ -215,6 +215,16 @@ class SessionTest {
     }
 
     @Test
+    fun `fechar ao criar a sessao nao impede comecar`() {
+        val folder = File(temp.root, "ensaio/20261227-100000").apply { mkdirs() }
+        File(folder, "sessao.json.novo").writeText("{")
+        assertNull(Session.open(temp.root, Round.PILOT, disk))
+        // Com uma foto dentro, a pasta nunca é tida por vazia.
+        File(folder, "001-boa").mkdirs()
+        assertThrows(IllegalStateException::class.java) { Session.open(temp.root, Round.PILOT, disk) }
+    }
+
+    @Test
     fun `fotos novas pulam grupos e nao encostam nas do teste`() {
         val test = Session.start(temp.root, Round.TEST, Recipe.FULL, disk)
         take(1, "das 120", test)
