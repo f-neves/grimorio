@@ -18,7 +18,13 @@ use grimorio_core::{
     storage::StoreError,
 };
 use js_sys::{Date, Promise};
-use leptos::{ev, html, prelude::*, task::spawn_local, wasm_bindgen::JsValue, web_sys};
+use leptos::{
+    ev, html,
+    prelude::*,
+    task::spawn_local,
+    wasm_bindgen::JsValue,
+    web_sys::{self, ReadableStreamDefaultReader},
+};
 use leptos_router::NavigateOptions;
 use wasm_bindgen_futures::JsFuture;
 
@@ -31,6 +37,7 @@ use crate::{
     },
     browser::decimal,
     card_data::CardData,
+    collection_file::{next_part, open_file},
     deck_code::CollectionCode,
     deck_list::DeckList,
     dialogs::{Dialog, Placement},
@@ -133,7 +140,9 @@ struct Backup {
     mark: StoredValue<String>,
     /// Por que é preciso escolher de novo.
     problem: RwSignal<String>,
-    /// Quanto já foi, e o tamanho do arquivo.
+    /// O arquivo de que se espera o primeiro pedaço.
+    reader: StoredValue<Option<ReadableStreamDefaultReader>, LocalStorage>,
+    /// Quanto já foi, e o tamanho do arquivo. Sem tamanho, ainda se espera por ele.
     sent: RwSignal<(u32, u32)>,
     content: RwSignal<ImportTotals>,
     choice: RwSignal<ImportChoice>,
@@ -156,7 +165,6 @@ impl Backup {
         }
         let turn = next_turn();
         let store = self.store.get_value();
-        self.mark.set_value(mark_of(&file));
         self.problem.set(String::new());
         self.question.set(None);
         self.sent.set((0, 0));
@@ -204,6 +212,17 @@ impl Backup {
         file: &web_sys::File,
         turn: u32,
     ) -> Result<ImportTotals, Stop> {
+        // No Android, perguntar o tamanho ou a data e cortar o arquivo param a página até quem o
+        // guarda responder. Só se pergunta a quem já mandou um pedaço.
+        let reader = open_file(file);
+        self.reader.set_value(Some(reader.clone()));
+        let first = next_part(&reader).await;
+        still(turn)?;
+        self.stop_waiting();
+        if !matches!(first, Ok(Some(_))) {
+            return Err(Stop::Unreadable);
+        }
+        self.mark.set_value(mark_of(file));
         // Arquivo que só existe na nuvem chega com tamanho zero, ou falha ao ser lido.
         let size = file.size();
         if size < 1.0 {
@@ -253,6 +272,16 @@ impl Backup {
         self.step.set(Step::Pick);
     }
 
+    /// Larga o leitor do primeiro pedaço, para não segurar a nuvem de onde o arquivo vem.
+    fn stop_waiting(self) {
+        let reader = self.reader.try_update_value(Option::take);
+        if let Some(reader) = reader.flatten() {
+            spawn_local(async move {
+                let _ = JsFuture::from(reader.cancel()).await;
+            });
+        }
+    }
+
     /// Larga o arquivo. Nada dele entrou.
     fn drop_file(self) {
         let step = self.step.try_get_untracked();
@@ -260,6 +289,7 @@ impl Backup {
             return;
         }
         next_turn();
+        self.stop_waiting();
         self.question.set(None);
         self.problem.set(String::new());
         self.step.set(Step::Pick);
@@ -454,6 +484,7 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
         step: RwSignal::new(Step::Pick),
         mark: StoredValue::new(String::new()),
         problem: RwSignal::new(String::new()),
+        reader: StoredValue::new_local(None),
         sent: RwSignal::new((0, 0)),
         content: RwSignal::new(ImportTotals::default()),
         choice: RwSignal::new(ImportChoice::Everything),
@@ -656,6 +687,9 @@ fn send(backup: &Backup) -> AnyView {
     let megabytes = |bytes: u32| decimal(f64::from(bytes) / f64::from(PART), 1);
     let text = move || {
         let (sent, size) = backup.sent.get();
+        if size == 0 {
+            return "Esperando o arquivo…".to_owned();
+        }
         format!(
             "Enviando o arquivo: {} de {} MB",
             megabytes(sent),

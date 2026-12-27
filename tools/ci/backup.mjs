@@ -206,6 +206,28 @@ async function prove(browser, origin) {
   await run(`document.querySelector('[data-backup-field]').dispatchEvent(new Event('cancel', { bubbles: true }))`);
   expect('desistir de escolher não fecha a janela', false, await run(`!!document.querySelector('[data-backup-field]').closest('dialog') || !ui.button('Escolher arquivo')`));
 
+  // A nuvem que não responde. No Android, perguntar o tamanho ou a data, e cortar, param a página.
+  await run(`(() => {
+    const [file, blob] = [File.prototype, Blob.prototype];
+    const date = Object.getOwnPropertyDescriptor(file, 'lastModified');
+    globalThis.touched = [];
+    globalThis.dropped = 0;
+    const stuck = (name) => ({ configurable: true, get() { touched.push(name); return 0; } });
+    Object.defineProperty(file, 'size', stuck('size'));
+    Object.defineProperty(file, 'lastModified', stuck('lastModified'));
+    file.slice = function (...args) { touched.push('slice'); return blob.slice.apply(this, args); };
+    file.stream = () => new ReadableStream({ pull: () => new Promise(() => {}), cancel() { dropped += 1; } });
+    globalThis.restoreFiles = () => { delete file.size; delete file.slice; delete file.stream; Object.defineProperty(file, 'lastModified', date); };
+  })()`);
+  await choose(wrong);
+  await until('a espera', `ui.step().includes('Esperando o arquivo…')`);
+  await sleep(1000);
+  await press('Cancelar');
+  await until('desistir de esperar', `!ui.step().includes('Esperando o arquivo')`);
+  expect('a nuvem que não responde: nada se pergunta ao arquivo, e a leitura é cancelada', ' 1', await run(`touched.join() + ' ' + dropped`));
+  await run('restoreFiles()');
+  if (!(await run(`!!ui.button('Escolher arquivo')`))) await bring();
+
   await run(`globalThis.willFall = 'begin'`);
   await choose(file);
   await until('a primeira queda', `ui.problem()?.startsWith('O arquivo se perdeu')`);

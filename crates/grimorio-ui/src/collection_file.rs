@@ -80,8 +80,10 @@ pub(crate) async fn read_file(
     read(&bytes)
 }
 
-/// O pedaço seguinte. `None` no fim do arquivo.
-async fn next_part(reader: &ReadableStreamDefaultReader) -> Result<Option<Uint8Array>, JsValue> {
+/// O pedaço seguinte, sem parar a página à espera dele. `None` no fim do arquivo.
+pub(crate) async fn next_part(
+    reader: &ReadableStreamDefaultReader,
+) -> Result<Option<Uint8Array>, JsValue> {
     let part = JsFuture::from(reader.read()).await?;
     if Reflect::get(&part, &"done".into())?.is_truthy() {
         return Ok(None);
