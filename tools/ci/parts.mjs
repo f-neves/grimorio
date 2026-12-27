@@ -6,7 +6,7 @@
 // se recarrega por cima de uma gravação sem resposta. Cada uma num Chrome próprio, porque
 // só uma aba usa o banco.
 //
-//   node tools/ci/parts.mjs <dist>
+//   node tools/ci/parts.mjs <dist> [pedaço do nome]
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { TIMEOUT, openTab, sleep, withChrome } from './chrome.mjs';
@@ -586,19 +586,23 @@ const NAMES = ['Alfa', 'Beta', 'Gama'];
 const press = (key) => `dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', bubbles: true }))`;
 const row = (name) => `[...document.querySelectorAll('.collection-cards .card-open, .card-row .card-open')]
   .find((one) => one.querySelector('.card-name').textContent === '${name}')`;
+/** Grava na coleção uma cópia de cada carta. */
+const collect = (names, location = null) => {
+  const card = { location, quantity: 1, finish: 'Nonfoil', condition: 'NearMint', proxy: false, for_trade: false, printing: null };
+  const calls = JSON.stringify(names.map((name) => ({ add_card: { card: { ...card, name } } })));
+  return `(async () => { for (const call of ${calls}) await place(call); globalThis.hasCards = true; })(); 0`;
+};
 const viewed = `document.querySelector('dialog[open] h2')?.textContent`;
 /** As duas telas que ampliam uma carta, com três cartas, e o que cada uma baixa além da carta ampliada. */
 const LISTS = {
   coleção: {
     also: { collection: 1, edit: 1 },
-    async open(browser, origin) {
-      const tab = await openTab(browser, `${origin}/colecao`, PLACES);
+    async open(browser, origin, script = '') {
+      const tab = await openTab(browser, `${origin}/colecao`, PLACES + script);
       await tab.until('o +', `document.querySelector('.fab')`);
-      const card = { location: null, quantity: 1, finish: 'Nonfoil', condition: 'NearMint', proxy: false, for_trade: false, printing: null };
-      const cards = JSON.stringify(NAMES.map((name) => ({ add_card: { card: { ...card, name } } })));
-      await tab.run(`(async () => { for (const call of ${cards}) await place(call); globalThis.isReady = true; })(); 0`);
+      await tab.run(collect(NAMES));
       const all = `document.querySelector('.deck-tile a[href="/colecao/todas"]')`;
-      await tab.until('as cartas gravadas', `globalThis.isReady && ${all}`);
+      await tab.until('as cartas gravadas', `globalThis.hasCards && ${all}`);
       await tab.run(`${all}.click()`);
       await tab.until('a lista', row('Gama'));
       return tab;
@@ -606,8 +610,8 @@ const LISTS = {
   },
   deck: {
     also: { deck: 1 },
-    async open(browser, origin) {
-      const tab = await openTab(browser, `${origin}/`, PLACES);
+    async open(browser, origin, script = '') {
+      const tab = await openTab(browser, `${origin}/`, PLACES + script);
       await tab.until('o +', `document.querySelector('.fab')`);
       // Sem imagem a linha abre o menu, e não a carta: o id é de imagem, e o pedido dela não sai daqui.
       await tab.send('Network.enable');
@@ -648,7 +652,8 @@ async function useViewer({ run, until }) {
 }
 
 /** Três toques na mesma linha, como os de quem acha que o primeiro não valeu. */
-const TAPS = `{ const one = ${row('Beta')}; tap(one); one.click(); one.click(); }`;
+const taps = (name) => `{ const one = ${row(name)}; tap(one); one.click(); one.click(); }`;
+const TAPS = taps('Beta');
 
 /** O pedaço da carta ampliada não chega: a lista segue em uso, e a janela tenta de novo. */
 async function proveViewer(list, first) {
@@ -738,7 +743,15 @@ async function proveLateViewer(list, leave) {
         release();
         await until('o conteúdo', `document.querySelector('.card-stage')`);
         await sleep(1_000);
-        if (list === LISTS.coleção && !(await run('globalThis.hasTapped'))) throw new Error('o toque não caiu em "Remover"');
+        if (list === LISTS.coleção) {
+          if (!(await run('globalThis.hasTapped'))) throw new Error('o toque não caiu em "Remover"');
+          // Passada a pausa, o toque vale.
+          await run(`${inWindow('Mover')}.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, clientX: 5, clientY: 5 }))`);
+          await until('a janela de mover', `windows() === 2 && ${inWindow('Cancelar')}`);
+          await run(`${inWindow('Cancelar')}.click()`);
+          await until('a carta outra vez', 'windows() === 1');
+          await run(`document.querySelector('.card-stage').focus()`);
+        }
         await useViewer(tab);
         if (!(await run(`!!${row('Beta')}`))) throw new Error('o toque que sobrou removeu a carta');
         expect({ ...list.also, viewer: 1 });
@@ -752,39 +765,125 @@ async function proveLateViewer(list, leave) {
 }
 
 const quantityOf = (name) => `${row(name)}.closest('.card-line').querySelector('.card-quantity')`;
+const PLUS = `document.querySelector('.line-steps [aria-label="Uma a mais"]')`;
+const LET_GO = '{ const late = held; held = undefined; late.forEach((one) => one()); }';
 /** Uma cópia a mais, com a resposta do banco presa. */
 async function addOne({ run, until }) {
   await run(`${quantityOf('Beta')}.click()`);
-  const plus = `document.querySelector('.line-steps [aria-label="Uma a mais"]')`;
-  await until('o + da linha', plus);
-  await run(`globalThis.held = []; ${plus}.click()`);
+  await until('o + da linha', PLUS);
+  await run(`globalThis.held = []; ${PLUS}.click()`);
   await until('a resposta presa', 'held.length');
+}
+
+/** Quantas cópias de cada carta estão no banco. Todas são sem edição. */
+async function expectCopies({ run, until }, wanted) {
+  await run(`globalThis.kept = undefined; place({ pending: {} }).then((cards) => {
+    kept = cards.map(({ name, quantity }) => name + ' ' + quantity).sort().join(', ');
+  }); 0`);
+  await until('as cartas do banco', 'globalThis.kept !== undefined');
+  const kept = await run('kept');
+  if (kept !== wanted) throw new Error(`no banco: esperava ${wanted}, veio ${kept}`);
 }
 
 /** Muda uma carta, abre outra, sai da tela, e só então chegam a resposta e o pedaço. */
 async function leaveWithChange(tab, release) {
   const { run, until } = tab;
   await addOne(tab);
-  await run(TAPS);
-  await until('a espera', `document.querySelector('dialog[open] .part-wait')`);
+  await run(taps('Gama'));
+  await until('a espera', `document.querySelector('dialog[open] .part-wait') && ${viewed} === 'Gama'`);
   await run('history.back()');
   await until('a janela fechada', '!windows()');
   await run('history.back()');
   await until('os locais', `location.pathname === '/colecao'`);
-  await run('{ const late = held; held = undefined; late.forEach((one) => one()); }');
+  await run(LET_GO);
   release();
   await sleep(1_500);
   if (await run('windows()')) throw new Error('uma janela abriu depois de sair da tela');
-  await run(`place({ shelves: {} }).then((shelves) => { globalThis.shelves = JSON.stringify(shelves); }); 0`);
-  await until('as quatro cópias no banco', `/"copies":4\\b/.test(globalThis.shelves)`);
+  await expectCopies(tab, 'Alfa 1, Beta 2, Gama 1');
 }
 
-/** Outra montagem no site: a janela manda recarregar, e espera a mudança da coleção que se grava. */
-async function proveOldViewer() {
+/** Quem abre antes do pedido de sempre, e recebe a falha, é quem tenta de novo: ele já não sai. */
+async function proveEarlyTap(list) {
+  let hasRun = false;
+  const { answer, count } = counter(absent, viewer, Infinity);
+  // Os temporizadores de meio segundo só andam quando a prova manda.
+  const script = `{
+    const { setTimeout } = globalThis;
+    globalThis.halves = [];
+    globalThis.setTimeout = (run, time, ...args) => (time === 500 ? (halves.push(run), 0) : setTimeout(run, time, ...args));
+  }`;
+  await withChrome(dist, async (browser, origin) => {
+    const { run, until } = await list.open(browser, origin, script);
+    await until('o temporizador do pedido', 'halves.length');
+    if (count(viewer)) throw new Error('o pedido saiu antes do toque');
+    await run(TAPS);
+    await until('"Tentar de novo"', inWindow('Tentar de novo'));
+    await run(`{ const one = ${inWindow('Tentar de novo')}; globalThis.again = one; halves.splice(0).forEach((run) => run()); }`);
+    await sleep(1_000);
+    if (count(viewer) !== 1) throw new Error(`pedidos: esperava 1, veio ${count(viewer)}`);
+    if (!(await run('again.isConnected'))) throw new Error('"Tentar de novo" saiu do lugar');
+    hasRun = true;
+  }, answer);
+  if (!hasRun) throw new Error('não rodou');
+}
+
+/** A carta muda de local com a janela ainda à espera: a janela vai com ela, e não fecha. */
+async function proveFollow() {
+  let hasRun = false;
+  let release;
+  const isFree = new Promise((ok) => {
+    release = ok;
+  });
+  const { answer: note } = counter(() => false, viewer);
+  const answer = async (path, res) => {
+    const isDone = note(path, res);
+    if (path === viewer.path) await isFree;
+    return isDone;
+  };
+  await withChrome(dist, async (browser, origin) => {
+    try {
+      const { run, until } = await openPlaces(browser, origin);
+      await run(`place({ create_location: { name: 'Caixa B' } }); 0`);
+      await until('o outro local', `menu('Caixa B')`);
+      await run(collect(NAMES, await run('box')));
+      await until('as cartas gravadas', `globalThis.hasCards && tile('Caixa A')`);
+      await run(`tile('Caixa A').querySelector('a').click()`);
+      await until('a lista', row('Gama'));
+      const button = (label) => `[...document.querySelectorAll('button')].find((one) => one.textContent.trim() === '${label}')`;
+      await run(`${button('Selecionar várias')}.click()`);
+      await sleep(500);
+      await run(`${row('Beta')}.click()`);
+      await sleep(500);
+      await run(`${button('Mover')}.click()`);
+      const box = `[...document.querySelectorAll('dialog[open] .places button')].find((one) => one.textContent.includes('Caixa B'))`;
+      await until('os locais', box);
+      await sleep(700);
+      await run(`globalThis.held = []; ${box}.click()`);
+      await until('a resposta presa', 'held.length && !windows()');
+      await sleep(700);
+      await run(TAPS);
+      await until('a espera, com o nome da carta', `document.querySelector('dialog[open] .part-wait') && ${viewed} === 'Beta'`);
+      await run(LET_GO);
+      await until('a carta fora do local', `!${row('Beta')}`);
+      await sleep(500);
+      if (!(await run(`windows() === 1 && ${viewed} === 'Beta'`))) throw new Error('a janela não acompanhou a carta');
+      release();
+      await until('a carta, no outro local', `document.querySelector('.card-stage') && ${viewed} === 'Beta' && document.querySelector('dialog[open]').textContent.includes('Em Caixa B')`);
+      hasRun = true;
+    } finally {
+      release();
+    }
+  }, answer);
+  if (!hasRun) throw new Error('não rodou');
+}
+
+/** O site muda de montagem, e o pedaço da carta ampliada saiu de lá: só recarregando. */
+async function withOldViewer(work) {
   let hasRun = false;
   let hasMoved = false;
   const html = await readFile(join(dist, 'index.html'), 'utf8');
   const { answer: note } = counter((res) => res.writeHead(404).end(), viewer, Infinity);
+  const site = { move: (isOther) => (hasMoved = isOther) };
   const answer = (path, res) => {
     if (path !== '/' || !hasMoved) return note(path, res);
     const body = html.replace(/grimorio-web-[0-9a-f]+/g, 'grimorio-web-0');
@@ -792,17 +891,66 @@ async function proveOldViewer() {
     return true;
   };
   await withChrome(dist, async (browser, origin) => {
-    const tab = await LISTS.coleção.open(browser, origin);
-    hasMoved = true;
-    await addOne(tab);
-    await tab.run(TAPS);
-    await tab.until('"Recarregar" à espera da gravação', `${inWindow('Recarregar')}?.disabled`);
-    await tab.run('{ const late = held; held = undefined; late.forEach((one) => one()); }');
-    await tab.until('"Recarregar" depois da gravação', `${inWindow('Recarregar')}?.disabled === false`);
+    await work(browser, origin, site);
     hasRun = true;
   }, answer);
   if (!hasRun) throw new Error('não rodou');
 }
+
+/** Dois + na coleção, o primeiro ainda no banco e o segundo na fila: recarregar espera os dois. */
+async function reloadAfterSaving(tab, site, go = async () => {}) {
+  const { run, until } = tab;
+  site.move(true);
+  await addOne(tab);
+  await run(`${PLUS}.click()`);
+  await go();
+  await run(TAPS);
+  await until('"Recarregar"', inWindow('Recarregar'));
+  if (!(await run(`${inWindow('Recarregar')}.disabled`))) throw new Error('"Recarregar" não espera a coleção');
+  await run(LET_GO);
+  await until('"Recarregar" depois da gravação', `${inWindow('Recarregar')}?.disabled === false`);
+  site.move(false);
+  await run(`globalThis.isBefore = true; ${inWindow('Recarregar')}.click()`);
+  await until('a página recarregada', `!globalThis.isBefore && ${row('Gama')}`);
+  await expectCopies(tab, 'Alfa 1, Beta 3, Gama 1');
+}
+
+const reloads = {
+  'na coleção': async (browser, origin, site) => {
+    await reloadAfterSaving(await LISTS.coleção.open(browser, origin), site);
+  },
+  // O deck já foi aberto: com as respostas presas, ele aparece com o que ficou na memória.
+  'no deck': async (browser, origin, site) => {
+    const tab = await LISTS.deck.open(browser, origin);
+    const { run, until } = tab;
+    await run(collect(NAMES));
+    await until('as cartas gravadas', 'globalThis.hasCards');
+    const follow = async (href) => {
+      const link = `document.querySelector('a[href="${href}"]')`;
+      await until(href, link);
+      await run(`${link}.click()`);
+    };
+    await follow('/colecao');
+    await follow('/colecao/todas');
+    await until('a lista', `document.querySelector('.collection-cards') && ${row('Gama')}`);
+    await reloadAfterSaving(tab, site, async () => {
+      await follow('/');
+      await until('os decks', `document.querySelector('.deck-link')`);
+      await run(`document.querySelector('.deck-link').click()`);
+      await until('o deck', `location.pathname.startsWith('/deck/') && ${row('Gama')}`);
+    });
+  },
+  // O banco não responde: a pessoa não fica presa, e sabe o que perde.
+  'com o banco parado': async (browser, origin, site) => {
+    const tab = await LISTS.coleção.open(browser, origin);
+    site.move(true);
+    await addOne(tab);
+    await tab.run(TAPS);
+    await tab.until('"Recarregar" à espera', `${inWindow('Recarregar')}?.disabled`);
+    await tab.until('"Recarregar" com o aviso', `${inWindow('Recarregar')}?.disabled === false
+      && document.querySelector('dialog[open]').textContent.includes('Recarregar agora perde as últimas mudanças')`);
+  },
+};
 
 /**
  * O deck e a janela pedem os comuns ao mesmo tempo, e cada um vem uma vez. E ninguém espera por
@@ -871,9 +1019,11 @@ const proofs = [
     [`a carta ampliada com a soma errada, na tela ${where}`, () => proveViewer(list, (res) => send(res, spoil(viewer.bytes)))],
     [`a carta ampliada parada no meio, na tela ${where}`, () => proveStuckViewer(list)],
     [`a carta ampliada que demora, na tela ${where}`, () => proveLateViewer(list)],
+    [`a carta aberta antes do pedido, na tela ${where}`, () => proveEarlyTap(list)],
   ]),
   ['mudar, abrir a carta e sair enquanto ela vem', () => proveLateViewer(LISTS.coleção, leaveWithChange)],
-  ['a carta ampliada de outra montagem', proveOldViewer],
+  ['a carta que muda de local enquanto a janela espera', proveFollow],
+  ...Object.entries(reloads).map(([where, work]) => [`a carta ampliada de outra montagem, ${where}`, () => withOldViewer(work)]),
   ['os dados ausentes', () => proveList(absent)],
   ['os dados com a soma errada', () => proveList((res) => send(res, spoil(data.bytes)))],
   ['os dados no lugar errado', () => proveList((res) => send(res, commons[0].bytes))],
@@ -886,17 +1036,19 @@ const proofs = [
 /** Quantas ao mesmo tempo. Todas de uma vez são trinta Chromes, e o banco passa do prazo para abrir. */
 const AT_ONCE = 8;
 const results = [];
-const waiting = [...proofs.entries()];
+// Com um segundo argumento, só as provas que o têm no nome.
+const waiting = [...proofs.entries()].filter(([, [title]]) => title.includes(process.argv[3] ?? ''));
 await Promise.all(Array.from({ length: AT_ONCE }, async () => {
   for (let next = waiting.shift(); next; next = waiting.shift()) {
     const [index, [, run]] = next;
     [results[index]] = await Promise.allSettled([run()]);
   }
 }));
-for (const [index, { reason }] of results.entries()) {
+results.forEach(({ reason }, index) => {
   console.log(`${reason ? 'FALHOU' : 'passou'} ${proofs[index][0]}`);
   if (reason) {
     console.log(`  ${reason.message}`);
     process.exitCode = 1;
   }
-}
+});
+if (!results.length) throw new Error('nenhuma prova com esse nome');

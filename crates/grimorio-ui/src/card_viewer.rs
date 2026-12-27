@@ -222,9 +222,6 @@ pub(crate) fn CardViewer(
     /// Roda se o conteúdo chega com a janela já aberta, e troca o que está embaixo do dedo.
     #[prop(optional)]
     on_late: Option<fn()>,
-    /// O que ainda se grava, além dos decks: recarregar a página espera.
-    #[prop(optional)]
-    is_saving: Option<Signal<bool>>,
 ) -> impl IntoView {
     // Enquanto a janela fecha, a carta pode já ter saído.
     let name = Memo::new(move |old: Option<&String>| {
@@ -246,7 +243,12 @@ pub(crate) fn CardViewer(
     });
     Effect::new(move || {
         if has_cards.get() {
-            let load = move || code.load();
+            // Quem abriu a janela antes já o pediu, e "Tentar de novo" é com a pessoa.
+            let load = move || {
+                if matches!(untrack(|| code.get()), Code::Loading) {
+                    code.load();
+                }
+            };
             let timer = set_timeout_with_handle(load, EARLY).ok();
             on_cleanup(move || {
                 if let Some(timer) = timer {
@@ -264,7 +266,6 @@ pub(crate) fn CardViewer(
             error=Signal::derive(move || code.error())
             load=Callback::new(move |()| code.load())
             body
-            is_saving
         />
     }
 }

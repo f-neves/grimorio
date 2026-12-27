@@ -451,7 +451,7 @@ impl Batch {
         self.entries.iter().map(Entry::stored_copies).sum()
     }
 
-    pub(super) fn is_writing(&self) -> bool {
+    pub(crate) fn is_writing(&self) -> bool {
         self.entries.iter().any(Entry::is_writing)
     }
 

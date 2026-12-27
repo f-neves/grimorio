@@ -67,7 +67,6 @@ use act::{
 };
 use add_window::{add_window, dock};
 use card_window::{CardWindow, card_window};
-pub(crate) use change::is_saving;
 use change::{Away, Edits, Fresh, focus_bar};
 use csv_window::csv_window;
 use file_window::{export_button, file_window};
@@ -1126,7 +1125,6 @@ fn draw(
             more=Callback::new(move |()| viewer_panel(screen))
             has_cards
             on_late=quiet
-            is_saving=Signal::derive(is_saving)
         />
     };
     let found = view! {

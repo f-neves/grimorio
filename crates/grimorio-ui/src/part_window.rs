@@ -6,10 +6,11 @@
 use grimorio_core::storage::StoreError;
 use leptos::{ev, prelude::*};
 
+#[cfg(any(feature = "scan", debug_assertions))]
+use crate::deck_code::ScanCode;
 use crate::{
     DialogNotices, Notices,
     add_card::focus_on,
-    collection_view::is_saving,
     deck_code::{Code, CodeError, DeckCode, EditCode, EditView},
     dialogs::{Dialog, Placement},
     modal::Modal,
@@ -23,17 +24,24 @@ pub(crate) fn MissingCode(
     error: CodeError,
     /// O que não abriu.
     what: &'static str,
-    /// Falta gravar algo? Recarregar agora o perderia.
-    is_writing: Signal<bool>,
     #[prop(into)] on_retry: Callback<()>,
 ) -> impl IntoView {
-    let access = expect_context::<Notices>().access;
+    let Notices {
+        access, waiting, ..
+    } = expect_context();
     match error {
         CodeError::Outdated => {
+            let is_saving = is_saving();
+            // O banco que não responde não pode prender a pessoa aqui.
+            let is_stopped = Signal::derive(move || is_saving.get() && !waiting.has_late_write());
             let wait = move || {
-                is_writing
-                    .get()
-                    .then_some("Falta gravar uma mudança. Espere um instante para recarregar.")
+                is_saving.get().then(|| {
+                    if is_stopped.get() {
+                        "Falta gravar uma mudança. Espere um instante para recarregar."
+                    } else {
+                        "O banco deste aparelho está demorando. Recarregar agora perde as últimas mudanças."
+                    }
+                })
             };
             let reload = || {
                 let _ = window().location().reload();
@@ -43,7 +51,7 @@ pub(crate) fn MissingCode(
                     title=format!("Recarregue para abrir {what}")
                     text=access.explain(&StoreError::OutdatedPage)
                 />
-                <Button disabled=is_writing on_click=reload>
+                <Button disabled=is_stopped on_click=reload>
                     "Recarregar"
                 </Button>
                 <p class="state-text" role="status">
@@ -63,6 +71,22 @@ pub(crate) fn MissingCode(
     }
 }
 
+/// Falta gravar algo, dos decks, da coleção ou da leva? Recarregar agora o perderia. Vale em toda
+/// tela: a mudança pode ter sido pedida em outra.
+fn is_saving() -> Signal<bool> {
+    let decks = expect_context::<OpenDecks>();
+    let Notices { waiting, .. } = expect_context();
+    #[cfg(any(feature = "scan", debug_assertions))]
+    let batch = use_context::<ScanCode>().map(|code| code.batch);
+    Signal::derive(move || {
+        #[cfg(any(feature = "scan", debug_assertions))]
+        if batch.is_some_and(|batch| batch.read().is_writing()) {
+            return true;
+        }
+        decks.is_writing() || waiting.is_collection_saving()
+    })
+}
+
 #[component]
 pub(crate) fn PartWindow(
     modal: Modal,
@@ -78,11 +102,8 @@ pub(crate) fn PartWindow(
     load: Callback<()>,
     /// O conteúdo, que quem está no pedaço preenche.
     body: RwSignal<Option<ViewFn>>,
-    /// O que ainda se grava, além dos decks: recarregar a página espera.
-    #[prop(default = None)]
-    is_saving: Option<Signal<bool>>,
 ) -> impl IntoView {
-    let inside = waiting(modal, placement, what, error, load, body, is_saving);
+    let inside = waiting(modal, placement, what, error, load, body);
     view! {
         <Dialog modal title placement>
             {
@@ -101,7 +122,6 @@ pub(crate) fn waiting(
     error: Signal<Option<CodeError>>,
     load: Callback<()>,
     body: RwSignal<Option<ViewFn>>,
-    is_saving: Option<Signal<bool>>,
 ) -> ViewFn {
     Effect::new(move || {
         if modal.is_open() {
@@ -115,16 +135,13 @@ pub(crate) fn waiting(
         }
     });
     keep_old_key_out(modal, body);
-    let decks = expect_context::<OpenDecks>();
-    let is_writing =
-        Signal::derive(move || decks.is_writing() || is_saving.is_some_and(|is_on| is_on.get()));
     // O botão tocado some, e o foco iria com ele.
     let retry = move |()| {
         focus_on(".part-wait");
         load.run(());
     };
     let wait = move || match error.get() {
-        Some(error) => view! { <MissingCode error what is_writing on_retry=retry/> }.into_any(),
+        Some(error) => view! { <MissingCode error what on_retry=retry/> }.into_any(),
         None => view! { <Loading/> }.into_any(),
     };
     let inside = move || match body.get() {
@@ -209,7 +226,6 @@ pub(crate) fn edit_window(
             error=Signal::derive(error)
             load=Callback::new(load)
             body
-            is_saving=Some(Signal::derive(is_saving))
         />
     };
     (window.into_any(), body)

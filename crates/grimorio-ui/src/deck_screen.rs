@@ -23,7 +23,6 @@ use crate::{
     browser::decimal,
     card_viewer::{CardViewer, ViewedCard, Viewer},
     deck_code::{Code, DeckCode, ListCode},
-    deck_list::DeckList,
     deck_view::{Filter, Order, Section, ZONES, colors, sections, zone_label},
     dialogs::{Action, ActionMenu, ConfirmDialog, Dialog},
     failure::can_retry,
@@ -216,22 +215,17 @@ pub(crate) fn DeckScreen() -> impl IntoView {
                 </div>
             }
             .into_any(),
-            Code::Missing(error) => {
-                // Sem este código nenhum deck se abriu: só a lista pode estar gravando.
-                let list = expect_context::<DeckList>();
-                view! {
-                    <ScreenHeader title="Deck" parent="/"/>
-                    <div class="content">
-                        <MissingCode
-                            error
-                            what="a tela do deck"
-                            is_writing=Signal::derive(move || list.is_writing())
-                            on_retry=move |()| code.load()
-                        />
-                    </div>
-                }
-                .into_any()
+            Code::Missing(error) => view! {
+                <ScreenHeader title="Deck" parent="/"/>
+                <div class="content">
+                    <MissingCode
+                        error
+                        what="a tela do deck"
+                        on_retry=move |()| code.load()
+                    />
+                </div>
             }
+            .into_any(),
         },
         None => view! {
             <ScreenHeader title="Deck" parent="/"/>
