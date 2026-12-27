@@ -631,6 +631,66 @@ const dying = {
     return `${note}; ${imports} no meio de importar ${grouped(count)} linhas`;
   },
 };
+const trial = {
+  'ensaio: quem reabre o teclado, e a janela rola com o dedo?': async () => {
+    await stop();
+    shell('settings put system font_scale 2.0');
+    await sleep(3_000);
+    await fromShelves();
+    await openImport();
+    same('o arquivo', await reads('duvidas.csv'), '');
+    await touchButton('Continuar');
+    await reachStep(UNSOLVED);
+    await touchButton('Continuar');
+    await reachStep(GOAL);
+    await write(NAME, 'Girado');
+    await turn(1);
+    await sleep(3_000);
+    const say = (what) => console.log(`  ENSAIO ${what}`);
+    const state = () => run(`(() => { const o = top(); const b = ${IMPORT}.getBoundingClientRect(); const c = button('Cancelar').getBoundingClientRect(); const f = o.querySelector('form') ?? o;
+      return JSON.stringify({ janela: [o.scrollTop, o.scrollHeight, o.clientHeight].map(Math.round), forma: [f.scrollTop, f.scrollHeight, f.clientHeight].map(Math.round), importar: [b.top, b.bottom].map(Math.round), cancelar: [c.top, c.bottom].map(Math.round), alto: innerHeight, vv: [visualViewport.offsetTop, visualViewport.height].map(Math.round), foco: document.activeElement.tagName, topo: screenY }); })()`);
+    const views = () => {
+      const all = shell(`dumpsys activity ${device.PACKAGE}/.MainActivity`);
+      return all.split('\n').filter((line) => /WebView|DecorView|LinearLayout|FrameLayout|ScrollY|mCurScroll|content/i.test(line)).slice(0, 25).join('\n    ');
+    };
+    const poll = async (what, times = 10) => {
+      const seen = [];
+      for (let i = 0; i < times; i += 1) { seen.push(isTyping() ? 'A' : 'f'); await sleep(400); }
+      say(`${what}: teclado ${seen.join('')} ${await state()}`);
+    };
+    const lower = async () => { if (isTyping()) back(); await sleep(1_500); };
+    await poll('girado, sem mexer');
+    await shot('ensaio-girado');
+    say(`vistas com o teclado como está: ${views()}`);
+    await lower();
+    await poll('baixado com o Voltar, sem mexer', 15);
+    say(`vistas com ele baixado: ${views()}`);
+    await run(`['touchstart', 'pointerdown', 'pointerup', 'touchend'].forEach((type) => addEventListener(type, (event) => { event.preventDefault(); event.stopImmediatePropagation(); }, { capture: true, once: true, passive: false }))`);
+    shell('input tap 20 300');
+    await poll('depois de um toque recusado na beira', 15);
+    await lower();
+    shell('input tap 20 300');
+    await poll('depois de um toque comum na beira', 15);
+    if (!isTyping()) await touch('o nome', NAME);
+    await sleep(2_000);
+    await poll('com o teclado aberto', 3);
+    for (const lap of [1, 2, 3, 4]) {
+      shell('input swipe 1100 420 1100 180 500');
+      await sleep(300);
+      say(`arrasto ${lap}, logo depois: ${await state()}`);
+      await sleep(2_500);
+      say(`arrasto ${lap}, 3 s depois: ${await state()}`);
+      await shot(`ensaio-arrasto-${lap}`);
+    }
+    await run(`button('Cancelar').scrollIntoView({ block: 'center', behavior: 'instant' })`);
+    await sleep(2_000);
+    say(`rolado pela página, sem toque, 2 s depois: ${await state()}`);
+    await run(`['touchstart', 'pointerdown', 'pointerup', 'touchend'].forEach((type) => addEventListener(type, (event) => { event.preventDefault(); event.stopImmediatePropagation(); }, { capture: true, once: true, passive: false }))`);
+    shell('input tap 20 300');
+    await sleep(1_500);
+    say(`e depois de um toque recusado: ${await state()}`);
+  },
+};
 const fitting = {
   'as telas de pé e deitadas': restoring(() => windowFits('1.0')),
   'e também com a letra 2,0': restoring(() => windowFits('2.0')),
@@ -738,7 +798,7 @@ const PARTS = {
   arquivos: { ...first, ...choosing },
   repetidas: { ...first, ...repeating, ...offline, ...returning },
   morte: { ...first, ...dying },
-  telas: { ...first, ...tapping, ...fitting },
+  telas: { ...first, ...trial },
   '20 mil linhas': large,
 };
 if (!PARTS[part]) throw new Error(`não há a parte "${part}"`);
