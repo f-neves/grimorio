@@ -214,8 +214,8 @@ pub(crate) fn unsolved(rows: &[CsvRow], cards: &CsvCards) -> Vec<Notice> {
         notices.push(Notice {
             title: many(
                 lost_editions.len(),
-                "linha entra sem edição: não achei a que o arquivo diz",
-                "linhas entram sem edição: não achei a que o arquivo diz",
+                "linha sem edição: não achei a que o arquivo diz",
+                "linhas sem edição: não achei a que o arquivo diz",
             ),
             lines: lost_editions.iter().map(row_line).collect(),
         });
@@ -224,15 +224,15 @@ pub(crate) fn unsolved(rows: &[CsvRow], cards: &CsvCards) -> Vec<Notice> {
         notices.push(Notice {
             title: many(
                 versions.len(),
-                "linha entra sem edição: falta conferir a versão",
-                "linhas entram sem edição: falta conferir a versão",
+                "linha sem edição: falta conferir a versão",
+                "linhas sem edição: falta conferir a versão",
             ),
             lines: versions.iter().map(version_line).collect(),
         });
     }
     if bare > 0 {
         notices.push(Notice {
-            title: many(bare, "linha entra sem edição", "linhas entram sem edição"),
+            title: many(bare, "linha sem edição", "linhas sem edição"),
             lines: vec!["O arquivo só diz o nome da carta.".to_owned()],
         });
     }
@@ -240,8 +240,8 @@ pub(crate) fn unsolved(rows: &[CsvRow], cards: &CsvCards) -> Vec<Notice> {
         notices.push(Notice {
             title: many(
                 *unchecked_sets as usize,
-                "linha entra pelo id",
-                "linhas entram pelo id",
+                "linha vale só pelo id",
+                "linhas valem só pelo id",
             ),
             lines: vec![
                 "O arquivo só traz o nome da coleção, que não dá para conferir.".to_owned(),

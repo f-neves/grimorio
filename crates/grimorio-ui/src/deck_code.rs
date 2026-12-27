@@ -31,6 +31,7 @@ use crate::{
         add_work::{AddWork, add_work},
         card_work::{CardWork, card_work},
         collection_view,
+        csv_window::{ImportWork, import_work},
         csv_work::{CsvWork, csv_work},
         file_work::{FileWork, file_work},
         move_work::{MoveWork, move_work},
@@ -194,6 +195,8 @@ pub(crate) struct EditView {
     pub(crate) add: fn(AddWork) -> AnyView,
     /// A coleção num arquivo.
     pub(crate) files: fn(FileWork) -> AnyView,
+    /// Um arquivo na coleção.
+    pub(crate) import: fn(&ImportWork) -> AnyView,
 }
 
 fn edit_view() -> EditView {
@@ -203,6 +206,7 @@ fn edit_view() -> EditView {
         moving: move_work,
         add: add_work,
         files: file_work,
+        import: import_work,
     }
 }
 

@@ -4312,7 +4312,7 @@ const importing = {
       await openImport(t);
       await giveFile(t, path);
       await t.must('Continuar');
-      await tells(t, 'as sem edição', '1 linha entra sem edição');
+      await tells(t, 'as sem edição', '1 linha sem edição');
       await t.must('Continuar');
       expect(`${turn}: o nome`, 'Pasta azul', await t.run(`${nameField}.value`));
       expect(`${turn}: o botão`, 'Importar 3 cartas e 3 proxies', await t.run(`ui.text(${IMPORT_BUTTON})`));
@@ -4558,7 +4558,7 @@ const importing = {
     };
     const path = csv('grande.csv', ...lines);
     const read = await took(() => giveFile(t, path), 'lido', `ui.isOn('Continuar')`);
-    const looked = await took(() => t.run(`ui.press('Continuar')`), 'procurado', `${inWindow}.includes('20.000 linhas entram sem edição')`);
+    const looked = await took(() => t.run(`ui.press('Continuar')`), 'procurado', `${inWindow}.includes('20.000 linhas sem edição')`);
     await t.must('Continuar');
     const asked = await took(() => t.run(`${IMPORT_BUTTON}.click()`), 'a pergunta', `${inWindow}.includes('Sua coleção já tem cartas') || ${inWindow}.includes('mas nenhuma igual')`);
     const wrote = await took(() => t.run(`ui.press('Importar')`), 'gravado', `${inWindow}.includes('Na coleção: 20.000 cartas')`);

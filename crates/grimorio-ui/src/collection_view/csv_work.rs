@@ -830,9 +830,11 @@ fn notice(Notice { title, lines }: Notice) -> AnyView {
         })
     };
     view! {
-        <h3 class="backup-title">{title}</h3>
-        {inside}
-        {more}
+        <div>
+            <h3 class="backup-title">{title}</h3>
+            {inside}
+            {more}
+        </div>
     }
     .into_any()
 }
@@ -886,7 +888,7 @@ fn check(csv: &Csv) -> AnyView {
         "Escolher outro",
         move || csv.drop_file(),
     );
-    let mut buttons = vec![other];
+    let mut buttons = vec![cancel(&csv), other];
     if has_cards {
         buttons.push(action(ButtonKind::Primary, "Continuar", move || {
             if csv.step.get_untracked() == Step::Check {

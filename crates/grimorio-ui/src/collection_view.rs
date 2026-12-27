@@ -48,7 +48,7 @@ mod card_edition;
 mod card_window;
 pub(crate) mod card_work;
 mod change;
-mod csv_window;
+pub(crate) mod csv_window;
 pub(crate) mod csv_work;
 mod file_window;
 pub(crate) mod file_work;
@@ -402,7 +402,7 @@ fn shelves_screen(
             view! {
                 <EmptyState
                     title="Sua coleção está vazia"
-                    text="Você pode trazer a do Grimório atual, com o backup que ele faz. No + dá para importar um arquivo CSV."
+                    text="Você pode trazer a do Grimório atual, com o backup que ele faz, ou importar um arquivo CSV pelo botão +."
                 >
                     <a class="button primary" href="/configuracoes">
                         "Trazer meus dados"
@@ -428,7 +428,7 @@ fn shelves_screen(
             .into_any(),
         add_window(edits, adding, None, window),
         file_window(edits, store, changes, exporting, Place::Everywhere),
-        csv_window(edits, changes, importing),
+        csv_window(edits, changes, importing).into_any(),
         place_window(window),
     ]
     .into_any()
