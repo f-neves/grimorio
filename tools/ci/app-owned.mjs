@@ -161,15 +161,16 @@ async function measure(point) {
   }, 20_000);
 }
 const screenFrom = ([left, high, scale]) => (px, py) => [left + px * scale, high + py * scale].map(Math.round);
-const screenSize = async () => {
-  const [short, long] = shell('wm size').match(/(\d+)x(\d+)/).slice(1).map(Number);
-  return (await run('screen.width > screen.height')) ? [long, short] : [short, long];
-};
+/** Na beira esquerda e no alto: nem o teclado, nem um campo, que o abriria. */
+const CORNER = [20, 300];
 /** Mede onde a página está, com o teclado baixado. */
 export async function calibrate() {
-  // Deitado, o teclado cobre o meio da tela, e o toque iria para ele.
-  await lowerKeyboard();
-  toScreen = screenFrom(await measure((await screenSize()).map((side) => Math.round(side / 2))));
+  toScreen = await until('o teclado não ficou baixado', async () => {
+    await lowerKeyboard();
+    const found = screenFrom(await measure(CORNER));
+    // O giro o reabre depois de um tempo.
+    return !isTyping() && found;
+  }, 60_000);
 }
 /** O ponto da tela em que está o que `find` acha, parado e sem nada por cima. Com o teclado aberto, o Android pode
  * empurrar a página, e o lugar dela se mede outra vez. O desligado só com `isOffToo`. */
@@ -194,9 +195,7 @@ export async function aim(what, find, isOffToo = false) {
     return isStill && now;
   }, 15_000);
   if (!isTyping()) return toScreen(x, y);
-  // No alto da tela, que o teclado não cobre.
-  const [width] = await screenSize();
-  return screenFrom(await measure([Math.round(width / 2), 300]))(x, y);
+  return screenFrom(await measure(CORNER))(x, y);
 }
 /** `pause` é a espera entre um toque e outro, em segundos. */
 export const tapAt = ([x, y], times = 1, pause = 0) => shell(Array(times).fill(`input tap ${x} ${y}`).join(pause ? `; sleep ${pause}; ` : '; '));
