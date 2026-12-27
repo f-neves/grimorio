@@ -48,6 +48,7 @@ mod card_edition;
 mod card_window;
 pub(crate) mod card_work;
 mod change;
+mod csv_choice;
 pub(crate) mod csv_window;
 pub(crate) mod csv_work;
 mod file_window;
@@ -1641,15 +1642,23 @@ fn edition(card: &CollectionCard) -> String {
 
 /// O que distingue uma cópia da outra. O comum, que a linha não mostra, só com `says_all`.
 fn card_marks(card: &CollectionCard, says_all: bool) -> Vec<&'static str> {
-    let has_finish = says_all || card.finish != CardFinish::Nonfoil;
-    let finish = has_finish.then(|| finish_label(card.finish));
-    let has_condition = says_all || card.condition != CardCondition::NearMint;
-    let condition = has_condition.then(|| card.condition.code());
+    let is = (card.proxy, card.for_trade);
+    marks(card.finish, card.condition, is, says_all)
+}
+
+fn marks(
+    finish: CardFinish,
+    condition: CardCondition,
+    (is_proxy, is_for_trade): (bool, bool),
+    says_all: bool,
+) -> Vec<&'static str> {
+    let has_finish = says_all || finish != CardFinish::Nonfoil;
+    let has_condition = says_all || condition != CardCondition::NearMint;
     let marks = [
-        finish,
-        condition,
-        card.proxy.then_some("Proxy"),
-        card.for_trade.then_some("Troca"),
+        has_finish.then(|| finish_label(finish)),
+        has_condition.then(|| condition.code()),
+        is_proxy.then_some("Proxy"),
+        is_for_trade.then_some("Troca"),
     ];
     marks.into_iter().flatten().collect()
 }

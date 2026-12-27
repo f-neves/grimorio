@@ -268,8 +268,6 @@ pub(crate) fn unsolved(rows: &[CsvRow], cards: &CsvCards) -> Vec<Notice> {
     let CsvCards {
         lost_editions,
         versions,
-        unchecked_sets,
-        unchecked_names,
         ..
     } = cards;
     let bare = rows.iter().filter(|row| !row.has_edition()).count();
@@ -300,6 +298,18 @@ pub(crate) fn unsolved(rows: &[CsvRow], cards: &CsvCards) -> Vec<Notice> {
             lines: vec!["O arquivo só diz o nome da carta.".to_owned()],
         });
     }
+    notices.extend(unchecked(cards));
+    notices
+}
+
+/// As que têm edição, e o que dela não se conferiu.
+pub(crate) fn unchecked(cards: &CsvCards) -> Vec<Notice> {
+    let CsvCards {
+        unchecked_sets,
+        unchecked_names,
+        ..
+    } = cards;
+    let mut notices = Vec::new();
     if *unchecked_sets > 0 {
         notices.push(Notice {
             title: many(
@@ -325,6 +335,15 @@ pub(crate) fn unsolved(rows: &[CsvRow], cards: &CsvCards) -> Vec<Notice> {
         });
     }
     notices
+}
+
+/// O que o arquivo diz de uma linha que entrou sem edição.
+pub(crate) fn loose_line(row: &CsvRow, version: Option<&CsvVersion>) -> String {
+    match version {
+        Some(version) => version_line(version),
+        None if row.has_edition() => lost_line(row),
+        None => short(&row.name),
+    }
 }
 
 /// As linhas de que não se soube a edição, e que ficam de fora.
