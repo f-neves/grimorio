@@ -1,7 +1,8 @@
 //! O rodapé da carta, como o leitor de texto o entrega.
 //!
 //! De 2023 em diante: "U 0071" e "SOA • JP". De 2014 a 2022: "0123/280 R" e "NEO • EN". Antes,
-//! só o número, "123/350". A estrela no lugar do ponto é foil.
+//! só o número, "123/350". Entre 2014 e 2022, a edição sem total traz só "294", em três
+//! algarismos. A estrela no lugar do ponto é foil.
 
 use std::collections::BTreeSet;
 
@@ -15,7 +16,7 @@ pub struct Field {
 }
 
 impl Field {
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.literal.is_none() && self.guesses.is_empty()
     }
 }
@@ -201,6 +202,11 @@ fn read_numbers(line: &str, words: &[Word<'_>]) -> Vec<FooterReading> {
     if is_slash(line[..start].trim()) && words.first().is_some_and(has_digit) {
         return all;
     }
+    // "1-49/350" é o 149 partido: o que está junto da barra não é o número inteiro.
+    let is_split = |at: usize| {
+        let before = at.checked_sub(1).and_then(|at| words.get(at));
+        before.is_some_and(|before| is_digits(before.text, 1..=4) && !is_date(before.text))
+    };
     for (at, pair) in words.windows(2).enumerate() {
         let [word, total] = pair else { continue };
         if !is_slash(&word.after) || !pair.iter().any(has_digit) {
@@ -214,9 +220,12 @@ fn read_numbers(line: &str, words: &[Word<'_>]) -> Vec<FooterReading> {
         if is_token_dirt(word.text, letter) {
             continue;
         }
-        let Some((number, (total, _))) = read else {
+        let Some((mut number, (total, _))) = read else {
             return Vec::new();
         };
+        if is_split(at) && !used[at - 1] {
+            number.guesses.extend(number.literal.take());
+        }
         all.push(FooterReading {
             number,
             total,
@@ -485,7 +494,90 @@ pub fn read_footers(text: &str, has_set: &dyn Fn(&str) -> bool) -> Vec<FooterRea
         place.is_promo |= line.iter().any(is_promo);
     }
     close(&mut all, &mut numbers, &mut place);
+    // O leitor não diz em que ordem estão: basta a linha do código no mesmo recorte.
+    if let [footer] = &mut all[..]
+        && footer.number.is_empty()
+        && !footer.set.is_empty()
+        && footer.lang.is_some()
+        && !footer.is_promo
+        && let Some(number) = bare_number(text)
+    {
+        footer.number.literal = Some(without_zeros(number));
+    }
     all
+}
+
+/// Os três algarismos sozinhos numa linha, se só uma os tem.
+fn bare_number(text: &str) -> Option<&str> {
+    let mut lines = bare_lines(text);
+    let found = lines.next();
+    found.filter(|_| lines.next().is_none())
+}
+
+fn bare_lines(text: &str) -> impl Iterator<Item = &str> {
+    let lines = text.lines().map(str::trim);
+    lines.filter(|line| is_digits(line, 3..=3))
+}
+
+/// Os números que não provam a impressão, mas desmentem outra: três algarismos sozinhos na linha,
+/// haja código ou não, e a fração sem o total ("197/") ou sem a barra ("197 269 M").
+pub(super) fn loose_numbers(text: &str) -> Vec<FooterReading> {
+    let footer = |number: &str, total: Option<u32>| FooterReading {
+        number: Field {
+            literal: Some(without_zeros(number)),
+            guesses: Vec::new(),
+        },
+        total,
+        ..FooterReading::default()
+    };
+    let bare = bare_lines(text).map(|number| footer(number, None));
+    let mut all: Vec<_> = bare.collect();
+    for line in text.lines() {
+        let words = words(line);
+        let is_number = |word: &Word<'_>| is_digits(word.text, 1..=4) && !is_date(word.text);
+        for (at, word) in words.iter().enumerate() {
+            let before = at.checked_sub(1).map(|at| &words[at]);
+            // De "149", o reflexo deixa "1 49". Um algarismo só é força, resistência ou sujeira.
+            if !is_number(word) || word.text.len() < 2 || before.is_some_and(is_number) {
+                continue;
+            }
+            let next = words.get(at + 1);
+            let total = next.and_then(|next| read_total(next.text));
+            let letter = words.get(at + 2).filter(|word| is_rarity(word.text));
+            let letter = letter.and_then(|word| word.text.chars().next());
+            let is_token = letter == Some('T') || matches!(total, Some((_, Some('T'))));
+            let is_cut = is_slash(&word.after) && total.is_none();
+            let is_apart = word.after.is_empty()
+                && next.is_some_and(|next| {
+                    next.text.starts_with(|c: char| c.is_ascii_digit())
+                        && !is_date(next.text)
+                        && !is_slash(&next.after)
+                });
+            if (is_cut || is_apart) && !is_token {
+                all.push(footer(word.text, total.and_then(|(total, _)| total)));
+            }
+        }
+    }
+    all
+}
+
+/// Há linha de código e idioma, ainda que o índice não conheça o código? "XYZ EN" sem o ponto
+/// não dá edição, mas diz que a carta traz uma.
+pub(super) fn has_code_line(text: &str) -> bool {
+    text.lines().any(|line| {
+        let words = words(line);
+        let is_glued = |word: &Word<'_>| {
+            let parts = word.text.len().checked_sub(2);
+            let parts = parts.and_then(|end| word.text.split_at_checked(end));
+            parts
+                .is_some_and(|(code, rest)| code.len() > 2 && is_code(code) && lang(rest).is_some())
+        };
+        let mut pairs = words.windows(2);
+        let is_pair = pairs.any(|pair| {
+            pair[0].text.len() > 2 && is_code(pair[0].text) && lang(pair[1].text).is_some()
+        });
+        is_pair || words.iter().any(is_glued)
+    })
 }
 
 /// Já se leu a linha do código?
@@ -629,6 +721,90 @@ mod tests {
         for text in ["123 300 R\nNEO • EN", "0123 300R\nNEO • EN"] {
             assert_eq!(literal(text)[1], "", "{text}");
             assert_eq!(guesses(text).1, ["123"], "{text}");
+        }
+    }
+
+    /// "1-49 350" e "1-19/350" são o 149/350 lido em pedaços.
+    #[test]
+    fn a_number_in_pieces_is_a_guess() {
+        for text in ["Coast, Inc, 1-19/350", "Coast 1 19/350"] {
+            assert_eq!(literal(text)[1], "", "{text}");
+            assert_eq!(guesses(text).1, ["19"], "{text}");
+        }
+        for text in [
+            "& 1993-2001 Wizards of the Coast, Inc,149/350",
+            "2001 149/350",
+        ] {
+            assert_eq!(literal(text)[1], "149", "{text}");
+        }
+    }
+
+    #[test]
+    fn three_digits_alone_need_a_code_line() {
+        for text in ["ONE • EN\n294", "294\nONE • EN", "ONE·EN\nFULANA\n294"] {
+            assert_eq!(literal(text), ["one", "294", "en", ""], "{text}");
+        }
+        assert_eq!(literal("ONE • EN\n015")[1], "15");
+        for text in [
+            "294",
+            "ONE •\n294",
+            "ONE • EN\n29",
+            "ONE • EN\n2024",
+            "ONE • EN\n294 a",
+            "ONE • EN\n3/3",
+            "ONE • EN\n294\n123",
+        ] {
+            let all = read_all(text);
+            let has_number = all.iter().any(|footer| footer.number.literal.is_some());
+            assert!(!has_number || text.contains("3/3"), "{text}: {all:?}");
+        }
+        // Havendo número escrito como os outros, é ele.
+        let read = read("U 0071\nONE • EN\n294").unwrap();
+        assert_eq!(read.number.literal.as_deref(), Some("71"));
+    }
+
+    #[test]
+    fn a_number_without_its_fraction_is_loose() {
+        for (text, expected) in [
+            ("197", vec![("197", None)]),
+            ("197/", vec![("197", None)]),
+            ("Coast, Inc. 197/", vec![("197", None)]),
+            ("197/2x9 M", vec![("197", None)]),
+            ("045/ R", vec![("45", None)]),
+            ("197 269 M", vec![("197", Some(269))]),
+            ("197 269M\nELD EN", vec![("197", Some(269))]),
+            ("197 2x9 M", vec![("197", None)]),
+            ("197/269 M", vec![]),
+            ("1-49/", vec![]),
+            ("1 49 350", vec![]),
+            ("14 9/350", vec![]),
+            ("/269 M", vec![]),
+            ("3/", vec![]),
+            ("001 025 T", vec![]),
+            ("2019 Wizards", vec![]),
+            ("197 2019 Wizards", vec![]),
+            ("197 Fulana", vec![]),
+        ] {
+            let loose = loose_numbers(text);
+            let loose = loose.iter().map(|footer| {
+                let number = footer.number.literal.as_deref().unwrap();
+                (number, footer.total)
+            });
+            assert_eq!(loose.collect::<Vec<_>>(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_code_line_of_any_set() {
+        for text in ["XYZ • EN", "XYZ EN", "XYZEN", "0123/280 R\nSOA • PT Fulano"] {
+            assert!(has_code_line(text), "{text}");
+        }
+        for text in [
+            "& 1993-2001 Wizards of the Coast, Inc. 149/350",
+            "Illus. Fulano de Tal",
+            "",
+        ] {
+            assert!(!has_code_line(text), "{text}");
         }
     }
 

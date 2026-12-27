@@ -25,7 +25,7 @@ CREATE TABLE prints (
   number        TEXT NOT NULL,
   card          INTEGER NOT NULL REFERENCES cards (id),
   kind          INTEGER NOT NULL CHECK (kind IN (0, 1, 2, 3)),
-  -- 0 comum, 1 promo, 2 reimpressão com o rodapé da original (The List), 3 o mesmo, sem que se
+  -- 0 comum, também a do campeonato mundial, que traz o rodapé da original; 1 promo, 2 reimpressão com o rodapé da original (The List), 3 o mesmo, sem que se
   -- saiba de qual: conta como possível em todo rodapé da carta
   released_at   INTEGER NOT NULL,        -- AAAAMMDD, ou 0
   langs         INTEGER NOT NULL,        -- um bit por idioma, na ordem de `scan::LANGS`
