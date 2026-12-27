@@ -4284,7 +4284,7 @@ const CSV_HEADER = 'Count,Name,Edition,Collector Number,Condition,Foil,Language,
 const printed = (set, number, name) => ({ ...PRINTS[0], set, collector_number: `${number}`, name, id: `${set === 'tst' ? '3' : '4'}${`${number}`.padStart(7, '0')}-1111-4111-8111-111111111111`, oracle_id: `5${`${number}`.padStart(7, '0')}-1111-4111-8111-111111111111` });
 const CSV_PRINTS = [
   ...['Um', 'Dois', 'Três'].map((name, at) => printed('tst', at + 1, name)),
-  { ...printed('tst', 7, 'Sete'), lang: 'pt' },
+  printed('tst', 4, 'Quatro'), { ...printed('tst', 7, 'Sete'), lang: 'pt' },
   { ...printed('dup', 1, 'Gêmea'), oracle_id: '66666666-1111-4111-8111-111111111111' }, { ...printed('dup', 2, 'Gêmea'), oracle_id: '66666666-1111-4111-8111-111111111111' },
 ];
 /** Roda na página: responde às listas e às buscas por nome, e conta os pedidos. */
@@ -4654,15 +4654,16 @@ const importing = {
     expect('o título não conta', false, await t.run(`${inWindow}.includes('em parte')`));
     await cleanUp(t, 'Um');
   },
+  // As cartas daqui ficam guardadas no aparelho: a "Três" é da prova sem internet.
   'o acabamento, a quantidade e o id que não servem se dizem antes de gravar': async (t) => {
     const idOf = (number) => `30000000`.slice(0, 7) + `${number}-1111-4111-8111-111111111111`;
     await openImport(t);
-    await giveFile(t, csv('calado.csv', '1,Um,tst,1,NM,brilhante,,,', '1 000,Três,tst,3,NM,,,,', '1,Três,tst,3,NM,,,talvez,', '1,Três,tst,3,NM,,,sim,', `1,Dois,,,NM,,,,${idOf(1)}`, `1,Siete,,,NM,,Portuguese,,${idOf(7)}`, '1,Nada,,,NM,,,,39999999-1111-4111-8111-111111111111'));
+    await giveFile(t, csv('calado.csv', '1,Um,tst,1,NM,brilhante,,,', '1 000,Quatro,tst,4,NM,,,,', '1,Quatro,tst,4,NM,,,talvez,', '1,Quatro,tst,4,NM,,,sim,', `1,Dois,,,NM,,,,${idOf(1)}`, `1,Siete,,,NM,,Portuguese,,${idOf(7)}`, '1,Nada,,,NM,,,,39999999-1111-4111-8111-111111111111'));
     await tells(t, 'o acabamento', '1 carta entra como comum: não reconheci o acabamento');
     await tells(t, 'qual', 'Um: "brilhante"');
     await tells(t, 'a proxy', '1 carta entra como real: não reconheci o que diz a coluna de proxy');
-    await tells(t, 'qual', 'Três: "talvez"');
-    await tells(t, 'a quantidade', 'Linha 3: 1 000,Três,tst,3,NM,,,, (a quantidade não é um número de cópias)');
+    await tells(t, 'qual', 'Quatro: "talvez"');
+    await tells(t, 'a quantidade', 'Linha 3: 1 000,Quatro,tst,4,NM,,,, (a quantidade não é um número de cópias)');
     await t.must('Continuar');
     await tells(t, 'o id de outra', 'Dois. O id do arquivo é de outra: Um');
     await tells(t, 'o nome em outro idioma', '1 linha com um nome que não deu para conferir');
@@ -4671,8 +4672,8 @@ const importing = {
     await pressImport(t);
     await t.must('Importar');
     await tells(t, 'o fim', 'Importado em parte');
-    expect('no banco', 'Dois 1 calado, Nada 1 calado, Sete 1 calado tst 7, Três 1 calado proxy tst 3, Três 1 calado tst 3, Um 1 calado tst 1', await t.looks('Um', 'Dois', 'Três', 'Sete', 'Siete', 'Nada'));
-    await cleanUp(t, 'Um', 'Dois', 'Três', 'Sete', 'Siete', 'Nada');
+    expect('no banco', 'Dois 1 calado, Nada 1 calado, Quatro 1 calado proxy tst 4, Quatro 1 calado tst 4, Sete 1 calado tst 7, Um 1 calado tst 1', await t.looks('Um', 'Dois', 'Quatro', 'Sete', 'Siete', 'Nada'));
+    await cleanUp(t, 'Um', 'Dois', 'Quatro', 'Sete', 'Siete', 'Nada');
   },
   'criou o local e não gravou: tentar de novo usa o mesmo local': async (t) => {
     await toGoal(t, csv('mesmo local.csv', '2,Um,tst,1,NM,,,,'));
