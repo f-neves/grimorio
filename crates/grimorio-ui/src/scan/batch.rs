@@ -798,10 +798,13 @@ fn judge(decision: Decision) -> (Option<String>, CardState) {
             };
             (name.filter(|_| is_one), ask(asked, prints))
         }
-        Outcome::AskFinish { prints } => (
-            Some(prints[0].name.clone()),
-            ask(Asked::Finish, prints.to_vec()),
-        ),
+        Outcome::AskFinish { prints } => {
+            let [mut common, foil] = *prints;
+            // A foil tem número à parte: a comum não pode oferecer "Foil" também.
+            common.finishes = vec![CardFinish::Nonfoil];
+            let name = common.name.clone();
+            (Some(name), ask(Asked::Finish, vec![common, foil]))
+        }
         // Só do modo do nome, que esta tela não pede.
         Outcome::EnterCard(card) => (Some(card.name), ask(Asked::Edition, Vec::new())),
         Outcome::AskCard { .. } | Outcome::NoAnswer => (None, CardState::Unread),
