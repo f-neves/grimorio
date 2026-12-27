@@ -376,6 +376,30 @@ const STEPS = {
     await shot('encerrado-e-reaberto');
     noErrors();
   },
+  // Sai daqui quando o aplicativo tiver o leitor e a entrada no menu.
+  'o endereço /camera não abre a tela da câmera': async () => {
+    const isMissing = `[...document.querySelectorAll('h1')].some((title) => title.textContent === 'Página não encontrada')`;
+    const check = async (how) => {
+      await until(`${how}, não disse "Página não encontrada"`, () => page.run(`location.pathname === '/camera' && ${isMissing}`));
+      // O tempo de um pedaço chegar e trocar a tela.
+      await sleep(2000);
+      const [stays, parts] = await page.run(`[location.pathname === '/camera' && ${isMissing},
+        performance.getEntriesByType('resource').map(({ name }) => name).filter((name) => name.includes('split-scan'))]`);
+      if (!stays) throw new Error(`${how}, a tela mudou: ${await page.run('document.body.innerText')}`);
+      if (parts.length) throw new Error(`${how}, a página pediu o pedaço da câmera: ${parts.join(', ')}`);
+    };
+    const links = await page.run(`document.querySelectorAll('a[href*="camera"]').length`);
+    if (links) throw new Error('há uma entrada para /camera na tela Decks');
+    await page.run(`history.pushState(null, '', '/camera'); dispatchEvent(new PopStateEvent('popstate'))`);
+    await check('pelo endereço');
+    await page.run(`window.isOld = true; setTimeout(() => location.reload())`);
+    await until('a página não recarregou', () => page.run(`!window.isOld && !!document.querySelector('h1')`).catch(() => false));
+    await check('recarregado');
+    await shot('camera-nao-abre');
+    noErrors();
+    await page.run(`history.pushState(null, '', '/'); dispatchEvent(new PopStateEvent('popstate'))`);
+    await shows('Segundo');
+  },
 };
 
 if (options.length) {
