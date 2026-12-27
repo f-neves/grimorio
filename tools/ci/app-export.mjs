@@ -13,7 +13,7 @@ import * as device from './app-device.mjs';
 import * as files from './app-files.mjs';
 import { fakeNet } from './app-net.mjs';
 import {
-  HOME, RHYTHMS, SETTLES, SHELF, aim, bring, calibrate, counted, enter, heading, isTyping, makeFile, nameOf, named, openCard, openSteps, opensCalm, reaches, restoring, said, same, select, showShelves, touchButton, turn, windows,
+  BAR, HOME, RHYTHMS, SETTLES, SHELF, aim, bring, calibrate, counted, enter, heading, isTyping, makeFile, nameOf, named, openCard, openSteps, opensCalm, reaches, restoring, said, same, select, showShelves, touchButton, turn, windows,
 } from './app-owned.mjs';
 import { CARD, DOWNLOADS, accept, cardHolds, ejectCard, fillCard, freeOnCard, insertCard, isOnCard, isOpen, listing, onCard, read, sum } from './app-saveas.mjs';
 
@@ -72,7 +72,8 @@ const text = (rows) =>
   rows.map((row) => [
     row.quantity, row.title ?? row.name, row.code && `(${row.code.toUpperCase()}) ${row.number}`, row.finish !== 'nonfoil' && `[${row.finish}]`, row.condition !== 'NM' && `{${row.condition}}`, row.proxy && '[P]',
   ].filter(Boolean).join(' ')).join('\n');
-const FORMATS = [['CSV, com vírgula', 'csv', csv(',')], ['CSV, com ponto e vírgula (Excel)', 'csv', csv(';')], ['Texto, uma carta por linha', 'txt', text]];
+/** Como a lista o chama, o fim do nome do arquivo, o que se escreve, e como a resposta o chama. */
+const FORMATS = [['CSV, com vírgula', 'csv', csv(','), 'CSV com vírgula'], ['CSV, com ponto e vírgula (Excel)', 'csv', csv(';'), 'CSV com ponto e vírgula'], ['Texto, uma carta por linha', 'txt', text, 'texto']];
 const [COMMA] = FORMATS;
 const WHOLE = 'Toda a coleção';
 
@@ -89,7 +90,8 @@ const tells = (words) => until(`a janela não disse "${words}"`, async () => {
   return true;
 }, 60_000);
 /** O que ela diz de um arquivo: o nome é o que a página sugeriu, e não o que o seletor gravou. */
-const about = (phrase, name) => `${phrase} Nome sugerido: ${name}.`;
+const about = (phrase, name, format = COMMA) => `${phrase} Formato: ${format[3]}. Nome sugerido: ${name}.`;
+const savingWords = (name) => `${about('Salvando o arquivo.', name)} Se você fechar esta janela, a gravação continua.`;
 /** O que ela diz de um lugar antes de exportar. */
 const sizeOf = (rows) => {
   const count = (kind) => rows.filter(({ proxy }) => !!proxy === kind).reduce((all, { quantity }) => all + quantity, 0);
@@ -136,7 +138,8 @@ function landed(name, wanted) {
   throw new Error(`${name} tem ${found.length} bytes, e devia ter ${Buffer.from(wanted).length}. Linha ${at + 1}: ${JSON.stringify(has[at])}, e devia ser ${JSON.stringify(needs[at])}`);
 }
 /** Com a janela aberta num lugar: escolhe o formato, salva em Downloads e confere o arquivo. */
-async function saves(place, [label, end, write]) {
+async function saves(place, format) {
+  const [label, end, write] = format;
   const rows = lines(place === WHOLE ? undefined : place === 'Sem local' ? null : place);
   await select('Formato', label);
   await tells(sizeOf(rows));
@@ -145,7 +148,7 @@ async function saves(place, [label, end, write]) {
   const name = fileOf(place, end);
   await press();
   await accept();
-  await tells(about(SAVED, name));
+  await tells(about(SAVED, name, format));
   landed(name, write(rows));
   return rows.length;
 }
@@ -329,7 +332,8 @@ await prove(out, apart({
     const ready = Date.now() - opened;
     await sleep(SETTLES);
     const notes = [];
-    for (const [label, end, write] of FORMATS) {
+    for (const format of FORMATS) {
+      const [label, end, write] = format;
       await select('Formato', label);
       await tells(sizeOf(rows));
       clean();
@@ -340,7 +344,7 @@ await prove(out, apart({
       await accept();
       // O `accept` espera 700 ms depois do toque.
       const chosen = Date.now();
-      await tells(about(SAVED, name));
+      await tells(about(SAVED, name, format));
       const wanted = write(rows);
       landed(name, wanted);
       notes.push(`${label}: ${Buffer.from(wanted).length} bytes, seletor em ${picking} ms, "${SAVED}" até ${Date.now() - chosen + 700} ms depois do "Salvar"`);
@@ -365,6 +369,7 @@ await prove(out, apart({
     const seen = [];
     const note = async (when) => seen.push(`${when}: "${await word()}", botão "${await label()}"`);
     await note('gravando');
+    same('gravando, o botão de sair', (await run(`document.querySelector('dialog[open] .dialog-buttons button').innerText.trim()`)).toLowerCase(), 'fechar');
     const first = await word();
     if (!(await isSaving())) throw new device.Unproven(`a gravação acabou antes da troca. ${seen.join('. ')}`);
     await select('O que exportar', SHELF);
@@ -381,7 +386,7 @@ await prove(out, apart({
     console.log(`  ${seen.join('. ')}`);
     const there = adb('exec-out', `su 0 cat '/data/data/ensaio.nuvem/files/lenta-${name}'`);
     if (sum(there) !== sum(Buffer.from(COMMA[2](all)))) throw new Error(`o arquivo pedido tem ${there.length} bytes, e não é a coleção inteira em CSV. ${root('ls -l /data/data/ensaio.nuvem/files')}`);
-    const saving = about('Salvando o arquivo.', name);
+    const saving = savingWords(name);
     same('gravando, a janela', first, saving);
     same('gravando, e com outra escolha, a janela', during, saving);
     same('gravado, a janela', await word(), `${about(SAVED, name)} ${sizeOf(few)}`);
@@ -391,9 +396,33 @@ await prove(out, apart({
     const next = fileOf(SHELF, 'txt');
     await press();
     await accept();
-    await tells(about(SAVED, next));
+    await tells(about(SAVED, next, FORMATS[2]));
     landed(next, text(few));
     return seen.join('. ');
+  },
+  'fechar a janela enquanto o Android grava: o arquivo sai inteiro, e a barra diz': async () => {
+    await fromShelves();
+    await openWindow();
+    const all = lines();
+    await tells(sizeOf(all));
+    root('rm -f /data/data/ensaio.nuvem/files/lenta-*');
+    const name = fileOf(WHOLE, 'csv');
+    await press();
+    await accept(/^Nuvem lenta$/);
+    await until('o aplicativo não voltou', files.isFront, 10_000);
+    await tells(savingWords(name));
+    await touchButton('Fechar');
+    await until('a janela não fechou', async () => !(await dialogs()), 5_000);
+    if ((await run(BAR)).includes(SAVED)) throw new device.Unproven('a gravação acabou antes de a janela fechar');
+    await until('a barra não disse que salvou', async () => {
+      const bar = await run(BAR);
+      if (bar !== about(SAVED, name)) throw new Error(`diz "${bar}"`);
+      return true;
+    }, 40_000);
+    await shot('fechada-gravou');
+    const there = adb('exec-out', `su 0 cat '/data/data/ensaio.nuvem/files/lenta-${name}'`);
+    if (sum(there) !== sum(Buffer.from(COMMA[2](all)))) throw new Error(`o arquivo tem ${there.length} bytes, e não é a coleção inteira em CSV`);
+    same('as janelas', await dialogs(), 0);
   },
   'cartão de memória: grava inteiro, e o cheio diz que falta espaço': async () => {
     try {
@@ -415,7 +444,7 @@ await prove(out, apart({
       const copy = `${name.slice(0, -4)} (1).csv`;
       const verdict = await until('a janela não disse o que houve', async () => {
         const now = await word();
-        return [SAVED, FULL].find((words) => now === about(words, name));
+        return [SAVED, FULL].find((words) => now === about(words, name, FORMATS[1]));
       }, 60_000);
       await shot('cartao-cheio');
       if (verdict === SAVED) {
