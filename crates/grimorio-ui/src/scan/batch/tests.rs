@@ -248,7 +248,8 @@ fn a_doubt_after_the_same_name_may_be_the_same_card() {
 #[test]
 fn the_reader_counts_from_one() {
     let mut batch = opened();
-    batch.decide(1, enter("Raposa", "146"));
+    // A última de antes ficou sem leitura: o zero cairia nela.
+    batch.decide(1, decision(Outcome::NoAnswer));
     save(&mut batch, 1);
     batch.start_count();
     assert_eq!(batch.named(0, "Coruja".to_owned()), None);
