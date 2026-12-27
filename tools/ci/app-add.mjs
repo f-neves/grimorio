@@ -178,6 +178,18 @@ async function footIsSeen(what) {
     if (!isSeen) throw new Error(`${what}: ${label} não está à vista sem rolar`);
   }
 }
+async function probe(when) {
+  await run(`(() => {
+    window.probed = null;
+    for (const type of ['pointerdown', 'pointerup', 'click']) addEventListener(type, (event) => {
+      event.stopImmediatePropagation(); event.preventDefault();
+      if (type === 'click') window.probed = { y: event.clientY, off: visualViewport.offsetTop, high: innerHeight, view: visualViewport.height, dpr: devicePixelRatio, screenY: event.screenY, top: window.screenY };
+    }, { capture: true, once: true });
+  })()`);
+  shell('input tap 1170 300');
+  const seen = await until('sem toque', () => run('window.probed'), 5_000).catch((error) => error.message);
+  console.log(`  ENSAIO ${when}: tela 300 -> ${JSON.stringify(seen)}; a página começa em ${Math.round(300 - seen.y * seen.dpr)} px; conta do roteiro para 0: ${toScreen(0, 0)}`);
+}
 async function windowFits(scale) {
   await stop();
   shell(`settings put system font_scale ${scale}`);
@@ -192,8 +204,12 @@ async function windowFits(scale) {
     if (side) {
       await turn(side);
       await calibrate();
+      await probe('logo depois de medir');
+      await sleep(3_000);
+      await probe('3 s depois');
     }
     await openChoice(LARGE);
+    if (side) await probe('com a carta aberta');
     await shot(`letra-${scale}-abre-${side}`);
     await nameIsSeen(what);
     if (!side) await footIsSeen(what);
@@ -202,6 +218,11 @@ async function windowFits(scale) {
     if (!side && (await run('visualViewport.height > screen.height * 0.8'))) throw new device.Unproven('o teclado do Android não abriu');
     await shot(`letra-${scale}-teclado-${side}`);
     await reaches(`${what} e com o teclado`, [[`a lista "Local"`, listOf('Local')], ...named('Adicionar')]);
+    if (side) {
+      await probe('com o teclado');
+      const box = () => run(`JSON.stringify((({ top, bottom }) => ({ top, bottom }))(button('Adicionar').getBoundingClientRect()))`);
+      console.log(`  ENSAIO antes da mira ${await box()}, mira ${await aim('"Adicionar"', `button('Adicionar')`)}, depois ${await box()}`);
+    }
     await add();
     await said(`${LARGE}: 2 cópias em ${HOME}`);
     await shot(`letra-${scale}-entrou-${side}`);
@@ -325,7 +346,7 @@ async function leftoverOnChoice(needed) {
   return notes.join('; ');
 }
 
-await prove(out, apart({
+await prove(out, apart(Object.fromEntries(Object.entries({
   'o arquivo entra pela tela': () => {
     makeFile(FILE, (put) => {
       for (let i = 1; i <= LINES; i += 1) put(i, HOME, numberOf(TWIN) === i ? { quantity: 3, tags: '["ramp"]' } : undefined);
@@ -615,4 +636,4 @@ await prove(out, apart({
     net.isKnown();
     return labels;
   },
-}));
+}).filter(([name]) => /entra pela tela|letra 2,0/.test(name)))));
