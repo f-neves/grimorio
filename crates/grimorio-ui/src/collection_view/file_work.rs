@@ -271,7 +271,7 @@ impl Draft {
         let (mime, extension) = format.kind();
         let name = file_name(&name, &today(), extension);
         self.fate.set(Fate::Saving(name.clone()));
-        send(self, name, mime, format.write(&lines.cards));
+        send(&self, name, mime, format.write(&lines.cards));
         self.sent.set_value(Some((format, lines)));
     }
 
@@ -412,7 +412,7 @@ pub(crate) fn file_work(work: FileWork) -> AnyView {
 
 /// Entrega o arquivo, e diz o que houve com ele, seja o que for que a janela mostre então. Se ela
 /// já fechou, só diz que não deu certo.
-fn send(draft: Draft, name: String, mime: &'static str, text: String) {
+fn send(draft: &Draft, name: String, mime: &'static str, text: String) {
     let failure = expect_context::<Notices>().failure;
     let save = expect_context::<Saver>().0.get_value();
     let (fate, saved) = (draft.fate, draft.access.advice.saved);
