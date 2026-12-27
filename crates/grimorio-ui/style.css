@@ -2003,7 +2003,7 @@ body:has(dialog[open]) .shell-notices {
   flex-direction: column;
   gap: var(--space-sm);
   margin: 0;
-  padding-left: var(--space-lg);
+  padding-left: max(var(--space-lg), 1.3em);
 }
 
 .backup-choices {
@@ -2421,6 +2421,31 @@ body:has(dialog[open]) .shell-notices {
     margin: auto;
     border: 1px solid var(--color-border-gold);
     border-radius: var(--radius-lg);
+  }
+}
+
+/* Deitado, com o teclado do celular aberto, sobram uns 150 px: a janela usa todos e rola inteira.
+   O alto da busca, preso, cobriria as cartas achadas, e o "Cancelar" de "Mover", os locais. */
+@media (max-height: 400px) {
+  .dialog {
+    max-height: 100vh;
+    max-height: 100dvh;
+  }
+
+  .full {
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  .search-head,
+  .places + .button {
+    position: static;
+  }
+
+  /* Sem nada preso, o que recebe o foco não precisa de folga. */
+  .full .card-open,
+  .found-cards > .button {
+    scroll-margin: 0;
   }
 }
 
