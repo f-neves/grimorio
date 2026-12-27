@@ -1202,7 +1202,6 @@ mod tests {
         }
     }
 
-    /// Sem coluna de quantidade não há título, e o que não se lê é dito.
     #[test]
     fn the_old_list_is_told_by_its_header() {
         for (header, is_old) in [
@@ -1223,6 +1222,7 @@ mod tests {
         assert!(!new.is_old_list);
     }
 
+    /// Sem coluna de quantidade não há título, e o que não se lê é dito.
     #[test]
     fn columns_that_are_not_read_are_told() {
         let parsed = parse_collection_csv("Carta;Quantia;Local\nOpt;3;Caixa\nIlha;;\n").unwrap();

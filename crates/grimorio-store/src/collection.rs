@@ -1047,13 +1047,9 @@ fn insert(conn: &Connection, line: &Line) -> Outcome<CollectionCardId> {
     .map_err(failed)
 }
 
-/// Se a coleção já tem a linha em que esta entraria.
-pub(crate) fn has_line(
-    conn: &Connection,
-    owned: &ImportOwned,
-    place: Option<&LocationId>,
-) -> Outcome<bool> {
-    Ok(find_line(conn, &as_line(owned, place))?.is_some())
+/// Se a coleção já tem esta carta, em qualquer local.
+pub(crate) fn has_owned(conn: &Connection, owned: &ImportOwned) -> Outcome<bool> {
+    has_card(conn, &as_line(owned, None))
 }
 
 /// Uma linha do aplicativo antigo. A impressão entra só com o id: a ficha dela

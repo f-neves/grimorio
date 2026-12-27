@@ -1,7 +1,6 @@
 //! A trava de quem traz decks e coleção de fora. O que vem se soma ao que há: se o banco já
 //! tem as mesmas cartas, por qualquer caminho, a coleção dobraria sem o usuário saber.
 
-use grimorio_core::collection::LocationId;
 use grimorio_core::import::{ImportChoice, ImportConfirmation, ImportContent, ImportOverlap};
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension};
@@ -39,22 +38,15 @@ pub(crate) fn confirmation(conn: &Connection, content: &str) -> Outcome<ImportCo
     Ok(ImportConfirmation::new(content, &state))
 }
 
-/// Quanto do que vem já está no banco, venha de onde vier.
+/// Quanto do que vem já está no banco, venha de onde vier e em qualquer local.
 pub(crate) fn overlap(conn: &Connection, content: &ImportContent) -> Outcome<ImportOverlap> {
     let taken = decks::names(conn)?;
     let mut overlap = ImportOverlap::default();
     for deck in content.decks.iter().filter(|deck| deck.into.is_none()) {
         overlap.decks += u32::from(taken.contains(&normalize_name(&deck.name)));
     }
-    let places: Vec<Option<LocationId>> = content
-        .locations
-        .iter()
-        .map(|place| collection::named_location(conn, &place.name))
-        .collect::<Outcome<_>>()?;
     for owned in &content.collection {
-        let place = owned.location.map(|at| places[at].as_ref());
-        // Num local que não existe aqui não há linha nenhuma.
-        if place != Some(None) && collection::has_line(conn, owned, place.flatten())? {
+        if collection::has_owned(conn, owned)? {
             overlap.add(owned);
         }
     }
