@@ -462,6 +462,30 @@ fn the_star_read_with_a_doubt_asks_the_finish_after_the_edition() {
 }
 
 #[test]
+fn another_edition_asks_the_finish_again() {
+    let mut batch = opened();
+    let mut starred = enter("Raposa", "146");
+    starred.maybe_foil = true;
+    batch.decide(1, starred);
+    let other = |finishes: &[CardFinish]| {
+        let mut print = print("Raposa", "149");
+        print.finishes = finishes.to_vec();
+        let question = super::question(Asked::Edition, vec![print]);
+        choices(&question).remove(0)
+    };
+    // A estrela lida vale para a edição que a pessoa escolheu.
+    batch.pick(1, other(&[CardFinish::Nonfoil, CardFinish::Foil]));
+    assert_eq!(asked(&batch, 1), Some(&Asked::Finish));
+    pick(&mut batch, 1, 1);
+    let finish = batch.get(1).and_then(|entry| entry.entered());
+    assert_eq!(finish.map(|entered| entered.finish), Some(CardFinish::Foil));
+    // Sem a comum, não há acabamento que se suponha.
+    batch.decide(2, doubt("Coruja"));
+    batch.pick(2, other(&[CardFinish::Foil, CardFinish::Etched]));
+    assert_eq!(asked(&batch, 2), Some(&Asked::Finish));
+}
+
+#[test]
 fn a_card_that_was_not_read_may_be_read_later() {
     let mut batch = opened();
     batch.decide(1, decision(Outcome::NoAnswer));

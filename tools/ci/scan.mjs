@@ -366,6 +366,15 @@ const CASES = {
     await t.says('✓ Entrou. ABC 301 · 2009 · comum · 2 cópias');
     const { state, auto, copies } = await t.card(1);
     same('a correção', [state.In.print.number, auto.print.number, copies], ['301', '146', 2]);
+    // O acabamento também se corrige, e a edição nova fica com ele.
+    await t.tap('Corrigir');
+    await t.tap('É foil');
+    await t.says('✓ Entrou. ABC 301 · 2009 · foil · 2 cópias');
+    await t.tap('Corrigir');
+    await t.until('as edições', `document.querySelectorAll('.scan-option').length === 4`);
+    await sleep(SETTLED);
+    await t.quick(`document.querySelectorAll('.scan-option')[1]`);
+    await t.says('✓ Entrou. ABC 149 · 2009 · foil · 2 cópias');
     // De uma dúvida: a certa não estava entre as três.
     await t.start();
     await t.read({ leu: 2, decisao: enter('Ponte Antiga', '201') }, { leu: 3, decisao: doubt('Raposa do Vale', '146', '149') });

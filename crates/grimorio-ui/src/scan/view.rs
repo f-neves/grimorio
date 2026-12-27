@@ -62,13 +62,17 @@ pub(super) fn year(print: &Print) -> &str {
     print.released_at.get(..4).unwrap_or_default()
 }
 
-/// "ABC 146 · 2009 · comum".
-fn detail(entered: &Entered) -> String {
-    let finish = match entered.finish {
+pub(super) fn finish_name(finish: CardFinish) -> &'static str {
+    match finish {
         CardFinish::Nonfoil => "comum",
         CardFinish::Foil => "foil",
         CardFinish::Etched => "etched",
-    };
+    }
+}
+
+/// "ABC 146 · 2009 · comum".
+fn detail(entered: &Entered) -> String {
+    let finish = finish_name(entered.finish);
     // O inglês, que é o comum, não se diz.
     let lang = entered.lang.as_deref().filter(|lang| *lang != ENGLISH);
     let lang = lang.map_or_default(lang_name);

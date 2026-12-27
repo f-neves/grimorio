@@ -506,14 +506,22 @@ impl Batch {
         };
         entry.is_provisional = false;
         entry.name = Some(entered.print.name.clone());
-        let is_starred = entry.question().is_some_and(|question| {
-            question.maybe_foil && matches!(question.asked, Asked::Edition | Asked::Token)
+        let finishes = finishes(&entered.print);
+        let is_common = finishes.contains(&CardFinish::Nonfoil);
+        let is_open = entry.question().is_some_and(|question| {
+            // Foi o acabamento que a pessoa acabou de dizer?
+            let is_said = question.asked == Asked::Finish
+                && question
+                    .prints
+                    .iter()
+                    .any(|print| is_same_print(print, &entered.print));
+            !is_said && (question.maybe_foil || !is_common)
         });
-        if is_starred && finishes(&entered.print).len() > 1 {
+        if is_open && finishes.len() > 1 {
             // Falta a outra metade: a estrela lida não se cala.
             let mut finish = question(Asked::Finish, vec![entered.print]);
             finish.lang = entered.lang;
-            finish.maybe_foil = true;
+            finish.maybe_foil = entry.question().is_some_and(|old| old.maybe_foil);
             entry.state = Some(CardState::Ask(finish));
             return;
         }
@@ -683,6 +691,17 @@ fn finishes(print: &Print) -> Vec<CardFinish> {
 fn has_lang(print: &Print, lang: &str) -> bool {
     let mut langs = print.langs.iter();
     lang == ENGLISH || langs.any(|known| known.lang == lang && known.id.is_some())
+}
+
+/// Os outros acabamentos em que esta mesma impressão saiu.
+pub(super) fn other_finishes(entered: &Entered) -> Vec<Entered> {
+    let others = finishes(&entered.print).into_iter();
+    let others = others.filter(|finish| *finish != entered.finish);
+    let others = others.map(|finish| Entered {
+        finish,
+        ..entered.clone()
+    });
+    others.collect()
 }
 
 /// O que cada opção da pergunta grava. A que não se conhece no idioma lido vai em inglês, e a tela

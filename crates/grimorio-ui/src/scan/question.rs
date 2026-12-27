@@ -8,9 +8,9 @@ use leptos::prelude::*;
 
 use super::{
     Asked, Entered, Out, Question,
-    batch::{Block, ENGLISH, choices},
+    batch::{Block, ENGLISH, choices, other_finishes},
     steady::{Act, steady, steady_button},
-    view::{Desk, code, lang_name, year},
+    view::{Desk, code, finish_name, lang_name, year},
 };
 use crate::images::{SMALL, card_image};
 
@@ -34,8 +34,8 @@ pub(super) struct Shown {
 enum What {
     Ask(Question),
     Block(Block),
-    /// Com o idioma lido, que passa para a edição escolhida.
-    Wide(Wide, Option<String>),
+    /// Com o idioma lido, que passa para a edição escolhida, e o que já entrou.
+    Wide(Wide, Option<String>, Option<Entered>),
 }
 
 pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
@@ -51,7 +51,7 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
             return Some(Shown {
                 no: wide.no,
                 name: entry.name.clone(),
-                what: What::Wide(wide, lang),
+                what: What::Wide(wide, lang, entry.entered().cloned()),
             });
         }
         let entry = batch.get(batch.asking()?)?;
@@ -113,7 +113,7 @@ pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
     let Shown { no, name, what } = shown;
     match what {
         What::Block(block) => blocked(desk, no, name, block),
-        What::Wide(wide, lang) => every_print(desk, name, wide, lang),
+        What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_ref()),
         What::Ask(asked) => match asked.asked {
             Asked::Again { times } => again(desk, no, name, times),
             Asked::Finish => finish(desk, no, name, &asked),
@@ -257,10 +257,23 @@ fn edition(desk: Desk, no: u64, name: Option<&str>, asked: &Question) -> AnyView
     frame(title, text.into_any(), options.into_any(), buttons)
 }
 
-fn every_print(desk: Desk, name: Option<String>, wide: Wide, lang: Option<String>) -> AnyView {
+fn every_print(
+    desk: Desk,
+    name: Option<String>,
+    wide: Wide,
+    lang: Option<String>,
+    entered: Option<&Entered>,
+) -> AnyView {
     let Wide { no, found } = wide;
     let title = format!("{}: todas as edições", named(name));
     let mut buttons = vec![button(desk, no, Act::Back, None)];
+    let finish = entered.map(|entered| entered.finish);
+    // A edição está certa, e o acabamento não.
+    let others = entered.map_or_default(other_finishes);
+    buttons.extend(others.into_iter().map(|other| {
+        let label = format!("É {}", finish_name(other.finish));
+        button(desk, no, Act::Pick(Box::new(other)), Some(label))
+    }));
     let (text, options) = match found {
         None => ("Procurando…".to_owned(), ().into_any()),
         Some(Err(why)) => {
@@ -282,7 +295,15 @@ fn every_print(desk: Desk, name: Option<String>, wide: Wide, lang: Option<String
                 maybe_foil: false,
                 maybe_same: false,
             };
-            let choices = choices(&asked);
+            let mut choices = choices(&asked);
+            // Trocar a edição não troca o acabamento, se a outra também saiu nele.
+            for choice in &mut choices {
+                if let Some(finish) = finish
+                    && choice.print.finishes.contains(&finish)
+                {
+                    choice.finish = finish;
+                }
+            }
             let note = in_english(&asked, &choices);
             (
                 note.unwrap_or_else(|| "Toque na sua.".to_owned()),
