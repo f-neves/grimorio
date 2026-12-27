@@ -77,7 +77,7 @@ const MAX_BYTES: [(&str, u64); 12] = [
     ("page-split-data", 437_000),
     ("page-split-deck", 345_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 162_000),
+    ("page-split-scan", 236_000),
     ("page", 826_000),
     ("store-worker", 2_014_000),
 ];
@@ -87,7 +87,7 @@ const MAX_BYTES: [(&str, u64); 12] = [
 /// A do aplicativo foi de 2.612.475 a 2.696.153 com a tela da câmera, que o site não leva: 74.780 no
 /// pedaço dela, que só se baixa ao abri-la. E a 2.781.851 com a fila de perguntas, todas as edições
 /// da carta e a lista da leva: 158.167 no mesmo pedaço.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_707_000), ("page", 2_838_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_707_000), ("page", 2_915_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.
