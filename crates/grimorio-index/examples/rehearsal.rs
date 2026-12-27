@@ -18,8 +18,8 @@ use std::thread;
 use std::time::Instant;
 
 use grimorio_core::scan::{
-    CardNo, CardReading, Decision, FrameText, Limits, Outcome, PATIENCE_MS, Print, PrintKind,
-    ScanIndex, ScanMode, TextLine, Why,
+    CardNo, CardReading, Decision, FrameText, Limits, Moment, Outcome, PATIENCE_MS, Print,
+    PrintKind, ScanIndex, ScanMode, TextLine, Why,
 };
 use grimorio_store::{CardFolder, PrintFile};
 use rusqlite::{Connection, OpenFlags};
@@ -68,6 +68,8 @@ struct Text {
     number: String,
     /// Só de 2014 a 2022, e antes disso.
     total: Option<String>,
+    /// O índice sabe o total. Senão, o de cima é inventado.
+    has_total: bool,
     /// Vazio antes de 2014.
     code: String,
     lang: &'static str,
@@ -93,6 +95,7 @@ impl Text {
                 format!("{digits:0>3}")
             },
             total: (!has_four).then(|| format!("{total:0>3}")),
+            has_total: print.printed_total.is_some(),
             code: if date >= WITH_CODE {
                 print.printed_set.to_uppercase()
             } else {
@@ -169,11 +172,15 @@ enum Damage {
     Token,
     TokenWithoutLetter,
     TokenWithoutFooter,
+    NameOnly,
+    Bare,
+    BareChanged,
+    BareTwoChanged,
 }
 
 use Damage as D;
 
-const DAMAGES: [(Damage, &str); 42] = [
+const DAMAGES: [(Damage, &str); 46] = [
     (D::None, "nenhum"),
     (D::NumberChanged, "número: um sinal trocado"),
     (D::NumberLost, "número: um sinal perdido"),
@@ -243,6 +250,10 @@ const DAMAGES: [(Damage, &str); 42] = [
     (D::Token, "ficha igual à carta"),
     (D::TokenWithoutLetter, "ficha igual à carta, sem o T"),
     (D::TokenWithoutFooter, "ficha igual à carta, sem o rodapé"),
+    (D::NameOnly, "só o nome"),
+    (D::Bare, "três algarismos sozinhos"),
+    (D::BareChanged, "três algarismos sozinhos: um trocado"),
+    (D::BareTwoChanged, "três algarismos sozinhos: dois trocados"),
 ];
 
 /// O que está na câmera.
@@ -488,7 +499,20 @@ fn shots(
             all[0] = gone(all[0].clone());
             lines(all)
         }
-        D::TokenWithoutFooter => vec![(right.name.clone(), Vec::new())],
+        D::TokenWithoutFooter | D::NameOnly => vec![(right.name.clone(), Vec::new())],
+        D::Bare | D::BareChanged | D::BareTwoChanged => {
+            // Só onde a edição não traz total, de 2014 a 2022.
+            let is_bare = !right.has_total && right.total.is_some() && !right.code.is_empty();
+            if !is_bare || right.number.len() != 3 {
+                return None;
+            }
+            let number = match damage {
+                D::BareChanged => changed(&right.number, DIGITS, dice),
+                D::BareTwoChanged => two_changed(&right.number, dice),
+                _ => right.number.clone(),
+            };
+            lines(vec![right.lines()[1].clone(), number])
+        }
     })
 }
 
@@ -540,7 +564,22 @@ impl Tally {
     }
 }
 
-type Tallies = BTreeMap<(bool, Damage), Tally>;
+type Tallies = BTreeMap<(Way, Damage), Tally>;
+
+/// O modo, e a promessa.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Way {
+    Printing,
+    /// Com a promessa de que não há promo nem The List. Elas ficam de fora do ensaio.
+    Promised,
+    Name,
+}
+
+const WAYS: [(Way, &str); 3] = [
+    (Way::Printing, "Modo da impressão"),
+    (Way::Promised, "Modo da impressão, com a promessa"),
+    (Way::Name, "Modo do nome"),
+];
 
 /// Por que se pergunta sem estrago nenhum, e quantas impressões de cada época.
 type Reasons = BTreeMap<String, [u32; 3]>;
@@ -556,9 +595,6 @@ fn reason(print: &Print, decision: &Decision, index: &PrintFile) -> Result<&'sta
     if matches!(decision.outcome, Outcome::Enter(_)) {
         return Ok("entrou");
     }
-    if era(print) == 0 {
-        return Ok("o rodapé não traz o código da edição");
-    }
     Ok(match decision.why {
         Why::TwinPrintings => {
             let twins = index.at(&print.printed_set, &print.printed_number)?;
@@ -570,6 +606,7 @@ fn reason(print: &Print, decision: &Decision, index: &PrintFile) -> Result<&'sta
                 (false, false) => "mesmo rodapé: outra versão comum",
             }
         }
+        Why::TwinFinishes => "só falta dizer se é foil",
         Why::NearPrinting => "outra impressão da carta a um sinal",
         Why::TokenFooter => "ficha igual",
         Why::SeveralCards => "nome de mais de uma carta",
@@ -624,16 +661,19 @@ fn rehearse(
                 for (seq, shot) in (0..).zip(&shots) {
                     reading.push(&frame(seq, shot), index);
                 }
-                for mode in [ScanMode::Printing, ScanMode::Name] {
-                    let decision = decide(&reading, index, mode, false)?;
-                    let tally = all.entry((mode == ScanMode::Name, damage)).or_default();
+                for (way, _) in WAYS {
+                    if way == Way::Promised && print.kind != PrintKind::Regular {
+                        continue;
+                    }
+                    let decision = decide(&reading, index, way)?;
+                    let tally = all.entry((way, damage)).or_default();
                     count(tally, &decision, damage.truth(), print, &shots);
-                    if (mode, damage) == (ScanMode::Printing, D::None) {
+                    if (way, damage) == (Way::Printing, D::None) {
                         let mut add = |reason: &str| {
                             reasons.entry(reason.to_owned()).or_default()[era(print)] += 1;
                         };
                         add(reason(print, &decision, index)?);
-                        let promised = decide(&reading, index, mode, true)?;
+                        let promised = decide(&reading, index, Way::Promised)?;
                         if matches!(promised.outcome, Outcome::Enter(_)) {
                             add(PROMISED);
                         }
@@ -649,19 +689,22 @@ fn rehearse(
 const PROMISED: &str = "(entrariam, com a promessa de que na pilha não há promo nem The List)";
 
 /// Depois da espera: a resposta que a pessoa vê.
-fn decide(
-    reading: &CardReading,
-    index: &PrintFile,
-    mode: ScanMode,
-    no_promos: bool,
-) -> Result<Decision, Failure> {
+fn decide(reading: &CardReading, index: &PrintFile, way: Way) -> Result<Decision, Failure> {
     let limits = Limits {
-        mode,
+        mode: if way == Way::Name {
+            ScanMode::Name
+        } else {
+            ScanMode::Printing
+        },
         set: None,
-        no_promos,
+        no_promos: way == Way::Promised,
+        finish: None,
         patience_ms: PATIENCE_MS,
     };
-    Ok(reading.decide(10_000, index, &limits, &[])?)
+    // Índice do dia: o que o velho erra não se vê aqui.
+    let today = index.updated_at();
+    let now = Moment { ms: 10_000, today };
+    Ok(reading.decide(now, index, &limits, &[])?)
 }
 
 fn count(tally: &mut Tally, decision: &Decision, truth: Truth, right: &Print, shots: &[Shot]) {
@@ -676,6 +719,7 @@ fn count(tally: &mut Tally, decision: &Decision, truth: Truth, right: &Print, sh
         ),
         Outcome::EnterCard(card) => (card.card == right.card, Some((&card.name, "", ""))),
         Outcome::AskPrint { prints, .. } => (prints.iter().any(is_right), None),
+        Outcome::AskFinish { prints } => (prints.iter().any(is_right), None),
         Outcome::AskCard { cards, .. } => (cards.iter().any(|card| card.card == right.card), None),
         Outcome::NoAnswer => {
             tally.silent += 1;
@@ -734,14 +778,14 @@ fn percent(part: u32, whole: u32) -> String {
 }
 
 fn show(all: &Tallies) {
-    for (is_name, title) in [(false, "Modo da impressão"), (true, "Modo do nome")] {
+    for (way, title) in WAYS {
         println!("\n## {title}\n");
         println!(
             "| Estrago | Ensaios | Entrou certo | Perguntou, com a certa | Perguntou, sem a certa | Sem resposta | Entrou errado |"
         );
         println!("|---|---|---|---|---|---|---|");
         let tallies = DAMAGES.iter().filter_map(|(damage, label)| {
-            let tally = all.get(&(is_name, *damage))?;
+            let tally = all.get(&(way, *damage))?;
             Some((label, tally))
         });
         for (label, tally) in tallies.clone() {

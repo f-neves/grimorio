@@ -1,9 +1,11 @@
 //! Que carta a câmera está vendo, pelo texto que o leitor tirou dela.
 //!
 //! A carta só entra sem perguntar quando o código e o número do rodapé, lidos sem trocar nenhum
-//! sinal, são os de uma impressão da carta do nome lido e não sobra outra possível. Repetir a
-//! leitura não prova nada. Imagem nunca chega aqui.
+//! sinal, são os de uma impressão da carta do nome lido e não sobra outra possível. A que não
+//! traz o código, até julho de 2014, tem as regras dela em `codeless`. Repetir a leitura não
+//! prova nada. Imagem nunca chega aqui.
 
+mod codeless;
 mod footer;
 mod names;
 #[cfg(test)]
@@ -63,8 +65,19 @@ pub struct Limits {
     pub set: Option<String>,
     /// Ela garante que na pilha não há promo nem carta da The List.
     pub no_promos: bool,
+    /// O acabamento de toda a pilha. Só escolhe entre duas impressões iguais em tudo o mais.
+    pub finish: Option<CardFinish>,
     /// Quanto esperar por uma leitura melhor antes de perguntar.
     pub patience_ms: u64,
+}
+
+/// Quando se pergunta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moment<'a> {
+    /// Do mesmo relógio de [`FrameText::at_ms`].
+    pub ms: u64,
+    /// O dia, `AAAA-MM-DD`. Diz se o índice está velho.
+    pub today: &'a str,
 }
 
 /// Uma sugestão para [`Limits::patience_ms`]. Não foi medida.
@@ -153,6 +166,8 @@ pub trait ScanIndex {
     fn at(&self, printed_set: &str, printed_number: &str) -> Result<Vec<Print>, StoreError>;
     /// Todas as impressões da carta.
     fn printings(&self, card: CardNo) -> Result<Vec<Print>, StoreError>;
+    /// De quando são os dados, começando por `AAAA-MM-DD`.
+    fn updated_at(&self) -> &str;
 }
 
 /// O que fazer com a carta.
@@ -164,6 +179,9 @@ pub enum Outcome {
     EnterCard(ScanCard),
     /// A pessoa escolhe a impressão. A mais provável vem primeiro.
     AskPrint { prints: Vec<Print>, has_more: bool },
+    /// Só falta dizer se é foil: as duas trazem o mesmo rodapé, e o índice as separa pelo
+    /// acabamento. A comum vem primeiro.
+    AskFinish { prints: Box<[Print; 2]> },
     /// A pessoa escolhe a carta. Só no modo do nome.
     AskCard {
         cards: Vec<ScanCard>,
@@ -180,6 +198,12 @@ pub enum Why {
     FooterAndName,
     /// Entrou: o rodapé é de uma impressão só, da carta que a arte sugere.
     FooterAndArt,
+    /// Entrou: o número e o total são de uma impressão só da carta, que não traz o código.
+    NumberAndName,
+    /// Entrou: a carta só tem uma impressão, e nada do rodapé diz que é outra.
+    OnlyPrinting,
+    /// O mesmo número é o da comum e o da foil.
+    TwinFinishes,
     /// Entrou sem edição, com o nome exato.
     ExactName,
     /// Entrou sem edição: o nome está a uma letra desta carta e de nenhuma outra.
@@ -279,6 +303,8 @@ pub struct CardReading {
     literal: BTreeMap<(String, String), BTreeSet<u64>>,
     /// Cada leitura diferente de rodapé, e o quadro de cada recorte que a deu.
     footers: Vec<(FooterReading, Vec<u64>)>,
+    /// Leu-se um código com o idioma, conhecido ou não.
+    has_code_line: bool,
 }
 
 /// O código e o número, se os dois se leram sem trocar sinal.
@@ -288,6 +314,10 @@ fn literal(footer: &FooterReading) -> Option<(&String, &String)> {
         .literal
         .as_ref()
         .zip(footer.number.literal.as_ref())
+}
+
+fn printed(print: &Print) -> (&String, &String) {
+    (&print.printed_set, &print.printed_number)
 }
 
 fn is_token(footer: &FooterReading) -> bool {
@@ -329,6 +359,7 @@ impl CardReading {
         lines.sort_by(|one, other| one.area[1].total_cmp(&other.area[1]));
         let lines: Vec<_> = lines.iter().map(|line| &*line.text).collect();
         let text = lines.join("\n");
+        self.has_code_line |= footer::has_code_line(&text);
         for footer in read_footers(&text, &|set| index.has_set(set)) {
             if let (Some((set, number)), false) = (literal(&footer), is_token(&footer)) {
                 let read = self.literal.entry((set.clone(), number.clone()));
@@ -544,8 +575,8 @@ fn fits(print: &Print, limits: &Limits) -> bool {
     !is_locked_out && !is_promised
 }
 
-/// Um sinal trocado ou perdido levaria de uma à outra?
-fn is_one_sign_away(one: &Print, other: &Print) -> bool {
+/// Um sinal trocado ou perdido leva de um texto ao outro?
+fn is_near(one: &str, other: &str) -> bool {
     let is_changed = |a: &str, b: &str| {
         let is_same_length = a.chars().count() == b.chars().count();
         is_same_length && a.chars().zip(b.chars()).filter(|(a, b)| a != b).count() == 1
@@ -558,32 +589,40 @@ fn is_one_sign_away(one: &Print, other: &Print) -> bool {
             left.trim_start_matches('0') == read.trim_start_matches('0')
         })
     };
+    is_changed(one, other) || is_cut(one, other) || is_cut(other, one)
+}
+
+fn is_near_number(one: &Print, other: &Print) -> bool {
     let padded = |print: &Print| format!("{:0>4}", print.printed_number);
-    let (a, b) = (padded(one), padded(other));
-    let is_near = |a: &str, b: &str| is_changed(a, b) || is_cut(a, b) || is_cut(b, a);
+    let (one, other) = (padded(one), padded(other));
+    one != other && is_near(&one, &other)
+}
+
+/// Um sinal trocado ou perdido levaria de uma à outra?
+fn is_one_sign_away(one: &Print, other: &Print) -> bool {
     if one.printed_set == other.printed_set {
-        a != b && is_near(&a, &b)
+        is_near_number(one, other)
     } else {
-        a == b && is_near(&one.printed_set, &other.printed_set)
+        one.printed_number == other.printed_number && is_near(&one.printed_set, &other.printed_set)
     }
 }
 
 impl CardReading {
-    /// Decide pelo que já se leu. `now_ms` é do mesmo relógio dos quadros: quem chama pergunta de
-    /// novo quando o prazo passa, ainda que não chegue quadro novo. `art` são as impressões que a
+    /// Decide pelo que já se leu. Quem chama pergunta de novo quando o prazo passa, ainda que não
+    /// chegue quadro novo. `art` são as impressões que a
     /// arte sugere, da mais parecida à menos; hoje vem vazia.
     pub fn decide(
         &self,
-        now_ms: u64,
+        now: Moment<'_>,
         index: &dyn ScanIndex,
         limits: &Limits,
         art: &[Print],
     ) -> Result<Decision, StoreError> {
         let answer = match limits.mode {
             ScanMode::Name => by_name(self, index)?,
-            ScanMode::Printing => by_footer(self, index, limits, art)?,
+            ScanMode::Printing => by_footer(self, index, limits, art, now.today)?,
         };
-        let waited = self.start.map(|start| now_ms.saturating_sub(start));
+        let waited = self.start.map(|start| now.ms.saturating_sub(start));
         let is_late = waited.is_some_and(|waited| waited >= limits.patience_ms);
         let entered = match &answer.outcome {
             Outcome::Enter(print) => Some(print),
@@ -811,7 +850,11 @@ fn by_footer(
     index: &dyn ScanIndex,
     limits: &Limits,
     art: &[Print],
+    today: &str,
 ) -> Result<Answer, StoreError> {
+    if let Some(answer) = codeless::answer(reading, index, limits, today)? {
+        return Ok(answer);
+    }
     // Os rodapés que são da carta do nome ou da arte, e os que são de outra.
     let (mut its, mut others, mut pinned) = (Vec::new(), Vec::new(), Vec::new());
     for ((set, number), frames) in &reading.literal {
@@ -939,7 +982,13 @@ fn one_footer(
     let is_named = reading.agrees(print.card, &[]);
     let named = reading.named_frames(print, &all, index.names());
     let is_apart = is_named && votes.is_disjoint(&named);
-    let is_denied = votes.len() <= denials.len() || is_apart;
+    // Três algarismos sozinhos que são o total da edição podem ser o que sobrou de "123/280".
+    let is_total = print.printed_total.map(|total| total.to_string()).as_ref()
+        == Some(&print.printed_number)
+        && reading
+            .frames(|footer| !footer.is_bare && literal(footer) == Some(printed(print)))
+            .is_empty();
+    let is_denied = votes.len() <= denials.len() || is_apart || is_total;
     if is_denied || !near.is_empty() {
         let why = if is_denied {
             Why::NeedsAnotherFrame

@@ -798,6 +798,10 @@ fn judge(decision: Decision) -> (Option<String>, CardState) {
             };
             (name.filter(|_| is_one), ask(asked, prints))
         }
+        Outcome::AskFinish { prints } => (
+            Some(prints[0].name.clone()),
+            ask(Asked::Finish, prints.to_vec()),
+        ),
         // Só do modo do nome, que esta tela não pede.
         Outcome::EnterCard(card) => (Some(card.name), ask(Asked::Edition, Vec::new())),
         Outcome::AskCard { .. } | Outcome::NoAnswer => (None, CardState::Unread),
