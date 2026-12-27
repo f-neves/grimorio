@@ -6,6 +6,7 @@
 //
 // O arquivo é comparado byte a byte com o que este roteiro escreve a partir do banco, por conta própria,
 // e não com o que a tela diz. O modo avião fica ligado, e as fichas vêm da rede de mentira do app-net.mjs.
+import { execFileSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
@@ -16,7 +17,7 @@ import {
 } from './app-owned.mjs';
 import { CARD, DOWNLOADS, accept, cardHolds, ejectCard, fillCard, freeOnCard, insertCard, isOnCard, isOpen, listing, onCard, read, sum } from './app-saveas.mjs';
 
-const { apart, dialogs, prove, run, shell, shot, stop, until } = device;
+const { adb, apart, dialogs, prove, root, run, shell, shot, stop, until } = device;
 const [apk, out] = process.argv.slice(2);
 if (!out) {
   console.log('::error::uso: app-export.mjs <novo.apk> <pasta de saída>');
@@ -308,7 +309,7 @@ await prove(out, apart({
     const many = 5_000;
     await device.remove();
     makeFile('ensaio-exportar-5-mil.db', (put) => {
-      for (let i = 1; i <= many; i += 1) put(i, HOME);
+      for (let i = 1; i <= many; i += 1) put(i, i <= many - 10 ? HOME : SHELF);
     });
     await bring(apk, 'ensaio-exportar-5-mil.db', many);
     await fromShelves();
@@ -336,6 +337,50 @@ await prove(out, apart({
       notes.push(`${label}: ${Buffer.from(wanted).length} bytes, seletor em ${picking} ms, "${SAVED}" até ${Date.now() - chosen + 700} ms depois do "Salvar"`);
     }
     return `a janela pronta em até ${ready} ms; ${notes.join('; ')}`;
+  },
+  'trocar o lugar e o formato enquanto o Android grava: vale o que se pediu, e a escolha nova sai depois': async () => {
+    execFileSync('bash', ['tools/ci/nuvem/build.sh', files.local('nuvem.apk')], { stdio: 'inherit' });
+    const installed = device.install(files.local('nuvem.apk'));
+    if (!/Success/.test(installed)) throw new Error(installed);
+    // A gravação espera 15 segundos: o arquivo não cabe no cano, e a nuvem demora a ler.
+    await fromShelves();
+    await openWindow();
+    const [all, few] = [lines(), lines(SHELF)];
+    await tells(sizeOf(all));
+    const name = fileOf(WHOLE, 'csv');
+    await press();
+    await accept(/^Nuvem lenta$/);
+    await until('o aplicativo não voltou', files.isFront, 10_000);
+    const label = () => run(`[...document.querySelectorAll('dialog[open] .dialog-buttons button')].at(-1).innerText.trim()`);
+    const isSaving = async () => /^salvando/i.test(await label());
+    const seen = [];
+    const note = async (when) => seen.push(`${when}: "${await word()}", botão "${await label()}"`);
+    await note('gravando');
+    if (!(await isSaving())) throw new device.Unproven(`a gravação acabou antes da troca. ${seen.join('. ')}`);
+    await select('O que exportar', SHELF);
+    await select('Formato', FORMATS[2][0]);
+    await sleep(1_000);
+    await note('trocado, e ainda gravando');
+    if (!(await isSaving())) throw new device.Unproven(`a gravação acabou durante a troca. ${seen.join('. ')}`);
+    await shot('trocado-gravando');
+    await until('a gravação não acabou', async () => !(await isSaving()), 40_000);
+    await sleep(1_000);
+    await note('gravado');
+    await shot('trocado-gravado');
+    console.log(`  ${seen.join('. ')}`);
+    const there = adb('exec-out', `su 0 cat '/data/data/ensaio.nuvem/files/lenta-${name}'`);
+    if (sum(there) !== sum(Buffer.from(COMMA[2](all)))) throw new Error(`o arquivo pedido tem ${there.length} bytes, e não é a coleção inteira em CSV. ${root('ls -l /data/data/ensaio.nuvem/files')}`);
+    const last = await word();
+    if (!/salvo/i.test(last)) throw new Error(`gravado, a janela não diz que o arquivo foi salvo: "${last}"`);
+    same('os lugares e o formato escolhidos', await run(`${LIST('O que exportar')}.selectedOptions[0].text + ', ' + ${LIST('Formato')}.selectedOptions[0].text`), `${SHELF}, ${FORMATS[2][0]}`);
+    same('o botão', (await label()).toLowerCase(), 'exportar');
+    clean();
+    const next = fileOf(SHELF, 'txt');
+    await press();
+    await accept();
+    await tells(SAVED);
+    landed(next, text(few));
+    return seen.join('. ');
   },
   'cartão de memória: grava inteiro, e o cheio diz que falta espaço': async () => {
     try {
