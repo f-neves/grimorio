@@ -1,15 +1,18 @@
 //! O arquivo de coleção que se quer importar: lê-lo, e dizer o que há nele e o que nele não se
-//! leu. Nada daqui fala com o banco nem com a internet.
+//! leu, também depois de procurar as edições. Nada daqui fala com o banco nem com a internet.
 
-use grimorio_core::csv::{
-    CsvError, ParsedCollection, Skipped, SkippedLine, UnknownCondition, csv_text,
-    parse_collection_csv,
+use grimorio_core::{
+    csv::{
+        CsvCards, CsvError, CsvLeft, CsvRow, CsvVersion, ParsedCollection, Skipped, SkippedLine,
+        UnknownCondition, csv_text, parse_collection_csv,
+    },
+    search::SearchError,
 };
 use js_sys::Uint8Array;
 use leptos::web_sys;
 use wasm_bindgen_futures::JsFuture;
 
-use crate::backup_text::count;
+use crate::{backup_text::count, list_check::edition};
 
 /// Em bytes. Quinhentas mil linhas, o que o leitor aceita, com cem letras cada.
 const MOST_BYTES: f64 = 50.0 * 1024.0 * 1024.0;
@@ -100,15 +103,8 @@ impl CsvFile {
         for row in &self.parsed.rows {
             *(if row.proxy { &mut proxies } else { &mut cards }) += u64::from(row.quantity);
         }
-        let mut parts = Vec::new();
-        if cards > 0 {
-            parts.push(count(cards, "carta", "cartas"));
-        }
-        if proxies > 0 {
-            parts.push(count(proxies, "proxy", "proxies"));
-        }
         let lines = count(self.parsed.rows.len() as u64, "linha", "linhas");
-        format!("O arquivo tem {}, em {lines}.", parts.join(" e "))
+        format!("O arquivo tem {}, em {lines}.", amount(cards, proxies))
     }
 
     /// O que se diz antes de gravar, o que mais custa primeiro.
@@ -119,6 +115,7 @@ impl CsvFile {
             skipped,
             unused_columns,
             has_quantity,
+            is_old_list,
         } = &self.parsed;
         let (titles, skipped): (Vec<_>, Vec<_>) =
             skipped.iter().partition(|line| line.why == Skipped::Title);
@@ -132,7 +129,12 @@ impl CsvFile {
                 notices.push(Notice { title, lines });
             }
         };
-        let many = |lines: usize, one: &str, many: &str| count(lines as u64, one, many);
+        if *is_old_list {
+            add(
+                "É a lista do Grimório antigo".to_owned(),
+                vec!["Ela não diz proxy, condição nem local: as cartas entram como reais e NM, no local que você escolher.".to_owned()],
+            );
+        }
         add(
             many(skipped.len(), "linha não entra", "linhas não entram"),
             skipped.into_iter().map(skipped_line).collect(),
@@ -182,6 +184,116 @@ impl CsvFile {
     }
 }
 
+fn many(lines: usize, one: &str, many: &str) -> String {
+    count(lines as u64, one, many)
+}
+
+/// "400 cartas e 2 proxies".
+pub(crate) fn amount(cards: u64, proxies: u64) -> String {
+    let mut parts = Vec::new();
+    if cards > 0 || proxies == 0 {
+        parts.push(count(cards, "carta", "cartas"));
+    }
+    if proxies > 0 {
+        parts.push(count(proxies, "proxy", "proxies"));
+    }
+    parts.join(" e ")
+}
+
+/// O que não se resolveu da edição das cartas que entram. `rows` são as linhas perguntadas.
+pub(crate) fn unsolved(rows: &[CsvRow], cards: &CsvCards) -> Vec<Notice> {
+    let CsvCards {
+        lost_editions,
+        versions,
+        unchecked_sets,
+        ..
+    } = cards;
+    let bare = rows.iter().filter(|row| !row.has_edition()).count();
+    let mut notices = Vec::new();
+    if !lost_editions.is_empty() {
+        notices.push(Notice {
+            title: many(
+                lost_editions.len(),
+                "linha entra sem edição: não achei a que o arquivo diz",
+                "linhas entram sem edição: não achei a que o arquivo diz",
+            ),
+            lines: lost_editions.iter().map(row_line).collect(),
+        });
+    }
+    if !versions.is_empty() {
+        notices.push(Notice {
+            title: many(
+                versions.len(),
+                "linha entra sem edição: falta conferir a versão",
+                "linhas entram sem edição: falta conferir a versão",
+            ),
+            lines: versions.iter().map(version_line).collect(),
+        });
+    }
+    if bare > 0 {
+        notices.push(Notice {
+            title: many(bare, "linha entra sem edição", "linhas entram sem edição"),
+            lines: vec!["O arquivo só diz o nome da carta.".to_owned()],
+        });
+    }
+    if *unchecked_sets > 0 {
+        notices.push(Notice {
+            title: many(
+                *unchecked_sets as usize,
+                "linha entra pelo id",
+                "linhas entram pelo id",
+            ),
+            lines: vec![
+                "O arquivo só traz o nome da coleção, que não dá para conferir.".to_owned(),
+            ],
+        });
+    }
+    notices
+}
+
+/// As linhas de que não se soube a edição, e que ficam de fora.
+pub(crate) fn left_lines(left: &[CsvLeft]) -> Vec<String> {
+    let line = |CsvLeft { row, error }: &CsvLeft| {
+        let why = match error {
+            None | Some(SearchError::Offline) => "sem internet",
+            Some(SearchError::Busy) => "o Scryfall pediu para esperar",
+            Some(SearchError::Failed(_)) => "o Scryfall não aceitou o pedido",
+        };
+        format!("{} ({why})", row_line(row))
+    };
+    left.iter().map(line).collect()
+}
+
+/// A carta e a edição, como o arquivo as escreve.
+fn row_line(row: &CsvRow) -> String {
+    let code = row.set_code.as_ref().map(|code| code.to_uppercase());
+    let set = code.as_ref().or(row.set_name.as_ref());
+    let cells = [set, row.collector_number.as_ref(), row.language.as_ref()];
+    let cells: Vec<_> = cells
+        .into_iter()
+        .flatten()
+        .map(|cell| short(cell))
+        .collect();
+    let name = short(&row.name);
+    if cells.is_empty() {
+        name
+    } else {
+        format!("{name}: {}", cells.join(" "))
+    }
+}
+
+fn version_line(CsvVersion { row, by_id, .. }: &CsvVersion) -> String {
+    let line = row_line(row);
+    match by_id {
+        Some(card) => format!(
+            "{line}. O id do arquivo é de outra: {}, {}",
+            short(&card.name),
+            edition(&card.printing)
+        ),
+        None => format!("{line}. Há mais de uma nesta coleção"),
+    }
+}
+
 fn skipped_line(line: &SkippedLine) -> String {
     let why = match line.why {
         Skipped::Short => "está cortada",
@@ -205,7 +317,10 @@ fn short(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{EMPTY, LONGEST, NO_LINES, NO_NAMES, NOT_CSV, Notice, read};
+    use grimorio_core::csv::{CsvFound, csv_cards};
+    use grimorio_core::search::SearchError;
+
+    use super::{EMPTY, LONGEST, NO_LINES, NO_NAMES, NOT_CSV, Notice, left_lines, read, unsolved};
 
     fn notices(text: &str) -> Vec<Notice> {
         read(text.as_bytes()).unwrap().notices()
@@ -279,6 +394,44 @@ mod tests {
         assert_eq!(
             told[0].title,
             "1 linha é título de uma parte da lista, e não carta"
+        );
+    }
+
+    #[test]
+    fn the_old_list_says_what_it_lacks() {
+        let told = notices("Quantidade,Carta,Edição,Número,Acabamento\n1,Opt,DMR,60,");
+        assert_eq!(told.len(), 1);
+        assert!(told[0].lines[0].contains("não diz proxy, condição nem local"));
+    }
+
+    #[test]
+    fn each_line_without_an_edition_says_why() {
+        let file = read(
+            b"Name,Quantity,Edition,Collector Number,Language\nOpt,1,dmr,60,pt\nShock,1,,,\nBolt,1,m10,,\nIlha,1,xln,,\nPonder,1,m12,,",
+        )
+        .unwrap();
+        let rows = file.parsed.rows;
+        let answers = [
+            CsvFound::Lost,
+            CsvFound::NoEdition,
+            CsvFound::Versions(None),
+            CsvFound::Unreached(SearchError::Offline),
+        ];
+        let cards = csv_cards(&rows, &answers, None);
+        let told = unsolved(&rows, &cards);
+        let told: Vec<_> = told.iter().map(|one| one.lines.join("|")).collect();
+        assert_eq!(
+            told,
+            [
+                "Opt: DMR 60 pt",
+                "Bolt: M10. Há mais de uma nesta coleção",
+                "O arquivo só diz o nome da carta.",
+            ]
+        );
+        // A que nem se perguntou também fica de fora.
+        assert_eq!(
+            left_lines(&cards.left),
+            ["Ilha: XLN (sem internet)", "Ponder: M12 (sem internet)"]
         );
     }
 

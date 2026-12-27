@@ -45,8 +45,10 @@ use access::{Access, OtherTab, OtherTabCover, is_covered};
 pub use access::{Advice, SaveFile, Stores};
 use card_data::CardData;
 use collection::Collection;
-use deck_code::{CollectionCode, DeckCode, provide_backups};
-pub use deck_code::{CollectionStores, LoadBackups, LoadCards, LoadCollection};
+use deck_code::{CollectionCode, DeckCode, provide_loaders};
+pub use deck_code::{
+    CollectionStores, ImportStores, LoadBackups, LoadCards, LoadCollection, LoadImports,
+};
 use deck_list::DeckList;
 use deck_screen::DeckScreen;
 use decks::Decks;
@@ -82,12 +84,13 @@ fn connect(stores: Stores) -> Notices {
         cards,
         backups,
         collection,
+        imports,
         save,
         advice,
     } = stores;
     let code = DeckCode::new(cards);
     provide_context(code);
-    provide_backups(backups);
+    provide_loaders(backups, imports);
     let collection = CollectionCode::new(collection);
     provide_context(collection);
     provide_context(Saver(StoredValue::new_local(save)));

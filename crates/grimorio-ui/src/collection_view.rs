@@ -48,6 +48,8 @@ mod card_edition;
 mod card_window;
 pub(crate) mod card_work;
 mod change;
+mod csv_window;
+pub(crate) mod csv_work;
 mod file_window;
 pub(crate) mod file_work;
 mod goal;
@@ -65,6 +67,7 @@ use act::{
 use add_window::{add_window, dock};
 use card_window::{CardWindow, card_window};
 use change::{Away, Edits, Fresh, focus_bar};
+use csv_window::csv_window;
 use file_window::{export_button, file_window};
 use move_window::move_window;
 use places::{PlaceWindow, menu_button, place_window};
@@ -350,7 +353,8 @@ fn shelves_screen(
         (tries, fresh),
         changes,
     );
-    let (menu, adding, exporting) = (Modal::new(), Modal::new(), Modal::new());
+    let (menu, adding) = (Modal::new(), Modal::new());
+    let (importing, exporting) = (Modal::new(), Modal::new());
     let action = |label: &str, icon, run| Action {
         label: label.to_owned(),
         icon: Some(icon),
@@ -368,6 +372,11 @@ fn shelves_screen(
             icons::BOOKMARK,
             Callback::new(move |()| window.create()),
         ),
+        action(
+            "Importar arquivo",
+            icons::TRAY_DOWN,
+            Callback::new(move |()| importing.open()),
+        ),
     ];
     let has_shelves = Memo::new(move |_| ready(&shelves.read()).is_some());
     // Reler e achar o mesmo não refaz os blocos: o foco sairia do lugar.
@@ -383,7 +392,8 @@ fn shelves_screen(
         ready(&shelves)?;
         access.failed().or_else(|| shelves.error().cloned())
     };
-    let inside = move || match shown.get() {
+    let inside = move || {
+        match shown.get() {
         Found::Loading => view! { <Loading/> }.into_any(),
         Found::Failed(error) => read_error(&error, tries),
         Found::Ready(shelves, _)
@@ -392,7 +402,7 @@ fn shelves_screen(
             view! {
                 <EmptyState
                     title="Sua coleção está vazia"
-                    text="Você pode trazer a do Grimório atual, com o backup que ele faz."
+                    text="Você pode trazer a do Grimório atual, com o backup que ele faz. No + dá para importar um arquivo CSV."
                 >
                     <a class="button primary" href="/configuracoes">
                         "Trazer meus dados"
@@ -402,6 +412,7 @@ fn shelves_screen(
             .into_any()
         }
         Found::Ready(shelves, _) => shelf_grid(&shelves, window, can),
+    }
     };
     // Um a um: a tela inteira num `view!` só seria um tipo dela, com o código repetido.
     vec![
@@ -417,6 +428,7 @@ fn shelves_screen(
             .into_any(),
         add_window(edits, adding, None, window),
         file_window(edits, store, changes, exporting, Place::Everywhere),
+        csv_window(edits, changes, importing),
         place_window(window),
     ]
     .into_any()

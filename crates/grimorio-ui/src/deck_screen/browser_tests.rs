@@ -228,6 +228,7 @@ fn show(bank: &Bank, path: &str) -> impl Sized + use<> {
             Box::pin(async move { Some(cards) })
         }),
         backups: Rc::new(|| Box::pin(async { None })),
+        imports: Rc::new(|| Box::pin(async { None })),
         collection: Rc::new(|| Box::pin(async { None })),
         save: Rc::new(|_, _, _| Box::pin(async { Ok(true) })),
         advice: Advice {

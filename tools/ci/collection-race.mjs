@@ -6,7 +6,7 @@
 // Primeiro um roteiro por caso, e depois sequências sorteadas de toques. A cada passo a conta é a
 // do banco: cada linha, com o local e o número. A semente repete um sorteio, sem os roteiros, e o
 // nome, um roteiro, sem os sorteios.
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -41,7 +41,7 @@ function backup(name, lines) {
 /** Roda na página. */
 function page() {
   const { postMessage } = Worker.prototype;
-  const WRITE = /^\{"Collection":\{"(add_card|set_quantity|move_cards|move_copies|remove_cards|restore|edit_cards|edit_copies|tag_cards|set_proxy|set_for_trade|(?:create|rename|reorder|delete)_locations?)"/;
+  const WRITE = /^\{"Collection":\{"(add_card|set_quantity|move_cards|move_copies|remove_cards|restore|edit_cards|edit_copies|tag_cards|set_proxy|set_for_trade|(?:create|rename|reorder|delete)_locations?)"|^\{"Imports":\{"import_csv"/;
   const lost = new Set();
   const replies = new Map();
   let next = 3_000_000_000;
@@ -4203,8 +4203,375 @@ const exporting = {
   },
 };
 
+/** Os CSV que se importam, todos inventados. */
+const BROUGHT = [['Alfa', 2, 1], ['Beta', 1, 2]];
+const CSV_HEADER = 'Count,Name,Edition,Collector Number,Condition,Foil,Language,Proxy,Scryfall ID';
+/** Cartas de mentira: a edição "tst" tem as de 1 a 9, e a "dup", duas da mesma. */
+const printed = (set, number, name) => ({ ...PRINTS[0], set, collector_number: `${number}`, name, id: `${set === 'tst' ? '3' : '4'}${`${number}`.padStart(7, '0')}-1111-4111-8111-111111111111`, oracle_id: `5${`${number}`.padStart(7, '0')}-1111-4111-8111-111111111111` });
+const CSV_PRINTS = [
+  ...['Um', 'Dois', 'Três'].map((name, at) => printed('tst', at + 1, name)),
+  { ...printed('dup', 1, 'Gêmea'), oracle_id: '66666666-1111-4111-8111-111111111111' }, { ...printed('dup', 2, 'Gêmea'), oracle_id: '66666666-1111-4111-8111-111111111111' },
+];
+/** Roda na página: responde às listas e às buscas por nome, e conta os pedidos. */
+function csvScryfall(prints) {
+  const { fetch } = globalThis;
+  globalThis.csvAsked = 0;
+  globalThis.fetch = async (address, init) => {
+    if (!String(address).startsWith('https://api.scryfall.com/')) return fetch(address, init);
+    if (globalThis.isOffline) throw new TypeError('Failed to fetch');
+    globalThis.csvAsked += 1;
+    if (globalThis.isSlow) await new Promise((ok) => { globalThis.freed = ok; });
+    const asked = init?.body ? JSON.parse(init.body).identifiers : null;
+    const find = (one) => prints.find((card) => (one.id ? card.id === one.id : card.set === one.set && card.collector_number === one.collector_number));
+    const query = decodeURIComponent(String(address)).toLowerCase();
+    const data = asked ? asked.map(find).filter(Boolean) : prints.filter(({ name }) => query.includes(name.toLowerCase()));
+    const missed = asked ? asked.filter((one) => !find(one)) : [];
+    return new Response(JSON.stringify({ data, has_more: false, not_found: missed }), { headers: { 'content-type': 'application/json' } });
+  };
+}
+const csvFile = (name, content) => {
+  const file = join(work, name);
+  writeFileSync(file, content);
+  return file;
+};
+const csv = (name, ...lines) => csvFile(name, [CSV_HEADER, ...lines].join('\n'));
+const inWindow = 'ui.text(ui.top())';
+const tells = (t, what, words) => t.until(what, `${inWindow}.includes(${JSON.stringify(words)})`, 20_000);
+/** Abre a janela pelo "+" dos locais. */
+const openImport = async (t) => {
+  if (!(await t.run(`!!document.querySelector('.deck-tile')`))) {
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    await t.until('os locais', `document.querySelector('.deck-tile')`);
+  }
+  await t.run(`globalThis.csvAsked === undefined && (${csvScryfall})(${JSON.stringify(CSV_PRINTS)})`);
+  await t.until('o menu fechado', `!ui.top()`);
+  await t.must('Adicionar');
+  await t.must('Importar arquivo');
+  await t.until('a escolha', `ui.find('Escolher arquivo')`, 20_000);
+};
+const giveFile = async (t, path) => {
+  const { result } = await t.send('Runtime.evaluate', { expression: `document.querySelector('[data-csv-field]')` });
+  await t.send('DOM.setFileInputFiles', { files: [path], objectId: result.objectId });
+};
+/** Até a tela do destino, sem nada por resolver. */
+const toGoal = async (t, path) => {
+  await openImport(t);
+  await giveFile(t, path);
+  await t.must('Continuar');
+  await t.until('o destino', `ui.top()?.querySelector('select')`, 20_000);
+};
+const IMPORT_BUTTON = `[...ui.top().querySelectorAll('button')].find((one) => ui.text(one).startsWith('Importar '))`;
+const pressImport = async (t) => {
+  await t.run(`${IMPORT_BUTTON}.click()`);
+  await t.sleep(300);
+};
+const nameField = `ui.top().querySelector('input[type=text]')`;
+const setName = (t, name) => t.run(`(() => { const field = ${nameField}; field.value = ${JSON.stringify(name)}; field.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+const placesNow = (t) => t.run(`ui.names('.deck-tile .deck-name')`);
+/** Sai de onde estiver, sem importar, e volta os locais e as cartas ao começo. */
+const cleanUp = async (t, ...names) => {
+  await t.settle();
+  for (let left = 6; left && (await t.run('!!ui.top()')); left -= 1) {
+    await t.run(`(ui.find('Largar') ?? ui.find('Fechar') ?? ui.find('Não importar') ?? ui.find('Cancelar') ?? ui.find('Voltar'))?.click()`);
+    await t.sleep(400);
+  }
+  const mine = JSON.parse(await t.run('inBank()')).filter(([name]) => names.includes(name)).map(([, , , key]) => key);
+  if (mine.length) await t.run(`places(${JSON.stringify({ remove_cards: { cards: mine } })})`);
+  await t.sleep(400);
+};
+
+const importing = {
+  'o arquivo que não serve diz por quê, e deixa escolher outro': async (t) => {
+    await openImport(t);
+    for (const [name, content, why] of [
+      ['planilha.xlsx', Buffer.from([0x50, 0x4b, 3, 4, 0, 0, 0]), 'não é um CSV'],
+      ['vazio.csv', '', 'está vazio'],
+      ['gastos.csv', 'Data,Valor\n1,2', 'não tem uma coluna com o nome das cartas'],
+      ['titulos.csv', CSV_HEADER, 'só tem os títulos'],
+    ]) {
+      await giveFile(t, csvFile(name, content));
+      await tells(t, why, why);
+      expect(`${name}: escolher outro`, true, await t.run(`ui.isOn('Escolher arquivo')`));
+    }
+    await cleanUp(t);
+  },
+  'o que não se leu aparece antes de gravar': async (t) => {
+    await openImport(t);
+    await giveFile(t, csvFile('lido.csv', 'Name,Quantity,Condition,Prateleira\nUm,2,Good,X\nDois,muitas,NM,\n'));
+    await tells(t, 'o que entra', 'O arquivo tem 2 cartas, em 1 linha.');
+    for (const words of ['1 linha não entra', 'Linha 3: Dois,muitas,NM,', 'não reconheci a condição', '1 coluna não foi lida', 'Prateleira']) await tells(t, words, words);
+    await t.must('Escolher outro');
+    await giveFile(t, csvFile('antiga.csv', 'Quantidade,Carta,Edição,Número,Acabamento\n1,Um,TST,1,\n'));
+    await tells(t, 'a lista antiga', 'Ela não diz proxy, condição nem local');
+    await cleanUp(t);
+  },
+  'importa num local novo com o nome do arquivo, desfaz, e o mesmo arquivo entra outra vez': async (t) => {
+    const path = csv('Pasta azul.csv', '2,Um,tst,1,NM,,,,', '1,Dois,tst,2,LP,foil,,,', '3,Só nome,,,NM,,,1,');
+    const before = await t.bank();
+    for (const turn of ['primeira', 'segunda']) {
+      await openImport(t);
+      await giveFile(t, path);
+      await t.must('Continuar');
+      await tells(t, 'as sem edição', '1 linha entra sem edição');
+      await t.must('Continuar');
+      expect(`${turn}: o nome`, 'Pasta azul', await t.run(`${nameField}.value`));
+      expect(`${turn}: o botão`, 'Importar 3 cartas e 3 proxies', await t.run(`ui.text(${IMPORT_BUTTON})`));
+      if (turn === 'primeira') expect('o local ainda não nasceu', false, (await placesNow(t)).includes('Pasta azul'));
+      await pressImport(t);
+      await tells(t, 'a pergunta', 'mas nenhuma igual às deste arquivo');
+      if (turn === 'primeira') expect('nem com a pergunta', false, (await placesNow(t)).includes('Pasta azul'));
+      expect('nada entrou', before, await t.bank());
+      await t.must('Importar');
+      await tells(t, 'o fim', 'Na coleção: 3 cartas e 3 proxies, em "Pasta azul".');
+      expect(`${turn}: no banco`, 'Dois 1 Pasta azul SlightlyPlayed Foil tst 2, Só nome 3 Pasta azul proxy, Um 2 Pasta azul tst 1', await t.looks('Um', 'Dois', 'Só nome'));
+      await t.must('Fechar');
+      await t.until('a barra', `ui.bar().includes('Importado: 3 cartas e 3 proxies, em "Pasta azul"') && ui.isOn('Desfazer')`);
+      expect('o local', true, (await placesNow(t)).includes('Pasta azul'));
+      if (turn === 'segunda') break;
+      await t.must('Desfazer');
+      await t.until('desfeito', `ui.bar().includes('Desfeito')`);
+      expect('como antes', before, await t.bank());
+    }
+    await t.must('Desfazer');
+    await t.settle();
+    expect('no fim', before, await t.bank());
+  },
+  'o nome que já existe leva as cartas ao local que há, e trocar o destino não procura de novo': async (t) => {
+    await toGoal(t, csv('outra.csv', '1,Um,tst,1,NM,,,,'));
+    const asked = await t.run('csvAsked');
+    await setName(t, 'caixa a');
+    await tells(t, 'o aviso', 'Já existe um local chamado "Caixa A": as cartas vão para ele.');
+    await setName(t, ' ');
+    expect('sem nome não grava', 'true', await t.run(`${IMPORT_BUTTON}.getAttribute('aria-disabled')`));
+    await choose(t, 'Para onde vão as cartas', 'Sem local');
+    expect('o campo sai', false, await t.run(`!!${nameField}`));
+    await choose(t, 'Para onde vão as cartas', 'Local novo');
+    await setName(t, 'caixa a');
+    expect('nada se pediu', asked, await t.run('csvAsked'));
+    const places = (await placesNow(t)).split(', ').length;
+    await pressImport(t);
+    await t.must('Importar');
+    await tells(t, 'o fim', 'Na coleção');
+    expect('no banco', 'Um 1 Caixa A', await t.bank('Um'));
+    await t.must('Fechar');
+    await t.settle();
+    expect('nenhum local a mais', places, (await placesNow(t)).split(', ').length);
+    await cleanUp(t, 'Um');
+  },
+  'a pergunta diz quantas dobram, em qualquer local, e o destaque é o de não importar': async (t) => {
+    await toGoal(t, csv('dobra.csv', '4,Um,tst,1,NM,,,,'));
+    await choose(t, 'Para onde vão as cartas', 'Caixa B');
+    await pressImport(t);
+    await t.must('Importar');
+    await tells(t, 'o fim', 'Na coleção');
+    await t.must('Importar outro');
+    await giveFile(t, csv('dobra2.csv', '4,Um,tst,1,NM,,,,', '2,Dois,tst,2,NM,,,,'));
+    await t.must('Continuar');
+    await t.until('o destino', `ui.top()?.querySelector('select')`);
+    await pressImport(t);
+    await tells(t, 'parte', '4 das 6 cópias deste arquivo já estão na sua coleção. Se continuar, elas ficam em dobro.');
+    await t.must('Voltar');
+    expect('volta ao destino', true, await t.run(`!!${IMPORT_BUTTON}`));
+    await cleanUp(t);
+    await toGoal(t, csv('dobra.csv', '4,Um,tst,1,NM,,,,'));
+    await pressImport(t);
+    await tells(t, 'tudo', 'As 4 cópias deste arquivo já estão na sua coleção.');
+    expect('o destaque', 'Não importar', await t.run(`ui.names('dialog[open] .button.primary')`));
+    await t.must('Não importar');
+    await t.until('fechou', '!ui.top()');
+    expect('nada entrou', 'Um 4 Caixa B', await t.bank('Um'));
+    expect('nem o local', false, (await placesNow(t)).includes('dobra'));
+    await cleanUp(t, 'Um');
+  },
+  'três toques seguidos não passam de um passo ao outro': async (t) => {
+    const path = csv('toques.csv', '1,Um,tst,1,NM,,,,');
+    for (const gap of [120, 250, 400]) {
+      await openImport(t);
+      await giveFile(t, path);
+      await t.until('o conferido', `ui.isOn('Continuar')`);
+      await t.sleep(700);
+      await fingers(t, await middleOf(t, `ui.find('Continuar')`), 3, gap);
+      await t.until('o destino', `ui.top()?.querySelector('select')`);
+      await t.sleep(900);
+      expect(`${gap} ms: parou no destino`, true, await t.run(`!!${IMPORT_BUTTON}`));
+      await fingers(t, await middleOf(t, IMPORT_BUTTON), 3, gap);
+      await tells(t, 'a pergunta', 'Sua coleção já tem cartas');
+      await t.sleep(900);
+      expect(`${gap} ms: a pergunta não se responde`, '', await t.bank('Um'));
+      await fingers(t, await middleOf(t, `ui.find('Importar')`), 3, gap);
+      await tells(t, 'o fim', 'Na coleção');
+      await t.sleep(900);
+      expect(`${gap} ms: uma vez só`, 'Um 1 toques', await t.bank('Um'));
+      expect(`${gap} ms: a janela continua`, true, await t.run(`ui.isOn('Fechar')`));
+      await cleanUp(t, 'Um');
+    }
+  },
+  'o Enter segurado não passa de um passo ao outro': async (t) => {
+    await openImport(t);
+    await giveFile(t, csv('tecla.csv', '1,Um,tst,1,NM,,,,'));
+    await t.until('o conferido', `ui.isOn('Continuar')`);
+    await t.run(`ui.find('Continuar').focus()`);
+    await t.hold('Enter', 13);
+    for (let left = 15; left; left -= 1) {
+      await t.sleep(80);
+      await t.hold('Enter', 13, true);
+    }
+    await t.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    expect('parou no destino', true, await t.run(`!!${IMPORT_BUTTON}`));
+    await cleanUp(t);
+  },
+  'sem resposta depois de gravar, tentar de novo não soma outra vez': async (t) => {
+    await toGoal(t, csv('perdida.csv', '2,Um,tst,1,NM,,,,'));
+    await t.shut();
+    await pressImport(t);
+    await t.release();
+    await t.must('Importar');
+    // O local, a pergunta de novo e a gravação, cuja resposta se perde.
+    await t.release();
+    await t.release();
+    await t.release('perdida');
+    await t.run('gate.isShut = false');
+    await tells(t, 'a dúvida', 'nada se soma outra vez');
+    await t.must('Tentar de novo');
+    await tells(t, 'já entrou', 'Já tinha entrado na primeira tentativa. Nada foi somado de novo.');
+    expect('uma vez só', 'Um 2 perdida', await t.bank('Um'));
+    await t.must('Fechar');
+    await t.until('ainda se desfaz', `ui.isOn('Desfazer')`);
+    await t.must('Desfazer');
+    await t.settle();
+    expect('desfeito', '', await t.bank('Um'));
+  },
+  'criou o local e não gravou: tentar de novo usa o mesmo local': async (t) => {
+    await toGoal(t, csv('mesmo local.csv', '2,Um,tst,1,NM,,,,'));
+    await t.shut();
+    await pressImport(t);
+    await t.release();
+    await t.must('Importar');
+    await t.release();
+    await t.release();
+    await t.release('falha');
+    await t.run('gate.isShut = false');
+    await tells(t, 'o erro', 'Nada foi mudado');
+    expect('nada entrou', '', await t.bank('Um'));
+    await t.must('Tentar de novo');
+    await tells(t, 'o fim', 'Na coleção');
+    expect('no banco', 'Um 2 mesmo local', await t.bank('Um'));
+    await t.must('Fechar');
+    await t.settle();
+    expect('um local só', 1, (await placesNow(t)).split(', ').filter((name) => name === 'mesmo local').length);
+    await cleanUp(t, 'Um');
+  },
+  'sem internet, diz o que fica de fora, e depois tenta só essas': async (t) => {
+    await openImport(t);
+    await t.run('globalThis.isOffline = true');
+    await giveFile(t, csv('sem rede.csv', '1,Só nome,,,NM,,,,', '2,Três,tst,3,NM,,,,', `1,Outra,tst,77,NM,,,,77777777-1111-4111-8111-111111111111`));
+    await t.must('Continuar');
+    await t.until('o que falta', `${inWindow}.includes('2 linhas ficam de fora')`, 60_000);
+    await tells(t, 'o motivo', 'Três: TST 3 (sem internet)');
+    await tells(t, 'a que tem id', '1 linha entra mesmo assim, sem conferir');
+    await t.run(`ui.top().querySelector('input[type=checkbox]').click()`);
+    await t.must('Continuar');
+    await tells(t, 'a que sobra', '1 linha fica de fora.');
+    await pressImport(t);
+    await t.must('Importar');
+    await tells(t, 'em parte', 'Importado em parte');
+    expect('no banco', 'Outra 1 sem rede, Só nome 1 sem rede', await t.bank('Só nome', 'Outra', 'Três'));
+    await t.run('globalThis.isOffline = false');
+    await t.must('Tentar as que ficaram de fora');
+    await t.until('o destino', `ui.top()?.querySelector('select')`, 20_000);
+    expect('o mesmo local', 'sem rede', await chosenIn(t, 'Para onde vão as cartas'));
+    await pressImport(t);
+    await t.must('Importar');
+    await tells(t, 'o fim', 'Na coleção: 2 cartas, em "sem rede".');
+    expect('todas', 'Outra 1 sem rede, Só nome 1 sem rede, Três 2 sem rede', await t.bank('Só nome', 'Outra', 'Três'));
+    await cleanUp(t, 'Só nome', 'Outra', 'Três');
+  },
+  'a edição que não se acha e a que é mais de uma ficam ditas': async (t) => {
+    await openImport(t);
+    await giveFile(t, csv('duvidas.csv', '1,Um,tst,99,NM,,,,', '1,Gêmea,dup,,NM,,,,', '1,Dois,tst,2,NM,,,,'));
+    await t.must('Continuar');
+    for (const words of ['não achei a que o arquivo diz', 'Um: TST 99', 'falta conferir a versão', 'Gêmea: DUP. Há mais de uma nesta coleção']) await tells(t, words, words);
+    await cleanUp(t);
+  },
+  'fechar no meio pergunta, e gravando a janela não fecha': async (t) => {
+    await toGoal(t, csv('fechar.csv', '1,Um,tst,1,NM,,,,'));
+    await t.escape();
+    await tells(t, 'a pergunta', 'Largar este arquivo?');
+    await t.must('Continuar');
+    expect('o arquivo continua', true, await t.run(`!!${IMPORT_BUTTON}`));
+    await t.shut();
+    await pressImport(t);
+    await t.escape();
+    await t.sleep(400);
+    await tells(t, 'gravando', 'Gravando');
+    await t.release();
+    await tells(t, 'a pergunta do banco', 'Sua coleção já tem cartas');
+    await t.run('gate.isShut = false');
+    await t.escape();
+    await t.must('Largar');
+    await t.until('fechou', '!ui.top()');
+    expect('nada entrou', '', await t.bank('Um'));
+    expect('nem o local', false, (await placesNow(t)).includes('fechar'));
+  },
+  'a busca das edições se cancela, e a resposta atrasada não troca o passo': async (t) => {
+    await openImport(t);
+    await t.run('globalThis.isSlow = true');
+    await giveFile(t, csv('lenta.csv', '1,Três,tst,3,NM,,,,', '1,Um,tst,98,NM,,,,'));
+    await t.must('Continuar');
+    await tells(t, 'o andamento', 'Procurando as edições');
+    await t.until('o pedido', 'globalThis.freed');
+    await t.must('Cancelar');
+    await t.run('globalThis.isSlow = false; freed()');
+    await t.sleep(1500);
+    expect('de volta ao conferido', true, await t.run(`ui.isOn('Continuar') && ${inWindow}.includes('O arquivo tem 2 cartas')`));
+    await cleanUp(t);
+  },
+  'cabe em 360 px com letra grande': async (t) => {
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 640, deviceScaleFactor: 2, mobile: true });
+    await t.run(`document.documentElement.style.fontSize = '200%'`);
+    const fits = async (what) => expect(`${what}: cabe`, true, await t.run(`(() => { const body = ui.top(); return body.scrollWidth <= body.clientWidth && [...body.querySelectorAll('button')].every((one) => one.getBoundingClientRect().right <= 361); })()`));
+    await openImport(t);
+    await fits('a escolha');
+    await giveFile(t, csv(`${'nome comprido demais '.repeat(5)}.csv`, '1,Um,tst,99,NM,,,,', `1,${'Carta'.repeat(40)},,,NM,,,,`));
+    await t.until('o conferido', `ui.isOn('Continuar')`);
+    await fits('o conferido');
+    await t.must('Continuar');
+    await tells(t, 'o que falta', 'não achei');
+    await fits('o que falta');
+    await t.must('Continuar');
+    await fits('o destino');
+    await pressImport(t);
+    await tells(t, 'a pergunta', 'Sua coleção já tem cartas');
+    await fits('a pergunta');
+    await t.run(`document.documentElement.style.fontSize = ''`);
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await cleanUp(t);
+  },
+  '20 mil linhas entram, e se desfazem': async (t) => {
+    const lines = Array.from({ length: 20_000 }, (_, at) => `1,Carta ${at},,,NM,,,,`);
+    await openImport(t);
+    const took = async (run, what, done) => {
+      const start = Date.now();
+      await run();
+      await t.until(what, done, 60_000);
+      return Date.now() - start;
+    };
+    const path = csv('grande.csv', ...lines);
+    const read = await took(() => giveFile(t, path), 'lido', `ui.isOn('Continuar')`);
+    const looked = await took(() => t.run(`ui.press('Continuar')`), 'procurado', `${inWindow}.includes('20.000 linhas entram sem edição')`);
+    await t.must('Continuar');
+    const asked = await took(() => t.run(`${IMPORT_BUTTON}.click()`), 'a pergunta', `${inWindow}.includes('Sua coleção já tem cartas') || ${inWindow}.includes('mas nenhuma igual')`);
+    const wrote = await took(() => t.run(`ui.press('Importar')`), 'gravado', `${inWindow}.includes('Na coleção: 20.000 cartas')`);
+    await t.must('Fechar');
+    await t.until('dá para desfazer', `ui.isOn('Desfazer')`);
+    const undone = await took(() => t.run(`ui.press('Desfazer')`), 'desfeito', `ui.bar().includes('Desfeito')`);
+    console.log(`  20 mil linhas, em ms: ler ${read}, procurar ${looked}, perguntar ${asked}, gravar ${wrote}, desfazer ${undone}`);
+    expect('nada ficou', '', await t.bank('Carta 1'));
+  },
+};
+
 try {
-  for (const [group, cards, proofs] of [['casos', CARDS, cases], ['outros', MORE, later], ['banco', LAST, last], ['editar', EDITED, editing], ['escrita', TYPED, typing], ['locais', SHELVED, shelving], ['adicionar', ADDED, addingCards], ['exportar', EXPORTED, exporting]]) {
+  for (const [group, cards, proofs] of [['casos', CARDS, cases], ['outros', MORE, later], ['banco', LAST, last], ['editar', EDITED, editing], ['escrita', TYPED, typing], ['locais', SHELVED, shelving], ['adicionar', ADDED, addingCards], ['exportar', EXPORTED, exporting], ['importar', BROUGHT, importing]]) {
     const mine = Object.entries(proofs).filter(([name]) => !chosen.length || wanted.some((part) => name.includes(part)));
     if (mine.length) await withChrome(dist, async (browser, origin) => {
       const t = await enter(browser, origin, backup(group, cards));

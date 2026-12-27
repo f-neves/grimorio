@@ -160,7 +160,7 @@ fn suggested(format: Format, name: &str) -> String {
     format!("Formato: {}. Nome sugerido: {name}.", format.name())
 }
 
-fn today() -> String {
+pub(super) fn today() -> String {
     let now = Date::new_0();
     let (month, day) = (now.get_month() + 1, now.get_date());
     format!("{}-{month:02}-{day:02}", now.get_full_year())

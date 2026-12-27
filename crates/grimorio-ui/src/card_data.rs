@@ -1,7 +1,7 @@
 //! As fichas que faltam às cartas que chegaram só com o id da impressão: imagem, tipo e
 //! custo. Vêm da internet atrás de tudo o que a pessoa pede, e nada espera por elas.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, future::poll_fn, rc::Rc, task::Poll};
 
 use grimorio_core::{decks::DeckStore, search::Progress, storage::Reply};
 use leptos::{prelude::*, task::spawn_local};
@@ -18,6 +18,8 @@ pub(crate) struct CardData {
     code: DeckCode,
     /// Há fichas a buscar assim que a busca de cartas chegar.
     is_wanted: RwSignal<bool>,
+    /// Quem importa um arquivo pede as edições pela mesma fila: enquanto isso, estas esperam.
+    is_held: RwSignal<bool>,
 }
 
 impl CardData {
@@ -33,9 +35,10 @@ impl CardData {
             store: StoredValue::new_local(store),
             code,
             is_wanted: RwSignal::new(false),
+            is_held: RwSignal::new(false),
         };
         Effect::new(move || {
-            if !data.is_wanted.get() {
+            if !data.is_wanted.get() || data.is_held.get() {
                 return;
             }
             if let Code::Ready((_, cards)) = code.get() {
@@ -53,7 +56,16 @@ impl CardData {
                     };
                     fetching.update(|fetching| *fetching += 1);
                     // Cada lote já foi gravado: o que não veio agora fica para a próxima.
-                    cards.fetch_missing(Box::new(progress)).await;
+                    let mut fetch = cards.fetch_missing(Box::new(progress));
+                    poll_fn(|context| {
+                        // Largada, ela não perde o que já veio.
+                        if data.is_held.get_untracked() {
+                            return Poll::Ready(());
+                        }
+                        fetch.as_mut().poll(context).map(|_| ())
+                    })
+                    .await;
+                    drop(fetch);
                     fetching.update(|fetching| *fetching -= 1);
                     if arrived.get_untracked() != before {
                         list.reread();
@@ -82,6 +94,18 @@ impl CardData {
                 self.fetch();
             }
         });
+    }
+
+    /// Larga a busca de agora, no próximo passo dela, e não começa outra até [`Self::release`].
+    pub(crate) fn hold(self) {
+        self.is_held.set(true);
+    }
+
+    pub(crate) fn release(self) {
+        if self.is_held.get_untracked() {
+            self.is_held.set(false);
+            self.check();
+        }
     }
 
     /// Falta alguma que valha pedir agora?

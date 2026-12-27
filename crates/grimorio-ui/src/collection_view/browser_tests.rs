@@ -196,6 +196,7 @@ fn stores(bank: &Bank) -> Stores {
         access: Rc::new(bank.clone()),
         cards: Rc::new(|| Box::pin(async { None })),
         backups: Rc::new(|| Box::pin(async { None })),
+        imports: Rc::new(|| Box::pin(async { None })),
         collection: Rc::new(move || {
             let collection = collection.clone();
             Box::pin(async move { Some(collection) })

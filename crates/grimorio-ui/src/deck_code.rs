@@ -12,7 +12,8 @@ use std::{pin::Pin, rc::Rc, time::Duration};
 
 use grimorio_core::{
     backup::BackupStore,
-    collection::{CollectionStore, Place},
+    collection::{CollectionImport, CollectionStore, Place},
+    csv::CsvSearch,
     search::CardSearch,
     storage::Reply,
     tags::Tag,
@@ -30,6 +31,7 @@ use crate::{
         add_work::{AddWork, add_work},
         card_work::{CardWork, card_work},
         collection_view,
+        csv_work::{CsvWork, csv_work},
         file_work::{FileWork, file_work},
         move_work::{MoveWork, move_work},
         place_work::{Work, place_work},
@@ -49,6 +51,23 @@ pub type LoadBackups = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Rc<dyn 
 
 /// Traz os pedidos da coleção ao banco, que vêm no pedaço dela. `None` como na busca.
 pub type LoadCollection = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<CollectionStores>>>>>;
+
+/// Traz o que importar um arquivo pede, no pedaço de "Trazer meus dados". `None` também se a busca
+/// de cartas, que é uma só, ainda não veio.
+pub type LoadImports = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<ImportStores>>>>>;
+
+/// O que importar um arquivo de coleção pede.
+#[derive(Clone)]
+#[expect(
+    missing_debug_implementations,
+    reason = "as interfaces não se escrevem"
+)]
+pub struct ImportStores {
+    /// Grava.
+    pub cards: Rc<dyn CollectionImport>,
+    /// Acha as edições, pela mesma busca das outras telas.
+    pub search: Rc<dyn CsvSearch>,
+}
 
 /// O que a tela da coleção pede ao banco.
 #[derive(Clone)]
@@ -107,6 +126,21 @@ fn backup_code() -> Result<BackupView, SplitLoaderError> {
 #[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
 async fn backup_code() -> Result<BackupView, SplitLoaderError> {
     Ok(import_backup)
+}
+
+/// Liga a importação de um arquivo à tela da coleção.
+pub(crate) type CsvView = fn(CsvWork) -> AnyView;
+
+#[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+#[wasm_split(data, wasm_split_path = leptos::wasm_split, fallible)]
+fn csv_code() -> Result<CsvView, SplitLoaderError> {
+    Ok(csv_work)
+}
+
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+#[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
+async fn csv_code() -> Result<CsvView, SplitLoaderError> {
+    Ok(csv_work)
 }
 
 /// O que faz a coleção ser lida de novo.
@@ -371,8 +405,46 @@ impl EditCode {
 #[derive(Clone, Copy)]
 struct Backups(StoredValue<LoadBackups, LocalStorage>);
 
-pub(crate) fn provide_backups(load: LoadBackups) {
-    provide_context(Backups(StoredValue::new_local(load)));
+/// O mesmo, para importar um arquivo.
+#[derive(Clone, Copy)]
+struct Imports(StoredValue<LoadImports, LocalStorage>);
+
+pub(crate) fn provide_loaders(backups: LoadBackups, imports: LoadImports) {
+    provide_context(Backups(StoredValue::new_local(backups)));
+    provide_context(Imports(StoredValue::new_local(imports)));
+}
+
+/// A importação de um arquivo de coleção, no pedaço de "Trazer meus dados".
+#[derive(Clone, Copy)]
+pub(crate) struct CsvCode {
+    imports: Imports,
+    part: Part<(CsvView, ImportStores)>,
+}
+
+impl CsvCode {
+    pub(crate) fn new() -> Self {
+        Self {
+            imports: expect_context(),
+            part: Part::new(),
+        }
+    }
+
+    pub(crate) fn get(self) -> Code<(CsvView, ImportStores)> {
+        self.part.get()
+    }
+
+    pub(crate) fn error(self) -> Option<CodeError> {
+        self.part.error()
+    }
+
+    /// Só depois de o pedaço do deck chegar: é nele que a busca de cartas nasce.
+    pub(crate) fn load(self) {
+        let imports = self.imports.0.get_value();
+        self.part.load(async move {
+            let view = csv_code().await.ok()?;
+            Some((view, imports().await?))
+        });
+    }
 }
 
 /// A importação do backup, no mesmo pedaço, com o banco dela.

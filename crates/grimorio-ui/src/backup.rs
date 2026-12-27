@@ -380,7 +380,7 @@ fn forget_attempt(mark: &str) {
 }
 
 /// O identificador de uma tentativa de gravar.
-fn new_attempt() -> ImportId {
+pub(crate) fn new_attempt() -> ImportId {
     ImportId(
         window()
             .crypto()
@@ -389,7 +389,7 @@ fn new_attempt() -> ImportId {
 }
 
 /// A frase do banco, com maiúscula e ponto.
-fn sentence(reason: &str) -> String {
+pub(crate) fn sentence(reason: &str) -> String {
     let mut letters = reason.chars();
     let first = letters.next().map(char::to_uppercase);
     first
@@ -555,7 +555,7 @@ fn ImportBackup(modal: Modal, store: Rc<dyn BackupStore>) -> impl IntoView {
 // é código a mais no arquivo, e aqui quase tudo é texto.
 
 /// Um passo. O anterior saiu da página com o foco, e é este que o leitor de tela lê.
-fn page(label: &'static str, parts: Vec<AnyView>) -> AnyView {
+pub(crate) fn page(label: &'static str, parts: Vec<AnyView>) -> AnyView {
     let node = NodeRef::<html::Div>::new();
     Effect::new(move || {
         if let Some(node) = node.get() {
@@ -570,24 +570,28 @@ fn page(label: &'static str, parts: Vec<AnyView>) -> AnyView {
     .into_any()
 }
 
-fn say(class: &'static str, text: &str) -> AnyView {
+pub(crate) fn say(class: &'static str, text: &str) -> AnyView {
     view! { <p class=class>{text.to_owned()}</p> }.into_any()
 }
 
-fn list(class: &'static str, lines: Vec<String>) -> AnyView {
+pub(crate) fn list(class: &'static str, lines: Vec<String>) -> AnyView {
     let lines = lines.into_iter().map(|line| view! { <li>{line}</li> });
     view! { <ul class=class>{lines.collect_view()}</ul> }.into_any()
 }
 
-fn notices_here() -> AnyView {
+pub(crate) fn notices_here() -> AnyView {
     DialogNotices().into_any()
 }
 
-fn row(buttons: Vec<AnyView>) -> AnyView {
+pub(crate) fn row(buttons: Vec<AnyView>) -> AnyView {
     view! { <div class="dialog-buttons">{buttons}</div> }.into_any()
 }
 
-fn button(kind: ButtonKind, label: impl Into<Signal<String>>, run: Callback<()>) -> AnyView {
+pub(crate) fn button(
+    kind: ButtonKind,
+    label: impl Into<Signal<String>>,
+    run: Callback<()>,
+) -> AnyView {
     let label = label.into();
     view! {
         <Button kind on_click=move || run.run(())>

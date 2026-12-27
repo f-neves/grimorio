@@ -13,7 +13,7 @@ use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 use super::{
     Found,
     act::{now, opens_window},
-    change::{Bank, Errand},
+    change::{Bank, Effects, Errand},
     place_name::name_form,
     place_order::order_form,
     places::say_lost,
@@ -229,8 +229,17 @@ impl Ask {
         let is_void = self.is_void();
         push(Errand {
             targets: self.wish.targets(),
-            moves_cards: matches!(self.wish, Wish::Delete(_)),
-            run: Box::new(move |bank| Box::pin(self.run(bank, (lost, is_void)))),
+            run: Box::new(move |bank| {
+                Box::pin(async move {
+                    let moves_cards = matches!(self.wish, Wish::Delete(_));
+                    self.run(bank, (lost, is_void)).await;
+                    if moves_cards {
+                        Effects::Moved(None)
+                    } else {
+                        Effects::Nothing
+                    }
+                })
+            }),
         });
     }
 
