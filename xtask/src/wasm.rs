@@ -34,6 +34,8 @@ use std::path::{Path, PathBuf};
 /// procurar as edições no Scryfall, a pergunta do banco e as telas de cada passo. Só vem quando a
 /// pessoa abre uma dessas janelas. O `split-deck` desceu para cerca de 361.400: o que ele divide com
 /// o importar passou aos comuns, e o teto dele desceu junto.
+/// E a cerca de 428.900 com a leitura do arquivo aos pedaços, o nome que se confere com o id, os
+/// avisos do acabamento e da proxy que não se reconhecem, e a pergunta que se refaz se o banco saiu.
 ///
 /// O `split-collection` nasceu com 163.340: metade são os pedidos da coleção ao banco, também os
 /// de mudar e importar. Com ele, o que mais de um pedaço usa se divide em três comuns, e o do
@@ -67,12 +69,12 @@ use std::path::{Path, PathBuf};
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 11] = [
     ("grimorio-web-chunk", 101_000),
-    ("grimorio-web-split-data", 429_000),
+    ("grimorio-web-split-data", 438_000),
     ("grimorio-web-split-deck", 369_000),
     ("grimorio-web-split-edit", 245_000),
     ("grimorio-web", 852_000),
     ("page-chunk", 102_000),
-    ("page-split-data", 428_000),
+    ("page-split-data", 437_000),
     ("page-split-deck", 345_000),
     ("page-split-edit", 245_000),
     ("page", 826_000),
