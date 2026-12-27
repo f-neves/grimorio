@@ -4653,6 +4653,24 @@ const importing = {
     expect('o título não conta', false, await t.run(`${inWindow}.includes('em parte')`));
     await cleanUp(t, 'Um');
   },
+  'o acabamento, a quantidade e o id que não servem se dizem antes de gravar': async (t) => {
+    const idOf = (number) => `30000000`.slice(0, 7) + `${number}-1111-4111-8111-111111111111`;
+    await openImport(t);
+    await giveFile(t, csv('calado.csv', '1,Um,tst,1,NM,brilhante,,,', '1 000,Três,tst,3,NM,,,,', `1,Dois,,,NM,,,,${idOf(1)}`, `1,Hum,,,NM,,Portuguese,,${idOf(1)}`, '1,Nada,,,NM,,,,39999999-1111-4111-8111-111111111111'));
+    await tells(t, 'o acabamento', '1 carta entra como comum: não reconheci o acabamento');
+    await tells(t, 'qual', 'Um: "brilhante"');
+    await tells(t, 'a quantidade', 'Três (a quantidade não é um número de cópias)');
+    await t.must('Continuar');
+    await tells(t, 'o id de outra', 'Dois. O id do arquivo é de outra: Um');
+    await tells(t, 'o nome em outro idioma', '1 linha com um nome que não deu para conferir');
+    await tells(t, 'o id que não há', 'Nada. O Scryfall não conhece o id do arquivo');
+    await t.must('Continuar');
+    await pressImport(t);
+    await t.must('Importar');
+    await tells(t, 'o fim', 'Importado em parte');
+    expect('no banco', 'Dois 1 calado, Hum 1 calado tst 1, Nada 1 calado, Um 1 calado tst 1', await t.looks('Um', 'Dois', 'Três', 'Hum', 'Nada'));
+    await cleanUp(t, 'Um', 'Dois', 'Hum', 'Nada');
+  },
   'criou o local e não gravou: tentar de novo usa o mesmo local': async (t) => {
     await toGoal(t, csv('mesmo local.csv', '2,Um,tst,1,NM,,,,'));
     await t.shut();

@@ -4,7 +4,7 @@
 use grimorio_core::{
     csv::{
         CsvCards, CsvError, CsvLeft, CsvRow, CsvVersion, ParsedCollection, Skipped, SkippedLine,
-        UnknownCondition, csv_text, parse_collection_csv,
+        UnknownCondition, UnknownFinish, csv_text, parse_collection_csv,
     },
     search::SearchError,
 };
@@ -149,8 +149,7 @@ impl CsvFile {
         let ParsedCollection {
             rows,
             unknown_conditions,
-            // O aviso delas é da tela.
-            unknown_finishes: _,
+            unknown_finishes,
             skipped,
             unused_columns,
             has_quantity,
@@ -159,6 +158,10 @@ impl CsvFile {
         let titles = skipped.iter().filter(|line| line.why == Skipped::Title);
         let titles: Vec<_> = titles.map(line_text).collect();
         let condition = |UnknownCondition { row, text }: &UnknownCondition| {
+            let name = rows.get(*row).map_or("", |row| &row.name);
+            format!("{}: \"{}\"", short(name), short(text))
+        };
+        let finish = |UnknownFinish { row, text }: &UnknownFinish| {
             let name = rows.get(*row).map_or("", |row| &row.name);
             format!("{}: \"{}\"", short(name), short(text))
         };
@@ -197,6 +200,14 @@ impl CsvFile {
                 "cartas entram como NM: não reconheci a condição",
             ),
             unknown_conditions.iter().map(condition).collect(),
+        );
+        add(
+            many(
+                unknown_finishes.len(),
+                "carta entra como comum: não reconheci o acabamento",
+                "cartas entram como comuns: não reconheci o acabamento",
+            ),
+            unknown_finishes.iter().map(finish).collect(),
         );
         if !has_quantity {
             add(
@@ -246,6 +257,7 @@ pub(crate) fn unsolved(rows: &[CsvRow], cards: &CsvCards) -> Vec<Notice> {
         lost_editions,
         versions,
         unchecked_sets,
+        unchecked_names,
         ..
     } = cards;
     let bare = rows.iter().filter(|row| !row.has_edition()).count();
@@ -257,7 +269,7 @@ pub(crate) fn unsolved(rows: &[CsvRow], cards: &CsvCards) -> Vec<Notice> {
                 "linha sem edição: não achei a que o arquivo diz",
                 "linhas sem edição: não achei a que o arquivo diz",
             ),
-            lines: lost_editions.iter().map(row_line).collect(),
+            lines: lost_editions.iter().map(lost_line).collect(),
         });
     }
     if !versions.is_empty() {
@@ -285,6 +297,18 @@ pub(crate) fn unsolved(rows: &[CsvRow], cards: &CsvCards) -> Vec<Notice> {
             ),
             lines: vec![
                 "O arquivo só traz o nome da coleção, que não dá para conferir.".to_owned(),
+            ],
+        });
+    }
+    if *unchecked_names > 0 {
+        notices.push(Notice {
+            title: many(
+                *unchecked_names as usize,
+                "linha com um nome que não deu para conferir",
+                "linhas com nomes que não deu para conferir",
+            ),
+            lines: vec![
+                "O nome está em outro idioma. Vale a carta que o id do arquivo indica.".to_owned(),
             ],
         });
     }
@@ -319,6 +343,16 @@ fn row_line(row: &CsvRow) -> String {
         name
     } else {
         format!("{name}: {}", cells.join(" "))
+    }
+}
+
+/// A que só tem o nome e o id não tem mais nada a mostrar.
+fn lost_line(row: &CsvRow) -> String {
+    let line = row_line(row);
+    if row.set_code.is_some() || row.set_name.is_some() || row.collector_number.is_some() {
+        line
+    } else {
+        format!("{line}. O Scryfall não conhece o id do arquivo")
     }
 }
 
