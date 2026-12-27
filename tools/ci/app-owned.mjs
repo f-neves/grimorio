@@ -147,7 +147,7 @@ export async function calibrate() {
     for (const type of ['pointerdown', 'pointerup', 'click']) addEventListener(type, (event) => {
       event.stopImmediatePropagation();
       event.preventDefault();
-      if (type === 'click') window.touched = { x: event.clientX, y: event.clientY };
+      if (type === 'click') window.touched = { x: event.clientX - visualViewport.offsetLeft, y: event.clientY - visualViewport.offsetTop };
     }, { capture: true, once: true });
   })()`);
   shell(`input tap ${middle.map(Math.round).join(' ')}`);
@@ -155,7 +155,8 @@ export async function calibrate() {
   const scale = await run('devicePixelRatio');
   toScreen = (px, py) => [middle[0] + (px - x) * scale, middle[1] + (py - y) * scale].map(Math.round);
 }
-/** O ponto da tela em que está o que `find` acha, parado e sem nada por cima. O desligado só com `isOffToo`. */
+/** O ponto da tela em que está o que `find` acha, parado e sem nada por cima. Com o teclado aberto, o Android pode
+ * empurrar a página, e a conta do ponto desconta o empurrão. O desligado só com `isOffToo`. */
 export async function aim(what, find, isOffToo = false) {
   let last = '';
   const { x, y } = await until(`não dá para tocar em ${what}`, async () => {
@@ -166,7 +167,7 @@ export async function aim(what, find, isOffToo = false) {
       const box = target.getBoundingClientRect();
       const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
       const over = document.elementFromPoint(x, y);
-      if (over && target.contains(over)) return { x, y };
+      if (over && target.contains(over)) return { x: x - visualViewport.offsetLeft, y: y - visualViewport.offsetTop };
       target.scrollIntoView({ block: 'center', behavior: 'instant' });
       return { why: over ? 'está embaixo de "' + (over.className || over.tagName) + '"' : 'está fora da tela' };
     })()`);
