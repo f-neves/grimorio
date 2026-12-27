@@ -2595,6 +2595,56 @@ const LOST = 'A coleção pode ter mudado: abra de novo';
 const UNSURE = 'Não se sabe se a carta entrou';
 
 Object.assign(addingCards, {
+  'deitado com o teclado aberto, o campo cabe, e a carta achada se alcança': async (t) => {
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 850, height: 155, deviceScaleFactor: 2, mobile: true });
+    for (const size of ['100%', '200%']) {
+      await t.run(`document.documentElement.style.fontSize = '${size}'`);
+      await startAdding(t);
+      const isInside = (one) => t.run(`(() => { const box = ${one}.getBoundingClientRect(); const dialog = ui.top().getBoundingClientRect(); return box.top >= dialog.top && box.bottom <= Math.min(innerHeight, dialog.bottom); })()`);
+      expect(`letra ${size}: o campo inteiro`, true, await isInside(`ui.top().querySelector('[aria-label="Nome da carta"]')`));
+      await t.run(`(() => { const field = ui.top().querySelector('[aria-label="Nome da carta"]'); field.value = '${COLOSSUS}'; field.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await t.until('a carta', `(${FOUND} || ui.find('Procurar também na internet')?.click(), ${FOUND})`, 20_000);
+      await t.sleep(300);
+      // Com o dedo, como a pessoa faz.
+      for (let left = 12; left && !(await isInside(FOUND)); left -= 1) {
+        await t.send('Input.synthesizeScrollGesture', { x: 425, y: 100, yDistance: -40, gestureSourceType: 'touch' });
+      }
+      const shown = await t.run(`(() => { const box = ${FOUND}.getBoundingClientRect(); return ${FOUND}.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); })()`);
+      expect(`letra ${size}: a carta à vista`, true, shown);
+      await t.touch(FOUND);
+      await t.until('a escolha', `ui.top()?.querySelector('.card-choice')`);
+      await t.closeAll();
+    }
+    await t.run(`document.documentElement.style.fontSize = ''`);
+    await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  },
+  'com algo escolhido, o toque fora não fecha a escolha': async (t) => {
+    await startAdding(t);
+    const outside = async () => {
+      for (const type of ['mousePressed', 'mouseReleased']) await t.send('Input.dispatchMouseEvent', { type, x: 195, y: 6, button: 'left', clickCount: 1 });
+      await t.sleep(400);
+    };
+    const isChoosing = `!!ui.top()?.querySelector('.card-choice')`;
+    await findCard(t);
+    await t.sleep(800);
+    await outside();
+    expect('sem mexer em nada, fecha', false, await t.run(isChoosing));
+    for (const [what, change] of [
+      ['a condição', () => choose(t, 'Condição', 'SP')],
+      ['o proxy', () => t.must('Proxy')],
+      ['a quantidade', () => t.run(`(() => { const field = ui.top().querySelector('.stepper input'); field.focus(); field.select(); document.execCommand('insertText', false, '3'); })()`)],
+    ]) {
+      await findCard(t);
+      await t.sleep(800);
+      await change();
+      await outside();
+      expect(`${what}: continua aberta`, true, await t.run(isChoosing));
+      await t.escape();
+      await t.sleep(400);
+      expect(`${what}: o Voltar fecha`, false, await t.run(isChoosing));
+    }
+    await t.closeAll();
+  },
   'logo que a escolha abre, o toque em "Proxy" e no sinal de mais vale': async (t) => {
     await startAdding(t);
     await findCard(t);

@@ -2417,6 +2417,24 @@ body:has(dialog[open]) .shell-notices {
   }
 }
 
+/* Deitado, com o teclado do celular aberto, sobram uns 150 px: a janela usa todos e rola inteira.
+   O alto da busca, preso, cobriria as cartas achadas. */
+@media (max-height: 400px) {
+  .dialog {
+    max-height: 100vh;
+    max-height: 100dvh;
+  }
+
+  .full {
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  .search-head {
+    position: static;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation: none !important;
