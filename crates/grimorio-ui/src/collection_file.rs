@@ -4,7 +4,7 @@
 use grimorio_core::{
     csv::{
         CsvCards, CsvError, CsvLeft, CsvRow, CsvVersion, ParsedCollection, Skipped, SkippedLine,
-        UnknownCondition, UnknownFinish, csv_text, parse_collection_csv,
+        UnknownCondition, UnknownFinish, UnknownProxy, csv_text, parse_collection_csv,
     },
     search::SearchError,
 };
@@ -150,6 +150,7 @@ impl CsvFile {
             rows,
             unknown_conditions,
             unknown_finishes,
+            unknown_proxies,
             skipped,
             unused_columns,
             has_quantity,
@@ -157,14 +158,17 @@ impl CsvFile {
         } = &self.parsed;
         let titles = skipped.iter().filter(|line| line.why == Skipped::Title);
         let titles: Vec<_> = titles.map(line_text).collect();
-        let condition = |UnknownCondition { row, text }: &UnknownCondition| {
-            let name = rows.get(*row).map_or("", |row| &row.name);
+        // A carta e o que veio na célula que não se reconheceu.
+        let cell = |row: usize, text: &str| {
+            let name = rows.get(row).map_or("", |row| &row.name);
             format!("{}: \"{}\"", short(name), short(text))
         };
-        let finish = |UnknownFinish { row, text }: &UnknownFinish| {
-            let name = rows.get(*row).map_or("", |row| &row.name);
-            format!("{}: \"{}\"", short(name), short(text))
-        };
+        let conditions = unknown_conditions.iter();
+        let conditions = conditions.map(|UnknownCondition { row, text }| cell(*row, text));
+        let finishes = unknown_finishes.iter();
+        let finishes = finishes.map(|UnknownFinish { row, text }| cell(*row, text));
+        let proxies = unknown_proxies.iter();
+        let proxies = proxies.map(|UnknownProxy { row, text }| cell(*row, text));
         let mut notices = Vec::new();
         let mut add = |title: String, lines: Vec<String>| {
             if !lines.is_empty() {
@@ -195,11 +199,19 @@ impl CsvFile {
         );
         add(
             many(
+                unknown_proxies.len(),
+                "carta entra como real: não reconheci o que diz a coluna de proxy",
+                "cartas entram como reais: não reconheci o que diz a coluna de proxy",
+            ),
+            proxies.collect(),
+        );
+        add(
+            many(
                 unknown_conditions.len(),
                 "carta entra como NM: não reconheci a condição",
                 "cartas entram como NM: não reconheci a condição",
             ),
-            unknown_conditions.iter().map(condition).collect(),
+            conditions.collect(),
         );
         add(
             many(
@@ -207,7 +219,7 @@ impl CsvFile {
                 "carta entra como comum: não reconheci o acabamento",
                 "cartas entram como comuns: não reconheci o acabamento",
             ),
-            unknown_finishes.iter().map(finish).collect(),
+            finishes.collect(),
         );
         if !has_quantity {
             add(

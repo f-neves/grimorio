@@ -4656,9 +4656,11 @@ const importing = {
   'o acabamento, a quantidade e o id que não servem se dizem antes de gravar': async (t) => {
     const idOf = (number) => `30000000`.slice(0, 7) + `${number}-1111-4111-8111-111111111111`;
     await openImport(t);
-    await giveFile(t, csv('calado.csv', '1,Um,tst,1,NM,brilhante,,,', '1 000,Três,tst,3,NM,,,,', `1,Dois,,,NM,,,,${idOf(1)}`, `1,Hum,,,NM,,Portuguese,,${idOf(1)}`, '1,Nada,,,NM,,,,39999999-1111-4111-8111-111111111111'));
+    await giveFile(t, csv('calado.csv', '1,Um,tst,1,NM,brilhante,,,', '1 000,Três,tst,3,NM,,,,', '1,Três,tst,3,NM,,,talvez,', '1,Três,tst,3,NM,,,sim,', `1,Dois,,,NM,,,,${idOf(1)}`, `1,Hum,,,NM,,Portuguese,,${idOf(1)}`, '1,Nada,,,NM,,,,39999999-1111-4111-8111-111111111111'));
     await tells(t, 'o acabamento', '1 carta entra como comum: não reconheci o acabamento');
     await tells(t, 'qual', 'Um: "brilhante"');
+    await tells(t, 'a proxy', '1 carta entra como real: não reconheci o que diz a coluna de proxy');
+    await tells(t, 'qual', 'Três: "talvez"');
     await tells(t, 'a quantidade', 'Três (a quantidade não é um número de cópias)');
     await t.must('Continuar');
     await tells(t, 'o id de outra', 'Dois. O id do arquivo é de outra: Um');
@@ -4668,8 +4670,8 @@ const importing = {
     await pressImport(t);
     await t.must('Importar');
     await tells(t, 'o fim', 'Importado em parte');
-    expect('no banco', 'Dois 1 calado, Hum 1 calado tst 1, Nada 1 calado, Um 1 calado tst 1', await t.looks('Um', 'Dois', 'Três', 'Hum', 'Nada'));
-    await cleanUp(t, 'Um', 'Dois', 'Hum', 'Nada');
+    expect('no banco', 'Dois 1 calado, Hum 1 calado tst 1, Nada 1 calado, Três 1 calado proxy tst 3, Três 1 calado tst 3, Um 1 calado tst 1', await t.looks('Um', 'Dois', 'Três', 'Hum', 'Nada'));
+    await cleanUp(t, 'Um', 'Dois', 'Três', 'Hum', 'Nada');
   },
   'criou o local e não gravou: tentar de novo usa o mesmo local': async (t) => {
     await toGoal(t, csv('mesmo local.csv', '2,Um,tst,1,NM,,,,'));
