@@ -8,7 +8,7 @@ const plain = (text) => text.toLowerCase();
 
 /** Cada carta tem `name`, `oracle` e `editions`, a que o nome acha por último. `counts` são os pedidos que ela conheceu. */
 export function fakeNet(cards) {
-  const counts = { names: 0, editions: 0, unknown: [] };
+  const counts = { names: 0, editions: 0, records: 0, unknown: [] };
   const cardOf = ({ name, oracle }, edition) => ({
     object: 'card', oracle_id: oracle, name, lang: 'en', layout: 'normal', games: ['paper'], cmc: 2, type_line: 'Instant', oracle_text: 'Texto inventado.',
     mana_cost: '{1}{U}', colors: ['U'], color_identity: ['U'], image_uris: {}, ...edition,
@@ -28,6 +28,12 @@ export function fakeNet(cards) {
     if (asked.length && byName.every(Boolean)) {
       counts.names += 1;
       return list(byName.map(first));
+    }
+    // As fichas que o aplicativo pede por trás, só as das cartas que têm `isKnown`.
+    const byId = asked.map(({ id }) => cards.find((card) => card.isKnown && card.editions.some((edition) => edition.id === id)));
+    if (asked.length && byId.every(Boolean)) {
+      counts.records += 1;
+      return list(byId.map((card, at) => cardOf(card, card.editions.find(({ id }) => id === asked[at].id))));
     }
     if (url.pathname === '/cards/search') {
       const query = url.searchParams.get('q');

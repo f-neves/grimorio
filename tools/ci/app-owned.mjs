@@ -39,9 +39,9 @@ export function makeFile(file, fill, places = PLACES) {
   const insert = db.prepare(`INSERT INTO collection
     (name, match_key, scryfall_id, set_code, collector_number, finish, condition, quantity, location_id, proxy, for_trade, tags, tags_src, added_at)
     VALUES (?, ?, ?, 'tst', ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?)`);
-  const add = (i, place, { quantity = 1 + (i % 3), finish = 'nonfoil', condition = 'NM', proxy = 0, trade = 0, tags = null, day = i } = {}) => {
+  const add = (i, place, { quantity = 1 + (i % 3), finish = 'nonfoil', condition = 'NM', proxy = 0, trade = 0, tags = null, day = i, name = nameOf(i) } = {}) => {
     const id = `${String(i).padStart(8, '0')}-0000-4000-8000-000000000000`;
-    insert.run(nameOf(i), nameOf(i).toLowerCase(), id, String(i), finish, condition, quantity, places.indexOf(place) + 1, proxy, trade, tags, 1_700_000_000_000 + day * 1_000);
+    insert.run(name, name.toLowerCase(), id, String(i), finish, condition, quantity, place === null ? null : places.indexOf(place) + 1, proxy, trade, tags, 1_700_000_000_000 + day * 1_000);
   };
   fill(add);
   db.exec('COMMIT');
@@ -126,25 +126,50 @@ export function numbers(rows, place) {
 
 /** Do ponto da página, em px do CSS, para o da tela do aparelho. */
 export let toScreen;
-/** Um toque no meio da tela diz onde a página está nela. A página não o recebe. */
-export async function calibrate() {
-  const [short, long] = shell('wm size').match(/(\d+)x(\d+)/).slice(1).map(Number);
-  const isLying = await run('innerWidth > innerHeight');
-  const middle = isLying ? [long / 2, short / 2] : [short / 2, long / 2];
-  await run(`(() => {
-    window.touched = null;
-    for (const type of ['pointerdown', 'pointerup', 'click']) addEventListener(type, (event) => {
-      event.stopImmediatePropagation();
-      event.preventDefault();
-      if (type === 'click') window.touched = { x: event.clientX, y: event.clientY };
-    }, { capture: true, once: true });
-  })()`);
-  shell(`input tap ${middle.map(Math.round).join(' ')}`);
-  const { x, y } = await until('a página não viu o toque', () => run('window.touched'), 10_000);
-  const scale = await run('devicePixelRatio');
-  toScreen = (px, py) => [middle[0] + (px - x) * scale, middle[1] + (py - y) * scale].map(Math.round);
+/** O teclado do Android está aberto? */
+export const isTyping = () => /mInputShown=true/.test(shell('dumpsys input_method'));
+/** Baixa o teclado, se ele está aberto. O Voltar, com ele aberto, não chega ao aplicativo. */
+export async function lowerKeyboard() {
+  if (!isTyping()) return;
+  device.back();
+  await until('o teclado não baixou', () => !isTyping(), 5_000);
+  await sleep(500);
 }
-/** O ponto da tela em que está o que `find` acha, parado e sem nada por cima. O desligado só com `isOffToo`. */
+/**
+ * Onde a página começa na tela, pelas vistas do Android. Sem tocar: com um campo em foco, qualquer toque,
+ * mesmo recusado, reabre o teclado e rola a janela até o campo.
+ */
+function pageAt() {
+  const parents = [];
+  for (const line of shell(`dumpsys activity ${device.PACKAGE}/.MainActivity`).split('\n')) {
+    const [, indent, name, left, top] = /^( *)([\w.$]+)\{\S+ \S+ \S+ (-?\d+),(-?\d+)-/.exec(line) ?? [];
+    if (!name) continue;
+    while (parents.length && parents.at(-1).depth >= indent.length) parents.pop();
+    parents.push({ depth: indent.length, left: Number(left), top: Number(top) });
+    if (name.endsWith('WebView')) return [parents.reduce((sum, one) => sum + one.left, 0), parents.reduce((sum, one) => sum + one.top, 0)];
+  }
+  throw new Error('o Android não disse onde está a página (não é defeito do aplicativo)');
+}
+/** Mede até dar duas vezes o mesmo: girado, ou com o teclado subindo, o Android ainda move a página. */
+async function measure() {
+  let last = '';
+  const [left, high] = await until('a página não parou no lugar (não é defeito do aplicativo)', async () => {
+    const now = pageAt();
+    const isStill = String(now) === last;
+    last = String(now);
+    if (!isStill) await sleep(300);
+    return isStill && now;
+  }, 20_000);
+  const scale = await run('devicePixelRatio');
+  return (px, py) => [left + px * scale, high + py * scale].map(Math.round);
+}
+/** Mede onde a página está, com o teclado baixado. */
+export async function calibrate() {
+  await lowerKeyboard();
+  toScreen = await measure();
+}
+/** O ponto da tela em que está o que `find` acha, parado e sem nada por cima. Com o teclado aberto, o Android pode
+ * empurrar a página, e o lugar dela se mede outra vez. O desligado só com `isOffToo`. */
 export async function aim(what, find, isOffToo = false) {
   let last = '';
   const { x, y } = await until(`não dá para tocar em ${what}`, async () => {
@@ -165,7 +190,8 @@ export async function aim(what, find, isOffToo = false) {
     last = text;
     return isStill && now;
   }, 15_000);
-  return toScreen(x, y);
+  if (!isTyping()) return toScreen(x, y);
+  return (await measure())(x, y);
 }
 /** `pause` é a espera entre um toque e outro, em segundos. */
 export const tapAt = ([x, y], times = 1, pause = 0) => shell(Array(times).fill(`input tap ${x} ${y}`).join(pause ? `; sleep ${pause}; ` : '; '));

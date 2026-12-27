@@ -295,6 +295,9 @@ export async function prove(folder, steps) {
     process.exit(2);
   }
   await remove();
+  // Senão o teclado do emulador põe em cima dele uma faixa que pede os contatos, e o toque que cai nela abre
+  // uma pergunta do Android por cima do aplicativo.
+  shell('pm grant com.android.inputmethod.latin android.permission.READ_CONTACTS || true');
   adb('logcat', '-b', 'events,main,system,crash', '-c');
   for (const [name, step] of Object.entries(steps)) {
     const begin = Date.now();
