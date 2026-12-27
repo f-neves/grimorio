@@ -1,13 +1,13 @@
-//! A tela da câmera, uma carta por vez: a da câmera em cima, e embaixo dela as que passaram e
-//! ainda pedem algo.
-//!
-//! As cartas trocam sozinhas debaixo do dedo. Por isso cada botão é sempre o mesmo elemento da
-//! página: o que muda é o que ele faz, e o toque vale para o que estava escrito quando o dedo
-//! desceu.
+//! A tela da câmera: a carta em cima, e embaixo a pergunta que espera a pessoa ou, sem nenhuma, a
+//! carta que está sendo lida, com as que passaram.
 
 use std::rc::Rc;
 
-use grimorio_core::scan::{Limits, PATIENCE_MS, ScanMode};
+use grimorio_core::{
+    csv::CardFinish,
+    scan::{Limits, PATIENCE_MS, Print, ScanMode},
+    storage::StoreError,
+};
 use leptos::{
     ev, html,
     prelude::*,
@@ -17,238 +17,224 @@ use leptos::{
 };
 
 use super::{
-    Area, CardReader, ReaderEvent, ReaderStatus, ScanStores, SharedBatch, StatusReply,
-    batch::{Batch, Doubt, Entry, Step},
+    Area, BatchKeeper, CardReader, CardState, Entered, Out, ReaderEvent, ReaderStatus, ScanStores,
+    StatusReply,
+    batch::{Batch, ENGLISH, Entry},
+    list::list,
+    question::{Wide, question, shown},
+    screen::SharedBatch,
+    steady::{Act, Offer, Run, keep_focus, moved, steady, steady_button},
 };
 use crate::{
     Notices,
     access::Access,
     collection_list::counted,
+    modal::Modal,
     parts::{Button, Loading},
     shell::ScreenHeader,
 };
 
-/// O toque que cai logo depois de o botão mudar era para o que estava nele antes.
-const SETTLE_MS: f64 = 400.0;
-/// O clique que vem do mesmo toque não demora mais que isto. Depois, é de outro: do leitor de
-/// tela, por exemplo, que não encosta dedo nenhum.
-const LONGEST_PRESS_MS: f64 = 5_000.0;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Act {
-    Start,
-    Pause,
-    AddOne,
-    Undo,
-    Redo,
-    Retry,
-    OtherCopy,
-    SameCard,
+/// "ABC 146", como está escrito na carta.
+pub(super) fn code(print: &Print) -> String {
+    let set = print.printed_set.to_uppercase();
+    format!("{set} {}", print.printed_number)
 }
 
-impl Act {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Start => "Iniciar",
-            Self::Pause => "Pausar",
-            Self::AddOne => "+1 cópia",
-            Self::Undo => "Desfazer",
-            Self::Redo => "Pôr de volta",
-            Self::Retry => "Tentar",
-            Self::OtherCopy => "É outra: somar 1",
-            Self::SameCard => "É a mesma",
-        }
+pub(super) fn lang_name(lang: &str) -> &str {
+    match lang {
+        "en" => "inglês",
+        "pt" => "português",
+        "es" => "espanhol",
+        "fr" => "francês",
+        "de" => "alemão",
+        "it" => "italiano",
+        "ru" => "russo",
+        "ja" => "japonês",
+        "ko" => "coreano",
+        "zhs" => "chinês simplificado",
+        "zht" => "chinês tradicional",
+        "ph" => "phyrexiano",
+        other => other,
     }
 }
 
-/// O que um botão faz agora, e com que carta.
-type Offer = Option<(u64, Act)>;
+pub(super) fn year(print: &Print) -> &str {
+    print.released_at.get(..4).unwrap_or_default()
+}
 
-/// Os dois botões da carta da câmera.
-fn offers(entry: &Entry) -> [Option<Act>; 2] {
-    match entry.step {
+pub(super) fn finish_name(finish: CardFinish) -> &'static str {
+    match finish {
+        CardFinish::Nonfoil => "comum",
+        CardFinish::Foil => "foil",
+        CardFinish::Etched => "etched",
+    }
+}
+
+/// "ABC 146 · 2009 · comum".
+fn detail(entered: &Entered) -> String {
+    let finish = finish_name(entered.finish);
+    // O inglês, que é o comum, não se diz.
+    let lang = entered.lang.as_deref().filter(|lang| *lang != ENGLISH);
+    let lang = lang.map_or_default(lang_name);
+    let parts = [&*code(&entered.print), year(&entered.print), finish, lang];
+    let parts = parts.into_iter().filter(|part| !part.is_empty());
+    parts.collect::<Vec<_>>().join(" · ")
+}
+
+/// Os três botões da carta da câmera.
+fn offers(entry: &Entry) -> [Option<Act>; 3] {
+    let is_failed = entry.error.is_some();
+    match entry.state {
         // O de pôr de volta não fica onde estava o de desfazer.
-        Step::In(_) if entry.copies == 0 && entry.error.is_none() => [Some(Act::Redo), None],
-        Step::In(_) => {
-            let first = if entry.error.is_some() {
-                Act::Retry
-            } else {
-                Act::AddOne
-            };
-            [Some(first), (entry.copies > 0).then_some(Act::Undo)]
+        Some(CardState::In(_)) if entry.copies == 0 && !is_failed => [Some(Act::Redo), None, None],
+        Some(CardState::In(_)) => {
+            let first = if is_failed { Act::Retry } else { Act::AddOne };
+            let undo = (entry.copies > 0).then_some(Act::Undo);
+            [Some(first), undo, (!is_failed).then_some(Act::Fix)]
         }
-        Step::Again(_) => [Some(Act::OtherCopy), Some(Act::SameCard)],
-        _ => [None, None],
+        Some(_) if is_failed => [Some(Act::Retry), None, None],
+        Some(CardState::Unread) => [Some(Act::Drop(Out::Dropped)), None, None],
+        _ => [None, None, None],
     }
 }
 
 /// O botão de uma carta que já passou.
 fn line_offer(entry: &Entry) -> Option<Act> {
-    match entry.step {
-        Step::In(_) if entry.error.is_some() => Some(Act::Retry),
-        Step::In(_) if entry.copies > 0 => Some(Act::Undo),
-        Step::In(_) => Some(Act::Redo),
-        Step::Again(_) => Some(Act::OtherCopy),
+    match entry.state {
+        _ if entry.error.is_some() => Some(Act::Retry),
+        Some(CardState::In(_)) if entry.copies > 0 => Some(Act::Undo),
+        Some(CardState::In(_)) => Some(Act::Redo),
+        Some(CardState::Unread) => Some(Act::Drop(Out::Dropped)),
         _ => None,
     }
 }
 
 /// O que houve com a carta. `is_here` é a que está na câmera.
-fn told(entry: &Entry, is_here: bool, access: Access) -> String {
-    match &entry.step {
-        Step::Waiting if entry.name.is_some() => "Vendo a edição…".to_owned(),
-        Step::Waiting => "Lendo…".to_owned(),
-        Step::Left => "Saiu antes de eu ver a edição. Não entrou.".to_owned(),
-        Step::Unread if is_here => {
+pub(super) fn told(entry: &Entry, is_here: bool, access: Access) -> String {
+    if let Some(error) = &entry.error {
+        return format!("{} {}", entry.trouble(), access.explain(error));
+    }
+    let Some(state) = &entry.state else {
+        let is_named = entry.name.is_some();
+        return if is_named {
+            "Vendo a edição…"
+        } else {
+            "Lendo…"
+        }
+        .to_owned();
+    };
+    let text = match state {
+        _ if entry.block.is_some() => "Espera a sua resposta.".to_owned(),
+        CardState::Ask(_) => "Espera a sua resposta.".to_owned(),
+        CardState::Unread if is_here => {
             "Continuo tentando. Incline um pouco a carta ou aproxime.".to_owned()
         }
-        Step::Unread => "Não entrou.".to_owned(),
-        Step::Doubt(Doubt::Edition(codes)) if codes.len() > 1 => {
-            format!("Pode ser {}. Não entrou.", codes.join(", "))
-        }
-        Step::Doubt(Doubt::Edition(_)) => "Não sei qual é a edição. Não entrou.".to_owned(),
-        Step::Doubt(Doubt::Foil) => "Não sei se é comum ou foil. Não entrou.".to_owned(),
-        Step::Doubt(Doubt::Token) => "Pode ser uma ficha. Não entrou.".to_owned(),
-        Step::Again(known) => format!("{}, igual à de antes. É outra cópia?", known.code()),
-        Step::Same => "Era a mesma carta. Não somei.".to_owned(),
-        Step::In(known) => {
-            if let Some(error) = &entry.error {
-                return format!("{} {}", entry.trouble(), access.explain(error));
-            }
-            if !entry.is_settled() {
-                return "Gravando…".to_owned();
-            }
-            match entry.copies {
-                0 => "Desfeita. Não está na coleção.".to_owned(),
-                1 => format!("✓ Entrou. {}", known.detail()),
-                copies => format!("✓ Entrou. {} · {copies} cópias", known.detail()),
-            }
-        }
+        CardState::Unread => "Não entrou.".to_owned(),
+        CardState::Out(Out::Same) => "Era a mesma carta. Não somei.".to_owned(),
+        CardState::Out(Out::Token) => "É uma ficha. Não entra na coleção.".to_owned(),
+        CardState::Out(Out::Dropped) => "Ficou de fora.".to_owned(),
+        CardState::In(_) if !entry.is_settled() && entry.copies == 0 => "Desfazendo…".to_owned(),
+        CardState::In(_) if !entry.is_settled() => "Gravando…".to_owned(),
+        CardState::In(entered) => match entry.copies {
+            0 => "Desfeita. Não está na coleção.".to_owned(),
+            1 => format!("✓ Entrou. {}", detail(entered)),
+            copies => format!("✓ Entrou. {} · {copies} cópias", detail(entered)),
+        },
+    };
+    if entry.was_outdated {
+        format!("Ela já tinha mudado, e mostro como está. {text}")
+    } else {
+        text
     }
 }
 
-fn name_of(entry: &Entry) -> String {
+pub(super) fn name_of(entry: &Entry) -> String {
     let unread = || "Carta sem nome lido".to_owned();
     entry.name.clone().unwrap_or_else(unread)
 }
 
 /// A frase que o leitor de tela ouve: uma por carta, quando ela se resolve.
 fn spoken(entry: &Entry, access: Access) -> String {
-    let what = match &entry.step {
-        Step::In(known) if entry.error.is_none() && entry.copies == 1 => {
-            return format!("{}, {}, entrou.", name_of(entry), known.code());
+    let name = name_of(entry);
+    let is_plain = entry.error.is_none() && entry.block.is_none() && !entry.was_outdated;
+    match &entry.state {
+        Some(CardState::In(entered)) if is_plain && entry.copies == 1 => {
+            format!("{name}, {}, entrou.", code(&entered.print))
         }
-        Step::In(_) if entry.error.is_none() && entry.copies > 1 => {
-            format!("{} cópias.", entry.copies)
+        Some(CardState::In(_)) if is_plain && entry.copies > 1 => {
+            format!("{name}: {} cópias.", entry.copies)
         }
-        _ => told(entry, true, access),
-    };
-    format!("{}: {what}", name_of(entry))
-}
-
-fn now() -> f64 {
-    let clock = window().performance();
-    clock.map_or(0.0, |clock| clock.now())
-}
-
-/// Um botão que muda de carta e de ação sem sair do lugar. Sem o que fazer, ele some e guarda o
-/// espaço.
-fn steady_button(
-    class: &'static str,
-    offer: Memo<Offer>,
-    whose: impl Fn() -> Option<String> + Send + Sync + 'static,
-    run: Callback<(u64, Act)>,
-) -> impl IntoView {
-    let since = StoredValue::new(f64::NEG_INFINITY);
-    // Quando o dedo desceu, e o que estava escrito.
-    let pressed = StoredValue::new(None::<(f64, Offer)>);
-    Effect::new(move |_| {
-        offer.track();
-        since.set_value(now());
-    });
-    let aimed = move |at: f64| {
-        let is_seen = at >= since.get_value() + SETTLE_MS;
-        offer.get_untracked().filter(|_| is_seen)
-    };
-    let on_click = move |event: ev::MouseEvent| {
-        let at = event.time_stamp();
-        let press = pressed.try_update_value(Option::take).flatten();
-        // O teclado não aponta: vale o que está escrito.
-        let chosen = match press.filter(|_| event.detail() != 0) {
-            Some((down, chosen)) if at - down < LONGEST_PRESS_MS => chosen,
-            _ => aimed(at),
-        };
-        if let Some(chosen) = chosen {
-            run.run(chosen);
-        }
-    };
-    let on_key = move |event: ev::KeyboardEvent| {
-        // A tecla segurada não repete a ação.
-        if event.repeat() && event.key() == "Enter" {
-            event.prevent_default();
-        }
-    };
-    let is_away = move || offer.read().is_none();
-    let label = move || offer.read().map(|(_, act)| act.label());
-    let spoken = move || Some(format!("{}, {}", label()?, whose()?));
-    view! {
-        <button
-            type="button"
-            class=class
-            class:away=is_away
-            aria-hidden=move || is_away().then_some("true")
-            tabindex=move || is_away().then_some("-1")
-            aria-label=spoken
-            on:pointerdown=move |event| {
-                let at = event.time_stamp();
-                pressed.set_value(Some((at, aimed(at))));
-            }
-            on:pointercancel=move |_| pressed.set_value(None)
-            on:click=on_click
-            on:keydown=on_key
-        >
-            {move || label().unwrap_or("\u{a0}")}
-        </button>
+        _ => format!("{name}: {}", told(entry, true, access)),
     }
 }
 
 /// O que a tela sabe do leitor. Some com ela; a leva, não.
 #[derive(Clone, Copy)]
-struct Desk {
-    stores: StoredValue<ScanStores, LocalStorage>,
-    access: Access,
-    batch: SharedBatch,
+pub(super) struct Desk {
+    inner: StoredValue<Inner, LocalStorage>,
+    pub(super) access: Access,
+    pub(super) batch: SharedBatch,
     status: RwSignal<Option<ReaderStatus>>,
-    /// Uma pergunta ao leitor mais nova que esta já saiu?
-    asked: StoredValue<u32>,
     is_running: RwSignal<bool>,
     /// Há uma carta na câmera?
     has_card: RwSignal<bool>,
     /// Por que parou, se não foi a pessoa.
     stopped: RwSignal<Option<String>>,
     said: RwSignal<String>,
+    /// A leva guardada não veio.
+    load_error: RwSignal<Option<StoreError>>,
+    /// A lista da leva, por cima da câmera.
+    list: Modal,
+    /// Todas as edições de uma carta, por cima da pergunta.
+    pub(super) wide: RwSignal<Option<Wide>>,
+    pub(super) is_ending: RwSignal<bool>,
+    pub(super) end_error: RwSignal<Option<StoreError>>,
+}
+
+struct Inner {
+    stores: ScanStores,
+    /// Uma pergunta ao leitor mais nova que esta já saiu?
+    asked: u32,
+    /// A última leitura que saiu da câmera.
+    gone: u64,
     camera: NodeRef<html::Div>,
 }
 
 impl Desk {
     fn reader(self) -> Rc<dyn CardReader> {
-        self.stores.with_value(|stores| Rc::clone(&stores.reader))
+        self.inner
+            .with_value(|inner| Rc::clone(&inner.stores.reader))
+    }
+
+    fn keeper(self) -> Rc<dyn BatchKeeper> {
+        self.inner
+            .with_value(|inner| Rc::clone(&inner.stores.keeper))
+    }
+
+    fn camera(self) -> Option<NodeRef<html::Div>> {
+        self.inner.try_with_value(|inner| inner.camera)
+    }
+
+    pub(super) fn run(self) -> Run {
+        Callback::new(move |(no, act)| self.act(no, act))
     }
 
     fn area(self) -> Option<Area> {
-        let camera = self.camera.try_get_untracked()??;
+        let camera = self.camera()?.try_get_untracked()??;
         let place = camera.get_bounding_client_rect();
         Some([place.left(), place.top(), place.width(), place.height()])
     }
 
     /// Espera a resposta do leitor e, se dá para ler, liga a câmera, ainda sem ler.
     fn check(self, ask: impl FnOnce(&dyn CardReader) -> StatusReply) {
-        let turn = self.asked.get_value() + 1;
-        self.asked.set_value(turn);
+        let turn = self.inner.try_update_value(|inner| {
+            inner.asked += 1;
+            inner.asked
+        });
         let reader = self.reader();
         let answer = ask(&*reader);
         spawn_local(async move {
-            let is_last = move || self.asked.try_get_value() == Some(turn);
+            let is_last = move || self.inner.try_with_value(|inner| inner.asked) == turn;
             let mut status = answer.await;
             // A tela pode ter fechado, ou perguntado de novo.
             if !is_last() {
@@ -264,115 +250,256 @@ impl Desk {
         });
     }
 
+    /// Traz a leva guardada. Sem ela não se lê: os números se repetiriam.
+    fn load(self) {
+        self.load_error.set(None);
+        if untrack(|| self.batch.read().is_loaded()) {
+            return;
+        }
+        let answer = self.keeper().open(new_batch());
+        spawn_local(async move {
+            match answer.await {
+                // Outra visita à tela pode tê-la trazido antes.
+                Ok(kept) => {
+                    let _ = self.batch.try_update(|batch| {
+                        if !batch.is_loaded() {
+                            batch.load(kept);
+                        }
+                    });
+                }
+                Err(error) => {
+                    let _ = self.load_error.try_set(Some(error));
+                }
+            }
+        });
+    }
+
     fn stop(self, why: Option<String>) {
         self.is_running.set(false);
         self.has_card.set(false);
         self.stopped.set(why);
     }
 
+    fn pause(self, why: &str) {
+        if self.is_running.get_untracked() {
+            self.reader().pause();
+            self.stop(Some(why.to_owned()));
+        }
+    }
+
+    /// Quem esperava resposta fica com o que se leu. A resposta ainda pode chegar.
+    fn leave(self) {
+        for no in self.batch.try_update(Batch::leave).unwrap_or_default() {
+            self.save(no);
+        }
+    }
+
     fn hear(self, event: ReaderEvent) {
+        if !untrack(|| self.batch.read().is_loaded()) {
+            return;
+        }
+        let change = |change: &mut dyn FnMut(&mut Batch) -> Option<u64>| {
+            if let Some(no) = self.batch.try_update(change).flatten() {
+                self.save(no);
+            }
+        };
         match event {
             ReaderEvent::Name { reading, name } => {
-                self.batch.update(|batch| batch.named(reading, name));
+                change(&mut |batch| batch.named(reading, name.clone()));
                 self.see(reading);
             }
             ReaderEvent::Decision { reading, decision } => {
-                let changed = self
-                    .batch
-                    .try_update(|batch| batch.decide(reading, *decision))
-                    .flatten();
+                change(&mut |batch| batch.decide(reading, (*decision).clone()));
                 self.see(reading);
-                if let Some(no) = changed {
-                    self.save(no);
-                }
             }
             ReaderEvent::Gone { reading } => {
+                self.inner
+                    .update_value(|inner| inner.gone = inner.gone.max(reading));
                 if untrack(|| self.batch.read().is_current(reading)) {
                     self.has_card.set(false);
                 }
-                self.batch.update(|batch| batch.gone(reading));
+                change(&mut |batch| batch.gone(reading));
             }
             ReaderEvent::Stopped(why) => self.stop(Some(why)),
         }
     }
 
+    /// Há carta na câmera, se a leitura é a última e ela ainda não saiu.
     fn see(self, reading: u64) {
-        if self.is_running.get_untracked() && untrack(|| self.batch.read().is_current(reading)) {
+        let is_here = self.inner.with_value(|inner| reading > inner.gone);
+        if is_here
+            && self.is_running.get_untracked()
+            && untrack(|| self.batch.read().is_current(reading))
+        {
             self.has_card.set(true);
         }
     }
 
-    /// Manda o que falta gravar da carta, e diz o fim. A que não tem o que gravar também se diz.
+    /// Manda o que falta gravar da carta, e diz o fim.
     fn save(self, no: u64) {
         let Self {
-            stores,
             access,
             batch,
             said,
             ..
         } = self;
-        let keeper = stores.with_value(|stores| Rc::clone(&stores.keeper));
         let next = move || batch.try_update(|batch| batch.next_write(no)).flatten();
         // A tela pode ter fechado, e a gravação segue.
         let say = move || {
             let text = batch.with_untracked(|batch| {
-                let entry = batch.get(no).filter(|_| !batch.is_writing_card(no))?;
+                let entry = batch.get(no).filter(|entry| !entry.is_writing())?;
                 Some(spoken(entry, access))
             });
-            if let Some(text) = text {
-                let _ = said.try_set(text);
+            if let Some(text) = text
+                && said.try_with_untracked(|said| *said != text) == Some(true)
+            {
+                said.set(text);
             }
         };
-        let Some(card) = next() else {
+        let Some(ask) = next() else {
             say();
             return;
         };
+        let keeper = self.keeper();
         spawn_local(async move {
-            let mut card = Some(card);
-            while let Some(sent) = card.take() {
+            let mut ask = Some(ask);
+            while let Some(sent) = ask.take() {
                 let answer = keeper.keep(sent).await;
                 let has_more = batch.try_update(|batch| batch.wrote(no, answer));
                 if has_more == Some(true) {
-                    card = next();
+                    ask = next();
                 }
             }
             say();
         });
     }
 
-    fn act(self, (no, act): (u64, Act)) {
-        let change = |change: fn(&mut Batch, u64)| {
-            self.batch.update(|batch| change(batch, no));
+    /// Procura todas as edições da carta.
+    fn widen(self, no: u64) {
+        let name = self
+            .batch
+            .with_untracked(|batch| batch.get(no).and_then(|entry| entry.name.clone()));
+        let Some(name) = name else {
+            return;
+        };
+        self.wide.set(Some(Wide { no, found: None }));
+        let answer = self.reader().printings(&name);
+        let access = self.access;
+        spawn_local(async move {
+            let found = answer.await.map_err(|error| access.explain(&error));
+            // Só se ainda é o que está na tela.
+            let is_waited = |wide: &Option<Wide>| {
+                let wide = wide.as_ref();
+                wide.is_some_and(|wide| wide.no == no && wide.found.is_none())
+            };
+            if self.wide.try_with_untracked(is_waited) == Some(true) {
+                let found = Some(found);
+                self.wide.set(Some(Wide { no, found }));
+            }
+        });
+    }
+
+    /// Termina a leva e começa outra.
+    fn finish(self) {
+        let id = self.batch.with_untracked(|batch| batch.id().to_owned());
+        self.is_ending.set(true);
+        self.end_error.set(None);
+        let answer = self.keeper().close(id);
+        let batch = self.batch;
+        spawn_local(async move {
+            let answer = answer.await;
+            if answer.is_ok() {
+                let _ = batch.try_set(Batch::default());
+            }
+            if self.is_ending.try_set(false).is_some() {
+                // A tela já fechou.
+                return;
+            }
+            match answer {
+                Ok(()) => {
+                    // O leitor volta a contar do 1, com a leva nova.
+                    self.reader().close();
+                    self.inner.update_value(|inner| inner.gone = 0);
+                    self.stopped.set(None);
+                    self.load();
+                    self.list
+                        .close_then(move || self.check(|reader| reader.status()));
+                }
+                Err(error) => self.end_error.set(Some(error)),
+            }
+        });
+    }
+
+    fn start(self) {
+        self.stopped.set(None);
+        self.is_running.set(true);
+        self.reader().start(Limits {
+            mode: ScanMode::Printing,
+            set: None,
+            no_promos: false,
+            patience_ms: PATIENCE_MS,
+        });
+    }
+
+    fn act(self, no: u64, act: Act) {
+        let change = |change: &dyn Fn(&mut Batch)| {
+            self.batch.update(|batch| change(batch));
             self.save(no);
         };
         match act {
-            Act::Start => {
-                self.stopped.set(None);
-                self.is_running.set(true);
-                self.reader().start(Limits {
-                    mode: ScanMode::Printing,
-                    set: None,
-                    no_promos: false,
-                    patience_ms: PATIENCE_MS,
-                });
-            }
+            Act::Start => self.start(),
             Act::Pause => {
                 self.reader().pause();
                 self.stop(None);
             }
-            Act::AddOne => change(Batch::add_one),
-            Act::Undo => change(Batch::undo),
-            Act::Redo => change(Batch::redo),
-            Act::Retry => change(|_, _| ()),
-            Act::OtherCopy => change(|batch, no| batch.answer_twin(no, true)),
-            Act::SameCard => change(|batch, no| batch.answer_twin(no, false)),
+            Act::Load => self.load(),
+            Act::OpenList => {
+                self.pause("Parei enquanto você via a leva.");
+                self.leave();
+                self.end_error.set(None);
+                self.list.enter();
+            }
+            Act::Finish => self.finish(),
+            Act::AddOne => change(&|batch| batch.add_one(no)),
+            Act::Undo => change(&|batch| batch.undo(no)),
+            Act::Redo => change(&|batch| batch.redo(no)),
+            Act::Retry => change(&|_| ()),
+            Act::Pick(entered) => {
+                self.wide.set(None);
+                change(&|batch| batch.pick(no, (*entered).clone()));
+            }
+            Act::Again(copies) => change(&|batch| batch.count_again(no, copies)),
+            Act::Drop(why) => change(&|batch| batch.drop_card(no, why)),
+            Act::TakeAnyway => change(&|batch| batch.unblock(no, true)),
+            Act::LeaveIt => change(&|batch| batch.unblock(no, false)),
+            Act::Later => self.batch.update(|batch| batch.put_off(no)),
+            Act::Widen => self.widen(no),
+            Act::Back => self.wide.set(None),
+            // Os dois saem da lista, se ela está aberta.
+            Act::Fix => {
+                self.widen(no);
+                self.close_list();
+            }
+            Act::Answer => {
+                self.wide.set(None);
+                self.batch.update(|batch| batch.bring(no));
+                self.close_list();
+            }
+        }
+    }
+
+    fn close_list(self) {
+        if untrack(|| self.list.is_open()) {
+            self.list.close_then(|| request_animation_frame(keep_focus));
         }
     }
 }
 
 /// Segue o lugar da câmera na tela.
-fn follow_area(desk: &Desk) {
-    let desk = *desk;
+fn follow_area(desk: Desk) {
+    let Some(camera) = desk.camera() else {
+        return;
+    };
     let moved = Closure::<dyn Fn()>::new(move || {
         let is_open = desk.status.try_get_untracked().flatten() == Some(ReaderStatus::Ready);
         if is_open && let Some(area) = desk.area() {
@@ -382,7 +509,7 @@ fn follow_area(desk: &Desk) {
     let observer = web_sys::ResizeObserver::new(moved.as_ref().unchecked_ref()).ok();
     let observer = StoredValue::new_local((observer, moved));
     Effect::new(move || {
-        if let Some(camera) = desk.camera.get() {
+        if let Some(camera) = camera.get() {
             observer.with_value(|(observer, _)| {
                 if let Some(observer) = observer {
                     observer.observe(&camera);
@@ -400,14 +527,10 @@ fn follow_area(desk: &Desk) {
 }
 
 /// Sair do aplicativo, ou apagar a tela, para a leitura. Ao voltar, ela espera o "Iniciar".
-fn follow_page(desk: &Desk) {
-    let desk = *desk;
+fn follow_page(desk: Desk) {
     let changed = window_event_listener(ev::visibilitychange, move |_| {
         if document().visibility_state() == web_sys::VisibilityState::Hidden {
-            if desk.is_running.get_untracked() {
-                desk.reader().pause();
-                desk.stop(Some("Parei porque você saiu desta tela.".to_owned()));
-            }
+            desk.pause("Parei porque você saiu desta tela.");
         } else if desk.status.get_untracked() != Some(ReaderStatus::Ready) {
             // A permissão pode ter mudado nas configurações.
             desk.check(|reader| reader.status());
@@ -417,8 +540,7 @@ fn follow_page(desk: &Desk) {
 }
 
 /// Por que não dá para ler, e o que fazer.
-fn cannot(desk: &Desk, status: ReaderStatus) -> AnyView {
-    let desk = *desk;
+fn cannot(desk: Desk, status: ReaderStatus) -> AnyView {
     let (title, text) = match status {
         ReaderStatus::Ready => return ().into_any(),
         ReaderStatus::NeedsPermission | ReaderStatus::Denied => (
@@ -456,9 +578,8 @@ fn cannot(desk: &Desk, status: ReaderStatus) -> AnyView {
     .into_any()
 }
 
-/// A carta da câmera, com os dois botões dela.
-fn current_card(desk: &Desk) -> impl IntoView + use<> {
-    let desk = *desk;
+/// A carta da câmera, com os botões dela.
+fn current_card(desk: Desk) -> AnyView {
     let Desk {
         access,
         batch,
@@ -466,69 +587,73 @@ fn current_card(desk: &Desk) -> impl IntoView + use<> {
         ..
     } = desk;
     let title = move || match batch.read().current() {
-        Some(entry) if entry.step == Step::Unread && entry.name.is_none() => {
-            "Ainda não li o nome".to_owned()
-        }
+        Some(entry) if entry.state == Some(CardState::Unread) => "Ainda não li o nome".to_owned(),
         Some(entry) => name_of(entry),
         None if is_running.get() => "Ponha a carta na moldura".to_owned(),
         None => "Pronto para ler".to_owned(),
     };
-    let text = move || match batch.read().current() {
-        Some(entry) => told(entry, is_running.get(), access),
-        None => "As cartas entram sem local, como comuns e NM.".to_owned(),
+    let text = move || {
+        if let Some(error) = desk.load_error.get() {
+            return format!(
+                "Não consegui ler a leva guardada. {}",
+                access.explain(&error)
+            );
+        }
+        match batch.read().current() {
+            Some(entry) => told(entry, is_running.get(), access),
+            None => "As cartas entram sem local, como comuns e NM.".to_owned(),
+        }
     };
     let has_entered = move || {
         let batch = batch.read();
         batch.current().is_some_and(|entry| {
-            matches!(entry.step, Step::In(_)) && entry.is_settled() && entry.copies > 0
+            entry.entered().is_some() && entry.is_settled() && entry.copies > 0
         })
     };
     let offer = move |which: usize| {
         Memo::new(move |_| {
             let batch = batch.read();
             let entry = batch.current()?;
-            offers(entry)[which].map(|act| (entry.no, act))
+            let [first, second, third] = offers(entry);
+            let act = [first, second, third].into_iter().nth(which)??;
+            Some((entry.no, act))
         })
     };
-    let whose = move || batch.read().current().map(name_of);
-    let run = Callback::new(move |chosen| desk.act(chosen));
+    let whose = Signal::derive(move || batch.read().current().map(name_of));
+    let button = |which| steady_button("button outline", offer(which), whose, desk.run());
     view! {
         <div class="scan-card">
-            <h2>{title}</h2>
+            <h2 class="scan-title" tabindex="-1">
+                {title}
+            </h2>
             <p class="scan-told" class:entered=has_entered>
                 {text}
             </p>
         </div>
-        <div class="scan-acts">
-            {steady_button("button outline", offer(0), whose, run)}
-            {steady_button("button outline", offer(1), whose, run)}
-        </div>
+        <div class="scan-acts">{button(0)} {button(1)} {button(2)}</div>
     }
+    .into_any()
 }
 
-/// As outras cartas: as que pedem algo e as últimas que passaram.
-fn other_cards(desk: &Desk) -> impl IntoView + use<> {
-    let desk = *desk;
+/// As outras cartas: as que falharam e as últimas que passaram.
+fn other_cards(desk: Desk, shown: Signal<Option<u64>>) -> impl IntoView {
     let Desk { access, batch, .. } = desk;
-    let others = Memo::new(move |_| batch.read().others());
-    let run = Callback::new(move |chosen| desk.act(chosen));
+    let others = Memo::new(move |_| batch.read().others(shown.get()));
     let line = move |at: usize| {
         // A linha é do lugar, e não da carta: assim o botão não anda com o dedo em cima.
         let entry = Memo::new(move |_| {
             let no = *others.read().get(at)?;
             batch.read().get(no).cloned()
         });
-        let offer = Memo::new(move |_| {
+        let offer = Memo::new(move |_| -> Offer {
             let entry = entry.read();
             let entry = entry.as_ref()?;
             line_offer(entry).map(|act| (entry.no, act))
         });
-        let name = move || entry.read().as_ref().map(name_of);
+        let name = Signal::derive(move || entry.read().as_ref().map(name_of));
         let text = move || {
-            entry
-                .read()
-                .as_ref()
-                .map(|entry| told(entry, false, access))
+            let entry = entry.read();
+            entry.as_ref().map(|entry| told(entry, false, access))
         };
         view! {
             <li class="scan-line">
@@ -536,7 +661,7 @@ fn other_cards(desk: &Desk) -> impl IntoView + use<> {
                     <h3>{name}</h3>
                     <p>{text}</p>
                 </div>
-                {steady_button("button outline", offer, name, run)}
+                {steady_button("button outline", offer, name, desk.run())}
             </li>
         }
     };
@@ -547,93 +672,170 @@ fn other_cards(desk: &Desk) -> impl IntoView + use<> {
     }
 }
 
-/// A câmera, as cartas e o "Iniciar".
-fn reading(desk: &Desk) -> impl IntoView + use<> {
-    let desk = *desk;
+/// O que falta a pessoa resolver: "2 perguntas · 1 pendente".
+fn left(batch: &Batch) -> Option<String> {
+    let count = |count: usize, one, many| {
+        let count = u64::try_from(count).unwrap_or_default();
+        (count > 0).then(|| counted(count, one, many))
+    };
+    let questions = count(batch.question_count(), "pergunta", "perguntas");
+    let problems = count(batch.problem_count(), "pendente", "pendentes");
+    let left: Vec<_> = questions.into_iter().chain(problems).collect();
+    (!left.is_empty()).then(|| left.join(" · "))
+}
+
+/// O pé: a lista da leva e o "Iniciar".
+fn foot(desk: Desk) -> impl IntoView {
     let Desk {
         batch,
         status,
         is_running,
-        has_card,
-        stopped,
-        said,
-        camera,
+        load_error,
         ..
     } = desk;
-    let hint = move || {
-        if is_running.get() {
-            return None;
-        }
-        let text = stopped.get();
-        Some(text.unwrap_or_else(|| "Pausada. Nada é lido até você tocar em Iniciar.".to_owned()))
-    };
     let main = Memo::new(move |_| {
+        if load_error.read().is_some() {
+            return Some((0, Act::Load));
+        }
+        let is_ready = status.get() == Some(ReaderStatus::Ready) && batch.read().is_loaded();
         let act = if is_running.get() {
             Act::Pause
         } else {
             Act::Start
         };
-        (status.get() == Some(ReaderStatus::Ready)).then_some((0, act))
+        is_ready.then_some((0, act))
     });
-    let run = Callback::new(move |chosen| desk.act(chosen));
-    let open = move || {
-        let open = batch.read().open_count();
-        let open = u64::try_from(open).unwrap_or_default();
-        (open > 0).then(|| counted(open, "pendente", "pendentes"))
+    let open = Memo::new(move |_| batch.read().is_loaded().then_some((0, Act::OpenList)));
+    let left = move || left(&batch.read());
+    let count = move || format!("Leva · {}", batch.read().count());
+    let spoken = Signal::derive(move || {
+        let copies = counted(batch.read().count().into(), "cópia", "cópias");
+        let left = left().map(|left| format!(", {left}"));
+        Some(format!("Ver a leva: {copies}{}", left.unwrap_or_default()))
+    });
+    let inside = view! {
+        <span>{count}</span>
+        <span class="scan-open">{left}</span>
     };
     view! {
-        <div class="scan">
-            <div class="scan-camera" node_ref=camera>
-                <div class="scan-frame" class:seen=has_card></div>
-                <p class="scan-hint" role="status">
-                    {hint}
-                </p>
-            </div>
-            <section class="scan-panel" aria-label="Cartas lidas">
-                <div class="scan-body">{current_card(&desk)} {other_cards(&desk)}</div>
-                <div class="scan-foot" class:running=is_running>
-                    <p>
-                        <span>"Leva · " {move || batch.read().count()}</span>
-                        <span class="scan-open">{open}</span>
-                    </p>
-                    {steady_button("button primary", main, || None, run)}
-                </div>
-            </section>
-            <p class="unseen" role="status">
-                {said}
-            </p>
+        <div class="scan-foot" class:running=is_running>
+            {steady("button outline scan-count", open, spoken, desk.run(), inside.into_any())}
+            {steady_button("button primary", main, Signal::stored(None), desk.run())}
         </div>
     }
+}
+
+/// A câmera, as cartas e o "Iniciar".
+fn reading(desk: Desk) -> AnyView {
+    let Desk {
+        batch,
+        is_running,
+        has_card,
+        stopped,
+        ..
+    } = desk;
+    let shown = shown(desk);
+    let hint = move || {
+        if !is_running.get() {
+            let text = stopped.get();
+            return text
+                .unwrap_or_else(|| "Pausada. Nada é lido até você tocar em Iniciar.".to_owned());
+        }
+        // Com uma pergunta embaixo, é aqui que se vê o que a câmera lê.
+        let batch = batch.read();
+        let current = batch.current().filter(|entry| {
+            let shown = shown.read();
+            shown.as_ref().is_some_and(|shown| shown.no != entry.no)
+        });
+        match current {
+            Some(entry) if entry.entered().is_some() && entry.is_settled() => {
+                format!("✓ {}", name_of(entry))
+            }
+            Some(entry) if entry.name.is_some() => format!("Lendo: {}", name_of(entry)),
+            _ => "\u{a0}".to_owned(),
+        }
+    };
+    let below = Signal::derive(move || match &*shown.read() {
+        Some(shown) => Some(shown.no),
+        None => batch.read().current().map(|entry| entry.no),
+    });
+    let body = NodeRef::<html::Div>::new();
+    let has_question = Memo::new(move |_| shown.read().is_some());
+    Effect::new(move |_| {
+        shown.track();
+        moved();
+        // A pergunta se lê do começo.
+        if let Some(body) = body.get_untracked() {
+            body.set_scroll_top(0);
+        }
+        // A que se respondeu some com o botão que tinha o foco.
+        request_animation_frame(|| {
+            if document()
+                .active_element()
+                .is_some_and(|active| active.tag_name() != "BODY")
+            {
+                keep_focus();
+            }
+        });
+    });
+    let camera = desk.camera().unwrap_or_default();
+    view! {
+        <div class="scan" class:asking=has_question>
+            <div class="scan-camera" node_ref=camera>
+                <div class="scan-frame" class:seen=has_card></div>
+                <p class="scan-hint">{hint}</p>
+            </div>
+            <section class="scan-panel" aria-label="Cartas lidas">
+                <div class="scan-body" node_ref=body>
+                    {move || match shown.get() {
+                        Some(shown) => question(desk, shown),
+                        None => current_card(desk),
+                    }} {other_cards(desk, below)}
+                </div>
+                {foot(desk)}
+            </section>
+        </div>
+    }
+    .into_any()
 }
 
 /// A tela de `/camera`.
 pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
     let desk = Desk {
-        stores: StoredValue::new_local(stores),
+        inner: StoredValue::new_local(Inner {
+            stores,
+            asked: 0,
+            gone: 0,
+            camera: NodeRef::new(),
+        }),
         access: expect_context::<Notices>().access,
         batch,
         status: RwSignal::new(None),
-        asked: StoredValue::new(0),
         is_running: RwSignal::new(false),
         has_card: RwSignal::new(false),
         stopped: RwSignal::new(None),
         said: RwSignal::new(String::new()),
-        camera: NodeRef::new(),
+        load_error: RwSignal::new(None),
+        list: Modal::new(),
+        wide: RwSignal::new(None),
+        is_ending: RwSignal::new(false),
+        end_error: RwSignal::new(None),
     };
-    batch.update(|batch| batch.open(new_batch));
+    batch.update(Batch::start_count);
     let reader = desk.reader();
     reader.listen(Box::new(move |event| desk.hear(event)));
+    desk.load();
     // Depois de a câmera ter lugar na tela.
     Effect::new(move |_| desk.check(|reader| reader.status()));
-    follow_area(&desk);
-    follow_page(&desk);
+    follow_area(desk);
+    follow_page(desk);
     let reader = StoredValue::new_local(reader);
     on_cleanup(move || {
         reader.with_value(|reader| {
             reader.listen(Box::new(|_| ()));
             reader.close();
         });
-        batch.update(Batch::leave);
+        desk.leave();
     });
     let is_out = Memo::new(move |_| {
         let status = desk.status.get();
@@ -641,16 +843,27 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
     });
     view! {
         <div class="scan-page">
-            <ScreenHeader title="Ler cartas" parent="/menus"/>
-            {move || match is_out.get() {
-                Some(status) => cannot(&desk, status),
-                None => reading(&desk).into_any(),
-            }}
-            <Show when=move || desk.status.read().is_none()>
-                <div class="scan-wait">
-                    <Loading/>
-                </div>
-            </Show>
+            {move || {
+                if desk.list.is_open() {
+                    return list(desk).into_any();
+                }
+                let inside = match is_out.get() {
+                    Some(status) => cannot(desk, status),
+                    None => reading(desk),
+                };
+                view! {
+                    <ScreenHeader title="Ler cartas" parent="/menus"/>
+                    {inside}
+                    <Show when=move || desk.status.read().is_none()>
+                        <div class="scan-wait">
+                            <Loading/>
+                        </div>
+                    </Show>
+                }
+                    .into_any()
+            }} <p class="unseen" role="status">
+                {desk.said}
+            </p>
         </div>
     }
     .into_any()
@@ -658,5 +871,5 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
 
 fn new_batch() -> String {
     let crypto = window().crypto();
-    crypto.map_or_else(|_| String::new(), |crypto| crypto.random_uuid())
+    crypto.map_or_else(|_| "leva".to_owned(), |crypto| crypto.random_uuid())
 }

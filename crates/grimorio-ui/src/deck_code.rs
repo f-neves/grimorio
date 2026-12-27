@@ -27,7 +27,10 @@ use leptos::{
 use wasm_bindgen_futures::JsFuture;
 
 #[cfg(any(feature = "scan", debug_assertions))]
-use crate::scan::{ScanStores, SharedBatch, scan_view};
+use crate::scan::{
+    ScanStores,
+    screen::{SharedBatch, scan_view},
+};
 use crate::{
     backup::{BackupView, import_backup},
     collection_view::{

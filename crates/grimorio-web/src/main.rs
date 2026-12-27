@@ -55,6 +55,8 @@ fn main() {
                 Box::pin(std::future::ready(save::download(&name, mime, &text)))
             }),
             advice: ADVICE,
+            // O site não lê cartas.
+            scan: None,
         })
     };
     // Fora do navegador só se confere que compila.

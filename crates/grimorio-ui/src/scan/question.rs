@@ -1,0 +1,416 @@
+//! A pergunta que está na tela. Ela fica parada até a pessoa responder, e a câmera segue lendo.
+
+use grimorio_core::{
+    csv::CardFinish,
+    scan::{Print, PrintKind},
+};
+use leptos::prelude::*;
+
+use super::{
+    Asked, Entered, Out, Question,
+    batch::{Block, ENGLISH, choices, other_finishes},
+    steady::{Act, steady, steady_button},
+    view::{Desk, code, finish_name, lang_name, year},
+};
+use crate::images::{SMALL, card_image};
+
+/// Todas as edições de uma carta, pedidas ao índice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Wide {
+    pub(super) no: u64,
+    /// `None` enquanto se procura. O erro já vem escrito.
+    pub(super) found: Option<Result<Vec<Print>, String>>,
+}
+
+/// O que se pergunta agora.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Shown {
+    pub(super) no: u64,
+    name: Option<String>,
+    what: What,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum What {
+    Ask(Question),
+    Block(Block),
+    /// Com o idioma lido, que passa para a edição escolhida, e o que já entrou.
+    Wide(Wide, Option<String>, Option<Box<Entered>>),
+}
+
+pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
+    Memo::new(move |_| {
+        let batch = desk.batch.read();
+        if let Some(wide) = desk.wide.get() {
+            let entry = batch.get(wide.no)?;
+            let lang = match (entry.entered(), entry.question()) {
+                (Some(entered), _) => entered.lang.clone(),
+                (_, Some(question)) => question.lang.clone(),
+                _ => None,
+            };
+            return Some(Shown {
+                no: wide.no,
+                name: entry.name.clone(),
+                what: What::Wide(wide, lang, entry.entered().cloned().map(Box::new)),
+            });
+        }
+        let entry = batch.get(batch.asking()?)?;
+        let what = match (entry.block, entry.question()) {
+            (Some(block), _) => What::Block(block),
+            (None, question) => What::Ask(question?.clone()),
+        };
+        Some(Shown {
+            no: entry.no,
+            name: entry.name.clone(),
+            what,
+        })
+    })
+}
+
+/// Um botão da pergunta. Ele vive o que ela vive.
+fn button(desk: Desk, no: u64, act: Act, label: Option<String>) -> AnyView {
+    let offer = Memo::new(move |_| Some((no, act.clone())));
+    match label {
+        Some(label) => steady(
+            "button outline",
+            offer,
+            Signal::stored(None),
+            desk.run(),
+            label.into_any(),
+        ),
+        None => steady_button("button outline", offer, Signal::stored(None), desk.run()),
+    }
+}
+
+/// "A 12ª desta leva, depois de Ponte Antiga."
+fn place(desk: Desk, no: u64) -> impl IntoView {
+    let text = move || {
+        let batch = desk.batch.read();
+        let (place, before) = batch.place(no)?;
+        Some(match before {
+            Some(before) => format!("A {place}ª desta leva, depois de {before}."),
+            None => format!("A {place}ª desta leva."),
+        })
+    };
+    view! { <p class="scan-place">{text}</p> }
+}
+
+fn frame(title: String, text: AnyView, options: AnyView, buttons: Vec<AnyView>) -> AnyView {
+    view! {
+        <div class="scan-question">
+            <h2 class="scan-title" tabindex="-1">
+                {title}
+            </h2>
+            {text}
+            {options}
+            <div class="scan-acts">{buttons}</div>
+        </div>
+    }
+    .into_any()
+}
+
+pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
+    let Shown { no, name, what } = shown;
+    match what {
+        What::Block(block) => blocked(desk, no, name, block),
+        What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_deref()),
+        What::Ask(asked) => match asked.asked {
+            Asked::Again { times } => again(desk, no, name, times),
+            Asked::Finish => finish(desk, no, name, &asked),
+            Asked::Edition | Asked::Token => edition(desk, no, name.as_deref(), &asked),
+        },
+    }
+}
+
+fn named(name: Option<String>) -> String {
+    name.unwrap_or_else(|| "Esta carta".to_owned())
+}
+
+/// A linha da coleção de onde tirar foi mexida por fora da leva.
+fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block) -> AnyView {
+    let name = named(name);
+    let text = match block {
+        Block::Touched(copies) => format!(
+            "Você mudou as cópias dela na coleção, e agora são {copies}. A desta leva pode já não estar entre elas."
+        ),
+        Block::Gone => {
+            "As cópias dela já não estão na coleção. Posso só acertar a leva.".to_owned()
+        }
+    };
+    let buttons = match block {
+        Block::Touched(_) => button(desk, no, Act::TakeAnyway, None),
+        Block::Gone => button(desk, no, Act::TakeAnyway, Some("Acertar a leva".to_owned())),
+    };
+    let buttons = vec![buttons, button(desk, no, Act::LeaveIt, None)];
+    let title = format!("{name}: mexida na coleção");
+    frame(
+        title,
+        view! { <p>{text}</p> }.into_any(),
+        ().into_any(),
+        buttons,
+    )
+}
+
+fn again(desk: Desk, no: u64, name: Option<String>, times: u32) -> AnyView {
+    let name = named(name);
+    let (title, ask) = if times == 1 {
+        (format!("Vi {name} outra vez."), "É outra cópia?")
+    } else {
+        (
+            format!("Vi {name} mais {times} vezes."),
+            "Quantas são outra cópia?",
+        )
+    };
+    let buttons = if times == 1 {
+        [1, 0]
+            .map(|copies| button(desk, no, Act::Again(copies), None))
+            .into()
+    } else {
+        let label = |copies| match copies {
+            0 => "Nenhuma".to_owned(),
+            copies => format!("{copies}"),
+        };
+        let each =
+            (0..=times).map(|copies| button(desk, no, Act::Again(copies), Some(label(copies))));
+        each.collect()
+    };
+    let text = view! {
+        <p>{ask}</p>
+        {place(desk, no)}
+        <p class="scan-place">"Pode seguir com a próxima: esta pergunta espera."</p>
+    };
+    frame(title, text.into_any(), ().into_any(), buttons)
+}
+
+fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyView {
+    let choices = choices(asked);
+    let print = choices.first().map(|entered| code(&entered.print));
+    let title = format!("{}, {}", named(name), print.unwrap_or_default());
+    let note = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
+    let buttons = choices.into_iter().map(|entered| {
+        let label = match entered.finish {
+            CardFinish::Nonfoil => "Comum",
+            CardFinish::Foil => "Foil",
+            CardFinish::Etched => "Etched",
+        };
+        button(
+            desk,
+            no,
+            Act::Pick(Box::new(entered)),
+            Some(label.to_owned()),
+        )
+    });
+    let mut buttons: Vec<_> = buttons.collect();
+    buttons.push(button(desk, no, Act::Widen, None));
+    buttons.extend(postpone(desk, no));
+    let text = view! {
+        <p>"O número é o mesmo na comum e na foil. Qual é a sua?"</p>
+        {note}
+        {place(desk, no)}
+    };
+    frame(title, text.into_any(), ().into_any(), buttons)
+}
+
+/// "Depois", se há outra pergunta para vir no lugar, e deixar a carta de fora.
+fn postpone(desk: Desk, no: u64) -> [AnyView; 2] {
+    let later = Memo::new(move |_| {
+        let has_more = desk.batch.read().question_count() > 1;
+        has_more.then_some((no, Act::Later))
+    });
+    [
+        button(desk, no, Act::Drop(Out::Dropped), None),
+        steady_button("button outline", later, Signal::stored(None), desk.run()),
+    ]
+}
+
+fn edition(desk: Desk, no: u64, name: Option<&str>, asked: &Question) -> AnyView {
+    let choices = choices(asked);
+    let title = match (name, choices.is_empty()) {
+        (Some(name), false) if choices.len() == 1 => format!("{name}: é esta?"),
+        (Some(name), false) => format!("{name}: qual destas?"),
+        (Some(name), true) => format!("{name}: de que edição?"),
+        (None, _) => "Qual destas?".to_owned(),
+    };
+    let mut buttons = Vec::new();
+    // Sem o nome certo, não há de que carta procurar as edições.
+    if name.is_some() {
+        buttons.push(button(
+            desk,
+            no,
+            Act::Widen,
+            choices.is_empty().then(|| "Ver as edições".to_owned()),
+        ));
+    }
+    if asked.asked == Asked::Token {
+        buttons.push(button(desk, no, Act::Drop(Out::Token), None));
+    }
+    if asked.maybe_same {
+        buttons.push(button(desk, no, Act::Drop(Out::Same), None));
+    }
+    buttons.extend(postpone(desk, no));
+    let text = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
+    // As opções vêm antes: com a letra grande, pouco se vê sem rolar.
+    let options = view! {
+        {options(desk, no, choices, name.is_none(), true)}
+        {place(desk, no)}
+    };
+    frame(title, text.into_any(), options.into_any(), buttons)
+}
+
+fn every_print(
+    desk: Desk,
+    name: Option<String>,
+    wide: Wide,
+    lang: Option<String>,
+    entered: Option<&Entered>,
+) -> AnyView {
+    let Wide { no, found } = wide;
+    let title = format!("{}: todas as edições", named(name));
+    let mut buttons = vec![button(desk, no, Act::Back, None)];
+    let finish = entered.map(|entered| entered.finish);
+    // A edição está certa, e o acabamento não.
+    let others = entered.map_or_default(other_finishes);
+    buttons.extend(others.into_iter().map(|other| {
+        let label = format!("É {}", finish_name(other.finish));
+        button(desk, no, Act::Pick(Box::new(other)), Some(label))
+    }));
+    let (text, options) = match found {
+        None => ("Procurando…".to_owned(), ().into_any()),
+        Some(Err(why)) => {
+            buttons.insert(
+                0,
+                button(desk, no, Act::Widen, Some("Tentar de novo".to_owned())),
+            );
+            (format!("Não consegui ler as edições. {why}"), ().into_any())
+        }
+        Some(Ok(prints)) if prints.is_empty() => (
+            "Não achei nenhuma edição dela na lista deste aparelho.".to_owned(),
+            ().into_any(),
+        ),
+        Some(Ok(prints)) => {
+            let asked = Question {
+                asked: Asked::Edition,
+                prints,
+                lang,
+                maybe_foil: false,
+                maybe_same: false,
+            };
+            let mut choices = choices(&asked);
+            // Trocar a edição não troca o acabamento, se a outra também saiu nele.
+            for choice in &mut choices {
+                if let Some(finish) = finish
+                    && choice.print.finishes.contains(&finish)
+                {
+                    choice.finish = finish;
+                }
+            }
+            let note = in_english(&asked, &choices);
+            (
+                note.unwrap_or_else(|| "Toque na sua.".to_owned()),
+                options(desk, no, choices, false, false),
+            )
+        }
+    };
+    // "Voltar" vem antes: a lista pode ter centenas.
+    let text = view! {
+        <div class="scan-acts">{buttons}</div>
+        <p role="status">{text}</p>
+    };
+    frame(title, text.into_any(), options, Vec::new())
+}
+
+/// O aviso, se alguma opção não se conhece no idioma que se leu.
+fn in_english(asked: &Question, choices: &[Entered]) -> Option<String> {
+    let read = asked.lang.as_deref()?;
+    let is_other = |entered: &&Entered| entered.lang.as_deref() != Some(read);
+    let count = choices.iter().filter(is_other).count();
+    if count == 0 {
+        return None;
+    }
+    let lang = lang_name(read);
+    Some(if count == choices.len() {
+        format!(
+            "Li {lang} no rodapé, e não a conheço nesse idioma. Se escolher, ela entra como inglês."
+        )
+    } else {
+        format!("Li {lang} no rodapé. As marcadas com \"em inglês\" não conheço nesse idioma.")
+    })
+}
+
+/// O que separa esta impressão das outras, em palavras.
+fn kind(print: &Print) -> Option<&'static str> {
+    match print.kind {
+        PrintKind::Regular => None,
+        PrintKind::Promo => Some("Promocional"),
+        PrintKind::Reprint => Some("Reimpressão marcada"),
+    }
+}
+
+/// O que se vê de cada opção: o que se repete em duas não ajuda a escolher.
+fn face(print: &Print) -> (String, &str, Option<&'static str>, &str) {
+    (code(print), year(print), kind(print), &print.set_name)
+}
+
+/// As edições, cada uma um botão inteiro. Com `is_ranked`, a primeira é a mais provável.
+fn options(
+    desk: Desk,
+    no: u64,
+    choices: Vec<Entered>,
+    has_names: bool,
+    is_ranked: bool,
+) -> AnyView {
+    if choices.is_empty() {
+        return ().into_any();
+    }
+    let has_langs = choices.iter().any(|one| one.lang != choices[0].lang);
+    let is_ranked = is_ranked && choices.len() > 1;
+    let has_equals = choices.iter().enumerate().any(|(at, one)| {
+        let mut rest = choices[at + 1..].iter();
+        !has_names && rest.any(|other| face(&one.print) == face(&other.print))
+    });
+    let option = |(at, entered): (usize, Entered)| {
+        let print = &entered.print;
+        let is_first = is_ranked && at == 0;
+        let langs = &print.langs;
+        let english = langs.iter().find(|lang| lang.lang == "en");
+        let id = english.and_then(|lang| lang.id.as_deref());
+        let id = id.or_else(|| langs.iter().find_map(|lang| lang.id.as_deref()));
+        let src = id.and_then(|id| card_image(id, SMALL, false));
+        let picture = src.map(|src| {
+            view! { <img src=src alt="" loading="lazy" width="146" height="204"/> }
+        });
+        let words = [
+            has_names.then(|| print.name.clone()),
+            Some(year(print).to_owned()),
+            Some(print.set_name.clone()),
+            kind(print).map(str::to_owned),
+            (has_langs && entered.lang.as_deref() == Some(ENGLISH)).then(|| "Em inglês".to_owned()),
+        ];
+        let words = words.into_iter().flatten().filter(|word| !word.is_empty());
+        let words: Vec<_> = words.map(|word| view! { <span>{word}</span> }).collect();
+        let inside = view! {
+            {picture}
+            <span class="scan-face">
+                <b>{code(print)}</b>
+                {words}
+                {is_first.then(|| view! { <span class="scan-likely">"Mais provável"</span> })}
+            </span>
+        };
+        let class = if is_first {
+            "scan-option likely"
+        } else {
+            "scan-option"
+        };
+        let act = Act::Pick(Box::new(entered));
+        let offer = Memo::new(move |_| Some((no, act.clone())));
+        view! { <li>{steady(class, offer, Signal::stored(None), desk.run(), inside.into_any())}</li> }
+    };
+    view! {
+        <ul class="scan-options">
+            {choices.into_iter().enumerate().map(option).collect_view()}
+        </ul>
+        {has_equals
+            .then(|| view! { <p>"Não achei diferença impressa entre algumas destas."</p> })}
+    }
+    .into_any()
+}

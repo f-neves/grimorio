@@ -1,0 +1,189 @@
+//! Botões que aguentam a carta trocar debaixo do dedo. O toque só vale se o que o botão fazia
+//! quando ele começou ainda é o que faz quando termina, por mais que demore: o que começa numa
+//! carta e acaba noutra não vale para nenhuma.
+
+use std::cell::Cell;
+
+use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
+
+use super::{Entered, Out};
+
+/// O toque que cai logo depois de o botão mudar era para o que estava nele antes.
+const SETTLE_MS: f64 = 400.0;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Act {
+    Start,
+    Pause,
+    /// Lê de novo a leva guardada.
+    Load,
+    OpenList,
+    Finish,
+    AddOne,
+    Undo,
+    Redo,
+    Retry,
+    /// Abre as edições de uma carta que já entrou.
+    Fix,
+    /// Traz a pergunta para a tela.
+    Answer,
+    Pick(Box<Entered>),
+    /// Quantas das repetidas eram outra cópia.
+    Again(u32),
+    Drop(Out),
+    Later,
+    /// Todas as edições da carta.
+    Widen,
+    Back,
+    TakeAnyway,
+    LeaveIt,
+}
+
+impl Act {
+    pub(super) fn label(&self) -> &'static str {
+        match self {
+            Self::Start => "Iniciar",
+            Self::Pause => "Pausar",
+            Self::Load => "Tentar de novo",
+            Self::OpenList => "Leva",
+            Self::Finish => "Terminar a leva",
+            Self::AddOne => "+1 cópia",
+            Self::Undo => "Desfazer",
+            Self::Redo => "Pôr de volta",
+            Self::Retry => "Tentar",
+            Self::Fix => "Corrigir",
+            Self::Answer => "Responder",
+            Self::Pick(_) => "Esta",
+            Self::Again(0) => "É a mesma",
+            Self::Again(_) => "É outra: somar 1",
+            Self::Drop(Out::Same) => "É a mesma carta",
+            Self::Drop(Out::Token) => "É uma ficha",
+            Self::Drop(Out::Dropped) => "Deixar de fora",
+            Self::Later => "Depois",
+            Self::Widen => "Outra edição",
+            Self::Back => "Voltar",
+            Self::TakeAnyway => "Tirar assim mesmo",
+            Self::LeaveIt => "Deixar como está",
+        }
+    }
+}
+
+/// O que um botão faz agora, e com que carta. O zero não é de nenhuma.
+pub(super) type Offer = Option<(u64, Act)>;
+
+pub(super) type Run = Callback<(u64, Act)>;
+
+thread_local! {
+    /// Quando os botões mudaram de lugar, sem mudarem do que fazem.
+    static MOVED: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
+}
+
+/// O que há embaixo do dedo mudou de lugar: o toque que cai agora era para outra coisa.
+pub(super) fn moved() {
+    MOVED.set(now());
+}
+
+fn now() -> f64 {
+    let clock = window().performance();
+    clock.map_or(0.0, |clock| clock.now())
+}
+
+/// Leva o foco ao título, se ele ficou em lugar nenhum ou num botão que sumiu.
+pub(super) fn keep_focus() {
+    let active = document().active_element();
+    let is_lost = active
+        .is_none_or(|active| active.tag_name() == "BODY" || active.class_list().contains("away"));
+    if is_lost
+        && let Ok(Some(title)) = document().query_selector(".scan-title")
+        && let Ok(title) = title.dyn_into::<web_sys::HtmlElement>()
+    {
+        let options = web_sys::FocusOptions::new();
+        options.set_prevent_scroll(true);
+        let _ = title.focus_with_options(&options);
+    }
+}
+
+/// O botão. Um código só para todos, porque são muitos. Sem o que fazer, ele some e guarda o espaço. `spoken` é o nome inteiro, para quem
+/// ouve; `inside`, o que se vê.
+pub(super) fn steady(
+    class: &'static str,
+    offer: Memo<Offer>,
+    spoken: Signal<Option<String>>,
+    run: Run,
+    inside: AnyView,
+) -> AnyView {
+    let node = NodeRef::<html::Button>::new();
+    let since = StoredValue::new(f64::NEG_INFINITY);
+    // O que estava escrito quando o toque, ou a tecla, começou. `Some(None)`: nada que valesse.
+    let pressed = StoredValue::new(None::<Offer>);
+    Effect::new(move |_| {
+        let is_away = offer.read().is_none();
+        since.set_value(now());
+        let has_focus = node.get_untracked().is_some_and(|node| {
+            let node: &web_sys::Element = &node;
+            document().active_element().as_ref() == Some(node)
+        });
+        if is_away && has_focus {
+            request_animation_frame(keep_focus);
+        }
+    });
+    let aimed = move |at: f64| {
+        let is_seen = at >= since.get_value().max(MOVED.get()) + SETTLE_MS;
+        offer.get_untracked().filter(|_| is_seen)
+    };
+    let on_click = move |event: ev::MouseEvent| {
+        let press = pressed.try_update_value(Option::take).flatten();
+        // O leitor de tela toca sem encostar: vale o que está escrito.
+        let chosen = press.unwrap_or_else(|| aimed(event.time_stamp()));
+        if let Some(chosen) = chosen
+            && *offer.read_untracked() == Some(chosen.clone())
+        {
+            run.run(chosen);
+            // Depois de a tela mudar com isso.
+            request_animation_frame(keep_focus);
+        }
+    };
+    let on_key = move |event: ev::KeyboardEvent| {
+        if !matches!(event.key().as_str(), "Enter" | " ") {
+            return;
+        }
+        if !event.repeat() {
+            pressed.set_value(Some(aimed(event.time_stamp())));
+        } else if event.key() == "Enter" {
+            // A tecla segurada não repete a ação.
+            event.prevent_default();
+        }
+    };
+    let is_away = move || offer.read().is_none();
+    view! {
+        <button
+            node_ref=node
+            type="button"
+            class=class
+            class:away=is_away
+            aria-hidden=move || is_away().then_some("true")
+            tabindex=move || is_away().then_some("-1")
+            aria-label=spoken
+            on:pointerdown=move |event| pressed.set_value(Some(aimed(event.time_stamp())))
+            on:pointercancel=move |_| pressed.set_value(None)
+            on:click=on_click
+            on:keydown=on_key
+        >
+            {inside}
+        </button>
+    }
+    .into_any()
+}
+
+/// O botão com o nome da ação escrito, e o da carta para quem ouve.
+pub(super) fn steady_button(
+    class: &'static str,
+    offer: Memo<Offer>,
+    whose: Signal<Option<String>>,
+    run: Run,
+) -> AnyView {
+    let label = move || offer.read().as_ref().map(|(_, act)| act.label());
+    let spoken = Signal::derive(move || Some(format!("{}, {}", label()?, whose.get()?)));
+    let text = move || label().unwrap_or("\u{a0}");
+    steady(class, offer, spoken, run, text.into_any())
+}

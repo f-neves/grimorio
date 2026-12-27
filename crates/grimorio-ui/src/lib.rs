@@ -32,7 +32,6 @@ mod over_limit;
 mod part_window;
 pub mod parts;
 mod row_window;
-#[cfg(any(feature = "scan", debug_assertions))]
 mod scan;
 mod settings;
 mod shell;
@@ -62,9 +61,9 @@ use leptos_router::{
 };
 use open_deck::OpenDecks;
 use over_limit::{OverLimitDialog, OverLimitNotice};
-#[cfg(any(feature = "scan", debug_assertions))]
 pub use scan::{
-    Area, BatchCard, BatchKeeper, CardReader, ReaderEvent, ReaderStatus, ScanStores, StatusReply,
+    Area, Asked, BatchCard, BatchKeeper, CardReader, CardState, Entered, Keep, Kept, KeptBatch,
+    KeptCard, Out, Question, ReaderEvent, ReaderStatus, ScanStores, StatusReply,
 };
 use shell::{Menus, Pending, ScreenHeader, Sidebar};
 use waiting::{Waiting, WaitingNotice};
@@ -93,9 +92,10 @@ fn connect(stores: Stores) -> Notices {
         imports,
         save,
         advice,
-        #[cfg(any(feature = "scan", debug_assertions))]
         scan,
     } = stores;
+    #[cfg(not(any(feature = "scan", debug_assertions)))]
+    let _ = scan;
     #[cfg(any(feature = "scan", debug_assertions))]
     if let Some(stores) = scan {
         provide_context(deck_code::ScanCode::new(stores));
