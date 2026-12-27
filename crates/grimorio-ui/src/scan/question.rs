@@ -71,8 +71,14 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
 fn button(desk: Desk, no: u64, act: Act, label: Option<String>) -> AnyView {
     let offer = Memo::new(move |_| Some((no, act.clone())));
     match label {
-        Some(label) => steady("button outline", offer, || None, desk.run(), label).into_any(),
-        None => steady_button("button outline", offer, || None, desk.run()).into_any(),
+        Some(label) => steady(
+            "button outline",
+            offer,
+            Signal::stored(None),
+            desk.run(),
+            label.into_any(),
+        ),
+        None => steady_button("button outline", offer, Signal::stored(None), desk.run()),
     }
 }
 
@@ -213,7 +219,7 @@ fn postpone(desk: Desk, no: u64) -> [AnyView; 2] {
     });
     [
         button(desk, no, Act::Drop(Out::Dropped), None),
-        steady_button("button outline", later, || None, desk.run()).into_any(),
+        steady_button("button outline", later, Signal::stored(None), desk.run()),
     ]
 }
 
@@ -376,7 +382,7 @@ fn options(
         };
         let act = Act::Pick(Box::new(entered));
         let offer = Memo::new(move |_| Some((no, act.clone())));
-        view! { <li>{steady(class, offer, || None, desk.run(), inside)}</li> }
+        view! { <li>{steady(class, offer, Signal::stored(None), desk.run(), inside.into_any())}</li> }
     };
     view! {
         <ul class="scan-options">

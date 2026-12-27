@@ -615,7 +615,7 @@ fn current_card(desk: Desk) -> AnyView {
             Some((entry.no, act))
         })
     };
-    let whose = move || batch.read().current().map(name_of);
+    let whose = Signal::derive(move || batch.read().current().map(name_of));
     let button = |which| steady_button("button outline", offer(which), whose, desk.run());
     view! {
         <div class="scan-card">
@@ -646,7 +646,7 @@ fn other_cards(desk: Desk, shown: Signal<Option<u64>>) -> impl IntoView {
             let entry = entry.as_ref()?;
             line_offer(entry).map(|act| (entry.no, act))
         });
-        let name = move || entry.read().as_ref().map(name_of);
+        let name = Signal::derive(move || entry.read().as_ref().map(name_of));
         let text = move || {
             let entry = entry.read();
             entry.as_ref().map(|entry| told(entry, false, access))
@@ -704,19 +704,19 @@ fn foot(desk: Desk) -> impl IntoView {
     let open = Memo::new(move |_| batch.read().is_loaded().then_some((0, Act::OpenList)));
     let left = move || left(&batch.read());
     let count = move || format!("Leva · {}", batch.read().count());
-    let spoken = move || {
+    let spoken = Signal::derive(move || {
         let copies = counted(batch.read().count().into(), "cópia", "cópias");
         let left = left().map(|left| format!(", {left}"));
         Some(format!("Ver a leva: {copies}{}", left.unwrap_or_default()))
-    };
+    });
     let inside = view! {
         <span>{count}</span>
         <span class="scan-open">{left}</span>
     };
     view! {
         <div class="scan-foot" class:running=is_running>
-            {steady("button outline scan-count", open, spoken, desk.run(), inside)}
-            {steady_button("button primary", main, || None, desk.run())}
+            {steady("button outline scan-count", open, spoken, desk.run(), inside.into_any())}
+            {steady_button("button primary", main, Signal::stored(None), desk.run())}
         </div>
     }
 }

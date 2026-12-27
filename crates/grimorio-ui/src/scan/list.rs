@@ -60,7 +60,7 @@ fn acts(entry: &Entry) -> [Option<Act>; 3] {
 
 fn line(desk: Desk, no: u64) -> impl IntoView {
     let entry = Memo::new(move |_| desk.batch.read().get(no).cloned());
-    let name = move || entry.read().as_ref().map(name_of);
+    let name = Signal::derive(move || entry.read().as_ref().map(name_of));
     let text = move || {
         let entry = entry.read();
         entry.as_ref().map(|entry| told(entry, false, desk.access))
@@ -156,7 +156,7 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
         </div>
         <div class="scan-foot scan-end">
             <p role="status">{why}</p>
-            {steady_button("button primary", finish, || None, desk.run())}
+            {steady_button("button primary", finish, Signal::stored(None), desk.run())}
         </div>
     }
 }

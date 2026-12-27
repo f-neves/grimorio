@@ -103,15 +103,15 @@ pub(super) fn keep_focus() {
     }
 }
 
-/// O botão. Sem o que fazer, ele some e guarda o espaço. `spoken` é o nome inteiro, para quem
+/// O botão. Um código só para todos, porque são muitos. Sem o que fazer, ele some e guarda o espaço. `spoken` é o nome inteiro, para quem
 /// ouve; `inside`, o que se vê.
 pub(super) fn steady(
     class: &'static str,
     offer: Memo<Offer>,
-    spoken: impl Fn() -> Option<String> + Send + Sync + 'static,
+    spoken: Signal<Option<String>>,
     run: Run,
-    inside: impl IntoView + 'static,
-) -> impl IntoView {
+    inside: AnyView,
+) -> AnyView {
     let node = NodeRef::<html::Button>::new();
     let since = StoredValue::new(f64::NEG_INFINITY);
     // O que estava escrito quando o toque, ou a tecla, começou. `Some(None)`: nada que valesse.
@@ -172,17 +172,18 @@ pub(super) fn steady(
             {inside}
         </button>
     }
+    .into_any()
 }
 
 /// O botão com o nome da ação escrito, e o da carta para quem ouve.
 pub(super) fn steady_button(
     class: &'static str,
     offer: Memo<Offer>,
-    whose: impl Fn() -> Option<String> + Send + Sync + 'static,
+    whose: Signal<Option<String>>,
     run: Run,
-) -> impl IntoView {
+) -> AnyView {
     let label = move || offer.read().as_ref().map(|(_, act)| act.label());
-    let spoken = move || Some(format!("{}, {}", label()?, whose()?));
+    let spoken = Signal::derive(move || Some(format!("{}, {}", label()?, whose.get()?)));
     let text = move || label().unwrap_or("\u{a0}");
-    steady(class, offer, spoken, run, text)
+    steady(class, offer, spoken, run, text.into_any())
 }
