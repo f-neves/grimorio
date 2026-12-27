@@ -558,6 +558,116 @@ const tapping = {
     return notes.join('; ');
   },
 };
+const FAILED = 'Não consegui importar';
+/** O pedido que importa não chega ao banco, e a página recebe o erro de quando o banco cai. `mends()` volta ao normal. */
+const dropImports = () => run(`(() => {
+  const real = window.ipc;
+  window.dropped = 0;
+  Object.defineProperty(window, 'ipc', { configurable: true, value: { postMessage(data) {
+    const { cmd, error, payload } = JSON.parse(data);
+    if (cmd !== 'store_call' || !payload.call.startsWith('{"Imports":{"import_csv"')) return real.postMessage(data);
+    window.dropped += 1;
+    setTimeout(() => __TAURI_INTERNALS__.runCallback(error, 'Interrupted'));
+  } } });
+  window.mends = () => { Object.defineProperty(window, 'ipc', { configurable: true, value: real }); return true; };
+})()`);
+/** Um pedido à coleção que a tela não faz. */
+async function asksBank(call) {
+  const text = JSON.stringify(JSON.stringify({ Collection: call }));
+  const answer = JSON.parse(await run(`await __TAURI_INTERNALS__.invoke('store_call', { call: ${text} })`));
+  if (!('Ok' in answer)) throw new Error(`o banco recusou: ${JSON.stringify(answer)}`);
+}
+const doubtful = {
+  'o nome de uma carta com o id de outra pede conferência, e a do id nunca entra': async () => {
+    const { rows: before } = bank();
+    const known = before.find(({ name }) => name === nameOf(20));
+    // Uma que o aparelho já conhece, e uma que ele busca na rede.
+    for (const [file, other, id] of [['trocado-conhecido.csv', known.name, known.printing_id], ['trocado-da-rede.csv', nameOf(WITH_ID), idOf(WITH_ID)]]) {
+      const place = stemOf(file);
+      const name = `Nome trocado ${place}`;
+      await put(file, `Name,Quantity,Scryfall ID\n${name},2,${id}\n`);
+      await fromShelves();
+      await net.connect();
+      await openImport();
+      same(file, await reads(file), '');
+      await touchButton('Continuar');
+      same(`${file}, o passo depois de conferir`, await reachStep(UNSOLVED, GOAL), UNSOLVED);
+      await tells('1 linha sem edição: falta conferir a versão', `${name}. O id do arquivo é de outra: ${other}, TST`);
+      await shot(place);
+      await touchButton('Continuar');
+      await reachStep(GOAL);
+      await asks(none([{ quantity: 2 }]));
+      await accepts('2 cartas', place);
+      entered(file, before, [fresh(name, place, { quantity: 2 })]);
+      await undoes('2 cartas', place);
+      sameRows(`${file}, desfeito`, bank().rows, before);
+    }
+    net.isKnown();
+  },
+  'o acabamento que não se reconhece avisa, e a quantidade "1 000" fica de fora': async () => {
+    const { rows: before } = bank();
+    await put('calado.csv', 'Name,Quantity,Foil,Condition\nCom brilho,1,brilhante,NM\nMil e uma,1 000,,NM\nA certa,3,foil,NM\n');
+    await fromShelves();
+    await openImport();
+    same('o arquivo', await reads('calado.csv'), '');
+    await tells('O arquivo tem 4 cartas, em 2 linhas.', '1 carta entra como comum: não reconheci o acabamento', 'Com brilho: "brilhante"', '1 linha não entra', 'a quantidade não é um número de cópias');
+    await shot('calado');
+    await toGoal();
+    await asks(none([{ quantity: 4 }]));
+    await touch('o sim', YES);
+    await reachStep(PART);
+    await tells('Na coleção: 4 cartas, em "calado".', '1 linha do arquivo não entrou');
+    entered('no banco', before, [fresh('Com brilho', 'calado'), fresh('A certa', 'calado', { quantity: 3, finish: 'foil' })]);
+    await undoes('4 cartas', 'calado');
+    sameRows('desfeito', bank().rows, before);
+  },
+  'sem saber se gravou: larga o arquivo; e com o local excluído depois, volta à escolha do local': async () => {
+    const { rows: before } = bank();
+    await put('sem-certeza.csv', bare(['Carta incerta']));
+    const fails = async () => {
+      await fromShelves();
+      await brings('sem-certeza.csv');
+      await asks(none([{ quantity: 1 }]));
+      await dropImports();
+      await touch('o sim', YES);
+      await reachStep(FAILED);
+      if (!(await run('dropped'))) throw new device.Unproven('a importação falhou antes de o roteiro a derrubar');
+      await run('mends()');
+      await tells('Se as cartas já entraram, nada se soma outra vez.', 'largue o arquivo e olhe na coleção se as cartas entraram.');
+      unchanged('sem a gravação', before);
+    };
+    await fails();
+    await shot('sem-certeza');
+    await reaches('sem certeza', named('Largar o arquivo', 'Fechar', 'Tentar de novo'));
+    await touchButton('Largar o arquivo');
+    await until('a janela não fechou', async () => !(await dialogs()), 10_000);
+    await sleep(SETTLES);
+    await openImport();
+    same('largado, o arquivo', await problem(), '');
+    await leaves();
+    unchanged('largado', before);
+
+    await fails();
+    const place = bank().places.find(({ name }) => name === 'sem-certeza');
+    if (!place) throw new Error(`o local novo não está no banco: ${namesOf(bank().places).join(' | ')}`);
+    await asksBank({ delete_location: { location: place.id } });
+    await touchButton('Tentar de novo');
+    // Excluir um local muda a coleção, e a pergunta pode voltar antes.
+    if ((await reachStep(ASK, GOAL)) === ASK) {
+      await touch('o sim', YES);
+      await reachStep(GOAL);
+    }
+    await tells('Nada foi importado. O local "sem-certeza" não existe mais. Confira para onde vão as cartas.');
+    await shot('local-excluido');
+    unchanged('com o local excluído', before);
+    await select(GOAL, EMPTY);
+    await asks(none([{ quantity: 1 }]));
+    await accepts('1 carta', EMPTY);
+    entered('no outro local', before, [fresh('Carta incerta', EMPTY)]);
+    await undoes('1 carta', EMPTY);
+    sameRows('desfeito', bank().rows, before);
+  },
+};
 const offline = {
   'sem internet: diz o que fica de fora, e com ela tenta só essas, no mesmo local': async () => {
     const [written, withId] = [WRITTEN, WITH_ID].map(nameOf);
@@ -766,7 +876,7 @@ const large = {
 
 const PARTS = {
   arquivos: { ...first, ...choosing },
-  repetidas: { ...first, ...repeating, ...offline, ...returning },
+  repetidas: { ...first, ...repeating, ...doubtful, ...offline, ...returning },
   morte: { ...first, ...dying },
   telas: { ...first, ...tapping, ...fitting },
   '20 mil linhas': large,
