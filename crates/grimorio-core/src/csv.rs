@@ -431,6 +431,9 @@ pub struct ParsedCollection {
     pub unused_columns: Vec<String>,
     /// Há coluna de quantidade. Sem ela, cada linha é uma cópia, e a tela diz isso.
     pub has_quantity: bool,
+    /// É a lista que o Grimório antigo salva, pelo cabeçalho inteiro e na ordem dele. Garante que
+    /// o arquivo não tem coluna de proxy, de condição nem de local.
+    pub is_old_list: bool,
 }
 
 /// O texto de um arquivo.
@@ -530,6 +533,12 @@ fn split_separator_line(text: &str) -> (&str, Option<char>) {
     }
 }
 
+/// Os cabeçalhos da lista do Grimório antigo: o de antes de ela dizer a edição, e o de depois.
+const OLD_LISTS: [&[&str]; 2] = [
+    &["quantidade", "carta"],
+    &["quantidade", "carta", "edicao", "numero", "acabamento"],
+];
+
 /// Em que coluna está cada dado.
 struct Columns {
     name: usize,
@@ -544,8 +553,9 @@ struct Columns {
     count: usize,
     /// O título da coluna da coleção já diz que ela traz nomes.
     has_set_names: bool,
-    /// É a lista do Grimório antigo, que tem os títulos dela entre as cartas.
+    /// Pode ser a lista do Grimório antigo, que tem os títulos dela entre as cartas.
     has_titles: bool,
+    is_old_list: bool,
 }
 
 impl Columns {
@@ -589,6 +599,7 @@ impl Columns {
             proxy: column(&["proxy"]),
             count: header.len(),
             has_titles: quantity.is_some() && column(&["carta"]).is_some(),
+            is_old_list: OLD_LISTS.iter().any(|old| header == *old),
         })
     }
 
@@ -657,6 +668,7 @@ fn parse_with(
     let mut parsed = ParsedCollection {
         unused_columns: columns.unused(&titles),
         has_quantity: columns.quantity.is_some(),
+        is_old_list: columns.is_old_list,
         ..ParsedCollection::default()
     };
     for record in records {
@@ -1220,6 +1232,26 @@ mod tests {
     }
 
     /// Sem coluna de quantidade não há título, e o que não se lê é dito.
+    #[test]
+    fn the_old_list_is_told_by_its_header() {
+        for (header, is_old) in [
+            ("Quantidade,Carta,Edição,Número,Acabamento", true),
+            ("Quantidade,Carta", true),
+            ("QUANTIDADE;carta;Edicao;Numero;Acabamento", true),
+            ("Carta,Quantidade", false),
+            ("Quantidade,Carta,Edição", false),
+            ("Quantidade,Carta,Condição,Proxy", false),
+            ("Quantidade,Carta,Edição,Número,Acabamento,Local", false),
+            ("Count,Name,Edition", false),
+            ("Name", false),
+        ] {
+            let parsed = parse_collection_csv(&format!("{header}\n")).unwrap();
+            assert_eq!(parsed.is_old_list, is_old, "{header}");
+        }
+        let new = parse_collection_csv(&write_collection_csv(&[], CsvSeparator::Comma)).unwrap();
+        assert!(!new.is_old_list);
+    }
+
     #[test]
     fn columns_that_are_not_read_are_told() {
         let parsed = parse_collection_csv("Carta;Quantia;Local\nOpt;3;Caixa\nIlha;;\n").unwrap();

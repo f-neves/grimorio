@@ -30,7 +30,7 @@ use crate::lines::{
 use crate::owners::{Card, Owners};
 use crate::rows::{COLLECTION_CARD, collection_card, save_printing};
 use crate::tags::check_edit;
-use crate::undo::{Hidden, Kept, KeptLines};
+use crate::undo::{self, Hidden, Kept, KeptLines, MOST_LINES};
 use crate::{Outcome, Store, account, backup, failed, guard};
 
 const TABLE: &str = "collection";
@@ -135,12 +135,32 @@ impl Store {
     ) -> Outcome<Imported> {
         let id = import_id(import)?;
         let list = digest(cards)?;
-        self.write(|tx| {
+        let (done, write) = self.write(|tx| {
             if let Some(repeated) = repeated(tx, id, list)? {
-                return Ok(repeated);
+                return Ok((repeated, None));
             }
             import_lines(tx, id, list, cards.iter().map(|card| (card, None)))
-        })
+        })?;
+        self.keep_import(id, done, write)
+    }
+
+    /// Guarda como se desfaz a importação que entrou. A repetida leva o desfazer da primeira, se
+    /// ele ainda vale: a resposta dela pode ter se perdido.
+    fn keep_import(
+        &mut self,
+        id: &str,
+        mut done: Imported,
+        write: Option<KeptWrite>,
+    ) -> Outcome<Imported> {
+        if let Some((write, lines)) = write {
+            self.undo.keep(write, Some(id), lines);
+        } else if done.is_repeated
+            && let Some((write, lines)) = self.undo.of_import(id)
+            && are_as_left(&self.conn, lines)?
+        {
+            done.written.undo = Some(undo::shown(write, lines));
+        }
+        Ok(done)
     }
 
     pub fn import_csv(
@@ -156,20 +176,24 @@ impl Store {
             ));
         }
         let list = digest(cards)?;
-        self.write(|tx| {
+        let answer = self.write(|tx| {
             if let Some(repeated) = repeated(tx, id, list)? {
-                return Ok(CsvAnswer::Done(repeated));
+                return Ok(Ok((repeated, None)));
             }
             if guard::has_any(tx, ImportChoice::Collection)? {
                 let right = guard::confirmation(tx, &format!("csv:{list}"))?;
                 if confirmation != Some(&right) {
-                    return Ok(CsvAnswer::Ask(question(tx, cards, right)?));
+                    return Ok(Err(question(tx, cards, right)?));
                 }
             }
             let lines = cards.iter();
             let lines = lines.map(|line| (&line.card, line.printing_id.as_deref()));
-            import_lines(tx, id, list, lines).map(CsvAnswer::Done)
-        })
+            import_lines(tx, id, list, lines).map(Ok)
+        })?;
+        match answer {
+            Ok((done, write)) => self.keep_import(id, done, write).map(CsvAnswer::Done),
+            Err(question) => Ok(CsvAnswer::Ask(question)),
+        }
     }
 
     pub fn set_collection_quantity(
@@ -366,11 +390,8 @@ impl Store {
     pub fn restore_collection(&mut self, undo: &CollectionUndo) -> Outcome<CollectionWritten> {
         let lines = self.undo.find(undo)?;
         let written = self.write(|tx| {
-            for (id, kept) in &lines {
-                let here = living(tx, id)?;
-                if here.as_ref().map(CollectionLine::of) != kept.line.now {
-                    return Err(StoreError::CannotUndo);
-                }
+            if !are_as_left(tx, &lines)? {
+                return Err(StoreError::CannotUndo);
             }
             let mut touched = Touched::default();
             // Todas saem antes de a primeira voltar, como em `write_lines`.
@@ -470,29 +491,30 @@ impl Store {
         &mut self,
         work: &mut dyn FnMut(&Connection, &mut Touched) -> Outcome<()>,
     ) -> Outcome<CollectionWritten> {
-        let (mut written, id, lines) = self.write(|tx| {
-            let mut touched = Touched {
-                before: Some(BTreeMap::new()),
-                ..Touched::default()
-            };
+        let (written, write) = self.write(|tx| {
+            let mut touched = Touched::undoable();
             work(tx, &mut touched)?;
-            let before = touched.before.take().unwrap_or_default();
-            let written = touched.finish(tx)?;
-            let lines = compare(before, &written);
-            let id = tx
-                .query_row(&format!("SELECT {UUID}"), [], |row| row.get(0))
-                .map_err(failed)?;
-            Ok((written, WriteId(id), lines))
+            touched.finish_undoable(tx)
         })?;
-        let shown = lines.iter();
-        let shown = shown.map(|(id, kept)| (id.clone(), kept.line.clone()));
-        written.undo = Some(CollectionUndo {
-            lines: shown.collect(),
-            writes: vec![id.clone()],
-        });
-        self.undo.keep(id, lines);
+        if let Some((id, lines)) = write {
+            self.undo.keep(id, None, lines);
+        }
         Ok(written)
     }
+}
+
+/// Uma gravação que se desfaz, com o que ela mudou.
+type KeptWrite = (WriteId, KeptLines);
+
+/// Se as linhas ainda estão como a gravação as deixou.
+fn are_as_left(conn: &Connection, lines: &KeptLines) -> Outcome<bool> {
+    for (id, kept) in lines {
+        let here = living(conn, id)?;
+        if here.as_ref().map(CollectionLine::of) != kept.line.now {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// As linhas que mudaram, com o que tinham antes.
@@ -579,8 +601,8 @@ fn import_lines<'a>(
     id: &str,
     list: i64,
     cards: impl Iterator<Item = (&'a NewCollectionCard, Option<&'a str>)>,
-) -> Outcome<Imported> {
-    let mut touched = Touched::default();
+) -> Outcome<(Imported, Option<KeptWrite>)> {
+    let mut touched = Touched::undoable();
     let mut lines = Vec::new();
     for (card, printing) in cards {
         lines.push(match touched.add(conn, card, printing) {
@@ -588,6 +610,10 @@ fn import_lines<'a>(
             Err(StoreError::Invalid(reason)) => ImportedLine::Refused(reason),
             Err(error) => return Err(error),
         });
+        // Já não se lembraria: não vale a pena juntar o resto.
+        if touched.before.as_ref().map_or(0, BTreeMap::len) > MOST_LINES {
+            touched.before = None;
+        }
     }
     let text = serde_json::to_string(&lines).map_err(unreadable)?;
     conn.execute(
@@ -604,11 +630,17 @@ fn import_lines<'a>(
         params![IMPORTS_KEPT, backup::PREFIX, account::PREFIX],
     )
     .map_err(failed)?;
-    Ok(Imported {
+    let (mut written, write) = touched.finish_undoable(conn)?;
+    let write = write.filter(|(_, lines)| !lines.is_empty());
+    if write.is_none() {
+        written.undo = None;
+    }
+    let done = Imported {
         lines,
         is_repeated: false,
-        written: touched.finish(conn)?,
-    })
+        written,
+    };
+    Ok((done, write))
 }
 
 /// O que há no arquivo e quanto dele já está na coleção. A linha que será recusada não conta.
@@ -624,7 +656,7 @@ fn question(
         };
         new.collection_lines += 1;
         new.collection_copies += u64::from(line.quantity);
-        if find_line(conn, &line)?.is_some() {
+        if has_card(conn, &line)? {
             is_here.collection_lines += 1;
             is_here.collection_copies += u64::from(line.quantity);
         }
@@ -725,6 +757,33 @@ struct Touched {
 type Before = Option<(CollectionLine, Hidden)>;
 
 impl Touched {
+    /// Para a gravação que se desfaz.
+    fn undoable() -> Self {
+        Self {
+            before: Some(BTreeMap::new()),
+            ..Self::default()
+        }
+    }
+
+    /// `finish`, com o desfazer. `None` se as linhas de antes não foram guardadas.
+    fn finish_undoable(
+        mut self,
+        conn: &Connection,
+    ) -> Outcome<(CollectionWritten, Option<KeptWrite>)> {
+        let before = self.before.take();
+        let mut written = self.finish(conn)?;
+        let Some(before) = before else {
+            return Ok((written, None));
+        };
+        let lines = compare(before, &written);
+        let id = conn
+            .query_row(&format!("SELECT {UUID}"), [], |row| row.get(0))
+            .map_err(failed)?;
+        let id = WriteId(id);
+        written.undo = Some(undo::shown(&id, &lines));
+        Ok((written, Some((id, lines))))
+    }
+
     fn changed(&mut self, id: CollectionCardId) {
         if self.seen.insert(id.clone()) {
             self.changed.push(id);
@@ -1028,6 +1087,26 @@ fn as_line(owned: &ImportOwned, place: Option<&LocationId>) -> Line {
     }
 }
 
+/// Se a coleção já tem esta carta em algum lugar, marcada para troca ou não.
+fn has_card(conn: &Connection, line: &Line) -> Outcome<bool> {
+    conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM collection
+         WHERE COALESCE(printing_id, 'nome:' || name_norm) = ?1 AND finish = ?2
+           AND condition = ?3 AND proxy = ?4 AND deleted_at IS NULL)",
+    )
+    .and_then(|mut select| {
+        let card = params![
+            line.printing_key(),
+            line.finish.code(),
+            line.condition.code(),
+            line.proxy,
+        ];
+        select.query_row(card, |row| row.get(0))
+    })
+    .map_err(failed)
+}
+
+/// A linha em que esta se somaria, no mesmo local e com a mesma marca de troca.
 fn find_line(conn: &Connection, line: &Line) -> Outcome<Option<CollectionCardId>> {
     conn.prepare_cached(
         "SELECT id FROM collection

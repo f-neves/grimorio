@@ -43,10 +43,13 @@ fn read_with(bytes: &[u8], skipped: &[usize], unused: &[&str]) -> Vec<String> {
         skipped: left,
         unused_columns,
         has_quantity,
+        is_old_list,
     } = parse_collection_csv(&text.text).unwrap();
     assert_eq!(unknown_conditions, []);
     assert_eq!(unused_columns, unused);
     assert!(has_quantity);
+    let is_list = text.text.contains("Quantidade,Carta,");
+    assert_eq!(is_old_list, is_list);
     assert_eq!(left.iter().map(|s| s.line).collect::<Vec<_>>(), skipped);
     rows.iter().map(describe).collect()
 }

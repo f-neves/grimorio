@@ -15,9 +15,9 @@ use grimorio_core::card_filter::{CollectionFilter, CollectionIndex, DeckFilter};
 use grimorio_core::card_meta::TypeGroup;
 use grimorio_core::collection::{
     CardInDecks, CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit,
-    CollectionPart, CollectionWritten, CopiesEdit, CsvAnswer, CsvCard, DeckTotals, ImportId,
-    ImportedLine, LocationId, NewCollectionCard, Place, SomeCopies, Totals, Withdrawal,
-    WithdrawnLine, deck_totals,
+    CollectionPart, CollectionWritten, CopiesEdit, CsvAnswer, CsvCard, CsvQuestion, DeckTotals,
+    ImportId, Imported, ImportedLine, LocationId, NewCollectionCard, Place, SomeCopies, Totals,
+    Withdrawal, WithdrawnLine, deck_totals,
 };
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::deck_import::CardZone;
@@ -50,6 +50,10 @@ battery! {
     a_doubt_is_told
     a_csv_asks_before_it_doubles
     a_yes_is_for_the_collection_as_it_was
+    a_csv_counts_the_card_in_any_place
+    undoing_an_import
+    undoing_an_import_that_was_repeated
+    undoing_a_big_import
     a_csv_with_the_printing
     the_printing_links_the_card
     importing_tells_each_line
@@ -89,6 +93,8 @@ battery! {
     timings
     #[ignore = "só mede e imprime tempos: rode com --include-ignored"]
     part_timings
+    #[ignore = "só mede e imprime tempos: rode com --include-ignored"]
+    csv_timings
 }
 
 /// Uma cópia comum, sem local.
@@ -1379,6 +1385,205 @@ fn a_csv_asks_before_it_doubles(file: &File) {
     );
 }
 
+fn asked(store: &mut Store, list: &[CsvCard]) -> CsvQuestion {
+    let id = ImportId("pergunta".into());
+    match store.import_csv(&id, list, None).unwrap() {
+        CsvAnswer::Ask(question) => question,
+        CsvAnswer::Done(done) => panic!("entrou sem perguntar: {done:?}"),
+    }
+}
+
+/// Repetir o arquivo em outro local também dobra a coleção.
+fn a_csv_counts_the_card_in_any_place(file: &File) {
+    let mut store = file.store();
+    let (case, binder) = (place(&mut store, "Caixa"), place(&mut store, "Fichário"));
+    let cards = [times(2, opt()), foil(opt()), times(3, loose("Ponder"))];
+    let here = |to: Option<&LocationId>, change: fn(NewCollectionCard) -> NewCollectionCard| {
+        let list = cards.iter().map(|card| {
+            let card = NewCollectionCard {
+                location: to.cloned(),
+                ..card.clone()
+            };
+            from_csv(change(card), None)
+        });
+        list.collect::<Vec<_>>()
+    };
+    let same = |card| card;
+    for card in here(Some(&case), same) {
+        store.add_to_collection(&card.card).unwrap();
+    }
+    let count = |store: &mut Store, list: &[CsvCard]| {
+        let is_here = asked(store, list).is_here;
+        (is_here.collection_lines, is_here.collection_copies)
+    };
+    for to in [Some(&case), Some(&binder), None] {
+        assert_eq!(count(&mut store, &here(to, same)), (3, 6));
+        assert_eq!(count(&mut store, &here(to, for_trade)), (3, 6));
+        // Outra condição, e proxy, são outras cartas.
+        assert_eq!(count(&mut store, &here(to, worn)), (0, 0));
+        assert_eq!(count(&mut store, &here(to, as_proxy)), (0, 0));
+        // O acabamento também: a comum já está aqui em foil, com uma cópia, e a etched não está.
+        let foils = here(to, foil);
+        assert_eq!(count(&mut store, &foils[..1]), (1, 2));
+        assert_eq!(count(&mut store, &foils[2..]), (0, 0));
+    }
+    // Só com o id da impressão, é a mesma. Só com o nome, não se sabe que é.
+    let by_id = from_csv(loose("Opt"), Some("Opt-a"));
+    assert_eq!(count(&mut store, &[by_id]), (1, 1));
+    assert_eq!(count(&mut store, &[from_csv(loose("Opt"), None)]), (0, 0));
+    assert_eq!(
+        count(&mut store, &[from_csv(loose("PONDER"), None)]),
+        (1, 1)
+    );
+    // A marcada para troca aqui conta para a que vem sem a marca.
+    let ids: Vec<_> = all(&store).into_iter().map(|card| card.id).collect();
+    store.set_for_trade(&ids, true).unwrap();
+    assert_eq!(count(&mut store, &here(None, same)), (3, 6));
+    // A que saiu da coleção não conta.
+    store.remove_from_collection(&ids).unwrap();
+    add(&mut store, &[new(printing("Karn", "a"))]);
+    assert_eq!(count(&mut store, &here(None, same)), (0, 0));
+}
+
+fn import_csv(store: &mut Store, id: &str, list: &[CsvCard]) -> Imported {
+    let id = ImportId(id.into());
+    let mut answer = store.import_csv(&id, list, None).unwrap();
+    if let CsvAnswer::Ask(question) = answer {
+        let yes = Some(&question.confirmation);
+        answer = store.import_csv(&id, list, yes).unwrap();
+    }
+    match answer {
+        CsvAnswer::Done(done) => done,
+        CsvAnswer::Ask(question) => panic!("perguntou de novo: {question:?}"),
+    }
+}
+
+fn undoing_an_import(file: &File) {
+    let mut store = file.store();
+    let case = place(&mut store, "Caixa");
+    let ids = add(
+        &mut store,
+        &[times(4, at(&case, opt())), at(&case, loose("Ponder"))],
+    );
+    tag(&mut store, &ids[0], "ramp");
+    let old = || from_csv(times(2, at(&case, opt())), None);
+    let new_line = || from_csv(foil(at(&case, opt())), None);
+    let by_name = || from_csv(at(&case, loose("Ponder")), None);
+    let refused = || from_csv(loose(" "), None);
+    let by_id = || from_csv(at(&case, loose("Karn")), Some("Karn-a"));
+    let lists = [
+        ("tudo novo", vec![new_line(), by_id()]),
+        ("tudo somado", vec![old(), by_name()]),
+        ("misturado", vec![old(), new_line(), refused(), by_id()]),
+        ("duas vezes", vec![old(), new_line(), old(), new_line()]),
+    ];
+    let before = all(&store);
+    for (name, list) in lists {
+        let plain: Vec<_> = list.iter().map(|line| line.card.clone()).collect();
+        for way in ["csv", "lista"] {
+            let what = format!("{name}, {way}");
+            let id = ImportId(what.clone());
+            let done = if way == "csv" {
+                import_csv(&mut store, &what, &list)
+            } else {
+                store.import_collection(&id, &plain).unwrap()
+            };
+            let after = all(&store);
+            assert_ne!(after, before, "{what}");
+            let undo = undone(done.written);
+            let back = store.restore_collection(&undo).unwrap();
+            assert_eq!(all(&store), before, "{what}");
+            check_answer(&store, &after, &before, &back);
+            let again = store.restore_collection(&undo);
+            assert_eq!(again, Err(StoreError::CannotUndo), "{what}");
+        }
+    }
+    // Nada entrou: não há o que desfazer.
+    assert_eq!(
+        import_csv(&mut store, "nada", &[refused()]).written.undo,
+        None
+    );
+    // Alguém mudou uma das linhas, a que nasceu ou a que cresceu.
+    let list = [old(), new_line()];
+    for (turn, at) in [("a", 0), ("b", 1)] {
+        let done = import_csv(&mut store, turn, &list);
+        let ImportedLine::Added(id) = &done.lines[at] else {
+            panic!("{done:?}");
+        };
+        let quantity = |store: &Store| {
+            let cards = all(store);
+            cards.iter().find(|card| card.id == *id).unwrap().quantity
+        };
+        let was = quantity(&store);
+        store.set_collection_quantity(id, was + 1).unwrap();
+        let changed = all(&store);
+        let undo = undone(done.written);
+        let result = store.restore_collection(&undo);
+        assert_eq!(result, Err(StoreError::CannotUndo));
+        assert_eq!(all(&store), changed);
+        store.set_collection_quantity(id, was).unwrap();
+        store.restore_collection(&undo).unwrap();
+        assert_eq!(all(&store), before);
+    }
+}
+
+/// A resposta que se perdeu volta com o mesmo desfazer, enquanto ele serve.
+fn undoing_an_import_that_was_repeated(file: &File) {
+    let mut store = file.store();
+    let ids = add(&mut store, &[opt()]);
+    let before = all(&store);
+    let list = [from_csv(opt(), None), from_csv(foil(opt()), None)];
+    let first = import_csv(&mut store, "um", &list);
+    let undo = undone(first.written);
+    let again = |store: &mut Store| {
+        let done = import_csv(store, "um", &list);
+        assert!(done.is_repeated);
+        assert_eq!(done.lines, first.lines);
+        assert_eq!(done.written.changed, []);
+        done.written.undo
+    };
+    assert_eq!(again(&mut store), Some(undo.clone()));
+    // Outra gravação, em outra linha, não atrapalha, nem o desfazer é o dela.
+    let other = [from_csv(loose("Karn"), None)];
+    let other = undone(import_csv(&mut store, "dois", &other).written);
+    assert_eq!(again(&mut store), Some(undo.clone()));
+    store.restore_collection(&other).unwrap();
+    // Uma das linhas mudou: já não serve, até ela voltar.
+    store.set_collection_quantity(&ids[0], 9).unwrap();
+    assert_eq!(again(&mut store), None);
+    store.set_collection_quantity(&ids[0], 2).unwrap();
+    assert_eq!(again(&mut store), Some(undo.clone()));
+    store.restore_collection(&undo).unwrap();
+    assert_eq!(all(&store), before);
+    // Desfeita, a mesma importação ainda é a que já entrou. Com outro id, entra de novo.
+    assert_eq!(again(&mut store), None);
+    assert_eq!(all(&store), before);
+    let anew = import_csv(&mut store, "três", &list);
+    assert!(!anew.is_repeated);
+    assert_eq!(lines(&store), ["2 Opt-a NM", "1 Opt-a NM foil"]);
+    // O banco que reabre não lembra.
+    let mut store = Store::new(store.into_connection()).unwrap();
+    let anew = import_csv(&mut store, "três", &list);
+    assert_eq!((anew.is_repeated, anew.written.undo), (true, None));
+}
+
+/// Passa do que o banco lembra: entra, e não se desfaz. A gravação de antes continua a valer.
+fn undoing_a_big_import(_: &File) {
+    let mut store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+    let before = undone(store.add_to_collection(&opt()).unwrap());
+    let list = |count: usize| -> Vec<_> {
+        (0..count)
+            .map(|n| from_csv(loose(&format!("Carta {n}")), None))
+            .collect()
+    };
+    let done = import_csv(&mut store, "grande", &list(50_001));
+    assert_eq!((done.lines.len(), done.written.undo), (50_001, None));
+    let again = import_csv(&mut store, "grande", &list(50_001));
+    assert_eq!((again.is_repeated, again.written.undo), (true, None));
+    store.restore_collection(&before).unwrap();
+    assert_eq!(all(&store).len(), 50_001);
+}
+
 /// O nome de uma mudança, e ela.
 type Case<'a> = (&'a str, &'a dyn Fn(&mut Store) -> CollectionWritten);
 
@@ -2099,7 +2304,7 @@ fn undoing_each_change(_: &File) {
     // O que não se desfaz diz isso.
     let id = ImportId("uma".into());
     let imported = store.import_collection(&id, &[opt()]).unwrap();
-    assert_eq!(imported.written.undo, None);
+    assert!(imported.written.undo.is_some());
     assert_eq!(store.clear_collection(&Place::Unplaced).unwrap().undo, None);
     assert_eq!(store.delete_location(&to).unwrap().undo, None);
 }
@@ -2959,4 +3164,60 @@ fn timings(file: &File) {
         store.shelves().unwrap();
     });
     page_timings("20 mil sem ficha", &store);
+}
+
+/// Um CSV de 20 mil linhas sobre as mesmas 20 mil, em outro local e depois no mesmo. Só mede.
+fn csv_timings(file: &File) {
+    let mut store = file.store();
+    let (case, binder) = (place(&mut store, "Caixa"), place(&mut store, "Fichário"));
+    let list = |to: &LocationId| -> Vec<_> {
+        let cards = (0..20_000).map(|n| {
+            let card = new(printing(
+                &format!("Carta {}", n % 8000),
+                &format!("{}", n / 8000),
+            ));
+            from_csv(at(to, card), None)
+        });
+        cards.collect()
+    };
+    let first = list(&case);
+    store
+        .import_csv(&ImportId("base".into()), &first, None)
+        .unwrap();
+    for (name, list) in [("linhas novas", list(&binder)), ("linhas somadas", first)] {
+        let id = ImportId(name.into());
+        let mut yes = None;
+        clock(&format!("{name}: a pergunta"), 5, &mut |_| {
+            let answer = store.import_csv(&id, &list, None).unwrap();
+            let CsvAnswer::Ask(question) = answer else {
+                panic!("entrou sem perguntar");
+            };
+            say(&format!("já aqui: {}", question.is_here.collection_lines));
+            yes = Some(question.confirmation);
+        });
+        let start = peak();
+        let begun = now_ms();
+        let answer = store.import_csv(&id, &list, yes.as_ref()).unwrap();
+        let written = now_ms();
+        let text = serde_json::to_string(&answer).unwrap();
+        let sent = now_ms();
+        let answer: CsvAnswer = serde_json::from_str(&text).unwrap();
+        let read = now_ms();
+        say(&format!(
+            "{name}: gravar {:.0} ms, montar a resposta {:.0} ms, ler {:.0} ms, {} KiB, memória de {start} a {} MB",
+            written - begun,
+            sent - written,
+            read - sent,
+            text.len() / 1024,
+            peak()
+        ));
+        let CsvAnswer::Done(done) = answer else {
+            panic!("perguntou de novo");
+        };
+        if let Some(undo) = done.written.undo {
+            clock(&format!("{name}: desfazer"), 1, &mut |_| {
+                store.restore_collection(&undo).unwrap();
+            });
+        }
+    }
 }
