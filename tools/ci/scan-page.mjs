@@ -126,6 +126,14 @@ export async function screen(browser, origin, { storage = {}, width = 360, heigh
       await sleep(SETTLED);
       await t.quick(what);
     },
+    type: (text) => tab.until('a busca', `document.querySelector('.scan-hunt input')`).then(() => tab.run(`(() => {
+      const one = document.querySelector('.scan-hunt input'); one.value = ${JSON.stringify(text)}; one.dispatchEvent(new Event('input', { bubbles: true })); })()`)),
+    async pickFound(name) {
+      const what = `[...document.querySelectorAll('.scan-found button')].find((one) => one.querySelector('b').textContent === ${JSON.stringify(name)})`;
+      await tab.until(`${name} achada`, what);
+      await sleep(SETTLED);
+      await t.quick(what);
+    },
     async start() {
       await t.tap('Iniciar');
       await tab.until('a leitura', `botao('Pausar')`);

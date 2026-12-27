@@ -14,7 +14,7 @@ use super::{
     goal::Goal,
 };
 use crate::{
-    add_card::{Adding, Cards, Chosen, card_finder, choice_window, picker},
+    add_card::{Adding, CONDITIONS, Cards, Chosen, card_finder, choice_window, picker},
     collection_list::counted,
     deck_code::{Code, DeckCode},
     filters::mark_button,
@@ -35,14 +35,6 @@ pub(crate) struct AddWork {
     /// O local em que ela começa.
     pub(super) place: Option<LocationId>,
 }
-
-const CONDITIONS: [(CardCondition, &str); 5] = [
-    (CardCondition::NearMint, "NM · Praticamente nova"),
-    (CardCondition::SlightlyPlayed, "SP · Pouco usada"),
-    (CardCondition::ModeratelyPlayed, "MP · Usada"),
-    (CardCondition::HeavilyPlayed, "HP · Muito usada"),
-    (CardCondition::Damaged, "DMG · Danificada"),
-];
 
 fn condition_picker(condition: RwSignal<CardCondition>) -> AnyView {
     let at = move || {

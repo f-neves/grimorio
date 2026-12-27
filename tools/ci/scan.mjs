@@ -273,6 +273,173 @@ const CASES = {
     await t.says('✓ Entrou. ABC 152');
   },
 
+  async 'o voltar do aparelho fecha uma coisa por vez'(open) {
+    const editions = ['146', '149'].map((number) => print('Shock', number));
+    const t = await open({ storage: { 'leitor-edicoes': JSON.stringify(editions) } });
+    const back = () => t.run('history.back()');
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.tap('Corrigir');
+    await t.title('Raposa do Vale: todas as edições');
+    await back();
+    await t.says('✓ Entrou.');
+    same('a câmera segue', await t.run(`!!botao('Pausar')`), true);
+    // Da busca às edições: o voltar devolve a busca, com o que se escreveu, e depois a carta.
+    await t.tap('Corrigir');
+    await t.tap('É outra carta');
+    await t.type('shock');
+    await t.pickFound('Shock');
+    await t.title('Shock: todas as edições');
+    await back();
+    await t.title('Que carta é?');
+    same('o que se escreveu', await t.run(`document.querySelector('.scan-hunt input').value`), 'shock');
+    await back();
+    await t.says('✓ Entrou.');
+    // A lista e os padrões também, e o seguinte é que sai.
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-count')`);
+    await t.says('Leva · 1', 'h1');
+    await back();
+    await t.title('Raposa do Vale');
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-strip')`);
+    await t.says('Esta leva', 'h1');
+    await back();
+    await t.title('Raposa do Vale');
+    same('nada mudou', await t.kept(), { '1 Raposa do Vale': 1 });
+    same('a câmera aberta', (await t.asked()).includes('close'), false);
+  },
+
+  async 'buscar a carta certa'(open) {
+    const editions = ['146', '149'].map((number) => print('Shock', number));
+    const t = await open({ storage: { 'leitor-edicoes': JSON.stringify(editions), 'busca-erro': 'Offline' } });
+    await t.start();
+    // A que não se leu.
+    await t.read({ leu: 1, decisao: decision('NoAnswer') });
+    await t.tap('Buscar pelo nome');
+    await t.type('zzz');
+    await t.says('Não achei nenhuma carta com esse nome.', '.scan-question p');
+    await t.until('tentar de novo', `botao('Tentar de novo')`);
+    await t.type('shock');
+    await t.pickFound('Shock');
+    await t.until('as edições', `document.querySelectorAll('.scan-option').length === 2`);
+    await sleep(SETTLED);
+    await t.quick(`document.querySelectorAll('.scan-option')[1]`);
+    await t.title('Shock');
+    await t.says('✓ Entrou. ABC 149');
+    // Na dúvida, com o nome errado.
+    await t.read({ leu: 2, decisao: doubt('Coruja do Lago', '12', '15') });
+    await t.tap('É outra carta');
+    await t.type('shock');
+    await t.pickFound('Shock');
+    await sleep(SETTLED);
+    await t.quick(`document.querySelectorAll('.scan-option')[0]`);
+    await t.foot('Leva · 2');
+    // A que entrou errada: as cópias ficam, e o que o leitor disse também.
+    await t.read({ leu: 3, decisao: enter('Lobo da Neblina', '88') });
+    await t.tap('+1 cópia');
+    await t.tap('Corrigir');
+    await t.tap('É outra carta');
+    await t.type('shock');
+    await t.pickFound('Shock');
+    await sleep(SETTLED);
+    await t.quick(`document.querySelectorAll('.scan-option')[1]`);
+    await t.says('✓ Entrou. ABC 149 · 2009 · comum · 2 cópias');
+    await t.will('as três', t.kept, { '1 Shock': 1, '2 Shock': 1, '3 Shock': 2 });
+    const { auto, state } = await t.card(3);
+    same('a correção', [auto.print.name, state.In.print.name], ['Lobo da Neblina', 'Shock']);
+    // Pela lista.
+    await t.read({ leu: 4, decisao: decision('NoAnswer') });
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-count')`);
+    await t.tap('Buscar pelo nome');
+    await t.title('Que carta é?');
+    same('a busca começa vazia', await t.run(`document.querySelector('.scan-hunt input').value`), '');
+  },
+
+  async 'os padrões da leva'(open) {
+    const t = await open({ storage: { 'banco-falha': 'set_defaults', 'banco-erro': 'NoSpace' } });
+    const strip = () => t.run(`texto('.scan-strip')`);
+    const openTerms = async () => {
+      await sleep(SETTLED);
+      await t.quick(`document.querySelector('.scan-strip')`);
+      await t.until('os locais', `document.querySelectorAll('.scan-terms select').length === 4`);
+    };
+    const choose = (label, option) => t.run(`(() => {
+      const one = [...document.querySelectorAll('.scan-terms label')].find((one) => one.textContent.includes(${JSON.stringify(label)})).querySelector('select');
+      one.selectedIndex = [...one.options].findIndex((one) => one.textContent.includes(${JSON.stringify(option)}));
+      one.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    const tick = (label) => t.run(`[...document.querySelectorAll('.scan-terms label')].find((one) => one.textContent.includes(${JSON.stringify(label)})).querySelector('input').click()`);
+    const limits = async () => JSON.parse(await t.run(`sessionStorage.getItem('leitor-limites')`));
+    await t.until('a faixa', `texto('.scan-strip') === 'sem local · comum · NM'`);
+    await t.start();
+    same('sem promessa', [(await limits()).no_promos, (await limits()).set], [false, null]);
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou.');
+    await openTerms();
+    same('a câmera parou', (await t.asked()).at(-1), 'pause');
+    await choose('Local', 'Caixa da estante');
+    await choose('Condição', 'SP');
+    await choose('Acabamento', 'Misturadas');
+    await tick('São proxies');
+    await tick('Nenhuma é promocional');
+    const set = (code) => t.run(`(() => { const one = document.querySelector('.scan-terms input[type=text]'); one.value = '${code}'; one.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await set('Edição!');
+    await t.says('O código da edição tem', '.scan-foot p');
+    await t.tap('Gravar');
+    await sleep(200);
+    same('nada gravado', (await t.batch()).defaults.location, null);
+    await set('ABC');
+    await t.tap('Gravar');
+    // Falhou, e o que se escolheu continua ali.
+    await t.says('Não gravei. Falta espaço', '.scan-foot p');
+    // O dedo que sobra não acerta o botão de baixo.
+    const { x, y } = await t.place(`botao('Gravar')`);
+    await t.tap('Gravar');
+    for (let at = 0; at < 3; at += 1) await t.quick(`document.elementFromPoint(${x + 5}, ${y + 5})`);
+    await t.until('a faixa nova', `document.querySelector('.scan-strip')`);
+    same('a faixa', await strip(), 'sem promos · só ABC · Caixa da estante · comum ou foil · SP · proxies');
+    await sleep(300);
+    same('ainda parada', (await t.asked()).at(-1), 'pause');
+    await t.start();
+    same('a promessa', [(await limits()).no_promos, (await limits()).set], [true, 'abc']);
+    // Misturadas: pergunta. E a de antes fica como estava.
+    await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
+    await t.tap('Foil');
+    await t.says('✓ Entrou. ABC 12 · 2009 · foil · SP · proxy');
+    const [one, two] = [(await t.card(1)).state.In, (await t.card(2)).state.In];
+    same('a de antes', [one.location, one.condition, one.proxy], [null, 'NearMint', false]);
+    same('a de agora', [two.location, two.condition, two.proxy], ['caixa', 'SlightlyPlayed', true]);
+    // A leva seguinte guarda o lugar, e não a promessa.
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-count')`);
+    await t.tap('Terminar a leva');
+    await t.until('a faixa da outra', `texto('.scan-strip') === 'Caixa da estante · comum ou foil · SP · proxies'`);
+  },
+
+  async 'o local excluído no meio da leva'(open) {
+    const defaults = { location: 'caixa', condition: 'NearMint', finish: 'Nonfoil', lang: 'en', proxy: false, no_promos: false, set: null };
+    const t = await open({ storage: { 'leva-gravada': JSON.stringify({ id: 'uma', defaults, is_place_lost: false, cards: [] }) } });
+    await t.until('a faixa', `texto('.scan-strip') === 'Caixa da estante · comum · NM'`);
+    await t.start();
+    await t.set('local-excluido', 'caixa');
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') }, { leu: 2, decisao: enter('Coruja do Lago', '12') });
+    await t.title('Raposa do Vale está sem lugar');
+    same('nada entrou', await t.kept(), {});
+    await t.tap('Escolher o local');
+    await t.says('O local desta leva foi excluído.', '.scan-terms p:not(.unseen)');
+    await t.run(`(() => { const one = document.querySelector('.scan-terms select'); one.selectedIndex = 1; one.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await t.tap('Gravar');
+    await t.will('as duas', t.kept, { '1 Raposa do Vale': 1, '2 Coruja do Lago': 1 });
+    same('no lugar novo', (await t.card(2)).state.In.location, 'azul');
+    // Excluído com a tela fechada: "Iniciar" pergunta antes.
+    await t.set('local-excluido', 'azul');
+    await t.send('Page.reload');
+    await t.until('a faixa', `texto('.scan-strip') === 'local excluído · comum · NM'`);
+    await t.tap('Iniciar');
+    await t.says('Esta leva', 'h1');
+  },
+
   async 'a lista, o que falta e o fim da leva'(open) {
     const t = await open();
     await t.start();
@@ -370,7 +537,7 @@ const CASES = {
     await t.set('banco-espera', '0');
     await t.read({ leu: 2, decisao: { ...enter('Coruja do Lago', '12'), lang: { lang: 'es', is_known: false } } });
     await t.title('Coruja do Lago: é esta?');
-    await t.says('Li espanhol no rodapé', '.scan-question p');
+    await t.says('Idioma: espanhol.', '.scan-question p');
     await sleep(SETTLED);
     await t.quick(`document.querySelector('.scan-option')`);
     await t.says('✓ Entrou.');
@@ -711,8 +878,8 @@ const CASES = {
           const body = document.querySelector('.scan-body');
           if (body.scrollWidth > body.clientWidth) wrong.push('o painel rola para o lado');
           const box = body.getBoundingClientRect();
-          // Deitado e com a letra dobrada, "Corrigir" fica para quem rola.
-          const least = ${letter > 1 && height < 540} ? 2 : 3;
+          // Com a letra dobrada, "Corrigir" fica para quem rola.
+          const least = ${letter > 1} ? 2 : 3;
           for (const button of [...document.querySelectorAll('.scan-acts button')].slice(0, least)) {
             if (!inside(button.getBoundingClientRect(), box)) wrong.push('só aparece rolando: ' + button.textContent);
           }
@@ -743,6 +910,20 @@ const CASES = {
         await t.until('a lista', `document.querySelector('.scan-list')`);
         await shoot(t, `${name}-lista`);
         await reach(t, `${name}, lista`, '.scan-list', '.scan-list button:not(.away)');
+        await t.run('history.back()');
+        await t.tap('É outra carta');
+        await t.type('shock');
+        await t.until('a achada', `document.querySelector('.scan-found button')`);
+        await shoot(t, `${name}-busca`);
+        await reach(t, `${name}, busca`, '.scan-body', '.scan-question button:not(.away)');
+        await t.tap('Voltar', '.scan-question button');
+        await t.tap('Deixar de fora');
+        await t.until('a faixa', `document.querySelector('.scan-strip')`);
+        await sleep(SETTLED);
+        await t.quick(`document.querySelector('.scan-strip')`);
+        await t.until('os locais', `document.querySelectorAll('.scan-terms select').length === 4`);
+        await shoot(t, `${name}-padroes`);
+        await reach(t, `${name}, padrões`, '.scan-list', '.scan-list select, .scan-list label');
       }
     }
   },

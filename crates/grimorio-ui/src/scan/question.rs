@@ -8,7 +8,8 @@ use leptos::prelude::*;
 
 use super::{
     Asked, Entered, Out, Question,
-    batch::{Block, ENGLISH, choices, other_finishes},
+    batch::{Block, ENGLISH, other_finishes},
+    hunt::hunt,
     steady::{Act, moved, steady, steady_button},
     view::{Desk, code, finish_name, lang_name, year},
 };
@@ -39,6 +40,8 @@ enum What {
     Block(Block, bool),
     /// Com o idioma lido, que passa para a edição escolhida, e o que já entrou.
     Wide(Wide, Option<String>, Option<Box<Entered>>),
+    /// A busca pelo nome.
+    Hunt,
 }
 
 pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
@@ -53,8 +56,15 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
             };
             return Some(Shown {
                 no: wide.no,
-                name: entry.name.clone(),
+                name: Some(wide.name.clone()),
                 what: What::Wide(wide, lang, entry.entered().cloned().map(Box::new)),
+            });
+        }
+        if let Some(no) = desk.hunting.get() {
+            return Some(Shown {
+                no,
+                name: None,
+                what: What::Hunt,
             });
         }
         let entry = batch.get(batch.asking()?)?;
@@ -134,6 +144,7 @@ fn frame(title: String, text: AnyView, options: AnyView, buttons: Vec<AnyView>) 
 pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
     let Shown { no, name, what } = shown;
     match what {
+        What::Hunt => hunt(desk, no),
         What::Block(block, is_fix) => blocked(desk, no, name, block, is_fix),
         What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_deref()),
         What::Ask(asked) => match asked.asked {
@@ -158,16 +169,28 @@ fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block, is_fix: bool
         Block::Gone => {
             "As cópias dela já não estão na coleção. Posso só acertar a leva.".to_owned()
         }
+        Block::PlaceLost => {
+            "O local desta leva foi excluído. Nenhuma carta entra até você escolher outro."
+                .to_owned()
+        }
     };
     let buttons = match block {
         Block::Touched(_) => {
             let label = is_fix.then(|| "Corrigir assim mesmo".to_owned());
             button(desk, no, Act::TakeAnyway, label)
         }
+        Block::PlaceLost => button(desk, no, Act::OpenTerms, None),
         Block::Gone => button(desk, no, Act::TakeAnyway, Some("Acertar a leva".to_owned())),
     };
-    let buttons = vec![buttons, button(desk, no, Act::LeaveIt, None)];
-    let title = format!("{name}: mexida na coleção");
+    let mut buttons = vec![buttons];
+    if block != Block::PlaceLost {
+        buttons.push(button(desk, no, Act::LeaveIt, None));
+    }
+    let title = if block == Block::PlaceLost {
+        format!("{name} está sem lugar")
+    } else {
+        format!("{name}: mexida na coleção")
+    };
     frame(
         title,
         view! { <p>{text}</p> }.into_any(),
@@ -212,7 +235,7 @@ fn again(desk: Desk, no: u64, name: Option<String>, times: u32, lang: Option<&st
 }
 
 fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyView {
-    let choices = choices(asked);
+    let choices = desk.choices(no, asked);
     let print = choices.first().map(|entered| code(&entered.print));
     let title = format!("{}, {}", named(name), print.unwrap_or_default());
     let note = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
@@ -231,6 +254,12 @@ fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyVie
     });
     let mut buttons: Vec<_> = buttons.collect();
     buttons.push(button(desk, no, Act::Widen, None));
+    buttons.push(button(
+        desk,
+        no,
+        Act::Hunt,
+        Some("É outra carta".to_owned()),
+    ));
     buttons.extend(postpone(desk, no));
     let text = view! {
         <p>"O número é o mesmo na comum e na foil. Qual é a sua?"</p>
@@ -253,7 +282,7 @@ fn postpone(desk: Desk, no: u64) -> [AnyView; 2] {
 }
 
 fn edition(desk: Desk, no: u64, name: Option<&str>, asked: &Question) -> AnyView {
-    let choices = choices(asked);
+    let choices = desk.choices(no, asked);
     let title = match (name, choices.is_empty()) {
         (Some(name), false) if choices.len() == 1 => format!("{name}: é esta?"),
         (Some(name), false) => format!("{name}: qual destas?"),
@@ -270,6 +299,8 @@ fn edition(desk: Desk, no: u64, name: Option<&str>, asked: &Question) -> AnyView
             choices.is_empty().then(|| "Ver as edições".to_owned()),
         ));
     }
+    let hunt = name.map(|_| "É outra carta".to_owned());
+    buttons.push(button(desk, no, Act::Hunt, hunt));
     if asked.asked == Asked::Token {
         buttons.push(button(desk, no, Act::Drop(Out::Token), None));
     }
@@ -303,6 +334,12 @@ fn every_print(
         let label = format!("É {}", finish_name(other.finish));
         button(desk, no, Act::PickFinish(Box::new(other)), Some(label))
     }));
+    buttons.push(button(
+        desk,
+        no,
+        Act::Hunt,
+        Some("É outra carta".to_owned()),
+    ));
     let (text, options) = match found {
         None => ("Procurando…".to_owned(), ().into_any()),
         Some(Err(why)) => {
@@ -324,7 +361,7 @@ fn every_print(
                 maybe_foil: false,
                 maybe_same: false,
             };
-            let mut choices = choices(&asked);
+            let mut choices = desk.choices(no, &asked);
             // Trocar a edição não troca o acabamento, se a outra também saiu nele.
             for choice in &mut choices {
                 if let Some(finish) = finish
@@ -358,11 +395,9 @@ fn in_english(asked: &Question, choices: &[Entered]) -> Option<String> {
     }
     let lang = lang_name(read);
     Some(if count == choices.len() {
-        format!(
-            "Li {lang} no rodapé, e não a conheço nesse idioma. Se escolher, ela entra como inglês."
-        )
+        format!("Idioma: {lang}. Não a conheço nele. Se escolher, ela entra como inglês.")
     } else {
-        format!("Li {lang} no rodapé. As marcadas com \"em inglês\" não conheço nesse idioma.")
+        format!("Idioma: {lang}. As marcadas com \"em inglês\" não conheço nele.")
     })
 }
 

@@ -18,6 +18,12 @@ pub(super) enum Act {
     /// Lê de novo a leva guardada.
     Load,
     OpenList,
+    /// O que vale para as próximas.
+    OpenTerms,
+    /// Busca a carta pelo nome.
+    Hunt,
+    /// A que se achou, pelo nome em inglês.
+    Named(String),
     Finish,
     AddOne,
     Undo,
@@ -48,6 +54,9 @@ impl Act {
             Self::Pause => "Pausar",
             Self::Load => "Tentar de novo",
             Self::OpenList => "Leva",
+            Self::OpenTerms => "Escolher o local",
+            Self::Hunt => "Buscar pelo nome",
+            Self::Named(_) => "Esta carta",
             Self::Finish => "Terminar a leva",
             Self::AddOne => "+1 cópia",
             Self::Undo => "Desfazer",
@@ -95,8 +104,13 @@ pub(super) fn keep_focus() {
     let active = document().active_element();
     let is_lost = active
         .is_none_or(|active| active.tag_name() == "BODY" || active.class_list().contains("away"));
-    if is_lost
-        && let Ok(Some(title)) = document().query_selector(".scan-title")
+    if is_lost {
+        focus_title();
+    }
+}
+
+pub(super) fn focus_title() {
+    if let Ok(Some(title)) = document().query_selector(".scan-title")
         && let Ok(title) = title.dyn_into::<web_sys::HtmlElement>()
     {
         let options = web_sys::FocusOptions::new();

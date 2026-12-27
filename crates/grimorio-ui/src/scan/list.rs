@@ -57,7 +57,7 @@ fn acts(entry: &Entry) -> [Option<Act>; 3] {
         Some(CardState::In(_)) if entry.copies == 0 => [Some(Act::Redo), None, None],
         Some(CardState::In(_)) => [Some(Act::AddOne), Some(Act::Undo), Some(Act::Fix)],
         _ if is_failed => [Some(Act::Retry), None, None],
-        Some(CardState::Unread) => [Some(Act::Drop(Out::Dropped)), None, None],
+        Some(CardState::Unread) => [Some(Act::Hunt), Some(Act::Drop(Out::Dropped)), None],
         _ => [None, None, None],
     }
 }

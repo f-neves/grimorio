@@ -11,14 +11,16 @@
 //! - `leitor-estado`: `pergunta`, `negada`, `sem-camera`, `ocupada` ou, sem nada, pronto;
 //! - `leitor-edicoes`, uma lista de `Print`: o índice em que se procuram todas as edições, com a
 //!   espera de `leitor-espera`, em ms;
-//! - `banco-*`, como as outras telas: as chamadas são `open_batch`, `keep`, `close_batch` e, do
+//! - `banco-*`, como as outras telas: as chamadas são `open_batch`, `set_defaults`, `places`, `keep`, `close_batch` e, do
 //!   índice, `printings`;
+//! - `local-excluido`: `azul` ou `caixa`, o local que não existe mais;
 //! - `banco-linha`: `mexida` ou `sumiu`, o que o banco acha da linha da coleção ao tirar cópias ou
 //!   corrigir.
 //!
 //! E escreve nele, para o roteiro conferir:
 //!
 //! - `leitor-pedidos`: os nomes do que a tela pediu ao leitor;
+//! - `leitor-limites`: o que se pediu a ele no último "Iniciar";
 //! - `leva-gravada`: a leva inteira, que se relê ao recarregar;
 //! - `banco-a-caminho`: os números das cartas com um pedido sem resposta;
 //! - `banco-terminando`: vazio, se nenhum fim de leva espera resposta;
@@ -33,12 +35,13 @@ use std::{
 };
 
 use grimorio_core::{
+    collection::LocationId,
     scan::{Limits, Print},
     storage::{Reply, StoreError},
 };
 use grimorio_ui::{
-    Area, BatchKeeper, CardReader, Keep, Kept, KeptBatch, KeptCard, ReaderEvent, ReaderStatus,
-    ScanStores, StatusReply,
+    Area, BatchKeeper, CardReader, CardState, Defaults, Keep, Kept, KeptBatch, KeptCard, LoadCards,
+    ReaderEvent, ReaderStatus, ScanStores, StatusReply,
 };
 use leptos::{ev::Custom, prelude::window_event_listener, web_sys::CustomEvent};
 use serde_json::{Value, from_str, from_value, to_string};
@@ -50,7 +53,7 @@ const KEPT: &str = "leva-gravada";
 const SENT: &str = "banco-a-caminho";
 const ENDING: &str = "banco-terminando";
 
-pub(super) fn stores(access: Rc<MemoryAccess>) -> ScanStores {
+pub(super) fn stores(access: Rc<MemoryAccess>, cards: LoadCards) -> ScanStores {
     // O que estava a caminho morreu com a página de antes.
     write(SENT, "[]");
     write(ENDING, "");
@@ -67,6 +70,7 @@ pub(super) fn stores(access: Rc<MemoryAccess>) -> ScanStores {
     ScanStores {
         reader: Rc::new(reader),
         keeper: Rc::new(MemoryKeeper(access)),
+        cards,
     }
 }
 
@@ -155,8 +159,9 @@ impl CardReader for MemoryReader {
         note("set_area");
     }
 
-    fn start(&self, _: Limits) {
+    fn start(&self, limits: Limits) {
         note("start");
+        write("leitor-limites", &to_string(&limits).unwrap_or_default());
     }
 
     fn pause(&self) {
@@ -221,17 +226,40 @@ async fn pause(key: &str) {
 }
 
 impl BatchKeeper for MemoryKeeper {
-    fn open(&self, id: String) -> Reply<KeptBatch> {
+    fn open(&self, id: String, defaults: Defaults) -> Reply<KeptBatch> {
         self.reply("open_batch", move || {
-            Ok(kept().unwrap_or_else(|| {
+            let kept = kept().map(|mut batch| {
+                batch.is_place_lost = is_lost(batch.defaults.location.as_ref());
+                batch
+            });
+            Ok(kept.unwrap_or_else(|| {
                 let batch = KeptBatch {
                     id,
+                    defaults,
+                    is_place_lost: false,
                     cards: Vec::new(),
                 };
                 save(&batch);
                 batch
             }))
         })
+    }
+
+    fn set_defaults(&self, id: String, defaults: Defaults) -> Reply<()> {
+        self.reply("set_defaults", move || {
+            let batch = kept().filter(|batch| batch.id == id);
+            let mut batch = batch.ok_or(StoreError::Interrupted)?;
+            if is_lost(defaults.location.as_ref()) {
+                return Err(StoreError::NotFound);
+            }
+            batch.defaults = defaults;
+            save(&batch);
+            Ok(())
+        })
+    }
+
+    fn places(&self) -> Reply<Vec<(LocationId, String)>> {
+        self.reply("places", || Ok(places()))
     }
 
     fn keep(&self, ask: Keep) -> Reply<Kept> {
@@ -283,6 +311,19 @@ fn on_the_way(no: u64, is_sent: bool) {
     write(SENT, &to_string(&list).unwrap_or_default());
 }
 
+/// Os locais que não foram excluídos.
+fn places() -> Vec<(LocationId, String)> {
+    let gone = read("local-excluido").unwrap_or_default();
+    let places = [("azul", "Fichário azul"), ("caixa", "Caixa da estante")];
+    let places = places.into_iter().filter(|(id, _)| *id != gone);
+    let place = |(id, name): (&str, &str)| (LocationId(id.to_owned()), name.to_owned());
+    places.map(place).collect()
+}
+
+fn is_lost(place: Option<&LocationId>) -> bool {
+    place.is_some_and(|place| !places().iter().any(|(id, _)| id == place))
+}
+
 fn kept() -> Option<KeptBatch> {
     from_str(&read(KEPT)?).ok()
 }
@@ -300,6 +341,13 @@ fn keep(ask: Keep) -> Result<Kept, StoreError> {
     let at = batch.cards.binary_search_by_key(&ask.no, |card| card.no);
     let old = at.ok().map(|at| batch.cards[at].clone());
     let rev = old.as_ref().map_or(0, |old| old.rev);
+    if old.as_ref().is_none_or(|old| old.card.copies == 0)
+        && let CardState::In(entered) = &ask.card.state
+        && ask.card.copies > 0
+        && is_lost(entered.location.as_ref())
+    {
+        return Ok(Kept::PlaceLost);
+    }
     if let Some(old) = old {
         if old.card == ask.card {
             return Ok(Kept::Done { rev });

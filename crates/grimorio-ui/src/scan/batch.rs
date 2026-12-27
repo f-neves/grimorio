@@ -9,7 +9,9 @@ use grimorio_core::{
     storage::StoreError,
 };
 
-use super::{Asked, BatchCard, CardState, Entered, Keep, Kept, KeptBatch, KeptCard, Out, Question};
+use super::{
+    Asked, BatchCard, CardState, Defaults, Entered, Keep, Kept, KeptBatch, KeptCard, Out, Question,
+};
 use crate::{collection_list::counted, failure::is_unsure, parts::MAX_QUANTITY};
 
 pub(super) const ENGLISH: &str = "en";
@@ -19,11 +21,15 @@ pub(super) const ENGLISH: &str = "en";
 pub(super) enum Block {
     Touched(u32),
     Gone,
+    /// O local da carta foi excluído.
+    PlaceLost,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
     pub(super) no: u64,
+    /// Os da leva quando ela passou.
+    defaults: Defaults,
     rev: u64,
     pub(super) name: Option<String>,
     /// `None` enquanto se espera a resposta do leitor.
@@ -46,9 +52,10 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    fn new(no: u64) -> Self {
+    fn new(no: u64, defaults: Defaults) -> Self {
         Self {
             no,
+            defaults,
             rev: 0,
             name: None,
             state: None,
@@ -65,8 +72,8 @@ impl Entry {
         }
     }
 
-    fn kept(kept: KeptCard) -> Self {
-        let mut entry = Self::new(kept.no);
+    fn kept(kept: KeptCard, defaults: Defaults) -> Self {
+        let mut entry = Self::new(kept.no, defaults);
         entry.take(kept);
         entry
     }
@@ -107,6 +114,11 @@ impl Entry {
             Some(CardState::Ask(question)) => Some(question),
             _ => None,
         }
+    }
+
+    /// O que cada opção da pergunta dela grava.
+    pub(super) fn choices(&self, question: &Question) -> Vec<Entered> {
+        choices(question, &self.defaults)
     }
 
     pub(super) fn is_settled(&self) -> bool {
@@ -167,6 +179,9 @@ enum End {
 pub(crate) struct Batch {
     /// Vazio enquanto o banco não a entregou.
     id: String,
+    defaults: Defaults,
+    /// Falta dizer para onde vão as próximas.
+    is_place_lost: bool,
     /// O número da última carta de quando o leitor abriu: a conta dele recomeça.
     base: u64,
     /// Em ordem de número.
@@ -181,6 +196,10 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
     pub(super) fn is_loaded(&self) -> bool {
         !self.id.is_empty()
     }
@@ -188,13 +207,59 @@ impl Batch {
     /// O que o banco tinha guardado.
     pub(super) fn load(&mut self, kept: KeptBatch) {
         self.id = kept.id;
-        self.entries = kept.cards.into_iter().map(Entry::kept).collect();
+        let entry = |card| Entry::kept(card, kept.defaults.clone());
+        self.entries = kept.cards.into_iter().map(entry).collect();
+        self.defaults = kept.defaults;
+        self.is_place_lost = kept.is_place_lost;
         self.entries.sort_by_key(|entry| entry.no);
         self.queue.clear();
         for at in 0..self.entries.len() {
             self.enqueue(self.entries[at].no);
         }
         self.start_count();
+    }
+
+    pub(super) fn defaults(&self) -> &Defaults {
+        &self.defaults
+    }
+
+    pub(super) fn is_place_lost(&self) -> bool {
+        self.is_place_lost
+    }
+
+    /// A leva que vem depois desta: o mesmo lugar, e a promessa e a edição travada não passam.
+    pub(super) fn following(&self) -> Self {
+        Self {
+            defaults: Defaults {
+                no_promos: false,
+                set: None,
+                ..self.defaults.clone()
+            },
+            ..Self::default()
+        }
+    }
+
+    /// O banco aceitou os padrões novos. Valem para as próximas, para a que ainda se lê e para as
+    /// que ficaram sem lugar, que são as devolvidas.
+    pub(super) fn set_defaults(&mut self, defaults: &Defaults) -> Vec<u64> {
+        self.defaults = defaults.clone();
+        self.is_place_lost = false;
+        let mut freed = Vec::new();
+        for entry in &mut self.entries {
+            if entry.state.is_none() {
+                entry.defaults = defaults.clone();
+            }
+            if entry.block == Some(Block::PlaceLost) {
+                entry.block = None;
+                entry.defaults.location.clone_from(&defaults.location);
+                if let Some(CardState::In(entered)) = &mut entry.state {
+                    entered.location.clone_from(&defaults.location);
+                }
+                freed.push(entry.no);
+            }
+        }
+        self.queue.retain(|no| !freed.contains(no));
+        freed
     }
 
     /// O leitor vai contar do começo. A leva é a mesma.
@@ -254,7 +319,8 @@ impl Batch {
         match self.entries.binary_search_by_key(&no, |entry| entry.no) {
             Ok(at) => at,
             Err(at) => {
-                self.entries.insert(at, Entry::new(no));
+                let entry = Entry::new(no, self.defaults.clone());
+                self.entries.insert(at, entry);
                 at
             }
         }
@@ -380,7 +446,7 @@ impl Batch {
             return false;
         }
         match answer {
-            Ok(()) => *self = Self::default(),
+            Ok(()) => *self = self.following(),
             Err(error) => self.end = Some(End::Failed(error)),
         }
         !self.is_loaded()
@@ -434,7 +500,7 @@ impl Batch {
         if !is_open {
             return None;
         }
-        let (name, mut state) = judge(decision);
+        let (name, mut state) = judge(decision, &entry.defaults);
         let name = name.or_else(|| entry.name.clone());
         if state == CardState::Unread && name.is_some() {
             // Do nome se sabe: falta só a edição.
@@ -477,7 +543,7 @@ impl Batch {
             let question = other.question();
             let old = question.filter(|old| matches!(old.asked, Asked::Again { .. }));
             // A resposta dela vale para as duas: têm de entrar iguais.
-            let old = old.and_then(|old| choices(old).into_iter().next());
+            let old = old.and_then(|old| other.choices(old).into_iter().next());
             old.is_some_and(|old| is_equal(&old, new))
         };
         // O banco já pode ter esta como pergunta, e ela voltaria de lá: segue por si.
@@ -552,12 +618,10 @@ impl Batch {
         };
         entry.is_provisional = false;
         entry.name = Some(entered.print.name.clone());
-        let finishes = finishes(&entered.print);
-        let is_common = finishes.contains(&CardFinish::Nonfoil);
-        let is_open = entry
-            .question()
-            .is_some_and(|question| !is_finish_said && (question.maybe_foil || !is_common));
-        if is_open && finishes.len() > 1 {
+        let is_open = entry.question().is_some_and(|question| {
+            !is_finish_said && !is_sure(&entered.print, &entry.defaults, question.maybe_foil)
+        });
+        if is_open {
             // Falta a outra metade: a estrela lida não se cala.
             let mut finish = question(Asked::Finish, vec![entered.print]);
             finish.lang = entered.lang;
@@ -579,7 +643,7 @@ impl Batch {
         };
         let entered = entry.question().and_then(|question| {
             let is_again = matches!(question.asked, Asked::Again { .. });
-            is_again.then(|| choices(question).into_iter().next())?
+            is_again.then(|| entry.choices(question).into_iter().next())?
         });
         let Some(entered) = entered else {
             return;
@@ -675,6 +739,11 @@ impl Batch {
                 entry.block = Some(Block::Touched(copies));
                 false
             }
+            Ok(Kept::PlaceLost) => {
+                entry.lost = None;
+                entry.block = Some(Block::PlaceLost);
+                false
+            }
             Ok(Kept::LineGone) => {
                 entry.lost = None;
                 entry.block = Some(Block::Gone);
@@ -716,7 +785,15 @@ fn is_like(one: &Entered, other: &Entered) -> bool {
 /// As duas entram na mesma linha da coleção? O idioma que não se leu é o inglês.
 fn is_equal(one: &Entered, other: &Entered) -> bool {
     let lang = |entered: &Entered| entered.lang.clone().unwrap_or_else(|| ENGLISH.to_owned());
-    is_like(one, other) && one.finish == other.finish && lang(one) == lang(other)
+    let kept = |entered: &Entered| {
+        (
+            entered.finish,
+            entered.condition,
+            entered.proxy,
+            entered.location.clone(),
+        )
+    };
+    is_like(one, other) && lang(one) == lang(other) && kept(one) == kept(other)
 }
 
 fn again(entered: &Entered) -> CardState {
@@ -740,6 +817,26 @@ fn has_lang(print: &Print, lang: &str) -> bool {
     lang == ENGLISH || langs.any(|known| known.lang == lang && known.id.is_some())
 }
 
+/// O acabamento, para quem não perguntar: o da leva, se a impressão saiu nele.
+fn likely(print: &Print, defaults: &Defaults) -> CardFinish {
+    let finishes = finishes(print);
+    let wanted = defaults.finish.unwrap_or(CardFinish::Nonfoil);
+    if finishes.contains(&wanted) {
+        wanted
+    } else {
+        finishes[0]
+    }
+}
+
+/// Dá para gravar o acabamento sem perguntar? Com a estrela lida, a comum não é certa.
+fn is_sure(print: &Print, defaults: &Defaults, maybe_foil: bool) -> bool {
+    let finishes = finishes(print);
+    let is_wanted = defaults.finish.is_some_and(|wanted| {
+        finishes.contains(&wanted) && !(maybe_foil && wanted == CardFinish::Nonfoil)
+    });
+    finishes.len() == 1 || is_wanted
+}
+
 /// Os outros acabamentos em que esta mesma impressão saiu.
 pub(super) fn other_finishes(entered: &Entered) -> Vec<Entered> {
     let others = finishes(&entered.print).into_iter();
@@ -753,7 +850,7 @@ pub(super) fn other_finishes(entered: &Entered) -> Vec<Entered> {
 
 /// O que cada opção da pergunta grava. A que não se conhece no idioma lido vai em inglês, e a tela
 /// o diz.
-pub(super) fn choices(question: &Question) -> Vec<Entered> {
+pub(super) fn choices(question: &Question, defaults: &Defaults) -> Vec<Entered> {
     let entered = |print: &Print, finish| {
         let lang = question.lang.clone();
         let lang = lang.map(|lang| {
@@ -767,6 +864,9 @@ pub(super) fn choices(question: &Question) -> Vec<Entered> {
             print: print.clone(),
             finish,
             lang,
+            condition: defaults.condition,
+            proxy: defaults.proxy,
+            location: defaults.location.clone(),
         }
     };
     let prints = question.prints.iter();
@@ -777,23 +877,13 @@ pub(super) fn choices(question: &Question) -> Vec<Entered> {
         });
         return each.collect();
     }
-    // A comum, se existe: a leva é de comuns.
     prints
-        .map(|print| {
-            let finishes = finishes(print);
-            let is_common = finishes.contains(&CardFinish::Nonfoil);
-            let finish = if is_common {
-                CardFinish::Nonfoil
-            } else {
-                finishes[0]
-            };
-            entered(print, finish)
-        })
+        .map(|print| entered(print, likely(print, defaults)))
         .collect()
 }
 
 /// O nome, se a resposta o traz, e o que fazer.
-fn judge(decision: Decision) -> (Option<String>, CardState) {
+fn judge(decision: Decision, defaults: &Defaults) -> (Option<String>, CardState) {
     let Decision {
         outcome,
         lang,
@@ -801,7 +891,8 @@ fn judge(decision: Decision) -> (Option<String>, CardState) {
         maybe_token,
         ..
     } = decision;
-    let lang = lang.map(|read| read.lang);
+    let lang = lang.map_or_else(|| defaults.lang.clone(), |read| read.lang);
+    let lang = Some(lang);
     let ask = |asked, prints| {
         CardState::Ask(Question {
             lang: lang.clone(),
@@ -812,12 +903,9 @@ fn judge(decision: Decision) -> (Option<String>, CardState) {
     match outcome {
         Outcome::Enter(print) => {
             let name = Some(print.name.clone());
-            let finishes = finishes(&print);
-            let is_common = finishes.contains(&CardFinish::Nonfoil);
             let state = if maybe_token {
                 ask(Asked::Token, vec![*print])
-            } else if finishes.len() > 1 && (maybe_foil || !is_common) {
-                // Com a estrela lida, só é certa a que não existe de outro jeito.
+            } else if !is_sure(&print, defaults, maybe_foil) {
                 ask(Asked::Finish, vec![*print])
             } else if lang.as_ref().is_some_and(|lang| !has_lang(&print, lang)) {
                 // Em inglês, só com a pessoa sabendo.
@@ -827,7 +915,7 @@ fn judge(decision: Decision) -> (Option<String>, CardState) {
                     lang: lang.clone(),
                     ..question(Asked::Edition, vec![*print])
                 };
-                let entered = choices(&question).into_iter().next();
+                let entered = choices(&question, defaults).into_iter().next();
                 entered.map_or(CardState::Unread, |entered| {
                     CardState::In(Box::new(entered))
                 })

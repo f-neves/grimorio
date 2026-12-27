@@ -1,11 +1,12 @@
 use grimorio_core::{
-    csv::CardFinish,
+    collection::LocationId,
+    csv::{CardCondition, CardFinish},
     scan::{CardNo, Decision, Outcome, Print, PrintKind, PrintLang, ReadLang, Why},
     storage::StoreError,
 };
 
 use super::{Batch, Block, choices};
-use crate::scan::{Asked, CardState, Kept, KeptBatch, KeptCard, Out};
+use crate::scan::{Asked, CardState, Defaults, Kept, KeptBatch, KeptCard, Out};
 
 fn print(name: &str, number: &str) -> Print {
     Print {
@@ -56,6 +57,8 @@ fn opened() -> Batch {
     let mut batch = Batch::default();
     batch.load(KeptBatch {
         id: "leva".to_owned(),
+        defaults: Defaults::default(),
+        is_place_lost: false,
         cards: Vec::new(),
     });
     batch
@@ -83,7 +86,7 @@ fn pick(batch: &mut Batch, no: u64, at: usize) {
     let options = batch
         .get(no)
         .and_then(|entry| entry.question())
-        .map(choices);
+        .map(|question| choices(question, &Defaults::default()));
     let chosen = options.and_then(|options| options.into_iter().nth(at));
     let is_finish = asked(batch, no) == Some(&Asked::Finish);
     batch.pick(no, chosen.expect("a opção"), is_finish);
@@ -472,7 +475,7 @@ fn another_edition_asks_the_finish_again() {
         let mut print = print("Raposa", "149");
         print.finishes = finishes.to_vec();
         let question = super::question(Asked::Edition, vec![print]);
-        choices(&question).remove(0)
+        choices(&question, &Defaults::default()).remove(0)
     };
     // A estrela lida vale para a edição que a pessoa escolheu.
     batch.pick(1, other(&[CardFinish::Nonfoil, CardFinish::Foil]), false);
@@ -512,6 +515,8 @@ fn the_batch_comes_back_from_the_bank_and_counts_on() {
     });
     let kept = KeptBatch {
         id: "leva".to_owned(),
+        defaults: Defaults::default(),
+        is_place_lost: false,
         cards: cards.collect(),
     };
     let mut batch = Batch::default();
@@ -668,6 +673,8 @@ fn an_old_end_does_not_touch_the_new_batch() {
     assert!(batch.ended("leva", Ok(())));
     batch.load(KeptBatch {
         id: "outra".to_owned(),
+        defaults: Defaults::default(),
+        is_place_lost: false,
         cards: Vec::new(),
     });
     batch.decide(1, enter("Coruja", "12"));
@@ -682,7 +689,9 @@ fn the_same_edition_chosen_again_still_asks_the_finish() {
     read.maybe_foil = true;
     batch.decide(1, read);
     assert_eq!(asked(&batch, 1), Some(&Asked::Finish));
-    let same = batch.get(1).and_then(|entry| entry.question()).map(choices);
+    let same = batch
+        .get(1)
+        .and_then(|entry| Some(entry.choices(entry.question()?)));
     let same = same
         .and_then(|same| same.into_iter().next())
         .expect("a edição");
@@ -694,4 +703,99 @@ fn the_same_edition_chosen_again_still_asks_the_finish() {
         .and_then(|entry| entry.entered())
         .map(|one| one.finish);
     assert_eq!(finish, Some(CardFinish::Foil));
+}
+
+/// Uma leva com estes padrões.
+fn with(change: impl FnOnce(&mut Defaults)) -> Batch {
+    let mut batch = opened();
+    let mut defaults = Defaults::default();
+    change(&mut defaults);
+    batch.set_defaults(&defaults);
+    batch
+}
+
+#[test]
+fn the_defaults_fill_what_the_reader_does_not_know() {
+    let mut batch = with(|defaults| {
+        defaults.location = Some(LocationId("caixa".to_owned()));
+        defaults.condition = CardCondition::HeavilyPlayed;
+        defaults.finish = Some(CardFinish::Foil);
+        defaults.proxy = true;
+    });
+    batch.decide(1, enter("Raposa", "146"));
+    let entered = batch.get(1).and_then(|entry| entry.entered());
+    let entered = entered.expect("a carta");
+    assert_eq!(entered.finish, CardFinish::Foil);
+    assert_eq!(entered.condition, CardCondition::HeavilyPlayed);
+    assert!(entered.proxy);
+    assert_eq!(entered.location, Some(LocationId("caixa".to_owned())));
+    // Mudar vale das próximas em diante, e não para a pergunta que já esperava.
+    batch.decide(2, doubt("Coruja"));
+    batch.set_defaults(&Defaults::default());
+    let options = batch
+        .get(2)
+        .and_then(|entry| Some(entry.choices(entry.question()?)));
+    batch.pick(2, options.expect("as opções").remove(0), false);
+    batch.decide(3, enter("Lobo", "88"));
+    let proxy = [1, 2, 3].map(|no| {
+        let entered = batch.get(no).and_then(|entry| entry.entered());
+        entered.is_some_and(|entered| entered.proxy)
+    });
+    assert_eq!(proxy, [true, true, false]);
+}
+
+#[test]
+fn a_mixed_batch_asks_every_finish() {
+    let mut batch = with(|defaults| defaults.finish = None);
+    batch.decide(1, enter("Raposa", "146"));
+    assert_eq!(asked(&batch, 1), Some(&Asked::Finish));
+    batch.decide(2, doubt("Coruja"));
+    pick(&mut batch, 2, 0);
+    assert_eq!(asked(&batch, 2), Some(&Asked::Finish));
+    // A que só existe de um jeito não tem o que perguntar.
+    let mut only = print("Lobo", "88");
+    only.finishes = vec![CardFinish::Nonfoil];
+    batch.decide(3, decision(Outcome::Enter(Box::new(only))));
+    assert!(is_in(&batch, 3));
+}
+
+#[test]
+fn a_default_language_the_index_lacks_asks_too() {
+    let mut batch = with(|defaults| defaults.lang = "pt".to_owned());
+    batch.decide(1, enter("Raposa", "146"));
+    assert_eq!(asked(&batch, 1), Some(&Asked::Edition));
+}
+
+#[test]
+fn a_lost_place_waits_for_another() {
+    let mut batch = with(|defaults| defaults.location = Some(LocationId("velha".to_owned())));
+    for (reading, name) in [(1, "Raposa"), (2, "Coruja")] {
+        batch.decide(reading, enter(name, "146"));
+        batch.next_write(reading);
+        batch.wrote(reading, Ok(Kept::PlaceLost));
+    }
+    assert_eq!((batch.asking(), batch.question_count()), (Some(1), 2));
+    assert!(batch.next_write(1).is_none());
+    let mut defaults = batch.defaults().clone();
+    defaults.location = Some(LocationId("nova".to_owned()));
+    assert_eq!(batch.set_defaults(&defaults), [1, 2]);
+    assert_eq!(batch.asking(), None);
+    let ask = batch.next_write(1).expect("o pedido");
+    let CardState::In(entered) = ask.card.state else {
+        panic!("era para entrar");
+    };
+    assert_eq!(entered.location, defaults.location);
+}
+
+#[test]
+fn the_promise_does_not_pass_to_the_next_batch() {
+    let batch = with(|defaults| {
+        defaults.no_promos = true;
+        defaults.set = Some("abc".to_owned());
+        defaults.proxy = true;
+    });
+    let next = batch.following();
+    let defaults = next.defaults();
+    assert!(!next.is_loaded() && !defaults.no_promos && defaults.set.is_none());
+    assert!(defaults.proxy);
 }

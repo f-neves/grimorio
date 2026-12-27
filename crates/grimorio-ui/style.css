@@ -2473,7 +2473,7 @@ body:has(dialog[open]) .shell-notices {
   min-height: 0;
   display: grid;
   /* A câmera cede lugar à letra grande. */
-  grid-template-rows: minmax(0, clamp(120px, calc(56vh - 8.75rem), 45vh)) minmax(0, 1fr);
+  grid-template-rows: minmax(0, clamp(190px, calc(60vh - 8.75rem), 48vh)) minmax(0, 1fr);
 }
 
 .scan-camera {
@@ -2497,6 +2497,33 @@ body:has(dialog[open]) .shell-notices {
 /* Com carta, a moldura também muda de traço, e não só de cor. */
 .scan-frame.seen {
   border: 3px solid var(--color-gold-bright);
+}
+
+/* Os padrões da leva, numa linha só: a tela deles mostra tudo. */
+.scan-strip {
+  flex: none;
+  max-width: 100%;
+  min-height: max(40px, var(--touch));
+  padding: 0 var(--space-md);
+  background: none;
+  border: 1px solid var(--color-border-gold);
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.scan-strip span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A pergunta precisa do lugar. */
+.scan.asking .scan-strip {
+  display: none;
 }
 
 .scan-hint {
@@ -2724,6 +2751,24 @@ body:has(dialog[open]) .shell-notices {
 
 .scan-likely {
   color: var(--color-gold-bright);
+}
+
+.scan-hunt {
+  margin: var(--space-sm) 0;
+}
+
+.scan-found {
+  display: grid;
+  gap: var(--space-sm);
+  margin: var(--space-sm) 0;
+  padding: 0;
+  list-style: none;
+}
+
+.scan-terms {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
 }
 
 .scan-list {

@@ -4,7 +4,8 @@
 use std::rc::Rc;
 
 use grimorio_core::{
-    csv::CardFinish,
+    collection::LocationId,
+    csv::{CardCondition, CardFinish},
     scan::{Limits, PATIENCE_MS, Print, ScanMode},
     storage::StoreError,
 };
@@ -17,18 +18,20 @@ use leptos::{
 };
 
 use super::{
-    Area, BatchKeeper, CardReader, CardState, Entered, Out, ReaderEvent, ReaderStatus, ScanStores,
-    StatusReply,
+    Area, BatchKeeper, CardReader, CardState, Entered, Out, Question, ReaderEvent, ReaderStatus,
+    ScanStores, StatusReply,
     batch::{Batch, ENGLISH, Entry},
     list::list,
     question::{Wide, question, shown},
     screen::SharedBatch,
     steady::{Act, Offer, Run, keep_focus, moved, steady, steady_button},
+    terms::{summary, terms},
 };
 use crate::{
     Notices,
     access::Access,
     collection_list::counted,
+    deck_code::LoadCards,
     modal::Modal,
     parts::{Button, Loading},
     shell::ScreenHeader,
@@ -40,22 +43,24 @@ pub(super) fn code(print: &Print) -> String {
     format!("{set} {}", print.printed_number)
 }
 
+pub(super) const LANGS: [(&str, &str); 12] = [
+    ("en", "inglês"),
+    ("pt", "português"),
+    ("es", "espanhol"),
+    ("fr", "francês"),
+    ("de", "alemão"),
+    ("it", "italiano"),
+    ("ru", "russo"),
+    ("ja", "japonês"),
+    ("ko", "coreano"),
+    ("zhs", "chinês simplificado"),
+    ("zht", "chinês tradicional"),
+    ("ph", "phyrexiano"),
+];
+
 pub(super) fn lang_name(lang: &str) -> &str {
-    match lang {
-        "en" => "inglês",
-        "pt" => "português",
-        "es" => "espanhol",
-        "fr" => "francês",
-        "de" => "alemão",
-        "it" => "italiano",
-        "ru" => "russo",
-        "ja" => "japonês",
-        "ko" => "coreano",
-        "zhs" => "chinês simplificado",
-        "zht" => "chinês tradicional",
-        "ph" => "phyrexiano",
-        other => other,
-    }
+    let known = LANGS.iter().find(|(code, _)| *code == lang);
+    known.map_or(lang, |(_, name)| name)
 }
 
 pub(super) fn year(print: &Print) -> &str {
@@ -76,7 +81,16 @@ fn detail(entered: &Entered) -> String {
     // O inglês, que é o comum, não se diz.
     let lang = entered.lang.as_deref().filter(|lang| *lang != ENGLISH);
     let lang = lang.map_or_default(lang_name);
-    let parts = [&*code(&entered.print), year(&entered.print), finish, lang];
+    // Nem a nova.
+    let is_worn = entered.condition != CardCondition::NearMint;
+    let condition = if is_worn {
+        entered.condition.code()
+    } else {
+        ""
+    };
+    let proxy = if entered.proxy { "proxy" } else { "" };
+    let code = code(&entered.print);
+    let parts = [&*code, year(&entered.print), finish, lang, condition, proxy];
     let parts = parts.into_iter().filter(|part| !part.is_empty());
     parts.collect::<Vec<_>>().join(" · ")
 }
@@ -93,7 +107,7 @@ fn offers(entry: &Entry) -> [Option<Act>; 3] {
             [Some(first), undo, (!is_failed).then_some(Act::Fix)]
         }
         Some(_) if is_failed => [Some(Act::Retry), None, None],
-        Some(CardState::Unread) => [Some(Act::Drop(Out::Dropped)), None, None],
+        Some(CardState::Unread) => [Some(Act::Hunt), Some(Act::Drop(Out::Dropped)), None],
         _ => [None, None, None],
     }
 }
@@ -187,7 +201,20 @@ pub(super) struct Desk {
     list: Modal,
     /// Todas as edições de uma carta, por cima da pergunta.
     pub(super) wide: RwSignal<Option<Wide>>,
+    /// Os padrões da leva, por cima da câmera.
+    pub(super) terms: Modal,
+    pub(super) is_saving_terms: RwSignal<bool>,
+    /// Os locais da coleção, para os padrões. `None` enquanto não chegam.
+    pub(super) places: RwSignal<Option<Places>>,
+    /// A carta que se busca pelo nome, e o que se escreveu.
+    pub(super) hunting: RwSignal<Option<u64>>,
+    pub(super) hunted: RwSignal<String>,
+    /// "Todas as edições" e a busca também fecham com o voltar do aparelho, cada uma por si.
+    wide_mode: Modal,
+    hunt_mode: Modal,
 }
+
+type Places = Result<Vec<(LocationId, String)>, StoreError>;
 
 struct Inner {
     stores: ScanStores,
@@ -204,7 +231,18 @@ impl Desk {
             .with_value(|inner| Rc::clone(&inner.stores.reader))
     }
 
-    fn keeper(self) -> Rc<dyn BatchKeeper> {
+    pub(super) fn cards(self) -> LoadCards {
+        self.inner
+            .with_value(|inner| Rc::clone(&inner.stores.cards))
+    }
+
+    /// O que cada opção da pergunta grava, com os padrões de quando a carta passou.
+    pub(super) fn choices(self, no: u64, asked: &Question) -> Vec<Entered> {
+        let batch = self.batch.read_untracked();
+        batch.get(no).map_or_default(|entry| entry.choices(asked))
+    }
+
+    pub(super) fn keeper(self) -> Rc<dyn BatchKeeper> {
         self.inner
             .with_value(|inner| Rc::clone(&inner.stores.keeper))
     }
@@ -254,7 +292,8 @@ impl Desk {
         if untrack(|| self.batch.read().is_loaded()) {
             return;
         }
-        let answer = self.keeper().open(new_batch());
+        let defaults = self.batch.with_untracked(|batch| batch.defaults().clone());
+        let answer = self.keeper().open(new_batch(), defaults);
         spawn_local(async move {
             match answer.await {
                 // Outra visita à tela pode tê-la trazido antes.
@@ -269,6 +308,14 @@ impl Desk {
                     let _ = self.load_error.try_set(Some(error));
                 }
             }
+        });
+    }
+
+    pub(super) fn load_places(self) {
+        self.places.set(None);
+        let answer = self.keeper().places();
+        spawn_local(async move {
+            let _ = self.places.try_set(Some(answer.await));
         });
     }
 
@@ -335,7 +382,7 @@ impl Desk {
     }
 
     /// Manda o que falta gravar da carta, e diz o fim.
-    fn save(self, no: u64) {
+    pub(super) fn save(self, no: u64) {
         let Self {
             access,
             batch,
@@ -374,19 +421,14 @@ impl Desk {
     }
 
     /// Procura todas as edições da carta.
-    fn widen(self, no: u64) {
-        let name = self
-            .batch
-            .with_untracked(|batch| batch.get(no).and_then(|entry| entry.name.clone()));
-        let Some(name) = name else {
-            return;
-        };
+    fn widen(self, no: u64, name: String) {
         let answer = self.reader().printings(&name);
         self.wide.set(Some(Wide {
             no,
             name: name.clone(),
             found: None,
         }));
+        self.wide_mode.enter();
         let access = self.access;
         spawn_local(async move {
             let found = answer.await.map_err(|error| access.explain(&error));
@@ -436,14 +478,56 @@ impl Desk {
     }
 
     fn start(self) {
+        if untrack(|| self.batch.read().is_place_lost()) {
+            self.open_terms();
+            return;
+        }
+        let defaults = self.batch.with_untracked(|batch| batch.defaults().clone());
         self.stopped.set(None);
         self.is_running.set(true);
         self.reader().start(Limits {
             mode: ScanMode::Printing,
-            set: None,
-            no_promos: false,
+            set: defaults.set,
+            no_promos: defaults.no_promos,
             patience_ms: PATIENCE_MS,
         });
+    }
+
+    fn open_terms(self) {
+        self.pause("Parei enquanto você via os padrões.");
+        // Um local pode ter nascido desde a última vez.
+        self.load_places();
+        self.terms.enter();
+    }
+
+    /// Fecha as edições e a busca, a de cima primeiro, e segue.
+    fn close_over(self, then: impl FnOnce() + 'static) {
+        self.wide.set(None);
+        self.hunting.set(None);
+        let close_hunt = move || {
+            if untrack(|| self.hunt_mode.is_open()) {
+                self.hunt_mode.close_then(then);
+            } else {
+                then();
+            }
+        };
+        if untrack(|| self.wide_mode.is_open()) {
+            self.wide_mode.close_then(close_hunt);
+        } else {
+            close_hunt();
+        }
+    }
+
+    /// Roda depois de a lista fechar, se ela está aberta.
+    fn after_list(self, action: impl FnOnce() + 'static) {
+        if untrack(|| self.list.is_open()) {
+            self.list.close_then(move || {
+                action();
+                request_animation_frame(keep_focus);
+            });
+        } else {
+            action();
+        }
     }
 
     fn act(self, no: u64, act: Act) {
@@ -465,7 +549,8 @@ impl Desk {
                 self.pause("Parei enquanto você via a leva.");
                 self.leave();
                 self.batch.update(Batch::forget_end_error);
-                self.list.enter();
+                // O que se corrigia fica para trás: a leva pode terminar ali.
+                self.close_over(move || self.list.enter());
             }
             Act::Finish => self.finish(),
             Act::AddOne => change(&|batch| batch.add_one(no)),
@@ -473,36 +558,56 @@ impl Desk {
             Act::Redo => change(&|batch| batch.redo(no)),
             Act::Retry => change(&|_| ()),
             Act::Pick(entered) => {
-                self.wide.set(None);
-                change(&|batch| batch.pick(no, (*entered).clone(), false));
+                let entered = (*entered).clone();
+                self.close_over(|| ());
+                change(&|batch| batch.pick(no, entered.clone(), false));
             }
             Act::PickFinish(entered) => {
-                self.wide.set(None);
-                change(&|batch| batch.pick(no, (*entered).clone(), true));
+                let entered = (*entered).clone();
+                self.close_over(|| ());
+                change(&|batch| batch.pick(no, entered.clone(), true));
             }
             Act::Again(copies) => change(&|batch| batch.count_again(no, copies)),
             Act::Drop(why) => change(&|batch| batch.drop_card(no, why)),
             Act::TakeAnyway => change(&|batch| batch.unblock(no, true)),
             Act::LeaveIt => change(&|batch| batch.unblock(no, false)),
             Act::Later => self.batch.update(|batch| batch.put_off(no)),
-            Act::Widen => self.widen(no),
-            Act::Back => self.wide.set(None),
-            // Os dois saem da lista, se ela está aberta.
-            Act::Fix => {
-                self.widen(no);
-                self.close_list();
+            Act::Back if untrack(|| self.wide_mode.is_open()) => self.wide_mode.close(),
+            Act::Back => self.hunt_mode.close(),
+            Act::OpenTerms => self.open_terms(),
+            Act::Named(name) => self.widen(no, name),
+            Act::Widen | Act::Fix => {
+                // A que já está aberta tenta de novo com o mesmo nome.
+                let name = self.wide.with_untracked(|wide| {
+                    let wide = wide.as_ref().filter(|wide| wide.no == no);
+                    wide.map(|wide| wide.name.clone())
+                });
+                let name = name.or_else(|| {
+                    let batch = self.batch.read_untracked();
+                    batch.get(no)?.name.clone()
+                });
+                if let Some(name) = name {
+                    self.after_list(move || self.widen(no, name));
+                }
+            }
+            Act::Hunt => {
+                self.hunted.set(String::new());
+                let open = move || {
+                    self.hunting.set(Some(no));
+                    self.hunt_mode.enter();
+                };
+                if untrack(|| self.wide_mode.is_open()) {
+                    // Das edições, a busca toma o lugar delas.
+                    self.wide.set(None);
+                    self.wide_mode.close_then(open);
+                } else {
+                    self.after_list(open);
+                }
             }
             Act::Answer => {
-                self.wide.set(None);
                 self.batch.update(|batch| batch.bring(no));
-                self.close_list();
+                self.after_list(|| ());
             }
-        }
-    }
-
-    fn close_list(self) {
-        if untrack(|| self.list.is_open()) {
-            self.list.close_then(|| request_animation_frame(keep_focus));
         }
     }
 }
@@ -620,7 +725,7 @@ fn current_card(desk: Desk) -> AnyView {
         }
         match batch.current() {
             Some(entry) => told(entry, is_running.get(), access),
-            None => "As cartas entram sem local, como comuns e NM.".to_owned(),
+            None => "Confira para onde as cartas vão, ali em cima.".to_owned(),
         }
     };
     let has_entered = move || {
@@ -753,6 +858,18 @@ fn foot(desk: Desk) -> impl IntoView {
     }
 }
 
+/// A faixa que resume os padrões da leva, e os abre.
+fn strip(desk: Desk) -> impl IntoView {
+    let offer = Memo::new(move |_| {
+        let batch = desk.batch.read();
+        let is_open = batch.is_loaded() && !batch.is_ending();
+        is_open.then_some((0, Act::OpenTerms))
+    });
+    let spoken = Signal::derive(move || Some(format!("Mudar esta leva: {}", summary(desk))));
+    let inside = view! { <span>{move || summary(desk)}</span> };
+    steady("scan-strip", offer, spoken, desk.run(), inside.into_any())
+}
+
 /// A câmera, as cartas e o "Iniciar".
 fn reading(desk: Desk) -> AnyView {
     let Desk {
@@ -810,6 +927,7 @@ fn reading(desk: Desk) -> AnyView {
     view! {
         <div class="scan" class:asking=has_question>
             <div class="scan-camera" node_ref=camera>
+                {strip(desk)}
                 <div class="scan-frame" class:seen=has_card></div>
                 <p class="scan-hint">{hint}</p>
             </div>
@@ -846,7 +964,23 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
         load_error: RwSignal::new(None),
         list: Modal::new(),
         wide: RwSignal::new(None),
+        terms: Modal::new(),
+        is_saving_terms: RwSignal::new(false),
+        places: RwSignal::new(None),
+        hunting: RwSignal::new(None),
+        hunted: RwSignal::new(String::new()),
+        wide_mode: Modal::new(),
+        hunt_mode: Modal::new(),
     };
+    // O voltar do aparelho fecha uma por vez.
+    desk.wide_mode.on_closed(move || desk.wide.set(None));
+    desk.hunt_mode.on_closed(move || desk.hunting.set(None));
+    Effect::new(move |_| {
+        // Por baixo de uma tela que fecha, o dedo que sobra não acerta nada.
+        desk.list.is_open();
+        desk.terms.is_open();
+        moved();
+    });
     batch.update(Batch::start_count);
     let is_loaded = Memo::new(move |_| batch.read().is_loaded());
     let reader = desk.reader();
@@ -854,10 +988,10 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
     // Também a seguinte, quando esta termina, mesmo que se tenha pedido noutra visita à tela.
     Effect::new(move |_| {
         if !is_loaded.get() {
-            desk.wide.set(None);
             desk.load();
         }
     });
+    desk.load_places();
     // Depois de a câmera ter lugar na tela.
     Effect::new(move |_| desk.check(|reader| reader.status()));
     follow_area(desk);
@@ -879,6 +1013,9 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
             {move || {
                 if desk.list.is_open() {
                     return list(desk).into_any();
+                }
+                if desk.terms.is_open() {
+                    return terms(desk);
                 }
                 let inside = match is_out.get() {
                     Some(status) => cannot(desk, status),
