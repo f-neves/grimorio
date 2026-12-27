@@ -80,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [gravar, apagar, medir, enviar, por-cima-3, por-cima-4]
+        part: [gravar, apagar, medir, enviar, enviar-novas, por-cima-3, por-cima-4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,7 +110,7 @@ jobs:
         run: |
           sed 's/-camera-back none/-camera-back virtualscene/' tools/ci/emulator.sh > "$RUNNER_TEMP/emulador.sh"
           grep -q 'camera-back virtualscene' "$RUNNER_TEMP/emulador.sh"
-          if [ ${{ matrix.part }} = enviar ]; then
+          if [[ ${{ matrix.part }} = enviar* ]]; then
             sed -i 's|^nohup |bash provas/captura/cena.sh\nnohup |' "$RUNNER_TEMP/emulador.sh"
             grep -q 'captura/cena.sh' "$RUNNER_TEMP/emulador.sh"
           fi

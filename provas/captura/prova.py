@@ -739,6 +739,7 @@ def sends(base=ROOT):
 
 def sends_fresh():
     """As fotos novas também passam pelo receptor."""
+    shell(f"pm grant {PACKAGE} android.permission.CAMERA")
     shell("input keyevent BACK")
     opens_fresh()
     capture(1, FRESH_CARDS)
@@ -1006,7 +1007,9 @@ def fresh_killed():
         need(sorted(after) == [*taken, "sessao.json"] and taken == [f"{n + 1:03d}-boa" for n in range(len(taken))], f"sobrou no disco: {after}")
         for place in taken:
             record = json.loads(root(f"cat {fresh_folder()}/{place}/captura.json"))
-            need(len(record["files"]) == 9 and "foto.jpg" in root(f"ls {fresh_folder()}/{place}"), f"{place} está pela metade")
+            sizes = dict(line.split() for line in root(f"cd {fresh_folder()}/{place} && stat -c \"%n %s\" *").splitlines())
+            noted = {file["name"]: str(file["bytes"]) for file in record["files"]}
+            need("foto.jpg" in noted and noted == {name: size for name, size in sizes.items() if name != "captura.json"}, f"{place} está pela metade: {noted} e {sizes}")
         same_120()
         if "gravando" in before:
             tap("Continuar")
@@ -1050,7 +1053,7 @@ def quiet():
     need(groups.startswith("Groups:"), f"não li os grupos do processo: {groups!r}")
     # Fora do envio, o aplicativo não abre conexão nenhuma: o Android conta os bytes de cada um.
     sent = traffic()
-    need(part == "enviar" or sent == 0, f"saíram {sent} bytes pela rede")
+    need(part.startswith("enviar") or sent == 0, f"saíram {sent} bytes pela rede")
     return f"{sent} bytes pela rede"
 
 
@@ -1084,7 +1087,6 @@ STEPS = {
         ("primeira metade, curta", quick_first),
         ("volta ao começo", lambda: tap("Parar por agora")),
         ("envia pelo Wi-Fi, com o QR lido pela câmera", sends),
-        ("envia as fotos novas", sends_fresh),
         ("sem Wi-Fi não envia", only_wifi),
         ("sem queda, e a rede", quiet),
     ],
@@ -1103,6 +1105,12 @@ STEPS = {
         ("fechado durante a gravação", fresh_killed),
         ("a sessão inteira", whole_fresh),
         ("copia só as novas", lambda: packs_fresh(40)),
+        ("sem queda, e a rede", quiet),
+    ],
+    # À parte: a cena do emulador guarda o primeiro QR, e um segundo envio leria o velho.
+    "enviar-novas": [
+        ("instala e abre", installs),
+        ("envia as fotos novas", sends_fresh),
         ("sem queda, e a rede", quiet),
     ],
     "apagar": [
