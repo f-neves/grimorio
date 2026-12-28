@@ -119,6 +119,7 @@ await prove(out, {
   'sem a Navigation API, a seta sai da seleção, e a seguinte vai para Decks': async () => {
     await home();
     const { identifier } = await device.send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(window, 'navigation', { value: undefined, configurable: true })` });
+    await device.answered();
     await device.send('Page.navigate', { url: `http://tauri.localhost/deck/${decks.hundred}` });
     await until('o deck não abriu', () => run(`document.readyState === 'complete' && document.querySelectorAll('.card-row').length > 0`));
     if (await run(`typeof window.navigation !== 'undefined'`)) throw new Error('a página ainda tem a Navigation API (não é defeito do aplicativo)');

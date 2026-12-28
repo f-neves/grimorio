@@ -3,7 +3,7 @@
 // com um byte trocado é recusado.
 //
 //   node tools/ci/app-webview.mjs <novo.apk> <pasta de saída>
-import { click, consoleErrors, fill, install, launch, path, press, prove, run, send, shot, start, stop, until } from './app-device.mjs';
+import { answered, click, consoleErrors, fill, install, launch, path, press, prove, run, send, shot, start, stop, until } from './app-device.mjs';
 
 // O mesmo de crates/grimorio-ui/requirements.js.
 const MINIMUM = 97;
@@ -42,6 +42,7 @@ const SPOIL = `(() => {
 /** Com um deck aberto: recarregado com o byte trocado, ele não abre. Pedido de novo, abre. */
 async function refusesSpoiled() {
   const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: SPOIL });
+  await answered();
   await send('Page.reload');
   await until('o arquivo à parte não foi pedido', () => run('window.spoiled === 1'));
   await until('com um byte trocado, a tela não disse que não abriu', () => run(`/Não consegui abrir a tela do deck/i.test(document.body.innerText)`), 20_000);
