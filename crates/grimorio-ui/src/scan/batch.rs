@@ -11,6 +11,7 @@ use grimorio_core::{
 
 use super::{
     Asked, BatchCard, CardState, Defaults, Entered, Keep, Kept, KeptBatch, KeptCard, Out, Question,
+    ReadMarks,
 };
 use crate::{collection_list::counted, failure::is_unsure, parts::MAX_QUANTITY};
 
@@ -34,6 +35,7 @@ pub(super) struct Entry {
     pub(super) name: Option<String>,
     /// `None` enquanto se espera a resposta do leitor.
     pub(super) state: Option<CardState>,
+    read: ReadMarks,
     auto: Option<Box<Entered>>,
     /// Quantas cópias a pessoa quer.
     pub(super) copies: u32,
@@ -61,6 +63,7 @@ impl Entry {
             rev: 0,
             name: None,
             state: None,
+            read: ReadMarks::default(),
             auto: None,
             copies: 0,
             is_provisional: false,
@@ -91,6 +94,7 @@ impl Entry {
     fn show(&mut self, card: BatchCard) {
         self.name = card.name;
         self.state = Some(card.state);
+        self.read = card.read;
         self.auto = card.auto;
         self.copies = card.copies;
         self.defaults = card.defaults;
@@ -101,6 +105,7 @@ impl Entry {
         Some(BatchCard {
             name: self.name.clone(),
             state: self.state.clone()?,
+            read: self.read.clone(),
             auto: self.auto.clone(),
             copies: self.copies,
             defaults: self.defaults.clone(),
@@ -121,15 +126,17 @@ impl Entry {
         }
     }
 
-    /// O idioma da leva, para a carta de que não se leu.
-    pub(super) fn default_lang(&self) -> String {
-        self.defaults.lang.clone()
+    /// O idioma lido ou, sem ele, o da leva.
+    pub(super) fn likely_lang(&self) -> String {
+        let read = self.read.lang.as_ref();
+        read.unwrap_or(&self.defaults.lang).clone()
     }
 
-    /// Só o nome se leu.
+    /// Falta a edição, e às vezes até o nome.
     fn ask_edition(&self) -> Question {
         Question {
-            lang: Some(self.default_lang()),
+            lang: Some(self.likely_lang()),
+            maybe_foil: self.read.maybe_foil,
             ..question(Asked::Edition, Vec::new())
         }
     }
@@ -204,6 +211,17 @@ impl Entry {
     }
 }
 
+/// As cartas de uma leva que já terminou, pelo que se sabe delas. Cada uma pelo nome, se se leu.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Unsaved<'a> {
+    /// Com certeza não estão na coleção.
+    pub(super) out: Vec<Option<&'a str>>,
+    /// O pedido ficou sem resposta: podem estar, ou não.
+    pub(super) unsure: Vec<Option<&'a str>>,
+    /// Estão, mas sem a última mudança.
+    pub(super) unchanged: Vec<Option<&'a str>>,
+}
+
 /// Terminar a leva, que é do banco: a tela pode fechar antes da resposta.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum End {
@@ -219,6 +237,9 @@ enum End {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Batch {
+    /// Quantas terminaram antes desta. A tela aberta reabre a câmera quando isto muda, tenha ou não
+    /// sido ela que pediu o fim.
+    turn: u32,
     /// Vazio enquanto o banco não a entregou.
     id: String,
     defaults: Defaults,
@@ -244,6 +265,10 @@ impl Batch {
         &self.id
     }
 
+    pub(super) fn turn(&self) -> u32 {
+        self.turn
+    }
+
     pub(super) fn is_loaded(&self) -> bool {
         !self.id.is_empty()
     }
@@ -258,8 +283,11 @@ impl Batch {
         self.queue.clear();
         for at in 0..self.entries.len() {
             self.enqueue(self.entries[at].no);
-            // A de antes pode não ter chegado ao banco.
-            self.free(at);
+            // A de antes pode não ter chegado ao banco, ou ser de outra edição. Quem recarrega não
+            // respondeu nada: ela segue como pergunta.
+            if self.make_first(at) {
+                self.freed.push(self.entries[at].no);
+            }
         }
         self.start_count();
     }
@@ -280,6 +308,7 @@ impl Batch {
     /// A leva que vem depois desta: o mesmo lugar, e a promessa e a edição travada não passam.
     pub(super) fn following(&self) -> Self {
         Self {
+            turn: self.turn + 1,
             defaults: Defaults {
                 no_promos: false,
                 set: None,
@@ -307,6 +336,24 @@ impl Batch {
         }
         self.queue.retain(|no| !freed.contains(no));
         freed
+    }
+
+    /// A resposta do banco aos padrões desta leva: a de outra não toca nesta.
+    pub(super) fn answered_defaults(
+        &mut self,
+        id: &str,
+        defaults: &Defaults,
+        answer: &Result<(), StoreError>,
+    ) -> Vec<u64> {
+        if self.id != id {
+            return Vec::new();
+        }
+        match answer {
+            Ok(()) => return self.set_defaults(defaults),
+            Err(StoreError::Invalid(_)) => self.found_over(),
+            Err(_) => {}
+        }
+        Vec::new()
     }
 
     /// O leitor vai contar do começo. A leva é a mesma.
@@ -495,11 +542,23 @@ impl Batch {
         self.end = Some(End::Over);
     }
 
-    /// Os nomes do que não chegou ao banco.
-    pub(super) fn unsaved(&self) -> Vec<Option<&str>> {
-        let is_out = |entry: &&Entry| entry.state.is_none() || !entry.is_settled();
-        let unsaved = self.entries.iter().filter(is_out);
-        unsaved.map(|entry| entry.name.as_deref()).collect()
+    /// O que não chegou ao banco, ou pode não ter chegado.
+    pub(super) fn unsaved(&self) -> Unsaved<'_> {
+        let mut unsaved = Unsaved::default();
+        let is_open = |entry: &&Entry| entry.state.is_none() || !entry.is_settled();
+        for entry in self.entries.iter().filter(is_open) {
+            let has_copies = entry.stored_copies() > 0;
+            let is_unanswered = entry.lost.is_some() || entry.is_writing();
+            let group = if is_unanswered && (has_copies || entry.entered().is_some()) {
+                &mut unsaved.unsure
+            } else if has_copies {
+                &mut unsaved.unchanged
+            } else {
+                &mut unsaved.out
+            };
+            group.push(entry.name.as_deref());
+        }
+        unsaved
     }
 
     /// Por que não terminou.
@@ -573,11 +632,17 @@ impl Batch {
             return None;
         }
         let at = self.at(reading);
-        let entry = &self.entries[at];
+        let entry = &mut self.entries[at];
         let is_open = matches!(entry.state, None | Some(CardState::Unread)) || entry.is_provisional;
         if !is_open {
             return None;
         }
+        let read = ReadMarks {
+            lang: decision.lang.as_ref().map(|read| read.lang.clone()),
+            maybe_foil: decision.maybe_foil,
+        };
+        let is_same_read = entry.read == read;
+        entry.read = read;
         let (name, mut state) = judge(decision, &entry.defaults);
         // Com cartas diferentes entre as opções, nem o nome que se leu antes é certo.
         let name = name.or_else(|| {
@@ -589,7 +654,8 @@ impl Batch {
             state = CardState::Ask(entry.ask_edition());
         }
         let no = entry.no;
-        if state == CardState::Unread && entry.state == Some(CardState::Unread) {
+        let is_unread = state == CardState::Unread && entry.state == Some(CardState::Unread);
+        if is_unread && is_same_read {
             return None;
         }
         if let Some(twin) = self.compare(at, name.as_deref(), &mut state) {
@@ -690,19 +756,28 @@ impl Batch {
         }
     }
 
-    /// Se esta pergunta por repetição, e não há mais de quem, é a primeira.
-    fn free(&mut self, at: usize) {
+    /// Se esta pergunta por repetição, e não há mais de quem, é a primeira. Diz se mudou.
+    fn make_first(&mut self, at: usize) -> bool {
         if !self.entries[at].may_repeat() || self.keeps_host(at) {
-            return;
+            return false;
         }
-        let entry = &mut self.entries[at];
-        let Some(CardState::Ask(question)) = &mut entry.state else {
-            return;
+        let Some(CardState::Ask(question)) = &mut self.entries[at].state else {
+            return false;
         };
         question.maybe_same = false;
         question.is_first = true;
+        true
+    }
+
+    /// O mesmo, com a vizinha que mudou agora: a que só esperava por ela entra.
+    fn free(&mut self, at: usize) {
+        if !self.make_first(at) {
+            return;
+        }
+        let entry = &self.entries[at];
         let no = entry.no;
-        if question.asked == (Asked::Again { times: 1 }) {
+        let asked = entry.question().map(|question| &question.asked);
+        if asked == Some(&Asked::Again { times: 1 }) {
             self.count_again(no, 1);
             if let Some(entry) = self.get_mut(no) {
                 entry.auto = entry.entered().cloned().map(Box::new);
@@ -950,7 +1025,7 @@ impl Batch {
                 false
             }
             Ok(Kept::Closed) => {
-                entry.lost = None;
+                // O pedido de antes, sem resposta, pode ter entrado.
                 self.found_over();
                 false
             }

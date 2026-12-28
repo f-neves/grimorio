@@ -20,7 +20,7 @@ use leptos::{
 use super::{
     Area, BatchKeeper, CardReader, CardState, Entered, Out, Question, ReaderEvent, ReaderStatus,
     ScanStores, StatusReply,
-    batch::{Batch, ENGLISH, Entry},
+    batch::{Batch, ENGLISH, Entry, Unsaved},
     list::list,
     question::{Wide, question, shown},
     screen::SharedBatch,
@@ -492,14 +492,10 @@ impl Desk {
             if is_over == Some(true) {
                 tell_test(0, || "Terminou".to_owned());
             }
-            // A tela pode ter fechado: outra, se há, já abriu com o leitor contando do 1.
-            if is_over == Some(true) && self.status.try_get_untracked().is_some() {
-                self.restart();
-            }
         });
     }
 
-    /// O leitor volta a contar do 1, com a leva nova.
+    /// Outra leva começou: o leitor volta a contar do 1.
     fn restart(self) {
         self.reader().close();
         self.inner.update_value(|inner| inner.gone = 0);
@@ -519,7 +515,6 @@ impl Desk {
     fn reload(self) {
         self.batch.update(|batch| *batch = batch.following());
         tell_test(0, || "Terminou".to_owned());
-        self.restart();
     }
 
     /// Não se sabe se a leva terminou, ou ela já tinha terminado: fecha a câmera e o que estiver
@@ -660,6 +655,7 @@ impl Desk {
                 if untrack(|| self.wide.read().is_some())
                     && untrack(|| self.batch.read().needs_finish(no, &entered)) =>
             {
+                tell_test(no, || "Falta".to_owned());
                 self.wide.update(|wide| {
                     if let Some(wide) = wide {
                         wide.picked = Some(entered);
@@ -758,6 +754,26 @@ fn follow_page(desk: Desk) {
     on_cleanup(move || changed.remove());
 }
 
+/// Traz a leva, e também a seguinte, quando esta termina. A câmera reabre com ela, mesmo que o fim
+/// se tenha pedido noutra visita à tela.
+fn follow_batch(desk: Desk) {
+    let batch = desk.batch;
+    let is_loaded = Memo::new(move |_| batch.read().is_loaded());
+    Effect::new(move |_| {
+        if !is_loaded.get() {
+            desk.load();
+        }
+    });
+    let turn = Memo::new(move |_| batch.read().turn());
+    Effect::new(move |seen: Option<u32>| {
+        let now = turn.get();
+        if seen.is_some_and(|seen| seen != now) {
+            untrack(|| desk.restart());
+        }
+        now
+    });
+}
+
 /// Por que não dá para ler, e o que fazer.
 fn cannot(desk: Desk, status: ReaderStatus) -> AnyView {
     let (title, text) = match status {
@@ -805,6 +821,44 @@ fn stuck_title(is_over: bool) -> &'static str {
     }
 }
 
+/// O que a leva que terminou noutra janela deixou por gravar. Passar de novo a carta que pode ter
+/// entrado a poria duas vezes na coleção.
+fn left_out(unsaved: &Unsaved<'_>) -> String {
+    let names = |group: &[Option<&str>]| {
+        let names = group
+            .iter()
+            .map(|name| name.unwrap_or("carta sem nome lido"));
+        names.collect::<Vec<_>>().join(", ")
+    };
+    let Unsaved {
+        out,
+        unsure,
+        unchanged,
+    } = unsaved;
+    let unsure_end = if unsure.len() == 1 {
+        "ficou gravada"
+    } else {
+        "ficaram gravadas"
+    };
+    let parts = [
+        (!out.is_empty()).then(|| format!("Não ficou gravado: {}.", names(out))),
+        (!unsure.is_empty()).then(|| {
+            let names = names(unsure);
+            format!("Não sei se {names} {unsure_end}: confira na coleção antes de passar de novo.")
+        }),
+        (!unchanged.is_empty()).then(|| {
+            let names = names(unchanged);
+            format!("Está na coleção sem a última mudança: {names}.")
+        }),
+    ];
+    let parts: Vec<_> = parts.into_iter().flatten().collect();
+    if parts.is_empty() {
+        "Nada ficou por gravar.".to_owned()
+    } else {
+        parts.join(" ")
+    }
+}
+
 /// A leva acabou, ou não se sabe: só dá para perguntar de novo.
 fn stuck(desk: Desk) -> AnyView {
     let batch = desk.batch;
@@ -823,18 +877,8 @@ fn stuck(desk: Desk) -> AnyView {
         if !is_over {
             return "O banco deste aparelho não respondeu. As cartas estão guardadas, e tentar de novo não termina duas vezes.".to_owned();
         }
-        let unsaved = batch.unsaved().into_iter();
-        let unsaved: Vec<_> = unsaved
-            .map(|name| name.unwrap_or("carta sem nome lido"))
-            .collect();
-        if unsaved.is_empty() {
-            "Ela foi terminada em outra janela. Nada ficou por gravar.".to_owned()
-        } else {
-            format!(
-                "Ela foi terminada em outra janela. Não ficou gravado: {}.",
-                unsaved.join(", ")
-            )
-        }
+        let left = left_out(&batch.unsaved());
+        format!("Ela foi terminada em outra janela. {left}")
     };
     let is_busy = Signal::derive(move || {
         let batch = batch.read();
@@ -1146,15 +1190,9 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
         moved();
     });
     batch.update(Batch::start_count);
-    let is_loaded = Memo::new(move |_| batch.read().is_loaded());
     let reader = desk.reader();
     reader.listen(Box::new(move |event| desk.hear(event)));
-    // Também a seguinte, quando esta termina, mesmo que se tenha pedido noutra visita à tela.
-    Effect::new(move |_| {
-        if !is_loaded.get() {
-            desk.load();
-        }
-    });
+    follow_batch(desk);
     desk.load_places();
     // Depois de a câmera ter lugar na tela.
     Effect::new(move |_| desk.check(|reader| reader.status()));

@@ -54,7 +54,7 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
             let lang = match (entry.entered(), entry.question()) {
                 (Some(entered), _) => entered.lang.clone(),
                 (_, Some(question)) => question.lang.clone(),
-                _ => Some(entry.default_lang()),
+                _ => Some(entry.likely_lang()),
             };
             return Some(Shown {
                 no: wide.no,
@@ -203,6 +203,9 @@ fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block, is_fix: bool
 
 fn again(desk: Desk, no: u64, name: Option<String>, times: u32, asked: &Question) -> AnyView {
     let name = named(name);
+    if asked.is_first && times == 1 {
+        return first(desk, no, &name, asked);
+    }
     let (title, ask) = if asked.is_first {
         (format!("Vi {name} {times} vezes."), "Quantas cópias são?")
     } else if times == 1 {
@@ -214,7 +217,7 @@ fn again(desk: Desk, no: u64, name: Option<String>, times: u32, asked: &Question
         )
     };
     let least = u32::from(asked.is_first);
-    let buttons = if times == 1 && !asked.is_first {
+    let buttons = if times == 1 {
         [1, 0]
             .map(|copies| button(desk, no, Act::Again(copies), None))
             .into()
@@ -236,6 +239,20 @@ fn again(desk: Desk, no: u64, name: Option<String>, times: u32, asked: &Question
         {place(desk, no)}
         <p class="scan-place">"Pode seguir com a próxima: esta pergunta espera."</p>
     };
+    frame(title, text.into_any(), ().into_any(), buttons)
+}
+
+/// Perguntava se era a de antes, e ao reabrir a leva a de antes não está mais lá, ou é de outra
+/// edição.
+fn first(desk: Desk, no: u64, name: &str, asked: &Question) -> AnyView {
+    let print = asked.prints.first().map_or_default(code);
+    let mut buttons = vec![button(desk, no, Act::Again(1), Some("Somar 1".to_owned()))];
+    buttons.extend(postpone(desk, no));
+    let text = view! {
+        <p>"Esta ainda não foi gravada. Somo uma cópia? Se for a mesma carta de antes, deixe de fora."</p>
+        {place(desk, no)}
+    };
+    let title = format!("Vi {name}, {print}.");
     frame(title, text.into_any(), ().into_any(), buttons)
 }
 

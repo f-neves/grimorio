@@ -11,7 +11,6 @@ use leptos::{prelude::*, task::spawn_local};
 
 use super::{
     Defaults,
-    batch::Batch,
     view::{Desk, LANGS, finish_name, lang_name},
 };
 use crate::{
@@ -173,38 +172,24 @@ fn save(desk: Desk, defaults: Defaults, trouble: RwSignal<Option<StoreError>>) {
     let answer = keeper.set_defaults(id.clone(), defaults.clone());
     spawn_local(async move {
         let answer = answer.await;
-        if matches!(answer, Err(StoreError::Invalid(_))) {
-            // A leva já terminou.
-            let _ = desk.batch.try_update(Batch::found_over);
-        }
         // A leva vale mesmo com a tela fechada.
-        let freed = match &answer {
-            Ok(()) => desk
-                .batch
-                .try_update(|batch| {
-                    // A que terminou nesse meio-tempo já não tem o que mudar.
-                    let is_same = batch.id() == id;
-                    is_same.then(|| batch.set_defaults(&defaults))
-                })
-                .flatten()
-                .unwrap_or_default(),
-            Err(_) => Vec::new(),
-        };
-        for no in freed {
+        let batch = desk.batch;
+        let freed = batch.try_update(|batch| batch.answered_defaults(&id, &defaults, &answer));
+        for no in freed.unwrap_or_default() {
             desk.send(no, Rc::clone(&keeper));
         }
         if desk.is_saving_terms.try_set(false).is_some() {
             return;
         }
-        match answer {
-            Ok(()) => desk.terms.close(),
-            Err(error) => {
-                if error == StoreError::NotFound {
-                    // O local foi excluído agora mesmo.
-                    desk.load_places();
-                }
-                let _ = trouble.try_set(Some(error));
-            }
+        if answer == Err(StoreError::NotFound) {
+            // O local foi excluído agora mesmo.
+            desk.load_places();
+        }
+        // Se os padrões fecharam e abriram de novo, a resposta não é destes.
+        let is_saved = answer.is_ok();
+        let is_here = trouble.try_set(answer.err()).is_none();
+        if is_here && is_saved {
+            desk.terms.close();
         }
     });
 }

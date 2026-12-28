@@ -69,6 +69,10 @@ use std::path::{Path, PathBuf};
 /// O `split-viewer` nasceu com cerca de 37.550, com a carta ampliada, que estava num comum da
 /// coleção e do deck.
 ///
+/// O `split-scan`, da câmera, foi de 234.645 a 238.837 com o idioma e a estrela guardados na carta
+/// sem nome, a pergunta da que ficou sem a vizinha ao reabrir a leva, e o que se diz de cada carta
+/// quando a leva terminou noutra janela.
+///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
@@ -83,7 +87,7 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("page-split-data", 477_000),
     ("page-split-deck", 345_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 236_000),
+    ("page-split-scan", 244_000),
     ("page-split-viewer", 39_000),
     ("page", 826_000),
     ("store-worker", 2_084_000),

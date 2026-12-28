@@ -191,11 +191,22 @@ pub enum CardState {
     In(Box<Entered>),
 }
 
+/// O que se leu da carta além de qual ela é. Fica com ela mesmo sem o nome: a pessoa pode achá-la
+/// pela busca.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadMarks {
+    pub lang: Option<String>,
+    /// Leu-se a estrela de foil.
+    pub maybe_foil: bool,
+}
+
 /// Uma carta da leva, como se guarda.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatchCard {
     pub name: Option<String>,
     pub state: CardState,
+    #[serde(default)]
+    pub read: ReadMarks,
     /// O que entrou sem perguntar. Não muda depois, nem quando a pessoa corrige.
     pub auto: Option<Box<Entered>>,
     /// Quantas cópias ela põe na coleção ao todo.
