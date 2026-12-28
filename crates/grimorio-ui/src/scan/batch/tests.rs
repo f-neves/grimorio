@@ -537,3 +537,31 @@ fn a_batch_ends_only_with_everything_answered_and_saved() {
     save(&mut batch, 2);
     assert!(batch.can_finish());
 }
+
+#[test]
+fn a_foil_with_its_own_number_is_the_one_saved() {
+    let foil = Print {
+        finishes: vec![CardFinish::Foil],
+        ..print("Martelo", "283★")
+    };
+    // Em português a foil consta na comum, e `print` a traz com os dois acabamentos.
+    let prints = Box::new([print("Martelo", "283"), foil]);
+    for (at, number, finish) in [
+        (0, "283", CardFinish::Nonfoil),
+        (1, "283★", CardFinish::Foil),
+    ] {
+        let mut batch = opened();
+        batch.decide(
+            1,
+            decision(Outcome::AskFinish {
+                prints: prints.clone(),
+            }),
+        );
+        let question = batch.get(1).and_then(|entry| entry.question());
+        assert_eq!(question.map(|question| choices(question).len()), Some(2));
+        pick(&mut batch, 1, at);
+        let entered = batch.get(1).and_then(|entry| entry.entered());
+        let entered = entered.map(|one| (&*one.print.number, one.finish));
+        assert_eq!(entered, Some((number, finish)));
+    }
+}

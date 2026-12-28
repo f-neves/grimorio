@@ -437,6 +437,7 @@ impl Desk {
             mode: ScanMode::Printing,
             set: None,
             no_promos: false,
+            finish: None,
             patience_ms: PATIENCE_MS,
         });
     }
