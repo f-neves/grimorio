@@ -221,6 +221,7 @@ pub(super) fn place_window(window: PlaceWindow) -> AnyView {
     window.on_lost(move || {
         let is_name = matches!(*task.read(), Task::Create | Task::Rename(_));
         if modal.is_open() && !is_name {
+            modal.hold(false);
             modal.close_then(move || is_lost.set_value(true));
             say_lost(failure, String::new());
         }

@@ -14,7 +14,7 @@ use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 use super::{
     Found,
     act::{now, opens_window},
-    change::{Bank, Done, Effects, Errand, Words},
+    change::{Bank, Done, Effects, Errand, Words, is_saving as is_pending},
     place_name::name_form,
     place_order::order_form,
     places::say_lost,
@@ -176,10 +176,7 @@ impl Wish {
             Self::Create(_) => false,
             Self::Rename(id, seen, _) => find(id).is_some_and(|now| now.name != *seen),
             Self::Delete(seen) | Self::Clear(seen) => {
-                let inside = |totals: Totals| (totals.copies, totals.proxies);
-                find(&seen.id).is_some_and(|now| {
-                    now.name != seen.name || inside(now.totals) != inside(seen.totals)
-                })
+                find(&seen.id).is_some_and(|now| has_changed(seen, now))
             }
             Self::Order(seen, _) => names(&now.locations) != *seen,
         }
@@ -257,8 +254,14 @@ impl Wish {
         match (self, landed) {
             (Self::Clear(location), Some(true)) => {
                 let (inside, name) = (inside(location.totals), &location.name);
+                // Entrou, e a resposta se perdeu com ele.
+                let lost = if undo.is_none() {
+                    ". O \"Desfazer\" se perdeu: o banco não respondeu"
+                } else {
+                    ""
+                };
                 let words = Words {
-                    done: format!("Fora da coleção: {inside}, de \"{name}\""),
+                    done: format!("Fora da coleção: {inside}, de \"{name}\"{lost}"),
                     undone: format!("{inside} de volta em \"{name}\""),
                 };
                 Effects::Moved(Some(Done::new(words, undo)))
@@ -274,6 +277,12 @@ impl Wish {
 struct Wrote {
     born: Option<Location>,
     undo: Option<CollectionUndo>,
+}
+
+/// O que a pergunta mostra já é outro?
+fn has_changed(seen: &Location, now: &Location) -> bool {
+    let inside = |location: &Location| (location.totals.copies, location.totals.proxies);
+    now.name != seen.name || inside(now) != inside(seen)
 }
 
 fn is_empty(location: &Location) -> bool {
@@ -491,11 +500,11 @@ pub(crate) fn place_work(work: Work) -> AnyView {
             None => gone(work),
         },
         Task::Delete(id) => match work.find(&id) {
-            Some(location) => sure_form(work, location, false),
+            Some(location) => sure_form(work, rest, location, false),
             None => gone(work),
         },
         Task::Clear(id) => match work.find(&id) {
-            Some(location) => sure_form(work, location, true),
+            Some(location) => sure_form(work, rest, location, true),
             None => gone(work),
         },
     };
@@ -553,7 +562,10 @@ fn gone(work: Work) -> AnyView {
 
 /// O texto do começo, que recebe o foco: o do botão tocado sai com ele.
 pub(super) fn start(text: AnyView) -> AnyView {
-    let node = NodeRef::<html::P>::new();
+    start_at(NodeRef::new(), text)
+}
+
+fn start_at(node: NodeRef<html::P>, text: AnyView) -> AnyView {
     Effect::new(move || {
         if let Some(node) = node.get() {
             let _ = node.focus();
@@ -691,39 +703,81 @@ fn clear_warning(location: &Location) -> String {
         "saem"
     };
     format!(
-        "Remover todas as cartas de \"{name}\"? {what} {leave} da coleção, e o local fica, vazio. Para voltar atrás, toque em \"Desfazer\" antes de sair da tela Coleção."
+        "Remover todas as cartas de \"{name}\"? {what} {leave} da coleção, e o local fica, vazio. Dá para desfazer só até a próxima mudança, sem sair da tela Coleção."
     )
 }
 
 /// A pergunta antes de excluir o local ou, com `is_clear`, de tirar as cartas dele.
-fn sure_form(work: Work, location: Location, is_clear: bool) -> AnyView {
-    let access = expect_context::<Notices>().access;
+///
+/// Só se confirma com a fila vazia: uma mudança pedida antes ainda pode trocar o que há no local. E
+/// depois de confirmada não se cancela: a janela fica até a resposta, ou até o banco demorar.
+fn sure_form(work: Work, rest: Rest, location: Location, is_clear: bool) -> AnyView {
+    let Notices {
+        access, waiting, ..
+    } = expect_context();
     let id = StoredValue::new(location.id.clone());
     let seen = RwSignal::new(location);
     let trouble = RwSignal::new(String::new());
     let is_saving = RwSignal::new(false);
+    let text = NodeRef::<html::P>::new();
+    let save = move |is_on: bool| {
+        is_saving.set(is_on);
+        work.modal.hold(is_on);
+    };
+    // A pergunta é outra: o toque e o Enter que sobram da de antes não a confirmam.
+    let change = move |now: Location, says: &str| {
+        seen.set(now);
+        trouble.set(says.to_owned());
+        rest.start();
+        if let Some(text) = text.get_untracked() {
+            let _ = text.focus();
+        }
+    };
     let told = Callback::new(move |told| {
-        is_saving.set(false);
+        save(false);
         match told {
             Told::Changed => {
-                if let Some(now) = work.find(&id.get_value()) {
-                    seen.set(now);
-                }
-                trouble.set("Este local mudou enquanto isso. Confira e toque de novo.".to_owned());
+                let now = work.find(&id.get_value());
+                let now = now.unwrap_or_else(|| seen.get_untracked());
+                change(
+                    now,
+                    "Este local mudou enquanto isso. Confira e toque de novo.",
+                );
             }
             Told::Failed(text) => trouble.set(text),
             _ => work.done.run(None),
         }
         true
     });
-    let run = move || {
+    // O que se pediu antes muda a conta quando entra.
+    Effect::new(move || {
+        work.shelves.track();
+        let now = work.find(&id.get_value());
+        let now = now.filter(|now| has_changed(&seen.read_untracked(), now));
+        if let Some(now) = now.filter(|_| !is_saving.get_untracked()) {
+            change(now, "Este local mudou enquanto isso. Confira.");
+        }
+    });
+    // O banco que não responde não pode prender a pessoa aqui.
+    let is_late = Memo::new(move |_| is_saving.get() && waiting.has_late_write());
+    Effect::new(move || {
+        if is_late.get() {
+            work.modal.hold(false);
+            trouble.set("Sair desta janela não cancela: a gravação continua.".to_owned());
+        }
+    });
+    let is_stuck = move || is_saving.get() && !is_late.get();
+    let run = move |_| {
+        if is_saving.get_untracked() || untrack(is_pending) {
+            return;
+        }
         let location = seen.get_untracked();
         if is_clear && is_empty(&location) {
             work.modal.close();
             return;
         }
         trouble.set(String::new());
-        is_saving.set(true);
+        save(true);
         access.revive();
         Ask {
             wish: if is_clear {
@@ -736,15 +790,41 @@ fn sure_form(work: Work, location: Location, is_clear: bool) -> AnyView {
         }
         .send();
     };
-    let (text, label): (fn(&Location) -> String, _) = if is_clear {
+    let (ask, label): (fn(&Location) -> String, _) = if is_clear {
         (clear_warning, "Remover")
     } else {
         (warning, "Excluir")
     };
+    let label = move || {
+        if is_saving.get() {
+            "Gravando…"
+        } else if is_pending() {
+            "Espere…"
+        } else {
+            label
+        }
+    };
     view! {
-        {start((move || text(&seen.read())).into_any())}
+        {start_at(text, (move || ask(&seen.read())).into_any())}
         {trouble_line(trouble)}
-        {buttons(work, "button danger", label, is_saving, run)}
+        <div class="dialog-buttons">
+            <button
+                type="button"
+                class="button ghost"
+                aria-disabled=move || is_stuck().to_string()
+                on:click=move |_| work.modal.close()
+            >
+                {move || if is_saving.get() { "Fechar" } else { "Cancelar" }}
+            </button>
+            <button
+                type="button"
+                class="button danger"
+                aria-disabled=move || (is_saving.get() || is_pending()).to_string()
+                on:click=run
+            >
+                {label}
+            </button>
+        </div>
     }
     .into_any()
 }
