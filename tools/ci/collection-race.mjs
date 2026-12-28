@@ -68,6 +68,12 @@ function page() {
       while (gate.looks.length) gate.looks.shift()();
     },
     part: () => gate.parts.shift()?.(),
+    stalls: '',
+    stalled: [],
+    free() {
+      gate.stalls = '';
+      while (gate.stalled.length) gate.stalled.shift()();
+    },
     /** Solta a primeira: "ok", "perdida" (entra, e a resposta não volta), "falha" (não entra) ou
      * "cai" (não entra, e não se sabe), "cega" (entra, a resposta não volta, e a leitura que a confere falha). */
     let(how = 'ok') {
@@ -108,6 +114,11 @@ function page() {
     }
     if (gate.holdsLooks && call.startsWith('{"Parts":{"begin"') && call.includes('"Everywhere"')) {
       gate.looks.push(() => postMessage.apply(this, args));
+      return undefined;
+    }
+    // A leitura que não responde: a que começa assim espera, até o `free`.
+    if (gate.stalls && call.startsWith(gate.stalls)) {
+      gate.stalled.push(() => postMessage.apply(this, args));
       return undefined;
     }
     // A leitura dos locais que não vem.
@@ -459,7 +470,7 @@ async function enter(browser, origin, file) {
     },
     async closeAll() {
       for (let left = 6; left && (await run('!!ui.top()')); left -= 1) {
-        await run(`(ui.find('Fechar') ?? ui.find('Cancelar')).click()`);
+        await run(`(ui.find('Fechar') ?? ui.find('Cancelar') ?? ui.find('Voltar'))?.click()`);
         await sleep(400);
       }
       if (await run(`!!document.querySelector('.pick-bar')`)) await run(`ui.press('Cancelar')`);
@@ -3591,7 +3602,7 @@ const shelving = {
     // O banco não responde: dá para sair, e o que se pediu continua.
     await start();
     await t.until('dá para fechar', `ui.isOn('Voltar')`, 15_000);
-    await says(t, 'Voltar não cancela: a gravação continua.');
+    await says(t, 'Voltar não cancela: o pedido continua.');
     await pictures(t, 'demora');
     await t.must('Voltar');
     await t.until('fechou', '!ui.top()');
@@ -3603,6 +3614,31 @@ const shelving = {
     await t.settle();
     expect('voltaram', 'Urze 2, Vime 1', await within(t, name));
     await shelves();
+  },
+  'a leitura de antes de remover que não responde também solta a janela': async (t) => {
+    const name = 'Trava';
+    await shelfOf(t, name);
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    for (const [what, call] of [['os locais', '{"Collection":{"shelves"'], ['as cartas', '{"Parts":{"begin"']]) {
+      await t.menu(name, 'Remover as cartas');
+      await t.sleep(700);
+      const asked = await t.run('gate.asked');
+      await t.run(`gate.stalls = ${JSON.stringify(call)}`);
+      await t.must('Remover');
+      await t.until(`${what}: a leitura presa`, 'gate.stalled.length');
+      await t.escape();
+      expect(`${what}: antes do prazo a janela fica`, true, await t.run(`ui.text(ui.top()).includes('Gravando…') && !ui.isOn('Voltar')`));
+      await t.until(`${what}: dá para sair`, `ui.isOn('Voltar')`, 15_000);
+      await says(t, 'Voltar não cancela: o pedido continua.');
+      expect(`${what}: nada se gravou ainda`, asked, await t.run('gate.asked'));
+      await t.must('Voltar');
+      await t.until('fechou', '!ui.top()');
+      await t.run('gate.free()');
+      await t.until(`${what}: o pedido seguiu`, `ui.bar().includes('Fora da coleção: 3 cartas') && ui.isOn('Desfazer')`, 10_000);
+      await t.must('Desfazer');
+      await t.settle();
+      expect(`${what}: voltaram`, 'Urze 2, Vime 1', await within(t, name));
+    }
   },
   'remover pergunta de novo se o local mudou, e a resposta que falha ou se perde se diz': async (t) => {
     const name = 'Perda';
@@ -4821,6 +4857,82 @@ const importing = {
     await t.must('Desfazer');
     await t.settle();
     expect('desfeito', '', await t.bank('Um'));
+  },
+  'a que já tinha entrado, com o local excluído depois, diz que ele saiu': async (t) => {
+    for (const what of ['local novo', 'local que havia']) {
+      const name = what === 'local novo' ? 'saiu' : 'Azul que saiu';
+      if (what !== 'local novo') await t.run(`places({ create_location: { name: '${name}' } })`);
+      await t.sleep(500);
+      await toGoal(t, csv('saiu.csv', '2,Um,tst,1,NM,,,,'));
+      if (what !== 'local novo') await choose(t, 'Para onde vão as cartas', name);
+      await t.shut();
+      await pressImport(t);
+      await t.release();
+      await t.must('Importar');
+      if (what === 'local novo') await t.release();
+      await t.release();
+      await t.release('perdida');
+      await t.run('gate.isShut = false');
+      await tells(t, 'a dúvida', 'nada se soma outra vez');
+      await t.escape();
+      await t.until('fechou', '!ui.top()');
+      expect(`${what}: entrou`, `Um 2 ${name}`, await t.bank('Um'));
+      await t.menu(name, 'Excluir local');
+      await t.sleep(700);
+      await t.must('Excluir');
+      await t.until('excluído', `!ui.top() && !ui.find('Menu de ${name}')`);
+      await t.must('Adicionar');
+      await t.must('Importar arquivo');
+      await t.must('Tentar de novo');
+      await tells(t, 'já entrou', 'Já tinha entrado na primeira tentativa. Nada foi somado de novo.');
+      await tells(t, 'onde estão', `Na coleção: 2 cartas. O local "${name}" não existe mais: o que estava nele foi para "Sem local".`);
+      expect(`${what}: uma vez só`, 'Um 2 Sem local', await t.bank('Um'));
+      await t.must('Fechar');
+      await t.until('a barra', `ui.bar().includes('Importado: 2 cartas. O local "${name}" não existe mais')`);
+      expect(`${what}: não volta a nascer`, false, (await placesNow(t)).includes(name));
+      await cleanUp(t, 'Um');
+    }
+  },
+  'o destino que mudou de nome recusa a importação e deixa o desfazer de outra mudança': async (t) => {
+    const id = await t.run(`places({ create_location: { name: 'Destino' } })`);
+    await t.sleep(500);
+    await toGoal(t, csv('recusa.csv', '2,Um,tst,1,NM,,,,'));
+    await choose(t, 'Para onde vão as cartas', 'Destino');
+    await t.shut();
+    await pressImport(t);
+    await t.release();
+    await t.must('Importar');
+    await t.release();
+    await t.release('falha');
+    await t.run('gate.isShut = false');
+    await tells(t, 'o erro', 'Nada foi mudado');
+    await t.escape();
+    await t.until('fechou', '!ui.top()');
+    await t.menu('Destino', 'Renomear');
+    await named(t, 'Outro nome');
+    await t.until('renomeado', `!ui.top() && ui.find('Menu de Outro nome')`);
+    const before = await t.bank();
+    // Outra mudança, em outro local, com o desfazer dela na barra.
+    await t.menu('Caixa B', 'Remover as cartas');
+    await t.sleep(700);
+    await t.must('Remover');
+    await t.until('fora', `!ui.top() && ui.bar().includes('Fora da coleção')`);
+    expect('gravou', false, before === (await t.bank()));
+    await t.until('dá para desfazer', `ui.isOn('Desfazer')`);
+    await t.must('Adicionar');
+    await t.must('Importar arquivo');
+    await t.must('Tentar de novo');
+    await tells(t, 'o motivo', 'Nada foi importado. O local "Destino" agora se chama "Outro nome".');
+    await t.until('o nome de agora na lista', `[...${listOf('Para onde vão as cartas')}.options].some((one) => one.text.includes('Outro nome'))`);
+    await t.escape();
+    await t.must('Largar');
+    await t.until('fechou', '!ui.top()');
+    await t.until('o desfazer fica', `ui.isOn('Desfazer')`);
+    await t.must('Desfazer');
+    await t.settle();
+    expect('desfez a outra', before, await t.bank());
+    await t.run(`places({ delete_location: { location: '${id}' } })`);
+    await cleanUp(t, 'Um');
   },
   'o sim a uma pergunta vencida pergunta de novo, e o local que mudou de nome não recebe nada': async (t) => {
     const blue = await t.run(`places({ create_location: { name: 'Azul' } })`);

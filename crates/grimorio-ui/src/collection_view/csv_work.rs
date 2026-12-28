@@ -662,7 +662,7 @@ impl Csv {
                     tell(text);
                 }
                 // Os locais da tela podem ser os de antes.
-                Effects::Moved(None)
+                Effects::Stale
             }
             Err(Stop::Bank(error)) => {
                 let is_known = !attempt.is_unsure;
@@ -693,8 +693,14 @@ impl Csv {
         let Imported {
             lines,
             is_repeated,
-            written: CollectionWritten { undo, .. },
+            written: CollectionWritten { undo, shelves, .. },
         } = imported;
+        // A que já tinha entrado: o local pode ter saído depois dela, e as cartas foram soltas.
+        let is_gone = attempt.place.as_ref().is_some_and(|place| {
+            let mut locations = shelves.locations.iter();
+            is_repeated && !locations.any(|one| one.id == *place)
+        });
+        let place = attempt.place.clone().filter(|_| !is_gone);
         let is_here = self.step.try_get_untracked().is_some();
         let loose = if is_here {
             self.loose(&attempt.cards, &lines)
@@ -711,7 +717,7 @@ impl Csv {
         let Left { lines, unread } = left;
         let is_partial = !refused.is_empty() || !lines.is_empty() || !unread.is_empty();
         let what = amount_of(entered.iter().copied());
-        let place = attempt.place_name();
+        let (name, at) = (attempt.target.name(), attempt.place_name());
         let mut said = Vec::new();
         if is_repeated {
             said.push(
@@ -720,8 +726,12 @@ impl Csv {
         }
         said.push(if entered.is_empty() {
             "Nenhuma carta entrou.".to_owned()
+        } else if is_gone {
+            format!(
+                "Na coleção: {what}. O local \"{name}\" não existe mais: o que estava nele foi para \"Sem local\"."
+            )
         } else {
-            format!("Na coleção: {what}, {place}.")
+            format!("Na coleção: {what}, {at}.")
         });
         let title = if is_partial {
             "Importado em parte"
@@ -729,13 +739,16 @@ impl Csv {
             "Importado"
         };
         let words = Words {
-            done: format!("{title}: {what}, {place}"),
+            done: if is_gone {
+                format!("{title}: {what}. O local \"{name}\" não existe mais")
+            } else {
+                format!("{title}: {what}, {at}")
+            },
             undone: format!("{what} fora da coleção"),
         };
         if is_here {
-            let place = attempt.place.clone();
-            let place = place.map_or(Place::Unplaced, Place::Location);
-            self.choice.restart(Some(attempt.id.clone()), place);
+            let at = place.clone().map_or(Place::Unplaced, Place::Location);
+            self.choice.restart(Some(attempt.id.clone()), at);
             self.attempt.set_value(None);
             self.question.set_value(None);
             self.end.set_value(Some(End {
@@ -747,8 +760,8 @@ impl Csv {
                 unread: unread.clone(),
             }));
             // As que ficaram de fora vão depois para o mesmo local.
-            if let (Target::Named(_), Some(place)) = (&attempt.target, &attempt.place) {
-                self.goal.place.set(Place::Location(place.clone()));
+            if let (Target::Named(_), Some(place)) = (&attempt.target, place) {
+                self.goal.place.set(Place::Location(place));
             }
             self.go(Step::End);
         }
