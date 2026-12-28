@@ -5,6 +5,7 @@
 //! - `data`, com "Trazer meus dados", pedido só quando a pessoa abre a janela;
 //! - `collection`, com as telas da coleção, pedido na primeira visita;
 //! - `edit`, com o que muda a coleção, pedido no primeiro toque;
+//! - `viewer`, com a carta ampliada, da coleção e do deck, pedido depois de a lista aparecer;
 //! - `scan`, com a tela da câmera, só no aplicativo, pedido na primeira visita;
 //! - o que mais de um usa, num terceiro arquivo, que o carregador pede junto com qualquer um
 //!   deles e só uma vez.
@@ -33,6 +34,7 @@ use crate::scan::{
 };
 use crate::{
     backup::{BackupView, import_backup},
+    card_viewer::{Viewer, open_cards},
     collection_view::{
         add_work::{AddWork, add_work},
         card_work::{CardWork, card_work},
@@ -232,6 +234,21 @@ fn collection_code() -> Result<CollectionView, SplitLoaderError> {
 #[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
 async fn collection_code() -> Result<CollectionView, SplitLoaderError> {
     Ok(collection_view)
+}
+
+/// Desenha o que há na janela da carta ampliada.
+pub(crate) type ViewerView = fn(Viewer, Memo<String>, Option<Callback<(), AnyView>>) -> AnyView;
+
+#[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+#[wasm_split(viewer, wasm_split_path = leptos::wasm_split, fallible)]
+fn viewer_code() -> Result<ViewerView, SplitLoaderError> {
+    Ok(open_cards)
+}
+
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+#[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
+async fn viewer_code() -> Result<ViewerView, SplitLoaderError> {
+    Ok(open_cards)
 }
 
 /// Desenha o que muda a coleção.
@@ -454,6 +471,29 @@ impl EditCode {
 
     pub(crate) fn load(self) {
         self.0.load(async { edit_code().await.ok() });
+    }
+}
+
+/// O pedaço da carta ampliada: um por página. Se cada tela tivesse o seu, abrir a carta logo
+/// depois de entrar em outra lista passaria outra vez pela espera.
+#[derive(Clone, Copy)]
+pub(crate) struct ViewerCode(Part<ViewerView>);
+
+impl ViewerCode {
+    pub(crate) fn new() -> Self {
+        Self(Part::new())
+    }
+
+    pub(crate) fn get(self) -> Code<ViewerView> {
+        self.0.get()
+    }
+
+    pub(crate) fn error(self) -> Option<CodeError> {
+        self.0.error()
+    }
+
+    pub(crate) fn load(self) {
+        self.0.load(async { viewer_code().await.ok() });
     }
 }
 

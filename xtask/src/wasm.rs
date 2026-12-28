@@ -66,20 +66,25 @@ use std::path::{Path, PathBuf};
 /// ele divide com os outros faria a coleção baixar 24.000 a mais ao abrir.
 /// A página ganhou o baixar do navegador, cerca de 2.400.
 ///
+/// O `split-viewer` nasceu com cerca de 37.550, com a carta ampliada, que estava num comum da
+/// coleção e do deck.
+///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
-const MAX_BYTES: [(&str, u64); 12] = [
+const MAX_BYTES: [(&str, u64); 14] = [
     ("grimorio-web-chunk", 101_000),
     ("grimorio-web-split-data", 481_000),
     ("grimorio-web-split-deck", 369_000),
     ("grimorio-web-split-edit", 245_000),
+    ("grimorio-web-split-viewer", 39_000),
     ("grimorio-web", 852_000),
     ("page-chunk", 102_000),
     ("page-split-data", 477_000),
     ("page-split-deck", 345_000),
     ("page-split-edit", 245_000),
     ("page-split-scan", 236_000),
+    ("page-split-viewer", 39_000),
     ("page", 826_000),
     ("store-worker", 2_084_000),
 ];
@@ -96,6 +101,7 @@ const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_764_000), ("page", 2_915
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.
 /// Era de 564.904 com os locais, e foi a cerca de 589.000 com o botão e a janela de editar, e com
 /// o que confere os locais quando o banco sai e volta. Aqui, no máximo 596.000.
+/// Chegou a 595.726 no aplicativo, e desceu a cerca de 559.600 sem a carta ampliada.
 const MAX_OPENING: [(&str, u64); 2] = [("grimorio-web", 596_000), ("page", 596_000)];
 
 /// O pedaço da tela da coleção, que só tem teto junto com os comuns dele.

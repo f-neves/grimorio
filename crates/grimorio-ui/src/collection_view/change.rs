@@ -414,10 +414,14 @@ impl Jobs {
 
 /// Mexe na fila e diz à tela o que falta.
 fn with_jobs<T>(run: impl FnOnce(&mut Jobs) -> T) -> T {
-    let (done, signal, pending) = JOBS.with_borrow_mut(|jobs| {
+    let (done, signal, pending, waiting) = JOBS.with_borrow_mut(|jobs| {
         let done = run(jobs);
-        (done, jobs.pending.clone(), jobs.pending())
+        let waiting = jobs.bank.as_ref().map(|bank| bank.notices.waiting);
+        (done, jobs.pending.clone(), jobs.pending(), waiting)
     });
+    if let Some(waiting) = waiting {
+        waiting.hold_collection(pending != Pending::default());
+    }
     if *signal.read_untracked() != pending {
         signal.set(pending);
     }
@@ -804,9 +808,7 @@ impl Edits {
     /// A carta ampliada continua sendo a mesma: vai com ela a outro local, ou à linha a que ela
     /// se juntou, e volta com o desfazer. Diz de que linha a qual ela foi.
     fn follow(self, ask: &Ask, written: &CollectionWritten, place: &Place) -> Option<Viewed> {
-        document()
-            .query_selector("dialog[open] .card-change")
-            .ok()??;
+        document().query_selector("dialog.viewer[open]").ok()??;
         let at = self.at.get_untracked();
         let card = {
             let read = self.read.read_untracked();

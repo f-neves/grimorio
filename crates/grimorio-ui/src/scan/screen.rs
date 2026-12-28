@@ -35,7 +35,6 @@ pub(crate) fn scan_screen(code: ScanCode) -> AnyView {
                 <MissingCode
                     error
                     what="a leitura de cartas"
-                    is_writing=Signal::derive(move || code.batch.read().is_writing())
                     on_retry=move |()| code.load()
                 />
             }
