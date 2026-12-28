@@ -200,6 +200,8 @@ pub struct BatchCard {
     pub auto: Option<Box<Entered>>,
     /// Quantas cópias ela põe na coleção ao todo.
     pub copies: u32,
+    /// Os padrões de quando ela passou. É com eles que se responde e se corrige depois.
+    pub defaults: Defaults,
 }
 
 /// Uma carta guardada.
@@ -248,7 +250,7 @@ pub enum Kept {
     LineGone,
     /// O local da carta foi excluído. Falta dizer outro, com [`BatchKeeper::set_defaults`].
     PlaceLost,
-    /// A leva já terminou, e não aceita carta nova. A que ela tem ainda se corrige.
+    /// A leva já terminou, e não aceita carta nova.
     Closed,
 }
 

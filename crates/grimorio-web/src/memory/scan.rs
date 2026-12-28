@@ -22,7 +22,6 @@
 //! - `leitor-pedidos`: os nomes do que a tela pediu ao leitor;
 //! - `leitor-limites`: o que se pediu a ele no último "Iniciar";
 //! - `leva-gravada`: a leva inteira, que se relê ao recarregar;
-//! - `levas-terminadas`: as que terminaram, inteiras, na ordem;
 //! - `banco-a-caminho`: os números das cartas com um pedido sem resposta;
 //! - `banco-terminando`: vazio, se nenhum fim de leva espera resposta;
 //! - `banco-abrindo`: vazio, se nenhuma leva aberta espera resposta;
@@ -52,7 +51,6 @@ use super::{MemoryAccess, Reflect, planned_failure, read, storage, take, wait};
 
 const ASKED: &str = "leitor-pedidos";
 const KEPT: &str = "leva-gravada";
-const OVER: &str = "levas-terminadas";
 const SENT: &str = "banco-a-caminho";
 const OPENING: &str = "banco-abrindo";
 const ENDING: &str = "banco-terminando";
@@ -280,7 +278,7 @@ impl BatchKeeper for MemoryKeeper {
             let before = read("banco-permissoes").unwrap_or_default();
             write("banco-permissoes", &format!("{before}{no} "));
         }
-        let answer = self.reply("keep", move || keep(ask));
+        let answer = self.reply("keep", move || Ok(keep(ask)));
         Box::pin(async move {
             on_the_way(no, true);
             let answer = answer.await;
@@ -291,12 +289,9 @@ impl BatchKeeper for MemoryKeeper {
 
     fn close(&self, id: String) -> Reply<()> {
         let answer = self.reply("close_batch", move || {
-            if let Some(batch) = kept().filter(|batch| batch.id == id)
+            if kept().is_some_and(|batch| batch.id == id)
                 && let Some(storage) = storage()
             {
-                let mut over = over();
-                over.push(batch);
-                write(OVER, &to_string(&over).unwrap_or_default());
                 let _ = Reflect::delete_property(&storage, &KEPT.into());
             }
             Ok(())
@@ -338,32 +333,17 @@ fn kept() -> Option<KeptBatch> {
     from_str(&read(KEPT)?).ok()
 }
 
-fn over() -> Vec<KeptBatch> {
-    let over = read(OVER).and_then(|text| from_str(&text).ok());
-    over.unwrap_or_default()
-}
-
-/// Onde ela estava: a aberta, ou uma das que terminaram.
 fn save(batch: &KeptBatch) {
-    let mut over = over();
-    if let Some(old) = over.iter_mut().find(|old| old.id == batch.id) {
-        old.clone_from(batch);
-        write(OVER, &to_string(&over).unwrap_or_default());
-    } else {
-        write(KEPT, &to_string(batch).unwrap_or_default());
-    }
+    write(KEPT, &to_string(batch).unwrap_or_default());
 }
 
 /// As respostas do banco de verdade, na mesma ordem.
-fn keep(ask: Keep) -> Result<Kept, StoreError> {
-    let open = kept().filter(|batch| batch.id == ask.batch);
-    let is_over = open.is_none();
-    let known = open.or_else(|| over().into_iter().find(|batch| batch.id == ask.batch));
-    let mut batch = known.ok_or(StoreError::NotFound)?;
+fn keep(ask: Keep) -> Kept {
+    // Corrigir a de uma leva terminada o banco aceita, mas esta tela não chega a pedir.
+    let Some(mut batch) = kept().filter(|batch| batch.id == ask.batch) else {
+        return Kept::Closed;
+    };
     let at = batch.cards.binary_search_by_key(&ask.no, |card| card.no);
-    if is_over && at.is_err() {
-        return Ok(Kept::Closed);
-    }
     let old = at.ok().map(|at| batch.cards[at].clone());
     let rev = old.as_ref().map_or(0, |old| old.rev);
     if old.as_ref().is_none_or(|old| old.card.copies == 0)
@@ -371,14 +351,14 @@ fn keep(ask: Keep) -> Result<Kept, StoreError> {
         && ask.card.copies > 0
         && is_lost(entered.location.as_ref())
     {
-        return Ok(Kept::PlaceLost);
+        return Kept::PlaceLost;
     }
     if let Some(old) = old {
         if old.card == ask.card {
-            return Ok(Kept::Done { rev });
+            return Kept::Done { rev };
         }
         if old.rev != ask.rev {
-            return Ok(Kept::Outdated(Box::new(old)));
+            return Kept::Outdated(Box::new(old));
         }
         if old.card.auto.is_some() && old.card.auto != ask.card.auto {
             leptos::logging::error!("a leva quis mudar o que entrou sozinho");
@@ -387,8 +367,8 @@ fn keep(ask: Keep) -> Result<Kept, StoreError> {
         let is_moving = old.card.copies > 0 && ask.card.state != old.card.state;
         if (ask.card.copies < old.card.copies || is_moving) && !ask.take_anyway {
             match read("banco-linha").as_deref() {
-                Some("mexida") => return Ok(Kept::LineTouched { copies: 5 }),
-                Some("sumiu") => return Ok(Kept::LineGone),
+                Some("mexida") => return Kept::LineTouched { copies: 5 },
+                Some("sumiu") => return Kept::LineGone,
                 _ => {}
             }
         }
@@ -404,5 +384,5 @@ fn keep(ask: Keep) -> Result<Kept, StoreError> {
         Err(at) => batch.cards.insert(at, card),
     }
     save(&batch);
-    Ok(Kept::Done { rev })
+    Kept::Done { rev }
 }

@@ -13,6 +13,8 @@ const STEPS = Number(process.env.STEPS ?? 60);
 const LANGS = ['en', 'pt'].map((lang) => ({ lang, id: 'x' }));
 const CARDS = [['Raposa do Vale', '146'], ['Raposa do Vale', '149'], ['Coruja do Lago', '12'], ['Lobo da Neblina', '88']];
 const LEFT_OUT = ['Undo', 'Drop(Dropped)', 'Drop(Token)'];
+const PLACES = { azul: 'Fichário azul', caixa: 'Caixa da estante' };
+const CODES = { NearMint: 'NM', SlightlyPlayed: 'SP' };
 const PERMITS = ['Tirar assim mesmo', 'Corrigir assim mesmo', 'Acertar a leva'];
 
 function dice(seed) {
@@ -40,11 +42,14 @@ const LOOK = `JSON.stringify({
   ending: !!sessionStorage.getItem('banco-terminando'),
   opening: !!sessionStorage.getItem('banco-abrindo'),
   list: !!document.querySelector('.scan-list'),
+  terms: !!document.querySelector('.scan-terms'),
+  untold: !!document.querySelector('.scan-list') && !!botao('Tentar'),
+  stuck: texto('.scan-cannot h2'),
+  strip: texto('.scan-strip'),
   permit: ['Tirar assim mesmo', 'Corrigir assim mesmo', 'Acertar a leva'].some((label) => botao(label)),
   fails: sessionStorage.getItem('banco-falha') ?? '',
   permits: (sessionStorage.getItem('banco-permissoes') ?? '').split(' ').filter(Boolean).map(Number),
   acts: JSON.parse(sessionStorage.getItem('acoes') ?? '[]'),
-  over: JSON.parse(sessionStorage.getItem('levas-terminadas') ?? '[]'),
   batch: JSON.parse(sessionStorage.getItem('leva-gravada') ?? 'null'),
 })`;
 
@@ -75,12 +80,15 @@ async function race(browser, origin, seed) {
   /** Decisões que ainda não chegaram. */
   let late = [];
   let batchId = null;
-  /** Quantos toques houve antes desta leva. */
-  let before = { acts: 0 };
-  /** As que ficaram na leva que terminou sem a tela saber. */
-  let away = [];
-  /** Os toques e as licenças de antes destas cartas, que podem ter vindo de outra leva. */
-  let first = { acts: 0, permits: 0 };
+  /** Quantos toques e licenças houve antes desta leva. */
+  let before = { acts: 0, permits: 0 };
+  /** Outra janela terminou a leva: até tocar em algo, a tela não sabe. */
+  let isEnded = false;
+  /** Quantas cópias cada carta já tinha, e até que toque isso valia. */
+  let known = new Map();
+  /** A última vez que o pé disse se havia carta por gravar. */
+  let isPending = false;
+  let habits = [];
   /** O banco mudou por fora da tela: até recarregar, ela não sabe. */
   let isStale = false;
   /** Uma resposta se perdeu, e a tela pode não saber o que entrou. */
@@ -88,33 +96,58 @@ async function race(browser, origin, seed) {
   /** Houve linha mexida, e a pergunta dela não se guarda. */
   let hasBlocks = false;
 
-  /** O estado da página. A leva é a que a tela mostra, ainda que o banco já a tenha terminado. */
   const look = async () => {
     const seen = JSON.parse(await t.run(LOOK));
-    const told = seen.acts.slice(before.acts).findLast(([no]) => no === 0)?.[1];
-    const isOpen = seen.batch?.id === batchId;
-    if (batchId !== null && !isOpen && !told) {
-      seen.batch = seen.over.find(({ id }) => id === batchId) ?? null;
-    } else if (seen.batch && !isOpen) {
-      if (batchId !== null) log.push(told === 'Mudou' ? '(leva trocada)' : '(leva nova)');
-      if (told === 'Mudou') away = [...away, ...seen.over.find(({ id }) => id === batchId).cards];
-      else [cards, base, last, late, away, isStale, isUnsure, hasBlocks] = [new Map(), 0, 0, [], [], false, false, false];
+    if (seen.foot.length) isPending = seen.foot.join().includes('pendente');
+    else if (seen.untold) isPending = true;
+    if (seen.batch && seen.batch.id !== batchId) {
+      if (batchId !== null) log.push('(leva nova)');
+      if (batchId !== null && !seen.acts.slice(before.acts).some(([no, act]) => !no && act === 'Terminou')) throw new Error('a leva mudou sem a tela dizer que a outra terminou');
+      [cards, base, last, late, isStale, isUnsure, hasBlocks, isEnded, known] = [new Map(), 0, 0, [], false, false, false, false, new Map()];
       batchId = seen.batch.id;
-      // Os toques nas cartas que passaram de uma leva a outra ainda contam.
-      const acts = told === 'Mudou' ? seen.acts.findLastIndex(([no, act]) => no === 0 && act === 'Mudou') : seen.acts.length;
-      if (told !== 'Mudou') first = { acts: seen.acts.length, permits: seen.permits.length };
-      before = { acts: acts + (told === 'Mudou' ? 1 : 0) };
+      before = { acts: seen.acts.length, permits: seen.permits.length };
     }
     return seen;
   };
 
+  /** As cópias da carta, só pelo que se respondeu: a que passou é uma, até alguém dizer outra coisa. */
+  const expected = (seen, no) => {
+    const from = known.get(no) ?? { at: before.acts, copies: 1 };
+    let { copies, isOut = false } = from;
+    for (const [one, act] of seen.acts.slice(from.at)) {
+      if (one !== no) continue;
+      const again = /^Again\((\d+)\)/.exec(act);
+      // "Deixar como está" volta ao que o banco tem.
+      if (act === 'LeaveIt') return null;
+      if (act === 'AddOne') copies += 1;
+      else if (act === 'Undo') copies = 0;
+      else if (act === 'Redo') copies = Math.max(copies, 1);
+      else if (again) [copies, isOut] = [Number(again[1]), again[1] === '0'];
+      else if (act.startsWith('Drop')) [copies, isOut] = [0, true];
+      else if (act.startsWith('Pick') && isOut) [copies, isOut] = [1, false];
+    }
+    return copies;
+  };
+
+  /** Daqui em diante, estas são as cópias que se sabe. */
+  const settleCopies = (seen, kept) => {
+    known = new Map(kept.map(({ no, card }) => [no, { at: seen.acts.length, copies: card.state.Ask || card.state === 'Unread' ? 1 : card.copies, isOut: !!card.state.Out }]));
+  };
+
   const check = (seen) => {
-    // Entre uma leva e outra, nada a conferir.
-    if (batchId && !seen.batch) return;
+    if (seen.stuck) {
+      if (seen.running || seen.ready || seen.foot.length || seen.asking) throw new Error(`"${seen.stuck}", e a tela segue`);
+      return;
+    }
+    if (batchId && !seen.batch) {
+      // Terminada no banco: ou a tela espera a resposta, ou já abre outra.
+      const isKnown = seen.ending || seen.opening || isEnded || seen.acts.slice(before.acts).some(([no]) => !no);
+      if (!isKnown && seen.path === '/camera' && (seen.running || seen.ready)) throw new Error('dá para ler numa leva que terminou');
+      return;
+    }
     const kept = seen.batch?.cards ?? [];
-    const all = [...away, ...kept];
-    const acts = (no, ...names) => seen.acts.slice(first.acts).filter((one) => one[0] === no && names.some((name) => one[1].startsWith(name))).length;
-    const permits = seen.permits.slice(first.permits);
+    const acts = (no, ...names) => seen.acts.slice(before.acts).filter((one) => one[0] === no && names.some((name) => one[1].startsWith(name))).length;
+    const permits = seen.permits.slice(before.permits);
     for (const no of new Set(permits)) {
       const sent = permits.filter((one) => one === no).length;
       if (sent > acts(no, 'TakeAnyway')) throw new Error(`${sent} pedidos da ${no} com licença, e ${acts(no, 'TakeAnyway')} respostas`);
@@ -126,11 +159,16 @@ async function race(browser, origin, seed) {
       if (!entered) continue;
       if (!read) throw new Error(`a carta ${no}, ${card.name}, entrou sem ter passado`);
       same(`o nome da ${no}`, entered.print.name, read.name);
-      // O que não se leu é o do padrão da leva, que aqui não muda.
+      // O que não se leu é o do padrão da leva, que aqui não muda de idioma.
       const lang = read.isEarly && entered.lang === 'en' ? 'en' : (read.lang ?? 'en');
       same(`o idioma da ${no}`, entered.lang, lang);
       if (entered.print.number !== read.number && !acts(no, 'Pick')) throw new Error(`a edição da ${no} mudou sem ninguém escolher`);
-      const isAsked = entered.finish !== 'Nonfoil' || (read.maybeFoil && !read.isEarly);
+      // A faixa dizia para onde ela ia quando passou, e corrigir não muda isso.
+      const words = [PLACES[entered.location] ?? 'sem local', CODES[entered.condition], entered.proxy ? 'proxies' : ''].filter(Boolean).join(' · ');
+      const terms = read.strips.map((strip) => strip.split(' · ').filter((part) => !/^comum/.test(part)).join(' · '));
+      if (!terms.includes(words)) throw new Error(`a ${no} entrou em "${words}", e a faixa dizia "${read.strips.join('" ou "')}"`);
+      const isMixed = read.strips.every((strip) => strip.includes('comum ou foil'));
+      const isAsked = entered.finish !== 'Nonfoil' || isMixed || (read.maybeFoil && !read.isEarly);
       if (isAsked && !acts(no, 'PickFinish')) throw new Error(`o acabamento da ${no} entrou sem ninguém dizer`);
       if (!card.copies && !acts(no, 'Undo')) throw new Error(`a ${no} saiu sem ninguém desfazer`);
     }
@@ -149,10 +187,26 @@ async function race(browser, origin, seed) {
     if (isUnsure) return;
     same('as cópias', copies, `Leva · ${kept.reduce((sum, { card }) => sum + card.copies, 0)}`);
     if (left.includes('pendente')) return;
+    const asks = kept.filter(({ card }) => card.state.Ask).length;
+    const shown = Number(/^(\d+) pergunta/.exec(left)?.[1] ?? 0);
+    // Com uma linha mexida por responder, o banco ainda tem o de antes.
+    if (!hasBlocks || shown === asks) {
+      let total = 0;
+      for (const { no, card } of kept) {
+        let copies = card.state.In ? expected(seen, no) : 0;
+        if (copies === null) {
+          copies = card.copies;
+          known.set(no, { at: seen.acts.length, copies });
+        }
+        same(`as cópias da ${no}, pelas respostas`, card.copies, copies);
+        total += copies;
+      }
+      same('o total, pelas respostas', copies, `Leva · ${total}`);
+    }
     // Nenhuma se perde: a que não está no banco se juntou à última igual, com a mão na frente ou
     // uma repetida no meio.
     if (!seen.fails) {
-      const isKept = new Map(all.map((one) => [one.no, one.card]));
+      const isKept = new Map(kept.map((one) => [one.no, one.card]));
       const face = ({ name, number, lang }) => [name, number, lang ?? 'en'].join();
       for (const [no, read] of cards) {
         if (isKept.has(no) || (!read.isNamed && read.isLate)) continue;
@@ -174,8 +228,6 @@ async function race(browser, origin, seed) {
         run.push([no, read]);
       }
     }
-    const asks = kept.filter(({ card }) => card.state.Ask).length;
-    const shown = Number(/^(\d+) pergunta/.exec(left)?.[1] ?? 0);
     if (hasBlocks ? shown < asks : shown !== asks) throw new Error(`a tela tem ${shown} perguntas, e o banco ${asks}`);
   };
 
@@ -187,7 +239,7 @@ async function race(browser, origin, seed) {
     const [name, number] = old && chance(repeat) ? [old.name, old.number] : one(CARDS);
     const isAgain = old?.name === name && old.number === number;
     const language = spoken !== undefined ? spoken : isAgain && chance(0.6) ? old.lang : one([null, 'en', 'en', 'pt']);
-    const read = { name, number, lang: language, maybeFoil: star || (!clear && chance(0.1)), isEarly: false, isLate: false, isNamed: true };
+    const read = { name, number, lang: language, maybeFoil: star || (!clear && chance(0.1)), isEarly: false, isLate: false, isNamed: true, strips: [] };
     cards.set(no, read);
     const lang = read.lang && { lang: read.lang, is_known: true };
     const card = print(name, number, { langs: LANGS });
@@ -218,7 +270,10 @@ async function race(browser, origin, seed) {
     }
     if (events.some(({ nome }) => nome)) read.isNamed = true;
     log.push(`lê ${no}: ${name} ${number} ${read.lang} ${read.maybeFoil ? 'foil? ' : ''}${events.map((event) => Object.keys(event).at(-1)).join('+')}`);
+    const strip = () => t.run(`texto('.scan-strip')`);
+    const shown = await strip();
     await t.read(...events);
+    read.strips = [...new Set([shown, await strip()])].filter(Boolean);
   };
 
   const tap = async (seen, box = seen.asking && chance(0.6) ? '.scan-question' : '.scan-page') => {
@@ -375,17 +430,26 @@ async function race(browser, origin, seed) {
       await slow(one(['300', '1500']));
       const kind = roll();
       if (kind < 0.2) await fail('close_batch');
-      // Termina, e nem a resposta nem a pergunta seguinte chegam.
-      else if (kind < 0.7) await fail('close_batch', 'Interrupted', 'close_batch');
+      // Termina, ou não, e a resposta não chega.
+      else if (kind < 0.7) await fail('close_batch', 'Interrupted', one(['close_batch', '']));
       await press('Terminar a leva');
       if (kind >= 0.2 && kind < 0.7) {
-        await t.until('o fim no banco', `!sessionStorage.getItem('banco-falha')`);
-        await fail('open_batch', 'Interrupted', '');
         await calm({ keepsFailure: true });
-        await t.set('banco-falha', '');
-        await sleep(SETTLED);
+        const stuck = async () => same('a tela parada', (await look()).stuck, 'Não sei se a leva terminou');
+        await stuck();
+        if (chance(0.3)) {
+          await reload();
+          return;
+        }
+        if (chance(0.5)) {
+          await t.go('/menus');
+          await comeBack();
+          await stuck();
+        }
+        await press('Tentar de novo');
+        await calm();
+        await t.until('a leva nova', `document.querySelector('.scan-count')`);
         await clear();
-        await sleep(100);
         check(await look());
         return;
       }
@@ -393,19 +457,70 @@ async function race(browser, origin, seed) {
       await sleep(100);
       check(await look());
     },
-    /** Muda para onde a leva vai, e volta. */
+    /** Outra janela termina a leva. */
     async () => {
+      await calm();
       const seen = await clear();
-      if (seen.path !== '/camera' || seen.ending) return;
+      if (!seen.running) return;
+      await calm();
+      log.push('outra janela termina a leva');
+      isEnded = true;
+      await t.run(`sessionStorage.removeItem('leva-gravada')`);
+      await pass({ repeat: 0, clear: true });
+      const { name } = cards.get(base + last);
+      await sleep(150);
+      const { stuck } = await look();
+      // Com pergunta, nada se grava ainda.
+      if (stuck) {
+        same('a leva acabou', stuck, 'Esta leva já terminou');
+        const told = await t.run(`texto('.scan-cannot p')`);
+        if (!told.includes(name)) throw new Error(`${name} se perdeu calada: "${told}"`);
+        await press('Recarregar');
+      } else await reload({ isSudden: true });
+      await calm();
+    },
+    /** Muda para onde as próximas vão, e corrige uma de antes. */
+    async () => {
+      await clear();
+      const seen = await settle();
+      // Com uma pergunta na tela, a faixa não aparece.
+      if (!seen.strip || seen.asking || seen.list || seen.stuck) return;
+      await slow('0');
+      await sleep(SETTLED);
       await touch(`document.querySelector('.scan-strip')`);
       await sleep(100);
-      if (!(await t.run(`!!document.querySelector('.scan-terms select')`))) return;
-      await t.run(`(() => { const one = document.querySelector('.scan-terms select');
-        one.selectedIndex = ${Math.floor(roll() * 3)}; one.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      if (!(await t.run(`document.querySelectorAll('.scan-terms select').length === 4`))) return;
+      const pick = (at, option) => t.run(`(() => { const one = document.querySelectorAll('.scan-terms select')[${at}];
+        one.selectedIndex = ${option}; one.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await pick(0, Math.floor(roll() * 3));
+      await pick(1, Math.floor(roll() * 2));
+      await pick(2, chance(0.3) ? 2 : 0);
+      if (chance(0.5)) await t.run(`document.querySelector('.scan-terms input[type=checkbox]').click()`);
+      log.push('muda os padrões');
       if (chance(0.3)) await fail('set_defaults');
       await press('Gravar');
       await sleep(100);
       if (await t.run(`!!document.querySelector('.scan-terms')`)) await t.run('history.back()');
+      await sleep(100);
+      if (chance(0.3)) await reload();
+      await settle();
+      await press('Corrigir');
+      await sleep(SETTLED);
+      if (await t.run(`!!botao('Voltar', '.scan-question button')`)) await touch(`document.querySelector('.scan-option')`);
+      await sleep(100);
+      check(await look());
+    },
+    /** Uma não se grava, a lista se abre, e a página recarrega. */
+    async () => {
+      await calm();
+      if (!(await clear()).running) return;
+      await fail('keep', 'NoSpace', '');
+      await pass({ repeat: 0, clear: true });
+      await sleep(100);
+      if ((await look()).running) await pass({ repeat: 0, clear: true });
+      await sleep(SETTLED);
+      await touch(`document.querySelector('.scan-count')`);
+      await reload();
     },
     /** A estrela lida, e a edição trocada. */
     async () => {
@@ -437,7 +552,7 @@ async function race(browser, origin, seed) {
 
   const comeBack = async () => {
     await t.go('/camera');
-    await t.until('a tela', `document.querySelector('.scan-count')`);
+    await t.until('a tela', `document.querySelector('.scan-count, .scan-cannot')`);
     // Quem esperava a decisão ficou sem ela, e a conta recomeça.
     for (const { leu } of late) Object.assign(cards.get(base + leu), { isEarly: true, isLate: false });
     late = [];
@@ -449,8 +564,8 @@ async function race(browser, origin, seed) {
     if (!isSudden) await calm();
     const old = await look();
     check(old);
-    // A que a tela disse que não gravou some com a página.
-    const isLossy = isSudden || old.foot.join().includes('pendente');
+    // A que a tela disse que não gravou some com a página. Nos padrões não se vê quem ficou por gravar.
+    const isLossy = isSudden || isPending || old.terms || isUnsure || isStale;
     log.push(isSudden ? 'recarrega no meio' : 'recarrega');
     await t.run('globalThis.isOld = true');
     await t.send('Page.reload');
@@ -458,18 +573,16 @@ async function race(browser, origin, seed) {
     await t.until('a tela', `${isNew} && document.querySelector('.scan-count')?.textContent.startsWith('Leva')`);
     await t.until('a leva', `${isNew} && botao('Iniciar')`);
     const id = JSON.parse(await t.run(`sessionStorage.getItem('leva-gravada')`)).id;
-    // A que terminou sem a tela saber fica para trás.
+    // A que terminou sem resposta, ou por outra janela, fica para trás.
     if (id !== batchId) batchId = null;
     const seen = await look();
     late = [];
     const saved = (seen.batch?.cards ?? []).map(({ no }) => no);
     [base, last] = [Math.max(0, ...saved), 0];
-    // Sem nenhuma nesta, a conta recomeça do 1.
-    if (!saved.length) away = [];
-    saved.push(...away.map(({ no }) => no));
+    if (isLossy) settleCopies(seen, seen.batch?.cards ?? []);
     // O que não chegou ao banco se perdeu com a página, e ela não disse que entrou.
     for (const no of cards.keys()) if (no > base || (isLossy && !saved.includes(no))) cards.delete(no);
-    [isStale, isUnsure, hasBlocks] = [false, false, false];
+    [isStale, isUnsure, hasBlocks, isPending] = [false, false, false, false];
     await t.set('banco-linha', '');
     check(seen);
   };
@@ -489,8 +602,10 @@ async function race(browser, origin, seed) {
         continue;
       }
       check(seen);
-      if (chance(0.2)) {
-        await one(HABITS)();
+      if (chance(0.3)) {
+        // Todos passam, cada vez noutra ordem.
+        if (!habits.length) habits = [...HABITS];
+        await habits.splice(Math.floor(roll() * habits.length), 1)[0]();
         continue;
       }
       const kind = roll();
@@ -526,7 +641,7 @@ async function race(browser, origin, seed) {
     await reload();
     const count = (what) => log.filter((one) => one.startsWith(what)).length;
     if (process.env.LOG) console.log(log.join('\n'));
-    return `${count('lê')} cartas, ${count('toca')} toques, ${count('(leva nova)')} levas terminadas, ${count('(leva trocada)')} trocadas, ${count('recarrega')} vezes recarregada`;
+    return `${count('lê')} cartas, ${count('toca')} toques, ${count('(leva nova)')} levas terminadas, ${count('muda os padrões')} trocas de padrões, ${count('recarrega')} vezes recarregada`;
   } catch (error) {
     throw new Error(`${error.message}\n  ${(process.env.LOG ? log : log.slice(-25)).join('\n  ')}`);
   }

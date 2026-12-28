@@ -26,10 +26,6 @@ pub(super) enum Block {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "cada um é uma pergunta à parte"
-)]
 pub(super) struct Entry {
     pub(super) no: u64,
     /// Os da leva quando ela passou.
@@ -53,8 +49,6 @@ pub(super) struct Entry {
     take_anyway: bool,
     /// O banco tinha outra coisa, e é ela que está na tela.
     pub(super) was_outdated: bool,
-    /// Pergunta se é a mesma que uma carta que já não está nesta leva.
-    is_host_away: bool,
     /// Ao abrir as edições por cima da pergunta, ela dizia que podia ser a mesma?
     opened: Option<bool>,
 }
@@ -77,13 +71,12 @@ impl Entry {
             block: None,
             take_anyway: false,
             was_outdated: false,
-            is_host_away: false,
             opened: None,
         }
     }
 
-    fn kept(kept: KeptCard, defaults: Defaults) -> Self {
-        let mut entry = Self::new(kept.no, defaults);
+    fn kept(kept: KeptCard) -> Self {
+        let mut entry = Self::new(kept.no, kept.card.defaults.clone());
         entry.take(kept);
         entry
     }
@@ -100,6 +93,7 @@ impl Entry {
         self.state = Some(card.state);
         self.auto = card.auto;
         self.copies = card.copies;
+        self.defaults = card.defaults;
     }
 
     /// O que se quer no banco. Enquanto se espera o leitor, nada.
@@ -109,6 +103,7 @@ impl Entry {
             state: self.state.clone()?,
             auto: self.auto.clone(),
             copies: self.copies,
+            defaults: self.defaults.clone(),
         })
     }
 
@@ -141,7 +136,17 @@ impl Entry {
 
     /// O que cada opção da pergunta dela grava.
     pub(super) fn choices(&self, question: &Question) -> Vec<Entered> {
-        choices(question, &self.defaults)
+        let Some(old) = self.entered() else {
+            return choices(question, &self.defaults);
+        };
+        // Corrigir não muda o que não se pediu.
+        let defaults = Defaults {
+            location: old.location.clone(),
+            condition: old.condition,
+            proxy: old.proxy,
+            ..self.defaults.clone()
+        };
+        choices(question, &defaults)
     }
 
     pub(super) fn is_settled(&self) -> bool {
@@ -203,6 +208,12 @@ impl Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum End {
     Waiting,
+    /// A resposta não veio: pode ter terminado, ou não.
+    Unsure,
+    /// O mesmo, e já se pergunta de novo.
+    Asking,
+    /// Ela já tinha terminado, por outra janela.
+    Over,
     Failed(StoreError),
 }
 
@@ -219,10 +230,6 @@ pub(crate) struct Batch {
     entries: Vec<Entry>,
     /// O fim que se pediu ao banco.
     end: Option<End>,
-    /// O banco disse que ela já terminou: o que ele não tem vai para outra.
-    is_over: bool,
-    /// A outra já foi pedida.
-    is_renewing: bool,
     /// As que mudaram com a decisão de uma vizinha, e ainda não se gravaram.
     freed: Vec<u64>,
     /// O que espera a pessoa, na ordem em que se pergunta. A primeira está na tela, e só sai
@@ -244,98 +251,22 @@ impl Batch {
     /// O que o banco tinha guardado.
     pub(super) fn load(&mut self, kept: KeptBatch) {
         self.id = kept.id;
-        let entry = |card| Entry::kept(card, kept.defaults.clone());
-        self.entries = kept.cards.into_iter().map(entry).collect();
+        self.entries = kept.cards.into_iter().map(Entry::kept).collect();
         self.defaults = kept.defaults;
         self.is_place_lost = kept.is_place_lost;
         self.entries.sort_by_key(|entry| entry.no);
         self.queue.clear();
         for at in 0..self.entries.len() {
             self.enqueue(self.entries[at].no);
+            // A de antes pode não ter chegado ao banco.
+            self.free(at);
         }
-        self.mark_hosts_away();
         self.start_count();
-    }
-
-    /// A leva já terminou no banco?
-    pub(super) fn is_over(&self) -> bool {
-        self.is_over
-    }
-
-    /// O banco recusou os padrões, porque ela terminou.
-    pub(super) fn found_over(&mut self) {
-        self.is_over = true;
     }
 
     /// As que mudaram com uma vizinha, para gravar.
     pub(super) fn take_freed(&mut self) -> Vec<u64> {
         mem::take(&mut self.freed)
-    }
-
-    /// As que foram num pedido sem resposta. Antes de mudar de leva é preciso saber delas.
-    pub(super) fn unsure(&self) -> Vec<u64> {
-        let unsure = self.entries.iter().filter(|entry| entry.lost.is_some());
-        unsure.map(|entry| entry.no).collect()
-    }
-
-    /// Os padrões da leva a pedir no lugar desta, que terminou. Só quando se sabe tudo o que ela
-    /// tem.
-    pub(super) fn begin_renew(&mut self) -> Option<Defaults> {
-        let is_known = |entry: &Entry| {
-            let is_new = entry.stored.is_none() && entry.lost.is_none() && !entry.is_writing();
-            is_new || entry.is_settled()
-        };
-        if !self.is_over || self.is_renewing || !self.entries.iter().all(is_known) {
-            return None;
-        }
-        self.is_renewing = true;
-        Some(self.defaults.clone())
-    }
-
-    /// A leva nova recebe as cartas que a terminada não tem, com os mesmos números, porque o leitor
-    /// segue contando. Devolve as que falta gravar.
-    pub(super) fn renewed(&mut self, answer: Result<KeptBatch, StoreError>) -> Vec<u64> {
-        self.is_over = false;
-        self.is_renewing = false;
-        let answer = answer.and_then(|kept| {
-            let is_other = kept.id != self.id;
-            is_other.then_some(kept).ok_or(StoreError::Interrupted)
-        });
-        let kept = match answer {
-            Ok(kept) => kept,
-            Err(error) => {
-                let open = self.entries.iter_mut();
-                for entry in open.filter(|entry| !entry.is_settled() && entry.state.is_some()) {
-                    entry.error = Some(error.clone());
-                }
-                return Vec::new();
-            }
-        };
-        self.id = kept.id;
-        self.defaults = kept.defaults;
-        self.is_place_lost = kept.is_place_lost;
-        self.end = None;
-        let (old, new): (Vec<_>, Vec<_>) = mem::take(&mut self.entries)
-            .into_iter()
-            .partition(|entry| entry.stored.is_some());
-        // O que ainda chegar sobre as de antes não as traz de volta.
-        self.repeated
-            .extend(old.iter().map(|entry| (entry.no, entry.no)));
-        self.queue
-            .retain(|no| new.iter().any(|entry| entry.no == *no));
-        self.entries = new;
-        self.mark_hosts_away();
-        let new = self.entries.iter().filter(|entry| entry.state.is_some());
-        new.map(|entry| entry.no).collect()
-    }
-
-    /// Só pergunta por repetição quem tem de quem ser. Se não está aqui, ficou noutra leva.
-    fn mark_hosts_away(&mut self) {
-        for at in 0..self.entries.len() {
-            if self.entries[at].may_repeat() && !self.keeps_host(at) {
-                self.entries[at].is_host_away = true;
-            }
-        }
     }
 
     pub(super) fn defaults(&self) -> &Defaults {
@@ -358,16 +289,13 @@ impl Batch {
         }
     }
 
-    /// O banco aceitou os padrões novos. Valem para as próximas, para a que ainda se lê e para as
-    /// que ficaram sem lugar, que são as devolvidas.
+    /// O banco aceitou os padrões novos. Valem para as próximas e para o local das que ficaram sem
+    /// ele, que são as devolvidas.
     pub(super) fn set_defaults(&mut self, defaults: &Defaults) -> Vec<u64> {
         self.defaults = defaults.clone();
         self.is_place_lost = false;
         let mut freed = Vec::new();
         for entry in &mut self.entries {
-            if entry.state.is_none() {
-                entry.defaults = defaults.clone();
-            }
             if entry.block == Some(Block::PlaceLost) {
                 entry.block = None;
                 entry.defaults.location.clone_from(&defaults.location);
@@ -536,15 +464,42 @@ impl Batch {
 
     /// Daqui até a resposta, nada muda nela.
     pub(super) fn begin_end(&mut self) -> Option<String> {
-        if self.is_ending() || !self.can_finish() {
-            return None;
-        }
-        self.end = Some(End::Waiting);
+        self.end = Some(match self.end {
+            Some(End::Unsure) => End::Asking,
+            None | Some(End::Failed(_)) if self.can_finish() => End::Waiting,
+            _ => return None,
+        });
         Some(self.id.clone())
     }
 
+    /// Terminando, ou já terminada: nada se lê nem se corrige.
     pub(super) fn is_ending(&self) -> bool {
-        self.end == Some(End::Waiting)
+        !matches!(self.end, None | Some(End::Failed(_)))
+    }
+
+    /// A tela parou, porque não se sabe se a leva terminou ou porque já tinha terminado?
+    pub(super) fn is_stuck(&self) -> bool {
+        self.is_ending() && self.end != Some(End::Waiting)
+    }
+
+    pub(super) fn is_asking_end(&self) -> bool {
+        self.end == Some(End::Asking)
+    }
+
+    pub(super) fn is_over(&self) -> bool {
+        self.end == Some(End::Over)
+    }
+
+    /// O banco disse que ela já terminou.
+    pub(super) fn found_over(&mut self) {
+        self.end = Some(End::Over);
+    }
+
+    /// Os nomes do que não chegou ao banco.
+    pub(super) fn unsaved(&self) -> Vec<Option<&str>> {
+        let is_out = |entry: &&Entry| entry.state.is_none() || !entry.is_settled();
+        let unsaved = self.entries.iter().filter(is_out);
+        unsaved.map(|entry| entry.name.as_deref()).collect()
     }
 
     /// Por que não terminou.
@@ -556,7 +511,7 @@ impl Batch {
     }
 
     pub(super) fn forget_end_error(&mut self) {
-        self.end.take_if(|end| *end != End::Waiting);
+        self.end.take_if(|end| matches!(end, End::Failed(_)));
     }
 
     /// A resposta do fim desta leva. Diz se ela terminou: a de outra não toca nesta.
@@ -566,6 +521,10 @@ impl Batch {
         }
         match answer {
             Ok(()) => *self = self.following(),
+            // Se uma vez não se soube, a recusa de agora não diz o que houve antes.
+            Err(error) if self.is_asking_end() || is_unsure(&error) => {
+                self.end = Some(End::Unsure);
+            }
             Err(error) => self.end = Some(End::Failed(error)),
         }
         !self.is_loaded()
@@ -704,15 +663,14 @@ impl Batch {
             };
             print.map_or(is_named, |print| is_same_print(old, print))
         };
-        let is_host = |other: &Entry| !other.may_repeat() || other.is_host_away;
         let (before, after) = (&self.entries[..at], &self.entries[at + 1..]);
         let before = before.iter().rev().filter(|one| is_seen(one));
         let after = after.iter().filter(|one| is_seen(one));
-        before.take_while(is_twin).any(is_host)
+        before.take_while(is_twin).any(|other| !other.may_repeat())
             // A de depois que ainda se lê é que se compara com esta.
             || after
                 .take_while(is_twin)
-                .any(|other| other.state.is_some() && is_host(other))
+                .any(|other| other.state.is_some() && !other.may_repeat())
     }
 
     /// O mesmo, com o que ela já é.
@@ -721,19 +679,23 @@ impl Batch {
         let again = entry.question();
         let again = again.filter(|question| matches!(question.asked, Asked::Again { .. }));
         let print = again.and_then(|question| question.prints.first());
-        entry.is_host_away || self.has_host(at, entry.name.as_deref(), print)
+        self.has_host(at, entry.name.as_deref(), print)
     }
 
-    /// A que perguntava por repetição da carta que se decidiu agora, e ficou sem ela, é a primeira.
+    /// A carta mudou: a de depois, que perguntava se era ela outra vez, pode ter ficado sem ela.
     fn free_next(&mut self, at: usize) {
         let next = self.entries[at + 1..].iter().position(is_seen);
-        let Some(next) = next.map(|next| at + 1 + next) else {
-            return;
-        };
-        if !self.entries[next].may_repeat() || self.keeps_host(next) {
+        if let Some(next) = next {
+            self.free(at + 1 + next);
+        }
+    }
+
+    /// Se esta pergunta por repetição, e não há mais de quem, é a primeira.
+    fn free(&mut self, at: usize) {
+        if !self.entries[at].may_repeat() || self.keeps_host(at) {
             return;
         }
-        let entry = &mut self.entries[next];
+        let entry = &mut self.entries[at];
         let Some(CardState::Ask(question)) = &mut entry.state else {
             return;
         };
@@ -799,10 +761,13 @@ impl Batch {
         };
         let has = finishes(&entered.print);
         entry.entered().is_some_and(|old| {
-            let is_lost = !has.contains(&old.finish);
-            let is_vague = !has.contains(&CardFinish::Nonfoil)
-                && !is_sure(&entered.print, &entry.defaults, false);
-            has.len() > 1 && (is_lost || is_vague)
+            let is_sure = is_sure(&entered.print, &entry.defaults, false);
+            if old.print.name != entered.print.name {
+                // O de outra carta não diz nada desta.
+                return !is_sure;
+            }
+            let is_vague = !has.contains(&CardFinish::Nonfoil) && !is_sure;
+            has.len() > 1 && (!has.contains(&old.finish) || is_vague)
         })
     }
 
@@ -814,16 +779,22 @@ impl Batch {
             return;
         };
         let name = &entered.print.name;
-        // Noutra carta, já não é a vizinha de novo.
-        let is_away = self.entries[at].is_host_away && self.entries[at].name.as_ref() == Some(name);
-        let has_host = is_away || self.has_host(at, Some(name), None);
+        let has_host = self.has_host(at, Some(name), None);
         let entry = &mut self.entries[at];
         entry.is_provisional = false;
-        entry.name = Some(name.clone());
-        if let Some(CardState::Ask(old)) = &entry.state {
-            let old = old.clone();
+        let before = entry.name.replace(name.clone());
+        let is_other = before.is_some() && before != entry.name;
+        // A que não se leu, achada pela busca, responde às mesmas perguntas.
+        let old = match &entry.state {
+            Some(CardState::Ask(old)) => Some(old.clone()),
+            Some(CardState::In(_)) => None,
+            _ => Some(entry.ask_edition()),
+        };
+        entry.state = Some(if let Some(old) = old {
             let repeats = match old.asked {
                 Asked::Again { times } => times,
+                // A pergunta do acabamento não diz que pode ser a mesma.
+                Asked::Finish if old.maybe_same => old.repeats.max(1),
                 _ => old.repeats,
             };
             let is_open =
@@ -831,7 +802,7 @@ impl Batch {
             // A edição foi escolhida, e das cópias ainda não se perguntou.
             let is_counted = repeats == 0 || repeats == 1 && !has_host;
             if is_open || !is_counted {
-                entry.state = Some(CardState::Ask(Question {
+                CardState::Ask(Question {
                     asked: if is_open {
                         // Falta a outra metade: a estrela lida não se cala.
                         Asked::Finish
@@ -845,16 +816,23 @@ impl Batch {
                     repeats: if is_open { repeats } else { 0 },
                     is_first: repeats > 0 && !has_host,
                     ..old
-                }));
-                self.enqueue(no);
-                return;
+                })
+            } else {
+                entry.copies = 1;
+                CardState::In(Box::new(entered))
             }
-            entry.copies = 1;
-        } else if entry.entered().is_none() {
-            entry.copies = 1;
-        }
-        entry.state = Some(CardState::In(Box::new(entered)));
+        } else {
+            CardState::In(Box::new(entered))
+        });
         self.enqueue(no);
+        if is_other {
+            // Dos dois lados pode haver quem perguntasse por ela.
+            let last = self.entries[..at].iter().rposition(is_seen);
+            if let Some(last) = last.filter(|last| self.entries[*last].name == before) {
+                self.free(last);
+            }
+            self.free_next(at);
+        }
     }
 
     /// Quantas das vezes em que a vizinha foi vista de novo eram outra cópia.
@@ -906,13 +884,7 @@ impl Batch {
     /// O pedido que falta mandar desta carta. Um por vez: o que mudar no meio vai no seguinte.
     pub(super) fn next_write(&mut self, no: u64) -> Option<Keep> {
         let batch = self.id.clone();
-        let is_over = self.is_over;
         let entry = self.get_mut(no)?;
-        if is_over && entry.stored.is_none() && entry.lost.is_none() {
-            // Vai para a leva seguinte, que ainda não veio.
-            entry.error = None;
-            return None;
-        }
         if entry.is_writing() || entry.block.is_some() {
             return None;
         }
@@ -979,7 +951,7 @@ impl Batch {
             }
             Ok(Kept::Closed) => {
                 entry.lost = None;
-                self.is_over = true;
+                self.found_over();
                 false
             }
             Err(error) => {
@@ -1082,6 +1054,11 @@ fn is_sure(print: &Print, defaults: &Defaults, maybe_foil: bool) -> bool {
         finishes.contains(&wanted) && !(maybe_foil && wanted == CardFinish::Nonfoil)
     });
     finishes.len() == 1 || is_wanted
+}
+
+/// O que entrou é a carta deste nome?
+pub(super) fn is_of(entered: &Entered, name: Option<&str>) -> bool {
+    Some(&*entered.print.name) == name
 }
 
 /// A mesma edição, em cada acabamento que ela tem.
