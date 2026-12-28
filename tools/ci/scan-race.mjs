@@ -208,7 +208,9 @@ async function race(browser, origin, seed) {
       if (!now.isIn) continue;
       const near = [];
       for (const old of run.slice(0, at).reverse()) {
-        if (old.isSame || (!old.name && !old.keys.length)) continue;
+        if (!old.name && !old.keys.length) continue;
+        const root = old.isSame && run.find(({ no }) => no === rootOf(states, old.no));
+        if (root && isTwin(now, root)) continue;
         if (!isTwin(now, old)) break;
         near.push(old);
       }
@@ -351,11 +353,11 @@ async function race(browser, origin, seed) {
   };
 
   /** Uma carta passa. A decisão pode vir depois da saída, ou de outras. */
-  const pass = async ({ repeat = 0.6, clear = false, star = false, early = false, doubt = false, blank = false, glimpse = false, lang: spoken } = {}) => {
+  const pass = async ({ repeat = 0.6, clear = false, star = false, early = false, doubt = false, blank = false, glimpse = false, lang: spoken, set: fixed } = {}) => {
     last += 1;
     const no = base + last;
     const old = cards.get(no - 1);
-    const card = old && chance(repeat) ? PRINTS.find((one) => key(one) === old.key) : whole(one(CARDS));
+    const card = fixed ? whole(fixed) : old && chance(repeat) ? PRINTS.find((one) => key(one) === old.key) : whole(one(CARDS));
     const { name } = card;
     const isAgain = old?.key === key(card);
     const language = spoken !== undefined ? spoken : isAgain && chance(0.6) ? old.lang : one([null, 'en', 'en', 'pt']);
@@ -564,13 +566,32 @@ async function race(browser, origin, seed) {
       }
       await settle();
     },
-    /** A volta de uma volta, com outras no meio. */
+    /** Duas edições da mesma, e a segunda se corrige para a da primeira. */
     async () => {
       await calm();
       if (!(await clear()).running) return;
+      for (const set of [CARDS[0], CARDS[1]]) {
+        await pass({ clear: true, set });
+        await calm();
+        await settle();
+      }
+      if ((await look()).asking) return;
+      await press('Corrigir');
+      await sleep(SETTLED);
+      if (await t.run(`!!botao('Voltar', '.scan-question button')`)) await touch(`document.querySelector('.scan-option')`);
+      await calm();
+      check(await look());
+      if (chance(0.5)) await reload();
+      await settle();
+      check(await look());
+    },
+    /** A volta de uma volta, com outras no meio. */
+    async () => {
+      await reload();
+      if (!(await clear()).running) return;
       const first = cards.get(base + last);
       for (let turn = 0; turn < 2 && (await look()).running; turn += 1) {
-        await pass({ repeat: 0, clear: true });
+        await pass({ clear: true, set: one(CARDS.filter(([name]) => name !== first.name)) });
         await settle();
         last += 1;
         const no = base + last;
@@ -580,6 +601,8 @@ async function race(browser, origin, seed) {
         const lang = first.lang && { lang: first.lang, is_known: true };
         await t.read({ leu: last, volta }, { leu: last, decisao: decision({ Enter: PRINTS.find((one) => key(one) === first.key) }, { lang }) });
         await sleep(100);
+        await calm();
+        check(await look());
         await press('É a mesma');
         check(await look());
       }
@@ -869,6 +892,10 @@ async function race(browser, origin, seed) {
     }
     if ((await look()).path !== '/camera') await comeBack();
     await reload();
+    // Com tudo respondido, nenhuma dúvida ficou calada.
+    for (let turn = 0; turn < 8 && (await settle()).asking; turn += 1);
+    await calm();
+    check(await look());
     const count = (what) => log.filter((one) => one.startsWith(what)).length;
     if (process.env.LOG) console.log(log.join('\n'));
     return `${count('lê')} cartas, ${count('toca')} toques, ${count('(leva nova)')} levas terminadas, ${count('muda os padrões')} trocas de padrões, ${count('recarrega')} vezes recarregada`;
