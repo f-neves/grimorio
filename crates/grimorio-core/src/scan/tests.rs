@@ -1632,6 +1632,20 @@ mod parts {
         }
     }
 
+    /// Poucos rodapés são de mais de uma carta. O nome as separa, se nenhuma é a de nome maior.
+    #[test]
+    fn a_footer_shared_with_a_whole_name_proves_nothing() {
+        for (other, enters) in [(25, true), (WARDEN, false)] {
+            let mut index = cut();
+            index.prints.push(print(EMBER, "soa", "33", 2026));
+            index.prints.push(print(other, "soa", "33", 2026));
+            for limits in ways().into_iter().take(3) {
+                let decision = read(&index, &[("Ember", "U 0033\nSOA • EN")], &limits);
+                assert_eq!(has_entered(&decision), enters, "{other}: {decision:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_footer_of_the_whole_name_is_the_first_option() {
         let index = cut();

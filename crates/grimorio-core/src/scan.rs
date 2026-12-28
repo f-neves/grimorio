@@ -866,7 +866,7 @@ fn by_name(reading: &CardReading, index: &dyn ScanIndex) -> Result<Answer, Store
     let doubt = doubt.or((!others.is_empty()).then_some((Why::FooterOfAnotherCard, false)));
     let is_only = cards.len() == 1 && (is_exact || reading.beside.is_empty());
     let wholes = reading.wholes(first);
-    let is_whole = wholes.is_empty() || reading.is_proven(first, index)?;
+    let is_whole = wholes.is_empty() || reading.is_proven(first, &wholes, index)?;
     if is_only && is_close(first) && doubt.is_none() && is_whole {
         let why = if is_exact {
             Why::ExactName

@@ -43,19 +43,21 @@ impl CardReading {
         }
     }
 
-    /// Mais quadros leram, sem trocar sinal, o código e o número de uma impressão desta carta, e
-    /// só dela, do que outro rodapé?
+    /// Mais quadros leram, sem trocar sinal, o código e o número de uma impressão desta carta, e de
+    /// nenhuma de nome maior, do que outro rodapé?
     pub(super) fn is_proven(
         &self,
         card: CardNo,
+        wholes: &[CardNo],
         index: &dyn ScanIndex,
     ) -> Result<bool, StoreError> {
         let (mut own, mut other) = (BTreeSet::new(), BTreeSet::new());
         let mut denied: Option<BTreeSet<u64>> = None;
         for ((set, number), frames) in &self.literal {
             let prints = index.at(set, number)?;
-            match prints.first() {
-                Some(print) if prints.iter().all(|print| print.card == card) => {
+            let is_whole = prints.iter().any(|print| wholes.contains(&print.card));
+            match prints.iter().find(|print| print.card == card) {
+                Some(print) if !is_whole => {
                     own.extend(frames);
                     let denials = self.denials(print);
                     denied = Some(match denied {
@@ -125,7 +127,7 @@ pub(super) fn check(
         return Ok(answer);
     };
     let wholes = reading.wholes(card);
-    if wholes.is_empty() || reading.is_proven(card, index)? {
+    if wholes.is_empty() || reading.is_proven(card, &wholes, index)? {
         return Ok(answer);
     }
     // A mais nova das que os limites deixam. Se não deixam nenhuma, a mais nova: eles também não
