@@ -2,16 +2,15 @@
 //! grava. A tela em si vem num pedaço à parte (`scan/view.rs`), pedido na primeira visita.
 //!
 //! O leitor diz que carta é e a tela diz o que fazer com ela. Imagem nenhuma passa por aqui.
-#![cfg_attr(
-    not(target_arch = "wasm32"),
-    allow(
-        clippy::large_types_passed_by_value,
-        reason = "os sinais só são grandes fora do navegador, onde a tela não roda"
-    )
+#![allow(
+    clippy::large_types_passed_by_value,
+    reason = "na montagem de depuração cada sinal leva o lugar em que nasceu; na publicada, não"
 )]
 
 #[cfg(any(feature = "scan", debug_assertions))]
 mod batch;
+#[cfg(any(feature = "scan", debug_assertions))]
+mod hunt;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod list;
 #[cfg(any(feature = "scan", debug_assertions))]
@@ -21,16 +20,21 @@ pub(crate) mod screen;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod steady;
 #[cfg(any(feature = "scan", debug_assertions))]
+mod terms;
+#[cfg(any(feature = "scan", debug_assertions))]
 mod view;
 
 use std::{pin::Pin, rc::Rc};
 
 use grimorio_core::{
-    csv::CardFinish,
+    collection::LocationId,
+    csv::{CardCondition, CardFinish},
     scan::{Decision, Limits, Print},
     storage::Reply,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::deck_code::LoadCards;
 
 /// Se dá para ler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,8 +97,43 @@ pub trait CardReader {
 pub struct Entered {
     pub print: Print,
     pub finish: CardFinish,
-    /// O idioma lido no rodapé.
+    /// O idioma lido no rodapé ou, sem ele, o da leva.
     pub lang: Option<String>,
+    pub condition: CardCondition,
+    pub proxy: bool,
+    /// Para onde a cópia vai ao entrar.
+    pub location: Option<LocationId>,
+}
+
+/// O que vale para as próximas cartas da leva.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Defaults {
+    /// `None` é sem local.
+    pub location: Option<LocationId>,
+    pub condition: CardCondition,
+    /// `None` na leva misturada, em que se pergunta.
+    pub finish: Option<CardFinish>,
+    /// O idioma de quando não deu para ler.
+    pub lang: String,
+    pub proxy: bool,
+    /// A pessoa garante que não há promo nem carta da The List.
+    pub no_promos: bool,
+    /// A edição travada, pelo código impresso, em minúsculas.
+    pub set: Option<String>,
+}
+
+impl Default for Defaults {
+    fn default() -> Self {
+        Self {
+            location: None,
+            condition: CardCondition::NearMint,
+            finish: Some(CardFinish::Nonfoil),
+            lang: "en".to_owned(),
+            proxy: false,
+            no_promos: false,
+            set: None,
+        }
+    }
 }
 
 /// O que falta a pessoa dizer.
@@ -121,6 +160,15 @@ pub struct Question {
     pub maybe_foil: bool,
     /// A vizinha tem o mesmo nome: pode ser a mesma carta.
     pub maybe_same: bool,
+    /// O acabamento que já se sabe. Sem ele, vale o mais provável.
+    #[serde(default)]
+    pub finish: Option<CardFinish>,
+    /// Quantas vezes ela foi vista de novo, se depois desta ainda se pergunta das cópias.
+    #[serde(default)]
+    pub repeats: u32,
+    /// Nenhuma vizinha é a primeira: das vezes vistas, uma cópia é certa.
+    #[serde(default)]
+    pub is_first: bool,
 }
 
 /// Por que uma carta que passou não vai para a coleção.
@@ -152,6 +200,8 @@ pub struct BatchCard {
     pub auto: Option<Box<Entered>>,
     /// Quantas cópias ela põe na coleção ao todo.
     pub copies: u32,
+    /// Os padrões de quando ela passou. É com eles que se responde e se corrige depois.
+    pub defaults: Defaults,
 }
 
 /// Uma carta guardada.
@@ -168,6 +218,9 @@ pub struct KeptCard {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeptBatch {
     pub id: String,
+    pub defaults: Defaults,
+    /// O local foi excluído: nenhuma carta nova entra até a pessoa dizer outro.
+    pub is_place_lost: bool,
     pub cards: Vec<KeptCard>,
 }
 
@@ -195,12 +248,21 @@ pub enum Kept {
     LineTouched { copies: u32 },
     /// Essa linha já não existe.
     LineGone,
+    /// O local da carta foi excluído. Falta dizer outro, com [`BatchKeeper::set_defaults`].
+    PlaceLost,
+    /// A leva já terminou, e não aceita carta nova.
+    Closed,
 }
 
 /// Quem guarda a leva.
 pub trait BatchKeeper {
-    /// A leva aberta. Se não há, começa uma com este id.
-    fn open(&self, id: String) -> Reply<KeptBatch>;
+    /// A leva aberta. Se não há, começa uma com este id e estes padrões.
+    fn open(&self, id: String, defaults: Defaults) -> Reply<KeptBatch>;
+    /// Vale das próximas cartas em diante. `NotFound` se o local foi excluído, e `Invalid` se
+    /// a leva já terminou.
+    fn set_defaults(&self, id: String, defaults: Defaults) -> Reply<()>;
+    /// Os locais da coleção, na ordem da pessoa.
+    fn places(&self) -> Reply<Vec<(LocationId, String)>>;
     /// Repetir o mesmo pedido, até depois de uma resposta perdida, não muda mais nada.
     fn keep(&self, ask: Keep) -> Reply<Kept>;
     /// Termina a leva. As cartas ficam na coleção.
@@ -216,4 +278,6 @@ pub trait BatchKeeper {
 pub struct ScanStores {
     pub reader: Rc<dyn CardReader>,
     pub keeper: Rc<dyn BatchKeeper>,
+    /// A busca pelo nome, para a carta que o leitor não soube ou errou.
+    pub cards: LoadCards,
 }

@@ -68,6 +68,19 @@ impl NameBook {
         cards.flat_map(|cards| cards.keys().copied())
     }
 
+    /// Um nome desta carta é o começo ou o fim do nome de outra? "Wildwood Elemental" sem o
+    /// começo é "Wood Elemental". Percorre todos os nomes: só para a carta que já ia entrar.
+    pub(super) fn is_end(&self, card: CardNo) -> bool {
+        let names = || self.by_key.iter();
+        let own = names().filter(|(_, cards)| cards.contains_key(&card));
+        let own: Vec<_> = own.map(|(name, _)| &**name).collect();
+        let is_longer = |name: &str| {
+            own.iter()
+                .any(|own| name.starts_with(own) || name.ends_with(own))
+        };
+        names().any(|(name, cards)| !cards.contains_key(&card) && is_longer(name))
+    }
+
     pub fn find(&self, text: &str) -> NameMatch {
         let key = name_key(text);
         let letters: Vec<_> = key.chars().collect();

@@ -10,7 +10,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use grimorio_core::csv::CardFinish;
 use grimorio_core::scan::{
-    CardReading, FrameText, Limits, Outcome, Print, PrintKind, ScanIndex, ScanMode, TextLine,
+    CardReading, FrameText, Limits, Moment, Outcome, Print, PrintKind, ScanIndex, ScanMode,
+    TextLine,
 };
 use grimorio_core::search::IndexFile;
 use grimorio_core::storage::StoreError;
@@ -318,7 +319,9 @@ fn the_migration_reads_the_cost_as_it_is_written() {
         .unwrap();
     }
     assert_eq!(right, ["G", ""]);
-    conn.pragma_update(None, "user_version", 5).unwrap();
+    // De volta à versão 5, sem o que as seguintes criaram.
+    conn.execute_batch("DROP TABLE scan_cards; DROP TABLE scan_batches; PRAGMA user_version = 5;")
+        .unwrap();
     let conn = Store::new(conn).unwrap().into_connection();
     let mut select = conn
         .prepare("SELECT colors FROM printings ORDER BY name")
@@ -479,6 +482,38 @@ fn the_camera_finds_every_print_with_the_same_footer() {
     assert!(all.iter().all(|print| print.has_named_token));
 }
 
+/// A carta do campeonato mundial traz o rodapé da original, e as antigas têm total.
+#[test]
+fn a_championship_card_repeats_the_footer_of_the_original() {
+    let folder = Folder::new("campeonato");
+    let old = |set: &str, number: &str, date: &str| json!({"set": set, "collector_number": number, "released_at": date, "finishes": ["nonfoil"]});
+    let lines = [
+        printing(1, 1, old("ody", "139", "2001-10-01")),
+        printing(1, 2, old("wc02", "cr139sb", "2002-08-14")),
+        // Saiu depois, com o mesmo número.
+        printing(1, 3, old("10e", "139", "2007-07-13")),
+        // A original não está no índice.
+        printing(2, 4, old("wc97", "jk219", "1997-08-13")),
+    ];
+    let prints = build_prints(&folder, "impressoes.db", &lines);
+    fs::create_dir_all(folder.0.join("cartas")).unwrap();
+    build(&folder, "cartas/cartas-1.db", &lines);
+    let index = PrintFile::open(&prints, &CardFolder::new(folder.0.join("cartas"))).unwrap();
+    assert_eq!(index.updated_at(), "2026-12-22T22:20:33+00:00");
+    let all = index.at("ody", "139").unwrap();
+    let all: Vec<_> = all
+        .iter()
+        .map(|print| (&*print.set, print.kind, print.printed_total))
+        .collect();
+    let regular = PrintKind::Regular;
+    assert_eq!(
+        all,
+        [("ody", regular, Some(350)), ("wc02", regular, Some(350))]
+    );
+    assert_eq!(index.at("10e", "139").unwrap().len(), 1);
+    assert_eq!(index.at("wc97", "jk219").unwrap().len(), 1);
+}
+
 /// Formato ou dia diferente, num arquivo ou no outro.
 #[test]
 fn the_two_files_have_to_match() {
@@ -538,6 +573,7 @@ fn a_portuguese_name_is_only_of_the_portuguese_prints() {
         mode: ScanMode::Printing,
         set: None,
         no_promos: false,
+        finish: None,
         patience_ms: 0,
     };
     let entered = |name: &str, footer: [&str; 2]| {
@@ -554,7 +590,12 @@ fn a_portuguese_name_is_only_of_the_portuguese_prints() {
             footers: vec![vec![line(footer[0], 0.9), line(footer[1], 0.95)]],
         };
         reading.push(&frame, &index);
-        let decision = reading.decide(0, &index, &limits, &[]).unwrap();
+        // Com o índice velho, só o rodapé decide.
+        let now = Moment {
+            ms: 0,
+            today: "2027-12-01",
+        };
+        let decision = reading.decide(now, &index, &limits, &[]).unwrap();
         matches!(decision.outcome, Outcome::Enter(_))
     };
     let (english, portuguese) = (["U 0158", "TDC • EN"], ["C 0101", "WOC • PT"]);

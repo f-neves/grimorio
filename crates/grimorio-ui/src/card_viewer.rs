@@ -2,7 +2,8 @@
 //! e, no toque, arrastando para o lado.
 //!
 //! Não sabe de onde vêm as cartas: recebe as chaves delas, na ordem da tela, e como achar
-//! cada uma.
+//! cada uma. O que há na janela vem num pedaço à parte, pedido quando a lista já está na tela:
+//! antes dele, ela abre com o nome da carta e a espera.
 
 #![expect(unreachable_pub, reason = "a macro component troca pub(crate) por pub")]
 
@@ -24,10 +25,12 @@ use leptos::{
 
 use crate::{
     add_card::focus_on,
-    dialogs::{Dialog, Placement},
+    deck_code::{Code, ViewerCode},
+    dialogs::Placement,
     icons,
     images::{LARGE, card_image},
     modal::Modal,
+    part_window::PartWindow,
     parts::{Button, ButtonKind, Icon},
 };
 
@@ -41,6 +44,8 @@ const PART: i32 = 4;
 /// Só depois de parar por este tempo numa carta as imagens em volta são pedidas: com a
 /// seta segurada, as que passam não pedem nada.
 const REST: Duration = Duration::from_millis(150);
+/// Quanto a página fica livre, com a lista na tela, antes de se pedir o pedaço da janela.
+const EARLY: Duration = Duration::from_millis(500);
 
 /// O que se mostra de uma carta.
 pub(crate) struct ViewedCard {
@@ -212,6 +217,11 @@ pub(crate) fn CardViewer(
     /// O que se pode fazer com a carta, entre ela e os botões.
     #[prop(optional)]
     more: Option<Callback<(), AnyView>>,
+    /// Já há cartas na tela? É quando o pedaço da janela se pede.
+    has_cards: Memo<bool>,
+    /// Roda se o conteúdo chega com a janela já aberta, e troca o que está embaixo do dedo.
+    #[prop(optional)]
+    on_late: Option<fn()>,
 ) -> impl IntoView {
     // Enquanto a janela fecha, a carta pode já ter saído.
     let name = Memo::new(move |old: Option<&String>| {
@@ -220,15 +230,71 @@ pub(crate) fn CardViewer(
             .or_else(|| old.cloned())
             .unwrap_or_default()
     });
+    keep_place(viewer);
+    let code = expect_context::<ViewerCode>();
+    let body = RwSignal::new(None::<ViewFn>);
+    Effect::new(move || {
+        if let Code::Ready(view) = code.get() {
+            if let Some(on_late) = on_late.filter(|_| untrack(|| viewer.is_open())) {
+                on_late();
+            }
+            body.set(Some(ViewFn::from(move || view(viewer, name, more))));
+        }
+    });
+    Effect::new(move || {
+        if has_cards.get() {
+            // Quem abriu a janela antes já o pediu, e "Tentar de novo" é com a pessoa.
+            let load = move || {
+                if matches!(untrack(|| code.get()), Code::Loading) {
+                    code.load();
+                }
+            };
+            let timer = set_timeout_with_handle(load, EARLY).ok();
+            on_cleanup(move || {
+                if let Some(timer) = timer {
+                    timer.clear();
+                }
+            });
+        }
+    });
     view! {
-        <Dialog modal=viewer.modal title=name placement=Placement::Card>
-            {open_cards(viewer, name, more)}
-        </Dialog>
+        <PartWindow
+            modal=viewer.modal
+            title=name
+            placement=Placement::Card
+            what="a carta"
+            error=Signal::derive(move || code.error())
+            load=Callback::new(move |()| code.load())
+            body
+        />
     }
 }
 
+/// A carta saiu da lista: fica a que tomou o lugar dela. Vale também antes de o conteúdo chegar,
+/// senão ele não saberia onde se estava.
+fn keep_place(viewer: Viewer) {
+    Effect::new(move |last: Option<Option<usize>>| {
+        if !viewer.is_open() {
+            return None;
+        }
+        if let Some(place) = viewer.place() {
+            return Some(place);
+        }
+        let last = last.flatten().unwrap_or_default();
+        match viewer.cards.read().len().checked_sub(1) {
+            Some(end) => viewer.go(Some(last.min(end))),
+            None => viewer.close(),
+        }
+        Some(last)
+    });
+}
+
 /// O que há na janela, enquanto ela está aberta.
-fn open_cards(viewer: Viewer, name: Memo<String>, more: Option<Callback<(), AnyView>>) -> AnyView {
+pub(crate) fn open_cards(
+    viewer: Viewer,
+    name: Memo<String>,
+    more: Option<Callback<(), AnyView>>,
+) -> AnyView {
     let Viewer {
         modal,
         cards,
@@ -237,19 +303,6 @@ fn open_cards(viewer: Viewer, name: Memo<String>, more: Option<Callback<(), AnyV
         is_back,
         ..
     } = viewer;
-
-    // A carta saiu da lista: fica a que tomou o lugar dela.
-    Effect::new(move |last: Option<usize>| {
-        if let Some(place) = viewer.place() {
-            return place;
-        }
-        let last = last.unwrap_or_default();
-        match cards.read().len().checked_sub(1) {
-            Some(end) => viewer.go(Some(last.min(end))),
-            None => modal.close(),
-        }
-        last
-    });
 
     let listener = window_event_listener(ev::keydown, move |event| {
         // Por trás de outra janela a carta não troca: o que se decide nela é desta.

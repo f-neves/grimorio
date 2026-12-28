@@ -20,6 +20,7 @@ const FORMAT: u32 = 2;
 #[derive(Debug)]
 pub struct PrintFile {
     conn: Connection,
+    updated_at: String,
     names: NameBook,
     /// O nome em inglês de cada carta. A que o índice de nomes não tem não aparece em resposta
     /// nenhuma.
@@ -97,6 +98,7 @@ impl PrintFile {
         Ok(Self {
             titles,
             conn,
+            updated_at: date,
             names: NameBook::new(all.iter().map(|(name, card, lang)| (&**name, *card, *lang))),
             shown,
             sets,
@@ -210,6 +212,10 @@ impl ScanIndex for PrintFile {
 
     fn printings(&self, card: CardNo) -> Outcome<Vec<Print>> {
         self.select("p.card = ?1", [card.0])
+    }
+
+    fn updated_at(&self) -> &str {
+        &self.updated_at
     }
 }
 

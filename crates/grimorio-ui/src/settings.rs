@@ -6,7 +6,6 @@ use crate::{
     deck_code::{BackupCode, Code},
     icons,
     modal::Modal,
-    open_deck::OpenDecks,
     part_window::MissingCode,
     parts::{Icon, Loading},
     shell::ScreenHeader,
@@ -43,19 +42,14 @@ fn Bring(code: BackupCode) -> impl IntoView {
         Some(match code.get() {
             Code::Ready((view, store)) => view(modal, store),
             Code::Loading => view! { <Loading/> }.into_any(),
-            Code::Missing(error) => {
-                let decks = expect_context::<OpenDecks>();
-                let is_writing = Signal::derive(move || decks.is_writing());
-                view! {
-                    <MissingCode
-                        error
-                        what="a importação"
-                        is_writing
-                        on_retry=move |()| code.load()
-                    />
-                }
-                .into_any()
+            Code::Missing(error) => view! {
+                <MissingCode
+                    error
+                    what="a importação"
+                    on_retry=move |()| code.load()
+                />
             }
+            .into_any(),
         })
     };
     view! {

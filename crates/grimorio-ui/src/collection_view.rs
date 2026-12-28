@@ -48,6 +48,7 @@ mod card_edition;
 mod card_window;
 pub(crate) mod card_work;
 mod change;
+mod csv_choice;
 pub(crate) mod csv_window;
 pub(crate) mod csv_work;
 mod file_window;
@@ -61,8 +62,8 @@ pub(crate) mod place_work;
 mod places;
 
 use act::{
-    close_steps, drop_loose_taps, line_number, opens_window, pick_bar, pick_button, unpick_changed,
-    viewer_panel, watch_lost, watch_typed,
+    close_steps, drop_loose_taps, line_number, opens_window, pick_bar, pick_button, quiet,
+    unpick_changed, viewer_panel, watch_lost, watch_typed,
 };
 use add_window::{add_window, dock};
 use card_window::{CardWindow, card_window};
@@ -1122,6 +1123,8 @@ fn draw(
         <CardViewer
             viewer=screen.viewer.get_value()
             more=Callback::new(move |()| viewer_panel(screen))
+            has_cards
+            on_late=quiet
         />
     };
     let found = view! {
@@ -1378,7 +1381,7 @@ fn kind_choices(screen: Screen, kinds: &Kinds) -> AnyView {
     } = screen;
     let any = (String::new(), "Todas".to_owned());
     let sets = kinds.sets.iter();
-    let sets = sets.map(|set| (set.clone(), set.to_uppercase()));
+    let sets = sets.map(|set| (set.clone(), set.to_ascii_uppercase()));
     let sets = std::iter::once(any.clone()).chain(sets).collect();
     let choose_set = move |set: String| {
         marks.update(|marks| {
@@ -1630,7 +1633,8 @@ fn edition(card: &CollectionCard) -> String {
     match &card.printing {
         Some(printing) => format!(
             "{} {}",
-            printing.set_code.to_uppercase(),
+            // A sigla é só de letras sem acento e números, e a tabela dos outros pesa 3 KB.
+            printing.set_code.to_ascii_uppercase(),
             printing.collector_number
         ),
         // A edição está escolhida, e os dados dela ainda não chegaram.
@@ -1641,15 +1645,23 @@ fn edition(card: &CollectionCard) -> String {
 
 /// O que distingue uma cópia da outra. O comum, que a linha não mostra, só com `says_all`.
 fn card_marks(card: &CollectionCard, says_all: bool) -> Vec<&'static str> {
-    let has_finish = says_all || card.finish != CardFinish::Nonfoil;
-    let finish = has_finish.then(|| finish_label(card.finish));
-    let has_condition = says_all || card.condition != CardCondition::NearMint;
-    let condition = has_condition.then(|| card.condition.code());
+    let is = (card.proxy, card.for_trade);
+    marks(card.finish, card.condition, is, says_all)
+}
+
+fn marks(
+    finish: CardFinish,
+    condition: CardCondition,
+    (is_proxy, is_for_trade): (bool, bool),
+    says_all: bool,
+) -> Vec<&'static str> {
+    let has_finish = says_all || finish != CardFinish::Nonfoil;
+    let has_condition = says_all || condition != CardCondition::NearMint;
     let marks = [
-        finish,
-        condition,
-        card.proxy.then_some("Proxy"),
-        card.for_trade.then_some("Troca"),
+        has_finish.then(|| finish_label(finish)),
+        has_condition.then(|| condition.code()),
+        is_proxy.then_some("Proxy"),
+        is_for_trade.then_some("Troca"),
     ];
     marks.into_iter().flatten().collect()
 }

@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use grimorio_core::{
-    csv::CardFinish,
+    csv::{CardCondition, CardFinish},
     deck_import::{CardZone, ParsedEntry},
     decks::{NewDeckCard, NewPrinting},
     search::{
@@ -624,6 +624,14 @@ pub(crate) fn finish_label(finish: CardFinish) -> &'static str {
         CardFinish::Etched => "Etched",
     }
 }
+
+pub(crate) const CONDITIONS: [(CardCondition, &str); 5] = [
+    (CardCondition::NearMint, "NM · Praticamente nova"),
+    (CardCondition::SlightlyPlayed, "SP · Pouco usada"),
+    (CardCondition::ModeratelyPlayed, "MP · Usada"),
+    (CardCondition::HeavilyPlayed, "HP · Muito usada"),
+    (CardCondition::Damaged, "DMG · Danificada"),
+];
 
 /// Uma lista do navegador. Recebe os textos, qual está escolhido e quem ouve a troca.
 pub(crate) fn picker(

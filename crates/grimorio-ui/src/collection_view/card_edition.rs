@@ -22,7 +22,6 @@ use crate::{
     collection_list::finish_label,
     deck_code::{Code, DeckCode},
     images::{NORMAL, card_image},
-    open_deck::OpenDecks,
     part_window::MissingCode,
     parts::{Button, ButtonKind},
 };
@@ -147,7 +146,6 @@ pub(super) fn edition_form(work: CardWork, cards: Vec<CollectionCard>) -> AnyVie
         return ().into_any();
     };
     let code = expect_context::<DeckCode>();
-    let decks = expect_context::<OpenDecks>();
     Effect::new(move || untrack(|| code.load()));
     let picked = Picked::new(&cards);
     let state = RwSignal::new(State::Searching);
@@ -180,12 +178,10 @@ pub(super) fn edition_form(work: CardWork, cards: Vec<CollectionCard>) -> AnyVie
     };
     let inside = move || {
         if let Code::Missing(error) = code.get() {
-            let is_writing = Signal::derive(move || decks.is_writing());
             return view! {
                 <MissingCode
                     error
                     what="a busca de cartas"
-                    is_writing
                     on_retry=move |()| retry()
                 />
                 {save(work, Signal::stored(false), || ())}
