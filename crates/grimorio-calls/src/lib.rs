@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use grimorio_core::account::{AccountAnswer, AccountContent, AccountPart, AccountStore};
 use grimorio_core::backup::{BackupAnswer, BackupEntered, BackupStore};
+use grimorio_core::batch::{
+    Batch, BatchAsk, BatchDefaults, BatchId, BatchRead, BatchStarted, BatchStore, Kept,
+};
 use grimorio_core::collection::{
     CardInDecks, CardRef, CardUse, CollectionCard, CollectionCardId, CollectionEdit,
     CollectionImport, CollectionPart, CollectionRead, CollectionStore, CollectionUse,
@@ -68,6 +71,7 @@ pub fn answer(store: &mut Store, call: &str) -> String {
         Ok(Call::Index(call)) => call.answer(store),
         Ok(Call::Backup(call)) => call.answer(store),
         Ok(Call::Account(call)) => call.answer(store),
+        Ok(Call::Batches(call)) => call.answer(store),
         Err(error) => encode::<()>(&Err(unreadable(error))),
     }
 }
@@ -109,6 +113,7 @@ enum Call {
     Index(IndexCall),
     Backup(BackupCall),
     Account(AccountCall),
+    Batches(BatchCall),
 }
 
 /// O mesmo texto de um `Call`, com os pedidos de uma interface só: a página inicial leva a
@@ -398,6 +403,20 @@ calls! {
     }
 }
 
+calls! {
+    /// Os pedidos de `BatchStore`.
+    #[allow(clippy::large_enum_variant, reason = "um pedido por vez, e ele já vira texto")]
+    BatchCall, BatchStore as Batches {
+        fn open() -> Option<BatchRead> = |s| s.open_batch();
+        fn start(batch: BatchId, defaults: BatchDefaults) -> BatchStarted =
+            |s| s.start_batch(&batch, &defaults);
+        fn set_defaults(batch: BatchId, defaults: BatchDefaults) -> Batch =
+            |s| s.set_batch_defaults(&batch, &defaults);
+        fn keep(batch: BatchId, card: BatchAsk) -> Kept = |s| s.keep_batch_card(&batch, &card);
+        fn close(batch: BatchId, is_checked: bool) -> Batch = |s| s.close_batch(&batch, is_checked);
+    }
+}
+
 #[cfg(all(test, feature = "store", not(target_arch = "wasm32")))]
 mod tests {
     use std::cell::RefCell;
@@ -411,6 +430,9 @@ mod tests {
     use futures_channel::oneshot::{Sender, channel};
     use grimorio_core::account::{AccountAnswer, AccountPart, AccountStore};
     use grimorio_core::backup::{BackupAnswer, BackupStore, LAST_VERSION};
+    use grimorio_core::batch::{
+        BatchAsk, BatchDefaults, BatchEntry, BatchId, BatchReading, BatchStep, BatchStore, Kept,
+    };
     use grimorio_core::card_meta::Color;
     use grimorio_core::collection::{
         CardRef, CollectionCard, CollectionEdit, CollectionImport, CollectionStore, CollectionUse,
@@ -912,6 +934,58 @@ mod tests {
             (done.lines[0].taken[0].quantity, done.lines[0].missing),
             (4, 2)
         );
+    }
+
+    #[test]
+    fn every_batch_call_crosses_as_itself() {
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let store = Rc::new(RefCell::new(store));
+        let remote: Rc<dyn BatchStore> = Rc::new(Remote(Wire(store.clone())));
+
+        assert_eq!(now(remote.open()).unwrap(), None);
+        let id = BatchId("leva".to_owned());
+        let started = now(remote.start(id.clone(), BatchDefaults::default())).unwrap();
+        assert!(!started.is_other);
+        let defaults = BatchDefaults {
+            finish: Some(CardFinish::Foil),
+            ..BatchDefaults::default()
+        };
+        let batch = now(remote.set_defaults(id.clone(), defaults.clone())).unwrap();
+        assert_eq!(batch.defaults, defaults);
+        let ask = BatchAsk {
+            no: 1,
+            seen: None,
+            step: BatchStep::In,
+            name: None,
+            reading: BatchReading::default(),
+            entry: Some(BatchEntry {
+                name: "Opt".to_owned(),
+                print: None,
+                finish: CardFinish::Foil,
+                condition: CardCondition::NearMint,
+                proxy: false,
+                location: None,
+            }),
+            copies: 2,
+            is_auto: true,
+            take_anyway: None,
+        };
+        let kept = now(remote.keep(id.clone(), ask.clone())).unwrap();
+        let Kept::Done { card, written } = kept else {
+            panic!("{kept:?}");
+        };
+        assert_eq!(written.unwrap().shelves.all.copies, 2);
+        let read = now(remote.open()).unwrap();
+        assert_eq!(read, store.borrow().open_batch().unwrap());
+        assert_eq!(read.unwrap().cards, [*card]);
+        assert!(
+            now(remote.close(id.clone(), true))
+                .unwrap()
+                .closed_at
+                .is_some()
+        );
+        let new = BatchAsk { no: 2, ..ask };
+        assert_eq!(now(remote.keep(id, new)).unwrap(), Kept::Closed);
     }
 
     #[test]

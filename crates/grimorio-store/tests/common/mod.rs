@@ -282,7 +282,7 @@ pub(crate) fn pending(name: &str) -> NewDeckCard {
     }
 }
 
-const TABLES: [&str; 11] = [
+const TABLES: [&str; 13] = [
     "decks",
     "deck_cards",
     "printings",
@@ -294,6 +294,8 @@ const TABLES: [&str; 11] = [
     "custom_tags",
     "account_rows",
     "unknown_printings",
+    "scan_batches",
+    "scan_cards",
 ];
 
 /// Todo o conteúdo do banco, em texto.
