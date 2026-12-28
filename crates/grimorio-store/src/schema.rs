@@ -7,13 +7,14 @@ use crate::{Outcome, failed};
 
 /// Uma migração por versão. A posição na lista, a partir de 1, é o
 /// `user_version` que ela deixa. Migração publicada não muda mais.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("migrations/0001.sql"),
     include_str!("migrations/0002.sql"),
     include_str!("migrations/0003.sql"),
     include_str!("migrations/0004.sql"),
     include_str!("migrations/0005.sql"),
     include_str!("migrations/0006.sql"),
+    include_str!("migrations/0007.sql"),
 ];
 
 /// Memória para as páginas lidas do arquivo, em KiB. Com os 2 MiB do padrão, contar
@@ -84,12 +85,13 @@ mod tests {
 
     /// O que entra no banco de cada versão antes de subir: linhas vivas, apagadas,
     /// juntadas a outra e já sincronizadas, em todas as tabelas dela.
-    const DATA: [&str; 5] = [
+    const DATA: [&str; 6] = [
         include_str!("migrations/dados/0001.sql"),
         include_str!("migrations/dados/0002.sql"),
         include_str!("migrations/dados/0003.sql"),
         include_str!("migrations/dados/0004.sql"),
         include_str!("migrations/dados/0005.sql"),
+        include_str!("migrations/dados/0006.sql"),
     ];
 
     const REBUILD: &str = "
@@ -176,6 +178,33 @@ mod tests {
     }
 
     #[test]
+    fn the_batch_tables_come_whole_or_not_at_all() {
+        let mut conn = filled(6);
+        let state = |conn: &Connection| -> (u32, u32) {
+            let sql = "SELECT (SELECT user_version FROM pragma_user_version),
+                              (SELECT COUNT(*) FROM sqlite_master)";
+            let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+            conn.query_row(sql, [], read).unwrap()
+        };
+        let tables = tables(&conn);
+        let before = (state(&conn), rows(&conn, &tables));
+        // Cai depois de cada comando.
+        let ends = MIGRATIONS[6].match_indices(";\n").map(|(at, _)| at + 1);
+        let ends: Vec<_> = ends.collect();
+        assert!(ends.len() >= 4, "{}", ends.len());
+        for end in ends {
+            let mut broken = MIGRATIONS;
+            let half = format!("{} SELECT queda();", &MIGRATIONS[6][..end]);
+            broken[6] = &half;
+            migrate_to(&mut conn, &broken).unwrap_err();
+            assert_eq!((state(&conn), rows(&conn, &tables)), before);
+        }
+        migrate_to(&mut conn, &MIGRATIONS).unwrap();
+        assert_eq!(state(&conn).0, 7);
+        assert_eq!(rows(&conn, &tables), before.1);
+    }
+
+    #[test]
     fn two_faced_cards_keep_the_colors_of_the_front() {
         // O leiaute, o custo, as cores gravadas e as que ficam.
         let cases = [
@@ -219,7 +248,7 @@ mod tests {
         assert_eq!(version(&conn), 5);
         assert_eq!(rows(&conn, &tables), before);
 
-        migrate_to(&mut conn, &MIGRATIONS).unwrap();
+        migrate_to(&mut conn, &MIGRATIONS[..6]).unwrap();
         assert_eq!(version(&conn), 6);
         let colors: Vec<String> = conn
             .prepare("SELECT colors FROM printings WHERE id LIKE 'caso-%' ORDER BY id")
@@ -233,7 +262,7 @@ mod tests {
 
         // Repetida, não muda nada.
         conn.pragma_update(None, "user_version", 5).unwrap();
-        migrate_to(&mut conn, &MIGRATIONS).unwrap();
+        migrate_to(&mut conn, &MIGRATIONS[..6]).unwrap();
         assert_eq!(rows(&conn, &tables), after);
 
         // Com as cores de antes de volta, o banco é o mesmo: nada mais mudou.

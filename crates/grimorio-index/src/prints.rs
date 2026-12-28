@@ -41,6 +41,14 @@ const BORROWED: [(&str, &[&str]); 10] = [
     ("ugin", &["ktk", "frf"]),
 ];
 
+/// Os baralhos do campeonato mundial, de `wc97` a `wc04`: carta de borda dourada que repete o
+/// número e o total da original. O número no Scryfall é o dela, depois das iniciais do jogador:
+/// `wc02 cr139sb` traz "139/350". Conferido em vinte imagens em 27/12/2026.
+fn is_championship(code: &str) -> bool {
+    let year = code.strip_prefix("wc");
+    year.is_some_and(|year| year.len() == 2 && year.bytes().all(|digit| digit.is_ascii_digit()))
+}
+
 /// O que uma impressão traz no rodapé.
 enum Footer<'a> {
     /// O tipo, como vai no arquivo, o código e o número.
@@ -242,12 +250,31 @@ impl Prints {
                 None => Footer::Unknown,
             };
         }
+        if is_championship(code)
+            && let Some((original, number)) = self.original(number, row)
+        {
+            // Não é promo nem The List: a promessa de que não há nenhuma não a tira.
+            return Footer::Of(0, original, number);
+        }
         match origin {
             Some((origin, number)) => Footer::Of(2, self.parent(origin), digits(number)),
             None if OLD_FOOTERS.contains(&code) => Footer::Unknown,
             None if row.is_promo => Footer::Of(1, self.parent(code), digits(number)),
             None => Footer::Of(0, code, digits(number)),
         }
+    }
+
+    /// A edição e o número da carta que esta do campeonato repete: a mais nova que já tinha saído.
+    fn original<'a>(&'a self, number: &str, row: &Row) -> Option<(&'a str, String)> {
+        let start = number.find(|c: char| c.is_ascii_digit())?;
+        let number = digits(&number[start..]);
+        let same = self.sets.keys().filter_map(|set| {
+            let langs = self.rows.get(&(set.clone(), number.clone()))?;
+            let own = langs.values().find(|own| own.oracle_id == row.oracle_id)?;
+            let is_older = !own.is_promo && own.released_at <= row.released_at;
+            is_older.then_some((&*own.released_at, &**set))
+        });
+        same.max().map(|(_, set)| (set, number))
     }
 
     /// A edição de que esta é a de promos, ou ela mesma.

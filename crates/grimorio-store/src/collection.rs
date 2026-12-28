@@ -1,6 +1,8 @@
 //! Casos de uso da coleção. O contrato de cada um está em
 //! `grimorio_core::collection::CollectionStore`.
 
+mod batch;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -223,7 +225,7 @@ impl Store {
     pub fn clear_collection(&mut self, place: &Place) -> Outcome<CollectionWritten> {
         self.write(|tx| {
             let (filter, location) = filter(tx, place)?;
-            let removed = tx
+            let removed: Vec<CollectionCardId> = tx
                 .prepare_cached(&format!(
                     "UPDATE collection AS c SET deleted_at = {NOW}
                      WHERE c.deleted_at IS NULL AND {filter} RETURNING id"
@@ -236,6 +238,9 @@ impl Store {
                     }
                 })
                 .map_err(failed)?;
+            if !removed.is_empty() {
+                batch::disturb_gone(tx)?;
+            }
             Touched {
                 removed,
                 ..Touched::default()
@@ -392,6 +397,11 @@ impl Store {
         let written = self.write(|tx| {
             if !are_as_left(tx, &lines)? {
                 return Err(StoreError::CannotUndo);
+            }
+            // O conteúdo é o mesmo, mas a leva pode ter trocado as cópias no meio: não se sabe quais
+            // delas o desfazer leva ou devolve.
+            if batch::has_copies(tx)? {
+                batch::disturb_all(tx, &lines.keys().collect::<Vec<_>>())?;
             }
             let mut touched = Touched::default();
             // Todas saem antes de a primeira voltar, como em `write_lines`.
@@ -751,6 +761,10 @@ struct Touched {
     locations: BTreeSet<LocationId>,
     /// As linhas como eram, só na gravação que se desfaz. `None` na que nasceu nela.
     before: Option<BTreeMap<CollectionCardId, Before>>,
+    /// Quem grava é a leva, que sabe que cópias são dela.
+    by_batch: bool,
+    /// Se alguma leva tem cópias na coleção, depois da primeira vez que se quis saber.
+    has_batches: Option<bool>,
 }
 
 /// Uma linha antes da gravação.
@@ -871,7 +885,30 @@ impl Touched {
         Ok(())
     }
 
-    /// Zero tira a linha, que guarda a quantidade que tinha.
+    /// Marca as cartas de leva desta linha, se ela vai ficar com menos cópias por outro caminho.
+    fn disturb(&mut self, conn: &Connection, id: &CollectionCardId, quantity: u32) -> Outcome<()> {
+        if self.by_batch {
+            return Ok(());
+        }
+        let has_batches = match self.has_batches {
+            Some(known) => known,
+            None => *self.has_batches.insert(batch::has_copies(conn)?),
+        };
+        if !has_batches {
+            return Ok(());
+        }
+        let is_less: bool = conn
+            .prepare_cached("SELECT quantity > ?2 FROM collection WHERE id = ?1")
+            .and_then(|mut select| select.query_row(params![id.0, quantity], |row| row.get(0)))
+            .map_err(failed)?;
+        if is_less {
+            batch::disturb(conn, id)?;
+        }
+        Ok(())
+    }
+
+    /// Zero tira a linha, que guarda a quantidade que tinha. Todo caminho que tira ou separa
+    /// cópias passa por aqui, menos `clear_collection`.
     fn set_quantity(
         &mut self,
         conn: &Connection,
@@ -879,6 +916,7 @@ impl Touched {
         quantity: u32,
     ) -> Outcome<()> {
         self.remember(conn, id)?;
+        self.disturb(conn, id, quantity)?;
         if quantity == 0 {
             remove(conn, TABLE, &id.0)?;
             self.removed.push(id.clone());

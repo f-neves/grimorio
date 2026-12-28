@@ -18,8 +18,8 @@ use std::thread;
 use std::time::Instant;
 
 use grimorio_core::scan::{
-    CardNo, CardReading, Decision, FrameText, Limits, Outcome, PATIENCE_MS, Print, PrintKind,
-    ScanIndex, ScanMode, TextLine, Why,
+    CardNo, CardReading, Decision, FrameText, Limits, Moment, Outcome, PATIENCE_MS, Print,
+    PrintKind, ScanIndex, ScanMode, TextLine, Why,
 };
 use grimorio_store::{CardFolder, PrintFile};
 use rusqlite::{Connection, OpenFlags};
@@ -68,6 +68,8 @@ struct Text {
     number: String,
     /// Só de 2014 a 2022, e antes disso.
     total: Option<String>,
+    /// O índice sabe o total. Senão, o de cima é inventado.
+    has_total: bool,
     /// Vazio antes de 2014.
     code: String,
     lang: &'static str,
@@ -93,6 +95,7 @@ impl Text {
                 format!("{digits:0>3}")
             },
             total: (!has_four).then(|| format!("{total:0>3}")),
+            has_total: print.printed_total.is_some(),
             code: if date >= WITH_CODE {
                 print.printed_set.to_uppercase()
             } else {
@@ -166,14 +169,22 @@ enum Damage {
     OtherInTheMiddle,
     NameOfOther,
     NameOfOtherPrint,
+    OtherPrintTwice,
+    OtherPrintAfterNumber,
+    OtherPrintAfterSlash,
+    OtherPrintAfterCutTotal,
     Token,
     TokenWithoutLetter,
     TokenWithoutFooter,
+    NameOnly,
+    Bare,
+    BareChanged,
+    BareTwoChanged,
 }
 
 use Damage as D;
 
-const DAMAGES: [(Damage, &str); 42] = [
+const DAMAGES: [(Damage, &str); 50] = [
     (D::None, "nenhum"),
     (D::NumberChanged, "número: um sinal trocado"),
     (D::NumberLost, "número: um sinal perdido"),
@@ -240,9 +251,29 @@ const DAMAGES: [(Damage, &str); 42] = [
         D::NameOfOtherPrint,
         "nome de um quadro, rodapé de outra impressão da carta no seguinte",
     ),
+    (
+        D::OtherPrintTwice,
+        "rodapé certo sem o nome, e outra impressão da carta em dois quadros",
+    ),
+    (
+        D::OtherPrintAfterNumber,
+        "só os algarismos do número, e outra impressão da carta em dois quadros",
+    ),
+    (
+        D::OtherPrintAfterSlash,
+        "número sem o total, e outra impressão da carta em dois quadros",
+    ),
+    (
+        D::OtherPrintAfterCutTotal,
+        "total sem o último algarismo, e outra impressão da carta em dois quadros",
+    ),
     (D::Token, "ficha igual à carta"),
     (D::TokenWithoutLetter, "ficha igual à carta, sem o T"),
     (D::TokenWithoutFooter, "ficha igual à carta, sem o rodapé"),
+    (D::NameOnly, "só o nome"),
+    (D::Bare, "três algarismos sozinhos"),
+    (D::BareChanged, "três algarismos sozinhos: um trocado"),
+    (D::BareTwoChanged, "três algarismos sozinhos: dois trocados"),
 ];
 
 /// O que está na câmera.
@@ -480,6 +511,22 @@ fn shots(
             (right.name.clone(), Vec::new()),
             (String::new(), vec![sister?.lines()]),
         ],
+        D::OtherPrintTwice => {
+            let sister = shot(sister?);
+            let own = (String::new(), vec![right.lines()]);
+            vec![own, sister.clone(), sister]
+        }
+        D::OtherPrintAfterNumber | D::OtherPrintAfterSlash | D::OtherPrintAfterCutTotal => {
+            let sister = shot(sister?);
+            let text = match (damage, &right.total) {
+                (D::OtherPrintAfterNumber, _) => right.number.clone(),
+                (D::OtherPrintAfterSlash, Some(_)) => format!("{}/", right.number),
+                (_, Some(total)) => format!("{}/{}", right.number, cut(total, false, 1)),
+                (_, None) => return None,
+            };
+            let own = (right.name.clone(), vec![vec![text]]);
+            vec![own, sister.clone(), sister]
+        }
         D::Token => vec![shot(&with(&|text| text.rarity = 'T'))],
         D::TokenWithoutLetter => {
             let gone = |line: String| line.replace(" T", "").replace("T ", "");
@@ -488,7 +535,20 @@ fn shots(
             all[0] = gone(all[0].clone());
             lines(all)
         }
-        D::TokenWithoutFooter => vec![(right.name.clone(), Vec::new())],
+        D::TokenWithoutFooter | D::NameOnly => vec![(right.name.clone(), Vec::new())],
+        D::Bare | D::BareChanged | D::BareTwoChanged => {
+            // Só onde a edição não traz total, de 2014 a 2022.
+            let is_bare = !right.has_total && right.total.is_some() && !right.code.is_empty();
+            if !is_bare || right.number.len() != 3 {
+                return None;
+            }
+            let number = match damage {
+                D::BareChanged => changed(&right.number, DIGITS, dice),
+                D::BareTwoChanged => two_changed(&right.number, dice),
+                _ => right.number.clone(),
+            };
+            lines(vec![right.lines()[1].clone(), number])
+        }
     })
 }
 
@@ -508,7 +568,7 @@ fn frame(seq: u64, (name, crops): &Shot) -> FrameText {
     };
     FrameText {
         seq,
-        at_ms: 1_000 + seq,
+        at_ms: 1_000 + 200 * seq,
         name: vec![line(name, 0.05)],
         footers: crops.iter().map(crop).collect(),
     }
@@ -521,6 +581,8 @@ struct Tally {
     asked_without: u32,
     silent: u32,
     wrong: u32,
+    /// Entrou errado em alguma das ordens dos quadros.
+    early: u32,
     examples: Vec<String>,
 }
 
@@ -535,12 +597,28 @@ impl Tally {
         self.asked_without += other.asked_without;
         self.silent += other.silent;
         self.wrong += other.wrong;
+        self.early += other.early;
         self.examples.extend(other.examples);
         self.examples.truncate(EXAMPLES);
     }
 }
 
-type Tallies = BTreeMap<(bool, Damage), Tally>;
+type Tallies = BTreeMap<(Way, Damage), Tally>;
+
+/// O modo, e a promessa.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Way {
+    Printing,
+    /// Com a promessa de que não há promo nem The List. Elas ficam de fora do ensaio.
+    Promised,
+    Name,
+}
+
+const WAYS: [(Way, &str); 3] = [
+    (Way::Printing, "Modo da impressão"),
+    (Way::Promised, "Modo da impressão, com a promessa"),
+    (Way::Name, "Modo do nome"),
+];
 
 /// Por que se pergunta sem estrago nenhum, e quantas impressões de cada época.
 type Reasons = BTreeMap<String, [u32; 3]>;
@@ -556,9 +634,6 @@ fn reason(print: &Print, decision: &Decision, index: &PrintFile) -> Result<&'sta
     if matches!(decision.outcome, Outcome::Enter(_)) {
         return Ok("entrou");
     }
-    if era(print) == 0 {
-        return Ok("o rodapé não traz o código da edição");
-    }
     Ok(match decision.why {
         Why::TwinPrintings => {
             let twins = index.at(&print.printed_set, &print.printed_number)?;
@@ -570,6 +645,7 @@ fn reason(print: &Print, decision: &Decision, index: &PrintFile) -> Result<&'sta
                 (false, false) => "mesmo rodapé: outra versão comum",
             }
         }
+        Why::TwinFinishes => "só falta dizer se é foil",
         Why::NearPrinting => "outra impressão da carta a um sinal",
         Why::TokenFooter => "ficha igual",
         Why::SeveralCards => "nome de mais de uma carta",
@@ -620,21 +696,37 @@ fn rehearse(
                 let Some(shots) = shots(&right, &other, sister.as_ref(), damage, &mut dice) else {
                     continue;
                 };
-                let mut reading = CardReading::default();
-                for (seq, shot) in (0..).zip(&shots) {
-                    reading.push(&frame(seq, shot), index);
+                // A primeira ordem é a dos quadros.
+                let mut by_order = Vec::new();
+                for order in orders(shots.len()) {
+                    by_order.push(answers(index, damage, &shots, &order)?);
                 }
-                for mode in [ScanMode::Printing, ScanMode::Name] {
-                    let decision = decide(&reading, index, mode, false)?;
-                    let tally = all.entry((mode == ScanMode::Name, damage)).or_default();
-                    count(tally, &decision, damage.truth(), print, &shots);
-                    if (mode, damage) == (ScanMode::Printing, D::None) {
+                for (at, (way, _)) in WAYS.into_iter().enumerate() {
+                    if way == Way::Promised && print.kind != PrintKind::Regular {
+                        continue;
+                    }
+                    let tally = all.entry((way, damage)).or_default();
+                    let mut is_early = false;
+                    for (place, answers) in by_order.iter().enumerate() {
+                        let mut one = Tally::default();
+                        if let Some(decision) = &answers[at] {
+                            count(&mut one, decision, damage.truth(), print, &shots);
+                        }
+                        is_early |= one.wrong > 0;
+                        if place == 0 {
+                            tally.join(one);
+                        }
+                    }
+                    tally.early += u32::from(is_early);
+                    if (way, damage) == (Way::Printing, D::None) {
                         let mut add = |reason: &str| {
                             reasons.entry(reason.to_owned()).or_default()[era(print)] += 1;
                         };
-                        add(reason(print, &decision, index)?);
-                        let promised = decide(&reading, index, mode, true)?;
-                        if matches!(promised.outcome, Outcome::Enter(_)) {
+                        if let Some(decision) = &by_order[0][0] {
+                            add(reason(print, decision, index)?);
+                        }
+                        let promised = by_order[0][1].as_ref();
+                        if promised.is_some_and(|one| matches!(one.outcome, Outcome::Enter(_))) {
                             add(PROMISED);
                         }
                     }
@@ -645,23 +737,90 @@ fn rehearse(
     Ok((all, reasons))
 }
 
+/// O quadro mostra outra carta, ou outra impressão da carta?
+fn is_other(damage: Damage, at: usize) -> bool {
+    match damage {
+        D::OtherInTheMiddle | D::NameOfOther | D::NameOfOtherPrint => at == 1,
+        D::OtherPrintTwice
+        | D::OtherPrintAfterNumber
+        | D::OtherPrintAfterSlash
+        | D::OtherPrintAfterCutTotal => at > 0,
+        _ => false,
+    }
+}
+
+/// A primeira resposta final de cada modo, com os quadros nesta ordem. Como na câmera, ela
+/// encerra a leitura; sem ela, vale a do fim da espera. `None` se veio antes de se ver a
+/// carta: a resposta é então a da outra.
+fn answers(
+    index: &PrintFile,
+    damage: Damage,
+    shots: &[Shot],
+    order: &[usize],
+) -> Result<Vec<Option<Decision>>, Failure> {
+    let mut reading = CardReading::default();
+    let mut has_own = false;
+    let mut all = vec![None; WAYS.len()];
+    for (seq, at) in (0..).zip(order) {
+        let frame = frame(seq, &shots[*at]);
+        reading.push(&frame, index);
+        has_own |= !is_other(damage, *at);
+        for (answer, (way, _)) in all.iter_mut().zip(WAYS) {
+            if answer.is_none() {
+                let decision = decide(&reading, index, way, frame.at_ms)?;
+                *answer = decision.is_final.then(|| has_own.then_some(decision));
+            }
+        }
+    }
+    let end = all
+        .into_iter()
+        .zip(WAYS)
+        .map(|(answer, (way, _))| match answer {
+            Some(answer) => Ok(answer),
+            None => decide(&reading, index, way, 10_000).map(Some),
+        });
+    end.collect()
+}
+
+fn orders(length: usize) -> Vec<Vec<usize>> {
+    let Some(last) = length.checked_sub(1) else {
+        return vec![Vec::new()];
+    };
+    let mut all = Vec::new();
+    for order in orders(last) {
+        for at in (0..length).rev() {
+            let mut order = order.clone();
+            order.insert(at, last);
+            all.push(order);
+        }
+    }
+    all
+}
+
 /// Não é motivo: conta as que entrariam com a promessa.
 const PROMISED: &str = "(entrariam, com a promessa de que na pilha não há promo nem The List)";
 
-/// Depois da espera: a resposta que a pessoa vê.
 fn decide(
     reading: &CardReading,
     index: &PrintFile,
-    mode: ScanMode,
-    no_promos: bool,
+    way: Way,
+    ms: u64,
 ) -> Result<Decision, Failure> {
     let limits = Limits {
-        mode,
+        mode: if way == Way::Name {
+            ScanMode::Name
+        } else {
+            ScanMode::Printing
+        },
         set: None,
-        no_promos,
+        no_promos: way == Way::Promised,
+        finish: None,
         patience_ms: PATIENCE_MS,
     };
-    Ok(reading.decide(10_000, index, &limits, &[])?)
+    // Índice do dia: o que o velho erra não se vê aqui.
+    let today = index.updated_at();
+    let now = Moment { ms, today };
+    Ok(reading.decide(now, index, &limits, &[])?)
 }
 
 fn count(tally: &mut Tally, decision: &Decision, truth: Truth, right: &Print, shots: &[Shot]) {
@@ -676,6 +835,7 @@ fn count(tally: &mut Tally, decision: &Decision, truth: Truth, right: &Print, sh
         ),
         Outcome::EnterCard(card) => (card.card == right.card, Some((&card.name, "", ""))),
         Outcome::AskPrint { prints, .. } => (prints.iter().any(is_right), None),
+        Outcome::AskFinish { prints } => (prints.iter().any(is_right), None),
         Outcome::AskCard { cards, .. } => (cards.iter().any(|card| card.card == right.card), None),
         Outcome::NoAnswer => {
             tally.silent += 1;
@@ -734,26 +894,27 @@ fn percent(part: u32, whole: u32) -> String {
 }
 
 fn show(all: &Tallies) {
-    for (is_name, title) in [(false, "Modo da impressão"), (true, "Modo do nome")] {
+    for (way, title) in WAYS {
         println!("\n## {title}\n");
         println!(
-            "| Estrago | Ensaios | Entrou certo | Perguntou, com a certa | Perguntou, sem a certa | Sem resposta | Entrou errado |"
+            "| Estrago | Ensaios | Entrou certo | Perguntou, com a certa | Perguntou, sem a certa | Sem resposta | Entrou errado | Errado em alguma ordem |"
         );
-        println!("|---|---|---|---|---|---|---|");
+        println!("|---|---|---|---|---|---|---|---|");
         let tallies = DAMAGES.iter().filter_map(|(damage, label)| {
-            let tally = all.get(&(is_name, *damage))?;
+            let tally = all.get(&(way, *damage))?;
             Some((label, tally))
         });
         for (label, tally) in tallies.clone() {
             let whole = tally.total();
             println!(
-                "| {label} | {whole} | {} | {} | {} | {} | {} ({}) |",
+                "| {label} | {whole} | {} | {} | {} | {} | {} ({}) | {} |",
                 percent(tally.right, whole),
                 percent(tally.asked, whole),
                 percent(tally.asked_without, whole),
                 percent(tally.silent, whole),
                 percent(tally.wrong, whole),
                 tally.wrong,
+                tally.early,
             );
         }
         println!();

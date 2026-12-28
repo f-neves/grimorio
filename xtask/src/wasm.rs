@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 /// marca de digital. E a 1.889.160 com as etiquetas: criar, mudar, apagar, pôr e tirar em várias
 /// linhas do deck e da coleção. Com o desfazer da coleção e a mudança em parte das cópias, foi de
 /// 1.922.877 a 1.974.323: guardar o que cada gravação mudou, conferir o que a tela devolve e pôr
-/// as linhas de volta.
+/// as linhas de volta. E a 2.042.388 com a leva da câmera: cinco pedidos, a carta gravada com a
+/// coleção, e a conferência das cópias que a pessoa tirou por outro caminho.
 ///
 /// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que
 /// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome. A lista
@@ -78,9 +79,9 @@ const MAX_BYTES: [(&str, u64); 12] = [
     ("page-split-data", 477_000),
     ("page-split-deck", 345_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 162_000),
+    ("page-split-scan", 236_000),
     ("page", 826_000),
-    ("store-worker", 2_014_000),
+    ("store-worker", 2_084_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
@@ -89,7 +90,7 @@ const MAX_BYTES: [(&str, u64); 12] = [
 /// pedaço dela, que só se baixa ao abri-la. E a 2.781.851 com a fila de perguntas, todas as edições
 /// da carta e a lista da leva: 158.167 no mesmo pedaço.
 /// A do site foi a 2.709.653 com a escolha da edição no fim da importação, toda no `split-data`.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_764_000), ("page", 2_838_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_764_000), ("page", 2_915_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.

@@ -47,7 +47,7 @@ use grimorio_core::{
     storage::{Reply, StoreAccess, StoreError, StoreStatus, TakeOver},
     tags::TagEdit,
 };
-use grimorio_ui::{Advice, CollectionStores, Stores};
+use grimorio_ui::{Advice, CollectionStores, LoadCards, Stores};
 use leptos::{
     ev::Custom,
     prelude::{set_timeout, window, window_event_listener},
@@ -230,6 +230,10 @@ pub(crate) fn stores(advice: Advice) -> Stores {
     };
     let backups: Rc<dyn BackupStore> = Rc::new(backup::MemoryBackup::new(decks.clone()));
     let cards = access.clone();
+    let searches: LoadCards = Rc::new(move || {
+        let cards: Rc<dyn CardSearch> = Rc::new(search::MemorySearch::new(cards.clone()));
+        Box::pin(async move { Some(cards) })
+    });
     Stores {
         decks: Rc::new(decks),
         collection: {
@@ -246,11 +250,8 @@ pub(crate) fn stores(advice: Advice) -> Stores {
             let backups = backups.clone();
             Box::pin(async move { Some(backups) })
         }),
-        cards: Rc::new(move || {
-            let cards: Rc<dyn CardSearch> = Rc::new(search::MemorySearch::new(cards.clone()));
-            Box::pin(async move { Some(cards) })
-        }),
-        scan: Some(scan::stores(access.clone())),
+        scan: Some(scan::stores(access.clone(), Rc::clone(&searches))),
+        cards: searches,
         access: Rc::new(Access(access)),
         // Nem há arquivo a importar: a coleção daqui já vem pronta.
         imports: Rc::new(|| Box::pin(async { None })),

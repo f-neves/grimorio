@@ -1,11 +1,12 @@
 use grimorio_core::{
-    csv::CardFinish,
+    collection::LocationId,
+    csv::{CardCondition, CardFinish},
     scan::{CardNo, Decision, Outcome, Print, PrintKind, PrintLang, ReadLang, Why},
     storage::StoreError,
 };
 
 use super::{Batch, Block, choices};
-use crate::scan::{Asked, CardState, Kept, KeptBatch, KeptCard, Out};
+use crate::scan::{Asked, CardState, Defaults, Entered, Kept, KeptBatch, KeptCard, Out};
 
 fn print(name: &str, number: &str) -> Print {
     Print {
@@ -56,6 +57,8 @@ fn opened() -> Batch {
     let mut batch = Batch::default();
     batch.load(KeptBatch {
         id: "leva".to_owned(),
+        defaults: Defaults::default(),
+        is_place_lost: false,
         cards: Vec::new(),
     });
     batch
@@ -83,9 +86,10 @@ fn pick(batch: &mut Batch, no: u64, at: usize) {
     let options = batch
         .get(no)
         .and_then(|entry| entry.question())
-        .map(choices);
+        .map(|question| choices(question, &Defaults::default()));
     let chosen = options.and_then(|options| options.into_iter().nth(at));
-    batch.pick(no, chosen.expect("a opção"));
+    let is_finish = asked(batch, no) == Some(&Asked::Finish);
+    batch.pick(no, chosen.expect("a opção"), is_finish);
 }
 
 #[test]
@@ -383,7 +387,7 @@ fn a_correction_keeps_the_copies_and_what_was_read() {
         other.print = print("Raposa", "149");
         other
     });
-    batch.pick(1, other.expect("a edição"));
+    batch.pick(1, other.expect("a edição"), false);
     let ask = batch.next_write(1).expect("o pedido");
     assert_eq!(ask.card.copies, 2);
     let auto = ask.card.auto.map(|auto| auto.print.number);
@@ -471,17 +475,17 @@ fn another_edition_asks_the_finish_again() {
         let mut print = print("Raposa", "149");
         print.finishes = finishes.to_vec();
         let question = super::question(Asked::Edition, vec![print]);
-        choices(&question).remove(0)
+        choices(&question, &Defaults::default()).remove(0)
     };
     // A estrela lida vale para a edição que a pessoa escolheu.
-    batch.pick(1, other(&[CardFinish::Nonfoil, CardFinish::Foil]));
+    batch.pick(1, other(&[CardFinish::Nonfoil, CardFinish::Foil]), false);
     assert_eq!(asked(&batch, 1), Some(&Asked::Finish));
     pick(&mut batch, 1, 1);
     let finish = batch.get(1).and_then(|entry| entry.entered());
     assert_eq!(finish.map(|entered| entered.finish), Some(CardFinish::Foil));
     // Sem a comum, não há acabamento que se suponha.
     batch.decide(2, doubt("Coruja"));
-    batch.pick(2, other(&[CardFinish::Foil, CardFinish::Etched]));
+    batch.pick(2, other(&[CardFinish::Foil, CardFinish::Etched]), false);
     assert_eq!(asked(&batch, 2), Some(&Asked::Finish));
 }
 
@@ -511,6 +515,8 @@ fn the_batch_comes_back_from_the_bank_and_counts_on() {
     });
     let kept = KeptBatch {
         id: "leva".to_owned(),
+        defaults: Defaults::default(),
+        is_place_lost: false,
         cards: cards.collect(),
     };
     let mut batch = Batch::default();
@@ -536,4 +542,644 @@ fn a_batch_ends_only_with_everything_answered_and_saved() {
     batch.drop_card(2, Out::Dropped);
     save(&mut batch, 2);
     assert!(batch.can_finish());
+}
+
+fn in_lang(mut decision: Decision, lang: &str) -> Decision {
+    if let Outcome::Enter(print) = &mut decision.outcome {
+        print.langs = ["en", "pt"]
+            .map(|lang| PrintLang {
+                lang: lang.to_owned(),
+                id: Some(lang.to_owned()),
+            })
+            .into();
+    }
+    decision.lang = Some(ReadLang {
+        lang: lang.to_owned(),
+        is_known: true,
+    });
+    decision
+}
+
+#[test]
+fn a_question_the_bank_has_is_not_merged_into_another() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    batch.decide(2, enter("Raposa", "146"));
+    batch.named(3, "Raposa".to_owned());
+    batch.gone(3);
+    save(&mut batch, 3);
+    // Guardada, ela tem de sair do banco também: pergunta por si.
+    assert_eq!(batch.decide(3, enter("Raposa", "146")), Some(3));
+    assert_eq!(asked(&batch, 2), Some(&Asked::Again { times: 1 }));
+    assert_eq!(asked(&batch, 3), Some(&Asked::Again { times: 1 }));
+    // Com o pedido ainda a caminho, também.
+    batch.named(4, "Raposa".to_owned());
+    batch.gone(4);
+    let _ = batch.next_write(4);
+    assert_eq!(batch.decide(4, enter("Raposa", "146")), Some(4));
+    // A que o banco nunca viu se junta à última.
+    assert_eq!(batch.decide(5, enter("Raposa", "146")), Some(4));
+}
+
+#[test]
+fn a_repeat_in_another_language_is_its_own_question() {
+    let mut batch = opened();
+    batch.decide(1, in_lang(enter("Raposa", "146"), "en"));
+    batch.decide(2, in_lang(enter("Raposa", "146"), "en"));
+    assert_eq!(
+        batch.decide(3, in_lang(enter("Raposa", "146"), "pt")),
+        Some(3)
+    );
+    batch.count_again(2, 1);
+    batch.count_again(3, 1);
+    let lang = |no| batch.get(no)?.entered()?.lang.clone();
+    assert_eq!(
+        [lang(2), lang(3)],
+        ["en", "pt"].map(|lang| Some(lang.to_owned()))
+    );
+    // Sem o idioma lido, vale o inglês, que é o que entraria.
+    assert_eq!(batch.decide(5, enter("Coruja", "12")), Some(5));
+    assert_eq!(
+        batch.decide(6, in_lang(enter("Coruja", "12"), "en")),
+        Some(6)
+    );
+    assert_eq!(batch.decide(7, enter("Coruja", "12")), Some(6));
+}
+
+#[test]
+fn nothing_is_settled_with_a_write_on_the_way() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    save(&mut batch, 1);
+    batch.undo(1);
+    let ask = batch.next_write(1).expect("a retirada");
+    batch.redo(1);
+    assert!(batch.get(1).is_some_and(|entry| !entry.is_settled()));
+    assert!(!batch.can_finish());
+    assert!(batch.wrote(1, Ok(Kept::Done { rev: ask.rev + 1 })));
+    assert_eq!(save(&mut batch, 1), [1]);
+    assert!(batch.can_finish());
+}
+
+#[test]
+fn the_permission_to_take_is_for_one_request() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    save(&mut batch, 1);
+    let answers = [
+        Ok(Kept::LineTouched { copies: 5 }),
+        Ok(Kept::LineGone),
+        Err(StoreError::Interrupted),
+        Err(StoreError::NoSpace),
+    ];
+    for answer in answers {
+        batch.undo(1);
+        let ask = batch.next_write(1).expect("a retirada");
+        assert!(!ask.take_anyway);
+        batch.wrote(1, Ok(Kept::LineTouched { copies: 5 }));
+        batch.unblock(1, true);
+        assert!(batch.next_write(1).is_some_and(|ask| ask.take_anyway));
+        batch.wrote(1, answer);
+        batch.unblock(1, false);
+        batch.redo(1);
+        while let Some(ask) = batch.next_write(1) {
+            assert!(!ask.take_anyway);
+            batch.wrote(1, Ok(Kept::Done { rev: ask.rev + 1 }));
+        }
+    }
+    // A que acabou não precisando de pedido nenhum também a gasta.
+    batch.undo(1);
+    let _ = batch.next_write(1);
+    batch.wrote(1, Ok(Kept::LineTouched { copies: 5 }));
+    batch.redo(1);
+    batch.unblock(1, true);
+    assert!(batch.next_write(1).is_none());
+    batch.undo(1);
+    assert!(batch.next_write(1).is_some_and(|ask| !ask.take_anyway));
+}
+
+#[test]
+fn an_old_end_does_not_touch_the_new_batch() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    save(&mut batch, 1);
+    assert_eq!(batch.begin_end().as_deref(), Some("leva"));
+    // Um pedido só, e a falha deixa a leva como estava.
+    assert_eq!(batch.begin_end(), None);
+    assert!(!batch.ended("leva", Err(StoreError::NoSpace)));
+    assert_eq!(batch.end_error(), Some(&StoreError::NoSpace));
+    assert_eq!(batch.count(), 1);
+    assert!(batch.begin_end().is_some());
+    assert!(batch.ended("leva", Ok(())));
+    batch.load(KeptBatch {
+        id: "outra".to_owned(),
+        defaults: Defaults::default(),
+        is_place_lost: false,
+        cards: Vec::new(),
+    });
+    batch.decide(1, enter("Coruja", "12"));
+    assert!(!batch.ended("leva", Ok(())));
+    assert!(is_in(&batch, 1));
+}
+
+#[test]
+fn the_same_edition_chosen_again_still_asks_the_finish() {
+    let mut batch = opened();
+    let mut read = enter("Raposa", "146");
+    read.maybe_foil = true;
+    batch.decide(1, read);
+    assert_eq!(asked(&batch, 1), Some(&Asked::Finish));
+    let same = batch
+        .get(1)
+        .and_then(|entry| Some(entry.choices(entry.question()?)));
+    let same = same
+        .and_then(|same| same.into_iter().next())
+        .expect("a edição");
+    batch.pick(1, same, false);
+    assert_eq!(asked(&batch, 1), Some(&Asked::Finish));
+    pick(&mut batch, 1, 1);
+    let finish = batch
+        .get(1)
+        .and_then(|entry| entry.entered())
+        .map(|one| one.finish);
+    assert_eq!(finish, Some(CardFinish::Foil));
+}
+
+/// Uma leva com estes padrões.
+fn with(change: impl FnOnce(&mut Defaults)) -> Batch {
+    let mut batch = opened();
+    let mut defaults = Defaults::default();
+    change(&mut defaults);
+    batch.set_defaults(&defaults);
+    batch
+}
+
+#[test]
+fn the_defaults_fill_what_the_reader_does_not_know() {
+    let mut batch = with(|defaults| {
+        defaults.location = Some(LocationId("caixa".to_owned()));
+        defaults.condition = CardCondition::HeavilyPlayed;
+        defaults.finish = Some(CardFinish::Foil);
+        defaults.proxy = true;
+    });
+    batch.decide(1, enter("Raposa", "146"));
+    let entered = batch.get(1).and_then(|entry| entry.entered());
+    let entered = entered.expect("a carta");
+    assert_eq!(entered.finish, CardFinish::Foil);
+    assert_eq!(entered.condition, CardCondition::HeavilyPlayed);
+    assert!(entered.proxy);
+    assert_eq!(entered.location, Some(LocationId("caixa".to_owned())));
+    // Mudar vale das próximas em diante, e não para a pergunta que já esperava.
+    batch.decide(2, doubt("Coruja"));
+    batch.set_defaults(&Defaults::default());
+    let options = batch
+        .get(2)
+        .and_then(|entry| Some(entry.choices(entry.question()?)));
+    batch.pick(2, options.expect("as opções").remove(0), false);
+    batch.decide(3, enter("Lobo", "88"));
+    let proxy = [1, 2, 3].map(|no| {
+        let entered = batch.get(no).and_then(|entry| entry.entered());
+        entered.is_some_and(|entered| entered.proxy)
+    });
+    assert_eq!(proxy, [true, true, false]);
+}
+
+#[test]
+fn a_mixed_batch_asks_every_finish() {
+    let mut batch = with(|defaults| defaults.finish = None);
+    batch.decide(1, enter("Raposa", "146"));
+    assert_eq!(asked(&batch, 1), Some(&Asked::Finish));
+    batch.decide(2, doubt("Coruja"));
+    pick(&mut batch, 2, 0);
+    assert_eq!(asked(&batch, 2), Some(&Asked::Finish));
+    // A que só existe de um jeito não tem o que perguntar.
+    let mut only = print("Lobo", "88");
+    only.finishes = vec![CardFinish::Nonfoil];
+    batch.decide(3, decision(Outcome::Enter(Box::new(only))));
+    assert!(is_in(&batch, 3));
+}
+
+#[test]
+fn a_default_language_the_index_lacks_asks_too() {
+    let mut batch = with(|defaults| defaults.lang = "pt".to_owned());
+    batch.decide(1, enter("Raposa", "146"));
+    assert_eq!(asked(&batch, 1), Some(&Asked::Edition));
+}
+
+#[test]
+fn a_lost_place_waits_for_another() {
+    let mut batch = with(|defaults| defaults.location = Some(LocationId("velha".to_owned())));
+    for (reading, name) in [(1, "Raposa"), (2, "Coruja")] {
+        batch.decide(reading, enter(name, "146"));
+        batch.next_write(reading);
+        batch.wrote(reading, Ok(Kept::PlaceLost));
+    }
+    assert_eq!((batch.asking(), batch.question_count()), (Some(1), 2));
+    assert!(batch.next_write(1).is_none());
+    let mut defaults = batch.defaults().clone();
+    defaults.location = Some(LocationId("nova".to_owned()));
+    assert_eq!(batch.set_defaults(&defaults), [1, 2]);
+    assert_eq!(batch.asking(), None);
+    let ask = batch.next_write(1).expect("o pedido");
+    let CardState::In(entered) = ask.card.state else {
+        panic!("era para entrar");
+    };
+    assert_eq!(entered.location, defaults.location);
+}
+
+#[test]
+fn the_promise_does_not_pass_to_the_next_batch() {
+    let batch = with(|defaults| {
+        defaults.no_promos = true;
+        defaults.set = Some("abc".to_owned());
+        defaults.proxy = true;
+    });
+    let next = batch.following();
+    let defaults = next.defaults();
+    assert!(!next.is_loaded() && !defaults.no_promos && defaults.set.is_none());
+    assert!(defaults.proxy);
+}
+
+/// Quantas cópias a leva pede ao todo.
+fn copies(batch: &Batch) -> u32 {
+    batch.entries().iter().map(|entry| entry.copies).sum()
+}
+
+#[test]
+fn among_equals_one_never_asks_if_it_is_the_same() {
+    // Da primeira só o nome chegou, e a decisão dela vem depois da segunda, noutro idioma.
+    let mut batch = opened();
+    batch.named(1, "Raposa".to_owned());
+    batch.decide(2, in_lang(enter("Raposa", "146"), "pt"));
+    assert_eq!(asked(&batch, 2), Some(&Asked::Again { times: 1 }));
+    batch.decide(1, enter("Raposa", "146"));
+    assert!(is_in(&batch, 1));
+    batch.count_again(2, 0);
+    assert_eq!(copies(&batch), 1);
+    // A segunda ainda se lê quando a primeira se decide: é ela que se compara depois.
+    let mut batch = opened();
+    batch.named(1, "Raposa".to_owned());
+    batch.named(2, "Raposa".to_owned());
+    batch.decide(1, enter("Raposa", "146"));
+    assert!(is_in(&batch, 1));
+    batch.decide(2, enter("Raposa", "146"));
+    assert_eq!(asked(&batch, 2), Some(&Asked::Again { times: 1 }));
+    // Com a que entrou depois das duas, as duas podem ser ela.
+    let mut batch = opened();
+    batch.decide(3, enter("Raposa", "146"));
+    batch.decide(2, in_lang(enter("Raposa", "146"), "pt"));
+    batch.decide(1, enter("Raposa", "146"));
+    for no in [1, 2] {
+        assert_eq!(asked(&batch, no), Some(&Asked::Again { times: 1 }), "{no}");
+    }
+}
+
+#[test]
+fn the_repeated_of_a_card_that_was_another_is_the_first() {
+    let mut batch = opened();
+    batch.named(1, "Raposa".to_owned());
+    batch.decide(2, enter("Raposa", "146"));
+    batch.decide(1, enter("Coruja", "12"));
+    assert!(is_in(&batch, 2));
+    assert_eq!(batch.take_freed(), [2]);
+    assert_eq!((copies(&batch), batch.question_count()), (2, 0));
+    // Vista mais vezes, uma é certa, e se pergunta das outras.
+    let mut batch = opened();
+    batch.named(1, "Raposa".to_owned());
+    for reading in [2, 3] {
+        batch.decide(reading, enter("Raposa", "146"));
+    }
+    batch.decide(1, enter("Coruja", "12"));
+    let question = batch.get(2).and_then(|entry| entry.question());
+    let question = question.map(|question| (question.asked.clone(), question.is_first));
+    assert_eq!(question, Some((Asked::Again { times: 2 }, true)));
+}
+
+#[test]
+fn the_edition_chosen_over_an_older_question_still_asks_the_copies() {
+    let foil = |number: &str| {
+        let question = super::question(Asked::Finish, vec![print("Raposa", number)]);
+        choices(&question, &Defaults::default()).remove(1)
+    };
+    let opened_over = || {
+        let mut batch = opened();
+        batch.decide(1, enter("Raposa", "146"));
+        batch.named(2, "Raposa".to_owned());
+        batch.gone(2);
+        save(&mut batch, 2);
+        batch.open_editions(2);
+        batch
+    };
+    let mut batch = opened_over();
+    batch.decide(2, enter("Raposa", "146"));
+    save(&mut batch, 2);
+    assert_eq!(batch.decide(3, enter("Raposa", "146")), Some(2));
+    batch.recall(2);
+    batch.pick(2, foil("149"), true);
+    assert_eq!(asked(&batch, 2), Some(&Asked::Again { times: 2 }));
+    batch.count_again(2, 2);
+    let entered = batch.get(2).and_then(|entry| entry.entered());
+    let entered = entered.map(|entered| (&*entered.print.number, entered.finish));
+    assert_eq!(entered, Some(("149", CardFinish::Foil)));
+    assert_eq!(copies(&batch), 3);
+    // O acabamento em dúvida se pergunta antes, e não cala a das cópias.
+    let mut batch = opened_over();
+    batch.decide(2, enter("Raposa", "146"));
+    let mut both = foil("149");
+    both.print.finishes = vec![CardFinish::Foil, CardFinish::Etched];
+    batch.pick(2, both, false);
+    assert_eq!(asked(&batch, 2), Some(&Asked::Finish));
+    pick(&mut batch, 2, 0);
+    assert_eq!(asked(&batch, 2), Some(&Asked::Again { times: 1 }));
+    // A dúvida que depois de aberta passou a oferecer "É a mesma".
+    let mut batch = opened_over();
+    batch.decide(2, doubt("Raposa"));
+    batch.recall(2);
+    batch.pick(2, foil("149"), true);
+    assert_eq!(asked(&batch, 2), Some(&Asked::Again { times: 1 }));
+    // Quem viu a pergunta e escolheu já respondeu.
+    let mut batch = opened_over();
+    batch.decide(2, doubt("Raposa"));
+    batch.pick(2, foil("149"), true);
+    assert!(is_in(&batch, 2));
+}
+
+#[test]
+fn prints_of_different_cards_have_no_name() {
+    let mut batch = opened();
+    batch.named(1, "Raposa".to_owned());
+    let prints = vec![print("Raposa", "146"), print("Coruja", "12")];
+    let has_more = false;
+    batch.decide(1, decision(Outcome::AskPrint { prints, has_more }));
+    assert_eq!(batch.get(1).map(|entry| entry.name.clone()), Some(None));
+    pick(&mut batch, 1, 1);
+    let name = batch.get(1).and_then(|entry| entry.name.as_deref());
+    assert_eq!(name, Some("Coruja"));
+}
+
+#[test]
+fn a_correction_asks_the_finish_the_edition_does_not_say() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    let to = |finishes: &[CardFinish]| {
+        let mut print = print("Raposa", "149");
+        print.finishes = finishes.to_vec();
+        choices(
+            &super::question(Asked::Edition, vec![print]),
+            &Defaults::default(),
+        )
+        .remove(0)
+    };
+    let (common, foil, etched) = (CardFinish::Nonfoil, CardFinish::Foil, CardFinish::Etched);
+    assert!(batch.needs_finish(1, &to(&[foil, etched])));
+    assert!(!batch.needs_finish(1, &to(&[foil])));
+    assert!(!batch.needs_finish(1, &to(&[common, foil])));
+    // A foil que só existia foil também não diz nada da que tem as duas.
+    batch.pick(1, to(&[foil]), true);
+    assert!(batch.needs_finish(1, &to(&[foil, etched])));
+    assert!(batch.needs_finish(1, &to(&[common, etched])));
+    let mut kept = to(&[common, foil]);
+    kept.finish = foil;
+    assert!(!batch.needs_finish(1, &kept));
+}
+
+#[test]
+fn an_end_without_an_answer_stops_everything() {
+    let ended = || {
+        let mut batch = opened();
+        batch.decide(1, enter("Raposa", "146"));
+        save(&mut batch, 1);
+        batch.begin_end().expect("o fim");
+        batch
+    };
+    let mut batch = ended();
+    assert!(batch.is_ending() && !batch.is_stuck());
+    assert!(!batch.ended("leva", Err(StoreError::Interrupted)));
+    assert!(batch.is_stuck() && batch.is_ending());
+    // Perguntar de novo, e a recusa de agora não diz o que houve antes.
+    assert_eq!(batch.begin_end().as_deref(), Some("leva"));
+    assert_eq!(batch.begin_end(), None);
+    assert!(!batch.ended("leva", Err(StoreError::NoSpace)));
+    assert!(batch.is_stuck());
+    batch.begin_end().expect("de novo");
+    assert!(batch.ended("leva", Ok(())));
+    assert!(!batch.is_stuck() && !batch.is_loaded());
+    // Recusada de primeira, segue aberta.
+    let mut batch = ended();
+    batch.ended("leva", Err(StoreError::NoSpace));
+    assert!(!batch.is_ending() && batch.end_error().is_some());
+}
+
+#[test]
+fn a_batch_ended_elsewhere_says_what_was_not_saved() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    save(&mut batch, 1);
+    batch.decide(2, enter("Coruja", "12"));
+    batch.next_write(2).expect("o pedido");
+    batch.wrote(2, Ok(Kept::Closed));
+    assert!(batch.is_over() && batch.is_stuck());
+    assert_eq!(batch.unsaved(), [Some("Coruja")]);
+    assert_eq!(batch.begin_end(), None);
+}
+
+/// Outros padrões: caixa, SP e proxy.
+fn worn(defaults: &mut Defaults) {
+    defaults.location = Some(LocationId("caixa".to_owned()));
+    defaults.condition = CardCondition::SlightlyPlayed;
+    defaults.proxy = true;
+}
+
+/// Local, condição e proxy.
+fn kept_in(entered: &Entered) -> (Option<&str>, CardCondition, bool) {
+    let location = entered.location.as_ref();
+    let location = location.map(|location| &*location.0);
+    (location, entered.condition, entered.proxy)
+}
+
+/// Fecha e abre: a leva como o banco a tem, com os padrões de agora.
+fn reopened(batch: &Batch) -> Batch {
+    let mut cards = Vec::new();
+    for entry in batch.entries() {
+        let card = entry.stored.clone().expect("gravada");
+        let (no, rev) = (entry.no, entry.rev);
+        cards.push(KeptCard { no, rev, card });
+    }
+    let mut other = Batch::default();
+    other.load(KeptBatch {
+        id: "leva".to_owned(),
+        defaults: Defaults::default(),
+        is_place_lost: false,
+        cards,
+    });
+    other
+}
+
+/// A primeira escolha da edição que se busca para esta carta.
+fn chosen(batch: &Batch, no: u64, print: Print) -> Entered {
+    let question = super::question(Asked::Edition, vec![print]);
+    let entry = batch.get(no).expect("a carta");
+    entry.choices(&question).remove(0)
+}
+
+#[test]
+fn a_correction_changes_only_what_was_asked() {
+    let worn_now = (Some("caixa"), CardCondition::SlightlyPlayed, true);
+    let mut batch = with(worn);
+    batch.decide(1, enter("Raposa", "146"));
+    batch.decide(2, doubt("Coruja"));
+    save(&mut batch, 1);
+    save(&mut batch, 2);
+    batch.set_defaults(&Defaults::default());
+    // Também a pergunta, depois de fechar e abrir.
+    for mut batch in [batch.clone(), reopened(&batch)] {
+        let other = chosen(&batch, 1, print("Raposa", "149"));
+        assert_eq!(kept_in(&other), worn_now);
+        batch.pick(1, other, false);
+        let answer = chosen(&batch, 2, print("Coruja", "149"));
+        assert_eq!(kept_in(&answer), worn_now);
+    }
+}
+
+#[test]
+fn new_defaults_are_for_the_next_cards() {
+    let mut batch = opened();
+    batch.named(1, "Raposa".to_owned());
+    let mut defaults = Defaults::default();
+    worn(&mut defaults);
+    batch.set_defaults(&defaults);
+    batch.decide(1, enter("Raposa", "146"));
+    batch.decide(2, enter("Coruja", "12"));
+    let proxy = [1, 2].map(|no| batch.get(no)?.entered().map(|entered| entered.proxy));
+    assert_eq!(proxy, [Some(false), Some(true)]);
+}
+
+#[test]
+fn the_card_found_by_name_asks_the_finish_too() {
+    let unread = |mut batch: Batch| {
+        batch.decide(1, decision(Outcome::NoAnswer));
+        batch
+    };
+    let mut batch = unread(with(|defaults| defaults.finish = None));
+    let found = chosen(&batch, 1, print("Raposa", "146"));
+    batch.pick(1, found, false);
+    assert_eq!(asked(&batch, 1), Some(&Asked::Finish));
+    // Sem a comum, também com os padrões de sempre.
+    let mut batch = unread(opened());
+    let mut only = print("Raposa", "146");
+    only.finishes = vec![CardFinish::Foil, CardFinish::Etched];
+    let found = chosen(&batch, 1, only);
+    batch.pick(1, found, false);
+    assert_eq!(asked(&batch, 1), Some(&Asked::Finish));
+    let mut batch = unread(opened());
+    let found = chosen(&batch, 1, print("Raposa", "146"));
+    batch.pick(1, found, false);
+    assert!(is_in(&batch, 1));
+}
+
+#[test]
+fn the_finish_of_the_old_card_says_nothing_of_another() {
+    let mut batch = with(|defaults| defaults.finish = None);
+    batch.decide(1, enter("Raposa", "146"));
+    pick(&mut batch, 1, 1);
+    let old = batch.get(1).and_then(|entry| entry.entered());
+    let old = old.expect("a foil");
+    assert!(super::is_of(old, Some("Raposa")) && !super::is_of(old, Some("Coruja")));
+    let mut other = chosen(&batch, 1, print("Coruja", "12"));
+    other.finish = CardFinish::Foil;
+    assert!(batch.needs_finish(1, &other));
+}
+
+#[test]
+fn a_card_changed_by_hand_frees_the_one_that_asked_about_it() {
+    let mut batch = opened();
+    batch.decide(1, doubt("Raposa"));
+    batch.decide(2, enter("Raposa", "146"));
+    assert_eq!(asked(&batch, 2), Some(&Asked::Again { times: 1 }));
+    let other = chosen(&batch, 1, print("Coruja", "12"));
+    batch.pick(1, other, false);
+    assert_eq!(batch.take_freed(), [2]);
+    assert!(is_in(&batch, 1) && is_in(&batch, 2));
+    // Só outra edição não muda a pergunta.
+    let mut batch = opened();
+    batch.decide(1, doubt("Raposa"));
+    batch.decide(2, enter("Raposa", "146"));
+    pick(&mut batch, 1, 1);
+    assert_eq!(asked(&batch, 2), Some(&Asked::Again { times: 1 }));
+}
+
+#[test]
+fn a_repeat_of_a_card_that_was_not_saved_is_the_first() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    batch.decide(2, enter("Raposa", "146"));
+    save(&mut batch, 2);
+    // A 1 não chegou ao banco, e a página recarregou.
+    batch.entries.remove(0);
+    let mut batch = reopened(&batch);
+    assert_eq!(batch.take_freed(), [2]);
+    assert!(is_in(&batch, 2));
+    assert_eq!(copies(&batch), 1);
+}
+
+#[test]
+fn the_same_card_with_two_finish_questions_asks_the_copies() {
+    let mut batch = with(|defaults| defaults.finish = None);
+    for reading in [1, 2] {
+        batch.decide(reading, enter("Raposa", "146"));
+        assert_eq!(asked(&batch, reading), Some(&Asked::Finish));
+    }
+    pick(&mut batch, 1, 0);
+    pick(&mut batch, 2, 0);
+    assert_eq!(asked(&batch, 2), Some(&Asked::Again { times: 1 }));
+    assert_eq!(copies(&batch), 1);
+}
+
+#[test]
+fn only_the_name_read_still_has_the_language_of_the_batch() {
+    let mut batch = opened();
+    let lang = "pt".to_owned();
+    batch.set_defaults(&Defaults {
+        lang: lang.clone(),
+        ..Defaults::default()
+    });
+    batch.named(1, "Raposa".to_owned());
+    batch.gone(1);
+    batch.named(2, "Coruja".to_owned());
+    batch.decide(2, decision(Outcome::NoAnswer));
+    for no in [1, 2] {
+        let question = batch.get(no).and_then(|entry| entry.question());
+        let read = question.map(|question| question.lang.clone());
+        assert_eq!(read, Some(Some(lang.clone())), "{no}");
+    }
+}
+
+#[test]
+fn a_foil_with_its_own_number_is_the_one_saved() {
+    let foil = Print {
+        finishes: vec![CardFinish::Foil],
+        ..print("Martelo", "283★")
+    };
+    // Em português a foil consta na comum, e `print` a traz com os dois acabamentos.
+    let prints = Box::new([print("Martelo", "283"), foil]);
+    for (at, number, finish) in [
+        (0, "283", CardFinish::Nonfoil),
+        (1, "283★", CardFinish::Foil),
+    ] {
+        let mut batch = opened();
+        batch.decide(
+            1,
+            decision(Outcome::AskFinish {
+                prints: prints.clone(),
+            }),
+        );
+        let choices = batch
+            .get(1)
+            .and_then(|entry| Some(entry.choices(entry.question()?)));
+        assert_eq!(choices.map(|choices| choices.len()), Some(2));
+        pick(&mut batch, 1, at);
+        let entered = batch.get(1).and_then(|entry| entry.entered());
+        let entered = entered.map(|one| (&*one.print.number, one.finish));
+        assert_eq!(entered, Some((number, finish)));
+    }
 }
