@@ -290,7 +290,6 @@ const PINNED: usize = 2;
 pub struct CardReading {
     /// A hora do primeiro quadro em que se leu algo.
     start: Option<u64>,
-    has_text: bool,
     /// As cartas de cada nome lido por inteiro.
     exact: BTreeSet<BTreeSet<CardNo>>,
     near: BTreeMap<CardNo, u8>,
@@ -302,8 +301,10 @@ pub struct CardReading {
     names: BTreeMap<u64, BTreeMap<CardNo, BTreeSet<String>>>,
     /// Os textos em que cada carta foi achada e os nomes que serviram, pela [`name_key`].
     texts: BTreeMap<CardNo, BTreeSet<String>>,
-    /// As cartas em cujo nome cada um desses está inteiro, e o tamanho do nome.
+    /// As cartas de cujo nome cada um desses pode ser um pedaço, e quantas letras o nome tem.
     wholes: BTreeMap<String, BTreeMap<CardNo, usize>>,
+    /// Um texto deixou de ser guardado: a leitura já tinha textos demais.
+    has_lost_text: bool,
     /// Os rodapés lidos sem trocar sinal, e em que quadros. O de ficha não conta.
     literal: BTreeMap<(String, String), BTreeSet<u64>>,
     /// Cada leitura diferente de rodapé, e o quadro de cada recorte que a deu.
@@ -341,7 +342,6 @@ impl CardReading {
         let mut lines = frame.name.iter().chain(frame.footers.iter().flatten());
         if lines.any(|line| !line.text.trim().is_empty()) {
             self.start.get_or_insert(frame.at_ms);
-            self.has_text = true;
         }
         for line in &frame.name {
             let found = index.names().find(&line.text);
@@ -430,6 +430,18 @@ impl CardReading {
             let right = self.frames(|footer| footer.total == Some(printed));
             !wrong.is_empty() && right.difference(&wrong).count() < 2
         })
+    }
+
+    /// O número lido pode ser só o total da edição? Três algarismos sozinhos podem ser o que sobrou de
+    /// "123/280".
+    fn is_total(&self, print: &Print) -> bool {
+        print.printed_total.map(|total| total.to_string()).as_ref() == Some(&print.printed_number)
+            && self
+                .frames(|footer| {
+                    let is_marked = footer.total.is_some() || footer.rarity.is_some();
+                    is_marked && literal(footer) == Some(printed(print))
+                })
+                .is_empty()
     }
 
     /// Os quadros que leram, sem trocar sinal, outro código ou outro número.
@@ -772,7 +784,7 @@ impl Answer {
     }
 
     fn nothing(reading: &CardReading) -> Self {
-        let why = if reading.has_text {
+        let why = if reading.start.is_some() {
             Why::UnknownText
         } else {
             Why::NothingRead
@@ -865,9 +877,8 @@ fn by_name(reading: &CardReading, index: &dyn ScanIndex) -> Result<Answer, Store
     let doubt = token_doubt(reading, index, first)?;
     let doubt = doubt.or((!others.is_empty()).then_some((Why::FooterOfAnotherCard, false)));
     let is_only = cards.len() == 1 && (is_exact || reading.beside.is_empty());
-    let wholes = reading.wholes(first);
-    let is_whole = wholes.is_empty() || reading.is_proven(first, &wholes, index)?;
-    if is_only && is_close(first) && doubt.is_none() && is_whole {
+    let is_settled = reading.is_settled(first, index)?;
+    if is_only && is_close(first) && doubt.is_none() && is_settled {
         let why = if is_exact {
             Why::ExactName
         } else {
@@ -876,6 +887,9 @@ fn by_name(reading: &CardReading, index: &dyn ScanIndex) -> Result<Answer, Store
         let card = scan_card(index, first)?;
         return Ok(Answer::new(Outcome::EnterCard(card), why, is_exact));
     }
+    let (wholes, _) = reading.open_wholes(&reading.named(), index)?;
+    let suggested = reading.with_footer(&wholes, index)?;
+    let doubt = doubt.or((!suggested.is_empty()).then_some((Why::FooterOfAnotherCard, false)));
     let why = if let Some((why, _)) = doubt {
         why
     } else if is_exact && reading.named().len() > 1 {
@@ -885,20 +899,18 @@ fn by_name(reading: &CardReading, index: &dyn ScanIndex) -> Result<Answer, Store
     };
     // A do rodapé logo depois da primeira, ou antes, se o nome lido é um pedaço do dela. As vizinhas
     // no fim.
-    let suggested = others.iter().find(|card| wholes.contains(card)).copied();
-    let rest = cards.split_off(1);
+    let mut suggested = suggested.iter().map(|print| print.card);
+    let rest = std::mem::take(&mut cards).into_iter().skip(1);
     let beside = reading.beside.iter().filter(|_| !is_exact).copied();
-    let wholes = wholes.into_iter().filter(|_| !is_whole);
-    for card in others.into_iter().chain(rest).chain(beside).chain(wholes) {
+    let all = suggested.next().into_iter().chain([first]).chain(suggested);
+    let all = all.chain(others).chain(rest).chain(beside).chain(wholes);
+    for card in all {
         if !cards.contains(&card) {
             cards.push(card);
         }
     }
     let has_more = cards.len() > MOST;
     cards.truncate(MOST);
-    if let Some(place) = suggested.and_then(|card| cards.iter().position(|own| *own == card)) {
-        cards[..=place].rotate_right(1);
-    }
     let cards: Result<_, _> = cards
         .into_iter()
         .map(|card| scan_card(index, card))
@@ -1081,16 +1093,7 @@ fn one_footer(
     let is_named = reading.agrees(print.card, &[]);
     let named = reading.named_frames(print, &all, index.names());
     let is_apart = is_named && votes.is_disjoint(&named);
-    // Três algarismos sozinhos que são o total da edição podem ser o que sobrou de "123/280".
-    let is_total = print.printed_total.map(|total| total.to_string()).as_ref()
-        == Some(&print.printed_number)
-        && reading
-            .frames(|footer| {
-                let is_marked = footer.total.is_some() || footer.rarity.is_some();
-                is_marked && literal(footer) == Some(printed(print))
-            })
-            .is_empty();
-    let is_denied = votes.len() <= denials.len() || is_apart || is_total;
+    let is_denied = votes.len() <= denials.len() || is_apart || reading.is_total(print);
     let (read, seqs) = reading.read_others(print, &all);
     if is_denied || !near.is_empty() || !read.is_empty() {
         let why = if !read.is_empty() {

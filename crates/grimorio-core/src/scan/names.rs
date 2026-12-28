@@ -97,8 +97,8 @@ impl NameBook {
         names().any(|(name, cards)| !cards.contains_key(&card) && is_longer(name))
     }
 
-    /// As cartas em cujo nome este está em palavras inteiras, no começo, no meio ou no fim, e de
-    /// quantos bytes é o nome mais curto de cada uma. Percorre todos os nomes.
+    /// As cartas cujo nome começa por este, em qualquer letra, ou o tem em palavras inteiras no meio
+    /// ou no fim, e de quantas letras é o nome mais curto de cada uma. Percorre todos os nomes.
     pub(super) fn wholes(&self, key: &str) -> BTreeMap<CardNo, usize> {
         let mut found = BTreeMap::new();
         if key.chars().count() < SHORTEST {
@@ -109,18 +109,20 @@ impl NameBook {
         while let Some(at) = self.all[from..].find(key).map(|at| from + at) {
             let end = at + key.len();
             from = at + first;
-            if !(self.edges[at] && self.edges[end]) {
+            let start = self.all[..at].rfind('\n').map_or(0, |at| at + 1);
+            // O reflexo não respeita o espaço: "Emberwing" também se lê "Ember".
+            if at != start && !(self.edges[at] && self.edges[end]) {
                 continue;
             }
-            let start = self.all[..at].rfind('\n').map_or(0, |at| at + 1);
             let stop = self.all[end..]
                 .find('\n')
                 .map_or(self.all.len(), |at| end + at);
             let whole = &self.all[start..stop];
             if whole != key {
+                let length = whole.chars().count();
                 for card in self.cards(whole) {
-                    let shortest = found.entry(card).or_insert(whole.len());
-                    *shortest = whole.len().min(*shortest);
+                    let shortest = found.entry(card).or_insert(length);
+                    *shortest = length.min(*shortest);
                 }
             }
         }
@@ -216,14 +218,15 @@ impl NameBook {
     }
 }
 
-/// Em que bytes da [`name_key`] deste nome uma palavra acaba e outra começa. O apóstrofo não separa.
+/// Em que bytes da [`name_key`] deste nome uma palavra acaba e outra começa. O apóstrofo também separa:
+/// "Keeper's Dawn" se lê "Keeper".
 fn edges(name: &str) -> BTreeSet<usize> {
     let mut found = BTreeSet::new();
     let mut at = 0;
     for sign in search_name(name).chars() {
         if sign.is_alphanumeric() || sign == '_' {
             at += sign.len_utf8();
-        } else if !matches!(sign, '\'' | '’') {
+        } else {
             found.insert(at);
         }
     }

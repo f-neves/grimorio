@@ -660,7 +660,8 @@ mod review {
         };
         let near = (Why::NearNames, vec![3, 4]);
         assert_eq!(cards(&[("Alarme", "")]), near);
-        let other = (Why::FooterOfAnotherCard, vec![3, 4]);
+        // "Alarma" pode ser "Alarmar" sem o fim, e o rodapé é dela.
+        let other = (Why::FooterOfAnotherCard, vec![4, 3]);
         assert_eq!(cards(&[("Alarme", "U 0200\nSOA • EN")]), other);
         // O nome exato também, até que mais quadros leiam o rodapé dela.
         let wrong = ("Quiet Harbor", "U 0071\nSOA • EN");
@@ -1502,9 +1503,9 @@ mod codeless {
                 NameBook::new([("War Hammer", CardNo(13), "en"), (other, CardNo(11), "en")]);
             let decision = read(&index, &[("War Hammer", "")], &limits());
             assert_eq!(has_entered(&decision), enters, "{other}");
-            // Em palavras inteiras, nem o número com o total basta: falta o código.
+            // Nem o número com o total basta: falta o código.
             let decision = read(&index, &[("War Hammer", LINE)], &limits());
-            assert_eq!(has_entered(&decision), other != "Big War Hammer", "{other}");
+            assert_eq!(has_entered(&decision), enters, "{other}");
         }
     }
 }
@@ -1517,8 +1518,9 @@ mod parts {
     const WARDEN: u32 = 21;
     const ROAD: u32 = 22;
     const WATCH: u32 = 23;
+    const EMBERWING: u32 = 24;
 
-    /// "Ember" é pedaço de três nomes, e "Emberwing" só começa com as mesmas letras.
+    /// "Ember" é pedaço de quatro nomes, um deles só pelas primeiras letras.
     fn cut() -> Fake {
         let names = [
             ("Ember", EMBER, "en"),
@@ -1526,7 +1528,7 @@ mod parts {
             ("Ember Warden", WARDEN, "en"),
             ("Guarda da Brasa", WARDEN, "pt"),
             ("Old Ember Road", ROAD, "en"),
-            ("Emberwing", 24, "en"),
+            ("Emberwing", EMBERWING, "en"),
             ("Night-Watch", WATCH, "en"),
             ("Wing", 25, "en"),
         ];
@@ -1542,7 +1544,7 @@ mod parts {
                 in_portuguese(print(WARDEN, "soa", "71", 2026)),
                 print(WARDEN, "neo", "12", 2022),
                 print(ROAD, "soa", "80", 2026),
-                print(24, "soa", "90", 2026),
+                print(EMBERWING, "soa", "90", 2026),
                 print(25, "neo", "91", 2022),
                 print(WATCH, "soa", "95", 2026),
             ],
@@ -1592,10 +1594,10 @@ mod parts {
                 for limits in ways() {
                     let decision = read(&index, frames, &limits);
                     assert!(!has_entered(&decision), "{name}: {decision:?}");
-                    let mut expected = vec![EMBER, WARDEN];
-                    if name != "Brasa" {
-                        expected.push(ROAD);
-                    }
+                    let expected = match name {
+                        "Brasa" => vec![EMBER, WARDEN],
+                        _ => vec![EMBER, EMBERWING, WARDEN, ROAD],
+                    };
                     assert_eq!(options(&decision), expected, "{name}");
                     let why = match limits.mode {
                         ScanMode::Name => Why::NearNames,
@@ -1606,7 +1608,7 @@ mod parts {
                 }
             }
         }
-        // "Wing" acaba "Emberwing", e não é uma palavra dele.
+        // "Wing" acaba "Emberwing", e não é uma palavra dele: por ora entra.
         let [by_name, ..] = ways();
         for name in ["Wing", "Ember Warden", "Night-Watch"] {
             assert!(
@@ -1629,6 +1631,158 @@ mod parts {
         for limits in ways() {
             let decision = read(&index, &[("Ember", "C 149/350\n8ED • EN")], &limits);
             assert!(has_entered(&decision), "{decision:?}");
+        }
+    }
+
+    /// O reflexo não respeita o espaço nem o apóstrofo.
+    #[test]
+    fn a_cut_inside_a_word_asks() {
+        let names = [
+            ("War Hammer", 40, "en"),
+            ("War Hammerfall", 41, "en"),
+            ("Lantern Keeper", 42, "en"),
+            ("Lantern Keeper’s Dawn", 43, "en"),
+            ("Dawn-Bell", 44, "en"),
+            ("Bell", 45, "en"),
+            ("S Dawn", 46, "en"),
+        ];
+        let index = Fake {
+            names: NameBook::new(names.map(|(name, card, lang)| (name, CardNo(card), lang))),
+            prints: (40..47)
+                .map(|card| print(card, "soa", &card.to_string(), 2026))
+                .collect(),
+            updated_at: "2026-12-01T10:00:00+00:00",
+        };
+        // O lido a uma letra da curta também pode ser o começo da maior.
+        for (name, short, whole) in [
+            ("War Hammer", 40, 41),
+            ("War Hammerf", 40, 41),
+            ("War Hamner", 40, 41),
+            ("Lantern Keeper", 42, 43),
+            ("Lantern Keepers", 42, 43),
+            ("Bell", 45, 44),
+            ("’s Dawn", 46, 43),
+        ] {
+            for limits in ways().into_iter().take(3) {
+                let decision = read(&index, &[(name, "")], &limits);
+                assert!(!has_entered(&decision), "{name}: {decision:?}");
+                let options = options(&decision);
+                assert!(
+                    options.contains(&short) && options.contains(&whole),
+                    "{name}: {options:?}"
+                );
+            }
+        }
+    }
+
+    /// O reflexo que erra o número erra igual em todos os quadros: o rodapé certo vale lido uma vez.
+    #[test]
+    fn the_footer_of_the_whole_name_is_not_outvoted() {
+        let mut index = cut();
+        index.prints.push(print(EMBER, "soa", "11", 2026));
+        let right = ("Ember", "U 0071\nSOA • EN");
+        let wrong = ("Ember", "U 0011\nSOA • EN");
+        for limits in ways().into_iter().take(3) {
+            assert!(has_entered(&read(&index, &[wrong; 3], &limits)));
+            for frames in [
+                &[right, wrong, wrong][..],
+                &[wrong, wrong, wrong, wrong, right],
+            ] {
+                let decision = read(&index, frames, &limits);
+                assert!(!has_entered(&decision), "{decision:?}");
+                assert_eq!(options(&decision)[..2], [WARDEN, EMBER]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_name_and_its_footer_come_in_one_frame() {
+        let index = cut();
+        let footer = "C 149/350\n8ED • EN";
+        for limits in ways() {
+            let decision = read(&index, &[("", footer), ("Ember", "")], &limits);
+            assert!(!has_entered(&decision), "{decision:?}");
+            let decision = read(&index, &[("", footer), ("Ember", footer)], &limits);
+            assert!(has_entered(&decision), "{decision:?}");
+        }
+    }
+
+    #[test]
+    fn the_total_of_the_set_proves_nothing() {
+        let mut index = cut();
+        index.prints.push(Print {
+            printed_total: Some(302),
+            ..print(EMBER, "neo", "302", 2022)
+        });
+        for limits in ways().into_iter().take(3) {
+            let decision = read(&index, &[("Ember", "302\nNEO • EN"); 3], &limits);
+            assert!(!has_entered(&decision), "{decision:?}");
+            let decision = read(&index, &[("Ember", "302/302 R\nNEO • EN")], &limits);
+            assert!(has_entered(&decision), "{decision:?}");
+        }
+    }
+
+    #[test]
+    fn the_whole_names_of_every_name_read() {
+        let index = cut();
+        for limits in ways().into_iter().take(3) {
+            let two = |one: &str, other: &str| {
+                let mut lines = frame(0, one, "");
+                lines.name.extend(frame(0, other, "").name);
+                let mut reading = CardReading::default();
+                reading.push(&lines, &index);
+                options(&reading.decide(at(1_500), &index, &limits, &[]).unwrap())
+            };
+            for card in [EMBER, 25, WARDEN, ROAD] {
+                assert!(two("Ember", "Wing").contains(&card), "{card}");
+            }
+            for card in [EMBER, WARDEN, ROAD] {
+                assert!(two("Ember", "Old Ember Road").contains(&card), "{card}");
+            }
+        }
+    }
+
+    /// Sete rodapés de outras cartas não tiram do alto o da carta de nome maior.
+    #[test]
+    fn the_first_option_is_chosen_before_the_list_is_cut() {
+        let mut index = cut();
+        let numbers: Vec<_> = (1..=7).map(|card| format!("{}", 200 + card)).collect();
+        for (card, number) in (1..).zip(&numbers) {
+            index.prints.push(print(card, "soa", number, 2026));
+        }
+        let mut footers: Vec<_> = numbers
+            .iter()
+            .map(|number| format!("U 0{number}\nSOA • EN"))
+            .collect();
+        footers.push("U 0071\nSOA • EN".to_owned());
+        let frames: Vec<_> = footers.iter().map(|footer| ("Ember", &**footer)).collect();
+        for limits in ways().into_iter().take(3) {
+            let options = options(&read(&index, &frames, &limits));
+            assert_eq!(options[0], WARDEN, "{options:?}");
+            assert!(options.contains(&EMBER), "{options:?}");
+        }
+    }
+
+    /// A leitura que juntou lixo demais já não sabe que pedaços leu: pergunta, com rodapé e tudo.
+    #[test]
+    fn too_many_texts_only_ask() {
+        let names = [("Lantern Keeper", CardNo(42), "en")];
+        let index = Fake {
+            names: NameBook::new(names),
+            prints: vec![print(42, "soa", "7", 2026)],
+            updated_at: "2026-12-01T10:00:00+00:00",
+        };
+        let letters = || 'a'..='z';
+        let trash = letters().flat_map(|one| letters().map(move |two| format!("{one}{two}")));
+        let trash: Vec<_> = trash.map(|end| format!("Lantern Keeper{end}")).collect();
+        let good = ("Lantern Keeper", "U 0007\nSOA • EN");
+        for limits in ways().into_iter().take(3) {
+            for (count, enters) in [(100, true), (300, false)] {
+                let trash = trash[..count].iter().map(|name| (&**name, ""));
+                let frames: Vec<_> = [good].into_iter().chain(trash).collect();
+                let decision = read(&index, &frames, &limits);
+                assert_eq!(has_entered(&decision), enters, "{count}: {decision:?}");
+            }
         }
     }
 
