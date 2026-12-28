@@ -249,7 +249,7 @@ fn first(desk: Desk, no: u64, name: &str, asked: &Question) -> AnyView {
     let mut buttons = vec![button(desk, no, Act::Again(1), Some("Somar 1".to_owned()))];
     buttons.extend(postpone(desk, no));
     let text = view! {
-        <p>"Ela ainda não foi gravada. Somo uma cópia?"</p>
+        <p>"Esta ainda não foi gravada. Somo uma cópia? Se for a mesma carta de antes, deixe de fora."</p>
         {place(desk, no)}
     };
     let title = format!("Vi {name}, {print}.");
