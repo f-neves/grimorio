@@ -470,7 +470,7 @@ async function enter(browser, origin, file) {
     },
     async closeAll() {
       for (let left = 6; left && (await run('!!ui.top()')); left -= 1) {
-        await run(`(ui.find('Fechar') ?? ui.find('Cancelar')).click()`);
+        await run(`(ui.find('Fechar') ?? ui.find('Cancelar') ?? ui.find('Voltar'))?.click()`);
         await sleep(400);
       }
       if (await run(`!!document.querySelector('.pick-bar')`)) await run(`ui.press('Cancelar')`);
