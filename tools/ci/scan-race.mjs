@@ -53,14 +53,16 @@ const LOOK = `JSON.stringify({
   batch: JSON.parse(sessionStorage.getItem('leva-gravada') ?? 'null'),
 })`;
 
-/** Guarda os toques que a tela aceitou, com o número da carta, e quando ela soube que a leva acabou. */
+/** Guarda os toques que a tela aceitou, com o número da carta e a opção escolhida, e quando ela
+ * soube que a leva acabou. */
 const TAPS = `{
   const log = console.log;
   console.log = (...said) => {
     const found = /^câmera: (\\d+) (\\w+(?:\\(\\w+\\))?)/.exec(said[0]);
     if (!found) return log(...said);
     const acts = JSON.parse(sessionStorage.getItem('acoes') ?? '[]');
-    acts.push([Number(found[1]), found[2]]);
+    const pick = /^Pick/.test(found[2]) && [/[ {]number: "([^"]*)"/, /\\}, finish: (\\w+)/].map((part) => part.exec(said[0])?.[1]);
+    acts.push([Number(found[1]), found[2], ...(pick ? [pick] : [])]);
     sessionStorage.setItem('acoes', JSON.stringify(acts));
   };
 }`;
@@ -129,9 +131,28 @@ async function race(browser, origin, seed) {
     return copies;
   };
 
-  /** Daqui em diante, estas são as cópias que se sabe. */
+  /** A edição e o acabamento que se escolheram por último, se alguém escolheu. */
+  const chosen = (seen, no) => {
+    const from = known.get(no) ?? { at: before.acts };
+    const own = seen.acts.slice(from.at).filter((one) => one[0] === no);
+    // "Falta" é a edição que não valeu: o acabamento dela se pergunta antes.
+    const picks = own.filter(([, act], at) => act.startsWith('Pick') && own[at + 1]?.[1] !== 'Falta');
+    return picks.at(-1)?.[2] ?? from.pick;
+  };
+
+  /** O que a carta guardada já diz da escolha. A metade que falta, a pergunta ainda faz. */
+  const picked = ({ state }) => {
+    if (state.In) return [state.In.print.number, state.In.finish];
+    return state.Ask?.asked.Again && state.Ask.finish ? [state.Ask.prints[0].number, state.Ask.finish] : undefined;
+  };
+
+  /** Daqui em diante, isto é o que se sabe de cada carta. */
+  const settleCard = (seen, { no, card }) => known.set(no, {
+    at: seen.acts.length, copies: card.state.Ask || card.state === 'Unread' ? 1 : card.copies, isOut: !!card.state.Out, pick: picked(card),
+  });
   const settleCopies = (seen, kept) => {
-    known = new Map(kept.map(({ no, card }) => [no, { at: seen.acts.length, copies: card.state.Ask || card.state === 'Unread' ? 1 : card.copies, isOut: !!card.state.Out }]));
+    known = new Map();
+    for (const one of kept) settleCard(seen, one);
   };
 
   const check = (seen) => {
@@ -193,11 +214,14 @@ async function race(browser, origin, seed) {
     if (!hasBlocks || shown === asks) {
       let total = 0;
       for (const { no, card } of kept) {
-        let copies = card.state.In ? expected(seen, no) : 0;
+        const isOpen = card.state.Ask || card.state === 'Unread';
+        let copies = isOpen ? 0 : expected(seen, no);
         if (copies === null) {
           copies = card.copies;
-          known.set(no, { at: seen.acts.length, copies });
+          settleCard(seen, { no, card });
         }
+        const pick = card.state.In && chosen(seen, no);
+        if (pick) same(`a edição e o acabamento da ${no}, pela escolha`, [card.state.In.print.number, card.state.In.finish], pick);
         same(`as cópias da ${no}, pelas respostas`, card.copies, copies);
         total += copies;
       }
@@ -248,8 +272,9 @@ async function race(browser, origin, seed) {
     const kind = clear || star ? 1 : roll();
     let said = decision({ Enter: card }, more);
     if (kind < 0.12) {
-      said = decision('NoAnswer');
-      Object.assign(read, { lang: null, maybeFoil: false, isNamed: false });
+      // O idioma e a estrela podem se ler sem o nome.
+      said = decision('NoAnswer', { lang, maybe_foil: read.maybeFoil });
+      read.isNamed = false;
     } else if (kind < 0.3 && other) {
       said = decision({ AskPrint: { prints: [card, print(...other, { langs: LANGS })], has_more: false } }, more);
     }

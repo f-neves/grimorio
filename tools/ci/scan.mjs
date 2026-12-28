@@ -801,13 +801,94 @@ const CASES = {
     await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
     await t.says('Esta leva já terminou', '.scan-cannot');
     await t.says('Não ficou gravado: Coruja do Lago.', '.scan-cannot');
-    await shoot(t, 'leva-ja-terminada');
     await t.tap('Recarregar');
     await t.title('Pronto para ler');
     await t.start();
     await t.read({ leu: 1, decisao: enter('Lobo da Neblina', '88') });
     await t.says('✓ Entrou.');
     same('a nova', await t.kept(), { '1 Lobo da Neblina': 1 });
+  },
+
+  async 'sair e voltar enquanto se pergunta de novo se a leva terminou'(open) {
+    const t = await open();
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou.');
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-count')`);
+    await t.until('terminar', `botao('Terminar a leva')`);
+    for (const [key, value] of [['erro', 'Interrupted'], ['entrou', 'close_batch'], ['falha', 'close_batch']]) await t.set(`banco-${key}`, value);
+    await t.tap('Terminar a leva');
+    await t.says('Não sei se a leva terminou', '.scan-cannot');
+    await t.set('banco-espera', '1500');
+    await t.tap('Tentar de novo');
+    await t.says('Perguntando de novo', '.scan-cannot');
+    await t.go('/menus');
+    await t.gone('.scan-page');
+    await t.go('/camera');
+    await t.says('Perguntando de novo', '.scan-cannot');
+    // A resposta chega à tela que está aberta, e é ela que abre a câmera.
+    await t.title('Pronto para ler');
+    await t.gone('.scan-wait');
+    same('a câmera', (await t.asked()).at(-1), 'open');
+    await t.set('banco-espera', '0');
+    await t.foot('Leva · 0');
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Coruja do Lago', '12') });
+    await t.says('✓ Entrou.');
+    same('a nova', await t.kept(), { '1 Coruja do Lago': 1 });
+  },
+
+  async 'a leva terminada por fora não manda passar de novo a que pode ter entrado'(open) {
+    const t = await open();
+    await t.start();
+    for (const [key, value] of [['erro', 'Interrupted'], ['entrou', 'keep'], ['falha', 'keep']]) await t.set(`banco-${key}`, value);
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('Não sei se foi gravada.');
+    await t.run(`sessionStorage.removeItem('leva-gravada')`);
+    await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
+    await t.says('Esta leva já terminou', '.scan-cannot');
+    await t.says('Não ficou gravado: Coruja do Lago. Não sei se Raposa do Vale ficou gravada: confira na coleção antes de passar de novo.', '.scan-cannot');
+    await shoot(t, 'leva-ja-terminada');
+  },
+
+  async 'recarregar não faz a repetida entrar sozinha'(open) {
+    const t = await open();
+    await t.start();
+    await t.read({ leu: 1, decisao: doubt('Raposa do Vale', '146', '149') });
+    await t.title('Raposa do Vale: qual destas?');
+    await t.read({ leu: 2, decisao: enter('Raposa do Vale', '146') });
+    await sleep(SETTLED);
+    await t.quick(`document.querySelectorAll('.scan-option')[1]`);
+    await t.title('Vi Raposa do Vale outra vez.');
+    await t.will('a primeira', t.kept, { '1 Raposa do Vale': 1 });
+    await t.run('globalThis.isOld = true');
+    await t.send('Page.reload');
+    await t.until('a tela nova', `!globalThis.isOld && document.querySelector('.scan-question')`);
+    await t.title('Vi Raposa do Vale, ABC 146.');
+    await t.foot('Leva · 11 pergunta');
+    same('só a primeira', await t.kept(), { '1 Raposa do Vale': 1 });
+    await shoot(t, 'a-primeira-ao-recarregar');
+    await t.tap('Somar 1');
+    await t.will('as duas', t.kept, { '1 Raposa do Vale': 1, '2 Raposa do Vale': 1 });
+    await t.will('nenhuma pergunta', t.asks, []);
+  },
+
+  async 'o idioma e a estrela lidos valem para a carta achada pela busca'(open) {
+    const langs = ['en', 'pt'].map((lang) => ({ lang, id: 'x' }));
+    const t = await open({ storage: { 'leitor-edicoes': JSON.stringify([print('Shock', '156', { langs })]) } });
+    await t.start();
+    await t.read({ leu: 1, decisao: decision('NoAnswer', { lang: LANG, maybe_foil: true }) });
+    await t.tap('Buscar pelo nome');
+    await t.type('shock');
+    await t.pickFound('Shock');
+    await t.until('a edição', `document.querySelectorAll('.scan-option').length === 1`);
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-option')`);
+    await t.title('Shock, ABC 156');
+    same('nada entrou', await t.kept(), {});
+    await t.tap('Foil');
+    await t.says('✓ Entrou. ABC 156 · 2009 · foil · português');
   },
 
   async 'a edição escolhida não cala a pergunta das cópias'(open) {
