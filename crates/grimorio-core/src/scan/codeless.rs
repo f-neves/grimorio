@@ -37,12 +37,16 @@ pub(super) fn answer(
         return Ok(None);
     }
     let all = index.printings(card)?;
-    if let Some(answer) = by_number(reading, index, limits, &all) {
-        return Ok(Some(answer));
+    let by_number = by_number(reading, index, limits, &all);
+    let is_waiting = |answer: &Answer| answer.why == Why::NeedsAnotherFrame;
+    if by_number.as_ref().is_some_and(|answer| !is_waiting(answer)) {
+        return Ok(by_number);
     }
     let is_fresh = age_in_days(index.updated_at(), today)
         .is_some_and(|days| (-1..=OLDEST_DAYS).contains(&days));
-    Ok(only_printing(reading, index, limits, card, &all).filter(|_| is_fresh))
+    // O rodapé certo num quadro só não tira da impressão única o que o nome já lhe dava.
+    let only = only_printing(reading, index, limits, card, &all).filter(|_| is_fresh);
+    Ok(only.or(by_number))
 }
 
 /// Nome, número e total, quando só uma impressão da carta tem aquele número.

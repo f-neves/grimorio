@@ -1228,6 +1228,11 @@ mod codeless {
             let decision = read(&index(FRESH), &[("War Hammer", footer)], &limits());
             assert!(!has_entered(&decision), "{footer}: {decision:?}");
         }
+        // O rodapé dela, num quadro só, não a faz perguntar.
+        let frames = [("War Hammer", ""), ("War Hammer", "149/350")];
+        let decision = read(&index(FRESH), &frames, &limits());
+        assert_eq!(decision.why, Why::OnlyPrinting);
+        assert!(has_entered(&decision) && !decision.is_final);
         // Só com o nome exato.
         assert!(!has_entered(&read(
             &index(FRESH),
