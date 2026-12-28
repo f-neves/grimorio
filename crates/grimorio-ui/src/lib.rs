@@ -62,8 +62,8 @@ use leptos_router::{
 use open_deck::OpenDecks;
 use over_limit::{OverLimitDialog, OverLimitNotice};
 pub use scan::{
-    Area, Asked, BatchCard, BatchKeeper, CardReader, CardState, Entered, Keep, Kept, KeptBatch,
-    KeptCard, Out, Question, ReaderEvent, ReaderStatus, ScanStores, StatusReply,
+    Area, Asked, BatchCard, BatchKeeper, CardReader, CardState, Defaults, Entered, Keep, Kept,
+    KeptBatch, KeptCard, Out, Question, ReaderEvent, ReaderStatus, ScanStores, StatusReply,
 };
 use shell::{Menus, Pending, ScreenHeader, Sidebar};
 use waiting::{Waiting, WaitingNotice};
