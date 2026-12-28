@@ -106,6 +106,10 @@ fn OpenDialog(
     let on_close = move |event: ev::Event| {
         let reopened = node.get_untracked().is_some_and(|dialog| dialog.open());
         if is_own(&event) && !reopened {
+            // A presa volta: o navegador não a pode fechar.
+            if let Some(dialog) = node.get_untracked().filter(|_| modal.is_held()) {
+                modal.show(dialog);
+            }
             modal.close();
         }
     };
