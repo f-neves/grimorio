@@ -8,10 +8,10 @@ use leptos::prelude::*;
 
 use super::{
     Asked, Entered, Out, Question,
-    batch::{Block, ENGLISH, copy_counts, every_finish, is_of, other_finishes},
+    batch::{Block, Copies, ENGLISH, Seen, copy_counts, every_finish, is_of, other_finishes},
     hunt::hunt,
-    steady::{Act, moved, steady, steady_button},
-    view::{Desk, code, finish_name, lang_name, year},
+    steady::{Act, aim, moved, steady, steady_button},
+    view::{Desk, code, detail, finish_name, lang_name, year},
 };
 use crate::images::{SMALL, card_image};
 
@@ -37,19 +37,29 @@ pub(super) struct Shown {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum What {
-    /// Com `true`, ela pode ser a vizinha outra vez.
-    Ask(Question, bool),
+    /// Com as que ela pode ser outra vez, se pode.
+    Ask(Question, Option<Seen>),
+    Copies(Box<Copies>),
     /// Com `true`, o que se quer é corrigir, e não tirar.
     Block(Block, bool),
     /// Com o idioma lido, que passa para a edição escolhida, e o que já entrou.
     Wide(Wide, Option<String>, Option<Box<Entered>>),
     /// A busca pelo nome.
     Hunt,
+    /// A carta mudou com as edições ou a busca abertas: o que se escolhesse era para a de antes.
+    Changed,
 }
 
 pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
     Memo::new(move |_| {
         let batch = desk.batch.read();
+        if let Some(no) = desk.changed_under(&batch) {
+            return Some(Shown {
+                no,
+                name: batch.get(no)?.name.clone(),
+                what: What::Changed,
+            });
+        }
         if let Some(wide) = desk.wide.get() {
             let entry = batch.get(wide.no)?;
             // O da carta, e não o da edição de antes, que pode não existir nele.
@@ -67,13 +77,23 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
                 what: What::Hunt,
             });
         }
-        let entry = batch.get(batch.asking()?)?;
+        let asking = batch.asking()?;
+        if let Some(copies) = batch.copies_asked(asking) {
+            // A primeira das que se respondem juntas dá o nome à pergunta.
+            let entry = batch.get(copies.seen.first()?.0)?;
+            return Some(Shown {
+                no: entry.no,
+                name: entry.name.clone(),
+                what: What::Copies(Box::new(copies)),
+            });
+        }
+        let entry = batch.get(asking)?;
         let what = match (entry.block, entry.question()) {
             (Some(block), _) => What::Block(block, entry.copies > 0),
             (None, question) => {
                 let question = question?.clone();
-                let is_repeated = question.repeats > 0 && batch.is_repeated(entry.no);
-                What::Ask(question, is_repeated)
+                let repeated = batch.repeated(entry.no);
+                What::Ask(question, repeated)
             }
         };
         Some(Shown {
@@ -86,7 +106,7 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
 
 /// Um botão da pergunta. Ele vive o que ela vive.
 fn button(desk: Desk, no: u64, act: Act, label: Option<String>) -> AnyView {
-    let offer = Memo::new(move |_| Some((no, act.clone())));
+    let offer = Memo::new(move |_| Some(aim(no, act.clone())));
     match label {
         Some(label) => steady(
             "button outline",
@@ -149,14 +169,13 @@ pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
     let Shown { no, name, what } = shown;
     match what {
         What::Hunt => hunt(desk, no),
+        What::Changed => changed(desk, no, name),
+        What::Copies(copies) => again(desk, no, name, &copies),
         What::Block(block, is_fix) => blocked(desk, no, name, block, is_fix),
         What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_deref()),
-        What::Ask(asked, is_repeated) => match asked.asked {
-            Asked::Again => again(desk, no, name, &asked, is_repeated),
+        What::Ask(asked, repeated) => match asked.asked {
             Asked::Finish => finish(desk, no, name, &asked),
-            Asked::Edition | Asked::Token => {
-                edition(desk, no, name.as_deref(), &asked, is_repeated)
-            }
+            Asked::Edition | Asked::Token => edition(desk, no, name.as_deref(), &asked, repeated),
         },
     }
 }
@@ -205,14 +224,21 @@ fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block, is_fix: bool
     )
 }
 
-fn again(
-    desk: Desk,
-    no: u64,
-    name: Option<String>,
-    asked: &Question,
-    is_repeated: bool,
-) -> AnyView {
-    let times = asked.repeats;
+fn changed(desk: Desk, no: u64, name: Option<String>) -> AnyView {
+    let text = view! { <p>"O que se sabe dela mudou enquanto você escolhia. Volte e veja como ela está agora."</p> };
+    let title = format!("{} mudou", named(name));
+    let buttons = vec![button(desk, no, Act::Back, None)];
+    frame(title, text.into_any(), ().into_any(), buttons)
+}
+
+fn again(desk: Desk, no: u64, name: Option<String>, asked: &Copies) -> AnyView {
+    let Copies {
+        seen,
+        entered,
+        is_repeated,
+        is_inside,
+    } = asked;
+    let times = u32::try_from(seen.len()).unwrap_or(u32::MAX);
     let name = named(name);
     if !is_repeated && times == 1 {
         return first(desk, no, &name, asked);
@@ -228,18 +254,24 @@ fn again(
         )
     };
     let label = |copies| match copies {
+        1 if times == 1 && *is_inside => Some("É outra cópia".to_owned()),
         _ if times == 1 => None,
         0 => Some("Nenhuma".to_owned()),
         copies => Some(format!("{copies}")),
     };
     let counts = copy_counts(times).into_iter();
-    let buttons = counts.map(|copies| button(desk, no, Act::Again(copies), label(copies)));
+    let buttons =
+        counts.map(|copies| button(desk, no, Act::Copies(seen.clone(), copies), label(copies)));
     let buttons = buttons.collect();
+    let place_note =
+        is_inside.then(|| view! { <p>"Já está na coleção. Se for a mesma carta, eu a tiro."</p> });
     // Noutro idioma, costuma ser outra.
-    let lang = asked.lang.as_deref().filter(|lang| *lang != ENGLISH);
+    let lang = entered.lang.as_deref().filter(|lang| *lang != ENGLISH);
     let lang = lang.map(|lang| view! { <p>{format!("Esta é em {}.", lang_name(lang))}</p> });
     let text = view! {
+        <p>{detail(entered)}</p>
         {lang}
+        {place_note}
         <p>{ask}</p>
         {place(desk, no)}
         <p class="scan-place">"Pode seguir com a próxima: esta pergunta espera."</p>
@@ -248,20 +280,26 @@ fn again(
 }
 
 /// Perguntava se era a de antes, e a de antes não está mais na leva.
-fn first(desk: Desk, no: u64, name: &str, asked: &Question) -> AnyView {
-    let print = asked.prints.first().map_or_default(code);
+fn first(desk: Desk, no: u64, name: &str, asked: &Copies) -> AnyView {
     let label = |copies| match copies {
         0 => "Nenhuma".to_owned(),
         copies => format!("Somar {copies}"),
     };
     let counts = copy_counts(1).into_iter();
-    let buttons = counts.map(|copies| button(desk, no, Act::Again(copies), Some(label(copies))));
+    let buttons = counts.map(|copies| {
+        button(
+            desk,
+            no,
+            Act::Copies(asked.seen.clone(), copies),
+            Some(label(copies)),
+        )
+    });
     let buttons = buttons.chain([later(desk, no)]).collect();
     let text = view! {
         <p>"Esta ainda não foi gravada. Somo uma cópia? Se for a mesma carta de antes, toque em Nenhuma."</p>
         {place(desk, no)}
     };
-    let title = format!("Vi {name}, {print}.");
+    let title = format!("Vi {name}, {}.", code(&asked.entered.print));
     frame(title, text.into_any(), ().into_any(), buttons)
 }
 
@@ -319,7 +357,7 @@ fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyVie
 fn later(desk: Desk, no: u64) -> AnyView {
     let later = Memo::new(move |_| {
         let has_more = desk.batch.read().question_count() > 1;
-        has_more.then_some((no, Act::Later))
+        has_more.then(|| aim(no, Act::Later))
     });
     steady_button("button outline", later, Signal::stored(None), desk.run())
 }
@@ -337,7 +375,7 @@ fn edition(
     no: u64,
     name: Option<&str>,
     asked: &Question,
-    is_repeated: bool,
+    repeated: Option<Seen>,
 ) -> AnyView {
     let choices = desk.choices(no, asked);
     let title = match (name, choices.is_empty()) {
@@ -361,8 +399,9 @@ fn edition(
     if asked.asked == Asked::Token {
         buttons.push(button(desk, no, Act::Drop(Out::Token), None));
     }
-    if is_repeated {
-        buttons.push(button(desk, no, Act::Drop(Out::Same), None));
+    if let Some(seen) = repeated {
+        let label = Some("É a mesma carta".to_owned());
+        buttons.push(button(desk, no, Act::Copies(seen, 0), label));
     }
     buttons.extend(postpone(desk, no));
     let text = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
@@ -422,9 +461,6 @@ fn every_print(
                 asked: Asked::Edition,
                 prints,
                 lang,
-                maybe_foil: false,
-                finish: None,
-                repeats: 0,
             };
             let mut choices = desk.choices(no, &asked);
             // Trocar a edição não troca o acabamento, se a outra também saiu nele.
@@ -531,7 +567,7 @@ fn options(
             "scan-option"
         };
         let act = Act::Pick(Box::new(entered));
-        let offer = Memo::new(move |_| Some((no, act.clone())));
+        let offer = Memo::new(move |_| Some(aim(no, act.clone())));
         view! { <li>{steady(class, offer, Signal::stored(None), desk.run(), inside.into_any())}</li> }
     };
     view! {

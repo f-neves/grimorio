@@ -148,8 +148,6 @@ pub enum Asked {
     Finish,
     /// É uma ficha, ou uma destas?
     Token,
-    /// Quantas cópias são, se ela pode ser a vizinha outra vez.
-    Again,
 }
 
 /// Uma pergunta sobre uma carta.
@@ -159,22 +157,11 @@ pub struct Question {
     /// As opções, a mais provável primeiro. Vazia se só o nome se leu.
     pub prints: Vec<Print>,
     pub lang: Option<String>,
-    /// Leu-se a estrela de foil.
-    pub maybe_foil: bool,
-    /// O acabamento que já se sabe. Sem ele, vale o mais provável.
-    #[serde(default)]
-    pub finish: Option<CardFinish>,
-    /// Quantas vezes ela passou ao lado de uma igual, sem a pessoa dizer quantas cópias são. Zero
-    /// se não há o que dizer.
-    #[serde(default)]
-    pub repeats: u32,
 }
 
 /// Por que uma carta que passou não vai para a coleção.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Out {
-    /// Era a mesma de antes.
-    Same,
     Token,
     /// A pessoa deixou de lado.
     Dropped,
@@ -186,6 +173,11 @@ pub enum CardState {
     /// Nem o nome se leu.
     Unread,
     Ask(Question),
+    /// Já se sabe qual é, e pode ser uma da leva outra vez: só entra com a resposta da pessoa.
+    Twin(Box<Entered>),
+    /// É a mesma carta da primeira de [`BatchCard::against`]. Guarda como estava, para perguntar de
+    /// novo se a outra não ficar na leva.
+    Same(Box<CardState>),
     Out(Out),
     In(Box<Entered>),
 }
@@ -219,6 +211,10 @@ pub struct BatchCard {
     pub auto: Option<Box<Entered>>,
     /// Quantas cópias ela põe na coleção ao todo.
     pub copies: u32,
+    /// As leituras com que a pessoa já a comparou, pelo número. A que entrou é outra cópia que não
+    /// essas; a que é a mesma, é a mesma da primeira delas.
+    #[serde(default)]
+    pub against: Vec<u64>,
     /// Os padrões de quando ela passou. É com eles que se responde e se corrige depois.
     pub defaults: Defaults,
 }

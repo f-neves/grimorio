@@ -1,8 +1,6 @@
 //! O que vale para as próximas cartas da leva: para onde vão, em que estado e o que a pessoa
 //! garante sobre a pilha.
 
-use std::rc::Rc;
-
 use grimorio_core::{
     csv::{CardCondition, CardFinish},
     storage::StoreError,
@@ -16,6 +14,7 @@ use super::{
 };
 use crate::{
     add_card::{CONDITIONS, picker},
+    failure::is_unsure,
     parts::{Button, ButtonKind},
     shell::ScreenHeader,
 };
@@ -176,10 +175,8 @@ fn save(desk: Desk, defaults: Defaults, trouble: RwSignal<Option<StoreError>>) {
         let answer = answer.await;
         // A leva vale mesmo com a tela fechada.
         let batch = desk.batch;
-        let freed = batch.try_update(|batch| batch.answered_defaults(&id, &defaults, &answer));
-        for no in freed.unwrap_or_default() {
-            desk.send(no, Rc::clone(&keeper));
-        }
+        batch.try_update(|batch| batch.answered_defaults(&id, &defaults, &answer));
+        desk.send(&keeper);
         if answer == Err(StoreError::NotFound) {
             // O local foi excluído agora mesmo.
             desk.load_places();
@@ -208,6 +205,9 @@ pub(super) fn terms(desk: Desk) -> AnyView {
             (_, Some(wrong)) => wrong.to_owned(),
             (Some(StoreError::NotFound), _) => {
                 "Não gravei: esse local acabou de ser excluído. Escolha outro.".to_owned()
+            }
+            (Some(error), _) if is_unsure(error) => {
+                "Não sei se gravei. Volte e veja na faixa o que ficou valendo.".to_owned()
             }
             (Some(error), _) => format!("Não gravei. {}", desk.access.explain(error)),
             (None, None) => {
