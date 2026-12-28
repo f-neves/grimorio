@@ -154,12 +154,19 @@ async function race(browser, origin, seed) {
     return picks.at(-1)?.[2] ?? from.pick;
   };
 
-  /** A pessoa disse que esta é outra cópia? Escolher a edição com "É a mesma carta" ao lado também diz, e corrigir a que já entrou. */
+  /** A pessoa disse que esta é outra cópia? Escolher a edição com "É a mesma carta" ao lado também diz. */
   const isAnswered = (seen, no) => {
     const from = known.get(no);
     if (from?.isAnswered) return true;
     const own = seen.acts.slice(from?.at ?? before.acts).filter((one) => one[0] === no);
-    return own.some(([, act, , sawSame]) => act.startsWith('Again') || sawSame) || own.some(([, act], at) => act.startsWith('Pick') && own.slice(0, at).some((one) => one[1] === 'Fix'));
+    return own.some(([, act, , sawSame]) => act.startsWith('Again') || sawSame);
+  };
+
+  /** A pessoa corrigiu a que já tinha entrado? */
+  const isFixed = (seen, no) => {
+    const own = seen.acts.slice(known.get(no)?.at ?? before.acts).filter((one) => one[0] === no);
+    const fix = own.findIndex(([, act]) => act === 'Fix');
+    return fix >= 0 && own.slice(fix).some(([, act]) => act.startsWith('Pick'));
   };
 
   /** As duas podem ser a mesma carta, pelo que o leitor disse e pelo que se escolheu. */
@@ -175,9 +182,12 @@ async function race(browser, origin, seed) {
     for (const { no, card } of [...kept, ...missing].sort((one, other) => one.no - other.no)) {
       const read = cards.get(no);
       const entered = card.state.In;
-      const keys = [...(read?.keys ?? []), ...(entered ? [key(entered.print)] : [])];
-      if (card.state.Out === 'Same' || (!card.name && !keys.length)) continue;
-      run.push({ no, name: card.name, keys, isIn: !!entered && card.copies > 0 && !isAnswered(seen, no) });
+      // Quem corrigiu disse qual ela é: só o que se leu dela ainda pede resposta.
+      const isRight = isFixed(seen, no);
+      const keys = [...(read?.keys ?? []), ...(entered && !isRight ? [key(entered.print)] : [])];
+      const name = isRight && read ? read.name : card.name;
+      if (card.state.Out === 'Same' || (!name && !keys.length)) continue;
+      run.push({ no, name, keys, isIn: !!entered && card.copies > 0 && !isAnswered(seen, no) });
     }
     for (const [at, now] of run.entries()) {
       if (!now.isIn) continue;
