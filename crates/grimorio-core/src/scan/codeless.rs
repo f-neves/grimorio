@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::proof::FRAMES;
 use super::{
     Answer, CardNo, CardReading, FooterReading, Limits, List, Outcome, Print, PrintKind, ScanIndex,
     Why, disagreement, fits, is_near_number, is_token,
@@ -84,13 +85,8 @@ fn by_number(
         let why = disagreement(&seqs, &frames);
         return Some(ask(limits, why, print, &others, all));
     }
-    // Quem mais se leu ganha, e nome e número têm de vir juntos num quadro.
-    let denials = reading.denials(print);
-    let votes: BTreeSet<_> = frames.difference(&denials).copied().collect();
-    if votes.len() <= denials.len()
-        || votes.is_disjoint(&named(print))
-        || reading.denies_total(print)
-    {
+    let proofs = reading.proofs(print, all, index.names());
+    if proofs == 0 || reading.denies_total(print) {
         return None;
     }
 
@@ -105,6 +101,18 @@ fn by_number(
     if !near.is_empty() {
         return Some(ask(limits, Why::NearPrinting, print, &near, all));
     }
+    let is_proven = proofs >= FRAMES;
+    let enter = |print: &Print, by_choice| {
+        if is_proven {
+            enter(print, Why::NumberAndName, true, by_choice)
+        } else {
+            let answer = ask(limits, Why::NeedsAnotherFrame, print, &[], all);
+            Answer {
+                is_final: false,
+                ..answer
+            }
+        }
+    };
     if let Some([common, foil]) = finishes(&left) {
         // Em português a foil não tem número à parte: a comum vale pelos dois acabamentos.
         let own = match limits.finish {
@@ -114,7 +122,7 @@ fn by_number(
             _ => None,
         };
         if let Some(print) = own {
-            return Some(enter(print, Why::NumberAndName, true, false));
+            return Some(enter(print, false));
         }
         let prints = Box::new([common.clone(), foil.clone()]);
         return Some(Answer::new(
@@ -130,7 +138,7 @@ fn by_number(
     }
     let is_twin = |other: &&Print| has_unknown_footer(other) || other.printed_number == *number;
     let by_choice = all.iter().filter(is_twin).count() > 1;
-    Some(enter(print, Why::NumberAndName, true, by_choice))
+    Some(enter(print, by_choice))
 }
 
 /// O rodapé dela é de outra, e o índice não sabe de qual: a reimpressão sem número de origem e a
@@ -215,11 +223,11 @@ fn only_printing(
     let is_denied = (reading.has_code_line && !has_set)
         || reading.has_strange_code
         || !reading.loose.iter().all(is_own);
-    let is_named = !reading.named_frames(print, all, index.names()).is_empty();
+    let is_named = reading.has_exact_name(print, all, index.names());
     if is_denied || !is_named || !reading.footers.iter().all(|(footer, _)| agrees(footer)) {
         return None;
     }
-    if index.names().is_end(card) {
+    if !reading.wholes(card).is_empty() {
         return None;
     }
     // Outro quadro ainda pode ler um rodapé que a desminta.

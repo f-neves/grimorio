@@ -58,7 +58,8 @@ impl CardReading {
         index: &dyn ScanIndex,
     ) -> Result<bool, StoreError> {
         let wholes = self.wholes(card);
-        Ok(!self.has_lost_text && (wholes.is_empty() || self.is_proven(card, &wholes, index)?))
+        Ok(!self.has_lost_text
+            && (wholes.is_empty() || self.is_card_proven(card, &wholes, index)?))
     }
 
     /// As de nome maior de cada carta que o rodapé não prova, uma de cada por vez, e de quantas
@@ -72,7 +73,7 @@ impl CardReading {
         let mut pieces = 0;
         for card in cards.iter().take(MOST) {
             let wholes = self.wholes(*card);
-            if !wholes.is_empty() && !self.is_proven(*card, &wholes, index)? {
+            if !wholes.is_empty() && !self.is_card_proven(*card, &wholes, index)? {
                 pieces += 1;
                 all.extend(wholes.into_iter().enumerate());
             }
@@ -81,44 +82,6 @@ impl CardReading {
         let mut seen = BTreeSet::new();
         let all = all.into_iter().map(|(_, card)| card);
         Ok((all.filter(|card| seen.insert(*card)).collect(), pieces))
-    }
-
-    /// Mais quadros leram, sem trocar sinal, o código e o número de uma impressão desta carta do que
-    /// outro rodapé, um deles com o nome dela, e nenhum leu o de uma de nome maior?
-    fn is_proven(
-        &self,
-        card: CardNo,
-        wholes: &[CardNo],
-        index: &dyn ScanIndex,
-    ) -> Result<bool, StoreError> {
-        let (mut own, mut other) = (BTreeSet::new(), BTreeSet::new());
-        let mut denied: Option<BTreeSet<u64>> = None;
-        for ((set, number), frames) in &self.literal {
-            let prints = index.at(set, number)?;
-            // Uma vez basta: o reflexo que erra o número da carta certa erra igual em todos.
-            if prints.iter().any(|print| wholes.contains(&print.card)) {
-                return Ok(false);
-            }
-            match prints.iter().find(|print| print.card == card) {
-                Some(print) if self.is_total(print) => {}
-                Some(print) => {
-                    own.extend(frames);
-                    let denials = self.denials(print);
-                    denied = Some(match denied {
-                        Some(before) => before.intersection(&denials).copied().collect(),
-                        None => denials,
-                    });
-                }
-                None => other.extend(frames),
-            }
-        }
-        other.extend(denied.unwrap_or_default());
-        let votes: BTreeSet<_> = own.difference(&other).collect();
-        let has_name = |seq: &u64| {
-            let names = self.names.get(seq);
-            names.is_some_and(|cards| cards.contains_key(&card))
-        };
-        Ok(votes.len() > other.len() && votes.into_iter().any(has_name))
     }
 
     /// Destas cartas, as que estão num rodapé lido por inteiro.
@@ -180,7 +143,7 @@ pub(super) fn check(
     };
     let (wholes, pieces) = match card {
         Some(card) => reading.open_wholes(&[card], index)?,
-        None => reading.open_wholes(&named, index)?,
+        None => reading.open_wholes(&reading.read_cards(), index)?,
     };
     if card.is_none() && wholes.is_empty() {
         return Ok(answer);

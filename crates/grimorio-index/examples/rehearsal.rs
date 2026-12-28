@@ -3,7 +3,8 @@
 //!
 //! Mede as regras, e não a câmera: os estragos são inventados e vêm todos na mesma conta. Quanto
 //! o leitor erra de verdade, e como, só as fotos dizem. O texto sai do próprio índice, e por isso
-//! um rodapé errado nele não aparece aqui.
+//! um rodapé errado nele não aparece aqui. Cada sequência de quadros vem duas vezes, com o mesmo
+//! estrago: uma leitura só nunca entra, e o pior erro é o que se repete.
 //!
 //! Uso: `cargo run --release -p grimorio-index --example rehearsal -- <impressões> <pasta dos
 //! nomes> [<uma em cada quantas>]`
@@ -761,7 +762,7 @@ fn answers(
     let mut reading = CardReading::default();
     let mut has_own = false;
     let mut all = vec![None; WAYS.len()];
-    for (seq, at) in (0..).zip(order) {
+    for (seq, at) in (0..).zip(order.iter().chain(order)) {
         let frame = frame(seq, &shots[*at]);
         reading.push(&frame, index);
         has_own |= !is_other(damage, *at);

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::CardNo;
-use crate::text::{name_key, search_name};
+use crate::text::name_key;
 
 /// Os nomes das cartas, inteiros e de cada face, nos idiomas do índice. Fica na memória: o nome
 /// lido com erro se compara com todos.
@@ -15,14 +15,14 @@ pub struct NameBook {
     by_length: BTreeMap<usize, Vec<(u64, Vec<char>)>>,
     /// As chaves em fila, uma por linha, para achar um nome dentro de outro.
     all: String,
-    /// Em que bytes de `all` começa ou acaba uma palavra: a chave não tem os espaços.
-    edges: Vec<bool>,
+    /// As chaves dos nomes que trazem algum de [`SIGNS`], e quais.
+    signed: BTreeSet<(String, &'static str)>,
 }
 
 /// O que um texto pode ser.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NameMatch {
-    /// As cartas com este nome, sem contar caixa, acento nem sinais.
+    /// As cartas com este nome, sem contar caixa, acento nem sinais, fora "&" e "//".
     pub exact: BTreeSet<CardNo>,
     /// As outras de nome parecido, e quantas letras mudam. O nome cortado no fim conta como 2.
     pub near: BTreeMap<CardNo, u8>,
@@ -47,10 +47,10 @@ impl NameBook {
     /// O nome, a carta e o idioma, como em [`super::LANGS`].
     pub fn new<'a>(names: impl IntoIterator<Item = (&'a str, CardNo, &'static str)>) -> Self {
         let mut book = Self::default();
-        let mut words: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
         for (name, card, lang) in names {
             let key = name_key(name);
-            words.entry(key.clone()).or_default().extend(edges(name));
+            let signs = signs_of(name).map(|sign| (key.clone(), sign));
+            book.signed.extend(signs);
             let cards = book.by_key.entry(key).or_default();
             let known = cards.entry(card).or_insert(lang);
             if lang == "en" {
@@ -58,18 +58,11 @@ impl NameBook {
             }
         }
         for key in book.by_key.keys() {
+            book.all.push_str(key);
+            book.all.push('\n');
             let letters: Vec<_> = key.chars().collect();
             let same = book.by_length.entry(letters.len()).or_default();
             same.push((letters_of(&letters), letters));
-        }
-        for (key, edges) in words {
-            let start = book.all.len();
-            book.all.push_str(&key);
-            book.all.push('\n');
-            book.edges.resize(book.all.len(), false);
-            for edge in edges.into_iter().chain([0, key.len()]) {
-                book.edges[start + edge] = true;
-            }
         }
         book
     }
@@ -84,47 +77,42 @@ impl NameBook {
         cards.flat_map(|cards| cards.keys().copied())
     }
 
-    /// Um nome desta carta é o começo ou o fim do nome de outra? "Wildwood Elemental" sem o
-    /// começo é "Wood Elemental". Percorre todos os nomes: só para a carta que já ia entrar.
-    pub(super) fn is_end(&self, card: CardNo) -> bool {
-        let names = || self.by_key.iter();
-        let own = names().filter(|(_, cards)| cards.contains_key(&card));
-        let own: Vec<_> = own.map(|(name, _)| &**name).collect();
-        let is_longer = |name: &str| {
-            own.iter()
-                .any(|own| name.starts_with(own) || name.ends_with(own))
-        };
-        names().any(|(name, cards)| !cards.contains_key(&card) && is_longer(name))
-    }
-
-    /// As cartas cujo nome começa ou acaba por este, em qualquer letra, ou o tem em palavras inteiras
-    /// no meio, e de quantas letras é o nome mais curto de cada uma. Percorre todos os nomes.
+    /// As cartas de cujo nome este pode ser o que sobrou, em qualquer letra: o começo, o fim, o meio,
+    /// ou as duas pontas sem o meio. E de quantas letras é o nome mais curto de cada uma.
     pub(super) fn wholes(&self, key: &str) -> BTreeMap<CardNo, usize> {
         let mut found = BTreeMap::new();
+        let Some(first) = key.chars().next() else {
+            return found;
+        };
         if key.chars().count() < SHORTEST {
             return found;
         }
-        let first = key.chars().next().map_or(1, char::len_utf8);
+        let mut add = |whole: &str| {
+            let length = whole.chars().count();
+            for card in self.cards(whole).filter(|_| whole != key) {
+                let shortest = found.entry(card).or_insert(length);
+                *shortest = length.min(*shortest);
+            }
+        };
         let mut from = 0;
         while let Some(at) = self.all[from..].find(key).map(|at| from + at) {
             let end = at + key.len();
-            from = at + first;
             let start = self.all[..at].rfind('\n').map_or(0, |at| at + 1);
-            let stop = self.all[end..]
-                .find('\n')
-                .map_or(self.all.len(), |at| end + at);
-            // O reflexo não respeita o espaço: "Emberwing" também se lê "Ember", ou "Wing".
-            let is_side = at == start || end == stop;
-            if !(is_side || self.edges[at] && self.edges[end]) {
-                continue;
-            }
-            let whole = &self.all[start..stop];
-            if whole != key {
-                let length = whole.chars().count();
-                for card in self.cards(whole) {
-                    let shortest = found.entry(card).or_insert(length);
-                    *shortest = length.min(*shortest);
-                }
+            let stop = self.all[end..].find('\n');
+            let stop = stop.map_or(self.all.len(), |at| end + at);
+            add(&self.all[start..stop]);
+            from = stop;
+        }
+        // "War Great Hammer" sem o meio é "War Hammer".
+        let same = |one: (u8, u8)| one.0 == one.1;
+        let after = self.by_key.range(key[..first.len_utf8()].to_owned()..);
+        let after = after.map(|(name, _)| name);
+        for name in after.take_while(|name| name.starts_with(first)) {
+            let ahead = name.bytes().zip(key.bytes()).take_while(|one| same(*one));
+            let behind = name.bytes().rev().zip(key.bytes().rev());
+            let behind = behind.take_while(|one| same(*one));
+            if name.len() > key.len() && ahead.count() + behind.count() >= key.len() {
+                add(name);
             }
         }
         found
@@ -137,7 +125,10 @@ impl NameBook {
         if letters.len() < SHORTEST {
             return found;
         }
-        found.exact = self.cards(&key).collect();
+        // "War & Hammer" não é o "War Hammer": o sinal pode ser o que se leu de uma palavra.
+        if signs_of(text).all(|sign| self.signed.contains(&(key.clone(), sign))) {
+            found.exact = self.cards(&key).collect();
+        }
         self.add_keys(&mut found, &key);
         let most = if letters.len() <= 6 { 1 } else { FARTHEST };
         // Do nome exato, as vizinhas entram com qualquer tamanho: é o que faz perguntar.
@@ -154,6 +145,7 @@ impl NameBook {
                 continue;
             };
             let key: String = name.iter().collect();
+            let changed = changed.max(1);
             if is_exact || letters.len().min(name.len()) > EXACT {
                 self.add_near(&mut found, &key, changed);
                 if changed == 1 {
@@ -219,21 +211,11 @@ impl NameBook {
     }
 }
 
-/// Em que bytes da [`name_key`] deste nome uma palavra acaba e outra começa. O apóstrofo também separa:
-/// "Keeper's Dawn" se lê "Keeper".
-fn edges(name: &str) -> BTreeSet<usize> {
-    let mut found = BTreeSet::new();
-    let mut at = 0;
-    for sign in search_name(name).chars() {
-        if sign.is_alphanumeric() || sign == '_' {
-            at += sign.len_utf8();
-        } else {
-            found.insert(at);
-        }
-    }
-    // O nome só de sinais é a própria chave.
-    found.retain(|edge| *edge <= at);
-    found
+/// Os sinais que valem entre as palavras de um nome. Os outros o leitor perde ou inventa.
+const SIGNS: [&str; 2] = ["&", "//"];
+
+fn signs_of(name: &str) -> impl Iterator<Item = &'static str> {
+    SIGNS.into_iter().filter(|sign| name.contains(sign))
 }
 
 /// Um bit para cada letra que o nome tem. Letras diferentes podem cair no mesmo.
