@@ -1502,12 +1502,155 @@ mod codeless {
                 NameBook::new([("War Hammer", CardNo(13), "en"), (other, CardNo(11), "en")]);
             let decision = read(&index, &[("War Hammer", "")], &limits());
             assert_eq!(has_entered(&decision), enters, "{other}");
-            // Com o número e o total, a carta é ela.
-            assert!(has_entered(&read(
-                &index,
-                &[("War Hammer", LINE)],
-                &limits()
-            )));
+            // Em palavras inteiras, nem o número com o total basta: falta o código.
+            let decision = read(&index, &[("War Hammer", LINE)], &limits());
+            assert_eq!(has_entered(&decision), other != "Big War Hammer", "{other}");
+        }
+    }
+}
+
+/// O nome cortado pelo reflexo é o de outra carta, e a leitura não mostra o corte.
+mod parts {
+    use super::*;
+
+    const EMBER: u32 = 20;
+    const WARDEN: u32 = 21;
+    const ROAD: u32 = 22;
+    const WATCH: u32 = 23;
+
+    /// "Ember" é pedaço de três nomes, e "Emberwing" só começa com as mesmas letras.
+    fn cut() -> Fake {
+        let names = [
+            ("Ember", EMBER, "en"),
+            ("Brasa", EMBER, "pt"),
+            ("Ember Warden", WARDEN, "en"),
+            ("Guarda da Brasa", WARDEN, "pt"),
+            ("Old Ember Road", ROAD, "en"),
+            ("Emberwing", 24, "en"),
+            ("Night-Watch", WATCH, "en"),
+            ("Wing", 25, "en"),
+        ];
+        let old = |card, number: &str| Print {
+            released_at: "2003-01-01".to_owned(),
+            printed_total: Some(350),
+            ..print(card, "8ed", number, 2003)
+        };
+        Fake {
+            names: NameBook::new(names.map(|(name, card, lang)| (name, CardNo(card), lang))),
+            prints: vec![
+                in_portuguese(old(EMBER, "149")),
+                in_portuguese(print(WARDEN, "soa", "71", 2026)),
+                print(WARDEN, "neo", "12", 2022),
+                print(ROAD, "soa", "80", 2026),
+                print(24, "soa", "90", 2026),
+                print(25, "neo", "91", 2022),
+                print(WATCH, "soa", "95", 2026),
+            ],
+            updated_at: "2026-12-01T10:00:00+00:00",
+        }
+    }
+
+    fn ways() -> [Limits; 4] {
+        let by_name = Limits {
+            mode: ScanMode::Name,
+            ..limits()
+        };
+        let promised = Limits {
+            no_promos: true,
+            ..limits()
+        };
+        // Só a carta lida saiu na edição travada.
+        let locked = Limits {
+            set: Some("8ed".to_owned()),
+            ..promised.clone()
+        };
+        [by_name, limits(), promised, locked]
+    }
+
+    fn read(index: &Fake, frames: &[(&str, &str)], limits: &Limits) -> Decision {
+        let mut reading = CardReading::default();
+        for (seq, (name, footer)) in (0..).zip(frames) {
+            reading.push(&frame(seq, name, footer), index);
+        }
+        reading.decide(at(1_500), index, limits, &[]).unwrap()
+    }
+
+    fn options(decision: &Decision) -> Vec<u32> {
+        match &decision.outcome {
+            Outcome::AskCard { cards, .. } => cards.iter().map(|card| card.card.0).collect(),
+            Outcome::AskPrint { prints, .. } => prints.iter().map(|print| print.card.0).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_piece_of_another_name_asks() {
+        let index = cut();
+        // O começo, o fim em português, o parecido, e o mesmo reflexo em cinco quadros.
+        for name in ["Ember", "Brasa", "Embar", "EMBER"] {
+            for frames in [&[(name, "")][..], &[(name, ""); 5]] {
+                for limits in ways() {
+                    let decision = read(&index, frames, &limits);
+                    assert!(!has_entered(&decision), "{name}: {decision:?}");
+                    let mut expected = vec![EMBER, WARDEN];
+                    if name != "Brasa" {
+                        expected.push(ROAD);
+                    }
+                    assert_eq!(options(&decision), expected, "{name}");
+                    let why = match limits.mode {
+                        ScanMode::Name => Why::NearNames,
+                        ScanMode::Printing => Why::NoFooter,
+                    };
+                    assert_eq!(decision.why, why, "{name}");
+                    assert!(!decision.is_final, "o rodapé ainda pode provar");
+                }
+            }
+        }
+        // "Wing" acaba "Emberwing", e não é uma palavra dele.
+        let [by_name, ..] = ways();
+        for name in ["Wing", "Ember Warden", "Night-Watch"] {
+            assert!(
+                has_entered(&read(&index, &[(name, "")], &by_name)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_code_and_number_prove_the_short_name() {
+        let index = cut();
+        for footer in ["149/350 C", "C 149", "8ED • EN", "/350", "2003", "149/350"] {
+            for limits in ways() {
+                let decision = read(&index, &[("Ember", footer); 3], &limits);
+                assert!(!has_entered(&decision), "{footer}: {decision:?}");
+                assert!(options(&decision).contains(&WARDEN), "{footer}");
+            }
+        }
+        for limits in ways() {
+            let decision = read(&index, &[("Ember", "C 149/350\n8ED • EN")], &limits);
+            assert!(has_entered(&decision), "{decision:?}");
+        }
+    }
+
+    #[test]
+    fn the_footer_of_the_whole_name_is_the_first_option() {
+        let index = cut();
+        for limits in ways() {
+            let decision = read(&index, &[("Ember", "U 0080\nSOA • EN")], &limits);
+            assert_eq!(decision.why, Why::FooterOfAnotherCard);
+            assert_eq!(options(&decision)[..2], [ROAD, EMBER]);
+        }
+    }
+
+    /// Continua perguntando, com a inteira na frente.
+    #[test]
+    fn the_whole_name_read_once_comes_first() {
+        let index = cut();
+        for limits in ways() {
+            let frames = [("Ember", ""), ("Ember", ""), ("Old Ember Road", "")];
+            let decision = read(&index, &frames, &limits);
+            assert!(!has_entered(&decision), "{decision:?}");
+            assert_eq!(options(&decision)[..2], [ROAD, EMBER]);
         }
     }
 }

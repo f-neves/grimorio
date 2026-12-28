@@ -234,7 +234,13 @@ fn enter(print: &Print, why: Why, is_final: bool, by_choice: bool) -> Answer {
 }
 
 /// A lida, as que fazem perguntar e o resto da carta, da mais nova à mais velha.
-fn ask(limits: &Limits, why: Why, print: &Print, doubts: &[Print], all: &[Print]) -> Answer {
+pub(super) fn ask(
+    limits: &Limits,
+    why: Why,
+    print: &Print,
+    doubts: &[Print],
+    all: &[Print],
+) -> Answer {
     let mut list = List {
         limits,
         read: doubts.to_vec(),

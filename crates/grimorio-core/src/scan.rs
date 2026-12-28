@@ -8,6 +8,7 @@
 mod codeless;
 mod footer;
 mod names;
+mod parts;
 #[cfg(test)]
 mod tests;
 
@@ -299,6 +300,10 @@ pub struct CardReading {
     beside: BTreeSet<CardNo>,
     /// Em cada quadro, as cartas do nome lido e os nomes que serviram.
     names: BTreeMap<u64, BTreeMap<CardNo, BTreeSet<String>>>,
+    /// Os textos em que cada carta foi achada e os nomes que serviram, pela [`name_key`].
+    texts: BTreeMap<CardNo, BTreeSet<String>>,
+    /// As cartas em cujo nome cada um desses está inteiro, e o tamanho do nome.
+    wholes: BTreeMap<String, BTreeMap<CardNo, usize>>,
     /// Os rodapés lidos sem trocar sinal, e em que quadros. O de ficha não conta.
     literal: BTreeMap<(String, String), BTreeSet<u64>>,
     /// Cada leitura diferente de rodapé, e o quadro de cada recorte que a deu.
@@ -345,7 +350,11 @@ impl CardReading {
             }
             self.short.extend(found.short);
             self.beside.extend(found.beside);
+            let text = name_key(&line.text);
             for (card, keys) in found.keys {
+                for key in keys.iter().chain([&text]) {
+                    self.keep_text(card, key, index.names());
+                }
                 let names = self.names.entry(frame.seq).or_default();
                 names.entry(card).or_default().extend(keys);
             }
@@ -687,7 +696,10 @@ impl CardReading {
     ) -> Result<Decision, StoreError> {
         let answer = match limits.mode {
             ScanMode::Name => by_name(self, index)?,
-            ScanMode::Printing => by_footer(self, index, limits, art, now.today)?,
+            ScanMode::Printing => {
+                let answer = by_footer(self, index, limits, art, now.today)?;
+                parts::check(answer, self, index, limits)?
+            }
         };
         let waited = self.start.map(|start| now.ms.saturating_sub(start));
         let is_late = waited.is_some_and(|waited| waited >= limits.patience_ms);
@@ -835,13 +847,16 @@ fn cards_of_other_footers(
 }
 
 /// O nome exato com outra carta a uma letra também pergunta: "Alarma" pode ser "Alarmar" com o
-/// fim comido pelo reflexo. O parecido também, se a carta dele tem vizinha.
+/// fim comido pelo reflexo. O parecido também, se a carta dele tem vizinha. E o que é pedaço do nome
+/// de outra carta, se o rodapé não prova que é esta.
 fn by_name(reading: &CardReading, index: &dyn ScanIndex) -> Result<Answer, StoreError> {
     let is_exact = !reading.exact.is_empty();
     let is_close = |card: CardNo| reading.distance(card).is_some_and(|far| far <= 1);
     let mut cards = reading.cards();
     if is_exact {
         cards.retain(|card| is_close(*card));
+        let whole = reading.read_whole(&cards);
+        cards.sort_by_key(|card| !whole.contains(card));
     }
     let Some(first) = cards.first().copied() else {
         return Ok(Answer::nothing(reading));
@@ -850,7 +865,9 @@ fn by_name(reading: &CardReading, index: &dyn ScanIndex) -> Result<Answer, Store
     let doubt = token_doubt(reading, index, first)?;
     let doubt = doubt.or((!others.is_empty()).then_some((Why::FooterOfAnotherCard, false)));
     let is_only = cards.len() == 1 && (is_exact || reading.beside.is_empty());
-    if is_only && is_close(first) && doubt.is_none() {
+    let wholes = reading.wholes(first);
+    let is_whole = wholes.is_empty() || reading.is_proven(first, index)?;
+    if is_only && is_close(first) && doubt.is_none() && is_whole {
         let why = if is_exact {
             Why::ExactName
         } else {
@@ -866,16 +883,22 @@ fn by_name(reading: &CardReading, index: &dyn ScanIndex) -> Result<Answer, Store
     } else {
         Why::NearNames
     };
-    // A do rodapé logo depois da primeira, e as vizinhas no fim.
+    // A do rodapé logo depois da primeira, ou antes, se o nome lido é um pedaço do dela. As vizinhas
+    // no fim.
+    let suggested = others.iter().find(|card| wholes.contains(card)).copied();
     let rest = cards.split_off(1);
     let beside = reading.beside.iter().filter(|_| !is_exact).copied();
-    for card in others.into_iter().chain(rest).chain(beside) {
+    let wholes = wholes.into_iter().filter(|_| !is_whole);
+    for card in others.into_iter().chain(rest).chain(beside).chain(wholes) {
         if !cards.contains(&card) {
             cards.push(card);
         }
     }
     let has_more = cards.len() > MOST;
     cards.truncate(MOST);
+    if let Some(place) = suggested.and_then(|card| cards.iter().position(|own| *own == card)) {
+        cards[..=place].rotate_right(1);
+    }
     let cards: Result<_, _> = cards
         .into_iter()
         .map(|card| scan_card(index, card))
@@ -1136,6 +1159,8 @@ fn add_likely(
         own.extend(index.printings(*card)?);
     }
     own.sort_by(|one, other| other.released_at.cmp(&one.released_at));
+    let whole = reading.read_whole(&cards);
+    own.sort_by_key(|print| !whole.contains(&print.card));
     if has_promo {
         let promos = own.iter().filter(|print| print.kind == PrintKind::Promo);
         list.add(promos.cloned());

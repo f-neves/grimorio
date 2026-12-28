@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::CardNo;
-use crate::text::name_key;
+use crate::text::{name_key, search_name};
 
 /// Os nomes das cartas, inteiros e de cada face, nos idiomas do índice. Fica na memória: o nome
 /// lido com erro se compara com todos.
@@ -13,6 +13,10 @@ pub struct NameBook {
     by_key: BTreeMap<String, BTreeMap<CardNo, &'static str>>,
     /// As chaves pelo número de letras, e que letras cada uma tem.
     by_length: BTreeMap<usize, Vec<(u64, Vec<char>)>>,
+    /// As chaves em fila, uma por linha, para achar um nome dentro de outro.
+    all: String,
+    /// Em que bytes de `all` começa ou acaba uma palavra: a chave não tem os espaços.
+    edges: Vec<bool>,
 }
 
 /// O que um texto pode ser.
@@ -43,8 +47,11 @@ impl NameBook {
     /// O nome, a carta e o idioma, como em [`super::LANGS`].
     pub fn new<'a>(names: impl IntoIterator<Item = (&'a str, CardNo, &'static str)>) -> Self {
         let mut book = Self::default();
+        let mut words: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
         for (name, card, lang) in names {
-            let cards = book.by_key.entry(name_key(name)).or_default();
+            let key = name_key(name);
+            words.entry(key.clone()).or_default().extend(edges(name));
+            let cards = book.by_key.entry(key).or_default();
             let known = cards.entry(card).or_insert(lang);
             if lang == "en" {
                 *known = lang;
@@ -54,6 +61,15 @@ impl NameBook {
             let letters: Vec<_> = key.chars().collect();
             let same = book.by_length.entry(letters.len()).or_default();
             same.push((letters_of(&letters), letters));
+        }
+        for (key, edges) in words {
+            let start = book.all.len();
+            book.all.push_str(&key);
+            book.all.push('\n');
+            book.edges.resize(book.all.len(), false);
+            for edge in edges.into_iter().chain([0, key.len()]) {
+                book.edges[start + edge] = true;
+            }
         }
         book
     }
@@ -79,6 +95,36 @@ impl NameBook {
                 .any(|own| name.starts_with(own) || name.ends_with(own))
         };
         names().any(|(name, cards)| !cards.contains_key(&card) && is_longer(name))
+    }
+
+    /// As cartas em cujo nome este está em palavras inteiras, no começo, no meio ou no fim, e de
+    /// quantos bytes é o nome mais curto de cada uma. Percorre todos os nomes.
+    pub(super) fn wholes(&self, key: &str) -> BTreeMap<CardNo, usize> {
+        let mut found = BTreeMap::new();
+        if key.chars().count() < SHORTEST {
+            return found;
+        }
+        let first = key.chars().next().map_or(1, char::len_utf8);
+        let mut from = 0;
+        while let Some(at) = self.all[from..].find(key).map(|at| from + at) {
+            let end = at + key.len();
+            from = at + first;
+            if !(self.edges[at] && self.edges[end]) {
+                continue;
+            }
+            let start = self.all[..at].rfind('\n').map_or(0, |at| at + 1);
+            let stop = self.all[end..]
+                .find('\n')
+                .map_or(self.all.len(), |at| end + at);
+            let whole = &self.all[start..stop];
+            if whole != key {
+                for card in self.cards(whole) {
+                    let shortest = found.entry(card).or_insert(whole.len());
+                    *shortest = whole.len().min(*shortest);
+                }
+            }
+        }
+        found
     }
 
     pub fn find(&self, text: &str) -> NameMatch {
@@ -168,6 +214,22 @@ impl NameBook {
             keys.insert(name.to_owned());
         }
     }
+}
+
+/// Em que bytes da [`name_key`] deste nome uma palavra acaba e outra começa. O apóstrofo não separa.
+fn edges(name: &str) -> BTreeSet<usize> {
+    let mut found = BTreeSet::new();
+    let mut at = 0;
+    for sign in search_name(name).chars() {
+        if sign.is_alphanumeric() || sign == '_' {
+            at += sign.len_utf8();
+        } else if !matches!(sign, '\'' | '’') {
+            found.insert(at);
+        }
+    }
+    // O nome só de sinais é a própria chave.
+    found.retain(|edge| *edge <= at);
+    found
 }
 
 /// Um bit para cada letra que o nome tem. Letras diferentes podem cair no mesmo.
