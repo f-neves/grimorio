@@ -766,8 +766,7 @@ fn sure_form(work: Work, rest: Rest, location: Location, is_clear: bool) -> AnyV
             trouble.set("Sair desta janela não cancela: a gravação continua.".to_owned());
         }
     });
-    let is_stuck = move || is_saving.get() && !is_late.get();
-    let run = move |_| {
+    let run = move || {
         if is_saving.get_untracked() || untrack(is_pending) {
             return;
         }
@@ -795,6 +794,23 @@ fn sure_form(work: Work, rest: Rest, location: Location, is_clear: bool) -> AnyV
     } else {
         (warning, "Excluir")
     };
+    view! {
+        {start_at(text, (move || ask(&seen.read())).into_any())}
+        {trouble_line(trouble)}
+        {sure_buttons(work, label, is_saving, is_late, run)}
+    }
+    .into_any()
+}
+
+/// Depois de confirmada, o primeiro botão só fecha a janela, e só se o banco demora.
+fn sure_buttons(
+    work: Work,
+    label: &'static str,
+    is_saving: RwSignal<bool>,
+    is_late: Memo<bool>,
+    run: impl Fn() + 'static,
+) -> AnyView {
+    let is_stuck = move || is_saving.get() && !is_late.get();
     let label = move || {
         if is_saving.get() {
             "Gravando…"
@@ -805,8 +821,6 @@ fn sure_form(work: Work, rest: Rest, location: Location, is_clear: bool) -> AnyV
         }
     };
     view! {
-        {start_at(text, (move || ask(&seen.read())).into_any())}
-        {trouble_line(trouble)}
         <div class="dialog-buttons">
             <button
                 type="button"
@@ -820,7 +834,7 @@ fn sure_form(work: Work, rest: Rest, location: Location, is_clear: bool) -> AnyV
                 type="button"
                 class="button danger"
                 aria-disabled=move || (is_saving.get() || is_pending()).to_string()
-                on:click=run
+                on:click=move |_| run()
             >
                 {label}
             </button>

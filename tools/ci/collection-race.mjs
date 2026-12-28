@@ -753,7 +753,8 @@ const cases = {
     await says('Nada foi mudado');
     await t.must('Excluir');
     // Quem pediu sai da tela, e enquanto não há resposta nada mais se pede.
-    await t.closeAll();
+    await t.until('o banco demora: dá para sair', `ui.press('Fechar')`, 15_000);
+    await t.until('fechou', '!ui.top()');
     await t.place('Caixa A');
     expect('a quantidade não sai', false, await t.sign('Um', 'Uma a mais'));
     await t.release('perdida');
@@ -3105,6 +3106,31 @@ const named = async (t, text) => {
   })()`);
 };
 
+/** Um local só deste caso, com três cartas: os outros casos mudam o nome dos seus. */
+const shelfOf = async (t, name) => {
+  const location = await t.run(`places({ create_location: { name: '${name}' } })`);
+  for (const [card, quantity] of [['Urze', 2], ['Vime', 1]]) {
+    for (const [line, , , id] of JSON.parse(await t.run('inBank()'))) {
+      if (line === card) await t.run(`places(${JSON.stringify({ remove_cards: { cards: [id] } })}, true)`);
+    }
+    await t.run(`places(${JSON.stringify({ add_card: { card: { name: card, quantity, location, finish: 'Nonfoil', condition: 'NearMint', for_trade: false, proxy: false, printing: null } } })})`);
+  }
+  await t.sleep(1000);
+};
+/** O que há neste local, no banco: "Urze 2, Vime 1". */
+const within = async (t, name) => JSON.parse(await t.run('inBank()')).filter(([, , place]) => place === name).map(([card, copies]) => `${card} ${copies}`).sort().join(', ');
+/** Com `CAPTURES`, guarda a janela a 360 e 390 px, com a letra dobrada e no desktop. */
+const pictures = async (t, name) => {
+  if (!process.env.CAPTURES) return;
+  for (const [width, height, mobile, size] of [[360, 740, true, '200%'], [360, 740, true, ''], [1280, 800, false, ''], [390, 844, true, '']]) {
+    await t.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
+    await t.run(`document.documentElement.style.fontSize = '${size}'`);
+    await t.sleep(400);
+    const { data } = await t.send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(process.env.CAPTURES, `${name}-${width}${size && '-letra-2'}.png`), Buffer.from(data, 'base64'));
+  }
+};
+
 /** As janelas dos locais, com o banco que mudou por fora e com o dedo que não parou. */
 const shelving = {
   '"Remover as cartas" diz quantas, tira só as deste local e se desfaz inteira': async (t) => {
@@ -3116,16 +3142,8 @@ const shelving = {
     await t.menu('Caixa B', 'Remover as cartas');
     const asks = await t.run('ui.text(ui.top())');
     expect('quantas', true, asks.includes(`Remover todas as cartas de "Caixa B"? ${copies} carta`));
-    expect('como voltar', true, asks.includes('toque em "Desfazer" antes de sair da tela Coleção'));
-    if (process.env.CAPTURES) {
-      for (const [width, height, mobile, size] of [[360, 740, true, '200%'], [360, 740, true, ''], [1280, 800, false, ''], [390, 844, true, '']]) {
-        await t.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 2 : 1, mobile });
-        await t.run(`document.documentElement.style.fontSize = '${size}'`);
-        await t.sleep(400);
-        const { data } = await t.send('Page.captureScreenshot', { format: 'png' });
-        writeFileSync(join(process.env.CAPTURES, `remover-${width}${size && '-letra-2'}.png`), Buffer.from(data, 'base64'));
-      }
-    }
+    expect('como voltar', true, asks.includes('Dá para desfazer só até a próxima mudança, sem sair da tela Coleção.'));
+    await pictures(t, 'remover');
     await t.must('Cancelar');
     expect('cancelar não tira', before, await all());
     await t.menu('Caixa B', 'Remover as cartas');
@@ -3153,9 +3171,11 @@ const shelving = {
       await t.sleep(900);
       expect(`${gap} ms: a pergunta espera`, true, await t.run(`ui.isOn('Remover')`));
       expect(`${gap} ms: nada saiu`, before, await t.bank());
+      const asked = await t.run('gate.asked');
       await fingers(t, await middleOf(t, `ui.find('Remover')`), 3, gap);
       await t.until('a barra', `!ui.top() && ui.isOn('Desfazer')`, 10_000);
       await t.sleep(900);
+      expect(`${gap} ms: um pedido só`, 1, (await t.run('gate.asked')) - asked);
       expect(`${gap} ms: a tela fica`, '/colecao', await t.run('location.pathname'));
       await t.must('Desfazer');
       await t.settle();
@@ -3463,34 +3483,156 @@ const shelving = {
     await t.until('renomeado', `!ui.top() && ui.find('Menu de Caixa C')`);
     expect('nada se gravou', 'Alfa 1 Caixa C', await t.bank('Alfa'));
   },
-  // O último: a "Caixa B" fica vazia.
-  'remover pergunta de novo se o local mudou, e a resposta que falha ou se perde se diz': async (t) => {
+  'com mudanças na fila a pergunta espera, e mostra a conta de depois delas': async (t) => {
+    const name = 'Fila';
+    await shelfOf(t, name);
+    for (const [what, taps, copies] of [['troca com o mesmo total', [['Urze', 'Uma a menos'], ['Vime', 'Uma a mais']], 3], ['uma a mais', [['Vime', 'Uma a mais']], 4]]) {
+      await t.place(name);
+      await t.shut();
+      for (const tap of taps) expect(`${what}: ${tap}`, true, await t.sign(...tap));
+      await t.run(`document.querySelector('a[href="/colecao"]').click()`);
+      await t.menu(name, 'Remover as cartas');
+      await t.sleep(700);
+      expect(`${what}: espera`, 'true', await t.run(`ui.find('Espere…')?.getAttribute('aria-disabled')`));
+      const asked = await t.run('gate.asked');
+      await t.touch(`ui.find('Espere…')`);
+      await t.settle();
+      await says(t, `${copies} cartas saem`);
+      await t.until(`${what}: dá para confirmar`, `ui.isOn('Remover')`);
+      if (copies === 4) await says(t, 'Este local mudou enquanto isso. Confira.');
+      expect(`${what}: o toque da espera não pediu nada`, asked + taps.length - 1, await t.run('gate.asked'));
+      const before = await within(t, name);
+      await t.must('Remover');
+      await t.until('a barra', `!ui.top() && ui.bar().includes('Fora da coleção: ${copies} cartas') && ui.isOn('Desfazer')`);
+      expect(`${what}: saíram`, '', await within(t, name));
+      await t.must('Desfazer');
+      await t.settle();
+      expect(`${what}: voltaram`, before, await within(t, name));
+    }
+    expect('as duas mudanças entraram', 'Urze 1, Vime 3', await within(t, name));
+  },
+  'a pergunta que mudou pede um toque novo, do dedo e do teclado': async (t) => {
+    const name = 'Dedo';
+    await shelfOf(t, name);
     await t.run(`document.querySelector('a[href="/colecao"]').click()`);
-    const says = (words) => t.until(words, `ui.text(ui.top() ?? document.createElement('i')).includes(${JSON.stringify(words)})`, 10_000);
-    const mine = async () => JSON.parse(await t.run('inBank()')).filter(([, , place]) => place === 'Caixa B');
+    let copies = 2;
+    for (const [action, label] of [['Remover as cartas', 'Remover'], ['Excluir local', 'Excluir']]) {
+      for (const gap of [0, 60, 150, 300, 'Enter']) {
+        const what = `${label}, ${gap}`;
+        await t.menu(name, action);
+        await t.sleep(700);
+        copies += 1;
+        await t.run(`change('Urze', ${copies}, true)`);
+        const asked = await t.run('gate.asked');
+        if (gap === 'Enter') {
+          await t.run(`ui.find('${label}').focus()`);
+          await t.enter();
+          await t.enter();
+        } else {
+          await fingers(t, await middleOf(t, `ui.find('${label}')`), 2, gap);
+        }
+        await says(t, 'Este local mudou enquanto isso. Confira e toque de novo.');
+        await says(t, `${copies + 1} cartas`);
+        await t.sleep(700);
+        expect(`${what}: nada pedido`, asked, await t.run('gate.asked'));
+        expect(`${what}: o foco no texto`, true, await t.run(`document.activeElement.classList.contains('dialog-start')`));
+        expect(`${what}: ainda pergunta`, true, await t.run(`ui.isOn('${label}')`));
+        await t.closeAll();
+      }
+    }
+    expect('todas lá', `Urze ${copies}, Vime 1`, await within(t, name));
+    await t.run(`change('Urze', ${copies})`);
+    await t.sleep(1000);
+    await t.closeAll();
+  },
+  'depois de confirmar, a janela só fecha com a resposta ou se o banco demora, e a remoção segue': async (t) => {
+    const name = 'Espera';
+    await shelfOf(t, name);
+    const shelves = () => t.run(`document.querySelector('a[href="/colecao"]').click()`);
+    await shelves();
+    const start = async () => {
+      await t.menu(name, 'Remover as cartas');
+      await t.sleep(700);
+      await t.shut();
+      await t.must('Remover');
+      await t.until('o pedido', 'gate.held.length');
+    };
+    const isStuck = async (what) => {
+      await t.sleep(500);
+      expect(`${what}: a janela fica`, true, await t.run(`ui.text(ui.top()).includes('Gravando…')`));
+      expect(`${what}: a tela fica`, '/colecao', await t.run('location.pathname'));
+    };
+    await start();
+    expect('nada diz "Cancelar"', false, await t.run(`ui.text(ui.top()).includes('Cancelar')`));
+    expect('fechar espera', false, await t.run(`ui.isOn('Fechar')`));
+    await t.touch(`ui.find('Fechar')`);
+    await isStuck('o botão');
+    // O navegador só deixa segurar o primeiro Esc sem outro gesto.
+    for (const time of [1, 2, 3]) {
+      await t.escape();
+      await isStuck(`Esc ${time}`);
+    }
+    for (const time of [1, 2]) {
+      await t.run('history.back()');
+      await isStuck(`voltar ${time}`);
+    }
+    await tapAt(t, [195, 12]);
+    await isStuck('o toque fora');
+    await t.release();
+    await t.run('gate.open()');
+    await t.until('a barra', `!ui.top() && ui.bar().includes('Fora da coleção: 3 cartas') && ui.isOn('Desfazer')`);
+    await t.must('Desfazer');
+    await t.settle();
+    // O histórico ficou no lugar: a janela seguinte abre e fecha, e a tela é a mesma.
+    await t.menu(name, 'Remover as cartas');
+    await t.run('history.back()');
+    await t.until('o voltar fecha a que não grava', '!ui.top()');
+    expect('na mesma tela', '/colecao', await t.run('location.pathname'));
+    // O banco não responde: dá para sair, e o que se pediu continua.
+    await start();
+    await t.until('dá para fechar', `ui.isOn('Fechar')`, 15_000);
+    await says(t, 'Sair desta janela não cancela: a gravação continua.');
+    await pictures(t, 'demora');
+    await t.must('Fechar');
+    await t.until('fechou', '!ui.top()');
+    await t.place('Toda a coleção');
+    await t.settle();
+    await t.until('a barra da outra tela diz', `ui.bar().includes('Fora da coleção: 3 cartas') && ui.isOn('Desfazer')`);
+    expect('saíram', '', await within(t, name));
+    await t.must('Desfazer');
+    await t.settle();
+    expect('voltaram', 'Urze 2, Vime 1', await within(t, name));
+    await shelves();
+  },
+  'remover pergunta de novo se o local mudou, e a resposta que falha ou se perde se diz': async (t) => {
+    const name = 'Perda';
+    await shelfOf(t, name);
+    await t.run(`document.querySelector('a[href="/colecao"]').click()`);
     const before = await t.bank();
-    const [[name, copies]] = await mine();
-    const sum = (await mine()).reduce((all, [, count]) => all + count, 0);
-    await t.menu('Caixa B', 'Remover as cartas');
-    await t.run(`change(${JSON.stringify(name)}, ${copies + 1}, true)`);
+    await t.menu(name, 'Remover as cartas');
+    await t.run(`change('Urze', 3, true)`);
     await t.shut();
     await t.must('Remover');
-    await says('Este local mudou enquanto isso. Confira e toque de novo.');
-    await says(`${sum + 1} cartas saem`);
+    await says(t, 'Este local mudou enquanto isso. Confira e toque de novo.');
+    await says(t, '4 cartas saem');
+    await pictures(t, 'mudou');
     expect('nada pedido', '', await t.waiting());
+    await t.sleep(700);
     await t.must('Remover');
     expect('parado enquanto grava', 'true', await t.run(`ui.find('Gravando…').getAttribute('aria-disabled')`));
+    await pictures(t, 'gravando');
     await t.release('falha');
-    await says('Nada foi mudado');
-    expect('todas lá', sum + 1, (await mine()).reduce((all, [, count]) => all + count, 0));
+    await says(t, 'Nada foi mudado');
+    expect('todas lá', 'Urze 3, Vime 1', await within(t, name));
     await t.must('Remover');
     await t.release('perdida');
     await t.run('gate.isShut = false');
     // Entrou, e o desfazer se perdeu com a resposta.
-    await t.until('a barra', `!ui.top() && ui.bar().includes('Fora da coleção')`, 10_000);
-    expect('sem desfazer', false, await t.run(`!!ui.find('Desfazer')`));
-    expect('saíram', 0, (await mine()).length);
-    expect('só elas', before.split(', ').filter((line) => !line.endsWith('Caixa B')).join(', '), await t.bank());
+    await t.until('a barra', `!ui.top() && ui.bar().includes('Fora da coleção: 4 cartas, de "${name}". O "Desfazer" se perdeu')`, 10_000);
+    await pictures(t, 'perdeu');
+    expect('sem desfazer', false, await t.run(`ui.isOn('Desfazer') ?? false`));
+    expect('saíram', '', await within(t, name));
+    expect('só elas', before.split(', ').filter((line) => !line.endsWith(` ${name}`)).join(', '), await t.bank());
   },
 };
 
