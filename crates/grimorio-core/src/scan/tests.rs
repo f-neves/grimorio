@@ -1608,9 +1608,8 @@ mod parts {
                 }
             }
         }
-        // "Wing" acaba "Emberwing", e não é uma palavra dele: por ora entra.
         let [by_name, ..] = ways();
-        for name in ["Wing", "Ember Warden", "Night-Watch"] {
+        for name in ["Emberwing", "Ember Warden", "Night-Watch"] {
             assert!(
                 has_entered(&read(&index, &[(name, "")], &by_name)),
                 "{name}"
@@ -1645,10 +1644,13 @@ mod parts {
             ("Dawn-Bell", 44, "en"),
             ("Bell", 45, "en"),
             ("S Dawn", 46, "en"),
+            ("Hammerfall", 47, "en"),
+            ("Fall", 48, "en"),
+            ("Nerfall", 49, "en"),
         ];
         let index = Fake {
             names: NameBook::new(names.map(|(name, card, lang)| (name, CardNo(card), lang))),
-            prints: (40..47)
+            prints: (40..50)
                 .map(|card| print(card, "soa", &card.to_string(), 2026))
                 .collect(),
             updated_at: "2026-12-01T10:00:00+00:00",
@@ -1662,6 +1664,10 @@ mod parts {
             ("Lantern Keepers", 42, 43),
             ("Bell", 45, 44),
             ("’s Dawn", 46, 43),
+            ("Hammerfall", 47, 41),
+            ("Fall", 48, 41),
+            // A uma letra da curta, e é o fim da maior.
+            ("Merfall", 49, 41),
         ] {
             for limits in ways().into_iter().take(3) {
                 let decision = read(&index, &[(name, "")], &limits);

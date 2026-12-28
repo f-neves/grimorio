@@ -97,8 +97,8 @@ impl NameBook {
         names().any(|(name, cards)| !cards.contains_key(&card) && is_longer(name))
     }
 
-    /// As cartas cujo nome começa por este, em qualquer letra, ou o tem em palavras inteiras no meio
-    /// ou no fim, e de quantas letras é o nome mais curto de cada uma. Percorre todos os nomes.
+    /// As cartas cujo nome começa ou acaba por este, em qualquer letra, ou o tem em palavras inteiras
+    /// no meio, e de quantas letras é o nome mais curto de cada uma. Percorre todos os nomes.
     pub(super) fn wholes(&self, key: &str) -> BTreeMap<CardNo, usize> {
         let mut found = BTreeMap::new();
         if key.chars().count() < SHORTEST {
@@ -110,13 +110,14 @@ impl NameBook {
             let end = at + key.len();
             from = at + first;
             let start = self.all[..at].rfind('\n').map_or(0, |at| at + 1);
-            // O reflexo não respeita o espaço: "Emberwing" também se lê "Ember".
-            if at != start && !(self.edges[at] && self.edges[end]) {
-                continue;
-            }
             let stop = self.all[end..]
                 .find('\n')
                 .map_or(self.all.len(), |at| end + at);
+            // O reflexo não respeita o espaço: "Emberwing" também se lê "Ember", ou "Wing".
+            let is_side = at == start || end == stop;
+            if !(is_side || self.edges[at] && self.edges[end]) {
+                continue;
+            }
             let whole = &self.all[start..stop];
             if whole != key {
                 let length = whole.chars().count();
