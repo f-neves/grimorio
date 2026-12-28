@@ -1,6 +1,7 @@
 //! Cartas e edições inventadas.
 
 use super::*;
+use crate::batch::BatchReading;
 
 struct Fake {
     names: NameBook,
@@ -448,6 +449,40 @@ fn nothing_to_say() {
             assert_eq!(decision.outcome, Outcome::NoAnswer);
             assert_eq!((decision.why, decision.is_final), (why, false));
         }
+    }
+}
+
+/// A leva guarda as impressões da resposta, para a tela a refazer.
+#[test]
+fn a_batch_keeps_the_prints_of_the_answer() {
+    let entered = decide(&[("Lantern Keeper", "U 0071\nSOA • EN")]);
+    let pair = |set: &str, number: &str| (set.to_owned(), number.to_owned());
+    assert_eq!(BatchReading::of(&entered).options, [pair("soa", "71")]);
+    let decision = Decision {
+        outcome: Outcome::AskFinish {
+            prints: Box::new([
+                print(13, "8ed", "283", 2003),
+                print(13, "8ed", "283★", 2003),
+            ]),
+        },
+        ..entered
+    };
+    let reading = BatchReading::of(&decision);
+    assert_eq!(reading.options, [pair("8ed", "283"), pair("8ed", "283★")]);
+    assert!(!reading.has_more);
+    let asked = decide(&[("Alarma", "0010/302 R\nNEO • EN")]);
+    assert_eq!(BatchReading::of(&asked).options.len(), 3);
+}
+
+/// O idioma e a estrela servem à tela também quando nada se reconheceu.
+#[test]
+fn no_answer_still_says_the_language_and_the_star() {
+    for mode in [ScanMode::Name, ScanMode::Printing] {
+        let limits = Limits { mode, ..limits() };
+        let decision = decide_with(&[("静かな港", "U 0999\nSOA ★ JP")], &limits, &[]);
+        assert_eq!(decision.outcome, Outcome::NoAnswer);
+        assert_eq!(decision.lang, Some(lang("ja", false)));
+        assert!(decision.maybe_foil);
     }
 }
 

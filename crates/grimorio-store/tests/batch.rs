@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use common::{File, arm, battery, dump, printing};
 use grimorio_core::batch::{
-    BatchAsk, BatchCard, BatchDefaults, BatchEntry, BatchId, BatchPrint, BatchReading, BatchStep,
-    Kept, LineSeen,
+    AskWhat, BatchAsk, BatchAsking, BatchCard, BatchDefaults, BatchEntry, BatchId, BatchPrint,
+    BatchReading, BatchStep, Kept, LineSeen,
 };
 use grimorio_core::collection::{
     CardRef, CollectionCard, CollectionCardId, CollectionEdit, CollectionWritten, CopiesEdit,
@@ -333,6 +333,12 @@ fn the_text_in_the_file(file: &File) {
         maybe_token: false,
         options: vec![("s1".to_owned(), "1".to_owned())],
         has_more: true,
+        defaults: Some(BatchDefaults::default()),
+        asking: Some(BatchAsking {
+            what: Some(AskWhat::Finish),
+            finish: Some(CardFinish::Foil),
+            repeats: 2,
+        }),
     };
     keep(&mut store, &asked);
     let conn = store.into_connection();
@@ -343,7 +349,7 @@ fn the_text_in_the_file(file: &File) {
     );
     assert_eq!(
         text("SELECT reading FROM scan_cards"),
-        r#"{"why":"NearPrinting","by_choice":true,"lang":"pt","maybe_foil":true,"maybe_token":false,"options":[["s1","1"]],"has_more":true}"#
+        r#"{"why":"NearPrinting","by_choice":true,"lang":"pt","maybe_foil":true,"maybe_token":false,"options":[["s1","1"]],"has_more":true,"defaults":{"condition":"NearMint","finish":null,"lang":null,"proxy":false,"no_promos":false,"set":null},"asking":{"what":"Finish","finish":"Foil","repeats":2}}"#
     );
     let entry = r#"{"name":"Opt","print":{"id":"00000000-0000-4000-8000-000000000001","oracle_id":"oracle-Opt","set":"s1","number":"1"},"finish":"Nonfoil","condition":"NearMint","proxy":false}"#;
     assert_eq!(text("SELECT entry FROM scan_cards"), entry);
