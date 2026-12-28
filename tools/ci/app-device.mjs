@@ -179,6 +179,20 @@ export async function ask(call) {
   return answer.Ok;
 }
 
+/**
+ * Espera a página ficar meio segundo sem pedido à casca. Antes de trocar de página à força: a
+ * resposta que chega no meio da troca cai na nova antes de o Tauri estar nela, e sai no console
+ * o erro do `runCallback`.
+ */
+export async function answered() {
+  let since = 0;
+  await until('a página ficou com pedido sem resposta', async () => {
+    if (await run('__TAURI_INTERNALS__.callbacks.size')) since = 0;
+    else since ||= Date.now();
+    return since && Date.now() - since >= 500;
+  });
+}
+
 const CUTTER = `n=0; while [ $n -lt 3000000 ]; do n=$((n+1)); if [ -s ${DATABASE}-journal ]; then b=x; read -r -N 1 b < ${DATABASE}-journal 2>/dev/null; if [ -n "$b" ] && [ "$b" != x ]; then i=0; while [ $i -lt $2 ]; do i=$((i+1)); done; kill -9 $1; exit; fi; fi; done`;
 /** Encerra o aplicativo um instante depois de o diário do banco passar a valer. A espera são voltas de um laço. */
 export function cutDuringWrite(wait) {

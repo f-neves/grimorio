@@ -52,6 +52,7 @@ const install = {
 const opening = {
   'com a abertura presa, "Tentar de novo" aparece e abre o banco': async () => {
     const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: HOLD });
+    await device.answered();
     await send('Page.reload');
     await until('a abertura não ficou presa (não é defeito do aplicativo)', () => run(`window.opens === 1 && !!window.failFirst`));
     await until('"Tentar de novo" não apareceu', offers, 25_000);
