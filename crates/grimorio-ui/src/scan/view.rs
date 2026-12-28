@@ -4,7 +4,8 @@
 use std::rc::Rc;
 
 use grimorio_core::{
-    csv::CardFinish,
+    collection::LocationId,
+    csv::{CardCondition, CardFinish},
     scan::{Limits, PATIENCE_MS, Print, ScanMode},
     storage::StoreError,
 };
@@ -17,18 +18,20 @@ use leptos::{
 };
 
 use super::{
-    Area, BatchKeeper, CardReader, CardState, Entered, Out, ReaderEvent, ReaderStatus, ScanStores,
-    StatusReply,
-    batch::{Batch, ENGLISH, Entry},
+    Area, BatchKeeper, CardReader, CardState, Entered, Out, Question, ReaderEvent, ReaderStatus,
+    ScanStores, StatusReply,
+    batch::{Batch, ENGLISH, Entry, Unsaved},
     list::list,
     question::{Wide, question, shown},
     screen::SharedBatch,
     steady::{Act, Offer, Run, keep_focus, moved, steady, steady_button},
+    terms::{summary, terms},
 };
 use crate::{
     Notices,
     access::Access,
     collection_list::counted,
+    deck_code::LoadCards,
     modal::Modal,
     parts::{Button, Loading},
     shell::ScreenHeader,
@@ -40,22 +43,24 @@ pub(super) fn code(print: &Print) -> String {
     format!("{set} {}", print.printed_number)
 }
 
+pub(super) const LANGS: [(&str, &str); 12] = [
+    ("en", "inglês"),
+    ("pt", "português"),
+    ("es", "espanhol"),
+    ("fr", "francês"),
+    ("de", "alemão"),
+    ("it", "italiano"),
+    ("ru", "russo"),
+    ("ja", "japonês"),
+    ("ko", "coreano"),
+    ("zhs", "chinês simplificado"),
+    ("zht", "chinês tradicional"),
+    ("ph", "phyrexiano"),
+];
+
 pub(super) fn lang_name(lang: &str) -> &str {
-    match lang {
-        "en" => "inglês",
-        "pt" => "português",
-        "es" => "espanhol",
-        "fr" => "francês",
-        "de" => "alemão",
-        "it" => "italiano",
-        "ru" => "russo",
-        "ja" => "japonês",
-        "ko" => "coreano",
-        "zhs" => "chinês simplificado",
-        "zht" => "chinês tradicional",
-        "ph" => "phyrexiano",
-        other => other,
-    }
+    let known = LANGS.iter().find(|(code, _)| *code == lang);
+    known.map_or(lang, |(_, name)| name)
 }
 
 pub(super) fn year(print: &Print) -> &str {
@@ -76,7 +81,16 @@ fn detail(entered: &Entered) -> String {
     // O inglês, que é o comum, não se diz.
     let lang = entered.lang.as_deref().filter(|lang| *lang != ENGLISH);
     let lang = lang.map_or_default(lang_name);
-    let parts = [&*code(&entered.print), year(&entered.print), finish, lang];
+    // Nem a nova.
+    let is_worn = entered.condition != CardCondition::NearMint;
+    let condition = if is_worn {
+        entered.condition.code()
+    } else {
+        ""
+    };
+    let proxy = if entered.proxy { "proxy" } else { "" };
+    let code = code(&entered.print);
+    let parts = [&*code, year(&entered.print), finish, lang, condition, proxy];
     let parts = parts.into_iter().filter(|part| !part.is_empty());
     parts.collect::<Vec<_>>().join(" · ")
 }
@@ -93,7 +107,7 @@ fn offers(entry: &Entry) -> [Option<Act>; 3] {
             [Some(first), undo, (!is_failed).then_some(Act::Fix)]
         }
         Some(_) if is_failed => [Some(Act::Retry), None, None],
-        Some(CardState::Unread) => [Some(Act::Drop(Out::Dropped)), None, None],
+        Some(CardState::Unread) => [Some(Act::Hunt), Some(Act::Drop(Out::Dropped)), None],
         _ => [None, None, None],
     }
 }
@@ -168,6 +182,14 @@ fn spoken(entry: &Entry, access: Access) -> String {
     }
 }
 
+/// O toque que valeu, ou o que houve com a leva, para o roteiro sorteado conferir. Só na montagem
+/// de desenvolvimento.
+fn tell_test(no: u64, what: impl FnOnce() -> String) {
+    if cfg!(debug_assertions) {
+        leptos::logging::log!("câmera: {no} {}", what());
+    }
+}
+
 /// O que a tela sabe do leitor. Some com ela; a leva, não.
 #[derive(Clone, Copy)]
 pub(super) struct Desk {
@@ -187,9 +209,20 @@ pub(super) struct Desk {
     list: Modal,
     /// Todas as edições de uma carta, por cima da pergunta.
     pub(super) wide: RwSignal<Option<Wide>>,
-    pub(super) is_ending: RwSignal<bool>,
-    pub(super) end_error: RwSignal<Option<StoreError>>,
+    /// Os padrões da leva, por cima da câmera.
+    pub(super) terms: Modal,
+    pub(super) is_saving_terms: RwSignal<bool>,
+    /// Os locais da coleção, para os padrões. `None` enquanto não chegam.
+    pub(super) places: RwSignal<Option<Places>>,
+    /// A carta que se busca pelo nome, e o que se escreveu.
+    pub(super) hunting: RwSignal<Option<u64>>,
+    pub(super) hunted: RwSignal<String>,
+    /// "Todas as edições" e a busca também fecham com o voltar do aparelho, cada uma por si.
+    wide_mode: Modal,
+    hunt_mode: Modal,
 }
+
+type Places = Result<Vec<(LocationId, String)>, StoreError>;
 
 struct Inner {
     stores: ScanStores,
@@ -206,7 +239,18 @@ impl Desk {
             .with_value(|inner| Rc::clone(&inner.stores.reader))
     }
 
-    fn keeper(self) -> Rc<dyn BatchKeeper> {
+    pub(super) fn cards(self) -> LoadCards {
+        self.inner
+            .with_value(|inner| Rc::clone(&inner.stores.cards))
+    }
+
+    /// O que cada opção da pergunta grava, com os padrões de quando a carta passou.
+    pub(super) fn choices(self, no: u64, asked: &Question) -> Vec<Entered> {
+        let batch = self.batch.read_untracked();
+        batch.get(no).map_or_default(|entry| entry.choices(asked))
+    }
+
+    pub(super) fn keeper(self) -> Rc<dyn BatchKeeper> {
         self.inner
             .with_value(|inner| Rc::clone(&inner.stores.keeper))
     }
@@ -216,7 +260,10 @@ impl Desk {
     }
 
     pub(super) fn run(self) -> Run {
-        Callback::new(move |(no, act)| self.act(no, act))
+        Callback::new(move |(no, act)| {
+            tell_test(no, || format!("{act:?}"));
+            self.act(no, act);
+        })
     }
 
     fn area(self) -> Option<Area> {
@@ -227,6 +274,9 @@ impl Desk {
 
     /// Espera a resposta do leitor e, se dá para ler, liga a câmera, ainda sem ler.
     fn check(self, ask: impl FnOnce(&dyn CardReader) -> StatusReply) {
+        if untrack(|| self.batch.read().is_stuck()) {
+            return;
+        }
         let turn = self.inner.try_update_value(|inner| {
             inner.asked += 1;
             inner.asked
@@ -256,21 +306,35 @@ impl Desk {
         if untrack(|| self.batch.read().is_loaded()) {
             return;
         }
-        let answer = self.keeper().open(new_batch());
+        let defaults = self.batch.with_untracked(|batch| batch.defaults().clone());
+        let keeper = self.keeper();
+        let answer = keeper.open(new_batch(), defaults);
         spawn_local(async move {
             match answer.await {
                 // Outra visita à tela pode tê-la trazido antes.
                 Ok(kept) => {
-                    let _ = self.batch.try_update(|batch| {
+                    let freed = self.batch.try_update(|batch| {
                         if !batch.is_loaded() {
                             batch.load(kept);
                         }
+                        batch.take_freed()
                     });
+                    for no in freed.unwrap_or_default() {
+                        self.send(no, Rc::clone(&keeper));
+                    }
                 }
                 Err(error) => {
                     let _ = self.load_error.try_set(Some(error));
                 }
             }
+        });
+    }
+
+    pub(super) fn load_places(self) {
+        self.places.set(None);
+        let answer = self.keeper().places();
+        spawn_local(async move {
+            let _ = self.places.try_set(Some(answer.await));
         });
     }
 
@@ -295,13 +359,15 @@ impl Desk {
     }
 
     fn hear(self, event: ReaderEvent) {
-        if !untrack(|| self.batch.read().is_loaded()) {
+        let is_open = |batch: &Batch| batch.is_loaded() && !batch.is_ending();
+        if !self.batch.with_untracked(is_open) {
             return;
         }
         let change = |change: &mut dyn FnMut(&mut Batch) -> Option<u64>| {
             if let Some(no) = self.batch.try_update(change).flatten() {
                 self.save(no);
             }
+            self.save_freed();
         };
         match event {
             ReaderEvent::Name { reading, name } => {
@@ -335,8 +401,20 @@ impl Desk {
         }
     }
 
+    /// As que mudaram porque a vizinha mudou.
+    fn save_freed(self) {
+        for no in self.batch.try_update(Batch::take_freed).unwrap_or_default() {
+            self.save(no);
+        }
+    }
+
     /// Manda o que falta gravar da carta, e diz o fim.
-    fn save(self, no: u64) {
+    pub(super) fn save(self, no: u64) {
+        self.send(no, self.keeper());
+    }
+
+    /// O mesmo, para quem pode sobrar depois da tela.
+    pub(super) fn send(self, no: u64, keeper: Rc<dyn BatchKeeper>) {
         let Self {
             access,
             batch,
@@ -360,7 +438,6 @@ impl Desk {
             say();
             return;
         };
-        let keeper = self.keeper();
         spawn_local(async move {
             let mut ask = Some(ask);
             while let Some(sent) = ask.take() {
@@ -375,75 +452,183 @@ impl Desk {
     }
 
     /// Procura todas as edições da carta.
-    fn widen(self, no: u64) {
-        let name = self
-            .batch
-            .with_untracked(|batch| batch.get(no).and_then(|entry| entry.name.clone()));
-        let Some(name) = name else {
-            return;
-        };
-        self.wide.set(Some(Wide { no, found: None }));
+    fn widen(self, no: u64, name: String) {
         let answer = self.reader().printings(&name);
+        self.wide.set(Some(Wide {
+            no,
+            name: name.clone(),
+            found: None,
+            picked: None,
+        }));
+        self.wide_mode.enter();
         let access = self.access;
         spawn_local(async move {
             let found = answer.await.map_err(|error| access.explain(&error));
             // Só se ainda é o que está na tela.
             let is_waited = |wide: &Option<Wide>| {
                 let wide = wide.as_ref();
-                wide.is_some_and(|wide| wide.no == no && wide.found.is_none())
+                wide.is_some_and(|wide| wide.no == no && wide.name == name && wide.found.is_none())
             };
             if self.wide.try_with_untracked(is_waited) == Some(true) {
-                let found = Some(found);
-                self.wide.set(Some(Wide { no, found }));
+                self.wide.update(|wide| {
+                    if let Some(wide) = wide {
+                        wide.found = Some(found);
+                    }
+                });
             }
         });
     }
 
     /// Termina a leva e começa outra.
     fn finish(self) {
-        let id = self.batch.with_untracked(|batch| batch.id().to_owned());
-        self.is_ending.set(true);
-        self.end_error.set(None);
-        let answer = self.keeper().close(id);
+        let Some(id) = self.batch.try_update(Batch::begin_end).flatten() else {
+            return;
+        };
+        let answer = self.keeper().close(id.clone());
         let batch = self.batch;
         spawn_local(async move {
             let answer = answer.await;
-            if answer.is_ok() {
-                let _ = batch.try_set(Batch::default());
+            let is_over = batch.try_update(|batch| batch.ended(&id, answer));
+            if is_over == Some(true) {
+                tell_test(0, || "Terminou".to_owned());
             }
-            if self.is_ending.try_set(false).is_some() {
-                // A tela já fechou.
-                return;
-            }
-            match answer {
-                Ok(()) => {
-                    // O leitor volta a contar do 1, com a leva nova.
-                    self.reader().close();
-                    self.inner.update_value(|inner| inner.gone = 0);
-                    self.stopped.set(None);
-                    self.load();
-                    self.list
-                        .close_then(move || self.check(|reader| reader.status()));
+        });
+    }
+
+    /// Outra leva começou: o leitor volta a contar do 1.
+    fn restart(self) {
+        self.reader().close();
+        self.inner.update_value(|inner| inner.gone = 0);
+        self.stopped.set(None);
+        self.has_card.set(false);
+        let open = move || self.check(|reader| reader.status());
+        if untrack(|| self.list.is_open()) {
+            self.list.close_then(open);
+        } else {
+            // Sem câmera não há "Iniciar".
+            self.status.set(None);
+            open();
+        }
+    }
+
+    /// A leva já tinha terminado: começa outra, com o que não se gravou já dito.
+    fn reload(self) {
+        self.batch.update(|batch| *batch = batch.following());
+        tell_test(0, || "Terminou".to_owned());
+    }
+
+    /// Não se sabe se a leva terminou, ou ela já tinha terminado: fecha a câmera e o que estiver
+    /// por cima dela.
+    fn halt(self) {
+        self.reader().close();
+        self.stop(None);
+        // A tela troca inteira, e quem ouve precisa saber.
+        let title = stuck_title(self.batch.with_untracked(Batch::is_over));
+        self.said.set(title.to_owned());
+        self.close_over(move || {
+            for open in [self.list, self.terms] {
+                if untrack(|| open.is_open()) {
+                    open.close();
                 }
-                Err(error) => self.end_error.set(Some(error)),
             }
         });
     }
 
     fn start(self) {
+        if untrack(|| self.batch.read().is_place_lost()) {
+            self.open_terms();
+            return;
+        }
+        let defaults = self.batch.with_untracked(|batch| batch.defaults().clone());
         self.stopped.set(None);
+        // Quem segue lendo já viu que ela não terminou.
+        self.batch.update(Batch::forget_end_error);
         self.is_running.set(true);
         self.reader().start(Limits {
             mode: ScanMode::Printing,
-            set: None,
-            no_promos: false,
-            finish: None,
+            set: defaults.set,
+            no_promos: defaults.no_promos,
+            finish: defaults.finish,
             patience_ms: PATIENCE_MS,
         });
     }
 
+    fn open_terms(self) {
+        self.pause("Parei enquanto você via os padrões.");
+        // Um local pode ter nascido desde a última vez.
+        self.load_places();
+        self.terms.enter();
+    }
+
+    /// Fecha as edições e a busca, a de cima primeiro, e segue.
+    fn close_over(self, then: impl FnOnce() + 'static) {
+        self.wide.set(None);
+        self.hunting.set(None);
+        let close_hunt = move || {
+            if untrack(|| self.hunt_mode.is_open()) {
+                self.hunt_mode.close_then(then);
+            } else {
+                then();
+            }
+        };
+        if untrack(|| self.wide_mode.is_open()) {
+            self.wide_mode.close_then(close_hunt);
+        } else {
+            close_hunt();
+        }
+    }
+
+    /// Roda depois de a lista fechar, se ela está aberta.
+    fn after_list(self, action: impl FnOnce() + 'static) {
+        if untrack(|| self.list.is_open()) {
+            self.list.close_then(move || {
+                action();
+                request_animation_frame(keep_focus);
+            });
+        } else {
+            action();
+        }
+    }
+
+    /// A edição escolhida, ou o acabamento.
+    fn pick(self, no: u64, act: Act) {
+        let (entered, is_finish) = match act {
+            Act::Pick(entered) => (entered, false),
+            Act::PickFinish(entered) => (entered, true),
+            _ => return,
+        };
+        let is_over = self.is_over_question();
+        self.close_over(|| ());
+        if untrack(|| self.batch.read().is_ending()) {
+            return;
+        }
+        self.batch.update(|batch| {
+            if is_over {
+                batch.recall(no);
+            }
+            batch.pick(no, *entered, is_finish);
+        });
+        self.save(no);
+        self.save_freed();
+    }
+
+    /// O que se escolher vale para a pergunta de agora.
+    fn open_editions(self, no: u64) {
+        if !self.is_over_question() {
+            self.batch.update(|batch| batch.open_editions(no));
+        }
+    }
+
+    /// As edições ou a busca estão abertas?
+    fn is_over_question(self) -> bool {
+        untrack(|| self.wide.read().is_some() || self.hunting.read().is_some())
+    }
+
     fn act(self, no: u64, act: Act) {
         let change = |change: &dyn Fn(&mut Batch)| {
+            if untrack(|| self.batch.read().is_ending()) {
+                return;
+            }
             self.batch.update(|batch| change(batch));
             self.save(no);
         };
@@ -457,41 +642,70 @@ impl Desk {
             Act::OpenList => {
                 self.pause("Parei enquanto você via a leva.");
                 self.leave();
-                self.end_error.set(None);
-                self.list.enter();
+                self.batch.update(Batch::forget_end_error);
+                // O que se corrigia fica para trás: a leva pode terminar ali.
+                self.close_over(move || self.list.enter());
             }
             Act::Finish => self.finish(),
             Act::AddOne => change(&|batch| batch.add_one(no)),
             Act::Undo => change(&|batch| batch.undo(no)),
             Act::Redo => change(&|batch| batch.redo(no)),
             Act::Retry => change(&|_| ()),
-            Act::Pick(entered) => {
-                self.wide.set(None);
-                change(&|batch| batch.pick(no, (*entered).clone()));
+            Act::Pick(entered)
+                if untrack(|| self.wide.read().is_some())
+                    && untrack(|| self.batch.read().needs_finish(no, &entered)) =>
+            {
+                tell_test(no, || "Falta".to_owned());
+                self.wide.update(|wide| {
+                    if let Some(wide) = wide {
+                        wide.picked = Some(entered);
+                    }
+                });
             }
+            Act::Pick(_) | Act::PickFinish(_) => self.pick(no, act),
             Act::Again(copies) => change(&|batch| batch.count_again(no, copies)),
             Act::Drop(why) => change(&|batch| batch.drop_card(no, why)),
             Act::TakeAnyway => change(&|batch| batch.unblock(no, true)),
             Act::LeaveIt => change(&|batch| batch.unblock(no, false)),
             Act::Later => self.batch.update(|batch| batch.put_off(no)),
-            Act::Widen => self.widen(no),
-            Act::Back => self.wide.set(None),
-            // Os dois saem da lista, se ela está aberta.
-            Act::Fix => {
-                self.widen(no);
-                self.close_list();
+            Act::Back if untrack(|| self.wide_mode.is_open()) => self.wide_mode.close(),
+            Act::Back => self.hunt_mode.close(),
+            Act::OpenTerms => self.open_terms(),
+            Act::Named(name) => self.widen(no, name),
+            Act::Widen | Act::Fix => {
+                // A que já está aberta tenta de novo com o mesmo nome.
+                let name = self.wide.with_untracked(|wide| {
+                    let wide = wide.as_ref().filter(|wide| wide.no == no);
+                    wide.map(|wide| wide.name.clone())
+                });
+                let name = name.or_else(|| {
+                    let batch = self.batch.read_untracked();
+                    batch.get(no)?.name.clone()
+                });
+                if let Some(name) = name {
+                    self.open_editions(no);
+                    self.after_list(move || self.widen(no, name));
+                }
+            }
+            Act::Hunt => {
+                self.open_editions(no);
+                self.hunted.set(String::new());
+                let open = move || {
+                    self.hunting.set(Some(no));
+                    self.hunt_mode.enter();
+                };
+                if untrack(|| self.wide_mode.is_open()) {
+                    // Das edições, a busca toma o lugar delas.
+                    self.wide.set(None);
+                    self.wide_mode.close_then(open);
+                } else {
+                    self.after_list(open);
+                }
             }
             Act::Answer => {
-                self.wide.set(None);
                 self.batch.update(|batch| batch.bring(no));
-                self.close_list();
+                self.after_list(|| ());
             }
-        }
-    }
-
-    fn close_list(self) {
-        if untrack(|| self.list.is_open()) {
-            self.list.close_then(|| request_animation_frame(keep_focus));
         }
     }
 }
@@ -540,6 +754,26 @@ fn follow_page(desk: Desk) {
     on_cleanup(move || changed.remove());
 }
 
+/// Traz a leva, e também a seguinte, quando esta termina. A câmera reabre com ela, mesmo que o fim
+/// se tenha pedido noutra visita à tela.
+fn follow_batch(desk: Desk) {
+    let batch = desk.batch;
+    let is_loaded = Memo::new(move |_| batch.read().is_loaded());
+    Effect::new(move |_| {
+        if !is_loaded.get() {
+            desk.load();
+        }
+    });
+    let turn = Memo::new(move |_| batch.read().turn());
+    Effect::new(move |seen: Option<u32>| {
+        let now = turn.get();
+        if seen.is_some_and(|seen| seen != now) {
+            untrack(|| desk.restart());
+        }
+        now
+    });
+}
+
 /// Por que não dá para ler, e o que fazer.
 fn cannot(desk: Desk, status: ReaderStatus) -> AnyView {
     let (title, text) = match status {
@@ -579,6 +813,96 @@ fn cannot(desk: Desk, status: ReaderStatus) -> AnyView {
     .into_any()
 }
 
+fn stuck_title(is_over: bool) -> &'static str {
+    if is_over {
+        "Esta leva já terminou"
+    } else {
+        "Não sei se a leva terminou"
+    }
+}
+
+/// O que a leva que terminou noutra janela deixou por gravar. Passar de novo a carta que pode ter
+/// entrado a poria duas vezes na coleção.
+fn left_out(unsaved: &Unsaved<'_>) -> String {
+    let names = |group: &[Option<&str>]| {
+        let names = group
+            .iter()
+            .map(|name| name.unwrap_or("carta sem nome lido"));
+        names.collect::<Vec<_>>().join(", ")
+    };
+    let Unsaved {
+        out,
+        unsure,
+        unchanged,
+    } = unsaved;
+    let unsure_end = if unsure.len() == 1 {
+        "ficou gravada"
+    } else {
+        "ficaram gravadas"
+    };
+    let parts = [
+        (!out.is_empty()).then(|| format!("Não ficou gravado: {}.", names(out))),
+        (!unsure.is_empty()).then(|| {
+            let names = names(unsure);
+            format!("Não sei se {names} {unsure_end}: confira na coleção antes de passar de novo.")
+        }),
+        (!unchanged.is_empty()).then(|| {
+            let names = names(unchanged);
+            format!("Está na coleção sem a última mudança: {names}.")
+        }),
+    ];
+    let parts: Vec<_> = parts.into_iter().flatten().collect();
+    if parts.is_empty() {
+        "Nada ficou por gravar.".to_owned()
+    } else {
+        parts.join(" ")
+    }
+}
+
+/// A leva acabou, ou não se sabe: só dá para perguntar de novo.
+fn stuck(desk: Desk) -> AnyView {
+    let batch = desk.batch;
+    let is_over = batch.with_untracked(Batch::is_over);
+    let title = stuck_title(is_over);
+    let label = if is_over {
+        "Recarregar"
+    } else {
+        "Tentar de novo"
+    };
+    let text = move || {
+        let batch = batch.read();
+        if batch.is_asking_end() {
+            return "Perguntando de novo…".to_owned();
+        }
+        if !is_over {
+            return "O banco deste aparelho não respondeu. As cartas estão guardadas, e tentar de novo não termina duas vezes.".to_owned();
+        }
+        let left = left_out(&batch.unsaved());
+        format!("Ela foi terminada em outra janela. {left}")
+    };
+    let is_busy = Signal::derive(move || {
+        let batch = batch.read();
+        batch.is_asking_end() || is_over && batch.is_writing()
+    });
+    let on_click = move || {
+        if is_over {
+            desk.reload();
+        } else {
+            desk.finish();
+        }
+    };
+    view! {
+        <div class="scan-cannot">
+            <h2>{title}</h2>
+            <p role="status">{text}</p>
+            <Button disabled=is_busy on_click>
+                {label}
+            </Button>
+        </div>
+    }
+    .into_any()
+}
+
 /// A carta da câmera, com os botões dela.
 fn current_card(desk: Desk) -> AnyView {
     let Desk {
@@ -600,20 +924,32 @@ fn current_card(desk: Desk) -> AnyView {
                 access.explain(&error)
             );
         }
-        match batch.read().current() {
+        let batch = batch.read();
+        if batch.is_ending() {
+            return "Terminando a leva…".to_owned();
+        }
+        if let Some(error) = batch.end_error() {
+            return format!("A leva não terminou. {}", access.explain(error));
+        }
+        match batch.current() {
             Some(entry) => told(entry, is_running.get(), access),
-            None => "As cartas entram sem local, como comuns e NM.".to_owned(),
+            None => "Confira para onde as cartas vão, ali em cima.".to_owned(),
         }
     };
     let has_entered = move || {
         let batch = batch.read();
-        batch.current().is_some_and(|entry| {
-            entry.entered().is_some() && entry.is_settled() && entry.copies > 0
-        })
+        let is_open = !batch.is_ending() && batch.end_error().is_none();
+        is_open
+            && batch.current().is_some_and(|entry| {
+                entry.entered().is_some() && entry.is_settled() && entry.copies > 0
+            })
     };
     let offer = move |which: usize| {
         Memo::new(move |_| {
             let batch = batch.read();
+            if batch.is_ending() {
+                return None;
+            }
             let entry = batch.current()?;
             let [first, second, third] = offers(entry);
             let act = [first, second, third].into_iter().nth(which)??;
@@ -647,6 +983,9 @@ fn other_cards(desk: Desk, shown: Signal<Option<u64>>) -> impl IntoView {
             batch.read().get(no).cloned()
         });
         let offer = Memo::new(move |_| -> Offer {
+            if batch.read().is_ending() {
+                return None;
+            }
             let entry = entry.read();
             let entry = entry.as_ref()?;
             line_offer(entry).map(|act| (entry.no, act))
@@ -698,7 +1037,8 @@ fn foot(desk: Desk) -> impl IntoView {
         if load_error.read().is_some() {
             return Some((0, Act::Load));
         }
-        let is_ready = status.get() == Some(ReaderStatus::Ready) && batch.read().is_loaded();
+        let is_open = batch.read().is_loaded() && !batch.read().is_ending();
+        let is_ready = status.get() == Some(ReaderStatus::Ready) && is_open;
         let act = if is_running.get() {
             Act::Pause
         } else {
@@ -724,6 +1064,18 @@ fn foot(desk: Desk) -> impl IntoView {
             {steady_button("button primary", main, Signal::stored(None), desk.run())}
         </div>
     }
+}
+
+/// A faixa que resume os padrões da leva, e os abre.
+fn strip(desk: Desk) -> impl IntoView {
+    let offer = Memo::new(move |_| {
+        let batch = desk.batch.read();
+        let is_open = batch.is_loaded() && !batch.is_ending();
+        is_open.then_some((0, Act::OpenTerms))
+    });
+    let spoken = Signal::derive(move || Some(format!("Mudar esta leva: {}", summary(desk))));
+    let inside = view! { <span>{move || summary(desk)}</span> };
+    steady("scan-strip", offer, spoken, desk.run(), inside.into_any())
 }
 
 /// A câmera, as cartas e o "Iniciar".
@@ -783,6 +1135,7 @@ fn reading(desk: Desk) -> AnyView {
     view! {
         <div class="scan" class:asking=has_question>
             <div class="scan-camera" node_ref=camera>
+                {strip(desk)}
                 <div class="scan-frame" class:seen=has_card></div>
                 <p class="scan-hint">{hint}</p>
             </div>
@@ -819,13 +1172,28 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
         load_error: RwSignal::new(None),
         list: Modal::new(),
         wide: RwSignal::new(None),
-        is_ending: RwSignal::new(false),
-        end_error: RwSignal::new(None),
+        terms: Modal::new(),
+        is_saving_terms: RwSignal::new(false),
+        places: RwSignal::new(None),
+        hunting: RwSignal::new(None),
+        hunted: RwSignal::new(String::new()),
+        wide_mode: Modal::new(),
+        hunt_mode: Modal::new(),
     };
+    // O voltar do aparelho fecha uma por vez.
+    desk.wide_mode.on_closed(move || desk.wide.set(None));
+    desk.hunt_mode.on_closed(move || desk.hunting.set(None));
+    Effect::new(move |_| {
+        // Por baixo de uma tela que fecha, o dedo que sobra não acerta nada.
+        desk.list.is_open();
+        desk.terms.is_open();
+        moved();
+    });
     batch.update(Batch::start_count);
     let reader = desk.reader();
     reader.listen(Box::new(move |event| desk.hear(event)));
-    desk.load();
+    follow_batch(desk);
+    desk.load_places();
     // Depois de a câmera ter lugar na tela.
     Effect::new(move |_| desk.check(|reader| reader.status()));
     follow_area(desk);
@@ -838,6 +1206,12 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
         });
         desk.leave();
     });
+    let is_stuck = Memo::new(move |_| batch.read().is_stuck());
+    Effect::new(move |_| {
+        if is_stuck.get() {
+            desk.halt();
+        }
+    });
     let is_out = Memo::new(move |_| {
         let status = desk.status.get();
         status.filter(|status| *status != ReaderStatus::Ready)
@@ -845,8 +1219,18 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
     view! {
         <div class="scan-page">
             {move || {
+                if is_stuck.get() {
+                    return view! {
+                        <ScreenHeader title="Ler cartas" parent="/menus"/>
+                        {stuck(desk)}
+                    }
+                        .into_any();
+                }
                 if desk.list.is_open() {
                     return list(desk).into_any();
+                }
+                if desk.terms.is_open() {
+                    return terms(desk);
                 }
                 let inside = match is_out.get() {
                     Some(status) => cannot(desk, status),

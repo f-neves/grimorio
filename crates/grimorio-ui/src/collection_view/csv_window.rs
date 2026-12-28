@@ -4,6 +4,7 @@
 use leptos::prelude::*;
 
 use super::{
+    card_work::card_work,
     change::{Edits, push_errand},
     csv_work::CsvWork,
 };
@@ -98,6 +99,7 @@ fn start(work: &ImportWork) -> ViewFn {
             edits,
             changes,
             push: push_errand,
+            cards: card_work,
             stores,
         })
     };

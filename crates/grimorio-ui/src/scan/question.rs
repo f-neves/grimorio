@@ -8,8 +8,9 @@ use leptos::prelude::*;
 
 use super::{
     Asked, Entered, Out, Question,
-    batch::{Block, ENGLISH, choices, other_finishes},
-    steady::{Act, steady, steady_button},
+    batch::{Block, ENGLISH, every_finish, is_of, other_finishes},
+    hunt::hunt,
+    steady::{Act, moved, steady, steady_button},
     view::{Desk, code, finish_name, lang_name, year},
 };
 use crate::images::{SMALL, card_image};
@@ -18,8 +19,12 @@ use crate::images::{SMALL, card_image};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Wide {
     pub(super) no: u64,
+    /// O nome em inglês.
+    pub(super) name: String,
     /// `None` enquanto se procura. O erro já vem escrito.
     pub(super) found: Option<Result<Vec<Print>, String>>,
+    /// A edição para a qual se corrige, se falta dizer o acabamento.
+    pub(super) picked: Option<Box<Entered>>,
 }
 
 /// O que se pergunta agora.
@@ -33,9 +38,12 @@ pub(super) struct Shown {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum What {
     Ask(Question),
-    Block(Block),
+    /// Com `true`, o que se quer é corrigir, e não tirar.
+    Block(Block, bool),
     /// Com o idioma lido, que passa para a edição escolhida, e o que já entrou.
     Wide(Wide, Option<String>, Option<Box<Entered>>),
+    /// A busca pelo nome.
+    Hunt,
 }
 
 pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
@@ -46,17 +54,24 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
             let lang = match (entry.entered(), entry.question()) {
                 (Some(entered), _) => entered.lang.clone(),
                 (_, Some(question)) => question.lang.clone(),
-                _ => None,
+                _ => Some(entry.likely_lang()),
             };
             return Some(Shown {
                 no: wide.no,
-                name: entry.name.clone(),
+                name: Some(wide.name.clone()),
                 what: What::Wide(wide, lang, entry.entered().cloned().map(Box::new)),
+            });
+        }
+        if let Some(no) = desk.hunting.get() {
+            return Some(Shown {
+                no,
+                name: None,
+                what: What::Hunt,
             });
         }
         let entry = batch.get(batch.asking()?)?;
         let what = match (entry.block, entry.question()) {
-            (Some(block), _) => What::Block(block),
+            (Some(block), _) => What::Block(block, entry.copies > 0),
             (None, question) => What::Ask(question?.clone()),
         };
         Some(Shown {
@@ -92,7 +107,26 @@ fn place(desk: Desk, no: u64) -> impl IntoView {
             None => format!("A {place}ª desta leva."),
         })
     };
-    view! { <p class="scan-place">{text}</p> }
+    // A pergunta que não ficou guardada some se o aplicativo fechar.
+    let trouble = Memo::new(move |_| {
+        let batch = desk.batch.read();
+        let entry = batch.get(no)?;
+        let error = entry.error.as_ref()?;
+        Some(format!(
+            "{} {}",
+            entry.trouble(),
+            desk.access.explain(error)
+        ))
+    });
+    Effect::new(move |_| {
+        // O aviso empurra os botões.
+        trouble.track();
+        moved();
+    });
+    view! {
+        <p class="scan-place">{text}</p>
+        <p>{trouble}</p>
+    }
 }
 
 fn frame(title: String, text: AnyView, options: AnyView, buttons: Vec<AnyView>) -> AnyView {
@@ -112,10 +146,11 @@ fn frame(title: String, text: AnyView, options: AnyView, buttons: Vec<AnyView>) 
 pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
     let Shown { no, name, what } = shown;
     match what {
-        What::Block(block) => blocked(desk, no, name, block),
+        What::Hunt => hunt(desk, no),
+        What::Block(block, is_fix) => blocked(desk, no, name, block, is_fix),
         What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_deref()),
         What::Ask(asked) => match asked.asked {
-            Asked::Again { times } => again(desk, no, name, times),
+            Asked::Again { times } => again(desk, no, name, times, &asked),
             Asked::Finish => finish(desk, no, name, &asked),
             Asked::Edition | Asked::Token => edition(desk, no, name.as_deref(), &asked),
         },
@@ -127,7 +162,7 @@ fn named(name: Option<String>) -> String {
 }
 
 /// A linha da coleção de onde tirar foi mexida por fora da leva.
-fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block) -> AnyView {
+fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block, is_fix: bool) -> AnyView {
     let name = named(name);
     let text = match block {
         Block::Touched(copies) => format!(
@@ -136,13 +171,28 @@ fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block) -> AnyView {
         Block::Gone => {
             "As cópias dela já não estão na coleção. Posso só acertar a leva.".to_owned()
         }
+        Block::PlaceLost => {
+            "O local desta leva foi excluído. Nenhuma carta entra até você escolher outro."
+                .to_owned()
+        }
     };
     let buttons = match block {
-        Block::Touched(_) => button(desk, no, Act::TakeAnyway, None),
+        Block::Touched(_) => {
+            let label = is_fix.then(|| "Corrigir assim mesmo".to_owned());
+            button(desk, no, Act::TakeAnyway, label)
+        }
+        Block::PlaceLost => button(desk, no, Act::OpenTerms, None),
         Block::Gone => button(desk, no, Act::TakeAnyway, Some("Acertar a leva".to_owned())),
     };
-    let buttons = vec![buttons, button(desk, no, Act::LeaveIt, None)];
-    let title = format!("{name}: mexida na coleção");
+    let mut buttons = vec![buttons];
+    if block != Block::PlaceLost {
+        buttons.push(button(desk, no, Act::LeaveIt, None));
+    }
+    let title = if block == Block::PlaceLost {
+        format!("{name} está sem lugar")
+    } else {
+        format!("{name}: mexida na coleção")
+    };
     frame(
         title,
         view! { <p>{text}</p> }.into_any(),
@@ -151,9 +201,14 @@ fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block) -> AnyView {
     )
 }
 
-fn again(desk: Desk, no: u64, name: Option<String>, times: u32) -> AnyView {
+fn again(desk: Desk, no: u64, name: Option<String>, times: u32, asked: &Question) -> AnyView {
     let name = named(name);
-    let (title, ask) = if times == 1 {
+    if asked.is_first && times == 1 {
+        return first(desk, no, &name, asked);
+    }
+    let (title, ask) = if asked.is_first {
+        (format!("Vi {name} {times} vezes."), "Quantas cópias são?")
+    } else if times == 1 {
         (format!("Vi {name} outra vez."), "É outra cópia?")
     } else {
         (
@@ -161,6 +216,7 @@ fn again(desk: Desk, no: u64, name: Option<String>, times: u32) -> AnyView {
             "Quantas são outra cópia?",
         )
     };
+    let least = u32::from(asked.is_first);
     let buttons = if times == 1 {
         [1, 0]
             .map(|copies| button(desk, no, Act::Again(copies), None))
@@ -171,10 +227,14 @@ fn again(desk: Desk, no: u64, name: Option<String>, times: u32) -> AnyView {
             copies => format!("{copies}"),
         };
         let each =
-            (0..=times).map(|copies| button(desk, no, Act::Again(copies), Some(label(copies))));
+            (least..=times).map(|copies| button(desk, no, Act::Again(copies), Some(label(copies))));
         each.collect()
     };
+    // Noutro idioma, costuma ser outra.
+    let lang = asked.lang.as_deref().filter(|lang| *lang != ENGLISH);
+    let lang = lang.map(|lang| view! { <p>{format!("Esta é em {}.", lang_name(lang))}</p> });
     let text = view! {
+        {lang}
         <p>{ask}</p>
         {place(desk, no)}
         <p class="scan-place">"Pode seguir com a próxima: esta pergunta espera."</p>
@@ -182,11 +242,22 @@ fn again(desk: Desk, no: u64, name: Option<String>, times: u32) -> AnyView {
     frame(title, text.into_any(), ().into_any(), buttons)
 }
 
-fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyView {
-    let choices = choices(asked);
-    let print = choices.first().map(|entered| code(&entered.print));
-    let title = format!("{}, {}", named(name), print.unwrap_or_default());
-    let note = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
+/// Perguntava se era a de antes, e ao reabrir a leva a de antes não está mais lá, ou é de outra
+/// edição.
+fn first(desk: Desk, no: u64, name: &str, asked: &Question) -> AnyView {
+    let print = asked.prints.first().map_or_default(code);
+    let mut buttons = vec![button(desk, no, Act::Again(1), Some("Somar 1".to_owned()))];
+    buttons.extend(postpone(desk, no));
+    let text = view! {
+        <p>"Esta ainda não foi gravada. Somo uma cópia? Se for a mesma carta de antes, deixe de fora."</p>
+        {place(desk, no)}
+    };
+    let title = format!("Vi {name}, {print}.");
+    frame(title, text.into_any(), ().into_any(), buttons)
+}
+
+/// Um botão para cada acabamento.
+fn finish_buttons(desk: Desk, no: u64, choices: Vec<Entered>) -> Vec<AnyView> {
     let buttons = choices.into_iter().map(|entered| {
         let label = match entered.finish {
             CardFinish::Nonfoil => "Comum",
@@ -196,12 +267,36 @@ fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyVie
         button(
             desk,
             no,
-            Act::Pick(Box::new(entered)),
+            Act::PickFinish(Box::new(entered)),
             Some(label.to_owned()),
         )
     });
-    let mut buttons: Vec<_> = buttons.collect();
+    buttons.collect()
+}
+
+/// Corrigir para uma edição que não diz sozinha o acabamento. A carta fica como está até a resposta.
+fn finish_of(desk: Desk, no: u64, name: Option<String>, picked: &Entered) -> AnyView {
+    let title = format!("{}, {}", named(name), code(&picked.print));
+    let mut buttons = finish_buttons(desk, no, every_finish(picked));
     buttons.push(button(desk, no, Act::Widen, None));
+    buttons.push(button(desk, no, Act::Back, None));
+    let text = view! { <p>"Esta edição tem mais de um acabamento. Qual é o seu?"</p> };
+    frame(title, text.into_any(), ().into_any(), buttons)
+}
+
+fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyView {
+    let choices = desk.choices(no, asked);
+    let print = choices.first().map(|entered| code(&entered.print));
+    let title = format!("{}, {}", named(name), print.unwrap_or_default());
+    let note = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
+    let mut buttons = finish_buttons(desk, no, choices);
+    buttons.push(button(desk, no, Act::Widen, None));
+    buttons.push(button(
+        desk,
+        no,
+        Act::Hunt,
+        Some("É outra carta".to_owned()),
+    ));
     buttons.extend(postpone(desk, no));
     let text = view! {
         <p>"O número é o mesmo na comum e na foil. Qual é a sua?"</p>
@@ -224,7 +319,7 @@ fn postpone(desk: Desk, no: u64) -> [AnyView; 2] {
 }
 
 fn edition(desk: Desk, no: u64, name: Option<&str>, asked: &Question) -> AnyView {
-    let choices = choices(asked);
+    let choices = desk.choices(no, asked);
     let title = match (name, choices.is_empty()) {
         (Some(name), false) if choices.len() == 1 => format!("{name}: é esta?"),
         (Some(name), false) => format!("{name}: qual destas?"),
@@ -241,6 +336,8 @@ fn edition(desk: Desk, no: u64, name: Option<&str>, asked: &Question) -> AnyView
             choices.is_empty().then(|| "Ver as edições".to_owned()),
         ));
     }
+    let hunt = name.map(|_| "É outra carta".to_owned());
+    buttons.push(button(desk, no, Act::Hunt, hunt));
     if asked.asked == Asked::Token {
         buttons.push(button(desk, no, Act::Drop(Out::Token), None));
     }
@@ -264,7 +361,14 @@ fn every_print(
     lang: Option<String>,
     entered: Option<&Entered>,
 ) -> AnyView {
-    let Wide { no, found } = wide;
+    let Wide {
+        no, found, picked, ..
+    } = wide;
+    if let Some(picked) = picked {
+        return finish_of(desk, no, name, &picked);
+    }
+    // A do título pode ser outra carta, e aí nada da de antes serve.
+    let entered = entered.filter(|entered| is_of(entered, name.as_deref()));
     let title = format!("{}: todas as edições", named(name));
     let mut buttons = vec![button(desk, no, Act::Back, None)];
     let finish = entered.map(|entered| entered.finish);
@@ -272,8 +376,14 @@ fn every_print(
     let others = entered.map_or_default(other_finishes);
     buttons.extend(others.into_iter().map(|other| {
         let label = format!("É {}", finish_name(other.finish));
-        button(desk, no, Act::Pick(Box::new(other)), Some(label))
+        button(desk, no, Act::PickFinish(Box::new(other)), Some(label))
     }));
+    buttons.push(button(
+        desk,
+        no,
+        Act::Hunt,
+        Some("É outra carta".to_owned()),
+    ));
     let (text, options) = match found {
         None => ("Procurando…".to_owned(), ().into_any()),
         Some(Err(why)) => {
@@ -294,8 +404,11 @@ fn every_print(
                 lang,
                 maybe_foil: false,
                 maybe_same: false,
+                finish: None,
+                repeats: 0,
+                is_first: false,
             };
-            let mut choices = choices(&asked);
+            let mut choices = desk.choices(no, &asked);
             // Trocar a edição não troca o acabamento, se a outra também saiu nele.
             for choice in &mut choices {
                 if let Some(finish) = finish
@@ -329,11 +442,9 @@ fn in_english(asked: &Question, choices: &[Entered]) -> Option<String> {
     }
     let lang = lang_name(read);
     Some(if count == choices.len() {
-        format!(
-            "Li {lang} no rodapé, e não a conheço nesse idioma. Se escolher, ela entra como inglês."
-        )
+        format!("Idioma: {lang}. Não a conheço nele. Se escolher, ela entra como inglês.")
     } else {
-        format!("Li {lang} no rodapé. As marcadas com \"em inglês\" não conheço nesse idioma.")
+        format!("Idioma: {lang}. As marcadas com \"em inglês\" não conheço nele.")
     })
 }
 

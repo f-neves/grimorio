@@ -28,6 +28,8 @@ pub(crate) struct Waiting {
     open: StoredValue<Vec<(Wait, Kind)>>,
     /// Os que já passaram da conta.
     late: RwSignal<Vec<(Wait, Kind)>>,
+    /// Há mudança da coleção no banco, ou na fila.
+    collection: RwSignal<bool>,
 }
 
 impl Waiting {
@@ -36,7 +38,25 @@ impl Waiting {
             started: StoredValue::new(0),
             open: StoredValue::new(Vec::new()),
             late: RwSignal::new(Vec::new()),
+            collection: RwSignal::new(false),
         }
+    }
+
+    /// Quem conta as mudanças da coleção diz se falta gravar alguma.
+    pub(crate) fn hold_collection(self, is_saving: bool) {
+        if self.collection.get_untracked() != is_saving {
+            self.collection.set(is_saving);
+        }
+    }
+
+    pub(crate) fn is_collection_saving(self) -> bool {
+        self.collection.get()
+    }
+
+    /// Uma gravação passou da conta?
+    pub(crate) fn has_late_write(self) -> bool {
+        let late = self.late.read();
+        late.iter().any(|(_, kind)| *kind == Kind::Write)
     }
 
     pub(crate) fn start(self, kind: Kind) -> Wait {
@@ -71,14 +91,13 @@ impl Waiting {
 #[component]
 pub(crate) fn WaitingNotice(waiting: Waiting, access: Access) -> impl IntoView {
     let text = Memo::new(move |_| {
-        let late = waiting.late.read();
-        if late.iter().any(|(_, kind)| *kind == Kind::Write) {
+        if waiting.has_late_write() {
             Some(
                 "O banco deste aparelho está demorando. As últimas mudanças ainda não foram gravadas: fechar ou recarregar agora as perde.",
             )
         } else if access.is_slow() {
             Some("O banco deste aparelho está demorando para abrir.")
-        } else if late.is_empty() {
+        } else if waiting.late.read().is_empty() {
             None
         } else {
             Some("O banco deste aparelho está demorando para responder.")

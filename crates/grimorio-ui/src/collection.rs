@@ -9,7 +9,6 @@ use leptos_router::hooks::use_params_map;
 
 use crate::{
     deck_code::{Code, CollectionCode},
-    open_deck::OpenDecks,
     part_window::MissingCode,
     parts::{EmptyState, Loading},
     shell::{ScreenHeader, Tabs},
@@ -58,20 +57,16 @@ pub(crate) fn Collection() -> impl IntoView {
         match code.get() {
             Code::Ready((view, store)) => view(place.get(), store, code.changes),
             Code::Loading => wait(view! { <Loading/> }.into_any()),
-            Code::Missing(error) => {
-                let decks = expect_context::<OpenDecks>();
-                wait(
-                    view! {
-                        <MissingCode
-                            error
-                            what="a coleção"
-                            is_writing=Signal::derive(move || decks.is_writing())
-                            on_retry=move |()| code.load()
-                        />
-                    }
-                    .into_any(),
-                )
-            }
+            Code::Missing(error) => wait(
+                view! {
+                    <MissingCode
+                        error
+                        what="a coleção"
+                        on_retry=move |()| code.load()
+                    />
+                }
+                .into_any(),
+            ),
         }
     }
 }

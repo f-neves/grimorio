@@ -3,8 +3,9 @@
 //
 //   node tools/ci/app-swipe.mjs <novo.apk> <pasta de saída>
 //
-// O dedo é o do Android (`input swipe`). Só os dois arrastos colados vêm da depuração do WebView:
-// entre dois do Android passa tempo demais.
+// O dedo é o do Android: `input swipe` nos arrastos demorados, e `input motionevent` nos rápidos,
+// que o outro, com o emulador lento, pode mandar sem movimento nenhum. Só os dois arrastos colados
+// vêm da depuração do WebView: entre dois do Android passa tempo demais.
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 
@@ -42,7 +43,7 @@ async function open(place) {
     }).observe(status, { childList: true, subtree: true, characterData: true });
     if (!window.touches) {
       window.touches = [];
-      for (const type of ['pointerdown', 'pointerup', 'pointercancel']) addEventListener(type, (e) => touches.push({ type, x: e.clientX, y: e.clientY, time: e.timeStamp }), true);
+      for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) addEventListener(type, (e) => touches.push({ type, x: e.clientX, y: e.clientY, time: e.timeStamp }), true);
     }
   })()`);
   // A janela chega deslizando, e a medida da carta tem de ser a dela parada.
@@ -50,12 +51,40 @@ async function open(place) {
 }
 const stage = () => run(`(({ left, top, width, height }) => ({ left, top, width, height }))(document.querySelector('.card-stage').getBoundingClientRect())`);
 const touches = () => run('touches.splice(0)');
+/** O que a página viu do dedo, em poucas palavras. */
+function told(seen) {
+  const parts = [];
+  let start;
+  let moves = [];
+  for (const { type, x, time } of seen) {
+    if (type === 'pointerdown') [start, moves] = [{ x, time }, []];
+    if (type === 'pointermove') moves.push(Math.round(x - (start?.x ?? 0)));
+    if (type === 'pointerdown') parts.push(`desceu aos ${Math.round(time - seen[0].time)} ms`);
+    if (type !== 'pointerup' && type !== 'pointercancel') continue;
+    parts.push(`${moves.length} movimentos${moves.length ? `, até ${moves.at(-1)} px` : ''}`);
+    parts.push(`${type === 'pointerup' ? 'subiu' : 'o sistema tomou o dedo'} a ${Math.round(x - (start?.x ?? 0))} px, ${Math.round(time - (start?.time ?? time))} ms depois`);
+    moves = [];
+  }
+  if (moves.length) parts.push(`${moves.length} movimentos, e o dedo não subiu`);
+  return parts.join('; ') || 'nada';
+}
 const swipe = (from, to, ms) => `input swipe ${[...from, ...to].map(Math.round).join(' ')} ${ms}`;
 /** O arrasto do dedo, em partes da carta a partir de um ponto dela. O padrão é o meio. */
 async function drag(dx, dy, ms, at = [0.5, 0.5]) {
   const { left, top, width, height } = await stage();
   const from = [left + width * at[0], top + height * at[1]];
   return swipe(toScreen(...from), toScreen(from[0] + dx * width, from[1] + dy * height), ms);
+}
+/**
+ * Um arrasto rápido para o lado, com os movimentos mandados um a um, nas partes de `moves`. O `input swipe` só os manda
+ * enquanto o prazo não passa, e espera a resposta de cada evento: se a da descida demora, o dedo
+ * sobe longe sem ter andado, o que nenhum dedo faz.
+ */
+async function quick(dx, moves) {
+  const { left, top, width, height } = await stage();
+  const at = (part) => toScreen(left + width * (0.5 + dx * part), top + height / 2).map(Math.round).join(' ');
+  const steps = [['DOWN', 0], ...moves.map((part) => ['MOVE', part]), ['UP', 1]];
+  return steps.map(([action, part]) => `input motionevent ${action} ${at(part)}`).join('; ');
 }
 /**
  * Faz o gesto e confere por onde a tela passou, e que ela continua na carta certa. O gesto
@@ -74,13 +103,13 @@ async function passes(what, gesture, ...places) {
   if (!downs.length || !downs.every(isInside)) throw new Error(`${what}: o dedo não desceu na carta, e sim em ${JSON.stringify(downs)} (não é defeito do aplicativo)`);
   const end = expected.at(-1) ?? from;
   if (expected.length) await until(`${what}: não chegou à carta ${end}`, async () => (await spot()) === end, 5_000).catch(async (error) => {
-    throw new Error(`${error.message}; está na ${await spot()}, e passou por ${JSON.stringify(await run('places'))}`);
+    throw new Error(`${error.message}; está na ${await spot()}, e passou por ${JSON.stringify(await run('places'))}. A página viu: ${told(await run('touches'))}`);
   });
   // Tempo para uma troca a mais aparecer.
   await sleep(700);
   if ((await dialogs()) !== 1 || (await path()) !== `/deck/${deck}`) throw new Error(`${what}: a carta ampliada fechou, em ${await path()}`);
   const seen = (await run('places')).join();
-  if (seen !== expected.join() || (await spot()) !== end) throw new Error(`${what}: da ${from}, devia passar por "${expected}", e passou por "${seen}"`);
+  if (seen !== expected.join() || (await spot()) !== end) throw new Error(`${what}: da ${from}, devia passar por "${expected}", e passou por "${seen}". A página viu: ${told(await run('touches'))}`);
   const title = await run(`document.querySelector('dialog[open]').ariaLabel`);
   if (title !== names[end - 1]) throw new Error(`${what}: a carta ${end} é "${names[end - 1]}", e a janela diz "${title}"`);
   const stuck = await run(`document.querySelector('.card-stage').classList.contains('dragging')`);
@@ -104,7 +133,7 @@ async function inTime(what, limit, attempt) {
 /** Fechou, no mesmo deck, com o foco na linha da carta em que se parou. */
 async function closedAt(what, place) {
   await until(`${what}: a carta ampliada não fechou`, async () => (await dialogs()) === 0, 5_000).catch(async (error) => {
-    throw new Error(`${error.message}; está na carta ${await spot()}, e a página viu ${JSON.stringify(await touches())}`);
+    throw new Error(`${error.message}; está na carta ${await spot()}, e a página viu: ${told(await touches())}`);
   });
   await sleep(700);
   if ((await path()) !== `/deck/${deck}`) throw new Error(`${what}: saiu do deck, para ${await path()}`);
@@ -154,7 +183,7 @@ async function backFrom(side) {
   await touches();
   shell(swipe([side === 'esquerda' ? 1 : screen.width - 2, y], [screen.width / 2, y], 200));
   await closedAt(`da borda ${side}`, place);
-  return (await touches()).map(({ type }) => type).join(', ') || 'nada';
+  return (await touches()).map(({ type }) => type).filter((type) => type !== 'pointermove').join(', ') || 'nada';
 }
 /** A imagem vem da rede, e aqui só se prova o dedo. */
 const forgetImages = () => {
@@ -210,9 +239,9 @@ await prove(out, {
     const flick = (side, dx, to) => inTime(`puxão para a ${side}`, LIMIT, async () => {
       let took;
       await passes(`um puxão para a ${side}`, async () => {
-        shell(await drag(dx, 0, 80));
+        shell(await quick(dx, [1]));
         const [down, up] = await until('o dedo não subiu', async () => {
-          const seen = await run('touches');
+          const seen = (await run('touches')).filter(({ type }) => type !== 'pointermove');
           return seen.length === 2 && seen[1].type === 'pointerup' && seen;
         }, 5_000);
         took = Math.round(up.time - down.time);
@@ -233,11 +262,11 @@ await prove(out, {
       const seen = await touches();
       const downs = seen.filter(({ type }) => type === 'pointerdown');
       const ups = seen.filter(({ type }) => type === 'pointerup');
-      if (downs.length !== 2 || ups.length !== 2) throw new Error(`a página devia ver dois arrastos inteiros, e viu ${JSON.stringify(seen)}`);
+      if (downs.length !== 2 || ups.length !== 2) throw new Error(`a página devia ver dois arrastos inteiros, e viu: ${told(seen)}`);
       return Math.round(downs[1].time - ups[0].time);
     };
     await passes('dois do Android', async () => {
-      const one = await drag(-0.4, 0, 80);
+      const one = await quick(-0.4, [0.3, 0.7, 1]);
       shell(`${one}; ${one}`);
     }, 3, 4);
     const apart = await gaps();

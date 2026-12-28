@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 /// marca de digital. E a 1.889.160 com as etiquetas: criar, mudar, apagar, pôr e tirar em várias
 /// linhas do deck e da coleção. Com o desfazer da coleção e a mudança em parte das cópias, foi de
 /// 1.922.877 a 1.974.323: guardar o que cada gravação mudou, conferir o que a tela devolve e pôr
-/// as linhas de volta.
+/// as linhas de volta. E a 2.042.388 com a leva da câmera: cinco pedidos, a carta gravada com a
+/// coleção, e a conferência das cópias que a pessoa tirou por outro caminho.
 ///
 /// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que
 /// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome. A lista
@@ -36,6 +37,7 @@ use std::path::{Path, PathBuf};
 /// o importar passou aos comuns, e o teto dele desceu junto.
 /// E a cerca de 428.900 com a leitura do arquivo aos pedaços, o nome que se confere com o id, os
 /// avisos do acabamento e da proxy que não se reconhecem, e a pergunta que se refaz se o banco saiu.
+/// E a cerca de 470.800 com escolher, no fim da importação, a edição das cartas que entraram sem ela.
 ///
 /// O `split-collection` nasceu com 163.340: metade são os pedidos da coleção ao banco, também os
 /// de mudar e importar. Com ele, o que mais de um pedaço usa se divide em três comuns, e o do
@@ -64,22 +66,31 @@ use std::path::{Path, PathBuf};
 /// ele divide com os outros faria a coleção baixar 24.000 a mais ao abrir.
 /// A página ganhou o baixar do navegador, cerca de 2.400.
 ///
+/// O `split-viewer` nasceu com cerca de 37.550, com a carta ampliada, que estava num comum da
+/// coleção e do deck.
+///
+/// O `split-scan`, da câmera, foi de 234.645 a 238.837 com o idioma e a estrela guardados na carta
+/// sem nome, a pergunta da que ficou sem a vizinha ao reabrir a leva, e o que se diz de cada carta
+/// quando a leva terminou noutra janela.
+///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
-const MAX_BYTES: [(&str, u64); 12] = [
+const MAX_BYTES: [(&str, u64); 14] = [
     ("grimorio-web-chunk", 101_000),
-    ("grimorio-web-split-data", 438_000),
+    ("grimorio-web-split-data", 481_000),
     ("grimorio-web-split-deck", 369_000),
     ("grimorio-web-split-edit", 245_000),
+    ("grimorio-web-split-viewer", 39_000),
     ("grimorio-web", 852_000),
     ("page-chunk", 102_000),
-    ("page-split-data", 437_000),
+    ("page-split-data", 477_000),
     ("page-split-deck", 345_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 162_000),
+    ("page-split-scan", 244_000),
+    ("page-split-viewer", 39_000),
     ("page", 826_000),
-    ("store-worker", 2_014_000),
+    ("store-worker", 2_084_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
@@ -87,12 +98,16 @@ const MAX_BYTES: [(&str, u64); 12] = [
 /// A do aplicativo foi de 2.612.475 a 2.696.153 com a tela da câmera, que o site não leva: 74.780 no
 /// pedaço dela, que só se baixa ao abri-la. E a 2.781.851 com a fila de perguntas, todas as edições
 /// da carta e a lista da leva: 158.167 no mesmo pedaço.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_707_000), ("page", 2_838_000)];
+/// A do site foi a 2.709.653 com a escolha da edição no fim da importação, toda no `split-data`.
+/// E a do aplicativo a 2.923.032 com remover as cartas de um local, com 7.088 a mais no `split-edit`:
+/// a pergunta, a janela que não fecha enquanto grava e o aviso do desfazer que se perdeu.
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_764_000), ("page", 2_982_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.
 /// Era de 564.904 com os locais, e foi a cerca de 589.000 com o botão e a janela de editar, e com
 /// o que confere os locais quando o banco sai e volta. Aqui, no máximo 596.000.
+/// Chegou a 595.726 no aplicativo, e desceu a cerca de 559.600 sem a carta ampliada.
 const MAX_OPENING: [(&str, u64); 2] = [("grimorio-web", 596_000), ("page", 596_000)];
 
 /// O pedaço da tela da coleção, que só tem teto junto com os comuns dele.

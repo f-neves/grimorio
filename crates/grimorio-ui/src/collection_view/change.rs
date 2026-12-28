@@ -23,7 +23,7 @@ use std::{
 
 use grimorio_core::{
     collection::{
-        CollectionCard, CollectionCardId, CollectionStore, CollectionWritten, LocationId,
+        CollectionCard, CollectionCardId, CollectionStore, CollectionWritten, ImportId, LocationId,
         NewCollectionCard, Place, Shelves, SomeCopies,
     },
     storage::{Reply, StoreError},
@@ -301,6 +301,8 @@ struct Ask {
     /// As da quantidade se fazem na hora, com os números.
     words: Words,
     was: Vec<Line>,
+    /// Escolhida no fim desta importação: as duas se desfazem juntas.
+    import: Option<ImportId>,
     edits: Edits,
     /// A mudança que ela desfaz levou a ampliada de uma linha a outra.
     viewed: Option<Viewed>,
@@ -339,6 +341,8 @@ pub(super) enum Effects {
     Nothing,
     /// O que a tela de agora mostra delas, e o desfazer, já não valem. A barra passa a dizer isto.
     Moved(Option<Done>),
+    /// Nada se gravou, mas o que a tela mostra pode ser antigo: ela lê de novo, e o desfazer fica.
+    Stale,
 }
 
 /// O que ainda não tem resposta.
@@ -412,10 +416,14 @@ impl Jobs {
 
 /// Mexe na fila e diz à tela o que falta.
 fn with_jobs<T>(run: impl FnOnce(&mut Jobs) -> T) -> T {
-    let (done, signal, pending) = JOBS.with_borrow_mut(|jobs| {
+    let (done, signal, pending, waiting) = JOBS.with_borrow_mut(|jobs| {
         let done = run(jobs);
-        (done, jobs.pending.clone(), jobs.pending())
+        let waiting = jobs.bank.as_ref().map(|bank| bank.notices.waiting);
+        (done, jobs.pending.clone(), jobs.pending(), waiting)
     });
+    if let Some(waiting) = waiting {
+        waiting.hold_collection(pending != Pending::default());
+    }
     if *signal.read_untracked() != pending {
         signal.set(pending);
     }
@@ -444,15 +452,30 @@ pub(super) struct Done {
     /// Se foi de quantidade, a linha e quantas cópias ela tinha.
     count: Option<(CollectionCardId, u32)>,
     viewed: Option<Viewed>,
+    /// É a deste arquivo: o que se escolhe na tela do fim dela se desfaz junto.
+    import: Option<ImportId>,
 }
 
 impl Done {
+    pub(super) fn imported(words: Words, undo: Option<CollectionUndo>, import: ImportId) -> Self {
+        Self {
+            import: Some(import),
+            ..Self::new(words, undo)
+        }
+    }
+
+    /// Ainda desfaz esta importação inteira?
+    pub(super) fn undoes(&self, import: &ImportId) -> bool {
+        self.import.as_ref() == Some(import) && self.undo.is_some()
+    }
+
     pub(super) fn new(words: Words, undo: Option<CollectionUndo>) -> Self {
         Self {
             words,
             undo,
             count: None,
             viewed: None,
+            import: None,
         }
     }
 }
@@ -622,6 +645,18 @@ impl Edits {
 
     /// `was` são as linhas que ela cita, como a tela as mostra.
     pub(super) fn push(self, change: Change, name: String, words: Words, was: Vec<Line>) {
+        self.push_from(None, change, name, words, was);
+    }
+
+    /// O mesmo. Com `import`, foi na tela do fim daquela importação.
+    pub(super) fn push_from(
+        self,
+        import: Option<ImportId>,
+        change: Change,
+        name: String,
+        words: Words,
+        was: Vec<Line>,
+    ) {
         let seen = JOBS.with_borrow_mut(|jobs| {
             if let Some(shelves) = self.shelves.try_get_untracked().as_ref().and_then(ready)
                 && jobs.queue.is_empty()
@@ -640,6 +675,7 @@ impl Edits {
             name,
             words,
             was,
+            import,
             edits: self,
             viewed,
             is_again: false,
@@ -714,6 +750,16 @@ impl Edits {
             ..
         } = ask;
         let mut done = Done::new(words.clone(), written.undo.clone());
+        // A escolha de outra importação, ou a mudança feita em outra tela, tem o próprio desfazer.
+        if let Some(id) = &ask.import
+            && let Some(before) = self.done.get_untracked().filter(|done| done.undoes(id))
+            && let Some(later) = done.undo.take()
+        {
+            match before.undo.unwrap_or_default().then(later) {
+                Ok(undo) => return Some(Done::imported(before.words, Some(undo), id.clone())),
+                Err(later) => done.undo = Some(later),
+            }
+        }
         if let Change::Add(new) = change {
             let mut lines = written.changed.iter();
             let line = lines.find(|card| is_line_of(new, card));
@@ -764,9 +810,7 @@ impl Edits {
     /// A carta ampliada continua sendo a mesma: vai com ela a outro local, ou à linha a que ela
     /// se juntou, e volta com o desfazer. Diz de que linha a qual ela foi.
     fn follow(self, ask: &Ask, written: &CollectionWritten, place: &Place) -> Option<Viewed> {
-        document()
-            .query_selector("dialog[open] .card-change")
-            .ok()??;
+        document().query_selector("dialog.viewer[open]").ok()??;
         let at = self.at.get_untracked();
         let card = {
             let read = self.read.read_untracked();
@@ -901,10 +945,12 @@ async fn run() {
                 jobs.is_away = false;
                 jobs.screen
             });
-            if let Effects::Moved(done) = effects
+            if !matches!(effects, Effects::Nothing)
                 && let Some(screen) = screen.filter(|screen| screen.is_there())
             {
-                screen.done.set(done);
+                if let Effects::Moved(done) = effects {
+                    screen.done.set(done);
+                }
                 screen.fresh.set(None);
                 screen.tries.update(|tries| *tries += 1);
             }

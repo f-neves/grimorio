@@ -33,6 +33,8 @@ struct Layer {
     dialog: Option<web_sys::HtmlDialogElement>,
     /// Não é janela: é um modo da tela, que o voltar também desfaz.
     is_mode: bool,
+    /// Nada a fecha por ora: ver [`Modal::hold`].
+    is_held: bool,
 }
 
 #[derive(Default)]
@@ -52,6 +54,12 @@ struct Stack {
 impl Stack {
     fn has_window(&self) -> bool {
         self.open.iter().any(|layer| !layer.is_mode)
+    }
+
+    /// Quantas entradas o histórico tem de manter: até a última janela presa.
+    fn held_depth(&self) -> usize {
+        let held = self.open.iter().rposition(|layer| layer.is_held);
+        held.map_or(0, |at| at + 1)
     }
 
     fn go(&mut self, delta: i32) {
@@ -146,6 +154,7 @@ impl Modal {
                 open: self.0,
                 dialog: None,
                 is_mode,
+                is_held: false,
             });
             if keeps_scroll {
                 restore_scroll(false);
@@ -184,12 +193,30 @@ impl Modal {
     /// aqui que uma janela navega: navegar com ela aberta deixa uma entrada a mais.
     pub fn close_then(self, action: impl FnOnce() + 'static) {
         with_stack(|stack| {
-            let is_top = stack.open.last().is_some_and(|layer| layer.open == self.0);
-            if is_top && !stack.moving {
+            let top = stack.open.last();
+            let is_free = top.is_some_and(|layer| layer.open == self.0 && !layer.is_held);
+            if is_free && !stack.moving {
                 stack.then.push(Box::new(action));
                 stack.go(-1);
             }
         });
+    }
+
+    /// Prende a janela aberta, ou a solta. Presa, ela não fecha com o botão, com o Esc, com o
+    /// voltar nem com o toque fora: o que ela pediu já não se cancela.
+    pub(crate) fn hold(self, is_held: bool) {
+        with_stack(|stack| {
+            if let Some(layer) = stack.open.iter_mut().find(|layer| layer.open == self.0) {
+                layer.is_held = is_held;
+            }
+        });
+    }
+
+    pub(crate) fn is_held(self) -> bool {
+        with_stack(|stack| {
+            let mut layers = stack.open.iter();
+            layers.any(|layer| layer.open == self.0 && layer.is_held)
+        })
     }
 
     /// Roda `action` cada vez que a janela fecha, por qualquer caminho.
@@ -207,7 +234,7 @@ impl Modal {
     pub(crate) fn close_top() -> bool {
         with_stack(|stack| {
             let is_any = !stack.open.is_empty();
-            if is_any && !stack.moving {
+            if is_any && !stack.moving && stack.held_depth() < stack.open.len() {
                 stack.go(-1);
             }
             is_any
@@ -347,7 +374,12 @@ fn on_popstate(event: &web_sys::PopStateEvent) {
         // As janelas são da tela em que abriram: em outro endereço, fecham todas.
         let same_page = stack.href == href();
         let had_windows = !stack.open.is_empty();
-        let keep = if same_page { depth } else { 0 };
+        let held = if same_page { stack.held_depth() } else { 0 };
+        let keep = if same_page { depth.max(held) } else { 0 };
+        // A janela presa continua, e com ela as entradas de que se voltou.
+        for depth in depth + 1..=held {
+            push_entry(depth);
+        }
         let closed = stack.open.split_off(keep.min(stack.open.len()));
         stack.moving = false;
         let then = std::mem::take(&mut stack.then);
@@ -362,7 +394,7 @@ fn on_popstate(event: &web_sys::PopStateEvent) {
         // Quem a criou pode já ter saído.
         let _ = layer.open.try_set(false);
     }
-    if depth == 0 {
+    if entry_depth() == 0 {
         restore_scroll(true);
     }
     if !stays {

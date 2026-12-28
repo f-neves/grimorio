@@ -62,8 +62,9 @@ use leptos_router::{
 use open_deck::OpenDecks;
 use over_limit::{OverLimitDialog, OverLimitNotice};
 pub use scan::{
-    Area, Asked, BatchCard, BatchKeeper, CardReader, CardState, Entered, Keep, Kept, KeptBatch,
-    KeptCard, Out, Question, ReaderEvent, ReaderStatus, ScanStores, StatusReply,
+    Area, Asked, BatchCard, BatchKeeper, CardReader, CardState, Defaults, Entered, Keep, Kept,
+    KeptBatch, KeptCard, Out, Question, ReadMarks, ReaderEvent, ReaderStatus, ScanStores,
+    StatusReply,
 };
 use shell::{Menus, Pending, ScreenHeader, Sidebar};
 use waiting::{Waiting, WaitingNotice};
@@ -103,6 +104,7 @@ fn connect(stores: Stores) -> Notices {
     let code = DeckCode::new(cards);
     provide_context(code);
     provide_loaders(backups, imports);
+    provide_context(deck_code::ViewerCode::new());
     let collection = CollectionCode::new(collection);
     provide_context(collection);
     provide_context(Saver(StoredValue::new_local(save)));
