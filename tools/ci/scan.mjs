@@ -897,7 +897,7 @@ const CASES = {
     await t.start();
     await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
     await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
-    await t.read({ leu: 3, volta: 1 });
+    await t.read({ leu: 3, desde: 1 });
     await t.read({ leu: 3, decisao: enter('Raposa do Vale', '146') });
     await t.title('Vi Raposa do Vale outra vez.');
     await t.will('as duas', t.kept, { '1 Raposa do Vale': 1, '2 Coruja do Lago': 1 });

@@ -925,16 +925,16 @@ impl Batch {
         }
     }
 
-    /// O leitor acha que esta leitura é a volta da outra. Só vale antes da decisão dela.
-    pub(super) fn back(&mut self, reading: u64, of: u64) {
-        if of == 0 || of >= reading {
+    /// A câmera não ficou vazia desde aquela leitura. Só vale antes da decisão desta.
+    pub(super) fn unbroken(&mut self, reading: u64, from: u64) {
+        if from == 0 || from > reading {
             return;
         }
-        let of = self.base + of;
+        let from = self.base + from;
         let at = self.at(reading);
         let entry = &mut self.entries[at];
         if entry.state.is_none() || entry.is_provisional {
-            entry.read.back_of = Some(of);
+            entry.read.unbroken_from = Some(from);
             let no = entry.no;
             self.changed(no);
         }
@@ -965,7 +965,7 @@ impl Batch {
             return;
         }
         let read = ReadMarks {
-            back_of: entry.read.back_of,
+            unbroken_from: entry.read.unbroken_from,
             ..marks(&decision)
         };
         let is_same_read = entry.read == read;
@@ -1257,7 +1257,7 @@ fn marks(decision: &Decision) -> ReadMarks {
         maybe_foil: decision.maybe_foil,
         prints,
         has_more,
-        back_of: None,
+        unbroken_from: None,
     }
 }
 

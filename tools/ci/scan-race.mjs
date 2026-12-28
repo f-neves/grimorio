@@ -214,9 +214,12 @@ async function race(browser, origin, seed) {
         if (!isTwin(now, old)) break;
         near.push(old);
       }
-      const pointed = cards.get(now.no)?.back;
-      const back = pointed && run.find(({ no }) => no === pointed);
-      if (back && isTwin(now, back)) near.push(run.find(({ no }) => no === rootOf(states, back.no)) ?? back);
+      // Sem a câmera ficar vazia, valem as duas anteriores, com outra no meio ou não.
+      const from = cards.get(now.no)?.from ?? Infinity;
+      for (const old of run.slice(Math.max(0, at - 2), at).filter(({ no }) => no >= from)) {
+        const root = run.find(({ no }) => no === rootOf(states, old.no)) ?? old;
+        if (isTwin(now, old) || isTwin(now, root)) near.push(root);
+      }
       for (const old of near) {
         if (old.no !== now.no && old.isIn && !told(now.no, old.no) && !told(old.no, now.no)) pairs.push([old.no, now.no]);
       }
@@ -381,18 +384,16 @@ async function race(browser, origin, seed) {
     const keys = said.outcome.Enter ? [key(card)] : (said.outcome.AskPrint?.prints ?? []).map(key);
     const isVague = !!said.outcome.AskPrint?.has_more;
     const events = [];
-    // O leitor acha que é uma de antes outra vez, e às vezes erra.
-    if (last > 1 && !blank && chance(0.25)) {
-      const olds = Array.from({ length: last - 1 }, (_, at) => at + 1);
-      const right = olds.filter((one) => cards.get(base + one)?.key === key(card));
-      const volta = one(right.length && chance(0.8) ? right : olds);
-      read.back = base + volta;
-      events.push({ leu: last, volta });
+    // Desde quando a câmera não fica vazia.
+    if (chance(0.5)) {
+      const desde = Math.max(1, last - Math.floor(roll() * 4));
+      read.from = base + desde;
+      events.push({ leu: last, desde });
     }
     if (glimpse) {
       // Só uma resposta que ainda podia mudar, e a carta sai.
       read.isNamed = false;
-      read.back = undefined;
+      read.from = undefined;
       log.push(`lê ${no}: ${name}, de passagem`);
       const shown = await t.run(`texto('.scan-strip')`);
       await t.read({ leu: last, decisao: { ...said, is_final: false } }, { saiu: last });
@@ -595,11 +596,11 @@ async function race(browser, origin, seed) {
         await settle();
         last += 1;
         const no = base + last;
-        const volta = last - 2;
-        cards.set(no, { ...first, keys: [first.key], back: base + volta, strips: [await t.run(`texto('.scan-strip')`)].filter(Boolean) });
-        log.push(`lê ${no}: a volta da ${base + volta}`);
+        const desde = last - 2;
+        cards.set(no, { ...first, keys: [first.key], from: base + desde, strips: [await t.run(`texto('.scan-strip')`)].filter(Boolean) });
+        log.push(`lê ${no}: a volta da ${base + desde}`);
         const lang = first.lang && { lang: first.lang, is_known: true };
-        await t.read({ leu: last, volta }, { leu: last, decisao: decision({ Enter: PRINTS.find((one) => key(one) === first.key) }, { lang }) });
+        await t.read({ leu: last, desde }, { leu: last, decisao: decision({ Enter: PRINTS.find((one) => key(one) === first.key) }, { lang }) });
         await sleep(100);
         await calm();
         check(await look());

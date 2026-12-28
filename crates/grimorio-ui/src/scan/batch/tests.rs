@@ -1249,34 +1249,47 @@ fn an_end_in_doubt_may_turn_out_to_be_over() {
 }
 
 #[test]
-fn the_card_the_reader_points_to_is_compared_like_a_neighbour() {
-    // A, B, A: a terceira parece a primeira outra vez.
+fn the_last_two_are_compared_while_the_camera_was_not_empty() {
+    // A, B, A sem a câmera ficar vazia: a terceira pode ser a primeira outra vez.
     let mut batch = opened();
     batch.decide(1, enter("Raposa", "146"));
     batch.decide(2, enter("Coruja", "12"));
-    batch.back(3, 1);
+    batch.unbroken(3, 1);
     batch.decide(3, enter("Raposa", "146"));
     assert_eq!((repeats(&batch, 3), copies(&batch)), (Some(1), 2));
     assert!(batch.repeated(3).is_some());
     count(&mut batch, 3, 0);
-    for no in [1, 2, 3] {
-        save(&mut batch, no);
-    }
+    save_all(&mut batch);
     let (_, changed) = reloaded(&batch);
     assert_eq!(changed.len(), 0);
-    // Se o que se leu não bate, a indicação não vale. Nem a de uma que ainda vem.
-    batch.back(4, 1);
-    batch.decide(4, enter("Lobo", "88"));
-    batch.back(5, 6);
-    batch.decide(5, enter("Raposa", "146"));
-    assert!(is_in(&batch, 4) && is_in(&batch, 5));
-    // Só pelo nome, também se compara. E a indicada que se decide depois não entra calada.
+    // Só as duas anteriores, e só desde que ela ficou vazia.
+    for (second, from) in [("Lobo", 1), ("Coruja", 2), ("Coruja", 3)] {
+        let mut batch = opened();
+        batch.decide(1, enter("Raposa", "146"));
+        batch.decide(2, enter(second, "12"));
+        let last = if from == 1 { 4 } else { 3 };
+        if last == 4 {
+            batch.decide(3, enter("Ponte", "201"));
+        }
+        batch.unbroken(last, from);
+        batch.decide(last, enter("Raposa", "146"));
+        assert!(is_in(&batch, last), "{second} {from}");
+    }
+    // A primeira que se decide depois também não entra calada.
     let mut batch = opened();
     batch.decide(2, enter("Coruja", "12"));
-    batch.back(3, 1);
+    batch.unbroken(3, 1);
     batch.decide(3, enter("Raposa", "146"));
     batch.decide(1, enter("Raposa", "146"));
     assert_eq!((repeats(&batch, 3), copies(&batch)), (Some(1), 2));
+    // Outra visita à câmera conta do começo: a leva de antes não entra na conta.
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    batch.decide(2, enter("Coruja", "12"));
+    batch.start_count();
+    batch.unbroken(1, 1);
+    batch.decide(1, enter("Raposa", "146"));
+    assert!(is_in(&batch, 3));
 }
 
 #[test]
@@ -1646,16 +1659,16 @@ fn a_card_that_came_back_is_followed_to_the_first() {
     let mut batch = opened();
     batch.decide(1, enter("Raposa", "146"));
     batch.decide(2, enter("Coruja", "12"));
-    batch.back(3, 1);
+    batch.unbroken(3, 1);
     batch.decide(3, enter("Raposa", "146"));
     count(&mut batch, 3, 0);
     batch.decide(4, enter("Lobo", "88"));
-    batch.back(5, 3);
+    batch.unbroken(5, 1);
     batch.decide(5, enter("Raposa", "146"));
     assert_eq!((repeats(&batch, 5), copies(&batch)), (Some(1), 3));
     count(&mut batch, 5, 0);
     assert_eq!(same(&batch, 5), Some(1));
-    // A indicação e a resposta sobrevivem à recarga.
+    // O que o leitor disse e a resposta sobrevivem à recarga.
     save_all(&mut batch);
     let (batch, changed) = reloaded(&batch);
     assert_eq!((changed.len(), batch.asking()), (0, None));
@@ -1713,7 +1726,7 @@ fn the_same_never_goes_around() {
     batch.decide(2, enter("Raposa", "146"));
     count(&mut batch, 2, 0);
     // A primeira nunca se pergunta se é a segunda, que já é ela.
-    batch.back(3, 2);
+    batch.unbroken(3, 1);
     batch.decide(3, enter("Raposa", "146"));
     count(&mut batch, 3, 0);
     batch.decide(1, enter("Raposa", "146"));

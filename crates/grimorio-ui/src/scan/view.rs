@@ -388,8 +388,8 @@ impl Desk {
                 self.batch.update(|batch| batch.named(reading, name));
                 self.see(reading);
             }
-            ReaderEvent::Back { reading, of } => {
-                self.batch.update(|batch| batch.back(reading, of));
+            ReaderEvent::Unbroken { reading, from } => {
+                self.batch.update(|batch| batch.unbroken(reading, from));
             }
             ReaderEvent::Decision { reading, decision } => {
                 self.batch.update(|batch| batch.decide(reading, *decision));

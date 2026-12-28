@@ -29,7 +29,7 @@ pub(super) fn is_loose(entries: &[Entry], at: usize) -> bool {
 }
 
 /// As de antes que esta pode ser outra vez: as iguais logo antes dela, até uma que com certeza é
-/// outra carta, e a que o leitor indicou.
+/// outra carta, e as duas anteriores, mesmo com outra no meio, se a câmera não ficou vazia.
 fn rivals(entries: &[Entry], at: usize) -> Vec<usize> {
     let me = &entries[at];
     // A que é a mesma de outra vale também pelo que se leu da outra.
@@ -39,9 +39,13 @@ fn rivals(entries: &[Entry], at: usize) -> Vec<usize> {
     };
     let is_near = |one: &usize| is_like(*one) || !entries[*one].is_certain();
     let near = (0..at).rev().take_while(is_near);
-    let pointed = me.read.back_of.and_then(|of| find(entries, of).ok());
+    let is_unbroken = |one: &usize| {
+        let from = me.read.unbroken_from;
+        from.is_some_and(|from| entries[*one].no >= from)
+    };
+    let last_two = (at.saturating_sub(2)..at).filter(is_unbroken);
     let mut found = Vec::new();
-    for one in near.chain(pointed) {
+    for one in near.chain(last_two) {
         if is_like(one)
             && let Some(one) = root(entries, one)
             && one != at

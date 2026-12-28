@@ -55,9 +55,8 @@ pub enum ReaderStatus {
 pub enum ReaderEvent {
     /// Já se sabe o nome, e a edição ainda não.
     Name { reading: u64, name: String },
-    /// Esta leitura parece a volta de outra, de antes, com cartas no meio ou não. Vem antes da
-    /// decisão dela.
-    Back { reading: u64, of: u64 },
+    /// A primeira leitura desde que a câmera ficou vazia. Vem antes da decisão desta.
+    Unbroken { reading: u64, from: u64 },
     /// O que fazer com a carta. Só conta a que é a última palavra (`Decision::is_final`).
     Decision {
         reading: u64,
@@ -195,9 +194,10 @@ pub struct ReadMarks {
     /// Pode ser também outra, que não está entre elas.
     #[serde(default)]
     pub has_more: bool,
-    /// O leitor acha que ela é esta carta da leva outra vez, mesmo com outras no meio.
+    /// A primeira da leva desde que a câmera ficou vazia. Daí até ela, uma carta pode ter voltado
+    /// com outra no meio.
     #[serde(default)]
-    pub back_of: Option<u64>,
+    pub unbroken_from: Option<u64>,
 }
 
 /// Uma carta da leva, como se guarda.
