@@ -1738,6 +1738,71 @@ mod parts {
         }
     }
 
+    /// O corte com uma letra errada pode dar o nome exato de outra carta. A de uma impressão só
+    /// entraria sem nada do rodapé.
+    #[test]
+    fn a_piece_with_a_wrong_letter_is_not_the_only_printing() {
+        for (whole, enters) in [
+            ("Tempest Harvester", false),
+            ("Tempest Hrat", true),
+            ("Tempest Hxrtstone", false),
+            ("Tempest Harrtstone", false),
+            ("Tempest Hatstone", false),
+            ("Old Tempast Hart", false),
+            ("The Tempast Harts", false),
+            ("Tempast Great Hart", false),
+            ("Tempest Great Hbrt", false),
+            ("Tempast Hbrtstone", true),
+            ("Heart of Tempests", true),
+        ] {
+            let print = |card, number: &str| Print {
+                released_at: "2001-10-01".to_owned(),
+                printed_total: Some(350),
+                ..print(card, "ona", number, 2001)
+            };
+            let index = Fake {
+                names: NameBook::new([("Tempest Hart", CardNo(1), "en"), (whole, CardNo(2), "en")]),
+                prints: vec![print(1, "149"), print(2, "27")],
+                updated_at: "2026-12-01T10:00:00+00:00",
+            };
+            let promised = Limits {
+                no_promos: true,
+                ..limits()
+            };
+            for limits in [limits(), promised] {
+                let decision = read(&index, &[("Tempest Hart", "")], &limits);
+                assert_eq!(has_entered(&decision), enters, "{whole}: {decision:?}");
+                let decision = read(&index, &[("Tempest Hart", "149/350")], &limits);
+                assert!(has_entered(&decision), "{whole}: {decision:?}");
+            }
+        }
+    }
+
+    /// Em português também, seja qual for o idioma do nome maior.
+    #[test]
+    fn a_translated_piece_with_a_wrong_letter_asks() {
+        for (whole, enters) in [
+            ("Barreira de Água", false),
+            ("Barreira de Artilharia", false),
+            ("Old Barreira de Ur", false),
+            ("Muralha de Água", true),
+        ] {
+            let mut own = in_portuguese(print(1, "ona", "149", 2001));
+            own.released_at = "2001-10-01".to_owned();
+            let index = Fake {
+                names: NameBook::new([
+                    ("Wall of Air", CardNo(1), "en"),
+                    ("Barreira de Ar", CardNo(1), "pt"),
+                    (whole, CardNo(2), "pt"),
+                ]),
+                prints: vec![own, print(2, "ona", "27", 2001)],
+                updated_at: "2026-12-01T10:00:00+00:00",
+            };
+            let decision = read(&index, &[("Barreira de Ar", "")], &limits());
+            assert_eq!(has_entered(&decision), enters, "{whole}: {decision:?}");
+        }
+    }
+
     /// Um algarismo errado leva o da carta de nome maior ao da lida, e se repete em todos.
     #[test]
     fn a_footer_one_sign_from_the_whole_name_proves_nothing() {

@@ -53,7 +53,8 @@ pub struct FrameText {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScanMode {
-    /// Só que carta é. Ela entra sem edição.
+    /// Só que carta é. Ela entra sem edição. Nenhuma tela o usa, e ele tem um limite conhecido: o
+    /// nome cortado e com uma letra errada pode ser o exato de outra carta.
     Name,
     /// A carta e a edição.
     Printing,

@@ -226,7 +226,10 @@ fn only_printing(
     if is_denied || !is_named || !reading.footers.iter().all(|(footer, _)| agrees(footer)) {
         return None;
     }
-    if !reading.wholes(card).is_empty() {
+    // Sem rodapé que o confirme, o nome não pode ser o que sobrou de outro nem com um erro.
+    let read = reading.names_of(print, all, index.names(), true);
+    let mut read = read.into_keys();
+    if !reading.wholes(card).is_empty() || read.any(|key| index.names().is_near_piece(key, card)) {
         return None;
     }
     // Outro quadro ainda pode ler um rodapé que a desminta.

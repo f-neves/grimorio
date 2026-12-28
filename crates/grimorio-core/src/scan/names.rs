@@ -118,6 +118,44 @@ impl NameBook {
         found
     }
 
+    /// Este nome da carta, com uma letra trocada, a mais ou a menos, pode ser um pedaço do de outra?
+    /// "Tempest Hart" é o "Tempest Harvester" cortado, com o "v" lido "t".
+    pub(super) fn is_near_piece(&self, key: &str, card: CardNo) -> bool {
+        // Um erro só deixa inteira uma das metades.
+        let read: Vec<char> = key.chars().collect();
+        let (first, second) = read.split_at(read.len() / 2);
+        let is_whole = |name: &str| name != key && self.cards(name).any(|other| other != card);
+        let reversed = |part: &[char]| -> Vec<char> { part.iter().rev().copied().collect() };
+        let back = reversed(first);
+        for (half, is_first) in [(first, true), (second, false)] {
+            let half: String = half.iter().collect();
+            let mut from = 0;
+            while let Some(at) = self.all[from..].find(&half).map(|at| from + at) {
+                let end = at + half.len();
+                let start = self.all[..at].rfind('\n').map_or(0, |at| at + 1);
+                let stop = self.all[end..].find('\n');
+                let stop = stop.map_or(self.all.len(), |at| end + at);
+                let is_near = if is_first {
+                    matched(second, &self.all[end..stop].chars()).1 >= second.len()
+                } else {
+                    matched(&back, &self.all[start..at].chars().rev()).1 >= back.len()
+                };
+                if is_near && is_whole(&self.all[start..stop]) {
+                    return true;
+                }
+                from = at + half.chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        // Sem o meio, com o erro de um lado ou do outro.
+        let back = reversed(&read);
+        let mut names = self.by_key.keys().filter(|name| name.len() > key.len());
+        names.any(|name| {
+            let (start, near_start) = matched(&read, &name.chars());
+            let (end, near_end) = matched(&back, &name.chars().rev());
+            (near_start + end).max(start + near_end) >= read.len() && is_whole(name)
+        })
+    }
+
     pub fn find(&self, text: &str) -> NameMatch {
         let key = name_key(text);
         let letters: Vec<_> = key.chars().collect();
@@ -209,6 +247,20 @@ impl NameBook {
             keys.insert(name.to_owned());
         }
     }
+}
+
+/// Quantas destas letras o texto traz desde o começo: sem erro, e com uma trocada, a mais ou a
+/// menos.
+fn matched(read: &[char], text: &(impl Iterator<Item = char> + Clone)) -> (usize, usize) {
+    let from = |start: usize, skip: usize| {
+        let rest = read.get(start..).unwrap_or_default().iter();
+        let same = rest.zip(text.clone().skip(skip));
+        start + same.take_while(|(one, other)| **one == *other).count()
+    };
+    let same = from(0, 0);
+    let more = [(same + 1, same + 1), (same + 1, same), (same, same + 1)];
+    let more = more.map(|(start, skip)| from(start, skip));
+    (same, more.into_iter().max().unwrap_or(same))
 }
 
 /// Os sinais que valem entre as palavras de um nome. Os outros o leitor perde ou inventa.
