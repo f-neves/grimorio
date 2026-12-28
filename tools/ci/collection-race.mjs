@@ -753,7 +753,7 @@ const cases = {
     await says('Nada foi mudado');
     await t.must('Excluir');
     // Quem pediu sai da tela, e enquanto não há resposta nada mais se pede.
-    await t.until('o banco demora: dá para sair', `ui.press('Fechar')`, 15_000);
+    await t.until('o banco demora: dá para sair', `ui.press('Voltar')`, 15_000);
     await t.until('fechou', '!ui.top()');
     await t.place('Caixa A');
     expect('a quantidade não sai', false, await t.sign('Um', 'Uma a mais'));
@@ -3564,8 +3564,8 @@ const shelving = {
     };
     await start();
     expect('nada diz "Cancelar"', false, await t.run(`ui.text(ui.top()).includes('Cancelar')`));
-    expect('fechar espera', false, await t.run(`ui.isOn('Fechar')`));
-    await t.touch(`ui.find('Fechar')`);
+    expect('fechar espera', false, await t.run(`ui.isOn('Voltar')`));
+    await t.touch(`ui.find('Voltar')`);
     await isStuck('o botão');
     // O navegador só deixa segurar o primeiro Esc sem outro gesto.
     for (const time of [1, 2, 3]) {
@@ -3590,10 +3590,10 @@ const shelving = {
     expect('na mesma tela', '/colecao', await t.run('location.pathname'));
     // O banco não responde: dá para sair, e o que se pediu continua.
     await start();
-    await t.until('dá para fechar', `ui.isOn('Fechar')`, 15_000);
-    await says(t, 'Sair desta janela não cancela: a gravação continua.');
+    await t.until('dá para fechar', `ui.isOn('Voltar')`, 15_000);
+    await says(t, 'Voltar não cancela: a gravação continua.');
     await pictures(t, 'demora');
-    await t.must('Fechar');
+    await t.must('Voltar');
     await t.until('fechou', '!ui.top()');
     await t.place('Toda a coleção');
     await t.settle();

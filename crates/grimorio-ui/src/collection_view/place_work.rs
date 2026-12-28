@@ -763,7 +763,7 @@ fn sure_form(work: Work, rest: Rest, location: Location, is_clear: bool) -> AnyV
     Effect::new(move || {
         if is_late.get() {
             work.modal.hold(false);
-            trouble.set("Sair desta janela não cancela: a gravação continua.".to_owned());
+            trouble.set("Voltar não cancela: a gravação continua.".to_owned());
         }
     });
     let run = move || {
@@ -802,7 +802,8 @@ fn sure_form(work: Work, rest: Rest, location: Location, is_clear: bool) -> AnyV
     .into_any()
 }
 
-/// Depois de confirmada, o primeiro botão só fecha a janela, e só se o banco demora.
+/// Depois de confirmada, o primeiro botão só fecha a janela, e só se o banco demora. Ele não diz
+/// "Fechar": o aviso do banco que demora diz que fechar, o aplicativo, perde a mudança.
 fn sure_buttons(
     work: Work,
     label: &'static str,
@@ -828,7 +829,7 @@ fn sure_buttons(
                 aria-disabled=move || is_stuck().to_string()
                 on:click=move |_| work.modal.close()
             >
-                {move || if is_saving.get() { "Fechar" } else { "Cancelar" }}
+                {move || if is_saving.get() { "Voltar" } else { "Cancelar" }}
             </button>
             <button
                 type="button"
