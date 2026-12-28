@@ -8,7 +8,7 @@ use leptos::prelude::*;
 
 use super::{
     Asked, Entered, Out, Question,
-    batch::{Block, ENGLISH, every_finish, is_of, other_finishes},
+    batch::{Block, ENGLISH, copy_counts, every_finish, is_of, other_finishes},
     hunt::hunt,
     steady::{Act, moved, steady, steady_button},
     view::{Desk, code, finish_name, lang_name, year},
@@ -37,7 +37,8 @@ pub(super) struct Shown {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum What {
-    Ask(Question),
+    /// Com `true`, ela pode ser a vizinha outra vez.
+    Ask(Question, bool),
     /// Com `true`, o que se quer é corrigir, e não tirar.
     Block(Block, bool),
     /// Com o idioma lido, que passa para a edição escolhida, e o que já entrou.
@@ -51,11 +52,8 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
         let batch = desk.batch.read();
         if let Some(wide) = desk.wide.get() {
             let entry = batch.get(wide.no)?;
-            let lang = match (entry.entered(), entry.question()) {
-                (Some(entered), _) => entered.lang.clone(),
-                (_, Some(question)) => question.lang.clone(),
-                _ => Some(entry.likely_lang()),
-            };
+            // O da carta, e não o da edição de antes, que pode não existir nele.
+            let lang = Some(entry.likely_lang());
             return Some(Shown {
                 no: wide.no,
                 name: Some(wide.name.clone()),
@@ -72,7 +70,11 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
         let entry = batch.get(batch.asking()?)?;
         let what = match (entry.block, entry.question()) {
             (Some(block), _) => What::Block(block, entry.copies > 0),
-            (None, question) => What::Ask(question?.clone()),
+            (None, question) => {
+                let question = question?.clone();
+                let is_repeated = question.repeats > 0 && batch.is_repeated(entry.no);
+                What::Ask(question, is_repeated)
+            }
         };
         Some(Shown {
             no: entry.no,
@@ -149,10 +151,12 @@ pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
         What::Hunt => hunt(desk, no),
         What::Block(block, is_fix) => blocked(desk, no, name, block, is_fix),
         What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_deref()),
-        What::Ask(asked) => match asked.asked {
-            Asked::Again { times } => again(desk, no, name, times, &asked),
+        What::Ask(asked, is_repeated) => match asked.asked {
+            Asked::Again => again(desk, no, name, &asked, is_repeated),
             Asked::Finish => finish(desk, no, name, &asked),
-            Asked::Edition | Asked::Token => edition(desk, no, name.as_deref(), &asked),
+            Asked::Edition | Asked::Token => {
+                edition(desk, no, name.as_deref(), &asked, is_repeated)
+            }
         },
     }
 }
@@ -201,12 +205,19 @@ fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block, is_fix: bool
     )
 }
 
-fn again(desk: Desk, no: u64, name: Option<String>, times: u32, asked: &Question) -> AnyView {
+fn again(
+    desk: Desk,
+    no: u64,
+    name: Option<String>,
+    asked: &Question,
+    is_repeated: bool,
+) -> AnyView {
+    let times = asked.repeats;
     let name = named(name);
-    if asked.is_first && times == 1 {
+    if !is_repeated && times == 1 {
         return first(desk, no, &name, asked);
     }
-    let (title, ask) = if asked.is_first {
+    let (title, ask) = if !is_repeated {
         (format!("Vi {name} {times} vezes."), "Quantas cópias são?")
     } else if times == 1 {
         (format!("Vi {name} outra vez."), "É outra cópia?")
@@ -216,20 +227,14 @@ fn again(desk: Desk, no: u64, name: Option<String>, times: u32, asked: &Question
             "Quantas são outra cópia?",
         )
     };
-    let least = u32::from(asked.is_first);
-    let buttons = if times == 1 {
-        [1, 0]
-            .map(|copies| button(desk, no, Act::Again(copies), None))
-            .into()
-    } else {
-        let label = |copies| match copies {
-            0 => "Nenhuma".to_owned(),
-            copies => format!("{copies}"),
-        };
-        let each =
-            (least..=times).map(|copies| button(desk, no, Act::Again(copies), Some(label(copies))));
-        each.collect()
+    let label = |copies| match copies {
+        _ if times == 1 => None,
+        0 => Some("Nenhuma".to_owned()),
+        copies => Some(format!("{copies}")),
     };
+    let counts = copy_counts(times).into_iter();
+    let buttons = counts.map(|copies| button(desk, no, Act::Again(copies), label(copies)));
+    let buttons = buttons.collect();
     // Noutro idioma, costuma ser outra.
     let lang = asked.lang.as_deref().filter(|lang| *lang != ENGLISH);
     let lang = lang.map(|lang| view! { <p>{format!("Esta é em {}.", lang_name(lang))}</p> });
@@ -242,14 +247,18 @@ fn again(desk: Desk, no: u64, name: Option<String>, times: u32, asked: &Question
     frame(title, text.into_any(), ().into_any(), buttons)
 }
 
-/// Perguntava se era a de antes, e ao reabrir a leva a de antes não está mais lá, ou é de outra
-/// edição.
+/// Perguntava se era a de antes, e a de antes não está mais na leva.
 fn first(desk: Desk, no: u64, name: &str, asked: &Question) -> AnyView {
     let print = asked.prints.first().map_or_default(code);
-    let mut buttons = vec![button(desk, no, Act::Again(1), Some("Somar 1".to_owned()))];
-    buttons.extend(postpone(desk, no));
+    let label = |copies| match copies {
+        0 => "Nenhuma".to_owned(),
+        copies => format!("Somar {copies}"),
+    };
+    let counts = copy_counts(1).into_iter();
+    let buttons = counts.map(|copies| button(desk, no, Act::Again(copies), Some(label(copies))));
+    let buttons = buttons.chain([later(desk, no)]).collect();
     let text = view! {
-        <p>"Esta ainda não foi gravada. Somo uma cópia? Se for a mesma carta de antes, deixe de fora."</p>
+        <p>"Esta ainda não foi gravada. Somo uma cópia? Se for a mesma carta de antes, toque em Nenhuma."</p>
         {place(desk, no)}
     };
     let title = format!("Vi {name}, {print}.");
@@ -306,19 +315,30 @@ fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyVie
     frame(title, text.into_any(), ().into_any(), buttons)
 }
 
-/// "Depois", se há outra pergunta para vir no lugar, e deixar a carta de fora.
-fn postpone(desk: Desk, no: u64) -> [AnyView; 2] {
+/// "Depois", se há outra pergunta para vir no lugar.
+fn later(desk: Desk, no: u64) -> AnyView {
     let later = Memo::new(move |_| {
         let has_more = desk.batch.read().question_count() > 1;
         has_more.then_some((no, Act::Later))
     });
+    steady_button("button outline", later, Signal::stored(None), desk.run())
+}
+
+/// Deixar a carta de fora, ou para depois.
+fn postpone(desk: Desk, no: u64) -> [AnyView; 2] {
     [
         button(desk, no, Act::Drop(Out::Dropped), None),
-        steady_button("button outline", later, Signal::stored(None), desk.run()),
+        later(desk, no),
     ]
 }
 
-fn edition(desk: Desk, no: u64, name: Option<&str>, asked: &Question) -> AnyView {
+fn edition(
+    desk: Desk,
+    no: u64,
+    name: Option<&str>,
+    asked: &Question,
+    is_repeated: bool,
+) -> AnyView {
     let choices = desk.choices(no, asked);
     let title = match (name, choices.is_empty()) {
         (Some(name), false) if choices.len() == 1 => format!("{name}: é esta?"),
@@ -341,7 +361,7 @@ fn edition(desk: Desk, no: u64, name: Option<&str>, asked: &Question) -> AnyView
     if asked.asked == Asked::Token {
         buttons.push(button(desk, no, Act::Drop(Out::Token), None));
     }
-    if asked.maybe_same {
+    if is_repeated {
         buttons.push(button(desk, no, Act::Drop(Out::Same), None));
     }
     buttons.extend(postpone(desk, no));
@@ -403,10 +423,8 @@ fn every_print(
                 prints,
                 lang,
                 maybe_foil: false,
-                maybe_same: false,
                 finish: None,
                 repeats: 0,
-                is_first: false,
             };
             let mut choices = desk.choices(no, &asked);
             // Trocar a edição não troca o acabamento, se a outra também saiu nele.

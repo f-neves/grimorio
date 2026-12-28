@@ -55,6 +55,9 @@ pub enum ReaderStatus {
 pub enum ReaderEvent {
     /// Já se sabe o nome, e a edição ainda não.
     Name { reading: u64, name: String },
+    /// Esta leitura parece a volta de outra, de antes, com cartas no meio ou não. Vem antes da
+    /// decisão dela.
+    Back { reading: u64, of: u64 },
     /// O que fazer com a carta. Só conta a que é a última palavra (`Decision::is_final`).
     Decision {
         reading: u64,
@@ -145,8 +148,8 @@ pub enum Asked {
     Finish,
     /// É uma ficha, ou uma destas?
     Token,
-    /// É outra cópia da vizinha? E quantas vezes ela foi vista de novo.
-    Again { times: u32 },
+    /// Quantas cópias são, se ela pode ser a vizinha outra vez.
+    Again,
 }
 
 /// Uma pergunta sobre uma carta.
@@ -158,17 +161,13 @@ pub struct Question {
     pub lang: Option<String>,
     /// Leu-se a estrela de foil.
     pub maybe_foil: bool,
-    /// A vizinha tem o mesmo nome: pode ser a mesma carta.
-    pub maybe_same: bool,
     /// O acabamento que já se sabe. Sem ele, vale o mais provável.
     #[serde(default)]
     pub finish: Option<CardFinish>,
-    /// Quantas vezes ela foi vista de novo, se depois desta ainda se pergunta das cópias.
+    /// Quantas vezes ela passou ao lado de uma igual, sem a pessoa dizer quantas cópias são. Zero
+    /// se não há o que dizer.
     #[serde(default)]
     pub repeats: u32,
-    /// Nenhuma vizinha é a primeira: das vezes vistas, uma cópia é certa.
-    #[serde(default)]
-    pub is_first: bool,
 }
 
 /// Por que uma carta que passou não vai para a coleção.
@@ -198,6 +197,15 @@ pub struct ReadMarks {
     pub lang: Option<String>,
     /// Leu-se a estrela de foil.
     pub maybe_foil: bool,
+    /// As impressões que ela pode ser, pelo que se leu. Corrigi-la não muda isto.
+    #[serde(default)]
+    pub prints: Vec<Print>,
+    /// Pode ser também outra, que não está entre elas.
+    #[serde(default)]
+    pub has_more: bool,
+    /// O leitor acha que ela é esta carta da leva outra vez, mesmo com outras no meio.
+    #[serde(default)]
+    pub back_of: Option<u64>,
 }
 
 /// Uma carta da leva, como se guarda.

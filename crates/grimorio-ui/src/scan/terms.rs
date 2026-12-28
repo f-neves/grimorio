@@ -11,6 +11,7 @@ use leptos::{prelude::*, task::spawn_local};
 
 use super::{
     Defaults,
+    batch::Batch,
     view::{Desk, LANGS, finish_name, lang_name},
 };
 use crate::{
@@ -166,8 +167,9 @@ fn place(desk: Desk, draft: RwSignal<Defaults>) -> impl IntoView {
 /// Guarda os padrões, e fecha se o banco aceitar.
 fn save(desk: Desk, defaults: Defaults, trouble: RwSignal<Option<StoreError>>) {
     trouble.set(None);
-    desk.is_saving_terms.set(true);
-    let id = desk.batch.with_untracked(|batch| batch.id().to_owned());
+    let Some(id) = desk.batch.try_update(Batch::begin_defaults) else {
+        return;
+    };
     let keeper = desk.keeper();
     let answer = keeper.set_defaults(id.clone(), defaults.clone());
     spawn_local(async move {
@@ -177,9 +179,6 @@ fn save(desk: Desk, defaults: Defaults, trouble: RwSignal<Option<StoreError>>) {
         let freed = batch.try_update(|batch| batch.answered_defaults(&id, &defaults, &answer));
         for no in freed.unwrap_or_default() {
             desk.send(no, Rc::clone(&keeper));
-        }
-        if desk.is_saving_terms.try_set(false).is_some() {
-            return;
         }
         if answer == Err(StoreError::NotFound) {
             // O local foi excluído agora mesmo.
@@ -200,7 +199,7 @@ pub(super) fn terms(desk: Desk) -> AnyView {
     let draft = RwSignal::new(now);
     let trouble = RwSignal::new(None::<StoreError>);
     let wrong = Memo::new(move |_| read_set(&set.read()).err());
-    let is_saving = desk.is_saving_terms;
+    let is_saving = Memo::new(move |_| desk.batch.read().is_saving_defaults());
     let said = move || {
         if is_saving.get() {
             return "Gravando…".to_owned();

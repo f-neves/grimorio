@@ -865,13 +865,90 @@ const CASES = {
     await t.run('globalThis.isOld = true');
     await t.send('Page.reload');
     await t.until('a tela nova', `!globalThis.isOld && document.querySelector('.scan-question')`);
-    await t.title('Vi Raposa do Vale, ABC 146.');
+    await t.title('Vi Raposa do Vale outra vez.');
     await t.foot('Leva · 11 pergunta');
     same('só a primeira', await t.kept(), { '1 Raposa do Vale': 1 });
-    await shoot(t, 'a-primeira-ao-recarregar');
-    await t.tap('Somar 1');
+    // Noutro idioma, a terceira também pergunta.
+    await t.start();
+    await t.read({ leu: 1, decisao: decision({ Enter: print('Raposa do Vale', '146', { langs: [{ lang: 'pt', id: 'x' }] }) }, { lang: LANG }) });
+    await t.foot('Leva · 12 perguntas');
+    same('ainda só a primeira', await t.kept(), { '1 Raposa do Vale': 1 });
+    await t.tap('É outra: somar 1');
+    await t.tap('É a mesma');
     await t.will('as duas', t.kept, { '1 Raposa do Vale': 1, '2 Raposa do Vale': 1 });
     await t.will('nenhuma pergunta', t.asks, []);
+  },
+
+  async 'a repetida que perdeu a de antes pergunta, e tem "Nenhuma"'(open) {
+    const t = await open();
+    await t.start();
+    await t.read({ leu: 1, nome: 'Raposa do Vale' });
+    await t.read({ leu: 2, decisao: enter('Raposa do Vale', '146') });
+    await t.title('Vi Raposa do Vale outra vez.');
+    await t.read({ leu: 1, decisao: enter('Coruja do Lago', '12') });
+    await t.title('Vi Raposa do Vale, ABC 146.');
+    await t.will('só a coruja', t.kept, { '1 Coruja do Lago': 1 });
+    await shoot(t, 'sem-a-de-antes');
+    await t.tap('Nenhuma');
+    await t.will('nenhuma pergunta', t.asks, []);
+    same('continua', await t.kept(), { '1 Coruja do Lago': 1 });
+  },
+
+  async 'a volta de uma carta, com outra no meio, pergunta'(open) {
+    const t = await open();
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
+    await t.read({ leu: 3, volta: 1 });
+    await t.read({ leu: 3, decisao: enter('Raposa do Vale', '146') });
+    await t.title('Vi Raposa do Vale outra vez.');
+    await t.will('as duas', t.kept, { '1 Raposa do Vale': 1, '2 Coruja do Lago': 1 });
+  },
+
+  async 'com os padrões a caminho, "Iniciar" espera'(open) {
+    const t = await open({ storage: { 'local-excluido': '' } });
+    await t.until('a leva', `botao('Iniciar')`);
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-strip')`);
+    await t.until('os padrões', `document.querySelectorAll('.scan-terms select').length === 4`);
+    await t.run(`document.querySelectorAll('.scan-terms input[type=checkbox]')[1].click()`);
+    await t.set('banco-espera', '1500');
+    await t.tap('Gravar', '.scan-foot button');
+    await t.run('history.back()');
+    await t.hint('Gravando o que vale para esta leva');
+    same('sem "Iniciar"', await t.run(`!!botao('Iniciar')`), false);
+    // Noutra visita à tela, também.
+    await t.go('/menus');
+    await t.gone('.scan-page');
+    await t.go('/camera');
+    await t.hint('Gravando o que vale para esta leva');
+    same('ainda sem', await t.run(`!!botao('Iniciar')`), false);
+    await t.start();
+    same('a faixa', (await t.run(`texto('.scan-strip')`)).startsWith('sem promos'), true);
+    same('o leitor', JSON.parse(await t.run(`sessionStorage.getItem('leitor-limites')`)).no_promos, true);
+  },
+
+  async 'a resposta atrasada dos padrões troca "Tentar de novo" por "Recarregar"'(open) {
+    const t = await open();
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou.');
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-strip')`);
+    await t.until('os padrões', `document.querySelectorAll('.scan-terms select').length === 4`);
+    await t.set('banco-espera', '4000');
+    await t.tap('Gravar', '.scan-foot button');
+    await t.run('history.back()');
+    await t.until('a câmera', `document.querySelector('.scan-camera')`);
+    for (const [key, value] of [['espera', '0'], ['erro', 'Interrupted'], ['entrou', 'close_batch'], ['falha', 'close_batch']]) await t.set(`banco-${key}`, value);
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-count')`);
+    await t.tap('Terminar a leva');
+    await t.says('Não sei se a leva terminou', '.scan-cannot');
+    await t.until('"Recarregar"', `botao('Recarregar')`);
+    await t.says('Esta leva já terminou', '.scan-cannot');
+    await t.tap('Recarregar');
+    await t.title('Pronto para ler');
   },
 
   async 'o idioma e a estrela lidos valem para a carta achada pela busca'(open) {
