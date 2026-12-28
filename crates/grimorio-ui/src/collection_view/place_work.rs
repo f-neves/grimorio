@@ -758,12 +758,13 @@ fn sure_form(work: Work, rest: Rest, location: Location, is_clear: bool) -> AnyV
             change(now, "Este local mudou enquanto isso. Confira.");
         }
     });
-    // O banco que não responde não pode prender a pessoa aqui.
+    // O banco que não responde não pode prender a pessoa aqui. A fila conta o pedido inteiro como
+    // gravação, também o que ele lê antes: o texto não diz que já grava.
     let is_late = Memo::new(move |_| is_saving.get() && waiting.has_late_write());
     Effect::new(move || {
         if is_late.get() {
             work.modal.hold(false);
-            trouble.set("Voltar não cancela: a gravação continua.".to_owned());
+            trouble.set("Voltar não cancela: o pedido continua.".to_owned());
         }
     });
     let run = move || {

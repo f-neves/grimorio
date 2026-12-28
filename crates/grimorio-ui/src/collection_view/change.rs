@@ -341,6 +341,8 @@ pub(super) enum Effects {
     Nothing,
     /// O que a tela de agora mostra delas, e o desfazer, já não valem. A barra passa a dizer isto.
     Moved(Option<Done>),
+    /// Nada se gravou, mas o que a tela mostra pode ser antigo: ela lê de novo, e o desfazer fica.
+    Stale,
 }
 
 /// O que ainda não tem resposta.
@@ -943,10 +945,12 @@ async fn run() {
                 jobs.is_away = false;
                 jobs.screen
             });
-            if let Effects::Moved(done) = effects
+            if !matches!(effects, Effects::Nothing)
                 && let Some(screen) = screen.filter(|screen| screen.is_there())
             {
-                screen.done.set(done);
+                if let Effects::Moved(done) = effects {
+                    screen.done.set(done);
+                }
                 screen.fresh.set(None);
                 screen.tries.update(|tries| *tries += 1);
             }
