@@ -189,9 +189,8 @@ fn only_printing(
     if reading.distance(card) != Some(0) || has_neighbour {
         return None;
     }
-    let is_possible = |print: &&Print| !limits.no_promos || print.kind == PrintKind::Regular;
-    let left: Vec<_> = all.iter().filter(is_possible).collect();
-    let [print] = left[..] else {
+    // A promessa de que não há promo não serve: aqui nada do que se leu diz a edição.
+    let [print] = all else {
         return None;
     };
     if !fits(print, limits) || print.has_token || print.has_named_token {
@@ -233,7 +232,7 @@ fn only_printing(
         return None;
     }
     // Outro quadro ainda pode ler um rodapé que a desminta.
-    Some(enter(print, Why::OnlyPrinting, false, all.len() > 1))
+    Some(enter(print, Why::OnlyPrinting, false, false))
 }
 
 fn enter(print: &Print, why: Why, is_final: bool, by_choice: bool) -> Answer {

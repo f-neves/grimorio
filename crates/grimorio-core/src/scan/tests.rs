@@ -1307,8 +1307,13 @@ mod codeless {
         };
         let index = with(vec![one(), promo], FRESH);
         let frames = [("War Hammer", "")];
-        assert!(!has_entered(&read(&index, &frames, &limits())));
-        let decision = read(&index, &frames, &promised());
+        for limits in [limits(), promised()] {
+            assert!(!has_entered(&read(&index, &frames, &limits)));
+        }
+        // Com o rodapé dela, a promessa tira a promo.
+        let own = [("War Hammer", "149/350")];
+        let decision = read(&index, &own, &promised());
+        assert_eq!(decision.why, Why::NumberAndName);
         assert!(has_entered(&decision) && decision.by_choice);
         for token in [
             Print {

@@ -583,13 +583,15 @@ fn a_portuguese_name_is_only_of_the_portuguese_prints() {
             confidence: None,
         };
         let mut reading = CardReading::default();
-        let frame = FrameText {
-            seq: 0,
-            at_ms: 0,
-            name: vec![line(name, 0.0)],
-            footers: vec![vec![line(footer[0], 0.9), line(footer[1], 0.95)]],
-        };
-        reading.push(&frame, &index);
+        for seq in 0..2 {
+            let frame = FrameText {
+                seq,
+                at_ms: 0,
+                name: vec![line(name, 0.0)],
+                footers: vec![vec![line(footer[0], 0.9), line(footer[1], 0.95)]],
+            };
+            reading.push(&frame, &index);
+        }
         // Com o índice velho, só o rodapé decide.
         let now = Moment {
             ms: 0,
