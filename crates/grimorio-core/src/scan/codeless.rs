@@ -105,18 +105,13 @@ fn by_number(
     if !near.is_empty() {
         return Some(ask(limits, Why::NearPrinting, print, &near, all));
     }
-    let is_proven = proofs >= FRAMES;
-    let enter = |print: &Print, by_choice| {
-        if is_proven {
-            enter(print, Why::NumberAndName, true, by_choice)
-        } else {
-            let answer = ask(limits, Why::NeedsAnotherFrame, print, &[], all);
-            Answer {
-                is_final: false,
-                ..answer
-            }
-        }
-    };
+    // Também a pergunta do acabamento, que já dá a edição como certa.
+    if proofs < FRAMES {
+        return Some(Answer {
+            is_final: false,
+            ..ask(limits, Why::NeedsAnotherFrame, print, &[], all)
+        });
+    }
     if let Some([common, foil]) = finishes(&left) {
         // Em português a foil não tem número à parte: a comum vale pelos dois acabamentos.
         let own = match limits.finish {
@@ -126,7 +121,7 @@ fn by_number(
             _ => None,
         };
         if let Some(print) = own {
-            return Some(enter(print, false));
+            return Some(enter(print, Why::NumberAndName, true, false));
         }
         let prints = Box::new([common.clone(), foil.clone()]);
         return Some(Answer::new(
@@ -142,7 +137,7 @@ fn by_number(
     }
     let is_twin = |other: &&Print| has_unknown_footer(other) || other.printed_number == *number;
     let by_choice = all.iter().filter(is_twin).count() > 1;
-    Some(enter(print, by_choice))
+    Some(enter(print, Why::NumberAndName, true, by_choice))
 }
 
 /// O rodapé dela é de outra, e o índice não sabe de qual: a reimpressão sem número de origem e a

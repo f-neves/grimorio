@@ -594,22 +594,32 @@ mod review {
         assert!(!has_entered(&decide(&[("Ralo", "U O150\nSOA • EN")])));
     }
 
-    /// O número que não é de impressão nenhuma da carta não prova nem desmente.
+    /// Num quadro só, o rodapé que não é de impressão nenhuma da carta não prova nem desmente. Em
+    /// dois, pode ser o de uma que o índice não tem, por mais quadros que leiam outro.
     #[test]
-    fn a_number_of_no_printing_is_noise() {
-        let (wrong, right) = ("U 0171\nSOA • EN", "U 0071\nSOA • EN");
-        let (wrong, right) = (("Lantern Keeper", wrong), ("Lantern Keeper", right));
-        for frames in [&[wrong, wrong, right][..], &[right, wrong]] {
-            let decision = decide(frames);
+    fn a_repeated_footer_of_no_printing_asks() {
+        let name = "Lantern Keeper";
+        let right = (name, "U 0071\nSOA • EN");
+        for (wrong, why) in [
+            ("U 0171\nSOA • EN", Why::FooterNotInIndex),
+            ("U 0071\nXYZ • EN", Why::FooterNotInIndex),
+            ("R 0072\nSOA • EN", Why::FooterOfAnotherCard),
+        ] {
+            let wrong = (name, wrong);
+            let decision = decide(&[wrong, right]);
             assert_eq!(decision.why, Why::NeedsAnotherFrame);
             assert!(!has_entered(&decision) && !decision.is_final);
+            assert!(has_entered(&decide(&[wrong, right, right])));
+            let frames = [right, wrong, right, wrong, right, right];
+            for limits in [limits(), no_promos()] {
+                let decision = decide_with(&frames, &limits, &[]);
+                assert_eq!((decision.why, decision.is_final), (why, true));
+                assert_eq!(prints(&decision)[0], "soa 71");
+            }
         }
-        for frames in [
-            &[wrong, right, right][..],
-            &[wrong, wrong, wrong, right, right],
-        ] {
-            assert!(has_entered(&decide(frames)));
-        }
+        // O número sem o código não diz de que edição é.
+        let wrong = (name, "U 0171");
+        assert!(has_entered(&decide(&[wrong, wrong, wrong, right, right])));
     }
 
     #[test]
@@ -763,41 +773,27 @@ mod review {
         assert_eq!(decision.outcome, Outcome::NoAnswer);
     }
 
-    /// O quadro que leu dois rodapés não vale por nenhum, e quantos houver não mudam isso.
+    /// O quadro que leu dois rodapés não vale por nenhum. Repetido, o que não é da carta já pode ser
+    /// o de uma que o índice não tem: no modo da edição não entra mais.
     #[test]
     fn a_frame_that_contradicts_itself_is_no_vote() {
         let index = index();
         let limits = [ScanMode::Printing, ScanMode::Name].map(|mode| Limits { mode, ..limits() });
-        let right = frame(0, "Lantern Keeper", "U 0071\nSOA • EN");
-        for wrong in ["U 0171\nSOA • EN", "U 0072\nSOA • EN"] {
-            let mut both = right.clone();
-            both.footers.extend(frame(0, "", wrong).footers);
-            let mut reading = CardReading::default();
-            for seq in 0..3 {
-                reading.push(
-                    &FrameText {
-                        seq,
-                        ..both.clone()
-                    },
-                    &index,
-                );
-            }
-            let decide = |reading: &CardReading, limits| {
-                reading.decide(at(1_500), &index, limits, &[]).unwrap()
-            };
-            let decision = decide(&reading, &limits[0]);
-            assert_eq!(decision.why, Why::NeedsAnotherFrame, "{wrong}");
-            assert_eq!(prints(&decision), ["soa 71"], "{wrong}");
-            // O 171 e o 72 não são da carta: são ruído, e bastam dois quadros que só leram o 71.
-            for (seq, enters) in [(3, false), (4, true)] {
-                let right = FrameText {
-                    seq,
-                    ..right.clone()
-                };
-                reading.push(&right, &index);
-                for limits in &limits {
-                    let decision = decide(&reading, limits);
-                    assert_eq!(has_entered(&decision), enters, "{wrong}: {decision:?}");
+        for wrong in ["U 0171\nSOA • EN", "R 0072\nSOA • EN"] {
+            for (count, by_print) in [(1, true), (3, false)] {
+                let mut reading = CardReading::default();
+                for seq in 0..count + 2 {
+                    let mut frame = frame(seq, "Lantern Keeper", "U 0071\nSOA • EN");
+                    if seq < count {
+                        frame.footers.extend(super::frame(0, "", wrong).footers);
+                    }
+                    reading.push(&frame, &index);
+                    let is_last = seq == count + 1;
+                    for (limits, enters) in limits.iter().zip([by_print, true]) {
+                        let decision = reading.decide(at(1_500), &index, limits, &[]).unwrap();
+                        let enters = enters && is_last;
+                        assert_eq!(has_entered(&decision), enters, "{wrong}: {decision:?}");
+                    }
                 }
             }
         }
@@ -1182,6 +1178,11 @@ mod codeless {
         };
         assert_eq!([&*both[0].number, &*both[1].number], ["283", "283★"]);
         assert!(decision.is_final && decision.why == Why::TwinFinishes);
+        let mut once = CardReading::default();
+        once.push(&frame(0, frames[0].0, frames[0].1), &index);
+        let decision = once.decide(at(1_500), &index, &limits(), &[]).unwrap();
+        assert_eq!(decision.why, Why::NeedsAnotherFrame);
+        assert!(!decision.is_final && matches!(decision.outcome, Outcome::AskPrint { .. }));
         let translated = [("Martelo de Guerra", "Coast, Inc. 283/350")];
         let decision = read(&index, &translated, &limits());
         assert!(has_entered(&decision));
@@ -1751,6 +1752,24 @@ mod parts {
             for limits in ways().into_iter().take(3) {
                 let decision = read(&index, &[("Ember", &*footer); 4], &limits);
                 assert_eq!(has_entered(&decision), enters, "{footer}: {decision:?}");
+            }
+        }
+    }
+
+    /// O rodapé que não é de carta nenhuma, em dois quadros, tira a prova do nome curto.
+    #[test]
+    fn a_repeated_unknown_footer_leaves_the_piece_unproven() {
+        let mut index = cut();
+        index.prints.push(print(EMBER, "soa", "22", 2026));
+        let right = ("Ember", "U 0022\nSOA • EN");
+        let wrong = ("Ember", "U 0022\nXYZ • EN");
+        for limits in ways().into_iter().take(3) {
+            for (frames, enters) in [
+                (&[wrong, right, right][..], true),
+                (&[wrong, wrong, right, right], false),
+            ] {
+                let decision = read(&index, frames, &limits);
+                assert_eq!(has_entered(&decision), enters, "{decision:?}");
             }
         }
     }

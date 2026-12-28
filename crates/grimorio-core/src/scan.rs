@@ -233,11 +233,11 @@ pub enum Why {
     TotalDiffers,
     /// O rodapé é de promo, que não traz o código da edição.
     PromoFooter,
-    /// O rodapé existe, e o nome é o de outra carta.
+    /// O rodapé existe, e o nome é o de outra carta. Também quando outro quadro leu o da carta.
     FooterOfAnotherCard,
     /// O rodapé existe, e o nome não se leu ou não é de carta nenhuma.
     NameNotRead,
-    /// Leu-se um rodapé que o índice não tem.
+    /// Leu-se um rodapé que o índice não tem. Em dois quadros, também quando outros leram um que tem.
     FooterNotInIndex,
     /// O rodapé só fecha trocando algum sinal, ou faltou um pedaço dele.
     ApproximateFooter,
@@ -977,6 +977,9 @@ fn by_footer(
     }
     // Os rodapés que são da carta do nome ou da arte, e os que são de outra.
     let (mut its, mut others, mut pinned) = (Vec::new(), Vec::new(), Vec::new());
+    // O mesmo rodapé, em dois quadros, que não é de impressão nenhuma da carta: a que está na câmera
+    // pode ser uma que o índice não tem.
+    let mut is_unknown = false;
     for ((set, number), frames) in &reading.literal {
         let prints = index.at(set, number)?;
         // A arte diz que carta é, e nunca a edição: as gêmeas dela continuam aqui.
@@ -984,6 +987,8 @@ fn by_footer(
         let (same, other): (Vec<_>, Vec<_>) = prints.into_iter().partition(agrees);
         if !same.is_empty() {
             its.push((same, frames));
+        } else if frames.len() >= FRAMES {
+            is_unknown = true;
         }
         pinned.extend(most_likely(&other, limits));
         others.extend(other);
@@ -1005,7 +1010,7 @@ fn by_footer(
     let is_denied = |print: &Print| reading.denies_total(print);
     let has_other_total = matches!(&its[..], [(prints, _)] if prints.iter().any(is_denied));
     if let [(prints, frames)] = &its[..]
-        && !(has_promo || has_token || has_other_total)
+        && !(has_promo || has_token || has_other_total || is_unknown)
         && let Some(answer) = one_footer(reading, index, limits, prints, frames)?
     {
         return Ok(answer);
@@ -1023,7 +1028,7 @@ fn by_footer(
         }
     } else if has_promo {
         Why::PromoFooter
-    } else if let [(prints, _)] = &its[..] {
+    } else if let ([(prints, _)], false) = (&its[..], is_unknown) {
         let first = prints.first().map(|print| print.card);
         if prints.iter().any(|print| Some(print.card) != first) {
             Why::SeveralCards
@@ -1051,7 +1056,7 @@ fn by_footer(
     };
     let is_settled = matches!(why, Why::TwinPrintings | Why::SeveralCards) && its.len() == 1;
     // A ficha igual não se desfaz: outro quadro também pergunta.
-    let is_final = is_settled || has_twin;
+    let is_final = is_settled || has_twin || (is_unknown && !its.is_empty());
 
     let mut list = List {
         limits,

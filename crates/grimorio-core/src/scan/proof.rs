@@ -84,7 +84,8 @@ impl CardReading {
 
     /// O código e o número provam que a carta é esta, e não uma destas, de nome maior? O rodapé de
     /// uma delas basta para não provar, e também o que está a um sinal de uma: o reflexo que erra um
-    /// algarismo erra igual em todos os quadros.
+    /// algarismo erra igual em todos os quadros. O rodapé de carta nenhuma destas, repetido, também:
+    /// pode ser o de uma impressão que o índice não tem.
     pub(super) fn is_card_proven(
         &self,
         card: CardNo,
@@ -92,9 +93,10 @@ impl CardReading {
         index: &dyn ScanIndex,
     ) -> Result<bool, StoreError> {
         let mut own = Vec::new();
-        for (set, number) in self.literal.keys() {
+        for ((set, number), frames) in &self.literal {
             let prints = index.at(set, number)?;
-            if prints.iter().any(|print| wholes.contains(&print.card)) {
+            let is_of = |cards: &[CardNo]| prints.iter().any(|print| cards.contains(&print.card));
+            if is_of(wholes) || (frames.len() >= FRAMES && !is_of(&[card])) {
                 return Ok(false);
             }
             own.extend(prints.into_iter().filter(|print| print.card == card));
