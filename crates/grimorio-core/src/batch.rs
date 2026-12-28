@@ -91,7 +91,32 @@ impl BatchStep {
     }
 }
 
-/// O que o leitor disse da carta. Fica gravado como veio, para a conta dos erros dele.
+/// O que falta a pessoa dizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AskWhat {
+    Edition,
+    Finish,
+    /// Se é uma ficha.
+    Token,
+}
+
+/// Em que ponto está a pergunta da carta, para a tela a refazer ao retomar a leva. Muda com as
+/// respostas. Só a [`BatchStep::Ask`] e a [`BatchStep::Twin`] a têm.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchAsking {
+    /// `None` na [`BatchStep::Twin`], em que o passo já diz.
+    #[serde(default)]
+    pub what: Option<AskWhat>,
+    /// O acabamento que a pessoa já disse, quando ainda faltam as cópias.
+    #[serde(default)]
+    pub finish: Option<CardFinish>,
+    /// Quantas vezes a carta passou de novo e ainda não se contou.
+    #[serde(default)]
+    pub repeats: u32,
+}
+
+/// O que o leitor disse da carta. Fica gravado como veio, para a conta dos erros dele. Fora
+/// `defaults` e `asking`, que quem os põe é a tela.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -106,31 +131,40 @@ pub struct BatchReading {
     pub lang: Option<String>,
     pub maybe_foil: bool,
     pub maybe_token: bool,
-    /// As opções da pergunta, na ordem: edição e número no Scryfall. A tela as relê do índice.
+    /// As impressões da resposta, na ordem: edição e número no Scryfall. São as da pergunta, a
+    /// comum e a foil se só falta o acabamento, ou a que entrou. Não mudam quando a pessoa corrige.
+    /// A tela as relê do índice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<(String, String)>,
     #[serde(default)]
     pub has_more: bool,
+    /// Os padrões da leva quando a carta passou. O local é só anotação: pode já ter sido excluído.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<BatchDefaults>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asking: Option<BatchAsking>,
 }
 
 impl BatchReading {
     pub fn of(decision: &Decision) -> Self {
-        let (options, has_more) = match &decision.outcome {
-            Outcome::AskPrint { prints, has_more } => {
-                let pairs = prints.iter();
-                let pairs = pairs.map(|print| (print.set.clone(), print.number.clone()));
-                (pairs.collect(), *has_more)
-            }
-            _ => (Vec::new(), false),
+        let (prints, has_more) = match &decision.outcome {
+            Outcome::Enter(print) => (std::slice::from_ref(&**print), false),
+            Outcome::AskPrint { prints, has_more } => (&prints[..], *has_more),
+            Outcome::AskFinish { prints } => (&prints[..], false),
+            Outcome::EnterCard(_) | Outcome::AskCard { .. } | Outcome::NoAnswer => (&[][..], false),
         };
+        let options = prints.iter();
+        let options = options.map(|print| (print.set.clone(), print.number.clone()));
         Self {
             why: format!("{:?}", decision.why),
             by_choice: decision.by_choice,
             lang: decision.lang.as_ref().map(|read| read.lang.clone()),
             maybe_foil: decision.maybe_foil,
             maybe_token: decision.maybe_token,
-            options,
+            options: options.collect(),
             has_more,
+            defaults: None,
+            asking: None,
         }
     }
 }
@@ -251,7 +285,8 @@ pub trait BatchStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{BatchReading, BatchStep};
+    use super::{AskWhat, BatchAsking, BatchDefaults, BatchReading, BatchStep};
+    use crate::csv::CardFinish;
     use crate::scan::{Decision, Outcome, ReadLang, Why};
 
     #[test]
@@ -284,5 +319,43 @@ mod tests {
         // O que a leva velha não tem vale o padrão.
         let old = r#"{"why":"X","by_choice":false,"maybe_foil":false,"maybe_token":false}"#;
         assert!(serde_json::from_str::<BatchReading>(old).is_ok());
+    }
+
+    /// Texto que a primeira versão da leva gravou, de antes de `defaults` e `asking`. Ele também
+    /// volta ao banco igual, e a carta não parece mudada.
+    #[test]
+    fn a_reading_of_the_first_version() {
+        let old = r#"{"why":"TwinPrintings","by_choice":false,"lang":"en","maybe_foil":true,"maybe_token":false,"options":[["neo","10"],["pneo","10p"]],"has_more":true}"#;
+        let reading: BatchReading = serde_json::from_str(old).unwrap();
+        assert_eq!((&reading.defaults, &reading.asking), (&None, &None));
+        assert_eq!(reading.options.len(), 2);
+        assert_eq!(serde_json::to_string(&reading).unwrap(), old);
+    }
+
+    #[test]
+    fn the_point_of_the_question_comes_back() {
+        let reading = BatchReading {
+            defaults: Some(BatchDefaults {
+                proxy: true,
+                ..BatchDefaults::default()
+            }),
+            asking: Some(BatchAsking {
+                what: Some(AskWhat::Finish),
+                finish: Some(CardFinish::Foil),
+                repeats: 2,
+            }),
+            ..BatchReading::default()
+        };
+        let text = serde_json::to_string(&reading).unwrap();
+        assert_eq!(
+            serde_json::from_str::<BatchReading>(&text).unwrap(),
+            reading
+        );
+        // O nome gravado não muda depois de publicado.
+        assert!(text.contains(r#""what":"Finish""#), "{text}");
+        assert_eq!(
+            serde_json::from_str::<BatchAsking>("{}").unwrap(),
+            BatchAsking::default()
+        );
     }
 }
