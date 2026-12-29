@@ -13,12 +13,18 @@ pub struct NameBook {
     by_key: BTreeMap<String, BTreeMap<CardNo, &'static str>>,
     /// As chaves pelo número de letras, e que letras cada uma tem.
     by_length: BTreeMap<usize, Vec<(u64, Vec<char>)>>,
+    /// As chaves em fila, uma por linha, para achar um nome dentro de outro.
+    all: String,
+    /// As chaves dos nomes que trazem algum de [`SIGNS`], e quais.
+    signed: BTreeSet<(String, &'static str)>,
+    /// As cartas que têm nome próprio num idioma que não é o inglês.
+    translated: BTreeSet<(CardNo, &'static str)>,
 }
 
 /// O que um texto pode ser.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NameMatch {
-    /// As cartas com este nome, sem contar caixa, acento nem sinais.
+    /// As cartas com este nome, sem contar caixa, acento nem sinais, fora "&" e "//".
     pub exact: BTreeSet<CardNo>,
     /// As outras de nome parecido, e quantas letras mudam. O nome cortado no fim conta como 2.
     pub near: BTreeMap<CardNo, u8>,
@@ -44,13 +50,20 @@ impl NameBook {
     pub fn new<'a>(names: impl IntoIterator<Item = (&'a str, CardNo, &'static str)>) -> Self {
         let mut book = Self::default();
         for (name, card, lang) in names {
-            let cards = book.by_key.entry(name_key(name)).or_default();
+            let key = name_key(name);
+            let signs = signs_of(name).map(|sign| (key.clone(), sign));
+            book.signed.extend(signs);
+            let cards = book.by_key.entry(key).or_default();
             let known = cards.entry(card).or_insert(lang);
             if lang == "en" {
                 *known = lang;
+            } else {
+                book.translated.insert((card, lang));
             }
         }
         for key in book.by_key.keys() {
+            book.all.push_str(key);
+            book.all.push('\n');
             let letters: Vec<_> = key.chars().collect();
             let same = book.by_length.entry(letters.len()).or_default();
             same.push((letters_of(&letters), letters));
@@ -63,22 +76,98 @@ impl NameBook {
         self.by_key.get(key)?.get(&card).copied()
     }
 
+    /// Este nome da carta pode estar numa impressão deste idioma? O inglês pode, se a carta não tem
+    /// nome próprio nele: ou é o mesmo, ou o índice não sabe.
+    pub(super) fn is_spoken_in(&self, card: CardNo, key: &str, lang: &'static str) -> bool {
+        match self.lang(card, key) {
+            Some("en") => !self.translated.contains(&(card, lang)),
+            Some(own) => own == lang,
+            None => true,
+        }
+    }
+
     fn cards(&self, key: &str) -> impl Iterator<Item = CardNo> {
         let cards = self.by_key.get(key).into_iter();
         cards.flat_map(|cards| cards.keys().copied())
     }
 
-    /// Um nome desta carta é o começo ou o fim do nome de outra? "Wildwood Elemental" sem o
-    /// começo é "Wood Elemental". Percorre todos os nomes: só para a carta que já ia entrar.
-    pub(super) fn is_end(&self, card: CardNo) -> bool {
-        let names = || self.by_key.iter();
-        let own = names().filter(|(_, cards)| cards.contains_key(&card));
-        let own: Vec<_> = own.map(|(name, _)| &**name).collect();
-        let is_longer = |name: &str| {
-            own.iter()
-                .any(|own| name.starts_with(own) || name.ends_with(own))
+    /// As cartas de cujo nome este pode ser o que sobrou, em qualquer letra: o começo, o fim, o meio,
+    /// ou as duas pontas sem o meio. E de quantas letras é o nome mais curto de cada uma.
+    pub(super) fn wholes(&self, key: &str) -> BTreeMap<CardNo, usize> {
+        let mut found = BTreeMap::new();
+        let Some(first) = key.chars().next() else {
+            return found;
         };
-        names().any(|(name, cards)| !cards.contains_key(&card) && is_longer(name))
+        if key.chars().count() < SHORTEST {
+            return found;
+        }
+        let mut add = |whole: &str| {
+            let length = whole.chars().count();
+            for card in self.cards(whole).filter(|_| whole != key) {
+                let shortest = found.entry(card).or_insert(length);
+                *shortest = length.min(*shortest);
+            }
+        };
+        let mut from = 0;
+        while let Some(at) = self.all[from..].find(key).map(|at| from + at) {
+            let end = at + key.len();
+            let start = self.all[..at].rfind('\n').map_or(0, |at| at + 1);
+            let stop = self.all[end..].find('\n');
+            let stop = stop.map_or(self.all.len(), |at| end + at);
+            add(&self.all[start..stop]);
+            from = stop;
+        }
+        // "War Great Hammer" sem o meio é "War Hammer".
+        let same = |one: (u8, u8)| one.0 == one.1;
+        let after = self.by_key.range(key[..first.len_utf8()].to_owned()..);
+        let after = after.map(|(name, _)| name);
+        for name in after.take_while(|name| name.starts_with(first)) {
+            let ahead = name.bytes().zip(key.bytes()).take_while(|one| same(*one));
+            let behind = name.bytes().rev().zip(key.bytes().rev());
+            let behind = behind.take_while(|one| same(*one));
+            if name.len() > key.len() && ahead.count() + behind.count() >= key.len() {
+                add(name);
+            }
+        }
+        found
+    }
+
+    /// Este nome da carta, com uma letra trocada, a mais ou a menos, pode ser um pedaço do de outra?
+    /// "Tempest Hart" é o "Tempest Harvester" cortado, com o "v" lido "t".
+    pub(super) fn is_near_piece(&self, key: &str, card: CardNo) -> bool {
+        // Um erro só deixa inteira uma das metades.
+        let read: Vec<char> = key.chars().collect();
+        let (first, second) = read.split_at(read.len() / 2);
+        let is_whole = |name: &str| name != key && self.cards(name).any(|other| other != card);
+        let reversed = |part: &[char]| -> Vec<char> { part.iter().rev().copied().collect() };
+        let back = reversed(first);
+        for (half, is_first) in [(first, true), (second, false)] {
+            let half: String = half.iter().collect();
+            let mut from = 0;
+            while let Some(at) = self.all[from..].find(&half).map(|at| from + at) {
+                let end = at + half.len();
+                let start = self.all[..at].rfind('\n').map_or(0, |at| at + 1);
+                let stop = self.all[end..].find('\n');
+                let stop = stop.map_or(self.all.len(), |at| end + at);
+                let is_near = if is_first {
+                    matched(second, &self.all[end..stop].chars()).1 >= second.len()
+                } else {
+                    matched(&back, &self.all[start..at].chars().rev()).1 >= back.len()
+                };
+                if is_near && is_whole(&self.all[start..stop]) {
+                    return true;
+                }
+                from = at + half.chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        // Sem o meio, com o erro de um lado ou do outro.
+        let back = reversed(&read);
+        let mut names = self.by_key.keys().filter(|name| name.len() > key.len());
+        names.any(|name| {
+            let (start, near_start) = matched(&read, &name.chars());
+            let (end, near_end) = matched(&back, &name.chars().rev());
+            (near_start + end).max(start + near_end) >= read.len() && is_whole(name)
+        })
     }
 
     pub fn find(&self, text: &str) -> NameMatch {
@@ -88,7 +177,10 @@ impl NameBook {
         if letters.len() < SHORTEST {
             return found;
         }
-        found.exact = self.cards(&key).collect();
+        // "War & Hammer" não é o "War Hammer": o sinal pode ser o que se leu de uma palavra.
+        if signs_of(text).all(|sign| self.signed.contains(&(key.clone(), sign))) {
+            found.exact = self.cards(&key).collect();
+        }
         self.add_keys(&mut found, &key);
         let most = if letters.len() <= 6 { 1 } else { FARTHEST };
         // Do nome exato, as vizinhas entram com qualquer tamanho: é o que faz perguntar.
@@ -105,6 +197,7 @@ impl NameBook {
                 continue;
             };
             let key: String = name.iter().collect();
+            let changed = changed.max(1);
             if is_exact || letters.len().min(name.len()) > EXACT {
                 self.add_near(&mut found, &key, changed);
                 if changed == 1 {
@@ -168,6 +261,27 @@ impl NameBook {
             keys.insert(name.to_owned());
         }
     }
+}
+
+/// Quantas destas letras o texto traz desde o começo: sem erro, e com uma trocada, a mais ou a
+/// menos.
+fn matched(read: &[char], text: &(impl Iterator<Item = char> + Clone)) -> (usize, usize) {
+    let from = |start: usize, skip: usize| {
+        let rest = read.get(start..).unwrap_or_default().iter();
+        let same = rest.zip(text.clone().skip(skip));
+        start + same.take_while(|(one, other)| **one == *other).count()
+    };
+    let same = from(0, 0);
+    let more = [(same + 1, same + 1), (same + 1, same), (same, same + 1)];
+    let more = more.map(|(start, skip)| from(start, skip));
+    (same, more.into_iter().max().unwrap_or(same))
+}
+
+/// Os sinais que valem entre as palavras de um nome. Os outros o leitor perde ou inventa.
+const SIGNS: [&str; 2] = ["&", "//"];
+
+fn signs_of(name: &str) -> impl Iterator<Item = &'static str> {
+    SIGNS.into_iter().filter(|sign| name.contains(sign))
 }
 
 /// Um bit para cada letra que o nome tem. Letras diferentes podem cair no mesmo.

@@ -5,6 +5,7 @@
 //! algarismos. A estrela no lugar do ponto é foil.
 
 use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
 
 /// O que se leu de um campo. Só `literal` serve para uma carta entrar sem perguntar.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -112,7 +113,7 @@ fn words(line: &str) -> Vec<Word<'_>> {
     all
 }
 
-fn is_digits(text: &str, lengths: std::ops::RangeInclusive<usize>) -> bool {
+fn is_digits(text: &str, lengths: RangeInclusive<usize>) -> bool {
     lengths.contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -122,7 +123,7 @@ fn without_zeros(number: &str) -> String {
 }
 
 /// O número lido, ou o que ele seria com as letras parecidas trocadas.
-fn number(text: &str, lengths: std::ops::RangeInclusive<usize>) -> Option<Field> {
+fn number(text: &str, lengths: RangeInclusive<usize>) -> Option<Field> {
     if is_digits(text, lengths.clone()) {
         return Some(Field {
             literal: Some(without_zeros(text)),
@@ -157,7 +158,7 @@ fn is_year(line: &str, words: &[Word<'_>], number: &Field) -> bool {
     (words.len() > 2 || line.contains(['&', '©'])) && read.any(|number| is_date(number))
 }
 
-fn is_date(number: &str) -> bool {
+pub(super) fn is_date(number: &str) -> bool {
     let year = number.parse().unwrap_or(0);
     (1993..2100).contains(&year)
 }
@@ -509,18 +510,20 @@ pub fn read_footers(text: &str, has_set: &dyn Fn(&str) -> bool) -> Vec<FooterRea
 
 /// Os três algarismos sozinhos numa linha, se só uma os tem.
 fn bare_number(text: &str) -> Option<&str> {
-    let mut lines = bare_lines(text);
+    let mut lines = bare_lines(text, 3..=3);
     let found = lines.next();
     found.filter(|_| lines.next().is_none())
 }
 
-fn bare_lines(text: &str) -> impl Iterator<Item = &str> {
+fn bare_lines(text: &str, lengths: RangeInclusive<usize>) -> impl Iterator<Item = &str> {
     let lines = text.lines().map(str::trim);
-    lines.filter(|line| is_digits(line, 3..=3))
+    lines.filter(move |line| is_digits(line, lengths.clone()))
 }
 
-/// Os números que não provam a impressão, mas desmentem outra: três algarismos sozinhos na linha,
-/// haja código ou não, e a fração sem o total ("197/") ou sem a barra ("197 269 M").
+/// Os números que não provam a impressão, mas desmentem outra: três ou quatro algarismos sozinhos
+/// na linha, haja código ou não, e a fração sem o total ("197/") ou sem a barra ("197 269 M"). O
+/// ano também vem, se está sozinho ou antes da barra: há impressão de número 2005. De oito
+/// algarismos é o número das cartas de teste da Unknown Event ("20240218").
 pub(super) fn loose_numbers(text: &str) -> Vec<FooterReading> {
     let footer = |number: &str, total: Option<u32>| FooterReading {
         number: Field {
@@ -530,15 +533,16 @@ pub(super) fn loose_numbers(text: &str) -> Vec<FooterReading> {
         total,
         ..FooterReading::default()
     };
-    let bare = bare_lines(text).map(|number| footer(number, None));
-    let mut all: Vec<_> = bare.collect();
+    let bare = bare_lines(text, 3..=4).chain(bare_lines(text, 8..=8));
+    let mut all: Vec<_> = bare.map(|number| footer(number, None)).collect();
     for line in text.lines() {
         let words = words(line);
         let is_number = |word: &Word<'_>| is_digits(word.text, 1..=4) && !is_date(word.text);
         for (at, word) in words.iter().enumerate() {
             let before = at.checked_sub(1).map(|at| &words[at]);
             // De "149", o reflexo deixa "1 49". Um algarismo só é força, resistência ou sujeira.
-            if !is_number(word) || word.text.len() < 2 || before.is_some_and(is_number) {
+            let is_long = is_digits(word.text, 2..=4);
+            if !is_long || before.is_some_and(is_number) {
                 continue;
             }
             let next = words.get(at + 1);
@@ -547,7 +551,8 @@ pub(super) fn loose_numbers(text: &str) -> Vec<FooterReading> {
             let letter = letter.and_then(|word| word.text.chars().next());
             let is_token = letter == Some('T') || matches!(total, Some((_, Some('T'))));
             let is_cut = is_slash(&word.after) && total.is_none();
-            let is_apart = word.after.is_empty()
+            let is_apart = is_number(word)
+                && word.after.is_empty()
                 && next.is_some_and(|next| {
                     next.text.starts_with(|c: char| c.is_ascii_digit())
                         && !is_date(next.text)
@@ -561,22 +566,23 @@ pub(super) fn loose_numbers(text: &str) -> Vec<FooterReading> {
     all
 }
 
-/// Há linha de código e idioma, ainda que o índice não conheça o código? "XYZ EN" sem o ponto
+/// O código da linha de código e idioma, ainda que o índice não o conheça. "XYZ EN" sem o ponto
 /// não dá edição, mas diz que a carta traz uma.
-pub(super) fn has_code_line(text: &str) -> bool {
-    text.lines().any(|line| {
+pub(super) fn code_line(text: &str) -> Option<String> {
+    let is_place = |code: &str, rest: &str| code.len() > 2 && is_code(code) && lang(rest).is_some();
+    text.lines().find_map(|line| {
         let words = words(line);
-        let is_glued = |word: &Word<'_>| {
-            let parts = word.text.len().checked_sub(2);
-            let parts = parts.and_then(|end| word.text.split_at_checked(end));
-            parts
-                .is_some_and(|(code, rest)| code.len() > 2 && is_code(code) && lang(rest).is_some())
+        let mut pairs = words.windows(2).map(|pair| (pair[0].text, pair[1].text));
+        let pair = pairs.find(|(code, rest)| is_place(code, rest));
+        let glued = || {
+            let mut parts = words.iter().filter_map(|word| {
+                let end = word.text.len().checked_sub(2)?;
+                word.text.split_at_checked(end)
+            });
+            parts.find(|(code, rest)| is_place(code, rest))
         };
-        let mut pairs = words.windows(2);
-        let is_pair = pairs.any(|pair| {
-            pair[0].text.len() > 2 && is_code(pair[0].text) && lang(pair[1].text).is_some()
-        });
-        is_pair || words.iter().any(is_glued)
+        let (code, _) = pair.or_else(glued)?;
+        Some(code.to_ascii_lowercase())
     })
 }
 
@@ -781,6 +787,11 @@ mod tests {
             ("/269 M", vec![]),
             ("3/", vec![]),
             ("001 025 T", vec![]),
+            ("2227", vec![("2227", None)]),
+            ("2022\nSLD • EN", vec![("2022", None)]),
+            ("2005/", vec![("2005", None)]),
+            ("22271", vec![]),
+            ("20240218", vec![("20240218", None)]),
             ("2019 Wizards", vec![]),
             ("197 2019 Wizards", vec![]),
             ("197 Fulana", vec![]),
@@ -797,14 +808,14 @@ mod tests {
     #[test]
     fn a_code_line_of_any_set() {
         for text in ["XYZ • EN", "XYZ EN", "XYZEN", "0123/280 R\nSOA • PT Fulano"] {
-            assert!(has_code_line(text), "{text}");
+            assert!(code_line(text).is_some(), "{text}");
         }
         for text in [
             "& 1993-2001 Wizards of the Coast, Inc. 149/350",
             "Illus. Fulano de Tal",
             "",
         ] {
-            assert!(!has_code_line(text), "{text}");
+            assert!(code_line(text).is_none(), "{text}");
         }
     }
 

@@ -6,9 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::proof::FRAMES;
 use super::{
     Answer, CardNo, CardReading, FooterReading, Limits, List, Outcome, Print, PrintKind, ScanIndex,
-    Why, disagreement, fits, is_near_number, is_token,
+    Why, disagreement, fits, footer::is_date, is_foreign, is_near_number, is_token,
 };
 use crate::csv::CardFinish;
 use crate::storage::StoreError;
@@ -17,7 +18,7 @@ use crate::storage::StoreError;
 const FIRST_CODE: &str = "2014-07-18";
 /// Com índice mais velho, a carta de uma impressão só já pode ter outra. Das impressões lançadas
 /// em 90 dias, 9% são de cartas que só tinham uma.
-const OLDEST_DAYS: i64 = 30;
+const OLDEST_DAYS: i64 = 14;
 
 /// `None` se o que se leu não basta: as outras regras respondem.
 pub(super) fn answer(
@@ -36,12 +37,25 @@ pub(super) fn answer(
         return Ok(None);
     }
     let all = index.printings(card)?;
-    if let Some(answer) = by_number(reading, index, limits, &all) {
-        return Ok(Some(answer));
+    let rivals = reading.rivals(index, limits)?;
+    if !rivals.is_empty() {
+        let is_read = |print: &&Print| {
+            let mut footers = reading.footers.iter();
+            footers.any(|(footer, _)| footer.number.literal.as_ref() == Some(&print.printed_number))
+        };
+        let print = all.iter().find(is_read).or(all.first());
+        return Ok(print.map(|print| ask(limits, Why::SeveralCards, print, &rivals, &all)));
+    }
+    let by_number = by_number(reading, index, limits, &all);
+    let is_waiting = |answer: &Answer| answer.why == Why::NeedsAnotherFrame;
+    if by_number.as_ref().is_some_and(|answer| !is_waiting(answer)) {
+        return Ok(by_number);
     }
     let is_fresh = age_in_days(index.updated_at(), today)
         .is_some_and(|days| (-1..=OLDEST_DAYS).contains(&days));
-    Ok(only_printing(reading, index, limits, card, &all).filter(|_| is_fresh))
+    // O rodapé certo num quadro só não tira da impressão única o que o nome já lhe dava.
+    let only = only_printing(reading, index, limits, card, &all).filter(|_| is_fresh);
+    Ok(only.or(by_number))
 }
 
 /// Nome, número e total, quando só uma impressão da carta tem aquele número.
@@ -61,7 +75,9 @@ fn by_number(
             read.entry(key).or_default().extend(frames);
         }
     }
-    let ((number, total), frames) = read.into_iter().max_by_key(|(_, frames)| frames.len())?;
+    let ((number, total), frames) = read
+        .into_iter()
+        .max_by_key(|(_, frames)| frames.difference(&reading.denying).count())?;
 
     let is_possible = |print: &&Print| {
         if has_unknown_footer(print) {
@@ -84,26 +100,24 @@ fn by_number(
         let why = disagreement(&seqs, &frames);
         return Some(ask(limits, why, print, &others, all));
     }
-    // Quem mais se leu ganha, e nome e número têm de vir juntos num quadro.
-    let denials = reading.denials(print);
-    let votes: BTreeSet<_> = frames.difference(&denials).copied().collect();
-    if votes.len() <= denials.len()
-        || votes.is_disjoint(&named(print))
-        || reading.denies_total(print)
-    {
+    let proofs = reading.proofs(print, all, index.names());
+    if proofs == 0 || reading.denies_total(print) {
         return None;
     }
 
-    // O total igual não separa a vizinha: há nove edições de 350. A promo prometida de fora não
-    // está na pilha para ser mal lida.
-    let is_beside = |other: &&Print| {
-        is_near_number(print, other)
-            && other.printed_total.is_none_or(|other| other == total)
-            && !(limits.no_promos && other.kind != PrintKind::Regular)
-    };
-    let near: Vec<_> = all.iter().filter(is_beside).cloned().collect();
+    let near = all.iter().filter(|other| {
+        has_near_total(print, other, limits) && other.printed_number != print.printed_number
+    });
+    let near: Vec<_> = near.cloned().collect();
     if !near.is_empty() {
         return Some(ask(limits, Why::NearPrinting, print, &near, all));
+    }
+    // Também a pergunta do acabamento, que já dá a edição como certa.
+    if proofs < FRAMES {
+        return Some(Answer {
+            is_final: false,
+            ..ask(limits, Why::NeedsAnotherFrame, print, &[], all)
+        });
     }
     if let Some([common, foil]) = finishes(&left) {
         // Em português a foil não tem número à parte: a comum vale pelos dois acabamentos.
@@ -131,6 +145,16 @@ fn by_number(
     let is_twin = |other: &&Print| has_unknown_footer(other) || other.printed_number == *number;
     let by_choice = all.iter().filter(is_twin).count() > 1;
     Some(enter(print, Why::NumberAndName, true, by_choice))
+}
+
+/// Pelo número e pelo total a outra se confunde com esta? O total igual não separa a vizinha: há
+/// nove edições de 350. A promo prometida de fora não está na pilha para ser mal lida.
+pub(super) fn has_near_total(print: &Print, other: &Print, limits: &Limits) -> bool {
+    let is_same = print.printed_number == other.printed_number;
+    let totals = other.printed_total.zip(print.printed_total);
+    (is_near_number(print, other) || (is_same && print.printed_set != other.printed_set))
+        && totals.is_none_or(|(other, own)| other == own)
+        && !(limits.no_promos && other.kind != PrintKind::Regular)
 }
 
 /// O rodapé dela é de outra, e o índice não sabe de qual: a reimpressão sem número de origem e a
@@ -182,9 +206,8 @@ fn only_printing(
     if reading.distance(card) != Some(0) || has_neighbour {
         return None;
     }
-    let is_possible = |print: &&Print| !limits.no_promos || print.kind == PrintKind::Regular;
-    let left: Vec<_> = all.iter().filter(is_possible).collect();
-    let [print] = left[..] else {
+    // A promessa de que não há promo não serve: aqui nada do que se leu diz a edição.
+    let [print] = all else {
         return None;
     };
     if !fits(print, limits) || print.has_token || print.has_named_token {
@@ -202,6 +225,7 @@ fn only_printing(
         is_its(&footer.set, &print.printed_set)
             && is_its(&footer.number, &print.printed_number)
             && (footer.total.is_none() || footer.total == print.printed_total)
+            && !is_foreign(footer, print)
     };
     let has_set = reading
         .footers
@@ -210,20 +234,26 @@ fn only_printing(
     let is_own = |(footer, _): &(FooterReading, Vec<u64>)| {
         let total = print.printed_total.map(|total| total.to_string());
         let number = footer.number.literal.as_ref();
-        number == Some(&print.printed_number) || number == total.as_ref()
+        // O ano impresso não é o número de outra.
+        number == Some(&print.printed_number)
+            || number == total.as_ref()
+            || number.is_some_and(|number| is_date(number))
     };
     let is_denied = (reading.has_code_line && !has_set)
         || reading.has_strange_code
         || !reading.loose.iter().all(is_own);
-    let is_named = !reading.named_frames(print, all, index.names()).is_empty();
+    let is_named = reading.has_exact_name(print, all, index.names());
     if is_denied || !is_named || !reading.footers.iter().all(|(footer, _)| agrees(footer)) {
         return None;
     }
-    if index.names().is_end(card) {
+    // Sem rodapé que o confirme, o nome não pode ser o que sobrou de outro nem com um erro.
+    let read = reading.names_of(print, all, index.names(), true);
+    let mut read = read.into_keys();
+    if !reading.wholes(card).is_empty() || read.any(|key| index.names().is_near_piece(key, card)) {
         return None;
     }
     // Outro quadro ainda pode ler um rodapé que a desminta.
-    Some(enter(print, Why::OnlyPrinting, false, all.len() > 1))
+    Some(enter(print, Why::OnlyPrinting, false, false))
 }
 
 fn enter(print: &Print, why: Why, is_final: bool, by_choice: bool) -> Answer {
@@ -234,7 +264,13 @@ fn enter(print: &Print, why: Why, is_final: bool, by_choice: bool) -> Answer {
 }
 
 /// A lida, as que fazem perguntar e o resto da carta, da mais nova à mais velha.
-fn ask(limits: &Limits, why: Why, print: &Print, doubts: &[Print], all: &[Print]) -> Answer {
+pub(super) fn ask(
+    limits: &Limits,
+    why: Why,
+    print: &Print,
+    doubts: &[Print],
+    all: &[Print],
+) -> Answer {
     let mut list = List {
         limits,
         read: doubts.to_vec(),
