@@ -114,7 +114,8 @@ pub(super) fn stores(access: Rc<MemoryAccess>, cards: LoadCards) -> ScanStores {
                 None => leptos::logging::error!("o índice de mentira não entendeu: {text}"),
             }
         });
-        Rc::new(index) as Rc<dyn PrintIndex>
+        let index: Rc<dyn PrintIndex> = Rc::new(index);
+        index
     });
     ScanStores {
         prints,

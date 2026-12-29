@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { closingTabs, errorIn, sleep, withChrome } from './chrome.mjs';
-import { SETTLED, enter, same, screen } from './scan-page.mjs';
+import { SETTLED, doubt, enter, same, screen } from './scan-page.mjs';
 
 const [dist = 'dist', ...wanted] = process.argv.slice(2);
 const captures = process.env.CAPTURES;
@@ -106,9 +106,10 @@ const resize = (t, width, height) => t.send('Emulation.setDeviceMetricsOverride'
 
 const CASES = {
   async 'a imagem só aparece na câmera, em cada tamanho'(open) {
-    for (const [name, width, height, letter] of [
-      ['360', 360, 740, 1], ['390', 390, 844, 1], ['baixa', 360, 560, 1], ['deitada', 740, 360, 1],
-      ['desktop', 1280, 800, 1], ['letra-2', 360, 740, 2], ['deitada-letra-2', 740, 360, 2],
+    // O último número é a altura que a imagem tem de ter, com a faixa do ensaio à vista.
+    for (const [name, width, height, letter, least] of [
+      ['360', 360, 740, 1, 270], ['390', 390, 844, 1, 330], ['baixa', 360, 560, 1, 160], ['deitada', 740, 360, 1, 160],
+      ['desktop', 1280, 800, 1, 270], ['letra-2', 360, 740, 2, 200], ['deitada-letra-2', 740, 360, 2, 160],
     ]) {
       const t = await open({ width, height, letter, storage: { 'leitor-ensaio': 'sim' } });
       await t.title('Pronto para ler');
@@ -126,18 +127,40 @@ const CASES = {
       const share = sizes.frame[1] / photo;
       console.log(`       ${name}: câmera ${sizes.view.map(Math.round).join(' x ')}, moldura ${sizes.frame.map(Math.round).join(' x ')}, ${Math.round(share * 100)}% da altura da imagem`);
       if (share < 0.8 || share > 0.85) throw new Error(`${name}: a moldura tem ${share} da imagem`);
+      if (h < least) throw new Error(`${name}: a câmera tem ${h} de altura, e eram pelo menos ${least}`);
       if (sizes.frame[0] > w) throw new Error(`${name}: a moldura é mais larga que a câmera`);
       await t.read({ aviso: 'TwoCards' });
-      await t.says('Parece haver duas cartas', '.scan-advice');
+      await t.says('Deixe só uma carta.', '.scan-advice');
       await t.read({ leu: 1, nome: 'Raposa do Vale' }, { aviso: 'TwoCards' });
-      await t.says('Parece haver duas cartas', '.scan-advice');
+      await t.says('Deixe só uma carta.', '.scan-advice');
       await look(t, `aviso-${name}`);
-      const wrong = await t.run(`(() => { const [one, sight] = ['.scan-advice', '.scan-sight'].map((one) => document.querySelector(one).getBoundingClientRect());
-        return one.left < 0 || one.right > innerWidth || one.top < sight.top - 1 ? 'aviso ' + one.top + ', câmera ' + sight.top : ''; })()`);
+      const wrong = await t.run(`(() => { const [one, frame, camera] = ['.scan-advice', '.scan-frame', '.scan-camera'].map((one) => document.querySelector(one).getBoundingClientRect());
+        return one.left < 0 || one.right > innerWidth || one.top < frame.bottom || one.bottom > camera.bottom ? 'aviso de ' + one.top + ' a ' + one.bottom + ', moldura até ' + frame.bottom + ', câmera até ' + camera.bottom : ''; })()`);
       if (wrong) throw new Error(`${name}, fora do lugar: ${wrong}`);
       await t.tap('Pausar');
       await t.until('a pausa', `botao('Iniciar')`);
       await opaque(t, `${name}, em pausa`);
+    }
+  },
+
+  async 'a pergunta não muda o lugar da câmera nem dos botões de baixo'(open) {
+    for (const [name, width, height, letter] of [['360', 360, 740, 1], ['390', 390, 844, 1], ['letra-2', 360, 740, 2], ['deitada', 740, 360, 1]]) {
+      const t = await open({ width, height, letter, storage: { 'leitor-ensaio': 'sim' } });
+      await t.title('Pronto para ler');
+      const places = async () => [await t.place(VIEW), await t.place(`document.querySelector('.scan-foot button')`), await t.place(`document.querySelector('.scan-count')`)];
+      const paused = await places();
+      await t.start();
+      const before = await places();
+      same(`${name}, ao iniciar`, before, paused);
+      await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+      await t.says('✓ Entrou.');
+      await look(t, `entrou-${name}`);
+      same(`${name}, com a carta`, await places(), before);
+      await t.read({ leu: 2, decisao: doubt('Guardião da Ponte', '10', '11', '12') });
+      await t.until('a pergunta', `document.querySelector('.scan-question')`);
+      await sleep(300);
+      await look(t, `pergunta-${name}`);
+      same(`${name}, com a pergunta`, await places(), before);
     }
   },
 
@@ -252,8 +275,8 @@ const CASES = {
     }
     same('ouvido uma vez', await heard(), ['Aproxime a carta.']);
     await t.read({ aviso: 'TwoCards' });
-    await t.says('Parece haver duas cartas. Deixe só uma à vista.', '.scan-advice');
-    same('ouvido o outro', await heard(), ['Parece haver duas cartas. Deixe só uma à vista.']);
+    await t.says('Deixe só uma carta.', '.scan-advice');
+    same('ouvido o outro', await heard(), ['Deixe só uma carta.']);
     // O primeiro evento da carta apaga, e o leitor o manda de novo: já se ouviu.
     await t.read({ leu: 1, desde: 1 });
     await t.until('sem aviso', `!texto('.scan-advice')`);

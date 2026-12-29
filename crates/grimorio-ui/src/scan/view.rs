@@ -1137,7 +1137,7 @@ fn current_card(desk: Desk) -> AnyView {
         }
         match batch.current() {
             Some(entry) => told(entry, is_running.get(), access),
-            None => "Confira para onde as cartas vão, ali em cima.".to_owned(),
+            None => "Confira para onde as cartas vão, logo abaixo.".to_owned(),
         }
     };
     let has_entered = move || {
@@ -1348,25 +1348,24 @@ fn reading(desk: Desk) -> AnyView {
     let advice = move || desk.hint.get().map(advice);
     view! {
         <div class="scan" class:asking=has_question>
-            <div class="scan-camera">
-                {strip(desk)}
+            <div class="scan-camera" class:paused=move || !is_running.get()>
                 <div class="scan-sight">
                     <div class="scan-view" node_ref=camera>
                         <div class="scan-frame" class:seen=has_card></div>
                     </div>
-                    // Quem ouve já o recebe por `said`.
-                    <p class="scan-advice" aria-hidden="true">
-                        {advice}
-                    </p>
                 </div>
                 <p class="scan-hint">{hint}</p>
+                // Quem ouve já o recebe por `said`.
+                <p class="scan-advice" aria-hidden="true">
+                    {advice}
+                </p>
             </div>
             <section class="scan-panel" aria-label="Cartas lidas">
                 <div class="scan-body" node_ref=body>
                     {move || match shown.get() {
                         Some(shown) => question(desk, shown),
                         None => current_card(desk),
-                    }} {other_cards(desk, below)}
+                    }} {strip(desk)} {other_cards(desk, below)}
                 </div>
                 {foot(desk)}
             </section>
@@ -1383,8 +1382,8 @@ fn rehearsal(desk: Desk) -> impl IntoView {
 }
 
 /// A tela de `/camera`.
-pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
-    let desk = Desk {
+fn new_desk(stores: ScanStores, batch: SharedBatch) -> Desk {
+    Desk {
         inner: StoredValue::new_local(Inner {
             stores,
             asked: 0,
@@ -1414,7 +1413,11 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
         hunt_mode: Modal::new(),
         opened: RwSignal::new(None),
         collection: use_context::<CollectionCode>(),
-    };
+    }
+}
+
+pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
+    let desk = new_desk(stores, batch);
     // O voltar do aparelho fecha uma por vez.
     desk.wide_mode.on_closed(move || desk.wide.set(None));
     desk.hunt_mode.on_closed(move || desk.hunting.set(None));
