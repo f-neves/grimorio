@@ -6,13 +6,14 @@
 // O índice de cartas é um inventado, com uma carta só. A câmera do emulador não mostra carta nenhuma:
 // prova-se o caminho, e não a leitura.
 import { DatabaseSync } from 'node:sqlite';
-import { rmSync } from 'node:fs';
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
+import { isFront, local, make, pick, push, scan } from './app-files.mjs';
 
-const { PACKAGE, adb, at, back, click, consoleErrors, pid, prove, root, run, shell, shot, start, stop, until } = device;
+const { PACKAGE, adb, at, back, click, consoleErrors, pid, prove, run, shell, shot, start, stop, until } = device;
 const [apk, out] = process.argv.slice(2);
-const FOLDER = `/data/data/${PACKAGE}`;
+const INDEX = 'ensaio-indice.db';
+const OTHER = 'ensaio-lista.txt';
 const CAMERA = 'android.permission.CAMERA';
 
 const state = () => run(`document.getElementById('state')?.textContent ?? ''`);
@@ -36,11 +37,18 @@ async function reads() {
   await until('os quadros não chegam ao leitor', async () => (await frames()) > before + 3, 60_000);
 }
 
+/** Escolhe o arquivo pelo seletor do Android, como a pessoa. */
+async function choose(name) {
+  await push(name);
+  scan();
+  await press('pick');
+  await until('o seletor não abriu', () => !isFront(), 20_000);
+  await pick(name);
+  await until('o aplicativo não voltou do seletor', isFront, 20_000);
+}
 /** De hoje: com um velho, o aplicativo baixaria outro no meio da prova. */
-function index() {
-  const file = at('indice.db');
-  rmSync(file, { force: true });
-  const db = new DatabaseSync(file);
+function makeIndex() {
+  const db = new DatabaseSync(local(INDEX));
   db.exec(`
     CREATE TABLE about (updated_at TEXT);
     CREATE TABLE sets (id INTEGER PRIMARY KEY, code TEXT, name TEXT, printed_total INTEGER);
@@ -52,9 +60,8 @@ function index() {
     INSERT INTO cards VALUES (1, 'Carta Inventada', x'00000000000000000000000000000001', 0);
     PRAGMA user_version = 3;`);
   db.close();
-  adb('push', file, '/data/local/tmp/indice.db');
-  root(`mkdir -p ${FOLDER}/impressoes && cp /data/local/tmp/indice.db ${FOLDER}/impressoes/prova.db && chown -R $(stat -c %u:%g ${FOLDER}) ${FOLDER}/impressoes && restorecon -R ${FOLDER}/impressoes`);
 }
+const indexSays = () => run(`document.getElementById('index').textContent`);
 
 await prove(out, {
   'sem o índice, a câmera diz o que falta e não fica aberta': async () => {
@@ -80,13 +87,21 @@ await prove(out, {
     if (holds()) throw new Error('a câmera abriu sem permissão');
     shell(`pm clear-permission-flags ${PACKAGE} ${CAMERA} user-fixed`);
   },
+  'pelo seletor do Android, um arquivo qualquer é recusado, e o índice entra': async () => {
+    make(OTHER);
+    makeIndex();
+    await choose(OTHER);
+    await says('não é o índice da câmera');
+    if (!/^Falta/.test(await indexSays())) throw new Error('o arquivo errado virou índice');
+    await choose(INDEX);
+    await until('o índice não entrou', async () => /^Índice de [0-9]/.test(await indexSays()));
+  },
   'com o índice, os quadros chegam ao leitor': async () => {
     await stop();
     shell(`pm grant ${PACKAGE} ${CAMERA}`);
-    index();
     await start();
     await measure();
-    await until('o índice não foi achado', () => run(`/Índice de [0-9]/.test(document.getElementById('index').textContent)`));
+    await until('o índice não continua lá depois de reabrir', async () => /^Índice de [0-9]/.test(await indexSays()));
     await press('start');
     await reads();
     if (!holds()) throw new Error('o Android não vê a câmera aberta (o roteiro não mede nada)');

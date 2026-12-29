@@ -24,8 +24,9 @@ use crate::sight::{Eyes, letters};
 
 /// A pasta do índice de impressões, a mesma do banco.
 pub(crate) const PRINTS: &str = "impressoes";
-/// O nome, nela, do que a pessoa põe à mão pela tela de medida. Vale o mais novo da pasta.
-const OWN: &str = "posto-a-mao.db";
+/// O nome, nela, do que a pessoa põe à mão pela tela de medida: a pasta só olha os que começam
+/// assim. Vale o mais novo.
+const OWN: &str = "impressoes-a-mao.db";
 /// O que acabou de chegar, ainda sem conferir.
 const ARRIVING: &str = "impressoes.novo";
 
