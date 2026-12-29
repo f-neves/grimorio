@@ -56,6 +56,8 @@ function makeIndex() {
     CREATE TABLE names (card INTEGER, is_pt INTEGER, name TEXT);
     CREATE TABLE lang_finishes (set_id INTEGER, number TEXT, lang INTEGER, finishes INTEGER);
     CREATE TABLE titles (set_id INTEGER, number TEXT, name TEXT);
+    CREATE TABLE prints (set_id INTEGER, number TEXT, card INTEGER, kind INTEGER, released_at INTEGER, langs INTEGER,
+      finishes INTEGER, footer_set INTEGER, footer_number TEXT, id_en BLOB, id_pt BLOB, has_token INTEGER, look INTEGER, promo TEXT);
     INSERT INTO about VALUES ('${new Date().toISOString()}');
     INSERT INTO cards VALUES (1, 'Carta Inventada', x'00000000000000000000000000000001', 0);
     PRAGMA user_version = 3;`);
@@ -96,11 +98,12 @@ await prove(out, {
     await choose(INDEX);
     await until('o índice não entrou', async () => /^Índice de [0-9]/.test(await indexSays()));
   },
-  'com o índice, os quadros chegam ao leitor': async () => {
+  'com o aplicativo fechado, o atalho abre a tela de medida, e os quadros chegam ao leitor': async () => {
     await stop();
     shell(`pm grant ${PACKAGE} ${CAMERA}`);
-    await start();
-    await measure();
+    shell(`am start -W -a ${PACKAGE}.MEASURE -n ${PACKAGE}/.MainActivity`);
+    await device.launch();
+    await until('o atalho não abriu a tela de medida', () => run(`location.pathname === '/medida.html' && !!document.getElementById('start')`));
     await until('o índice não continua lá depois de reabrir', async () => /^Índice de [0-9]/.test(await indexSays()));
     await press('start');
     await reads();
@@ -113,7 +116,8 @@ await prove(out, {
     const own = pid();
     shell('settings put system accelerometer_rotation 0');
     try {
-      for (const side of [1, 0]) {
+      // O 3 é o outro lado deitado: dele para o 1, a página não muda de tamanho.
+      for (const side of [1, 3, 0]) {
         shell(`settings put system user_rotation ${side}`);
         await sleep(2_000);
         await reads();
@@ -130,6 +134,20 @@ await prove(out, {
     await press('start');
     await reads();
   },
+  'sair da frente enquanto a câmera abre não a deixa ligada': async () => {
+    await press('stop');
+    await until('a medida não parou', () => run(`!document.getElementById('start').disabled`));
+    await press('start');
+    shell('input keyevent HOME');
+    await sleep(4_000);
+    if (holds()) throw new Error('a câmera ficou aberta com o aplicativo atrás');
+    await device.launch();
+    await says('Parado');
+    await sleep(3_000);
+    if (holds()) throw new Error('a câmera abriu sozinha na volta');
+    await press('start');
+    await reads();
+  },
   'parar fecha a câmera e a página volta a ser opaca': async () => {
     await press('stop');
     await until('a câmera ficou aberta', () => !holds());
@@ -142,10 +160,18 @@ await prove(out, {
     back();
     await until('a câmera ficou aberta', () => !holds());
     if (!pid()) throw new Error('o aplicativo fechou');
-    // O que a câmera já tinha mandado à tela de medida pode cair na página seguinte antes de o Tauri
-    // existir nela. É só desta tela, que troca de página: na do aplicativo, sair não recarrega.
+    // A página seguinte abre e lê o banco.
+    await until('a página seguinte não ficou pronta', async () => (await device.path()) !== '/medida.html' && (await device.isReady()));
+    await click('a aba Coleção', `document.querySelector('.tabs a[href="/colecao"]')`);
+    await until('a Coleção não leu o banco', async () => (await device.path()) === '/colecao' && (await device.isReady()));
     await sleep(1_000);
-    const late = consoleErrors.filter((error) => !error.includes("reading 'runCallback'"));
-    consoleErrors.splice(0, consoleErrors.length, ...late);
+    // O que a câmera já tinha mandado à tela de medida pode cair nesta página antes de o Tauri existir
+    // nela. Conferido acima que ela funciona, só este erro, inteiro, se aceita. Vale só para a tela de
+    // medida, que troca de página: na do aplicativo, sair não recarrega.
+    const isLate = (error) => error.includes("Cannot read properties of undefined (reading 'runCallback')");
+    const others = consoleErrors.filter((error) => !isLate(error));
+    const count = consoleErrors.length - others.length;
+    consoleErrors.splice(0, consoleErrors.length, ...others);
+    return `${count} mensagens da câmera chegaram depois da troca de página`;
   },
 });

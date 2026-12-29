@@ -21,8 +21,12 @@ const STATES = {
   busy: 'A câmera não abriu.',
 };
 
+const LEFT = 'Parado: o aplicativo saiu da frente.';
+
 let isRunning = false;
 let visit = 0;
+let isClosing = false;
+let channel = null;
 let data;
 
 function reset() {
@@ -37,8 +41,8 @@ function reset() {
     heights: [],
     // A nitidez dos quadros que deram rodapé, e a dos que não deram.
     sharp: { yes: [], no: [] },
-    // Quando cada carta apareceu, e quanto levou até a resposta.
-    seen: new Map(),
+    seen: 0,
+    // Da chegada do primeiro quadro da carta à resposta, contado no leitor.
     answers: [],
     kinds: { Enter: 0, Ask: 0, NoAnswer: 0 },
     loads: [],
@@ -51,16 +55,14 @@ const show = (number, digits = 0) => (number === null || number === undefined ? 
 
 function hear(event) {
   const [kind, body] = Object.entries(event)[0];
-  const now = performance.now();
   if (kind === 'Stopped') return finish(body);
-  if (kind === 'Unbroken') data.seen.set(body.reading, now);
+  if (kind === 'Unbroken') data.seen += 1;
+  if (kind === 'Took') data.answers.push(body.time);
   if (kind === 'Hint' && body === 'TooFar') data.small += 1;
   if (kind === 'Decision') {
     const outcome = body.decision.outcome;
     const name = typeof outcome === 'string' ? outcome : Object.keys(outcome)[0];
     data.kinds[name.startsWith('Enter') ? 'Enter' : name.startsWith('Ask') ? 'Ask' : 'NoAnswer'] += 1;
-    const from = data.seen.get(body.reading);
-    if (from !== undefined) data.answers.push(now - from);
   }
   if (kind !== 'Measure') return;
   data.frames += 1;
@@ -83,7 +85,7 @@ function draw() {
     <p>${show(seconds)} s, ${data.frames} quadros, ${show(data.frames / Math.max(seconds, 1), 1)} por segundo</p>
     <table><tr><th>Em milissegundos</th><th>mediana</th><th>pior de 20</th></tr>${times.join('')}
     ${row('Da carta à resposta', show(at(data.answers, 0.5)), show(at(data.answers, 0.95)))}</table>
-    <p>Cartas: ${data.seen.size}. Entraram ${Enter}, perguntaram ${Ask}, sem resposta ${NoAnswer}.</p>
+    <p>Cartas: ${data.seen}. Entraram ${Enter}, perguntaram ${Ask}, sem resposta ${NoAnswer}.</p>
     <p>Quadros com contorno ${data.outlines}, com rodapé ${data.feet}. Avisos de carta longe: ${data.small}.</p>
     <p>Altura da carta no quadro: ${show(at(data.heights, 0.5))}%, a menor de 20 ${show(at(data.heights, 0.05))}%.</p>
     <p>Nitidez com rodapé ${show(at(data.sharp.yes, 0.5), 2)}, sem rodapé ${show(at(data.sharp.no, 0.5), 2)}.</p>
@@ -94,7 +96,7 @@ function draw() {
 function listen(heard) {
   const early = new Map();
   let next = 0;
-  const id = tauri.transformCallback((raw) => {
+  channel = tauri.transformCallback((raw) => {
     if (!('message' in raw)) return;
     early.set(raw.index, raw.message);
     while (early.has(next)) {
@@ -103,7 +105,7 @@ function listen(heard) {
       next += 1;
     }
   });
-  return `__CHANNEL__:${id}`;
+  return `__CHANNEL__:${channel}`;
 }
 
 function place() {
@@ -113,39 +115,57 @@ function place() {
 
 async function start() {
   const own = (visit += 1);
+  // Sair da frente, ou parar sozinho, enquanto abre: não se segue.
+  const isOver = () => {
+    if (own !== visit || isClosing) return true;
+    if (document.hidden) finish(LEFT);
+    return document.hidden;
+  };
   by('start').disabled = true;
   say('Abrindo.');
   try {
     let status = await ask('camera_ask');
+    if (isOver()) return;
     if (status === 'ready') {
       reset();
       const heard = listen((event) => own === visit && hear(event));
       document.body.classList.add('is-open');
       status = await ask('camera_open', { area: place(), heard, is_measuring: true });
+      if (isOver()) return;
     }
     if (status === 'ready') {
       const limits = { mode: 'Printing', set: null, no_promos: false, finish: null, patience_ms: 2000 };
       status = await ask('camera_start', { limits });
     }
+    if (isOver()) return;
     if (status !== 'ready') return finish(STATES[status] ?? status);
   } catch (why) {
-    return finish(String(why));
+    if (!isOver()) finish(String(why));
+    return;
   }
-  if (own !== visit) return;
   isRunning = true;
   by('stop').disabled = false;
   say('Lendo. Siga com as cartas, uma por vez.');
 }
 
-function finish(why) {
-  visit += 1;
+async function finish(why) {
+  if (isClosing) return;
+  isClosing = true;
   isRunning = false;
   if (data) data.ended = performance.now();
   document.body.classList.remove('is-open');
-  by('start').disabled = false;
   by('stop').disabled = true;
-  ask('camera_close').catch(() => {});
   say(why);
+  // A carta que estava na câmera ainda tem a última palavra, que vem antes da resposta. A mensagem
+  // comprida leva um instante a mais.
+  await ask('camera_close').catch(() => {});
+  await new Promise((done) => setTimeout(done, 200));
+  visit += 1;
+  if (channel !== null) tauri.unregisterCallback(channel);
+  channel = null;
+  if (data) draw();
+  isClosing = false;
+  by('start').disabled = false;
 }
 
 const say = (text) => (by('state').textContent = text);
@@ -162,7 +182,7 @@ by('pick').onclick = () => {
 };
 addEventListener('resize', () => isRunning && ask('camera_area', place()));
 addEventListener('scroll', () => isRunning && ask('camera_area', place()));
-document.addEventListener('visibilitychange', () => document.hidden && isRunning && finish('Parado: o aplicativo saiu da frente.'));
+document.addEventListener('visibilitychange', () => document.hidden && isRunning && finish(LEFT));
 
 let ticks = 0;
 setInterval(async () => {

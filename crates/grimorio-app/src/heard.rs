@@ -24,6 +24,9 @@ pub enum Heard {
     Proxy { reading: u32, is_certain: bool },
     /// O leitor parou sozinho. A frase é para a tela.
     Stopped(String),
+    /// Quantos milissegundos se passaram da chegada do primeiro quadro da carta à última palavra sobre
+    /// ela, só na tela de medida.
+    Took { reading: u32, time: f32 },
     /// Os números de um quadro, só na tela de medida.
     Measure(Measure),
 }

@@ -11,7 +11,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::SystemTime;
 
-use grimorio_core::scan::{Limits, ScanIndex};
+use grimorio_core::scan::{CardNo, Limits, ScanIndex};
 use grimorio_core::storage::StoreError;
 use grimorio_frame::set_eye;
 use grimorio_store::{PrintFile, PrintFolder};
@@ -199,8 +199,9 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
             answer(resolver, hands.kotlin::<()>("pause", ()));
         }),
         "camera_close" => Box::new(move |hands| {
-            hands.close();
-            resolver.resolve(());
+            hands.release();
+            // Depois da última palavra sobre a carta que estava na câmera.
+            hands.camera.end(None, move || resolver.resolve(()));
         }),
         "camera_printings" => {
             let Some(Named { name }) = args(message) else {
@@ -292,6 +293,10 @@ impl Hands {
 
     fn close(&self) {
         self.camera.close();
+        self.release();
+    }
+
+    fn release(&self) {
         // Sem resposta, a atividade já acabou, e a câmera foi com ela.
         let _ = self.kotlin::<()>("close", ());
     }
@@ -299,16 +304,14 @@ impl Hands {
     /// Mostra a câmera, sem ler ainda. Devolve em que pé ela ficou.
     fn open(&self, area: Area, is_measuring: bool, page: &Channel<Heard>) -> Fallible<String> {
         self.camera.close();
-        let (camera, told) = (self.camera.clone(), page.clone());
+        let camera = self.camera.clone();
         let stopped = Channel::new(move |body| {
             #[derive(Deserialize)]
             struct Stopped {
                 why: String,
             }
-            camera.close();
-            if let Ok(Stopped { why }) = body.deserialize() {
-                told.send(Heard::Stopped(why))?;
-            }
+            let why = body.deserialize().map(|Stopped { why }| why);
+            camera.end(why.ok(), || ());
             Ok(())
         });
         let status: String = self.kotlin("open", Show { area, stopped })?;
@@ -326,7 +329,8 @@ impl Hands {
         Ok(status)
     }
 
-    /// Larga o índice aberto se há outro no lugar dele: o aplicativo baixa um novo toda semana.
+    /// Larga o índice aberto se há outro no lugar dele: o aplicativo baixa um novo toda semana. Só
+    /// entre uma abertura e outra da câmera.
     fn renew(&self) {
         let files = fs::read_dir(self.folder.join(PRINTS)).into_iter().flatten();
         let files = files.filter_map(|file| {
@@ -359,10 +363,13 @@ impl Hands {
     fn pick(&self) -> Fallible<Option<String>> {
         let new = self.folder.join(ARRIVING);
         if self.kotlin::<bool>("pick", Pick { to: &new })? {
-            if PrintFile::open(&new).is_err() {
+            // Consultar também: um arquivo cortado ainda abre.
+            let read = PrintFile::open(&new).and_then(|index| index.printings(CardNo(1)).map(drop));
+            if read.is_err() {
                 let _ = fs::remove_file(&new);
                 return Err("Este arquivo não é o índice da câmera, ou é de outra versão.".into());
             }
+            self.close();
             self.camera.forget();
             let prints = self.folder.join(PRINTS);
             fs::create_dir_all(&prints)
