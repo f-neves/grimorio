@@ -800,7 +800,7 @@ pub(crate) fn add_lists() {
                 list.push(card);
             }
             let mut previewed = one.read_deck(&deck).unwrap().cards;
-            let had = previewed.len();
+            let before = previewed.clone();
             let written = one.add_cards(&deck, &list).unwrap();
             for new in &list {
                 let has_entered = preview(CopyRule::Format(format), &mut previewed, new);
@@ -809,9 +809,12 @@ pub(crate) fn add_lists() {
             assert_added(&one, &deck, &previewed);
             let mut touched = BTreeSet::new();
             for card in &list {
-                let expected = added(&many.read_deck(&other).unwrap().cards, card);
+                let was = many.read_deck(&other).unwrap().cards;
+                let expected = added(&was, card);
                 let step = many.add_card(&other, card).unwrap();
-                touched.extend(step.changed.into_iter().map(|card| card.id));
+                // As da carta que não coube vêm mesmo sem mudar.
+                let changed = step.changed.into_iter().filter(|card| !was.contains(card));
+                touched.extend(changed.map(|card| card.id));
                 left += u32::from(!step.left_out.is_empty());
                 if format.is_none() {
                     assert_eq!(model(&rows(&many, &other)), expected, "{at}");
@@ -835,6 +838,9 @@ pub(crate) fn add_lists() {
             // As mesmas linhas mudaram, cada uma dita uma vez e já como ficou.
             let ids: BTreeSet<_> = written.changed.iter().map(|card| &card.id).collect();
             assert_eq!(ids.len(), written.changed.len(), "{at}");
+            let changed = written.changed.iter();
+            let changed = changed.filter(|card| !before.contains(card));
+            let ids: BTreeSet<_> = changed.map(|card| &card.id).collect();
             let places = |cards: &[DeckCard], is_in: &dyn Fn(&DeckCardId) -> bool| -> Vec<usize> {
                 let all = cards.iter().enumerate();
                 let some = all.filter(|(_, card)| is_in(&card.id));
@@ -851,7 +857,7 @@ pub(crate) fn add_lists() {
             let warned = over_limit(format, &whole.cards, |card| ids.contains(&card.id));
             assert_eq!(written.over_limit, warned, "{at}");
             assert!(written.removed.is_empty(), "{at}");
-            joined += u32::from(whole.cards.len() < had + list.len());
+            joined += u32::from(whole.cards.len() < before.len() + list.len());
             // Como as que vêm do backup: com a impressão, sem os dados nem a carta dela.
             if dice.one_in(2) {
                 (one, many) = (as_from_backup(one), as_from_backup(many));
@@ -1040,10 +1046,8 @@ pub(crate) fn within_the_limit() {
                     again.left_out, written.left_out,
                     "semente {seed}, passo {step}"
                 );
-                assert!(
-                    again.changed.is_empty() && again.removed.is_empty(),
-                    "{seed} {step}"
-                );
+                let after = store.read_deck(&deck).unwrap();
+                assert_eq!((again.removed.len(), &after), (0, &now), "{seed} {step}");
             }
         }
     }

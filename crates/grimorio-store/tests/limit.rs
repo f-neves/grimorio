@@ -27,6 +27,9 @@ battery! {
     quantity_grows_to_the_limit
     leaving_the_maybeboard
     a_list_over_the_deck
+    a_list_keeps_what_was_there
+    a_split_line_keeps_its_tags
+    a_refused_card_comes_back_as_it_is
     a_line_that_becomes_another_card
     two_windows
     a_deck_that_was_over
@@ -204,7 +207,7 @@ fn quantity_grows_to_the_limit(file: &File) {
     // Não cabe mais nenhuma: nada muda, e a resposta o diz.
     let written = store.set_card_quantity(&id, 4).unwrap();
     assert_eq!(left(&written), [("Opt", 0, 1, 4)]);
-    assert_eq!(written.changed, []);
+    assert_eq!(written.changed, store.read_deck(&deck).unwrap().cards);
     let written = store.set_card_quantity(&id, 2).unwrap();
     assert_eq!(written.left_out, []);
     assert_eq!(lines(&store, &deck)[0], "2 main Opt-a");
@@ -247,11 +250,12 @@ fn leaving_the_maybeboard(file: &File) {
     let cards = store.read_deck(&deck).unwrap().cards;
     assert_eq!(cards[1].id, ids[0]);
     assert!(cards[1].tags == [tag.clone()] && cards[3].tags == [tag]);
-    assert_eq!(written.changed.len(), 3);
+    // A quarta não mudou, e vem por ser da carta que não coube.
+    assert_eq!(written.changed.len(), 4);
     // Agora não cabe nenhuma.
     let written = store.move_cards(&ids[..1], CardZone::Side).unwrap();
     assert_eq!(left(&written), [("Optar", 0, 2, 4)]);
-    assert!(written.changed.is_empty() && written.removed.is_empty());
+    assert_eq!((written.changed.len(), written.removed.len()), (3, 0));
     // Entre as outras zonas nada muda no total.
     let id = id_of(&store, &deck, 0);
     let written = store.move_cards(&[id], CardZone::Side).unwrap();
@@ -271,10 +275,10 @@ fn a_list_over_the_deck(file: &File) {
     assert_eq!(left(&written), [("Optar", 3, 2, 4)]);
     let now = lines(&store, &deck);
     assert_eq!(now, ["3 main Opt-b", "1 side Opt-a", "1 main Elfo-a"]);
-    // O que não cabe numa zona não tira o que já estava nela.
+    // O que a reserva já tinha e a lista mantém não perde o lugar para o principal, que vem antes.
     let list = [times(4, opt("a")), in_zone(CardZone::Side, opt("a"))];
     let written = store.replace_cards(&deck, &list).unwrap();
-    assert_eq!(left(&written), [("Opt", 3, 2, 4)]);
+    assert_eq!(left(&written), [("Opt", 4, 1, 4)]);
     let copies = store.read_deck(&deck).unwrap().summary.card_count;
     assert_eq!(copies, 5);
     // A pendente que a importação sabe de quem é conta com ela.
@@ -283,6 +287,98 @@ fn a_list_over_the_deck(file: &File) {
     let written = store.replace_cards(&deck, &list).unwrap();
     assert_eq!(left(&written), [("Optar", 4, 2, 4)]);
     assert_eq!(lines(&store, &deck), ["4 main Opt-b"]);
+}
+
+/// A lista que não pede menos não tira nada, seja qual for a ordem dela.
+fn a_list_keeps_what_was_there(file: &File) {
+    let mut store = file.store();
+    let proxy = NewDeckCard {
+        proxy: true,
+        ..opt("a")
+    };
+    let side = |card| in_zone(CardZone::Side, card);
+    let deck = new_deck(&mut store, "modern");
+    let had = [times(2, opt("a")), side(opt("a")), side(proxy)];
+    store.add_cards(&deck, &had).unwrap();
+    let before = store.read_deck(&deck).unwrap().cards;
+    let list = [times(3, opt("a")), side(times(2, opt("a")))];
+    let written = store.replace_cards(&deck, &list).unwrap();
+    assert_eq!(left(&written), [("Opt", 4, 1, 4)]);
+    assert_eq!(written.removed, []);
+    assert_eq!(store.read_deck(&deck).unwrap().cards, before);
+    // A que pede menos numa zona continua tirando, e a vaga serve à outra.
+    let list = [times(3, opt("a")), side(opt("a"))];
+    let written = store.replace_cards(&deck, &list).unwrap();
+    assert_eq!(left(&written), []);
+    assert_eq!(lines(&store, &deck), ["3 main Opt-a", "1 side Opt-a"]);
+    // Na mesma zona, a edição que já estava não perde o lugar para a que vem antes na lista.
+    let deck = new_deck(&mut store, "modern");
+    store.add_card(&deck, &times(2, opt("b"))).unwrap();
+    let list = [times(3, opt("a")), times(2, opt("b"))];
+    let written = store.replace_cards(&deck, &list).unwrap();
+    assert_eq!(left(&written), [("Opt", 4, 1, 4)]);
+    assert_eq!(lines(&store, &deck), ["2 main Opt-b", "2 main Opt-a"]);
+}
+
+/// `[]` é a que a pessoa deixou sem etiqueta; vazio (`NULL`), a automática.
+fn a_split_line_keeps_its_tags(file: &File) {
+    let mut store = file.store();
+    for (tags, has_twin, expected) in [
+        ("'[]'", false, Some("[]")),
+        ("NULL", false, None),
+        ("'[\"azul\"]'", false, Some("[\"azul\"]")),
+        // Se a linha do destino já existia, as duas se juntam, e a automática ganha.
+        ("'[]'", true, None),
+    ] {
+        let deck = new_deck(&mut store, "modern");
+        let twin = if has_twin { opt("b") } else { opt("a") };
+        store.add_card(&deck, &times(3, twin)).unwrap();
+        let maybe = in_zone(CardZone::Maybe, times(3, opt("b")));
+        store.add_card(&deck, &maybe).unwrap();
+        let id = id_of(&store, &deck, 1);
+        let conn = store.into_connection();
+        let sql = format!("UPDATE deck_cards SET tags = {tags} WHERE id = ?1");
+        conn.execute(&sql, [&id.0]).unwrap();
+        store = Store::new(conn).unwrap();
+        let written = store.move_cards(&[id], CardZone::Main).unwrap();
+        assert_eq!(left(&written), [("Opt", 1, 2, 4)]);
+        let conn = store.into_connection();
+        let sql = "SELECT tags FROM deck_cards
+             WHERE deck_id = ?1 AND zone = 'main' AND printing_id = 'Opt-b'";
+        let found: Option<String> = conn.query_row(sql, [&deck.0], |row| row.get(0)).unwrap();
+        assert_eq!(found.as_deref(), expected, "{tags} {has_twin}");
+        store = Store::new(conn).unwrap();
+    }
+}
+
+/// A janela que mostra uma, com quatro gravadas por outra, recebe o número de agora.
+fn a_refused_card_comes_back_as_it_is(file: &File) {
+    let mut store = file.store();
+    let deck = new_deck(&mut store, "modern");
+    store.add_card(&deck, &times(4, opt("a"))).unwrap();
+    let elf = card(printing("Elfo", "a"));
+    store.add_card(&deck, &elf).unwrap();
+    let now = store.read_deck(&deck).unwrap();
+    let check = |written: &CardsWritten, lines: usize| {
+        assert_eq!(written.left_out.len(), 1);
+        assert_eq!(written.changed, now.cards[..lines]);
+        assert_eq!(written.decks, std::slice::from_ref(&now.summary));
+        assert!(written.removed.is_empty() && written.over_limit.is_empty());
+    };
+    check(&store.add_card(&deck, &optar("b")).unwrap(), 1);
+    check(&store.add_cards(&deck, &[optar("b")]).unwrap(), 1);
+    let ids = [now.cards[0].id.clone(), now.cards[1].id.clone()];
+    check(&store.set_card_quantity(&ids[0], 6).unwrap(), 1);
+    let side = in_zone(CardZone::Side, optar("b"));
+    check(&store.replace_cards(&deck, &[side]).unwrap(), 1);
+    // A linha que viraria essa carta ficou como estava, e vem também.
+    let change = PrintingChange {
+        card: ids[1].clone(),
+        name: Some("Opt".to_owned()),
+        printing: printing("Opt", "c"),
+        finish: None,
+    };
+    check(&store.set_card_printings(&[change]).unwrap(), 2);
 }
 
 fn a_line_that_becomes_another_card(file: &File) {
