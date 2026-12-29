@@ -27,7 +27,9 @@ use std::path::{Path, PathBuf};
 /// colada o levou a 738.544, e saiu dele: vem no `split-data`, o de "Trazer meus dados". O que
 /// os dois usam fica no `chunk`, que o carregador pede junto. Tinha ido de 534.153 a 568.248
 /// com o passar de carta em carta: a ampliada com as vizinhas, o arrastar e as setas na lista.
-/// E de 359.065 a 369.944 com o limite de cópias do formato, que a tela corta como o banco.
+/// E de 359.065 a 369.944 com o limite de cópias do formato, que a tela corta como o banco. O corte
+/// levou o pedaço comum maior de 98.081 a 114.283 e, no aplicativo, a página de 824.533 a 827.698 e
+/// o deck de 335.435 a 346.313.
 ///
 /// O `split-data` foi de 163.404 a cerca de 269.700 com "Trazer meus dados": ler as respostas do
 /// banco, que são grandes, a janela dos passos e os textos do resumo e da pergunta. A tela
@@ -84,19 +86,19 @@ use std::path::{Path, PathBuf};
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 14] = [
-    ("grimorio-web-chunk", 101_000),
+    ("grimorio-web-chunk", 117_000),
     ("grimorio-web-split-data", 481_000),
     ("grimorio-web-split-deck", 378_000),
     ("grimorio-web-split-edit", 245_000),
     ("grimorio-web-split-viewer", 39_000),
     ("grimorio-web", 852_000),
-    ("page-chunk", 102_000),
+    ("page-chunk", 115_000),
     ("page-split-data", 477_000),
-    ("page-split-deck", 345_000),
+    ("page-split-deck", 354_000),
     ("page-split-edit", 245_000),
     ("page-split-scan", 282_000),
     ("page-split-viewer", 39_000),
-    ("page", 826_000),
+    ("page", 845_000),
     ("store-worker", 2_157_000),
 ];
 
@@ -108,7 +110,8 @@ const MAX_BYTES: [(&str, u64); 14] = [
 /// A do site foi a 2.709.653 com a escolha da edição no fim da importação, toda no `split-data`.
 /// E a do aplicativo a 2.923.032 com remover as cartas de um local, com 7.088 a mais no `split-edit`:
 /// a pergunta, a janela que não fecha enquanto grava e o aviso do desfazer que se perdeu.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_764_000), ("page", 2_982_000)];
+/// E de 2.971.267 a 3.000.759 com o limite de cópias do formato.
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_764_000), ("page", 3_061_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.

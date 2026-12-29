@@ -77,7 +77,7 @@ pub(crate) fn sum_parts(rule: CopyRule<'_>, cards: &[DeckCard], parts: &[Part]) 
 
 /// Quantas cópias da carta de `card` ainda cabem no deck. A gravação usa a mesma conta: a tela
 /// sabe por ela se o "+" vale. `card` pode ser uma linha do deck ou uma por entrar
-/// ([`NewDeckCard::line`]), e a quantidade e a zona dela não contam. O maybeboard não tem limite,
+/// ([`crate::decks::NewDeckCard::line`]), e a quantidade e a zona dela não contam. O maybeboard não tem limite,
 /// e não gasta o das outras zonas.
 pub fn room_for(rule: CopyRule<'_>, cards: &[DeckCard], card: &DeckCard) -> CopyLimit {
     let counted: Vec<_> = cards.iter().collect();
