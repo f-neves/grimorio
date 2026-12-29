@@ -480,6 +480,25 @@ fn a_long_list_is_cut() {
     );
 }
 
+/// "/302" sem o número não decide nada, e diz de que edição a carta pode ser.
+#[test]
+fn the_total_alone_only_orders_the_list() {
+    let mut index = index();
+    index.prints.push(print(8, "neo", "250", 1999));
+    let answer = |footer: &str| {
+        let reading = reading_of(&index, &[("Endless Reprint", footer)]);
+        reading.decide(at(1_500), &index, &limits(), &[]).unwrap()
+    };
+    let without = answer("");
+    assert!(!prints(&without).contains(&"neo 250".to_owned()));
+    let with = answer("/302");
+    assert_eq!(prints(&with)[..2], ["neo 250", "e9x 5"]);
+    assert_eq!(prints(&with).len(), prints(&without).len());
+    assert!(!has_entered(&with));
+    assert_eq!((with.why, with.is_final), (without.why, without.is_final));
+    assert_eq!(prints(&answer("/303")), prints(&without));
+}
+
 #[test]
 fn only_the_name() {
     let limits = Limits {

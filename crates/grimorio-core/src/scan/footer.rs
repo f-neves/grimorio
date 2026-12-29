@@ -567,6 +567,17 @@ pub(super) fn loose_numbers(text: &str) -> Vec<FooterReading> {
     all
 }
 
+/// Os totais: os dois ou três algarismos logo depois de uma barra, ainda que o número não se leia.
+pub(super) fn totals(text: &str) -> impl Iterator<Item = u32> {
+    let after = text.split('/').skip(1);
+    let digits = after.map(|rest| {
+        let end = rest.find(|c: char| !c.is_ascii_digit());
+        &rest[..end.unwrap_or(rest.len())]
+    });
+    let digits = digits.filter(|digits| (2..=3).contains(&digits.len()));
+    digits.filter_map(|digits| digits.parse().ok())
+}
+
 /// O código da linha de código e idioma, ainda que o índice não o conheça. "XYZ EN" sem o ponto
 /// não dá edição, mas diz que a carta traz uma.
 pub(super) fn code_line(text: &str) -> Option<String> {
@@ -634,6 +645,20 @@ mod tests {
         let mut all = read_all(text);
         assert!(all.len() < 2, "{text}: {all:?}");
         all.pop()
+    }
+
+    #[test]
+    fn totals_without_the_number() {
+        for (text, expected) in [
+            ("/244", vec![244]),
+            ("x/113 C\n1993/2007", vec![113]),
+            ("071/249F 12/025", vec![249, 25]),
+            ("/", vec![]),
+            ("1/1 / 244", vec![]),
+            ("244/", vec![]),
+        ] {
+            assert_eq!(totals(text).collect::<Vec<_>>(), expected, "{text}");
+        }
     }
 
     #[test]

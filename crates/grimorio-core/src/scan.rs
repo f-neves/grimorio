@@ -487,6 +487,8 @@ pub struct CardReading {
     /// Os números de [`footer::loose_numbers`] que não entraram em rodapé nenhum do recorte. Não
     /// provam a impressão, mas desmentem outra.
     loose: Vec<(FooterReading, Vec<u64>)>,
+    /// Os totais lidos depois de uma barra. Só põem a lista em ordem.
+    totals: BTreeSet<u32>,
 }
 
 /// O que serve de um quadro que só desmente.
@@ -598,6 +600,7 @@ impl CardReading {
         lines.sort_by(|one, other| one.area[1].total_cmp(&other.area[1]));
         let lines: Vec<_> = lines.iter().map(|line| &*line.text).collect();
         let text = lines.join("\n");
+        self.totals.extend(footer::totals(&text));
         let footers = read_footers(&text, &|set| index.has_set(set));
         let loose = footer::loose_numbers(&text);
         if let Some(code) = footer::code_line(&text) {
@@ -1600,6 +1603,12 @@ fn add_likely(
         let is_named = |print: &Print| named.is_empty() || named.contains(&print.card);
         list.add(found.into_iter().filter(is_named));
     }
+    // O total lido, ainda que sem o número.
+    let has_total = |print: &&Print| {
+        let total = print.printed_total;
+        total.is_some_and(|total| reading.totals.contains(&total))
+    };
+    list.add(own.iter().filter(has_total).cloned());
     // Só o número, ou só a edição.
     let is_read = |print: &&Print, footer: &FooterReading| {
         let mut sets = footer.set.literal.iter().chain(&footer.set.guesses);
