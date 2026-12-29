@@ -179,6 +179,12 @@ impl Entry {
         }
     }
 
+    /// Ela está marcada como proxy? Na pergunta, a marca é a que vai com a resposta.
+    pub(super) fn is_proxy(&self) -> bool {
+        self.card()
+            .map_or(self.defaults.proxy, |entered| entered.proxy)
+    }
+
     /// O idioma lido ou, sem ele, o da leva.
     pub(super) fn likely_lang(&self) -> String {
         likely_lang(&self.read, &self.defaults)
@@ -1194,6 +1200,23 @@ impl Batch {
         }
     }
 
+    /// Marca só esta como proxy, ou tira a marca. A da pergunta espera a resposta nos padrões dela,
+    /// e a coleção não muda.
+    pub(super) fn set_proxy(&mut self, no: u32, is_proxy: bool) {
+        let Some(entry) = self.get_mut(no) else {
+            return;
+        };
+        match &mut entry.state {
+            Some(CardState::In(entered)) => {
+                entered.proxy = is_proxy;
+                entry.is_auto = false;
+            }
+            Some(CardState::Ask(_)) => entry.defaults.proxy = is_proxy,
+            _ => return,
+        }
+        self.changed(no);
+    }
+
     /// Falta dizer o acabamento da edição para a qual se corrige? Vale a regra da busca e, se era
     /// outra edição da mesma carta, não se troca calado um acabamento que a nova não tem.
     pub(super) fn needs_finish(&self, no: u32, entered: &Entered) -> bool {
@@ -1212,6 +1235,11 @@ impl Batch {
     pub(super) fn pick(&mut self, no: u32, entered: Entered, is_finish: bool) {
         let Some(entry) = self.get_mut(no) else {
             return;
+        };
+        // A marca pode ter mudado depois de as opções aparecerem.
+        let entered = Entered {
+            proxy: entry.is_proxy(),
+            ..entered
         };
         let is_sure = is_sure(&entered.print, &entry.defaults, entry.read.told.maybe_foil);
         entry.is_provisional = false;

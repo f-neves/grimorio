@@ -45,7 +45,7 @@ export const stored = (read) => read && {
   cards: read.cards.map((one) => ({
     no: one.no,
     rev: one.rev,
-    card: { name: one.name, copies: one.copies, auto: entered(one.auto), same_as: one.reading.same_as, state: state(one) },
+    card: { name: one.name, copies: one.copies, auto: entered(one.auto), same_as: one.reading.same_as, defaults: one.reading.defaults, state: state(one) },
   })),
 };
 
@@ -157,6 +157,11 @@ export async function screen(browser, origin, { storage = {}, width = 360, heigh
     async quick(what) {
       await t.down(what);
       await t.up();
+    },
+    /** O dedo que sobra: toca de novo enquanto o botão ainda não vale. */
+    async again(what) {
+      const until = Date.now() + 200;
+      while (Date.now() < until) await t.quick(what);
     },
     /** Um toque de quem viu o botão. */
     async tap(label, most) {
