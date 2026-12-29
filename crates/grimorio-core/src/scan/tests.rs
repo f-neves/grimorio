@@ -152,6 +152,14 @@ fn another_card_in_sight_never_marks_the_original() {
         vec![(name, MODERN), (name, MODERN), ("Stone Tide", MODERN)],
         // O número e o total de outra edição, com o código da vizinha.
         vec![(name, "195/280 C\nOLD • EN")],
+        // Uma vez só, antes ou depois dos dois certos, e também sem o número.
+        vec![
+            (name, "195/280 C\nOLD • EN"),
+            (name, MODERN),
+            (name, MODERN),
+        ],
+        vec![(name, MODERN), (name, "195/280 C"), (name, MODERN)],
+        vec![(name, "/280 C"), (name, MODERN), (name, MODERN)],
     ] {
         let (decision, signs) = look_for_proxy(&index, &frames, 9_000);
         assert!(
@@ -159,6 +167,36 @@ fn another_card_in_sight_never_marks_the_original() {
             "{frames:?}: {decision:?}"
         );
     }
+}
+
+/// O total de outra edição, no quadro que só desmente.
+#[test]
+fn another_total_that_only_denies_leaves_the_doubt() {
+    let index = with_old(ModernFooter::Never);
+    let name = "Quiet Harbor";
+    for total in ["195/280 C\nOLD • EN", "195/280 C", "/280"] {
+        let mut reading = reading_of(&index, &[(name, MODERN)]);
+        let mut denying = frame(2, name, total);
+        denying.only_denies = true;
+        reading.push(&denying, &index);
+        let decision = reading.decide(at(9_000), &index, &limits(), &[]).unwrap();
+        let signs: Vec<_> = decision.proxies.iter().map(|mark| mark.sign).collect();
+        assert_eq!(signs, [ProxySign::Doubt], "{total}: {decision:?}");
+        assert!(!has_entered(&decision));
+    }
+}
+
+/// Uma original moderna, com a mesma letra do código trocada em dois quadros, parece a antiga.
+#[test]
+fn a_print_to_choose_is_never_a_certain_proxy() {
+    let mut index = with_old(ModernFooter::Never);
+    // O mesmo número, e o código a uma letra.
+    index.prints.push(print(2, "olb", "195", 2026));
+    let frames = [("Quiet Harbor", "C 0195\nOLD • EN")];
+    let (decision, signs) = look_for_proxy(&index, &frames, 1_500);
+    assert_eq!(decision.why, Why::NearPrinting, "{decision:?}");
+    assert!(matches!(decision.outcome, Outcome::AskPrint { .. }));
+    assert_eq!(signs, [ProxySign::Doubt]);
 }
 
 const NAMES: [(&str, u32); 16] = [

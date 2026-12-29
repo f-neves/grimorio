@@ -226,33 +226,43 @@ impl Entry {
     }
 
     /// A marca dela, se for esta impressão. A que a pessoa pôs, e a da leva, vão junto; a do leitor é
-    /// da impressão que a causou.
-    fn proxy_if(&self, print: &Print) -> bool {
-        let is_certain = |print| self.read.proxy_sign(print) == Some(ProxySign::Certain);
+    /// da impressão que a causou, e de uma cópia só.
+    pub(super) fn proxy_if(&self, print: &Print) -> bool {
         if self.is_proxy_chosen || self.defaults.proxy {
             return self.is_marked();
         }
-        let is_auto = self
-            .card()
-            .is_some_and(|entered| is_certain(&entered.print));
-        self.is_marked() && !is_auto || is_certain(print)
+        let is_certain = |print| self.read.proxy_sign(print) == Some(ProxySign::Certain);
+        match self.card() {
+            Some(own) if is_same_print(&own.print, print) => own.proxy,
+            Some(own) => {
+                own.proxy && !is_certain(&own.print) || self.copies <= 1 && is_certain(print)
+            }
+            None => is_certain(print),
+        }
     }
 
     /// O que o leitor viu nela de proxy. Nada, se a marca é da pessoa ou da leva.
     pub(super) fn proxy_note(&self) -> Option<String> {
+        if self.entered().is_some() && !self.has_copy() {
+            return None;
+        }
+        match (self.card(), self.question()) {
+            (Some(own), _) => self.proxy_note_if(&own.print),
+            (None, Some(question)) => match &question.prints[..] {
+                [print] => self.proxy_note_if(print),
+                // Cada opção diz o seu.
+                _ => None,
+            },
+            (None, None) => None,
+        }
+    }
+
+    /// O mesmo, se ela for esta impressão.
+    pub(super) fn proxy_note_if(&self, print: &Print) -> Option<String> {
         if self.is_proxy_chosen || self.defaults.proxy {
             return None;
         }
-        let (print, is_marked) = match (self.card(), self.question()) {
-            (Some(_), _) if self.entered().is_some() && !self.has_copy() => return None,
-            // O banco pode não ter aceitado a marca.
-            (Some(entered), _) => (&entered.print, entered.proxy),
-            (None, Some(question)) => match &question.prints[..] {
-                [print] => (print, self.proxy_if(print)),
-                _ => return None,
-            },
-            (None, None) => return None,
-        };
+        let is_marked = self.proxy_if(print);
         let marks = self.read.told.proxies().into_iter();
         let marks = marks.filter(|mark| is_mark_of(mark, print));
         let marks = marks.filter(|mark| !is_marked || mark.sign == ProxySign::Certain);
@@ -262,28 +272,30 @@ impl Entry {
         (!clues.is_empty()).then(|| format!("{what}: {}.", clues.join(" e ")))
     }
 
+    /// Nada dela espera a pessoa nem ficou em dúvida no banco: o leitor pode marcá-la. Senão, a marca
+    /// iria de carona num pedido que a pessoa fez, ou autorizou, sem saber dela.
+    fn is_quiet(&self) -> bool {
+        self.error.is_none()
+            && self.block.is_none()
+            && self.lost.is_none()
+            && self.take_anyway.is_none()
+    }
+
     /// O banco não mexeu na linha da coleção. Se a marca de proxy era só do leitor, ela volta atrás
-    /// sem perguntar, e fica a sugestão. Diz se era só isso que se pedia.
+    /// sem perguntar, e fica a sugestão. O resto do pedido continua valendo. Diz se voltou.
     fn take_back_mark(&mut self) -> bool {
-        let Some(Card {
-            state: CardState::In(old),
-            copies,
-            ..
-        }) = &self.stored
-        else {
+        let Some(CardState::In(old)) = self.stored.as_ref().map(|card| &card.state) else {
             return false;
         };
-        if self.is_proxy_chosen || self.defaults.proxy || old.proxy {
-            return false;
-        }
         let Some(CardState::In(entered)) = &mut self.state else {
             return false;
         };
-        if !entered.proxy || !is_same_print(&entered.print, &old.print) {
-            return false;
+        let is_of_reader = !self.is_proxy_chosen && !self.defaults.proxy;
+        let is_new = entered.proxy && !old.proxy && is_same_print(&entered.print, &old.print);
+        if is_of_reader && is_new {
+            entered.proxy = false;
         }
-        entered.proxy = false;
-        entered == old && self.copies == *copies
+        is_of_reader && is_new
     }
 
     /// O idioma lido ou, sem ele, o da leva.
@@ -477,6 +489,9 @@ impl Entry {
             (Some(card), 0) if card.copies > 0 => "Não saiu da coleção.".to_owned(),
             (Some(card), _) if card.copies > 0 && !is_same(card) => {
                 "A correção não foi gravada.".to_owned()
+            }
+            (Some(card), copies) if card.copies == copies => {
+                "Isto ainda não ficou guardado.".to_owned()
             }
             (Some(card), copies) if card.copies > 0 => {
                 let stored = counted(card.copies.into(), "cópia", "cópias");
@@ -1334,16 +1349,23 @@ impl Batch {
         if entry.read.told.proxies().contains(&mark) {
             return;
         }
-        if let Some(CardState::In(entered) | CardState::Twin(entered)) = &mut entry.state
-            && mark.sign == ProxySign::Certain
+        let can_mark = mark.sign == ProxySign::Certain
             && !entry.is_proxy_chosen
+            // De mais de uma cópia, não se sabe qual ele viu.
+            && entry.copies <= 1
+            && entry.is_quiet();
+        if can_mark
+            && let Some(entered) = entry.state.as_mut().and_then(CardState::entered_mut)
             && is_mark_of(&mark, &entered.print)
         {
             entered.proxy = true;
         }
         entry.read.told.add_proxy(mark);
-        let no = entry.no;
-        self.changed(no);
+        // O que falhou, ou espera a pessoa, só se manda de novo quando ela disser.
+        if entry.is_quiet() {
+            let no = entry.no;
+            self.changed(no);
+        }
     }
 
     /// A pessoa disse se é proxy: era só o que faltava.
@@ -1395,9 +1417,8 @@ impl Batch {
             ..entered
         };
         let is_sure = is_sure(&entered.print, &entry.defaults, entry.read.told.maybe_foil);
-        let is_doubt = !entered.proxy
-            && !entry.is_proxy_chosen
-            && entry.read.proxy_sign(&entered.print) == Some(ProxySign::Doubt);
+        let is_doubt =
+            !entered.proxy && !entry.is_proxy_chosen && entry.read.has_proxy_doubt(&entered.print);
         entry.is_provisional = false;
         entry.is_auto = false;
         entry.name = Some(entered.print.name.clone());
@@ -1487,8 +1508,12 @@ impl Batch {
             {
                 // Ter mexido na marca de proxy vale daí em diante, ainda que ela não mude.
                 let is_proxy_chosen = entry.is_proxy_chosen;
+                let marks = entry.read.told.proxies();
                 entry.show(stored);
                 entry.is_proxy_chosen |= is_proxy_chosen;
+                for mark in marks {
+                    entry.read.told.add_proxy(mark);
+                }
             }
             self.changed(no);
         }
@@ -1570,9 +1595,10 @@ impl Batch {
                     entry.keep(lost, &card, prints);
                     !entry.is_settled()
                 } else {
-                    let is_proxy_chosen = entry.is_proxy_chosen;
+                    let chosen = entry.is_proxy_chosen.then(|| entry.is_proxy());
                     entry.take(bank::kept(*card, &defaults, prints));
-                    entry.is_proxy_chosen |= is_proxy_chosen;
+                    // A marca que ficou pode não ser a que a pessoa escolheu: essa se perdeu.
+                    entry.is_proxy_chosen |= chosen == Some(entry.is_proxy());
                     entry.found = Some(Found::Other);
                     !entry.is_settled()
                 }
@@ -1612,7 +1638,14 @@ impl Batch {
                 false
             }
             Err(error) => {
-                if is_unsure(&error) {
+                let is_unsure = is_unsure(&error);
+                let has_mark = sent.state.entered().is_some_and(|sent| sent.proxy);
+                // A marca do leitor não espera o "Tentar", que é de outra coisa. A que pode ter
+                // entrado continua.
+                if !is_unsure || !has_mark {
+                    entry.take_back_mark();
+                }
+                if is_unsure {
                     entry.lost = Some(sent);
                 }
                 if !entry.is_settled() {
@@ -1844,17 +1877,18 @@ fn judge(
                     lang: lang.clone(),
                     ..question(AskWhat::Edition, vec![*print])
                 };
-                let sign = read.proxy_sign(&question.prints[0]);
-                let sign = sign.or(is_doubtful.then_some(ProxySign::Doubt));
+                let print = &question.prints[0];
                 // A pessoa já disse, ou a leva inteira é de proxies.
-                let sign = sign.filter(|_| !defaults.proxy && !is_proxy_chosen);
+                let is_open = !defaults.proxy && !is_proxy_chosen;
+                let is_certain = is_open && read.proxy_sign(print) == Some(ProxySign::Certain);
+                let is_doubt = is_open && (is_doubtful || read.has_proxy_doubt(print));
                 let entered = choices(&question, defaults).into_iter().next();
-                entered.map_or(CardState::Unread, |mut entered| match sign {
-                    Some(ProxySign::Doubt) => CardState::Ask(proxy_question(entered)),
-                    sign => {
-                        entered.proxy |= sign.is_some();
-                        CardState::In(Box::new(entered))
+                entered.map_or(CardState::Unread, |mut entered| {
+                    if is_doubt && !is_certain {
+                        return CardState::Ask(proxy_question(entered));
                     }
+                    entered.proxy |= is_certain;
+                    CardState::In(Box::new(entered))
                 })
             };
             (name, state)

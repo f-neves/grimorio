@@ -23,6 +23,8 @@ mod lines;
 mod read;
 mod session;
 mod shape;
+mod sharp;
+mod tell;
 #[cfg(test)]
 mod tests;
 mod watch;
@@ -35,6 +37,8 @@ pub use frame::{Frame, Plane, Turn};
 pub use image::{Homography, Image, Point, Quad, Smooth};
 pub use read::{Part, Reader, Reading, Spot};
 pub use session::{Proxy, Session, Shot, Step, height_of};
+pub use sharp::sharpness;
+pub use tell::{Hint, News, Teller};
 pub use watch::{Change, Look, View, Watcher, alike, name_in};
 
 #[derive(Debug)]

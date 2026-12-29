@@ -1,7 +1,7 @@
 //! Tarefas do repositório, chamadas por `cargo xtask <comando>`.
 //!
 //! - `scan`: varre arquivos versionados e commits atrás do que não pode entrar
-//!   no repositório.
+//!   no repositório. Confere também que só a passagem do quadro da câmera pode pedir `unsafe`.
 //! - `wasm <dist>`: confere o tamanho e as extensões do WebAssembly do site
 //!   ou do aplicativo montado.
 //! - `account`: confere, antes da montagem, o endereço e a chave da conta que entram nela.
@@ -11,6 +11,7 @@
 
 mod account;
 mod keys;
+mod lints;
 #[path = "../../crates/grimorio-supabase/src/public.rs"]
 mod public;
 mod scan;

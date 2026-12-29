@@ -309,7 +309,11 @@ fn again(desk: Desk, no: u32, name: Option<String>, asked: &Copies) -> AnyView {
         {place(desk, no)}
         <p class="scan-place">"Pode seguir com a próxima: esta pergunta espera."</p>
     };
-    frame(title, text.into_any(), ().into_any(), buttons)
+    with_note(
+        desk,
+        no,
+        frame(title, text.into_any(), ().into_any(), buttons),
+    )
 }
 
 /// Perguntava se era a de antes, e a de antes não está mais na leva.
@@ -333,7 +337,11 @@ fn first(desk: Desk, no: u32, name: &str, asked: &Copies) -> AnyView {
         {place(desk, no)}
     };
     let title = format!("Vi {name}, {}.", code(&asked.entered.print));
-    frame(title, text.into_any(), ().into_any(), buttons)
+    with_note(
+        desk,
+        no,
+        frame(title, text.into_any(), ().into_any(), buttons),
+    )
 }
 
 /// Um botão para cada acabamento.
@@ -607,6 +615,17 @@ fn face(print: &Print) -> (String, &str, Option<&'static str>, &str) {
     (code(print), year(print), kind(print), &print.set_name)
 }
 
+/// O que o leitor viu de proxy nesta edição, por cima da imagem: pode chegar com as opções à vista, e
+/// nada anda.
+fn option_note(desk: Desk, no: u32, print: Print) -> AnyView {
+    let note = Memo::new(move |_| desk.batch.read().get(no)?.proxy_note_if(&print));
+    (move || {
+        let note = note.get();
+        note.map(|note| view! { <span class="scan-sign">{note}</span> })
+    })
+    .into_any()
+}
+
 /// As edições, cada uma um botão inteiro. Com `is_ranked`, a primeira é a mais provável.
 fn options(
     desk: Desk,
@@ -619,8 +638,8 @@ fn options(
         return ().into_any();
     }
     let has_langs = choices.iter().any(|one| one.lang != choices[0].lang);
-    // Só algumas têm sinal de proxy.
-    let has_proxies = choices.iter().any(|one| one.proxy != choices[0].proxy);
+    // Com uma só, o motivo está por baixo da pergunta.
+    let has_notes = !is_ranked || choices.len() > 1;
     let is_ranked = is_ranked && choices.len() > 1;
     let has_equals = choices.iter().enumerate().any(|(at, one)| {
         let mut rest = choices[at + 1..].iter();
@@ -643,12 +662,14 @@ fn options(
             Some(print.set_name.clone()),
             kind(print).map(str::to_owned),
             (has_langs && entered.lang.as_deref() == Some(ENGLISH)).then(|| "Em inglês".to_owned()),
-            (has_proxies && entered.proxy).then(|| "Proxy".to_owned()),
         ];
         let words = words.into_iter().flatten().filter(|word| !word.is_empty());
         let words: Vec<_> = words.map(|word| view! { <span>{word}</span> }).collect();
         let inside = view! {
-            {picture}
+            <span class="scan-picture">
+                {picture}
+                {has_notes.then(|| option_note(desk, no, print.clone()))}
+            </span>
             <span class="scan-face">
                 <b>{code(print)}</b>
                 {words}
@@ -660,8 +681,15 @@ fn options(
         } else {
             "scan-option"
         };
-        let act = Act::Pick(Box::new(entered));
-        let offer = Memo::new(move |_| Some(aim(no, act.clone())));
+        let offer = Memo::new(move |_| {
+            // O sinal pode chegar com as opções à vista: o toque que já vinha não vale.
+            let batch = desk.batch.read();
+            let entered = Entered {
+                proxy: batch.get(no)?.proxy_if(&entered.print),
+                ..entered.clone()
+            };
+            Some(aim(no, Act::Pick(Box::new(entered))))
+        });
         view! { <li>{steady(class, offer, Signal::stored(None), desk.run(), inside.into_any())}</li> }
     };
     view! {

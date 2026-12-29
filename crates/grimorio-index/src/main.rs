@@ -21,7 +21,9 @@ const LEAST_PRINTS: [(&str, usize); 3] = [
 ];
 
 /// As edições só de cartas de antes do rodapé moderno, em 28/12/2026. Outro número não impede nada:
-/// alguém confere se a mudança é dos dados.
+/// alguém confere se a mudança é dos dados. As doze com carta de 2014 têm o rodapé antigo
+/// nas imagens vistas: todas da `j14` e duas de cada outra. Em nenhuma há carta moderna noutro idioma: as três alemãs que o Scryfall diz de moldura
+/// 2015 (`chk` 93 e 131, `bok` 3) têm a antiga.
 const OLD_SETS: u32 = 240;
 
 fn main() -> ExitCode {

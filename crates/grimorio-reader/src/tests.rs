@@ -6,16 +6,17 @@ use crate::lines::Zone;
 use crate::read::{
     LOW_NAME, NAME, Part, Patterns, beside, is_cut, is_word, names, parted, read_foot, slashed,
 };
-use crate::session::{Maker, Proxy, maker_in};
+use crate::session::{Maker, Proxy, asked, maker_in};
 use crate::shape::{area, bounds, contours, hull, perimeter, simplify, smallest_rect};
 use crate::watch::piece_in;
 use crate::{
-    Change, Look, Session, Shot, Spot, Step, View, Watcher, alike, find_card, height_of, name_in,
+    Change, Look, News, Session, Shot, Spot, Step, Teller, View, Watcher, alike, find_card,
+    height_of, name_in,
 };
 use grimorio_core::csv::CardFinish;
 use grimorio_core::scan::{
-    CardNo, Limits, ModernFooter, Moment, NameBook, Outcome, Print, PrintKind, PrintLang,
-    PrintLook, ScanIndex, ScanMode, TextLine,
+    CardNo, Decision, Limits, ModernFooter, Moment, NameBook, Outcome, Print, PrintKind, PrintLang,
+    PrintLook, ProxySign, ScanIndex, ScanMode, TextLine,
 };
 use grimorio_core::storage::StoreError;
 
@@ -986,13 +987,17 @@ fn shot(name: &str, foot: &str) -> Shot {
 
 /// Passa os quadros, um a cada 100 ms, no modo da edição.
 fn steps_of(session: &mut Session, shots: &[Shot]) -> Vec<Step> {
+    steps_in(&fake(), session, shots)
+}
+
+fn steps_in(index: &Fake, session: &mut Session, shots: &[Shot]) -> Vec<Step> {
     let limits = printing();
     let mut push = |(at_ms, shot): (u64, &Shot)| {
         let shot = Shot {
             at_ms,
             ..shot.clone()
         };
-        let step = session.push(shot, &fake(), &limits, "2026-01-02");
+        let step = session.push(shot, index, &limits, "2026-01-02");
         step.unwrap_or_else(|error| panic!("{error}"))
     };
     (0..).step_by(100).zip(shots).map(&mut push).collect()
@@ -1388,6 +1393,68 @@ fn a_small_card_never_enters_alone() {
     assert_eq!(notes, [true, false, false]);
 }
 
+/// A "Quiet Harbor" antiga, em que o rodapé moderno denuncia a proxy.
+fn with_old() -> Fake {
+    let mut index = fake();
+    let of_today = index.prints[2].clone();
+    index.prints.push(Print {
+        set: "old".to_owned(),
+        number: "195".to_owned(),
+        printed_set: "old".to_owned(),
+        printed_number: "195".to_owned(),
+        printed_total: Some(215),
+        released_at: "1997-01-01".to_owned(),
+        modern_footer: ModernFooter::Never,
+        ..of_today
+    });
+    index
+}
+
+/// A edição que só os quadros fracos leram não está provada, e a proxy não pode ser certa.
+#[test]
+fn weak_frames_never_mark_a_proxy() {
+    let index = with_old();
+    let modern = "195/215 C\nOLD EN";
+    let strong = |foot: &str| shot("Quiet Harbor", foot);
+    let weak = |foot: &str| Shot {
+        height: 640.0,
+        ..strong(foot)
+    };
+    let last = |shots: &[Shot]| {
+        let steps = steps_in(&index, &mut Session::default(), shots);
+        let mut ends = steps.into_iter().filter_map(|step| step.decision);
+        ends.next_back().unwrap_or_else(|| panic!("sem resposta"))
+    };
+    let signs = |decision: &Decision| -> Vec<_> {
+        let marks = decision.proxies.iter();
+        marks.map(|mark| (mark.set.clone(), mark.sign)).collect()
+    };
+    let doubt = [("old".to_owned(), ProxySign::Doubt)];
+    let decision = last(&vec![weak(modern); 30]);
+    let Outcome::AskPrint { prints, .. } = &decision.outcome else {
+        panic!("{decision:?}");
+    };
+    assert_eq!(prints[0].set, "old");
+    assert!(decision.is_final);
+    assert_eq!(signs(&decision), doubt);
+    // A dúvida dos quadros bons não vira a certeza dos fracos, nem outra pergunta.
+    let old = strong("195/215 C");
+    let decision = last(&[weak(modern), weak(modern), old.clone(), old]);
+    assert!(
+        matches!(&decision.outcome, Outcome::AskProxy(print) if print.set == "old"),
+        "{decision:?}"
+    );
+    assert_eq!(signs(&decision), doubt);
+    // Nos bons, a certeza continua.
+    let decision = last(&[strong(modern), strong(modern)]);
+    assert!(matches!(&decision.outcome, Outcome::Enter(print) if print.set == "old"));
+    assert_eq!(signs(&decision)[0].1, ProxySign::Certain);
+    // A carta que sai antes da resposta vira pergunta, e a marca vira dúvida.
+    let left = asked(decision, &index).unwrap_or_else(|error| panic!("{error}"));
+    assert!(matches!(left.outcome, Outcome::AskPrint { .. }));
+    assert_eq!(signs(&left), doubt);
+}
+
 #[test]
 fn two_frames_that_say_proxy_mark_the_card() {
     for (text, maker) in [
@@ -1659,4 +1726,156 @@ fn a_second_code_opens_its_line() {
         assert!(find.starts_with_code(text), "{text}");
     }
     assert!(!find.starts_with_code("DAVID AUDEN"));
+}
+
+/// O que a tela ouve, em poucas palavras.
+fn told(news: Vec<News>) -> Vec<String> {
+    let tell = |news| match news {
+        News::Name { reading, name } => format!("{reading} nome {name}"),
+        News::Unbroken { reading, from } => format!("{reading} desde {from}"),
+        News::Decision { reading, decision } => {
+            assert!(decision.is_final);
+            match decision.outcome {
+                Outcome::AskPrint { prints, .. } => {
+                    let prints = prints
+                        .iter()
+                        .map(|own| format!(" {} {}", own.set, own.number));
+                    format!("{reading} pergunta{}", prints.collect::<String>())
+                }
+                outcome => match entry(&outcome) {
+                    Some(own) => format!("{reading} entra {own}"),
+                    None => format!("{reading} nada"),
+                },
+            }
+        }
+        News::Gone { reading } => format!("{reading} saiu"),
+        News::Hint(hint) => format!("aviso {hint:?}"),
+        News::Proxy {
+            reading,
+            is_certain,
+        } => format!("{reading} proxy {is_certain}"),
+    };
+    news.into_iter().map(tell).collect()
+}
+
+fn tell(teller: &mut Teller, steps: Vec<Step>) -> Vec<String> {
+    let step = |step| {
+        let news = teller.step(step, &fake());
+        told(news.unwrap_or_else(|error| panic!("{error}")))
+    };
+    steps.into_iter().flat_map(step).collect()
+}
+
+#[test]
+fn a_reading_left_behind_asks_and_never_enters() {
+    let steps = steps_of(&mut Session::default(), &one_after_another());
+    let mut teller = Teller::default();
+    let heard = tell(&mut teller, steps);
+    assert_eq!(
+        heard,
+        [
+            "1 desde 1",
+            "1 nome Lantern Keeper",
+            "1 pergunta soa 71 neo 50",
+            "1 saiu",
+            "2 desde 1",
+            "2 nome Amber Colossus"
+        ]
+    );
+    // Ela ia entrar, e fechar a câmera antes da última palavra a faz perguntar.
+    let rest = teller
+        .leave(&fake())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(told(rest), ["2 pergunta neo 200", "2 saiu"]);
+    let rest = teller
+        .leave(&fake())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(told(rest), Vec::<String>::new());
+}
+
+#[test]
+fn a_reading_without_a_name_only_leaves() {
+    let frames = [
+        shot("", "borrão"),
+        Shot::default(),
+        Shot::default(),
+        Shot::default(),
+    ];
+    let mut session = Session::default();
+    let mut teller = Teller::default();
+    let steps = steps_of(&mut session, &frames);
+    assert_eq!(tell(&mut teller, steps), ["1 desde 1", "1 saiu"]);
+}
+
+#[test]
+fn a_frame_without_an_owner_does_not_reopen_the_reading() {
+    let mut steps = steps_of(&mut Session::default(), &one_after_another());
+    let mut teller = Teller::default();
+    let mut stray = steps[1].clone();
+    stray.change = Change::Unsure;
+    let mut gone = stray.clone();
+    (gone.change, gone.decision) = (Change::Gone, None);
+    steps.truncate(1);
+    steps.extend([gone, stray]);
+    let heard = tell(&mut teller, steps);
+    assert_eq!(heard.last().map(String::as_str), Some("1 saiu"));
+}
+
+#[test]
+fn hints_and_proxies_are_told_once() {
+    let steps = steps_of(&mut Session::default(), &one_after_another());
+    let step = |small, crowded, proxy| Step {
+        small,
+        crowded,
+        proxy,
+        decision: None,
+        ..steps[0].clone()
+    };
+    let gone = Step {
+        change: Change::Gone,
+        ..step(true, false, Proxy::No)
+    };
+    let mut teller = Teller::default();
+    let heard = tell(
+        &mut teller,
+        vec![
+            step(true, false, Proxy::No),
+            step(true, false, Proxy::Once),
+            step(true, true, Proxy::Once),
+            step(false, false, Proxy::Certain),
+            step(true, false, Proxy::Certain),
+            gone,
+            Step {
+                reading: 2,
+                change: Change::New,
+                ..step(true, false, Proxy::No)
+            },
+        ],
+    );
+    assert_eq!(
+        heard,
+        [
+            "1 desde 1",
+            "aviso Some(TooFar)",
+            "1 proxy false",
+            "aviso Some(TwoCards)",
+            "aviso None",
+            "1 proxy true",
+            "aviso Some(TooFar)",
+            "1 saiu",
+            "2 desde 1",
+            "aviso Some(TooFar)"
+        ]
+    );
+}
+
+#[test]
+fn the_last_word_comes_once() {
+    let mut steps = steps_of(&mut Session::default(), &one_after_another());
+    steps.truncate(3);
+    for decision in steps.iter_mut().filter_map(|step| step.decision.as_mut()) {
+        decision.is_final = true;
+    }
+    let heard = tell(&mut Teller::default(), steps);
+    assert_eq!(heard, ["1 desde 1", "1 pergunta soa 71 neo 50"]);
 }

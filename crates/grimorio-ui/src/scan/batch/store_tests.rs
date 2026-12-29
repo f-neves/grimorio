@@ -20,6 +20,10 @@ struct World {
     batch: Batch,
     prints: Vec<Print>,
     dice: Dice,
+    /// De cem gravações, quantas o banco recusa.
+    fails: usize,
+    /// As cartas de que o leitor podia só sugerir a marca.
+    only_told: Vec<u32>,
 }
 
 /// Um sorteio que se repete.
@@ -71,13 +75,23 @@ impl World {
             batch: Batch::default(),
             prints: prints(),
             dice: Dice(seed * 7919 + 1),
+            fails: 0,
+            only_told: Vec::new(),
         };
         world.start(&first_defaults());
         world
     }
 
+    /// Em que o banco às vezes recusa.
+    fn failing(seed: u64) -> Self {
+        let mut world = Self::new(seed);
+        world.fails = 10;
+        world
+    }
+
     fn start(&mut self, defaults: &BatchDefaults) {
         let id = BatchId(format!("leva {}", self.dice.below(1_000_000)));
+        self.only_told.clear();
         let started = self.store.start_batch(&id, defaults).expect("a leva");
         assert!(!started.is_other);
         self.open();
@@ -101,6 +115,12 @@ impl World {
             }
             for no in touched {
                 while let Some(ask) = self.batch.next_write(no) {
+                    if self.fails > 0 && self.dice.has(self.fails) {
+                        self.only_told.push(no);
+                        let refused = Err(StoreError::NoSpace);
+                        assert!(!self.batch.wrote(no, refused, &self.prints));
+                        break;
+                    }
                     let id = self.batch.id().clone();
                     let kept = self.store.keep_batch_card(&id, &ask);
                     // Nada do que a tela monta é recusado como sem sentido.
@@ -167,7 +187,11 @@ impl World {
     /// Quantas cópias de proxy a leva diz ter, e quantas há na coleção.
     fn proxies(&self) -> (u32, u32) {
         let entries = self.batch.entries().iter();
-        let here = entries.filter(|entry| entry.is_proxy());
+        let here = entries.filter(|entry| {
+            let stored = entry.stored.as_ref();
+            let entered = stored.and_then(|card| card.state.entered());
+            entered.is_some_and(|entered| entered.proxy)
+        });
         let lines = self.lines();
         let there = lines.iter().filter(|line| line.proxy);
         (
@@ -261,8 +285,17 @@ impl World {
         } else {
             ProxySign::Doubt
         };
+        let no = self.batch.base + reading;
+        let entry = self.batch.get(no);
+        if entry.is_some_and(|entry| entry.copies > 1 || !entry.is_quiet()) {
+            self.only_told.push(no);
+        }
+        let before = self.total();
         self.batch
             .marked(reading, mark(&print, sign, ProxyClue::Printed));
+        self.send();
+        // Nenhuma cópia entra nem sai pelo sinal, nem a que ficou por gravar.
+        assert_eq!(self.total(), before);
     }
 
     /// Nenhuma entra com sinal e sem marca, se a pessoa não mexeu, nem com a marca e sem motivo.
@@ -275,7 +308,16 @@ impl World {
                 continue;
             }
             let is_certain = entry.read.proxy_sign(&entered.print) == Some(ProxySign::Certain);
-            assert_eq!(entered.proxy, is_certain, "{at}, a carta {}", entry.no);
+            assert!(
+                is_certain || !entered.proxy,
+                "{at}, a carta {} sem sinal",
+                entry.no
+            );
+            assert!(
+                entered.proxy || !is_certain || self.only_told.contains(&entry.no),
+                "{at}, a carta {} sem a marca",
+                entry.no
+            );
             assert_eq!(
                 entry.proxy_note().is_some(),
                 entry.read.proxy_sign(&entered.print).is_some(),
@@ -296,6 +338,9 @@ impl World {
             return self.answer(no);
         }
         let entry = self.batch.get(no).expect("a carta");
+        if entry.error.is_some() && self.dice.has(70) {
+            return self.batch.retry(no);
+        }
         match entry.state {
             Some(CardState::In(_)) => match self.dice.below(5) {
                 0 => self.batch.add_one(no),
@@ -316,6 +361,9 @@ impl World {
     fn choose(&mut self, no: u32) {
         let print = self.prints[self.dice.below(4)].clone();
         let entry = self.batch.get(no).expect("a carta");
+        if entry.copies > 1 {
+            self.only_told.push(no);
+        }
         let question = super::question(super::AskWhat::Finish, vec![print]);
         let choices = entry.choices(&question);
         let at = self.dice.below(choices.len());
@@ -446,7 +494,7 @@ fn cards(batch: &Batch) -> Vec<(Option<BatchAsk>, Vec<u32>)> {
 #[test]
 fn the_screen_shows_what_is_in_the_collection() {
     for seed in 0..60 {
-        let mut world = World::new(seed);
+        let mut world = World::failing(seed);
         for step in 0..60 {
             match world.dice.below(12) {
                 0..5 => world.read(),
@@ -461,6 +509,12 @@ fn the_screen_shows_what_is_in_the_collection() {
             let (here, there) = world.proxies();
             assert_eq!(here, there, "{at}, as proxies");
             if world.dice.has(20) {
+                let has_failed = |entry: &Entry| entry.error.is_some();
+                if world.batch.entries().iter().any(has_failed) {
+                    // O que não se gravou se perde ao fechar.
+                    world.open();
+                    continue;
+                }
                 let before = cards(&world.batch);
                 world.open();
                 for (now, old) in cards(&world.batch).into_iter().zip(before) {
@@ -480,7 +534,7 @@ fn the_screen_shows_what_is_in_the_collection() {
 #[test]
 fn the_batch_ends_even_when_the_collection_changes_under_it() {
     for seed in 0..60 {
-        let mut world = World::new(seed);
+        let mut world = World::failing(seed);
         for step in 0..60 {
             match world.dice.below(13) {
                 0..5 => world.read(),
@@ -550,6 +604,8 @@ fn a_damaged_batch_closes_and_the_collection_stays() {
         batch: Batch::default(),
         prints: prints(),
         dice: Dice(1),
+        fails: 0,
+        only_told: Vec::new(),
     };
     let error = world.store.open_batch().expect_err("não se lê");
     let StoreError::UnreadableBatch(bad) = &error else {
@@ -1357,4 +1413,194 @@ fn the_last_word_on_a_card_wins_wherever_it_was_said() {
             assert_eq!(world.line_seen().as_ref(), expected, "{at}");
         }
     }
+}
+
+#[test]
+fn a_late_sign_never_marks_a_second_copy() {
+    let mut world = World::new(1);
+    let raposa = world.prints[0].clone();
+    world.enter(1, 0);
+    world.batch.add_one(1);
+    world.send();
+    world.batch.marked(1, printed(&raposa));
+    world.send();
+    let plain = [line("Raposa 146", 2, false)];
+    assert_eq!(world.told(), plain);
+    let suggested = "Pode ser proxy: escrito na carta.";
+    assert_eq!(world.note(1).as_deref(), Some(suggested));
+    // Corrigir o acabamento, ou reabrir, não a põe por outro caminho.
+    world.open();
+    let question = super::question(super::AskWhat::Finish, vec![raposa]);
+    let entry = world.batch.get(1).expect("a carta");
+    let foil = entry.choices(&question).remove(1);
+    world.batch.pick(1, foil, true);
+    world.send();
+    assert_eq!(world.told(), plain);
+}
+
+#[test]
+fn a_late_sign_sends_nothing_that_failed() {
+    let mut world = World::new(1);
+    let raposa = world.prints[0].clone();
+    world.enter(1, 0);
+    for (sign, answer) in [
+        (ProxySign::Doubt, StoreError::NoSpace),
+        (ProxySign::Certain, StoreError::Interrupted),
+    ] {
+        world.batch.add_one(1);
+        world.batch.next_write(1).expect("o pedido");
+        world.batch.wrote(1, Err(answer), &world.prints);
+        world.batch.take_touched();
+        world
+            .batch
+            .marked(1, mark(&raposa, sign, ProxyClue::Printed));
+        assert_eq!(world.batch.take_touched(), Vec::<u32>::new());
+        assert!(world.batch.get(1).is_some_and(|one| one.error.is_some()));
+        assert_eq!(world.told(), [line("Raposa 146", 1, false)]);
+        // Desiste da cópia a mais.
+        world.batch.get_mut(1).expect("a carta").copies = 1;
+    }
+    let suggested = "Pode ser proxy: escrito na carta.";
+    assert_eq!(world.note(1).as_deref(), Some(suggested));
+    world.batch.retry(1);
+    world.send();
+    assert_eq!(world.told(), [line("Raposa 146", 1, false)]);
+    assert!(world.batch.get(1).is_some_and(Entry::is_settled));
+}
+
+/// A marca que já ia quando a correção foi recusada, e a que chega com a pergunta aberta.
+#[test]
+fn a_yes_to_a_correction_carries_no_mark() {
+    for is_late in [false, true] {
+        for is_yes in [false, true] {
+            let mut world = World::new(1);
+            let raposa = world.prints[0].clone();
+            world.enter(1, 0);
+            world.enter(2, 2);
+            world.enter(3, 0);
+            let mut lines = world.lines().into_iter();
+            let two = lines.find(|line| line.quantity == 2).expect("as duas");
+            let written = world.store.set_collection_quantity(&two.id, 1);
+            written.expect("a quantidade");
+            let entry = world.batch.get(3).expect("a carta");
+            let question = super::question(super::AskWhat::Finish, vec![raposa.clone()]);
+            let foil = entry.choices(&question).remove(1);
+            world.batch.pick(3, foil, true);
+            if !is_late {
+                world.batch.marked(3, printed(&raposa));
+            }
+            world.send();
+            let entry = world.batch.get(3).expect("a carta");
+            let seen = entry.block.as_ref().expect("a pergunta").seen();
+            if is_late {
+                world.batch.marked(3, printed(&raposa));
+                world.send();
+            }
+            world.batch.unblock(3, seen.as_ref().filter(|_| is_yes));
+            world.send();
+            let lines = world.lines();
+            assert!(lines.iter().all(|line| !line.proxy), "{is_late} {is_yes}");
+            let foils = lines.iter().filter(|line| line.finish == CardFinish::Foil);
+            assert_eq!(foils.count(), usize::from(is_yes));
+            let suggested = "Pode ser proxy: escrito na carta.";
+            assert_eq!(world.note(3).as_deref(), Some(suggested));
+        }
+    }
+}
+
+/// Outra tela mudou a carta, e a escolha desta se perdeu: não se guarda que a pessoa quis o que ficou.
+#[test]
+fn a_lost_choice_is_not_kept_as_the_opposite() {
+    for (there, is_chosen) in [(false, false), (true, true)] {
+        let mut world = World::new(1);
+        let raposa = world.prints[0].clone();
+        world.enter(1, 0);
+        // A outra tela: soma uma, e às vezes também marca.
+        let mut other = Batch::default();
+        let read = world.store.open_batch().expect("a leitura");
+        other.load(bank::batch(read.expect("a leva"), &world.prints));
+        other.add_one(1);
+        if there {
+            other.set_proxy(1, true);
+        }
+        let ask = other.next_write(1).expect("o pedido");
+        let id = world.batch.id().clone();
+        world.store.keep_batch_card(&id, &ask).expect("a outra");
+        world.mark(1, true);
+        let entry = world.batch.get(1).expect("a carta");
+        assert_eq!(
+            (entry.is_proxy(), entry.is_proxy_chosen),
+            (there, is_chosen)
+        );
+        world.open();
+        let entry = world.batch.get(1).expect("a carta");
+        assert_eq!(
+            (entry.is_proxy(), entry.is_proxy_chosen),
+            (there, is_chosen)
+        );
+        assert_eq!(world.told(), [line(&raposa_told(&raposa), 2, there)]);
+    }
+}
+
+fn raposa_told(print: &Print) -> String {
+    format!("{} {}", print.name, print.number)
+}
+
+#[test]
+fn a_sign_reaches_the_one_that_was_the_same_card() {
+    for is_reopened in [false, true] {
+        let mut world = World::new(1);
+        let raposa = world.prints[0].clone();
+        world.enter(1, 0);
+        world.enter(2, 0);
+        let copies = world.batch.copies_asked(2).expect("a pergunta");
+        world.batch.count_copies(&copies.seen, 0);
+        world.send();
+        world.batch.marked(2, printed(&raposa));
+        world.send();
+        assert_eq!(world.told(), [line("Raposa 146", 1, false)]);
+        if is_reopened {
+            world.open();
+        }
+        world.batch.undo(1);
+        world.send();
+        // Volta a ser pergunta, já com a marca e o motivo.
+        assert_eq!(world.note(2).as_deref(), Some("Proxy: escrito na carta."));
+        let copies = world.batch.copies_asked(2).expect("a pergunta");
+        world.batch.count_copies(&copies.seen, 1);
+        world.send();
+        assert_eq!(world.told(), [line("Raposa 146", 1, true)]);
+        assert_eq!(world.note(2).as_deref(), Some("Proxy: escrito na carta."));
+    }
+}
+
+/// "Proxy" lido uma vez só sugere, chegue antes ou depois da resposta.
+#[test]
+fn a_word_seen_once_never_asks() {
+    let once = |world: &World| mark(&world.prints[0], ProxySign::Doubt, ProxyClue::Printed);
+    let ends = |world: &World| {
+        assert_eq!(world.told(), [line("Raposa 146", 1, false)]);
+        let suggested = "Pode ser proxy: escrito na carta.";
+        assert_eq!(world.note(1).as_deref(), Some(suggested));
+    };
+    let mut world = World::new(1);
+    world.batch.marked(1, once(&world));
+    world.enter(1, 0);
+    ends(&world);
+    // Com a pergunta da edição, e a do acabamento.
+    let mut world = World::new(1);
+    let asked = Decision {
+        outcome: Outcome::AskPrint {
+            prints: world.prints[..2].to_vec(),
+            has_more: false,
+        },
+        maybe_foil: true,
+        ..enter(world.prints[0].clone())
+    };
+    world.batch.decide(1, asked);
+    world.batch.marked(1, once(&world));
+    world.batch.pick(1, world.choice(1, 0), false);
+    world.batch.pick(1, world.choice(1, 0), true);
+    world.send();
+    ends(&world);
 }

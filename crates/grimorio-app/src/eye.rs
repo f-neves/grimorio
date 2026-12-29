@@ -1,0 +1,611 @@
+//! O fio do leitor. É o único que tem a sessão e o índice, e faz tudo em ordem: ler o quadro,
+//! decidir, ler a linha da direita e responder quando o prazo passa.
+//!
+//! Um quadro por vez. O que chega com o leitor ocupado se perde, não faz fila.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use grimorio_core::scan::{Limits, Moment, ScanIndex, TextLine};
+use grimorio_frame::{Eye, RawFrame};
+use grimorio_reader::{Hint, News, Session, Shot, Step, Teller};
+
+use crate::heard::{self, Heard, Measure};
+
+/// De quanto em quanto se olha se o prazo de uma carta passou, sem quadro novo.
+const TICK: Duration = Duration::from_millis(100);
+
+/// O que se tira de um quadro. `Kept` é o que a linha da direita ainda vai precisar dele.
+pub trait Sight {
+    type Kept;
+    /// O quadro lido, sem a hora. `None` se ele não bate com o tamanho que diz ter.
+    fn see(
+        &mut self,
+        frame: &RawFrame,
+        measure: &mut Measure,
+    ) -> Fallible<Option<(Shot, Self::Kept)>>;
+    fn maker(&mut self, kept: &Self::Kept) -> Fallible<Option<TextLine>>;
+}
+
+/// O erro é a frase para a tela.
+pub type Fallible<T> = Result<T, String>;
+
+/// O leitor e o índice, prontos.
+pub type Tools<S> = (S, Box<dyn ScanIndex>);
+
+type Tell = Box<dyn Fn(Heard) + Send>;
+
+enum Job {
+    /// Começa do zero, e conta a este.
+    Open {
+        tell: Tell,
+        is_measuring: bool,
+    },
+    Start(Limits),
+    Pause,
+    Close,
+    /// O índice mudou: larga o que está aberto.
+    Forget,
+    Frame(RawFrame),
+}
+
+/// Quem manda no fio do leitor.
+#[derive(Debug, Clone)]
+pub struct Camera {
+    jobs: Sender<Job>,
+    is_free: Arc<AtomicBool>,
+}
+
+const FELL: &str = "O leitor de cartas parou. Tente de novo.";
+
+impl Camera {
+    /// `load` abre as redes e o índice. Só roda na primeira vez que alguém abre a câmera, e de novo
+    /// se falhou ou se o leitor caiu.
+    pub fn start<S: Sight>(load: impl Fn() -> Fallible<Tools<S>> + Send + 'static) -> Self {
+        let (jobs, inbox) = channel();
+        let is_free = Arc::new(AtomicBool::new(false));
+        let free = Arc::clone(&is_free);
+        // Sem o fio, a fila fecha, e a tela fica sem resposta como se a câmera não abrisse.
+        let _ = thread::Builder::new()
+            .name("grimorio-leitor".into())
+            .spawn(move || attend(&inbox, &free, &load));
+        Self { jobs, is_free }
+    }
+
+    pub fn open(&self, tell: impl Fn(Heard) + Send + 'static, is_measuring: bool) {
+        let tell = Box::new(tell);
+        self.send(Job::Open { tell, is_measuring });
+    }
+
+    pub fn read(&self, limits: Limits) {
+        self.send(Job::Start(limits));
+    }
+
+    pub fn pause(&self) {
+        self.is_free.store(false, Ordering::Release);
+        self.send(Job::Pause);
+    }
+
+    /// Depois disto nada mais chega a quem ouvia, fora o que já estava a caminho.
+    pub fn close(&self) {
+        self.is_free.store(false, Ordering::Release);
+        self.send(Job::Close);
+    }
+
+    /// O índice mudou. A câmera fecha, e a próxima abertura lê o novo.
+    pub fn forget(&self) {
+        self.is_free.store(false, Ordering::Release);
+        self.send(Job::Forget);
+    }
+
+    fn send(&self, job: Job) {
+        let _ = self.jobs.send(job);
+    }
+}
+
+impl Eye for Camera {
+    fn is_free(&self) -> bool {
+        self.is_free.load(Ordering::Acquire)
+    }
+
+    fn see(&self, frame: RawFrame) {
+        // Um só entra, mesmo que dois achem o leitor livre.
+        if self.is_free.swap(false, Ordering::AcqRel) {
+            self.send(Job::Frame(frame));
+        }
+    }
+}
+
+/// Uma câmera aberta.
+struct Visit {
+    tell: Tell,
+    is_measuring: bool,
+    session: Session,
+    teller: Teller,
+    /// Vazio em pausa.
+    limits: Option<Limits>,
+    clock: Clock,
+}
+
+/// O tempo de leitura. Em pausa ele não anda: senão a carta que estava na câmera perderia o prazo.
+#[derive(Default)]
+struct Clock {
+    before: Duration,
+    since: Option<Instant>,
+}
+
+impl Clock {
+    fn ms(&self) -> u64 {
+        let now = self.since.map_or(Duration::ZERO, |since| since.elapsed());
+        u64::try_from((self.before + now).as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn run(&mut self) {
+        self.since.get_or_insert_with(Instant::now);
+    }
+
+    fn stop(&mut self) {
+        if let Some(since) = self.since.take() {
+            self.before += since.elapsed();
+        }
+    }
+}
+
+fn attend<S: Sight>(
+    inbox: &Receiver<Job>,
+    is_free: &AtomicBool,
+    load: &impl Fn() -> Fallible<Tools<S>>,
+) {
+    let mut tools = None;
+    let mut visit: Option<Visit> = None;
+    loop {
+        let is_reading = visit.as_ref().is_some_and(|own| own.limits.is_some());
+        let job = if is_reading {
+            inbox.recv_timeout(TICK)
+        } else {
+            inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        if matches!(job, Err(RecvTimeoutError::Disconnected)) {
+            return;
+        }
+        // Pânico no meio de um quadro não pode calar a câmera.
+        let work = AssertUnwindSafe(|| step(job.ok(), &mut visit, &mut tools, load));
+        let done = catch_unwind(work).unwrap_or_else(|_| Err(FELL.to_owned()));
+        if let Err(why) = done {
+            tools = None;
+            if let Some(visit) = visit.take() {
+                (visit.tell)(Heard::Stopped(why));
+            }
+        }
+        let is_reading = visit.as_ref().is_some_and(|own| own.limits.is_some());
+        is_free.store(is_reading, Ordering::Release);
+    }
+}
+
+fn step<S: Sight>(
+    job: Option<Job>,
+    visit: &mut Option<Visit>,
+    tools: &mut Option<Tools<S>>,
+    load: &impl Fn() -> Fallible<Tools<S>>,
+) -> Fallible<()> {
+    match job {
+        Some(Job::Open { tell, is_measuring }) => {
+            // Antes de abrir as redes: se isso falha, é a quem abriu que se conta.
+            *visit = Some(Visit::new(tell, is_measuring));
+            if tools.is_none() {
+                *tools = Some(load()?);
+            }
+        }
+        Some(Job::Close) => *visit = None,
+        Some(Job::Forget) => (*visit, *tools) = (None, None),
+        Some(Job::Start(limits)) => {
+            if let Some(visit) = visit {
+                visit.limits = Some(limits);
+                visit.clock.run();
+            }
+        }
+        Some(Job::Pause) => {
+            if let Some(visit) = visit {
+                visit.limits = None;
+                visit.clock.stop();
+            }
+        }
+        Some(Job::Frame(frame)) => {
+            if let (Some(visit), Some((sight, index))) = (visit, tools) {
+                visit.frame(&frame, sight, &**index)?;
+            }
+        }
+        None => {
+            if let (Some(visit), Some((_, index))) = (visit, tools) {
+                visit.tick(&**index)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Visit {
+    fn new(tell: Tell, is_measuring: bool) -> Self {
+        Self {
+            tell,
+            is_measuring,
+            session: Session::default(),
+            teller: Teller::default(),
+            limits: None,
+            clock: Clock::default(),
+        }
+    }
+
+    fn frame<S: Sight>(
+        &mut self,
+        frame: &RawFrame,
+        sight: &mut S,
+        index: &dyn ScanIndex,
+    ) -> Fallible<()> {
+        // O quadro que chegou depois da pausa.
+        let Some(limits) = &self.limits else {
+            return Ok(());
+        };
+        let whole = Instant::now();
+        let at_ms = self.clock.ms();
+        let mut measure = Measure::default();
+        let Some((shot, kept)) = sight.see(frame, &mut measure)? else {
+            return Ok(());
+        };
+        let start = Instant::now();
+        let shot = Shot { at_ms, ..shot };
+        let step = self.session.push(shot, index, limits, &today());
+        let step: Step = step.map_err(|_| INDEX_FAILED)?;
+        let reading = step.reading;
+        let news = self.teller.step(step, index).map_err(|_| INDEX_FAILED)?;
+        measure.decide = ms(start);
+        self.tell(news);
+        // Só depois da resposta: a maioria das cartas não espera por esta linha.
+        if let Some(reading) = self.session.wants_maker() {
+            let start = Instant::now();
+            if let Some(line) = sight.maker(&kept)? {
+                let proxy = self.session.push_maker(reading, &line);
+                let news = self.teller.proxy(proxy);
+                self.tell(news);
+            }
+            measure.maker = Some(ms(start));
+        }
+        if self.is_measuring {
+            measure.reading = number(reading);
+            measure.whole = ms(whole);
+            (self.tell)(Heard::Measure(measure));
+        }
+        Ok(())
+    }
+
+    /// Sem quadro novo, o prazo da carta ainda corre.
+    fn tick(&mut self, index: &dyn ScanIndex) -> Fallible<()> {
+        let Some(limits) = &self.limits else {
+            return Ok(());
+        };
+        let today = today();
+        let now = Moment {
+            ms: self.clock.ms(),
+            today: &today,
+        };
+        let late = self.session.answer_late(now, index, limits);
+        if let Some(decision) = late.map_err(|_| INDEX_FAILED)? {
+            let news = self.teller.decided(decision);
+            self.tell(news);
+        }
+        Ok(())
+    }
+
+    fn tell(&self, news: impl IntoIterator<Item = News>) {
+        for one in news {
+            (self.tell)(heard(one));
+        }
+    }
+}
+
+const INDEX_FAILED: &str = "O índice de cartas da câmera não abriu.";
+
+fn heard(news: News) -> Heard {
+    match news {
+        News::Name { reading, name } => Heard::Name {
+            reading: number(reading),
+            name,
+        },
+        News::Unbroken { reading, from } => Heard::Unbroken {
+            reading: number(reading),
+            from: number(from),
+        },
+        News::Decision { reading, decision } => Heard::Decision {
+            reading: number(reading),
+            decision,
+        },
+        News::Gone { reading } => Heard::Gone {
+            reading: number(reading),
+        },
+        News::Hint(hint) => Heard::Hint(hint.map(|hint| match hint {
+            Hint::TooFar => heard::Hint::TooFar,
+            Hint::TwoCards => heard::Hint::TwoCards,
+        })),
+        News::Proxy {
+            reading,
+            is_certain,
+        } => Heard::Proxy {
+            reading: number(reading),
+            is_certain,
+        },
+    }
+}
+
+fn number(reading: u64) -> u32 {
+    u32::try_from(reading).unwrap_or(u32::MAX)
+}
+
+/// Quanto passou desde `start`, em milissegundos.
+pub fn ms(start: Instant) -> f32 {
+    start.elapsed().as_secs_f32() * 1000.0
+}
+
+/// O dia de hoje em Greenwich, `AAAA-MM-DD`, como a data do índice.
+fn today() -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    day(now.map_or(0, |now| now.as_secs() / 86_400))
+}
+
+/// O dia do calendário, contado de 1/1/1970. O ano começa em março, para o 29 de fevereiro ficar no
+/// fim dele.
+fn day(since: u64) -> String {
+    let days = since + 719_468;
+    let (era, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let from_march = (5 * day + 2) / 153;
+    let day = day - (153 * from_march + 2) / 5 + 1;
+    let month = if from_march < 10 {
+        from_march + 3
+    } else {
+        from_march - 9
+    };
+    let year = era * 400 + year + u64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU32;
+
+    use grimorio_core::scan::{CardNo, NameBook, Print, ScanMode};
+    use grimorio_core::storage::StoreError;
+
+    use super::*;
+
+    /// Um índice sem carta nenhuma: toda resposta é "não sei", quando o prazo passa.
+    struct Empty(NameBook);
+
+    impl ScanIndex for Empty {
+        fn names(&self) -> &NameBook {
+            &self.0
+        }
+        fn has_set(&self, _: &str) -> bool {
+            false
+        }
+        fn at(&self, _: &str, _: &str) -> Result<Vec<Print>, StoreError> {
+            Ok(Vec::new())
+        }
+        fn printings(&self, _: CardNo) -> Result<Vec<Print>, StoreError> {
+            Ok(Vec::new())
+        }
+        fn prints(&self, pairs: &[(String, String)]) -> Result<Vec<Option<Print>>, StoreError> {
+            Ok(vec![None; pairs.len()])
+        }
+        fn updated_at(&self) -> &'static str {
+            "2026-01-01"
+        }
+    }
+
+    /// O que cada quadro traz vai na largura dele: 0 é a câmera vazia, 1 uma carta sem nome
+    /// legível, 2 um quadro que não bate, 3 um erro e 4 um pânico.
+    struct Fake;
+
+    impl Sight for Fake {
+        type Kept = ();
+
+        fn see(&mut self, frame: &RawFrame, _: &mut Measure) -> Fallible<Option<(Shot, ())>> {
+            match frame.width {
+                2 => return Ok(None),
+                3 => return Err("quebrou".to_owned()),
+                4 => panic!("caiu"),
+                _ => {}
+            }
+            let has_card = frame.width == 1;
+            let line = TextLine {
+                text: "Xyzzy Qwfp".to_owned(),
+                area: [0.1, 0.05, 0.6, 0.09],
+                confidence: None,
+            };
+            let shot = Shot {
+                found: has_card,
+                height: 900.0,
+                name: vec![line; usize::from(has_card)],
+                ..Shot::default()
+            };
+            Ok(Some((shot, ())))
+        }
+
+        fn maker(&mut self, (): &()) -> Fallible<Option<TextLine>> {
+            Ok(None)
+        }
+    }
+
+    type Log = Arc<Mutex<Vec<String>>>;
+
+    fn camera(loads: &Arc<AtomicU32>) -> Camera {
+        let loads = Arc::clone(loads);
+        Camera::start(move || {
+            if loads.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Err("sem índice".to_owned());
+            }
+            Ok((Fake, Box::new(Empty(NameBook::new([])))))
+        })
+    }
+
+    fn open(camera: &Camera, is_measuring: bool) -> Log {
+        let log = Log::default();
+        let heard = Arc::clone(&log);
+        let tell = move |event| {
+            let text = match event {
+                Heard::Stopped(why) => format!("parou: {why}"),
+                Heard::Unbroken { reading, .. } => format!("{reading} começou"),
+                Heard::Decision { reading, .. } => format!("{reading} resposta"),
+                Heard::Gone { reading } => format!("{reading} saiu"),
+                Heard::Measure(_) => "medida".to_owned(),
+                other => format!("{other:?}"),
+            };
+            if let Ok(mut log) = heard.lock() {
+                log.push(text);
+            }
+        };
+        camera.open(tell, is_measuring);
+        log
+    }
+
+    fn said(log: &Log) -> Vec<String> {
+        log.lock().map_or_default(|log| log.clone())
+    }
+
+    /// Espera até `is_done`, por no máximo cinco segundos.
+    fn wait(is_done: impl Fn() -> bool) -> bool {
+        let start = Instant::now();
+        while !is_done() {
+            if start.elapsed() > Duration::from_secs(5) {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    fn show(camera: &Camera, width: usize) {
+        assert!(wait(|| camera.is_free()), "o leitor não ficou livre");
+        camera.see(RawFrame {
+            width,
+            ..RawFrame::default()
+        });
+    }
+
+    fn limits(patience_ms: u64) -> Limits {
+        Limits {
+            mode: ScanMode::Printing,
+            set: None,
+            no_promos: false,
+            finish: None,
+            patience_ms,
+        }
+    }
+
+    /// Uma câmera já aberta, depois da abertura que falhou.
+    fn ready() -> (Camera, Arc<AtomicU32>) {
+        let loads = Arc::default();
+        let camera = camera(&loads);
+        let log = open(&camera, false);
+        assert!(wait(|| said(&log) == ["parou: sem índice"]));
+        (camera, loads)
+    }
+
+    #[test]
+    fn an_open_that_failed_is_told_and_tried_again() {
+        let (camera, loads) = ready();
+        let log = open(&camera, false);
+        camera.read(limits(60_000));
+        show(&camera, 1);
+        assert!(wait(|| said(&log) == ["1 começou"]));
+        // Fechar e abrir recomeça do 1, com as mesmas redes.
+        camera.close();
+        let again = open(&camera, false);
+        camera.read(limits(60_000));
+        show(&camera, 1);
+        assert!(wait(|| said(&again) == ["1 começou"]));
+        assert_eq!(said(&log), ["1 começou"]);
+        assert_eq!(loads.load(Ordering::Relaxed), 2);
+        // Com outro índice, tudo se abre de novo.
+        camera.forget();
+        let other = open(&camera, false);
+        camera.read(limits(60_000));
+        show(&camera, 1);
+        assert!(wait(|| said(&other) == ["1 começou"]));
+        assert_eq!(loads.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn the_deadline_answers_without_a_new_frame() {
+        let (camera, _) = ready();
+        let log = open(&camera, false);
+        camera.read(limits(150));
+        show(&camera, 1);
+        assert!(wait(|| said(&log) == ["1 começou", "1 resposta"]));
+    }
+
+    #[test]
+    fn a_paused_camera_takes_nothing_and_its_clock_stops() {
+        let (camera, _) = ready();
+        let log = open(&camera, false);
+        assert!(!camera.is_free(), "aberta ainda não lê");
+        camera.read(limits(400));
+        show(&camera, 1);
+        assert!(wait(|| said(&log) == ["1 começou"]));
+        camera.pause();
+        camera.see(RawFrame::default());
+        thread::sleep(Duration::from_millis(600));
+        assert!(!camera.is_free());
+        assert_eq!(said(&log), ["1 começou"], "o prazo não corre em pausa");
+        camera.read(limits(400));
+        assert!(wait(|| said(&log) == ["1 começou", "1 resposta"]));
+    }
+
+    #[test]
+    fn numbers_only_when_asked_and_a_bad_frame_is_dropped() {
+        let (camera, _) = ready();
+        let log = open(&camera, true);
+        camera.read(limits(60_000));
+        show(&camera, 2);
+        show(&camera, 0);
+        show(&camera, 1);
+        assert!(wait(|| said(&log).len() == 3));
+        assert_eq!(said(&log), ["medida", "1 começou", "medida"]);
+    }
+
+    #[test]
+    fn an_error_or_a_fall_stops_the_camera_and_the_next_one_works() {
+        let (camera, loads) = ready();
+        for (width, why) in [(3, "quebrou"), (4, FELL)] {
+            let log = open(&camera, false);
+            camera.read(limits(60_000));
+            show(&camera, width);
+            assert!(wait(|| said(&log) == [format!("parou: {why}")]));
+            assert!(!camera.is_free());
+        }
+        let log = open(&camera, false);
+        camera.read(limits(60_000));
+        show(&camera, 1);
+        assert!(wait(|| said(&log) == ["1 começou"]));
+        assert_eq!(loads.load(Ordering::Relaxed), 4, "as redes abrem de novo");
+    }
+
+    #[test]
+    fn days_of_the_calendar() {
+        for (since, wanted) in [
+            (0, "1970-01-01"),
+            (11_016, "2000-02-29"),
+            (11_017, "2000-03-01"),
+            (20_454, "2026-01-01"),
+            (20_818, "2026-12-31"),
+            (21_243, "2028-02-29"),
+        ] {
+            assert_eq!(day(since), wanted);
+        }
+    }
+}
