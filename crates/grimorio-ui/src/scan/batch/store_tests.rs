@@ -1230,7 +1230,7 @@ fn a_late_sign_sends_nothing_that_failed() {
         world
             .batch
             .marked(1, mark(&raposa, sign, ProxyClue::Printed));
-        assert!(world.batch.take_touched().is_empty());
+        assert_eq!(world.batch.take_touched(), [] as [u32; 0]);
         assert!(world.batch.get(1).is_some_and(|one| one.error.is_some()));
         assert_eq!(world.told(), [line("Raposa 146", 1, false)]);
         // Desiste da cópia a mais.
