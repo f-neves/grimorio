@@ -1,13 +1,18 @@
 //! A câmera do lado do Android: os comandos da página e a ligação com o plugin em Kotlin.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::error::Error;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
+use std::time::SystemTime;
 
 use grimorio_core::scan::{Limits, ScanIndex};
+use grimorio_core::storage::StoreError;
 use grimorio_frame::set_eye;
 use grimorio_store::{PrintFile, PrintFolder};
 use serde::de::DeserializeOwned;
@@ -18,7 +23,7 @@ use tauri::plugin::{self, PluginApi, PluginHandle, TauriPlugin};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, Wry};
 
-use crate::eye::{Camera, Fallible, Tools};
+use crate::eye::{Camera, Fallible, Tools, editions};
 use crate::heard::Heard;
 use crate::sight::{Eyes, letters};
 
@@ -42,7 +47,12 @@ struct Hands {
     kotlin: PluginHandle<Wry>,
     camera: Camera,
     folder: PathBuf,
+    /// A pasta do índice na última abertura da câmera.
+    seen: RefCell<Files>,
 }
+
+/// O nome e a hora de cada arquivo.
+type Files = BTreeSet<(OsString, Option<SystemTime>)>;
 
 /// Esquerda, topo, largura e altura, em px da página.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -64,6 +74,16 @@ struct Opening {
 #[derive(Deserialize)]
 struct Start {
     limits: Limits,
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Pairs {
+    pairs: Vec<(String, String)>,
 }
 
 /// O pedido de abrir, como o Kotlin o espera.
@@ -127,6 +147,7 @@ fn connect(app: &AppHandle, api: &PluginApi<Wry, ()>) -> Result<(), Box<dyn Erro
         kotlin,
         camera,
         folder,
+        seen: RefCell::default(),
     };
     let (desk, jobs) = channel::<Work>();
     thread::Builder::new()
@@ -181,6 +202,18 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
             hands.close();
             resolver.resolve(());
         }),
+        "camera_printings" => {
+            let Some(Named { name }) = args(message) else {
+                return false;
+            };
+            look(resolver, move |index| editions(index, &name))
+        }
+        "camera_prints" => {
+            let Some(Pairs { pairs }) = args(message) else {
+                return false;
+            };
+            look(resolver, move |index| index.prints(&pairs))
+        }
         "camera_index" => Box::new(move |hands| resolver.resolve(hands.index_date())),
         "camera_pick" => Box::new(move |hands| answer(resolver, hands.pick())),
         "camera_load" => Box::new(move |hands| answer(resolver, hands.load())),
@@ -205,6 +238,21 @@ fn answer<T: Serialize>(resolver: InvokeResolver<Wry>, answer: Fallible<T>) {
         Ok(answer) => resolver.resolve(serde_json::json!(answer)),
         Err(why) => resolver.reject(why),
     }
+}
+
+/// Uma consulta ao índice, no fio do leitor. O erro vai como o do banco.
+fn look<T: Serialize>(
+    resolver: InvokeResolver<Wry>,
+    find: impl FnOnce(&dyn ScanIndex) -> Result<T, StoreError> + Send + 'static,
+) -> Work {
+    Box::new(move |hands| {
+        hands.camera.look(
+            move |index| match index.map_err(StoreError::Failed).and_then(find) {
+                Ok(found) => resolver.resolve(serde_json::json!(found)),
+                Err(error) => resolver.reject(error),
+            },
+        );
+    })
 }
 
 fn plain(resolver: InvokeResolver<Wry>, command: &'static str) -> Work {
@@ -265,6 +313,7 @@ impl Hands {
         });
         let status: String = self.kotlin("open", Show { area, stopped })?;
         if status == READY {
+            self.renew();
             let page = page.clone();
             // A página que fechou não ouve mais, e o comando de fechar vem atrás.
             self.camera.open(
@@ -275,6 +324,24 @@ impl Hands {
             );
         }
         Ok(status)
+    }
+
+    /// Larga o índice aberto se há outro no lugar dele: o aplicativo baixa um novo toda semana.
+    fn renew(&self) {
+        let files = fs::read_dir(self.folder.join(PRINTS)).into_iter().flatten();
+        let files = files.filter_map(|file| {
+            let file = file.ok()?;
+            // O que ainda está chegando tem outro fim de nome.
+            file.path().extension().filter(|end| *end == "db")?;
+            let changed = file.metadata().and_then(|about| about.modified());
+            Some((file.file_name(), changed.ok()))
+        });
+        let files: Files = files.collect();
+        let is_other = files != *self.seen.borrow();
+        if is_other {
+            self.seen.replace(files);
+            self.camera.forget();
+        }
     }
 
     fn prints(&self) -> PrintFolder {

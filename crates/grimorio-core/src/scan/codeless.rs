@@ -19,6 +19,13 @@ const FIRST_CODE: &str = "2014-07-18";
 /// Com índice mais velho, a carta de uma impressão só já pode ter outra. Das impressões lançadas
 /// em 90 dias, 9% são de cartas que só tinham uma.
 const OLDEST_DAYS: i64 = 14;
+/// O índice pode ser de amanhã, pelo fuso de cada um. Mais que isso, o relógio está errado.
+const EARLIEST_DAYS: i64 = -1;
+
+/// Se o relógio está antes da data do índice. Enquanto está, a impressão única sempre pergunta.
+pub fn is_clock_behind(updated_at: &str, today: &str) -> bool {
+    age_in_days(updated_at, today).is_some_and(|days| days < EARLIEST_DAYS)
+}
 
 /// `None` se o que se leu não basta: as outras regras respondem.
 pub(super) fn answer(
@@ -52,7 +59,7 @@ pub(super) fn answer(
         return Ok(by_number);
     }
     let is_fresh = age_in_days(index.updated_at(), today)
-        .is_some_and(|days| (-1..=OLDEST_DAYS).contains(&days));
+        .is_some_and(|days| (EARLIEST_DAYS..=OLDEST_DAYS).contains(&days));
     // O rodapé certo num quadro só não tira da impressão única o que o nome já lhe dava.
     let only = only_printing(reading, index, limits, card, &all).filter(|_| is_fresh);
     Ok(only.or(by_number))
@@ -316,6 +323,21 @@ mod tests {
             ("", "2026-12-27", None),
         ] {
             assert_eq!(age_in_days(from, to), days, "{from} {to}");
+        }
+    }
+
+    #[test]
+    fn a_clock_before_the_index() {
+        for (today, is_behind) in [
+            ("2026-12-29", false),
+            ("2026-12-27", false),
+            ("2026-12-26", true),
+            ("1970-01-01", true),
+            ("2030-01-01", false),
+            ("", false),
+        ] {
+            let index = "2026-12-28T10:00:00+00:00";
+            assert_eq!(is_clock_behind(index, today), is_behind, "{today}");
         }
     }
 }

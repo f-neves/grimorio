@@ -10,6 +10,7 @@ use leptos::prelude::*;
 use super::{
     Entered, Out, Question,
     batch::{Block, Copies, ENGLISH, Seen, copy_counts, every_finish, is_of, other_finishes},
+    catalog::clock_note,
     hunt::hunt,
     steady::{Act, aim, moved, steady, steady_button},
     view::{Desk, code, detail, failed, finish_name, lang_name, year},
@@ -443,6 +444,7 @@ fn edition(
         {options(desk, no, choices, name.is_none(), true)}
         <div class="scan-acts">{proxy(desk, no)}</div>
         {place(desk, no)}
+        {move || clock_note(desk).map(|note| view! { <p class="scan-place">{note}</p> })}
     };
     frame(title, text.into_any(), options.into_any(), buttons)
 }

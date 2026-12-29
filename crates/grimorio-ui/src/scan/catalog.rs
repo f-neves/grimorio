@@ -1,7 +1,10 @@
 //! O catálogo de cartas, que é como a tela chama o índice de impressões: sem ele a câmera não lê.
 //! Com um no aparelho, o que se passa com o seguinte não aparece: o de agora continua servindo.
 
-use grimorio_core::print_index::{PrintIndexError, PrintIndexState, PrintIndexStep};
+use grimorio_core::{
+    print_index::{PrintIndexError, PrintIndexState, PrintIndexStep},
+    scan::is_clock_behind,
+};
 use leptos::prelude::*;
 
 use super::{
@@ -15,6 +18,17 @@ const READY: &str = "O catálogo está pronto.";
 pub(super) fn missing(state: Option<&PrintIndexState>) -> Option<&PrintIndexStep> {
     let state = state.filter(|state| state.ready.is_none())?;
     Some(&state.step)
+}
+
+/// Por que se pergunta mais: a data do celular está antes da do catálogo, e não se sabe se ele já
+/// conhece as edições de hoje.
+pub(super) fn clock_note(desk: Desk) -> Option<&'static str> {
+    let index = desk.index.read();
+    let ready = index.as_ref()?.ready.as_ref()?;
+    let today = String::from(js_sys::Date::new_0().to_iso_string());
+    is_clock_behind(ready, &today).then_some(
+        "Confira a data do celular: ela está antes da data do catálogo de cartas. Enquanto isso, eu pergunto mais.",
+    )
 }
 
 fn megabytes(bytes: u32) -> String {

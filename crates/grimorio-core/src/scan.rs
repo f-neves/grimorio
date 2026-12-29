@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub use codeless::is_clock_behind;
 pub use footer::{Field, FooterReading, read_footers};
 pub use names::{NameBook, NameMatch};
 

@@ -1,0 +1,382 @@
+//! O leitor da câmera do lado da página: leva os pedidos da tela à casca e traz o que ela conta. O
+//! código vem no pedaço da câmera (`grimorio-ui`, `deck_code.rs`).
+//!
+//! Por ora é só ensaio: a leva vai para um banco vazio, na memória da casca, por um comando que não
+//! conhece o banco de verdade.
+
+use std::cell::{Cell, RefCell};
+use std::pin::Pin;
+use std::rc::Rc;
+
+use grimorio_app::heard::{Count, Heard, Hint, InOrder};
+use grimorio_calls::{Remote, Transport};
+use grimorio_core::scan::{Limits, Print};
+use grimorio_core::storage::{Reply, StoreError};
+use grimorio_scryfall::PrintKeeper;
+use grimorio_ui::{
+    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, ScanStores, StatusReply,
+};
+use js_sys::{JSON, Reflect};
+use leptos::wasm_split::SplitLoaderError;
+use serde::Serialize;
+use wasm_bindgen::prelude::{Closure, JsValue};
+use wasm_bindgen_futures::spawn_local;
+
+use crate::link::{ask_bank, invoke, read, shell};
+
+type StartScan = fn(LoadCards, PrintKeeper) -> ScanStores;
+
+/// O que a tela da câmera pede. `None` se o pedaço não chegar.
+pub(crate) async fn scan_stores(cards: LoadCards, prints: PrintKeeper) -> Option<ScanStores> {
+    let start = scan_requests().await.ok()?;
+    Some(start(cards, prints))
+}
+
+#[cfg(not(debug_assertions))]
+#[leptos::wasm_split::wasm_split(scan, wasm_split_path = leptos::wasm_split, fallible)]
+fn scan_requests() -> Result<StartScan, SplitLoaderError> {
+    Ok(start_scan)
+}
+
+#[cfg(debug_assertions)]
+#[expect(clippy::unused_async, reason = "a separada espera o arquivo")]
+async fn scan_requests() -> Result<StartScan, SplitLoaderError> {
+    Ok(start_scan)
+}
+
+fn start_scan(cards: LoadCards, prints: PrintKeeper) -> ScanStores {
+    ScanStores {
+        reader: Rc::new(Reader::default()),
+        batches: Rc::new(Remote(Rehearsal)),
+        // O banco do ensaio nasce vazio, e nenhuma tela cria um local nele.
+        places: Rc::new(|| Box::pin(async { Ok(Vec::new()) })),
+        is_rehearsal: true,
+        prints: Some(Rc::new(prints)),
+        cards,
+    }
+}
+
+/// O caminho até o banco do ensaio.
+#[derive(Debug, Clone, Copy)]
+struct Rehearsal;
+
+impl Transport for Rehearsal {
+    fn send(&self, call: String) -> Pin<Box<dyn Future<Output = Result<String, StoreError>>>> {
+        Box::pin(ask_bank("rehearsal_call", call))
+    }
+}
+
+#[derive(Clone, Default)]
+struct Reader(Rc<Inner>);
+
+type Hearer = Rc<dyn Fn(ReaderEvent)>;
+
+#[derive(Default)]
+struct Inner {
+    hearer: RefCell<Option<Hearer>>,
+    /// Cresce a cada abertura e a cada fechamento: o que ainda vem da anterior não conta.
+    visit: Cell<u32>,
+    /// O número, no Tauri, de quem ouve a abertura de agora.
+    channel: Cell<Option<u32>>,
+    area: Cell<Area>,
+    count: Cell<Count>,
+    /// Parou sozinho. A casca já largou esta abertura, e o "Iniciar" precisa de outra.
+    has_stopped: Cell<bool>,
+}
+
+/// O lugar da câmera, como a casca o espera.
+#[derive(Serialize)]
+struct Place {
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Serialize)]
+struct Opening {
+    area: Place,
+    heard: String,
+}
+
+#[derive(Serialize)]
+struct Start {
+    limits: Limits,
+}
+
+#[derive(Serialize)]
+struct Named<'a> {
+    name: &'a str,
+}
+
+#[derive(Serialize)]
+struct Pairs {
+    pairs: Vec<(String, String)>,
+}
+
+const UNOPENED: &str = "A câmera não abriu. Toque em Iniciar para tentar de novo.";
+
+impl Reader {
+    /// Diz à tela que parou, e solta a câmera: a imagem não aparece mais.
+    fn stop(&self, why: String) {
+        self.0.has_stopped.set(true);
+        order("camera_pause", &JsValue::UNDEFINED);
+        self.tell(ReaderEvent::Stopped(why));
+    }
+
+    fn tell(&self, event: ReaderEvent) {
+        // Quem ouve pode trocar quem ouve.
+        let hearer = self.0.hearer.borrow().clone();
+        if let Some(hearer) = hearer {
+            hearer(event);
+        }
+    }
+
+    fn hear(&self, heard: Heard) {
+        let number = |reading| {
+            let mut count = self.0.count.get();
+            let number = count.number(reading);
+            self.0.count.set(count);
+            number
+        };
+        let event = match heard {
+            Heard::Name { reading, name } => ReaderEvent::Name {
+                reading: number(reading),
+                name,
+            },
+            Heard::Unbroken { reading, from } => ReaderEvent::Unbroken {
+                reading: number(reading),
+                from: number(from),
+            },
+            Heard::Decision { reading, decision } => ReaderEvent::Decision {
+                reading: number(reading),
+                decision,
+            },
+            Heard::Gone { reading } => ReaderEvent::Gone {
+                reading: number(reading),
+            },
+            Heard::Hint(hint) => ReaderEvent::Hint(hint.map(|hint| match hint {
+                Hint::TooFar => ReaderHint::TooFar,
+                Hint::TwoCards => ReaderHint::TwoCards,
+            })),
+            Heard::Stopped(why) => return self.stop(why),
+            // A marca de proxy ainda não tem lugar na tela, e os números são da tela de medida.
+            Heard::Proxy { .. } | Heard::Measure(_) => return,
+        };
+        self.tell(event);
+    }
+
+    /// Larga a abertura de agora: o que ela ainda contar não se ouve.
+    fn leave(&self) -> u32 {
+        if let Some(channel) = self.0.channel.take()
+            && let Ok((tauri, forget)) = shell("unregisterCallback")
+        {
+            let _ = forget.call1(&tauri, &channel.into());
+        }
+        self.0.has_stopped.set(false);
+        let visit = self.0.visit.get().wrapping_add(1);
+        self.0.visit.set(visit);
+        visit
+    }
+
+    /// Um ouvido para a próxima abertura, com o número dele no Tauri.
+    fn channel(&self, visit: u32) -> Result<u32, StoreError> {
+        let reader = self.clone();
+        let queue = RefCell::new(InOrder::default());
+        let hear = Closure::<dyn Fn(JsValue)>::new(move |raw: JsValue| {
+            let part = |name: &str| Reflect::get(&raw, &name.into()).unwrap_or_default();
+            let message = part("message");
+            // O fim do canal vem sem mensagem.
+            let (Ok(index), false) = (read(&part("index")), message.is_undefined()) else {
+                return;
+            };
+            // Fora do laço: quem ouve pode fechar a câmera.
+            let ready = queue.borrow_mut().push(index, message);
+            for message in ready {
+                if reader.0.visit.get() != visit {
+                    return;
+                }
+                match read(&message) {
+                    Ok(heard) => reader.hear(heard),
+                    Err(error) => leptos::logging::error!("o leitor disse o que não sei: {error}"),
+                }
+            }
+        });
+        let listen = || {
+            let (tauri, listen) = shell("transformCallback")?;
+            // Quem o apaga é o navegador, depois de a página o largar.
+            listen.call1(&tauri, &hear.into_js_value())
+        };
+        let id = listen().map_err(|error| StoreError::Failed(format!("{error:?}")))?;
+        read(&id)
+    }
+
+    /// Pede à casca outra abertura, já. A resposta que chega depois de outra não vale mais.
+    fn begin(&self, area: Area) -> impl Future<Output = Option<ReaderStatus>> + use<> {
+        let visit = self.leave();
+        self.0.area.set(area);
+        let asked = self.channel(visit).map(|channel| {
+            self.0.channel.set(Some(channel));
+            let opening = Opening {
+                area: place(area),
+                heard: format!("__CHANNEL__:{channel}"),
+            };
+            ask_status("camera_open", &args(&opening))
+        });
+        let reader = self.clone();
+        async move {
+            let answer = match asked {
+                Ok(answer) => answer.await,
+                Err(error) => Err(error),
+            };
+            if reader.0.visit.get() != visit {
+                return None;
+            }
+            Some(answer.unwrap_or_else(|_| {
+                // A tela não tem um estado para isto: fica pronta, parada e com a frase.
+                reader.stop(UNOPENED.to_owned());
+                ReaderStatus::Ready
+            }))
+        }
+    }
+}
+
+impl CardReader for Reader {
+    fn status(&self) -> StatusReply {
+        ready_or_not("camera_status")
+    }
+
+    fn ask_permission(&self) -> StatusReply {
+        ready_or_not("camera_ask")
+    }
+
+    fn open_settings(&self) {
+        order("camera_settings", &JsValue::UNDEFINED);
+    }
+
+    fn open(&self, area: Area) -> StatusReply {
+        self.0.count.take();
+        let opened = self.begin(area);
+        // Se outra tomou o lugar desta, a tela já não espera por ela.
+        Box::pin(async move { opened.await.unwrap_or(ReaderStatus::Busy) })
+    }
+
+    fn set_area(&self, area: Area) {
+        self.0.area.set(area);
+        order("camera_area", &args(&place(area)));
+    }
+
+    fn start(&self, limits: Limits) {
+        let opened = self.0.has_stopped.get().then(|| {
+            self.0.count.set(self.0.count.get().again());
+            self.begin(self.0.area.get())
+        });
+        // Já, atrás da abertura: a casca atende em ordem.
+        let started = ask_status("camera_start", &args(&Start { limits }));
+        let visit = self.0.visit.get();
+        let reader = self.clone();
+        spawn_local(async move {
+            let opened = match opened {
+                Some(opened) => opened.await,
+                None => Some(ReaderStatus::Ready),
+            };
+            let started = started.await;
+            if reader.0.visit.get() != visit || reader.0.has_stopped.get() {
+                return;
+            }
+            // Se nem abriu, é isso que se diz.
+            let status = opened.filter(|status| *status != ReaderStatus::Ready);
+            let why = match status.map_or(started, Ok) {
+                Ok(status) => trouble(status),
+                Err(_) => Some(UNOPENED),
+            };
+            if let Some(why) = why {
+                reader.stop(why.to_owned());
+            }
+        });
+    }
+
+    fn pause(&self) {
+        order("camera_pause", &JsValue::UNDEFINED);
+    }
+
+    fn close(&self) {
+        self.leave();
+        order("camera_close", &JsValue::UNDEFINED);
+    }
+
+    fn printings(&self, name: &str) -> Reply<Vec<Print>> {
+        let answer = invoke("camera_printings", &args(&Named { name }));
+        Box::pin(async move { read(&answer.await?) })
+    }
+
+    fn prints(&self, pairs: Vec<(String, String)>) -> Reply<Vec<Option<Print>>> {
+        let answer = invoke("camera_prints", &args(&Pairs { pairs }));
+        Box::pin(async move { read(&answer.await?) })
+    }
+
+    fn listen(&self, heard: Box<dyn Fn(ReaderEvent)>) {
+        *self.0.hearer.borrow_mut() = Some(Rc::from(heard));
+    }
+}
+
+/// Por que não se lê, com a câmera assim.
+fn trouble(status: ReaderStatus) -> Option<&'static str> {
+    match status {
+        ReaderStatus::Ready => None,
+        ReaderStatus::NeedsPermission | ReaderStatus::Denied => {
+            Some("O Android não deixou usar a câmera. Saia desta tela e volte, para permitir.")
+        }
+        ReaderStatus::NoCamera => Some("Este aparelho não tem câmera traseira."),
+        ReaderStatus::Busy => {
+            Some("Não consegui ligar a câmera. Ela pode estar em uso por outro aplicativo.")
+        }
+    }
+}
+
+fn place([left, top, width, height]: Area) -> Place {
+    Place {
+        left,
+        top,
+        width,
+        height,
+    }
+}
+
+/// O que vai com o comando.
+fn args(value: &impl Serialize) -> JsValue {
+    let text = serde_json::to_string(value).unwrap_or_default();
+    JSON::parse(&text).unwrap_or_default()
+}
+
+/// Manda já, sem esperar a resposta.
+fn order(command: &str, args: &JsValue) {
+    let answer = invoke(command, args);
+    spawn_local(async move {
+        if let Err(error) = answer.await {
+            leptos::logging::warn!("a câmera não atendeu: {error}");
+        }
+    });
+}
+
+fn ask_status(
+    command: &str,
+    args: &JsValue,
+) -> impl Future<Output = Result<ReaderStatus, StoreError>> + use<> {
+    let answer = invoke(command, args);
+    async move {
+        Ok(match answer.await?.as_string().as_deref() {
+            Some("ready") => ReaderStatus::Ready,
+            Some("ask") => ReaderStatus::NeedsPermission,
+            Some("denied") => ReaderStatus::Denied,
+            Some("none") => ReaderStatus::NoCamera,
+            _ => ReaderStatus::Busy,
+        })
+    }
+}
+
+/// Sem resposta, vale tentar abrir: é a abertura que diz o que houve.
+fn ready_or_not(command: &str) -> StatusReply {
+    let answer = ask_status(command, &JsValue::UNDEFINED);
+    Box::pin(async move { answer.await.unwrap_or(ReaderStatus::Ready) })
+}

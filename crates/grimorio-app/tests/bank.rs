@@ -13,8 +13,9 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 use std::{env, fs, process, thread};
 
-use grimorio_app::bank::{Bank, open_file};
+use grimorio_app::bank::{Bank, open_file, open_rehearsal};
 use grimorio_calls::answer;
+use grimorio_core::batch::BatchDefaults;
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::NewDeckCard;
@@ -61,6 +62,48 @@ fn call(bank: &Bank, call: &str) -> Result<String, StoreError> {
 
 fn create(name: &str) -> String {
     format!(r#"{{"Decks":{{"create":{{"name":"{name}","format":null}}}}}}"#)
+}
+
+#[test]
+fn a_rehearsal_keeps_its_cards_and_leaves_the_file_alone() {
+    let folder = Folder::new("ensaio");
+    let real = bank(folder.file());
+    call(&real, &create("De verdade")).unwrap();
+    real.settle(Duration::from_secs(30));
+    let before = fs::read(folder.file()).unwrap();
+
+    let rehearsal = Bank::start(open_rehearsal, Store::forget_page, answer);
+    let ask = |name: &str, body: &str| {
+        let call = call(&rehearsal, &format!(r#"{{"Batches":{{"{name}":{body}}}}}"#));
+        call.unwrap()
+    };
+    let defaults = serde_json::to_string(&BatchDefaults::default()).unwrap();
+    ask(
+        "start",
+        &format!(r#"{{"batch":"leva","defaults":{defaults}}}"#),
+    );
+    let card = r#"{"no":1,"seen":null,"step":"In","name":"Opt","entry":{"name":"Opt","print":null,
+        "finish":"Nonfoil","condition":"NearMint","proxy":false},"copies":2,"is_auto":true,
+        "reading":{"why":"","by_choice":false,"maybe_foil":false,"maybe_token":false}}"#;
+    let kept = ask("keep", &format!(r#"{{"batch":"leva","card":{card}}}"#));
+    assert!(kept.contains("Done"), "{kept}");
+    let shelves = r#"{"Collection":{"shelves":{}}}"#;
+    assert!(call(&rehearsal, shelves).unwrap().contains(r#""copies":2"#));
+
+    // A página que recarrega encontra a leva onde estava.
+    assert_eq!(status(&rehearsal), StoreStatus::Ready);
+    assert!(ask("open", "{}").contains("Opt"));
+
+    assert_eq!(
+        call(&real, r#"{"Batches":{"open":{}}}"#).unwrap(),
+        r#"{"Ok":null}"#
+    );
+    assert!(!call(&real, shelves).unwrap().contains(r#""copies":2"#));
+    assert_eq!(
+        fs::read(folder.file()).unwrap(),
+        before,
+        "o arquivo não mudou"
+    );
 }
 
 /// Sem erro no arquivo e nas chaves?
