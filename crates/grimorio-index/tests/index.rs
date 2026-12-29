@@ -2,12 +2,15 @@
 
 #![allow(clippy::unwrap_used, reason = "teste")]
 
-use std::fmt::Write;
-use std::path::PathBuf;
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::{env, fs, process};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use grimorio_core::csv::CardFinish;
 use grimorio_core::scan::{
     CardNo, CardReading, FrameText, Limits, Moment, Outcome, Print, PrintBorder, PrintFrame,
@@ -16,7 +19,7 @@ use grimorio_core::scan::{
 use grimorio_core::search::IndexFile;
 use grimorio_core::storage::StoreError;
 use grimorio_index::{FORMAT, Index, IndexError, PRINTS_FORMAT, check};
-use grimorio_store::{CardFolder, PrintFile, Store};
+use grimorio_store::{CardFolder, PrintFile, PrintFolder, Store};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -190,19 +193,9 @@ fn the_device_reads_the_file() {
         .map(str::to_owned)
         .collect();
     let bytes = fs::read(build(&folder, "a.db", &lines)).unwrap();
-    let mut sha256 = String::new();
-    for byte in Sha256::digest(&bytes) {
-        write!(sha256, "{byte:02x}").unwrap();
-    }
     let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
     let mut store = store.with_cards(CardFolder::new(folder.0.join("cartas")));
-    let opened_bytes = bytes.len().try_into().unwrap();
-    store
-        .begin_index(&IndexFile {
-            sha256,
-            opened_bytes,
-        })
-        .unwrap();
+    store.begin_index(&announced(&bytes)).unwrap();
     store.append_index(&STANDARD.encode(&bytes)).unwrap();
     store.finish_index().unwrap();
     let found = store.index_containing("optar", 9).unwrap();
@@ -908,4 +901,163 @@ fn a_token_with_two_faces_counts_once() {
         index.read_line(line).unwrap();
     }
     assert_eq!(index.prints()[2], 3);
+}
+
+/// O índice com estes dados, aberto e como se publica.
+fn prints_of(folder: &Folder, updated_at: &str) -> (IndexFile, Vec<u8>) {
+    let mut index = Index::new(updated_at).with_prints();
+    for line in lines_with_shared_footers() {
+        index.read_line(&line).unwrap();
+    }
+    let path = folder.0.join("montado.db");
+    index.write_prints(&path).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    fs::remove_file(path).unwrap();
+    let file = announced(&bytes);
+    let mut zip = GzEncoder::new(Vec::new(), Compression::fast());
+    zip.write_all(&bytes).unwrap();
+    (file, zip.finish().unwrap())
+}
+
+fn announced(bytes: &[u8]) -> IndexFile {
+    let mut sha256 = String::new();
+    for byte in Sha256::digest(bytes) {
+        write!(sha256, "{byte:02x}").unwrap();
+    }
+    IndexFile {
+        sha256,
+        opened_bytes: bytes.len().try_into().unwrap(),
+    }
+}
+
+fn send_prints(store: &mut Store, file: &IndexFile, body: &[u8]) -> Result<(), StoreError> {
+    store.begin_prints(file)?;
+    for part in body.chunks(1000) {
+        store.append_prints(&STANDARD.encode(part))?;
+    }
+    store.finish_prints()
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let files = fs::read_dir(folder).unwrap();
+    let mut names: Vec<_> = files
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+const OLD: &str = "2020-01-01T00:00:00+00:00";
+/// No futuro, para o teste não envelhecer.
+const NEW: &str = "2999-01-01T00:00:00+00:00";
+
+#[test]
+fn the_app_receives_the_prints_and_swaps_them() {
+    let folder = Folder::new("recebe");
+    let path = folder.0.join("impressoes");
+    let prints = PrintFolder::new(&path);
+    let open = || {
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        store.with_prints(prints.clone())
+    };
+    let here = |store: &mut Store| {
+        let here = store.prints_here().unwrap();
+        here.map(|here| (here.updated_at, here.is_due))
+    };
+    let mut store = open();
+    assert_eq!(here(&mut store), None);
+    assert!(prints.open().unwrap().is_none());
+
+    let (old, old_body) = prints_of(&folder, OLD);
+    let (new, new_body) = prints_of(&folder, NEW);
+    send_prints(&mut store, &old, &old_body).unwrap();
+    assert_eq!(here(&mut store), Some((OLD.to_owned(), true)));
+    // Procurou-se agora: a próxima vez é amanhã, também depois de fechar o aplicativo.
+    store.checking_prints().unwrap();
+    let mut store = open();
+    assert_eq!(here(&mut store), Some((OLD.to_owned(), false)));
+    // Um dia depois, ou com o relógio acertado para trás.
+    for at in ["1000", "99999999999", "x"] {
+        fs::write(path.join("conferido"), at).unwrap();
+        assert_eq!(here(&mut store), Some((OLD.to_owned(), true)));
+    }
+
+    // A leva em curso continua com o que abriu.
+    let in_use = prints.open().unwrap().unwrap();
+    send_prints(&mut store, &new, &new_body).unwrap();
+    assert_eq!(here(&mut store), Some((NEW.to_owned(), false)));
+    assert_eq!(in_use.at("neo", "10").unwrap().len(), 6);
+    assert_eq!(in_use.updated_at(), OLD);
+    let opened = prints.open().unwrap().unwrap();
+    assert_eq!(opened.updated_at(), NEW);
+    drop((in_use, opened));
+    // O que o Windows não deixou apagar sai quando o banco abre.
+    let mut store = open();
+    let name = format!("impressoes-{}.db", &new.sha256[..16]);
+    assert_eq!(names(&path), ["conferido", &name]);
+    // O mesmo arquivo outra vez não muda nada.
+    send_prints(&mut store, &new, &new_body).unwrap();
+    assert_eq!(names(&path), ["conferido", &name]);
+}
+
+#[test]
+fn prints_that_do_not_check_leave_the_old() {
+    let folder = Folder::new("nao-confere");
+    let path = folder.0.join("impressoes");
+    let prints = PrintFolder::new(&path);
+    let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+    let mut store = store.with_prints(prints.clone());
+    let (old, body) = prints_of(&folder, OLD);
+    send_prints(&mut store, &old, &body).unwrap();
+    let kept = names(&path);
+
+    let (new, new_body) = prints_of(&folder, NEW);
+    let smaller = IndexFile {
+        opened_bytes: new.opened_bytes - 1,
+        ..new.clone()
+    };
+    let other_sum = IndexFile {
+        sha256: "0".repeat(64),
+        ..new.clone()
+    };
+    // Com a soma certa, e que a câmera não abre: de outro formato, e o de nomes.
+    fs::copy(path.join(&kept[0]), folder.0.join("outro.db")).unwrap();
+    let conn = Connection::open(folder.0.join("outro.db")).unwrap();
+    conn.pragma_update(None, "user_version", PRINTS_FORMAT + 1)
+        .unwrap();
+    drop(conn);
+    let other_format = fs::read(folder.0.join("outro.db")).unwrap();
+    let names_index = fs::read(build(&folder, "nomes.db", &cards())).unwrap();
+    for (file, body) in [
+        (smaller, new_body.clone()),
+        (other_sum, new_body.clone()),
+        (new.clone(), new_body[..new_body.len() / 2].to_vec()),
+        (new, Vec::new()),
+        (announced(&other_format), other_format),
+        (announced(&names_index), names_index),
+    ] {
+        let error = send_prints(&mut store, &file, &body).unwrap_err();
+        assert!(matches!(error, StoreError::Invalid(_)), "{error:?}");
+        assert_eq!(names(&path), kept);
+    }
+    assert_eq!(prints.open().unwrap().unwrap().updated_at(), OLD);
+
+    // Uma queda no meio deixa um pedaço, que sai na abertura seguinte.
+    fs::write(path.join("impressoes-0000.db.parte"), "x").unwrap();
+    let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+    let mut store = store.with_prints(prints.clone());
+    assert_eq!(names(&path), kept);
+
+    // O que se estraga depois é apagado quando a câmera o abre, e o aplicativo pede outro.
+    let file = path.join(&kept[0]);
+    let mut bytes = fs::read(&file).unwrap();
+    bytes[4096..].fill(0xff);
+    fs::write(&file, bytes).unwrap();
+    assert!(prints.open().unwrap().is_none());
+    assert_eq!(store.prints_here(), Ok(None));
+}
+
+#[test]
+fn the_app_reads_the_format_that_is_published() {
+    assert_eq!(PRINTS_FORMAT, grimorio_core::print_index::PRINTS_FORMAT);
 }

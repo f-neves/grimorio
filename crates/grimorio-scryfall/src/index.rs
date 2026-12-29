@@ -16,7 +16,7 @@ const FORMAT: u32 = 1;
 /// O manifesto, na mesma pasta do arquivo.
 pub(crate) const MANIFEST: &str = "cartas-1.json";
 /// Quanto do arquivo vai em cada mensagem ao banco. Entre uma e outra, ele atende a tela.
-const PART: usize = 256 * 1024;
+pub(crate) const PART: usize = 256 * 1024;
 
 /// De onde vem o índice.
 pub trait IndexSite {
@@ -25,12 +25,15 @@ pub trait IndexSite {
 }
 
 #[derive(Debug, Deserialize)]
-struct Manifest {
+pub(crate) struct Manifest {
     format: u32,
-    updated_at: String,
-    file: String,
-    opened_bytes: u32,
-    sha256: String,
+    pub(crate) updated_at: String,
+    pub(crate) file: String,
+    /// O tamanho do arquivo como se baixa.
+    #[serde(default)]
+    pub(crate) bytes: u32,
+    pub(crate) opened_bytes: u32,
+    pub(crate) sha256: String,
 }
 
 /// Por que o índice não foi trocado. O que estava no aparelho continua valendo, e a
@@ -77,7 +80,7 @@ pub async fn refresh_index(
     if current.as_ref().is_some_and(|current| !current.is_old) {
         return Ok(false);
     }
-    let manifest = read_manifest(&site.download(MANIFEST).await?)?;
+    let manifest = read_manifest(&site.download(MANIFEST).await?, FORMAT, "cartas-")?;
     // As datas são sempre do mesmo relógio e do mesmo feitio: a ordem é a do texto.
     if current.is_some_and(|current| current.updated_at >= manifest.updated_at) {
         return Ok(false);
@@ -96,16 +99,20 @@ pub async fn refresh_index(
     Ok(true)
 }
 
-fn read_manifest(bytes: &[u8]) -> Result<Manifest, RefreshError> {
+pub(crate) fn read_manifest(
+    bytes: &[u8],
+    format: u32,
+    prefix: &str,
+) -> Result<Manifest, RefreshError> {
     let manifest: Manifest =
         serde_json::from_slice(bytes).map_err(|error| RefreshError::Manifest(error.to_string()))?;
     let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.');
-    if manifest.format != FORMAT {
+    if manifest.format != format {
         let detail = format!("formato {}", manifest.format);
         return Err(RefreshError::Manifest(detail));
     }
     // O nome entra num endereço: só vale um arquivo da mesma pasta.
-    if !manifest.file.starts_with("cartas-") || !manifest.file.chars().all(is_plain) {
+    if !manifest.file.starts_with(prefix) || !manifest.file.chars().all(is_plain) {
         let detail = format!("arquivo {}", manifest.file);
         return Err(RefreshError::Manifest(detail));
     }

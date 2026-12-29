@@ -38,7 +38,7 @@ async fn search_code() -> Result<StartSearch, SplitLoaderError> {
 }
 
 fn start_search(store: &Remote<Link>) -> Rc<dyn CardSearch> {
-    // O índice de nomes não se baixa ainda: vem do endereço do site, que não existe.
+    // O índice de nomes não se baixa ainda no aplicativo.
     let ours = Rc::new(store.clone());
     let search = Scryfall::new(Rc::new(Fetch), ours.clone(), ours);
     SEARCH.set(Some(search.clone()));

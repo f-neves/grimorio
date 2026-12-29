@@ -66,7 +66,8 @@ mod tests {
         // O texto inteiro: o que se perdesse dele tiraria a busca ou o banco do aplicativo.
         let expected = concat!(
             r#"{"app":{"security":{"csp":{"connect-src":"'self' ipc: http://ipc.localhost "#,
-            r#"https://api.scryfall.com https://exemplo.invalid"}}}}"#,
+            r#"https://api.scryfall.com https://grimorio-previa.grimorio-mtg.workers.dev "#,
+            r#"https://exemplo.invalid"}}}}"#,
             "\n"
         );
         assert_eq!(change(CONFIG, url).unwrap(), expected);
