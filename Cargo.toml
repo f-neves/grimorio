@@ -18,10 +18,14 @@ flate2 = { version = "=1.1.11", default-features = false, features = ["rust_back
 futures-channel = { version = "=0.3.34", default-features = false, features = ["alloc"] }
 grimorio-calls = { path = "crates/grimorio-calls" }
 grimorio-core = { path = "crates/grimorio-core", default-features = false }
+grimorio-frame = { path = "crates/grimorio-frame" }
+grimorio-reader = { path = "crates/grimorio-reader" }
 grimorio-scryfall = { path = "crates/grimorio-scryfall" }
 grimorio-store = { path = "crates/grimorio-store" }
 grimorio-supabase = { path = "crates/grimorio-supabase" }
 grimorio-ui = { path = "crates/grimorio-ui" }
+# A do Tauri.
+jni = "=0.21.1"
 js-sys = "=0.3.107"
 leptos = { version = "=0.8.23", features = ["csr"] }
 leptos_router = "=0.8.17"

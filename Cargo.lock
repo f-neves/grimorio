@@ -1394,6 +1394,8 @@ version = "0.1.0"
 dependencies = [
  "grimorio-calls",
  "grimorio-core",
+ "grimorio-frame",
+ "grimorio-reader",
  "grimorio-scryfall",
  "grimorio-store",
  "grimorio-ui",
@@ -1432,6 +1434,13 @@ dependencies = [
  "serde_json",
  "unicode-normalization",
  "wasm-bindgen-test",
+]
+
+[[package]]
+name = "grimorio-frame"
+version = "0.1.0"
+dependencies = [
+ "jni",
 ]
 
 [[package]]

@@ -4,7 +4,12 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bank;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod eye;
+pub mod heard;
 pub mod opening;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sight;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod stay;
 
