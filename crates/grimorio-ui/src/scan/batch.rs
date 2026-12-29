@@ -13,7 +13,7 @@ use grimorio_core::{
 
 use super::{
     Asked, BatchCard, CardState, Defaults, Entered, Keep, Kept, KeptBatch, KeptCard, Out, Question,
-    ReadMarks,
+    ReadMarks, SameAs,
 };
 use crate::{collection_list::counted, failure::is_unsure, parts::MAX_QUANTITY};
 
@@ -51,8 +51,9 @@ pub(super) struct Entry {
     pub(super) error: Option<StoreError>,
     pub(super) block: Option<Block>,
     take_anyway: bool,
-    /// As leituras com que a pessoa já a comparou.
+    /// As leituras de que a pessoa disse que ela é outra cópia.
     against: Vec<u64>,
+    same_as: Option<SameAs>,
     /// As que ela pode ser outra vez, sem a pessoa ter dito. É conta de [`doubt::doubts`].
     doubt: Vec<u64>,
     /// O que o banco achou no lugar do que se esperava.
@@ -78,6 +79,7 @@ impl Entry {
             block: None,
             take_anyway: false,
             against: Vec::new(),
+            same_as: None,
             doubt: Vec::new(),
             found: None,
         }
@@ -109,6 +111,7 @@ impl Entry {
         self.auto = card.auto;
         self.copies = card.copies;
         self.against = card.against;
+        self.same_as = card.same_as;
         self.defaults = card.defaults;
     }
 
@@ -121,6 +124,7 @@ impl Entry {
             auto: self.auto.clone(),
             copies: self.copies,
             against: self.against.clone(),
+            same_as: self.same_as.clone(),
             defaults: self.defaults.clone(),
         })
     }
@@ -143,6 +147,7 @@ impl Entry {
     /// O que a pessoa vê dela. O toque só vale se isto não mudou.
     pub(super) fn mark(&self) -> Mark {
         Mark {
+            name: self.name.clone(),
             state: self.state.clone(),
             copies: self.copies,
             doubt: self.doubt.clone(),
@@ -198,13 +203,36 @@ impl Entry {
         self.block.is_some() || self.question().is_some() || self.asks_copies()
     }
 
+    /// Como ela está ou, se é a mesma de outra, como estava.
+    fn own_state(&self) -> Option<&CardState> {
+        match &self.state {
+            Some(CardState::Same(before)) => Some(before),
+            state => state.as_ref(),
+        }
+    }
+
+    /// Que carta ela é, pelo que se sabe agora.
+    fn identity(&self) -> SameAs {
+        let print = match self.own_state() {
+            Some(CardState::In(entered) | CardState::Twin(entered)) => Some(&entered.print),
+            // Falta só o acabamento.
+            Some(CardState::Ask(Question {
+                asked: Asked::Finish,
+                prints,
+                ..
+            })) if prints.len() == 1 => prints.first(),
+            _ => None,
+        };
+        SameAs {
+            no: self.no,
+            name: self.name.clone(),
+            print: print.map(|print| (print.set.clone(), print.number.clone())),
+        }
+    }
+
     /// As impressões que ela é, ou pode ser: as lidas e a escolhida.
     fn prints(&self) -> impl Iterator<Item = &Print> {
-        let state = match &self.state {
-            Some(CardState::Same(before)) => Some(&**before),
-            state => state.as_ref(),
-        };
-        let now = match state {
+        let now = match self.own_state() {
             Some(CardState::In(entered) | CardState::Twin(entered)) => {
                 std::slice::from_ref(&entered.print)
             }
@@ -353,14 +381,22 @@ enum Found {
 /// Como a carta estava quando a pessoa a viu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Mark {
+    name: Option<String>,
     state: Option<CardState>,
     copies: u32,
     doubt: Vec<u64>,
 }
 
-/// As leituras de uma pergunta e, de cada uma, as outras que ela pode ser: é do que a pessoa fala
-/// ao responder.
-pub(super) type Seen = Vec<(u64, Vec<u64>)>;
+/// Uma leitura de uma pergunta, com as cópias que tem e as outras que ela pode ser: é do que a
+/// pessoa fala ao responder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SeenCard {
+    pub(super) no: u64,
+    pub(super) copies: u32,
+    doubt: Vec<SameAs>,
+}
+
+pub(super) type Seen = Vec<SeenCard>;
 
 /// A pergunta de quantas cópias são: as leituras seguidas da mesma carta, juntas só na tela.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -371,6 +407,14 @@ pub(super) struct Copies {
     pub(super) is_repeated: bool,
     /// Alguma já está na coleção?
     pub(super) is_inside: bool,
+}
+
+impl Copies {
+    /// Quantas cópias saem da coleção, se tantas destas leituras são outra cópia.
+    pub(super) fn taken(&self, copies: u32) -> u32 {
+        let rest = self.seen.iter().zip(0..).filter(|(_, at)| *at >= copies);
+        rest.map(|(one, _)| one.copies).sum()
+    }
 }
 
 /// Os padrões novos, enquanto não se sabe se o banco os tem.
@@ -444,15 +488,32 @@ impl Batch {
         self.defaults = kept.defaults;
         self.is_place_lost = kept.is_place_lost;
         self.entries.sort_by_key(|entry| entry.no);
+        self.forget_missing();
         self.queue.clear();
         self.review();
         self.start_count();
     }
 
-    /// Manda os padrões novos ao banco. Devolve de que leva.
-    pub(super) fn begin_defaults(&mut self) -> String {
+    /// A leitura que não chegou ao banco deixa o número para outra carta, e o que se disse dela não
+    /// vale para essa.
+    fn forget_missing(&mut self) {
+        let nos: Vec<_> = self.entries.iter().map(|entry| entry.no).collect();
+        for entry in &mut self.entries {
+            let count = entry.against.len();
+            entry.against.retain(|no| nos.binary_search(no).is_ok());
+            if entry.against.len() != count {
+                self.touched.push(entry.no);
+            }
+        }
+    }
+
+    /// Manda os padrões novos ao banco. Devolve de que leva. Enquanto não se sabe dos de antes, não.
+    pub(super) fn begin_defaults(&mut self) -> Option<String> {
+        if self.saving.is_some() {
+            return None;
+        }
         self.saving = Some(Saving::Waiting);
-        self.id.clone()
+        Some(self.id.clone())
     }
 
     pub(super) fn is_saving_defaults(&self) -> bool {
@@ -602,7 +663,7 @@ impl Batch {
             let entry = &mut self.entries[at];
             if let Some(CardState::Same(before)) = entry.state.take() {
                 entry.state = Some(*before);
-                entry.against.clear();
+                entry.same_as = None;
                 let no = entry.no;
                 self.touch(no);
             }
@@ -720,7 +781,15 @@ impl Batch {
 
     fn seen(&self, no: u64) -> Seen {
         let group = self.group(no).into_iter();
-        let group = group.filter_map(|no| Some((no, self.get(no)?.doubt.clone())));
+        let group = group.filter_map(|no| self.get(no));
+        let group = group.map(|entry| {
+            let doubt = entry.doubt.iter().filter_map(|no| self.get(*no));
+            SeenCard {
+                no: entry.no,
+                copies: entry.copies,
+                doubt: doubt.map(Entry::identity).collect(),
+            }
+        });
         group.collect()
     }
 
@@ -731,9 +800,10 @@ impl Batch {
     }
 
     /// De qual da leva ela é a mesma, se a pessoa disser que é.
-    fn same_as(&self, no: u64) -> Option<u64> {
-        let mut doubt = self.get(no)?.doubt.iter().copied();
-        doubt.find(|other| self.get(*other).is_some_and(Entry::is_kept))
+    fn same_as(&self, no: u64) -> Option<SameAs> {
+        let doubt = self.get(no)?.doubt.iter();
+        let mut doubt = doubt.filter_map(|other| self.get(*other));
+        doubt.find(|other| other.is_kept()).map(Entry::identity)
     }
 
     /// Quantas cartas pedem algo além de resposta: as que não se gravaram e as que não se leram.
@@ -1049,10 +1119,8 @@ impl Batch {
         let is_sure = is_sure(&entered.print, &entry.defaults, entry.read.maybe_foil);
         entry.is_provisional = false;
         entry.name = Some(entered.print.name.clone());
-        if entry.card().is_none() {
-            // A que era a mesma de outra, e já não é: as cópias se perguntam de novo.
-            entry.against.clear();
-        }
+        // A que era a mesma de outra já não é: as cópias se perguntam de novo.
+        entry.same_as = None;
         entry.state = Some(match entry.state {
             Some(CardState::Twin(_)) => CardState::Twin(Box::new(entered)),
             Some(CardState::In(_)) => CardState::In(Box::new(entered)),
@@ -1072,13 +1140,13 @@ impl Batch {
     /// Quantas destas leituras são outra cópia. As demais são a mesma de uma que já está na leva ou,
     /// sem ela, ficam de fora. Só vale se nada mudou no que a pessoa via.
     pub(super) fn count_copies(&mut self, seen: &Seen, copies: u32) {
-        let is_seen = seen.first().is_some_and(|(no, _)| self.seen(*no) == *seen);
+        let is_seen = seen.first().is_some_and(|one| self.seen(one.no) == *seen);
         if !is_seen {
             return;
         }
-        for (at, (no, _)) in (0..).zip(seen) {
-            let same = self.same_as(*no);
-            let Some(entry) = self.get_mut(*no) else {
+        for (at, one) in (0..).zip(seen) {
+            let same = self.same_as(one.no);
+            let Some(entry) = self.get_mut(one.no) else {
                 continue;
             };
             entry.is_provisional = false;
@@ -1094,11 +1162,11 @@ impl Batch {
                 }
                 (CardState::In(entered), Some(of)) => {
                     entry.copies = 0;
-                    entry.against = vec![of];
+                    entry.same_as = Some(of);
                     CardState::Same(Box::new(CardState::Twin(entered)))
                 }
                 (state, Some(of)) => {
-                    entry.against = vec![of];
+                    entry.same_as = Some(of);
                     CardState::Same(Box::new(state))
                 }
                 (_, None) => {
@@ -1106,7 +1174,7 @@ impl Batch {
                     CardState::Out(Out::Dropped)
                 }
             });
-            self.touch(*no);
+            self.touch(one.no);
         }
         self.review();
     }

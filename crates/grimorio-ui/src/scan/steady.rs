@@ -90,6 +90,12 @@ pub(super) struct Aim {
     seen: Option<Box<Mark>>,
 }
 
+impl Aim {
+    fn is_same_act(&self, other: &Self) -> bool {
+        self.no == other.no && self.act == other.act
+    }
+}
+
 pub(super) fn aim(no: u64, act: Act) -> Aim {
     let seen = None;
     Aim { no, act, seen }
@@ -156,13 +162,14 @@ pub(super) fn steady(
     let since = StoredValue::new(f64::NEG_INFINITY);
     // O que estava escrito quando o toque, ou a tecla, começou. `Some(None)`: nada que valesse.
     let pressed = StoredValue::new(None::<Offer>);
-    let what = Memo::new(move |_| {
-        let offer = offer.read();
-        offer.as_ref().map(|aim| (aim.no, aim.act.clone()))
-    });
+    // Como o botão ficou pelo próprio toque, com a mesma ação: somar várias não espera.
+    let own = StoredValue::new(None::<Aim>);
     Effect::new(move |_| {
-        let is_away = what.read().is_none();
-        since.set_value(now());
+        let is_away = offer.read().is_none();
+        let own = own.try_update_value(Option::take).flatten();
+        if own.is_none() || own != *offer.read() {
+            since.set_value(now());
+        }
         let has_focus = node.get_untracked().is_some_and(|node| {
             let node: &web_sys::Element = &node;
             document().active_element().as_ref() == Some(node)
@@ -182,7 +189,9 @@ pub(super) fn steady(
         if let Some(chosen) = chosen
             && *offer.read_untracked() == Some(chosen.clone())
         {
-            run.run((chosen.no, chosen.act));
+            run.run((chosen.no, chosen.act.clone()));
+            let after = offer.try_get_untracked().flatten();
+            own.try_set_value(after.filter(|after| after.is_same_act(&chosen)));
             // Depois de a tela mudar com isso.
             request_animation_frame(keep_focus);
         }

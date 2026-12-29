@@ -174,8 +174,8 @@ pub enum CardState {
     Ask(Question),
     /// Já se sabe qual é, e pode ser uma da leva outra vez: só entra com a resposta da pessoa.
     Twin(Box<Entered>),
-    /// É a mesma carta da primeira de [`BatchCard::against`]. Guarda como estava, para perguntar de
-    /// novo se a outra não ficar na leva.
+    /// É a mesma carta de [`BatchCard::same_as`]. Guarda como estava, para perguntar de novo se a
+    /// outra não ficar na leva, ou mudar.
     Same(Box<CardState>),
     Out(Out),
     In(Box<Entered>),
@@ -200,6 +200,15 @@ pub struct ReadMarks {
     pub unbroken_from: Option<u64>,
 }
 
+/// A leitura de que uma é a mesma, e que carta aquela era quando a pessoa o disse.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SameAs {
+    pub no: u64,
+    pub name: Option<String>,
+    /// A coleção e o número, se já se sabiam.
+    pub print: Option<(String, String)>,
+}
+
 /// Uma carta da leva, como se guarda.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatchCard {
@@ -211,10 +220,12 @@ pub struct BatchCard {
     pub auto: Option<Box<Entered>>,
     /// Quantas cópias ela põe na coleção ao todo.
     pub copies: u32,
-    /// As leituras com que a pessoa já a comparou, pelo número. A que entrou é outra cópia que não
-    /// essas; a que é a mesma, é a mesma da primeira delas.
+    /// As leituras de que a pessoa disse que ela é outra cópia, pelo número.
     #[serde(default)]
     pub against: Vec<u64>,
+    /// Só com o estado [`CardState::Same`].
+    #[serde(default)]
+    pub same_as: Option<SameAs>,
     /// Os padrões de quando ela passou. É com eles que se responde e se corrige depois.
     pub defaults: Defaults,
 }
