@@ -62,7 +62,7 @@ export async function screen(browser, origin, { storage = {}, width = 360, heigh
     },
     /** As que esperam resposta, no banco. */
     async asks() {
-      return (await t.batch()).cards.filter(({ card }) => card.state.Ask).map(({ no }) => no);
+      return (await t.batch()).cards.filter(({ card }) => card.state.Ask || card.state.Twin).map(({ no }) => no);
     },
     /** Muda uma carta por fora desta tela. */
     change: (no, copies) => tab.run(`(() => { const leva = JSON.parse(sessionStorage.getItem('leva-gravada'));
@@ -73,13 +73,15 @@ export async function screen(browser, origin, { storage = {}, width = 360, heigh
       const foot = await tab.run(`document.querySelector('.scan-count') ? texto('.scan-count') : null`);
       if (foot === null || foot.includes('pendente')) return;
       await t.will('o pé e o banco', async () => {
-        const shown = await tab.run(`[...document.querySelectorAll('.scan-count span')].map((one) => one.textContent)`.replace(/^/, 'JSON.stringify(') + ')');
-        const [count, left] = JSON.parse(shown);
+        const foot = await tab.run(`[...document.querySelectorAll('.scan-count span')].map((one) => one.textContent)`.replace(/^/, 'JSON.stringify(') + ')');
+        const [count, left] = JSON.parse(foot);
         const { cards } = await t.batch();
         const copies = cards.reduce((sum, { card }) => sum + card.copies, 0);
         const asks = (await t.asks()).length;
-        const words = asks ? `${asks} ${asks === 1 ? 'pergunta' : 'perguntas'}` : '';
-        return count === `Leva · ${copies}` && left === words ? 'iguais' : `pé "${count} ${left}", banco ${copies} e ${asks}`;
+        // As repetidas seguidas se perguntam juntas, e a que já entrou também pode ter pergunta.
+        const shown = Number(/^(\d+) pergunta/.exec(left)?.[1] ?? 0);
+        const agrees = asks ? shown >= 1 && shown <= cards.length : shown <= copies;
+        return count === `Leva · ${copies}` && agrees ? 'iguais' : `pé "${count} ${left}", banco ${copies} e ${asks}`;
       }, 'iguais');
     },
     /** Vai a outro endereço sem recarregar, como um toque no menu. */

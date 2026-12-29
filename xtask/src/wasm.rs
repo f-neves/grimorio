@@ -71,7 +71,10 @@ use std::path::{Path, PathBuf};
 ///
 /// O `split-scan`, da câmera, foi de 234.645 a 238.837 com o idioma e a estrela guardados na carta
 /// sem nome, a pergunta da que ficou sem a vizinha ao reabrir a leva, e o que se diz de cada carta
-/// quando a leva terminou noutra janela.
+/// quando a leva terminou noutra janela. E a 244.016 com as impressões lidas guardadas em cada
+/// carta, que se comparam com as das vizinhas, e com o aviso do fim pelo que o banco tem. E a 259.962
+/// com a dúvida calculada sobre a leva inteira, cada botão com o que a pessoa via da carta, a releitura
+/// dos padrões sem resposta e o que entrou mais de uma vez, no fim.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
@@ -87,7 +90,7 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("page-split-data", 477_000),
     ("page-split-deck", 345_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 244_000),
+    ("page-split-scan", 266_000),
     ("page-split-viewer", 39_000),
     ("page", 826_000),
     ("store-worker", 2_084_000),

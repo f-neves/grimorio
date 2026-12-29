@@ -10,7 +10,7 @@ use grimorio_core::{
 use leptos::{ev, prelude::*, task::spawn_local_scoped_with_cancellation};
 
 use super::{
-    steady::{Act, steady},
+    steady::{Act, aim, steady},
     view::Desk,
 };
 use crate::add_card::trouble;
@@ -36,7 +36,7 @@ fn row(desk: Desk, no: u64, card: FoundCard) -> impl IntoView {
         </span>
     };
     let act = Act::Named(printing.name);
-    let offer = Memo::new(move |_| Some((no, act.clone())));
+    let offer = Memo::new(move |_| Some(aim(no, act.clone())));
     let none = Signal::stored(None);
     view! { <li>{steady("scan-option", offer, none, desk.run(), inside.into_any())}</li> }
 }
@@ -102,10 +102,10 @@ pub(super) fn hunt(desk: Desk, no: u64) -> AnyView {
             Hunt::Found(found) => found.error.is_some(),
             _ => false,
         };
-        is_out.then_some((no, Act::Retry))
+        is_out.then(|| aim(no, Act::Retry))
     });
     let retry = Callback::new(move |_| turn.update(|turn| *turn += 1));
-    let back = Memo::new(move |_| Some((no, Act::Back)));
+    let back = Memo::new(move |_| Some(aim(no, Act::Back)));
     let none = Signal::stored(None);
     let submit = move |event: ev::SubmitEvent| {
         event.prevent_default();

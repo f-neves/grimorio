@@ -5,8 +5,8 @@ use leptos::prelude::*;
 use super::{
     CardState, Out,
     batch::Entry,
-    steady::{Act, steady_button},
-    view::{Desk, name_of, told},
+    steady::{Act, aim, aim_at, steady_button},
+    view::{Desk, code, name_of, told},
 };
 use crate::{collection_list::counted, shell::ScreenHeader};
 
@@ -40,7 +40,7 @@ impl Group {
 
 /// O que dá para fazer com a carta.
 fn acts(entry: &Entry) -> [Option<Act>; 3] {
-    if entry.block.is_some() || entry.question().is_some() {
+    if entry.asks() {
         return [
             Some(Act::Answer),
             entry.error.is_some().then_some(Act::Retry),
@@ -79,7 +79,8 @@ fn line(desk: Desk, no: u64) -> impl IntoView {
                 return None;
             }
             let entry = entry.read();
-            acts(entry.as_ref()?)[at].clone().map(|act| (no, act))
+            let entry = entry.as_ref()?;
+            acts(entry)[at].clone().map(|act| aim_at(entry, act))
         });
         // O que não serve a esta carta não guarda lugar.
         let is_here = Memo::new(move |_| offer.read().is_some());
@@ -134,8 +135,17 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
     });
     let finish = Memo::new(move |_| {
         let can = batch.read().can_finish() && !batch.read().is_ending();
-        can.then_some((0, Act::Finish))
+        can.then(|| aim(0, Act::Finish))
     });
+    // Só informa: a mesma carta com outras no meio entra sem perguntar.
+    let many = move || {
+        let batch = batch.read();
+        let many = batch.many();
+        let many = many.iter();
+        let many = many.map(|(print, copies)| format!("{}, {}: {copies}", print.name, code(print)));
+        let many = many.collect::<Vec<_>>().join(" · ");
+        (!many.is_empty()).then(|| view! { <p>{format!("Entraram mais de uma vez: {many}.")}</p> })
+    };
     let why = move || {
         let batch = batch.read();
         if let Some(error) = batch.end_error() {
@@ -159,6 +169,7 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
             <p class="unseen scan-title" tabindex="-1">
                 {title}
             </p>
+            {many}
             {group(desk, Group::Open)} {group(desk, Group::In)} {group(desk, Group::Out)}
         </div>
         <div class="scan-foot scan-end">

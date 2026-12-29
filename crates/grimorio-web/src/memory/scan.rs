@@ -2,6 +2,7 @@
 //! que a câmera viu é o evento `leitor` da janela, com um texto em JSON no `detail`:
 //!
 //! - `{"leu":1,"nome":"Raposa"}`: a carta 1 tem nome;
+//! - `{"leu":3,"desde":1}`: a câmera não ficou vazia desde a carta 1;
 //! - `{"leu":1,"decisao":{...}}`: a `Decision` dela;
 //! - `{"saiu":1}`: ela saiu da câmera;
 //! - `{"parou":"Por quê."}`: o leitor parou sozinho.
@@ -90,6 +91,10 @@ fn parse(text: &str) -> Option<ReaderEvent> {
     if let Some(name) = event.get("nome") {
         let name = name.as_str()?.to_owned();
         return Some(ReaderEvent::Name { reading, name });
+    }
+    if let Some(from) = event.get("desde") {
+        let from = from.as_u64()?;
+        return Some(ReaderEvent::Unbroken { reading, from });
     }
     let decision = from_value(event.get("decisao")?.clone()).ok()?;
     let decision = Box::new(decision);

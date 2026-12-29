@@ -1,7 +1,9 @@
 //! A leva: as cartas que passaram pela câmera, na ordem, o que houve com cada uma e a fila do que
 //! se pergunta. Nada aqui toca na página.
 
-use std::{collections::BTreeMap, mem};
+mod doubt;
+
+use std::mem;
 
 use grimorio_core::{
     csv::CardFinish,
@@ -49,10 +51,12 @@ pub(super) struct Entry {
     pub(super) error: Option<StoreError>,
     pub(super) block: Option<Block>,
     take_anyway: bool,
-    /// O banco tinha outra coisa, e é ela que está na tela.
-    pub(super) was_outdated: bool,
-    /// Ao abrir as edições por cima da pergunta, ela dizia que podia ser a mesma?
-    opened: Option<bool>,
+    /// As leituras com que a pessoa já a comparou.
+    against: Vec<u64>,
+    /// As que ela pode ser outra vez, sem a pessoa ter dito. É conta de [`doubt::doubts`].
+    doubt: Vec<u64>,
+    /// O que o banco achou no lugar do que se esperava.
+    found: Option<Found>,
 }
 
 impl Entry {
@@ -73,8 +77,9 @@ impl Entry {
             error: None,
             block: None,
             take_anyway: false,
-            was_outdated: false,
-            opened: None,
+            against: Vec::new(),
+            doubt: Vec::new(),
+            found: None,
         }
     }
 
@@ -84,8 +89,14 @@ impl Entry {
         entry
     }
 
+    /// O banco tinha outra coisa, e é ela que está na tela?
+    pub(super) fn was_outdated(&self) -> bool {
+        self.found == Some(Found::Other)
+    }
+
     /// Fica como o banco a tem.
     fn take(&mut self, kept: KeptCard) {
+        self.found = None;
         self.rev = kept.rev;
         self.stored = Some(kept.card.clone());
         self.show(kept.card);
@@ -97,6 +108,7 @@ impl Entry {
         self.read = card.read;
         self.auto = card.auto;
         self.copies = card.copies;
+        self.against = card.against;
         self.defaults = card.defaults;
     }
 
@@ -108,6 +120,7 @@ impl Entry {
             read: self.read.clone(),
             auto: self.auto.clone(),
             copies: self.copies,
+            against: self.against.clone(),
             defaults: self.defaults.clone(),
         })
     }
@@ -116,6 +129,23 @@ impl Entry {
         match &self.state {
             Some(CardState::In(entered)) => Some(entered),
             _ => None,
+        }
+    }
+
+    /// A carta, se já se sabe qual é, tenha entrado ou não.
+    fn card(&self) -> Option<&Entered> {
+        match &self.state {
+            Some(CardState::In(entered) | CardState::Twin(entered)) => Some(entered),
+            _ => None,
+        }
+    }
+
+    /// O que a pessoa vê dela. O toque só vale se isto não mudou.
+    pub(super) fn mark(&self) -> Mark {
+        Mark {
+            state: self.state.clone(),
+            copies: self.copies,
+            doubt: self.doubt.clone(),
         }
     }
 
@@ -136,7 +166,6 @@ impl Entry {
     fn ask_edition(&self) -> Question {
         Question {
             lang: Some(self.likely_lang()),
-            maybe_foil: self.read.maybe_foil,
             ..question(Asked::Edition, Vec::new())
         }
     }
@@ -165,16 +194,65 @@ impl Entry {
         self.writing.is_some()
     }
 
-    fn asks(&self) -> bool {
-        self.block.is_some() || self.question().is_some()
+    pub(super) fn asks(&self) -> bool {
+        self.block.is_some() || self.question().is_some() || self.asks_copies()
     }
 
-    /// Pergunta se é outra vez a vizinha?
-    fn may_repeat(&self) -> bool {
-        self.question().is_some_and(|question| {
-            let is_again = matches!(question.asked, Asked::Again { .. });
-            !question.is_first && (is_again || question.maybe_same || question.repeats > 0)
-        })
+    /// As impressões que ela é, ou pode ser: as lidas e a escolhida.
+    fn prints(&self) -> impl Iterator<Item = &Print> {
+        let state = match &self.state {
+            Some(CardState::Same(before)) => Some(&**before),
+            state => state.as_ref(),
+        };
+        let now = match state {
+            Some(CardState::In(entered) | CardState::Twin(entered)) => {
+                std::slice::from_ref(&entered.print)
+            }
+            Some(CardState::Ask(question)) => &question.prints,
+            _ => &[],
+        };
+        self.read.prints.iter().chain(now)
+    }
+
+    /// As duas podem ser a mesma carta? Pelo nome, se de uma delas não se sabem todas as impressões.
+    fn is_twin(&self, other: &Self) -> bool {
+        let is_vague = |entry: &Self| entry.read.has_more || entry.prints().next().is_none();
+        let has_print = self
+            .prints()
+            .any(|one| other.prints().any(|print| is_same_print(one, print)));
+        let has_name = self.name.is_some() && self.name == other.name;
+        has_print || has_name && (is_vague(self) || is_vague(other))
+    }
+
+    /// O que é dela, se a leva termina agora.
+    fn fate(&self) -> Fate {
+        let name = |name: &Option<String>| {
+            let unread = || "carta sem nome lido".to_owned();
+            name.clone().unwrap_or_else(unread)
+        };
+        let stored = self.stored.as_ref().filter(|_| self.stored_copies() > 0);
+        let is_open = self.lost.is_some() || self.is_writing();
+        let sent = [&self.lost, &self.writing].into_iter().flatten();
+        let sent = sent.filter(|card| card.copies > 0);
+        let mut names: Vec<_> = stored
+            .into_iter()
+            .chain(sent)
+            .map(|card| name(&card.name))
+            .collect();
+        names.dedup();
+        if is_open && !names.is_empty() {
+            return Fate::Unsure(names.join(" ou "));
+        }
+        let is_wanted = match &self.state {
+            None | Some(CardState::Ask(_) | CardState::Twin(_) | CardState::Unread) => true,
+            Some(CardState::In(_)) => self.copies > 0 && self.stored != self.wanted(),
+            Some(CardState::Same(_) | CardState::Out(_)) => false,
+        };
+        match stored {
+            Some(card) if self.stored != self.wanted() => Fate::Unchanged(name(&card.name)),
+            None if is_wanted => Fate::Out(name(&self.name)),
+            _ => Fate::Settled,
+        }
     }
 
     /// Falta algo que só a pessoa pode fazer?
@@ -182,9 +260,50 @@ impl Entry {
         self.asks() || self.error.is_some() || self.state == Some(CardState::Unread)
     }
 
+    /// O banco disse que a linha dela já não existe?
+    pub(super) fn has_no_line(&self) -> bool {
+        self.found == Some(Found::NoLine)
+    }
+
     /// Quantas cópias dela estão gravadas.
     fn stored_copies(&self) -> u32 {
-        self.stored.as_ref().map_or(0, |card| card.copies)
+        let stored = self.stored.as_ref().filter(|_| !self.has_no_line());
+        stored.map_or(0, |card| card.copies)
+    }
+
+    /// Ela tem, ou vai ter, uma cópia na coleção?
+    fn has_copy(&self) -> bool {
+        self.entered().is_some() && self.copies > 0 && !self.has_no_line()
+    }
+
+    /// Já se pediu ao banco que ela entrasse?
+    fn is_inside(&self) -> bool {
+        let sent = [&self.lost, &self.writing].into_iter().flatten();
+        self.stored_copies() > 0 || sent.into_iter().any(|card| card.copies > 0)
+    }
+
+    /// Outra pode ser a mesma que ela: tem cópia, ou ainda pode vir a ter.
+    fn is_kept(&self) -> bool {
+        let is_open = matches!(
+            self.state,
+            None | Some(CardState::Ask(_) | CardState::Twin(_))
+        );
+        is_open || self.has_copy()
+    }
+
+    /// Já se sabe que carta ela é? A que não se leu, e a que ainda pode mudar, não separam duas.
+    fn is_certain(&self) -> bool {
+        self.state.is_some() && !self.is_provisional && self.name.is_some()
+    }
+
+    /// Pergunta-se quantas cópias são?
+    fn asks_copies(&self) -> bool {
+        let is_open = self.block.is_none();
+        match self.state {
+            Some(CardState::Twin(_)) => is_open,
+            Some(CardState::In(_)) => is_open && !self.doubt.is_empty(),
+            _ => false,
+        }
     }
 
     /// O que houve com a gravação que falhou, sem o motivo.
@@ -211,15 +330,64 @@ impl Entry {
     }
 }
 
-/// As cartas de uma leva que já terminou, pelo que se sabe delas. Cada uma pelo nome, se se leu.
+/// As cartas de uma leva que já terminou, pelo que se sabe delas.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Unsaved<'a> {
+pub(super) struct Unsaved {
     /// Com certeza não estão na coleção.
-    pub(super) out: Vec<Option<&'a str>>,
+    pub(super) out: Vec<String>,
     /// O pedido ficou sem resposta: podem estar, ou não.
-    pub(super) unsure: Vec<Option<&'a str>>,
+    pub(super) unsure: Vec<String>,
     /// Estão, mas sem a última mudança.
-    pub(super) unchanged: Vec<Option<&'a str>>,
+    pub(super) unchanged: Vec<String>,
+}
+
+/// O que o banco tinha no lugar do que se esperava.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    /// Outra coisa, que é a que está na tela.
+    Other,
+    /// Nada: a linha dela já não existe.
+    NoLine,
+}
+
+/// Como a carta estava quando a pessoa a viu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Mark {
+    state: Option<CardState>,
+    copies: u32,
+    doubt: Vec<u64>,
+}
+
+/// As leituras de uma pergunta e, de cada uma, as outras que ela pode ser: é do que a pessoa fala
+/// ao responder.
+pub(super) type Seen = Vec<(u64, Vec<u64>)>;
+
+/// A pergunta de quantas cópias são: as leituras seguidas da mesma carta, juntas só na tela.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Copies {
+    pub(super) seen: Seen,
+    pub(super) entered: Entered,
+    /// Há outra na leva de que elas podem ser a volta?
+    pub(super) is_repeated: bool,
+    /// Alguma já está na coleção?
+    pub(super) is_inside: bool,
+}
+
+/// Os padrões novos, enquanto não se sabe se o banco os tem.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Saving {
+    Waiting,
+    /// A resposta não veio: falta reler a leva.
+    Unsure,
+}
+
+/// O que é de uma carta, se a leva termina agora. O nome é o da que está no banco, ou pode estar, e
+/// não o da que se pediu depois.
+enum Fate {
+    Settled,
+    Out(String),
+    Unsure(String),
+    Unchanged(String),
 }
 
 /// Terminar a leva, que é do banco: a tela pode fechar antes da resposta.
@@ -251,20 +419,16 @@ pub(crate) struct Batch {
     entries: Vec<Entry>,
     /// O fim que se pediu ao banco.
     end: Option<End>,
-    /// As que mudaram com a decisão de uma vizinha, e ainda não se gravaram.
-    freed: Vec<u64>,
+    /// Os padrões novos esperam o banco. Até se saber deles, valem os de antes, e nada se lê.
+    saving: Option<Saving>,
     /// O que espera a pessoa, na ordem em que se pergunta. A primeira está na tela, e só sai
     /// respondida ou deixada para depois.
     queue: Vec<u64>,
-    /// As leituras que só repetiram uma pergunta já feita, e a carta dela.
-    repeated: BTreeMap<u64, u64>,
+    /// As que mudaram e ainda não se mandaram ao banco.
+    touched: Vec<u64>,
 }
 
 impl Batch {
-    pub(super) fn id(&self) -> &str {
-        &self.id
-    }
-
     pub(super) fn turn(&self) -> u32 {
         self.turn
     }
@@ -281,20 +445,44 @@ impl Batch {
         self.is_place_lost = kept.is_place_lost;
         self.entries.sort_by_key(|entry| entry.no);
         self.queue.clear();
-        for at in 0..self.entries.len() {
-            self.enqueue(self.entries[at].no);
-            // A de antes pode não ter chegado ao banco, ou ser de outra edição. Quem recarrega não
-            // respondeu nada: ela segue como pergunta.
-            if self.make_first(at) {
-                self.freed.push(self.entries[at].no);
-            }
-        }
+        self.review();
         self.start_count();
     }
 
-    /// As que mudaram com uma vizinha, para gravar.
-    pub(super) fn take_freed(&mut self) -> Vec<u64> {
-        mem::take(&mut self.freed)
+    /// Manda os padrões novos ao banco. Devolve de que leva.
+    pub(super) fn begin_defaults(&mut self) -> String {
+        self.saving = Some(Saving::Waiting);
+        self.id.clone()
+    }
+
+    pub(super) fn is_saving_defaults(&self) -> bool {
+        self.saving == Some(Saving::Waiting)
+    }
+
+    /// Não se sabe que padrões o banco tem?
+    pub(super) fn is_unsure_of_defaults(&self) -> bool {
+        self.saving == Some(Saving::Unsure)
+    }
+
+    /// Dá para ler: os padrões são os do banco.
+    pub(super) fn can_start(&self) -> bool {
+        self.saving.is_none()
+    }
+
+    /// O banco disse de novo que leva está aberta, e com que padrões.
+    pub(super) fn reread(&mut self, kept: &KeptBatch) {
+        if !self.is_unsure_of_defaults() {
+            return;
+        }
+        self.saving = None;
+        if kept.id != self.id {
+            self.found_over();
+        } else if kept.is_place_lost {
+            self.defaults = kept.defaults.clone();
+            self.is_place_lost = true;
+        } else {
+            self.set_defaults(&kept.defaults);
+        }
     }
 
     pub(super) fn defaults(&self) -> &Defaults {
@@ -319,8 +507,8 @@ impl Batch {
     }
 
     /// O banco aceitou os padrões novos. Valem para as próximas e para o local das que ficaram sem
-    /// ele, que são as devolvidas.
-    pub(super) fn set_defaults(&mut self, defaults: &Defaults) -> Vec<u64> {
+    /// ele.
+    pub(super) fn set_defaults(&mut self, defaults: &Defaults) {
         self.defaults = defaults.clone();
         self.is_place_lost = false;
         let mut freed = Vec::new();
@@ -328,14 +516,15 @@ impl Batch {
             if entry.block == Some(Block::PlaceLost) {
                 entry.block = None;
                 entry.defaults.location.clone_from(&defaults.location);
-                if let Some(CardState::In(entered)) = &mut entry.state {
+                if let Some(CardState::In(entered) | CardState::Twin(entered)) = &mut entry.state {
                     entered.location.clone_from(&defaults.location);
                 }
                 freed.push(entry.no);
             }
         }
-        self.queue.retain(|no| !freed.contains(no));
-        freed
+        for no in freed {
+            self.changed(no);
+        }
     }
 
     /// A resposta do banco aos padrões desta leva: a de outra não toca nesta.
@@ -344,33 +533,31 @@ impl Batch {
         id: &str,
         defaults: &Defaults,
         answer: &Result<(), StoreError>,
-    ) -> Vec<u64> {
+    ) {
         if self.id != id {
-            return Vec::new();
+            return;
         }
+        self.saving = None;
         match answer {
-            Ok(()) => return self.set_defaults(defaults),
+            Ok(()) => self.set_defaults(defaults),
             Err(StoreError::Invalid(_)) => self.found_over(),
+            Err(error) if is_unsure(error) => self.saving = Some(Saving::Unsure),
             Err(_) => {}
         }
-        Vec::new()
     }
 
     /// O leitor vai contar do começo. A leva é a mesma.
     pub(super) fn start_count(&mut self) {
-        let seen = self.entries.last().map_or(0, |entry| entry.no);
-        let repeated = self.repeated.last_key_value().map_or(0, |(no, _)| *no);
-        self.base = seen.max(repeated);
+        self.base = self.entries.last().map_or(0, |entry| entry.no);
     }
 
-    /// Ninguém mais espera resposta. Devolve as que mudaram com isso.
-    pub(super) fn leave(&mut self) -> Vec<u64> {
+    /// Ninguém mais espera resposta.
+    pub(super) fn leave(&mut self) {
         let waiting = self.entries.iter().filter(|entry| entry.state.is_none());
         let waiting: Vec<u64> = waiting.map(|entry| entry.no).collect();
-        for no in &waiting {
-            self.give_up(*no);
+        for no in waiting {
+            self.give_up(no);
         }
-        waiting
     }
 
     /// Fica com o que se leu da carta: o nome vira pergunta de edição.
@@ -384,33 +571,80 @@ impl Batch {
             } else {
                 CardState::Unread
             });
-            self.enqueue(no);
+            self.changed(no);
         }
     }
 
-    fn enqueue(&mut self, no: u64) {
-        let asks = self.get(no).is_some_and(Entry::asks);
-        if !asks {
-            self.queue.retain(|queued| *queued != no);
-        } else if !self.queue.contains(&no) {
-            self.queue.push(no);
+    /// Esta mudou, seja por quem for: refaz a conta da leva inteira.
+    fn changed(&mut self, no: u64) {
+        self.touch(no);
+        self.review();
+    }
+
+    fn touch(&mut self, no: u64) {
+        if !self.touched.contains(&no) {
+            self.touched.push(no);
         }
+    }
+
+    /// As que mudaram, para gravar.
+    pub(super) fn take_touched(&mut self) -> Vec<u64> {
+        mem::take(&mut self.touched)
+    }
+
+    /// O que está em dúvida, e o que se pergunta, pelo que a leva é agora.
+    fn review(&mut self) {
+        // Da mais velha para a mais nova: a que volta a ser pergunta segura as que são a mesma dela.
+        for at in 0..self.entries.len() {
+            if !doubt::is_loose(&self.entries, at) {
+                continue;
+            }
+            let entry = &mut self.entries[at];
+            if let Some(CardState::Same(before)) = entry.state.take() {
+                entry.state = Some(*before);
+                entry.against.clear();
+                let no = entry.no;
+                self.touch(no);
+            }
+        }
+        let doubts = doubt::doubts(&self.entries);
+        for (at, doubt) in doubts.into_iter().enumerate() {
+            let entry = &mut self.entries[at];
+            entry.doubt = doubt;
+            if entry.doubt.is_empty() || entry.is_inside() {
+                continue;
+            }
+            // Ainda não entrou: só entra com a resposta.
+            if let Some(CardState::In(entered)) = &entry.state {
+                entry.state = Some(CardState::Twin(entered.clone()));
+                entry.copies = 0;
+                if entry.stored.is_none() && entry.lost.is_none() {
+                    entry.auto = None;
+                }
+                let no = entry.no;
+                self.touch(no);
+            }
+        }
+        let asking = self.entries.iter().filter(|entry| entry.asks());
+        let mut asking: Vec<_> = asking.map(|entry| entry.no).collect();
+        self.queue.retain(|no| asking.contains(no));
+        asking.retain(|no| !self.queue.contains(no));
+        self.queue.append(&mut asking);
     }
 
     pub(super) fn get(&self, no: u64) -> Option<&Entry> {
-        let at = self.entries.binary_search_by_key(&no, |entry| entry.no);
-        self.entries.get(at.ok()?)
+        self.entries.get(find(&self.entries, no).ok()?)
     }
 
     fn get_mut(&mut self, no: u64) -> Option<&mut Entry> {
-        let at = self.entries.binary_search_by_key(&no, |entry| entry.no);
-        self.entries.get_mut(at.ok()?)
+        let at = find(&self.entries, no).ok()?;
+        self.entries.get_mut(at)
     }
 
     /// A carta desta leitura, que pode ser mais velha que a da câmera.
     fn at(&mut self, reading: u64) -> usize {
         let no = self.base + reading;
-        match self.entries.binary_search_by_key(&no, |entry| entry.no) {
+        match find(&self.entries, no) {
             Ok(at) => at,
             Err(at) => {
                 let entry = Entry::new(no, self.defaults.clone());
@@ -431,8 +665,7 @@ impl Batch {
 
     pub(super) fn is_current(&self, reading: u64) -> bool {
         let no = self.base + reading;
-        let no = self.repeated.get(&no).unwrap_or(&no);
-        self.current().is_some_and(|entry| entry.no == *no)
+        self.current().is_some_and(|entry| entry.no == no)
     }
 
     /// A pergunta que está na tela.
@@ -440,8 +673,67 @@ impl Batch {
         self.queue.first().copied()
     }
 
+    /// As que se perguntam juntas contam uma vez.
     pub(super) fn question_count(&self) -> usize {
-        self.queue.len()
+        let queue = self.queue.iter();
+        queue
+            .filter(|no| self.group(**no).first() == Some(no))
+            .count()
+    }
+
+    /// As leituras que se respondem com esta: as da mesma carta, seguidas, de que se perguntam as
+    /// cópias. As outras se respondem sozinhas.
+    fn group(&self, no: u64) -> Vec<u64> {
+        let Ok(at) = find(&self.entries, no) else {
+            return Vec::new();
+        };
+        let me = &self.entries[at];
+        if !me.asks_copies() {
+            return vec![no];
+        }
+        let is_equal = |one: &Entry| one.card().zip(me.card()).is_some_and(is_equal);
+        let is_like = |one: &&Entry| one.asks_copies() && is_equal(one);
+        let is_there = |one: &&Entry| is_like(one) || !one.is_certain();
+        let before = self.entries[..at].iter().rev().take_while(is_there);
+        let after = self.entries[at + 1..].iter().take_while(is_there);
+        let others = before.chain(after).filter(is_like);
+        let mut nos: Vec<_> = others.map(|one| one.no).chain([no]).collect();
+        nos.sort_unstable();
+        nos
+    }
+
+    /// A pergunta de quantas cópias são, se é a desta.
+    pub(super) fn copies_asked(&self, no: u64) -> Option<Copies> {
+        let entry = self.get(no).filter(|entry| entry.asks_copies())?;
+        let nos = self.group(no);
+        let group = nos.iter().filter_map(|no| self.get(*no));
+        Some(Copies {
+            entered: entry.card()?.clone(),
+            is_repeated: group.clone().any(|one| {
+                let mut doubt = one.doubt.iter().filter(|other| !nos.contains(other));
+                doubt.any(|other| self.get(*other).is_some_and(Entry::is_kept))
+            }),
+            is_inside: group.clone().any(Entry::is_inside),
+            seen: self.seen(no),
+        })
+    }
+
+    fn seen(&self, no: u64) -> Seen {
+        let group = self.group(no).into_iter();
+        let group = group.filter_map(|no| Some((no, self.get(no)?.doubt.clone())));
+        group.collect()
+    }
+
+    /// Se esta, de que ainda não se sabe a edição, pode ser uma da leva outra vez, com quem ela se
+    /// compara.
+    pub(super) fn repeated(&self, no: u64) -> Option<Seen> {
+        self.same_as(no).map(|_| self.seen(no))
+    }
+
+    /// De qual da leva ela é a mesma, se a pessoa disser que é.
+    fn same_as(&self, no: u64) -> Option<u64> {
+        let mut doubt = self.get(no)?.doubt.iter().copied();
+        doubt.find(|other| self.get(*other).is_some_and(Entry::is_kept))
     }
 
     /// Quantas cartas pedem algo além de resposta: as que não se gravaram e as que não se leram.
@@ -454,16 +746,18 @@ impl Batch {
     /// Manda a pergunta para o fim da fila.
     pub(super) fn put_off(&mut self, no: u64) {
         if self.queue.contains(&no) {
-            self.queue.retain(|queued| *queued != no);
-            self.queue.push(no);
+            let group = self.group(no);
+            self.queue.retain(|queued| !group.contains(queued));
+            self.queue.extend(group);
         }
     }
 
     /// Traz a pergunta para a tela.
     pub(super) fn bring(&mut self, no: u64) {
         if self.queue.contains(&no) {
-            self.queue.retain(|queued| *queued != no);
-            self.queue.insert(0, no);
+            let group = self.group(no);
+            self.queue.retain(|queued| !group.contains(queued));
+            self.queue.splice(0..0, group);
         }
     }
 
@@ -529,6 +823,11 @@ impl Batch {
         self.is_ending() && self.end != Some(End::Waiting)
     }
 
+    /// Presa, com `true` se já se sabe que ela terminou. Uma resposta atrasada pode dizê-lo depois.
+    pub(super) fn stuck(&self) -> Option<bool> {
+        self.is_stuck().then(|| self.is_over())
+    }
+
     pub(super) fn is_asking_end(&self) -> bool {
         self.end == Some(End::Asking)
     }
@@ -543,20 +842,15 @@ impl Batch {
     }
 
     /// O que não chegou ao banco, ou pode não ter chegado.
-    pub(super) fn unsaved(&self) -> Unsaved<'_> {
+    pub(super) fn unsaved(&self) -> Unsaved {
         let mut unsaved = Unsaved::default();
-        let is_open = |entry: &&Entry| entry.state.is_none() || !entry.is_settled();
-        for entry in self.entries.iter().filter(is_open) {
-            let has_copies = entry.stored_copies() > 0;
-            let is_unanswered = entry.lost.is_some() || entry.is_writing();
-            let group = if is_unanswered && (has_copies || entry.entered().is_some()) {
-                &mut unsaved.unsure
-            } else if has_copies {
-                &mut unsaved.unchanged
-            } else {
-                &mut unsaved.out
-            };
-            group.push(entry.name.as_deref());
+        for entry in &self.entries {
+            match entry.fate() {
+                Fate::Settled => {}
+                Fate::Out(name) => unsaved.out.push(name),
+                Fate::Unsure(name) => unsaved.unsure.push(name),
+                Fate::Unchanged(name) => unsaved.unchanged.push(name),
+            }
         }
         unsaved
     }
@@ -573,9 +867,30 @@ impl Batch {
         self.end.take_if(|end| matches!(end, End::Failed(_)));
     }
 
+    /// As que entraram mais de uma vez na leva, com o total de cópias de cada uma.
+    pub(super) fn many(&self) -> Vec<(&Print, u32)> {
+        let mut many: Vec<(&Print, u32, u32)> = Vec::new();
+        for entry in self.entries.iter().filter(|entry| entry.has_copy()) {
+            let Some(entered) = entry.entered() else {
+                continue;
+            };
+            let mut known = many.iter_mut();
+            match known.find(|(print, ..)| is_same_print(print, &entered.print)) {
+                Some((_, copies, times)) => {
+                    *copies += entry.copies;
+                    *times += 1;
+                }
+                None => many.push((&entered.print, entry.copies, 1)),
+            }
+        }
+        let many = many.into_iter().filter(|(.., times)| *times > 1);
+        many.map(|(print, copies, _)| (print, copies)).collect()
+    }
+
     /// A resposta do fim desta leva. Diz se ela terminou: a de outra não toca nesta.
     pub(super) fn ended(&mut self, id: &str, answer: Result<(), StoreError>) -> bool {
-        if self.id != id || !self.is_ending() {
+        // De uma leva que já se sabe terminada não se volta.
+        if self.id != id || !self.is_ending() || self.is_over() {
             return false;
         }
         match answer {
@@ -589,57 +904,69 @@ impl Batch {
         !self.is_loaded()
     }
 
-    /// O leitor conta do 1, e a leitura que só repetiu uma pergunta já está nela.
-    fn is_news(&self, reading: u64) -> bool {
-        reading > 0 && !self.repeated.contains_key(&(self.base + reading))
-    }
-
-    pub(super) fn named(&mut self, reading: u64, name: String) -> Option<u64> {
-        if !self.is_news(reading) {
-            return None;
+    pub(super) fn named(&mut self, reading: u64, name: String) {
+        // O leitor conta do 1.
+        if reading == 0 {
+            return;
         }
         let at = self.at(reading);
         let entry = &mut self.entries[at];
         let is_open = entry.state.is_none() || entry.is_provisional;
         if !is_open || entry.name.is_some() {
-            return None;
+            return;
         }
         entry.name = Some(name);
         // A que saiu sem nada lido: agora falta só a edição.
+        let no = entry.no;
         if entry.state.take().is_some() {
-            let no = entry.no;
             self.give_up(no);
-            return Some(no);
+        } else {
+            self.changed(no);
         }
-        None
     }
 
-    /// Devolve o número da carta, se isto mudou algo nela.
-    pub(super) fn gone(&mut self, reading: u64) -> Option<u64> {
-        if !self.is_news(reading) {
-            return None;
+    /// A câmera não ficou vazia desde aquela leitura. Só vale antes da decisão desta.
+    pub(super) fn unbroken(&mut self, reading: u64, from: u64) {
+        if from == 0 || from > reading {
+            return;
         }
-        let no = self.base + reading;
-        self.get(no).filter(|entry| entry.state.is_none())?;
-        self.give_up(no);
-        Some(no)
-    }
-
-    /// A resposta final. Devolve o número da carta que mudou: a que já se resolveu não muda por
-    /// uma resposta repetida, e a pergunta que a pessoa pode estar lendo também não.
-    pub(super) fn decide(&mut self, reading: u64, decision: Decision) -> Option<u64> {
-        if !decision.is_final || !self.is_news(reading) {
-            return None;
-        }
+        let from = self.base + from;
         let at = self.at(reading);
+        let entry = &mut self.entries[at];
+        if entry.state.is_none() || entry.is_provisional {
+            entry.read.unbroken_from = Some(from);
+            let no = entry.no;
+            self.changed(no);
+        }
+    }
+
+    /// A carta saiu. Mesmo sem nada lido, ela fica na leva.
+    pub(super) fn gone(&mut self, reading: u64) {
+        if reading > 0 {
+            let at = self.at(reading);
+            self.give_up(self.entries[at].no);
+        }
+    }
+
+    /// A resposta final. A que já se resolveu não muda por uma resposta repetida, e a pergunta que a
+    /// pessoa pode estar lendo também não.
+    pub(super) fn decide(&mut self, reading: u64, decision: Decision) {
+        if reading == 0 {
+            return;
+        }
+        // A provisória só diz que há uma carta ali.
+        let at = self.at(reading);
+        if !decision.is_final {
+            return;
+        }
         let entry = &mut self.entries[at];
         let is_open = matches!(entry.state, None | Some(CardState::Unread)) || entry.is_provisional;
         if !is_open {
-            return None;
+            return;
         }
         let read = ReadMarks {
-            lang: decision.lang.as_ref().map(|read| read.lang.clone()),
-            maybe_foil: decision.maybe_foil,
+            unbroken_from: entry.read.unbroken_from,
+            ..marks(&decision)
         };
         let is_same_read = entry.read == read;
         entry.read = read;
@@ -653,137 +980,19 @@ impl Batch {
             // Do nome se sabe: falta só a edição.
             state = CardState::Ask(entry.ask_edition());
         }
-        let no = entry.no;
         let is_unread = state == CardState::Unread && entry.state == Some(CardState::Unread);
         if is_unread && is_same_read {
-            return None;
-        }
-        if let Some(twin) = self.compare(at, name.as_deref(), &mut state) {
-            // A pergunta da vizinha já é esta.
-            self.entries.remove(at);
-            self.queue.retain(|queued| *queued != no);
-            self.repeated.insert(no, twin);
-            return Some(twin);
-        }
-        let entry = &mut self.entries[at];
-        entry.is_provisional = false;
-        entry.name = name;
-        if let CardState::In(entered) = &state {
-            entry.copies = 1;
-            entry.auto = Some(entered.clone());
-        }
-        entry.state = Some(state);
-        self.enqueue(no);
-        self.free_next(at);
-        Some(no)
-    }
-
-    /// Compara a carta com a que passou logo antes e a que passou logo depois. A certa que pode ser
-    /// uma delas vira pergunta. A devolvida é a de antes que já faz essa mesma pergunta.
-    fn compare(&mut self, at: usize, name: Option<&str>, state: &mut CardState) -> Option<u64> {
-        match state {
-            CardState::In(new) => {
-                if !self.has_host(at, name, Some(&new.print)) {
-                    return None;
-                }
-                // A que o banco já pode ter como pergunta, e a que está aberta na tela, seguem por
-                // si.
-                let entry = &self.entries[at];
-                let is_free = entry.stored.is_none()
-                    && entry.lost.is_none()
-                    && !entry.is_writing()
-                    && !entry.is_provisional;
-                let before = self.entries[..at].iter().rev().find(|one| is_seen(one));
-                if let Some(other) = before.filter(|other| is_free && is_repeat(other, new)) {
-                    let twin = other.no;
-                    if let Some(CardState::Ask(old)) = self
-                        .get_mut(twin)
-                        .map(|one| &mut one.state)
-                        .and_then(Option::as_mut)
-                        && let Asked::Again { times } = &mut old.asked
-                    {
-                        *times += 1;
-                    }
-                    return Some(twin);
-                }
-                *state = again(new);
-            }
-            CardState::Ask(new) => new.maybe_same = self.has_host(at, name, None),
-            _ => {}
-        }
-        None
-    }
-
-    /// Entre as vizinhas iguais a esta há uma que entrou, ou que ainda diz a edição dela? Sem essa,
-    /// esta é a primeira, e não se pergunta se é outra vez a mesma.
-    fn has_host(&self, at: usize, name: Option<&str>, print: Option<&Print>) -> bool {
-        let is_twin = |other: &&Entry| {
-            let is_named = name.is_some() && other.name.as_deref() == name;
-            let old = match &other.state {
-                Some(CardState::In(old)) => &old.print,
-                Some(CardState::Ask(old)) if matches!(old.asked, Asked::Again { .. }) => {
-                    &old.prints[0]
-                }
-                Some(CardState::Ask(_)) | None => return is_named,
-                Some(_) => return false,
-            };
-            print.map_or(is_named, |print| is_same_print(old, print))
-        };
-        let (before, after) = (&self.entries[..at], &self.entries[at + 1..]);
-        let before = before.iter().rev().filter(|one| is_seen(one));
-        let after = after.iter().filter(|one| is_seen(one));
-        before.take_while(is_twin).any(|other| !other.may_repeat())
-            // A de depois que ainda se lê é que se compara com esta.
-            || after
-                .take_while(is_twin)
-                .any(|other| other.state.is_some() && !other.may_repeat())
-    }
-
-    /// O mesmo, com o que ela já é.
-    fn keeps_host(&self, at: usize) -> bool {
-        let entry = &self.entries[at];
-        let again = entry.question();
-        let again = again.filter(|question| matches!(question.asked, Asked::Again { .. }));
-        let print = again.and_then(|question| question.prints.first());
-        self.has_host(at, entry.name.as_deref(), print)
-    }
-
-    /// A carta mudou: a de depois, que perguntava se era ela outra vez, pode ter ficado sem ela.
-    fn free_next(&mut self, at: usize) {
-        let next = self.entries[at + 1..].iter().position(is_seen);
-        if let Some(next) = next {
-            self.free(at + 1 + next);
-        }
-    }
-
-    /// Se esta pergunta por repetição, e não há mais de quem, é a primeira. Diz se mudou.
-    fn make_first(&mut self, at: usize) -> bool {
-        if !self.entries[at].may_repeat() || self.keeps_host(at) {
-            return false;
-        }
-        let Some(CardState::Ask(question)) = &mut self.entries[at].state else {
-            return false;
-        };
-        question.maybe_same = false;
-        question.is_first = true;
-        true
-    }
-
-    /// O mesmo, com a vizinha que mudou agora: a que só esperava por ela entra.
-    fn free(&mut self, at: usize) {
-        if !self.make_first(at) {
             return;
         }
-        let entry = &self.entries[at];
         let no = entry.no;
-        let asked = entry.question().map(|question| &question.asked);
-        if asked == Some(&Asked::Again { times: 1 }) {
-            self.count_again(no, 1);
-            if let Some(entry) = self.get_mut(no) {
-                entry.auto = entry.entered().cloned().map(Box::new);
-            }
+        entry.is_provisional = false;
+        entry.name = name;
+        entry.state = Some(state);
+        if let Some(entered) = entry.entered().cloned() {
+            entry.copies = 1;
+            entry.auto = Some(Box::new(entered));
         }
-        self.freed.push(no);
+        self.changed(no);
     }
 
     pub(super) fn add_one(&mut self, no: u64) {
@@ -791,13 +1000,20 @@ impl Batch {
             && entry.entered().is_some()
         {
             entry.copies = (entry.copies + 1).min(MAX_QUANTITY);
+            self.changed(no);
         }
     }
 
     pub(super) fn undo(&mut self, no: u64) {
         if let Some(entry) = self.get_mut(no) {
             entry.copies = 0;
+            self.changed(no);
         }
+    }
+
+    /// Manda de novo o que não se gravou.
+    pub(super) fn retry(&mut self, no: u64) {
+        self.touch(no);
     }
 
     /// Põe de volta a que se desfez, com uma cópia.
@@ -807,129 +1023,92 @@ impl Batch {
             && entry.copies == 0
         {
             entry.copies = 1;
+            self.changed(no);
         }
     }
 
-    /// A pessoa abriu as edições, ou a busca, por cima da pergunta desta carta.
-    pub(super) fn open_editions(&mut self, no: u64) {
-        if let Some(entry) = self.get_mut(no) {
-            entry.opened = Some(entry.may_repeat());
-        }
-    }
-
-    /// Ela escolheu ali. Se só depois de abrir se soube que podia ser a mesma, falta perguntar.
-    pub(super) fn recall(&mut self, no: u64) {
-        if let Some(entry) = self.get_mut(no)
-            && entry.opened.take() == Some(false)
-            && let Some(CardState::Ask(question)) = &mut entry.state
-            && question.maybe_same
-        {
-            question.repeats = 1;
-        }
-    }
-
-    /// Corrigir para esta edição deixa em dúvida o acabamento: o de agora não existe nela, ou ela
-    /// não saiu comum e tem mais de um.
+    /// Falta dizer o acabamento da edição para a qual se corrige? Vale a regra da busca e, se era
+    /// outra edição da mesma carta, não se troca calado um acabamento que a nova não tem.
     pub(super) fn needs_finish(&self, no: u64, entered: &Entered) -> bool {
-        let Some(entry) = self.get(no) else {
-            return false;
-        };
-        let has = finishes(&entered.print);
-        entry.entered().is_some_and(|old| {
-            let is_sure = is_sure(&entered.print, &entry.defaults, false);
-            if old.print.name != entered.print.name {
-                // O de outra carta não diz nada desta.
-                return !is_sure;
-            }
-            let is_vague = !has.contains(&CardFinish::Nonfoil) && !is_sure;
-            has.len() > 1 && (!has.contains(&old.finish) || is_vague)
+        self.get(no).is_some_and(|entry| {
+            let is_sure = is_sure(&entered.print, &entry.defaults, entry.read.maybe_foil);
+            let has = finishes(&entered.print);
+            entry.card().is_some_and(|old| {
+                let is_same_card = old.print.name == entered.print.name;
+                !is_sure || is_same_card && has.len() > 1 && !has.contains(&old.finish)
+            })
         })
     }
 
-    /// A pessoa escolheu a edição: responde à pergunta, ou corrige a que já entrou, com as mesmas
-    /// cópias. `is_finish_said`: foi o acabamento que ela disse, e não só a edição.
-    pub(super) fn pick(&mut self, no: u64, entered: Entered, is_finish_said: bool) {
-        let at = self.entries.binary_search_by_key(&no, |entry| entry.no);
-        let Ok(at) = at else {
-            return;
-        };
-        let name = &entered.print.name;
-        let has_host = self.has_host(at, Some(name), None);
-        let entry = &mut self.entries[at];
-        entry.is_provisional = false;
-        let before = entry.name.replace(name.clone());
-        let is_other = before.is_some() && before != entry.name;
-        // A que não se leu, achada pela busca, responde às mesmas perguntas.
-        let old = match &entry.state {
-            Some(CardState::Ask(old)) => Some(old.clone()),
-            Some(CardState::In(_)) => None,
-            _ => Some(entry.ask_edition()),
-        };
-        entry.state = Some(if let Some(old) = old {
-            let repeats = match old.asked {
-                Asked::Again { times } => times,
-                // A pergunta do acabamento não diz que pode ser a mesma.
-                Asked::Finish if old.maybe_same => old.repeats.max(1),
-                _ => old.repeats,
-            };
-            let is_open =
-                !is_finish_said && !is_sure(&entered.print, &entry.defaults, old.maybe_foil);
-            // A edição foi escolhida, e das cópias ainda não se perguntou.
-            let is_counted = repeats == 0 || repeats == 1 && !has_host;
-            if is_open || !is_counted {
-                CardState::Ask(Question {
-                    asked: if is_open {
-                        // Falta a outra metade: a estrela lida não se cala.
-                        Asked::Finish
-                    } else {
-                        Asked::Again { times: repeats }
-                    },
-                    finish: (!is_open).then_some(entered.finish),
-                    prints: vec![entered.print],
-                    lang: entered.lang,
-                    maybe_same: false,
-                    repeats: if is_open { repeats } else { 0 },
-                    is_first: repeats > 0 && !has_host,
-                    ..old
-                })
-            } else {
-                entry.copies = 1;
-                CardState::In(Box::new(entered))
-            }
-        } else {
-            CardState::In(Box::new(entered))
-        });
-        self.enqueue(no);
-        if is_other {
-            // Dos dois lados pode haver quem perguntasse por ela.
-            let last = self.entries[..at].iter().rposition(is_seen);
-            if let Some(last) = last.filter(|last| self.entries[*last].name == before) {
-                self.free(last);
-            }
-            self.free_next(at);
-        }
-    }
-
-    /// Quantas das vezes em que a vizinha foi vista de novo eram outra cópia.
-    pub(super) fn count_again(&mut self, no: u64, copies: u32) {
+    /// A pessoa escolheu a edição, ou só o acabamento: responde à pergunta, ou corrige a que já se
+    /// sabia qual era, com as mesmas cópias. Não diz quantas são.
+    pub(super) fn pick(&mut self, no: u64, entered: Entered, is_finish: bool) {
         let Some(entry) = self.get_mut(no) else {
             return;
         };
-        let entered = entry.question().and_then(|question| {
-            let is_again = matches!(question.asked, Asked::Again { .. });
-            is_again.then(|| entry.choices(question).into_iter().next())?
-        });
-        let Some(entered) = entered else {
-            return;
-        };
+        let is_sure = is_sure(&entered.print, &entry.defaults, entry.read.maybe_foil);
         entry.is_provisional = false;
-        entry.copies = copies;
-        entry.state = Some(if copies == 0 {
-            CardState::Out(Out::Same)
-        } else {
-            CardState::In(Box::new(entered))
+        entry.name = Some(entered.print.name.clone());
+        if entry.card().is_none() {
+            // A que era a mesma de outra, e já não é: as cópias se perguntam de novo.
+            entry.against.clear();
+        }
+        entry.state = Some(match entry.state {
+            Some(CardState::Twin(_)) => CardState::Twin(Box::new(entered)),
+            Some(CardState::In(_)) => CardState::In(Box::new(entered)),
+            _ if is_sure || is_finish => {
+                entry.copies = 1;
+                CardState::In(Box::new(entered))
+            }
+            _ => CardState::Ask(Question {
+                asked: Asked::Finish,
+                prints: vec![entered.print],
+                ..entry.ask_edition()
+            }),
         });
-        self.enqueue(no);
+        self.changed(no);
+    }
+
+    /// Quantas destas leituras são outra cópia. As demais são a mesma de uma que já está na leva ou,
+    /// sem ela, ficam de fora. Só vale se nada mudou no que a pessoa via.
+    pub(super) fn count_copies(&mut self, seen: &Seen, copies: u32) {
+        let is_seen = seen.first().is_some_and(|(no, _)| self.seen(*no) == *seen);
+        if !is_seen {
+            return;
+        }
+        for (at, (no, _)) in (0..).zip(seen) {
+            let same = self.same_as(*no);
+            let Some(entry) = self.get_mut(*no) else {
+                continue;
+            };
+            entry.is_provisional = false;
+            let Some(state) = entry.state.take() else {
+                continue;
+            };
+            let doubt = mem::take(&mut entry.doubt);
+            entry.state = Some(match (state, same) {
+                (CardState::Twin(entered) | CardState::In(entered), _) if at < copies => {
+                    entry.copies = entry.copies.max(1);
+                    entry.against.extend(doubt);
+                    CardState::In(entered)
+                }
+                (CardState::In(entered), Some(of)) => {
+                    entry.copies = 0;
+                    entry.against = vec![of];
+                    CardState::Same(Box::new(CardState::Twin(entered)))
+                }
+                (state, Some(of)) => {
+                    entry.against = vec![of];
+                    CardState::Same(Box::new(state))
+                }
+                (_, None) => {
+                    entry.copies = 0;
+                    CardState::Out(Out::Dropped)
+                }
+            });
+            self.touch(*no);
+        }
+        self.review();
     }
 
     /// Deixa de fora a que não entrou.
@@ -939,8 +1118,8 @@ impl Batch {
         {
             entry.is_provisional = false;
             entry.state = Some(CardState::Out(why));
+            self.changed(no);
         }
-        self.enqueue(no);
     }
 
     /// A resposta a quem mexeu na linha da coleção: tirar assim mesmo, ou deixar como está.
@@ -952,8 +1131,8 @@ impl Batch {
             if !take_anyway && let Some(stored) = entry.stored.clone() {
                 entry.show(stored);
             }
+            self.changed(no);
         }
-        self.enqueue(no);
     }
 
     /// O pedido que falta mandar desta carta. Um por vez: o que mudar no meio vai no seguinte.
@@ -971,7 +1150,9 @@ impl Batch {
         }
         let card = entry.wanted()?;
         entry.writing = Some(card.clone());
-        entry.was_outdated = false;
+        if entry.was_outdated() {
+            entry.found = None;
+        }
         Some(Keep {
             batch,
             no,
@@ -994,6 +1175,7 @@ impl Batch {
                 entry.rev = rev;
                 entry.stored = Some(sent);
                 entry.lost = None;
+                entry.found = None;
                 !entry.is_settled()
             }
             Ok(Kept::Outdated(kept)) => {
@@ -1005,7 +1187,7 @@ impl Batch {
                     !entry.is_settled()
                 } else {
                     entry.take(*kept);
-                    entry.was_outdated = true;
+                    entry.found = Some(Found::Other);
                     false
                 }
             }
@@ -1022,6 +1204,7 @@ impl Batch {
             Ok(Kept::LineGone) => {
                 entry.lost = None;
                 entry.block = Some(Block::Gone);
+                entry.found = Some(Found::NoLine);
                 false
             }
             Ok(Kept::Closed) => {
@@ -1039,8 +1222,17 @@ impl Batch {
                 false
             }
         };
-        self.enqueue(no);
+        self.review();
         has_more
+    }
+}
+
+/// O que se responde a quantas cópias são. Nenhuma está sempre entre elas.
+pub(super) fn copy_counts(times: u32) -> Vec<u32> {
+    if times == 1 {
+        vec![1, 0]
+    } else {
+        (0..=times).collect()
     }
 }
 
@@ -1049,51 +1241,42 @@ fn question(asked: Asked, prints: Vec<Print>) -> Question {
         asked,
         prints,
         lang: None,
-        maybe_foil: false,
-        maybe_same: false,
-        finish: None,
-        repeats: 0,
-        is_first: false,
+    }
+}
+
+/// O que se guarda da leitura, seja qual for a resposta.
+fn marks(decision: &Decision) -> ReadMarks {
+    let (prints, has_more) = match &decision.outcome {
+        Outcome::Enter(print) => (vec![(**print).clone()], false),
+        Outcome::AskPrint { prints, has_more } => (prints.clone(), *has_more),
+        Outcome::AskFinish { prints } => (prints.to_vec(), false),
+        _ => (Vec::new(), false),
+    };
+    ReadMarks {
+        lang: decision.lang.as_ref().map(|read| read.lang.clone()),
+        maybe_foil: decision.maybe_foil,
+        prints,
+        has_more,
+        unbroken_from: None,
     }
 }
 
 fn is_same_print(one: &Print, other: &Print) -> bool {
-    (&one.set, &one.number) == (&other.set, &other.number)
+    (&one.name, &one.set, &one.number) == (&other.name, &other.set, &other.number)
 }
 
-/// A que nem o nome se leu pode ter sido a mão na frente, e não separa duas. A que era a mesma
-/// também não.
-fn is_seen(entry: &Entry) -> bool {
-    entry.name.is_some() && entry.state != Some(CardState::Out(Out::Same))
+fn find(entries: &[Entry], no: u64) -> Result<usize, usize> {
+    entries.binary_search_by_key(&no, |entry| entry.no)
 }
 
-/// A resposta dela vale para as duas: têm de entrar iguais.
-fn is_repeat(other: &Entry, new: &Entered) -> bool {
-    let question = other.question();
-    let old = question.filter(|old| matches!(old.asked, Asked::Again { .. }));
-    let old = old.and_then(|old| other.choices(old).into_iter().next());
-    old.is_some_and(|old| is_equal(&old, new))
-}
-
-/// As duas entram na mesma linha da coleção? O idioma que não se leu é o inglês.
-fn is_equal(one: &Entered, other: &Entered) -> bool {
-    let lang = |entered: &Entered| entered.lang.clone().unwrap_or_else(|| ENGLISH.to_owned());
-    let kept = |entered: &Entered| {
-        (
-            entered.finish,
-            entered.condition,
-            entered.proxy,
-            entered.location.clone(),
-        )
+/// Vão para a mesma linha da coleção? Sem o idioma lido, vale o inglês, que é o que entraria.
+fn is_equal((one, other): (&Entered, &Entered)) -> bool {
+    let line = |one: &Entered| {
+        let lang = one.lang.as_deref().unwrap_or(ENGLISH).to_owned();
+        let place = one.location.clone();
+        (lang, one.finish, one.condition, one.proxy, place)
     };
-    is_same_print(&one.print, &other.print) && lang(one) == lang(other) && kept(one) == kept(other)
-}
-
-fn again(entered: &Entered) -> CardState {
-    let mut question = question(Asked::Again { times: 1 }, vec![entered.print.clone()]);
-    question.lang.clone_from(&entered.lang);
-    question.finish = Some(entered.finish);
-    CardState::Ask(question)
+    is_same_print(&one.print, &other.print) && line(one) == line(other)
 }
 
 /// Em que acabamentos a impressão saiu. Sem saber, só comum.
@@ -1122,11 +1305,14 @@ fn likely(print: &Print, defaults: &Defaults) -> CardFinish {
     }
 }
 
-/// Dá para gravar o acabamento sem perguntar? Com a estrela lida, a comum não é certa.
+/// Dá para gravar o acabamento sem perguntar? Com a estrela lida, a comum não é certa, nem qual dos
+/// brilhantes ela é.
 fn is_sure(print: &Print, defaults: &Defaults, maybe_foil: bool) -> bool {
     let finishes = finishes(print);
     let is_wanted = defaults.finish.is_some_and(|wanted| {
-        finishes.contains(&wanted) && !(maybe_foil && wanted == CardFinish::Nonfoil)
+        let shiny = finishes.iter().filter(|one| **one != CardFinish::Nonfoil);
+        let is_clear = !maybe_foil || wanted != CardFinish::Nonfoil && shiny.count() == 1;
+        finishes.contains(&wanted) && is_clear
     });
     finishes.len() == 1 || is_wanted
 }
@@ -1182,10 +1368,7 @@ pub(super) fn choices(question: &Question, defaults: &Defaults) -> Vec<Entered> 
         return each.collect();
     }
     prints
-        .map(|print| {
-            let finish = question.finish;
-            entered(print, finish.unwrap_or_else(|| likely(print, defaults)))
-        })
+        .map(|print| entered(print, likely(print, defaults)))
         .collect()
 }
 
@@ -1203,7 +1386,6 @@ fn judge(decision: Decision, defaults: &Defaults) -> (Option<String>, CardState)
     let ask = |asked, prints| {
         CardState::Ask(Question {
             lang: lang.clone(),
-            maybe_foil,
             ..question(asked, prints)
         })
     };
