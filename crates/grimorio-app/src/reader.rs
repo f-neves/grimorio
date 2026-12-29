@@ -161,7 +161,7 @@ impl Reader {
             })),
             Heard::Stopped(why) => return self.stop(why),
             // A marca de proxy ainda não tem lugar na tela, e os números são da tela de medida.
-            Heard::Proxy { .. } | Heard::Measure(_) => return,
+            Heard::Proxy { .. } | Heard::Took { .. } | Heard::Measure(_) => return,
         };
         self.tell(event);
     }

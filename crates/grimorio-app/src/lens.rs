@@ -12,7 +12,6 @@ use std::thread;
 use std::time::SystemTime;
 
 use grimorio_core::scan::{CardNo, Limits, ScanIndex};
-use grimorio_core::storage::StoreError;
 use grimorio_frame::set_eye;
 use grimorio_store::{PrintFile, PrintFolder};
 use serde::de::DeserializeOwned;
