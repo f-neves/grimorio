@@ -228,6 +228,8 @@ const CASES = {
     await t.find('Sol Ring');
     await t.set('banco-antes', 'Sol Ring:3');
     await t.add(1);
+    await t.said('Sol Ring: não entrou nenhuma, e 1 ficou de fora. O limite é 4.');
+    await t.leaveSearch();
     await t.notice('Nem tudo entrou em "Burn", por causa do limite de cópias do formato. | Sol Ring: não entrou nenhuma, e 1 ficou de fora. O limite é 4.');
     await t.is('quatro', `ui.text(ui.row('Sol Ring').querySelector('.card-quantity'))`, '4');
   },
@@ -392,6 +394,11 @@ const CASES = {
     await t.is('a pergunta', 'ui.question()', 'Das cartas da lista, nenhuma cópia sai do deck e 1 cópia entra. Pelo limite de cópias, 3 cópias ficam de fora. As cartas que não estão na lista ficam como estão.');
     await t.press('Cancelar');
     await t.is('só a conferência', `Boolean(ui.button('Trocar'))`, false);
+    // Sem formato só vale o limite escrito na própria carta.
+    const free = await open('exemplo-6');
+    await free.paste('9 Seven Dwarves\n4 Shock');
+    await free.press('Deixar com a quantidade da lista');
+    await free.is('sem formato', 'ui.question()', 'Das cartas da lista, nenhuma cópia sai do deck e 11 cópias entram. Pelo limite de cópias, 2 cópias ficam de fora. As cartas que não estão na lista ficam como estão.');
     const other = await open(COMMANDER);
     await other.paste(`3 ${BOLT}\n4 Shock`);
     await other.press('Deixar com a quantidade da lista');
