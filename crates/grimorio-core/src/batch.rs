@@ -49,6 +49,7 @@ pub struct BatchRead {
     pub cards: Vec<BatchCard>,
     /// As cartas com cópias cuja linha não existe mais, pelo `no`, na ordem: as que [`Kept::LineGone`]
     /// recusaria. A linha que se juntou a outra não sumiu.
+    #[serde(default)]
     pub gone: Vec<u32>,
 }
 
