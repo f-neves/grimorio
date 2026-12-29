@@ -513,14 +513,7 @@ fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
         // A tela só olha se veio: a coleção de mentira não muda.
         written: has_written.then(Box::default),
     };
-    let is_done = |old: &&BatchCard| {
-        old.step == ask.step
-            && old.name == ask.name
-            && old.reading == ask.reading
-            && old.entry == ask.entry
-            && old.copies == ask.copies
-    };
-    if let Some(old) = old.as_ref().filter(is_done) {
+    if let Some(old) = old.as_ref().filter(|old| old.is_done(&ask)) {
         return Ok(done(old.clone(), false));
     }
     if old.as_ref().map(|old| old.rev) != ask.seen {

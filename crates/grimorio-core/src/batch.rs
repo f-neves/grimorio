@@ -286,8 +286,9 @@ pub struct BatchAsk {
     /// pergunta mostrou. Se já não é assim, ela se repete. Vale só para este pedido.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub take_anyway: Option<LineSeen>,
-    /// "Pôr de volta": a carta sem cópias volta como diz a [`BatchCard::was`], e `entry` não conta.
-    /// Sem ela, vale `entry`.
+    /// A pessoa não escolheu nada na carta desfeita, e `entry` não conta: com cópias, é o "Pôr de
+    /// volta", e ela vem como diz a [`BatchCard::was`]. Falso, `entry` é a última escolha dela, ainda
+    /// que igual à que a leva já tinha. Só vale na carta que perdeu as cópias.
     #[serde(default)]
     pub as_it_was: bool,
 }
@@ -378,13 +379,32 @@ impl BatchCard {
     /// A `entry` que o pedido quer mesmo. A que volta como estava traz a da linha, e a que já voltou
     /// fica com a que tem.
     pub fn wanted(&self, ask: &BatchAsk) -> Option<BatchEntry> {
-        let own = if self.copies > 0 {
+        let own = if self.copies > 0 || ask.copies == 0 {
             self.entry.as_ref()
         } else {
             self.was.as_ref().map(|was| &was.entry)
         };
-        let own = own.filter(|_| ask.as_it_was && ask.copies > 0);
+        let own = own.filter(|_| ask.as_it_was);
         own.or(ask.entry.as_ref()).cloned()
+    }
+
+    /// A carta já está como o pedido diz?
+    pub fn is_done(&self, ask: &BatchAsk) -> bool {
+        // Na desfeita, a pessoa pode escolher justo o que a leva já tinha, contra o que a linha
+        // dizia. O pedido de desfazer que se repete traz a `rev` de antes.
+        let is_choice = ask.copies == 0
+            && !ask.as_it_was
+            && ask.seen == Some(self.rev)
+            && self
+                .was
+                .as_ref()
+                .is_some_and(|was| Some(&was.entry) != ask.entry.as_ref());
+        !is_choice
+            && self.step == ask.step
+            && self.name == ask.name
+            && self.reading == ask.reading
+            && self.entry == ask.entry
+            && self.copies == ask.copies
     }
 
     /// `was` depois deste pedido, que não tirou cópias, e `told`. `entry` é a [`Self::wanted`].
@@ -394,14 +414,13 @@ impl BatchCard {
         entry: Option<&BatchEntry>,
     ) -> (Option<LineWas>, Option<BatchEntry>) {
         let told = self.told().zip(entry);
-        let has_choice = entry != self.entry.as_ref();
         let Some(was) = &self.was else {
             let before = self.entry.as_ref();
             let told = told.zip(before).filter(|_| self.told.is_some());
             let told = told.map(|((told, now), before)| told.changed(before, now));
             return (None, told.filter(|told| Some(told) != entry));
         };
-        if ask.copies == 0 && !has_choice {
+        if ask.copies == 0 && ask.as_it_was {
             return (Some(was.clone()), self.told.clone());
         }
         let told = told.map(|(told, now)| told.changed(&was.entry, now));

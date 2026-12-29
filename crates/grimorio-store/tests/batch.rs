@@ -817,7 +817,9 @@ fn the_last_choice_wins_over_the_line(file: &File) {
     // O mesmo pedido, com outra leitura, não perde a linha.
     let mut asked = ask(1, Some(3), 0, original.clone());
     asked.reading.against = vec![7];
+    asked.as_it_was = true;
     assert_eq!(keep(&mut store, &asked).was, card.was);
+    assert!(!card.was.as_ref().unwrap().entry.proxy);
     keep(&mut store, &back(1, 4, original.clone()));
     let line = only(&store);
     assert!(!line.proxy);

@@ -270,7 +270,7 @@ fn keep(conn: &Connection, id: &BatchId, ask: &BatchAsk) -> Outcome<Kept> {
     let batch = the_batch(conn, id)?;
     let old = find_card(conn, id, ask.no)?;
     if let Some(row) = &old
-        && (is_done(&row.card, ask) || is_back(row, ask))
+        && (row.card.is_done(ask) || is_back(row, ask))
     {
         return Ok(Kept::Done {
             card: Box::new(row.card.clone()),
@@ -312,27 +312,15 @@ fn keep(conn: &Connection, id: &BatchId, ask: &BatchAsk) -> Outcome<Kept> {
     })
 }
 
-/// A carta já está como o pedido diz?
-fn is_done(card: &BatchCard, ask: &BatchAsk) -> bool {
-    card.step == ask.step
-        && card.name == ask.name
-        && card.reading == ask.reading
-        && card.entry == ask.entry
-        && card.copies == ask.copies
-}
-
 /// O mesmo "Pôr de volta", que já entrou, e a resposta se perdeu? A `entry` dele é a de antes.
 fn is_back(row: &CardRow, ask: &BatchAsk) -> bool {
     ask.as_it_was
         && row.back.is_some()
         && row.back == ask.seen
-        && is_done(
-            &row.card,
-            &BatchAsk {
-                entry: row.card.entry.clone(),
-                ..ask.clone()
-            },
-        )
+        && row.card.is_done(&BatchAsk {
+            entry: row.card.entry.clone(),
+            ..ask.clone()
+        })
 }
 
 /// O que se guarda ao lado da carta, antes de mexer na linha dela.
