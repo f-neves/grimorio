@@ -3,6 +3,7 @@
 //! Elas não ficam no repositório. Quem as baixa, no CI, é o `tools/ci/reader-models.sh`:
 //! `cargo test -p grimorio-app --test models -- --ignored`, com `READER_MODELS` na pasta delas.
 
+#![cfg(not(target_arch = "wasm32"))]
 #![allow(clippy::unwrap_used, reason = "teste")]
 
 use std::path::PathBuf;
