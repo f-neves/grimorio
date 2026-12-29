@@ -2509,7 +2509,7 @@ body:has(dialog[open]) .shell-notices {
   min-height: 0;
   display: grid;
   /* A câmera cede lugar à letra grande. */
-  grid-template-rows: minmax(0, clamp(190px, calc(60vh - 8.75rem), 48vh)) minmax(0, 1fr);
+  grid-template-rows: minmax(0, clamp(196px, calc(60vh - 8.75rem), 48vh)) minmax(0, 1fr);
 }
 
 .scan-camera {
@@ -2519,15 +2519,64 @@ body:has(dialog[open]) .shell-notices {
   align-items: center;
   gap: var(--space-sm);
   padding: var(--space-md) var(--space-sm) var(--space-sm);
+}
+
+.scan-sight {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+/* Do formato da imagem, para ela caber inteira: mais larga, a carta que enche a moldura sairia
+   pequena na foto, e não se leria. */
+.scan-view {
+  position: relative;
+  height: 100%;
+  max-width: 100%;
+  aspect-ratio: 3 / 4;
+  display: grid;
+  place-items: center;
   background: #23211f;
 }
 
+@media (orientation: landscape) {
+  .scan-view {
+    aspect-ratio: 4 / 3;
+  }
+}
+
 .scan-frame {
-  flex: 1;
-  min-height: 0;
+  height: 82%;
   aspect-ratio: 63 / 88;
   border: 2px dashed var(--color-text);
   border-radius: 10px;
+}
+
+/* A imagem da câmera está atrás da página, e aparece em `.scan-view`. A sombra dela pinta de
+   opaco todo o resto da tela, por baixo do que houver ali: nada da casca se lista aqui. */
+:root[data-camera] body,
+:root[data-camera] .scan-view {
+  background: transparent;
+}
+
+:root[data-camera] .scan-page {
+  overflow: visible;
+}
+
+:root[data-camera] .scan-view::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  box-shadow: 0 0 0 300vmax var(--color-bg);
+}
+
+/* Sobre qualquer imagem se vê a moldura. */
+:root[data-camera] .scan-frame {
+  box-shadow: 0 0 0 2px rgb(0 0 0 / 0.6), inset 0 0 0 2px rgb(0 0 0 / 0.6);
 }
 
 /* Com carta, a moldura também muda de traço, e não só de cor. */
@@ -2568,8 +2617,29 @@ body:has(dialog[open]) .shell-notices {
   text-align: center;
 }
 
-.scan-hint:empty {
+.scan-hint:empty,
+.scan-advice:empty {
   display: none;
+}
+
+/* Por cima da imagem: nada anda quando ele vem ou some. */
+.scan-advice {
+  position: absolute;
+  right: 0;
+  /* Com a letra grande ele é mais alto que a câmera, e desce sobre a frase. */
+  bottom: min(var(--space-xs), calc(100% - 3.6rem));
+  left: 0;
+  width: fit-content;
+  max-width: 26rem;
+  margin: 0 auto;
+  padding: var(--space-xs) var(--space-md);
+  border: 1px solid var(--color-gold-bright);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  font-size: var(--text-sm);
+  line-height: 1.25;
+  text-align: center;
+  pointer-events: none;
 }
 
 .scan-panel {

@@ -7,7 +7,7 @@
 // Com `CAPTURES=<pasta>`, guarda ali uma imagem de cada tamanho de tela.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { errorIn, sleep, withChrome } from './chrome.mjs';
+import { closingTabs, errorIn, sleep, withChrome } from './chrome.mjs';
 import { LANG, SETTLED, decision, doubt, enter, print, same, screen } from './scan-page.mjs';
 
 const [dist = 'dist', ...wanted] = process.argv.slice(2);
@@ -1820,13 +1820,10 @@ await withChrome(dist, async (browser, origin) => {
   for (const [name, run] of chosen) {
     errors.length = 0;
     try {
-      const screens = [];
-      await run(async (options) => {
-        const t = await screen(browser, origin, options);
-        screens.push(t);
-        return t;
+      await closingTabs(async (keep, screens) => {
+        await run(async (options) => keep(await screen(browser, origin, options)));
+        for (const t of screens) await t.agree();
       });
-      for (const t of screens) await t.agree();
       if (errors.length) throw new Error(`erros no console: ${errors.join(' | ')}`);
       console.log(`ok     ${name}`);
     } catch (error) {
