@@ -160,8 +160,8 @@ impl Reader {
                 Hint::TwoCards => ReaderHint::TwoCards,
             })),
             Heard::Stopped(why) => return self.stop(why),
-            // A marca de proxy ainda não tem lugar na tela, e os números são da tela de medida.
-            Heard::Proxy { .. } | Heard::Took { .. } | Heard::Measure(_) => return,
+            // A marca de proxy ainda não tem lugar na tela.
+            Heard::Proxy { .. } => return,
         };
         self.tell(event);
     }

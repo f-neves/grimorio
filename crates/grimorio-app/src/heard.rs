@@ -24,10 +24,13 @@ pub enum Heard {
     Proxy { reading: u32, is_certain: bool },
     /// O leitor parou sozinho. A frase é para a tela.
     Stopped(String),
+    // Estes dois são da tela de medida, que é outra página: o código que os lê não vai na do aplicativo.
     /// Quantos milissegundos se passaram da chegada do primeiro quadro da carta à última palavra sobre
     /// ela, só na tela de medida.
+    #[cfg(not(target_arch = "wasm32"))]
     Took { reading: u32, time: f32 },
     /// Os números de um quadro, só na tela de medida.
+    #[cfg(not(target_arch = "wasm32"))]
     Measure(Measure),
 }
 
@@ -39,6 +42,7 @@ pub enum Hint {
 
 /// Quanto custou cada parte de um quadro, em milissegundos, e como a carta estava nele. O nome e o
 /// rodapé andam ao mesmo tempo: a soma das partes passa do total.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Measure {
     pub reading: u32,
