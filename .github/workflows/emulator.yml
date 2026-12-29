@@ -105,7 +105,8 @@ jobs:
       fail-fast: false
       matrix:
         # A busca fica à parte: sem o Scryfall ela não diz nada. A lista colada vai com ela.
-        script: ${{ fromJSON(needs.page.result == 'success' && '["tudo", "busca"]' || inputs.script == 'importar' && '["importar arquivos", "importar repetidas", "importar morte", "importar telas", "importar 20 mil linhas"]' || format('["{0}"]', inputs.script)) }}
+        # A câmera também: só o aparelho dela tem câmera. Os três nomes são lidos pelo apk-page.mjs.
+        script: ${{ fromJSON(needs.page.result == 'success' && '["tudo", "busca", "câmera"]' || inputs.script == 'importar' && '["importar arquivos", "importar repetidas", "importar morte", "importar telas", "importar 20 mil linhas"]' || format('["{0}"]', inputs.script)) }}
         api: ${{ fromJSON(needs.page.result == 'success' && '[34]' || inputs.script == 'WebView antigo' && '[28, 30, 31, 32, 33]' || format('[{0}]', inputs.api || '34')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
