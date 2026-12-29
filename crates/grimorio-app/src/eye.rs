@@ -211,10 +211,11 @@ fn attend<S: Sight>(
         let work = AssertUnwindSafe(|| step(job.ok(), &mut visit, &mut tools, load));
         let done = catch_unwind(work).unwrap_or_else(|_| Err(FELL.to_owned()));
         if let Err(why) = done {
-            tools = None;
+            // O índice ainda serve para a última palavra: as redes é que podem ter ficado pela metade.
             if let Some(visit) = visit.take() {
-                (visit.tell)(Heard::Stopped(why));
+                visit.end(index_of(tools.as_ref()), Some(why));
             }
+            tools = None;
         }
         let is_reading = visit.as_ref().is_some_and(|own| own.limits.is_some());
         if !is_aside || !is_reading {
@@ -239,15 +240,8 @@ fn step<S: Sight>(
         }
         Some(Job::Close) => *visit = None,
         Some(Job::End { why, done }) => {
-            if let Some(mut visit) = visit.take() {
-                if let Some((_, index)) = tools {
-                    // Sem o índice, a carta sai sem a pergunta. Fechar não falha.
-                    let news = visit.teller.leave(&**index).unwrap_or_default();
-                    visit.tell(news, None);
-                }
-                if let Some(why) = why {
-                    (visit.tell)(Heard::Stopped(why));
-                }
+            if let Some(visit) = visit.take() {
+                visit.end(index_of(tools.as_ref()), why);
             }
             done();
         }
@@ -286,16 +280,19 @@ fn step<S: Sight>(
             }
         }
         None => {
-            if let (Some(own), Some((_, index))) = (visit.as_mut(), tools) {
+            if let (Some(own), Some((_, index))) = (visit.as_mut(), tools.as_ref()) {
                 own.tick(&**index)?;
-                if own.heard_from.elapsed() > SILENCE {
-                    (own.tell)(Heard::Stopped(SILENT.to_owned()));
-                    *visit = None;
-                }
+            }
+            if let Some(own) = visit.take_if(|own| own.heard_from.elapsed() > SILENCE) {
+                own.end(index_of(tools.as_ref()), Some(SILENT.to_owned()));
             }
         }
     }
     Ok(())
+}
+
+fn index_of<S>(tools: Option<&Tools<S>>) -> Option<&dyn ScanIndex> {
+    tools.map(|(_, index)| &**index)
 }
 
 impl Visit {
@@ -310,6 +307,24 @@ impl Visit {
             heard_from: Instant::now(),
             began: None,
         }
+    }
+
+    /// A última palavra sobre a carta que estava na câmera e, se há um porquê, por que parou. Nunca
+    /// falha nem cai: quem fecha espera a resposta. Sem o índice, a carta sai sem a pergunta.
+    fn end(mut self, index: Option<&dyn ScanIndex>, why: Option<String>) {
+        let last = AssertUnwindSafe(|| {
+            if let Some(index) = index {
+                let news = self.teller.leave(index).unwrap_or_default();
+                self.tell(news, None);
+            }
+        });
+        let _ = catch_unwind(last);
+        let stop = AssertUnwindSafe(|| {
+            if let Some(why) = why {
+                (self.tell)(Heard::Stopped(why));
+            }
+        });
+        let _ = catch_unwind(stop);
     }
 
     fn frame<S: Sight>(
@@ -703,6 +718,37 @@ mod tests {
         show(&camera, 1);
         assert!(wait(|| said(&log) == ["1 começou"]));
         assert_eq!(loads.load(Ordering::Relaxed), 4, "as redes abrem de novo");
+        // A carta que estava na câmera tem a última palavra.
+        assert!(wait(|| camera.is_free()));
+        show(&camera, 4);
+        let stopped = format!("parou: {FELL}");
+        assert!(wait(|| said(&log) == ["1 começou", "1 saiu", &stopped]));
+    }
+
+    #[test]
+    fn closing_answers_even_if_the_last_word_falls() {
+        let (camera, _) = ready();
+        let log = Log::default();
+        let heard = Arc::clone(&log);
+        let tell = move |event| {
+            if let Heard::Gone { .. } = event {
+                panic!("caiu");
+            }
+            if let Ok(mut log) = heard.lock() {
+                log.push("ouvi".to_owned());
+            }
+        };
+        camera.open(tell, false);
+        camera.read(limits(60_000));
+        show(&camera, 1);
+        assert!(wait(|| said(&log) == ["ouvi"]));
+        let ended = Arc::clone(&log);
+        camera.end(None, move || {
+            if let Ok(mut log) = ended.lock() {
+                log.push("fechou".to_owned());
+            }
+        });
+        assert!(wait(|| said(&log) == ["ouvi", "fechou"]));
     }
 
     #[test]
