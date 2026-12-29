@@ -585,7 +585,8 @@ fn write_card(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT (batch_id, no) DO UPDATE SET rev = excluded.rev, step = excluded.step,
            name = excluded.name, reading = excluded.reading, entry = excluded.entry,
-           location_id = excluded.location_id, copies = excluded.copies,
+           location_id = excluded.location_id, auto = excluded.auto,
+           copies = excluded.copies,
            line_id = excluded.line_id, is_disturbed = excluded.is_disturbed",
     )
     .and_then(|mut insert| {

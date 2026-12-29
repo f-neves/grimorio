@@ -21,7 +21,7 @@ const LEAST_PRINTS: [(&str, usize); 3] = [
 
 /// As edições só de cartas de antes do rodapé moderno, em 28/12/2026. Outro número não impede nada:
 /// alguém confere se a mudança é dos dados.
-const OLD_SETS: usize = 235;
+const OLD_SETS: u32 = 240;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

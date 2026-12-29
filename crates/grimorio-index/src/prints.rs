@@ -20,7 +20,7 @@ const SCHEMA: &str = include_str!("prints.sql");
 /// Quantas edições só têm carta de antes do rodapé moderno, pelo código impresso. É nelas que ele
 /// denuncia a proxy sem perguntar, e a conta do aparelho, em `PrintFile::open`, é a mesma. Se uma
 /// ganha carta nova com o código antigo, sai da lista, e as proxies dela passam a perguntar.
-pub fn old_sets(prints: &Path) -> Result<usize, IndexError> {
+pub fn old_sets(prints: &Path) -> Result<u32, IndexError> {
     let conn = Connection::open(prints)?;
     let count = conn.query_row(
         "SELECT COUNT(*) FROM (
