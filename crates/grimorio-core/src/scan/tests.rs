@@ -48,6 +48,119 @@ impl ScanIndex for Fake {
     }
 }
 
+/// O índice com uma impressão antiga da "Quiet Harbor", a `old 195`.
+fn with_old(modern_footer: ModernFooter) -> Fake {
+    let mut index = index();
+    index.prints.push(Print {
+        modern_footer,
+        printed_total: Some(215),
+        ..print(2, "old", "195", 1997)
+    });
+    index
+}
+
+const OLD: &str = "195/215 C";
+const MODERN: &str = "195/215 C\nOLD • EN";
+
+fn look_for_proxy(index: &Fake, frames: &[(&str, &str)], ms: u64) -> (Decision, Vec<ProxySign>) {
+    let reading = reading_of(index, frames);
+    let decision = reading.decide(at(ms), index, &limits(), &[]).unwrap();
+    let signs = decision.proxies.iter().map(|mark| {
+        assert_eq!((&*mark.set, &*mark.number), ("old", "195"));
+        assert_eq!(mark.clue, ProxyClue::ModernFooter);
+        mark.sign
+    });
+    let signs = signs.collect();
+    (decision, signs)
+}
+
+#[test]
+fn a_modern_footer_on_an_old_card_is_a_proxy() {
+    let name = "Quiet Harbor";
+    let index = with_old(ModernFooter::Never);
+    let (decision, signs) = look_for_proxy(&index, &[(name, MODERN)], 1_500);
+    assert!(has_entered(&decision) && decision.is_final, "{decision:?}");
+    assert_eq!(signs, [ProxySign::Certain]);
+    // A original não tem sinal nenhum.
+    let (decision, signs) = look_for_proxy(&index, &[(name, OLD)], 1_500);
+    assert!(has_entered(&decision) && signs.is_empty(), "{decision:?}");
+    // O idioma faz parte do sinal.
+    let (_, signs) = look_for_proxy(&index, &[(name, "195/215 C\nOLD")], 1_500);
+    assert_eq!(signs, []);
+}
+
+#[test]
+fn a_print_that_may_have_the_modern_footer_asks() {
+    let index = with_old(ModernFooter::Maybe);
+    let frames = [("Quiet Harbor", MODERN)];
+    let (decision, signs) = look_for_proxy(&index, &frames, 1_500);
+    assert_eq!(signs, [ProxySign::Doubt]);
+    assert!(matches!(decision.outcome, Outcome::AskProxy(_)));
+    assert!(decision.is_final, "outro quadro não daria a certeza");
+    let index = with_old(ModernFooter::Yes);
+    let (decision, signs) = look_for_proxy(&index, &frames, 1_500);
+    assert!(has_entered(&decision) && signs.is_empty());
+}
+
+/// O quadro que só desmente levanta a dúvida, e ela não some com os quadros limpos que vêm depois.
+#[test]
+fn the_doubt_of_one_frame_stays() {
+    let index = with_old(ModernFooter::Never);
+    let name = "Quiet Harbor";
+    let mut reading = CardReading::default();
+    let mut denying = frame(0, name, MODERN);
+    denying.only_denies = true;
+    reading.push(&denying, &index);
+    for seq in 1..5 {
+        reading.push(&frame(seq, name, OLD), &index);
+    }
+    let decide = |reading: &CardReading, ms| {
+        let decision = reading.decide(at(ms), &index, &limits(), &[]).unwrap();
+        let is_ask = matches!(
+            decision.outcome,
+            Outcome::AskProxy(_) | Outcome::AskPrint { .. }
+        );
+        assert!(is_ask, "{decision:?}");
+        assert_eq!(decision.proxies[0].sign, ProxySign::Doubt);
+        decision.is_final
+    };
+    decide(&reading, 1_500);
+    assert!(decide(&reading, 9_000));
+    // Nem com muitos quadros ele dá a certeza sozinho.
+    for seq in 5..9 {
+        let mut denying = frame(seq, name, MODERN);
+        denying.only_denies = true;
+        reading.push(&denying, &index);
+    }
+    decide(&reading, 1_500);
+}
+
+/// O código e o número de outra carta à vista, e outro número lido uma vez, tiram a certeza.
+#[test]
+fn another_card_in_sight_never_marks_the_original() {
+    let index = with_old(ModernFooter::Never);
+    let name = "Quiet Harbor";
+    let beside = "195/215 C\n0071 U\nSOA • EN";
+    for frames in [
+        vec![(name, OLD), (name, beside), (name, beside)],
+        vec![(name, OLD), (name, "195/215 C\nSOA • EN"), (name, OLD)],
+        vec![
+            (name, MODERN),
+            (name, MODERN),
+            (name, "0196/215 C\nOLD • EN"),
+        ],
+        vec![(name, MODERN), (name, MODERN), ("Stone Tide", MODERN)],
+        // O número e o total de outra edição, com o código da vizinha.
+        vec![(name, "195/280 C\nOLD • EN")],
+    ] {
+        let (decision, signs) = look_for_proxy(&index, &frames, 9_000);
+        assert!(
+            !signs.contains(&ProxySign::Certain),
+            "{frames:?}: {decision:?}"
+        );
+    }
+}
+
 const NAMES: [(&str, u32); 16] = [
     ("War Hammer", 13),
     ("The Recycler", 13),
@@ -95,6 +208,7 @@ fn print(card: u32, set: &str, number: &str, year: u32) -> Print {
         ],
         finishes: vec![CardFinish::Nonfoil],
         look: PrintLook::default(),
+        modern_footer: ModernFooter::Yes,
     }
 }
 

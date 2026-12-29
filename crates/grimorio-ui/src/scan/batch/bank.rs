@@ -7,7 +7,7 @@ use grimorio_core::{
         BatchStep, LineSeen,
     },
     csv::CardFinish,
-    scan::{CardNo, Print, PrintKind, PrintLang, PrintLook},
+    scan::{CardNo, ModernFooter, Print, PrintKind, PrintLang, PrintLook},
 };
 
 use super::{choices, lang_id, likely_lang, question};
@@ -217,6 +217,7 @@ fn bare(name: String, print: Option<BatchPrint>, finish: CardFinish) -> Print {
         langs: Vec::new(),
         finishes: vec![finish],
         look: PrintLook::default(),
+        modern_footer: ModernFooter::Yes,
     }
 }
 

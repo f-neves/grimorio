@@ -55,7 +55,7 @@ use std::{
 use grimorio_core::{
     batch::{
         Batch, BatchAsk, BatchCard, BatchDefaults, BatchEntry, BatchId, BatchRead, BatchStarted,
-        BatchStep, BatchStore, Kept, LineSeen,
+        BatchStep, BatchStore, Kept, LineSeen, auto_after,
     },
     collection::{CollectionCard, CollectionCardId, LocationId},
     print_index::{PrintIndex, PrintIndexError, PrintIndexState, PrintIndexStep},
@@ -232,7 +232,7 @@ fn number(value: &Value) -> Option<u32> {
 /// O índice de verdade tem tudo o que o leitor diz; o daqui, só o que já passou.
 fn remember(decision: &Decision) {
     let told = match &decision.outcome {
-        Outcome::Enter(print) => vec![(**print).clone()],
+        Outcome::Enter(print) | Outcome::AskProxy(print) => vec![(**print).clone()],
         Outcome::AskPrint { prints, .. } => prints.clone(),
         Outcome::AskFinish { prints } => prints.to_vec(),
         _ => return,
@@ -661,10 +661,7 @@ fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
     if has_none && ask.copies > 0 && is_lost(place) {
         return Ok(Kept::PlaceLost);
     }
-    let auto = match &old {
-        Some(old) => old.auto.clone(),
-        None => ask.entry.clone().filter(|_| ask.is_auto),
-    };
+    let auto = auto_after(old.as_ref(), &ask);
     let has_written = old.as_ref().map_or(0, |old| old.copies) != ask.copies
         || ask.copies > 0 && old.as_ref().is_some_and(|old| old.entry != ask.entry);
     let card = BatchCard {

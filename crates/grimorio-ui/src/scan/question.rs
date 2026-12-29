@@ -181,7 +181,7 @@ pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
         What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_deref()),
         What::Ask(asked, repeated) => match asked.asked {
             AskWhat::Finish => finish(desk, no, name, &asked),
-            AskWhat::Edition | AskWhat::Token => {
+            AskWhat::Edition | AskWhat::Token | AskWhat::Proxy => {
                 edition(desk, no, name.as_deref(), &asked, repeated)
             }
         },

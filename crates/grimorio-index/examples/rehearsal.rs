@@ -7,7 +7,7 @@
 //! estrago: uma leitura só nunca entra, e o pior erro é o que se repete.
 //!
 //! Uso: `cargo run --release -p grimorio-index --example rehearsal -- <impressões> <pasta dos
-//! nomes> [<uma em cada quantas>]`
+//! nomes> [<uma em cada quantas>] [proxy]`. Com `proxy`, só os estragos dela.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -19,8 +19,8 @@ use std::thread;
 use std::time::Instant;
 
 use grimorio_core::scan::{
-    CardNo, CardReading, Decision, FrameText, Limits, Moment, Outcome, PATIENCE_MS, Print,
-    PrintKind, ScanIndex, ScanMode, TextLine, Why,
+    CardNo, CardReading, Decision, FrameText, Limits, MODERN_FOOTER, Moment, Outcome, PATIENCE_MS,
+    Print, PrintKind, ProxySign, ScanIndex, ScanMode, TextLine, Why,
 };
 use grimorio_store::PrintFile;
 use rusqlite::{Connection, OpenFlags};
@@ -73,6 +73,8 @@ struct Text {
     has_total: bool,
     /// Vazio antes de 2014.
     code: String,
+    /// O código que ela teria, se o trouxesse.
+    printed: String,
     lang: &'static str,
     /// O nome da carta em português, e se esta impressão saiu em português.
     portuguese: Option<(String, bool)>,
@@ -102,6 +104,7 @@ impl Text {
             } else {
                 String::new()
             },
+            printed: print.printed_set.to_uppercase(),
             lang: "EN",
             portuguese: translated.get(&print.oracle_id).map(|name| {
                 let is_its = print.langs.iter().any(|lang| lang.lang == "pt");
@@ -186,11 +189,17 @@ enum Damage {
     LongTwoChanged,
     LongLost,
     LongAdded,
+    /// Daqui em diante, só nas impressões de antes do rodapé moderno.
+    Proxy,
+    ProxyOnce,
+    OtherBesideOnce,
+    OtherBesideTwice,
+    OtherGluedTwice,
 }
 
 use Damage as D;
 
-const DAMAGES: [(Damage, &str); 55] = [
+const DAMAGES: [(Damage, &str); 60] = [
     (D::None, "nenhum"),
     (D::NumberChanged, "número: um sinal trocado"),
     (D::NumberLost, "número: um sinal perdido"),
@@ -288,6 +297,20 @@ const DAMAGES: [(Damage, &str); 55] = [
     ),
     (D::LongLost, "quatro algarismos sozinhos: um perdido"),
     (D::LongAdded, "três algarismos sozinhos: um a mais"),
+    (D::Proxy, "PROXY: rodapé moderno em dois quadros"),
+    (D::ProxyOnce, "PROXY: rodapé moderno num quadro de três"),
+    (
+        D::OtherBesideOnce,
+        "original antiga, rodapé moderno de outra carta num quadro",
+    ),
+    (
+        D::OtherBesideTwice,
+        "original antiga, rodapé moderno de outra carta em dois quadros",
+    ),
+    (
+        D::OtherGluedTwice,
+        "original antiga, linha do código de outra carta no mesmo recorte, em dois quadros",
+    ),
 ];
 
 /// O que está na câmera.
@@ -578,6 +601,28 @@ fn shots(
             };
             lines(vec![right.lines()[1].clone(), number])
         }
+        D::Proxy | D::ProxyOnce => {
+            let old = if damage == D::Proxy { 0 } else { 2 };
+            let proxy = with(&|text| text.code.clone_from(&right.printed));
+            let mut all = vec![shot(&proxy)];
+            all.extend(vec![shot(right); old]);
+            all
+        }
+        D::OtherBesideOnce | D::OtherBesideTwice | D::OtherGluedTwice => {
+            let mut beside = other.clone();
+            beside.code.clone_from(&other.printed);
+            let crops = if damage == D::OtherGluedTwice {
+                vec![[right.lines(), beside.lines()[1..].to_vec()].concat()]
+            } else {
+                vec![right.lines(), beside.lines()]
+            };
+            let both = (right.name.clone(), crops);
+            if damage == D::OtherBesideOnce {
+                vec![both, shot(right), shot(right)]
+            } else {
+                vec![both; 2]
+            }
+        }
     })
 }
 
@@ -613,6 +658,12 @@ struct Tally {
     wrong: u32,
     /// Entrou errado em alguma das ordens dos quadros.
     early: u32,
+    /// Deu a marca de proxy como certa, em alguma ordem dos quadros.
+    marked: u32,
+    /// Perguntou só por causa dela, ou a deu como dúvida, em alguma ordem.
+    doubted: u32,
+    /// Entrou sem marca nenhuma, em alguma ordem.
+    unmarked: u32,
     examples: Vec<String>,
 }
 
@@ -628,6 +679,9 @@ impl Tally {
         self.silent += other.silent;
         self.wrong += other.wrong;
         self.early += other.early;
+        self.marked += other.marked;
+        self.doubted += other.doubted;
+        self.unmarked += other.unmarked;
         self.examples.extend(other.examples);
         self.examples.truncate(EXAMPLES);
     }
@@ -708,7 +762,7 @@ fn rehearse(
     index: &PrintFile,
     cards: &[Vec<Print>],
     translated: &Names,
-    one_in: usize,
+    (one_in, is_only_proxy): (usize, bool),
     (part, parts): (usize, usize),
 ) -> Result<(Tallies, Reasons), Failure> {
     let mut all = Tallies::new();
@@ -743,7 +797,13 @@ fn rehearse(
                 != (&print.printed_set, &print.printed_number);
             let sister = Text::new(sister, translated, &mut dice).filter(|_| is_apart);
             for (damage, _) in DAMAGES {
+                if is_only_proxy && damage < D::Proxy {
+                    continue;
+                }
                 if damage.truth() == Truth::Token && !print.has_token {
+                    continue;
+                }
+                if damage >= D::Proxy && *print.released_at >= *MODERN_FOOTER {
                     continue;
                 }
                 let Some(shots) = shots(&right, &other, sister.as_ref(), damage, &mut dice) else {
@@ -760,6 +820,9 @@ fn rehearse(
                     }
                     let tally = all.entry((way, damage)).or_default();
                     let mut is_early = false;
+                    let every = by_order.iter().filter_map(|answers| answers[at].as_ref());
+                    let every: Vec<_> = every.collect();
+                    count_marks(tally, &every, damage, print, &shots);
                     for (place, answers) in by_order.iter().enumerate() {
                         let mut one = Tally::default();
                         if let Some(decision) = &answers[at] {
@@ -814,7 +877,9 @@ fn answers(
     let mut reading = CardReading::default();
     let mut has_own = false;
     let mut all = vec![None; WAYS.len()];
-    for (seq, at) in (0..).zip(order.iter().chain(order)) {
+    // O que se viu num quadro só não pode vir duas vezes.
+    let again = if damage == D::ProxyOnce { &[] } else { order };
+    for (seq, at) in (0..).zip(order.iter().chain(again)) {
         let frame = frame(seq, &shots[*at]);
         reading.push(&frame, index);
         has_own |= !is_other(damage, *at);
@@ -876,6 +941,37 @@ fn decide(
     Ok(reading.decide(now, index, &limits, &[])?)
 }
 
+/// Conta a marca de proxy desta impressão nas respostas de cada ordem dos quadros.
+fn count_marks(
+    tally: &mut Tally,
+    every: &[&Decision],
+    damage: Damage,
+    print: &Print,
+    shots: &[Shot],
+) {
+    let has = |sign| {
+        // A marca pode ser de outra das que se oferecem.
+        let mut marks = every.iter().flat_map(|decision| &decision.proxies);
+        marks.any(|mark| {
+            let is_its = (&mark.set, &mark.number) == (&print.set, &print.number);
+            is_its && mark.sign == sign
+        })
+    };
+    let is_unmarked = |decision: &&Decision| {
+        matches!(decision.outcome, Outcome::Enter(_)) && decision.proxies.is_empty()
+    };
+    let is_marked = has(ProxySign::Certain);
+    tally.marked += u32::from(is_marked);
+    tally.doubted += u32::from(has(ProxySign::Doubt));
+    tally.unmarked += u32::from(every.iter().any(is_unmarked));
+    let is_original = !matches!(damage, D::Proxy | D::ProxyOnce);
+    if is_marked && is_original && tally.examples.len() < EXAMPLES {
+        let label = format!("{} {} {}", print.name, print.set, print.number);
+        let example = format!("{label}: original com marca certa, leu {shots:?}");
+        tally.examples.push(example);
+    }
+}
+
 fn count(tally: &mut Tally, decision: &Decision, truth: Truth, right: &Print, shots: &[Shot]) {
     let is_right = |print: &Print| match truth {
         Truth::Portuguese => print.langs.iter().any(|lang| lang.lang == "pt"),
@@ -887,6 +983,7 @@ fn count(tally: &mut Tally, decision: &Decision, truth: Truth, right: &Print, sh
             Some((&print.name, &*print.set, &*print.number)),
         ),
         Outcome::EnterCard(card) => (card.card == right.card, Some((&card.name, "", ""))),
+        Outcome::AskProxy(print) => (is_right(print), None),
         Outcome::AskPrint { prints, .. } => (prints.iter().any(is_right), None),
         Outcome::AskFinish { prints } => (prints.iter().any(is_right), None),
         Outcome::AskCard { cards, .. } => (cards.iter().any(|card| card.card == right.card), None),
@@ -970,6 +1067,16 @@ fn show(all: &Tallies) {
                 tally.early,
             );
         }
+        println!("\n### Proxy\n");
+        println!(
+            "| Estrago | Ensaios | Entrou certo | Em alguma ordem: marca certa | Dúvida | Entrou sem marca |"
+        );
+        println!("|---|---|---|---|---|---|");
+        for (label, tally) in tallies.clone() {
+            let (whole, right) = (tally.total(), tally.right);
+            let (marked, doubted, unmarked) = (tally.marked, tally.doubted, tally.unmarked);
+            println!("| {label} | {whole} | {right} | {marked} | {doubted} | {unmarked} |");
+        }
         println!();
         for (label, tally) in tallies {
             for example in &tally.examples {
@@ -1023,7 +1130,8 @@ fn translated(folder: &Path) -> Result<Names, Failure> {
 }
 
 fn main() -> Result<(), Failure> {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    let is_only_proxy = args.pop_if(|last| last == "proxy").is_some();
     let (prints, names, one_in) = match &args[..] {
         [prints, names] => (Path::new(prints), names, ONE_IN),
         [prints, names, one_in] => (Path::new(prints), names, one_in.parse::<u32>()?.max(1)),
@@ -1063,7 +1171,7 @@ fn main() -> Result<(), Failure> {
                     &PrintFile::open(prints)?,
                     cards,
                     translated,
-                    usize::try_from(one_in)?,
+                    (usize::try_from(one_in)?, is_only_proxy),
                     (part, parts),
                 )
             })

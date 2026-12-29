@@ -209,6 +209,7 @@ impl World {
         let decision = Decision {
             outcome,
             card: None,
+            proxies: Vec::new(),
             why: Why::FooterAndName,
             is_final: true,
             by_choice: false,
@@ -761,6 +762,7 @@ fn enter(print: Print) -> Decision {
     Decision {
         outcome: Outcome::Enter(Box::new(print)),
         card: None,
+        proxies: Vec::new(),
         why: Why::FooterAndName,
         is_final: true,
         by_choice: false,
