@@ -96,6 +96,8 @@ fn banked(ask: &BatchAsk, rev: u32) -> BatchCard {
         entry: ask.entry.clone(),
         copies: ask.copies,
         auto: None,
+        was: None,
+        told: None,
         checked_at: None,
     }
 }

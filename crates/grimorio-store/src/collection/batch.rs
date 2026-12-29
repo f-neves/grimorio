@@ -3,20 +3,22 @@
 
 use grimorio_core::batch::{
     Batch, BatchAsk, BatchCard, BatchDefaults, BatchEntry, BatchId, BatchPrint, BatchRead,
-    BatchStarted, BatchStep, Kept, LineSeen, auto_after,
+    BatchStarted, BatchStep, Kept, LineSeen, LineWas, auto_after,
 };
 use grimorio_core::collection::{CollectionCard, CollectionCardId, LocationId};
 use grimorio_core::import::is_scryfall_id;
 use grimorio_core::storage::StoreError;
+use grimorio_core::tags::TagEdit;
 use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use super::{
     Line, Touched, card_name, card_of, check_location, find_line, living, read_card, unreadable,
 };
 use crate::lines::{NOW, filled, too_many};
+use crate::tags::living_keys;
 use crate::{Outcome, Store, failed};
 
 impl Store {
@@ -115,6 +117,27 @@ struct CardRow {
     card: BatchCard,
     line: Option<CollectionCardId>,
     is_disturbed: bool,
+    /// Se a última gravação foi um "Pôr de volta", a [`BatchCard::rev`] que o pedido trouxe.
+    back: Option<u32>,
+}
+
+/// A coluna `entry`: a carta, com o que só interessa a quem a tirou e pôs de volta.
+#[derive(Serialize, Deserialize)]
+struct StoredEntry {
+    #[serde(flatten)]
+    entry: BatchEntry,
+    #[serde(flatten)]
+    beside: Beside,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Beside {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    was: Option<LineWas>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    told: Option<BatchEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    back: Option<u32>,
 }
 
 /// Marca as cartas de leva que têm cópias nesta linha: saíram cópias dela, ou ela saiu, por outro
@@ -247,7 +270,7 @@ fn keep(conn: &Connection, id: &BatchId, ask: &BatchAsk) -> Outcome<Kept> {
     let batch = the_batch(conn, id)?;
     let old = find_card(conn, id, ask.no)?;
     if let Some(row) = &old
-        && is_done(&row.card, ask)
+        && (is_done(&row.card, ask) || is_back(row, ask))
     {
         return Ok(Kept::Done {
             card: Box::new(row.card.clone()),
@@ -262,6 +285,15 @@ fn keep(conn: &Connection, id: &BatchId, ask: &BatchAsk) -> Outcome<Kept> {
     if old.is_none() && batch.closed_at.is_some() {
         return Ok(Kept::Closed);
     }
+    let entry = match &old {
+        Some(row) => row.card.wanted(ask),
+        None => ask.entry.clone(),
+    };
+    let ask = &BatchAsk {
+        entry,
+        ..ask.clone()
+    };
+    let beside = beside(conn, old.as_ref(), ask)?;
     let mut touched = Touched {
         by_batch: true,
         ..Touched::default()
@@ -270,7 +302,7 @@ fn keep(conn: &Connection, id: &BatchId, ask: &BatchAsk) -> Outcome<Kept> {
         Ok(held) => held,
         Err(refused) => return Ok(refused),
     };
-    write_card(conn, id, old.as_ref(), ask, &held)?;
+    write_card(conn, id, old.as_ref(), ask, &held, beside)?;
     let has_changed = !(touched.changed.is_empty() && touched.removed.is_empty());
     let written = has_changed.then(|| touched.finish(conn)).transpose()?;
     let card = find_card(conn, id, ask.no)?.ok_or(StoreError::NotFound)?;
@@ -287,6 +319,47 @@ fn is_done(card: &BatchCard, ask: &BatchAsk) -> bool {
         && card.reading == ask.reading
         && card.entry == ask.entry
         && card.copies == ask.copies
+}
+
+/// O mesmo "Pôr de volta", que já entrou, e a resposta se perdeu? A `entry` dele é a de antes.
+fn is_back(row: &CardRow, ask: &BatchAsk) -> bool {
+    ask.as_it_was
+        && row.back.is_some()
+        && row.back == ask.seen
+        && is_done(
+            &row.card,
+            &BatchAsk {
+                entry: row.card.entry.clone(),
+                ..ask.clone()
+            },
+        )
+}
+
+/// O que se guarda ao lado da carta, antes de mexer na linha dela.
+fn beside(conn: &Connection, old: Option<&CardRow>, ask: &BatchAsk) -> Outcome<Beside> {
+    let Some(old) = old else {
+        return Ok(Beside::default());
+    };
+    let entry = ask.entry.as_ref();
+    let (mut was, told) = old.card.after(ask, entry);
+    let is_leaving = old.card.copies > 0 && ask.copies == 0;
+    if is_leaving
+        && let (Some(before), Some(entry), Some(own)) = (&old.card.entry, entry, &old.line)
+    {
+        was = follow(conn, own)?.map(|line| {
+            let line = LineWas::of(&line, before);
+            LineWas {
+                entry: line.entry.changed(before, entry),
+                ..line
+            }
+        });
+    }
+    let is_back = ask.as_it_was && old.card.was.is_some() && ask.copies > 0;
+    Ok(Beside {
+        was,
+        told,
+        back: is_back.then_some(old.card.rev),
+    })
 }
 
 /// O que a leva passa a ter na coleção por esta carta.
@@ -314,7 +387,8 @@ fn settle(
     let before = old.and_then(|row| row.card.entry.as_ref());
     let is_moving = held > 0 && ask.copies > 0 && before != ask.entry.as_ref();
     let Some((row, own)) = old.and_then(|row| Some((row, row.line.as_ref()?))) else {
-        return place(conn, batch, ask, more, touched);
+        let was = old.and_then(|row| row.card.was.as_ref());
+        return place(conn, batch, ask, (more, was), touched);
     };
     let is_taking = ask.copies < held || is_moving;
     if !is_taking && more == 0 && ask.take_anyway.is_none() {
@@ -337,7 +411,7 @@ fn settle(
             }));
         }
         // As cópias já saíram: só entra o que o pedido tem a mais.
-        let placed = place(conn, batch, ask, more, touched)?;
+        let placed = place(conn, batch, ask, (more, None), touched)?;
         return Ok(placed.map(|new| Held {
             copies: ask.copies,
             is_disturbed: true,
@@ -434,12 +508,13 @@ fn adjust(
     })
 }
 
-/// Põe as cópias que a carta ainda não tem.
+/// Põe as cópias que a carta ainda não tem. Com a linha de que elas saíram, voltam também a troca e
+/// as etiquetas, se a carta é a mesma.
 fn place(
     conn: &Connection,
     batch: &Batch,
     ask: &BatchAsk,
-    copies: u32,
+    (copies, was): (u32, Option<&LineWas>),
     touched: &mut Touched,
 ) -> Outcome<Result<Held, Kept>> {
     let Some(entry) = ask.entry.as_ref().filter(|_| copies > 0) else {
@@ -455,20 +530,35 @@ fn place(
         return Ok(Err(Kept::PlaceLost));
     }
     let print = entry.print.as_ref();
+    let was = was.filter(|was| was.entry.is_same_card(entry));
     let line = Line {
         name: card_name(&entry.name)?,
         location: entry.location.clone(),
         printing_id: print.map(|print| print.id.clone()),
-        oracle_id: print.map(|print| card_id(conn, print)).transpose()?,
+        // A linha que volta pode ser de uma impressão de que nunca se soube a carta.
+        oracle_id: print
+            .map(|print| card_id(conn, print))
+            .transpose()?
+            .filter(|id| !id.is_empty()),
         finish: entry.finish,
         condition: entry.condition,
         proxy: entry.proxy,
-        for_trade: false,
+        for_trade: was.is_some_and(|was| was.for_trade),
         quantity: copies,
     };
     check_room(conn, &line)?;
     let (id, _) = touched.put(conn, &line)?;
     touched.changed(id.clone());
+    if let Some(was) = was.filter(|was| !was.tags.is_empty()) {
+        // A etiqueta apagada no meio não volta.
+        let living = living_keys(conn)?;
+        let put = was.tags.iter().filter(|key| living.contains(key));
+        let edit = TagEdit {
+            put: put.cloned().collect(),
+            take: Vec::new(),
+        };
+        touched.edit_tags(conn, &id, &edit)?;
+    }
     Ok(Ok(Held {
         copies,
         line: Some(id),
@@ -575,10 +665,21 @@ fn write_card(
     old: Option<&CardRow>,
     ask: &BatchAsk,
     held: &Held,
+    beside: Beside,
 ) -> Outcome<()> {
-    let (entry, location) = split_entry(ask.entry.as_ref())?;
+    let mut entry = ask.entry.clone();
+    let location = entry.as_mut().and_then(|entry| entry.location.take());
+    let location = location.map(|location| location.0);
+    let entry = entry.map(|entry| to_text(&StoredEntry { entry, beside }));
+    let entry = entry.transpose()?;
     let auto = auto_after(old.map(|row| &row.card), ask);
-    let auto = split_entry(auto.as_ref())?.0;
+    let auto = auto.map(|auto| {
+        to_text(&BatchEntry {
+            location: None,
+            ..auto
+        })
+    });
+    let auto = auto.transpose()?;
     conn.prepare_cached(
         "INSERT INTO scan_cards (batch_id, no, rev, step, name, reading, entry, location_id, auto,
            copies, line_id, is_disturbed)
@@ -613,15 +714,6 @@ fn write_card(
 
 fn to_text<T: Serialize>(value: &T) -> Outcome<String> {
     serde_json::to_string(value).map_err(unreadable)
-}
-
-/// O texto a gravar, sem o local, que tem coluna própria.
-fn split_entry(entry: Option<&BatchEntry>) -> Outcome<(Option<String>, Option<String>)> {
-    let Some(mut entry) = entry.cloned() else {
-        return Ok((None, None));
-    };
-    let location = entry.location.take().map(|location| location.0);
-    Ok((Some(to_text(&entry)?), location))
 }
 
 fn split_defaults(
@@ -720,7 +812,8 @@ const CARD: &str = "SELECT no, rev, step, name, reading, entry, location_id, aut
 fn card(row: &Row<'_>) -> rusqlite::Result<CardRow> {
     let step: String = row.get(2)?;
     let step = BatchStep::from_code(&step).ok_or_else(|| bad(2, format!("etapa {step}")))?;
-    let mut entry: Option<BatchEntry> = maybe_json(row, 5)?;
+    let stored: Option<StoredEntry> = maybe_json(row, 5)?;
+    let (mut entry, beside) = stored.map_or_default(|stored| (Some(stored.entry), stored.beside));
     if let Some(entry) = &mut entry {
         entry.location = row.get::<_, Option<String>>(6)?.map(LocationId);
     }
@@ -734,8 +827,11 @@ fn card(row: &Row<'_>) -> rusqlite::Result<CardRow> {
             entry,
             copies: row.get(8)?,
             auto: maybe_json(row, 7)?,
+            was: beside.was,
+            told: beside.told,
             checked_at: row.get(11)?,
         },
+        back: beside.back,
         line: row.get::<_, Option<String>>(9)?.map(CollectionCardId),
         is_disturbed: row.get(10)?,
     })

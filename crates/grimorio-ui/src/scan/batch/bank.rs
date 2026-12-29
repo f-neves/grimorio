@@ -307,6 +307,7 @@ pub(super) fn ask(card: &Card, sending: Sending) -> BatchAsk {
         },
         is_auto,
         take_anyway,
+        as_it_was: false,
     }
 }
 

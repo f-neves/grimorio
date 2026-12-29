@@ -7,6 +7,8 @@ use crate::collection::{CollectionCard, CollectionWritten, LocationId};
 use crate::csv::{CardCondition, CardFinish};
 use crate::scan::{Decision, Outcome, ProxyMark, ProxySign, marks_from, marks_text};
 use crate::storage::Reply;
+use crate::tags::TagKey;
+use crate::text::normalize_name;
 
 /// Identificador de uma leva, um uuid que a tela cria.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -284,6 +286,51 @@ pub struct BatchAsk {
     /// pergunta mostrou. Se já não é assim, ela se repete. Vale só para este pedido.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub take_anyway: Option<LineSeen>,
+    /// "Pôr de volta": a carta sem cópias volta como diz a [`BatchCard::was`], e `entry` não conta.
+    /// Sem ela, vale `entry`.
+    #[serde(default)]
+    pub as_it_was: bool,
+}
+
+/// Como estava a linha da coleção quando a carta perdeu as cópias, com o que a pessoa mudou lá.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineWas {
+    pub entry: BatchEntry,
+    #[serde(default)]
+    pub for_trade: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<TagKey>,
+}
+
+impl LineWas {
+    /// `entry` é a que a leva tinha: dela vem o que a linha não diz da impressão.
+    pub fn of(line: &CollectionCard, entry: &BatchEntry) -> Self {
+        let known = entry.print.as_ref();
+        let print = line.printing_id.as_ref().map(|id| {
+            if let Some(print) = known.filter(|print| print.id == *id) {
+                return print.clone();
+            }
+            let sheet = line.printing.as_ref();
+            BatchPrint {
+                id: id.clone(),
+                oracle_id: line.oracle_id.clone().unwrap_or_default(),
+                set: sheet.map_or_default(|sheet| sheet.set_code.clone()),
+                number: sheet.map_or_default(|sheet| sheet.collector_number.clone()),
+            }
+        });
+        Self {
+            entry: BatchEntry {
+                name: line.name.clone(),
+                print,
+                finish: line.finish,
+                condition: line.condition,
+                proxy: line.proxy,
+                location: line.location.clone(),
+            },
+            for_trade: line.for_trade,
+            tags: line.tags.clone(),
+        }
+    }
 }
 
 /// A linha como a pergunta a mostrou.
@@ -310,8 +357,93 @@ pub struct BatchCard {
     pub copies: u32,
     /// O que o leitor deu sem a pessoa responder. Não muda com a correção: [`auto_after`].
     pub auto: Option<BatchEntry>,
+    /// Só na que perdeu as cópias, e enquanto não as tem de volta. A tela mostra a carta por ela, e
+    /// é dela que parte o que a pessoa mudar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<LineWas>,
+    /// O que a leva dizia, se a carta voltou com o que a pessoa mudou na coleção. É com ela, e não
+    /// com `entry`, que a conta dos erros do leitor compara `auto`: [`Self::told`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<BatchEntry>,
     /// Quando a pessoa conferiu, em milissegundos desde 1970.
     pub checked_at: Option<i64>,
+}
+
+impl BatchCard {
+    /// O que se disse da carta na leva: sem o que a pessoa mudou na coleção.
+    pub fn told(&self) -> Option<&BatchEntry> {
+        self.told.as_ref().or(self.entry.as_ref())
+    }
+
+    /// A `entry` que o pedido quer mesmo. A que volta como estava traz a da linha, e a que já voltou
+    /// fica com a que tem.
+    pub fn wanted(&self, ask: &BatchAsk) -> Option<BatchEntry> {
+        let own = if self.copies > 0 {
+            self.entry.as_ref()
+        } else {
+            self.was.as_ref().map(|was| &was.entry)
+        };
+        let own = own.filter(|_| ask.as_it_was && ask.copies > 0);
+        own.or(ask.entry.as_ref()).cloned()
+    }
+
+    /// `was` depois deste pedido, que não tirou cópias, e `told`. `entry` é a [`Self::wanted`].
+    pub fn after(
+        &self,
+        ask: &BatchAsk,
+        entry: Option<&BatchEntry>,
+    ) -> (Option<LineWas>, Option<BatchEntry>) {
+        let told = self.told().zip(entry);
+        let has_choice = entry != self.entry.as_ref();
+        let Some(was) = &self.was else {
+            let before = self.entry.as_ref();
+            let told = told.zip(before).filter(|_| self.told.is_some());
+            let told = told.map(|((told, now), before)| told.changed(before, now));
+            return (None, told.filter(|told| Some(told) != entry));
+        };
+        if ask.copies == 0 && !has_choice {
+            return (Some(was.clone()), self.told.clone());
+        }
+        let told = told.map(|(told, now)| told.changed(&was.entry, now));
+        let told = told.filter(|told| Some(told) != entry);
+        // A última escolha da pessoa manda. A troca e as etiquetas são da carta de antes.
+        let next = entry.filter(|_| ask.copies == 0).map(|entry| {
+            let is_same = was.entry.is_same_card(entry);
+            LineWas {
+                entry: entry.clone(),
+                for_trade: is_same && was.for_trade,
+                tags: was.tags.iter().filter(|_| is_same).cloned().collect(),
+            }
+        });
+        (next, told)
+    }
+}
+
+impl BatchEntry {
+    /// A mesma carta, de qualquer edição?
+    pub fn is_same_card(&self, other: &Self) -> bool {
+        let card = |entry: &Self| entry.print.as_ref().map(|print| print.oracle_id.clone());
+        match (card(self), card(other)) {
+            (Some(one), Some(other)) if !one.is_empty() && !other.is_empty() => one == other,
+            _ => normalize_name(&self.name) == normalize_name(&other.name),
+        }
+    }
+
+    /// Esta, com o que mudou de `before` para `after`.
+    #[must_use]
+    pub fn changed(&self, before: &Self, after: &Self) -> Self {
+        fn pick<'a, T: PartialEq>(own: &'a T, before: &T, after: &'a T) -> &'a T {
+            if before == after { own } else { after }
+        }
+        Self {
+            name: pick(&self.name, &before.name, &after.name).clone(),
+            print: pick(&self.print, &before.print, &after.print).clone(),
+            finish: *pick(&self.finish, &before.finish, &after.finish),
+            condition: *pick(&self.condition, &before.condition, &after.condition),
+            proxy: *pick(&self.proxy, &before.proxy, &after.proxy),
+            location: pick(&self.location, &before.location, &after.location).clone(),
+        }
+    }
 }
 
 /// A resposta de [`BatchStore::keep`]. Só `Done` gravou.
