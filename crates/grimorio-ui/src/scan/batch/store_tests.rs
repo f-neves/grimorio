@@ -54,6 +54,7 @@ fn prints() -> Vec<Print> {
             print.langs.push(PrintLang {
                 lang: "pt".to_owned(),
                 id: id(at + 100),
+                finishes: print.finishes.clone(),
             });
         }
     }
@@ -159,6 +160,7 @@ impl World {
         });
         let decision = Decision {
             outcome,
+            card: None,
             why: Why::FooterAndName,
             is_final: true,
             by_choice: false,
@@ -462,6 +464,7 @@ fn a_card_left_out_without_a_name_stays_out() {
 fn enter(print: Print) -> Decision {
     Decision {
         outcome: Outcome::Enter(Box::new(print)),
+        card: None,
         why: Why::FooterAndName,
         is_final: true,
         by_choice: false,
