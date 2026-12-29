@@ -25,8 +25,10 @@ const isClear = () => run(`document.body.classList.contains('is-open')`);
 const holds = () => shell('dumpsys media.camera').includes(`Client Package Name: ${PACKAGE}`);
 
 async function measure() {
+  // O atalho recarrega a página, e a tela de antes pode ser esta mesma.
+  await run('window.isOld = true');
   shell(`am start -a ${PACKAGE}.MEASURE -n ${PACKAGE}/.MainActivity`);
-  await until('a tela de medida não abriu', () => run(`location.pathname === '/medida.html' && !!document.getElementById('start')`));
+  await until('a tela de medida não abriu', () => run(`!window.isOld && location.pathname === '/medida.html' && !!document.getElementById('start')`));
 }
 async function reads() {
   await says('Lendo');
