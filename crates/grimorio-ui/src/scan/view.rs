@@ -21,7 +21,7 @@ use leptos::{
 use super::{
     Area, CardReader, CardState, Defaults, Entered, KeptBatch, Out, Question, ReaderEvent,
     ReaderStatus, ScanStores, StatusReply,
-    batch::{Batch, ENGLISH, Entry, Mark, Unsaved, bank},
+    batch::{Batch, ENGLISH, Entry, Mark, Stuck, Unsaved, bank},
     list::list,
     question::{Wide, question, shown},
     screen::SharedBatch,
@@ -32,7 +32,8 @@ use crate::{
     Notices,
     access::Access,
     collection_list::counted,
-    deck_code::LoadCards,
+    deck_code::{CollectionCode, LoadCards},
+    failure::is_unsure,
     modal::Modal,
     parts::{Button, Loading},
     shell::ScreenHeader,
@@ -185,6 +186,9 @@ fn spoken(entry: &Entry, access: Access) -> String {
     let name = name_of(entry);
     let is_plain = entry.error.is_none() && entry.block.is_none() && !entry.was_outdated();
     match &entry.state {
+        Some(CardState::In(_)) if entry.has_no_line() => {
+            format!("{name}: {}", told(entry, true, access))
+        }
         Some(CardState::In(entered)) if is_plain && entry.copies == 1 => {
             format!("{name}, {}, entrou.", code(&entered.print))
         }
@@ -234,6 +238,8 @@ pub(super) struct Desk {
     hunt_mode: Modal,
     /// Como a carta estava quando as edições ou a busca abriram.
     opened: RwSignal<Option<(u32, Mark)>>,
+    /// Para a coleção que está na tela, se a pessoa foi a ela com a gravação a caminho.
+    collection: Option<CollectionCode>,
 }
 
 type Places = Result<Vec<(LocationId, String)>, StoreError>;
@@ -369,6 +375,9 @@ impl Desk {
                     });
                     self.send(&stores);
                 }
+                Err(StoreError::UnreadableBatch(id)) => {
+                    self.batch.try_update(|batch| batch.found_unreadable(&id));
+                }
                 Err(error) => {
                     let _ = self.load_error.try_set(Some(error));
                 }
@@ -494,6 +503,17 @@ impl Desk {
             let mut ask = Some(ask);
             while let Some((id, sent)) = ask.take() {
                 let answer = stores.batches.keep(id, sent).await;
+                let has_written = match &answer {
+                    Ok(Kept::Done { written, .. }) => written.is_some(),
+                    Ok(_) => false,
+                    Err(error) => is_unsure(error),
+                };
+                if has_written
+                    && !stores.is_rehearsal
+                    && let Some(collection) = self.collection
+                {
+                    collection.reread_data();
+                }
                 let prints = match &answer {
                     Ok(Kept::Outdated { card: Some(card) }) => {
                         prints(&stores, std::slice::from_ref(card)).await
@@ -580,14 +600,15 @@ impl Desk {
         tell_test(0, || "Terminou".to_owned());
     }
 
-    /// Não se sabe se a leva terminou, ou ela já tinha terminado: fecha a câmera e o que estiver
-    /// por cima dela.
-    fn halt(self) {
+    /// A leva não segue: fecha a câmera e o que estiver por cima dela.
+    fn halt(self, why: Stuck) {
+        // A resposta do leitor que ainda vem não abre a câmera de novo.
+        self.inner.update_value(|inner| inner.asked += 1);
         self.reader().close();
         self.stop(None);
+        moved();
         // A tela troca inteira, e quem ouve precisa saber.
-        let title = stuck_title(self.batch.with_untracked(Batch::is_over));
-        self.said.set(title.to_owned());
+        self.said.set(stuck_title(why).to_owned());
         self.close_over(move || {
             for open in [self.list, self.terms] {
                 if untrack(|| open.is_open()) {
@@ -695,7 +716,7 @@ impl Desk {
                 // O que se corrigia fica para trás: a leva pode terminar ali.
                 self.close_over(move || self.list.enter());
             }
-            Act::Finish => self.finish(),
+            Act::Finish | Act::Close => self.finish(),
             Act::AddOne => change(&|batch| batch.add_one(no)),
             Act::Undo => change(&|batch| batch.undo(no)),
             Act::Redo => change(&|batch| batch.redo(no)),
@@ -863,11 +884,11 @@ fn cannot(desk: Desk, status: ReaderStatus) -> AnyView {
     .into_any()
 }
 
-fn stuck_title(is_over: bool) -> &'static str {
-    if is_over {
-        "Esta leva já terminou"
-    } else {
-        "Não sei se a leva terminou"
+fn stuck_title(why: Stuck) -> &'static str {
+    match why {
+        Stuck::Unsure => "Não sei se a leva terminou",
+        Stuck::Over => "Esta leva já terminou",
+        Stuck::Unreadable => "Não consigo ler esta leva",
     }
 }
 
@@ -904,9 +925,14 @@ fn left_out(unsaved: &Unsaved) -> String {
 }
 
 /// A leva acabou, ou não se sabe: só dá para perguntar de novo.
-fn stuck(desk: Desk, is_over: bool) -> AnyView {
+fn stuck(desk: Desk, why: Stuck) -> AnyView {
     let batch = desk.batch;
-    let title = stuck_title(is_over);
+    let is_over = match why {
+        Stuck::Unsure => false,
+        Stuck::Over => true,
+        Stuck::Unreadable => return unreadable(desk),
+    };
+    let title = stuck_title(why);
     let label = if is_over {
         "Recarregar"
     } else {
@@ -941,6 +967,43 @@ fn stuck(desk: Desk, is_over: bool) -> AnyView {
             <Button disabled=is_busy on_click>
                 {label}
             </Button>
+        </div>
+    }
+    .into_any()
+}
+
+/// O banco não lê a leva. Só a pessoa a fecha, sabendo o que fica e o que se perde.
+fn unreadable(desk: Desk) -> AnyView {
+    let batch = desk.batch;
+    let text = move || {
+        let batch = batch.read();
+        if batch.is_asking_end() {
+            return "Fechando…".to_owned();
+        }
+        if let Some(error) = batch.end_error() {
+            return format!("Não consegui fechar. {}", desk.access.explain(error));
+        }
+        let left = if batch.entries().is_empty() {
+            "As que esperavam a sua resposta não entram.".to_owned()
+        } else {
+            left_out(&batch.unsaved())
+        };
+        format!(
+            "O que este aparelho guardou dela está estragado. As cartas que já entraram continuam na coleção. {left} Para voltar a ler, feche esta leva, e outra começa vazia."
+        )
+    };
+    let offer = Memo::new(move |_| {
+        let batch = batch.read();
+        let is_busy = batch.is_asking_end() || batch.is_writing();
+        (!is_busy).then(|| aim(0, Act::Close))
+    });
+    view! {
+        <div class="scan-cannot">
+            <h2 class="scan-title" tabindex="-1">
+                {stuck_title(Stuck::Unreadable)}
+            </h2>
+            <p role="status">{text}</p>
+            {steady_button("button primary", offer, Signal::stored(None), desk.run())}
         </div>
     }
     .into_any()
@@ -1237,6 +1300,7 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
         wide_mode: Modal::new(),
         hunt_mode: Modal::new(),
         opened: RwSignal::new(None),
+        collection: use_context::<CollectionCode>(),
     };
     // O voltar do aparelho fecha uma por vez.
     desk.wide_mode.on_closed(move || desk.wide.set(None));
@@ -1264,10 +1328,10 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
         });
         desk.leave();
     });
-    let stuck_over = Memo::new(move |_| batch.read().stuck());
+    let stuck_why = Memo::new(move |_| batch.read().stuck());
     Effect::new(move |_| {
-        if stuck_over.get().is_some() {
-            desk.halt();
+        if let Some(why) = stuck_why.get() {
+            desk.halt(why);
         }
     });
     let is_out = Memo::new(move |_| {
@@ -1278,10 +1342,10 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
         <div class="scan-page">
             {rehearsal(desk)}
             {move || {
-                if let Some(is_over) = stuck_over.get() {
+                if let Some(why) = stuck_why.get() {
                     return view! {
                         <ScreenHeader title="Ler cartas" parent="/menus"/>
-                        {stuck(desk, is_over)}
+                        {stuck(desk, why)}
                     }
                         .into_any();
                 }
@@ -1343,7 +1407,7 @@ async fn open_or_start(stores: &ScanStores, defaults: Defaults) -> Result<Opened
         started.read
     };
     let prints = prints(stores, &read.cards).await?;
-    let kept = bank::batch(read.batch, read.cards, &prints);
+    let kept = bank::batch(read, &prints);
     Ok(Opened::First(Box::new(kept), is_place_lost))
 }
 

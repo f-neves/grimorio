@@ -3,8 +3,8 @@
 
 use grimorio_core::{
     batch::{
-        AskWhat, Batch as BankBatch, BatchAsk, BatchAsking, BatchCard, BatchEntry, BatchPrint,
-        BatchReading, BatchStep, LineSeen,
+        AskWhat, BatchAsk, BatchAsking, BatchCard, BatchEntry, BatchPrint, BatchRead, BatchReading,
+        BatchStep, LineSeen,
     },
     csv::CardFinish,
     scan::{CardNo, Print, PrintKind, PrintLang, PrintLook},
@@ -30,12 +30,12 @@ pub(in crate::scan) fn pairs(cards: &[BatchCard]) -> Vec<(String, String)> {
 
 /// A leva como o banco a tem.
 pub(in crate::scan) fn batch(
-    batch: BankBatch,
-    cards: Vec<BatchCard>,
+    BatchRead { batch, cards, gone }: BatchRead,
     prints: &[Print],
 ) -> KeptBatch {
     let cards = cards.into_iter();
     KeptBatch {
+        gone,
         cards: cards
             .map(|card| kept(card, &batch.defaults, prints))
             .collect(),

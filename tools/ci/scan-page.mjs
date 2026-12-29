@@ -114,6 +114,12 @@ export async function screen(browser, origin, { storage = {}, width = 360, heigh
         return count === `Leva · ${copies}` && agrees ? 'iguais' : `pé "${count} ${left}", banco ${copies} e ${asks}`;
       }, 'iguais');
     },
+    /** Fecha e abre a página. */
+    async reload() {
+      await tab.run('globalThis.isOld = true');
+      await tab.send('Page.reload');
+      await tab.until('a página nova', `!globalThis.isOld && document.querySelector('.scan-page h2')`);
+    },
     /** Vai a outro endereço sem recarregar, como um toque no menu. */
     go: (path) => tab.run(`history.pushState(null, '', '${path}'); dispatchEvent(new PopStateEvent('popstate'))`),
     /** Uma carta como está guardada. */
