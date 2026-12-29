@@ -109,6 +109,11 @@ impl Room {
         };
         format!("O deck aceita até {limit}. {free}")
     }
+
+    /// Por que não cabe mais, numa linha. `None` quando ainda cabe.
+    pub(crate) fn full(self) -> Option<String> {
+        (self.free == 0).then(|| format!("Não cabe mais nenhuma: o limite é {}.", self.limit))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -337,6 +342,12 @@ mod tests {
         assert_eq!(
             text(4, 3),
             "O deck aceita até 4 cópias desta carta, somando todas as edições. Cabem mais 3."
+        );
+        let full = |free| Room { limit: 4, free }.full();
+        assert_eq!(full(1), None);
+        assert_eq!(
+            full(0).as_deref(),
+            Some("Não cabe mais nenhuma: o limite é 4.")
         );
     }
 }

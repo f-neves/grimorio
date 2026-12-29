@@ -1034,9 +1034,8 @@ fn card_actions(screen: &Screen) -> Vec<Action> {
             [card] if card.zone == CardZone::Maybe => deck.room(card),
             _ => None,
         };
-        let why_not = room.filter(|room| room.free == 0);
         actions.push(Action {
-            why_not: why_not.map_or_default(Room::text),
+            why_not: room.and_then(Room::full).unwrap_or_default(),
             ..action(format!("Mover para {label}"), zone_icon(zone), move || {
                 let is_cut = deck.move_cards(ids.clone(), zone);
                 let moved = Some(ids.clone()).filter(|ids| ids.len() == 1);

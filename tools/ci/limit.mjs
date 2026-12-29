@@ -65,7 +65,11 @@ function same(what, got, expected) {
 async function screen(browser, origin, deck, { storage = {}, width = 360, height = 740, letter = 1 } = {}) {
   const set = Object.entries({ 'busca-fonte': 'internet', ...storage });
   const script = `if (location.protocol === 'http:' && !sessionStorage.length) for (const [key, value] of ${JSON.stringify(set)}) sessionStorage.setItem(key, value);
-    document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.fontSize = '${100 * letter}%'; });
+    document.addEventListener('DOMContentLoaded', () => {
+      const style = document.createElement('style');
+      style.textContent = 'html { font-size: ${100 * letter}% }';
+      document.head.append(style);
+    });
     (${tools})();`;
   const tab = await openTab(browser, 'about:blank', script);
   const { run, until, send } = tab;
@@ -283,7 +287,7 @@ const CASES = {
     await t.menu(BOLT, 'Maybeboard');
     const main = `ui.button('Mover para Deck principal')`;
     same('apagada', await t.run(isOff(main)), 'true');
-    same('com o motivo', await t.run(`ui.text(${main})`), `Mover para Deck principal ${FULL}`);
+    same('com o motivo', await t.run(`ui.text(${main})`), 'Mover para Deck principal Não cabe mais nenhuma: o limite é 4.');
     await t.fits();
     await t.shoot('mover-360');
     await t.run(`${main}.click()`);
@@ -322,6 +326,7 @@ const CASES = {
 
   async 'lista: a troca avisa antes, e o resumo se abre pelo teclado'(open) {
     const t = await open(MODERN, { letter: 2 });
+    await t.until('a letra', `getComputedStyle(document.documentElement).fontSize === '32px'`);
     await t.paste(`9 ${BOLT}\n9 Sol Ring\n9 Seven Dwarves\n9 Shock`);
     await t.press('Deixar com a quantidade da lista');
     await t.until('a pergunta', `ui.hints().includes('O que passar do limite de cópias do formato fica de fora.')`);
