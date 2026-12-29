@@ -52,8 +52,8 @@ jobs:
           bin=$(tools/ci/install.sh "$RUNNER_TEMP/tools" actionlint)
           # O actionlint 1.7.12 ainda não conhece o `queue` do GitHub, que o app.yml usa.
           "$bin/actionlint" -color -ignore 'unexpected key "queue" for "concurrency" section'
-      - name: Página do APK, partes da câmera e prévia
-        run: node --test tools/ci/apk-page.test.mjs tools/ci/scan-parts.test.mjs tools/preview/schema.test.mjs tools/preview/runs.test.mjs
+      - name: Página do APK, partes dos roteiros e prévia
+        run: node --test tools/ci/apk-page.test.mjs tools/ci/scan-parts.test.mjs tools/ci/collection-parts.test.mjs tools/preview/schema.test.mjs tools/preview/runs.test.mjs
       - name: Varredura
         run: cargo --locked xtask scan
       - name: Formatação
@@ -265,8 +265,7 @@ jobs:
           # O do main volta ao ar com o índice novo de cada semana, mesmo sem nada entrar nele.
           retention-days: ${{ github.event_name == 'push' && 90 || 7 }}
 
-  # O site que o job "Site" montou, aberto no Chrome. Em três máquinas, porque os roteiros da
-  # coleção são longos. Uma que falha não para as outras.
+  # O site que o job "Site" montou, aberto no Chrome. Uma parte que falha não para as outras.
   screens:
     name: Telas (${{ matrix.part }})
     needs: site
@@ -275,7 +274,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [gerais, coleção, mudanças da coleção]
+        part: [gerais, coleção]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -306,6 +305,30 @@ jobs:
       - name: Coleção, da tela ao banco
         if: matrix.part == 'coleção'
         run: node tools/ci/collection.mjs crates/grimorio-web/dist
+
+  # O roteiro inteiro passa de 28 minutos. As partes estão no tools/ci/collection-parts.mjs.
+  changes:
+    name: Mudanças da coleção (${{ matrix.part }})
+    needs: site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [adicionar, arquivos, linhas, sorteios]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: crates/grimorio-web/dist
+      # O da imagem do CI muda sem aviso.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
       - name: Mudanças da coleção ao mesmo tempo
-        if: matrix.part == 'mudanças da coleção'
-        run: node tools/ci/collection-race.mjs crates/grimorio-web/dist
+        run: node tools/ci/collection-race.mjs crates/grimorio-web/dist "parte=$PART"
+        env:
+          PART: ${{ matrix.part }}
