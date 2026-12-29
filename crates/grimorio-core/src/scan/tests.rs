@@ -2171,14 +2171,14 @@ mod fifth_review {
     use super::*;
 
     /// O índice de sempre, com mais estas.
-    fn with(more: impl IntoIterator<Item = Print>) -> Fake {
+    pub(super) fn with(more: impl IntoIterator<Item = Print>) -> Fake {
         let mut index = index();
         index.prints.extend(more);
         index
     }
 
     /// Uma decisão por quadro, com e sem a promessa.
-    fn steps(index: &Fake, frames: &[FrameText]) -> Vec<Decision> {
+    pub(super) fn steps(index: &Fake, frames: &[FrameText]) -> Vec<Decision> {
         let mut all = Vec::new();
         for no_promos in [false, true] {
             let limits = Limits {
@@ -2194,13 +2194,13 @@ mod fifth_review {
         all
     }
 
-    fn frames(texts: &[(&str, &str)]) -> Vec<FrameText> {
+    pub(super) fn frames(texts: &[(&str, &str)]) -> Vec<FrameText> {
         let all = (0..).zip(texts);
         all.map(|(seq, (name, footer))| frame(seq, name, footer))
             .collect()
     }
 
-    fn never_enters(index: &Fake, frames: &[FrameText]) -> Decision {
+    pub(super) fn never_enters(index: &Fake, frames: &[FrameText]) -> Decision {
         let mut steps = steps(index, frames);
         for decision in &steps {
             assert!(!has_entered(decision), "{decision:?}");
@@ -2208,7 +2208,7 @@ mod fifth_review {
         steps.pop().unwrap()
     }
 
-    fn enters(index: &Fake, frames: &[FrameText]) -> bool {
+    pub(super) fn enters(index: &Fake, frames: &[FrameText]) -> bool {
         has_entered(steps(index, frames).last().unwrap())
     }
 
@@ -2376,5 +2376,226 @@ mod fifth_review {
         };
         let decision = reading.decide(late, &index, &limits(), &[]).unwrap();
         assert!(!has_entered(&decision) && decision.is_final, "{decision:?}");
+    }
+}
+
+/// Os casos da revisão de 29/12/2026.
+mod sixth_review {
+    use super::fifth_review::{enters, frames, never_enters, with};
+    use super::*;
+
+    fn doubt(mut frame: FrameText) -> FrameText {
+        frame.only_denies = true;
+        frame
+    }
+
+    /// As duas Twin Moons têm o mesmo total, e a leitura trocou um algarismo.
+    fn moons() -> Fake {
+        let mut index = index();
+        index.prints.retain(|print| print.card != CardNo(6));
+        index.prints.push(Print {
+            printed_total: Some(302),
+            ..print(6, "c19", "90", 2019)
+        });
+        index
+    }
+
+    /// A1: o código do quadro em dúvida escolhia entre duas cartas de mesmo nome.
+    #[test]
+    fn a_doubtful_code_does_not_choose_the_card() {
+        let own = ("Twin Moons", "091/302 R");
+        let mut all = frames(&[("", "091/302 R\nNEO EN"), own, own]);
+        never_enters(&moons(), &all[1..]);
+        all[0] = doubt(all[0].clone());
+        never_enters(&moons(), &all);
+    }
+
+    /// A2: o nome do quadro em dúvida escolhia entre duas cartas de nome vizinho.
+    #[test]
+    fn a_doubtful_name_does_not_choose_the_card() {
+        let index = seekers();
+        let own = ("Lantern Keeker", "R 0050\nNEO EN");
+        let mut all = frames(&[("Lantern Keeper", ""), own, own]);
+        never_enters(&index, &all[1..]);
+        all[0] = doubt(all[0].clone());
+        never_enters(&index, &all);
+    }
+
+    /// Lantern Keeper e Lantern Seeker, a duas letras, com o mesmo rodapé.
+    fn seekers() -> Fake {
+        let mut index = with([print(1, "neo", "50", 2022), print(77, "neo", "50", 2022)]);
+        let mut names: Vec<_> = NAMES.map(|(name, card)| (name, CardNo(card), "en")).into();
+        names.push(("Lantern Seeker", CardNo(77), "en"));
+        index.names = NameBook::new(names);
+        index
+    }
+
+    /// A2, no mesmo quadro: a segunda linha serve às duas cartas.
+    #[test]
+    fn a_line_that_fits_two_cards_still_crowds() {
+        let mut one = frame(0, "Lantern Keeper", "R 0050\nNEO EN");
+        let alone = [
+            one.clone(),
+            FrameText {
+                seq: 1,
+                ..one.clone()
+            },
+        ];
+        assert!(enters(&seekers(), &alone));
+        one.name.push(line("Lantern Keeker", 0.08));
+        let decision = never_enters(
+            &seekers(),
+            &[
+                one.clone(),
+                FrameText {
+                    seq: 1,
+                    ..one.clone()
+                },
+            ],
+        );
+        assert_eq!(decision.why, Why::SeveralCards);
+        // Sem outra carta a que ela sirva, a linha é só a mesma lida pior.
+        assert!(enters(&index(), &{
+            one.footers = frame(0, "", "U 0071\nSOA • EN").footers;
+            [one.clone(), FrameText { seq: 1, ..one }]
+        }));
+    }
+
+    /// A6: a mesma edição desconhecida, com o ponto num quadro e sem ele no outro.
+    #[test]
+    fn the_dot_does_not_split_an_unknown_footer() {
+        let name = "Quiet Harbor";
+        let own = (name, "R 0072\nSOA EN");
+        let (dotted, plain) = ((name, "U 0099\nXYZ • EN"), (name, "U 0099\nXYZ EN"));
+        for strange in [[dotted, plain], [plain, dotted]] {
+            let all = frames(&[strange[0], strange[1], own, own]);
+            let decision = never_enters(&index(), &all);
+            assert_eq!(decision.why, Why::FooterNotInIndex);
+        }
+        assert!(enters(&index(), &frames(&[plain, own, own])));
+        let apart = (name, "U 0098\nXYZ • EN");
+        assert!(enters(&index(), &frames(&[plain, apart, own, own])));
+    }
+
+    /// A9: o T da ficha saiu sem o número.
+    #[test]
+    fn a_lone_token_mark_asks() {
+        let name = "Lantern Keeper";
+        let own = (name, "071\nSOA EN");
+        let mut index = index();
+        for lone in ["T\nSOA EN", "SOA • EN\nT"] {
+            index.prints[0].has_named_token = false;
+            assert!(enters(&index, &frames(&[(name, lone), own, own])));
+            index.prints[0].has_named_token = true;
+            let decision = never_enters(&index, &frames(&[(name, lone), own, own]));
+            assert_eq!(decision.why, Why::TokenFooter, "{lone}");
+            assert!(decision.maybe_token);
+        }
+        // Sem a linha do código, é sujeira.
+        assert!(enters(&index, &frames(&[(name, "T"), own, own])));
+    }
+
+    /// O quadro que só desmente não faz a impressão única entrar antes do prazo dela.
+    #[test]
+    fn a_doubt_does_not_shorten_the_wait() {
+        let index = Fake {
+            names: NameBook::new([("War Hammer", CardNo(13), "en")]),
+            prints: vec![Print {
+                released_at: "2001-10-01".to_owned(),
+                printed_total: Some(350),
+                ..print(13, "ona", "149", 2001)
+            }],
+            updated_at: "2026-12-20",
+        };
+        let mut reading = CardReading::default();
+        let mut early = doubt(frame(0, "War Hammer", ""));
+        early.at_ms = 0;
+        reading.push(&early, &index);
+        for seq in [10, 11] {
+            reading.push(&frame(seq, "War Hammer", ""), &index);
+        }
+        let at_time = |ms| {
+            let now = Moment { ms, today: TODAY };
+            reading.decide(now, &index, &limits(), &[]).unwrap()
+        };
+        let decision = at_time(PATIENCE_MS);
+        assert!(has_entered(&decision) && !decision.is_final);
+        assert!(at_time(2_000 + PATIENCE_MS).is_final);
+    }
+
+    /// A lei: com quadros que só desmentem no meio, em qualquer lugar, o que entra é o que entraria
+    /// sem eles, e não antes. O resto é pergunta.
+    #[test]
+    fn a_doubt_only_vetoes() {
+        let names = [
+            "Lantern Keeper",
+            "Lantern Keeker",
+            "Lantern Seeker",
+            "Quiet Harbor",
+            "Porto Calmo",
+            "Twin Moons",
+            "War Hammer",
+            "",
+        ];
+        let footers = [
+            "R 0050\nNEO EN",
+            "U 0071\nSOA • EN",
+            "T 0071\nSOA • EN",
+            "R 0072\nSOA • EN",
+            "123/302 R\nNEO • PT",
+            "123/302 R",
+            "091/302 R\nNEO EN",
+            "091/302 R",
+            "U 0099\nXYZ EN",
+            "",
+        ];
+        let (mut seed, mut entered, mut vetoed) = (7_u32, 0, 0);
+        let mut pick = |many: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % many
+        };
+        let mut mixed = seekers();
+        mixed.prints.extend(moons().prints.pop());
+        for index in [index(), seekers(), moons(), mixed] {
+            for _ in 0..400 {
+                // Dois textos por leitura: repetidos, eles entram muito mais.
+                let texts = [0, 1].map(|_| (names[pick(8)], footers[pick(10)]));
+                let (mut plain, mut doubted) = (CardReading::default(), CardReading::default());
+                for seq in 0..6 {
+                    if pick(3) == 0 {
+                        let text = frame(seq, names[pick(8)], footers[pick(10)]);
+                        doubted.push(&doubt(text), &index);
+                    } else {
+                        let (name, footer) = texts[usize::from(pick(4) == 0)];
+                        let text = frame(seq, name, footer);
+                        plain.push(&text, &index);
+                        doubted.push(&text, &index);
+                    }
+                    for mode in [ScanMode::Printing, ScanMode::Name] {
+                        let limits = Limits {
+                            mode,
+                            no_promos: seq % 2 == 0,
+                            ..limits()
+                        };
+                        let decide = |reading: &CardReading| {
+                            let now = at(1_100 + seq * 100);
+                            reading.decide(now, &index, &limits, &[]).unwrap()
+                        };
+                        let (without, with) = (decide(&plain), decide(&doubted));
+                        let is_settled = |decision: &Decision| {
+                            has_entered(decision)
+                                || matches!(decision.outcome, Outcome::AskFinish { .. })
+                        };
+                        if is_settled(&with) {
+                            assert_eq!(with, without, "{doubted:?}");
+                            entered += 1;
+                        } else if is_settled(&without) {
+                            vetoed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(entered > 500 && vetoed > 500, "{entered} {vetoed}");
     }
 }

@@ -66,7 +66,6 @@ impl CardReading {
         is_its: impl Fn(&FooterReading) -> bool,
     ) -> usize {
         let mut noise = self.denials(print);
-        noise.extend(&self.denying);
         noise.extend(self.frames(|footer| {
             let totals = footer.total.zip(print.printed_total);
             totals.is_some_and(|(read, printed)| read != printed) || is_foreign(footer, print)
