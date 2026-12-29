@@ -688,18 +688,41 @@ fn reason(print: &Print, decision: &Decision, index: &PrintFile) -> Result<&'sta
     })
 }
 
-/// Uma parte das cartas. As outras partes ficam com as outras.
+/// Carta com mais impressões do que isto (os terrenos básicos) não ensaia todas na amostra: cada uma
+/// se compara com todas as outras, e as cinco levariam nove décimos do tempo.
+const TOO_MANY: usize = 150;
+
+/// Esta impressão entra na amostra? A de quatro algarismos entra sempre.
+fn is_sampled(prints: &[Print], place: usize, one_in: usize) -> bool {
+    prints.len() <= TOO_MANY
+        || place.is_multiple_of(one_in)
+        || has_four_digits(&prints[place].printed_number)
+}
+
+fn has_four_digits(number: &str) -> bool {
+    number.len() == 4 && !number.starts_with('0') && number.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Uma parte das impressões. As outras partes ficam com as outras.
 fn rehearse(
     index: &PrintFile,
     cards: &[Vec<Print>],
     translated: &Names,
-    part: usize,
-    parts: usize,
+    one_in: usize,
+    (part, parts): (usize, usize),
 ) -> Result<(Tallies, Reasons), Failure> {
     let mut all = Tallies::new();
     let mut reasons = Reasons::new();
-    for (at, prints) in cards.iter().enumerate().skip(part).step_by(parts) {
+    let mut turn = 0;
+    for (at, prints) in cards.iter().enumerate() {
         for (place, print) in prints.iter().enumerate() {
+            if !is_sampled(prints, place, one_in) {
+                continue;
+            }
+            turn += 1;
+            if turn % parts != part {
+                continue;
+            }
             let seed = u64::try_from(at * 1_000 + place)?;
             let mut dice = Dice(seed.wrapping_mul(0x2545_f491_4f6c_dd1d));
             let Some(right) = Text::new(print, translated, &mut dice) else {
@@ -1042,8 +1065,8 @@ fn main() -> Result<(), Failure> {
                     &PrintFile::open(prints, names)?,
                     cards,
                     translated,
-                    part,
-                    parts,
+                    usize::try_from(one_in)?,
+                    (part, parts),
                 )
             })
         };
