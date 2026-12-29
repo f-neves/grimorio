@@ -214,6 +214,12 @@ impl ScanIndex for PrintFile {
         self.select("p.card = ?1", [card.0])
     }
 
+    fn prints(&self, pairs: &[(String, String)]) -> Outcome<Vec<Option<Print>>> {
+        let own = "p.number = ?2 AND p.set_id = (SELECT id FROM sets WHERE code = ?1)";
+        let find = |(set, number): &(String, String)| Ok(self.select(own, [set, number])?.pop());
+        pairs.iter().map(find).collect()
+    }
+
     fn updated_at(&self) -> &str {
         &self.updated_at
     }

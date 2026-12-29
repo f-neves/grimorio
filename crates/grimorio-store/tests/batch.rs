@@ -25,6 +25,8 @@ use grimorio_core::storage::StoreError;
 use grimorio_core::tags::{TagEdit, TagKey};
 use grimorio_core::undo::CollectionUndo;
 use grimorio_store::Store;
+use rusqlite::Connection;
+use rusqlite::limits::Limit;
 
 #[cfg(target_arch = "wasm32")]
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -66,6 +68,10 @@ battery! {
     correcting_and_taking_keeps_the_tags
     a_question_solved_after_the_batch_lost_its_place
     a_failure_writes_nothing
+    the_lines_that_are_gone
+    a_batch_that_cannot_be_read
+    a_failure_that_passes_is_not_unreadable
+    left_out_without_knowing_the_card
     every_copy_that_leaves_is_of_the_batch
 }
 
@@ -668,7 +674,7 @@ fn a_closed_batch(file: &File) {
     };
     keep(&mut store, &by_hand);
     let closed = store.close_batch(&batch(), false).unwrap();
-    assert!(closed.closed_at.is_some());
+    assert!(closed > 0);
     // Fechar de novo não muda a hora, e pode dizer que conferiu.
     let again = store.close_batch(&batch(), true).unwrap();
     assert_eq!(again, closed);
@@ -1379,6 +1385,202 @@ fn a_failure_writes_nothing(file: &File) {
     }
     assert!(failures >= 3, "{failures}");
     assert_eq!(lines(&store), ["1 s2", "2 s1"]);
+}
+
+/// Ao abrir se sabe quais `keep` recusaria com `LineGone`, e só essas.
+fn the_lines_that_are_gone(file: &File) {
+    let mut store = started(file);
+    for no in 1..=5 {
+        keep(&mut store, &ask(no, None, 2, entry(no)));
+    }
+    let question = BatchAsk {
+        step: BatchStep::Ask,
+        ..ask(6, None, 0, entry(6))
+    };
+    keep(&mut store, &question);
+    assert_eq!(store.open_batch().unwrap().unwrap().gone, [0; 0]);
+    // A 1 saiu, a 2 se juntou à 3, a 4 perdeu uma cópia, e a 5 se juntou a uma que saiu.
+    let gone = line(&store, 1).id;
+    store.remove_from_collection(&[gone]).unwrap();
+    let joined = line(&store, 2).id;
+    change_print(&mut store, &joined, 3);
+    let fewer = line(&store, 4).id;
+    store.set_collection_quantity(&fewer, 1).unwrap();
+    let last = put(&mut store, 7, 1);
+    let joined = line(&store, 5).id;
+    change_print(&mut store, &joined, 7);
+    let left: Vec<_> = all(&store).into_iter().map(|card| card.id).collect();
+    let last = if left.contains(&last) { last } else { joined };
+    store.remove_from_collection(&[last]).unwrap();
+
+    let read = store.open_batch().unwrap().unwrap();
+    assert_eq!(read.gone, [1, 5]);
+    for card in read.cards.iter().filter(|card| card.copies > 0) {
+        let asked = ask(card.no, Some(card.rev), 0, entry(card.no));
+        let kept = store.keep_batch_card(&batch(), &asked).unwrap();
+        let is_gone = kept == Kept::LineGone;
+        assert_eq!(
+            is_gone,
+            read.gone.contains(&card.no),
+            "{}: {kept:?}",
+            card.no
+        );
+    }
+    // Vale também na que `start` devolve, e o "sim" que tira as cópias a tira da lista.
+    let again = store.start_batch(&batch(), &BatchDefaults::default());
+    assert_eq!(again.unwrap().read.gone, [1, 5]);
+    insist(&mut store, ask(1, Some(1), 0, entry(1)));
+    assert_eq!(store.open_batch().unwrap().unwrap().gone, [5]);
+}
+
+/// Uma carta estragada no meio, ou os padrões: a leva existe, não se lê e só fecha.
+fn a_batch_that_cannot_be_read(file: &File) {
+    let mut store = started(file);
+    for no in 1..=3 {
+        keep(&mut store, &ask(no, None, 1, entry(no)));
+    }
+    let lines_before = lines(&store);
+    let mut conn = store.into_connection();
+    let unreadable = StoreError::UnreadableBatch(batch());
+    let other = BatchId("outra".to_owned());
+    for (table, column, bad) in [
+        ("scan_cards", "reading", "'{}'"),
+        ("scan_cards", "entry", "'[1]'"),
+        ("scan_cards", "auto", "'{\"name\":3}'"),
+        ("scan_cards", "rev", "-1"),
+        ("scan_cards", "no", "4294967296"),
+        ("scan_batches", "defaults", "'{}'"),
+    ] {
+        let only = if table == "scan_cards" {
+            "WHERE no = 2"
+        } else {
+            ""
+        };
+        conn.execute_batch(&format!("UPDATE {table} SET {column} = {bad} {only}"))
+            .unwrap();
+        let before = dump(&conn);
+        let mut store = Store::new(conn).unwrap();
+        assert_eq!(store.open_batch(), Err(unreadable.clone()), "{column}");
+        // Começar não a fecha nem abre outra ao lado, com o id dela ou com um novo.
+        for id in [&batch(), &other] {
+            let started = store.start_batch(id, &BatchDefaults::default());
+            assert_eq!(started, Err(unreadable.clone()), "{column}");
+        }
+        if column == "defaults" {
+            let kept = store.keep_batch_card(&batch(), &ask(4, None, 1, entry(4)));
+            assert_eq!(kept, Err(unreadable.clone()));
+        } else if column != "no" {
+            let kept = store.keep_batch_card(&batch(), &ask(2, Some(1), 0, entry(2)));
+            assert_eq!(kept, Err(unreadable.clone()), "{column}");
+        }
+        conn = store.into_connection();
+        assert_eq!(dump(&conn), before, "{column}: nada se gravou");
+
+        let cards = |conn: &Connection| -> String {
+            let all =
+                "SELECT group_concat(no || reading || coalesce(entry, '') || coalesce(auto, '')
+                         || rev || copies || line_id, char(10)) FROM scan_cards";
+            conn.query_row(all, [], |row| row.get(0)).unwrap()
+        };
+        let kept = cards(&conn);
+        let mut store = Store::new(conn).unwrap();
+        let closed = store.close_batch(&batch(), false).unwrap();
+        assert!(closed > 0);
+        assert_eq!(
+            store.close_batch(&batch(), false),
+            Ok(closed),
+            "a mesma hora"
+        );
+        assert_eq!(store.open_batch(), Ok(None));
+        assert_eq!(lines(&store), lines_before, "{column}");
+        let new = store.start_batch(&other, &BatchDefaults::default());
+        assert!(!new.unwrap().is_other, "{column}");
+        conn = store.into_connection();
+        assert_eq!(cards(&conn), kept, "{column}: as cartas ficam");
+        restore(&conn, table, column);
+    }
+}
+
+/// Desfaz o estrago e reabre a leva, para o seguinte.
+fn restore(conn: &Connection, table: &str, column: &str) {
+    conn.execute_batch("DELETE FROM scan_batches WHERE id = 'outra'")
+        .unwrap();
+    let from = if table == "scan_cards" {
+        "(SELECT {column} FROM scan_cards WHERE no = 1)"
+    } else {
+        ""
+    };
+    let good = match column {
+        "no" => "2".to_owned(),
+        "defaults" => {
+            let text = serde_json::to_string(&BatchDefaults::default()).unwrap();
+            format!("'{text}'")
+        }
+        _ => from.replace("{column}", column),
+    };
+    let only = if table == "scan_cards" {
+        "WHERE no NOT IN (1, 3)"
+    } else {
+        ""
+    };
+    conn.execute_batch(&format!(
+        "UPDATE {table} SET {column} = {good} {only};
+         UPDATE scan_batches SET closed_at = NULL"
+    ))
+    .unwrap();
+}
+
+/// O SQLite falha de verdade no meio da leitura, por um limite dele, e depois volta a ler.
+fn a_failure_that_passes_is_not_unreadable(file: &File) {
+    let mut store = started(file);
+    let mut long = ask(2, None, 1, entry(2));
+    long.name = Some("Opt".repeat(2_000));
+    keep(&mut store, &ask(1, None, 1, entry(1)));
+    keep(&mut store, &long);
+    let whole = store.open_batch().unwrap();
+    let conn = store.into_connection();
+    let most = conn.limit(Limit::SQLITE_LIMIT_LENGTH).unwrap();
+    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, 5_000).unwrap();
+    let mut store = Store::new(conn).unwrap();
+    let is_passing = |error: Option<StoreError>| matches!(error, Some(StoreError::Failed(_)));
+    assert!(is_passing(store.open_batch().err()));
+    let started = store.start_batch(&BatchId("outra".to_owned()), &BatchDefaults::default());
+    assert!(is_passing(started.err()));
+    let conn = store.into_connection();
+    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, most).unwrap();
+    let store = Store::new(conn).unwrap();
+    assert_eq!(store.open_batch().unwrap(), whole);
+}
+
+/// A ilegível que a pessoa deixa de fora, sem dizer que carta era.
+fn left_out_without_knowing_the_card(file: &File) {
+    let mut store = started(file);
+    let unread = |seen, step| BatchAsk {
+        step,
+        name: None,
+        entry: None,
+        ..ask(1, seen, 0, entry(1))
+    };
+    keep(&mut store, &unread(None, BatchStep::Unread));
+    let card = keep(&mut store, &unread(Some(1), BatchStep::In));
+    assert_eq!(
+        (card.step, card.copies, card.entry),
+        (BatchStep::In, 0, None)
+    );
+    let read = store.open_batch().unwrap().unwrap();
+    assert_eq!(read.cards.len(), 1);
+    assert!(read.gone.is_empty() && lines(&store).is_empty());
+    let with_copies = BatchAsk {
+        copies: 1,
+        ..unread(Some(2), BatchStep::In)
+    };
+    let kept = store.keep_batch_card(&batch(), &with_copies);
+    assert!(matches!(kept, Err(StoreError::Invalid(_))));
+    // A pessoa muda de ideia e diz a carta; depois a tira, sem a carta no pedido.
+    keep(&mut store, &ask(1, Some(2), 2, entry(1)));
+    assert_eq!(lines(&store), ["2 s1"]);
+    keep(&mut store, &unread(Some(3), BatchStep::In));
+    assert_eq!(all(&store).len(), 0);
 }
 
 /// Números sorteados sempre iguais.

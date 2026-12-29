@@ -330,8 +330,11 @@ impl BatchStore for MemoryBatches {
                 defaults,
                 is_place_lost: false,
             };
-            let cards = Vec::new();
-            let read = BatchRead { batch, cards };
+            let read = BatchRead {
+                batch,
+                cards: Vec::new(),
+                gone: Vec::new(),
+            };
             save(&read);
             let is_other = false;
             Ok(BatchStarted { read, is_other })
@@ -369,25 +372,15 @@ impl BatchStore for MemoryBatches {
         })
     }
 
-    fn close(&self, id: BatchId, _: bool) -> Reply<Batch> {
+    fn close(&self, id: BatchId, _: bool) -> Reply<i64> {
         let answer = self.reply("close_batch", move || {
-            let Some(BatchRead { batch, .. }) = kept().filter(|read| read.batch.id == id) else {
-                // Já terminada: o banco de verdade ainda a tem, e responde igual.
-                return Ok(Batch {
-                    id,
-                    opened_at: 0,
-                    closed_at: Some(1),
-                    defaults: BatchDefaults::default(),
-                    is_place_lost: false,
-                });
-            };
-            if let Some(storage) = storage() {
+            // A já terminada, o banco de verdade ainda a tem, e responde igual.
+            if kept().is_some_and(|read| read.batch.id == id)
+                && let Some(storage) = storage()
+            {
                 let _ = Reflect::delete_property(&storage, &KEPT.into());
             }
-            Ok(Batch {
-                closed_at: Some(1),
-                ..batch
-            })
+            Ok(1)
         });
         noted(ENDING, answer)
     }
