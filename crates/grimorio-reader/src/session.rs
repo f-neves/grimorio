@@ -1,0 +1,426 @@
+//! Uma carta depois da outra: junta os quadros de cada uma e pergunta às regras do núcleo.
+//!
+//! Nenhum quadro lido se perde: o que não se sabe de quem é vai para as regras só para desmentir.
+
+use std::collections::BTreeSet;
+
+use grimorio_core::scan::{
+    CardReading, Decision, FrameText, Limits, Moment, Outcome, Print, ScanIndex, TextLine, Why,
+};
+use grimorio_core::storage::StoreError;
+
+use crate::image::Quad;
+use crate::watch::{Change, Look, View, Watcher, name_in, piece_in};
+
+/// A carta com menos pontos de altura do que isto não entra sozinha. As fotos reduzidas perguntam mais
+/// e repetem mais o mesmo erro; a menor das 160 tem 717. O zoom digital aumenta os pontos sem aumentar
+/// o detalhe, e esta conta não o vê.
+const MIN_HEIGHT: f32 = 650.0;
+/// Quantas opções a pergunta traz, como no núcleo.
+const MOST: usize = 8;
+
+/// A altura da carta no quadro, em pontos: a média dos dois lados.
+#[must_use]
+pub fn height_of(card: &Quad) -> f32 {
+    let [a, b, c, d] = *card;
+    let side = |from: crate::Point, to: crate::Point| (to.x - from.x).hypot(to.y - from.y);
+    f32::midpoint(side(a, d), side(b, c))
+}
+
+/// A partir de que quadro da leitura se lê a linha da direita, mesmo sem resposta. A maioria das cartas
+/// entra antes, e não espera por ela.
+const MAKER_FROM: u32 = 3;
+
+/// O que a linha da direita já disse da carta. Não muda o nome, nem a edição, nem se ela entra.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Proxy {
+    /// Nada, ou a linha legal, que está nas originais.
+    #[default]
+    No,
+    /// "Proxy" num quadro só. A tela pode sugerir a marca, sem perguntar.
+    Once,
+    /// "Proxy" em dois quadros e a linha legal em nenhum: a carta leva a marca.
+    Certain,
+}
+
+/// De quem a linha da direita diz que a carta é.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Maker {
+    Proxy,
+    Original,
+}
+
+/// "Proxy" e "Proxies" inteiros. A rede cola as palavras: "FROGPROXIES" vale. Com um sinal trocado,
+/// como "PRONIES", não diz nada.
+pub(crate) fn maker_in(text: &str) -> Option<Maker> {
+    let text = text.to_lowercase();
+    let words = || text.split(|c: char| !c.is_alphanumeric());
+    if words().any(|word| word.ends_with("proxy") || word.ends_with("proxies")) {
+        return Some(Maker::Proxy);
+    }
+    let is_legal = text.contains("wizards") || text.contains("coast");
+    is_legal.then_some(Maker::Original)
+}
+
+/// Um quadro lido.
+#[derive(Debug, Clone, Default)]
+pub struct Shot {
+    pub at_ms: u64,
+    pub found: bool,
+    /// A de [`height_of`]. Só vale se a carta foi achada.
+    pub height: f32,
+    pub name: Vec<TextLine>,
+    pub hint: Option<String>,
+    pub foot: Vec<TextLine>,
+    /// O que se leu de outro rodapé.
+    pub other_foot: Vec<TextLine>,
+    /// Parece haver duas cartas à vista. O quadro não prova nada.
+    pub has_two: bool,
+    /// Há alguma caixa de texto, lida ou não.
+    pub has_text: bool,
+    pub view: Option<View>,
+}
+
+/// O que um quadro mudou.
+#[derive(Debug, Clone)]
+pub struct Step {
+    /// O número da leitura. Só cresce, e muda a cada carta.
+    pub reading: u64,
+    pub change: Change,
+    /// O número da primeira leitura desde a última vez em que a câmera ficou vazia. Se uma leitura
+    /// desta em diante já deu a mesma carta, pode ser outra cópia ou a mesma que não saiu: quem
+    /// chama pergunta.
+    pub unbroken_from: u64,
+    /// Dois quadros seguidos desta leitura com sinal de duas cartas à vista. É só aviso, para a tela
+    /// pedir que se separe a carta: não entra em decisão nenhuma.
+    pub crowded: bool,
+    /// A carta está pequena demais neste quadro, e ele não prova nada: a tela pede para aproximar.
+    pub small: bool,
+    /// Até o quadro de antes. O que a linha da direita deste diz vem de [`Session::push_maker`].
+    pub proxy: Proxy,
+    /// `None` se o quadro não é da soma e o prazo não passou.
+    pub decision: Option<Decision>,
+}
+
+/// O que se leu numa leitura, para saber se a seguinte traz o mesmo rodapé.
+#[derive(Debug, Default)]
+struct Seen {
+    names: Vec<TextLine>,
+    numbers: BTreeSet<String>,
+}
+
+impl Seen {
+    fn add(&mut self, text: &FrameText) {
+        for line in &text.name {
+            if !self.names.iter().any(|old| old.text == line.text) {
+                self.names.push(line.clone());
+            }
+        }
+        self.numbers.extend(numbers_in(text));
+    }
+
+    /// O quadro traz um número que já estava no rodapé desta?
+    fn has_foot_of(&self, text: &FrameText) -> bool {
+        !self.numbers.is_disjoint(&numbers_in(text))
+    }
+}
+
+/// Os números dos rodapés do quadro, como as regras os entendem: "0050", "050" e "050/302" são o 50.
+/// O total não conta. Nem o ano, de "™ & © 2025", que está em toda carta.
+fn numbers_in(text: &FrameText) -> BTreeSet<String> {
+    let mut all = BTreeSet::new();
+    for line in text.footers.iter().flatten() {
+        let mut is_total = false;
+        let mut rest = &*line.text;
+        while let Some(from) = rest.find(|c: char| c.is_ascii_digit()) {
+            is_total &= rest[..from].trim().is_empty();
+            rest = &rest[from..];
+            let end = rest.find(|c: char| !c.is_ascii_digit());
+            let (digits, after) = rest.split_at(end.unwrap_or(rest.len()));
+            let has_total = after.trim_start().starts_with('/');
+            let is_number = has_total || (digits.len() >= 3 && !line.text.contains('&'));
+            if is_number && !is_total {
+                all.insert(digits.trim_start_matches('0').to_owned());
+            }
+            is_total = has_total;
+            rest = after.trim_start().trim_start_matches('/');
+        }
+    }
+    all
+}
+
+#[derive(Debug, Default)]
+pub struct Session {
+    watcher: Watcher,
+    card: CardReading,
+    /// A mesma carta, com os quadros fracos valendo como os outros. Só dá a lista da pergunta, e só
+    /// existe depois do primeiro deles.
+    all: Option<CardReading>,
+    reading: u64,
+    seq: u64,
+    seen: Seen,
+    /// A leitura de antes e os quadros sem dono depois dela, cada um até um quadro desta trazer o
+    /// rodapé dele.
+    before: Vec<Seen>,
+    /// Os últimos quadros sem dono.
+    loose: Vec<FrameText>,
+    /// Desde quando há carta sem resposta.
+    since: Option<u64>,
+    is_answered: bool,
+    /// Quantos quadros seguidos desta leitura parecem ter duas cartas.
+    twos: u32,
+    /// Quantos quadros esta leitura já teve.
+    frames: u32,
+    /// Quantos quadros desta leitura disseram proxy, e se algum disse original.
+    proxies: u32,
+    is_original: bool,
+    /// O último quadro é desta leitura, e a linha da direita dele ainda não veio.
+    is_open: bool,
+}
+
+impl Session {
+    pub fn push(
+        &mut self,
+        shot: Shot,
+        index: &dyn ScanIndex,
+        limits: &Limits,
+        today: &str,
+    ) -> Result<Step, StoreError> {
+        let name = name_in(shot.name.iter().map(|line| &*line.text));
+        // "Qu" não é nome, mas é um pedaço de um.
+        let piece = shot
+            .hint
+            .as_deref()
+            .or_else(|| Some(&*shot.name.first()?.text));
+        let hint = piece.filter(|_| name.is_none()).and_then(piece_in);
+        let change = self.watcher.see(Look {
+            found: shot.found,
+            name,
+            hint,
+            has_text: shot.has_text || !shot.name.is_empty() || !shot.foot.is_empty(),
+            view: shot.view,
+        });
+        let now = Moment {
+            ms: shot.at_ms,
+            today,
+        };
+        let small = shot.found && shot.height < MIN_HEIGHT;
+        // Sem o contorno, a altura é palpite.
+        let is_weak = small || !shot.found;
+        let is_same = matches!(change, Change::Same | Change::Unsure);
+        let before = if is_same { self.twos } else { 0 };
+        self.twos = if shot.has_two { before + 1 } else { 0 };
+        if !matches!(change, Change::Same | Change::Unsure) {
+            (self.frames, self.proxies, self.is_original) = (0, 0, false);
+        }
+        self.frames += 1;
+        // O quadro que pode ser de outra carta não diz nada desta.
+        self.is_open = !matches!(change, Change::Unsure | Change::Gone) && !shot.has_two;
+        self.seq += 1;
+        let mut footers = vec![shot.foot, shot.other_foot];
+        footers.retain(|foot| !foot.is_empty());
+        let text = FrameText {
+            seq: self.seq,
+            at_ms: shot.at_ms,
+            name: shot.name,
+            footers,
+            only_denies: shot.has_two || change == Change::Unsure,
+        };
+        let decision = match change {
+            Change::Gone => {
+                self.since = None;
+                self.loose.clear();
+                None
+            }
+            Change::Unsure => {
+                if !text.name.is_empty() || !text.footers.is_empty() {
+                    self.sum(&text, false, index);
+                    self.loose.push(text);
+                }
+                self.answer_late(now, index, limits)?
+            }
+            Change::New | Change::Back | Change::Again => {
+                self.open(shot.at_ms, index);
+                self.add(&text, is_weak, index);
+                Some(self.answer(now, index, limits)?)
+            }
+            Change::Same => {
+                self.loose.clear();
+                self.add(&text, is_weak, index);
+                Some(self.answer(now, index, limits)?)
+            }
+        };
+        Ok(Step {
+            reading: self.reading,
+            change,
+            unbroken_from: self.watcher.unbroken_from(),
+            crowded: self.twos > 1,
+            small,
+            proxy: self.proxy(),
+            decision,
+        })
+    }
+
+    /// Vale ler a linha da direita do último quadro? Só depois da resposta, ou do terceiro quadro em
+    /// diante, e só até se saber: depois de dois "Proxy", a linha legal já não seria vista. Devolve o número da leitura, que [`Self::push_maker`] pede de volta.
+    #[must_use]
+    pub fn wants_maker(&self) -> Option<u64> {
+        let is_known = self.is_original || self.proxies > 1;
+        let is_time = self.is_answered || self.frames >= MAKER_FROM;
+        (is_time && self.is_open && !is_known).then_some(self.reading)
+    }
+
+    /// A linha da direita do último quadro, com o número que [`Self::wants_maker`] deu. Se a carta já é
+    /// outra, não conta. Um quadro só conta uma vez.
+    pub fn push_maker(&mut self, reading: u64, line: &TextLine) -> Proxy {
+        if self.wants_maker() == Some(reading) {
+            self.is_open = false;
+            match maker_in(&line.text) {
+                Some(Maker::Proxy) => self.proxies += 1,
+                Some(Maker::Original) => self.is_original = true,
+                None => {}
+            }
+        }
+        self.proxy()
+    }
+
+    const fn proxy(&self) -> Proxy {
+        match self.proxies {
+            _ if self.is_original => Proxy::No,
+            0 => Proxy::No,
+            1 => Proxy::Once,
+            _ => Proxy::Certain,
+        }
+    }
+
+    /// A resposta que o prazo obriga a dar, sem quadro novo. `None` se ele não passou, se a carta já
+    /// teve resposta final ou se não há carta. É da última leitura que [`Self::push`] devolveu.
+    pub fn answer_late(
+        &mut self,
+        now: Moment<'_>,
+        index: &dyn ScanIndex,
+        limits: &Limits,
+    ) -> Result<Option<Decision>, StoreError> {
+        let is_due = !self.is_answered && self.is_late(now, limits);
+        is_due.then(|| self.answer(now, index, limits)).transpose()
+    }
+
+    fn is_late(&self, now: Moment<'_>, limits: &Limits) -> bool {
+        self.since
+            .is_some_and(|since| now.ms.saturating_sub(since) >= limits.patience_ms)
+    }
+
+    fn answer(
+        &mut self,
+        now: Moment<'_>,
+        index: &dyn ScanIndex,
+        limits: &Limits,
+    ) -> Result<Decision, StoreError> {
+        let mut decision = self.card.decide(now, index, limits, &[])?;
+        let is_proved = matches!(
+            decision.outcome,
+            Outcome::Enter(_) | Outcome::EnterCard(_) | Outcome::AskFinish { .. }
+        );
+        if let Some(all) = self.all.as_ref().filter(|_| !is_proved) {
+            let is_final = decision.is_final;
+            decision = asked(all.decide(now, index, limits, &[])?, index)?;
+            decision.is_final = is_final;
+        }
+        // O prazo faz perguntar. O que ia entrar segue as regras do núcleo.
+        let is_entry = matches!(decision.outcome, Outcome::Enter(_) | Outcome::EnterCard(_));
+        decision.is_final |= !is_entry && self.is_late(now, limits);
+        self.is_answered |= decision.is_final;
+        Ok(decision)
+    }
+
+    /// Começa outra leitura. O prazo só recomeça se a de antes teve resposta.
+    fn open(&mut self, at_ms: u64, index: &dyn ScanIndex) {
+        self.card = CardReading::default();
+        self.all = None;
+        self.reading += 1;
+        self.before = vec![std::mem::take(&mut self.seen)];
+        if self.is_answered || self.since.is_none() {
+            (self.since, self.is_answered) = (Some(at_ms), false);
+        }
+        for mut text in std::mem::take(&mut self.loose) {
+            // O nome só vale se esta leitura trouxer o mesmo rodapé.
+            let mut seen = Seen::default();
+            seen.add(&text);
+            self.before.push(seen);
+            text.name.clear();
+            if !text.footers.is_empty() {
+                self.sum(&text, false, index);
+            }
+        }
+    }
+
+    /// Junta o quadro às leituras. O fraco só desmente.
+    fn sum(&mut self, text: &FrameText, is_weak: bool, index: &dyn ScanIndex) {
+        if is_weak && !text.only_denies {
+            self.all.get_or_insert_with(|| self.card.clone());
+        }
+        if let Some(all) = &mut self.all {
+            all.push(text, index);
+        }
+        let own = FrameText {
+            only_denies: text.only_denies || is_weak,
+            ..text.clone()
+        };
+        self.card.push(&own, index);
+    }
+
+    /// Soma o quadro. Se ele traz o rodapé da leitura de antes, ou o de um quadro sem dono, não se
+    /// sabe de qual dos nomes esse rodapé é: o de antes entra como desmentido.
+    fn add(&mut self, text: &FrameText, is_weak: bool, index: &dyn ScanIndex) {
+        let is_its = |before: &mut Seen| before.has_foot_of(text);
+        let denied: Vec<_> = self.before.extract_if(.., is_its).collect();
+        for before in denied {
+            let denied = FrameText {
+                seq: self.seq,
+                name: before.names,
+                footers: Vec::new(),
+                only_denies: true,
+                ..text.clone()
+            };
+            self.sum(&denied, false, index);
+            self.seq += 1;
+        }
+        let text = FrameText {
+            seq: self.seq,
+            ..text.clone()
+        };
+        self.sum(&text, is_weak, index);
+        self.seen.add(&text);
+    }
+}
+
+/// O que entraria, como pergunta: a impressão primeiro, e as outras da carta depois, da mais nova para
+/// a mais velha.
+fn asked(mut decision: Decision, index: &dyn ScanIndex) -> Result<Decision, StoreError> {
+    let first: Vec<Print> = match decision.outcome {
+        Outcome::Enter(print) => vec![*print],
+        Outcome::AskFinish { prints } => prints.to_vec(),
+        Outcome::EnterCard(card) => {
+            decision.outcome = Outcome::AskCard {
+                cards: vec![card],
+                has_more: false,
+            };
+            return Ok(decision);
+        }
+        _ => return Ok(decision),
+    };
+    let mut others = Vec::new();
+    if let Some(print) = first.first() {
+        others = index.printings(print.card)?;
+    }
+    others.retain(|other| !first.contains(other));
+    others.sort_by(|a, b| b.released_at.cmp(&a.released_at));
+    let mut prints = first;
+    prints.extend(others);
+    let has_more = prints.len() > MOST;
+    prints.truncate(MOST);
+    decision.outcome = Outcome::AskPrint { prints, has_more };
+    decision.why = Why::NeedsAnotherFrame;
+    decision.by_choice = false;
+    Ok(decision)
+}

@@ -1,4 +1,4 @@
-// Um servidor de mentira para as provas da rede da conta, que rodam no Chrome. Responde às
+// Um servidor de mentira para as provas da rede da conta e do índice de impressões, que rodam no Chrome. Responde às
 // páginas de outro endereço como o Supabase: qualquer origem, e o `Content-Range` à vista.
 // Fica de pé enquanto o comando roda, e sai com o resultado dele.
 //
@@ -22,7 +22,15 @@ const SESSION = {
 /** O que chegou à outra porta: nada pode chegar por um desvio. */
 let strays = [];
 
+// O que o navegador manda sozinho em todo pedido a outra origem. O `origin` é o que o CORS exige.
+const USUAL = /^(host|connection|pragma|cache-control|user-agent|accept|accept-encoding|accept-language|origin|sec-fetch-.*|sec-ch-ua.*)$/;
+
 const ROUTES = {
+  // O índice de impressões: diz o que mais veio no pedido, que é nada.
+  '/impressoes-3.json': (res, req) => {
+    const more = Object.keys(req.headers).filter((name) => !USUAL.test(name));
+    res.writeHead(200, JSON_TYPE).end(`${req.method} ${req.url} ${more.length ? `com ${more}` : 'sem mais nada'}`);
+  },
   '/auth/v1/token': (res) => res.writeHead(200, JSON_TYPE).end(JSON.stringify(SESSION)),
   '/auth/v1/logout': (res) => res.writeHead(204).end(),
   '/rest/v1/coisas': (res) =>
@@ -57,7 +65,7 @@ const server = createServer((req, res) => {
     return;
   }
   const route = ROUTES[new URL(req.url, 'http://x').pathname];
-  if (route) route(res);
+  if (route) route(res, req);
   else res.writeHead(404).end();
 });
 // Aceita tudo, para o desvio só não chegar aqui se o navegador não o seguir.
@@ -82,7 +90,7 @@ if (!command) {
 }
 const child = spawn(command, args, {
   stdio: 'inherit',
-  // Os que `grimorio-supabase/src/fetch.rs` lê.
+  // Os que `grimorio-supabase/src/fetch.rs` e `grimorio-scryfall/src/fetch.rs` leem.
   env: { ...process.env, GRIMORIO_FAKE_ACCOUNT: address(server), GRIMORIO_FAKE_OTHER: address(other) },
 });
 child.on('error', (error) => {

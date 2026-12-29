@@ -299,7 +299,7 @@ Busca no Scryfall, com o que o aparelho já viu. Quem implementa é o `grimorio-
 - **Sem internet:** nome já visto ou que está no índice resolve. Linha que pede uma edição que nenhum dos dois mostra é `Unreached`, para a edição não se perder calada. O resto também é `Unreached`: a linha nunca some nem vira `NotFound`. `search` devolve o que o aparelho viu, com o erro em `error`; `editions`, só as edições vistas.
 - Falha ao ler o que está guardado no aparelho não é erro para a tela: a busca vai à rede.
 - As cartas que a busca encontra ficam guardadas no aparelho. `KnownCards` é essa parte do banco: passa pelo `grimorio-calls`, como as outras interfaces, e a tela não a usa.
-- Quem monta a busca é o `web` e o `app`: `Scryfall::new(Rc::new(Fetch), ligação, ligação)`, com a mesma ligação dos decks nos dois, como banco e como índice. Uma só por página: é ela que conta os pedidos. Junto, `keep_index_fresh` mantém o índice de nomes em dia. No site, `page::start_search` faz as duas coisas, com contador próprio. Quem a chama é o `grimorio-ui`, por `Stores::cards`, uma vez por página e só depois de o pedaço do deck chegar (ADR 0010). No aplicativo, a política de segurança do `tauri.conf.json` libera `https://api.scryfall.com`. O endereço do site, de onde vem o índice, ainda não existe. Quando existir, entra em dois lugares: no `connect-src` da política e no `FetchIndex` do aplicativo, com a barra no fim. O site libera a origem do aplicativo (CORS).
+- Quem monta a busca é o `web` e o `app`: `Scryfall::new(Rc::new(Fetch), ligação, ligação)`, com a mesma ligação dos decks nos dois, como banco e como índice. Uma só por página: é ela que conta os pedidos. Junto, `keep_index_fresh` mantém o índice de nomes em dia. No site, `page::start_search` faz as duas coisas, com contador próprio. Quem a chama é o `grimorio-ui`, por `Stores::cards`, uma vez por página e só depois de o pedaço do deck chegar (ADR 0010). No aplicativo, a política de segurança do `tauri.conf.json` libera `https://api.scryfall.com`. O índice de nomes o aplicativo ainda não baixa: falta ligar o `keep_index_fresh` com o endereço do site, que já está na política (`GRIMORIO_SITE`). O site libera a origem do aplicativo (CORS).
 - A busca lê primeiro o que está guardado, então espera o banco abrir. Enquanto ele abre, a tela mostra espera, e não lista vazia.
 - O navegador não deixa a página ler o `Retry-After`, porque o Scryfall não o libera. Sem ele, a espera depois de um 429 é de 2 s e depois 4 s.
 - **As fichas que faltam:** as cartas do backup e da conta trazem a impressão, sem tipo, custo, cores nem de que carta são. `fetch_missing` pede as dos decks e da coleção, 75 por vez, e grava cada lote ao chegar. A página pergunta `DeckStore::lacks_card_data`, que só lê o aparelho, depois de importar e ao abrir com rede. Só com `true` ela traz a busca, que está no pedaço do deck, e chama `fetch_missing`. Não é preciso guardar quando foi a última vez.
@@ -399,7 +399,16 @@ Para a câmera: todas as impressões de papel, com o que cada uma traz no rodap�
 - `impressoes-<16 letras do sha256>.db.gz`: o arquivo, em cache para sempre.
 - `impressoes-3.json`: o manifesto, com `Cache-Control: no-cache` e os mesmos campos do `cartas-1.json`. O número é o `PRINTS_FORMAT`, que a publicação lê do código.
 
-Enquanto a última rodada boa não tiver o deste formato, o site sai sem ele, e o pedido do manifesto dá 404: quem baixa fica com o que tem. O índice novo só vai ao ar na publicação seguinte do site, que acontece quando algo entra no `main`. A rodada semanal avisa quando o que está no ar passa de 10 dias. O download ainda não existe.
+Enquanto a última rodada boa não tiver o deste formato, o site sai sem ele, e o pedido do manifesto dá 404: quem baixa fica com o que tem. O site é publicado quando o CI do `main` fica verde e depois de cada rodada semanal boa, sempre com o site do topo do `main` já aprovado pelo CI (`preview.yml`). Com o CI do topo vermelho, ou se a publicação falha, fica o que está no ar. A rodada semanal avisa quando ele passa de 10 dias.
+
+**Como o aplicativo o baixa**, pela página, com o `fetch` do WebView (`PrintKeeper`):
+
+- **A primeira vez é a pessoa que pede.** Sem índice, abrir o aplicativo não vai à rede. Quando a câmera abre, o manifesto diz o tamanho, e o arquivo só vem com o toque.
+- **Com dados de mais de 7 dias**, procura outro quando o banco ou a câmera abre, e baixa sem perguntar. Sem toque, no máximo uma procura por dia, dê no que der: a hora fica no arquivo `conferido`, na pasta dele. O toque procura sempre.
+- **A tela** o vê por `PrintIndex`. `ready` é a data do que está em uso, que serve enquanto outro baixa ou falha; `step` diz o que se passa. `watch` é também o aviso de que a câmera abriu. Se a página fecha no meio, recomeça do zero.
+- **A troca** é da thread do banco: confere o `sha256`, abre o arquivo como a câmera o abre e só então apaga o velho. Fica um só na pasta `impressoes`, ao lado do banco. Com qualquer erro, vale o velho.
+- **O leitor** abre o dele com `PrintFolder::open`, ao começar a leva, e continua com ele se outro chegar. O que se estragou é apagado ali, e a resposta é `None`.
+- **O endereço** está só no `connect-src` do `tauri.conf.json`, de onde a montagem o lê. O pedido vai sem credencial e sem `Referer`: além do endereço, leva a origem do aplicativo, que o CORS exige, e o que o WebView manda em todo pedido, como o nome do pacote (`X-Requested-With`).
 
 - `grimorio_store::PrintFile::open(arquivo)` abre o índice e atende `ScanIndex`. O arquivo traz os nomes por que a câmera acha a carta, em inglês e em português, e não depende do índice de nomes. Eles ficam na memória. Se é de outro formato que não o 3, `Failed`.
 - **`PrintLang::finishes`** diz em que acabamentos a impressão saiu em cada idioma; `Print::finishes` é a soma deles. **`Print::in_finish(acabamento, idioma, impressões da carta)`** dá a impressão que a carta é naquele acabamento e idioma: ela mesma, ou a outra da mesma edição e do mesmo rodapé que só sai assim (283 e 283★). `None` se não há nenhuma, ou há mais de uma. A tela só oferece "É foil" se vier alguma, e grava a que veio.
@@ -440,6 +449,25 @@ O esquema está em `crates/grimorio-store/src/migrations/`, um arquivo por vers�
 Linha que se juntou a outra, também a que sai porque a lista trocou a edição da carta, sai com `merged_into` apontando para a que ficou, e com a quantidade que tinha. O apontamento só se apaga quando a gravação é desfeita, e a linha volta. Fora isso não muda: se a que ficou também se juntar a uma terceira, segue-se o caminho. A que o usuário apagou, ou que a lista só reduziu a zero, não aponta para ninguém.
 
 Bateria nos dois lados: `cargo test -p grimorio-store`, e o mesmo com `--target wasm32-unknown-unknown`, que abre o Chrome sem janela e grava em OPFS. O segundo precisa do `wasm-bindgen-test-runner` 0.2.130 no `PATH`, do `chromedriver` da versão do Chrome em `CHROMEDRIVER` e de um `clang` com alvo WebAssembly. O teste `timings` só mede e fica de fora: roda com `-- --include-ignored timings`.
+
+## `grimorio-reader`
+
+O leitor da câmera: recebe um quadro, acha a carta, lê o nome e o rodapé em texto e acompanha uma carta depois da outra. Quem decide que carta é são as regras do `scan`. Não conhece Android, tela, banco nem rede, não grava nada e não escreve imagem em registro. Só entra no lado nativo do aplicativo. Nada o chama ainda.
+
+- `Frame::to_image()` é o quadro da câmera do Android, em YUV 4:2:0 com as cores do JFIF, virado imagem em pé. Confere o tamanho, o passo de linha e o de ponto dos três planos antes de ler: `None` se algo não bate. `Turn::from_degrees` recebe o giro que a câmera diz.
+- `Reader::new(achar, ler, letras)` recebe as duas redes (PP-OCRv6, a pequena de achar linhas e a de ler) e a lista de letras já na memória. Os arquivos não ficam no repositório.
+- `Reader::read` lê numa fila só; `read_split` lê nome e rodapé em duas, e avisa o nome assim que ele sai. `Reader::maker` lê a linha da direita do rodapé, à parte, só quando `Session::wants_maker` pede.
+- **`Session` é uma por leva, e os quadros entram em ordem.** `push(quadro lido, índice, limites, hoje)` devolve um `Step`:
+  - `reading`, o número da carta física: começa em 1, só cresce, e é zero antes da primeira;
+  - `change`, o que o quadro é para a carta que estava lá. O primeiro quadro de uma carta nova ainda pode sair com o número da anterior e sem decisão;
+  - `unbroken_from`, a primeira leitura desde que a câmera ficou vazia;
+  - `crowded`, sinal de duas cartas em dois quadros seguidos. A falta dele não quer dizer que há uma só;
+  - `small`, a carta tem menos de 650 pontos de altura, e o quadro só desmente;
+  - `proxy`, o que a linha da direita já disse;
+  - `decision`, a das regras. `None` se o quadro não é da soma e o prazo não passou.
+- `answer_late(agora, índice, limites)`: quem chama repete quando o prazo passa, mesmo sem quadro novo, até a resposta ser `is_final`.
+- `push_maker(leitura, linha)` devolve `Proxy`: `Certain` com "Proxy" em dois quadros e nenhuma linha legal; `Once` é só sugestão. Não muda nome, edição nem decisão.
+- **A leitura que acaba sem resposta final não vira pergunta aqui.** Quem liga a `Session` à tela guarda a última decisão dela.
 
 ## `grimorio-supabase`
 

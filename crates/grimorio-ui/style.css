@@ -2930,6 +2930,16 @@ body:has(dialog[open]) .shell-notices {
   text-align: center;
 }
 
+/* Guarda o lugar da barra: o botão não anda quando ela vem. */
+.scan-progress {
+  min-height: 1.5rem;
+}
+
+.scan-progress progress {
+  width: 100%;
+  accent-color: var(--color-gold);
+}
+
 .scan-cannot h2 {
   font-size: var(--text-xl);
 }

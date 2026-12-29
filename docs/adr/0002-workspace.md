@@ -14,6 +14,7 @@ Um repositório e um workspace. Os crates entram quando houver código para eles
 | `grimorio-scryfall` | busca, limite de pedidos e cache | `core` |
 | `grimorio-supabase` | cliente HTTP do Supabase: sessão, consulta e gravação | nenhum outro crate do workspace |
 | `grimorio-sync` | conta e protocolo de sincronização | `core`, `supabase` |
+| `grimorio-reader` | leitor da câmera: do quadro ao texto, e uma carta depois da outra; só no lado nativo do aplicativo | `core` |
 | `grimorio-ui` | telas e componentes em Leptos | só `core` |
 | `grimorio-web` | entrada do site e worker do banco | todos |
 | `grimorio-app` | casca Tauri e plugin Android | todos |

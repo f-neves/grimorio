@@ -1,0 +1,1661 @@
+//! Contas conferidas em figuras desenhadas. Nenhuma foto entra no repositório.
+
+use crate::image::{Homography, Image, Point, Quad, Smooth};
+use crate::lines::Line;
+use crate::lines::Zone;
+use crate::read::{
+    LOW_NAME, NAME, Part, Patterns, beside, is_cut, is_word, names, parted, read_foot, slashed,
+};
+use crate::session::{Maker, Proxy, maker_in};
+use crate::shape::{area, bounds, contours, hull, perimeter, simplify, smallest_rect};
+use crate::watch::piece_in;
+use crate::{
+    Change, Look, Session, Shot, Spot, Step, View, Watcher, alike, find_card, height_of, name_in,
+};
+use grimorio_core::csv::CardFinish;
+use grimorio_core::scan::{
+    CardNo, Limits, Moment, NameBook, Outcome, Print, PrintKind, PrintLang, PrintLook, ScanIndex,
+    ScanMode, TextLine,
+};
+use grimorio_core::storage::StoreError;
+
+/// Pinta um quadrilátero, com os cantos em volta, na ordem.
+fn paint(img: &mut Image, quad: &Quad, tone: u8) {
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let p = Point::new(x as f32, y as f32);
+            let is_in = (0..4).all(|i| {
+                let (a, b) = (quad[i], quad[(i + 1) % 4]);
+                (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) >= 0.0
+            });
+            if is_in {
+                img.data[y * img.width + x] = tone;
+            }
+        }
+    }
+}
+
+/// Uma carta de `high` pontos de altura, girada.
+fn card(center: Point, high: f32, degrees: f32) -> Quad {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (w, h) = (high * 63.0 / 88.0 / 2.0, high / 2.0);
+    [(-w, -h), (w, -h), (w, h), (-w, h)]
+        .map(|(x, y)| Point::new(center.x + x * cos - y * sin, center.y + x * sin + y * cos))
+}
+
+#[test]
+fn finds_a_drawn_card_at_any_small_angle() {
+    // Em fundo claro o contorno sai um pouco por fora: a vizinhança mais clara entra junto.
+    for (tone, ground, slack) in [(210, 40, 9.0), (30, 170, 40.0)] {
+        for degrees in [-12.0, 0.0, 7.0] {
+            let mut img = Image::new(1080, 1440, 1);
+            img.data.fill(ground);
+            let drawn = card(Point::new(560.0, 700.0), 900.0, degrees);
+            paint(&mut img, &drawn, tone);
+            let found = find_card(&img).unwrap_or_default();
+            let far = found
+                .iter()
+                .zip(drawn)
+                .map(|(a, b)| a.distance(b))
+                .fold(0.0, f32::max);
+            assert!(far < slack, "{tone} {degrees}: {found:?} e não {drawn:?}");
+        }
+    }
+}
+
+#[test]
+fn ignores_what_is_not_a_card() {
+    let mut img = Image::new(1080, 1440, 1);
+    img.data.fill(90);
+    assert_eq!(find_card(&img), None, "quadro liso");
+    // Um quadrado, e uma carta cortada pela borda.
+    let square = [
+        (300.0, 300.0),
+        (800.0, 300.0),
+        (800.0, 800.0),
+        (300.0, 800.0),
+    ]
+    .map(|(x, y)| Point::new(x, y));
+    paint(&mut img, &square, 220);
+    assert_eq!(find_card(&img), None, "quadrado");
+    img.data.fill(90);
+    paint(&mut img, &card(Point::new(300.0, 700.0), 900.0, 0.0), 220);
+    assert_eq!(find_card(&img), None, "carta cortada");
+}
+
+#[test]
+fn a_ring_has_two_borders() {
+    let mut ink = vec![0u8; 20 * 20];
+    for y in 4..14 {
+        for x in 3..15 {
+            ink[y * 20 + x] = u8::from(!(6..11).contains(&y) || !(6..12).contains(&x));
+        }
+    }
+    ink[17 * 20 + 18] = 1;
+    let found: Vec<_> = contours(&ink, 20, 20)
+        .iter()
+        .map(|dots| bounds(dots))
+        .collect();
+    assert_eq!(found, [(3, 4, 12, 10), (5, 5, 8, 7), (18, 17, 1, 1)]);
+}
+
+#[test]
+fn the_hull_and_its_smallest_rect() {
+    let dots = [(0, 0), (4, 2), (10, 0), (10, 5), (10, 8), (3, 3), (0, 8)];
+    let around = hull(&dots);
+    assert_eq!(around.len(), 4, "{around:?}");
+    assert!((area(&around) - 80.0).abs() < 1e-9 && (perimeter(&around) - 36.0).abs() < 1e-9);
+    assert_eq!(simplify(&around, 0.5).len(), 4);
+    let rect = smallest_rect(&around).map(|r| (r.width, r.height, r.angle));
+    assert_eq!(rect, Some((10.0, 8.0, 0.0)));
+    // Um losango: o menor retângulo fica a 45 graus.
+    let tilted =
+        smallest_rect(&hull(&[(5, 0), (10, 5), (5, 10), (0, 5)])).map(|r| r.width * r.height);
+    assert!(tilted.is_some_and(|area| (area - 50.0).abs() < 1e-6));
+    assert_eq!(smallest_rect(&hull(&[(3, 3)])), None);
+}
+
+#[test]
+fn straightening_keeps_the_dots_and_repeats_the_edge() {
+    let data = (0..12 * 9 * 3).map(|i| (i * 7 % 251) as u8).collect();
+    let img = Image::from_data(12, 9, 3, data).unwrap_or_else(|| Image::new(12, 9, 3));
+    let at = |x: f32, y: f32| Point::new(x, y);
+    let same = [at(0.0, 0.0), at(12.0, 0.0), at(12.0, 9.0), at(0.0, 9.0)];
+    let moved = same.map(|p| at(p.x + 40.0, p.y - 40.0));
+    for smooth in [Smooth::Linear, Smooth::Cubic] {
+        let map = Homography::between(&same, &same);
+        assert_eq!(
+            map.map(|map| img.warp(&map, 12, 9, smooth)),
+            Some(img.clone())
+        );
+        // Toda fora, à direita e acima: só o canto se repete.
+        let far = Homography::between(&same, &moved).map(|map| img.warp(&map, 12, 9, smooth));
+        let corner = &img.data[11 * 3..12 * 3];
+        assert!(far.is_some_and(|far| far.data.as_chunks::<3>().0.iter().all(|dot| dot == corner)));
+    }
+    let line = [at(0.0, 0.0), at(1.0, 0.0), at(2.0, 0.0), at(3.0, 0.0)];
+    assert_eq!(Homography::between(&line, &same), None);
+}
+
+#[test]
+fn shrinking_is_the_mean_of_the_area() {
+    let img = Image::from_data(
+        4,
+        4,
+        1,
+        vec![0, 4, 8, 8, 4, 8, 8, 8, 100, 100, 0, 0, 100, 100, 0, 0],
+    );
+    assert_eq!(
+        img.map(|img| img.shrink(0.5).data),
+        Some(vec![4, 8, 100, 0])
+    );
+    let flat = Image::from_data(9, 9, 1, vec![77; 81]);
+    assert_eq!(
+        flat.map(|img| img.shrink(4.0 / 9.0).data),
+        Some(vec![77; 16])
+    );
+}
+
+/// Uma arte qualquer, sempre a mesma para o mesmo número, vista com a luz e o lugar dados.
+fn picture(kind: u32, light: f32, shift: usize) -> Option<View> {
+    let mut img = Image::new(630, 880, 1);
+    let mut seed = kind.wrapping_mul(2_654_435_761) | 1;
+    let blocks: Vec<f32> = (0..64 * 90)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 25) as f32
+        })
+        .collect();
+    for y in 0..880 {
+        for x in 0..630 {
+            let tone = blocks[y / 30 * 64 + (x + shift) / 30];
+            img.data[y * 630 + x] = (40.0 + tone * light) as u8;
+        }
+    }
+    let card = [(0.0, 0.0), (630.0, 0.0), (630.0, 880.0), (0.0, 880.0)];
+    View::new(img, &card.map(|(x, y)| Point::new(x, y)), 1.0)
+}
+
+fn look(name: &str, view: Option<View>) -> Look {
+    Look {
+        found: true,
+        name: name_in([name]),
+        hint: None,
+        has_text: true,
+        view,
+    }
+}
+
+#[test]
+fn follows_one_card_after_the_other() {
+    let mut watcher = Watcher::default();
+    let mut see =
+        |name: &str, kind, light, shift| watcher.see(look(name, picture(kind, light, shift)));
+    assert_eq!(see("Fog", 1, 1.0, 0), Change::New);
+    assert_eq!(
+        see("Fog", 1, 0.6, 12),
+        Change::Same,
+        "outra luz e um pouco para o lado"
+    );
+    assert_eq!(
+        see("Fog", 9, 1.0, 0),
+        Change::Unsure,
+        "outra arte com o mesmo nome espera confirmar"
+    );
+    assert_eq!(see("Wood Elves", 2, 1.0, 0), Change::New);
+    assert_eq!(
+        see("Wood Eives", 2, 1.0, 0),
+        Change::Same,
+        "uma letra trocada"
+    );
+    assert_eq!(
+        see("w", 2, 1.0, 0),
+        Change::Same,
+        "sem nome, com a mesma arte"
+    );
+    assert_eq!(see("", 3, 1.0, 0), Change::Unsure);
+    assert_eq!(
+        see("Wood Elves", 2, 1.0, 0),
+        Change::Same,
+        "era só um quadro ruim"
+    );
+    let blind = [3, 3, 3].map(|kind| see("", kind, 1.0, 0));
+    assert_eq!(
+        blind,
+        [Change::Unsure, Change::Unsure, Change::New],
+        "carta nova sem nome legível"
+    );
+}
+
+#[test]
+fn the_same_art_in_another_language_is_another_card() {
+    let mut watcher = Watcher::default();
+    let mut see = |name: &str| watcher.see(look(name, picture(4, 1.0, 0)));
+    assert_eq!(see("Restauradora Krosana"), Change::New);
+    assert_eq!(
+        see("xq zvw jjk"),
+        Change::Unsure,
+        "um quadro mal lido não troca a carta"
+    );
+    assert_eq!(see("Restauradora Krosana"), Change::Same);
+    assert_eq!(
+        [see("Krosan Restorer"), see("Krosan Restorer")],
+        [Change::Unsure, Change::New]
+    );
+}
+
+#[test]
+fn another_printing_on_top_of_the_same_name() {
+    let mut watcher = Watcher::default();
+    let mut see = |kind| watcher.see(look("Floresta", picture(kind, 1.0, 0)));
+    assert_eq!(
+        [see(5), see(6), see(6), see(6)],
+        [Change::New, Change::Unsure, Change::Again, Change::Same]
+    );
+}
+
+#[test]
+fn a_card_that_left_and_came_back() {
+    let mut watcher = Watcher::default();
+    let card = |kind| look("Wood Elves", picture(kind, 1.0, 0));
+    assert_eq!(watcher.see(card(2)), Change::New);
+    assert_eq!(
+        watcher.see(Look::default()),
+        Change::Unsure,
+        "um quadro vazio só não basta"
+    );
+    assert_eq!(watcher.see(card(2)), Change::Same);
+    watcher.see(Look::default());
+    assert_eq!(watcher.see(Look::default()), Change::Gone);
+    assert_eq!(watcher.see(card(2)), Change::Back);
+    assert_eq!(watcher.see(card(2)), Change::Same);
+}
+
+#[test]
+fn texts_that_look_alike() {
+    assert!(
+        (alike("abcd", "abcd") - 1.0).abs() < 1e-6
+            && alike("abc", "xyz") == 0.0
+            && alike("", "a") == 0.0
+    );
+    assert!(alike("bogwater lumaret", "bogwater lumarer") > 0.9);
+    assert_eq!(name_in(["12", "Opt "]), Some("opt".to_owned()));
+}
+
+#[test]
+fn which_pieces_are_read_again() {
+    let patterns = Patterns::new().unwrap_or_else(|error| panic!("{error}"));
+    for cut in ["AER·P", "FDN·E", "STX.P", "M19*", "057/18", "0/"] {
+        assert!(patterns.cut.is_match(cut), "{cut}");
+    }
+    for whole in ["AER·PT", "U 0222", "057/184 U", "Ilust. T", "Terese"] {
+        assert!(!patterns.cut.is_match(whole), "{whole}");
+    }
+    // O fim serve se o número não pode ter começado antes dele.
+    for end in [
+        "of the Coast, Inc. 145/165",
+        "t, LLC 86/244",
+        "direitos reservados.",
+    ] {
+        assert!(patterns.end.is_match(end), "{end}");
+    }
+    for end in ["45/165", "c. 45/165", "3 Coast 89 249", ""] {
+        assert!(!patterns.end.is_match(end), "{end}");
+    }
+}
+
+/// Uma caixa de texto: onde começa, o meio da altura, a largura e a altura, em milímetros.
+fn text_box(left: f64, y: f64, width: f64, height: f64) -> Line {
+    Line {
+        quad: Quad::default(),
+        ratio: width / height,
+        left,
+        y,
+        width,
+        height,
+    }
+}
+
+#[test]
+fn mana_costs_are_not_words() {
+    for text in ["2", "O", "OO", "OOOO", "3●", "1G", "", "#书", "{2}"] {
+        assert!(!is_word(text), "{text}");
+    }
+    for text in ["Ooze", "Vida", "树语师"] {
+        assert!(is_word(text), "{text}");
+    }
+}
+
+#[test]
+fn a_piece_of_a_name_is_not_a_name() {
+    // "Visionário de Llanowar" e "Pontífice do Flagelo", com a moldura no meio de duas cartas.
+    for piece in [
+        text_box(-0.6, 13.9, 12.4, 2.5),
+        text_box(-1.4, 9.9, 6.1, 3.8),
+    ] {
+        assert!(is_cut(&piece, &piece, NAME, false) && is_cut(&piece, &piece, NAME, true));
+    }
+    let whole = text_box(1.0, 6.0, 55.9, 3.6);
+    // "Dread Return" com o começo coberto.
+    let end = text_box(16.6, 9.0, 10.3, 3.5);
+    assert!(is_cut(&end, &end, NAME, true));
+    // "(...) Forest.)" no texto de regras, e "Pântano" no pé da carta de arte inteira.
+    let (rule, low) = (
+        text_box(3.4, 70.0, 10.7, 3.0),
+        text_box(22.9, 70.0, 30.6, 4.0),
+    );
+    assert!(is_cut(&rule, &rule, LOW_NAME, true) && !is_cut(&low, &low, LOW_NAME, true));
+    assert!(!is_cut(&whole, &whole, NAME, true), "o custo veio junto");
+    assert!(is_cut(&whole, &whole, NAME, false));
+    let name = text_box(6.6, 9.7, 32.7, 3.7);
+    assert!(!is_cut(&name, &name, NAME, false));
+}
+
+/// Uma caixa e o que se lê nela, ou nada: esquerda, meio da altura, largura, altura.
+type Seen<'a> = (f64, f64, f64, f64, Option<&'a str>);
+
+/// Os nomes que saem destas caixas, e quantas foram lidas.
+fn read_boxes(seen: &[Seen], zone: Zone, found: bool) -> (Vec<String>, usize) {
+    let boxes: Vec<_> = seen
+        .iter()
+        .map(|&(left, y, width, height, _)| text_box(left, y, width, height))
+        .collect();
+    let mut count = 0;
+    let out = names(&boxes, zone, found, |line| {
+        count += 1;
+        let at = boxes.iter().position(|one| one == line);
+        let text = at.and_then(|at| seen[at].4);
+        Ok(text.map(line_of))
+    });
+    let out = out.unwrap_or_else(|error| panic!("{error}"));
+    (out.whole.into_iter().map(|line| line.text).collect(), count)
+}
+
+fn top(seen: &[Seen]) -> Vec<String> {
+    read_boxes(seen, NAME, true).0
+}
+
+fn line_of(text: &str) -> TextLine {
+    TextLine {
+        text: text.to_owned(),
+        area: [0.1, 0.9, 0.5, 0.92],
+        confidence: Some(0.9),
+    }
+}
+
+const NOTHING: [&str; 0] = [];
+
+#[test]
+fn the_words_of_one_name_make_one_name() {
+    // "Scavenging Ooze", como a rede achou: a segunda palavra um pouco mais alta.
+    let ooze = (21.3, 5.4, 9.2, 3.3, Some("Ooze"));
+    let scavenging = (3.4, 6.0, 19.6, 3.5, Some("Scavenging"));
+    assert_eq!(top(&[ooze, scavenging]), ["Scavenging Ooze"]);
+    // O nome impresso embaixo do outro.
+    let name = (6.6, 9.7, 32.7, 3.7, Some("Mercador Cinzento"));
+    let below = (6.6, 13.5, 10.0, 2.5, Some("Gray Merchant"));
+    assert_eq!(top(&[name, below]), ["Mercador Cinzento", "Gray Merchant"]);
+}
+
+#[test]
+fn a_box_that_was_not_read_leaves_no_name() {
+    let words = [(4.0, "Big"), (11.0, "War"), (19.0, "Hammer")];
+    for lost in 0..3 {
+        for text in [None, Some("."), Some("O")] {
+            let seen: Vec<Seen> = (0..3)
+                .map(|at| {
+                    let (left, word) = words[at];
+                    let width = [7.0, 8.0, 15.0][at];
+                    (
+                        left,
+                        9.0,
+                        width,
+                        3.5,
+                        if at == lost { text } else { Some(word) },
+                    )
+                })
+                .collect();
+            assert_eq!(top(&seen), NOTHING, "{lost} {text:?}");
+        }
+    }
+}
+
+#[test]
+fn the_mana_cost_is_known_by_its_place() {
+    let name = (6.6, 9.7, 20.0, 3.7, Some("War Hammer"));
+    for text in [None, Some("2"), Some("OO")] {
+        let cost = (50.4, 9.8, 6.3, 3.6, text);
+        assert_eq!(top(&[name, cost]), ["War Hammer"], "{text:?}");
+        // Encostado no nome comprido, também.
+        let long = (6.0, 9.7, 38.0, 3.7, Some("Hapatra, the Desert Fang"));
+        let close = (43.0, 9.8, 13.5, 3.6, text);
+        assert_eq!(top(&[long, close]), ["Hapatra, the Desert Fang"]);
+        // Sem o contorno, o mesmo lugar pode ser de outra carta.
+        assert_eq!(read_boxes(&[name, cost], NAME, false).0, NOTHING);
+        // Longe da beira direita não é custo.
+        let middle = (33.0, 9.8, 6.3, 3.6, text);
+        assert_eq!(top(&[name, middle]), NOTHING, "{text:?}");
+    }
+    let far = [name, (50.4, 9.8, 6.3, 3.6, Some("2"))];
+    assert_eq!(read_boxes(&far, NAME, true).1, 1, "o custo longe não se lê");
+    // Com o meio coberto, a última palavra fica no lugar do custo.
+    let last = (42.5, 9.8, 9.0, 3.6, Some("Fogo"));
+    assert_eq!(top(&[name, last]), NOTHING);
+    let long = (6.0, 9.7, 36.0, 3.7, Some("Renascimento do Cemitério"));
+    let last = (41.5, 9.8, 9.0, 3.6, Some("Terror"));
+    assert_eq!(top(&[long, last]), ["Renascimento do Cemitério Terror"]);
+}
+
+#[test]
+fn a_short_word_is_part_of_the_name() {
+    let (faith, grief) = (
+        (6.0, 9.0, 10.0, 3.5, Some("Faith")),
+        (19.0, 9.0, 10.0, 3.5, Some("Grief")),
+    );
+    for word in ["&", "O", "a", "e"] {
+        let seen = [faith, (16.0, 9.0, 3.2, 3.5, Some(word)), grief];
+        assert_eq!(top(&seen), [format!("Faith {word} Grief")]);
+    }
+}
+
+#[test]
+fn a_far_piece_of_the_line_leaves_no_name() {
+    let start = (4.0, 9.0, 19.0, 3.5, Some("War Hammer"));
+    let far = (24.2, 9.0, 11.8, 3.5, Some("of Doom"));
+    let small = (23.0, 9.0, 12.0, 2.3, Some("of Doom"));
+    let dust = (25.0, 9.2, 0.8, 0.5, None);
+    for more in [far, small, dust] {
+        assert_eq!(top(&[start, more]), NOTHING);
+        assert_eq!(top(&[more, start]), NOTHING);
+    }
+    // Entre os 13,5 e os 24 mm, onde a caixa sozinha não começa nome nenhum.
+    let short = (4.0, 9.0, 9.0, 3.5, Some("Fog"));
+    assert_eq!(top(&[short, (15.0, 9.0, 9.0, 3.5, Some("Bank"))]), NOTHING);
+}
+
+#[test]
+fn a_name_starts_where_it_was_read() {
+    let seen = [
+        (4.0, 9.0, 20.0, 3.5, None),
+        (24.0, 9.0, 7.0, 3.5, Some("War")),
+        (31.0, 9.0, 15.0, 3.5, Some("Hammer")),
+    ];
+    assert_eq!(top(&seen), NOTHING);
+    assert_eq!(top(&seen[1..]), NOTHING);
+}
+
+#[test]
+fn the_whole_line_counts_at_the_bottom_too() {
+    let low = |seen: &[Seen]| read_boxes(seen, LOW_NAME, true).0;
+    let name = (22.0, 70.0, 20.0, 3.8, Some("War Hammer"));
+    assert_eq!(low(&[name]), ["War Hammer"]);
+    assert_eq!(low(&[(8.0, 70.0, 12.0, 3.2, Some("Equip")), name]), NOTHING);
+    assert_eq!(low(&[name, (44.0, 70.0, 9.0, 3.2, None)]), NOTHING);
+}
+
+#[test]
+fn what_is_near_the_name_and_is_not_text_of_it() {
+    // Medidas das fotos: a leitura miúda por cima dos ideogramas, os enfeites da moldura, e os
+    // rabiscos da arte.
+    let kanji = (5.9, 7.7, 23.2, 3.7, Some("斡旋屋一家の潜伏先"));
+    let small = [(8.9, 6.4, 4.9, 1.1, None), (13.5, 6.4, 2.6, 0.9, None)];
+    assert_eq!(top(&[small[0], small[1], kanji]), ["斡旋屋一家の潜伏先"]);
+    let name = (7.8, 4.8, 12.9, 3.5, Some("Stargaze"));
+    let frill = [(13.6, 1.1, 4.8, 1.3, None), (49.2, 2.5, 3.0, 1.6, None)];
+    let cost = [(49.8, 6.0, 2.9, 2.3, None), (52.0, 6.2, 4.9, 2.9, None)];
+    assert_eq!(
+        top(&[frill[0], frill[1], name, cost[0], cost[1]]),
+        ["Stargaze"]
+    );
+    let name = (3.6, 5.1, 29.2, 3.9, Some("Talismã Imaculado"));
+    let drawn = (4.6, 12.0, 21.8, 5.1, Some("书"));
+    assert_eq!(
+        top(&[name, (43.5, 10.9, 6.5, 1.4, None), drawn]),
+        ["Talismã Imaculado"]
+    );
+    // O símbolo da terra de arte inteira, e o tipo embaixo do nome.
+    let swamp = [
+        (16.0, 69.8, 4.9, 1.9, None),
+        (25.1, 70.9, 28.4, 5.1, Some("PÂNTANO")),
+        (25.4, 74.8, 23.9, 2.5, Some("TERRENO BÁSICO")),
+        (16.2, 76.2, 4.8, 2.5, None),
+    ];
+    assert_eq!(read_boxes(&swamp, LOW_NAME, true).0, ["PÂNTANO"]);
+}
+
+#[test]
+fn the_hint_is_the_widest_piece() {
+    // Sem o contorno, com o enfeite da moldura em cima e o custo ao lado.
+    let seen = [
+        text_box(12.6, 2.9, 5.1, 2.5),
+        text_box(32.2, 1.9, 5.9, 1.9),
+        text_box(12.4, 6.8, 19.4, 3.6),
+        // Chega à beira da faixa.
+        text_box(50.0, 6.8, 6.9, 3.6),
+    ];
+    let got = names(&seen, NAME, false, |line| {
+        Ok(Some(line_of(if line.width > 9.0 {
+            "Shared Roots"
+        } else {
+            "000"
+        })))
+    });
+    let got = got.unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        (got.whole.len(), got.hint.as_deref()),
+        (0, Some("Shared Roots"))
+    );
+}
+
+#[test]
+fn a_piece_of_a_name_shows_that_the_card_changed() {
+    let mut watcher = Watcher::default();
+    let mut see = |name: &str, hint: &str, kind| {
+        let hint = piece_in(hint);
+        watcher.see(Look {
+            hint,
+            ..look(name, picture(kind, 1.0, 0))
+        })
+    };
+    assert_eq!(see("Scavenging Ooze", "", 1), Change::New);
+    assert_eq!(see("", "Ooze", 2), Change::Unsure, "pode ser a mesma");
+    // A mesma arte, para a conta, e outro nome: o rodapé dela não soma na de antes.
+    assert_eq!(see("", "Talismã", 1), Change::Unsure);
+    assert_eq!(see("", "Ooze", 1), Change::Same);
+    assert_eq!(see("", "Talismã", 2), Change::New);
+}
+
+#[test]
+fn an_ornament_does_not_take_the_place_of_the_name() {
+    let seen = [
+        (0.0, 3.0, 5.0, 2.5, Some("~")),
+        (0.0, 5.5, 5.0, 2.0, Some("~")),
+        (4.0, 9.0, 20.0, 3.5, Some("War Hammer")),
+    ];
+    assert_eq!(top(&seen), ["War Hammer"]);
+}
+
+/// Cartas inventadas: a 1 e a 2, que também se chama "Porto Calmo" e tem duas edições.
+struct Fake {
+    names: NameBook,
+    prints: Vec<Print>,
+}
+
+impl ScanIndex for Fake {
+    fn names(&self) -> &NameBook {
+        &self.names
+    }
+    fn has_set(&self, set: &str) -> bool {
+        self.prints.iter().any(|print| print.printed_set == set)
+    }
+    fn at(&self, set: &str, number: &str) -> Result<Vec<Print>, StoreError> {
+        let is_it = |print: &&Print| print.printed_set == set && print.printed_number == number;
+        Ok(self.prints.iter().filter(is_it).cloned().collect())
+    }
+    fn printings(&self, card: CardNo) -> Result<Vec<Print>, StoreError> {
+        let all = self.prints.iter().filter(|print| print.card == card);
+        Ok(all.cloned().collect())
+    }
+    fn prints(&self, pairs: &[(String, String)]) -> Result<Vec<Option<Print>>, StoreError> {
+        let find = |(set, number): &(String, String)| {
+            let mut all = self.prints.iter();
+            all.find(|print| print.set == *set && print.number == *number)
+        };
+        Ok(pairs.iter().map(|pair| find(pair).cloned()).collect())
+    }
+    fn updated_at(&self) -> &'static str {
+        "2026-01-01T10:00:00+00:00"
+    }
+}
+
+fn fake() -> Fake {
+    let print = |card: u32, name: &str, set: &str, number: &str| Print {
+        card: CardNo(card),
+        oracle_id: format!("oracle-{card}"),
+        name: name.to_owned(),
+        set: set.to_owned(),
+        number: number.to_owned(),
+        set_name: set.to_uppercase(),
+        released_at: "2024-01-01".to_owned(),
+        kind: PrintKind::Regular,
+        printed_set: set.to_owned(),
+        printed_number: number.to_owned(),
+        printed_total: None,
+        has_token: false,
+        has_named_token: false,
+        titles: Vec::new(),
+        langs: vec![PrintLang {
+            lang: "en".to_owned(),
+            id: Some(format!("{set}-{number}")),
+            finishes: vec![CardFinish::Nonfoil],
+        }],
+        finishes: vec![CardFinish::Nonfoil],
+        look: PrintLook::default(),
+    };
+    let old = Print {
+        released_at: "2005-07-29".to_owned(),
+        printed_total: Some(350),
+        ..print(3, "War Hammer", "9xd", "283")
+    };
+    Fake {
+        names: NameBook::new([
+            ("Lantern Keeper", CardNo(1), "en"),
+            ("Quiet Harbor", CardNo(2), "en"),
+            ("Porto Calmo", CardNo(2), "pt"),
+            ("War Hammer", CardNo(3), "en"),
+            ("Amber Colossus", CardNo(4), "en"),
+        ]),
+        prints: vec![
+            print(1, "Lantern Keeper", "soa", "71"),
+            print(1, "Lantern Keeper", "neo", "50"),
+            print(2, "Quiet Harbor", "soa", "72"),
+            print(2, "Quiet Harbor", "neo", "123"),
+            print(3, "War Hammer", "neo", "50"),
+            print(4, "Amber Colossus", "neo", "200"),
+            old.clone(),
+            Print {
+                number: "283★".to_owned(),
+                finishes: vec![CardFinish::Foil],
+                ..old
+            },
+        ],
+    }
+}
+
+/// O que entrou, se algo entrou.
+fn entry(outcome: &Outcome) -> Option<String> {
+    match outcome {
+        Outcome::EnterCard(card) => Some(card.name.clone()),
+        Outcome::Enter(print) => Some(format!("{} {}", print.set, print.number)),
+        Outcome::AskFinish { prints } => Some(format!("só o acabamento de {}", prints[0].number)),
+        _ => None,
+    }
+}
+
+/// Passa os quadros, todos com a mesma arte: o nome e o rodapé, ou nada na câmera. Devolve a
+/// mudança, o que entrou no modo do nome e o que entrou no da edição.
+fn play(frames: &[Option<(&str, &str)>]) -> Vec<(Change, Option<String>, Option<String>)> {
+    let index = fake();
+    let limits = [ScanMode::Name, ScanMode::Printing].map(|mode| Limits {
+        mode,
+        set: None,
+        no_promos: false,
+        finish: None,
+        patience_ms: 1_500,
+    });
+    let mut sessions = [(); 2].map(|()| Session::default());
+    let mut out = Vec::new();
+    for (at_ms, frame) in (0..).step_by(100).zip(frames) {
+        let lines = |text: &str| -> Vec<TextLine> {
+            let all = text
+                .lines()
+                .filter(|line| !line.is_empty())
+                .zip([0.93, 0.96]);
+            all.map(|(text, top)| TextLine {
+                area: [0.05, top, 0.4, top + 0.02],
+                ..line_of(text)
+            })
+            .collect()
+        };
+        let shot = frame.map_or_else(Shot::default, |(name, foot)| Shot {
+            at_ms: 0,
+            found: true,
+            height: 850.0,
+            name: lines(name),
+            foot: lines(foot),
+            view: picture(4, 1.0, 0),
+            ..Shot::default()
+        });
+        let mut entered = [None, None];
+        let mut change = Change::Gone;
+        for ((session, limits), entered) in sessions.iter_mut().zip(&limits).zip(&mut entered) {
+            let shot = Shot {
+                at_ms,
+                ..shot.clone()
+            };
+            let step = session.push(shot, &index, limits, "2026-12-27");
+            let step = step.unwrap_or_else(|error| panic!("{error}"));
+            change = step.change;
+            *entered = step.decision.as_ref().and_then(|own| entry(&own.outcome));
+        }
+        let [name, print] = entered;
+        out.push((change, name, print));
+    }
+    out
+}
+
+#[test]
+fn a_card_that_came_back_forgets_the_last_one() {
+    let foot = "R 0072\nSOA EN";
+    let steps = play(&[
+        Some(("Quiet", foot)),
+        None,
+        None,
+        Some(("", "")),
+        Some(("Quiet Harbor", foot)),
+    ]);
+    assert_eq!(steps[3].0, Change::Back);
+    let mut watcher = Watcher::default();
+    let mut see = |name: &str| watcher.see(look(name, picture(4, 1.0, 0)));
+    assert_eq!(see("Lantern Keeper"), Change::New);
+    watcher.see(Look::default());
+    watcher.see(Look::default());
+    let mut see = |name: &str| watcher.see(look(name, picture(4, 1.0, 0)));
+    // Voltou sem nome legível: o nome da que saiu não serve para estranhar o desta.
+    assert_eq!([see(""), see("Quiet Harbor")], [Change::Back, Change::Same]);
+}
+
+#[test]
+fn a_card_from_before_opens_in_the_second_frame() {
+    let mut watcher = Watcher::default();
+    let mut see = |name: &str, kind| {
+        let change = watcher.see(look(name, picture(kind, 1.0, 0)));
+        (change, watcher.unbroken_from())
+    };
+    assert_eq!(see("Lantern Keeper", 1), (Change::New, 1));
+    assert_eq!(see("Quiet Harbor", 2), (Change::New, 1));
+    // As duas à vista: o nome vai e volta, e não abre nada.
+    assert_eq!(see("Lantern Keeper", 1), (Change::Unsure, 1));
+    assert_eq!(see("Quiet Harbor", 2), (Change::Same, 1));
+    assert_eq!(see("Lantern Keeper", 1), (Change::Unsure, 1));
+    assert_eq!(see("Lantern Keeper", 1), (Change::New, 1));
+    // Um quadro sem nome no meio não apaga o primeiro.
+    assert_eq!(see("Quiet Harbor", 2), (Change::Unsure, 1));
+    assert_eq!(see("", 2), (Change::Unsure, 1));
+    assert_eq!(see("Quiet Harbor", 2), (Change::New, 1));
+}
+
+#[test]
+fn the_unbroken_run_starts_again_when_the_camera_is_empty() {
+    let mut watcher = Watcher::default();
+    // O nome que reaparece aos poucos, e o que se confunde com outro, não mudam nada.
+    let names = [
+        ("Lantern Keeper", 1),
+        ("Lantern Seeker", 2),
+        ("Lant", 3),
+        ("Lantern", 3),
+    ];
+    for (name, kind) in names {
+        for _ in 0..3 {
+            watcher.see(look(name, picture(kind, 1.0, 0)));
+            assert_eq!(watcher.unbroken_from(), 1);
+        }
+    }
+    watcher.see(Look::default());
+    assert_eq!(watcher.see(Look::default()), Change::Gone);
+    watcher.see(look("Lantern Keeper", picture(1, 1.0, 0)));
+    let from = watcher.unbroken_from();
+    assert!(from > 1);
+    watcher.see(look("Quiet Harbor", picture(2, 1.0, 0)));
+    assert_eq!(watcher.unbroken_from(), from);
+}
+
+#[test]
+fn an_empty_camera_forgets_the_cards_before() {
+    let mut watcher = Watcher::default();
+    let mut see = |name: &str, kind| watcher.see(look(name, picture(kind, 1.0, 0)));
+    assert_eq!(see("Lantern Keeper", 1), Change::New);
+    assert_eq!(see("Quiet Harbor", 2), Change::New);
+    watcher.see(Look::default());
+    watcher.see(Look::default());
+    let change = watcher.see(look("Lantern Keeper", picture(1, 1.0, 0)));
+    assert_eq!((change, watcher.unbroken_from()), (Change::New, 3));
+}
+
+#[test]
+fn without_the_art_the_doubt_stays() {
+    let mut watcher = Watcher::default();
+    let mut see = |name: &str| watcher.see(look(name, None));
+    assert_eq!(see("Quiet"), Change::New);
+    assert_eq!(see("Quiet Harbor"), Change::Unsure);
+    assert_eq!(see("Quiet Harbor"), Change::New);
+}
+
+#[test]
+fn a_piece_at_the_place_of_the_cost_is_read() {
+    let name = (4.0, 9.0, 39.0, 3.5, Some("Lantern Keeper"));
+    for text in ["’s Dawn", "'s", "of"] {
+        assert_eq!(
+            top(&[name, (45.2, 9.0, 8.8, 3.5, Some(text))]),
+            NOTHING,
+            "{text}"
+        );
+    }
+    // Encostado: a palavra se junta, e o pedaço curto demais para se saber não dá nome.
+    let close = |text| top(&[name, (43.2, 9.0, 8.8, 3.5, Some(text))]);
+    assert_eq!(close("’s Dawn"), ["Lantern Keeper ’s Dawn"]);
+    assert_eq!(close("of"), NOTHING);
+    for text in ["1", "2O", "OO", "R", "书"] {
+        assert_eq!(
+            top(&[name, (45.2, 9.0, 8.8, 3.5, Some(text))]),
+            ["Lantern Keeper"]
+        );
+    }
+}
+
+#[test]
+fn a_word_inside_the_name_is_not_small_print() {
+    let name = (4.0, 9.0, 30.0, 3.5, Some("War Hammer"));
+    assert_eq!(top(&[name, (11.0, 9.1, 8.0, 3.5, Some("Great"))]), NOTHING);
+    let words = [
+        (4.0, 9.0, 8.0, 3.5, Some("War")),
+        (12.0, 9.0, 4.0, 3.5, Some("//")),
+        (16.0, 9.0, 15.0, 3.5, Some("Hammer")),
+    ];
+    assert_eq!(
+        top(&words),
+        ["War // Hammer"],
+        "as regras dizem se o nome o tem"
+    );
+}
+
+#[test]
+fn a_word_at_the_place_of_the_symbol_leaves_no_name() {
+    let low = |height, text| {
+        let seen = [
+            (16.0, 70.0, 5.0, height, text),
+            (25.0, 70.0, 10.0, 3.8, Some("Wing")),
+        ];
+        read_boxes(&seen, LOW_NAME, true).0
+    };
+    assert_eq!(low(2.0, Some("Ember")), NOTHING);
+    assert_eq!(low(3.2, None), NOTHING, "alta demais para o símbolo");
+    assert_eq!(low(2.0, None), ["Wing"]);
+}
+
+#[test]
+fn a_loose_letter_at_the_end_leaves_no_name() {
+    let name = (4.0, 9.0, 20.0, 3.5, Some("War Hammer"));
+    assert_eq!(top(&[name, (24.0, 9.0, 3.2, 3.5, Some("O"))]), NOTHING);
+}
+
+/// Uma carta depois da outra.
+fn watch(frames: &[(&str, u32)], art: impl Fn(u32) -> Option<View>) -> Vec<Change> {
+    let mut watcher = Watcher::default();
+    let mut see = |&(name, kind): &(&str, u32)| watcher.see(look(name, art(kind)));
+    frames.iter().map(&mut see).collect()
+}
+
+#[test]
+fn a_reading_without_a_name_is_not_one_of_the_last() {
+    let steps = watch(
+        &[
+            ("Lantern Keeper", 1),
+            ("", 2),
+            ("", 2),
+            ("", 2),
+            ("Quiet Harbor", 3),
+            ("Lantern Keeper", 1),
+            ("Lantern Keeper", 1),
+        ],
+        |kind| picture(kind, 1.0, 0),
+    );
+    assert_eq!(
+        steps[3..],
+        [Change::New, Change::New, Change::Unsure, Change::New]
+    );
+}
+
+#[test]
+fn a_piece_of_a_name_is_not_an_empty_camera() {
+    let mut watcher = Watcher::default();
+    let piece = || Look {
+        hint: Some("quiet".to_owned()),
+        ..Look::default()
+    };
+    watcher.see(look("Lantern Keeper", picture(1, 1.0, 0)));
+    watcher.see(look("Quiet Harbor", picture(2, 1.0, 0)));
+    assert_eq!(
+        [watcher.see(piece()), watcher.see(piece())],
+        [Change::Unsure; 2]
+    );
+    watcher.see(look("Lantern Keeper", picture(1, 1.0, 0)));
+    let change = watcher.see(look("Lantern Keeper", picture(1, 1.0, 0)));
+    assert_eq!((change, watcher.unbroken_from()), (Change::New, 1));
+}
+
+#[test]
+fn an_empty_camera_forgets_the_other_name() {
+    let mut watcher = Watcher::default();
+    watcher.see(look("Lantern Keeper", None));
+    assert_eq!(watcher.see(look("War Hammer", None)), Change::Unsure);
+    watcher.see(Look::default());
+    assert_eq!(watcher.see(look("War Hammer", None)), Change::Unsure);
+}
+
+#[test]
+fn a_card_is_not_left_waiting() {
+    let mut watcher = Watcher::default();
+    let mut see = |name: &str, hint: &str| {
+        watcher.see(Look {
+            hint: piece_in(hint),
+            ..look(name, None)
+        })
+    };
+    see("Lantern Keeper", "");
+    let changes: Vec<_> = (0..4)
+        .flat_map(|_| [see("Quiet Harbor", ""), see("", "Quiet")])
+        .collect();
+    assert_eq!(changes[..4], [Change::Unsure; 4]);
+    assert_eq!(
+        changes[4..],
+        [Change::New, Change::Unsure, Change::Same, Change::Unsure]
+    );
+}
+
+#[test]
+fn two_letters_that_do_not_fit_take_the_vote() {
+    let mut see = {
+        let mut watcher = Watcher::default();
+        watcher.see(look("Lantern Keeper", picture(4, 1.0, 0)));
+        move |hint: &str| {
+            watcher.see(Look {
+                hint: piece_in(hint),
+                ..look("", picture(4, 1.0, 0))
+            })
+        }
+    };
+    assert_eq!(
+        [see("Qu"), see("La"), see("~")],
+        [Change::Unsure, Change::Same, Change::Same]
+    );
+}
+
+#[test]
+fn a_footer_before_the_name_stays_in_the_sum() {
+    let mut watcher = Watcher::default();
+    let mut see = |name: &str| watcher.see(look(name, None));
+    assert_eq!([see(""), see("Quiet Harbor")], [Change::New, Change::Same]);
+}
+
+/// Um quadro sem imagem, com o nome e o rodapé escritos, uma linha em cada.
+fn shot(name: &str, foot: &str) -> Shot {
+    let lines = |text: &str| -> Vec<TextLine> {
+        let all = text.lines().filter(|line| !line.is_empty());
+        all.map(line_of).collect()
+    };
+    Shot {
+        found: true,
+        height: 850.0,
+        name: lines(name),
+        foot: lines(foot),
+        ..Shot::default()
+    }
+}
+
+/// Passa os quadros, um a cada 100 ms, no modo da edição.
+fn steps_of(session: &mut Session, shots: &[Shot]) -> Vec<Step> {
+    let limits = printing();
+    let mut push = |(at_ms, shot): (u64, &Shot)| {
+        let shot = Shot {
+            at_ms,
+            ..shot.clone()
+        };
+        let step = session.push(shot, &fake(), &limits, "2026-01-02");
+        step.unwrap_or_else(|error| panic!("{error}"))
+    };
+    (0..).step_by(100).zip(shots).map(&mut push).collect()
+}
+
+fn printing() -> Limits {
+    Limits {
+        mode: ScanMode::Printing,
+        set: None,
+        no_promos: false,
+        finish: None,
+        patience_ms: 2_000,
+    }
+}
+
+/// O que entrou em cada quadro.
+fn entries(shots: &[Shot]) -> Vec<Option<String>> {
+    let steps = steps_of(&mut Session::default(), shots);
+    let own = |step: Step| step.decision.and_then(|own| entry(&own.outcome));
+    steps.into_iter().map(own).collect()
+}
+
+const SOA: &str = "R 0072\nSOA EN";
+const NEO: &str = "R 0123\nNEO EN";
+const BOTH: &str = "R 0050\nNEO EN";
+
+#[test]
+fn a_frame_in_doubt_still_denies() {
+    let harbor = |foot| shot("Quiet Harbor", foot);
+    assert_eq!(
+        entries(&[harbor(SOA), harbor(SOA)])[1].as_deref(),
+        Some("soa 72")
+    );
+    // O do meio não tem nome nem arte: não se sabe de quem é, mas leu outra edição da carta.
+    assert_eq!(
+        entries(&[harbor(SOA), shot("", NEO), harbor(SOA)]),
+        [None, None, None]
+    );
+    // O mesmo se é a leitura seguinte que abre: o que ficou no meio vale para ela.
+    let keeper = shot("Lantern Keeper", "");
+    let frames = [keeper, harbor(NEO), harbor(SOA), harbor(SOA), harbor(SOA)];
+    assert_eq!(entries(&frames), [const { None }; 5]);
+}
+
+#[test]
+fn two_names_on_the_same_footer_ask() {
+    let hammer = || shot("War Hammer", BOTH);
+    let alone = entries(&[hammer(), hammer()]);
+    assert_eq!(alone[1].as_deref(), Some("neo 50"));
+    let frames = [
+        shot("Lantern Keeper", BOTH),
+        hammer(),
+        hammer(),
+        hammer(),
+        hammer(),
+    ];
+    assert_eq!(entries(&frames), [const { None }; 5]);
+    // Com outro rodapé, o nome da carta de antes não pesa.
+    let frames = [
+        shot("Lantern Keeper", "U 0071\nSOA EN"),
+        hammer(),
+        hammer(),
+        hammer(),
+    ];
+    assert_eq!(entries(&frames)[3].as_deref(), Some("neo 50"));
+}
+
+#[test]
+fn the_same_number_written_another_way_is_the_same_footer() {
+    let keeper = shot("Lantern Keeper", BOTH);
+    for foot in ["050\nNEO EN", "050/302 R\nNEO EN", "R 50 / 302\nNEO EN"] {
+        let hammer = || shot("War Hammer", foot);
+        let mut frames = vec![keeper.clone()];
+        frames.extend([(); 4].map(|()| hammer()));
+        assert_eq!(entries(&frames), [const { None }; 5], "{foot}");
+    }
+    // O total e o ano não são o número da carta.
+    let keeper = shot("Lantern Keeper", "050/302 R\nNEO EN\n™ & © 2024");
+    let harbor = || shot("Quiet Harbor", "123/302 R\nNEO EN\n™ & © 2024");
+    let frames = [keeper, harbor(), harbor(), harbor(), harbor()];
+    assert_eq!(entries(&frames)[4].as_deref(), Some("neo 123"));
+}
+
+#[test]
+fn a_name_read_in_doubt_denies_the_same_footer() {
+    let hammer = || shot("War Hammer", BOTH);
+    let doubt = |foot| {
+        let harbor = shot("Quiet Harbor", "");
+        let keeper = shot("Lantern Keeper", foot);
+        [harbor, keeper, hammer(), hammer(), hammer(), hammer()]
+    };
+    let steps = steps_of(&mut Session::default(), &doubt(BOTH));
+    let changes: Vec<_> = steps.iter().map(|step| step.change).collect();
+    assert_eq!(
+        changes[..4],
+        [Change::New, Change::Unsure, Change::Unsure, Change::New]
+    );
+    assert_eq!(entries(&doubt(BOTH)), [const { None }; 6]);
+    // Com outro rodapé, é a carta que saiu: não pesa.
+    let entered = entries(&doubt("U 0071\nSOA EN"));
+    assert_eq!(entered[5].as_deref(), Some("neo 50"));
+}
+
+/// O rodapé do quadro, com as linhas dadas de baixo para cima: o meio, a altura e o texto.
+fn foot_of(boxes: &[(f64, f64, &str)], long: f32) -> Part {
+    let boxes: Vec<_> = boxes
+        .iter()
+        .map(|&(y, height, text)| (4.0, y, height, text))
+        .collect();
+    foot_at(&boxes, long, true)
+}
+
+/// O mesmo, com o começo de cada linha antes do meio, e com o contorno achado ou não.
+fn foot_at(boxes: &[(f64, f64, f64, &str)], long: f32, found: bool) -> Part {
+    let lines: Vec<Line> = boxes
+        .iter()
+        .map(|&(left, y, height, _)| text_box(left, y, 8.0, height))
+        .collect();
+    let card = [
+        (0.0, 0.0),
+        (63.0, 0.0),
+        (63.0, 63.0 * long),
+        (0.0, 63.0 * long),
+    ];
+    let spot = Spot {
+        card: card.map(|(x, y)| Point::new(x, y)),
+        found,
+        ..Spot::default()
+    };
+    let find = Patterns::new().unwrap_or_else(|error| panic!("{error}"));
+    let mut out = Part::default();
+    let read = |line: &Line| {
+        let own = boxes.iter().find(|(_, y, ..)| (y - line.y).abs() < 0.01);
+        Ok(own.map(|(.., text)| (line_of(text), Vec::new())))
+    };
+    read_foot(&mut out, &lines, &spot, &find, read).unwrap_or_else(|error| panic!("{error}"));
+    out
+}
+
+#[test]
+fn the_reader_sees_two_footers() {
+    let texts = |lines: &[TextLine]| -> Vec<String> {
+        lines.iter().map(|line| line.text.clone()).collect()
+    };
+    let (code, number) = ((85.0, 1.4, "NEO EN"), (83.0, 1.4, "R 0123"));
+    let one = foot_of(&[code, number], 1.4);
+    assert!(!one.has_two);
+    assert_eq!(texts(&one.lines), ["NEO EN", "R 0123"]);
+    // A carta de trás aparece por baixo, com o rodapé inteiro ou com uma linha só.
+    let behind = [(91.0, 1.4, "SOA EN"), (89.0, 1.4, "R 0072")];
+    let two = foot_of(&[behind[0], behind[1], code, number], 1.4);
+    assert!(two.has_two);
+    assert_eq!(texts(&two.other), ["NEO EN", "R 0123"]);
+    let half = foot_of(&[(87.0, 1.4, "SOA EN"), code, number], 1.4);
+    assert!(half.has_two);
+    // O contorno que abraça as duas basta.
+    assert!(foot_of(&[code, number], 1.6).has_two);
+}
+
+#[test]
+fn the_card_is_not_another_one() {
+    let texts = |lines: &[TextLine]| -> Vec<String> {
+        lines.iter().map(|line| line.text.clone()).collect()
+    };
+    let (code, number) = ((4.0, 85.0, 1.8, "MOM*PT"), (4.0, 83.0, 1.8, "C 0177"));
+    // O ano da linha legal, na altura do código, não toma o lugar do número.
+    let year = (34.0, 84.5, 1.8, "&0202");
+    for boxes in [
+        [code, year, number],
+        [(34.0, 85.5, 1.8, "TM&202"), code, number],
+    ] {
+        let one = foot_at(&boxes, 1.4, true);
+        assert!(!one.has_two, "{:?}", one.other);
+        assert_eq!(texts(&one.lines), ["MOM*PT", "C 0177"]);
+    }
+    // Noutra altura é a de outra carta, por cima ou por baixo.
+    for y in [79.0, 89.0] {
+        let mut boxes = [code, number, (34.0, y, 1.8, "TM&202")];
+        boxes.sort_by(|a, b| b.1.total_cmp(&a.1));
+        assert!(foot_at(&boxes, 1.4, true).has_two, "{y}");
+    }
+    // E também se a desta carta é a linha comprida das antigas.
+    let old: (f64, f64, f64, &str) = (14.0, 84.0, 1.8, "1996 Wizards 12/350");
+    for (y, has_two) in [(84.5, false), (79.0, true), (89.0, true)] {
+        let mut boxes = [old, (34.0, y, 1.8, "TM&202")];
+        boxes.sort_by(|a, b| b.1.total_cmp(&a.1));
+        assert_eq!(foot_at(&boxes, 1.4, true).has_two, has_two, "{y}");
+    }
+    // Quatro algarismos à direita, sem o sinal, continuam a ser número.
+    let bare = (34.0, 84.5, 1.8, "0202");
+    assert!(foot_at(&[code, bare, number], 1.4, true).has_two);
+    // A ponta do texto de regras, cortada na beira de cima da faixa.
+    let tip = |height| (8.0, 74.0 + height / 2.0, height, "053");
+    assert!(!foot_at(&[code, number, tip(0.7)], 1.4, true).has_two);
+    assert!(foot_at(&[code, number, tip(0.7)], 1.4, false).has_two);
+    assert!(foot_at(&[code, number, tip(1.8)], 1.4, true).has_two);
+    assert!(foot_at(&[code, number, (8.0, 78.0, 1.0, "0053")], 1.4, true).has_two);
+}
+
+#[test]
+fn the_space_the_net_did_not_write() {
+    let find = Patterns::new().unwrap_or_else(|error| panic!("{error}"));
+    // O passo de cada sinal até o seguinte, como sai nas fotos.
+    let read = |text: &str, steps: &[u8]| {
+        let mut at = 0.0;
+        let place = |(sign, step): (char, &u8)| {
+            at += f64::from(*step) / 100.0;
+            (sign.to_string(), at)
+        };
+        parted(
+            &text.chars().zip(steps).map(place).collect::<Vec<_>>(),
+            &find,
+        )
+    };
+    assert_eq!(read("JMPEN", &[1, 3, 3, 8, 3]), "JMP EN");
+    assert_eq!(read("M3C*ENIo", &[1, 3, 4, 4, 4, 4, 11, 2]), "M3C*EN Io");
+    assert_eq!(read("PIPENAN", &[1, 3, 3, 9, 3, 12, 3]), "PIP EN AN");
+    // Nome de gente: as letras têm todas a mesma distância.
+    assert_eq!(read("ALLENM", &[1, 3, 3, 3, 2, 5]), "ALLENM");
+    assert_eq!(read("LORENZO", &[1, 4, 3, 3, 3, 3, 3]), "LORENZO");
+    // No limite exato, com posições que a vírgula não guarda exatas.
+    assert_eq!(read("HOBEN", &[7, 7, 7, 14, 7]), "HOB EN");
+    // O que já veio separado, e o que não é a linha do código, não mudam.
+    assert_eq!(read("SOA EN X", &[1, 3, 3, 4, 4, 3, 4, 8]), "SOA EN X");
+    assert_eq!(read("SOA•EN", &[1, 3, 3, 4, 4, 3]), "SOA•EN");
+    assert_eq!(read("U 0071", &[1, 5, 5, 3, 3, 3]), "U 0071");
+    assert_eq!(read("", &[]), "");
+}
+
+#[test]
+fn the_slash_the_net_did_not_write() {
+    // Cada passo é a distância até o sinal de antes.
+    let read = |text: &str, steps: &[u8]| {
+        let mut at = 0.0;
+        let place = |(sign, step): (char, &u8)| {
+            at += f64::from(*step) / 100.0;
+            (sign.to_string(), at)
+        };
+        slashed(&text.chars().zip(steps).map(place).collect::<Vec<_>>())
+    };
+    assert_eq!(read("t82249", &[1, 4, 16, 27, 16, 16]), "t 82/249");
+    assert_eq!(read("82249", &[1, 16, 27, 16, 17]), " 82/249");
+    // O mesmo texto com o vão noutro lugar é outra fração. Nada vem do que existe no índice.
+    assert_eq!(read("82249", &[1, 27, 16, 16, 16]), "82249");
+    assert_eq!(read("82249", &[1, 16, 16, 27, 16]), " 822/49");
+    // O 1 é estreito. Antes, depois e longe da barra.
+    assert_eq!(read("111158", &[1, 17, 16, 26, 16, 17]), " 111/158");
+    assert_eq!(read("81249", &[1, 13, 24, 16, 16]), " 81/249");
+    assert_eq!(read("82149", &[1, 16, 24, 13, 16]), " 82/149");
+    assert_eq!(read("19249", &[1, 13, 25, 16, 16]), " 19/249");
+    // Dois vãos parecidos, ou nenhum.
+    assert_eq!(read("87143", &[1, 22, 26, 22, 21]), "87143");
+    assert_eq!(read("82249", &[1, 21, 22, 21, 16]), "82249");
+    assert_eq!(read("145165", &[1, 24, 16, 16, 24, 16]), "145165");
+    // Poucos algarismos, muitos, ou outra coisa no fim.
+    assert_eq!(read("271", &[1, 27, 16]), "271");
+    assert_eq!(read("1993249", &[1, 16, 16, 16, 27, 16, 16]), "1993249");
+    assert_eq!(read("82249t", &[1, 16, 27, 16, 16, 16]), "82249t");
+    assert_eq!(read("82 249", &[1, 16, 9, 18, 16, 16]), " 82/249");
+    assert_eq!(read("", &[]), "");
+}
+
+/// A linha comprida das antigas: o que sai dela, e o que sai do pedaço do número.
+fn old_line(whole: &str, again: &str, left: f64) -> (String, u32) {
+    let find = Patterns::new().unwrap_or_else(|error| panic!("{error}"));
+    let line = text_box(left, 84.0, 40.0, 1.8);
+    let spot = Spot {
+        card: [(0.0, 0.0), (63.0, 0.0), (63.0, 88.0), (0.0, 88.0)].map(|(x, y)| Point::new(x, y)),
+        found: true,
+        ..Spot::default()
+    };
+    let mut out = Part::default();
+    let read = |part: &Line| {
+        // A segunda leitura é a única alargada.
+        let is_wider = part.ratio / part.width > 1.2 * line.ratio / line.width;
+        let is_start = part.width < 15.0 && !is_wider;
+        let text = match (is_wider, is_start) {
+            (true, _) => again,
+            (_, true) => "1993",
+            _ => whole,
+        };
+        if is_wider {
+            // O número acaba a três quartos do que se leu.
+            assert!(part.left > left + 10.0 && part.left + part.width < left + 40.0);
+        }
+        Ok(Some((line_of(text), vec![("9".to_owned(), 0.75)])))
+    };
+    read_foot(&mut out, &[line], &spot, &find, read).unwrap_or_else(|error| panic!("{error}"));
+    (out.lines[0].text.clone(), out.cuts)
+}
+
+#[test]
+fn the_old_number_is_read_again() {
+    let text = |whole, again| old_line(whole, again, 12.0).0;
+    // Faltou a barra, ou um algarismo.
+    assert_eq!(
+        text("1993 Coast 82249", "Coast 82/249"),
+        "1993 Coast 82/249"
+    );
+    assert_eq!(text("1993 Cone83350", "ne.283/350"), "1993 ne.283/350");
+    // As duas não concordam: o quadro não prova número nenhum.
+    assert_eq!(
+        text("1993 Coas 11 8024", "Coast 86/244"),
+        "1993 Coas 11 8024"
+    );
+    assert_eq!(
+        text("1993 Coast 104274", "Coast 164/274"),
+        "1993 Coast 104274"
+    );
+    // A segunda também não deu a fração.
+    assert_eq!(text("1993 Coast 82249", "Coast 82 249"), "1993 Coast 82249");
+    // A primeira não viu o bastante para confirmar a segunda.
+    assert_eq!(text("1993 Coast", "Coast 2/71"), "1993 Coast");
+    assert_eq!(
+        text("1993 Coast LLC 112", "Coast 86/2"),
+        "1993 Coast LLC 112"
+    );
+    // Com a fração na primeira, não se lê de novo. Nem na linha legal das cartas de hoje.
+    let cuts = |whole, left| old_line(whole, "Coast 82/249", left).1;
+    assert_eq!(
+        cuts("1993 Coast 82/249", 12.0) + 1,
+        cuts("1993 Coast 82249", 12.0)
+    );
+    assert_eq!(cuts("1993 Coast", 12.0), cuts("1993 Coast 82/249", 12.0));
+    assert_eq!(
+        cuts("1993 Coast 82249", 28.0) + 1,
+        cuts("1993 Coast 82249", 12.0)
+    );
+}
+
+#[test]
+fn another_footer_in_sight_proves_nothing() {
+    let two = Shot {
+        other_foot: shot("", NEO).foot,
+        has_two: true,
+        ..shot("Quiet Harbor", SOA)
+    };
+    assert_eq!(
+        entries(&[two.clone(), two.clone(), two]),
+        [const { None }; 3]
+    );
+    // O contorno comprido demais, sem o segundo rodapé lido, também não prova.
+    let long = Shot {
+        has_two: true,
+        ..shot("Quiet Harbor", SOA)
+    };
+    assert_eq!(
+        entries(&[long.clone(), long.clone(), long]),
+        [const { None }; 3]
+    );
+}
+
+#[test]
+fn a_small_card_never_enters_alone() {
+    let big = |foot: &str| shot("Quiet Harbor", foot);
+    let small = |foot: &str| Shot {
+        height: 640.0,
+        ..big(foot)
+    };
+    let lost = |foot: &str| Shot {
+        found: false,
+        ..big(foot)
+    };
+    let kinds: [&dyn Fn(&str) -> Shot; 2] = [&small, &lost];
+    for weak in kinds {
+        // Trinta quadros passam do prazo. Sai a pergunta, com a impressão lida na frente.
+        let steps = steps_of(&mut Session::default(), &vec![weak(SOA); 30]);
+        let ends: Vec<_> = steps
+            .iter()
+            .filter_map(|step| step.decision.as_ref())
+            .collect();
+        assert!(ends.iter().all(|own| entry(&own.outcome).is_none()));
+        assert!(!ends[2].is_final);
+        let last = ends.last().unwrap_or_else(|| panic!("sem resposta"));
+        assert!(last.is_final);
+        let Outcome::AskPrint { prints, .. } = &last.outcome else {
+            panic!("{:?}", last.outcome);
+        };
+        assert_eq!((&*prints[0].set, &*prints[0].number), ("soa", "72"));
+        assert!(prints.len() > 1);
+        // Um fraco não conta como o segundo, nem impede dois bons.
+        assert_eq!(entries(&[weak(SOA), big(SOA)]), [const { None }; 2]);
+        let enough = entries(&[weak(SOA), big(SOA), big(SOA)]);
+        assert_eq!(enough[2].as_deref(), Some("soa 72"));
+        // Mas desmente.
+        assert_eq!(
+            entries(&[weak(NEO), big(SOA), big(SOA)]),
+            [const { None }; 3]
+        );
+    }
+    let steps = steps_of(&mut Session::default(), &[small(SOA), big(SOA), lost(SOA)]);
+    let notes: Vec<_> = steps.iter().map(|step| step.small).collect();
+    assert_eq!(notes, [true, false, false]);
+}
+
+#[test]
+fn two_frames_that_say_proxy_mark_the_card() {
+    for (text, maker) in [
+        ("POLITE FROG PROXIES", Some(Maker::Proxy)),
+        ("PoliteFrogProxies", Some(Maker::Proxy)),
+        ("Proxy", Some(Maker::Proxy)),
+        ("Proxy, not for sale", Some(Maker::Proxy)),
+        ("POLIE FROG PRONIES", None),
+        ("Proxima", None),
+        ("", None),
+        ("TM & © 2024 Wizards of the Coast", Some(Maker::Original)),
+    ] {
+        assert_eq!(maker_in(text), maker, "{text}");
+    }
+    // Os quadros da carta e a linha da direita de cada um, lida só se a sessão pede.
+    let marks = |session: &mut Session, shots: &[(Shot, &str)]| -> Vec<(bool, Proxy)> {
+        let own = |(shot, maker): &(Shot, &str)| {
+            let step = steps_of(session, std::slice::from_ref(shot)).remove(0);
+            let asked = session.wants_maker();
+            let said = asked.map(|reading| session.push_maker(reading, &line_of(maker)));
+            (asked.is_some(), said.unwrap_or(step.proxy))
+        };
+        shots.iter().map(own).collect()
+    };
+    let harbor = || shot("Quiet Harbor", SOA);
+    let play = |makers: &[&str]| {
+        let shots: Vec<_> = makers.iter().map(|maker| (harbor(), *maker)).collect();
+        marks(&mut Session::default(), &shots)
+    };
+    let (proxy, legal) = ("Frog Proxies", "Wizards of the Coast");
+    let (no, once, certain) = (Proxy::No, Proxy::Once, Proxy::Certain);
+    // A carta entra no segundo quadro: a linha do primeiro não se lê, e a do segundo sim.
+    assert_eq!(
+        play(&[proxy, proxy, "Frog Pronies", proxy, legal]),
+        [
+            (false, no),
+            (true, once),
+            (true, once),
+            (true, certain),
+            (false, certain)
+        ]
+    );
+    // A linha legal num quadro só já impede a marca, venha antes ou depois.
+    assert_eq!(
+        play(&["", legal, proxy, proxy])[1..],
+        [(true, no), (false, no), (false, no)]
+    );
+    assert_eq!(
+        play(&["", proxy, legal, proxy])[1..],
+        [(true, once), (true, no), (false, no)]
+    );
+
+    // O quadro com duas cartas à vista não conta, e outra carta começa do zero.
+    let mut session = Session::default();
+    let two = Shot {
+        has_two: true,
+        ..harbor()
+    };
+    let next = || (shot("Lantern Keeper", "U 0071\nSOA EN"), proxy);
+    let own = || (harbor(), proxy);
+    let seen = marks(
+        &mut session,
+        &[own(), own(), (two, proxy), next(), next(), next()],
+    );
+    let states: Vec<_> = seen.iter().map(|(_, state)| *state).collect();
+    assert_eq!(states[..3], [no, once, once]);
+    assert_eq!(states[5], once);
+    assert!(!seen[2].0);
+    // A linha que chega atrasada, de outra leitura, não conta, e o mesmo quadro não conta duas vezes.
+    let mut session = Session::default();
+    steps_of(&mut session, &[harbor(), harbor()]);
+    let reading = session.wants_maker().unwrap_or_default();
+    assert_eq!(session.push_maker(reading + 1, &line_of(proxy)), no);
+    assert_eq!(session.push_maker(reading, &line_of(proxy)), once);
+    assert_eq!(session.push_maker(reading, &line_of(proxy)), once);
+    // Sem resposta, a linha se lê do terceiro quadro da leitura em diante.
+    let mut asking = Session::default();
+    let nameless = shot("Quiet Harbor", "");
+    steps_of(&mut asking, &[0; 2].map(|_| nameless.clone()));
+    assert_eq!(asking.wants_maker(), None);
+    steps_of(&mut asking, std::slice::from_ref(&nameless));
+    assert!(asking.wants_maker().is_some());
+    // Outra carta conta os quadros dela.
+    let other = shot("War Hammer", "");
+    let steps = steps_of(&mut asking, &[other.clone(), other]);
+    assert!(steps.iter().any(|step| step.change == Change::New));
+    assert_eq!(asking.wants_maker(), None);
+    // Sem carta à vista não há o que ler.
+    steps_of(
+        &mut session,
+        &[Shot::default(), Shot::default(), Shot::default()],
+    );
+    assert_eq!(session.wants_maker(), None);
+}
+#[test]
+fn the_right_line_is_level_with_the_footer() {
+    let text = TextLine {
+        area: [0.0, 83.1 / 88.0, 0.2, 84.9 / 88.0],
+        ..line_of("SOA EN")
+    };
+    let (rules, legal) = (
+        text_box(30.0, 78.0, 20.0, 1.8),
+        text_box(40.0, 84.5, 18.0, 1.8),
+    );
+    let found = |own: &[TextLine]| {
+        let line = beside(
+            &[rules, legal],
+            &[text_box(3.0, 84.0, 8.0, 1.8), rules],
+            own,
+        );
+        line.map(|line| line.left)
+    };
+    assert_eq!(found(&[text]), Some(40.0));
+    assert_eq!(found(&[]), None);
+}
+
+#[test]
+fn the_height_is_the_mean_of_the_sides() {
+    let card = card(Point::new(500.0, 700.0), 800.0, 12.0);
+    assert!((height_of(&card) - 800.0).abs() < 0.1);
+}
+
+#[test]
+fn two_frames_in_a_row_say_it_is_crowded() {
+    let one = shot("Quiet Harbor", SOA);
+    let two = Shot {
+        has_two: true,
+        ..one.clone()
+    };
+    let other = Shot {
+        has_two: true,
+        ..shot("Lantern Keeper", NEO)
+    };
+    let crowded = |shots: &[Shot]| -> Vec<bool> {
+        let steps = steps_of(&mut Session::default(), shots);
+        steps.iter().map(|step| step.crowded).collect()
+    };
+    let twos = [two.clone(), two.clone(), two.clone()];
+    assert_eq!(crowded(&twos), [false, true, true]);
+    // Um só é ruído, e o primeiro sem o sinal apaga o aviso.
+    let mixed = [two.clone(), one.clone(), two.clone(), two.clone(), one];
+    assert_eq!(crowded(&mixed), [false, false, false, true, false]);
+    // Outra carta começa do zero. O primeiro quadro dela ainda não se sabe de quem é.
+    let changed = [two.clone(), two, other.clone(), other.clone(), other];
+    assert_eq!(crowded(&changed), [false, true, true, false, true]);
+}
+
+#[test]
+fn a_box_that_was_not_read_is_not_an_empty_camera() {
+    let mut watcher = Watcher::default();
+    watcher.see(look("Lantern Keeper", None));
+    let text = || Look {
+        has_text: true,
+        ..Look::default()
+    };
+    for _ in 0..4 {
+        assert_ne!(watcher.see(text()), Change::Gone);
+    }
+    // Duas letras lidas como nome inteiro também são texto.
+    let two = Shot {
+        found: false,
+        ..shot("Qu", "")
+    };
+    let keeper = shot("Lantern Keeper", "");
+    let steps = steps_of(
+        &mut Session::default(),
+        &[keeper.clone(), two.clone(), two, keeper],
+    );
+    assert!(
+        steps
+            .iter()
+            .all(|step| step.change != Change::Gone && step.unbroken_from == 1)
+    );
+    let unread = Shot {
+        has_text: true,
+        ..Shot::default()
+    };
+    let keeper = shot("Lantern Keeper", "");
+    let steps = steps_of(&mut Session::default(), &[keeper, unread.clone(), unread]);
+    assert!(steps.iter().all(|step| step.change != Change::Gone));
+}
+
+#[test]
+fn the_clock_answers() {
+    let late = |session: &mut Session, ms| {
+        let now = Moment {
+            ms,
+            today: "2026-01-02",
+        };
+        let got = session.answer_late(now, &fake(), &printing());
+        got.unwrap_or_else(|error| panic!("{error}"))
+    };
+    // Só um pedaço do nome, para sempre: nada chega às regras.
+    let mut session = Session::default();
+    let piece = Shot {
+        hint: Some("Quiet".to_owned()),
+        ..shot("", "")
+    };
+    assert!(late(&mut session, 9_000).is_none(), "ainda não há carta");
+    steps_of(&mut session, &vec![piece; 5]);
+    assert!(late(&mut session, 1_900).is_none());
+    let got = late(&mut session, 2_000);
+    assert!(got.is_some_and(|own| own.is_final && own.outcome == Outcome::NoAnswer));
+    assert!(late(&mut session, 2_100).is_none(), "uma resposta só");
+    // O nome que vai e vem abre leituras, e nenhuma dura o prazo: ele conta da primeira.
+    let (one, two) = (shot("Lantern Keeper", ""), shot("Quiet Harbor", ""));
+    let frames: Vec<Shot> = (0..24)
+        .map(|at| if at / 2 % 2 == 0 { &one } else { &two }.clone())
+        .collect();
+    let steps = steps_of(&mut Session::default(), &frames);
+    let is_final = |step: &Step| step.decision.as_ref().is_some_and(|own| own.is_final);
+    assert_eq!(steps.iter().position(is_final), Some(20));
+    // Com a câmera vazia não há o que responder.
+    let mut session = Session::default();
+    steps_of(&mut session, &[one, Shot::default(), Shot::default()]);
+    assert!(late(&mut session, 9_000).is_none());
+}
+
+/// Dez quadros de uma carta que só daria pergunta, e três da seguinte, sem câmera vazia no meio.
+fn one_after_another() -> Vec<Shot> {
+    let mut frames = vec![shot("Lantern Keeper", ""); 10];
+    frames.extend(vec![shot("Amber Colossus", ""); 3]);
+    frames
+}
+
+#[test]
+fn an_entry_past_the_deadline_ends() {
+    let mut session = Session::default();
+    steps_of(&mut session, &one_after_another());
+    let mut late = |ms| {
+        let now = Moment {
+            ms,
+            today: "2026-01-02",
+        };
+        let got = session.answer_late(now, &fake(), &printing());
+        let own = got.unwrap_or_else(|error| panic!("{error}"))?;
+        Some((entry(&own.outcome), own.is_final))
+    };
+    let own = Some("neo 200".to_owned());
+    assert_eq!(late(1_900), None);
+    // O prazo conta da carta de antes. A que só tem uma impressão entra, e ainda não é final.
+    assert_eq!(late(2_000), Some((own.clone(), false)));
+    assert_eq!(late(3_000), Some((own.clone(), false)));
+    // Sem quadro novo, acaba no prazo contado do quadro que abriu a leitura dela, e uma vez só.
+    assert_eq!(late(3_100), Some((own, true)));
+    assert_eq!(late(3_200), None);
+}
+
+#[test]
+fn a_card_replaced_before_its_answer_only_changes_the_reading() {
+    let mut session = Session::default();
+    let steps = steps_of(&mut session, &one_after_another());
+    // O primeiro quadro da nova ainda não a abre.
+    let (old, new) = steps.split_at(11);
+    assert_eq!(new[0].change, Change::New);
+    assert!(new.iter().all(|step| step.reading == old[0].reading + 1));
+    assert!(new.iter().all(|step| step.unbroken_from == old[0].reading));
+    // A de antes teve o que perguntar, nunca como resposta final, e nada mais vem dela.
+    let last = old[9].decision.as_ref().map(|own| &own.outcome);
+    assert!(matches!(last, Some(Outcome::AskPrint { .. })), "{last:?}");
+    let finals = old.iter().filter_map(|step| step.decision.as_ref());
+    assert!(finals.into_iter().all(|own| !own.is_final));
+}
+
+#[test]
+fn a_second_code_opens_its_line() {
+    let find = Patterns::new().unwrap_or_else(|error| panic!("{error}"));
+    for text in ["SOA·EN", "CLB *PT", "·NEO EN"] {
+        assert!(find.starts_with_code(text), "{text}");
+    }
+    assert!(!find.starts_with_code("DAVID AUDEN"));
+}

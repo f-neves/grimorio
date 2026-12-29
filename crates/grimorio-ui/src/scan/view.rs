@@ -7,6 +7,7 @@ use grimorio_core::{
     batch::{Batch as BankBatch, BatchCard, BatchId, Kept},
     collection::LocationId,
     csv::{CardCondition, CardFinish},
+    print_index::PrintIndexState,
     scan::{Limits, PATIENCE_MS, Print, ScanMode},
     storage::StoreError,
 };
@@ -16,6 +17,7 @@ use super::{
     Area, CardReader, CardState, Defaults, Entered, KeptBatch, Out, Question, ReaderEvent,
     ReaderHint, ReaderStatus, ScanStores, StatusReply,
     batch::{Batch, ENGLISH, Entry, Mark, Stuck, Unsaved, bank},
+    catalog::{catalog, follow_catalog, missing},
     list::list,
     question::{Wide, question, shown},
     screen::SharedBatch,
@@ -217,6 +219,8 @@ pub(super) struct Desk {
     pub(super) access: Access,
     pub(super) batch: SharedBatch,
     pub(super) status: RwSignal<Option<ReaderStatus>>,
+    /// O catálogo de cartas. `None` se o leitor não precisa de um.
+    pub(super) index: RwSignal<Option<PrintIndexState>>,
     pub(super) is_running: RwSignal<bool>,
     /// Há uma carta na câmera?
     has_card: RwSignal<bool>,
@@ -224,7 +228,7 @@ pub(super) struct Desk {
     hint: RwSignal<Option<ReaderHint>>,
     /// Por que parou, se não foi a pessoa.
     stopped: RwSignal<Option<String>>,
-    said: RwSignal<String>,
+    pub(super) said: RwSignal<String>,
     /// A leva guardada não veio.
     load_error: RwSignal<Option<StoreError>>,
     /// A lista da leva, por cima da câmera.
@@ -312,6 +316,11 @@ impl Desk {
         (now.as_ref() != Some(mark)).then_some(*no)
     }
 
+    /// Falta o catálogo: nem a câmera abre, nem a leva se relê, porque as edições estão nele.
+    fn lacks_catalog(self) -> bool {
+        missing(self.index.read().as_ref()).is_some()
+    }
+
     pub(super) fn run(self) -> Run {
         Callback::new(move |(no, act)| {
             tell_test(no, || format!("{act:?}"));
@@ -360,7 +369,7 @@ impl Desk {
 
     /// Espera a resposta do leitor e, se dá para ler, liga a câmera, ainda sem ler.
     fn check(self, ask: impl FnOnce(&dyn CardReader) -> StatusReply) {
-        if untrack(|| self.batch.read().is_stuck()) {
+        if untrack(|| self.batch.read().is_stuck() || self.lacks_catalog()) {
             return;
         }
         let turn = self.inner.try_update_value(|inner| {
@@ -822,6 +831,11 @@ impl Desk {
                 self.stop(None);
             }
             Act::Load => self.load(),
+            Act::Download { .. } => {
+                if let Some(prints) = self.stores().prints {
+                    prints.download();
+                }
+            }
             Act::OpenList => {
                 self.pause("Parei enquanto você via a leva.");
                 self.leave();
@@ -908,13 +922,13 @@ fn follow_page(desk: Desk) {
 
 /// Traz a leva, e também a seguinte, quando esta termina. A câmera reabre com ela, mesmo que o fim
 /// se tenha pedido noutra visita à tela.
-fn follow_batch(desk: Desk) {
+fn follow_batch(desk: Desk, lacks_catalog: Memo<bool>) {
     let batch = desk.batch;
     // Sem a resposta dos padrões, só relendo a leva se sabe o que vale.
     let is_known =
         Memo::new(move |_| batch.read().is_loaded() && !batch.read().is_unsure_of_defaults());
     Effect::new(move |_| {
-        if !is_known.get() {
+        if !lacks_catalog.get() && !is_known.get() {
             desk.load();
         }
     });
@@ -1383,6 +1397,7 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
         access: expect_context::<Notices>().access,
         batch,
         status: RwSignal::new(None),
+        index: RwSignal::new(None),
         is_running: RwSignal::new(false),
         has_card: RwSignal::new(false),
         hint: RwSignal::new(None),
@@ -1412,10 +1427,16 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
     batch.update(Batch::start_count);
     let reader = desk.reader();
     reader.listen(Box::new(move |event| desk.hear(event)));
-    follow_batch(desk);
+    follow_catalog(desk);
+    let lacks_catalog = Memo::new(move |_| desk.lacks_catalog());
+    follow_batch(desk, lacks_catalog);
     desk.load_places();
     // Depois de a câmera ter lugar na tela.
-    Effect::new(move |_| desk.check(|reader| reader.status()));
+    Effect::new(move |_| {
+        if !lacks_catalog.get() {
+            desk.check(|reader| reader.status());
+        }
+    });
     follow_area(desk);
     follow_page(desk);
     let reader = StoredValue::new_local(reader);
@@ -1452,6 +1473,13 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
                 }
                 if desk.terms.is_open() {
                     return terms(desk);
+                }
+                if lacks_catalog.get() {
+                    return view! {
+                        <ScreenHeader title="Ler cartas" parent="/menus"/>
+                        {catalog(desk)}
+                    }
+                        .into_any();
                 }
                 let inside = match is_out.get() {
                     Some(status) => cannot(desk, status),
