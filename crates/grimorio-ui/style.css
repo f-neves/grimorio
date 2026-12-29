@@ -2847,6 +2847,15 @@ body:has(dialog[open]) .shell-notices {
   margin: 0;
 }
 
+/* O lugar da linha existe sem ela: a faixa e as outras cartas não andam quando o motivo chega. */
+.scan-why {
+  min-height: 1.4em;
+  margin-bottom: var(--space-sm);
+  color: var(--color-gold-bright);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
 .scan-place {
   color: var(--color-text-dim);
   font-size: var(--text-sm);
@@ -2884,12 +2893,34 @@ body:has(dialog[open]) .shell-notices {
   border: 2px solid var(--color-gold-bright);
 }
 
-.scan-option img {
+.scan-picture {
+  position: relative;
+  display: block;
   width: 100%;
   max-width: 146px;
-  height: auto;
   margin: 0 auto;
+}
+
+.scan-option img {
+  display: block;
+  width: 100%;
+  height: auto;
   border-radius: 4px;
+}
+
+.scan-sign {
+  display: block;
+  padding: 2px 4px;
+  background: var(--color-surface);
+  border-radius: 4px;
+  color: var(--color-gold-bright);
+  font-size: var(--text-xs);
+  line-height: 1.25;
+}
+
+.scan-option img + .scan-sign {
+  position: absolute;
+  inset: auto 0 0;
 }
 
 .scan-face,
