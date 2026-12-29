@@ -762,17 +762,15 @@ fn has_changed(edit: &Edit, before: &Deck, now: &Deck) -> Option<bool> {
     (!is_cut || !has_landed).then_some(has_landed)
 }
 
-/// As mesmas linhas, com as mesmas cópias. Os ids e a ordem não contam.
+/// As mesmas linhas, com as mesmas cópias. Os ids e a ordem não contam. Duas linhas de um deck nunca
+/// têm a mesma chave: as iguais se juntam.
 fn are_same(cards: &[DeckCard], others: &[DeckCard]) -> bool {
-    let lines = |cards: &[DeckCard]| {
-        let mut lines: Vec<_> = cards
-            .iter()
-            .map(|card| (line_key(card), card.quantity))
-            .collect();
-        lines.sort_unstable();
-        lines
+    let lines = |cards: &[DeckCard]| -> Vec<(String, u32)> {
+        let lines = cards.iter().map(|card| (line_key(card), card.quantity));
+        lines.collect()
     };
-    lines(cards) == lines(others)
+    let others = lines(others);
+    cards.len() == others.len() && lines(cards).iter().all(|line| others.contains(line))
 }
 
 #[cfg(all(test, target_arch = "wasm32"))]

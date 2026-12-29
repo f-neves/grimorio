@@ -177,54 +177,53 @@ fn add(decks: &mut Vec<Told>, new: Told) {
     }
 }
 
-/// As que não couberam. Muitas, só o resumo, que se abre.
-fn rests_view(name: &str, rests: Vec<Rest>) -> AnyView {
-    if rests.is_empty() {
-        return ().into_any();
+/// O que se mostra de um deck: o que não coube e o que já passava.
+fn parts(told: &Told) -> Vec<AnyView> {
+    let Told { name, rests, over } = told;
+    let mut parts = Vec::new();
+    if !rests.is_empty() {
+        let copies = rests.iter().map(|rest| u64::from(rest.card.left_out));
+        let summary = (rests.len() > LISTED).then(|| {
+            let (count, copies) = (rests.len(), copies.sum::<u64>());
+            format!("{count} cartas passaram do limite: {copies} cópias ficaram de fora")
+        });
+        let rows = rests.iter().map(|rest| rest_text(&rest.card, rest.stays));
+        parts.push(part(
+            format!("Nem tudo entrou em \"{name}\", por causa do limite de cópias do formato."),
+            summary,
+            rows.collect(),
+        ));
     }
-    let count = rests.len();
-    let copies = rests.iter().map(|rest| u64::from(rest.card.left_out));
-    let copies: u64 = copies.sum();
-    let rows = rests
-        .into_iter()
-        .map(|rest| view! { <li>{rest_text(&rest.card, rest.stays)}</li> });
-    let rows = view! { <ul class="over-limit">{rows.collect_view()}</ul> };
-    let list = if count > LISTED {
-        view! {
-            <details class="over-limit-more">
-                <summary>
-                    {format!("{count} cartas passaram do limite: {copies} cópias ficaram de fora")}
-                </summary>
-                {rows}
-            </details>
-        }
-        .into_any()
-    } else {
-        rows.into_any()
-    };
-    view! {
-        <p class="dialog-message">
-            {format!("Nem tudo entrou em \"{name}\", por causa do limite de cópias do formato.")}
-        </p>
-        {list}
+    if !over.is_empty() {
+        let row = |card: &OverLimit| format!("{}: {} de {}", card.name, card.copies, card.limit);
+        parts.push(part(
+            format!(
+                "Nada foi cortado de \"{name}\". Estas cartas têm mais cópias do que o formato aceita:"
+            ),
+            None,
+            over.iter().map(row).collect(),
+        ));
     }
-    .into_any()
+    parts
 }
 
-fn over_view(name: &str, over: Vec<OverLimit>) -> AnyView {
-    if over.is_empty() {
-        return ().into_any();
-    }
-    let rows = over
-        .into_iter()
-        .map(|card| view! { <li>{card.name} ": " {card.copies} " de " {card.limit}</li> });
+/// Uma frase e a lista dela. Com resumo, a lista só aparece ao tocar nele.
+fn part(message: String, summary: Option<String>, rows: Vec<String>) -> AnyView {
+    let rows = rows.into_iter().map(|row| view! { <li>{row}</li> });
+    let list = view! { <ul class="over-limit">{rows.collect_view()}</ul> }.into_any();
+    let list = match summary {
+        Some(summary) => view! {
+            <details class="over-limit-more">
+                <summary>{summary}</summary>
+                {list}
+            </details>
+        }
+        .into_any(),
+        None => list,
+    };
     view! {
-        <p class="dialog-message">
-            {format!(
-                "Nada foi cortado de \"{name}\". Estas cartas têm mais cópias do que o formato aceita:",
-            )}
-        </p>
-        <ul class="over-limit">{rows.collect_view()}</ul>
+        <p class="dialog-message">{message}</p>
+        {list}
     }
     .into_any()
 }
@@ -233,15 +232,9 @@ fn over_view(name: &str, over: Vec<OverLimit>) -> AnyView {
 pub(crate) fn OverLimitDialog(notice: OverLimitNotice) -> impl IntoView {
     let OverLimitNotice { modal, decks } = notice;
     modal.on_closed(move || decks.set(Vec::new()));
-    let deck = |Told { name, rests, over }: Told| {
-        view! {
-            {rests_view(&name, rests)}
-            {over_view(&name, over)}
-        }
-    };
     view! {
         <Dialog modal title="Limite de cópias">
-            {move || decks.get().into_iter().map(deck).collect_view()}
+            {move || decks.read().iter().flat_map(parts).collect_view()}
             <div class="dialog-buttons">
                 <Button on_click=move || modal.close()>"Entendi"</Button>
             </div>

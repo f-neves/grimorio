@@ -394,7 +394,7 @@ async fn an_addition_is_not_repeated_over_a_newer_quantity() {
     add(&deck, "nova");
     settle().await;
     scene.answer("add_card", Verdict::Save).await;
-    deck.set_quantity(DeckCardId("a-nova".to_owned()), 4, true);
+    deck.set_quantity(DeckCardId("a-nova".to_owned()), 4);
     scene.answer("add_card", Verdict::Refuse).await;
     let reports = scene.reports();
     assert!(matches!(

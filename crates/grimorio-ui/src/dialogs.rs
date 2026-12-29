@@ -170,8 +170,12 @@ pub fn ActionMenu(
         let row = |action: Action| {
             let run = action.run;
             let can = action.why_not.is_empty();
-            let why_not =
-                (!can).then(|| view! { " " <span class="action-why">{action.why_not}</span> });
+            // O espaço separa as duas partes para o leitor de tela.
+            let why_not = if can {
+                String::new()
+            } else {
+                format!(" {}", action.why_not)
+            };
             let pick = move |_| {
                 if can {
                     modal.close_then(move || run.run(()));
@@ -186,7 +190,7 @@ pub fn ActionMenu(
                     on:click=pick
                 >
                     {action.icon.map(|path| view! { <Icon path/> })}
-                    <span>{action.label} {why_not}</span>
+                    <span>{action.label} <span class="action-why">{why_not}</span></span>
                 </button>
             }
         };

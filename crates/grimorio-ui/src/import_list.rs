@@ -856,9 +856,12 @@ fn ReplaceQuestion(import: Import) -> impl IntoView {
     };
     view! {
         <p class="dialog-message">{message}</p>
-        <Show when=has_limit>
-            <p class="deck-hint">"O que passar do limite de cópias do formato fica de fora."</p>
-        </Show>
+        <p class="deck-hint">
+            {move || {
+                has_limit()
+                    .then_some("O que passar do limite de cópias do formato fica de fora.")
+            }}
+        </p>
         <p class="deck-hint">
             "Para começar do zero, use antes \"Esvaziar deck\", no menu do deck."
         </p>

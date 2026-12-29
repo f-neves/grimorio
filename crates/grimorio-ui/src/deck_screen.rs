@@ -1135,16 +1135,16 @@ fn QuantityForm(screen: Screen) -> impl IntoView {
     let card = untrack(|| screen.target_cards()).into_iter().next();
     let before = card.as_ref().map_or(0, |card| card.quantity);
     let value = RwSignal::new(before.to_string());
-    let id = card.as_ref().map(|card| card.id.clone());
+    let id = StoredValue::new(card.as_ref().map(|card| card.id.clone()));
     let at = StoredValue::new(0);
-    let room = Memo::new(move |_| {
-        let card = screen.deck.card(id.as_ref()?, at)?;
-        // O maybeboard não tem limite.
+    // O que cabe, e até onde esta linha vai. O maybeboard não tem limite.
+    let room = move || {
+        let card = id.with_value(|id| screen.deck.card(id.as_ref()?, at))?;
         let room = (card.zone != CardZone::Maybe).then(|| screen.deck.room(&card))??;
         Some((room, card.quantity.saturating_add(room.free)))
-    });
+    };
     // A que já passava fica com o que tem: dá para diminuir, e não para aumentar.
-    let most = Signal::derive(move || room.get().map_or(MAX_QUANTITY, |(_, most)| most));
+    let most = Signal::derive(move || room().map_or(MAX_QUANTITY, |(_, most)| most));
     let typed = move || typed_quantity(&value.read()).filter(|typed| *typed <= most.get());
     let submit = move |event: ev::SubmitEvent| {
         event.prevent_default();
@@ -1162,9 +1162,7 @@ fn QuantityForm(screen: Screen) -> impl IntoView {
     view! {
         <form on:submit=submit>
             <Stepper value before most autofocus=true/>
-            <Show when=move || room.get().is_some()>
-                <p class="deck-hint">{move || room.get().map(|(room, _)| room.text())}</p>
-            </Show>
+            <p class="deck-hint">{move || room().map(|(room, _)| room.text())}</p>
             <p class="deck-hint">"Com zero, a carta sai do deck."</p>
             <div class="dialog-buttons">
                 <Button kind=ButtonKind::Ghost on_click=move || screen.quantity.close()>
