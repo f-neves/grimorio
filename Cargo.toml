@@ -93,6 +93,8 @@ debug = "line-tables-only"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+# Os nomes das funções pesariam 4 MB no aplicativo, e só servem para ler o relato de uma quebra.
+strip = "symbols"
 
 # Pacote do site: o tamanho pesa mais que a velocidade. Quem usa é o `trunk build --release`.
 # Sem `strip`: ele apaga a seção que diz ao wasm-bindgen e ao wasm-opt quais
@@ -100,5 +102,6 @@ codegen-units = 1
 [profile.web]
 inherits = "release"
 opt-level = "z"
+strip = "none"
 lto = "fat"
 panic = "abort"

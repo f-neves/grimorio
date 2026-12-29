@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rten::{Model, RunOptions, ThreadPool, Value};
+use rten::{Model, ModelOptions, RunOptions, ThreadPool, Value, op_registry};
 use rten_tensor::prelude::*;
 
 use crate::Fault;
@@ -27,9 +27,42 @@ pub(crate) struct Net(Model);
 
 impl Net {
     pub(crate) fn load(file: Vec<u8>) -> Result<Self, Fault> {
-        Ok(Self(
-            Model::load(file).map_err(|e| Fault::Load(e.to_string()))?,
-        ))
+        // Só as operações que as duas redes usam: as outras só pesariam no aplicativo. Uma rede
+        // que peça mais não abre, e diz qual falta.
+        let known = op_registry!(
+            Add,
+            AveragePool,
+            BatchNormalization,
+            Concat,
+            Conv,
+            ConvTranspose,
+            Div,
+            Erf,
+            GlobalAveragePool,
+            HardSigmoid,
+            Identity,
+            MatMul,
+            MaxPool,
+            Mul,
+            Pow,
+            ReduceMean,
+            Relu,
+            Reshape,
+            Resize,
+            Shape,
+            Sigmoid,
+            Slice,
+            Softmax,
+            Sqrt,
+            Squeeze,
+            Sub,
+            Transpose,
+            Unsqueeze
+        );
+        ModelOptions::with_ops(known)
+            .load(file)
+            .map(Self)
+            .map_err(|e| Fault::Load(e.to_string()))
     }
 
     pub(crate) fn run(
