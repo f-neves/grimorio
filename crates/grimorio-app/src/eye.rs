@@ -502,7 +502,7 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::AtomicU32;
 
-    use grimorio_core::scan::{CardNo, NameBook, PrintKind, PrintLook, ScanMode};
+    use grimorio_core::scan::{CardNo, ModernFooter, NameBook, PrintKind, PrintLook, ScanMode};
 
     use super::*;
 
@@ -811,6 +811,7 @@ mod tests {
                 printed_set: "abc".to_owned(),
                 printed_number: "1".to_owned(),
                 printed_total: None,
+                modern_footer: ModernFooter::Yes,
                 has_token: false,
                 has_named_token: false,
                 titles: Vec::new(),
