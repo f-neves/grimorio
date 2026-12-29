@@ -58,6 +58,7 @@ export async function screen(browser, origin, { storage = {}, width = 360, heigh
   const tab = await openTab(browser, 'about:blank');
   await tab.send('Runtime.enable');
   await tab.send('Log.enable');
+  await tab.drawCards();
   await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
   await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true });
   await tab.send('Page.addScriptToEvaluateOnNewDocument', {
