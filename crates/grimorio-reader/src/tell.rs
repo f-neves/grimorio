@@ -129,7 +129,8 @@ impl Teller {
             return Ok(Vec::new());
         }
         let mut news = Vec::new();
-        if let Some(last) = last.filter(|last| name_of(last).is_some()) {
+        // Também sem nome lido: o rodapé já diz entre quais ela está.
+        if let Some(last) = last.filter(|last| last.outcome != Outcome::NoAnswer) {
             let mut decision = asked(last, index)?;
             decision.is_final = true;
             let decision = Box::new(decision);

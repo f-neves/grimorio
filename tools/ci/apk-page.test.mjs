@@ -12,6 +12,7 @@ const LATEST = 'grimorio-dev-arm64.apk';
 const shaOf = (number) => String(number).padStart(40, 'a');
 const JOB = { name: 'tudo · Android API 34', conclusion: 'success', steps: [] };
 const SEARCH = { ...JOB, name: 'busca · Android API 34' };
+const CAMERA = { ...JOB, name: 'câmera · Android API 34' };
 const sum = (text) => createHash('sha256').update(text).digest('hex');
 
 /** A página com a 100 no arquivo fixo, como era antes desta regra. */
@@ -24,7 +25,7 @@ function world() {
   for (const number of [97, 98, 99, 100]) put(nameOf(number), `apk ${number}`);
   put(LATEST, 'apk 100');
   const sim = {
-    files, nameOf, runs: { ci: {}, app: { 97: 'success', 98: 'success', 99: 'success', 100: 'success' } }, expired: [], jobs: [JOB, SEARCH], failsRename: false, failsEdit: 0, said: [], logged: [],
+    files, nameOf, runs: { ci: {}, app: { 97: 'success', 98: 'success', 99: 'success', 100: 'success' } }, expired: [], jobs: [JOB, SEARCH, CAMERA], failsRename: false, failsEdit: 0, said: [], logged: [],
     body: `**Montagem 100**, commit [aaaaaaa](https://github.com/${REPO}/commit/${shaOf(100)}), de 24/12/2026 às 17:08.\r\n\r\nSHA-256: \`${sum('apk 100')}\`\r\n`,
   };
   const option = (args, name) => args[args.indexOf(name) + 1];
@@ -142,9 +143,33 @@ test('reprovada no CI, no emulador ou sem resultado: diz isso, e o topo fica', (
     const sim = world();
     sim.build(101);
     sim.runs.ci[101] = ci;
-    sim.jobs = [job, SEARCH];
+    sim.jobs = [job, SEARCH, CAMERA];
     sim.prove(101);
     isAt(sim, 100);
+    assert.match(sim.line(101), expected);
+  }
+});
+
+test('a câmera libera a página: vermelha, parada ou sem rodar, o topo fica', () => {
+  const step = (name) => ({ name, conclusion: 'failure' });
+  const failed = { ...CAMERA, conclusion: 'failure' };
+  const cases = [
+    [{ ...failed, steps: [step('Câmera')] }, /reprovada\*\*.*falhou em Câmera/],
+    // Ela não pede nada ao Scryfall: ele fora do ar não a desculpa.
+    [{ ...failed, steps: [step('Câmera'), step('O Scryfall respondeu')] }, /reprovada\*\*.*falhou em Câmera/],
+    [{ ...failed, steps: [step('Emulador')] }, /sem resultado\*\*.*não terminou: câmera/],
+    [{ ...CAMERA, conclusion: 'cancelled' }, /sem resultado\*\*.*não terminou: câmera/],
+    [{ ...CAMERA, conclusion: 'skipped' }, /sem resultado\*\*.*não terminou: câmera/],
+    [null, /sem resultado\*\*.*não terminou: câmera/],
+    [CAMERA, /a do "Baixar o APK"/],
+  ];
+  for (const [camera, expected] of cases) {
+    const sim = world();
+    sim.build(101);
+    sim.runs.ci[101] = 'success';
+    sim.jobs = [JOB, SEARCH, camera].filter(Boolean);
+    sim.prove(101);
+    isAt(sim, camera === CAMERA ? 101 : 100);
     assert.match(sim.line(101), expected);
   }
 });
@@ -232,7 +257,7 @@ test('a mesma montagem refeita passa pelas provas de novo', () => {
 
 test('o Scryfall fora do ar não reprova nem aprova', () => {
   const steps = [{ name: 'Busca', conclusion: 'failure' }, { name: 'O Scryfall respondeu', conclusion: 'failure' }];
-  assert.equal(proofResult([JOB, { ...SEARCH, conclusion: 'failure', steps }]).state, 'missing');
+  assert.equal(proofResult([JOB, { ...SEARCH, conclusion: 'failure', steps }, CAMERA]).state, 'missing');
   assert.equal(proofResult([]).state, 'missing');
 });
 
@@ -327,7 +352,7 @@ test('montagem refeita durante a prova: o resultado da outra tentativa não vale
 });
 
 test('outra API ou roteiro solto não aprova', () => {
-  const at33 = [JOB, SEARCH].map((job) => ({ ...job, name: job.name.replace('34', '33') }));
+  const at33 = [JOB, SEARCH, CAMERA].map((job) => ({ ...job, name: job.name.replace('34', '33') }));
   for (const jobs of [at33, [JOB], [{ ...JOB, name: 'fumaça · Android API 34' }]]) {
     const sim = world();
     sim.build(101);
@@ -343,10 +368,10 @@ test('repetição verde depois de falha vale, e a página diz que falhou antes',
   const sim = world();
   sim.build(101);
   sim.runs.ci[101] = 'success';
-  sim.jobs = [{ ...JOB, conclusion: 'failure', steps: [{ name: 'Rede', conclusion: 'failure' }] }, SEARCH];
+  sim.jobs = [{ ...JOB, conclusion: 'failure', steps: [{ name: 'Rede', conclusion: 'failure' }] }, SEARCH, CAMERA];
   sim.prove(101, '7');
   isAt(sim, 100);
-  sim.jobs = [JOB, SEARCH];
+  sim.jobs = [JOB, SEARCH, CAMERA];
   sim.prove(101, '8');
   isAt(sim, 101);
   assert.match(sim.line(101), /\*\*passou\*\*.*runs\/8.*tinha \[falhado\]\(\S*runs\/7\)/);
@@ -357,7 +382,7 @@ test('o arquivo fixo é de uma montagem que não foi aprovada: falha com aviso',
     const sim = world();
     sim.build(101);
     sim.runs.ci[101] = ci;
-    sim.jobs = [job, SEARCH];
+    sim.jobs = [job, SEARCH, CAMERA];
     sim.prove(101);
     const file = sim.files.get(sim.nameOf(101));
     sim.files.set(LATEST, { ...sim.files.get(LATEST), text: file.text, digest: file.digest });

@@ -83,10 +83,8 @@ impl Transport for Link {
         if let StoreStatus::Failed(_) = self.status() {
             self.reopen();
         }
-        let args = Object::new();
-        let _ = Reflect::set(&args, &"call".into(), &call.into());
         // Sai agora, e não quando a tela esperar: a ordem é a dos pedidos.
-        let answer = invoke("store_call", &args);
+        let answer = ask_bank("store_call", call);
         let link = self.clone();
         Box::pin(async move {
             let answer = answer.await;
@@ -94,9 +92,20 @@ impl Transport for Link {
                 // A casca abre de novo sozinha. O estado passa por `Opening`, e a tela relê.
                 link.reopen();
             }
-            answer?.as_string().ok_or_else(|| broken("sem texto"))
+            answer
         })
     }
+}
+
+/// Manda já um pedido a um dos bancos, e devolve a espera pela resposta, os dois em texto.
+pub(crate) fn ask_bank(
+    command: &str,
+    call: String,
+) -> impl Future<Output = Result<String, StoreError>> + use<> {
+    let args = Object::new();
+    let _ = Reflect::set(&args, &"call".into(), &call.into());
+    let answer = invoke(command, &args);
+    async move { answer.await?.as_string().ok_or_else(|| broken("sem texto")) }
 }
 
 impl StoreAccess for Link {
@@ -119,7 +128,7 @@ impl StoreAccess for Link {
 }
 
 /// Manda o comando já, e devolve a espera pela resposta.
-fn invoke(
+pub(crate) fn invoke(
     command: &str,
     args: &JsValue,
 ) -> impl Future<Output = Result<JsValue, StoreError>> + use<> {
@@ -134,13 +143,19 @@ fn invoke(
 }
 
 pub(crate) fn send(command: &str, args: &JsValue) -> Result<Promise, JsValue> {
-    let tauri = Reflect::get(&js_sys::global(), &"__TAURI_INTERNALS__".into())?;
-    let invoke: Function = Reflect::get(&tauri, &"invoke".into())?.dyn_into()?;
+    let (tauri, invoke) = shell("invoke")?;
     invoke.call2(&tauri, &command.into(), args)?.dyn_into()
 }
 
+/// Uma função do que o Tauri põe na página, e o objeto dela.
+pub(crate) fn shell(name: &str) -> Result<(JsValue, Function), JsValue> {
+    let tauri = Reflect::get(&js_sys::global(), &"__TAURI_INTERNALS__".into())?;
+    let function = Reflect::get(&tauri, &name.into())?.dyn_into()?;
+    Ok((tauri, function))
+}
+
 /// O que a casca mandou com os tipos do núcleo.
-fn read<T: DeserializeOwned>(value: &JsValue) -> Result<T, StoreError> {
+pub(crate) fn read<T: DeserializeOwned>(value: &JsValue) -> Result<T, StoreError> {
     let text = JSON::stringify(value)
         .ok()
         .and_then(|text| text.as_string());

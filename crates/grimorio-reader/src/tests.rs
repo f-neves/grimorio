@@ -1808,6 +1808,21 @@ fn a_reading_without_a_name_only_leaves() {
 }
 
 #[test]
+fn a_reading_with_only_a_foot_leaves_a_question() {
+    let frames = [
+        shot("", "U 0071\nSOA EN"),
+        Shot::default(),
+        Shot::default(),
+        Shot::default(),
+    ];
+    let steps = steps_of(&mut Session::default(), &frames);
+    let first = steps[0].decision.as_ref();
+    assert!(first.is_some_and(|own| !own.is_final && own.card.is_none()));
+    let heard = tell(&mut Teller::default(), steps);
+    assert_eq!(heard, ["1 desde 1", "1 pergunta soa 71", "1 saiu"]);
+}
+
+#[test]
 fn a_frame_without_an_owner_does_not_reopen_the_reading() {
     let mut steps = steps_of(&mut Session::default(), &one_after_another());
     let mut teller = Teller::default();

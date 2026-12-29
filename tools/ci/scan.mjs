@@ -1623,6 +1623,19 @@ const CASES = {
     same('de novo ao voltar', (await t.asked()).filter((one) => one === 'watch').length, 2);
   },
 
+  async 'com a data do celular antes da do catálogo, a tela diz por que pergunta mais'(open) {
+    const LATE = 'Confira a data do celular';
+    const t = await open({ storage: { indice: '{"passo":"parado","pronto":"2099-01-01"}' } });
+    await t.title('Pronto para ler');
+    await t.hint(LATE);
+    await t.start();
+    await t.read({ leu: 1, decisao: doubt('Raposa do Vale', '146', '149') });
+    await t.title('Raposa do Vale: qual destas?');
+    await t.until('o porquê, com a pergunta', `texto('.scan-page').includes('${LATE}')`);
+    await index(t, { passo: 'parado', pronto: '2020-01-01' });
+    await t.until('a data certa, sem aviso', `!texto('.scan-page').includes('${LATE}')`);
+  },
+
   async 'proxy numa carta só, na câmera e na lista'(open) {
     const t = await open({ storage: { 'banco-espera': '150' } });
     const pressed = (what) => t.run(`${what}?.getAttribute('aria-pressed') ?? null`);

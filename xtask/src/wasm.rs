@@ -105,7 +105,7 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("page-split-data", 498_000),
     ("page-split-deck", 362_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 325_000),
+    ("page-split-scan", 447_000),
     ("page-split-viewer", 39_000),
     ("page", 873_000),
     ("store-worker", 2_157_000),
@@ -123,7 +123,9 @@ const MAX_BYTES: [(&str, u64); 14] = [
 /// telas que o dizem, foi a cerca de 3.017.000, e a do site de 2.728.032 a cerca de 2.772.000.
 /// E a mais cerca de 31.500 com o índice de impressões, na página do aplicativo. Foi a 3.078.275 com a
 /// pergunta "Trocar" que conta o que cabe: a conta do limite passa a ir também no `split-data`.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_828_000), ("page", 3_140_000)];
+/// E a 3.220.850 com o leitor da câmera ligado à tela: 428.744 no `split-scan`, com os pedidos da leva ao
+/// banco e o que o leitor conta. Só baixa quem abre a câmera.
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_828_000), ("page", 3_286_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.

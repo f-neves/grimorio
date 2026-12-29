@@ -46,7 +46,7 @@ pub struct Stores {
     pub advice: Advice,
     /// O leitor de cartas pela câmera, se este aparelho tem um. Só a feature `scan` traz o código
     /// da tela.
-    pub scan: Option<crate::scan::ScanStores>,
+    pub scan: Option<crate::deck_code::LoadScan>,
 }
 
 impl fmt::Debug for Stores {

@@ -46,6 +46,14 @@ const ACCOUNT: Destination = to(
     icons::ACCOUNT,
 );
 
+#[cfg(any(feature = "scan", debug_assertions))]
+const SCAN: Destination = to(
+    crate::scan::screen::PATH,
+    "Ler cartas",
+    "Pela câmera, uma atrás da outra",
+    icons::CARDS,
+);
+
 /// Os destinos além das abas, por grupo.
 const GROUPS: [(&str, &[Destination]); 4] = [
     (
@@ -128,6 +136,21 @@ const GROUPS: [(&str, &[Destination]); 4] = [
     ),
 ];
 
+/// Todos os destinos além das abas. A câmera vem com as ferramentas, só para quem tem leitor.
+fn groups() -> impl Iterator<Item = (&'static str, Vec<&'static Destination>)> {
+    let mut groups: Vec<(_, Vec<_>)> = GROUPS
+        .iter()
+        .map(|(title, destinations)| (*title, destinations.iter().collect()))
+        .collect();
+    #[cfg(any(feature = "scan", debug_assertions))]
+    if use_context::<crate::deck_code::ScanCode>().is_some()
+        && let Some((_, tools)) = groups.first_mut()
+    {
+        tools.insert(0, &SCAN);
+    }
+    groups.into_iter()
+}
+
 /// A marca da aba Decks. A casca do Android a procura para o Voltar.
 fn home_tab(href: &str) -> Option<&'static str> {
     (href == DECKS.href).then_some("")
@@ -149,10 +172,10 @@ pub(crate) fn Sidebar() -> impl IntoView {
             </A>
         }
     };
-    let groups = GROUPS.iter().map(|(title, destinations)| {
+    let groups = groups().map(|(title, destinations)| {
         view! {
-            <h2 class="group-title">{*title}</h2>
-            {destinations.iter().map(link).collect_view()}
+            <h2 class="group-title">{title}</h2>
+            {destinations.into_iter().map(link).collect_view()}
         }
     });
     view! {
@@ -208,11 +231,11 @@ pub(crate) fn Menus() -> impl IntoView {
             </A>
         }
     };
-    let groups = GROUPS.iter().map(|(title, destinations)| {
+    let groups = groups().map(|(title, destinations)| {
         view! {
             <section class="menu-group">
-                <h2 class="group-title">{*title}</h2>
-                {destinations.iter().map(row).collect_view()}
+                <h2 class="group-title">{title}</h2>
+                {destinations.into_iter().map(row).collect_view()}
             </section>
         }
     });
