@@ -49,8 +49,8 @@ pub struct FrameText {
     pub name: Vec<TextLine>,
     /// As de cada recorte do rodapé.
     pub footers: Vec<Vec<TextLine>>,
-    /// Não se sabe se o quadro é desta carta. O rodapé e o nome exato dele desmentem como os de
-    /// outro qualquer, e nada nele prova nem sugere.
+    /// Não se sabe se o quadro é desta carta. O rodapé e o nome exato dele só têm veto: trocam por
+    /// pergunta o que entraria sem ele, e mais nada.
     pub only_denies: bool,
 }
 
@@ -293,10 +293,16 @@ const MOST: usize = 8;
 const PINNED: usize = 2;
 
 /// O que os quadros lidos da carta que está na câmera dizem, somados. Carta nova, leitura nova.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "cada um é uma coisa que se leu"
+)]
 pub struct CardReading {
     /// A hora do primeiro quadro em que se leu algo.
     start: Option<u64>,
+    /// A do primeiro que não é dos que só desmentem.
+    own_start: Option<u64>,
     /// As cartas de cada nome lido por inteiro.
     exact: BTreeSet<BTreeSet<CardNo>>,
     near: BTreeMap<CardNo, u8>,
@@ -328,11 +334,22 @@ pub struct CardReading {
     strange: BTreeMap<(String, String), BTreeSet<u64>>,
     /// Os quadros que trazem o nome exato de uma carta e, noutra linha, um parecido com o de outras.
     crowded: BTreeMap<u64, BTreeSet<CardNo>>,
-    /// Os quadros que só desmentem.
-    denying: BTreeSet<u64>,
+    /// Os quadros que só desmentem. Ficam à parte de tudo o mais, e só [`Self::decide`] os lê.
+    doubts: Vec<Doubt>,
+    /// Um recorte tinha linha de código e, noutra linha, só o T: pode ser ficha.
+    has_lone_token: bool,
     /// Os números de [`footer::loose_numbers`] que não entraram em rodapé nenhum do recorte. Não
     /// provam a impressão, mas desmentem outra.
     loose: Vec<(FooterReading, Vec<u64>)>,
+}
+
+/// O que serve de um quadro que só desmente.
+#[derive(Debug, Clone)]
+struct Doubt {
+    seq: u64,
+    /// As cartas de cada nome lido por inteiro.
+    exact: Vec<BTreeSet<CardNo>>,
+    footers: Vec<Vec<TextLine>>,
 }
 
 /// O código e o número, se os dois se leram sem trocar sinal.
@@ -366,21 +383,25 @@ impl CardReading {
         let mut lines = frame.name.iter().chain(frame.footers.iter().flatten());
         if lines.any(|line| !line.text.trim().is_empty()) {
             self.start.get_or_insert(frame.at_ms);
+            if !frame.only_denies {
+                self.own_start.get_or_insert(frame.at_ms);
+            }
         }
         if frame.only_denies {
-            self.denying.insert(frame.seq);
+            let exact = frame.name.iter();
+            let exact = exact.map(|line| index.names().find(&line.text).exact);
+            self.doubts.push(Doubt {
+                seq: frame.seq,
+                exact: exact.filter(|cards| !cards.is_empty()).collect(),
+                footers: frame.footers.clone(),
+            });
+            return;
         }
-        let (mut exact, mut near) = (BTreeSet::new(), Vec::new());
+        let (mut exact, mut near) = (BTreeSet::<CardNo>::new(), BTreeSet::new());
         for line in &frame.name {
             let found = index.names().find(&line.text);
-            if frame.only_denies {
-                self.exact
-                    .extend(Some(found.exact).filter(|cards| !cards.is_empty()));
-                continue;
-            }
             if found.exact.is_empty() {
-                let close = found.near.keys().chain(&found.short);
-                near.push(close.copied().collect::<BTreeSet<_>>());
+                near.extend(found.near.keys().chain(&found.short).copied());
             }
             exact.extend(&found.exact);
             let text = name_key(&line.text);
@@ -405,8 +426,7 @@ impl CardReading {
                 *least = changed.min(*least);
             }
         }
-        near.retain(|cards| cards.is_disjoint(&exact));
-        let near: BTreeSet<_> = near.into_iter().flatten().collect();
+        near.retain(|card| !exact.contains(card));
         if !exact.is_empty() && !near.is_empty() {
             self.crowded.insert(frame.seq, near);
         }
@@ -424,6 +444,7 @@ impl CardReading {
         let loose = footer::loose_numbers(&text);
         if let Some(code) = footer::code_line(&text) {
             self.has_code_line = true;
+            self.has_lone_token |= lines.iter().any(|line| line.trim() == "T");
             if footers.iter().all(|footer| footer.set.is_empty()) {
                 self.has_strange_code = true;
                 let read = footers.iter().chain(&loose);
@@ -465,21 +486,25 @@ impl CardReading {
     /// Leu-se rodapé de ficha, e nenhum quadro sem ele leu um de carta?
     fn is_only_token(&self) -> bool {
         let tokens = self.frames(is_token);
-        let is_token = |seq: &u64| tokens.contains(seq) || self.denying.contains(seq);
-        !tokens.is_empty() && self.literal.values().flatten().all(is_token)
+        let mut read = self.literal.values().flatten();
+        !tokens.is_empty() && read.all(|seq| tokens.contains(seq))
     }
 
     /// Há ficha com o nome, o código e o número de uma destas? Ou só com o nome, e algum quadro leu
     /// rodapé de ficha: o número dela pode sair igual ao da carta, com um sinal trocado.
     fn has_token_twin<'a>(&self, prints: impl IntoIterator<Item = &'a Print>) -> bool {
-        let has_token = self.has_token();
+        let has_token = self.has_token() || self.has_lone_token;
         let mut prints = prints.into_iter();
         prints.any(|print| print.has_token || (has_token && print.has_named_token))
     }
 
-    /// Dois quadros leram o mesmo número com o mesmo código, que o índice não tem?
+    /// Dois quadros leram o mesmo número com o mesmo código, que o índice não tem? Com o ponto antes
+    /// do idioma ele está entre os rodapés.
     fn has_strange_twice(&self) -> bool {
-        self.strange.values().any(|frames| frames.len() >= FRAMES)
+        self.strange.iter().any(|(place, frames)| {
+            let dotted = self.literal.get(place).into_iter().flatten();
+            frames.iter().chain(dotted).collect::<BTreeSet<_>>().len() >= FRAMES
+        })
     }
 
     /// As outras cartas cujo nome veio parecido, em dois quadros, ao lado do exato: a do rodapé lido,
@@ -516,7 +541,6 @@ impl CardReading {
         print.printed_total.is_some_and(|printed| {
             let wrong = self.frames(|footer| footer.total.is_some_and(|total| total != printed));
             let right = self.frames(|footer| footer.total == Some(printed));
-            let right = &right - &self.denying;
             !wrong.is_empty() && right.difference(&wrong).count() < 2
         })
     }
@@ -801,8 +825,11 @@ fn is_one_sign_away(one: &Print, other: &Print) -> bool {
 
 impl CardReading {
     /// Decide pelo que já se leu. Quem chama pergunta de novo quando o prazo passa, ainda que não
-    /// chegue quadro novo. `art` são as impressões que a
-    /// arte sugere, da mais parecida à menos; hoje vem vazia.
+    /// chegue quadro novo. `art` são as impressões que a arte sugere, da mais parecida à menos; hoje
+    /// vem vazia.
+    ///
+    /// Os quadros que só desmentem não estão na leitura que responde. Se ela deixa entrar, a resposta
+    /// se refaz com eles, e só vale se for a mesma.
     pub fn decide(
         &self,
         now: Moment<'_>,
@@ -810,14 +837,19 @@ impl CardReading {
         limits: &Limits,
         art: &[Print],
     ) -> Result<Decision, StoreError> {
-        let answer = match limits.mode {
-            ScanMode::Name => by_name(self, index)?,
-            ScanMode::Printing => {
-                let answer = by_footer(self, index, limits, art, now.today)?;
-                parts::check(answer, self, index, limits)?
-            }
+        let mut answer = self.answer(now.today, index, limits, art)?;
+        if !self.doubts.is_empty() && answer.is_settled() {
+            let whole = self.with_doubts(index);
+            let whole = whole.answer(now.today, index, limits, art)?;
+            answer = answer.against(whole, index, limits)?;
+        }
+        // O quadro que só desmente não encurta a espera de quem entra.
+        let since = if answer.is_ask() {
+            self.start
+        } else {
+            self.own_start
         };
-        let waited = self.start.map(|start| now.ms.saturating_sub(start));
+        let waited = since.map(|since| now.ms.saturating_sub(since));
         let is_late = waited.is_some_and(|waited| waited >= limits.patience_ms);
         let entered = match &answer.outcome {
             Outcome::Enter(print) => Some(print),
@@ -838,12 +870,10 @@ impl CardReading {
         let mut langs = BTreeMap::new();
         let (mut stars, mut total) = (0, 0);
         for (footer, crops) in self.footers.iter().filter(|(footer, _)| is_its(footer)) {
-            let crops = crops.iter().filter(|seq| !self.denying.contains(*seq));
-            let times = crops.count();
-            total += times;
-            stars += if footer.has_star { times } else { 0 };
-            if let Some(lang) = footer.lang.filter(|_| times > 0) {
-                *langs.entry(lang).or_insert(0) += times;
+            total += crops.len();
+            stars += if footer.has_star { crops.len() } else { 0 };
+            if let Some(lang) = footer.lang {
+                *langs.entry(lang).or_insert(0) += crops.len();
             }
         }
         let lang = langs.into_iter().max_by_key(|(_, times)| *times);
@@ -863,6 +893,34 @@ impl CardReading {
             name_distance: card.and_then(|card| self.distance(card)),
             outcome: answer.outcome,
         })
+    }
+
+    fn answer(
+        &self,
+        today: &str,
+        index: &dyn ScanIndex,
+        limits: &Limits,
+        art: &[Print],
+    ) -> Result<Answer, StoreError> {
+        match limits.mode {
+            ScanMode::Name => by_name(self, index),
+            ScanMode::Printing => {
+                let answer = by_footer(self, index, limits, art, today)?;
+                parts::check(answer, self, index, limits)
+            }
+        }
+    }
+
+    /// Esta leitura, com os rodapés e os nomes exatos dos quadros que só desmentem.
+    fn with_doubts(&self, index: &dyn ScanIndex) -> Self {
+        let mut all = self.clone();
+        for doubt in &self.doubts {
+            all.exact.extend(doubt.exact.iter().cloned());
+            for crop in &doubt.footers {
+                all.push_footer(crop, doubt.seq, index);
+            }
+        }
+        all
     }
 }
 
@@ -886,6 +944,43 @@ impl Answer {
 
     fn is_ask(&self) -> bool {
         !matches!(self.outcome, Outcome::Enter(_) | Outcome::EnterCard(_))
+    }
+
+    /// Dá a carta ou a edição como certa? A pergunta do acabamento também dá.
+    fn is_settled(&self) -> bool {
+        !self.is_ask() || matches!(self.outcome, Outcome::AskFinish { .. })
+    }
+
+    /// Esta resposta, se a que conta também os quadros que só desmentem é a mesma. Senão, pergunta.
+    fn against(
+        self,
+        whole: Self,
+        index: &dyn ScanIndex,
+        limits: &Limits,
+    ) -> Result<Self, StoreError> {
+        if self.outcome == whole.outcome {
+            return Ok(self);
+        }
+        if !whole.is_settled() && whole.outcome != Outcome::NoAnswer {
+            return Ok(whole);
+        }
+        let mut cards = Vec::new();
+        let mut prints = Vec::new();
+        for outcome in [self.outcome, whole.outcome] {
+            match outcome {
+                Outcome::Enter(print) => prints.push(*print),
+                Outcome::AskFinish { prints: both } => prints.extend(*both),
+                Outcome::EnterCard(card) => cards.push(card),
+                _ => {}
+            }
+        }
+        let why = Why::FramesDisagree;
+        let Some(first) = prints.first() else {
+            let has_more = false;
+            return Ok(Self::new(Outcome::AskCard { cards, has_more }, why, true));
+        };
+        let all = index.printings(first.card)?;
+        Ok(codeless::ask(limits, why, first, &prints, &all))
     }
 
     fn nothing(reading: &CardReading) -> Self {
@@ -1073,7 +1168,7 @@ fn by_footer(
         pinned.extend(most_likely(&other, limits));
         others.extend(other);
     }
-    its.sort_by_key(|(_, frames)| Reverse(frames.difference(&reading.denying).count()));
+    its.sort_by_key(|(_, frames)| Reverse(frames.len()));
     let has_promo = reading.has_promo();
     // O T só trava a carta que tem ficha com o nome dela. Nas outras, é leitura ruim daquele quadro.
     let mut tokens = reading.token_prints(index)?;

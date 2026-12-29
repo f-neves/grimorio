@@ -75,9 +75,7 @@ fn by_number(
             read.entry(key).or_default().extend(frames);
         }
     }
-    let ((number, total), frames) = read
-        .into_iter()
-        .max_by_key(|(_, frames)| frames.difference(&reading.denying).count())?;
+    let ((number, total), frames) = read.into_iter().max_by_key(|(_, frames)| frames.len())?;
 
     let is_possible = |print: &&Print| {
         if has_unknown_footer(print) {
