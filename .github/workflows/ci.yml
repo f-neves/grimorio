@@ -52,8 +52,8 @@ jobs:
           bin=$(tools/ci/install.sh "$RUNNER_TEMP/tools" actionlint)
           # O actionlint 1.7.12 ainda não conhece o `queue` do GitHub, que o app.yml usa.
           "$bin/actionlint" -color -ignore 'unexpected key "queue" for "concurrency" section'
-      - name: Página do APK e prévia
-        run: node --test tools/ci/apk-page.test.mjs tools/preview/schema.test.mjs tools/preview/runs.test.mjs
+      - name: Página do APK, partes da câmera e prévia
+        run: node --test tools/ci/apk-page.test.mjs tools/ci/scan-parts.test.mjs tools/preview/schema.test.mjs tools/preview/runs.test.mjs
       - name: Varredura
         run: cargo --locked xtask scan
       - name: Formatação
@@ -155,11 +155,6 @@ jobs:
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" node tools/ci/account.mjs cargo test --package grimorio-supabase --package grimorio-scryfall --lib --target wasm32-unknown-unknown --locked -- --include-ignored
       - name: Telas no navegador, e tabelas do Unicode iguais às do banco
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-ui --target wasm32-unknown-unknown --locked --lib --test unicode
-      # A montagem de desenvolvimento, que ninguém instala: só ela tem o leitor de mentira.
-      - name: Câmera, com um leitor de mentira
-        run: tools/ci/dev-page.sh "$RUNNER_TEMP/dev" && tools/ci/fake-reader.sh dentro "$RUNNER_TEMP/dev" && node tools/ci/scan.mjs "$RUNNER_TEMP/dev" && node tools/ci/scan-race.mjs "$RUNNER_TEMP/dev" && node tools/ci/scan-sight.mjs "$RUNNER_TEMP/dev"
-      - name: O limite de cópias do formato nas telas do deck
-        run: node tools/ci/limit.mjs "$RUNNER_TEMP/dev"
       - name: O "Salvar como" pelo lado da página do aplicativo
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-app --target wasm32-unknown-unknown --locked --bin page
       - name: Chave de nome sem as tabelas do Unicode falha alto
@@ -175,6 +170,42 @@ jobs:
             echo "### Tempos do banco no Chrome (opt-level 1)"
             grep -E '[0-9] ms' "$RUNNER_TEMP/timings.txt" | sed 's/^ */- /'
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # A tela da câmera e o limite de cópias do deck, na montagem de desenvolvimento, que ninguém
+  # instala: só ela tem o leitor de mentira. As partes estão no tools/ci/scan-parts.mjs. Uma que
+  # falha não para a outra.
+  camera:
+    name: Câmera (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [casos, sorteios]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain do rust-toolchain.toml
+        run: rustup toolchain install
+      # As partes compilam o mesmo: uma só guarda.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'casos' }}
+      - name: Executor de testes do wasm-bindgen
+        run: tools/ci/install.sh "$RUNNER_TEMP/tools" wasm-bindgen >> "$GITHUB_PATH"
+      # O da imagem do CI muda sem aviso.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+      - name: Página de desenvolvimento
+        run: tools/ci/dev-page.sh "$RUNNER_TEMP/dev" && tools/ci/fake-reader.sh dentro "$RUNNER_TEMP/dev"
+      - name: Roteiros
+        run: node tools/ci/scan-parts.mjs "$PART" "$RUNNER_TEMP/dev"
+        env:
+          PART: ${{ matrix.part }}
 
   site:
     name: Site

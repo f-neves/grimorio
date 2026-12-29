@@ -27,11 +27,11 @@ const NUMBERED = /^grimorio-dev-.*-(\d+)-arm64\.apk$/;
 const KEEP = 4;
 const NEW = { state: 'waiting', text: 'ainda não começou' };
 /** Os trabalhos do emulator.yml que aprovam uma montagem. Outra API ou roteiro solto não vale. */
-const PROOFS = ['tudo · Android API 34', 'busca · Android API 34'];
+const PROOFS = ['tudo · Android API 34', 'busca · Android API 34', 'câmera · Android API 34'];
 
 // Os passos do emulator.yml. Só tem desculpa o roteiro que pede cartas ao Scryfall.
 const ONLINE = ['Fumaça', 'Rede', 'Cabeçalhos', 'Busca', 'Lista colada'];
-const OFFLINE = ['Troca de versão', 'Tela do deck', 'Abertura presa', 'Saída', 'Passar cartas'];
+const OFFLINE = ['Troca de versão', 'Tela do deck', 'Abertura presa', 'Saída', 'Passar cartas', 'Câmera'];
 
 /** O resultado do emulador, pelos passos de cada roteiro: o que falhou, o que o Scryfall estragou e o que nem rodou. */
 export function proofResult(jobs) {
