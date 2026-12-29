@@ -482,6 +482,48 @@ fn the_camera_finds_every_print_with_the_same_footer() {
     assert!(all.iter().all(|print| print.has_named_token));
 }
 
+/// Os pares de edição e número do Scryfall, como a leva os guarda.
+#[test]
+fn prints_come_by_their_pairs() {
+    let folder = Folder::new("pares");
+    let lines = lines_with_shared_footers();
+    let prints = build_prints(&folder, "impressoes.db", &lines);
+    let names = folder.0.join("cartas");
+    fs::create_dir_all(&names).unwrap();
+    build(&folder, "cartas/cartas-1.db", &lines[..14]);
+    let index = PrintFile::open(&prints, &CardFolder::new(&names)).unwrap();
+    let label = |print: &Print| format!("{} {}", print.set, print.number);
+    // Pelo par do Scryfall: cada um no seu lugar, com o que falta e o que se repete.
+    let pair = |set: &str, number: &str| (set.to_owned(), number.to_owned());
+    let pairs = [
+        pair("bfz", "241"),
+        pair("neo", "999"),
+        pair("plst", "NEO-10"),
+        pair("xyz", "10"),
+        pair("ulst", "32"),
+        pair("neo", "10★"),
+        pair("neo", "10"),
+        pair("bfz", "241"),
+    ];
+    let found = index.prints(&pairs).unwrap();
+    let found: Vec<_> = found.iter().map(|one| one.as_ref().map(label)).collect();
+    let one = |label: &str| Some(label.to_owned());
+    assert_eq!(
+        found,
+        [
+            one("bfz 241"),
+            None,
+            one("plst NEO-10"),
+            None,
+            one("ulst 32"),
+            one("neo 10★"),
+            one("neo 10"),
+            one("bfz 241"),
+        ]
+    );
+    assert_eq!(index.prints(&[]), Ok(Vec::new()));
+}
+
 /// A carta do campeonato mundial traz o rodapé da original, e as antigas têm total.
 #[test]
 fn a_championship_card_repeats_the_footer_of_the_original() {

@@ -7,6 +7,8 @@ use std::pin::Pin;
 
 use serde::{Deserialize, Serialize};
 
+use crate::batch::BatchId;
+
 /// Resposta de uma chamada ao banco. Não empresta nada de quem chamou, então a
 /// tela pode esperá-la numa tarefa à parte. Não é `Send`: a tela roda numa
 /// thread só, no site e no aplicativo.
@@ -46,6 +48,9 @@ pub enum StoreError {
     ArrivalLost,
     /// A coleção mudou depois, ou o banco já não lembra a gravação. Nada foi desfeito.
     CannotUndo,
+    /// A leva da câmera existe, e o que está gravado dela não se lê. Repetir não muda nada: só
+    /// fechá-la libera a câmera. Falha que pode passar nunca vem por aqui.
+    UnreadableBatch(BatchId),
     /// O pedido não faz sentido, como uma carta sem nome.
     Invalid(Cow<'static, str>),
     /// Falha do banco ou do caminho até ele. O texto é para diagnóstico.
@@ -75,6 +80,7 @@ impl fmt::Display for StoreError {
             Self::NoSpace => write!(f, "não há espaço livre no aparelho"),
             Self::ArrivalLost => write!(f, "o que chegava se perdeu antes de entrar"),
             Self::CannotUndo => write!(f, "não dá mais para desfazer"),
+            Self::UnreadableBatch(id) => write!(f, "a leva {} não se lê", id.0),
             Self::Invalid(reason) => write!(f, "pedido inválido: {reason}"),
             Self::Failed(detail) => write!(f, "falha no banco: {detail}"),
         }
