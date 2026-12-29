@@ -1,15 +1,11 @@
 //! A câmera do lado do Android: os comandos da página e a ligação com o plugin em Kotlin.
 
-use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::error::Error;
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
-use std::time::SystemTime;
 
 use grimorio_core::scan::{Limits, ScanIndex};
 use grimorio_core::storage::StoreError;
@@ -25,6 +21,7 @@ use tauri::{AppHandle, Manager, Wry};
 
 use crate::eye::{Camera, Fallible, Tools, editions};
 use crate::heard::Heard;
+use crate::shelf::Shelf;
 use crate::sight::{Eyes, letters};
 
 /// A pasta do índice de impressões, a mesma do banco.
@@ -43,11 +40,8 @@ struct Hands {
     camera: Camera,
     folder: PathBuf,
     /// A pasta do índice na última abertura da câmera.
-    seen: RefCell<Files>,
+    shelf: Shelf,
 }
-
-/// O nome e a hora de cada arquivo.
-type Files = BTreeSet<(OsString, Option<SystemTime>)>;
 
 /// Esquerda, topo, largura e altura, em px da página.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -137,7 +131,7 @@ fn connect(app: &AppHandle, api: &PluginApi<Wry, ()>) -> Result<(), Box<dyn Erro
         kotlin,
         camera,
         folder,
-        seen: RefCell::default(),
+        shelf: Shelf::default(),
     };
     let (desk, jobs) = channel::<Work>();
     thread::Builder::new()
@@ -321,18 +315,7 @@ impl Hands {
     /// Larga o índice aberto se há outro no lugar dele: o aplicativo baixa um novo toda semana. Só
     /// entre uma abertura e outra da câmera.
     fn renew(&self) {
-        let files = fs::read_dir(self.folder.join(PRINTS)).into_iter().flatten();
-        let files = files.filter_map(|file| {
-            let file = file.ok()?;
-            // O que ainda está chegando tem outro fim de nome.
-            file.path().extension().filter(|end| *end == "db")?;
-            let changed = file.metadata().and_then(|about| about.modified());
-            Some((file.file_name(), changed.ok()))
-        });
-        let files: Files = files.collect();
-        let is_other = files != *self.seen.borrow();
-        if is_other {
-            self.seen.replace(files);
+        if self.shelf.has_changed(&self.folder.join(PRINTS)) {
             self.camera.forget();
         }
     }

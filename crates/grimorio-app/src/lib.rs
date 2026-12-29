@@ -11,6 +11,8 @@ pub mod heard;
 mod lens;
 pub mod opening;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod shelf;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod sight;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod stay;
