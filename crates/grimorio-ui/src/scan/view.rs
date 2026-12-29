@@ -97,20 +97,28 @@ pub(super) fn detail(entered: &Entered) -> String {
     parts.collect::<Vec<_>>().join(" · ")
 }
 
-/// Os três botões da carta da câmera.
-fn offers(entry: &Entry) -> [Option<Act>; 3] {
+/// Marcar como proxy a que tem cópia na coleção, ou desmarcar.
+pub(super) fn proxy(entry: &Entry) -> Option<Act> {
+    entry.has_copy().then(|| Act::Proxy(!entry.is_proxy()))
+}
+
+/// Os quatro botões da carta da câmera.
+fn offers(entry: &Entry) -> [Option<Act>; 4] {
     let is_failed = entry.error.is_some();
     match entry.state {
         // O de pôr de volta não fica onde estava o de desfazer.
-        Some(CardState::In(_)) if entry.copies == 0 && !is_failed => [Some(Act::Redo), None, None],
+        Some(CardState::In(_)) if entry.copies == 0 && !is_failed => {
+            [Some(Act::Redo), None, None, None]
+        }
         Some(CardState::In(_)) => {
             let first = if is_failed { Act::Retry } else { Act::AddOne };
             let undo = (entry.copies > 0).then_some(Act::Undo);
-            [Some(first), undo, (!is_failed).then_some(Act::Fix)]
+            let fix = (!is_failed).then_some(Act::Fix);
+            [Some(first), undo, fix, proxy(entry).filter(|_| !is_failed)]
         }
-        Some(_) if is_failed => [Some(Act::Retry), None, None],
-        Some(CardState::Unread) => [Some(Act::Hunt), Some(Act::Drop(Out::Dropped)), None],
-        _ => [None, None, None],
+        Some(_) if is_failed => [Some(Act::Retry), None, None, None],
+        Some(CardState::Unread) => [Some(Act::Hunt), Some(Act::Drop(Out::Dropped)), None, None],
+        _ => [None, None, None, None],
     }
 }
 
@@ -720,6 +728,7 @@ impl Desk {
             Act::AddOne => change(&|batch| batch.add_one(no)),
             Act::Undo => change(&|batch| batch.undo(no)),
             Act::Redo => change(&|batch| batch.redo(no)),
+            Act::Proxy(is_proxy) => change(&|batch| batch.set_proxy(no, is_proxy)),
             Act::Retry => change(&|batch| batch.retry(no)),
             Act::Pick(entered)
                 if untrack(|| self.wide.read().is_some())
@@ -1058,13 +1067,22 @@ fn current_card(desk: Desk) -> AnyView {
                 return None;
             }
             let entry = batch.current()?;
-            let [first, second, third] = offers(entry);
-            let act = [first, second, third].into_iter().nth(which)??;
+            let act = offers(entry).into_iter().nth(which)??;
             Some(aim_at(entry, act))
         })
     };
     let whose = Signal::derive(move || batch.read().current().map(name_of));
-    let button = |which| steady_button("button outline", offer(which), whose, desk.run());
+    let button = move |which| steady_button("button outline", offer(which), whose, desk.run());
+    // A que não se leu tem dois botões de nome comprido, e precisa do lugar.
+    let has_fourth = Memo::new(move |_| {
+        let batch = batch.read();
+        let current = batch.current();
+        current.is_none_or(|entry| entry.state != Some(CardState::Unread))
+    });
+    Effect::new(move |_| {
+        has_fourth.track();
+        moved();
+    });
     view! {
         <div class="scan-card">
             <h2 class="scan-title" tabindex="-1">
@@ -1074,7 +1092,9 @@ fn current_card(desk: Desk) -> AnyView {
                 {text}
             </p>
         </div>
-        <div class="scan-acts">{button(0)} {button(1)} {button(2)}</div>
+        <div class="scan-acts">
+            {button(0)} {button(1)} {button(2)} {move || has_fourth.get().then(|| button(3))}
+        </div>
     }
     .into_any()
 }

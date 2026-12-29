@@ -37,6 +37,8 @@ pub(super) enum Act {
     Retry,
     /// Abre as edições de uma carta que já entrou.
     Fix,
+    /// Passa a ser proxy, ou deixa de ser. O botão mostra o contrário, que é como ela está.
+    Proxy(bool),
     /// Traz a pergunta para a tela.
     Answer,
     Pick(Box<Entered>),
@@ -71,6 +73,7 @@ impl Act {
             Self::Redo => "Pôr de volta",
             Self::Retry => "Tentar",
             Self::Fix => "Corrigir",
+            Self::Proxy(_) => "Proxy",
             Self::Answer => "Responder",
             Self::Pick(_) | Self::PickFinish(_) => "Esta",
             Self::Copies(_, 0) => "É a mesma",
@@ -213,6 +216,10 @@ pub(super) fn steady(
         }
     };
     let is_away = move || offer.read().is_none();
+    let pressed_now = move || match offer.read().as_ref()?.act {
+        Act::Proxy(next) => Some((!next).to_string()),
+        _ => None,
+    };
     view! {
         <button
             node_ref=node
@@ -222,6 +229,7 @@ pub(super) fn steady(
             aria-hidden=move || is_away().then_some("true")
             tabindex=move || is_away().then_some("-1")
             aria-label=spoken
+            aria-pressed=pressed_now
             on:pointerdown=move |event| pressed.set_value(Some(aimed(event.time_stamp())))
             on:pointercancel=move |_| pressed.set_value(None)
             on:click=on_click

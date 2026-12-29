@@ -180,7 +180,7 @@ A leva da câmera, gravada carta por carta, só neste aparelho: fechar o aplicat
 - `PlaceLost`: o local que a carta diz foi excluído, ou ela não diz nenhum e o da leva aberta foi excluído. Nenhuma dessas entra até haver destino: `set_defaults`, ou outro local na própria carta. As perguntas se gravam, e as que já entraram se corrigem. Na leva fechada, a pergunta se resolve com outro local, ou sem local.
 - `Closed`: a leva fechada não aceita carta nova. Corrigir e tirar continuam valendo.
 - `BatchReading::options` são as impressões da resposta: as da pergunta, a comum e a foil de `AskFinish`, nessa ordem, ou a de `Enter`. Não mudam quando a pessoa corrige. `BatchReading::of` a preenche, e deixa vazios os campos que são da tela:
-  - `defaults`: os padrões da leva quando a carta passou.
+  - `defaults`: os padrões da leva quando a carta passou, com a marca de proxy que a pessoa pôs, ou tirou, na pergunta dela.
   - `asking`: em que ponto está a pergunta (`BatchAsking`), com `Ask`, `Twin` e `Same`. Em `Same`, guarda como a carta estava, com a `entry`, porque "é a mesma" pode voltar a ser pergunta. Ao resolver a carta com `In`, a tela manda `None`.
   - `against`: as leituras da leva, pelo `no`, de que a pessoa já disse "é outra cópia". Se ainda há dúvida de repetida, a tela recalcula ao abrir.
   - `same_as`: só com `Same`. A outra leitura (`BatchSame::no`) e a carta que ela era quando a pessoa respondeu: o nome e a impressão, edição e número no Scryfall.

@@ -6,7 +6,7 @@ use super::{
     CardState, Out,
     batch::Entry,
     steady::{Act, aim, aim_at, steady_button},
-    view::{Desk, code, name_of, told},
+    view::{Desk, code, name_of, proxy, told},
 };
 use crate::{collection_list::counted, shell::ScreenHeader};
 
@@ -39,11 +39,12 @@ impl Group {
 }
 
 /// O que dá para fazer com a carta.
-fn acts(entry: &Entry) -> [Option<Act>; 3] {
+fn acts(entry: &Entry) -> [Option<Act>; 4] {
     if entry.asks() {
         return [
             Some(Act::Answer),
             entry.error.is_some().then_some(Act::Retry),
+            None,
             None,
         ];
     }
@@ -53,12 +54,18 @@ fn acts(entry: &Entry) -> [Option<Act>; 3] {
             Some(Act::Retry),
             (entry.copies > 0).then_some(Act::Undo),
             None,
+            None,
         ],
-        Some(CardState::In(_)) if entry.copies == 0 => [Some(Act::Redo), None, None],
-        Some(CardState::In(_)) => [Some(Act::AddOne), Some(Act::Undo), Some(Act::Fix)],
-        _ if is_failed => [Some(Act::Retry), None, None],
-        Some(CardState::Unread) => [Some(Act::Hunt), Some(Act::Drop(Out::Dropped)), None],
-        _ => [None, None, None],
+        Some(CardState::In(_)) if entry.copies == 0 => [Some(Act::Redo), None, None, None],
+        Some(CardState::In(_)) => [
+            Some(Act::AddOne),
+            Some(Act::Undo),
+            Some(Act::Fix),
+            proxy(entry),
+        ],
+        _ if is_failed => [Some(Act::Retry), None, None, None],
+        Some(CardState::Unread) => [Some(Act::Hunt), Some(Act::Drop(Out::Dropped)), None, None],
+        _ => [None, None, None, None],
     }
 }
 
@@ -96,7 +103,7 @@ fn line(desk: Desk, no: u32) -> impl IntoView {
                 <h3>{name}</h3>
                 <p>{place} {text}</p>
             </div>
-            <div class="scan-acts">{button(0)} {button(1)} {button(2)}</div>
+            <div class="scan-acts">{button(0)} {button(1)} {button(2)} {button(3)}</div>
         </li>
     }
 }

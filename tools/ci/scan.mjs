@@ -1535,6 +1535,147 @@ const CASES = {
     await busy.title('Pronto para ler');
   },
 
+  async 'proxy numa carta só, na câmera e na lista'(open) {
+    const t = await open({ storage: { 'banco-espera': '150' } });
+    const pressed = (what) => t.run(`${what}?.getAttribute('aria-pressed') ?? null`);
+    const mark = `botao('Proxy', '.scan-card + .scan-acts button')`;
+    const proxies = async () => (await t.batch()).cards.map(({ card }) => card.state.In.proxy);
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Coruja do Lago', '12') });
+    await t.says('✓ Entrou.');
+    await t.read({ leu: 2, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou.');
+    same('desmarcado', await pressed(mark), 'false');
+    const before = await t.place(mark);
+    // O dedo que sobra não desmarca.
+    await t.tap('Proxy');
+    await t.again(mark);
+    await t.says('✓ Entrou. ABC 146 · 2009 · comum · proxy');
+    same('marcado', await pressed(mark), 'true');
+    same('o lugar', await t.place(mark), before);
+    same('só ela', await proxies(), [false, true]);
+    // As cópias a mais também são.
+    await t.tap('+1 cópia');
+    await t.says('comum · proxy · 2 cópias');
+    // Pela lista, só com o teclado. A tecla segurada não desmarca.
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-count')`);
+    await t.until('a lista', `document.querySelector('.scan-list')`);
+    const inLine = (name) => `[...linha('${name}').querySelectorAll('button')].find((one) => one.textContent === 'Proxy')`;
+    same('na lista', [await pressed(inLine('Raposa do Vale')), await pressed(inLine('Coruja do Lago'))], ['true', 'false']);
+    same('o nome falado', await t.run(`${inLine('Coruja do Lago')}.getAttribute('aria-label')`), 'Proxy, Coruja do Lago');
+    await sleep(SETTLED);
+    await t.run(`${inLine('Coruja do Lago')}.focus()`);
+    const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' };
+    await t.send('Input.dispatchKeyEvent', { type: 'keyDown', ...key });
+    for (let at = 0; at < 5; at += 1) await t.send('Input.dispatchKeyEvent', { type: 'keyDown', autoRepeat: true, ...key });
+    await t.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
+    await t.will('as duas', proxies, [true, true]);
+    same('o foco fica', await t.run(`document.activeElement === ${inLine('Coruja do Lago')}`), true);
+    await shoot(t, 'proxy-lista');
+    await sleep(SETTLED);
+    await t.quick(inLine('Raposa do Vale'));
+    await t.will('uma desmarcada', proxies, [true, false]);
+    same('o que o leitor deu', (await t.card(2)).auto.proxy, false);
+    same('as cópias', await t.kept(), { '1 Coruja do Lago': 1, '2 Raposa do Vale': 2 });
+    // Desfeita, não há o que marcar. De volta, ela tem a marca que tinha.
+    await sleep(SETTLED);
+    await t.quick(`[...linha('Coruja do Lago').querySelectorAll('button')].find((one) => one.textContent === 'Desfazer')`);
+    await t.until('desfeita', `linha('Coruja do Lago').textContent.includes('Desfeita')`);
+    same('sem o botão', await t.run(`!${inLine('Coruja do Lago')}`), true);
+    await t.tap('Pôr de volta');
+    await t.until('de volta', `linha('Coruja do Lago').textContent.includes('proxy')`);
+  },
+
+  async 'proxy na pergunta, antes de responder'(open) {
+    const editions = ['146', '149', '152'].map((number) => print('Lobo da Neblina', number));
+    const t = await open({ storage: { 'leitor-edicoes': JSON.stringify(editions) } });
+    const mark = `botao('Proxy', '.scan-question button')`;
+    const pressed = () => t.run(`${mark}.getAttribute('aria-pressed')`);
+    const places = () => t.run(`JSON.stringify([...document.querySelectorAll('.scan-question button, .scan-question h2')].map((one) => { const { x, y, width } = one.getBoundingClientRect(); return [x, y, width]; }))`);
+    await t.start();
+    await t.read({ leu: 1, decisao: doubt('Raposa do Vale', '146', '149') });
+    await t.title('Raposa do Vale: qual destas?');
+    await sleep(SETTLED);
+    const before = await places();
+    await t.quick(mark);
+    await t.again(mark);
+    same('marcada', await pressed(), 'true');
+    same('nada andou', await places(), before);
+    await shoot(t, 'proxy-edicao');
+    await t.will('guardada com a pergunta', async () => (await t.batch()).cards[0].card.defaults?.proxy, true);
+    same('nada entrou', await t.kept(), {});
+    // A página fecha, e a marca volta com a pergunta. A da leva não mudou.
+    await t.reload();
+    await t.title('Raposa do Vale: qual destas?');
+    same('de volta', await pressed(), 'true');
+    same('a leva', (await t.batch()).defaults.proxy, false);
+    await sleep(SETTLED);
+    await t.quick(`document.querySelectorAll('.scan-option')[1]`);
+    await t.says('✓ Entrou. ABC 149 · 2009 · comum · proxy');
+    // No acabamento, "Comum" e "Foil" ficam onde estão.
+    await t.start();
+    await t.read({ leu: 1, decisao: { ...enter('Coruja do Lago', '12'), maybe_foil: true } });
+    await t.says('Qual é a sua?', '.scan-question');
+    same('a seguinte não é', await pressed(), 'false');
+    const finish = await places();
+    await t.tap('Proxy');
+    same('nada andou', await places(), finish);
+    await shoot(t, 'proxy-acabamento');
+    await t.tap('Foil');
+    await t.says('✓ Entrou. ABC 12 · 2009 · foil · proxy');
+    // A marca segue até "Outra edição".
+    await t.read({ leu: 2, decisao: doubt('Lobo da Neblina', '146', '149') });
+    await t.title('Lobo da Neblina: qual destas?');
+    await t.tap('Proxy');
+    await t.tap('Outra edição');
+    await t.until('as edições', `document.querySelectorAll('.scan-option').length === 3`);
+    await sleep(SETTLED);
+    await t.quick(`document.querySelectorAll('.scan-option')[2]`);
+    await t.says('✓ Entrou. ABC 152 · 2009 · comum · proxy');
+  },
+
+  async 'a marca que não se grava, a leva de proxies e a linha mexida'(open) {
+    const t = await open();
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou.');
+    await t.set('banco-falha', 'keep');
+    await t.set('banco-erro', 'NoSpace');
+    await t.tap('Proxy');
+    await t.says('A correção não foi gravada.');
+    await t.tap('Tentar');
+    await t.says('✓ Entrou. ABC 146 · 2009 · comum · proxy');
+    // Mexida na coleção: pergunta, e deixar como está devolve a marca de antes.
+    await t.set('banco-linha', 'mexida');
+    await t.tap('Proxy');
+    await t.title('Raposa do Vale: mexida na coleção');
+    await t.tap('Deixar como está');
+    await t.says('· proxy');
+    await t.tap('Proxy');
+    await t.tap('Corrigir assim mesmo');
+    await t.says('✓ Entrou. ABC 146 · 2009 · comum');
+    same('desmarcada', (await t.card(1)).state.In.proxy, false);
+    await t.set('banco-linha', '');
+    // Na leva de proxies, desmarcar uma não muda a seguinte.
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-strip')`);
+    await t.until('os locais', `document.querySelectorAll('.scan-terms select').length === 4`);
+    await t.run(`[...document.querySelectorAll('.scan-terms label')].find((one) => one.textContent.includes('São proxies')).querySelector('input').click()`);
+    await t.tap('Gravar');
+    await t.until('a faixa', `texto('.scan-strip').endsWith('proxies')`);
+    await t.start();
+    await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
+    await t.says('· proxy');
+    await t.tap('Proxy');
+    await t.will('desmarcada', async () => (await t.card(2)).state.In.proxy, false);
+    await t.read({ leu: 3, decisao: enter('Lobo da Neblina', '88') });
+    await t.says('✓ Entrou. ABC 88 · 2009 · comum · proxy');
+    // Lida de novo, a proxy ainda pergunta se é a mesma.
+    await t.read({ saiu: 3 }, { leu: 4, decisao: enter('Lobo da Neblina', '88') });
+    await t.title('Vi Lobo da Neblina outra vez.');
+  },
+
   async 'cabe em pé e deitado, com letra 1,0 e 2,0'(open) {
     const sizes = [[360, 740], [740, 340], [1280, 800]];
     for (const [width, height] of sizes) {
@@ -1554,6 +1695,10 @@ const CASES = {
         await t.says('✓ Entrou.');
         same(`${name}, os botões`, await t.place(`document.querySelector('.scan-acts')`), before);
         await shoot(t, `${name}-entrou`);
+        if (letter === 1) {
+          const tops = await t.run(`JSON.stringify([...new Set([...document.querySelectorAll('.scan-card + .scan-acts button')].map((one) => one.getBoundingClientRect().top))].length)`);
+          same(`${name}, os quatro numa fila`, tops, '1');
+        }
         const wrong = JSON.parse(await t.run(`(() => {
           const wrong = [];
           const inside = (one, box) => one.left >= box.left - 1 && one.right <= box.right + 1 && one.top >= box.top - 1 && one.bottom <= box.bottom + 1;

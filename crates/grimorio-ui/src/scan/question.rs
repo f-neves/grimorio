@@ -120,6 +120,16 @@ fn button(desk: Desk, no: u32, act: Act, label: Option<String>) -> AnyView {
     }
 }
 
+/// Dizer que é proxy, antes de responder. O resto da pergunta não sai do lugar.
+fn proxy(desk: Desk, no: u32) -> AnyView {
+    let offer = Memo::new(move |_| {
+        let batch = desk.batch.read();
+        let entry = batch.get(no)?;
+        Some(aim(no, Act::Proxy(!entry.is_proxy())))
+    });
+    steady_button("button outline", offer, Signal::stored(None), desk.run())
+}
+
 /// "A 12ª desta leva, depois de Ponte Antiga."
 fn place(desk: Desk, no: u32) -> impl IntoView {
     let text = move || {
@@ -359,6 +369,7 @@ fn finish(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyVie
     let title = format!("{}, {}", named(name), print.unwrap_or_default());
     let note = in_english(asked, &choices).map(|note| view! { <p>{note}</p> });
     let mut buttons = finish_buttons(desk, no, choices);
+    buttons.push(proxy(desk, no));
     buttons.push(button(desk, no, Act::Widen, None));
     buttons.push(button(
         desk,
@@ -430,6 +441,7 @@ fn edition(
     // As opções vêm antes: com a letra grande, pouco se vê sem rolar.
     let options = view! {
         {options(desk, no, choices, name.is_none(), true)}
+        <div class="scan-acts">{proxy(desk, no)}</div>
         {place(desk, no)}
     };
     frame(title, text.into_any(), options.into_any(), buttons)

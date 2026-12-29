@@ -679,6 +679,11 @@ async function race(browser, origin, seed) {
       }
     },
     settle,
+    /** Marca como proxy e se arrepende, com o banco devagar. */
+    async () => {
+      await slow(one(['0', '300', '1500']));
+      for (const label of ['Proxy', one(['Proxy', '+1 cópia', 'Desfazer']), 'Proxy']) await press(label);
+    },
     /** Desfaz e se arrepende, com o banco devagar. */
     async () => {
       await slow('0');
