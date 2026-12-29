@@ -332,7 +332,9 @@ const CASES = {
       same(`${button} não abre nada`, await t.run(`Boolean(ui.top())`), false);
     }
     await t.is('inteira de novo', count, '5');
-    await t.until('sem gravação', `!document.querySelector('.card-note')`);
+    await t.until('a falha', `ui.text(ui.top()).includes('Não consegui mover')`);
+    await t.press('Fechar');
+    await t.closed();
     await t.quantity('Sol Ring', 'Maybeboard');
     same('com as cinco', await t.run('ui.field().value'), '5');
     await t.run('ui.plus().click(); ui.submit().click()');
