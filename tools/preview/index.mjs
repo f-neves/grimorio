@@ -10,18 +10,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { NAMES, PRINTS, warnIfOld } from './indexes.mjs';
+import { mainRuns } from './runs.mjs';
 
 const site = process.argv[2];
 const repo = process.env.GITHUB_REPOSITORY;
 const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8' });
 
 function lastGoodRun() {
-  const path = `repos/${repo}/actions/workflows/card-index.yml/runs?branch=main&status=success&per_page=50`;
-  const { workflow_runs: runs } = JSON.parse(gh('api', path));
-  // Um fork também pode ter um ramo chamado main.
-  const isOurs = ({ event, head_repository: from }) =>
-    from?.full_name === repo && ['schedule', 'workflow_dispatch'].includes(event);
-  const run = runs.find(isOurs);
+  const run = mainRuns('card-index.yml', ['schedule', 'workflow_dispatch'], 'status=success').find(({ conclusion }) => conclusion === 'success');
   if (!run) throw new Error('não há rodada boa no main. Rode o workflow "Índice de nomes" e publique de novo');
   return run.id;
 }

@@ -4,7 +4,14 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bank;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod eye;
+pub mod heard;
+#[cfg(target_os = "android")]
+mod lens;
 pub mod opening;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sight;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod stay;
 
@@ -18,7 +25,7 @@ mod shell {
 
     use grimorio_calls::answer;
     use grimorio_core::storage::StoreError;
-    use grimorio_store::{BackupFolder, CardFolder, Store};
+    use grimorio_store::{BackupFolder, CardFolder, PrintFolder, Store};
     use tauri::async_runtime::spawn;
     use tauri::ipc::{Channel, Invoke, InvokeBody};
     use tauri::plugin::mobile::PluginInvokeError;
@@ -26,6 +33,7 @@ mod shell {
     use tauri::{AppHandle, Manager, Wry};
 
     use crate::bank::{Bank, open_file};
+    use crate::lens;
     use crate::stay::is_home;
 
     /// Arquivo novo, deste pacote. O do aplicativo antigo é outro, e fica como está.
@@ -46,6 +54,7 @@ mod shell {
             .plugin(store())
             .plugin(save())
             .plugin(stay())
+            .plugin(lens::plugin())
             .invoke_handler(handle)
             .run(tauri::generate_context!())
             .expect("o Tauri não abriu");
@@ -108,6 +117,9 @@ mod shell {
         let Invoke {
             message, resolver, ..
         } = invoke;
+        if message.command().starts_with("camera_") {
+            return lens::handle(&message, resolver);
+        }
         let bank = message.webview_ref().state::<Arc<Bank>>();
         match message.command() {
             "store_open" => bank.open(move |status| resolver.resolve(status)),
@@ -166,6 +178,7 @@ mod shell {
         let store = open_file(&folder.join(FILE))?;
         Ok(store
             .with_cards(CardFolder::new(folder.join(CARDS)))
+            .with_prints(PrintFolder::new(folder.join(lens::PRINTS)))
             .with_backups(BackupFolder::new(folder.join(BACKUPS))))
     }
 }

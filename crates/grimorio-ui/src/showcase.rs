@@ -105,6 +105,7 @@ fn Dialogs(result: RwSignal<String>) -> impl IntoView {
         label: label.to_owned(),
         icon: Some(icon),
         destructive,
+        why_not: String::new(),
         run,
     };
     let actions = vec![

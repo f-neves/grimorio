@@ -18,15 +18,23 @@ flate2 = { version = "=1.1.11", default-features = false, features = ["rust_back
 futures-channel = { version = "=0.3.34", default-features = false, features = ["alloc"] }
 grimorio-calls = { path = "crates/grimorio-calls" }
 grimorio-core = { path = "crates/grimorio-core", default-features = false }
+grimorio-frame = { path = "crates/grimorio-frame" }
+grimorio-reader = { path = "crates/grimorio-reader" }
 grimorio-scryfall = { path = "crates/grimorio-scryfall" }
 grimorio-store = { path = "crates/grimorio-store" }
 grimorio-supabase = { path = "crates/grimorio-supabase" }
 grimorio-ui = { path = "crates/grimorio-ui" }
+# A do Tauri.
+jni = "=0.21.1"
 js-sys = "=0.3.107"
 leptos = { version = "=0.8.23", features = ["csr"] }
 leptos_router = "=0.8.17"
+regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode-perl"] }
 # Tem de ser a que o `sqlite-wasm-vfs` usa: as interfaces de arquivo são dela.
 rsqlite-vfs = "=0.2.0"
+# As redes do leitor de cartas.
+rten = "=0.28.0"
+rten-tensor = "=0.28.0"
 rusqlite = { version = "=0.44.0", default-features = false, features = ["cache", "limits"] }
 # Reserva o espaço do backup antes de recebê-lo.
 rustix = { version = "=1.1.7", default-features = false, features = ["std", "fs"] }
@@ -85,12 +93,16 @@ debug = "line-tables-only"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+# Os nomes das funções pesariam 4 MB no aplicativo, e só servem para ler o relato de uma quebra.
+# Para uma que precise deles, monta-se o mesmo commit sem esta linha.
+strip = "symbols"
 
 # Pacote do site: o tamanho pesa mais que a velocidade. Quem usa é o `trunk build --release`.
-# Sem `strip`: ele apaga a seção que diz ao wasm-bindgen e ao wasm-opt quais
+# Não os `symbols`: esse `strip` apaga a seção que diz ao wasm-bindgen e ao wasm-opt quais
 # extensões o arquivo usa. Os dois já tiram os nomes e a depuração.
 [profile.web]
 inherits = "release"
 opt-level = "z"
+strip = "debuginfo"
 lto = "fat"
 panic = "abort"

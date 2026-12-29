@@ -7,6 +7,9 @@ mod link;
 mod cards;
 
 #[cfg(target_arch = "wasm32")]
+mod prints;
+
+#[cfg(target_arch = "wasm32")]
 mod save;
 
 #[cfg(target_arch = "wasm32")]
@@ -19,6 +22,8 @@ fn main() {
     // Sem isto, um pânico aparece no console só como "unreachable".
     std::panic::set_hook(Box::new(|info| leptos::logging::error!("{info}")));
     let (decks, access) = link::open();
+    // A tela da câmera o recebe quando houver leitor.
+    prints::keep_prints(&decks, &access);
     let ours = decks.clone();
     let backups = decks.clone();
     let collection = decks.clone();

@@ -5,7 +5,10 @@
 //! - `{"leu":3,"desde":1}`: a câmera não ficou vazia desde a carta 1;
 //! - `{"leu":1,"decisao":{...}}`: a `Decision` dela;
 //! - `{"saiu":1}`: ela saiu da câmera;
+//! - `{"aviso":"TooFar"}`, `{"aviso":"TwoCards"}` ou `{"aviso":null}`: o que ajudaria a ler;
 //! - `{"parou":"Por quê."}`: o leitor parou sozinho.
+//!
+//! A imagem da câmera é uma de listras berrantes, atrás da página, no lugar que a tela disse.
 //!
 //! Lê do `sessionStorage`:
 //!
@@ -20,9 +23,18 @@
 //! - `leva-ilegivel`: `sim`, o banco não lê a leva aberta, até alguém a fechar;
 //! - `leitor-ensaio`: `sim`, a leva é um ensaio.
 //!
+//! - `indice`: o estado do índice de impressões, um texto como o do evento `indice`. Sem nada, o
+//!   leitor não precisa de um.
+//!
+//! O evento `indice` da janela muda esse estado: `{"passo":"parado"}`, `{"passo":{"oferece":6400000}}`
+//! (ou `null`, sem o tamanho), `{"passo":{"baixa":[0,6400000]}}` ou `{"passo":{"falha":"Offline"}}`, com
+//! `"pronto":"2026-12-20"` se há um em uso. O que a tela pede a ele vai a `leitor-pedidos`: `watch` e
+//! `download`.
+//!
 //! E escreve nele, para o roteiro conferir:
 //!
 //! - `leitor-pedidos`: os nomes do que a tela pediu ao leitor;
+//! - `leitor-lugar`: o último lugar da câmera que ela disse;
 //! - `leitor-limites`: o que se pediu a ele no último "Iniciar";
 //! - `leitor-vistas`: as impressões que ele já contou, o resto do índice em que se relê a leva;
 //! - `leva-gravada`: a leva inteira, um `BatchRead`, que se relê ao recarregar;
@@ -46,13 +58,19 @@ use grimorio_core::{
         BatchStep, BatchStore, Kept, LineSeen, auto_after,
     },
     collection::{CollectionCard, CollectionCardId, LocationId},
+    print_index::{PrintIndex, PrintIndexError, PrintIndexState, PrintIndexStep},
     scan::{Decision, Limits, Outcome, Print},
     storage::{Reply, StoreError},
 };
 use grimorio_ui::{
-    Area, CardReader, LoadCards, ReaderEvent, ReaderStatus, ScanStores, StatusReply,
+    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, ScanStores, StatusReply,
 };
-use leptos::{ev::Custom, prelude::window_event_listener, web_sys::CustomEvent};
+use leptos::{
+    ev::Custom,
+    prelude::{document, window_event_listener},
+    wasm_bindgen::JsCast as _,
+    web_sys::{CustomEvent, HtmlElement},
+};
 use serde_json::{Value, from_str, from_value, to_string};
 
 use super::{MemoryAccess, Reflect, planned_failure, read, storage, take, wait};
@@ -82,7 +100,25 @@ pub(super) fn stores(access: Rc<MemoryAccess>, cards: LoadCards) -> ScanStores {
             None => leptos::logging::error!("o leitor de mentira não entendeu: {text}"),
         }
     });
+    let prints = read("indice").and_then(|text| index_state(&text));
+    let prints = prints.map(|state| {
+        let index = MemoryIndex {
+            state: Rc::new(RefCell::new(state)),
+            hearer: Rc::default(),
+        };
+        let ours = index.clone();
+        let _ = window_event_listener(Custom::<CustomEvent>::new("indice"), move |event| {
+            let text = event.detail().as_string().unwrap_or_default();
+            match index_state(&text) {
+                Some(state) => ours.tell(state),
+                None => leptos::logging::error!("o índice de mentira não entendeu: {text}"),
+            }
+        });
+        let index: Rc<dyn PrintIndex> = Rc::new(index);
+        index
+    });
     ScanStores {
+        prints,
         reader: Rc::new(reader),
         places: Rc::new({
             let batches = MemoryBatches(access.clone());
@@ -94,10 +130,81 @@ pub(super) fn stores(access: Rc<MemoryAccess>, cards: LoadCards) -> ScanStores {
     }
 }
 
+fn index_state(text: &str) -> Option<PrintIndexState> {
+    let told: Value = from_str(text).ok()?;
+    let ready = told.get("pronto").and_then(Value::as_str);
+    let step = told.get("passo")?;
+    let step = if step == "parado" {
+        PrintIndexStep::Idle
+    } else if let Some(bytes) = step.get("oferece") {
+        let bytes = number(bytes);
+        PrintIndexStep::Offered { bytes }
+    } else if let Some(parts) = step.get("baixa") {
+        PrintIndexStep::Loading {
+            got: number(parts.get(0)?)?,
+            bytes: number(parts.get(1)?)?,
+        }
+    } else {
+        PrintIndexStep::Failed(match step.get("falha")?.as_str()? {
+            "Offline" => PrintIndexError::Offline,
+            "NotPublished" => PrintIndexError::NotPublished,
+            "Broken" => PrintIndexError::Broken,
+            "NoSpace" => PrintIndexError::NoSpace,
+            other => PrintIndexError::Other(other.to_owned()),
+        })
+    };
+    let ready = ready.map(str::to_owned);
+    Some(PrintIndexState { ready, step })
+}
+
+type IndexHearer = Rc<dyn Fn(PrintIndexState)>;
+
+#[derive(Clone)]
+struct MemoryIndex {
+    state: Rc<RefCell<PrintIndexState>>,
+    hearer: Rc<RefCell<Option<IndexHearer>>>,
+}
+
+impl MemoryIndex {
+    fn tell(&self, state: PrintIndexState) {
+        self.state.replace(state.clone());
+        let hearer = self.hearer.borrow().clone();
+        if let Some(hearer) = hearer {
+            hearer(state);
+        }
+    }
+}
+
+impl PrintIndex for MemoryIndex {
+    fn state(&self) -> PrintIndexState {
+        self.state.borrow().clone()
+    }
+
+    fn watch(&self, changed: Box<dyn Fn(PrintIndexState)>) {
+        note("watch");
+        self.hearer.replace(Some(Rc::from(changed)));
+    }
+
+    fn download(&self) {
+        note("download");
+        let ready = self.state().ready;
+        let step = PrintIndexStep::Loading { got: 0, bytes: 0 };
+        self.tell(PrintIndexState { ready, step });
+    }
+}
+
 fn parse(text: &str) -> Option<ReaderEvent> {
     let event: Value = from_str(text).ok()?;
     if let Some(why) = event.get("parou") {
         return Some(ReaderEvent::Stopped(why.as_str()?.to_owned()));
+    }
+    if let Some(hint) = event.get("aviso") {
+        return Some(ReaderEvent::Hint(match hint.as_str() {
+            Some("TooFar") => Some(ReaderHint::TooFar),
+            Some("TwoCards") => Some(ReaderHint::TwoCards),
+            Some(_) => return None,
+            None => None,
+        }));
     }
     if let Some(reading) = event.get("saiu") {
         let reading = number(reading)?;
@@ -180,6 +287,22 @@ fn write(key: &str, text: &str) {
     }
 }
 
+/// Pinta a imagem no fundo da raiz: o corpo da página a cobre, como cobre a câmera de verdade.
+fn draw(area: Option<Area>) {
+    write("leitor-lugar", &to_string(&area).unwrap_or_default());
+    let root = document().document_element();
+    let Some(root) = root.and_then(|root| root.dyn_into::<HtmlElement>().ok()) else {
+        return;
+    };
+    let image = area.map_or_default(|[left, top, width, height]| {
+        format!(
+            "repeating-linear-gradient(45deg, #f0f 0 14px, #fff 14px 28px) \
+             {left}px {top}px / {width}px {height}px no-repeat"
+        )
+    });
+    let _ = root.style().set_property("background", &image);
+}
+
 fn status() -> ReaderStatus {
     match read("leitor-estado").as_deref() {
         Some("pergunta") => ReaderStatus::NeedsPermission,
@@ -205,14 +328,16 @@ impl CardReader for MemoryReader {
         note("open_settings");
     }
 
-    fn open(&self, _: Area) -> StatusReply {
+    fn open(&self, area: Area) -> StatusReply {
         note("open");
+        draw(Some(area));
         self.is_open.set(true);
         Box::pin(ready(status()))
     }
 
-    fn set_area(&self, _: Area) {
+    fn set_area(&self, area: Area) {
         note("set_area");
+        draw(Some(area));
     }
 
     fn start(&self, limits: Limits) {
@@ -226,6 +351,7 @@ impl CardReader for MemoryReader {
 
     fn close(&self) {
         note("close");
+        draw(None);
         self.is_open.set(false);
     }
 

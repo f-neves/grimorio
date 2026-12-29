@@ -7,24 +7,21 @@ use grimorio_core::{
     batch::{Batch as BankBatch, BatchCard, BatchId, Kept},
     collection::LocationId,
     csv::{CardCondition, CardFinish},
+    print_index::PrintIndexState,
     scan::{Limits, PATIENCE_MS, Print, ScanMode},
     storage::StoreError,
 };
-use leptos::{
-    ev, html,
-    prelude::*,
-    task::spawn_local,
-    wasm_bindgen::{JsCast, prelude::Closure},
-    web_sys,
-};
+use leptos::{ev, html, prelude::*, task::spawn_local, web_sys};
 
 use super::{
     Area, CardReader, CardState, Defaults, Entered, KeptBatch, Out, Question, ReaderEvent,
-    ReaderStatus, ScanStores, StatusReply,
+    ReaderHint, ReaderStatus, ScanStores, StatusReply,
     batch::{Batch, ENGLISH, Entry, Mark, Stuck, Unsaved, bank},
+    catalog::{catalog, follow_catalog, missing},
     list::list,
     question::{Wide, question, shown},
     screen::SharedBatch,
+    sight::{advice, follow_area, show_camera},
     steady::{Act, Offer, Run, aim, aim_at, keep_focus, moved, steady, steady_button},
     terms::{summary, terms},
 };
@@ -221,13 +218,17 @@ pub(super) struct Desk {
     inner: StoredValue<Inner, LocalStorage>,
     pub(super) access: Access,
     pub(super) batch: SharedBatch,
-    status: RwSignal<Option<ReaderStatus>>,
-    is_running: RwSignal<bool>,
+    pub(super) status: RwSignal<Option<ReaderStatus>>,
+    /// O catálogo de cartas. `None` se o leitor não precisa de um.
+    pub(super) index: RwSignal<Option<PrintIndexState>>,
+    pub(super) is_running: RwSignal<bool>,
     /// Há uma carta na câmera?
     has_card: RwSignal<bool>,
+    /// O que ajudaria a ler a que está na câmera.
+    hint: RwSignal<Option<ReaderHint>>,
     /// Por que parou, se não foi a pessoa.
     stopped: RwSignal<Option<String>>,
-    said: RwSignal<String>,
+    pub(super) said: RwSignal<String>,
     /// A leva guardada não veio.
     load_error: RwSignal<Option<StoreError>>,
     /// A lista da leva, por cima da câmera.
@@ -258,6 +259,12 @@ struct Inner {
     asked: u32,
     /// A última leitura que saiu da câmera.
     gone: u32,
+    /// A última que ele contou.
+    last: u32,
+    /// Os avisos já ditos a quem ouve, desta carta.
+    hinted: Vec<ReaderHint>,
+    /// O lugar da câmera que o leitor conhece.
+    area: Area,
     camera: NodeRef<html::Div>,
 }
 
@@ -287,7 +294,7 @@ impl Desk {
         self.inner.with_value(|inner| inner.stores.is_rehearsal)
     }
 
-    fn camera(self) -> Option<NodeRef<html::Div>> {
+    pub(super) fn camera(self) -> Option<NodeRef<html::Div>> {
         self.inner.try_with_value(|inner| inner.camera)
     }
 
@@ -309,6 +316,11 @@ impl Desk {
         (now.as_ref() != Some(mark)).then_some(*no)
     }
 
+    /// Falta o catálogo: nem a câmera abre, nem a leva se relê, porque as edições estão nele.
+    fn lacks_catalog(self) -> bool {
+        missing(self.index.read().as_ref()).is_some()
+    }
+
     pub(super) fn run(self) -> Run {
         Callback::new(move |(no, act)| {
             tell_test(no, || format!("{act:?}"));
@@ -319,12 +331,45 @@ impl Desk {
     fn area(self) -> Option<Area> {
         let camera = self.camera()?.try_get_untracked()??;
         let place = camera.get_bounding_client_rect();
-        Some([place.left(), place.top(), place.width(), place.height()])
+        let (mut left, mut top) = (place.left(), place.top());
+        if let Some(seen) = window().visual_viewport() {
+            left -= seen.offset_left();
+            top -= seen.offset_top();
+        }
+        Some([left, top, place.width(), place.height()])
+    }
+
+    /// Diz o lugar da câmera ainda que seja o mesmo.
+    pub(super) fn place_again(self) {
+        self.inner
+            .try_update_value(|inner| inner.area = Area::default());
+        self.place();
+    }
+
+    /// Diz ao leitor onde a câmera está, se ela mudou de lugar.
+    pub(super) fn place(self) {
+        if self.status.try_get_untracked().flatten() != Some(ReaderStatus::Ready) {
+            return;
+        }
+        let Some(area) = self.area() else {
+            return;
+        };
+        let is_new = self.inner.try_update_value(|inner| {
+            let mut sides = inner.area.iter().zip(&area);
+            let is_new = sides.any(|(old, new)| (old - new).abs() > 0.01);
+            if is_new {
+                inner.area = area;
+            }
+            is_new
+        });
+        if is_new == Some(true) {
+            self.reader().set_area(area);
+        }
     }
 
     /// Espera a resposta do leitor e, se dá para ler, liga a câmera, ainda sem ler.
     fn check(self, ask: impl FnOnce(&dyn CardReader) -> StatusReply) {
-        if untrack(|| self.batch.read().is_stuck()) {
+        if untrack(|| self.batch.read().is_stuck() || self.lacks_catalog()) {
             return;
         }
         let turn = self.inner.try_update_value(|inner| {
@@ -341,12 +386,16 @@ impl Desk {
                 return;
             }
             if status == ReaderStatus::Ready {
-                status = reader.open(self.area().unwrap_or_default()).await;
+                let area = self.area().unwrap_or_default();
+                self.inner.update_value(|inner| inner.area = area);
+                status = reader.open(area).await;
                 if !is_last() {
                     return;
                 }
             }
             self.status.set(Some(status));
+            // Ela pode ter mudado de lugar enquanto abria.
+            self.place();
         });
     }
 
@@ -404,6 +453,8 @@ impl Desk {
     fn stop(self, why: Option<String>) {
         self.is_running.set(false);
         self.has_card.set(false);
+        self.show_hint(None);
+        self.inner.update_value(|inner| inner.hinted.clear());
         self.stopped.set(why);
     }
 
@@ -420,7 +471,61 @@ impl Desk {
         self.save();
     }
 
+    /// Troca o aviso. Quem ouve recebe cada um uma vez por carta, ainda que ele vá e volte.
+    fn show_hint(self, hint: Option<ReaderHint>) {
+        let old = self.hint.get_untracked();
+        if old == hint {
+            return;
+        }
+        self.hint.set(hint);
+        let Some(hint) = hint else {
+            // Dito de novo para a carta seguinte, o mesmo texto não se ouviria.
+            if old.is_some_and(|old| self.said.with_untracked(|said| said == advice(old))) {
+                self.said.set(String::new());
+            }
+            return;
+        };
+        let is_new = self.inner.try_update_value(|inner| {
+            let is_new = !inner.hinted.contains(&hint);
+            if is_new {
+                inner.hinted.push(hint);
+            }
+            is_new
+        });
+        if is_new == Some(true) {
+            self.said.set(advice(hint).to_owned());
+        }
+    }
+
+    /// Outra carta, ou nenhuma: o aviso era da que estava ali.
+    fn follow_card(self, event: &ReaderEvent) {
+        let is_other = self.inner.try_update_value(|inner| match *event {
+            ReaderEvent::Gone { reading } if reading >= inner.last => {
+                inner.last = reading;
+                inner.hinted.clear();
+                true
+            }
+            ReaderEvent::Name { reading, .. }
+            | ReaderEvent::Unbroken { reading, .. }
+            | ReaderEvent::Decision { reading, .. }
+                if reading > inner.last =>
+            {
+                // Se a de antes saiu, o que já se disse foi desta, ainda sem número.
+                if inner.gone < inner.last {
+                    inner.hinted.clear();
+                }
+                inner.last = reading;
+                true
+            }
+            _ => false,
+        });
+        if is_other == Some(true) {
+            self.show_hint(None);
+        }
+    }
+
     fn hear(self, event: ReaderEvent) {
+        self.follow_card(&event);
         let is_open = |batch: &Batch| batch.is_loaded() && !batch.is_ending();
         if !self.batch.with_untracked(is_open) {
             return;
@@ -444,6 +549,12 @@ impl Desk {
                     self.has_card.set(false);
                 }
                 self.batch.update(|batch| batch.gone(reading));
+            }
+            // Com a leitura parada, o que chega já não ajuda.
+            ReaderEvent::Hint(hint) => {
+                let is_running = self.is_running.get_untracked();
+                self.show_hint(hint.filter(|_| is_running));
+                return;
             }
             ReaderEvent::Stopped(why) => self.stop(Some(why)),
         }
@@ -589,7 +700,10 @@ impl Desk {
     /// Outra leva começou: o leitor volta a contar do 1.
     fn restart(self) {
         self.reader().close();
-        self.inner.update_value(|inner| inner.gone = 0);
+        self.inner.update_value(|inner| {
+            inner.gone = 0;
+            inner.last = 0;
+        });
         self.stopped.set(None);
         self.has_card.set(false);
         let open = move || self.check(|reader| reader.status());
@@ -717,6 +831,11 @@ impl Desk {
                 self.stop(None);
             }
             Act::Load => self.load(),
+            Act::Download { .. } => {
+                if let Some(prints) = self.stores().prints {
+                    prints.download();
+                }
+            }
             Act::OpenList => {
                 self.pause("Parei enquanto você via a leva.");
                 self.leave();
@@ -788,37 +907,6 @@ impl Desk {
     }
 }
 
-/// Segue o lugar da câmera na tela.
-fn follow_area(desk: Desk) {
-    let Some(camera) = desk.camera() else {
-        return;
-    };
-    let moved = Closure::<dyn Fn()>::new(move || {
-        let is_open = desk.status.try_get_untracked().flatten() == Some(ReaderStatus::Ready);
-        if is_open && let Some(area) = desk.area() {
-            desk.reader().set_area(area);
-        }
-    });
-    let observer = web_sys::ResizeObserver::new(moved.as_ref().unchecked_ref()).ok();
-    let observer = StoredValue::new_local((observer, moved));
-    Effect::new(move || {
-        if let Some(camera) = camera.get() {
-            observer.with_value(|(observer, _)| {
-                if let Some(observer) = observer {
-                    observer.observe(&camera);
-                }
-            });
-        }
-    });
-    on_cleanup(move || {
-        let _ = observer.try_with_value(|(observer, _)| {
-            if let Some(observer) = observer {
-                observer.disconnect();
-            }
-        });
-    });
-}
-
 /// Sair do aplicativo, ou apagar a tela, para a leitura. Ao voltar, ela espera o "Iniciar".
 fn follow_page(desk: Desk) {
     let changed = window_event_listener(ev::visibilitychange, move |_| {
@@ -834,13 +922,13 @@ fn follow_page(desk: Desk) {
 
 /// Traz a leva, e também a seguinte, quando esta termina. A câmera reabre com ela, mesmo que o fim
 /// se tenha pedido noutra visita à tela.
-fn follow_batch(desk: Desk) {
+fn follow_batch(desk: Desk, lacks_catalog: Memo<bool>) {
     let batch = desk.batch;
     // Sem a resposta dos padrões, só relendo a leva se sabe o que vale.
     let is_known =
         Memo::new(move |_| batch.read().is_loaded() && !batch.read().is_unsure_of_defaults());
     Effect::new(move |_| {
-        if !is_known.get() {
+        if !lacks_catalog.get() && !is_known.get() {
             desk.load();
         }
     });
@@ -1049,7 +1137,7 @@ fn current_card(desk: Desk) -> AnyView {
         }
         match batch.current() {
             Some(entry) => told(entry, is_running.get(), access),
-            None => "Confira para onde as cartas vão, ali em cima.".to_owned(),
+            None => "Confira para onde as cartas vão, logo abaixo.".to_owned(),
         }
     };
     let has_entered = move || {
@@ -1256,19 +1344,28 @@ fn reading(desk: Desk) -> AnyView {
         });
     });
     let camera = desk.camera().unwrap_or_default();
+    show_camera(desk);
+    let advice = move || desk.hint.get().map(advice);
     view! {
         <div class="scan" class:asking=has_question>
-            <div class="scan-camera" node_ref=camera>
-                {strip(desk)}
-                <div class="scan-frame" class:seen=has_card></div>
+            <div class="scan-camera" class:paused=move || !is_running.get()>
+                <div class="scan-sight">
+                    <div class="scan-view" node_ref=camera>
+                        <div class="scan-frame" class:seen=has_card></div>
+                    </div>
+                </div>
                 <p class="scan-hint">{hint}</p>
+                // Quem ouve já o recebe por `said`.
+                <p class="scan-advice" aria-hidden="true">
+                    {advice}
+                </p>
             </div>
             <section class="scan-panel" aria-label="Cartas lidas">
                 <div class="scan-body" node_ref=body>
                     {move || match shown.get() {
                         Some(shown) => question(desk, shown),
                         None => current_card(desk),
-                    }} {other_cards(desk, below)}
+                    }} {strip(desk)} {other_cards(desk, below)}
                 </div>
                 {foot(desk)}
             </section>
@@ -1279,25 +1376,30 @@ fn reading(desk: Desk) -> AnyView {
 
 /// O aviso de que a leva é só um ensaio, por cima de tudo o que a tela mostrar.
 fn rehearsal(desk: Desk) -> impl IntoView {
-    let text = "Ensaio: nada vai para a sua coleção.";
+    let text = "Ensaio: nada vai à coleção.";
     let is_on = desk.is_rehearsal();
     is_on.then(|| view! { <p class="scan-rehearsal">{text}</p> })
 }
 
 /// A tela de `/camera`.
-pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
-    let desk = Desk {
+fn new_desk(stores: ScanStores, batch: SharedBatch) -> Desk {
+    Desk {
         inner: StoredValue::new_local(Inner {
             stores,
             asked: 0,
             gone: 0,
+            last: 0,
+            hinted: Vec::new(),
+            area: Area::default(),
             camera: NodeRef::new(),
         }),
         access: expect_context::<Notices>().access,
         batch,
         status: RwSignal::new(None),
+        index: RwSignal::new(None),
         is_running: RwSignal::new(false),
         has_card: RwSignal::new(false),
+        hint: RwSignal::new(None),
         stopped: RwSignal::new(None),
         said: RwSignal::new(String::new()),
         load_error: RwSignal::new(None),
@@ -1311,7 +1413,11 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
         hunt_mode: Modal::new(),
         opened: RwSignal::new(None),
         collection: use_context::<CollectionCode>(),
-    };
+    }
+}
+
+pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
+    let desk = new_desk(stores, batch);
     // O voltar do aparelho fecha uma por vez.
     desk.wide_mode.on_closed(move || desk.wide.set(None));
     desk.hunt_mode.on_closed(move || desk.hunting.set(None));
@@ -1324,10 +1430,16 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
     batch.update(Batch::start_count);
     let reader = desk.reader();
     reader.listen(Box::new(move |event| desk.hear(event)));
-    follow_batch(desk);
+    follow_catalog(desk);
+    let lacks_catalog = Memo::new(move |_| desk.lacks_catalog());
+    follow_batch(desk, lacks_catalog);
     desk.load_places();
     // Depois de a câmera ter lugar na tela.
-    Effect::new(move |_| desk.check(|reader| reader.status()));
+    Effect::new(move |_| {
+        if !lacks_catalog.get() {
+            desk.check(|reader| reader.status());
+        }
+    });
     follow_area(desk);
     follow_page(desk);
     let reader = StoredValue::new_local(reader);
@@ -1364,6 +1476,13 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
                 }
                 if desk.terms.is_open() {
                     return terms(desk);
+                }
+                if lacks_catalog.get() {
+                    return view! {
+                        <ScreenHeader title="Ler cartas" parent="/menus"/>
+                        {catalog(desk)}
+                    }
+                        .into_any();
                 }
                 let inside = match is_out.get() {
                     Some(status) => cannot(desk, status),

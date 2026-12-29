@@ -10,11 +10,13 @@ use js_sys::{Promise, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AbortController, Headers, ReadableStreamDefaultReader, RequestInit, Response, Window,
+    AbortController, Headers, ReadableStreamDefaultReader, ReferrerPolicy, RequestCredentials,
+    RequestInit, Response, Window,
 };
 
 use crate::client::{Answer, Request, Unreachable, Web};
 use crate::index::{IndexSite, RefreshError, refresh_index};
+use crate::prints::{Missed, PrintSite};
 
 /// Tempo para a resposta inteira chegar.
 const TIMEOUT: Duration = Duration::from_secs(12);
@@ -125,7 +127,7 @@ async fn send(request: Request) -> Option<Answer> {
     })
 }
 
-/// O índice de nomes publicado numa pasta do site.
+/// Os índices publicados numa pasta do site.
 #[derive(Debug, Clone)]
 pub struct FetchIndex(String);
 
@@ -139,17 +141,45 @@ impl FetchIndex {
 impl IndexSite for FetchIndex {
     fn download(&self, name: &str) -> Search<Result<Vec<u8>, Unreachable>> {
         let url = format!("{}{name}", self.0);
-        Box::pin(async move { download(&url).await.ok_or(Unreachable) })
+        Box::pin(async move {
+            let file = download(&url, &RequestInit::new(), &|_| ()).await;
+            file.map_err(|_| Unreachable)
+        })
     }
 }
 
-async fn download(url: &str) -> Option<Vec<u8>> {
+/// O aplicativo pede a outra origem: vai o endereço, e nada de quem pede.
+impl PrintSite for FetchIndex {
+    fn download(&self, name: &str, got: Box<dyn Fn(u32)>) -> Search<Result<Vec<u8>, Missed>> {
+        let url = format!("{}{name}", self.0);
+        Box::pin(async move {
+            let init = RequestInit::new();
+            init.set_credentials(RequestCredentials::Omit);
+            init.set_referrer_policy(ReferrerPolicy::NoReferrer);
+            download(&url, &init, &*got).await
+        })
+    }
+}
+
+async fn download(url: &str, init: &RequestInit, got: &dyn Fn(u32)) -> Result<Vec<u8>, Missed> {
+    let bytes = try_download(url, init, got).await;
+    bytes.unwrap_or(Err(Missed::Unreachable))
+}
+
+/// `None` se a rede falhou.
+async fn try_download(
+    url: &str,
+    init: &RequestInit,
+    got: &dyn Fn(u32),
+) -> Option<Result<Vec<u8>, Missed>> {
     let window = web_sys::window()?;
     let mut abort = Abort::new(&window, STALL)?;
-    let init = RequestInit::new();
     init.set_signal(Some(&abort.controller.signal()));
-    let response = JsFuture::from(window.fetch_with_str_and_init(url, &init));
+    let response = JsFuture::from(window.fetch_with_str_and_init(url, init));
     let response: Response = response.await.ok()?.dyn_into().ok()?;
+    if response.status() == 404 {
+        return Some(Err(Missed::NotThere));
+    }
     if !response.ok() {
         return None;
     }
@@ -160,10 +190,11 @@ async fn download(url: &str) -> Option<Vec<u8>> {
         abort.restart()?;
         let part = JsFuture::from(reader.read()).await.ok()?;
         if Reflect::get(&part, &"done".into()).ok()?.is_truthy() {
-            return Some(bytes);
+            return Some(Ok(bytes));
         }
         let part: Uint8Array = Reflect::get(&part, &"value".into()).ok()?.dyn_into().ok()?;
         bytes.extend(part.to_vec());
+        got(u32::try_from(bytes.len()).unwrap_or(u32::MAX));
     }
 }
 
@@ -218,13 +249,19 @@ mod tests {
     use grimorio_core::decks::Printing;
     use grimorio_core::search::{CardIndex, IndexFile, IndexState, Listed, Search};
     use grimorio_core::storage::{Reply, StoreAccess, StoreError, StoreStatus};
+    use js_sys::Reflect;
+    use wasm_bindgen::prelude::JsValue;
     use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 
     use super::{Fetch, FetchIndex, keep_index_fresh};
     use crate::client::{Request, Unreachable, Web};
     use crate::index::IndexSite;
+    use crate::prints::{Missed, PrintSite};
 
     wasm_bindgen_test_configure!(run_in_browser);
+
+    /// O servidor de mentira.
+    const SERVER: Option<&str> = option_env!("GRIMORIO_FAKE_ACCOUNT");
 
     fn get(url: &str) -> Request {
         Request {
@@ -243,9 +280,39 @@ mod tests {
     #[wasm_bindgen_test]
     async fn a_file_arrives_in_bytes() {
         let site = FetchIndex::new("data:application/octet-stream;base64,");
-        assert_eq!(site.download("AP8Q").await, Ok(vec![0, 255, 16]));
+        assert_eq!(
+            IndexSite::download(&site, "AP8Q").await,
+            Ok(vec![0, 255, 16])
+        );
         let nowhere = FetchIndex::new("http://127.0.0.1:1/");
-        assert_eq!(nowhere.download("cartas-1.json").await, Err(Unreachable));
+        assert_eq!(
+            IndexSite::download(&nowhere, "cartas-1.json").await,
+            Err(Unreachable)
+        );
+        let missed = PrintSite::download(&nowhere, "impressoes-3.json", Box::new(|_| ())).await;
+        assert_eq!(missed, Err(Missed::Unreachable));
+    }
+
+    /// Contra o `tools/ci/account.mjs`, que diz o endereço na montagem. Ele devolve o que chegou
+    /// além do que o navegador manda em todo pedido.
+    #[wasm_bindgen_test]
+    #[ignore = "precisa do servidor de mentira"]
+    async fn the_prints_are_asked_for_without_saying_who_asks() {
+        let window = web_sys::window().unwrap();
+        // O biscoito não olha a porta: iria ao servidor, se o pedido deixasse.
+        let page = window.document().unwrap();
+        let cookie = JsValue::from_str("quem=ana");
+        Reflect::set(&page, &"cookie".into(), &cookie).unwrap();
+        let site = FetchIndex::new(&format!("{}/", SERVER.unwrap()));
+        let got = Rc::new(Cell::new(0));
+        let count = got.clone();
+        let count = Box::new(move |bytes| count.set(bytes));
+        let answer = PrintSite::download(&site, "impressoes-3.json", count).await;
+        let answer = String::from_utf8(answer.unwrap()).unwrap();
+        assert_eq!(answer, "GET /impressoes-3.json sem mais nada");
+        assert_eq!(got.get(), 36);
+        let nothing = PrintSite::download(&site, "impressoes-9.json", Box::new(|_| ())).await;
+        assert_eq!(nothing, Err(Missed::NotThere));
     }
 
     #[wasm_bindgen_test]

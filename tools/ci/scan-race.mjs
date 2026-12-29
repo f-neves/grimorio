@@ -4,7 +4,7 @@
 // node tools/ci/scan-race.mjs <pasta> [sementes]
 //
 // A semente repete as escolhas; o tempo de cada resposta varia um pouco de uma vez para outra.
-import { errorIn, sleep, withChrome } from './chrome.mjs';
+import { closingTabs, errorIn, sleep, withChrome } from './chrome.mjs';
 import { SETTLED, decision, print, same, screen, stored } from './scan-page.mjs';
 
 const [dist = 'dist', ...seeds] = process.argv.slice(2);
@@ -89,9 +89,8 @@ const TAPS = `{
   };
 }`;
 
-async function race(browser, origin, seed) {
+async function race(t, seed) {
   const { roll, chance, one } = dice(seed);
-  const t = await screen(browser, origin, { storage: { 'leitor-edicoes': JSON.stringify(PRINTS) } });
   await t.send('Page.addScriptToEvaluateOnNewDocument', { source: TAPS });
   await t.run(TAPS);
   const log = [];
@@ -1073,7 +1072,10 @@ await withChrome(dist, async (browser, origin) => {
   for (const seed of seeds.length ? seeds.map(Number) : [1, 2, 3, 4]) {
     errors.length = 0;
     try {
-      const told = await race(browser, origin, seed);
+      const told = await closingTabs(async (keep) => {
+        const t = keep(await screen(browser, origin, { storage: { 'leitor-edicoes': JSON.stringify(PRINTS) } }));
+        return race(t, seed);
+      });
       if (errors.length) throw new Error(`erros no console: ${errors.join(' | ')}`);
       console.log(`ok     semente ${seed}: ${told}`);
     } catch (error) {

@@ -464,6 +464,7 @@ fn deck_actions(list: DeckList, menu: DeckMenu) -> Vec<Action> {
         label: label.to_owned(),
         icon: Some(icon),
         destructive: false,
+        why_not: String::new(),
         run,
     };
     let open = |modal: Modal| Callback::new(move |()| modal.open());

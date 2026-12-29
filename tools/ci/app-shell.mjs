@@ -123,8 +123,11 @@ const headers = {
   'o modelo do aparelho e a montagem do Android não saem para o Scryfall': async () => {
     await run(`await fetch('https://api.scryfall.com/cards/named?exact=Opt').then((answer) => answer.status)`);
     await run(`await new Promise((ok, no) => { const image = new Image(); image.onload = () => ok(true); image.onerror = () => no(new Error('a imagem não veio')); image.src = 'https://cards.scryfall.io/small/front/b/b/bbc99a51-1501-4525-a3cc-f48249b64bed.jpg'; })`);
+    // De onde vem o índice de impressões. O pedido sai, haja ou não resposta.
+    const site = 'https://grimorio-previa.grimorio-mtg.workers.dev/';
+    await run(`await fetch('${site}impressoes-3.json', { credentials: 'omit', referrerPolicy: 'no-referrer' }).then(() => true, () => false)`);
     const found = {};
-    for (const host of ['https://api.scryfall.com/', 'https://cards.scryfall.io/']) {
+    for (const host of ['https://api.scryfall.com/', 'https://cards.scryfall.io/', site]) {
       const sent = await until(`sem os cabeçalhos de ${host}`, () => device.headersTo(host), 10_000);
       found[host] = Object.fromEntries(Object.entries(sent).map(([name, value]) => [name.toLowerCase(), value]));
       console.log(`  ${host} ${JSON.stringify(found[host])}`);

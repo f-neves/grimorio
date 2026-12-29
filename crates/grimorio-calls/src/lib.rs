@@ -22,6 +22,7 @@ use grimorio_core::decks::{
     NewDeckCard, Printing, PrintingChange,
 };
 use grimorio_core::import::{ImportChoice, ImportConfirmation, ImportTotals};
+use grimorio_core::print_index::{PrintIndexStore, PrintsHere};
 use grimorio_core::search::{
     CardIndex, IndexFile, IndexState, KnownCards, LearnedPrinting, Listed, MissingPrinting,
     UnknownPrinting,
@@ -69,6 +70,7 @@ pub fn answer(store: &mut Store, call: &str) -> String {
         Ok(Call::Tags(call)) => call.answer(store),
         Ok(Call::Known(call)) => call.answer(store),
         Ok(Call::Index(call)) => call.answer(store),
+        Ok(Call::Prints(call)) => call.answer(store),
         Ok(Call::Backup(call)) => call.answer(store),
         Ok(Call::Account(call)) => call.answer(store),
         Ok(Call::Batches(call)) => call.answer(store),
@@ -111,6 +113,7 @@ enum Call {
     Tags(TagCall),
     Known(KnownCall),
     Index(IndexCall),
+    Prints(PrintsCall),
     Backup(BackupCall),
     Account(AccountCall),
     Batches(BatchCall),
@@ -375,6 +378,17 @@ calls! {
 }
 
 calls! {
+    /// Os pedidos de `PrintIndexStore`.
+    PrintsCall, PrintIndexStore as Prints {
+        fn state() -> Option<PrintsHere> = |s| s.prints_here();
+        fn checking() -> () = |s| s.checking_prints();
+        fn begin(file: IndexFile) -> () = |s| s.begin_prints(&file);
+        fn append(part: String) -> () = |s| s.append_prints(&part);
+        fn finish() -> () = |s| s.finish_prints();
+    }
+}
+
+calls! {
     /// Os pedidos de `BackupStore`.
     BackupCall, BackupStore as Backup {
         fn begin(bytes: u32) -> () = |s| s.begin_backup(bytes);
@@ -447,12 +461,13 @@ mod tests {
     use grimorio_core::import::{
         ImportChoice, RawCard, RawDeck, RawLine, RawLocation, RawOwned, RawShared, RawTag,
     };
+    use grimorio_core::print_index::PrintIndexStore;
     use grimorio_core::search::{
         CardIndex, IndexFile, KnownCards, LearnedPrinting, UnknownPrinting,
     };
     use grimorio_core::storage::{Reply, StoreError, StoreStatus};
     use grimorio_core::tags::{TagChange, TagEdit};
-    use grimorio_store::{BackupFolder, Store};
+    use grimorio_store::{BackupFolder, PrintFolder, Store};
     use rusqlite::Connection;
 
     use super::{Remote, Transport, answer, refuse};
@@ -564,9 +579,14 @@ mod tests {
         now(remote.clear(one.id.clone())).unwrap();
         assert_eq!(read().cards, []);
         let list = vec![card("a"), card("b"), card("a")];
-        now(remote.add_cards(one.id.clone(), list)).unwrap();
+        let written = now(remote.add_cards(one.id.clone(), list)).unwrap();
+        let left_out = written
+            .left_out
+            .iter()
+            .map(|out| (out.entered, out.left_out));
+        assert_eq!(left_out.collect::<Vec<_>>(), [(4, 2)]);
         let copies: Vec<_> = read().cards.iter().map(|card| card.quantity).collect();
-        assert_eq!(copies, [4, 2]);
+        assert_eq!(copies, [2, 2]);
         assert_eq!(now(remote.lacks_card_data()), Ok(false));
         now(remote.delete(one.id.clone())).unwrap();
         assert_eq!(now(remote.read(one.id)), Err(StoreError::NotFound));
@@ -630,6 +650,32 @@ mod tests {
         let part = now(remote.append("AAAA".to_owned()));
         assert_eq!(part, Err(StoreError::Unsupported));
         assert_eq!(now(remote.finish()), Err(StoreError::Unsupported));
+    }
+
+    /// Cada pedido tem uma resposta que só ele dá.
+    #[test]
+    fn every_prints_call_crosses_as_itself() {
+        let folder = std::env::temp_dir().join(format!("grimorio-calls-{}", std::process::id()));
+        let store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let store = store.with_prints(PrintFolder::new(&folder));
+        let remote: Rc<dyn PrintIndexStore> = Rc::new(Remote(Wire(Rc::new(RefCell::new(store)))));
+        assert_eq!(now(remote.state()), Ok(None));
+        assert_eq!(now(remote.checking()), Ok(()));
+        assert!(folder.join("conferido").exists());
+        std::fs::remove_dir_all(&folder).unwrap();
+        let file = IndexFile {
+            sha256: "0".repeat(64),
+            opened_bytes: 1,
+        };
+        let impossible = IndexFile {
+            sha256: String::new(),
+            ..file.clone()
+        };
+        let invalid = |answer| matches!(answer, Err(StoreError::Invalid(_)));
+        assert!(invalid(now(remote.begin(impossible))));
+        assert_eq!(now(remote.begin(file)), Ok(()));
+        assert!(invalid(now(remote.append("?".to_owned()))));
+        assert!(invalid(now(remote.finish())));
     }
 
     /// O banco do aplicativo antigo, com um deck e uma linha da coleção inventados.

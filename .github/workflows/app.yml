@@ -29,6 +29,7 @@ on:
       - tools/ci/install.sh
       - tools/ci/android.sh
       - tools/ci/check-apk.sh
+      - tools/ci/reader-models.sh
       - tools/ci/sign-apk.sh
       - tools/ci/apk-page.mjs
       - .github/workflows/app.yml
@@ -44,6 +45,7 @@ on:
       - tools/ci/install.sh
       - tools/ci/android.sh
       - tools/ci/check-apk.sh
+      - tools/ci/reader-models.sh
       - tools/ci/sign-apk.sh
       - tools/ci/apk-page.mjs
       - .github/workflows/app.yml
@@ -59,6 +61,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  MODELS: crates/grimorio-app/gen/android/app/src/main/assets/leitor
 
 jobs:
   apk:
@@ -133,6 +136,14 @@ jobs:
         env:
           GRIMORIO_ACCOUNT_URL: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GRIMORIO_ACCOUNT_URL || '' }}
           GRIMORIO_ACCOUNT_KEY: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.GRIMORIO_ACCOUNT_KEY || '' }}
+      # Fora do repositório. A soma se confere também no que veio do cache.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: models
+        with:
+          path: ${{ env.MODELS }}/*.onnx
+          key: reader-models-${{ hashFiles('tools/ci/reader-models.sh') }}
+      - name: Modelos do leitor de cartas
+        run: tools/ci/reader-models.sh "$MODELS"
       # O Maven Central às vezes recusa as máquinas do CI por excesso de pedidos.
       # Só essa falha tenta de novo; o que já baixou e compilou fica.
       - name: Montagem
@@ -166,6 +177,11 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: ${{ steps.gradle.outputs.cache-primary-key }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.models.outputs.cache-hit != 'true' && matrix.abi == 'arm64'
+        with:
+          path: ${{ env.MODELS }}/*.onnx
+          key: ${{ steps.models.outputs.cache-primary-key }}
       # Montagem recusada pelo Maven Central guarda o que já baixou, para a próxima
       # pedir menos a ele. Só é lido enquanto não houver o cache completo desta chave.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -188,7 +204,7 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify "out/$APK"
           stat --format '%n: %s bytes' out/*.apk | tee -a "$GITHUB_STEP_SUMMARY"
       # Antes de guardar: o APK recusado não vira artefato nem chega à página de versões.
-      - name: APK sem depuração nem cópia dos dados
+      - name: APK sem depuração nem cópia dos dados, com o leitor e no tamanho
         run: tools/ci/check-apk.sh "out/$APK"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

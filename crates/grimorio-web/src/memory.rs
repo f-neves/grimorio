@@ -17,6 +17,8 @@
 //! - `busca-*`: o que simular na busca de cartas, em `memory/search.rs`;
 //! - `leitor-*`: o leitor de cartas, em `memory/scan.rs`;
 //! - `backup-*`: o que simular na importação do backup, em `memory/backup.rs`;
+//! - `banco-antes`: `nome:cópias`, que outra janela soma ao principal antes do próximo pedido de mudar
+//!   ou somar cartas, uma vez só;
 //! - `banco-verso`: quantas cópias o primeiro deck tem de uma carta com terreno só no verso;
 //! - `banco-gemeas`: o primeiro deck tem 2 Shock no principal, 2 no side e 2 proxies no side.
 
@@ -39,9 +41,11 @@ use grimorio_core::{
     card_meta::Color,
     csv::CardFinish,
     deck_import::CardZone,
+    deck_limit::{CopyRule, fit_list, places_of_left_out},
     decks::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-        DeckWritten, NewDeckCard, NewLine, Printing, PrintingChange, add_lines, over_limit,
+        DeckWritten, NewDeckCard, NewLine, Printing, PrintingChange, add_lines, edit_lines,
+        group_cards, over_limit,
     },
     search::CardSearch,
     storage::{Reply, StoreAccess, StoreError, StoreStatus, TakeOver},
@@ -420,19 +424,11 @@ fn sample_cards(deck: &DeckId, commander: &str, index: usize) -> Vec<DeckCard> {
     cards
 }
 
-/// As linhas que o banco de verdade juntaria.
-fn is_same_line(one: &DeckCard, other: &DeckCard) -> bool {
-    one.zone == other.zone
-        && one.name == other.name
-        && one.finish == other.finish
-        && one.proxy == other.proxy
-        && one.printing_id == other.printing_id
-}
-
-/// Muda as cartas citadas. A que `change` deixa com zero sai do deck.
+/// Muda as cartas citadas, com a conta do banco de verdade. A que `change` deixa com zero sai do deck.
 fn edit(
     decks: &mut [Deck],
     ids: &[DeckCardId],
+    is_ruled: bool,
     change: impl Fn(&mut DeckCard),
 ) -> Result<CardsWritten, StoreError> {
     let Some(first) = ids.first() else {
@@ -442,43 +438,54 @@ fn edit(
     let deck = open
         .find(|deck| deck.cards.iter().any(|card| card.id == *first))
         .ok_or(StoreError::NotFound)?;
-    if !ids
-        .iter()
-        .all(|id| deck.cards.iter().any(|card| card.id == *id))
-    {
+    let is_there = |cards: &[DeckCard], id: &DeckCardId| cards.iter().any(|card| card.id == *id);
+    if !ids.iter().all(|id| is_there(&deck.cards, id)) {
         return Err(StoreError::NotFound);
     }
-    let mut written = CardsWritten::default();
-    let mut touched = Vec::new();
-    for id in ids {
-        let Some(at) = deck.cards.iter().position(|card| card.id == *id) else {
-            continue;
-        };
-        let mut card = deck.cards.remove(at);
+    let before = deck.cards.clone();
+    let format = deck.summary.format.as_deref();
+    let rule = if is_ruled {
+        CopyRule::Format(format)
+    } else {
+        CopyRule::Ignored
+    };
+    let mut parts = 0;
+    let new_id = || {
+        parts += 1;
+        DeckCardId(format!("{}-{parts}-{}", first.0, count(&before)))
+    };
+    let asked = before.iter().filter(|card| ids.contains(&card.id));
+    let asked = asked.map(|card| {
+        let mut card = card.clone();
         change(&mut card);
-        let same = deck
-            .cards
-            .iter_mut()
-            .find(|other| is_same_line(other, &card));
-        if card.quantity == 0 {
-            written.removed.push(card.id);
-        } else if let Some(same) = same {
-            same.quantity = same.quantity.saturating_add(card.quantity);
-            touched.push(same.id.clone());
-            written.removed.push(card.id);
-        } else {
-            touched.push(card.id.clone());
-            deck.cards.insert(at, card);
-        }
-    }
-    deck.summary.card_count = count(&deck.cards);
-    let changed = deck.cards.iter().filter(|card| touched.contains(&card.id));
-    written.changed = changed.cloned().collect();
-    written.over_limit = over_limit(deck.summary.format.as_deref(), &deck.cards, |card| {
-        touched.contains(&card.id)
+        card
     });
-    written.decks = vec![deck.summary.clone()];
-    Ok(written)
+    let asked: Vec<_> = asked.collect();
+    let left_out = edit_lines(rule, &mut deck.cards, ids, change, new_id);
+    let current = places_of_left_out(&deck.cards, &asked, &left_out);
+    deck.summary.card_count = count(&deck.cards);
+    let is_changed = |card: &DeckCard| !before.contains(card);
+    let removed = before.iter().map(|card| &card.id);
+    let removed = removed.filter(|id| !is_there(&deck.cards, id));
+    Ok(CardsWritten {
+        over_limit: over_limit(deck.summary.format.as_deref(), &deck.cards, is_changed),
+        changed: with_current(&deck.cards, &current, is_changed),
+        removed: removed.cloned().collect(),
+        decks: vec![deck.summary.clone()],
+        left_out,
+    })
+}
+
+/// As linhas que mudaram e, depois delas, as atuais da carta que não coube, nestes lugares.
+fn with_current(
+    cards: &[DeckCard],
+    current: &[usize],
+    is_changed: impl Fn(&DeckCard) -> bool,
+) -> Vec<DeckCard> {
+    let changed = cards.iter().filter(|card| is_changed(card));
+    let current = current.iter().map(|at| &cards[*at]);
+    let current = current.filter(|card| !is_changed(card));
+    changed.chain(current).cloned().collect()
 }
 
 fn storage() -> Option<Object> {
@@ -558,6 +565,31 @@ fn find<'a>(decks: &'a mut [Deck], id: &DeckId) -> Result<&'a mut Deck, StoreErr
         .ok_or(StoreError::NotFound)
 }
 
+/// Os pedidos que mexem nas cartas de um deck.
+const CARDS_CALLS: [&str; 5] = [
+    "add_card",
+    "add_cards",
+    "replace_cards",
+    "set_quantity",
+    "move_cards",
+];
+
+/// O que `banco-antes` pede.
+fn add_elsewhere(decks: &mut [Deck]) {
+    let Some(asked) = read("banco-antes") else {
+        return;
+    };
+    if let Some(storage) = storage() {
+        let _ = Reflect::delete_property(&storage, &"banco-antes".into());
+    }
+    let (name, more) = asked.split_once(':').unwrap_or((&asked, "1"));
+    let more: u32 = more.parse().unwrap_or(1);
+    let cards = decks.iter_mut().flat_map(|deck| &mut deck.cards);
+    for card in cards.filter(|card| card.name == name && card.zone == CardZone::Main) {
+        card.quantity += more;
+    }
+}
+
 impl MemoryStore {
     fn reply<T: 'static>(
         &self,
@@ -571,6 +603,9 @@ impl MemoryStore {
             wait(ms.unwrap_or(0)).await;
             if take("banco-preso", call) {
                 pending::<()>().await;
+            }
+            if CARDS_CALLS.contains(&call) {
+                add_elsewhere(&mut decks.borrow_mut());
             }
             match planned_failure(call) {
                 // O banco cai depois de gravar.
@@ -610,14 +645,27 @@ impl MemoryStore {
                 };
                 (new, line)
             });
-            let places = add_lines(cards, entries).map_err(|at| refused(at, "cópias demais"))?;
-            let ids: Vec<_> = places.iter().map(|&at| cards[at].id.clone()).collect();
+            let rule = CopyRule::Format(summary.format.as_deref());
+            let added = add_lines(rule, cards, entries);
+            let added = added.map_err(|at| refused(at, "cópias demais"))?;
+            let places = added.places.into_iter().flatten();
+            let ids: Vec<_> = places.map(|at| cards[at].id.clone()).collect();
             summary.card_count = count(cards);
-            let is_new = |card: &&DeckCard| ids.contains(&card.id);
+            let is_new = |card: &DeckCard| ids.contains(&card.id);
+            let asked = new.iter().map(|new| {
+                new.line(NewLine {
+                    id: DeckCardId(String::new()),
+                    deck_id: deck.clone(),
+                    added_at: 0,
+                })
+            });
+            let asked: Vec<_> = asked.collect();
+            let current = places_of_left_out(cards, &asked, &added.left_out);
             Ok(CardsWritten {
-                over_limit: over_limit(summary.format.as_deref(), cards, |card| is_new(&card)),
-                changed: cards.iter().filter(is_new).cloned().collect(),
+                over_limit: over_limit(summary.format.as_deref(), cards, is_new),
+                changed: with_current(cards, &current, is_new),
                 decks: vec![summary.clone()],
+                left_out: added.left_out,
                 ..CardsWritten::default()
             })
         })
@@ -723,13 +771,13 @@ impl DeckStore for MemoryStore {
 
     fn set_quantity(&self, card: DeckCardId, quantity: u32) -> Reply<CardsWritten> {
         self.reply("set_quantity", move |decks| {
-            edit(decks, &[card], |card| card.quantity = quantity)
+            edit(decks, &[card], true, |card| card.quantity = quantity)
         })
     }
 
     fn remove_cards(&self, cards: Vec<DeckCardId>) -> Reply<CardsWritten> {
         self.reply("remove_cards", move |decks| {
-            edit(decks, &cards, |card| card.quantity = 0)
+            edit(decks, &cards, false, |card| card.quantity = 0)
         })
     }
 
@@ -737,25 +785,25 @@ impl DeckStore for MemoryStore {
         self.reply("clear", move |decks| {
             let cards = &find(decks, &deck)?.cards;
             let ids: Vec<_> = cards.iter().map(|card| card.id.clone()).collect();
-            edit(decks, &ids, |card| card.quantity = 0)
+            edit(decks, &ids, false, |card| card.quantity = 0)
         })
     }
 
     fn move_cards(&self, cards: Vec<DeckCardId>, zone: CardZone) -> Reply<CardsWritten> {
         self.reply("move_cards", move |decks| {
-            edit(decks, &cards, |card| card.zone = zone)
+            edit(decks, &cards, true, |card| card.zone = zone)
         })
     }
 
     fn set_proxy(&self, cards: Vec<DeckCardId>, proxy: bool) -> Reply<CardsWritten> {
         self.reply("set_proxy", move |decks| {
-            edit(decks, &cards, |card| card.proxy = proxy)
+            edit(decks, &cards, false, |card| card.proxy = proxy)
         })
     }
 
     fn tag_cards(&self, cards: Vec<DeckCardId>, wanted: TagEdit) -> Reply<CardsWritten> {
         self.reply("tag_cards", move |decks| {
-            edit(decks, &cards, |card| {
+            edit(decks, &cards, false, |card| {
                 card.tags.retain(|tag| !wanted.take.contains(tag));
                 for tag in &wanted.put {
                     if !card.tags.contains(tag) {
@@ -778,8 +826,24 @@ impl DeckStore for MemoryStore {
         self.reply("replace_cards", move |decks| {
             let Deck { summary, cards } = find(decks, &deck)?;
             let before = cards.clone();
+            let line = |number: usize| NewLine {
+                id: DeckCardId(format!("posta-{number}")),
+                deck_id: deck.clone(),
+                added_at: 100 + i64::try_from(number).unwrap_or_default(),
+            };
+            let asked: Vec<_> = (first..)
+                .zip(&new)
+                .map(|(at, new)| new.line(line(at)))
+                .collect();
+            let keys: Vec<_> = asked.iter().chain(&before).map(DeckCard::key).collect();
+            let rule = CopyRule::Format(summary.format.as_deref());
+            let (quantities, left_out) = fit_list(rule, &asked, &before, &group_cards(&keys));
             let mut done = Vec::new();
-            for (number, new) in (first..).zip(new) {
+            for ((number, mut new), quantity) in (first..).zip(new).zip(quantities) {
+                if quantity == 0 {
+                    continue;
+                }
+                new.quantity = quantity;
                 let same = |card: &DeckCard| card.zone == new.zone && card.name == new.name;
                 let key = (new.zone, new.name.clone());
                 if !done.contains(&key) {
@@ -793,30 +857,21 @@ impl DeckStore for MemoryStore {
                     card.quantity = card.quantity.saturating_add(new.quantity);
                     continue;
                 }
-                let line = NewLine {
-                    id: DeckCardId(format!("posta-{number}")),
-                    deck_id: deck.clone(),
-                    added_at: 100 + i64::try_from(number).unwrap_or_default(),
-                };
-                let _ = add_lines(cards, [(&new, line)]);
+                let _ = add_lines(CopyRule::Ignored, cards, [(&new, line(number))]);
             }
             cards.retain(|card| card.quantity > 0);
             summary.card_count = count(cards);
             let is_there = |card: &DeckCard| cards.iter().any(|other| other.id == card.id);
             let removed = before.iter().filter(|card| !is_there(card));
             let removed = removed.map(|card| card.id.clone()).collect();
-            let changed: Vec<_> = cards
-                .iter()
-                .filter(|card| !before.contains(card))
-                .cloned()
-                .collect();
+            let is_changed = |card: &DeckCard| !before.contains(card);
+            let current = places_of_left_out(cards, &asked, &left_out);
             Ok(CardsWritten {
-                over_limit: over_limit(summary.format.as_deref(), cards, |card| {
-                    changed.iter().any(|other| other.id == card.id)
-                }),
-                changed,
+                over_limit: over_limit(summary.format.as_deref(), cards, is_changed),
+                changed: with_current(cards, &current, is_changed),
                 removed,
                 decks: vec![summary.clone()],
+                left_out,
             })
         })
     }
