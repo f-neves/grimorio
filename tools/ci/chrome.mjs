@@ -39,6 +39,8 @@ const TYPES = {
 // O manifesto do índice de nomes, que não vem no dist/: é publicado ao lado do site.
 const INDEX_MANIFEST = '/cartas-1.json';
 
+const CARD_IMAGE = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680" fill="#357"/></svg>').toString('base64');
+
 export const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 /**
@@ -97,6 +99,8 @@ function launch(profile) {
       '--no-first-run',
       '--disable-extensions',
       '--disable-background-networking',
+      // Só existe o site servido aqui: pedido para fora falha sempre igual, com ou sem internet.
+      '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1',
       // As abas abrem juntas: sem isto, os relógios das que ficam atrás atrasam.
       '--disable-background-timer-throttling',
       '--disable-backgrounding-occluded-windows',
@@ -278,7 +282,20 @@ export async function openTab(browser, url, script = '') {
     }
     throw new Error(`esperava ${what}: ${why}\n  ${await describe()}`);
   };
-  return { send, run, until };
+  /**
+   * Responde às imagens das cartas com uma fixa, daqui para a frente. Só a elas: outro pedido
+   * para fora continua falhando, e aparece no console.
+   */
+  const drawCards = async () => {
+    browser.listen(({ sessionId: from, method, params }) => {
+      if (from !== sessionId || method !== 'Fetch.requestPaused') return;
+      const reply = { requestId: params.requestId, responseCode: 200, body: CARD_IMAGE, responseHeaders: [{ name: 'content-type', value: 'image/svg+xml' }] };
+      // A página pode ter saído antes da resposta.
+      send('Fetch.fulfillRequest', reply).catch(() => {});
+    });
+    await send('Fetch.enable', { patterns: [{ urlPattern: 'https://cards.scryfall.io/*' }] });
+  };
+  return { send, run, until, drawCards };
 }
 
 /** Serve o dist/, abre um Chrome com perfil novo, roda o `work` e fecha tudo. */
