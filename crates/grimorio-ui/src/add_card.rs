@@ -8,7 +8,7 @@ use std::rc::Rc;
 use grimorio_core::{
     csv::{CardCondition, CardFinish},
     deck_import::{CardZone, ParsedEntry},
-    decks::{NewDeckCard, NewPrinting},
+    decks::{LeftOut, NewDeckCard, NewPrinting},
     search::{
         CardSearch, Edition, Editions, FoundCard, FoundCards, Progress, ResolvedEntry, Search,
         SearchError, Source,
@@ -26,7 +26,8 @@ use crate::{
     images::{NORMAL, SMALL, card_image},
     modal::Modal,
     open_deck::Added,
-    parts::{Button, ButtonKind, EmptyState, Loading, Stepper, typed_quantity},
+    over_limit::{Room, rest_text},
+    parts::{Button, ButtonKind, EmptyState, Loading, MAX_QUANTITY, Stepper, typed_quantity},
     waiting::PATIENCE,
     writes::Fate,
 };
@@ -203,6 +204,8 @@ pub(crate) struct Adding {
     /// Arruma a janela da escolhida: a edição, o acabamento, o que se diz dele, a quantidade e os
     /// botões.
     pub(crate) layout: Callback<[AnyView; 5], AnyView>,
+    /// Quantas cópias da carta ainda cabem onde ela vai. `None` quando não há limite.
+    pub(crate) room: Callback<FoundCard, Option<Room>>,
     /// Dá para pôr agora?
     pub(crate) can: Signal<bool>,
     /// Põe a carta, e fecha a janela dela.
@@ -214,6 +217,9 @@ pub(crate) struct Adding {
 pub(crate) fn AddCard(
     modal: Modal,
     #[prop(into)] add: Callback<NewDeckCard, Added>,
+    /// Quantas cópias dela ainda cabem no deck.
+    #[prop(into)]
+    room: Callback<NewDeckCard, Option<Room>>,
 ) -> impl IntoView {
     // Quem põe várias cartas costuma pô-las na mesma zona.
     let zone = RwSignal::new(CardZone::Main);
@@ -221,7 +227,14 @@ pub(crate) fn AddCard(
     let last = RwSignal::new(None::<(String, CardZone, Added)>);
     let said = move || {
         last.get().map_or_default(|(name, zone, added)| {
-            said(&name, zone, added.fate.get(), added.total.get())
+            let left_out = added.left_out.read();
+            said(
+                &name,
+                zone,
+                added.fate.get(),
+                added.total.get(),
+                left_out.as_ref(),
+            )
         })
     };
     let zone_picker = move || {
@@ -240,18 +253,19 @@ pub(crate) fn AddCard(
         )
     };
     let choice = Modal::new();
+    let new_card = move |chosen: Chosen, zone| NewDeckCard {
+        name: chosen.card.name,
+        zone,
+        quantity: chosen.quantity,
+        finish: chosen.finish,
+        proxy: false,
+        // A edição está na tela, com a imagem: quem adiciona a escolheu.
+        printing: Some(NewPrinting::Asked(chosen.card.printing)),
+    };
     let put = move |chosen: Chosen| {
-        let FoundCard { name, printing } = chosen.card;
         let zone = zone.get_untracked();
-        let card = NewDeckCard {
-            name: name.clone(),
-            zone,
-            quantity: chosen.quantity,
-            finish: chosen.finish,
-            proxy: false,
-            // A edição está na tela, com a imagem: quem adiciona a escolheu.
-            printing: Some(NewPrinting::Asked(printing)),
-        };
+        let card = new_card(chosen, zone);
+        let name = card.name.clone();
         choice.close_then(move || {
             let added = add.run(card);
             last.set(Some((name, zone, added)));
@@ -279,6 +293,16 @@ pub(crate) fn AddCard(
             .into_any()
             },
         ),
+        room: Callback::new(move |card| {
+            let zone = zone.get();
+            let chosen = Chosen {
+                card,
+                finish: CardFinish::Nonfoil,
+                quantity: 1,
+            };
+            // O maybeboard não tem limite.
+            (zone != CardZone::Maybe).then(|| room.run(new_card(chosen, zone)))?
+        }),
         can: Signal::stored(true),
         add: Callback::new(put),
     };
@@ -328,7 +352,16 @@ pub(crate) fn choice_window(adding: Adding) -> AnyView {
 
 /// O que se diz da carta posta. Só afirma o que o banco respondeu. A falha tem o seu
 /// aviso, logo abaixo.
-fn said(name: &str, zone: CardZone, fate: Fate, total: Option<u32>) -> String {
+fn said(
+    name: &str,
+    zone: CardZone,
+    fate: Fate,
+    total: Option<u32>,
+    left_out: Option<&LeftOut>,
+) -> String {
+    if let (Fate::Saved, Some(card)) = (fate, left_out) {
+        return rest_text(card, false);
+    }
     match (fate, total) {
         (Fate::Waiting, _) => format!("Adicionando {name}…"),
         (Fate::Saved, Some(total)) => format!("{name} adicionada. {}: {total}.", zone_label(zone)),
@@ -737,7 +770,15 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
         found.unwrap_or_default()
     });
     let quantity = RwSignal::new("1".to_owned());
-    let copies = move || typed_quantity(&quantity.read()).filter(|copies| *copies > 0);
+    let room = Memo::new(move |_| {
+        let card = choices.with(|choices| choices.get(at.get()).map(|choice| choice.card.clone()));
+        adding.room.run(card?)
+    });
+    let most = Signal::derive(move || room.get().map_or(MAX_QUANTITY, |room| room.free));
+    let copies = move || {
+        let copies = typed_quantity(&quantity.read());
+        copies.filter(|copies| *copies > 0 && *copies <= most.get())
+    };
 
     let edition_picker = picker(
         "Edição",
@@ -862,7 +903,12 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
             "Adicionar"
         </button>
     };
-    let quantity = view! { <Stepper value=quantity before=1/> };
+    let quantity = view! {
+        <Stepper value=quantity before=1 most/>
+        <p class="deck-hint" role="status">
+            {move || room.get().map(Room::text)}
+        </p>
+    };
     let parts = [
         edition.into_any(),
         finish_picker,
@@ -885,7 +931,7 @@ mod tests {
     use grimorio_core::{
         csv::CardFinish,
         deck_import::CardZone,
-        decks::Printing,
+        decks::{DeckId, LeftOut, Printing},
         search::{Edition, Editions, FoundCard, FoundCards, IndexState, SearchError, Source},
     };
 
@@ -982,13 +1028,24 @@ mod tests {
 
     #[test]
     fn only_what_the_store_confirmed_reads_as_added() {
-        let said = |fate, total| said("Raio", CardZone::Side, fate, total);
+        let said = |fate, total| said("Raio", CardZone::Side, fate, total, None);
         assert_eq!(said(Fate::Waiting, None), "Adicionando Raio…");
         // Repetida depois de uma falha: o total antigo não vale.
         assert_eq!(said(Fate::Waiting, Some(4)), "Adicionando Raio…");
         assert_eq!(said(Fate::Saved, Some(4)), "Raio adicionada. Sideboard: 4.");
         assert_eq!(said(Fate::Saved, None), "Raio adicionada.");
         assert_eq!(said(Fate::Failed, Some(4)), "");
+        let card = LeftOut {
+            deck_id: DeckId("deck".to_owned()),
+            name: "Raio".to_owned(),
+            entered: 2,
+            left_out: 1,
+            limit: 4,
+        };
+        assert_eq!(
+            super::said("Raio", CardZone::Main, Fate::Saved, Some(4), Some(&card)),
+            "Raio: entraram 2, e 1 ficou de fora. O limite é 4."
+        );
     }
 
     #[test]

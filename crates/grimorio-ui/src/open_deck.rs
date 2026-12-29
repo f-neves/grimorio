@@ -4,11 +4,13 @@ use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use grimorio_core::{
     deck_import::CardZone,
-    deck_limit::CopyRule,
+    deck_limit::{CopyRule, room_for},
     decks::{
-        CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-        DeckWritten, NewDeckCard, NewLine, add_lines, edit_lines, line_key,
+        Added as AddedLines, CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId,
+        DeckStore, DeckSummary, DeckWritten, LeftOut, NewDeckCard, NewLine, OverLimit, add_lines,
+        edit_lines, line_key,
     },
+    format_rules::CopyLimit,
     storage::Reply,
 };
 use leptos::prelude::*;
@@ -16,7 +18,7 @@ use leptos::prelude::*;
 use crate::{
     Notices,
     deck_list::DeckList,
-    over_limit::OverLimitNotice,
+    over_limit::{OverLimitNotice, Room},
     writes::{Change, Fate, Mark, Missing, Settled, Write, Writes, landed_by, one},
 };
 
@@ -99,6 +101,8 @@ pub(crate) struct Added {
     pub(crate) fate: ArcRwSignal<Fate>,
     /// Com quantas a linha ficou, pela resposta do banco.
     pub(crate) total: ArcRwSignal<Option<u32>>,
+    /// O que não coube no limite do formato.
+    pub(crate) left_out: ArcRwSignal<Option<LeftOut>>,
 }
 
 /// Uma lista que se pediu para gravar.
@@ -107,6 +111,8 @@ pub(crate) struct Imported {
     pub(crate) fate: ArcRwSignal<Fate>,
     /// Com quantas cartas o deck ficou, pela resposta do banco.
     pub(crate) total: ArcRwSignal<Option<u64>>,
+    /// Alguma carta não coube inteira no limite do formato.
+    pub(crate) is_cut: ArcRwSignal<bool>,
 }
 
 impl Imported {
@@ -114,6 +120,7 @@ impl Imported {
         Self {
             fate: ArcRwSignal::new(Fate::Waiting),
             total: ArcRwSignal::new(None),
+            is_cut: ArcRwSignal::new(false),
         }
     }
 
@@ -121,6 +128,7 @@ impl Imported {
     fn answered(&self, written: &CardsWritten) {
         self.total
             .set(written.decks.first().map(|deck| deck.card_count));
+        self.is_cut.set(!written.left_out.is_empty());
     }
 }
 
@@ -195,6 +203,39 @@ impl OpenDeck {
         })
     }
 
+    /// Quantas cópias da carta ainda cabem. `None` quando não há limite. `card` pode ser uma linha
+    /// do deck ou uma por entrar.
+    pub(crate) fn room(self, card: &DeckCard) -> Option<Room> {
+        let format = self.summary()?.format;
+        let rule = CopyRule::Format(format.as_deref());
+        self.known().with(|deck| {
+            let cards = &deck.as_ref()?.cards;
+            let CopyLimit::AtMost(free) = room_for(rule, cards, card) else {
+                return None;
+            };
+            // Num deck sem cópias, o que cabe é o limite.
+            let empty = |card: &DeckCard| DeckCard {
+                quantity: 0,
+                ..card.clone()
+            };
+            let cards: Vec<_> = cards.iter().map(empty).collect();
+            match room_for(rule, &cards, card) {
+                CopyLimit::AtMost(limit) => Some(Room { limit, free }),
+                CopyLimit::Unlimited => None,
+            }
+        })
+    }
+
+    /// O mesmo, para uma carta por entrar.
+    pub(crate) fn room_for_new(self, card: &NewDeckCard) -> Option<Room> {
+        let line = NewLine {
+            id: DeckCardId(String::new()),
+            deck_id: self.id.get_value(),
+            added_at: 0,
+        };
+        self.room(&card.line(line))
+    }
+
     /// O banco caiu no meio de uma gravação desta carta, e falta saber se ela entrou?
     pub(crate) fn is_doubtful(self, card: &DeckCardId) -> bool {
         self.writes.is_doubtful(&card.0)
@@ -249,9 +290,9 @@ impl OpenDeck {
             let deck = deck.as_ref();
             deck.map_or_default(|deck| (deck.summary.format.clone(), deck.cards.clone()))
         });
-        let touched = add_all(CopyRule::Format(format.as_deref()), &mut cards, adds);
+        let added = add_all(format.as_deref(), &mut cards, adds);
         // A linha pode trocar de id quando o banco responder. A chave dela, não.
-        let targets = touched.iter().map(|&at| &cards[at]);
+        let targets = added.places.iter().flatten().map(|&at| &cards[at]);
         targets
             .flat_map(|card| [card.id.0.clone(), line_target(card)])
             .collect()
@@ -264,10 +305,11 @@ impl OpenDeck {
         let added = Added {
             fate: ArcRwSignal::new(Fate::Waiting),
             total: ArcRwSignal::new(None),
+            left_out: ArcRwSignal::new(None),
         };
-        let total = added.total.clone();
+        let (total, left_out) = (added.total.clone(), added.left_out.clone());
         let id = self.id.get_value();
-        let wanted = adds.clone();
+        let (wanted, lost, answer) = (adds.clone(), adds.clone(), left_out.clone());
         self.writes.push(Write {
             title: "Não consegui adicionar a carta",
             name: format!("{} · {}", card.name, self.name()),
@@ -275,23 +317,25 @@ impl OpenDeck {
             mark: Mark::Saving,
             landed: Arc::new(move |before: &Deck, now: &Deck| have_landed(before, now, &wanted)),
             needs_answer: false,
+            recovered: Some(Arc::new(move |before| {
+                let left = cut_of(before, &lost);
+                answer.set(left.first().cloned());
+                self.tell(Vec::new(), left, Ask::Add);
+            })),
             fate: Some(added.fate.clone()),
             preview: Arc::new(move |deck| {
-                add_all(
-                    CopyRule::Format(deck.summary.format.as_deref()),
-                    &mut deck.cards,
-                    &adds,
-                );
+                add_all(deck.summary.format.as_deref(), &mut deck.cards, &adds);
             }),
             send: Arc::new(move |_| {
                 let call = |store: &Rc<dyn DeckStore>| store.add_card(id.clone(), card.clone());
                 let reply = self.store.with_value(call);
-                let total = total.clone();
+                let (total, left_out) = (total.clone(), left_out.clone());
                 Box::pin(async move {
                     let written = reply.await?;
+                    left_out.set(written.left_out.first().cloned());
                     // Uma carta soma numa linha só.
                     total.set(written.changed.first().map(|card| card.quantity));
-                    Ok(self.settle(written, true))
+                    Ok(self.settle(written, Ask::Add))
                 })
             }),
         });
@@ -308,7 +352,8 @@ impl OpenDeck {
             .collect();
         let targets = self.targets_of(&adds);
         let id = self.id.get_value();
-        let wanted = adds.clone();
+        let (wanted, lost) = (adds.clone(), adds.clone());
+        let is_cut = imported.is_cut.clone();
         self.writes.push(Write {
             title: "Não consegui somar a lista ao deck",
             name: self.name(),
@@ -316,13 +361,14 @@ impl OpenDeck {
             mark: Mark::Saving,
             landed: Arc::new(move |before: &Deck, now: &Deck| have_landed(before, now, &wanted)),
             needs_answer: false,
+            recovered: Some(Arc::new(move |before| {
+                let left = cut_of(before, &lost);
+                is_cut.set(!left.is_empty());
+                self.tell(Vec::new(), left, Ask::Add);
+            })),
             fate: Some(imported.fate.clone()),
             preview: Arc::new(move |deck| {
-                add_all(
-                    CopyRule::Format(deck.summary.format.as_deref()),
-                    &mut deck.cards,
-                    &adds,
-                );
+                add_all(deck.summary.format.as_deref(), &mut deck.cards, &adds);
             }),
             send: Arc::new(move |_| {
                 let call = |store: &Rc<dyn DeckStore>| store.add_cards(id.clone(), cards.clone());
@@ -331,7 +377,7 @@ impl OpenDeck {
                 Box::pin(async move {
                     let written = reply.await?;
                     answer.answered(&written);
-                    Ok(self.settle(written, true))
+                    Ok(self.settle(written, Ask::Add))
                 })
             }),
         });
@@ -365,6 +411,7 @@ impl OpenDeck {
             // Repetir não muda nada se já entrou, então vale oferecer.
             landed: Arc::new(|_, _| Some(false)),
             needs_answer: false,
+            recovered: None,
             fate: Some(imported.fate.clone()),
             preview: Arc::new(|_| {}),
             send: Arc::new(move |_| {
@@ -375,7 +422,7 @@ impl OpenDeck {
                 Box::pin(async move {
                     let written = reply.await?;
                     answer.answered(&written);
-                    Ok(self.settle(written, true))
+                    Ok(self.settle(written, Ask::Add))
                 })
             }),
         });
@@ -383,35 +430,33 @@ impl OpenDeck {
     }
 
     /// Zero tira a carta do deck.
-    pub(crate) fn set_quantity(self, card: DeckCardId, quantity: u32, warns: bool) {
+    pub(crate) fn set_quantity(self, card: DeckCardId, quantity: u32) {
         let ids = vec![card.clone()];
         self.write_cards(
             "Não consegui mudar a quantidade",
             ids,
-            warns,
-            Cuts::ToTheLimit,
+            Ask::Quantity,
             move |card| card.quantity = quantity,
             move |store| store.set_quantity(card.clone(), quantity),
         );
     }
 
-    pub(crate) fn move_cards(self, cards: Vec<DeckCardId>, zone: CardZone) {
+    /// Diz se alguma não cabe, e então só vai o que cabe.
+    pub(crate) fn move_cards(self, cards: Vec<DeckCardId>, zone: CardZone) -> bool {
         self.write_cards(
             "Não consegui mover",
             cards.clone(),
-            true,
-            Cuts::ToTheLimit,
+            Ask::Zone,
             move |card| card.zone = zone,
             move |store| store.move_cards(cards.clone(), zone),
-        );
+        )
     }
 
     pub(crate) fn set_proxy(self, cards: Vec<DeckCardId>, proxy: bool) {
         self.write_cards(
             "Não consegui mudar a marca de proxy",
             cards.clone(),
-            false,
-            Cuts::Nothing,
+            Ask::Quiet,
             move |card| card.proxy = proxy,
             move |store| store.set_proxy(cards.clone(), proxy),
         );
@@ -421,8 +466,7 @@ impl OpenDeck {
         self.write_cards(
             "Não consegui remover",
             cards.clone(),
-            false,
-            Cuts::Nothing,
+            Ask::Quiet,
             |card| card.quantity = 0,
             move |store| store.remove_cards(cards.clone()),
         );
@@ -448,11 +492,12 @@ impl OpenDeck {
             // Pelas cartas, e não pelos ids: a que ainda se grava vai trocar o seu.
             landed: Arc::new(|_, now: &Deck| Some(now.cards.is_empty())),
             needs_answer: false,
+            recovered: None,
             fate: None,
             preview: Arc::new(|deck| deck.cards.clear()),
             send: Arc::new(move |_| {
                 let reply = self.store.with_value(|store| store.clear(id.clone()));
-                Box::pin(async move { reply.await.map(|written| self.settle(written, false)) })
+                Box::pin(async move { reply.await.map(|written| self.settle(written, Ask::Quiet)) })
             }),
         });
     }
@@ -489,6 +534,7 @@ impl OpenDeck {
             mark: Mark::Saving,
             landed: landed_by(preview.clone()),
             needs_answer: false,
+            recovered: None,
             fate: None,
             preview,
             send: Arc::new(move |_| {
@@ -507,18 +553,18 @@ impl OpenDeck {
         });
     }
 
-    /// Muda as cartas citadas, e a tela já as mostra como o banco vai deixar.
+    /// Muda as cartas citadas, e a tela já as mostra como o banco vai deixar. Diz se alguma não
+    /// cabe no limite do formato.
     fn write_cards(
         self,
         title: &'static str,
         ids: Vec<DeckCardId>,
-        warns: bool,
-        cuts: Cuts,
+        ask: Ask,
         shown: impl Fn(&mut DeckCard) + Send + Sync + 'static,
         call: impl Fn(&dyn DeckStore) -> Reply<CardsWritten> + Send + Sync + 'static,
-    ) {
+    ) -> bool {
         if ids.is_empty() {
-            return;
+            return false;
         }
         let only = ids.first().filter(|_| ids.len() == 1);
         let only = only.and_then(|id| untrack(|| self.card(id, StoredValue::new(0))));
@@ -529,26 +575,27 @@ impl OpenDeck {
         let mut lines = Vec::new();
         // A mesma a cada vez que a tela refaz a mudança.
         let part = self.new_id();
-        let edit = move |deck: &mut Deck, ids: &[DeckCardId]| {
+        let edit: Edit = Arc::new(move |deck| {
             let format = deck.summary.format.as_deref();
-            let rule = match cuts {
-                Cuts::ToTheLimit => CopyRule::Format(format),
-                Cuts::Nothing => CopyRule::Ignored,
+            let rule = match ask {
+                Ask::Quiet => CopyRule::Ignored,
+                _ => CopyRule::Format(format),
             };
             let mut parts = 0;
             let new_id = || {
                 parts += 1;
                 DeckCardId(format!("{}-{parts}", part.0))
             };
-            edit_lines(rule, &mut deck.cards, ids, &shown, new_id);
-        };
+            edit_lines(rule, &mut deck.cards, &ids, &shown, new_id)
+        });
+        let mut is_cut = false;
         self.known().with_untracked(|deck| {
             let before = deck.as_ref().map_or(&[][..], |deck| &deck.cards);
             let is_cited = |card: &&DeckCard| targets.contains(&card.id.0);
             lines.extend(before.iter().filter(is_cited).map(line_target));
             let mut after = deck.clone();
             if let Some(after) = &mut after {
-                edit(after, &ids);
+                is_cut = !edit(after).is_empty();
             }
             let after = after.map_or_default(|deck| deck.cards);
             // Quem fica está na mesma ordem de antes.
@@ -566,34 +613,49 @@ impl OpenDeck {
         targets.extend(lines);
         let deck = self.name();
         let name = only.map_or_else(|| deck.clone(), |card| format!("{} · {deck}", card.name));
-        let preview: Change<Deck> = Arc::new(move |deck| {
-            edit(deck, &ids);
-        });
+        let (preview, lost) = (edit.clone(), edit.clone());
         self.writes.push(Write {
             title,
             name,
             targets: Arc::new(targets),
             mark: Mark::Saving,
-            landed: landed_by(preview.clone()),
+            landed: Arc::new(move |before, now| has_changed(&edit, before, now)),
             // Mover pode ter juntado a carta a outra: pedir de novo não a acharia.
             needs_answer: false,
+            recovered: Some(Arc::new(move |before| {
+                self.tell(Vec::new(), lost(&mut before.clone()), ask);
+            })),
             fate: None,
-            preview,
+            preview: Arc::new(move |deck| {
+                preview(deck);
+            }),
             send: Arc::new(move |_| {
                 let reply = self.store.with_value(|store| call(&**store));
-                Box::pin(async move { reply.await.map(|written| self.settle(written, warns)) })
+                Box::pin(async move { reply.await.map(|written| self.settle(written, ask)) })
             }),
         });
+        is_cut
+    }
+
+    /// Diz à pessoa o que não coube e, quando a mudança pode ter mexido nelas, as que passam.
+    fn tell(self, over: Vec<OverLimit>, left_out: Vec<LeftOut>, ask: Ask) {
+        let over = match ask {
+            Ask::Add | Ask::Zone => over,
+            // Aumentar a que já passa cai em `left_out`, e diminuir não pede aviso.
+            Ask::Quantity | Ask::Quiet => Vec::new(),
+        };
+        let stays = matches!(ask, Ask::Zone);
+        self.over_limit.report(self.name(), over, left_out, stays);
     }
 
     /// Leva ao que está gravado só o que a gravação mudou.
-    fn settle(self, written: CardsWritten, warns: bool) -> Settled<Deck> {
+    fn settle(self, written: CardsWritten, ask: Ask) -> Settled<Deck> {
         let CardsWritten {
             changed,
             removed,
             decks,
             over_limit,
-            ..
+            left_out,
         } = written;
         let summaries = decks.clone();
         Settled {
@@ -614,20 +676,26 @@ impl OpenDeck {
                 for deck in decks {
                     self.list.amend(deck);
                 }
-                if warns {
-                    self.over_limit.report(self.name(), over_limit);
-                }
+                self.tell(over_limit, left_out, ask);
             }),
         }
     }
 }
 
-/// A mudança passa pelo limite de cópias do formato? O banco corta as mesmas.
+/// O que se pediu, para saber se passa pelo limite de cópias e o que dizer do que não coube.
 #[derive(Debug, Clone, Copy)]
-enum Cuts {
-    ToTheLimit,
-    Nothing,
+enum Ask {
+    /// Põe cartas.
+    Add,
+    Quantity,
+    /// Muda de zona. O que não coube continua no maybeboard.
+    Zone,
+    /// Não passa pelo limite: tirar e marcar proxy.
+    Quiet,
 }
+
+/// Muda o deck como o banco vai mudar, e diz o que não coube.
+type Edit = Arc<dyn Fn(&mut Deck) -> Vec<LeftOut> + Send + Sync>;
 
 /// O alvo que diz a linha da carta, mesmo quando ela troca de id. O aviso de falha é um
 /// só para todos os decks: sem o deck na chave, a mesma carta em outro o alcançaria.
@@ -635,42 +703,76 @@ fn line_target(card: &DeckCard) -> String {
     format!("{}:{}", card.deck_id.0, line_key(card))
 }
 
-/// Soma as cartas como o banco as soma, todas ou nenhuma. Devolve os lugares das linhas
-/// que mudaram: nenhum, se uma soma não cabe.
+/// Soma as cartas como o banco as soma, todas ou nenhuma, até o limite do formato. Não muda nada
+/// se uma soma não cabe em 32 bits.
 fn add_all(
-    rule: CopyRule<'_>,
+    format: Option<&str>,
     cards: &mut Vec<DeckCard>,
     adds: &[(NewDeckCard, NewLine)],
-) -> HashSet<usize> {
+) -> AddedLines {
     let adds = adds.iter().map(|(card, line)| (card, line.clone()));
-    let added = add_lines(rule, cards, adds).unwrap_or_default();
-    added.places.into_iter().flatten().collect()
+    add_lines(CopyRule::Format(format), cards, adds).unwrap_or_default()
+}
+
+/// O que não cabe destas cartas no deck.
+fn cut_of(before: &Deck, adds: &[(NewDeckCard, NewLine)]) -> Vec<LeftOut> {
+    let format = before.summary.format.as_deref();
+    add_all(format, &mut before.cards.clone(), adds).left_out
 }
 
 /// As linhas destas cartas já têm as cópias que se pediu para somar? O banco grava todas
 /// ou nenhuma: se só uma parte aparece, outra coisa mexeu nelas, e não dá para dizer.
 fn have_landed(before: &Deck, now: &Deck, adds: &[(NewDeckCard, NewLine)]) -> Option<bool> {
     let mut after = before.cards.clone();
-    let touched = add_all(
-        CopyRule::Format(before.summary.format.as_deref()),
-        &mut after,
-        adds,
-    );
-    if touched.is_empty() {
-        return Some(false);
+    let added = add_all(before.summary.format.as_deref(), &mut after, adds);
+    // O que ficou de fora só se sabe se o deck é o que o corte dava.
+    let is_cut = !added.left_out.is_empty();
+    if is_cut && are_same(&after, &now.cards) {
+        return Some(true);
+    }
+    if added.places.iter().all(Option::is_none) {
+        return (!is_cut).then_some(false);
     }
     let copies = |lines: &[DeckCard], key: &str| {
         let mut lines = lines.iter().filter(|line| line_key(line) == key);
         lines.next().map_or(0, |line| line.quantity)
     };
-    let keys: HashSet<String> = touched.iter().map(|&at| line_key(&after[at])).collect();
+    let touched = added.places.iter().flatten();
+    let keys: HashSet<String> = touched.map(|&at| line_key(&after[at])).collect();
     let has = |key: &String| copies(&now.cards, key) >= copies(&after, key);
     let has_none = |key: &String| copies(&now.cards, key) <= copies(&before.cards, key);
-    if keys.iter().all(has) {
+    if !is_cut && keys.iter().all(has) {
         Some(true)
     } else {
         keys.iter().all(has_none).then_some(false)
     }
+}
+
+/// A mudança está no deck? Se algo não coube, só vale o deck que o corte dava: sem isso não se sabe
+/// o que ficou de fora.
+fn has_changed(edit: &Edit, before: &Deck, now: &Deck) -> Option<bool> {
+    let mut after = before.clone();
+    let is_cut = !edit(&mut after).is_empty();
+    if is_cut && are_same(&after.cards, &now.cards) {
+        return Some(true);
+    }
+    let mut again = now.clone();
+    edit(&mut again);
+    let has_landed = again == *now;
+    (!is_cut || !has_landed).then_some(has_landed)
+}
+
+/// As mesmas linhas, com as mesmas cópias. Os ids e a ordem não contam.
+fn are_same(cards: &[DeckCard], others: &[DeckCard]) -> bool {
+    let lines = |cards: &[DeckCard]| {
+        let mut lines: Vec<_> = cards
+            .iter()
+            .map(|card| (line_key(card), card.quantity))
+            .collect();
+        lines.sort_unstable();
+        lines
+    };
+    lines(cards) == lines(others)
 }
 
 #[cfg(all(test, target_arch = "wasm32"))]
@@ -678,16 +780,19 @@ mod browser_tests;
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use grimorio_core::{
         csv::CardFinish,
         deck_import::CardZone,
+        deck_limit::CopyRule,
         decks::{
             Deck, DeckCard, DeckCardId, DeckId, DeckSummary, NewDeckCard, NewLine, NewPrinting,
-            Printing,
+            Printing, edit_lines,
         },
     };
 
-    use super::{have_landed, line_target};
+    use super::{Edit, cut_of, has_changed, have_landed, line_target};
 
     fn card(quantity: u32, zone: CardZone) -> DeckCard {
         DeckCard {
@@ -793,6 +898,56 @@ mod tests {
         );
         let elsewhere = deck(vec![card(2, CardZone::Side)]);
         assert_eq!(has_landed(&deck(Vec::new()), &elsewhere), Some(false));
+    }
+
+    fn modern(cards: Vec<DeckCard>) -> Deck {
+        let mut deck = deck(cards);
+        deck.summary.format = Some("Modern".to_owned());
+        deck
+    }
+
+    #[test]
+    fn a_cut_card_landed_only_when_the_deck_is_what_the_cut_gives() {
+        let had = |quantity| modern(vec![card(quantity, CardZone::Main)]);
+        let new = [add(3, CardZone::Main, "a", NewPrinting::Asked)];
+        let landed = |before: &Deck, now: &Deck| have_landed(before, now, &new);
+        assert_eq!(landed(&had(2), &had(4)), Some(true));
+        assert_eq!(cut_of(&had(2), &new)[0].left_out, 1);
+        assert_eq!(landed(&had(2), &had(2)), Some(false));
+        // Não cabia nada: foi respondida, e não se oferece repetir.
+        assert_eq!(landed(&had(4), &had(4)), Some(true));
+        // Outra coisa mexeu no deck: não se sabe o que ficou de fora.
+        assert_eq!(landed(&had(2), &had(5)), None);
+        assert_eq!(landed(&had(4), &had(3)), None);
+    }
+
+    #[test]
+    fn a_cut_change_landed_only_when_the_deck_is_what_the_cut_gives() {
+        let maybe = |quantity| card(quantity, CardZone::Maybe);
+        let main = |quantity| card(quantity, CardZone::Main);
+        let id = maybe(3).id;
+        let edit: Edit = Arc::new(move |deck| {
+            let format = deck.summary.format.clone();
+            let new_id = || DeckCardId("parte".to_owned());
+            let to_main = |card: &mut DeckCard| card.zone = CardZone::Main;
+            let rule = CopyRule::Format(format.as_deref());
+            edit_lines(
+                rule,
+                &mut deck.cards,
+                std::slice::from_ref(&id),
+                to_main,
+                new_id,
+            )
+        });
+        let left = |quantity| DeckCard {
+            quantity,
+            ..maybe(3)
+        };
+        let before = modern(vec![main(3), maybe(3)]);
+        let landed = |now: Vec<DeckCard>| has_changed(&edit, &before, &modern(now));
+        assert_eq!(landed(vec![main(4), left(2)]), Some(true));
+        assert_eq!(landed(vec![main(3), left(3)]), Some(false));
+        assert_eq!(landed(vec![main(4), left(1)]), None);
     }
 
     #[test]

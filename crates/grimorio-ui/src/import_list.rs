@@ -7,6 +7,7 @@
 use grimorio_core::{
     deck_import::{IgnoredLine, ListWarning, ParsedEntry, WarningKind, parse_deck_list},
     decks::{NewDeckCard, NewPrinting},
+    format_rules::{CopyLimit, format_profile},
     search::{Progress, Resolution, ResolvedEntry},
 };
 use leptos::{ev, html, prelude::*};
@@ -233,6 +234,11 @@ impl Import {
             let cards = plural(total, "carta", "cartas");
             format!(" O deck tem agora {cards}.")
         });
+        let what = if imported.is_cut.get_untracked() {
+            "A lista entrou até o limite de cópias do formato."
+        } else {
+            what
+        };
         self.saving.set(None);
         self.forget();
         self.text.set(String::new());
@@ -836,6 +842,10 @@ fn ReplaceQuestion(import: Import) -> impl IntoView {
             copies(into, "entra", "entram"),
         )
     };
+    let has_limit = move || {
+        let format = import.deck.summary().and_then(|deck| deck.format);
+        format_profile(format.as_deref()).max_copies != CopyLimit::Unlimited
+    };
     let confirm = move || {
         import.replacing.close_then(move || {
             import.save(
@@ -846,6 +856,9 @@ fn ReplaceQuestion(import: Import) -> impl IntoView {
     };
     view! {
         <p class="dialog-message">{message}</p>
+        <Show when=has_limit>
+            <p class="deck-hint">"O que passar do limite de cópias do formato fica de fora."</p>
+        </Show>
         <p class="deck-hint">
             "Para começar do zero, use antes \"Esvaziar deck\", no menu do deck."
         </p>

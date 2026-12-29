@@ -163,6 +163,7 @@ pub(crate) fn add_work(work: AddWork) -> AnyView {
         }),
         said: Callback::new(said),
         layout: Callback::new(layout),
+        room: Callback::new(|_| None),
         can: Signal::derive(move || edits.is_free() && goal.at().is_some()),
         add: Callback::new(add),
     };

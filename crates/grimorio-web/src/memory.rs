@@ -17,6 +17,8 @@
 //! - `busca-*`: o que simular na busca de cartas, em `memory/search.rs`;
 //! - `leitor-*`: o leitor de cartas, em `memory/scan.rs`;
 //! - `backup-*`: o que simular na importação do backup, em `memory/backup.rs`;
+//! - `banco-antes`: `nome:cópias`, que outra janela soma ao principal antes do próximo pedido de mudar
+//!   ou somar cartas, uma vez só;
 //! - `banco-verso`: quantas cópias o primeiro deck tem de uma carta com terreno só no verso;
 //! - `banco-gemeas`: o primeiro deck tem 2 Shock no principal, 2 no side e 2 proxies no side.
 
@@ -548,6 +550,31 @@ fn find<'a>(decks: &'a mut [Deck], id: &DeckId) -> Result<&'a mut Deck, StoreErr
         .ok_or(StoreError::NotFound)
 }
 
+/// Os pedidos que mexem nas cartas de um deck.
+const CARDS_CALLS: [&str; 5] = [
+    "add_card",
+    "add_cards",
+    "replace_cards",
+    "set_quantity",
+    "move_cards",
+];
+
+/// O que `banco-antes` pede.
+fn add_elsewhere(decks: &mut [Deck]) {
+    let Some(asked) = read("banco-antes") else {
+        return;
+    };
+    if let Some(storage) = storage() {
+        let _ = Reflect::delete_property(&storage, &"banco-antes".into());
+    }
+    let (name, more) = asked.split_once(':').unwrap_or((&asked, "1"));
+    let more: u32 = more.parse().unwrap_or(1);
+    let cards = decks.iter_mut().flat_map(|deck| &mut deck.cards);
+    for card in cards.filter(|card| card.name == name && card.zone == CardZone::Main) {
+        card.quantity += more;
+    }
+}
+
 impl MemoryStore {
     fn reply<T: 'static>(
         &self,
@@ -561,6 +588,9 @@ impl MemoryStore {
             wait(ms.unwrap_or(0)).await;
             if take("banco-preso", call) {
                 pending::<()>().await;
+            }
+            if CARDS_CALLS.contains(&call) {
+                add_elsewhere(&mut decks.borrow_mut());
             }
             match planned_failure(call) {
                 // O banco cai depois de gravar.

@@ -833,6 +833,12 @@ select.field {
   height: 32px;
 }
 
+.over-limit-more summary {
+  min-height: 44px;
+  padding-block: var(--space-sm);
+  cursor: pointer;
+}
+
 .over-limit {
   margin: 0;
   padding-left: var(--space-lg);
@@ -2193,6 +2199,20 @@ body:has(dialog[open]) .shell-notices {
 
 .action .icon {
   color: var(--color-gold);
+}
+
+.action[aria-disabled="true"] {
+  cursor: default;
+}
+
+.action[aria-disabled="true"] :is(.icon, span) {
+  color: var(--color-text-dim);
+}
+
+/* Por que a ação não vale agora. */
+.action-why {
+  display: block;
+  font-size: var(--text-sm);
 }
 
 .actions ~ .button {
