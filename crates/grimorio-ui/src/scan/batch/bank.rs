@@ -10,7 +10,7 @@ use grimorio_core::{
     scan::{CardNo, ModernFooter, Print, PrintKind, PrintLang, PrintLook},
 };
 
-use super::{choices, lang_id, likely_lang, question};
+use super::{choices, lang_id, likely_lang, proxy_question, question};
 use crate::scan::{
     Card, CardState, Defaults, Entered, KeptBatch, KeptCard, Out, Question, ReadMarks,
 };
@@ -64,6 +64,7 @@ pub(super) fn kept(card: BatchCard, defaults: &Defaults, prints: &[Print]) -> Ke
         against,
         unbroken_from,
         same_as,
+        is_proxy_chosen,
         ..
     } = reading.clone();
     let options = reading.options.iter();
@@ -76,6 +77,7 @@ pub(super) fn kept(card: BatchCard, defaults: &Defaults, prints: &[Print]) -> Ke
             against: Vec::new(),
             unbroken_from: None,
             same_as: None,
+            is_proxy_chosen: false,
             ..reading
         },
         unbroken_from,
@@ -101,6 +103,7 @@ pub(super) fn kept(card: BatchCard, defaults: &Defaults, prints: &[Print]) -> Ke
         copies,
         against,
         same_as,
+        is_proxy_chosen,
         defaults,
     };
     KeptCard { no, rev, card }
@@ -126,6 +129,8 @@ fn open_state(
             CardState::Twin(Box::new(Entered { finish, ..*entry }))
         }
         (None | Some(AskWhat::Finish), _, Some(entry)) => ask(AskWhat::Finish, vec![entry.print]),
+        // O acabamento já se sabia.
+        (Some(AskWhat::Proxy), _, Some(entry)) => CardState::Ask(proxy_question(*entry)),
         (Some(AskWhat::Finish), _, None) if !read.prints.is_empty() => {
             ask(AskWhat::Finish, finish_prints(&read.prints))
         }
@@ -254,11 +259,12 @@ fn step(card: &Card, state: &CardState) -> (BatchStep, Option<BatchAsking>, Opti
         ),
         CardState::Ask(question) => {
             // A edição que a pessoa já escolheu não está entre as que se leram.
-            let is_picked = question.asked == AskWhat::Finish
-                && question.prints != finish_prints(&card.read.prints);
+            let is_picked = question.asked == AskWhat::Proxy
+                || question.asked == AskWhat::Finish
+                    && question.prints != finish_prints(&card.read.prints);
             let picked = choices(question, &card.defaults);
             let picked = picked.first().filter(|_| is_picked);
-            let asking = asking(Some(question.asked), None);
+            let asking = asking(Some(question.asked), question.finish);
             (BatchStep::Ask, asking, picked.and_then(entry))
         }
         CardState::Same(before) => {
@@ -296,6 +302,7 @@ pub(super) fn ask(card: &Card, sending: Sending) -> BatchAsk {
             against: card.against.clone(),
             unbroken_from: card.read.unbroken_from,
             same_as: card.same_as.clone().filter(|_| is_same),
+            is_proxy_chosen: card.is_proxy_chosen,
             ..card.read.told.clone()
         },
         entry,

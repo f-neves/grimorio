@@ -5,7 +5,7 @@ use grimorio_core::{
     batch::{AskWhat, BatchId, BatchReading, BatchSame},
     collection::LocationId,
     csv::{CardCondition, CardFinish},
-    scan::Print,
+    scan::{Print, ProxyMark, ProxySign},
 };
 
 pub(super) use grimorio_core::batch::BatchDefaults as Defaults;
@@ -30,6 +30,8 @@ pub(super) struct Question {
     /// As opções, a mais provável primeiro. Vazia se só o nome se leu.
     pub(super) prints: Vec<Print>,
     pub(super) lang: Option<String>,
+    /// O acabamento, se já se sabe e ainda falta outra coisa.
+    pub(super) finish: Option<CardFinish>,
 }
 
 /// Por que uma carta que passou não vai para a coleção. O banco não separa os dois.
@@ -69,10 +71,21 @@ pub(super) struct ReadMarks {
 }
 
 impl ReadMarks {
+    /// O sinal de proxy mais forte desta impressão.
+    pub(super) fn proxy_sign(&self, print: &Print) -> Option<ProxySign> {
+        let marks = self.told.proxies().into_iter();
+        let marks = marks.filter(|mark| is_mark_of(mark, print));
+        marks.map(|mark| mark.sign).max()
+    }
+
     /// Pode ser também outra, que não está entre as impressões.
     pub(super) fn has_more(&self) -> bool {
         self.told.has_more || self.prints.len() < self.told.options.len()
     }
+}
+
+pub(super) fn is_mark_of(mark: &ProxyMark, print: &Print) -> bool {
+    (&mark.set, &mark.number) == (&print.set, &print.number)
 }
 
 /// Uma carta da leva, sem o que é só da conversa com o banco.
@@ -87,6 +100,8 @@ pub(super) struct Card {
     pub(super) against: Vec<u32>,
     /// Só com o estado [`CardState::Same`].
     pub(super) same_as: Option<BatchSame>,
+    /// A pessoa já mexeu na marca de proxy: o leitor não a muda mais.
+    pub(super) is_proxy_chosen: bool,
     /// Os padrões de quando ela passou. É com eles que se responde e se corrige depois.
     pub(super) defaults: Defaults,
 }

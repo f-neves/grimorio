@@ -2847,6 +2847,15 @@ body:has(dialog[open]) .shell-notices {
   margin: 0;
 }
 
+/* O lugar da linha existe sem ela: a faixa e as outras cartas não andam quando o motivo chega. */
+.scan-why {
+  min-height: 1.4em;
+  margin-bottom: var(--space-sm);
+  color: var(--color-gold-bright);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
 .scan-place {
   color: var(--color-text-dim);
   font-size: var(--text-sm);

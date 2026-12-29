@@ -4,6 +4,7 @@
 //! - `{"leu":1,"nome":"Raposa"}`: a carta 1 tem nome;
 //! - `{"leu":3,"desde":1}`: a câmera não ficou vazia desde a carta 1;
 //! - `{"leu":1,"decisao":{...}}`: a `Decision` dela;
+//! - `{"leu":1,"proxy":{...}}`: um sinal de proxy à parte da decisão, um `ProxyMark`;
 //! - `{"saiu":1}`: ela saiu da câmera;
 //! - `{"aviso":"TooFar"}`, `{"aviso":"TwoCards"}` ou `{"aviso":null}`: o que ajudaria a ler;
 //! - `{"parou":"Por quê."}`: o leitor parou sozinho.
@@ -218,6 +219,10 @@ fn parse(text: &str) -> Option<ReaderEvent> {
     if let Some(from) = event.get("desde") {
         let from = number(from)?;
         return Some(ReaderEvent::Unbroken { reading, from });
+    }
+    if let Some(mark) = event.get("proxy") {
+        let mark = from_value(mark.clone()).ok()?;
+        return Some(ReaderEvent::Proxy { reading, mark });
     }
     let decision: Decision = from_value(event.get("decisao")?.clone()).ok()?;
     remember(&decision);

@@ -127,6 +127,7 @@ fn done(rev: u32) -> Kept {
             name: None,
             state: CardState::Unread,
             read: super::ReadMarks::default(),
+            is_proxy_chosen: false,
             copies: 0,
             against: Vec::new(),
             same_as: None,

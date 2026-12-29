@@ -158,6 +158,10 @@ pub struct BatchReading {
     /// a tela junta com [`Self::add_proxy`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,
+    /// A pessoa já mexeu na marca de proxy desta carta, ainda que a tenha deixado como estava. Daí em
+    /// diante nenhum sinal do leitor a muda.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_proxy_chosen: bool,
     /// Os padrões da leva quando a carta passou, com a marca de proxy que a pessoa pôs na pergunta
     /// dela. O local é só anotação: pode já ter sido excluído.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,6 +177,11 @@ pub struct BatchReading {
     /// Só com [`BatchStep::Same`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_as: Option<BatchSame>,
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "é o que o serde pede")]
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl BatchReading {
@@ -196,6 +205,7 @@ impl BatchReading {
             options: options.collect(),
             has_more,
             proxy: marks_text(&decision.proxies),
+            is_proxy_chosen: false,
             defaults: None,
             asking: None,
             against: Vec::new(),
@@ -411,6 +421,7 @@ mod tests {
         let reading: BatchReading = serde_json::from_str(old).unwrap();
         assert_eq!((&reading.defaults, &reading.asking), (&None, &None));
         assert_eq!((&reading.proxy, reading.proxies()), (&None, Vec::new()));
+        assert!(!reading.is_proxy_chosen);
         assert!(reading.against.is_empty() && reading.same_as.is_none());
         assert_eq!(reading.unbroken_from, None);
         assert_eq!(reading.options.len(), 2);

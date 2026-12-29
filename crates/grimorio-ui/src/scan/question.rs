@@ -181,7 +181,8 @@ pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
         What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_deref()),
         What::Ask(asked, repeated) => match asked.asked {
             AskWhat::Finish => finish(desk, no, name, &asked),
-            AskWhat::Edition | AskWhat::Token | AskWhat::Proxy => {
+            AskWhat::Proxy => is_proxy(desk, no, name, &asked),
+            AskWhat::Edition | AskWhat::Token => {
                 edition(desk, no, name.as_deref(), &asked, repeated)
             }
         },
@@ -383,7 +384,50 @@ fn finish(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyVie
         {note}
         {place(desk, no)}
     };
-    frame(title, text.into_any(), ().into_any(), buttons)
+    with_note(
+        desk,
+        no,
+        frame(title, text.into_any(), ().into_any(), buttons),
+    )
+}
+
+/// A edição e o acabamento já se sabem.
+fn is_proxy(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyView {
+    let entered = desk.choices(no, asked).into_iter().next();
+    let entered = entered.map(|entered| {
+        let entered = Entered {
+            proxy: false,
+            ..entered
+        };
+        view! { <p>{detail(&entered)}</p> }
+    });
+    let mut buttons = vec![
+        button(desk, no, Act::IsProxy(true), None),
+        button(desk, no, Act::IsProxy(false), None),
+        button(desk, no, Act::Widen, None),
+        button(desk, no, Act::Hunt, Some("É outra carta".to_owned())),
+    ];
+    buttons.extend(postpone(desk, no));
+    let text = view! {
+        {entered}
+        {place(desk, no)}
+    };
+    let title = format!("{}: proxy ou original?", named(name));
+    with_note(
+        desk,
+        no,
+        frame(title, text.into_any(), ().into_any(), buttons),
+    )
+}
+
+/// O que o leitor viu de proxy, por baixo de tudo: pode chegar com a pergunta aberta, e os botões
+/// não andam.
+fn with_note(desk: Desk, no: u32, question: AnyView) -> AnyView {
+    view! {
+        {question}
+        <p class="scan-why">{move || desk.batch.read().get(no)?.proxy_note()}</p>
+    }
+    .into_any()
 }
 
 /// "Depois", se há outra pergunta para vir no lugar.
@@ -444,7 +488,11 @@ fn edition(
         <div class="scan-acts">{proxy(desk, no)}</div>
         {place(desk, no)}
     };
-    frame(title, text.into_any(), options.into_any(), buttons)
+    with_note(
+        desk,
+        no,
+        frame(title, text.into_any(), options.into_any(), buttons),
+    )
 }
 
 fn every_print(
@@ -495,6 +543,7 @@ fn every_print(
                 asked: AskWhat::Edition,
                 prints,
                 lang,
+                finish: None,
             };
             let mut choices = desk.choices(no, &asked);
             // Trocar a edição não troca o acabamento, se a outra também saiu nele.
@@ -570,6 +619,8 @@ fn options(
         return ().into_any();
     }
     let has_langs = choices.iter().any(|one| one.lang != choices[0].lang);
+    // Só algumas têm sinal de proxy.
+    let has_proxies = choices.iter().any(|one| one.proxy != choices[0].proxy);
     let is_ranked = is_ranked && choices.len() > 1;
     let has_equals = choices.iter().enumerate().any(|(at, one)| {
         let mut rest = choices[at + 1..].iter();
@@ -592,6 +643,7 @@ fn options(
             Some(print.set_name.clone()),
             kind(print).map(str::to_owned),
             (has_langs && entered.lang.as_deref() == Some(ENGLISH)).then(|| "Em inglês".to_owned()),
+            (has_proxies && entered.proxy).then(|| "Proxy".to_owned()),
         ];
         let words = words.into_iter().flatten().filter(|word| !word.is_empty());
         let words: Vec<_> = words.map(|word| view! { <span>{word}</span> }).collect();

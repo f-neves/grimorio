@@ -174,6 +174,12 @@ pub(super) fn told(entry: &Entry, is_here: bool, access: Access) -> String {
             copies => format!("✓ Entrou. {} · {copies} cópias", detail(entered)),
         },
     };
+    // A da câmera o diz à parte, por baixo dos botões.
+    let note = entry.entered().and_then(|_| entry.proxy_note());
+    let text = match note.filter(|_| !is_here) {
+        Some(note) => format!("{text}. {note}"),
+        None => text,
+    };
     if entry.was_outdated() {
         format!("Ela já tinha mudado, e mostro como está. {text}")
     } else {
@@ -195,7 +201,8 @@ fn spoken(entry: &Entry, access: Access) -> String {
             format!("{name}: {}", told(entry, true, access))
         }
         Some(CardState::In(entered)) if is_plain && entry.copies == 1 => {
-            format!("{name}, {}, entrou.", code(&entered.print))
+            let note = entry.proxy_note().map_or_default(|note| format!(" {note}"));
+            format!("{name}, {}, entrou.{note}", code(&entered.print))
         }
         Some(CardState::In(_)) if is_plain && entry.copies > 1 => {
             format!("{name}: {} cópias.", entry.copies)
@@ -542,6 +549,9 @@ impl Desk {
                 self.batch.update(|batch| batch.decide(reading, *decision));
                 self.see(reading);
             }
+            ReaderEvent::Proxy { reading, mark } => {
+                self.batch.update(|batch| batch.marked(reading, mark));
+            }
             ReaderEvent::Gone { reading } => {
                 self.inner
                     .update_value(|inner| inner.gone = inner.gone.max(reading));
@@ -848,6 +858,7 @@ impl Desk {
             Act::Undo => change(&|batch| batch.undo(no)),
             Act::Redo => change(&|batch| batch.redo(no)),
             Act::Proxy(is_proxy) => change(&|batch| batch.set_proxy(no, is_proxy)),
+            Act::IsProxy(is_proxy) => change(&|batch| batch.answer_proxy(no, is_proxy)),
             Act::Retry => change(&|batch| batch.retry(no)),
             Act::Pick(entered)
                 if untrack(|| self.wide.read().is_some())
@@ -1173,6 +1184,9 @@ fn current_card(desk: Desk) -> AnyView {
         <div class="scan-acts">
             {button(0)} {button(1)} {button(2)} {button(3)}
         </div>
+        <p class="scan-why">
+            {move || batch.read().current().filter(|entry| entry.entered().is_some())?.proxy_note()}
+        </p>
     }
     .into_any()
 }

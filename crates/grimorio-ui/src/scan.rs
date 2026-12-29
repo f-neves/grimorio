@@ -36,7 +36,7 @@ use grimorio_core::{
     batch::BatchStore,
     collection::LocationId,
     print_index::PrintIndex,
-    scan::{Decision, Limits, Print},
+    scan::{Decision, Limits, Print, ProxyMark},
     storage::Reply,
 };
 
@@ -80,6 +80,9 @@ pub enum ReaderEvent {
         reading: u32,
         decision: Box<Decision>,
     },
+    /// Um sinal de proxy que não veio com a decisão, quase sempre depois dela. Só vale para a
+    /// impressão que ele diz.
+    Proxy { reading: u32, mark: ProxyMark },
     /// A carta saiu da câmera. A resposta dela ainda pode chegar.
     Gone { reading: u32 },
     /// Só quando muda. `None` apaga o aviso. Outra leitura também o apaga: se ele vale para a carta
