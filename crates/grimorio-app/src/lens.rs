@@ -11,7 +11,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::SystemTime;
 
-use grimorio_core::scan::{Limits, ScanIndex};
+use grimorio_core::scan::{CardNo, Limits, ScanIndex};
 use grimorio_frame::set_eye;
 use grimorio_store::{PrintFile, PrintFolder};
 use serde::de::DeserializeOwned;
@@ -326,7 +326,7 @@ impl Hands {
         let new = self.folder.join(ARRIVING);
         if self.kotlin::<bool>("pick", Pick { to: &new })? {
             // Consultar também: um arquivo cortado ainda abre.
-            let read = PrintFile::open(&new).and_then(|index| index.printings(1).map(drop));
+            let read = PrintFile::open(&new).and_then(|index| index.printings(CardNo(1)).map(drop));
             if read.is_err() {
                 let _ = fs::remove_file(&new);
                 return Err("Este arquivo não é o índice da câmera, ou é de outra versão.".into());
