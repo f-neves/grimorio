@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::{File, arm, battery, dump, printing};
 use grimorio_core::batch::{
     AskWhat, BatchAsk, BatchAsking, BatchCard, BatchDefaults, BatchEntry, BatchId, BatchPrint,
-    BatchReading, BatchStep, Kept, LineSeen,
+    BatchReading, BatchSame, BatchStep, Kept, LineSeen,
 };
 use grimorio_core::collection::{
     CardRef, CollectionCard, CollectionCardId, CollectionEdit, CollectionWritten, CopiesEdit,
@@ -35,6 +35,7 @@ battery! {
     the_text_in_the_file
     a_card_enters_once
     a_question_leaves_the_collection_alone
+    the_same_card_keeps_its_question
     a_lost_answer
     correcting_a_card
     a_correction_keeps_what_the_person_changed
@@ -337,7 +338,13 @@ fn the_text_in_the_file(file: &File) {
         asking: Some(BatchAsking {
             what: Some(AskWhat::Finish),
             finish: Some(CardFinish::Foil),
-            repeats: 2,
+        }),
+        against: vec![3, 5],
+        unbroken_from: Some(2),
+        same_as: Some(BatchSame {
+            no: 4,
+            name: Some("Opt".to_owned()),
+            print: Some(("s1".to_owned(), "1".to_owned())),
         }),
     };
     keep(&mut store, &asked);
@@ -349,7 +356,7 @@ fn the_text_in_the_file(file: &File) {
     );
     assert_eq!(
         text("SELECT reading FROM scan_cards"),
-        r#"{"why":"NearPrinting","by_choice":true,"lang":"pt","maybe_foil":true,"maybe_token":false,"options":[["s1","1"]],"has_more":true,"defaults":{"condition":"NearMint","finish":null,"lang":null,"proxy":false,"no_promos":false,"set":null},"asking":{"what":"Finish","finish":"Foil","repeats":2}}"#
+        r#"{"why":"NearPrinting","by_choice":true,"lang":"pt","maybe_foil":true,"maybe_token":false,"options":[["s1","1"]],"has_more":true,"defaults":{"condition":"NearMint","finish":null,"lang":null,"proxy":false,"no_promos":false,"set":null},"asking":{"what":"Finish","finish":"Foil"},"against":[3,5],"unbroken_from":2,"same_as":{"no":4,"name":"Opt","print":["s1","1"]}}"#
     );
     let entry = r#"{"name":"Opt","print":{"id":"00000000-0000-4000-8000-000000000001","oracle_id":"oracle-Opt","set":"s1","number":"1"},"finish":"Nonfoil","condition":"NearMint","proxy":false}"#;
     assert_eq!(text("SELECT entry FROM scan_cards"), entry);
@@ -422,6 +429,69 @@ fn a_question_leaves_the_collection_alone(file: &File) {
     let card = keep(&mut store, &ask(0, Some(1), 1, entry(2)));
     assert_eq!((card.rev, card.auto), (2, None));
     assert_eq!(lines(&store), ["1 s2"]);
+}
+
+/// "É a mesma" pode voltar a ser pergunta: a carta reabre como estava, e uma leitura que a versão
+/// anterior gravou não a faz parecer mudada.
+fn the_same_card_keeps_its_question(file: &File) {
+    let mut store = started(file);
+    let mut asked = BatchAsk {
+        step: BatchStep::Same,
+        is_auto: false,
+        ..ask(2, None, 0, entry(1))
+    };
+    asked.reading = BatchReading {
+        why: "TwinPrintings".to_owned(),
+        asking: Some(BatchAsking {
+            what: Some(AskWhat::Edition),
+            finish: None,
+        }),
+        same_as: Some(BatchSame {
+            no: 1,
+            name: Some("Opt".to_owned()),
+            print: None,
+        }),
+        ..BatchReading::default()
+    };
+    let kept = keep(&mut store, &asked);
+    assert_eq!((kept.step, &kept.entry), (BatchStep::Same, &asked.entry));
+    drop(store);
+    let store = file.store();
+    let read = store.open_batch().unwrap().unwrap().cards.remove(0);
+    assert_eq!(read, kept);
+    assert_eq!(read.reading, asked.reading);
+
+    // O mesmo pedido não grava de novo, também sobre o texto da versão anterior.
+    asked.seen = Some(1);
+    let conn = store.into_connection();
+    let changed = conn
+        .execute(
+            r#"UPDATE scan_cards SET reading = replace(reading, '"finish":null', '"finish":null,"repeats":2')"#,
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    let old: String = conn
+        .query_row("SELECT reading FROM scan_cards", [], |row| row.get(0))
+        .unwrap();
+    assert!(old.contains("repeats"), "{old}");
+    let mut store = Store::new(conn).unwrap();
+    assert_eq!(keep(&mut store, &asked), kept);
+
+    // Volta a ser pergunta, com a resposta de antes desfeita.
+    let again = BatchAsk {
+        step: BatchStep::Ask,
+        reading: BatchReading {
+            same_as: None,
+            against: vec![1],
+            ..asked.reading.clone()
+        },
+        ..asked
+    };
+    let card = keep(&mut store, &again);
+    assert_eq!((card.rev, card.step), (2, BatchStep::Ask));
+    assert_eq!(card.reading, again.reading);
+    assert_eq!(all(&store), []);
 }
 
 /// A gravação foi, e a tela não soube: ela pede de novo, com o que tinha visto.
