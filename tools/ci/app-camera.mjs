@@ -56,6 +56,8 @@ function makeIndex() {
     CREATE TABLE names (card INTEGER, is_pt INTEGER, name TEXT);
     CREATE TABLE lang_finishes (set_id INTEGER, number TEXT, lang INTEGER, finishes INTEGER);
     CREATE TABLE titles (set_id INTEGER, number TEXT, name TEXT);
+    CREATE TABLE prints (set_id INTEGER, number TEXT, card INTEGER, kind INTEGER, released_at INTEGER, langs INTEGER,
+      finishes INTEGER, footer_set INTEGER, footer_number TEXT, id_en BLOB, id_pt BLOB, has_token INTEGER, look INTEGER, promo TEXT);
     INSERT INTO about VALUES ('${new Date().toISOString()}');
     INSERT INTO cards VALUES (1, 'Carta Inventada', x'00000000000000000000000000000001', 0);
     PRAGMA user_version = 3;`);
@@ -96,11 +98,12 @@ await prove(out, {
     await choose(INDEX);
     await until('o índice não entrou', async () => /^Índice de [0-9]/.test(await indexSays()));
   },
-  'com o índice, os quadros chegam ao leitor': async () => {
+  'com o aplicativo fechado, o atalho abre a tela de medida, e os quadros chegam ao leitor': async () => {
     await stop();
     shell(`pm grant ${PACKAGE} ${CAMERA}`);
-    await start();
-    await measure();
+    shell(`am start -W -a ${PACKAGE}.MEASURE -n ${PACKAGE}/.MainActivity`);
+    await device.launch();
+    await until('o atalho não abriu a tela de medida', () => run(`location.pathname === '/medida.html' && !!document.getElementById('start')`));
     await until('o índice não continua lá depois de reabrir', async () => /^Índice de [0-9]/.test(await indexSays()));
     await press('start');
     await reads();
@@ -113,7 +116,8 @@ await prove(out, {
     const own = pid();
     shell('settings put system accelerometer_rotation 0');
     try {
-      for (const side of [1, 0]) {
+      // O 3 é o outro lado deitado: dele para o 1, a página não muda de tamanho.
+      for (const side of [1, 3, 0]) {
         shell(`settings put system user_rotation ${side}`);
         await sleep(2_000);
         await reads();
@@ -127,6 +131,20 @@ await prove(out, {
     shell('input keyevent HOME');
     await until('a câmera ficou aberta com o aplicativo atrás', () => !holds());
     await measure();
+    await press('start');
+    await reads();
+  },
+  'sair da frente enquanto a câmera abre não a deixa ligada': async () => {
+    await press('stop');
+    await until('a medida não parou', () => run(`!document.getElementById('start').disabled`));
+    await press('start');
+    shell('input keyevent HOME');
+    await sleep(4_000);
+    if (holds()) throw new Error('a câmera ficou aberta com o aplicativo atrás');
+    await device.launch();
+    await says('Parado');
+    await sleep(3_000);
+    if (holds()) throw new Error('a câmera abriu sozinha na volta');
     await press('start');
     await reads();
   },

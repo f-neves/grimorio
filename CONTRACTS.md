@@ -467,12 +467,12 @@ O leitor da câmera: recebe um quadro, acha a carta, lê o nome e o rodapé em t
   - `decision`, a das regras. `None` se o quadro não é da soma e o prazo não passou.
 - `answer_late(agora, índice, limites)`: quem chama repete quando o prazo passa, mesmo sem quadro novo, até a resposta ser `is_final`.
 - `push_maker(leitura, linha)` devolve `Proxy`: `Certain` com "Proxy" em dois quadros e nenhuma linha legal; `Once` é só sugestão. Não muda nome, edição nem decisão.
-- `Teller` diz à tela o que mudou, na ordem: `step(Step, índice)` a cada quadro, `decided` com a resposta do prazo, `proxy` com a da linha da direita. `Unbroken` abre cada leitura, e `Decision` vem uma vez, com a última palavra. **A leitura que acaba sem resposta final vira pergunta, nunca entrada**, se já se sabia a carta; sem isso, só `Gone`. O aviso (`Hint`) vai quando muda e de novo a cada leitura.
+- `Teller` diz à tela o que mudou, na ordem: `step(Step, índice)` a cada quadro, `decided` com a resposta do prazo, `proxy` com a da linha da direita. `Unbroken` abre cada leitura, e `Decision` vem uma vez, com a última palavra. **A leitura que acaba sem resposta final vira pergunta, nunca entrada**, se as regras já tinham opções, ainda que o nome não se tenha lido; sem elas, só `Gone`. Quem fecha a câmera chama `leave` antes. O aviso (`Hint`) vai quando muda e de novo a cada leitura.
 - `sharpness` só mede a nitidez: nenhuma regra a usa.
 
 ## `grimorio-frame`
 
-A passagem do quadro da câmera, do Kotlin (`FrameLink.push`) para o Rust, e mais nada. É a única sem o `forbid(unsafe_code)` (ADR 0002). Copia os pontos; quem recebe confere os tamanhos. `set_eye` diz quem lê, e com ele ocupado o quadro se larga antes da cópia. Erro e pânico daqui não chegam ao Java: a resposta é "não recebi".
+A passagem do quadro da câmera, do Kotlin (`FrameLink.push`) para o Rust, e mais nada. É a única sem o `forbid(unsafe_code)` (ADR 0002). Copia os pontos; quem recebe confere os tamanhos. `set_eye` diz quem lê, e com ele ocupado o quadro se larga antes da cópia (`FrameLink.isFree`). Erro e pânico daqui não chegam ao Java: a resposta é "não recebi".
 
 ## `grimorio-supabase`
 

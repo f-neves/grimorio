@@ -1,11 +1,15 @@
 //! A câmera do lado do Android: os comandos da página e a ligação com o plugin em Kotlin.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::error::Error;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
+use std::time::SystemTime;
 
 use grimorio_core::scan::{Limits, ScanIndex};
 use grimorio_frame::set_eye;
@@ -42,7 +46,12 @@ struct Hands {
     kotlin: PluginHandle<Wry>,
     camera: Camera,
     folder: PathBuf,
+    /// A pasta do índice na última abertura da câmera.
+    seen: RefCell<Files>,
 }
+
+/// O nome e a hora de cada arquivo.
+type Files = BTreeSet<(OsString, Option<SystemTime>)>;
 
 /// Esquerda, topo, largura e altura, em px da página.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -127,6 +136,7 @@ fn connect(app: &AppHandle, api: &PluginApi<Wry, ()>) -> Result<(), Box<dyn Erro
         kotlin,
         camera,
         folder,
+        seen: RefCell::default(),
     };
     let (desk, jobs) = channel::<Work>();
     thread::Builder::new()
@@ -178,8 +188,9 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
             answer(resolver, hands.kotlin::<()>("pause", ()));
         }),
         "camera_close" => Box::new(move |hands| {
-            hands.close();
-            resolver.resolve(());
+            hands.release();
+            // Depois da última palavra sobre a carta que estava na câmera.
+            hands.camera.end(None, move || resolver.resolve(()));
         }),
         "camera_index" => Box::new(move |hands| resolver.resolve(hands.index_date())),
         "camera_pick" => Box::new(move |hands| answer(resolver, hands.pick())),
@@ -244,6 +255,10 @@ impl Hands {
 
     fn close(&self) {
         self.camera.close();
+        self.release();
+    }
+
+    fn release(&self) {
         // Sem resposta, a atividade já acabou, e a câmera foi com ela.
         let _ = self.kotlin::<()>("close", ());
     }
@@ -251,20 +266,19 @@ impl Hands {
     /// Mostra a câmera, sem ler ainda. Devolve em que pé ela ficou.
     fn open(&self, area: Area, is_measuring: bool, page: &Channel<Heard>) -> Fallible<String> {
         self.camera.close();
-        let (camera, told) = (self.camera.clone(), page.clone());
+        let camera = self.camera.clone();
         let stopped = Channel::new(move |body| {
             #[derive(Deserialize)]
             struct Stopped {
                 why: String,
             }
-            camera.close();
-            if let Ok(Stopped { why }) = body.deserialize() {
-                told.send(Heard::Stopped(why))?;
-            }
+            let why = body.deserialize().map(|Stopped { why }| why);
+            camera.end(why.ok(), || ());
             Ok(())
         });
         let status: String = self.kotlin("open", Show { area, stopped })?;
         if status == READY {
+            self.renew();
             let page = page.clone();
             // A página que fechou não ouve mais, e o comando de fechar vem atrás.
             self.camera.open(
@@ -275,6 +289,25 @@ impl Hands {
             );
         }
         Ok(status)
+    }
+
+    /// Larga o índice aberto se há outro no lugar dele: o aplicativo baixa um novo toda semana. Só
+    /// entre uma abertura e outra da câmera.
+    fn renew(&self) {
+        let files = fs::read_dir(self.folder.join(PRINTS)).into_iter().flatten();
+        let files = files.filter_map(|file| {
+            let file = file.ok()?;
+            // O que ainda está chegando tem outro fim de nome.
+            file.path().extension().filter(|end| *end == "db")?;
+            let changed = file.metadata().and_then(|about| about.modified());
+            Some((file.file_name(), changed.ok()))
+        });
+        let files: Files = files.collect();
+        let is_other = files != *self.seen.borrow();
+        if is_other {
+            self.seen.replace(files);
+            self.camera.forget();
+        }
     }
 
     fn prints(&self) -> PrintFolder {
@@ -292,10 +325,13 @@ impl Hands {
     fn pick(&self) -> Fallible<Option<String>> {
         let new = self.folder.join(ARRIVING);
         if self.kotlin::<bool>("pick", Pick { to: &new })? {
-            if PrintFile::open(&new).is_err() {
+            // Consultar também: um arquivo cortado ainda abre.
+            let read = PrintFile::open(&new).and_then(|index| index.printings(1).map(drop));
+            if read.is_err() {
                 let _ = fs::remove_file(&new);
                 return Err("Este arquivo não é o índice da câmera, ou é de outra versão.".into());
             }
+            self.close();
             self.camera.forget();
             let prints = self.folder.join(PRINTS);
             fs::create_dir_all(&prints)
