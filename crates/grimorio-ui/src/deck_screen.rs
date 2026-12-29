@@ -32,10 +32,11 @@ use crate::{
     import_list::ImportSlots,
     modal::Modal,
     open_deck::{OpenDeck, OpenDecks},
+    over_limit::Room,
     part_window::{MissingCode, PartWindow},
     parts::{
         Badge, Button, ButtonKind, ColorPips, EmptyState, ErrorState, Icon, IconButton, Loading,
-        Stepper, typed_quantity,
+        MAX_QUANTITY, Stepper, typed_quantity,
     },
     shell::ScreenHeader,
     writes::Missing,
@@ -104,6 +105,9 @@ impl Screen {
     }
 
     fn open(self, modal: Modal, cards: Vec<DeckCardId>) {
+        if untrack(|| cards.iter().any(|id| self.deck.is_moving(id))) {
+            return;
+        }
         self.targets.set(cards);
         modal.open();
     }
@@ -136,6 +140,9 @@ impl Screen {
     }
 
     fn toggle(self, id: &DeckCardId) {
+        if untrack(|| self.deck.is_moving(id)) {
+            return;
+        }
         self.picked.update(|picked| {
             if let Some(picked) = picked
                 && !picked.remove(id)
@@ -388,7 +395,8 @@ fn OpenedDeck(deck: OpenDeck) -> impl IntoView {
                     }
                 })
         }}
-        <AddCard modal=screen.add add=move |card| deck.add_card(card)/>
+        <AddCard modal=screen.add add=move |card| deck.add_card(card)
+            room=move |card| deck.room_for_new(&card)/>
         <ImportWindow modal=screen.import deck done=imported/>
         <DeckDialogs screen name/>
         <CardDialogs screen/>
@@ -737,6 +745,9 @@ fn CardRow(screen: Screen, viewer: Viewer, id: DeckCardId) -> impl IntoView {
         id.with_value(|id| picked.as_ref().is_some_and(|picked| picked.contains(id)))
     });
     let is_saving = Memo::new(move |_| id.with_value(|id| screen.deck.is_saving(id)));
+    // Saindo do maybeboard, espera o banco dizer quantas ficam. O botão não some: o foco fica nele.
+    let is_moving = Memo::new(move |_| id.with_value(|id| screen.deck.is_moving(id)));
+    let is_held = move || is_moving.get().then_some("true");
     // Ainda não existe no banco: não se mexe nela.
     let is_new = id.with_value(OpenDeck::is_new);
     let name = move || {
@@ -803,6 +814,7 @@ fn CardRow(screen: Screen, viewer: Viewer, id: DeckCardId) -> impl IntoView {
                             type="button"
                             class="card-quantity"
                             aria-label=move || format!("Quantidade de {}: {count}", name())
+                            aria-disabled=is_held
                             on:click=change
                         >
                             {count}
@@ -813,6 +825,7 @@ fn CardRow(screen: Screen, viewer: Viewer, id: DeckCardId) -> impl IntoView {
                 type="button"
                 class="icon-button card-menu"
                 aria-label=move || format!("Menu de {}", name())
+                aria-disabled=is_held
                 on:click=menu
             >
                 <Icon path=icons::DOTS/>
@@ -924,6 +937,7 @@ fn action(
         label: label.into(),
         icon: Some(icon),
         destructive: false,
+        why_not: String::new(),
         run: Callback::new(move |()| run()),
     }
 }
@@ -1026,16 +1040,21 @@ fn card_actions(screen: &Screen) -> Vec<Action> {
         }
         let (ids, what) = (ids.clone(), describe(&cards));
         let label = zone_label(zone);
-        actions.push(action(
-            format!("Mover para {label}"),
-            zone_icon(zone),
-            move || {
-                deck.move_cards(ids.clone(), zone);
+        // Só ao sair do maybeboard há o que não caber. De várias, vai o que cabe.
+        let room = match &*cards {
+            [card] if card.zone == CardZone::Maybe => deck.room(card),
+            _ => None,
+        };
+        actions.push(Action {
+            why_not: room.and_then(Room::full).unwrap_or_default(),
+            ..action(format!("Mover para {label}"), zone_icon(zone), move || {
+                let is_cut = deck.move_cards(ids.clone(), zone);
                 let moved = Some(ids.clone()).filter(|ids| ids.len() == 1);
                 let moved = moved.and_then(|mut ids| ids.pop());
-                screen.done(format!("{what}: {label}"), moved);
-            },
-        ));
+                let rest = if is_cut { ", só o que cabe" } else { "" };
+                screen.done(format!("{what}: {label}{rest}"), moved);
+            })
+        });
     }
     for (proxy, label) in [(true, "Marcar como proxy"), (false, "Desmarcar proxy")] {
         if cards.iter().any(|card| card.proxy != proxy) {
@@ -1127,7 +1146,17 @@ fn QuantityForm(screen: Screen) -> impl IntoView {
     let card = untrack(|| screen.target_cards()).into_iter().next();
     let before = card.as_ref().map_or(0, |card| card.quantity);
     let value = RwSignal::new(before.to_string());
-    let typed = move || typed_quantity(&value.read());
+    let id = StoredValue::new(card.as_ref().map(|card| card.id.clone()));
+    let at = StoredValue::new(0);
+    // O que cabe, e até onde esta linha vai. O maybeboard não tem limite.
+    let room = move || {
+        let card = id.with_value(|id| screen.deck.card(id.as_ref()?, at))?;
+        let room = (card.zone != CardZone::Maybe).then(|| screen.deck.room(&card))??;
+        Some((room, card.quantity.saturating_add(room.free)))
+    };
+    // A que já passava fica com o que tem: dá para diminuir, e não para aumentar.
+    let most = Signal::derive(move || room().map_or(MAX_QUANTITY, |(_, most)| most));
+    let typed = move || typed_quantity(&value.read()).filter(|typed| *typed <= most.get());
     let submit = move |event: ev::SubmitEvent| {
         event.prevent_default();
         let (Some(quantity), Some(card)) = (untrack(typed), card.clone()) else {
@@ -1136,16 +1165,15 @@ fn QuantityForm(screen: Screen) -> impl IntoView {
         screen.quantity.close_then(move || {
             if quantity != before {
                 let text = format!("{}: {}", card.name, copies(quantity.into()));
-                screen
-                    .deck
-                    .set_quantity(card.id.clone(), quantity, quantity > before);
+                screen.deck.set_quantity(card.id.clone(), quantity);
                 screen.done(text, Some(card.id));
             }
         });
     };
     view! {
         <form on:submit=submit>
-            <Stepper value before autofocus=true/>
+            <Stepper value before most autofocus=true/>
+            <p class="deck-hint">{move || room().map(|(room, _)| room.text())}</p>
             <p class="deck-hint">"Com zero, a carta sai do deck."</p>
             <div class="dialog-buttons">
                 <Button kind=ButtonKind::Ghost on_click=move || screen.quantity.close()>

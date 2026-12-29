@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use grimorio_core::card_meta::{Color, uses_color_identity};
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
+use grimorio_core::deck_limit::{CopyRule, Fitted, fit_edits, fit_list, places_of_left_out, take};
 use grimorio_core::decks::{
     CardKey, CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckSummary,
-    DeckWritten, NewDeckCard, NewLine, NewPrinting, Printing, PrintingChange, add_lines,
+    DeckWritten, LeftOut, NewDeckCard, NewLine, NewPrinting, Printing, PrintingChange, add_lines,
     over_limit,
 };
 use grimorio_core::import::ImportLine;
@@ -18,7 +19,7 @@ use grimorio_core::text::normalize_name;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::lines::{
-    NOW, UUID, add_quantity, check_printing, check_sum, edit_tags, filled, keep_history,
+    NOW, UUID, add_quantity, check_printing, check_sum, copy_tags, edit_tags, filled, keep_history,
     merge_tags, point_to, remove, reorder, too_many, unique,
 };
 use crate::names::{Named, find_cards, forget, forget_name};
@@ -132,12 +133,14 @@ impl Store {
                 remove(tx, TABLE, &card.id.0)?;
                 touched.removed(&card);
             } else {
-                let line = Line {
+                let line = DeckCard {
                     quantity,
-                    ..Line::of(&card)
+                    ..card.clone()
                 };
-                place(tx, &card.id, &line)?;
-                touched.changed(card.id);
+                for (card, fitted) in fit(tx, vec![(card, line)], &mut touched)? {
+                    place(tx, &card.id, &Line::of(&fitted.line))?;
+                    touched.changed(card.id);
+                }
             }
             touched.finish(tx)
         })
@@ -169,15 +172,42 @@ impl Store {
 
     pub fn move_cards(&mut self, cards: &[DeckCardId], zone: CardZone) -> Outcome<CardsWritten> {
         self.write(|tx| {
-            let edits = unique(cards).map(|id| {
+            let mut touched = Touched::default();
+            let asked = unique(cards).map(|id| {
                 let card = read_card(tx, id)?;
-                let line = Line {
+                let line = DeckCard {
                     zone,
-                    ..Line::of(&card)
+                    ..card.clone()
                 };
                 Ok((card, line))
             });
-            rewrite(tx, edits.collect::<Outcome<_>>()?, Touched::default())
+            let fitted = fit(tx, asked.collect::<Outcome<_>>()?, &mut touched)?;
+            let (whole, split): (Vec<_>, Vec<_>) = fitted
+                .into_iter()
+                .partition(|(_, fitted)| fitted.stays == 0);
+            let edits = whole.into_iter();
+            let edits = edits.map(|(card, fitted)| (card, Line::of(&fitted.line)));
+            let edits = edits.collect();
+            rewrite(tx, edits, &mut touched)?;
+            // O que cabe vai, e o resto fica na linha do maybeboard, com o id dela.
+            for (card, fitted) in split {
+                let rest = Line {
+                    quantity: fitted.stays,
+                    ..Line::of(&card)
+                };
+                place(tx, &card.id, &rest)?;
+                let line = Line::of(&fitted.line);
+                let is_new = find_line(tx, &card.deck_id, &line)?.is_none();
+                let id = put(tx, &card.deck_id, &line)?;
+                if is_new {
+                    copy_tags(tx, TABLE, &card.id.0, &id.0)?;
+                } else {
+                    merge_tags(tx, TABLE, &card.id.0, &id.0)?;
+                }
+                touched.changed(card.id);
+                touched.changed(id);
+            }
+            touched.finish(tx)
         })
     }
 
@@ -191,7 +221,9 @@ impl Store {
                 };
                 Ok((card, line))
             });
-            rewrite(tx, edits.collect::<Outcome<_>>()?, Touched::default())
+            let mut touched = Touched::default();
+            rewrite(tx, edits.collect::<Outcome<_>>()?, &mut touched)?;
+            touched.finish(tx)
         })
     }
 
@@ -218,11 +250,27 @@ impl Store {
         }
         self.write(|tx| {
             let mut touched = Touched::default();
-            for change in changes {
+            let asked = changes.iter().map(|change| {
+                let card = read_card(tx, &change.card)?;
+                let name = change.name.clone();
+                let line = DeckCard {
+                    name: name.unwrap_or_else(|| card.name.clone()),
+                    oracle_id: Some(change.printing.oracle_id.clone()),
+                    printing_id: Some(change.printing.id.clone()),
+                    printing: Some(change.printing.clone()),
+                    finish: change.finish.unwrap_or(card.finish),
+                    ..card.clone()
+                };
+                Ok((card, line))
+            });
+            let fitted = fit(tx, asked.collect::<Outcome<_>>()?, &mut touched)?;
+            let valid: BTreeSet<_> = fitted.into_iter().map(|(card, _)| card.id).collect();
+            let changes = || changes.iter().filter(|change| valid.contains(&change.card));
+            for change in changes() {
                 let deck = read_card(tx, &change.card)?.deck_id;
                 touched.save_printing(tx, &deck, &change.printing)?;
             }
-            let edits = changes.iter().map(|change| {
+            let edits = changes().map(|change| {
                 let card = read_card(tx, &change.card)?;
                 let name = match &change.name {
                     Some(name) => {
@@ -247,19 +295,22 @@ impl Store {
                 };
                 Ok((card, line))
             });
-            rewrite(tx, edits.collect::<Outcome<_>>()?, touched)
+            let edits = edits.collect::<Outcome<_>>()?;
+            rewrite(tx, edits, &mut touched)?;
+            touched.finish(tx)
         })
     }
 
     pub fn replace_cards(&mut self, deck: &DeckId, cards: &[NewDeckCard]) -> Outcome<CardsWritten> {
         self.write(|tx| {
-            summary(tx, deck)?;
+            let format = summary(tx, deck)?.format;
             let mut touched = Touched::default();
             for new in cards.iter().filter_map(|card| card.printing.as_ref()) {
                 touched.save_printing(tx, deck, new.printing())?;
             }
             let current = deck_cards(tx, deck)?;
-            for cited in cite(tx, deck, &current, cards)? {
+            let cited = cite(tx, deck, format.as_deref(), &current, cards, &mut touched)?;
+            for cited in cited {
                 let Plan { lines, gone } = cited.plan();
                 for (old, _) in &gone {
                     remove(tx, TABLE, &old.id.0)?;
@@ -399,12 +450,15 @@ impl<'a> Known<'a> {
     }
 }
 
-/// Reúne a lista por zona e carta, com o que o deck já tem de cada uma.
+/// Reúne a lista por zona e carta, com o que o deck já tem de cada uma. Da lista vem o que cabe no
+/// limite do formato, e o que sobrou se anota em `touched`.
 fn cite<'a>(
     conn: &Connection,
     deck: &DeckId,
+    format: Option<&str>,
     current: &'a [DeckCard],
     cards: &'a [NewDeckCard],
+    touched: &mut Touched,
 ) -> Outcome<Vec<Cited<'a>>> {
     let mut lines = Vec::new();
     // A lista vem antes do deck: a carta que ela não abriu fica de fora.
@@ -416,10 +470,24 @@ fn cite<'a>(
     }
     let named: Vec<_> = lines.iter().map(Known::named).collect();
     let found = find_cards(conn, deck, &named)?;
+    let line = || NewLine {
+        id: DeckCardId(String::new()),
+        deck_id: deck.clone(),
+        added_at: 0,
+    };
+    let asked: Vec<_> = cards.iter().map(|card| card.line(line())).collect();
+    let (quantities, left_out) = fit_list(CopyRule::Format(format), &asked, current, &found);
+    touched.cut(deck, asked, left_out);
     let places: Vec<_> = named.iter().map(|line| line.zone).collect();
+    for (line, quantity) in lines.iter_mut().zip(quantities) {
+        line.line.quantity = quantity;
+    }
     let mut order = Vec::new();
     let mut all: BTreeMap<(usize, usize), Cited<'a>> = BTreeMap::new();
     for ((line, card), place) in lines.into_iter().zip(found).zip(places) {
+        if line.line.quantity == 0 {
+            continue;
+        }
         let place = (place, card);
         if line.row.is_none() && !all.contains_key(&place) {
             order.push(place);
@@ -436,7 +504,8 @@ fn cite<'a>(
     for cited in all.values_mut() {
         cited.put_faces_first();
     }
-    Ok(order.iter().filter_map(|place| all.remove(place)).collect())
+    let cited = order.iter().filter_map(|place| all.remove(place));
+    Ok(cited.collect())
 }
 
 const ZONES: [CardZone; 5] = [
@@ -670,13 +739,6 @@ impl<'a> Cited<'a> {
     }
 }
 
-/// Tira de `from` até `wanted` cópias e diz quantas tirou.
-fn take(from: &mut u64, wanted: u32) -> u32 {
-    let taken = u32::try_from(*from).unwrap_or(u32::MAX).min(wanted);
-    *from -= u64::from(taken);
-    taken
-}
-
 /// O que identifica uma linha do deck (ADR 0007), com o que se grava nela.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Line {
@@ -764,9 +826,21 @@ struct Touched {
     corrected: Vec<(DeckId, String, String)>,
     /// Impressões com dados novos, e o deck que a gravação mexe.
     printings: BTreeSet<(DeckId, String)>,
+    /// O que não coube no limite do formato.
+    left_out: Vec<LeftOut>,
+    /// As linhas pedidas em cada deck de que algo não coube.
+    asked: Vec<(DeckId, Vec<DeckCard>)>,
 }
 
 impl Touched {
+    /// Anota o que ficou de fora de um pedido.
+    fn cut(&mut self, deck: &DeckId, asked: Vec<DeckCard>, left_out: Vec<LeftOut>) {
+        if !left_out.is_empty() {
+            self.asked.push((deck.clone(), asked));
+            self.left_out.extend(left_out);
+        }
+    }
+
     fn changed(&mut self, id: DeckCardId) {
         if !self.changed.contains(&id) {
             self.changed.push(id);
@@ -830,13 +904,15 @@ impl Touched {
                 self.changed(id);
             }
         }
-        let changed = self
+        let mut changed = self
             .changed
             .iter()
             .map(|id| read_card(conn, id))
             .collect::<Outcome<Vec<_>>>()?;
         self.decks
             .extend(changed.iter().map(|card| card.deck_id.clone()));
+        self.decks
+            .extend(self.asked.iter().map(|(deck, _)| deck.clone()));
         let (mut decks, mut over) = (Vec::new(), Vec::new());
         for deck in &self.decks {
             let summary = summary(conn, deck)?;
@@ -844,6 +920,15 @@ impl Touched {
             over.extend(over_limit(summary.format.as_deref(), &cards, |card| {
                 self.changed.contains(&card.id)
             }));
+            // Da carta que não coube, as linhas de agora: outra gravação pode tê-las mudado, e a tela
+            // ficaria com o número velho.
+            let mut places = BTreeSet::new();
+            for (_, asked) in self.asked.iter().filter(|(other, _)| other == deck) {
+                places.extend(places_of_left_out(&cards, asked, &self.left_out));
+            }
+            let current = places.into_iter().map(|at| &cards[at]);
+            let current = current.filter(|card| !self.changed.contains(&card.id));
+            changed.extend(current.cloned());
             decks.push(summary);
         }
         Ok(CardsWritten {
@@ -851,18 +936,46 @@ impl Touched {
             removed: self.removed,
             decks,
             over_limit: over,
+            left_out: self.left_out,
         })
     }
+}
+
+/// Corta das mudanças o que não cabe no limite do formato de cada deck, e anota o que ficou de fora.
+/// Cada uma é a linha como está e como ficaria.
+fn fit(
+    conn: &Connection,
+    edits: Vec<(DeckCard, DeckCard)>,
+    touched: &mut Touched,
+) -> Outcome<Vec<(DeckCard, Fitted)>> {
+    let mut decks: Vec<(DeckId, Vec<DeckCard>)> = Vec::new();
+    for (_, line) in edits {
+        match decks.iter_mut().find(|(deck, _)| *deck == line.deck_id) {
+            Some((_, lines)) => lines.push(line),
+            None => decks.push((line.deck_id.clone(), vec![line])),
+        }
+    }
+    let mut all = Vec::new();
+    for (deck, lines) in decks {
+        let format = summary(conn, &deck)?.format;
+        let cards = deck_cards(conn, &deck)?;
+        let edits = lines.iter().filter_map(|line| {
+            let at = cards.iter().position(|card| card.id == line.id)?;
+            Some((at, line.clone()))
+        });
+        let rule = CopyRule::Format(format.as_deref());
+        let (fitted, left_out) = fit_edits(rule, &cards, &edits.collect::<Vec<_>>());
+        touched.cut(&deck, lines, left_out);
+        let fitted = fitted.into_iter();
+        all.extend(fitted.map(|fitted| (cards[fitted.at].clone(), fitted)));
+    }
+    Ok(all)
 }
 
 /// Grava as linhas como ficaram e junta as que coincidirem. Todas saem do lugar
 /// antes de a primeira entrar: trocar as edições de duas linhas entre si não as
 /// mistura.
-fn rewrite(
-    conn: &Connection,
-    edits: Vec<(DeckCard, Line)>,
-    mut touched: Touched,
-) -> Outcome<CardsWritten> {
+fn rewrite(conn: &Connection, edits: Vec<(DeckCard, Line)>, touched: &mut Touched) -> Outcome<()> {
     let edits: Vec<_> = edits
         .into_iter()
         .filter(|(card, line)| Line::of(card) != *line)
@@ -882,7 +995,7 @@ fn rewrite(
             touched.changed(card.id);
         }
     }
-    touched.finish(conn)
+    Ok(())
 }
 
 /// Põe a linha como `line`, viva.
@@ -917,7 +1030,7 @@ fn add(
     cards: &[NewDeckCard],
     named: impl Fn(StoreError, usize) -> StoreError,
 ) -> Outcome<CardsWritten> {
-    summary(conn, deck)?;
+    let format = summary(conn, deck)?.format;
     // Antes de guardar as impressões: a regra vê o deck como uma carta por vez o veria.
     let old = deck_cards(conn, deck)?;
     let mut touched = Touched::default();
@@ -941,11 +1054,15 @@ fn add(
         added_at: 0,
     };
     let mut now = old.clone();
-    let places = add_lines(&mut now, new.iter().map(|card| (card, entry())))
+    let new_lines = new.iter().map(|card| (card, entry()));
+    let added = add_lines(CopyRule::Format(format.as_deref()), &mut now, new_lines)
         .map_err(|at| named(too_many(&new[at].name), at))?;
     // As novas entram na ordem em que apareceram, que é a de `now`.
     let mut seen = BTreeSet::new();
-    for at in places.into_iter().filter(|at| seen.insert(*at)) {
+    let asked = new.iter().map(|card| card.line(entry())).collect();
+    touched.cut(deck, asked, added.left_out);
+    let places = added.places.into_iter().flatten();
+    for at in places.filter(|at| seen.insert(*at)) {
         let line = Line::of(&now[at]);
         touched.changed(if let Some(row) = old.get(at) {
             place(conn, &row.id, &line)?;

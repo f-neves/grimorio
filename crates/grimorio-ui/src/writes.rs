@@ -54,6 +54,9 @@ pub(crate) enum Mark {
 /// que a leitura trouxe. `None` quando não dá para dizer: aí não se oferece repetir.
 pub(crate) type Landed<S> = Arc<dyn Fn(&S, &S) -> Option<bool> + Send + Sync>;
 
+/// Diz o que a resposta perdida diria.
+pub(crate) type Recovered<S> = Arc<dyn Fn(&S) + Send + Sync>;
+
 /// Para a mudança que, feita de novo, não muda nada.
 pub(crate) fn landed_by<S: Clone + PartialEq + 'static>(preview: Change<S>) -> Landed<S> {
     Arc::new(move |_, now| {
@@ -87,6 +90,9 @@ pub(crate) struct Write<S> {
     /// A resposta traz algo para a pessoa. Se a gravação entrou sem ela, pede de novo:
     /// só para a que, repetida, não muda nada.
     pub(crate) needs_answer: bool,
+    /// A gravação entrou, e a resposta se perdeu. Recebe o que se sabia antes de pedir, para dizer
+    /// o que a resposta diria.
+    pub(crate) recovered: Option<Recovered<S>>,
     /// Para quem pediu acompanhar. As outras só avisam quando falham.
     pub(crate) fate: Option<ArcRwSignal<Fate>>,
 }
@@ -110,6 +116,7 @@ impl<S> Clone for Write<S> {
             send: self.send.clone(),
             landed: self.landed.clone(),
             needs_answer: self.needs_answer,
+            recovered: self.recovered.clone(),
             fate: self.fate.clone(),
         }
     }
@@ -367,6 +374,9 @@ impl<S: Clone + PartialEq + Send + Sync + 'static> Writes<S> {
         };
         match now.and_then(|now| (write.landed)(&before, now)) {
             Some(true) => {
+                if let Some(recovered) = &write.recovered {
+                    recovered(&before);
+                }
                 write.tell(Fate::Saved);
                 if write.needs_answer && self.is_newest(&write) {
                     self.push(write);
