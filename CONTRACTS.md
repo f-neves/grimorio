@@ -161,16 +161,18 @@ A leva da câmera, gravada carta por carta, só neste aparelho: fechar o aplicat
 
 | Chamada | Entra | Volta |
 |---|---|---|
-| `open` | | a leva aberta, com as cartas dela na ordem, ou nada |
-| `start` | o id da leva, um uuid que a tela cria, e os padrões | `BatchStarted`. Com o id de uma que já existe, vem ela como está, ainda que fechada. Se outra está aberta, vem a aberta, com `is_other`, e a pedida não é criada |
+| `open` | | a leva aberta, com as cartas dela na ordem, e em `gone` o `no` das que têm cópias e cuja linha não existe mais, ou nada |
+| `start` | o id da leva, um uuid que a tela cria, e os padrões | `BatchStarted`. Com o id de uma que já existe, vem ela como está, ainda que fechada. Se outra está aberta, vem a aberta, com `is_other`, e a pedida não é criada. Se a aberta não se lê, vem `UnreadableBatch`: `start` nunca a fecha nem abre outra ao lado |
 | `set_defaults` | leva, `BatchDefaults` | `Batch`; vale das próximas cartas em diante. `Invalid` na fechada; `NotFound` se o local foi excluído |
 | `keep` | leva, `BatchAsk` | `Kept` |
-| `close` | leva, e se a pessoa conferiu as que entraram sozinhas | `Batch`; fechar de novo não muda a hora |
+| `close` | leva, e se a pessoa conferiu as que entraram sozinhas | quando ela fechou; fechar de novo não muda a hora. Não lê as cartas nem os padrões |
 
 - `keep` recebe como a carta deve **ficar**, com o total de cópias, e não o que muda. Repetir o pedido cuja resposta se perdeu não faz mais nada. A carta e a coleção mudam juntas ou não mudam.
 - `BatchAsk::seen` é o `rev` da carta que a tela viu, ou `None` na nova. Se já não é esse, a resposta é `Outdated`, com a carta como está. Assim a tela que recomeça a contagem não escreve por cima.
 - `no` é o lugar da carta na leva. Só cresce: ao retomar, a tela continua do maior que há.
-- Só `BatchStep::In` tem cópias. Carta tirada é `In` com zero. A pergunta, a ilegível e a repetida também se gravam, sem tocar na coleção.
+- `BatchRead::gone` segue a regra de `LineGone`: são as cartas que ele recusaria. A linha que se juntou a outra não sumiu.
+- **`StoreError::UnreadableBatch(id)`: a leva existe, e o que está gravado dela não se lê**, seja uma carta ou os padrões. Vem de `open`, `start`, `set_defaults` e `keep`, e repetir não adianta. `close` com esse id a fecha: as cartas ficam gravadas, a coleção não muda, e `start` volta a abrir. Falha que pode passar nunca é esse erro: falta de espaço é `NoSpace`, resposta cortada é `Interrupted`, e o resto do SQLite, como o banco ocupado, é `Failed`.
+- Só `BatchStep::In` tem cópias. Carta tirada é `In` com zero, e aí a `entry` pode faltar: é a ilegível que a pessoa deixa de fora. Com cópias, ela é obrigatória. A pergunta, a ilegível e a repetida também se gravam, sem tocar na coleção.
 - **Tirar e corrigir** só mexem nas cópias que a carta pôs, na linha em que elas estão agora, mesmo que ela se tenha juntado a outra. A correção muda só o que mudou na carta: o local, a condição, a troca e as etiquetas que a pessoa pôs depois ficam. Nome novo é outra carta: leva a edição do pedido, ainda que ele não tenha nenhuma. A edição da linha só fica quando ela já tem esse nome e o pedido não traz edição: a que ele traz, diferente da de antes, vale sempre. Maiúsculas, acentos e espaços a mais não fazem nome novo.
 - Se a pessoa tirou, separou ou apagou cópias daquela linha por outro caminho, não se sabe se as que ficaram são as da leva: a resposta é `LineTouched`, com a linha, ou `LineGone`, se ela não existe mais. Nada se grava. A tela pergunta e, com o sim, repete o pedido com `take_anyway`, que diz o que a pergunta mostrou: `LineSeen::Here`, com a linha inteira de `LineTouched`, como veio, ou `LineSeen::Gone`, depois de `LineGone`. Vale só para aquele pedido e tira no máximo o que a linha tem. Se a linha já não é aquela, ou mudou em qualquer campo, a pergunta volta, atualizada, e nada se grava, ainda que sem o sim não houvesse pergunta. Pôr mais cópias, mover a linha inteira e juntar linhas não fazem perguntar.
 - **Depois de `Done`, `BatchCard::copies` é sempre a quantidade pedida.** Se a pessoa tirou cópias por outro caminho, a coleção tem menos do que a carta diz, e tirá-las pergunta. Corrigir a carta de `LineGone` não cria cópia na coleção: para pôr de novo, a tela pede zero, com o sim, e depois a quantidade.
@@ -340,6 +342,7 @@ Módulo `scan`: que carta a câmera está vendo, pelo texto lido. Não recebe im
 - `Limits` não tem valor padrão. `no_promos` é a palavra da pessoa de que na pilha não há promo nem The List; a carta que só entrou por isso vem com `by_choice`.
 - No modo `Name` a carta entra sem edição, e um nome a uma letra de outro pergunta, mesmo exato. O nome lido com erro também pergunta se a carta que ele parece ser tem vizinha a uma letra. O nome exato basta sem rodapé, em dois quadros que não trazem o de outra carta (`FooterOfAnotherCard`). O rodapé de outra impressão da mesma carta não o desmente. Carta com ficha de mesmo nome (84 em 24/12/2026) só entra com um rodapé de carta lido. Nome de até quatro letras só vale exato; no modo da impressão, o rodapé lido por inteiro confirma o que está a uma letra.
 - `Why` é para o registro e para a tela escolher a frase. `maybe_foil` e o idioma são sugestões.
+- `ScanIndex::prints` dá as impressões de uma lista de pares (edição, número) do Scryfall, como os de `BatchReading::options`: uma resposta por par, na mesma ordem, com `None` na que o índice não tem. Não toca no banco da coleção.
 - `ScanIndex` é o índice de impressões no aparelho; `CardNo` só vale para o arquivo aberto.
 
 ### Índice de nomes

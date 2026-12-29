@@ -80,9 +80,8 @@ impl Store {
         self.write(|tx| keep(tx, id, ask))
     }
 
-    pub fn close_batch(&mut self, id: &BatchId, is_checked: bool) -> Outcome<Batch> {
+    pub fn close_batch(&mut self, id: &BatchId, is_checked: bool) -> Outcome<i64> {
         self.write(|tx| {
-            the_batch(tx, id)?;
             tx.execute(
                 &format!(
                     "UPDATE scan_batches SET closed_at = {NOW} WHERE id = ?1 AND closed_at IS NULL"
@@ -100,7 +99,13 @@ impl Store {
                 )
                 .map_err(failed)?;
             }
-            the_batch(tx, id)
+            // Nem os padrões: a leva que não se lê também se fecha.
+            tx.query_row(
+                "SELECT closed_at FROM scan_batches WHERE id = ?1",
+                [&id.0],
+                |row| row.get(0),
+            )
+            .map_err(failed)
         })
     }
 }
@@ -174,22 +179,28 @@ pub(super) fn has_copies(conn: &Connection) -> Outcome<bool> {
 
 /// A linha em que estas cópias estão agora, se ainda existe.
 fn follow(conn: &Connection, line: &CollectionCardId) -> Outcome<Option<CollectionCard>> {
+    let last = last_of(conn, line).map_err(failed)?;
+    last.map_or(Ok(None), |id| living(conn, &id))
+}
+
+/// O id da linha em que estas cópias estão agora. `None` se ela não existe mais.
+fn last_of(
+    conn: &Connection,
+    line: &CollectionCardId,
+) -> rusqlite::Result<Option<CollectionCardId>> {
     // `UNION` para numa volta, que não deve existir.
-    let last: Option<CollectionCardId> = conn
-        .prepare_cached(
-            "WITH RECURSIVE line (id) AS (
+    conn.prepare_cached(
+        "WITH RECURSIVE line (id) AS (
                VALUES (?1)
                UNION SELECT c.merged_into FROM collection c JOIN line ON c.id = line.id
                  WHERE c.merged_into IS NOT NULL
              )
              SELECT c.id FROM collection c JOIN line ON c.id = line.id WHERE c.deleted_at IS NULL",
-        )
-        .and_then(|mut select| {
-            let id = |row: &Row<'_>| row.get(0).map(CollectionCardId);
-            select.query_row([&line.0], id).optional()
-        })
-        .map_err(failed)?;
-    last.map_or(Ok(None), |id| living(conn, &id))
+    )
+    .and_then(|mut select| {
+        let id = |row: &Row<'_>| row.get(0).map(CollectionCardId);
+        select.query_row([&line.0], id).optional()
+    })
 }
 
 /// Quantas cópias as levas dizem ter nesta linha.
@@ -218,6 +229,7 @@ fn check_ask(ask: &BatchAsk) -> Outcome<()> {
     }
     let Some(entry) = &ask.entry else {
         return match ask.step {
+            BatchStep::In if ask.copies == 0 => Ok(()),
             BatchStep::In | BatchStep::Twin => invalid("falta dizer que carta é"),
             _ => Ok(()),
         };
@@ -661,25 +673,46 @@ fn find_batch(conn: &Connection, id: &BatchId) -> Outcome<Option<Batch>> {
             };
             select.query_row([&id.0], read).optional()
         });
-    found.map_err(failed)
+    found.map_err(|error| in_batch(id, error))
 }
 
 fn read_batch(conn: &Connection, id: &BatchId) -> Outcome<BatchRead> {
     let batch = the_batch(conn, id)?;
-    let cards = conn
-        .prepare_cached(&format!("{CARD} WHERE batch_id = ?1 ORDER BY no"))
+    let (mut cards, mut gone) = (Vec::new(), Vec::new());
+    conn.prepare_cached(&format!("{CARD} WHERE batch_id = ?1 ORDER BY no"))
         .and_then(|mut select| {
-            let rows = select.query_map([&id.0], |row| card(row).map(|row| row.card))?;
-            rows.collect()
+            for row in select.query_map([&id.0], card)? {
+                let CardRow { card, line, .. } = row?;
+                if let Some(line) = line
+                    && last_of(conn, &line)?.is_none()
+                {
+                    gone.push(card.no);
+                }
+                cards.push(card);
+            }
+            Ok(())
         })
-        .map_err(failed)?;
-    Ok(BatchRead { batch, cards })
+        .map_err(|error| in_batch(id, error))?;
+    Ok(BatchRead { batch, cards, gone })
 }
 
 fn find_card(conn: &Connection, id: &BatchId, no: u32) -> Outcome<Option<CardRow>> {
     conn.prepare_cached(&format!("{CARD} WHERE batch_id = ?1 AND no = ?2"))
         .and_then(|mut select| select.query_row(params![id.0, no], card).optional())
-        .map_err(failed)
+        .map_err(|error| in_batch(id, error))
+}
+
+/// O erro ao ler a leva. Só o valor gravado que não se entende a faz ilegível: o que falha no
+/// SQLite pode passar.
+fn in_batch(id: &BatchId, error: rusqlite::Error) -> StoreError {
+    use rusqlite::Error as E;
+    match error {
+        E::FromSqlConversionFailure(..)
+        | E::IntegralValueOutOfRange(..)
+        | E::InvalidColumnType(..)
+        | E::Utf8Error(..) => StoreError::UnreadableBatch(id.clone()),
+        other => failed(other),
+    }
 }
 
 /// As colunas que [`card`] lê.
