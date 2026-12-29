@@ -581,6 +581,110 @@ const CASES = {
     same('as duas', await t.kept(), { '1 Raposa do Vale': 1, '2 Coruja do Lago': 1 });
   },
 
+  async 'a linha que sumiu com a tela fechada'(open) {
+    const t = await open();
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
+    await t.says('✓ Entrou.');
+    await t.set('banco-linha', 'sumiu');
+    await t.reload();
+    // Já ao abrir ela não conta, e nada se pergunta por isso.
+    await t.foot('Leva · 0');
+    await t.says('Não está mais na coleção.');
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-count')`);
+    await t.until('a lista', `document.querySelector('.scan-list')`);
+    same('o grupo', await t.run(`texto('.scan-list h2')`), 'Fora da coleção');
+    await shoot(t, 'sumiu-ao-abrir');
+    await t.until('"Terminar a leva"', `botao('Terminar a leva')`);
+    await sleep(SETTLED);
+    await t.quick(`linha('Coruja do Lago').querySelector('button')`);
+    await t.tap('Responder');
+    await t.says('Posso pôr 2 como novas', '.scan-question');
+    await t.tap('Pôr de novo');
+    await t.says('✓ Entrou. ABC 12 · 2009 · comum · 2 cópias');
+    await t.foot('Leva · 2');
+    // Desfeita, a outra fica sem cópias também no banco.
+    await sleep(SETTLED);
+    await t.quick(`[...linha('Raposa do Vale').querySelectorAll('button')].find((one) => one.textContent === 'Desfazer')`);
+    await t.says('Posso só acertar a leva', '.scan-question');
+    await t.tap('Acertar a leva');
+    await t.will('a desfeita', t.kept, { '1 Raposa do Vale': 0, '2 Coruja do Lago': 2 });
+  },
+
+  async 'a leva que não se lê só fecha com a pessoa mandando'(open) {
+    const t = await open();
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou.');
+    const { id } = await t.batch();
+    const isBad = () => t.says('Não consigo ler esta leva', '.scan-cannot h2');
+    await t.set('leva-ilegivel', 'sim');
+    // Com a câmera lendo: ela para, e a tela diz o que não se gravou.
+    await t.read({ leu: 2, decisao: enter('Coruja do Lago', '12') });
+    await isBad();
+    await t.says('As cartas que já entraram continuam na coleção. Não ficou gravado: Coruja do Lago.', '.scan-cannot');
+    same('a câmera', (await t.asked()).at(-1), 'close');
+    // O dedo que vinha para outro botão não a fecha.
+    await t.run(`globalThis.botao('Fechar esta leva').click()`);
+    await sleep(200);
+    same('aberta', (await t.batch()).id, id);
+    // Ao reabrir, ela continua lá, e não começa outra.
+    await t.reload();
+    await isBad();
+    await t.says('As que esperavam a sua resposta não entram.', '.scan-cannot');
+    await sleep(300);
+    same('ainda aberta', (await t.batch()).id, id);
+    const { length } = await t.asked();
+    same('a câmera fechada', (await t.asked()).slice(-1), ['close']);
+    await shoot(t, 'leva-que-nao-se-le');
+    // Falhou ao fechar: continua ali, com o mesmo botão.
+    for (const [key, value] of [['falha', 'close_batch'], ['erro', 'NoSpace']]) await t.set(`banco-${key}`, value);
+    await t.tap('Fechar esta leva');
+    await t.says('Não consegui fechar. Falta espaço', '.scan-cannot');
+    same('nada mudou', [(await t.batch()).id, (await t.asked()).length], [id, length]);
+    await t.set('banco-espera', '500');
+    await sleep(SETTLED);
+    // Três toques seguidos fecham uma vez, e não caem na tela nova.
+    for (let turn = 0; turn < 3; turn += 1) await t.quick(`document.querySelector('.scan-cannot button')`);
+    await t.says('Fechando…', '.scan-cannot');
+    await t.set('banco-espera', '0');
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Lobo da Neblina', '88') });
+    await t.says('✓ Entrou.');
+    same('outra, vazia', [(await t.batch()).id !== id, await t.kept()], [true, { '1 Lobo da Neblina': 1 }]);
+  },
+
+  async 'os padrões de uma leva que não se lê'(open) {
+    const t = await open();
+    await t.title('Pronto para ler');
+    await t.set('leva-ilegivel', 'sim');
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-strip')`);
+    await t.until('os padrões', `document.querySelector('.scan-terms')`);
+    await t.tap('Gravar');
+    await t.says('Não consigo ler esta leva', '.scan-cannot h2');
+    await t.tap('Fechar esta leva');
+    await t.start();
+  },
+
+  async 'a coleção aberta lê de novo o que a câmera gravou depois'(open) {
+    const t = await open({ storage: { 'colecao-linhas': '3' } });
+    await t.start();
+    await t.set('banco-espera', '4000');
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.until('o pedido a caminho', `sessionStorage.getItem('banco-a-caminho') === '[1]'`);
+    // Só a gravação demora: a coleção abre antes dela.
+    await t.set('banco-espera', '0');
+    await t.go('/colecao/todas');
+    await t.until('a coleção', `document.querySelectorAll('.lines .line').length === 3`);
+    same('a gravação ainda não chegou', await t.kept(), {});
+    await t.set('colecao-linhas', '4');
+    await t.until('a carta nova', `document.querySelectorAll('.lines .line').length === 4`);
+    same('na leva', await t.kept(), { '1 Raposa do Vale': 1 });
+  },
+
   async 'a carta que o banco já não tem se grava de novo'(open) {
     const t = await open();
     await t.start();
@@ -1508,6 +1612,11 @@ const CASES = {
         await t.until('os locais', `document.querySelectorAll('.scan-terms select').length === 4`);
         await shoot(t, `${name}-padroes`);
         await reach(t, `${name}, padrões`, '.scan-list', '.scan-list select, .scan-list label');
+        await t.set('leva-ilegivel', 'sim');
+        await t.reload();
+        await t.says('Não consigo ler esta leva', '.scan-cannot h2');
+        await shoot(t, `${name}-ilegivel`);
+        await reach(t, `${name}, ilegível`, '.scan-cannot', '.scan-cannot button');
       }
     }
   },
@@ -1519,7 +1628,7 @@ async function reach(t, name, box, buttons) {
     const box = document.querySelector('${box}');
     const wrong = [];
     if (box.scrollWidth > box.clientWidth) wrong.push('rola para o lado');
-    if (document.querySelector('.scan-foot').getBoundingClientRect().bottom > innerHeight + 1) wrong.push('o pé sai da tela');
+    if (document.querySelector('.scan-foot')?.getBoundingClientRect().bottom > innerHeight + 1) wrong.push('o pé sai da tela');
     const all = [...document.querySelectorAll('${buttons}')];
     if (!all.length) wrong.push('nenhum botão');
     for (const button of all) {
