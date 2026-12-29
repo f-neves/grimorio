@@ -1764,7 +1764,7 @@ const CASES = {
     await t.says('Qual é a sua?', '.scan-question');
     await t.tap('Foil');
     await t.title('Raposa do Vale: proxy ou original?');
-    await t.will('guardada como pergunta', () => t.asks(), [1]);
+    await t.will('a pergunta guardada', async () => (await t.card(1)).state.Ask?.asked, 'Proxy');
     await t.reload();
     await t.title('Raposa do Vale: proxy ou original?');
     await t.says('ABC 146 · 2009 · foil', '.scan-question');
