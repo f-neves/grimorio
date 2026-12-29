@@ -17,6 +17,8 @@ pub struct NameBook {
     all: String,
     /// As chaves dos nomes que trazem algum de [`SIGNS`], e quais.
     signed: BTreeSet<(String, &'static str)>,
+    /// As cartas que têm nome próprio num idioma que não é o inglês.
+    translated: BTreeSet<(CardNo, &'static str)>,
 }
 
 /// O que um texto pode ser.
@@ -55,6 +57,8 @@ impl NameBook {
             let known = cards.entry(card).or_insert(lang);
             if lang == "en" {
                 *known = lang;
+            } else {
+                book.translated.insert((card, lang));
             }
         }
         for key in book.by_key.keys() {
@@ -70,6 +74,16 @@ impl NameBook {
     /// O idioma em que este nome, pela [`name_key`], é o desta carta.
     pub(super) fn lang(&self, card: CardNo, key: &str) -> Option<&'static str> {
         self.by_key.get(key)?.get(&card).copied()
+    }
+
+    /// Este nome da carta pode estar numa impressão deste idioma? O inglês pode, se a carta não tem
+    /// nome próprio nele: ou é o mesmo, ou o índice não sabe.
+    pub(super) fn is_spoken_in(&self, card: CardNo, key: &str, lang: &'static str) -> bool {
+        match self.lang(card, key) {
+            Some("en") => !self.translated.contains(&(card, lang)),
+            Some(own) => own == lang,
+            None => true,
+        }
     }
 
     fn cards(&self, key: &str) -> impl Iterator<Item = CardNo> {

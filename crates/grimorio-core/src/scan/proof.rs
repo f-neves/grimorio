@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    CardNo, CardReading, FooterReading, NameBook, Print, ScanIndex, is_one_sign_away, is_token,
-    literal, printed,
+    CardNo, CardReading, FooterReading, NameBook, Print, ScanIndex, is_foreign, is_one_sign_away,
+    is_token, literal, printed,
 };
 use crate::storage::StoreError;
 
@@ -17,7 +17,7 @@ impl CardReading {
     /// Quantos quadros limpos trazem juntos o mesmo nome desta impressão e o rodapé dela. O nome
     /// parecido precisa do código e do número. Ao exato basta o número com o total.
     pub(super) fn proofs(&self, print: &Print, all: &[Print], names: &NameBook) -> usize {
-        let exact = self.names_of(print, all, names, true);
+        let exact = self.clean_names(print, all, names, true);
         self.proofs_by_code(print, all, names)
             .max(self.clean_frames(&exact, print, |footer| {
                 footer.number.literal.as_ref() == Some(&print.printed_number)
@@ -26,13 +26,37 @@ impl CardReading {
             }))
     }
 
-    fn proofs_by_code(&self, print: &Print, all: &[Print], names: &NameBook) -> usize {
+    pub(super) fn proofs_by_code(&self, print: &Print, all: &[Print], names: &NameBook) -> usize {
         // "302 R" pode ser o que sobrou de "012/302 R".
         let is_total = print.printed_total.map(|total| total.to_string()).as_ref()
             == Some(&print.printed_number);
-        self.clean_frames(&self.names_of(print, all, names, false), print, |footer| {
-            literal(footer) == Some(printed(print)) && !(is_total && footer.total.is_none())
-        })
+        self.clean_frames(
+            &self.clean_names(print, all, names, false),
+            print,
+            |footer| {
+                literal(footer) == Some(printed(print)) && !(is_total && footer.total.is_none())
+            },
+        )
+    }
+
+    /// Os nomes desta impressão, sem os quadros que trazem também o de outra carta, nem os que
+    /// trazem o rodapé noutro idioma: são duas cartas à vista.
+    fn clean_names(
+        &self,
+        print: &Print,
+        all: &[Print],
+        names: &NameBook,
+        is_exact: bool,
+    ) -> BTreeMap<&String, BTreeSet<u64>> {
+        let mut found = self.names_of(print, all, names, is_exact);
+        for (key, frames) in &mut found {
+            let foreign = self.frames(|footer| {
+                let lang = footer.lang.filter(|_| footer.set.literal.is_some());
+                lang.is_some_and(|lang| !names.is_spoken_in(print.card, key, lang))
+            });
+            frames.retain(|seq| !foreign.contains(seq) && !self.crowded.contains_key(seq));
+        }
+        found
     }
 
     fn clean_frames(
@@ -42,9 +66,10 @@ impl CardReading {
         is_its: impl Fn(&FooterReading) -> bool,
     ) -> usize {
         let mut noise = self.denials(print);
+        noise.extend(&self.denying);
         noise.extend(self.frames(|footer| {
             let totals = footer.total.zip(print.printed_total);
-            totals.is_some_and(|(read, printed)| read != printed)
+            totals.is_some_and(|(read, printed)| read != printed) || is_foreign(footer, print)
         }));
         let read = self.frames(|footer| !is_token(footer) && is_its(footer));
         let is_clean = |seq: &&u64| read.contains(seq) && !noise.contains(seq);
@@ -53,9 +78,22 @@ impl CardReading {
         times.max().unwrap_or(0)
     }
 
+    /// Dois quadros leram o código e o número desta impressão com o mesmo idioma, que ela não tem?
+    /// Pode ser uma que o índice não tem.
+    pub(super) fn is_foreign_twice(&self, print: &Print) -> bool {
+        let mut langs: BTreeMap<&str, BTreeSet<u64>> = BTreeMap::new();
+        for (footer, frames) in &self.footers {
+            let is_its = literal(footer) == Some(printed(print)) && !is_token(footer);
+            if let (true, Some(lang)) = (is_its && is_foreign(footer, print), footer.lang) {
+                langs.entry(lang).or_default().extend(frames);
+            }
+        }
+        langs.values().any(|frames| frames.len() >= FRAMES)
+    }
+
     /// O nome exato, o mesmo, é desta impressão em dois quadros?
     pub(super) fn has_exact_name(&self, print: &Print, all: &[Print], names: &NameBook) -> bool {
-        let names = self.names_of(print, all, names, true);
+        let names = self.clean_names(print, all, names, true);
         names.values().any(|frames| frames.len() >= FRAMES)
     }
 
@@ -65,7 +103,7 @@ impl CardReading {
         card: CardNo,
         index: &dyn ScanIndex,
     ) -> Result<bool, StoreError> {
-        let mut noise: BTreeSet<u64> = BTreeSet::new();
+        let mut noise: BTreeSet<u64> = self.crowded.keys().copied().collect();
         for ((set, number), frames) in &self.literal {
             let prints = index.at(set, number)?;
             if !prints.iter().any(|print| print.card == card) {
@@ -105,7 +143,10 @@ impl CardReading {
             return Ok(false);
         }
         let all = index.printings(card)?;
-        own.retain(|print| self.proofs_by_code(print, &all, index.names()) >= FRAMES);
+        own.retain(|print| {
+            self.proofs_by_code(print, &all, index.names()) >= FRAMES
+                && !self.is_foreign_twice(print)
+        });
         for whole in wholes {
             if own.is_empty() {
                 break;

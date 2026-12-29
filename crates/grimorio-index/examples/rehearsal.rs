@@ -572,6 +572,7 @@ fn frame(seq: u64, (name, crops): &Shot) -> FrameText {
         at_ms: 1_000 + 200 * seq,
         name: vec![line(name, 0.05)],
         footers: crops.iter().map(crop).collect(),
+        only_denies: false,
     }
 }
 

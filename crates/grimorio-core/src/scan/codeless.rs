@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::proof::FRAMES;
 use super::{
     Answer, CardNo, CardReading, FooterReading, Limits, List, Outcome, Print, PrintKind, ScanIndex,
-    Why, disagreement, fits, is_near_number, is_token,
+    Why, disagreement, fits, footer::is_date, is_foreign, is_near_number, is_token,
 };
 use crate::csv::CardFinish;
 use crate::storage::StoreError;
@@ -18,7 +18,7 @@ use crate::storage::StoreError;
 const FIRST_CODE: &str = "2014-07-18";
 /// Com índice mais velho, a carta de uma impressão só já pode ter outra. Das impressões lançadas
 /// em 90 dias, 9% são de cartas que só tinham uma.
-const OLDEST_DAYS: i64 = 30;
+const OLDEST_DAYS: i64 = 14;
 
 /// `None` se o que se leu não basta: as outras regras respondem.
 pub(super) fn answer(
@@ -37,6 +37,15 @@ pub(super) fn answer(
         return Ok(None);
     }
     let all = index.printings(card)?;
+    let rivals = reading.rivals(index, limits)?;
+    if !rivals.is_empty() {
+        let is_read = |print: &&Print| {
+            let mut footers = reading.footers.iter();
+            footers.any(|(footer, _)| footer.number.literal.as_ref() == Some(&print.printed_number))
+        };
+        let print = all.iter().find(is_read).or(all.first());
+        return Ok(print.map(|print| ask(limits, Why::SeveralCards, print, &rivals, &all)));
+    }
     let by_number = by_number(reading, index, limits, &all);
     let is_waiting = |answer: &Answer| answer.why == Why::NeedsAnotherFrame;
     if by_number.as_ref().is_some_and(|answer| !is_waiting(answer)) {
@@ -66,7 +75,9 @@ fn by_number(
             read.entry(key).or_default().extend(frames);
         }
     }
-    let ((number, total), frames) = read.into_iter().max_by_key(|(_, frames)| frames.len())?;
+    let ((number, total), frames) = read
+        .into_iter()
+        .max_by_key(|(_, frames)| frames.difference(&reading.denying).count())?;
 
     let is_possible = |print: &&Print| {
         if has_unknown_footer(print) {
@@ -94,14 +105,10 @@ fn by_number(
         return None;
     }
 
-    // O total igual não separa a vizinha: há nove edições de 350. A promo prometida de fora não
-    // está na pilha para ser mal lida.
-    let is_beside = |other: &&Print| {
-        is_near_number(print, other)
-            && other.printed_total.is_none_or(|other| other == total)
-            && !(limits.no_promos && other.kind != PrintKind::Regular)
-    };
-    let near: Vec<_> = all.iter().filter(is_beside).cloned().collect();
+    let near = all.iter().filter(|other| {
+        has_near_total(print, other, limits) && other.printed_number != print.printed_number
+    });
+    let near: Vec<_> = near.cloned().collect();
     if !near.is_empty() {
         return Some(ask(limits, Why::NearPrinting, print, &near, all));
     }
@@ -138,6 +145,16 @@ fn by_number(
     let is_twin = |other: &&Print| has_unknown_footer(other) || other.printed_number == *number;
     let by_choice = all.iter().filter(is_twin).count() > 1;
     Some(enter(print, Why::NumberAndName, true, by_choice))
+}
+
+/// Pelo número e pelo total a outra se confunde com esta? O total igual não separa a vizinha: há
+/// nove edições de 350. A promo prometida de fora não está na pilha para ser mal lida.
+pub(super) fn has_near_total(print: &Print, other: &Print, limits: &Limits) -> bool {
+    let is_same = print.printed_number == other.printed_number;
+    let totals = other.printed_total.zip(print.printed_total);
+    (is_near_number(print, other) || (is_same && print.printed_set != other.printed_set))
+        && totals.is_none_or(|(other, own)| other == own)
+        && !(limits.no_promos && other.kind != PrintKind::Regular)
 }
 
 /// O rodapé dela é de outra, e o índice não sabe de qual: a reimpressão sem número de origem e a
@@ -208,6 +225,7 @@ fn only_printing(
         is_its(&footer.set, &print.printed_set)
             && is_its(&footer.number, &print.printed_number)
             && (footer.total.is_none() || footer.total == print.printed_total)
+            && !is_foreign(footer, print)
     };
     let has_set = reading
         .footers
@@ -216,7 +234,10 @@ fn only_printing(
     let is_own = |(footer, _): &(FooterReading, Vec<u64>)| {
         let total = print.printed_total.map(|total| total.to_string());
         let number = footer.number.literal.as_ref();
-        number == Some(&print.printed_number) || number == total.as_ref()
+        // O ano impresso não é o número de outra.
+        number == Some(&print.printed_number)
+            || number == total.as_ref()
+            || number.is_some_and(|number| is_date(number))
     };
     let is_denied = (reading.has_code_line && !has_set)
         || reading.has_strange_code
