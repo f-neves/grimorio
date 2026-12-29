@@ -142,10 +142,18 @@ await prove(out, {
     back();
     await until('a câmera ficou aberta', () => !holds());
     if (!pid()) throw new Error('o aplicativo fechou');
-    // O que a câmera já tinha mandado à tela de medida pode cair na página seguinte antes de o Tauri
-    // existir nela. É só desta tela, que troca de página: na do aplicativo, sair não recarrega.
+    // A página seguinte abre e lê o banco.
+    await until('a página seguinte não ficou pronta', async () => (await device.path()) !== '/medida.html' && (await device.isReady()));
+    await click('a aba Coleção', `document.querySelector('.tabs a[href="/colecao"]')`);
+    await until('a Coleção não leu o banco', async () => (await device.path()) === '/colecao' && (await device.isReady()));
     await sleep(1_000);
-    const late = consoleErrors.filter((error) => !error.includes("reading 'runCallback'"));
-    consoleErrors.splice(0, consoleErrors.length, ...late);
+    // O que a câmera já tinha mandado à tela de medida pode cair nesta página antes de o Tauri existir
+    // nela. Conferido acima que ela funciona, só este erro, inteiro, se aceita. Vale só para a tela de
+    // medida, que troca de página: na do aplicativo, sair não recarrega.
+    const isLate = (error) => error.includes("Cannot read properties of undefined (reading 'runCallback')");
+    const others = consoleErrors.filter((error) => !isLate(error));
+    const count = consoleErrors.length - others.length;
+    consoleErrors.splice(0, consoleErrors.length, ...others);
+    return `${count} mensagens da câmera chegaram depois da troca de página`;
   },
 });
