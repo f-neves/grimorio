@@ -314,9 +314,12 @@ const CASES = {
     const editions = ['146', '149'].map((number) => print('Shock', number));
     const t = await open({ storage: { 'leitor-edicoes': JSON.stringify(editions), 'busca-erro': 'Offline' } });
     await t.start();
-    // A que não se leu.
+    // A que não se leu. Os botões dela também cabem na fila dos quatro.
+    const row = await t.place(`document.querySelector('.scan-acts')`);
     await t.read({ leu: 1, decisao: decision('NoAnswer') });
-    await t.tap('Buscar pelo nome');
+    await t.until('o botão', `botao('Buscar nome')`);
+    same('a fila', await t.place(`document.querySelector('.scan-acts')`), row);
+    await t.tap('Buscar nome');
     await t.type('zzz');
     await t.says('Não achei nenhuma carta com esse nome.', '.scan-question p');
     await t.until('tentar de novo', `botao('Tentar de novo')`);
@@ -355,7 +358,7 @@ const CASES = {
     await t.read({ leu: 4, decisao: decision('NoAnswer') });
     await sleep(SETTLED);
     await t.quick(`document.querySelector('.scan-count')`);
-    await t.tap('Buscar pelo nome');
+    await t.tap('Buscar nome');
     await t.title('Que carta é?');
     same('a busca começa vazia', await t.run(`document.querySelector('.scan-hunt input').value`), '');
   },
@@ -1150,7 +1153,7 @@ const CASES = {
     const t = await open({ storage: { 'leitor-edicoes': JSON.stringify([print('Shock', '156', { langs })]) } });
     await t.start();
     await t.read({ leu: 1, decisao: decision('NoAnswer', { lang: LANG, maybe_foil: true }) });
-    await t.tap('Buscar pelo nome');
+    await t.tap('Buscar nome');
     await t.type('shock');
     await t.pickFound('Shock');
     await t.until('a edição', `document.querySelectorAll('.scan-option').length === 1`);
@@ -1205,7 +1208,7 @@ const CASES = {
     await t.tap('É a mesma');
     // Pela busca.
     await t.read({ leu: 3, decisao: decision('NoAnswer') });
-    await t.tap('Buscar pelo nome');
+    await t.tap('Buscar nome');
     await t.type('shock');
     await t.read({ leu: 3, decisao: enter('Coruja do Lago', '12') });
     await t.title('Coruja do Lago mudou');

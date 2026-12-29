@@ -1072,17 +1072,7 @@ fn current_card(desk: Desk) -> AnyView {
         })
     };
     let whose = Signal::derive(move || batch.read().current().map(name_of));
-    let button = move |which| steady_button("button outline", offer(which), whose, desk.run());
-    // A que não se leu tem dois botões de nome comprido, e precisa do lugar.
-    let has_fourth = Memo::new(move |_| {
-        let batch = batch.read();
-        let current = batch.current();
-        current.is_none_or(|entry| entry.state != Some(CardState::Unread))
-    });
-    Effect::new(move |_| {
-        has_fourth.track();
-        moved();
-    });
+    let button = |which| steady_button("button outline", offer(which), whose, desk.run());
     view! {
         <div class="scan-card">
             <h2 class="scan-title" tabindex="-1">
@@ -1093,7 +1083,7 @@ fn current_card(desk: Desk) -> AnyView {
             </p>
         </div>
         <div class="scan-acts">
-            {button(0)} {button(1)} {button(2)} {move || has_fourth.get().then(|| button(3))}
+            {button(0)} {button(1)} {button(2)} {button(3)}
         </div>
     }
     .into_any()

@@ -64,7 +64,7 @@ impl Act {
             Self::Load => "Tentar de novo",
             Self::OpenList => "Leva",
             Self::OpenTerms => "Escolher o local",
-            Self::Hunt => "Buscar pelo nome",
+            Self::Hunt => "Buscar nome",
             Self::Named(_) => "Esta carta",
             Self::Finish => "Terminar a leva",
             Self::Close => "Fechar esta leva",

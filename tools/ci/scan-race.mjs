@@ -182,6 +182,18 @@ async function race(browser, origin, seed) {
     return picks.at(-1)?.[2] ?? from.pick;
   };
 
+  /** A marca de proxy que a pessoa pôs, ou tirou, por último. Sem toque nela, não se sabe por aqui. */
+  const marked = (seen, no) => {
+    const from = known.get(no) ?? { at: before.acts };
+    let { proxy } = from;
+    for (const [one, act] of seen.acts.slice(from.at)) {
+      if (one !== no) continue;
+      if (act.startsWith('Proxy')) proxy = act === 'Proxy(true)';
+      else if (act === 'LeaveIt') proxy = undefined;
+    }
+    return proxy;
+  };
+
   /** De quais a pessoa disse que esta é outra cópia, só pelos toques. O número de uma leitura que se
    * perdeu passou para outra carta, e o que se disse antes não vale para ela. */
   const compared = (seen, no) => seen.acts.flatMap(([one, act, others], at) => {
@@ -289,7 +301,7 @@ async function race(browser, origin, seed) {
 
   /** Daqui em diante, isto é o que se sabe de cada carta. */
   const settleCard = (seen, { no, card }) => known.set(no, {
-    at: seen.acts.length, copies: isAsk(card.state) || card.state === 'Unread' ? 1 : card.copies, isOut: !!(card.state.Out || card.state.Same), pick: picked(card),
+    at: seen.acts.length, copies: isAsk(card.state) || card.state === 'Unread' ? 1 : card.copies, isOut: !!(card.state.Out || card.state.Same), pick: picked(card), proxy: card.state.In?.proxy,
     edition: picked(card)?.[0] ?? (card.state.Ask?.asked === 'Finish' && card.state.Ask.prints.length === 1 ? key(card.state.Ask.prints[0]) : undefined),
   });
   /** Só das que podiam estar por gravar: das outras, vale o que se respondeu. */
@@ -329,9 +341,12 @@ async function race(browser, origin, seed) {
       same(`o idioma da ${no}`, entered.lang, lang);
       if (key(entered.print) !== read.key && !acts(no, 'Pick')) throw new Error(`a edição da ${no} mudou sem ninguém escolher`);
       // A faixa dizia para onde ela ia quando passou, e corrigir não muda isso.
-      const words = [PLACES[entered.location] ?? 'sem local', CODES[entered.condition], entered.proxy ? 'proxies' : ''].filter(Boolean).join(' · ');
-      const terms = read.strips.map((strip) => strip.split(' · ').filter((part) => !/^comum/.test(part)).join(' · '));
+      const words = [PLACES[entered.location] ?? 'sem local', CODES[entered.condition]].filter(Boolean).join(' · ');
+      const terms = read.strips.map((strip) => strip.split(' · ').filter((part) => !/^(comum|proxies$)/.test(part)).join(' · '));
       if (!terms.includes(words)) throw new Error(`a ${no} entrou em "${words}", e a faixa dizia "${read.strips.join('" ou "')}"`);
+      // A marca de proxy é a da faixa, ou uma que a pessoa pôs só nela.
+      const isProxy = [...read.strips.map((strip) => strip.endsWith('proxies')), ...['true', 'false'].filter((to) => acts(no, `Proxy(${to})`)).map((to) => to === 'true')];
+      if (!isProxy.includes(entered.proxy)) throw new Error(`a ${no} entrou com a marca de proxy em ${entered.proxy}, sem ninguém dizer`);
       const isMixed = read.strips.every((strip) => strip.includes('comum ou foil'));
       const isAsked = entered.finish !== 'Nonfoil' || isMixed || (read.maybeFoil && !read.isEarly);
       if (isAsked && !acts(no, 'PickFinish')) throw new Error(`o acabamento da ${no} entrou sem ninguém dizer`);
@@ -370,6 +385,8 @@ async function race(browser, origin, seed) {
         }
         const pick = card.state.In && chosen(seen, no);
         if (pick) same(`a edição, o acabamento e o idioma da ${no}, pela escolha`, [key(card.state.In.print), card.state.In.finish, card.state.In.lang].slice(0, pick.length), pick);
+        const proxy = card.state.In && marked(seen, no);
+        if (proxy !== undefined) same(`a marca de proxy da ${no}, pelo toque`, card.state.In.proxy, proxy);
         same(`as cópias da ${no}, pelas respostas`, card.copies, copies);
         total += copies;
       }
@@ -608,7 +625,7 @@ async function race(browser, origin, seed) {
       if (!(await clear()).running) return;
       for (let turn = 0; turn < 2 && (await look()).running; turn += 1) {
         await pass({ repeat: 1, blank: true });
-        await press('Buscar pelo nome');
+        await press('Buscar nome');
         await search();
         await sleep(SETTLED);
         const finish = one(['Comum', 'Foil']);
