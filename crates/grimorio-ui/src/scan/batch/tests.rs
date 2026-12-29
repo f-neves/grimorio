@@ -149,6 +149,7 @@ fn sending(no: u32) -> bank::Sending {
         seen: None,
         is_auto: false,
         take_anyway: None,
+        as_it_was: false,
     }
 }
 

@@ -21,6 +21,7 @@
 //! - `local-excluido`: `azul` ou `caixa`, o local que não existe mais;
 //! - `banco-linha`: `mexida` ou `sumiu`, o que o banco acha da linha da coleção ao tirar cópias ou
 //!   corrigir, e se a leva aberta já diz que a linha sumiu;
+//! - `linha-proxy`: `sim`, a pessoa marcou na coleção a linha de que as cópias saem agora;
 //! - `leva-ilegivel`: `sim`, o banco não lê a leva aberta, até alguém a fechar;
 //! - `leitor-ensaio`: `sim`, a leva é um ensaio.
 //!
@@ -634,6 +635,7 @@ fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
     check(&ask)?;
     legible()?;
     // Corrigir a de uma leva terminada o banco aceita, mas esta tela não chega a pedir.
+    let is_marked_there = read("linha-proxy").is_some();
     let Some(mut read) = kept().filter(|read| read.batch.id == *id) else {
         return Ok(Kept::Closed);
     };
@@ -666,13 +668,16 @@ fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
     let auto = auto_after(old.as_ref(), &ask);
     let has_written = old.as_ref().map_or(0, |old| old.copies) != ask.copies
         || ask.copies > 0 && old.as_ref().is_some_and(|old| old.entry != ask.entry);
-    // A coleção de mentira não muda por fora: a linha é sempre a que a carta pôs.
+    // A coleção de mentira só muda por fora na marca de proxy.
     let (mut was, told) = old
         .as_ref()
         .map_or_default(|old| old.after(&ask, ask.entry.as_ref()));
     if old.as_ref().is_some_and(|old| old.copies > 0) && ask.copies == 0 {
         was = ask.entry.clone().map(|entry| LineWas {
-            entry,
+            entry: BatchEntry {
+                proxy: entry.proxy || is_marked_there,
+                ..entry
+            },
             for_trade: false,
             tags: Vec::new(),
         });

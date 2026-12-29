@@ -1675,6 +1675,35 @@ const CASES = {
     await t.until('de volta', `linha('Coruja do Lago').textContent.includes('proxy')`);
   },
 
+  async 'a desfeita volta como a linha estava na coleção'(open) {
+    for (const letter of [1, 2]) {
+      const t = await open({ letter, storage: { 'linha-proxy': 'sim', 'banco-espera': '100' } });
+      await t.start();
+      await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+      await t.says('✓ Entrou. ABC 146 · 2009 · comum');
+      await t.tap('Desfazer');
+      await t.says('Desfeita. Não está na coleção. ABC 146 · 2009 · comum · proxy');
+      await shoot(t, `desfeita-${letter}`);
+      if (letter === 1) {
+        await t.reload();
+        await t.start();
+        await t.quick(`document.querySelector('.scan-count')`);
+        await t.until('ao reabrir', `linha('Raposa do Vale')?.textContent.includes('Desfeita. Não está na coleção. ABC 146 · 2009 · comum · proxy')`);
+        // A resposta se perde, e o segundo pedido não soma.
+        for (const [key, value] of [['erro', 'Interrupted'], ['entrou', 'keep'], ['falha', 'keep']]) await t.set(`banco-${key}`, value);
+        await t.tap('Pôr de volta');
+        await t.until('a dúvida', `linha('Raposa do Vale').textContent.includes('Não sei se foi gravada.')`);
+        await t.tap('Tentar');
+        await t.until('de volta', `linha('Raposa do Vale').textContent.includes('✓ Entrou. ABC 146 · 2009 · comum · proxy')`);
+      } else {
+        await t.tap('Pôr de volta');
+        await t.says('✓ Entrou. ABC 146 · 2009 · comum · proxy');
+      }
+      same('uma, e proxy', [(await t.card(1)).copies, (await t.card(1)).state.In.proxy], [1, true]);
+      await shoot(t, `de-volta-${letter}`);
+    }
+  },
+
   async 'a proxy que o leitor reconhece entra marcada, com o motivo'(open) {
     const t = await open();
     await t.start();

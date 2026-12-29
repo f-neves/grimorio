@@ -169,7 +169,8 @@ pub(super) fn told(entry: &Entry, is_here: bool, access: Access) -> String {
         CardState::In(_) if !entry.is_settled() && entry.copies == 0 => "Desfazendo…".to_owned(),
         CardState::In(_) if !entry.is_settled() => "Gravando…".to_owned(),
         CardState::In(entered) => match entry.copies {
-            0 => "Desfeita. Não está na coleção.".to_owned(),
+            // É assim que ela volta.
+            0 => format!("Desfeita. Não está na coleção. {}", detail(entered)),
             1 => format!("✓ Entrou. {}", detail(entered)),
             copies => format!("✓ Entrou. {} · {copies} cópias", detail(entered)),
         },
@@ -645,6 +646,10 @@ impl Desk {
                 }
                 let prints = match &answer {
                     Ok(Kept::Outdated { card: Some(card) }) => {
+                        prints(&stores, std::slice::from_ref(card)).await
+                    }
+                    // Na coleção, a pessoa pode ter dito que é de outra edição.
+                    Ok(Kept::Done { card, .. }) if card.was.is_some() => {
                         prints(&stores, std::slice::from_ref(card)).await
                     }
                     _ => Ok(Vec::new()),
