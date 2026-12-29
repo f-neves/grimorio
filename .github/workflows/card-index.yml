@@ -1,6 +1,6 @@
 # Índice de nomes e de impressões: monta os dois arquivos com os dados de hoje do Scryfall,
-# confere e mede. Não publica nada: o resultado fica como artefato da rodada. O job "Prévia"
-# do ci.yml leva os da última rodada boa do main.
+# confere e mede. Não publica nada: o resultado fica como artefato da rodada. O preview.yml
+# leva os da última rodada boa do main, logo depois dela e a cada publicação do site.
 #
 # Roda uma vez por semana, porque baixa mais de 200 MB, ou à mão. Sem segredo e sem
 # escrita no repositório.
@@ -122,8 +122,8 @@ jobs:
           if-no-files-found: error
           # Quatro semanas seguidas de falha ainda deixam um índice para publicar.
           retention-days: 35
-      # O que está no ar só muda quando algo entra no main. Falta de rede aqui não é defeito
-      # do índice.
+      # O desta rodada só vai ao ar depois dela: aqui aparece a publicação que falhou na semana
+      # passada. Falta de rede não é defeito do índice.
       - name: Idade do que está publicado
         if: github.ref == 'refs/heads/main' && vars.PREVIEW_URL != ''
         run: node tools/preview/age.mjs "$PREVIEW_URL"
