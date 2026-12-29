@@ -36,6 +36,7 @@ async function reads() {
   await until('os quadros não chegam ao leitor', async () => (await frames()) > before + 3, 60_000);
 }
 
+/** De hoje: com um velho, o aplicativo baixaria outro no meio da prova. */
 function index() {
   const file = at('indice.db');
   rmSync(file, { force: true });
@@ -47,12 +48,12 @@ function index() {
     CREATE TABLE names (card INTEGER, is_pt INTEGER, name TEXT);
     CREATE TABLE lang_finishes (set_id INTEGER, number TEXT, lang INTEGER, finishes INTEGER);
     CREATE TABLE titles (set_id INTEGER, number TEXT, name TEXT);
-    INSERT INTO about VALUES ('2026-01-01T00:00:00+00:00');
+    INSERT INTO about VALUES ('${new Date().toISOString()}');
     INSERT INTO cards VALUES (1, 'Carta Inventada', x'00000000000000000000000000000001', 0);
     PRAGMA user_version = 3;`);
   db.close();
   adb('push', file, '/data/local/tmp/indice.db');
-  root(`cp /data/local/tmp/indice.db ${FOLDER}/impressoes.db && chown $(stat -c %u:%g ${FOLDER}) ${FOLDER}/impressoes.db && restorecon ${FOLDER}/impressoes.db`);
+  root(`mkdir -p ${FOLDER}/impressoes && cp /data/local/tmp/indice.db ${FOLDER}/impressoes/prova.db && chown -R $(stat -c %u:%g ${FOLDER}) ${FOLDER}/impressoes && restorecon -R ${FOLDER}/impressoes`);
 }
 
 await prove(out, {
@@ -85,7 +86,7 @@ await prove(out, {
     index();
     await start();
     await measure();
-    await until('o índice não foi achado', () => run(`/Índice de 01.01.2026/.test(document.getElementById('index').textContent)`));
+    await until('o índice não foi achado', () => run(`/Índice de [0-9]/.test(document.getElementById('index').textContent)`));
     await press('start');
     await reads();
     if (!holds()) throw new Error('o Android não vê a câmera aberta (o roteiro não mede nada)');

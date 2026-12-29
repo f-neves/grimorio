@@ -40,8 +40,6 @@ mod shell {
     const FILE: &str = "grimorio.db";
     /// A pasta do índice de nomes, que se baixa de novo se sumir.
     const CARDS: &str = "cartas";
-    /// A do índice de impressões, que a câmera abre.
-    const PRINTS: &str = "impressoes";
     /// Onde o backup do aplicativo antigo fica enquanto é importado.
     const BACKUPS: &str = "backup-que-chega";
 
@@ -180,7 +178,7 @@ mod shell {
         let store = open_file(&folder.join(FILE))?;
         Ok(store
             .with_cards(CardFolder::new(folder.join(CARDS)))
-            .with_prints(PrintFolder::new(folder.join(PRINTS)))
+            .with_prints(PrintFolder::new(folder.join(lens::PRINTS)))
             .with_backups(BackupFolder::new(folder.join(BACKUPS))))
     }
 }

@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
-use grimorio_core::scan::Limits;
+use grimorio_core::scan::{Limits, ScanIndex};
 use grimorio_frame::set_eye;
-use grimorio_store::PrintFile;
+use grimorio_store::{PrintFile, PrintFolder};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeBody, InvokeMessage, InvokeResolver, JavaScriptChannelId};
@@ -22,8 +22,10 @@ use crate::eye::{Camera, Fallible, Tools};
 use crate::heard::Heard;
 use crate::sight::{Eyes, letters};
 
-/// O índice de impressões. Por enquanto a pessoa o põe à mão, pela tela de medida.
-const PRINTS: &str = "impressoes.db";
+/// A pasta do índice de impressões, a mesma do banco.
+pub(crate) const PRINTS: &str = "impressoes";
+/// O nome, nela, do que a pessoa põe à mão pela tela de medida. Vale o mais novo da pasta.
+const OWN: &str = "posto-a-mao.db";
 /// O que acabou de chegar, ainda sem conferir.
 const ARRIVING: &str = "impressoes.novo";
 
@@ -274,22 +276,30 @@ impl Hands {
         Ok(status)
     }
 
+    fn prints(&self) -> PrintFolder {
+        PrintFolder::new(self.folder.join(PRINTS))
+    }
+
     /// De quando é o índice que está no aparelho. Nada se não há um que se leia.
     fn index_date(&self) -> Option<String> {
-        index_date(&self.folder.join(PRINTS))
+        let index = self.prints().open().ok()??;
+        Some(index.updated_at().to_owned())
     }
 
     /// Troca o índice pelo arquivo que a pessoa escolher, se ele for um índice. Devolve a data do
     /// que ficou.
     fn pick(&self) -> Fallible<Option<String>> {
-        let (new, own) = (self.folder.join(ARRIVING), self.folder.join(PRINTS));
+        let new = self.folder.join(ARRIVING);
         if self.kotlin::<bool>("pick", Pick { to: &new })? {
-            if index_date(&new).is_none() {
+            if PrintFile::open(&new).is_err() {
                 let _ = fs::remove_file(&new);
                 return Err("Este arquivo não é o índice da câmera, ou é de outra versão.".into());
             }
             self.camera.forget();
-            fs::rename(&new, &own).map_err(|_| "Não deu para guardar o índice.")?;
+            let prints = self.folder.join(PRINTS);
+            fs::create_dir_all(&prints)
+                .and_then(|()| fs::rename(&new, prints.join(OWN)))
+                .map_err(|_| "Não deu para guardar o índice.")?;
         }
         Ok(self.index_date())
     }
@@ -308,17 +318,12 @@ impl Hands {
     }
 }
 
-fn index_date(file: &Path) -> Option<String> {
-    use grimorio_core::scan::ScanIndex;
-
-    let index = PrintFile::open(file).ok()?;
-    Some(index.updated_at().to_owned())
-}
-
 /// Abre o índice e as redes.
 fn load(kotlin: &PluginHandle<Wry>, folder: &Path) -> Fallible<Tools<Eyes>> {
-    let index = PrintFile::open(&folder.join(PRINTS))
-        .map_err(|_| "Falta o índice de cartas da câmera neste aparelho.")?;
+    let index = PrintFolder::new(folder.join(PRINTS))
+        .open()
+        .map_err(|_| "O índice de cartas da câmera não abriu.")?
+        .ok_or("Falta o índice de cartas da câmera neste aparelho.")?;
     let models: Models = ask(kotlin, "models", ())?;
     let mut apk = File::open(&models.apk).map_err(|_| UNREAD)?;
     let finder = piece(&mut apk, &models.achar)?;
