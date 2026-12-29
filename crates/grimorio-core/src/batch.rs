@@ -101,22 +101,32 @@ pub enum AskWhat {
 }
 
 /// Em que ponto está a pergunta da carta, para a tela a refazer ao retomar a leva. Muda com as
-/// respostas. Só a [`BatchStep::Ask`] e a [`BatchStep::Twin`] a têm.
+/// respostas. Têm-na a [`BatchStep::Ask`], a [`BatchStep::Twin`] e a [`BatchStep::Same`], em que
+/// guarda como a carta estava, para o caso de "é a mesma" voltar a ser pergunta.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatchAsking {
-    /// `None` na [`BatchStep::Twin`], em que o passo já diz.
+    /// `None` se só falta saber se é outra cópia.
     #[serde(default)]
     pub what: Option<AskWhat>,
     /// O acabamento que a pessoa já disse, quando ainda faltam as cópias.
     #[serde(default)]
     pub finish: Option<CardFinish>,
-    /// Quantas vezes a carta passou de novo e ainda não se contou.
-    #[serde(default)]
-    pub repeats: u32,
+}
+
+/// A outra leitura da leva que a pessoa disse ser esta carta.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchSame {
+    pub no: u32,
+    /// O nome da outra quando a pessoa respondeu. Ela pode ter sido corrigida depois.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A impressão da outra naquela hora: edição e número no Scryfall.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print: Option<(String, String)>,
 }
 
 /// O que o leitor disse da carta. Fica gravado como veio, para a conta dos erros dele. Fora
-/// `defaults` e `asking`, que quem os põe é a tela.
+/// `defaults` e os que vêm depois dele, que quem os põe é a tela.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -143,6 +153,15 @@ pub struct BatchReading {
     pub defaults: Option<BatchDefaults>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asking: Option<BatchAsking>,
+    /// As leituras da leva de que a pessoa já disse que esta é outra cópia.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub against: Vec<u32>,
+    /// A primeira leitura da leva desde que a câmera ficou vazia.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unbroken_from: Option<u32>,
+    /// Só com [`BatchStep::Same`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<BatchSame>,
 }
 
 impl BatchReading {
@@ -165,6 +184,9 @@ impl BatchReading {
             has_more,
             defaults: None,
             asking: None,
+            against: Vec::new(),
+            unbroken_from: None,
+            same_as: None,
         }
     }
 }
@@ -285,7 +307,7 @@ pub trait BatchStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{AskWhat, BatchAsking, BatchDefaults, BatchReading, BatchStep};
+    use super::{AskWhat, BatchAsking, BatchDefaults, BatchReading, BatchSame, BatchStep};
     use crate::csv::CardFinish;
     use crate::scan::{Decision, Outcome, ReadLang, Why};
 
@@ -321,13 +343,15 @@ mod tests {
         assert!(serde_json::from_str::<BatchReading>(old).is_ok());
     }
 
-    /// Texto que a primeira versão da leva gravou, de antes de `defaults` e `asking`. Ele também
+    /// Texto que a primeira versão da leva gravou, de antes dos campos da tela. Ele também
     /// volta ao banco igual, e a carta não parece mudada.
     #[test]
     fn a_reading_of_the_first_version() {
         let old = r#"{"why":"TwinPrintings","by_choice":false,"lang":"en","maybe_foil":true,"maybe_token":false,"options":[["neo","10"],["pneo","10p"]],"has_more":true}"#;
         let reading: BatchReading = serde_json::from_str(old).unwrap();
         assert_eq!((&reading.defaults, &reading.asking), (&None, &None));
+        assert!(reading.against.is_empty() && reading.same_as.is_none());
+        assert_eq!(reading.unbroken_from, None);
         assert_eq!(reading.options.len(), 2);
         assert_eq!(serde_json::to_string(&reading).unwrap(), old);
     }
@@ -342,7 +366,13 @@ mod tests {
             asking: Some(BatchAsking {
                 what: Some(AskWhat::Finish),
                 finish: Some(CardFinish::Foil),
-                repeats: 2,
+            }),
+            against: vec![3, 5],
+            unbroken_from: Some(2),
+            same_as: Some(BatchSame {
+                no: 4,
+                name: None,
+                print: None,
             }),
             ..BatchReading::default()
         };
@@ -353,6 +383,13 @@ mod tests {
         );
         // O nome gravado não muda depois de publicado.
         assert!(text.contains(r#""what":"Finish""#), "{text}");
+        assert!(text.contains(r#""same_as":{"no":4}"#), "{text}");
+        // A versão anterior gravava também quantas vezes a carta passou.
+        let old = r#"{"what":"Finish","finish":"Foil","repeats":2}"#;
+        assert_eq!(
+            Some(serde_json::from_str::<BatchAsking>(old).unwrap()),
+            reading.asking
+        );
         assert_eq!(
             serde_json::from_str::<BatchAsking>("{}").unwrap(),
             BatchAsking::default()
