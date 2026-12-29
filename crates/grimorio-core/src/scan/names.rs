@@ -170,6 +170,24 @@ impl NameBook {
         })
     }
 
+    /// O texto sem o custo que veio grudado no fim: "Quiet Harbor 3". Só se ele inteiro não é nome
+    /// nem pedaço do nome de carta nenhuma, e sem o custo é nome: "Pain 10" pode ser "Pain 101".
+    pub(super) fn without_cost<'a>(&self, text: &'a str) -> &'a str {
+        let Some((name, cost)) = text.trim_end().rsplit_once(char::is_whitespace) else {
+            return text;
+        };
+        let is_cost = cost.len() <= 2 && cost.bytes().all(|b| b.is_ascii_digit());
+        if !is_cost || !self.by_key.contains_key(&name_key(name)) {
+            return text;
+        }
+        let whole = name_key(text);
+        if self.by_key.contains_key(&whole) || !self.wholes(&whole).is_empty() {
+            text
+        } else {
+            name
+        }
+    }
+
     pub fn find(&self, text: &str) -> NameMatch {
         let key = name_key(text);
         let letters: Vec<_> = key.chars().collect();
@@ -367,6 +385,52 @@ mod tests {
             let found = book.find(text);
             assert_eq!(found.short, short, "{text}");
             assert!(found.exact.is_empty() && found.near.is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_cost_is_not_the_name() {
+        let book = NameBook::new([
+            ("Forest", CardNo(1), "en"),
+            ("Forest 2", CardNo(2), "en"),
+            ("Harm 101", CardNo(3), "en"),
+            ("Harm", CardNo(4), "en"),
+            ("Vault 13: The Way Out", CardNo(5), "en"),
+            ("Vault", CardNo(6), "en"),
+            ("Harbor", CardNo(7), "en"),
+            ("Porto Calmo", CardNo(7), "pt"),
+            ("Setor 7", CardNo(8), "pt"),
+            ("Setor", CardNo(9), "pt"),
+        ]);
+        for (text, name) in [
+            ("Harbor 3", "Harbor"),
+            ("PORTO CALMO 12 ", "PORTO CALMO"),
+            ("Harm 101 3", "Harm 101"),
+            ("Setor 7 4", "Setor 7"),
+            // Os dois ainda se parecem com o nome maior, e perguntam por ele.
+            ("Forest 3", "Forest"),
+            ("Setor 5", "Setor"),
+        ] {
+            assert_eq!(book.without_cost(text), name, "{text}");
+        }
+        for text in [
+            "Forest 2",
+            "Harm 101",
+            "Setor 7",
+            // O começo de "Harm 101" e o de "Vault 13: The Way Out".
+            "Harm 1",
+            "Harm 10",
+            "Vault 1",
+            "Vault 13",
+            "Harbor 123",
+            "Harbor3",
+            "Harbor X",
+            "Harbor ",
+            "Harbar 3",
+            "3",
+            "",
+        ] {
+            assert_eq!(book.without_cost(text), text);
         }
     }
 

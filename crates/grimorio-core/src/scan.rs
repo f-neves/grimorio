@@ -535,7 +535,10 @@ impl CardReading {
         }
         if frame.only_denies {
             let exact = frame.name.iter();
-            let exact = exact.map(|line| index.names().find(&line.text).exact);
+            let exact = exact.map(|line| {
+                let names = index.names();
+                names.find(names.without_cost(&line.text)).exact
+            });
             self.doubts.push(Doubt {
                 seq: frame.seq,
                 exact: exact.filter(|cards| !cards.is_empty()).collect(),
@@ -545,12 +548,13 @@ impl CardReading {
         }
         let (mut exact, mut near) = (BTreeSet::<CardNo>::new(), BTreeSet::new());
         for line in &frame.name {
-            let found = index.names().find(&line.text);
+            let read = index.names().without_cost(&line.text);
+            let found = index.names().find(read);
             if found.exact.is_empty() {
                 near.extend(found.near.keys().chain(&found.short).copied());
             }
             exact.extend(&found.exact);
-            let text = name_key(&line.text);
+            let text = name_key(read);
             let is_like_any = !found.exact.is_empty()
                 || !found.near.is_empty()
                 || !found.short.is_empty()

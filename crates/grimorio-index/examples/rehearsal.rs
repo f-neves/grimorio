@@ -186,11 +186,19 @@ enum Damage {
     LongTwoChanged,
     LongLost,
     LongAdded,
+    NameCost,
+    NameCostOnly,
+    NameCut,
+    NameCutCost,
+    NumberedCost,
+    NumberedCut,
+    NumberedLost,
+    NumberedChanged,
 }
 
 use Damage as D;
 
-const DAMAGES: [(Damage, &str); 55] = [
+const DAMAGES: [(Damage, &str); 63] = [
     (D::None, "nenhum"),
     (D::NumberChanged, "número: um sinal trocado"),
     (D::NumberLost, "número: um sinal perdido"),
@@ -288,6 +296,29 @@ const DAMAGES: [(Damage, &str); 55] = [
     ),
     (D::LongLost, "quatro algarismos sozinhos: um perdido"),
     (D::LongAdded, "três algarismos sozinhos: um a mais"),
+    (D::NameCost, "custo grudado no nome"),
+    (D::NameCostOnly, "custo grudado no nome, sem rodapé"),
+    (D::NameCut, "nome sem as últimas palavras, sem rodapé"),
+    (
+        D::NameCutCost,
+        "nome sem as últimas palavras e com o custo, sem rodapé",
+    ),
+    (
+        D::NumberedCost,
+        "nome que acaba em número, com o custo, sem rodapé",
+    ),
+    (
+        D::NumberedCut,
+        "nome que acaba em número, sem o número nem rodapé",
+    ),
+    (
+        D::NumberedLost,
+        "nome que acaba em número, com um algarismo perdido, sem rodapé",
+    ),
+    (
+        D::NumberedChanged,
+        "nome que acaba em número, com um algarismo trocado, sem rodapé",
+    ),
 ];
 
 /// O que está na câmera.
@@ -578,6 +609,39 @@ fn shots(
             };
             lines(vec![right.lines()[1].clone(), number])
         }
+        D::NameCost => {
+            let name = format!("{} {}", right.name, dice.below(9) + 1);
+            vec![(name, vec![right.lines()])]
+        }
+        _ => vec![(name_damaged(&right.name, damage, dice)?, Vec::new())],
+    })
+}
+
+/// O nome com o custo grudado, cortado, ou com o número do fim estragado.
+fn name_damaged(name: &str, damage: Damage, dice: &mut Dice) -> Option<String> {
+    let cost = dice.below(9) + 1;
+    if matches!(damage, D::NameCut | D::NameCutCost) {
+        let words: Vec<_> = name.split(' ').collect();
+        let gone = words.len().checked_sub(1).filter(|most| *most > 0)?;
+        let left = words[..=dice.below(gone)].join(" ");
+        return Some(if damage == D::NameCut {
+            left
+        } else {
+            format!("{left} {cost}")
+        });
+    }
+    if damage == D::NameCostOnly {
+        return Some(format!("{name} {cost}"));
+    }
+    let (start, number) = name.rsplit_once(' ')?;
+    if !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(match damage {
+        D::NumberedCost => format!("{name} {cost}"),
+        D::NumberedCut => start.to_owned(),
+        D::NumberedLost => format!("{start} {}", lost(number, dice)),
+        _ => format!("{start} {}", changed(number, DIGITS, dice)),
     })
 }
 

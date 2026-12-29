@@ -436,6 +436,34 @@ fn art_only_suggests() {
     assert_eq!(prints(&decision), ["soa 71"]);
 }
 
+/// O custo que veio na linha do nome não o torna parecido.
+#[test]
+fn the_cost_glued_to_the_name_is_dropped() {
+    let by_name = Limits {
+        mode: ScanMode::Name,
+        ..limits()
+    };
+    for (name, footer, limits) in [
+        ("Lantern Keeper 3", "U 0071\nSOA • EN", limits()),
+        ("Guardiã da Lanterna 3", "", by_name.clone()),
+        ("Lantern Keeper 12", "", by_name),
+    ] {
+        let decision = decide_with(&[(name, footer)], &limits, &[]);
+        assert!(has_entered(&decision), "{name}: {decision:?}");
+        assert_eq!(decision.name_distance, Some(0), "{name}");
+    }
+    // No quadro que só desmente, o nome de outra carta também conta com o custo.
+    let index = index();
+    let mut reading = reading_of(&index, &[("Lantern Keeper", "U 0071\nSOA • EN")]);
+    let doubt = FrameText {
+        only_denies: true,
+        ..frame(2, "Quiet Harbor 2", "")
+    };
+    reading.push(&doubt, &index);
+    let decision = reading.decide(at(1_500), &index, &limits(), &[]).unwrap();
+    assert!(!has_entered(&decision), "{decision:?}");
+}
+
 #[test]
 fn a_long_list_is_cut() {
     let decision = decide(&[("Endless Reprint", "")]);
@@ -1762,6 +1790,19 @@ mod parts {
                 has_entered(&read(&index, &[(name, "")], &by_name)),
                 "{name}"
             );
+        }
+    }
+
+    /// Sem o custo, ele continua a ser pedaço dos outros.
+    #[test]
+    fn a_piece_with_the_cost_still_asks() {
+        let index = cut();
+        for name in ["Ember 1", "Brasa 1"] {
+            for limits in ways() {
+                let decision = read(&index, &[(name, ""); 5], &limits);
+                assert!(!has_entered(&decision), "{name}: {decision:?}");
+                assert!(options(&decision).contains(&WARDEN), "{name}");
+            }
         }
     }
 
