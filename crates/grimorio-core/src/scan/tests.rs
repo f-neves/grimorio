@@ -2737,3 +2737,114 @@ fn the_look_goes_to_the_file_and_back() {
     assert_eq!(PrintFrame::Other.code(), 0);
     assert_eq!(PrintBorder::from_code(7), PrintBorder::Other);
 }
+
+/// Os quatro algarismos sozinhos na linha, com a linha do código no mesmo recorte (059).
+mod four_digits_alone {
+    use super::fifth_review::{enters, frames, never_enters};
+    use super::*;
+
+    /// Só a War Hammer, e só na SLD, que não imprime total.
+    fn sld(numbers: &[&str]) -> Fake {
+        with_total(numbers, None)
+    }
+
+    fn with_total(numbers: &[&str], total: Option<u32>) -> Fake {
+        let one = |number: &&str| Print {
+            printed_total: total,
+            ..print(13, "sld", number, 2022)
+        };
+        Fake {
+            names: NameBook::new([("War Hammer", CardNo(13), "en")]),
+            prints: numbers.iter().map(one).collect(),
+            updated_at: "2026-01-01",
+        }
+    }
+
+    /// Três quadros com o mesmo rodapé.
+    fn thrice(footer: &str) -> Vec<FrameText> {
+        frames(&[("War Hammer", footer); 3])
+    }
+
+    #[test]
+    fn they_enter_on_the_second_frame() {
+        let index = sld(&["1101", "77"]);
+        for footer in ["SLD·EN\n1101", "1101\nSLD·EN", "SLD·EN\n1101\n2024"] {
+            let frames = thrice(footer);
+            assert!(!enters(&index, &frames[..1]), "{footer}");
+            assert!(enters(&index, &frames[..2]), "{footer}");
+        }
+        for footer in [
+            "1101",
+            "SLD\n1101",
+            "SLD·EN\n1101\n077",
+            "SLD·EN\n1101\n1102",
+        ] {
+            never_enters(&index, &thrice(footer));
+        }
+        // Outra impressão da carta, lida uma vez, desmente.
+        let mut all = thrice("SLD·EN\n1101");
+        all.push(frame(3, "", "077"));
+        assert!(!enters(&index, &all));
+    }
+
+    #[test]
+    fn a_year_is_never_the_number() {
+        for number in ["1993", "2005", "2024", "2099"] {
+            let index = sld(&[number]);
+            for footer in [
+                format!("SLD·EN\n{number}"),
+                format!("{number}\nSLD·EN"),
+                format!("SLD·EN\n© {number}"),
+                format!("SLD·EN\n{number} Wizards"),
+            ] {
+                never_enters(&index, &thrice(&footer));
+            }
+        }
+    }
+
+    /// Um algarismo trocado, perdido ou a mais, e dois, nos dois sentidos.
+    #[test]
+    fn a_near_number_asks() {
+        for (one, other) in [
+            ("1130", "1190"),
+            ("2540", "254"),
+            ("1101", "110"),
+            ("1101", "101"),
+            ("1358", "1385"),
+            ("7122", "7185"),
+            ("2540", "542"),
+        ] {
+            let index = sld(&[one, other]);
+            for number in [one, other].into_iter().filter(|number| number.len() == 4) {
+                let decision = never_enters(&index, &thrice(&format!("SLD·EN\n{number}")));
+                assert_eq!(decision.why, Why::NearPrinting, "{number}");
+                assert_eq!(prints(&decision).len(), 2, "{number}");
+            }
+        }
+        for near in ["254", "0254"] {
+            never_enters(&sld(&["2540", "254"]), &thrice(&format!("SLD·EN\n{near}")));
+        }
+        // Com a raridade é número com certeza, e só a vizinha de um sinal faz perguntar.
+        assert!(enters(&sld(&["1358", "1385"]), &thrice("R 1358\nSLD·EN")));
+        assert!(enters(&sld(&["1101", "1467"]), &thrice("SLD·EN\n1101")));
+    }
+
+    /// O que sobrou de "123/302", ainda que a carta tenha uma impressão com esse número.
+    #[test]
+    fn a_glued_total_is_not_a_number() {
+        for left in ["3021", "3302", "1233", "2330", "1302"] {
+            let index = with_total(&["123", left], Some(302));
+            for footer in [
+                format!("SLD·EN\n{left}"),
+                format!("{left} R\nSLD·EN"),
+                format!("R {left}\nSLD·EN"),
+                format!("SLD·EN\n{left}R"),
+            ] {
+                never_enters(&index, &thrice(&footer));
+            }
+        }
+        for footer in ["SLD·EN\n123302", "123302 R\nSLD·EN"] {
+            never_enters(&with_total(&["123"], Some(302)), &thrice(footer));
+        }
+    }
+}
