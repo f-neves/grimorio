@@ -17,6 +17,7 @@ mod known;
 mod lines;
 mod names;
 mod owners;
+mod print_folder;
 #[cfg(not(target_arch = "wasm32"))]
 mod prints;
 mod reads;
@@ -32,6 +33,8 @@ pub use arrival::BackupFolder;
 pub use folder::CardFolder;
 use grimorio_core::storage::StoreError;
 #[cfg(not(target_arch = "wasm32"))]
+pub use print_folder::PrintFolder;
+#[cfg(not(target_arch = "wasm32"))]
 pub use prints::PrintFile;
 use rusqlite::{Connection, ErrorCode, Transaction};
 use sha2::{Digest, Sha256};
@@ -43,6 +46,8 @@ pub struct Store {
     cards: Option<cards::Cards>,
     /// Por que a pasta do índice não abriu.
     cards_error: Option<StoreError>,
+    /// O índice de impressões, se há câmera.
+    prints: Option<print_folder::Prints>,
     /// Onde o backup fica enquanto chega, ou por que não há onde.
     backups: Result<BackupFolder, StoreError>,
     /// O backup do aplicativo antigo que está chegando.
@@ -75,6 +80,7 @@ impl Store {
             conn,
             cards: None,
             cards_error: None,
+            prints: None,
             backups: Err(StoreError::Failed("sem pasta para o backup".to_owned())),
             backup: None,
             account: None,

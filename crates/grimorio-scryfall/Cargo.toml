@@ -23,6 +23,8 @@ web-sys = { workspace = true, features = [
     "Performance",
     "ReadableStream",
     "ReadableStreamDefaultReader",
+    "ReferrerPolicy",
+    "RequestCredentials",
     "RequestInit",
     "Response",
     "Window",
@@ -34,6 +36,7 @@ grimorio-core = { workspace = true, features = ["unicode-tables"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test.workspace = true
+web-sys = { workspace = true, features = ["Document"] }
 
 [lints]
 workspace = true

@@ -12,6 +12,7 @@ mod fetch;
 mod index;
 mod list;
 mod missing;
+mod prints;
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -35,6 +36,7 @@ use client::{Client, Failure, encode};
 #[cfg(target_arch = "wasm32")]
 pub use fetch::{Fetch, FetchIndex, keep_index_fresh};
 pub use index::{IndexSite, RefreshError, refresh_index};
+pub use prints::{Missed, PrintKeeper, PrintSite};
 
 /// Espera depois de cada tecla, antes de ir à rede.
 const TYPING: Duration = Duration::from_millis(250);
