@@ -75,8 +75,7 @@ async function screen(browser, origin, deck, { storage = {}, width = 360, height
   const { run, until, send } = tab;
   await send('Runtime.enable');
   await send('Log.enable');
-  await send('Network.enable');
-  await send('Network.setBlockedURLs', { urls: ['*cards.scryfall.io*'] });
+  await tab.drawCards();
   await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: width < 700 });
   await send('Page.navigate', { url: `${origin}/${deck ? `deck/${deck}` : ''}` });
   const t = {
@@ -428,8 +427,8 @@ await withChrome(dist, async (browser, origin) => {
   const errors = [];
   browser.listen((message) => {
     const error = errorIn(message);
-    // As imagens são de fora, e a queda de propósito vai ao console.
-    if (error && !error.includes('cards.scryfall.io') && !error.includes('Não consegui')) errors.push(error);
+    // A queda de propósito vai ao console.
+    if (error && !error.includes('Não consegui')) errors.push(error);
   });
   for (const [name, run] of chosen) {
     errors.length = 0;
