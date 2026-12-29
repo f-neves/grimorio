@@ -46,7 +46,7 @@ fn text(step: &PrintIndexStep) -> String {
         PrintIndexStep::Offered { bytes } => {
             let size = bytes.map(|bytes| format!(" São {} MB.", megabytes(bytes)));
             format!(
-                "É com ele que a câmera reconhece cada carta e cada edição.{} Depois, ele se atualiza sozinho.",
+                "É por ele que a câmera reconhece as cartas.{} Depois ele se atualiza sozinho.",
                 size.unwrap_or_default()
             )
         }
@@ -131,7 +131,7 @@ pub(super) fn catalog(desk: Desk) -> AnyView {
     view! {
         <div class="scan-cannot">
             <h2 class="scan-title" tabindex="-1">
-                "A câmera precisa do catálogo de cartas"
+                "Falta o catálogo de cartas"
             </h2>
             <p>{text}</p>
             <div class="scan-progress">{bar}</div>

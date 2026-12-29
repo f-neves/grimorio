@@ -147,6 +147,7 @@ const CASES = {
     for (const [name, width, height, letter] of [['360', 360, 740, 1], ['390', 390, 844, 1], ['letra-2', 360, 740, 2], ['deitada', 740, 360, 1]]) {
       const t = await open({ width, height, letter, storage: { 'leitor-ensaio': 'sim' } });
       await t.title('Pronto para ler');
+      await t.until('as fontes', `document.fonts.status === 'loaded' && document.fonts.size`);
       const places = async () => [await t.place(VIEW), await t.place(`document.querySelector('.scan-foot button')`), await t.place(`document.querySelector('.scan-count')`)];
       const paused = await places();
       await t.start();

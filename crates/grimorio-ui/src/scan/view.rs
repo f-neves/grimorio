@@ -1376,7 +1376,7 @@ fn reading(desk: Desk) -> AnyView {
 
 /// O aviso de que a leva é só um ensaio, por cima de tudo o que a tela mostrar.
 fn rehearsal(desk: Desk) -> impl IntoView {
-    let text = "Ensaio: nada vai para a sua coleção.";
+    let text = "Ensaio: nada vai à coleção.";
     let is_on = desk.is_rehearsal();
     is_on.then(|| view! { <p class="scan-rehearsal">{text}</p> })
 }

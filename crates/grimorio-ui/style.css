@@ -2656,8 +2656,9 @@ body:has(dialog[open]) .shell-notices {
   padding: var(--space-md);
 }
 
+/* O nome cresce com a letra até onde os botões ainda aparecem. */
 .scan-card h2 {
-  font-size: var(--text-xl);
+  font-size: min(var(--text-xl), 11vw);
   line-height: 1.3;
   overflow-wrap: anywhere;
 }

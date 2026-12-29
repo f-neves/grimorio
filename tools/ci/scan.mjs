@@ -725,7 +725,7 @@ const CASES = {
     const t = await open({ storage: { 'leitor-ensaio': 'sim' } });
     const told = () => t.until('o aviso', `(() => { const one = document.querySelector('.scan-rehearsal')?.getBoundingClientRect();
       const under = document.querySelector('.screen-header').getBoundingClientRect().bottom;
-      return texto('.scan-rehearsal') === 'Ensaio: nada vai para a sua coleção.' && one.top >= under - 1 && one.bottom <= innerHeight; })()`);
+      return texto('.scan-rehearsal') === 'Ensaio: nada vai à coleção.' && one.top >= under - 1 && one.bottom <= innerHeight; })()`);
     await told();
     await t.start();
     await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
@@ -1543,7 +1543,7 @@ const CASES = {
 
   async 'sem o catálogo: o tamanho, o toque, o andamento e a câmera'(open) {
     const t = await open({ letter: 2, storage: { indice: '{"passo":"parado"}' } });
-    await t.title('A câmera precisa do catálogo de cartas');
+    await t.title('Falta o catálogo de cartas');
     await t.says('Vendo se ele já está no aparelho', '.scan-cannot');
     same('nada para tocar', await t.run(`!!botao('Baixar')`), false);
     same('só procura o catálogo', await t.asked(), ['watch']);
@@ -1682,6 +1682,9 @@ const CASES = {
     await t.read({ leu: 1, decisao: doubt('Raposa do Vale', '146', '149') });
     await t.title('Raposa do Vale: qual destas?');
     await sleep(SETTLED);
+    // Pode estar mais abaixo na pergunta: rola-se até ela antes de medir.
+    const reveal = () => t.run(`${mark}.scrollIntoView({ block: 'nearest' })`);
+    await reveal();
     const before = await places();
     await t.quick(mark);
     await t.again(mark);
@@ -1703,6 +1706,7 @@ const CASES = {
     await t.read({ leu: 1, decisao: { ...enter('Coruja do Lago', '12'), maybe_foil: true } });
     await t.says('Qual é a sua?', '.scan-question');
     same('a seguinte não é', await pressed(), 'false');
+    await reveal();
     const finish = await places();
     await t.tap('Proxy');
     same('nada andou', await places(), finish);
