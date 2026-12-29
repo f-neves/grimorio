@@ -80,7 +80,7 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
         let asking = batch.asking()?;
         if let Some(copies) = batch.copies_asked(asking) {
             // A primeira das que se respondem juntas dá o nome à pergunta.
-            let entry = batch.get(copies.seen.first()?.0)?;
+            let entry = batch.get(copies.seen.first()?.no)?;
             return Some(Shown {
                 no: entry.no,
                 name: entry.name.clone(),
@@ -253,18 +253,33 @@ fn again(desk: Desk, no: u64, name: Option<String>, asked: &Copies) -> AnyView {
             "Quantas são outra cópia?",
         )
     };
-    let label = |copies| match copies {
-        1 if times == 1 && *is_inside => Some("É outra cópia".to_owned()),
-        _ if times == 1 => None,
-        0 => Some("Nenhuma".to_owned()),
-        copies => Some(format!("{copies}")),
+    let label = |copies| {
+        let label = match copies {
+            1 if times == 1 && *is_inside => "É outra cópia".to_owned(),
+            _ if times == 1 => Act::Copies(seen.clone(), copies).label().to_owned(),
+            0 => "Nenhuma".to_owned(),
+            copies => format!("{copies}"),
+        };
+        // As que se somaram à mão saem com a leitura.
+        Some(match (asked.taken(copies), copies) {
+            (0 | 1, _) => label,
+            (taken, 0) => format!("{label}: tirar as {taken}"),
+            (taken, _) => format!("{label}, e tirar {taken}"),
+        })
     };
     let counts = copy_counts(times).into_iter();
     let buttons =
         counts.map(|copies| button(desk, no, Act::Copies(seen.clone(), copies), label(copies)));
     let buttons = buttons.collect();
-    let place_note =
-        is_inside.then(|| view! { <p>"Já está na coleção. Se for a mesma carta, eu a tiro."</p> });
+    let place_note = is_inside.then(|| {
+        let note = match asked.taken(0) {
+            0 | 1 => "Já está na coleção. Se for a mesma carta, eu a tiro.".to_owned(),
+            copies => {
+                format!("Já pus {copies} cópias na coleção. Se for a mesma carta, eu as tiro.")
+            }
+        };
+        view! { <p>{note}</p> }
+    });
     // Noutro idioma, costuma ser outra.
     let lang = entered.lang.as_deref().filter(|lang| *lang != ENGLISH);
     let lang = lang.map(|lang| view! { <p>{format!("Esta é em {}.", lang_name(lang))}</p> });

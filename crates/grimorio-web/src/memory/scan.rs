@@ -24,6 +24,7 @@
 //! - `leitor-limites`: o que se pediu a ele no último "Iniciar";
 //! - `leva-gravada`: a leva inteira, que se relê ao recarregar;
 //! - `banco-a-caminho`: os números das cartas com um pedido sem resposta;
+//! - `banco-recusou`: os números das cartas cujo último pedido não foi aceito, ou ficou sem resposta;
 //! - `banco-terminando`: vazio, se nenhum fim de leva espera resposta;
 //! - `banco-abrindo`: vazio, se nenhuma leva aberta espera resposta;
 //! - `banco-permissoes`: de cada pedido com licença para mexer na linha mexida, o número da carta.
@@ -53,12 +54,14 @@ use super::{MemoryAccess, Reflect, planned_failure, read, storage, take, wait};
 const ASKED: &str = "leitor-pedidos";
 const KEPT: &str = "leva-gravada";
 const SENT: &str = "banco-a-caminho";
+const REFUSED: &str = "banco-recusou";
 const OPENING: &str = "banco-abrindo";
 const ENDING: &str = "banco-terminando";
 
 pub(super) fn stores(access: Rc<MemoryAccess>, cards: LoadCards) -> ScanStores {
     // O que estava a caminho morreu com a página de antes.
     write(SENT, "[]");
+    write(REFUSED, "[]");
     write(ENDING, "");
     write(OPENING, "");
     let reader = MemoryReader::default();
@@ -285,9 +288,10 @@ impl BatchKeeper for MemoryKeeper {
         }
         let answer = self.reply("keep", move || Ok(keep(ask)));
         Box::pin(async move {
-            on_the_way(no, true);
+            mark(SENT, no, true);
             let answer = answer.await;
-            on_the_way(no, false);
+            mark(SENT, no, false);
+            mark(REFUSED, no, !matches!(answer, Ok(Kept::Done { .. })));
             answer
         })
     }
@@ -310,15 +314,15 @@ impl BatchKeeper for MemoryKeeper {
     }
 }
 
-/// As cartas com um pedido sem resposta, em `banco-a-caminho`.
-fn on_the_way(no: u64, is_sent: bool) {
-    let list = read(SENT).and_then(|list| from_str(&list).ok());
+/// Põe a carta numa das listas de números, ou a tira.
+fn mark(key: &str, no: u64, is_on: bool) {
+    let list = read(key).and_then(|list| from_str(&list).ok());
     let mut list: Vec<u64> = list.unwrap_or_default();
     list.retain(|one| *one != no);
-    if is_sent {
+    if is_on {
         list.push(no);
     }
-    write(SENT, &to_string(&list).unwrap_or_default());
+    write(key, &to_string(&list).unwrap_or_default());
 }
 
 /// Os locais que não foram excluídos.

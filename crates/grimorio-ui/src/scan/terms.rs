@@ -166,7 +166,7 @@ fn place(desk: Desk, draft: RwSignal<Defaults>) -> impl IntoView {
 /// Guarda os padrões, e fecha se o banco aceitar.
 fn save(desk: Desk, defaults: Defaults, trouble: RwSignal<Option<StoreError>>) {
     trouble.set(None);
-    let Some(id) = desk.batch.try_update(Batch::begin_defaults) else {
+    let Some(id) = desk.batch.try_update(Batch::begin_defaults).flatten() else {
         return;
     };
     let keeper = desk.keeper();
@@ -197,6 +197,10 @@ pub(super) fn terms(desk: Desk) -> AnyView {
     let trouble = RwSignal::new(None::<StoreError>);
     let wrong = Memo::new(move |_| read_set(&set.read()).err());
     let is_saving = Memo::new(move |_| desk.batch.read().is_saving_defaults());
+    // Até se reler a leva, não se sabe o que o banco tem.
+    let is_unsure_of = Memo::new(move |_| desk.batch.read().is_unsure_of_defaults());
+    let is_busy = move || is_saving.get() || is_unsure_of.get();
+    let unsure = "Não sei se gravei. Volte e veja na faixa o que ficou valendo.";
     let said = move || {
         if is_saving.get() {
             return "Gravando…".to_owned();
@@ -206,9 +210,8 @@ pub(super) fn terms(desk: Desk) -> AnyView {
             (Some(StoreError::NotFound), _) => {
                 "Não gravei: esse local acabou de ser excluído. Escolha outro.".to_owned()
             }
-            (Some(error), _) if is_unsure(error) => {
-                "Não sei se gravei. Volte e veja na faixa o que ficou valendo.".to_owned()
-            }
+            (Some(error), _) if is_unsure(error) => unsure.to_owned(),
+            (None, _) if is_unsure_of.get() => unsure.to_owned(),
             (Some(error), _) => format!("Não gravei. {}", desk.access.explain(error)),
             (None, None) => {
                 "Vale para as próximas cartas. As que entraram ficam como estão.".to_owned()
@@ -216,7 +219,7 @@ pub(super) fn terms(desk: Desk) -> AnyView {
         }
     };
     let on_save = move || {
-        if is_saving.get_untracked() {
+        if untrack(is_busy) {
             return;
         }
         if let Ok(set) = set.with_untracked(|set| read_set(set)) {
@@ -276,7 +279,7 @@ pub(super) fn terms(desk: Desk) -> AnyView {
             <button
                 type="button"
                 class="button primary"
-                aria-disabled=move || (is_saving.get() || wrong.read().is_some()).to_string()
+                aria-disabled=move || (is_busy() || wrong.read().is_some()).to_string()
                 on:click=move |_| on_save()
             >
                 "Gravar"
