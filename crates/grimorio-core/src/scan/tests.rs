@@ -165,6 +165,7 @@ fn frame(seq: u64, name: &str, footer: &str) -> FrameText {
         at_ms: 1_000 + seq * 100,
         name: vec![line(name, 0.05)],
         footers: vec![footer],
+        only_denies: false,
     }
 }
 
@@ -178,12 +179,19 @@ fn limits() -> Limits {
     }
 }
 
+/// Um quadro sozinho na lista vem duas vezes: uma só nunca faz entrar.
+fn reading_of(index: &Fake, frames: &[(&str, &str)]) -> CardReading {
+    let times = if frames.len() == 1 { 2 } else { 1 };
+    let mut reading = CardReading::default();
+    for (seq, (name, footer)) in (0..).zip(frames.iter().cycle().take(frames.len() * times)) {
+        reading.push(&frame(seq, name, footer), index);
+    }
+    reading
+}
+
 fn decide_with(frames: &[(&str, &str)], limits: &Limits, art: &[Print]) -> Decision {
     let index = index();
-    let mut reading = CardReading::default();
-    for (seq, (name, footer)) in (0..).zip(frames) {
-        reading.push(&frame(seq, name, footer), &index);
-    }
+    let reading = reading_of(&index, frames);
     reading.decide(at(1_500), &index, limits, art).unwrap()
 }
 
@@ -224,8 +232,11 @@ fn footer_and_name_enter() {
         assert!(decision.is_final);
         assert!(!decision.by_choice && !decision.maybe_foil);
     }
-    let decision = decide(&[("Lantern Keeper", "U 0071\nSOA ★ PT")]);
+    let decision = decide(&[("Lantern Keeper", "U 0071\nSOA ★ JP")]);
     assert!(has_entered(&decision) && decision.maybe_foil);
+    let decision = decide(&[("Lantern Keeper", "U 0071\nSOA ★ PT")]);
+    assert!(!has_entered(&decision) && decision.maybe_foil);
+    assert_eq!(decision.why, Why::FooterNotInIndex);
     assert_eq!(
         decision.lang,
         Some(lang("pt", false)),
@@ -354,6 +365,28 @@ fn what_asks_and_what_comes_first() {
     }
 }
 
+/// Uma leitura só pode ser a errada, e nada mostra que é.
+#[test]
+fn one_frame_never_enters() {
+    let index = index();
+    for mode in [ScanMode::Printing, ScanMode::Name] {
+        let limits = Limits { mode, ..limits() };
+        let mut reading = CardReading::default();
+        for (seq, enters) in [(0, false), (1, true)] {
+            reading.push(&frame(seq, "Lantern Keeper", "U 0071\nSOA • EN"), &index);
+            let decision = reading.decide(at(1_500), &index, &limits, &[]).unwrap();
+            assert_eq!(has_entered(&decision), enters, "{decision:?}");
+            assert_eq!(decision.is_final, enters);
+            assert!(enters || decision.why == Why::NeedsAnotherFrame);
+        }
+    }
+    // O código que só veio uma vez: os outros dois trazem o número e um total que o índice não sabe.
+    let once = ("Quiet Harbor", "R 0072\nSOA • EN");
+    let total = ("Quiet Harbor", "072/280");
+    let decision = decide(&[("Quiet Harbor", ""), once, total, total]);
+    assert!(!has_entered(&decision), "{decision:?}");
+}
+
 /// O mesmo erro em muitos quadros continua sendo um erro.
 #[test]
 fn repeating_proves_nothing() {
@@ -383,12 +416,13 @@ fn the_locked_set() {
     );
 }
 
+/// Ela diz que carta mostrar, e sem o nome nenhuma entra.
 #[test]
-fn art_stands_for_the_name() {
+fn art_only_suggests() {
     let art = [print(1, "soa", "71", 2026)];
     let decision = decide_with(&[("静かな港", "U 0071\nSOA • JP")], &limits(), &art);
-    assert!(has_entered(&decision));
-    assert_eq!(decision.why, Why::FooterAndArt);
+    assert_eq!(decision.why, Why::NeedsAnotherFrame);
+    assert_eq!(prints(&decision), ["soa 71"]);
 }
 
 #[test]
@@ -414,9 +448,9 @@ fn only_the_name() {
         ..limits()
     };
     let decide = |name: &str, footer| decide_with(&[(name, footer)], &limits, &[]);
-    for (name, why, is_final) in [
-        ("Lantern Keeper", Why::ExactName, true),
-        ("Lantern Keepr", Why::NearName, false),
+    for (name, why) in [
+        ("Lantern Keeper", Why::ExactName),
+        ("Lantern Keepr", Why::NearName),
     ] {
         let decision = decide(name, "U 0071\nSOA • JP");
         let Outcome::EnterCard(card) = &decision.outcome else {
@@ -424,12 +458,13 @@ fn only_the_name() {
         };
         assert_eq!((card.card, &*card.name), (CardNo(1), "Lantern Keeper"));
         assert_eq!(card.picture.as_deref(), Some("soa-71-en"));
-        assert_eq!((decision.why, decision.is_final), (why, is_final), "{name}");
+        assert_eq!((decision.why, decision.is_final), (why, true), "{name}");
     }
     for (name, why, expected) in [
         ("Alarma", Why::NearNames, vec![3, 4]),
         ("Twin Moons", Why::SeveralCards, vec![6, 7]),
         ("Lantem Keeper", Why::NearNames, vec![1]),
+        ("Lantern Keepr", Why::NearNames, vec![1]),
     ] {
         let decision = decide(name, "");
         let Outcome::AskCard { cards, .. } = &decision.outcome else {
@@ -537,7 +572,7 @@ mod review {
             assert_eq!(decision.why, Why::TokenFooter, "{mode:?}");
             assert!(decision.maybe_token && !decision.is_final, "{mode:?}");
             assert!(
-                has_entered(&decide_with(&[token, right], &limits, &[])),
+                has_entered(&decide_with(&[token, right, right], &limits, &[])),
                 "{mode:?}"
             );
         }
@@ -598,20 +633,32 @@ mod review {
         assert!(!has_entered(&decide(&[("Ralo", "U O150\nSOA • EN")])));
     }
 
-    /// O índice pode não ter a impressão que está na câmera.
+    /// Num quadro só, o rodapé que não é de impressão nenhuma da carta não prova nem desmente. Em
+    /// dois, pode ser o de uma que o índice não tem, por mais quadros que leiam outro.
     #[test]
-    fn the_most_read_number_wins() {
-        let (wrong, right) = ("U 0171\nSOA • EN", "U 0071\nSOA • EN");
-        let (wrong, right) = (("Lantern Keeper", wrong), ("Lantern Keeper", right));
-        for frames in [
-            &[wrong, wrong, wrong, wrong, wrong, right, right][..],
-            &[wrong, wrong, right, right],
+    fn a_repeated_footer_of_no_printing_asks() {
+        let name = "Lantern Keeper";
+        let right = (name, "U 0071\nSOA • EN");
+        for (wrong, why) in [
+            ("U 0171\nSOA • EN", Why::FooterNotInIndex),
+            ("U 0071\nXYZ • EN", Why::FooterNotInIndex),
+            ("R 0072\nSOA • EN", Why::FooterOfAnotherCard),
         ] {
-            let decision = decide(frames);
+            let wrong = (name, wrong);
+            let decision = decide(&[wrong, right]);
             assert_eq!(decision.why, Why::NeedsAnotherFrame);
-            assert!(!has_entered(&decision));
+            assert!(!has_entered(&decision) && !decision.is_final);
+            assert!(has_entered(&decide(&[wrong, right, right])));
+            let frames = [right, wrong, right, wrong, right, right];
+            for limits in [limits(), no_promos()] {
+                let decision = decide_with(&frames, &limits, &[]);
+                assert_eq!((decision.why, decision.is_final), (why, true));
+                assert_eq!(prints(&decision)[0], "soa 71");
+            }
         }
-        assert!(has_entered(&decide(&[wrong, right, right])));
+        // O número sem o código não diz de que edição é.
+        let wrong = (name, "U 0171");
+        assert!(has_entered(&decide(&[wrong, wrong, wrong, right, right])));
     }
 
     #[test]
@@ -628,7 +675,7 @@ mod review {
         let decision = decide_with(&frames, &limits(), &art);
         assert_eq!(decision.why, Why::TwinPrintings);
         assert_eq!(prints(&decision), ["neo 10", "pneo 10p", "plst NEO-10"]);
-        assert!(decide_with(&frames, &no_promos(), &art).by_choice);
+        assert!(!has_entered(&decide_with(&frames, &no_promos(), &art)));
     }
 
     #[test]
@@ -695,7 +742,8 @@ mod review {
         };
         let near = (Why::NearNames, vec![3, 4]);
         assert_eq!(cards(&[("Alarme", "")]), near);
-        let other = (Why::FooterOfAnotherCard, vec![3, 4]);
+        // "Alarma" pode ser "Alarmar" sem o fim, e o rodapé é dela.
+        let other = (Why::FooterOfAnotherCard, vec![4, 3]);
         assert_eq!(cards(&[("Alarme", "U 0200\nSOA • EN")]), other);
         // O nome exato também, até que mais quadros leiam o rodapé dela.
         let wrong = ("Quiet Harbor", "U 0071\nSOA • EN");
@@ -764,51 +812,29 @@ mod review {
         assert_eq!(decision.outcome, Outcome::NoAnswer);
     }
 
-    /// O quadro que leu dois rodapés não vale por nenhum, e quantos houver não mudam isso.
+    /// O quadro que leu dois rodapés não vale por nenhum. Repetido, o que não é da carta já pode ser
+    /// o de uma que o índice não tem: no modo da edição não entra mais.
     #[test]
     fn a_frame_that_contradicts_itself_is_no_vote() {
         let index = index();
         let limits = [ScanMode::Printing, ScanMode::Name].map(|mode| Limits { mode, ..limits() });
-        let right = frame(0, "Lantern Keeper", "U 0071\nSOA • EN");
-        for wrong in ["U 0171\nSOA • EN", "U 0072\nSOA • EN"] {
-            let mut both = right.clone();
-            both.footers.extend(frame(0, "", wrong).footers);
-            let mut reading = CardReading::default();
-            for seq in 0..3 {
-                reading.push(
-                    &FrameText {
-                        seq,
-                        ..both.clone()
-                    },
-                    &index,
-                );
+        for wrong in ["U 0171\nSOA • EN", "R 0072\nSOA • EN"] {
+            for (count, by_print) in [(1, true), (3, false)] {
+                let mut reading = CardReading::default();
+                for seq in 0..count + 2 {
+                    let mut frame = frame(seq, "Lantern Keeper", "U 0071\nSOA • EN");
+                    if seq < count {
+                        frame.footers.extend(super::frame(0, "", wrong).footers);
+                    }
+                    reading.push(&frame, &index);
+                    let is_last = seq == count + 1;
+                    for (limits, enters) in limits.iter().zip([by_print, true]) {
+                        let decision = reading.decide(at(1_500), &index, limits, &[]).unwrap();
+                        let enters = enters && is_last;
+                        assert_eq!(has_entered(&decision), enters, "{wrong}: {decision:?}");
+                    }
+                }
             }
-            let decide = |reading: &CardReading, limits| {
-                reading.decide(at(1_500), &index, limits, &[]).unwrap()
-            };
-            let decision = decide(&reading, &limits[0]);
-            assert_eq!(decision.why, Why::NeedsAnotherFrame, "{wrong}");
-            assert_eq!(prints(&decision), ["soa 71"], "{wrong}");
-            // Desfeito por mais quadros que só leram um.
-            for seq in 3..6 {
-                reading.push(
-                    &FrameText {
-                        seq,
-                        ..right.clone()
-                    },
-                    &index,
-                );
-            }
-            assert!(!has_entered(&decide(&reading, &limits[0])), "{wrong}");
-            reading.push(
-                &FrameText {
-                    seq: 6,
-                    ..right.clone()
-                },
-                &index,
-            );
-            assert!(has_entered(&decide(&reading, &limits[0])), "{wrong}");
-            assert!(has_entered(&decide(&reading, &limits[1])), "{wrong}");
         }
     }
 
@@ -834,7 +860,8 @@ mod review {
         assert_eq!(decision.why, Why::NeedsAnotherFrame);
         assert_eq!(prints(&decision), ["soa 71"]);
         let both = ("Lantern Keeper", "U 0071\nSOA • EN");
-        assert!(has_entered(&decide(&[name, footer, both])));
+        assert!(!has_entered(&decide(&[name, footer, both])));
+        assert!(has_entered(&decide(&[name, footer, both, both])));
     }
 
     /// "The Recycler" é uma impressão só da carta.
@@ -873,8 +900,7 @@ mod review {
             print.has_named_token = print.card == CardNo(1);
         }
         for (footer, enters) in [("", false), ("U 0071\nSOA • EN", true)] {
-            let mut reading = CardReading::default();
-            reading.push(&frame(0, "Lantern Keeper", footer), &index);
+            let reading = reading_of(&index, &[("Lantern Keeper", footer)]);
             let decision = reading.decide(at(1_500), &index, &by_name, &[]).unwrap();
             assert_eq!(has_entered(&decision), enters, "{footer}");
         }
@@ -965,12 +991,38 @@ mod review {
         assert_eq!(prints(&decision).first().unwrap(), "e0x 5");
     }
 
+    /// O nome é o mesmo nos dois idiomas, e a impressão do rodapé lido não saiu naquele.
+    #[test]
+    fn a_footer_in_a_language_the_print_lacks_is_not_clean() {
+        let name = "Lantern Keeper";
+        let own = (name, "U 0071\nSOA • EN");
+        let foreign = (name, "U 0071\nSOA • PT");
+        for limits in [limits(), no_promos()] {
+            for (frames, enters) in [
+                (&[foreign, own][..], false),
+                (&[foreign, own, own], true),
+                (&[foreign, foreign], false),
+                (&[own, foreign, foreign, own, own], false),
+                (&[foreign, (name, "U 0071\nSOA • FR"), own, own], true),
+            ] {
+                let decision = decide_with(frames, &limits, &[]);
+                assert_eq!(has_entered(&decision), enters, "{frames:?}: {decision:?}");
+                assert_eq!(prints(&decision)[0], "soa 71");
+            }
+            let decision = decide_with(&[foreign, foreign, own, own], &limits, &[]);
+            assert_eq!(decision.why, Why::FooterNotInIndex);
+            assert!(decision.is_final);
+        }
+    }
+
     /// O nome em português só é das impressões que saíram em português.
     #[test]
     fn a_translated_name_is_only_of_the_translated_prints() {
         for (name, footer, enters) in [
             ("Porto Cálmo", "0123/302 R\nNEO • PT", true),
-            ("Quiet Harbor", "0123/302 R\nNEO • PT", true),
+            // Em português ela se chama Porto Calmo: o nome e o rodapé são de duas cartas.
+            ("Quiet Harbor", "0123/302 R\nNEO • PT", false),
+            ("Porto Calmo", "0123/302 R\nNEO • EN", false),
             ("Quiet Harbor", "U 0072\nSOA • EN", true),
             ("Porto Calmo", "U 0072\nSOA • EN", false),
             ("Porto Calno", "U 0072\nSOA • EN", false),
@@ -979,7 +1031,9 @@ mod review {
             assert_eq!(has_entered(&decision), enters, "{name}, {footer}");
             if !enters {
                 assert_eq!(decision.why, Why::NeedsAnotherFrame);
-                assert_eq!(prints(&decision), ["soa 72", "neo 123"]);
+                let mut shown = prints(&decision);
+                shown.sort_unstable();
+                assert_eq!(shown, ["neo 123", "soa 72"]);
             }
         }
     }
@@ -989,7 +1043,7 @@ mod review {
 mod codeless {
     use super::*;
 
-    const FRESH: &str = "2026-12-01T10:00:00+00:00";
+    const FRESH: &str = "2026-12-20T10:00:00+00:00";
 
     fn old(card: u32, set: &str, number: &str, date: &str, total: Option<u32>) -> Print {
         Print {
@@ -1009,10 +1063,7 @@ mod codeless {
     }
 
     fn read(index: &Fake, frames: &[(&str, &str)], limits: &Limits) -> Decision {
-        let mut reading = CardReading::default();
-        for (seq, (name, footer)) in (0..).zip(frames) {
-            reading.push(&frame(seq, name, footer), index);
-        }
+        let reading = reading_of(index, frames);
         reading.decide(at(1_500), index, limits, &[]).unwrap()
     }
 
@@ -1194,6 +1245,11 @@ mod codeless {
         };
         assert_eq!([&*both[0].number, &*both[1].number], ["283", "283★"]);
         assert!(decision.is_final && decision.why == Why::TwinFinishes);
+        let mut once = CardReading::default();
+        once.push(&frame(0, frames[0].0, frames[0].1), &index);
+        let decision = once.decide(at(1_500), &index, &limits(), &[]).unwrap();
+        assert_eq!(decision.why, Why::NeedsAnotherFrame);
+        assert!(!decision.is_final && matches!(decision.outcome, Outcome::AskPrint { .. }));
         let translated = [("Martelo de Guerra", "Coast, Inc. 283/350")];
         let decision = read(&index, &translated, &limits());
         assert!(has_entered(&decision));
@@ -1240,6 +1296,11 @@ mod codeless {
             let decision = read(&index(FRESH), &[("War Hammer", footer)], &limits());
             assert!(!has_entered(&decision), "{footer}: {decision:?}");
         }
+        // O rodapé dela, num quadro só, não a faz perguntar.
+        let frames = [("War Hammer", ""), ("War Hammer", "149/350")];
+        let decision = read(&index(FRESH), &frames, &limits());
+        assert_eq!(decision.why, Why::OnlyPrinting);
+        assert!(has_entered(&decision) && !decision.is_final);
         // Só com o nome exato.
         assert!(!has_entered(&read(
             &index(FRESH),
@@ -1248,8 +1309,8 @@ mod codeless {
         )));
         // Trinta dias de índice, com ou sem a promessa. Data que não se entende não vale.
         for (updated_at, enters) in [
-            ("2026-11-27", true),
-            ("2026-11-26", false),
+            ("2026-12-13", true),
+            ("2026-12-12", false),
             ("2026-12-28", true),
             ("2027-02-01", false),
             ("", false),
@@ -1278,8 +1339,13 @@ mod codeless {
         };
         let index = with(vec![one(), promo], FRESH);
         let frames = [("War Hammer", "")];
-        assert!(!has_entered(&read(&index, &frames, &limits())));
-        let decision = read(&index, &frames, &promised());
+        for limits in [limits(), promised()] {
+            assert!(!has_entered(&read(&index, &frames, &limits)));
+        }
+        // Com o rodapé dela, a promessa tira a promo.
+        let own = [("War Hammer", "149/350")];
+        let decision = read(&index, &own, &promised());
+        assert_eq!(decision.why, Why::NumberAndName);
         assert!(has_entered(&decision) && decision.by_choice);
         for token in [
             Print {
@@ -1351,7 +1417,9 @@ mod codeless {
         let noise = ("War Hammer", "Coast, Inc. 27/350");
         assert!(has_entered(&read(&index, &[noise, own, own], &promised())));
         let same = ("War Hammer", "Coast, Inc. 149/350 27/156");
-        let decision = read(&index, &[same], &promised());
+        let mut reading = CardReading::default();
+        reading.push(&frame(0, same.0, same.1), &index);
+        let decision = reading.decide(at(1_500), &index, &promised(), &[]).unwrap();
         assert_eq!(decision.why, Why::FootersDisagree);
     }
 
@@ -1475,7 +1543,7 @@ mod codeless {
             old(13, "ona", "153", "2007-05-04", Some(180)),
             old(13, "onb", "166", "2013-06-07", Some(229)),
         );
-        let own = ("War Hamme", "153/180");
+        let own = ("War Hammer", "153/180");
         for cut in ["166/22", "166/29", "166 22"] {
             let frames = [("War Hammer", cut), own, own];
             always_asks(&index, &frames, ["ona 153", "onb 166"]);
@@ -1486,6 +1554,44 @@ mod codeless {
         assert!(has_entered(&noise), "{noise:?}");
     }
 
+    /// Quatro algarismos sozinhos, o número com cara de ano e o total só com os zeros.
+    #[test]
+    fn what_is_left_of_a_number_denies_another() {
+        for (number, total, left) in [
+            ("2227", None, "2227"),
+            ("20240218", None, "20240218"),
+            ("2005", None, "2005"),
+            ("2005", None, "2005/"),
+            ("5", Some(8), "005/00"),
+        ] {
+            let index = both(
+                old(13, "ona", "153", "2007-05-04", Some(180)),
+                old(13, "sld", number, "2024-06-07", total),
+            );
+            let own = ("War Hammer", "153/180");
+            let left = ("War Hammer", left);
+            let other = format!("sld {number}");
+            always_asks(&index, &[left, own, own], ["ona 153", &other]);
+            for limits in [limits(), promised()] {
+                let decision = read(&index, &[left], &limits);
+                assert!(!has_entered(&decision), "só desmente: {decision:?}");
+            }
+            // De número que não é da carta, não.
+            let noise = [("War Hammer", "2228"), ("War Hammer", "2006/"), own, own];
+            assert!(has_entered(&read(&index, &noise, &promised())));
+        }
+    }
+
+    /// O ano sozinho na linha não é o número de outra. Quatro algarismos quaisquer podem ser.
+    #[test]
+    fn the_year_does_not_undo_the_only_printing() {
+        let index = with(vec![old(13, "ona", "149", "2001-10-01", Some(350))], FRESH);
+        for (footer, enters) in [("2001", true), ("2001/", true), ("2227", false)] {
+            let decision = read(&index, &[("War Hammer", footer)], &limits());
+            assert_eq!(has_entered(&decision), enters, "{footer}: {decision:?}");
+        }
+    }
+
     /// "045" pode ser o que sobrou de "012/045".
     #[test]
     fn a_total_with_a_zero_is_no_number() {
@@ -1493,9 +1599,9 @@ mod codeless {
         let index = with(vec![print], "2026-01-01");
         let decision = read(&index, &[("War Hammer", "045\nNEO • EN")], &promised());
         assert!(!has_entered(&decision), "{decision:?}");
-        for footer in ["045/045 M\nNEO • EN", "045 M\nNEO • EN"] {
+        for (footer, enters) in [("045/045 M\nNEO • EN", true), ("045 M\nNEO • EN", false)] {
             let decision = read(&index, &[("War Hammer", footer)], &promised());
-            assert!(has_entered(&decision), "{footer}: {decision:?}");
+            assert_eq!(has_entered(&decision), enters, "{footer}: {decision:?}");
         }
     }
 
@@ -1537,12 +1643,738 @@ mod codeless {
                 NameBook::new([("War Hammer", CardNo(13), "en"), (other, CardNo(11), "en")]);
             let decision = read(&index, &[("War Hammer", "")], &limits());
             assert_eq!(has_entered(&decision), enters, "{other}");
-            // Com o número e o total, a carta é ela.
-            assert!(has_entered(&read(
-                &index,
-                &[("War Hammer", LINE)],
-                &limits()
-            )));
+            // Nem o número com o total basta: falta o código.
+            let decision = read(&index, &[("War Hammer", LINE)], &limits());
+            assert_eq!(has_entered(&decision), enters, "{other}");
         }
+    }
+}
+
+/// O nome cortado pelo reflexo é o de outra carta, e a leitura não mostra o corte.
+mod parts {
+    use super::*;
+
+    const EMBER: u32 = 20;
+    const WARDEN: u32 = 21;
+    const ROAD: u32 = 22;
+    const WATCH: u32 = 23;
+    const EMBERWING: u32 = 24;
+
+    /// "Ember" é pedaço de quatro nomes, um deles só pelas primeiras letras.
+    fn cut() -> Fake {
+        let names = [
+            ("Ember", EMBER, "en"),
+            ("Brasa", EMBER, "pt"),
+            ("Ember Warden", WARDEN, "en"),
+            ("Guarda da Brasa", WARDEN, "pt"),
+            ("Old Ember Road", ROAD, "en"),
+            ("Emberwing", EMBERWING, "en"),
+            ("Night-Watch", WATCH, "en"),
+            ("Wing", 25, "en"),
+        ];
+        let old = |card, number: &str| Print {
+            released_at: "2003-01-01".to_owned(),
+            printed_total: Some(350),
+            ..print(card, "8ed", number, 2003)
+        };
+        Fake {
+            names: NameBook::new(names.map(|(name, card, lang)| (name, CardNo(card), lang))),
+            prints: vec![
+                in_portuguese(old(EMBER, "149")),
+                in_portuguese(print(WARDEN, "soa", "71", 2026)),
+                print(WARDEN, "neo", "12", 2022),
+                print(ROAD, "soa", "80", 2026),
+                print(EMBERWING, "soa", "90", 2026),
+                print(25, "neo", "91", 2022),
+                print(WATCH, "soa", "95", 2026),
+            ],
+            updated_at: "2026-12-20T10:00:00+00:00",
+        }
+    }
+
+    fn ways() -> [Limits; 4] {
+        let by_name = Limits {
+            mode: ScanMode::Name,
+            ..limits()
+        };
+        let promised = Limits {
+            no_promos: true,
+            ..limits()
+        };
+        // Só a carta lida saiu na edição travada.
+        let locked = Limits {
+            set: Some("8ed".to_owned()),
+            ..promised.clone()
+        };
+        [by_name, limits(), promised, locked]
+    }
+
+    fn read(index: &Fake, frames: &[(&str, &str)], limits: &Limits) -> Decision {
+        let reading = reading_of(index, frames);
+        reading.decide(at(1_500), index, limits, &[]).unwrap()
+    }
+
+    fn options(decision: &Decision) -> Vec<u32> {
+        match &decision.outcome {
+            Outcome::AskCard { cards, .. } => cards.iter().map(|card| card.card.0).collect(),
+            Outcome::AskPrint { prints, .. } => prints.iter().map(|print| print.card.0).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_piece_of_another_name_asks() {
+        let index = cut();
+        // O começo, o fim em português, o parecido, e o mesmo reflexo em cinco quadros.
+        for name in ["Ember", "Brasa", "Embar", "EMBER"] {
+            for frames in [&[(name, "")][..], &[(name, ""); 5]] {
+                for limits in ways() {
+                    let decision = read(&index, frames, &limits);
+                    assert!(!has_entered(&decision), "{name}: {decision:?}");
+                    let expected = match name {
+                        "Brasa" => vec![EMBER, WARDEN],
+                        _ => vec![EMBER, EMBERWING, WARDEN, ROAD],
+                    };
+                    assert_eq!(options(&decision), expected, "{name}");
+                    let why = match limits.mode {
+                        ScanMode::Name => Why::NearNames,
+                        ScanMode::Printing => Why::NoFooter,
+                    };
+                    assert_eq!(decision.why, why, "{name}");
+                    assert!(!decision.is_final, "o rodapé ainda pode provar");
+                }
+            }
+        }
+        let [by_name, ..] = ways();
+        for name in ["Emberwing", "Ember Warden", "Night-Watch"] {
+            assert!(
+                has_entered(&read(&index, &[(name, "")], &by_name)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_code_and_number_prove_the_short_name() {
+        let index = cut();
+        for footer in ["149/350 C", "C 149", "8ED • EN", "/350", "2003", "149/350"] {
+            for limits in ways() {
+                let decision = read(&index, &[("Ember", footer); 3], &limits);
+                assert!(!has_entered(&decision), "{footer}: {decision:?}");
+                assert!(options(&decision).contains(&WARDEN), "{footer}");
+            }
+        }
+        for limits in ways() {
+            let decision = read(&index, &[("Ember", "C 149/350\n8ED • EN")], &limits);
+            assert!(has_entered(&decision), "{decision:?}");
+        }
+    }
+
+    /// O reflexo não respeita o espaço nem o apóstrofo.
+    #[test]
+    fn a_cut_inside_a_word_asks() {
+        let names = [
+            ("War Hammer", 40, "en"),
+            ("War Hammerfall", 41, "en"),
+            ("Lantern Keeper", 42, "en"),
+            ("Lantern Keeper’s Dawn", 43, "en"),
+            ("Dawn-Bell", 44, "en"),
+            ("Bell", 45, "en"),
+            ("S Dawn", 46, "en"),
+            ("Hammerfall", 47, "en"),
+            ("Fall", 48, "en"),
+            ("Nerfall", 49, "en"),
+        ];
+        let index = Fake {
+            names: NameBook::new(names.map(|(name, card, lang)| (name, CardNo(card), lang))),
+            prints: (40..50)
+                .map(|card| print(card, "soa", &card.to_string(), 2026))
+                .collect(),
+            updated_at: "2026-12-20T10:00:00+00:00",
+        };
+        // O lido a uma letra da curta também pode ser o começo da maior.
+        for (name, short, whole) in [
+            ("War Hammer", 40, 41),
+            ("War Hammerf", 40, 41),
+            ("War Hamner", 40, 41),
+            ("Lantern Keeper", 42, 43),
+            ("Lantern Keepers", 42, 43),
+            ("Bell", 45, 44),
+            ("’s Dawn", 46, 43),
+            ("Hammerfall", 47, 41),
+            ("Fall", 48, 41),
+            // A uma letra da curta, e é o fim da maior.
+            ("Merfall", 49, 41),
+        ] {
+            for limits in ways().into_iter().take(3) {
+                let decision = read(&index, &[(name, "")], &limits);
+                assert!(!has_entered(&decision), "{name}: {decision:?}");
+                let options = options(&decision);
+                assert!(
+                    options.contains(&short) && options.contains(&whole),
+                    "{name}: {options:?}"
+                );
+            }
+        }
+    }
+
+    /// O que sobra sem as pontas, e sem o meio.
+    #[test]
+    fn a_piece_of_the_middle_asks() {
+        for (short, whole) in [
+            ("Ember", "Old Emberwing"),
+            ("War Hammer", "War Great Hammer"),
+            ("War Hammer", "Warm Hammer"),
+        ] {
+            let print = |card, number: &str| Print {
+                released_at: "2001-10-01".to_owned(),
+                printed_total: Some(350),
+                ..print(card, "ona", number, 2001)
+            };
+            let mut index = Fake {
+                names: NameBook::new([(short, CardNo(1), "en"), (whole, CardNo(2), "en")]),
+                prints: vec![print(1, "149"), print(2, "27")],
+                updated_at: "2026-12-20T10:00:00+00:00",
+            };
+            for limits in ways().into_iter().take(3) {
+                for footer in ["", "149/350"] {
+                    let decision = read(&index, &[(short, footer)], &limits);
+                    assert!(!has_entered(&decision), "{whole}: {decision:?}");
+                    assert!(options(&decision).contains(&2), "{whole}");
+                }
+            }
+            index.names = NameBook::new([(short, CardNo(1), "en")]);
+            assert!(has_entered(&read(&index, &[(short, "")], &limits())));
+        }
+    }
+
+    /// O corte com uma letra errada pode dar o nome exato de outra carta. A de uma impressão só
+    /// entraria sem nada do rodapé.
+    #[test]
+    fn a_piece_with_a_wrong_letter_is_not_the_only_printing() {
+        for (whole, enters) in [
+            ("Tempest Harvester", false),
+            ("Tempest Hrat", true),
+            ("Tempest Hxrtstone", false),
+            ("Tempest Harrtstone", false),
+            ("Tempest Hatstone", false),
+            ("Old Tempast Hart", false),
+            ("The Tempast Harts", false),
+            ("Tempast Great Hart", false),
+            ("Tempest Great Hbrt", false),
+            ("Tempast Hbrtstone", true),
+            ("Heart of Tempests", true),
+        ] {
+            let print = |card, number: &str| Print {
+                released_at: "2001-10-01".to_owned(),
+                printed_total: Some(350),
+                ..print(card, "ona", number, 2001)
+            };
+            let index = Fake {
+                names: NameBook::new([("Tempest Hart", CardNo(1), "en"), (whole, CardNo(2), "en")]),
+                prints: vec![print(1, "149"), print(2, "27")],
+                updated_at: "2026-12-20T10:00:00+00:00",
+            };
+            let promised = Limits {
+                no_promos: true,
+                ..limits()
+            };
+            for limits in [limits(), promised] {
+                let decision = read(&index, &[("Tempest Hart", "")], &limits);
+                assert_eq!(has_entered(&decision), enters, "{whole}: {decision:?}");
+                let decision = read(&index, &[("Tempest Hart", "149/350")], &limits);
+                assert!(has_entered(&decision), "{whole}: {decision:?}");
+            }
+        }
+    }
+
+    /// Em português também, seja qual for o idioma do nome maior.
+    #[test]
+    fn a_translated_piece_with_a_wrong_letter_asks() {
+        for (whole, enters) in [
+            ("Barreira de Água", false),
+            ("Barreira de Artilharia", false),
+            ("Old Barreira de Ur", false),
+            ("Muralha de Água", true),
+        ] {
+            let mut own = in_portuguese(print(1, "ona", "149", 2001));
+            own.released_at = "2001-10-01".to_owned();
+            let index = Fake {
+                names: NameBook::new([
+                    ("Wall of Air", CardNo(1), "en"),
+                    ("Barreira de Ar", CardNo(1), "pt"),
+                    (whole, CardNo(2), "pt"),
+                ]),
+                prints: vec![own, print(2, "ona", "27", 2001)],
+                updated_at: "2026-12-20T10:00:00+00:00",
+            };
+            let decision = read(&index, &[("Barreira de Ar", "")], &limits());
+            assert_eq!(has_entered(&decision), enters, "{whole}: {decision:?}");
+        }
+    }
+
+    /// Um algarismo errado leva o da carta de nome maior ao da lida, e se repete em todos.
+    #[test]
+    fn a_footer_one_sign_from_the_whole_name_proves_nothing() {
+        for (set, number, enters) in [
+            ("soa", "11", false),
+            ("soo", "71", false),
+            ("soa", "22", true),
+        ] {
+            let mut index = cut();
+            index.prints.push(print(EMBER, set, number, 2026));
+            let footer = format!("U 00{number}\n{} • EN", set.to_uppercase());
+            for limits in ways().into_iter().take(3) {
+                let decision = read(&index, &[("Ember", &*footer); 4], &limits);
+                assert_eq!(has_entered(&decision), enters, "{footer}: {decision:?}");
+            }
+        }
+    }
+
+    /// O rodapé que não é de carta nenhuma, em dois quadros, tira a prova do nome curto.
+    #[test]
+    fn a_repeated_unknown_footer_leaves_the_piece_unproven() {
+        let mut index = cut();
+        index.prints.push(print(EMBER, "soa", "22", 2026));
+        let right = ("Ember", "U 0022\nSOA • EN");
+        let wrong = ("Ember", "U 0022\nXYZ • EN");
+        for limits in ways().into_iter().take(3) {
+            for (frames, enters) in [
+                (&[wrong, right, right][..], true),
+                (&[wrong, wrong, right, right], false),
+            ] {
+                let decision = read(&index, frames, &limits);
+                assert_eq!(has_entered(&decision), enters, "{decision:?}");
+            }
+        }
+    }
+
+    /// "Brasa" só é o nome da impressão que saiu em português.
+    #[test]
+    fn the_name_is_in_a_language_of_the_print() {
+        let mut index = cut();
+        index.prints.push(print(EMBER, "soa", "22", 2026));
+        for (name, enters) in [("Brasa", false), ("Ember", true)] {
+            for limits in ways().into_iter().take(3) {
+                let decision = read(&index, &[(name, "U 0022\nSOA • EN")], &limits);
+                assert_eq!(has_entered(&decision), enters, "{name}: {decision:?}");
+            }
+        }
+    }
+
+    /// O "&" pode ser o que se leu de uma palavra.
+    #[test]
+    fn a_sign_the_name_lacks_is_not_ignored() {
+        let names = [
+            ("War Hammer", 1, "en"),
+            ("Fire // Ice", 2, "en"),
+            ("Salt & Bone", 3, "en"),
+        ];
+        let index = Fake {
+            names: NameBook::new(names.map(|(name, card, lang)| (name, CardNo(card), lang))),
+            prints: (1..4)
+                .map(|card| print(card, "soa", &(card * 11).to_string(), 2026))
+                .collect(),
+            updated_at: "2026-01-01",
+        };
+        let [by_name, by_print, ..] = ways();
+        for (name, card, enters) in [
+            ("War Hammer", 1, true),
+            ("War & Hammer", 1, false),
+            ("War // Hammer", 1, false),
+            ("Fire // Ice", 2, true),
+            ("Fire & Ice", 2, false),
+            ("Salt & Bone", 3, true),
+            ("Salt Bone", 3, true),
+        ] {
+            let decision = read(&index, &[(name, "")], &by_name);
+            assert_eq!(has_entered(&decision), enters, "{name}: {decision:?}");
+            let footer = format!("U 00{}\nSOA • EN", card * 11);
+            assert!(
+                has_entered(&read(&index, &[(name, &footer)], &by_print)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_whole_names_of_a_near_name_beside_an_exact_one() {
+        let index = cut();
+        let mut lines = frame(0, "Wing", "");
+        lines.name.extend(frame(0, "Embar", "").name);
+        let mut reading = CardReading::default();
+        reading.push(&lines, &index);
+        for limits in ways().into_iter().take(3) {
+            let options = options(&reading.decide(at(1_500), &index, &limits, &[]).unwrap());
+            for card in [25, WARDEN, EMBERWING] {
+                assert!(options.contains(&card), "{card}: {options:?}");
+            }
+        }
+    }
+
+    /// O reflexo que erra o número erra igual em todos os quadros: o rodapé certo vale lido uma vez.
+    #[test]
+    fn the_footer_of_the_whole_name_is_not_outvoted() {
+        let mut index = cut();
+        index.prints.push(print(EMBER, "soa", "22", 2026));
+        let right = ("Ember", "U 0071\nSOA • EN");
+        let wrong = ("Ember", "U 0022\nSOA • EN");
+        for limits in ways().into_iter().take(3) {
+            assert!(has_entered(&read(&index, &[wrong; 3], &limits)));
+            for frames in [
+                &[right, wrong, wrong][..],
+                &[wrong, wrong, wrong, wrong, right],
+            ] {
+                let decision = read(&index, frames, &limits);
+                assert!(!has_entered(&decision), "{decision:?}");
+                assert_eq!(options(&decision)[..2], [WARDEN, EMBER]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_name_and_its_footer_come_in_one_frame() {
+        let index = cut();
+        let footer = "C 149/350\n8ED • EN";
+        for limits in ways() {
+            let decision = read(&index, &[("", footer), ("Ember", "")], &limits);
+            assert!(!has_entered(&decision), "{decision:?}");
+            let both = ("Ember", footer);
+            let decision = read(&index, &[("", footer), both], &limits);
+            assert!(!has_entered(&decision), "{decision:?}");
+            let decision = read(&index, &[("", footer), both, both], &limits);
+            assert!(has_entered(&decision), "{decision:?}");
+        }
+    }
+
+    #[test]
+    fn the_total_of_the_set_proves_nothing() {
+        let mut index = cut();
+        index.prints.push(Print {
+            printed_total: Some(302),
+            ..print(EMBER, "neo", "302", 2022)
+        });
+        for limits in ways().into_iter().take(3) {
+            let decision = read(&index, &[("Ember", "302\nNEO • EN"); 3], &limits);
+            assert!(!has_entered(&decision), "{decision:?}");
+            // A raridade sobrevive ao mesmo corte.
+            let decision = read(&index, &[("Ember", "302 R\nNEO • EN"); 3], &limits);
+            assert!(!has_entered(&decision), "{decision:?}");
+            let decision = read(&index, &[("Ember", "302/302 R\nNEO • EN")], &limits);
+            assert!(has_entered(&decision), "{decision:?}");
+        }
+    }
+
+    #[test]
+    fn the_whole_names_of_every_name_read() {
+        let index = cut();
+        for limits in ways().into_iter().take(3) {
+            let two = |one: &str, other: &str| {
+                let mut lines = frame(0, one, "");
+                lines.name.extend(frame(0, other, "").name);
+                let mut reading = CardReading::default();
+                reading.push(&lines, &index);
+                options(&reading.decide(at(1_500), &index, &limits, &[]).unwrap())
+            };
+            for card in [EMBER, 25, WARDEN, ROAD] {
+                assert!(two("Ember", "Wing").contains(&card), "{card}");
+            }
+            for card in [EMBER, WARDEN, ROAD] {
+                assert!(two("Ember", "Old Ember Road").contains(&card), "{card}");
+            }
+        }
+    }
+
+    /// Sete rodapés de outras cartas não tiram do alto o da carta de nome maior.
+    #[test]
+    fn the_first_option_is_chosen_before_the_list_is_cut() {
+        let mut index = cut();
+        let numbers: Vec<_> = (1..=7).map(|card| format!("{}", 200 + card)).collect();
+        for (card, number) in (1..).zip(&numbers) {
+            index.prints.push(print(card, "soa", number, 2026));
+        }
+        let mut footers: Vec<_> = numbers
+            .iter()
+            .map(|number| format!("U 0{number}\nSOA • EN"))
+            .collect();
+        footers.push("U 0071\nSOA • EN".to_owned());
+        let frames: Vec<_> = footers.iter().map(|footer| ("Ember", &**footer)).collect();
+        for limits in ways().into_iter().take(3) {
+            let options = options(&read(&index, &frames, &limits));
+            assert_eq!(options[0], WARDEN, "{options:?}");
+            assert!(options.contains(&EMBER), "{options:?}");
+        }
+    }
+
+    /// A leitura que juntou lixo demais já não sabe que pedaços leu: pergunta, com rodapé e tudo.
+    #[test]
+    fn too_many_texts_only_ask() {
+        let names = [("Lantern Keeper", CardNo(42), "en")];
+        let index = Fake {
+            names: NameBook::new(names),
+            prints: vec![print(42, "soa", "7", 2026)],
+            updated_at: "2026-12-20T10:00:00+00:00",
+        };
+        let letters = || 'a'..='z';
+        let trash = letters().flat_map(|one| letters().map(move |two| format!("{one}{two}")));
+        let trash: Vec<_> = trash.map(|end| format!("Lantern Keeper{end}")).collect();
+        let good = ("Lantern Keeper", "U 0007\nSOA • EN");
+        for limits in ways().into_iter().take(3) {
+            for (count, enters) in [(100, true), (300, false)] {
+                let trash = trash[..count].iter().map(|name| (&**name, ""));
+                let frames: Vec<_> = [good, good].into_iter().chain(trash).collect();
+                let decision = read(&index, &frames, &limits);
+                assert_eq!(has_entered(&decision), enters, "{count}: {decision:?}");
+            }
+        }
+    }
+
+    /// Poucos rodapés são de mais de uma carta. O nome as separa, se nenhuma é a de nome maior.
+    #[test]
+    fn a_footer_shared_with_a_whole_name_proves_nothing() {
+        for (other, enters) in [(25, true), (WARDEN, false)] {
+            let mut index = cut();
+            index.prints.push(print(EMBER, "soa", "33", 2026));
+            index.prints.push(print(other, "soa", "33", 2026));
+            for limits in ways().into_iter().take(3) {
+                let decision = read(&index, &[("Ember", "U 0033\nSOA • EN")], &limits);
+                assert_eq!(has_entered(&decision), enters, "{other}: {decision:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_footer_of_the_whole_name_is_the_first_option() {
+        let index = cut();
+        for limits in ways() {
+            let decision = read(&index, &[("Ember", "U 0080\nSOA • EN")], &limits);
+            assert_eq!(decision.why, Why::FooterOfAnotherCard);
+            assert_eq!(options(&decision)[..2], [ROAD, EMBER]);
+        }
+    }
+
+    /// Continua perguntando, com a inteira na frente.
+    #[test]
+    fn the_whole_name_read_once_comes_first() {
+        let index = cut();
+        for limits in ways() {
+            let frames = [("Ember", ""), ("Ember", ""), ("Old Ember Road", "")];
+            let decision = read(&index, &frames, &limits);
+            assert!(!has_entered(&decision), "{decision:?}");
+            assert_eq!(options(&decision)[..2], [ROAD, EMBER]);
+        }
+    }
+}
+
+/// Os casos da revisão de 28/12/2026.
+mod fifth_review {
+    use super::*;
+
+    /// O índice de sempre, com mais estas.
+    fn with(more: impl IntoIterator<Item = Print>) -> Fake {
+        let mut index = index();
+        index.prints.extend(more);
+        index
+    }
+
+    /// Uma decisão por quadro, com e sem a promessa.
+    fn steps(index: &Fake, frames: &[FrameText]) -> Vec<Decision> {
+        let mut all = Vec::new();
+        for no_promos in [false, true] {
+            let limits = Limits {
+                no_promos,
+                ..limits()
+            };
+            let mut reading = CardReading::default();
+            for frame in frames {
+                reading.push(frame, index);
+                all.push(reading.decide(at(1_500), index, &limits, &[]).unwrap());
+            }
+        }
+        all
+    }
+
+    fn frames(texts: &[(&str, &str)]) -> Vec<FrameText> {
+        let all = (0..).zip(texts);
+        all.map(|(seq, (name, footer))| frame(seq, name, footer))
+            .collect()
+    }
+
+    fn never_enters(index: &Fake, frames: &[FrameText]) -> Decision {
+        let mut steps = steps(index, frames);
+        for decision in &steps {
+            assert!(!has_entered(decision), "{decision:?}");
+        }
+        steps.pop().unwrap()
+    }
+
+    fn enters(index: &Fake, frames: &[FrameText]) -> bool {
+        has_entered(steps(index, frames).last().unwrap())
+    }
+
+    /// 2: o que se repetiu é o número com o total, e a vizinha tem o mesmo total.
+    #[test]
+    fn a_code_read_once_does_not_part_the_neighbour() {
+        let name = "Quiet Harbor";
+        let (coded, bare) = ((name, "123/302 R\nNEO • EN"), (name, "123/302 R"));
+        let other = |number: &str, total| Print {
+            printed_total: Some(total),
+            ..print(2, "c19", number, 2019)
+        };
+        for number in ["128", "123"] {
+            let index = with([other(number, 302)]);
+            let decision = never_enters(&index, &frames(&[coded, bare]));
+            assert_eq!(decision.why, Why::NearPrinting);
+            assert!(prints(&decision).contains(&format!("c19 {number}")));
+            assert!(enters(&index, &frames(&[coded, bare, coded])));
+        }
+        assert!(enters(&with([other("128", 277)]), &frames(&[coded, bare])));
+    }
+
+    /// 4: o código que o índice não tem, sem o ponto.
+    #[test]
+    fn an_unknown_code_without_the_dot_asks() {
+        let name = "Quiet Harbor";
+        let own = (name, "R 0072\nSOA • EN");
+        for strange in ["U 0099\nXYZ EN", "U 0099\nXYZEN", "099\nXYZ EN"] {
+            let strange = (name, strange);
+            let decision = never_enters(&index(), &frames(&[strange, strange, own, own]));
+            assert_eq!(decision.why, Why::FooterNotInIndex, "{strange:?}");
+            assert!(decision.is_final);
+            assert!(enters(&index(), &frames(&[strange, own, own])));
+        }
+        let apart = [(name, "U 0099\nXYZ EN"), (name, "U 0098\nXYZ EN"), own, own];
+        assert!(enters(&index(), &frames(&apart)));
+    }
+
+    /// 8: a ficha de mesmo nome tem outro número.
+    #[test]
+    fn a_token_of_the_same_name_is_not_forgotten() {
+        let mut index = index();
+        let bad = ("Lantern Keeper", "T 0072\nSOA • EN");
+        let own = ("Lantern Keeper", "071\nSOA • EN");
+        assert!(enters(&index, &frames(&[bad, own, own])));
+        index.prints[0].has_named_token = true;
+        let decision = never_enters(&index, &frames(&[bad, own, own]));
+        assert_eq!(decision.why, Why::TokenFooter);
+        assert!(decision.maybe_token && decision.is_final);
+        assert!(enters(&index, &frames(&[own, own])));
+    }
+
+    /// 5: o nome exato é o da carta do fundo, e o da frente saiu com um erro.
+    #[test]
+    fn two_names_in_a_frame_are_not_clean() {
+        let own = frame(0, "Lantern Keeper", "U 0071\nSOA • EN");
+        let mut two = own.clone();
+        two.name.push(line("Quiet Harhor", 0.08));
+        let numbered = |frames: &[&FrameText]| -> Vec<FrameText> {
+            let all = (0..).zip(frames);
+            all.map(|(seq, frame)| FrameText {
+                seq,
+                ..(*frame).clone()
+            })
+            .collect()
+        };
+        let decision = never_enters(&index(), &numbered(&[&two, &two, &own, &own]));
+        assert_eq!(decision.why, Why::SeveralCards);
+        let shown = prints(&decision);
+        assert_eq!(shown[0], "soa 71");
+        assert!(shown.iter().any(|print| print == "soa 72"), "{shown:?}");
+        never_enters(&index(), &numbered(&[&two, &own]));
+        assert!(enters(&index(), &numbered(&[&two, &own, &own])));
+    }
+
+    /// 5, na carta de uma impressão só.
+    #[test]
+    fn two_names_do_not_enter_the_only_printing() {
+        let only = |card, number: &str| Print {
+            released_at: "2001-10-01".to_owned(),
+            printed_total: Some(350),
+            ..print(card, "ona", number, 2001)
+        };
+        let index = Fake {
+            names: NameBook::new([
+                ("War Hammer", CardNo(13), "en"),
+                ("Quiet Harbor", CardNo(2), "en"),
+            ]),
+            prints: vec![only(13, "149"), only(2, "20")],
+            updated_at: "2026-12-20",
+        };
+        for footer in ["", "149/350"] {
+            let own = frame(0, "War Hammer", footer);
+            let mut two = own.clone();
+            two.name.push(line("Quiet Harhor", 0.08));
+            let twice = [two.clone(), FrameText { seq: 1, ..two }];
+            let decision = never_enters(&index, &twice);
+            assert_eq!(decision.why, Why::SeveralCards, "{footer}");
+            assert_eq!(prints(&decision), ["ona 149", "ona 20"], "{footer}");
+            assert!(enters(&index, &[own.clone(), FrameText { seq: 1, ..own }]));
+        }
+    }
+
+    /// 15: a impressão existe nos dois idiomas, mas cada carta está num só.
+    #[test]
+    fn the_name_and_the_footer_speak_the_same_language() {
+        let mixed = ("Porto Calmo", "123/302 R\nNEO • EN");
+        let own = ("Porto Calmo", "123/302 R\nNEO • PT");
+        let decision = never_enters(&index(), &frames(&[mixed, mixed, own]));
+        assert_eq!(decision.why, Why::NeedsAnotherFrame);
+        assert!(enters(&index(), &frames(&[mixed, own, own])));
+    }
+
+    /// 1: o quadro em dúvida traz o rodapé certo.
+    #[test]
+    fn a_doubtful_footer_denies_and_never_proves() {
+        let name = "Quiet Harbor";
+        let own = (name, "R 0072\nSOA • EN");
+        let mut doubt = frames(&[own, ("", "R 0123\nNEO • EN"), own]);
+        doubt[1].only_denies = true;
+        let decision = never_enters(&index(), &doubt);
+        assert_eq!(decision.why, Why::FramesDisagree);
+        assert_eq!(prints(&decision), ["soa 72", "neo 123"]);
+
+        let mut same = frames(&[own, own, own, own]);
+        same[1].only_denies = true;
+        same[2].only_denies = true;
+        never_enters(&index(), &same[..3]);
+        assert!(enters(&index(), &same));
+    }
+
+    /// 3: a leitura nova recebe o nome da anterior, que tinha o mesmo rodapé.
+    #[test]
+    fn a_doubtful_name_denies_and_never_proves() {
+        let index = with([print(1, "neo", "50", 2022), print(13, "neo", "50", 2022)]);
+        let own = ("War Hammer", "R 0050\nNEO • EN");
+        assert!(enters(&index, &frames(&[own, own])));
+        for (name, does_enter) in [
+            ("Lantern Keeper", false),
+            // O parecido não desmente, e o da própria carta também não.
+            ("Lantern Keeqer", true),
+            ("War Hammer", true),
+            ("", true),
+        ] {
+            let mut all = frames(&[(name, ""), own, own]);
+            all[0].only_denies = true;
+            assert_eq!(enters(&index, &all), does_enter, "{name}");
+        }
+        // Só com quadros assim, a espera acaba em pergunta ou em nada.
+        let mut reading = CardReading::default();
+        let mut doubt = frame(0, "War Hammer", "R 0050\nNEO • EN");
+        doubt.only_denies = true;
+        for seq in 0..3 {
+            reading.push(
+                &FrameText {
+                    seq,
+                    ..doubt.clone()
+                },
+                &index,
+            );
+        }
+        let late = Moment {
+            ms: 1_000 + PATIENCE_MS,
+            today: TODAY,
+        };
+        let decision = reading.decide(late, &index, &limits(), &[]).unwrap();
+        assert!(!has_entered(&decision) && decision.is_final, "{decision:?}");
     }
 }
