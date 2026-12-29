@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 /// coleção, e a conferência das cópias que a pessoa tirou por outro caminho.
 /// Foi de 2.062.505 a 2.113.917 com o limite de cópias cumprido na gravação: o corte de cada pedido,
 /// o da lista importada e a linha do maybeboard que se divide.
+/// Outros 38.000 são da carta da leva que volta como a linha estava: a linha guardada ao desfazer, com a
+/// troca e as etiquetas, e o pedido repetido que não soma. Parte disso é a marca de proxy do leitor.
 ///
 /// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que
 /// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome. A lista
