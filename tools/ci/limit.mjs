@@ -7,7 +7,7 @@
 // Com `CAPTURES=<pasta>`, guarda ali as imagens.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { errorIn, openTab, sleep, withChrome } from './chrome.mjs';
+import { closingTabs, errorIn, openTab, sleep, withChrome } from './chrome.mjs';
 
 const [dist = 'dist', ...wanted] = process.argv.slice(2);
 const captures = process.env.CAPTURES;
@@ -34,6 +34,7 @@ function tools() {
     hints: () => ui.all('.deck-hint').map(text).filter(Boolean).join(' '),
     // Quanto cabe da carta.
     room: () => ui.all('.deck-hint').map(text).find((one) => one.startsWith('O deck aceita')) ?? '',
+    question: () => text(top()?.querySelector('.dialog-message')),
     notice: () => (text(top()?.querySelector('h2')) === 'Limite de cópias' ? ui.all('.dialog-message, .over-limit li').map(text).join(' | ') : ''),
     // Zona, cópias e nome das linhas desta carta.
     lines: (name) =>
@@ -310,6 +311,35 @@ const CASES = {
     same('duas lá', await t.run(`ui.text(ui.row('Sol Ring', 'Maybeboard').querySelector('.card-quantity'))`), '2');
   },
 
+  async 'mover: a linha dividida espera a resposta, e se falha volta inteira'(open) {
+    const t = await open(MODERN);
+    await t.find('Sol Ring');
+    await t.add(5, 'Maybeboard');
+    await t.leaveSearch();
+    await t.quiet();
+    await t.set('banco-espera', '1500');
+    await t.set('banco-falha', 'move_cards');
+    await t.menu('Sol Ring', 'Maybeboard');
+    await t.press('Mover para Deck principal');
+    const row = `ui.row('Sol Ring', 'Maybeboard')`;
+    const count = `ui.text(${row}?.querySelector('.card-quantity'))`;
+    await t.until('dividida, ainda por gravar', `${count} === '2'`);
+    await t.closed();
+    for (const button of ['.card-quantity', '.card-menu']) {
+      same(`${button} apagado`, await t.run(isOff(`${row}.querySelector('${button}')`)), 'true');
+      await t.run(`${row}.querySelector('${button}').click()`);
+      await sleep(100);
+      same(`${button} não abre nada`, await t.run(`Boolean(ui.top())`), false);
+    }
+    await t.is('inteira de novo', count, '5');
+    await t.until('sem gravação', `!document.querySelector('.card-note')`);
+    await t.quantity('Sol Ring', 'Maybeboard');
+    same('com as cinco', await t.run('ui.field().value'), '5');
+    await t.run('ui.plus().click(); ui.submit().click()');
+    await t.closed();
+    await t.is('seis', count, '6');
+  },
+
   async 'lista: até três cartas direto, e mais que isso num resumo'(open) {
     const t = await open(MODERN);
     await t.paste(`2 ${BOLT}\n9 Sol Ring\n30 Mountain\n20 Relentless Rats\n9 Seven Dwarves`);
@@ -328,7 +358,7 @@ const CASES = {
     await t.until('a letra', `getComputedStyle(document.documentElement).fontSize === '32px'`);
     await t.paste(`9 ${BOLT}\n9 Sol Ring\n9 Seven Dwarves\n9 Shock`);
     await t.press('Deixar com a quantidade da lista');
-    await t.until('a pergunta', `ui.hints().includes('O que passar do limite de cópias do formato fica de fora.')`);
+    await t.is('a pergunta', 'ui.question()', 'Das cartas da lista, nenhuma cópia sai do deck e 14 cópias entram. Pelo limite de cópias, 17 cópias ficam de fora. As cartas que não estão na lista ficam como estão.');
     await t.press('Trocar');
     const summary = `ui.top()?.querySelector('.over-limit-more summary')`;
     await t.until('o resumo', summary);
@@ -341,6 +371,21 @@ const CASES = {
     same('as quatro', await t.run(`ui.all('.over-limit li').length`), 4);
     await t.press('Entendi');
     await t.closed();
+  },
+
+  async 'lista: a troca conta o que cabe, e o que já passava se diz à parte'(open) {
+    const t = await open(COMMANDER);
+    await t.paste('4 Shock');
+    await t.press('Deixar com a quantidade da lista');
+    await t.is('a pergunta', 'ui.question()', 'Das cartas da lista, nenhuma cópia sai do deck e 1 cópia entra. Pelo limite de cópias, 3 cópias ficam de fora. As cartas que não estão na lista ficam como estão.');
+    await t.press('Cancelar');
+    await t.is('só a conferência', `Boolean(ui.button('Trocar'))`, false);
+    const other = await open(COMMANDER);
+    await other.paste(`3 ${BOLT}\n4 Shock`);
+    await other.press('Deixar com a quantidade da lista');
+    await other.is('a que sai também', 'ui.question()', 'Das cartas da lista, 1 cópia sai do deck e 1 cópia entra. Pelo limite de cópias, 3 cópias ficam de fora. As cartas que não estão na lista ficam como estão.');
+    await other.press('Trocar');
+    await other.notice(`Nem tudo entrou em "Talrand", por causa do limite de cópias do formato. | Shock: entrou 1, e 3 ficaram de fora. O limite é 1. | Estas já passavam do limite, e continuam acima dele: | ${BOLT}: 3 de 1`);
   },
 
   async 'lista: não cabia nada'(open) {
@@ -433,7 +478,7 @@ await withChrome(dist, async (browser, origin) => {
   for (const [name, run] of chosen) {
     errors.length = 0;
     try {
-      await run((deck, options) => screen(browser, origin, deck, options));
+      await closingTabs((keep) => run(async (deck, options) => keep(await screen(browser, origin, deck, options))));
       if (errors.length) throw new Error(`erros no console: ${errors.join(' | ')}`);
       console.log(`ok     ${name}`);
     } catch (error) {

@@ -7,7 +7,6 @@
 use grimorio_core::{
     deck_import::{IgnoredLine, ListWarning, ParsedEntry, WarningKind, parse_deck_list},
     decks::{NewDeckCard, NewPrinting},
-    format_rules::{CopyLimit, format_profile},
     search::{Progress, Resolution, ResolvedEntry},
 };
 use leptos::{ev, html, prelude::*};
@@ -822,10 +821,16 @@ fn ReplaceQuestion(import: Import) -> impl IntoView {
     let message = move || {
         import.lines.track();
         let list = import.new_cards();
-        let Exchange { out, into, swapped } = import
-            .deck
-            .known()
-            .with(|deck| exchange(deck.as_ref().map_or(&[], |deck| &deck.cards), &list));
+        let format = import.deck.summary().and_then(|deck| deck.format);
+        let Exchange {
+            out,
+            into,
+            swapped,
+            left_out,
+        } = import.deck.known().with(|deck| {
+            let cards = deck.as_ref().map_or(&[][..], |deck| &deck.cards);
+            exchange(format.as_deref(), cards, &list)
+        });
         let copies = |count, one: &str, many: &str| match count {
             0 => format!("nenhuma cópia {one}"),
             1 => format!("1 cópia {one}"),
@@ -836,15 +841,18 @@ fn ReplaceQuestion(import: Import) -> impl IntoView {
             1 => " 1 cópia muda de edição ou de acabamento.".to_owned(),
             _ => format!(" {swapped} cópias mudam de edição ou de acabamento."),
         };
+        let left_out = match left_out {
+            0 => String::new(),
+            _ => format!(
+                " Pelo limite de cópias, {} de fora.",
+                copies(left_out, "fica", "ficam")
+            ),
+        };
         format!(
-            "Das cartas da lista, {} do deck e {}.{swapped} As cartas que não estão na lista ficam como estão.",
+            "Das cartas da lista, {} do deck e {}.{left_out}{swapped} As cartas que não estão na lista ficam como estão.",
             copies(out, "sai", "saem"),
             copies(into, "entra", "entram"),
         )
-    };
-    let has_limit = move || {
-        let format = import.deck.summary().and_then(|deck| deck.format);
-        format_profile(format.as_deref()).max_copies != CopyLimit::Unlimited
     };
     let confirm = move || {
         import.replacing.close_then(move || {
@@ -856,12 +864,6 @@ fn ReplaceQuestion(import: Import) -> impl IntoView {
     };
     view! {
         <p class="dialog-message">{message}</p>
-        <p class="deck-hint">
-            {move || {
-                has_limit()
-                    .then_some("O que passar do limite de cópias do formato fica de fora.")
-            }}
-        </p>
         <p class="deck-hint">
             "Para começar do zero, use antes \"Esvaziar deck\", no menu do deck."
         </p>

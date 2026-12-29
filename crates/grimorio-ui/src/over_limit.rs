@@ -196,13 +196,15 @@ fn parts(told: &Told) -> Vec<AnyView> {
     }
     if !over.is_empty() {
         let row = |card: &OverLimit| format!("{}: {} de {}", card.name, card.copies, card.limit);
-        parts.push(part(
+        // Junto do que ficou de fora, a frase é só das que já passavam.
+        let message = if rests.is_empty() {
             format!(
                 "Nada foi cortado de \"{name}\". Estas cartas têm mais cópias do que o formato aceita:"
-            ),
-            None,
-            over.iter().map(row).collect(),
-        ));
+            )
+        } else {
+            "Estas já passavam do limite, e continuam acima dele:".to_owned()
+        };
+        parts.push(part(message, None, over.iter().map(row).collect()));
     }
     parts
 }

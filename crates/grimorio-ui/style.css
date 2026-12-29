@@ -629,11 +629,12 @@ select.field {
 }
 
 /* Parado só enquanto o banco responde: não pisca se a resposta vem logo. */
-:is(.card-change, .undo-bar, .pick-bar, .line-steps, .places, .choice-foot, .screen-header, .file-bare, .file-said + .dialog-buttons) [aria-disabled="true"] {
+:is(.card-row, .card-change, .undo-bar, .pick-bar, .line-steps, .places, .choice-foot, .screen-header, .file-bare, .file-said + .dialog-buttons) [aria-disabled="true"] {
   transition: opacity 0.1s 0.4s;
 }
 
 .places [aria-disabled="true"],
+.card-row [aria-disabled="true"],
 .screen-header [aria-disabled="true"] {
   opacity: 0.5;
 }

@@ -105,6 +105,9 @@ impl Screen {
     }
 
     fn open(self, modal: Modal, cards: Vec<DeckCardId>) {
+        if untrack(|| cards.iter().any(|id| self.deck.is_moving(id))) {
+            return;
+        }
         self.targets.set(cards);
         modal.open();
     }
@@ -137,6 +140,9 @@ impl Screen {
     }
 
     fn toggle(self, id: &DeckCardId) {
+        if untrack(|| self.deck.is_moving(id)) {
+            return;
+        }
         self.picked.update(|picked| {
             if let Some(picked) = picked
                 && !picked.remove(id)
@@ -739,6 +745,9 @@ fn CardRow(screen: Screen, viewer: Viewer, id: DeckCardId) -> impl IntoView {
         id.with_value(|id| picked.as_ref().is_some_and(|picked| picked.contains(id)))
     });
     let is_saving = Memo::new(move |_| id.with_value(|id| screen.deck.is_saving(id)));
+    // Saindo do maybeboard, espera o banco dizer quantas ficam. O botão não some: o foco fica nele.
+    let is_moving = Memo::new(move |_| id.with_value(|id| screen.deck.is_moving(id)));
+    let is_held = move || is_moving.get().then_some("true");
     // Ainda não existe no banco: não se mexe nela.
     let is_new = id.with_value(OpenDeck::is_new);
     let name = move || {
@@ -805,6 +814,7 @@ fn CardRow(screen: Screen, viewer: Viewer, id: DeckCardId) -> impl IntoView {
                             type="button"
                             class="card-quantity"
                             aria-label=move || format!("Quantidade de {}: {count}", name())
+                            aria-disabled=is_held
                             on:click=change
                         >
                             {count}
@@ -815,6 +825,7 @@ fn CardRow(screen: Screen, viewer: Viewer, id: DeckCardId) -> impl IntoView {
                 type="button"
                 class="icon-button card-menu"
                 aria-label=move || format!("Menu de {}", name())
+                aria-disabled=is_held
                 on:click=menu
             >
                 <Icon path=icons::DOTS/>

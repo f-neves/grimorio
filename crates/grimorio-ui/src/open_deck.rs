@@ -141,6 +141,8 @@ pub(crate) struct OpenDeck {
     over_limit: OverLimitNotice,
     /// Quantas cartas já se pediu para pôr.
     added: StoredValue<u32>,
+    /// As que se pediu para tirar do maybeboard, e o que se sabe de cada pedido.
+    moving: RwSignal<Vec<(Vec<DeckCardId>, ArcRwSignal<Fate>)>>,
 }
 
 impl OpenDeck {
@@ -154,6 +156,7 @@ impl OpenDeck {
             list: shared.list,
             over_limit: shared.notices.over_limit,
             added: StoredValue::new(0),
+            moving: RwSignal::new(Vec::new()),
         }
     }
 
@@ -234,6 +237,14 @@ impl OpenDeck {
             added_at: 0,
         };
         self.room(&card.line(line))
+    }
+
+    /// Ela está saindo do maybeboard, e falta o banco responder? O limite pode deixar lá uma parte,
+    /// com o mesmo id: o que se gravasse agora poderia cair em cópias que a pessoa não via.
+    pub(crate) fn is_moving(self, card: &DeckCardId) -> bool {
+        let moving = self.moving.read();
+        let mut mine = moving.iter().filter(|(ids, _)| ids.contains(card));
+        mine.any(|(_, fate)| fate.get() == Fate::Waiting)
     }
 
     /// O banco caiu no meio de uma gravação desta carta, e falta saber se ela entrou?
@@ -589,8 +600,16 @@ impl OpenDeck {
             edit_lines(rule, &mut deck.cards, &ids, &shown, new_id)
         });
         let mut is_cut = false;
+        let mut leaving = Vec::new();
         self.known().with_untracked(|deck| {
             let before = deck.as_ref().map_or(&[][..], |deck| &deck.cards);
+            if matches!(ask, Ask::Zone) {
+                let old = before.iter().filter(|card| card.zone == CardZone::Maybe);
+                let ids = old
+                    .map(|card| &card.id)
+                    .filter(|id| targets.contains(&id.0));
+                leaving.extend(ids.cloned());
+            }
             let is_cited = |card: &&DeckCard| targets.contains(&card.id.0);
             lines.extend(before.iter().filter(is_cited).map(line_target));
             let mut after = deck.clone();
@@ -614,6 +633,15 @@ impl OpenDeck {
         let deck = self.name();
         let name = only.map_or_else(|| deck.clone(), |card| format!("{} · {deck}", card.name));
         let (preview, lost) = (edit.clone(), edit.clone());
+        let fate = (!leaving.is_empty()).then(|| {
+            let fate = ArcRwSignal::new(Fate::Waiting);
+            self.moving.update(|moving| {
+                // A que falhou ainda pode ser repetida.
+                moving.retain(|(_, fate)| fate.get_untracked() != Fate::Saved);
+                moving.push((leaving, fate.clone()));
+            });
+            fate
+        });
         self.writes.push(Write {
             title,
             name,
@@ -622,10 +650,10 @@ impl OpenDeck {
             landed: Arc::new(move |before, now| has_changed(&edit, before, now)),
             // Mover pode ter juntado a carta a outra: pedir de novo não a acharia.
             needs_answer: false,
+            fate,
             recovered: Some(Arc::new(move |before| {
                 self.tell(Vec::new(), lost(&mut before.clone()), ask);
             })),
-            fate: None,
             preview: Arc::new(move |deck| {
                 preview(deck);
             }),
