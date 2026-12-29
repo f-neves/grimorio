@@ -61,7 +61,9 @@ use leptos_router::{
 };
 use open_deck::OpenDecks;
 use over_limit::{OverLimitDialog, OverLimitNotice};
-pub use scan::{Area, CardReader, LoadPlaces, ReaderEvent, ReaderStatus, ScanStores, StatusReply};
+pub use scan::{
+    Area, CardReader, LoadPlaces, ReaderEvent, ReaderHint, ReaderStatus, ScanStores, StatusReply,
+};
 use shell::{Menus, Pending, ScreenHeader, Sidebar};
 use waiting::{Waiting, WaitingNotice};
 

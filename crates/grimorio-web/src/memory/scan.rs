@@ -5,7 +5,10 @@
 //! - `{"leu":3,"desde":1}`: a câmera não ficou vazia desde a carta 1;
 //! - `{"leu":1,"decisao":{...}}`: a `Decision` dela;
 //! - `{"saiu":1}`: ela saiu da câmera;
+//! - `{"aviso":"TooFar"}`, `{"aviso":"TwoCards"}` ou `{"aviso":null}`: o que ajudaria a ler;
 //! - `{"parou":"Por quê."}`: o leitor parou sozinho.
+//!
+//! A imagem da câmera é uma de listras berrantes, atrás da página, no lugar que a tela disse.
 //!
 //! Lê do `sessionStorage`:
 //!
@@ -23,6 +26,7 @@
 //! E escreve nele, para o roteiro conferir:
 //!
 //! - `leitor-pedidos`: os nomes do que a tela pediu ao leitor;
+//! - `leitor-lugar`: o último lugar da câmera que ela disse;
 //! - `leitor-limites`: o que se pediu a ele no último "Iniciar";
 //! - `leitor-vistas`: as impressões que ele já contou, o resto do índice em que se relê a leva;
 //! - `leva-gravada`: a leva inteira, um `BatchRead`, que se relê ao recarregar;
@@ -50,9 +54,14 @@ use grimorio_core::{
     storage::{Reply, StoreError},
 };
 use grimorio_ui::{
-    Area, CardReader, LoadCards, ReaderEvent, ReaderStatus, ScanStores, StatusReply,
+    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, ScanStores, StatusReply,
 };
-use leptos::{ev::Custom, prelude::window_event_listener, web_sys::CustomEvent};
+use leptos::{
+    ev::Custom,
+    prelude::{document, window_event_listener},
+    wasm_bindgen::JsCast as _,
+    web_sys::{CustomEvent, HtmlElement},
+};
 use serde_json::{Value, from_str, from_value, to_string};
 
 use super::{MemoryAccess, Reflect, planned_failure, read, storage, take, wait};
@@ -98,6 +107,14 @@ fn parse(text: &str) -> Option<ReaderEvent> {
     let event: Value = from_str(text).ok()?;
     if let Some(why) = event.get("parou") {
         return Some(ReaderEvent::Stopped(why.as_str()?.to_owned()));
+    }
+    if let Some(hint) = event.get("aviso") {
+        return Some(ReaderEvent::Hint(match hint.as_str() {
+            Some("TooFar") => Some(ReaderHint::TooFar),
+            Some("TwoCards") => Some(ReaderHint::TwoCards),
+            Some(_) => return None,
+            None => None,
+        }));
     }
     if let Some(reading) = event.get("saiu") {
         let reading = number(reading)?;
@@ -180,6 +197,22 @@ fn write(key: &str, text: &str) {
     }
 }
 
+/// Pinta a imagem no fundo da raiz: o corpo da página a cobre, como cobre a câmera de verdade.
+fn draw(area: Option<Area>) {
+    write("leitor-lugar", &to_string(&area).unwrap_or_default());
+    let root = document().document_element();
+    let Some(root) = root.and_then(|root| root.dyn_into::<HtmlElement>().ok()) else {
+        return;
+    };
+    let image = area.map_or_default(|[left, top, width, height]| {
+        format!(
+            "repeating-linear-gradient(45deg, #f0f 0 14px, #fff 14px 28px) \
+             {left}px {top}px / {width}px {height}px no-repeat"
+        )
+    });
+    let _ = root.style().set_property("background", &image);
+}
+
 fn status() -> ReaderStatus {
     match read("leitor-estado").as_deref() {
         Some("pergunta") => ReaderStatus::NeedsPermission,
@@ -205,14 +238,16 @@ impl CardReader for MemoryReader {
         note("open_settings");
     }
 
-    fn open(&self, _: Area) -> StatusReply {
+    fn open(&self, area: Area) -> StatusReply {
         note("open");
+        draw(Some(area));
         self.is_open.set(true);
         Box::pin(ready(status()))
     }
 
-    fn set_area(&self, _: Area) {
+    fn set_area(&self, area: Area) {
         note("set_area");
+        draw(Some(area));
     }
 
     fn start(&self, limits: Limits) {
@@ -226,6 +261,7 @@ impl CardReader for MemoryReader {
 
     fn close(&self) {
         note("close");
+        draw(None);
         self.is_open.set(false);
     }
 
