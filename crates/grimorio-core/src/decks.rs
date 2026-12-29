@@ -138,8 +138,8 @@ pub fn edit_lines(
         change(&mut card);
         (at, card)
     });
-    let edits = edits.collect();
-    let (fitted, left_out) = fit_edits(rule, cards, edits);
+    let edits: Vec<_> = edits.collect();
+    let (fitted, left_out) = fit_edits(rule, cards, &edits);
     let mut moved = Vec::new();
     let mut parts = Vec::new();
     let mut is_leaving = vec![false; cards.len()];
@@ -149,9 +149,10 @@ pub fn edit_lines(
             cards[at].quantity = fitted.stays;
             parts.push(fitted.line);
         } else {
-            let before = line_key(&cards[at]);
-            cards[at] = fitted.line;
-            if line_key(&cards[at]) != before {
+            let old = std::mem::replace(&mut cards[at], fitted.line);
+            let (now, is_same) = (&cards[at], line_key(&cards[at]) == line_key(&old));
+            // Como no banco: a que só troca de nome também sai do lugar, e volta na ordem do pedido.
+            if !is_same || now.name != old.name || now.oracle_id != old.oracle_id {
                 moved.push(at);
                 is_leaving[at] = true;
             }

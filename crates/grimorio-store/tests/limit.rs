@@ -15,7 +15,7 @@ use grimorio_core::decks::{
     PrintingChange,
 };
 use grimorio_core::format_rules::CopyLimit;
-use grimorio_core::tags::{TagEdit, TagKey};
+use grimorio_core::tags::TagEdit;
 use grimorio_store::Store;
 
 #[cfg(target_arch = "wasm32")]
@@ -187,7 +187,7 @@ fn the_same_card_in_two_editions(file: &File) {
     ];
     let written = store.add_cards(&deck, &list).unwrap();
     assert_eq!(lines(&store, &deck), ["1 main Opt-a", "1 main Elfo-a"]);
-    assert_eq!(left(&written), [("Elfo", 1, 2, 1), ("Optar", 1, 1, 1)]);
+    assert_eq!(left(&written), [("Opt", 1, 1, 1), ("Elfo", 1, 2, 1)]);
 }
 
 fn quantity_grows_to_the_limit(file: &File) {
@@ -204,16 +204,16 @@ fn quantity_grows_to_the_limit(file: &File) {
     // Não cabe mais nenhuma: nada muda, e a resposta o diz.
     let written = store.set_card_quantity(&id, 4).unwrap();
     assert_eq!(left(&written), [("Opt", 0, 1, 4)]);
-    assert!(written.changed.is_empty());
+    assert_eq!(written.changed, []);
     let written = store.set_card_quantity(&id, 2).unwrap();
-    assert!(written.left_out.is_empty());
+    assert_eq!(written.left_out, []);
     assert_eq!(lines(&store, &deck)[0], "2 main Opt-a");
     // No maybeboard não há limite.
     store
         .move_cards(std::slice::from_ref(&id), CardZone::Maybe)
         .unwrap();
     let written = store.set_card_quantity(&id, 20).unwrap();
-    assert!(written.left_out.is_empty());
+    assert_eq!(written.left_out, []);
 }
 
 fn leaving_the_maybeboard(file: &File) {
@@ -226,7 +226,7 @@ fn leaving_the_maybeboard(file: &File) {
             .unwrap();
     }
     let ids = [id_of(&store, &deck, 1), id_of(&store, &deck, 2)];
-    let tag = TagKey("minha".to_owned());
+    let tag = store.create_tag("Minha", None).unwrap().tag.key;
     let edit = TagEdit {
         put: vec![tag.clone()],
         ..TagEdit::default()
@@ -255,7 +255,7 @@ fn leaving_the_maybeboard(file: &File) {
     // Entre as outras zonas nada muda no total.
     let id = id_of(&store, &deck, 0);
     let written = store.move_cards(&[id], CardZone::Side).unwrap();
-    assert!(written.left_out.is_empty());
+    assert_eq!(written.left_out, []);
 }
 
 fn a_list_over_the_deck(file: &File) {
@@ -312,7 +312,7 @@ fn a_line_that_becomes_another_card(file: &File) {
         change(&store, 2, printing("Elfo", "b")),
     ];
     let written = store.set_card_printings(&changes).unwrap();
-    assert!(written.left_out.is_empty());
+    assert_eq!(written.left_out, []);
     let now = ["1 main Opt-b", "1 main Raio-b", "1 main Elfo-b"];
     assert_eq!(lines(&store, &deck), now);
     // A que não coube continua a ocupar o lugar dela.
@@ -327,7 +327,7 @@ fn a_line_that_becomes_another_card(file: &File) {
     store.add_card(&deck, &pending("Relâmpago")).unwrap();
     let changes = [change(&store, 3, printing("Raio", "c"))];
     let written = store.set_card_printings(&changes).unwrap();
-    assert!(written.left_out.is_empty());
+    assert_eq!(written.left_out, []);
     assert_eq!(written.over_limit.len(), 1);
 }
 
@@ -338,8 +338,8 @@ fn two_windows(file: &File) {
     let deck = new_deck(&mut one, "commander");
     let seen = two.read_deck(&deck).unwrap().cards;
     let line = opt("b");
-    assert!(left(&one.add_card(&deck, &opt("a")).unwrap()).is_empty());
-    assert!(seen.is_empty());
+    assert_eq!(left(&one.add_card(&deck, &opt("a")).unwrap()), []);
+    assert_eq!(seen, []);
     let written = two.add_card(&deck, &line).unwrap();
     assert_eq!(left(&written), [("Opt", 0, 1, 1)]);
     assert_eq!(lines(&one, &deck), ["1 main Opt-a"]);
@@ -361,15 +361,15 @@ fn a_deck_that_was_over(file: &File) {
     assert_eq!(left(&written), [("Opt", 0, 1, 4)]);
     // A lista que repete o que já havia não perde nada, nem muda de edição com menos.
     let written = store.replace_cards(&deck, &[times(6, opt("b"))]).unwrap();
-    assert!(written.left_out.is_empty());
+    assert_eq!(written.left_out, []);
     assert_eq!(lines(&store, &deck), ["6 main Opt-b"]);
     // Diminuir sempre vale, ainda que continue acima.
     let written = store.set_card_quantity(&id, 5).unwrap();
-    assert!(written.left_out.is_empty());
+    assert_eq!(written.left_out, []);
     assert_eq!(written.over_limit[0].copies, 5);
     // Mudar de zona, também.
     let written = store.move_cards(&[id], CardZone::Side).unwrap();
-    assert!(written.left_out.is_empty());
+    assert_eq!(written.left_out, []);
     assert_eq!(lines(&store, &deck), ["5 side Opt-b"]);
 }
 

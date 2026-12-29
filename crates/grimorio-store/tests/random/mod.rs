@@ -905,6 +905,66 @@ fn as_shown(cards: &[DeckCard], known: &BTreeSet<&DeckCardId>) -> BTreeMap<Strin
     cards.collect()
 }
 
+/// Um pedido que passa pelo limite.
+enum Ask<'a> {
+    Add(&'a [NewDeckCard]),
+    Replace(&'a [NewDeckCard]),
+    Move(&'a [DeckCardId], CardZone),
+    Print(&'a [DeckCardId], &'a [PrintingChange]),
+    Count(&'a DeckCardId, u32),
+}
+
+impl Ask<'_> {
+    fn in_store(&self, store: &mut Store, deck: &DeckId) -> CardsWritten {
+        let written = match self {
+            Self::Add(list) => store.add_cards(deck, list),
+            Self::Replace(list) => store.replace_cards(deck, list),
+            Self::Move(ids, zone) => store.move_cards(ids, *zone),
+            Self::Print(_, changes) => store.set_card_printings(changes),
+            Self::Count(id, quantity) => store.set_card_quantity(id, *quantity),
+        };
+        written.unwrap()
+    }
+
+    /// O mesmo pedido, só com as contas do núcleo.
+    fn in_core(
+        &self,
+        rule: CopyRule<'_>,
+        deck: &DeckId,
+        cards: &mut Vec<DeckCard>,
+    ) -> Vec<LeftOut> {
+        let new_id = || DeckCardId(String::new());
+        let line = || NewLine {
+            id: new_id(),
+            deck_id: deck.clone(),
+            added_at: 0,
+        };
+        match self {
+            Self::Add(list) => {
+                let new = list.iter().map(|card| (card, line()));
+                add_lines(rule, cards, new).unwrap().left_out
+            }
+            Self::Replace(list) => imported(rule, cards, list, line),
+            Self::Move(ids, zone) => edit_lines(rule, cards, ids, |card| card.zone = *zone, new_id),
+            Self::Print(ids, changes) => {
+                let change = |card: &mut DeckCard| {
+                    let mut all = changes.iter();
+                    let change = all.find(|change| change.card == card.id).unwrap();
+                    card.name.clone_from(change.name.as_ref().unwrap());
+                    card.oracle_id = Some(change.printing.oracle_id.clone());
+                    card.printing_id = Some(change.printing.id.clone());
+                    card.printing = Some(change.printing.clone());
+                };
+                edit_lines(rule, cards, ids, change, new_id)
+            }
+            Self::Count(id, quantity) => {
+                let change = |card: &mut DeckCard| card.quantity = *quantity;
+                edit_lines(rule, cards, std::slice::from_ref(id), change, new_id)
+            }
+        }
+    }
+}
+
 /// Nenhuma gravação passa do limite, seja qual for a porta. Só cartas com edição: a que só tem nome
 /// pode ser de duas, e passa a ser da outra quando uma sai do deck.
 pub(crate) fn within_the_limit() {
@@ -937,51 +997,21 @@ pub(crate) fn within_the_limit() {
                 }
             };
             let changes: Vec<_> = picked.iter().map(change).collect();
-            // O mesmo pedido, só com o núcleo.
-            let (mut shown, rule) = (cards.clone(), CopyRule::Format(Some(format)));
             let zone = dice.pick(&[CardZone::Main, CardZone::Maybe]);
             let quantity = 1 + u32::try_from(dice.roll(6)).unwrap();
-            let new_id = || DeckCardId(String::new());
-            let line = || NewLine {
-                id: new_id(),
-                deck_id: deck.clone(),
-                added_at: 0,
-            };
-            let expected = match door {
-                0 => {
-                    let new = list.iter().map(|card| (card, line()));
-                    add_lines(rule, &mut shown, new).unwrap().left_out
-                }
-                1 => imported(rule, &mut shown, &list, line),
-                3 => {
-                    let change = |card: &mut DeckCard| {
-                        let mut all = changes.iter();
-                        let change = all.find(|change| change.card == card.id).unwrap();
-                        card.name.clone_from(change.name.as_ref().unwrap());
-                        card.oracle_id = Some(change.printing.oracle_id.clone());
-                        card.printing_id = Some(change.printing.id.clone());
-                        card.printing = Some(change.printing.clone());
-                    };
-                    edit_lines(rule, &mut shown, &ids, change, new_id)
-                }
-                2 => edit_lines(rule, &mut shown, &ids, |card| card.zone = zone, new_id),
-                _ => {
-                    let ids = &ids[..ids.len().min(1)];
-                    let change = |card: &mut DeckCard| card.quantity = quantity;
-                    edit_lines(rule, &mut shown, ids, change, new_id)
-                }
-            };
-            let written = match door {
-                0 => store.add_cards(&deck, &list),
-                1 => store.replace_cards(&deck, &list),
-                2 => store.move_cards(&ids, zone),
-                3 => store.set_card_printings(&changes),
+            let ask = match door {
+                0 => Ask::Add(&list),
+                1 => Ask::Replace(&list),
+                2 => Ask::Move(&ids, zone),
+                3 => Ask::Print(&ids, &changes),
                 _ => match ids.first() {
-                    Some(id) => store.set_card_quantity(id, quantity),
+                    Some(id) => Ask::Count(id, quantity),
                     None => continue,
                 },
             };
-            let written = written.unwrap();
+            let mut shown = cards.clone();
+            let expected = ask.in_core(CopyRule::Format(Some(format)), &deck, &mut shown);
+            let written = ask.in_store(&mut store, &deck);
             left[door] += written.left_out.len();
             let now = store.read_deck(&deck).unwrap();
             let at = format!("semente {seed}, passo {step}, porta {door}");

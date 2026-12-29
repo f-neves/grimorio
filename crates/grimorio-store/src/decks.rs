@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use grimorio_core::card_meta::{Color, uses_color_identity};
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
-use grimorio_core::deck_limit::{CopyRule, Fitted, fit_edits, fit_list};
+use grimorio_core::deck_limit::{CopyRule, Fitted, fit_edits, fit_list, take};
 use grimorio_core::decks::{
     CardKey, CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckSummary,
     DeckWritten, LeftOut, NewDeckCard, NewLine, NewPrinting, Printing, PrintingChange, add_lines,
@@ -732,13 +732,6 @@ impl<'a> Cited<'a> {
     }
 }
 
-/// Tira de `from` até `wanted` cópias e diz quantas tirou.
-fn take(from: &mut u64, wanted: u32) -> u32 {
-    let taken = u32::try_from(*from).unwrap_or(u32::MAX).min(wanted);
-    *from -= u64::from(taken);
-    taken
-}
-
 /// O que identifica uma linha do deck (ADR 0007), com o que se grava nela.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Line {
@@ -943,7 +936,7 @@ fn fit(
             Some((at, line))
         });
         let rule = CopyRule::Format(format.as_deref());
-        let (fitted, left_out) = fit_edits(rule, &cards, edits.collect());
+        let (fitted, left_out) = fit_edits(rule, &cards, &edits.collect::<Vec<_>>());
         touched.left_out.extend(left_out);
         let fitted = fitted.into_iter();
         all.extend(fitted.map(|fitted| (cards[fitted.at].clone(), fitted)));

@@ -19,7 +19,7 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
     CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
-    DeckWritten, NewDeckCard, NewPrinting, OverLimit, Printing, PrintingChange,
+    DeckWritten, NewDeckCard, NewPrinting, Printing, PrintingChange,
 };
 use grimorio_core::storage::{Reply, StoreError};
 use grimorio_core::tags::TagEdit;
@@ -99,6 +99,18 @@ fn creature(name: &str, value: f64, colors: &[Color], identity: &[Color]) -> Pri
 
 fn new_deck(store: &mut Store, format: &str) -> DeckId {
     store.create_deck("Deck", Some(format)).unwrap().id
+}
+
+/// O que passaria do limite no formato. O deck, que é de um formato sem limite, volta a ele.
+fn over_in(store: &mut Store, deck: &DeckId, format: &str) -> Vec<(String, u64, u32)> {
+    let mut change = |format: &str| {
+        let change = DeckChange::Format(Some(format.to_owned()));
+        store.update_deck(deck, &change).unwrap().over_limit
+    };
+    let over = change(format).into_iter();
+    let over = over.map(|o| (o.name, o.copies, o.limit)).collect();
+    change("casual");
+    over
 }
 
 fn cards(store: &Store, deck: &DeckId) -> Vec<DeckCard> {
@@ -257,62 +269,53 @@ fn pending_line_identity(file: &File) {
 
 fn limit_counts_the_card(file: &File) {
     let mut store = file.store();
-    let deck = new_deck(&mut store, "modern");
-    let over = |written: CardsWritten| -> Vec<(String, u64, u32)> {
-        let plain = |o: OverLimit| (o.name, o.copies, o.limit);
-        written.over_limit.into_iter().map(plain).collect()
-    };
+    let deck = new_deck(&mut store, "casual");
     let opt = |edition| card(printing("Opt", edition));
-    assert_eq!(
-        over(store.add_card(&deck, &times(2, opt("dmr"))).unwrap()),
-        []
-    );
+    store.add_card(&deck, &times(2, opt("dmr"))).unwrap();
     let side = in_zone(CardZone::Side, times(2, opt("inv")));
-    assert_eq!(over(store.add_card(&deck, &side).unwrap()), []);
+    store.add_card(&deck, &side).unwrap();
     // O maybeboard não conta.
     let maybe = in_zone(CardZone::Maybe, times(9, opt("inv")));
-    assert_eq!(over(store.add_card(&deck, &maybe).unwrap()), []);
-    // A pendente é a mesma carta, pelo nome. Nada é cortado.
-    let fifth = over(store.add_card(&deck, &pending("opt")).unwrap());
-    assert_eq!(fifth, [("opt".to_owned(), 5, 4)]);
+    store.add_card(&deck, &maybe).unwrap();
+    assert_eq!(over_in(&mut store, &deck, "modern"), []);
+    // A pendente é a mesma carta, pelo nome.
+    store.add_card(&deck, &pending("opt")).unwrap();
+    let mut all = vec![("Opt".to_owned(), 5, 4)];
+    assert_eq!(over_in(&mut store, &deck, "modern"), all);
     assert_eq!(cards(&store, &deck).len(), 4);
-    // Só fala da carta gravada.
-    assert_eq!(
-        over(store.add_card(&deck, &card(printing("Elfo", "a"))).unwrap()),
-        []
-    );
+    // A gravação só fala da carta gravada.
+    let elf = card(printing("Elfo", "a"));
+    assert_eq!(store.add_card(&deck, &elf).unwrap().over_limit, []);
 
     // Texto da carta e terreno básico.
-    let seven = Printing {
-        oracle_text: "A deck can have up to seven cards named Anões.".to_owned(),
+    let dwarves = |text: &str| Printing {
+        oracle_text: text.to_owned(),
         ..printing("Anões", "eld")
     };
+    let seven = dwarves("A deck can have up to seven cards named Anões.");
     let forest = Printing {
         type_line: "Basic Land".to_owned(),
         ..printing("Forest", "one")
     };
-    assert_eq!(
-        over(
-            store
-                .add_card(&deck, &times(7, card(seven.clone())))
-                .unwrap()
-        ),
-        []
-    );
-    let eighth = over(store.add_card(&deck, &card(seven)).unwrap());
+    let dwarf = times(7, card(dwarves("A deck can have any number.")));
+    let id = store.add_card(&deck, &dwarf).unwrap().changed[0].id.clone();
+    store.add_card(&deck, &times(30, card(forest))).unwrap();
+    let forest = times(30, pending("Floresta"));
+    store.add_card(&deck, &forest).unwrap();
+    store.set_card_quantity(&id, 8).unwrap();
+    // O texto que chega depois marca, e não tira.
+    let change = PrintingChange {
+        card: id,
+        printing: seven,
+        name: None,
+        finish: None,
+    };
+    let written = store.set_card_printings(&[change]).unwrap();
+    let eighth = written.over_limit.into_iter();
+    let eighth: Vec<_> = eighth.map(|o| (o.name, o.copies, o.limit)).collect();
     assert_eq!(eighth, [("Anões".to_owned(), 8, 7)]);
-    assert_eq!(
-        over(store.add_card(&deck, &times(30, card(forest))).unwrap()),
-        []
-    );
-    assert_eq!(
-        over(
-            store
-                .add_card(&deck, &times(30, pending("Floresta")))
-                .unwrap()
-        ),
-        []
-    );
+    all.extend(eighth);
+    assert_eq!(over_in(&mut store, &deck, "modern"), all);
 
     // Mudar o formato fala do deck inteiro.
     let commander = DeckChange::Format(Some("Commander".to_owned()));
@@ -331,7 +334,7 @@ fn limit_counts_the_card(file: &File) {
 
 fn adding_keeps_the_commander(file: &File) {
     let mut store = file.store();
-    let deck = new_deck(&mut store, "commander");
+    let deck = new_deck(&mut store, "casual");
     let atraxa = || card(printing("Atraxa", "2x2"));
     store
         .add_card(&deck, &in_zone(CardZone::Commander, atraxa()))
@@ -342,7 +345,8 @@ fn adding_keeps_the_commander(file: &File) {
         ["1 commander Atraxa Atraxa-2x2", "1 main Atraxa Atraxa-2x2"]
     );
     assert_eq!(written.removed, []);
-    assert_eq!(written.over_limit[0].copies, 2);
+    let over = over_in(&mut store, &deck, "commander");
+    assert_eq!(over, [("Atraxa".to_owned(), 2, 1)]);
 }
 
 fn pending_keeps_the_ready_card(file: &File) {
@@ -492,7 +496,7 @@ fn swapping_editions(file: &File) {
 
 fn quantities(file: &File) {
     let mut store = file.store();
-    let deck = new_deck(&mut store, "modern");
+    let deck = new_deck(&mut store, "casual");
     store
         .add_card(&deck, &card(printing("Opt", "dmr")))
         .unwrap();
@@ -504,7 +508,9 @@ fn quantities(file: &File) {
         .unwrap();
     let (opt, elf) = (id_of(&store, &deck, 0), id_of(&store, &deck, 1));
     let written = store.set_card_quantity(&opt, 6).unwrap();
-    assert_eq!(written.over_limit[0].copies, 6);
+    assert_eq!(written.changed[0].quantity, 6);
+    let over = over_in(&mut store, &deck, "modern");
+    assert_eq!(over, [("Opt".to_owned(), 6, 4)]);
     let written = store.set_card_quantity(&opt, 0).unwrap();
     assert_eq!(
         (written.changed.len(), written.removed),
@@ -669,7 +675,7 @@ fn deck_order(file: &File) {
 
 fn importing_a_list(file: &File) {
     let mut store = file.store();
-    let deck = new_deck(&mut store, "modern");
+    let deck = new_deck(&mut store, "casual");
     for card in [
         times(2, card(printing("Opt", "dmr"))),
         as_proxy(card(printing("Opt", "dmr"))),
@@ -713,11 +719,8 @@ fn importing_a_list(file: &File) {
     assert_eq!(written.removed, []);
     assert_eq!(id_of(&store, &deck, 3), before[3].id);
     assert_eq!(id_of(&store, &deck, 4), before[4].id);
-    assert_eq!(written.over_limit.len(), 1);
-    assert_eq!(
-        (written.over_limit[0].copies, written.over_limit[0].limit),
-        (6, 4)
-    );
+    let over = over_in(&mut store, &deck, "modern");
+    assert_eq!(over, [("Opt".to_owned(), 6, 4)]);
     // A linha idêntica continua a mesma, e as etiquetas seguem a carta.
     assert_eq!(id_of(&store, &deck, 0), before[0].id);
     let (_, tags) = raw(store, |conn| {
@@ -1186,19 +1189,17 @@ fn cards_that_share_a_name(file: &File) {
     ];
     check_imports(&cases);
 
-    let deck = new_deck(&mut store, "modern");
+    let deck = new_deck(&mut store, "casual");
     for new in [bind(4), split(4), printed(4, "Um"), printed(4, "Dois")] {
-        let written = store.add_card(&deck, &new).unwrap();
-        assert_eq!(written.over_limit, [], "{}", new.name);
+        store.add_card(&deck, &new).unwrap();
+        let over = over_in(&mut store, &deck, "modern");
+        assert_eq!(over, [], "{}", new.name);
     }
-    let over = |written: CardsWritten| {
-        let over = written.over_limit.into_iter();
-        over.map(|o| (o.name, o.copies)).collect::<Vec<_>>()
-    };
-    let loose = store.add_card(&deck, &only(1, "Vinculo")).unwrap();
-    assert_eq!(over(loose), []);
-    let fifth = store.add_card(&deck, &only(1, "Bind")).unwrap();
-    assert_eq!(over(fifth), [("Bind".to_owned(), 5)]);
+    store.add_card(&deck, &only(1, "Vinculo")).unwrap();
+    assert_eq!(over_in(&mut store, &deck, "modern"), []);
+    store.add_card(&deck, &only(1, "Bind")).unwrap();
+    let over = over_in(&mut store, &deck, "modern");
+    assert_eq!(over, [("Bind".to_owned(), 5, 4)]);
 }
 
 /// A edição que tinha o nome impresso sai, e a lista continua a achar a carta por
@@ -1879,7 +1880,7 @@ fn a_wrong_learned_name(_: &File) {
 /// O aviso conta as mesmas linhas, qualquer que seja a gravada.
 fn limit_does_not_depend_on_the_line(file: &File) {
     let mut store = file.store();
-    let deck = new_deck(&mut store, "modern");
+    let deck = new_deck(&mut store, "casual");
     let shown = NewDeckCard {
         name: "Negar".to_owned(),
         ..times(2, card(printing("Negate", "a")))
@@ -1890,8 +1891,9 @@ fn limit_does_not_depend_on_the_line(file: &File) {
     }
     for line in cards(&store, &deck) {
         let quantity = line.quantity + 1;
-        let written = store.set_card_quantity(&line.id, quantity).unwrap();
-        assert_eq!(written.over_limit[0].copies, 6, "{}", line.name);
+        store.set_card_quantity(&line.id, quantity).unwrap();
+        let over = over_in(&mut store, &deck, "modern");
+        assert_eq!((over.len(), over[0].1), (1, 6), "{}", line.name);
         store.set_card_quantity(&line.id, line.quantity).unwrap();
     }
 }
@@ -1899,7 +1901,7 @@ fn limit_does_not_depend_on_the_line(file: &File) {
 /// O Scryfall trocou o `oracle_id` de uma impressão: é a mesma carta.
 fn a_new_oracle_id(file: &File) {
     let mut store = file.store();
-    let deck = new_deck(&mut store, "modern");
+    let deck = new_deck(&mut store, "casual");
     let opt = |oracle: &str| {
         let printing = Printing {
             oracle_id: oracle.to_owned(),
@@ -2225,7 +2227,7 @@ fn adding_a_list_is_adding_each_card(_: &File) {
 
 fn adding_a_list(file: &File) {
     let mut store = file.store();
-    let deck = new_deck(&mut store, "modern");
+    let deck = new_deck(&mut store, "casual");
     let opt = |edition| card(printing("Opt", edition));
     store.add_card(&deck, &times(2, opt("a"))).unwrap();
     let kept = store.read_deck(&deck).unwrap();
@@ -2258,8 +2260,8 @@ fn adding_a_list(file: &File) {
     assert_eq!(written.changed[0].id, kept.cards[0].id);
     assert_eq!(written.removed, []);
     // Um aviso por carta, com todas as edições dela.
-    let over = written.over_limit.iter().map(|o| (&*o.name, o.copies));
-    assert_eq!(over.collect::<Vec<_>>(), [("Opt", 10)]);
+    let over = over_in(&mut store, &deck, "modern");
+    assert_eq!(over, [("Opt".to_owned(), 10, 4)]);
     let deck_now = store.read_deck(&deck).unwrap();
     assert_eq!(written.decks, std::slice::from_ref(&deck_now.summary));
     assert_eq!(lines(&deck_now.cards), expected);

@@ -28,7 +28,8 @@ pub(crate) struct Part {
     pub(crate) left_out: u32,
 }
 
-/// O que não coube, uma vez por carta, na ordem do pedido. `cards` é o deck como ficou.
+/// O que não coube, uma vez por carta, na ordem do pedido. `cards` é o deck como ficou. As cópias que
+/// vão para o maybeboard não contam como as que entraram.
 pub(crate) fn sum_parts(rule: CopyRule<'_>, cards: &[DeckCard], parts: &[Part]) -> Vec<LeftOut> {
     if parts.iter().all(|part| part.left_out == 0) {
         return Vec::new();
@@ -39,8 +40,13 @@ pub(crate) fn sum_parts(rule: CopyRule<'_>, cards: &[DeckCard], parts: &[Part]) 
     let groups = group_cards(&keys);
     let mut found: Vec<LeftOut> = Vec::new();
     let mut places = BTreeMap::new();
+    let cut = parts.iter().zip(&groups);
+    let cut: BTreeSet<_> = cut
+        .filter(|(part, _)| part.left_out > 0)
+        .map(|(_, at)| at)
+        .collect();
     for (part, group) in parts.iter().zip(&groups) {
-        if part.left_out == 0 || places.contains_key(group) {
+        if !cut.contains(group) || places.contains_key(group) {
             continue;
         }
         let same = all.iter().zip(&groups).filter(|(_, other)| *other == group);
@@ -60,7 +66,9 @@ pub(crate) fn sum_parts(rule: CopyRule<'_>, cards: &[DeckCard], parts: &[Part]) 
     for (part, group) in parts.iter().zip(&groups) {
         if let Some(&at) = places.get(group) {
             let sum = &mut found[at];
-            sum.entered = sum.entered.saturating_add(part.entered);
+            if part.card.zone != CardZone::Maybe {
+                sum.entered = sum.entered.saturating_add(part.entered);
+            }
             sum.left_out = sum.left_out.saturating_add(part.left_out);
         }
     }
@@ -125,7 +133,7 @@ pub struct Fitted {
 pub fn fit_edits(
     rule: CopyRule<'_>,
     cards: &[DeckCard],
-    edits: Vec<(usize, DeckCard)>,
+    edits: &[(usize, DeckCard)],
 ) -> (Vec<Fitted>, Vec<LeftOut>) {
     let is_counted = |card: &DeckCard| card.zone != CardZone::Maybe;
     let becomes_another = |old: &DeckCard, new: &DeckCard| {
@@ -159,7 +167,7 @@ pub fn fit_edits(
             }
         }
         let (mut fitted, mut parts) = (Vec::new(), Vec::new());
-        for (at, new) in &edits {
+        for (at, new) in edits {
             let old = &cards[*at];
             if refused.contains(at) {
                 parts.push(Part {
@@ -307,4 +315,11 @@ fn same_cards(all: &[&DeckCard], found: &[usize]) -> Vec<usize> {
         }
     }
     groups
+}
+
+/// Tira de `from` até `wanted` cópias e diz quantas tirou.
+pub fn take(from: &mut u64, wanted: u32) -> u32 {
+    let taken = u32::try_from(*from).unwrap_or(u32::MAX).min(wanted);
+    *from -= u64::from(taken);
+    taken
 }
