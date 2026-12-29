@@ -19,12 +19,15 @@ use std::path::{Path, PathBuf};
 /// 1.922.877 a 1.974.323: guardar o que cada gravação mudou, conferir o que a tela devolve e pôr
 /// as linhas de volta. E a 2.042.388 com a leva da câmera: cinco pedidos, a carta gravada com a
 /// coleção, e a conferência das cópias que a pessoa tirou por outro caminho.
+/// Foi de 2.062.505 a 2.113.917 com o limite de cópias cumprido na gravação: o corte de cada pedido,
+/// o da lista importada e a linha do maybeboard que se divide.
 ///
 /// O pedaço do deck passou de 544.000 e chegou a 551.239 com as fichas que faltam: a fila que
 /// fica atrás de quem digita, a divisão do lote recusado e a conferência do nome. A lista
 /// colada o levou a 738.544, e saiu dele: vem no `split-data`, o de "Trazer meus dados". O que
 /// os dois usam fica no `chunk`, que o carregador pede junto. Tinha ido de 534.153 a 568.248
 /// com o passar de carta em carta: a ampliada com as vizinhas, o arrastar e as setas na lista.
+/// E de 359.065 a 369.944 com o limite de cópias do formato, que a tela corta como o banco.
 ///
 /// O `split-data` foi de 163.404 a cerca de 269.700 com "Trazer meus dados": ler as respostas do
 /// banco, que são grandes, a janela dos passos e os textos do resumo e da pergunta. A tela
@@ -83,7 +86,7 @@ use std::path::{Path, PathBuf};
 const MAX_BYTES: [(&str, u64); 14] = [
     ("grimorio-web-chunk", 101_000),
     ("grimorio-web-split-data", 481_000),
-    ("grimorio-web-split-deck", 369_000),
+    ("grimorio-web-split-deck", 378_000),
     ("grimorio-web-split-edit", 245_000),
     ("grimorio-web-split-viewer", 39_000),
     ("grimorio-web", 852_000),
@@ -94,7 +97,7 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("page-split-scan", 282_000),
     ("page-split-viewer", 39_000),
     ("page", 826_000),
-    ("store-worker", 2_084_000),
+    ("store-worker", 2_157_000),
 ];
 
 /// O teto de cada página com os pedaços dela. Dividir repete código, e isso não aparece
