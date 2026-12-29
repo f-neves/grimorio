@@ -1757,7 +1757,8 @@ const CASES = {
     await t.start();
     await t.read({ leu: 1, decisao: { ...doubt('Raposa do Vale', '146', '149'), maybe_foil: true, proxies: [sign('146', 'Doubt'), sign('149')] } });
     await t.title('Raposa do Vale: qual destas?');
-    same('a que tem o sinal certo se diz', await t.run(`[...document.querySelectorAll('.scan-option')].map((one) => one.textContent.includes('Proxy')).join()`), 'false,true');
+    const notes = () => t.run(`[...document.querySelectorAll('.scan-option')].map((one) => one.querySelector('.scan-sign')?.textContent ?? '').join('|')`);
+    same('cada opção diz o seu motivo', await notes(), 'Pode ser proxy: rodapé moderno em carta antiga.|Proxy: rodapé moderno em carta antiga.');
     await shoot(t, 'proxy-uma-das-edicoes');
     await sleep(SETTLED);
     await t.quick(`document.querySelector('.scan-option')`);
@@ -1778,6 +1779,32 @@ const CASES = {
     await t.says('✓ Entrou. ABC 146 · 2009 · foil · proxy');
     same('uma cópia', await t.kept(), { '1 Raposa do Vale': 1 });
     await t.agree();
+  },
+
+  async 'o motivo que chega com as edições à vista não move nada'(open) {
+    for (const [name, width, height, letter] of [['360', 360, 740, 1], ['letra-2', 360, 740, 2]]) {
+      const t = await open({ width, height, letter });
+      await t.start();
+      await t.read({ leu: 1, decisao: doubt('Raposa do Vale', '146', '149') });
+      await t.title('Raposa do Vale: qual destas?');
+      await t.until('as fontes', `document.fonts.status === 'loaded' && document.fonts.size`);
+      await sleep(SETTLED);
+      const places = () => t.run(`JSON.stringify([...document.querySelectorAll('.scan-question button')].map((one) => { const { x, y, width, height } = one.getBoundingClientRect(); return [x, y, width, height]; }))`);
+      const before = await places();
+      // O toque que já vinha era para a opção sem o aviso.
+      await t.run(`setTimeout(() => { globalThis.hadSign = !!document.querySelector('.scan-sign'); document.querySelectorAll('.scan-option')[1].click(); }, 50);
+        leitor(${JSON.stringify({ leu: 1, proxy: sign('149', 'Certain', 'Printed') })})`);
+      await t.until('o motivo na opção', `document.querySelectorAll('.scan-option')[1].querySelector('.scan-sign')?.textContent === 'Proxy: escrito na carta.'`);
+      same(`${name}, só nela`, await t.run(`document.querySelectorAll('.scan-sign').length`), 1);
+      same(`${name}, nada andou`, await places(), before);
+      await shoot(t, `proxy-na-opcao-${name}`);
+      await sleep(SETTLED);
+      same(`${name}, o aviso já estava lá`, await t.run('globalThis.hadSign'), true);
+      same(`${name}, ainda pergunta`, await t.asks(), [1]);
+      await t.quick(`document.querySelectorAll('.scan-option')[1]`);
+      await t.says('✓ Entrou. ABC 149 · 2009 · comum · proxy');
+      await t.says('Proxy: escrito na carta.', '.scan-why');
+    }
   },
 
   async 'proxy na pergunta, antes de responder'(open) {

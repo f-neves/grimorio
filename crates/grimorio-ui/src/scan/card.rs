@@ -5,7 +5,7 @@ use grimorio_core::{
     batch::{AskWhat, BatchId, BatchReading, BatchSame},
     collection::LocationId,
     csv::{CardCondition, CardFinish},
-    scan::{Print, ProxyMark, ProxySign},
+    scan::{Print, ProxyClue, ProxyMark, ProxySign},
 };
 
 pub(super) use grimorio_core::batch::BatchDefaults as Defaults;
@@ -78,6 +78,14 @@ impl ReadMarks {
         marks.map(|mark| mark.sign).max()
     }
 
+    /// O que se viu pede para perguntar se esta impressão é proxy? O "Proxy" que se leu uma vez só se
+    /// sugere.
+    pub(super) fn has_proxy_doubt(&self, print: &Print) -> bool {
+        let mut marks = self.told.proxies().into_iter();
+        self.proxy_sign(print) == Some(ProxySign::Doubt)
+            && marks.any(|mark| is_mark_of(&mark, print) && mark.clue == ProxyClue::ModernFooter)
+    }
+
     /// Pode ser também outra, que não está entre as impressões.
     pub(super) fn has_more(&self) -> bool {
         self.told.has_more || self.prints.len() < self.told.options.len()
@@ -104,6 +112,25 @@ pub(super) struct Card {
     pub(super) is_proxy_chosen: bool,
     /// Os padrões de quando ela passou. É com eles que se responde e se corrige depois.
     pub(super) defaults: Defaults,
+}
+
+impl CardState {
+    /// A carta, se já se sabe qual é, também na que é a mesma de outra.
+    pub(super) fn entered(&self) -> Option<&Entered> {
+        match self {
+            Self::In(entered) | Self::Twin(entered) => Some(entered),
+            Self::Same(before) => before.entered(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn entered_mut(&mut self) -> Option<&mut Entered> {
+        match self {
+            Self::In(entered) | Self::Twin(entered) => Some(entered),
+            Self::Same(before) => before.entered_mut(),
+            _ => None,
+        }
+    }
 }
 
 /// Uma carta guardada.
