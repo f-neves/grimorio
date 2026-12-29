@@ -454,12 +454,9 @@ fn heard(news: News) -> Heard {
             Hint::TooFar => heard::Hint::TooFar,
             Hint::TwoCards => heard::Hint::TwoCards,
         })),
-        News::Proxy {
-            reading,
-            is_certain,
-        } => Heard::Proxy {
+        News::Proxy { reading, mark } => Heard::Proxy {
             reading: number(reading),
-            is_certain,
+            mark,
         },
     }
 }
@@ -502,7 +499,7 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::AtomicU32;
 
-    use grimorio_core::scan::{CardNo, NameBook, PrintKind, PrintLook, ScanMode};
+    use grimorio_core::scan::{CardNo, ModernFooter, NameBook, PrintKind, PrintLook, ScanMode};
 
     use super::*;
 
@@ -817,6 +814,7 @@ mod tests {
                 langs: Vec::new(),
                 finishes: Vec::new(),
                 look: PrintLook::default(),
+                modern_footer: ModernFooter::Yes,
             }])
         }
         fn prints(&self, pairs: &[(String, String)]) -> Result<Vec<Option<Print>>, StoreError> {
