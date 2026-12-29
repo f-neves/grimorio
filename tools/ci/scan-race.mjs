@@ -947,6 +947,7 @@ async function race(browser, origin, seed) {
     await t.run('globalThis.isOld = true');
     await t.send('Page.reload');
     const isNew = '!globalThis.isOld';
+    const isGone = await t.run(`sessionStorage.getItem('banco-linha') === 'sumiu'`);
     await t.until('a tela', `${isNew} && document.querySelector('.scan-count')?.textContent.startsWith('Leva')`);
     await t.until('a leva', `${isNew} && botao('Iniciar')`);
     const { id } = await t.batch();
@@ -968,7 +969,8 @@ async function race(browser, origin, seed) {
     }
     settleCopies(seen, seen.batch?.cards ?? [], open);
     outside = new Set();
-    [isStale, isUnsure, hasBlocks, hasGone] = [false, false, false, false];
+    if (isGone) same('sem as linhas, já ao abrir', seen.foot[0], 'Leva · 0');
+    [isStale, isUnsure, hasBlocks, hasGone] = [false, false, false, isGone];
     await t.set('banco-linha', '');
     check(seen);
   };

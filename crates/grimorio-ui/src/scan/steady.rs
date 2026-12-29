@@ -29,6 +29,8 @@ pub(super) enum Act {
     /// A que se achou, pelo nome em inglês.
     Named(String),
     Finish,
+    /// Fecha a leva que não se lê.
+    Close,
     AddOne,
     Undo,
     Redo,
@@ -63,6 +65,7 @@ impl Act {
             Self::Hunt => "Buscar pelo nome",
             Self::Named(_) => "Esta carta",
             Self::Finish => "Terminar a leva",
+            Self::Close => "Fechar esta leva",
             Self::AddOne => "+1 cópia",
             Self::Undo => "Desfazer",
             Self::Redo => "Pôr de volta",

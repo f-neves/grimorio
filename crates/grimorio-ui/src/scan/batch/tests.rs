@@ -1,15 +1,18 @@
 use grimorio_core::{
-    batch::{AskWhat, Batch as BankBatch, BatchAsk, BatchCard, BatchId, BatchStep, Kept, LineSeen},
+    batch::{
+        AskWhat, Batch as BankBatch, BatchAsk, BatchCard, BatchId, BatchRead, BatchStep, Kept,
+        LineSeen,
+    },
     collection::{CollectionCard, CollectionCardId, LocationId},
     csv::{CardCondition, CardFinish},
     scan::{CardNo, Decision, Outcome, Print, PrintKind, PrintLang, ReadLang, Why},
     storage::StoreError,
 };
 
-use super::{Batch, Block, Card, Unsaved, bank, choices, first_defaults};
+use super::{Batch, Block, Card, Stuck, Unsaved, bank, choices, first_defaults};
 use crate::scan::{CardState, Defaults, Entered, KeptBatch, Out};
 
-fn print(name: &str, number: &str) -> Print {
+pub(super) fn print(name: &str, number: &str) -> Print {
     Print {
         card: CardNo(1),
         oracle_id: name.to_owned(),
@@ -65,6 +68,7 @@ fn opened() -> Batch {
         defaults: first_defaults(),
         is_place_lost: false,
         cards: Vec::new(),
+        gone: Vec::new(),
     });
     batch
 }
@@ -101,6 +105,11 @@ fn bank_batch(id: &str, defaults: &Defaults) -> BankBatch {
         defaults: defaults.clone(),
         is_place_lost: false,
     }
+}
+
+fn bank_read(cards: Vec<BatchCard>, gone: Vec<u32>) -> BatchRead {
+    let batch = bank_batch("leva", &first_defaults());
+    BatchRead { batch, cards, gone }
 }
 
 /// O pedido entrou. Da carta que volta só interessa a conta.
@@ -808,6 +817,7 @@ fn an_old_end_does_not_touch_the_new_batch() {
         defaults: first_defaults(),
         is_place_lost: false,
         cards: Vec::new(),
+        gone: Vec::new(),
     });
     batch.decide(1, enter("Coruja", "12"));
     assert!(!batch.ended(&leaf("leva"), Ok(())));
@@ -1143,11 +1153,7 @@ fn reloaded(batch: &Batch) -> (Batch, Vec<u32>) {
         cards.push(kept);
     }
     let mut other = Batch::default();
-    other.load(bank::batch(
-        bank_batch("leva", &first_defaults()),
-        cards,
-        &index(batch),
-    ));
+    other.load(bank::batch(bank_read(cards, Vec::new()), &index(batch)));
     let changed = other.take_touched();
     (other, changed)
 }
@@ -1348,10 +1354,10 @@ fn an_end_in_doubt_may_turn_out_to_be_over() {
     let id = batch.begin_defaults().expect("os padrões");
     batch.begin_end().expect("o fim");
     batch.ended(&leaf("leva"), Err(StoreError::Interrupted));
-    assert_eq!(batch.stuck(), Some(false));
+    assert_eq!(batch.stuck(), Some(Stuck::Unsure));
     let closed = Err(StoreError::Invalid("a leva está fechada".into()));
     batch.answered_defaults(&id, &first_defaults(), &closed);
-    assert_eq!(batch.stuck(), Some(true));
+    assert_eq!(batch.stuck(), Some(Stuck::Over));
     assert!(batch.begin_end().is_none());
 }
 
@@ -2292,11 +2298,7 @@ fn a_print_the_index_lost_is_still_the_same_card() {
     let asks = [1, 2].map(|no| batch.next_write(no).expect("o pedido"));
     let cards = asks.iter().map(|ask| banked(ask, 1)).collect();
     let mut batch = Batch::default();
-    batch.load(bank::batch(
-        bank_batch("leva", &first_defaults()),
-        cards,
-        &[],
-    ));
+    batch.load(bank::batch(bank_read(cards, Vec::new()), &[]));
     // A pergunta sem as opções leva à busca, e não esquece quais eram.
     assert_eq!(asked(&batch, 2), Some(&AskWhat::Edition));
     batch.add_one(1);
@@ -2412,4 +2414,91 @@ fn a_lost_request_is_not_mistaken_for_another_change() {
     let entry = batch.get(1).expect("a carta");
     assert!(entry.was_outdated() && entry.is_settled());
     assert_eq!(entry.copies, 3);
+}
+
+/// Duas cartas guardadas, e a linha da primeira já não existe.
+fn without_a_line() -> Batch {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    batch.decide(2, enter("Coruja", "12"));
+    let asks = [1, 2].map(|no| batch.next_write(no).expect("o pedido"));
+    let cards = asks.iter().map(|ask| banked(ask, 1)).collect();
+    let prints = index(&batch);
+    let mut batch = Batch::default();
+    batch.load(bank::batch(bank_read(cards, vec![1]), &prints));
+    batch
+}
+
+#[test]
+fn a_line_that_is_gone_is_known_when_the_batch_opens() {
+    let mut batch = without_a_line();
+    let has_no_line = |batch: &Batch| batch.get(1).is_some_and(super::Entry::has_no_line);
+    assert!(has_no_line(&batch) && batch.get(2).is_some_and(super::Entry::has_copy));
+    // Não conta, não pede nada e não segura o fim da leva.
+    assert_eq!((batch.count(), batch.asking()), (1, None));
+    assert!(batch.can_finish() && batch.unsaved() == Unsaved::default());
+    // Somar uma pergunta antes, e "Deixar como está" não a traz de volta.
+    batch.add_one(1);
+    batch.next_write(1).expect("a soma");
+    wrote(&mut batch, 1, Ok(Kept::LineGone));
+    batch.unblock(1, None);
+    assert!(has_no_line(&batch) && batch.can_finish());
+    // A linha voltou, com o "Desfazer" da coleção: o banco aceita.
+    batch.add_one(1);
+    save(&mut batch, 1);
+    assert_eq!((has_no_line(&batch), batch.count()), (false, 3));
+}
+
+#[test]
+fn a_change_that_does_not_look_for_the_line_does_not_bring_it_back() {
+    let mut batch = without_a_line();
+    // Só o que se disse das outras muda.
+    batch.entries[0].against.push(2);
+    save(&mut batch, 1);
+    assert!(batch.get(1).is_some_and(super::Entry::has_no_line));
+    assert_eq!(batch.count(), 1);
+}
+
+#[test]
+fn a_batch_that_cannot_be_read_only_closes_by_hand() {
+    let bad = || StoreError::UnreadableBatch(leaf("leva"));
+    // Ao abrir, ao gravar uma carta e ao gravar os padrões.
+    let mut fresh = Batch::default();
+    fresh.found_unreadable(&leaf("leva"));
+    let mut wrote_one = opened();
+    wrote_one.decide(1, enter("Raposa", "146"));
+    save(&mut wrote_one, 1);
+    wrote_one.decide(2, enter("Coruja", "12"));
+    wrote_one.next_write(2).expect("a carta");
+    wrote(&mut wrote_one, 2, Err(bad()));
+    let mut changed = opened();
+    let id = changed.begin_defaults().expect("os padrões");
+    changed.answered_defaults(&id, &first_defaults(), &Err(bad()));
+    assert_eq!(wrote_one.unsaved().out, ["Coruja"]);
+    for mut batch in [fresh, wrote_one, changed] {
+        assert_eq!(batch.stuck(), Some(Stuck::Unreadable));
+        assert_eq!(batch.id(), &leaf("leva"));
+        // A falha ao fechar deixa tentar de novo, e não solta a leva.
+        for error in [StoreError::NoSpace, StoreError::Interrupted] {
+            assert_eq!(batch.begin_end(), Some(leaf("leva")));
+            assert_eq!(batch.begin_end(), None);
+            assert!(!batch.ended(&leaf("leva"), Err(error.clone())));
+            assert_eq!(batch.stuck(), Some(Stuck::Unreadable));
+            assert_eq!(batch.end_error(), Some(&error));
+        }
+        batch.begin_end().expect("de novo");
+        assert!(batch.ended(&leaf("leva"), Ok(())));
+        assert!(batch.stuck().is_none() && !batch.is_loaded());
+    }
+}
+
+#[test]
+fn the_unreadable_answer_of_another_batch_does_not_stop_this_one() {
+    let mut batch = opened();
+    batch.found_unreadable(&leaf("outra"));
+    assert_eq!(batch.stuck(), None);
+    // Nem desfaz o que já se sabe.
+    batch.found_over();
+    batch.found_unreadable(&leaf("leva"));
+    assert_eq!(batch.stuck(), Some(Stuck::Over));
 }

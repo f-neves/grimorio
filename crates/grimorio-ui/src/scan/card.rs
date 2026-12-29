@@ -109,4 +109,6 @@ pub(super) struct KeptBatch {
     /// O local foi excluído: nenhuma carta nova entra até a pessoa dizer outro.
     pub(super) is_place_lost: bool,
     pub(super) cards: Vec<KeptCard>,
+    /// As que têm cópias, e a linha delas já não está na coleção.
+    pub(super) gone: Vec<u32>,
 }
