@@ -78,6 +78,7 @@ impl Sight for Eyes {
         let Some(image) = image_of(frame) else {
             return Ok(None);
         };
+        measure.copying = took(frame.copying);
         measure.color = ms(start);
         let lanes = [&self.lanes[0], &self.lanes[1]];
         let read = self.reader.read_split(&image, lanes, |_, _| {});
@@ -137,6 +138,7 @@ mod tests {
             height: 2,
             degrees: 90,
             planes: [plane(8, 4), plane(2, 2), plane(2, 2)],
+            ..RawFrame::default()
         };
         let sides = image_of(&good).map(|image| (image.width, image.height));
         assert_eq!(sides, Some((2, 4)));

@@ -5,6 +5,7 @@ const by = (id) => document.getElementById(id);
 const ask = (command, args = {}) => tauri.invoke(command, args);
 
 const PARTS = {
+  copying: 'Cópia',
   color: 'Cor',
   outline: 'Contorno',
   name: 'Nome',
@@ -74,7 +75,7 @@ function hear(event) {
 function draw() {
   const seconds = ((data.ended ?? performance.now()) - data.began) / 1000;
   const row = (name, ...cells) => `<tr><th>${name}</th>${cells.map((cell) => `<td>${cell}</td>`).join('')}</tr>`;
-  const times = Object.entries(PARTS).map(([part, name]) => row(name, show(at(data.parts[part], 0.5)), show(at(data.parts[part], 0.95))));
+  const times = Object.entries(PARTS).map(([part, name]) => row(name, ...[0.5, 0.95].map((share) => show(at(data.parts[part], share), part === 'copying' ? 1 : 0))));
   const { Enter, Ask, NoAnswer } = data.kinds;
   const [first, last] = [data.loads[0], data.loads.at(-1)];
   const load = (one) => (one ? `${show((one.memory ?? 0) / 1024)} MB, bateria a ${show(one.heat.battery, 1)} °C, aperto por calor ${one.heat.status ?? '·'}` : '·');

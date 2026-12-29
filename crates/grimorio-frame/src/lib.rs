@@ -6,6 +6,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JIntArray};
@@ -29,6 +30,8 @@ pub struct RawFrame {
     pub degrees: i32,
     /// A luz, o azul e o vermelho.
     pub planes: [RawPlane; 3],
+    /// Quanto custou copiá-lo, do lado do Kotlin e do daqui.
+    pub copying: Duration,
 }
 
 /// Quem lê os quadros.
@@ -46,8 +49,9 @@ pub fn set_eye(eye: Box<dyn Eye>) {
     *EYE.lock().unwrap_or_else(PoisonError::into_inner) = Some(eye);
 }
 
-/// Quantos números acompanham o quadro: largura, altura, graus, e a linha e o passo de cada plano.
-const SIZES: usize = 9;
+/// Quantos números acompanham o quadro: largura, altura, graus, a linha e o passo de cada plano, e os
+/// microssegundos que a cópia já levou no Kotlin.
+const SIZES: usize = 10;
 
 /// Entrega o quadro que `copy` traz. Devolve se alguém o recebeu. Pânico não passa daqui.
 fn hand<E>(copy: impl FnOnce() -> Result<Option<RawFrame>, E>) -> Result<bool, E> {
@@ -81,17 +85,24 @@ fn frame_of(sizes: [i32; SIZES], [light, blue, red]: [Vec<u8>; 3]) -> Option<Raw
         height: size(height)?,
         degrees,
         planes: [plane(light, 3)?, plane(blue, 5)?, plane(red, 7)?],
+        copying: Duration::from_micros(u64::try_from(sizes[9]).ok()?),
     })
 }
+
 fn copied(
     env: &JNIEnv<'_>,
     sizes: &JIntArray<'_>,
     planes: [&JByteArray<'_>; 3],
 ) -> jni::errors::Result<Option<RawFrame>> {
+    let start = Instant::now();
     let mut numbers = [0; SIZES];
     env.get_int_array_region(sizes, 0, &mut numbers)?;
     let [light, blue, red] = planes.map(|plane| env.convert_byte_array(plane));
-    Ok(frame_of(numbers, [light?, blue?, red?]))
+    let frame = frame_of(numbers, [light?, blue?, red?]);
+    Ok(frame.map(|frame| RawFrame {
+        copying: frame.copying + start.elapsed(),
+        ..frame
+    }))
 }
 
 /// `FrameLink.push`, do Kotlin. `true` se o quadro foi aceito. Nenhum erro daqui vira exceção lá.
@@ -129,7 +140,7 @@ mod tests {
     #[test]
     fn numbers_go_to_their_places() {
         let planes = || [vec![1], vec![2, 3], vec![4]];
-        let frame = frame_of([1280, 960, 90, 1280, 1, 640, 2, 641, 3], planes());
+        let frame = frame_of([1280, 960, 90, 1280, 1, 640, 2, 641, 3, 1500], planes());
         let plane = |data: &[u8], row, step| RawPlane {
             data: data.to_vec(),
             row,
@@ -144,9 +155,10 @@ mod tests {
                 plane(&[2, 3], 640, 2),
                 plane(&[4], 641, 3),
             ],
+            copying: Duration::from_micros(1500),
         };
         assert_eq!(frame, Some(wanted));
-        for at in [0, 1, 3, 4, 5, 6, 7, 8] {
+        for at in [0, 1, 3, 4, 5, 6, 7, 8, 9] {
             let mut sizes = [1; SIZES];
             sizes[at] = -1;
             assert_eq!(frame_of(sizes, planes()), None, "número {at}");

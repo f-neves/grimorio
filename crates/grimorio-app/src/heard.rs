@@ -37,6 +37,8 @@ pub enum Hint {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Measure {
     pub reading: u32,
+    /// A cópia do quadro, na thread da câmera. Fica fora do total.
+    pub copying: f32,
     /// Do quadro da câmera à imagem.
     pub color: f32,
     pub outline: f32,

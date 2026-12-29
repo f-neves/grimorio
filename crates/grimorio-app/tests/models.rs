@@ -35,6 +35,7 @@ fn the_real_nets_open_and_run() {
             plane(640 * 480, 640),
             plane(640 * 480, 640),
         ],
+        ..RawFrame::default()
     };
     let mut measure = Measure::default();
     let (read, _) = eyes.see(&frame, &mut measure).unwrap().unwrap();

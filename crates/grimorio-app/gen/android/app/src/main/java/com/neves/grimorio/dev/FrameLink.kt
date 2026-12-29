@@ -5,10 +5,11 @@ import androidx.camera.core.ImageProxy
 /** A passagem do quadro da câmera para o Rust (`grimorio-frame`). Os pontos são copiados. */
 object FrameLink {
   private val planes = Array(3) { ByteArray(0) }
-  private val sizes = IntArray(9)
+  private val sizes = IntArray(10)
 
   /** Só a thread dos quadros chama. Devolve se o leitor recebeu: ocupado, ele larga o quadro. */
   fun send(image: ImageProxy): Boolean {
+    val start = System.nanoTime()
     sizes[0] = image.width
     sizes[1] = image.height
     sizes[2] = image.imageInfo.rotationDegrees
@@ -21,6 +22,7 @@ object FrameLink {
       sizes[3 + 2 * at] = plane.rowStride
       sizes[4 + 2 * at] = plane.pixelStride
     }
+    sizes[9] = ((System.nanoTime() - start) / 1000).toInt()
     return push(sizes, planes[0], planes[1], planes[2])
   }
 
