@@ -13,6 +13,9 @@ import { LANG, SETTLED, decision, doubt, enter, print, same, screen } from './sc
 const [dist = 'dist', ...wanted] = process.argv.slice(2);
 const captures = process.env.CAPTURES;
 
+/** O estado do catálogo muda. */
+const index = (t, state) => t.run(`dispatchEvent(new CustomEvent('indice', { detail: ${JSON.stringify(JSON.stringify(state))} }))`);
+
 const CASES = {
   async 'uma carta, do nome ao entrou, sem nada sair do lugar'(open) {
     const t = await open({ storage: { 'banco-espera': '600' } });
@@ -722,7 +725,7 @@ const CASES = {
     const t = await open({ storage: { 'leitor-ensaio': 'sim' } });
     const told = () => t.until('o aviso', `(() => { const one = document.querySelector('.scan-rehearsal')?.getBoundingClientRect();
       const under = document.querySelector('.screen-header').getBoundingClientRect().bottom;
-      return texto('.scan-rehearsal') === 'Ensaio: nada vai para a sua coleção.' && one.top >= under - 1 && one.bottom <= innerHeight; })()`);
+      return texto('.scan-rehearsal') === 'Ensaio: nada vai à coleção.' && one.top >= under - 1 && one.bottom <= innerHeight; })()`);
     await told();
     await t.start();
     await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
@@ -1538,6 +1541,85 @@ const CASES = {
     await busy.title('Pronto para ler');
   },
 
+  async 'sem o catálogo: o tamanho, o toque, o andamento e a câmera'(open) {
+    const t = await open({ letter: 2, storage: { indice: '{"passo":"parado"}' } });
+    await t.title('Falta o catálogo de cartas');
+    await t.says('Vendo se ele já está no aparelho', '.scan-cannot');
+    same('nada para tocar', await t.run(`!!botao('Baixar')`), false);
+    same('só procura o catálogo', await t.asked(), ['watch']);
+    await index(t, { passo: { oferece: null } });
+    await t.until('sem o tamanho ainda', `botao('Baixar') && !texto('.scan-cannot').includes('MB')`);
+    await index(t, { passo: { oferece: 6400000 } });
+    await t.says('São 6,4 MB.', '.scan-cannot');
+    await shoot(t, 'catalogo-oferecido-letra-2');
+    same('nada se baixa sem o toque', await t.asked(), ['watch']);
+    await sleep(SETTLED);
+    const button = `botao('Baixar')`;
+    const { x, y, width, height } = await t.place(button);
+    for (let i = 0; i < 3; i += 1) {
+      await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x + width / 2, y: y + height / 2 }] });
+      await t.up();
+    }
+    await t.says('Começando a baixar', '.scan-cannot');
+    same('três toques, um pedido', await t.asked(), ['watch', 'download']);
+    await index(t, { passo: { baixa: [2100000, 6400000] } });
+    await t.says('Baixando: 2,1 de 6,4 MB', '.scan-cannot');
+    same('a barra', await t.run(`(() => { const one = document.querySelector('progress'); return [one.value, one.max].join(' de '); })()`), '2100000 de 6400000');
+    same('o que se fala', await t.run(`texto('.scan-page > .unseen')`), 'Baixando o catálogo.');
+    await shoot(t, 'catalogo-baixando-letra-2');
+    await index(t, { passo: { baixa: [6400000, 6400000] } });
+    await t.says('Conferindo o que chegou', '.scan-cannot');
+    same('a câmera ainda não', await t.asked(), ['watch', 'download']);
+    await index(t, { passo: 'parado', pronto: '2026-12-20' });
+    await t.title('Pronto para ler');
+    same('o que se fala no fim', await t.run(`texto('.scan-page > .unseen')`), 'O catálogo está pronto.');
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou.');
+  },
+
+  async 'o catálogo que não vem: cada motivo, e tentar de novo'(open) {
+    const t = await open({ storage: { indice: '{"passo":{"oferece":6400000}}' } });
+    await t.says('São 6,4 MB.', '.scan-cannot');
+    await shoot(t, 'catalogo-oferecido');
+    for (const [why, text] of [
+      ['Offline', 'Confira a internet'], ['NotPublished', 'ainda não foi publicado'], ['Broken', 'chegou com defeito'],
+      ['NoSpace', 'Não há espaço'], ['qualquer', 'Não consegui guardar'],
+    ]) {
+      await index(t, { passo: { falha: why } });
+      await t.says(text, '.scan-cannot');
+      await t.until('a falha falada', `texto('.scan-page > .unseen').includes(${JSON.stringify(text)})`);
+      if (why === 'Offline') await shoot(t, 'catalogo-falha');
+      await t.tap('Tentar de novo');
+      await t.says('Começando a baixar', '.scan-cannot');
+      same('o foco não se perde', await t.run(`document.activeElement !== document.body`), true);
+    }
+    same('um pedido por toque', (await t.asked()).filter((one) => one === 'download').length, 5);
+    same('nenhuma câmera', (await t.asked()).includes('open'), false);
+  },
+
+  async 'com um catálogo em uso, o que se passa com o seguinte não interrompe'(open) {
+    const t = await open({ storage: { indice: '{"passo":{"falha":"Offline"},"pronto":"2026-12-20"}' } });
+    await t.title('Pronto para ler');
+    same('nada a dizer', await t.run(`texto('.scan-page > .unseen')`), '');
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou.');
+    for (const passo of [{ baixa: [10, 6400000] }, { falha: 'Broken' }, 'parado']) {
+      await index(t, { passo, pronto: '2026-12-20' });
+      await sleep(100);
+      same('segue lendo', await t.run(`!!botao('Pausar') && texto('.scan-told').startsWith('✓ Entrou.')`), true);
+    }
+    same('procura uma vez, e a câmera não reabre', (await t.asked()).filter((one) => ['watch', 'open', 'close'].includes(one)), ['watch', 'open']);
+    // Só a câmera aberta manda procurar.
+    await t.go('/menus');
+    await t.gone('.scan-page');
+    await index(t, { passo: { falha: 'Offline' }, pronto: '2026-12-20' });
+    await t.go('/camera');
+    await t.until('a câmera, parada', `botao('Iniciar')`);
+    same('de novo ao voltar', (await t.asked()).filter((one) => one === 'watch').length, 2);
+  },
+
   async 'proxy numa carta só, na câmera e na lista'(open) {
     const t = await open({ storage: { 'banco-espera': '150' } });
     const pressed = (what) => t.run(`${what}?.getAttribute('aria-pressed') ?? null`);
@@ -1600,6 +1682,9 @@ const CASES = {
     await t.read({ leu: 1, decisao: doubt('Raposa do Vale', '146', '149') });
     await t.title('Raposa do Vale: qual destas?');
     await sleep(SETTLED);
+    // Pode estar mais abaixo na pergunta: rola-se até ela antes de medir.
+    const reveal = () => t.run(`${mark}.scrollIntoView({ block: 'nearest' })`);
+    await reveal();
     const before = await places();
     await t.quick(mark);
     await t.again(mark);
@@ -1621,6 +1706,7 @@ const CASES = {
     await t.read({ leu: 1, decisao: { ...enter('Coruja do Lago', '12'), maybe_foil: true } });
     await t.says('Qual é a sua?', '.scan-question');
     same('a seguinte não é', await pressed(), 'false');
+    await reveal();
     const finish = await places();
     await t.tap('Proxy');
     same('nada andou', await places(), finish);

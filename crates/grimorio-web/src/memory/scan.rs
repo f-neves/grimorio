@@ -23,6 +23,14 @@
 //! - `leva-ilegivel`: `sim`, o banco não lê a leva aberta, até alguém a fechar;
 //! - `leitor-ensaio`: `sim`, a leva é um ensaio.
 //!
+//! - `indice`: o estado do índice de impressões, um texto como o do evento `indice`. Sem nada, o
+//!   leitor não precisa de um.
+//!
+//! O evento `indice` da janela muda esse estado: `{"passo":"parado"}`, `{"passo":{"oferece":6400000}}`
+//! (ou `null`, sem o tamanho), `{"passo":{"baixa":[0,6400000]}}` ou `{"passo":{"falha":"Offline"}}`, com
+//! `"pronto":"2026-12-20"` se há um em uso. O que a tela pede a ele vai a `leitor-pedidos`: `watch` e
+//! `download`.
+//!
 //! E escreve nele, para o roteiro conferir:
 //!
 //! - `leitor-pedidos`: os nomes do que a tela pediu ao leitor;
@@ -50,6 +58,7 @@ use grimorio_core::{
         BatchStep, BatchStore, Kept, LineSeen,
     },
     collection::{CollectionCard, CollectionCardId, LocationId},
+    print_index::{PrintIndex, PrintIndexError, PrintIndexState, PrintIndexStep},
     scan::{Decision, Limits, Outcome, Print},
     storage::{Reply, StoreError},
 };
@@ -91,7 +100,25 @@ pub(super) fn stores(access: Rc<MemoryAccess>, cards: LoadCards) -> ScanStores {
             None => leptos::logging::error!("o leitor de mentira não entendeu: {text}"),
         }
     });
+    let prints = read("indice").and_then(|text| index_state(&text));
+    let prints = prints.map(|state| {
+        let index = MemoryIndex {
+            state: Rc::new(RefCell::new(state)),
+            hearer: Rc::default(),
+        };
+        let ours = index.clone();
+        let _ = window_event_listener(Custom::<CustomEvent>::new("indice"), move |event| {
+            let text = event.detail().as_string().unwrap_or_default();
+            match index_state(&text) {
+                Some(state) => ours.tell(state),
+                None => leptos::logging::error!("o índice de mentira não entendeu: {text}"),
+            }
+        });
+        let index: Rc<dyn PrintIndex> = Rc::new(index);
+        index
+    });
     ScanStores {
+        prints,
         reader: Rc::new(reader),
         places: Rc::new({
             let batches = MemoryBatches(access.clone());
@@ -100,6 +127,69 @@ pub(super) fn stores(access: Rc<MemoryAccess>, cards: LoadCards) -> ScanStores {
         batches: Rc::new(MemoryBatches(access)),
         is_rehearsal: read("leitor-ensaio").is_some(),
         cards,
+    }
+}
+
+fn index_state(text: &str) -> Option<PrintIndexState> {
+    let told: Value = from_str(text).ok()?;
+    let ready = told.get("pronto").and_then(Value::as_str);
+    let step = told.get("passo")?;
+    let step = if step == "parado" {
+        PrintIndexStep::Idle
+    } else if let Some(bytes) = step.get("oferece") {
+        let bytes = number(bytes);
+        PrintIndexStep::Offered { bytes }
+    } else if let Some(parts) = step.get("baixa") {
+        PrintIndexStep::Loading {
+            got: number(parts.get(0)?)?,
+            bytes: number(parts.get(1)?)?,
+        }
+    } else {
+        PrintIndexStep::Failed(match step.get("falha")?.as_str()? {
+            "Offline" => PrintIndexError::Offline,
+            "NotPublished" => PrintIndexError::NotPublished,
+            "Broken" => PrintIndexError::Broken,
+            "NoSpace" => PrintIndexError::NoSpace,
+            other => PrintIndexError::Other(other.to_owned()),
+        })
+    };
+    let ready = ready.map(str::to_owned);
+    Some(PrintIndexState { ready, step })
+}
+
+type IndexHearer = Rc<dyn Fn(PrintIndexState)>;
+
+#[derive(Clone)]
+struct MemoryIndex {
+    state: Rc<RefCell<PrintIndexState>>,
+    hearer: Rc<RefCell<Option<IndexHearer>>>,
+}
+
+impl MemoryIndex {
+    fn tell(&self, state: PrintIndexState) {
+        self.state.replace(state.clone());
+        let hearer = self.hearer.borrow().clone();
+        if let Some(hearer) = hearer {
+            hearer(state);
+        }
+    }
+}
+
+impl PrintIndex for MemoryIndex {
+    fn state(&self) -> PrintIndexState {
+        self.state.borrow().clone()
+    }
+
+    fn watch(&self, changed: Box<dyn Fn(PrintIndexState)>) {
+        note("watch");
+        self.hearer.replace(Some(Rc::from(changed)));
+    }
+
+    fn download(&self) {
+        note("download");
+        let ready = self.state().ready;
+        let step = PrintIndexStep::Loading { got: 0, bytes: 0 };
+        self.tell(PrintIndexState { ready, step });
     }
 }
 
