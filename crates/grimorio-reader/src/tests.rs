@@ -6,7 +6,7 @@ use crate::lines::Zone;
 use crate::read::{
     LOW_NAME, NAME, Part, Patterns, beside, is_cut, is_word, names, parted, read_foot, slashed,
 };
-use crate::session::{Maker, Proxy, maker_in};
+use crate::session::{Maker, Proxy, asked, maker_in};
 use crate::shape::{area, bounds, contours, hull, perimeter, simplify, smallest_rect};
 use crate::watch::piece_in;
 use crate::{
@@ -15,8 +15,8 @@ use crate::{
 };
 use grimorio_core::csv::CardFinish;
 use grimorio_core::scan::{
-    CardNo, Limits, Moment, NameBook, Outcome, Print, PrintKind, PrintLang, PrintLook, ScanIndex,
-    ScanMode, TextLine,
+    CardNo, Decision, Limits, ModernFooter, Moment, NameBook, Outcome, Print, PrintKind, PrintLang,
+    PrintLook, ProxySign, ScanIndex, ScanMode, TextLine,
 };
 use grimorio_core::storage::StoreError;
 
@@ -622,6 +622,7 @@ fn fake() -> Fake {
         printed_set: set.to_owned(),
         printed_number: number.to_owned(),
         printed_total: None,
+        modern_footer: ModernFooter::Yes,
         has_token: false,
         has_named_token: false,
         titles: Vec::new(),
@@ -986,13 +987,17 @@ fn shot(name: &str, foot: &str) -> Shot {
 
 /// Passa os quadros, um a cada 100 ms, no modo da edição.
 fn steps_of(session: &mut Session, shots: &[Shot]) -> Vec<Step> {
+    steps_in(&fake(), session, shots)
+}
+
+fn steps_in(index: &Fake, session: &mut Session, shots: &[Shot]) -> Vec<Step> {
     let limits = printing();
     let mut push = |(at_ms, shot): (u64, &Shot)| {
         let shot = Shot {
             at_ms,
             ..shot.clone()
         };
-        let step = session.push(shot, &fake(), &limits, "2026-01-02");
+        let step = session.push(shot, index, &limits, "2026-01-02");
         step.unwrap_or_else(|error| panic!("{error}"))
     };
     (0..).step_by(100).zip(shots).map(&mut push).collect()
@@ -1386,6 +1391,68 @@ fn a_small_card_never_enters_alone() {
     let steps = steps_of(&mut Session::default(), &[small(SOA), big(SOA), lost(SOA)]);
     let notes: Vec<_> = steps.iter().map(|step| step.small).collect();
     assert_eq!(notes, [true, false, false]);
+}
+
+/// A "Quiet Harbor" antiga, em que o rodapé moderno denuncia a proxy.
+fn with_old() -> Fake {
+    let mut index = fake();
+    let of_today = index.prints[2].clone();
+    index.prints.push(Print {
+        set: "old".to_owned(),
+        number: "195".to_owned(),
+        printed_set: "old".to_owned(),
+        printed_number: "195".to_owned(),
+        printed_total: Some(215),
+        released_at: "1997-01-01".to_owned(),
+        modern_footer: ModernFooter::Never,
+        ..of_today
+    });
+    index
+}
+
+/// A edição que só os quadros fracos leram não está provada, e a proxy não pode ser certa.
+#[test]
+fn weak_frames_never_mark_a_proxy() {
+    let index = with_old();
+    let modern = "195/215 C\nOLD EN";
+    let strong = |foot: &str| shot("Quiet Harbor", foot);
+    let weak = |foot: &str| Shot {
+        height: 640.0,
+        ..strong(foot)
+    };
+    let last = |shots: &[Shot]| {
+        let steps = steps_in(&index, &mut Session::default(), shots);
+        let mut ends = steps.into_iter().filter_map(|step| step.decision);
+        ends.next_back().unwrap_or_else(|| panic!("sem resposta"))
+    };
+    let signs = |decision: &Decision| -> Vec<_> {
+        let marks = decision.proxies.iter();
+        marks.map(|mark| (mark.set.clone(), mark.sign)).collect()
+    };
+    let doubt = [("old".to_owned(), ProxySign::Doubt)];
+    let decision = last(&vec![weak(modern); 30]);
+    let Outcome::AskPrint { prints, .. } = &decision.outcome else {
+        panic!("{decision:?}");
+    };
+    assert_eq!(prints[0].set, "old");
+    assert!(decision.is_final);
+    assert_eq!(signs(&decision), doubt);
+    // A dúvida dos quadros bons não vira a certeza dos fracos, nem outra pergunta.
+    let old = strong("195/215 C");
+    let decision = last(&[weak(modern), weak(modern), old.clone(), old]);
+    assert!(
+        matches!(&decision.outcome, Outcome::AskProxy(print) if print.set == "old"),
+        "{decision:?}"
+    );
+    assert_eq!(signs(&decision), doubt);
+    // Nos bons, a certeza continua.
+    let decision = last(&[strong(modern), strong(modern)]);
+    assert!(matches!(&decision.outcome, Outcome::Enter(print) if print.set == "old"));
+    assert_eq!(signs(&decision)[0].1, ProxySign::Certain);
+    // A carta que sai antes da resposta vira pergunta, e a marca vira dúvida.
+    let left = asked(decision, &index).unwrap_or_else(|error| panic!("{error}"));
+    assert!(matches!(left.outcome, Outcome::AskPrint { .. }));
+    assert_eq!(signs(&left), doubt);
 }
 
 #[test]

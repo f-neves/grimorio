@@ -30,7 +30,7 @@ pub enum ModernFooter {
 pub enum ProxySign {
     /// A pessoa responde.
     Doubt,
-    /// Entra marcada, e a pessoa pode tirar a marca.
+    /// Entra marcada, e a pessoa pode tirar a marca. Só com a edição provada.
     Certain,
 }
 
@@ -120,13 +120,7 @@ impl CardReading {
         let can_settle = print.modern_footer == ModernFooter::Never && !whole.has_other(print);
         let is_certain = can_settle && {
             let all = index.printings(print.card)?;
-            // O total que esta impressão não tem pode ser o de outra edição, com o código de uma
-            // carta ao lado.
-            let is_its = |footer: &FooterReading| {
-                let has_its_total = footer.total.is_none() || footer.total == print.printed_total;
-                is_modern(footer) && has_its_total
-            };
-            self.proofs_by_code(print, &all, index.names(), is_its) >= FRAMES
+            self.proofs_by_code(print, &all, index.names(), is_modern) >= FRAMES
         };
         let sign = if is_certain {
             ProxySign::Certain
@@ -144,14 +138,17 @@ impl CardReading {
         }))
     }
 
-    /// Leu-se, em algum quadro, código, número ou nome que não são desta impressão? O rodapé
-    /// moderno pode então ser o de outra carta à vista.
+    /// Leu-se, em algum quadro, código, número, total ou nome que não são desta impressão? O rodapé
+    /// moderno pode então ser o de outra carta à vista, ou o código de uma com o número da outra.
     fn has_other(&self, print: &Print) -> bool {
         let is_number = |footer: &FooterReading| {
             let read = footer.number.literal.as_ref();
             read.is_some_and(|read| *read != print.printed_number)
         };
+        let read = self.footers.iter().filter_map(|(footer, _)| footer.total);
+        let mut totals = read.chain(self.totals.iter().copied());
         self.has_strange_code
+            || totals.any(|total| Some(total) != print.printed_total)
             || !self.crowded.is_empty()
             || !self.denials(print).is_empty()
             || self.loose.iter().any(|(footer, _)| is_number(footer))

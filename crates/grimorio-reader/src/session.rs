@@ -319,7 +319,10 @@ impl Session {
         let mut decision = self.card.decide(now, index, limits, &[])?;
         let is_proved = matches!(
             decision.outcome,
-            Outcome::Enter(_) | Outcome::EnterCard(_) | Outcome::AskFinish { .. }
+            Outcome::Enter(_)
+                | Outcome::EnterCard(_)
+                | Outcome::AskFinish { .. }
+                | Outcome::AskProxy(_)
         );
         if let Some(all) = self.all.as_ref().filter(|_| !is_proved) {
             let is_final = decision.is_final;
@@ -395,10 +398,11 @@ impl Session {
 }
 
 /// O que entraria, como pergunta: a impressão primeiro, e as outras da carta depois, da mais nova para
-/// a mais velha.
+/// a mais velha. A edição não está provada, e o sinal de proxy não passa de dúvida.
 pub(crate) fn asked(mut decision: Decision, index: &dyn ScanIndex) -> Result<Decision, StoreError> {
+    decision.doubt_proxies();
     let first: Vec<Print> = match decision.outcome {
-        Outcome::Enter(print) => vec![*print],
+        Outcome::Enter(print) | Outcome::AskProxy(print) => vec![*print],
         Outcome::AskFinish { prints } => prints.to_vec(),
         Outcome::EnterCard(card) => {
             decision.outcome = Outcome::AskCard {
