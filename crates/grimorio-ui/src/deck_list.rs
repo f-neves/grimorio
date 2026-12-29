@@ -119,6 +119,7 @@ impl DeckList {
                 Some(same.any(|deck| before.iter().all(|old| old.id != deck.id)))
             }),
             needs_answer: false,
+            recovered: None,
             fate: None,
             preview: Arc::new(move |decks: &mut Decks| decks.insert(0, shown.clone())),
             send: self.ask(
@@ -183,6 +184,7 @@ impl DeckList {
             mark: Mark::Saving,
             landed: landed_by(preview.clone()),
             needs_answer: false,
+            recovered: None,
             fate: None,
             preview,
             send: self.ask(
@@ -208,6 +210,7 @@ impl DeckList {
             mark: Mark::Deleting,
             landed: Arc::new(move |_, now| Some(now.iter().all(|deck| deck.id != wanted))),
             needs_answer: false,
+            recovered: None,
             fate: None,
             preview: Arc::new(|_| {}),
             send: self.ask(
@@ -246,6 +249,7 @@ impl DeckList {
             landed: landed_by(preview.clone()),
             // As cartas acima do limite vêm na resposta.
             needs_answer: matches!(change, DeckChange::Format(_)),
+            recovered: None,
             fate: None,
             preview,
             send: self.ask(
@@ -259,7 +263,9 @@ impl DeckList {
                                 *old = deck;
                             }
                         }),
-                        then: Box::new(move || self.over_limit.report(name, over_limit)),
+                        then: Box::new(move || {
+                            self.over_limit.report(name, over_limit, Vec::new(), false);
+                        }),
                     }
                 },
             ),

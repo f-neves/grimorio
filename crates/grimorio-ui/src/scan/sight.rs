@@ -13,10 +13,11 @@ use super::{ReaderHint, ReaderStatus, view::Desk};
 /// Na raiz da página, enquanto se vê através dela. O resto é do `style.css`.
 const OPEN: &str = "data-camera";
 
+/// Curto: cabe numa linha por baixo da moldura, com a letra dobrada.
 pub(super) const fn advice(hint: ReaderHint) -> &'static str {
     match hint {
         ReaderHint::TooFar => "Aproxime a carta.",
-        ReaderHint::TwoCards => "Parece haver duas cartas. Deixe só uma à vista.",
+        ReaderHint::TwoCards => "Deixe só uma carta.",
     }
 }
 

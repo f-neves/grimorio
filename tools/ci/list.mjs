@@ -483,12 +483,57 @@ async function prove(browser, origin) {
     expect('e o deck continua igual', both, await run('ui.deck()'));
   };
 
-  await until('a lista de decks', `document.querySelector('.fab')`);
-  await run(`document.querySelector('.fab').click()`);
-  await until('o nome do deck', `document.querySelector('dialog[open] input')`);
-  await run(`ui.type(document.querySelector('dialog[open] input'), 'Prova')`);
-  await run(`document.querySelector('dialog[open] input').form.requestSubmit()`);
-  await until('o deck aberto', `document.querySelector('.deck-layout')`);
+  const newDeck = async (name) => {
+    await until('a lista de decks', `document.querySelector('.fab[data-new-deck]')`);
+    await run(`document.querySelector('.fab').click()`);
+    await until('o nome do deck', `document.querySelector('dialog[open] input')`);
+    await run(`ui.type(document.querySelector('dialog[open] input'), '${name}')`);
+    await run(`document.querySelector('dialog[open] input').form.requestSubmit()`);
+    await until('o deck aberto', `document.querySelector('.deck-layout') && !document.querySelector('dialog[open]')`);
+  };
+
+  // Mil linhas num deck com limite, e cem delas pedem mais do que cabe: um aviso só, que se abre.
+  const cutTheList = async () => {
+    await newDeck('Com limite');
+    await run('history.back()');
+    await until('o deck na lista', `document.querySelector('[aria-label="Menu de Com limite"]')`);
+    await run(`document.querySelector('[aria-label="Menu de Com limite"]').click()`);
+    await press('Definir formato');
+    const modern = `[...document.querySelectorAll('dialog[open] button')].find((one) => one.textContent.trim() === 'Modern')`;
+    await until('os formatos', modern);
+    await run(`${modern}.click()`);
+    await until('a janela fechada', `!document.querySelector('dialog[open]')`);
+    await run(`document.querySelector('.deck-link').click()`);
+    // Longe das outras provas, que contam com cartas que o aparelho ainda não viu.
+    await paste(Array.from({ length: BIG }, (_, at) => `${at % 10 ? 1 : 6} Carta de prova ${at + 5001}`).join('\n'));
+    await until('a lista pronta', `ui.button('Somar ao deck') && !ui.button('Somar ao deck').disabled`);
+    await press('Somar ao deck');
+    const summary = `document.querySelector('dialog[open] .over-limit-more summary')?.textContent.trim()`;
+    await until('o aviso do que ficou de fora', summary);
+    expect('um aviso só, com a conta', '100 cartas passaram do limite: 200 cópias ficaram de fora', await run(summary));
+    expect('as cartas, ao abrir', 100, await run(`document.querySelectorAll('dialog[open] .over-limit li').length`));
+    expect(
+      'e quanto entrou de cada uma',
+      'Carta de prova 5001: entraram 4, e 2 ficaram de fora. O limite é 4.',
+      await run(`document.querySelector('dialog[open] .over-limit li').textContent.trim()`),
+    );
+    expect(
+      'a tela do deck não diz que entrou tudo',
+      'A lista entrou até o limite de cópias do formato. O deck tem agora 1300 cartas.',
+      await run(`document.querySelector('.deck-done').textContent.trim()`),
+    );
+    await press('Entendi');
+    await run('globalThis.isOld = true');
+    await send('Page.reload');
+    const copies = `[...document.querySelectorAll('.deck-cards .card-row')]
+      .reduce((sum, row) => sum + Number(row.querySelector('.card-quantity')?.textContent ?? 1), 0)`;
+    await until('a lista cortada no banco', `!globalThis.isOld && document.querySelectorAll('.deck-cards .card-row').length === ${BIG}`);
+    expect('no banco, só o que cabe', 1300, await run(copies));
+    await run('history.back()');
+  };
+
+  await cutTheList();
+  await newDeck('Prova');
 
   await run('isOffline = true');
   await paste(LIST);
