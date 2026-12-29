@@ -343,6 +343,7 @@ fn the_text_in_the_file(file: &File) {
         options: vec![("s1".to_owned(), "1".to_owned())],
         has_more: true,
         proxy: None,
+        is_proxy_chosen: true,
         defaults: Some(BatchDefaults::default()),
         asking: Some(BatchAsking {
             what: Some(AskWhat::Finish),
