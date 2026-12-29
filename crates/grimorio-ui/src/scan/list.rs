@@ -62,7 +62,7 @@ fn acts(entry: &Entry) -> [Option<Act>; 3] {
     }
 }
 
-fn line(desk: Desk, no: u64) -> impl IntoView {
+fn line(desk: Desk, no: u32) -> impl IntoView {
     let entry = Memo::new(move |_| desk.batch.read().get(no).cloned());
     let name = Signal::derive(move || entry.read().as_ref().map(name_of));
     let text = move || {
@@ -156,7 +156,11 @@ pub(super) fn list(desk: Desk) -> impl IntoView {
         } else if batch.entries().is_empty() {
             "Nenhuma carta ainda.".to_owned()
         } else if batch.can_finish() {
-            "As cartas ficam na coleção, e a próxima leva começa vazia.".to_owned()
+            if desk.is_rehearsal() {
+                "Este ensaio some, e o próximo começa vazio.".to_owned()
+            } else {
+                "As cartas ficam na coleção, e a próxima leva começa vazia.".to_owned()
+            }
         } else if batch.is_writing() {
             "Gravando…".to_owned()
         } else {

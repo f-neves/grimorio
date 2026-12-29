@@ -25,7 +25,7 @@ enum Hunt {
     Found(FoundCards),
 }
 
-fn row(desk: Desk, no: u64, card: FoundCard) -> impl IntoView {
+fn row(desk: Desk, no: u32, card: FoundCard) -> impl IntoView {
     let FoundCard { name, printing } = card;
     let english = Some(printing.name.clone()).filter(|english| *english != name);
     let inside = view! {
@@ -58,7 +58,7 @@ fn told(hunt: &Hunt) -> String {
     }
 }
 
-pub(super) fn hunt(desk: Desk, no: u64) -> AnyView {
+pub(super) fn hunt(desk: Desk, no: u32) -> AnyView {
     let typed = desk.hunted;
     let hunt = RwSignal::new(Hunt::Idle);
     let turn = RwSignal::new(0_u32);

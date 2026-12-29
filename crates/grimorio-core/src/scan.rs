@@ -172,6 +172,9 @@ pub trait ScanIndex {
     fn at(&self, printed_set: &str, printed_number: &str) -> Result<Vec<Print>, StoreError>;
     /// Todas as impressões da carta.
     fn printings(&self, card: CardNo) -> Result<Vec<Print>, StoreError>;
+    /// As impressões destes pares de edição e número do Scryfall, na mesma ordem. `None` na que o
+    /// índice não tem.
+    fn prints(&self, pairs: &[(String, String)]) -> Result<Vec<Option<Print>>, StoreError>;
     /// De quando são os dados, começando por `AAAA-MM-DD`.
     fn updated_at(&self) -> &str;
 }

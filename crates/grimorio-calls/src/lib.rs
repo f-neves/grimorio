@@ -413,7 +413,7 @@ calls! {
         fn set_defaults(batch: BatchId, defaults: BatchDefaults) -> Batch =
             |s| s.set_batch_defaults(&batch, &defaults);
         fn keep(batch: BatchId, card: BatchAsk) -> Kept = |s| s.keep_batch_card(&batch, &card);
-        fn close(batch: BatchId, is_checked: bool) -> Batch = |s| s.close_batch(&batch, is_checked);
+        fn close(batch: BatchId, is_checked: bool) -> i64 = |s| s.close_batch(&batch, is_checked);
     }
 }
 
@@ -978,12 +978,8 @@ mod tests {
         let read = now(remote.open()).unwrap();
         assert_eq!(read, store.borrow().open_batch().unwrap());
         assert_eq!(read.unwrap().cards, [*card]);
-        assert!(
-            now(remote.close(id.clone(), true))
-                .unwrap()
-                .closed_at
-                .is_some()
-        );
+        let closed = now(remote.close(id.clone(), true)).unwrap();
+        assert!(closed >= batch.opened_at);
         let new = BatchAsk { no: 2, ..ask };
         assert_eq!(now(remote.keep(id, new)).unwrap(), Kept::Closed);
     }
@@ -1265,6 +1261,7 @@ mod tests {
             StoreError::NoSpace,
             StoreError::ArrivalLost,
             StoreError::CannotUndo,
+            StoreError::UnreadableBatch(BatchId("leva".to_owned())),
             StoreError::Invalid("carta sem nome".into()),
             StoreError::Failed("disco \"cheio\"".into()),
         ] {

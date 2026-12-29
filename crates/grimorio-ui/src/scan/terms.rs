@@ -9,7 +9,7 @@ use leptos::{prelude::*, task::spawn_local};
 
 use super::{
     Defaults,
-    batch::Batch,
+    batch::{Batch, ENGLISH},
     view::{Desk, LANGS, finish_name, lang_name},
 };
 use crate::{
@@ -54,7 +54,11 @@ pub(super) fn summary(desk: Desk) -> String {
                 .to_owned(),
         ),
         Some(defaults.condition.code().to_owned()),
-        (defaults.lang != "en").then(|| lang_name(&defaults.lang).to_owned()),
+        defaults
+            .lang
+            .as_deref()
+            .filter(|lang| *lang != ENGLISH)
+            .map(|lang| lang_name(lang).to_owned()),
         defaults.proxy.then(|| "proxies".to_owned()),
     ];
     let parts: Vec<_> = parts.into_iter().flatten().collect();
@@ -169,14 +173,14 @@ fn save(desk: Desk, defaults: Defaults, trouble: RwSignal<Option<StoreError>>) {
     let Some(id) = desk.batch.try_update(Batch::begin_defaults).flatten() else {
         return;
     };
-    let keeper = desk.keeper();
-    let answer = keeper.set_defaults(id.clone(), defaults.clone());
+    let stores = desk.stores();
+    let answer = stores.batches.set_defaults(id.clone(), defaults.clone());
     spawn_local(async move {
-        let answer = answer.await;
+        let answer = answer.await.map(|_| ());
         // A leva vale mesmo com a tela fechada.
         let batch = desk.batch;
         batch.try_update(|batch| batch.answered_defaults(&id, &defaults, &answer));
-        desk.send(&keeper);
+        desk.send(&stores);
         if answer == Err(StoreError::NotFound) {
             // O local foi excluído agora mesmo.
             desk.load_places();
@@ -232,7 +236,7 @@ pub(super) fn terms(desk: Desk) -> AnyView {
     };
     let conditions = CONDITIONS.map(|(one, label): (CardCondition, _)| (one, label.to_owned()));
     let finishes = FINISHES.map(|(one, label)| (one, label.to_owned()));
-    let langs = LANGS.map(|(code, name)| (code.to_owned(), name.to_owned()));
+    let langs = LANGS.map(|(code, name)| (Some(code.to_owned()), name.to_owned()));
     view! {
         <ScreenHeader title="Esta leva" parent="/menus"/>
         <div class="scan-list scan-terms">

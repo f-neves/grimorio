@@ -47,6 +47,10 @@ pub struct Batch {
 pub struct BatchRead {
     pub batch: Batch,
     pub cards: Vec<BatchCard>,
+    /// As cartas com cópias cuja linha não existe mais, pelo `no`, na ordem: as que [`Kept::LineGone`]
+    /// recusaria. A linha que se juntou a outra não sumiu.
+    #[serde(default)]
+    pub gone: Vec<u32>,
 }
 
 /// A resposta de [`BatchStore::start`].
@@ -68,7 +72,7 @@ pub enum BatchStep {
     Unread,
     /// Era a mesma carta da vizinha.
     Same,
-    /// Resolvida. Com zero cópias, a pessoa a tirou.
+    /// Resolvida. Com zero cópias, a pessoa a tirou, ainda que nunca se tenha sabido que carta era.
     In,
 }
 
@@ -227,6 +231,7 @@ pub struct BatchAsk {
     /// O nome para a lista, se já se sabe.
     pub name: Option<String>,
     pub reading: BatchReading,
+    /// Pedida na [`BatchStep::Twin`] e em toda carta com cópias.
     pub entry: Option<BatchEntry>,
     /// Quantas cópias a carta passa a ter na coleção, ao todo. Só com [`BatchStep::In`].
     pub copies: u32,
@@ -291,18 +296,25 @@ pub enum Kept {
 ///
 /// À parte das da coleção pelo motivo de sempre: a tela leva todos os pedidos da interface que
 /// usa.
+///
+/// A leva que não se lê é [`StoreError::UnreadableBatch`], com o id dela, em `open`, em `start`, em
+/// `set_defaults` e em `keep`. Só `close` a aceita.
+///
+/// [`StoreError::UnreadableBatch`]: crate::storage::StoreError::UnreadableBatch
 pub trait BatchStore {
     /// A leva aberta, se há uma.
     fn open(&self) -> Reply<Option<BatchRead>>;
-    /// Começa uma leva. Com o id de uma que já existe, devolve-a como está, ainda que fechada.
+    /// Começa uma leva. Com o id de uma que já existe, devolve-a como está, ainda que fechada. Se a
+    /// aberta não se lê, vem o erro com o id dela, e nada se cria nem se fecha.
     fn start(&self, batch: BatchId, defaults: BatchDefaults) -> Reply<BatchStarted>;
     /// Vale das próximas cartas em diante.
     fn set_defaults(&self, batch: BatchId, defaults: BatchDefaults) -> Reply<Batch>;
     /// Deixa a carta como o pedido diz, e a coleção junto. O pedido é o estado, e não a mudança:
     /// repetido, não faz mais nada.
     fn keep(&self, batch: BatchId, card: BatchAsk) -> Reply<Kept>;
-    /// Fecha a leva. `is_checked` diz que a pessoa conferiu todas as que entraram sozinhas.
-    fn close(&self, batch: BatchId, is_checked: bool) -> Reply<Batch>;
+    /// Fecha a leva, sem ler as cartas nem os padrões, e diz quando ela fechou, em milissegundos
+    /// desde 1970. `is_checked` diz que a pessoa conferiu todas as que entraram sozinhas.
+    fn close(&self, batch: BatchId, is_checked: bool) -> Reply<i64>;
 }
 
 #[cfg(test)]

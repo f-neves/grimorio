@@ -35,6 +35,14 @@ impl ScanIndex for Fake {
         Ok(all.cloned().collect())
     }
 
+    fn prints(&self, pairs: &[(String, String)]) -> Result<Vec<Option<Print>>, StoreError> {
+        let find = |(set, number): &(String, String)| {
+            let is_it = |print: &&Print| (&print.set, &print.number) == (set, number);
+            self.prints.iter().find(is_it).cloned()
+        };
+        Ok(pairs.iter().map(find).collect())
+    }
+
     fn updated_at(&self) -> &str {
         self.updated_at
     }

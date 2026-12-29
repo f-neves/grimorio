@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use grimorio_core::{
+    batch::{Batch as BankBatch, BatchCard, BatchId, Kept},
     collection::LocationId,
     csv::{CardCondition, CardFinish},
     scan::{Limits, PATIENCE_MS, Print, ScanMode},
@@ -18,9 +19,9 @@ use leptos::{
 };
 
 use super::{
-    Area, BatchKeeper, CardReader, CardState, Entered, Out, Question, ReaderEvent, ReaderStatus,
-    ScanStores, StatusReply,
-    batch::{Batch, ENGLISH, Entry, Mark, Unsaved},
+    Area, CardReader, CardState, Defaults, Entered, KeptBatch, Out, Question, ReaderEvent,
+    ReaderStatus, ScanStores, StatusReply,
+    batch::{Batch, ENGLISH, Entry, Mark, Unsaved, bank},
     list::list,
     question::{Wide, question, shown},
     screen::SharedBatch,
@@ -123,10 +124,20 @@ fn line_offer(entry: &Entry) -> Option<Act> {
     }
 }
 
+/// Por que ela não ficou gravada como se quer.
+pub(super) fn failed(entry: &Entry, access: Access) -> Option<String> {
+    let error = entry.error.as_ref()?;
+    Some(if entry.is_missing() {
+        "Ela já não estava guardada nesta leva. Toque em Tentar para gravar de novo.".to_owned()
+    } else {
+        format!("{} {}", entry.trouble(), access.explain(error))
+    })
+}
+
 /// O que houve com a carta. `is_here` é a que está na câmera.
 pub(super) fn told(entry: &Entry, is_here: bool, access: Access) -> String {
-    if let Some(error) = &entry.error {
-        return format!("{} {}", entry.trouble(), access.explain(error));
+    if let Some(failed) = failed(entry, access) {
+        return failed;
     }
     let Some(state) = &entry.state else {
         let is_named = entry.name.is_some();
@@ -186,7 +197,7 @@ fn spoken(entry: &Entry, access: Access) -> String {
 
 /// O toque que valeu, ou o que houve com a leva, para o roteiro sorteado conferir. Só na montagem
 /// de desenvolvimento.
-fn tell_test(no: u64, what: impl FnOnce() -> String) {
+fn tell_test(no: u32, what: impl FnOnce() -> String) {
     if cfg!(debug_assertions) {
         leptos::logging::log!("câmera: {no} {}", what());
     }
@@ -216,13 +227,13 @@ pub(super) struct Desk {
     /// Os locais da coleção, para os padrões. `None` enquanto não chegam.
     pub(super) places: RwSignal<Option<Places>>,
     /// A carta que se busca pelo nome, e o que se escreveu.
-    pub(super) hunting: RwSignal<Option<u64>>,
+    pub(super) hunting: RwSignal<Option<u32>>,
     pub(super) hunted: RwSignal<String>,
     /// "Todas as edições" e a busca também fecham com o voltar do aparelho, cada uma por si.
     wide_mode: Modal,
     hunt_mode: Modal,
     /// Como a carta estava quando as edições ou a busca abriram.
-    opened: RwSignal<Option<(u64, Mark)>>,
+    opened: RwSignal<Option<(u32, Mark)>>,
 }
 
 type Places = Result<Vec<(LocationId, String)>, StoreError>;
@@ -232,7 +243,7 @@ struct Inner {
     /// Uma pergunta ao leitor mais nova que esta já saiu?
     asked: u32,
     /// A última leitura que saiu da câmera.
-    gone: u64,
+    gone: u32,
     camera: NodeRef<html::Div>,
 }
 
@@ -248,14 +259,18 @@ impl Desk {
     }
 
     /// O que cada opção da pergunta grava, com os padrões de quando a carta passou.
-    pub(super) fn choices(self, no: u64, asked: &Question) -> Vec<Entered> {
+    pub(super) fn choices(self, no: u32, asked: &Question) -> Vec<Entered> {
         let batch = self.batch.read_untracked();
         batch.get(no).map_or_default(|entry| entry.choices(asked))
     }
 
-    pub(super) fn keeper(self) -> Rc<dyn BatchKeeper> {
-        self.inner
-            .with_value(|inner| Rc::clone(&inner.stores.keeper))
+    pub(super) fn stores(self) -> ScanStores {
+        self.inner.with_value(|inner| inner.stores.clone())
+    }
+
+    /// Nada do que se lê vai para a coleção?
+    pub(super) fn is_rehearsal(self) -> bool {
+        self.inner.with_value(|inner| inner.stores.is_rehearsal)
     }
 
     fn camera(self) -> Option<NodeRef<html::Div>> {
@@ -263,7 +278,7 @@ impl Desk {
     }
 
     /// Abre as edições ou a busca de uma carta. De umas para a outra, vale o que se viu primeiro.
-    fn open_over(self, no: u64) {
+    fn open_over(self, no: u32) {
         let is_open = untrack(|| self.wide.read().is_some() || self.hunting.read().is_some());
         if !is_open {
             let mark = self.batch.read_untracked().get(no).map(Entry::mark);
@@ -272,7 +287,7 @@ impl Desk {
     }
 
     /// A carta das edições ou da busca, se ela mudou depois de abrirem.
-    pub(super) fn changed_under(self, batch: &Batch) -> Option<u64> {
+    pub(super) fn changed_under(self, batch: &Batch) -> Option<u32> {
         let is_open = self.wide.read().is_some() || self.hunting.read().is_some();
         let opened = self.opened.read();
         let (no, mark) = opened.as_ref().filter(|_| is_open)?;
@@ -328,21 +343,31 @@ impl Desk {
         if self.batch.with_untracked(is_known) {
             return;
         }
+        let stores = self.stores();
+        // Com a leva já aqui, só falta saber dos padrões: a que terminou não começa outra.
+        let is_loaded = self.batch.with_untracked(Batch::is_loaded);
         let defaults = self.batch.with_untracked(|batch| batch.defaults().clone());
-        let keeper = self.keeper();
-        let answer = keeper.open(new_batch(), defaults);
         spawn_local(async move {
-            match answer.await {
-                // Outra visita à tela pode tê-la trazido antes.
-                Ok(kept) => {
-                    self.batch.try_update(|batch| {
-                        if batch.is_loaded() {
-                            batch.reread(&kept);
-                        } else {
-                            batch.load(kept);
+            let answer = if is_loaded {
+                let open = stores.batches.open().await;
+                open.map(|open| Opened::Again(open.map(|read| read.batch)))
+            } else {
+                open_or_start(&stores, defaults).await
+            };
+            match answer {
+                Ok(opened) => {
+                    self.batch.try_update(|batch| match opened {
+                        Opened::Again(open) => batch.reread(open.as_ref()),
+                        // Outra visita à tela pode tê-la trazido antes.
+                        Opened::First(..) if batch.is_loaded() => {}
+                        Opened::First(kept, is_place_lost) => {
+                            batch.load(*kept);
+                            if is_place_lost {
+                                batch.lose_place();
+                            }
                         }
                     });
-                    self.send(&keeper);
+                    self.send(&stores);
                 }
                 Err(error) => {
                     let _ = self.load_error.try_set(Some(error));
@@ -353,7 +378,7 @@ impl Desk {
 
     pub(super) fn load_places(self) {
         self.places.set(None);
-        let answer = self.keeper().places();
+        let answer = (self.stores().places)();
         spawn_local(async move {
             let _ = self.places.try_set(Some(answer.await));
         });
@@ -409,7 +434,7 @@ impl Desk {
     }
 
     /// Há carta na câmera, se a leitura é a última e ela ainda não saiu.
-    fn see(self, reading: u64) {
+    fn see(self, reading: u32) {
         let is_here = self.inner.with_value(|inner| reading > inner.gone);
         if is_here
             && self.is_running.get_untracked()
@@ -421,28 +446,34 @@ impl Desk {
 
     /// Manda o que mudou na leva, e diz o fim de cada uma.
     pub(super) fn save(self) {
-        self.send(&self.keeper());
+        self.send(&self.stores());
     }
 
     /// O mesmo, para quem pode sobrar depois da tela.
-    pub(super) fn send(self, keeper: &Rc<dyn BatchKeeper>) {
+    pub(super) fn send(self, stores: &ScanStores) {
         for no in self
             .batch
             .try_update(Batch::take_touched)
             .unwrap_or_default()
         {
-            self.send_one(no, Rc::clone(keeper));
+            self.send_one(no, stores.clone());
         }
     }
 
-    fn send_one(self, no: u64, keeper: Rc<dyn BatchKeeper>) {
+    fn send_one(self, no: u32, stores: ScanStores) {
         let Self {
             access,
             batch,
             said,
             ..
         } = self;
-        let next = move || batch.try_update(|batch| batch.next_write(no)).flatten();
+        let next = move || {
+            let next = batch.try_update(|batch| {
+                let ask = batch.next_write(no)?;
+                Some((batch.id().clone(), ask))
+            });
+            next.flatten()
+        };
         // A tela pode ter fechado, e a gravação segue.
         let say = move || {
             let text = batch.with_untracked(|batch| {
@@ -461,11 +492,19 @@ impl Desk {
         };
         spawn_local(async move {
             let mut ask = Some(ask);
-            while let Some(sent) = ask.take() {
-                let answer = keeper.keep(sent).await;
-                let has_more = batch.try_update(|batch| batch.wrote(no, answer));
+            while let Some((id, sent)) = ask.take() {
+                let answer = stores.batches.keep(id, sent).await;
+                let prints = match &answer {
+                    Ok(Kept::Outdated { card: Some(card) }) => {
+                        prints(&stores, std::slice::from_ref(card)).await
+                    }
+                    _ => Ok(Vec::new()),
+                };
+                // Sem o índice, mostra-se o que o banco sabe dela.
+                let prints = prints.unwrap_or_default();
+                let has_more = batch.try_update(|batch| batch.wrote(no, answer, &prints));
                 // O que o banco disse desta pode mudar o que se sabe das outras.
-                self.send(&keeper);
+                self.send(&stores);
                 if has_more == Some(true) {
                     ask = next();
                 }
@@ -475,7 +514,7 @@ impl Desk {
     }
 
     /// Procura todas as edições da carta.
-    fn widen(self, no: u64, name: String) {
+    fn widen(self, no: u32, name: String) {
         self.open_over(no);
         let answer = self.reader().printings(&name);
         self.wide.set(Some(Wide {
@@ -508,10 +547,10 @@ impl Desk {
         let Some(id) = self.batch.try_update(Batch::begin_end).flatten() else {
             return;
         };
-        let answer = self.keeper().close(id.clone());
+        let answer = self.stores().batches.close(id.clone(), false);
         let batch = self.batch;
         spawn_local(async move {
-            let answer = answer.await;
+            let answer = answer.await.map(|_| ());
             let is_over = batch.try_update(|batch| batch.ended(&id, answer));
             if is_over == Some(true) {
                 tell_test(0, || "Terminou".to_owned());
@@ -619,7 +658,7 @@ impl Desk {
     }
 
     /// A edição escolhida, ou o acabamento.
-    fn pick(self, no: u64, act: Act) {
+    fn pick(self, no: u32, act: Act) {
         let (entered, is_finish) = match act {
             Act::Pick(entered) => (entered, false),
             Act::PickFinish(entered) => (entered, true),
@@ -634,7 +673,7 @@ impl Desk {
         self.save();
     }
 
-    fn act(self, no: u64, act: Act) {
+    fn act(self, no: u32, act: Act) {
         let change = |change: &dyn Fn(&mut Batch)| {
             if untrack(|| self.batch.read().is_ending()) {
                 return;
@@ -675,8 +714,8 @@ impl Desk {
             Act::Pick(_) | Act::PickFinish(_) => self.pick(no, act),
             Act::Copies(seen, copies) => change(&|batch| batch.count_copies(&seen, copies)),
             Act::Drop(why) => change(&|batch| batch.drop_card(no, why)),
-            Act::TakeAnyway => change(&|batch| batch.unblock(no, true)),
-            Act::LeaveIt => change(&|batch| batch.unblock(no, false)),
+            Act::TakeAnyway(seen) => change(&|batch| batch.unblock(no, Some(&seen))),
+            Act::LeaveIt => change(&|batch| batch.unblock(no, None)),
             Act::Later => self.batch.update(|batch| batch.put_off(no)),
             Act::Back if untrack(|| self.wide_mode.is_open()) => self.wide_mode.close(),
             Act::Back => self.hunt_mode.close(),
@@ -978,7 +1017,7 @@ fn current_card(desk: Desk) -> AnyView {
 }
 
 /// As outras cartas: as que falharam e as últimas que passaram.
-fn other_cards(desk: Desk, shown: Signal<Option<u64>>) -> impl IntoView {
+fn other_cards(desk: Desk, shown: Signal<Option<u32>>) -> impl IntoView {
     let Desk { access, batch, .. } = desk;
     let others = Memo::new(move |_| batch.read().others(shown.get()));
     let line = move |at: usize| {
@@ -1165,6 +1204,13 @@ fn reading(desk: Desk) -> AnyView {
     .into_any()
 }
 
+/// O aviso de que a leva é só um ensaio, por cima de tudo o que a tela mostrar.
+fn rehearsal(desk: Desk) -> impl IntoView {
+    let text = "Ensaio: nada vai para a sua coleção.";
+    let is_on = desk.is_rehearsal();
+    is_on.then(|| view! { <p class="scan-rehearsal">{text}</p> })
+}
+
 /// A tela de `/camera`.
 pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
     let desk = Desk {
@@ -1230,6 +1276,7 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
     });
     view! {
         <div class="scan-page">
+            {rehearsal(desk)}
             {move || {
                 if let Some(is_over) = stuck_over.get() {
                     return view! {
@@ -1264,6 +1311,50 @@ pub(crate) fn scan_view(stores: ScanStores, batch: SharedBatch) -> AnyView {
         </div>
     }
     .into_any()
+}
+
+/// A leva que o banco entregou.
+enum Opened {
+    /// Com `true`, falta dizer para onde ela vai.
+    First(Box<KeptBatch>, bool),
+    /// A que a tela já tinha, relida. `None` se nenhuma está aberta.
+    Again(Option<BankBatch>),
+}
+
+/// A leva aberta ou, se o banco diz que não há nenhuma, uma nova. Um erro nunca começa outra.
+async fn open_or_start(stores: &ScanStores, defaults: Defaults) -> Result<Opened, StoreError> {
+    let mut is_place_lost = false;
+    let read = if let Some(read) = stores.batches.open().await? {
+        read
+    } else {
+        let start = |defaults| stores.batches.start(BatchId(new_batch()), defaults);
+        let started = match start(defaults.clone()).await {
+            // O local da leva de antes foi excluído. Começa sem ele, e espera a pessoa dizer outro.
+            Err(StoreError::NotFound) if defaults.location.is_some() => {
+                is_place_lost = true;
+                let defaults = Defaults {
+                    location: None,
+                    ..defaults
+                };
+                start(defaults).await?
+            }
+            started => started?,
+        };
+        started.read
+    };
+    let prints = prints(stores, &read.cards).await?;
+    let kept = bank::batch(read.batch, read.cards, &prints);
+    Ok(Opened::First(Box::new(kept), is_place_lost))
+}
+
+/// As impressões que estas cartas citam, relidas do índice. As que ele já não tem ficam de fora.
+async fn prints(stores: &ScanStores, cards: &[BatchCard]) -> Result<Vec<Print>, StoreError> {
+    let pairs = bank::pairs(cards);
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let prints = stores.reader.prints(pairs).await?;
+    Ok(prints.into_iter().flatten().collect())
 }
 
 fn new_batch() -> String {
