@@ -32,7 +32,7 @@ pub struct PrintFile {
     titles: BTreeMap<(String, String), Vec<String>>,
     /// Pela edição e pelo número, os idiomas em que ela não saiu nos acabamentos de sempre: o lugar
     /// em [`LANGS`] e os acabamentos.
-    apart: BTreeMap<(String, String), Vec<(usize, u32)>>,
+    apart: BTreeMap<(String, String), Vec<(u8, u32)>>,
 }
 
 impl PrintFile {
@@ -60,7 +60,7 @@ impl PrintFile {
             all.push((row.get(2)?, CardNo(row.get(0)?), lang));
             Ok(())
         })?;
-        let mut apart: BTreeMap<(String, String), Vec<(usize, u32)>> = BTreeMap::new();
+        let mut apart: BTreeMap<(String, String), Vec<(u8, u32)>> = BTreeMap::new();
         let select = "SELECT s.code, f.number, f.lang, f.finishes FROM lang_finishes f
                       JOIN sets s ON s.id = f.set_id";
         each(&conn, select, |row| {
@@ -118,7 +118,7 @@ impl PrintFile {
         let finishes: u32 = row.get(10)?;
         let apart = self.apart.get(&key).map_or(&[][..], Vec::as_slice);
         let lang = |(at, lang): (usize, &&str)| {
-            let own = apart.iter().find(|(place, _)| *place == at);
+            let own = apart.iter().find(|(place, _)| usize::from(*place) == at);
             let id = match *lang {
                 "en" => ids[0].as_deref(),
                 "pt" => ids[1].as_deref(),

@@ -2629,7 +2629,7 @@ fn a_name_the_index_lacks_asks_at_once() {
     assert_eq!((&*lang.lang, lang.is_known), ("pt", false));
     // Outro quadro ainda pode ler o nome ou o rodapé.
     for frames in [
-        &[(name, footer)][..],
+        &[(name, footer), ("", "")][..],
         &[("", footer), ("", footer)],
         &[(name, footer), ("", footer)],
         &[(name, footer), ("Eles Foram", footer)],

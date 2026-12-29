@@ -192,7 +192,7 @@ impl PrintBorder {
 
 fn named<T: Copy + Default>(all: &[(T, &str)], name: &str) -> T {
     let found = all.iter().find(|(_, known)| *known == name);
-    found.map(|(one, _)| *one).unwrap_or_default()
+    found.map_or_default(|(one, _)| *one)
 }
 
 fn code<T: Copy + PartialEq>(all: &[(T, &str)], one: T) -> u32 {
@@ -204,7 +204,7 @@ fn code<T: Copy + PartialEq>(all: &[(T, &str)], one: T) -> u32 {
 fn coded<T: Copy + Default>(all: &[(T, &str)], code: u32) -> T {
     let mut codes = (1..).zip(all);
     let found = codes.find(|(known, _)| *known == code);
-    found.map(|(_, (one, _))| *one).unwrap_or_default()
+    found.map_or_default(|(_, (one, _))| *one)
 }
 
 /// O que se vê numa impressão, para a tela dizer qual é qual. Nenhuma regra a usa.
@@ -551,8 +551,10 @@ impl CardReading {
             }
             exact.extend(&found.exact);
             let text = name_key(&line.text);
-            let is_like_any = !(found.exact.is_empty() && found.near.is_empty())
-                || !(found.short.is_empty() && found.keys.is_empty());
+            let is_like_any = !found.exact.is_empty()
+                || !found.near.is_empty()
+                || !found.short.is_empty()
+                || !found.keys.is_empty();
             if !is_like_any && text.chars().count() > SHORT {
                 let frames = self.unknown_names.entry(text.clone()).or_default();
                 frames.insert(frame.seq);
