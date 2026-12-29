@@ -10,6 +10,8 @@
 #[cfg(any(feature = "scan", debug_assertions))]
 mod batch;
 #[cfg(any(feature = "scan", debug_assertions))]
+mod card;
+#[cfg(any(feature = "scan", debug_assertions))]
 mod hunt;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod list;
@@ -27,13 +29,16 @@ mod view;
 use std::{pin::Pin, rc::Rc};
 
 use grimorio_core::{
+    batch::BatchStore,
     collection::LocationId,
-    csv::{CardCondition, CardFinish},
     scan::{Decision, Limits, Print},
     storage::Reply,
 };
-use serde::{Deserialize, Serialize};
 
+#[cfg(any(feature = "scan", debug_assertions))]
+use self::card::{
+    Card, CardState, Defaults, Entered, KeptBatch, KeptCard, Out, Question, ReadMarks,
+};
 use crate::deck_code::LoadCards;
 
 /// Se dá para ler.
@@ -54,16 +59,16 @@ pub enum ReaderStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReaderEvent {
     /// Já se sabe o nome, e a edição ainda não.
-    Name { reading: u64, name: String },
+    Name { reading: u32, name: String },
     /// A primeira leitura desde que a câmera ficou vazia. Vem antes da decisão desta.
-    Unbroken { reading: u64, from: u64 },
+    Unbroken { reading: u32, from: u32 },
     /// O que fazer com a carta. Só conta a que é a última palavra (`Decision::is_final`).
     Decision {
-        reading: u64,
+        reading: u32,
         decision: Box<Decision>,
     },
     /// A carta saiu da câmera. A resposta dela ainda pode chegar.
-    Gone { reading: u64 },
+    Gone { reading: u32 },
     /// O leitor parou sozinho. A frase é para a tela, com ponto.
     Stopped(String),
 }
@@ -90,210 +95,15 @@ pub trait CardReader {
     fn close(&self);
     /// Todas as edições da carta com este nome em inglês, pelo índice do aparelho.
     fn printings(&self, name: &str) -> Reply<Vec<Print>>;
+    /// As impressões destes pares de edição e número no Scryfall, na mesma ordem. `None` na que o
+    /// índice não tem.
+    fn prints(&self, pairs: Vec<(String, String)>) -> Reply<Vec<Option<Print>>>;
     /// Quem ouve. Um por vez: o novo toma o lugar do anterior.
     fn listen(&self, heard: Box<dyn Fn(ReaderEvent)>);
 }
 
-/// O que se grava de uma carta.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Entered {
-    pub print: Print,
-    pub finish: CardFinish,
-    /// O idioma lido no rodapé ou, sem ele, o da leva.
-    pub lang: Option<String>,
-    pub condition: CardCondition,
-    pub proxy: bool,
-    /// Para onde a cópia vai ao entrar.
-    pub location: Option<LocationId>,
-}
-
-/// O que vale para as próximas cartas da leva.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Defaults {
-    /// `None` é sem local.
-    pub location: Option<LocationId>,
-    pub condition: CardCondition,
-    /// `None` na leva misturada, em que se pergunta.
-    pub finish: Option<CardFinish>,
-    /// O idioma de quando não deu para ler.
-    pub lang: String,
-    pub proxy: bool,
-    /// A pessoa garante que não há promo nem carta da The List.
-    pub no_promos: bool,
-    /// A edição travada, pelo código impresso, em minúsculas.
-    pub set: Option<String>,
-}
-
-impl Default for Defaults {
-    fn default() -> Self {
-        Self {
-            location: None,
-            condition: CardCondition::NearMint,
-            finish: Some(CardFinish::Nonfoil),
-            lang: "en".to_owned(),
-            proxy: false,
-            no_promos: false,
-            set: None,
-        }
-    }
-}
-
-/// O que falta a pessoa dizer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Asked {
-    /// Qual é a edição.
-    Edition,
-    /// Comum ou foil.
-    Finish,
-    /// É uma ficha, ou uma destas?
-    Token,
-}
-
-/// Uma pergunta sobre uma carta.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Question {
-    pub asked: Asked,
-    /// As opções, a mais provável primeiro. Vazia se só o nome se leu.
-    pub prints: Vec<Print>,
-    pub lang: Option<String>,
-}
-
-/// Por que uma carta que passou não vai para a coleção.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Out {
-    Token,
-    /// A pessoa deixou de lado.
-    Dropped,
-}
-
-/// Como está uma carta da leva.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CardState {
-    /// Nem o nome se leu.
-    Unread,
-    Ask(Question),
-    /// Já se sabe qual é, e pode ser uma da leva outra vez: só entra com a resposta da pessoa.
-    Twin(Box<Entered>),
-    /// É a mesma carta de [`BatchCard::same_as`]. Guarda como estava, para perguntar de novo se a
-    /// outra não ficar na leva, ou mudar.
-    Same(Box<CardState>),
-    Out(Out),
-    In(Box<Entered>),
-}
-
-/// O que se leu da carta além de qual ela é. Fica com ela mesmo sem o nome: a pessoa pode achá-la
-/// pela busca.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReadMarks {
-    pub lang: Option<String>,
-    /// Leu-se a estrela de foil.
-    pub maybe_foil: bool,
-    /// As impressões que ela pode ser, pelo que se leu. Corrigi-la não muda isto.
-    #[serde(default)]
-    pub prints: Vec<Print>,
-    /// Pode ser também outra, que não está entre elas.
-    #[serde(default)]
-    pub has_more: bool,
-    /// A primeira da leva desde que a câmera ficou vazia. Daí até ela, uma carta pode ter voltado
-    /// com outra no meio.
-    #[serde(default)]
-    pub unbroken_from: Option<u64>,
-}
-
-/// A leitura de que uma é a mesma, e que carta aquela era quando a pessoa o disse.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SameAs {
-    pub no: u64,
-    pub name: Option<String>,
-    /// A coleção e o número, se já se sabiam.
-    pub print: Option<(String, String)>,
-}
-
-/// Uma carta da leva, como se guarda.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BatchCard {
-    pub name: Option<String>,
-    pub state: CardState,
-    #[serde(default)]
-    pub read: ReadMarks,
-    /// O que entrou sem perguntar. Não muda depois, nem quando a pessoa corrige.
-    pub auto: Option<Box<Entered>>,
-    /// Quantas cópias ela põe na coleção ao todo.
-    pub copies: u32,
-    /// As leituras de que a pessoa disse que ela é outra cópia, pelo número.
-    #[serde(default)]
-    pub against: Vec<u64>,
-    /// Só com o estado [`CardState::Same`].
-    #[serde(default)]
-    pub same_as: Option<SameAs>,
-    /// Os padrões de quando ela passou. É com eles que se responde e se corrige depois.
-    pub defaults: Defaults,
-}
-
-/// Uma carta guardada.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeptCard {
-    /// O lugar dela na leva. Só cresce.
-    pub no: u64,
-    /// Quantas vezes ela mudou no banco. Zero é a que nunca foi para lá.
-    pub rev: u64,
-    pub card: BatchCard,
-}
-
-/// A leva aberta, com as cartas em ordem de número.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeptBatch {
-    pub id: String,
-    pub defaults: Defaults,
-    /// O local foi excluído: nenhuma carta nova entra até a pessoa dizer outro.
-    pub is_place_lost: bool,
-    pub cards: Vec<KeptCard>,
-}
-
-/// O pedido de guardar uma carta.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Keep {
-    pub batch: String,
-    pub no: u64,
-    /// A que a tela viu.
-    pub rev: u64,
-    /// Como a carta deve ficar, e não o que somar.
-    pub card: BatchCard,
-    /// A pessoa mandou tirar as cópias mesmo com a linha mexida.
-    pub take_anyway: bool,
-}
-
-/// O que houve com o pedido. Só o primeiro muda algo.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Kept {
-    /// Está como se pediu, agora ou de antes.
-    Done { rev: u64 },
-    /// A carta mudou desde que a tela a viu.
-    Outdated(Box<KeptCard>),
-    /// A linha da coleção de onde tirar foi mexida por fora, e tem estas cópias.
-    LineTouched { copies: u32 },
-    /// Essa linha já não existe.
-    LineGone,
-    /// O local da carta foi excluído. Falta dizer outro, com [`BatchKeeper::set_defaults`].
-    PlaceLost,
-    /// A leva já terminou, e não aceita carta nova.
-    Closed,
-}
-
-/// Quem guarda a leva.
-pub trait BatchKeeper {
-    /// A leva aberta. Se não há, começa uma com este id e estes padrões.
-    fn open(&self, id: String, defaults: Defaults) -> Reply<KeptBatch>;
-    /// Vale das próximas cartas em diante. `NotFound` se o local foi excluído, e `Invalid` se
-    /// a leva já terminou.
-    fn set_defaults(&self, id: String, defaults: Defaults) -> Reply<()>;
-    /// Os locais da coleção, na ordem da pessoa.
-    fn places(&self) -> Reply<Vec<(LocationId, String)>>;
-    /// Repetir o mesmo pedido, até depois de uma resposta perdida, não muda mais nada.
-    fn keep(&self, ask: Keep) -> Reply<Kept>;
-    /// Termina a leva. As cartas ficam na coleção.
-    fn close(&self, id: String) -> Reply<()>;
-}
+/// Os locais da coleção, na ordem da pessoa.
+pub type LoadPlaces = Rc<dyn Fn() -> Reply<Vec<(LocationId, String)>>>;
 
 /// O que a tela da câmera precisa.
 #[derive(Clone)]
@@ -303,7 +113,12 @@ pub trait BatchKeeper {
 )]
 pub struct ScanStores {
     pub reader: Rc<dyn CardReader>,
-    pub keeper: Rc<dyn BatchKeeper>,
+    /// Quem guarda a leva, e com ela a coleção. No ensaio, um banco vazio que some ao fechar.
+    pub batches: Rc<dyn BatchStore>,
+    /// Os locais do mesmo banco.
+    pub places: LoadPlaces,
+    /// Nada do que se lê vai para a coleção, e a tela o diz o tempo todo.
+    pub is_rehearsal: bool,
     /// A busca pelo nome, para a carta que o leitor não soube ou errou.
     pub cards: LoadCards,
 }

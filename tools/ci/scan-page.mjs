@@ -4,10 +4,14 @@ import { openTab, sleep } from './chrome.mjs';
 /** Depois de um botão mudar, o toque só vale passado este tempo (`SETTLE_MS` da tela). */
 export const SETTLED = 550;
 
-export const print = (name, number, more = {}) => ({
-  card: 1, oracle_id: name, name, set: 'abc', number, set_name: 'Edição inventada', released_at: '2009-07-17',
+/** O id diz a edição, o número e o idioma: é dele que o banco tira o idioma da carta. */
+const id = (set, number, lang) => `${set}${number}${lang}`;
+
+export const print = (name, number, { langs = [], set = 'abc', ...more } = {}) => ({
+  card: 1, oracle_id: name, name, set, number, set_name: 'Edição inventada', released_at: '2009-07-17',
   kind: 'Regular', printed_set: 'abc', printed_number: number, printed_total: null, has_token: false,
-  has_named_token: false, titles: [], langs: [], finishes: ['Nonfoil', 'Foil'], ...more,
+  has_named_token: false, titles: [], finishes: ['Nonfoil', 'Foil'],
+  langs: ['en', ...langs.filter((lang) => lang !== 'en')].map((lang) => ({ lang, id: id(set, number, lang) })), ...more,
 });
 export const decision = (outcome, more = {}) => ({
   outcome, why: 'FooterAndName', is_final: true, by_choice: false, lang: null, maybe_foil: false,
@@ -17,6 +21,32 @@ export const enter = (name, number) => decision({ Enter: print(name, number) });
 
 export const LANG = { lang: 'pt', is_known: true };
 export const doubt = (name, ...numbers) => decision({ AskPrint: { prints: numbers.map((number) => print(name, number)), has_more: false } });
+
+/** O que o banco guarda da carta escolhida, com o idioma, que ele só tem no id. */
+const entered = (entry) => entry && {
+  print: { name: entry.name, oracle_id: entry.print.oracle_id, set: entry.print.set, number: entry.print.number },
+  finish: entry.finish, lang: entry.print.id.slice(-2), condition: entry.condition, proxy: entry.proxy, location: entry.location ?? null,
+};
+
+/** Em que pé a carta está, pelo que se gravou dela. */
+function state({ step, entry, reading: { asking, options = [] } }) {
+  if (step === 'Unread') return 'Unread';
+  if (step === 'In') return entry ? { In: entered(entry) } : { Out: 'Dropped' };
+  const prints = entry ? [entered(entry).print] : options.map(([set, number]) => ({ set, number }));
+  const open = asking.what ? { Ask: { asked: asking.what, prints } } : { Twin: entered(entry) };
+  return step === 'Same' ? { Same: open } : open;
+}
+
+/** A leva gravada, um `BatchRead`, do jeito que os roteiros a conferem. */
+export const stored = (read) => read && {
+  id: read.batch.id,
+  defaults: { location: null, ...read.batch.defaults },
+  cards: read.cards.map((one) => ({
+    no: one.no,
+    rev: one.rev,
+    card: { name: one.name, copies: one.copies, auto: entered(one.auto), same_as: one.reading.same_as, state: state(one) },
+  })),
+};
 
 const TAP = { x: 0, y: 0 };
 
@@ -52,7 +82,7 @@ export async function screen(browser, origin, { storage = {}, width = 360, heigh
     gone: (what) => tab.until(`sem ${what}`, `!document.querySelector(${JSON.stringify(what)})`),
     set: (key, value) => tab.run(`sessionStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(value)})`),
     async batch() {
-      return JSON.parse((await tab.run(`sessionStorage.getItem('leva-gravada')`)) ?? '{"cards":[]}');
+      return stored(JSON.parse((await tab.run(`sessionStorage.getItem('leva-gravada')`)) ?? 'null')) ?? { cards: [] };
     },
     /** As cópias de cada carta que entrou. */
     async kept() {
@@ -66,7 +96,7 @@ export async function screen(browser, origin, { storage = {}, width = 360, heigh
     },
     /** Muda uma carta por fora desta tela. */
     change: (no, copies) => tab.run(`(() => { const leva = JSON.parse(sessionStorage.getItem('leva-gravada'));
-      const one = leva.cards.find((one) => one.no === ${no}); one.rev += 5; one.card.copies = ${copies};
+      const one = leva.cards.find((one) => one.no === ${no}); one.rev += 5; one.copies = ${copies};
       sessionStorage.setItem('leva-gravada', JSON.stringify(leva)); })()`),
     /** No fim, as contas do pé são as do banco. */
     async agree() {

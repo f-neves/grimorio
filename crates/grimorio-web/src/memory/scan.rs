@@ -12,17 +12,19 @@
 //! - `leitor-estado`: `pergunta`, `negada`, `sem-camera`, `ocupada` ou, sem nada, pronto;
 //! - `leitor-edicoes`, uma lista de `Print`: o índice em que se procuram todas as edições, com a
 //!   espera de `leitor-espera`, em ms;
-//! - `banco-*`, como as outras telas: as chamadas são `open_batch`, `set_defaults`, `places`, `keep`, `close_batch` e, do
-//!   índice, `printings`;
+//! - `banco-*`, como as outras telas: as chamadas são `open_batch`, `start_batch`, `set_defaults`, `places`, `keep`, `close_batch` e, do
+//!   índice, `printings` e `prints`;
 //! - `local-excluido`: `azul` ou `caixa`, o local que não existe mais;
 //! - `banco-linha`: `mexida` ou `sumiu`, o que o banco acha da linha da coleção ao tirar cópias ou
-//!   corrigir.
+//!   corrigir;
+//! - `leitor-ensaio`: `sim`, a leva é um ensaio.
 //!
 //! E escreve nele, para o roteiro conferir:
 //!
 //! - `leitor-pedidos`: os nomes do que a tela pediu ao leitor;
 //! - `leitor-limites`: o que se pediu a ele no último "Iniciar";
-//! - `leva-gravada`: a leva inteira, que se relê ao recarregar;
+//! - `leitor-vistas`: as impressões que ele já contou, o resto do índice em que se relê a leva;
+//! - `leva-gravada`: a leva inteira, um `BatchRead`, que se relê ao recarregar;
 //! - `banco-a-caminho`: os números das cartas com um pedido sem resposta;
 //! - `banco-recusou`: os números das cartas cujo último pedido não foi aceito, ou ficou sem resposta;
 //! - `banco-terminando`: vazio, se nenhum fim de leva espera resposta;
@@ -38,13 +40,16 @@ use std::{
 };
 
 use grimorio_core::{
-    collection::LocationId,
-    scan::{Limits, Print},
+    batch::{
+        Batch, BatchAsk, BatchCard, BatchDefaults, BatchEntry, BatchId, BatchRead, BatchStarted,
+        BatchStep, BatchStore, Kept, LineSeen,
+    },
+    collection::{CollectionCard, CollectionCardId, LocationId},
+    scan::{Decision, Limits, Outcome, Print},
     storage::{Reply, StoreError},
 };
 use grimorio_ui::{
-    Area, BatchKeeper, CardReader, CardState, Defaults, Keep, Kept, KeptBatch, KeptCard, LoadCards,
-    ReaderEvent, ReaderStatus, ScanStores, StatusReply,
+    Area, CardReader, LoadCards, ReaderEvent, ReaderStatus, ScanStores, StatusReply,
 };
 use leptos::{ev::Custom, prelude::window_event_listener, web_sys::CustomEvent};
 use serde_json::{Value, from_str, from_value, to_string};
@@ -52,6 +57,7 @@ use serde_json::{Value, from_str, from_value, to_string};
 use super::{MemoryAccess, Reflect, planned_failure, read, storage, take, wait};
 
 const ASKED: &str = "leitor-pedidos";
+const SEEN: &str = "leitor-vistas";
 const KEPT: &str = "leva-gravada";
 const SENT: &str = "banco-a-caminho";
 const REFUSED: &str = "banco-recusou";
@@ -76,7 +82,12 @@ pub(super) fn stores(access: Rc<MemoryAccess>, cards: LoadCards) -> ScanStores {
     });
     ScanStores {
         reader: Rc::new(reader),
-        keeper: Rc::new(MemoryKeeper(access)),
+        places: Rc::new({
+            let batches = MemoryBatches(access.clone());
+            move || batches.reply("places", || Ok(places()))
+        }),
+        batches: Rc::new(MemoryBatches(access)),
+        is_rehearsal: read("leitor-ensaio").is_some(),
         cards,
     }
 }
@@ -87,21 +98,53 @@ fn parse(text: &str) -> Option<ReaderEvent> {
         return Some(ReaderEvent::Stopped(why.as_str()?.to_owned()));
     }
     if let Some(reading) = event.get("saiu") {
-        let reading = reading.as_u64()?;
+        let reading = number(reading)?;
         return Some(ReaderEvent::Gone { reading });
     }
-    let reading = event.get("leu")?.as_u64()?;
+    let reading = number(event.get("leu")?)?;
     if let Some(name) = event.get("nome") {
         let name = name.as_str()?.to_owned();
         return Some(ReaderEvent::Name { reading, name });
     }
     if let Some(from) = event.get("desde") {
-        let from = from.as_u64()?;
+        let from = number(from)?;
         return Some(ReaderEvent::Unbroken { reading, from });
     }
-    let decision = from_value(event.get("decisao")?.clone()).ok()?;
+    let decision: Decision = from_value(event.get("decisao")?.clone()).ok()?;
+    remember(&decision);
     let decision = Box::new(decision);
     Some(ReaderEvent::Decision { reading, decision })
+}
+
+fn number(value: &Value) -> Option<u32> {
+    u32::try_from(value.as_u64()?).ok()
+}
+
+/// O índice de verdade tem tudo o que o leitor diz; o daqui, só o que já passou.
+fn remember(decision: &Decision) {
+    let told = match &decision.outcome {
+        Outcome::Enter(print) => vec![(**print).clone()],
+        Outcome::AskPrint { prints, .. } => prints.clone(),
+        Outcome::AskFinish { prints } => prints.to_vec(),
+        _ => return,
+    };
+    let mut seen = prints(SEEN);
+    seen.retain(|one| {
+        !told
+            .iter()
+            .any(|print| is_same(one, &print.set, &print.number))
+    });
+    seen.extend(told);
+    write(SEEN, &to_string(&seen).unwrap_or_default());
+}
+
+fn prints(key: &str) -> Vec<Print> {
+    let prints = read(key).and_then(|prints| from_str(&prints).ok());
+    prints.unwrap_or_default()
+}
+
+fn is_same(print: &Print, set: &str, number: &str) -> bool {
+    print.set == set && print.number == number
 }
 
 type Hearer = Rc<dyn Fn(ReaderEvent)>;
@@ -191,10 +234,24 @@ impl CardReader for MemoryReader {
             if let Some(error) = planned_failure("printings") {
                 return Err(error);
             }
-            let prints = read("leitor-edicoes").and_then(|prints| from_str(&prints).ok());
-            let mut prints: Vec<Print> = prints.unwrap_or_default();
+            let mut prints = prints("leitor-edicoes");
             prints.retain(|print| print.name == name);
             Ok(prints)
+        })
+    }
+
+    fn prints(&self, pairs: Vec<(String, String)>) -> Reply<Vec<Option<Print>>> {
+        Box::pin(async move {
+            if let Some(error) = planned_failure("prints") {
+                return Err(error);
+            }
+            let mut known = prints(SEEN);
+            known.extend(prints("leitor-edicoes"));
+            let find = |(set, number): (String, String)| {
+                let mut known = known.iter();
+                known.find(|print| is_same(print, &set, &number)).cloned()
+            };
+            Ok(pairs.into_iter().map(find).collect())
         })
     }
 
@@ -203,9 +260,9 @@ impl CardReader for MemoryReader {
     }
 }
 
-struct MemoryKeeper(Rc<MemoryAccess>);
+struct MemoryBatches(Rc<MemoryAccess>);
 
-impl MemoryKeeper {
+impl MemoryBatches {
     fn reply<T: 'static>(
         &self,
         call: &'static str,
@@ -236,57 +293,73 @@ async fn pause(key: &str) {
     wait(ms.unwrap_or(0)).await;
 }
 
-impl BatchKeeper for MemoryKeeper {
-    fn open(&self, id: String, defaults: Defaults) -> Reply<KeptBatch> {
-        let answer = self.reply("open_batch", move || {
-            let kept = kept().map(|mut batch| {
-                batch.is_place_lost = is_lost(batch.defaults.location.as_ref());
-                batch
-            });
-            Ok(kept.unwrap_or_else(|| {
-                let batch = KeptBatch {
-                    id,
-                    defaults,
-                    is_place_lost: false,
-                    cards: Vec::new(),
-                };
-                save(&batch);
-                batch
+/// Escreve enquanto a resposta não vem.
+fn noted<T: 'static>(key: &'static str, answer: Reply<T>) -> Reply<T> {
+    Box::pin(async move {
+        write(key, "sim");
+        let answer = answer.await;
+        write(key, "");
+        answer
+    })
+}
+
+impl BatchStore for MemoryBatches {
+    fn open(&self) -> Reply<Option<BatchRead>> {
+        let answer = self.reply("open_batch", || {
+            Ok(kept().map(|mut read| {
+                read.batch.is_place_lost = is_lost(read.batch.defaults.location.as_ref());
+                read
             }))
         });
-        Box::pin(async move {
-            write(OPENING, "sim");
-            let answer = answer.await;
-            write(OPENING, "");
-            answer
-        })
+        noted(OPENING, answer)
     }
 
-    fn set_defaults(&self, id: String, defaults: Defaults) -> Reply<()> {
-        self.reply("set_defaults", move || {
-            let batch = kept().filter(|batch| batch.id == id);
-            let closed = || StoreError::Invalid("a leva está fechada".into());
-            let mut batch = batch.ok_or_else(closed)?;
+    fn start(&self, id: BatchId, defaults: BatchDefaults) -> Reply<BatchStarted> {
+        let answer = self.reply("start_batch", move || {
+            if let Some(read) = kept() {
+                let is_other = read.batch.id != id;
+                return Ok(BatchStarted { read, is_other });
+            }
             if is_lost(defaults.location.as_ref()) {
                 return Err(StoreError::NotFound);
             }
-            batch.defaults = defaults;
-            save(&batch);
-            Ok(())
+            let batch = Batch {
+                id,
+                opened_at: 0,
+                closed_at: None,
+                defaults,
+                is_place_lost: false,
+            };
+            let cards = Vec::new();
+            let read = BatchRead { batch, cards };
+            save(&read);
+            let is_other = false;
+            Ok(BatchStarted { read, is_other })
+        });
+        noted(OPENING, answer)
+    }
+
+    fn set_defaults(&self, id: BatchId, defaults: BatchDefaults) -> Reply<Batch> {
+        self.reply("set_defaults", move || {
+            let read = kept().filter(|read| read.batch.id == id);
+            let closed = || StoreError::Invalid("a leva está fechada".into());
+            let mut read = read.ok_or_else(closed)?;
+            if is_lost(defaults.location.as_ref()) {
+                return Err(StoreError::NotFound);
+            }
+            read.batch.defaults = defaults;
+            save(&read);
+            Ok(read.batch)
         })
     }
 
-    fn places(&self) -> Reply<Vec<(LocationId, String)>> {
-        self.reply("places", || Ok(places()))
-    }
-
-    fn keep(&self, ask: Keep) -> Reply<Kept> {
+    fn keep(&self, id: BatchId, ask: BatchAsk) -> Reply<Kept> {
         let no = ask.no;
-        if ask.take_anyway {
+        if ask.take_anyway.is_some() {
             let before = read("banco-permissoes").unwrap_or_default();
             write("banco-permissoes", &format!("{before}{no} "));
         }
-        let answer = self.reply("keep", move || Ok(keep(ask)));
+        let answer = self.reply("keep", move || keep(&id, ask));
         Box::pin(async move {
             mark(SENT, no, true);
             let answer = answer.await;
@@ -296,28 +369,34 @@ impl BatchKeeper for MemoryKeeper {
         })
     }
 
-    fn close(&self, id: String) -> Reply<()> {
+    fn close(&self, id: BatchId, _: bool) -> Reply<Batch> {
         let answer = self.reply("close_batch", move || {
-            if kept().is_some_and(|batch| batch.id == id)
-                && let Some(storage) = storage()
-            {
+            let Some(BatchRead { batch, .. }) = kept().filter(|read| read.batch.id == id) else {
+                // Já terminada: o banco de verdade ainda a tem, e responde igual.
+                return Ok(Batch {
+                    id,
+                    opened_at: 0,
+                    closed_at: Some(1),
+                    defaults: BatchDefaults::default(),
+                    is_place_lost: false,
+                });
+            };
+            if let Some(storage) = storage() {
                 let _ = Reflect::delete_property(&storage, &KEPT.into());
             }
-            Ok(())
+            Ok(Batch {
+                closed_at: Some(1),
+                ..batch
+            })
         });
-        Box::pin(async move {
-            write(ENDING, "sim");
-            let answer = answer.await;
-            write(ENDING, "");
-            answer
-        })
+        noted(ENDING, answer)
     }
 }
 
 /// Põe a carta numa das listas de números, ou a tira.
-fn mark(key: &str, no: u64, is_on: bool) {
+fn mark(key: &str, no: u32, is_on: bool) {
     let list = read(key).and_then(|list| from_str(&list).ok());
-    let mut list: Vec<u64> = list.unwrap_or_default();
+    let mut list: Vec<u32> = list.unwrap_or_default();
     list.retain(|one| *one != no);
     if is_on {
         list.push(no);
@@ -338,60 +417,129 @@ fn is_lost(place: Option<&LocationId>) -> bool {
     place.is_some_and(|place| !places().iter().any(|(id, _)| id == place))
 }
 
-fn kept() -> Option<KeptBatch> {
+fn kept() -> Option<BatchRead> {
     from_str(&read(KEPT)?).ok()
 }
 
-fn save(batch: &KeptBatch) {
+fn save(batch: &BatchRead) {
     write(KEPT, &to_string(batch).unwrap_or_default());
 }
 
-/// As respostas do banco de verdade, na mesma ordem.
-fn keep(ask: Keep) -> Kept {
-    // Corrigir a de uma leva terminada o banco aceita, mas esta tela não chega a pedir.
-    let Some(mut batch) = kept().filter(|batch| batch.id == ask.batch) else {
-        return Kept::Closed;
+/// A linha da coleção de onde tirar, se foi mexida por fora.
+fn touched_line(entry: Option<&BatchEntry>) -> CollectionCard {
+    let print = entry.and_then(|entry| entry.print.clone());
+    CollectionCard {
+        id: CollectionCardId("linha".to_owned()),
+        location: entry.and_then(|entry| entry.location.clone()),
+        name: entry.map_or_default(|entry| entry.name.clone()),
+        quantity: 5,
+        finish: entry.map_or_default(|entry| entry.finish),
+        condition: entry.map_or_default(|entry| entry.condition),
+        proxy: entry.is_some_and(|entry| entry.proxy),
+        for_trade: false,
+        oracle_id: print.as_ref().map(|print| print.oracle_id.clone()),
+        printing_id: print.map(|print| print.id),
+        printing: None,
+        added_at: 0,
+        tags: Vec::new(),
+    }
+}
+
+/// O que o banco de verdade nem lê.
+fn check(ask: &BatchAsk) -> Result<(), StoreError> {
+    let invalid = |reason: &'static str| Err(StoreError::Invalid(reason.into()));
+    if ask.copies > 0 && ask.step != BatchStep::In {
+        return invalid("só a carta resolvida tem cópias");
+    }
+    let has_card = ask.copies > 0 || ask.step == BatchStep::Twin;
+    let Some(entry) = &ask.entry else {
+        return if has_card {
+            invalid("falta dizer que carta é")
+        } else {
+            Ok(())
+        };
     };
-    let at = batch.cards.binary_search_by_key(&ask.no, |card| card.no);
-    let old = at.ok().map(|at| batch.cards[at].clone());
-    let rev = old.as_ref().map_or(0, |old| old.rev);
-    if old.as_ref().is_none_or(|old| old.card.copies == 0)
-        && let CardState::In(entered) = &ask.card.state
-        && ask.card.copies > 0
-        && is_lost(entered.location.as_ref())
-    {
-        return Kept::PlaceLost;
+    match &entry.print {
+        Some(print) if print.id.is_empty() || print.oracle_id.is_empty() => {
+            invalid("impressão sem id ou sem oracle_id")
+        }
+        _ => Ok(()),
     }
-    if let Some(old) = old {
-        if old.card == ask.card {
-            return Kept::Done { rev };
+}
+
+/// O que o banco diz da linha de onde se tira, se não deixa.
+fn refuse(old: &BatchCard, ask: &BatchAsk) -> Option<Kept> {
+    let yes = ask.take_anyway.as_ref();
+    let is_moving = old.copies > 0 && ask.copies > 0 && ask.entry != old.entry;
+    let is_taking = ask.copies < old.copies || is_moving;
+    match read("banco-linha").as_deref() {
+        Some("mexida") if is_taking || yes.is_some() => {
+            let line = Box::new(touched_line(old.entry.as_ref()));
+            let is_seen = yes.is_some_and(|yes| *yes == LineSeen::Here { line: line.clone() });
+            (!is_seen).then_some(Kept::LineTouched { line })
         }
-        if old.rev != ask.rev {
-            return Kept::Outdated(Box::new(old));
+        // Sem a linha, nem somar dá.
+        Some("sumiu") if old.copies > 0 && ask.copies != old.copies || is_moving => {
+            (yes != Some(&LineSeen::Gone)).then_some(Kept::LineGone)
         }
-        if old.card.auto.is_some() && old.card.auto != ask.card.auto {
-            leptos::logging::error!("a leva quis mudar o que entrou sozinho");
-        }
-        // Tirar cópias, ou levá-las para outra linha.
-        let is_moving = old.card.copies > 0 && ask.card.state != old.card.state;
-        if (ask.card.copies < old.card.copies || is_moving) && !ask.take_anyway {
-            match read("banco-linha").as_deref() {
-                Some("mexida") => return Kept::LineTouched { copies: 5 },
-                Some("sumiu") => return Kept::LineGone,
-                _ => {}
-            }
-        }
+        _ => None,
     }
-    let rev = rev + 1;
-    let card = KeptCard {
+}
+
+/// As respostas do banco de verdade, na mesma ordem.
+fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
+    check(&ask)?;
+    // Corrigir a de uma leva terminada o banco aceita, mas esta tela não chega a pedir.
+    let Some(mut read) = kept().filter(|read| read.batch.id == *id) else {
+        return Ok(Kept::Closed);
+    };
+    let at = read.cards.binary_search_by_key(&ask.no, |card| card.no);
+    let old = at.ok().map(|at| read.cards[at].clone());
+    let done = |card: BatchCard| Kept::Done {
+        card: Box::new(card),
+        written: None,
+    };
+    let is_done = |old: &&BatchCard| {
+        old.step == ask.step
+            && old.name == ask.name
+            && old.reading == ask.reading
+            && old.entry == ask.entry
+            && old.copies == ask.copies
+    };
+    if let Some(old) = old.as_ref().filter(is_done) {
+        return Ok(done(old.clone()));
+    }
+    if old.as_ref().map(|old| old.rev) != ask.seen {
+        let card = old.map(Box::new);
+        return Ok(Kept::Outdated { card });
+    }
+    if let Some(refused) = old.as_ref().and_then(|old| refuse(old, &ask)) {
+        return Ok(refused);
+    }
+    let place = ask.entry.as_ref().and_then(|entry| entry.location.as_ref());
+    let has_none = old.as_ref().is_none_or(|old| old.copies == 0);
+    if has_none && ask.copies > 0 && is_lost(place) {
+        return Ok(Kept::PlaceLost);
+    }
+    let auto = match &old {
+        Some(old) => old.auto.clone(),
+        None => ask.entry.clone().filter(|_| ask.is_auto),
+    };
+    let card = BatchCard {
         no: ask.no,
-        rev,
-        card: ask.card,
+        rev: old.map_or(0, |old| old.rev) + 1,
+        step: ask.step,
+        name: ask.name,
+        reading: ask.reading,
+        entry: ask.entry,
+        copies: ask.copies,
+        auto,
+        checked_at: None,
     };
     match at {
-        Ok(at) => batch.cards[at] = card,
-        Err(at) => batch.cards.insert(at, card),
+        Ok(at) => read.cards[at] = card.clone(),
+        Err(at) => read.cards.insert(at, card.clone()),
     }
-    save(&batch);
-    Kept::Done { rev }
+    save(&read);
+    Ok(done(card))
 }

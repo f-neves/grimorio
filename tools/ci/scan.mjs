@@ -439,7 +439,7 @@ const CASES = {
 
   async 'o local excluído no meio da leva'(open) {
     const defaults = { location: 'caixa', condition: 'NearMint', finish: 'Nonfoil', lang: 'en', proxy: false, no_promos: false, set: null };
-    const t = await open({ storage: { 'leva-gravada': JSON.stringify({ id: 'uma', defaults, is_place_lost: false, cards: [] }) } });
+    const t = await open({ storage: { 'leva-gravada': JSON.stringify({ batch: { id: 'uma', opened_at: 0, closed_at: null, defaults, is_place_lost: false }, cards: [] }) } });
     await t.until('a faixa', `texto('.scan-strip') === 'Caixa da estante · comum · NM'`);
     await t.start();
     await t.set('local-excluido', 'caixa');
@@ -468,7 +468,7 @@ const CASES = {
     await t.set('banco-espera', '0');
     await t.will('a que esperava', async () => (await t.kept())['3 Lobo da Neblina'], 1);
     // Excluído com a tela fechada: "Iniciar" pergunta antes.
-    await t.run(`(() => { const leva = JSON.parse(sessionStorage.getItem('leva-gravada')); leva.defaults.location = 'azul'; sessionStorage.setItem('leva-gravada', JSON.stringify(leva)); })()`);
+    await t.run(`(() => { const leva = JSON.parse(sessionStorage.getItem('leva-gravada')); leva.batch.defaults.location = 'azul'; sessionStorage.setItem('leva-gravada', JSON.stringify(leva)); })()`);
     await t.go('/camera');
     await t.set('local-excluido', 'azul');
     await t.send('Page.reload');
@@ -540,6 +540,98 @@ const CASES = {
     await t.tap('Acertar a leva');
     await t.says('Desfeita.');
     same('acertada', await t.kept(), { '1 Raposa do Vale': 0, '2 Coruja do Lago': 0 });
+    // Quem quer mais cópias as põe de novo, todas: as de antes não estão mais lá.
+    await t.read({ leu: 3, decisao: enter('Lobo da Neblina', '88') });
+    await t.says('✓ Entrou.');
+    await t.tap('+1 cópia');
+    await t.says('Posso pôr 2 como novas', '.scan-question');
+    await shoot(t, 'linha-que-sumiu');
+    await t.tap('Pôr de novo');
+    await t.says('✓ Entrou. ABC 88 · 2009 · comum · 2 cópias');
+    same('de novo', (await t.kept())['3 Lobo da Neblina'], 2);
+    same('uma licença por resposta', await t.run(`sessionStorage.getItem('banco-permissoes')`), '1 2 3 ');
+  },
+
+  async 'a leva volta inteira do banco, com as impressões relidas do índice'(open) {
+    const t = await open();
+    await t.start();
+    await t.read({ leu: 1, decisao: decision({ Enter: print('Raposa do Vale', '146', { langs: ['pt'] }) }, { lang: LANG }) });
+    await t.read({ leu: 2, decisao: { ...doubt('Coruja do Lago', '12', '13'), maybe_foil: true } });
+    await t.title('Coruja do Lago: qual destas?');
+    await sleep(SETTLED);
+    await t.quick(`document.querySelectorAll('.scan-option')[1]`);
+    await t.title('Coruja do Lago, ABC 13');
+    await t.will('sem o acabamento', async () => (await t.card(2)).state.Ask?.asked, 'Finish');
+    same('nenhuma cópia', (await t.card(2)).copies, 0);
+    // O índice não responde: a leva não abre, e nenhuma outra começa.
+    const { id } = await t.batch();
+    for (const [key, value] of [['falha', 'prints'], ['erro', 'Interrupted']]) await t.set(`banco-${key}`, value);
+    await t.run('globalThis.isOld = true');
+    await t.send('Page.reload');
+    await t.until('a tela nova', `!globalThis.isOld && botao('Tentar de novo')`);
+    await t.says('Não consegui ler a leva guardada.');
+    await t.tap('Tentar de novo');
+    // A pergunta volta de onde estava, e só a resposta põe a cópia.
+    await t.title('Coruja do Lago, ABC 13');
+    same('a mesma leva', (await t.batch()).id, id);
+    await t.foot('Leva · 11 pergunta');
+    await t.tap('Foil');
+    await t.says('✓ Entrou. ABC 13 · 2009 · foil');
+    same('em português', (await t.card(1)).state.In.lang, 'pt');
+    same('as duas', await t.kept(), { '1 Raposa do Vale': 1, '2 Coruja do Lago': 1 });
+  },
+
+  async 'a carta que o banco já não tem se grava de novo'(open) {
+    const t = await open();
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou.');
+    await t.run(`(() => { const leva = JSON.parse(sessionStorage.getItem('leva-gravada')); leva.cards = []; sessionStorage.setItem('leva-gravada', JSON.stringify(leva)); })()`);
+    await t.tap('+1 cópia');
+    await t.says('já não estava guardada');
+    await t.foot('Leva · 01 pendente');
+    await t.tap('Tentar');
+    await t.says('2 cópias');
+    same('de novo', await t.kept(), { '1 Raposa do Vale': 2 });
+  },
+
+  async 'a leva seguinte, com o local excluído, espera outro'(open) {
+    const defaults = { location: 'caixa', condition: 'NearMint', finish: 'Nonfoil', lang: 'en', proxy: false, no_promos: false, set: null };
+    const batch = { id: 'uma', opened_at: 0, closed_at: null, defaults, is_place_lost: false };
+    const t = await open({ storage: { 'leva-gravada': JSON.stringify({ batch, cards: [] }) } });
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou.');
+    await t.set('local-excluido', 'caixa');
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-count')`);
+    await t.tap('Terminar a leva');
+    await t.until('a faixa', `texto('.scan-strip').startsWith('local excluído')`);
+    await t.tap('Iniciar');
+    await t.says('Esta leva', 'h1');
+  },
+
+  async 'o ensaio diz o tempo todo que nada vai para a coleção'(open) {
+    const t = await open({ storage: { 'leitor-ensaio': 'sim' } });
+    const told = () => t.until('o aviso', `(() => { const one = document.querySelector('.scan-rehearsal')?.getBoundingClientRect();
+      const under = document.querySelector('.screen-header').getBoundingClientRect().bottom;
+      return texto('.scan-rehearsal') === 'Ensaio: nada vai para a sua coleção.' && one.top >= under - 1 && one.bottom <= innerHeight; })()`);
+    await told();
+    await t.start();
+    await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
+    await t.says('✓ Entrou.');
+    await told();
+    await shoot(t, 'ensaio');
+    await t.quick(`document.querySelector('.scan-strip')`);
+    await t.until('os padrões', `document.querySelector('.scan-terms')`);
+    await told();
+    await t.run('history.back()');
+    await t.until('a câmera', `document.querySelector('.scan-count')`);
+    await sleep(SETTLED);
+    await t.quick(`document.querySelector('.scan-count')`);
+    await t.says('Este ensaio some', '.scan-foot p');
+    await told();
+    await shoot(t, 'ensaio-lista');
   },
 
   async 'a carta que mudou fora desta tela'(open) {
@@ -558,7 +650,7 @@ const CASES = {
   async 'o que se grava é a carta inteira'(open) {
     const t = await open({ storage: { 'banco-espera': '2500' } });
     await t.start();
-    await t.read({ leu: 1, decisao: decision({ Enter: print('Raposa do Vale', '146', { langs: [{ lang: 'pt', id: 'x' }] }) }, { lang: LANG }) });
+    await t.read({ leu: 1, decisao: decision({ Enter: print('Raposa do Vale', '146', { langs: ['pt'] }) }, { lang: LANG }) });
     await t.says('Gravando…');
     // Desfazer antes da resposta: só se diz desfeita quando o banco responde.
     await t.tap('Desfazer');
@@ -602,7 +694,7 @@ const CASES = {
   async 'a repetida noutro idioma não entra pelo da primeira'(open) {
     const t = await open();
     await t.start();
-    const langs = [{ lang: 'pt', id: 'x' }];
+    const langs = ['pt'];
     const read = (lang) => decision({ Enter: print('Raposa do Vale', '146', { langs }) }, { lang: { lang, is_known: true } });
     await t.read({ leu: 1, decisao: read('en') }, { leu: 2, decisao: read('en') }, { leu: 3, decisao: read('pt') });
     await t.title('Vi Raposa do Vale outra vez.');
@@ -748,7 +840,7 @@ const CASES = {
   async 'de duas iguais, uma sempre entra'(open) {
     const t = await open();
     await t.start();
-    const fox = print('Raposa do Vale', '146', { langs: ['en', 'pt'].map((lang) => ({ lang, id: 'x' })) });
+    const fox = print('Raposa do Vale', '146', { langs: ['pt'] });
     // A decisão da primeira chega depois da segunda, e noutro idioma.
     await t.read({ leu: 1, nome: 'Raposa do Vale' }, { saiu: 1 });
     await t.read({ leu: 2, decisao: decision({ Enter: fox }, { lang: LANG }) });
@@ -868,7 +960,7 @@ const CASES = {
     same('só a primeira', await t.kept(), { '1 Raposa do Vale': 1 });
     // Noutro idioma, a terceira também pergunta.
     await t.start();
-    await t.read({ leu: 1, decisao: decision({ Enter: print('Raposa do Vale', '146', { langs: [{ lang: 'pt', id: 'x' }] }) }, { lang: LANG }) });
+    await t.read({ leu: 1, decisao: decision({ Enter: print('Raposa do Vale', '146', { langs: ['pt'] }) }, { lang: LANG }) });
     await t.foot('Leva · 12 perguntas');
     same('ainda só a primeira', await t.kept(), { '1 Raposa do Vale': 1 });
     await t.tap('É outra: somar 1');
@@ -950,7 +1042,7 @@ const CASES = {
   },
 
   async 'o idioma e a estrela lidos valem para a carta achada pela busca'(open) {
-    const langs = ['en', 'pt'].map((lang) => ({ lang, id: 'x' }));
+    const langs = ['pt'];
     const t = await open({ storage: { 'leitor-edicoes': JSON.stringify([print('Shock', '156', { langs })]) } });
     await t.start();
     await t.read({ leu: 1, decisao: decision('NoAnswer', { lang: LANG, maybe_foil: true }) });
@@ -1078,13 +1170,13 @@ const CASES = {
     await t.read({ leu: 1, decisao: enter('Raposa do Vale', '146') });
     await t.says('✓ Entrou.');
     const undo = `botao('Desfazer')`;
-    await turn(undo, `one.card.name = 'Coruja do Lago'; one.card.state.In.print.name = 'Coruja do Lago'`, `texto('.scan-title') === 'Coruja do Lago'`, { '1 Coruja do Lago': 1 });
-    await turn(undo, `one.card.copies = 3`, `texto('.scan-told').includes('3 cópias')`, { '1 Coruja do Lago': 3 });
+    await turn(undo, `one.name = 'Coruja do Lago'; one.entry.name = 'Coruja do Lago'`, `texto('.scan-title') === 'Coruja do Lago'`, { '1 Coruja do Lago': 1 });
+    await turn(undo, `one.copies = 3`, `texto('.scan-told').includes('3 cópias')`, { '1 Coruja do Lago': 3 });
     // Na lista, também.
     await sleep(SETTLED);
     await t.quick(`document.querySelector('.scan-count')`);
     await t.until('a lista', `document.querySelector('.scan-list')`);
-    await turn(undo, `one.card.copies = 2`, `texto('.scan-line').includes('2 cópias')`, { '1 Coruja do Lago': 2 });
+    await turn(undo, `one.copies = 2`, `texto('.scan-line').includes('2 cópias')`, { '1 Coruja do Lago': 2 });
     // Os toques seguidos da própria pessoa valem todos.
     await sleep(SETTLED);
     for (let turn = 0; turn < 3; turn += 1) await t.quick(`botao('+1 cópia')`);
@@ -1344,7 +1436,8 @@ const CASES = {
     for (const [width, height] of sizes) {
       for (const letter of [1, 2]) {
         const name = `${width}x${height}-letra${letter}`;
-        const t = await open({ width, height, letter, storage: { 'banco-falha': 'keep', 'banco-erro': 'NoSpace' } });
+        // Com o aviso do ensaio, que toma uma linha: sem ele, sobra lugar.
+        const t = await open({ width, height, letter, storage: { 'leitor-ensaio': 'sim', 'banco-falha': 'keep', 'banco-erro': 'NoSpace' } });
         await t.title('Pronto para ler');
         await shoot(t, `${name}-inicio`);
         await t.start();
