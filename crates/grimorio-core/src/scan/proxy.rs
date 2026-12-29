@@ -120,7 +120,13 @@ impl CardReading {
         let can_settle = print.modern_footer == ModernFooter::Never && !whole.has_other(print);
         let is_certain = can_settle && {
             let all = index.printings(print.card)?;
-            self.proofs_by_code(print, &all, index.names(), is_modern) >= FRAMES
+            // O total que esta impressão não tem pode ser o de outra edição, com o código de uma
+            // carta ao lado.
+            let is_its = |footer: &FooterReading| {
+                let has_its_total = footer.total.is_none() || footer.total == print.printed_total;
+                is_modern(footer) && has_its_total
+            };
+            self.proofs_by_code(print, &all, index.names(), is_its) >= FRAMES
         };
         let sign = if is_certain {
             ProxySign::Certain
