@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Baixa os dados em massa do Scryfall e monta o índice de nomes e o manifesto dele.
+# Baixa os dados em massa do Scryfall e monta, numa passada só, o índice de nomes e o de
+# impressões, cada um com o seu manifesto.
 #
 # Uso: tools/ci/card-index.sh <pasta de saída>
 set -euo pipefail
@@ -7,10 +8,11 @@ set -euo pipefail
 out=$1
 agent='grimorio-index/1'
 data=$out/all_cards.jsonl.gz
-raw=$out/indice.db
+names=$out/indice.db
+prints=$out/impressoes.db
 mkdir -p "$out"
 # Também quando algo falha no meio.
-trap 'rm -f "$data" "$raw"' EXIT
+trap 'rm -f "$data" "$names" "$prints"' EXIT
 
 fail() {
   echo "::error::$1"
@@ -35,13 +37,19 @@ got=$(stat -c %s "$data")
   fail "Dados do Scryfall incompletos ou trocados: esperava $size bytes, vieram $got"
 
 gunzip -c "$data" |
-  cargo run --release --locked --package grimorio-index -- "$raw" "$updated"
+  cargo run --release --locked --package grimorio-index -- "$names" "$updated" "$prints"
 
-hash=$(sha256sum "$raw" | cut -d' ' -f1)
-file=cartas-${hash:0:16}.db.gz
-gzip -9 -n -c "$raw" > "$out/$file"
-jq -n --arg updated "$updated" --arg file "$file" --arg hash "$hash" \
-  --argjson bytes "$(stat -c %s "$out/$file")" --argjson opened "$(stat -c %s "$raw")" \
-  '{format: 1, updated_at: $updated, file: $file, bytes: $bytes, opened_bytes: $opened, sha256: $hash}' \
-  > "$out/cartas-1.json"
-cat "$out/cartas-1.json"
+# Uso: pack <nome publicado> <arquivo montado>
+pack() {
+  local name=$1 raw=$2 format hash file
+  format=$(sqlite3 "$raw" 'PRAGMA user_version')
+  hash=$(sha256sum "$raw" | cut -d' ' -f1)
+  file=$name-${hash:0:16}.db.gz
+  gzip -9 -n -c "$raw" > "$out/$file"
+  jq -n --argjson format "$format" --arg updated "$updated" --arg file "$file" --arg hash "$hash" \
+    --argjson bytes "$(stat -c %s "$out/$file")" --argjson opened "$(stat -c %s "$raw")" \
+    '{format: $format, updated_at: $updated, file: $file, bytes: $bytes, opened_bytes: $opened, sha256: $hash}' |
+    tee "$out/$name-$format.json"
+}
+pack cartas "$names"
+pack impressoes "$prints"

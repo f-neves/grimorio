@@ -2514,3 +2514,64 @@ fn the_unreadable_answer_of_another_batch_does_not_stop_this_one() {
     batch.found_unreadable(&leaf("leva"));
     assert_eq!(batch.stuck(), Some(Stuck::Over));
 }
+
+/// A marca não separa duas leituras da mesma carta, de nenhum dos lados.
+#[test]
+fn a_proxy_read_again_still_asks() {
+    for (is_first, is_second) in [(true, false), (false, true)] {
+        let mut batch = opened();
+        let set = |batch: &mut Batch, proxy| {
+            let defaults = Defaults {
+                proxy,
+                ..first_defaults()
+            };
+            batch.set_defaults(&defaults);
+        };
+        batch.decide(1, enter("Raposa", "146"));
+        save(&mut batch, 1);
+        batch.set_proxy(1, is_first);
+        save(&mut batch, 1);
+        set(&mut batch, is_second);
+        batch.decide(2, enter("Raposa", "146"));
+        let copies = batch.copies_asked(2).expect("a pergunta");
+        assert!(copies.is_repeated);
+        // A que é a mesma continua a ser, com a marca da outra trocada.
+        batch.count_copies(&copies.seen, 0);
+        batch.set_proxy(1, !is_first);
+        let state = batch.get(2).and_then(|entry| entry.state.clone());
+        assert!(matches!(state, Some(CardState::Same(_))), "{state:?}");
+    }
+}
+
+/// A pergunta marcada continua a perguntar se é a mesma, e a resposta do leitor que chega depois
+/// entra com a marca.
+#[test]
+fn a_marked_question_is_still_the_same_card() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    save(&mut batch, 1);
+    batch.decide(2, doubt("Raposa"));
+    assert!(batch.repeated(2).is_some());
+    batch.set_proxy(2, true);
+    assert!(batch.repeated(2).is_some());
+    batch.named(3, "Coruja".to_owned());
+    batch.gone(3);
+    batch.set_proxy(3, true);
+    batch.decide(3, enter("Coruja", "12"));
+    let entered = batch.get(3).and_then(|entry| entry.entered());
+    assert!(entered.is_some_and(|entered| entered.proxy));
+}
+
+/// A marcada antes de se gravar pela primeira vez já não é só o que o leitor deu.
+#[test]
+fn a_marked_card_counts_as_corrected() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    let sent = batch.next_write(1).expect("o pedido");
+    assert!(sent.is_auto);
+    wrote(&mut batch, 1, Err(StoreError::NoSpace));
+    batch.set_proxy(1, true);
+    let sent = batch.next_write(1).expect("o pedido");
+    assert!(!sent.is_auto);
+    assert!(sent.entry.is_some_and(|entry| entry.proxy));
+}
