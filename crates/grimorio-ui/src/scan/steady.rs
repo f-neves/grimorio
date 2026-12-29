@@ -6,7 +6,10 @@ use std::cell::Cell;
 
 use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
-use super::{Entered, Out};
+use super::{
+    Entered, Out,
+    batch::{Entry, Mark, Seen},
+};
 
 /// O toque que cai logo depois de o botão mudar era para o que estava nele antes.
 const SETTLE_MS: f64 = 400.0;
@@ -36,8 +39,8 @@ pub(super) enum Act {
     Pick(Box<Entered>),
     /// O acabamento, com a edição já certa.
     PickFinish(Box<Entered>),
-    /// Quantas das repetidas eram outra cópia.
-    Again(u32),
+    /// Quantas destas leituras são outra cópia. As demais são a mesma carta.
+    Copies(Seen, u32),
     Drop(Out),
     Later,
     /// Todas as edições da carta.
@@ -65,9 +68,8 @@ impl Act {
             Self::Fix => "Corrigir",
             Self::Answer => "Responder",
             Self::Pick(_) | Self::PickFinish(_) => "Esta",
-            Self::Again(0) => "É a mesma",
-            Self::Again(_) => "É outra: somar 1",
-            Self::Drop(Out::Same) => "É a mesma carta",
+            Self::Copies(_, 0) => "É a mesma",
+            Self::Copies(..) => "É outra: somar 1",
             Self::Drop(Out::Token) => "É uma ficha",
             Self::Drop(Out::Dropped) => "Deixar de fora",
             Self::Later => "Depois",
@@ -79,8 +81,30 @@ impl Act {
     }
 }
 
-/// O que um botão faz agora, e com que carta. O zero não é de nenhuma.
-pub(super) type Offer = Option<(u64, Act)>;
+/// O que um botão faz, e com que carta. O zero não é de nenhuma.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Aim {
+    no: u64,
+    act: Act,
+    /// Como a carta estava, no botão que não muda quando ela muda.
+    seen: Option<Box<Mark>>,
+}
+
+pub(super) fn aim(no: u64, act: Act) -> Aim {
+    let seen = None;
+    Aim { no, act, seen }
+}
+
+pub(super) fn aim_at(entry: &Entry, act: Act) -> Aim {
+    let seen = Some(Box::new(entry.mark()));
+    Aim {
+        seen,
+        ..aim(entry.no, act)
+    }
+}
+
+/// O que o botão faz agora.
+pub(super) type Offer = Option<Aim>;
 
 pub(super) type Run = Callback<(u64, Act)>;
 
@@ -132,8 +156,12 @@ pub(super) fn steady(
     let since = StoredValue::new(f64::NEG_INFINITY);
     // O que estava escrito quando o toque, ou a tecla, começou. `Some(None)`: nada que valesse.
     let pressed = StoredValue::new(None::<Offer>);
+    let what = Memo::new(move |_| {
+        let offer = offer.read();
+        offer.as_ref().map(|aim| (aim.no, aim.act.clone()))
+    });
     Effect::new(move |_| {
-        let is_away = offer.read().is_none();
+        let is_away = what.read().is_none();
         since.set_value(now());
         let has_focus = node.get_untracked().is_some_and(|node| {
             let node: &web_sys::Element = &node;
@@ -154,7 +182,7 @@ pub(super) fn steady(
         if let Some(chosen) = chosen
             && *offer.read_untracked() == Some(chosen.clone())
         {
-            run.run(chosen);
+            run.run((chosen.no, chosen.act));
             // Depois de a tela mudar com isso.
             request_animation_frame(keep_focus);
         }
@@ -198,7 +226,7 @@ pub(super) fn steady_button(
     whose: Signal<Option<String>>,
     run: Run,
 ) -> AnyView {
-    let label = move || offer.read().as_ref().map(|(_, act)| act.label());
+    let label = move || offer.read().as_ref().map(|aim| aim.act.label());
     let spoken = Signal::derive(move || Some(format!("{}, {}", label()?, whose.get()?)));
     let text = move || label().unwrap_or("\u{a0}");
     steady(class, offer, spoken, run, text.into_any())
