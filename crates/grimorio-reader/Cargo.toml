@@ -1,0 +1,16 @@
+[package]
+name = "grimorio-reader"
+description = "Acha a carta no quadro da câmera, lê o nome e o rodapé, e acompanha uma carta depois da outra."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+grimorio-core.workspace = true
+regex.workspace = true
+rten.workspace = true
+rten-tensor.workspace = true
+
+[lints]
+workspace = true
