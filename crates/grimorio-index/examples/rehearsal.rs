@@ -181,11 +181,16 @@ enum Damage {
     Bare,
     BareChanged,
     BareTwoChanged,
+    Long,
+    LongChanged,
+    LongTwoChanged,
+    LongLost,
+    LongAdded,
 }
 
 use Damage as D;
 
-const DAMAGES: [(Damage, &str); 50] = [
+const DAMAGES: [(Damage, &str); 55] = [
     (D::None, "nenhum"),
     (D::NumberChanged, "número: um sinal trocado"),
     (D::NumberLost, "número: um sinal perdido"),
@@ -275,6 +280,14 @@ const DAMAGES: [(Damage, &str); 50] = [
     (D::Bare, "três algarismos sozinhos"),
     (D::BareChanged, "três algarismos sozinhos: um trocado"),
     (D::BareTwoChanged, "três algarismos sozinhos: dois trocados"),
+    (D::Long, "quatro algarismos sozinhos"),
+    (D::LongChanged, "quatro algarismos sozinhos: um trocado"),
+    (
+        D::LongTwoChanged,
+        "quatro algarismos sozinhos: dois trocados",
+    ),
+    (D::LongLost, "quatro algarismos sozinhos: um perdido"),
+    (D::LongAdded, "três algarismos sozinhos: um a mais"),
 ];
 
 /// O que está na câmera.
@@ -547,6 +560,21 @@ fn shots(
                 D::BareChanged => changed(&right.number, DIGITS, dice),
                 D::BareTwoChanged => two_changed(&right.number, dice),
                 _ => right.number.clone(),
+            };
+            lines(vec![right.lines()[1].clone(), number])
+        }
+        D::Long | D::LongChanged | D::LongTwoChanged | D::LongLost | D::LongAdded => {
+            let bare = right.number.trim_start_matches('0');
+            let length = if damage == D::LongAdded { 3 } else { 4 };
+            if right.has_total || right.code.is_empty() || bare.len() != length {
+                return None;
+            }
+            let number = match damage {
+                D::LongChanged => changed(bare, DIGITS, dice),
+                D::LongTwoChanged => two_changed(bare, dice),
+                D::LongLost => lost(bare, dice),
+                D::LongAdded => added(bare, DIGITS, dice),
+                _ => bare.to_owned(),
             };
             lines(vec![right.lines()[1].clone(), number])
         }
@@ -985,10 +1013,11 @@ fn main() -> Result<(), Failure> {
     println!("abrir os dois índices: {} ms", start.elapsed().as_millis());
     let conn = Connection::open_with_flags(prints, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut cards = Vec::new();
-    // As que têm ficha igual são poucas: entram todas.
+    // As que têm ficha igual ou número de quatro algarismos são poucas: entram todas.
     let mut select = conn.prepare(
         "SELECT id FROM cards
-         WHERE id % ?1 = 0 OR id IN (SELECT card FROM prints WHERE has_token = 1) ORDER BY id",
+         WHERE id % ?1 = 0 OR id IN (SELECT card FROM prints
+            WHERE has_token = 1 OR number GLOB '[1-9][0-9][0-9][0-9]') ORDER BY id",
     )?;
     for card in select.query_map([one_in], |row| row.get(0))? {
         let prints = index.printings(CardNo(card?))?;
