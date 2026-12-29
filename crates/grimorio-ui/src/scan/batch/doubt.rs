@@ -1,10 +1,10 @@
 //! Quais leituras da leva podem ser a mesma carta outra vez. É conta sobre o que a leva é agora, e
 //! não sobre o que aconteceu: refaz-se inteira a cada mudança.
 
-use grimorio_core::scan::Print;
+use grimorio_core::{batch::BatchSame, scan::Print};
 
 use super::{Entry, find};
-use crate::scan::{CardState, SameAs};
+use crate::scan::CardState;
 
 /// A própria ou, se ela é a mesma de outra, a do fim da corrente. `None` se a outra sumiu, ou se a
 /// corrente dá volta.
@@ -25,7 +25,7 @@ pub(super) fn is_loose(entries: &[Entry], at: usize) -> bool {
     if !matches!(entry.state, Some(CardState::Same(_))) {
         return false;
     }
-    let holds = |same: &SameAs| {
+    let holds = |same: &BatchSame| {
         let other = find(entries, same.no).ok();
         other.is_some_and(|other| is_still(entry, same, &entries[other]))
     };
@@ -34,8 +34,8 @@ pub(super) fn is_loose(entries: &[Entry], at: usize) -> bool {
 }
 
 /// A outra ainda é a carta que era quando a pessoa disse que esta é a mesma?
-fn is_still(me: &Entry, was: &SameAs, other: &Entry) -> bool {
-    let SameAs { name, print, .. } = other.identity();
+fn is_still(me: &Entry, was: &BatchSame, other: &Entry) -> bool {
+    let BatchSame { name, print, .. } = other.identity();
     if was.print.is_some() {
         // A impressão já diz que carta é.
         return print == was.print;
@@ -48,7 +48,7 @@ fn is_still(me: &Entry, was: &SameAs, other: &Entry) -> bool {
     };
     // Só agora se sabe a impressão dela: tem de ser uma das que esta podia ser.
     let has_print = |one: &Print| one.set == set && one.number == number;
-    let is_only_named = me.prints().next().is_none() && !me.read.has_more;
+    let is_only_named = me.prints().next().is_none() && !me.read.has_more();
     me.prints().any(has_print) || is_only_named && me.name == name
 }
 
@@ -83,7 +83,7 @@ fn rivals(entries: &[Entry], at: usize) -> Vec<usize> {
 
 /// De cada leitura, as outras da leva que ela pode ser outra vez sem a pessoa ter dito. De cada par,
 /// a dúvida é da que ainda não está na coleção ou, se as duas estão, da de depois.
-pub(super) fn doubts(entries: &[Entry]) -> Vec<Vec<u64>> {
+pub(super) fn doubts(entries: &[Entry]) -> Vec<Vec<u32>> {
     let mut doubts = vec![Vec::new(); entries.len()];
     // A resposta fala da carta física: não muda com a edição que se corrige.
     let has_told = |one: usize, other: usize| {

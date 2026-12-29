@@ -1,0 +1,112 @@
+//! Uma carta da leva como a tela a vê, com as impressões inteiras. O que vai ao banco é outra coisa,
+//! e quem passa de uma para a outra é `batch/bank.rs`.
+
+use grimorio_core::{
+    batch::{AskWhat, BatchId, BatchReading, BatchSame},
+    collection::LocationId,
+    csv::{CardCondition, CardFinish},
+    scan::Print,
+};
+
+pub(super) use grimorio_core::batch::BatchDefaults as Defaults;
+
+/// O que se grava de uma carta.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Entered {
+    pub(super) print: Print,
+    pub(super) finish: CardFinish,
+    /// O idioma lido no rodapé ou, sem ele, o da leva.
+    pub(super) lang: Option<String>,
+    pub(super) condition: CardCondition,
+    pub(super) proxy: bool,
+    /// Para onde a cópia vai ao entrar.
+    pub(super) location: Option<LocationId>,
+}
+
+/// Uma pergunta sobre uma carta.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Question {
+    pub(super) asked: AskWhat,
+    /// As opções, a mais provável primeiro. Vazia se só o nome se leu.
+    pub(super) prints: Vec<Print>,
+    pub(super) lang: Option<String>,
+}
+
+/// Por que uma carta que passou não vai para a coleção. O banco não separa os dois.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Out {
+    Token,
+    /// A pessoa deixou de lado.
+    Dropped,
+}
+
+/// Como está uma carta da leva.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum CardState {
+    /// Nem o nome se leu.
+    Unread,
+    Ask(Question),
+    /// Já se sabe qual é, e pode ser uma da leva outra vez: só entra com a resposta da pessoa.
+    Twin(Box<Entered>),
+    /// É a mesma carta de [`Card::same_as`]. Guarda como estava, para perguntar de novo se a
+    /// outra não ficar na leva, ou mudar.
+    Same(Box<CardState>),
+    Out(Out),
+    In(Box<Entered>),
+}
+
+/// O que se leu da carta além de qual ela é. Fica com ela mesmo sem o nome: a pessoa pode achá-la
+/// pela busca.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct ReadMarks {
+    /// O que o leitor disse, como vai ao banco. O que é da tela fica vazio aqui.
+    pub(super) told: BatchReading,
+    /// As impressões que ela pode ser, pelo que se leu. Corrigi-la não muda isto.
+    pub(super) prints: Vec<Print>,
+    /// A primeira da leva desde que a câmera ficou vazia. Daí até ela, uma carta pode ter voltado
+    /// com outra no meio.
+    pub(super) unbroken_from: Option<u32>,
+}
+
+impl ReadMarks {
+    /// Pode ser também outra, que não está entre as impressões.
+    pub(super) fn has_more(&self) -> bool {
+        self.told.has_more || self.prints.len() < self.told.options.len()
+    }
+}
+
+/// Uma carta da leva, sem o que é só da conversa com o banco.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Card {
+    pub(super) name: Option<String>,
+    pub(super) state: CardState,
+    pub(super) read: ReadMarks,
+    /// Quantas cópias ela põe na coleção ao todo.
+    pub(super) copies: u32,
+    /// As leituras de que a pessoa disse que ela é outra cópia, pelo número.
+    pub(super) against: Vec<u32>,
+    /// Só com o estado [`CardState::Same`].
+    pub(super) same_as: Option<BatchSame>,
+    /// Os padrões de quando ela passou. É com eles que se responde e se corrige depois.
+    pub(super) defaults: Defaults,
+}
+
+/// Uma carta guardada.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct KeptCard {
+    /// O lugar dela na leva. Só cresce.
+    pub(super) no: u32,
+    /// Quantas vezes ela mudou no banco.
+    pub(super) rev: u32,
+    pub(super) card: Card,
+}
+
+/// A leva aberta, com as cartas em ordem de número.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct KeptBatch {
+    pub(super) id: BatchId,
+    pub(super) defaults: Defaults,
+    /// O local foi excluído: nenhuma carta nova entra até a pessoa dizer outro.
+    pub(super) is_place_lost: bool,
+    pub(super) cards: Vec<KeptCard>,
+}

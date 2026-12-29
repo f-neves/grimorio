@@ -1,24 +1,25 @@
 //! A pergunta que está na tela. Ela fica parada até a pessoa responder, e a câmera segue lendo.
 
 use grimorio_core::{
+    batch::AskWhat,
     csv::CardFinish,
     scan::{Print, PrintKind},
 };
 use leptos::prelude::*;
 
 use super::{
-    Asked, Entered, Out, Question,
+    Entered, Out, Question,
     batch::{Block, Copies, ENGLISH, Seen, copy_counts, every_finish, is_of, other_finishes},
     hunt::hunt,
     steady::{Act, aim, moved, steady, steady_button},
-    view::{Desk, code, detail, finish_name, lang_name, year},
+    view::{Desk, code, detail, failed, finish_name, lang_name, year},
 };
 use crate::images::{SMALL, card_image};
 
 /// Todas as edições de uma carta, pedidas ao índice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Wide {
-    pub(super) no: u64,
+    pub(super) no: u32,
     /// O nome em inglês.
     pub(super) name: String,
     /// `None` enquanto se procura. O erro já vem escrito.
@@ -28,20 +29,20 @@ pub(super) struct Wide {
 }
 
 /// O que se pergunta agora.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Shown {
-    pub(super) no: u64,
+    pub(super) no: u32,
     name: Option<String>,
     what: What,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum What {
     /// Com as que ela pode ser outra vez, se pode.
     Ask(Question, Option<Seen>),
     Copies(Box<Copies>),
-    /// Com `true`, o que se quer é corrigir, e não tirar.
-    Block(Block, bool),
+    /// Com as cópias que se querem. Com zero, o que se quer é tirar.
+    Block(Block, u32),
     /// Com o idioma lido, que passa para a edição escolhida, e o que já entrou.
     Wide(Wide, Option<String>, Option<Box<Entered>>),
     /// A busca pelo nome.
@@ -88,8 +89,8 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
             });
         }
         let entry = batch.get(asking)?;
-        let what = match (entry.block, entry.question()) {
-            (Some(block), _) => What::Block(block, entry.copies > 0),
+        let what = match (&entry.block, entry.question()) {
+            (Some(block), _) => What::Block(block.clone(), entry.copies),
             (None, question) => {
                 let question = question?.clone();
                 let repeated = batch.repeated(entry.no);
@@ -105,7 +106,7 @@ pub(super) fn shown(desk: Desk) -> Memo<Option<Shown>> {
 }
 
 /// Um botão da pergunta. Ele vive o que ela vive.
-fn button(desk: Desk, no: u64, act: Act, label: Option<String>) -> AnyView {
+fn button(desk: Desk, no: u32, act: Act, label: Option<String>) -> AnyView {
     let offer = Memo::new(move |_| Some(aim(no, act.clone())));
     match label {
         Some(label) => steady(
@@ -120,7 +121,7 @@ fn button(desk: Desk, no: u64, act: Act, label: Option<String>) -> AnyView {
 }
 
 /// "A 12ª desta leva, depois de Ponte Antiga."
-fn place(desk: Desk, no: u64) -> impl IntoView {
+fn place(desk: Desk, no: u32) -> impl IntoView {
     let text = move || {
         let batch = desk.batch.read();
         let (place, before) = batch.place(no)?;
@@ -133,12 +134,7 @@ fn place(desk: Desk, no: u64) -> impl IntoView {
     let trouble = Memo::new(move |_| {
         let batch = desk.batch.read();
         let entry = batch.get(no)?;
-        let error = entry.error.as_ref()?;
-        Some(format!(
-            "{} {}",
-            entry.trouble(),
-            desk.access.explain(error)
-        ))
+        failed(entry, desk.access)
     });
     Effect::new(move |_| {
         // O aviso empurra os botões.
@@ -171,11 +167,13 @@ pub(super) fn question(desk: Desk, shown: Shown) -> AnyView {
         What::Hunt => hunt(desk, no),
         What::Changed => changed(desk, no, name),
         What::Copies(copies) => again(desk, no, name, &copies),
-        What::Block(block, is_fix) => blocked(desk, no, name, block, is_fix),
+        What::Block(block, copies) => blocked(desk, no, name, &block, copies),
         What::Wide(wide, lang, entered) => every_print(desk, name, wide, lang, entered.as_deref()),
         What::Ask(asked, repeated) => match asked.asked {
-            Asked::Finish => finish(desk, no, name, &asked),
-            Asked::Edition | Asked::Token => edition(desk, no, name.as_deref(), &asked, repeated),
+            AskWhat::Finish => finish(desk, no, name, &asked),
+            AskWhat::Edition | AskWhat::Token => {
+                edition(desk, no, name.as_deref(), &asked, repeated)
+            }
         },
     }
 }
@@ -185,11 +183,17 @@ fn named(name: Option<String>) -> String {
 }
 
 /// A linha da coleção de onde tirar foi mexida por fora da leva.
-fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block, is_fix: bool) -> AnyView {
+fn blocked(desk: Desk, no: u32, name: Option<String>, block: &Block, copies: u32) -> AnyView {
+    let is_fix = copies > 0;
     let name = named(name);
     let text = match block {
-        Block::Touched(copies) => format!(
-            "Você mudou as cópias dela na coleção, e agora são {copies}. A desta leva pode já não estar entre elas."
+        Block::Touched(line) => format!(
+            "Você mudou as cópias dela na coleção, e agora são {}. A desta leva pode já não estar entre elas.",
+            line.quantity
+        ),
+        Block::Gone if is_fix => format!(
+            "As cópias dela já não estão na coleção. Posso pôr {copies} como nova{}, do jeito que você pediu agora.",
+            if copies == 1 { "" } else { "s" }
         ),
         Block::Gone => {
             "As cópias dela já não estão na coleção. Posso só acertar a leva.".to_owned()
@@ -199,19 +203,22 @@ fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block, is_fix: bool
                 .to_owned()
         }
     };
-    let buttons = match block {
-        Block::Touched(_) => {
-            let label = is_fix.then(|| "Corrigir assim mesmo".to_owned());
-            button(desk, no, Act::TakeAnyway, label)
-        }
-        Block::PlaceLost => button(desk, no, Act::OpenTerms, None),
-        Block::Gone => button(desk, no, Act::TakeAnyway, Some("Acertar a leva".to_owned())),
-    };
-    let mut buttons = vec![buttons];
-    if block != Block::PlaceLost {
+    let is_lost = *block == Block::PlaceLost;
+    let mut buttons = Vec::new();
+    if let Some(seen) = block.seen() {
+        let label = match (block, is_fix) {
+            (Block::Gone, true) => Some("Pôr de novo"),
+            (Block::Gone, false) => Some("Acertar a leva"),
+            (_, true) => Some("Corrigir assim mesmo"),
+            _ => None,
+        };
+        let label = label.map(str::to_owned);
+        buttons.push(button(desk, no, Act::TakeAnyway(seen), label));
         buttons.push(button(desk, no, Act::LeaveIt, None));
+    } else {
+        buttons.push(button(desk, no, Act::OpenTerms, None));
     }
-    let title = if block == Block::PlaceLost {
+    let title = if is_lost {
         format!("{name} está sem lugar")
     } else {
         format!("{name}: mexida na coleção")
@@ -224,14 +231,14 @@ fn blocked(desk: Desk, no: u64, name: Option<String>, block: Block, is_fix: bool
     )
 }
 
-fn changed(desk: Desk, no: u64, name: Option<String>) -> AnyView {
+fn changed(desk: Desk, no: u32, name: Option<String>) -> AnyView {
     let text = view! { <p>"O que se sabe dela mudou enquanto você escolhia. Volte e veja como ela está agora."</p> };
     let title = format!("{} mudou", named(name));
     let buttons = vec![button(desk, no, Act::Back, None)];
     frame(title, text.into_any(), ().into_any(), buttons)
 }
 
-fn again(desk: Desk, no: u64, name: Option<String>, asked: &Copies) -> AnyView {
+fn again(desk: Desk, no: u32, name: Option<String>, asked: &Copies) -> AnyView {
     let Copies {
         seen,
         entered,
@@ -295,7 +302,7 @@ fn again(desk: Desk, no: u64, name: Option<String>, asked: &Copies) -> AnyView {
 }
 
 /// Perguntava se era a de antes, e a de antes não está mais na leva.
-fn first(desk: Desk, no: u64, name: &str, asked: &Copies) -> AnyView {
+fn first(desk: Desk, no: u32, name: &str, asked: &Copies) -> AnyView {
     let label = |copies| match copies {
         0 => "Nenhuma".to_owned(),
         copies => format!("Somar {copies}"),
@@ -319,7 +326,7 @@ fn first(desk: Desk, no: u64, name: &str, asked: &Copies) -> AnyView {
 }
 
 /// Um botão para cada acabamento.
-fn finish_buttons(desk: Desk, no: u64, choices: Vec<Entered>) -> Vec<AnyView> {
+fn finish_buttons(desk: Desk, no: u32, choices: Vec<Entered>) -> Vec<AnyView> {
     let buttons = choices.into_iter().map(|entered| {
         let label = match entered.finish {
             CardFinish::Nonfoil => "Comum",
@@ -337,7 +344,7 @@ fn finish_buttons(desk: Desk, no: u64, choices: Vec<Entered>) -> Vec<AnyView> {
 }
 
 /// Corrigir para uma edição que não diz sozinha o acabamento. A carta fica como está até a resposta.
-fn finish_of(desk: Desk, no: u64, name: Option<String>, picked: &Entered) -> AnyView {
+fn finish_of(desk: Desk, no: u32, name: Option<String>, picked: &Entered) -> AnyView {
     let title = format!("{}, {}", named(name), code(&picked.print));
     let mut buttons = finish_buttons(desk, no, every_finish(picked));
     buttons.push(button(desk, no, Act::Widen, None));
@@ -346,7 +353,7 @@ fn finish_of(desk: Desk, no: u64, name: Option<String>, picked: &Entered) -> Any
     frame(title, text.into_any(), ().into_any(), buttons)
 }
 
-fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyView {
+fn finish(desk: Desk, no: u32, name: Option<String>, asked: &Question) -> AnyView {
     let choices = desk.choices(no, asked);
     let print = choices.first().map(|entered| code(&entered.print));
     let title = format!("{}, {}", named(name), print.unwrap_or_default());
@@ -369,7 +376,7 @@ fn finish(desk: Desk, no: u64, name: Option<String>, asked: &Question) -> AnyVie
 }
 
 /// "Depois", se há outra pergunta para vir no lugar.
-fn later(desk: Desk, no: u64) -> AnyView {
+fn later(desk: Desk, no: u32) -> AnyView {
     let later = Memo::new(move |_| {
         let has_more = desk.batch.read().question_count() > 1;
         has_more.then(|| aim(no, Act::Later))
@@ -378,7 +385,7 @@ fn later(desk: Desk, no: u64) -> AnyView {
 }
 
 /// Deixar a carta de fora, ou para depois.
-fn postpone(desk: Desk, no: u64) -> [AnyView; 2] {
+fn postpone(desk: Desk, no: u32) -> [AnyView; 2] {
     [
         button(desk, no, Act::Drop(Out::Dropped), None),
         later(desk, no),
@@ -387,7 +394,7 @@ fn postpone(desk: Desk, no: u64) -> [AnyView; 2] {
 
 fn edition(
     desk: Desk,
-    no: u64,
+    no: u32,
     name: Option<&str>,
     asked: &Question,
     repeated: Option<Seen>,
@@ -411,7 +418,7 @@ fn edition(
     }
     let hunt = name.map(|_| "É outra carta".to_owned());
     buttons.push(button(desk, no, Act::Hunt, hunt));
-    if asked.asked == Asked::Token {
+    if asked.asked == AskWhat::Token {
         buttons.push(button(desk, no, Act::Drop(Out::Token), None));
     }
     if let Some(seen) = repeated {
@@ -473,7 +480,7 @@ fn every_print(
         ),
         Some(Ok(prints)) => {
             let asked = Question {
-                asked: Asked::Edition,
+                asked: AskWhat::Edition,
                 prints,
                 lang,
             };
@@ -486,7 +493,14 @@ fn every_print(
                     choice.finish = finish;
                 }
             }
-            let note = in_english(&asked, &choices);
+            let note = if choices.is_empty() {
+                Some(
+                    "Ela existe na lista deste aparelho, mas sem o que preciso para gravar."
+                        .to_owned(),
+                )
+            } else {
+                in_english(&asked, &choices)
+            };
             (
                 note.unwrap_or_else(|| "Toque na sua.".to_owned()),
                 options(desk, no, choices, false, false),
@@ -511,7 +525,8 @@ fn in_english(asked: &Question, choices: &[Entered]) -> Option<String> {
     }
     let lang = lang_name(read);
     Some(if count == choices.len() {
-        format!("Idioma: {lang}. Não a conheço nele. Se escolher, ela entra como inglês.")
+        let other = lang_name(choices[0].lang.as_deref().unwrap_or(ENGLISH));
+        format!("Idioma: {lang}. Não a conheço nele. Se escolher, ela entra como {other}.")
     } else {
         format!("Idioma: {lang}. As marcadas com \"em inglês\" não conheço nele.")
     })
@@ -534,7 +549,7 @@ fn face(print: &Print) -> (String, &str, Option<&'static str>, &str) {
 /// As edições, cada uma um botão inteiro. Com `is_ranked`, a primeira é a mais provável.
 fn options(
     desk: Desk,
-    no: u64,
+    no: u32,
     choices: Vec<Entered>,
     has_names: bool,
     is_ranked: bool,
