@@ -203,6 +203,10 @@ await prove(out, {
     await shot('parada');
   },
   'o Voltar com a câmera aberta sai da tela e solta a câmera': async () => {
+    // Pelo atalho com o aplicativo fechado não há tela antes desta, e o Voltar sairia dele.
+    await stop();
+    await start();
+    await measure();
     await press('start');
     await reads();
     back();
