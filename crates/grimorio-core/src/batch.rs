@@ -345,6 +345,7 @@ mod tests {
             maybe_foil: false,
             maybe_token: true,
             name_distance: None,
+            card: None,
         };
         let reading = BatchReading::of(&decision);
         assert_eq!(reading.why, "NeedsAnotherFrame");

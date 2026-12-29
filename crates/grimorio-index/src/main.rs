@@ -36,6 +36,11 @@ fn main() -> ExitCode {
                 let [all, promos, tokens] = index.prints();
                 let path = prints.display();
                 println!("{all} impressões ({promos} de promos) e {tokens} fichas em {path}");
+                for (look, times) in index.strange_looks() {
+                    println!(
+                        "::warning::aparência que o programa não conhece: {look}, {times} vezes"
+                    );
+                }
             }
             ExitCode::SUCCESS
         }

@@ -2,7 +2,7 @@ use grimorio_core::{
     batch::{AskWhat, Batch as BankBatch, BatchAsk, BatchCard, BatchId, BatchStep, Kept, LineSeen},
     collection::{CollectionCard, CollectionCardId, LocationId},
     csv::{CardCondition, CardFinish},
-    scan::{CardNo, Decision, Outcome, Print, PrintKind, PrintLang, ReadLang, Why},
+    scan::{CardNo, Decision, Outcome, Print, PrintKind, PrintLang, PrintLook, ReadLang, Why},
     storage::StoreError,
 };
 
@@ -29,8 +29,10 @@ fn print(name: &str, number: &str) -> Print {
         langs: vec![PrintLang {
             lang: "en".to_owned(),
             id: Some(format!("{name}-{number}")),
+            finishes: vec![CardFinish::Nonfoil, CardFinish::Foil],
         }],
         finishes: vec![CardFinish::Nonfoil, CardFinish::Foil],
+        look: PrintLook::default(),
     }
 }
 
@@ -44,6 +46,7 @@ fn decision(outcome: Outcome) -> Decision {
         maybe_foil: false,
         maybe_token: false,
         name_distance: Some(0),
+        card: None,
     }
 }
 
@@ -583,6 +586,7 @@ fn a_language_the_index_lacks_is_never_saved_in_silence() {
             print.langs.push(PrintLang {
                 lang: lang.to_owned(),
                 id: id.map(str::to_owned),
+                finishes: Vec::new(),
             });
         }
         let mut decision = decision(Outcome::Enter(Box::new(print)));
@@ -694,6 +698,7 @@ fn in_lang(mut decision: Decision, lang: &str) -> Decision {
             .map(|lang| PrintLang {
                 lang: lang.to_owned(),
                 id: Some(lang.to_owned()),
+                finishes: Vec::new(),
             })
             .into();
     }
@@ -1458,6 +1463,7 @@ fn the_language_read_outlives_an_edition_without_it() {
         let each = langs.iter().map(|lang| PrintLang {
             lang: (*lang).to_owned(),
             id: Some((*lang).to_owned()),
+            finishes: Vec::new(),
         });
         print.langs = each.collect();
         let entry = batch.get(1).expect("a carta");
@@ -2314,6 +2320,7 @@ fn a_print_without_an_id_is_never_offered() {
     only.langs = vec![PrintLang {
         lang: "ja".to_owned(),
         id: None,
+        finishes: Vec::new(),
     }];
     let mut batch = opened();
     batch.decide(1, decision(Outcome::Enter(Box::new(only))));

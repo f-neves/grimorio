@@ -72,6 +72,7 @@ fn print(card: u32, set: &str, number: &str, year: u32) -> Print {
     let lang = |lang: &str, id: Option<String>| PrintLang {
         lang: lang.to_owned(),
         id,
+        finishes: vec![CardFinish::Nonfoil],
     };
     Print {
         card: CardNo(card),
@@ -93,6 +94,7 @@ fn print(card: u32, set: &str, number: &str, year: u32) -> Print {
             lang("ja", None),
         ],
         finishes: vec![CardFinish::Nonfoil],
+        look: PrintLook::default(),
     }
 }
 
@@ -101,6 +103,7 @@ fn in_portuguese(mut print: Print) -> Print {
     print.langs.push(PrintLang {
         lang: "pt".to_owned(),
         id,
+        finishes: vec![CardFinish::Nonfoil],
     });
     print
 }
@@ -2606,4 +2609,131 @@ mod sixth_review {
         }
         assert!(entered > 500 && vetoed > 500, "{entered} {vetoed}");
     }
+}
+
+/// "Eles Foram Por Ali": a carta saiu em português, e o Scryfall não a tem nesse idioma.
+#[test]
+fn a_name_the_index_lacks_asks_at_once() {
+    let name = "Eles Foram Por Ali";
+    let footer = "U 0071\nSOA • PT";
+    let is_final = |frames: &[(&str, &str)]| {
+        let decision = decide(frames);
+        assert!(!has_entered(&decision), "{frames:?}");
+        decision.is_final
+    };
+    assert!(is_final(&[(name, footer), (name, footer)]));
+    let decision = decide(&[(name, footer), (name, footer)]);
+    assert_eq!(decision.why, Why::NameNotRead);
+    assert_eq!(prints(&decision), ["soa 71"]);
+    let lang = decision.lang.unwrap();
+    assert_eq!((&*lang.lang, lang.is_known), ("pt", false));
+    // Outro quadro ainda pode ler o nome ou o rodapé.
+    for frames in [
+        &[(name, footer)][..],
+        &[("", footer), ("", footer)],
+        &[(name, footer), ("", footer)],
+        &[(name, footer), ("Eles Foram", footer)],
+        &[(name, footer), (name, "")],
+        &[(name, footer), (name, "U 0072\nSOA • PT")],
+        &[(name, "U 0071"), (name, "U 0071")],
+        // Em inglês o índice conhece o nome da carta: o texto está mal lido.
+        &[(name, "U 0071\nSOA • EN"), (name, "U 0071\nSOA • EN")],
+        &[("ab", footer), ("ab", footer)],
+    ] {
+        assert!(!is_final(frames), "{frames:?}");
+    }
+    // Dois recortes do mesmo quadro são um quadro só.
+    let index = index();
+    let mut twice = frame(1, name, footer);
+    twice.footers.extend(twice.footers.clone());
+    let mut reading = CardReading::default();
+    reading.push(&twice, &index);
+    let now = Moment {
+        ms: 0,
+        today: "2026-12-29",
+    };
+    let decision = reading.decide(now, &index, &limits(), &[]).unwrap();
+    assert!(!decision.is_final);
+}
+
+#[test]
+fn the_card_is_known_before_the_print() {
+    let card = |frames: &[(&str, &str)]| decide(frames).card.map(|card| card.name);
+    let harbor = Some("Quiet Harbor".to_owned());
+    assert_eq!(card(&[("Quiet Harbor", "")]), harbor);
+    assert_eq!(card(&[("Quiet Harbour", "")]), harbor);
+    assert_eq!(card(&[("Porto Calmo", "")]), harbor);
+    // Duas cartas com o mesmo nome, dois nomes, e nome nenhum.
+    assert_eq!(card(&[("Twin Moons", "")]), None);
+    assert_eq!(card(&[("Quiet Harbor", ""), ("Lantern Keeper", "")]), None);
+    assert_eq!(card(&[("", "U 0071\nSOA • EN")]), None);
+    // O quadro que só desmente não a dá.
+    let index = index();
+    let mut doubt = frame(1, "Quiet Harbor", "");
+    doubt.only_denies = true;
+    let mut reading = CardReading::default();
+    reading.push(&doubt, &index);
+    let now = Moment {
+        ms: 0,
+        today: "2026-12-29",
+    };
+    let decision = reading.decide(now, &index, &limits(), &[]).unwrap();
+    assert_eq!(decision.card, None);
+}
+
+#[test]
+fn the_print_in_another_finish() {
+    let with = |number: &str, finish| {
+        let mut print = print(1, "10e", number, 2007);
+        print.printed_number = "283".to_owned();
+        for lang in &mut print.langs {
+            lang.finishes = vec![finish];
+        }
+        print
+    };
+    let common = with("283", CardFinish::Nonfoil);
+    let foil = with("283★", CardFinish::Foil);
+    let find = |all: &[Print], finish, lang: &str| {
+        let found = common.in_finish(finish, lang, all);
+        found.map(|print| print.number.clone())
+    };
+    let all = [common.clone(), foil.clone()];
+    assert_eq!(find(&all, CardFinish::Nonfoil, "en").unwrap(), "283");
+    assert_eq!(find(&all, CardFinish::Foil, "en").unwrap(), "283★");
+    assert_eq!(find(&all, CardFinish::Etched, "en"), None);
+    assert_eq!(find(&all, CardFinish::Foil, "pt"), None);
+    // A de outra edição, de outra tiragem ou de outro rodapé não serve, e com duas não se escolhe.
+    let change = |change: fn(&mut Print)| {
+        let mut other = foil.clone();
+        change(&mut other);
+        [common.clone(), other]
+    };
+    for all in [
+        change(|print| print.set = "p10e".to_owned()),
+        change(|print| print.kind = PrintKind::Promo),
+        change(|print| print.printed_number = "284".to_owned()),
+    ] {
+        assert_eq!(find(&all, CardFinish::Foil, "en"), None);
+    }
+    let mut third = foil.clone();
+    third.number = "283†".to_owned();
+    let all = [common.clone(), foil.clone(), third];
+    assert_eq!(find(&all, CardFinish::Foil, "en"), None);
+}
+
+#[test]
+fn the_look_goes_to_the_file_and_back() {
+    for name in ["1993", "1997", "2003", "2015", "future"] {
+        let frame = PrintFrame::from_name(name);
+        assert_ne!(frame, PrintFrame::Other, "{name}");
+        assert_eq!(PrintFrame::from_code(frame.code()), frame);
+    }
+    for name in ["black", "white", "borderless", "silver", "gold", "yellow"] {
+        let border = PrintBorder::from_name(name);
+        assert_ne!(border, PrintBorder::Other, "{name}");
+        assert_eq!(PrintBorder::from_code(border.code()), border);
+    }
+    assert_eq!(PrintFrame::from_name("2031"), PrintFrame::Other);
+    assert_eq!(PrintFrame::Other.code(), 0);
+    assert_eq!(PrintBorder::from_code(7), PrintBorder::Other);
 }
