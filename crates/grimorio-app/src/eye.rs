@@ -48,6 +48,8 @@ enum Job {
     Start(Limits),
     Pause,
     Close,
+    /// O índice mudou: larga o que está aberto.
+    Forget,
     Frame(RawFrame),
 }
 
@@ -92,6 +94,12 @@ impl Camera {
     pub fn close(&self) {
         self.is_free.store(false, Ordering::Release);
         self.send(Job::Close);
+    }
+
+    /// O índice mudou. A câmera fecha, e a próxima abertura lê o novo.
+    pub fn forget(&self) {
+        self.is_free.store(false, Ordering::Release);
+        self.send(Job::Forget);
     }
 
     fn send(&self, job: Job) {
@@ -193,6 +201,7 @@ fn step<S: Sight>(
             }
         }
         Some(Job::Close) => *visit = None,
+        Some(Job::Forget) => (*visit, *tools) = (None, None),
         Some(Job::Start(limits)) => {
             if let Some(visit) = visit {
                 visit.limits = Some(limits);
@@ -522,6 +531,13 @@ mod tests {
         assert!(wait(|| said(&again) == ["1 começou"]));
         assert_eq!(said(&log), ["1 começou"]);
         assert_eq!(loads.load(Ordering::Relaxed), 2);
+        // Com outro índice, tudo se abre de novo.
+        camera.forget();
+        let other = open(&camera, false);
+        camera.read(limits(60_000));
+        show(&camera, 1);
+        assert!(wait(|| said(&other) == ["1 começou"]));
+        assert_eq!(loads.load(Ordering::Relaxed), 3);
     }
 
     #[test]

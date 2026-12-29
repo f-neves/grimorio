@@ -30,7 +30,7 @@ pub enum News {
     },
     /// A carta saiu, ou outra tomou o lugar dela. Nada mais vem desta leitura.
     Gone { reading: u64 },
-    /// Só quando muda. `None` apaga o aviso.
+    /// Só quando muda, e de novo a cada leitura. `None` apaga o aviso. A carta que sai o apaga sem ele.
     Hint(Option<Hint>),
     /// O que a linha da direita diz, quando cresce.
     Proxy { reading: u64, is_certain: bool },
@@ -123,6 +123,8 @@ impl Teller {
         let last = self.last.take();
         (self.is_named, self.is_answered) = (false, false);
         self.proxy = Proxy::No;
+        // A tela apaga o aviso junto com a carta. O que ainda valer vai de novo, na leitura seguinte.
+        self.hint = None;
         if reading == 0 {
             return Ok(Vec::new());
         }

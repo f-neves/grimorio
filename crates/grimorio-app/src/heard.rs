@@ -16,7 +16,7 @@ pub enum Heard {
     },
     /// A carta saiu da câmera. Nada mais vem dela.
     Gone { reading: u32 },
-    /// Só quando muda. `None` apaga o aviso.
+    /// Só quando muda, e de novo a cada leitura. `None` apaga o aviso. A carta que sai o apaga sem ele.
     Hint(Option<Hint>),
     /// A linha da direita diz "Proxy".
     Proxy { reading: u32, is_certain: bool },

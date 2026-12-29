@@ -1778,6 +1778,11 @@ fn hints_and_proxies_are_told_once() {
             step(false, false, Proxy::Certain),
             step(true, false, Proxy::Certain),
             gone,
+            Step {
+                reading: 2,
+                change: Change::New,
+                ..step(true, false, Proxy::No)
+            },
         ],
     );
     assert_eq!(
@@ -1791,7 +1796,8 @@ fn hints_and_proxies_are_told_once() {
             "1 proxy true",
             "aviso Some(TooFar)",
             "1 saiu",
-            "aviso None"
+            "2 desde 1",
+            "aviso Some(TooFar)"
         ]
     );
 }

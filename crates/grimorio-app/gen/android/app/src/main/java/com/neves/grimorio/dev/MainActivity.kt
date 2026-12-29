@@ -1,5 +1,6 @@
 package com.neves.grimorio.dev
 
+import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -75,9 +76,21 @@ class MainActivity : TauriActivity() {
     this.webView = webView
     hideDevice(webView)
     reopen(webView)
+    measure(webView, intent)
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() = goBack(webView)
     })
+  }
+
+  /** O atalho do ícone, com o aplicativo já aberto. */
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    webView?.let { measure(it, intent) }
+  }
+
+  /** A tela de medida da câmera, que só este pacote de teste tem. */
+  private fun measure(webView: WebView, intent: Intent?) {
+    if (intent?.action == MEASURE) webView.post { webView.loadUrl("$ORIGIN/medida.html") }
   }
 
   /**
@@ -129,6 +142,7 @@ class MainActivity : TauriActivity() {
   private companion object {
     /** De onde o Tauri serve a página. */
     const val ORIGIN = "http://tauri.localhost"
+    const val MEASURE = "com.neves.grimorio.dev.MEASURE"
     const val ROUTES = "routes"
     const val MAX_ROUTES = 20
 
