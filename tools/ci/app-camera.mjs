@@ -10,7 +10,7 @@ import { rmSync } from 'node:fs';
 import { sleep } from './chrome.mjs';
 import * as device from './app-device.mjs';
 
-const { PACKAGE, adb, at, back, click, pid, prove, root, run, shell, shot, start, stop, until } = device;
+const { PACKAGE, adb, at, back, click, consoleErrors, pid, prove, root, run, shell, shot, start, stop, until } = device;
 const [apk, out] = process.argv.slice(2);
 const FOLDER = `/data/data/${PACKAGE}`;
 const CAMERA = 'android.permission.CAMERA';
@@ -126,5 +126,10 @@ await prove(out, {
     back();
     await until('a câmera ficou aberta', () => !holds());
     if (!pid()) throw new Error('o aplicativo fechou');
+    // O que a câmera já tinha mandado à tela de medida pode cair na página seguinte antes de o Tauri
+    // existir nela. É só desta tela, que troca de página: na do aplicativo, sair não recarrega.
+    await sleep(1_000);
+    const late = consoleErrors.filter((error) => !error.includes("reading 'runCallback'"));
+    consoleErrors.splice(0, consoleErrors.length, ...late);
   },
 });

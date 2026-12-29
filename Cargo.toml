@@ -94,6 +94,7 @@ debug = "line-tables-only"
 lto = "thin"
 codegen-units = 1
 # Os nomes das funções pesariam 4 MB no aplicativo, e só servem para ler o relato de uma quebra.
+# Para uma que precise deles, monta-se o mesmo commit sem esta linha.
 strip = "symbols"
 
 # Pacote do site: o tamanho pesa mais que a velocidade. Quem usa é o `trunk build --release`.
