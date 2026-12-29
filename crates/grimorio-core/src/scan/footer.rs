@@ -508,9 +508,10 @@ pub fn read_footers(text: &str, has_set: &dyn Fn(&str) -> bool) -> Vec<FooterRea
     all
 }
 
-/// Os três algarismos sozinhos numa linha, se só uma os tem.
+/// Os três ou quatro algarismos sozinhos numa linha, se só uma os tem. O ano nunca é número, e não
+/// tira o lugar do que é.
 fn bare_number(text: &str) -> Option<&str> {
-    let mut lines = bare_lines(text, 3..=3);
+    let mut lines = bare_lines(text, 3..=4).filter(|line| !is_date(line));
     let found = lines.next();
     found.filter(|_| lines.next().is_none())
 }
@@ -746,16 +747,29 @@ mod tests {
     }
 
     #[test]
-    fn three_digits_alone_need_a_code_line() {
+    fn digits_alone_need_a_code_line() {
         for text in ["ONE • EN\n294", "294\nONE • EN", "ONE·EN\nFULANA\n294"] {
             assert_eq!(literal(text), ["one", "294", "en", ""], "{text}");
         }
         assert_eq!(literal("ONE • EN\n015")[1], "15");
+        for text in ["ONE • EN\n1101", "1101\nONE • EN", "ONE·EN\n1101\n2024"] {
+            assert_eq!(literal(text), ["one", "1101", "en", ""], "{text}");
+        }
+        assert_eq!(literal("ONE • EN\n1992")[1], "1992");
+        assert_eq!(literal("ONE • EN\n2100")[1], "2100");
         for text in [
             "294",
             "ONE •\n294",
             "ONE • EN\n29",
+            "1101",
+            "ONE •\n1101",
+            "ONE • EN\n1993",
             "ONE • EN\n2024",
+            "ONE • EN\n2099",
+            "ONE • EN\n© 2024",
+            "ONE • EN\n11012",
+            "ONE • EN\n1101\n123",
+            "ONE • EN\n1101\n1102",
             "ONE • EN\n294 a",
             "ONE • EN\n3/3",
             "ONE • EN\n294\n123",

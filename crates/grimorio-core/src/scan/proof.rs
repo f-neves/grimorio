@@ -10,6 +10,12 @@ use super::{
 };
 use crate::storage::StoreError;
 
+/// O número de quatro algarismos que veio sem a raridade nem o total: ninguém confirma que é número.
+pub(super) fn is_long_alone(footer: &FooterReading) -> bool {
+    let number = footer.number.literal.as_ref();
+    footer.rarity.is_none() && footer.total.is_none() && number.is_some_and(|read| read.len() == 4)
+}
+
 /// Em quantos quadros a mesma leitura tem de vir.
 pub(super) const FRAMES: usize = 2;
 
@@ -18,7 +24,7 @@ impl CardReading {
     /// parecido precisa do código e do número. Ao exato basta o número com o total.
     pub(super) fn proofs(&self, print: &Print, all: &[Print], names: &NameBook) -> usize {
         let exact = self.clean_names(print, all, names, true);
-        self.proofs_by_code(print, all, names)
+        self.proofs_by_code(print, all, names, |_| true)
             .max(self.clean_frames(&exact, print, |footer| {
                 footer.number.literal.as_ref() == Some(&print.printed_number)
                     && footer.total.is_some()
@@ -26,15 +32,26 @@ impl CardReading {
             }))
     }
 
-    pub(super) fn proofs_by_code(&self, print: &Print, all: &[Print], names: &NameBook) -> usize {
+    /// Só com os rodapés que `counts` deixa.
+    pub(super) fn proofs_by_code(
+        &self,
+        print: &Print,
+        all: &[Print],
+        names: &NameBook,
+        counts: impl Fn(&FooterReading) -> bool,
+    ) -> usize {
         // "302 R" pode ser o que sobrou de "012/302 R".
         let is_total = print.printed_total.map(|total| total.to_string()).as_ref()
             == Some(&print.printed_number);
+        // Edição que imprime o total não chega a mil: "3302" é o que sobrou de "123/302".
+        let is_glued = print.printed_total.is_some() && print.printed_number.len() > 3;
         self.clean_frames(
             &self.clean_names(print, all, names, false),
             print,
             |footer| {
-                literal(footer) == Some(printed(print)) && !(is_total && footer.total.is_none())
+                literal(footer) == Some(printed(print))
+                    && !((is_total || is_glued) && footer.total.is_none())
+                    && counts(footer)
             },
         )
     }
@@ -143,7 +160,7 @@ impl CardReading {
         }
         let all = index.printings(card)?;
         own.retain(|print| {
-            self.proofs_by_code(print, &all, index.names()) >= FRAMES
+            self.proofs_by_code(print, &all, index.names(), |_| true) >= FRAMES
                 && !self.is_foreign_twice(print)
         });
         for whole in wholes {
