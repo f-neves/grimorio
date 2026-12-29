@@ -5,7 +5,7 @@
 //
 // A semente repete as escolhas; o tempo de cada resposta varia um pouco de uma vez para outra.
 import { errorIn, sleep, withChrome } from './chrome.mjs';
-import { SETTLED, decision, print, same, screen } from './scan-page.mjs';
+import { SETTLED, decision, print, same, screen, stored } from './scan-page.mjs';
 
 const [dist = 'dist', ...seeds] = process.argv.slice(2);
 const STEPS = Number(process.env.STEPS ?? 60);
@@ -15,7 +15,7 @@ const CARDS = [['Raposa do Vale', '146'], ['Raposa do Vale', '149'], ['Coruja do
 const FOUND = ['Shock', '156'];
 /** A impressão inteira. O id curto não vira endereço de imagem: nada se pede à internet. */
 const whole = ([name, number, set = 'abc']) => print(name, number, {
-  set, printed_set: set, oracle_id: `${name} ${set}`, langs: ['en', 'pt'].map((lang) => ({ lang, id: `${set}${number}${lang}` })),
+  set, printed_set: set, oracle_id: `${name} ${set}`, langs: ['pt'],
 });
 const PRINTS = [...CARDS, FOUND].map(whole);
 /** A edição e o número, que dizem qual é a impressão. */
@@ -25,7 +25,7 @@ const LEFT_OUT = ['Undo', 'Drop(Dropped)', 'Drop(Token)', 'Again(0)'];
 const isAsk = ({ Ask, Twin }) => !!(Ask || Twin);
 const PLACES = { azul: 'Fichário azul', caixa: 'Caixa da estante' };
 const CODES = { NearMint: 'NM', SlightlyPlayed: 'SP' };
-const PERMITS = ['Tirar assim mesmo', 'Corrigir assim mesmo', 'Acertar a leva'];
+const PERMITS = ['Tirar assim mesmo', 'Corrigir assim mesmo', 'Acertar a leva', 'Pôr de novo'];
 
 function dice(seed) {
   let state = seed;
@@ -55,7 +55,7 @@ const LOOK = `JSON.stringify({
   list: !!document.querySelector('.scan-list'),
     stuck: texto('.scan-cannot h2'),
   strip: texto('.scan-strip'),
-  permit: ['Tirar assim mesmo', 'Corrigir assim mesmo', 'Acertar a leva'].some((label) => botao(label)),
+  permit: ['Tirar assim mesmo', 'Corrigir assim mesmo', 'Acertar a leva', 'Pôr de novo'].some((label) => botao(label)),
   fails: sessionStorage.getItem('banco-falha') ?? '',
   permits: (sessionStorage.getItem('banco-permissoes') ?? '').split(' ').filter(Boolean).map(Number),
   acts: JSON.parse(sessionStorage.getItem('acoes') ?? '[]'),
@@ -67,7 +67,7 @@ const LOOK = `JSON.stringify({
 const TAPS = `{
   const log = console.log;
   console.log = (...said) => {
-    const found = /^câmera: (\\d+) (\\w+(?:\\(\\w+\\))?)/.exec(said[0]);
+    const found = /^câmera: (\\d+) (\\w+(?:\\(\\w+\\))?)/.exec(said[0].replace(/TakeAnyway.*/, 'TakeAnyway'));
     if (!found) return log(...said);
     const acts = JSON.parse(sessionStorage.getItem('acoes') ?? '[]');
     const part = (what) => what.exec(said[0])?.[1];
@@ -131,6 +131,7 @@ async function race(browser, origin, seed) {
 
   const look = async () => {
     const seen = JSON.parse(await t.run(LOOK));
+    seen.batch = stored(seen.batch);
     if (seen.batch && seen.batch.id !== batchId) {
       if (batchId !== null) log.push('(leva nova)');
       if (batchId !== null && !seen.acts.slice(before.acts).some(([no, act]) => !no && act === 'Terminou')) throw new Error('a leva mudou sem a tela dizer que a outra terminou');
@@ -320,8 +321,8 @@ async function race(browser, origin, seed) {
       const read = cards.get(no);
       if (!entered) continue;
       if (!read) throw new Error(`a carta ${no}, ${card.name}, entrou sem ter passado`);
-      // O acabamento da pergunta pode ser só um dos que ela tem.
-      same(`a impressão da ${no}`, { ...entered.print, finishes: [] }, { ...PRINTS.find((one) => key(one) === key(entered.print)), finishes: [] });
+      const { name, oracle_id, set, number } = PRINTS.find((one) => key(one) === key(entered.print));
+      same(`a impressão da ${no}`, entered.print, { name, oracle_id, set, number });
       if (entered.print.name !== read.name && !acts(no, 'Pick') && !known.get(no)?.pick) throw new Error(`a ${no} era ${read.name}, e entrou ${entered.print.name}`);
       // O que não se leu é o do padrão da leva, que aqui não muda de idioma.
       const lang = read.isEarly && entered.lang === 'en' ? 'en' : (read.lang ?? 'en');
@@ -948,7 +949,7 @@ async function race(browser, origin, seed) {
     const isNew = '!globalThis.isOld';
     await t.until('a tela', `${isNew} && document.querySelector('.scan-count')?.textContent.startsWith('Leva')`);
     await t.until('a leva', `${isNew} && botao('Iniciar')`);
-    const id = JSON.parse(await t.run(`sessionStorage.getItem('leva-gravada')`)).id;
+    const { id } = await t.batch();
     // A que terminou sem resposta, ou por outra janela, fica para trás.
     if (id !== batchId) batchId = null;
     const seen = await look();

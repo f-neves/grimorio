@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 
+use grimorio_core::batch::LineSeen;
 use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
 use super::{
@@ -14,7 +15,7 @@ use super::{
 /// O toque que cai logo depois de o botão mudar era para o que estava nele antes.
 const SETTLE_MS: f64 = 400.0;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Act {
     Start,
     Pause,
@@ -46,7 +47,8 @@ pub(super) enum Act {
     /// Todas as edições da carta.
     Widen,
     Back,
-    TakeAnyway,
+    /// Mexer na linha da coleção, que a pessoa viu assim.
+    TakeAnyway(LineSeen),
     LeaveIt,
 }
 
@@ -75,16 +77,16 @@ impl Act {
             Self::Later => "Depois",
             Self::Widen => "Outra edição",
             Self::Back => "Voltar",
-            Self::TakeAnyway => "Tirar assim mesmo",
+            Self::TakeAnyway(_) => "Tirar assim mesmo",
             Self::LeaveIt => "Deixar como está",
         }
     }
 }
 
 /// O que um botão faz, e com que carta. O zero não é de nenhuma.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Aim {
-    no: u64,
+    no: u32,
     act: Act,
     /// Como a carta estava, no botão que não muda quando ela muda.
     seen: Option<Box<Mark>>,
@@ -96,7 +98,7 @@ impl Aim {
     }
 }
 
-pub(super) fn aim(no: u64, act: Act) -> Aim {
+pub(super) fn aim(no: u32, act: Act) -> Aim {
     let seen = None;
     Aim { no, act, seen }
 }
@@ -112,7 +114,7 @@ pub(super) fn aim_at(entry: &Entry, act: Act) -> Aim {
 /// O que o botão faz agora.
 pub(super) type Offer = Option<Aim>;
 
-pub(super) type Run = Callback<(u64, Act)>;
+pub(super) type Run = Callback<(u32, Act)>;
 
 thread_local! {
     /// Quando os botões mudaram de lugar, sem mudarem do que fazem.
