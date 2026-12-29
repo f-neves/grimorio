@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Toque longo no ícone. Só deste pacote, que é o de teste. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="measure"
+        android:shortcutShortLabel="@string/measure">
+        <intent
+            android:action="com.neves.grimorio.dev.MEASURE"
+            android:targetClass="com.neves.grimorio.dev.MainActivity"
+            android:targetPackage="com.neves.grimorio.dev" />
+    </shortcut>
+</shortcuts>

@@ -396,7 +396,7 @@ impl Session {
 
 /// O que entraria, como pergunta: a impressão primeiro, e as outras da carta depois, da mais nova para
 /// a mais velha.
-fn asked(mut decision: Decision, index: &dyn ScanIndex) -> Result<Decision, StoreError> {
+pub(crate) fn asked(mut decision: Decision, index: &dyn ScanIndex) -> Result<Decision, StoreError> {
     let first: Vec<Print> = match decision.outcome {
         Outcome::Enter(print) => vec![*print],
         Outcome::AskFinish { prints } => prints.to_vec(),

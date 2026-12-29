@@ -57,6 +57,10 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    // O leitor de cartas abre os modelos direto de dentro do APK.
+    androidResources {
+        noCompress += "onnx"
+    }
 }
 
 kotlin {
@@ -69,7 +73,13 @@ rust {
     rootDirRel = "../../../"
 }
 
+val camerax = "1.7.0"
+
 dependencies {
+    implementation("androidx.camera:camera-core:$camerax")
+    implementation("androidx.camera:camera-camera2:$camerax")
+    implementation("androidx.camera:camera-lifecycle:$camerax")
+    implementation("androidx.camera:camera-view:$camerax")
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.activity:activity-ktx:1.10.1")

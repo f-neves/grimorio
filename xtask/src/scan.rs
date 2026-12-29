@@ -425,7 +425,15 @@ fn scan_repo(root: &Path) -> Result<Report, String> {
 /// `cargo xtask scan`, no repositório inteiro e em todos os commits do ramo.
 pub(crate) fn run() -> Result<(), String> {
     let root = git(Path::new("."), &["rev-parse", "--show-toplevel"])?;
-    let report = scan_repo(Path::new(root.trim_end()))?;
+    let root = Path::new(root.trim_end());
+    let lints = crate::lints::check(root)?;
+    for line in &lints {
+        eprintln!("{line}");
+    }
+    if !lints.is_empty() {
+        return Err(format!("{} crate(s) fora das regras", lints.len()));
+    }
+    let report = scan_repo(root)?;
     for finding in &report.found {
         eprintln!("{finding}");
     }
