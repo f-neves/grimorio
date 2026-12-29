@@ -7,14 +7,15 @@ export const SETTLED = 550;
 /** O id diz a edição, o número e o idioma: é dele que o banco tira o idioma da carta. */
 const id = (set, number, lang) => `${set}${number}${lang}`;
 
-export const print = (name, number, { langs = [], set = 'abc', ...more } = {}) => ({
+export const print = (name, number, { langs = [], set = 'abc', finishes = ['Nonfoil', 'Foil'], ...more } = {}) => ({
   card: 1, oracle_id: name, name, set, number, set_name: 'Edição inventada', released_at: '2009-07-17',
   kind: 'Regular', printed_set: 'abc', printed_number: number, printed_total: null, has_token: false,
-  has_named_token: false, titles: [], finishes: ['Nonfoil', 'Foil'],
-  langs: ['en', ...langs.filter((lang) => lang !== 'en')].map((lang) => ({ lang, id: id(set, number, lang) })), ...more,
+  has_named_token: false, titles: [], finishes,
+  look: { frame: 'Y2003', border: 'Black', is_full_art: false, is_showcase: false, is_extended: false, promo: null },
+  langs: ['en', ...langs.filter((lang) => lang !== 'en')].map((lang) => ({ lang, id: id(set, number, lang), finishes })), ...more,
 });
 export const decision = (outcome, more = {}) => ({
-  outcome, why: 'FooterAndName', is_final: true, by_choice: false, lang: null, maybe_foil: false,
+  outcome, card: null, why: 'FooterAndName', is_final: true, by_choice: false, lang: null, maybe_foil: false,
   maybe_token: false, name_distance: 0, ...more,
 });
 export const enter = (name, number) => decision({ Enter: print(name, number) });

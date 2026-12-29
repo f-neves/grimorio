@@ -10,8 +10,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use grimorio_core::csv::CardFinish;
 use grimorio_core::scan::{
-    CardReading, FrameText, Limits, Moment, Outcome, Print, PrintKind, ScanIndex, ScanMode,
-    TextLine,
+    CardNo, CardReading, FrameText, Limits, Moment, Outcome, Print, PrintBorder, PrintFrame,
+    PrintKind, PrintLook, ScanIndex, ScanMode, TextLine,
 };
 use grimorio_core::search::IndexFile;
 use grimorio_core::storage::StoreError;
@@ -399,23 +399,13 @@ fn lines_with_shared_footers() -> Vec<String> {
     ]
 }
 
-/// O índice de impressões, lido pelo aparelho junto com o de nomes.
+/// O índice de impressões, lido pelo aparelho.
 #[test]
 fn the_camera_finds_every_print_with_the_same_footer() {
     let folder = Folder::new("impressoes");
     let lines = lines_with_shared_footers();
     let prints = build_prints(&folder, "impressoes.db", &lines);
-    let names = folder.0.join("cartas");
-    let none = PrintFile::open(&prints, &CardFolder::new(&names));
-    assert_eq!(
-        none.err(),
-        Some(StoreError::NotFound),
-        "ainda sem o índice de nomes"
-    );
-    fs::create_dir_all(&names).unwrap();
-    // O de nomes, mais velho, não tem a segunda carta.
-    build(&folder, "cartas/cartas-1.db", &lines[..14]);
-    let index = PrintFile::open(&prints, &CardFolder::new(&names)).unwrap();
+    let index = PrintFile::open(&prints).unwrap();
 
     let label = |print: &Print| format!("{} {}", print.set, print.number);
     let at = |set: &str, number: &str| -> Vec<String> {
@@ -439,13 +429,8 @@ fn the_camera_finds_every_print_with_the_same_footer() {
     assert_eq!(marked("bfz", "241"), [true, true, false]);
     assert!(!marked("neo", "10").contains(&true));
     assert_eq!(at("pzzz", "3"), ["pzzz 3", "ulst 32"]);
-    for (set, number) in [
-        ("neo", "11"),
-        ("neo", "12"),
-        ("neo", "13"),
-        ("plst", "10"),
-        ("ulst", "32"),
-    ] {
+    assert_eq!(at("neo", "11"), ["neo 11"]);
+    for (set, number) in [("neo", "12"), ("neo", "13"), ("plst", "10"), ("ulst", "32")] {
         assert!(at(set, number).is_empty(), "{set} {number}");
     }
     assert!(index.has_set("neo") && !index.has_set("xyz"));
@@ -488,10 +473,7 @@ fn prints_come_by_their_pairs() {
     let folder = Folder::new("pares");
     let lines = lines_with_shared_footers();
     let prints = build_prints(&folder, "impressoes.db", &lines);
-    let names = folder.0.join("cartas");
-    fs::create_dir_all(&names).unwrap();
-    build(&folder, "cartas/cartas-1.db", &lines[..14]);
-    let index = PrintFile::open(&prints, &CardFolder::new(&names)).unwrap();
+    let index = PrintFile::open(&prints).unwrap();
     let label = |print: &Print| format!("{} {}", print.set, print.number);
     // Pelo par do Scryfall: cada um no seu lugar, com o que falta e o que se repete.
     let pair = |set: &str, number: &str| (set.to_owned(), number.to_owned());
@@ -538,9 +520,7 @@ fn a_championship_card_repeats_the_footer_of_the_original() {
         printing(2, 4, old("wc97", "jk219", "1997-08-13")),
     ];
     let prints = build_prints(&folder, "impressoes.db", &lines);
-    fs::create_dir_all(folder.0.join("cartas")).unwrap();
-    build(&folder, "cartas/cartas-1.db", &lines);
-    let index = PrintFile::open(&prints, &CardFolder::new(folder.0.join("cartas"))).unwrap();
+    let index = PrintFile::open(&prints).unwrap();
     assert_eq!(index.updated_at(), "2026-12-22T22:20:33+00:00");
     let all = index.at("ody", "139").unwrap();
     let all: Vec<_> = all
@@ -556,47 +536,114 @@ fn a_championship_card_repeats_the_footer_of_the_original() {
     assert_eq!(index.at("wc97", "jk219").unwrap().len(), 1);
 }
 
-/// Formato ou dia diferente, num arquivo ou no outro.
+/// O arquivo de outro formato não abre. O de nomes, seja de que dia for, não faz falta.
 #[test]
-fn the_two_files_have_to_match() {
-    let folder = Folder::new("par");
-    let lines = cards();
-    let prints = build_prints(&folder, "impressoes.db", &lines);
-    fs::create_dir_all(folder.0.join("cartas")).unwrap();
-    let names = build(&folder, "cartas/cartas-1.db", &lines);
-    let (day, other) = (
-        "UPDATE about SET updated_at = '2026-12-22T22:20:33+00:00'",
-        "9",
-    );
-    for file in [&prints, &names] {
-        let conn = Connection::open(file).unwrap();
-        let open = || PrintFile::open(&prints, &CardFolder::new(folder.0.join("cartas")));
-        for (break_it, mend_it) in [
-            (
-                "UPDATE about SET updated_at = '2026-12-29'".to_owned(),
-                day.to_owned(),
-            ),
-            (
-                format!("PRAGMA user_version = {other}"),
-                format!(
-                    "PRAGMA user_version = {}",
-                    if *file == prints {
-                        PRINTS_FORMAT
-                    } else {
-                        FORMAT
-                    }
-                ),
-            ),
-        ] {
-            conn.execute_batch(&break_it).unwrap();
-            assert!(
-                matches!(open().err(), Some(StoreError::Failed(_))),
-                "{break_it}"
-            );
-            conn.execute_batch(&mend_it).unwrap();
-            open().unwrap();
-        }
+fn another_format_does_not_open() {
+    let folder = Folder::new("formato");
+    let prints = build_prints(&folder, "impressoes.db", &cards());
+    PrintFile::open(&prints).unwrap();
+    let conn = Connection::open(&prints).unwrap();
+    for format in [PRINTS_FORMAT - 1, PRINTS_FORMAT + 1] {
+        conn.pragma_update(None, "user_version", format).unwrap();
+        let error = PrintFile::open(&prints).err();
+        assert!(matches!(error, Some(StoreError::Failed(_))), "{format}");
     }
+}
+
+/// Cada nome por que a câmera acha a carta, sem o índice de nomes.
+#[test]
+fn the_prints_carry_their_names() {
+    let folder = Folder::new("nomes-das-impressoes");
+    let prints = build_prints(&folder, "impressoes.db", &cards());
+    let index = PrintFile::open(&prints).unwrap();
+    let shown = |name: &str| -> Vec<String> {
+        let found = index.names().find(name).exact;
+        let first = |card: &CardNo| index.printings(*card).unwrap()[0].name.clone();
+        found.iter().map(first).collect()
+    };
+    for name in ["Opt", "Optar", "Escolha de Golbez"] {
+        assert_eq!(shown(name), ["Opt"], "{name}");
+    }
+    for name in ["Fire // Ice", "Fire", "Ice", "Fogo // Gelo", "Fogo", "Gelo"] {
+        assert_eq!(shown(name), ["Fire // Ice"], "{name}");
+    }
+    assert!(shown("Wahl").is_empty() && shown("Goblin").is_empty());
+}
+
+#[test]
+fn each_language_has_its_finishes() {
+    let folder = Folder::new("acabamentos");
+    let of = |number: &str, lang: &str, finishes: &[&str]| json!({"set": "10e", "collector_number": number, "lang": lang, "finishes": finishes});
+    let lines = [
+        printing(1, 1, of("283", "en", &["nonfoil"])),
+        printing(1, 2, of("283", "pt", &["nonfoil", "foil"])),
+        printing(1, 3, of("283★", "en", &["foil"])),
+    ];
+    let index = PrintFile::open(&build_prints(&folder, "a.db", &lines)).unwrap();
+    let card = *index.names().find("opt").exact.first().unwrap();
+    let all = index.printings(card).unwrap();
+    let common = all.iter().find(|print| print.number == "283").unwrap();
+    let both = [CardFinish::Nonfoil, CardFinish::Foil];
+    assert_eq!(common.finishes, both);
+    let langs = common.langs.iter();
+    let langs: Vec<_> = langs.map(|lang| (&*lang.lang, &*lang.finishes)).collect();
+    assert_eq!(langs, [("en", &both[..1]), ("pt", &both[..])]);
+    // A foil inglesa tem número próprio, e a portuguesa não.
+    let foil = |lang: &str| {
+        let found = common.in_finish(CardFinish::Foil, lang, &all);
+        found.map(|print| &*print.number)
+    };
+    assert_eq!(foil("en"), Some("283★"));
+    assert_eq!(foil("pt"), Some("283"));
+    assert_eq!(foil("ja"), None);
+}
+
+#[test]
+fn the_look_of_each_print() {
+    let folder = Folder::new("aparencia");
+    let lines = [
+        printing(1, 1, json!({"frame": "1997", "border_color": "white"})),
+        printing(
+            1,
+            2,
+            json!({"border_color": "borderless", "full_art": true,
+                "frame_effects": ["legendary", "showcase", "extendedart"],
+                "promo_types": ["boosterfun", "prerelease"]}),
+        ),
+        printing(1, 3, json!({"frame": "2031", "border_color": "roxa"})),
+    ];
+    let mut index = Index::new("2026-12-22").with_prints();
+    for line in &lines {
+        index.read_line(line).unwrap();
+    }
+    // O que o programa não conhece não derruba a montagem, e ela avisa.
+    let strange: Vec<_> = index.strange_looks().collect();
+    assert_eq!(strange, [("borda \"roxa\"", 1), ("moldura \"2031\"", 1)]);
+    let path = folder.0.join("a.db");
+    index.write_prints(&path).unwrap();
+    let index = PrintFile::open(&path).unwrap();
+    let card = *index.names().find("opt").exact.first().unwrap();
+    let all = index.printings(card).unwrap();
+    let looks: Vec<_> = all.iter().map(|print| print.look.clone()).collect();
+    assert_eq!(
+        looks,
+        [
+            PrintLook {
+                frame: PrintFrame::Y1997,
+                border: PrintBorder::White,
+                ..PrintLook::default()
+            },
+            PrintLook {
+                frame: PrintFrame::Y2015,
+                border: PrintBorder::Borderless,
+                is_full_art: true,
+                is_showcase: true,
+                is_extended: true,
+                promo: Some("prerelease".to_owned()),
+            },
+            PrintLook::default(),
+        ]
+    );
 }
 
 /// "Optar" só existe em algumas impressões da Opt.
@@ -608,9 +655,7 @@ fn a_portuguese_name_is_only_of_the_portuguese_prints() {
         .map(str::to_owned)
         .collect();
     let prints = build_prints(&folder, "impressoes.db", &lines);
-    fs::create_dir_all(folder.0.join("cartas")).unwrap();
-    build(&folder, "cartas/cartas-1.db", &lines);
-    let index = PrintFile::open(&prints, &CardFolder::new(folder.0.join("cartas"))).unwrap();
+    let index = PrintFile::open(&prints).unwrap();
     let limits = Limits {
         mode: ScanMode::Printing,
         set: None,
@@ -674,9 +719,7 @@ fn what_only_one_printing_has() {
         ),
     ];
     let prints = build_prints(&folder, "impressoes.db", &lines);
-    fs::create_dir_all(folder.0.join("cartas")).unwrap();
-    build(&folder, "cartas/cartas-1.db", &lines);
-    let index = PrintFile::open(&prints, &CardFolder::new(folder.0.join("cartas"))).unwrap();
+    let index = PrintFile::open(&prints).unwrap();
     let card = *index.names().find("escolha").exact.first().unwrap();
     let all = index.printings(card).unwrap();
     let titles: Vec<_> = all.iter().map(|print| print.titles.join(", ")).collect();

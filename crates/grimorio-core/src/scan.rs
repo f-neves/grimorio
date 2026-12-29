@@ -112,6 +112,113 @@ pub struct PrintLang {
     pub lang: String,
     /// O id no Scryfall. O índice só o tem em inglês e em português.
     pub id: Option<String>,
+    /// Em que acabamentos ela saiu neste idioma. Vazio se o Scryfall não diz.
+    pub finishes: Vec<CardFinish>,
+}
+
+/// De quando é o desenho da moldura.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrintFrame {
+    Y1993,
+    Y1997,
+    Y2003,
+    Y2015,
+    Future,
+    /// Uma que este programa não conhece. A tela não diz nada dela.
+    #[default]
+    Other,
+}
+
+impl PrintFrame {
+    /// Pelo código do arquivo e o nome do Scryfall. Em ordem: o de `Other` é o zero.
+    const ALL: [(Self, &str); 5] = [
+        (Self::Y1993, "1993"),
+        (Self::Y1997, "1997"),
+        (Self::Y2003, "2003"),
+        (Self::Y2015, "2015"),
+        (Self::Future, "future"),
+    ];
+
+    /// `Other` no nome que não se conhece.
+    pub fn from_name(name: &str) -> Self {
+        named(&Self::ALL, name)
+    }
+
+    pub fn code(self) -> u32 {
+        code(&Self::ALL, self)
+    }
+
+    pub fn from_code(code: u32) -> Self {
+        coded(&Self::ALL, code)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrintBorder {
+    Black,
+    White,
+    Borderless,
+    Silver,
+    Gold,
+    Yellow,
+    /// Uma que este programa não conhece. A tela não diz nada dela.
+    #[default]
+    Other,
+}
+
+impl PrintBorder {
+    const ALL: [(Self, &str); 6] = [
+        (Self::Black, "black"),
+        (Self::White, "white"),
+        (Self::Borderless, "borderless"),
+        (Self::Silver, "silver"),
+        (Self::Gold, "gold"),
+        (Self::Yellow, "yellow"),
+    ];
+
+    /// `Other` no nome que não se conhece.
+    pub fn from_name(name: &str) -> Self {
+        named(&Self::ALL, name)
+    }
+
+    pub fn code(self) -> u32 {
+        code(&Self::ALL, self)
+    }
+
+    pub fn from_code(code: u32) -> Self {
+        coded(&Self::ALL, code)
+    }
+}
+
+fn named<T: Copy + Default>(all: &[(T, &str)], name: &str) -> T {
+    let found = all.iter().find(|(_, known)| *known == name);
+    found.map_or_default(|(one, _)| *one)
+}
+
+fn code<T: Copy + PartialEq>(all: &[(T, &str)], one: T) -> u32 {
+    let mut codes = (1..).zip(all);
+    let found = codes.find(|(_, (known, _))| *known == one);
+    found.map_or(0, |(code, _)| code)
+}
+
+fn coded<T: Copy + Default>(all: &[(T, &str)], code: u32) -> T {
+    let mut codes = (1..).zip(all);
+    let found = codes.find(|(known, _)| *known == code);
+    found.map_or_default(|(_, (one, _))| *one)
+}
+
+/// O que se vê numa impressão, para a tela dizer qual é qual. Nenhuma regra a usa.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintLook {
+    pub frame: PrintFrame,
+    pub border: PrintBorder,
+    pub is_full_art: bool,
+    pub is_showcase: bool,
+    /// A arte vai até as bordas dos lados.
+    pub is_extended: bool,
+    /// O tipo de promo, com o nome do Scryfall: "prerelease". O que a tela não conhece é só
+    /// "Promocional".
+    pub promo: Option<String>,
 }
 
 /// Uma impressão do índice.
@@ -142,13 +249,42 @@ pub struct Print {
     /// de uma Secret Lair. Vazio na que só traz o nome comum.
     pub titles: Vec<String>,
     pub langs: Vec<PrintLang>,
-    /// Em que acabamentos ela saiu, em algum idioma.
+    /// Em que acabamentos ela saiu, em algum idioma. Os de cada um estão em [`PrintLang`].
     pub finishes: Vec<CardFinish>,
+    pub look: PrintLook,
 }
 
 impl Print {
     fn key(&self) -> (&str, &str) {
         (&self.set, &self.number)
+    }
+
+    /// A impressão que esta carta é neste acabamento e neste idioma: ela mesma, ou a outra da
+    /// mesma edição que traz o mesmo rodapé e só sai assim, como a 283★ da 283. `None` se o índice
+    /// não tem nenhuma, ou tem mais de uma. `all` são as impressões da carta.
+    pub fn in_finish<'a>(
+        &'a self,
+        finish: CardFinish,
+        lang: &str,
+        all: &'a [Self],
+    ) -> Option<&'a Self> {
+        let has = |print: &Self| {
+            let mut langs = print.langs.iter();
+            langs.any(|own| own.lang == lang && own.finishes.contains(&finish))
+        };
+        if has(self) {
+            return Some(self);
+        }
+        let is_twin = |other: &&Self| {
+            other.key() != self.key()
+                && other.card == self.card
+                && other.set == self.set
+                && other.kind == self.kind
+                && printed(other) == printed(self)
+                && has(other)
+        };
+        let mut twins = all.iter().filter(is_twin);
+        twins.next().filter(|_| twins.next().is_none())
     }
 }
 
@@ -288,8 +424,13 @@ pub struct Decision {
     pub maybe_token: bool,
     /// Quantas letras o nome lido tem de diferente. `None` sem nome.
     pub name_distance: Option<u8>,
+    /// A carta, assim que o nome lido só serve a uma, ainda que falte a edição. É provisória: outro
+    /// quadro pode mudá-la, e nenhuma regra a usa. `None` se o nome serve a mais de uma.
+    pub card: Option<ScanCard>,
 }
 
+/// Texto de até tantas letras, no lugar do nome, é sujeira.
+const SHORT: usize = 3;
 /// Quantas opções a pessoa vê.
 const MOST: usize = 8;
 /// O lugar do rodapé lido na lista, contado do zero, quando o nome é de outra carta.
@@ -339,6 +480,8 @@ pub struct CardReading {
     crowded: BTreeMap<u64, BTreeSet<CardNo>>,
     /// Os quadros que só desmentem. Ficam à parte de tudo o mais, e só [`Self::decide`] os lê.
     doubts: Vec<Doubt>,
+    /// Os textos do nome que não se parecem com nome nenhum, pela [`name_key`], e em que quadros.
+    unknown_names: BTreeMap<String, BTreeSet<u64>>,
     /// Um recorte tinha linha de código e, noutra linha, só o T: pode ser ficha.
     has_lone_token: bool,
     /// Os números de [`footer::loose_numbers`] que não entraram em rodapé nenhum do recorte. Não
@@ -408,6 +551,14 @@ impl CardReading {
             }
             exact.extend(&found.exact);
             let text = name_key(&line.text);
+            let is_like_any = !found.exact.is_empty()
+                || !found.near.is_empty()
+                || !found.short.is_empty()
+                || !found.keys.is_empty();
+            if !is_like_any && text.chars().count() > SHORT {
+                let frames = self.unknown_names.entry(text.clone()).or_default();
+                frames.insert(frame.seq);
+            }
             if found.exact.is_empty() {
                 self.approximate.extend(found.near.keys());
             } else {
@@ -507,6 +658,27 @@ impl CardReading {
         self.strange.iter().any(|(place, frames)| {
             let dotted = self.literal.get(place).into_iter().flatten();
             frames.iter().chain(dotted).collect::<BTreeSet<_>>().len() >= FRAMES
+        })
+    }
+
+    /// Dois quadros trazem o mesmo nome, que não se parece com nenhum do índice, e o mesmo rodapé
+    /// inteiro, num idioma em que o índice não tem o nome desta carta? Outro quadro não o
+    /// reconheceria. O nome que não se leu continua à espera de um que se leia.
+    fn is_named_in_unknown(&self, prints: &[Print]) -> bool {
+        if self.literal.len() != 1 || !self.loose.is_empty() || !self.cards().is_empty() {
+            return false;
+        }
+        let has_no_name = |lang: &str| {
+            let is_there = |print: &Print| print.langs.iter().any(|own| own.lang == lang);
+            !matches!(lang, "en" | "pt") || !prints.iter().any(is_there)
+        };
+        let mut footers = self.footers.iter().filter(|(footer, _)| {
+            literal(footer).is_some() && !is_token(footer) && footer.lang.is_some_and(has_no_name)
+        });
+        footers.any(|(_, crops)| {
+            let crops: BTreeSet<_> = crops.iter().collect();
+            let mut names = self.unknown_names.values();
+            names.any(|frames| crops.iter().filter(|seq| frames.contains(seq)).count() >= FRAMES)
         })
     }
 
@@ -871,6 +1043,15 @@ impl CardReading {
             Outcome::EnterCard(card) => Some(card.card),
             _ => self.cards().first().copied(),
         };
+        let known = match &answer.outcome {
+            Outcome::AskFinish { prints } => Some(prints[0].card),
+            Outcome::Enter(_) | Outcome::EnterCard(_) => card,
+            _ => match self.read_cards()[..] {
+                [only] => Some(only),
+                _ => None,
+            },
+        };
+        let known = known.map(|card| scan_card(index, card)).transpose()?;
         // Com a impressão decidida, só contam as leituras dela.
         let is_its = |footer: &FooterReading| {
             entered.is_none_or(|print| {
@@ -902,6 +1083,7 @@ impl CardReading {
             maybe_token: answer.is_ask()
                 && (self.has_token() || matches!(answer.why, Why::TokenFooter | Why::TotalDiffers)),
             name_distance: card.and_then(|card| self.distance(card)),
+            card: known,
             outcome: answer.outcome,
         })
     }
@@ -1242,7 +1424,10 @@ fn by_footer(
     };
     let is_settled = matches!(why, Why::TwinPrintings | Why::SeveralCards) && its.len() == 1;
     // A ficha igual não se desfaz: outro quadro também pergunta.
-    let is_final = is_settled || has_twin || (is_unknown && !its.is_empty());
+    let is_final = is_settled
+        || has_twin
+        || (is_unknown && !its.is_empty())
+        || (why == Why::NameNotRead && reading.is_named_in_unknown(&others));
 
     let mut list = List {
         limits,

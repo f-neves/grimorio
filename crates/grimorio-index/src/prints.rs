@@ -5,7 +5,7 @@ use std::iter::once;
 use std::path::Path;
 
 use grimorio_core::csv::CardFinish;
-use grimorio_core::scan::LANGS;
+use grimorio_core::scan::{LANGS, PrintLook};
 use grimorio_scryfall::{BulkCard, BulkToken};
 use rusqlite::{Connection, Transaction, params};
 
@@ -13,7 +13,7 @@ use crate::totals::total;
 use crate::{IndexError, uuid};
 
 /// A versão do formato, em `user_version`.
-pub const PRINTS_FORMAT: u32 = 2;
+pub const PRINTS_FORMAT: u32 = 3;
 
 const SCHEMA: &str = include_str!("prints.sql");
 
@@ -65,6 +65,10 @@ struct Row {
     released_at: String,
     is_promo: bool,
     finishes: i64,
+    look: i64,
+    promo: Option<String>,
+    /// Em inglês, com as duas faces.
+    name: String,
     /// Em inglês, inteiro e de cada face.
     names: BTreeSet<String>,
     /// Os nomes que só ela traz.
@@ -80,7 +84,12 @@ pub(crate) struct Prints {
     tokens: BTreeSet<(String, String, String)>,
     /// Pela edição e pelo número, em cada idioma.
     rows: BTreeMap<(String, String), BTreeMap<String, Row>>,
+    /// As molduras e as bordas que o programa não conhece, e em quantas impressões.
+    strange_looks: BTreeMap<String, usize>,
 }
+
+/// Os outros nomes de cada carta, pelo `oracle_id`: se são em português, e o nome.
+pub(crate) type Names<'a> = BTreeMap<&'a str, BTreeSet<(bool, String)>>;
 
 impl Prints {
     pub(crate) fn add(&mut self, card: &BulkCard) {
@@ -88,6 +97,9 @@ impl Prints {
         let name = self.sets.entry(printing.set_code.clone()).or_default();
         if name.is_empty() {
             name.clone_from(&card.set_name);
+        }
+        for look in &card.strange_looks {
+            *self.strange_looks.entry(look.clone()).or_default() += 1;
         }
         let row = Row {
             id: printing.id.clone(),
@@ -100,6 +112,9 @@ impl Prints {
                 .collect(),
             titles: card.titles.clone(),
             finishes: card.finishes.iter().map(|finish| finish_bit(*finish)).sum(),
+            look: look_bits(&card.look),
+            promo: card.look.promo.clone(),
+            name: printing.name.clone(),
         };
         let key = (printing.set_code.clone(), printing.collector_number.clone());
         let langs = self.rows.entry(key).or_default();
@@ -127,6 +142,10 @@ impl Prints {
         })
     }
 
+    pub(crate) fn strange_looks(&self) -> &BTreeMap<String, usize> {
+        &self.strange_looks
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.rows.len()
     }
@@ -142,42 +161,68 @@ impl Prints {
         all.collect::<BTreeSet<_>>().len()
     }
 
-    pub(crate) fn write(&self, path: &Path, updated_at: &str) -> Result<(), IndexError> {
+    pub(crate) fn write(
+        &self,
+        path: &Path,
+        updated_at: &str,
+        names: &Names<'_>,
+    ) -> Result<(), IndexError> {
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "page_size", 4096)?;
         conn.pragma_update(None, "user_version", PRINTS_FORMAT)?;
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA)?;
         tx.execute("INSERT INTO about VALUES (?1)", [updated_at])?;
-        self.write_rows(&tx)?;
+        let cards = self.write_cards(&tx, names)?;
+        self.write_rows(&tx, &cards)?;
         tx.commit()?;
         conn.execute_batch("VACUUM")?;
         Ok(())
     }
 
-    fn write_rows(&self, tx: &Transaction<'_>) -> Result<(), IndexError> {
+    /// Devolve o id de cada carta no arquivo, pelo `oracle_id`.
+    fn write_cards(
+        &self,
+        tx: &Transaction<'_>,
+        names: &Names<'_>,
+    ) -> Result<BTreeMap<&str, i64>, IndexError> {
+        let mut card = tx.prepare("INSERT INTO cards VALUES (?1, ?2, ?3, ?4)")?;
+        let mut other = tx.prepare("INSERT INTO names VALUES (?1, ?2, ?3)")?;
+        let namesakes: BTreeSet<_> = self.tokens.iter().map(|(_, _, name)| name).collect();
+        let mut all: BTreeMap<&str, (bool, &str)> = BTreeMap::new();
+        for row in self.rows.values().flat_map(BTreeMap::values) {
+            let has_token = row.names.iter().any(|name| namesakes.contains(name));
+            let (old, _) = all.entry(&row.oracle_id).or_insert((false, &row.name));
+            *old |= has_token;
+        }
+        let mut ids = BTreeMap::new();
+        for (id, (oracle_id, (has_token, name))) in (1_i64..).zip(all) {
+            card.execute(params![id, uuid(oracle_id)?, has_token, name])?;
+            for (is_pt, name) in names.get(oracle_id).into_iter().flatten() {
+                other.execute(params![id, is_pt, name])?;
+            }
+            ids.insert(oracle_id, id);
+        }
+        Ok(ids)
+    }
+
+    fn write_rows(
+        &self,
+        tx: &Transaction<'_>,
+        cards: &BTreeMap<&str, i64>,
+    ) -> Result<(), IndexError> {
         let mut set = tx.prepare("INSERT INTO sets VALUES (?1, ?2, ?3, ?4)")?;
         let mut sets = BTreeMap::new();
         for (id, (code, name)) in (1_i64..).zip(&self.sets) {
             set.execute(params![id, code, name, total(code)])?;
             sets.insert(&**code, id);
         }
-        let mut card = tx.prepare("INSERT INTO cards VALUES (?1, ?2, ?3)")?;
-        let mut cards = BTreeMap::new();
-        let namesakes: BTreeSet<_> = self.tokens.iter().map(|(_, _, name)| name).collect();
-        let mut all: BTreeMap<&str, bool> = BTreeMap::new();
-        for row in self.rows.values().flat_map(BTreeMap::values) {
-            let has_token = row.names.iter().any(|name| namesakes.contains(name));
-            *all.entry(&row.oracle_id).or_default() |= has_token;
-        }
-        for (id, (oracle_id, has_token)) in (1_i64..).zip(all) {
-            card.execute(params![id, uuid(oracle_id)?, has_token])?;
-            cards.insert(oracle_id, id);
-        }
         let mut title = tx.prepare("INSERT INTO titles VALUES (?1, ?2, ?3)")?;
         let mut print = tx.prepare(
-            "INSERT INTO prints VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO prints
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         )?;
+        let mut apart = tx.prepare("INSERT INTO lang_finishes VALUES (?1, ?2, ?3, ?4)")?;
         for ((code, number), langs) in &self.rows {
             let main = langs.get("en").or_else(|| langs.get("pt"));
             let Some(main) = main.or_else(|| langs.values().next()) else {
@@ -199,10 +244,14 @@ impl Prints {
                 finishes |= row.finishes;
             }
             let mut bits = 0_i64;
-            for lang in langs.keys() {
+            for (lang, row) in langs {
                 let at = LANGS.iter().position(|known| known == lang);
                 let at = at.ok_or_else(|| IndexError::Lang(lang.clone()))?;
                 bits |= 1 << at;
+                if row.finishes != finishes {
+                    let at = i64::try_from(at).unwrap_or_default();
+                    apart.execute(params![sets.get(&**code), number, at, row.finishes])?;
+                }
             }
             // O índice de nomes só tem os destes dois idiomas.
             let shown = ["en", "pt"].iter().filter_map(|lang| langs.get(*lang));
@@ -227,6 +276,8 @@ impl Prints {
                 id("en")?,
                 id("pt")?,
                 has_token,
+                main.look,
+                main.promo,
             ])?;
         }
         Ok(())
@@ -291,6 +342,14 @@ fn digits(number: &str) -> String {
     let start = &number[..end.unwrap_or(number.len())];
     let bare = start.trim_start_matches('0');
     if bare.is_empty() { number } else { bare }.to_owned()
+}
+
+fn look_bits(look: &PrintLook) -> i64 {
+    let bits = look.frame.code() | (look.border.code() << 3);
+    i64::from(bits)
+        | (i64::from(look.is_full_art) << 6)
+        | (i64::from(look.is_showcase) << 7)
+        | (i64::from(look.is_extended) << 8)
 }
 
 fn finish_bit(finish: CardFinish) -> i64 {
