@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::deck_import::CardZone;
-use crate::decks::{DeckCard, LeftOut, group_cards};
+use crate::decks::{DeckCard, LeftOut, group_cards, line_key};
 use crate::format_rules::CopyLimit;
 
 /// O limite vale neste pedido?
@@ -222,8 +222,9 @@ pub fn fit_edits(
 /// `asked` e depois as de `current`, que são as do deck.
 ///
 /// A lista diz quanto a carta tem em cada zona: as linhas do deck na zona citada contam por ela, e
-/// as das outras zonas ficam. O que a carta já tinha no deck é dela, ainda que passe do limite. Se
-/// numa zona não coube nada, a zona fica como estava, e a conta recomeça com ela.
+/// as das outras zonas ficam. O que a carta já tinha no deck é dela, ainda que passe do limite. O que
+/// a zona já tinha e a lista mantém se reserva primeiro, começando pela linha idêntica: só o resto
+/// se reparte pela ordem da lista. Assim, a que não pede menos não perde cópia nenhuma.
 pub fn fit_list(
     rule: CopyRule<'_>,
     asked: &[DeckCard],
@@ -245,36 +246,9 @@ pub fn fit_list(
             continue;
         };
         let (new, old): (Vec<usize>, Vec<usize>) = places.iter().partition(|&&at| at < asked.len());
-        let sum = |of: &mut dyn Iterator<Item = usize>| -> u64 {
-            of.map(|at| u64::from(all[at].quantity)).sum()
-        };
-        let most = sum(&mut old.iter().copied()).max(u64::from(limit));
-        let place = |at: usize| (all[at].zone.code(), found[at]);
-        // Os lugares da lista em que nada coube.
-        let mut refused = BTreeSet::new();
-        let fitted = loop {
-            let is_cited = |at: usize| {
-                let mut same = new.iter().filter(|&&new| place(new) == place(at));
-                !refused.contains(&place(at)) && same.next().is_some()
-            };
-            let mut stays = old.iter().copied().filter(|&at| !is_cited(at));
-            let mut room = most - sum(&mut stays);
-            let mut fitted: BTreeMap<usize, u32> = BTreeMap::new();
-            for &at in new.iter().filter(|&&at| is_cited(at)) {
-                fitted.insert(at, take(&mut room, all[at].quantity));
-            }
-            let entered: BTreeSet<_> = fitted
-                .iter()
-                .filter(|(_, quantity)| **quantity > 0)
-                .map(|(&at, _)| place(at))
-                .collect();
-            let lost = fitted.keys().map(|&at| place(at));
-            let lost: Vec<_> = lost.filter(|place| !entered.contains(place)).collect();
-            if lost.is_empty() {
-                break fitted;
-            }
-            refused.extend(lost);
-        };
+        let fitted = share(limit, &all, &new, &old, |at| {
+            (all[at].zone.code(), found[at])
+        });
         let mut sums = LeftOut {
             deck_id: all[new[0]].deck_id.clone(),
             name: all[new[0]].name.clone(),
@@ -282,8 +256,7 @@ pub fn fit_list(
             left_out: 0,
             limit,
         };
-        for &at in &new {
-            let entered = fitted.get(&at).copied().unwrap_or_default();
+        for (at, entered) in fitted {
             sums.entered = sums.entered.saturating_add(entered);
             let rest = all[at].quantity - entered;
             sums.left_out = sums.left_out.saturating_add(rest);
@@ -296,6 +269,87 @@ pub fn fit_list(
     left_out.sort_by_key(|(at, _)| *at);
     let left_out = left_out.into_iter().map(|(_, left)| left);
     (quantities, left_out.collect())
+}
+
+/// Reparte entre as linhas `new` da lista as cópias de uma carta, das quais `old` são as linhas do
+/// deck. `place` diz a zona e a carta de cada linha.
+fn share<P: Ord>(
+    limit: u32,
+    all: &[&DeckCard],
+    new: &[usize],
+    old: &[usize],
+    place: impl Fn(usize) -> P,
+) -> BTreeMap<usize, u32> {
+    let count = |at: usize| u64::from(all[at].quantity);
+    let mut asked: BTreeMap<P, u64> = BTreeMap::new();
+    for &at in new {
+        *asked.entry(place(at)).or_default() += count(at);
+    }
+    let had: u64 = old.iter().map(|&at| count(at)).sum();
+    let mut free = had.max(u64::from(limit));
+    // O que cada zona citada já tinha e a lista mantém, e as cópias de cada linha dela.
+    let mut kept: BTreeMap<P, u64> = BTreeMap::new();
+    let mut lines: BTreeMap<String, u64> = BTreeMap::new();
+    for &at in old {
+        if let Some(asked) = asked.get(&place(at)) {
+            let kept = kept.entry(place(at)).or_default();
+            let more = count(at).min(asked - *kept);
+            *kept += more;
+            free -= more;
+            *lines.entry(line_key(all[at])).or_default() += count(at);
+        } else {
+            free -= count(at);
+        }
+    }
+    let mut fitted = BTreeMap::new();
+    for &at in new {
+        let mut own = 0;
+        if let (Some(kept), Some(line)) =
+            (kept.get_mut(&place(at)), lines.get_mut(&line_key(all[at])))
+        {
+            let mut room = (*kept).min(*line);
+            own = take(&mut room, all[at].quantity);
+            *kept -= u64::from(own);
+            *line -= u64::from(own);
+        }
+        fitted.insert(at, own);
+    }
+    for (&at, entered) in &mut fitted {
+        if let Some(kept) = kept.get_mut(&place(at)) {
+            *entered += take(kept, all[at].quantity - *entered);
+        }
+        *entered += take(&mut free, all[at].quantity - *entered);
+    }
+    fitted
+}
+
+/// Os lugares em `cards`, o deck como ficou, das linhas das cartas de que alguma cópia ficou de fora.
+/// `asked` são as linhas pedidas. A gravação as devolve mesmo quando não mudaram: a tela pode estar
+/// com um número velho.
+pub fn places_of_left_out(
+    cards: &[DeckCard],
+    asked: &[DeckCard],
+    left_out: &[LeftOut],
+) -> Vec<usize> {
+    if left_out.is_empty() {
+        return Vec::new();
+    }
+    let is_cut = |card: &&DeckCard| left_out.iter().any(|left| left.name == card.name);
+    let refused: Vec<_> = asked.iter().filter(is_cut).collect();
+    let keys: Vec<_> = refused
+        .iter()
+        .copied()
+        .chain(cards)
+        .map(DeckCard::key)
+        .collect();
+    let groups = group_cards(&keys);
+    let (cut, own) = groups.split_at(refused.len());
+    // A linha que viraria essa carta também: ela ficou como estava.
+    let is_asked = |at: usize| refused.iter().any(|card| card.id == cards[at].id);
+    let own = own.iter().enumerate();
+    own.filter(|(at, group)| cut.contains(group) || is_asked(*at))
+        .map(|(at, _)| at)
+        .collect()
 }
 
 /// De que carta é cada linha: as que o limite conta juntas, e as que a importação junta.

@@ -312,7 +312,8 @@ impl OpenDeck {
     /// Põe uma carta.
     pub(crate) fn add_card(self, card: NewDeckCard) -> Added {
         let adds = [(card.clone(), self.new_line())];
-        let targets = self.targets_of(&adds);
+        let targets = Arc::new(self.targets_of(&adds));
+        let lines = targets.clone();
         let added = Added {
             fate: ArcRwSignal::new(Fate::Waiting),
             total: ArcRwSignal::new(None),
@@ -324,7 +325,7 @@ impl OpenDeck {
         self.writes.push(Write {
             title: "Não consegui adicionar a carta",
             name: format!("{} · {}", card.name, self.name()),
-            targets: Arc::new(targets),
+            targets,
             mark: Mark::Saving,
             landed: Arc::new(move |before: &Deck, now: &Deck| have_landed(before, now, &wanted)),
             needs_answer: false,
@@ -341,11 +342,15 @@ impl OpenDeck {
                 let call = |store: &Rc<dyn DeckStore>| store.add_card(id.clone(), card.clone());
                 let reply = self.store.with_value(call);
                 let (total, left_out) = (total.clone(), left_out.clone());
+                let lines = lines.clone();
                 Box::pin(async move {
                     let written = reply.await?;
                     left_out.set(written.left_out.first().cloned());
-                    // Uma carta soma numa linha só.
-                    total.set(written.changed.first().map(|card| card.quantity));
+                    // Uma carta soma numa linha só. Do que não coube vêm também as outras dela.
+                    let mut changed = written.changed.iter();
+                    let line = changed.find(|card| lines.contains(&line_target(card)));
+                    let line = line.or(written.changed.first());
+                    total.set(line.map(|card| card.quantity));
                     Ok(self.settle(written, Ask::Add))
                 })
             }),

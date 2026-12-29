@@ -222,6 +222,16 @@ const CASES = {
     await t.is('quatro', `ui.text(ui.row('Sol Ring').querySelector('.card-quantity'))`, '4');
   },
 
+  async 'adicionar: outra janela encheu o deck, e a tela mostra o número novo'(open) {
+    const t = await open(MODERN);
+    await t.until('uma', `ui.row('Sol Ring')`);
+    await t.find('Sol Ring');
+    await t.set('banco-antes', 'Sol Ring:3');
+    await t.add(1);
+    await t.notice('Nem tudo entrou em "Burn", por causa do limite de cópias do formato. | Sol Ring: não entrou nenhuma, e 1 ficou de fora. O limite é 4.');
+    await t.is('quatro', `ui.text(ui.row('Sol Ring').querySelector('.card-quantity'))`, '4');
+  },
+
   async 'adicionar: terreno básico, Relentless Rats e Seven Dwarves'(open) {
     for (const deck of [MODERN, COMMANDER]) {
       const t = await open(deck);

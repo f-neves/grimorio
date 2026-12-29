@@ -41,7 +41,7 @@ use grimorio_core::{
     card_meta::Color,
     csv::CardFinish,
     deck_import::CardZone,
-    deck_limit::{CopyRule, fit_list},
+    deck_limit::{CopyRule, fit_list, places_of_left_out},
     decks::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
         DeckWritten, NewDeckCard, NewLine, Printing, PrintingChange, add_lines, edit_lines,
@@ -454,23 +454,38 @@ fn edit(
         parts += 1;
         DeckCardId(format!("{}-{parts}-{}", first.0, count(&before)))
     };
+    let asked = before.iter().filter(|card| ids.contains(&card.id));
+    let asked = asked.map(|card| {
+        let mut card = card.clone();
+        change(&mut card);
+        card
+    });
+    let asked: Vec<_> = asked.collect();
     let left_out = edit_lines(rule, &mut deck.cards, ids, change, new_id);
+    let current = places_of_left_out(&deck.cards, &asked, &left_out);
     deck.summary.card_count = count(&deck.cards);
     let is_changed = |card: &DeckCard| !before.contains(card);
     let removed = before.iter().map(|card| &card.id);
     let removed = removed.filter(|id| !is_there(&deck.cards, id));
     Ok(CardsWritten {
         over_limit: over_limit(deck.summary.format.as_deref(), &deck.cards, is_changed),
-        changed: deck
-            .cards
-            .iter()
-            .filter(|card| is_changed(card))
-            .cloned()
-            .collect(),
+        changed: with_current(&deck.cards, &current, is_changed),
         removed: removed.cloned().collect(),
         decks: vec![deck.summary.clone()],
         left_out,
     })
+}
+
+/// As linhas que mudaram e, depois delas, as atuais da carta que não coube, nestes lugares.
+fn with_current(
+    cards: &[DeckCard],
+    current: &[usize],
+    is_changed: impl Fn(&DeckCard) -> bool,
+) -> Vec<DeckCard> {
+    let changed = cards.iter().filter(|card| is_changed(card));
+    let current = current.iter().map(|at| &cards[*at]);
+    let current = current.filter(|card| !is_changed(card));
+    changed.chain(current).cloned().collect()
 }
 
 fn storage() -> Option<Object> {
@@ -636,10 +651,19 @@ impl MemoryStore {
             let places = added.places.into_iter().flatten();
             let ids: Vec<_> = places.map(|at| cards[at].id.clone()).collect();
             summary.card_count = count(cards);
-            let is_new = |card: &&DeckCard| ids.contains(&card.id);
+            let is_new = |card: &DeckCard| ids.contains(&card.id);
+            let asked = new.iter().map(|new| {
+                new.line(NewLine {
+                    id: DeckCardId(String::new()),
+                    deck_id: deck.clone(),
+                    added_at: 0,
+                })
+            });
+            let asked: Vec<_> = asked.collect();
+            let current = places_of_left_out(cards, &asked, &added.left_out);
             Ok(CardsWritten {
-                over_limit: over_limit(summary.format.as_deref(), cards, |card| is_new(&card)),
-                changed: cards.iter().filter(is_new).cloned().collect(),
+                over_limit: over_limit(summary.format.as_deref(), cards, is_new),
+                changed: with_current(cards, &current, is_new),
                 decks: vec![summary.clone()],
                 left_out: added.left_out,
                 ..CardsWritten::default()
@@ -840,16 +864,11 @@ impl DeckStore for MemoryStore {
             let is_there = |card: &DeckCard| cards.iter().any(|other| other.id == card.id);
             let removed = before.iter().filter(|card| !is_there(card));
             let removed = removed.map(|card| card.id.clone()).collect();
-            let changed: Vec<_> = cards
-                .iter()
-                .filter(|card| !before.contains(card))
-                .cloned()
-                .collect();
+            let is_changed = |card: &DeckCard| !before.contains(card);
+            let current = places_of_left_out(cards, &asked, &left_out);
             Ok(CardsWritten {
-                over_limit: over_limit(summary.format.as_deref(), cards, |card| {
-                    changed.iter().any(|other| other.id == card.id)
-                }),
-                changed,
+                over_limit: over_limit(summary.format.as_deref(), cards, is_changed),
+                changed: with_current(cards, &current, is_changed),
                 removed,
                 decks: vec![summary.clone()],
                 left_out,

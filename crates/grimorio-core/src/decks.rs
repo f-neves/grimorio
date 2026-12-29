@@ -698,13 +698,13 @@ pub struct LeftOut {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CardsWritten {
     /// Linhas novas ou alteradas, já como ficaram. Inclui as que só ganharam dados
-    /// novos da impressão.
+    /// novos da impressão e, da carta de `left_out`, todas as do deck, ainda que não tenham mudado.
     pub changed: Vec<DeckCard>,
     /// Linhas que saíram, inclusive as que se juntaram a outra.
     pub removed: Vec<DeckCardId>,
     /// Os decks dessas linhas, já com a contagem e as cores novas.
     pub decks: Vec<DeckSummary>,
-    /// Entre as cartas de `changed`, as que estão acima do limite.
+    /// Entre as cartas que mudaram, as que estão acima do limite.
     pub over_limit: Vec<OverLimit>,
     /// O que não coube, uma vez por carta, na ordem do pedido. Vazio quando tudo coube.
     #[serde(default)]
