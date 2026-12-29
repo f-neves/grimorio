@@ -12,6 +12,7 @@ use std::thread;
 use std::time::SystemTime;
 
 use grimorio_core::scan::{Limits, ScanIndex};
+use grimorio_core::storage::StoreError;
 use grimorio_frame::set_eye;
 use grimorio_store::PrintFolder;
 use serde::de::DeserializeOwned;
