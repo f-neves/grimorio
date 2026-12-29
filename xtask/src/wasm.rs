@@ -95,13 +95,13 @@ use std::path::{Path, PathBuf};
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 const MAX_BYTES: [(&str, u64); 14] = [
     ("grimorio-web-chunk", 117_000),
-    ("grimorio-web-split-data", 505_000),
+    ("grimorio-web-split-data", 501_000),
     ("grimorio-web-split-deck", 391_000),
     ("grimorio-web-split-edit", 245_000),
     ("grimorio-web-split-viewer", 39_000),
     ("grimorio-web", 852_000),
     ("page-chunk", 115_000),
-    ("page-split-data", 501_000),
+    ("page-split-data", 498_000),
     ("page-split-deck", 362_000),
     ("page-split-edit", 245_000),
     ("page-split-scan", 298_000),
@@ -120,9 +120,9 @@ const MAX_BYTES: [(&str, u64); 14] = [
 /// a pergunta, a janela que não fecha enquanto grava e o aviso do desfazer que se perdeu.
 /// E de 2.971.267 a 3.000.759 com o limite de cópias do formato, que a tela corta como o banco. Com as
 /// telas que o dizem, foi a cerca de 3.017.000, e a do site de 2.728.032 a cerca de 2.772.000.
-/// E a mais cerca de 31.500 com o índice de impressões, na página do aplicativo. Foi a 3.081.525 com a
+/// E a mais cerca de 31.500 com o índice de impressões, na página do aplicativo. Foi a 3.078.275 com a
 /// pergunta "Trocar" que conta o que cabe: a conta do limite passa a ir também no `split-data`.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_828_000), ("page", 3_144_000)];
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_828_000), ("page", 3_140_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.
