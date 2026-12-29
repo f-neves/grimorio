@@ -47,7 +47,13 @@ enum Job {
     },
     Start(Limits),
     Pause,
+    /// Larga a câmera sem dizer nada: quem ouvia já não está.
     Close,
+    /// Acaba a leitura em curso, diz por que parou, se há um porquê, e larga a câmera.
+    End {
+        why: Option<String>,
+        done: Box<dyn FnOnce() + Send>,
+    },
     /// O índice mudou: larga o que está aberto.
     Forget,
     Frame(RawFrame),
@@ -59,6 +65,11 @@ pub struct Camera {
     jobs: Sender<Job>,
     is_free: Arc<AtomicBool>,
 }
+
+/// Quanto se espera por um quadro com o leitor livre. A câmera leva perto de um segundo para abrir.
+const SILENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 8 });
+
+const SILENT: &str = "A câmera não está mandando imagem. Tente de novo.";
 
 const FELL: &str = "O leitor de cartas parou. Tente de novo.";
 
@@ -96,6 +107,13 @@ impl Camera {
         self.send(Job::Close);
     }
 
+    /// O mesmo, com a última palavra sobre a carta que estava na câmera. `done` roda depois dela.
+    pub fn end(&self, why: Option<String>, done: impl FnOnce() + Send + 'static) {
+        self.is_free.store(false, Ordering::Release);
+        let done = Box::new(done);
+        self.send(Job::End { why, done });
+    }
+
     /// O índice mudou. A câmera fecha, e a próxima abertura lê o novo.
     pub fn forget(&self) {
         self.is_free.store(false, Ordering::Release);
@@ -129,6 +147,10 @@ struct Visit {
     /// Vazio em pausa.
     limits: Option<Limits>,
     clock: Clock,
+    /// Quando chegou o último quadro, ou quando se começou a esperar por um.
+    heard_from: Instant,
+    /// A leitura em curso, e quando o primeiro quadro dela chegou.
+    began: Option<(u64, Instant)>,
 }
 
 /// O tempo de leitura. Em pausa ele não anda: senão a carta que estava na câmera perderia o prazo.
@@ -172,6 +194,9 @@ fn attend<S: Sight>(
         if matches!(job, Err(RecvTimeoutError::Disconnected)) {
             return;
         }
+        // No relógio, um quadro pode ter entrado na fila no meio: dizer que o leitor está livre poria outro
+        // atrás dele, e dali em diante se leria sempre um quadro velho.
+        let is_aside = matches!(job, Err(RecvTimeoutError::Timeout));
         // Pânico no meio de um quadro não pode calar a câmera.
         let work = AssertUnwindSafe(|| step(job.ok(), &mut visit, &mut tools, load));
         let done = catch_unwind(work).unwrap_or_else(|_| Err(FELL.to_owned()));
@@ -182,7 +207,9 @@ fn attend<S: Sight>(
             }
         }
         let is_reading = visit.as_ref().is_some_and(|own| own.limits.is_some());
-        is_free.store(is_reading, Ordering::Release);
+        if !is_aside || !is_reading {
+            is_free.store(is_reading, Ordering::Release);
+        }
     }
 }
 
@@ -201,11 +228,25 @@ fn step<S: Sight>(
             }
         }
         Some(Job::Close) => *visit = None,
+        Some(Job::End { why, done }) => {
+            if let Some(mut visit) = visit.take() {
+                if let Some((_, index)) = tools {
+                    // Sem o índice, a carta sai sem a pergunta. Fechar não falha.
+                    let news = visit.teller.leave(&**index).unwrap_or_default();
+                    visit.tell(news, None);
+                }
+                if let Some(why) = why {
+                    (visit.tell)(Heard::Stopped(why));
+                }
+            }
+            done();
+        }
         Some(Job::Forget) => (*visit, *tools) = (None, None),
         Some(Job::Start(limits)) => {
             if let Some(visit) = visit {
                 visit.limits = Some(limits);
                 visit.clock.run();
+                visit.heard_from = Instant::now();
             }
         }
         Some(Job::Pause) => {
@@ -220,8 +261,12 @@ fn step<S: Sight>(
             }
         }
         None => {
-            if let (Some(visit), Some((_, index))) = (visit, tools) {
-                visit.tick(&**index)?;
+            if let (Some(own), Some((_, index))) = (visit.as_mut(), tools) {
+                own.tick(&**index)?;
+                if own.heard_from.elapsed() > SILENCE {
+                    (own.tell)(Heard::Stopped(SILENT.to_owned()));
+                    *visit = None;
+                }
             }
         }
     }
@@ -237,6 +282,8 @@ impl Visit {
             teller: Teller::default(),
             limits: None,
             clock: Clock::default(),
+            heard_from: Instant::now(),
+            began: None,
         }
     }
 
@@ -251,10 +298,14 @@ impl Visit {
             return Ok(());
         };
         let whole = Instant::now();
+        let arrived = whole.checked_sub(frame.copying).unwrap_or(whole);
         let at_ms = self.clock.ms();
         let mut measure = Measure::default();
-        let Some((shot, kept)) = sight.see(frame, &mut measure)? else {
-            return Ok(());
+        let seen = sight.see(frame, &mut measure)?;
+        self.heard_from = Instant::now();
+        let Some((shot, kept)) = seen else {
+            // Uma fila só destes não pode calar o prazo.
+            return self.tick(index);
         };
         let start = Instant::now();
         let shot = Shot { at_ms, ..shot };
@@ -263,14 +314,14 @@ impl Visit {
         let reading = step.reading;
         let news = self.teller.step(step, index).map_err(|_| INDEX_FAILED)?;
         measure.decide = ms(start);
-        self.tell(news);
+        self.tell(news, Some(arrived));
         // Só depois da resposta: a maioria das cartas não espera por esta linha.
         if let Some(reading) = self.session.wants_maker() {
             let start = Instant::now();
             if let Some(line) = sight.maker(&kept)? {
                 let proxy = self.session.push_maker(reading, &line);
                 let news = self.teller.proxy(proxy);
-                self.tell(news);
+                self.tell(news, None);
             }
             measure.maker = Some(ms(start));
         }
@@ -295,14 +346,36 @@ impl Visit {
         let late = self.session.answer_late(now, index, limits);
         if let Some(decision) = late.map_err(|_| INDEX_FAILED)? {
             let news = self.teller.decided(decision);
-            self.tell(news);
+            self.tell(news, None);
         }
         Ok(())
     }
 
-    fn tell(&self, news: impl IntoIterator<Item = News>) {
+    /// `arrived` é a hora do quadro que trouxe a notícia.
+    fn tell(&mut self, news: impl IntoIterator<Item = News>, arrived: Option<Instant>) {
+        let news: Vec<News> = news.into_iter().collect();
+        let gone = news.iter().find_map(|one| match one {
+            News::Gone { reading } => Some(*reading),
+            _ => None,
+        });
         for one in news {
+            let mut answered = None;
+            match one {
+                News::Unbroken { reading, .. } => self.began = arrived.map(|at| (reading, at)),
+                // A pergunta de quem saiu antes da resposta não é tempo de resposta.
+                News::Decision { reading, .. } if gone != Some(reading) => {
+                    answered = Some(reading);
+                }
+                _ => {}
+            }
             (self.tell)(heard(one));
+            let began = self.began.filter(|(own, _)| Some(*own) == answered);
+            if let Some((reading, began)) = began.filter(|_| self.is_measuring) {
+                (self.tell)(Heard::Took {
+                    reading: number(reading),
+                    time: ms(began),
+                });
+            }
         }
     }
 }
@@ -417,11 +490,12 @@ mod tests {
         fn see(&mut self, frame: &RawFrame, _: &mut Measure) -> Fallible<Option<(Shot, ())>> {
             match frame.width {
                 2 => return Ok(None),
+                5 => thread::sleep(Duration::from_millis(100)),
                 3 => return Err("quebrou".to_owned()),
                 4 => panic!("caiu"),
                 _ => {}
             }
-            let has_card = frame.width == 1;
+            let has_card = [1, 5].contains(&frame.width);
             let line = TextLine {
                 text: "Xyzzy Qwfp".to_owned(),
                 area: [0.1, 0.05, 0.6, 0.09],
@@ -463,6 +537,7 @@ mod tests {
                 Heard::Decision { reading, .. } => format!("{reading} resposta"),
                 Heard::Gone { reading } => format!("{reading} saiu"),
                 Heard::Measure(_) => "medida".to_owned(),
+                Heard::Took { reading, time } if time >= 150.0 => format!("{reading} levou"),
                 other => format!("{other:?}"),
             };
             if let Ok(mut log) = heard.lock() {
@@ -593,6 +668,59 @@ mod tests {
         show(&camera, 1);
         assert!(wait(|| said(&log) == ["1 começou"]));
         assert_eq!(loads.load(Ordering::Relaxed), 4, "as redes abrem de novo");
+    }
+
+    #[test]
+    fn bad_frames_do_not_hold_the_deadline() {
+        let (camera, _) = ready();
+        let log = open(&camera, false);
+        camera.read(limits(300));
+        show(&camera, 1);
+        assert!(wait(|| said(&log) == ["1 começou"]));
+        let start = Instant::now();
+        while said(&log).len() < 2 && start.elapsed() < Duration::from_millis(900) {
+            if camera.is_free() {
+                show(&camera, 2);
+            }
+        }
+        assert_eq!(said(&log), ["1 começou", "1 resposta"]);
+    }
+
+    #[test]
+    fn the_time_of_a_card_counts_from_the_arrival_of_its_first_frame() {
+        let (camera, _) = ready();
+        let log = open(&camera, true);
+        camera.read(limits(150));
+        show(&camera, 5);
+        let wanted = ["1 começou", "medida", "1 resposta", "1 levou"];
+        assert!(wait(|| said(&log) == wanted), "{:?}", said(&log));
+    }
+
+    #[test]
+    fn ending_gives_the_last_word_before_the_answer() {
+        let (camera, _) = ready();
+        let log = open(&camera, false);
+        camera.read(limits(60_000));
+        show(&camera, 1);
+        assert!(wait(|| said(&log) == ["1 começou"]));
+        let ended = Arc::clone(&log);
+        camera.end(Some("fim".to_owned()), move || {
+            if let Ok(mut log) = ended.lock() {
+                log.push("fechou".to_owned());
+            }
+        });
+        assert!(wait(|| said(&log).len() == 4));
+        assert_eq!(said(&log), ["1 começou", "1 saiu", "parou: fim", "fechou"]);
+        assert!(!camera.is_free());
+    }
+
+    #[test]
+    fn a_camera_without_frames_says_so() {
+        let (camera, _) = ready();
+        let log = open(&camera, false);
+        camera.read(limits(60_000));
+        assert!(wait(|| said(&log) == [format!("parou: {SILENT}")]));
+        assert!(!camera.is_free());
     }
 
     #[test]

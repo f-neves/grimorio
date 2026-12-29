@@ -9,6 +9,8 @@ object FrameLink {
 
   /** Só a thread dos quadros chama. Devolve se o leitor recebeu: ocupado, ele larga o quadro. */
   fun send(image: ImageProxy): Boolean {
+    // Antes da cópia, que a cada quadro largado só esquentaria o aparelho.
+    if (!isFree()) return false
     val start = System.nanoTime()
     sizes[0] = image.width
     sizes[1] = image.height
@@ -26,7 +28,10 @@ object FrameLink {
     return push(sizes, planes[0], planes[1], planes[2])
   }
 
-  /** O nome e a ordem são os que o Rust exporta. */
+  /** Os nomes e a ordem são os que o Rust exporta. */
+  @JvmStatic
+  private external fun isFree(): Boolean
+
   @JvmStatic
   private external fun push(sizes: IntArray, light: ByteArray, blue: ByteArray, red: ByteArray): Boolean
 }
