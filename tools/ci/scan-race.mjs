@@ -397,7 +397,7 @@ async function race(browser, origin, seed) {
   };
 
   /** Uma carta passa. A decisão pode vir depois da saída, ou de outras. */
-  const pass = async ({ repeat = 0.6, clear = false, star = false, early = false, doubt = false, blank = false, glimpse = false, lang: spoken, set: fixed } = {}) => {
+  const pass = async ({ repeat = 0.6, clear = false, star = false, early = false, doubt = false, blank = false, glimpse = false, held = false, lang: spoken, set: fixed } = {}) => {
     last += 1;
     const no = base + last;
     const old = cards.get(no - 1);
@@ -430,6 +430,15 @@ async function race(browser, origin, seed) {
       const desde = Math.max(1, last - Math.floor(roll() * 4));
       read.from = base + desde;
       events.push({ leu: last, desde });
+    }
+    if (held) {
+      // Ainda nem o nome é certo, e a próxima já passa.
+      Object.assign(read, { isNamed: false, from: undefined, isLate: true, late: { keys, isVague } });
+      late.push({ leu: last, decisao: said });
+      log.push(`lê ${no}: ${name}, por decidir`);
+      read.strips = [await t.run(`texto('.scan-strip')`)].filter(Boolean);
+      await t.read({ leu: last, decisao: { ...said, is_final: false } });
+      return;
     }
     if (glimpse) {
       // Só uma resposta que ainda podia mudar, e a carta sai.
@@ -631,13 +640,22 @@ async function race(browser, origin, seed) {
     async () => {
       await reload();
       if (!(await clear()).running) return;
+      const start = last;
       const first = cards.get(base + last);
       for (let turn = 0; turn < 2 && (await look()).running; turn += 1) {
-        await pass({ clear: true, set: one(CARDS.filter(([name]) => name !== first.name)) });
+        const set = one(CARDS.filter(([name]) => name !== first.name));
+        await pass({ clear: true, set });
         await settle();
+        // A do meio também pode se ler duas vezes.
+        if (chance(0.5) && (await look()).running) {
+          await pass({ clear: true, set });
+          await sleep(100);
+          await press('É a mesma');
+        }
+        if (!(await look()).running) return;
         last += 1;
         const no = base + last;
-        const desde = last - 2;
+        const desde = start;
         cards.set(no, { ...first, keys: [first.key], from: base + desde, strips: [await t.run(`texto('.scan-strip')`)].filter(Boolean) });
         log.push(`lê ${no}: a volta da ${base + desde}`);
         const lang = first.lang && { lang: first.lang, is_known: true };
@@ -675,6 +693,54 @@ async function race(browser, origin, seed) {
       await answerLate(late.length - 1);
       await sleep(100);
       for (let turn = 0; turn < 3 && (await press('É a mesma')).asking; turn += 1);
+    },
+    /** A que se deu como a mesma, e a edição da primeira chega depois, ou se corrige. */
+    async () => {
+      await calm();
+      if (!(await clear()).running) return;
+      const [first, other] = chance(0.5) ? [CARDS[0], CARDS[1]] : [CARDS[1], CARDS[0]];
+      const isEarly = chance(0.5);
+      await pass(isEarly ? { early: true, clear: true, set: first } : { clear: true, set: first });
+      await pass({ clear: true, set: isEarly && chance(0.7) ? other : first });
+      await sleep(100);
+      // A pergunta da edição da primeira vem antes.
+      if (isEarly) await press('Depois');
+      await press('É a mesma');
+      if (isEarly && late.length) await answerLate(late.length - 1);
+      if (!isEarly) {
+        await sleep(SETTLED);
+        await touch(`document.querySelector('.scan-count')`);
+        await sleep(SETTLED);
+        // A da outra não tem "Corrigir": o primeiro que há é o desta.
+        await touch(`[...document.querySelectorAll('.scan-line button')].find((one) => one.textContent === 'Corrigir')`);
+        await sleep(SETTLED);
+        if (await t.run(`!!botao('Voltar', '.scan-question button')`)) await touch(`document.querySelectorAll('.scan-option')[${chance(0.5) ? 0 : 1}]`);
+        await sleep(100);
+      }
+      await calm();
+      check(await look());
+      await settle();
+      await calm();
+      check(await look());
+    },
+    /** A outra não chega ao banco, e o número dela passa para a carta seguinte. */
+    async () => {
+      await reload();
+      if (!(await clear()).running) return;
+      await pass({ held: true, clear: true, set: CARDS[0], lang: null });
+      await calm();
+      await fail('keep', 'Interrupted', '');
+      await pass({ clear: true, set: CARDS[0], lang: null });
+      await sleep(100);
+      await answerLate(late.length - 1);
+      await sleep(100);
+      await press('É outra: somar 1');
+      await reload();
+      await press('Iniciar');
+      if (!(await look()).running) return;
+      await pass({ clear: true, set: CARDS[0], lang: null });
+      await calm();
+      check(await look());
     },
     /** As edições abertas enquanto a decisão chega, e a carta passa de novo. */
     async () => {

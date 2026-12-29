@@ -2043,14 +2043,10 @@ fn the_question_tells_how_many_copies_leave() {
 #[test]
 fn an_answer_is_for_the_copies_and_the_cards_that_were_seen() {
     // 053, 6: outra janela pôs três cópias, e a resposta do banco chega com a pergunta aberta.
-    let begun = || {
-        let mut batch = opened();
-        batch.decide(1, enter("Raposa", "149"));
-        batch.decide(2, enter("Raposa", "146"));
-        save_all(&mut batch);
-        batch
-    };
-    let mut batch = begun();
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "149"));
+    batch.decide(2, enter("Raposa", "146"));
+    save_all(&mut batch);
     batch.add_one(2);
     let sent = batch.next_write(2).expect("a soma");
     correct(&mut batch, 1, "Raposa", "146");
@@ -2066,13 +2062,13 @@ fn an_answer_is_for_the_copies_and_the_cards_that_were_seen() {
     batch.count_copies(&seen, 0);
     assert_eq!((same(&batch, 2), copies(&batch)), (None, 4));
     // Nem se a outra já não é a carta que se via.
-    let mut batch = begun();
-    correct(&mut batch, 1, "Raposa", "146");
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    batch.decide(2, enter("Raposa", "146"));
     let seen = batch.copies_asked(2).expect("a pergunta").seen;
     correct(&mut batch, 1, "Raposa", "149");
-    correct(&mut batch, 1, "Coruja", "12");
     batch.count_copies(&seen, 0);
-    assert_eq!(same(&batch, 2), None);
+    assert_eq!((same(&batch, 2), repeats(&batch, 2)), (None, Some(1)));
 }
 
 #[test]
