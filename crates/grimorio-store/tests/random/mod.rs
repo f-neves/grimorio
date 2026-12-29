@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
+use grimorio_core::deck_limit::{CopyRule, fit_list};
 use grimorio_core::decks::{
-    CardsWritten, DeckCard, DeckCardId, DeckId, NewDeckCard, NewLine, NewPrinting, Printing,
-    PrintingChange, add_line, edit_lines, over_limit,
+    CardsWritten, DeckCard, DeckCardId, DeckId, LeftOut, NewDeckCard, NewLine, NewPrinting,
+    Printing, PrintingChange, add_line, add_lines, edit_lines, group_cards, line_key, over_limit,
 };
 use grimorio_core::text::normalize_name;
 use grimorio_store::Store;
@@ -440,7 +441,7 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
         0 | 1 => {
             let new = dice.card(true, true);
             *lines = added(&previewed, &new);
-            assert!(preview(None, &mut previewed, &new));
+            assert!(preview(CopyRule::Ignored, &mut previewed, &new));
             let written = store.add_card(deck, &new);
             assert_added(store, deck, &previewed);
             written
@@ -451,7 +452,7 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
                 let key = Row::of(card).key;
                 enter((zone.code(), key.1, key.2, key.3), card.quantity);
             }
-            edit_lines(&mut previewed, &ids, |card| card.zone = zone);
+            edit(&mut previewed, &ids, |card| card.zone = zone);
             let written = store.move_cards(&ids, zone);
             assert_previewed(store, deck, &previewed);
             written
@@ -462,7 +463,7 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
                 let key = Row::of(card).key;
                 enter((key.0, key.1, key.2, proxy), card.quantity);
             }
-            edit_lines(&mut previewed, &ids, |card| card.proxy = proxy);
+            edit(&mut previewed, &ids, |card| card.proxy = proxy);
             let written = store.set_cards_proxy(&ids, proxy);
             assert_previewed(store, deck, &previewed);
             written
@@ -520,6 +521,14 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
         }
     }
     .unwrap()
+}
+
+/// A mudança num deck sem limite.
+fn edit(cards: &mut Vec<DeckCard>, ids: &[DeckCardId], change: impl Fn(&mut DeckCard)) {
+    let left_out = edit_lines(CopyRule::Ignored, cards, ids, change, || {
+        DeckCardId(String::new())
+    });
+    assert_eq!(left_out, []);
 }
 
 /// O deck depois de somar uma carta, pela regra escrita à parte.
@@ -604,13 +613,13 @@ fn added(before: &[DeckCard], new: &NewDeckCard) -> Model {
 }
 
 /// Soma a carta nas linhas que a tela mostra. Diz se coube.
-fn preview(format: Option<&str>, cards: &mut Vec<DeckCard>, new: &NewDeckCard) -> bool {
+fn preview(rule: CopyRule<'_>, cards: &mut Vec<DeckCard>, new: &NewDeckCard) -> bool {
     let line = NewLine {
         id: DeckCardId(String::new()),
         deck_id: DeckId(String::new()),
         added_at: 0,
     };
-    add_line(format, cards, new, line).is_some()
+    add_line(rule, cards, new, line).is_some()
 }
 
 /// O deck ficou como a tela mostrou. O id e a hora das novas são do banco.
@@ -794,7 +803,7 @@ pub(crate) fn add_lists() {
             let had = previewed.len();
             let written = one.add_cards(&deck, &list).unwrap();
             for new in &list {
-                let has_entered = preview(format, &mut previewed, new);
+                let has_entered = preview(CopyRule::Format(format), &mut previewed, new);
                 assert!(has_entered || format.is_some(), "{at}");
             }
             assert_added(&one, &deck, &previewed);
@@ -853,6 +862,49 @@ pub(crate) fn add_lists() {
     assert!(joined > 200 && left > 200, "{joined} {left}");
 }
 
+/// Quantas cópias de cada carta em cada zona.
+fn in_zones(cards: &[DeckCard]) -> BTreeMap<(&'static str, String), u32> {
+    let mut all = BTreeMap::new();
+    for card in cards {
+        let key = (card.zone.code(), card.oracle_id.clone().unwrap());
+        *all.entry(key).or_default() += card.quantity;
+    }
+    all
+}
+
+/// O deck depois da lista, só com as contas de cada zona: a que a lista cita e em que algo coube fica
+/// com o que coube, e as outras ficam como estavam.
+fn imported(
+    rule: CopyRule<'_>,
+    cards: &mut Vec<DeckCard>,
+    list: &[NewDeckCard],
+    line: impl Fn() -> NewLine,
+) -> Vec<LeftOut> {
+    let asked: Vec<_> = list.iter().map(|card| card.line(line())).collect();
+    let keys: Vec<_> = asked.iter().chain(&*cards).map(DeckCard::key).collect();
+    let (quantities, left_out) = fit_list(rule, &asked, cards, &group_cards(&keys));
+    let entered = asked.into_iter().zip(quantities);
+    let entered = entered.map(|(card, quantity)| DeckCard { quantity, ..card });
+    let entered: Vec<_> = entered.filter(|card| card.quantity > 0).collect();
+    let place = |card: &DeckCard| (card.zone, card.oracle_id.clone());
+    cards.retain(|card| entered.iter().all(|other| place(other) != place(card)));
+    cards.extend(entered);
+    left_out
+}
+
+/// As linhas em ordem. O id e a hora das novas são do banco.
+fn as_shown(cards: &[DeckCard], known: &BTreeSet<&DeckCardId>) -> BTreeMap<String, DeckCard> {
+    let cards = cards.iter().map(|card| {
+        let mut card = card.clone();
+        if !known.contains(&card.id) {
+            card.id = DeckCardId(String::new());
+            card.added_at = 0;
+        }
+        (line_key(&card), card)
+    });
+    cards.collect()
+}
+
 /// Nenhuma gravação passa do limite, seja qual for a porta. Só cartas com edição: a que só tem nome
 /// pode ser de duas, e passa a ser da outra quando uma sai do deck.
 pub(crate) fn within_the_limit() {
@@ -875,32 +927,76 @@ pub(crate) fn within_the_limit() {
             let picked: Vec<_> = cards.iter().filter(|_| dice.one_in(2)).collect();
             let ids: Vec<_> = picked.iter().map(|card| card.id.clone()).collect();
             let door = usize::try_from(dice.roll(5)).unwrap();
+            let change = |card: &&DeckCard| {
+                let (name, others) = dice.pick(&CARDS);
+                PrintingChange {
+                    card: card.id.clone(),
+                    printing: dice.edition(name, others).printing.unwrap().into_printing(),
+                    name: Some(name.to_owned()),
+                    finish: None,
+                }
+            };
+            let changes: Vec<_> = picked.iter().map(change).collect();
+            // O mesmo pedido, só com o núcleo.
+            let (mut shown, rule) = (cards.clone(), CopyRule::Format(Some(format)));
+            let zone = dice.pick(&[CardZone::Main, CardZone::Maybe]);
+            let quantity = 1 + u32::try_from(dice.roll(6)).unwrap();
+            let new_id = || DeckCardId(String::new());
+            let line = || NewLine {
+                id: new_id(),
+                deck_id: deck.clone(),
+                added_at: 0,
+            };
+            let expected = match door {
+                0 => {
+                    let new = list.iter().map(|card| (card, line()));
+                    add_lines(rule, &mut shown, new).unwrap().left_out
+                }
+                1 => imported(rule, &mut shown, &list, line),
+                3 => {
+                    let change = |card: &mut DeckCard| {
+                        let mut all = changes.iter();
+                        let change = all.find(|change| change.card == card.id).unwrap();
+                        card.name.clone_from(change.name.as_ref().unwrap());
+                        card.oracle_id = Some(change.printing.oracle_id.clone());
+                        card.printing_id = Some(change.printing.id.clone());
+                        card.printing = Some(change.printing.clone());
+                    };
+                    edit_lines(rule, &mut shown, &ids, change, new_id)
+                }
+                2 => edit_lines(rule, &mut shown, &ids, |card| card.zone = zone, new_id),
+                _ => {
+                    let ids = &ids[..ids.len().min(1)];
+                    let change = |card: &mut DeckCard| card.quantity = quantity;
+                    edit_lines(rule, &mut shown, ids, change, new_id)
+                }
+            };
             let written = match door {
                 0 => store.add_cards(&deck, &list),
                 1 => store.replace_cards(&deck, &list),
-                2 => store.move_cards(&ids, dice.pick(&[CardZone::Main, CardZone::Maybe])),
-                3 => {
-                    let change = |card: &&DeckCard| {
-                        let (name, others) = dice.pick(&CARDS);
-                        PrintingChange {
-                            card: card.id.clone(),
-                            printing: dice.edition(name, others).printing.unwrap().into_printing(),
-                            name: Some(name.to_owned()),
-                            finish: None,
-                        }
-                    };
-                    store.set_card_printings(&picked.iter().map(change).collect::<Vec<_>>())
-                }
+                2 => store.move_cards(&ids, zone),
+                3 => store.set_card_printings(&changes),
                 _ => match ids.first() {
-                    Some(id) => {
-                        store.set_card_quantity(id, 1 + u32::try_from(dice.roll(6)).unwrap())
-                    }
+                    Some(id) => store.set_card_quantity(id, quantity),
                     None => continue,
                 },
             };
             let written = written.unwrap();
             left[door] += written.left_out.len();
             let now = store.read_deck(&deck).unwrap();
+            let at = format!("semente {seed}, passo {step}, porta {door}");
+            assert_eq!(written.left_out, expected, "{at}");
+            if door == 1 {
+                // A importação escolhe a edição e a linha: o núcleo diz quantas em cada zona.
+                assert_eq!(in_zones(&now.cards), in_zones(&shown), "{at}");
+            } else {
+                let known: BTreeSet<_> = cards.iter().map(|card| &card.id).collect();
+                assert_eq!(
+                    as_shown(&now.cards, &known),
+                    as_shown(&shown, &known),
+                    "{at}"
+                );
+            }
             let over = over_limit(Some(format), &now.cards, |_| true);
             assert_eq!(over, [], "semente {seed}, passo {step}, porta {door}");
             assert!(

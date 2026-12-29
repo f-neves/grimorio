@@ -9,9 +9,10 @@ mod common;
 
 use common::{File, battery, card, pending, printing};
 use grimorio_core::deck_import::CardZone;
+use grimorio_core::deck_limit::{CopyRule, room_for};
 use grimorio_core::decks::{
     CardsWritten, DeckCardId, DeckChange, DeckId, NewDeckCard, NewPrinting, Printing,
-    PrintingChange, room_for,
+    PrintingChange,
 };
 use grimorio_core::format_rules::CopyLimit;
 use grimorio_core::tags::{TagEdit, TagKey};
@@ -395,9 +396,12 @@ fn the_screen_knows_before(file: &File) {
         (opt("a"), 0),
     ] {
         let cards = store.read_deck(&deck).unwrap().cards;
-        let found = room_for(Some("modern"), &cards, &line(&new));
+        let found = room_for(CopyRule::Format(Some("modern")), &cards, &line(&new));
         assert_eq!(found, CopyLimit::AtMost(room));
-        assert_eq!(room_for(None, &cards, &line(&new)), CopyLimit::Unlimited);
+        assert_eq!(
+            room_for(CopyRule::Format(None), &cards, &line(&new)),
+            CopyLimit::Unlimited
+        );
         let written = store.add_card(&deck, &new).unwrap();
         assert_eq!(written.left_out.is_empty(), room > 0);
     }

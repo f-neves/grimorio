@@ -1,6 +1,6 @@
 //! Quantas cópias da mesma carta um deck aceita, conforme o formato.
 //!
-//! A gravação no deck cumpre o limite: ver `decks::room_for`.
+//! A gravação no deck cumpre o limite: ver `deck_limit`.
 
 use crate::card_meta::is_singleton_format;
 use crate::text::{fold_accents, has_word};

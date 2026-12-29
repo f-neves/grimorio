@@ -24,6 +24,7 @@ Regras sem entrada nem saída, conferidas com as referências gravadas do TypeSc
 | `storage` | `StoreError`, `Reply` e o estado do banco (`StoreStatus`, `StoreAccess`), comuns às interfaces de banco |
 | `deck_stats` | `deck_stats`: do deck principal, terrenos, cópias com terreno só no verso (`back_lands`, fora de `lands` e dentro da curva), custo médio, curva de mana, cópias por tipo e quantas ficaram fora da curva por falta de dados; `mana_column`: a coluna da curva de uma carta, para o filtro por custo |
 | `collection` | `CollectionStore`, a interface para ver e mudar a coleção; `CollectionImport`, a das listas e arquivos que entram nela; `CollectionUse`, a do cruzamento dela com os decks; e os tipos que as três recebem e devolvem; `deck_totals`, o total da seção dos decks |
+| `deck_limit` | o corte do limite de cópias: `fit_edits`, `fit_list` e `room_for`, com a `CopyRule` |
 | `decks` | `DeckStore`, a interface dos decks, com os tipos que ela recebe e devolve; `over_limit`, a conta do limite de cópias |
 | `search` | `CardSearch`, a busca de cartas; `KnownCards`, o que o aparelho já viu; `CardIndex`, o índice de nomes |
 
@@ -63,7 +64,8 @@ Uma interface por área, só com casos de uso. A tela guarda um `Rc<dyn DeckStor
   - `move_cards`, ao sair do maybeboard: vai o que cabe, e o resto fica na linha de lá, que se divide. Entre as outras zonas nada se corta.
   - `set_printings`: outra edição da mesma carta sempre vale, e a pendente que se identifica também. A linha que vira outra carta, e não cabe, fica como estava, inteira.
   - `update` nunca recusa um formato. Restaurar backup e trazer da conta não passam pela regra. `over_limit` diz as cartas que ficaram acima por esses caminhos.
-  - `room_for(formato, cartas do deck, carta)` diz quantas cópias ainda cabem, pela mesma conta: a tela apaga o "+" por ela.
+  - A conta é uma só, no módulo `deck_limit`, para o banco, a tela e o banco de mentira. `add_lines` e `edit_lines` cortam o mesmo que a gravação e devolvem os mesmos `LeftOut`. As duas pedem uma `CopyRule`: `Format`, com o formato do deck, ou `Ignored`, em tirar, marcar proxy e etiquetar. Deck sem formato é `Format(None)`, e a carta que tem limite próprio continua com ele.
+  - `room_for(regra, cartas do deck, carta)` diz quantas cópias ainda cabem: a tela apaga o "+" por ela.
 - Linhas só se juntam quando ficam idênticas (ADR 0007). As etiquetas postas à mão se somam; se um lado usa a automática e o outro está sem nenhuma, fica a automática. Quando duas linhas do deck se juntam, a quantidade para em 4 294 967 295.
 - A mesma carta, na lista e no limite de cópias, é a de mesma impressão ou mesmo `oracle_id`. A linha sem edição procura a carta pelo nome: primeiro o inteiro (exibido, inglês ou impresso), depois uma das faces. Se o nome serve a duas cartas, ela fica à parte, como pendente, só com as de mesmo nome. O limite de cópias olha só as linhas do deck; a importação, também as impressões guardadas. O nome nunca junta duas cartas conhecidas.
 - Impressão sem `id` ou sem `oracle_id` é recusada com `StoreError::Invalid`.

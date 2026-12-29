@@ -7,6 +7,7 @@ use futures_channel::oneshot;
 use grimorio_core::{
     csv::CardFinish,
     deck_import::CardZone,
+    deck_limit::CopyRule,
     decks::{
         CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckStore, DeckSummary,
         DeckWritten, NewDeckCard, NewLine, PrintingChange, add_line,
@@ -115,8 +116,8 @@ impl DeckStore for Bank {
                 deck_id: deck.summary.id.clone(),
                 added_at: 0,
             };
-            let changed =
-                add_line(None, &mut deck.cards, &new, line).map(|at| deck.cards[at].clone());
+            let changed = add_line(CopyRule::Ignored, &mut deck.cards, &new, line)
+                .map(|at| deck.cards[at].clone());
             written(deck, changed.into_iter().collect(), Vec::new())
         })
     }
@@ -130,7 +131,7 @@ impl DeckStore for Bank {
                     deck_id: deck.summary.id.clone(),
                     added_at: 0,
                 };
-                let _ = add_line(None, &mut deck.cards, new, line);
+                let _ = add_line(CopyRule::Ignored, &mut deck.cards, new, line);
             }
             let copies = deck.cards.iter().map(|card| u64::from(card.quantity));
             deck.summary.card_count = copies.sum();
