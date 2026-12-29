@@ -16,7 +16,8 @@
 //!   índice, `printings` e `prints`;
 //! - `local-excluido`: `azul` ou `caixa`, o local que não existe mais;
 //! - `banco-linha`: `mexida` ou `sumiu`, o que o banco acha da linha da coleção ao tirar cópias ou
-//!   corrigir;
+//!   corrigir, e se a leva aberta já diz que a linha sumiu;
+//! - `leva-ilegivel`: `sim`, o banco não lê a leva aberta, até alguém a fechar;
 //! - `leitor-ensaio`: `sim`, a leva é um ensaio.
 //!
 //! E escreve nele, para o roteiro conferir:
@@ -63,6 +64,7 @@ const SENT: &str = "banco-a-caminho";
 const REFUSED: &str = "banco-recusou";
 const OPENING: &str = "banco-abrindo";
 const ENDING: &str = "banco-terminando";
+const UNREADABLE: &str = "leva-ilegivel";
 
 pub(super) fn stores(access: Rc<MemoryAccess>, cards: LoadCards) -> ScanStores {
     // O que estava a caminho morreu com a página de antes.
@@ -306,7 +308,12 @@ fn noted<T: 'static>(key: &'static str, answer: Reply<T>) -> Reply<T> {
 impl BatchStore for MemoryBatches {
     fn open(&self) -> Reply<Option<BatchRead>> {
         let answer = self.reply("open_batch", || {
+            legible()?;
             Ok(kept().map(|mut read| {
+                if self::read("banco-linha").as_deref() == Some("sumiu") {
+                    let cards = read.cards.iter().filter(|card| card.copies > 0);
+                    read.gone = cards.map(|card| card.no).collect();
+                }
                 read.batch.is_place_lost = is_lost(read.batch.defaults.location.as_ref());
                 read
             }))
@@ -316,6 +323,7 @@ impl BatchStore for MemoryBatches {
 
     fn start(&self, id: BatchId, defaults: BatchDefaults) -> Reply<BatchStarted> {
         let answer = self.reply("start_batch", move || {
+            legible()?;
             if let Some(read) = kept() {
                 let is_other = read.batch.id != id;
                 return Ok(BatchStarted { read, is_other });
@@ -344,6 +352,7 @@ impl BatchStore for MemoryBatches {
 
     fn set_defaults(&self, id: BatchId, defaults: BatchDefaults) -> Reply<Batch> {
         self.reply("set_defaults", move || {
+            legible()?;
             let read = kept().filter(|read| read.batch.id == id);
             let closed = || StoreError::Invalid("a leva está fechada".into());
             let mut read = read.ok_or_else(closed)?;
@@ -378,7 +387,9 @@ impl BatchStore for MemoryBatches {
             if kept().is_some_and(|read| read.batch.id == id)
                 && let Some(storage) = storage()
             {
-                let _ = Reflect::delete_property(&storage, &KEPT.into());
+                for key in [KEPT, UNREADABLE] {
+                    let _ = Reflect::delete_property(&storage, &key.into());
+                }
             }
             Ok(1)
         });
@@ -412,6 +423,14 @@ fn is_lost(place: Option<&LocationId>) -> bool {
 
 fn kept() -> Option<BatchRead> {
     from_str(&read(KEPT)?).ok()
+}
+
+/// O erro da leva aberta que não se lê, se é o caso.
+fn legible() -> Result<(), StoreError> {
+    let bad = kept().filter(|_| read(UNREADABLE).is_some());
+    bad.map_or(Ok(()), |read| {
+        Err(StoreError::UnreadableBatch(read.batch.id))
+    })
 }
 
 fn save(batch: &BatchRead) {
@@ -482,15 +501,17 @@ fn refuse(old: &BatchCard, ask: &BatchAsk) -> Option<Kept> {
 /// As respostas do banco de verdade, na mesma ordem.
 fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
     check(&ask)?;
+    legible()?;
     // Corrigir a de uma leva terminada o banco aceita, mas esta tela não chega a pedir.
     let Some(mut read) = kept().filter(|read| read.batch.id == *id) else {
         return Ok(Kept::Closed);
     };
     let at = read.cards.binary_search_by_key(&ask.no, |card| card.no);
     let old = at.ok().map(|at| read.cards[at].clone());
-    let done = |card: BatchCard| Kept::Done {
+    let done = |card: BatchCard, has_written: bool| Kept::Done {
         card: Box::new(card),
-        written: None,
+        // A tela só olha se veio: a coleção de mentira não muda.
+        written: has_written.then(Box::default),
     };
     let is_done = |old: &&BatchCard| {
         old.step == ask.step
@@ -500,7 +521,7 @@ fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
             && old.copies == ask.copies
     };
     if let Some(old) = old.as_ref().filter(is_done) {
-        return Ok(done(old.clone()));
+        return Ok(done(old.clone(), false));
     }
     if old.as_ref().map(|old| old.rev) != ask.seen {
         let card = old.map(Box::new);
@@ -518,6 +539,8 @@ fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
         Some(old) => old.auto.clone(),
         None => ask.entry.clone().filter(|_| ask.is_auto),
     };
+    let has_written = old.as_ref().map_or(0, |old| old.copies) != ask.copies
+        || ask.copies > 0 && old.as_ref().is_some_and(|old| old.entry != ask.entry);
     let card = BatchCard {
         no: ask.no,
         rev: old.map_or(0, |old| old.rev) + 1,
@@ -534,5 +557,5 @@ fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
         Err(at) => read.cards.insert(at, card.clone()),
     }
     save(&read);
-    Ok(done(card))
+    Ok(done(card, has_written))
 }

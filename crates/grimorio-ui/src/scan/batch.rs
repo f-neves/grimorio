@@ -104,9 +104,10 @@ impl Entry {
         }
     }
 
-    fn kept(kept: KeptCard) -> Self {
+    fn kept(kept: KeptCard, has_line: bool) -> Self {
         let mut entry = Self::new(kept.no, kept.card.defaults.clone());
         entry.take(kept);
+        entry.found = (!has_line).then_some(Found::NoLine);
         entry
     }
 
@@ -321,7 +322,7 @@ impl Entry {
     }
 
     /// Ela tem, ou vai ter, uma cópia na coleção?
-    fn has_copy(&self) -> bool {
+    pub(super) fn has_copy(&self) -> bool {
         self.entered().is_some() && self.copies > 0 && !self.has_no_line()
     }
 
@@ -468,6 +469,19 @@ enum End {
     /// Ela já tinha terminado, por outra janela.
     Over,
     Failed(StoreError),
+    /// O banco não consegue lê-la, e só a pessoa a fecha. Com o erro de quem já tentou.
+    Unreadable(Option<StoreError>),
+    /// A pessoa mandou fechar a que não se lê.
+    Closing,
+}
+
+/// Por que a tela parou.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stuck {
+    /// Não se sabe se a leva terminou.
+    Unsure,
+    Over,
+    Unreadable,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -533,7 +547,14 @@ impl Batch {
     /// O que o banco tinha guardado.
     pub(super) fn load(&mut self, kept: KeptBatch) {
         self.id = kept.id;
-        self.entries = kept.cards.into_iter().map(Entry::kept).collect();
+        let has_line = |card: &KeptCard| !kept.gone.contains(&card.no);
+        let cards = kept.cards.into_iter();
+        self.entries = cards
+            .map(|card| {
+                let has_line = has_line(&card);
+                Entry::kept(card, has_line)
+            })
+            .collect();
         self.defaults = kept.defaults;
         self.is_place_lost = kept.is_place_lost;
         self.entries.sort_by_key(|entry| entry.no);
@@ -653,6 +674,7 @@ impl Batch {
         match answer {
             Ok(()) => self.set_defaults(defaults),
             Err(StoreError::Invalid(_)) => self.found_over(),
+            Err(StoreError::UnreadableBatch(id)) => self.found_unreadable(id),
             Err(error) if is_unsure(error) => self.saving = Some(Saving::Unsure),
             Err(_) => {}
         }
@@ -928,6 +950,7 @@ impl Batch {
     pub(super) fn begin_end(&mut self) -> Option<BatchId> {
         self.end = Some(match self.end {
             Some(End::Unsure) => End::Asking,
+            Some(End::Unreadable(_)) => End::Closing,
             None | Some(End::Failed(_)) if self.can_finish() => End::Waiting,
             _ => return None,
         });
@@ -944,13 +967,19 @@ impl Batch {
         self.is_ending() && self.end != Some(End::Waiting)
     }
 
-    /// Presa, com `true` se já se sabe que ela terminou. Uma resposta atrasada pode dizê-lo depois.
-    pub(super) fn stuck(&self) -> Option<bool> {
-        self.is_stuck().then(|| self.is_over())
+    /// Uma resposta atrasada pode dizer depois que ela já terminou.
+    pub(super) fn stuck(&self) -> Option<Stuck> {
+        match self.end.as_ref()? {
+            End::Unsure | End::Asking => Some(Stuck::Unsure),
+            End::Over => Some(Stuck::Over),
+            End::Unreadable(_) | End::Closing => Some(Stuck::Unreadable),
+            End::Waiting | End::Failed(_) => None,
+        }
     }
 
+    /// A tela parou, e espera o banco responder de novo?
     pub(super) fn is_asking_end(&self) -> bool {
-        self.end == Some(End::Asking)
+        matches!(self.end, Some(End::Asking | End::Closing))
     }
 
     pub(super) fn is_over(&self) -> bool {
@@ -960,6 +989,16 @@ impl Batch {
     /// O banco disse que ela já terminou.
     pub(super) fn found_over(&mut self) {
         self.end = Some(End::Over);
+    }
+
+    /// O banco disse que não consegue ler a leva aberta. Nada a fecha sem a pessoa mandar.
+    pub(super) fn found_unreadable(&mut self, id: &BatchId) {
+        if self.is_ending() || self.is_loaded() && self.id != *id {
+            return;
+        }
+        self.id = id.clone();
+        self.saving = None;
+        self.end = Some(End::Unreadable(None));
     }
 
     /// O que não chegou ao banco, ou pode não ter chegado.
@@ -979,7 +1018,7 @@ impl Batch {
     /// Por que não terminou.
     pub(super) fn end_error(&self) -> Option<&StoreError> {
         match &self.end {
-            Some(End::Failed(error)) => Some(error),
+            Some(End::Failed(error) | End::Unreadable(Some(error))) => Some(error),
             _ => None,
         }
     }
@@ -1016,6 +1055,10 @@ impl Batch {
         }
         match answer {
             Ok(()) => *self = self.following(),
+            // Fechar de novo não faz mal: a que já fechou responde igual.
+            Err(error) if self.end == Some(End::Closing) => {
+                self.end = Some(End::Unreadable(Some(error)));
+            }
             // Se uma vez não se soube, a recusa de agora não diz o que houve antes.
             Err(error) if self.is_asking_end() || is_unsure(&error) => {
                 self.end = Some(End::Unsure);
@@ -1311,10 +1354,15 @@ impl Batch {
         };
         let has_more = match answer {
             Ok(Kept::Done { card, .. }) => {
+                // Com as mesmas cópias, o banco não procurou a linha.
+                let is_same = entry
+                    .stored
+                    .as_ref()
+                    .is_some_and(|old| old.copies == sent.copies && old.state == sent.state);
+                entry.found.take_if(|_| !is_same);
                 entry.seen = Some(card.rev);
                 entry.stored = Some(sent);
                 entry.lost = None;
-                entry.found = None;
                 !entry.is_settled()
             }
             Ok(Kept::Outdated { card: None }) => {
@@ -1358,6 +1406,10 @@ impl Batch {
             Ok(Kept::Closed) => {
                 // O pedido de antes, sem resposta, pode ter entrado.
                 self.found_over();
+                false
+            }
+            Err(StoreError::UnreadableBatch(id)) => {
+                self.found_unreadable(&id);
                 false
             }
             Err(error) => {
@@ -1600,3 +1652,7 @@ fn judge(decision: Decision, defaults: &Defaults) -> (Option<String>, CardState)
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod store_tests;

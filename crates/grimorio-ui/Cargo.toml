@@ -48,5 +48,10 @@ grimorio-calls.workspace = true
 grimorio-core = { workspace = true, features = ["unicode-tables"] }
 wasm-bindgen-test.workspace = true
 
+# A leva da câmera contra o banco de verdade, vazio e em memória.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+grimorio-store.workspace = true
+rusqlite.workspace = true
+
 [lints]
 workspace = true

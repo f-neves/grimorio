@@ -24,7 +24,7 @@ impl Group {
             return Some(Self::Open);
         }
         match entry.state.as_ref()? {
-            CardState::In(_) if entry.copies > 0 => Some(Self::In),
+            CardState::In(_) if entry.has_copy() => Some(Self::In),
             _ => Some(Self::Out),
         }
     }
