@@ -78,6 +78,11 @@ use std::path::{Path, PathBuf};
 /// carta para os tipos do banco e de volta, a linha da coleção que sumiu e o aviso do ensaio.
 /// E de 280.182 a 283.332 com a marca de proxy de uma carta só, num botão da câmera, da lista e das
 /// perguntas de edição e de acabamento.
+/// E de 283.299 a 291.566 com a câmera atrás da página: seguir o lugar dela, os dois avisos do
+/// leitor e o que se diz de cada um a quem ouve.
+///
+/// A página do aplicativo foi a 855.177 com o índice de impressões, que o site não leva: quando
+/// procurar outro, o download com o quanto já veio, e a entrega ao banco.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
@@ -93,9 +98,9 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("page-split-data", 477_000),
     ("page-split-deck", 345_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 289_000),
+    ("page-split-scan", 298_000),
     ("page-split-viewer", 39_000),
-    ("page", 826_000),
+    ("page", 873_000),
     ("store-worker", 2_084_000),
 ];
 
@@ -107,7 +112,8 @@ const MAX_BYTES: [(&str, u64); 14] = [
 /// A do site foi a 2.709.653 com a escolha da edição no fim da importação, toda no `split-data`.
 /// E a do aplicativo a 2.923.032 com remover as cartas de um local, com 7.088 a mais no `split-edit`:
 /// a pergunta, a janela que não fecha enquanto grava e o aviso do desfazer que se perdeu.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_764_000), ("page", 2_982_000)];
+/// E a 3.002.796 com o índice de impressões, na página.
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_764_000), ("page", 3_063_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.

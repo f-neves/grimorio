@@ -295,7 +295,36 @@ export async function openTab(browser, url, script = '') {
     });
     await send('Fetch.enable', { patterns: [{ urlPattern: 'https://cards.scryfall.io/*' }] });
   };
-  return { send, run, until, drawCards };
+  /** Fecha a aba, e só volta quando ela saiu: cada uma aberta custa uns 200 MB. */
+  const close = async () => {
+    await browser.send('Target.closeTarget', { targetId });
+    const isOpen = async () => (await browser.send('Target.getTargets')).targetInfos.some((one) => one.targetId === targetId);
+    for (const deadline = Date.now() + 5_000; await isOpen(); await sleep(20)) {
+      if (Date.now() > deadline) throw new Error('uma aba do caso não fechou');
+    }
+  };
+  return { send, run, until, drawCards, close };
+}
+
+/** Roda um caso e fecha as abas que ele abriu, também quando falha. O `keep` guarda cada uma. */
+export async function closingTabs(work) {
+  const tabs = [];
+  const keep = (tab) => {
+    tabs.push(tab);
+    return tab;
+  };
+  let failure;
+  const result = await work(keep, tabs).catch((error) => {
+    failure = error;
+  });
+  for (const tab of tabs) {
+    // O erro do caso é o que se quer ler.
+    await tab.close().catch((error) => {
+      failure ??= error;
+    });
+  }
+  if (failure) throw failure;
+  return result;
 }
 
 /** Serve o dist/, abre um Chrome com perfil novo, roda o `work` e fecha tudo. */

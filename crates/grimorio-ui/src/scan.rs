@@ -20,6 +20,8 @@ mod question;
 #[cfg(any(feature = "scan", debug_assertions))]
 pub(crate) mod screen;
 #[cfg(any(feature = "scan", debug_assertions))]
+mod sight;
+#[cfg(any(feature = "scan", debug_assertions))]
 mod steady;
 #[cfg(any(feature = "scan", debug_assertions))]
 mod terms;
@@ -54,6 +56,14 @@ pub enum ReaderStatus {
     Busy,
 }
 
+/// O que a pessoa pode fazer para a câmera ler melhor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReaderHint {
+    TooFar,
+    /// Parece haver duas cartas. Não vir nunca quer dizer que há uma só.
+    TwoCards,
+}
+
 /// O que o leitor conta. `reading` é o número da carta física: a primeira é 1, só cresce, e
 /// recomeça do 1 a cada [`CardReader::open`]. Zero não é carta nenhuma.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,11 +79,15 @@ pub enum ReaderEvent {
     },
     /// A carta saiu da câmera. A resposta dela ainda pode chegar.
     Gone { reading: u32 },
+    /// Só quando muda. `None` apaga o aviso. Outra leitura também o apaga: se ele vale para a carta
+    /// nova, vem de novo depois do primeiro evento dela. Não muda decisão nenhuma.
+    Hint(Option<ReaderHint>),
     /// O leitor parou sozinho. A frase é para a tela, com ponto.
     Stopped(String),
 }
 
-/// Esquerda, topo, largura e altura do lugar da câmera na tela, em px da página.
+/// Esquerda, topo, largura e altura do lugar da câmera na tela, em px da página, a contar do canto
+/// do que se vê dela.
 pub type Area = [f64; 4];
 
 /// A resposta do leitor sobre o próprio estado.
@@ -85,9 +99,10 @@ pub trait CardReader {
     /// Pergunta à pessoa, e diz como ficou.
     fn ask_permission(&self) -> StatusReply;
     fn open_settings(&self);
-    /// Mostra a câmera neste lugar, sem ler ainda.
+    /// Mostra a câmera atrás da página, neste lugar, sem ler ainda. A página só é transparente ali
+    /// enquanto o leitor lê, e daí em diante sempre há algo pintado: a imagem ou uma cor lisa.
     fn open(&self, area: Area) -> StatusReply;
-    /// O lugar mudou: a pessoa girou o aparelho, por exemplo.
+    /// O lugar mudou, ou a pessoa girou o aparelho, ainda que o lugar seja o mesmo.
     fn set_area(&self, area: Area);
     fn start(&self, limits: Limits);
     fn pause(&self);

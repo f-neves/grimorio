@@ -5,6 +5,7 @@ use std::iter::once;
 use std::path::Path;
 
 use grimorio_core::csv::CardFinish;
+use grimorio_core::print_index::PRINTS_FORMAT;
 use grimorio_core::scan::{
     CardNo, LANGS, NameBook, Print, PrintBorder, PrintFrame, PrintKind, PrintLang, PrintLook,
     ScanIndex,
@@ -15,9 +16,6 @@ use rusqlite::{Connection, Params, Row};
 
 use crate::folder::read_only;
 use crate::{Outcome, failed};
-
-/// O formato que este programa lê.
-const FORMAT: u32 = 3;
 
 /// O índice aberto. Os nomes ficam na memória.
 #[derive(Debug)]
@@ -39,7 +37,7 @@ impl PrintFile {
     /// O arquivo traz tudo de que a câmera precisa: não depende do índice de nomes.
     pub fn open(prints: &Path) -> Outcome<Self> {
         let conn = Connection::open_with_flags(prints, read_only()).map_err(failed)?;
-        let date = date_of(&conn, FORMAT)?;
+        let date = date_of(&conn, PRINTS_FORMAT)?;
         let mut sets = BTreeSet::new();
         each(&conn, "SELECT code FROM sets", |row| {
             sets.insert(row.get(0)?);
@@ -216,7 +214,7 @@ impl ScanIndex for PrintFile {
 }
 
 /// O dia dos dados do arquivo, se ele é do formato que este programa lê.
-fn date_of(conn: &Connection, format: u32) -> Outcome<String> {
+pub(crate) fn date_of(conn: &Connection, format: u32) -> Outcome<String> {
     let version = conn.query_row("PRAGMA user_version", [], |row| row.get(0));
     let version: u32 = version.map_err(failed)?;
     if version != format {

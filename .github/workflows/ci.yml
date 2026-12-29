@@ -151,13 +151,13 @@ jobs:
         with:
           node-version: 24.24.0
       # O que a página não vê sem um servidor do outro lado.
-      - name: Rede da conta contra um servidor de mentira
-        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" node tools/ci/account.mjs cargo test --package grimorio-supabase --target wasm32-unknown-unknown --locked -- --include-ignored
+      - name: Rede da conta e do índice de impressões contra um servidor de mentira
+        run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" node tools/ci/account.mjs cargo test --package grimorio-supabase --package grimorio-scryfall --lib --target wasm32-unknown-unknown --locked -- --include-ignored
       - name: Telas no navegador, e tabelas do Unicode iguais às do banco
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-ui --target wasm32-unknown-unknown --locked --lib --test unicode
       # A montagem de desenvolvimento, que ninguém instala: só ela tem o leitor de mentira.
       - name: Câmera, com um leitor de mentira
-        run: tools/ci/dev-page.sh "$RUNNER_TEMP/dev" && tools/ci/fake-reader.sh dentro "$RUNNER_TEMP/dev" && node tools/ci/scan.mjs "$RUNNER_TEMP/dev" && node tools/ci/scan-race.mjs "$RUNNER_TEMP/dev"
+        run: tools/ci/dev-page.sh "$RUNNER_TEMP/dev" && tools/ci/fake-reader.sh dentro "$RUNNER_TEMP/dev" && node tools/ci/scan.mjs "$RUNNER_TEMP/dev" && node tools/ci/scan-race.mjs "$RUNNER_TEMP/dev" && node tools/ci/scan-sight.mjs "$RUNNER_TEMP/dev"
       - name: O "Salvar como" pelo lado da página do aplicativo
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-app --target wasm32-unknown-unknown --locked --bin page
       - name: Chave de nome sem as tabelas do Unicode falha alto

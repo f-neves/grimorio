@@ -49,9 +49,9 @@ struct Current {
     has_playtest: bool,
 }
 
-/// O que está chegando.
+/// O que está chegando. Serve também ao índice de impressões.
 #[derive(Debug)]
-struct Incoming {
+pub(crate) struct Incoming {
     file: IndexFile,
     body: Body,
 }
@@ -145,7 +145,7 @@ impl Store {
             return Ok(None);
         };
         let found = ask(current);
-        if found.is_err() && current.is_broken() {
+        if found.is_err() && is_broken(&current.conn) {
             // Sem ele, a próxima abertura baixa outro.
             cards.discard();
         }
@@ -155,18 +155,7 @@ impl Store {
     /// Começa a receber um arquivo. O que chegava antes é largado.
     pub fn begin_index(&mut self, file: &IndexFile) -> Outcome<()> {
         let cards = self.cards.as_mut().ok_or(StoreError::Unsupported)?;
-        let is_hash = file.sha256.len() == 64
-            && file
-                .sha256
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-        if !is_hash || file.opened_bytes > MOST_BYTES {
-            return Err(StoreError::Invalid("arquivo de índice impossível".into()));
-        }
-        cards.incoming = Some(Incoming {
-            file: file.clone(),
-            body: Body::Empty,
-        });
+        cards.incoming = Some(Incoming::new(file)?);
         Ok(())
     }
 
@@ -206,9 +195,8 @@ impl Cards {
     }
 
     fn replace(&mut self, incoming: Incoming) -> Outcome<()> {
-        let hash = incoming.file.sha256.clone();
+        let name = format!("{PREFIX}{}{SUFFIX}", incoming.short_hash());
         let bytes = incoming.finish()?;
-        let name = format!("{PREFIX}{}{SUFFIX}", &hash[..16]);
         if self.current.as_ref().is_some_and(|old| old.name == name) {
             return Ok(());
         }
@@ -279,19 +267,6 @@ impl Current {
             updated_at: self.updated_at.clone(),
             is_old: is_old.map_err(failed)?,
         })
-    }
-
-    /// O arquivo se estragou? A leitura que falhou por outro motivo não conta.
-    fn is_broken(&self) -> bool {
-        let sql = "PRAGMA quick_check(1)";
-        let answer = self.conn.query_row(sql, [], |row| row.get::<_, String>(0));
-        match answer {
-            Ok(answer) => answer != "ok",
-            Err(error) => matches!(
-                error.sqlite_error_code(),
-                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
-            ),
-        }
     }
 
     /// O índice gerado antes da migração 0006 desfaria a correção dela. Nos de antes de 2027 vale
@@ -393,6 +368,18 @@ impl Current {
     }
 }
 
+/// O arquivo se estragou? A leitura que falhou por outro motivo não conta.
+pub(crate) fn is_broken(conn: &Connection) -> bool {
+    let sql = "PRAGMA quick_check(1)";
+    match conn.query_row(sql, [], |row| row.get::<_, String>(0)) {
+        Ok(answer) => answer != "ok",
+        Err(error) => matches!(
+            error.sqlite_error_code(),
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+        ),
+    }
+}
+
 /// As colunas de uma impressão, na ordem em que `read` as espera.
 fn columns() -> String {
     format!(
@@ -412,7 +399,27 @@ fn uuid(column: &str) -> String {
 }
 
 impl Incoming {
-    fn append(mut self, part: &str) -> Outcome<Self> {
+    pub(crate) fn new(file: &IndexFile) -> Outcome<Self> {
+        let is_hash = file.sha256.len() == 64
+            && file
+                .sha256
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        if !is_hash || file.opened_bytes > MOST_BYTES {
+            return Err(StoreError::Invalid("arquivo de índice impossível".into()));
+        }
+        Ok(Self {
+            file: file.clone(),
+            body: Body::Empty,
+        })
+    }
+
+    /// O pedaço da soma que vai no nome do arquivo.
+    pub(crate) fn short_hash(&self) -> String {
+        self.file.sha256.chars().take(16).collect()
+    }
+
+    pub(crate) fn append(mut self, part: &str) -> Outcome<Self> {
         let part = STANDARD
             .decode(part)
             .map_err(|_| StoreError::Invalid("pedaço que não é base64".into()))?;
@@ -436,7 +443,7 @@ impl Incoming {
     }
 
     /// O arquivo aberto, se é mesmo o anunciado.
-    fn finish(self) -> Outcome<Vec<u8>> {
+    pub(crate) fn finish(self) -> Outcome<Vec<u8>> {
         let bytes = match self.body {
             Body::Empty => Vec::new(),
             Body::Gzip(opened) => opened.finish().map_err(|_| corrupt())?.bytes,
@@ -455,7 +462,7 @@ fn corrupt() -> StoreError {
 }
 
 /// O banco trocou de aba ou caiu no meio, e o que tinha chegado se perdeu.
-fn not_started() -> StoreError {
+pub(crate) fn not_started() -> StoreError {
     StoreError::Invalid("pedaço de índice sem começo".into())
 }
 

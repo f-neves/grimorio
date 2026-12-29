@@ -21,7 +21,7 @@
         "script-src": "'self' 'wasm-unsafe-eval'",
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' https://cards.scryfall.io",
-        "connect-src": "'self' ipc: http://ipc.localhost https://api.scryfall.com"
+        "connect-src": "'self' ipc: http://ipc.localhost https://api.scryfall.com https://grimorio-previa.grimorio-mtg.workers.dev"
       },
       "dangerousDisableAssetCspModification": ["style-src"]
     }
