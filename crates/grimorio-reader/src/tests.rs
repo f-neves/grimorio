@@ -14,8 +14,8 @@ use crate::{
 };
 use grimorio_core::csv::CardFinish;
 use grimorio_core::scan::{
-    CardNo, Limits, Moment, NameBook, Outcome, Print, PrintKind, PrintLang, PrintLook, ScanIndex,
-    ScanMode, TextLine,
+    CardNo, Limits, ModernFooter, Moment, NameBook, Outcome, Print, PrintKind, PrintLang,
+    PrintLook, ScanIndex, ScanMode, TextLine,
 };
 use grimorio_core::storage::StoreError;
 
@@ -621,6 +621,7 @@ fn fake() -> Fake {
         printed_set: set.to_owned(),
         printed_number: number.to_owned(),
         printed_total: None,
+        modern_footer: ModernFooter::Yes,
         has_token: false,
         has_named_token: false,
         titles: Vec::new(),
