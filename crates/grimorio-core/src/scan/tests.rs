@@ -150,6 +150,8 @@ fn another_card_in_sight_never_marks_the_original() {
             (name, "0196/215 C\nOLD • EN"),
         ],
         vec![(name, MODERN), (name, MODERN), ("Stone Tide", MODERN)],
+        // O número e o total de outra edição, com o código da vizinha.
+        vec![(name, "195/280 C\nOLD • EN")],
     ] {
         let (decision, signs) = look_for_proxy(&index, &frames, 9_000);
         assert!(
