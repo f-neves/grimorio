@@ -441,6 +441,25 @@ Linha que se juntou a outra, também a que sai porque a lista trocou a edição 
 
 Bateria nos dois lados: `cargo test -p grimorio-store`, e o mesmo com `--target wasm32-unknown-unknown`, que abre o Chrome sem janela e grava em OPFS. O segundo precisa do `wasm-bindgen-test-runner` 0.2.130 no `PATH`, do `chromedriver` da versão do Chrome em `CHROMEDRIVER` e de um `clang` com alvo WebAssembly. O teste `timings` só mede e fica de fora: roda com `-- --include-ignored timings`.
 
+## `grimorio-reader`
+
+O leitor da câmera: recebe um quadro, acha a carta, lê o nome e o rodapé em texto e acompanha uma carta depois da outra. Quem decide que carta é são as regras do `scan`. Não conhece Android, tela, banco nem rede, não grava nada e não escreve imagem em registro. Só entra no lado nativo do aplicativo. Nada o chama ainda.
+
+- `Frame::to_image()` é o quadro da câmera do Android, em YUV 4:2:0 com as cores do JFIF, virado imagem em pé. Confere o tamanho, o passo de linha e o de ponto dos três planos antes de ler: `None` se algo não bate. `Turn::from_degrees` recebe o giro que a câmera diz.
+- `Reader::new(achar, ler, letras)` recebe as duas redes (PP-OCRv6, a pequena de achar linhas e a de ler) e a lista de letras já na memória. Os arquivos não ficam no repositório.
+- `Reader::read` lê numa fila só; `read_split` lê nome e rodapé em duas, e avisa o nome assim que ele sai. `Reader::maker` lê a linha da direita do rodapé, à parte, só quando `Session::wants_maker` pede.
+- **`Session` é uma por leva, e os quadros entram em ordem.** `push(quadro lido, índice, limites, hoje)` devolve um `Step`:
+  - `reading`, o número da carta física: começa em 1, só cresce, e é zero antes da primeira;
+  - `change`, o que o quadro é para a carta que estava lá. O primeiro quadro de uma carta nova ainda pode sair com o número da anterior e sem decisão;
+  - `unbroken_from`, a primeira leitura desde que a câmera ficou vazia;
+  - `crowded`, sinal de duas cartas em dois quadros seguidos. A falta dele não quer dizer que há uma só;
+  - `small`, a carta tem menos de 650 pontos de altura, e o quadro só desmente;
+  - `proxy`, o que a linha da direita já disse;
+  - `decision`, a das regras. `None` se o quadro não é da soma e o prazo não passou.
+- `answer_late(agora, índice, limites)`: quem chama repete quando o prazo passa, mesmo sem quadro novo, até a resposta ser `is_final`.
+- `push_maker(leitura, linha)` devolve `Proxy`: `Certain` com "Proxy" em dois quadros e nenhuma linha legal; `Once` é só sugestão. Não muda nome, edição nem decisão.
+- **A leitura que acaba sem resposta final não vira pergunta aqui.** Quem liga a `Session` à tela guarda a última decisão dela.
+
 ## `grimorio-supabase`
 
 Cliente do Supabase: entra na conta, mantém a sessão e lê tabelas. Não grava em tabela nenhuma, não conhece o Grimório e não depende de outro crate daqui.
