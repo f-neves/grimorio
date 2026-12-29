@@ -134,11 +134,13 @@ class CaptureScreen(context: Context, preview: PreviewView) : LinearLayout(conte
         if (choices.size < 2) return
         for (ratio in choices) {
             val button = context.action("${ratio.toInt()}x", isMain = ratio == now).apply {
+                minHeight = context.dp(40)
+                minimumHeight = context.dp(40)
                 contentDescription = "Zoom ${ratio.toInt()}x" + if (ratio == now) ", em uso" else ""
                 isEnabled = areZoomsOn
                 setOnClickListener { pick(ratio) }
             }
-            zooms.addView(button, LayoutParams(context.dp(72), WRAP_CONTENT))
+            zooms.addView(button, LayoutParams(context.dp(68), context.dp(46)))
         }
     }
 
@@ -161,10 +163,10 @@ class CaptureScreen(context: Context, preview: PreviewView) : LinearLayout(conte
             addView(preview, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(GuideView(context), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(hint, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
+            // Na faixa que sobra embaixo da moldura: fora da imagem, eles a encolheriam.
+            addView(zooms, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         }
         addView(camera, LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = side / 2 })
-        zooms.gravity = Gravity.CENTER
-        addView(zooms, inset())
         addView(status, inset())
         shooting.addView(back, LayoutParams(0, WRAP_CONTENT, 1f))
         shooting.addView(shoot, LayoutParams(0, WRAP_CONTENT, 2f))

@@ -442,7 +442,7 @@ class MainActivity : ComponentActivity() {
             val spot = desk.card
             val (pile, at) = session.place(spot.card)
             screen.counter.text = "Carta ${spot.card} de ${session.cards}" + if (spot.isExtra) ", foto ${spot.position}" else ""
-            screen.pile.text = "${pile.title}, $at de ${pile.size} · ${nameOf(condition)}"
+            screen.pile.text = "${pile.title}, $at de ${pile.size}" + if (session.round.inGroups) "" else " · ${nameOf(condition)}"
             val hasPhotos = session.hasPhotos(condition)
             screen.sent.text = when {
                 !hasPhotos -> ""

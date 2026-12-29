@@ -69,7 +69,7 @@ class CameraRig(
     @Volatile private var streamTrouble: Throwable? = null
     @Volatile private var lens = Lens(null, false, null, null)
     private val tooClose = TooClose()
-    private var hasPhotoFailed = false
+    private val luck = PhotoLuck()
 
     @Volatile var zoom = Zoom(chosen ?: 1.0, isChosen = chosen != null)
         private set
@@ -213,22 +213,11 @@ class CameraRig(
         if (!isLive) bindLive()
         val zoom = zoom
         times.put("zoomReady", timed("zoomMs", ::awaitZoom))
-        var photoError: String? = null
         val live: List<Frame>
         val photo: Photo?
         try {
             live = timed("liveMs") { grab(recipe.liveFrames, recipe.liveEveryMs) }
-            photo = try {
-                timed("photoMs", ::takePhoto).also { hasPhotoFailed = false }
-            } catch (e: Throwable) {
-                // Uma falha pode ser passageira: a pessoa tenta de novo. Na segunda seguida, vale o que o aparelho deu.
-                if (this.photo != null && !hasPhotoFailed) {
-                    hasPhotoFailed = true
-                    throw e
-                }
-                photoError = e.message ?: e.toString()
-                null
-            }
+            photo = luck.take(isOffered = this.photo != null) { timed("photoMs", ::takePhoto) }
         } catch (e: Throwable) {
             // Câmera que travou não destrava sozinha: o próximo Capturar a religa.
             isLive = false
@@ -248,7 +237,7 @@ class CameraRig(
         }
         wanted = null
         touched = null
-        val shot = Shot(live, photo, high, photoError, highError, zoom, times)
+        val shot = Shot(live, photo, high, luck.error, highError, zoom, times)
         if (photo == null) isLive = false
         if (isLive) return shot
         runCatching { timed("bindLiveMs") { bindLive() } }.onFailure { times.put("bindLiveError", it.message ?: it.toString()) }

@@ -665,6 +665,36 @@ class SessionTest {
     }
 
     @Test
+    fun `aparelho que nao da a foto grava os quadros e anota`() {
+        val luck = PhotoLuck()
+        val bad = { throw OutOfMemoryError("sem memória") }
+        // Com a foto oferecida, a primeira falha pede outra tentativa; uma que saia no meio zera a conta.
+        assertThrows(OutOfMemoryError::class.java) { luck.take<String>(true, bad) }
+        assertEquals("foto", luck.take(true) { "foto" })
+        assertThrows(OutOfMemoryError::class.java) { luck.take<String>(true, bad) }
+        assertNull(luck.take<String>(true, bad))
+        assertEquals("sem memória", luck.error)
+        assertEquals("foto", luck.take(true) { "foto" })
+        assertNull(luck.error)
+        assertNull("o aparelho nem oferece", PhotoLuck().take<String>(false, bad))
+
+        val session = unseen()
+        session.record(Spot(1), good) { place ->
+            val files = JSONArray()
+            for ((at, sharpness) in listOf(10.0, 30.0, 20.0).withIndex()) {
+                val file = File(place, "ao-vivo-${at + 1}.jpg").apply { writeText("quadro ${at + 1}") }
+                files.put(JSONObject().put("name", file.name).put("kind", "live").put("bytes", file.length()).put("rotation", 90).put("sharpness", sharpness))
+            }
+            writeStandIn(place, files)
+            JSONObject().put("card", 1).put("photoError", luck.error ?: "sem foto").put("files", files)
+        }
+        assertEquals("quadro 2", session.read(Spot(1)))
+        assertEquals(emptyList<Spot>(), session.damaged(good))
+        assertEquals(90, session.rotation(Spot(1), good))
+        assertTrue("001-boa/foto.jpg" in session.names())
+    }
+
+    @Test
     fun `gravacao antiga nao tem extras e nao muda ao abrir`() {
         take(1, "antiga")
         take(2, "outra")

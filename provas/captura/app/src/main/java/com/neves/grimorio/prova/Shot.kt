@@ -28,6 +28,38 @@ class Shot(
     val times: JSONObject,
 )
 
+/**
+ * O que fazer quando a foto não sai. Uma falha pode ser passageira: a pessoa tenta de novo. Na
+ * segunda seguida, ou se o aparelho nem oferece a foto, vale o que ele deu, e o motivo fica anotado.
+ */
+class PhotoLuck {
+    var error: String? = null
+        private set
+    private var hasFailed = false
+
+    fun <T : Any> take(isOffered: Boolean, shoot: () -> T): T? {
+        error = null
+        return try {
+            shoot().also { hasFailed = false }
+        } catch (e: Throwable) {
+            if (isOffered && !hasFailed) {
+                hasFailed = true
+                throw e
+            }
+            error = e.message ?: e.toString()
+            null
+        }
+    }
+}
+
+/** O aparelho não deu a foto: no lugar dela vai o quadro ao vivo mais nítido, com outro nome de tipo. */
+fun writeStandIn(folder: File, files: JSONArray) {
+    val best = (0 until files.length()).map(files::getJSONObject).filter { it.getString("kind") == "live" }.maxBy { it.getDouble("sharpness") }
+    val file = File(folder, "foto.jpg")
+    file.writeSynced { out -> File(folder, best.getString("name")).inputStream().use { it.copyTo(out) } }
+    files.put(JSONObject(best.toString()).put("name", file.name).put("kind", "live-as-photo").put("bytes", file.length()))
+}
+
 /** A moldura da tela. O recorte é por ela, e não pelo contorno da carta, para não favorecer um caminho. */
 object Guide {
     const val HEIGHT = 0.80
@@ -64,7 +96,7 @@ class ShotWriter(private val recipe: Recipe) {
         val raw = recipe.rawEvery > 0 && spot.card % recipe.rawEvery == 1
         shot.live.forEachIndexed { at, frame -> writeFrame(folder, "ao-vivo-${at + 1}", "live", frame, crops = false, raw = raw && at == 0) }
         shot.high.forEachIndexed { at, frame -> writeFrame(folder, "alta-${at + 1}", "high", frame, crops = recipe.crops, raw = raw && at == 0) }
-        if (shot.photo != null) writePhoto(folder, shot.photo) else writeStandIn(folder)
+        if (shot.photo != null) writePhoto(folder, shot.photo) else writeStandIn(folder, files)
         shot.times.put("writeMs", (System.nanoTime() - start) / 1_000_000)
         return JSONObject()
             .put("card", spot.card)
@@ -99,14 +131,6 @@ class ShotWriter(private val recipe: Recipe) {
             whole.writeSynced { it.write(frame.nv21) }
             note(whole, "$kind-raw", frame.width, frame.height, Rect(0, 0, frame.width, frame.height), frame.rotation, frame.atMs, frame.sensor)
         }
-    }
-
-    /** O aparelho não deu a foto: no lugar dela vai o quadro ao vivo mais nítido, com outro nome de tipo. */
-    private fun writeStandIn(folder: File) {
-        val best = (0 until files.length()).map(files::getJSONObject).filter { it.getString("kind") == "live" }.maxBy { it.getDouble("sharpness") }
-        val file = File(folder, "foto.jpg")
-        file.writeSynced { out -> File(folder, best.getString("name")).inputStream().use { it.copyTo(out) } }
-        files.put(JSONObject(best.toString()).put("name", file.name).put("kind", "live-as-photo").put("bytes", file.length()))
     }
 
     private fun writePhoto(folder: File, photo: Photo) {

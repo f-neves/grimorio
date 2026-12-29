@@ -977,27 +977,32 @@ def zooms():
     opens_unseen()
     camera = json.loads(root(f"cat {unseen_folder()}/sessao.json"))["camera"]
     camera = {key: value for key, value in camera.items() if not key.endswith("Sizes")}
-    need(find(r"Zoom 2x.*"), f"o aparelho não mostrou o 2x: {camera}. Na tela: {words()}")
+    need(find("2x"), f"o aparelho não mostrou o 2x: {camera}. Na tela: {words()}")
     unseen_shot(1)
     seen = [zoom_of("001-boa", camera["startZoom"], "aplicativo")]
-    tap(r"Zoom 2x.*")
-    wait("Zoom 2x, em uso")
+    need(zoom_in_use() == f"{camera['startZoom']:.0f}x", f"começou em {zoom_in_use()}")
+    tap("2x")
+    need(zoom_in_use() == "2x", f"o 2x não ficou marcado: {zoom_in_use()}")
     shot("58-zoom")
     tap("Outra foto desta carta")
     unseen_shot(1, 2)
     seen.append(zoom_of("001-2-boa", 2, "pessoa"))
     for card in (2, 3):
         tap("Próxima carta")
-        need(wait(r"Zoom 2x, em uso"), "o zoom não se manteve")
+        need(zoom_in_use() == "2x", "o zoom não se manteve")
         unseen_shot(card)
         # A completa troca de arranjo no meio, e volta: os quadros grandes e a carta seguinte provam a troca.
         seen.append(zoom_of(f"{card:03d}-boa", 2, "pessoa"))
-    if find(r"Zoom 3x.*"):
-        tap(r"Zoom 3x.*")
+    if find("3x"):
+        tap("3x")
         tap("Próxima carta")
         unseen_shot(4)
         seen.append(zoom_of("004-boa", 3, "pessoa"))
     return f"{camera}; {seen}"
+
+
+def zoom_in_use():
+    return next((n["text"] for n in nodes() if n["content-desc"].endswith(", em uso")), None)
 
 
 def zoom_of(place, ratio, by):
