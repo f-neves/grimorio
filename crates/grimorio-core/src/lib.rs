@@ -14,6 +14,7 @@ pub mod collation;
 pub mod collection;
 pub mod csv;
 pub mod deck_import;
+pub mod deck_limit;
 pub mod deck_stats;
 pub mod decks;
 pub mod format_rules;

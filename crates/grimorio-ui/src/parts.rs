@@ -118,6 +118,9 @@ pub fn Stepper(
     value: RwSignal<String>,
     /// De onde os botões partem quando o que está escrito não é um número.
     before: u32,
+    /// Até onde o "+" vai. Quem usa diz o motivo ao lado.
+    #[prop(optional)]
+    most: Option<Signal<u32>>,
     /// Já abre com o campo pronto para escrever.
     #[prop(optional)]
     autofocus: bool,
@@ -125,6 +128,10 @@ pub fn Stepper(
     let step = move |change: fn(u32) -> u32| {
         let quantity = typed_quantity(&value.read_untracked()).unwrap_or(before);
         value.set(change(quantity).min(MAX_QUANTITY).to_string());
+    };
+    let is_full = move || {
+        let quantity = typed_quantity(&value.read()).unwrap_or(before);
+        most.is_some_and(|most| quantity >= most.get())
     };
     view! {
         <div class="stepper">
@@ -148,7 +155,12 @@ pub fn Stepper(
                 type="button"
                 class="button outline"
                 aria-label="Uma a mais"
-                on:click=move |_| step(|quantity| quantity.saturating_add(1))
+                aria-disabled=move || is_full().then_some("true")
+                on:click=move |_| {
+                    if !untrack(is_full) {
+                        step(|quantity| quantity.saturating_add(1));
+                    }
+                }
             >
                 "+"
             </button>

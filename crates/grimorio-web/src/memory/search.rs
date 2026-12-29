@@ -6,7 +6,8 @@
 //! - `busca-pedidos` e `busca-largadas`: ela conta aqui os pedidos e os cancelados.
 //!
 //! Na lista colada, "Carta gêmea" serve a duas cartas e "Só digital" não tem edição.
-//! Só a internet tem a "Goblin Lackey". A "Shock" tem três edições, uma só em foil.
+//! Só a internet tem a "Goblin Lackey", a "Relentless Rats" e a "Seven Dwarves", as duas com limite
+//! próprio de cópias; a lista colada também acha as duas. A "Shock" tem três edições, uma só em foil.
 
 use std::rc::Rc;
 
@@ -73,6 +74,31 @@ fn found(printing: Printing) -> FoundCard {
     }
 }
 
+/// As que dizem no texto quantas cópias o deck aceita.
+fn with_own_limit() -> Vec<Printing> {
+    let texts = [
+        (
+            "Relentless Rats",
+            "A deck can have any number of cards named Relentless Rats.",
+        ),
+        (
+            "Seven Dwarves",
+            "A deck can have up to seven cards named Seven Dwarves.",
+        ),
+    ];
+    let model = cards::printings().into_iter().next();
+    let cards = texts.into_iter().zip(1..).filter_map(|((name, text), at)| {
+        Some(Printing {
+            id: format!("3c0f5411-1940-410f-96ce-6f92513f750{at}"),
+            oracle_id: search_name(name),
+            name: name.to_owned(),
+            oracle_text: text.to_owned(),
+            ..model.clone()?
+        })
+    });
+    cards.collect()
+}
+
 fn containing(text: &str, asks_web: bool) -> FoundCards {
     let error = error();
     let source = read("busca-fonte");
@@ -98,6 +124,7 @@ fn containing(text: &str, asks_web: bool) -> FoundCards {
             name: "Goblin Lackey".to_owned(),
             ..goblin
         });
+        printings.extend(with_own_limit());
     }
     let text = search_name(text);
     let matches = |printing: &Printing| {
@@ -169,7 +196,7 @@ fn resolve(entry: &ParsedEntry) -> Resolution {
         let twins = printings.into_iter().take(2).map(found);
         return Resolution::Ambiguous(twins.collect());
     }
-    let mut known = printings.into_iter();
+    let mut known = printings.into_iter().chain(with_own_limit());
     let Some(printing) = known.find(|printing| search_name(&printing.name) == name) else {
         return error().map_or(Resolution::NotFound, Resolution::Unreached);
     };

@@ -629,11 +629,12 @@ select.field {
 }
 
 /* Parado só enquanto o banco responde: não pisca se a resposta vem logo. */
-:is(.card-change, .undo-bar, .pick-bar, .line-steps, .places, .choice-foot, .screen-header, .file-bare, .file-said + .dialog-buttons) [aria-disabled="true"] {
+:is(.card-row, .card-change, .undo-bar, .pick-bar, .line-steps, .places, .choice-foot, .screen-header, .file-bare, .file-said + .dialog-buttons) [aria-disabled="true"] {
   transition: opacity 0.1s 0.4s;
 }
 
 .places [aria-disabled="true"],
+.card-row [aria-disabled="true"],
 .screen-header [aria-disabled="true"] {
   opacity: 0.5;
 }
@@ -831,6 +832,12 @@ select.field {
 .fab .icon {
   width: 32px;
   height: 32px;
+}
+
+.over-limit-more summary {
+  min-height: 44px;
+  padding-block: var(--space-sm);
+  cursor: pointer;
 }
 
 .over-limit {
@@ -2193,6 +2200,20 @@ body:has(dialog[open]) .shell-notices {
 
 .action .icon {
   color: var(--color-gold);
+}
+
+.action[aria-disabled="true"] {
+  cursor: default;
+}
+
+.action[aria-disabled="true"] :is(.icon, span) {
+  color: var(--color-text-dim);
+}
+
+/* Por que a ação não vale agora. */
+.action-why {
+  display: block;
+  font-size: var(--text-sm);
 }
 
 .actions ~ .button {

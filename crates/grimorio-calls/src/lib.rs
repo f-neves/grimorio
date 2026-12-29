@@ -579,9 +579,14 @@ mod tests {
         now(remote.clear(one.id.clone())).unwrap();
         assert_eq!(read().cards, []);
         let list = vec![card("a"), card("b"), card("a")];
-        now(remote.add_cards(one.id.clone(), list)).unwrap();
+        let written = now(remote.add_cards(one.id.clone(), list)).unwrap();
+        let left_out = written
+            .left_out
+            .iter()
+            .map(|out| (out.entered, out.left_out));
+        assert_eq!(left_out.collect::<Vec<_>>(), [(4, 2)]);
         let copies: Vec<_> = read().cards.iter().map(|card| card.quantity).collect();
-        assert_eq!(copies, [4, 2]);
+        assert_eq!(copies, [2, 2]);
         assert_eq!(now(remote.lacks_card_data()), Ok(false));
         now(remote.delete(one.id.clone())).unwrap();
         assert_eq!(now(remote.read(one.id)), Err(StoreError::NotFound));
