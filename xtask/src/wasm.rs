@@ -112,8 +112,9 @@ const MAX_BYTES: [(&str, u64); 14] = [
 /// A do site foi a 2.709.653 com a escolha da edição no fim da importação, toda no `split-data`.
 /// E a do aplicativo a 2.923.032 com remover as cartas de um local, com 7.088 a mais no `split-edit`:
 /// a pergunta, a janela que não fecha enquanto grava e o aviso do desfazer que se perdeu.
-/// E de 2.971.267 a 3.000.759 com o limite de cópias do formato.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_764_000), ("page", 3_061_000)];
+/// E de 2.971.267 a 3.000.759 com o limite de cópias do formato, que a tela corta como o banco. Com as
+/// telas que o dizem, foi a cerca de 3.017.000, e a do site de 2.728.032 a cerca de 2.772.000.
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_828_000), ("page", 3_061_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.

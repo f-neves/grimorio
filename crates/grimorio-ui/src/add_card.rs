@@ -770,11 +770,11 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
         found.unwrap_or_default()
     });
     let quantity = RwSignal::new("1".to_owned());
-    let room = Memo::new(move |_| {
+    let room = move || {
         let card = choices.with(|choices| choices.get(at.get()).map(|choice| choice.card.clone()));
         adding.room.run(card?)
-    });
-    let most = Signal::derive(move || room.get().map_or(MAX_QUANTITY, |room| room.free));
+    };
+    let most = Signal::derive(move || room().map_or(MAX_QUANTITY, |room| room.free));
     let copies = move || {
         let copies = typed_quantity(&quantity.read());
         copies.filter(|copies| *copies > 0 && *copies <= most.get())
@@ -906,7 +906,7 @@ fn ChoiceForm(adding: Adding, card: FoundCard) -> impl IntoView {
     let quantity = view! {
         <Stepper value=quantity before=1 most/>
         <p class="deck-hint" role="status">
-            {move || room.get().map(Room::text)}
+            {move || room().map(Room::text)}
         </p>
     };
     let parts = [
