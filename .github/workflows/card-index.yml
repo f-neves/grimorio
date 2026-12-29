@@ -87,7 +87,7 @@ jobs:
           # Edição, número, nome em inglês, id em inglês e em português: a Raio de M10 é a
           # portuguesa, e a de Alpha não saiu em português.
           sqlite3 -separator ' ' "$bank" "
-            SELECT s.code, p.number, c.name, lower(hex(p.id_en)), COALESCE(lower(hex(p.id_pt)), '-'),
+            SELECT s.code, p.number, c.name, lower(hex(p.id_en)), iif(p.id_pt IS NULL, '-', lower(hex(p.id_pt))),
               EXISTS (SELECT 1 FROM names n WHERE n.card = c.id AND n.is_pt = 1 AND n.name = 'raio')
             FROM prints p JOIN sets s ON s.id = p.set_id JOIN cards c ON c.id = p.card
             WHERE (s.code, p.number) IN (VALUES ('lea', '161'), ('m10', '146'), ('neo', '10'))
