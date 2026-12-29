@@ -5,7 +5,7 @@ use grimorio_core::{
     },
     collection::{CollectionCard, CollectionCardId, LocationId},
     csv::{CardCondition, CardFinish},
-    scan::{CardNo, Decision, Outcome, Print, PrintKind, PrintLang, ReadLang, Why},
+    scan::{CardNo, Decision, Outcome, Print, PrintKind, PrintLang, PrintLook, ReadLang, Why},
     storage::StoreError,
 };
 
@@ -32,8 +32,10 @@ pub(super) fn print(name: &str, number: &str) -> Print {
         langs: vec![PrintLang {
             lang: "en".to_owned(),
             id: Some(format!("{name}-{number}")),
+            finishes: vec![CardFinish::Nonfoil, CardFinish::Foil],
         }],
         finishes: vec![CardFinish::Nonfoil, CardFinish::Foil],
+        look: PrintLook::default(),
     }
 }
 
@@ -47,6 +49,7 @@ fn decision(outcome: Outcome) -> Decision {
         maybe_foil: false,
         maybe_token: false,
         name_distance: Some(0),
+        card: None,
     }
 }
 
@@ -592,6 +595,7 @@ fn a_language_the_index_lacks_is_never_saved_in_silence() {
             print.langs.push(PrintLang {
                 lang: lang.to_owned(),
                 id: id.map(str::to_owned),
+                finishes: Vec::new(),
             });
         }
         let mut decision = decision(Outcome::Enter(Box::new(print)));
@@ -703,6 +707,7 @@ fn in_lang(mut decision: Decision, lang: &str) -> Decision {
             .map(|lang| PrintLang {
                 lang: lang.to_owned(),
                 id: Some(lang.to_owned()),
+                finishes: Vec::new(),
             })
             .into();
     }
@@ -1464,6 +1469,7 @@ fn the_language_read_outlives_an_edition_without_it() {
         let each = langs.iter().map(|lang| PrintLang {
             lang: (*lang).to_owned(),
             id: Some((*lang).to_owned()),
+            finishes: Vec::new(),
         });
         print.langs = each.collect();
         let entry = batch.get(1).expect("a carta");
@@ -2316,6 +2322,7 @@ fn a_print_without_an_id_is_never_offered() {
     only.langs = vec![PrintLang {
         lang: "ja".to_owned(),
         id: None,
+        finishes: Vec::new(),
     }];
     let mut batch = opened();
     batch.decide(1, decision(Outcome::Enter(Box::new(only))));
@@ -2501,4 +2508,65 @@ fn the_unreadable_answer_of_another_batch_does_not_stop_this_one() {
     batch.found_over();
     batch.found_unreadable(&leaf("leva"));
     assert_eq!(batch.stuck(), Some(Stuck::Over));
+}
+
+/// A marca não separa duas leituras da mesma carta, de nenhum dos lados.
+#[test]
+fn a_proxy_read_again_still_asks() {
+    for (is_first, is_second) in [(true, false), (false, true)] {
+        let mut batch = opened();
+        let set = |batch: &mut Batch, proxy| {
+            let defaults = Defaults {
+                proxy,
+                ..first_defaults()
+            };
+            batch.set_defaults(&defaults);
+        };
+        batch.decide(1, enter("Raposa", "146"));
+        save(&mut batch, 1);
+        batch.set_proxy(1, is_first);
+        save(&mut batch, 1);
+        set(&mut batch, is_second);
+        batch.decide(2, enter("Raposa", "146"));
+        let copies = batch.copies_asked(2).expect("a pergunta");
+        assert!(copies.is_repeated);
+        // A que é a mesma continua a ser, com a marca da outra trocada.
+        batch.count_copies(&copies.seen, 0);
+        batch.set_proxy(1, !is_first);
+        let state = batch.get(2).and_then(|entry| entry.state.clone());
+        assert!(matches!(state, Some(CardState::Same(_))), "{state:?}");
+    }
+}
+
+/// A pergunta marcada continua a perguntar se é a mesma, e a resposta do leitor que chega depois
+/// entra com a marca.
+#[test]
+fn a_marked_question_is_still_the_same_card() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    save(&mut batch, 1);
+    batch.decide(2, doubt("Raposa"));
+    assert!(batch.repeated(2).is_some());
+    batch.set_proxy(2, true);
+    assert!(batch.repeated(2).is_some());
+    batch.named(3, "Coruja".to_owned());
+    batch.gone(3);
+    batch.set_proxy(3, true);
+    batch.decide(3, enter("Coruja", "12"));
+    let entered = batch.get(3).and_then(|entry| entry.entered());
+    assert!(entered.is_some_and(|entered| entered.proxy));
+}
+
+/// A marcada antes de se gravar pela primeira vez já não é só o que o leitor deu.
+#[test]
+fn a_marked_card_counts_as_corrected() {
+    let mut batch = opened();
+    batch.decide(1, enter("Raposa", "146"));
+    let sent = batch.next_write(1).expect("o pedido");
+    assert!(sent.is_auto);
+    wrote(&mut batch, 1, Err(StoreError::NoSpace));
+    batch.set_proxy(1, true);
+    let sent = batch.next_write(1).expect("o pedido");
+    assert!(!sent.is_auto);
+    assert!(sent.entry.is_some_and(|entry| entry.proxy));
 }

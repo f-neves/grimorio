@@ -1,6 +1,6 @@
-# Índice de nomes: monta o arquivo com os dados de hoje do Scryfall, confere e mede.
-# Não publica nada: o resultado fica como artefato da rodada. O job "Prévia" do ci.yml leva
-# o da última rodada boa do main.
+# Índice de nomes e de impressões: monta os dois arquivos com os dados de hoje do Scryfall,
+# confere e mede. Não publica nada: o resultado fica como artefato da rodada. O job "Prévia"
+# do ci.yml leva os da última rodada boa do main.
 #
 # Roda uma vez por semana, porque baixa mais de 200 MB, ou à mão. Sem segredo e sem
 # escrita no repositório.
@@ -51,12 +51,8 @@ jobs:
       - name: Conferência
         shell: bash
         run: |
-          file=saida/$(jq -re .file saida/cartas-1.json)
           bank=$RUNNER_TEMP/indice.db
-          gunzip -c "$file" > "$bank"
-          [ "$(sha256sum "$bank" | cut -d' ' -f1)" = "$(jq -re .sha256 saida/cartas-1.json)" ]
-          [ "$(sqlite3 "$bank" 'PRAGMA user_version')" = "$(jq -re .format saida/cartas-1.json)" ]
-          [ "$(sqlite3 "$bank" 'PRAGMA integrity_check')" = ok ]
+          tools/ci/open-index.sh saida/cartas-1.json "$bank"
           # A edição sugerida muda com as coleções novas: aqui só se exige que exista.
           sqlite3 -separator ' ' "$bank" "
             SELECT n.name, p.set_code, p.collector_number
@@ -75,13 +71,39 @@ jobs:
             echo '::error::"relampago" não acha Relâmpago no índice'
             exit 1
           fi
+      - name: Conferência das impressões
+        shell: bash
+        run: |
+          manifest=$(node --input-type=module -e 'import { PRINTS } from "./tools/preview/indexes.mjs"; console.log(PRINTS.manifest)')
+          bank=$RUNNER_TEMP/impressoes.db
+          tools/ci/open-index.sh "saida/$manifest" "$bank"
+          count=$(sqlite3 "$bank" 'SELECT count(*) FROM prints')
+          echo "$count impressões" | tee "$RUNNER_TEMP/impressoes.txt"
+          # Em 24/12/2026 eram 104.554.
+          if [ "$count" -lt 95000 ]; then
+            echo "::error::Só $count impressões: os dados vieram cortados"
+            exit 1
+          fi
+          # Edição, número, nome em inglês, id em inglês e em português: a Raio de M10 é a
+          # portuguesa, e a de Alpha não saiu em português.
+          sqlite3 -separator ' ' "$bank" "
+            SELECT s.code, p.number, c.name, lower(hex(p.id_en)), iif(p.id_pt IS NULL, '-', lower(hex(p.id_pt))),
+              EXISTS (SELECT 1 FROM names n WHERE n.card = c.id AND n.is_pt = 1 AND n.name = 'raio')
+            FROM prints p JOIN sets s ON s.id = p.set_id JOIN cards c ON c.id = p.card
+            WHERE (s.code, p.number) IN (VALUES ('lea', '161'), ('m10', '146'), ('neo', '10'))
+            ORDER BY s.code" | tee "$RUNNER_TEMP/conhecidas.txt"
+          cat "$RUNNER_TEMP/conhecidas.txt" >> "$RUNNER_TEMP/impressoes.txt"
+          grep -qx 'lea 161 Lightning Bolt d573ef03473045aa93dde45ac1dbaf4a - 1' "$RUNNER_TEMP/conhecidas.txt"
+          grep -qxE 'm10 146 Lightning Bolt [0-9a-f]{32} 264ed46fa201468b93e362993fab5bc4 1' "$RUNNER_TEMP/conhecidas.txt"
+          grep -qxE 'neo 10 Eiganjo Exemplar 3b0a9cc0bb6d47f7b0d53956c46a1b3a ([0-9a-f]{32}|-) 0' "$RUNNER_TEMP/conhecidas.txt"
       - name: Resumo
         shell: bash
         run: |
           {
-            echo '### Índice de nomes'
+            echo '### Índice de nomes e de impressões'
             echo '```'
-            cat "$RUNNER_TEMP/saida.txt"
+            # Sem o "::warning::", para o GitHub não avisar duas vezes.
+            sed 's/^::warning::/aviso: /' "$RUNNER_TEMP/saida.txt"
             echo
             echo "baixar e montar: $(cat "$RUNNER_TEMP/total.txt") s"
             grep -E 'Maximum resident|Elapsed|User time' "$RUNNER_TEMP/gerador.txt"
@@ -89,6 +111,8 @@ jobs:
             cat "$RUNNER_TEMP/disco.txt"
             echo
             cat "$RUNNER_TEMP/edicoes.txt"
+            echo
+            cat "$RUNNER_TEMP/impressoes.txt"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -98,3 +122,10 @@ jobs:
           if-no-files-found: error
           # Quatro semanas seguidas de falha ainda deixam um índice para publicar.
           retention-days: 35
+      # O que está no ar só muda quando algo entra no main. Falta de rede aqui não é defeito
+      # do índice.
+      - name: Idade do que está publicado
+        if: github.ref == 'refs/heads/main' && vars.PREVIEW_URL != ''
+        run: node tools/preview/age.mjs "$PREVIEW_URL"
+        env:
+          PREVIEW_URL: ${{ vars.PREVIEW_URL }}

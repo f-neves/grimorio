@@ -10,6 +10,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
+use std::iter::once;
 use std::path::Path;
 
 use grimorio_core::card_meta::Color;
@@ -19,7 +20,7 @@ use grimorio_scryfall::{BulkCard, BulkToken};
 use rusqlite::{Connection, Transaction, params};
 
 pub use prints::PRINTS_FORMAT;
-use prints::Prints;
+use prints::{Names, Prints};
 
 /// A versão do formato, em `user_version` e no nome do arquivo.
 pub const FORMAT: u32 = 1;
@@ -191,7 +192,36 @@ impl Index {
     /// [`Index::with_prints`].
     pub fn write_prints(&self, path: &Path) -> Result<(), IndexError> {
         let prints = self.prints.as_ref().ok_or(IndexError::NoPrints)?;
-        prints.write(path, &self.updated_at)
+        prints.write(path, &self.updated_at, &self.other_names())
+    }
+
+    /// Os nomes que não saem do nome em inglês da carta, na forma da busca.
+    fn other_names(&self) -> Names<'_> {
+        let mut found = Names::new();
+        for all in self.cards.values() {
+            for (at, BulkCard { printing, .. }) in all.values().enumerate() {
+                let english = &printing.name;
+                let own: BTreeSet<_> = once(&**english)
+                    .chain(english.split(" // "))
+                    .map(search_name)
+                    .collect();
+                let names = names(printing, at == 0).into_iter();
+                let names = names
+                    .map(|(name, _)| name)
+                    .filter(|name| !own.contains(name));
+                let names = names.map(|name| (printing.lang == "pt", name));
+                let card = found.entry(&printing.oracle_id).or_default();
+                card.extend(names);
+            }
+        }
+        found
+    }
+
+    /// As molduras e as bordas dos dados que o programa não conhece, e em quantas impressões.
+    /// Entram no arquivo como "outra".
+    pub fn strange_looks(&self) -> impl Iterator<Item = (&str, usize)> {
+        let all = self.prints.iter().flat_map(Prints::strange_looks);
+        all.map(|(look, times)| (&**look, *times))
     }
 
     /// Grava o arquivo, que não pode existir ainda.

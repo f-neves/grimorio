@@ -81,6 +81,8 @@ use std::path::{Path, PathBuf};
 /// com a dúvida calculada sobre a leva inteira, cada botão com o que a pessoa via da carta, a releitura
 /// dos padrões sem resposta e o que entrou mais de uma vez, no fim. E a 275.889 com a conversão da
 /// carta para os tipos do banco e de volta, a linha da coleção que sumiu e o aviso do ensaio.
+/// E de 280.182 a 283.332 com a marca de proxy de uma carta só, num botão da câmera, da lista e das
+/// perguntas de edição e de acabamento.
 ///
 /// Os pedaços vêm antes da página porque o nome deles começa igual. `page` é a
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
@@ -96,7 +98,7 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("page-split-data", 477_000),
     ("page-split-deck", 354_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 282_000),
+    ("page-split-scan", 289_000),
     ("page-split-viewer", 39_000),
     ("page", 845_000),
     ("store-worker", 2_157_000),

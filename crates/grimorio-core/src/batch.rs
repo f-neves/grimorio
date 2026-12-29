@@ -152,7 +152,8 @@ pub struct BatchReading {
     pub options: Vec<(String, String)>,
     #[serde(default)]
     pub has_more: bool,
-    /// Os padrões da leva quando a carta passou. O local é só anotação: pode já ter sido excluído.
+    /// Os padrões da leva quando a carta passou, com a marca de proxy que a pessoa pôs na pergunta
+    /// dela. O local é só anotação: pode já ter sido excluído.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defaults: Option<BatchDefaults>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -345,6 +346,7 @@ mod tests {
             maybe_foil: false,
             maybe_token: true,
             name_distance: None,
+            card: None,
         };
         let reading = BatchReading::of(&decision);
         assert_eq!(reading.why, "NeedsAnotherFrame");

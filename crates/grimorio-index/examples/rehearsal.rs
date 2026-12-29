@@ -22,7 +22,7 @@ use grimorio_core::scan::{
     CardNo, CardReading, Decision, FrameText, Limits, Moment, Outcome, PATIENCE_MS, Print,
     PrintKind, ScanIndex, ScanMode, TextLine, Why,
 };
-use grimorio_store::{CardFolder, PrintFile};
+use grimorio_store::PrintFile;
 use rusqlite::{Connection, OpenFlags};
 
 /// Os nomes em português, pelo `oracle_id`.
@@ -1030,10 +1030,9 @@ fn main() -> Result<(), Failure> {
         _ => return Err("uso: rehearsal <impressões> <pasta dos nomes> [<uma em cada>]".into()),
     };
     let translated = &translated(Path::new(names))?;
-    let names = CardFolder::new(names);
     let start = Instant::now();
-    let index = PrintFile::open(prints, &names)?;
-    println!("abrir os dois índices: {} ms", start.elapsed().as_millis());
+    let index = PrintFile::open(prints)?;
+    println!("abrir o índice: {} ms", start.elapsed().as_millis());
     let conn = Connection::open_with_flags(prints, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut cards = Vec::new();
     // As que têm ficha igual ou número de quatro algarismos são poucas: entram todas.
@@ -1058,11 +1057,10 @@ fn main() -> Result<(), Failure> {
     let cards = &cards[..];
     let done: Vec<Result<_, Failure>> = thread::scope(|scope| {
         let work = |part| {
-            let names = &names;
             // O arquivo aberto não passa de uma linha de execução para outra.
             scope.spawn(move || {
                 rehearse(
-                    &PrintFile::open(prints, names)?,
+                    &PrintFile::open(prints)?,
                     cards,
                     translated,
                     usize::try_from(one_in)?,
