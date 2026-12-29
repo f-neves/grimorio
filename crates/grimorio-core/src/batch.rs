@@ -160,7 +160,8 @@ pub struct BatchReading {
     /// a tela junta com [`Self::add_proxy`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,
-    /// Os padrões da leva quando a carta passou. O local é só anotação: pode já ter sido excluído.
+    /// Os padrões da leva quando a carta passou, com a marca de proxy que a pessoa pôs na pergunta
+    /// dela. O local é só anotação: pode já ter sido excluído.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defaults: Option<BatchDefaults>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
