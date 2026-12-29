@@ -6,9 +6,10 @@
 // Sai com 1 se o site publicado está errado, e com 2 se não deu para conferir: rede, limite
 // de pedidos ou endereço que não é o que o wrangler publicou. Só o primeiro caso escreve
 // `verdict=wrong` na saída do passo, e só com ele o job volta à versão anterior.
-import { appendFileSync, readFileSync, readdirSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { NAMES, PRINTS } from './indexes.mjs';
 import { securityHeaders } from './security.mjs';
 
 const [address, dist, published] = process.argv.slice(2);
@@ -53,8 +54,6 @@ const security = securityHeaders(readFileSync(join(dist, 'index.html'), 'utf8'))
 const page = { file: 'index.html', cache: NO_CACHE };
 // Sem resumo no nome, então recarregar tem de buscá-los de novo (CONTRACTS.md).
 const WORKER = ['store-worker-loader.js', 'store-worker.js', 'store-worker_bg.wasm'];
-// O índice de nomes, que o aplicativo baixa de outra origem.
-const MANIFEST = 'cartas-1.json';
 const cases = { '/': page, '/colecao': page, '/deck/qualquer': page, '/nao/existe': page };
 for (const entry of readdirSync(dist, { recursive: true })) {
   const file = entry.replaceAll('\\', '/');
@@ -63,10 +62,16 @@ for (const entry of readdirSync(dist, { recursive: true })) {
   cases[`/${file}`] = { file, cache };
 }
 for (const file of WORKER) cases[`/${file}`] = { file, cache: NO_CACHE };
-const index = JSON.parse(readFileSync(join(dist, MANIFEST), 'utf8'));
-if (index.format !== 1) giveUp(`o índice é do formato ${index.format}`);
-cases[`/${MANIFEST}`] = { file: MANIFEST, cache: NO_CACHE, isShared: true };
-cases[`/${index.file}`] = { file: index.file, cache: FOREVER, isShared: true };
+// Os índices de cartas, que o aplicativo baixa de outra origem. O de impressões pode faltar.
+const indexes = [];
+for (const { what, format, manifest } of [NAMES, PRINTS]) {
+  if (manifest === PRINTS.manifest && !existsSync(join(dist, manifest))) continue;
+  const index = JSON.parse(readFileSync(join(dist, manifest), 'utf8'));
+  if (index.format !== format) giveUp(`o índice ${what} é do formato ${index.format}`);
+  cases[`/${manifest}`] = { file: manifest, cache: NO_CACHE, isShared: true };
+  cases[`/${index.file}`] = { file: index.file, cache: FOREVER, isShared: true };
+  indexes.push(`o índice ${what} de ${index.updated_at.slice(0, 10)}`);
+}
 cases['/esquema.json'] = { file: 'esquema.json', cache: NO_CACHE };
 cases['/ausente.wasm'] = { cache: 'no-store' };
 cases['/store-worker-ausente.js'] = { cache: 'no-store' };
@@ -132,4 +137,4 @@ if (repeated.length) {
   process.exit(1);
 }
 if (wrong.length || unknown.length) giveUp([...wrong, ...unknown][0]);
-console.log(`${Object.keys(cases).length} endereços conferidos em ${origin}, com o índice de nomes de ${index.updated_at.slice(0, 10)}`);
+console.log(`${Object.keys(cases).length} endereços conferidos em ${origin}, com ${indexes.join(' e ')}`);
