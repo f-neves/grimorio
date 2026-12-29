@@ -103,10 +103,10 @@ pub(crate) fn plugin() -> TauriPlugin<Wry> {
         .setup(|app, api| connect(app, &api))
         // A página que recarrega ou dá lugar a outra não chega a fechar a câmera.
         .on_page_load(|page, load| {
-            if load.event() == PageLoadEvent::Started {
-                if let Some(desk) = page.try_state::<Desk>() {
-                    let _ = desk.0.send(Box::new(Hands::close));
-                }
+            if load.event() == PageLoadEvent::Started
+                && let Some(desk) = page.try_state::<Desk>()
+            {
+                let _ = desk.0.send(Box::new(Hands::close));
             }
         })
         .build()
@@ -178,7 +178,7 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
             hands.close();
             resolver.resolve(());
         }),
-        "camera_index" => Box::new(move |hands| answer(resolver, hands.index_date())),
+        "camera_index" => Box::new(move |hands| resolver.resolve(hands.index_date())),
         "camera_pick" => Box::new(move |hands| answer(resolver, hands.pick())),
         "camera_load" => Box::new(move |hands| answer(resolver, hands.load())),
         _ => return false,
@@ -275,8 +275,8 @@ impl Hands {
     }
 
     /// De quando é o índice que está no aparelho. Nada se não há um que se leia.
-    fn index_date(&self) -> Fallible<Option<String>> {
-        Ok(index_date(&self.folder.join(PRINTS)))
+    fn index_date(&self) -> Option<String> {
+        index_date(&self.folder.join(PRINTS))
     }
 
     /// Troca o índice pelo arquivo que a pessoa escolher, se ele for um índice. Devolve a data do
@@ -291,7 +291,7 @@ impl Hands {
             self.camera.forget();
             fs::rename(&new, &own).map_err(|_| "Não deu para guardar o índice.")?;
         }
-        self.index_date()
+        Ok(self.index_date())
     }
 
     fn load(&self) -> Fallible<Load> {

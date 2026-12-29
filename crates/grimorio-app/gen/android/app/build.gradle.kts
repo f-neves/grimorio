@@ -57,8 +57,8 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    // O leitor de cartas abre os modelos direto de dentro do APK.
     androidResources {
-        // O leitor abre estes direto de dentro do APK.
         noCompress += "onnx"
     }
 }
