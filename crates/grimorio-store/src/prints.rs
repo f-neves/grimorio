@@ -1,90 +1,72 @@
-//! O índice de impressões e o de nomes, como a câmera os consulta. Só no aparelho.
+//! O índice de impressões, como a câmera o consulta. Só no aparelho.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::once;
 use std::path::Path;
 
 use grimorio_core::csv::CardFinish;
-use grimorio_core::scan::{CardNo, LANGS, NameBook, Print, PrintKind, PrintLang, ScanIndex};
+use grimorio_core::scan::{
+    CardNo, LANGS, NameBook, Print, PrintBorder, PrintFrame, PrintKind, PrintLang, PrintLook,
+    ScanIndex,
+};
 use grimorio_core::storage::StoreError;
-use grimorio_core::text::name_key;
+use grimorio_core::text::search_name;
 use rusqlite::{Connection, Params, Row};
 
-use crate::folder::{SUFFIX, read_only};
-use crate::{CardFolder, Outcome, cards, failed};
+use crate::folder::read_only;
+use crate::{Outcome, failed};
 
 /// O formato que este programa lê.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
-/// Os dois índices abertos. Os nomes ficam na memória.
+/// O índice aberto. Os nomes ficam na memória.
 #[derive(Debug)]
 pub struct PrintFile {
     conn: Connection,
     updated_at: String,
     names: NameBook,
-    /// O nome em inglês de cada carta. A que o índice de nomes não tem não aparece em resposta
-    /// nenhuma.
+    /// O nome em inglês de cada carta.
     shown: BTreeMap<CardNo, String>,
     sets: BTreeSet<String>,
     /// Pela edição e pelo número, os nomes que só aquela impressão traz.
     titles: BTreeMap<(String, String), Vec<String>>,
+    /// Pela edição e pelo número, os idiomas em que ela não saiu nos acabamentos de sempre: o lugar
+    /// em [`LANGS`] e os acabamentos.
+    apart: BTreeMap<(String, String), Vec<(u8, u32)>>,
 }
 
 impl PrintFile {
-    /// `NotFound` se ainda não há índice de nomes no aparelho. Os dois têm de ser do mesmo dia:
-    /// o nome que falta em um esconderia cartas sem avisar.
-    pub fn open(prints: &Path, names: &CardFolder) -> Outcome<Self> {
+    /// O arquivo traz tudo de que a câmera precisa: não depende do índice de nomes.
+    pub fn open(prints: &Path) -> Outcome<Self> {
         let conn = Connection::open_with_flags(prints, read_only()).map_err(failed)?;
         let date = date_of(&conn, FORMAT)?;
-        let mut cards = BTreeMap::new();
-        each(&conn, "SELECT oracle_id, id FROM cards", |row| {
-            cards.insert(row.get::<_, Vec<u8>>(0)?, CardNo(row.get(1)?));
-            Ok(())
-        })?;
         let mut sets = BTreeSet::new();
         each(&conn, "SELECT code FROM sets", |row| {
             sets.insert(row.get(0)?);
             Ok(())
         })?;
-
-        // Durante a troca do índice de nomes há dois.
-        let mut found = Err(StoreError::NotFound);
-        for name in names.names()?.iter().filter(|name| name.ends_with(SUFFIX)) {
-            let file = names.open(name)?;
-            match date_of(&file, cards::FORMAT) {
-                Ok(other) if other == date => {
-                    found = Ok(file);
-                    break;
-                }
-                Ok(other) => {
-                    let detail = format!("índice de nomes de {other}, e o de impressões de {date}");
-                    found = Err(StoreError::Failed(detail));
-                }
-                Err(error) => found = Err(error),
-            }
-        }
-        let names = found?;
         let mut shown = BTreeMap::new();
-        each(&names, "SELECT oracle_id, name FROM cards", |row| {
-            if let Some(card) = cards.get(&row.get::<_, Vec<u8>>(0)?) {
-                shown.insert(*card, row.get(1)?);
-            }
+        let mut all: Vec<(String, CardNo, &str)> = Vec::new();
+        each(&conn, "SELECT id, name FROM cards", |row| {
+            let (card, name): (_, String) = (CardNo(row.get(0)?), row.get(1)?);
+            // A que só saiu em português também se acha pelo nome em inglês.
+            let whole = once(&*name).chain(name.split(" // ").filter(|face| *face != name));
+            all.extend(whole.map(|name| (search_name(name), card, "en")));
+            shown.insert(card, name);
             Ok(())
         })?;
-        let mut all: Vec<(String, CardNo, &str)> = Vec::new();
-        let select = "SELECT c.oracle_id, n.name, p.lang, c.name FROM names n
-                      JOIN printings p ON p.id = n.printing JOIN cards c ON c.id = p.card";
-        each(&names, select, |row| {
-            if let Some(card) = cards.get(&row.get::<_, Vec<u8>>(0)?) {
-                let (name, lang): (String, String) = (row.get(1)?, row.get(2)?);
-                let english: String = row.get(3)?;
-                // A que só saiu em português também se acha pelo nome em inglês.
-                let mut known = once(&*english).chain(english.split(" // "));
-                let is_english = known.any(|english| name_key(english) == name_key(&name));
-                let lang = LANGS.iter().find(|known| **known == lang);
-                let lang = lang.filter(|_| !is_english).copied().unwrap_or("en");
-                all.push((name, *card, lang));
-            }
+        each(&conn, "SELECT card, is_pt, name FROM names", |row| {
+            let lang = if row.get(1)? { "pt" } else { "en" };
+            all.push((row.get(2)?, CardNo(row.get(0)?), lang));
+            Ok(())
+        })?;
+        let mut apart: BTreeMap<(String, String), Vec<(u8, u32)>> = BTreeMap::new();
+        let select = "SELECT s.code, f.number, f.lang, f.finishes FROM lang_finishes f
+                      JOIN sets s ON s.id = f.set_id";
+        each(&conn, select, |row| {
+            let key = (row.get(0)?, row.get(1)?);
+            let of_lang = (row.get(2)?, row.get(3)?);
+            apart.entry(key).or_default().push(of_lang);
             Ok(())
         })?;
         let mut titles: BTreeMap<_, Vec<_>> = BTreeMap::new();
@@ -97,6 +79,7 @@ impl PrintFile {
         })?;
         Ok(Self {
             titles,
+            apart,
             conn,
             updated_at: date,
             names: NameBook::new(all.iter().map(|(name, card, lang)| (&**name, *card, *lang))),
@@ -112,7 +95,7 @@ impl PrintFile {
                     p.langs, p.finishes, p.id_en, p.id_pt,
                     CASE WHEN p.kind = 3 THEN NULL WHEN f.id IS NULL THEN s.printed_total
                          ELSE f.printed_total END,
-                    p.has_token, c.has_token
+                    p.has_token, c.has_token, p.look, p.promo
              FROM prints p JOIN cards c ON c.id = p.card JOIN sets s ON s.id = p.set_id
              LEFT JOIN sets f ON f.id = p.footer_set
              WHERE {filter} ORDER BY s.code, p.number"
@@ -131,7 +114,11 @@ impl PrintFile {
         let date: u32 = row.get(5)?;
         let bits: u32 = row.get(9)?;
         let ids: [Option<Vec<u8>>; 2] = [row.get(11)?, row.get(12)?];
+        let key = (row.get(2)?, row.get(3)?);
+        let finishes: u32 = row.get(10)?;
+        let apart = self.apart.get(&key).map_or(&[][..], Vec::as_slice);
         let lang = |(at, lang): (usize, &&str)| {
+            let own = apart.iter().find(|(place, _)| usize::from(*place) == at);
             let id = match *lang {
                 "en" => ids[0].as_deref(),
                 "pt" => ids[1].as_deref(),
@@ -140,14 +127,12 @@ impl PrintFile {
             (bits & (1 << at) != 0).then(|| PrintLang {
                 lang: (*lang).to_owned(),
                 id: id.map(uuid),
+                finishes: finishes_of(own.map_or(finishes, |(_, own)| *own)),
             })
         };
-        let key = (row.get(2)?, row.get(3)?);
         let titles = self.titles.get(&key).cloned().unwrap_or_default();
         let (set, number) = key;
-        let finishes: u32 = row.get(10)?;
-        let all = [CardFinish::Nonfoil, CardFinish::Foil, CardFinish::Etched];
-        let all = all.into_iter().enumerate();
+        let look: u32 = row.get(16)?;
         Ok(Some(Print {
             card,
             oracle_id: uuid(&row.get::<_, Vec<u8>>(1)?),
@@ -173,10 +158,15 @@ impl PrintFile {
             has_named_token: row.get(15)?,
             titles,
             langs: LANGS.iter().enumerate().filter_map(lang).collect(),
-            finishes: all
-                .filter(|(at, _)| finishes & (1 << at) != 0)
-                .map(|(_, finish)| finish)
-                .collect(),
+            finishes: finishes_of(finishes),
+            look: PrintLook {
+                frame: PrintFrame::from_code(look & 7),
+                border: PrintBorder::from_code(look >> 3 & 7),
+                is_full_art: look & (1 << 6) != 0,
+                is_showcase: look & (1 << 7) != 0,
+                is_extended: look & (1 << 8) != 0,
+                promo: row.get(17)?,
+            },
         }))
     }
 }
@@ -248,6 +238,15 @@ fn each(
         work(row).map_err(failed)?;
     }
     Ok(())
+}
+
+/// Um bit para cada acabamento.
+fn finishes_of(bits: u32) -> Vec<CardFinish> {
+    let all = [CardFinish::Nonfoil, CardFinish::Foil, CardFinish::Etched];
+    let all = all.into_iter().enumerate();
+    all.filter(|(at, _)| bits & (1 << at) != 0)
+        .map(|(_, finish)| finish)
+        .collect()
 }
 
 /// O uuid como o Scryfall o escreve.

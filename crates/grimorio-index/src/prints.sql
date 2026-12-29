@@ -5,13 +5,22 @@ CREATE TABLE about (
   updated_at TEXT NOT NULL               -- quando o Scryfall gerou os dados
 ) STRICT;
 
--- O nome da carta fica no índice de nomes: os dois se encontram pelo `oracle_id`.
 CREATE TABLE cards (
   id        INTEGER PRIMARY KEY,
   oracle_id BLOB NOT NULL UNIQUE,        -- os 16 bytes do uuid
-  has_token INTEGER NOT NULL CHECK (has_token IN (0, 1))
+  has_token INTEGER NOT NULL CHECK (has_token IN (0, 1)),
   -- 1 se há ficha com o nome da carta, em qualquer edição
+  name      TEXT NOT NULL                -- em inglês, com as duas faces
 ) STRICT;
+
+-- Os outros nomes por que a câmera acha a carta, na forma da busca: os impressos, os de sabor e
+-- os das faces deles. O inglês e as faces dele saem de `cards.name`.
+CREATE TABLE names (
+  card  INTEGER NOT NULL REFERENCES cards (id),
+  is_pt INTEGER NOT NULL CHECK (is_pt IN (0, 1)),
+  name  TEXT NOT NULL,
+  PRIMARY KEY (card, is_pt, name)
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE sets (
   id   INTEGER PRIMARY KEY,
@@ -29,7 +38,7 @@ CREATE TABLE prints (
   -- saiba de qual: conta como possível em todo rodapé da carta
   released_at   INTEGER NOT NULL,        -- AAAAMMDD, ou 0
   langs         INTEGER NOT NULL,        -- um bit por idioma, na ordem de `scan::LANGS`
-  finishes      INTEGER NOT NULL,        -- 1 comum, 2 foil, 4 gravado
+  finishes      INTEGER NOT NULL,        -- 1 comum, 2 foil, 4 gravado, em algum idioma
   -- O que a carta traz impresso, quando não é o código e o número acima.
   footer_set    INTEGER REFERENCES sets (id),
   footer_number TEXT,
@@ -37,8 +46,21 @@ CREATE TABLE prints (
   id_pt         BLOB,
   has_token     INTEGER NOT NULL CHECK (has_token IN (0, 1)),
   -- 1 se há ficha com o mesmo nome, código e número impressos: a câmera sempre pergunta
+  look          INTEGER NOT NULL,
+  -- a moldura nos três primeiros bits, a borda nos três seguintes, e depois um bit para arte
+  -- inteira, um para showcase e um para arte estendida
+  promo         TEXT,                    -- o tipo de promo, com o nome do Scryfall
   PRIMARY KEY (set_id, number),
   CHECK ((footer_set IS NULL) = (footer_number IS NULL))
+) STRICT, WITHOUT ROWID;
+
+-- Os acabamentos num idioma, só onde não são os de `prints.finishes`.
+CREATE TABLE lang_finishes (
+  set_id   INTEGER NOT NULL REFERENCES sets (id),
+  number   TEXT NOT NULL,
+  lang     INTEGER NOT NULL,             -- o lugar dele em `scan::LANGS`
+  finishes INTEGER NOT NULL,
+  PRIMARY KEY (set_id, number, lang)
 ) STRICT, WITHOUT ROWID;
 
 -- O nome que só esta impressão traz: "The Recycler" é a Loxodon Warhammer de uma Secret Lair.

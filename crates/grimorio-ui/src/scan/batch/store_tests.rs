@@ -54,6 +54,7 @@ fn prints() -> Vec<Print> {
             print.langs.push(PrintLang {
                 lang: "pt".to_owned(),
                 id: id(at + 100),
+                finishes: print.finishes.clone(),
             });
         }
     }
@@ -207,6 +208,7 @@ impl World {
         });
         let decision = Decision {
             outcome,
+            card: None,
             why: Why::FooterAndName,
             is_final: true,
             by_choice: false,
@@ -758,6 +760,7 @@ fn a_mark_from_the_collection_stays() {
 fn enter(print: Print) -> Decision {
     Decision {
         outcome: Outcome::Enter(Box::new(print)),
+        card: None,
         why: Why::FooterAndName,
         is_final: true,
         by_choice: false,

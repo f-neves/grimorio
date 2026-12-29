@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use grimorio_core::card_meta::Color;
 use grimorio_core::csv::CardFinish;
 use grimorio_core::decks::Printing;
+use grimorio_core::scan::{PrintBorder, PrintFrame, PrintLook};
 use grimorio_core::search::{Edition, FoundCard, SearchError};
 use grimorio_core::text::{fits_a_name, search_name, without_signs};
 use serde::Deserialize;
@@ -148,6 +149,8 @@ const SPECIAL_FRAMES: [&str; 5] = [
     "etched",
     "shatteredglass",
 ];
+/// Tipos de promo que não dizem que promo é: só vale o seguinte.
+const VAGUE_PROMOS: [&str; 3] = ["boosterfun", "universesbeyond", "playtest"];
 /// Quando a moldura moderna chegou. Depois disso, a antiga é tratamento especial.
 const MODERN_FRAME: &str = "2003-07-28";
 
@@ -175,6 +178,9 @@ pub struct BulkCard {
     /// Os nomes que só esta impressão traz, inteiro e de cada face: "The Recycler" é a Loxodon
     /// Warhammer.
     pub titles: BTreeSet<String>,
+    pub look: PrintLook,
+    /// A moldura ou a borda que este programa não conhece, com o nome do Scryfall.
+    pub strange_looks: Vec<String>,
 }
 
 impl BulkCard {
@@ -200,6 +206,8 @@ impl BulkCard {
             is_promo_set: card.set_type == "promo",
             finishes: card.finishes().collect(),
             titles: card.titles(),
+            look: card.look(),
+            strange_looks: card.strange_looks(),
         }))
     }
 }
@@ -251,6 +259,27 @@ impl Card {
     /// Só existe nos jogos digitais.
     pub(crate) fn is_digital(&self) -> bool {
         !self.games.is_empty() && !self.games.iter().any(|game| game == "paper")
+    }
+
+    fn look(&self) -> PrintLook {
+        let has_effect = |name: &str| self.frame_effects.iter().any(|effect| effect == name);
+        let is_kind = |kind: &&String| !VAGUE_PROMOS.contains(&&***kind);
+        PrintLook {
+            frame: PrintFrame::from_name(&self.frame),
+            border: PrintBorder::from_name(&self.border_color),
+            is_full_art: self.full_art,
+            is_showcase: has_effect("showcase"),
+            is_extended: has_effect("extendedart"),
+            promo: self.promo_types.iter().find(is_kind).cloned(),
+        }
+    }
+
+    fn strange_looks(&self) -> Vec<String> {
+        let look = self.look();
+        let frame = (look.frame == PrintFrame::Other).then(|| format!("moldura {:?}", self.frame));
+        let border = look.border == PrintBorder::Other;
+        let border = border.then(|| format!("borda {:?}", self.border_color));
+        frame.into_iter().chain(border).collect()
     }
 
     fn is_plain(&self) -> bool {

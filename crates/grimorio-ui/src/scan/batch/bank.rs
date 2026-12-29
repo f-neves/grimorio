@@ -7,7 +7,7 @@ use grimorio_core::{
         BatchStep, LineSeen,
     },
     csv::CardFinish,
-    scan::{CardNo, Print, PrintKind, PrintLang},
+    scan::{CardNo, Print, PrintKind, PrintLang, PrintLook},
 };
 
 use super::{choices, lang_id, likely_lang, question};
@@ -174,6 +174,7 @@ fn entered(entry: BatchEntry, prints: &[Print]) -> Entered {
         full.langs.push(PrintLang {
             lang: lang.clone(),
             id,
+            finishes: Vec::new(),
         });
         lang
     });
@@ -215,6 +216,7 @@ fn bare(name: String, print: Option<BatchPrint>, finish: CardFinish) -> Print {
         titles: Vec::new(),
         langs: Vec::new(),
         finishes: vec![finish],
+        look: PrintLook::default(),
     }
 }
 
