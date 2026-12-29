@@ -12,7 +12,8 @@ use grimorio_index::{Index, check, old_sets};
 
 /// Menos cartas que isto é dado cortado no meio. Em 22/12/2026 eram cerca de 34 mil.
 const LEAST: usize = 30_000;
-/// O mesmo para o arquivo das impressões. Em 24/12/2026 eram 104.554, 8.544 e 3.576.
+/// O mesmo para o arquivo das impressões. Em 24/12/2026 eram 104.554, 8.544 e 3.349. A ficha com mais
+/// de um nome conta uma vez.
 const LEAST_PRINTS: [(&str, usize); 3] = [
     ("impressões", 95_000),
     ("impressões de promos", 7_500),
