@@ -243,10 +243,12 @@ impl OpenDeck {
 
     /// Os alvos de somar estas cartas ao que a tela mostra agora.
     fn targets_of(self, adds: &[(NewDeckCard, NewLine)]) -> HashSet<String> {
-        let mut cards = self
-            .known()
-            .with_untracked(|deck| deck.as_ref().map_or_default(|deck| deck.cards.clone()));
-        let touched = add_all(&mut cards, adds);
+        let known = self.known();
+        let (format, mut cards) = known.with_untracked(|deck| {
+            let deck = deck.as_ref();
+            deck.map_or_default(|deck| (deck.summary.format.clone(), deck.cards.clone()))
+        });
+        let touched = add_all(format.as_deref(), &mut cards, adds);
         // A linha pode trocar de id quando o banco responder. A chave dela, não.
         let targets = touched.iter().map(|&at| &cards[at]);
         targets
@@ -274,7 +276,7 @@ impl OpenDeck {
             needs_answer: false,
             fate: Some(added.fate.clone()),
             preview: Arc::new(move |deck| {
-                add_all(&mut deck.cards, &adds);
+                add_all(deck.summary.format.as_deref(), &mut deck.cards, &adds);
             }),
             send: Arc::new(move |_| {
                 let call = |store: &Rc<dyn DeckStore>| store.add_card(id.clone(), card.clone());
@@ -311,7 +313,7 @@ impl OpenDeck {
             needs_answer: false,
             fate: Some(imported.fate.clone()),
             preview: Arc::new(move |deck| {
-                add_all(&mut deck.cards, &adds);
+                add_all(deck.summary.format.as_deref(), &mut deck.cards, &adds);
             }),
             send: Arc::new(move |_| {
                 let call = |store: &Rc<dyn DeckStore>| store.add_cards(id.clone(), cards.clone());
@@ -559,6 +561,7 @@ impl OpenDeck {
             removed,
             decks,
             over_limit,
+            ..
         } = written;
         let summaries = decks.clone();
         Settled {
@@ -595,16 +598,21 @@ fn line_target(card: &DeckCard) -> String {
 
 /// Soma as cartas como o banco as soma, todas ou nenhuma. Devolve os lugares das linhas
 /// que mudaram: nenhum, se uma soma não cabe.
-fn add_all(cards: &mut Vec<DeckCard>, adds: &[(NewDeckCard, NewLine)]) -> HashSet<usize> {
+fn add_all(
+    format: Option<&str>,
+    cards: &mut Vec<DeckCard>,
+    adds: &[(NewDeckCard, NewLine)],
+) -> HashSet<usize> {
     let adds = adds.iter().map(|(card, line)| (card, line.clone()));
-    add_lines(cards, adds).map_or_else(|_| HashSet::new(), HashSet::from_iter)
+    let added = add_lines(format, cards, adds).unwrap_or_default();
+    added.places.into_iter().flatten().collect()
 }
 
 /// As linhas destas cartas já têm as cópias que se pediu para somar? O banco grava todas
 /// ou nenhuma: se só uma parte aparece, outra coisa mexeu nelas, e não dá para dizer.
 fn have_landed(before: &Deck, now: &Deck, adds: &[(NewDeckCard, NewLine)]) -> Option<bool> {
     let mut after = before.cards.clone();
-    let touched = add_all(&mut after, adds);
+    let touched = add_all(before.summary.format.as_deref(), &mut after, adds);
     if touched.is_empty() {
         return Some(false);
     }

@@ -602,6 +602,7 @@ impl MemoryStore {
                     return Err(refused(at, "carta com quantidade zero"));
                 }
             }
+            // A memória não cumpre o limite do formato: só o banco de verdade corta.
             let entries = (first..).zip(&new).map(|(number, new)| {
                 let line = NewLine {
                     id: DeckCardId(format!("posta-{number}")),
@@ -610,8 +611,11 @@ impl MemoryStore {
                 };
                 (new, line)
             });
-            let places = add_lines(cards, entries).map_err(|at| refused(at, "cópias demais"))?;
-            let ids: Vec<_> = places.iter().map(|&at| cards[at].id.clone()).collect();
+            let places = add_lines(None, cards, entries)
+                .map_err(|at| refused(at, "cópias demais"))?
+                .places;
+            let places = places.into_iter().flatten();
+            let ids: Vec<_> = places.map(|at| cards[at].id.clone()).collect();
             summary.card_count = count(cards);
             let is_new = |card: &&DeckCard| ids.contains(&card.id);
             Ok(CardsWritten {
@@ -798,7 +802,7 @@ impl DeckStore for MemoryStore {
                     deck_id: deck.clone(),
                     added_at: 100 + i64::try_from(number).unwrap_or_default(),
                 };
-                let _ = add_lines(cards, [(&new, line)]);
+                let _ = add_lines(None, cards, [(&new, line)]);
             }
             cards.retain(|card| card.quantity > 0);
             summary.card_count = count(cards);
@@ -817,6 +821,7 @@ impl DeckStore for MemoryStore {
                 changed,
                 removed,
                 decks: vec![summary.clone()],
+                ..CardsWritten::default()
             })
         })
     }

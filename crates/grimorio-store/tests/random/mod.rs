@@ -440,7 +440,7 @@ fn write(dice: &mut Dice, store: &mut Store, deck: &DeckId, lines: &mut Model) -
         0 | 1 => {
             let new = dice.card(true, true);
             *lines = added(&previewed, &new);
-            assert!(preview(&mut previewed, &new));
+            assert!(preview(None, &mut previewed, &new));
             let written = store.add_card(deck, &new);
             assert_added(store, deck, &previewed);
             written
@@ -604,13 +604,13 @@ fn added(before: &[DeckCard], new: &NewDeckCard) -> Model {
 }
 
 /// Soma a carta nas linhas que a tela mostra. Diz se coube.
-fn preview(cards: &mut Vec<DeckCard>, new: &NewDeckCard) -> bool {
+fn preview(format: Option<&str>, cards: &mut Vec<DeckCard>, new: &NewDeckCard) -> bool {
     let line = NewLine {
         id: DeckCardId(String::new()),
         deck_id: DeckId(String::new()),
         added_at: 0,
     };
-    add_line(cards, new, line).is_some()
+    add_line(format, cards, new, line).is_some()
 }
 
 /// O deck ficou como a tela mostrou. O id e a hora das novas são do banco.
@@ -682,7 +682,7 @@ pub(crate) fn run() {
         );
         let mut store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
         let decks = ["Um", "Dois"].map(|name| {
-            let deck = store.create_deck(name, Some("modern")).unwrap().id;
+            let deck = store.create_deck(name, None).unwrap().id;
             for _ in 0..3 {
                 store.add_card(&deck, &dice.card(true, true)).unwrap();
             }
@@ -767,11 +767,12 @@ pub(crate) fn add_lists() {
         tags: Vec::new(),
         ..card.clone()
     };
-    let (mut joined, mut over) = (0, 0);
+    let (mut joined, mut left) = (0, 0);
     for seed in 1..=300 {
         let mut dice = Dice(seed * 7_919, BTreeSet::new(), BTreeSet::new());
         let (mut one, mut many) = (new(), new());
-        let format = Some("modern");
+        // Num deck sem limite, contra a regra escrita à parte; com limite, uma contra a outra.
+        let format = (seed % 2 == 0).then_some("modern");
         let deck = one.create_deck("Deck", format).unwrap().id;
         let other = many.create_deck("Deck", format).unwrap().id;
         for round in 0..4 {
@@ -792,14 +793,20 @@ pub(crate) fn add_lists() {
             let mut previewed = one.read_deck(&deck).unwrap().cards;
             let had = previewed.len();
             let written = one.add_cards(&deck, &list).unwrap();
-            assert!(list.iter().all(|new| preview(&mut previewed, new)), "{at}");
+            for new in &list {
+                let has_entered = preview(format, &mut previewed, new);
+                assert!(has_entered || format.is_some(), "{at}");
+            }
             assert_added(&one, &deck, &previewed);
             let mut touched = BTreeSet::new();
             for card in &list {
                 let expected = added(&many.read_deck(&other).unwrap().cards, card);
                 let step = many.add_card(&other, card).unwrap();
                 touched.extend(step.changed.into_iter().map(|card| card.id));
-                assert_eq!(model(&rows(&many, &other)), expected, "{at}");
+                left += u32::from(!step.left_out.is_empty());
+                if format.is_none() {
+                    assert_eq!(model(&rows(&many, &other)), expected, "{at}");
+                }
             }
 
             let (whole, steps) = (one.read_deck(&deck), many.read_deck(&other));
@@ -812,7 +819,9 @@ pub(crate) fn add_lists() {
                 ..summary.clone()
             };
             assert_eq!(whole.summary, expected, "{at}");
-            assert_eq!(written.decks, std::slice::from_ref(&whole.summary), "{at}");
+            if !written.changed.is_empty() {
+                assert_eq!(written.decks, std::slice::from_ref(&whole.summary), "{at}");
+            }
 
             // As mesmas linhas mudaram, cada uma dita uma vez e já como ficou.
             let ids: BTreeSet<_> = written.changed.iter().map(|card| &card.id).collect();
@@ -834,15 +843,85 @@ pub(crate) fn add_lists() {
             assert_eq!(written.over_limit, warned, "{at}");
             assert!(written.removed.is_empty(), "{at}");
             joined += u32::from(whole.cards.len() < had + list.len());
-            over += u32::from(!warned.is_empty());
             // Como as que vêm do backup: com a impressão, sem os dados nem a carta dela.
             if dice.one_in(2) {
                 (one, many) = (as_from_backup(one), as_from_backup(many));
             }
         }
     }
-    // Sem isto, o sorteio poderia nunca juntar linhas nem passar do limite.
-    assert!(joined > 200 && over > 200, "{joined} {over}");
+    // Sem isto, o sorteio poderia nunca juntar linhas nem chegar ao limite.
+    assert!(joined > 200 && left > 200, "{joined} {left}");
+}
+
+/// Nenhuma gravação passa do limite, seja qual for a porta. Só cartas com edição: a que só tem nome
+/// pode ser de duas, e passa a ser da outra quando uma sai do deck.
+pub(crate) fn within_the_limit() {
+    let mut left = [0; 5];
+    for seed in 1..=60 {
+        let mut dice = Dice(seed * 104_729, BTreeSet::new(), BTreeSet::new());
+        let mut store = Store::new(Connection::open_in_memory().unwrap()).unwrap();
+        let format = ["modern", "commander"][usize::from(dice.one_in(2))];
+        let deck = store.create_deck("Deck", Some(format)).unwrap().id;
+        for step in 0..40 {
+            let cards = store.read_deck(&deck).unwrap().cards;
+            let mut list = Vec::new();
+            for _ in 0..=dice.roll(5) {
+                let mut card = dice.card(false, true);
+                if dice.one_in(3) {
+                    card.zone = CardZone::Maybe;
+                }
+                list.push(card);
+            }
+            let picked: Vec<_> = cards.iter().filter(|_| dice.one_in(2)).collect();
+            let ids: Vec<_> = picked.iter().map(|card| card.id.clone()).collect();
+            let door = usize::try_from(dice.roll(5)).unwrap();
+            let written = match door {
+                0 => store.add_cards(&deck, &list),
+                1 => store.replace_cards(&deck, &list),
+                2 => store.move_cards(&ids, dice.pick(&[CardZone::Main, CardZone::Maybe])),
+                3 => {
+                    let change = |card: &&DeckCard| {
+                        let (name, others) = dice.pick(&CARDS);
+                        PrintingChange {
+                            card: card.id.clone(),
+                            printing: dice.edition(name, others).printing.unwrap().into_printing(),
+                            name: Some(name.to_owned()),
+                            finish: None,
+                        }
+                    };
+                    store.set_card_printings(&picked.iter().map(change).collect::<Vec<_>>())
+                }
+                _ => match ids.first() {
+                    Some(id) => {
+                        store.set_card_quantity(id, 1 + u32::try_from(dice.roll(6)).unwrap())
+                    }
+                    None => continue,
+                },
+            };
+            let written = written.unwrap();
+            left[door] += written.left_out.len();
+            let now = store.read_deck(&deck).unwrap();
+            let over = over_limit(Some(format), &now.cards, |_| true);
+            assert_eq!(over, [], "semente {seed}, passo {step}, porta {door}");
+            assert!(
+                written.left_out.iter().all(|out| out.left_out > 0),
+                "semente {seed}, passo {step}"
+            );
+            // Pedir de novo a mesma lista não muda nada.
+            if door == 1 {
+                let again = store.replace_cards(&deck, &list).unwrap();
+                assert_eq!(
+                    again.left_out, written.left_out,
+                    "semente {seed}, passo {step}"
+                );
+                assert!(
+                    again.changed.is_empty() && again.removed.is_empty(),
+                    "{seed} {step}"
+                );
+            }
+        }
+    }
+    assert!(left.iter().all(|times| *times > 20), "{left:?}");
 }
 
 /// Tira de algumas linhas o que só o Scryfall diz.

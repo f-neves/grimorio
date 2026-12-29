@@ -8,9 +8,10 @@ use grimorio_core::csv::CardFinish;
 use grimorio_core::deck_import::CardZone;
 use grimorio_core::decks::{
     CardKey, CardsWritten, Deck, DeckCard, DeckCardId, DeckChange, DeckId, DeckSummary,
-    DeckWritten, NewDeckCard, NewLine, NewPrinting, Printing, PrintingChange, add_lines,
-    over_limit,
+    DeckWritten, LeftOut, NewDeckCard, NewLine, NewPrinting, Part, Printing, PrintingChange,
+    add_lines, group_cards, limit_of, over_limit, room_for, sum_parts,
 };
+use grimorio_core::format_rules::CopyLimit;
 use grimorio_core::import::ImportLine;
 use grimorio_core::storage::StoreError;
 use grimorio_core::tags::TagEdit;
@@ -132,12 +133,17 @@ impl Store {
                 remove(tx, TABLE, &card.id.0)?;
                 touched.removed(&card);
             } else {
+                let grows = quantity.saturating_sub(card.quantity);
+                let mut fit = Fit::new(tx, &card.deck_id)?;
                 let line = Line {
-                    quantity,
+                    quantity: quantity - (grows - fit.take(&card, card.zone, grows)),
                     ..Line::of(&card)
                 };
-                place(tx, &card.id, &line)?;
-                touched.changed(card.id);
+                touched.left_out = fit.left_out();
+                if line.quantity != card.quantity || grows == 0 {
+                    place(tx, &card.id, &line)?;
+                    touched.changed(card.id);
+                }
             }
             touched.finish(tx)
         })
@@ -169,15 +175,43 @@ impl Store {
 
     pub fn move_cards(&mut self, cards: &[DeckCardId], zone: CardZone) -> Outcome<CardsWritten> {
         self.write(|tx| {
-            let edits = unique(cards).map(|id| {
+            let mut touched = Touched::default();
+            let (mut edits, mut split) = (Vec::new(), Vec::new());
+            let mut fits: BTreeMap<DeckId, Fit> = BTreeMap::new();
+            for id in unique(cards) {
                 let card = read_card(tx, id)?;
-                let line = Line {
+                let mut line = Line {
                     zone,
                     ..Line::of(&card)
                 };
-                Ok((card, line))
-            });
-            rewrite(tx, edits.collect::<Outcome<_>>()?, Touched::default())
+                if card.zone == CardZone::Maybe && zone != CardZone::Maybe {
+                    if !fits.contains_key(&card.deck_id) {
+                        fits.insert(card.deck_id.clone(), Fit::new(tx, &card.deck_id)?);
+                    }
+                    let fit = fits.get_mut(&card.deck_id).ok_or(StoreError::NotFound)?;
+                    line.quantity = fit.take(&card, zone, card.quantity);
+                }
+                match line.quantity {
+                    0 => {}
+                    all if all == card.quantity => edits.push((card, line)),
+                    _ => split.push((card, line)),
+                }
+            }
+            touched.left_out = fits.values().flat_map(Fit::left_out).collect();
+            rewrite(tx, edits, &mut touched)?;
+            // O que cabe vai, e o resto fica na linha do maybeboard, com o id dela.
+            for (card, line) in split {
+                let rest = Line {
+                    quantity: card.quantity - line.quantity,
+                    ..Line::of(&card)
+                };
+                place(tx, &card.id, &rest)?;
+                let id = put(tx, &card.deck_id, &line)?;
+                merge_tags(tx, TABLE, &card.id.0, &id.0)?;
+                touched.changed(card.id);
+                touched.changed(id);
+            }
+            touched.finish(tx)
         })
     }
 
@@ -191,7 +225,9 @@ impl Store {
                 };
                 Ok((card, line))
             });
-            rewrite(tx, edits.collect::<Outcome<_>>()?, Touched::default())
+            let mut touched = Touched::default();
+            rewrite(tx, edits.collect::<Outcome<_>>()?, &mut touched)?;
+            touched.finish(tx)
         })
     }
 
@@ -218,7 +254,9 @@ impl Store {
         }
         self.write(|tx| {
             let mut touched = Touched::default();
-            for change in changes {
+            let (changes, left_out) = fitting(tx, changes)?;
+            touched.left_out = left_out;
+            for change in &changes {
                 let deck = read_card(tx, &change.card)?.deck_id;
                 touched.save_printing(tx, &deck, &change.printing)?;
             }
@@ -247,19 +285,23 @@ impl Store {
                 };
                 Ok((card, line))
             });
-            rewrite(tx, edits.collect::<Outcome<_>>()?, touched)
+            let edits = edits.collect::<Outcome<_>>()?;
+            rewrite(tx, edits, &mut touched)?;
+            touched.finish(tx)
         })
     }
 
     pub fn replace_cards(&mut self, deck: &DeckId, cards: &[NewDeckCard]) -> Outcome<CardsWritten> {
         self.write(|tx| {
-            summary(tx, deck)?;
+            let format = summary(tx, deck)?.format;
             let mut touched = Touched::default();
             for new in cards.iter().filter_map(|card| card.printing.as_ref()) {
                 touched.save_printing(tx, deck, new.printing())?;
             }
             let current = deck_cards(tx, deck)?;
-            for cited in cite(tx, deck, &current, cards)? {
+            let (cited, left_out) = cite(tx, deck, format.as_deref(), &current, cards)?;
+            touched.left_out = left_out;
+            for cited in cited {
                 let Plan { lines, gone } = cited.plan();
                 for (old, _) in &gone {
                     remove(tx, TABLE, &old.id.0)?;
@@ -399,13 +441,15 @@ impl<'a> Known<'a> {
     }
 }
 
-/// Reúne a lista por zona e carta, com o que o deck já tem de cada uma.
+/// Reúne a lista por zona e carta, com o que o deck já tem de cada uma. Da lista vem o que cabe no
+/// limite do formato, e o que sobrou volta à parte.
 fn cite<'a>(
     conn: &Connection,
     deck: &DeckId,
+    format: Option<&str>,
     current: &'a [DeckCard],
     cards: &'a [NewDeckCard],
-) -> Outcome<Vec<Cited<'a>>> {
+) -> Outcome<(Vec<Cited<'a>>, Vec<LeftOut>)> {
     let mut lines = Vec::new();
     // A lista vem antes do deck: a carta que ela não abriu fica de fora.
     for card in cards {
@@ -416,10 +460,14 @@ fn cite<'a>(
     }
     let named: Vec<_> = lines.iter().map(Known::named).collect();
     let found = find_cards(conn, deck, &named)?;
+    let left_out = fit_list(format, deck, &mut lines, cards, current, &found);
     let places: Vec<_> = named.iter().map(|line| line.zone).collect();
     let mut order = Vec::new();
     let mut all: BTreeMap<(usize, usize), Cited<'a>> = BTreeMap::new();
     for ((line, card), place) in lines.into_iter().zip(found).zip(places) {
+        if line.line.quantity == 0 {
+            continue;
+        }
         let place = (place, card);
         if line.row.is_none() && !all.contains_key(&place) {
             order.push(place);
@@ -436,7 +484,226 @@ fn cite<'a>(
     for cited in all.values_mut() {
         cited.put_faces_first();
     }
-    Ok(order.iter().filter_map(|place| all.remove(place)).collect())
+    let cited = order.iter().filter_map(|place| all.remove(place));
+    Ok((cited.collect(), left_out))
+}
+
+/// Corta na lista o que não cabe no limite do formato, do fim para o começo. `lines` são as da
+/// lista e depois as do deck, e `found` diz de que carta é cada uma.
+///
+/// A lista diz quanto a carta tem em cada zona: as linhas do deck na zona citada contam por ela, e
+/// as das outras zonas ficam. O que a carta já tinha no deck é dela, ainda que passe do limite. Se
+/// numa zona não coube nada, a zona fica como estava, e a conta recomeça com ela.
+fn fit_list(
+    format: Option<&str>,
+    deck: &DeckId,
+    lines: &mut [Known<'_>],
+    cards: &[NewDeckCard],
+    current: &[DeckCard],
+    found: &[usize],
+) -> Vec<LeftOut> {
+    let line = || NewLine {
+        id: DeckCardId(String::new()),
+        deck_id: deck.clone(),
+        added_at: 0,
+    };
+    let asked: Vec<_> = cards.iter().map(|card| card.line(line())).collect();
+    let all: Vec<_> = asked.iter().chain(current).collect();
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (at, group) in same_cards(&all, found).into_iter().enumerate() {
+        if all[at].zone != CardZone::Maybe {
+            groups.entry(group).or_default().push(at);
+        }
+    }
+    let mut left_out = Vec::new();
+    for places in groups.values().filter(|places| places[0] < asked.len()) {
+        let same: Vec<_> = places.iter().map(|&at| all[at]).collect();
+        let CopyLimit::AtMost(limit) = limit_of(format, &same) else {
+            continue;
+        };
+        let (new, old): (Vec<usize>, Vec<usize>) = places.iter().partition(|&&at| at < asked.len());
+        let sum = |of: &mut dyn Iterator<Item = usize>| -> u64 {
+            of.map(|at| u64::from(all[at].quantity)).sum()
+        };
+        let most = sum(&mut old.iter().copied()).max(u64::from(limit));
+        let place = |at: usize| (all[at].zone.code(), found[at]);
+        // Os lugares da lista em que nada coube.
+        let mut refused = BTreeSet::new();
+        let fitted = loop {
+            let is_cited = |at: usize| {
+                let mut same = new.iter().filter(|&&new| place(new) == place(at));
+                !refused.contains(&place(at)) && same.next().is_some()
+            };
+            let mut stays = old.iter().copied().filter(|&at| !is_cited(at));
+            let mut room = most - sum(&mut stays);
+            let mut fitted: BTreeMap<usize, u32> = BTreeMap::new();
+            for &at in new.iter().filter(|&&at| is_cited(at)) {
+                fitted.insert(at, take(&mut room, all[at].quantity));
+            }
+            let entered: BTreeSet<_> = fitted
+                .iter()
+                .filter(|(_, quantity)| **quantity > 0)
+                .map(|(&at, _)| place(at))
+                .collect();
+            let lost = fitted.keys().map(|&at| place(at));
+            let lost: Vec<_> = lost.filter(|place| !entered.contains(place)).collect();
+            if lost.is_empty() {
+                break fitted;
+            }
+            refused.extend(lost);
+        };
+        let mut sums = LeftOut {
+            deck_id: deck.clone(),
+            name: all[new[0]].name.clone(),
+            entered: 0,
+            left_out: 0,
+            limit,
+        };
+        for &at in &new {
+            let entered = fitted.get(&at).copied().unwrap_or_default();
+            sums.entered = sums.entered.saturating_add(entered);
+            let rest = all[at].quantity - entered;
+            sums.left_out = sums.left_out.saturating_add(rest);
+            lines[at].line.quantity = entered;
+        }
+        if sums.left_out > 0 {
+            left_out.push((new[0], sums));
+        }
+    }
+    left_out.sort_by_key(|(at, _)| *at);
+    left_out.into_iter().map(|(_, left)| left).collect()
+}
+
+/// De que carta é cada linha: as que o limite conta juntas, e as que a importação junta.
+fn same_cards(all: &[&DeckCard], found: &[usize]) -> Vec<usize> {
+    let keys: Vec<_> = all.iter().map(|card| card.key()).collect();
+    let mut groups = group_cards(&keys);
+    let mut firsts = BTreeMap::new();
+    for (at, card) in found.iter().enumerate() {
+        let first = groups[*firsts.entry(card).or_insert(at)];
+        let own = groups[at];
+        if own != first {
+            for group in &mut groups {
+                if *group == own {
+                    *group = first;
+                }
+            }
+        }
+    }
+    groups
+}
+
+/// As trocas de edição que valem. A linha que vira outra carta e não cabe no limite do formato
+/// fica como estava, inteira. Outra edição da mesma carta sempre vale, e a pendente que se
+/// identifica também: ela já estava no deck.
+fn fitting(
+    conn: &Connection,
+    changes: &[PrintingChange],
+) -> Outcome<(Vec<PrintingChange>, Vec<LeftOut>)> {
+    let mut decks: BTreeMap<DeckId, Vec<&PrintingChange>> = BTreeMap::new();
+    for change in changes {
+        let deck = read_card(conn, &change.card)?.deck_id;
+        decks.entry(deck).or_default().push(change);
+    }
+    let mut refused = BTreeSet::new();
+    let mut left_out = Vec::new();
+    for (deck, changes) in decks {
+        let format = summary(conn, &deck)?.format;
+        let format = format.as_deref();
+        let cards = deck_cards(conn, &deck)?;
+        let after = |card: &DeckCard, change: &PrintingChange| DeckCard {
+            name: change.name.clone().unwrap_or_else(|| card.name.clone()),
+            oracle_id: Some(change.printing.oracle_id.clone()),
+            printing_id: Some(change.printing.id.clone()),
+            printing: Some(change.printing.clone()),
+            ..card.clone()
+        };
+        let find = |change: &PrintingChange| cards.iter().find(|card| card.id == change.card);
+        let becomes_another = |card: &DeckCard, change: &PrintingChange| {
+            let is_other = |old: &String| *old != change.printing.oracle_id;
+            card.zone != CardZone::Maybe
+                && card.oracle_id.as_ref().is_some_and(is_other)
+                && card.printing_id.as_ref() != Some(&change.printing.id)
+        };
+        // A que não coube volta a ocupar o lugar dela: a conta recomeça sem a troca.
+        let mut parts: Vec<Part> = Vec::new();
+        'again: loop {
+            let (mut now, mut entering) = (Vec::new(), Vec::new());
+            for card in &cards {
+                let change = changes.iter().find(|change| change.card == card.id);
+                match change.filter(|_| !refused.contains(&card.id)) {
+                    Some(change) if becomes_another(card, change) => {}
+                    Some(change) => now.push(after(card, change)),
+                    None => now.push(card.clone()),
+                }
+            }
+            for change in &changes {
+                let card = find(change).filter(|card| !refused.contains(&card.id));
+                if let Some(card) = card.filter(|card| becomes_another(card, change)) {
+                    entering.push(after(card, change));
+                }
+            }
+            for card in entering {
+                if room_for(format, &now, &card) < CopyLimit::AtMost(card.quantity) {
+                    refused.insert(card.id.clone());
+                    parts.push(Part {
+                        entered: 0,
+                        left_out: card.quantity,
+                        card,
+                    });
+                    continue 'again;
+                }
+                now.push(card);
+            }
+            left_out.extend(sum_parts(format, &now, &parts));
+            break;
+        }
+    }
+    let valid = changes
+        .iter()
+        .filter(|change| !refused.contains(&change.card));
+    Ok((valid.cloned().collect(), left_out))
+}
+
+/// Quanto ainda cabe de cada carta num deck, enquanto uma gravação põe cópias nele.
+struct Fit {
+    format: Option<String>,
+    cards: Vec<DeckCard>,
+    parts: Vec<Part>,
+}
+
+impl Fit {
+    fn new(conn: &Connection, deck: &DeckId) -> Outcome<Self> {
+        Ok(Self {
+            format: summary(conn, deck)?.format,
+            cards: deck_cards(conn, deck)?,
+            parts: Vec::new(),
+        })
+    }
+
+    /// Das `wanted` cópias a mais desta carta na zona, quantas entram.
+    fn take(&mut self, card: &DeckCard, zone: CardZone, wanted: u32) -> u32 {
+        let room = match room_for(self.format.as_deref(), &self.cards, card) {
+            CopyLimit::AtMost(room) if zone != CardZone::Maybe => room,
+            _ => wanted,
+        };
+        let entered = wanted.min(room);
+        self.parts.push(Part {
+            card: card.clone(),
+            entered,
+            left_out: wanted - entered,
+        });
+        self.cards.push(DeckCard {
+            zone,
+            quantity: entered,
+            ..card.clone()
+        });
+        entered
+    }
+
+    fn left_out(&self) -> Vec<LeftOut> {
+        sum_parts(self.format.as_deref(), &self.cards, &self.parts)
+    }
 }
 
 const ZONES: [CardZone; 5] = [
@@ -764,6 +1031,8 @@ struct Touched {
     corrected: Vec<(DeckId, String, String)>,
     /// Impressões com dados novos, e o deck que a gravação mexe.
     printings: BTreeSet<(DeckId, String)>,
+    /// O que não coube no limite do formato.
+    left_out: Vec<LeftOut>,
 }
 
 impl Touched {
@@ -851,6 +1120,7 @@ impl Touched {
             removed: self.removed,
             decks,
             over_limit: over,
+            left_out: self.left_out,
         })
     }
 }
@@ -858,11 +1128,7 @@ impl Touched {
 /// Grava as linhas como ficaram e junta as que coincidirem. Todas saem do lugar
 /// antes de a primeira entrar: trocar as edições de duas linhas entre si não as
 /// mistura.
-fn rewrite(
-    conn: &Connection,
-    edits: Vec<(DeckCard, Line)>,
-    mut touched: Touched,
-) -> Outcome<CardsWritten> {
+fn rewrite(conn: &Connection, edits: Vec<(DeckCard, Line)>, touched: &mut Touched) -> Outcome<()> {
     let edits: Vec<_> = edits
         .into_iter()
         .filter(|(card, line)| Line::of(card) != *line)
@@ -882,7 +1148,7 @@ fn rewrite(
             touched.changed(card.id);
         }
     }
-    touched.finish(conn)
+    Ok(())
 }
 
 /// Põe a linha como `line`, viva.
@@ -917,7 +1183,7 @@ fn add(
     cards: &[NewDeckCard],
     named: impl Fn(StoreError, usize) -> StoreError,
 ) -> Outcome<CardsWritten> {
-    summary(conn, deck)?;
+    let format = summary(conn, deck)?.format;
     // Antes de guardar as impressões: a regra vê o deck como uma carta por vez o veria.
     let old = deck_cards(conn, deck)?;
     let mut touched = Touched::default();
@@ -941,11 +1207,14 @@ fn add(
         added_at: 0,
     };
     let mut now = old.clone();
-    let places = add_lines(&mut now, new.iter().map(|card| (card, entry())))
+    let new_lines = new.iter().map(|card| (card, entry()));
+    let added = add_lines(format.as_deref(), &mut now, new_lines)
         .map_err(|at| named(too_many(&new[at].name), at))?;
     // As novas entram na ordem em que apareceram, que é a de `now`.
     let mut seen = BTreeSet::new();
-    for at in places.into_iter().filter(|at| seen.insert(*at)) {
+    touched.left_out = added.left_out;
+    let places = added.places.into_iter().flatten();
+    for at in places.filter(|at| seen.insert(*at)) {
         let line = Line::of(&now[at]);
         touched.changed(if let Some(row) = old.get(at) {
             place(conn, &row.id, &line)?;

@@ -160,16 +160,33 @@ pub struct NewLine {
     pub added_at: i64,
 }
 
+/// O que [`add_lines`] fez.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Added {
+    /// O lugar da linha que ficou com cada carta. `None` na de que não coube nenhuma cópia.
+    pub places: Vec<Option<usize>>,
+    pub left_out: Vec<LeftOut>,
+}
+
 /// Soma uma carta às linhas do deck, na ordem dele, e devolve o lugar da que ficou com as
-/// cópias. `None` se a soma não cabe em 32 bits, e então nada muda. A regra está em
-/// [`add_lines`].
-pub fn add_line(cards: &mut Vec<DeckCard>, new: &NewDeckCard, line: NewLine) -> Option<usize> {
-    add_lines(cards, [(new, line)]).ok()?.pop()
+/// cópias. `None` se nenhuma cabe no limite do formato, ou se a soma não cabe em 32 bits, e então
+/// nada muda. A regra está em [`add_lines`].
+pub fn add_line(
+    format: Option<&str>,
+    cards: &mut Vec<DeckCard>,
+    new: &NewDeckCard,
+    line: NewLine,
+) -> Option<usize> {
+    let added = add_lines(format, cards, [(new, line)]).ok()?;
+    added.places.into_iter().next().flatten()
 }
 
 /// Soma cartas às linhas do deck, uma depois da outra, e devolve o lugar da linha que ficou
 /// com cada uma. É a regra de `add_card` e `add_cards`. Se uma soma não cabe em 32 bits,
 /// nada muda, e o erro é o lugar da carta em `new`.
+///
+/// De cada carta entram as cópias que cabem no limite do formato, pela ordem de `new`, e o que
+/// sobra volta em [`Added::left_out`].
 ///
 /// A carta pedida ([`NewPrinting::Asked`]) e a que só tem nome ficam na linha idêntica, ou
 /// entram no fim. A sugerida fica na linha que a carta já tem na mesma zona, com o mesmo
@@ -179,16 +196,104 @@ pub fn add_line(cards: &mut Vec<DeckCard>, new: &NewDeckCard, line: NewLine) -> 
 ///
 /// As linhas da mesma impressão ficam com os dados que a carta nova traz, como no banco.
 pub fn add_lines<'a>(
+    format: Option<&str>,
     cards: &mut Vec<DeckCard>,
     new: impl IntoIterator<Item = (&'a NewDeckCard, NewLine)>,
-) -> Result<Vec<usize>, usize> {
+) -> Result<Added, usize> {
     let mut lines = Lines::new(cards.clone());
     let mut places = Vec::new();
+    let mut parts = Vec::new();
     for (at, (new, line)) in new.into_iter().enumerate() {
-        places.push(lines.add(new, line).ok_or(at)?);
+        let (place, part) = lines.add(format, new, line).ok_or(at)?;
+        places.push(place);
+        parts.push(part);
     }
     *cards = lines.cards;
-    Ok(places)
+    let left_out = sum_parts(format, cards, &parts);
+    Ok(Added { places, left_out })
+}
+
+/// Quantas cópias de um pedido entraram, e quantas não couberam.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    /// A linha pedida. A quantidade dela não conta.
+    pub card: DeckCard,
+    pub entered: u32,
+    pub left_out: u32,
+}
+
+/// O que não coube, uma vez por carta, na ordem do pedido. `cards` é o deck como ficou.
+pub fn sum_parts(format: Option<&str>, cards: &[DeckCard], parts: &[Part]) -> Vec<LeftOut> {
+    if parts.iter().all(|part| part.left_out == 0) {
+        return Vec::new();
+    }
+    let asked = parts.iter().map(|part| &part.card);
+    let all: Vec<_> = asked.chain(cards).collect();
+    let keys: Vec<_> = all.iter().map(|card| card.key()).collect();
+    let groups = group_cards(&keys);
+    let mut found: Vec<LeftOut> = Vec::new();
+    let mut places = BTreeMap::new();
+    for (part, group) in parts.iter().zip(&groups) {
+        if part.left_out == 0 || places.contains_key(group) {
+            continue;
+        }
+        let same = all.iter().zip(&groups).filter(|(_, other)| *other == group);
+        let same: Vec<_> = same.map(|(card, _)| *card).collect();
+        let CopyLimit::AtMost(limit) = limit_of(format, &same) else {
+            continue;
+        };
+        places.insert(*group, found.len());
+        found.push(LeftOut {
+            deck_id: part.card.deck_id.clone(),
+            name: part.card.name.clone(),
+            entered: 0,
+            left_out: 0,
+            limit,
+        });
+    }
+    for (part, group) in parts.iter().zip(&groups) {
+        if let Some(&at) = places.get(group) {
+            let sum = &mut found[at];
+            sum.entered = sum.entered.saturating_add(part.entered);
+            sum.left_out = sum.left_out.saturating_add(part.left_out);
+        }
+    }
+    found
+}
+
+/// Quantas cópias da carta de `card` ainda cabem no deck. A gravação usa a mesma conta: a tela
+/// sabe por ela se o "+" vale. `card` pode ser uma linha do deck ou uma por entrar
+/// ([`NewDeckCard::line`]), e a quantidade e a zona dela não contam. O maybeboard não tem limite,
+/// e não gasta o das outras zonas.
+pub fn room_for(format: Option<&str>, cards: &[DeckCard], card: &DeckCard) -> CopyLimit {
+    let counted: Vec<_> = cards.iter().collect();
+    room_among(format, &counted, card)
+}
+
+fn room_among(format: Option<&str>, cards: &[&DeckCard], card: &DeckCard) -> CopyLimit {
+    let cards = cards.iter().filter(|card| card.zone != CardZone::Maybe);
+    let mut all: Vec<&DeckCard> = cards.copied().collect();
+    all.push(card);
+    let keys: Vec<_> = all.iter().map(|card| card.key()).collect();
+    let groups = group_cards(&keys);
+    let same = all.iter().zip(&groups);
+    let same = same.filter(|(_, group)| groups.last() == Some(group));
+    let mut same: Vec<_> = same.map(|(card, _)| *card).collect();
+    let CopyLimit::AtMost(limit) = limit_of(format, &same) else {
+        return CopyLimit::Unlimited;
+    };
+    same.pop();
+    let copies = same.iter().map(|card| card.quantity);
+    let copies = copies.fold(0, u32::saturating_add);
+    CopyLimit::AtMost(limit.saturating_sub(copies))
+}
+
+/// O limite de uma carta, por todas as linhas dela. Quem tem os dados da carta o sabe; a pendente
+/// só tem o nome.
+pub fn limit_of(format: Option<&str>, same: &[&DeckCard]) -> CopyLimit {
+    let known = same.iter().find(|card| card.printing.is_some());
+    let card = known.or(same.first());
+    card.map_or(CopyLimit::Unlimited, |card| card.copy_limit(format))
 }
 
 /// As linhas de um deck, com um índice do que liga umas às outras. Sem ele, cada carta
@@ -249,22 +354,15 @@ impl Lines {
         near.into_iter().collect()
     }
 
-    fn add(&mut self, new: &NewDeckCard, line: NewLine) -> Option<usize> {
+    /// `None` se a soma não cabe em 32 bits.
+    fn add(
+        &mut self,
+        format: Option<&str>,
+        new: &NewDeckCard,
+        line: NewLine,
+    ) -> Option<(Option<usize>, Part)> {
         let printing = new.printing.as_ref().map(NewPrinting::printing);
-        let entry = DeckCard {
-            id: line.id,
-            deck_id: line.deck_id,
-            zone: new.zone,
-            name: new.name.clone(),
-            quantity: new.quantity,
-            finish: new.finish,
-            proxy: new.proxy,
-            oracle_id: printing.map(|printing| printing.oracle_id.clone()),
-            printing_id: printing.map(|printing| printing.id.clone()),
-            printing: printing.cloned(),
-            added_at: line.added_at,
-            tags: Vec::new(),
-        };
+        let mut entry = new.line(line);
         let key = entry.key();
         let near = self.near(&key);
         if let Some(printing) = printing {
@@ -273,6 +371,20 @@ impl Lines {
                     self.set_printing(at, printing);
                 }
             }
+        }
+        if entry.zone != CardZone::Maybe {
+            let near: Vec<_> = near.iter().map(|&at| &self.cards[at]).collect();
+            if let CopyLimit::AtMost(room) = room_among(format, &near, &entry) {
+                entry.quantity = entry.quantity.min(room);
+            }
+        }
+        let part = Part {
+            entered: entry.quantity,
+            left_out: new.quantity - entry.quantity,
+            card: entry.clone(),
+        };
+        if part.entered == 0 {
+            return Some((None, part));
         }
         let (found, is_filled) = if matches!(new.printing, Some(NewPrinting::Suggested(_))) {
             self.suggested(&near, &entry, key)
@@ -285,7 +397,7 @@ impl Lines {
             self.keys.push(entry.key());
             self.cards.push(entry);
             self.note(self.cards.len() - 1);
-            return Some(self.cards.len() - 1);
+            return Some((Some(self.cards.len() - 1), part));
         };
         let card = &mut self.cards[at];
         card.quantity = card.quantity.checked_add(entry.quantity)?;
@@ -293,7 +405,7 @@ impl Lines {
             card.name = entry.name;
             self.set_printing(at, printing);
         }
-        Some(at)
+        Some((Some(at), part))
     }
 
     /// A linha que recebe a carta sugerida, entre as de `near`, e se ela ganha a edição.
@@ -542,6 +654,27 @@ pub struct NewDeckCard {
     pub printing: Option<NewPrinting>,
 }
 
+impl NewDeckCard {
+    /// A linha que ela seria sozinha.
+    pub fn line(&self, line: NewLine) -> DeckCard {
+        let printing = self.printing.as_ref().map(NewPrinting::printing);
+        DeckCard {
+            id: line.id,
+            deck_id: line.deck_id,
+            zone: self.zone,
+            name: self.name.clone(),
+            quantity: self.quantity,
+            finish: self.finish,
+            proxy: self.proxy,
+            oracle_id: printing.map(|printing| printing.oracle_id.clone()),
+            printing_id: printing.map(|printing| printing.id.clone()),
+            printing: printing.cloned(),
+            added_at: line.added_at,
+            tags: Vec::new(),
+        }
+    }
+}
+
 /// A impressão de uma carta a gravar, com quem a escolheu.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum NewPrinting {
@@ -585,14 +718,27 @@ pub struct PrintingChange {
     pub finish: Option<CardFinish>,
 }
 
-/// Carta com mais cópias do que o formato aceita. Nada foi cortado: a tela
-/// decide.
+/// Carta com mais cópias do que o formato aceita: já passava antes, ou passou por mudança de
+/// formato ou por ficha que chegou. Nada é cortado.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverLimit {
     pub deck_id: DeckId,
     pub name: String,
     /// Cópias em todas as impressões e zonas, menos o maybeboard.
     pub copies: u64,
+    pub limit: u32,
+}
+
+/// Carta que não coube inteira no limite do formato. A pessoa tem de saber: nenhuma tela pode
+/// deixar de mostrá-la.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    pub deck_id: DeckId,
+    pub name: String,
+    /// Das cópias pedidas, as que entraram.
+    pub entered: u32,
+    /// As que não entraram.
+    pub left_out: u32,
     pub limit: u32,
 }
 
@@ -608,6 +754,9 @@ pub struct CardsWritten {
     pub decks: Vec<DeckSummary>,
     /// Entre as cartas de `changed`, as que estão acima do limite.
     pub over_limit: Vec<OverLimit>,
+    /// O que não coube, uma vez por carta, na ordem do pedido. Vazio quando tudo coube.
+    #[serde(default)]
+    pub left_out: Vec<LeftOut>,
 }
 
 /// O deck depois de uma mudança.
@@ -677,17 +826,13 @@ pub fn over_limit(
         if !wanted(card) || !seen.insert(group) {
             continue;
         }
-        let same = || {
-            let same = counted.iter().zip(&groups);
-            same.filter(move |(_, other)| *other == group)
-                .map(|(other, _)| *other)
-        };
-        // Quem tem os dados da carta sabe o limite; a pendente só tem o nome.
-        let known = same().find(|other| other.printing.is_some());
-        let CopyLimit::AtMost(limit) = known.unwrap_or(card).copy_limit(format) else {
+        let same = counted.iter().zip(&groups);
+        let same = same.filter(|(_, other)| *other == group);
+        let same: Vec<_> = same.map(|(other, _)| *other).collect();
+        let CopyLimit::AtMost(limit) = limit_of(format, &same) else {
             continue;
         };
-        let copies = same().map(|other| u64::from(other.quantity)).sum();
+        let copies = same.iter().map(|other| u64::from(other.quantity)).sum();
         if copies > u64::from(limit) {
             over.push(OverLimit {
                 deck_id: card.deck_id.clone(),
@@ -767,7 +912,7 @@ mod tests {
             deck_id: line.deck_id,
             added_at: line.added_at,
         };
-        add_line(cards, &new, line)
+        add_line(None, cards, &new, line)
     }
 
     fn shown(cards: &[DeckCard]) -> Vec<(&str, u32)> {
@@ -825,15 +970,15 @@ mod tests {
             added_at: 7,
         };
         // A que só tem nome não procura a que tem edição: entra no fim, com o id dado.
-        assert_eq!(add_line(&mut cards, &new, entry()), Some(1));
+        assert_eq!(add_line(None, &mut cards, &new, entry()), Some(1));
         assert_eq!((&*cards[1].id.0, cards[1].added_at), ("n", 7));
         assert_eq!(cards[0], before[0]);
         new.quantity = 2;
         let full = cards.clone();
-        assert_eq!(add_line(&mut cards, &new, entry()), None);
+        assert_eq!(add_line(None, &mut cards, &new, entry()), None);
         assert_eq!(cards, full);
         new.quantity = 1;
-        assert_eq!(add_line(&mut cards, &new, entry()), Some(1));
+        assert_eq!(add_line(None, &mut cards, &new, entry()), Some(1));
         assert_eq!(shown(&cards), [("a", 2), ("n", u32::MAX)]);
     }
 

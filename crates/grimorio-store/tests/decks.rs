@@ -51,6 +51,7 @@ battery! {
     a_suggested_edition
     adding_a_list
     adding_a_list_is_adding_each_card
+    no_door_passes_the_limit
     adding_a_suggested_edition
     adding_beside_a_line_from_a_backup
     adding_too_many
@@ -2212,6 +2213,10 @@ fn reopening(file: &File) {
 
 fn random_writes(_: &File) {
     random::run();
+}
+
+fn no_door_passes_the_limit(_: &File) {
+    random::within_the_limit();
 }
 
 fn adding_a_list_is_adding_each_card(_: &File) {
