@@ -826,6 +826,14 @@ fn is_one_sign_away(one: &Print, other: &Print) -> bool {
     }
 }
 
+/// Dois algarismos trocados, perdidos ou a mais levariam de uma à outra, na mesma edição?
+fn is_two_signs_away(one: &Print, other: &Print) -> bool {
+    let digits = |print: &Print| print.printed_number.chars().collect::<Vec<_>>();
+    one.printed_set == other.printed_set
+        && one.printed_number != other.printed_number
+        && names::distance(&digits(one), &digits(other), 2).is_some()
+}
+
 impl CardReading {
     /// Decide pelo que já se leu. Quem chama pergunta de novo quando o prazo passa, ainda que não
     /// chegue quadro novo. `art` são as impressões que a arte sugere, da mais parecida à menos; hoje
@@ -1290,10 +1298,16 @@ fn one_footer(
     let is_denied = proofs == 0;
     // O que se repetiu é o número com o total: o código, lido uma vez, não separa a vizinha.
     let is_by_total =
-        proofs >= FRAMES && reading.proofs_by_code(print, &all, index.names()) < FRAMES;
+        proofs >= FRAMES && reading.proofs_by_code(print, &all, index.names(), |_| true) < FRAMES;
+    // Dos quatro algarismos sozinhos, dois podem estar errados.
+    let is_by_alone = proofs >= FRAMES && !is_by_total && {
+        let is_whole = |footer: &FooterReading| !proof::is_long_alone(footer);
+        reading.proofs_by_code(print, &all, index.names(), is_whole) < FRAMES
+    };
     let is_near = |other: &&Print| {
         is_one_sign_away(print, other)
             || (is_by_total && codeless::has_near_total(print, other, limits))
+            || (is_by_alone && is_two_signs_away(print, other))
     };
     let near: Vec<_> = all.iter().filter(is_near).cloned().collect();
     let rivals = reading.rivals(index, limits)?;

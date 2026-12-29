@@ -291,7 +291,7 @@ fn letters_of(name: &[char]) -> u64 {
 }
 
 /// Quantas letras trocar, tirar ou pôr para um virar o outro. `None` se passa de `most`.
-fn distance(one: &[char], other: &[char], most: usize) -> Option<usize> {
+pub(super) fn distance(one: &[char], other: &[char], most: usize) -> Option<usize> {
     let mut row: Vec<usize> = (0..=other.len()).collect();
     for (at, a) in one.iter().enumerate() {
         let mut left = at + 1;
