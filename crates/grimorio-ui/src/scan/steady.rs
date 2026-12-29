@@ -19,6 +19,10 @@ const SETTLE_MS: f64 = 400.0;
 pub(super) enum Act {
     Start,
     Pause,
+    /// Baixa o catálogo.
+    Download {
+        is_again: bool,
+    },
     /// Lê de novo a leva guardada.
     Load,
     OpenList,
@@ -61,7 +65,8 @@ impl Act {
         match self {
             Self::Start => "Iniciar",
             Self::Pause => "Pausar",
-            Self::Load => "Tentar de novo",
+            Self::Download { is_again: false } => "Baixar",
+            Self::Load | Self::Download { .. } => "Tentar de novo",
             Self::OpenList => "Leva",
             Self::OpenTerms => "Escolher o local",
             Self::Hunt => "Buscar nome",

@@ -6,7 +6,10 @@ use std::collections::HashMap;
 use grimorio_core::{
     csv::CardFinish,
     deck_import::{CardZone, ParsedEntry, has_quantity, parse_deck_list},
-    decks::{CardKey, DeckCard, NewDeckCard, NewPrinting, Printing, group_cards},
+    deck_limit::{CopyRule, fit_list},
+    decks::{
+        DeckCard, DeckCardId, DeckId, NewDeckCard, NewLine, NewPrinting, Printing, group_cards,
+    },
     search::{FoundCard, Resolution, ResolvedEntry, SearchError},
     text::search_name,
 };
@@ -235,6 +238,8 @@ pub(crate) struct Exchange {
     pub(crate) into: u64,
     /// As que ficam no deck em outra edição ou em outro acabamento.
     pub(crate) swapped: u64,
+    /// As que o limite de cópias não deixa entrar.
+    pub(crate) left_out: u64,
 }
 
 /// As cópias de uma carta numa zona: as do deck e as que a lista pede.
@@ -278,32 +283,38 @@ impl Copies<'_> {
             out: had.saturating_sub(wanted),
             into: wanted.saturating_sub(had),
             swapped: had.min(wanted).saturating_sub(kept),
+            left_out: 0,
         }
     }
 }
 
-/// Carta por carta e zona por zona. As cartas que a lista não cita não contam.
-pub(crate) fn exchange(deck: &[DeckCard], list: &[NewDeckCard]) -> Exchange {
-    let mut keys: Vec<CardKey> = deck.iter().map(DeckCard::key).collect();
-    keys.extend(list.iter().map(|card| {
-        let printing = card.printing.as_ref().map(NewPrinting::printing);
-        CardKey::new(
-            &card.name,
-            printing.map(|printing| &*printing.id),
-            printing.map(|printing| &*printing.oracle_id),
-            printing,
-        )
-    }));
+/// Carta por carta e zona por zona, com o corte do limite de cópias. As cartas que a lista não cita
+/// não contam.
+pub(crate) fn exchange(format: Option<&str>, deck: &[DeckCard], list: &[NewDeckCard]) -> Exchange {
+    let asked = list.iter().map(|card| {
+        card.line(NewLine {
+            id: DeckCardId(String::new()),
+            deck_id: DeckId(String::new()),
+            added_at: 0,
+        })
+    });
+    let asked: Vec<_> = asked.collect();
+    let keys: Vec<_> = asked.iter().chain(deck).map(DeckCard::key).collect();
     let groups = group_cards(&keys);
-    let (old, new) = groups.split_at(deck.len());
+    let (quantities, left_out) = fit_list(CopyRule::Format(format), &asked, deck, &groups);
+    let (new, old) = groups.split_at(list.len());
     let mut all: HashMap<_, Copies<'_>> = HashMap::new();
-    for (card, group) in list.iter().zip(new) {
+    for ((card, group), quantity) in list.iter().zip(new).zip(quantities) {
+        // Onde nada coube, o que o deck tem fica.
+        if quantity == 0 {
+            continue;
+        }
         let printing = match &card.printing {
             Some(NewPrinting::Asked(printing)) => Some(&*printing.id),
             _ => None,
         };
         let copies = all.entry((group, card.zone)).or_default();
-        let wants = (printing, card.finish, u64::from(card.quantity));
+        let wants = (printing, card.finish, u64::from(quantity));
         copies.wants.push(wants);
     }
     for (card, group) in deck.iter().zip(old) {
@@ -317,12 +328,18 @@ pub(crate) fn exchange(deck: &[DeckCard], list: &[NewDeckCard]) -> Exchange {
             }
         }
     }
+    let left_out = left_out.iter().map(|card| u64::from(card.left_out));
+    let start = Exchange {
+        left_out: left_out.sum(),
+        ..Exchange::default()
+    };
     all.into_values()
         .map(Copies::exchange)
-        .fold(Exchange::default(), |all, one| Exchange {
+        .fold(start, |all, one| Exchange {
             out: all.out + one.out,
             into: all.into + one.into,
             swapped: all.swapped + one.swapped,
+            ..all
         })
 }
 
@@ -335,7 +352,7 @@ mod tests {
         search::{FoundCard, Resolution, SearchError},
     };
 
-    use super::{Exchange, Line, Need, Totals, corrected, exchange};
+    use super::{Line, Need, Totals, corrected, exchange};
 
     fn printing(oracle: &str, set: &str) -> Printing {
         Printing {
@@ -524,8 +541,8 @@ mod tests {
             new(oracle, quantity, Some(printing))
         };
         let count = |list: &[NewDeckCard]| {
-            let Exchange { out, into, swapped } = exchange(&deck, list);
-            (out, into, swapped)
+            let all = exchange(None, &deck, list);
+            (all.out, all.into, all.swapped)
         };
         assert_eq!(count(&[wants("raio", 1), wants("choque", 2)]), (3, 2, 0));
         assert_eq!(count(&[wants("raio", 2), wants("raio", 2)]), (0, 0, 0));
@@ -544,7 +561,19 @@ mod tests {
         // As proxies que ainda cabem ficam.
         let mut proxy = deck.clone();
         proxy[0].proxy = true;
-        let Exchange { out, into, swapped } = exchange(&proxy, &[wants("raio", 3)]);
-        assert_eq!((out, into, swapped), (1, 0, 0));
+        let all = exchange(None, &proxy, &[wants("raio", 3)]);
+        assert_eq!((all.out, all.into, all.swapped), (1, 0, 0));
+        // O limite do formato: conta-se o que cabe, somando as zonas.
+        let fits = |format, deck: &[DeckCard], list: &[NewDeckCard]| {
+            let all = exchange(Some(format), deck, list);
+            (all.out, all.into, all.left_out)
+        };
+        assert_eq!(fits("commander", &[], &[wants("raio", 4)]), (0, 1, 3));
+        assert_eq!(fits("modern", &[], &[wants("raio", 4)]), (0, 4, 0));
+        assert_eq!(fits("modern", &deck, &[wants("raio", 1)]), (3, 0, 0));
+        // Onde nada coube, o que já estava não sai.
+        let mut side = wants("raio", 2);
+        side.zone = CardZone::Side;
+        assert_eq!(fits("commander", &deck[..1], &[side]), (0, 0, 2));
     }
 }

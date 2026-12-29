@@ -158,6 +158,8 @@ jobs:
       # A montagem de desenvolvimento, que ninguém instala: só ela tem o leitor de mentira.
       - name: Câmera, com um leitor de mentira
         run: tools/ci/dev-page.sh "$RUNNER_TEMP/dev" && tools/ci/fake-reader.sh dentro "$RUNNER_TEMP/dev" && node tools/ci/scan.mjs "$RUNNER_TEMP/dev" && node tools/ci/scan-race.mjs "$RUNNER_TEMP/dev" && node tools/ci/scan-sight.mjs "$RUNNER_TEMP/dev"
+      - name: O limite de cópias do formato nas telas do deck
+        run: node tools/ci/limit.mjs "$RUNNER_TEMP/dev"
       - name: O "Salvar como" pelo lado da página do aplicativo
         run: CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" cargo test --package grimorio-app --target wasm32-unknown-unknown --locked --bin page
       - name: Chave de nome sem as tabelas do Unicode falha alto

@@ -105,6 +105,13 @@ pub(crate) fn merge_tags(conn: &Connection, table: &str, from: &str, to: &str) -
     add_tags(conn, table, to, extra)
 }
 
+/// Dá a `to`, que acabou de nascer de `from`, as etiquetas dela. Nenhuma, por escolha da pessoa, não é
+/// o mesmo que a automática.
+pub(crate) fn copy_tags(conn: &Connection, table: &str, from: &str, to: &str) -> Outcome<()> {
+    let tags = read_tags(conn, table, from)?;
+    write_tags(conn, table, to, tags)
+}
+
 /// Junta `extra` às etiquetas de `to`, com a regra de [`merge_tags`].
 pub(crate) fn add_tags(
     conn: &Connection,
