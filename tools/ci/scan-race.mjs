@@ -1068,7 +1068,8 @@ await withChrome(dist, async (browser, origin) => {
   const errors = [];
   browser.listen((message) => {
     const error = errorIn(message);
-    if (error) errors.push(error);
+    // As imagens das cartas são de fora, e aqui nenhuma vem.
+    if (error && !error.includes('cards.scryfall.io')) errors.push(error);
   });
   for (const seed of seeds.length ? seeds.map(Number) : [1, 2, 3, 4]) {
     errors.length = 0;

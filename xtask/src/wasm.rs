@@ -29,7 +29,8 @@ use std::path::{Path, PathBuf};
 /// com o passar de carta em carta: a ampliada com as vizinhas, o arrastar e as setas na lista.
 /// E de 359.065 a 369.944 com o limite de cópias do formato, que a tela corta como o banco. O corte
 /// levou o pedaço comum maior de 98.081 a 114.283 e, no aplicativo, a página de 824.533 a 827.698 e
-/// o deck de 335.435 a 346.313.
+/// o deck de 335.435 a 346.313. As telas que dizem o limite o levaram a 354.011: quanto cabe, na
+/// quantidade e ao adicionar, a opção de mover apagada e a conferência do corte quando o banco cai.
 ///
 /// O `split-data` foi de 163.404 a cerca de 269.700 com "Trazer meus dados": ler as respostas do
 /// banco, que são grandes, a janela dos passos e os textos do resumo e da pergunta. A tela
@@ -96,7 +97,7 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("grimorio-web", 852_000),
     ("page-chunk", 115_000),
     ("page-split-data", 477_000),
-    ("page-split-deck", 354_000),
+    ("page-split-deck", 362_000),
     ("page-split-edit", 245_000),
     ("page-split-scan", 289_000),
     ("page-split-viewer", 39_000),
