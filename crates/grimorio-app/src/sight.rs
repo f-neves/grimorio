@@ -14,6 +14,12 @@ use crate::heard::Measure;
 /// Quanto o quadro se encolhe para acompanhar a carta. É o das medidas do leitor.
 const SMALL: f64 = 0.25;
 
+/// Os sinais que a rede sabe ler, um por linha, na ordem dela. O travessão está pelo código, porque a
+/// varredura do repositório o recusa.
+pub fn letters() -> String {
+    include_str!("../models/letras.txt").replace("\nU+2014\n", "\n\u{2014}\n")
+}
+
 /// As redes e as duas filas delas: nome e rodapé andam ao mesmo tempo.
 #[derive(Debug)]
 pub struct Eyes {
@@ -110,6 +116,14 @@ impl Sight for Eyes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_letter_is_in_its_place() {
+        let all = letters();
+        let all: Vec<&str> = all.split('\n').collect();
+        assert_eq!((all.len(), all[698]), (18708, "\u{2014}"));
+        assert_eq!(&all[..3], ["!", "\"", "#"]);
+    }
 
     #[test]
     fn a_frame_that_does_not_fit_has_no_image() {

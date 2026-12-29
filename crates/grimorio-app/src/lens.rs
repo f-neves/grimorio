@@ -20,14 +20,12 @@ use tauri::{AppHandle, Manager, Wry};
 
 use crate::eye::{Camera, Fallible, Tools};
 use crate::heard::Heard;
-use crate::sight::Eyes;
+use crate::sight::{Eyes, letters};
 
 /// O índice de impressões. Por enquanto a pessoa o põe à mão, pela tela de medida.
 const PRINTS: &str = "impressoes.db";
 /// O que acabou de chegar, ainda sem conferir.
 const ARRIVING: &str = "impressoes.novo";
-/// Os sinais que a rede sabe ler, um por linha, na ordem dela.
-const LETTERS: &str = include_str!("../models/letras.txt");
 
 /// Quem fala com o Kotlin. Um pedido por vez e em ordem: abrir e fechar não podem trocar de lugar.
 pub(crate) struct Desk(Sender<Work>);
@@ -325,7 +323,7 @@ fn load(kotlin: &PluginHandle<Wry>, folder: &Path) -> Fallible<Tools<Eyes>> {
     let mut apk = File::open(&models.apk).map_err(|_| UNREAD)?;
     let finder = piece(&mut apk, &models.achar)?;
     let reader = piece(&mut apk, &models.ler)?;
-    Ok((Eyes::new(finder, reader, LETTERS)?, Box::new(index)))
+    Ok((Eyes::new(finder, reader, &letters())?, Box::new(index)))
 }
 
 const UNREAD: &str = "O leitor de cartas não abriu.";
