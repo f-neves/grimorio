@@ -2508,24 +2508,23 @@ body:has(dialog[open]) .shell-notices {
   flex: 1;
   min-height: 0;
   display: grid;
-  /* A câmera cede lugar à letra grande. */
-  grid-template-rows: minmax(0, clamp(196px, calc(60vh - 8.75rem), 48vh)) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
 }
 
 .scan-camera {
+  /* A frase de baixo tem sempre o seu lugar: com ela ou sem ela, nada anda. */
+  --line: calc(var(--text-sm) * 1.3);
   position: relative;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: var(--space-sm);
-  padding: var(--space-md) var(--space-sm) var(--space-sm);
+  min-height: 0;
+  padding: var(--space-sm) var(--space-sm) calc(var(--line) + var(--space-xs) * 2);
 }
 
+/* Cede lugar à letra grande, e é a mesma com uma pergunta embaixo. */
 .scan-sight {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  width: 100%;
+  flex: none;
+  height: clamp(min(200px, 34vh), calc(58vh - 9.8rem), 48vh);
   display: flex;
   justify-content: center;
 }
@@ -2586,8 +2585,9 @@ body:has(dialog[open]) .shell-notices {
 
 /* Os padrões da leva, numa linha só: a tela deles mostra tudo. */
 .scan-strip {
-  flex: none;
-  max-width: 100%;
+  display: block;
+  width: 100%;
+  margin-bottom: var(--space-sm);
   min-height: max(40px, var(--touch));
   padding: 0 var(--space-md);
   background: none;
@@ -2611,34 +2611,52 @@ body:has(dialog[open]) .shell-notices {
   display: none;
 }
 
-.scan-hint {
-  padding: 0 var(--space-sm);
+.scan-hint,
+.scan-advice {
+  position: absolute;
+  bottom: var(--space-xs);
   font-size: var(--text-sm);
+  line-height: 1.3;
   text-align: center;
 }
 
-.scan-hint:empty,
+.scan-hint {
+  right: var(--space-sm);
+  left: var(--space-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Parada, não há imagem: a frase, que pode ser comprida, fica no lugar dela. */
+.scan-camera.paused .scan-frame {
+  visibility: hidden;
+}
+
+.scan-camera.paused .scan-hint {
+  top: 0;
+  bottom: 0;
+  display: grid;
+  align-content: safe center;
+  overflow-y: auto;
+  white-space: normal;
+}
+
 .scan-advice:empty {
   display: none;
 }
 
-/* Por cima da imagem: nada anda quando ele vem ou some. */
+/* Por cima da frase, e por baixo da moldura: o rodapé da carta fica à vista. */
 .scan-advice {
-  position: absolute;
   right: 0;
-  /* Com a letra grande ele é mais alto que a câmera, e desce sobre a frase. */
-  bottom: min(var(--space-xs), calc(100% - 3.6rem));
   left: 0;
   width: fit-content;
-  max-width: 26rem;
+  max-width: 100%;
   margin: 0 auto;
-  padding: var(--space-xs) var(--space-md);
-  border: 1px solid var(--color-gold-bright);
+  padding: 0 var(--space-md);
   border-radius: var(--radius-md);
   background: var(--color-bg);
-  font-size: var(--text-sm);
-  line-height: 1.25;
-  text-align: center;
+  box-shadow: 0 0 0 1px var(--color-gold-bright);
   pointer-events: none;
 }
 
@@ -2659,8 +2677,9 @@ body:has(dialog[open]) .shell-notices {
   padding: var(--space-md);
 }
 
+/* O nome cresce com a letra até onde os botões ainda aparecem. */
 .scan-card h2 {
-  font-size: var(--text-xl);
+  font-size: min(var(--text-xl), 11vw);
   line-height: 1.3;
   overflow-wrap: anywhere;
 }
@@ -2781,8 +2800,10 @@ body:has(dialog[open]) .shell-notices {
   display: none;
 }
 
+/* O lugar das duas linhas, já com uma só: o pé não cresce quando a pergunta vem. */
 .scan-foot .scan-count {
   flex-grow: 1.5;
+  min-height: max(40px, var(--touch), calc(2.4em + var(--space-xs) * 2 + 2px));
 }
 
 .scan-count {
@@ -2801,11 +2822,6 @@ body:has(dialog[open]) .shell-notices {
   background: none;
   border-color: var(--color-border-gold);
   color: var(--color-text);
-}
-
-/* Com uma pergunta, a câmera cede: a pessoa olha para baixo. */
-.scan.asking {
-  grid-template-rows: minmax(0, clamp(110px, calc(40vh - 6rem), 30vh)) minmax(0, 1fr);
 }
 
 .scan-title:focus {
@@ -2951,6 +2967,16 @@ body:has(dialog[open]) .shell-notices {
   text-align: center;
 }
 
+/* Guarda o lugar da barra: o botão não anda quando ela vem. */
+.scan-progress {
+  min-height: 1.5rem;
+}
+
+.scan-progress progress {
+  width: 100%;
+  accent-color: var(--color-gold);
+}
+
 .scan-cannot h2 {
   font-size: var(--text-xl);
 }
@@ -2958,11 +2984,13 @@ body:has(dialog[open]) .shell-notices {
 /* Deitado, a câmera fica ao lado. */
 @media (orientation: landscape) and (max-height: 540px) {
   .scan {
-    grid-template: minmax(0, 1fr) / 42% minmax(0, 58%);
+    grid-template: minmax(0, 1fr) / 40% minmax(0, 60%);
   }
 
-  .scan.asking {
-    grid-template: minmax(0, 1fr) / 30% minmax(0, 70%);
+  .scan-sight {
+    flex: 1;
+    height: auto;
+    min-height: 0;
   }
 
   .scan-panel {
