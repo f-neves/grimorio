@@ -1,8 +1,10 @@
 //! Quais leituras da leva podem ser a mesma carta outra vez. É conta sobre o que a leva é agora, e
 //! não sobre o que aconteceu: refaz-se inteira a cada mudança.
 
+use grimorio_core::scan::Print;
+
 use super::{Entry, find};
-use crate::scan::CardState;
+use crate::scan::{CardState, SameAs};
 
 /// A própria ou, se ela é a mesma de outra, a do fim da corrente. `None` se a outra sumiu, ou se a
 /// corrente dá volta.
@@ -12,40 +14,62 @@ fn root(entries: &[Entry], mut at: usize) -> Option<usize> {
         if !matches!(entry.state, Some(CardState::Same(_))) {
             return Some(at);
         }
-        at = find(entries, *entry.against.first()?).ok()?;
+        at = find(entries, entry.same_as.as_ref()?.no).ok()?;
     }
     None
 }
 
-/// Era a mesma de uma que já não tem cópia, sumiu ou é outra carta?
+/// Era a mesma de uma que já não tem cópia, sumiu ou já não é a carta que a pessoa viu?
 pub(super) fn is_loose(entries: &[Entry], at: usize) -> bool {
     let entry = &entries[at];
-    let holds = |other: usize| {
-        let other = &entries[other];
-        let is_other = entry.name.is_some() && other.name.is_some() && entry.name != other.name;
-        other.is_kept() && !is_other
+    if !matches!(entry.state, Some(CardState::Same(_))) {
+        return false;
+    }
+    let holds = |same: &SameAs| {
+        let other = find(entries, same.no).ok();
+        other.is_some_and(|other| is_still(entry, same, &entries[other]))
     };
-    matches!(entry.state, Some(CardState::Same(_))) && !root(entries, at).is_some_and(holds)
+    let root = root(entries, at);
+    !root.is_some_and(|root| entries[root].is_kept()) || !entry.same_as.as_ref().is_some_and(holds)
+}
+
+/// A outra ainda é a carta que era quando a pessoa disse que esta é a mesma?
+fn is_still(me: &Entry, was: &SameAs, other: &Entry) -> bool {
+    let SameAs { name, print, .. } = other.identity();
+    if was.print.is_some() {
+        // A impressão já diz que carta é.
+        return print == was.print;
+    }
+    if was.name.is_some() && was.name != name {
+        return false;
+    }
+    let Some((set, number)) = print else {
+        return true;
+    };
+    // Só agora se sabe a impressão dela: tem de ser uma das que esta podia ser.
+    let has_print = |one: &Print| one.set == set && one.number == number;
+    let is_only_named = me.prints().next().is_none() && !me.read.has_more;
+    me.prints().any(has_print) || is_only_named && me.name == name
 }
 
 /// As de antes que esta pode ser outra vez: as iguais logo antes dela, até uma que com certeza é
-/// outra carta, e as duas anteriores, mesmo com outra no meio, se a câmera não ficou vazia.
+/// outra carta, e todas desde que a câmera ficou vazia, mesmo com outra no meio.
 fn rivals(entries: &[Entry], at: usize) -> Vec<usize> {
     let me = &entries[at];
     // A que é a mesma de outra vale também pelo que se leu da outra.
     let is_like = |one: usize| {
-        let root = root(entries, one).map(|root| &entries[root]);
-        me.is_twin(&entries[one]) || root.is_some_and(|root| me.is_twin(root))
+        let is_other = |root: &usize| *root != one;
+        me.is_twin(&entries[one])
+            || root(entries, one)
+                .filter(is_other)
+                .is_some_and(|root| me.is_twin(&entries[root]))
     };
     let is_near = |one: &usize| is_like(*one) || !entries[*one].is_certain();
     let near = (0..at).rev().take_while(is_near);
-    let is_unbroken = |one: &usize| {
-        let from = me.read.unbroken_from;
-        from.is_some_and(|from| entries[*one].no >= from)
-    };
-    let last_two = (at.saturating_sub(2)..at).filter(is_unbroken);
+    let from = me.read.unbroken_from;
+    let from = from.map_or(at, |from| entries.partition_point(|one| one.no < from));
     let mut found = Vec::new();
-    for one in near.chain(last_two) {
+    for one in near.chain((from..at).rev()) {
         if is_like(one)
             && let Some(one) = root(entries, one)
             && one != at
