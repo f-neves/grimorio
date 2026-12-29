@@ -18,7 +18,6 @@ import android.util.Size
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
-import androidx.activity.result.ActivityResult
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -39,7 +38,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import app.tauri.PermissionState
-import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.Permission
@@ -50,9 +48,7 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import app.tauri.plugin.PluginManager
-import java.io.File
 import java.util.concurrent.Executors
-import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
 /** O lugar da câmera na página, em px dela, contado do canto do WebView. */
@@ -70,11 +66,6 @@ class CameraArgs {
 
   /** Avisa que a câmera parou sozinha. */
   lateinit var stopped: Channel
-}
-
-@InvokeArg
-class PickArgs {
-  lateinit var to: String
 }
 
 /**
@@ -240,32 +231,6 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     screen.runOnUiThread {
       close()
       invoke.resolve()
-    }
-  }
-
-  /**
-   * A pessoa escolhe um arquivo, e ele é copiado para `to`. Responde `false` se ela desistiu. Só a
-   * tela de medida usa, enquanto o aplicativo não baixa o índice sozinho.
-   */
-  @Command
-  fun pick(invoke: Invoke) {
-    val chooser = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-    startActivityForResult(invoke, chooser, "picked")
-  }
-
-  @ActivityCallback
-  fun picked(invoke: Invoke, result: ActivityResult) {
-    val file = result.data?.data ?: return invoke.resolveObject(false)
-    val to = File(invoke.parseArgs(PickArgs::class.java).to)
-    thread {
-      try {
-        val from = checkNotNull(screen.contentResolver.openInputStream(file))
-        from.use { input -> to.outputStream().use(input::copyTo) }
-        invoke.resolveObject(true)
-      } catch (error: Exception) {
-        to.delete()
-        invoke.reject("Não deu para copiar o arquivo.")
-      }
     }
   }
 

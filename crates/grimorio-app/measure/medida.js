@@ -171,15 +171,11 @@ async function finish(why) {
 const say = (text) => (by('state').textContent = text);
 
 function showIndex(date) {
-  by('index').textContent = date ? `Índice de ${date.slice(0, 10).split('-').reverse().join('/')}.` : 'Falta o índice de cartas da câmera neste aparelho.';
+  by('index').textContent = date ? `Índice de ${date.slice(0, 10).split('-').reverse().join('/')}.` : 'Falta o índice de cartas da câmera neste aparelho. Baixe o catálogo em Ler cartas, no menu do aplicativo.';
 }
 
 by('start').onclick = start;
 by('stop').onclick = () => finish('Parado.');
-by('pick').onclick = () => {
-  if (isRunning) finish('Parado.');
-  ask('camera_pick').then(showIndex, (why) => say(String(why)));
-};
 addEventListener('resize', () => isRunning && ask('camera_area', place()));
 addEventListener('scroll', () => isRunning && ask('camera_area', place()));
 document.addEventListener('visibilitychange', () => document.hidden && isRunning && finish(LEFT));

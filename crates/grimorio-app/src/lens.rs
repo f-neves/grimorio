@@ -1,19 +1,16 @@
 //! A câmera do lado do Android: os comandos da página e a ligação com o plugin em Kotlin.
 
-use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::error::Error;
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
-use std::time::SystemTime;
 
-use grimorio_core::scan::{CardNo, Limits, ScanIndex};
+use grimorio_core::scan::{Limits, ScanIndex};
+use grimorio_core::storage::StoreError;
 use grimorio_frame::set_eye;
-use grimorio_store::{PrintFile, PrintFolder};
+use grimorio_store::PrintFolder;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeBody, InvokeMessage, InvokeResolver, JavaScriptChannelId};
@@ -22,17 +19,13 @@ use tauri::plugin::{self, PluginApi, PluginHandle, TauriPlugin};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, Wry};
 
-use crate::eye::{Camera, Fallible, Tools};
+use crate::eye::{Camera, Fallible, Tools, editions};
 use crate::heard::Heard;
+use crate::shelf::Shelf;
 use crate::sight::{Eyes, letters};
 
 /// A pasta do índice de impressões, a mesma do banco.
 pub(crate) const PRINTS: &str = "impressoes";
-/// O nome, nela, do que a pessoa põe à mão pela tela de medida: a pasta só olha os que começam
-/// assim. Vale o mais novo.
-const OWN: &str = "impressoes-a-mao.db";
-/// O que acabou de chegar, ainda sem conferir.
-const ARRIVING: &str = "impressoes.novo";
 
 /// Quem fala com o Kotlin. Um pedido por vez e em ordem: abrir e fechar não podem trocar de lugar.
 pub(crate) struct Desk(Sender<Work>);
@@ -47,11 +40,8 @@ struct Hands {
     camera: Camera,
     folder: PathBuf,
     /// A pasta do índice na última abertura da câmera.
-    seen: RefCell<Files>,
+    shelf: Shelf,
 }
-
-/// O nome e a hora de cada arquivo.
-type Files = BTreeSet<(OsString, Option<SystemTime>)>;
 
 /// Esquerda, topo, largura e altura, em px da página.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -75,16 +65,21 @@ struct Start {
     limits: Limits,
 }
 
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Pairs {
+    pairs: Vec<(String, String)>,
+}
+
 /// O pedido de abrir, como o Kotlin o espera.
 #[derive(Serialize)]
 struct Show {
     area: Area,
     stopped: Channel,
-}
-
-#[derive(Serialize)]
-struct Pick<'a> {
-    to: &'a Path,
 }
 
 /// Onde um modelo está dentro do APK.
@@ -136,7 +131,7 @@ fn connect(app: &AppHandle, api: &PluginApi<Wry, ()>) -> Result<(), Box<dyn Erro
         kotlin,
         camera,
         folder,
-        seen: RefCell::default(),
+        shelf: Shelf::default(),
     };
     let (desk, jobs) = channel::<Work>();
     thread::Builder::new()
@@ -192,8 +187,19 @@ pub(crate) fn handle(message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>
             // Depois da última palavra sobre a carta que estava na câmera.
             hands.camera.end(None, move || resolver.resolve(()));
         }),
+        "camera_printings" => {
+            let Some(Named { name }) = args(message) else {
+                return false;
+            };
+            look(resolver, move |index| editions(index, &name))
+        }
+        "camera_prints" => {
+            let Some(Pairs { pairs }) = args(message) else {
+                return false;
+            };
+            look(resolver, move |index| index.prints(&pairs))
+        }
         "camera_index" => Box::new(move |hands| resolver.resolve(hands.index_date())),
-        "camera_pick" => Box::new(move |hands| answer(resolver, hands.pick())),
         "camera_load" => Box::new(move |hands| answer(resolver, hands.load())),
         _ => return false,
     };
@@ -216,6 +222,21 @@ fn answer<T: Serialize>(resolver: InvokeResolver<Wry>, answer: Fallible<T>) {
         Ok(answer) => resolver.resolve(serde_json::json!(answer)),
         Err(why) => resolver.reject(why),
     }
+}
+
+/// Uma consulta ao índice, no fio do leitor. O erro vai como o do banco.
+fn look<T: Serialize>(
+    resolver: InvokeResolver<Wry>,
+    find: impl FnOnce(&dyn ScanIndex) -> Result<T, StoreError> + Send + 'static,
+) -> Work {
+    Box::new(move |hands| {
+        hands.camera.look(
+            move |index| match index.map_err(StoreError::Failed).and_then(find) {
+                Ok(found) => resolver.resolve(serde_json::json!(found)),
+                Err(error) => resolver.reject(error),
+            },
+        );
+    })
 }
 
 fn plain(resolver: InvokeResolver<Wry>, command: &'static str) -> Work {
@@ -294,18 +315,7 @@ impl Hands {
     /// Larga o índice aberto se há outro no lugar dele: o aplicativo baixa um novo toda semana. Só
     /// entre uma abertura e outra da câmera.
     fn renew(&self) {
-        let files = fs::read_dir(self.folder.join(PRINTS)).into_iter().flatten();
-        let files = files.filter_map(|file| {
-            let file = file.ok()?;
-            // O que ainda está chegando tem outro fim de nome.
-            file.path().extension().filter(|end| *end == "db")?;
-            let changed = file.metadata().and_then(|about| about.modified());
-            Some((file.file_name(), changed.ok()))
-        });
-        let files: Files = files.collect();
-        let is_other = files != *self.seen.borrow();
-        if is_other {
-            self.seen.replace(files);
+        if self.shelf.has_changed(&self.folder.join(PRINTS)) {
             self.camera.forget();
         }
     }
@@ -318,27 +328,6 @@ impl Hands {
     fn index_date(&self) -> Option<String> {
         let index = self.prints().open().ok()??;
         Some(index.updated_at().to_owned())
-    }
-
-    /// Troca o índice pelo arquivo que a pessoa escolher, se ele for um índice. Devolve a data do
-    /// que ficou.
-    fn pick(&self) -> Fallible<Option<String>> {
-        let new = self.folder.join(ARRIVING);
-        if self.kotlin::<bool>("pick", Pick { to: &new })? {
-            // Consultar também: um arquivo cortado ainda abre.
-            let read = PrintFile::open(&new).and_then(|index| index.printings(CardNo(1)).map(drop));
-            if read.is_err() {
-                let _ = fs::remove_file(&new);
-                return Err("Este arquivo não é o índice da câmera, ou é de outra versão.".into());
-            }
-            self.close();
-            self.camera.forget();
-            let prints = self.folder.join(PRINTS);
-            fs::create_dir_all(&prints)
-                .and_then(|()| fs::rename(&new, prints.join(OWN)))
-                .map_err(|_| "Não deu para guardar o índice.")?;
-        }
-        Ok(self.index_date())
     }
 
     fn load(&self) -> Fallible<Load> {

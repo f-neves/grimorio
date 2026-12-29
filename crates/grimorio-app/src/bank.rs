@@ -81,6 +81,12 @@ pub fn open_file(path: &Path) -> Result<Store, StoreError> {
     Store::new(conn)
 }
 
+/// O banco do ensaio: vazio, só na memória. Some com o aplicativo, e não sabe do arquivo.
+pub fn open_rehearsal() -> Result<Store, StoreError> {
+    let conn = Connection::open_in_memory();
+    Store::new(conn.map_err(|error| StoreError::Failed(error.to_string()))?)
+}
+
 fn attend<S>(
     jobs: &Receiver<Job>,
     open: impl Fn() -> Result<S, StoreError>,

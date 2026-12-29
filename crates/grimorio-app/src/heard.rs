@@ -1,5 +1,7 @@
 //! O que a casca conta à página enquanto a câmera lê. Vai em texto, e nunca leva imagem.
 
+use std::collections::BTreeMap;
+
 use grimorio_core::scan::Decision;
 use serde::{Deserialize, Serialize};
 
@@ -22,10 +24,13 @@ pub enum Heard {
     Proxy { reading: u32, is_certain: bool },
     /// O leitor parou sozinho. A frase é para a tela.
     Stopped(String),
+    // Estes dois são da tela de medida, que é outra página: o código que os lê não vai na do aplicativo.
     /// Quantos milissegundos se passaram da chegada do primeiro quadro da carta à última palavra sobre
     /// ela, só na tela de medida.
+    #[cfg(not(target_arch = "wasm32"))]
     Took { reading: u32, time: f32 },
     /// Os números de um quadro, só na tela de medida.
+    #[cfg(not(target_arch = "wasm32"))]
     Measure(Measure),
 }
 
@@ -37,6 +42,7 @@ pub enum Hint {
 
 /// Quanto custou cada parte de um quadro, em milissegundos, e como a carta estava nele. O nome e o
 /// rodapé andam ao mesmo tempo: a soma das partes passa do total.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Measure {
     pub reading: u32,
@@ -59,4 +65,87 @@ pub struct Measure {
     pub sharpness: Option<f32>,
     /// O rodapé deu algum texto.
     pub has_foot: bool,
+}
+
+/// Põe em ordem o que vem pelo canal do Tauri, que numera as mensagens de cada abertura e pode
+/// trocar uma grande de lugar com as seguintes.
+#[derive(Debug)]
+pub struct InOrder<T> {
+    next: u32,
+    early: BTreeMap<u32, T>,
+}
+
+impl<T> Default for InOrder<T> {
+    fn default() -> Self {
+        Self {
+            next: 0,
+            early: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T> InOrder<T> {
+    /// O que já se pode ouvir com a chegada desta.
+    pub fn push(&mut self, index: u32, message: T) -> Vec<T> {
+        self.early.insert(index, message);
+        let mut ready = Vec::new();
+        while let Some(message) = self.early.remove(&self.next) {
+            self.next += 1;
+            ready.push(message);
+        }
+        ready
+    }
+}
+
+/// O número das leituras para a tela. A câmera que parou sozinha e abre de novo recomeça do 1, e a
+/// tela não sabe disso: para ela, a conta segue.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Count {
+    before: u32,
+    last: u32,
+}
+
+impl Count {
+    pub fn number(&mut self, reading: u32) -> u32 {
+        let number = self.before.saturating_add(reading);
+        self.last = self.last.max(number);
+        number
+    }
+
+    /// A câmera abriu de novo.
+    #[must_use]
+    pub fn again(self) -> Self {
+        Self {
+            before: self.last,
+            last: self.last,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_message_holds_the_next_ones() {
+        let mut order = InOrder::default();
+        assert_eq!(order.push(1, "b"), [""; 0]);
+        assert_eq!(order.push(2, "c"), [""; 0]);
+        assert_eq!(order.push(0, "a"), ["a", "b", "c"]);
+        assert_eq!(order.push(3, "d"), ["d"]);
+    }
+
+    #[test]
+    fn a_camera_that_opens_again_goes_on_counting() {
+        let mut count = Count::default();
+        assert_eq!(
+            [count.number(1), count.number(2), count.number(1)],
+            [1, 2, 1]
+        );
+        let mut count = count.again();
+        assert_eq!([count.number(1), count.number(2)], [3, 4]);
+        // Sem carta nenhuma entre uma abertura e outra.
+        let mut count = count.again().again();
+        assert_eq!(count.number(1), 5);
+    }
 }

@@ -48,7 +48,7 @@ use card_data::CardData;
 use collection::Collection;
 use deck_code::{CollectionCode, DeckCode, provide_loaders};
 pub use deck_code::{
-    CollectionStores, ImportStores, LoadBackups, LoadCards, LoadCollection, LoadImports,
+    CollectionStores, ImportStores, LoadBackups, LoadCards, LoadCollection, LoadImports, LoadScan,
 };
 use deck_list::DeckList;
 use deck_screen::DeckScreen;

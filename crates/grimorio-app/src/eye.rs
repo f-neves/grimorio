@@ -10,7 +10,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use grimorio_core::scan::{Limits, Moment, ScanIndex, TextLine};
+use grimorio_core::scan::{Limits, Moment, Print, ScanIndex, TextLine};
+use grimorio_core::storage::StoreError;
 use grimorio_frame::{Eye, RawFrame};
 use grimorio_reader::{Hint, News, Session, Shot, Step, Teller};
 
@@ -39,6 +40,8 @@ pub type Tools<S> = (S, Box<dyn ScanIndex>);
 
 type Tell = Box<dyn Fn(Heard) + Send>;
 
+type Look = Box<dyn FnOnce(Fallible<&dyn ScanIndex>) + Send>;
+
 enum Job {
     /// Começa do zero, e conta a este.
     Open {
@@ -57,6 +60,8 @@ enum Job {
     /// O índice mudou: larga o que está aberto.
     Forget,
     Frame(RawFrame),
+    /// Uma consulta da tela ao índice, com a câmera aberta ou não.
+    Look(Look),
 }
 
 /// Quem manda no fio do leitor.
@@ -118,6 +123,11 @@ impl Camera {
     pub fn forget(&self) {
         self.is_free.store(false, Ordering::Release);
         self.send(Job::Forget);
+    }
+
+    /// Consulta o índice do leitor, entre um quadro e outro: outra cópia dele pesaria na memória.
+    pub fn look(&self, look: impl FnOnce(Fallible<&dyn ScanIndex>) + Send + 'static) {
+        self.send(Job::Look(Box::new(look)));
     }
 
     fn send(&self, job: Job) {
@@ -194,17 +204,18 @@ fn attend<S: Sight>(
         if matches!(job, Err(RecvTimeoutError::Disconnected)) {
             return;
         }
-        // No relógio, um quadro pode ter entrado na fila no meio: dizer que o leitor está livre poria outro
+        // Nestes, um quadro pode ter entrado na fila no meio: dizer que o leitor está livre poria outro
         // atrás dele, e dali em diante se leria sempre um quadro velho.
-        let is_aside = matches!(job, Err(RecvTimeoutError::Timeout));
+        let is_aside = matches!(job, Ok(Job::Look(_)) | Err(RecvTimeoutError::Timeout));
         // Pânico no meio de um quadro não pode calar a câmera.
         let work = AssertUnwindSafe(|| step(job.ok(), &mut visit, &mut tools, load));
         let done = catch_unwind(work).unwrap_or_else(|_| Err(FELL.to_owned()));
         if let Err(why) = done {
-            tools = None;
+            // O índice ainda serve para a última palavra: as redes é que podem ter ficado pela metade.
             if let Some(visit) = visit.take() {
-                (visit.tell)(Heard::Stopped(why));
+                visit.end(index_of(tools.as_ref()), Some(why));
             }
+            tools = None;
         }
         let is_reading = visit.as_ref().is_some_and(|own| own.limits.is_some());
         if !is_aside || !is_reading {
@@ -229,15 +240,8 @@ fn step<S: Sight>(
         }
         Some(Job::Close) => *visit = None,
         Some(Job::End { why, done }) => {
-            if let Some(mut visit) = visit.take() {
-                if let Some((_, index)) = tools {
-                    // Sem o índice, a carta sai sem a pergunta. Fechar não falha.
-                    let news = visit.teller.leave(&**index).unwrap_or_default();
-                    visit.tell(news, None);
-                }
-                if let Some(why) = why {
-                    (visit.tell)(Heard::Stopped(why));
-                }
+            if let Some(visit) = visit.take() {
+                visit.end(index_of(tools.as_ref()), why);
             }
             done();
         }
@@ -260,17 +264,35 @@ fn step<S: Sight>(
                 visit.frame(&frame, sight, &**index)?;
             }
         }
-        None => {
-            if let (Some(own), Some((_, index))) = (visit.as_mut(), tools) {
-                own.tick(&**index)?;
-                if own.heard_from.elapsed() > SILENCE {
-                    (own.tell)(Heard::Stopped(SILENT.to_owned()));
-                    *visit = None;
+        Some(Job::Look(look)) => {
+            if tools.is_none() {
+                match load() {
+                    Ok(new) => *tools = Some(new),
+                    // É de quem perguntou, e não de quem está com a câmera aberta.
+                    Err(why) => {
+                        look(Err(why));
+                        return Ok(());
+                    }
                 }
+            }
+            if let Some((_, index)) = tools {
+                look(Ok(&**index));
+            }
+        }
+        None => {
+            if let (Some(own), Some((_, index))) = (visit.as_mut(), tools.as_ref()) {
+                own.tick(&**index)?;
+            }
+            if let Some(own) = visit.take_if(|own| own.heard_from.elapsed() > SILENCE) {
+                own.end(index_of(tools.as_ref()), Some(SILENT.to_owned()));
             }
         }
     }
     Ok(())
+}
+
+fn index_of<S>(tools: Option<&Tools<S>>) -> Option<&dyn ScanIndex> {
+    tools.map(|(_, index)| &**index)
 }
 
 impl Visit {
@@ -285,6 +307,24 @@ impl Visit {
             heard_from: Instant::now(),
             began: None,
         }
+    }
+
+    /// A última palavra sobre a carta que estava na câmera e, se há um porquê, por que parou. Nunca
+    /// falha nem cai: quem fecha espera a resposta. Sem o índice, a carta sai sem a pergunta.
+    fn end(mut self, index: Option<&dyn ScanIndex>, why: Option<String>) {
+        let last = AssertUnwindSafe(|| {
+            if let Some(index) = index {
+                let news = self.teller.leave(index).unwrap_or_default();
+                self.tell(news, None);
+            }
+        });
+        let _ = catch_unwind(last);
+        let stop = AssertUnwindSafe(|| {
+            if let Some(why) = why {
+                (self.tell)(Heard::Stopped(why));
+            }
+        });
+        let _ = catch_unwind(stop);
     }
 
     fn frame<S: Sight>(
@@ -380,6 +420,17 @@ impl Visit {
     }
 }
 
+/// Todas as impressões da carta com este nome em inglês.
+pub fn editions(index: &dyn ScanIndex, name: &str) -> Result<Vec<Print>, StoreError> {
+    let mut all = Vec::new();
+    for card in index.names().named(name) {
+        all.extend(index.printings(card)?);
+    }
+    // O nome pode ser também o de um lado, ou o traduzido, de outra carta.
+    all.retain(|print| print.name == name);
+    Ok(all)
+}
+
 const INDEX_FAILED: &str = "O índice de cartas da câmera não abriu.";
 
 fn heard(news: News) -> Heard {
@@ -451,8 +502,7 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::AtomicU32;
 
-    use grimorio_core::scan::{CardNo, NameBook, Print, ScanMode};
-    use grimorio_core::storage::StoreError;
+    use grimorio_core::scan::{CardNo, NameBook, PrintKind, PrintLook, ScanMode};
 
     use super::*;
 
@@ -668,6 +718,131 @@ mod tests {
         show(&camera, 1);
         assert!(wait(|| said(&log) == ["1 começou"]));
         assert_eq!(loads.load(Ordering::Relaxed), 4, "as redes abrem de novo");
+        // A carta que estava na câmera tem a última palavra.
+        assert!(wait(|| camera.is_free()));
+        show(&camera, 4);
+        let stopped = format!("parou: {FELL}");
+        assert!(wait(|| said(&log) == ["1 começou", "1 saiu", &stopped]));
+    }
+
+    #[test]
+    fn closing_answers_even_if_the_last_word_falls() {
+        let (camera, _) = ready();
+        let log = Log::default();
+        let heard = Arc::clone(&log);
+        let tell = move |event| {
+            if let Heard::Gone { .. } = event {
+                panic!("caiu");
+            }
+            if let Ok(mut log) = heard.lock() {
+                log.push("ouvi".to_owned());
+            }
+        };
+        camera.open(tell, false);
+        camera.read(limits(60_000));
+        show(&camera, 1);
+        assert!(wait(|| said(&log) == ["ouvi"]));
+        let ended = Arc::clone(&log);
+        camera.end(None, move || {
+            if let Ok(mut log) = ended.lock() {
+                log.push("fechou".to_owned());
+            }
+        });
+        assert!(wait(|| said(&log) == ["ouvi", "fechou"]));
+    }
+
+    #[test]
+    fn a_look_at_the_index_does_not_disturb_the_reading() {
+        let loads = Arc::default();
+        let camera = camera(&loads);
+        let answers = Log::default();
+        let look = |camera: &Camera| {
+            let answers = Arc::clone(&answers);
+            camera.look(move |index| {
+                let text = index.map_or_else(|why| why, |index| index.updated_at().to_owned());
+                if let Ok(mut answers) = answers.lock() {
+                    answers.push(text);
+                }
+            });
+        };
+        // Sem câmera aberta, e com o índice que ainda não abriu.
+        look(&camera);
+        look(&camera);
+        assert!(wait(|| said(&answers) == ["sem índice", "2026-01-01"]));
+        assert!(!camera.is_free());
+        let log = open(&camera, false);
+        look(&camera);
+        assert!(wait(|| said(&answers).len() == 3));
+        assert!(!camera.is_free(), "aberta ainda não lê");
+        camera.read(limits(60_000));
+        look(&camera);
+        show(&camera, 1);
+        assert!(wait(
+            || said(&answers).len() == 4 && said(&log) == ["1 começou"]
+        ));
+        assert!(wait(|| camera.is_free()));
+        assert_eq!(loads.load(Ordering::Relaxed), 2, "o mesmo índice do leitor");
+    }
+
+    /// Duas cartas que atendem por "Fogo": uma tem esse nome, e a outra, um lado dela.
+    struct Shared(NameBook);
+
+    impl ScanIndex for Shared {
+        fn names(&self) -> &NameBook {
+            &self.0
+        }
+        fn has_set(&self, _: &str) -> bool {
+            false
+        }
+        fn at(&self, _: &str, _: &str) -> Result<Vec<Print>, StoreError> {
+            Ok(Vec::new())
+        }
+        fn printings(&self, card: CardNo) -> Result<Vec<Print>, StoreError> {
+            let name = if card.0 == 1 { "Fogo" } else { "Fogo // Gelo" };
+            Ok(vec![Print {
+                card,
+                oracle_id: String::new(),
+                name: name.to_owned(),
+                set: "abc".to_owned(),
+                number: "1".to_owned(),
+                set_name: String::new(),
+                released_at: "2020-01-01".to_owned(),
+                kind: PrintKind::Regular,
+                printed_set: "abc".to_owned(),
+                printed_number: "1".to_owned(),
+                printed_total: None,
+                has_token: false,
+                has_named_token: false,
+                titles: Vec::new(),
+                langs: Vec::new(),
+                finishes: Vec::new(),
+                look: PrintLook::default(),
+            }])
+        }
+        fn prints(&self, pairs: &[(String, String)]) -> Result<Vec<Option<Print>>, StoreError> {
+            Ok(vec![None; pairs.len()])
+        }
+        fn updated_at(&self) -> &'static str {
+            "2026-01-01"
+        }
+    }
+
+    #[test]
+    fn editions_are_of_the_card_with_that_very_name() {
+        let names = [
+            ("Fogo", CardNo(1), "en"),
+            ("Fogo", CardNo(2), "en"),
+            ("Fogo // Gelo", CardNo(2), "en"),
+            ("X", CardNo(1), "en"),
+        ];
+        let index = Shared(NameBook::new(names));
+        let cards = |name| {
+            let found = editions(&index, name).unwrap_or_default();
+            found.iter().map(|print| print.card.0).collect::<Vec<_>>()
+        };
+        assert_eq!(cards("Fogo"), [1]);
+        assert_eq!(cards("Fogo // Gelo"), [2]);
+        assert_eq!(cards("Gelo"), [0; 0]);
     }
 
     #[test]

@@ -254,7 +254,13 @@ pub(crate) fn stores(advice: Advice) -> Stores {
             let backups = backups.clone();
             Box::pin(async move { Some(backups) })
         }),
-        scan: Some(scan::stores(access.clone(), Rc::clone(&searches))),
+        scan: {
+            let stores = scan::stores(access.clone(), Rc::clone(&searches));
+            Some(Rc::new(move || {
+                let stores = stores.clone();
+                Box::pin(async move { Some(stores) })
+            }))
+        },
         cards: searches,
         access: Rc::new(Access(access)),
         // Nem há arquivo a importar: a coleção daqui já vem pronta.
