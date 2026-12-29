@@ -2,8 +2,8 @@
 
     python prova.py <captura-8.apk> <captura-8-seguinte.apk> <nuvem.apk> <pasta de saída> <parte>
 
-As partes são as de STEPS. As que instalam por cima (por-cima-3, -4 e -5) pedem ao lado do
-primeiro APK os das versões 3, 4 e 5, montados para 120 cartas: captura-3-assinado.apk e os outros.
+As partes são as de STEPS. As que instalam por cima (por-cima-3 a -6) pedem ao lado do
+primeiro APK os das versões 3 a 6, montados para 120 cartas: captura-3-assinado.apk e os outros.
 
 As partes são independentes, e cada uma vai num emulador, para acabarem mais cedo.
 
@@ -30,13 +30,16 @@ LIGHT = ROOT.replace("teste", "clara")
 LIGHT_CARDS = 7
 UNSEEN = ROOT.replace("teste", "ineditas")
 UNSEEN_CARDS = 37
+SECOND = ROOT.replace("teste", "leva2")
 READING = f"/data/data/{PACKAGE}/files/capturas/leitura.txt"
 # A primeira carta de cada grupo das fotos novas, e quantas ele tem.
 GROUPS = [(1, 10), (11, 4), (15, 10), (25, 4), (29, 4), (33, 4), (37, 4)]
 CARDS = 8
 # As imagens dos cartazes em volta da câmera do emulador (cena.sh).
-# Onde estão as fotos que a versão nova não pode mexer. Com a versão 5, também as fotos novas.
+# Onde estão as fotos que a versão nova não pode mexer. Com a versão 5, também as fotos novas; com a 6, as inéditas.
 PLACES = [ROOT, PILOT]
+# As somas delas, nas partes que instalam por cima.
+kept = None
 SIDES = [Path(os.environ["ANDROID_HOME"]) / f"emulator/resources/lado{at}.png" for at in range(8)]
 SMALL_KINDS = ["live"] * 3 + ["high"] * 2 + ["photo"]
 FULL_KINDS = ["live"] * 5 + ["high"] * 3 + ["photo"]
@@ -807,7 +810,7 @@ def sends(base=ROOT, button="Enviar pelo Wi-Fi", back=r".* Já copiada\."):
     with zipfile.ZipFile(arrived[0]) as copy:
         need(copy.testzip() is None, "chegou estragado")
         files = {name.split("/", 1)[1]: hashlib.md5(copy.read(name)).hexdigest() for name in copy.namelist() if not name.endswith("sessao.json")}
-    here = root(f"cd {folder} && md5sum 001*boa/*").split()
+    here = root(f"cd {folder} && md5sum 001*boa/*" + (" marcas.json" if base == SECOND else "")).split()
     here = dict(zip(here[1::2], here[::2]))
     need(here and all(files.get(name) == digest for name, digest in here.items()), f"as fotos não são iguais: {here} e {files}")
     size = arrived[0].stat().st_size
@@ -1013,6 +1016,133 @@ def zoom_of(place, ratio, by):
     return f"{place} {ratio}x em {len(found)} arquivos"
 
 
+def second_folder():
+    found = root(f"ls {SECOND}").split()
+    need(len(found) == 1, f"esperava uma leva 2, e há {found}")
+    return f"{SECOND}/{found[0]}"
+
+
+def marked():
+    """As cartas marcadas, no disco."""
+    row = json.loads(root(f"cat {second_folder()}/marcas.json"))["cards"]
+    need(re.fullmatch("[01]{40}", row), f"o arquivo das marcas é outro: {row}")
+    return [at + 1 for at, mark in enumerate(row) if mark == "1"]
+
+
+def second_shot(card):
+    wait(rf"Carta {card} de 40")
+    tap("Capturar")
+    wait("Próxima carta", timeout=60)
+    need(find(rf"Carta {card} de 40: 1 foto"), f"não gravou: {words()}")
+
+
+def opens_second():
+    tap("Abrir a Leva 2")
+    wait("Começar")
+    tap("Começar")
+    wait("Abrir a câmera")
+    need(not find("Pular o grupo") and not find("Grupo 1.*"), f"a leva fala em grupos: {words()}")
+    shot("60-leva")
+    tap("Abrir a câmera")
+    wait("Capturar")
+    time.sleep(2)
+
+
+def marks_cards():
+    """Marca antes da foto, marca e desmarca depois dela, e nada disso aparece no registro das fotos."""
+    shell(f"pm grant {PACKAGE} android.permission.CAMERA")
+    shell("input keyevent BACK")
+    opens_second()
+    need(find(r"Zoom sugerido: 1x.*"), f"não sugeriu o zoom: {words()}")
+    need(not find("Pular o resto do grupo"), "a leva não tem grupo a pular")
+    tap("É proxy")
+    wait("Marcada: proxy")
+    need(marked() == [1], f"marcou {marked()}")
+    shot("61-marcada")
+    second_shot(1)
+    need(find("Marcada: proxy"), f"a marca sumiu depois da foto: {words()}")
+    tap("Próxima carta")
+    wait("É proxy")
+    second_shot(2)
+    tap("É proxy")
+    wait("Marcada: proxy")
+    need(marked() == [1, 2], f"marcou {marked()}")
+    tap("Marcada: proxy")
+    wait("É proxy")
+    need(marked() == [1] and find(r"Carta 2 de 40: 1 foto"), f"não desmarcou, ou saiu da carta: {marked()}, {words()}")
+    shot("62-desmarcada")
+    texts = root(f"cat {second_folder()}/sessao.json {second_folder()}/001-boa/captura.json").lower()
+    need("proxy" not in texts and "marca" not in texts, "o registro das fotos fala da marca")
+
+
+def marks_after_sending():
+    """A marca posta depois do envio volta a faltar enviar."""
+    need(find(r"Tudo o que você tirou já foi copiado\."), f"não disse que enviou: {words()}")
+    tap("É proxy")
+    wait(r"Há fotos ou marcas ainda não enviadas\.")
+    need(marked() == [1, 2], f"marcou {marked()}")
+
+
+def marks_killed():
+    """Fechado no instante do toque: o arquivo fica inteiro, com a marca nova ou a velha, e as fotos iguais."""
+    sums = f"cd {second_folder()} && md5sum 001-boa/* 002-boa/*"
+    before, seen = root(sums), []
+    for _ in range(4):
+        node = find(r"É proxy|Marcada: proxy")
+        touch(node)
+        shell(f"am force-stop {PACKAGE}")
+        need(marked() in ([1], [1, 2]), f"ficou {marked()}")
+        seen.append(marked())
+        need(root(sums) == before, "a marca mexeu nas fotos")
+        launch()
+        tap("Abrir a Leva 2")
+        wait(r"faltam até 38 cartas\.")
+        tap("Continuar")
+        wait("Carta 3 de 40")
+        wait("Capturar")
+        tap("Voltar uma")
+        wait(r"Carta 2 de 40: 1 foto")
+    if marked() == [1]:
+        tap("É proxy")
+        wait("Marcada: proxy")
+    return f"depois de cada queda: {seen}"
+
+
+def marks_in_review():
+    """Rever antes de acabar: a lista das marcadas, e a marca que se tira ali."""
+    shell("input keyevent BACK")
+    tap("Rever as fotos")
+    wait(r"Marcadas como proxy: 1, 2\.")
+    need(not find(r"Carta 3, pulada.*"), "a carta que ainda não veio aparece como pulada")
+    shot("63-rever")
+    tap("Carta 1")
+    tap("Tirar a marca de proxy")
+    wait(r"Esta carta está sem marca\.")
+    shot("64-de-perto")
+    tap("Voltar às fotos")
+    wait(r"Marcadas como proxy: 2\.")
+    need(marked() == [2], f"marcou {marked()}")
+    tap("Continuar")
+    wait("Carta 3 de 40")
+    wait("Capturar")
+    shell("input keyevent BACK")
+    wait(r"2 cartas gravadas, .* Há fotos ou marcas ainda não enviadas\.")
+
+
+def second_beside():
+    """A leva 2 no celular que já tem as outras gravações: nenhuma delas muda."""
+    tap("Abrir as cartas inéditas")
+    wait(r"2 cartas gravadas, com mais 1 foto em outra posição, .*")
+    shell("input keyevent BACK")
+    opens_second()
+    tap("É proxy")
+    second_shot(1)
+    need(marked() == [1], f"marcou {marked()}")
+    same_120()
+    shell("input keyevent BACK")
+    wait(r"1 cartas gravadas, .*")
+
+
 def only_wifi():
     """Sem Wi-Fi, com os dados móveis ligados: não envia, e diz."""
     before = traffic()
@@ -1084,6 +1214,16 @@ def with_120(version):
         capture(1, FRESH_CARDS)
         capture(2, FRESH_CARDS)
         extra = 2
+    if version == 6:
+        # As inéditas no meio: duas cartas, uma delas com uma foto extra.
+        PLACES.append(UNSEEN)
+        opens_unseen()
+        unseen_shot(1)
+        tap("Outra foto desta carta")
+        unseen_shot(1, 2)
+        tap("Próxima carta")
+        unseen_shot(2)
+        extra = 3
     shell(f"am force-stop {PACKAGE}")
     kept = old_photos()
     count = len([line for line in kept.splitlines() if "captura.json" in line]) // 2
@@ -1092,11 +1232,11 @@ def with_120(version):
 
 
 def on_top():
-    """A 6 por cima da antiga: as fotos iguais, e o aplicativo as abre."""
+    """A 7 por cima da antiga: as fotos iguais, e o aplicativo as abre."""
     version = lambda: int(re.search(r"versionCode=(\d+)", shell(f"dumpsys package {PACKAGE}")).group(1))
     old = version()
     need("Success" in adb("install", "-r", str(apk)), "não instalou por cima")
-    need(version() == 6 > old, f"a versão era {old} e é {version()}")
+    need(version() == 7 > old, f"a versão era {old} e é {version()}")
     need(old_photos() == kept, "instalar por cima mexeu nas 120")
     launch()
     shot("31-comeco")
@@ -1114,10 +1254,12 @@ def on_top():
         wait(r"faltam até 38 cartas\.")
         shell("input keyevent BACK")
     same_120()
-    return f"de {old} para 6"
+    return f"de {old} para 7"
 
 
 def same_120():
+    if kept is None:
+        return
     need(old_photos() == kept, "as fotos que já estavam no celular mudaram")
 
 
@@ -1420,7 +1562,7 @@ STEPS = {
     ],
     "por-cima-3": [
         ("120 gravadas na versão 3", lambda: with_120(3)),
-        ("a 6 por cima, e as fotos iguais", on_top),
+        ("a 7 por cima, e as fotos iguais", on_top),
         ("grupos pulados e pela metade", skips_groups),
         ("carta de grupo pulado, gravada depois", redoes_skipped),
         ("copia só as novas", lambda: packs_fresh(4)),
@@ -1430,7 +1572,7 @@ STEPS = {
     ],
     "por-cima-4": [
         ("120 gravadas na versão 4", lambda: with_120(4)),
-        ("a 6 por cima, e as fotos iguais", on_top),
+        ("a 7 por cima, e as fotos iguais", on_top),
         ("falta de espaço", fresh_no_space),
         ("fechado durante a gravação", fresh_killed),
         ("a sessão inteira", whole_fresh),
@@ -1439,11 +1581,29 @@ STEPS = {
     ],
     "por-cima-5": [
         ("120 e duas das novas gravadas na versão 5", lambda: with_120(5)),
-        ("a 6 por cima, e as fotos iguais", on_top),
+        ("a 7 por cima, e as fotos iguais", on_top),
         ("testa o leitor nas fotos que já havia", lambda: reads(is_drawn=False)),
         ("as fotos continuam iguais", same_120),
         ("mesa clara", light),
         ("copia só a mesa clara, com o teste do leitor", lambda: packs_fresh(7, "clara")),
+        ("sem queda, e a rede", quiet),
+    ],
+    "por-cima-6": [
+        ("120 e três fotos das inéditas gravadas na versão 6", lambda: with_120(6)),
+        ("a 7 por cima, e as fotos iguais", on_top),
+        ("a leva 2 ao lado das antigas", second_beside),
+        ("as fotos continuam iguais", same_120),
+        ("sem queda, e a rede", quiet),
+    ],
+    # O segundo envio vai pela pasta: a cena do emulador guarda o primeiro QR.
+    "enviar-leva2": [
+        ("instala e abre", installs),
+        ("marca, desmarca, e o registro não fala disso", marks_cards),
+        ("envia no meio, com as marcas", lambda: sends(SECOND, "Enviar o que já tirei", r"Carta 2 de 40: 1 foto")),
+        ("marca depois do envio", marks_after_sending),
+        ("fechado ao marcar", marks_killed),
+        ("revê e desmarca antes de acabar", marks_in_review),
+        ("manda de novo, com as marcas novas", lambda: packs_fresh(2, "leva2")),
         ("sem queda, e a rede", quiet),
     ],
     # À parte: a cena do emulador guarda o primeiro QR, e um segundo envio leria o velho.

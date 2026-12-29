@@ -7,7 +7,7 @@ name: Prova Captura
 
 on:
   push:
-    branches: [prova/captura, prova/captura-6]
+    branches: [prova/captura, prova/captura-6, prova/captura-7]
     paths:
       - provas/captura/**
       - provas/leitor/**
@@ -25,7 +25,7 @@ jobs:
   apk:
     name: APK de ${{ matrix.cards }} cartas
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     strategy:
       matrix:
         include:
@@ -47,14 +47,14 @@ jobs:
         if: matrix.cards == 8
         working-directory: provas/captura
         run: |
-          bash gradlew --no-daemon --quiet -Pcards=8 -Pabi=x86_64 -Pcode=7 :app:assembleRelease
+          bash gradlew --no-daemon --quiet -Pcards=8 -Pabi=x86_64 -Pcode=8 :app:assembleRelease
           cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/captura-8-seguinte.apk"
       # As que estão no celular, com 120 cartas: a nova tem de entrar por cima delas. Os modelos e
       # os medidores são os desta montagem, que aqui não se usam.
-      - name: Montagem das versões 3, 4 e 5
+      - name: Montagem das versões 3 a 6
         if: matrix.cards == 8
         run: |
-          for pair in 3:927c0f3d835eeb6e5da90216473a07149972c26f 4:a1df92ae3d8b552c6f20bde17dd00716a5cbaa74 5:af18000ddb23e510e67aefb0c37434348c3afc00; do
+          for pair in 3:927c0f3d835eeb6e5da90216473a07149972c26f 4:a1df92ae3d8b552c6f20bde17dd00716a5cbaa74 5:af18000ddb23e510e67aefb0c37434348c3afc00 6:dc48dd3e7a0f30f8f9c50838497f97e0ef3c23fa; do
             old=$RUNNER_TEMP/antiga-${pair%%:*}
             git fetch --quiet --depth 1 origin "${pair#*:}"
             git worktree add --quiet --detach "$old" "${pair#*:}"
@@ -81,7 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [gravar, apagar, medir, enviar, enviar-novas, enviar-meio, zoom, por-cima-3, por-cima-4, por-cima-5]
+        part: [gravar, apagar, medir, enviar, enviar-novas, enviar-meio, enviar-leva2, zoom, por-cima-3, por-cima-4, por-cima-5, por-cima-6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,7 +97,7 @@ jobs:
         run: |
           key=$RUNNER_TEMP/rodada.jks
           keytool -genkeypair -keystore "$key" -storepass rodada -alias rodada -keyalg RSA -keysize 2048 -validity 2 -dname CN=rodada
-          for name in captura-8 captura-8-seguinte captura-3 captura-4 captura-5; do
+          for name in captura-8 captura-8-seguinte captura-3 captura-4 captura-5 captura-6; do
             "$BUILD_TOOLS/zipalign" -f -P 16 4 "$RUNNER_TEMP/$name.apk" "$RUNNER_TEMP/a.apk"
             "$BUILD_TOOLS/apksigner" sign --ks "$key" --ks-pass pass:rodada --out "$RUNNER_TEMP/$name-assinado.apk" "$RUNNER_TEMP/a.apk"
           done

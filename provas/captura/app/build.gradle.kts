@@ -10,7 +10,7 @@ plugins {
 val cards = providers.gradleProperty("cards").getOrElse("120")
 
 // Cresce a cada APK que vai ao autor. O CI monta também a seguinte, para provar a troca por cima.
-val code = providers.gradleProperty("code").getOrElse("6")
+val code = providers.gradleProperty("code").getOrElse("7")
 
 // Uma arquitetura por APK: arm64-v8a é a do celular, x86_64 a do emulador.
 val abi = providers.gradleProperty("abi").getOrElse("arm64-v8a")

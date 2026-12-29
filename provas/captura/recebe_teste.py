@@ -35,9 +35,10 @@ def packed(names=(f"{BASE}/sessao.json", f"{BASE}/001-boa/captura.json", f"{BASE
 
 class NamesTest(unittest.TestCase):
     def test_rounds(self):
-        for name, is_known in (("ensaio", True), ("teste", True), ("novas", True), ("clara", True), ("ineditas", True), ("outra", False)):
+        for name, is_known in (("ensaio", True), ("teste", True), ("novas", True), ("clara", True), ("ineditas", True), ("leva2", True), ("outra", False)):
             self.assertEqual(is_known, bool(recebe.ENTRY.fullmatch(f"{name}-20261227-100000/037-boa/ao-vivo-10.jpg")), name)
             self.assertEqual(name == "clara", bool(recebe.ENTRY.fullmatch(f"{name}-20261227-100000/leitura.txt")), name)
+            self.assertEqual(name == "leva2", bool(recebe.ENTRY.fullmatch(f"{name}-20261227-100000/marcas.json")), name)
 
 
     def test_extras(self):
@@ -118,6 +119,24 @@ class ReceiverTest(unittest.TestCase):
         self.send(self.event("CONVITE"), more)
         new = self.event("GUARDADO")
         self.assertEqual({old: first, new: more}, {file.name: file.read_bytes() for file in self.folder.iterdir()})
+
+    def test_marks(self):
+        """A Leva 2 só entra com as marcas, e nada do que o programa diz mostra o conteúdo delas."""
+        base = "leva2-20261230-100000"
+        names = (f"{base}/sessao.json", f"{base}/001-boa/captura.json", f"{base}/001-boa/foto.jpg")
+        self.refused("faltam as marcas", packed(names))
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as copy:
+            for name in names:
+                copy.writestr(name, name)
+            copy.writestr(f"{base}/marcas.json", "SEGREDO")
+        told = []
+        again = recebe.Receiver(self.folder, "127.0.0.1", tell=lambda *event: (told.append(event), self.events.put(event)))
+        threading.Thread(target=again.run, daemon=True).start()
+        self.addCleanup(setattr, again, "is_closed", True)
+        self.send(self.event("CONVITE"), out.getvalue())
+        self.assertEqual(out.getvalue(), (self.folder / self.event("GUARDADO")).read_bytes())
+        self.assertFalse([event for event in told if "SEGREDO" in str(event) or "marca" in str(event)])
 
     def test_wrong_code_does_not_spend_the_right_one(self):
         invite = self.event("CONVITE")

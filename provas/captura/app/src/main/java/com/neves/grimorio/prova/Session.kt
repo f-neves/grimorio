@@ -43,6 +43,40 @@ fun File.writeSynced(write: (OutputStream) -> Unit) = FileOutputStream(this).use
     file.fd.sync()
 }
 
+/**
+ * Que cartas são proxy. Fica num arquivo à parte, e nem o registro das fotos nem o da sessão falam
+ * dele: quem mede o leitor não pode saber antes. Tem sempre uma casa por carta, com marca ou sem,
+ * para o tamanho não dizer quantas são.
+ */
+class Marks private constructor(private val file: File, private var row: String, private val disk: Disk) {
+    fun isProxy(card: Int) = row[card - 1] == YES
+
+    /** O disco primeiro, a memória depois. */
+    fun set(card: Int, isProxy: Boolean) {
+        val changed = row.replaceRange(card - 1, card, if (isProxy) "$YES" else "$NO")
+        write(file, changed, disk)
+        row = changed
+    }
+
+    companion object {
+        const val NAME = "marcas.json"
+        private const val YES = '1'
+        private const val NO = '0'
+
+        private fun write(file: File, row: String, disk: Disk) = disk.save(file, JSONObject().put("cards", row))
+
+        fun start(folder: File, cards: Int, disk: Disk) = write(File(folder, NAME), "$NO".repeat(cards), disk)
+
+        fun open(folder: File, cards: Int, disk: Disk): Marks {
+            val file = File(folder, NAME)
+            check(file.exists()) { "falta o arquivo $NAME na pasta ${folder.name}" }
+            val row = JSONObject(file.readText()).getString("cards")
+            check(row.length == cards && row.all { it == YES || it == NO }) { "o arquivo $NAME está estragado" }
+            return Marks(file, row, disk)
+        }
+    }
+}
+
 /** Só os dois donos de pasta do próprio Android: a memória do celular, com o cartão, e a pasta Download. */
 fun isLocal(owner: String?) = owner == "com.android.externalstorage.documents" || owner == "com.android.providers.downloads.documents"
 
@@ -62,6 +96,8 @@ class Session private constructor(private val folder: File, private var info: JS
     val piles = info.getJSONArray("piles").let { list ->
         Pile.restore((0 until list.length()).map(list::getJSONObject).map { it.getString("key") to it.getInt("size") })
     }
+
+    private val marks = if (round.hasMarks) Marks.open(folder, cards, disk) else null
 
     /** A receita desta foto: a da sessão, menos nas extras e nos grupos que têm a deles. */
     fun recipe(spot: Spot) = if (spot.isExtra) Recipe.EXTRA else place(spot.card).first.recipe ?: recipe
@@ -137,7 +173,22 @@ class Session private constructor(private val folder: File, private var info: JS
 
     fun countTaken(condition: Condition) = (1..cards).count { isTaken(it, condition) }
 
+    fun isProxy(card: Int) = marks?.isProxy(card) ?: false
+
+    /** As cartas gravadas que estão marcadas. */
+    fun proxies(condition: Condition) = (1..cards).filter { isProxy(it) && isTaken(it, condition) }
+
+    /** Marca ou desmarca. O que já foi enviado não tem esta marca: volta a faltar enviar. */
+    fun setProxy(card: Int, isProxy: Boolean) {
+        val marks = checkNotNull(marks) { "esta gravação não tem marcas" }
+        if (marks.isProxy(card) == isProxy) return
+        if (strings("copied").isNotEmpty()) change { put("copied", JSONArray()) }
+        marks.set(card, isProxy)
+    }
+
     fun setSkipped(card: Int, condition: Condition) {
+        // A marca era da carta que não se gravou: a próxima a ocupar o número começa sem ela.
+        if (isProxy(card) && !isTaken(card, condition)) setProxy(card, false)
         if (!isTaken(card, condition)) check(skip(card, condition).createNewFile() || isSkipped(card, condition)) { "não consegui marcar a carta como pulada" }
     }
 
@@ -302,6 +353,7 @@ class Session private constructor(private val folder: File, private var info: JS
             zip.setLevel(Deflater.NO_COMPRESSION)
             // Só os tempos e o teste do leitor podem faltar. Uma foto que sumiu entre a lista e a leitura interrompe a cópia.
             val files = listOf(File(folder, INFO)) + listOf(timings).filter { it.exists() } +
+                listOf(File(folder, Marks.NAME)).filter { marks != null } +
                 listOf(reading).filter { round == Round.LIGHT && it.exists() } + filesOf(condition).sorted()
             for (file in files) {
                 val inside = if (file == reading) file.name else file.relativeTo(folder).invariantSeparatorsPath
@@ -389,6 +441,7 @@ class Session private constructor(private val folder: File, private var info: JS
         fun reading(root: File) = File(root, "leitura.txt")
 
         private const val INFO = "sessao.json"
+        private val EARLY = setOf("$INFO.novo", Marks.NAME, "${Marks.NAME}.novo")
         private const val RECORD = "captura.json"
         private const val PHOTO = "foto.jpg"
         private const val SKIPPED = ".pulada"
@@ -404,8 +457,8 @@ class Session private constructor(private val folder: File, private var info: JS
         fun open(root: File, round: Round, disk: Disk = Disk()): Session? {
             val folders = File(root, round.key).listFiles().orEmpty().filter { it.isDirectory }
             folders.filter { it.name.startsWith(GONE) }.forEach { it.deleteRecursively() }
-            // Vazia, ou só com o rascunho do registro: o aplicativo fechou antes de a sessão começar.
-            val folder = folders.filterNot { it.name.startsWith(GONE) || it.list().orEmpty().all { name -> name == "$INFO.novo" } }.maxByOrNull { it.name } ?: return null
+            // Vazia, ou ainda sem o registro, que é o último a entrar: o aplicativo fechou antes de a sessão começar.
+            val folder = folders.filterNot { it.name.startsWith(GONE) || it.list().orEmpty().all { name -> name in EARLY } }.maxByOrNull { it.name } ?: return null
             val info = File(folder, INFO)
             check(info.exists()) { "falta o arquivo ${info.name} na pasta ${folder.name}" }
             return Session(folder, JSONObject(info.readText()), disk).also { it.sweep() }
@@ -422,6 +475,7 @@ class Session private constructor(private val folder: File, private var info: JS
                 .put("cards", round.cards)
                 .put("recipe", recipe.key)
                 .put("piles", JSONArray(Pile.plan(round).map { JSONObject().put("key", it.key).put("size", it.size) }))
+            if (round.hasMarks) Marks.start(folder, round.cards, disk)
             disk.save(File(folder, INFO), info)
             return Session(folder, info, disk)
         }

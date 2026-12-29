@@ -704,4 +704,121 @@ class SessionTest {
         unseen().shoot(Spot(1), "inédita")
         assertEquals(before, folder.walk().filter { it.isFile }.associate { it.path to it.readText() })
     }
+
+    // ---------- Leva 2 e a marca de proxy ----------
+
+    private fun second() = Session.start(temp.root, Round.SECOND, Recipe.FULL, disk)
+    private fun reopenSecond() = Session.open(temp.root, Round.SECOND, disk)!!
+    private val leva get() = File(temp.root, "leva2").listFiles()!!.single()
+    private val marks get() = File(leva, "marcas.json")
+
+    @Test
+    fun `leva 2 e uma fila de 40, com os zooms sugeridos`() {
+        val session = second()
+        assertEquals(listOf(40), session.piles.map { it.size })
+        assertEquals(mapOf(1.0 to 20, 2.0 to 10, 3.0 to 10), (1..40).groupingBy { session.round.zoomFor(it)!! }.eachCount())
+        assertEquals(listOf(1.0, 2.0, 2.0, 3.0), listOf(20, 21, 30, 31).map { session.round.zoomFor(it) })
+        assertNull(Round.UNSEEN.zoomFor(1))
+        assertEquals(listOf(40), reopenSecond().piles.map { it.size })
+    }
+
+    @Test
+    fun `marcar e desmarcar fica no disco, e so no arquivo das marcas`() {
+        val session = second()
+        session.shoot(Spot(1), "uma")
+        session.shoot(Spot(2), "outra")
+        val others = { leva.walk().filter { it.isFile && it != marks }.associate { it.path to it.readText() } }
+        val before = others()
+        val size = marks.length()
+        // Antes da foto, e depois dela.
+        for (card in listOf(2, 40, 3)) session.setProxy(card, true)
+        session.setProxy(40, false)
+        for (now in listOf(session, reopenSecond())) assertEquals(listOf(2, 3), (1..40).filter(now::isProxy))
+        assertEquals("só as gravadas", listOf(2), session.proxies(good))
+        assertEquals("a marca mexeu em outro arquivo", before, others())
+        assertEquals("o tamanho diz quantas são", size, marks.length())
+        // Nem os outros arquivos falam dela.
+        assertFalse(others().values.any { "proxy" in it.lowercase() || "marca" in it.lowercase() })
+        session.shoot(Spot(2), "refeita")
+        session.shoot(Spot(2, 2), "extra")
+        assertTrue(session.isProxy(2))
+    }
+
+    @Test
+    fun `marca depois do envio volta a faltar enviar, e a copia seguinte a leva`() {
+        val session = second()
+        session.shoot(Spot(1), "uma")
+        assertTrue("sem marca nenhuma o arquivo também vai", "marcas.json" in session.names())
+        session.setCopied(good)
+        session.setProxy(1, false)
+        assertTrue("nada mudou", session.wasCopied(good))
+        session.setProxy(1, true)
+        assertFalse(session.wasCopied(good) || reopenSecond().wasCopied(good))
+        val copy = temp.newFile("copia.zip")
+        verify(copy, session.pack(good, copy.outputStream()) {})
+        java.util.zip.ZipFile(copy).use { zip ->
+            val entry = zip.entries().toList().single { it.name.endsWith("/marcas.json") }
+            assertEquals(marks.readText(), zip.getInputStream(entry).reader().readText())
+        }
+    }
+
+    @Test
+    fun `marca que nao grava nao muda o que a tela diz`() {
+        val session = second()
+        session.shoot(Spot(1), "uma")
+        disk.refuses = { _, to -> to.name == "marcas.json" }
+        assertThrows(IllegalStateException::class.java) { session.setProxy(1, true) }
+        assertFalse(session.isProxy(1) || reopenSecond().isProxy(1))
+        disk.refuses = { _, _ -> false }
+        session.setProxy(1, true)
+        assertTrue(session.isProxy(1) && reopenSecond().isProxy(1))
+    }
+
+    @Test
+    fun `carta pulada nao deixa a marca para a proxima`() {
+        val session = second()
+        session.setProxy(1, true)
+        session.setSkipped(1, good)
+        assertFalse(session.isProxy(1))
+        session.shoot(Spot(2), "gravada")
+        session.setProxy(2, true)
+        session.setSkipped(2, good)
+        assertTrue("a gravada fica como estava", session.isProxy(2))
+    }
+
+    @Test
+    fun `leva sem o arquivo das marcas, ou com ele estragado, nao abre por cima`() {
+        second().shoot(Spot(1), "uma")
+        val whole = marks.readText()
+        for (bad in listOf("{", whole.replace("0", "2"), whole.replaceFirst("0", ""))) {
+            marks.writeText(bad)
+            assertThrows(bad, Exception::class.java) { reopenSecond() }
+        }
+        marks.delete()
+        assertThrows(IllegalStateException::class.java) { reopenSecond() }
+        marks.writeText(whole)
+        assertEquals(1, reopenSecond().countTaken(good))
+    }
+
+    @Test
+    fun `fechar ao criar a leva nao impede comecar`() {
+        val folder = File(temp.root, "leva2/20261229-100000").apply { mkdirs() }
+        for (name in listOf("marcas.json.novo", "marcas.json", "sessao.json.novo")) {
+            File(folder, name).writeText("{")
+            assertNull(Session.open(temp.root, Round.SECOND, disk))
+        }
+        File(folder, "001-boa").mkdirs()
+        assertThrows(IllegalStateException::class.java) { Session.open(temp.root, Round.SECOND, disk) }
+    }
+
+    @Test
+    fun `a leva 2 nao encosta nas gravacoes antigas, e elas nao tem marca`() {
+        unseen().shoot(Spot(1), "inédita")
+        val before = home.walk().filter { it.isFile }.associate { it.path to it.readText() }
+        second().run { shoot(Spot(1), "nova"); setProxy(1, true) }
+        val old = reopenUnseen()
+        assertFalse(old.isProxy(1) || "marcas.json" in old.names())
+        assertThrows(IllegalStateException::class.java) { old.setProxy(1, true) }
+        assertEquals(before, home.walk().filter { it.isFile }.associate { it.path to it.readText() })
+    }
 }

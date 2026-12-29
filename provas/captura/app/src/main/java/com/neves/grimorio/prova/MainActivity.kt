@@ -148,9 +148,12 @@ class MainActivity : ComponentActivity() {
         show(START) {
             title("Prova Captura")
             text("Grava fotos das suas cartas para comparar, no computador, os jeitos de reconhecê-las. As fotos só saem daqui quando você as copia para uma pasta deste celular ou toca em Enviar pelo Wi-Fi.")
+            heading("Leva 2: até ${Round.SECOND.cards} cartas")
+            text("Proxies e originais misturadas, só com cartas que você nunca fotografou neste aplicativo. Nas proxies, toque em $PROXY_OFF. Dá para parar e continuar outro dia. As fotos das outras gravações ficam como estão.")
+            button("Abrir a Leva 2", isMain = true) { open(Round.SECOND) }
             heading("Cartas inéditas: até ${Round.UNSEEN.cards} cartas")
             text("Só cartas que você nunca fotografou neste aplicativo, em grupos. Pule o que não tiver. De cada uma dá para tirar até ${Round.UNSEEN.positions} fotos, em posições diferentes. As fotos das outras gravações ficam como estão.")
-            button("Abrir as cartas inéditas", isMain = true) { open(Round.UNSEEN) }
+            button("Abrir as cartas inéditas") { open(Round.UNSEEN) }
             heading("O leitor neste celular")
             text("O leitor de cartas roda neste celular, em ${Reading.CARDS} fotos que já estão nele, e o aplicativo anota quanto demorou e o que leu. Leva uns 10 minutos. Não usa internet nem mexe nas fotos.")
             button("Testar o leitor") { askRead() }
@@ -242,6 +245,7 @@ class MainActivity : ComponentActivity() {
         when {
             half == 2 && round.inGroups -> text(
                 when {
+                    halves.all { it.count == 0 } && round.isSingle -> "Todas as cartas foram puladas. Para gravar uma, toque em Rever as fotos."
                     halves.all { it.count == 0 } -> "Todos os grupos foram pulados. Para gravar uma carta, toque em Rever as fotos."
                     halves.all { it.isCopied } -> "${readyOf(round)}. Tudo já foi copiado para o computador."
                     else -> "${readyOf(round)}. Falta copiar para o computador."
@@ -270,6 +274,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun readyOf(round: Round) = when (round) {
+        Round.SECOND -> "A Leva 2 está pronta"
         Round.UNSEEN -> "As cartas inéditas estão prontas"
         Round.FRESH -> "As fotos novas estão prontas"
         else -> "A mesa clara está pronta"
@@ -292,7 +297,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val skipped = if (half.skipped.isEmpty()) "" else " Puladas: ${half.skipped.joinToString()}."
-        text((if (half.count == 0) "Nada gravado ainda." else "${half.count} cartas gravadas, ${if (half.extras > 0) "com mais ${half.extras} ${if (half.extras == 1) "foto em outra posição" else "fotos em outras posições"}, " else ""}${size(half.bytes)}.") + skipped + if (half.isCopied) " Já copiada." else if (half.count > 0) " $UNSENT" else "")
+        text((if (half.count == 0) "Nada gravado ainda." else "${half.count} cartas gravadas, ${if (half.extras > 0) "com mais ${half.extras} ${if (half.extras == 1) "foto em outra posição" else "fotos em outras posições"}, " else ""}${size(half.bytes)}.") + skipped + if (half.isCopied) " Já copiada." else if (half.count > 0) " ${unsent(session)}" else "")
         if (half.damaged.isNotEmpty()) {
             text("ATENÇÃO: cartas com problema na foto: ${half.damaged.joinToString()}.")
             button("Refazer as cartas com problema") { repair(session, condition, half.damaged) }
@@ -301,7 +306,9 @@ class MainActivity : ComponentActivity() {
             button("Enviar pelo Wi-Fi") { chooseComputer(session, condition) }
             button("Preparar para copiar") { choosePlace(session, condition) }
         }
-        if (half.finished.isNotEmpty()) button("Rever as fotos") { choosePile(session, condition, half.finished) }
+        if (session.round.isSingle) {
+            if (half.count + half.skipped.size > 0) button("Rever as fotos") { review(session, condition, session.piles.single()) }
+        } else if (half.finished.isNotEmpty()) button("Rever as fotos") { choosePile(session, condition, half.finished) }
         // Pela metade não se apaga sozinha: as cartas que faltam contariam como feitas.
         if (session.round.halves > 1 && half.isDone && half.count > 0 && half.damaged.isEmpty()) {
             button("Apagar esta metade") {
@@ -332,6 +339,8 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    private fun unsent(session: Session) = if (session.round.hasMarks) "Há fotos ou marcas ainda não enviadas." else "Há fotos ainda não enviadas."
 
     private fun Column.space(recipe: Recipe, cards: Int) {
         text("Espaço livre: ${size(free())}. O que falta ${if (round.halves == 1) "" else "desta metade "}ocupa cerca de ${size(recipe.bytes * cards)}.")
@@ -385,10 +394,13 @@ class MainActivity : ComponentActivity() {
 
     private fun pileIntro(session: Session, condition: Condition, pile: Pile, card: Int) = show("pile") {
         closeCamera()
-        text("${if (session.round.inGroups) "Grupo" else "Pilha"} ${session.piles.indexOf(pile) + 1} de ${session.piles.size} · ${nameOf(condition)}")
+        if (!session.round.isSingle) text("${if (session.round.inGroups) "Grupo" else "Pilha"} ${session.piles.indexOf(pile) + 1} de ${session.piles.size} · ${nameOf(condition)}")
         title("${pile.title}: ${if (session.round.inGroups) "até " else ""}${pile.size} cartas")
         text(pile.hint)
-        if (condition == Condition.GOOD) {
+        if (session.round.isSingle) {
+            text("Se a carta for proxy, toque em $PROXY_OFF, antes ou depois de capturar. Se marcar errado, toque de novo.")
+            text("Se tiver menos cartas, pare quando quiser: envie o que já tirou.")
+        } else if (condition == Condition.GOOD) {
             text(if (session.round.inGroups) "Se tiver menos, grave as que tiver e toque em Pular o resto do grupo." + if (session.round == Round.UNSEEN) " Só vale carta que você nunca fotografou neste aplicativo." else "" else "Se não tiver tantas, use o botão Pular.")
         } else {
             text("Na mesma ordem da primeira metade.")
@@ -396,7 +408,7 @@ class MainActivity : ComponentActivity() {
             if (skipped.isNotEmpty()) text("Na primeira metade você pulou: ${skipped.joinToString()}. Pule as mesmas.")
         }
         button("Abrir a câmera", isMain = true) { capture(session, condition, Spot(card), isRedo = false) }
-        if (session.round.inGroups) button("Pular o grupo") { skipGroup(session, condition, pile) }
+        if (session.round.inGroups && !session.round.isSingle) button("Pular o grupo") { skipGroup(session, condition, pile) }
         // Toque errado na escolha: dá para voltar atrás enquanto não há nada gravado.
         if (condition != Condition.GOOD && card == 1) button("Escolher outra situação") { chooseCondition(session) }
         button("Voltar") { home() }
@@ -442,12 +454,17 @@ class MainActivity : ComponentActivity() {
             val spot = desk.card
             val (pile, at) = session.place(spot.card)
             screen.counter.text = "Carta ${spot.card} de ${session.cards}" + if (spot.isExtra) ", foto ${spot.position}" else ""
-            screen.pile.text = "${pile.title}, $at de ${pile.size}" + if (session.round.inGroups) "" else " · ${nameOf(condition)}"
+            screen.pile.text = when {
+                session.round.isSingle -> zoomHint(session, spot.card)
+                session.round.inGroups -> "${pile.title}, $at de ${pile.size}"
+                else -> "${pile.title}, $at de ${pile.size} · ${nameOf(condition)}"
+            }
+            screen.showProxy(session.isProxy(spot.card))
             val hasPhotos = session.hasPhotos(condition)
             screen.sent.text = when {
                 !hasPhotos -> ""
                 session.wasCopied(condition) -> "Tudo o que você tirou já foi copiado."
-                else -> UNSENT
+                else -> unsent(session)
             }
             screen.send.isEnabled = hasPhotos
         }
@@ -458,6 +475,7 @@ class MainActivity : ComponentActivity() {
                 zoom = ratio
                 rig.setZoom(ratio)
                 zooms()
+                if (session.round.isSingle) screen.pile.text = zoomHint(session, desk.card.card)
             }
         }
 
@@ -475,6 +493,7 @@ class MainActivity : ComponentActivity() {
             screen.skip.text = if (spot.isExtra) "Desistir" else "Pular"
             screen.skip.isEnabled = !isRedo
             screen.skipGroup.isEnabled = true
+            screen.proxy.isEnabled = true
             screen.enableZooms(true)
             screen.back.isEnabled = !isRedo && !spot.isExtra && card > 1 && (session.isTaken(card - 1, condition) || session.isSkipped(card - 1, condition))
         }
@@ -492,6 +511,7 @@ class MainActivity : ComponentActivity() {
             screen.another.isEnabled = more != null
             screen.next.isEnabled = true
             screen.skipGroup.isEnabled = true
+            screen.proxy.isEnabled = true
             screen.enableZooms(true)
             screen.choose(true)
         }
@@ -499,7 +519,7 @@ class MainActivity : ComponentActivity() {
         fun wait(message: String) {
             isBusy = true
             screen.status.text = message
-            for (button in listOf(screen.shoot, screen.skip, screen.back, screen.skipGroup, screen.send, screen.another, screen.next)) button.isEnabled = false
+            for (button in listOf(screen.shoot, screen.skip, screen.back, screen.skipGroup, screen.proxy, screen.send, screen.another, screen.next)) button.isEnabled = false
             screen.enableZooms(false)
         }
 
@@ -522,7 +542,8 @@ class MainActivity : ComponentActivity() {
             ready(message, Spot(next))
         }
 
-        if (session.round.inGroups && !isRedo) screen.skipGroup.visibility = View.VISIBLE
+        if (session.round.inGroups && !session.round.isSingle && !isRedo) screen.skipGroup.visibility = View.VISIBLE
+        if (session.round.hasMarks) screen.proxy.visibility = View.VISIBLE
         label()
         wait("Abrindo a câmera...")
         work({ session.describe(rig.open()) }, onError = { cameraFailed(it) }) {
@@ -574,6 +595,14 @@ class MainActivity : ComponentActivity() {
                 if (wasAsking) choose("Nada foi enviado.", spot.card) else ready("Nada foi enviado. Toque em Capturar para seguir.", spot)
             }
         }
+        onTap(screen.proxy, "Um instante...") { spot ->
+            val wasAsking = isAsking
+            val isProxy = !session.isProxy(spot.card)
+            fun back(message: String) = if (wasAsking) choose(message, spot.card) else ready(message, spot)
+            work({ session.setProxy(spot.card, isProxy) }, onError = { back("A marca não mudou: ${it.message}.") }) {
+                back(if (isProxy) "Carta ${spot.card} marcada como proxy." else "Carta ${spot.card} sem marca.")
+            }
+        }
         onTap(screen.skip, "Um instante...") { spot ->
             val card = spot.card
             if (spot.isExtra) return@onTap work({ settle() }) { choose("As fotos que já havia continuam.", card) }
@@ -596,6 +625,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** O zoom sugerido, entre os que este aparelho tem. É só sugestão. */
+    private fun zoomHint(session: Session, card: Int): String {
+        val rig = rig ?: return ""
+        val wanted = session.round.zoomFor(card) ?: return ""
+        val best = rig.zooms.last { it <= maxOf(wanted, 1.0) }
+        return "Zoom sugerido: ${best.toInt()}x" + if (best == rig.zoom.ratio) "" else ". Toque em ${best.toInt()}x, se der"
+    }
+
     private fun extraHint(spot: Spot) = "Foto ${spot.position} da mesma carta: ${spot.idea}, por exemplo. Toque em Capturar."
 
     // ---------- rever ----------
@@ -611,11 +648,16 @@ class MainActivity : ComponentActivity() {
         closeCamera()
         val pictures = ArrayList<Pair<Int, ImageView>>()
         show("review") {
-            title("${pile.title}: ${if (session.round.inGroups) "grupo pronto" else "pilha pronta"}")
+            val cards = session.cardsOf(pile)
+            // Só a fila única se abre antes de acabar.
+            val isReady = cards.all { session.isTaken(it, condition) || session.isSkipped(it, condition) }
+            title("${pile.title}: " + if (session.round.isSingle) "as suas fotos" else if (session.round.inGroups) "grupo pronto" else "pilha pronta")
             text("Toque numa foto para ver de perto e, se saiu cortada ou tremida, refazer." + if (session.round.positions > 1) " Ali também se tiram outras fotos da mesma carta." else "")
             val isLast = session.next(condition) == null
             button(
                 when {
+                    !isReady -> "Continuar"
+                    session.round == Round.SECOND -> "Terminar a Leva 2"
                     !isLast -> if (session.round.inGroups) "Próximo grupo" else "Próxima pilha"
                     session.round == Round.FRESH -> "Terminar as fotos novas"
                     session.round == Round.LIGHT -> "Terminar a mesa clara"
@@ -625,6 +667,7 @@ class MainActivity : ComponentActivity() {
                 },
                 isMain = true,
             ) {
+                if (!isReady) return@button resume()
                 work({ session.setReviewed(pile, condition) }) {
                     // Pode haver outra revisão pendente: só termina quando não há nenhuma.
                     if (session.isDone(condition)) halfDone(session, condition) else resume()
@@ -632,11 +675,16 @@ class MainActivity : ComponentActivity() {
             }
             if (session.hasPhotos(condition)) {
                 button("Enviar o que já tirei") { chooseComputer(session, condition, back = { review(session, condition, pile) }) }
-                text(if (session.wasCopied(condition)) "Tudo o que você tirou já foi copiado." else UNSENT)
+                text(if (session.wasCopied(condition)) "Tudo o que você tirou já foi copiado." else unsent(session))
             }
             val more = session.cardsOf(pile).associateWith { session.shotsOf(it, condition).size }.filterValues { it > 1 }
             if (more.isNotEmpty()) text("Com mais de uma foto: " + more.entries.joinToString { (card, count) -> "carta $card, $count fotos" } + ".")
-            for (row in session.cardsOf(pile).chunked(3)) {
+            if (session.round.hasMarks) {
+                val proxies = session.proxies(condition)
+                text(if (proxies.isEmpty()) "Nenhuma carta marcada como proxy." else "Marcadas como proxy: ${proxies.joinToString()}.")
+                text("Para mudar a marca, toque na foto.")
+            }
+            for (row in cards.filter { isReady || session.isTaken(it, condition) || session.isSkipped(it, condition) }.chunked(3)) {
                 row(row.map { card ->
                     if (session.isTaken(card, condition)) {
                         ImageView(this@MainActivity).apply {
@@ -667,6 +715,13 @@ class MainActivity : ComponentActivity() {
         val more = session.nextExtra(card, condition)
         show("look") {
             title(if (spot.isExtra || others.isNotEmpty()) "Carta $card, foto ${spot.position}" else "Carta $card")
+            if (session.round.hasMarks) {
+                val isProxy = session.isProxy(card)
+                text(if (isProxy) "Esta carta está marcada como proxy." else "Esta carta está sem marca.")
+                button(if (isProxy) "Tirar a marca de proxy" else PROXY_OFF) {
+                    work({ session.setProxy(card, !isProxy) }) { look(session, condition, pile, spot) }
+                }
+            }
             button(if (spot.isExtra || others.isNotEmpty()) "Refazer esta foto" else "Refazer esta carta") { capture(session, condition, spot, isRedo = true) }
             if (spot.isExtra) {
                 button("Apagar esta foto") { askRemove(session, condition, spot) { look(session, condition, pile, Spot(card)) } }
@@ -1092,7 +1147,6 @@ class MainActivity : ComponentActivity() {
          */
         val worker = Executors.newSingleThreadExecutor()
 
-        const val UNSENT = "Há fotos ainda não enviadas."
         const val START = "start"
         const val HOME = "home"
         const val BROKEN = "broken"

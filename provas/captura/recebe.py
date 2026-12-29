@@ -42,7 +42,7 @@ SEND_S = 3600
 CHUNK = 1 << 20
 SPARE = 500_000_000
 HOME = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
-ENTRY = re.compile(r"((?:ensaio|teste|novas|clara|ineditas)-\d{8}-\d{6})/(sessao\.json|tempos\.txt|(?<=clara-.{15}/)leitura\.txt|\d{3}(?:-[2-6])?-[a-z]+(?:\.pulada|/\w[\w-]*(?:\.\w+)?))")
+ENTRY = re.compile(r"((?:ensaio|teste|novas|clara|ineditas|leva2)-\d{8}-\d{6})/(sessao\.json|tempos\.txt|(?<=clara-.{15}/)leitura\.txt|(?<=leva2-.{15}/)marcas\.json|\d{3}(?:-[2-6])?-[a-z]+(?:\.pulada|/\w[\w-]*(?:\.\w+)?))")
 
 
 class Refused(Exception):
@@ -154,6 +154,9 @@ def check_zip(file):
                 raise Refused("há no arquivo algo que não é do Prova Captura")
             if not any(match[2] == "sessao.json" for match in found):
                 raise Refused("falta o registro da gravação")
+            # As marcas dizem a resposta de uma medida: só se confere que vieram, sem abrir nem mostrar.
+            if found[0][1].startswith("leva2-") and not any(match[2] == "marcas.json" for match in found):
+                raise Refused("faltam as marcas das cartas")
             if sum(entry.file_size for entry in entries) > LIMIT:
                 raise Refused("o conteúdo passa do limite")
             if copy.testzip():

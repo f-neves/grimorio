@@ -81,6 +81,21 @@ class SendTest {
         assertTrue(server.waitFor(10, TimeUnit.SECONDS))
     }
 
+    @Test
+    fun `a leva 2 chega com o arquivo das marcas, igual`() {
+        val session = Session.start(temp.root, Round.SECOND, Recipe.FULL)
+        session.record(Spot(1), Condition.GOOD) { place ->
+            File(place, "foto.jpg").writeText("foto")
+            JSONObject().put("files", JSONArray().put(JSONObject().put("name", "foto.jpg").put("bytes", 4)))
+        }
+        session.setProxy(1, true)
+        val name = session.send(invite())
+        val saved = File(temp.root, "leva2").walk().single { it.name == "marcas.json" }.readBytes()
+        ZipFile(File(inbox, name)).use { zip ->
+            assertArrayEquals(saved, zip.getInputStream(zip.entries().toList().single { it.name.endsWith("/marcas.json") }).readBytes())
+        }
+    }
+
     /** Tenta enviar com um convite que não vale, e confere que não se chegou a pedir as fotos. */
     private fun assertNothingSent(invite: Invite): Throwable {
         var isAsked = false

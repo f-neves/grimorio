@@ -20,6 +20,8 @@ import android.widget.TextView
 import androidx.camera.view.PreviewView
 
 private const val ACCENT = 0xFFFFD54A.toInt()
+const val PROXY_OFF = "É proxy"
+const val PROXY_ON = "Marcada: proxy"
 
 private fun Context.dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
@@ -103,6 +105,14 @@ class CaptureScreen(context: Context, preview: PreviewView) : LinearLayout(conte
     }
     val send = context.action("Enviar o que já tirei", isMain = false).apply { textSize = 14f }
 
+    /** Só na gravação que tem marcas. Fica à mão antes e depois da foto. */
+    val proxy = context.action("", isMain = false).apply { visibility = GONE }
+
+    fun showProxy(isMarked: Boolean) {
+        proxy.text = if (isMarked) PROXY_ON else PROXY_OFF
+        proxy.setTextColor(if (isMarked) ACCENT else Color.WHITE)
+    }
+
     /** Se há fotos que ainda não saíram daqui. */
     val sent = context.words("", 14f)
 
@@ -178,6 +188,7 @@ class CaptureScreen(context: Context, preview: PreviewView) : LinearLayout(conte
         val last = LinearLayout(context)
         last.addView(send, LayoutParams(0, MATCH_PARENT, 1f))
         last.addView(skipGroup, LayoutParams(0, MATCH_PARENT, 1f))
+        last.addView(proxy, LayoutParams(0, MATCH_PARENT, 1f))
         addView(last, inset().apply { bottomMargin = side / 2 })
     }
 }

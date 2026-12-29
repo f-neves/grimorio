@@ -16,6 +16,24 @@ enum class Round(val key: String, val title: String, val cards: Int, val halves:
 
     /** Só cartas que nunca passaram por aqui, com até seis fotos de cada uma, em posições diferentes. */
     UNSEEN("ineditas", "Cartas inéditas", 37, 1, inGroups = true, positions = 6),
+
+    /** Também só cartas que nunca passaram por aqui, com proxies e originais misturadas: por isso não tem grupos. */
+    SECOND("leva2", "Leva 2", 40, 1, inGroups = true, positions = 6),
+    ;
+
+    /** Uma fila só. Não há grupo a pular: acaba quando a pessoa quiser, e ela revê o que tirou a qualquer hora. */
+    val isSingle get() = this == SECOND
+
+    /** Cada carta tem a marca de proxy. Ela fica à parte das fotos (`Marks`). */
+    val hasMarks get() = this == SECOND
+
+    /** O zoom que se sugere para a carta: metade em 1x, um quarto em 2x e um quarto em 3x. Ninguém obriga. */
+    fun zoomFor(card: Int): Double? = when {
+        this != SECOND -> null
+        card <= 20 -> 1.0
+        card <= 30 -> 2.0
+        else -> 3.0
+    }
 }
 
 /** Uma foto do plano: a carta, contando de 1, e qual das fotos dela. A primeira é a principal; as outras são extras. */
@@ -75,7 +93,12 @@ class Pile(val key: String, val title: String, val hint: String, private val sha
             Pile("unseen-pt", "Em português", "De qualquer época.", 5),
         )
 
+        private fun second() = listOf(
+            Pile("second-all", "Leva 2", "Só cartas que você nunca fotografou neste aplicativo. Embaralhe as proxies com as originais.", 40),
+        )
+
         fun plan(round: Round) = when (round) {
+            Round.SECOND -> second().onEach { it.size = it.share }
             Round.UNSEEN -> unseen().onEach { it.size = it.share }
             Round.FRESH -> fresh().onEach { it.size = it.share }
             Round.LIGHT -> light().onEach { it.size = it.share }
@@ -94,7 +117,7 @@ class Pile(val key: String, val title: String, val hint: String, private val sha
 
         /** As pilhas como estavam quando a gravação começou, mesmo que uma versão nova as reparta de outro jeito. */
         fun restore(sizes: List<Pair<String, Int>>): List<Pile> {
-            val known = (all() + fresh() + light() + unseen()).associateBy { it.key }
+            val known = (all() + fresh() + light() + unseen() + second()).associateBy { it.key }
             return sizes.map { (key, size) -> known.getValue(key).also { it.size = size } }
         }
     }
