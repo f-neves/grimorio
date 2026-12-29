@@ -436,8 +436,19 @@ pub struct Decision {
     /// quadro pode mudá-la, e nenhuma regra a usa. `None` se o nome serve a mais de uma.
     pub card: Option<ScanCard>,
     /// Entre as impressões da resposta, as que têm sinal de proxy. Vazio quase sempre. No
-    /// [`Outcome::Enter`] a marca é certa, e a tela a põe à vista.
+    /// [`Outcome::Enter`] a marca é certa, e a tela a põe à vista. No [`Outcome::AskPrint`] ela é
+    /// sempre dúvida.
     pub proxies: Vec<ProxyMark>,
+}
+
+impl Decision {
+    /// A edição não está provada: nenhum sinal de proxy pode ser certo, porque quem diz que a carta
+    /// é antiga é a edição.
+    pub fn doubt_proxies(&mut self) {
+        for mark in &mut self.proxies {
+            mark.sign = ProxySign::Doubt;
+        }
+    }
 }
 
 /// Texto de até tantas letras, no lugar do nome, é sujeira.
@@ -498,6 +509,8 @@ pub struct CardReading {
     /// Os números de [`footer::loose_numbers`] que não entraram em rodapé nenhum do recorte. Não
     /// provam a impressão, mas desmentem outra.
     loose: Vec<(FooterReading, Vec<u64>)>,
+    /// Os totais lidos depois de uma barra. O que não é o da impressão tira a certeza da proxy.
+    totals: BTreeSet<u32>,
 }
 
 /// O que serve de um quadro que só desmente.
@@ -605,6 +618,7 @@ impl CardReading {
         lines.sort_by(|one, other| one.area[1].total_cmp(&other.area[1]));
         let lines: Vec<_> = lines.iter().map(|line| &*line.text).collect();
         let text = lines.join("\n");
+        self.totals.extend(footer::totals(&text));
         let footers = read_footers(&text, &|set| index.has_set(set));
         let loose = footer::loose_numbers(&text);
         if let Some(code) = footer::code_line(&text) {
@@ -1103,7 +1117,7 @@ impl CardReading {
     }
 
     /// Põe na resposta os sinais de proxy. Nenhuma prova de nome ou de edição muda: a dúvida troca
-    /// a entrada por pergunta, e a certeza só acompanha a entrada.
+    /// a entrada por pergunta, e a certeza só acompanha a impressão provada.
     fn look_for_proxy(
         &self,
         whole: &Self,
@@ -1135,6 +1149,9 @@ impl CardReading {
             }
             outcome => outcome,
         };
+        if matches!(decision.outcome, Outcome::AskPrint { .. }) {
+            decision.doubt_proxies();
+        }
         Ok(decision)
     }
 
