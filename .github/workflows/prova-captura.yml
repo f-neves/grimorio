@@ -81,7 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [gravar, apagar, medir, enviar, enviar-novas, por-cima-3, por-cima-4, por-cima-5]
+        part: [gravar, apagar, medir, enviar, enviar-novas, enviar-meio, zoom, por-cima-3, por-cima-4, por-cima-5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,8 +109,11 @@ jobs:
       # O emulador dos outros roteiros não tem câmera. Este usa a cena virtual.
       - name: Emulador com câmera
         run: |
-          sed 's/-camera-back none/-camera-back virtualscene/' tools/ci/emulator.sh > "$RUNNER_TEMP/emulador.sh"
-          grep -q 'camera-back virtualscene' "$RUNNER_TEMP/emulador.sh"
+          # A cena virtual não tem zoom; a câmera de mentira tem.
+          camera=virtualscene
+          [ ${{ matrix.part }} != zoom ] || camera=emulated
+          sed "s/-camera-back none/-camera-back $camera/" tools/ci/emulator.sh > "$RUNNER_TEMP/emulador.sh"
+          grep -q "camera-back $camera" "$RUNNER_TEMP/emulador.sh"
           if [[ ${{ matrix.part }} = enviar* ]]; then
             sed -i 's|^nohup |bash provas/captura/cena.sh\nnohup |' "$RUNNER_TEMP/emulador.sh"
             grep -q 'captura/cena.sh' "$RUNNER_TEMP/emulador.sh"

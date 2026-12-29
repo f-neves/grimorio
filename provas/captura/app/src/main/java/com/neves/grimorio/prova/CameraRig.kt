@@ -2,11 +2,13 @@ package com.neves.grimorio.prova
 
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.graphics.ImageFormat
+import android.os.Build
 import android.os.SystemClock
 import android.util.Size
 import androidx.activity.ComponentActivity
@@ -35,16 +37,24 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 
 /**
  * A câmera em dois arranjos, porque nem todo aparelho dá os quadros grandes e a foto na
  * resolução máxima ao mesmo tempo: `live` tem os quadros de 1280×960 e a foto; `high`, os
  * quadros grandes. A troca acontece no meio de cada captura.
  *
- * Tudo aqui, menos `focus` e `release`, roda fora da thread da tela.
+ * Tudo aqui, menos `focus`, `setZoom` e `release`, roda fora da thread da tela.
  */
 @OptIn(ExperimentalCamera2Interop::class)
-class CameraRig(private val activity: ComponentActivity, private val view: PreviewView) {
+class CameraRig(
+    private val activity: ComponentActivity,
+    private val view: PreviewView,
+    /** O zoom que a pessoa já escolheu. Nulo: a câmera começa pelo que a lente pede. */
+    private val chosen: Double? = 1.0,
+    /** Muda quando a carta fica perto demais para o foco, e quando deixa de estar. Na thread da tela. */
+    private val onTooClose: (Boolean) -> Unit = {},
+) {
     private val frames = Executors.newSingleThreadExecutor()
     private lateinit var provider: ProcessCameraProvider
     private var camera: Camera? = null
@@ -57,6 +67,16 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
     @Volatile private var sensor = Sensor()
     @Volatile private var everyFrame: ((ImageProxy) -> Unit)? = null
     @Volatile private var streamTrouble: Throwable? = null
+    @Volatile private var lens = Lens(null, false, null, null)
+    private val tooClose = TooClose()
+    private var hasPhotoFailed = false
+
+    @Volatile var zoom = Zoom(chosen ?: 1.0, isChosen = chosen != null)
+        private set
+
+    /** Os zooms que este aparelho alcança. */
+    @Volatile var zooms = listOf(1.0)
+        private set
 
     private class Wanted(val count: Int, val everyMs: Long) {
         val frames = ArrayList<Frame>()
@@ -68,12 +88,23 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
     }
 
     /** Os números do sensor em cada quadro, pela hora dele. Um por arranjo, para não misturar. */
-    private class Sensor : CameraCaptureSession.CaptureCallback() {
+    private inner class Sensor : CameraCaptureSession.CaptureCallback() {
         private val byTime = object : LinkedHashMap<Long, JSONObject>() {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, JSONObject>) = size > SENSOR_KEPT
         }
 
         @Volatile var isSettled = false
+            private set
+
+        /** A largura do sensor inteiro. Nos aparelhos antigos, o zoom é o pedaço dele que se usa. */
+        @Volatile var fullWidth = 0
+
+        /** O zoom do último quadro, ou nada se o aparelho não diz. */
+        @Volatile var zoom: Double? = null
+            private set
+
+        /** Já chegou algum quadro deste arranjo. */
+        @Volatile var isAwake = false
             private set
 
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
@@ -82,14 +113,38 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
             val light = result.get(CaptureResult.CONTROL_AE_STATE)
             val fixed = result.get(CaptureResult.CONTROL_AF_MODE) == CameraMetadata.CONTROL_AF_MODE_OFF
             isSettled = (fixed || focus in FOCUS_AT_REST) && (light == null || light in LIGHT_AT_REST)
+            val region = result.get(CaptureResult.SCALER_CROP_REGION)
+            val ratio = if (Build.VERSION.SDK_INT >= 30) result.get(CaptureResult.CONTROL_ZOOM_RATIO)?.toDouble() ?: 1.0 else 1.0
+            zoom = if (region == null || region.width() == 0 || fullWidth == 0) null else ratio * fullWidth / region.width()
+            isAwake = true
+            val focal = result.get(CaptureResult.LENS_FOCAL_LENGTH)?.toDouble()
+            val distance = result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.toDouble()
+            if (!fixed && lens.hasFocus) watchFocus(focus, distance, focal)
             val numbers = JSONObject()
+                .put("zoom", zoom)
+                .put("focalMm", focal)
+                .put("lens", if (Build.VERSION.SDK_INT >= 29) result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null)
                 .put("exposureNs", result.get(CaptureResult.SENSOR_EXPOSURE_TIME))
                 .put("iso", result.get(CaptureResult.SENSOR_SENSITIVITY))
-                .put("focusDiopters", result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.toDouble())
+                .put("focusDiopters", distance)
                 .put("focusState", focus)
                 .put("lightState", light)
-                .put("zoomRegion", result.get(CaptureResult.SCALER_CROP_REGION)?.flattenToString())
+                .put("zoomRegion", region?.flattenToString())
             synchronized(byTime) { byTime[time] = numbers }
+        }
+
+        private fun watchFocus(state: Int?, distance: Double?, focal: Double?) {
+            val isFocused = when (state) {
+                CameraMetadata.CONTROL_AF_STATE_PASSIVE_FOCUSED, CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED -> true
+                CameraMetadata.CONTROL_AF_STATE_PASSIVE_UNFOCUSED, CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED -> false
+                else -> null
+            }
+            // Com outra lente em uso, o limite informado não é o dela: vale só o estado do foco.
+            val isOther = focal != null && lens.focalMm != null && abs(focal - lens.focalMm!!) > 0.1
+            val isNear = isOther || distance == null || distance >= NEAR * lens.nearestDiopters!!
+            val before = tooClose.isOn
+            val now = tooClose.see(isFocused, isNear, SystemClock.elapsedRealtime())
+            if (now != before) activity.runOnUiThread { onTooClose(now) }
         }
 
         fun of(time: Long): Numbers = { synchronized(byTime) { byTime[time] } }
@@ -101,12 +156,29 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
         check(provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) { "este aparelho não tem câmera traseira" }
         bindLive()
         val info = Camera2CameraInfo.from(camera!!.cameraInfo)
+        val nearest = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)?.toDouble()
+        val calibration = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION)
+        val focal = info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()?.toDouble()
+        val sensorSize = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.let { maxOf(it.width, it.height).toDouble() }
+        lens = Lens(nearest, calibration != null && calibration != CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED, focal, sensorSize)
+        var most = 1.0
+        onScreen { most = camera!!.cameraInfo.zoomState.value?.maxZoomRatio?.toDouble() ?: 1.0 }
+        zooms = Lens.choices(most)
+        val start = if (chosen == null) lens.startZoom(zooms) else zooms.last { it <= maxOf(chosen, 1.0) }
+        zoom = Zoom(start, isChosen = chosen != null)
+        onScreen(::applyZoom)
         val map = info.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         fun sizes(format: Int) = JSONArray(map?.getOutputSizes(format).orEmpty().map(Size::toString))
         return JSONObject()
             .put("level", info.getCameraCharacteristic(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL))
             .put("orientation", info.getCameraCharacteristic(CameraCharacteristics.SENSOR_ORIENTATION))
-            .put("nearestFocusDiopters", info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)?.toDouble())
+            .put("nearestFocusDiopters", nearest)
+            .put("focusCalibration", calibration)
+            .put("focalMm", focal)
+            .put("sensorMm", sensorSize)
+            .put("maxZoom", most)
+            .put("startZoom", lens.startZoom(zooms))
+            .put("lenses", if (Build.VERSION.SDK_INT >= 28) JSONArray(activity.getSystemService(CameraManager::class.java).getCameraCharacteristics(info.cameraId).physicalCameraIds) else null)
             .put("analysisSizes", sizes(ImageFormat.YUV_420_888))
             .put("photoSizes", sizes(ImageFormat.JPEG))
     }
@@ -139,9 +211,25 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
         }
         // A volta da captura anterior pode ter falhado.
         if (!isLive) bindLive()
-        val (live, photo) = try {
-            timed("liveMs") { grab(recipe.liveFrames, recipe.liveEveryMs) } to timed("photoMs", ::takePhoto)
-        } catch (e: Exception) {
+        val zoom = zoom
+        times.put("zoomReady", timed("zoomMs", ::awaitZoom))
+        var photoError: String? = null
+        val live: List<Frame>
+        val photo: Photo?
+        try {
+            live = timed("liveMs") { grab(recipe.liveFrames, recipe.liveEveryMs) }
+            photo = try {
+                timed("photoMs", ::takePhoto).also { hasPhotoFailed = false }
+            } catch (e: Throwable) {
+                // Uma falha pode ser passageira: a pessoa tenta de novo. Na segunda seguida, vale o que o aparelho deu.
+                if (this.photo != null && !hasPhotoFailed) {
+                    hasPhotoFailed = true
+                    throw e
+                }
+                photoError = e.message ?: e.toString()
+                null
+            }
+        } catch (e: Throwable) {
             // Câmera que travou não destrava sozinha: o próximo Capturar a religa.
             isLive = false
             throw e
@@ -151,17 +239,49 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
         // Sem quadros grandes na receita, a câmera nem troca de arranjo.
         val high = if (recipe.highFrames == 0) emptyList() else try {
             timed("bindHighMs") { bindHigh() }
+            times.put("highZoomReady", timed("highZoomMs", ::awaitZoom))
             times.put("settled", timed("settleMs", ::settle))
             timed("highMs") { grab(recipe.highFrames, HIGH_EVERY_MS) }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             highError = e.message ?: e.toString()
             emptyList()
         }
         wanted = null
         touched = null
-        if (isLive) return Shot(live, photo, high, highError, times)
+        val shot = Shot(live, photo, high, photoError, highError, zoom, times)
+        if (photo == null) isLive = false
+        if (isLive) return shot
         runCatching { timed("bindLiveMs") { bindLive() } }.onFailure { times.put("bindLiveError", it.message ?: it.toString()) }
-        return Shot(live, photo, high, highError, times)
+        return shot
+    }
+
+    /** Na thread da tela. A escolha passa a ser da pessoa. */
+    fun setZoom(ratio: Double) {
+        zoom = Zoom(ratio, isChosen = true)
+        applyZoom()
+    }
+
+    private fun applyZoom() {
+        camera?.cameraControl?.setZoomRatio(zoom.ratio.toFloat())
+    }
+
+    /** Espera os quadros virem com o zoom pedido. Cada arranjo novo começa em 1x. */
+    private fun awaitZoom(): Boolean {
+        val current = sensor
+        val start = SystemClock.elapsedRealtime()
+        var isRepeated = false
+        while (true) {
+            if (current.zoom?.let { abs(it - zoom.ratio) < 0.1 } == true) return true
+            val passed = SystemClock.elapsedRealtime() - start
+            // O aparelho que não diz o zoom não faz esperar o prazo todo.
+            if (passed > ZOOM_MS || (current.isAwake && current.zoom == null && passed > ZOOM_MS / 4)) return false
+            // Pedido feito com a câmera ainda abrindo pode se perder.
+            if (!isRepeated && passed > ZOOM_MS / 2) {
+                isRepeated = true
+                onScreen(::applyZoom)
+            }
+            Thread.sleep(20)
+        }
     }
 
     /** Na thread da tela. */
@@ -169,8 +289,11 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
         touched = view.meteringPointFactory.createPoint(x, y).also(::focusOn)
     }
 
-    private fun focusOn(point: MeteringPoint) =
-        camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(point).build())
+    /** Quem tem foco fixo não recebe pedido de foco. */
+    private fun focusOn(point: MeteringPoint) {
+        val action = FocusMeteringAction.Builder(point).build()
+        camera?.takeIf { it.cameraInfo.isFocusMeteringSupported(action) }?.cameraControl?.startFocusAndMetering(action)
+    }
 
     /** Na thread da tela. */
     fun release() {
@@ -181,12 +304,19 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
     }
 
     private fun bindLive() {
-        bind(LIVE, ::photoOutput)
+        try {
+            bind(LIVE, ::photoOutput)
+        } catch (e: IllegalArgumentException) {
+            // Há aparelho que não dá a foto junto dos quadros. Ficam os quadros, e o registro diz.
+            bind(LIVE) { null }
+        }
         isLive = true
     }
 
-    private fun photoOutput() =
+    private fun photoOutput(numbers: Sensor) =
         ImageCapture.Builder()
+            // Sem isto, a foto não traz o zoom nem a lente com que saiu.
+            .also { Camera2Interop.Extender(it).setSessionCaptureCallback(numbers) }
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .setFlashMode(ImageCapture.FLASH_MODE_OFF)
             .setResolutionSelector(
@@ -200,7 +330,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
 
     private fun bindHigh() = bind(HIGH) { null }
 
-    private fun bind(size: Size, makePhoto: () -> ImageCapture?) = onScreen {
+    private fun bind(size: Size, makePhoto: (Sensor) -> ImageCapture?) = onScreen {
         isLive = false
         val numbers = Sensor()
         val previewBuilder = Preview.Builder()
@@ -216,7 +346,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
                     .build(),
             )
             .build()
-        val capture = makePhoto()
+        val capture = makePhoto(numbers)
         // Um quadro que não se converte falha a captura, e não o aplicativo.
         analysis.setAnalyzer(frames) { image ->
             runCatching { image.use { receive(it, numbers) } }.onFailure { error ->
@@ -232,6 +362,8 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
         preview.surfaceProvider = view.surfaceProvider
         camera = provider.bindToLifecycle(activity, CameraSelector.DEFAULT_BACK_CAMERA, *listOfNotNull(preview, analysis, capture).toTypedArray())
         photo = capture
+        numbers.fullWidth = Camera2CameraInfo.from(camera!!.cameraInfo).getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)?.width() ?: 0
+        applyZoom()
         touched?.let(::focusOn)
     }
 
@@ -273,7 +405,7 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
     }
 
     private fun takePhoto(): Photo {
-        val capture = checkNotNull(photo) { "a câmera ainda não abriu" }
+        val capture = checkNotNull(photo) { "este aparelho não dá a foto junto dos quadros" }
         val done = CountDownLatch(1)
         val answer = AtomicReference<Result<Photo>>()
         val numbers = sensor
@@ -323,6 +455,10 @@ class CameraRig(private val activity: ComponentActivity, private val view: Previ
         val RATIO = AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO)
         const val HIGH_EVERY_MS = 200L
         const val SETTLE_MS = 1_500L
+        const val ZOOM_MS = 2_000L
+
+        /** A partir de que parte do limite da lente ela está no fim do curso. */
+        const val NEAR = 0.9
         const val FRAMES_TIMEOUT_MS = 10_000L
 
         /** Uns 20 segundos: a troca de carta grava seis, e o registro só se escreve depois da foto. */

@@ -28,6 +28,8 @@ FRESH = ROOT.replace("teste", "novas")
 FRESH_CARDS = 40
 LIGHT = ROOT.replace("teste", "clara")
 LIGHT_CARDS = 7
+UNSEEN = ROOT.replace("teste", "ineditas")
+UNSEEN_CARDS = 37
 READING = f"/data/data/{PACKAGE}/files/capturas/leitura.txt"
 # A primeira carta de cada grupo das fotos novas, e quantas ele tem.
 GROUPS = [(1, 10), (11, 4), (15, 10), (25, 4), (29, 4), (33, 4), (37, 4)]
@@ -38,6 +40,7 @@ PLACES = [ROOT, PILOT]
 SIDES = [Path(os.environ["ANDROID_HOME"]) / f"emulator/resources/lado{at}.png" for at in range(8)]
 SMALL_KINDS = ["live"] * 3 + ["high"] * 2 + ["photo"]
 FULL_KINDS = ["live"] * 5 + ["high"] * 3 + ["photo"]
+EXTRA_KINDS = ["live"] * 3 + ["photo"]
 ADB = str(Path(__import__("os").environ["ANDROID_HOME"]) / "platform-tools" / "adb")
 apk, newer, cloud, out, part = *map(Path, sys.argv[1:5]), sys.argv[5]
 out.mkdir(parents=True, exist_ok=True)
@@ -695,7 +698,7 @@ def broken_session():
     wait("O teste não abriu")
     shot("18-nao-abriu")
     shell("input keyevent BACK")
-    wait("Abrir as fotos novas")
+    wait("Prova Captura")
     need(not find("Começar"), "ofereceu começar por cima")
     root(f"cat /data/local/tmp/sessao.json > {file}")
     tap("Abrir o teste")
@@ -775,8 +778,9 @@ def traffic():
     return found
 
 
-def sends(base=ROOT):
-    """O QR na parede da cena, lido pela câmera do aplicativo, e as fotos no computador."""
+def sends(base=ROOT, button="Enviar pelo Wi-Fi", back=r".* Já copiada\."):
+    """O QR na parede da cena, lido pela câmera do aplicativo, e as fotos no computador. Depois do
+    envio, o Voltar leva à tela de onde ele saiu, que mostra `back`."""
     inbox = out / "chegada"
     inbox.mkdir(exist_ok=True)
     server = subprocess.Popen([sys.executable, "provas/captura/recebe.py", str(inbox), "--ip", "127.0.0.1", "--anuncia", "10.0.2.2", "--linhas"], stdout=subprocess.PIPE, text=True)
@@ -789,7 +793,7 @@ def sends(base=ROOT):
             side.write_bytes(wall.read_bytes())
         for name in ("wall", "table"):
             print("cena", name, adb("emu", "virtualscene-image", name, str(wall), check=False))
-        tap("Enviar pelo Wi-Fi")
+        tap(button)
         # A tela da câmera pode passar em menos tempo do que se leva para vê-la.
         wait(r"As fotos chegaram ao computador|O envio não terminou", timeout=180)
         shot("20-chegou")
@@ -803,13 +807,13 @@ def sends(base=ROOT):
     with zipfile.ZipFile(arrived[0]) as copy:
         need(copy.testzip() is None, "chegou estragado")
         files = {name.split("/", 1)[1]: hashlib.md5(copy.read(name)).hexdigest() for name in copy.namelist() if not name.endswith("sessao.json")}
-    here = root(f"cd {folder} && md5sum 001-boa/*").split()
+    here = root(f"cd {folder} && md5sum 001*boa/*").split()
     here = dict(zip(here[1::2], here[::2]))
     need(here and all(files.get(name) == digest for name, digest in here.items()), f"as fotos não são iguais: {here} e {files}")
     size = arrived[0].stat().st_size
     arrived[0].unlink()
     tap("Voltar")
-    wait(r".* Já copiada\.")
+    wait(back)
     sent = traffic()
     need(sent >= size, f"a conta de rede do Android não viu o envio: {sent} bytes, e chegaram {size}")
     return f"{len(files)} arquivos, {size} bytes, e o Android contou {sent}"
@@ -824,6 +828,184 @@ def sends_fresh():
     shell("input keyevent BACK")
     wait(r"1 cartas gravadas, .*")
     return sends(FRESH)
+
+
+def unseen_folder():
+    found = root(f"ls {UNSEEN}").split()
+    need(len(found) == 1, f"esperava uma sessão de inéditas, e há {found}")
+    return f"{UNSEEN}/{found[0]}"
+
+
+def unseen_files():
+    return sorted(root(f"ls {unseen_folder()}").split())
+
+
+def unseen_record(place):
+    return json.loads(root(f"cat {unseen_folder()}/{place}/captura.json"))
+
+
+def unseen_shot(card, position=1):
+    """Toca em Capturar e espera a escolha entre outra foto e a próxima carta."""
+    wait(rf"Carta {card} de {UNSEEN_CARDS}" + (f", foto {position}" if position > 1 else ""))
+    tap("Capturar")
+    wait("Próxima carta", timeout=60)
+    need(find(rf"Carta {card} de {UNSEEN_CARDS}: {position} fotos?"), f"não gravou: {words()}")
+
+
+def opens_unseen():
+    tap("Abrir as cartas inéditas")
+    wait("Começar")
+    tap("Começar")
+    wait(r"A mesma carta em duas edições: até 10 cartas")
+    shot("50-ineditas")
+    tap("Abrir a câmera")
+    wait("Capturar")
+    time.sleep(2)
+    shot("51-camera")
+
+
+def sends_midway():
+    """Duas fotos da carta 1, e o envio pela tela da câmera, sem terminar nada."""
+    shell(f"pm grant {PACKAGE} android.permission.CAMERA")
+    shell("input keyevent BACK")
+    opens_unseen()
+    need(find("Enviar o que já tirei", is_ready=False)["enabled"] == "false", "ofereceu enviar sem foto nenhuma")
+    unseen_shot(1)
+    shot("52-escolha")
+    need(find(r"Há fotos ainda não enviadas\."), f"não disse que falta enviar: {words()}")
+    tap("Outra foto desta carta")
+    unseen_shot(1, 2)
+    note = sends(UNSEEN, "Enviar o que já tirei", r"Carta 1 de 37: 2 fotos")
+    wait("Próxima carta")
+    need(find(r"Tudo o que você tirou já foi copiado\."), f"não disse que enviou: {words()}")
+    shot("53-depois-do-envio")
+    need(unseen_files() == ["001-2-boa", "001-boa", "sessao.json"], f"o envio mexeu na gravação: {unseen_files()}")
+    info = json.loads(root(f"cat {unseen_folder()}/sessao.json"))
+    need(info["copied"] == ["boa"] and "reviewed" not in info, f"o envio fechou alguma coisa: {info}")
+    return note
+
+
+def extra_after_sending():
+    before = root(f"cd {unseen_folder()} && md5sum 001-boa/* 001-2-boa/*")
+    tap("Outra foto desta carta")
+    unseen_shot(1, 3)
+    need(find(r"Há fotos ainda não enviadas\."), f"não disse que falta enviar: {words()}")
+    need(root(f"cd {unseen_folder()} && md5sum 001-boa/* 001-2-boa/*") == before, "a extra mexeu nas outras")
+    kinds = [[f["kind"] for f in unseen_record(place)["files"] if "raw" not in f["kind"]] for place in ("001-boa", "001-2-boa", "001-3-boa")]
+    need(kinds == [FULL_KINDS, EXTRA_KINDS, EXTRA_KINDS], f"gravou {kinds}")
+    need([unseen_record(f"001-{n}-boa")["position"] for n in (2, 3)] == [2, 3], "o número da posição não está no registro")
+    shell("input keyevent BACK")
+    wait(r"1 cartas gravadas, com mais 2 fotos em outras posições, .* Há fotos ainda não enviadas\.")
+    shot("54-gravacao")
+
+
+def extra_killed():
+    """Fechado enquanto escreve uma extra: ela não fica pela metade, e as outras não mudam."""
+    sums = f"cd {unseen_folder()} && md5sum 001-boa/* 001-2-boa/* 001-3-boa/*"
+    before = root(sums)
+    script = out / "fecha-extra.sh"
+    script.write_bytes(f"cd {unseen_folder()}\nn=0\nwhile [ ! -e gravando ] && [ $n -lt 1500 ]; do sleep 0.02; n=$((n+1)); done\nam force-stop {PACKAGE}\nls\n".encode())
+    adb("push", str(script), "/data/local/tmp/fecha-extra.sh")
+    for _ in range(5):
+        tap("Continuar")
+        wait("Capturar")
+        tap("Voltar uma")
+        wait(r"Carta 1 de 37: \d fotos")
+        tap("Outra foto desta carta")
+        wait(r"Carta 1 de 37, foto \d")
+        tap("Capturar")
+        at_fall = root("sh /data/local/tmp/fecha-extra.sh").split()
+        launch()
+        tap("Abrir as cartas inéditas")
+        wait(r"faltam até 36 cartas\.")
+        need(root(sums) == before, "a queda mexeu nas fotos que já havia")
+        need(not [f for f in unseen_files() if not f.endswith("-boa") and f != "sessao.json"], f"sobrou no disco: {unseen_files()}")
+        need(not find(r"ATENÇÃO: cartas com problema.*"), words())
+        if "gravando" in at_fall:
+            return f"no instante da queda havia {at_fall}"
+        need(len(unseen_files()) < 7, "a carta chegou a seis fotos sem a queda pegar a escrita")
+    raise RuntimeError("nenhuma queda pegou a escrita no meio")
+
+
+def unseen_beside():
+    """As inéditas ao lado das gravações antigas: extras, rever, refazer e apagar uma só."""
+    tap("Voltar ao começo")
+    opens_unseen()
+    unseen_shot(1)
+    for position in (2, 3):
+        tap("Outra foto desta carta")
+        wait(rf"Carta 1 de 37, foto {position}")
+        if position == 2:
+            shot("55-extra")
+        unseen_shot(1, position)
+    tap("Próxima carta")
+    unseen_shot(2)
+    tap("Pular o resto do grupo")
+    wait(r".*grupo pronto")
+    wait(r"Com mais de uma foto: carta 1, 3 fotos\.")
+    shot("56-rever")
+    sums = f"cd {unseen_folder()} && md5sum 001-boa/* 002-boa/* 001-3-boa/*"
+    before = root(sums)
+    tap("Carta 1")
+    tap("Ver a foto 2")
+    wait("Apagar esta foto")
+    shot("57-de-perto")
+    old = unseen_record("001-2-boa")["at"]
+    tap("Refazer esta foto")
+    wait("Capturar")
+    tap("Capturar")
+    wait(r".*grupo pronto", timeout=60)
+    need(unseen_record("001-2-boa")["at"] != old, "não regravou a extra")
+    need(root(sums) == before, "refazer a extra mexeu nas outras")
+    tap("Carta 1")
+    tap("Ver a foto 2")
+    tap("Apagar esta foto")
+    wait(r"Apagar a foto 2 da carta 1\?")
+    tap("Apagar")
+    wait("Ver a foto 3")
+    need("001-2-boa" not in unseen_files() and root(sums) == before, f"apagar a extra mexeu nas outras: {unseen_files()}")
+    tap("Voltar às fotos")
+    same_120()
+    shell("input keyevent BACK")
+    wait(r"2 cartas gravadas, com mais 1 foto em outra posição, .*")
+
+
+def zooms():
+    """O zoom escolhido vale para tudo o que se grava, e se mantém de uma carta para outra."""
+    shell(f"pm grant {PACKAGE} android.permission.CAMERA")
+    shell("input keyevent BACK")
+    opens_unseen()
+    camera = json.loads(root(f"cat {unseen_folder()}/sessao.json"))["camera"]
+    camera = {key: value for key, value in camera.items() if not key.endswith("Sizes")}
+    need(find(r"Zoom 2x.*"), f"o aparelho não mostrou o 2x: {camera}. Na tela: {words()}")
+    unseen_shot(1)
+    seen = [zoom_of("001-boa", camera["startZoom"], "aplicativo")]
+    tap(r"Zoom 2x.*")
+    wait("Zoom 2x, em uso")
+    shot("58-zoom")
+    tap("Outra foto desta carta")
+    unseen_shot(1, 2)
+    seen.append(zoom_of("001-2-boa", 2, "pessoa"))
+    for card in (2, 3):
+        tap("Próxima carta")
+        need(wait(r"Zoom 2x, em uso"), "o zoom não se manteve")
+        unseen_shot(card)
+        # A completa troca de arranjo no meio, e volta: os quadros grandes e a carta seguinte provam a troca.
+        seen.append(zoom_of(f"{card:03d}-boa", 2, "pessoa"))
+    if find(r"Zoom 3x.*"):
+        tap(r"Zoom 3x.*")
+        tap("Próxima carta")
+        unseen_shot(4)
+        seen.append(zoom_of("004-boa", 3, "pessoa"))
+    return f"{camera}; {seen}"
+
+
+def zoom_of(place, ratio, by):
+    record = unseen_record(place)
+    need(record["zoom"] == ratio and record["zoomBy"] == by, f"{place}: zoom {record['zoom']} por {record['zoomBy']}")
+    found = {file["name"]: (file["sensor"] or {}).get("zoom") for file in record["files"]}
+    need(all(value is not None and abs(value - ratio) < 0.1 for value in found.values()), f"{place}: pedi {ratio}x, e vieram {found}, {record['times']}")
+    return f"{place} {ratio}x em {len(found)} arquivos"
 
 
 def only_wifi():
@@ -1218,12 +1400,27 @@ STEPS = {
         ("sem Wi-Fi não envia", only_wifi),
         ("sem queda, e a rede", quiet),
     ],
+    # Também à parte, pelo mesmo motivo: um envio por emulador.
+    "enviar-meio": [
+        ("instala e abre", installs),
+        ("envia no meio, pela tela da câmera, e volta para a mesma carta", sends_midway),
+        ("extra depois do envio", extra_after_sending),
+        ("fechado no meio de uma extra", extra_killed),
+        ("sem queda, e a rede", quiet),
+    ],
+    "zoom": [
+        ("instala e abre", installs),
+        ("o zoom se mantém", zooms),
+        ("sem queda, e a rede", quiet),
+    ],
     "por-cima-3": [
         ("120 gravadas na versão 3", lambda: with_120(3)),
         ("a 6 por cima, e as fotos iguais", on_top),
         ("grupos pulados e pela metade", skips_groups),
         ("carta de grupo pulado, gravada depois", redoes_skipped),
         ("copia só as novas", lambda: packs_fresh(4)),
+        ("inéditas ao lado das antigas, com extras", unseen_beside),
+        ("as fotos continuam iguais", same_120),
         ("sem queda, e a rede", quiet),
     ],
     "por-cima-4": [

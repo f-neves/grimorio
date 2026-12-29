@@ -96,27 +96,87 @@ class CaptureScreen(context: Context, preview: PreviewView) : LinearLayout(conte
     val back = context.action("Voltar uma", isMain = false)
     val skip = context.action("Pular", isMain = false)
 
-    /** Só nas fotos novas, onde qualquer grupo pode ficar pela metade. */
-    val skipGroup = context.action("Pular o resto do grupo", isMain = false).apply { visibility = GONE }
+    /** Só nas gravações em grupos, onde qualquer um pode ficar pela metade. */
+    val skipGroup = context.action("Pular o resto do grupo", isMain = false).apply {
+        visibility = GONE
+        textSize = 14f
+    }
+    val send = context.action("Enviar o que já tirei", isMain = false).apply { textSize = 14f }
+
+    /** Se há fotos que ainda não saíram daqui. */
+    val sent = context.words("", 14f)
+
+    /** No lugar dos botões de gravar, depois de uma foto, quando a carta pode ter mais. */
+    val another = context.action("Outra foto desta carta", isMain = false)
+    val next = context.action("Próxima carta", isMain = true)
+
+    /** Por cima da imagem, no alto: aparece e some sem mexer no resto. */
+    val hint = context.words("", 17f).apply {
+        setBackgroundColor(0xCC000000.toInt())
+        gravity = Gravity.CENTER
+        visibility = INVISIBLE
+        val pad = context.dp(8)
+        setPadding(pad, pad, pad, pad)
+    }
+    private val zooms = LinearLayout(context)
+    private val shooting = LinearLayout(context)
+    private val choosing = LinearLayout(context).apply { visibility = GONE }
+
+    /** Depois da foto, a escolha entre mais uma desta carta e a próxima. */
+    fun choose(isChoosing: Boolean) {
+        shooting.visibility = if (isChoosing) GONE else VISIBLE
+        choosing.visibility = if (isChoosing) VISIBLE else GONE
+    }
+
+    /** Um botão para cada zoom que o aparelho alcança. Com um só, nenhum aparece. */
+    fun showZooms(choices: List<Double>, now: Double, pick: (Double) -> Unit) {
+        zooms.removeAllViews()
+        if (choices.size < 2) return
+        for (ratio in choices) {
+            val button = context.action("${ratio.toInt()}x", isMain = ratio == now).apply {
+                contentDescription = "Zoom ${ratio.toInt()}x" + if (ratio == now) ", em uso" else ""
+                isEnabled = areZoomsOn
+                setOnClickListener { pick(ratio) }
+            }
+            zooms.addView(button, LayoutParams(context.dp(72), WRAP_CONTENT))
+        }
+    }
+
+    private var areZoomsOn = true
+
+    fun enableZooms(isOn: Boolean) {
+        areZoomsOn = isOn
+        for (at in 0 until zooms.childCount) zooms.getChildAt(at).isEnabled = isOn
+    }
 
     init {
         orientation = VERTICAL
-        val side = context.dp(12)
-        setPadding(side, side, side, side)
-        addView(counter)
-        addView(pile)
+        val side = context.dp(8)
+        // A imagem vai de ponta a ponta; só os textos e os botões têm margem.
+        fun inset(top: Int = 0) = LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(side, top, side, 0) }
+        addView(counter, inset())
+        addView(pile, inset())
+        addView(sent, inset())
         val camera = FrameLayout(context).apply {
             addView(preview, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             addView(GuideView(context), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(hint, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
         }
-        addView(camera, LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = side })
-        addView(status, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = side })
-        val row = LinearLayout(context)
-        row.addView(back, LayoutParams(0, WRAP_CONTENT, 1f))
-        row.addView(shoot, LayoutParams(0, WRAP_CONTENT, 2f))
-        row.addView(skip, LayoutParams(0, WRAP_CONTENT, 1f))
-        addView(row, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = side })
-        addView(skipGroup, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addView(camera, LayoutParams(MATCH_PARENT, 0, 1f).apply { topMargin = side / 2 })
+        zooms.gravity = Gravity.CENTER
+        addView(zooms, inset())
+        addView(status, inset())
+        shooting.addView(back, LayoutParams(0, WRAP_CONTENT, 1f))
+        shooting.addView(shoot, LayoutParams(0, WRAP_CONTENT, 2f))
+        shooting.addView(skip, LayoutParams(0, WRAP_CONTENT, 1f))
+        addView(shooting, inset())
+        choosing.addView(another, LayoutParams(0, MATCH_PARENT, 1f))
+        choosing.addView(next, LayoutParams(0, MATCH_PARENT, 1f))
+        addView(choosing, inset())
+        val last = LinearLayout(context)
+        last.addView(send, LayoutParams(0, MATCH_PARENT, 1f))
+        last.addView(skipGroup, LayoutParams(0, MATCH_PARENT, 1f))
+        addView(last, inset().apply { bottomMargin = side / 2 })
     }
 }
 

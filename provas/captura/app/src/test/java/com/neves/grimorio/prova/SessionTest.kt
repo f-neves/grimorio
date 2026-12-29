@@ -46,13 +46,15 @@ class SessionTest {
 
     private fun reopen() = Session.open(temp.root, Round.PILOT, disk)!!
 
-    private fun take(card: Int, content: String, into: Session = session) = into.record(card, good) { place ->
+    private fun take(card: Int, content: String, into: Session = session) = into.record(Spot(card), good) { place ->
         File(place, "foto.jpg").writeText(content)
         JSONObject().put("card", card).put("condition", good.key)
             .put("files", JSONArray().put(JSONObject().put("name", "foto.jpg").put("bytes", content.toByteArray().size).put("rotation", 90)))
     }
 
-    private fun photo(of: Session, card: Int) = of.photo(card, good).readText()
+    private fun Session.bad() = damaged(good).map { it.card }
+
+    private fun photo(of: Session, card: Int) = of.photo(Spot(card), good).readText()
 
     @Test
     fun `refazer troca a foto`() {
@@ -140,11 +142,11 @@ class SessionTest {
     @Test
     fun `captura sem a foto, ou com ela cortada, aparece para refazer`() {
         for (card in 1..4) take(card, "foto $card")
-        assertEquals(emptyList<Int>(), session.damaged(good))
-        session.photo(1, good).delete()
-        session.photo(2, good).writeText("fo")
+        assertEquals(emptyList<Int>(), session.bad())
+        session.photo(Spot(1), good).delete()
+        session.photo(Spot(2), good).writeText("fo")
         File(folder, "003-boa/captura.json").writeText("{")
-        assertEquals(listOf(1, 2, 3), session.damaged(good))
+        assertEquals(listOf(1, 2, 3), session.bad())
     }
 
     @Test
@@ -201,7 +203,7 @@ class SessionTest {
         val test = Session.start(temp.root, Round.TEST, Recipe.SMALL, disk)
         test.second = Condition.DIM
         for (condition in test.conditions) for (card in 1..test.cards) {
-            test.record(card, condition) { place ->
+            test.record(Spot(card), condition) { place ->
                 File(place, "foto.jpg").writeText("foto")
                 JSONObject().put("card", card).put("files", JSONArray().put(JSONObject().put("name", "foto.jpg").put("bytes", 4)))
             }
@@ -232,8 +234,8 @@ class SessionTest {
         val fresh = Session.start(temp.root, Round.FRESH, Recipe.FULL, disk)
         assertEquals(listOf(10, 4, 10, 4, 4, 4, 4), fresh.piles.map { it.size })
         assertEquals(40, fresh.cards)
-        assertEquals(Recipe.FULL, fresh.recipe(36))
-        assertEquals(Recipe.TILT, fresh.recipe(37))
+        assertEquals(Recipe.FULL, fresh.recipe(Spot(36)))
+        assertEquals(Recipe.TILT, fresh.recipe(Spot(37)))
 
         // O primeiro grupo pela metade pede revisão; os outros, pulados inteiros, não.
         take(1, "nova", fresh)
@@ -253,7 +255,7 @@ class SessionTest {
     fun `mesa clara tem a receita da troca e leva o teste do leitor na copia`() {
         val light = Session.start(temp.root, Round.LIGHT, Recipe.FULL, disk)
         assertEquals(listOf(4, 3), light.piles.map { it.size })
-        assertEquals(listOf(Recipe.FULL, Recipe.SWAP), listOf(4, 5).map { light.recipe(it) })
+        assertEquals(listOf(Recipe.FULL, Recipe.SWAP), listOf(4, 5).map { light.recipe(Spot(it)) })
         take(1, "clara", light)
         Session.reading(temp.root).writeText("tempos e textos")
         fun names(of: Session) = of.pack(good, java.io.ByteArrayOutputStream()) {}.map { it.name.substringAfter("/") }
@@ -293,16 +295,16 @@ class SessionTest {
         disk.refuses = { _, to -> to.name == "001-boa" }
         assertThrows(IllegalStateException::class.java) { take(1, "nova") }
         for (now in listOf(session, reopen())) {
-            assertEquals(listOf(1), now.damaged(good))
+            assertEquals(listOf(1), now.bad())
             assertFalse(now.isDone(good))
             assertThrows(IllegalStateException::class.java) { now.erase(good) }
         }
         assertEquals("foto 1", File(folder, "trocando-001-boa/foto.jpg").readText())
         disk.refuses = { _, _ -> false }
         File(folder, "002-boa/captura.json").delete()
-        assertEquals(listOf(2), reopen().damaged(good))
+        assertEquals(listOf(2), reopen().bad())
         take(2, "refeita")
-        assertEquals(emptyList<Int>(), session.damaged(good))
+        assertEquals(emptyList<Int>(), session.bad())
     }
 
     /** Uma captura que ficou pela metade: tem a foto, e não tem o registro. */
@@ -317,7 +319,7 @@ class SessionTest {
         half("trocando-001-boa", "da antiga")
         half("001-boa", "do lugar")
         repeat(2) {
-            assertEquals(listOf(1), reopen().damaged(good))
+            assertEquals(listOf(1), reopen().bad())
             assertEquals("da antiga", File(folder, "trocando-001-boa/foto.jpg").readText())
             assertEquals("do lugar", File(folder, "001-boa/foto.jpg").readText())
         }
@@ -337,7 +339,7 @@ class SessionTest {
         assertTrue(File(folder, "001-boa").renameTo(File(folder, "trocando-001-boa")))
         half("001-boa", "do lugar")
         repeat(2) {
-            assertEquals(listOf(1), reopen().damaged(good))
+            assertEquals(listOf(1), reopen().bad())
             assertEquals("antiga", File(folder, "trocando-001-boa/foto.jpg").readText())
             assertEquals("do lugar", File(folder, "001-boa/foto.jpg").readText())
         }
@@ -362,10 +364,10 @@ class SessionTest {
     fun `tres pela metade ainda se refazem`() {
         take(2, "outra")
         for (name in listOf("trocando-001-boa", "sobra-1-001-boa", "001-boa")) half(name, name)
-        assertEquals(listOf(1), reopen().damaged(good))
+        assertEquals(listOf(1), reopen().bad())
         take(1, "nova")
         assertEquals("nova", photo(reopen(), 1))
-        assertEquals(emptyList<Int>(), reopen().damaged(good))
+        assertEquals(emptyList<Int>(), reopen().bad())
         assertEquals(setOf("001-boa", "002-boa", "sessao.json"), folder.list()!!.toSet())
     }
 
@@ -374,11 +376,11 @@ class SessionTest {
         take(1, "nova")
         half("trocando-001-boa", "uma")
         half("sobra-1-001-boa", "outra")
-        assertEquals(listOf(1), reopen().damaged(good))
+        assertEquals(listOf(1), reopen().bad())
         assertEquals("nova", photo(session, 1))
         assertEquals("outra", File(folder, "sobra-1-001-boa/foto.jpg").readText())
         take(1, "de novo")
-        assertEquals(emptyList<Int>(), reopen().damaged(good))
+        assertEquals(emptyList<Int>(), reopen().bad())
         assertEquals("de novo", photo(session, 1))
         assertEquals(setOf("001-boa", "sessao.json"), folder.list()!!.toSet())
     }
@@ -387,13 +389,13 @@ class SessionTest {
     fun `foto nova cortada nao troca a antiga`() {
         take(1, "antiga")
         assertThrows(IllegalStateException::class.java) {
-            session.record(1, good) { place ->
+            session.record(Spot(1), good) { place ->
                 File(place, "foto.jpg").writeText("cort")
                 JSONObject().put("card", 1).put("files", JSONArray().put(JSONObject().put("name", "foto.jpg").put("bytes", 400)))
             }
         }
         assertEquals("antiga", photo(session, 1))
-        assertEquals(emptyList<Int>(), session.damaged(good))
+        assertEquals(emptyList<Int>(), session.bad())
     }
 
     @Test
@@ -402,7 +404,7 @@ class SessionTest {
         disk.afterMove = { if (it.name == "001-boa") File(it, "foto.jpg").writeText("n") }
         assertThrows(IllegalStateException::class.java) { take(1, "nova") }
         disk.afterMove = {}
-        assertEquals(listOf(1), reopen().damaged(good))
+        assertEquals(listOf(1), reopen().bad())
         assertEquals("antiga", File(folder, "trocando-001-boa/foto.jpg").readText())
         take(1, "nova")
         assertEquals("nova", photo(reopen(), 1))
@@ -415,7 +417,7 @@ class SessionTest {
         // A mais nova, com o registro que não se leu, saiu do lugar, e o aplicativo fechou.
         half("sobra-1-001-boa", "mais nova")
         repeat(2) {
-            assertEquals(listOf(1), reopen().damaged(good))
+            assertEquals(listOf(1), reopen().bad())
             assertEquals("velha", File(folder, "trocando-001-boa/foto.jpg").readText())
             assertEquals("mais nova", File(folder, "sobra-1-001-boa/foto.jpg").readText())
         }
@@ -429,7 +431,7 @@ class SessionTest {
         take(1, "refeita")
         half("sobra-1-001-boa", "de antes")
         File(folder, "sobra-1-001-boa/captura.json").writeText("{")
-        assertEquals(listOf(1), reopen().damaged(good))
+        assertEquals(listOf(1), reopen().bad())
         assertEquals("de antes", File(folder, "sobra-1-001-boa/foto.jpg").readText())
     }
 
@@ -463,7 +465,7 @@ class SessionTest {
         take(1, "foto")
         take(2, "outra")
         disk.hides = { it.name == "002-boa" }
-        assertEquals(listOf(2), session.damaged(good))
+        assertEquals(listOf(2), session.bad())
     }
 
     @Test
@@ -526,5 +528,150 @@ class SessionTest {
         session.timings.writeText("medidos")
         take(2, "outra")
         assertFalse(session.timings.exists())
+    }
+
+    // ---------- cartas inéditas e fotos extras ----------
+
+    private fun unseen() = Session.start(temp.root, Round.UNSEEN, Recipe.FULL, disk)
+    private fun reopenUnseen() = Session.open(temp.root, Round.UNSEEN, disk)!!
+    private val home get() = File(temp.root, "ineditas").listFiles()!!.single()
+
+    private fun Session.shoot(spot: Spot, content: String) = record(spot, good) { place ->
+        File(place, "foto.jpg").writeText(content)
+        JSONObject().put("card", spot.card).put("position", spot.position)
+            .put("files", JSONArray().put(JSONObject().put("name", "foto.jpg").put("bytes", content.toByteArray().size).put("rotation", 90)))
+    }
+
+    private fun Session.read(spot: Spot) = photo(spot, good).readText()
+    private fun Session.names() = pack(good, java.io.ByteArrayOutputStream()) {}.map { it.name.substringAfter("/") }.toSet()
+
+    @Test
+    fun `ineditas tem os grupos pedidos`() {
+        val session = unseen()
+        assertEquals(listOf(10, 8, 5, 4, 5, 5), session.piles.map { it.size })
+        assertEquals(37, session.cards)
+        assertEquals(session.cards, session.piles.sumOf { it.size })
+        assertEquals(Recipe.FULL, session.recipe(Spot(1)))
+        assertEquals(Recipe.EXTRA, session.recipe(Spot(1, 2)))
+        assertEquals(listOf(10, 8, 5, 4, 5, 5), reopenUnseen().piles.map { it.size })
+    }
+
+    @Test
+    fun `seis fotos por carta, e as extras nao mudam o andamento`() {
+        val session = unseen()
+        assertNull("sem a principal não há extra", session.nextExtra(1, good))
+        assertThrows(IllegalStateException::class.java) { session.shoot(Spot(1, 2), "extra") }
+        session.shoot(Spot(1), "principal")
+        for (position in 2..6) {
+            assertEquals(Spot(1, position), session.nextExtra(1, good))
+            session.shoot(Spot(1, position), "extra $position")
+            assertEquals(2, session.next(good))
+        }
+        assertNull(session.nextExtra(1, good))
+        val again = reopenUnseen()
+        assertEquals((1..6).map { Spot(1, it) }, again.shotsOf(1, good))
+        assertEquals(1, again.countTaken(good))
+        assertEquals(5, again.countExtras(good))
+        assertEquals("extra 4", again.read(Spot(1, 4)))
+        assertEquals(6, again.names().count { it.endsWith("/foto.jpg") })
+    }
+
+    @Test
+    fun `refazer ou apagar uma extra nao mexe nas outras`() {
+        val session = unseen()
+        for (position in 1..4) session.shoot(Spot(1, position), "foto $position")
+        session.shoot(Spot(1, 3), "refeita")
+        session.removeExtra(Spot(1, 2), good)
+        for (now in listOf(session, reopenUnseen())) {
+            assertEquals(listOf(1, 3, 4), now.shotsOf(1, good).map { it.position })
+            assertEquals(listOf("foto 1", "refeita", "foto 4"), listOf(1, 3, 4).map { now.read(Spot(1, it)) })
+            assertEquals(emptyList<Spot>(), now.damaged(good))
+            assertEquals(Spot(1, 2), now.nextExtra(1, good))
+        }
+        session.shoot(Spot(1), "principal refeita")
+        assertEquals(listOf("principal refeita", "refeita", "foto 4"), listOf(1, 3, 4).map { session.read(Spot(1, it)) })
+        assertThrows(IllegalStateException::class.java) { session.removeExtra(Spot(1), good) }
+        assertEquals(setOf("001-boa", "001-3-boa", "001-4-boa", "sessao.json"), home.list()!!.toSet())
+    }
+
+    @Test
+    fun `extra que nao entra devolve a anterior`() {
+        val session = unseen()
+        session.shoot(Spot(1), "principal")
+        session.shoot(Spot(1, 2), "antiga")
+        disk.refuses = { from, _ -> from.name == "gravando" }
+        assertThrows(IllegalStateException::class.java) { session.shoot(Spot(1, 2), "nova") }
+        disk.refuses = { _, to -> to.name == "001-2-boa" }
+        assertThrows(IllegalStateException::class.java) { session.shoot(Spot(1, 2), "nova") }
+        disk.refuses = { _, _ -> false }
+        assertEquals("antiga", reopenUnseen().read(Spot(1, 2)))
+        assertEquals("principal", reopenUnseen().read(Spot(1)))
+    }
+
+    @Test
+    fun `extra com problema aparece, segura a copia e pode ser apagada`() {
+        val session = unseen()
+        session.shoot(Spot(1), "principal")
+        session.shoot(Spot(1, 2), "extra")
+        session.photo(Spot(1, 2), good).writeText("ex")
+        assertEquals(listOf(Spot(1, 2)), session.damaged(good))
+        assertThrows(IllegalStateException::class.java) { session.names() }
+        session.removeExtra(Spot(1, 2), good)
+        assertEquals(emptyList<Spot>(), session.damaged(good))
+        assertEquals(setOf("sessao.json", "001-boa/captura.json", "001-boa/foto.jpg"), session.names())
+    }
+
+    @Test
+    fun `fechar ao apagar uma extra nao a traz de volta nem a conta`() {
+        val session = unseen()
+        session.shoot(Spot(1), "principal")
+        session.shoot(Spot(1, 2), "extra")
+        disk.keeps = { it.name.startsWith("apagando-") }
+        session.removeExtra(Spot(1, 2), good)
+        assertTrue(File(home, "apagando-1/foto.jpg").exists())
+        assertEquals(emptyList<Spot>(), session.damaged(good))
+        assertEquals(setOf("sessao.json", "001-boa/captura.json", "001-boa/foto.jpg"), session.names())
+        disk.keeps = { false }
+        assertEquals(listOf(Spot(1)), reopenUnseen().shotsOf(1, good))
+        assertEquals(setOf("001-boa", "sessao.json"), home.list()!!.toSet())
+    }
+
+    @Test
+    fun `envio no meio nao fecha nada, e foto depois dele volta a faltar enviar`() {
+        val session = unseen()
+        session.shoot(Spot(1), "uma")
+        session.setCopied(good)
+        for (now in listOf(session, reopenUnseen())) {
+            assertTrue(now.wasCopied(good))
+            assertEquals(2, now.next(good))
+            assertEquals(0, now.half)
+            assertFalse(now.isDone(good))
+            assertFalse(now.isSkipped(2, good))
+        }
+        session.shoot(Spot(1, 2), "extra depois do envio")
+        assertFalse(session.wasCopied(good) || reopenUnseen().wasCopied(good))
+        assertTrue("001-2-boa/foto.jpg" in session.names())
+    }
+
+    @Test
+    fun `registro que nao anota a falta de envio nao aceita a foto`() {
+        val session = unseen()
+        session.shoot(Spot(1), "uma")
+        session.setCopied(good)
+        disk.refuses = { _, to -> to.name == "sessao.json" }
+        assertThrows(IllegalStateException::class.java) { session.shoot(Spot(1, 2), "extra") }
+        assertTrue(session.wasCopied(good))
+        assertEquals(listOf(Spot(1)), session.shotsOf(1, good))
+    }
+
+    @Test
+    fun `gravacao antiga nao tem extras e nao muda ao abrir`() {
+        take(1, "antiga")
+        take(2, "outra")
+        val before = folder.walk().filter { it.isFile }.associate { it.path to it.readText() }
+        val again = reopen()
+        assertNull(again.nextExtra(1, good))
+        unseen().shoot(Spot(1), "inédita")
+        assertEquals(before, folder.walk().filter { it.isFile }.associate { it.path to it.readText() })
     }
 }

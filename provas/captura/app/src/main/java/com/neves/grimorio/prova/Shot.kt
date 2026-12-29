@@ -17,14 +17,24 @@ typealias Numbers = () -> JSONObject?
 
 class Photo(val jpeg: ByteArray, val width: Int, val height: Int, val rotation: Int, val atMs: Long, val sensor: Numbers)
 
-/** O que saiu de um toque em Capturar, ainda na memória. */
-class Shot(val live: List<Frame>, val photo: Photo, val high: List<Frame>, val highError: String?, val times: JSONObject)
+/** O que saiu de um toque em Capturar, ainda na memória. O que o aparelho não deu vem vazio, com o motivo. */
+class Shot(
+    val live: List<Frame>,
+    val photo: Photo?,
+    val high: List<Frame>,
+    val photoError: String?,
+    val highError: String?,
+    val zoom: Zoom,
+    val times: JSONObject,
+)
 
 /** A moldura da tela. O recorte é por ela, e não pelo contorno da carta, para não favorecer um caminho. */
 object Guide {
-    const val HEIGHT = 0.65
+    const val HEIGHT = 0.80
     private const val RATIO = 63.0 / 88.0
-    private const val MARGIN = 0.15
+
+    /** Com mais do que isto, o recorte seria a imagem inteira. */
+    private const val MARGIN = 0.08
 
     /** Largura da moldura, em fração da largura da imagem em pé. */
     fun width(uprightWidth: Int, uprightHeight: Int) = HEIGHT * uprightHeight * RATIO / uprightWidth
@@ -49,21 +59,26 @@ object Guide {
 class ShotWriter(private val recipe: Recipe) {
     private val files = JSONArray()
 
-    fun write(folder: File, card: Int, pile: Pile, condition: Condition, shot: Shot): JSONObject {
+    fun write(folder: File, spot: Spot, pile: Pile, condition: Condition, shot: Shot): JSONObject {
         val start = System.nanoTime()
-        val raw = recipe.rawEvery > 0 && card % recipe.rawEvery == 1
+        val raw = recipe.rawEvery > 0 && spot.card % recipe.rawEvery == 1
         shot.live.forEachIndexed { at, frame -> writeFrame(folder, "ao-vivo-${at + 1}", "live", frame, crops = false, raw = raw && at == 0) }
         shot.high.forEachIndexed { at, frame -> writeFrame(folder, "alta-${at + 1}", "high", frame, crops = recipe.crops, raw = raw && at == 0) }
-        writePhoto(folder, shot.photo)
+        if (shot.photo != null) writePhoto(folder, shot.photo) else writeStandIn(folder)
         shot.times.put("writeMs", (System.nanoTime() - start) / 1_000_000)
         return JSONObject()
-            .put("card", card)
+            .put("card", spot.card)
+            .put("position", spot.position)
+            .put("idea", spot.idea)
+            .put("zoom", shot.zoom.ratio)
+            .put("zoomBy", if (shot.zoom.isChosen) "pessoa" else "aplicativo")
             .put("pile", pile.key)
             .put("condition", condition.key)
             .put("recipe", recipe.key)
             .put("at", System.currentTimeMillis())
             .put("guideHeight", Guide.HEIGHT)
             .put("times", shot.times)
+            .put("photoError", shot.photoError ?: JSONObject.NULL)
             .put("highError", shot.highError ?: JSONObject.NULL)
             .put("files", files)
     }
@@ -84,6 +99,14 @@ class ShotWriter(private val recipe: Recipe) {
             whole.writeSynced { it.write(frame.nv21) }
             note(whole, "$kind-raw", frame.width, frame.height, Rect(0, 0, frame.width, frame.height), frame.rotation, frame.atMs, frame.sensor)
         }
+    }
+
+    /** O aparelho não deu a foto: no lugar dela vai o quadro ao vivo mais nítido, com outro nome de tipo. */
+    private fun writeStandIn(folder: File) {
+        val best = (0 until files.length()).map(files::getJSONObject).filter { it.getString("kind") == "live" }.maxBy { it.getDouble("sharpness") }
+        val file = File(folder, "foto.jpg")
+        file.writeSynced { out -> File(folder, best.getString("name")).inputStream().use { it.copyTo(out) } }
+        files.put(JSONObject(best.toString()).put("name", file.name).put("kind", "live-as-photo").put("bytes", file.length()))
     }
 
     private fun writePhoto(folder: File, photo: Photo) {

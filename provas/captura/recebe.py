@@ -42,7 +42,7 @@ SEND_S = 3600
 CHUNK = 1 << 20
 SPARE = 500_000_000
 HOME = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
-ENTRY = re.compile(r"((?:ensaio|teste|novas|clara)-\d{8}-\d{6})/(sessao\.json|tempos\.txt|(?<=clara-.{15}/)leitura\.txt|\d{3}-[a-z]+(?:\.pulada|/\w[\w-]*(?:\.\w+)?))")
+ENTRY = re.compile(r"((?:ensaio|teste|novas|clara|ineditas)-\d{8}-\d{6})/(sessao\.json|tempos\.txt|(?<=clara-.{15}/)leitura\.txt|\d{3}(?:-[2-6])?-[a-z]+(?:\.pulada|/\w[\w-]*(?:\.\w+)?))")
 
 
 class Refused(Exception):

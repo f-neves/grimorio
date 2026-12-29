@@ -35,9 +35,15 @@ def packed(names=(f"{BASE}/sessao.json", f"{BASE}/001-boa/captura.json", f"{BASE
 
 class NamesTest(unittest.TestCase):
     def test_rounds(self):
-        for name, is_known in (("ensaio", True), ("teste", True), ("novas", True), ("clara", True), ("outra", False)):
+        for name, is_known in (("ensaio", True), ("teste", True), ("novas", True), ("clara", True), ("ineditas", True), ("outra", False)):
             self.assertEqual(is_known, bool(recebe.ENTRY.fullmatch(f"{name}-20261227-100000/037-boa/ao-vivo-10.jpg")), name)
             self.assertEqual(name == "clara", bool(recebe.ENTRY.fullmatch(f"{name}-20261227-100000/leitura.txt")), name)
+
+
+    def test_extras(self):
+        for name, is_known in (("001-boa/foto.jpg", True), ("001-2-boa/foto.jpg", True), ("037-6-boa/captura.json", True), ("001-1-boa/foto.jpg", False),
+                               ("001-7-boa/foto.jpg", False), ("001-22-boa/foto.jpg", False), ("apagando-1/foto.jpg", False)):
+            self.assertEqual(is_known, bool(recebe.ENTRY.fullmatch(f"ineditas-20261228-100000/{name}")), name)
 
 
 class ReceiverTest(unittest.TestCase):
@@ -98,6 +104,20 @@ class ReceiverTest(unittest.TestCase):
         self.assertEqual(data, (self.folder / name).read_bytes())
         self.thread.join(5)
         self.assertFalse(self.thread.is_alive(), "devia parar depois de um envio")
+
+    def test_sent_again(self):
+        """Um envio no meio e outro com mais fotos: os dois ficam, e o primeiro não muda."""
+        base = "ineditas-20261228-100000"
+        first = packed((f"{base}/sessao.json", f"{base}/001-boa/captura.json", f"{base}/001-boa/foto.jpg"))
+        more = packed((f"{base}/sessao.json", f"{base}/001-boa/captura.json", f"{base}/001-boa/foto.jpg", f"{base}/001-2-boa/captura.json", f"{base}/001-2-boa/foto.jpg"))
+        self.send(self.event("CONVITE"), first)
+        old = self.event("GUARDADO")
+        again = recebe.Receiver(self.folder, "127.0.0.1", tell=lambda *event: self.events.put(event))
+        threading.Thread(target=again.run, daemon=True).start()
+        self.addCleanup(setattr, again, "is_closed", True)
+        self.send(self.event("CONVITE"), more)
+        new = self.event("GUARDADO")
+        self.assertEqual({old: first, new: more}, {file.name: file.read_bytes() for file in self.folder.iterdir()})
 
     def test_wrong_code_does_not_spend_the_right_one(self):
         invite = self.event("CONVITE")

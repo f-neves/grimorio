@@ -4,7 +4,7 @@ package com.neves.grimorio.prova
  * O ensaio e o teste são gravações separadas, cada uma na sua pasta: uma não mexe na outra.
  * O ensaio é curto, para conferir no computador se as fotos servem antes de gastar uma tarde.
  */
-enum class Round(val key: String, val title: String, val cards: Int, val halves: Int, val inGroups: Boolean = false) {
+enum class Round(val key: String, val title: String, val cards: Int, val halves: Int, val inGroups: Boolean = false, val positions: Int = 1) {
     PILOT("ensaio", "Ensaio", 8, 1),
     TEST("teste", "Teste", BuildConfig.CARDS, 2),
 
@@ -13,6 +13,23 @@ enum class Round(val key: String, val title: String, val cards: Int, val halves:
 
     /** O que as 120 não têm: carta em cima de uma mesa clara, e a mão trocando a carta. */
     LIGHT("clara", "Mesa clara", 7, 1, inGroups = true),
+
+    /** Só cartas que nunca passaram por aqui, com até seis fotos de cada uma, em posições diferentes. */
+    UNSEEN("ineditas", "Cartas inéditas", 37, 1, inGroups = true, positions = 6),
+}
+
+/** Uma foto do plano: a carta, contando de 1, e qual das fotos dela. A primeira é a principal; as outras são extras. */
+data class Spot(val card: Int, val position: Int = 1) {
+    val isExtra get() = position > 1
+
+    /** O que se sugere para esta posição. É só sugestão: ninguém confere. */
+    val idea get() = IDEAS.getOrNull(position - 2)
+
+    override fun toString() = if (isExtra) "$card (foto $position)" else "$card"
+
+    private companion object {
+        val IDEAS = listOf("inclinada", "girada", "mais longe", "na mão", "com reflexo")
+    }
 }
 
 /** Um grupo de cartas do mesmo tipo, passadas em seguida. `share` é a parte em 120; `recipe`, a do grupo, se não for a da sessão. */
@@ -48,7 +65,18 @@ class Pile(val key: String, val title: String, val hint: String, private val sha
             Pile("swap", "A mão trocando a carta", "Deixe uma carta na moldura e outra do lado. Toque em Capturar e, com a mão, tire a primeira e ponha a segunda. São três trocas.", 3, recipe = Recipe.SWAP),
         )
 
+        /** Os grupos das inéditas. As chaves são só delas: `restore` procura o grupo pela chave. */
+        private fun unseen() = listOf(
+            Pile("unseen-pairs", "A mesma carta em duas edições", "De 2015 para cá. São 5 pares: ponha as duas do par uma logo depois da outra.", 10),
+            Pile("unseen-old", "Antigas", "De antes de 2014.", 8),
+            Pile("unseen-promo", "Promocionais e The List", "De pré-lançamento, com carimbo, de loja ou da The List.", 5),
+            Pile("unseen-double", "Dupla face", "Só a frente.", 4),
+            Pile("unseen-foil", "Foil", "De qualquer época.", 5),
+            Pile("unseen-pt", "Em português", "De qualquer época.", 5),
+        )
+
         fun plan(round: Round) = when (round) {
+            Round.UNSEEN -> unseen().onEach { it.size = it.share }
             Round.FRESH -> fresh().onEach { it.size = it.share }
             Round.LIGHT -> light().onEach { it.size = it.share }
             else -> plan(round.cards)
@@ -66,7 +94,7 @@ class Pile(val key: String, val title: String, val hint: String, private val sha
 
         /** As pilhas como estavam quando a gravação começou, mesmo que uma versão nova as reparta de outro jeito. */
         fun restore(sizes: List<Pair<String, Int>>): List<Pile> {
-            val known = (all() + fresh() + light()).associateBy { it.key }
+            val known = (all() + fresh() + light() + unseen()).associateBy { it.key }
             return sizes.map { (key, size) -> known.getValue(key).also { it.size = size } }
         }
     }
@@ -76,15 +104,15 @@ class Pile(val key: String, val title: String, val hint: String, private val sha
  * De quem é a vez na tela da câmera. O toque leva a carta que estava na tela, e até a operação dele
  * acabar nenhum outro toque vale: a foto nunca vai para a carta que aparecer depois.
  */
-class Desk(first: Int) {
+class Desk<T : Any>(first: T) {
     var card = first
         private set
     private var isFree = false
 
     /** A carta deste toque, ou nada se outro ainda não acabou. */
-    fun take(): Int? = if (isFree) card.also { isFree = false } else null
+    fun take(): T? = if (isFree) card.also { isFree = false } else null
 
-    fun release(next: Int = card) {
+    fun release(next: T = card) {
         card = next
         isFree = true
     }
@@ -124,6 +152,9 @@ enum class Recipe(
 
     /** Seis segundos de quadros ao vivo, com a mão tirando uma carta e pondo a outra. */
     SWAP("trocando", 20, 300, 0, false, 0, 24_000_000),
+
+    /** As fotos extras de uma carta: só o que o leitor usa, que são os quadros ao vivo, e a foto. */
+    EXTRA("extra", 3, 375, 0, false, 0, 9_000_000),
     ;
 
     companion object {

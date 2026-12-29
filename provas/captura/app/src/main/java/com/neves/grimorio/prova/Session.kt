@@ -63,8 +63,8 @@ class Session private constructor(private val folder: File, private var info: JS
         Pile.restore((0 until list.length()).map(list::getJSONObject).map { it.getString("key") to it.getInt("size") })
     }
 
-    /** A receita desta carta: a da sessão, menos nos grupos que têm a deles. */
-    fun recipe(card: Int) = place(card).first.recipe ?: recipe
+    /** A receita desta foto: a da sessão, menos nas extras e nos grupos que têm a deles. */
+    fun recipe(spot: Spot) = if (spot.isExtra) Recipe.EXTRA else place(spot.card).first.recipe ?: recipe
 
     var second: Condition?
         get() = info.optString("second").takeIf { it.isNotEmpty() }?.let(Condition::of)
@@ -84,11 +84,27 @@ class Session private constructor(private val folder: File, private var info: JS
 
     // ---------- cartas ----------
 
-    private fun name(card: Int, condition: Condition) = String.format(Locale.ROOT, "%03d-%s", card, condition.key)
-    private fun taken(card: Int, condition: Condition) = File(folder, name(card, condition))
-    private fun skip(card: Int, condition: Condition) = File(folder, name(card, condition) + SKIPPED)
+    /** A situação fica no fim do nome também nas extras: é por ele que se copia e se apaga uma metade. */
+    private fun name(spot: Spot, condition: Condition) =
+        String.format(Locale.ROOT, "%03d-", spot.card) + (if (spot.isExtra) "${spot.position}-" else "") + condition.key
+    private fun taken(spot: Spot, condition: Condition) = File(folder, name(spot, condition))
+    private fun skip(card: Int, condition: Condition) = File(folder, name(Spot(card), condition) + SKIPPED)
 
-    fun isTaken(card: Int, condition: Condition) = File(taken(card, condition), RECORD).exists()
+    /** Todas as fotos que o plano admite, as extras logo depois da principal. */
+    private fun spots() = (1..cards).flatMap(::spotsOf)
+    private fun spotsOf(card: Int) = (1..round.positions).map { Spot(card, it) }
+
+    fun isTaken(spot: Spot, condition: Condition) = File(taken(spot, condition), RECORD).exists()
+    fun isTaken(card: Int, condition: Condition) = isTaken(Spot(card), condition)
+
+    /** As fotos gravadas de uma carta. */
+    fun shotsOf(card: Int, condition: Condition) = spotsOf(card).filter { isTaken(it, condition) }
+
+    fun countExtras(condition: Condition) = spots().count { it.isExtra && isTaken(it, condition) }
+
+    /** Onde entra mais uma foto desta carta, ou nada se ela já tem todas, ou se falta a principal. */
+    fun nextExtra(card: Int, condition: Condition): Spot? =
+        if (!isTaken(card, condition)) null else spotsOf(card).firstOrNull { it.isExtra && !taken(it, condition).exists() && asides(taken(it, condition)).isEmpty() }
 
     /** A foto vale mais que a marca: se as duas existem, a carta está gravada. */
     fun isSkipped(card: Int, condition: Condition) = !isTaken(card, condition) && skip(card, condition).exists()
@@ -104,10 +120,10 @@ class Session private constructor(private val folder: File, private var info: JS
     fun isDone(condition: Condition) =
         wasErased(condition) || (next(condition) == null && pendingReview(condition) == null && stuck(condition).isEmpty())
 
-    /** Cartas com foto guardada fora do lugar, ou no lugar e sem registro: contam como problema até serem refeitas. */
-    fun stuck(condition: Condition) = (1..cards).filter { card ->
-        val place = taken(card, condition)
-        asides(place).isNotEmpty() || (place.exists() && !isTaken(card, condition))
+    /** Fotos guardadas fora do lugar, ou no lugar e sem registro: contam como problema até serem refeitas. */
+    fun stuck(condition: Condition) = spots().filter { spot ->
+        val place = taken(spot, condition)
+        asides(place).isNotEmpty() || (place.exists() && !isTaken(spot, condition))
     }
 
     /** O que espera fora do lugar de uma carta: a captura anterior, e as que não estavam inteiras. */
@@ -166,8 +182,9 @@ class Session private constructor(private val folder: File, private var info: JS
     // ---------- gravar ----------
 
     /** Grava uma captura: `write` enche a pasta provisória, que troca com a anterior só no fim. */
-    fun record(card: Int, condition: Condition, write: (File) -> JSONObject) {
-        val place = taken(card, condition)
+    fun record(spot: Spot, condition: Condition, write: (File) -> JSONObject) {
+        check(!spot.isExtra || isTaken(spot.card, condition)) { "a carta ${spot.card} ainda não tem a foto principal" }
+        val place = taken(spot, condition)
         val old = File(folder, OLD + place.name)
         bringBack(old)
         // Com a do lugar inteira, a antiga tem de sair antes: se ficasse, voltaria por cima numa queda.
@@ -190,7 +207,7 @@ class Session private constructor(private val folder: File, private var info: JS
             }
             check(isWhole(place)) { "a foto nova não ficou inteira, e a anterior continua guardada. Refaça esta carta" }
             asides(place).forEach(disk::remove)
-            skip(card, condition).delete()
+            if (!spot.isExtra) skip(spot.card, condition).delete()
         } finally {
             draft.deleteRecursively()
         }
@@ -208,18 +225,33 @@ class Session private constructor(private val folder: File, private var info: JS
         else if (!place.exists() && asides(place).size == 1) check(disk.move(old, place)) { "a captura anterior está guardada, mas não voltou ao lugar" }
     }
 
+    /** Apaga uma foto extra. As outras da carta ficam como estão, com os números que tinham. */
+    fun removeExtra(spot: Spot, condition: Condition) {
+        check(spot.isExtra) { "a foto principal se refaz, e não se apaga" }
+        val place = taken(spot, condition)
+        // Primeiro sai do lugar, de uma vez: apagar pela metade não vira uma foto estragada.
+        for (one in asides(place) + listOf(place).filter { it.exists() }) {
+            val gone = generateSequence(1) { it + 1 }.map { File(folder, "$GONE$it") }.first { !it.exists() }
+            check(disk.move(one, gone)) { "não consegui apagar a foto ${spot.position} da carta ${spot.card}" }
+            disk.remove(gone)
+        }
+    }
+
     // ---------- conferir ----------
 
-    fun photo(card: Int, condition: Condition) = File(taken(card, condition), PHOTO)
+    fun photo(spot: Spot, condition: Condition) = File(taken(spot, condition), PHOTO)
 
     private fun record(folder: File) = JSONObject(File(folder, RECORD).readText())
     private fun filesIn(record: JSONObject) = record.getJSONArray("files").let { list -> (0 until list.length()).map(list::getJSONObject) }
 
-    fun rotation(card: Int, condition: Condition) =
-        filesIn(record(taken(card, condition))).first { it.getString("name") == PHOTO }.getInt("rotation")
+    fun rotation(spot: Spot, condition: Condition) =
+        filesIn(record(taken(spot, condition))).first { it.getString("name") == PHOTO }.getInt("rotation")
 
-    /** As cartas fora do lugar, com registro ilegível, arquivo faltando ou de tamanho diferente do anotado. */
-    fun damaged(condition: Condition) = (stuck(condition) + (1..cards).filter { isTaken(it, condition) }.filterNot { card -> taken(card, condition).let { isWhole(it) && isListed(it) } }).distinct().sorted()
+    /** As fotos fora do lugar, com registro ilegível, arquivo faltando ou de tamanho diferente do anotado. */
+    fun damaged(condition: Condition): List<Spot> {
+        val stuck = stuck(condition).toSet()
+        return spots().filter { spot -> spot in stuck || (isTaken(spot, condition) && taken(spot, condition).let { !isWhole(it) || !isListed(it) }) }
+    }
 
     private fun isWhole(place: File) = runCatching {
         val files = filesIn(record(place))
@@ -234,7 +266,7 @@ class Session private constructor(private val folder: File, private var info: JS
 
     /** Até `count` capturas, uma de cada condição e pilha por vez, para nenhuma ficar de fora. */
     fun sample(count: Int): List<Pair<File, JSONObject>> {
-        val groups = conditions.flatMap { condition -> piles.map { pile -> ArrayDeque(cardsOf(pile).filter { isTaken(it, condition) }.map { taken(it, condition) }) } }
+        val groups = conditions.flatMap { condition -> piles.map { pile -> ArrayDeque(cardsOf(pile).filter { isTaken(it, condition) }.map { taken(Spot(it), condition) }) } }
         val chosen = ArrayList<File>()
         while (chosen.size < count && groups.any { it.isNotEmpty() }) {
             for (group in groups) if (chosen.size < count) group.removeFirstOrNull()?.let(chosen::add)
@@ -243,7 +275,7 @@ class Session private constructor(private val folder: File, private var info: JS
         return chosen.mapNotNull { folder -> runCatching { folder to record(folder) }.getOrNull() }
     }
 
-    fun hasPhotos() = conditions.any { condition -> (1..cards).any { isTaken(it, condition) } }
+    fun hasPhotos(condition: Condition) = (1..cards).any { isTaken(it, condition) }
 
     // ---------- copiar ----------
 
@@ -285,13 +317,13 @@ class Session private constructor(private val folder: File, private var info: JS
         }
         // O que cada carta anotou tem de estar na cópia: a lista pode ter vindo sem uma foto.
         val sizes = packed.associate { it.name to it.size }
-        for (card in 1..cards) {
-            val place = taken(card, condition)
+        for (spot in spots()) {
+            val place = taken(spot, condition)
             val home = "${round.key}-${folder.name}/${place.name}/"
             // Imagem sem o registro também conta: sem ele, a carta não serve para nada.
-            if (!isTaken(card, condition) && sizes.keys.none { it.startsWith(home) }) continue
+            if (!isTaken(spot, condition) && sizes.keys.none { it.startsWith(home) }) continue
             val isAll = home + RECORD in sizes && filesIn(record(place)).all { sizes[home + it.getString("name")] == it.getLong("bytes") }
-            check(isAll) { "a carta $card não entrou inteira na cópia" }
+            check(isAll) { "a carta $spot não entrou inteira na cópia" }
         }
         return packed
     }
@@ -330,6 +362,7 @@ class Session private constructor(private val folder: File, private var info: JS
     /** Termina o que ficou pelo meio quando o aplicativo fechou. */
     private fun sweep() {
         File(folder, DRAFT).deleteRecursively()
+        folder.listFiles().orEmpty().filter { it.name.startsWith(GONE) }.forEach { it.deleteRecursively() }
         // Se uma não voltar agora, ela fica guardada para a próxima vez.
         folder.listFiles().orEmpty().filter { it.name.startsWith(OLD) }.forEach { runCatching { bringBack(it) } }
         // As sobras não se apagam aqui, nem as que parecem incompletas: a carta conta como problema, e a foto refeita as tira.

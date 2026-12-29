@@ -58,7 +58,7 @@ class SendTest {
     private fun sender(invite: Invite) = Sender(invite) { Socket(invite.address, invite.port) }
 
     private fun session() = Session.start(temp.root, Round.PILOT, Recipe.SMALL).also { session ->
-        for (card in 1..3) session.record(card, Condition.GOOD) { place ->
+        for (card in 1..3) session.record(Spot(card), Condition.GOOD) { place ->
             val photo = ByteArray(400_000) { (it * card % 251).toByte() }
             File(place, "foto.jpg").writeBytes(photo)
             JSONObject().put("files", JSONArray().put(JSONObject().put("name", "foto.jpg").put("bytes", photo.size)))
@@ -75,7 +75,7 @@ class SendTest {
         ZipFile(File(inbox, name)).use { zip ->
             for (card in 1..3) {
                 val entry = zip.entries().toList().single { it.name.endsWith("/00$card-boa/foto.jpg") }
-                assertArrayEquals(session.photo(card, Condition.GOOD).readBytes(), zip.getInputStream(entry).readBytes())
+                assertArrayEquals(session.photo(Spot(card), Condition.GOOD).readBytes(), zip.getInputStream(entry).readBytes())
             }
         }
         assertTrue(server.waitFor(10, TimeUnit.SECONDS))
