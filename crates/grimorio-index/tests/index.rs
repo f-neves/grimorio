@@ -10,12 +10,12 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use grimorio_core::csv::CardFinish;
 use grimorio_core::scan::{
-    CardNo, CardReading, FrameText, Limits, Moment, Outcome, Print, PrintBorder, PrintFrame,
-    PrintKind, PrintLook, ScanIndex, ScanMode, TextLine,
+    CardNo, CardReading, FrameText, Limits, ModernFooter, Moment, Outcome, Print, PrintBorder,
+    PrintFrame, PrintKind, PrintLook, ScanIndex, ScanMode, TextLine,
 };
 use grimorio_core::search::IndexFile;
 use grimorio_core::storage::StoreError;
-use grimorio_index::{FORMAT, Index, IndexError, PRINTS_FORMAT, check};
+use grimorio_index::{FORMAT, Index, IndexError, PRINTS_FORMAT, check, old_sets};
 use grimorio_store::{CardFolder, PrintFile, Store};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -534,6 +534,48 @@ fn a_championship_card_repeats_the_footer_of_the_original() {
     );
     assert_eq!(index.at("10e", "139").unwrap().len(), 1);
     assert_eq!(index.at("wc97", "jk219").unwrap().len(), 1);
+}
+
+/// Em que impressões o rodapé moderno denuncia a proxy.
+#[test]
+fn only_some_prints_never_had_the_modern_footer() {
+    let folder = Folder::new("rodape-moderno");
+    let print = |id: u8, set: &str, number: &str, date: &str, frame: &str| {
+        let change = json!({"set": set, "collector_number": number, "released_at": date,
+            "frame": frame, "finishes": ["nonfoil"]});
+        printing(id, id, change)
+    };
+    let lines = [
+        print(1, "por", "195", "1997-05-01", "1997"),
+        // Com cópia da The List, que não diz se traz o rodapé novo.
+        print(2, "por", "8", "1997-05-01", "1997"),
+        print(3, "plst", "POR-8", "2020-09-26", "1997"),
+        // Uma carta nova com o código antigo põe a edição toda em dúvida.
+        print(4, "ala", "10", "2008-10-03", "2003"),
+        print(5, "ala", "250", "2022-04-29", "2003"),
+        // Moldura nova dias antes do corte.
+        print(6, "ps14", "1", "2014-06-30", "2015"),
+        print(7, "neo", "10", "2022-02-18", "2015"),
+        print(8, "eve", "3", "2008-07-25", "nunca vista"),
+    ];
+    let prints = build_prints(&folder, "impressoes.db", &lines);
+    let index = PrintFile::open(&prints).unwrap();
+    let modern = |set: &str, number: &str| {
+        let pair = (set.to_owned(), number.to_owned());
+        index.prints(&[pair]).unwrap()[0]
+            .as_ref()
+            .unwrap()
+            .modern_footer
+    };
+    assert_eq!(modern("por", "195"), ModernFooter::Never);
+    assert_eq!(modern("por", "8"), ModernFooter::Maybe);
+    assert_eq!(modern("plst", "POR-8"), ModernFooter::Yes);
+    assert_eq!(modern("ala", "10"), ModernFooter::Maybe);
+    assert_eq!(modern("ala", "250"), ModernFooter::Yes);
+    assert_eq!(modern("ps14", "1"), ModernFooter::Yes);
+    assert_eq!(modern("neo", "10"), ModernFooter::Yes);
+    assert_eq!(modern("eve", "3"), ModernFooter::Maybe);
+    assert_eq!(old_sets(&prints).unwrap(), 1);
 }
 
 /// O arquivo de outro formato não abre. O de nomes, seja de que dia for, não faz falta.

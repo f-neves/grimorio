@@ -9,6 +9,7 @@ mod footer;
 mod names;
 mod parts;
 mod proof;
+mod proxy;
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +20,9 @@ use serde::{Deserialize, Serialize};
 
 pub use footer::{Field, FooterReading, read_footers};
 pub use names::{NameBook, NameMatch};
+pub use proxy::{
+    MODERN_FOOTER, ModernFooter, ProxyClue, ProxyMark, ProxySign, marks_from, marks_text,
+};
 
 use self::proof::FRAMES;
 use crate::csv::CardFinish;
@@ -252,6 +256,7 @@ pub struct Print {
     /// Em que acabamentos ela saiu, em algum idioma. Os de cada um estão em [`PrintLang`].
     pub finishes: Vec<CardFinish>,
     pub look: PrintLook,
+    pub modern_footer: ModernFooter,
 }
 
 impl Print {
@@ -327,6 +332,9 @@ pub enum Outcome {
     /// Só falta dizer se é foil: as duas trazem o mesmo rodapé, e o índice as separa pelo
     /// acabamento. A comum vem primeiro.
     AskFinish { prints: Box<[Print; 2]> },
+    /// A impressão é certa, e só falta saber se a carta é proxy: o rodapé tem o que uma original
+    /// dela não teria. A marca está em [`Decision::proxies`].
+    AskProxy(Box<Print>),
     /// A pessoa escolhe a carta. Só no modo do nome.
     AskCard {
         cards: Vec<ScanCard>,
@@ -427,6 +435,9 @@ pub struct Decision {
     /// A carta, assim que o nome lido só serve a uma, ainda que falte a edição. É provisória: outro
     /// quadro pode mudá-la, e nenhuma regra a usa. `None` se o nome serve a mais de uma.
     pub card: Option<ScanCard>,
+    /// Entre as impressões da resposta, as que têm sinal de proxy. Vazio quase sempre. No
+    /// [`Outcome::Enter`] a marca é certa, e a tela a põe à vista.
+    pub proxies: Vec<ProxyMark>,
 }
 
 /// Texto de até tantas letras, no lugar do nome, é sujeira.
@@ -1021,8 +1032,9 @@ impl CardReading {
         art: &[Print],
     ) -> Result<Decision, StoreError> {
         let mut answer = self.answer(now.today, index, limits, art)?;
-        if !self.doubts.is_empty() && answer.is_settled() {
-            let whole = self.with_doubts(index);
+        let whole = (!self.doubts.is_empty()).then(|| self.with_doubts(index));
+        let whole = whole.as_ref();
+        if let Some(whole) = whole.filter(|_| answer.is_settled()) {
             let whole = whole.answer(now.today, index, limits, art)?;
             answer = answer.against(whole, index, limits)?;
         }
@@ -1074,7 +1086,7 @@ impl CardReading {
             is_known: entered
                 .is_some_and(|print| print.langs.iter().any(|known| known.lang == lang)),
         });
-        Ok(Decision {
+        let decision = Decision {
             is_final: answer.is_final || is_late,
             by_choice: answer.by_choice,
             why: answer.why,
@@ -1085,7 +1097,45 @@ impl CardReading {
             name_distance: card.and_then(|card| self.distance(card)),
             card: known,
             outcome: answer.outcome,
-        })
+            proxies: Vec::new(),
+        };
+        self.look_for_proxy(whole.unwrap_or(self), decision, index, limits, now)
+    }
+
+    /// Põe na resposta os sinais de proxy. Nenhuma prova de nome ou de edição muda: a dúvida troca
+    /// a entrada por pergunta, e a certeza só acompanha a entrada.
+    fn look_for_proxy(
+        &self,
+        whole: &Self,
+        mut decision: Decision,
+        index: &dyn ScanIndex,
+        limits: &Limits,
+        now: Moment<'_>,
+    ) -> Result<Decision, StoreError> {
+        let prints = match &decision.outcome {
+            Outcome::Enter(print) => std::slice::from_ref(&**print),
+            Outcome::AskPrint { prints, .. } => &prints[..],
+            Outcome::AskFinish { prints } => &prints[..],
+            _ => &[],
+        };
+        let mut is_waiting = false;
+        for print in prints {
+            if let Some(found) = self.proxy_sign(whole, print, index)? {
+                is_waiting |= found.is_waiting;
+                decision.proxies.push(found.mark);
+            }
+        }
+        let is_doubt = |mark: &ProxyMark| mark.sign == ProxySign::Doubt;
+        decision.outcome = match decision.outcome {
+            Outcome::Enter(print) if decision.proxies.iter().any(is_doubt) => {
+                let waited = self.start.map(|start| now.ms.saturating_sub(start));
+                let is_late = waited.is_some_and(|waited| waited >= limits.patience_ms);
+                decision.is_final = !is_waiting || is_late;
+                Outcome::AskProxy(print)
+            }
+            outcome => outcome,
+        };
+        Ok(decision)
     }
 
     fn answer(

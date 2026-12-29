@@ -12,11 +12,12 @@ export const print = (name, number, { langs = [], set = 'abc', finishes = ['Nonf
   kind: 'Regular', printed_set: 'abc', printed_number: number, printed_total: null, has_token: false,
   has_named_token: false, titles: [], finishes,
   look: { frame: 'Y2003', border: 'Black', is_full_art: false, is_showcase: false, is_extended: false, promo: null },
+  modern_footer: 'Yes',
   langs: ['en', ...langs.filter((lang) => lang !== 'en')].map((lang) => ({ lang, id: id(set, number, lang), finishes })), ...more,
 });
 export const decision = (outcome, more = {}) => ({
   outcome, card: null, why: 'FooterAndName', is_final: true, by_choice: false, lang: null, maybe_foil: false,
-  maybe_token: false, name_distance: 0, ...more,
+  maybe_token: false, name_distance: 0, proxies: [], ...more,
 });
 export const enter = (name, number) => decision({ Enter: print(name, number) });
 

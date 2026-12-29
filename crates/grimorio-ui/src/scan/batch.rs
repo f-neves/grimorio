@@ -1447,7 +1447,7 @@ fn question(asked: AskWhat, prints: Vec<Print>) -> Question {
 /// O que se guarda da leitura, seja qual for a resposta.
 fn marks(decision: &Decision) -> ReadMarks {
     let prints = match &decision.outcome {
-        Outcome::Enter(print) => vec![(**print).clone()],
+        Outcome::Enter(print) | Outcome::AskProxy(print) => vec![(**print).clone()],
         Outcome::AskPrint { prints, .. } => prints.clone(),
         Outcome::AskFinish { prints } => prints.to_vec(),
         _ => Vec::new(),
@@ -1579,6 +1579,16 @@ pub(super) fn choices(question: &Question, defaults: &Defaults) -> Vec<Entered> 
         });
         return each.collect();
     }
+    if question.asked == AskWhat::Proxy {
+        let each = prints.filter_map(|print| entered(print, likely(print, defaults)));
+        let each = each.flat_map(|one| {
+            [true, false].map(|proxy| Entered {
+                proxy,
+                ..one.clone()
+            })
+        });
+        return each.collect();
+    }
     prints
         .filter_map(|print| entered(print, likely(print, defaults)))
         .collect()
@@ -1591,6 +1601,7 @@ fn judge(decision: Decision, defaults: &Defaults) -> (Option<String>, CardState)
         lang,
         maybe_foil,
         maybe_token,
+        proxies,
         ..
     } = decision;
     let lang = lang.map(|read| read.lang).or_else(|| defaults.lang.clone());
@@ -1620,12 +1631,15 @@ fn judge(decision: Decision, defaults: &Defaults) -> (Option<String>, CardState)
                     ..question(AskWhat::Edition, vec![*print])
                 };
                 let entered = choices(&question, defaults).into_iter().next();
-                entered.map_or(CardState::Unread, |entered| {
+                entered.map_or(CardState::Unread, |mut entered| {
+                    // No que entra, todo sinal é certo.
+                    entered.proxy |= !proxies.is_empty();
                     CardState::In(Box::new(entered))
                 })
             };
             (name, state)
         }
+        Outcome::AskProxy(print) => (Some(print.name.clone()), ask(AskWhat::Proxy, vec![*print])),
         Outcome::AskPrint { prints, .. } => {
             let name = prints.first().map(|print| print.name.clone());
             // Edições de cartas diferentes: nem o nome é certo.

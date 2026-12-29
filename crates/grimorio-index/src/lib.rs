@@ -19,8 +19,8 @@ use grimorio_core::text::search_name;
 use grimorio_scryfall::{BulkCard, BulkToken};
 use rusqlite::{Connection, Transaction, params};
 
-pub use prints::PRINTS_FORMAT;
 use prints::{Names, Prints};
+pub use prints::{PRINTS_FORMAT, old_sets};
 
 /// A versão do formato, em `user_version` e no nome do arquivo.
 pub const FORMAT: u32 = 1;

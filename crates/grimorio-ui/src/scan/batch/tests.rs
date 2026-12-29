@@ -5,7 +5,10 @@ use grimorio_core::{
     },
     collection::{CollectionCard, CollectionCardId, LocationId},
     csv::{CardCondition, CardFinish},
-    scan::{CardNo, Decision, Outcome, Print, PrintKind, PrintLang, PrintLook, ReadLang, Why},
+    scan::{
+        CardNo, Decision, ModernFooter, Outcome, Print, PrintKind, PrintLang, PrintLook, ReadLang,
+        Why,
+    },
     storage::StoreError,
 };
 
@@ -36,6 +39,7 @@ pub(super) fn print(name: &str, number: &str) -> Print {
         }],
         finishes: vec![CardFinish::Nonfoil, CardFinish::Foil],
         look: PrintLook::default(),
+        modern_footer: ModernFooter::Yes,
     }
 }
 
@@ -50,6 +54,7 @@ fn decision(outcome: Outcome) -> Decision {
         maybe_token: false,
         name_distance: Some(0),
         card: None,
+        proxies: Vec::new(),
     }
 }
 

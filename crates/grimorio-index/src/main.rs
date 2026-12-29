@@ -8,7 +8,7 @@ use std::io::{BufRead, stdin};
 use std::path::Path;
 use std::process::ExitCode;
 
-use grimorio_index::{Index, check};
+use grimorio_index::{Index, check, old_sets};
 
 /// Menos cartas que isto é dado cortado no meio. Em 22/12/2026 eram cerca de 34 mil.
 const LEAST: usize = 30_000;
@@ -18,6 +18,10 @@ const LEAST_PRINTS: [(&str, usize); 3] = [
     ("impressões de promos", 7_500),
     ("fichas", 3_000),
 ];
+
+/// As edições só de cartas de antes do rodapé moderno, em 28/12/2026. Outro número não impede nada:
+/// alguém confere se a mudança é dos dados.
+const OLD_SETS: usize = 235;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -34,12 +38,19 @@ fn main() -> ExitCode {
             println!("{} cartas em {path}", index.len());
             if let Some(prints) = prints {
                 let [all, promos, tokens] = index.prints();
-                let path = prints.display();
-                println!("{all} impressões ({promos} de promos) e {tokens} fichas em {path}");
+                let shown = prints.display();
+                println!("{all} impressões ({promos} de promos) e {tokens} fichas em {shown}");
                 for (look, times) in index.strange_looks() {
                     println!(
                         "::warning::aparência que o programa não conhece: {look}, {times} vezes"
                     );
+                }
+                match old_sets(prints) {
+                    Ok(OLD_SETS) => {}
+                    Ok(found) => println!(
+                        "::warning::edições só de cartas antigas, para a regra da proxy: {found}, e eram {OLD_SETS}"
+                    ),
+                    Err(error) => println!("::warning::edições antigas sem contar: {error}"),
                 }
             }
             ExitCode::SUCCESS

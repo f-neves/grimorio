@@ -21,6 +21,7 @@ use grimorio_core::collection::{
 };
 use grimorio_core::csv::{CardCondition, CardFinish};
 use grimorio_core::decks::Printing;
+use grimorio_core::scan::{ProxyClue, ProxyMark, ProxySign};
 use grimorio_core::storage::StoreError;
 use grimorio_core::tags::{TagEdit, TagKey};
 use grimorio_core::undo::CollectionUndo;
@@ -39,6 +40,7 @@ battery! {
     a_question_leaves_the_collection_alone
     the_same_card_keeps_its_question
     a_lost_answer
+    the_reader_marks_a_proxy_later
     correcting_a_card
     a_correction_keeps_what_the_person_changed
     taking_a_card_back
@@ -340,6 +342,7 @@ fn the_text_in_the_file(file: &File) {
         maybe_token: false,
         options: vec![("s1".to_owned(), "1".to_owned())],
         has_more: true,
+        proxy: None,
         defaults: Some(BatchDefaults::default()),
         asking: Some(BatchAsking {
             what: Some(AskWhat::Finish),
@@ -536,6 +539,49 @@ fn a_lost_answer(file: &File) {
     // A tela que recomeça do número 1 não escreve por cima da carta que há.
     let kept = store.keep_batch_card(&batch(), &ask(7, Some(1), 1, entry(1)));
     assert_eq!(kept.unwrap(), Kept::Outdated { card: None });
+}
+
+/// A marca que o leitor dá depois de a carta entrar é dele. A que a pessoa põe ou tira é correção.
+fn the_reader_marks_a_proxy_later(file: &File) {
+    let mut store = started(file);
+    let marked = |no, seen, sign| {
+        let mut asked = ask(no, seen, 1, entry(1));
+        asked.entry.as_mut().unwrap().proxy = true;
+        asked.reading.add_proxy(ProxyMark {
+            set: "s1".to_owned(),
+            number: "1".to_owned(),
+            sign,
+            clue: ProxyClue::Printed,
+        });
+        asked
+    };
+    let proxy = |entry: &Option<BatchEntry>| entry.as_ref().unwrap().proxy;
+    keep(&mut store, &ask(1, None, 1, entry(1)));
+    let asked = marked(1, Some(1), ProxySign::Certain);
+    let card = keep(&mut store, &asked);
+    assert!(proxy(&card.auto) && proxy(&card.entry));
+    assert!(line(&store, 1).proxy);
+    // O pedido repetido não grava de novo.
+    let again = store.keep_batch_card(&batch(), &asked).unwrap();
+    let Kept::Done { card, written } = again else {
+        panic!("{again:?}");
+    };
+    assert_eq!((card.rev, written), (2, None));
+    // A pessoa tira a marca: o erro é do leitor.
+    let mut asked = marked(1, Some(2), ProxySign::Certain);
+    asked.entry.as_mut().unwrap().proxy = false;
+    let card = keep(&mut store, &asked);
+    assert!(proxy(&card.auto) && !proxy(&card.entry));
+    // E a põe de volta: já não há sinal novo.
+    let card = keep(&mut store, &marked(1, Some(3), ProxySign::Certain));
+    assert!(proxy(&card.auto) && proxy(&card.entry));
+    // Só com a dúvida, quem marcou foi a pessoa.
+    keep(&mut store, &ask(2, None, 1, entry(1)));
+    let card = keep(&mut store, &marked(2, Some(1), ProxySign::Doubt));
+    assert!(!proxy(&card.auto) && proxy(&card.entry));
+    // O sinal certo que chega depois da mão dela não muda de quem é a marca.
+    let card = keep(&mut store, &marked(2, Some(2), ProxySign::Certain));
+    assert!(!proxy(&card.auto) && proxy(&card.entry));
 }
 
 fn correcting_a_card(file: &File) {

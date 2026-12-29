@@ -3,7 +3,7 @@
 
 use grimorio_core::batch::{
     Batch, BatchAsk, BatchCard, BatchDefaults, BatchEntry, BatchId, BatchPrint, BatchRead,
-    BatchStarted, BatchStep, Kept, LineSeen,
+    BatchStarted, BatchStep, Kept, LineSeen, auto_after,
 };
 use grimorio_core::collection::{CollectionCard, CollectionCardId, LocationId};
 use grimorio_core::import::is_scryfall_id;
@@ -577,11 +577,8 @@ fn write_card(
     held: &Held,
 ) -> Outcome<()> {
     let (entry, location) = split_entry(ask.entry.as_ref())?;
-    let auto = match old {
-        Some(row) => split_entry(row.card.auto.as_ref())?.0,
-        None if ask.is_auto => entry.clone(),
-        None => None,
-    };
+    let auto = auto_after(old.map(|row| &row.card), ask);
+    let auto = split_entry(auto.as_ref())?.0;
     conn.prepare_cached(
         "INSERT INTO scan_cards (batch_id, no, rev, step, name, reading, entry, location_id, auto,
            copies, line_id, is_disturbed)

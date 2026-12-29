@@ -6,8 +6,8 @@ use std::path::Path;
 
 use grimorio_core::csv::CardFinish;
 use grimorio_core::scan::{
-    CardNo, LANGS, NameBook, Print, PrintBorder, PrintFrame, PrintKind, PrintLang, PrintLook,
-    ScanIndex,
+    CardNo, LANGS, MODERN_FOOTER, ModernFooter, NameBook, Print, PrintBorder, PrintFrame,
+    PrintKind, PrintLang, PrintLook, ScanIndex,
 };
 use grimorio_core::storage::StoreError;
 use grimorio_core::text::search_name;
@@ -28,6 +28,9 @@ pub struct PrintFile {
     /// O nome em inglês de cada carta.
     shown: BTreeMap<CardNo, String>,
     sets: BTreeSet<String>,
+    /// Os códigos impressos que só há em carta de antes do rodapé moderno, fora as cópias da The
+    /// List.
+    old_sets: BTreeSet<String>,
     /// Pela edição e pelo número, os nomes que só aquela impressão traz.
     titles: BTreeMap<(String, String), Vec<String>>,
     /// Pela edição e pelo número, os idiomas em que ela não saiu nos acabamentos de sempre: o lugar
@@ -43,6 +46,18 @@ impl PrintFile {
         let mut sets = BTreeSet::new();
         each(&conn, "SELECT code FROM sets", |row| {
             sets.insert(row.get(0)?);
+            Ok(())
+        })?;
+        let mut old_sets = BTreeSet::new();
+        // Em `grimorio-index`, a conta que avisa quando a lista muda é a mesma.
+        let select = "SELECT s.code FROM prints p
+                      JOIN sets s ON s.id = COALESCE(p.footer_set, p.set_id)
+                      WHERE p.kind <> 2 GROUP BY s.id
+                      HAVING MIN(p.released_at) > 0
+                         AND MAX(p.released_at) < 20140701
+                         AND MAX(p.look & 7 IN (0, 4)) = 0";
+        each(&conn, select, |row| {
+            old_sets.insert(row.get(0)?);
             Ok(())
         })?;
         let mut shown = BTreeMap::new();
@@ -85,6 +100,7 @@ impl PrintFile {
             names: NameBook::new(all.iter().map(|(name, card, lang)| (&**name, *card, *lang))),
             shown,
             sets,
+            old_sets,
         })
     }
 
@@ -95,7 +111,11 @@ impl PrintFile {
                     p.langs, p.finishes, p.id_en, p.id_pt,
                     CASE WHEN p.kind = 3 THEN NULL WHEN f.id IS NULL THEN s.printed_total
                          ELSE f.printed_total END,
-                    p.has_token, c.has_token, p.look, p.promo
+                    p.has_token, c.has_token, p.look, p.promo,
+                    EXISTS (SELECT 1 FROM prints t WHERE t.kind = 2
+                            AND t.footer_set = COALESCE(p.footer_set, p.set_id)
+                            AND t.footer_number = COALESCE(p.footer_number, p.number))
+                    OR EXISTS (SELECT 1 FROM prints t WHERE t.kind = 3 AND t.card = p.card)
              FROM prints p JOIN cards c ON c.id = p.card JOIN sets s ON s.id = p.set_id
              LEFT JOIN sets f ON f.id = p.footer_set
              WHERE {filter} ORDER BY s.code, p.number"
@@ -133,6 +153,22 @@ impl PrintFile {
         let titles = self.titles.get(&key).cloned().unwrap_or_default();
         let (set, number) = key;
         let look: u32 = row.get(16)?;
+        let frame = PrintFrame::from_code(look & 7);
+        let released_at = format!(
+            "{:04}-{:02}-{:02}",
+            date / 10_000,
+            date / 100 % 100,
+            date % 100
+        );
+        let printed_set: String = row.get(7)?;
+        let is_shared: bool = row.get(18)?;
+        let modern_footer = if frame == PrintFrame::Y2015 || *released_at >= *MODERN_FOOTER {
+            ModernFooter::Yes
+        } else if is_shared || !self.old_sets.contains(&printed_set) {
+            ModernFooter::Maybe
+        } else {
+            ModernFooter::Never
+        };
         Ok(Some(Print {
             card,
             oracle_id: uuid(&row.get::<_, Vec<u8>>(1)?),
@@ -140,18 +176,13 @@ impl PrintFile {
             set,
             number,
             set_name: row.get(4)?,
-            released_at: format!(
-                "{:04}-{:02}-{:02}",
-                date / 10_000,
-                date / 100 % 100,
-                date % 100
-            ),
+            released_at,
             kind: match row.get(6)? {
                 1 => PrintKind::Promo,
                 2 | 3 => PrintKind::Reprint,
                 _ => PrintKind::Regular,
             },
-            printed_set: row.get(7)?,
+            printed_set,
             printed_number: row.get(8)?,
             printed_total: row.get(13)?,
             has_token: row.get(14)?,
@@ -160,13 +191,14 @@ impl PrintFile {
             langs: LANGS.iter().enumerate().filter_map(lang).collect(),
             finishes: finishes_of(finishes),
             look: PrintLook {
-                frame: PrintFrame::from_code(look & 7),
+                frame,
                 border: PrintBorder::from_code(look >> 3 & 7),
                 is_full_art: look & (1 << 6) != 0,
                 is_showcase: look & (1 << 7) != 0,
                 is_extended: look & (1 << 8) != 0,
                 promo: row.get(17)?,
             },
+            modern_footer,
         }))
     }
 }
