@@ -241,7 +241,6 @@ impl Entry {
         }
     }
 
-    /// O que o leitor viu nela de proxy. Nada, se a marca é da pessoa ou da leva.
     /// O nome impresso nela, se não é o de sempre. Na pergunta, só se todas as opções o trazem.
     pub(super) fn printed(&self) -> Option<&str> {
         if let Some(own) = self.state.as_ref().and_then(CardState::entered) {
@@ -257,6 +256,7 @@ impl Entry {
         self.read.told.why == format!("{:?}", Why::NameNotRead)
     }
 
+    /// O que o leitor viu nela de proxy. Nada, se a marca é da pessoa ou da leva.
     pub(super) fn proxy_note(&self) -> Option<String> {
         if self.entered().is_some() && !self.has_copy() {
             return None;

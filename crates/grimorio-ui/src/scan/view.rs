@@ -15,13 +15,13 @@ use leptos::{ev, html, prelude::*, task::spawn_local, web_sys};
 
 use super::{
     Area, CardReader, CardState, Defaults, Entered, KeptBatch, Out, Question, ReaderEvent,
-    ReaderHint, ReaderStatus, ScanStores, StatusReply,
+    ReaderHint, ReaderStatus, ScanStores, StatusReply, Zoom,
     batch::{Batch, Entry, Mark, Stuck, Unsaved, bank},
     catalog::{catalog, clock_note, follow_catalog, missing},
     list::list,
     question::{Wide, question, shown},
     screen::SharedBatch,
-    sight::{advice, follow_area, show_camera},
+    sight::{Tap, advice, follow_area, show_camera, sight},
     steady::{Act, Offer, Run, aim, aim_at, keep_focus, moved, steady, steady_button},
     terms::{summary, terms},
 };
@@ -243,6 +243,10 @@ pub(super) struct Desk {
     has_card: RwSignal<bool>,
     /// O que ajudaria a ler a que está na câmera.
     hint: RwSignal<Option<ReaderHint>>,
+    /// O zoom que vale, e os que se oferecem. `None` com a câmera desligada.
+    pub(super) zoom: RwSignal<Option<Zoom>>,
+    /// Onde se tocou na imagem, enquanto se mostra.
+    pub(super) tapped: RwSignal<Option<Tap>>,
     /// Por que parou, se não foi a pessoa.
     stopped: RwSignal<Option<String>>,
     pub(super) said: RwSignal<String>,
@@ -286,7 +290,7 @@ struct Inner {
 }
 
 impl Desk {
-    fn reader(self) -> Rc<dyn CardReader> {
+    pub(super) fn reader(self) -> Rc<dyn CardReader> {
         self.inner
             .with_value(|inner| Rc::clone(&inner.stores.reader))
     }
@@ -471,6 +475,8 @@ impl Desk {
         self.is_running.set(false);
         self.has_card.set(false);
         self.show_hint(None);
+        self.zoom.set(None);
+        self.tapped.set(None);
         self.inner.update_value(|inner| inner.hinted.clear());
         self.stopped.set(why);
     }
@@ -542,6 +548,11 @@ impl Desk {
     }
 
     fn hear(self, event: ReaderEvent) {
+        // Não é de carta nenhuma, e pode vir antes de a leva guardada chegar.
+        if let ReaderEvent::Zoom(zoom) = event {
+            self.zoom.set(Some(zoom));
+            return;
+        }
         self.follow_card(&event);
         let is_open = |batch: &Batch| batch.is_loaded() && !batch.is_ending();
         if !self.batch.with_untracked(is_open) {
@@ -577,7 +588,7 @@ impl Desk {
                 return;
             }
             ReaderEvent::Stopped(why) => self.stop(Some(why)),
-            ReaderEvent::Zoom(_) => return,
+            ReaderEvent::Zoom(_) => {}
         }
         self.save();
     }
@@ -725,6 +736,7 @@ impl Desk {
     /// Outra leva começou: o leitor volta a contar do 1.
     fn restart(self) {
         self.reader().close();
+        self.zoom.set(None);
         self.inner.update_value(|inner| {
             inner.gone = 0;
             inner.last = 0;
@@ -1132,7 +1144,6 @@ fn unreadable(desk: Desk) -> AnyView {
     .into_any()
 }
 
-/// A carta da câmera, com os botões dela.
 /// De que carta se fala: a que está na câmera, a última que passou por ela ou uma de antes. `no` vazio
 /// é a da câmera ou a última.
 pub(super) fn whose(desk: Desk, no: Option<u32>) -> impl IntoView {
@@ -1159,6 +1170,7 @@ pub(super) fn whose(desk: Desk, no: Option<u32>) -> impl IntoView {
     }
 }
 
+/// A carta da câmera, com os botões dela.
 fn current_card(desk: Desk) -> AnyView {
     let Desk {
         access,
@@ -1423,16 +1435,13 @@ fn reading(desk: Desk) -> AnyView {
             }
         });
     });
-    let camera = desk.camera().unwrap_or_default();
     show_camera(desk);
     let advice = move || desk.hint.get().map(advice);
     view! {
         <div class="scan" class:asking=has_question>
             <div class="scan-camera" class:paused=move || !is_running.get()>
                 <div class="scan-sight">
-                    <div class="scan-view" node_ref=camera>
-                        <div class="scan-frame" class:seen=has_card></div>
-                    </div>
+                    {sight(desk, has_card.into())}
                 </div>
                 <p class="scan-hint">{hint}</p>
                 // Quem ouve já o recebe por `said`.
@@ -1480,6 +1489,8 @@ fn new_desk(stores: ScanStores, batch: SharedBatch) -> Desk {
         is_running: RwSignal::new(false),
         has_card: RwSignal::new(false),
         hint: RwSignal::new(None),
+        zoom: RwSignal::new(None),
+        tapped: RwSignal::new(None),
         stopped: RwSignal::new(None),
         said: RwSignal::new(String::new()),
         load_error: RwSignal::new(None),

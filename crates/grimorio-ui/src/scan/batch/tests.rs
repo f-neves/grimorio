@@ -13,7 +13,7 @@ use grimorio_core::{
 };
 
 use super::{Batch, Block, Card, Stuck, Unsaved, bank, choices, first_defaults};
-use crate::scan::{CardState, Defaults, Entered, KeptBatch, Out};
+use crate::scan::{CardState, Defaults, Entered, KeptBatch, Out, card::printed_name};
 
 pub(super) fn print(name: &str, number: &str) -> Print {
     Print {
@@ -2578,4 +2578,19 @@ fn a_marked_card_counts_as_corrected() {
     let sent = batch.next_write(1).expect("o pedido");
     assert!(!sent.is_auto);
     assert!(sent.entry.is_some_and(|entry| entry.proxy));
+}
+
+/// A de duas faces com dois títulos: em ordem alfabética, o do verso vem antes.
+#[test]
+fn the_printed_name_is_the_one_in_front() {
+    let titled = |titles: &[&str]| Print {
+        titles: titles.iter().map(|title| (*title).to_owned()).collect(),
+        ..print("Raposa // Lobo", "146")
+    };
+    let back = "Amigo Fiel";
+    let whole = "Cavaleiro do Vale // Amigo Fiel";
+    let both = titled(&[back, whole]);
+    assert_eq!(printed_name(&both), Some("Cavaleiro do Vale"));
+    assert_eq!(printed_name(&titled(&[back])), Some(back));
+    assert_eq!(printed_name(&titled(&[])), None);
 }

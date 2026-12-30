@@ -184,9 +184,12 @@ pub(super) struct KeptBatch {
 }
 
 /// O nome que só esta impressão traz: "Golbez, Clad in Darkness" é a Syr Konrad, the Grim. Na de duas
-/// faces, o da frente. Nada, se é o de sempre.
+/// faces, o da frente: os títulos vêm em ordem alfabética, e só o das duas juntas diz qual é ela. Nada,
+/// se é o de sempre.
 pub(super) fn printed_name(print: &Print) -> Option<&str> {
     let front = |name| str::split(name, " // ").next();
-    let title = front(print.titles.first()?)?;
+    let mut titles = print.titles.iter();
+    let whole = titles.find(|title| title.contains(" // "));
+    let title = front(whole.or(print.titles.first())?)?;
     (front(&print.name) != Some(title)).then_some(title)
 }

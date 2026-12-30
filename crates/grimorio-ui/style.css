@@ -2562,10 +2562,89 @@ body:has(dialog[open]) .shell-notices {
 }
 
 .scan-frame {
+  position: relative;
   height: 82%;
   aspect-ratio: 63 / 88;
   border: 2px dashed var(--color-text);
   border-radius: 10px;
+}
+
+/* Fora da moldura, à direita, e nunca além da beira da tela. Os que não cabem na parte de cima, que a
+   pergunta não cobre, vão para uma segunda coluna: com a imagem baixa, sobra lado. */
+.scan-zooms {
+  position: absolute;
+  top: 0;
+  left: min(100% + 8px, 50% + 50vw - 40px);
+  display: flex;
+  flex-flow: column wrap;
+  max-height: max(80px, 62.5%);
+}
+
+.scan-zoom {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+/* O círculo é menor que o alvo, e fica do lado de fora dele. */
+.scan-zoom span {
+  display: grid;
+  place-items: center;
+  justify-self: end;
+  width: 32px;
+  height: 32px;
+  margin-right: 2px;
+  border: 1px solid var(--color-border-gold);
+  border-radius: 50%;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: min(var(--text-xs), 14px);
+}
+
+/* O escolhido enche: o círculo já diz qual é, sem o quadrado de marcar. */
+.scan-page .scan-zoom[aria-pressed]::before {
+  content: none;
+}
+
+.scan-zoom[aria-pressed="true"] span {
+  background: var(--color-gold);
+  border-color: var(--color-gold-bright);
+  color: var(--color-bg);
+  font-weight: 700;
+}
+
+/* Onde se tocou para focar. */
+.scan-tap {
+  position: absolute;
+  width: 56px;
+  height: 56px;
+  margin: -28px 0 0 -28px;
+  border: 2px solid var(--color-gold-bright);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6), inset 0 0 0 1px rgb(0 0 0 / 0.6);
+  pointer-events: none;
+  animation: scan-tap 0.9s ease-out;
+}
+
+@keyframes scan-tap {
+  from {
+    transform: scale(1.4);
+  }
+
+  30%,
+  70% {
+    transform: none;
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+  }
 }
 
 /* A imagem da câmera está atrás da página, e aparece em `.scan-view`. A sombra dela pinta de
@@ -3086,6 +3165,11 @@ body:has(dialog[open]) .shell-notices {
     inset: var(--space-sm) var(--space-sm) var(--line);
     height: auto;
     max-height: none;
+  }
+
+  .scan-zooms {
+    left: calc(100% + 8px);
+    max-height: 100%;
   }
 
   .scan-hint,
