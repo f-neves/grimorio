@@ -94,6 +94,8 @@ use std::path::{Path, PathBuf};
 /// página do aplicativo. Ela só é montada no PR que toca no aplicativo: quem sobe o teto
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 /// O `split-scan` foi de 291.403 a 306.909 com a tela do catálogo: o tamanho, o andamento e as falhas.
+/// Com o leitor ligado foi a 428.744, e a 445.297 com a proxy reconhecida: a pergunta, o motivo em cada edição e a marca que chega
+/// depois.
 const MAX_BYTES: [(&str, u64); 14] = [
     ("grimorio-web-chunk", 117_000),
     ("grimorio-web-split-data", 501_000),
@@ -105,7 +107,7 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("page-split-data", 498_000),
     ("page-split-deck", 362_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 438_000),
+    ("page-split-scan", 455_000),
     ("page-split-viewer", 39_000),
     ("page", 873_000),
     ("store-worker", 2_157_000),
@@ -125,7 +127,8 @@ const MAX_BYTES: [(&str, u64); 14] = [
 /// pergunta "Trocar" que conta o que cabe: a conta do limite passa a ir também no `split-data`.
 /// E a 3.220.850 com o leitor da câmera ligado à tela: 428.744 no `split-scan`, com os pedidos da leva ao
 /// banco e o que o leitor conta. Só baixa quem abre a câmera.
-const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_828_000), ("page", 3_286_000)];
+/// E a 3.237.580 com a proxy reconhecida na câmera.
+const MAX_PAGES: [(&str, u64); 2] = [("grimorio-web", 2_828_000), ("page", 3_303_000)];
 
 /// O que a tela da coleção baixa ao abrir: o pedaço dela e os comuns que ele carrega. O arquivo
 /// sozinho engana: o que ele divide com outro pedaço vai para um comum, e a tela baixa o mesmo.

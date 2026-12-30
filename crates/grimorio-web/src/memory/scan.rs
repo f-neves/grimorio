@@ -4,6 +4,7 @@
 //! - `{"leu":1,"nome":"Raposa"}`: a carta 1 tem nome;
 //! - `{"leu":3,"desde":1}`: a câmera não ficou vazia desde a carta 1;
 //! - `{"leu":1,"decisao":{...}}`: a `Decision` dela;
+//! - `{"leu":1,"proxy":{...}}`: um sinal de proxy à parte da decisão, um `ProxyMark`;
 //! - `{"saiu":1}`: ela saiu da câmera;
 //! - `{"aviso":"TooFar"}`, `{"aviso":"TwoCards"}` ou `{"aviso":null}`: o que ajudaria a ler;
 //! - `{"parou":"Por quê."}`: o leitor parou sozinho.
@@ -55,7 +56,7 @@ use std::{
 use grimorio_core::{
     batch::{
         Batch, BatchAsk, BatchCard, BatchDefaults, BatchEntry, BatchId, BatchRead, BatchStarted,
-        BatchStep, BatchStore, Kept, LineSeen,
+        BatchStep, BatchStore, Kept, LineSeen, auto_after,
     },
     collection::{CollectionCard, CollectionCardId, LocationId},
     print_index::{PrintIndex, PrintIndexError, PrintIndexState, PrintIndexStep},
@@ -219,6 +220,10 @@ fn parse(text: &str) -> Option<ReaderEvent> {
         let from = number(from)?;
         return Some(ReaderEvent::Unbroken { reading, from });
     }
+    if let Some(mark) = event.get("proxy") {
+        let mark = from_value(mark.clone()).ok()?;
+        return Some(ReaderEvent::Proxy { reading, mark });
+    }
     let decision: Decision = from_value(event.get("decisao")?.clone()).ok()?;
     remember(&decision);
     let decision = Box::new(decision);
@@ -232,7 +237,7 @@ fn number(value: &Value) -> Option<u32> {
 /// O índice de verdade tem tudo o que o leitor diz; o daqui, só o que já passou.
 fn remember(decision: &Decision) {
     let told = match &decision.outcome {
-        Outcome::Enter(print) => vec![(**print).clone()],
+        Outcome::Enter(print) | Outcome::AskProxy(print) => vec![(**print).clone()],
         Outcome::AskPrint { prints, .. } => prints.clone(),
         Outcome::AskFinish { prints } => prints.to_vec(),
         _ => return,
@@ -661,10 +666,7 @@ fn keep(id: &BatchId, ask: BatchAsk) -> Result<Kept, StoreError> {
     if has_none && ask.copies > 0 && is_lost(place) {
         return Ok(Kept::PlaceLost);
     }
-    let auto = match &old {
-        Some(old) => old.auto.clone(),
-        None => ask.entry.clone().filter(|_| ask.is_auto),
-    };
+    let auto = auto_after(old.as_ref(), &ask);
     let has_written = old.as_ref().map_or(0, |old| old.copies) != ask.copies
         || ask.copies > 0 && old.as_ref().is_some_and(|old| old.entry != ask.entry);
     let card = BatchCard {

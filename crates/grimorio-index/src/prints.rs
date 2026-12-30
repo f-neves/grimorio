@@ -17,6 +17,24 @@ pub const PRINTS_FORMAT: u32 = 3;
 
 const SCHEMA: &str = include_str!("prints.sql");
 
+/// Quantas edições só têm carta de antes do rodapé moderno, pelo código impresso. É nelas que ele
+/// denuncia a proxy sem perguntar, e a conta do aparelho, em `PrintFile::open`, é a mesma. Se uma
+/// ganha carta nova com o código antigo, sai da lista, e as proxies dela passam a perguntar.
+pub fn old_sets(prints: &Path) -> Result<u32, IndexError> {
+    let conn = Connection::open(prints)?;
+    let count = conn.query_row(
+        "SELECT COUNT(*) FROM (
+           SELECT 1 FROM prints p WHERE p.kind <> 2
+           GROUP BY COALESCE(p.footer_set, p.set_id)
+           HAVING MIN(p.released_at) > 0
+              AND MAX(p.released_at) < 20140701
+              AND MAX(p.look & 7 IN (0, 4)) = 0)",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(count)
+}
+
 /// Coleções em que a carta pode trazer o rodapé de outra. Quando o número no Scryfall não diz
 /// de qual, a impressão conta como possível em todo rodapé da carta.
 ///
