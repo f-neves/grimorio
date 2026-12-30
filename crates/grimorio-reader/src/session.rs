@@ -16,6 +16,11 @@ use crate::watch::{Change, Look, View, Watcher, name_in, piece_in};
 /// e repetem mais o mesmo erro; a menor das 160 tem 717. O zoom digital aumenta os pontos sem aumentar
 /// o detalhe, e esta conta não o vê.
 const MIN_HEIGHT: f32 = 650.0;
+/// Daqui até [`MIN_HEIGHT`] a carta ainda entra sozinha, com uma prova a mais: [`CLEAN`] quadros. Entre
+/// 550 e 650 pontos, dois quadros da mesma carta já repetiram o mesmo erro de dois sinais.
+const NEAR_HEIGHT: f32 = 600.0;
+/// Quantos quadros têm de dar, cada um sozinho, a mesma resposta.
+const CLEAN: usize = 3;
 /// Quantas opções a pergunta traz, como no núcleo.
 const MOST: usize = 8;
 
@@ -60,6 +65,17 @@ pub(crate) fn maker_in(text: &str) -> Option<Maker> {
     }
     let is_legal = text.contains("wizards") || text.contains("coast");
     is_legal.then_some(Maker::Original)
+}
+
+/// Quanto vale o que se leu num quadro, pela altura da carta nele.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Weight {
+    /// Prova como sempre.
+    Good,
+    /// Prova só com [`CLEAN`] quadros iguais.
+    Near,
+    /// Só desmente.
+    Weak,
 }
 
 /// Um quadro lido.
@@ -156,6 +172,11 @@ pub struct Session {
     /// A mesma carta, com os quadros fracos valendo como os outros. Só dá a lista da pergunta, e só
     /// existe depois do primeiro deles.
     all: Option<CardReading>,
+    /// A mesma carta, com os quadros entre [`NEAR_HEIGHT`] e [`MIN_HEIGHT`] valendo como os bons. Só
+    /// existe depois do primeiro deles.
+    near: Option<CardReading>,
+    /// O que entraria com cada quadro sozinho.
+    clean: Vec<Vec<(String, String)>>,
     reading: u64,
     seq: u64,
     seen: Seen,
@@ -250,9 +271,14 @@ impl Session {
             ms: shot.at_ms,
             today,
         };
-        let small = shot.found && shot.height < MIN_HEIGHT;
+        let small = shot.found && shot.height < NEAR_HEIGHT;
         // Sem o contorno, a altura é palpite.
-        let is_weak = small || !shot.found;
+        let weight = match shot.height {
+            _ if !shot.found => Weight::Weak,
+            height if height < NEAR_HEIGHT => Weight::Weak,
+            height if height < MIN_HEIGHT => Weight::Near,
+            _ => Weight::Good,
+        };
         let is_same = matches!(change, Change::Same | Change::Unsure);
         let before = if is_same { self.twos } else { 0 };
         self.twos = if shot.has_two { before + 1 } else { 0 };
@@ -280,19 +306,21 @@ impl Session {
             }
             Change::Unsure => {
                 if !text.name.is_empty() || !text.footers.is_empty() {
-                    self.sum(&text, false, index);
+                    self.sum(&text, Weight::Good, index);
                     self.loose.push(text);
                 }
                 self.answer_late(now, index, limits)?
             }
             Change::New | Change::Back | Change::Again => {
                 self.open(shot.at_ms, index);
-                self.add(&text, is_weak, index);
+                self.add(&text, weight, index);
+                self.prove(&text, weight, now, index, limits)?;
                 Some(self.answer(now, index, limits)?)
             }
             Change::Same => {
                 self.loose.clear();
-                self.add(&text, is_weak, index);
+                self.add(&text, weight, index);
+                self.prove(&text, weight, now, index, limits)?;
                 Some(self.answer(now, index, limits)?)
             }
         };
@@ -363,13 +391,15 @@ impl Session {
         limits: &Limits,
     ) -> Result<Decision, StoreError> {
         let mut decision = self.card.decide(now, index, limits, &[])?;
-        let is_proved = matches!(
-            decision.outcome,
-            Outcome::Enter(_)
-                | Outcome::EnterCard(_)
-                | Outcome::AskFinish { .. }
-                | Outcome::AskProxy(_)
-        );
+        let mut is_proved = !proved(&decision.outcome).is_empty();
+        if let Some(near) = self.near.as_ref().filter(|_| !is_proved) {
+            let own = near.decide(now, index, limits, &[])?;
+            let prints = proved(&own.outcome);
+            let same = self.clean.iter().filter(|clean| **clean == prints);
+            if !prints.is_empty() && same.count() >= CLEAN {
+                (decision, is_proved) = (own, true);
+            }
+        }
         if let Some(all) = self.all.as_ref().filter(|_| !is_proved) {
             let is_final = decision.is_final;
             decision = asked(all.decide(now, index, limits, &[])?, index)?;
@@ -388,7 +418,8 @@ impl Session {
     /// Começa outra leitura. O prazo só recomeça se a de antes teve resposta.
     fn open(&mut self, at_ms: u64, index: &dyn ScanIndex) {
         self.card = CardReading::default();
-        self.all = None;
+        (self.all, self.near) = (None, None);
+        self.clean.clear();
         self.reading += 1;
         self.before = vec![std::mem::take(&mut self.seen)];
         if self.is_answered || self.since.is_none() {
@@ -401,29 +432,63 @@ impl Session {
             self.before.push(seen);
             text.name.clear();
             if !text.footers.is_empty() {
-                self.sum(&text, false, index);
+                self.sum(&text, Weight::Good, index);
             }
         }
     }
 
-    /// Junta o quadro às leituras. O fraco só desmente.
-    fn sum(&mut self, text: &FrameText, is_weak: bool, index: &dyn ScanIndex) {
-        if is_weak && !text.only_denies {
+    /// Junta o quadro às leituras. O que não vale numa delas só a desmente.
+    fn sum(&mut self, text: &FrameText, weight: Weight, index: &dyn ScanIndex) {
+        if weight != Weight::Good && !text.only_denies {
             self.all.get_or_insert_with(|| self.card.clone());
         }
-        if let Some(all) = &mut self.all {
-            all.push(text, index);
+        if weight == Weight::Near && !text.only_denies {
+            self.near.get_or_insert_with(|| self.card.clone());
         }
-        let own = FrameText {
+        let own = |is_weak| FrameText {
             only_denies: text.only_denies || is_weak,
             ..text.clone()
         };
-        self.card.push(&own, index);
+        if let Some(all) = &mut self.all {
+            all.push(text, index);
+        }
+        if let Some(near) = &mut self.near {
+            near.push(&own(weight == Weight::Weak), index);
+        }
+        self.card.push(&own(weight != Weight::Good), index);
+    }
+
+    /// Guarda o que o quadro diria sozinho.
+    fn prove(
+        &mut self,
+        text: &FrameText,
+        weight: Weight,
+        now: Moment<'_>,
+        index: &dyn ScanIndex,
+        limits: &Limits,
+    ) -> Result<(), StoreError> {
+        if self.is_answered || weight == Weight::Weak || text.only_denies {
+            return Ok(());
+        }
+        let mut alone = CardReading::default();
+        // As regras pedem dois quadros: o mesmo, duas vezes, diz se ele traz a prova inteira.
+        for seq in 0..2 {
+            let text = FrameText {
+                seq,
+                ..text.clone()
+            };
+            alone.push(&text, index);
+        }
+        let prints = proved(&alone.decide(now, index, limits, &[])?.outcome);
+        if !prints.is_empty() {
+            self.clean.push(prints);
+        }
+        Ok(())
     }
 
     /// Soma o quadro. Se ele traz o rodapé da leitura de antes, ou o de um quadro sem dono, não se
     /// sabe de qual dos nomes esse rodapé é: o de antes entra como desmentido.
-    fn add(&mut self, text: &FrameText, is_weak: bool, index: &dyn ScanIndex) {
+    fn add(&mut self, text: &FrameText, weight: Weight, index: &dyn ScanIndex) {
         let is_its = |before: &mut Seen| before.has_foot_of(text);
         let denied: Vec<_> = self.before.extract_if(.., is_its).collect();
         for before in denied {
@@ -434,15 +499,27 @@ impl Session {
                 only_denies: true,
                 ..text.clone()
             };
-            self.sum(&denied, false, index);
+            self.sum(&denied, Weight::Good, index);
             self.seq += 1;
         }
         let text = FrameText {
             seq: self.seq,
             ..text.clone()
         };
-        self.sum(&text, is_weak, index);
+        self.sum(&text, weight, index);
         self.seen.add(&text);
+    }
+}
+
+/// As impressões da resposta que não precisa de mais prova, pela edição e pelo número, ou a carta no modo
+/// do nome. Vazio se ela não está provada.
+fn proved(outcome: &Outcome) -> Vec<(String, String)> {
+    let own = |print: &Print| (print.set.clone(), print.number.clone());
+    match outcome {
+        Outcome::Enter(print) | Outcome::AskProxy(print) => vec![own(print)],
+        Outcome::AskFinish { prints } => prints.iter().map(own).collect(),
+        Outcome::EnterCard(card) => vec![(String::new(), card.name.clone())],
+        _ => Vec::new(),
     }
 }
 

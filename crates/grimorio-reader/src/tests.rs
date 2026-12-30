@@ -1354,7 +1354,7 @@ fn another_footer_in_sight_proves_nothing() {
 fn a_small_card_never_enters_alone() {
     let big = |foot: &str| shot("Quiet Harbor", foot);
     let small = |foot: &str| Shot {
-        height: 640.0,
+        height: 590.0,
         ..big(foot)
     };
     let lost = |foot: &str| Shot {
@@ -1393,6 +1393,37 @@ fn a_small_card_never_enters_alone() {
     assert_eq!(notes, [true, false, false]);
 }
 
+/// Entre 600 e 650 pontos: três quadros que digam o mesmo, cada um sozinho.
+#[test]
+fn a_card_a_bit_small_needs_three_frames_that_agree() {
+    let big = |foot: &str| shot("Quiet Harbor", foot);
+    let near = |foot: &str| Shot {
+        height: 620.0,
+        ..big(foot)
+    };
+    let last = |shots: &[Shot]| entries(shots).pop().flatten();
+    let soa = Some("soa 72");
+    assert_eq!(entries(&[near(SOA), near(SOA)]), [const { None }; 2]);
+    assert_eq!(last(&[near(SOA), near(SOA), near(SOA)]).as_deref(), soa);
+    // O bom conta entre os três, e dois bons bastam como sempre.
+    assert_eq!(last(&[near(SOA), big(SOA)]), None);
+    assert_eq!(last(&[near(SOA), big(SOA), near(SOA)]).as_deref(), soa);
+    assert_eq!(last(&[near(SOA), big(SOA), big(SOA)]).as_deref(), soa);
+    // O pequeno demais não conta, e o que diz outra coisa desmente.
+    let small = Shot {
+        height: 590.0,
+        ..big(SOA)
+    };
+    assert_eq!(last(&[near(SOA), near(SOA), small]), None);
+    assert_eq!(last(&[near(NEO), near(SOA), near(SOA), near(SOA)]), None);
+    assert_eq!(last(&[near(NEO), big(SOA), big(SOA)]), None);
+    // Metade do rodapé num quadro e metade no outro não são três quadros iguais.
+    let halves = [near("0072 C"), near("SOA EN"), near("0072 C"), near(SOA)];
+    assert_eq!(last(&halves), None);
+    let steps = steps_of(&mut Session::default(), &[near(SOA)]);
+    assert!(!steps[0].small);
+}
+
 /// A "Quiet Harbor" antiga, em que o rodapé moderno denuncia a proxy.
 fn with_old() -> Fake {
     let mut index = fake();
@@ -1417,7 +1448,7 @@ fn weak_frames_never_mark_a_proxy() {
     let modern = "195/215 C\nOLD EN";
     let strong = |foot: &str| shot("Quiet Harbor", foot);
     let weak = |foot: &str| Shot {
-        height: 640.0,
+        height: 590.0,
         ..strong(foot)
     };
     let last = |shots: &[Shot]| {

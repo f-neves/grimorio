@@ -483,7 +483,7 @@ O leitor da câmera: recebe um quadro, acha a carta, lê o nome e o rodapé em t
   - `change`, o que o quadro é para a carta que estava lá. O primeiro quadro de uma carta nova ainda pode sair com o número da anterior e sem decisão;
   - `unbroken_from`, a primeira leitura desde que a câmera ficou vazia;
   - `crowded`, sinal de duas cartas em dois quadros seguidos. A falta dele não quer dizer que há uma só;
-  - `small`, a carta tem menos de 650 pontos de altura, e o quadro só desmente;
+  - `small`, a carta tem menos de 600 pontos de altura, e o quadro só desmente. De 600 a 650 ela entra com três quadros que digam o mesmo, cada um sozinho; de 650 para cima, como sempre;
   - `proxy`, o que a linha da direita já disse;
   - `decision`, a das regras. `None` se o quadro não é da soma e o prazo não passou.
 - `answer_late(agora, índice, limites)`: quem chama repete quando o prazo passa, mesmo sem quadro novo, até a resposta ser `is_final`.
