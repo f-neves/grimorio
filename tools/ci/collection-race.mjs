@@ -2,6 +2,7 @@
 // por aqui: as gravações passam por `gate`, que diz quando cada uma vai e como volta.
 //
 // node tools/ci/collection-race.mjs <dist> [sementes ou pedaços do nome de um caso]
+// node tools/ci/collection-race.mjs <dist> parte=<nome>    só os grupos dela (collection-parts.mjs)
 //
 // Primeiro um roteiro por caso, e depois sequências sorteadas de toques. A cada passo a conta é a
 // do banco: cada linha, com o local e o número. A semente repete um sorteio, sem os roteiros, e o
@@ -11,9 +12,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { errorIn, openTab, sleep, withChrome } from './chrome.mjs';
+import { DRAWS, groupsOf } from './collection-parts.mjs';
 
 const SCHEMA = new URL('../../crates/grimorio-store/tests/backup-antigo/esquema.sql', import.meta.url);
-const [dist = 'dist', ...chosen] = process.argv.slice(2);
+const [dist = 'dist', ...options] = process.argv.slice(2);
+const onlyPart = options.find((one) => one.startsWith('parte='))?.slice('parte='.length);
+const chosen = options.filter((one) => !one.startsWith('parte='));
 // No CI, sempre os mesmos sorteios: um achado novo não pode parar o PR de outro assunto.
 const wanted = chosen.filter((one) => Number.isNaN(Number(one)));
 const seeds = chosen.length ? chosen.filter((one) => !wanted.includes(one)).map(Number) : [22, 104, 105, 205];
@@ -5398,14 +5402,30 @@ const importing = {
   },
 };
 
+const GROUPS = [
+  ['casos', CARDS, cases],
+  ['outros', MORE, later],
+  ['banco', LAST, last],
+  ['editar', EDITED, editing],
+  ['escrita', TYPED, typing],
+  ['locais', SHELVED, shelving],
+  ['adicionar', ADDED, addingCards],
+  ['exportar', EXPORTED, exporting],
+  ['importar', BROUGHT, importing],
+];
+const inPart = onlyPart === undefined ? null : groupsOf(onlyPart, GROUPS.map(([group]) => group));
+let ran = 0;
+
 try {
-  for (const [group, cards, proofs] of [['casos', CARDS, cases], ['outros', MORE, later], ['banco', LAST, last], ['editar', EDITED, editing], ['escrita', TYPED, typing], ['locais', SHELVED, shelving], ['adicionar', ADDED, addingCards], ['exportar', EXPORTED, exporting], ['importar', BROUGHT, importing]]) {
+  for (const [group, cards, proofs] of GROUPS) {
+    if (inPart && !inPart.includes(group)) continue;
     const mine = Object.entries(proofs).filter(([name]) => !chosen.length || wanted.some((part) => name.includes(part)));
     if (mine.length) await withChrome(dist, async (browser, origin) => {
       const t = await enter(browser, origin, backup(group, cards));
       await t.place('Caixa A');
       for (const [name, prove] of mine) {
         try {
+          ran += 1;
           await prove(t);
           console.log(`passou ${name}`);
         } catch (error) {
@@ -5418,7 +5438,8 @@ try {
       }
     });
   }
-  for (const seed of failures.length ? [] : seeds) {
+  for (const seed of failures.length || (inPart && !inPart.includes(DRAWS)) ? [] : seeds) {
+    ran += 1;
     await withChrome(dist, async (browser, origin) => {
       const t = await enter(browser, origin, backup(`sorteio-${seed}`, DRAWN));
       await t.place('Caixa A');
@@ -5429,6 +5450,7 @@ try {
       }
     });
   }
+  console.log(`${ran} casos e sorteios`);
   if (failures.length) throw new Error(`${failures.length} casos`);
   if (errors.length) throw new Error(`erros no console: ${errors.join('; ')}`);
 } catch (error) {

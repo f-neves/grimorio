@@ -49,6 +49,15 @@ pub fn set_eye(eye: Box<dyn Eye>) {
     *EYE.lock().unwrap_or_else(PoisonError::into_inner) = Some(eye);
 }
 
+/// Se há quem leia agora.
+fn is_free() -> bool {
+    let work = || {
+        let eye = EYE.lock().unwrap_or_else(PoisonError::into_inner);
+        eye.as_ref().is_some_and(|eye| eye.is_free())
+    };
+    catch_unwind(work).unwrap_or(false)
+}
+
 /// Quantos números acompanham o quadro: largura, altura, graus, a linha e o passo de cada plano, e os
 /// microssegundos que a cópia já levou no Kotlin.
 const SIZES: usize = 10;
@@ -103,6 +112,19 @@ fn copied(
         copying: frame.copying + start.elapsed(),
         ..frame
     }))
+}
+
+/// `FrameLink.isFree`, do Kotlin: com o leitor ocupado, o quadro nem se copia lá.
+#[expect(
+    unsafe_code,
+    reason = "o Java acha a função pelo nome, e só este nome a exporta"
+)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_neves_grimorio_dev_FrameLink_isFree(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) -> jboolean {
+    if is_free() { JNI_TRUE } else { JNI_FALSE }
 }
 
 /// `FrameLink.push`, do Kotlin. `true` se o quadro foi aceito. Nenhum erro daqui vira exceção lá.
@@ -193,6 +215,7 @@ mod tests {
         let frame = || Ok::<_, ()>(Some(RawFrame::default()));
         let count = |fake: &Fake| fake.seen.lock().map(|seen| seen.len()).ok();
         assert_eq!(hand(frame), Ok(false), "ninguém ouve");
+        assert!(!is_free());
 
         let fake = Arc::new(Fake::default());
         set_eye(Box::new(Shared(Arc::clone(&fake))));
@@ -202,8 +225,10 @@ mod tests {
             frame()
         });
         assert_eq!((got, is_copied), (Ok(false), false), "ocupado não copia");
+        assert!(!is_free());
 
         fake.is_free.store(true, Ordering::Relaxed);
+        assert!(is_free());
         assert_eq!(hand(frame), Ok(true));
         assert_eq!(hand(|| Ok::<_, ()>(None)), Ok(false), "quadro que não bate");
         assert_eq!(hand(|| Err(7)), Err(7));

@@ -11,7 +11,7 @@ use crate::{
     shell::ScreenHeader,
 };
 
-/// O endereço da tela. Não está no menu enquanto não houver leitor de verdade.
+/// O endereço da tela. Só está no menu de quem tem leitor.
 pub(crate) const PATH: &str = "/camera";
 
 /// A leva, que não acaba quando a pessoa sai da tela: o que faltou gravar continua lá.

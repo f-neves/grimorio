@@ -11,6 +11,8 @@ pub mod heard;
 mod lens;
 pub mod opening;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod shelf;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod sight;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod stay;
@@ -27,12 +29,12 @@ mod shell {
     use grimorio_core::storage::StoreError;
     use grimorio_store::{BackupFolder, CardFolder, PrintFolder, Store};
     use tauri::async_runtime::spawn;
-    use tauri::ipc::{Channel, Invoke, InvokeBody};
+    use tauri::ipc::{Channel, Invoke, InvokeBody, InvokeMessage, InvokeResolver};
     use tauri::plugin::mobile::PluginInvokeError;
     use tauri::plugin::{self, PluginApi, PluginHandle, TauriPlugin};
     use tauri::{AppHandle, Manager, Wry};
 
-    use crate::bank::{Bank, open_file};
+    use crate::bank::{Bank, open_file, open_rehearsal};
     use crate::lens;
     use crate::stay::is_home;
 
@@ -74,6 +76,10 @@ mod shell {
         is_busy: AtomicBool,
     }
 
+    /// Quem guarda a leva da câmera enquanto ela é só um ensaio. A página o chama por um comando à
+    /// parte: nenhum pedido dela tem como chegar ao banco de verdade.
+    struct Rehearsal(Bank);
+
     fn save() -> TauriPlugin<Wry> {
         plugin::Builder::new("save")
             .setup(|app, api| {
@@ -101,6 +107,11 @@ mod shell {
             answer,
         ));
         app.manage(Arc::clone(&bank));
+        app.manage(Rehearsal(Bank::start(
+            open_rehearsal,
+            Store::forget_page,
+            answer,
+        )));
         // O Kotlin espera a volta da chamada, e com ela a fila.
         let ending: Channel = Channel::new(move |_| {
             bank.settle(SETTLE);
@@ -123,16 +134,10 @@ mod shell {
         let bank = message.webview_ref().state::<Arc<Bank>>();
         match message.command() {
             "store_open" => bank.open(move |status| resolver.resolve(status)),
-            "store_call" => {
-                let call = match message.payload() {
-                    InvokeBody::Json(args) => args.get("call").and_then(|call| call.as_str()),
-                    InvokeBody::Raw(_) => None,
-                };
-                let call = call.unwrap_or_default().to_owned();
-                bank.call(call, move |answer| match answer {
-                    Ok(answer) => resolver.resolve(answer),
-                    Err(error) => resolver.reject(error),
-                });
+            "store_call" => ask(&bank, &message, resolver),
+            "rehearsal_call" => {
+                let Rehearsal(bank) = &*message.webview_ref().state::<Rehearsal>();
+                ask(bank, &message, resolver);
             }
             "save_file" => {
                 let InvokeBody::Json(args) = message.payload() else {
@@ -161,6 +166,19 @@ mod shell {
             _ => return false,
         }
         true
+    }
+
+    /// Leva a um banco o pedido em texto da página.
+    fn ask(bank: &Bank, message: &InvokeMessage<Wry>, resolver: InvokeResolver<Wry>) {
+        let call = match message.payload() {
+            InvokeBody::Json(args) => args.get("call").and_then(|call| call.as_str()),
+            InvokeBody::Raw(_) => None,
+        };
+        let call = call.unwrap_or_default().to_owned();
+        bank.call(call, move |answer| match answer {
+            Ok(answer) => resolver.resolve(answer),
+            Err(error) => resolver.reject(error),
+        });
     }
 
     /// A frase do lado em Kotlin. O resto é erro da ligação, que não é texto para a tela.

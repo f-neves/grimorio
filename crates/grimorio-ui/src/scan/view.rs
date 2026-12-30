@@ -17,7 +17,7 @@ use super::{
     Area, CardReader, CardState, Defaults, Entered, KeptBatch, Out, Question, ReaderEvent,
     ReaderHint, ReaderStatus, ScanStores, StatusReply,
     batch::{Batch, ENGLISH, Entry, Mark, Stuck, Unsaved, bank},
-    catalog::{catalog, follow_catalog, missing},
+    catalog::{catalog, clock_note, follow_catalog, missing},
     list::list,
     question::{Wide, question, shown},
     screen::SharedBatch,
@@ -1322,8 +1322,8 @@ fn reading(desk: Desk) -> AnyView {
                 return "Não sei se gravei o que vale para esta leva. Relendo…".to_owned();
             }
             let text = stopped.get();
-            return text
-                .unwrap_or_else(|| "Pausada. Nada é lido até você tocar em Iniciar.".to_owned());
+            let paused = "Pausada. Nada é lido até você tocar em Iniciar.";
+            return text.unwrap_or_else(|| clock_note(desk).unwrap_or(paused).to_owned());
         }
         // Com uma pergunta embaixo, é aqui que se vê o que a câmera lê.
         let batch = batch.read();

@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.graphics.Color
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -17,7 +18,6 @@ import android.util.Size
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
-import androidx.activity.result.ActivityResult
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -34,8 +34,10 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.Observer
 import app.tauri.PermissionState
-import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.Permission
@@ -46,9 +48,7 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import app.tauri.plugin.PluginManager
-import java.io.File
 import java.util.concurrent.Executors
-import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 
 /** O lugar da câmera na página, em px dela, contado do canto do WebView. */
@@ -68,11 +68,6 @@ class CameraArgs {
   lateinit var stopped: Channel
 }
 
-@InvokeArg
-class PickArgs {
-  lateinit var to: String
-}
-
 /**
  * A câmera, atrás da página, e os quadros para o leitor. Nenhuma imagem sai do processo: o quadro vai
  * ao Rust pela memória e é largado em seguida.
@@ -87,6 +82,9 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
   private var uses: Pair<Preview, ImageAnalysis>? = null
   private var stopped: Channel? = null
 
+  /** O estado da câmera aberta, e quem o ouve. */
+  private var watched: Pair<LiveData<CameraState>, Observer<CameraState>>? = null
+
   /** Cresce a cada abertura e a cada fechamento: a resposta atrasada de uma não mexe na seguinte. */
   private var turn = 0
   private val frames = Executors.newSingleThreadExecutor()
@@ -94,8 +92,21 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
   /** A atividade de agora: a que criou o plugin pode ter sido refeita. */
   private val screen get() = PluginManager.activity as AppCompatActivity
 
+  /** De um lado deitado para o outro, a página não muda de tamanho e não diz nada. */
+  private val turns = object : DisplayManager.DisplayListener {
+    override fun onDisplayChanged(display: Int) = aim()
+    override fun onDisplayAdded(display: Int) = Unit
+    override fun onDisplayRemoved(display: Int) = Unit
+  }
+  private val displays get() = screen.getSystemService(DisplayManager::class.java)
+
   override fun load(webView: WebView) {
     this.webView = webView
+  }
+
+  /** Fora da frente nada se lê, nem na volta: a pessoa começa de novo. Vale também enquanto a câmera abre. */
+  override fun onStop(activity: AppCompatActivity) {
+    if (preview != null) stop("Parei porque você saiu desta tela.")
   }
 
   @Command
@@ -150,6 +161,8 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
       close()
       val status = status()
       if (status != READY) return@runOnUiThread invoke.resolveObject(status)
+      // O pedido chegou depois de a pessoa sair.
+      if (!screen.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@runOnUiThread invoke.resolveObject(BUSY)
       stopped = args.stopped
       show(args.area)
       connect(invoke)
@@ -199,14 +212,17 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     val area = invoke.parseArgs(AreaArgs::class.java)
     screen.runOnUiThread {
       preview?.layoutParams = place(area)
-      // A atividade não se refaz ao girar: sem isto, o leitor receberia a carta deitada.
-      preview?.display?.rotation?.let { side ->
-        uses?.run {
-          first.targetRotation = side
-          second.targetRotation = side
-        }
-      }
+      aim()
       invoke.resolve()
+    }
+  }
+
+  /** A atividade não se refaz ao girar: sem isto, o leitor receberia a carta deitada. */
+  private fun aim() {
+    val side = preview?.display?.rotation ?: return
+    uses?.run {
+      first.targetRotation = side
+      second.targetRotation = side
     }
   }
 
@@ -215,32 +231,6 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     screen.runOnUiThread {
       close()
       invoke.resolve()
-    }
-  }
-
-  /**
-   * A pessoa escolhe um arquivo, e ele é copiado para `to`. Responde `false` se ela desistiu. Só a
-   * tela de medida usa, enquanto o aplicativo não baixa o índice sozinho.
-   */
-  @Command
-  fun pick(invoke: Invoke) {
-    val chooser = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-    startActivityForResult(invoke, chooser, "picked")
-  }
-
-  @ActivityCallback
-  fun picked(invoke: Invoke, result: ActivityResult) {
-    val file = result.data?.data ?: return invoke.resolveObject(false)
-    val to = File(invoke.parseArgs(PickArgs::class.java).to)
-    thread {
-      try {
-        val from = checkNotNull(screen.contentResolver.openInputStream(file))
-        from.use { input -> to.outputStream().use(input::copyTo) }
-        invoke.resolveObject(true)
-      } catch (error: Exception) {
-        to.delete()
-        invoke.reject("Não deu para copiar o arquivo.")
-      }
     }
   }
 
@@ -266,6 +256,7 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     holder.addView(view, 0, place(area))
     page.setBackgroundColor(Color.TRANSPARENT)
     preview = view
+    displays.registerDisplayListener(turns, null)
   }
 
   private fun place(area: AreaArgs): FrameLayout.LayoutParams {
@@ -282,6 +273,7 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     stopped = null
     val view = preview ?: return
     preview = null
+    displays.unregisterDisplayListener(turns)
     // O quadro opaco da página pode chegar depois deste pedido: antes dele, veria-se um buraco.
     view.postDelayed({
       if (preview == null) webView?.setBackgroundColor(ContextCompat.getColor(screen, R.color.background))
@@ -292,6 +284,8 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
   /** Solta a câmera, e deixa o lugar dela na página. */
   private fun release() {
     turn++
+    watched?.run { first.removeObserver(second) }
+    watched = null
     provider?.unbindAll()
     provider = null
     uses = null
@@ -320,21 +314,30 @@ class CameraPlugin(activity: Activity) : Plugin(activity) {
     uses = Pair(shown, read)
     val camera = provider.bindToLifecycle(screen, CameraSelector.DEFAULT_BACK_CAMERA, shown, read)
     camera.cameraControl.setZoomRatio(startZoom(camera).toFloat())
-    camera.cameraInfo.cameraState.observe(screen) { state ->
-      if (own == turn) state.error?.let(::trouble)
-    }
+    val state = camera.cameraInfo.cameraState
+    val observer = Observer<CameraState> { now -> if (own == turn) now.error?.let(::trouble) }
+    state.observe(screen, observer)
+    watched = Pair(state, observer)
+    // O aparelho pode ter girado enquanto ela abria.
+    aim()
     return READY
   }
 
   /** O que se resolve sozinho não conta. O resto fecha a câmera, e a página diz. */
   private fun trouble(error: CameraState.StateError) {
-    if (error.type == CameraState.ErrorType.RECOVERABLE && error.code != CameraState.ERROR_CAMERA_IN_USE) return
+    val isTaken = error.code == CameraState.ERROR_CAMERA_IN_USE || error.code == CameraState.ERROR_MAX_CAMERAS_IN_USE
+    if (error.type == CameraState.ErrorType.RECOVERABLE && !isTaken) return
     val why = when (error.code) {
       CameraState.ERROR_CAMERA_IN_USE, CameraState.ERROR_MAX_CAMERAS_IN_USE -> "Outro aplicativo está usando a câmera."
       CameraState.ERROR_CAMERA_DISABLED -> "O Android bloqueou o uso da câmera."
       CameraState.ERROR_DO_NOT_DISTURB_MODE_ENABLED -> "O modo Não perturbe está bloqueando a câmera."
       else -> "A câmera parou."
     }
+    stop(why)
+  }
+
+  /** Fecha sem a página pedir, e diz por quê. */
+  private fun stop(why: String) {
     val listener = stopped
     close()
     listener?.send(JSObject().put("why", why))
