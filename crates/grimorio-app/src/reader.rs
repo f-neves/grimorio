@@ -5,16 +5,18 @@
 //! conhece o banco de verdade.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::pin::Pin;
 use std::rc::Rc;
 
-use grimorio_app::heard::{Count, Heard, Hint, InOrder};
+use grimorio_app::heard::{self, Count, Heard, Hint, InOrder};
 use grimorio_calls::{Remote, Transport};
-use grimorio_core::scan::{Limits, Print};
+use grimorio_core::scan::{Limits, Outcome, Print};
 use grimorio_core::storage::{Reply, StoreError};
 use grimorio_scryfall::PrintKeeper;
 use grimorio_ui::{
-    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, ScanStores, StatusReply,
+    Area, CardReader, LoadCards, ReaderEvent, ReaderHint, ReaderStatus, Reread, ScanStores,
+    StatusReply,
 };
 use js_sys::{JSON, Reflect};
 use leptos::wasm_split::SplitLoaderError;
@@ -80,6 +82,10 @@ struct Inner {
     channel: Cell<Option<u32>>,
     area: Cell<Area>,
     count: Cell<Count>,
+    /// A impressão que saiu de cada leitura, pela edição e o número: a que se recusa no "ler de novo".
+    prints: RefCell<BTreeMap<u32, (String, String)>>,
+    /// As recusadas: o que ainda estava a caminho delas não se ouve.
+    dropped: RefCell<BTreeSet<u32>>,
     /// Parou sozinho. A casca já largou esta abertura, e o "Iniciar" precisa de outra.
     has_stopped: Cell<bool>,
 }
@@ -108,6 +114,12 @@ struct Opening {
 #[derive(Serialize)]
 struct Start {
     limits: Limits,
+}
+
+#[derive(Serialize)]
+struct Refusal {
+    reading: u32,
+    refused: Option<(String, String)>,
 }
 
 #[derive(Serialize)]
@@ -154,10 +166,19 @@ impl Reader {
                 reading: number(reading),
                 from: number(from),
             },
-            Heard::Decision { reading, decision } => ReaderEvent::Decision {
-                reading: number(reading),
-                decision,
-            },
+            Heard::Decision { reading, decision } => {
+                let reading = number(reading);
+                let print = match &decision.outcome {
+                    Outcome::Enter(print) | Outcome::AskProxy(print) => Some(&**print),
+                    Outcome::AskFinish { prints } => Some(&prints[0]),
+                    _ => None,
+                };
+                if let Some(print) = print {
+                    let print = (print.set.clone(), print.number.clone());
+                    self.0.prints.borrow_mut().insert(reading, print);
+                }
+                ReaderEvent::Decision { reading, decision }
+            }
             Heard::Gone { reading } => ReaderEvent::Gone {
                 reading: number(reading),
             },
@@ -171,6 +192,17 @@ impl Reader {
                 mark,
             },
         };
+        let own = match event {
+            ReaderEvent::Name { reading, .. }
+            | ReaderEvent::Unbroken { reading, .. }
+            | ReaderEvent::Decision { reading, .. }
+            | ReaderEvent::Proxy { reading, .. }
+            | ReaderEvent::Gone { reading } => Some(reading),
+            _ => None,
+        };
+        if own.is_some_and(|own| self.0.dropped.borrow().contains(&own)) {
+            return;
+        }
         self.tell(event);
     }
 
@@ -264,6 +296,8 @@ impl CardReader for Reader {
 
     fn open(&self, area: Area) -> StatusReply {
         self.0.count.take();
+        self.0.prints.take();
+        self.0.dropped.take();
         let opened = self.begin(area);
         // Se outra tomou o lugar desta, a tela já não espera por ela.
         Box::pin(async move { opened.await.unwrap_or(ReaderStatus::Busy) })
@@ -306,6 +340,20 @@ impl CardReader for Reader {
                 reader.stop(why.to_owned());
             }
         });
+    }
+
+    fn reread(&self, reading: u32) -> Reply<Reread> {
+        self.0.dropped.borrow_mut().insert(reading);
+        let refusal = Refusal {
+            // A de uma abertura que parou já não se guarda, mas a impressão dela se recusa.
+            reading: self.0.count.get().own(reading).unwrap_or_default(),
+            refused: self.0.prints.borrow().get(&reading).cloned(),
+        };
+        let answer = invoke("camera_reread", &args(&refusal));
+        Box::pin(async move {
+            let heard::Reread { is_here, report } = read(&answer.await?)?;
+            Ok(Reread { is_here, report })
+        })
     }
 
     fn pause(&self) {

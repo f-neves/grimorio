@@ -1897,6 +1897,86 @@ fn the_last_word_comes_once() {
 }
 
 #[test]
+fn a_refused_card_starts_from_nothing_and_never_enters_again() {
+    let harbor = || shot("Quiet Harbor", SOA);
+    let mut session = Session::default();
+    let mut teller = Teller::default();
+    let first = steps_of(&mut session, &[harbor(), harbor()]);
+    assert_eq!(
+        tell(&mut teller, first),
+        ["1 desde 1", "1 nome Quiet Harbor", "1 entra soa 72"]
+    );
+    session.refuse("soa".to_owned(), "72".to_owned());
+    session.forget();
+    teller.forget();
+    // Um quadro só não prova: os dois de antes já não contam.
+    let again = steps_of(&mut session, &[harbor()]);
+    assert_eq!((again[0].reading, again[0].change), (2, Change::New));
+    assert_eq!(
+        tell(&mut teller, again),
+        ["2 desde 2", "2 nome Quiet Harbor"]
+    );
+    let again = steps_of(&mut session, &[harbor(), harbor()]);
+    assert_eq!(tell(&mut teller, again), ["2 pergunta soa 72 neo 123"]);
+    // Sair por um instante não a deixa entrar.
+    let gone = || Shot::default();
+    let back = steps_of(&mut session, &[gone(), gone(), harbor(), harbor()]);
+    let heard = tell(&mut teller, back);
+    assert_eq!(
+        heard.last().map(|own| &**own),
+        Some("3 pergunta soa 72 neo 123")
+    );
+}
+
+#[test]
+fn another_card_after_a_refused_one_enters_as_always() {
+    let mut session = Session::default();
+    steps_of(
+        &mut session,
+        &[shot("Quiet Harbor", SOA), shot("Quiet Harbor", SOA)],
+    );
+    session.refuse("soa".to_owned(), "72".to_owned());
+    session.forget();
+    let hammer = || shot("War Hammer", BOTH);
+    let steps = steps_of(&mut session, &[hammer(), hammer()]);
+    let own = |step: &Step| step.decision.as_ref().and_then(|own| entry(&own.outcome));
+    assert_eq!(
+        steps.iter().map(own).collect::<Vec<_>>(),
+        [None, Some("neo 50".to_owned())]
+    );
+}
+
+#[test]
+fn the_reading_after_a_refused_one_still_knows_the_card_before_it() {
+    let mut session = Session::default();
+    let keeper = || shot("Lantern Keeper", "U 0071\nSOA EN");
+    let hammer = || shot("War Hammer", BOTH);
+    let steps = steps_of(&mut session, &[keeper(), hammer(), hammer()]);
+    assert_eq!(steps[2].reading, 2);
+    session.forget();
+    let steps = steps_of(&mut session, &[keeper()]);
+    assert_eq!((steps[0].reading, steps[0].unbroken_from), (3, 1));
+}
+
+#[test]
+fn nothing_of_the_refused_reading_is_told_later() {
+    let mut session = Session::default();
+    let mut teller = Teller::default();
+    let steps = steps_of(&mut session, &vec![shot("Lantern Keeper", ""); 2]);
+    tell(&mut teller, steps);
+    assert!(session.is_here());
+    session.forget();
+    teller.forget();
+    assert!(!session.is_here());
+    let steps = steps_of(&mut session, &[Shot::default(), Shot::default()]);
+    assert_eq!(tell(&mut teller, steps), Vec::<String>::new());
+    let rest = teller
+        .leave(&fake())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(told(rest), Vec::<String>::new());
+}
+
+#[test]
 fn a_written_proxy_waits_for_the_last_word() {
     let own = shot("Quiet Harbor", "0072 C\nSOA EN");
     let steps = steps_of(&mut Session::default(), &vec![own; 3]);

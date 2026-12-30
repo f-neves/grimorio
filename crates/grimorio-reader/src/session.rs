@@ -176,9 +176,55 @@ pub struct Session {
     is_original: bool,
     /// O último quadro é desta leitura, e a linha da direita dele ainda não veio.
     is_open: bool,
+    /// As impressões que a pessoa recusou, pela edição e o número do Scryfall.
+    refused: Vec<(String, String)>,
 }
 
 impl Session {
+    /// Há carta na câmera, até onde se sabe.
+    #[must_use]
+    pub const fn is_here(&self) -> bool {
+        self.watcher.is_here()
+    }
+
+    /// A última leitura que [`Self::push`] abriu.
+    #[must_use]
+    pub const fn reading(&self) -> u64 {
+        self.reading
+    }
+
+    /// Esquece tudo da leitura de agora. A carta que ainda está na câmera abre outra no próximo quadro.
+    pub fn forget(&mut self) {
+        let mut watcher = std::mem::take(&mut self.watcher);
+        watcher.forget();
+        *self = Self {
+            watcher,
+            reading: self.reading,
+            seq: self.seq,
+            refused: std::mem::take(&mut self.refused),
+            ..Self::default()
+        };
+    }
+
+    /// Daqui em diante esta impressão não entra sozinha: se sair, é pergunta. Vale para toda leitura, e
+    /// não só para a seguinte: a mesma carta pode sair da câmera por um instante, ou ser mal lida no
+    /// meio, e abrir mais de uma.
+    pub fn refuse(&mut self, set: String, number: String) {
+        self.refused.push((set, number));
+    }
+
+    fn is_refused(&self, outcome: &Outcome) -> bool {
+        let is_one = |print: &Print| {
+            let mut refused = self.refused.iter();
+            refused.any(|(set, number)| *set == print.set && *number == print.number)
+        };
+        match outcome {
+            Outcome::Enter(print) | Outcome::AskProxy(print) => is_one(print),
+            Outcome::AskFinish { prints } => prints.iter().any(is_one),
+            _ => false,
+        }
+    }
+
     pub fn push(
         &mut self,
         shot: Shot,
@@ -328,6 +374,9 @@ impl Session {
             let is_final = decision.is_final;
             decision = asked(all.decide(now, index, limits, &[])?, index)?;
             decision.is_final = is_final;
+        }
+        if self.is_refused(&decision.outcome) {
+            decision = asked(decision, index)?;
         }
         // O prazo faz perguntar. O que ia entrar segue as regras do núcleo.
         let is_entry = matches!(decision.outcome, Outcome::Enter(_) | Outcome::EnterCard(_));

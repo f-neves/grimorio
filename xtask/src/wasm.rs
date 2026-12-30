@@ -97,7 +97,7 @@ use std::path::{Path, PathBuf};
 /// do site confere o dela com `gh workflow run app.yml --ref <ramo>`.
 /// O `split-scan` foi de 291.403 a 306.909 com a tela do catálogo: o tamanho, o andamento e as falhas.
 /// Com o leitor ligado foi a 428.744, e a 445.297 com a proxy reconhecida: a pergunta, o motivo em cada edição e a marca que chega
-/// depois.
+/// depois. Com o "ler de novo", a 455.139.
 const MAX_BYTES: [(&str, u64); 14] = [
     ("grimorio-web-chunk", 117_000),
     ("grimorio-web-split-data", 501_000),
@@ -109,7 +109,7 @@ const MAX_BYTES: [(&str, u64); 14] = [
     ("page-split-data", 498_000),
     ("page-split-deck", 362_000),
     ("page-split-edit", 245_000),
-    ("page-split-scan", 455_000),
+    ("page-split-scan", 465_000),
     ("page-split-viewer", 39_000),
     ("page", 873_000),
     ("store-worker", 2_157_000),
