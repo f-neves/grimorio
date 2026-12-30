@@ -94,6 +94,12 @@ struct Place {
 }
 
 #[derive(Serialize)]
+struct Touch {
+    left: f64,
+    top: f64,
+}
+
+#[derive(Serialize)]
 struct Opening {
     area: Place,
     heard: String,
@@ -160,8 +166,10 @@ impl Reader {
                 Hint::TwoCards => ReaderHint::TwoCards,
             })),
             Heard::Stopped(why) => return self.stop(why),
-            // A marca de proxy ainda não tem lugar na tela.
-            Heard::Proxy { .. } => return,
+            Heard::Proxy { reading, mark } => ReaderEvent::Proxy {
+                reading: number(reading),
+                mark,
+            },
         };
         self.tell(event);
     }
@@ -264,6 +272,10 @@ impl CardReader for Reader {
     fn set_area(&self, area: Area) {
         self.0.area.set(area);
         order("camera_area", &args(&place(area)));
+    }
+
+    fn focus(&self, [left, top]: [f64; 2]) {
+        order("camera_focus", &args(&Touch { left, top }));
     }
 
     fn start(&self, limits: Limits) {

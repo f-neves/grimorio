@@ -133,6 +133,32 @@ impl CardState {
     }
 }
 
+impl Card {
+    pub(super) fn entered(&self) -> Option<&Entered> {
+        self.state.entered()
+    }
+}
+
+impl Entered {
+    /// Passa a ser `now`, menos no que já é diferente de `before`. A edição, o idioma e o acabamento
+    /// vão juntos: a outra edição pode não ter este.
+    pub(super) fn follow(&mut self, before: &Self, now: &Self) {
+        let print = |one: &Self| (one.print.clone(), one.lang.clone(), one.finish);
+        if print(self) == print(before) {
+            (self.print, self.lang, self.finish) = print(now);
+        }
+        if self.condition == before.condition {
+            self.condition = now.condition;
+        }
+        if self.proxy == before.proxy {
+            self.proxy = now.proxy;
+        }
+        if self.location == before.location {
+            self.location.clone_from(&now.location);
+        }
+    }
+}
+
 /// Uma carta guardada.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct KeptCard {
@@ -140,6 +166,8 @@ pub(super) struct KeptCard {
     pub(super) no: u32,
     /// Quantas vezes ela mudou no banco.
     pub(super) rev: u32,
+    /// Como a linha da coleção estava, na que perdeu as cópias. É assim que `card` a mostra.
+    pub(super) was: Option<Entered>,
     pub(super) card: Card,
 }
 

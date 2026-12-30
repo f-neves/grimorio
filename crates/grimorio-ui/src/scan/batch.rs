@@ -8,7 +8,8 @@ use std::mem;
 
 use grimorio_core::{
     batch::{
-        AskWhat, Batch as BankBatch, BatchAsk, BatchId, BatchReading, BatchSame, Kept, LineSeen,
+        AskWhat, Batch as BankBatch, BatchAsk, BatchCard, BatchId, BatchReading, BatchSame, Kept,
+        LineSeen,
     },
     collection::CollectionCard,
     csv::CardFinish,
@@ -68,6 +69,8 @@ pub(super) struct Entry {
     is_provisional: bool,
     /// O que o banco tem dela.
     stored: Option<Card>,
+    /// Como a linha da coleção estava, se o banco o guarda: só na que perdeu as cópias.
+    was: Option<Entered>,
     /// O que foi num pedido sem resposta: pode estar no banco, ou não.
     lost: Option<Card>,
     writing: Option<Card>,
@@ -98,6 +101,7 @@ impl Entry {
             copies: 0,
             is_provisional: false,
             stored: None,
+            was: None,
             lost: None,
             writing: None,
             error: None,
@@ -126,8 +130,27 @@ impl Entry {
     fn take(&mut self, kept: KeptCard) {
         self.found = None;
         self.seen = Some(kept.rev);
+        self.was = kept.was;
         self.stored = Some(kept.card.clone());
         self.show(kept.card);
+    }
+
+    /// O banco ficou com este pedido. A carta que se desfez, e a que voltou, são como a linha estava, e
+    /// o que a pessoa mudou depois do pedido continua valendo.
+    fn keep(&mut self, mut sent: Card, card: &BatchCard, prints: &[Print]) {
+        self.seen = Some(card.rev);
+        if let Some(now) = bank::returned(&sent, card, prints)
+            && let Some(own) = sent.state.entered_mut()
+        {
+            let before = mem::replace(own, now.clone());
+            // Marcar, ou tirar a marca, na coleção também é a pessoa que diz.
+            self.is_proxy_chosen |= before.proxy != now.proxy;
+            if let Some(own) = self.state.as_mut().and_then(CardState::entered_mut) {
+                own.follow(&before, &now);
+            }
+        }
+        self.was = sent.entered().filter(|_| card.was.is_some()).cloned();
+        self.stored = Some(sent);
     }
 
     fn show(&mut self, card: Card) {
@@ -1547,6 +1570,7 @@ impl Batch {
             seen: entry.seen,
             is_auto: entry.is_auto,
             take_anyway,
+            as_it_was: entry.was.is_some() && entry.was.as_ref() == card.entered(),
         };
         let ask = bank::ask(&card, sending);
         entry.writing = Some(card);
@@ -1578,8 +1602,7 @@ impl Batch {
                     .as_ref()
                     .is_some_and(|old| old.copies == sent.copies && old.state == sent.state);
                 entry.found.take_if(|_| !is_same);
-                entry.seen = Some(card.rev);
-                entry.stored = Some(sent);
+                entry.keep(sent, &card, prints);
                 entry.lost = None;
                 !entry.is_settled()
             }
@@ -1587,6 +1610,7 @@ impl Batch {
                 // "Tentar" a manda como nova.
                 entry.seen = None;
                 entry.stored = None;
+                entry.was = None;
                 entry.lost = None;
                 entry.found = Some(Found::Missing);
                 entry.error = Some(StoreError::NotFound);
@@ -1596,8 +1620,7 @@ impl Batch {
                 let lost = entry.lost.take();
                 if let Some(lost) = lost.filter(|lost| bank::is_kept(lost, &card)) {
                     // Era o pedido sem resposta, que entrou. O de agora continua valendo.
-                    entry.seen = Some(card.rev);
-                    entry.stored = Some(lost);
+                    entry.keep(lost, &card, prints);
                     !entry.is_settled()
                 } else {
                     let chosen = entry.is_proxy_chosen.then(|| entry.is_proxy());
