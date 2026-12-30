@@ -187,8 +187,10 @@ impl Reader {
                 Hint::TwoCards => ReaderHint::TwoCards,
             })),
             Heard::Stopped(why) => return self.stop(why),
-            // A marca de proxy ainda não tem lugar na tela.
-            Heard::Proxy { .. } => return,
+            Heard::Proxy { reading, mark } => ReaderEvent::Proxy {
+                reading: number(reading),
+                mark,
+            },
         };
         let own = match event {
             ReaderEvent::Name { reading, .. }
